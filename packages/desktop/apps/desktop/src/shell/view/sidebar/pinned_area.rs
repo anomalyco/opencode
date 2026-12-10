@@ -339,16 +339,16 @@ pub(super) fn group_chevron(p: &Pal, open: bool, toggle: &str) -> El {
     chevron.group_opacity(0.0, 1.0).group_focus_within(toggle.to_owned()).group_motion(INSTANT, INSTANT)
 }
 
-fn vertical_group(s: &App, p: &Pal, g: &PinGroup, nav_order: &[String], show_hints: bool) -> El {
+fn group_marker(s: &App, p: &Pal, g: &PinGroup, vertical: bool) -> (bool, El) {
     let open = !pins::state(s).doc.collapsed.get(&g.id).copied().unwrap_or(false);
-    let mark = pins::hidden_mark(s, g);
-    let marker = el()
-        .key("marker")
-        .mx(3.0)
-        .size(10.0, 10.0)
-        .center()
-        .child(group_square(g.color, p.dark))
-        .children(mark.map(|m| hidden_dot(p, m, true)));
+    let mut marker = el().key("marker").size(10.0, 10.0).center().child(group_square(g.color, p.dark))
+        .children(pins::hidden_mark(s, g).map(|m| hidden_dot(p, m, vertical)));
+    if vertical { marker = marker.mx(3.0); }
+    (open, marker)
+}
+
+fn vertical_group(s: &App, p: &Pal, g: &PinGroup, nav_order: &[String], show_hints: bool) -> El {
+    let (open, marker) = group_marker(s, p, g, true);
 
     let label_el = text(g.name.clone()).font(UI_MED).color(p.text).shrink().min_w(0.0).truncate().dir(rune::Direction::Auto);
 
@@ -417,15 +417,8 @@ fn vertical_group(s: &App, p: &Pal, g: &PinGroup, nav_order: &[String], show_hin
 }
 
 fn horizontal_group(s: &App, p: &Pal, g: &PinGroup, nav_order: &[String], show_hints: bool) -> El {
-    let open = !pins::state(s).doc.collapsed.get(&g.id).copied().unwrap_or(false);
-    let mark = pins::hidden_mark(s, g);
+    let (open, marker) = group_marker(s, p, g, false);
     let (_, _, outline) = group_colors(g.color, p.dark);
-    let marker = el()
-        .key("marker")
-        .size(10.0, 10.0)
-        .center()
-        .child(group_square(g.color, p.dark))
-        .children(mark.map(|m| hidden_dot(p, m, false)));
     let toggle_id = g.id.clone();
     let ctx_id = g.id.clone();
     let ctx_key = format!("pin-group-h-{}", g.id);
@@ -565,45 +558,23 @@ fn open_group_menu(s: &mut App, group_id: &str, at: rune::PopupAnchor, align: ru
     });
 }
 
+fn seed_consolidated_scene(s: &mut App, side: bool) {
+    crate::scenes::open_scene(s);
+    s.finish_stream();
+    if side { crate::scenes::side_tabs(s); } else { s.settings.tab_layout = crate::layout_state::TabLayout::Horizontal; }
+    s.settings.sidebar_organize = crate::settings::Organize::Consolidated;
+    s.settings.navigation = crate::settings::Navigation::Tabs;
+    *s.layout = crate::layout_state::Shell::at_rest(s.settings.effective_tab_layout());
+    let server = crate::servers::runtime::active(s).clone();
+    let ids: Vec<String> = s.sessions.iter().filter(|i| i.parent.is_none()).take(3).map(|i| i.id.to_string()).collect();
+    if let Some(first) = ids.first() { pins::update(s, |d| d.pin(PinRef::new(server.clone(), first))); }
+    if let Some(second) = ids.get(1) { pins::update(s, |d| d.create_group(PinRef::new(server.clone(), second), "g1".into(), "Focus".into(), PinColor::Blue)); }
+    if let Some(third) = ids.get(2) { pins::update(s, |d| d.move_to_group(PinRef::new(server.clone(), third), "g1")); }
+}
+
 rune_register::register!(crate::scenes::SCENE_LIST: crate::scenes::Scene = [
     // Consolidated Tabs: one loose pinned session + one colored pin group (2 sessions), side tabs.
-    ("sidebar-consolidated", |s| {
-        crate::scenes::open_scene(s);
-        s.finish_stream();
-        crate::scenes::side_tabs(s);
-        s.settings.sidebar_organize = crate::settings::Organize::Consolidated;
-        s.settings.navigation = crate::settings::Navigation::Tabs;
-        *s.layout = crate::layout_state::Shell::at_rest(s.settings.effective_tab_layout());
-        let server = crate::servers::runtime::active(s).clone();
-        let ids: Vec<String> = s.sessions.iter().filter(|i| i.parent.is_none()).take(3).map(|i| i.id.to_string()).collect();
-        if let Some(first) = ids.first() {
-            pins::update(s, |d| d.pin(PinRef::new(server.clone(), first)));
-        }
-        if let Some(second) = ids.get(1) {
-            pins::update(s, |d| d.create_group(PinRef::new(server.clone(), second), "g1".into(), "Focus".into(), PinColor::Blue));
-        }
-        if let Some(third) = ids.get(2) {
-            pins::update(s, |d| d.move_to_group(PinRef::new(server.clone(), third), "g1"));
-        }
-    }),
+    ("sidebar-consolidated", |s| seed_consolidated_scene(s, true)),
     // Consolidated Tabs in Top tabs with horizontal pinned area & group outline.
-    ("top-consolidated", |s| {
-        crate::scenes::open_scene(s);
-        s.finish_stream();
-        s.settings.sidebar_organize = crate::settings::Organize::Consolidated;
-        s.settings.navigation = crate::settings::Navigation::Tabs;
-        s.settings.tab_layout = crate::layout_state::TabLayout::Horizontal;
-        *s.layout = crate::layout_state::Shell::at_rest(s.settings.effective_tab_layout());
-        let server = crate::servers::runtime::active(s).clone();
-        let ids: Vec<String> = s.sessions.iter().filter(|i| i.parent.is_none()).take(3).map(|i| i.id.to_string()).collect();
-        if let Some(first) = ids.first() {
-            pins::update(s, |d| d.pin(PinRef::new(server.clone(), first)));
-        }
-        if let Some(second) = ids.get(1) {
-            pins::update(s, |d| d.create_group(PinRef::new(server.clone(), second), "g1".into(), "Focus".into(), PinColor::Blue));
-        }
-        if let Some(third) = ids.get(2) {
-            pins::update(s, |d| d.move_to_group(PinRef::new(server.clone(), third), "g1"));
-        }
-    }),
+    ("top-consolidated", |s| seed_consolidated_scene(s, false)),
 ]);

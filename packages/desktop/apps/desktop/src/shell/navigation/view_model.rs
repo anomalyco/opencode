@@ -183,6 +183,57 @@ struct Spec {
     entries: SpecEntries,
 }
 
+impl Spec {
+    fn sessions(id: impl Into<String>, kind: SectionKind, heading: Option<SectionHeading>, entries: Vec<SessionEntry>) -> Self {
+        Self { id: id.into(), kind, heading, entries: SpecEntries::Sessions(entries) }
+    }
+}
+
+struct FlattenCtx<'a> {
+    input: &'a ViewInput,
+    children: &'a HashMap<usize, Vec<usize>>,
+    must_show: &'a [bool],
+    listed_below: &'a dyn Fn(usize) -> bool,
+    cmp_recent: &'a dyn Fn(&usize, &usize) -> Ordering,
+}
+
+impl FlattenCtx<'_> {
+    fn push_node(&self, cur: usize, depth: usize, parent_pos: Option<usize>, out: &mut Vec<SessionEntry>) {
+        let pos = out.len();
+        out.push(SessionEntry { idx: cur, depth, parent_pos, more: Vec::new() });
+        let Some(kids) = self.children.get(&cur) else { return };
+        let mut all = kids.clone();
+        all.sort_by(self.cmp_recent);
+        let parent = &self.input.sessions[cur];
+        let expanded = self.input.expanded_subagents.contains(parent.key.as_str());
+        let filtered: Vec<usize> = all.iter().copied().filter(|&c| (self.listed_below)(c)).collect();
+        let collapsed_kept = cap_children(&filtered, |c| self.must_show[c]);
+        let kept = if expanded { &all } else { &collapsed_kept };
+        let before_kids = out.len();
+        for &child in kept {
+            self.push_node(child, depth + 1, Some(pos), out);
+        }
+        if collapsed_kept.len() < all.len() && out.len() > before_kids && let Some(last) = out.last_mut() {
+            last.more.push(SubagentMore {
+                parent_key: parent.key.clone(),
+                parent_uid: parent.uid.clone(),
+                count: all.len(),
+                depth: depth + 1,
+                expanded,
+            });
+        }
+    }
+
+    fn flatten_roots(&self, roots: Vec<usize>) -> Vec<SessionEntry> {
+        if self.children.is_empty() {
+            return roots.into_iter().map(|idx| SessionEntry { idx, depth: 0, parent_pos: None, more: Vec::new() }).collect();
+        }
+        let mut out = Vec::with_capacity(roots.len());
+        for root in roots { self.push_node(root, 0, None, &mut out); }
+        out
+    }
+}
+
 pub fn project(input: &ViewInput, settings: &NavigationSettings) -> ListView {
     let n = input.sessions.len();
     let requests = family_requests(&input.sessions, settings.subagents);
@@ -327,63 +378,10 @@ pub fn project(input: &ViewInput, settings: &NavigationSettings) -> ListView {
         must_show[idx] || status_of(idx, s) == Status::Working || s.running_children > 0
     };
 
-    #[allow(clippy::too_many_arguments)]
-    fn flatten_node(
-        cur: usize,
-        depth: usize,
-        parent_pos: Option<usize>,
-        input: &ViewInput,
-        children: &HashMap<usize, Vec<usize>>,
-        must_show: &[bool],
-        listed_below: &dyn Fn(usize) -> bool,
-        cmp_recent: &dyn Fn(&usize, &usize) -> Ordering,
-        out: &mut Vec<SessionEntry>,
-    ) {
-        let pos = out.len();
-        out.push(SessionEntry { idx: cur, depth, parent_pos, more: Vec::new() });
-        let Some(kids) = children.get(&cur) else { return };
-        let mut all = kids.clone();
-        all.sort_by(cmp_recent);
-        let parent = &input.sessions[cur];
-        let expanded = input.expanded_subagents.contains(parent.key.as_str());
-        let filtered: Vec<usize> = all.iter().copied().filter(|&c| listed_below(c)).collect();
-        let collapsed_kept = cap_children(&filtered, |c| must_show[c]);
-        let kept = if expanded { &all } else { &collapsed_kept };
-        let before_kids = out.len();
-        for child in kept {
-            flatten_node(*child, depth + 1, Some(pos), input, children, must_show, listed_below, cmp_recent, out);
-        }
-        if collapsed_kept.len() < all.len()
-            && out.len() > before_kids
-            && let Some(last) = out.last_mut()
-        {
-            last.more.push(SubagentMore {
-                parent_key: parent.key.clone(),
-                parent_uid: parent.uid.clone(),
-                count: all.len(),
-                depth: depth + 1,
-                expanded,
-            });
-        }
-    }
-
-    let flatten_roots = |roots: Vec<usize>| -> Vec<SessionEntry> {
-        if children.is_empty() {
-            return roots
-                .into_iter()
-                .map(|idx| SessionEntry { idx, depth: 0, parent_pos: None, more: Vec::new() })
-                .collect();
-        }
-        let mut out = Vec::with_capacity(roots.len());
-        for root in roots {
-            flatten_node(root, 0, None, input, &children, &must_show, &listed_below, &cmp_recent, &mut out);
-        }
-        out
-    };
-
+    let flatten = FlattenCtx { input, children: &children, must_show: &must_show, listed_below: &listed_below, cmp_recent: &cmp_recent };
     let build_entries = |mut list: Vec<usize>, sort: &dyn Fn(&usize, &usize) -> Ordering| -> Vec<SessionEntry> {
         list.sort_by(sort);
-        flatten_roots(list)
+        flatten.flatten_roots(list)
     };
 
     let mut placed: Vec<usize> = Vec::new();
@@ -416,7 +414,7 @@ pub fn project(input: &ViewInput, settings: &NavigationSettings) -> ListView {
         .iter()
         .filter_map(|k| by_key.get(k.as_str()).copied().filter(|&idx| zones[idx] == Some(Zone::Pinned)))
         .collect();
-    let pinned_entries = flatten_roots(pinned_roots);
+    let pinned_entries = flatten.flatten_roots(pinned_roots);
     let archived_entries = build_entries(archived_list, &cmp_recent);
 
     let mut drafts_sorted = input.drafts.clone();
@@ -443,92 +441,61 @@ pub fn project(input: &ViewInput, settings: &NavigationSettings) -> ListView {
 
     let mut specs = vec![
         Spec { id: "drafts".into(), kind: SectionKind::Drafts, heading: None, entries: SpecEntries::Drafts(draft_rows) },
-        Spec { id: "pinned".into(), kind: SectionKind::Pinned, heading: Some(SectionHeading::Pinned), entries: SpecEntries::Sessions(pinned_entries) },
+        Spec::sessions("pinned", SectionKind::Pinned, Some(SectionHeading::Pinned), pinned_entries),
     ];
 
     // User-created manual groups always show first, regardless of GroupBy (`model.ts:12`, `opencode#67795`).
     let group_ids: HashSet<&str> = input.groups.groups.iter().map(|g| g.id.as_str()).collect();
     for g in &input.groups.groups {
-        let mut members: Vec<usize> = body_sessions
-            .iter()
-            .copied()
+        let mut members: Vec<usize> = body_sessions.iter().copied()
             .filter(|&idx| input.groups.membership.get(&input.sessions[idx].key).map(String::as_str) == Some(g.id.as_str()))
             .collect();
         members.sort_by(&cmp_manual);
-        specs.push(Spec {
-            id: format!("group:{}", g.id),
-            kind: SectionKind::Group,
-            heading: Some(SectionHeading::Group(g.clone())),
-            entries: SpecEntries::Sessions(flatten_roots(members)),
-        });
+        specs.push(Spec::sessions(format!("group:{}", g.id), SectionKind::Group, Some(SectionHeading::Group(g.clone())), flatten.flatten_roots(members)));
     }
     let ungrouped_sessions: Vec<usize> = if group_ids.is_empty() {
         body_sessions
     } else {
-        body_sessions
-            .into_iter()
+        body_sessions.into_iter()
             .filter(|&idx| input.groups.membership.get(&input.sessions[idx].key).is_none_or(|gid| !group_ids.contains(gid.as_str())))
             .collect()
     };
 
     match settings.group_by.effective(input.servers.len()) {
-        GroupBy::None => {
-            specs.push(Spec { id: "main".into(), kind: SectionKind::Main, heading: None, entries: SpecEntries::Sessions(build_entries(ungrouped_sessions, &cmp_recent)) });
-        }
+        GroupBy::None => specs.push(Spec::sessions("main", SectionKind::Main, None, build_entries(ungrouped_sessions, &cmp_recent))),
         GroupBy::Status => {
             let (mut attn, mut run, mut rec) = (Vec::new(), Vec::new(), Vec::new());
             for idx in ungrouped_sessions {
-                if requests.contains_key(&idx) {
-                    attn.push(idx);
-                } else if status_of(idx, &input.sessions[idx]) == Status::Working {
-                    run.push(idx);
-                } else {
-                    rec.push(idx);
-                }
+                if requests.contains_key(&idx) { attn.push(idx); }
+                else if status_of(idx, &input.sessions[idx]) == Status::Working { run.push(idx); }
+                else { rec.push(idx); }
             }
             attn.sort_by(|&a, &b| {
-                requests
-                    .get(&a)
-                    .map_or(0, |r| r.since)
-                    .cmp(&requests.get(&b).map_or(0, |r| r.since))
+                requests.get(&a).map_or(0, |r| r.since).cmp(&requests.get(&b).map_or(0, |r| r.since))
                     .then_with(|| input.sessions[a].key.cmp(&input.sessions[b].key))
             });
-            specs.push(Spec { id: "status:attention".into(), kind: SectionKind::Group, heading: Some(SectionHeading::Status(StatusBucket::Attention)), entries: SpecEntries::Sessions(flatten_roots(attn)) });
-            specs.push(Spec { id: "status:running".into(), kind: SectionKind::Group, heading: Some(SectionHeading::Status(StatusBucket::Running)), entries: SpecEntries::Sessions(build_entries(run, &cmp_started)) });
-            specs.push(Spec { id: "status:recent".into(), kind: SectionKind::Group, heading: Some(SectionHeading::Status(StatusBucket::Recent)), entries: SpecEntries::Sessions(build_entries(rec, &cmp_recent)) });
+            specs.push(Spec::sessions("status:attention", SectionKind::Group, Some(SectionHeading::Status(StatusBucket::Attention)), flatten.flatten_roots(attn)));
+            specs.push(Spec::sessions("status:running", SectionKind::Group, Some(SectionHeading::Status(StatusBucket::Running)), build_entries(run, &cmp_started)));
+            specs.push(Spec::sessions("status:recent", SectionKind::Group, Some(SectionHeading::Status(StatusBucket::Recent)), build_entries(rec, &cmp_recent)));
         }
         GroupBy::Project => {
-            struct ProjectBucket {
-                rank: usize,
-                project_id: Option<String>,
-                name: String,
-                list: Vec<usize>,
-            }
-            let mut buckets: HashMap<String, ProjectBucket> = HashMap::new();
+            let mut buckets: HashMap<String, (usize, Option<String>, String, Vec<usize>)> = HashMap::new();
             for idx in ungrouped_sessions {
                 let s = &input.sessions[idx];
                 let (bid, rank, project_id, name) = match &s.project_id {
                     Some(pid) => {
-                        let name = input
-                            .projects
-                            .iter()
-                            .find(|p| p.server == s.server && p.id == *pid)
+                        let name = input.projects.iter().find(|p| p.server == s.server && p.id == *pid)
                             .map_or_else(|| s.project_name.clone(), |p| p.name.clone());
                         (format!("project:{}", nav_key(&s.server, pid)), 0usize, Some(pid.clone()), name)
                     }
                     None => ("project:none".to_owned(), 1usize, None, String::new()),
                 };
-                buckets.entry(bid).or_insert_with(|| ProjectBucket { rank, project_id, name, list: Vec::new() }).list.push(idx);
+                buckets.entry(bid).or_insert_with(|| (rank, project_id, name, Vec::new())).3.push(idx);
             }
-            let mut ordered: Vec<(String, ProjectBucket)> = buckets.into_iter().collect();
-            ordered.sort_by(|a, b| a.1.rank.cmp(&b.1.rank).then_with(|| rune::text::compare_names(&a.1.name, &b.1.name)));
-            for (id, bucket) in ordered {
-                specs.push(Spec {
-                    id,
-                    kind: SectionKind::Group,
-                    heading: Some(SectionHeading::Project { project_id: bucket.project_id, name: bucket.name }),
-                    entries: SpecEntries::Sessions(build_entries(bucket.list, &cmp_recent)),
-                });
+            let mut ordered: Vec<_> = buckets.into_iter().collect();
+            ordered.sort_by(|a, b| a.1.0.cmp(&b.1.0).then_with(|| rune::text::compare_names(&a.1.2, &b.1.2)));
+            for (id, (_, project_id, name, list)) in ordered {
+                specs.push(Spec::sessions(id, SectionKind::Group, Some(SectionHeading::Project { project_id, name }), build_entries(list, &cmp_recent)));
             }
         }
         GroupBy::Server => {
@@ -539,16 +506,16 @@ pub fn project(input: &ViewInput, settings: &NavigationSettings) -> ListView {
                 let name = input.servers.get(rank).map_or_else(|| s.server.as_str().to_owned(), |srv| srv.name.clone());
                 buckets.entry(format!("server:{}", s.server.as_str())).or_insert_with(|| (rank, name, Vec::new())).2.push(idx);
             }
-            let mut ordered: Vec<(String, usize, String, Vec<usize>)> = buckets.into_iter().map(|(id, (r, nm, list))| (id, r, nm, list)).collect();
-            ordered.sort_by(|a, b| a.1.cmp(&b.1).then_with(|| rune::text::compare_names(&a.2, &b.2)));
-            for (id, _, name, list) in ordered {
-                specs.push(Spec { id, kind: SectionKind::Group, heading: Some(SectionHeading::Server { name }), entries: SpecEntries::Sessions(build_entries(list, &cmp_recent)) });
+            let mut ordered: Vec<_> = buckets.into_iter().collect();
+            ordered.sort_by(|a, b| a.1.0.cmp(&b.1.0).then_with(|| rune::text::compare_names(&a.1.1, &b.1.1)));
+            for (id, (_, name, list)) in ordered {
+                specs.push(Spec::sessions(id, SectionKind::Group, Some(SectionHeading::Server { name }), build_entries(list, &cmp_recent)));
             }
         }
     }
 
-    specs.push(Spec { id: "archived".into(), kind: SectionKind::Archived, heading: Some(SectionHeading::Archived), entries: SpecEntries::Sessions(archived_entries) });
-    specs.push(Spec { id: "working".into(), kind: SectionKind::Working, heading: Some(SectionHeading::Running), entries: SpecEntries::Sessions(build_entries(shelf_list, &cmp_started)) });
+    specs.push(Spec::sessions("archived", SectionKind::Archived, Some(SectionHeading::Archived), archived_entries));
+    specs.push(Spec::sessions("working", SectionKind::Working, Some(SectionHeading::Running), build_entries(shelf_list, &cmp_started)));
 
     let make_session_row = |idx: usize, depth: usize, more: Vec<SubagentMore>| -> Row {
         let s = &input.sessions[idx];
@@ -619,34 +586,14 @@ fn finish(
     let selected_key = input.selected.as_deref();
     let vhdr_key = format!("nav-vhdr-{}", item.id);
     let vmore_key = format!("nav-vmore-{}", item.id);
-
-    match item.entries {
+    let (more, rows, hidden_mark, unread, read, running) = match item.entries {
         SpecEntries::Drafts(drafts) => {
-            let rows: Vec<Row> = if collapsed {
-                drafts.into_iter().filter(|d| d.selected).map(Row::Draft).collect()
-            } else {
-                drafts.into_iter().map(Row::Draft).collect()
-            };
-            Section {
-                id: item.id,
-                vhdr_key,
-                vmore_key,
-                kind: item.kind,
-                heading: item.heading,
-                collapsed,
-                more: 0,
-                rows,
-                hidden_mark: None,
-                unread: Vec::new(),
-                read: Vec::new(),
-                running: 0,
-            }
+            let rows = drafts.into_iter().filter(|d| !collapsed || d.selected).map(Row::Draft).collect();
+            (0, rows, None, Vec::new(), Vec::new(), 0)
         }
         SpecEntries::Sessions(entries) => {
             let total = entries.len();
-            let mut unread = Vec::new();
-            let mut read = Vec::new();
-            let mut running = 0usize;
+            let (mut unread, mut read, mut running) = (Vec::new(), Vec::new(), 0usize);
             for e in &entries {
                 let s = &input.sessions[e.idx];
                 match status_of(e.idx, s) {
@@ -656,102 +603,67 @@ fn finish(
                     Status::Approval | Status::Question => {}
                 }
             }
-            let is_forced = |idx: usize, s: &NavSession| -> bool {
-                selected_key == Some(s.key.as_str())
-                    || requests.contains_key(&idx)
-                    || status_of(idx, s) == Status::Working
+            let is_forced = |idx: usize, s: &NavSession| {
+                selected_key == Some(s.key.as_str()) || requests.contains_key(&idx) || status_of(idx, s) == Status::Working
             };
             let mut keep = vec![false; total];
             if collapsed {
                 for (pos, e) in entries.iter().enumerate() {
-                    if selected_key == Some(input.sessions[e.idx].key.as_str()) {
-                        keep[pos] = true;
+                    keep[pos] = selected_key == Some(input.sessions[e.idx].key.as_str());
+                }
+            } else if matches!(item.kind, SectionKind::Group | SectionKind::Main)
+                && let Some(since) = section_since(&item.id, &entries, input, settings, &is_forced)
+            {
+                for (pos, e) in entries.iter().enumerate() {
+                    let s = &input.sessions[e.idx];
+                    if s.activity >= since || is_forced(e.idx, s) {
+                        let mut cur = Some(pos);
+                        while let Some(p) = cur {
+                            if keep[p] { break; }
+                            keep[p] = true;
+                            cur = entries[p].parent_pos;
+                        }
                     }
                 }
-            } else if matches!(item.kind, SectionKind::Group | SectionKind::Main) {
-                if let Some(since) = section_since(&item.id, &entries, input, settings, &is_forced) {
+                if !input.expanded_subagents.is_empty() {
                     for (pos, e) in entries.iter().enumerate() {
-                        let s = &input.sessions[e.idx];
-                        if s.activity >= since || is_forced(e.idx, s) {
-                            let mut cur = Some(pos);
-                            while let Some(p) = cur {
-                                if keep[p] {
-                                    break;
-                                }
-                                keep[p] = true;
-                                cur = entries[p].parent_pos;
-                            }
+                        if !keep[pos]
+                            && let Some(ppos) = e.parent_pos
+                            && keep[ppos]
+                            && input.expanded_subagents.contains(input.sessions[entries[ppos].idx].key.as_str())
+                        {
+                            keep[pos] = true;
                         }
                     }
-                    if !input.expanded_subagents.is_empty() {
-                        for (pos, e) in entries.iter().enumerate() {
-                            if !keep[pos]
-                                && let Some(ppos) = e.parent_pos
-                                && keep[ppos]
-                                && input.expanded_subagents.contains(input.sessions[entries[ppos].idx].key.as_str())
-                            {
-                                keep[pos] = true;
-                            }
-                        }
-                    }
-                } else {
-                    keep.fill(true);
                 }
             } else {
                 keep.fill(true);
             }
 
             let mut kept_count = 0usize;
-            let mut hidden_attn = false;
-            let mut hidden_unread = false;
-            let mut hidden_working = false;
+            let mut hidden_mark = None;
             for (pos, e) in entries.iter().enumerate() {
                 if keep[pos] {
                     kept_count += 1;
                 } else if collapsed {
                     let st = status_of(e.idx, &input.sessions[e.idx]);
                     if requests.contains_key(&e.idx) {
-                        hidden_attn = true;
-                    } else if matches!(st, Status::Unread | Status::Failed) {
-                        hidden_unread = true;
-                    } else if st == Status::Working {
-                        hidden_working = true;
+                        hidden_mark = Some(HiddenMark::Attention);
+                    } else if matches!(st, Status::Unread | Status::Failed) && hidden_mark != Some(HiddenMark::Attention) {
+                        hidden_mark = Some(HiddenMark::Unread);
+                    } else if st == Status::Working && hidden_mark.is_none() {
+                        hidden_mark = Some(HiddenMark::Working);
                     }
                 }
             }
-            let hidden_mark = if !collapsed {
-                None
-            } else if hidden_attn {
-                Some(HiddenMark::Attention)
-            } else if hidden_unread {
-                Some(HiddenMark::Unread)
-            } else if hidden_working {
-                Some(HiddenMark::Working)
-            } else {
-                None
-            };
             let mut rows = Vec::with_capacity(kept_count);
             for (pos, e) in entries.into_iter().enumerate() {
-                if keep[pos] {
-                    rows.push(make_session_row(e.idx, e.depth, e.more));
-                }
+                if keep[pos] { rows.push(make_session_row(e.idx, e.depth, e.more)); }
             }
-            Section {
-                id: item.id,
-                vhdr_key,
-                vmore_key,
-                kind: item.kind,
-                heading: item.heading,
-                collapsed,
-                more: if collapsed { 0 } else { total - kept_count },
-                rows,
-                hidden_mark,
-                unread,
-                read,
-                running,
-            }
+            (if collapsed { 0 } else { total - kept_count }, rows, hidden_mark, unread, read, running)
         }
-    }
+    };
+    Section { id: item.id, vhdr_key, vmore_key, kind: item.kind, heading: item.heading, collapsed, more, rows, hidden_mark, unread, read, running }
 }
 
 /// The newest `SUBAGENT_LIMIT` children, plus any that must show, preserving order

@@ -196,45 +196,25 @@ fn guide_for(nesting: Nesting, depth: usize) -> f32 {
     (depth.saturating_sub(1)) as f32 * indent_step(nesting) + base
 }
 
+fn guide_line(p: &Pal, key: &'static str, x: f32, top: f32, bottom: f32) -> El {
+    el().key(key).pin(Some(x), Some(top), None, Some(bottom)).w(1.0).fill(p.q.border_strong)
+}
+
 fn render_subagent_more(p: &Pal, nesting: Nesting, more: SubagentMore) -> El {
     let start = indent_at(nesting, more.depth) + if nesting == Nesting::Compact { 32.0 } else { 8.0 };
-    let guide_x = guide_for(nesting, more.depth);
-    let label = if more.expanded {
-        t!("ui.common.showLess").to_owned()
-    } else {
-        t!("navigation.subagents.viewAll", count = more.count)
-    };
+    let label = if more.expanded { t!("ui.common.showLess").to_owned() } else { t!("navigation.subagents.viewAll", count = more.count) };
     let btn_key = more.element_key();
     let wrap_key = format!("nav-sub-more-wrap-{}-{}", more.parent_uid, more.depth);
     let parent_key = more.parent_key;
-    el().key(wrap_key)
-        .w_full()
+    el().key(wrap_key).w_full()
+        .child(guide_line(p, "guide", guide_for(nesting, more.depth), 0.0, 6.0))
         .child(
-            el().key("guide")
-                .pin(Some(guide_x), Some(0.0), None, Some(6.0))
-                .w(1.0)
-                .fill(p.q.border_strong),
-        )
-        .child(
-            row()
-                .key(btn_key)
-                .role("button")
-                .label(label.clone())
-                .expanded(more.expanded)
-                .w_full()
-                .h(28.0)
-                .pl(start)
-                .pr(8.0)
-                .center_y()
-                .radius(6.0)
-                .hover(p.hover)
-                .focus_inset(p)
+            row().key(btn_key).role("button").label(label.clone()).expanded(more.expanded)
+                .w_full().h(28.0).pl(start).pr(8.0).center_y().radius(6.0).hover(p.hover).focus_inset(p)
                 .on_press(move |s: &mut App, tx: &mut Tx| {
                     tx.instant();
                     let expanded = &mut super::state_mut(s).expanded_subagents;
-                    if !expanded.remove(&parent_key) {
-                        expanded.insert(parent_key.clone());
-                    }
+                    if !expanded.remove(&parent_key) { expanded.insert(parent_key.clone()); }
                 })
                 .child(text(label).font(UI_MED).color(p.faint).truncate()),
         )
@@ -245,6 +225,10 @@ fn is_slot_status(st: Status) -> bool {
 }
 
 struct LayoutCtx<'a> {
+    s: &'a App,
+    p: &'a Pal,
+    sr: &'a SessionRow,
+    title: &'a str,
     layout: &'a RowLayout,
     servers: &'a [NavServer],
     under_project: bool,
@@ -297,151 +281,94 @@ fn branch_run(ctx: &LayoutCtx<'_>, line: &[RowItem]) -> Option<(usize, usize)> {
     Some((start, end + 1))
 }
 
-#[allow(clippy::too_many_arguments)]
-fn push_layout_item(
-    s: &App,
-    p: &Pal,
-    sr: &SessionRow,
-    ctx: &LayoutCtx<'_>,
-    line: &[RowItem],
-    item: RowItem,
-    title: &str,
-    include_spinner: bool,
-    in_run: bool,
-    out: &mut Vec<El>,
-) {
-    let info = &sr.session;
-    match item {
-        RowItem::Title => out.push(
-            text(title.to_owned())
-                .font(if sr.selected { UI_MED } else { UI })
-                .color(if sr.archived { p.faint } else { p.text })
-                .grow(1.0)
-                .shrink()
-                .min_w(0.0)
-                .truncate()
-                .dir(rune::Direction::Auto),
-        ),
-        RowItem::Time => {
-            // Working/approval/question/failed replace the age; Unread keeps the age and shows its
-            // dot at the end of line 1 (`SLOT_STATUSES`, `opencode#68891`).
-            let el = if is_slot_status(sr.status) {
-                if !include_spinner && sr.status == Status::Working {
-                    (line.len() == 1).then(|| el().size(0.0, 14.0))
+fn meta_chip(p: &Pal, glyph: &'static rune::Icon, label: String, show_name: bool, help: Option<String>, max_w: Option<f32>, auto_dir: bool) -> El {
+    let mut r = row().gap(3.0).center_y().shrink().min_w(0.0).child(icon(glyph, 12.0).color(p.icon_muted));
+    if show_name {
+        if let Some(w) = max_w { r = r.max_w(w); }
+        let t = text(label).font(SUB_META).color(p.faint).truncate();
+        r = r.child(if auto_dir { t.dir(rune::Direction::Auto) } else { t });
+        if let Some(h) = help { r = r.help(h).help_above(); }
+    } else {
+        r = r.help(help.unwrap_or(label)).help_above();
+    }
+    r
+}
+
+impl LayoutCtx<'_> {
+    fn push_items(&self, line: &[RowItem], slice: &[RowItem], include_spinner: bool, in_run: bool, out: &mut Vec<El>) {
+        for &item in slice {
+            self.push_item(line, item, include_spinner, in_run, out);
+        }
+    }
+
+    fn push_item(&self, line: &[RowItem], item: RowItem, include_spinner: bool, in_run: bool, out: &mut Vec<El>) {
+        let (s, p, sr) = (self.s, self.p, self.sr);
+        let info = &sr.session;
+        match item {
+            RowItem::Title => out.push(
+                text(self.title.to_owned()).font(if sr.selected { UI_MED } else { UI }).color(if sr.archived { p.faint } else { p.text })
+                    .grow(1.0).shrink().min_w(0.0).truncate().dir(rune::Direction::Auto),
+            ),
+            RowItem::Time => {
+                // Working/approval/question/failed replace the age; Unread keeps the age and shows its
+                // dot at the end of line 1 (`SLOT_STATUSES`, `opencode#68891`).
+                let node = if is_slot_status(sr.status) {
+                    if !include_spinner && sr.status == Status::Working { (line.len() == 1).then(|| el().size(0.0, 14.0)) } else { status_mark(p, sr.status) }
                 } else {
-                    status_mark(p, sr.status)
+                    let age = crate::switcher::relative_time(s.now_minute_ms(), info.activity);
+                    (!age.is_empty()).then(|| text(age).font(SUB_META).color(p.faint))
+                };
+                if let Some(node) = node { out.push(node); }
+            }
+            RowItem::ProjectName if !self.under_project && !info.project_name.is_empty() => {
+                if self.layout.form(FormItem::ProjectName) == ItemForm::Icon {
+                    let project = session_project(s, sr);
+                    out.push(el().key("project-avatar").size(16.0, 16.0).center().help(info.project_name.clone()).help_above().child(crate::icons::badge(s, p, project, &info.project_name)));
+                    return;
                 }
-            } else {
-                let age = crate::switcher::relative_time(s.now_minute_ms(), info.activity);
-                (!age.is_empty()).then(|| text(age).font(SUB_META).color(p.faint))
-            };
-            if let Some(node) = el {
-                out.push(node);
-            }
-        }
-        RowItem::ProjectName if !ctx.under_project && !info.project_name.is_empty() => {
-            if ctx.layout.form(FormItem::ProjectName) == ItemForm::Icon {
-                let project = session_project(s, sr);
-                out.push(
-                    el().key("project-avatar")
-                        .size(16.0, 16.0)
-                        .center()
-                        .help(info.project_name.clone())
-                        .help_above()
-                        .child(crate::icons::badge(s, p, project, &info.project_name)),
-                );
-                return;
-            }
-            let label = text(info.project_name.clone()).font(SUB_META).color(p.faint).truncate();
-            let floor = if ctx.named_project { 80.0 } else { 56.0 };
-            let min_w = if in_run {
-                let natural = rune::text::measure(&info.project_name, &[], SUB_META, None).0
-                    + if ctx.named_project { 20.0 } else { 0.0 };
-                natural.min(floor)
-            } else {
-                0.0
-            };
-            if ctx.named_project {
-                let project = session_project(s, sr);
-                out.push(
-                    row()
-                        .gap(4.0)
-                        .center_y()
-                        .shrink()
-                        .min_w(min_w)
-                        .child(el().key("project-avatar").size(16.0, 16.0).center().child(crate::icons::badge(s, p, project, &info.project_name)))
-                        .child(label),
-                );
-            } else {
-                out.push(label.shrink().min_w(min_w));
-            }
-        }
-        RowItem::ProjectName => {}
-        RowItem::Branch => {
-            let Some(br) = branch_label(info) else { return };
-            if in_run {
-                out.push(
-                    el().size(14.0, 16.0)
-                        .center()
-                        .help(br.to_owned())
-                        .help_above()
-                        .child(icon(&ic::BRANCH, 12.0).color(p.icon_muted)),
-                );
-                out.push(
-                    text(br.to_owned())
-                        .font(SUB_META)
-                        .color(p.faint)
-                        .min_w(0.0)
-                        .shrink()
-                        .truncate()
-                        .dir(rune::Direction::Auto)
-                        .ml(-3.0),
-                );
-                return;
-            }
-            let show_name = ctx.layout.form(FormItem::Branch) == ItemForm::Name;
-            let mut r = row().gap(3.0).center_y().shrink().min_w(0.0).child(icon(&ic::BRANCH, 12.0).color(p.icon_muted));
-            if show_name {
-                r = r.child(text(br.to_owned()).font(SUB_META).color(p.faint).truncate());
-            } else {
-                r = r.help(br.to_owned()).help_above();
-            }
-            out.push(r);
-        }
-        RowItem::Worktree => {
-            if let Some(wt) = info.worktree.as_ref() {
-                let short = opencode_kit::path::basename(wt);
-                let mut r = row().gap(3.0).center_y().shrink().min_w(0.0).child(icon(&ic::OUTLINE_WORKTREE, 12.0).color(p.icon_muted));
-                if ctx.layout.form(FormItem::Worktree) == ItemForm::Name {
-                    if in_run {
-                        // In the branch run a long worktree name truncates rather than squeezing project and branch (`opencode#69404`).
-                        r = r.max_w(96.0);
-                    }
-                    r = r.child(text(short.to_owned()).font(SUB_META).color(p.faint).truncate());
-                    if short != wt.as_str() {
-                        r = r.help(wt.clone()).help_above();
-                    }
+                let label = text(info.project_name.clone()).font(SUB_META).color(p.faint).truncate();
+                let floor = if self.named_project { 80.0 } else { 56.0 };
+                let min_w = if in_run {
+                    (rune::text::measure(&info.project_name, &[], SUB_META, None).0 + if self.named_project { 20.0 } else { 0.0 }).min(floor)
                 } else {
-                    r = r.help(wt.clone()).help_above();
+                    0.0
+                };
+                if self.named_project {
+                    let project = session_project(s, sr);
+                    out.push(row().gap(4.0).center_y().shrink().min_w(min_w).child(el().key("project-avatar").size(16.0, 16.0).center().child(crate::icons::badge(s, p, project, &info.project_name))).child(label));
+                } else {
+                    out.push(label.shrink().min_w(min_w));
                 }
-                out.push(r);
             }
-        }
-        RowItem::Server if !ctx.under_server && ctx.servers.len() > 1 => {
-            let name = server_name(s, ctx.servers, &info.server);
-            let mut r = row().gap(3.0).center_y().shrink().min_w(0.0).child(icon(&ic::SERVER, 12.0).color(p.icon_muted));
-            if ctx.layout.form(FormItem::Server) == ItemForm::Name {
-                r = r.child(text(name).font(SUB_META).color(p.faint).truncate().dir(rune::Direction::Auto));
-            } else {
-                r = r.help(name).help_above();
+            RowItem::ProjectName => {}
+            RowItem::Branch => {
+                let Some(br) = branch_label(info) else { return };
+                if in_run {
+                    out.push(el().size(14.0, 16.0).center().help(br.to_owned()).help_above().child(icon(&ic::BRANCH, 12.0).color(p.icon_muted)));
+                    out.push(text(br.to_owned()).font(SUB_META).color(p.faint).min_w(0.0).shrink().truncate().dir(rune::Direction::Auto).ml(-3.0));
+                    return;
+                }
+                out.push(meta_chip(p, &ic::BRANCH, br.to_owned(), self.layout.form(FormItem::Branch) == ItemForm::Name, None, None, false));
             }
-            out.push(r);
+            RowItem::Worktree => {
+                if let Some(wt) = info.worktree.as_ref() {
+                    let short = opencode_kit::path::basename(wt);
+                    let show_name = self.layout.form(FormItem::Worktree) == ItemForm::Name;
+                    // In the branch run a long worktree name truncates rather than squeezing project and branch (`opencode#69404`).
+                    let help = (!show_name || short != wt.as_str()).then(|| wt.clone());
+                    out.push(meta_chip(p, &ic::OUTLINE_WORKTREE, short.to_owned(), show_name, help, in_run.then_some(96.0), false));
+                }
+            }
+            RowItem::Server if !self.under_server && self.servers.len() > 1 => {
+                let name = server_name(s, self.servers, &info.server);
+                out.push(meta_chip(p, &ic::SERVER, name, self.layout.form(FormItem::Server) == ItemForm::Name, None, None, true));
+            }
+            RowItem::Server => {}
+            RowItem::Subagents if info.running_children > 0 => {
+                out.push(text(plural!("navigation.running", info.running_children)).font(SUB_META).color(p.faint).shrink().min_w(0.0).truncate());
+            }
+            RowItem::Subagents => {}
         }
-        RowItem::Server => {}
-        RowItem::Subagents if info.running_children > 0 => {
-            out.push(text(plural!("navigation.running", info.running_children)).font(SUB_META).color(p.faint).shrink().min_w(0.0).truncate());
-        }
-        RowItem::Subagents => {}
     }
 }
 
@@ -497,62 +424,34 @@ fn render_session_row(
 
     let body = if let Some(base_layout) = layout {
         let ctx = LayoutCtx {
-            layout: base_layout,
-            servers,
-            under_project,
-            under_server,
+            s, p, sr, title: &title, layout: base_layout, servers, under_project, under_server,
             named_project: !under_project && base_layout.form(FormItem::ProjectName) != ItemForm::Text,
         };
-        let mut lines: Vec<Vec<RowItem>> = base_layout
-            .visible_lines()
-            .into_iter()
+        let mut lines: Vec<Vec<RowItem>> = base_layout.visible_lines().into_iter()
             .map(|lane| lane.iter().copied().filter(|&item| item_shows(sr, &ctx, item)).collect())
             .collect();
         lines.retain(|l| !l.is_empty());
         visible_line_count = lines.len();
-        let has_time = lines.iter().any(|l| l.contains(&RowItem::Time));
-        let in_slot = is_slot_status(sr.status) && has_time;
+        let in_slot = is_slot_status(sr.status) && lines.iter().any(|l| l.contains(&RowItem::Time));
 
         let build_stack = |include_spinner: bool| {
             let mut stack = col().grow(1.0).shrink().min_w(0.0).gap(1.0);
             for (line_idx, line) in lines.iter().enumerate() {
                 let mut cells: Vec<El> = Vec::with_capacity(line.len() + 2);
                 if let Some((start, end)) = branch_run(&ctx, line) {
-                    for &item in &line[..start] {
-                        push_layout_item(s, p, sr, &ctx, line, item, &title, include_spinner, false, &mut cells);
-                    }
-                    let mut run_cells: Vec<El> = Vec::with_capacity(end - start + 1);
-                    for &item in &line[start..end] {
-                        push_layout_item(s, p, sr, &ctx, line, item, &title, include_spinner, true, &mut run_cells);
-                    }
+                    ctx.push_items(line, &line[..start], include_spinner, false, &mut cells);
+                    let mut run_cells = Vec::with_capacity(end - start + 1);
+                    ctx.push_items(line, &line[start..end], include_spinner, true, &mut run_cells);
                     if !run_cells.is_empty() {
-                        cells.push(
-                            row()
-                                .key("nav-branch-run")
-                                .h(16.0)
-                                .min_w(80.0)
-                                .shrink()
-                                .gap(6.0)
-                                .center_y()
-                                .clip_soft(0.0)
-                                .children(run_cells),
-                        );
+                        cells.push(row().key("nav-branch-run").h(16.0).min_w(80.0).shrink().gap(6.0).center_y().clip_soft(0.0).children(run_cells));
                     }
-                    for &item in &line[end..] {
-                        push_layout_item(s, p, sr, &ctx, line, item, &title, include_spinner, false, &mut cells);
-                    }
+                    ctx.push_items(line, &line[end..], include_spinner, false, &mut cells);
                 } else {
-                    for &item in line {
-                        push_layout_item(s, p, sr, &ctx, line, item, &title, include_spinner, false, &mut cells);
-                    }
+                    ctx.push_items(line, line, include_spinner, false, &mut cells);
                 }
                 if line_idx == 0 {
-                    if !line.contains(&RowItem::Title) {
-                        cells.push(el().grow(1.0).shrink().min_w(0.0));
-                    }
-                    if !in_slot
-                        && sr.status != Status::Idle
-                        && (include_spinner || sr.status != Status::Working)
+                    if !line.contains(&RowItem::Title) { cells.push(el().grow(1.0).shrink().min_w(0.0)); }
+                    if !in_slot && sr.status != Status::Idle && (include_spinner || sr.status != Status::Working)
                         && let Some(m) = status_mark(p, sr.status)
                     {
                         cells.push(el().key("nav-row-status").size(16.0, 16.0).center().child(m));
@@ -560,72 +459,43 @@ fn render_session_row(
                         cells.push(el().key("nav-row-muted").size(16.0, 16.0).center().child(crate::view::sidebar::pins::muted_mark(p)));
                     }
                 }
-                if !cells.is_empty() {
-                    stack = stack.child(row().w_full().gap(6.0).center_y().children(cells));
-                }
+                if !cells.is_empty() { stack = stack.child(row().w_full().gap(6.0).center_y().children(cells)); }
             }
             if sr.hidden_until_reply {
                 stack = stack.child(text(t!("navigation.archived.hidden")).font(SUB_META).color(p.faint).truncate());
             }
             stack
         };
-        if hover_actions {
-            hover_swap("body", build_stack(true), build_stack(false), end_clear)
-        } else {
-            build_stack(true)
-        }
-    } else if under_project || sr.depth > 0 {
-        let show_muted = muted && sr.status != Status::Working;
-        let make_content = || {
-            if show_muted {
-                row().grow(1.0).shrink().min_w(0.0).gap(8.0).center_y().child(make_title()).child(crate::view::sidebar::pins::muted_mark(p))
-            } else {
-                make_title()
-            }
-        };
-        let title_slot = if hover_actions {
-            hover_swap("title", make_content(), make_content(), end_clear)
-        } else {
-            make_content()
-        };
-        row()
-            .grow(1.0)
-            .shrink()
-            .min_w(0.0)
-            .gap(8.0)
-            .center_y()
-            .children(status_mark(p, sr.status))
-            .child(title_slot)
+        if hover_actions { hover_swap("body", build_stack(true), build_stack(false), end_clear) } else { build_stack(true) }
     } else {
-        // Match `packages/app/src/shell/navigation/row.tsx` (`NavigationSessionRow` compact
-        // `TabNavItem`): 16 pt project avatar (activity ring while working, unread cutout when
-        // unread), with trailing dot for attention/failure.
-        let project = session_project(s, sr);
-        let leading = match sr.status {
-            Status::Working => el().key("avatar").size(16.0, 16.0).center().child(session_view::style::activity_ring_sized(p, 12.0)),
-            Status::Unread => crate::icons::session_avatar(s, p, project, &info.project_name, false, true).key("avatar"),
-            _ => el().key("avatar").size(16.0, 16.0).center().child(crate::icons::badge(s, p, project, &info.project_name)),
+        let trailing_for = |make_trailing: &dyn Fn() -> Option<El>| {
+            let make = || match make_trailing() {
+                Some(t) => row().grow(1.0).shrink().min_w(0.0).gap(8.0).center_y().child(make_title()).child(t),
+                None => make_title(),
+            };
+            if hover_actions { hover_swap("title", make(), make(), end_clear) } else { make() }
         };
-        let has_trailing = matches!(sr.status, Status::Approval | Status::Question | Status::Failed);
-        let show_muted = !has_trailing && muted && sr.status != Status::Working;
-        let make_content = || {
-            if has_trailing {
-                row().grow(1.0).shrink().min_w(0.0).gap(8.0).center_y().child(make_title()).children(status_mark(p, sr.status))
-            } else if show_muted {
-                row().grow(1.0).shrink().min_w(0.0).gap(8.0).center_y().child(make_title()).child(crate::view::sidebar::pins::muted_mark(p))
-            } else {
-                make_title()
-            }
-        };
-        let content = if hover_actions { hover_swap("title", make_content(), make_content(), end_clear) } else { make_content() };
-        row()
-            .grow(1.0)
-            .shrink()
-            .min_w(0.0)
-            .gap(8.0)
-            .center_y()
-            .child(leading)
-            .child(content)
+        if under_project || sr.depth > 0 {
+            let show_muted = muted && sr.status != Status::Working;
+            let slot = trailing_for(&|| show_muted.then(|| crate::view::sidebar::pins::muted_mark(p)));
+            row().grow(1.0).shrink().min_w(0.0).gap(8.0).center_y().children(status_mark(p, sr.status)).child(slot)
+        } else {
+            // Match `packages/app/src/shell/navigation/row.tsx` (`NavigationSessionRow` compact
+            // `TabNavItem`): 16 pt project avatar (activity ring while working, unread cutout when
+            // unread), with trailing dot for attention/failure.
+            let project = session_project(s, sr);
+            let leading = match sr.status {
+                Status::Working => el().key("avatar").size(16.0, 16.0).center().child(session_view::style::activity_ring_sized(p, 12.0)),
+                Status::Unread => crate::icons::session_avatar(s, p, project, &info.project_name, false, true).key("avatar"),
+                _ => el().key("avatar").size(16.0, 16.0).center().child(crate::icons::badge(s, p, project, &info.project_name)),
+            };
+            let has_trailing = matches!(sr.status, Status::Approval | Status::Question | Status::Failed);
+            let show_muted = !has_trailing && muted && sr.status != Status::Working;
+            let slot = trailing_for(&|| {
+                if has_trailing { status_mark(p, sr.status) } else if show_muted { Some(crate::view::sidebar::pins::muted_mark(p)) } else { None }
+            });
+            row().grow(1.0).shrink().min_w(0.0).gap(8.0).center_y().child(leading).child(slot)
+        }
     };
 
     let h = if detailed && visible_line_count > 1 { 44.0 } else { 28.0 };
@@ -711,20 +581,10 @@ fn render_session_row(
     let mut wrap = el().w_full().child(row_el);
     if sr.depth > 0 {
         let guide_bottom = if guide_continues { 0.0 } else if detailed { 8.0 } else { 6.0 };
-        wrap = wrap.child(
-            el().key("guide")
-                .pin(Some(guide_for(nesting, sr.depth)), Some(0.0), None, Some(guide_bottom))
-                .w(1.0)
-                .fill(p.q.border_strong),
-        );
+        wrap = wrap.child(guide_line(p, "guide", guide_for(nesting, sr.depth), 0.0, guide_bottom));
     }
     if let Some(top) = stem_top {
-        wrap = wrap.child(
-            el().key("stem")
-                .pin(Some(guide_for(nesting, sr.depth + 1)), Some(top), None, Some(0.0))
-                .w(1.0)
-                .fill(p.q.border_strong),
-        );
+        wrap = wrap.child(guide_line(p, "stem", guide_for(nesting, sr.depth + 1), top, 0.0));
     }
     wrap
 }

@@ -41,57 +41,72 @@ fn header_inset(in_tray: bool) -> (f32, f32, f32) {
     }
 }
 
-/// Visual-only Whisper header for the floating section drag preview in `preview.rs`.
-pub(super) fn preview_header(s: &App, p: &Pal, section: &Section, tabs: &[usize], style: SectionStyle, lifted: bool) -> El {
-    let collapsed = section.collapsed;
-    let (pad_l, hang_x, radius) = header_inset(style.has_tray());
-    let triangle = icon(&ic::FILL_TRIANGLE_DOWN, 12.0)
-        .key("triangle")
-        .color(p.icon_faint)
-        .icon_rotation(if collapsed { -std::f32::consts::FRAC_PI_2 } else { 0.0 })
-        .mirror_in_rtl();
-    let disclosure = el()
-        .key("disclosure")
-        .pin(Some(hang_x), Some((H - 12.0) / 2.0), None, None)
-        .size(12.0, 12.0)
-        .center()
-        .opacity(if collapsed && !lifted { 1.0 } else { 0.0 })
-        .a11y_hidden()
-        .child(triangle);
-    let label = text(section.name.clone())
-        .key("name")
-        .font(LABEL)
-        .color(if lifted { p.text } else { p.faint })
-        .grow(1.0)
-        .shrink()
-        .min_w(0.0)
-        .truncate()
-        .dir(rune::Direction::Auto);
+struct HeaderDrag {
+    direct: bool,
+    member: bool,
+    dissolving: bool,
+    shift: f32,
+}
+
+impl HeaderDrag {
+    fn of(st: &sec::SectionsState, section: &Section) -> Self {
+        let direct = matches!(st.drag.drop(), Some(Drop::Into { id, .. }) if *id == section.id);
+        let member = !direct && st.drag.joining_section(&section.members);
+        Self { direct, member, dissolving: st.drag.head_dissolving(&section.id), shift: st.drag.head_shift(&section.id) }
+    }
+}
+
+fn header_a11y(section: &Section, count: usize) -> String {
+    if section.collapsed { format!("{} ({count})", section.name) } else { section.name.clone() }
+}
+
+fn track_header_layout(node: El, id: &str) -> El {
+    let layout_key = format!("head:{id}");
+    node.on_layout_tx(move |s: &mut App, r: [f32; 4], tx: &mut Tx| {
+        tx.live_only();
+        s.kernel.slots.untracked(&LIVE).rects.borrow_mut().insert(layout_key.clone(), r);
+    })
+}
+
+fn wire_header_actions(node: El, id: &str) -> El {
+    let (toggle_id, drag_id, rename_id, menu_id) = (id.to_owned(), id.to_owned(), id.to_owned(), id.to_owned());
+    node.on_press(move |s: &mut App, tx: &mut Tx| sec::header_press(s, &toggle_id, tx))
+        .on_drag(move |s: &mut App, d: &mut Drag, tx: &mut Tx| sec::header_drag(s, &drag_id, d, tx))
+        .on_double_press(move |s: &mut App, tx: &mut Tx| sec::start_rename(s, &rename_id, tx))
+        .on_secondary_press(move |s: &mut App, press: rune::PointerPress, tx: &mut Tx| super::menu::header(s, &menu_id, press.into(), tx))
+}
+
+fn disclosure_box(p: &Pal, hang_x: f32, collapsed: bool, interactive: bool) -> El {
+    let mut tri = icon(&ic::FILL_TRIANGLE_DOWN, 12.0).key("triangle").color(p.icon_faint)
+        .icon_rotation(if collapsed { -std::f32::consts::FRAC_PI_2 } else { 0.0 }).mirror_in_rtl();
+    if interactive { tri = tri.group_color(p.icon_muted).motion(TURN); }
+    el().key("disclosure").pin(Some(hang_x), Some((H - 12.0) / 2.0), None, None).size(12.0, 12.0).center().a11y_hidden().child(tri)
+}
+
+fn collapsed_tail(s: &App, p: &Pal, tabs: &[usize], collapsed: bool, hover_hide: bool) -> (Option<El>, El) {
     let mut slot = el().key("end").size(super::row::SLOT, super::row::SLOT);
     let mut beside = None;
     if collapsed {
         let count = text(tabs.len().to_string()).key("count").font(COUNT).color(p.faint);
+        let wrap = |inner: El| if hover_hide { super::row::in_slot(inner).group_opacity(1.0, 0.0) } else { super::row::in_slot(inner) };
         match mark(s, tabs).map(|m| super::row::status_mark(p, m)) {
-            Some(m) => {
-                beside = Some(count);
-                slot = slot.child(super::row::in_slot(m));
-            }
-            None => slot = slot.child(super::row::in_slot(count)),
+            Some(m) => { beside = Some(count); slot = slot.child(wrap(m)); }
+            None => slot = slot.child(wrap(count)),
         }
     }
-    row()
-        .key("head")
-        .w_full()
-        .h(H)
-        .pl(pad_l)
-        .pr(4.0)
-        .gap(8.0)
-        .center_y()
-        .radius(radius)
-        .motion(super::GLIDE)
-        .child(disclosure)
-        .child(label)
-        .child(row().key("tail").gap(3.0).center_y().children(beside).child(slot))
+    (beside, slot)
+}
+
+/// Visual-only Whisper header for the floating section drag preview in `preview.rs`.
+pub(super) fn preview_header(s: &App, p: &Pal, section: &Section, tabs: &[usize], style: SectionStyle, lifted: bool) -> El {
+    let collapsed = section.collapsed;
+    let (pad_l, hang_x, radius) = header_inset(style.has_tray());
+    let disclosure = disclosure_box(p, hang_x, collapsed, false).opacity(if collapsed && !lifted { 1.0 } else { 0.0 });
+    let label = text(section.name.clone()).key("name").font(LABEL).color(if lifted { p.text } else { p.faint })
+        .grow(1.0).shrink().min_w(0.0).truncate().dir(rune::Direction::Auto);
+    let (beside, slot) = collapsed_tail(s, p, tabs, collapsed, false);
+    row().key("head").w_full().h(H).pl(pad_l).pr(4.0).gap(8.0).center_y().radius(radius).motion(super::GLIDE)
+        .child(disclosure).child(label).child(row().key("tail").gap(3.0).center_y().children(beside).child(slot))
 }
 
 /// Accent `(wash, ring_alpha)` when a dragged tab targets a section directly or via a member row.
@@ -154,109 +169,45 @@ pub(super) fn preview_pill_header(p: &Pal, section: &Section, tabs: &[usize], li
 
 /// Crisp uppercase mono legend pill straddling the top edge of a borderless `TrayPill` section.
 pub(super) fn pill_header(s: &App, p: &Pal, section: &Section, tabs: &[usize], hidden_sec: bool) -> El {
-    let st = sec::state(s);
-    let collapsed = section.collapsed;
-    let direct_target = matches!(st.drag.drop(), Some(Drop::Into { id, .. }) if *id == section.id);
-    let member_target = !direct_target && st.drag.joining_section(&section.members);
-    let target = direct_target || member_target;
-    let dissolving = st.drag.head_dissolving(&section.id);
-    let head_shift = st.drag.head_shift(&section.id);
-    let (toggle_id, rename_id, menu_id, drag_id, layout_key) = (
-        section.id.clone(),
-        section.id.clone(),
-        section.id.clone(),
-        section.id.clone(),
-        format!("head:{}", section.id),
-    );
-    let tint = target_tint(p, direct_target, member_target);
+    let hd = HeaderDrag::of(sec::state(s), section);
+    let target = hd.direct || hd.member;
+    let tint = target_tint(p, hd.direct, hd.member);
     let edge = tint.map_or_else(|| pill_edge(p), |(_, a)| p.accent.alpha(a));
-    let wash = tint.map(|(w, _)| w);
-    let title = pill_title(section, tabs.len());
     let pill = pill_shell(p, edge)
         .key(format!("sec-head-{}", section.id))
-        .role("button")
-        .label(if collapsed { format!("{} ({})", section.name, tabs.len()) } else { section.name.clone() })
-        .expanded(!collapsed)
+        .role("button").label(header_a11y(section, tabs.len())).expanded(!section.collapsed)
         .hover(if target || hidden_sec { Color::TRANSPARENT } else { p.hover })
-        .hover_group_focus()
-        .hover_motion(INSTANT, INSTANT)
-        .focus_inset(p)
-        .motion(super::GLIDE)
-        .offset(0.0, head_shift)
-        .opacity(if dissolving { 0.28 } else { 1.0 })
-        .children(wash.map(|c| el().key("wash").pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0)).radius(4.5).fill(c).a11y_hidden()))
-        .child(pill_label(title, if target { p.text } else { p.muted }).group_color(p.text))
-        .on_layout_tx(move |s: &mut App, r: [f32; 4], tx: &mut Tx| {
-            tx.live_only();
-            s.kernel.slots.untracked(&LIVE).rects.borrow_mut().insert(layout_key.clone(), r);
-        })
-        .on_press(move |s: &mut App, tx: &mut Tx| sec::header_press(s, &toggle_id, tx))
-        .on_drag(move |s: &mut App, d: &mut Drag, tx: &mut Tx| sec::header_drag(s, &drag_id, d, tx))
-        .on_double_press(move |s: &mut App, tx: &mut Tx| sec::start_rename(s, &rename_id, tx))
-        .on_secondary_press(move |s: &mut App, press: rune::PointerPress, tx: &mut Tx| super::menu::header(s, &menu_id, press.into(), tx));
-    pill_wrap(format!("sec-head-wrap-{}", section.id), pill)
+        .hover_group_focus().hover_motion(INSTANT, INSTANT).focus_inset(p)
+        .motion(super::GLIDE).offset(0.0, hd.shift).opacity(if hd.dissolving { 0.28 } else { 1.0 })
+        .children(tint.map(|(c, _)| el().key("wash").pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0)).radius(4.5).fill(c).a11y_hidden()))
+        .child(pill_label(pill_title(section, tabs.len()), if target { p.text } else { p.muted }).group_color(p.text));
+    pill_wrap(format!("sec-head-wrap-{}", section.id), wire_header_actions(track_header_layout(pill, &section.id), &section.id))
 }
 
 fn pill_title(section: &Section, count: usize) -> String {
-    if section.collapsed {
-        format!("{} · {count}", section.name.to_uppercase())
-    } else {
-        section.name.to_uppercase()
-    }
+    if section.collapsed { format!("{} · {count}", section.name.to_uppercase()) } else { section.name.to_uppercase() }
 }
 
 pub(super) fn header(s: &App, p: &Pal, section: &Section, tabs: &[usize], style: SectionStyle, hidden_sec: bool) -> El {
     let st = sec::state(s);
     let collapsed = section.collapsed;
-    let in_tray = style.has_tray();
-    let (pad_l, hang_x, radius) = header_inset(in_tray);
+    let (pad_l, hang_x, radius) = header_inset(style.has_tray());
     let editing = st.naming.editing().filter(|(id, _)| *id == section.id).map(|(_, field)| field);
-    let direct_target = matches!(st.drag.drop(), Some(Drop::Into { id, .. }) if *id == section.id);
-    let member_target = !direct_target && st.drag.joining_section(&section.members);
-    let target = direct_target || member_target;
-    let dissolving = st.drag.head_dissolving(&section.id);
-    let head_shift = st.drag.head_shift(&section.id);
-
-    let (toggle_id, rename_id, menu_id, drag_id, layout_key) = (
-        section.id.clone(),
-        section.id.clone(),
-        section.id.clone(),
-        section.id.clone(),
-        format!("head:{}", section.id),
+    let hd = HeaderDrag::of(st, section);
+    let target = hd.direct || hd.member;
+    let head = track_header_layout(
+        row().key(format!("sec-head-{}", section.id)).role("button").label(header_a11y(section, tabs.len())).expanded(!collapsed)
+            .w_full().h(H).center_y().radius(radius).focus_inset(p)
+            .hover(if target || hidden_sec || editing.is_some() { Color::TRANSPARENT } else { p.hover })
+            .hover_group_focus().hover_motion(INSTANT, INSTANT)
+            .motion(super::GLIDE).offset(0.0, hd.shift).opacity(if hd.dissolving { 0.28 } else { 1.0 })
+            .transition(rune::Transition::opacity().springs(rune::SpringPair::new(super::GLIDE, Spring::new(0.16, 0.0)))),
+        &section.id,
     );
-    let a11y = if collapsed { format!("{} ({})", section.name, tabs.len()) } else { section.name.clone() };
-    let mut head = row()
-        .key(format!("sec-head-{}", section.id))
-        .role("button")
-        .label(a11y)
-        .expanded(!collapsed)
-        .w_full()
-        .h(H)
-        .center_y()
-        .radius(radius)
-        .focus_inset(p)
-        .hover(if target || hidden_sec || editing.is_some() { Color::TRANSPARENT } else { p.hover })
-        .hover_group_focus()
-        .hover_motion(INSTANT, INSTANT)
-        .motion(super::GLIDE)
-        .offset(0.0, head_shift)
-        .opacity(if dissolving { 0.28 } else { 1.0 })
-        .on_layout_tx(move |s: &mut App, r: [f32; 4], tx: &mut Tx| {
-            tx.live_only();
-            s.kernel.slots.untracked(&LIVE).rects.borrow_mut().insert(layout_key.clone(), r);
-        })
-        .transition(rune::Transition::opacity().springs(rune::SpringPair::new(super::GLIDE, Spring::new(0.16, 0.0))));
     if let Some(field) = editing {
         return head.child(name_field(p, field, pad_l, radius));
     }
-    let triangle = icon(&ic::FILL_TRIANGLE_DOWN, 12.0)
-        .key("triangle")
-        .color(p.icon_faint)
-        .group_color(p.icon_muted)
-        .icon_rotation(if collapsed { -std::f32::consts::FRAC_PI_2 } else { 0.0 })
-        .motion(TURN)
-        .mirror_in_rtl();
-    let disclosure = el().key("disclosure").pin(Some(hang_x), Some((H - 12.0) / 2.0), None, None).size(12.0, 12.0).center().a11y_hidden().child(triangle);
+    let disclosure = disclosure_box(p, hang_x, collapsed, true);
     let disclosure = if hidden_sec {
         disclosure.opacity(0.0)
     } else if collapsed {
@@ -264,61 +215,21 @@ pub(super) fn header(s: &App, p: &Pal, section: &Section, tabs: &[usize], style:
     } else {
         session_view::style::hover_reveal(disclosure).group_motion(INSTANT, INSTANT)
     };
-    let label = text(section.name.clone())
-        .key("name")
-        .font(LABEL)
-        .color(if target { p.text } else { p.faint })
-        .group_color(p.text)
-        .grow(1.0)
-        .shrink()
-        .min_w(0.0)
-        .truncate()
-        .dir(rune::Direction::Auto);
-    let mut slot = el().key("end").size(super::row::SLOT, super::row::SLOT);
-    let mut beside = None;
-    if collapsed {
-        let count = text(tabs.len().to_string()).key("count").font(COUNT).color(p.faint);
-        match mark(s, tabs).map(|m| super::row::status_mark(p, m)) {
-            Some(m) => {
-                beside = Some(count);
-                slot = slot.child(super::row::in_slot(m).group_opacity(1.0, 0.0));
-            }
-            None => slot = slot.child(super::row::in_slot(count).group_opacity(1.0, 0.0)),
-        }
-    }
+    let label = text(section.name.clone()).key("name").font(LABEL).color(if target { p.text } else { p.faint })
+        .group_color(p.text).grow(1.0).shrink().min_w(0.0).truncate().dir(rune::Direction::Auto);
+    let (beside, slot) = collapsed_tail(s, p, tabs, collapsed, true);
     let id = section.id.clone();
-    let remove = row()
-        .key("remove")
-        .role("button")
-        .label_static(t!("rune.sections.remove"))
-        .help(t!("rune.sections.remove"))
-        .absolute(0.0, 0.0)
-        .size(super::row::SLOT, super::row::SLOT)
-        .center()
-        .radius(4.0)
-        .focus_inset(p)
-        .hover(p.hover)
-        .press(p.pressed)
+    let remove = row().key("remove").role("button").label_static(t!("rune.sections.remove")).help(t!("rune.sections.remove"))
+        .absolute(0.0, 0.0).size(super::row::SLOT, super::row::SLOT).center().radius(4.0)
+        .focus_inset(p).hover(p.hover).press(p.pressed)
         .on_press(move |s: &mut App, tx: &mut Tx| sec::remove_section(s, &id, tx))
         .child(icon(&ic::XMARK_SMALL, 14.0).color(p.icon_muted));
     let end = row().key("tail").gap(3.0).center_y().children(beside).child(slot.child(session_view::style::hover_reveal(remove)));
-    let (wash, ring) = target_tint(p, direct_target, member_target).unwrap_or((Color::TRANSPARENT, 0.0));
-    head = head
-        .pl(pad_l)
-        .pr(4.0)
-        .gap(8.0)
-        .child(disclosure)
-        .child(label)
-        .child(end)
-        .fill(wash)
-        .box_shadow(Pal::ring_in(p.accent.alpha(ring)))
-        .on_press(move |s: &mut App, tx: &mut Tx| sec::header_press(s, &toggle_id, tx))
-        .on_drag(move |s: &mut App, d: &mut Drag, tx: &mut Tx| sec::header_drag(s, &drag_id, d, tx))
-        .on_double_press(move |s: &mut App, tx: &mut Tx| {
-            sec::start_rename(s, &rename_id, tx);
-        })
-        .on_secondary_press(move |s: &mut App, press: rune::PointerPress, tx: &mut Tx| super::menu::header(s, &menu_id, press.into(), tx));
-    head
+    let (wash, ring) = target_tint(p, hd.direct, hd.member).unwrap_or((Color::TRANSPARENT, 0.0));
+    wire_header_actions(
+        head.pl(pad_l).pr(4.0).gap(8.0).child(disclosure).child(label).child(end).fill(wash).box_shadow(Pal::ring_in(p.accent.alpha(ring))),
+        &section.id,
+    )
 }
 
 /// The name field: a quiet well the width of a tab's pill under a hairline accent ring, the name

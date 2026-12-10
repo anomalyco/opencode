@@ -182,10 +182,6 @@ impl SidebarPeekState {
         matches!(self, Self::Peeking | Self::Grace { .. })
     }
 
-    pub fn handed_off(self) -> bool {
-        matches!(self, Self::HandingOff { .. })
-    }
-
     /// The next deadline, for a wake.
     pub fn due(self) -> Option<f64> {
         match self {

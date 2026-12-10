@@ -47,22 +47,32 @@ pub struct Shifts {
     pub end_line: Option<f32>,
 }
 
+#[derive(Clone, Debug, PartialEq)]
+pub struct TabDragSpec {
+    pub lead: String,
+    pub uids: Vec<String>,
+    pub items: Vec<Item>,
+    pub end: SectionStyle,
+    pub grab_y: f32,
+    pub start_scroll: f32,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct SectionDragSpec {
+    pub id: String,
+    pub items: Vec<Item>,
+    pub end: SectionStyle,
+    pub start_scroll: f32,
+}
+
 #[derive(Clone, Debug, Default, PartialEq)]
 pub enum DragState {
     #[default]
     Idle,
     /// Modifier-click (`⌘`/`⇧`) or header end-slot button press: ignore drag phases until release.
     Ignoring,
-    /// Pressed on tab `lead`, carrying `uids` once vertical travel reaches slop.
-    Pending {
-        lead: String,
-        uids: Vec<String>,
-        items: Vec<Item>,
-        end: SectionStyle,
-        grab_y: f32,
-        start_scroll: f32,
-        touch: bool,
-    },
+    /// Pressed on tab `spec.lead`, carrying `spec.uids` once vertical travel reaches slop.
+    Pending { spec: TabDragSpec, touch: bool },
     Dragging {
         lead: String,
         uids: Vec<String>,
@@ -75,14 +85,8 @@ pub enum DragState {
         drop: Option<Drop>,
         shifts: Shifts,
     },
-    /// Pressed on section `id`'s header.
-    PendingSection {
-        id: String,
-        items: Vec<Item>,
-        end: SectionStyle,
-        start_scroll: f32,
-        touch: bool,
-    },
+    /// Pressed on section `spec.id`'s header.
+    PendingSection { spec: SectionDragSpec, touch: bool },
     /// Carrying section `id` (header + rows as one block) to index `to` among top-level items.
     DraggingSection {
         id: String,
@@ -96,67 +100,27 @@ pub enum DragState {
     },
     /// Released over `source` after a drag: swallows any trailing `Press` for `source` in this
     /// frame without affecting clicks on any other tab or section header.
-    Dropped {
-        source: String,
-        settling: Option<Settling>,
-        until: f64,
-    },
+    Dropped { source: String, settling: Option<Settling>, until: f64 },
     /// Settling after a drag: keeps the overlay preview gliding to its landing slot until `until`.
-    Landed {
-        settling: Settling,
-        until: f64,
-    },
+    Landed { settling: Settling, until: f64 },
 }
 
 pub enum Event {
     Ignore,
-    Down {
-        lead: String,
-        uids: Vec<String>,
-        items: Vec<Item>,
-        end: SectionStyle,
-        grab_y: f32,
-        start_scroll: f32,
-        touch: bool,
-    },
-    Move {
-        dy: f32,
-        scroll_y: f32,
-        viewport: Option<[f32; 2]>,
-        reduced_motion: bool,
-    },
+    Down { spec: TabDragSpec, touch: bool },
+    Move { dy: f32, scroll_y: f32, viewport: Option<[f32; 2]>, reduced_motion: bool },
     /// Horizontal tear-out took the pointer outside the sidebar: close in-sidebar preview shifts
     /// while keeping the press ready if the pointer re-enters the sidebar before release.
     Park,
-    DownSection {
-        id: String,
-        items: Vec<Item>,
-        end: SectionStyle,
-        start_scroll: f32,
-        touch: bool,
-    },
-    MoveSection {
-        dy: f32,
-        scroll_y: f32,
-        viewport: Option<[f32; 2]>,
-        reduced_motion: bool,
-    },
-    Up {
-        on_self: bool,
-        now: f64,
-        reduced_motion: bool,
-    },
-    Cancel {
-        now: f64,
-        reduced_motion: bool,
-    },
+    DownSection { id: String, items: Vec<Item>, end: SectionStyle, start_scroll: f32, touch: bool },
+    MoveSection { dy: f32, scroll_y: f32, viewport: Option<[f32; 2]>, reduced_motion: bool },
+    Up { on_self: bool, now: f64, reduced_motion: bool },
+    Cancel { now: f64, reduced_motion: bool },
     /// The row's or header's `on_press` after `Up` (`Some(key)` for the pressed tab uid or section
     /// id; `None` when `poll` flushes an unconsumed `Dropped` state on the next tick).
     Press(Option<String>),
     /// Clock tick for clearing `Landed` back to `Idle` once the glide settles.
-    Tick {
-        now: f64,
-    },
+    Tick { now: f64 },
 }
 
 #[derive(Debug, PartialEq)]
@@ -214,61 +178,49 @@ pub fn step(state: &mut DragState, event: Event) -> Effect {
         }
         (DragState::Ignoring, Event::Up { .. } | Event::Cancel { .. }) => Effect::None,
         (DragState::Ignoring, Event::Press(Some(_))) => Effect::Click,
-        (_, Event::Down { lead, uids, items, end, grab_y, start_scroll, touch }) => {
-            *state = DragState::Pending { lead, uids, items, end, grab_y, start_scroll, touch };
+        (_, Event::Down { spec, touch }) => {
+            *state = DragState::Pending { spec, touch };
             Effect::None
         }
         (_, Event::DownSection { id, items, end, start_scroll, touch }) => {
-            *state = DragState::PendingSection { id, items, end, start_scroll, touch };
+            *state = DragState::PendingSection { spec: SectionDragSpec { id, items, end, start_scroll }, touch };
             Effect::None
         }
         (DragState::Dragging { lead, uids, items, end, grab_y, start_scroll, .. }, Event::Park) => {
-            *state = DragState::Pending { lead, uids, items, end, grab_y, start_scroll, touch: false };
+            *state = DragState::Pending { spec: TabDragSpec { lead, uids, items, end, grab_y, start_scroll }, touch: false };
             Effect::Redraw
         }
         (s @ DragState::Pending { .. }, Event::Park) => {
             *state = s;
             Effect::None
         }
-        (
-            DragState::Pending { lead, uids, items, end, grab_y, start_scroll, touch },
-            Event::Move { dy, scroll_y, viewport, reduced_motion },
-        ) => {
-            let vdy = dy + (scroll_y - start_scroll);
+        (DragState::Pending { spec, touch }, Event::Move { dy, scroll_y, viewport, reduced_motion }) => {
+            let vdy = dy + (scroll_y - spec.start_scroll);
             if vdy.abs() < slop(touch) {
-                *state = DragState::Pending { lead, uids, items, end, grab_y, start_scroll, touch };
+                *state = DragState::Pending { spec, touch };
                 return Effect::None;
             }
-            *state = update_tab_drag(lead, uids, items, end, grab_y, start_scroll, vdy, viewport, reduced_motion, None);
+            *state = update_tab_drag(spec, vdy, viewport, reduced_motion, None);
             Effect::Redraw
         }
-        (
-            DragState::Dragging { lead, uids, items, end, grab_y, start_scroll, raw_zone, .. },
-            Event::Move { dy, scroll_y, viewport, reduced_motion },
-        ) => {
+        (DragState::Dragging { lead, uids, items, end, grab_y, start_scroll, raw_zone, .. }, Event::Move { dy, scroll_y, viewport, reduced_motion }) => {
             let vdy = dy + (scroll_y - start_scroll);
-            *state = update_tab_drag(lead, uids, items, end, grab_y, start_scroll, vdy, viewport, reduced_motion, raw_zone);
+            *state = update_tab_drag(TabDragSpec { lead, uids, items, end, grab_y, start_scroll }, vdy, viewport, reduced_motion, raw_zone);
             Effect::Redraw
         }
-        (
-            DragState::PendingSection { id, items, end, start_scroll, touch },
-            Event::MoveSection { dy, scroll_y, viewport, reduced_motion },
-        ) => {
-            let vdy = dy + (scroll_y - start_scroll);
+        (DragState::PendingSection { spec, touch }, Event::MoveSection { dy, scroll_y, viewport, reduced_motion }) => {
+            let vdy = dy + (scroll_y - spec.start_scroll);
             if vdy.abs() < slop(touch) {
-                *state = DragState::PendingSection { id, items, end, start_scroll, touch };
+                *state = DragState::PendingSection { spec, touch };
                 return Effect::None;
             }
-            let from = items.iter().position(|it| it.is_section(&id)).unwrap_or(0);
-            *state = update_section_drag(id, items, end, start_scroll, vdy, viewport, reduced_motion, from);
+            let from = spec.items.iter().position(|it| it.is_section(&spec.id)).unwrap_or(0);
+            *state = update_section_drag(spec, vdy, viewport, reduced_motion, from);
             Effect::Redraw
         }
-        (
-            DragState::DraggingSection { id, items, end, start_scroll, raw_to, .. },
-            Event::MoveSection { dy, scroll_y, viewport, reduced_motion },
-        ) => {
+        (DragState::DraggingSection { id, items, end, start_scroll, raw_to, .. }, Event::MoveSection { dy, scroll_y, viewport, reduced_motion }) => {
             let vdy = dy + (scroll_y - start_scroll);
-            *state = update_section_drag(id, items, end, start_scroll, vdy, viewport, reduced_motion, raw_to);
+            *state = update_section_drag(SectionDragSpec { id, items, end, start_scroll }, vdy, viewport, reduced_motion, raw_to);
             Effect::Redraw
         }
         (DragState::Dragging { lead, uids, items, drop: Some(drop), .. }, Event::Up { on_self, now, reduced_motion }) => {
@@ -351,42 +303,40 @@ pub fn step(state: &mut DragState, event: Event) -> Effect {
     }
 }
 
-#[allow(clippy::too_many_arguments)]
-fn update_tab_drag(
-    lead: String,
-    uids: Vec<String>,
-    items: Vec<Item>,
-    end: SectionStyle,
-    grab_y: f32,
-    start_scroll: f32,
+fn clamp_drag_dy(
+    own_top: f32,
     raw_dy: f32,
+    first_top: f32,
+    last_top: f32,
     viewport: Option<[f32; 2]>,
+    fit_h: impl FnOnce(f32, f32) -> f32,
     reduced_motion: bool,
-    prev_raw: Option<Drop>,
-) -> DragState {
+) -> (f32, f32) {
+    let (lo_top, hi_top, hit_dy) = match viewport {
+        Some([vis_top, vis_bot]) => {
+            let h = fit_h(vis_top, vis_bot);
+            let lo = first_top.max(vis_top).min(last_top);
+            let hi = last_top.min(vis_bot - h).max(lo);
+            let hit_lo = vis_top - 16.0;
+            let hit_hi = (vis_bot - h + 24.0).max(hit_lo);
+            (lo, hi, (own_top + raw_dy).clamp(hit_lo, hit_hi) - own_top)
+        }
+        None => (first_top, last_top, raw_dy),
+    };
+    (constrain_top(own_top + raw_dy, lo_top, hi_top, reduced_motion) - own_top, hit_dy)
+}
+
+fn update_tab_drag(spec: TabDragSpec, raw_dy: f32, viewport: Option<[f32; 2]>, reduced_motion: bool, prev_raw: Option<Drop>) -> DragState {
+    let TabDragSpec { lead, uids, items, end, grab_y, start_scroll } = spec;
     let before = model::measure(&items, end);
     let (dy, hit_dy, base_y) = match before.tab(&lead) {
         Some(r) => {
-            let own_top = r.pill[0];
             let mut end_items = items.clone();
             model::land(&mut end_items, &uids, &Drop::End);
-            let end_pill_top = model::measure(&end_items, end)
-                .tab(&lead)
-                .map_or(before.total_h - REACH - ROW_H, |er| er.pill[0]);
-            let first_top = REACH;
-            let last_top = end_pill_top.max(before.total_h - REACH - ROW_H).max(first_top);
-            let (lo_top, hi_top, hit_top) = match viewport {
-                Some([vis_top, vis_bot]) => {
-                    let lo = first_top.max(vis_top).min(last_top);
-                    let hi = last_top.min(vis_bot - ROW_H).max(lo);
-                    let hit_lo = vis_top - 16.0;
-                    let hit_hi = (vis_bot - ROW_H + 24.0).max(hit_lo);
-                    (lo, hi, (own_top + raw_dy).clamp(hit_lo, hit_hi))
-                }
-                None => (first_top, last_top, own_top + raw_dy),
-            };
-            let clamped = constrain_top(own_top + raw_dy, lo_top, hi_top, reduced_motion);
-            (clamped - own_top, hit_top - own_top, (r.pill[0] + r.pill[1]) * 0.5)
+            let end_pill_top = model::measure(&end_items, end).tab(&lead).map_or(before.total_h - REACH - ROW_H, |er| er.pill[0]);
+            let last_top = end_pill_top.max(before.total_h - REACH - ROW_H).max(REACH);
+            let (dy, hit_dy) = clamp_drag_dy(r.pill[0], raw_dy, REACH, last_top, viewport, |_, _| ROW_H, reduced_motion);
+            (dy, hit_dy, (r.pill[0] + r.pill[1]) * 0.5)
         }
         None => (raw_dy, raw_dy, grab_y),
     };
@@ -403,49 +353,22 @@ fn update_tab_drag(
         model::land(&mut after_items, &uids, d);
         after_items != items
     });
-    let shifts = match &drop {
-        Some(d) => tab_shifts(&before, &model::measure(&after_items, end), &uids, d),
-        None => Shifts::default(),
-    };
+    let shifts = drop.as_ref().map_or_else(Shifts::default, |d| tab_shifts(&before, &model::measure(&after_items, end), &uids, d));
     DragState::Dragging { lead, uids, items, end, grab_y, start_scroll, dy, raw_zone, drop, shifts }
 }
 
-#[allow(clippy::too_many_arguments)]
-fn update_section_drag(
-    id: String,
-    items: Vec<Item>,
-    end: SectionStyle,
-    start_scroll: f32,
-    raw_dy: f32,
-    viewport: Option<[f32; 2]>,
-    reduced_motion: bool,
-    prev_raw: usize,
-) -> DragState {
+fn update_section_drag(spec: SectionDragSpec, raw_dy: f32, viewport: Option<[f32; 2]>, reduced_motion: bool, prev_raw: usize) -> DragState {
+    let SectionDragSpec { id, items, end, start_scroll } = spec;
     let before = model::measure(&items, end);
     let Some(from) = items.iter().position(|it| it.is_section(&id)) else {
         return DragState::DraggingSection { id, items, end, start_scroll, dy: raw_dy, raw_to: 0, to: None, shifts: Shifts::default() };
     };
     let own = before.blocks[from].visual_span(end);
     let sec_h = (own[1] - own[0]).max(1.0);
-    let first_top = REACH;
     let mut end_items = items.clone();
     model::place_section(&mut end_items, &id, items.len() - 1);
-    let last_top = model::measure(&end_items, end)
-        .visual_block_span(&id, end)
-        .map_or(before.total_h - sec_h, |s| s[0])
-        .max(first_top);
-    let (lo_top, hi_top, hit_dy) = match viewport {
-        Some([vis_top, vis_bot]) => {
-            let fit_h = sec_h.min((vis_bot - vis_top - HEAD_H).max(HEAD_H));
-            let lo = first_top.max(vis_top).min(last_top);
-            let hi = last_top.min(vis_bot - fit_h).max(lo);
-            let hit_lo = vis_top - 16.0;
-            let hit_hi = (vis_bot - fit_h + 24.0).max(hit_lo);
-            (lo, hi, (own[0] + raw_dy).clamp(hit_lo, hit_hi) - own[0])
-        }
-        None => (first_top, last_top, raw_dy),
-    };
-    let dy = constrain_top(own[0] + raw_dy, lo_top, hi_top, reduced_motion) - own[0];
+    let last_top = model::measure(&end_items, end).visual_block_span(&id, end).map_or(before.total_h - sec_h, |s| s[0]).max(REACH);
+    let (dy, hit_dy) = clamp_drag_dy(own[0], raw_dy, REACH, last_top, viewport, |vt, vb| sec_h.min((vb - vt - HEAD_H).max(HEAD_H)), reduced_motion);
     let next_raw = section_slot(&before, end, from, own, hit_dy);
     let raw_to = if next_raw != prev_raw
         && (section_slot(&before, end, from, own, hit_dy - HYST) == prev_raw
@@ -456,14 +379,11 @@ fn update_section_drag(
         next_raw
     };
     let to = (raw_to != from).then_some(raw_to);
-    let shifts = match to {
-        Some(target) => {
-            let mut after_items = items.clone();
-            model::place_section(&mut after_items, &id, target);
-            section_shifts(&before, &model::measure(&after_items, end), &id)
-        }
-        None => Shifts::default(),
-    };
+    let shifts = to.map_or_else(Shifts::default, |target| {
+        let mut after_items = items.clone();
+        model::place_section(&mut after_items, &id, target);
+        section_shifts(&before, &model::measure(&after_items, end), &id)
+    });
     DragState::DraggingSection { id, items, end, start_scroll, dy, raw_to, to, shifts }
 }
 
@@ -483,12 +403,25 @@ fn section_slot(layout: &Layout, style: SectionStyle, from: usize, own: [f32; 2]
     }
 }
 
+fn row_drop(r: &RowPos, y: f32) -> Drop {
+    if y < (r.pill[0] + r.pill[1]) * 0.5 { Drop::Before(r.uid.clone()) } else { Drop::After(r.uid.clone()) }
+}
+
+fn section_end(bot: f32, next: Option<&BlockPos>, style: SectionStyle, gap_scale: f32, tail_pad: f32) -> f32 {
+    match next {
+        Some(BlockPos::Tab(nr)) => (bot + nr.pill[0]) * 0.5,
+        Some(next_block @ BlockPos::Section { .. }) => {
+            let gap = next_block.visual_span(style)[0] - bot;
+            bot + if style.line() { gap * 0.5 } else { (gap / SECTION_GAP) * gap_scale }
+        }
+        None => bot + tail_pad,
+    }
+}
+
 /// Exhaustive partition of `(-∞, +∞)` into drop candidates for `carried` at content `y`.
 fn zone_at(layout: &Layout, style: SectionStyle, carried: &[String], y: f32) -> Option<Drop> {
     let blocks = &layout.blocks;
-    if blocks.is_empty() {
-        return None;
-    }
+    if blocks.is_empty() { return None; }
     for (n, block) in blocks.iter().enumerate() {
         let next = blocks.get(n + 1);
         match block {
@@ -498,70 +431,49 @@ fn zone_at(layout: &Layout, style: SectionStyle, carried: &[String], y: f32) -> 
                     Some(next_block @ BlockPos::Section { .. }) => next_block.visual_span(style)[0] - 4.5,
                     None => f32::INFINITY,
                 };
-                if y < end {
-                    let mid = (r.pill[0] + r.pill[1]) * 0.5;
-                    return Some(if y < mid { Drop::Before(r.uid.clone()) } else { Drop::After(r.uid.clone()) });
-                }
+                if y < end { return Some(row_drop(r, y)); }
             }
             BlockPos::Section { id, collapsed, members, head, rows, .. } => {
-                let before_sec_end = head[0] + if *collapsed { 4.0 } else { 7.5 };
-                if y < before_sec_end {
+                if y < head[0] + if *collapsed { 4.0 } else { 7.5 } {
                     return Some(Drop::BeforeSection(id.clone()));
                 }
+                let bot = block.visual_span(style)[1];
                 if *collapsed {
-                    let col_bot = block.visual_span(style)[1];
-                    let into_end = match next {
-                        Some(BlockPos::Tab(nr)) => (col_bot + nr.pill[0]) * 0.5,
-                        Some(next_block @ BlockPos::Section { .. }) => {
-                            let gap = next_block.visual_span(style)[0] - col_bot;
-                            col_bot + if style.line() { gap * 0.5 } else { (gap / SECTION_GAP) * 3.5 }
-                        }
-                        None => col_bot + 6.0,
-                    };
-                    if y < into_end {
+                    if y < section_end(bot, next, style, 3.5, 6.0) {
                         return Some(Drop::Into { id: id.clone(), prepend: false });
                     }
-                    if next.is_none() {
-                        return Some(Drop::End);
-                    }
+                    if next.is_none() { return Some(Drop::End); }
                     continue;
                 }
                 let from_this = carried.iter().all(|u| members.contains(u));
                 let stay: Vec<&RowPos> = rows.iter().filter(|r| !carried.contains(&r.uid)).collect();
-                let head_end = rows.first().map_or(head[1] + 2.0, |r| r.pill[0]);
-                if y < head_end {
-                    return if from_this {
-                        stay.first().map(|r| Drop::Before(r.uid.clone()))
-                    } else {
-                        Some(Drop::Into { id: id.clone(), prepend: true })
-                    };
+                if y < rows.first().map_or(head[1] + 2.0, |r| r.pill[0]) {
+                    return if from_this { stay.first().map(|r| Drop::Before(r.uid.clone())) } else { Some(Drop::Into { id: id.clone(), prepend: true }) };
                 }
-                let bot = block.visual_span(style)[1];
-                let sec_end = match next {
-                    Some(BlockPos::Tab(nr)) => (bot + nr.pill[0]) * 0.5,
-                    Some(next_block @ BlockPos::Section { .. }) => {
-                        let gap = next_block.visual_span(style)[0] - bot;
-                        bot + if style.line() { gap * 0.5 } else { (gap / SECTION_GAP) * 4.5 }
-                    }
-                    None => bot + 9.0,
-                };
+                let sec_end = section_end(bot, next, style, 4.5, 9.0);
                 if y < sec_end {
                     for (k, r) in rows.iter().enumerate() {
                         let r_end = rows.get(k + 1).map_or(sec_end, |nr| (r.pill[1] + nr.pill[0]) * 0.5);
-                        if y < r_end {
-                            let mid = (r.pill[0] + r.pill[1]) * 0.5;
-                            return Some(if y < mid { Drop::Before(r.uid.clone()) } else { Drop::After(r.uid.clone()) });
-                        }
+                        if y < r_end { return Some(row_drop(r, y)); }
                     }
                     return None;
                 }
-                if next.is_none() {
-                    return Some(Drop::End);
-                }
+                if next.is_none() { return Some(Drop::End); }
             }
         }
     }
     Some(Drop::End)
+}
+
+fn record_tab_shift(after: &Layout, r: &RowPos, out: &mut HashMap<String, f32>) -> bool {
+    if let Some(ar) = after.tab(&r.uid) {
+        let d = ar.slot_top - r.slot_top;
+        if d.abs() > 0.01 {
+            out.insert(r.uid.clone(), d);
+            return true;
+        }
+    }
+    false
 }
 
 fn tab_shifts(before: &Layout, after: &Layout, carried: &[String], drop: &Drop) -> Shifts {
@@ -569,15 +481,7 @@ fn tab_shifts(before: &Layout, after: &Layout, carried: &[String], drop: &Drop) 
     let mut any_moved = false;
     for b in &before.blocks {
         match b {
-            BlockPos::Tab(r) if !carried.contains(&r.uid) => {
-                if let Some(ar) = after.tab(&r.uid) {
-                    let d = ar.slot_top - r.slot_top;
-                    if d.abs() > 0.01 {
-                        out.tabs.insert(r.uid.clone(), d);
-                        any_moved = true;
-                    }
-                }
-            }
+            BlockPos::Tab(r) if !carried.contains(&r.uid) => any_moved |= record_tab_shift(after, r, &mut out.tabs),
             BlockPos::Section { id, head, rows, .. } => {
                 match after.head_top(id) {
                     Some(ah) => {
@@ -588,21 +492,13 @@ fn tab_shifts(before: &Layout, after: &Layout, carried: &[String], drop: &Drop) 
                         }
                         if let Some(ab) = after.block_span(id) {
                             let ed = ab[1] - b.span()[1];
-                            if ed.abs() > 0.01 {
-                                out.ends.insert(id.clone(), ed);
-                            }
+                            if ed.abs() > 0.01 { out.ends.insert(id.clone(), ed); }
                         }
                     }
                     None => out.dissolve_heads.push(id.clone()),
                 }
                 for r in rows.iter().filter(|r| !carried.contains(&r.uid)) {
-                    if let Some(ar) = after.tab(&r.uid) {
-                        let d = ar.slot_top - r.slot_top;
-                        if d.abs() > 0.01 {
-                            out.tabs.insert(r.uid.clone(), d);
-                            any_moved = true;
-                        }
-                    }
+                    any_moved |= record_tab_shift(after, r, &mut out.tabs);
                 }
             }
             BlockPos::Tab(_) => {}
@@ -618,20 +514,11 @@ fn section_shifts(before: &Layout, after: &Layout, dragged_id: &str) -> Shifts {
     let mut out = Shifts::default();
     for b in &before.blocks {
         match b {
-            BlockPos::Tab(r) => {
-                if let Some(ar) = after.tab(&r.uid) {
-                    let d = ar.slot_top - r.slot_top;
-                    if d.abs() > 0.01 {
-                        out.tabs.insert(r.uid.clone(), d);
-                    }
-                }
-            }
+            BlockPos::Tab(r) => { record_tab_shift(after, r, &mut out.tabs); }
             BlockPos::Section { id, block, .. } if id != dragged_id => {
                 if let Some(ab) = after.block_span(id) {
                     let d = ab[0] - block[0];
-                    if d.abs() > 0.01 {
-                        out.blocks.insert(id.clone(), d);
-                    }
+                    if d.abs() > 0.01 { out.blocks.insert(id.clone(), d); }
                 }
             }
             BlockPos::Section { .. } => {}
@@ -690,7 +577,7 @@ impl DragState {
     }
 
     pub fn multi_dragging(&self) -> bool {
-        matches!(self, DragState::Pending { uids, .. } | DragState::Dragging { uids, .. } if uids.len() > 1)
+        matches!(self, DragState::Pending { spec: TabDragSpec { uids, .. }, .. } | DragState::Dragging { uids, .. } if uids.len() > 1)
     }
 
     pub fn drop(&self) -> Option<&Drop> {

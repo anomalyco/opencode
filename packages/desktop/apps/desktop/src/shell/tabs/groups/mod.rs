@@ -105,15 +105,33 @@ fn state_mut(s: &mut App) -> &mut TabGroupsState {
     s.kernel.slots.get_mut(&TAB_GROUPS)
 }
 
+#[inline]
+fn untracked(s: &App) -> &TabGroupsState {
+    s.kernel.slots.untracked(&TAB_GROUPS)
+}
+
+#[inline]
+fn layout(s: &App) -> &GroupLayout {
+    s.kernel.slots.untracked(&LAYOUT)
+}
+
+fn tab_keys(s: &App) -> Vec<String> {
+    s.tabs.iter().map(tab_key).collect()
+}
+
+fn current_ver(s: &App) -> (u64, u64, u64, u64) {
+    (rune::Tracked::version(&s.route), rune::Tracked::version(&s.tabs), rune::Tracked::version(&s.sessions), s.checkout.version())
+}
+
 pub fn torn_out(s: &App) -> bool {
-    s.kernel.slots.untracked(&LAYOUT).tearing.get()
+    layout(s).tearing.get()
 }
 
 /// Clears any stale horizontal tear-out flag (and restores a torn-out preview window) when a
 /// fresh press begins or the window loses focus.
 pub fn cancel_tab_tear(s: &mut App) {
     if torn_out(s) {
-        s.kernel.slots.untracked(&LAYOUT).tearing.set(false);
+        layout(s).tearing.set(false);
         s.tear_back();
     }
 }
@@ -152,13 +170,11 @@ fn auto_stamp(s: &App) -> AutoStamp {
 
 fn store_auto_stamp(s: &App, stamp: AutoStamp) {
     let active = crate::servers::runtime::active(s);
-    let mut slot = s.kernel.slots.untracked(&LAYOUT).seen_auto.borrow_mut();
+    let mut slot = layout(s).seen_auto.borrow_mut();
     match slot.as_mut() {
         Some((prev, prev_active)) => {
             *prev = stamp;
-            if prev_active != active {
-                *prev_active = active.clone();
-            }
+            if prev_active != active { *prev_active = active.clone(); }
         }
         None => *slot = Some((stamp, active.clone())),
     }
@@ -168,10 +184,8 @@ fn store_auto_stamp(s: &App, stamp: AutoStamp) {
 /// `ServerStamp` in the untracked `LAYOUT` slot.
 pub fn servers(s: &App) -> usize {
     let stamp = server_stamp(s);
-    let cache = &s.kernel.slots.untracked(&LAYOUT).visible_servers;
-    if let Some((seen, count)) = cache.get()
-        && seen == stamp
-    {
+    let cache = &layout(s).visible_servers;
+    if let Some((seen, count)) = cache.get() && seen == stamp {
         return count;
     }
     let all = crate::servers::registry::list(s);
@@ -179,8 +193,7 @@ pub fn servers(s: &App) -> usize {
         0
     } else {
         let hidden = crate::projects::home::hidden();
-        let shown = all.iter().filter(|e| !hidden.contains(&e.key())).count();
-        if shown > 0 { shown } else { 1 }
+        all.iter().filter(|e| !hidden.contains(&e.key())).count().max(1)
     };
     cache.set(Some((stamp, count)));
     count
@@ -194,19 +207,16 @@ pub fn effective_mode(s: &App) -> Mode {
 pub fn restore(s: &mut App) {
     let ns = opencode_storage::window_namespace(&s.window.id);
     let doc = crate::storage::json(&ns, ROW).map(|v| Doc::from_json(&v)).unwrap_or_default();
-    let keys: Vec<String> = s.tabs.iter().map(tab_key).collect();
-    let cur = s.current_tab();
-    let tabs_ver = rune::Tracked::version(&s.tabs);
-    let cur_ver = (rune::Tracked::version(&s.route), tabs_ver, rune::Tracked::version(&s.sessions), s.checkout.version());
+    let (keys, cur, tabs_ver, cur_ver) = (tab_keys(s), s.current_tab(), rune::Tracked::version(&s.tabs), current_ver(s));
     let st = state_mut(s);
     st.doc = doc;
     st.seen_tabs = keys;
     st.seen_current = cur;
-    let layout = s.kernel.slots.untracked(&LAYOUT);
-    layout.seen_tabs_ver.set(Some(tabs_ver));
-    layout.seen_current_ver.set(Some(cur_ver));
-    *layout.seen_auto.borrow_mut() = None;
-    layout.visible_servers.set(None);
+    let l = layout(s);
+    l.seen_tabs_ver.set(Some(tabs_ver));
+    l.seen_current_ver.set(Some(cur_ver));
+    *l.seen_auto.borrow_mut() = None;
+    l.visible_servers.set(None);
 }
 
 fn save(s: &App) {
@@ -227,28 +237,23 @@ pub fn tab_key(t: &Tab) -> String {
 pub fn metas(s: &App) -> Vec<Meta> {
     let servers = crate::servers::registry::list(s);
     let label = |key: &opencode_kit::servers::ServerKey| {
-        servers
-            .iter()
-            .find(|e| e.key() == *key)
+        servers.iter().find(|e| e.key() == *key)
             .map_or_else(|| crate::servers::runtime::label(key), |e| crate::servers::registry::label(&e.conn))
     };
-    s.tabs
-        .iter()
-        .map(|t| {
-            let face = crate::view::tab_strip::face(s, t);
-            let project = face.project.or_else(|| if t.is_draft() { s.project_at(&t.directory) } else { None });
-            let dir = (!face.dir.is_empty()).then(|| face.dir.to_owned());
-            Meta {
-                key: tab_key(t),
-                title: face.title,
-                server: t.server.as_str().to_owned(),
-                server_label: label(&t.server),
-                project_id: project.map(|p| p.id.clone()),
-                project_name: project.map(|p| p.name.clone()).or_else(|| dir.as_deref().map(folder_name)),
-                directory: dir,
-            }
-        })
-        .collect()
+    s.tabs.iter().map(|t| {
+        let face = crate::view::tab_strip::face(s, t);
+        let project = face.project.or_else(|| t.is_draft().then(|| s.project_at(&t.directory)).flatten());
+        let dir = (!face.dir.is_empty()).then(|| face.dir.to_owned());
+        Meta {
+            key: tab_key(t),
+            title: face.title,
+            server: t.server.as_str().to_owned(),
+            server_label: label(&t.server),
+            project_id: project.map(|p| p.id.clone()),
+            project_name: project.map(|p| p.name.clone()).or_else(|| dir.as_deref().map(folder_name)),
+            directory: dir,
+        }
+    }).collect()
 }
 
 fn folder_name(dir: &str) -> String {
@@ -267,27 +272,19 @@ pub fn groups(s: &App, items: &[Meta]) -> Option<Vec<Group>> {
     Some(built)
 }
 
+fn groups_for(s: &App) -> Option<Vec<Group>> {
+    let items = metas(s);
+    groups(s, &items)
+}
+
 /// Visible tab UIDs from already-computed `list` in exact visual grouped order.
 pub fn visible_uids_from(s: &App, list: &[Group]) -> Vec<String> {
-    let mut out = Vec::new();
-    for g in list {
-        for &idx in &g.visible {
-            if let Some(t) = s.tabs.get(idx) {
-                out.push(t.uid());
-            }
-        }
-    }
-    out
+    list.iter().flat_map(|g| g.visible.iter()).filter_map(|&idx| s.tabs.get(idx).map(Tab::uid)).collect()
 }
 
 /// Visible tab UIDs in exact visual grouped order (for `nav_order()`, ⌘1–9, and `#63089` hints).
 pub fn visible_uids(s: &App) -> Option<Vec<String>> {
-    if !on(s) {
-        return None;
-    }
-    let items = metas(s);
-    let list = groups(s, &items)?;
-    Some(visible_uids_from(s, &list))
+    on(s).then(|| groups_for(s).map(|list| visible_uids_from(s, &list))).flatten()
 }
 
 /// Next visible tab UID when closing `uid` while grouped side tabs are active (`closeTab`,
@@ -315,18 +312,14 @@ fn project_seed<'a>(s: &'a App, t: &'a Tab) -> &'a str {
 }
 
 fn has_unremembered_auto_group(s: &App) -> bool {
-    let st = s.kernel.slots.untracked(&TAB_GROUPS);
-    if !st.filter.text.trim().is_empty() {
-        return false;
-    }
+    let st = untracked(s);
+    if !st.filter.text.trim().is_empty() { return false; }
     let mode = model::effective_mode(st.doc.mode, servers(s));
+    if mode == Mode::None { return false; }
     let known = |prefix: &str, seed: &str| {
         st.doc.group_order.iter().any(|k| k.strip_prefix(prefix) == Some(seed))
             && st.doc.colors.keys().any(|k| k.strip_prefix(prefix) == Some(seed))
     };
-    if mode == Mode::None {
-        return false;
-    }
     let hidden = crate::projects::home::hidden();
     let visible = |t: &Tab| hidden.is_empty() || !hidden.contains(&t.server) || s.tab_visible(t);
     match mode {
@@ -339,32 +332,21 @@ fn has_unremembered_auto_group(s: &App) -> bool {
 /// Records the position and default color of any newly visible automatic group (`rememberAutoGroups`,
 /// #65165), gated behind an untracked version stamp so steady-state frames allocate nothing.
 pub fn remember_auto(s: &mut App) -> bool {
-    if !on(s) {
-        return false;
-    }
+    if !on(s) { return false; }
     let stamp = auto_stamp(s);
     let active = crate::servers::runtime::active(s);
-    let seen = s.kernel.slots.untracked(&LAYOUT).seen_auto.borrow();
-    if seen.as_ref().is_some_and(|(st, act)| *st == stamp && act == active) {
-        return false;
-    }
-    drop(seen);
+    let already_seen = layout(s).seen_auto.borrow().as_ref().is_some_and(|(st, act)| *st == stamp && act == active);
+    if already_seen { return false; }
     if !has_unremembered_auto_group(s) {
         store_auto_stamp(s, stamp);
         return false;
     }
-    let items = metas(s);
-    let remembered = groups(s, &items).and_then(|gs| model::remember_auto_groups(&gs, &s.kernel.slots.untracked(&TAB_GROUPS).doc));
-    let Some((group_order, colors)) = remembered else {
+    let Some((group_order, colors)) = groups_for(s).and_then(|gs| model::remember_auto_groups(&gs, &untracked(s).doc)) else {
         store_auto_stamp(s, stamp);
         return false;
     };
-    update(s, |d| {
-        d.group_order = group_order;
-        d.colors = colors;
-    });
-    let after = auto_stamp(s);
-    store_auto_stamp(s, after);
+    update(s, |d| { d.group_order = group_order; d.colors = colors; });
+    store_auto_stamp(s, auto_stamp(s));
     true
 }
 
@@ -381,27 +363,25 @@ pub fn reorder(s: &mut App, keys: &[String]) {
 /// Immediately keeps manual group tabs contiguous in `s.tabs` so visual order and `Mod+1..9` /
 /// `Close tabs below` never diverge after `assign`, `create`, or switching to `Mode::None`.
 fn canonicalize_now(s: &mut App) {
-    if effective_mode(s) != Mode::None {
-        return;
-    }
-    let keys: Vec<String> = s.tabs.iter().map(tab_key).collect();
+    if effective_mode(s) != Mode::None { return; }
+    let keys = tab_keys(s);
     let (has_groups, canonical) = {
         let doc = &state(s).doc;
         (!doc.manual_groups.is_empty(), model::canonical_order(&keys, &doc.manual_assignments))
     };
     if has_groups && canonical != keys {
         reorder(s, &canonical);
-        state_mut(s).seen_tabs = s.tabs.iter().map(tab_key).collect();
+        state_mut(s).seen_tabs = tab_keys(s);
     }
 }
 
 fn prune_rects(s: &App, keys: &[String]) {
-    let mut rects = s.kernel.slots.untracked(&LAYOUT).rects.borrow_mut();
+    let mut rects = layout(s).rects.borrow_mut();
     if !on(s) {
         if !rects.is_empty() { rects.clear(); rects.shrink_to_fit(); }
         return;
     }
-    let gs = groups(s, &metas(s));
+    let gs = groups_for(s);
     rects.retain(|k, _| {
         k == "list"
             || k.strip_prefix("tab:").is_some_and(|tk| keys.iter().any(|x| x == tk))
@@ -417,26 +397,15 @@ fn poll(s: &mut App, now: f64, tx: &mut Tx) -> bool {
     if !on(s) {
         prune_rects(s, &[]);
         cancel_tab_tear(s);
-        let (has_drag, has_rename) = {
-            let u = s.kernel.slots.untracked(&TAB_GROUPS);
-            (!matches!(u.drag, drag::State::Idle), !matches!(u.rename, Rename::Idle))
-        };
-        if has_drag {
-            state_mut(s).drag = drag::State::Idle;
-            changed = true;
-        }
-        if has_rename {
-            rename_step(s, RenameEvent::Done, tx);
-            changed = true;
-        }
+        let (has_drag, has_rename) = (!matches!(untracked(s).drag, drag::State::Idle), !matches!(untracked(s).rename, Rename::Idle));
+        if has_drag { state_mut(s).drag = drag::State::Idle; changed = true; }
+        if has_rename { rename_step(s, RenameEvent::Done, tx); changed = true; }
         // When disabled, never reorder tabs, prune saved state, or dirty steady-state frames.
-        if !s.settings.tab_groups() {
-            return changed;
-        }
+        if !s.settings.tab_groups() { return changed; }
     }
 
     // 220 ms combine-tabs dwell timer.
-    if let Some(due) = s.kernel.slots.untracked(&TAB_GROUPS).drag.dwell_due() {
+    if let Some(due) = untracked(s).drag.dwell_due() {
         if now >= due {
             drag_step(s, drag::Event::Tick { now }, tx);
             changed = true;
@@ -446,34 +415,24 @@ fn poll(s: &mut App, now: f64, tx: &mut Tx) -> bool {
     }
 
     let tabs_ver = rune::Tracked::version(&s.tabs);
-    if s.kernel.slots.untracked(&LAYOUT).seen_tabs_ver.get() != Some(tabs_ver) {
-        let keys: Vec<String> = s.tabs.iter().map(tab_key).collect();
-        if keys != s.kernel.slots.untracked(&TAB_GROUPS).seen_tabs {
-            let prev_seen = s.kernel.slots.untracked(&TAB_GROUPS).seen_tabs.clone();
-            let reconciled = model::reconcile(
-                &prev_seen,
-                &keys,
-                &s.kernel.slots.untracked(&TAB_GROUPS).doc.manual_assignments,
-            );
+    if layout(s).seen_tabs_ver.get() != Some(tabs_ver) {
+        let keys = tab_keys(s);
+        if keys != untracked(s).seen_tabs {
+            let prev_seen = untracked(s).seen_tabs.clone();
+            let reconciled = model::reconcile(&prev_seen, &keys, &untracked(s).doc.manual_assignments);
             history::note_promotions(s, &prev_seen, &keys);
             state_mut(s).seen_tabs = keys.clone();
             changed = true;
             if let Some(assignments) = reconciled {
-                update(s, |d| {
-                    d.manual_assignments = assignments;
-                    history::prune_manual_meta(d);
-                });
+                update(s, |d| { d.manual_assignments = assignments; history::prune_manual_meta(d); });
             }
-            if on(s) {
-                canonicalize_now(s);
-            }
+            if on(s) { canonicalize_now(s); }
         }
         prune_rects(s, &keys);
-        let after_tabs_ver = rune::Tracked::version(&s.tabs);
-        s.kernel.slots.untracked(&LAYOUT).seen_tabs_ver.set(Some(after_tabs_ver));
+        layout(s).seen_tabs_ver.set(Some(rune::Tracked::version(&s.tabs)));
     }
 
-    let focused = match &s.kernel.slots.untracked(&TAB_GROUPS).rename {
+    let focused = match &untracked(s).rename {
         Rename::Arming { field, .. } => Some(field.focused),
         Rename::Editing { field, .. } if !field.focused => Some(false),
         Rename::Editing { .. } | Rename::Idle => None,
@@ -483,28 +442,22 @@ fn poll(s: &mut App, now: f64, tx: &mut Tx) -> bool {
         changed = true;
     }
 
-    let cur_ver = (rune::Tracked::version(&s.route), rune::Tracked::version(&s.tabs), rune::Tracked::version(&s.sessions), s.checkout.version());
-    if s.kernel.slots.untracked(&LAYOUT).seen_current_ver.get() != Some(cur_ver) {
+    let cur_ver = current_ver(s);
+    if layout(s).seen_current_ver.get() != Some(cur_ver) {
         let current = s.current_tab();
-        if s.kernel.slots.untracked(&TAB_GROUPS).seen_current != current {
+        if untracked(s).seen_current != current {
             state_mut(s).seen_current = current.clone();
-            if on(s) {
-                expand_current(s, current.as_deref());
-            }
+            if on(s) { expand_current(s, current.as_deref()); }
             changed = true;
         }
-        s.kernel.slots.untracked(&LAYOUT).seen_current_ver.set(Some(cur_ver));
+        layout(s).seen_current_ver.set(Some(cur_ver));
     }
-    if remember_auto(s) {
-        changed = true;
-    }
-    changed
+    changed | remember_auto(s)
 }
 
 fn expand_current(s: &mut App, current: Option<&str>) {
     let Some(at) = current.and_then(|uid| s.tabs.iter().position(|t| t.uid() == uid)) else { return };
-    let items = metas(s);
-    let owner = groups(s, &items).into_iter().flatten().find(|g| g.collapsed && g.all.contains(&at)).map(|g| g.key);
+    let owner = groups_for(s).into_iter().flatten().find(|g| g.collapsed && g.all.contains(&at)).map(|g| g.key);
     if let Some(key) = owner {
         update(s, |d| { d.collapsed.insert(key, false); history::prune_manual_meta(d); });
     }
@@ -519,19 +472,21 @@ pub fn toggle_collapsed(s: &mut App, key: &str) {
     });
 }
 
+fn record_group_edit(s: &mut App, key: &str) {
+    if effective_mode(s) == Mode::None && key.starts_with("manual:") {
+        push_undo(s, false);
+    } else {
+        history::clear_redo(s);
+    }
+}
+
 pub fn rename(s: &mut App, key: &str, name: String) {
     if state(s).rename.editing(key).is_none() {
         let differs = match key.strip_prefix("manual:") {
             Some(id) => state(s).doc.manual_groups.iter().any(|g| g.id == id && g.name != name),
             None => state(s).doc.overrides.get(key).and_then(|o| o.name.as_deref()) != Some(name.as_str()),
         };
-        if differs {
-            if effective_mode(s) == Mode::None && key.starts_with("manual:") {
-                push_undo(s, false);
-            } else {
-                history::clear_redo(s);
-            }
-        }
+        if differs { record_group_edit(s, key); }
     }
     update(s, |d| match key.strip_prefix("manual:") {
         Some(id) => d.manual_groups.iter_mut().filter(|g| g.id == id).for_each(|g| g.name = name.clone()),
@@ -544,14 +499,8 @@ pub fn recolor(s: &mut App, key: &str, color: Color) {
         Some(id) => state(s).doc.manual_groups.iter().any(|g| g.id == id && g.color != color),
         None => state(s).doc.overrides.get(key).and_then(|o| o.color) != Some(color),
     };
-    if !differs {
-        return;
-    }
-    if effective_mode(s) == Mode::None && key.starts_with("manual:") {
-        push_undo(s, false);
-    } else {
-        history::clear_redo(s);
-    }
+    if !differs { return; }
+    record_group_edit(s, key);
     update(s, |d| match key.strip_prefix("manual:") {
         Some(id) => d.manual_groups.iter_mut().filter(|g| g.id == id).for_each(|g| g.color = color),
         None => d.overrides.entry(key.to_owned()).or_default().color = Some(color),
@@ -606,69 +555,51 @@ pub fn ungroup(s: &mut App, id: &str) {
 }
 
 pub fn close(s: &mut App, key: &str, tx: &mut Tx) {
-    let items = metas(s);
-    let Some(group) = groups(s, &items).into_iter().flatten().find(|g| g.key == key) else { return };
+    let Some(group) = groups_for(s).into_iter().flatten().find(|g| g.key == key) else { return };
     let uids: Vec<String> = match group.manual_id() {
-        Some(id) => s
-            .tabs
-            .iter()
+        Some(id) => s.tabs.iter()
             .filter(|t| s.tab_visible(t) && state(s).doc.manual_assignments.get(&tab_key(t)).map(String::as_str) == Some(id))
-            .map(Tab::uid)
-            .collect(),
+            .map(Tab::uid).collect(),
         None => group.all.iter().filter_map(|&i| s.tabs.get(i).map(Tab::uid)).collect(),
     };
     s.close_tabs_bulk(&uids, tx);
 }
 
 pub fn set_mode(s: &mut App, mode: Mode) {
-    if state(s).doc.mode != mode {
-        history::clear_redo(s);
-    }
+    if state(s).doc.mode != mode { history::clear_redo(s); }
     update(s, |d| d.mode = mode);
-    if mode == Mode::None {
-        canonicalize_now(s);
-    } else {
-        remember_auto(s);
-    }
+    if mode == Mode::None { canonicalize_now(s); } else { remember_auto(s); }
 }
 
 pub fn drag_step(s: &mut App, event: drag::Event, tx: &mut Tx) {
     match drag::step(&mut state_mut(s).drag, event) {
-        drag::Effect::None => {}
+        drag::Effect::None | drag::Effect::Click => {}
         drag::Effect::Redraw { wake_after } => {
             tx.animated();
-            if let Some(d) = wake_after {
-                tx.wake_after(d);
-            }
+            if let Some(d) = wake_after { tx.wake_after(d); }
         }
-        drag::Effect::Click => {}
         drag::Effect::Commit { blocks, intent } => {
             tx.animated();
-            let all: Vec<String> = s.tabs.iter().map(tab_key).collect();
+            let all = tab_keys(s);
             let c = drag::commit(&all, &state(s).doc, &blocks, &intent, &crate::windows::store::new_id, &unnamed);
-            let changed = c.manual_groups != state(s).doc.manual_groups
-                || c.manual_assignments != state(s).doc.manual_assignments
-                || c.group_order != state(s).doc.group_order
-                || c.collapsed != state(s).doc.collapsed
-                || c.tabs != all;
+            let doc = &state(s).doc;
+            let changed = c.manual_groups != doc.manual_groups || c.manual_assignments != doc.manual_assignments
+                || c.group_order != doc.group_order || c.collapsed != doc.collapsed || c.tabs != all;
             if changed {
                 if effective_mode(s) == Mode::None || c.mode == Mode::None {
-                    let before_count = state(s).doc.manual_groups.len();
-                    push_undo(s, c.manual_groups.len() > before_count);
+                    let created = c.manual_groups.len() > state(s).doc.manual_groups.len();
+                    push_undo(s, created);
                 } else {
                     history::clear_redo(s);
                 }
             }
             update(s, |d| {
-                d.mode = c.mode;
-                d.group_order = c.group_order;
-                d.collapsed = c.collapsed;
-                d.manual_groups = c.manual_groups;
-                d.manual_assignments = c.manual_assignments;
+                (d.mode, d.group_order, d.collapsed, d.manual_groups, d.manual_assignments) =
+                    (c.mode, c.group_order, c.collapsed, c.manual_groups, c.manual_assignments);
                 history::prune_manual_meta(d);
             });
             reorder(s, &c.tabs);
-            state_mut(s).seen_tabs = s.tabs.iter().map(tab_key).collect();
+            state_mut(s).seen_tabs = tab_keys(s);
         }
     }
 }
@@ -687,19 +618,14 @@ pub fn handle_tab_tear(s: &mut App, uid: &str, tab_index: usize, d: &rune::Drag,
             false
         }
         rune::Phase::Move if now_tearing || was_tearing => {
-            if now_tearing && !was_tearing {
-                state_mut(s).drag = drag::State::Idle;
-                s.kernel.slots.untracked(&LAYOUT).tearing.set(true);
-            }
-            if !now_tearing && was_tearing {
-                s.kernel.slots.untracked(&LAYOUT).tearing.set(false);
-            }
+            if now_tearing && !was_tearing { state_mut(s).drag = drag::State::Idle; }
+            layout(s).tearing.set(now_tearing);
             let mv = TabTearMove { id: uid.to_owned(), index: tab_index, torn: now_tearing, grab: [16.0, 14.0], window_point: d.window_point(), screen_point: d.screen_point() };
             s.tear_move(mv, tx);
             true
         }
         rune::Phase::Up if was_tearing => {
-            s.kernel.slots.untracked(&LAYOUT).tearing.set(false);
+            layout(s).tearing.set(false);
             if d.cancelled() {
                 s.tear_back();
             } else {
@@ -727,14 +653,8 @@ pub fn tab_press(s: &mut App, uid: &str, tx: &mut Tx) {
 
 pub fn rename_step(s: &mut App, event: RenameEvent<'_>, tx: &mut Tx) {
     if let RenameEvent::Start { group, .. } = &event {
-        if !matches!(state(s).rename, Rename::Idle) {
-            history::drop_noop_undo(s);
-        }
-        if effective_mode(s) == Mode::None && group.starts_with("manual:") {
-            push_undo(s, false);
-        } else {
-            history::clear_redo(s);
-        }
+        if !matches!(state(s).rename, Rename::Idle) { history::drop_noop_undo(s); }
+        record_group_edit(s, group);
     }
     let was_editing = !matches!(state(s).rename, Rename::Idle);
     match state_mut(s).rename.step(event) {

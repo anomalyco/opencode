@@ -111,6 +111,12 @@ pub fn ungroup(s: &mut App, uids: &[String]) {
     clear_selection(s);
 }
 
+fn full_tab_order(s: &App, unpinned_order: Vec<String>) -> Vec<String> {
+    let mut full: Vec<String> = s.tabs.iter().filter(|t| crate::tabs::pins::holds(s, t)).map(Tab::uid).collect();
+    full.extend(unpinned_order);
+    full
+}
+
 /// The list's top level changed by `f` over all open unpinned tabs (preserving `coming` and
 /// hidden-server tabs), then saved: the sections, and the tabs in canonical order (keeping pinned
 /// tabs ahead in their relative order).
@@ -118,8 +124,7 @@ fn rearrange(s: &mut App, f: impl FnOnce(&mut Vec<Item>)) {
     let mut items = canonical_items(s);
     f(&mut items);
     let (doc, unpinned_order) = model::split(items);
-    let mut full: Vec<String> = s.tabs.iter().filter(|t| crate::tabs::pins::holds(s, t)).map(Tab::uid).collect();
-    full.extend(unpinned_order);
+    let full = full_tab_order(s, unpinned_order);
     update(s, |d| *d = doc);
     arrange_tabs(s, &full, true);
 }
@@ -172,14 +177,59 @@ pub fn header_press(s: &mut App, id: &str, tx: &mut Tx) {
     }
 }
 
+fn move_or_up_event(s: &App, d: &Drag, now: f64, reduced_motion: bool, section: bool, tx: &mut Tx) -> drag::Event {
+    match d.phase {
+        Phase::Move => {
+            let active = if section {
+                matches!(state(s).drag, drag::DragState::DraggingSection { .. })
+            } else {
+                matches!(state(s).drag, drag::DragState::Dragging { .. })
+            };
+            if active { auto_scroll(s, d, tx); }
+            let (dy, scroll_y, viewport) = (d.dy, scroll_offset(s), viewport_bounds(s));
+            if section {
+                drag::Event::MoveSection { dy, scroll_y, viewport, reduced_motion }
+            } else {
+                drag::Event::Move { dy, scroll_y, viewport, reduced_motion }
+            }
+        }
+        Phase::Up if d.cancelled() => {
+            reset_auto_scroll(s);
+            drag::Event::Cancel { now, reduced_motion }
+        }
+        Phase::Up | Phase::Down => {
+            reset_auto_scroll(s);
+            drag::Event::Up { on_self: on_element(s, d), now, reduced_motion }
+        }
+    }
+}
+
+fn apply_drag_step(s: &mut App, event: drag::Event, was_active: bool, d: &Drag, tx: &mut Tx) {
+    match drag::step(&mut state_mut(s).drag, event) {
+        drag::Effect::None | drag::Effect::Click => {}
+        drag::Effect::Redraw => {
+            if !was_active && state(s).drag.is_active() { auto_scroll(s, d, tx); }
+            tx.animated();
+        }
+        drag::Effect::Commit { uids, drop } => {
+            tx.animated();
+            land(s, &uids, &drop);
+        }
+        drag::Effect::Reorder { id, to } => {
+            tx.animated();
+            reorder_section(s, &id, to);
+        }
+    }
+}
+
+fn wake_if_landing(s: &App, tx: &mut Tx) {
+    if let Some(until) = state(s).drag.land_due() { tx.wake_at(until); }
+}
+
 /// A drag on section `id`'s header: past 4 points it carries the section to another place.
 pub fn header_drag(s: &mut App, id: &str, d: &mut Drag, tx: &mut Tx) {
-    if tx.button() != PointerButton::Primary {
-        return;
-    }
-    let now = tx.clock();
-    let reduced_motion = *s.appearance_state.reduced_motion;
-    let was_active = state(s).drag.is_active();
+    if tx.button() != PointerButton::Primary { return; }
+    let (now, reduced_motion, was_active) = (tx.clock(), *s.appearance_state.reduced_motion, state(s).drag.is_active());
     let style = crate::view::sidebar::sections::look::section_style(s);
     let event = match d.phase {
         Phase::Down if !style.pill_header() && in_end_slot(d) => drag::Event::Ignore,
@@ -193,42 +243,10 @@ pub fn header_drag(s: &mut App, id: &str, d: &mut Drag, tx: &mut Tx) {
                 touch: session_view::style::touch_controls(),
             }
         }
-        Phase::Move => {
-            if matches!(state(s).drag, drag::DragState::DraggingSection { .. }) {
-                auto_scroll(s, d, tx);
-            }
-            drag::Event::MoveSection {
-                dy: d.dy,
-                scroll_y: scroll_offset(s),
-                viewport: viewport_bounds(s),
-                reduced_motion,
-            }
-        }
-        Phase::Up if d.cancelled() => {
-            reset_auto_scroll(s);
-            drag::Event::Cancel { now, reduced_motion }
-        }
-        Phase::Up => {
-            reset_auto_scroll(s);
-            drag::Event::Up { on_self: on_element(s, d), now, reduced_motion }
-        }
+        Phase::Move | Phase::Up => move_or_up_event(s, d, now, reduced_motion, true, tx),
     };
-    match drag::step(&mut state_mut(s).drag, event) {
-        drag::Effect::None | drag::Effect::Click | drag::Effect::Commit { .. } => {}
-        drag::Effect::Redraw => {
-            if !was_active && state(s).drag.is_active() {
-                auto_scroll(s, d, tx);
-            }
-            tx.animated();
-        }
-        drag::Effect::Reorder { id, to } => {
-            tx.animated();
-            reorder_section(s, &id, to);
-        }
-    }
-    if let Some(until) = state(s).drag.land_due() {
-        tx.wake_at(until);
-    }
+    apply_drag_step(s, event, was_active, d, tx);
+    wake_if_landing(s, tx);
 }
 
 /// Whether a header's press is on its end slot (Remove, under the pointer).
@@ -366,9 +384,7 @@ fn resolve_undo_target(s: &App, snap: &UndoSnapshot<Doc>) -> Option<(Doc, Vec<St
         snap.order.iter().enumerate().map(|(i, u)| (u.as_str(), i)).collect();
     unpinned.sort_by_key(|u| rank.get(u.as_str()).copied().unwrap_or(usize::MAX));
     let (canonical_doc, unpinned_order) = model::split(model::items(&doc, &unpinned));
-    let mut full: Vec<String> =
-        s.tabs.iter().filter(|t| crate::tabs::pins::holds(s, t)).map(Tab::uid).collect();
-    full.extend(unpinned_order);
+    let full = full_tab_order(s, unpinned_order);
     let order_same =
         s.tabs.len() == full.len() && s.tabs.iter().zip(&full).all(|(t, u)| t.uid_eq(u));
     if canonical_doc == model::split(canonical_items(s)).0 && order_same {
@@ -644,9 +660,7 @@ pub fn tab_drag(s: &mut App, uid: &str, index: usize, d: &mut Drag, tx: &mut Tx)
             } else {
                 drag::DragState::Idle
             };
-            if let Some(until) = state(s).drag.land_due() {
-                tx.wake_at(until);
-            }
+            wake_if_landing(s, tx);
         } else if crate::tabs::groups::torn_out(s) && drag::step(&mut state_mut(s).drag, drag::Event::Park) == drag::Effect::Redraw {
             reset_auto_scroll(s);
             tx.animated();
@@ -655,7 +669,7 @@ pub fn tab_drag(s: &mut App, uid: &str, index: usize, d: &mut Drag, tx: &mut Tx)
     }
     let pending_horizontal_tap = d.phase == Phase::Up
         && !d.cancelled()
-        && matches!(&state(s).drag, drag::DragState::Pending { lead, .. } if lead == uid)
+        && matches!(&state(s).drag, drag::DragState::Pending { spec, .. } if spec.lead == uid)
         && on_element(s, d)
         && d.dx.abs() > 4.0;
     let was_active = state(s).drag.is_active();
@@ -668,57 +682,20 @@ pub fn tab_drag(s: &mut App, uid: &str, index: usize, d: &mut Drag, tx: &mut Tx)
             let end = crate::view::sidebar::sections::look::section_style(s);
             let grab_y = model::measure(&items, end).tab(uid).map_or(d.start_y, |r| r.pill[0] + d.start_y);
             drag::Event::Down {
-                lead: uid.to_owned(),
-                uids,
-                items,
-                end,
-                grab_y,
-                start_scroll: scroll_offset(s),
+                spec: drag::TabDragSpec { lead: uid.to_owned(), uids, items, end, grab_y, start_scroll: scroll_offset(s) },
                 touch: session_view::style::touch_controls(),
             }
         }
-        Phase::Move => {
-            if matches!(state(s).drag, drag::DragState::Dragging { .. }) {
-                auto_scroll(s, d, tx);
-            }
-            drag::Event::Move {
-                dy: d.dy,
-                scroll_y: scroll_offset(s),
-                viewport: viewport_bounds(s),
-                reduced_motion,
-            }
-        }
-        Phase::Up if d.cancelled() => {
-            reset_auto_scroll(s);
-            drag::Event::Cancel { now, reduced_motion }
-        }
-        Phase::Up => {
-            reset_auto_scroll(s);
-            drag::Event::Up { on_self: on_element(s, d), now, reduced_motion }
-        }
+        Phase::Move | Phase::Up => move_or_up_event(s, d, now, reduced_motion, false, tx),
     };
-    match drag::step(&mut state_mut(s).drag, event) {
-        drag::Effect::None | drag::Effect::Click | drag::Effect::Reorder { .. } => {}
-        drag::Effect::Redraw => {
-            if !was_active && state(s).drag.is_active() {
-                auto_scroll(s, d, tx);
-            }
-            tx.animated();
-        }
-        drag::Effect::Commit { uids, drop } => {
-            tx.animated();
-            land(s, &uids, &drop);
-        }
-    }
+    apply_drag_step(s, event, was_active, d, tx);
     if pending_horizontal_tap {
         tx.instant();
         clear_selection(s);
         open_tab(s, uid, tx);
         state_mut(s).drag = drag::DragState::Dropped { source: uid.to_owned(), settling: None, until: now };
     }
-    if let Some(until) = state(s).drag.land_due() {
-        tx.wake_at(until);
-    }
+    wake_if_landing(s, tx);
 }
 
 /// `uids` land at `drop`: in a section, or anywhere in the list out of one.

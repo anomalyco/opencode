@@ -311,13 +311,34 @@ impl PanelsHost for App {
     }
 }
 
-impl App {
-    pub fn all_panels(&self) -> Vec<PanelRegistration> {
-        all_panels(self)
-    }
+macro_rules! fwd_panels {
+    () => {};
+    ($vis:vis fn $name:ident(&self $(, $arg:ident: $ty:ty)* $(,)?) -> $ret:ty; $($rest:tt)*) => {
+        $vis fn $name(&self $(, $arg: $ty)*) -> $ret { $name(self $(, $arg)*) }
+        fwd_panels!($($rest)*);
+    };
+    ($vis:vis fn $name:ident(&mut self $(, $arg:ident: $ty:ty)* $(,)?) -> $ret:ty; $($rest:tt)*) => {
+        $vis fn $name(&mut self $(, $arg: $ty)*) -> $ret { $name(self $(, $arg)*) }
+        fwd_panels!($($rest)*);
+    };
+    ($vis:vis fn $name:ident(&mut self $(, $arg:ident: $ty:ty)* $(,)?); $($rest:tt)*) => {
+        $vis fn $name(&mut self $(, $arg: $ty)*) { $name(self $(, $arg)*); }
+        fwd_panels!($($rest)*);
+    };
+    ($vis:vis fn $name:ident(&self $(, $arg:ident: $ty:ty)* $(,)?) -> $ret:ty = $mod:ident; $($rest:tt)*) => {
+        $vis fn $name(&self $(, $arg: $ty)*) -> $ret { $mod::$name(self $(, $arg)*) }
+        fwd_panels!($($rest)*);
+    };
+    ($vis:vis fn $name:ident(&mut self $(, $arg:ident: $ty:ty)* $(,)?) = $mod:ident; $($rest:tt)*) => {
+        $vis fn $name(&mut self $(, $arg: $ty)*) { $mod::$name(self $(, $arg)*); }
+        fwd_panels!($($rest)*);
+    };
+}
 
-    pub fn find_panel(&self, plugin: &str) -> Option<PanelRegistration> {
-        find_panel(self, plugin)
+impl App {
+    fwd_panels! {
+        pub fn all_panels(&self) -> Vec<PanelRegistration>;
+        pub fn find_panel(&self, plugin: &str) -> Option<PanelRegistration>;
     }
 
     pub fn active_session_id(&self) -> Option<&str> {
@@ -353,49 +374,15 @@ impl App {
         opencode_kernel::AppEnv::panel_shows(self, sid)
     }
 
-    pub fn side_open(&self) -> bool {
-        side_open(self)
+    fn open_active_review(&mut self) {
+        if let Some(sid) = self.active_session_id().map(str::to_owned) {
+            crate::plugin_host::native::diff::open_review(self, &sid);
+        }
     }
 
-    pub fn side_stored_open(&self) -> bool {
-        side_stored_open(self)
-    }
-
-    pub fn side_mounted(&self) -> bool {
-        side_mounted(self)
-    }
-
-    pub fn dock_placement(&self) -> DockPlacement {
-        PanelsHost::dock_placement(self)
-    }
-
-    pub fn bottom_open(&self) -> bool {
-        bottom_open(self)
-    }
-
-    pub fn bottom_stored_open(&self) -> bool {
-        bottom_stored_open(self)
-    }
-
-    pub fn show_pane_tab<R>(&mut self, tx: &mut Tx, show: impl FnOnce(&mut Self) -> R) -> R {
-        show_pane_tab(self, tx, show)
-    }
-
-    pub fn session_side(&self, session_id: &str) -> Option<&SessionSideState> {
-        session_side(self, session_id)
-    }
-
-    pub fn session_side_mut(&mut self, session_id: &str) -> &mut SessionSideState {
-        session_side_mut(self, session_id)
-    }
-
-    pub fn resolve_side_region(&self) -> Option<Rc<ResolvedRegion>> {
-        resolve_side_region(self)
-    }
-
-    pub fn shown_new_tab(&self, session_id: &str, pane: SessionPane, pane_active: Option<&str>) -> Option<&NewTabEntry> {
-        shown_new_tab(self, session_id, pane, pane_active)
-    }
+    pub fn dock_placement(&self) -> DockPlacement { PanelsHost::dock_placement(self) }
+    pub fn show_pane_tab<R>(&mut self, tx: &mut Tx, show: impl FnOnce(&mut Self) -> R) -> R { show_pane_tab(self, tx, show) }
+    pub fn keeping_keyboard<R>(&mut self, open: impl FnOnce(&mut Self) -> R) -> R { keeping_keyboard(self, open) }
 
     /// A New tab page is drawn in place of the side region's active tab: the tab is still the
     /// strip's active one, but nothing of it shows, so its own keys have nothing to act on.
@@ -403,123 +390,52 @@ impl App {
         self.resolve_side_region().is_some_and(|reg| self.shown_new_tab(&reg.session_id, reg.active_pane, reg.active.as_deref()).is_some())
     }
 
-    pub fn live_new_tabs<'a>(
-        &'a self,
-        session_id: &str,
-        pane: SessionPane,
-        pane_active: Option<&str>,
-    ) -> Vec<&'a NewTabEntry> {
+    pub fn live_new_tabs<'a>(&'a self, session_id: &str, pane: SessionPane, pane_active: Option<&str>) -> Vec<&'a NewTabEntry> {
         live_new_tabs(self, session_id, pane, pane_active)
-    }
-
-    pub fn open_side_new_tab(&mut self, pane: SessionPane) -> String {
-        open_side_new_tab(self, pane)
-    }
-
-    pub fn dismiss_side_new_tab(&mut self, new_id: &str) {
-        dismiss_side_new_tab(self, new_id);
     }
 
     pub fn toggle_side_region(&mut self, tx: &mut Tx) {
         let was_open = self.side_open();
         toggle_side_region(self, tx);
-        if !was_open
-            && self.side_open()
-            && self.is_review_active()
-            && let Some(sid) = self.active_session_id().map(str::to_owned)
-        {
-            crate::plugin_host::native::diff::open_review(self, &sid);
-        }
-    }
-
-    pub fn toggle_bottom_region(&mut self, tx: &mut Tx) {
-        toggle_bottom_region(self, tx);
-    }
-
-    pub fn open_side_tab_for_session(
-        &mut self,
-        session_id: &str,
-        key: &str,
-        target_pane: Option<SessionPane>,
-        preview: bool,
-        first: bool,
-    ) {
-        open_side_tab_for_session(self, session_id, key, target_pane, preview, first);
-    }
-
-    pub fn tab_state(&self, session: &str, key: &str) -> u64 {
-        tab_state(self, session, key)
-    }
-
-    pub fn pane_shown_tab(&self, pane: SessionPane) -> Option<String> {
-        pane_shown_tab(self, pane)
-    }
-
-    pub fn side_tab_visible(&self, key: &str) -> bool {
-        side_tab_visible(self, key)
-    }
-
-    pub fn hide_side_tab(&mut self, key: &str, tx: &mut Tx) {
-        hide_side_tab(self, key, tx);
-    }
-
-    pub fn keeping_keyboard<R>(&mut self, open: impl FnOnce(&mut Self) -> R) -> R {
-        keeping_keyboard(self, open)
-    }
-
-    pub fn show_side_tab(&mut self, session_id: &str, key: &str, target: Option<SessionPane>) {
-        show_side_tab(self, session_id, key, target);
-    }
-
-    pub fn open_side_tab(
-        &mut self,
-        key: &str,
-        target_pane: Option<SessionPane>,
-        preview: bool,
-        first: bool,
-        tx: &mut Tx,
-    ) {
-        open_side_tab(self, key, target_pane, preview, first, tx);
+        if !was_open && self.side_open() && self.is_review_active() { self.open_active_review(); }
     }
 
     pub fn select_side_tab(&mut self, key: &str, tx: &mut Tx) {
         select_side_tab(self, key, tx);
-        if key == crate::review::REVIEW_KEY
-            && let Some(sid) = self.active_session_id().map(str::to_owned)
-        {
-            crate::plugin_host::native::diff::open_review(self, &sid);
-        }
-    }
-
-    pub fn move_side_tab(&mut self, key: &str, pane: SessionPane, before: Option<&str>, tx: &mut Tx) {
-        move_side_tab(self, key, pane, before, tx);
-    }
-
-    pub fn promote_preview_tab(&mut self, key: &str) {
-        promote_preview_tab(self, key);
-    }
-
-    pub fn close_side_tab(&mut self, key: &str, tx: &mut Tx) {
-        close_side_tab(self, key, tx);
+        if key == crate::review::REVIEW_KEY { self.open_active_review(); }
     }
 
     pub fn reopen_closed_side_tab(&mut self, key: Option<&str>, tx: &mut Tx) -> bool {
         let reopened = reopen_closed_side_tab(self, key, tx);
-        if reopened
-            && self.is_review_active()
-            && let Some(sid) = self.active_session_id().map(str::to_owned)
-        {
-            crate::plugin_host::native::diff::open_review(self, &sid);
-        }
+        if reopened && self.is_review_active() { self.open_active_review(); }
         reopened
     }
 
-    pub fn select_adjacent_side_tab(&mut self, offset: i32, tx: &mut Tx) -> bool {
-        select_adjacent_side_tab(self, offset, tx)
-    }
-
-    pub fn closing_side_entry(&self, reg: &ResolvedRegion, pane: SessionPane) -> Option<&ResolvedEntry> {
-        closing_side_entry(self, reg, pane)
+    fwd_panels! {
+        pub fn side_open(&self) -> bool;
+        pub fn side_stored_open(&self) -> bool;
+        pub fn side_mounted(&self) -> bool;
+        pub fn bottom_open(&self) -> bool;
+        pub fn bottom_stored_open(&self) -> bool;
+        pub fn session_side(&self, session_id: &str) -> Option<&SessionSideState>;
+        pub fn session_side_mut(&mut self, session_id: &str) -> &mut SessionSideState;
+        pub fn resolve_side_region(&self) -> Option<Rc<ResolvedRegion>>;
+        pub fn shown_new_tab(&self, session_id: &str, pane: SessionPane, pane_active: Option<&str>) -> Option<&NewTabEntry>;
+        pub fn open_side_new_tab(&mut self, pane: SessionPane) -> String;
+        pub fn dismiss_side_new_tab(&mut self, new_id: &str);
+        pub fn toggle_bottom_region(&mut self, tx: &mut Tx);
+        pub fn open_side_tab_for_session(&mut self, session_id: &str, key: &str, target_pane: Option<SessionPane>, preview: bool, first: bool);
+        pub fn tab_state(&self, session: &str, key: &str) -> u64;
+        pub fn pane_shown_tab(&self, pane: SessionPane) -> Option<String>;
+        pub fn side_tab_visible(&self, key: &str) -> bool;
+        pub fn hide_side_tab(&mut self, key: &str, tx: &mut Tx);
+        pub fn show_side_tab(&mut self, session_id: &str, key: &str, target: Option<SessionPane>);
+        pub fn open_side_tab(&mut self, key: &str, target_pane: Option<SessionPane>, preview: bool, first: bool, tx: &mut Tx);
+        pub fn move_side_tab(&mut self, key: &str, pane: SessionPane, before: Option<&str>, tx: &mut Tx);
+        pub fn promote_preview_tab(&mut self, key: &str);
+        pub fn close_side_tab(&mut self, key: &str, tx: &mut Tx);
+        pub fn select_adjacent_side_tab(&mut self, offset: i32, tx: &mut Tx) -> bool;
+        pub fn closing_side_entry(&self, reg: &ResolvedRegion, pane: SessionPane) -> Option<&ResolvedEntry>;
     }
 
     pub fn poll_panels(&mut self, tx: &mut Tx) -> bool {
@@ -542,56 +458,20 @@ impl App {
         crate::plugin_host::poll(self, watched_changed, transcript_changed, tx)
     }
 
-    pub fn panels_ime(&mut self, ime: &Ime) -> bool {
-        panels_ime(self, ime)
-    }
-
-    pub fn panels_key(&mut self, ev: &KeyEvent, tx: &mut Tx) -> bool {
-        panels_key(self, ev, tx)
-    }
-
-    pub(crate) fn bottom_has_candidate(&self) -> bool {
-        dock::bottom_has_candidate(self)
-    }
-
-    pub fn choose_side_new_tab(&mut self, pane: SessionPane, id: &str, tx: &mut Tx) {
-        drag::choose_side_new_tab(self, pane, id, tx);
-    }
-
-    pub fn side_new_tab_gesture(&mut self, pane: SessionPane, id: &str, shown: bool, d: &Drag, tx: &mut Tx) {
-        drag::side_new_tab_gesture(self, pane, id, shown, d, tx);
-    }
-
-    pub fn side_tab_gesture(&mut self, key: &str, title: &str, draggable: bool, shown: bool, d: &Drag, tx: &mut Tx) {
-        drag::side_tab_gesture(self, key, title, draggable, shown, d, tx);
-    }
-
-    pub fn session_row_available(&self, zoomed_w: f32) -> f32 {
-        width::session_row_available(self, zoomed_w)
-    }
-
-    pub fn side_wide(&self) -> bool {
-        width::side_wide(self)
-    }
-
-    pub fn chat_width(&self, zoomed_w: f32) -> f32 {
-        width::chat_width(self, zoomed_w)
-    }
-
-    pub fn side_width(&self, zoomed_w: f32) -> f32 {
-        width::side_width(self, zoomed_w)
-    }
-
-    pub fn chat_width_max(&self, zoomed_w: f32) -> f32 {
-        width::chat_width_max(self, zoomed_w)
-    }
-
-    pub fn split_ratio(&self) -> f32 {
-        width::split_ratio(self)
-    }
-
-    pub fn bottom_height(&self) -> f32 {
-        width::bottom_height(self)
+    fwd_panels! {
+        pub fn panels_ime(&mut self, ime: &Ime) -> bool;
+        pub fn panels_key(&mut self, ev: &KeyEvent, tx: &mut Tx) -> bool;
+        pub(crate) fn bottom_has_candidate(&self) -> bool = dock;
+        pub fn choose_side_new_tab(&mut self, pane: SessionPane, id: &str, tx: &mut Tx) = drag;
+        pub fn side_new_tab_gesture(&mut self, pane: SessionPane, id: &str, shown: bool, d: &Drag, tx: &mut Tx) = drag;
+        pub fn side_tab_gesture(&mut self, key: &str, title: &str, draggable: bool, shown: bool, d: &Drag, tx: &mut Tx) = drag;
+        pub fn session_row_available(&self, zoomed_w: f32) -> f32 = width;
+        pub fn side_wide(&self) -> bool = width;
+        pub fn chat_width(&self, zoomed_w: f32) -> f32 = width;
+        pub fn side_width(&self, zoomed_w: f32) -> f32 = width;
+        pub fn chat_width_max(&self, zoomed_w: f32) -> f32 = width;
+        pub fn split_ratio(&self) -> f32 = width;
+        pub fn bottom_height(&self) -> f32 = width;
     }
 }
 
