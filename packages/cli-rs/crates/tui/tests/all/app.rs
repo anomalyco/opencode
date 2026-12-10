@@ -221,8 +221,9 @@ fn run(recording: &Recording) -> (bool, String) {
             Step::Checkpoint(checkpoint) => {
                 pad();
                 let checkpoint = &with_allowance(checkpoint, allowed);
-                let compare =
-                    |capture: Fixture| app::compare_checkpoint(&footer_masked(checkpoint, &tui, &capture), capture);
+                let compare = |capture: Fixture| {
+                    app::compare_checkpoint(&footer_masked(checkpoint, &recording.scenario, &tui, &capture), capture)
+                };
                 let capture = settle(&app, &|| memory.in_flight(), checkpoint.until.as_deref(), |capture| {
                     compare(capture.clone()).is_ok_and(|result| {
                         result.comparison.is_equal() || app::allows(&checkpoint.deviation, &result.comparison)
@@ -324,8 +325,8 @@ fn run(recording: &Recording) -> (bool, String) {
 /// (Q01-quiet-chrome), for the screens that row does not fit.
 fn fit(scenario: &str) -> (bool, usize) {
     match scenario {
-        // The terminal's PTY gets the whole height; the session's prompt and footer sit a row lower.
-        "E.13a/terminal" => (false, 192),
+        // The terminal's PTY gets the whole height; the session's prompt sits a row lower (`footer_masked`).
+        "E.13a/terminal" => (false, 0),
         // A plugin's line under the home footer keeps its place, and the footer's row sits a row lower.
         "P.1/slot" | "P.1/p0a-composer" | "P.1/p0a-dialogs" | "P.8/select-search" => (false, 8),
         // The fullscreen diff viewer fills the screen in TypeScript; in the shorter route its help sits a row higher.
@@ -344,15 +345,26 @@ fn with_allowance(checkpoint: &app::Checkpoint, cells: usize) -> app::Checkpoint
 }
 
 /// In a session, the checkpoint without the footer's row, which differs by design, and the row under it
-/// (Q01-quiet-chrome).
-fn footer_masked(checkpoint: &app::Checkpoint, tui: &opencode_tui::Tui, capture: &Fixture) -> app::Checkpoint {
+/// (Q01-quiet-chrome). E.13a/terminal runs without the row under the route, so its prompt's five rows sit a row lower
+/// too: it leaves those out as well, over the session column only, the whole width or the half the terminal leaves.
+fn footer_masked(
+    checkpoint: &app::Checkpoint,
+    scenario: &str,
+    tui: &opencode_tui::Tui,
+    capture: &Fixture,
+) -> app::Checkpoint {
     let mut checkpoint = checkpoint.clone();
     if matches!(*tui.route(), Route::Session { .. }) {
+        let (width, height) = match (scenario, checkpoint.checkpoint.as_str()) {
+            ("E.13a/terminal", "session" | "closed") => (capture.width, 7),
+            ("E.13a/terminal", _) => (50, 7),
+            _ => (capture.width, 2),
+        };
         checkpoint.masks.push(app::Mask::Rect {
             x: 0,
-            y: capture.height.saturating_sub(2),
-            width: capture.width,
-            height: 2,
+            y: capture.height.saturating_sub(height),
+            width,
+            height,
             reason: "the footer differs by design (Q01-quiet-chrome)".to_owned(),
         });
     }
