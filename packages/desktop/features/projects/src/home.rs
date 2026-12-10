@@ -44,17 +44,9 @@ pub struct ServerView {
 }
 
 impl ServerView {
-    pub fn healthy(&self) -> bool {
-        server_health::is_healthy(self.health.as_ref())
-    }
-
-    pub fn failed(&self) -> bool {
-        server_health::is_failed(self.health.as_ref())
-    }
-
-    pub fn incompatible(&self) -> bool {
-        server_health::is_incompatible(self.health.as_ref())
-    }
+    pub fn healthy(&self) -> bool { server_health::is_healthy(self.health.as_ref()) }
+    pub fn failed(&self) -> bool { server_health::is_failed(self.health.as_ref()) }
+    pub fn incompatible(&self) -> bool { server_health::is_incompatible(self.health.as_ref()) }
 
     /// Its plugin asks for a sign-in, or an added server rejects its saved one (`signInRequired`).
     pub fn sign_in_required(&self) -> bool {
@@ -76,21 +68,8 @@ impl ServerView {
 pub enum Browser {
     #[default]
     Closed,
-    Projects {
-        search: TextEdit,
-        selected: usize,
-        restore_focus: Option<String>,
-        restore_composer: bool,
-    },
-    History {
-        search: TextEdit,
-        server: ServerKey,
-        project: Project,
-        sessions: Vec<(String, String)>,
-        selected: usize,
-        restore_focus: Option<String>,
-        restore_composer: bool,
-    },
+    Projects { search: TextEdit, selected: usize, restore_focus: Option<String>, restore_composer: bool },
+    History { search: TextEdit, server: ServerKey, project: Project, sessions: Vec<(String, String)>, selected: usize, restore_focus: Option<String>, restore_composer: bool },
 }
 
 /// An armed `home_load` timer and the event it steps when it fires.
@@ -181,28 +160,11 @@ fn parse_store(read: impl Fn(&str, &str) -> Option<Value>) -> Store {
     Store { hydrated: true, selection, collapsed, hidden, version: 0 }
 }
 
-fn ensure_hydrated_ops() {
-    if !storage::is_configured() || STORE.with_borrow(|st| st.hydrated) {
-        return;
-    }
-    let loaded = parse_store(storage::read_json);
-    STORE.with_borrow_mut(|st| {
-        if !st.hydrated {
-            let version = st.version.wrapping_add(1);
-            *st = Store { version, ..loaded };
-        }
-    });
-}
-
-fn ensure_hydrated_host(host: &dyn ProjectsHost) {
+fn hydrate_store(read: impl Fn(&str, &str) -> Option<Value>) {
     if STORE.with_borrow(|st| st.hydrated) {
         return;
     }
-    let loaded = if storage::is_configured() {
-        parse_store(storage::read_json)
-    } else {
-        parse_store(|ns, k| host.storage_read_json(ns, k))
-    };
+    let loaded = parse_store(read);
     STORE.with_borrow_mut(|st| {
         if !st.hydrated {
             let version = st.version.wrapping_add(1);
@@ -211,81 +173,67 @@ fn ensure_hydrated_host(host: &dyn ProjectsHost) {
     });
 }
 
-/// Clears the hydration flag so the next read re-loads Home's global store from storage.
-pub fn reload_store() {
-    STORE.with_borrow_mut(|st| {
-        st.hydrated = false;
-        st.version = st.version.wrapping_add(1);
-    });
+fn ensure_hydrated_ops() {
+    if storage::is_configured() {
+        hydrate_store(storage::read_json);
+    }
 }
 
-type SerializedStore = (Value, Map<String, Value>, Map<String, Value>);
+fn ensure_hydrated_host(host: &dyn ProjectsHost) {
+    if storage::is_configured() {
+        hydrate_store(storage::read_json);
+    } else {
+        hydrate_store(|ns, k| host.storage_read_json(ns, k));
+    }
+}
 
-fn serialize_parts(store: &Store) -> SerializedStore {
-    let selection = json!({
-        "server": store.selection.server.as_ref().map(ServerKey::as_str),
-        "directory": store.selection.directory,
-    });
-    let collapsed: Map<String, Value> = store.collapsed.iter().map(|(k, b)| (k.as_str().to_owned(), json!(b))).collect();
-    let hidden: Map<String, Value> = store.hidden.iter().map(|k| (k.as_str().to_owned(), json!(true))).collect();
-    (selection, collapsed, hidden)
+enum StoreTarget<'a> {
+    Ops,
+    Host(&'a mut dyn ProjectsHost),
+}
+
+fn update_store_key(target: &mut StoreTarget<'_>, key: &str, f: impl FnOnce(&mut Map<String, Value>)) {
+    match target {
+        StoreTarget::Ops => storage::update_json(GLOBAL, key, f),
+        StoreTarget::Host(host) => storage_update_host(*host, GLOBAL, key, f),
+    }
 }
 
 /// Each part goes to its own key; a part that didn't change writes nothing.
-fn save_ops((selection, collapsed, hidden): SerializedStore) {
-    if !storage::attended() {
+fn write_store(mut target: StoreTarget<'_>, f: impl FnOnce(&mut Store)) {
+    match &target {
+        StoreTarget::Ops => ensure_hydrated_ops(),
+        StoreTarget::Host(host) => ensure_hydrated_host(*host),
+    }
+    let (selection, collapsed, hidden) = STORE.with_borrow_mut(|s| {
+        f(s);
+        s.version += 1;
+        let selection = json!({
+            "server": s.selection.server.as_ref().map(ServerKey::as_str),
+            "directory": s.selection.directory,
+        });
+        let collapsed: Map<String, Value> = s.collapsed.iter().map(|(k, b)| (k.as_str().to_owned(), json!(b))).collect();
+        let hidden: Map<String, Value> = s.hidden.iter().map(|k| (k.as_str().to_owned(), json!(true))).collect();
+        (selection, collapsed, hidden)
+    });
+    let attended = match &target {
+        StoreTarget::Ops => storage::attended(),
+        StoreTarget::Host(host) => host.attended(),
+    };
+    if !attended {
         return;
     }
-    storage::update_json(GLOBAL, "layout", |m| {
-        let home = m.entry("home").or_insert_with(|| json!({}));
-        if let Some(home) = home.as_object_mut() {
+    update_store_key(&mut target, "layout", |m| {
+        if let Some(home) = m.entry("home").or_insert_with(|| json!({})).as_object_mut() {
             home.insert("selection".into(), selection);
         }
     });
-    storage::update_json(GLOBAL, "home.servers", |m| {
+    update_store_key(&mut target, "home.servers", |m| {
         m.insert("collapsed".into(), Value::Object(collapsed));
     });
-    storage::update_json(GLOBAL, "server", |m| {
+    update_store_key(&mut target, "server", |m| {
         m.insert("hidden".into(), Value::Object(hidden));
     });
-}
-
-fn save_host(host: &mut dyn ProjectsHost, (selection, collapsed, hidden): SerializedStore) {
-    if !host.attended() {
-        return;
-    }
-    storage_update_host(host, GLOBAL, "layout", |m| {
-        let home = m.entry("home").or_insert_with(|| json!({}));
-        if let Some(home) = home.as_object_mut() {
-            home.insert("selection".into(), selection);
-        }
-    });
-    storage_update_host(host, GLOBAL, "home.servers", |m| {
-        m.insert("collapsed".into(), Value::Object(collapsed));
-    });
-    storage_update_host(host, GLOBAL, "server", |m| {
-        m.insert("hidden".into(), Value::Object(hidden));
-    });
-}
-
-fn write_ops(f: impl FnOnce(&mut Store)) {
-    ensure_hydrated_ops();
-    let parts = STORE.with_borrow_mut(|s| {
-        f(s);
-        s.version += 1;
-        serialize_parts(s)
-    });
-    save_ops(parts);
-}
-
-fn write_host(host: &mut dyn ProjectsHost, f: impl FnOnce(&mut Store)) {
-    ensure_hydrated_host(host);
-    let parts = STORE.with_borrow_mut(|s| {
-        f(s);
-        s.version += 1;
-        serialize_parts(s)
-    });
-    save_host(host, parts);
 }
 
 /// Monotonic version of Home's shared store (server hide/collapse/selection) for view caches.
@@ -301,24 +249,8 @@ pub fn hidden() -> BTreeSet<ServerKey> {
 }
 
 pub fn set_hidden(key: &ServerKey, hide: bool) {
-    write_ops(|s| {
-        if hide {
-            s.hidden.insert(key.clone());
-        } else {
-            s.hidden.remove(key);
-        }
-    });
-}
-
-/// Same as [`set_hidden`], persisting through `host` directly even when
-/// [`opencode_platform::storage::configure`] was not called.
-pub fn set_hidden_on(host: &mut dyn ProjectsHost, key: &ServerKey, hide: bool) {
-    write_host(host, |s| {
-        if hide {
-            s.hidden.insert(key.clone());
-        } else {
-            s.hidden.remove(key);
-        }
+    write_store(StoreTarget::Ops, |s| {
+        if hide { s.hidden.insert(key.clone()); } else { s.hidden.remove(key); }
     });
 }
 
@@ -331,16 +263,7 @@ pub fn collapsed(key: &ServerKey) -> bool {
 /// The collapse chevron: only a healthy server with projects toggles.
 pub fn toggle_collapsed(key: &ServerKey, tx: &mut Tx) {
     tx.instant();
-    write_ops(|s| {
-        let next = !s.collapsed.get(key).copied().unwrap_or(false);
-        s.collapsed.insert(key.clone(), next);
-    });
-}
-
-/// Same as [`toggle_collapsed`], persisting through `host` directly.
-pub fn toggle_collapsed_on(host: &mut dyn ProjectsHost, key: &ServerKey, tx: &mut Tx) {
-    tx.instant();
-    write_host(host, |s| {
+    write_store(StoreTarget::Ops, |s| {
         let next = !s.collapsed.get(key).copied().unwrap_or(false);
         s.collapsed.insert(key.clone(), next);
     });
@@ -412,7 +335,7 @@ pub fn toggle(host: &mut dyn ProjectsHost, server: &ServerKey, directory: &str) 
 /// takes it as an outside write.
 pub fn show(host: &mut dyn ProjectsHost, server: &ServerKey, directory: Option<&str>) {
     let sel = Selection::new(Some(server.clone()), directory.map(str::to_owned));
-    write_host(host, |st| st.selection = sel);
+    write_store(StoreTarget::Host(host), |st| st.selection = sel);
     sync(host);
 }
 
@@ -467,6 +390,10 @@ fn sync_stamp(host: &dyn ProjectsHost, topo: u64) -> u64 {
     h.finish()
 }
 
+fn machine_project(p: &Project) -> machine::Project {
+    machine::Project { id: p.id.clone(), worktree: p.directory.clone() }
+}
+
 /// The servers Home lists, read from each (`env`), and the machine told.
 fn sync(host: &mut dyn ProjectsHost) {
     ensure_hydrated_host(host);
@@ -478,10 +405,7 @@ fn sync(host: &mut dyn ProjectsHost) {
         let read = |h: &mut dyn ProjectsHost| {
             let hr: &dyn ProjectsHost = h;
             let used = used_projects(hr).into_iter().cloned().collect::<Vec<_>>();
-            let all = unique_projects(hr)
-                .into_iter()
-                .map(|p| machine::Project { id: p.id.clone(), worktree: p.directory.clone() })
-                .collect::<Vec<_>>();
+            let all = unique_projects(hr).into_iter().map(machine_project).collect::<Vec<_>>();
             (used, all, loaded(hr, &key))
         };
         let (projects, all_projects, is_loaded) = on_server(host, &key, read).unwrap_or_default();
@@ -507,7 +431,7 @@ fn sync(host: &mut dyn ProjectsHost) {
                 failed: v.failed(),
                 connected: v.loaded && !v.failed(),
                 projects_ready: v.loaded,
-                used_projects: v.projects.iter().map(|p| machine::Project { id: p.id.clone(), worktree: p.directory.clone() }).collect(),
+                used_projects: v.projects.iter().map(machine_project).collect(),
                 all_projects,
             })
             .collect(),
@@ -534,7 +458,7 @@ fn run(host: &mut dyn ProjectsHost, fx: Effects<machine::Effect>, tx: &mut Tx) {
     for effect in fx {
         match effect {
             machine::Effect::SelectionPersist(sel) => {
-                write_host(host, |st| st.selection = sel);
+                write_store(StoreTarget::Host(host), |st| st.selection = sel);
                 host.home_state_mut().seen = STORE.with_borrow(|st| st.version);
             }
             machine::Effect::ProjectAdd { attempt, server, directories } => {
@@ -583,7 +507,7 @@ fn added(host: &mut dyn ProjectsHost) {
         .iter()
         .find(|v| v.key == server)
         .and_then(|v| v.projects.iter().find(|p| machine::same_directory_key(&p.directory) == dir))
-        .map(|p| machine::Project { id: p.id.clone(), worktree: p.directory.clone() })
+        .map(machine_project)
     else {
         return;
     };
@@ -637,9 +561,7 @@ pub fn poll(host: &mut dyn ProjectsHost, tx: &mut Tx) -> bool {
     let now = host.clock();
     let any_due = host.home_state().timers.iter().any(|t| matches!(t, Armed::At { due, .. } if *due <= now));
     if !needs_sync && !retarget && !any_due {
-        for t in &host.home_state().timers {
-            if let Armed::At { due, .. } = t { tx.wake_at(*due); }
-        }
+        wake_timers(&host.home_state().timers, tx);
         return landed;
     }
     let snapshot = |h: &dyn ProjectsHost| {
@@ -678,13 +600,16 @@ pub fn poll(host: &mut dyn ProjectsHost, tx: &mut Tx) -> bool {
         let fx = home_load::step(&mut host.home_state_mut().load, event);
         run_load(host, fx, tx);
     }
-    for t in &host.home_state().timers {
+    wake_timers(&host.home_state().timers, tx);
+    landed || closed || before != snapshot(host)
+}
+
+fn wake_timers(timers: &[Armed; 3], tx: &mut Tx) {
+    for t in timers {
         if let Armed::At { due, .. } = t {
             tx.wake_at(*due);
         }
     }
-    let after = snapshot(host);
-    landed || closed || before != after
 }
 
 fn landing_step(state: &mut Landing, event: Visit) -> Option<String> {

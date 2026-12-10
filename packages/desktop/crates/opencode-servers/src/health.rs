@@ -26,7 +26,6 @@ pub enum Health {
 }
 
 impl Health {
-    pub const HEALTHY: Health = Health::Probe(ProbeResult::Healthy { version: None, hostname: None });
     pub const UNREACHABLE: Health = Health::Probe(ProbeResult::Unreachable);
     pub const UNAUTHORIZED: Health = Health::Probe(ProbeResult::Unauthorized);
 }
@@ -251,22 +250,29 @@ fn polled(state: &mut State) -> Effects<Effect> {
     fx
 }
 
+fn bump_probe(key: &ServerKey, slot: &mut Slot) -> Option<(Attempt, Effect)> {
+    let next = match slot {
+        Slot::Staged { .. } => return None,
+        Slot::Checking { endpoint, attempt } => Slot::Checking { endpoint: endpoint.clone(), attempt: Attempt(attempt.0 + 1) },
+        Slot::Settled { endpoint, result, attempt } | Slot::Refreshing { endpoint, result, attempt } => {
+            Slot::Refreshing { endpoint: endpoint.clone(), result: result.clone(), attempt: Attempt(attempt.0 + 1) }
+        }
+    };
+    let (Slot::Checking { endpoint, attempt } | Slot::Refreshing { endpoint, attempt, .. }) = &next else { return None };
+    let (attempt, http) = (*attempt, endpoint.http.clone());
+    *slot = next;
+    Some((attempt, Effect::Probe { key: key.clone(), attempt, http }))
+}
+
 /// A retry replaces any probe in flight, so one that hangs can't hold the caller (`:258-289`).
 fn retried(state: &mut State, id: WaiterId) -> Effects<Effect> {
     let mut fx = Effects::none();
     let mut targets = Vec::new();
     for (key, slot) in &mut state.entries {
-        let next = match slot {
-            Slot::Staged { .. } => continue,
-            Slot::Checking { endpoint, attempt } => Slot::Checking { endpoint: endpoint.clone(), attempt: Attempt(attempt.0 + 1) },
-            Slot::Settled { endpoint, result, attempt } | Slot::Refreshing { endpoint, result, attempt } => {
-                Slot::Refreshing { endpoint: endpoint.clone(), result: result.clone(), attempt: Attempt(attempt.0 + 1) }
-            }
-        };
-        let (Slot::Checking { endpoint, attempt } | Slot::Refreshing { endpoint, attempt, .. }) = &next else { continue };
-        fx.push(Effect::Probe { key: key.clone(), attempt: *attempt, http: endpoint.http.clone() });
-        targets.push((key.clone(), *attempt));
-        *slot = next;
+        if let Some((attempt, probe)) = bump_probe(key, slot) {
+            fx.push(probe);
+            targets.push((key.clone(), attempt));
+        }
     }
     if targets.is_empty() {
         return Effects::one(Effect::ResolveWaiters(vec![id]));
@@ -280,17 +286,7 @@ fn retried(state: &mut State, id: WaiterId) -> Effects<Effect> {
 /// keeps its time.
 fn nudged(state: &mut State, key: &ServerKey) -> Effects<Effect> {
     let Some(slot) = state.entries.iter_mut().find_map(|(k, s)| (k == key).then_some(s)) else { return Effects::none() };
-    let next = match slot {
-        Slot::Staged { .. } => return Effects::none(),
-        Slot::Checking { endpoint, attempt } => Slot::Checking { endpoint: endpoint.clone(), attempt: Attempt(attempt.0 + 1) },
-        Slot::Settled { endpoint, result, attempt } | Slot::Refreshing { endpoint, result, attempt } => {
-            Slot::Refreshing { endpoint: endpoint.clone(), result: result.clone(), attempt: Attempt(attempt.0 + 1) }
-        }
-    };
-    let (Slot::Checking { endpoint, attempt } | Slot::Refreshing { endpoint, attempt, .. }) = &next else { return Effects::none() };
-    let fx = Effects::one(Effect::Probe { key: key.clone(), attempt: *attempt, http: endpoint.http.clone() });
-    *slot = next;
-    fx
+    bump_probe(key, slot).map_or_else(Effects::none, |(_, probe)| Effects::one(probe))
 }
 
 /// A server's event stream opened or dropped: nudge an immediate probe on drop, or on open when
@@ -367,11 +363,6 @@ fn resolved(fx: &mut Effects<Effect>, ids: Vec<WaiterId>) {
 /// it reports.
 pub fn is_healthy(health: Option<&Health>) -> bool {
     matches!(health, Some(Health::Probe(ProbeResult::Healthy { .. })))
-}
-
-/// `canUseServer` (`:150-153`): it answered, or nothing says it can't yet.
-pub fn can_use(health: Option<&Health>) -> bool {
-    matches!(health, None | Some(Health::Probe(ProbeResult::Healthy { .. }) | Health::Checking { .. }))
 }
 
 /// `isServerFailed` (`:155-158`): its last answer, or its plugin, says it can't be used.

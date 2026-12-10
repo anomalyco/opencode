@@ -122,6 +122,26 @@ fn dedup_arc<T: PartialEq>(servers: &HashMap<ServerKey, ServerSlots<T>>, list: V
     Arc::from(list)
 }
 
+fn slots_bytes<T>(
+    servers: &HashMap<ServerKey, ServerSlots<T>>,
+    seen: &mut std::collections::HashSet<usize>,
+    item_bytes: impl Fn(&T) -> usize,
+) -> usize {
+    let mut total = 0usize;
+    for slots in servers.values() {
+        for (k, e) in &slots.entries {
+            total = total.saturating_add(k.capacity());
+            if seen.insert(Arc::as_ptr(&e.list).cast::<()>() as usize) {
+                total = total.saturating_add(e.list.len().saturating_mul(std::mem::size_of::<T>()));
+                for item in e.list.iter() {
+                    total = total.saturating_add(item_bytes(item));
+                }
+            }
+        }
+    }
+    total
+}
+
 fn store_shared<T: PartialEq>(
     servers: &mut HashMap<ServerKey, ServerSlots<T>>,
     server: &ServerKey,
@@ -166,23 +186,10 @@ impl Catalogs {
         self.providers.get(server)?.get(dir)
     }
 
-    /// Whether `server` holds a cached providers slot specifically for `dir` (no `""` fallback).
-    pub fn has_exact_providers(&self, server: &ServerKey, dir: Option<&str>) -> bool {
-        self.providers.get(server).is_some_and(|s| s.contains_exact(dir))
-    }
-
     /// Puts a scene's integrations and providers in `server`'s default slot, as a sync would.
     pub fn seed(&mut self, server: &ServerKey, integrations: Vec<Integration>, providers: Vec<ProviderInfo>) {
         let _ = store_shared(&mut self.integrations, server, None, None, integrations);
         let _ = store_shared(&mut self.providers, server, None, None, providers);
-    }
-
-    pub fn insert_integrations(&mut self, server: &ServerKey, dir: Option<&str>, list: Vec<Integration>) {
-        let _ = store_shared(&mut self.integrations, server, dir, None, list);
-    }
-
-    pub fn insert_providers(&mut self, server: &ServerKey, dir: Option<&str>, list: Vec<ProviderInfo>) {
-        let _ = store_shared(&mut self.providers, server, dir, None, list);
     }
 
     /// Stores `list` under `dir` (or `""` when `None`) and optional canonical alias `canon`,
@@ -211,67 +218,39 @@ impl Catalogs {
         store_shared(&mut self.providers, server, dir, canon, list)
     }
 
-    /// Updates `server`'s default-slot providers from a server-wide `/api/provider` read without
-    /// clobbering per-directory entries (`packages/client/src/solid/data.ts:1489-1520`).
-    pub fn sync_default_providers(&mut self, server: &ServerKey, list: Vec<ProviderInfo>) {
-        let _ = store_shared(&mut self.providers, server, None, None, list);
-    }
-
-    /// Updates `server`'s default-slot integrations from a server-wide `/api/integration` read
-    /// without clobbering per-directory entries.
-    pub fn sync_default_integrations(&mut self, server: &ServerKey, list: Vec<Integration>) {
-        let _ = store_shared(&mut self.integrations, server, None, None, list);
-    }
-
     /// Approximate heap bytes across cached integrations and providers, deduplicating shared
     /// `Arc<[T]>` slices across aliases and servers.
     pub fn estimated_bytes(&self) -> usize {
-        let mut seen: std::collections::HashSet<usize> = std::collections::HashSet::new();
-        let mut total = 0usize;
-        for slots in self.integrations.values() {
-            for (k, e) in &slots.entries {
-                total = total.saturating_add(k.capacity());
-                if seen.insert(Arc::as_ptr(&e.list).cast::<()>() as usize) {
-                    total = total.saturating_add(e.list.len().saturating_mul(std::mem::size_of::<Integration>()));
-                    for item in e.list.iter() {
-                        total = total
-                            .saturating_add(item.id.capacity())
-                            .saturating_add(item.name.capacity())
-                            .saturating_add(item.source.as_ref().map_or(0, String::capacity));
-                        for m in &item.methods {
-                            total = total
-                                .saturating_add(std::mem::size_of_val(m))
-                                .saturating_add(m.id.as_ref().map_or(0, String::capacity))
-                                .saturating_add(m.label.as_ref().map_or(0, String::capacity))
-                                .saturating_add(m.form.capacity().saturating_mul(std::mem::size_of::<opencode_kit::integration::Field>()));
-                        }
-                        for c in &item.connections {
-                            total = total
-                                .saturating_add(std::mem::size_of_val(c))
-                                .saturating_add(c.id.capacity())
-                                .saturating_add(c.label.capacity())
-                                .saturating_add(c.method.capacity())
-                                .saturating_add(c.identity.as_ref().map_or(0, String::capacity));
-                        }
-                    }
-                }
+        let mut seen = std::collections::HashSet::new();
+        let integrations = slots_bytes(&self.integrations, &mut seen, |item| {
+            let mut n = item
+                .id
+                .capacity()
+                .saturating_add(item.name.capacity())
+                .saturating_add(item.source.as_ref().map_or(0, String::capacity));
+            for m in &item.methods {
+                n = n
+                    .saturating_add(std::mem::size_of_val(m))
+                    .saturating_add(m.id.as_ref().map_or(0, String::capacity))
+                    .saturating_add(m.label.as_ref().map_or(0, String::capacity))
+                    .saturating_add(m.form.capacity().saturating_mul(std::mem::size_of::<opencode_kit::integration::Field>()));
             }
-        }
-        for slots in self.providers.values() {
-            for (k, e) in &slots.entries {
-                total = total.saturating_add(k.capacity());
-                if seen.insert(Arc::as_ptr(&e.list).cast::<()>() as usize) {
-                    total = total.saturating_add(e.list.len().saturating_mul(std::mem::size_of::<ProviderInfo>()));
-                    for p in e.list.iter() {
-                        total = total
-                            .saturating_add(p.id.capacity())
-                            .saturating_add(p.name.capacity())
-                            .saturating_add(p.integration.as_ref().map_or(0, String::capacity));
-                    }
-                }
+            for c in &item.connections {
+                n = n
+                    .saturating_add(std::mem::size_of_val(c))
+                    .saturating_add(c.id.capacity())
+                    .saturating_add(c.label.capacity())
+                    .saturating_add(c.method.capacity())
+                    .saturating_add(c.identity.as_ref().map_or(0, String::capacity));
             }
-        }
-        total
+            n
+        });
+        let providers = slots_bytes(&self.providers, &mut seen, |p| {
+            p.id.capacity()
+                .saturating_add(p.name.capacity())
+                .saturating_add(p.integration.as_ref().map_or(0, String::capacity))
+        });
+        integrations.saturating_add(providers)
     }
 
     /// Drops cached integrations and providers for `server` at `dir` (or every slot of `server`

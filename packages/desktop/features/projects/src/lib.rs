@@ -104,47 +104,6 @@ impl ProjectsState {
         Tracked::untracked(&self.used).hash(&mut h);
         h.finish()
     }
-
-    /// The organized sidebar's open projects, sorted, so saved JSON and stamps do not depend on
-    /// `HashSet` iteration order.
-    pub fn sorted_organize_expanded(&self) -> Vec<&String> {
-        let mut ids: Vec<&String> = self.organize_expanded.iter().collect();
-        ids.sort();
-        ids
-    }
-
-    /// Serializes the organized sidebar's state in Desktop's `sidebar.organize` format.
-    pub fn organize_json(&self) -> Value {
-        let expanded: Map<String, Value> = self
-            .sorted_organize_expanded()
-            .into_iter()
-            .map(|k| (k.clone(), Value::Bool(true)))
-            .collect();
-        json!({ "projectsCollapsed": self.organize_collapsed, "expanded": expanded, "order": self.organize_order })
-    }
-
-    /// Restores the organized sidebar's state from Desktop's `sidebar.organize` JSON.
-    pub fn restore_organize(&mut self, v: &Value) {
-        let strings = |v: &Value| {
-            v.as_array()
-                .into_iter()
-                .flatten()
-                .filter_map(|s| Some(s.as_str()?.to_owned()))
-                .collect::<Vec<_>>()
-        };
-        // Saved before servers mixed: plain lists, of the app's own server's projects.
-        let own = ServerKey::SIDECAR;
-        self.organize_collapsed = v["projectsCollapsed"].as_bool().unwrap_or(false);
-        self.organize_expanded = match &v["expanded"] {
-            Value::Object(m) => m.iter().filter(|(_, on)| on.as_bool() == Some(true)).map(|(k, _)| k.clone()).collect(),
-            list => strings(list).into_iter().map(|id| format!("{own}:{id}")).collect(),
-        };
-        self.organize_order = match &v["order"] {
-            Value::Object(m) => m.iter().map(|(k, ids)| (k.clone(), strings(ids))).collect(),
-            Value::Array(_) => std::iter::once((own.to_owned(), strings(&v["order"]))).collect(),
-            _ => BTreeMap::new(),
-        };
-    }
 }
 
 pub fn clean_dir(raw: &str) -> String {
@@ -176,13 +135,6 @@ fn used_projects_scope(host: &dyn ProjectsHost, server_base: &str) -> String {
     key.scope().to_string()
 }
 
-/// Reads saved used project IDs for `server_base` from `opencode.global.dat` (`server.usedProjectIDs`).
-pub fn load_used_projects(host: &dyn ProjectsHost, server_base: &str) -> Option<Vec<String>> {
-    let v = host.storage_read_json(home::GLOBAL, "server")?;
-    let list = v["usedProjectIDs"].get(used_projects_scope(host, server_base))?.as_array()?;
-    Some(list.iter().filter_map(|x| x.as_str().map(str::to_owned)).collect())
-}
-
 /// Reads saved closed project IDs for `server_base` from `opencode.global.dat` (`server.closedProjectIDs`).
 pub fn load_closed_projects(host: &dyn ProjectsHost, server_base: &str) -> Vec<String> {
     let Some(v) = host.storage_read_json(home::GLOBAL, "server") else { return Vec::new() };
@@ -196,49 +148,30 @@ pub fn load_closed_projects(host: &dyn ProjectsHost, server_base: &str) -> Vec<S
 pub fn init_used_projects(host: &mut dyn ProjectsHost, saved: Option<Vec<String>>) {
     let mut seen = HashSet::new();
     let mut used = Vec::new();
-    fn push(seen: &mut HashSet<String>, used: &mut Vec<String>, id: &str) {
-        if !id.is_empty() && seen.insert(id.to_owned()) {
-            used.push(id.to_owned());
-        }
-    }
-    if let Some(ids) = saved {
+    fn push_all(seen: &mut HashSet<String>, used: &mut Vec<String>, ids: impl IntoIterator<Item = String>) {
         for id in ids {
-            push(&mut seen, &mut used, &id);
-        }
-    } else {
-        let h: &dyn ProjectsHost = host;
-        let tab_projects: Vec<String> = h
-            .tabs()
-            .iter()
-            .filter_map(|t| {
-                h.session(&t.id)
-                    .and_then(|s| project_for_session(h, s))
-                    .or_else(|| project_at(h, &t.directory))
-                    .map(|p| p.id.clone())
-            })
-            .collect();
-        for id in tab_projects {
-            push(&mut seen, &mut used, &id);
-        }
-        let session_projects: Vec<String> = h
-            .sessions()
-            .iter()
-            .filter_map(|s| project_for_session(h, s).map(|p| p.id.clone()))
-            .collect();
-        for id in session_projects {
-            push(&mut seen, &mut used, &id);
-        }
-        if used.is_empty() {
-            let all: Vec<String> = h.projects().iter().map(|p| p.id.clone()).collect();
-            for id in all {
-                push(&mut seen, &mut used, &id);
+            if !id.is_empty() && seen.insert(id.clone()) {
+                used.push(id);
             }
         }
     }
-    let closed = host
-        .live_server()
-        .map(|s| load_closed_projects(host, &s.base))
-        .unwrap_or_default();
+    if let Some(ids) = saved {
+        push_all(&mut seen, &mut used, ids);
+    } else {
+        let h: &dyn ProjectsHost = host;
+        let tab_ids = h.tabs().into_iter().filter_map(|t| {
+            h.session(&t.id)
+                .and_then(|s| project_for_session(h, s))
+                .or_else(|| project_at(h, &t.directory))
+                .map(|p| p.id.clone())
+        });
+        push_all(&mut seen, &mut used, tab_ids);
+        push_all(&mut seen, &mut used, h.sessions().iter().filter_map(|s| project_for_session(h, s).map(|p| p.id.clone())));
+        if used.is_empty() {
+            push_all(&mut seen, &mut used, h.projects().iter().map(|p| p.id.clone()));
+        }
+    }
+    let closed = host.live_server().map(|s| load_closed_projects(host, &s.base)).unwrap_or_default();
     let st = host.project_state_mut();
     *st.used = used;
     *st.closed = closed;
@@ -565,11 +498,6 @@ pub fn apply_project_opened(
     } else {
         host.sort_projects();
     }
-}
-
-/// Refreshes `/api/project` on a live server.
-pub fn refresh_projects(host: &dyn ProjectsHost) {
-    host.request_projects();
 }
 
 fn ensure_local_project(host: &mut dyn ProjectsHost, dir: &str, preferred_id: Option<&str>) -> String {

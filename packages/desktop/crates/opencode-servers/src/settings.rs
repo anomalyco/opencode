@@ -92,11 +92,6 @@ impl Availability {
         matches!(self, Availability::Ready { .. })
     }
 
-    /// `canHoldProjectRoute` (`:91-94`): a starting server connects shortly, so a project page waits.
-    pub fn can_hold_project_route(&self) -> bool {
-        matches!(self, Availability::Ready { .. } | Availability::Starting)
-    }
-
     /// The health the switcher's dot shows (`selectSettingsServerHealth`, `:96-105`).
     pub fn health(&self) -> Option<Health> {
         match self {
@@ -112,15 +107,6 @@ impl Availability {
     /// `isSettingsServerUnreachable` (`:107-109`).
     pub fn unreachable(&self) -> bool {
         matches!(self, Availability::Unreachable { .. } | Availability::Unauthorized { .. })
-    }
-
-    /// An HTTP server rejecting its saved credentials, which signs in again through Edit server
-    /// (`unauthorizedHttpServer`, `:111-116`).
-    pub fn unauthorized_http(&self) -> Option<&ServerConn> {
-        match self {
-            Availability::Unauthorized { connection: Some(c @ ServerConn::Http { .. }) } => Some(c),
-            _ => None,
-        }
     }
 }
 
@@ -190,12 +176,8 @@ pub fn step(state: &mut Retry, event: RetryEvent) -> Effects<RetryEffect> {
             Effects::one(RetryEffect::Run { attempt, timeout_ms: SERVER_RETRY_TIMEOUT_MS })
         }
         _ if !retrying => Effects::none(),
-        RetryEvent::Disposed => {
-            *state = Retry::Idle { server, attempt };
-            Effects::one(RetryEffect::TimeoutCancel)
-        }
         RetryEvent::Settled { attempt: a } | RetryEvent::TimedOut { attempt: a } if a != attempt => Effects::none(),
-        RetryEvent::Settled { .. } => {
+        RetryEvent::Disposed | RetryEvent::Settled { .. } => {
             *state = Retry::Idle { server, attempt };
             Effects::one(RetryEffect::TimeoutCancel)
         }

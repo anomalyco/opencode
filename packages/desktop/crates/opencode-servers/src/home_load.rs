@@ -133,11 +133,6 @@ impl State {
         }
     }
 
-    /// `selectHomeSessionsSearchLoading` (`:183-186`).
-    pub fn search_loading(&self) -> bool {
-        matches!(self, State::Connecting { .. } | State::Loading { .. })
-    }
-
     /// `selectHomeSessionsListView` (`:188-201`): `has_sessions` is whether the cache or the
     /// server's live store holds sessions to list.
     pub fn list_view(&self, has_sessions: bool) -> ListView {

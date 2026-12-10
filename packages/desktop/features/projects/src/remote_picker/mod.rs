@@ -45,33 +45,20 @@ pub struct Picker {
 }
 
 impl Picker {
-    pub fn is_open(&self) -> bool {
-        matches!(self.state, PickerState::Open(_))
-    }
+    pub fn is_open(&self) -> bool { matches!(self.state, PickerState::Open(_)) }
 
     pub fn open(&self) -> Option<&Open> {
-        match &self.state {
-            PickerState::Open(o) => Some(o),
-            PickerState::Closed => None,
-        }
+        match &self.state { PickerState::Open(o) => Some(o), PickerState::Closed => None }
     }
 
     pub fn open_mut(&mut self) -> Option<&mut Open> {
-        match &mut self.state {
-            PickerState::Open(o) => Some(o),
-            PickerState::Closed => None,
-        }
+        match &mut self.state { PickerState::Open(o) => Some(o), PickerState::Closed => None }
     }
 
-    pub fn set_open(&mut self, open: Open) {
-        self.state = PickerState::Open(Box::new(open));
-    }
+    pub fn set_open(&mut self, open: Open) { self.state = PickerState::Open(Box::new(open)); }
 
     pub fn take_open(&mut self) -> Option<Box<Open>> {
-        match std::mem::take(&mut self.state) {
-            PickerState::Open(o) => Some(o),
-            PickerState::Closed => None,
-        }
+        match std::mem::take(&mut self.state) { PickerState::Open(o) => Some(o), PickerState::Closed => None }
     }
 }
 
@@ -313,6 +300,10 @@ pub(crate) fn infer_home(dir: &str) -> String {
     canonical(&opencode_kit::path::infer_home(dir))
 }
 
+fn spawn_list_dirs(host: &mut dyn ProjectsHost, server: Server, location: Option<String>, dir: String, attempt: Attempt) {
+    host.spawn_job(ProjectsJob::Remote { server, request: RemoteRequest::ListDirs { location, dir, attempt } });
+}
+
 /// The tree opens on `root`, which is selected (`navigate`).
 pub fn navigate(host: &mut dyn ProjectsHost, root: String, tx: &mut Tx) {
     let (conn, location, root, attempt) = {
@@ -326,11 +317,10 @@ pub fn navigate(host: &mut dyn ProjectsHost, root: String, tx: &mut Tx) {
             expanded: BTreeSet::new(),
             selected: None,
         };
-        o.suggest = Suggest::Closed;
         (o.conn.clone(), o.location.clone(), root, attempt)
     };
     tx.instant();
-    host.spawn_job(ProjectsJob::Remote { server: conn, request: RemoteRequest::ListDirs { location, dir: root, attempt } });
+    spawn_list_dirs(host, conn, location, root, attempt);
 }
 
 /// A folder's row: it's selected, and opens or shuts; opening reads it once.
@@ -341,21 +331,19 @@ pub fn toggle(host: &mut dyn ProjectsHost, dir: &str, tx: &mut Tx) {
         let Tree::Browsing { nodes, expanded, selected, .. } = &mut o.tree else { return };
         *selected = Some(dir.to_owned());
         tx.instant();
-        if !expanded.remove(dir) {
+        if expanded.remove(dir) {
+            None
+        } else {
             expanded.insert(dir.to_owned());
-            if matches!(nodes.get(dir), None | Some(Node::Failed)) {
+            matches!(nodes.get(dir), None | Some(Node::Failed)).then(|| {
                 let attempt = o.seq.next();
                 nodes.insert(dir.to_owned(), Node::Loading { attempt });
-                Some((o.conn.clone(), o.location.clone(), dir.to_owned(), attempt))
-            } else {
-                None
-            }
-        } else {
-            None
+                (o.conn.clone(), o.location.clone(), dir.to_owned(), attempt)
+            })
         }
     };
     if let Some((conn, location, dir, attempt)) = job {
-        host.spawn_job(ProjectsJob::Remote { server: conn, request: RemoteRequest::ListDirs { location, dir, attempt } });
+        spawn_list_dirs(host, conn, location, dir, attempt);
     }
 }
 
@@ -435,7 +423,7 @@ pub fn typed(host: &mut dyn ProjectsHost, tx: &mut Tx) {
         o.suggest = Suggest::Searching { attempt, query: absolute };
         (o.conn.clone(), o.location.clone(), canonical(&parent), attempt)
     };
-    host.spawn_job(ProjectsJob::Remote { server: job.0, request: RemoteRequest::ListDirs { location: job.1, dir: job.2, attempt: job.3 } });
+    spawn_list_dirs(host, job.0, job.1, job.2, job.3);
 }
 
 /// `pickerAbsoluteInput`: `~` and `~/…` from home, a rooted path as it is, else from `base`.
@@ -453,12 +441,7 @@ fn resolve(value: &str, home: &str, base: &str) -> String {
 /// The path field's keys: ↑ ↓ move through suggestions, ↩ opens the highlighted one or the
 /// typed path, Escape closes the suggestions, then the dialog.
 pub fn key(host: &mut dyn ProjectsHost, ev: &KeyEvent, tx: &mut Tx) -> bool {
-    enum Action {
-        Handled,
-        Ignored,
-        Choose(String),
-        Close,
-    }
+    enum Action { Handled, Ignored, Choose(String), Close }
     let action = {
         let Some(o) = host.remote_picker_mut().open_mut() else { return false };
         if o.input.is_composing() {
@@ -481,15 +464,8 @@ pub fn key(host: &mut dyn ProjectsHost, ev: &KeyEvent, tx: &mut Tx) -> bool {
                 Some(path) => Action::Choose(path),
                 None => Action::Handled,
             },
-            (Suggest::Shown { .. }, Key::Escape) => {
-                o.suggest = Suggest::Closed;
-                tx.instant();
-                Action::Handled
-            }
-            (Suggest::MoreProjects { .. }, Key::Escape) => {
-                o.suggest = Suggest::Closed;
-                tx.instant();
-                tx.focus("directory-picker-more-projects", true);
+            (Suggest::Shown { .. } | Suggest::MoreProjects { .. }, Key::Escape) => {
+                o.close_suggest(tx);
                 Action::Handled
             }
             (_, Key::Enter) if !o.input.text.trim().is_empty() => {
@@ -548,31 +524,14 @@ pub fn resolve_pick(host: &mut dyn ProjectsHost, tx: &mut Tx) {
     host.on_overlay_closed(REMOTE_PICKER_OVERLAY_ID);
     tx.instant();
     // The server's own separators: a Windows server's folder in backslashes, as it lists them.
-    let path = if path.as_bytes().get(1) == Some(&b':') { path.replace('/', "\\") } else { path };
+    let path = if is_windows_drive(&path) { path.replace('/', "\\") } else { path };
     (o.on_pick)(host, path, tx);
 }
 
 /// Dismisses the topmost layer inside the remote picker: closes the `"More projects"` overflow
 /// menu (returning focus to its trigger) or path suggestions first, then closes the dialog.
 pub fn dismiss(host: &mut dyn ProjectsHost, tx: &mut Tx) {
-    let closed_sub = {
-        let Some(o) = host.remote_picker_mut().open_mut() else { return };
-        match o.suggest {
-            Suggest::MoreProjects { .. } => {
-                o.suggest = Suggest::Closed;
-                tx.instant();
-                tx.focus("directory-picker-more-projects", true);
-                true
-            }
-            Suggest::Shown { .. } => {
-                o.suggest = Suggest::Closed;
-                tx.instant();
-                true
-            }
-            _ => false,
-        }
-    };
-    if !closed_sub {
+    if !host.remote_picker_mut().open_mut().is_some_and(|o| o.close_suggest(tx)) {
         close(host, tx);
     }
 }
@@ -636,44 +595,28 @@ pub fn overlay_key(host: &mut dyn ProjectsHost, ev: &KeyEvent, tx: &mut Tx) -> b
             o.suggest = Suggest::Closed;
             return false;
         }
-        match ev.key {
+        match &ev.key {
             Key::Tab => {
                 o.suggest = Suggest::Closed;
                 tx.instant();
                 return false;
             }
-            Key::Down => {
-                *active = (*active + 1) % count;
-                tx.instant();
-                tx.focus(format!("more-project-{}", *active), true);
-                return true;
-            }
-            Key::Up => {
-                *active = (*active + count - 1) % count;
-                tx.instant();
-                tx.focus(format!("more-project-{}", *active), true);
-                return true;
-            }
-            Key::Home => {
-                *active = 0;
-                tx.instant();
-                tx.focus("more-project-0", true);
-                return true;
-            }
-            Key::End => {
-                *active = count - 1;
+            Key::Down | Key::Up | Key::Home | Key::End => {
+                *active = match &ev.key {
+                    Key::Down => (*active + 1) % count,
+                    Key::Up => (*active + count - 1) % count,
+                    Key::Home => 0,
+                    _ => count - 1,
+                };
                 tx.instant();
                 tx.focus(format!("more-project-{}", *active), true);
                 return true;
             }
             Key::Escape => {
-                o.suggest = Suggest::Closed;
-                tx.instant();
-                tx.focus("directory-picker-more-projects", true);
+                o.close_suggest(tx);
                 return true;
             }
-            Key::Enter => o.recent.get(3 + *active).map(|p| p.directory.clone()),
-            _ if is_space => o.recent.get(3 + *active).map(|p| p.directory.clone()),
+            k if *k == Key::Enter || is_space => o.recent.get(3 + *active).map(|p| p.directory.clone()),
             _ => return false,
         }
     };
@@ -685,24 +628,33 @@ pub fn overlay_key(host: &mut dyn ProjectsHost, ev: &KeyEvent, tx: &mut Tx) -> b
 }
 
 pub(crate) fn toggle_more_projects(host: &mut dyn ProjectsHost, tx: &mut Tx) {
-    if let Some(o) = host.remote_picker_mut().open_mut() {
-        let opening = !matches!(o.suggest, Suggest::MoreProjects { .. });
-        o.suggest = if opening && o.recent.len() > 3 {
-            Suggest::MoreProjects { active: 0 }
-        } else {
-            Suggest::Closed
-        };
-        tx.instant();
-        if opening && o.recent.len() > 3 {
-            o.input.focused = false;
-            tx.focus("more-project-0", tx.by_keys() || tx.focus_visible());
-        } else {
-            tx.focus("directory-picker-more-projects", tx.by_keys() || tx.focus_visible());
-        }
+    let Some(o) = host.remote_picker_mut().open_mut() else { return };
+    let open_more = !matches!(o.suggest, Suggest::MoreProjects { .. }) && o.recent.len() > 3;
+    let focus_vis = tx.by_keys() || tx.focus_visible();
+    o.suggest = if open_more { Suggest::MoreProjects { active: 0 } } else { Suggest::Closed };
+    tx.instant();
+    if open_more {
+        o.input.focused = false;
+        tx.focus("more-project-0", focus_vis);
+    } else {
+        tx.focus("directory-picker-more-projects", focus_vis);
     }
 }
 
 impl Open {
+    fn close_suggest(&mut self, tx: &mut Tx) -> bool {
+        let focus_more = matches!(self.suggest, Suggest::MoreProjects { .. });
+        if !focus_more && !matches!(self.suggest, Suggest::Shown { .. }) {
+            return false;
+        }
+        self.suggest = Suggest::Closed;
+        tx.instant();
+        if focus_more {
+            tx.focus("directory-picker-more-projects", true);
+        }
+        true
+    }
+
     fn sync_input(&mut self, dir: &str) {
         let value = display(dir, &self.home);
         self.input = TextEdit::new(&value);
@@ -718,10 +670,13 @@ impl Open {
     }
 }
 
+fn is_windows_drive(p: &str) -> bool {
+    p.as_bytes().get(1) == Some(&b':')
+}
+
 /// `displayPickerPath`: a Windows path with backslashes, else `~` for home.
 pub fn display(path: &str, home: &str) -> String {
-    let windows = |p: &str| p.as_bytes().get(1) == Some(&b':');
-    if windows(path) || windows(home) {
+    if is_windows_drive(path) || is_windows_drive(home) {
         return path.replace('/', "\\");
     }
     if !home.is_empty() && path == home {
@@ -748,7 +703,7 @@ pub fn shorten(path: &str, home: &str) -> String {
         let first = rest.split('/').next().unwrap_or_default();
         return keep(&format!("/{first}/"), rest.trim_start_matches(first), "/").unwrap_or(shown);
     }
-    if shown.as_bytes().get(1) == Some(&b':')
+    if is_windows_drive(&shown)
         && shown.split('\\').filter(|p| !p.is_empty()).count() > 3
         && let (Some(drive), Some(rest)) = (shown.get(..3), shown.get(3..))
     {
@@ -762,7 +717,7 @@ pub fn root_of(path: &str) -> String {
     if path.starts_with("//") {
         return path.splitn(5, '/').take(4).collect::<Vec<_>>().join("/");
     }
-    if path.as_bytes().get(1) == Some(&b':')
+    if is_windows_drive(path)
         && let Some(drive) = path.get(..2)
     {
         return format!("{drive}/");

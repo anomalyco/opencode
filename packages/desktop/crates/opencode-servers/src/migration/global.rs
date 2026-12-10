@@ -58,13 +58,18 @@ pub struct Organize {
     pub order: Vec<String>,
 }
 
+fn opt_strings(v: Option<&Value>) -> Option<Vec<String>> {
+    v?.as_array().map(|a| a.iter().filter_map(|s| s.as_str().map(str::to_owned)).collect())
+}
+
+fn json_strings(v: &Value) -> Vec<String> { opt_strings(Some(v)).unwrap_or_default() }
+
 impl Organize {
     fn parse(v: &Value) -> Organize {
-        let strings = |v: &Value| v.as_array().into_iter().flatten().filter_map(|s| Some(s.as_str()?.to_owned())).collect::<Vec<_>>();
-        let mut expanded = strings(&v["expanded"]);
+        let mut expanded = json_strings(&v["expanded"]);
         expanded.sort();
         expanded.dedup();
-        Organize { collapsed: v["projectsCollapsed"].as_bool().unwrap_or(false), expanded, order: strings(&v["order"]) }
+        Organize { collapsed: v["projectsCollapsed"].as_bool().unwrap_or(false), expanded, order: json_strings(&v["order"]) }
     }
 
     fn to_json(&self) -> Value {
@@ -95,7 +100,7 @@ impl Entry {
             sidebar_width: ui["sidebarWidth"].as_f64(),
             inbox: Inbox::parse(&ui["inbox"]),
             organize: Organize::parse(&ui["organize"]),
-            projects: input.tabs_json.and_then(|t| t.get(format!("projects:{url}"))).and_then(Value::as_array).map(|a| a.iter().filter_map(|x| x.as_str().map(str::to_owned)).collect()),
+            projects: opt_strings(input.tabs_json.and_then(|t| t.get(format!("projects:{url}")))),
             rest: ui.as_object().into_iter().flatten().filter(|(k, x)| !UI_KEYS.contains(&k.as_str()) && !x.is_null()).map(|(k, x)| (k.clone(), x.clone())).collect(),
         }
     }
@@ -222,8 +227,8 @@ fn derive(doc: &Value, key: &ServerKey, active: bool) -> Entry {
     let prefix = format!("{key}:");
     let mut expanded: Vec<String> = organize["expanded"].as_object().into_iter().flatten().filter(|(_, v)| **v == true).filter_map(|(k, _)| k.strip_prefix(&prefix).map(str::to_owned)).collect();
     expanded.sort();
-    let order = organize["order"][key.as_str()].as_array().into_iter().flatten().filter_map(|s| s.as_str().map(str::to_owned)).collect();
-    let projects = doc["server"]["usedProjectIDs"].get(key.scope().as_str()).and_then(Value::as_array).map(|a| a.iter().filter_map(|x| x.as_str().map(str::to_owned)).collect());
+    let order = json_strings(&organize["order"][key.as_str()]);
+    let projects = opt_strings(doc["server"]["usedProjectIDs"].get(key.scope().as_str()));
     Entry {
         sidebar: if active { doc["layout"]["sidebar"]["opened"].as_bool() } else { None },
         sidebar_width: if active { doc["layout"]["sidebar"]["width"].as_f64() } else { None },
@@ -258,7 +263,7 @@ pub fn restore(doc: &Value) -> (Vec<(String, Entry)>, Option<f64>, Vec<ServerCon
                 e.organize = Organize::parse(v);
             }
             if let Some(v) = record.get("projects") {
-                e.projects = v.as_array().map(|a| a.iter().filter_map(|x| x.as_str().map(str::to_owned)).collect());
+                e.projects = opt_strings(Some(v));
             }
             e.rest = record["rest"].as_object().cloned().unwrap_or_default();
             Some((url.clone(), e))
@@ -266,9 +271,4 @@ pub fn restore(doc: &Value) -> (Vec<(String, Entry)>, Option<f64>, Vec<ServerCon
         .collect();
     let servers = doc["server"]["list"].as_array().into_iter().flatten().filter_map(http_from_json).collect();
     (entries, doc["zoom"].as_f64(), servers)
-}
-
-/// The saved servers as the old app read them (`servers.json`).
-pub fn saved_servers(input: &Legacy<'_>) -> Vec<ServerConn> {
-    input.servers_json.and_then(|s| s["list"].as_array()).into_iter().flatten().filter_map(http_from_json).collect()
 }

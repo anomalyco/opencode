@@ -173,6 +173,18 @@ pub(crate) fn read_only() -> String {
     opencode_i18n::t!("rune.jobs.readOnly").to_owned()
 }
 
+fn dialog_result(session: u32, provider: String, event: Answer) -> ConnectReply {
+    ConnectReply::DialogResult { session, provider, event, catalog: None }
+}
+
+fn defer_dialog(host: &mut dyn ConnectHost, session: u32, provider: String, event: Answer) {
+    host.spawn_job(ConnectJob::Defer { reply: dialog_result(session, provider, event) });
+}
+
+fn spawn_server(host: &mut dyn ConnectHost, request: ConnectRequest) {
+    host.spawn_job(ConnectJob::Server { delay: Duration::ZERO, request });
+}
+
 /// Executes a [`ConnectRequest`] off the UI thread against the live [`Server`].
 pub fn execute_request(srv: &Server, request: ConnectRequest) -> ConnectReply {
     match request {
@@ -187,12 +199,7 @@ pub fn execute_request(srv: &Server, request: ConnectRequest) -> ConnectReply {
                 // One the server can't describe can still take an API key.
                 Err(_) => Catalog { integration: None, methods: vec![key_method()] },
             };
-            ConnectReply::DialogResult {
-                session,
-                provider,
-                event: Answer::Loaded { attempt, catalog, manual: false },
-                catalog: None,
-            }
+            dialog_result(session, provider, Answer::Loaded { attempt, catalog, manual: false })
         }
         ConnectRequest::StartSignIn { session, provider, dir, attempt, method_id, kind, answer, window_id } => {
             let console = provider == CONSOLE;
@@ -212,27 +219,15 @@ pub fn execute_request(srv: &Server, request: ConnectRequest) -> ConnectReply {
                     Answer::OauthStarted { attempt, auth }
                 }),
             };
-            let event = result.unwrap_or_else(|e| start_failed_event(attempt, console, kind, e));
-            ConnectReply::DialogResult { session, provider, event, catalog: None }
+            dialog_result(session, provider, result.unwrap_or_else(|e| start_failed_event(attempt, console, kind, e)))
         }
         ConnectRequest::PollSignIn { session, provider, dir, attempt, signin } => {
-            let console = provider == CONSOLE;
-            let outcome = poll(srv, &provider, dir.as_deref(), &signin, console);
-            ConnectReply::DialogResult {
-                session,
-                provider,
-                event: Answer::Polled { attempt, outcome },
-                catalog: None,
-            }
+            let outcome = poll(srv, &provider, dir.as_deref(), &signin, provider == CONSOLE);
+            dialog_result(session, provider, Answer::Polled { attempt, outcome })
         }
         ConnectRequest::PasteOauth { session, provider, dir, attempt, attempt_id, value } => {
             let result = srv.oauth_complete(&provider, &attempt_id, dir.as_deref(), &value);
-            ConnectReply::DialogResult {
-                session,
-                provider,
-                event: Answer::PasteResult { attempt, result },
-                catalog: None,
-            }
+            dialog_result(session, provider, Answer::PasteResult { attempt, result })
         }
         ConnectRequest::CancelSignIn { provider, dir, command, attempt_id } => {
             if command {
@@ -248,8 +243,7 @@ pub fn execute_request(srv: &Server, request: ConnectRequest) -> ConnectReply {
                 Signin::Code { auth, .. } => srv.oauth_complete(&provider, &auth.attempt, dir.as_deref(), &value),
                 _ => srv.connect_key(&provider, dir.as_deref(), &value, answer.as_ref()),
             };
-            let event = submit_result_event(attempt, code, result);
-            ConnectReply::DialogResult { session, provider, event, catalog: None }
+            dialog_result(session, provider, submit_result_event(attempt, code, result))
         }
         ConnectRequest::AccountActivate { session, attempt, provider_name, account_label, account } => {
             let result = srv.credential_activate(&account);
@@ -344,54 +338,17 @@ pub(crate) fn run_effect(host: &mut dyn ConnectHost, effect: Effect, scope: Opti
     match effect {
         Effect::Connect { session, provider, effect } => run_sign_in(host, session, provider, *effect, tx),
         Effect::AccountActivate { session, attempt, provider, account } => {
-            let provider_name = crate::provider_name(host, &provider);
-            let account_label = account_label(host, &provider, &account);
-            if !host.can_write() {
-                host.spawn_job(ConnectJob::Defer {
-                    reply: ConnectReply::AccountActivated {
-                        session,
-                        attempt,
-                        provider_name,
-                        account_label,
-                        result: Err(read_only()),
-                    },
-                });
-                return;
-            }
-            host.spawn_job(ConnectJob::Server {
-                delay: Duration::ZERO,
-                request: ConnectRequest::AccountActivate { session, attempt, provider_name, account_label, account },
-            });
+            run_account_op(host, session, attempt, &provider, account, false);
         }
         Effect::AccountRemove { session, attempt, provider, account } => {
-            let provider_name = crate::provider_name(host, &provider);
-            let account_label = account_label(host, &provider, &account);
-            if !host.can_write() {
-                host.spawn_job(ConnectJob::Defer {
-                    reply: ConnectReply::AccountRemoved {
-                        session,
-                        attempt,
-                        provider_name,
-                        account_label,
-                        result: Err(read_only()),
-                    },
-                });
-                return;
-            }
-            host.spawn_job(ConnectJob::Server {
-                delay: Duration::ZERO,
-                request: ConnectRequest::AccountRemove { session, attempt, provider_name, account_label, account },
-            });
+            run_account_op(host, session, attempt, &provider, account, true);
         }
         Effect::ClaudeReplace(ids) => {
             if !host.can_write() {
                 return;
             }
             for account in ids {
-                host.spawn_job(ConnectJob::Server {
-                    delay: Duration::ZERO,
-                    request: ConnectRequest::CredentialRemove { account },
-                });
+                spawn_server(host, ConnectRequest::CredentialRemove { account });
             }
         }
         Effect::ClaudeTimer { session, check } => {
@@ -423,19 +380,43 @@ pub(crate) fn run_effect(host: &mut dyn ConnectHost, effect: Effect, scope: Opti
     }
 }
 
+fn run_account_op(host: &mut dyn ConnectHost, session: u32, attempt: u32, provider: &str, account: String, remove: bool) {
+    let provider_name = crate::provider_name(host, provider);
+    let account_label = account_label(host, provider, &account);
+    if !host.can_write() {
+        let result = Err(read_only());
+        let reply = if remove {
+            ConnectReply::AccountRemoved { session, attempt, provider_name, account_label, result }
+        } else {
+            ConnectReply::AccountActivated { session, attempt, provider_name, account_label, result }
+        };
+        host.spawn_job(ConnectJob::Defer { reply });
+        return;
+    }
+    let req = if remove {
+        ConnectRequest::AccountRemove { session, attempt, provider_name, account_label, account }
+    } else {
+        ConnectRequest::AccountActivate { session, attempt, provider_name, account_label, account }
+    };
+    spawn_server(host, req);
+}
+
 /// Activates a stored credential outside an open Connect dialog (`opencode#66848`).
 pub(crate) fn activate_account(host: &mut dyn ConnectHost, provider_name: &str, account_id: &str, account_label: &str) {
-    let provider_name = provider_name.to_owned();
-    let account_label = account_label.to_owned();
-    let account = account_id.to_owned();
     if !host.can_write() {
         host.toast_fail(opencode_i18n::t!("common.requestFailed").to_owned(), read_only());
         return;
     }
-    host.spawn_job(ConnectJob::Server {
-        delay: Duration::ZERO,
-        request: ConnectRequest::AccountActivate { session: 0, attempt: 0, provider_name, account_label, account },
-    });
+    spawn_server(
+        host,
+        ConnectRequest::AccountActivate {
+            session: 0,
+            attempt: 0,
+            provider_name: provider_name.to_owned(),
+            account_label: account_label.to_owned(),
+            account: account_id.to_owned(),
+        },
+    );
 }
 
 fn settle_account(host: &mut dyn ConnectHost, session: u32, attempt: u32) {
@@ -455,48 +436,25 @@ fn run_sign_in(host: &mut dyn ConnectHost, session: u32, provider: String, effec
     let dir = crate::connect_dir(host).map(str::to_owned);
     let console = provider == CONSOLE;
     match effect {
-        SignIn::Load { attempt } => host.spawn_job(ConnectJob::Server {
-            delay: Duration::ZERO,
-            request: ConnectRequest::LoadIntegration { session, provider, dir, attempt },
-        }),
+        SignIn::Load { attempt } => spawn_server(host, ConnectRequest::LoadIntegration { session, provider, dir, attempt }),
         SignIn::Start { attempt, method, answer } => {
             let answer = answer.map(Value::Object);
             let method_id = method.id.unwrap_or_default();
             let kind = method.kind;
             if !host.can_write() {
-                let event = start_failed_event(attempt, console, kind, read_only());
-                host.spawn_job(ConnectJob::Defer {
-                    reply: ConnectReply::DialogResult { session, provider, event, catalog: None },
-                });
+                defer_dialog(host, session, provider, start_failed_event(attempt, console, kind, read_only()));
                 return;
             }
             let window_id = host.window_id().to_owned();
-            host.spawn_job(ConnectJob::Server {
-                delay: Duration::ZERO,
-                request: ConnectRequest::StartSignIn { session, provider, dir, attempt, method_id, kind, answer, window_id },
-            });
+            spawn_server(host, ConnectRequest::StartSignIn { session, provider, dir, attempt, method_id, kind, answer, window_id });
         }
         SignIn::OpenBrowser { attempt_id, url } => {
             let opened = !host.is_headless() && host.open_external(&url, tx);
-            host.spawn_job(ConnectJob::Defer {
-                reply: ConnectReply::DialogResult {
-                    session,
-                    provider,
-                    event: Answer::BrowserOpened { attempt_id, opened },
-                    catalog: None,
-                },
-            });
+            defer_dialog(host, session, provider, Answer::BrowserOpened { attempt_id, opened });
         }
         SignIn::FormOpenBrowser { attempt, browser, url } => {
             let opened = !host.is_headless() && host.open_external(&url, tx);
-            host.spawn_job(ConnectJob::Defer {
-                reply: ConnectReply::DialogResult {
-                    session,
-                    provider,
-                    event: Answer::FormBrowserOpened { attempt, browser, opened },
-                    catalog: None,
-                },
-            });
+            defer_dialog(host, session, provider, Answer::FormBrowserOpened { attempt, browser, opened });
         }
         SignIn::Poll { attempt, signin, delay } => {
             let command = matches!(signin, Signin::Command { .. });
@@ -509,44 +467,24 @@ fn run_sign_in(host: &mut dyn ConnectHost, session: u32, provider: String, effec
         SignIn::PollStop | SignIn::Complete { .. } => {}
         SignIn::Paste { attempt, attempt_id, value } => {
             if !host.can_write() {
-                host.spawn_job(ConnectJob::Defer {
-                    reply: ConnectReply::DialogResult {
-                        session,
-                        provider,
-                        event: Answer::PasteResult { attempt, result: Err(read_only()) },
-                        catalog: None,
-                    },
-                });
+                defer_dialog(host, session, provider, Answer::PasteResult { attempt, result: Err(read_only()) });
                 return;
             }
-            host.spawn_job(ConnectJob::Server {
-                delay: Duration::ZERO,
-                request: ConnectRequest::PasteOauth { session, provider, dir, attempt, attempt_id, value },
-            });
+            spawn_server(host, ConnectRequest::PasteOauth { session, provider, dir, attempt, attempt_id, value });
         }
         SignIn::Cancel { command, attempt_id } => {
-            if !host.can_write() {
-                return;
+            if host.can_write() {
+                spawn_server(host, ConnectRequest::CancelSignIn { provider, dir, command, attempt_id });
             }
-            host.spawn_job(ConnectJob::Server {
-                delay: Duration::ZERO,
-                request: ConnectRequest::CancelSignIn { provider, dir, command, attempt_id },
-            });
         }
         SignIn::Submit { attempt, signin, value, answer } => {
             let code = matches!(signin, Signin::Code { .. });
             let answer = answer.map(Value::Object);
             if !host.can_write() {
-                let event = submit_result_event(attempt, code, Err(read_only()));
-                host.spawn_job(ConnectJob::Defer {
-                    reply: ConnectReply::DialogResult { session, provider, event, catalog: None },
-                });
+                defer_dialog(host, session, provider, submit_result_event(attempt, code, Err(read_only())));
                 return;
             }
-            host.spawn_job(ConnectJob::Server {
-                delay: Duration::ZERO,
-                request: ConnectRequest::SubmitEntry { session, provider, dir, attempt, signin, value, answer },
-            });
+            spawn_server(host, ConnectRequest::SubmitEntry { session, provider, dir, attempt, signin, value, answer });
         }
         SignIn::Refresh { attempt, method } => {
             let wait = console && method.kind != MethodKind::Key;

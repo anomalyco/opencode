@@ -25,7 +25,7 @@ pub use servers::{Kind as ServerKind, Listed as ListedServer, poll};
 pub use view::view;
 
 use crate::entries::{move_for, target};
-use crate::{PROJECT_OVERLAY_ID, folder_name, search_fold};
+use crate::{PROJECT_OVERLAY_ID, search_fold};
 
 /// Object-safe host boundary for the project, worktree, server, and base-branch location switcher.
 pub trait ProjectSwitcherHost: opencode_kernel::AppEnv + opencode_kernel::AppOverlays {
@@ -40,26 +40,16 @@ pub trait ProjectSwitcherHost: opencode_kernel::AppEnv + opencode_kernel::AppOve
 
     // Route & draft state
     fn is_draft_route(&self) -> bool;
-    fn is_stage(&self) -> bool {
-        false
-    }
+    fn is_stage(&self) -> bool { false }
     fn open_draft_tab(&mut self);
     fn set_composer_focused(&mut self, focused: bool);
     /// Focuses the composer after picking a project/worktree when appropriate.
     fn auto_focus_composer(&mut self, tx: &mut Tx);
-    fn draft_base(&self) -> Option<&str> {
-        None
-    }
-    fn draft_creates(&self) -> bool {
-        false
-    }
-    fn draft_project(&self) -> Option<&Project> {
-        None
-    }
+    fn draft_base(&self) -> Option<&str> { None }
+    fn draft_creates(&self) -> bool { false }
+    fn draft_project(&self) -> Option<&Project> { None }
     /// The folder the open draft runs in, which the worktree step checks (`currentDestination`).
-    fn draft_dir(&self) -> Option<&str> {
-        None
-    }
+    fn draft_dir(&self) -> Option<&str> { None }
     fn open_branch_picker(&mut self, _tx: &mut Tx) {}
     fn close_branch_picker(&mut self, _tx: &mut Tx) {}
     fn choose_new_worktree(&mut self, project_id: &str, directory: String);
@@ -73,23 +63,15 @@ pub trait ProjectSwitcherHost: opencode_kernel::AppEnv + opencode_kernel::AppOve
 
     // Branch cache & async branch search
     fn enqueue_branch_dir(&mut self, _directory: String) {}
-    fn checkout_branch(&self, _directory: &str) -> Option<&str> {
-        None
-    }
+    fn checkout_branch(&self, _directory: &str) -> Option<&str> { None }
     /// Starts an off-thread `/api/vcs/branches` search on `server` (`None` = active server) and
     /// delivers the result via [`apply_branch_answer`]. Returns `false` if offline/unavailable.
-    fn fetch_branches(&mut self, _server: Option<&ServerKey>, _directory: String, _query: String, _attempt: Attempt) -> bool {
-        false
-    }
+    fn fetch_branches(&mut self, _server: Option<&ServerKey>, _directory: String, _query: String, _attempt: Attempt) -> bool { false }
 
     // Multi-server
-    fn active_server(&self) -> ServerKey {
-        ServerKey::sidecar()
-    }
+    fn active_server(&self) -> ServerKey { ServerKey::sidecar() }
     /// Reads all ready, healthy servers when more than one is listed (`Vec::new()` for a single server).
-    fn read_listed_servers(&mut self, _drilled_project: Option<&str>) -> Vec<servers::Listed> {
-        Vec::new()
-    }
+    fn read_listed_servers(&mut self, _drilled_project: Option<&str>) -> Vec<servers::Listed> { Vec::new() }
     /// Requests the worktree inventory (and enqueues checkout branch lookup) for `project_id` on `server`.
     fn list_worktrees_on(&mut self, _server: Option<&ServerKey>, _project_id: &str) {}
     /// Moves the active draft or opens a new session in `directory` on `server`.
@@ -182,29 +164,16 @@ pub(crate) enum LifecycleEvent {
 }
 
 impl ProjectSwitcherState {
-    pub fn is_open(&self) -> bool {
-        matches!(self, Self::Open(_))
-    }
+    pub fn is_open(&self) -> bool { matches!(self, Self::Open(_)) }
 
-    pub fn mode(&self) -> Option<&StepMode> {
-        match self {
-            Self::Open(open) => Some(&open.mode),
-            Self::Closed => None,
-        }
-    }
+    pub fn mode(&self) -> Option<&StepMode> { self.open_state().map(|open| &open.mode) }
 
     pub(crate) fn open_state(&self) -> Option<&OpenState> {
-        match self {
-            Self::Open(open) => Some(open),
-            Self::Closed => None,
-        }
+        match self { Self::Open(open) => Some(open), Self::Closed => None }
     }
 
     pub(crate) fn open_state_mut(&mut self) -> Option<&mut OpenState> {
-        match self {
-            Self::Open(open) => Some(open),
-            Self::Closed => None,
-        }
+        match self { Self::Open(open) => Some(open), Self::Closed => None }
     }
 
     /// Transitions between `Closed` and `Open`, returning the open state's `restore_composer`
@@ -349,30 +318,8 @@ fn step_rows(host: &dyn ProjectSwitcherHost, open: &OpenState, q: &str) -> Vec<S
         StepMode::Servers => Vec::new(),
         StepMode::Worktrees { project: pid, .. } => {
             let Some(project) = host.project(pid) else { return Vec::new() };
-            let (id, root) = (project.id.clone(), project.directory.clone());
-            // The checkout and New worktree, then the worktrees (`dialog.tsx:156-173`).
-            let main = SwitcherRow {
-                key: format!("wt:main:{id}"),
-                title: project.name.clone(),
-                subtitle: root.clone(),
-                section: "Worktrees",
-                kind: RowKind::Worktree { project_id: id.clone(), directory: root.clone(), main: true, server: None },
-            };
-            let create = SwitcherRow {
-                key: format!("wt:create:{id}"),
-                title: t!("workspace.new").into(),
-                subtitle: t!("session.new.workspace.new.tooltip").into(),
-                section: "Worktrees",
-                kind: RowKind::Create { project_id: id.clone(), directory: root.clone(), server: None },
-            };
-            let worktrees = host.project_worktrees(&id, &root).into_iter().map(|dir| SwitcherRow {
-                key: format!("wt:{dir}"),
-                title: folder_name(&dir),
-                subtitle: dir.clone(),
-                section: "Worktrees",
-                kind: RowKind::Worktree { project_id: id.clone(), directory: dir, main: false, server: None },
-            });
-            branches::worktree_rows(host, [main, create].into_iter().chain(worktrees).collect(), q)
+            let dirs = host.project_worktrees(&project.id, &project.directory);
+            branches::worktree_rows(host, servers::build_worktree_rows(project, dirs, None), q)
         }
         StepMode::Others => host
             .other_projects()
@@ -381,32 +328,18 @@ fn step_rows(host: &dyn ProjectSwitcherHost, open: &OpenState, q: &str) -> Vec<S
             .map(|p| project_row_item(p, false))
             .collect(),
         StepMode::Projects => {
-            let used = host.used_projects();
             let others = host.other_projects();
             let other_count = others.len();
-            let mut out: Vec<SwitcherRow> = used
+            let mut out: Vec<SwitcherRow> = host
+                .used_projects()
                 .into_iter()
                 .filter(|p| matches_query(q, &[&p.name, &p.directory]))
                 .map(|p| project_row_item(p, true))
                 .collect();
             if !q.is_empty() {
                 out.extend(others.into_iter().filter(|p| matches_query(q, &[&p.name, &p.directory])).map(|p| project_row_item(p, false)));
-            } else if other_count > 0 {
-                out.push(SwitcherRow {
-                    key: "other".into(),
-                    title: t!("session.new.location.otherProjects").into(),
-                    subtitle: other_count.to_string(),
-                    section: "Projects",
-                    kind: RowKind::Other { count: other_count },
-                });
             }
-            out.push(SwitcherRow {
-                key: "+add".into(),
-                title: t!("session.new.project.add").into(),
-                subtitle: String::new(),
-                section: "Actions",
-                kind: RowKind::Add,
-            });
+            servers::push_project_footer_rows(&mut out, q, other_count);
             out
         }
     }
@@ -453,36 +386,38 @@ pub fn open_with_focus(host: &mut dyn ProjectSwitcherHost, return_focus: Option<
     host.on_overlay_opened(PROJECT_OVERLAY_ID, return_focus);
 }
 
+fn open_worktrees_inner(
+    host: &mut dyn ProjectSwitcherHost,
+    project: &str,
+    history: Vec<location::Frame>,
+    purpose: Purpose,
+    base: Option<String>,
+    tx: &mut Tx,
+) {
+    open_with_focus(host, tx.focused().map(str::to_owned));
+    host.list_worktrees_on(None, project);
+    tx.instant();
+    if let Some(open) = host.project_switcher_mut().state.open_state_mut() {
+        open.history = history;
+        open.purpose = purpose;
+        open.mode = StepMode::Worktrees { project: project.to_owned(), server: None, direct: true, base };
+    }
+}
+
 /// Opens the dialog on `project`'s worktrees, Choose worktree's way
 /// (`createLocationDialogState(drilled)`): Escape there closes it, and ← or Backspace with
 /// nothing typed step back to the projects with `project` lit.
 pub fn open_worktrees(host: &mut dyn ProjectSwitcherHost, project: &str, tx: &mut Tx) {
-    open_with_focus(host, tx.focused().map(str::to_owned));
-    host.list_worktrees_on(None, project);
-    tx.instant();
     let base = host.draft_base().map(str::to_owned);
-    if let Some(open) = host.project_switcher_mut().state.open_state_mut() {
-        open.history = vec![location::Frame {
-            mode: StepMode::Projects,
-            query: String::new(),
-            active: Some(format!("project:{project}")),
-        }];
-        open.mode = StepMode::Worktrees { project: project.to_owned(), server: None, direct: true, base };
-    }
+    let history = vec![location::Frame { mode: StepMode::Projects, query: String::new(), active: Some(format!("project:{project}")) }];
+    open_worktrees_inner(host, project, history, Purpose::NewSession, base, tx);
 }
 
 /// Opens `project`'s worktree step on its own, with no way back to the projects
 /// (`useWorktreeDialog`, `createLocationDialogState(drilled, only)`): the row picked goes to
 /// [`ProjectSwitcherHost::worktree_picked`], and `omit` is left out of the rows.
 pub fn open_worktree_dialog(host: &mut dyn ProjectSwitcherHost, project: &str, omit: String, tx: &mut Tx) {
-    open_with_focus(host, tx.focused().map(str::to_owned));
-    host.list_worktrees_on(None, project);
-    tx.instant();
-    if let Some(open) = host.project_switcher_mut().state.open_state_mut() {
-        open.history = Vec::new();
-        open.purpose = Purpose::Worktree { omit };
-        open.mode = StepMode::Worktrees { project: project.to_owned(), server: None, direct: true, base: None };
-    }
+    open_worktrees_inner(host, project, Vec::new(), Purpose::Worktree { omit }, None, tx);
 }
 
 pub fn close(host: &mut dyn ProjectSwitcherHost, restore: bool) {
@@ -504,12 +439,7 @@ pub fn close(host: &mut dyn ProjectSwitcherHost, restore: bool) {
 
 /// Steps into `project_id`'s worktrees (a Git project's), asking the server for them.
 pub fn drill_worktrees(host: &mut dyn ProjectSwitcherHost, project_id: &str, tx: &mut Tx) {
-    if !host.project_switcher().is_open() || !drillable(host, project_id) {
-        return;
-    }
-    host.list_worktrees_on(None, project_id);
-    let active = Some(format!("project:{project_id}"));
-    location_event(host, location::Event::Drilled { project: project_id.to_owned(), server: None, active }, tx);
+    drill_server_worktrees(host, None, project_id, format!("project:{project_id}"), tx);
 }
 
 /// A row's chevron: steps into `project_id`'s worktrees on `server`; `key` is lit again on
@@ -760,13 +690,7 @@ pub fn key(host: &mut dyn ProjectSwitcherHost, ev: &KeyEvent, tx: &mut Tx) -> bo
 }
 
 fn project_row_item(p: &Project, used: bool) -> SwitcherRow {
-    SwitcherRow {
-        key: format!("project:{}", p.id),
-        title: p.name.clone(),
-        subtitle: p.directory.clone(),
-        section: if used { "Projects" } else { "Other projects" },
-        kind: RowKind::Project { id: p.id.clone(), directory: p.directory.clone(), used, drillable: project_git(&p.id), server: None },
-    }
+    servers::build_project_row(p, format!("project:{}", p.id), used, project_git(&p.id), None)
 }
 
 /// A Git project steps into its worktrees (`dialog.tsx:185`), as does one the server already

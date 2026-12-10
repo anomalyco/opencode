@@ -277,12 +277,16 @@ fn format_wire_error(err: &WireError) -> String {
     }
 }
 
+fn ep_ok<T>(res: Result<PluginEndpoint<T>, WireError>) -> Result<Option<T>, ()> {
+    res.map(PluginEndpoint::into_option).map_err(|_| ())
+}
+
+fn account_write(result: Result<(), String>, title: String, description: String) -> SettingsReply {
+    SettingsReply::AccountWriteSettled { title, description, result }
+}
+
 fn load_plugins(srv: &Server, dir: Option<&str>) -> Result<Vec<PluginInfo>, ()> {
-    match srv.list_plugins(dir) {
-        Ok(PluginEndpoint::Supported(list)) => Ok(list),
-        Ok(PluginEndpoint::Unsupported) => Ok(Vec::new()),
-        Err(_) => Err(()),
-    }
+    ep_ok(srv.list_plugins(dir)).map(Option::unwrap_or_default)
 }
 
 fn load_skills(srv: &Server, dir: Option<&str>) -> Option<Vec<SkillInfo>> {
@@ -296,17 +300,9 @@ fn patch_project(srv: &Server, id: &str, body: Value) -> Result<Option<Project>,
 }
 
 fn load_console_sources(srv: &Server, active_dir: Option<&str>) -> Result<Vec<ConsoleMcp>, ()> {
-    let entries = match srv.config_entries(None) {
-        Ok(PluginEndpoint::Supported(entries)) => entries,
-        Ok(PluginEndpoint::Unsupported) => return Ok(Vec::new()),
-        Err(_) => return Err(()),
-    };
+    let Some(entries) = ep_ok(srv.config_entries(None))? else { return Ok(Vec::new()) };
     let active = match active_dir.filter(|d| !d.is_empty()) {
-        Some(dir) => match srv.config_entries(Some(dir)) {
-            Ok(PluginEndpoint::Supported(a)) => Some(a),
-            Ok(PluginEndpoint::Unsupported) => None,
-            Err(_) => return Err(()),
-        },
+        Some(dir) => ep_ok(srv.config_entries(Some(dir)))?,
         None => None,
     };
     Ok(console_mcps(&entries, active.as_deref()))
@@ -354,17 +350,11 @@ pub fn execute_request(srv: &Server, request: SettingsRequest) -> SettingsReply 
                 _ => Err(()),
             };
             let skills = load_skills(srv, None).zip(load_skills(srv, Some(&dir)));
-            let global_cfg = srv.config_entries(None);
-            let project_cfg = srv.config_entries(Some(&dir));
-            let lsps = match &project_cfg {
-                Ok(PluginEndpoint::Supported(entries)) => Ok(configured_lsps_entries(entries)),
-                Ok(PluginEndpoint::Unsupported) => Ok((false, Vec::new())),
-                Err(_) => Err(()),
-            };
+            let (global_cfg, project_cfg) = (ep_ok(srv.config_entries(None)), ep_ok(srv.config_entries(Some(&dir))));
+            let lsps = project_cfg.as_ref().map(|e| e.as_deref().map_or_else(|| (false, Vec::new()), configured_lsps_entries)).map_err(|_| ());
             let sources = match (global_cfg, project_cfg) {
-                (Ok(PluginEndpoint::Unsupported), _) => Ok(Vec::new()),
-                (Ok(PluginEndpoint::Supported(entries)), Ok(PluginEndpoint::Supported(active))) => Ok(console_mcps(&entries, Some(&active))),
-                (Ok(PluginEndpoint::Supported(entries)), Ok(PluginEndpoint::Unsupported)) => Ok(console_mcps(&entries, None)),
+                (Ok(None), _) => Ok(Vec::new()),
+                (Ok(Some(entries)), Ok(active)) => Ok(console_mcps(&entries, active.as_deref())),
                 _ => Err(()),
             };
             SettingsReply::ProjectExtensionsLoaded { dir, plugins, skills, sources, lsps }
@@ -395,29 +385,18 @@ pub fn execute_request(srv: &Server, request: SettingsRequest) -> SettingsReply 
             });
             SettingsReply::ProviderDisconnected { name, result }
         }
-        SettingsRequest::ActivateAccount { credential, provider, label } => {
-            let result = srv.credential_activate(&credential);
-            SettingsReply::AccountWriteSettled {
-                title: t!("settings.providers.account.switched.title", provider = provider),
-                description: t!("settings.providers.account.switched.description", account = label),
-                result,
-            }
-        }
-        SettingsRequest::RemoveAccount { credential, provider, label } => {
-            let result = srv.credential_remove(&credential);
-            SettingsReply::AccountWriteSettled {
-                title: t!("settings.providers.account.removed.title", account = label),
-                description: t!("settings.providers.account.removed.description", provider = provider),
-                result,
-            }
-        }
+        SettingsRequest::ActivateAccount { credential, provider, label } => account_write(
+            srv.credential_activate(&credential),
+            t!("settings.providers.account.switched.title", provider = provider),
+            t!("settings.providers.account.switched.description", account = label),
+        ),
+        SettingsRequest::RemoveAccount { credential, provider, label } => account_write(
+            srv.credential_remove(&credential),
+            t!("settings.providers.account.removed.title", account = label),
+            t!("settings.providers.account.removed.description", provider = provider),
+        ),
         SettingsRequest::RenameAccount { credential, label } => {
-            let result = srv.credential_rename(&credential, &label);
-            SettingsReply::AccountWriteSettled {
-                title: String::new(),
-                description: String::new(),
-                result,
-            }
+            account_write(srv.credential_rename(&credential, &label), String::new(), String::new())
         }
         SettingsRequest::LoadServerShells { key } => {
             let shells = srv.get("/api/config/shell").ok();
