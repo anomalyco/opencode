@@ -486,7 +486,6 @@ fn parts_harness() -> Harness {
         "/api/session" => (200, serde_json::json!({ "data": [], "cursor": {} })),
         "/api/session/ses_p" => (200, serde_json::json!({ "data": session })),
         "/api/session/ses_p/message" => (200, serde_json::json!({ "data": messages, "cursor": {} })),
-        "/api/session/ses_p/permission" => (200, serde_json::json!({ "data": [] })),
         _ => support::not_found(),
     });
     let deps = Deps {
@@ -898,7 +897,6 @@ fn a_theme_change_keeps_every_surface_mounted() {
             "/api/session" => (200, serde_json::json!({ "data": [session], "cursor": {} })),
             "/api/session/ses_t" => (200, serde_json::json!({ "data": session })),
             "/api/session/ses_t/message" => (200, serde_json::json!({ "data": [], "cursor": {} })),
-            "/api/session/ses_t/permission" => (200, serde_json::json!({ "data": [] })),
             _ => support::base(seen, support::DIRECTORY),
         })
     };
@@ -1432,8 +1430,8 @@ fn dialog_probe(setup: &mut abi::Setup) -> Result<(), String> {
 /// [`dialog_probe`] in psychoscript, which records in its storage.
 #[cfg(script)]
 const DIALOG_SCRIPT: &str = r#"import { define } from "opencode:plugin"
-const text = (text: string) => ({ type: "text", spans: [{ text }] })
-function record(host: { storageGet(k: string): string[] | undefined; storageSet(k: string, v: string[]): void }, line: string) {
+const text = (text) => ({ type: "text", spans: [{ text }] })
+function record(host, line) {
   const seen = host.storageGet("seen") ?? []
   seen.push(line)
   host.storageSet("seen", seen)
@@ -1476,7 +1474,7 @@ fn dialog_open(carrier: DialogCarrier) -> Harness {
         DialogCarrier::Script => {
             let sources = opencode_plugin::script::Sources::from_files([
                 ("plugin.toml", "id = \"test.dlg\""),
-                ("init.ts", DIALOG_SCRIPT),
+                ("init.js", DIALOG_SCRIPT),
             ]);
             opencode_plugin::script::define(&sources, None).unwrap().0
         }

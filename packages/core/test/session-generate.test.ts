@@ -11,10 +11,10 @@ import {
   TransportError,
   Usage,
   type LLMRequest,
+  type StreamOptions,
 } from "@opencode/ai/effect"
-import { OpenAIChat } from "@opencode/ai/protocols"
+import { ChatCompletions } from "@opencode/ai/apis"
 import { TestAI, TestLLM } from "@opencode/ai/testing"
-import type { StreamOptions } from "@opencode/ai/route"
 import { Agent } from "@opencode/core/agent"
 import { Database } from "@opencode/core/database/database"
 import { AppNodeBuilder } from "@opencode/core/effect/app-node-builder"
@@ -66,7 +66,11 @@ const options: Array<StreamOptions | undefined> = []
 let instruction: string | Instructions.Unavailable = "Initial context"
 const sessionID = SessionSchema.ID.make("ses_generate_test")
 
-const model = LanguageModel.make({ id: "generate-model", provider: "test", route: OpenAIChat.route })
+const model = LanguageModel.make({
+  id: "generate-model",
+  provider: "test",
+  api: ChatCompletions.with({ baseURL: "https://api.openai.com/v1", metadataKey: "openai" }),
+})
 const client = TestAI.layer({
   stream: () => Stream.die(new Error("unused")),
   generate: (request, requestOptions) =>
@@ -365,7 +369,7 @@ it.effect(
       )
       expect(instructionUpdates).toHaveLength(1)
       expect(instructionUpdates?.[0]).toContain("Changed context")
-      expect(instructionUpdates?.[0]).toContain("tools.captured.lookup(): Promise<string>")
+      expect(instructionUpdates?.[0]).toContain("- captured (1 tool, none shown)")
       expect(userTexts(requests[0])).toEqual(["Existing durable context", "Summarize privately"])
       expect(
         requests[0]?.messages.flatMap((message) =>
@@ -429,7 +433,7 @@ it.effect(
       expect(requests[0]?.system.map((part) => part.text)).toContain("Answer briefly.")
       expect(userTexts(requests[0])).toEqual(["[redacted]"])
       expect(requests[0]?.maxTokens).toBe(32)
-      expect(requests[0]?.providerOptions).toEqual({ reasoningEffort: "low" })
+      expect(requests[0]?.native).toEqual({ reasoningEffort: "low" })
     }),
   { timeout: 15_000 },
 )

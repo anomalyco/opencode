@@ -398,6 +398,12 @@ const fixtureIntegrations = [
     connections: [],
   },
   {
+    id: "google-ai-plan",
+    name: "Google AI Ultra plan",
+    methods: [{ type: "oauth", id: "google", label: "Sign in with Google (AI Ultra)" }],
+    connections: [],
+  },
+  {
     id: "openrouter",
     name: "OpenRouter",
     methods: [{ type: "key", label: "API key" }],
@@ -503,7 +509,7 @@ type DialogLabRuntimeOptions = {
   usageLimits?: UsageLimitsInfo | null
 }
 
-const REDIRECT_PASTE = ["openai", "gitlab", "snowflake-cortex"]
+const REDIRECT_PASTE = ["openai", "gitlab", "snowflake-cortex", "google-ai-plan"]
 
 /** Package plugins for the Plugins tab: two with a newer version, so its update controls show. */
 const labPlugins: PluginInfo[] = [
@@ -668,6 +674,10 @@ export function createLabFetch(
             instructions: "",
             mode: integrationID === "acme-code" ? "code" : "auto",
             paste: REDIRECT_PASTE.includes(integrationID) ? true : undefined,
+            notice:
+              integrationID === "google-ai-plan"
+                ? "Requests on your Google AI Ultra plan follow Google's Unpaid Services Terms: Google logs prompts, code and responses to improve its models, including through human review. https://ai.google.dev/gemini-api/terms#unpaid-services"
+                : undefined,
             time: { created: now, expires: now + 600_000 },
           },
         })

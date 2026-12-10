@@ -1,8 +1,9 @@
 import { describe, expect } from "bun:test"
-import { Effect, Redacted } from "effect"
+import { Effect } from "effect"
 import { HttpClientRequest } from "effect/http"
 import { TestClock } from "effect/testing"
 import { Realtime } from "../src/experimental.js"
+import { Secret } from "../src/secret.js"
 import { it } from "./lib/effect.js"
 import { dynamicResponse } from "./lib/http.js"
 
@@ -15,7 +16,7 @@ describe("experimental Realtime", () => {
         yield* Realtime.connect({
           engine: Realtime.engines[0],
           model: "gpt-live-1",
-          apiKey: Redacted.make("sk-openai"),
+          apiKey: Secret.make("sk-openai"),
           session: { instructions: "Be concise.", voice: "marin" },
           transport: { type: "webrtc", sdp: "v=0\r\no=offer\r\n", dcid: 4 },
         }),
@@ -25,7 +26,7 @@ describe("experimental Realtime", () => {
         yield* Realtime.connect({
           engine: Realtime.engines[1],
           model: "gpt-realtime-2.1",
-          apiKey: Redacted.make("sk-openai"),
+          apiKey: Secret.make("sk-openai"),
           session: { type: "realtime", instructions: "Brief." },
           transport: { type: "webrtc", sdp: "v=0\r\no=offer\r\n", dcid: 4 },
         }),
@@ -35,7 +36,7 @@ describe("experimental Realtime", () => {
         yield* Realtime.connect({
           engine: Realtime.engines[1],
           model: "gpt-realtime-2.1",
-          apiKey: Redacted.make("sk-openai"),
+          apiKey: Secret.make("sk-openai"),
           session: { type: "realtime", instructions: "Brief." },
           transport: { type: "websocket" },
         }),
@@ -50,7 +51,7 @@ describe("experimental Realtime", () => {
         yield* Realtime.connect({
           engine: Realtime.engines[2],
           model: "grok-voice-3.0",
-          apiKey: Redacted.make("xai-key"),
+          apiKey: Secret.make("xai-key"),
           session: { voice: "ara" },
           transport: { type: "websocket" },
         }),
@@ -65,7 +66,7 @@ describe("experimental Realtime", () => {
         yield* Realtime.connect({
           engine: Realtime.engines[3],
           model: "gemini-3.8-live",
-          apiKey: Redacted.make("gemini-key"),
+          apiKey: Secret.make("gemini-key"),
           session: {
             generationConfig: { responseModalities: ["AUDIO"] },
             systemInstruction: { parts: [{ text: "Brief." }] },
@@ -147,19 +148,19 @@ describe("experimental Realtime", () => {
       const liveWs = yield* Realtime.connect({
         engine: Realtime.engines[0],
         model: "gpt-live-1",
-        apiKey: Redacted.make("k"),
+        apiKey: Secret.make("k"),
         transport: { type: "websocket" },
       }).pipe(Effect.flip)
       const grokRtc = yield* Realtime.connect({
         engine: Realtime.engines[2],
         model: "grok-voice-3.0",
-        apiKey: Redacted.make("k"),
+        apiKey: Secret.make("k"),
         transport: { type: "webrtc", sdp: "v=0" },
       }).pipe(Effect.flip)
       const geminiRtc = yield* Realtime.connect({
         engine: Realtime.engines[3],
         model: "gemini-3.8-live",
-        apiKey: Redacted.make("k"),
+        apiKey: Secret.make("k"),
         transport: { type: "webrtc", sdp: "v=0" },
       }).pipe(Effect.flip)
       expect([liveWs.reason._tag, grokRtc.reason._tag, geminiRtc.reason._tag]).toEqual([

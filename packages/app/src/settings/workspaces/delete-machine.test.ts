@@ -44,14 +44,15 @@ const run = (attempt: number, item: WorkspaceTarget, force: boolean, active?: st
   timeoutMs: WORKSPACE_DELETE_TIMEOUT_MS,
 })
 
-const clean = { active: false, linked: false, dirty: false }
+const clean = { active: false, linked: false, dirty: false, unchecked: false }
 
-const dirty = { active: false, linked: false, dirty: true }
+const dirty = { active: false, linked: false, dirty: true, unchecked: false }
 
 const inspect = (attempt: number, item: WorkspaceTarget, active?: string): WorkspaceDeleteEffect => ({
   type: "inspect.run",
   attempt,
   directory: item.directory,
+  projectWorktree: item.projectWorktree,
   active,
   timeoutMs: WORKSPACE_INSPECT_TIMEOUT_MS,
 })
@@ -200,7 +201,7 @@ describe("workspace delete machine", () => {
   })
 
   test("a bulk delete moves past blocked, failed and timed-out worktrees", () => {
-    const blocked = { active: false, linked: true, dirty: false }
+    const blocked = { active: false, linked: true, dirty: false, unchecked: false }
     const opened = replay([{ type: "confirm.opened", scope: "all", active: "/repo", targets: [a, b, c] }])
     expect(opened.effects).toEqual([
       { type: "open.confirm", attempt: 1, scope: "all", active: "/repo", targets: [a, b, c] },

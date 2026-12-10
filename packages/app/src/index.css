@@ -424,12 +424,6 @@
     transform-origin: 50% 50%;
   }
 
-  :root[data-motion="reduce"] {
-    [data-slot="titlebar-update-loader"] {
-      animation: none;
-    }
-  }
-
   @keyframes titlebar-update-loader-spin {
     to {
       transform: rotate(360deg);

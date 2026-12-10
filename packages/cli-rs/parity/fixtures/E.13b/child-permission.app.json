@@ -18,6 +18,7 @@
   {"path":"/api/session/ses_c/message","json":{"data":[{"id":"msg_c_2","type":"assistant","agent":"build","model":{"providerID":"provider","id":"model"},"content":[{"type":"text","text":"Done."}],"finish":"stop","time":{"created":2000,"completed":2001}},{"id":"msg_c_1","type":"user","text":"Look for the parser","time":{"created":1000}}],"cursor":{}}},
   {"path":"/api/session/ses_c/inbox","json":{"data":[]}},
   {"path":"/api/session/ses_c/permission","json":{"data":[{"id":"per_1","sessionID":"ses_c","action":"shell","resources":["rg parser"],"save":[]}]}},
+  {"path":"/api/permission/request","json":{"location":{"directory":"/tmp/opencode/packages/tui"},"data":[{"id":"per_1","sessionID":"ses_c","action":"shell","resources":["rg parser"],"save":[]}]}},
   {"method":"POST","path":"/api/session/ses_c/permission/per_1/reply","status":204},
   {"method":"POST","path":"/api/rpc/opencode.goal/get","json":{"output":null}}
  ],
@@ -34,6 +35,7 @@
    {"method":"GET","path":"/api/agent","query":{"location[directory]":["/tmp/opencode/packages/tui"]},"status":200,"json":{"location":{"directory":"/tmp/opencode/packages/tui","project":{"id":"proj_test","directory":"/tmp/opencode","canonical":"/tmp/opencode"}},"data":[]}},
    {"method":"GET","path":"/api/command","query":{"location[directory]":["/tmp/opencode/packages/tui"]},"status":200,"json":{"location":{"directory":"/tmp/opencode/packages/tui","project":{"id":"proj_test","directory":"/tmp/opencode","canonical":"/tmp/opencode"}},"data":[]}},
    {"method":"GET","path":"/api/config","query":{"location[directory]":["/tmp/opencode/packages/tui"]},"status":200,"json":[]},
+   {"method":"GET","path":"/api/experimental/flag","query":{"location[directory]":["/tmp/opencode/packages/tui"]},"status":200,"json":{"location":{"directory":"/tmp/opencode/packages/tui","project":{"id":"proj_test","directory":"/tmp/opencode","canonical":"/tmp/opencode"}},"data":{}}},
    {"method":"GET","path":"/api/experimental/job","query":{"descendants":["true"],"sessionID":["ses_p"],"status":["running"]},"status":200,"json":{"data":[]}},
    {"method":"GET","path":"/api/experimental/migration/v1","query":{},"status":200,"json":{"status":"completed"}},
    {"method":"GET","path":"/api/experimental/session/ses_c/terminal","query":{},"status":200,"json":{"data":[]}},

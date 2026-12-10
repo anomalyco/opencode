@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test"
-import { AI, LanguageModel, ToolDefinition, TextPart } from "@opencode/ai/effect"
-import { OpenAI } from "@opencode/ai/providers"
+import { AI, ToolDefinition, TextPart } from "@opencode/ai/effect"
+import { azure, openai } from "@opencode/ai/providers"
 import { Agent } from "@opencode/core/agent"
 import { Bus } from "@opencode/core/bus"
 import { Database } from "@opencode/core/database/database"
@@ -139,20 +139,15 @@ const setup = Effect.fnUntraced(function* (options: { endpoint?: boolean } = {})
         void server.stop(true)
       }),
   )
-  const native = OpenAI.configure({ apiKey: "fixture", baseURL: server.url.toString() }).responses("gpt-5.4-mini")
-  const model = SessionRunnerModel.resolved(
-    endpoint
-      ? LanguageModel.update(native, {
-          route: native.route.with({ compact: { endpoint: native.route.compact.endpoint } }),
-        })
-      : native,
-    {
-      capabilities: { tools: true, input: ["text", "image"], output: ["text"] },
-      cost: [],
-      limit: { context: 200_000, output: 32_000 },
-      compaction: { type: "native" },
-    },
-  )
+  // Azure serves OpenAI Responses with the compact endpoint and no in-band trigger.
+  const settings = { apiKey: "fixture", baseURL: server.url.toString() }
+  const native = endpoint ? azure(settings).model("gpt-5.4-mini") : openai(settings).model("gpt-5.4-mini")
+  const model = SessionRunnerModel.resolved(native, {
+    capabilities: { tools: true, input: ["text", "image"], output: ["text"] },
+    cost: [],
+    limit: { context: 200_000, output: 32_000 },
+    compaction: { type: "native" },
+  })
   const sessionID = SessionSchema.ID.create()
   yield* db
     .insert(ProjectTable)
@@ -402,7 +397,7 @@ it.live("compaction hooks supply the summary instead of provider compaction", ()
 )
 
 test("retained user budget counts attachments and drops whole oldest messages", () => {
-  const model = SessionRunnerModel.resolved(OpenAI.responses("gpt-5.4-mini"), {
+  const model = SessionRunnerModel.resolved(openai().model("gpt-5.4-mini"), {
     capabilities: { tools: true, input: ["text", "image"], output: ["text"] },
     cost: [],
     limit: { context: 200_000, output: 32_000 },

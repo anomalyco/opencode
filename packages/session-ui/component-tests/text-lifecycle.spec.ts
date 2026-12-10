@@ -24,19 +24,39 @@ test("the typewriter shows no cursor without text and clears when its text is cl
   await expect(typewriter).toHaveText("")
 })
 
-test("a shimmer stops its sweep at once under reduced motion", async ({ mount, page }) => {
+test("a shimmer keeps sweeping while active under reduced motion and stops at once when deactivated", async ({
+  mount,
+  page,
+}) => {
   await mount("ui-text-shimmer--inactive")
 
-  const runs = await page.evaluate(async (fixture) => {
+  const result = await page.evaluate(async (fixture) => {
     const { mountTextLifecycle } = await import(fixture)
-    const shimmer = mountTextLifecycle()
-    const active = shimmer.run()
     document.documentElement.setAttribute("data-motion", "reduce")
+    const shimmer = mountTextLifecycle()
+    const sweep = document.querySelector<HTMLElement>('[data-testid="text-lifecycle-fixture"] [data-slot="text-shimmer-sweep"]')!
+    const sweepDisplay = getComputedStyle(sweep).display
+    const active = shimmer.run()
     shimmer.setActive(false)
 
-    return [active, shimmer.run()]
+    return { sweepDisplay, active, after: shimmer.run() }
   }, fixture)
 
-  // Before the machine, the sweep kept running for the 220 ms crossfade that reduced motion turns off.
-  expect(runs).toEqual(["true", "false"])
+  expect(result).toEqual({ sweepDisplay: "block", active: "true", after: "false" })
+})
+
+test("spinner and loader stay animated under reduced motion", async ({ mount, page }) => {
+  await page.emulateMedia({ reducedMotion: "reduce" })
+  await mount("components-spinner--soft-radar")
+  await expect(page.locator("html")).toHaveAttribute("data-motion", "reduce")
+
+  const spinnerMask = await page
+    .locator('[data-slot="spinner-dots"]')
+    .evaluate((el) => getComputedStyle(el, "::before").maskImage)
+
+  expect(spinnerMask).toContain("data:image/png;base64,")
+
+  await mount("ui-loader--basic")
+  await expect(page.locator("html")).toHaveAttribute("data-motion", "reduce")
+  await expect(page.locator('[data-component="loader-v2"]')).toHaveCSS("animation-name", "loader-v2-spin")
 })

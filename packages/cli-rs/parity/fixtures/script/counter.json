@@ -319,7 +319,7 @@
         "steps": [
           {
             "step": "wait_for(Fix the parser)",
-            "screen": "   Fix the parser                +\n\n                                                                                                                                  Fix the parser\n\n                                                                                                                                  Counted 0\n\n\n\n\n\n\n\n\n\n\n\n                                                                                                                                    \u2b16 Getting started                \u2715\n\n                                                                                                                                      OpenCode includes free models so\n                                                                                                                                      you can start immediately.\n\n                                                                                                                                      Connect from 75+ providers to\n                                                                                                                                      use other models, including\n  \u2503                                                                                                                                   Claude, GPT, Gemini etc\n  \u2503\n  \u2503                                                                                                                                   Connect provider        /connect\n  \u2503  Build \u00b7 Model M p\n  \u2579\u2580\u2580\u2580\u2580\u2580\u2580\u2580\u2580\u2580\u2580\u2580\u2580\u2580\u2580\u2580\u2580\u2580\u2580\u2580\u2580\u2580\u2580\u2580\u2580\u2580\u2580\u2580\u2580\u2580\u2580\u2580\u2580\u2580\u2580\u2580\u2580\u2580\u2580\u2580\u2580\u2580\u2580\u2580\u2580\u2580\u2580\u2580\u2580\u2580\u2580\u2580\u2580\u2580\u2580\u2580\u2580\u2580\u2580\u2580\u2580\u2580\u2580\u2580\u2580\u2580\u2580\u2580\u2580\u2580\u2580\u2580\u2580\u2580\u2580\u2580\u2580\u2580\u2580\u2580\u2580\u2580\u2580\u2580\u2580\u2580\u2580\u2580\u2580\u2580\u2580\u2580\u2580\u2580\u2580\u2580\u2580\u2580\u2580\u2580\u2580\u2580\u2580\u2580\u2580\u2580\u2580\u2580\u2580\u2580\u2580\u2580\u2580\u2580\u2580\u2580\u2580\u2580\u2580\u2580\u2580\u2580\u2580\u2580\n  /project:main                                                                              shift+tab agents  ctrl+p commands    /project:main",
+            "screen": "   Fix the parser                +\n\n                                                                                                                                  Fix the parser\n\n                                                                                                                                  Counted 0\n\n\n\n\n\n\n\n\n\n\n\n                                                                                                                                    ⬖ Getting started                ✕\n\n                                                                                                                                      OpenCode includes free models so\n                                                                                                                                      you can start immediately.\n\n                                                                                                                                      Connect from 75+ providers to\n                                                                                                                                      use other models, including\n  ┃                                                                                                                                   Claude, GPT, Gemini etc\n  ┃\n  ┃                                                                                                                                   Connect provider        /connect\n  ┃  Build · Model M p\n  ╹▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀\n                                                                                             shift+tab agents  ctrl+p commands    /project:main",
             "reads": [
               [
                 "GET",
@@ -373,6 +373,11 @@
               ],
               [
                 "GET",
+                "/api/permission/request",
+                null
+              ],
+              [
+                "GET",
                 "/api/plugin",
                 null
               ],
@@ -398,22 +403,12 @@
               ],
               [
                 "GET",
-                "/api/session/ses_a/form",
-                null
-              ],
-              [
-                "GET",
                 "/api/session/ses_a/inbox",
                 null
               ],
               [
                 "GET",
                 "/api/session/ses_a/message",
-                null
-              ],
-              [
-                "GET",
-                "/api/session/ses_a/permission",
                 null
               ],
               [
@@ -445,7 +440,7 @@
           },
           {
             "step": "wait_for(Counted 3)",
-            "screen": "   Fix the parser                +\n\n                                                                                                                                  Fix the parser\n\n                                                                                                                                  Counted 3\n\n\n\n\n\n\n\n\n\n\n\n                                                                                                                                    \u2b16 Getting started                \u2715\n\n                                                                                                                                      OpenCode includes free models so\n                                                                                                                                      you can start immediately.\n\n                                                                                                                                      Connect from 75+ providers to\n                                                                                                                                      use other models, including\n  \u2503                                                                                                                                   Claude, GPT, Gemini etc\n  \u2503\n  \u2503                                                                                                                                   Connect provider        /connect\n  \u2503  Build \u00b7 Model M p\n  \u2579\u2580\u2580\u2580\u2580\u2580\u2580\u2580\u2580\u2580\u2580\u2580\u2580\u2580\u2580\u2580\u2580\u2580\u2580\u2580\u2580\u2580\u2580\u2580\u2580\u2580\u2580\u2580\u2580\u2580\u2580\u2580\u2580\u2580\u2580\u2580\u2580\u2580\u2580\u2580\u2580\u2580\u2580\u2580\u2580\u2580\u2580\u2580\u2580\u2580\u2580\u2580\u2580\u2580\u2580\u2580\u2580\u2580\u2580\u2580\u2580\u2580\u2580\u2580\u2580\u2580\u2580\u2580\u2580\u2580\u2580\u2580\u2580\u2580\u2580\u2580\u2580\u2580\u2580\u2580\u2580\u2580\u2580\u2580\u2580\u2580\u2580\u2580\u2580\u2580\u2580\u2580\u2580\u2580\u2580\u2580\u2580\u2580\u2580\u2580\u2580\u2580\u2580\u2580\u2580\u2580\u2580\u2580\u2580\u2580\u2580\u2580\u2580\u2580\u2580\u2580\u2580\u2580\u2580\u2580\u2580\u2580\u2580\u2580\n  /project:main                                                                              shift+tab agents  ctrl+p commands    /project:main",
+            "screen": "   Fix the parser                +\n\n                                                                                                                                  Fix the parser\n\n                                                                                                                                  Counted 3\n\n\n\n\n\n\n\n\n\n\n\n                                                                                                                                    ⬖ Getting started                ✕\n\n                                                                                                                                      OpenCode includes free models so\n                                                                                                                                      you can start immediately.\n\n                                                                                                                                      Connect from 75+ providers to\n                                                                                                                                      use other models, including\n  ┃                                                                                                                                   Claude, GPT, Gemini etc\n  ┃\n  ┃                                                                                                                                   Connect provider        /connect\n  ┃  Build · Model M p\n  ╹▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀\n                                                                                             shift+tab agents  ctrl+p commands    /project:main",
             "reads": [
               [
                 "GET",
@@ -499,6 +494,11 @@
               ],
               [
                 "GET",
+                "/api/permission/request",
+                null
+              ],
+              [
+                "GET",
                 "/api/plugin",
                 null
               ],
@@ -524,22 +524,12 @@
               ],
               [
                 "GET",
-                "/api/session/ses_a/form",
-                null
-              ],
-              [
-                "GET",
                 "/api/session/ses_a/inbox",
                 null
               ],
               [
                 "GET",
                 "/api/session/ses_a/message",
-                null
-              ],
-              [
-                "GET",
-                "/api/session/ses_a/permission",
                 null
               ],
               [
@@ -571,7 +561,7 @@
           },
           {
             "step": "wait_for(The count is 3.)",
-            "screen": "   Fix the parser                +\n\n                                                                                                                                  Fix the parser\n\n                                                                                                                                  Counted 3\n\n\n\n\n                                                          Reset the count?                                   esc\n\n                                                          The count is 3.\n\n                                                                                                Cancel  Confirm\n\n\n                                                                                                                                    \u2b16 Getting started                \u2715\n\n                                                                                                                                      OpenCode includes free models so\n                                                                                                                                      you can start immediately.\n\n                                                                                                                                      Connect from 75+ providers to\n                                                                                                                                      use other models, including\n  \u2503                                                                                                                                   Claude, GPT, Gemini etc\n  \u2503\n  \u2503                                                                                                                                   Connect provider        /connect\n  \u2503  Build \u00b7 Model M p\n  \u2579\u2580\u2580\u2580\u2580\u2580\u2580\u2580\u2580\u2580\u2580\u2580\u2580\u2580\u2580\u2580\u2580\u2580\u2580\u2580\u2580\u2580\u2580\u2580\u2580\u2580\u2580\u2580\u2580\u2580\u2580\u2580\u2580\u2580\u2580\u2580\u2580\u2580\u2580\u2580\u2580\u2580\u2580\u2580\u2580\u2580\u2580\u2580\u2580\u2580\u2580\u2580\u2580\u2580\u2580\u2580\u2580\u2580\u2580\u2580\u2580\u2580\u2580\u2580\u2580\u2580\u2580\u2580\u2580\u2580\u2580\u2580\u2580\u2580\u2580\u2580\u2580\u2580\u2580\u2580\u2580\u2580\u2580\u2580\u2580\u2580\u2580\u2580\u2580\u2580\u2580\u2580\u2580\u2580\u2580\u2580\u2580\u2580\u2580\u2580\u2580\u2580\u2580\u2580\u2580\u2580\u2580\u2580\u2580\u2580\u2580\u2580\u2580\u2580\u2580\u2580\u2580\u2580\u2580\u2580\u2580\u2580\u2580\u2580\n  /project:main                                                                              shift+tab agents  ctrl+p commands    /project:main",
+            "screen": "   Fix the parser                +\n\n                                                                                                                                  Fix the parser\n\n                                                                                                                                  Counted 3\n\n\n\n\n                                                          Reset the count?                                   esc\n\n                                                          The count is 3.\n\n                                                                                                Cancel  Confirm\n\n\n                                                                                                                                    ⬖ Getting started                ✕\n\n                                                                                                                                      OpenCode includes free models so\n                                                                                                                                      you can start immediately.\n\n                                                                                                                                      Connect from 75+ providers to\n                                                                                                                                      use other models, including\n  ┃                                                                                                                                   Claude, GPT, Gemini etc\n  ┃\n  ┃                                                                                                                                   Connect provider        /connect\n  ┃  Build · Model M p\n  ╹▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀\n                                                                                             shift+tab agents  ctrl+p commands    /project:main",
             "reads": [
               [
                 "GET",
@@ -625,6 +615,11 @@
               ],
               [
                 "GET",
+                "/api/permission/request",
+                null
+              ],
+              [
+                "GET",
                 "/api/plugin",
                 null
               ],
@@ -650,22 +645,12 @@
               ],
               [
                 "GET",
-                "/api/session/ses_a/form",
-                null
-              ],
-              [
-                "GET",
                 "/api/session/ses_a/inbox",
                 null
               ],
               [
                 "GET",
                 "/api/session/ses_a/message",
-                null
-              ],
-              [
-                "GET",
-                "/api/session/ses_a/permission",
                 null
               ],
               [
@@ -697,7 +682,7 @@
           },
           {
             "step": "wait_for(Counted 0)",
-            "screen": "   Fix the parser                +\n                                                                                                                                                    \u2503                  \u2503\n                                                                                                                                  Fix the parser    \u2503  Counter      x  \u2503\n                                                                                                                                                    \u2503                  \u2503\n                                                                                                                                  Counted 0         \u2503  The count is 0  \u2503\n                                                                                                                                                    \u2503                  \u2503\n\n\n\n\n\n\n\n\n\n\n                                                                                                                                    \u2b16 Getting started                \u2715\n\n                                                                                                                                      OpenCode includes free models so\n                                                                                                                                      you can start immediately.\n\n                                                                                                                                      Connect from 75+ providers to\n                                                                                                                                      use other models, including\n  \u2503                                                                                                                                   Claude, GPT, Gemini etc\n  \u2503\n  \u2503                                                                                                                                   Connect provider        /connect\n  \u2503  Build \u00b7 Model M p\n  \u2579\u2580\u2580\u2580\u2580\u2580\u2580\u2580\u2580\u2580\u2580\u2580\u2580\u2580\u2580\u2580\u2580\u2580\u2580\u2580\u2580\u2580\u2580\u2580\u2580\u2580\u2580\u2580\u2580\u2580\u2580\u2580\u2580\u2580\u2580\u2580\u2580\u2580\u2580\u2580\u2580\u2580\u2580\u2580\u2580\u2580\u2580\u2580\u2580\u2580\u2580\u2580\u2580\u2580\u2580\u2580\u2580\u2580\u2580\u2580\u2580\u2580\u2580\u2580\u2580\u2580\u2580\u2580\u2580\u2580\u2580\u2580\u2580\u2580\u2580\u2580\u2580\u2580\u2580\u2580\u2580\u2580\u2580\u2580\u2580\u2580\u2580\u2580\u2580\u2580\u2580\u2580\u2580\u2580\u2580\u2580\u2580\u2580\u2580\u2580\u2580\u2580\u2580\u2580\u2580\u2580\u2580\u2580\u2580\u2580\u2580\u2580\u2580\u2580\u2580\u2580\u2580\u2580\u2580\u2580\u2580\u2580\u2580\u2580\n  /project:main                                                                              shift+tab agents  ctrl+p commands    /project:main",
+            "screen": "   Fix the parser                +\n                                                                                                                                                    ┃                  ┃\n                                                                                                                                  Fix the parser    ┃  Counter      x  ┃\n                                                                                                                                                    ┃                  ┃\n                                                                                                                                  Counted 0         ┃  The count is 0  ┃\n                                                                                                                                                    ┃                  ┃\n\n\n\n\n\n\n\n\n\n\n                                                                                                                                    ⬖ Getting started                ✕\n\n                                                                                                                                      OpenCode includes free models so\n                                                                                                                                      you can start immediately.\n\n                                                                                                                                      Connect from 75+ providers to\n                                                                                                                                      use other models, including\n  ┃                                                                                                                                   Claude, GPT, Gemini etc\n  ┃\n  ┃                                                                                                                                   Connect provider        /connect\n  ┃  Build · Model M p\n  ╹▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀\n                                                                                             shift+tab agents  ctrl+p commands    /project:main",
             "reads": [
               [
                 "GET",
@@ -751,6 +736,11 @@
               ],
               [
                 "GET",
+                "/api/permission/request",
+                null
+              ],
+              [
+                "GET",
                 "/api/plugin",
                 null
               ],
@@ -776,22 +766,12 @@
               ],
               [
                 "GET",
-                "/api/session/ses_a/form",
-                null
-              ],
-              [
-                "GET",
                 "/api/session/ses_a/inbox",
                 null
               ],
               [
                 "GET",
                 "/api/session/ses_a/message",
-                null
-              ],
-              [
-                "GET",
-                "/api/session/ses_a/permission",
                 null
               ],
               [

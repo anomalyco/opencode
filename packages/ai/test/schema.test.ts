@@ -22,7 +22,6 @@ import {
   SystemPart,
   TextPart,
   TimeoutError,
-  ToolOutput,
   ToolResultValue,
   TransportError,
   UnknownProviderError,
@@ -33,10 +32,10 @@ import { ProviderShared } from "../src/protocols/shared.js"
 import { Framing } from "../src/route/framing.js"
 import { it } from "./lib/effect.js"
 
-const model = new LanguageModel({
+const model = LanguageModel.make({
   id: ModelID.make("fake-model"),
   provider: ProviderID.make("fake-provider"),
-  route: OpenAIChat.route,
+  api: OpenAIChat.api,
 })
 
 const decodeStreamEvent = Schema.decodeUnknownSync(StreamEvent as unknown as Schema.Decoder<StreamEvent>)
@@ -63,10 +62,10 @@ describe("llm schema", () => {
   })
 
   test("part makers accept optional fields", () => {
-    expect(TextPart.make("hi", { providerMetadata: { openai: { id: "x" } } })).toEqual({
+    expect(TextPart.make("hi", { native: { openai: { id: "x" } } })).toEqual({
       type: "text",
       text: "hi",
-      providerMetadata: { openai: { id: "x" } },
+      native: { openai: { id: "x" } },
     })
     expect(SystemPart.make("rules", { metadata: { source: "agent" } })).toEqual({
       type: "text",
@@ -114,28 +113,6 @@ describe("ToolResultValue", () => {
         metadata: { source: "tool" },
       }),
     ).toBe(true)
-  })
-
-  test("fromResultValue encodes text results and falls back to String for non-JSON values", () => {
-    const circular: Record<string, unknown> = {}
-    circular.self = circular
-
-    expect(ToolOutput.fromResultValue({ type: "text", value: "plain" })).toEqual({
-      structured: {},
-      content: [{ type: "text", text: "plain" }],
-    })
-    expect(ToolOutput.fromResultValue({ type: "text", value: { ok: true } })).toEqual({
-      structured: {},
-      content: [{ type: "text", text: '{"ok":true}' }],
-    })
-    expect(ToolOutput.fromResultValue({ type: "text", value: undefined })).toEqual({
-      structured: {},
-      content: [{ type: "text", text: "undefined" }],
-    })
-    expect(ToolOutput.fromResultValue({ type: "text", value: circular })).toEqual({
-      structured: {},
-      content: [{ type: "text", text: "[object Object]" }],
-    })
   })
 })
 

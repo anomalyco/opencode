@@ -20,9 +20,10 @@ import type {
 import { Money } from "@opencode/schema/money"
 import { SessionID } from "@opencode/schema/session-id"
 import { absurd, Context, Effect, Layer, Schema, Stream } from "effect"
-import { RequestExecutor } from "@opencode/ai/route"
+import { HttpClient } from "effect/http"
 import { makeLocationNode } from "@opencode/util/effect/app-node"
-import { aiClient, requestExecutor } from "./effect/app-node-platform.js"
+import { App } from "./app.js"
+import { AIHttpClient, aiClient, aiHttpClient } from "./effect/app-node-platform.js"
 import { Integration } from "./integration.js"
 import { ModelResolver } from "./model-resolver.js"
 import { Model } from "./model.js"
@@ -137,10 +138,11 @@ export class Service extends Context.Service<Service, Interface>()("@opencode/Ge
 export const layer = Layer.effect(
   Service,
   Effect.gen(function* () {
+    const app = yield* App.Service
     const llm = yield* AI.Service
     const resolver = yield* ModelResolver.Service
     const models = yield* Model.Service
-    const executor = yield* RequestExecutor.Service
+    const http = yield* AIHttpClient
 
     const runText = Effect.fn("Generate.text")(function* (input: TextInput) {
       const resolved = yield* resolver
@@ -207,21 +209,22 @@ export const layer = Layer.effect(
       // URL results are downloaded so every image comes back inline, like the request's own files.
       // Materializing also detects the type of a downloaded image from its bytes when the URL didn't say.
       const outputs = yield* Effect.forEach(response.images, (asset) =>
-        asset.materialize().pipe(
+        ai.materialize(asset).pipe(
           Effect.flatMap((image) =>
-            image.base64().pipe(Effect.map((data) => ({ type: "image" as const, data, mime: image.mediaType }))),
+            ai.base64(image).pipe(Effect.map((data) => ({ type: "image" as const, data, mime: image.mediaType }))),
           ),
-          Effect.provideService(RequestExecutor.Service, executor),
+          Effect.provideService(HttpClient.HttpClient, http),
           Effect.mapError((error) => providerError(input.model, error)),
         ),
       )
-      const usage = response.usage?.type === "tokens" ? response.usage : undefined
+      const usage = response.usage
       return {
         images: outputs,
-        ...(usage?.input === undefined && usage?.output === undefined
+        ...(usage?.inputTokens === undefined && usage?.outputTokens === undefined
           ? {}
-          : { tokens: { input: usage.input, output: usage.output } }),
-        ...(response.providerMetadata ? { native: plainJson(response.providerMetadata) } : {}),
+          : { tokens: { input: usage.inputTokens, output: usage.outputTokens } }),
+        ...(response.native ? { native: plainJson(response.native) } : {}),
+        ...(response.warnings?.length ? { warnings: response.warnings } : {}),
       } satisfies ImageResult
     })
 
@@ -239,6 +242,7 @@ export const layer = Layer.effect(
               : part,
           ),
           questions: input.questions,
+          http: { headers: { "User-Agent": App.useragent(app) } },
         })
         .pipe(
           Effect.provideService(AI.Service, llm),
@@ -248,11 +252,11 @@ export const layer = Layer.effect(
       const usage = response.usage
       return {
         answers: response.answers,
-        ...(usage?.cost === undefined ? {} : { cost: Money.USD.make(usage.cost) }),
+        ...(usage?.cost?.source === "provider" ? { cost: Money.USD.make(usage.cost.usd) } : {}),
         ...(usage?.inputTokens === undefined && usage?.outputTokens === undefined
           ? {}
           : { tokens: { input: usage.inputTokens, output: usage.outputTokens } }),
-        ...(response.providerMetadata ? { native: plainJson(response.providerMetadata) } : {}),
+        ...(response.native ? { native: plainJson(response.native) } : {}),
       } satisfies DecisionResult
     })
 
@@ -283,8 +287,8 @@ export const layer = Layer.effect(
           mime: file.mediaType,
           width: file.info?.width,
           height: file.info?.height,
-          stream: file.stream().pipe(
-            Stream.provideService(RequestExecutor.Service, executor),
+          stream: ai.chunks(file).pipe(
+            Stream.provideService(HttpClient.HttpClient, http),
             Stream.mapError((error) => providerError(ref, error)),
           ),
         }),
@@ -305,17 +309,19 @@ export const layer = Layer.effect(
       decisions: (input) => credentials(decisions(input)),
       video: {
         // Submitting is paid and not idempotent, so it is never retried.
-        start: (input) =>
+        start: (input) => credentials(video(input.model, (model) => ai.video.start({ ...input, model }))),
+        status: (model, id) =>
           credentials(
-            video(input.model, (model) =>
-              ai.video.start({
-                ...input,
-                model,
-                duration: input.duration === undefined ? undefined : (`${input.duration} seconds` as const),
-              }),
+            video(model, (resolved) =>
+              ai.video.status(resolved, id).pipe(
+                // An unreadable job state won't become readable on the next poll.
+                Effect.catchIf(
+                  (error) => error.reason._tag === "InvalidProviderOutput" && !error.isRetryable,
+                  (error) => Effect.succeed<VideoStatus>({ status: "failed", error }),
+                ),
+              ),
             ),
           ),
-        status: (model, id) => credentials(video(model, (resolved) => ai.video.status(resolved, id))),
         result: (model, id) => credentials(videoResult(model, id)),
         cancel: (model, id) => credentials(video(model, (resolved) => ai.video.cancel(resolved, id))),
       },
@@ -362,6 +368,9 @@ const providerFailure = {
   InvalidProviderOutput: "provider",
   UnknownProvider: "provider",
   Timeout: "provider",
+  // `runText` calls `generate`, not `ai.text`, so it never sees a cut-off answer.
+  AnswerCutOff: "provider",
+  JobIncomplete: "provider",
 } satisfies Record<Exclude<AIError["reason"]["_tag"], "UnsupportedOperation">, typeof ProviderFailure.Type>
 
 function providerError(ref: Model.Ref, error: AIError) {
@@ -386,5 +395,5 @@ function providerError(ref: Model.Ref, error: AIError) {
 export const node = makeLocationNode({
   service: Service,
   layer,
-  deps: [ModelResolver.node, Model.node, aiClient, requestExecutor],
+  deps: [App.node, ModelResolver.node, Model.node, aiClient, aiHttpClient],
 })

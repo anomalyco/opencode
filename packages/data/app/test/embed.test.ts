@@ -32,6 +32,22 @@ describe("embed urls", () => {
     expect(read.view).toEqual({ period: "daily", leaderboard: "weekly" })
   })
 
+  test("a Model Speed embed keeps its metric and weights, not a period", () => {
+    const url = embedUrl(
+      "https://opencode.ai/data/",
+      {
+        ...card,
+        id: "model-speed",
+        view: { period: "weekly", leaderboard: "weekly", metric: "ttft", weights: "open" },
+      },
+      defaultShareOptions,
+    )
+    expect(url.searchParams.has("period")).toBe(false)
+    const read = readEmbed("model-speed", url.searchParams)
+    expect(read.section).toBe("model-speed")
+    expect(read.view).toEqual({ period: "weekly", leaderboard: "weekly", metric: "ttft", weights: "open" })
+  })
+
   test("unknown sections and values fall back instead of failing", () => {
     const read = readEmbed("nope", new URLSearchParams("size=3:2&style=neon&period=yearly"))
     expect(read.section).toBeUndefined()

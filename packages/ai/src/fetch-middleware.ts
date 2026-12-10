@@ -15,6 +15,9 @@ export const fromFetch =
   (request, handler) =>
     Effect.contextWith((context) => {
       const sent = new WeakMap<Response, HttpClientRequest.HttpClientRequest>()
+      // What `next` threw for each failed send, so a middleware that lets it through fails the call with the send's own
+      // cause: its error, defect or interruption, never a wrapped copy.
+      const failures = new Map<unknown, Cause.Cause<Error>>()
       return Effect.tryPromise({
         try: async (signal) => {
           const web = Result.getOrThrow(HttpClientRequest.toWebResult(request, { signal, context }))
@@ -23,20 +26,32 @@ export const fromFetch =
             const exit = await Effect.runPromiseExitWith(context)(handler(next), {
               signal: AbortSignal.any([signal, forwarded.signal]),
             })
-            if (Exit.isFailure(exit)) throw Cause.squash(exit.cause)
+            if (Exit.isFailure(exit)) {
+              // A middleware that aborts its own request sees the abort as `fetch` reports it.
+              if (forwarded.signal.aborted && Cause.hasInterruptsOnly(exit.cause)) throw forwarded.signal.reason
+              const thrown = Cause.squash(exit.cause)
+              failures.set(thrown, exit.cause)
+              throw thrown
+            }
             const result = toWebResponse(exit.value, context)
             sent.set(result, next)
             return result
           })
           return HttpClientResponse.fromWeb(sent.get(response) ?? request, response)
         },
-        catch: (cause) => (cause instanceof Error ? cause : new Error(String(cause))),
-      })
+        catch: (cause) => cause,
+      }).pipe(
+        Effect.catch((cause) => {
+          const failure = failures.get(cause)
+          if (failure !== undefined) return Effect.failCause(failure)
+          return Effect.fail(cause instanceof Error ? cause : new Error(String(cause)))
+        }),
+      )
     })
 
 // A forwarded request whose body is still the one it was handed keeps the original body; a replaced body is read into
 // bytes so the executor can send it more than once.
-const fromWebRequest = async (request: Request, body: HttpBody.HttpBody | undefined) => {
+export const fromWebRequest = async (request: Request, body: HttpBody.HttpBody | undefined) => {
   const converted = HttpClientRequest.fromWeb(request)
   if (body !== undefined) return HttpClientRequest.setBody(converted, body)
   if (converted.body._tag === "Empty") return converted
@@ -50,7 +65,7 @@ const fromWebRequest = async (request: Request, body: HttpBody.HttpBody | undefi
 // A null-body status can't be given a body, even an empty one.
 const NULL_BODY = new Set([204, 205, 304])
 
-const toWebResponse = (response: HttpClientResponse.HttpClientResponse, context: Context.Context<never>) =>
+export const toWebResponse = (response: HttpClientResponse.HttpClientResponse, context: Context.Context<never>) =>
   Option.getOrElse(
     HttpClientResponse.toWeb(response),
     () =>

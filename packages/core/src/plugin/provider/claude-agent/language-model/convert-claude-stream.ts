@@ -2,6 +2,7 @@ export * as ConvertClaudeStream from "./convert-claude-stream.js"
 
 import type { LanguageModelV3FunctionTool, LanguageModelV3StreamPart } from "@ai-sdk/provider"
 import type { SDKMessage, SDKRateLimitInfo } from "@anthropic-ai/claude-agent-sdk"
+import { AIError, QuotaExceededError } from "@opencode/ai/effect"
 import { Provider } from "@opencode/schema/provider"
 import { ClaudeUsage } from "./usage.js"
 import { ToolNames } from "../tools/names.js"
@@ -22,6 +23,17 @@ export function make(tools: readonly LanguageModelV3FunctionTool[]) {
   return (message: SDKMessage): LanguageModelV3StreamPart[] => {
     const parts: LanguageModelV3StreamPart[] = []
     const error = failure(message)
+    // A spent plan is typed, so clients read the failure's kind and its reset from the error instead of its text.
+    // Quota failures are never retried, which matters because the wait can be days.
+    if (error?.limited)
+      return [
+        {
+          type: "error",
+          error: new AIError({
+            reason: new QuotaExceededError({ message: error.message, retryAfterMs: error.retryAfterMs }),
+          }),
+        },
+      ]
     if (error) return [{ type: "error", error }]
     if (message.type === "rate_limit_event") rateLimit = message.rate_limit_info
     if (message.type === "stream_event" && message.parent_tool_use_id === null) {

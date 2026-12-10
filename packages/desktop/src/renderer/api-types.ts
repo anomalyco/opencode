@@ -66,6 +66,8 @@ export type ElectronAPI = {
   showToast(toast: { tag: string; title: string; body: string }): Promise<void>
   dismissToast(tag: string): Promise<void>
   onToastActivated(cb: (tag: string) => void): () => void
+  openSettingsWindow(url: string): Promise<boolean>
+  onWindowNavigate(cb: (url: string) => void): () => void
   relaunch(): void
   getZoomFactor(): Promise<number>
   setZoomFactor(factor: number): Promise<void>

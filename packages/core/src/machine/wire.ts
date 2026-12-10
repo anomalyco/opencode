@@ -1,11 +1,29 @@
 import { UpdateMode, UpdateState, Version } from "@opencode/schema/machine"
-import { Schema } from "effect"
+import { base64ToBytes, bytesToBase64 } from "@opencode/util/base64"
+import { Effect, Result, Schema, SchemaGetter, SchemaIssue } from "effect"
 import { FileType } from "../environment/files.js"
 
 // Messages between the home and a machine's worker. Bytes decode to `Uint8Array` and encode to base64, so the JSON
 // form of a message is `Schema.encodeSync(ToWorker)(message)` and `Schema.decodeUnknownSync(FromWorker)(json)` reads it.
-
-const Bytes = Schema.Uint8ArrayFromBase64
+// Uses native base64 codecs (~25x faster than Effect's character-by-character JS loop on multi-MiB chunks).
+const Bytes = Schema.String.pipe(
+  Schema.decodeTo(Schema.Uint8Array, {
+    decode: SchemaGetter.transformEffect((input, options) =>
+      Effect.fromResult(
+        Result.try({
+          try: () => base64ToBytes(input),
+          catch: (error) =>
+            new SchemaIssue.InvalidValue(
+              { message: error instanceof Error ? error.message : "Invalid base64 string" },
+              input,
+              options,
+            ),
+        }),
+      ),
+    ),
+    encode: SchemaGetter.transform(bytesToBase64),
+  }),
+)
 
 /** Names a process between the home and the worker. The home makes it when it starts the process. */
 export const ProcessID = Schema.String.pipe(Schema.brand("Machine.ProcessID"))
@@ -19,16 +37,37 @@ export type Instance = typeof Instance.Type
 export const Signal = Schema.Literals(["SIGTERM", "SIGKILL", "SIGINT"])
 export type Signal = typeof Signal.Type
 
-const NonNegativeInt = Schema.Int.check(Schema.isGreaterThanOrEqualTo(0))
+export const NonNegativeInt = Schema.Int.check(Schema.isGreaterThanOrEqualTo(0))
 
+/** Lowest wire protocol version this home speaks (wire-v3 framed JSON). */
+export const PROTOCOL_MIN = 3
+/** Highest wire protocol version this home speaks (wire-v4 mux-v1). */
+export const PROTOCOL_MAX = 4
 /** The worker version this home recommends to a worker it refuses, and updates a machine to when none is named. */
 export const WORKER_VERSION = "0.2.0"
 
 export { UpdateMode, UpdateState, Version }
 
-const FileInfo = Schema.Struct({ type: FileType, size: NonNegativeInt, mtimeMs: Schema.Finite })
+/** A file's metadata, as `stat` answers it and `read` reports the file it returned. */
+export const FileInfo = Schema.Struct({ type: FileType, size: NonNegativeInt, mtimeMs: Schema.Finite })
+/** What `stat` answers. */
+export const StatResult = FileInfo
+/** What `list` answers. */
+export const ListResult = Schema.Array(Schema.Struct({ name: Schema.String, type: FileType }))
+/** What `read` answers. */
+export const ReadResult = Schema.Struct({ info: FileInfo, bytes: Bytes })
+/** A file-operation error returned over `fs` RPCs or `bulk` channels. */
+export const FsError = Schema.Union([
+  Schema.Struct({ kind: Schema.Literals(["not_found", "failed"]), message: Schema.String }),
+  Schema.Struct({ kind: Schema.Literal("wrong_kind"), message: Schema.String, actual: FileType }),
+])
+export type FsError = typeof FsError.Type
 
 const exit = { type: Schema.Literal("exit"), id: ProcessID, bytes: NonNegativeInt }
+const exitOutput = {
+  lines: Schema.optionalKey(NonNegativeInt),
+  outputError: Schema.optionalKey(Schema.String),
+}
 /** A file call and its reply carry the same `req`. */
 const fs = { type: Schema.Literal("fs"), req: NonNegativeInt }
 
@@ -46,7 +85,7 @@ const listed = { id: ProcessID, pid: NonNegativeInt, bytes: NonNegativeInt }
 export const Hello = Schema.Struct({
   type: Schema.Literal("hello"),
   /** The version of the messages after the handshake: a home that does not know a worker's version ends the connection. */
-  protocol: Schema.Literal(3),
+  protocol: Schema.Literals([3, 4]),
   /** Node's name for the worker's OS: `win32` gives the machine Windows path rules. */
   os: Schema.String,
   arch: Schema.String,
@@ -70,6 +109,8 @@ export const Hello = Schema.Struct({
   links: Schema.optionalKey(Schema.Array(PeerLink)),
   /** The worker's own version, so the home can tell it which one to run. */
   version: Schema.optionalKey(Schema.String),
+  /** Optional protocol features this worker supports, such as `"output-file"`. */
+  capabilities: Schema.optionalKey(Schema.Array(Schema.String)),
 })
 export type Hello = typeof Hello.Type
 
@@ -104,25 +145,17 @@ export const FromWorker = Schema.Union([
     ok: Schema.Literal(false),
     message: Schema.String,
   }),
-  Schema.Struct({ ...exit, code: Schema.Int }),
-  Schema.Struct({ ...exit, code: Schema.Null, signal: Schema.String }),
+  Schema.Struct({ ...exit, code: Schema.Int, ...exitOutput }),
+  Schema.Struct({ ...exit, code: Schema.Null, signal: Schema.String, ...exitOutput }),
   Schema.Struct({
     ...fs,
     ok: Schema.Literal(true),
-    result: Schema.Union([
-      Schema.Null,
-      FileInfo,
-      Schema.Array(Schema.Struct({ name: Schema.String, type: FileType })),
-      Schema.Struct({ info: FileInfo, bytes: Bytes }),
-    ]),
+    result: Schema.Union([Schema.Null, StatResult, ListResult, ReadResult]),
   }),
   Schema.Struct({
     ...fs,
     ok: Schema.Literal(false),
-    error: Schema.Union([
-      Schema.Struct({ kind: Schema.Literals(["not_found", "failed"]), message: Schema.String }),
-      Schema.Struct({ kind: Schema.Literal("wrong_kind"), message: Schema.String, actual: FileType }),
-    ]),
+    error: FsError,
   }),
   /** The one answer to each peer request, with its `req`. */
   Schema.Struct({ type: Schema.Literal("peer"), ...peer, ok: Schema.Literal(true) }),
@@ -184,7 +217,7 @@ export const PeerCall = Schema.Union([
 export type PeerCall = typeof PeerCall.Type
 
 export const ToWorker = Schema.Union([
-  /** Starts the process and attaches to its output from byte 0. */
+  /** Starts the process and attaches to its output from byte 0, or writes merged output directly to `outputFile`. */
   Schema.Struct({
     type: Schema.Literal("start"),
     id: ProcessID,
@@ -193,6 +226,7 @@ export const ToWorker = Schema.Union([
     /** Set over the worker's own environment. */
     env: Schema.Record(Schema.String, Schema.String),
     stdin: Schema.Boolean,
+    outputFile: Schema.optionalKey(Schema.String),
   }),
   /** Acknowledged after writing to the OS pipe. Null closes it; never replayed. */
   Schema.Struct({ type: Schema.Literal("stdin"), id: ProcessID, req: NonNegativeInt, data: Schema.NullOr(Bytes) }),

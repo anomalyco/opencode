@@ -22,24 +22,25 @@ import {
   StreamEvent,
   AIError,
   LanguageModel,
-  ProviderID,
-  ProviderMetadata,
+  NativeMetadata,
   TransportError,
   ToolResultValue,
   type ContentPart,
+  type HttpMiddleware,
   type LLMRequest,
   type Media,
   type ToolDefinition,
   type ToolMessage,
   type UsageInput,
 } from "@opencode/ai/effect"
-import { Auth, Endpoint, ProviderShared, RequestExecutor, type AnyRoute, type HttpMiddleware } from "@opencode/ai/route"
+import { Api, ProviderShared, RequestExecutor } from "@opencode/ai/internal"
 import { isRecord } from "@opencode/util/record"
 import { Cause, Context, Effect, Layer, Option, Schema, Scope, Stream, Struct } from "effect"
 import { makeParser } from "effect/encoding/Sse"
 import { FetchHttpClient, HttpClientRequest, HttpClientResponse } from "effect/http"
 import { AsyncLocalStorage } from "node:async_hooks"
 import type { ID, RuntimeInfo } from "./model.js"
+import { AISDKNative } from "./aisdk-native.js"
 import { Provider } from "./provider.js"
 import { State } from "./state.js"
 import { stringify } from "./tool/runtime.js"
@@ -122,8 +123,29 @@ function wrapSSE(res: Response, ms: number, ctl: AbortController) {
   })
 }
 
+/**
+ * The API key an AI SDK package gets for a provider that sends an identity's token instead. The package puts it
+ * wherever it sends its key (a header, a query parameter); the transport removes it there and sends the identity's
+ * bearer token from the model's headers.
+ */
+export const IDENTITY_KEY = "opencode-identity-bearer"
+
+// Removes the placeholder key from the request and sends the identity's `Authorization` header instead.
+function identityBearer(input: Parameters<typeof fetch>[0], init: RequestInit, authorization: string | undefined) {
+  const url = new URL(input instanceof Request ? input.url : String(input))
+  for (const [key, value] of Array.from(url.searchParams))
+    if (value.includes(IDENTITY_KEY)) url.searchParams.delete(key)
+  const headers = new Headers(init.headers ?? (input instanceof Request ? input.headers : undefined))
+  for (const [key, value] of Array.from(headers)) if (value.includes(IDENTITY_KEY)) headers.delete(key)
+  if (authorization) headers.set("authorization", authorization)
+  return {
+    input: input instanceof Request ? new Request(url.toString(), input) : url.toString(),
+    init: { ...init, headers },
+  }
+}
+
 // `outbound` sends requests for providers whose settings name no `fetch` of their own.
-function prepareOptions(model: RuntimeInfo, pkg: string, outbound: Fetch) {
+function prepareOptions(model: RuntimeInfo, pkg: string, outbound: Fetch, bearer?: () => string | undefined) {
   const projected = mapBodyToProviderOptions(model, pkg)
   const settings = model.settings ?? {}
   const options: Record<string, unknown> = {
@@ -162,7 +184,10 @@ function prepareOptions(model: RuntimeInfo, pkg: string, outbound: Fetch) {
       }
     }
 
-    const https = String(input instanceof Request ? input.url : input).startsWith("https:")
+    const target = settings.apiKey === IDENTITY_KEY ? identityBearer(input, opts, bearer?.()) : { input, init: opts }
+    Object.assign(opts, target.init)
+
+    const https = String(target.input instanceof Request ? target.input.url : target.input).startsWith("https:")
     const certified = tls && https ? ClientTls.sender(tls) : undefined
     if (tls && https && !certified) throw new Error("Client certificates aren't supported on this runtime")
     // A followed redirect keeps the TLS options, so it would present the client certificate to another host.
@@ -171,8 +196,8 @@ function prepareOptions(model: RuntimeInfo, pkg: string, outbound: Fetch) {
     const middleware = httpMiddleware.getStore()
     const res = await (
       middleware
-        ? throughMiddleware(middleware, send, input, { ...opts, timeout: false })
-        : send(input, { ...opts, timeout: false })
+        ? throughMiddleware(middleware, send, target.input, { ...opts, timeout: false })
+        : send(target.input, { ...opts, timeout: false })
     ).finally(() => clearTimeout(headerTimer))
     if (timeouts.chunkTimeout === false) return res
     return wrapSSE(res, timeouts.chunkTimeout, chunks)
@@ -268,6 +293,8 @@ export const locationLayer = Layer.effect(
     let sdkHooks: ((event: SDKEvent) => Effect.Effect<void> | void)[] = []
     let languageHooks: ((event: LanguageEvent) => Effect.Effect<void> | void)[] = []
     const languages = new Map<string, LanguageModelV3>()
+    // The current identity bearer token of each cached model that sends one.
+    const bearers = new Map<string, string>()
     const sdks = new Map<string, SDK>()
     const functionIDs = new WeakMap<object, number>()
     let nextFunctionID = 0
@@ -322,7 +349,20 @@ export const locationLayer = Layer.effect(
       },
       runSDK: (event) => run(sdkHooks, event),
       runLanguage: (event) => run(languageHooks, event),
-      language: Effect.fn("AISDK.language")(function* (model) {
+      language: Effect.fn("AISDK.language")(function* (requested) {
+        // An identity's token renews often. One model serves all of them, and its transport sends the latest.
+        const authorization =
+          requested.settings?.apiKey === IDENTITY_KEY
+            ? Object.entries(requested.headers ?? {}).find(([name]) => name.toLowerCase() === "authorization")
+            : undefined
+        const model = authorization
+          ? {
+              ...requested,
+              headers: Object.fromEntries(
+                Object.entries(requested.headers ?? {}).filter((entry) => entry !== authorization),
+              ),
+            }
+          : requested
         const key = cacheKey({
           providerID: model.providerID,
           canonical: model.canonical,
@@ -334,6 +374,7 @@ export const locationLayer = Layer.effect(
           body: model.body,
           limit: model.limit,
         })
+        if (authorization) bearers.set(key, authorization[1])
         const existing = languages.get(key)
         if (existing) return existing
         if (!Provider.isAISDK(model.package))
@@ -343,7 +384,7 @@ export const locationLayer = Layer.effect(
           })
 
         const packageName = Provider.packageName(model.package)
-        const options = prepareOptions(model, packageName, outbound)
+        const options = prepareOptions(model, packageName, outbound, () => bearers.get(key))
         const sdkKey = cacheKey({
           providerID: model.providerID,
           canonical: model.canonical,
@@ -381,47 +422,58 @@ function modelFromLanguage(info: RuntimeInfo, language: LanguageModelV3) {
   const projected = mapBodyToProviderOptions(info, packageName)
   const providerID = info.canonical ?? info.providerID
   const optionKey = providerOptionKey(packageName, providerID)
-  const route: AnyRoute = {
-    compact: undefined,
-    id: `ai-sdk:${packageName}`,
-    provider: ProviderID.make(providerID),
-    providerMetadataKey: optionKey,
-    protocol: "ai-sdk",
-    // AI SDK providers convert tool schemas themselves, so model-family sanitizers stay off here.
-    sanitizer: "none",
-    endpoint: Endpoint.path("/", { baseURL: "https://ai-sdk.local" }),
-    auth: Auth.none,
+  const api = Api.http({
+    name: "ai-sdk",
+    kind: "language",
+    protocol: {
+      id: "ai-sdk",
+      // AI SDK providers read tool namespaces and convert tool schemas themselves, so the request passes through whole.
+      namespaces: true,
+      sanitizer: "none",
+      body: {
+        from: (request) =>
+          Effect.try({
+            try: () => callOptions(request, packageName, info.modelID ?? info.id, optionKey),
+            catch: (cause) =>
+              cause instanceof AIError ? cause : ProviderShared.invalidRequest("Invalid AI SDK request", cause),
+          }),
+      },
+      stream: {
+        event: Schema.declare((input: unknown): input is Emitted => input instanceof Emitted),
+        initial: () => undefined,
+        step: (state: undefined, frame: Emitted) => Effect.succeed([state, [frame.event]] as const),
+      },
+    },
+    path: "/",
     transport: {
       id: "ai-sdk",
-      prepare: (input) => Effect.succeed(input.body),
-      execute: () => Effect.succeed({ frames: Stream.empty }),
-    },
-    options: {
-      http: { headers: info.headers, body: projected.body === undefined ? undefined : { ...projected.body } },
-      providerOptions: projected.settings,
-    },
-    body: {
-      schema: Schema.Unknown,
-      from: (request) =>
-        Effect.try({
-          try: () => callOptions(request, packageName, info.modelID ?? info.id, optionKey),
-          catch: (cause) =>
-            cause instanceof AIError ? cause : ProviderShared.invalidRequest("Invalid AI SDK request", cause),
+      prepare: (input) =>
+        Effect.succeed({ body: input.body as LanguageModelV3CallOptions, middleware: input.middleware }),
+      execute: (prepared: { readonly body: LanguageModelV3CallOptions; readonly middleware?: HttpMiddleware }) =>
+        Effect.succeed({
+          frames: streamLanguage(language, prepared.body, prepared.middleware).pipe(
+            Stream.map((event) => new Emitted(event)),
+          ),
         }),
     },
-    with: () => route,
-    model: (input) =>
-      LanguageModel.make({ ...input, provider: "provider" in input ? input.provider : providerID, route }),
-    prepareTransport: (body) => Effect.succeed(body),
-    streamPrepared: (prepared, _request, _runtime, options) =>
-      streamLanguage(language, prepared as LanguageModelV3CallOptions, options?.http),
-  }
+  }).with({ baseURL: "https://ai-sdk.local", metadataKey: optionKey })
   return LanguageModel.make({
     id: info.modelID ?? info.id,
     provider: providerID,
-    route,
+    api,
+    options: {
+      http: { headers: info.headers, body: projected.body === undefined ? undefined : { ...projected.body } },
+      native: projected.settings,
+    },
     compatibility: info.compatibility,
+    capabilities:
+      info.capabilities.temperature === undefined ? undefined : { temperature: info.capabilities.temperature },
   })
+}
+
+// Wraps each event so the text runtime decodes it as itself and never echoes it as a raw provider frame.
+class Emitted {
+  constructor(readonly event: StreamEvent) {}
 }
 
 function gatewayProviderOptions(modelID: ID, settings: Readonly<Record<string, JSONValue>>) {
@@ -444,7 +496,7 @@ function providerOptionKey(packageName: string | undefined, providerID: Provider
   if (packageName === "@ai-sdk/amazon-bedrock") return "bedrock"
   if (packageName === "@ai-sdk/amazon-bedrock/mantle") return "openai"
   if (packageName === "@ai-sdk/azure") return "azure"
-  if (packageName === "@jerome-benoit/sap-ai-provider-v2") return "sap-ai"
+  if (packageName !== undefined && AISDKNative.SAP_AI_CORE_PACKAGES.includes(packageName)) return "sap-ai"
   if (packageName === "@ai-sdk/openai-compatible") return providerID.split(".")[0]
   if (packageName === "@openrouter/ai-sdk-provider") return "openrouter"
   if (packageName === "ai-gateway-provider") return "openaiCompatible"
@@ -501,7 +553,7 @@ function callOptions(
     tools: ProviderShared.flattenTools(flat.tools).map(tool),
     toolChoice: toolChoice(flat.toolChoice),
     headers: request.http?.headers,
-    providerOptions: requestProviderOptions(request.providerOptions, packageName, modelID, optionKey),
+    providerOptions: requestProviderOptions(request.native, packageName, modelID, optionKey),
   }
 }
 
@@ -560,7 +612,7 @@ function toolMessage(input: ToolMessage) {
     if (part.type !== "tool-result" || part.result.type !== "content") return toolResultPart(part)
     const value = part.result.value.filter((item) => {
       if (item.type !== "file") return true
-      if (!item.mime.startsWith("image/") && item.mime !== "application/pdf") return true
+      if (!/^(image|audio|video)\//.test(item.mime) && item.mime !== "application/pdf") return true
       media.push({
         type: "file",
         mediaType: item.mime,
@@ -599,11 +651,11 @@ function assistantPart(part: ContentPart): AssistantContent {
         message: "AI SDK routes cannot replay native provider compaction state",
       })
     case "text":
-      return [{ type: "text", text: part.text, providerOptions: metadataProviderOptions(part.providerMetadata) }]
+      return [{ type: "text", text: part.text, providerOptions: metadataProviderOptions(part.native) }]
     case "media":
       return [{ type: "file", mediaType: part.media.mediaType, data: fileData(part.media), filename: part.filename }]
     case "reasoning":
-      return [{ type: "reasoning", text: part.text, providerOptions: metadataProviderOptions(part.providerMetadata) }]
+      return [{ type: "reasoning", text: part.text, providerOptions: metadataProviderOptions(part.native) }]
     case "tool-call":
       return [
         {
@@ -612,7 +664,7 @@ function assistantPart(part: ContentPart): AssistantContent {
           toolName: part.name,
           input: part.input,
           providerExecuted: part.providerExecuted,
-          providerOptions: metadataProviderOptions(part.providerMetadata),
+          providerOptions: metadataProviderOptions(part.native),
         },
       ]
     case "tool-result":
@@ -647,7 +699,7 @@ function toolResultPart(part: ContentPart): ToolResultContent[] {
       toolCallId: part.id,
       toolName: part.name,
       output: toolOutput(part.result),
-      providerOptions: metadataProviderOptions(part.providerMetadata),
+      providerOptions: metadataProviderOptions(part.native),
     },
   ]
 }
@@ -692,7 +744,7 @@ function toolChoice(input: LLMRequest["toolChoice"]): LanguageModelV3ToolChoice 
 }
 
 function requestProviderOptions(
-  input: LLMRequest["providerOptions"],
+  input: LLMRequest["native"],
   packageName: string | undefined,
   modelID: ID,
   optionKey: string,
@@ -704,7 +756,7 @@ function requestProviderOptions(
   return { [optionKey]: options }
 }
 
-function metadataProviderOptions(input: ProviderMetadata | undefined): SharedV3ProviderOptions | undefined {
+function metadataProviderOptions(input: NativeMetadata | undefined): SharedV3ProviderOptions | undefined {
   if (!input) return undefined
   return Object.fromEntries(Object.entries(input).map(([key, value]) => [key, jsonObject(value)]))
 }
@@ -753,31 +805,31 @@ function streamPartEvents(
     case "tool-approval-request":
       return Effect.succeed([])
     case "text-start":
-      return Effect.succeed(openFragment(state, "text", event.id, providerMetadata(event.providerMetadata)))
+      return Effect.succeed(openFragment(state, "text", event.id, nativeMetadata(event.providerMetadata)))
     case "text-delta":
       return Effect.succeed([
         ...openFragment(state, "text", event.id),
         StreamEvent.textDelta({
           id: event.id,
           text: event.delta,
-          providerMetadata: providerMetadata(event.providerMetadata),
+          native: nativeMetadata(event.providerMetadata),
         }),
       ])
     case "text-end":
-      return Effect.succeed(closeFragment(state, "text", event.id, providerMetadata(event.providerMetadata)))
+      return Effect.succeed(closeFragment(state, "text", event.id, nativeMetadata(event.providerMetadata)))
     case "reasoning-start":
-      return Effect.succeed(openFragment(state, "reasoning", event.id, providerMetadata(event.providerMetadata)))
+      return Effect.succeed(openFragment(state, "reasoning", event.id, nativeMetadata(event.providerMetadata)))
     case "reasoning-delta":
       return Effect.succeed([
         ...openFragment(state, "reasoning", event.id),
         StreamEvent.reasoningDelta({
           id: event.id,
           text: event.delta,
-          providerMetadata: providerMetadata(event.providerMetadata),
+          native: nativeMetadata(event.providerMetadata),
         }),
       ])
     case "reasoning-end":
-      return Effect.succeed(closeFragment(state, "reasoning", event.id, providerMetadata(event.providerMetadata)))
+      return Effect.succeed(closeFragment(state, "reasoning", event.id, nativeMetadata(event.providerMetadata)))
     case "tool-input-start":
       state.toolNames[event.id] = event.toolName
       return Effect.succeed([
@@ -785,7 +837,7 @@ function streamPartEvents(
           id: event.id,
           name: event.toolName,
           providerExecuted: event.providerExecuted,
-          providerMetadata: providerMetadata(event.providerMetadata),
+          native: nativeMetadata(event.providerMetadata),
         }),
       ])
     case "tool-input-delta":
@@ -797,7 +849,7 @@ function streamPartEvents(
         StreamEvent.toolInputEnd({
           id: event.id,
           name: state.toolNames[event.id] ?? "unknown",
-          providerMetadata: providerMetadata(event.providerMetadata),
+          native: nativeMetadata(event.providerMetadata),
         }),
       ])
     case "tool-call":
@@ -809,7 +861,7 @@ function streamPartEvents(
             name: event.toolName,
             input,
             providerExecuted: event.providerExecuted,
-            providerMetadata: providerMetadata(event.providerMetadata),
+            native: nativeMetadata(event.providerMetadata),
           }),
         ]),
         Effect.catch((error) =>
@@ -832,7 +884,7 @@ function streamPartEvents(
           name: event.toolName,
           result: ToolResultValue.make(event.result, event.isError ? "error" : "json"),
           providerExecuted: true,
-          providerMetadata: providerMetadata(event.providerMetadata),
+          native: nativeMetadata(event.providerMetadata),
         }),
       ])
     case "finish":
@@ -841,7 +893,7 @@ function streamPartEvents(
           reason: finishReason(event.finishReason),
           raw: event.finishReason.raw,
           usage: usage(event.usage),
-          providerMetadata: providerMetadata(event.providerMetadata),
+          native: nativeMetadata(event.providerMetadata),
         }),
       ])
     case "error":
@@ -852,28 +904,23 @@ function streamPartEvents(
 // Session persists one open text and one open reasoning fragment at a time, while AI SDK providers may overlap,
 // repeat, or omit fragment boundaries. Like the native protocol lifecycles, a start or delta for another fragment
 // closes the open one, repeated starts are ignored, and ends for fragments that are not open are dropped.
-function openFragment(state: StreamState, kind: Fragment, id: string, providerMetadata?: ProviderMetadata) {
+function openFragment(state: StreamState, kind: Fragment, id: string, native?: NativeMetadata) {
   const open = state.open[kind]
   if (open === id) return []
   state.open[kind] = id
-  const start =
-    kind === "text"
-      ? StreamEvent.textStart({ id, providerMetadata })
-      : StreamEvent.reasoningStart({ id, providerMetadata })
+  const start = kind === "text" ? StreamEvent.textStart({ id, native }) : StreamEvent.reasoningStart({ id, native })
   if (open === undefined) return [start]
   return [fragmentEnd(kind, open), start]
 }
 
-function closeFragment(state: StreamState, kind: Fragment, id: string, providerMetadata?: ProviderMetadata) {
+function closeFragment(state: StreamState, kind: Fragment, id: string, native?: NativeMetadata) {
   if (state.open[kind] !== id) return []
   state.open[kind] = undefined
-  return [fragmentEnd(kind, id, providerMetadata)]
+  return [fragmentEnd(kind, id, native)]
 }
 
-function fragmentEnd(kind: Fragment, id: string, providerMetadata?: ProviderMetadata) {
-  return kind === "text"
-    ? StreamEvent.textEnd({ id, providerMetadata })
-    : StreamEvent.reasoningEnd({ id, providerMetadata })
+function fragmentEnd(kind: Fragment, id: string, native?: NativeMetadata) {
+  return kind === "text" ? StreamEvent.textEnd({ id, native }) : StreamEvent.reasoningEnd({ id, native })
 }
 
 function usage(input: Extract<LanguageModelV3StreamPart, { type: "finish" }>["usage"]): UsageInput | undefined {
@@ -896,8 +943,8 @@ function finishReason(value: LanguageModelV3FinishReason): FinishReason {
   return value.unified === "other" ? "unknown" : value.unified
 }
 
-function providerMetadata(value: unknown) {
-  return Schema.is(ProviderMetadata)(value) ? value : undefined
+function nativeMetadata(value: unknown) {
+  return Schema.is(NativeMetadata)(value) ? value : undefined
 }
 
 function jsonObject(input: Record<string, unknown>) {

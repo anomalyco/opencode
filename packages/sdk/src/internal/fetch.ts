@@ -21,11 +21,11 @@ export function make(handler: (request: Request) => Promise<Response>, dispose: 
       }
       requests.set(controller, lifetime.promise)
 
-      const handled = handler(request)
+      const handled = new Promise<Response>((resolve) => resolve(handler(request)))
       return rejectOnAbort(handled, request.signal).then(
         (response) => trackResponse(response, request.signal, finish),
         (cause) => {
-          void handled.then(finish, finish)
+          void handled.then((response) => cancelResponse(response, cause).then(finish, finish), finish)
           throw cause
         },
       )
@@ -42,6 +42,17 @@ export function make(handler: (request: Request) => Promise<Response>, dispose: 
     return closePromise
   }
   return { fetch, close }
+}
+
+function cancelResponse(response: Response, cause: unknown) {
+  return new Promise<void>((resolve) => {
+    const body = response.body
+    if (!body || body.locked) {
+      resolve()
+      return
+    }
+    resolve(body.cancel(cause))
+  })
 }
 
 function rejectOnAbort<A>(promise: Promise<A>, signal: AbortSignal): Promise<A> {

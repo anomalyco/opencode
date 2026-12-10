@@ -158,6 +158,7 @@ function HomeLab(props: HomeArgs) {
       records,
       groups: createMemo(() => groupSessions(records(), language)),
       searchRecords: records,
+      searchDirectories: () => undefined,
       loading: () => state.scenario === "loading",
       retry: () => setState("scenario", "populated"),
     },
@@ -174,6 +175,8 @@ function HomeLab(props: HomeArgs) {
 
         return true
       },
+      regenerateTitle: (_, session) => setActivity(`Regenerate title ${session.title}`),
+      regeneratingTitle: () => false,
       export: (_, session) => setActivity(`Export ${session.title}`),
       exporting: () => false,
       showDelete: async (_, session) => setActivity(`Delete ${session.title}`),

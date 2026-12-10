@@ -1,15 +1,20 @@
-import { Effect } from "effect"
+import { internal } from "./api-internal.js"
+import { Context, Effect } from "effect"
 import type {
   DecisionAnswer,
   DecisionModel,
   DecisionOptions,
+  DecisionPart,
   DecisionQuestion,
   DecisionQuestions,
   DecisionRequest,
+  DecisionResponse,
   DecisionResponseFor,
 } from "./decision.js"
-import type { RequestExecutor } from "./route/executor.js"
-import { AIError, InvalidProviderOutputError } from "./schema/index.js"
+import { MediaIO } from "./media-io.js"
+import { inlineRouteOf } from "./media-model.js"
+import { RequestExecutor } from "./route/executor.js"
+import { AIError, InvalidProviderOutputError, mergeTransport, type RequestTimeout } from "./schema/index.js"
 
 export type Execute = RequestExecutor.Interface["execute"]
 
@@ -19,10 +24,16 @@ export interface Interface {
   ) => Effect.Effect<DecisionResponseFor<Questions>, AIError>
 }
 
-export const make = (execute: Execute): Interface => ({
+export const make = (execute: Execute, http: Context.Context<RequestExecutor.Http>): Interface => ({
   generate: Effect.fnUntraced(function* (request) {
-    const route = request.model.route
-    const response = yield* route.generate(request, execute)
+    const api = internal(request.model.api)
+    const route = inlineRouteOf<DecisionRequest, DecisionResponse>(request.model, api, request.apiKey)
+    const input = api.protocol.inlineMedia
+      ? yield* Effect.forEach(request.input, (part) =>
+          materialize(part, http, mergeTransport(request.model.options, request).http?.timeout),
+        )
+      : request.input
+    const response = yield* route.generate(input === request.input ? request : { ...request, input }, execute)
     if (answersMatch(request.questions, response.answers))
       return response as DecisionResponseFor<typeof request.questions>
     return yield* new AIError({
@@ -34,6 +45,22 @@ export const make = (execute: Execute): Interface => ({
     })
   }),
 })
+
+const materialize = (
+  part: DecisionPart,
+  http: Context.Context<RequestExecutor.Http>,
+  timeout: RequestTimeout | undefined,
+) =>
+  part.type === "media" && part.media.source.type === "url"
+    ? MediaIO.materialize(part.media).pipe(
+        Effect.provideContext(http),
+        (download) =>
+          timeout === undefined
+            ? download
+            : download.pipe(Effect.provideService(RequestExecutor.CurrentTimeout, timeout)),
+        Effect.map((media) => ({ ...part, media })),
+      )
+    : Effect.succeed(part)
 
 /** Host bugs (a missing or extra answer, an option that wasn't offered, a score off the scale) fail the whole call. */
 const answersMatch = (questions: ReadonlyArray<DecisionQuestion>, answers: ReadonlyArray<DecisionAnswer>) =>

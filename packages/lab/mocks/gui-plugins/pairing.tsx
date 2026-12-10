@@ -1,11 +1,11 @@
 import { useDialog } from "@opencode/ui/context/dialog"
 import { QueryClient, QueryClientProvider } from "@tanstack/solid-query"
-import type { JSX } from "solid-js"
+import { createSignal, type JSX } from "solid-js"
 import { usePlugin, type IpcClient } from "../../../plugin/src/gui/index"
 import { PluginContext } from "../../../plugin/src/gui/internal"
 import type { Pairing } from "../../../gui-plugins/src/pairing/contract"
 import { REMOTE_READ_RETRIES } from "../../../gui-plugins/src/pairing/machine"
-import type { PairingServer } from "../../../gui-plugins/src/pairing/page"
+import type { PairingAddressStore, PairingServer } from "../../../gui-plugins/src/pairing/page"
 // The pairing page renders inside the app's settings page, which brings these styles.
 import "@/settings/settings.css"
 
@@ -103,6 +103,18 @@ export function pairingRemote(input: {
   }
 
   return { server, client, copy: async () => fail("Copy fails") }
+}
+
+/** The remembered pairing address, kept in memory for one page instance. */
+export function pairingAddress(initial?: string): PairingAddressStore {
+  const [value, setValue] = createSignal(initial)
+
+  return {
+    get value() {
+      return value()
+    },
+    set: (address) => void setValue(address),
+  }
 }
 
 /**

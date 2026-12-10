@@ -1394,6 +1394,32 @@ describe("OpenAPI.fromSpec", () => {
     await expect(Effect.runPromise(invokeTool(tool, {}).pipe(Effect.provide(client.layer)))).resolves.toBe("123")
   })
 
+  test("matches media types by their essence, ignoring case and parameters", async () => {
+    const spec = singleOperation({
+      responses: {
+        200: {
+          description: "JSON",
+          content: {
+            "Application/JSON; charset=utf-8": { schema: { type: "object", properties: { ok: { type: "boolean" } } } },
+          },
+        },
+      },
+    })
+    const tool = toolAt(OpenAPI.fromSpec({ baseUrl, spec }).tools, "test")
+    if (!Tool.isTool(tool)) throw new Error("test was not generated")
+    const client = recordingClient(
+      () =>
+        new Response(JSON.stringify({ ok: true }), {
+          headers: { "content-type": "Application/JSON; charset=utf-8" },
+        }),
+    )
+
+    expect(outputTypeScript(tool)).toBe("{ ok?: boolean }")
+    await expect(Effect.runPromise(invokeTool(tool, {}).pipe(Effect.provide(client.layer)))).resolves.toEqual({
+      ok: true,
+    })
+  })
+
   test("fails missing required parameters before auth and network", async () => {
     const { requests, layer } = recordingClient(() => json({}))
     const runtime = CodeMode.make({
