@@ -1,7 +1,6 @@
 import { Effect, Schema } from "effect"
 import { Api } from "../api.js"
 import { EmbeddingResponse, type EmbeddingRequest } from "../embedding.js"
-import { EmbeddingRoute } from "../route/embedding.js"
 import { MediaProtocol } from "../route/media-protocol.js"
 import { mergeJsonRecords } from "../schema/index.js"
 import type { OptionsInput } from "./google-embed-content.js"
@@ -26,7 +25,7 @@ const Response = Schema.Struct({
 const decodeDocument = MediaProtocol.identity({ id: ID, name: NAME, provider: "google-vertex" }).decodeJson(Response)
 
 /** Vertex `embedContent`: one content per request, with options under `embedContentConfig`. */
-export const protocol = EmbeddingRoute.protocol({
+export const protocol: Api.Embedding["protocol"] = {
   id: ID,
   name: NAME,
   body: {
@@ -59,7 +58,7 @@ export const protocol = EmbeddingRoute.protocol({
       })
     }),
   },
-})
+}
 
 /** The API any host of this format binds with its own base URL and auth; it embeds one value per request. */
 export const api = Api.http({

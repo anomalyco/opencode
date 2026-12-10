@@ -38,6 +38,10 @@ export const view = <View extends Api.AnyApi>(api: Api.Any, modelID: string): Vi
 export const readNow = <A, E>(effect: Effect.Effect<A, E>) =>
   Effect.runSync(effect.pipe(Effect.provideService(ConfigProvider.ConfigProvider, ConfigProvider.fromEnv())))
 
+/** A per-API default for a model with this ID. */
+export const byModel = <A extends object>(value: Api.ByModel<A> | undefined, modelID: string) =>
+  typeof value === "function" ? value(modelID) : value
+
 /** The record behind a model's API, or the record itself for an API used as built. */
 export function internal(
   api: Api.LanguageApi<string, NativeOptions, Api.CompactionCapability | undefined>,

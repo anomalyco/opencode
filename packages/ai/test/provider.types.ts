@@ -1,6 +1,6 @@
 import { ChatCompletions } from "../src/apis.js"
 import { Auth } from "../src/route/auth.js"
-import { DecisionModelCompatibility, type DecisionModel } from "../src/decision.js"
+import type { DecisionModel } from "../src/decision.js"
 import type { EmbeddingModel } from "../src/embedding.js"
 import type { ImageModel } from "../src/image.js"
 import type { SpeechModel } from "../src/speech.js"
@@ -57,8 +57,6 @@ chat.api.transport
 // @ts-expect-error
 ChatCompletions.path
 ChatCompletions.with({ baseURL: "https://example.test", auth: Provider.apiKey("EXAMPLE_API_KEY") })
-// @ts-expect-error cache marker placement is internal.
-ChatCompletions.with({ cachePolicy: "none" })
 // @ts-expect-error per-model base URLs are internal.
 ChatCompletions.with({ baseURL: (modelID: string) => `https://example.test/${modelID}` })
 
@@ -101,7 +99,7 @@ served.video("model")
 
 // Models are plain records: a spread copies one, and its kind keeps it from standing in for another kind's.
 const decision = OpenAI.openai().decision("gpt-6-luna")
-const adapted: DecisionModel = { ...decision, compatibility: DecisionModelCompatibility.make({ mediaInput: "state" }) }
+const adapted: DecisionModel = { ...decision, compatibility: { mediaInput: "state" } }
 // @ts-expect-error
 const misused: DecisionModel = OpenAI.openai().embedding("text-embedding-3-small")
 const routeID: string = gptImage.api.name

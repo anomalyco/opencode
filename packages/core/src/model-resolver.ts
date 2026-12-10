@@ -3,7 +3,6 @@ export * as ModelResolver from "./model-resolver.js"
 import { makeLocationNode } from "@opencode/util/effect/app-node"
 import {
   ai,
-  DecisionModelCompatibility,
   LanguageModel,
   ProviderConfigurationError,
   type DecisionModel,
@@ -287,19 +286,40 @@ const CAPABILITY_KEYS = [
   "streamUsage",
   "supportsEffortUpdates",
   "supportsSystemUpdates",
+  "supportsThinkingBlockBinding",
+  "cacheFormat",
 ] as const
 
-const capabilities = (base: LanguageModel["capabilities"], compatibility: Compatibility) => ({
-  ...base,
-  ...("supportsPromptCacheKey" in compatibility && base?.cache !== false
-    ? { cache: { ...base?.cache, affinity: compatibility.supportsPromptCacheKey } }
-    : {}),
-  ...("streamUsage" in compatibility ? { streamUsage: compatibility.streamUsage } : {}),
-  ...("supportsEffortUpdates" in compatibility
-    ? { reasoning: { ...base?.reasoning, updates: compatibility.supportsEffortUpdates } }
-    : {}),
-  ...("supportsSystemUpdates" in compatibility ? { systemUpdates: compatibility.supportsSystemUpdates } : {}),
-})
+const capabilities = (base: LanguageModel["capabilities"], compatibility: Compatibility) => {
+  // A cache format declares the endpoint takes inline markers: Anthropic's on tools, system and messages, Alibaba's
+  // without tools. It wins over the API's own placement.
+  const explicit =
+    compatibility.cacheFormat === undefined
+      ? {}
+      : { explicit: { targets: compatibility.cacheFormat === "alibaba" ? QWEN_TARGETS : ANTHROPIC_TARGETS } }
+  const affinity =
+    "supportsPromptCacheKey" in compatibility && base?.cache !== false
+      ? { affinity: compatibility.supportsPromptCacheKey }
+      : {}
+  const reasoning = {
+    ...("supportsEffortUpdates" in compatibility ? { updates: compatibility.supportsEffortUpdates } : {}),
+    ...("supportsThinkingBlockBinding" in compatibility
+      ? { blockBinding: compatibility.supportsThinkingBlockBinding }
+      : {}),
+  }
+  return {
+    ...base,
+    ...(compatibility.cacheFormat !== undefined || "affinity" in affinity
+      ? { cache: { ...(base?.cache === false ? {} : base?.cache), ...affinity, ...explicit } }
+      : {}),
+    ...("streamUsage" in compatibility ? { streamUsage: compatibility.streamUsage } : {}),
+    ...(Object.keys(reasoning).length > 0 ? { reasoning: { ...base?.reasoning, ...reasoning } } : {}),
+    ...("supportsSystemUpdates" in compatibility ? { systemUpdates: compatibility.supportsSystemUpdates } : {}),
+  }
+}
+
+const ANTHROPIC_TARGETS = ["tools", "system", "messages"] as const
+const QWEN_TARGETS = ["system", "messages"] as const
 
 const gzipProviders = new Set<string>([Provider.ID.opencode, "opencode-go"])
 
@@ -370,14 +390,15 @@ const fromCatalogMedia = Effect.fn("ModelResolver.fromCatalogMedia")(function* <
   const mediaInput = resolved.compatibility?.mediaInput
   const adapted =
     runtime.kind === "decision" && mediaInput !== undefined
-      ? { ...runtime, compatibility: DecisionModelCompatibility.make({ ...runtime.compatibility, mediaInput }) }
+      ? { ...runtime, compatibility: { ...runtime.compatibility, mediaInput } }
       : runtime
   if (!is(adapted)) return yield* unsupported(resolved)
   return {
     ...adapted,
-    transport: {
+    options: {
+      ...adapted.options,
       http: {
-        ...adapted.transport?.http,
+        ...adapted.options?.http,
         timeout: { total: timeouts.timeout, headers: timeouts.headerTimeout, chunk: timeouts.chunkTimeout },
         tls: Provider.tls(configured),
       },

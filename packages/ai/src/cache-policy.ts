@@ -1,4 +1,3 @@
-import { internal } from "./api-internal.js"
 // Apply an `LLMRequest.cache` policy by injecting `CacheHint`s onto the parts
 // the policy designates. Runs once at compile time, before the per-protocol
 // body builder, so the existing inline-hint lowering path handles the rest.
@@ -10,8 +9,14 @@ import { internal } from "./api-internal.js"
 // reusable during long agent runs.
 //
 // Manual `cache: CacheHint` placements on individual parts are preserved and
-// count against the four-breakpoint budget; auto only fills remaining slots.
-import { CacheHint, type CachePolicy, type CachePolicyObject, type CacheTTL } from "./schema/options.js"
+// count against the model's breakpoint budget; auto only fills remaining slots.
+import {
+  CacheHint,
+  type CachePolicy,
+  type CachePolicyObject,
+  type CacheTTL,
+  type Capabilities,
+} from "./schema/options.js"
 import {
   AssistantMessage,
   type LLMRequest,
@@ -33,7 +38,6 @@ const AUTO: CachePolicyObject = {
 }
 
 const NONE: CachePolicyObject = {}
-const BREAKPOINT_CAP = 4
 
 // Resolution rules, given the route's automatic placements:
 //   - undefined   → "auto" — caching is on by default.
@@ -53,16 +57,22 @@ const resolve = (auto: CachePolicyObject, policy: CachePolicy | undefined): Cach
 /** The requested cache lifetime, for routes that send it as a request-level option instead of on markers. */
 export const requestTTL = (request: LLMRequest) => (typeof request.cache === "object" ? request.cache.ttl : undefined)
 
-// OpenRouter and Vercel AI Gateway upstreams other than Anthropic and Alibaba Qwen cache without breakpoints.
-// Gemini uses only the last breakpoint, so a conversation-tail breakpoint writes a new cache every step and costs
-// more than none. Qwen ignores breakpoints on tool definitions and caches tools with the system prompt.
-const QWEN: CachePolicyObject = { system: true, messages: { tail: 1 } }
-const gatewayPolicy = (modelID: string): CachePolicyObject => {
+type Explicit = Exclude<Capabilities["cache"], false | undefined>["explicit"]
+
+/** Qwen ignores breakpoints on tool definitions and caches tools with the system prompt. */
+export const QWEN: Explicit = { targets: ["system", "messages"] }
+
+/**
+ * The inline markers a gateway model takes, by the upstream its ID names. Upstreams other than Anthropic and Alibaba
+ * Qwen cache without breakpoints. Gemini uses only the last breakpoint, so a conversation-tail breakpoint writes a new
+ * cache every step and costs more than none.
+ */
+export const gatewayCache = (modelID: string): Explicit => {
   // `~anthropic/claude-sonnet-latest` style IDs are OpenRouter aliases for the latest model in a family.
   const id = modelID.replace(/^~/, "")
-  if (id.startsWith("anthropic/")) return AUTO
+  if (id.startsWith("anthropic/")) return true
   if (id.startsWith("qwen/") || id.startsWith("alibaba/qwen")) return QWEN
-  return NONE
+  return undefined
 }
 
 const makeHint = (ttl: CacheTTL | undefined): CacheHint =>
@@ -191,11 +201,13 @@ const countHints = (request: LLMRequest) =>
   )
 
 export const applyCachePolicy = (request: LLMRequest): LLMRequest => {
-  const policy = selectPolicy(request)
+  const explicit = explicitCache(request)
+  const policy = selectPolicy(explicit, request.cache)
   if (!policy.tools && !policy.system && !policy.messages) return request
 
   const hint = makeHint(requestTTL(request))
-  const budget = { remaining: Math.max(0, BREAKPOINT_CAP - countHints(request)) }
+  const cap = (explicit === true ? undefined : explicit?.maxBreakpoints) ?? 4
+  const budget = { remaining: Math.max(0, cap - countHints(request)) }
   const tools = policy.tools ? markLastTool(request.tools, hint, budget) : request.tools
   const system = policy.system ? markSystemBoundaries(request.system, hint, budget) : request.system
   const messages = policy.messages ? markMessages(request.messages, policy.messages, hint, budget) : request.messages
@@ -206,21 +218,27 @@ export const applyCachePolicy = (request: LLMRequest): LLMRequest => {
 
 /** Whether the cache policy places inline markers, which then carry the requested lifetime. */
 export const placesMarkers = (request: LLMRequest) => {
-  const policy = selectPolicy(request)
+  const policy = selectPolicy(explicitCache(request), request.cache)
   return Boolean(policy.tools || policy.system || policy.messages)
 }
 
-// A declared cache format overrides the API's cache policy and its model-ID heuristics. APIs whose wire format
-// ignores inline cache markers (OpenAI's implicit prefix caching, Gemini's implicit and out-of-band CachedContent)
-// set no policy, so the whole pass is skipped for them.
-const selectPolicy = (request: LLMRequest): CachePolicyObject => {
-  const format = request.model.compatibility?.cacheFormat
-  const placement = internal(request.model.api).cachePolicy
-  if (format === "alibaba") return { ...resolve(QWEN, request.cache), tools: false }
-  if (format === "anthropic") return resolve(AUTO, request.cache)
-  if (placement === undefined || placement === "none") return NONE
-  if (placement === "gateway") return resolve(gatewayPolicy(request.model.id), request.cache)
-  if (placement === "qwen")
-    return resolve(request.model.id.toLowerCase().startsWith("qwen") ? QWEN : NONE, request.cache)
-  return resolve(AUTO, request.cache)
+/** Whether the model takes inline cache markers, and where. */
+export const explicitCache = (request: LLMRequest): Explicit => {
+  const cache = request.model.capabilities?.cache
+  return cache === false ? undefined : cache?.explicit
+}
+
+// Models whose endpoint ignores inline markers (OpenAI's implicit prefix caching, Gemini's implicit and out-of-band
+// CachedContent) take no explicit cache, so the whole pass is skipped for them. A request policy only places markers
+// on the targets the model takes.
+const selectPolicy = (explicit: Explicit, policy: CachePolicy | undefined): CachePolicyObject => {
+  if (explicit === undefined) return NONE
+  const placed = resolve(AUTO, policy)
+  const targets = explicit === true ? undefined : explicit.targets
+  if (targets === undefined) return placed
+  return {
+    tools: targets.includes("tools") && placed.tools,
+    system: targets.includes("system") && placed.system,
+    messages: targets.includes("messages") ? placed.messages : undefined,
+  }
 }

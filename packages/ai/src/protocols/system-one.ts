@@ -9,7 +9,6 @@ import {
 } from "../decision.js"
 import { Api } from "../api.js"
 import type { Media } from "../media.js"
-import { DecisionRoute } from "../route/decision.js"
 import { MediaProtocol } from "../route/media-protocol.js"
 import { AIError, UnsupportedOperationError, Usage, mergeJsonRecords } from "../schema/index.js"
 import { encodeJson } from "../utils/json.js"
@@ -295,7 +294,7 @@ const toAnswer = (question: DecisionQuestion, answer: typeof Answer.Type): Decis
 
 const decodeDocument = MediaProtocol.identity({ id: ID, name: NAME, provider: "typesafe-ai" }).decodeJson(Response)
 
-export const protocol = DecisionRoute.protocol({
+export const protocol: Api.Decision["protocol"] = {
   id: ID,
   name: NAME,
   inlineMedia: true,
@@ -308,7 +307,7 @@ export const protocol = DecisionRoute.protocol({
         Effect.flatMap((output) => toResponse(output.value, context.request, context.metadataKey, output.invalid)),
       ),
   },
-})
+}
 
 /** The API any host of this format binds with its own base URL and auth. */
 export const api = Api.http({

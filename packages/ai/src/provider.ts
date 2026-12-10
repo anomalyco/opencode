@@ -1,7 +1,6 @@
 import { Effect, Struct } from "effect"
 import { Api } from "./api.js"
 import { internal, view } from "./api-internal.js"
-import { DecisionModelCompatibility } from "./decision.js"
 import { custom, sourceOf, type AuthSource } from "./auth-source.js"
 import type { Model } from "./model.js"
 import type { ProviderPackage } from "./provider-package.js"
@@ -16,7 +15,6 @@ import {
   type LanguageModelCompatibility,
   ModelID,
   type Limits,
-  mergeCapabilities,
   mergeRequestOptions,
   type Modalities,
   ProviderConfigurationError,
@@ -55,7 +53,7 @@ type Named<A extends Apis, Name> = [Name] extends [never] ? DefaultApi<A> : Extr
 export interface Definition<Name extends string = string> {
   readonly api?: Name
   readonly capabilities?: Capabilities
-  readonly compatibility?: LanguageModelCompatibility.Input
+  readonly compatibility?: LanguageModelCompatibility
   readonly limits?: Limits
   readonly cost?: Cost
   readonly modalities?: Modalities
@@ -388,14 +386,8 @@ const bind = <A extends Apis, K extends Api.Kind>(
   }
   // Empty overlays send nothing, so they are left off the model like absent ones.
   const http = isEmpty(headers) && isEmpty(body) ? undefined : { headers: nonEmpty(headers), body: nonEmpty(body) }
-  const options = Object.keys(native).length === 0 ? undefined : native
-  const deployment = {
-    id: ModelID.make(modelID),
-    provider: ProviderID.make(input.id),
-    auth,
-    transport: http === undefined ? undefined : { http },
-    native: options,
-  }
+  const options = mergeRequestOptions({ http, native: Object.keys(native).length === 0 ? undefined : native })
+  const deployment = { id: ModelID.make(modelID), provider: ProviderID.make(input.id), auth, options }
   return Api.matchKind<K, { readonly [P in Api.Kind]: Model<P> }>(kind, api, {
     language: (api) =>
       LanguageModel.make({
@@ -403,14 +395,10 @@ const bind = <A extends Apis, K extends Api.Kind>(
         provider: input.id,
         api: api.with(connection),
         auth,
-        options: mergeRequestOptions({ http, native: options }),
+        options,
         // A definition's facts go over what the API sets for every model on this host.
-        capabilities: definition?.capabilities
-          ? mergeCapabilities(api.capabilities, definition.capabilities)
-          : api.capabilities,
-        compatibility: definition?.compatibility
-          ? { ...Api.byModel(api.compatibility, modelID), ...definition.compatibility }
-          : Api.byModel(api.compatibility, modelID),
+        capabilities: definition?.capabilities,
+        compatibility: definition?.compatibility,
         limits: definition?.limits,
         cost: definition?.cost,
         modalities: definition?.modalities,
@@ -423,7 +411,7 @@ const bind = <A extends Apis, K extends Api.Kind>(
       ...deployment,
       kind: "decision",
       api: view(api.with(connection), modelID),
-      compatibility: api.compatibility === undefined ? undefined : DecisionModelCompatibility.make(api.compatibility),
+      compatibility: api.compatibility,
     }),
     embedding: (api) => ({ ...deployment, kind: "embedding", api: view(api.with(connection), modelID) }),
   })

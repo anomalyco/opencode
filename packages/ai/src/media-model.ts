@@ -1,6 +1,5 @@
 import { internal } from "./api-internal.js"
 import { Effect, Schema } from "effect"
-import type { HttpClientResponse } from "effect/http"
 import { Api } from "./api.js"
 import type { Model } from "./model.js"
 import { resolve } from "./route/credential.js"
@@ -45,16 +44,7 @@ export const jsonRouteOf = <Request extends MediaRoute.MediaRequest, Response>(
     readonly name: string
     readonly path: Endpoint.EndpointPart<MediaProtocol.Body, Request>
     readonly headers?: Record<string, string>
-    readonly protocol: {
-      readonly name: string
-      readonly body: { readonly from: (request: Request) => Effect.Effect<Record<string, unknown>, AIError> }
-      readonly response: {
-        readonly decode: (
-          response: HttpClientResponse.HttpClientResponse,
-          context: { readonly request: Request; readonly metadataKey: string },
-        ) => Effect.Effect<Response, AIError>
-      }
-    }
+    readonly protocol: MediaProtocol.Json<Request, Response>
   },
 ) => {
   const model = request.model

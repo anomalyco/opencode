@@ -5,7 +5,7 @@ import {
   Message,
   type Finish,
   LanguageModel,
-  type LanguageModelNativeOptions,
+  type NativeOptionsOf,
   type NativeOptions,
   type RequestOptions,
 } from "../src/effect.js"
@@ -108,8 +108,8 @@ type UntilObjectValue = Assert<
 declare const generic: LanguageModel
 ai.request({ model: generic, prompt: "Hello", native: { arbitrary: { option: true } } })
 
-const options: LanguageModelNativeOptions<typeof model> = { mode: "fast" }
-void (options satisfies LanguageModelNativeOptions<typeof model>)
+const options: NativeOptionsOf<typeof model> = { mode: "fast" }
+void (options satisfies NativeOptionsOf<typeof model>)
 void (true satisfies GenerateRequirements)
 void (true satisfies StreamClientRequirements)
 void (true satisfies InputGenerateRequirements)
