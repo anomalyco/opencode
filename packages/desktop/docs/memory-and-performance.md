@@ -41,7 +41,7 @@ Packing, sharing & collection rules:
 - Share `Arc` metadata, catalogs, and `Arc<PackedPaths>`; hold `Weak<PackedPaths>` in `features/files/src/link_tip.rs` (`Scope`) so closed catalogs release cleanly.
 - Bound every cache and monotonic collection (`ServerData::sessions`, `inboxes`, review `full_texts`, `TurnDiffs`, `TabDiagnostics`, `ParsedCache`, `MediaStore`, `PromptHistory`, `session-view` TLS caches, plugin JS caches) with explicit entry/byte ceilings, active + rest eviction, and `shrink_to` hysteresis; remove empty map keys when draining (e.g. `inboxes`).
 - Share `Server::agent` behind `Arc<OnceLock<...>>` (`crates/opencode-kit/src/client.rs`, never clone an unshared `OnceLock`) and keep `ureq` buffer sizes small.
-- Update `retained_bytes()` and `apps/desktop/src/shell/perf/breakdown.rs` whenever you box or add heap fields.
+- Update `retained_bytes()` and `apps/desktop/src/shell/perf/breakdown/` whenever you box or add heap fields.
 
 ## Plugin VMs, dormancy & native triggers
 
@@ -50,7 +50,7 @@ Packing, sharing & collection rules:
   - Keep Command Palette and `/` zero-wake for bundled plugins via `apps/desktop/src/plugin_host/bridge/command_flags.rs` (`NativeFlag`).
   - Lazy-load cold plugin sub-modules via cached `require()`; never call full-panel `handle.Refresh()` on mouse hover (use native hover props or memoized subtrees).
 - **Dormancy sweeps, bytecode & image lifecycle:**
-  - Sleep at most 1 VM per sweep (`20 s` active cadence, `45 s` cold threshold in `apps/desktop/src/plugin_host/runtime/dormant_sweep.rs`).
+  - Sleep at most 1 VM per sweep (`20 s` active cadence, `45 s` cold threshold in `apps/desktop/src/plugin_host/runtime/dormant_sweep/warmth.rs`).
   - `Precompiler` (`apps/desktop/src/plugin_host/runtime/precompile.rs`): maintenance evicts unused `State::Ready` bytecode while retaining queued `Wait::Next` entries; full rest evicts **all** ready bytecode.
   - Pin drawn plugin images during maintenance dehydration, and call `Script::close_completions()` on teardown.
 - **Per-plugin dormancy contracts:**
@@ -122,7 +122,7 @@ Packing, sharing & collection rules:
 
 ## Telemetry & live-scan hygiene
 
-- **`apps/desktop/src/shell/perf/breakdown.rs`:** Keep strictly export-time, `Tracked::untracked`, `&'static str` keys, deduplicated across shared `Arc`/`Rc` and `Script::allocated_bytes_dedup()`, and using lock-free per-`TabSurface` atomics for CPU browser frames.
-- **Off-allocator & residency separation (`breakdown.rs` / `residency.rs`):** Keep off-allocator rows (`native.storage.sqlite`, `app.office.shared_surfaces`) and `memory.residency` (`TrackingState` off by default) strictly separate from `heapLive` and OS RSS.
+- **`apps/desktop/src/shell/perf/breakdown/`:** Keep strictly export-time, `Tracked::untracked`, `&'static str` keys, deduplicated across shared `Arc`/`Rc` and `Script::allocated_bytes_dedup()`, and using lock-free per-`TabSurface` atomics for CPU browser frames.
+- **Off-allocator & residency separation (`shell/perf/breakdown/` / `shell/perf/residency.rs`):** Keep off-allocator rows (`native.storage.sqlite`, `app.office.shared_surfaces`) and `memory.residency` (`TrackingState` off by default) strictly separate from `heapLive` and OS RSS.
 - **Plugin dep-stamp measurement (`apps/desktop/src/plugin_host/ui/dep_stamps.rs`):** Off by default (`--plugin-dep-stamps` or `OPENCODE_PLUGIN_DEP_STAMPS=1`). The off path is one relaxed atomic load per dep: no clock, allocation or thread-local access. Tables are fixed statics keyed by `#[track_caller]` location and dep kind; never key them by dep payload (session IDs, paths, text). A perf export writes them as `pluginDepStamps`; perf panel `Clear` resets them.
 - **Windows live scans:** Never call `ReadProcessMemory` on untouched non-heap/GPU spans during live scans (it faults demand-zero WDDM shadow pages into `Private WS`).
