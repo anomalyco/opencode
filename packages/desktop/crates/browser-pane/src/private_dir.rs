@@ -37,7 +37,8 @@ pub(crate) fn private_short_dir() -> std::io::Result<PathBuf> {
     std::fs::create_dir_all(&parent)?;
     refuse_reparse(&parent)?;
     let digest = Sha256::digest(user.text.as_bytes());
-    let dir = parent.join(digest[..8].iter().map(|b| format!("{b:02x}")).collect::<String>());
+    let mut hex = [0; 16];
+    let dir = parent.join(hex16(&digest, &mut hex).map_err(std::io::Error::other)?);
 
     let sddl = wide(&format!("O:{0}D:P(A;OICI;FA;;;{0})(A;OICI;FA;;;SY)", user.text));
     let mut sd = PSECURITY_DESCRIPTOR::default();
@@ -50,6 +51,16 @@ pub(crate) fn private_short_dir() -> std::io::Result<PathBuf> {
         let _ = LocalFree(Some(HLOCAL(sd.0)));
     }
     result.map(|()| dir)
+}
+
+/// The first 8 bytes of `digest` as 16 lowercase hex digits, written into `out` on the stack.
+fn hex16<'a>(digest: &[u8], out: &'a mut [u8; 16]) -> Result<&'a str, std::str::Utf8Error> {
+    const HEX: &[u8; 16] = b"0123456789abcdef";
+    for (pair, &b) in out.chunks_exact_mut(2).zip(digest) {
+        pair[0] = HEX[usize::from(b >> 4)];
+        pair[1] = HEX[usize::from(b & 0xf)];
+    }
+    std::str::from_utf8(out)
 }
 
 #[allow(unsafe_code)]

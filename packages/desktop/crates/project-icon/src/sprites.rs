@@ -685,10 +685,13 @@ fn invader(k: &Seed) -> Map {
 
 /// The first letters of the first two words, or the first two letters of one word.
 fn initials(seed: &str) -> [char; 2] {
-    let words: Vec<&str> = seed.split(|c: char| !c.is_alphanumeric()).filter(|w| !w.is_empty()).collect();
-    let mut chars: Vec<char> = if words.len() >= 2 { words.iter().filter_map(|w| w.chars().next()).collect() } else { seed.chars().filter(|c| c.is_alphanumeric()).collect() };
-    chars.resize(2, ' ');
-    [chars[0], chars[1]]
+    let first = |w: &str| w.chars().next().unwrap_or(' ');
+    let mut words = seed.split(|c: char| !c.is_alphanumeric()).filter(|w| !w.is_empty());
+    if let (Some(a), Some(b)) = (words.next(), words.next()) {
+        return [first(a), first(b)];
+    }
+    let mut chars = seed.chars().filter(|c| c.is_alphanumeric());
+    [chars.next().unwrap_or(' '), chars.next().unwrap_or(' ')]
 }
 
 /// A 3×5 bitmap glyph: five rows, the high bit of three on the left.

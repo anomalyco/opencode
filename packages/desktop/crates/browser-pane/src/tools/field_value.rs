@@ -97,12 +97,12 @@ pub fn readable_field(field: &FieldInfo, accessible_name: &str) -> bool {
 /// Splits camelCase/PascalCase runs, replaces non-word chars/underscores with spaces, and lowercases
 /// (`field-value.ts:53-57`).
 fn normalize_label(raw: &str) -> String {
-    let chars: Vec<char> = raw.chars().collect();
     let mut split = String::with_capacity(raw.len() + 8);
-    for (i, &ch) in chars.iter().enumerate() {
-        if i > 0 {
-            let prev = chars[i - 1];
-            let next = chars.get(i + 1).copied();
+    let mut chars = raw.chars().peekable();
+    let mut prev: Option<char> = None;
+    while let Some(ch) = chars.next() {
+        if let Some(prev) = prev {
+            let next = chars.peek().copied();
             let camel_edge = prev.is_ascii_lowercase() && ch.is_ascii_uppercase();
             let acronym_edge =
                 prev.is_ascii_uppercase() && ch.is_ascii_uppercase() && next.is_some_and(|n| n.is_ascii_lowercase());
@@ -115,6 +115,7 @@ fn normalize_label(raw: &str) -> String {
         } else {
             split.push(' ');
         }
+        prev = Some(ch);
     }
     split
 }

@@ -408,14 +408,21 @@ fn is_safe_ascii_host(host: &str) -> bool {
 }
 
 fn cap_site_label(site: &str) -> String {
-    let chars: Vec<char> = site.chars().collect();
-    if chars.len() <= MAX_SITE_CHARS {
+    // Byte length bounds char count, so short ASCII hosts skip the char scan.
+    if site.len() <= MAX_SITE_CHARS || site.chars().count() <= MAX_SITE_CHARS {
         return site.to_owned();
     }
     // Preserve the right-most registrable end on char boundaries, matching `host-display.ts`.
     let tail_len = MAX_SITE_CHARS.saturating_sub(1);
-    let tail: String = chars[chars.len() - tail_len..].iter().collect();
-    format!("…{tail}")
+    let start = tail_len
+        .checked_sub(1)
+        .and_then(|back| site.char_indices().rev().nth(back))
+        .map_or(site.len(), |(i, _)| i);
+    let tail = &site[start..];
+    let mut out = String::with_capacity('…'.len_utf8() + tail.len());
+    out.push('…');
+    out.push_str(tail);
+    out
 }
 
 /// Common two- and three-label public and private hosting suffixes so `*.co.uk`, `*.github.io`,

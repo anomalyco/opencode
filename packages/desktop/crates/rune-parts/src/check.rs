@@ -173,10 +173,27 @@ fn unknown(name: &str) -> String {
     }
 }
 
+/// Levenshtein distance from `a` to `b`, on the stack for part-name-sized `b`.
 fn distance(a: &str, b: &str) -> usize {
-    let b: Vec<char> = b.chars().collect();
-    let mut prev: Vec<usize> = (0..=b.len()).collect();
-    let mut cur: Vec<usize> = vec![0; b.len() + 1];
+    const STACK: usize = 32;
+    let n = b.chars().count();
+    if n > STACK {
+        let b: Vec<char> = b.chars().collect();
+        return levenshtein(a, &b, &mut vec![0; n + 1], &mut vec![0; n + 1]);
+    }
+    let mut chars = ['\0'; STACK];
+    for (slot, c) in chars.iter_mut().zip(b.chars()) {
+        *slot = c;
+    }
+    let (mut prev, mut cur) = ([0; STACK + 1], [0; STACK + 1]);
+    levenshtein(a, &chars[..n], &mut prev[..=n], &mut cur[..=n])
+}
+
+/// Two-row Levenshtein over `b`, with `prev` and `cur` each `b.len() + 1` long.
+fn levenshtein<'r>(a: &str, b: &[char], mut prev: &'r mut [usize], mut cur: &'r mut [usize]) -> usize {
+    for (j, p) in prev.iter_mut().enumerate() {
+        *p = j;
+    }
     for (i, ca) in a.chars().enumerate() {
         cur[0] = i + 1;
         for (j, &cb) in b.iter().enumerate() {

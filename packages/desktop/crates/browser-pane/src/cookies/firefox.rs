@@ -182,9 +182,17 @@ where
             .collect();
 
         let mut all = Vec::new();
+        // One SQL buffer for every chunk: `{columns} AND host IN (?, ?, …)`.
+        let mut sql = String::new();
         for chunk in hosts.chunks(500) {
-            let placeholders = vec!["?"; chunk.len()].join(", ");
-            let sql = format!("{columns} AND host IN ({placeholders})");
+            sql.clear();
+            sql.reserve(columns.len() + " AND host IN ()".len() + chunk.len() * 3);
+            sql.push_str(columns);
+            sql.push_str(" AND host IN (");
+            for i in 0..chunk.len() {
+                sql.push_str(if i == 0 { "?" } else { ", ?" });
+            }
+            sql.push(')');
             let mut stmt = conn.prepare(&sql)?;
             let rows = stmt.query_map(params_from_iter(chunk.iter()), map_row)?;
             for item in rows {

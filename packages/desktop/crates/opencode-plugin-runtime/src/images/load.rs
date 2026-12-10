@@ -159,13 +159,8 @@ fn read_workspace_file_bounded(root: &str, rel: &str) -> Result<Vec<u8>, String>
         return Err("image path escapes the active workspace".into());
     }
     let meta = std::fs::metadata(&canon).map_err(|e| format!("{rel}: {e}"))?;
-    if !meta.is_file() {
-        return Err(format!("{rel}: not a regular file"));
-    }
-    if meta.len() > MAX_FILE_IMAGE_BYTES {
-        return Err(format!("{rel}: image exceeds 32 MiB limit"));
-    }
-    read_file_bounded(&canon)
+    check_image_file(&meta, rel)?;
+    read_checked_file(&canon, meta.len())
 }
 
 #[cfg(target_arch = "wasm32")]
@@ -174,16 +169,29 @@ fn read_workspace_file_bounded(_root: &str, _rel: &str) -> Result<Vec<u8>, Strin
 }
 
 fn read_file_bounded(path: &std::path::Path) -> Result<Vec<u8>, String> {
-    use std::io::Read as _;
     let meta = std::fs::metadata(path).map_err(|e| format!("{}: {e}", path.display()))?;
+    check_image_file(&meta, path.display())?;
+    read_checked_file(path, meta.len())
+}
+
+/// Refuses a non-regular file (checked before `open`, so a FIFO or device never blocks the read)
+/// and one over the size limit; `label` names it in the error.
+fn check_image_file(meta: &std::fs::Metadata, label: impl std::fmt::Display) -> Result<(), String> {
     if !meta.is_file() {
-        return Err(format!("{}: not a regular file", path.display()));
+        return Err(format!("{label}: not a regular file"));
     }
     if meta.len() > MAX_FILE_IMAGE_BYTES {
-        return Err(format!("{}: image exceeds 32 MiB limit", path.display()));
+        return Err(format!("{label}: image exceeds 32 MiB limit"));
     }
+    Ok(())
+}
+
+/// Reads `path`, already checked by [`check_image_file`] at `len` bytes, with one `stat` in all:
+/// the buffer is sized from that check and the read stays bounded if the file grew since.
+fn read_checked_file(path: &std::path::Path, len: u64) -> Result<Vec<u8>, String> {
+    use std::io::Read as _;
     let file = std::fs::File::open(path).map_err(|e| format!("{}: {e}", path.display()))?;
-    let mut bytes = Vec::new();
+    let mut bytes = Vec::with_capacity(len.min(MAX_FILE_IMAGE_BYTES) as usize);
     file.take(MAX_FILE_IMAGE_BYTES + 1)
         .read_to_end(&mut bytes)
         .map_err(|e| format!("{}: {e}", path.display()))?;

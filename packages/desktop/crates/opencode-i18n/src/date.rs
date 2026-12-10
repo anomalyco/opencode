@@ -203,8 +203,21 @@ fn nth(list: &'static str, n: u32) -> &'static str {
 
 /// `text` with its ASCII digits in the locale's own (`۱۴۰۵`, `১২`).
 fn digits(locale: usize, text: String) -> String {
-    let local: Vec<char> = I18N.text_in(locale, key!("intl.date.digits")).chars().collect();
-    if local.len() != 10 || local[0] == '0' {
+    let raw = I18N.text_in(locale, key!("intl.date.digits"));
+    // Latin digits (most locales) keep `text` before any scan.
+    if raw.starts_with('0') {
+        return text;
+    }
+    // Exactly ten digits, on the stack.
+    let mut chars = raw.chars();
+    let mut local = ['0'; 10];
+    for slot in &mut local {
+        let Some(c) = chars.next() else {
+            return text;
+        };
+        *slot = c;
+    }
+    if chars.next().is_some() {
         return text;
     }
     text.chars().map(|c| c.to_digit(10).map_or(c, |d| local[d as usize])).collect()

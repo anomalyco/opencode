@@ -182,25 +182,46 @@ fn decode_file_url_for(trimmed: &str, win_rules: bool) -> Option<String> {
 }
 
 fn normalize_absolute(raw: &str, win_rules: bool) -> Option<String> {
-    let fwd = raw.replace('\\', "/");
     let (prefix, rest) = if win_rules {
-        let b = fwd.as_bytes();
-        if b.len() < 3 || !b[0].is_ascii_alphabetic() || b[1] != b':' || b[2] != b'/' {
+        let b = raw.as_bytes();
+        if b.len() < 3 || !b[0].is_ascii_alphabetic() || b[1] != b':' || !matches!(b[2], b'/' | b'\\') {
             return None;
         }
-        (&fwd[..2], &fwd[3..])
+        (&raw[..2], &raw[3..])
     } else {
-        ("", fwd.strip_prefix('/')?)
+        ("", raw.strip_prefix(['/', '\\'])?)
     };
-    let mut parts: Vec<&str> = Vec::new();
-    for seg in rest.split('/') {
+    let mut out = String::with_capacity(raw.len() + 1);
+    out.push_str(prefix);
+    out.push('/');
+    push_segments(&mut out, rest)?;
+    Some(out)
+}
+
+/// Appends `path`'s `/` or `\` separated segments to `out` joined by `/`, dropping empty and `.`
+/// segments and resolving `..` against segments already appended; `None` when `..` climbs above
+/// `out`'s starting length. Writes in place, with no intermediate backslash-replaced copy or segment list.
+fn push_segments(out: &mut String, path: &str) -> Option<()> {
+    let base = out.len();
+    for seg in path.split(['/', '\\']) {
         match seg {
             "" | "." => {}
-            ".." => { parts.pop()?; }
-            other => parts.push(other),
+            ".." => {
+                if out.len() == base {
+                    return None;
+                }
+                let cut = out[base..].rfind('/').map_or(base, |i| base + i);
+                out.truncate(cut);
+            }
+            other => {
+                if out.len() > base {
+                    out.push('/');
+                }
+                out.push_str(other);
+            }
         }
     }
-    Some(format!("{prefix}/{}", parts.join("/")))
+    Some(())
 }
 
 fn match_workspace_root(att: &SessionAttachment, app: &App, dir: &str, candidate: &str) -> Option<(String, String)> {
@@ -243,16 +264,8 @@ fn resolve_file_preview_path(att: &SessionAttachment, app: &App, raw_path: &str)
             let norm = normalize_absolute(clean, win_rules).ok_or(REFUSED_MSG)?;
             match_workspace_root(att, app, dir, &norm).ok_or(REFUSED_MSG)?
         } else {
-            let fwd = clean.replace('\\', "/");
-            let mut parts: Vec<&str> = Vec::new();
-            for seg in fwd.split('/') {
-                match seg {
-                    "" | "." => {}
-                    ".." => { parts.pop().ok_or(REFUSED_MSG)?; }
-                    other => parts.push(other),
-                }
-            }
-            let rel = parts.join("/");
+            let mut rel = String::with_capacity(clean.len());
+            push_segments(&mut rel, clean).ok_or(REFUSED_MSG)?;
             if !preview_path_valid(&rel, win_rules) {
                 return Err(REFUSED_MSG);
             }
