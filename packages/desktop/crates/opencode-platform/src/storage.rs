@@ -170,17 +170,6 @@ pub fn load_docs(keys: &[&str], done: Box<dyn FnOnce() + Send>) {
     }
 }
 
-/// Convenience wrapper around [`load_docs`] that wakes `waker` (if provided) once `keys` finish
-/// loading into memory (no-op if unconfigured).
-pub fn load_docs_wake(keys: &[&str], waker: Option<rune::Waker>) {
-    let Some(p) = PORT.get() else { return };
-    let done: Box<dyn FnOnce() + Send> = match waker {
-        Some(w) => Box::new(move || w()),
-        None => Box::new(|| {}),
-    };
-    (p.load_docs)(keys, done);
-}
-
 /// Writes (or clears when `None`) document `key` (no-op if unconfigured).
 pub fn set_doc(key: &str, value: Option<String>) {
     if let Some(p) = PORT.get() {

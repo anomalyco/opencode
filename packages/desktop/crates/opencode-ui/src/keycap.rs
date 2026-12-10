@@ -285,9 +285,3 @@ pub fn split_label(keys: &str) -> Vec<String> {
 pub fn from_label(p: &Pal, keys: &str, size: Size, tone: Tone) -> El {
     chord(p, split_label(keys), size, tone)
 }
-
-/// Laid-out width in points of [`from_label`].
-pub fn label_width(keys: &str, size: Size) -> f32 {
-    let parts = split_label(keys);
-    chord_width(&parts, size)
-}

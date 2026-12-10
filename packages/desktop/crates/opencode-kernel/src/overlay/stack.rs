@@ -36,12 +36,6 @@ impl OverlayEntry {
         self.return_focus = Some(focus.into());
         self
     }
-
-    /// Configures whether pressing Escape dismisses this overlay when it is topmost.
-    pub const fn with_dismiss_on_escape(mut self, dismiss: bool) -> Self {
-        self.dismiss_on_escape = dismiss;
-        self
-    }
 }
 
 /// Explicit state of the overlay stack so an empty stack cannot hold an empty `Active` vector.

@@ -72,20 +72,12 @@ impl Highlight {
     }
 }
 
-/// Up, Down, and on macOS Ctrl-N and Ctrl-P, as a step of ±1. `ctrl_alt` lets Ctrl-N/P through with Alt held.
-pub fn nav_step(ev: &KeyEvent, ctrl_alt: bool) -> Option<i64> {
-    nav_step_with(ev, ctrl_alt, |b| b.matches(ev))
-}
-
-/// `nav_step`, following keyboard layout and physical-key fallback on non-Latin layouts
-/// (`packages/app/src/shell/commands/keymap.ts`, `opencode#66179`).
+/// Up, Down, and on macOS Ctrl-N and Ctrl-P, as a step of ±1, following keyboard layout and
+/// physical-key fallback on non-Latin layouts (`packages/app/src/shell/commands/keymap.ts`,
+/// `opencode#66179`). `ctrl_alt` lets Ctrl-N/P through with Alt held.
 pub fn nav_step_tx(ev: &KeyEvent, ctrl_alt: bool, tx: &Tx) -> Option<i64> {
-    nav_step_with(ev, ctrl_alt, |b| b.matches_tx(ev, tx))
-}
-
-fn nav_step_with(ev: &KeyEvent, ctrl_alt: bool, matches: impl Fn(crate::keymap::base::Bind) -> bool) -> Option<i64> {
     use crate::keymap::base::Bind;
-    let hit = |b: Bind, alt: Bind| matches(b) || (ctrl_alt && matches(alt));
+    let hit = |b: Bind, alt: Bind| b.matches_tx(ev, tx) || (ctrl_alt && alt.matches_tx(ev, tx));
     let plain = !ev.mods.alt && !ev.mods.cmd && !ev.mods.shift;
     match &ev.key {
         Key::Down if plain => Some(1),
@@ -112,18 +104,9 @@ pub enum Nav {
 }
 
 /// The popover's keys, the same in every menu: ↑ ↓ (and Ctrl-N/P) move, Return picks, Escape
-/// closes, Tab leaves.
-pub fn nav(ev: &KeyEvent) -> Option<Nav> {
-    nav_with(ev, nav_step(ev, false))
-}
-
-/// `nav`, following keyboard layout and physical-key fallback on non-Latin layouts.
+/// closes, Tab leaves, following keyboard layout and physical-key fallback on non-Latin layouts.
 pub fn nav_tx(ev: &KeyEvent, tx: &Tx) -> Option<Nav> {
-    nav_with(ev, nav_step_tx(ev, false, tx))
-}
-
-fn nav_with(ev: &KeyEvent, step: Option<i64>) -> Option<Nav> {
-    if let Some(step) = step {
+    if let Some(step) = nav_step_tx(ev, false, tx) {
         return Some(Nav::Step(step));
     }
     match ev.key {

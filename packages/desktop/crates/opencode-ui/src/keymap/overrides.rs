@@ -106,11 +106,6 @@ pub fn set_on_changed(hook: fn()) {
     *ON_CHANGED.write().unwrap_or_else(|e| e.into_inner()) = Some(hook);
 }
 
-/// Clears any hook registered with [`set_on_changed`].
-pub fn clear_on_changed() {
-    *ON_CHANGED.write().unwrap_or_else(|e| e.into_inner()) = None;
-}
-
 /// Installs `map` (command id to keybind) over the defaults and notifies any registered
 /// [`set_on_changed`] host hook.
 pub fn apply(map: &BTreeMap<String, String>) {

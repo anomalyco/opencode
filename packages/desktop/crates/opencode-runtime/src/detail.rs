@@ -3,7 +3,7 @@
 //! folds into the turn's group or doesn't show, and for shells, edits and thinking whether they
 //! show open. Five presets name the common mixes; anything else is custom.
 
-use opencode_kit::model::{Part, ToolStatus};
+use opencode_kit::model::ToolStatus;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Category {
@@ -179,15 +179,6 @@ pub fn tool_category(name: &str) -> Category {
         "edit" | "write" | "patch" | "apply_patch" | "multiedit" => Category::Edit,
         "subagent" | "task" => Category::Subagents,
         _ => Category::Tools,
-    }
-}
-
-/// The category a part is in, none for text (`timelineCategory`).
-pub fn part_category(part: &Part) -> Option<Category> {
-    match part {
-        Part::Text { .. } => None,
-        Part::Reasoning { .. } => Some(Category::Thinking),
-        Part::Tool(t) => Some(tool_category(&t.name)),
     }
 }
 

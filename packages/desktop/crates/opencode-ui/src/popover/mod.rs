@@ -27,7 +27,7 @@ use rune_theme_opencode::icons as ic;
 use crate::palette::{Elevate as _, Pal};
 use crate::style::{UI, UI_MED};
 
-pub use nav::{Highlight, HighlightEvent, Lit, Nav, cycle, nav, nav_step, nav_step_tx, nav_tx};
+pub use nav::{Highlight, HighlightEvent, Lit, Nav, cycle, nav_step_tx, nav_tx};
 pub use slide::jump as jump_highlight;
 
 /// A popover's metrics.
@@ -500,4 +500,194 @@ impl List {
             None => crate::scroller::scroller(key).hidden(viewport, list),
         }
     }
+}
+
+/// `composer-suggestions` inherits the page's 13/24 regular face with normal letter spacing.
+/// The compact menu label (13/16 with negative tracking) pulls long descriptions to the left.
+const COMPOSER_WORDS: TextStyle = TextStyle::new(13.0, 440.0).lh(24.0);
+/// Desktop's composer suggestions (`composer/editor/editor.tsx:72-82`): 28 pt rows in 6 pt of
+/// padding, at most 320 pt tall less some of the timeline kept in view.
+const COMPOSER_ROW_H: f32 = 28.0;
+const COMPOSER_PAD: f32 = LIST.inset;
+const COMPOSER_MAX_H: f32 = 320.0;
+const COMPOSER_PEEK: f32 = 18.0;
+const COMPOSER_RESERVE: f32 = 80.0;
+/// The empty state's line (`editor.tsx:1376`: `px-2 py-1` on a 24 pt line).
+const COMPOSER_EMPTY_H: f32 = 32.0;
+const COMPOSER_SECTION_HEADER_H: f32 = 22.0;
+const COMPOSER_SECTION_SEP_H: f32 = 9.0;
+
+/// The timeline's height over the composer, which the popover keeps some of in view
+/// (`editor.tsx:1271-1279`); none without one.
+pub fn composer_boundary<S: 'static>(cx: &rune::Cx<S>) -> Option<f32> {
+    cx.layout_size("timeline-area").map(|[_, h]| h).filter(|h| *h > 0.0)
+}
+
+/// `composerSuggestionMaxHeight` (`editor.tsx:1412-1423`): whole rows and a peek of the next,
+/// under the top padding and a `search` field, inside what the timeline (`boundary` tall) can
+/// spare. The history list pads both edges and shows only whole rows.
+pub fn composer_max_height(boundary: f32, search: bool, history: bool) -> f32 {
+    let limit = COMPOSER_MAX_H.min(boundary - COMPOSER_RESERVE.min(boundary / 4.0));
+    let chrome = COMPOSER_PAD * if history { 2.0 } else { 1.0 } + if search { SEARCH_H } else { 0.0 };
+    let peek = if history { 0.0 } else { COMPOSER_PEEK };
+    if limit < chrome + COMPOSER_ROW_H + peek {
+        return limit;
+    }
+    chrome + ((limit - chrome - peek) / COMPOSER_ROW_H).floor() * COMPOSER_ROW_H + peek
+}
+
+/// The array under a response's `data`, or the value itself when it is one (the fixture's).
+pub fn composer_data_list(v: &serde_json::Value) -> impl Iterator<Item = &serde_json::Value> {
+    v.get("data").unwrap_or(v).as_array().into_iter().flatten()
+}
+
+/// Bare composer suggestion search input (`editor.tsx:1293, 1360`); wrap with
+/// [`composer_search_row`] after wiring handlers. When `combobox` is true, attaches combobox
+/// ARIA semantics (`editor.tsx:1452-1456`, `opencode#67958`).
+pub fn composer_search_shell(p: &Pal, edit: &TextEdit, label: &str, placeholder: &str, combobox: bool, active: Option<&str>) -> El {
+    let mut field = search_field(p, "suggest-search-input", edit, placeholder);
+    if combobox {
+        field = field.role("combobox").expanded(true);
+    }
+    field = field.label(label.to_owned()).spellcheck(false);
+    match active {
+        Some(key) => field.active_descendant(key.to_owned()),
+        None => field,
+    }
+}
+
+/// Wraps a composer suggestion search field in its 28 pt padded row.
+pub fn composer_search_row(field: El) -> El {
+    row().key("suggest-search").h(SEARCH_H).w_full().px(8.0).center_y().child(field)
+}
+
+/// Surface and active-row presentation for [`composer_popup`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ComposerPopupStyle {
+    /// Standard [`LIST`] popover surface (`layer1`, floating elevation, 12 pt corners, `row_active`).
+    ListSurface,
+    /// `rounded-xl bg-v2-background-bg-base p-1.5 shadow-[var(--v2-elevation-raised)]`, raised to
+    /// `--v2-background-bg-layer-01` in dark mode (`editor.css:84-92`): 10 pt corners and `hover`.
+    ComposerRaised,
+}
+
+/// One composer suggestion popover's keys, wording, and optional chrome.
+pub struct ComposerPopupSpec {
+    /// The popover's key; its list and scroll are `<key>-list` and `<key>-scroll`.
+    pub key: &'static str,
+    pub label: &'static str,
+    pub empty: &'static str,
+    pub width: f32,
+    pub boundary: Option<f32>,
+    pub search: Option<El>,
+    /// Optional leading section header and divider after the first `count` rows (used for the
+    /// `Attached` section in the `@` mentions popover, `opencode#68157`).
+    pub section: Option<(String, usize)>,
+    pub style: ComposerPopupStyle,
+}
+
+/// Trailing content drawn at the end of a [`ComposerPopupRow`].
+pub enum ComposerRowTrail {
+    None,
+    MutedText(String),
+    Keycaps(Vec<String>),
+}
+
+/// One option row in [`composer_popup`].
+pub struct ComposerPopupRow {
+    pub id: String,
+    pub key: String,
+    pub label: String,
+    pub lead: Option<El>,
+    pub description: String,
+    pub trail: ComposerRowTrail,
+}
+
+/// The popover over the composer, 8 points up and as wide (`editor.tsx:1281-1289`): rows of an
+/// optional lead, a label, a muted description (`:1378-1404`), and an optional trail.
+pub fn composer_popup<H: 'static>(
+    p: &Pal,
+    spec: ComposerPopupSpec,
+    rows: Vec<ComposerPopupRow>,
+    active: Option<&str>,
+    hover: impl Fn(&mut H, &str, &mut Tx) + 'static,
+    pick: impl Fn(&mut H, &str, &mut Tx) + 'static,
+) -> El {
+    let (hover, pick) = (std::rc::Rc::new(hover), std::rc::Rc::new(pick));
+    let style = spec.style;
+    let row_els: Vec<El> = rows
+        .into_iter()
+        .map(|r| {
+            let is_active = active == Some(r.id.as_str());
+            let (id_hover, id_press) = (r.id.clone(), r.id);
+            let (hover, press) = (hover.clone(), pick.clone());
+            let mut words = row().key("words").grow(1.0).shrink().min_w(0.0).gap(8.0).center_y().children(r.lead);
+            words = words.child(text(r.label.clone()).key("label").font(COMPOSER_WORDS).color(p.text));
+            if !r.description.is_empty() {
+                words = words.child(text(r.description).key("description").font(COMPOSER_WORDS).color(p.muted).truncate());
+            }
+            let trail = match r.trail {
+                ComposerRowTrail::None => None,
+                ComposerRowTrail::MutedText(keys) => Some(text(keys).key("keys").font(COMPOSER_WORDS).color(p.muted)),
+                ComposerRowTrail::Keycaps(caps) => (!caps.is_empty()).then(|| {
+                    let tone = if is_active { crate::keycap::Tone::Selected } else { crate::keycap::Tone::Row };
+                    crate::keycap::chord(p, &caps, crate::keycap::Size::Sm, tone).key("keys")
+                }),
+            };
+            let fill = match style {
+                ComposerPopupStyle::ListSurface => lit(p, is_active),
+                ComposerPopupStyle::ComposerRaised => if is_active { p.hover } else { Color::TRANSPARENT },
+            };
+            row()
+                .key(r.key).role("option").label(r.label).focus_selected(is_active).preserve_focus_on_press(true)
+                .w_full().h(COMPOSER_ROW_H).px(8.0).gap(8.0).center_y().radius(LIST.row_radius).fill(fill)
+                .child(words).children(trail)
+                // Pointer move highlights immediately (`onPointerMove`); not `on_hover` which animates fill.
+                .on_pointer_move_local(move |s: &mut H, _, tx: &mut Tx| hover(s, &id_hover, tx))
+                // Picks on release over the row it went down on (`editor.tsx:1388`, `onClick`); VoiceOver too.
+                .on_press(move |s: &mut H, tx: &mut Tx| press(s, &id_press, tx))
+        })
+        .collect();
+    let count = row_els.len();
+    let searching = spec.search.is_some();
+    let mut section_h = 0.0;
+    let items: Vec<El> = match spec.section {
+        Some((title, split)) if split > 0 && split < count => {
+            section_h = COMPOSER_SECTION_HEADER_H + COMPOSER_SECTION_SEP_H;
+            let header = row().key("section-header").w_full().h(COMPOSER_SECTION_HEADER_H).px(8.0).pt(2.0).pb(4.0).gap(8.0).center_y()
+                .child(text(title).font(TextStyle::new(11.0, 500.0).lh(16.0)).color(p.faint))
+                .child(el().key("section-rule").grow(1.0).h(1.0).fill(p.border_muted));
+            let sep = el().key("section-sep").w_full().py(4.0).px(8.0).child(el().w_full().h(1.0).fill(p.border_muted));
+            let mut out = Vec::with_capacity(count + 2);
+            out.push(header);
+            let mut iter = row_els.into_iter();
+            out.extend(iter.by_ref().take(split));
+            out.push(sep);
+            out.extend(iter);
+            out
+        }
+        _ => row_els,
+    };
+    let list = col().key(format!("{}-list", spec.key)).w_full().padding(COMPOSER_PAD).children(spec.search).children(items);
+    let scroll = format!("{}-scroll", spec.key);
+    let body = if count == 0 {
+        list.child(row().key("empty").h(COMPOSER_EMPTY_H).px(8.0).center_y().child(text(spec.empty).font(UI).color(p.muted))).key(scroll)
+    } else {
+        // Rows scroll under the padding with no fade and no bar (`no-scrollbar`), cut where the height ends.
+        let search = if searching { SEARCH_H } else { 0.0 };
+        let h = (search + section_h + count as f32 * COMPOSER_ROW_H + 2.0 * COMPOSER_PAD)
+            .min(composer_max_height(spec.boundary.unwrap_or(2.0 * COMPOSER_MAX_H), searching, false));
+        crate::scroller::scroller(scroll).hidden(col().w_full().h(h).scroll_margin(COMPOSER_PAD), list)
+    };
+    let frame = match style {
+        ComposerPopupStyle::ListSurface => surface::<H>(p, LIST, spec.key, spec.label),
+        ComposerPopupStyle::ComposerRaised => col().elevate(p.raised).key(spec.key).radius(10.0).fill(crate::style::composer_fill(p)),
+    };
+    frame
+        .role("listbox").label(spec.label).above("composer", 8.0).w(spec.width).clip_soft(0.0).transition(Transition::none())
+        // A press anywhere on it leaves the composer focused: a blur would close the popover
+        // under the pointer before its row's press landed (Kit's Scrawl, Nov 8).
+        .preserve_focus_on_press(true)
+        .child(body)
+        .on_press(|_: &mut H| {})
 }

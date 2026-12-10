@@ -19,7 +19,7 @@ pub mod view;
 pub use base::{KeybindRef, caps, label, sentence};
 pub use rune::Chord;
 pub use crate::keycap::{self, Size as KeycapSize, Tone as KeycapTone};
-pub use view::{LABEL, chips, chips_with, keycaps};
+pub use view::{LABEL, chips, keycaps};
 
 use KeyPlatform::{Linux, Mac, Windows};
 
@@ -360,11 +360,6 @@ impl Binding {
 /// The whole table, in `Bind` order.
 pub fn all() -> &'static [Binding] {
     &TABLE
-}
-
-/// The label of the first of `binds` bound here, or "".
-pub fn first_label(binds: &[Bind]) -> String {
-    binds.iter().map(|b| b.label()).find(|l| !l.is_empty()).unwrap_or_default()
 }
 
 /// Whether the app takes `ev` from a focused pane that would otherwise type it (the terminal): a

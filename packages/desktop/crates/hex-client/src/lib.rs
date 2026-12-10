@@ -60,7 +60,7 @@ pub struct Hex {
     token: String,
     /// The name Hex shows for who is recording.
     source: String,
-    /// What `start` says when this Hex can't record (`OUTDATED` unless the app words it).
+    /// What `start` says when this Hex can't record (`OUTDATED`).
     outdated: String,
 }
 
@@ -104,12 +104,6 @@ impl Hex {
         let v: Value = serde_json::from_slice(&std::fs::read(file).map_err(|_| off())?).map_err(|_| off())?;
         let (Some(port), Some(token)) = (v["port"].as_u64(), v["token"].as_str()) else { return Err(off()) };
         Ok(Hex { base: format!("http://127.0.0.1:{port}"), token: token.to_owned(), source: source.to_owned(), outdated: OUTDATED.to_owned() })
-    }
-
-    /// The app's own words for a Hex that can't record.
-    pub fn outdated_says(mut self, words: &str) -> Hex {
-        self.outdated = words.to_owned();
-        self
     }
 
     /// One request; a reply Hex refused comes back as its code.
@@ -230,24 +224,4 @@ pub fn whole(mut wav: Vec<u8>) -> Vec<u8> {
         wav.truncate(44 + data as usize);
     }
     wav
-}
-
-/// A 16-bit mono WAV header for `samples` samples at `rate`.
-pub fn wav_header(rate: u32, samples: u32) -> [u8; 44] {
-    let data = samples * 2;
-    let mut h = [0u8; 44];
-    let mut put = |at: usize, b: &[u8]| h[at..at + b.len()].copy_from_slice(b);
-    put(0, b"RIFF");
-    put(4, &(36 + data).to_le_bytes());
-    put(8, b"WAVEfmt ");
-    put(16, &16u32.to_le_bytes());
-    put(20, &1u16.to_le_bytes());
-    put(22, &1u16.to_le_bytes());
-    put(24, &rate.to_le_bytes());
-    put(28, &(rate * 2).to_le_bytes());
-    put(32, &2u16.to_le_bytes());
-    put(34, &16u16.to_le_bytes());
-    put(36, b"data");
-    put(40, &data.to_le_bytes());
-    h
 }

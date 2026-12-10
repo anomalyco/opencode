@@ -16,9 +16,6 @@ pub const ROLL: Spring = Spring::new(0.36, 0.0);
 /// width leads the vertical roll on the same frame.
 pub const SLIDE: Spring = Spring::new(0.36, 0.0);
 
-/// Clause reveal wipe spring, matched to `SLIDE` under `width_leads`.
-pub const WIPE: Spring = Spring::new(0.36 * 0.78, 0.0);
-
 /// The feather above and below a word drum's 16 pt line box: rolling words fade out through the
 /// top and in from the bottom over this many points, as web's `TextReveal` does
 /// (`packages/ui/src/components/text-reveal.css`, `--text-reveal-edge: 17%` of a 300% mask on
@@ -30,9 +27,6 @@ pub const WORD_PAD: f32 = 8.0;
 /// Trailing horizontal linear ramp in padding (`pr(EDGE_X).mr(-EDGE_X)`), so resting text never
 /// sits inside the fade zone while shrinking or growing text wipes cleanly at the trailing edge.
 pub const EDGE_X: f32 = 12.0;
-
-/// Leading-edge reveal feather for newly inserted activity clauses (matches the 6 pt clause gap).
-pub const WIPE_FEATHER: f32 = 6.0;
 
 /// Entrance hold (seconds) before a newly inserted clause uncovers while its neighbours glide
 /// aside to open room.

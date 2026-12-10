@@ -380,12 +380,9 @@ fn build(theme: usize, generation: u64, dark: bool, raised: bool, readable: bool
     // (`apps/desktop/assets/themes.json`: `#6f6f6f`/`#a0a0a0` in `oc-2`, `#0a0a0a`/`#ffffff` in
     // `amoled`, etc.) rather than `v1_text_base`'s `text-text-muted` fallback on non-default themes.
     let code_text_base = t.try_color("text-base").unwrap_or_else(|| if themed { text } else { hex(if dark { "#a0a0a0" } else { "#6f6f6f" }) });
+    let oc2 = |tok: &str, d: &str, l: &str| if themed { c(tok) } else { hex(if dark { d } else { l }) };
     // Resolved `oc-2` `--text-base` override (`oc-2.json:20,273`): `#6f6f6f` light / `#a0a0a0` dark.
-    let v1_text_base = match (themed, dark) {
-        (true, _) => c("text-text-muted"),
-        (false, true) => hex("#a0a0a0"),
-        (false, false) => hex("#6f6f6f"),
-    };
+    let v1_text_base = oc2("text-text-muted", "#a0a0a0", "#6f6f6f");
     let syntax = Code {
         comment: c("syntax-comment"),
         string: c("syntax-string"),
@@ -402,24 +399,20 @@ fn build(theme: usize, generation: u64, dark: bool, raised: bool, readable: bool
         operator: c("syntax-operator"),
         regexp: t.try_color("syntax-regexp").unwrap_or(code_text_base),
     };
-    let mut pal = Pal {
+    Pal {
         dark,
         theme,
         // The contrast theme's highlights (edges where official has only a wash), also over any
         // theme when the system asks for more contrast.
         forced: raised || crate::themes::all().get(theme).is_some_and(|i| i.id == crate::themes::CONTRAST),
-        readable: false,
+        readable,
         generation,
         on_fill: Color::WHITE,
         dim: if themed { c("overlay-simple-overlay-scrim") } else { Color::BLACK.alpha(if dark { 0.5 } else { 0.25 }) },
         switch_thumb: if dark { rune::color::hex("#d9d9d9").unwrap_or(Color::WHITE) } else { Color::WHITE },
         lift: if dark { text } else { Color::WHITE },
         // Resolved `oc-2` `--text-stronger` (`terminal.tsx:232`, `themes.json:6,31`): `#171717` light / `#ededed` dark.
-        term_fg: match (themed, dark) {
-            (true, _) => c("text-stronger"),
-            (false, true) => hex("#ededed"),
-            (false, false) => hex("#171717"),
-        },
+        term_fg: oc2("text-stronger", "#ededed", "#171717"),
         diff_add,
         diff_del,
         accent_hover: c("text-text-accent-hover"),
@@ -462,27 +455,11 @@ fn build(theme: usize, generation: u64, dark: bool, raised: bool, readable: bool
         syntax,
         // Resolved `oc-2` `--text-base` and `--text-weak` overrides (`oc-2.json:20-21,273-274`).
         v1_text_base,
-        v1_text_weak: match (themed, dark) {
-            (true, _) => c("text-text-faint"),
-            (false, true) => hex("#707070"),
-            (false, false) => hex("#8f8f8f"),
-        },
+        v1_text_weak: oc2("text-text-faint", "#707070", "#8f8f8f"),
         // Resolved `oc-2` `--icon-warning-base` (`amber[isDark ? 8 : 6]`, `theme/resolve.ts:17,327`).
-        v1_icon_warning: match (themed, dark) {
-            (true, _) => c("state-fg-warning"),
-            (false, true) => hex("#c78b05"),
-            (false, false) => hex("#f9b13f"),
-        },
-        v1_icon_strong: match (themed, dark) {
-            (true, _) => text,
-            (false, true) => hex("#ededed"),
-            (false, false) => hex("#171717"),
-        },
-        v1_icon_weak: match (themed, dark) {
-            (true, _) => c("icon-icon-faint"),
-            (false, true) => hex("#343434"),
-            (false, false) => hex("#dbdbdb"),
-        },
+        v1_icon_warning: oc2("state-fg-warning", "#c78b05", "#f9b13f"),
+        v1_icon_strong: if themed { text } else { hex(if dark { "#ededed" } else { "#171717" }) },
+        v1_icon_weak: oc2("icon-icon-faint", "#343434", "#dbdbdb"),
         bg_base: c("background-bg-base"),
         bg_deep: c("background-bg-deep"),
         layer1: c("background-bg-layer-01"),
@@ -557,9 +534,7 @@ fn build(theme: usize, generation: u64, dark: bool, raised: bool, readable: bool
             focus: c("border-border-focus"),
             dot: c("grey-300"),
         },
-    };
-    pal.readable = readable;
-    pal
+    }
 }
 
 pub trait Elevate {
@@ -675,6 +650,40 @@ pub(crate) fn mix_lab(a: Color, b: Color, t: f32) -> Color {
     let [r, g, b2] = INV.map(|r| (r[0] * xyz[0] + r[1] * xyz[1] + r[2] * xyz[2]).clamp(0.0, 1.0));
     Color { r, g, b: b2, a: a.a + (b.a - a.a) * t }
 }
+fn cached_by_generation<K, V>(
+    slot: &'static OnceLock<Mutex<HashMap<K, Arc<V>>>>,
+    key: K,
+    generation: u64,
+    key_gen: impl Fn(&K) -> u64,
+    build: impl FnOnce() -> V,
+) -> Arc<V>
+where
+    K: Eq + std::hash::Hash,
+{
+    let cache = slot.get_or_init(|| Mutex::new(HashMap::new()));
+    {
+        let mut map = cache.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(v) = map.get(&key) {
+            return Arc::clone(v);
+        }
+        map.retain(|k, _| key_gen(k) == generation);
+    }
+    let built = Arc::new(build());
+    let latest = crate::themes::generation();
+    if latest == generation {
+        let mut map = cache.lock().unwrap_or_else(|e| e.into_inner());
+        map.retain(|k, _| key_gen(k) == latest);
+        if let Some(existing) = map.get(&key) {
+            return Arc::clone(existing);
+        }
+        if map.len() >= MAX_PALETTE_CACHE {
+            map.clear();
+        }
+        map.insert(key, Arc::clone(&built));
+    }
+    built
+}
+
 /// The tokens for an appearance in this thread's theme (`themes::active`), cached per theme
 /// generation and released when themes reload or unload.
 pub fn pal(dark: bool) -> Arc<Pal> {
@@ -690,28 +699,9 @@ pub fn pal(dark: bool) -> Arc<Pal> {
     }
     let generation = crate::themes::generation();
     let key = (theme, generation, dark, srgb, raised, readable);
-    let cache = THEMED.get_or_init(|| Mutex::new(HashMap::new()));
-    {
-        let mut themed = cache.lock().unwrap_or_else(|e| e.into_inner());
-        if let Some(p) = themed.get(&key) {
-            return Arc::clone(p);
-        }
-        themed.retain(|k, _| k.1 == generation);
-    }
-    let built = Arc::new(rune::theme::with_blend(srgb, || build(theme, generation, dark, raised, readable)));
-    let latest = crate::themes::generation();
-    if latest == generation {
-        let mut themed = cache.lock().unwrap_or_else(|e| e.into_inner());
-        themed.retain(|k, _| k.1 == latest);
-        if let Some(existing) = themed.get(&key) {
-            return Arc::clone(existing);
-        }
-        if themed.len() >= MAX_PALETTE_CACHE {
-            themed.clear();
-        }
-        themed.insert(key, Arc::clone(&built));
-    }
-    built
+    cached_by_generation(&THEMED, key, generation, |k| k.1, || {
+        rune::theme::with_blend(srgb, || build(theme, generation, dark, raised, readable))
+    })
 }
 
 /// The one rune-kit Kit, for markdown, code, diffs and the odometer: OpenCode's kit, its
@@ -730,28 +720,7 @@ pub fn kit(p: &Pal) -> Arc<Kit> {
         return Arc::new(kit_from(p));
     }
     let key = (p.theme, p.generation, p.dark, srgb, p.readable);
-    let cache = KITS.get_or_init(|| Mutex::new(HashMap::new()));
-    {
-        let mut kits = cache.lock().unwrap_or_else(|e| e.into_inner());
-        if let Some(k) = kits.get(&key) {
-            return Arc::clone(k);
-        }
-        kits.retain(|k, _| k.1 == current);
-    }
-    let built = Arc::new(kit_from(p));
-    let latest = crate::themes::generation();
-    if latest == p.generation {
-        let mut kits = cache.lock().unwrap_or_else(|e| e.into_inner());
-        kits.retain(|k, _| k.1 == latest);
-        if let Some(existing) = kits.get(&key) {
-            return Arc::clone(existing);
-        }
-        if kits.len() >= MAX_PALETTE_CACHE {
-            kits.clear();
-        }
-        kits.insert(key, Arc::clone(&built));
-    }
-    built
+    cached_by_generation(&KITS, key, p.generation, |k| k.1, || kit_from(p))
 }
 
 /// The timeline's and Settings' scroll bar thumb, as OpenCode Desktop's ScrollView draws it

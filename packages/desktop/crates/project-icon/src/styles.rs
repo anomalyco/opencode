@@ -180,11 +180,6 @@ impl Style {
         Self::NAMES[self as usize]
     }
 
-    /// A style by name, ignoring case.
-    pub fn from_name(name: &str) -> Option<Style> {
-        Self::ALL.into_iter().find(|s| s.name().eq_ignore_ascii_case(name))
-    }
-
     /// Drawn with a letter on top.
     pub fn lettered(self) -> bool {
         matches!(self, Style::Desktop | Style::Monogram)

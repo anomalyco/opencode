@@ -19,12 +19,3 @@ pub fn keycaps(p: &Pal, bind: Bind) -> El {
 pub fn chips(p: &Pal, caps: Vec<String>) -> El {
     keycap::chord(p, caps, Size::Md, Tone::Row)
 }
-
-/// Compact Square keycap chips at a specific [`Size`] and [`Tone`].
-pub fn chips_with<I, S>(p: &Pal, caps: I, size: Size, tone: Tone) -> El
-where
-    I: IntoIterator<Item = S>,
-    S: AsRef<str>,
-{
-    keycap::chord(p, caps, size, tone)
-}

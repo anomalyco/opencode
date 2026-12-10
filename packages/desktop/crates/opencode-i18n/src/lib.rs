@@ -33,8 +33,6 @@ mod web;
 #[cfg(target_arch = "wasm32")]
 pub use web::on_loaded;
 
-use std::borrow::Cow;
-
 pub use intl::plural_category;
 
 pub use rune_i18n::Key;
@@ -210,31 +208,8 @@ pub fn set_direction(dir: Direction) {
     DIRECTION.store(forced, std::sync::atomic::Ordering::Relaxed);
 }
 
-/// Whether the current locale is an English one (Desktop compares the tag's language).
-pub fn is_english() -> bool {
-    locale().tag().split('-').next().is_some_and(|language| language.eq_ignore_ascii_case("en"))
-}
-
-/// `source` in English, else `key`'s message: Desktop's `tDynamic`, which keeps copy generated at
-/// runtime in English and uses the catalog for other locales.
-pub fn t_dynamic(key: Key, source: &str) -> Cow<'_, str> {
-    if is_english() {
-        return Cow::Borrowed(source);
-    }
-    Cow::Borrowed(I18N.text(key))
-}
-
 /// `items` as the locale's long conjunction (`a, b, and c`, `a, b und c`), as Desktop's `list`.
 pub fn list<S: AsRef<str>>(items: &[S]) -> String {
-    intl::list(items)
-}
-
-/// `items` joined for the UI package's labels: commas only in English, the locale's conjunction
-/// otherwise, as `@opencode/ui`'s `list` does.
-pub fn ui_list<S: AsRef<str>>(items: &[S]) -> String {
-    if is_english() {
-        return items.iter().map(AsRef::as_ref).collect::<Vec<_>>().join(", ");
-    }
     intl::list(items)
 }
 

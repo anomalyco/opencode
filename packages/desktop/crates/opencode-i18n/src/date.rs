@@ -117,15 +117,6 @@ pub fn format_in(locale: usize, style: Style, at: Moment) -> String {
     out
 }
 
-/// The name of `month` (1–12) of the locale's calendar on its own (`{ month: "short" }`).
-pub fn month_name(month: u32, width: Width) -> &'static str {
-    let names = match width {
-        Width::Short => t!("intl.date.months.short"),
-        Width::Long => t!("intl.date.months.long"),
-    };
-    nth(names, month)
-}
-
 /// The name of `weekday` (0 for Sunday) on its own (`{ weekday: "short" }`).
 pub fn weekday_name(weekday: u32, width: Width) -> &'static str {
     let names = match width {

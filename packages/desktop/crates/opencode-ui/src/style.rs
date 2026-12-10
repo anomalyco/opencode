@@ -30,20 +30,20 @@ pub const MD_H: [TextStyle; 4] = [
     TextStyle::new(14.0, 530.0).lh(21.0),
 ];
 
+fn readable_weight(dark: bool) -> f32 {
+    match (dark, crate::readability::dilated()) {
+        (true, true) => 410.0,
+        (true, false) => 430.0,
+        (false, _) => 440.0,
+    }
+}
+
 /// Prose body font for the current readability mode.
 pub fn md_font(dark: bool) -> TextStyle {
     if !crate::readability::active() {
         return MD;
     }
-    let weight = match (dark, crate::readability::dilated()) {
-        (true, true) => 410.0,
-        (true, false) => 430.0,
-        (false, _) => 440.0,
-    };
-    TextStyle::new(14.5, weight)
-        .lh(23.5)
-        .tracking(0.07)
-        .features("'cv05' 1")
+    TextStyle::new(14.5, readable_weight(dark)).lh(23.5).tracking(0.07).features("'cv05' 1")
 }
 
 /// Monotonic reply heading scale for the current readability mode.
@@ -64,12 +64,7 @@ pub fn bubble_font(dark: bool) -> TextStyle {
     if !crate::readability::active() {
         return BUBBLE;
     }
-    let weight = match (dark, crate::readability::dilated()) {
-        (true, true) => 410.0,
-        (true, false) => 430.0,
-        (false, _) => 440.0,
-    };
-    TextStyle::new(14.5, weight).lh(22.5).tracking(0.05).features("'cv05' 1")
+    TextStyle::new(14.5, readable_weight(dark)).lh(22.5).tracking(0.05).features("'cv05' 1")
 }
 
 /// Scaled-down heading scale for user message bubbles (keeping the bubble's line-height grid).
@@ -487,14 +482,9 @@ pub fn markdown_style(p: &Pal, color: Color, width: f32) -> MarkdownStyle {
         .diagram_min_scale(DIAGRAM_MIN_SCALE)
         .syntax_theme(p.syntax.syntax(rune_kit::syntax::SyntaxTheme::from_kit(k), p.diff_add, p.diff_del));
     if readable {
-        let table_w = match (p.dark, crate::readability::dilated()) {
-            (true, true) => 410.0,
-            (true, false) => 430.0,
-            (false, _) => 440.0,
-        };
         md.strong_weight(600.0)
             .prose_width(width.min(560.0))
-            .table_font(TextStyle::new(13.5, table_w).lh(20.5).tracking(0.03).features("'cv05' 1"))
+            .table_font(TextStyle::new(13.5, readable_weight(p.dark)).lh(20.5).tracking(0.03).features("'cv05' 1"))
     } else {
         md
     }
@@ -552,6 +542,24 @@ fn apply_table_look(md: MarkdownStyle, p: &Pal, k: &rune_kit::Kit) -> MarkdownSt
         crate::readability::TableColumns::Proportional => rune_kit::TableShrink::Proportional,
         crate::readability::TableColumns::WidestFirst => rune_kit::TableShrink::WidestFirst,
     };
+    let shared = |md: MarkdownStyle, header_pad_y: f32| {
+        md.table_rules(p.border_muted)
+            .table_header_text(p.muted)
+            .table_header_pad(12.0, header_pad_y)
+            .table_cell_padding(12.0, 9.0)
+            .table_font(body_font)
+            .table_tabular_figures(true)
+            .table_shrink(shrink)
+            .table_margin(16.0, 16.0)
+            .table_fade(fade)
+    };
+    let editorial = |md: MarkdownStyle, header_pad_y: f32| {
+        shared(md, header_pad_y)
+            .table_header_weight(520.0)
+            .table_full_width(!hug)
+            .table_column_align(true)
+            .table_row_hover(None)
+    };
     match crate::readability::table_look() {
         crate::readability::TableLook::ConsoleV2 => {
             // Under forced-colors (`p.forced`), `layer_01` and `bg_base` share the same window
@@ -569,22 +577,8 @@ fn apply_table_look(md: MarkdownStyle, p: &Pal, k: &rune_kit::Kit) -> MarkdownSt
                 rune::Shadow { x: 0.0, y: 1.0, blur: 3.0, spread: 0.0, color: inner_drop, inset: false },
                 rune::Shadow { x: 0.0, y: 0.0, blur: 0.0, spread: 0.5, color: inner_ring, inset: false },
             ];
-            md.table_frame(p.layer1, outer_ring, 3.0)
-                // Concentric inside rune-kit's 6 pt frame radius (`6.0 - 3.0 = 3.0`).
-                .table_body(p.bg_base, 3.0, &shadows)
-                .table_rules(p.border_muted)
-                .table_header_text(p.muted)
-                .table_header_weight(520.0)
-                .table_header_pad(12.0, 7.0)
-                .table_cell_padding(12.0, 9.0)
-                .table_font(body_font)
-                .table_tabular_figures(true)
-                .table_shrink(shrink)
-                .table_full_width(!hug)
-                .table_column_align(true)
-                .table_margin(16.0, 16.0)
-                .table_fade(fade)
-                .table_row_hover(None)
+            // Concentric inside rune-kit's 6 pt frame radius (`6.0 - 3.0 = 3.0`).
+            editorial(md.table_frame(p.layer1, outer_ring, 3.0).table_body(p.bg_base, 3.0, &shadows), 7.0)
         }
         crate::readability::TableLook::TonalTray => {
             let (tray, card) = if p.dark {
@@ -593,67 +587,29 @@ fn apply_table_look(md: MarkdownStyle, p: &Pal, k: &rune_kit::Kit) -> MarkdownSt
                 (crate::palette::over(p.bg_base, p.text, 0.05), p.bg_base)
             };
             let forced_ring = [Pal::ring_out(p.border)];
-            let (outer_ring, shadows): (Color, &[rune::Shadow]) = if p.forced {
-                (p.border, &forced_ring)
-            } else {
-                (Color::TRANSPARENT, &[])
-            };
-            md.table_frame(tray, outer_ring, 3.0)
-                .table_body(card, 3.0, shadows)
-                .table_rules(p.border_muted)
-                .table_header_text(p.muted)
-                .table_header_weight(520.0)
-                .table_header_pad(12.0, 7.0)
-                .table_cell_padding(12.0, 9.0)
-                .table_font(body_font)
-                .table_tabular_figures(true)
-                .table_shrink(shrink)
-                .table_full_width(!hug)
-                .table_column_align(true)
-                .table_margin(16.0, 16.0)
-                .table_fade(fade)
-                .table_row_hover(None)
+            let (outer_ring, shadows): (Color, &[rune::Shadow]) =
+                if p.forced { (p.border, &forced_ring) } else { (Color::TRANSPARENT, &[]) };
+            editorial(md.table_frame(tray, outer_ring, 3.0).table_body(card, 3.0, shadows), 7.0)
         }
-        crate::readability::TableLook::Hairline => md
-            .table_outline(None)
-            .table_header_fill(Color::TRANSPARENT)
-            .table_header_rule(p.border)
-            .table_rules(p.border_muted)
-            .table_flush_left(true)
-            .table_header_text(p.muted)
-            .table_header_weight(520.0)
-            .table_header_pad(12.0, 8.0)
-            .table_cell_padding(12.0, 9.0)
-            .table_font(body_font)
-            .table_tabular_figures(true)
-            .table_shrink(shrink)
-            .table_full_width(!hug)
-            .table_column_align(true)
-            .table_margin(16.0, 16.0)
-            .table_fade(fade)
-            .table_row_hover(None),
-        crate::readability::TableLook::LegacyTray => md
-            .table_card(k)
-            .table_header_text(p.muted)
-            .table_header_weight(530.0)
-            .table_column_align(false)
-            .table_fade(0.0),
-        crate::readability::TableLook::Flat => md
-            .table_frame(p.bg_base, p.border_muted, 0.5)
-            .table_rules(p.border_muted)
-            .table_header_fill(p.text.alpha(if p.dark { 0.03 } else { 0.02 }))
-            .table_header_pad(12.0, 8.0)
-            .table_cell_padding(12.0, 9.0)
-            .table_font(body_font)
-            .table_tabular_figures(true)
-            .table_shrink(shrink)
-            // Keep `Flat` full-width until upstream `anomalyco/rune#4488` shrinks ringed outline frames.
-            .table_full_width(true)
-            .table_margin(16.0, 16.0)
-            .table_header_text(p.muted)
-            .table_header_weight(530.0)
-            .table_column_align(false)
-            .table_fade(fade),
+        crate::readability::TableLook::Hairline => editorial(
+            md.table_outline(None)
+                .table_header_fill(Color::TRANSPARENT)
+                .table_header_rule(p.border)
+                .table_flush_left(true),
+            8.0,
+        ),
+        crate::readability::TableLook::LegacyTray => {
+            md.table_card(k).table_header_text(p.muted).table_header_weight(530.0).table_column_align(false).table_fade(0.0)
+        }
+        // Keep `Flat` full-width until upstream `anomalyco/rune#4488` shrinks ringed outline frames.
+        crate::readability::TableLook::Flat => shared(
+            md.table_frame(p.bg_base, p.border_muted, 0.5)
+                .table_header_fill(p.text.alpha(if p.dark { 0.03 } else { 0.02 })),
+            8.0,
+        )
+        .table_full_width(true)
+        .table_header_weight(530.0)
+        .table_column_align(false),
     }
 }
 

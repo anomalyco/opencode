@@ -31,30 +31,6 @@ impl PlatformPaths {
         }
     }
 
-    /// Sets the user configuration directory.
-    pub fn with_config_dir(mut self, dir: Option<PathBuf>) -> Self {
-        self.config_dir = dir;
-        self
-    }
-
-    /// Sets the diagnostics and log directory.
-    pub fn with_logs_dir(mut self, dir: Option<PathBuf>) -> Self {
-        self.logs_dir = dir;
-        self
-    }
-
-    /// Sets the user downloads directory.
-    pub fn with_downloads_dir(mut self, dir: Option<PathBuf>) -> Self {
-        self.downloads_dir = dir;
-        self
-    }
-
-    /// Sets the user home directory.
-    pub fn with_home_dir(mut self, dir: Option<PathBuf>) -> Self {
-        self.home_dir = dir;
-        self
-    }
-
     /// Path to the motion log (`motion.jsonl`) inside `logs_dir`, if configured.
     pub fn motion_log(&self) -> Option<PathBuf> {
         Some(self.logs_dir.as_ref()?.join("motion.jsonl"))
@@ -79,12 +55,6 @@ impl PlatformInfo {
             is_rooted: false,
             is_wasm: cfg!(target_arch = "wasm32"),
         }
-    }
-
-    /// Marks whether every host path lives under an isolated scratch root (`RUNE_DIRS_ROOT`).
-    pub const fn with_rooted(mut self, is_rooted: bool) -> Self {
-        self.is_rooted = is_rooted;
-        self
     }
 
     /// Application data directory, if available.

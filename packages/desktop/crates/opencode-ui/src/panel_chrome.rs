@@ -171,17 +171,12 @@ pub fn filter_field<S: 'static>(
     filter_field_frame(p, hovered_key, edit.focused, input, clear_btn)
 }
 
-/// A tree row (`file-tree-v2-row`): a folder shows only its chevron, 1 px low, a file its
-/// `@pierre/trees` icon, in its type's colour on the selected row; the selected row takes the
-/// pressed overlay and the base text colour.
-pub fn tree_row(p: &Pal, name: &str, depth: u32, expanded: Option<bool>, file_glyph: Option<TreeIcon>, selected: bool) -> El {
-    tree_row_in(p, name, depth, expanded, file_glyph, selected, UI)
-}
-
 /// Files' workspace tree (`@pierre/trees` as Desktop styles it): 12 at 500.
 pub const PIERRE: TextStyle = TextStyle::new(12.0, 500.0).lh(16.0);
 
-/// [`tree_row`] with its name in `font`.
+/// A tree row (`file-tree-v2-row`) with its name in `font`: a folder shows only its chevron,
+/// 1 px low, a file its `@pierre/trees` icon, in its type's colour on the selected row; the
+/// selected row takes the pressed overlay and the base text colour.
 pub fn tree_row_in(p: &Pal, name: &str, depth: u32, expanded: Option<bool>, file_glyph: Option<TreeIcon>, selected: bool, font: TextStyle) -> El {
     let lead = match (expanded, file_glyph) {
         (Some(open), _) => icon(if open { &CHEVRON_DOWN } else { &CHEVRON_RIGHT }, 16.0)
