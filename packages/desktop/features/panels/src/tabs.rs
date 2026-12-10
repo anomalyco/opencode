@@ -507,11 +507,23 @@ pub fn close_session_tab(current: &SessionTabState, tab: &str) -> SessionTabStat
 }
 
 pub fn push_closed_tab(list: &mut Vec<ClosedSideTab>, entry: ClosedSideTab) {
-    list.retain(|x| x.key != entry.key);
-    list.insert(0, entry);
-    if list.len() > CLOSED_TABS_LIMIT {
-        list.truncate(CLOSED_TABS_LIMIT);
+    match list.iter().position(|x| x.key == entry.key) {
+        // Closed again: replace it in place and move it first with one shift of its prefix.
+        Some(at) => {
+            if list[at + 1..].iter().any(|x| x.key == entry.key) {
+                let mut seen = false;
+                list.retain(|x| x.key != entry.key || !std::mem::replace(&mut seen, true));
+            }
+            list[at] = entry;
+            list[..=at].rotate_right(1);
+        }
+        // New: drop what falls off the end first, so the list never grows past the limit.
+        None => {
+            list.truncate(CLOSED_TABS_LIMIT.saturating_sub(1));
+            list.insert(0, entry);
+        }
     }
+    list.truncate(CLOSED_TABS_LIMIT);
 }
 
 pub fn take_closed_tab(list: &mut Vec<ClosedSideTab>, key: Option<&str>) -> Option<ClosedSideTab> {

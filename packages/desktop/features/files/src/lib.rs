@@ -31,7 +31,7 @@ pub mod view;
 pub mod viewer;
 pub mod watch;
 
-use std::collections::{BTreeSet, HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet, VecDeque};
 use std::time::Duration;
 
 use opencode_code_view::CodeDocState;
@@ -75,7 +75,8 @@ pub struct SessionFiles {
     pub expanded_dirs: BTreeSet<String>,
     pub listed_dirs: BTreeSet<String>,
     pub tree: TreeModel<FileNode<bool>>,
-    pub recent: Vec<String>,
+    /// Recently opened paths, oldest first (at most 30; the oldest drops off the front in O(1)).
+    pub recent: VecDeque<String>,
     pub highlighted_filter_path: Option<String>,
     /// The server's search for the filter's query.
     pub search: Search,
@@ -387,7 +388,7 @@ impl Default for SessionFiles {
             expanded_dirs: BTreeSet::new(),
             listed_dirs: BTreeSet::new(),
             tree: TreeModel::new().key("files-tree"),
-            recent: Vec::new(),
+            recent: VecDeque::new(),
             highlighted_filter_path: None,
             search: Search::Idle,
             pending_jump: HashMap::new(),
@@ -574,9 +575,9 @@ impl SessionFiles {
 
     pub fn push_recent(&mut self, path: &str) {
         self.recent.retain(|p| p != path);
-        self.recent.push(path.to_owned());
+        self.recent.push_back(path.to_owned());
         if self.recent.len() > 30 {
-            self.recent.remove(0);
+            self.recent.pop_front();
         }
     }
 }
@@ -641,8 +642,9 @@ pub struct FilesPane {
     pub(crate) image_seq: u64,
     /// Monotonic MRU counter assigned to `SessionFiles::doc_last_used`.
     pub(crate) doc_seq: u64,
-    /// Non-tab plugin `ui.codeView` images pinned while the side panel stays open.
-    pub(crate) mounted_image_pins: Vec<(String, String)>,
+    /// Non-tab plugin `ui.codeView` images pinned while the side panel stays open, oldest first
+    /// (at most 4; the oldest drops off the front in O(1)).
+    pub(crate) mounted_image_pins: VecDeque<(String, String)>,
     /// Evicted images rendered by a live pane and queued for reload on the next `poll_files`.
     pub(crate) pending_mounted_images: std::cell::RefCell<Vec<(String, String)>>,
     pub(crate) waker: Option<Waker>,
@@ -685,7 +687,7 @@ impl Default for FilesPane {
             images: None,
             image_seq: 0,
             doc_seq: 0,
-            mounted_image_pins: Vec::new(),
+            mounted_image_pins: VecDeque::new(),
             pending_mounted_images: Default::default(),
             waker: None,
             spare_zoom: rune_kit::StageZoom::default(),

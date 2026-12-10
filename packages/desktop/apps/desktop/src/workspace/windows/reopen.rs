@@ -10,6 +10,7 @@
 //! most the [`KEEP`] newest windows, holding at most [`BYTES`] of images between them; the oldest
 //! goes first when a close passes either, and every launch drops those older than 7 days.
 
+use std::collections::VecDeque;
 use std::sync::Mutex;
 
 use serde_json::{Map, Value, json};
@@ -62,9 +63,9 @@ impl App {
             let store = s.clone();
             s.state().load(&[NAMESPACE], Some(Box::new(move || {
                 store.state().set_json(NAMESPACE, &id, &snapshot);
-                let mut index: Vec<String> = store.state().json(NAMESPACE, "index").unwrap_or_default();
+                let mut index: VecDeque<String> = store.state().json(NAMESPACE, "index").unwrap_or_default();
                 index.retain(|x| *x != id);
-                index.insert(0, id);
+                index.push_front(id);
                 trim(&store, index, now);
                 store.commit_soon();
             })));
@@ -104,12 +105,13 @@ pub fn sweep_lost(now_ms: i64) {
         let mark = super::store::new_id();
         crate::storage::with_storage(move |s| {
             let listed = s.windows().ids().unwrap_or_default();
-            let mut lost: Vec<String> = s.windows().stored().into_iter().filter(|id| !listed.contains(id) && !open.contains(id) && super::store::made_before(id, &mark)).collect();
+            // The one made last first: ours in id order, then the imported ones (one stable
+            // partition pass instead of a sort on the same key).
+            let (mut lost, imported): (Vec<String>, Vec<String>) = s.windows().stored().into_iter().filter(|id| !listed.contains(id) && !open.contains(id) && super::store::made_before(id, &mark)).partition(|id| super::store::ours(id));
+            lost.extend(imported);
             if lost.is_empty() {
                 return;
             }
-            // The one made last first: ours in id order, then the imported ones.
-            lost.sort_by_key(|id| !super::store::ours(id));
             keep_lost(s, lost, now_ms);
         });
     });
@@ -125,7 +127,7 @@ fn keep_lost(s: &opencode_storage::Storage, ids: Vec<String>, now_ms: i64) {
         let again = store.clone();
         store.documents().load(&refs, Some(Box::new(move || {
             let store = again;
-            let mut index: Vec<String> = store.state().json(NAMESPACE, "index").unwrap_or_default();
+            let mut index: VecDeque<String> = store.state().json(NAMESPACE, "index").unwrap_or_default();
             let listed = store.windows().ids().unwrap_or_default();
             // The oldest first, so the one made last ends first in the index.
             for id in ids.iter().rev().filter(|id| !listed.contains(*id)) {
@@ -147,7 +149,7 @@ fn keep_lost(s: &opencode_storage::Storage, ids: Vec<String>, now_ms: i64) {
                     let frame = store.windows().frame(id).map(|f| f.to_json());
                     store.state().set_json(NAMESPACE, id, &json!({ "closedAt": now_ms, "tabs": tabs, "rows": rows, "drafts": keys, "bytes": bytes, "frame": frame }));
                     index.retain(|x| x != id);
-                    index.insert(0, id.clone());
+                    index.push_front(id.clone());
                 }
                 store.windows().forget(id);
             }
@@ -158,8 +160,9 @@ fn keep_lost(s: &opencode_storage::Storage, ids: Vec<String>, now_ms: i64) {
 }
 
 /// Keeps `index` (newest first) within the rule: 7 days, [`KEEP`] windows, [`BYTES`] of images
-/// (the newest always stays); what falls out goes, its drafts' documents with it.
-fn trim(store: &opencode_storage::Storage, index: Vec<String>, now_ms: i64) {
+/// (the newest always stays); what falls out goes, its drafts' documents with it. The index
+/// is a ring buffer, so a close puts its window first in O(1) instead of shifting the rest.
+fn trim(store: &opencode_storage::Storage, index: VecDeque<String>, now_ms: i64) {
     let (mut kept, mut bytes) = (Vec::new(), 0u64);
     for id in index {
         let snapshot: Option<Value> = store.state().json(NAMESPACE, &id);
@@ -187,7 +190,7 @@ pub fn expire(now_ms: i64) {
         crate::storage::with_storage(move |s| {
             let store = s.clone();
             s.state().load(&[NAMESPACE], Some(Box::new(move || {
-                let index: Vec<String> = store.state().json(NAMESPACE, "index").unwrap_or_default();
+                let index: VecDeque<String> = store.state().json(NAMESPACE, "index").unwrap_or_default();
                 if !index.is_empty() {
                     trim(&store, index, now_ms);
                 }

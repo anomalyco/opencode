@@ -87,8 +87,22 @@ impl ModelPrefs {
 
     /// A pick: first in Recent, once.
     pub fn picked(&mut self, key: &str) {
-        self.recent.retain(|k| k != key);
-        self.recent.insert(0, key.to_owned());
+        match self.recent.iter().position(|k| k == key) {
+            // Already listed: move it first in place, with no allocation and one shift of its
+            // prefix; a stored list that named it twice drops the later copies.
+            Some(at) => {
+                if self.recent[at + 1..].iter().any(|k| k == key) {
+                    let mut seen = false;
+                    self.recent.retain(|k| k != key || !std::mem::replace(&mut seen, true));
+                }
+                self.recent[..=at].rotate_right(1);
+            }
+            // New: drop what falls off the end first, so the insert shifts at most four keys.
+            None => {
+                self.recent.truncate(RECENT_LIMIT - 1);
+                self.recent.insert(0, key.to_owned());
+            }
+        }
         self.recent.truncate(RECENT_LIMIT);
         self.save();
     }

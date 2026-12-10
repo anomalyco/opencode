@@ -83,7 +83,18 @@ impl App {
         let id_owned = info.id.to_string();
         self.hide_home_project_sessions(&here, std::slice::from_ref(&id_owned));
         let filed = &mut self.sidebar_inbox.archives.entry(here).or_default().list;
-        filed.retain(|a| a.id != info.id); filed.insert(0, info);
+        match filed.iter().position(|a| a.id == info.id) {
+            // Filed again: replace it in place and move it first with one shift of its prefix.
+            Some(at) => {
+                if filed[at + 1..].iter().any(|a| a.id == info.id) {
+                    let mut seen = false;
+                    filed.retain(|a| a.id != info.id || !std::mem::replace(&mut seen, true));
+                }
+                filed[at] = info;
+                filed[..=at].rotate_right(1);
+            }
+            None => filed.insert(0, info),
+        }
     }
 
     /// Unarchive (`inbox.unarchive`): beyond Desktop, which waits for the server, it comes back

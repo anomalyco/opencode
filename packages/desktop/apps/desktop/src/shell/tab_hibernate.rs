@@ -253,8 +253,11 @@ fn update_recent_tabs(s: &mut App, recent: &mut Vec<SessionKey>) -> Option<Sessi
     let root = crate::servers::runtime::with_server_no_snap(s, &server, |s| s.root_of(&id).to_owned()).unwrap_or(id);
     let key = (server, root);
     if !open.contains(&key) { return None; }
-    if let Some(pos) = recent.iter().position(|k| *k == key) { recent.remove(pos); }
-    recent.insert(0, key.clone());
+    match recent.iter().position(|k| *k == key) {
+        // Already listed: move it first in place (one shift of its prefix, no `key` clone).
+        Some(pos) => recent[..=pos].rotate_right(1),
+        None => recent.insert(0, key.clone()),
+    }
     Some(key)
 }
 

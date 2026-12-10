@@ -667,8 +667,9 @@ impl SessionAttachment {
         let list = self.captures.entry(host_id).or_default();
         list.push(file);
         let mut evicted_files = Vec::new();
-        while list.len() > 16 {
-            let evicted = list.remove(0);
+        // One batched front drain (a single shift) instead of a `remove(0)` shift per capture.
+        let excess = list.len().saturating_sub(16);
+        for evicted in list.drain(..excess) {
             self.capture_lru.retain(|(h, id)| !(*h == host_id && id == &evicted.id));
             evicted_files.push(evicted);
         }

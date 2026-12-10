@@ -480,8 +480,8 @@ impl FilesPane {
             return;
         }
         if self.mounted_image_pins.len() >= 4 {
-            self.mounted_image_pins.remove(0);
+            self.mounted_image_pins.pop_front();
         }
-        self.mounted_image_pins.push((sid.to_owned(), path.to_owned()));
+        self.mounted_image_pins.push_back((sid.to_owned(), path.to_owned()));
     }
 }

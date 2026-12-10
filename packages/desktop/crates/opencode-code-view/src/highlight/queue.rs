@@ -1,6 +1,7 @@
 //! Explicit background syntax-stepping queue state machine, in-flight job fencing,
 //! deferred non-blocking pool removals, and cross-platform window waker registry.
 
+use std::collections::VecDeque;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError, TryLockError};
 
@@ -14,7 +15,7 @@ const MAX_WAKERS: usize = 16;
 static SETTLED_EPOCH: AtomicU64 = AtomicU64::new(0);
 static HAS_REMOVALS: AtomicBool = AtomicBool::new(false);
 static QUEUE: OnceLock<Mutex<JobQueue>> = OnceLock::new();
-static WAKERS: OnceLock<Mutex<Vec<rune::Waker>>> = OnceLock::new();
+static WAKERS: OnceLock<Mutex<VecDeque<rune::Waker>>> = OnceLock::new();
 #[cfg(not(target_arch = "wasm32"))]
 static WORKER_UNAVAILABLE: AtomicBool = AtomicBool::new(false);
 
@@ -153,8 +154,10 @@ struct JobQueue {
     phase: WorkerPhase,
     next_seq: u64,
     next_active_id: u64,
-    /// Ordered ascending by `seq` (highest `seq` sits at the back and pops next).
-    jobs: Vec<StepRequest>,
+    /// Ordered ascending by `seq` (highest `seq` sits at the back and pops next). A ring
+    /// buffer, so the low-priority recovery insert and the oldest-job eviction at the front are
+    /// O(1) instead of shifting every queued job.
+    jobs: VecDeque<StepRequest>,
     /// In-flight jobs executing outside the `POOL` lock (worker step or prewarm).
     active: Vec<ActiveJob>,
     /// Deferred pool removals queued by non-blocking UI callers when `POOL` is contended.
@@ -208,7 +211,7 @@ fn step_queue(state: &mut JobQueue, event: QueueEvent) -> QueueEffect {
             }
             state.jobs.retain(|j| j.key != req.key);
             req.seq = 0;
-            state.jobs.insert(0, req);
+            state.jobs.push_front(req);
             if state.phase == WorkerPhase::Idle {
                 state.phase = WorkerPhase::Running;
                 QueueEffect::KickWorker
@@ -244,7 +247,7 @@ fn step_queue(state: &mut JobQueue, event: QueueEvent) -> QueueEffect {
             }
             QueueEffect::Cancelled(cleared)
         }
-        QueueEvent::PopNext => match state.jobs.pop() {
+        QueueEvent::PopNext => match state.jobs.pop_back() {
             Some(job) => {
                 state.next_active_id = state.next_active_id.saturating_add(1);
                 let id = state.next_active_id;
@@ -278,7 +281,7 @@ fn step_queue(state: &mut JobQueue, event: QueueEvent) -> QueueEffect {
     }
 }
 
-fn upsert_job(jobs: &mut Vec<StepRequest>, req: StepRequest) {
+fn upsert_job(jobs: &mut VecDeque<StepRequest>, req: StepRequest) {
     if let Some(pos) = jobs.iter().position(|j| j.key == req.key) {
         let same = jobs[pos].content_id == req.content_id
             && jobs[pos].lang == req.lang
@@ -294,14 +297,15 @@ fn upsert_job(jobs: &mut Vec<StepRequest>, req: StepRequest) {
         } else {
             return;
         }
-        jobs.sort_by_key(|j| j.seq);
+        // Stable sort: equal-`seq` recovery jobs (`seq = 0`) keep their queue order.
+        jobs.make_contiguous().sort_by_key(|j| j.seq);
         return;
     }
     while jobs.len() >= MAX_PENDING_JOBS {
-        jobs.remove(0);
+        jobs.pop_front();
     }
-    jobs.push(req);
-    jobs.sort_by_key(|j| j.seq);
+    jobs.push_back(req);
+    jobs.make_contiguous().sort_by_key(|j| j.seq);
 }
 
 fn queue() -> &'static Mutex<JobQueue> {
@@ -438,8 +442,8 @@ pub(super) fn queue_overhead_bytes() -> usize {
     })
 }
 
-fn wakers() -> &'static Mutex<Vec<rune::Waker>> {
-    WAKERS.get_or_init(|| Mutex::new(Vec::new()))
+fn wakers() -> &'static Mutex<VecDeque<rune::Waker>> {
+    WAKERS.get_or_init(|| Mutex::new(VecDeque::new()))
 }
 
 pub(super) fn wake_all() {
@@ -458,7 +462,7 @@ pub fn register_syntax_waker(waker: rune::Waker) {
         return;
     }
     if list.len() >= MAX_WAKERS {
-        list.remove(0);
+        list.pop_front();
     }
-    list.push(waker);
+    list.push_back(waker);
 }
