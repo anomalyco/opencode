@@ -583,14 +583,14 @@ pub(super) fn spawn_workers(server: &Server, inbox_tx: &Sender<Incoming>, wake: 
                     let send_res = |res: Result<Incoming, WireError>| send(res.unwrap_or_else(Incoming::Failed));
                     let ok = match r {
                         Request::Session(id) => send_res(server.read_message_page(&format!("/api/session/{id}/message?limit=80&order=desc"), true, false).map(|(page, _)| Incoming::Messages { session: id, messages: page.messages })),
-                        Request::Sessions => send_res(server.get(SESSION_INDEX_PATH).map(|v| Incoming::Sessions(model::parse_sessions(&v)))),
+                        Request::Sessions => send_res(server.fetch_sessions(SESSION_INDEX_PATH).map(Incoming::Sessions)),
                         Request::Projects => send_res(server.projects().map(Incoming::Projects)),
                         Request::DefaultDirectory => server.get("/api/location").ok().as_ref().and_then(model::parse_location).is_none_or(|loc| send(Incoming::DefaultDirectory(loc.directory))),
                         Request::Flags { directory, req } => { let outcome = server.flags(directory.as_deref()); send(Incoming::Flags { directory, req, outcome }) }
-                        Request::Info(id) => send_res(server.get(&format!("/api/session/{}", encode_component(&id))).map(|v| Incoming::Info(model::parse_session(v.get("data").unwrap_or(&v))))),
+                        Request::Info(id) => send_res(server.fetch_session(&id).map(Incoming::Info)),
                         // A 404 miss (deleted, another server's) says so quietly; transient failures stay silent.
-                        Request::Lookup(id) => match server.get(&format!("/api/session/{}", encode_component(&id))) {
-                            Ok(v) => send(Incoming::Info(model::parse_session(v.get("data").unwrap_or(&v)))),
+                        Request::Lookup(id) => match server.fetch_session(&id) {
+                            Ok(info) => send(Incoming::Info(info)),
                             Err(e) if e.status() == Some(404) => send(Incoming::LookupMissing(id)),
                             Err(_) => true,
                         },
@@ -610,7 +610,7 @@ pub(super) fn spawn_workers(server: &Server, inbox_tx: &Sender<Incoming>, wake: 
                         Request::Branches { directory, search } => { let result = server.branches(&directory, &search); send(Incoming::Branches { directory, search, result }) }
                         Request::Inbox(id) => send_res(server.read_media_refs(&format!("/api/session/{id}/inbox")).map(|v| Incoming::Inbox { session: id, items: list(&v) })),
                         // As Desktop's family sync, a failed read leaves the family as it was.
-                        Request::Children(id) => server.children(&id).map_or(true, |sessions| send(Incoming::Children { parent: id, sessions })),
+                        Request::Children(id) => server.fetch_children(&id).map_or(true, |sessions| send(Incoming::Children { parent: id, sessions })),
                     };
                     if !ok {
                         return ControlFlow::Break(());

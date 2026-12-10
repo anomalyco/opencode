@@ -1,6 +1,6 @@
-//! Compact on-demand zstd/deflate string storage for settled [`super::ToolPayload`], [`crate::model::ReasoningText`], and [`crate::model::ProseText`] fields.
+//! Compact on-demand zstd/deflate string storage for settled [`super::ToolPayload`], [`crate::model::ReasoningText`], [`crate::model::ProseText`], and [`crate::model::SessionMetadata`] fields.
 //!
-//! Settled strings (`>= 2048 B`) that shrink below `7/8` of their raw length are compressed once
+//! Settled strings (`>= 2048 B` by default, or caller threshold via `from_str_min_len`) that shrink below `7/8` of their raw length are compressed once
 //! (`zstd -1` on native via thread-local contexts, `flate2` fast deflate on `wasm32`, matching
 //! [`crate::model::cold_chunks`]) while keeping O(1) `raw_len` reads without decompression.
 //! Unsettled/streaming calls stay `Plain`, so `session.tool.progress` never recompresses per
@@ -21,7 +21,7 @@ const COLD_STR_MIN_BYTES: usize = 2048;
 pub(crate) enum ColdStr {
     Empty,
     Plain(Arc<str>),
-    /// Settled string `>= 2048 B` that did not shrink below `7/8`; kept plain and never retried.
+    /// Settled string meeting the compression threshold that did not shrink below `7/8`; kept plain and never retried.
     Incompressible(Arc<str>),
     Compressed { raw_len: u32, data: Arc<[u8]> },
 }
@@ -90,8 +90,8 @@ fn decompress_raw(data: &[u8], raw_len: usize) -> Option<Vec<u8>> {
         .unwrap_or_else(|_| zstd::bulk::decompress(data, raw_len).ok())
 }
 
-fn compress_if_smaller(bytes: &[u8]) -> Option<Vec<u8>> {
-    if bytes.len() < COLD_STR_MIN_BYTES {
+fn compress_if_smaller_min(bytes: &[u8], min_bytes: usize) -> Option<Vec<u8>> {
+    if bytes.len() < min_bytes {
         return None;
     }
     let max_compressed = ((bytes.len() as u64) * 7 / 8) as usize;
@@ -108,6 +108,10 @@ fn compress_if_smaller(bytes: &[u8]) -> Option<Vec<u8>> {
         let compressed = enc.finish().ok()?;
         (compressed.len() < max_compressed).then_some(compressed)
     }
+}
+
+fn compress_if_smaller(bytes: &[u8]) -> Option<Vec<u8>> {
+    compress_if_smaller_min(bytes, COLD_STR_MIN_BYTES)
 }
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -184,19 +188,25 @@ impl ColdStr {
         if s.is_empty() { Self::Empty } else { Self::Plain(Arc::from(s)) }
     }
 
-    pub(crate) fn compress_str(s: &str) -> Self {
+    /// Compresses `s` once when `s.len() >= min_bytes` and compression shrinks below `7/8`,
+    /// keeping shorter strings `Plain` and incompressible strings `Incompressible`.
+    pub(crate) fn from_str_min_len(s: &str, min_bytes: usize) -> Self {
         if s.is_empty() {
             return Self::Empty;
         }
-        if s.len() < COLD_STR_MIN_BYTES {
+        if s.len() < min_bytes {
             return Self::Plain(Arc::from(s));
         }
         if let Ok(raw_len) = u32::try_from(s.len())
-            && let Some(c) = compress_if_smaller(s.as_bytes())
+            && let Some(c) = compress_if_smaller_min(s.as_bytes(), min_bytes)
         {
             return Self::Compressed { raw_len, data: Arc::from(c) };
         }
         Self::Incompressible(Arc::from(s))
+    }
+
+    pub(crate) fn compress_str(s: &str) -> Self {
+        Self::from_str_min_len(s, COLD_STR_MIN_BYTES)
     }
 
     pub(crate) fn compress_raw_json(s: &str) -> Self {
@@ -354,6 +364,23 @@ impl ColdStr {
     #[inline]
     pub(crate) fn is_compressed(&self) -> bool {
         matches!(self, Self::Compressed { .. })
+    }
+
+    /// Lock-safe equality comparing identical representations without decompressing.
+    #[inline]
+    pub(crate) fn eq_encoded(&self, other: &Self) -> bool {
+        match (self, other) {
+            (Self::Empty, Self::Empty) => true,
+            (
+                Self::Plain(a) | Self::Incompressible(a),
+                Self::Plain(b) | Self::Incompressible(b),
+            ) => Arc::ptr_eq(a, b) || a == b,
+            (
+                Self::Compressed { raw_len: la, data: da },
+                Self::Compressed { raw_len: lb, data: db },
+            ) => la == lb && (Arc::ptr_eq(da, db) || da == db),
+            _ => false,
+        }
     }
 }
 

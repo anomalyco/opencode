@@ -562,19 +562,7 @@ impl Server {
     /// Every direct subagent session of `session`, newest first, in pages of 200 (Desktop's
     /// `listChildren`).
     pub fn children(&self, session: &str) -> Result<Vec<model::SessionInfo>, WireError> {
-        const PAGE: usize = 200;
-        let mut out = Vec::new();
-        let mut path = format!("/api/session?parentID={}&order=desc&limit={PAGE}", encode_component(session));
-        loop {
-            let page = self.get(&path)?;
-            let sessions = model::parse_sessions(&page);
-            let full = sessions.len() >= PAGE;
-            out.extend(sessions);
-            match page["cursor"]["next"].as_str() {
-                Some(next) if full => path = format!("/api/session?cursor={}&limit={PAGE}", encode_component(next)),
-                _ => return Ok(out),
-            }
-        }
+        self.fetch_children(session)
     }
 
     /// Registers `directory` as a project on the server and returns its resolved location and the

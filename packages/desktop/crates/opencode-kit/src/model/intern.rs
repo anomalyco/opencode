@@ -19,9 +19,12 @@ mod strings;
 
 pub use strings::{InternedDir, InternedToolName, OptInternedStr, OptParentId, OptSharedStr, SharedStr};
 
+use super::tool::ColdStr;
 use super::{AssistantCold, ModelRef, Tokens};
 
 const META_INTERN_CAP: usize = 256;
+/// Minimum canonical JSON byte length before compressing [`InternedMeta`] via [`ColdStr`].
+const META_COMPRESS_MIN_BYTES: usize = 512;
 const MODEL_INTERN_CAP: usize = 256;
 const AGENT_INTERN_CAP: usize = 128;
 const PROJECT_INTERN_CAP: usize = 256;
@@ -79,7 +82,11 @@ impl<T, const CAP: usize> WeakInterner<T, CAP> {
             }
         }
         let arc = Arc::new(make(value));
-        let entry = WeakSlot { hash, weak: Arc::downgrade(&arc) };
+        Self::store_slot(&mut table, first_dead, WeakSlot { hash, weak: Arc::downgrade(&arc) });
+        arc
+    }
+
+    fn store_slot(table: &mut InternTable<T>, first_dead: Option<usize>, entry: WeakSlot<T>) {
         if let Some(i) = first_dead {
             table.slots[i] = entry;
         } else if table.slots.len() < CAP {
@@ -94,6 +101,52 @@ impl<T, const CAP: usize> WeakInterner<T, CAP> {
                 table.next_evict = (idx + 1) % CAP;
             }
         }
+    }
+
+    /// Collects live candidates sharing `hash` under the lock without running comparisons
+    /// (zero heap allocation on the common 0- or 1-candidate case).
+    fn candidates(&self, hash: u64) -> (Option<Arc<T>>, Vec<Arc<T>>) {
+        let table = self.table.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut first: Option<Arc<T>> = None;
+        let mut extra: Vec<Arc<T>> = Vec::new();
+        for slot in &table.slots {
+            if slot.hash == hash
+                && let Some(arc) = slot.weak.upgrade()
+            {
+                if first.is_none() {
+                    first = Some(arc);
+                } else {
+                    extra.push(arc);
+                }
+            }
+        }
+        (first, extra)
+    }
+
+    /// Inserts a pre-built `Arc<T>`, returning an already-interned match when `matches` succeeds
+    /// under the lock (caller guarantees `matches` never compresses or decompresses).
+    fn insert_premade(
+        &self,
+        hash: u64,
+        arc: Arc<T>,
+        matches: impl Fn(&T, &T) -> bool,
+    ) -> Arc<T> {
+        let mut table = self.table.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut first_dead: Option<usize> = None;
+        for (i, slot) in table.slots.iter().enumerate() {
+            if slot.hash == hash {
+                if let Some(existing) = slot.weak.upgrade() {
+                    if matches(&existing, &arc) {
+                        return existing;
+                    }
+                } else if first_dead.is_none() {
+                    first_dead = Some(i);
+                }
+            } else if first_dead.is_none() && slot.weak.strong_count() == 0 {
+                first_dead = Some(i);
+            }
+        }
+        Self::store_slot(&mut table, first_dead, WeakSlot { hash, weak: Arc::downgrade(&arc) });
         arc
     }
 
@@ -330,13 +383,15 @@ impl From<String> for InternedStr {
 
 #[derive(Debug)]
 struct InternedMeta {
-    json: Box<str>,
+    hash: u64,
+    body: ColdStr,
 }
 
 /// Interned optional JSON metadata for [`super::SessionInfo`].
 ///
 /// Normalizes `Value::Null` and empty objects (`{}`) to `None` and stores canonical compact UTF-8
-/// JSON inside `Option<Arc<InternedMeta>>` (`8 B` thin pointer inline), avoiding `serde_json`'s
+/// JSON inside `Option<Arc<InternedMeta>>` (`8 B` thin pointer inline), compressing payloads
+/// `>= 512 B` via [`ColdStr`] (`zstd -1` native / `flate2` `wasm32`), avoiding `serde_json`'s
 /// `72 B` `Value` + `IndexMap` allocation and sharing identical metadata across parent sessions
 /// and all copied subagent children.
 #[derive(Clone, Debug, Default)]
@@ -358,13 +413,52 @@ impl SessionMetadata {
         let Some(json) = serialize_canonical(value) else {
             return Self(None);
         };
-        let hash = hash_str(&json);
-        let arc = META_INTERNER.get_or_insert(
-            hash,
-            json,
-            |existing, raw| &*existing.json == raw.as_str(),
-            |raw| InternedMeta { json: raw.into_boxed_str() },
-        );
+        Self::intern_canonical(&json)
+    }
+
+    /// Interns a lone-surrogate-sanitized raw JSON slice (from streaming wire decoding) without
+    /// constructing an intermediate `Value` when it is `null` or `{}`, propagating parse errors
+    /// (such as out-of-range numbers) to match `Value` decoding.
+    pub(crate) fn try_from_raw_json(raw: &str) -> Result<Self, serde_json::Error> {
+        let trimmed = raw.trim();
+        if trimmed.is_empty() || trimmed == "null" {
+            return Ok(Self(None));
+        }
+        if let Some(inner) = trimmed.strip_prefix('{').and_then(|s| s.strip_suffix('}'))
+            && inner.trim().is_empty()
+        {
+            return Ok(Self(None));
+        }
+        let value = serde_json::from_str::<Value>(trimmed)?;
+        Ok(Self::from_ref(&value))
+    }
+
+    fn intern_canonical(json: &str) -> Self {
+        let hash = hash_str(json);
+        // Check live candidates outside `META_INTERNER` so compressed entries never decompress
+        // while holding the interner mutex.
+        let (first, extra) = META_INTERNER.candidates(hash);
+        let matches_json = |m: &InternedMeta| -> bool {
+            m.hash == hash && m.body.raw_len() == json.len() && &*m.body.as_cow() == json
+        };
+        if let Some(arc) = first {
+            if matches_json(&arc) {
+                return Self(Some(arc));
+            }
+            for cand in extra {
+                if matches_json(&cand) {
+                    return Self(Some(cand));
+                }
+            }
+        }
+        // Compress outside the interner mutex before inserting.
+        let body = ColdStr::from_str_min_len(json, META_COMPRESS_MIN_BYTES);
+        let new_arc = Arc::new(InternedMeta { hash, body });
+        let arc = META_INTERNER.insert_premade(hash, new_arc, |existing, candidate| {
+            existing.hash == candidate.hash
+                && existing.body.raw_len() == candidate.body.raw_len()
+                && existing.body.eq_encoded(&candidate.body)
+        });
         Self(Some(arc))
     }
 
@@ -376,7 +470,7 @@ impl SessionMetadata {
     pub fn to_value(&self) -> Value {
         self.0
             .as_deref()
-            .and_then(|m| serde_json::from_str(&m.json).ok())
+            .and_then(|m| serde_json::from_str(&m.body.as_cow()).ok())
             .unwrap_or(Value::Null)
     }
 
@@ -390,8 +484,8 @@ impl SessionMetadata {
         let Some(m) = &self.0 else {
             return 0;
         };
-        if seen.insert(Arc::as_ptr(m) as usize) {
-            size_of::<InternedMeta>().saturating_add(m.json.len())
+        if seen.insert(Arc::as_ptr(m).addr()) {
+            size_of::<InternedMeta>().saturating_add(m.body.resident_bytes_dedup(seen))
         } else {
             0
         }
@@ -402,7 +496,12 @@ impl PartialEq for SessionMetadata {
     fn eq(&self, other: &Self) -> bool {
         match (&self.0, &other.0) {
             (None, None) => true,
-            (Some(a), Some(b)) => Arc::ptr_eq(a, b) || a.json == b.json,
+            (Some(a), Some(b)) => {
+                Arc::ptr_eq(a, b)
+                    || (a.hash == b.hash
+                        && a.body.raw_len() == b.body.raw_len()
+                        && a.body == b.body)
+            }
             _ => false,
         }
     }
@@ -412,7 +511,7 @@ impl Eq for SessionMetadata {}
 
 impl Hash for SessionMetadata {
     fn hash<H: Hasher>(&self, state: &mut H) {
-        self.0.as_deref().map(|m| &*m.json).hash(state);
+        self.0.as_deref().map(|m| (m.body.raw_len(), m.hash)).hash(state);
     }
 }
 
@@ -666,6 +765,7 @@ impl PackedTokens {
 
 #[cfg(target_pointer_width = "64")]
 const _: () = {
+    assert!(size_of::<InternedMeta>() <= 32);
     assert!(size_of::<InternedStr>() == 8);
     assert!(size_of::<Option<InternedStr>>() == 8);
     assert!(size_of::<OptTimestamp>() == 8);

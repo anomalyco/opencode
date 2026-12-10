@@ -14,6 +14,8 @@ use crate::wire_error::{WireError, WireKind};
 const REVERT_TIMEOUT: Duration = Duration::from_secs(30);
 /// `FORK_TIMEOUT_MS = 30_000` (`packages/app/src/session/fork.ts`).
 const FORK_TIMEOUT: Duration = Duration::from_secs(30);
+/// Default HTTP GET timeout matching `Server::get` (`client.rs`).
+const SESSION_GET_TIMEOUT: Duration = Duration::from_secs(15);
 
 #[derive(Serialize)]
 struct ShellBody<'a> {
@@ -303,6 +305,43 @@ impl Server {
                 Some(parsed)
             })
             .collect())
+    }
+
+    /// Reads a session list (such as [`crate::client::SESSION_INDEX_PATH`]), streaming raw UTF-8
+    /// JSON bytes directly into `Vec<SessionInfo>` without building intermediate `Value` DOMs.
+    pub fn fetch_sessions(&self, path: &str) -> Result<Vec<SessionInfo>, WireError> {
+        self.get_json_within_with(path, SESSION_GET_TIMEOUT, SessionInfo::parse_sessions_bytes)
+    }
+
+    /// Reads one session (`GET /api/session/:id`), streaming raw UTF-8 JSON bytes directly into
+    /// [`SessionInfo`] without building an intermediate `Value` DOM.
+    pub fn fetch_session(&self, id: &str) -> Result<SessionInfo, WireError> {
+        let path = format!("/api/session/{}", encode_component(id));
+        self.get_json_within_with(&path, SESSION_GET_TIMEOUT, SessionInfo::parse_session_bytes)
+            .map(|opt| opt.unwrap_or_else(SessionInfo::empty_wire))
+    }
+
+    /// Every direct subagent session of `session`, newest first, in pages of 200 (Desktop's
+    /// `listChildren`), streaming each page directly without building intermediate `Value` DOMs.
+    pub fn fetch_children(&self, session: &str) -> Result<Vec<SessionInfo>, WireError> {
+        const PAGE: usize = 200;
+        let mut out = Vec::new();
+        let mut path = format!("/api/session?parentID={}&order=desc&limit={PAGE}", encode_component(session));
+        loop {
+            let (sessions, next) = self.get_json_within_with(
+                &path,
+                SESSION_GET_TIMEOUT,
+                SessionInfo::parse_sessions_page_bytes,
+            )?;
+            let full = sessions.len() >= PAGE;
+            out.extend(sessions);
+            match next {
+                Some(cursor) if full => {
+                    path = format!("/api/session?cursor={}&limit={PAGE}", encode_component(&cursor));
+                }
+                _ => return Ok(out),
+            }
+        }
     }
 }
 
