@@ -62,6 +62,7 @@
     "./providers/deepgram/transcriptions": "./src/providers/deepgram/transcriptions.ts",
     "./providers/deepinfra": "./src/providers/deepinfra.ts",
     "./providers/deepinfra/embeddings": "./src/providers/deepinfra/embeddings.ts",
+    "./providers/deepinfra/images": "./src/providers/deepinfra/images.ts",
     "./providers/deepseek": "./src/providers/deepseek.ts",
     "./providers/digitalocean": "./src/providers/digitalocean.ts",
     "./providers/digitalocean/decisions": "./src/providers/digitalocean/decisions.ts",
