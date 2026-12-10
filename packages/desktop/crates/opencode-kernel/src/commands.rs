@@ -144,31 +144,6 @@ impl<S> CommandEntry<S> {
         }
     }
 
-    /// Const constructor backed by a static string and explicit palette `order`.
-    pub const fn from_static(
-        id: &'static str,
-        title: &'static str,
-        order: u16,
-        run: fn(&mut S, &mut rune::Tx),
-    ) -> Self {
-        Self {
-            id,
-            title: CommandTitle::Static(title),
-            description: None,
-            slash: None,
-            keybind: None,
-            bind_id: None,
-            section: None,
-            hidden: false,
-            order,
-            titled: None,
-            enabled: always_enabled,
-            run,
-            words: None,
-            complete: None,
-        }
-    }
-
     /// Attaches a description shown below the command title.
     pub fn describe(mut self, description: impl Into<CommandTitle>) -> Self {
         self.description = Some(description.into());
@@ -329,18 +304,6 @@ impl<S> CommandRegistry<S> {
     /// Executes the command with `id` if it exists and is enabled for `state`.
     pub fn execute(&self, id: &str, state: &mut S, tx: &mut rune::Tx) -> bool {
         let Some(entry) = self.get(id).copied() else {
-            return false;
-        };
-        if !(entry.enabled)(state) {
-            return false;
-        }
-        (entry.run)(state, tx);
-        true
-    }
-
-    /// Executes the command matching `slash` if it exists and is enabled for `state`.
-    pub fn execute_slash(&self, slash: &str, state: &mut S, tx: &mut rune::Tx) -> bool {
-        let Some(entry) = self.by_slash(slash).copied() else {
             return false;
         };
         if !(entry.enabled)(state) {

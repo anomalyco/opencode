@@ -232,6 +232,7 @@ impl<S> OverlayRegistration<S> {
     }
 }
 
+#[allow(dead_code)]
 pub(super) struct RenderedEntry<S> {
     pub(super) id: &'static str,
     pub(super) layer: &'static str,
@@ -246,6 +247,7 @@ impl<S> Clone for RenderedEntry<S> {
 
 impl<S> Copy for RenderedEntry<S> {}
 
+#[allow(dead_code)]
 pub(super) struct KeyedEntry<S> {
     pub(super) id: &'static str,
     pub(super) band: &'static str,
@@ -260,6 +262,7 @@ impl<S> Clone for KeyedEntry<S> {
 
 impl<S> Copy for KeyedEntry<S> {}
 
+#[allow(dead_code)]
 pub(super) struct EscapeEntry<S> {
     pub(super) id: &'static str,
     pub(super) band: &'static str,
@@ -446,30 +449,6 @@ impl<S> OverlayDispatcher<S> {
     /// Iterates registered overlay IDs in registration order.
     pub fn ids(&self) -> impl Iterator<Item = &'static str> + '_ {
         self.inner.as_deref().into_iter().flat_map(|t| t.pending_overlays.iter().map(|entry| entry.id))
-    }
-
-    /// Resolved `(layer_name, overlay_id)` render sequence from bottom to top.
-    pub fn resolved_render(&self) -> impl Iterator<Item = (&'static str, &'static str)> + '_ {
-        if let Some(table) = self.inner.as_deref() {
-            assert!(table.resolved, "OverlayDispatcher: call resolve() before inspecting render order");
-        }
-        self.inner.as_deref().into_iter().flat_map(|t| t.rendered.iter().map(|e| (e.layer, e.id)))
-    }
-
-    /// Resolved `(band_name, overlay_id)` key-dispatch sequence from first to last.
-    pub fn resolved_keys(&self) -> impl Iterator<Item = (&'static str, &'static str)> + '_ {
-        if let Some(table) = self.inner.as_deref() {
-            assert!(table.resolved, "OverlayDispatcher: call resolve() before inspecting key order");
-        }
-        self.inner.as_deref().into_iter().flat_map(|t| t.keyed.iter().map(|e| (e.band, e.id)))
-    }
-
-    /// Resolved `(band_name, escape_id)` page-Escape sequence from first to last dismissed.
-    pub fn resolved_escape(&self) -> impl Iterator<Item = (&'static str, &'static str)> + '_ {
-        if let Some(table) = self.inner.as_deref() {
-            assert!(table.resolved, "OverlayDispatcher: call resolve() before inspecting Escape order");
-        }
-        self.inner.as_deref().into_iter().flat_map(|t| t.escape_resolved.iter().map(|e| (e.band, e.id)))
     }
 
     /// Invokes the dismiss callback registered for `id`, returning `true` if one was found.

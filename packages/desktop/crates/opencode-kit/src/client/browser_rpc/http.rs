@@ -253,25 +253,9 @@ impl Server {
             .map(|_| ())
     }
 
-    /// Fetches a dispatched browser command (`experimental.browser/command`).
-    pub fn browser_rpc_command(
-        &self,
-        location: &LocationRef,
-        session_id: &str,
-        connection_id: &str,
-        request_id: &str,
-    ) -> Result<Command, RpcCallError> {
-        self.browser_rpc_command_abortable(
-            location,
-            session_id,
-            connection_id,
-            request_id,
-            &AbortHandle::new(),
-        )
-    }
-
-    /// Abortable variant of [`Self::browser_rpc_command`] bounded to 10 MiB (5 MiB base64 files +
-    /// JSON overhead) so cancelled commands immediately stop waiting on HTTP I/O.
+    /// Fetches a dispatched browser command (`experimental.browser/command`), bounded to 10 MiB
+    /// (5 MiB base64 files + JSON overhead) and abortable via `abort` so cancelled commands
+    /// immediately stop waiting on HTTP I/O.
     pub fn browser_rpc_command_abortable(
         &self,
         location: &LocationRef,
@@ -454,29 +438,9 @@ impl Server {
             .ok_or_else(|| RpcCallError::Internal("tunnel.open did not return a tunnel ID".into()))
     }
 
-    /// Writes up to 64 KiB to a server tunnel (`experimental.browser/tunnel.write`).
-    pub fn browser_rpc_tunnel_write(
-        &self,
-        location: &LocationRef,
-        session_id: &str,
-        connection_id: &str,
-        tunnel_id: &str,
-        data: &[u8],
-        end: bool,
-    ) -> Result<(), RpcCallError> {
-        self.browser_rpc_tunnel_write_abortable(
-            location,
-            session_id,
-            connection_id,
-            tunnel_id,
-            data,
-            end,
-            &AbortHandle::new(),
-        )
-    }
-
-    /// Abortable variant of [`Self::browser_rpc_tunnel_write`] so proxy shutdown cancels in-flight
-    /// writes immediately instead of lingering up to 30 s.
+    /// Writes up to 64 KiB to a server tunnel (`experimental.browser/tunnel.write`), abortable
+    /// via `abort` so proxy shutdown cancels in-flight writes immediately instead of lingering up
+    /// to 30 s.
     #[allow(clippy::too_many_arguments)]
     pub fn browser_rpc_tunnel_write_abortable(
         &self,

@@ -54,11 +54,6 @@ impl ModelInputs {
     }
 
     #[inline]
-    pub const fn supports_text(self) -> bool {
-        self.0 & Self::TEXT != 0
-    }
-
-    #[inline]
     pub const fn supports_image(self) -> bool {
         self.0 & Self::IMAGE != 0
     }
@@ -66,16 +61,6 @@ impl ModelInputs {
     #[inline]
     pub const fn supports_pdf(self) -> bool {
         self.0 & Self::PDF != 0
-    }
-
-    #[inline]
-    pub const fn supports_audio(self) -> bool {
-        self.0 & Self::AUDIO != 0
-    }
-
-    #[inline]
-    pub const fn supports_video(self) -> bool {
-        self.0 & Self::VIDEO != 0
     }
 
     /// Returns whether `kind` is enabled in this bitmask.
@@ -211,12 +196,6 @@ impl Model {
     #[inline]
     pub const fn inputs_from_flags(text: bool, image: bool, pdf: bool, audio: bool, video: bool) -> ModelInputs {
         ModelInputs::from_flags(text, image, pdf, audio, video)
-    }
-
-    /// Packs a variant list into a thin, shareable [`ModelVariants`] handle.
-    #[inline]
-    pub fn pack_variants(variants: Vec<String>) -> ModelVariants {
-        ModelVariants::from_vec(variants)
     }
 
     /// Reuses an existing shared variant slice from `pool` when `variants` matches one already interned.

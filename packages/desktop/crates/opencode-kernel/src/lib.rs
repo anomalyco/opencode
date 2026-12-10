@@ -71,11 +71,6 @@ impl<S> Kernel<S> {
         &self.features
     }
 
-    /// Returns `true` if a feature with `id` was registered.
-    pub fn has_feature(&self, id: &str) -> bool {
-        self.features.contains(&id)
-    }
-
     /// Advances the overlay stack state machine and returns effects for the shell to apply.
     pub fn step_overlay(&mut self, event: OverlayEvent) -> Vec<OverlayEffect> {
         overlay::step(&mut self.overlays, event)
@@ -84,19 +79,6 @@ impl<S> Kernel<S> {
     /// Registers a dismiss callback invoked when overlay `id` is dismissed through the kernel.
     pub fn register_overlay_dismiss(&mut self, id: &'static str, on_dismiss: OverlayDismissFn<S>) {
         self.overlay_dispatcher.register(id, on_dismiss);
-    }
-
-    /// Steps the topmost overlay with [`OverlayEvent::Escape`], restores focus if recorded, and
-    /// invokes any registered dismiss callback. Returns `true` when an overlay was dismissed.
-    ///
-    /// Hosts that embed [`Kernel<S>`] inside `S` can step [`Self::overlays`] and clone
-    /// [`Self::overlay_dispatcher`] (O(1)) before calling [`OverlayDispatcher::apply_effects`].
-    pub fn dismiss_top_overlay(&mut self, state: &mut S, tx: &mut rune::Tx) -> bool {
-        let effects = self.step_overlay(OverlayEvent::Escape);
-        if effects.is_empty() {
-            return false;
-        }
-        self.overlay_dispatcher.apply_effects(&effects, state, tx)
     }
 }
 
@@ -234,12 +216,6 @@ impl<S> KernelBuilder<S> {
     /// Registers a tracked state slot seeded with `T::default()` before the window starts.
     pub fn register_slot<T: Default + 'static>(&mut self, slot: &'static Slot<T>) -> &mut Self {
         self.kernel.slots.insert(slot, T::default());
-        self
-    }
-
-    /// Registers a tracked state slot seeded with `val` before the window starts.
-    pub fn register_slot_with<T: 'static>(&mut self, slot: &'static Slot<T>, val: T) -> &mut Self {
-        self.kernel.slots.insert(slot, val);
         self
     }
 

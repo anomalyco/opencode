@@ -306,18 +306,13 @@ impl Server {
     }
 
     fn get_with(&self, path: &str, capabilities: Option<&str>) -> Result<Value, WireError> {
-        self.get_timed(path, capabilities).map(|(v, _)| v)
+        self.get_json(path, capabilities, Duration::from_secs(15)).map(|(v, _)| v)
     }
 
-    /// `get_text`, waiting out a server that answers 503 while it starts, as [`Self::get_ready`]
-    /// does: off the app's thread only.
+    /// `GET path`'s unparsed JSON (its keys in the server's order), waiting out a server that
+    /// answers 503 while it starts, as [`Self::get_ready`] does: off the app's thread only.
     pub fn get_text_ready(&self, path: &str) -> Result<String, WireError> {
         self.ready(|| self.json_text(path))
-    }
-
-    /// `GET path`'s JSON as the server wrote it, unparsed (its keys in the server's order).
-    pub fn get_text(&self, path: &str) -> Result<String, WireError> {
-        self.json_text(path)
     }
 
     fn json_text(&self, path: &str) -> Result<String, WireError> {
@@ -325,15 +320,6 @@ impl Server {
         // Checked as JSON for whom it came from; handed back as the text it was.
         let text = String::from_utf8_lossy(&answer.body).into_owned();
         answer.json("GET", path).map(|_| text)
-    }
-
-    /// `read`, with when its response started, its body size and when parsing started.
-    pub fn read_timed(&self, path: &str) -> Result<(Value, ReadTiming), WireError> {
-        self.get_timed(path, self.media_refs.then_some(MEDIA_CAPABILITY))
-    }
-
-    fn get_timed(&self, path: &str, capabilities: Option<&str>) -> Result<(Value, ReadTiming), WireError> {
-        self.get_json(path, capabilities, Duration::from_secs(15))
     }
 
     /// A GET of OpenCode's JSON within `timeout`.
@@ -479,28 +465,12 @@ impl Server {
         self.write("POST", &path, Some(serde_json::json!({ "decision": decision }))).map(|_| ())
     }
 
-    /// `answer` maps each field key to a string, number, bool or list of strings.
-    pub fn reply_form(&self, session: &str, form: &str, answer: Value) -> Result<(), WireError> {
-        let path = format!("/api/session/{session}/form/{form}/reply");
-        self.write("POST", &path, Some(serde_json::json!({ "answer": answer }))).map(|_| ())
-    }
-
-    pub fn cancel_form(&self, session: &str, form: &str) -> Result<(), WireError> {
-        self.write("DELETE", &format!("/api/session/{session}/form/{form}"), None).map(|_| ())
-    }
-
     /// Stops the session's current run.
     pub fn interrupt(&self, session: &str) -> Result<(), WireError> {
         self.write("POST", &format!("/api/session/{session}/interrupt"), None).map(|_| ())
     }
 
-    /// Like `interrupt`, preserving whether a run was interrupted. `false` means idle or
-    /// already stopping; `None` is an older server that doesn't return an acknowledgement.
-    pub fn interrupt_ack(&self, session: &str) -> Result<Option<bool>, WireError> {
-        self.write("POST", &format!("/api/session/{session}/interrupt"), None).map(|v| v["interrupted"].as_bool())
-    }
-
-    /// Stop, as Desktop's composer asks it (`session/composer/adapter.ts:56-60`): `interrupt_ack`
+    /// Stop, as Desktop's composer asks it (`session/composer/adapter.ts:56-60`): `interrupt`
     /// with `resume=true`, so the server goes on with the steers already waiting (and manual
     /// compactions and moves) while queued prompts stay parked.
     pub fn stop(&self, session: &str) -> Result<Option<bool>, WireError> {

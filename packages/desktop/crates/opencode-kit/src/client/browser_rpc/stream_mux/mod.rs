@@ -304,20 +304,6 @@ impl ClientMux {
         self.state.lock().unwrap_or_else(PoisonError::into_inner).closed
     }
 
-    pub fn active_streams(&self) -> usize {
-        self.state
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .streams
-            .values()
-            .filter(|s| s.status != StreamStatus::Closed)
-            .count()
-    }
-
-    pub fn buffered_bytes(&self) -> usize {
-        self.state.lock().unwrap_or_else(PoisonError::into_inner).attachment_bytes
-    }
-
     pub fn ping(&self) {
         let mut token = [0u8; 8];
         let _ = getrandom::fill(&mut token);

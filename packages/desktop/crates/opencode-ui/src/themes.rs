@@ -304,46 +304,12 @@ fn forced(name: &str, col: rune::Color, bg: rune::Color, fg: rune::Color, c: &ru
     rune::Color { a: if name.starts_with("border") { 1.0 } else { col.a }, ..pick }
 }
 
-// Standalone bounded JSON walker: `opencode-ui` is a bottom-layer crate and cannot depend on
-// `opencode-kit`. Capped at 4,096 nodes per value.
-fn json_value_bytes(root: &Value) -> usize {
-    const MAX_NODES: usize = 4096;
-    let mut total = 0usize;
-    let mut visited = 0usize;
-    let mut stack = vec![root];
-    while let Some(v) = stack.pop() {
-        visited += 1;
-        if visited > MAX_NODES {
-            break;
-        }
-        let room = MAX_NODES.saturating_sub(visited.saturating_add(stack.len()));
-        match v {
-            Value::String(s) => total = total.saturating_add(s.capacity()),
-            Value::Array(items) => {
-                total = total.saturating_add(items.capacity().saturating_mul(size_of::<Value>()));
-                for item in items.iter().take(room) {
-                    stack.push(item);
-                }
-            }
-            Value::Object(map) => {
-                total = total.saturating_add(map.len().saturating_mul(size_of::<(String, Value)>()));
-                for (k, val) in map.iter().take(room) {
-                    total = total.saturating_add(k.capacity());
-                    stack.push(val);
-                }
-            }
-            Value::Null | Value::Bool(_) | Value::Number(_) => {}
-        }
-    }
-    total
-}
-
 fn token_map_bytes(map: &Map<String, Value>) -> usize {
     let mut total = map.len().saturating_mul(size_of::<(String, Value)>());
     for (k, v) in map {
         total = total
             .saturating_add(k.capacity())
-            .saturating_add(json_value_bytes(v));
+            .saturating_add(opencode_kit::json::value_heap_bytes(v));
     }
     total
 }
