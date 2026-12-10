@@ -1,12 +1,15 @@
 //! Non-generic frame polling, background read landing, and keyboard dispatch for the Files panel.
 
+use std::cell::{Cell, RefCell};
+use std::rc::{Rc, Weak};
+
 use opencode_ui::keymap::Bind;
 use rune::time::Instant;
 use rune::{Key, KeyEvent, TextEdit, Tx};
 
 use crate::{
     FilesHost, FilesKeyMatch, TreeLoad, TreeLoadEvent, TreeRefresh, TreeRefreshEvent, cache_budget,
-    content, image, markdown, ops, path_index, video, watch,
+    content, markdown, ops, path_index, video, watch,
 };
 
 mod images;
@@ -57,12 +60,9 @@ pub fn poll_files(host: &mut dyn FilesHost, tx: &mut Tx) -> bool {
         changed = true;
     }
     // A picture's size is known once it decodes: its stage lays out again.
-    if host.files().sessions.values().any(|ws| ws.images.values().any(image::FileImage::lands)) {
-        for ws in host.files_mut().sessions.values_mut() {
-            changed |= ws.images.values_mut().fold(false, |any, i| i.landed() | any);
-        }
-        should_trim_images = true;
-    }
+    let (images_changed, images_landed) = poll_decoded_images(host);
+    changed |= images_changed;
+    should_trim_images |= images_landed;
     changed |= video::poll(host, tx);
     let vis_stamp = host.visibility_stamp();
     let vis_quiet = vis_stamp.is_some()
@@ -217,58 +217,156 @@ pub fn poll_files(host: &mut dyn FilesHost, tx: &mut Tx) -> bool {
         }
         host.files().last_vis_stamp.set(if tree_settled { host.visibility_stamp() } else { None });
     }
-    // Sync active file's live find query if open.
-    let active_find = host
-        .files()
-        .shown
-        .as_ref()
-        .filter(|(sid, path)| {
-            host.files().sessions.get(sid).and_then(|ws| ws.docs.get(path)).is_some_and(|doc| doc.find_open())
+    // Sync active file's live find query if open, borrowing `shown` without cloning when closed
+    // or syncing a plain code document.
+    let find_plan = {
+        let pane = host.files();
+        pane.shown.as_ref().and_then(|(sid, path)| {
+            let ws = pane.sessions.get(sid)?;
+            let doc = ws.docs.get(path).filter(|doc| doc.find_open())?;
+            let sync_doc = ws.is_forced_source(path)
+                || (!ws.html.contains_key(path)
+                    && !ws.tables.contains_key(path)
+                    && !ws.evicted_previews.contains_key(path)
+                    && ws.diagram.current(doc).is_none());
+            let sync_rendered = markdown::shows_rendered(ws, path);
+            Some((sync_doc, sync_rendered))
         })
-        .cloned();
-    let announcement = if let Some((sid, path)) = active_find {
-        let sync_doc = host.files().sessions.get(&sid).is_some_and(|ws| {
-            ws.docs.get(&path).is_some_and(|doc| {
-                ws.is_forced_source(&path)
-                    || (!ws.html.contains_key(&path)
-                        && !ws.tables.contains_key(&path)
-                        && !ws.evicted_previews.contains_key(&path)
-                        && ws.diagram.current(doc).is_none())
-            })
-        });
-        if sync_doc
-            && let Some(doc) = host.files_mut().sessions.get_mut(&sid).and_then(|ws| ws.docs.get_mut(&path))
-        {
-            changed |= doc.sync_find_query();
-        }
-        changed |= markdown::sync_rendered_find(host, &sid, &path, tx);
-        host.files().sessions.get(&sid).and_then(|ws| {
-            let doc = ws.docs.get(&path)?;
-            if tx.assistive_technology() && !doc.find_input.text.is_empty() {
-                let (at, count) = ws.file_matches(&path, doc);
-                Some((sid.clone(), path.clone(), at, count))
-            } else {
-                None
-            }
-        })
-    } else {
-        None
     };
-    if let Some(result) = announcement {
-        if host.files().spoken_match.as_ref() != Some(&result) {
-            let (at, count) = (result.2, result.3);
-            let words = if count == 0 {
-                opencode_i18n::t!("session.search.noResults").to_owned()
-            } else {
-                opencode_i18n::t!("rune.a11y.find.match", at = at + 1, count = count)
-            };
-            tx.announce(words, rune::LiveRegion::Polite);
-            host.files_mut().spoken_match = Some(result);
+    if let Some((sync_doc, sync_rendered)) = find_plan {
+        if sync_doc {
+            let crate::FilesPane { shown, sessions, .. } = host.files_mut();
+            if let Some((sid, path)) = shown.as_ref()
+                && let Some(doc) = sessions.get_mut(sid).and_then(|ws| ws.docs.get_mut(path))
+            {
+                changed |= doc.sync_find_query();
+            }
+        }
+        if sync_rendered
+            && let Some((sid, path)) = host.files().shown.clone()
+        {
+            changed |= markdown::sync_rendered_find(host, &sid, &path, tx);
+        }
+        let spoken_update = {
+            let pane = host.files();
+            pane.shown.as_ref().and_then(|(sid, path)| {
+                let ws = pane.sessions.get(sid)?;
+                let doc = ws.docs.get(path)?;
+                if tx.assistive_technology() && !doc.find_input.text.is_empty() {
+                    let (at, count) = ws.file_matches(path, doc);
+                    let unchanged = pane.spoken_match.as_ref().is_some_and(|m| {
+                        m.0 == *sid && m.1 == *path && m.2 == at && m.3 == count
+                    });
+                    Some((!unchanged).then(|| (sid.clone(), path.clone(), at, count)))
+                } else {
+                    None
+                }
+            })
+        };
+        match spoken_update {
+            Some(Some(result)) => {
+                let (at, count) = (result.2, result.3);
+                let words = if count == 0 {
+                    opencode_i18n::t!("session.search.noResults").to_owned()
+                } else {
+                    opencode_i18n::t!("rune.a11y.find.match", at = at + 1, count = count)
+                };
+                tx.announce(words, rune::LiveRegion::Polite);
+                host.files_mut().spoken_match = Some(result);
+            }
+            Some(None) => {}
+            None if host.files().spoken_match.is_some() => {
+                host.files_mut().spoken_match = None;
+            }
+            None => {}
         }
     } else if host.files().spoken_match.is_some() {
         host.files_mut().spoken_match = None;
     }
     changed
+}
+
+thread_local! {
+    /// Per-`FilesPane` (`Weak<Cell<[f32; 2]>>` of `pane.stage_size`) `image_seq` at which every
+    /// live `FileImage` was confirmed `Decode::Landed` (zero decodes in flight). Keyed on
+    /// `stage_size` rather than `pane.images` so clearing the optional `ImageCache` while a
+    /// `Body::prepare` image read is queued can never skip a pending decode; holding a `Weak`
+    /// prevents pointer-reuse ABA across windows.
+    static SETTLED_IMAGE_DECODES: RefCell<Vec<(Weak<Cell<[f32; 2]>>, u64)>> =
+        const { RefCell::new(Vec::new()) };
+}
+
+fn image_decodes_settled(pane_key: &Rc<Cell<[f32; 2]>>, seq: u64) -> bool {
+    let ptr = Rc::as_ptr(pane_key);
+    SETTLED_IMAGE_DECODES.with_borrow(|entries| {
+        entries.iter().any(|(w, s)| *s == seq && std::ptr::eq(w.as_ptr(), ptr))
+    })
+}
+
+fn mark_image_decodes_settled(pane_key: &Rc<Cell<[f32; 2]>>, seq: u64) {
+    let ptr = Rc::as_ptr(pane_key);
+    SETTLED_IMAGE_DECODES.with_borrow_mut(|entries| {
+        entries.retain(|(w, _)| w.strong_count() > 0);
+        if let Some((_, s)) = entries.iter_mut().find(|(w, _)| std::ptr::eq(w.as_ptr(), ptr)) {
+            *s = seq;
+        } else {
+            entries.push((Rc::downgrade(pane_key), seq));
+        }
+        if entries.capacity() > 16 && entries.len() <= 4 {
+            entries.shrink_to(4);
+        }
+    });
+}
+
+/// Lands any finished image decodes in `host`, skipping the `sessions` scan completely when
+/// `sessions` is empty or every live image at the current `image_seq` has already landed.
+fn poll_decoded_images(host: &mut dyn FilesHost) -> (bool, bool) {
+    let (pane_key, seq) = {
+        let pane = host.files();
+        if pane.sessions.is_empty() {
+            return (false, false);
+        }
+        let seq = pane.image_seq;
+        if image_decodes_settled(&pane.stage_size, seq) {
+            return (false, false);
+        }
+        let mut any_lands = false;
+        let mut any_pending = false;
+        for ws in pane.sessions.values() {
+            for img in ws.images.values() {
+                // Check `is_pending()` before `lands()` so a concurrent `false -> true`
+                // decode completion on the worker thread can never look neither pending nor ready.
+                if img.is_pending() {
+                    any_pending = true;
+                } else if img.lands() {
+                    any_lands = true;
+                    break;
+                }
+            }
+            if any_lands {
+                break;
+            }
+        }
+        if !any_lands {
+            if !any_pending {
+                mark_image_decodes_settled(&pane.stage_size, seq);
+            }
+            return (false, false);
+        }
+        (Rc::clone(&pane.stage_size), seq)
+    };
+    let mut changed = false;
+    let mut still_decoding = false;
+    for ws in host.files_mut().sessions.values_mut() {
+        for img in ws.images.values_mut() {
+            changed |= img.landed();
+            still_decoding |= img.is_pending() || img.lands();
+        }
+    }
+    if !still_decoding {
+        mark_image_decodes_settled(&pane_key, seq);
+    }
+    (changed, true)
 }
 
 fn poll_syntax_highlights(host: &mut dyn FilesHost, tx: &mut Tx) -> bool {

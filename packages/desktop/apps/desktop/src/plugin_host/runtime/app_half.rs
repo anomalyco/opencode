@@ -129,9 +129,20 @@ impl AppQuitPhase {
     }
 }
 
-/// `(halves_len, host_epoch, store_gen, updater_rev, updater_menu, updater_on)` at the last menubar
-/// check; `updater_menu` hashes the updater's discrete menu phase, never its download's bytes.
-type MenubarEpoch = (usize, u64, u64, u64, u64, bool);
+/// Snapshot of menubar inputs at the last `menubar_sig` check.
+///
+/// `updater_menu` hashes the updater's discrete menu phase, never its download's bytes.
+/// `dynamic` is `Some((host_epoch, store_gen, updater_rev))` only when at least one running
+/// app half contributes a menubar item with a dynamic JS `enabled` callback; otherwise
+/// global host epochs and store writes cannot change the menubar signature and are omitted.
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct MenubarEpoch {
+    halves_len: usize,
+    contrib_epoch: u64,
+    updater_menu: u64,
+    updater_on: bool,
+    dynamic: Option<(u64, u64, u64)>,
+}
 
 thread_local! {
     static HALVES: RefCell<Vec<Rc<AppHalf>>> = const { RefCell::new(Vec::new()) };
@@ -405,25 +416,33 @@ pub(super) fn next_timer_at() -> Option<f64> {
 /// `(clean, earliest_next_deadline)` on the shared app-half clock domain.
 ///
 /// `clean` is true when app halves have zero pending events, signals, askpass listeners, due
-/// timers/deferred tasks, or waker/script-version advances at `app_now`, and `MENUBAR_EPOCH`
-/// already matches `(halves_len, entry_epoch, entry_store_gen, updater_rev, updater_menu, updater_on)`.
+/// timers/deferred tasks, or waker/script-version advances at `app_now`, and (when a native
+/// menubar is active) `MENUBAR_EPOCH` already matches the current narrow menubar epoch.
 pub(super) fn probe_idle(
     app: &App,
     app_now: f64,
     entry_epoch: u64,
     entry_store_gen: u64,
 ) -> (bool, Option<f64>) {
-    let updater_rev = crate::updater::revision_untracked(app);
-    let updater_menu = menu_phase_hash();
-    let updater_on = crate::updater::shared_enabled();
+    let menubar_active = crate::menubar::is_active();
     HALVES.with_borrow(|halves| {
         if halves.is_empty() {
-            let menubar_clean = MENUBAR_EPOCH.get()
-                == Some((0, entry_epoch, entry_store_gen, updater_rev, updater_menu, updater_on));
-            return (menubar_clean, None);
+            if !menubar_active {
+                return (true, None);
+            }
+            let updater_on = crate::updater::shared_enabled();
+            let epoch = menubar_epoch(halves, entry_epoch, entry_store_gen, 0, updater_on);
+            return (MENUBAR_EPOCH.get() == Some(epoch), None);
         }
-        let mut clean = MENUBAR_EPOCH.get()
-            == Some((halves.len(), entry_epoch, entry_store_gen, updater_rev, updater_menu, updater_on))
+        let updater_rev = crate::updater::revision_untracked(app);
+        let menubar_clean = if menubar_active {
+            let updater_on = crate::updater::shared_enabled();
+            let epoch = menubar_epoch(halves, entry_epoch, entry_store_gen, updater_rev, updater_on);
+            MENUBAR_EPOCH.get() == Some(epoch)
+        } else {
+            true
+        };
+        let mut clean = menubar_clean
             && APP_HALF_WAKE_SEQ.load(Ordering::Acquire) == LAST_POLLED_WAKE_SEQ.get()
             && !services::askpass::has_listeners();
         let cur_closed_seq = services::app_meta::host_window_closed_seq();
@@ -570,25 +589,55 @@ pub fn poll(app: &App, window_now: f64, tx: &mut Tx) -> bool {
         })
     });
     LAST_POLLED_WAKE_SEQ.set(entry_wake_seq);
-    let halves_len = HALVES.with_borrow(Vec::len);
-    let updater_on = crate::updater::shared_enabled();
-    let epoch = (
-        halves_len,
-        crate::plugin_host::epoch(),
-        services::store::generation(),
-        updater_rev,
-        menu_phase_hash(),
-        updater_on,
-    );
-    if changed || MENUBAR_EPOCH.get() != Some(epoch) {
-        MENUBAR_EPOCH.set(Some(epoch));
-        let sig = menubar_sig(app, updater_on);
-        if MENUBAR_SIG.get() != sig {
-            MENUBAR_SIG.set(sig);
-            crate::menubar::refresh_in(Some(app));
+    if crate::menubar::is_active() {
+        let updater_on = crate::updater::shared_enabled();
+        let epoch = HALVES.with_borrow(|halves| {
+            menubar_epoch(
+                halves,
+                crate::plugin_host::epoch(),
+                services::store::generation(),
+                updater_rev,
+                updater_on,
+            )
+        });
+        if (changed && epoch.dynamic.is_some()) || MENUBAR_EPOCH.get() != Some(epoch) {
+            MENUBAR_EPOCH.set(Some(epoch));
+            let sig = menubar_sig(app, updater_on);
+            if MENUBAR_SIG.get() != sig {
+                MENUBAR_SIG.set(sig);
+                crate::menubar::refresh_in(Some(app));
+            }
         }
     }
     changed
+}
+
+fn has_dynamic_menubar_enabled(halves: &[Rc<AppHalf>]) -> bool {
+    halves.iter().any(|a| {
+        a.half
+            .contribs
+            .borrow()
+            .menubar_items
+            .iter()
+            .any(|c| c.key != "updater.check" && c.f("enabled").is_some())
+    })
+}
+
+fn menubar_epoch(
+    halves: &[Rc<AppHalf>],
+    host_epoch: u64,
+    store_gen: u64,
+    updater_rev: u64,
+    updater_on: bool,
+) -> MenubarEpoch {
+    let dynamic = has_dynamic_menubar_enabled(halves).then_some((host_epoch, store_gen, updater_rev));
+    MenubarEpoch {
+        halves_len: halves.len(),
+        contrib_epoch: crate::plugin_host::contrib::epoch(),
+        updater_menu: menu_phase_hash(),
+        updater_on,
+        dynamic,
+    }
 }
 
 /// The updater's discrete menu phase (Checking…, Downloading…, Restart to Update…), hashed.

@@ -10,13 +10,76 @@
 use std::sync::Mutex;
 
 use opencode_i18n::t;
-use rune::{AppHandle, MenuItem, Tx};
+use rune::{AppHandle, MenuError, MenuItem, Tx};
 
 use crate::App;
 use crate::app_menu::{Act, EditKey, run};
 use crate::keymap::Bind;
 
-static HANDLES: Mutex<Vec<AppHandle<App>>> = Mutex::new(Vec::new());
+/// Lifecycle of one registered window's [`AppHandle`] in `HANDLES`.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum HandlePhase {
+    /// Registered by `install` before its Rune host has attached its `MenuGuard`.
+    Starting,
+    /// Confirmed running (`set_menu` succeeded at least once); a subsequent `NotRunning`
+    /// means the window closed and can be pruned permanently.
+    Running,
+}
+
+#[derive(Clone, Copy)]
+enum HandleEvent {
+    Applied,
+    NotRunning,
+    Unsupported,
+    OtherError,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum HandleEffect {
+    Keep,
+    Prune,
+}
+
+impl HandlePhase {
+    fn step(&mut self, event: HandleEvent) -> HandleEffect {
+        match (*self, event) {
+            (_, HandleEvent::Applied) => {
+                *self = Self::Running;
+                HandleEffect::Keep
+            }
+            (Self::Starting, HandleEvent::NotRunning | HandleEvent::Unsupported) => {
+                HandleEffect::Keep
+            }
+            (Self::Running, HandleEvent::NotRunning | HandleEvent::Unsupported) => {
+                HandleEffect::Prune
+            }
+            (_, HandleEvent::OtherError) => HandleEffect::Keep,
+        }
+    }
+}
+
+struct RegisteredHandle {
+    handle: AppHandle<App>,
+    phase: HandlePhase,
+}
+
+static HANDLES: Mutex<Vec<RegisteredHandle>> = Mutex::new(Vec::new());
+
+/// Whether periodic `app_half` menubar polling is active (macOS AppKit menu bar, or headless
+/// runs where scripts can dispatch menu items on any OS). On live Windows (custom titlebar,
+/// Win32 menu bar unattached), Linux, and web, `app_menu` builds on open instead.
+#[inline]
+pub(crate) fn is_active() -> bool {
+    cfg!(target_os = "macos") || crate::headless()
+}
+
+/// Whether `AppHandle::set_menu` can succeed on this platform/mode (macOS, Windows, or headless).
+/// Live Linux and web always return `MenuError::Unsupported`, so registering handles there would
+/// retain `Starting` entries without ever transitioning to `Running`.
+#[inline]
+fn can_refresh() -> bool {
+    cfg!(any(target_os = "macos", target_os = "windows")) || crate::headless()
+}
 
 /// `item` with `bind`'s first chord as its key equivalent, none while the command is unbound.
 pub fn keyed(item: MenuItem<App>, bind: Bind) -> MenuItem<App> {
@@ -260,21 +323,56 @@ fn help() -> Vec<MenuItem<App>> {
 }
 
 /// Every window is an App with these items; the key window's are on the menu bar (Rune), and
-/// they act in that window.
+/// they act in that window. Runs on all platforms so `--inspect-socket` and `--native --script`
+/// can dispatch menu items by ID everywhere.
 pub fn install(app: rune::App<App>) -> rune::App<App> {
     let app = items_in(None).into_iter().fold(app, |a, i| a.menu_item(i));
-    HANDLES.lock().unwrap_or_else(|e| e.into_inner()).push(app.handle());
+    if can_refresh() {
+        let handle = app.handle();
+        let mut handles = HANDLES.lock().unwrap_or_else(|e| e.into_inner());
+        handles.push(RegisteredHandle { handle, phase: HandlePhase::Starting });
+    }
     app
 }
 
 /// Puts the commands' current keys, the language's words, and live plugin `enabled` state in
-/// every window's items, so the next window to take focus brings them too; a closed window's App
-/// answers `NotRunning` and keeps nothing. Off macOS, where the menu is drawn in the window from
-/// the keymap each time it opens, Rune has no native menu and this does nothing.
+/// every live window's items, pruning closed windows whose App answers `NotRunning` once it has
+/// run. Builds the menu descriptor list once outside the lock instead of once per window. On live
+/// Linux and web, where `set_menu` is unsupported and the menu is drawn in the window on open,
+/// this is a no-op.
 pub fn refresh_in(app: Option<&App>) {
-    for handle in HANDLES.lock().unwrap_or_else(|e| e.into_inner()).iter() {
-        handle.set_menu(items_in(app)).ok();
+    if !can_refresh() {
+        return;
     }
+    {
+        let handles = HANDLES.lock().unwrap_or_else(|e| e.into_inner());
+        if handles.is_empty() {
+            return;
+        }
+    }
+    let mut items = Some(items_in(app));
+    let mut handles = HANDLES.lock().unwrap_or_else(|e| e.into_inner());
+    let mut remaining = handles.len();
+    handles.retain_mut(|entry| {
+        remaining -= 1;
+        let batch = if remaining == 0 {
+            items.take().unwrap_or_default()
+        } else {
+            items.as_ref().map_or_else(Vec::new, Clone::clone)
+        };
+        let event = match entry.handle.set_menu(batch) {
+            Ok(()) => HandleEvent::Applied,
+            Err(MenuError::NotRunning) => HandleEvent::NotRunning,
+            Err(MenuError::Unsupported) => HandleEvent::Unsupported,
+            Err(_) => HandleEvent::OtherError,
+        };
+        entry.phase.step(event) == HandleEffect::Keep
+    });
+    if handles.capacity() > 16 && handles.len() <= 4 {
+        handles.shrink_to(4);
+    }
+    drop(handles);
+    drop(items);
 }
 
 /// Same as [`refresh_in`] without an active `&App` (using cached dynamic plugin `enabled` state).
