@@ -1,5 +1,5 @@
 import { describe, expect } from "bun:test"
-import { Deferred, Effect, Fiber, Layer, Stream } from "effect"
+import { Deferred, Duration, Effect, Fiber, Layer, Stream } from "effect"
 import * as TestClock from "effect/testing/TestClock"
 import { AI, ai, type AIError, LanguageModel, Media, Message } from "../src/effect.js"
 import { Realtime } from "../src/experimental.js"
@@ -110,6 +110,44 @@ describe("HTTP transport timeouts", () => {
       const error = yield* Fiber.join(fiber)
 
       expect(error.reason).toMatchObject({ _tag: "Transport", operation: "request", code: "Timeout" })
+    }),
+  )
+
+  it.effect("applies a Duration timeout", () =>
+    Effect.gen(function* () {
+      const fiber = yield* ai
+        .generate(ai.request({ model, prompt: "Hello", http: { timeout: { headers: Duration.seconds(30) } } }))
+        .pipe(Effect.provide(silentServer), Effect.flip, Effect.forkChild({ startImmediately: true }))
+      yield* TestClock.adjust("29 seconds")
+      expect(fiber.pollUnsafe()).toBeUndefined()
+      yield* TestClock.adjust("1 second")
+      const error = yield* Fiber.join(fiber)
+
+      expect(error.details).toEqual({ kind: "timeout", scope: "headers" })
+    }),
+  )
+
+  it.effect("reads a duration object as the whole-request timeout", () =>
+    Effect.gen(function* () {
+      const fiber = yield* ai
+        .generate(ai.request({ model, prompt: "Hello", http: { timeout: { seconds: 30 } } }))
+        .pipe(Effect.provide(silentServer), Effect.flip, Effect.forkChild({ startImmediately: true }))
+      yield* TestClock.adjust("30 seconds")
+      const error = yield* Fiber.join(fiber)
+
+      expect(error.details).toEqual({ kind: "timeout", scope: "total" })
+    }),
+  )
+
+  it.effect("treats a zero whole-request timeout as no limit", () =>
+    Effect.gen(function* () {
+      const fiber = yield* ai
+        .generate(ai.request({ model, prompt: "Hello", http: { timeout: 0 } }))
+        .pipe(Effect.provide(silentServer), Effect.flip, Effect.forkChild({ startImmediately: true }))
+      yield* TestClock.adjust("5 minutes")
+      const error = yield* Fiber.join(fiber)
+
+      expect(error.details).toEqual({ kind: "timeout", scope: "headers" })
     }),
   )
 

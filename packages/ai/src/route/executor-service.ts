@@ -1,7 +1,7 @@
 import { Cause, Context, Effect, Option, Schema, Stream } from "effect"
 import { HttpClientError, type Headers, type HttpClientRequest, type HttpClientResponse } from "effect/http"
 import { AIError, HttpContext, TransportError } from "../schema/errors.js"
-import type { ClientTls, RequestTimeout } from "../schema/options.js"
+import { decodeTimeouts, type ClientTls, type Timeouts } from "../schema/options.js"
 
 // The service tag lives in its own leaf module so `Media.Asset` (imported by the schema layer) can require the
 // executor without pulling the full executor implementation, and therefore the schema barrel, into a cycle.
@@ -34,14 +34,13 @@ export const CurrentTls = Context.Reference<ClientTls | undefined>("@opencode/AI
 })
 
 /**
- * Per-phase HTTP timeouts for requests executed while it is set. Transports set it from `request.http.timeout`;
- * `RequestExecutor` applies defaults (`DEFAULT_HTTP_TIMEOUT_MS` for headers, `DEFAULT_CHUNK_TIMEOUT_MS` between
- * response chunks) whenever a phase is left unset.
+ * Per-phase HTTP timeouts for requests executed while it is set. Transports set it from `request.http.timeout`
+ * through `withTimeout`; by default it holds the defaults (`DEFAULT_HTTP_TIMEOUT_MS` for headers,
+ * `DEFAULT_CHUNK_TIMEOUT_MS` between response chunks, no whole-request limit).
  */
-export const CurrentTimeout = Context.Reference<RequestTimeout | undefined>(
-  "@opencode/AI/RequestExecutor/CurrentTimeout",
-  { defaultValue: () => undefined },
-)
+export const CurrentTimeout = Context.Reference<Timeouts>("@opencode/AI/RequestExecutor/CurrentTimeout", {
+  defaultValue: () => decodeTimeouts(undefined),
+})
 export type Service = RequestExecutorService
 
 /**
