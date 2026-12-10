@@ -1,129 +1,277 @@
-//! Composer-mode question header and fold controls (`session-question-dock-classic.tsx`
-//! `minimize`/`restore`/`foldFromHeader`, `question-answer-composer.css:283-412`, `opencode#68559`):
-//! clicking the header folds and unfolds the card, hovering tints the header while stepping back
-//! the active answer highlight, open single-question docks reveal a fold chevron on hover (and
-//! multi-question docks swap it in on keyboard focus only), and folded docks show a Restore button
-//! beside Dismiss while progress dashes still switch questions without unfolding.
+//! Explicit question-dock UI state machine ([`State`], [`Event`], [`Effect`], [`step`]) and
+//! composer-mode question header / fold controls (`session-question-dock-classic.tsx`,
+//! `question-answer-composer.css:283-412`, `opencode#68559`).
 
 use std::f32::consts::PI;
 
+use rune::machine::Effects;
 use rune::{Anim, Curve, Easing, El, Tx, col, el, icon, row};
 use rune_theme_opencode::icons as ic;
 
-use super::classic::{FOLD, progress};
+use super::classic::{FOLD, header_icon_btn, progress};
 use super::*;
 use crate::focus::FocusExt;
 use crate::palette::Pal;
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum InputModality {
+    #[default]
+    Pointer,
+    Keyboard,
+}
+
+impl InputModality {
+    pub(super) fn from_visible(visible: bool) -> Self {
+        if visible { Self::Keyboard } else { Self::Pointer }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum HeaderPointer {
+    #[default]
+    Outside,
+    Header,
+    Actions { in_header: bool },
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum FoldPhase {
+    Open { fold_key_focused: bool },
+    Minimized,
+}
+
+impl Default for FoldPhase {
+    fn default() -> Self {
+        Self::Open { fold_key_focused: false }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ActiveForm {
+    pub form: String,
+    pub fold: FoldPhase,
+    pub modality: InputModality,
+    pub active_option: Option<usize>,
+    pub header_pointer: HeaderPointer,
+    pub checked: Option<usize>,
+}
+
+/// Explicit UI state machine for the active question form in [`Dock`].
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub enum State {
+    #[default]
+    Idle,
+    Active(ActiveForm),
+}
+
+impl State {
+    pub(super) fn for_form(&self, id: &str) -> Option<&ActiveForm> {
+        match self {
+            Self::Active(a) if a.form == id => Some(a),
+            _ => None,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Event<'a> {
+    Ensure { form: &'a str, focus: usize },
+    Forget(&'a str),
+    Modality(InputModality),
+    ActiveOption(Option<usize>),
+    Highlight { option: usize, modality: InputModality },
+    Checked(Option<usize>),
+    Fold { classic: bool, minimized: bool },
+    HeaderHovered(bool),
+    ActionsHovered(bool),
+    FoldKeyFocus(bool),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Effect {
+    Instant,
+    CurveFold,
+    MorphFold,
+    FocusMinimize(bool),
+    LandOpen { classic: bool },
+}
+
+/// Pure transition function for [`Dock`]'s active UI state machine.
+pub fn step(state: &mut State, event: Event<'_>) -> Effects<Effect> {
+    match event {
+        Event::Ensure { form, focus } => {
+            if state.for_form(form).is_none() {
+                *state = State::Active(ActiveForm {
+                    form: form.to_owned(),
+                    fold: FoldPhase::default(),
+                    modality: InputModality::Pointer,
+                    active_option: Some(focus),
+                    header_pointer: HeaderPointer::Outside,
+                    checked: None,
+                });
+            }
+            Effects::none()
+        }
+        Event::Forget(form) => {
+            if state.for_form(form).is_some() {
+                *state = State::Idle;
+            }
+            Effects::none()
+        }
+        Event::Modality(m) => {
+            if let State::Active(a) = state {
+                a.modality = m;
+            }
+            Effects::none()
+        }
+        Event::ActiveOption(opt) => {
+            if let State::Active(a) = state {
+                a.active_option = opt;
+            }
+            Effects::none()
+        }
+        Event::Highlight { option, modality } => {
+            if let State::Active(a) = state {
+                (a.active_option, a.modality) = (Some(option), modality);
+            }
+            Effects::none()
+        }
+        Event::Checked(tab) => {
+            if let State::Active(a) = state {
+                a.checked = tab;
+            }
+            Effects::none()
+        }
+        Event::Fold { classic, minimized } => {
+            let State::Active(a) = state else { return Effects::none() };
+            if classic {
+                a.modality = InputModality::Pointer;
+            }
+            match (a.fold, minimized) {
+                (FoldPhase::Open { .. }, true) => {
+                    let vis = a.modality == InputModality::Keyboard;
+                    (a.fold, a.header_pointer) = (FoldPhase::Minimized, HeaderPointer::Outside);
+                    if classic { Effects::one(Effect::CurveFold) } else { Effects::two(Effect::MorphFold, Effect::FocusMinimize(vis)) }
+                }
+                (FoldPhase::Minimized, false) => {
+                    (a.fold, a.header_pointer) = (FoldPhase::default(), HeaderPointer::Outside);
+                    let curve = if classic { Effect::CurveFold } else { Effect::MorphFold };
+                    Effects::two(curve, Effect::LandOpen { classic })
+                }
+                _ => Effects::none(),
+            }
+        }
+        Event::HeaderHovered(inside) => {
+            if let State::Active(a) = state {
+                a.header_pointer = match (a.header_pointer, inside) {
+                    (_, false) => HeaderPointer::Outside,
+                    (HeaderPointer::Actions { .. }, true) => HeaderPointer::Actions { in_header: true },
+                    (_, true) => HeaderPointer::Header,
+                };
+            }
+            Effects::one(Effect::Instant)
+        }
+        Event::ActionsHovered(inside) => {
+            if let State::Active(a) = state {
+                let in_hdr = matches!(a.header_pointer, HeaderPointer::Header | HeaderPointer::Actions { in_header: true });
+                a.header_pointer = match (in_hdr, inside) {
+                    (in_header, true) => HeaderPointer::Actions { in_header },
+                    (true, false) => HeaderPointer::Header,
+                    (false, false) => HeaderPointer::Outside,
+                };
+            }
+            Effects::one(Effect::Instant)
+        }
+        Event::FoldKeyFocus(focused) => {
+            if let State::Active(ActiveForm { fold: FoldPhase::Open { fold_key_focused }, .. }) = state {
+                *fold_key_focused = focused;
+            }
+            Effects::one(Effect::Instant)
+        }
+    }
+}
+
+pub(super) fn run_dock_event<S: DockHost>(s: &mut S, f: &Form, tab: usize, event: Event<'_>, tx: &mut Tx) {
+    for effect in step(&mut dock(s, f).state, event) {
+        match effect {
+            Effect::Instant => {
+                tx.instant();
+            }
+            Effect::CurveFold => {
+                tx.motion_curve(FOLD);
+            }
+            Effect::MorphFold => {
+                tx.animated();
+                tx.motion_curve(FOLD);
+                tx.follow_edge();
+            }
+            Effect::FocusMinimize(visible) => {
+                tx.focus("q-minimize", visible);
+            }
+            Effect::LandOpen { classic: true } => {
+                if rows(&f.fields[tab]).is_empty() && has_custom(&f.fields[tab]) {
+                    enter_field(s, f, tab);
+                    tx.focus_when_shown("q-input", false);
+                }
+            }
+            Effect::LandOpen { classic: false } => super::composer::land(s, f, tab, tx),
+        }
+    }
+}
 
 fn tint_ease() -> Anim {
     Anim::new(Curve::tween(0.12, Easing::EASE_OUT))
 }
 
-/// Whether the composer-mode header currently reads as hovered (away from dashes and Dismiss),
-/// tinting the header and stepping back the keyboard-highlighted answer row.
-pub(super) fn header_tint<S: DockHost>(s: &S, live: bool) -> bool {
-    let d = s.dock();
-    live && d.header_hovered && !d.header_actions_hovered
+pub(super) fn header_tint<S: DockHost>(s: &S, form_id: &str, live: bool) -> bool {
+    live && s.dock().state.for_form(form_id).is_some_and(|a| a.header_pointer == HeaderPointer::Header)
 }
 
-/// Folds the composer-mode question dock down to its header and moves focus to the Restore button
-/// (`session-question-dock-classic.tsx:813-827`, `opencode#68559`).
-pub(super) fn minimize<S: DockHost>(s: &mut S, f: &Form, tx: &mut Tx) {
-    if busy(s, f) || s.dock().minimized {
-        return;
+/// Folds/restores the composer-mode question header (`session-question-dock-classic.tsx:813-835`, `opencode#68559`).
+fn set_fold<S: DockHost>(s: &mut S, f: &Form, minimized: bool, tx: &mut Tx) {
+    if !busy(s, f) && s.dock().is_minimized(&f.id) != minimized {
+        let (tab, _) = place(s, f);
+        if minimized {
+            stop_typing(s, f, tab);
+        }
+        run_dock_event(s, f, tab, Event::Fold { classic: false, minimized }, tx);
     }
-    let (tab, _) = place(s, f);
-    stop_typing(s, f, tab);
-    let keyboard = s.dock().keyboard;
-    let d = dock(s, f);
-    d.minimized = true;
-    d.header_hovered = false;
-    d.header_actions_hovered = false;
-    d.fold_focused = false;
-    tx.animated();
-    tx.motion_curve(FOLD);
-    tx.follow_edge();
-    tx.focus("q-minimize", keyboard);
 }
 
-/// Unfolds the composer-mode question dock and lands focus back on the answers or custom field
-/// (`session-question-dock-classic.tsx:829-835`, `opencode#68559`).
-pub(super) fn restore<S: DockHost>(s: &mut S, f: &Form, tx: &mut Tx) {
-    if busy(s, f) || !s.dock().minimized {
-        return;
-    }
-    let (tab, _) = place(s, f);
-    let d = dock(s, f);
-    d.minimized = false;
-    d.header_hovered = false;
-    d.header_actions_hovered = false;
-    d.fold_focused = false;
-    tx.animated();
-    tx.motion_curve(FOLD);
-    tx.follow_edge();
-    super::composer::land(s, f, tab, tx);
-}
-
-/// Clicking the header away from its actions folds and unfolds the question unless the user is
-/// selecting question text (`foldFromHeader`, `session-question-dock-classic.tsx:841-853`).
+/// Toggles fold on header click unless text is selected (`foldFromHeader`, `session-question-dock-classic.tsx:841-853`).
 fn fold_from_header<S: DockHost>(s: &mut S, tx: &mut Tx) {
-    if tx.text_selection().is_some() {
-        return;
+    if tx.text_selection().is_none()
+        && let Some(f) = asking(s)
+    {
+        step(&mut dock(s, &f).state, Event::Modality(InputModality::Pointer));
+        let next_min = !s.dock().is_minimized(&f.id);
+        set_fold(s, &f, next_min, tx);
     }
-    let Some(f) = asking(s) else { return };
-    dock(s, &f).keyboard = false;
-    if s.dock().minimized {
-        restore(s, &f, tx);
+}
+
+fn track_actions_hover<S: DockHost>(s: &mut S, inside: bool, tx: &mut Tx) {
+    if let Some(f) = asking(s) {
+        run_dock_event(s, &f, 0, Event::ActionsHovered(inside), tx);
     } else {
-        minimize(s, &f, tx);
+        tx.instant();
     }
 }
 
 fn dismiss_button<S: DockHost>(p: &Pal, live: bool, track_action_hover: bool) -> El {
-    let dismiss_label = opencode_i18n::t!("ui.common.dismiss");
-    let btn = el()
-        .key("q-dismiss")
-        .role("button")
-        .label(dismiss_label)
-        .size(28.0, 28.0)
-        .radius(6.0)
-        .center()
-        .child(icon(&ic::CLOSE, 16.0).color(p.icon_muted));
+    let b = header_icon_btn(p, "q-dismiss", opencode_i18n::t!("ui.common.dismiss"), icon(&ic::CLOSE, 16.0).color(p.icon_muted), live);
     if !live {
-        return btn.opacity(0.5).disabled(true).focusable(false);
+        return b;
     }
-    let btn = btn
-        .focus_default(p)
-        .help(dismiss_label)
-        .help_keys([opencode_i18n::t!("common.key.esc")])
-        .help_above()
-        .hover(p.hover)
-        .press(p.pressed)
-        .on_press(|s: &mut S, tx: &mut Tx| {
-            if let Some(f) = asking(s) {
-                dismiss(s, &f, tx);
-            }
-        });
-    if track_action_hover {
-        btn.on_hover_change(|s: &mut S, inside: bool, tx: &mut Tx| {
-            tx.instant();
-            if let Some(f) = asking(s) {
-                dock(s, &f).header_actions_hovered = inside;
-            }
-        })
-    } else {
-        btn
-    }
+    let b = b.help_keys([opencode_i18n::t!("common.key.esc")]).on_press(|s: &mut S, tx: &mut Tx| if let Some(f) = asking(s) { dismiss(s, &f, tx) });
+    if track_action_hover { b.on_hover_change(track_actions_hover::<S>) } else { b }
 }
 
-/// Open fold button (`question-fold-toggle`): 24x24 muted chevron; visible on header hover when
-/// there are no progress dashes, and on keyboard focus everywhere (`question-answer-composer.css:320-355`).
+/// `question-fold-toggle` (`question-answer-composer.css:320-355`).
 fn open_fold_button<S: DockHost>(p: &Pal, live: bool, shown: bool) -> El {
-    let label = opencode_i18n::t!("session.question.minimize");
     let btn = el()
         .key("q-minimize")
         .role("button")
-        .label(label)
+        .label(opencode_i18n::t!("session.question.minimize"))
         .expanded(true)
         .size(24.0, 24.0)
         .radius(6.0)
@@ -136,95 +284,58 @@ fn open_fold_button<S: DockHost>(p: &Pal, live: bool, shown: bool) -> El {
     }
     btn.focus_default(p)
         .on_focus_change(|s: &mut S, focused: bool, tx: &mut Tx| {
-            tx.instant();
             if let Some(f) = asking(s) {
-                dock(s, &f).fold_focused = focused && tx.focus_visible();
+                run_dock_event(s, &f, 0, Event::FoldKeyFocus(focused && tx.focus_visible()), tx);
+            } else {
+                tx.instant();
             }
         })
         .on_press(|s: &mut S, tx: &mut Tx| {
-            let Some(f) = asking(s) else { return };
-            dock(s, &f).keyboard = tx.focus_visible();
-            minimize(s, &f, tx);
+            if let Some(f) = asking(s) {
+                step(&mut dock(s, &f).state, Event::Modality(InputModality::from_visible(tx.focus_visible())));
+                set_fold(s, &f, true, tx);
+            }
         })
 }
 
-/// Folded restore button beside Dismiss (`session-question-dock-classic.tsx:1019-1035`): visible
-/// ghost icon button with an inverted chevron and "Restore question" tooltip.
+/// Folded restore button beside Dismiss (`session-question-dock-classic.tsx:1019-1035`).
 fn restore_button<S: DockHost>(p: &Pal, live: bool) -> El {
-    let label = opencode_i18n::t!("session.question.restore");
-    let btn = el()
-        .key("q-minimize")
-        .role("button")
-        .label(label)
-        .expanded(false)
-        .size(28.0, 28.0)
-        .radius(6.0)
-        .center()
-        .child(icon(&ic::CHEVRON_DOWN, 16.0).color(p.icon_muted).rotate(PI));
+    let b = header_icon_btn(p, "q-minimize", opencode_i18n::t!("session.question.restore"), icon(&ic::CHEVRON_DOWN, 16.0).color(p.icon_muted).rotate(PI), live).expanded(false);
     if !live {
-        return btn.opacity(0.5).disabled(true).focusable(false);
+        return b;
     }
-    btn.focus_default(p)
-        .help(label)
-        .help_above()
-        .hover(p.hover)
-        .press(p.pressed)
-        .on_press(|s: &mut S, tx: &mut Tx| {
-            let Some(f) = asking(s) else { return };
-            dock(s, &f).keyboard = tx.focus_visible();
-            restore(s, &f, tx);
-        })
+    b.on_press(|s: &mut S, tx: &mut Tx| {
+        if let Some(f) = asking(s) {
+            step(&mut dock(s, &f).state, Event::Modality(InputModality::from_visible(tx.focus_visible())));
+            set_fold(s, &f, false, tx);
+        }
+    })
 }
 
 pub(super) fn header<S: DockHost>(s: &S, p: &Pal, f: &Form, tab: usize, details: El, minimized: bool, live: bool) -> El {
     let total = f.fields.len();
-    let tint = header_tint(s, live);
-    let fold_focused = s.dock().fold_focused;
-    let single_open = !minimized && total == 1;
+    let tint = header_tint(s, &f.id, live);
+    let fold_focused = s.dock().state.for_form(&f.id).is_some_and(|a| a.fold == FoldPhase::Open { fold_key_focused: true });
 
     let mut actions = row().key("q-header-actions").mr(-3.0).gap(8.0).center_y().hit();
     if minimized {
-        actions = actions
-            .children((total > 1).then(|| progress(s, p, f, tab, live)))
-            .child(restore_button::<S>(p, live))
-            .child(dismiss_button::<S>(p, live, false));
+        actions = actions.children((total > 1).then(|| progress(s, p, f, tab, live))).child(restore_button::<S>(p, live)).child(dismiss_button::<S>(p, live, false));
     } else if total > 1 {
-        let mut fold_overlay = row()
-            .key("q-fold-overlay")
-            .absolute(0.0, 0.0)
-            .w_full()
-            .h_full()
-            .justify_end()
-            .center_y()
-            .child(open_fold_button::<S>(p, live, fold_focused));
+        let mut fold_overlay = row().key("q-fold-overlay").absolute(0.0, 0.0).w_full().h_full().justify_end().center_y().child(open_fold_button::<S>(p, live, fold_focused));
         if fold_focused {
             fold_overlay = fold_overlay.raise();
         }
-        // Progress sits after the hidden fold button so dashes catch all pointer hovers/clicks;
-        // keyboard focus on `q-minimize` raises the chevron and hides the dashes.
-        let swap = el()
-            .key("q-fold-swap")
-            .min_h(24.0)
-            .child(fold_overlay)
-            .child(progress(s, p, f, tab, live).opacity(if fold_focused { 0.0 } else { 1.0 }));
+        let swap = el().key("q-fold-swap").min_h(24.0).child(fold_overlay).child(progress(s, p, f, tab, live).opacity(if fold_focused { 0.0 } else { 1.0 }));
         actions = actions.child(swap).child(dismiss_button::<S>(p, live, false));
     } else {
-        actions = actions
-            .child(open_fold_button::<S>(p, live, tint || fold_focused))
-            .child(dismiss_button::<S>(p, live, true));
+        actions = actions.child(open_fold_button::<S>(p, live, tint || fold_focused)).child(dismiss_button::<S>(p, live, true));
     }
-    if live && !single_open {
-        actions = actions.on_hover_change(|s: &mut S, inside: bool, tx: &mut Tx| {
-            tx.instant();
-            if let Some(f) = asking(s) {
-                dock(s, &f).header_actions_hovered = inside;
-            }
-        });
+    if live && (minimized || total > 1) {
+        actions = actions.on_hover_change(track_actions_hover::<S>);
     }
 
-    // No `w_full`: letting the parent column stretch across `ml(-10) mr(-6)` widens the tint
-    // box to match CSS `inset-inline: -10px -6px` while keeping text and actions aligned.
     let v_pad = if minimized { 4.0 } else { 2.0 };
+    let tint_bg = el().key("q-header-tint").absolute(0.0, 0.0).w_full().h_full().radius(8.0).fill(p.layer1).opacity(if tint { 1.0 } else { 0.0 }).opacity_motion(tint_ease());
     let header_row = row()
         .key("q-header")
         .ml(-10.0)
@@ -235,29 +346,17 @@ pub(super) fn header<S: DockHost>(s: &S, p: &Pal, f: &Form, tab: usize, details:
         .py(v_pad)
         .gap(12.0)
         .items_start()
-        .child(
-            el().key("q-header-tint")
-                .absolute(0.0, 0.0)
-                .w_full()
-                .h_full()
-                .radius(8.0)
-                .fill(p.layer1)
-                .opacity(if tint { 1.0 } else { 0.0 })
-                .opacity_motion(tint_ease()),
-        )
+        .child(tint_bg)
         .child(col().key("q-details-wrap").grow(1.0).shrink().min_w(0.0).child(details))
         .child(actions);
 
     if live {
         header_row
             .on_hover_change(|s: &mut S, inside: bool, tx: &mut Tx| {
-                tx.instant();
                 if let Some(f) = asking(s) {
-                    let d = dock(s, &f);
-                    d.header_hovered = inside;
-                    if !inside {
-                        d.header_actions_hovered = false;
-                    }
+                    run_dock_event(s, &f, 0, Event::HeaderHovered(inside), tx);
+                } else {
+                    tx.instant();
                 }
             })
             .on_press(fold_from_header::<S>)
