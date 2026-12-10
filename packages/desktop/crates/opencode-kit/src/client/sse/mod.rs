@@ -5,18 +5,20 @@
 //! and enforces the 2 s `CONNECT_TIMEOUT` handshake deadline from request start until
 //! `server.connected` arrives (`packages/client/src/solid/connection.ts:32,81-109`).
 
-use serde_json::Value;
+use std::borrow::Cow;
+
+use serde_json::{Map, Value};
 
 use super::Incoming;
 use crate::wire_error::{WireError, WireKind};
 
 #[cfg(not(target_arch = "wasm32"))]
 mod dial;
-#[cfg(not(target_arch = "wasm32"))]
 mod framing;
 
 #[cfg(not(target_arch = "wasm32"))]
 pub(super) use dial::{ConnectedSse, dial_sse};
+use framing::{BorrowedDelta, BorrowedEvent, BorrowedStepStreamed, DeltaKind, try_parse_borrowed};
 #[cfg(not(target_arch = "wasm32"))]
 pub(super) use framing::{ChunkState, ChunkStep, SseLineBuffer, down};
 
@@ -27,6 +29,98 @@ pub(super) const FRAME_LIMIT: usize = 32 << 20;
 const LINE_SHRINK_TRIGGER: usize = 64 * 1024;
 /// Retained floor after shrinking an oversized line/frame buffer (`8 KiB` hysteresis).
 const LINE_SHRINK_FLOOR: usize = 8 * 1024;
+
+fn insert_event_location(map: &mut Map<String, Value>, directory: Option<String>) {
+    if let Some(dir) = directory {
+        let mut loc = Map::with_capacity(1);
+        loc.insert("directory".to_owned(), Value::String(dir));
+        map.insert("eventLocation".to_owned(), Value::Object(loc));
+    }
+}
+
+/// Owned delta payload buffered while coalescing consecutive same-key delta frames within one
+/// socket read chunk before materializing a single `Incoming::Event`.
+pub(super) struct OwnedDelta {
+    kind: DeltaKind,
+    directory: Option<String>,
+    session_id: String,
+    assistant_message_id: String,
+    ordinal: Option<u64>,
+    part_id: Option<String>,
+    delta: String,
+}
+
+impl OwnedDelta {
+    pub(super) fn from_borrowed(frame: BorrowedDelta<'_>) -> Self {
+        Self {
+            kind: frame.kind,
+            directory: frame.directory.map(Cow::into_owned),
+            session_id: frame.session_id.into_owned(),
+            assistant_message_id: frame.assistant_message_id.into_owned(),
+            ordinal: frame.ordinal,
+            part_id: frame.part_id.map(Cow::into_owned),
+            delta: frame.delta.into_owned(),
+        }
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(super) fn matches(&self, next: &BorrowedDelta<'_>) -> bool {
+        self.kind == next.kind
+            && self.ordinal == next.ordinal
+            && self.session_id == next.session_id.as_ref()
+            && self.assistant_message_id == next.assistant_message_id.as_ref()
+            && self.part_id.as_deref() == next.part_id.as_deref()
+            && self.directory.as_deref() == next.directory.as_deref()
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(super) fn push_delta(&mut self, more: &str) {
+        self.delta.push_str(more);
+    }
+
+    pub(super) fn into_incoming(self) -> Incoming {
+        let cap = 3
+            + usize::from(self.ordinal.is_some())
+            + usize::from(self.part_id.is_some())
+            + usize::from(self.directory.is_some());
+        let mut map = Map::with_capacity(cap);
+        map.insert("sessionID".to_owned(), Value::String(self.session_id));
+        map.insert("assistantMessageID".to_owned(), Value::String(self.assistant_message_id));
+        if let Some(ord) = self.ordinal {
+            map.insert("ordinal".to_owned(), Value::Number(ord.into()));
+        }
+        if let Some(pid) = self.part_id {
+            map.insert("partID".to_owned(), Value::String(pid));
+        }
+        map.insert("delta".to_owned(), Value::String(self.delta));
+        insert_event_location(&mut map, self.directory);
+        Incoming::Event { ty: self.kind.as_str().to_owned(), data: Value::Object(map) }
+    }
+}
+
+/// Borrowed parsed SSE event produced before recycling [`FrameAccumulator`]'s payload buffer.
+pub(super) enum ParsedFrame<'a> {
+    Delta(BorrowedDelta<'a>),
+    StepStreamed(BorrowedStepStreamed<'a>),
+    Other(Incoming),
+}
+
+impl ParsedFrame<'_> {
+    pub(super) fn into_incoming(self) -> Incoming {
+        match self {
+            Self::Delta(delta) => OwnedDelta::from_borrowed(delta).into_incoming(),
+            Self::StepStreamed(step) => {
+                let cap = 2 + usize::from(step.directory.is_some());
+                let mut map = Map::with_capacity(cap);
+                map.insert("sessionID".to_owned(), Value::String(step.session_id.into_owned()));
+                map.insert("assistantMessageID".to_owned(), Value::String(step.assistant_message_id.into_owned()));
+                insert_event_location(&mut map, step.directory.map(Cow::into_owned));
+                Incoming::Event { ty: "session.step.streamed".to_owned(), data: Value::Object(map) }
+            }
+            Self::Other(incoming) => incoming,
+        }
+    }
+}
 
 /// Explicit SSE event-block accumulator (`packages/client/src/promise/generated/client.ts:503-518`):
 /// collects `data:` lines until a blank line (`\n\n` boundary), joins them with `\n`, retains a
@@ -39,6 +133,7 @@ pub(super) enum FrameAccumulator {
     Collecting { data: String },
 }
 
+#[cfg(target_arch = "wasm32")]
 pub(super) enum FrameOutcome {
     /// Still collecting, or an ignored comment / empty block / `server.heartbeat`.
     None,
@@ -63,17 +158,33 @@ impl FrameAccumulator {
         }
     }
 
+    #[cfg(target_arch = "wasm32")]
     pub(super) fn step(&mut self, line: &str) -> FrameOutcome {
+        match self.step_borrowed(line, |frame| Ok(frame.into_incoming())) {
+            Ok(Some(event)) => FrameOutcome::Event(event),
+            Ok(None) => FrameOutcome::None,
+            Err(err) => FrameOutcome::Error(err),
+        }
+    }
+
+    /// Steps the accumulator with one complete SSE line. When a blank line terminates a buffered
+    /// `data:` block, passes the borrowed [`ParsedFrame`] to `on_frame` before clearing and
+    /// reusing the internal payload buffer so consecutive deltas can coalesce with zero DOM work.
+    pub(super) fn step_borrowed<R>(
+        &mut self,
+        line: &str,
+        on_frame: impl FnOnce(ParsedFrame<'_>) -> Result<R, WireError>,
+    ) -> Result<Option<R>, WireError> {
         if line.is_empty() {
             let prev = std::mem::replace(self, Self::Idle { buf: String::new() });
             let Self::Collecting { mut data } = prev else {
                 *self = prev;
-                return FrameOutcome::None;
+                return Ok(None);
             };
-            let outcome = match parse_payload(&data) {
-                Ok(Some(event)) => FrameOutcome::Event(event),
-                Ok(None) => FrameOutcome::None,
-                Err(err) => FrameOutcome::Error(err),
+            let outcome = match parse_payload_borrowed(&data) {
+                Ok(Some(frame)) => on_frame(frame).map(Some),
+                Ok(None) => Ok(None),
+                Err(err) => Err(err),
             };
             data.clear();
             if data.capacity() > LINE_SHRINK_TRIGGER {
@@ -83,7 +194,7 @@ impl FrameAccumulator {
             return outcome;
         }
         let Some(rest) = line.strip_prefix("data:") else {
-            return FrameOutcome::None;
+            return Ok(None);
         };
         // WHATWG EventSource: strip at most one leading ASCII space after `data:`.
         let value = rest.strip_prefix(' ').unwrap_or(rest);
@@ -92,7 +203,7 @@ impl FrameAccumulator {
                 if value.len() > FRAME_LIMIT {
                     shrink_buf(&mut buf);
                     *self = Self::Idle { buf };
-                    return FrameOutcome::Error(too_large());
+                    return Err(too_large());
                 }
                 buf.clear();
                 buf.push_str(value);
@@ -102,14 +213,14 @@ impl FrameAccumulator {
                 if data.len().saturating_add(1).saturating_add(value.len()) > FRAME_LIMIT {
                     shrink_buf(&mut data);
                     *self = Self::Idle { buf: data };
-                    return FrameOutcome::Error(too_large());
+                    return Err(too_large());
                 }
                 data.push('\n');
                 data.push_str(value);
                 *self = Self::Collecting { data };
             }
         }
-        FrameOutcome::None
+        Ok(None)
     }
 }
 
@@ -132,10 +243,25 @@ fn invalid_json_err(err: serde_json::Error) -> WireError {
     WireError::new("GET", "/api/event", WireKind::Dropped(format!("invalid JSON in event stream: {err}")))
 }
 
-/// Parses one complete SSE JSON payload (`packages/client/src/promise/generated/client.ts:503-518`).
+/// Parses one complete SSE JSON payload (`packages/client/src/promise/generated/client.ts:503-518`),
+/// using the zero-DOM borrowed fast path for standard `session.text.delta`,
+/// `session.reasoning.delta`, `session.step.streamed`, and `server.heartbeat` frames and falling
+/// back losslessly to `serde_json::Value` for every other event or non-standard shape.
+fn parse_payload_borrowed(payload: &str) -> Result<Option<ParsedFrame<'_>>, WireError> {
+    if let Some(borrowed) = try_parse_borrowed(payload) {
+        return Ok(match borrowed {
+            BorrowedEvent::Ignore => None,
+            BorrowedEvent::Delta(delta) => Some(ParsedFrame::Delta(delta)),
+            BorrowedEvent::StepStreamed(step) => Some(ParsedFrame::StepStreamed(step)),
+        });
+    }
+    parse_payload_value(payload).map(|ev| ev.map(ParsedFrame::Other))
+}
+
+/// Full `serde_json::Value` fallback parser for general SSE events and any non-standard payloads.
 /// Invalid JSON returns a stream error so the worker reconnects and resyncs; empty `type` and
 /// `server.heartbeat` return `Ok(None)`.
-fn parse_payload(payload: &str) -> Result<Option<Incoming>, WireError> {
+fn parse_payload_value(payload: &str) -> Result<Option<Incoming>, WireError> {
     let mut v = crate::json::from_str::<Value>(payload).map_err(invalid_json_err)?;
     // Move the owned `type` out of the parsed value instead of copying it; `get_mut` (not
     // `IndexMut`) keeps a non-object payload a quiet `Ok(None)` rather than a panic.

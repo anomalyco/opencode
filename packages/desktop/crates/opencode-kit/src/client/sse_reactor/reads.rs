@@ -1,14 +1,16 @@
 //! Non-blocking socket reads: TLS flush, bounded per-turn read loop, and wire-byte decoding
-//! into SSE frames.
+//! into SSE frames with per-read-chunk delta coalescing.
 
 use std::io::ErrorKind;
 
 use rune_core::time::Instant;
 
+use super::machines::{ReadBudget, SseExit, SseSocketEffect, SseSocketEvent, SseSocketState, TlsWriteState};
 use super::{ActiveSse, MAX_READS_PER_TURN};
-use super::machines::{ReadBudget, SseExit, SseSocketEffect, SseSocketEvent, TlsWriteState};
-use crate::client::sse::{ChunkState, ChunkStep, FrameOutcome, down};
-use crate::client::worker::{FrameDelivery, deliver_frame_effects};
+use crate::client::Incoming;
+use crate::client::sse::{ChunkState, ChunkStep, OwnedDelta, ParsedFrame, down};
+use crate::client::streams;
+use crate::client::worker::{FrameDelivery, StreamState, deliver_frame_effects};
 use crate::wire_error::{WireError, WireKind, read_failure};
 
 pub(super) fn flush_tls(conn: &mut ActiveSse) -> Result<(), WireError> {
@@ -30,6 +32,76 @@ fn wake_if_needed(conn: &ActiveSse, needs_wake: bool) {
     // before a mid-batch `streams::verify` epoch takeover still wake `EventHub` to drain them.
     if needs_wake && !conn.stream.is_closed() {
         (conn.stream.wake)();
+    }
+}
+
+/// Per-read-chunk SSE frame sink: coalesces consecutive same-`(directory, kind, sessionID,
+/// assistantMessageID, ordinal, partID)` deltas in place before materializing a single
+/// `Incoming::Event` (`serde_json::Value`), preserving strict event ordering and always flushing
+/// before the current socket read chunk finishes.
+struct ChunkSink<'a> {
+    stream: &'a streams::Stream,
+    stream_state: &'a mut StreamState,
+    socket_state: &'a mut SseSocketState,
+    needs_wake: &'a mut bool,
+    stop_exit: Option<SseExit>,
+    pending_delta: Option<OwnedDelta>,
+}
+
+impl ChunkSink<'_> {
+    fn deliver(&mut self, event: Incoming) -> Result<bool, WireError> {
+        let idle_limit = self.stream.idle;
+        let socket_state = &mut *self.socket_state;
+        match deliver_frame_effects(self.stream_state, event, &self.stream.inbox, || {
+            let _ = socket_state.step(SseSocketEvent::Connected { now: Instant::now(), idle_limit });
+        })? {
+            FrameDelivery::InboxClosed => {
+                self.stream.close();
+                self.stop_exit = Some(SseExit::Closed);
+                Ok(false)
+            }
+            FrameDelivery::Delivered(sent) => {
+                if sent {
+                    *self.needs_wake = true;
+                }
+                Ok(true)
+            }
+        }
+    }
+
+    fn flush_pending(&mut self) -> Result<bool, WireError> {
+        let Some(delta) = self.pending_delta.take() else {
+            return Ok(true);
+        };
+        self.deliver(delta.into_incoming())
+    }
+
+    fn push_frame(&mut self, frame: ParsedFrame<'_>) -> Result<bool, WireError> {
+        match frame {
+            ParsedFrame::Delta(delta)
+                if matches!(self.stream_state, StreamState::Open { .. })
+                    && !delta.session_id.is_empty()
+                    && !delta.assistant_message_id.is_empty() =>
+            {
+                if let Some(pending) = &mut self.pending_delta
+                    && pending.matches(&delta)
+                {
+                    pending.push_delta(&delta.delta);
+                    return Ok(true);
+                }
+                if !self.flush_pending()? {
+                    return Ok(false);
+                }
+                self.pending_delta = Some(OwnedDelta::from_borrowed(delta));
+                Ok(true)
+            }
+            other => {
+                if !self.flush_pending()? {
+                    return Ok(false);
+                }
+                self.deliver(other.into_incoming())
+            }
+        }
     }
 }
 
@@ -90,51 +162,54 @@ pub(super) fn drive_reads(conn: &mut ActiveSse, read_buf: &mut [u8]) -> (bool, O
 fn feed_wire_bytes(conn: &mut ActiveSse, raw: &[u8], needs_wake: &mut bool) -> Option<SseExit> {
     let ActiveSse { chunk_state, line_buf, accumulator, stream, epoch, stream_state, socket_state, .. } = conn;
     let epoch = *epoch;
-    let mut stop_exit: Option<SseExit> = None;
+    let mut sink = ChunkSink {
+        stream,
+        stream_state,
+        socket_state,
+        needs_wake,
+        stop_exit: None,
+        pending_delta: None,
+    };
 
     let res = chunk_state.feed(raw, &mut |decoded| {
-        if !stream.live(epoch) {
-            stop_exit = Some(SseExit::Closed);
+        if !sink.stream.live(epoch) {
+            sink.stop_exit = Some(SseExit::Closed);
             return Ok(false);
         }
         if !decoded.is_empty() {
             let now = Instant::now();
-            stream.heard(epoch, now);
-            if socket_state.step(SseSocketEvent::BytesHeard { now }) == SseSocketEffect::TimedOut {
+            sink.stream.heard(epoch, now);
+            if sink.socket_state.step(SseSocketEvent::BytesHeard { now }) == SseSocketEffect::TimedOut {
                 return Err(down(WireKind::TimedOut));
             }
         }
         line_buf.feed(decoded, &mut |line| {
-            if !stream.live(epoch) {
-                stop_exit = Some(SseExit::Closed);
+            if !sink.stream.live(epoch) {
+                sink.stop_exit = Some(SseExit::Closed);
                 return Ok(false);
             }
-            if socket_state.step(SseSocketEvent::Tick { now: Instant::now() }) == SseSocketEffect::TimedOut {
+            if sink.socket_state.step(SseSocketEvent::Tick { now: Instant::now() }) == SseSocketEffect::TimedOut {
                 return Err(down(WireKind::TimedOut));
             }
-            let event = match accumulator.step(line) {
-                FrameOutcome::None => return Ok(true),
-                FrameOutcome::Event(event) => event,
-                FrameOutcome::Error(err) => return Err(err),
-            };
-            let idle_limit = stream.idle;
-            match deliver_frame_effects(stream_state, event, &stream.inbox, || {
-                let _ = socket_state.step(SseSocketEvent::Connected { now: Instant::now(), idle_limit });
-            })? {
-                FrameDelivery::InboxClosed => {
-                    stream.close();
-                    stop_exit = Some(SseExit::Closed);
-                    Ok(false)
-                }
-                FrameDelivery::Delivered(sent) => {
-                    if sent { *needs_wake = true; }
-                    Ok(true)
-                }
-            }
+            Ok(accumulator.step_borrowed(line, |frame| sink.push_frame(frame))?.unwrap_or(true))
         })
     });
 
-    if let Some(exit) = stop_exit { return Some(exit); }
+    // Discard any unsent coalesced delta after an epoch takeover (`!live(epoch)` — `streams.rs`
+    // may already have enqueued `Incoming::Unanswered`) or closed inbox, while still flushing
+    // completed deltas on normal end-of-chunk, ordinary EOF, and parse errors while live.
+    if sink.stop_exit.is_none() && sink.stream.live(epoch) && !sink.stream.is_closed() {
+        if let Err(err) = sink.flush_pending() {
+            return Some(SseExit::Failed(err));
+        }
+    } else {
+        sink.pending_delta = None;
+        if sink.stop_exit.is_none() && !sink.stream.live(epoch) {
+            return Some(SseExit::Closed);
+        }
+    }
+
+    if let Some(exit) = sink.stop_exit { return Some(exit); }
     match res {
         Ok(ChunkStep::Continue) => None,
         Ok(ChunkStep::Stopped) => Some(SseExit::Closed),
