@@ -252,6 +252,11 @@ pub(crate) struct ParkedVaultCells {
     pub(crate) transcripts_len: usize, pub(crate) unpack_seq: u64, pub(crate) turn_or_tool_settled_seq: u64,
 }
 
+impl ParkedVaultCells {
+    /// Non-cost structural `(id, version)` of parked `sessions`; `self.sessions` stays raw for lineage callers.
+    #[inline] pub(crate) fn sessions_structural(&self, s: &App) -> (u64, u64) { crate::session_cost::sessions_structural_version_for(s, self.sessions.0, self.sessions.1) }
+}
+
 /// Whether a window's turn changed the copy from what only it heard.
 #[derive(Clone, Copy, Default, PartialEq, Eq)]
 enum Edit { #[default] Clean, Dirty }
@@ -366,10 +371,8 @@ impl Link {
             sessions: cv(&d.sessions), projects: cv(&d.projects), recent_page: cv(&d.recent_page),
             running: cv(&d.running), stops: cv(&d.stops), requests: cv(&d.requests),
             pending: cv(&d.pending), inboxes: cv(&d.inboxes),
-            synced: Tracked::untracked(&d.stops).active_sync.synced(),
-            transcripts_len: Tracked::untracked(&d.transcripts).len(),
-            unpack_seq: d.transcript_edits.unpack_seq(),
-            turn_or_tool_settled_seq: d.transcript_edits.turn_or_tool_settled_seq(),
+            synced: Tracked::untracked(&d.stops).active_sync.synced(), transcripts_len: Tracked::untracked(&d.transcripts).len(),
+            unpack_seq: d.transcript_edits.unpack_seq(), turn_or_tool_settled_seq: d.transcript_edits.turn_or_tool_settled_seq(),
         })
     }
 

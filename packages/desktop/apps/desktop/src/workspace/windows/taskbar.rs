@@ -130,7 +130,7 @@ impl Taskbar {
 struct TaskbarStamp {
     tabs: u64,
     checkout: u64,
-    sessions: u64,
+    sessions: (u64, u64),
     requests: u64,
     pending: u64,
     running: u64,
@@ -184,7 +184,8 @@ impl App {
         TaskbarStamp {
             tabs: Tracked::version(&self.tabs),
             checkout: self.checkout.version(),
-            sessions: Tracked::version(&self.sessions),
+            // `taskbar_summary` never reads `SessionInfo.cost`, so pure cost ticks keep the stamp warm.
+            sessions: crate::session_cost::sessions_structural_version(self),
             requests: Tracked::version(&self.requests),
             pending: Tracked::version(&self.pending),
             running: Tracked::version(&self.running),

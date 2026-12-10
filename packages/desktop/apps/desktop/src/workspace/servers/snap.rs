@@ -68,7 +68,9 @@ pub(crate) struct CoreServerStamp {
 impl CoreServerStamp {
     pub(crate) fn capture(s: &App) -> Self {
         Self {
-            sessions: cell(&s.sessions),
+            // Neither tab snapshots nor Inbox rows read `SessionInfo.cost`, so pure
+            // `session.usage.updated` ticks must not invalidate parked or active snapshots.
+            sessions: crate::session_cost::sessions_structural_version(s),
             projects: cell(&s.projects),
             running: cell(&s.running),
             requests: cell(&s.requests),
@@ -168,7 +170,11 @@ fn clear_inbox_stamp(s: &App, key: &ServerKey) {
 
 fn record_inbox_snap(s: &App, key: &ServerKey, tab: TabSnapStamp) {
     if s.tab_layout() == TabLayout::Inbox {
-        s.checkout.state_untracked().snap_stamps.inbox.borrow_mut().insert(key.clone(), inbox_stamp(s, tab));
+        let next = inbox_stamp(s, tab);
+        let mut map = s.checkout.state_untracked().snap_stamps.inbox.borrow_mut();
+        if map.get(key) != Some(&next) {
+            map.insert(key.clone(), next);
+        }
     } else {
         clear_inbox_stamp(s, key);
     }
@@ -186,7 +192,7 @@ pub(super) fn is_parked_stale(
         tabs: cell(&s.tabs),
         route: cell(&s.route),
         core: CoreServerStamp {
-            sessions: cells.sessions,
+            sessions: cells.sessions_structural(s),
             projects: cells.projects,
             running: cells.running,
             requests: cells.requests,
@@ -263,7 +269,7 @@ fn refresh_tabs(s: &mut App, key: &ServerKey, stamp: TabSnapStamp) -> (bool, boo
         return (false, false, stamp);
     }
     let diff = snap_tabs(s, key);
-    let updated = tab_stamp(s);
+    let updated = if diff { tab_stamp(s) } else { stamp };
     s.checkout.state_untracked().snap_stamps.tabs.borrow_mut().insert(key.clone(), updated);
     (true, diff, updated)
 }
