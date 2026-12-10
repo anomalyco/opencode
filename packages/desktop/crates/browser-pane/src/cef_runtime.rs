@@ -3,21 +3,19 @@
 //! Splitting the ~127–142 MB CEF runtime from the ~1.8–3.4 MB wrapper lets `ENGINE_REVISION`
 //! bumps reuse the already-verified CEF install on disk:
 //! - macOS: `Chromium Embedded Framework.framework` is cached under `cef/<cef_build>/` and
-//!   APFS-cloned (`clonefile(2)`, instant copy-on-write, zero extra disk space; recursive-copy
-//!   fallback on non-APFS volumes) into `OpenCode Browser Engine.app/Contents/Frameworks/`, after
-//!   which the *joined* `OpenCode Browser Engine.app` is verified with `codesign --verify --deep
-//!   --strict`. Keeping the framework inside `OpenCode Browser Engine.app` preserves Seatbelt V2
-//!   `BUNDLE_PATH` containment, while verifying after the join ensures only wrappers sealed over
-//!   the joined bundle are accepted (falling back to the combined archive otherwise).
+//!   APFS-cloned (`clonefile(2)`, instant CoW; recursive-copy fallback on non-APFS volumes) into
+//!   `OpenCode Browser Engine.app/Contents/Frameworks/`, then verified as a joined bundle.
 //! - Windows & Linux: CEF files in `cef/<cef_build>/OpenCode Browser Engine/` are hard-linked into
-//!   each version's `OpenCode Browser Engine/` folder (zero extra disk space, no symlinks or
-//!   reparse points). On Windows, `opencode-browser-engine.exe`, `chrome_elf.dll`, and
-//!   `opencode-browser-engine.dll` ship together in the wrapper so all three share the same daily
-//!   leaf certificate thumbprint required by CEF's `CheckDllCodeSigning`.
+//!   each version's `OpenCode Browser Engine/` folder (zero extra disk space, no reparse points).
 
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
+
+use net_trust::sidecar::{
+    any_reparse_or_symlink, discard_dir_to_trash, is_plain_file, move_dir_to_trash,
+    sweep_dead_staging_dirs, sweep_stale_part_files,
+};
+pub(crate) use net_trust::sidecar::parse_three_part_version as parse_cef;
 
 use crate::installer::{self, is_reparse_or_symlink};
 
@@ -25,28 +23,20 @@ use crate::installer::{self, is_reparse_or_symlink};
 pub(crate) const CEF_DIR_NAME: &str = "cef";
 
 /// Top-level unpacked bundle directory inside `<root>/cef/<cef_build>/`.
-#[cfg(target_os = "macos")]
-pub(crate) const CEF_BUNDLE_NAME: &str = "Chromium Embedded Framework.framework";
-#[cfg(not(target_os = "macos"))]
-pub(crate) const CEF_BUNDLE_NAME: &str = installer::ENGINE_BUNDLE_NAME;
+pub(crate) const CEF_BUNDLE_NAME: &str = if cfg!(target_os = "macos") {
+    "Chromium Embedded Framework.framework"
+} else {
+    installer::ENGINE_BUNDLE_NAME
+};
 
 /// Never delete a cached CEF runtime modified within the last 24 hours, protecting concurrent
 /// installs or active staging directories from another app instance.
 const MIN_DELETE_AGE: Duration = Duration::from_secs(24 * 60 * 60);
 
-static CEF_DISCARD_SEQ: AtomicU64 = AtomicU64::new(1);
-
 /// Formats a CEF build tuple as `X.Y.Z`.
 pub(crate) fn format_cef(cef: [u32; 3]) -> String {
     let [a, b, c] = cef;
     format!("{a}.{b}.{c}")
-}
-
-/// Parses a CEF build string (`X.Y.Z`).
-pub(crate) fn parse_cef(s: &str) -> Option<[u32; 3]> {
-    let mut parts = s.trim().split('.').map(|p| p.parse::<u32>().ok());
-    let cef = [parts.next()??, parts.next()??, parts.next()??];
-    parts.next().is_none().then_some(cef)
 }
 
 /// The folder holding all cached CEF runtime builds (`<engines_root>/cef`).
@@ -63,55 +53,28 @@ pub(crate) fn cef_dir(engines_root: &Path, cef: [u32; 3]) -> PathBuf {
 /// required for a complete CEF runtime install.
 pub(crate) fn is_complete(dir: &Path) -> bool {
     let bundle = dir.join(CEF_BUNDLE_NAME);
-    if is_reparse_or_symlink(dir) || is_reparse_or_symlink(&bundle) || !bundle.is_dir() {
+    if any_reparse_or_symlink(&[dir, &bundle]) || !bundle.is_dir() {
         return false;
     }
-    #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+    #[cfg(target_os = "macos")]
     let required: &[&str] = &[
         "Chromium Embedded Framework",
         "Libraries/libcef_sandbox.dylib",
         "Resources/icudtl.dat",
         "Resources/resources.pak",
+        #[cfg(target_arch = "aarch64")]
         "Resources/v8_context_snapshot.arm64.bin",
-    ];
-    #[cfg(all(target_os = "macos", target_arch = "x86_64"))]
-    let required: &[&str] = &[
-        "Chromium Embedded Framework",
-        "Libraries/libcef_sandbox.dylib",
-        "Resources/icudtl.dat",
-        "Resources/resources.pak",
+        #[cfg(target_arch = "x86_64")]
         "Resources/v8_context_snapshot.x86_64.bin",
     ];
-    #[cfg(all(target_os = "macos", not(any(target_arch = "aarch64", target_arch = "x86_64"))))]
-    let required: &[&str] = &[
-        "Chromium Embedded Framework",
-        "Libraries/libcef_sandbox.dylib",
-        "Resources/icudtl.dat",
-        "Resources/resources.pak",
-    ];
     #[cfg(windows)]
-    let required: &[&str] = &[
-        "libcef.dll",
-        "dxcompiler.dll",
-        "icudtl.dat",
-        "resources.pak",
-        "v8_context_snapshot.bin",
-    ];
+    let required: &[&str] = &["libcef.dll", "dxcompiler.dll", "icudtl.dat", "resources.pak", "v8_context_snapshot.bin"];
     #[cfg(target_os = "linux")]
-    let required: &[&str] = &[
-        "libcef.so",
-        "libvulkan.so.1",
-        "icudtl.dat",
-        "resources.pak",
-        "v8_context_snapshot.bin",
-    ];
+    let required: &[&str] = &["libcef.so", "libvulkan.so.1", "icudtl.dat", "resources.pak", "v8_context_snapshot.bin"];
     #[cfg(not(any(target_os = "macos", windows, target_os = "linux")))]
     let required: &[&str] = &[];
 
-    required.iter().all(|rel| {
-        let path = bundle.join(rel);
-        !is_reparse_or_symlink(&path) && path.is_file()
-    })
+    required.iter().all(|rel| is_plain_file(&bundle.join(rel)))
 }
 
 /// True when CEF `cef` is completely installed under `engines_root` and accepted by this build's
@@ -122,9 +85,7 @@ pub(crate) fn is_installed(engines_root: &Path, cef: [u32; 3]) -> bool {
 }
 
 /// macOS: true when `app_bundle`'s sealed `Contents/_CodeSignature/CodeResources` plist records
-/// `Frameworks/Chromium Embedded Framework.framework`. A wrapper signed *without* the framework
-/// omits this entry, so cloning the framework into `Contents/Frameworks/` breaks its code
-/// signature seal and causes Gatekeeper to reject the bundle as damaged.
+/// `Frameworks/Chromium Embedded Framework.framework`.
 #[cfg(target_os = "macos")]
 pub(crate) fn seals_framework(app_bundle: &Path) -> bool {
     use std::io::Read;
@@ -132,28 +93,19 @@ pub(crate) fn seals_framework(app_bundle: &Path) -> bool {
     let contents = app_bundle.join("Contents");
     let code_sig = contents.join("_CodeSignature");
     let path = code_sig.join("CodeResources");
-    if is_reparse_or_symlink(app_bundle)
-        || is_reparse_or_symlink(&contents)
-        || is_reparse_or_symlink(&code_sig)
-        || is_reparse_or_symlink(&path)
-    {
+    if any_reparse_or_symlink(&[app_bundle, &contents, &code_sig, &path]) {
         return false;
     }
-    let Ok(file) = std::fs::File::open(&path) else {
-        return false;
-    };
+    let Ok(file) = std::fs::File::open(&path) else { return false };
     let mut text = String::new();
     // `CodeResources` is ~5 KiB; cap the read at 256 KiB.
-    if file.take(256 * 1024).read_to_string(&mut text).is_err() {
-        return false;
-    }
-    text.contains("<key>Frameworks/Chromium Embedded Framework.framework</key>")
+    file.take(256 * 1024).read_to_string(&mut text).is_ok()
+        && text.contains("<key>Frameworks/Chromium Embedded Framework.framework</key>")
 }
 
 /// macOS: clones `<cef_dir>/Chromium Embedded Framework.framework` into
-/// `<app_bundle_dest>/Contents/Frameworks/Chromium Embedded Framework.framework` using APFS
-/// `clonefile(2)` (instant CoW, zero extra disk space), falling back to a safe recursive copy on
-/// non-APFS volumes. Returns the cloned framework path.
+/// `<app_bundle_dest>/Contents/Frameworks/Chromium Embedded Framework.framework` via APFS
+/// `clonefile(2)`, falling back to a safe recursive copy on non-APFS volumes.
 #[cfg(target_os = "macos")]
 #[allow(unsafe_code)]
 pub(crate) fn clone_into_bundle(cef_dir: &Path, app_bundle_dest: &Path) -> Result<PathBuf, installer::Fault> {
@@ -167,11 +119,8 @@ pub(crate) fn clone_into_bundle(cef_dir: &Path, app_bundle_dest: &Path) -> Resul
     let src = cef_dir.join(CEF_BUNDLE_NAME);
     let frameworks = app_bundle_dest.join("Contents/Frameworks");
     let dst = frameworks.join(CEF_BUNDLE_NAME);
-    if is_reparse_or_symlink(cef_dir)
-        || is_reparse_or_symlink(&src)
+    if any_reparse_or_symlink(&[cef_dir, &src, app_bundle_dest, &frameworks])
         || !src.is_dir()
-        || is_reparse_or_symlink(app_bundle_dest)
-        || is_reparse_or_symlink(&frameworks)
         || !frameworks.is_dir()
         || std::fs::symlink_metadata(&dst).is_ok()
     {
@@ -203,19 +152,14 @@ fn copy_tree_safe(src_root: &Path, dst_root: &Path) -> Result<(), installer::Fau
             return Err(installer::Fault::Corrupt);
         }
         std::fs::create_dir(&dst_dir).map_err(|e| installer::err_write(&e))?;
-        let entries = std::fs::read_dir(&src_dir).map_err(|e| installer::err_write(&e))?;
-        for entry in entries {
+        for entry in std::fs::read_dir(&src_dir).map_err(|e| installer::err_write(&e))? {
             let entry = entry.map_err(|e| installer::err_write(&e))?;
             let src_path = entry.path();
             let dst_path = dst_dir.join(entry.file_name());
             let meta = std::fs::symlink_metadata(&src_path).map_err(|e| installer::err_write(&e))?;
             if meta.file_type().is_symlink() {
                 let target = std::fs::read_link(&src_path).map_err(|e| installer::err_write(&e))?;
-                if target.is_absolute() {
-                    return Err(installer::Fault::Corrupt);
-                }
-                let resolved = src_path.canonicalize().map_err(|_| installer::Fault::Corrupt)?;
-                if !resolved.starts_with(&canon_root) {
+                if target.is_absolute() || !src_path.canonicalize().map_err(|_| installer::Fault::Corrupt)?.starts_with(&canon_root) {
                     return Err(installer::Fault::Corrupt);
                 }
                 std::os::unix::fs::symlink(&target, &dst_path).map_err(|e| installer::err_write(&e))?;
@@ -232,14 +176,13 @@ fn copy_tree_safe(src_root: &Path, dst_root: &Path) -> Result<(), installer::Fau
     Ok(())
 }
 
-/// Windows & Linux: hard-links (or copies if hard-linking is unsupported on the volume) every file
-/// from `<cef_dir>/OpenCode Browser Engine/` into `bundle_dest`, skipping files already unpacked
-/// from the wrapper archive. Never follows symlinks or Windows reparse points.
+/// Windows & Linux: hard-links (or copies if unsupported) every file from `<cef_dir>/OpenCode Browser Engine/`
+/// into `bundle_dest`, skipping files already unpacked from the wrapper archive.
 #[cfg(not(target_os = "macos"))]
 pub(crate) fn link_into_bundle(cef_dir: &Path, bundle_dest: &Path) -> Result<(), installer::Fault> {
     const MAX_DEPTH: usize = 4;
     let src_root = cef_dir.join(CEF_BUNDLE_NAME);
-    if is_reparse_or_symlink(cef_dir) || is_reparse_or_symlink(&src_root) || !src_root.is_dir() {
+    if any_reparse_or_symlink(&[cef_dir, &src_root]) || !src_root.is_dir() {
         return Err(installer::Fault::Corrupt);
     }
     let mut stack = vec![(src_root, bundle_dest.to_path_buf(), 0usize)];
@@ -248,8 +191,7 @@ pub(crate) fn link_into_bundle(cef_dir: &Path, bundle_dest: &Path) -> Result<(),
             return Err(installer::Fault::Corrupt);
         }
         std::fs::create_dir_all(&dst_dir).map_err(|e| installer::err_write(&e))?;
-        let entries = std::fs::read_dir(&src_dir).map_err(|e| installer::err_write(&e))?;
-        for entry in entries {
+        for entry in std::fs::read_dir(&src_dir).map_err(|e| installer::err_write(&e))? {
             let entry = entry.map_err(|e| installer::err_write(&e))?;
             let src_path = entry.path();
             if is_reparse_or_symlink(&src_path) {
@@ -259,19 +201,14 @@ pub(crate) fn link_into_bundle(cef_dir: &Path, bundle_dest: &Path) -> Result<(),
             let dst_path = dst_dir.join(entry.file_name());
             if meta.is_dir() {
                 stack.push((src_path, dst_path, depth + 1));
-            } else if meta.is_file() {
-                if std::fs::symlink_metadata(&dst_path).is_ok() {
-                    continue;
-                }
-                if std::fs::hard_link(&src_path, &dst_path).is_err() {
-                    std::fs::copy(&src_path, &dst_path).map_err(|e| installer::err_write(&e))?;
-                    #[cfg(unix)]
-                    {
-                        use std::os::unix::fs::PermissionsExt;
-                        let mode = meta.permissions().mode() & 0o777;
-                        std::fs::set_permissions(&dst_path, std::fs::Permissions::from_mode(mode))
-                            .map_err(|e| installer::err_write(&e))?;
-                    }
+            } else if meta.is_file() && std::fs::symlink_metadata(&dst_path).is_err() && std::fs::hard_link(&src_path, &dst_path).is_err() {
+                std::fs::copy(&src_path, &dst_path).map_err(|e| installer::err_write(&e))?;
+                #[cfg(unix)]
+                {
+                    use std::os::unix::fs::PermissionsExt;
+                    let mode = meta.permissions().mode() & 0o777;
+                    std::fs::set_permissions(&dst_path, std::fs::Permissions::from_mode(mode))
+                        .map_err(|e| installer::err_write(&e))?;
                 }
             }
         }
@@ -281,52 +218,25 @@ pub(crate) fn link_into_bundle(cef_dir: &Path, bundle_dest: &Path) -> Result<(),
 
 /// Removes a damaged or incomplete CEF runtime folder safely without following links or junctions.
 pub(crate) fn discard(engines_root: &Path, cef: [u32; 3]) {
-    let root = cef_root(engines_root);
-    let name = format_cef(cef);
-    let dir = root.join(&name);
-    let Ok(meta) = std::fs::symlink_metadata(&dir) else { return };
-    if is_reparse_or_symlink(&dir) {
-        return;
-    }
-    if !meta.is_dir() {
-        std::fs::remove_file(&dir).ok();
-        return;
-    }
-    let seq = CEF_DISCARD_SEQ.fetch_add(1, Ordering::Relaxed);
-    let trash = root.join(format!(".{name}.old-{}-{seq}", std::process::id()));
-    if std::fs::rename(&dir, &trash).is_ok() {
-        std::fs::remove_dir_all(&trash).ok();
-    }
+    discard_dir_to_trash(&cef_root(engines_root), &format_cef(cef));
 }
 
-/// Removes cached CEF runtime folders that no kept/in-flight engine version references, keeping
-/// any CEF newer than `keep_cef` or modified within the last 24 hours, and sweeps dead staging
-/// folders and stale partial downloads under `<engines_root>/cef`.
+/// Removes cached CEF runtime folders unreferenced by any kept/in-flight engine version (keeping
+/// any CEF newer than `keep_cef` or modified within 24 hours), then sweeps dead staging/partials.
 pub(crate) fn remove_unused(engines_root: &Path, keep_cef: [u32; 3], keep: &[[u32; 3]]) {
     let root = cef_root(engines_root);
-    let Ok(entries) = std::fs::read_dir(&root) else { return };
-    for entry in entries.flatten() {
-        let Some(cef) = entry.file_name().to_str().and_then(parse_cef) else { continue };
-        if cef > keep_cef || keep.contains(&cef) {
-            continue;
-        }
-        let dir = entry.path();
-        if is_reparse_or_symlink(&dir) {
-            continue;
-        }
-        // Keep recently modified CEF caches (24h grace window) so a concurrent install in another
-        // process never loses a freshly unpacked CEF folder before its wrapper finishes.
-        let recent = entry
-            .metadata()
-            .and_then(|m| m.modified())
-            .is_ok_and(|at| at.elapsed().is_ok_and(|age| age < MIN_DELETE_AGE));
-        if recent {
-            continue;
-        }
-        let seq = CEF_DISCARD_SEQ.fetch_add(1, Ordering::Relaxed);
-        let trash = root.join(format!(".{}.old-{}-{seq}", format_cef(cef), std::process::id()));
-        if std::fs::rename(&dir, &trash).is_ok() {
-            std::fs::remove_dir_all(&trash).ok();
+    if let Ok(entries) = std::fs::read_dir(&root) {
+        for entry in entries.flatten() {
+            let Some(cef) = entry.file_name().to_str().and_then(parse_cef) else { continue };
+            if cef > keep_cef || keep.contains(&cef) {
+                continue;
+            }
+            let dir = entry.path();
+            let recent = entry.metadata().and_then(|m| m.modified()).is_ok_and(|at| at.elapsed().is_ok_and(|age| age < MIN_DELETE_AGE));
+            if is_reparse_or_symlink(&dir) || recent {
+                continue;
+            }
+            move_dir_to_trash(&root, &dir, &format_cef(cef));
         }
     }
     sweep_unpacking(&root);
@@ -335,60 +245,10 @@ pub(crate) fn remove_unused(engines_root: &Path, keep_cef: [u32; 3], keep: &[[u3
 
 /// Removes dead `staging` and `old` folders under `cef_root` left by an exited process.
 pub(crate) fn sweep_unpacking(root: &Path) {
-    let Ok(entries) = std::fs::read_dir(root) else { return };
-    for entry in entries.flatten() {
-        let name = entry.file_name();
-        let Some(name) = name.to_str() else { continue };
-        let pid = name.strip_prefix('.').and_then(|name| {
-            let (ver, pid) = if let Some((ver, rest)) = name.split_once(".staging-") {
-                let (pid, seq) = rest.split_once('-')?;
-                seq.parse::<u64>().ok()?;
-                (ver, pid)
-            } else {
-                let (ver, rest) = name.split_once(".old-")?;
-                let pid = match rest.split_once('-') {
-                    Some((pid, seq)) => {
-                        seq.parse::<u64>().ok()?;
-                        pid
-                    }
-                    None => rest,
-                };
-                (ver, pid)
-            };
-            parse_cef(ver)?;
-            pid.parse::<u32>().ok()
-        });
-        if pid.is_some_and(|pid| pid != std::process::id() && !crate::background::pid_alive(pid)) {
-            let path = entry.path();
-            if !is_reparse_or_symlink(&path) {
-                std::fs::remove_dir_all(path).ok();
-            }
-        }
-    }
+    sweep_dead_staging_dirs(root, |v| parse_cef(v).is_some(), crate::background::pid_alive);
 }
 
 /// Removes stale partial CEF downloads (`.<X.Y.Z>-<16 hex>.part`) older than 24 hours.
 pub(crate) fn sweep_partials(root: &Path) {
-    let Ok(entries) = std::fs::read_dir(root) else { return };
-    for entry in entries.flatten() {
-        let name = entry.file_name();
-        let ours = name
-            .to_str()
-            .and_then(|name| name.strip_prefix('.')?.strip_suffix(".part")?.rsplit_once('-'))
-            .is_some_and(|(ver, hash)| {
-                parse_cef(ver).is_some() && hash.len() == 16 && hash.bytes().all(|b| b.is_ascii_hexdigit())
-            });
-        let path = entry.path();
-        let stale = entry
-            .metadata()
-            .and_then(|m| m.modified())
-            .is_ok_and(|at| at.elapsed().is_ok_and(|age| age >= MIN_DELETE_AGE));
-        if !ours || !stale || is_reparse_or_symlink(&path) {
-            continue;
-        }
-        let Ok(file) = std::fs::OpenOptions::new().read(true).write(true).open(&path) else { continue };
-        if file.try_lock().is_ok() {
-            std::fs::remove_file(&path).ok();
-        }
-    }
+    sweep_stale_part_files(root, MIN_DELETE_AGE, |v| parse_cef(v).is_some());
 }

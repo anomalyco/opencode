@@ -4,11 +4,10 @@
 //! reader hashes everything it hands on, so the SHA-256 covers the whole archive however many
 //! tries it took, and the archive unpacks while it downloads.
 //!
-//! A connection that goes silent (no byte and no error: a network that dropped it without
-//! telling, a computer back from sleep) would hold a read for ever, since the HTTP library only
-//! limits a whole body's time. So the source is read on a thread of its own (`WatchedReader`) and
-//! the stream waits for its bytes with a clock: after `STALL_TIMEOUT` without one the try ends as
-//! `Cut::Stalled`, the partial file keeps what came, and the next try goes on from there.
+//! A connection that goes silent would hold a read forever, since the HTTP library only limits a
+//! whole body's time. So the source is read on a thread of its own (`WatchedReader`) and the stream
+//! waits with a clock: after `STALL_TIMEOUT` without bytes the try ends as `Cut::Stalled`, keeping
+//! the partial file for the next try.
 
 use std::fs::{File, OpenOptions};
 use std::io::{Read, Seek, SeekFrom, Write};
@@ -27,11 +26,9 @@ use sha2::{Digest, Sha256};
 
 use crate::installer::{Fault, Net, err_write};
 
-/// The same for a download nobody waited for when a page begins to wait for it: a silence this
-/// long already is reason enough to connect again at once, rather than have the page watch a
-/// bar that doesn't move for the rest of `STALL_TIMEOUT`.
+/// Stall threshold once a page starts waiting on a previously silent background download.
 const JOIN_STALL: Duration = Duration::from_secs(3);
-/// How often a wait for the source's next bytes asks the pace again (a page may wait now).
+/// How often a wait for the source's next bytes re-checks pace.
 const STALL_SLICE: Duration = Duration::from_millis(250);
 
 /// How fast the next bytes may come, asked before each read from the source.
@@ -52,19 +49,15 @@ pub(crate) enum Pace {
 pub(crate) enum Cut {
     /// `pace` said stop; the partial file keeps what came.
     Stopped,
-    /// The source sent nothing for `STALL_TIMEOUT` (or `JOIN_STALL`, when a page began to wait):
-    /// its connection is dropped. The partial file keeps what came.
+    /// The source sent nothing for `STALL_TIMEOUT` (or `JOIN_STALL` when a page began to wait).
     Stalled,
-    /// The network or the disk failed. The bytes so far stay.
+    /// The network or disk failed; bytes so far stay.
     Failed(Fault),
-    /// The bytes don't check out (size, hash, archive, trust rule). The partial file goes, so
-    /// the next try starts over.
+    /// The bytes don't check out (size, hash, archive, trust rule); partial file is discarded.
     Rejected(Fault),
 }
 
-/// The agent every engine request goes through: the system's certificate store (so a network
-/// that inspects TLS with its own root, as companies' do, still works) and the proxy the
-/// environment names.
+/// Shared-TLS `ureq::Agent` trusting the system certificate store and honoring proxy env vars.
 pub(crate) fn agent(timeout: Duration) -> ureq::Agent {
     sidecar_body_agent(timeout, BODY_LIMIT)
 }
@@ -74,13 +67,12 @@ pub(crate) struct Body<'a> {
     /// Bytes of the partial file not yet handed on.
     replay: u64,
     source: Option<Source>,
-    /// The pace when the source's last bytes came (before any, at the first read): a page that
-    /// waits now and didn't then joined a download that may have gone silent before it came.
+    /// Pace when the source's last bytes came, used to detect a page joining a silent download.
     heard_at: Option<Pace>,
     hasher: Sha256,
-    /// Bytes handed on so far (the replayed ones too).
+    /// Bytes handed on so far (replayed ones included).
     have: u64,
-    /// Bytes the partial file held when it opened: progress never shows less.
+    /// Bytes the partial file held when opened: progress never regresses below this.
     resumed_at: u64,
     total: u64,
     progress: &'a mut dyn FnMut(u64, u64),
@@ -153,8 +145,7 @@ impl<'a> Body<'a> {
         self.cut.as_ref()
     }
 
-    /// Reads whatever the consumer left (an archive's zero padding), checks the size, and
-    /// returns the SHA-256 (lowercase hex).
+    /// Drains trailing bytes (archive zero padding), checks exact length, and returns lowercase SHA-256.
     pub(crate) fn finish(mut self) -> Result<String, Cut> {
         let mut rest = [0u8; 64 * 1024];
         loop {
@@ -172,7 +163,6 @@ impl<'a> Body<'a> {
         Ok(format!("{:x}", self.hasher.finalize()))
     }
 
-    /// The connection ended part-way: what the partial file keeps for the next try.
     fn interrupted(&self) -> Fault {
         Fault::Interrupted { have: self.have.max(self.resumed_at), total: self.total }
     }
@@ -192,7 +182,6 @@ impl<'a> Body<'a> {
             self.window = (Instant::now(), 0, limit);
         }
         if let Pace::Limit(rate) = limit {
-            // Hold the window's average at `rate`: sleep until its bytes are due.
             let due = Duration::from_secs_f64(self.window.1 as f64 / rate.max(1) as f64);
             if let Some(wait) = due.checked_sub(self.window.0.elapsed()) {
                 std::thread::sleep(wait);
@@ -215,8 +204,6 @@ impl<'a> Body<'a> {
                     let cut = Cut::Failed(self.interrupted());
                     return Err(self.fail(cut));
                 }
-                // Nothing came for a slice: stop if the pace says so, and give the connection up
-                // once it has been silent too long.
                 ReadSlice::Silent(silent) => {
                     let now = (self.pace)();
                     if now == Pace::Stop {
@@ -273,18 +260,13 @@ impl Read for Body<'_> {
     }
 }
 
-/// Where the archive's bytes come from.
 enum Source {
-    /// A `file:` source (a development build's package on this disk).
     File(File),
-    /// The network, read on a thread of its own with a clock on its silence.
     Network(WatchedReader),
 }
 
 enum Opened {
-    /// The source answers from the requested offset.
     From(Source),
-    /// The source sends the whole archive again.
     Whole(Source),
 }
 
@@ -298,7 +280,6 @@ fn open_source(url: &str, from: u64, low: &Arc<AtomicBool>) -> Result<Opened, Fa
     match get_from(&agent, url, from) {
         Ok(resp) => {
             let resumed = from > 0 && resp.status().as_u16() == 206;
-            // `bytes <start>-<end>/<total>`: the rest must start where the partial file ends.
             if resumed && content_range_start(&resp) != Some(from) {
                 return Err(Fault::Unexpected { host: Fault::host(url) });
             }
@@ -331,17 +312,17 @@ fn map_request_error(err: RequestError) -> Fault {
     match err {
         RequestError::Blocked { host, status } => Fault::Blocked { host, status },
         RequestError::Server { host, status } => Fault::Server { host, status },
-        RequestError::Unreachable { host, why } => {
-            let why = match why {
+        RequestError::Unreachable { host, why } => Fault::Unreachable {
+            host,
+            why: match why {
                 NetReason::NotFound => Net::NotFound,
                 NetReason::Refused => Net::Refused,
                 NetReason::TimedOut => Net::TimedOut,
                 NetReason::Secure => Net::Secure,
                 NetReason::Proxy => Net::Proxy,
                 NetReason::Other => Net::Other,
-            };
-            Fault::Unreachable { host, why }
-        }
+            },
+        },
     }
 }
 

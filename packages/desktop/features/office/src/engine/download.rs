@@ -20,21 +20,11 @@ const CONNECT_TIMEOUT: Duration = Duration::from_secs(15);
 /// Downloads `release` into `partial` (resuming with HTTP `Range` when bytes already exist),
 /// calls `on_progress(downloaded, total)`, and verifies exact byte size and SHA-256.
 /// On hash/size corruption deletes `partial`; on transient interruption keeps `partial` for resume.
-pub(crate) fn fetch_archive(
-    release: &Release,
-    partial: &Path,
-    mut on_progress: impl FnMut(u64, Option<u64>),
-) -> Result<(), Fault> {
+pub(crate) fn fetch_archive(release: &Release, partial: &Path, mut on_progress: impl FnMut(u64, Option<u64>)) -> Result<(), Fault> {
     if let Some(path) = local_file_url_path(&release.url) {
         return copy_verified(&path, partial, release, &mut on_progress);
     }
-    let mut file = OpenOptions::new()
-        .read(true)
-        .write(true)
-        .create(true)
-        .truncate(false)
-        .open(partial)
-        .map_err(|e| err_write(&e))?;
+    let mut file = OpenOptions::new().read(true).write(true).create(true).truncate(false).open(partial).map_err(|e| err_write(&e))?;
     let mut have = file.metadata().map_or(0, |m| m.len());
     if have > release.size {
         file.set_len(0).map_err(|e| err_write(&e))?;
@@ -52,8 +42,7 @@ pub(crate) fn fetch_archive(
             }
             Err(e) => return Err(request_fault(&release.url, e)),
         };
-        let resumed = have > 0 && resp.status().as_u16() == 206;
-        if !resumed && have > 0 {
+        if have > 0 && resp.status().as_u16() != 206 {
             file.set_len(0).map_err(|e| err_write(&e))?;
             have = 0;
         }
@@ -69,8 +58,12 @@ pub(crate) fn fetch_archive(
     let mut hasher = Sha256::new();
     let total = std::io::copy(&mut file, &mut hasher).map_err(|e| err_write(&e))?;
     drop(file);
+    verify_hash(partial, total, hasher, release)
+}
+
+fn verify_hash(path: &Path, total: u64, hasher: Sha256, release: &Release) -> Result<(), Fault> {
     if total != release.size || format!("{:x}", hasher.finalize()) != release.sha256 {
-        std::fs::remove_file(partial).ok();
+        std::fs::remove_file(path).ok();
         return Err(Fault::Corrupt);
     }
     Ok(())
@@ -103,23 +96,12 @@ fn stream_watched(
                 }
             }
             ReadChunk::Eof => break,
-            ReadChunk::Error(Some(e)) => {
-                if written > 0 {
-                    return Err(Fault::Interrupted { have: written, total: release.size });
-                }
-                return Err(io_fault(&release.url, &e));
+            ReadChunk::Error(Some(e)) if written == 0 => return Err(io_fault(&release.url, &e)),
+            ReadChunk::Timeout if written == 0 => {
+                return Err(Fault::Unreachable { host: Fault::host(&release.url), why: Net::TimedOut });
             }
-            ReadChunk::Error(None) => {
+            ReadChunk::Error(_) | ReadChunk::Timeout => {
                 return Err(Fault::Interrupted { have: written, total: release.size });
-            }
-            ReadChunk::Timeout => {
-                if written > 0 {
-                    return Err(Fault::Interrupted { have: written, total: release.size });
-                }
-                return Err(Fault::Unreachable {
-                    host: Fault::host(&release.url),
-                    why: Net::TimedOut,
-                });
             }
         }
     }
@@ -129,12 +111,7 @@ fn stream_watched(
     Ok(())
 }
 
-fn copy_verified(
-    src: &Path,
-    dest: &Path,
-    release: &Release,
-    on_progress: &mut dyn FnMut(u64, Option<u64>),
-) -> Result<(), Fault> {
+fn copy_verified(src: &Path, dest: &Path, release: &Release, on_progress: &mut dyn FnMut(u64, Option<u64>)) -> Result<(), Fault> {
     let mut reader = File::open(src).map_err(|_| Fault::NotPublished)?;
     let mut out = File::create(dest).map_err(|e| err_write(&e))?;
     let mut hasher = Sha256::new();
@@ -156,28 +133,24 @@ fn copy_verified(
     }
     out.flush().map_err(|e| err_write(&e))?;
     on_progress(written, Some(release.size));
-    if written != release.size || format!("{:x}", hasher.finalize()) != release.sha256 {
-        std::fs::remove_file(dest).ok();
-        return Err(Fault::Corrupt);
-    }
-    Ok(())
+    verify_hash(dest, written, hasher, release)
 }
 
 fn map_request_error(err: RequestError) -> Fault {
     match err {
         RequestError::Blocked { host, status } => Fault::Blocked { host, status },
         RequestError::Server { host, status } => Fault::Server { host, status },
-        RequestError::Unreachable { host, why } => {
-            let why = match why {
+        RequestError::Unreachable { host, why } => Fault::Unreachable {
+            host,
+            why: match why {
                 NetReason::NotFound => Net::NotFound,
                 NetReason::Refused => Net::Refused,
                 NetReason::TimedOut => Net::TimedOut,
                 NetReason::Secure => Net::Secure,
                 NetReason::Proxy => Net::Proxy,
                 NetReason::Other => Net::Other,
-            };
-            Fault::Unreachable { host, why }
-        }
+            },
+        },
     }
 }
 

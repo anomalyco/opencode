@@ -2,9 +2,7 @@
 //! `<state>/office-engine/<version>/`.
 //!
 //! Acquires an inter-process lock file and delegates `.tar.zst` extraction to the shared `tar-zst`
-//! crate under `Policy::strict_bundle` (8 MiB zstd window cap, strict ustar magic/checksum/octal,
-//! entry count and total unpacked size caps, non-recursive `DirBuilder` + `create_new(true)`, and
-//! portable component names with no symlinks or extended headers).
+//! crate under `Policy::strict_bundle`.
 
 use std::fs::OpenOptions;
 use std::path::Path;
@@ -14,7 +12,7 @@ use super::installer::{
     ENGINE_BUNDLE_NAME, Fault, Installed, NO_DIRS, TRUST_MARKER, bin_in, err_write, installed,
     is_complete, is_reparse_or_symlink, remove_old, try_engines_root,
 };
-use super::source::{Release, marker};
+use super::source::Release;
 
 const MAX_UNPACKED_BYTES: u64 = 512 * 1024 * 1024;
 const MAX_ENTRIES: usize = 64;
@@ -47,7 +45,6 @@ pub(crate) fn install(
 
     let hash_prefix = &release.sha256[..16.min(release.sha256.len())];
     let partial = root.join(format!(".{}-{hash_prefix}.part", release.version));
-
     let seq = STAGE_SEQ.fetch_add(1, Ordering::Relaxed);
     let staging = root.join(format!(".{}.staging-{}-{seq}", release.version, std::process::id()));
     std::fs::create_dir_all(&staging).map_err(|e| err_write(&e))?;
@@ -95,22 +92,18 @@ fn install_in(
         return Err(err);
     }
 
-    std::fs::write(unpacked.join(TRUST_MARKER), marker(&release.trust, &release.sha256)).map_err(|e| err_write(&e))?;
+    std::fs::write(unpacked.join(TRUST_MARKER), release.trust.marker(&release.sha256)).map_err(|e| err_write(&e))?;
 
     let target = root.join(release.version.to_string());
     if is_reparse_or_symlink(&target) {
         return Err(Fault::Write("refusing to replace symlink/reparse point in office-engine directory".to_owned()));
     }
-    if target.exists() {
-        if is_complete(&target) && super::source::accepts_install(&target) {
-            std::fs::remove_file(partial).ok();
-            std::fs::remove_dir_all(staging).ok();
-            remove_old(root, release.version);
-            return Ok(Installed { version: Some(release.version), bin: bin_in(&target) });
+    if !(target.exists() && is_complete(&target) && super::source::accepts_install(&target)) {
+        if target.exists() {
+            std::fs::remove_dir_all(&target).ok();
         }
-        std::fs::remove_dir_all(&target).ok();
+        std::fs::rename(&unpacked, &target).map_err(|e| err_write(&e))?;
     }
-    std::fs::rename(&unpacked, &target).map_err(|e| err_write(&e))?;
     std::fs::remove_file(partial).ok();
     std::fs::remove_dir_all(staging).ok();
     remove_old(root, release.version);
@@ -150,15 +143,8 @@ fn unpack_zip_macos(archive: &Path, dest: &Path) -> Result<(), Fault> {
         let Ok(entries) = std::fs::read_dir(&dir) else { return Err(Fault::Corrupt) };
         for entry in entries.flatten() {
             entries_seen += 1;
-            if entries_seen > MAX_ENTRIES {
-                return Err(Fault::Corrupt);
-            }
-            let name = entry.file_name();
-            if !name.to_str().is_some_and(tar_zst::is_portable_component) {
-                return Err(Fault::Corrupt);
-            }
             let p = entry.path();
-            if is_reparse_or_symlink(&p) {
+            if entries_seen > MAX_ENTRIES || !entry.file_name().to_str().is_some_and(tar_zst::is_portable_component) || is_reparse_or_symlink(&p) {
                 return Err(Fault::Corrupt);
             }
             let meta = std::fs::symlink_metadata(&p).map_err(|_| Fault::Corrupt)?;

@@ -14,18 +14,16 @@ use crate::installer::{ENGINE_BUNDLE_NAME, Fault, err_write};
 const IO_BUF_BYTES: usize = 1 << 20;
 
 pub(crate) enum UnpackError {
-    /// It isn't an archive this unpacks, or the stream under it failed (the download's reader
-    /// then knows why).
+    /// It isn't an archive this unpacks, or the stream under it failed.
     Format,
     /// Writing a file failed.
     Write(Fault),
-    /// The decoder or its buffer couldn't get memory (a computer out of commit): the bytes so far
-    /// stay, and a retry goes on.
+    /// The decoder or its buffer couldn't get memory (a computer out of commit).
     Memory,
 }
 
-/// Unpacks `archive` into `dest` (a fresh staging directory owned by the caller), calling `unpacked` with each file's path once
-/// it's whole and closed. Verifies trailing zero blocks and clean zstd frame termination.
+/// Unpacks `archive` into `dest` (a fresh staging directory owned by the caller), calling `unpacked`
+/// with each file's path once whole and closed. Verifies trailing zero blocks and zstd termination.
 pub(crate) fn tar_zst(archive: &mut dyn Read, dest: &Path, unpacked: &mut dyn FnMut(&Path)) -> Result<(), UnpackError> {
     #[cfg(feature = "faults")]
     fault::memory()?;
@@ -47,9 +45,7 @@ pub(crate) fn tar_zst(archive: &mut dyn Read, dest: &Path, unpacked: &mut dyn Fn
     })
 }
 
-/// Harness builds only (the `faults` feature): `OPENCODE_BROWSER_FAULT_DISK_FULL=<n>` makes the
-/// process's nth unpack write fail as a full disk does (ERROR_DISK_FULL, ENOSPC), once, so the
-/// pane's disk-full case can be shown without filling a disk.
+/// Harness builds only (`faults` feature): injects disk-full and OOM unpack faults for UI verification.
 #[cfg(feature = "faults")]
 mod fault {
     use std::sync::atomic::{AtomicU64, Ordering};
@@ -57,8 +53,6 @@ mod fault {
     static WRITES: AtomicU64 = AtomicU64::new(0);
     static MEMORY: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
-    /// `OPENCODE_BROWSER_FAULT_NO_MEMORY=1`: the process's first unpack finds no memory for its
-    /// buffer, as on a computer out of commit.
     pub(super) fn memory() -> Result<(), super::UnpackError> {
         let on = std::env::var_os("OPENCODE_BROWSER_FAULT_NO_MEMORY").is_some_and(|v| v == "1");
         if on && !MEMORY.swap(true, Ordering::Relaxed) { Err(super::UnpackError::Memory) } else { Ok(()) }
@@ -92,16 +86,6 @@ impl UnpackError {
 /// (`S-1-15-2-1`) inherited read/execute (`(OI)(CI)(RX)`) strictly on the versioned Windows
 /// browser engine folder (`OpenCode Browser Engine/`) using handle-based Win32 security APIs
 /// (`CreateFileW` with `FILE_FLAG_OPEN_REPARSE_POINT` + `GetSecurityInfo` + `SetSecurityInfo`).
-///
-/// Security invariants:
-/// - Scoped strictly to an engine directory containing `opencode-browser-engine.exe` and
-///   `libcef.dll`; never touches parent directories (`<version>`, `browser-engine`, `%LOCALAPPDATA%`).
-/// - Refuses any directory or child that is a reparse point / junction / symlink (TOCTOU-safe via
-///   `FILE_FLAG_OPEN_REPARSE_POINT` + `GetFileInformationByHandle` on the open handle).
-/// - Fails closed on volumes without persistent ACLs (FAT32/exFAT) or permission errors: callers
-///   reject the install or refuse to launch rather than ever falling back to `no_sandbox`.
-/// - Read-only fast path on subsequent launches: opens `dir` with `READ_CONTROL` only and returns
-///   `Ok(())` without writing NTFS metadata when both ACEs are already present.
 #[cfg(windows)]
 #[allow(unsafe_code)]
 pub(crate) fn grant_sandbox_rx(dir: &Path) -> std::io::Result<()> {
@@ -134,9 +118,17 @@ pub(crate) fn grant_sandbox_rx(dir: &Path) -> std::io::Result<()> {
         fn drop(&mut self) {
             if !self.0.is_invalid() && !self.0.0.is_null() {
                 // SAFETY: `self.0` is an owned Win32 handle from `CreateFileW`.
-                unsafe {
-                    let _ = CloseHandle(self.0);
-                }
+                unsafe { let _ = CloseHandle(self.0); }
+            }
+        }
+    }
+
+    struct OwnedLocal(*mut core::ffi::c_void);
+    impl Drop for OwnedLocal {
+        fn drop(&mut self) {
+            if !self.0.is_null() {
+                // SAFETY: allocated by Win32 `LocalAlloc`-family security APIs.
+                unsafe { let _ = LocalFree(Some(HLOCAL(self.0))); }
             }
         }
     }
@@ -145,12 +137,7 @@ pub(crate) fn grant_sandbox_rx(dir: &Path) -> std::io::Result<()> {
     impl Drop for OwnedSids {
         fn drop(&mut self) {
             for psid in self.0.drain(..) {
-                if !psid.0.is_null() {
-                    // SAFETY: allocated by `ConvertStringSidToSidW`.
-                    unsafe {
-                        let _ = LocalFree(Some(HLOCAL(psid.0)));
-                    }
-                }
+                drop(OwnedLocal(psid.0));
             }
         }
     }
@@ -173,9 +160,8 @@ pub(crate) fn grant_sandbox_rx(dir: &Path) -> std::io::Result<()> {
         let owned = OwnedHandle(raw);
         let mut info = BY_HANDLE_FILE_INFORMATION::default();
         // SAFETY: `owned.0` is a valid open handle.
-        unsafe { GetFileInformationByHandle(owned.0, &mut info) }.map_err(|e| {
-            std::io::Error::other(format!("inspect {}: {e}", path.display()))
-        })?;
+        unsafe { GetFileInformationByHandle(owned.0, &mut info) }
+            .map_err(|e| std::io::Error::other(format!("inspect {}: {e}", path.display())))?;
         if (info.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT.0) != 0 {
             return Err(std::io::Error::new(
                 std::io::ErrorKind::PermissionDenied,
@@ -183,9 +169,7 @@ pub(crate) fn grant_sandbox_rx(dir: &Path) -> std::io::Result<()> {
             ));
         }
         let is_dir = (info.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY.0) != 0;
-        if let Some(want_dir) = expect_dir
-            && is_dir != want_dir
-        {
+        if let Some(want_dir) = expect_dir && is_dir != want_dir {
             return Err(std::io::Error::new(
                 std::io::ErrorKind::InvalidInput,
                 format!("unexpected file type for {}", path.display()),
@@ -194,11 +178,22 @@ pub(crate) fn grant_sandbox_rx(dir: &Path) -> std::io::Result<()> {
         Ok((owned, is_dir))
     };
 
-    // Fast path: open `dir` with `FILE_FLAG_OPEN_REPARSE_POINT` BEFORE inspecting any child,
-    // so a planted junction at `dir` is rejected before any path resolution under it.
+    let read_dacl = |handle: HANDLE| -> std::io::Result<(*mut ACL, OwnedLocal)> {
+        let mut dacl: *mut ACL = std::ptr::null_mut();
+        let mut sd = PSECURITY_DESCRIPTOR::default();
+        // SAFETY: `handle` is open with `READ_CONTROL`; `sd` is owned by the returned `OwnedLocal`.
+        let rc = unsafe {
+            GetSecurityInfo(handle, SE_FILE_OBJECT, DACL_SECURITY_INFORMATION, None, None, Some(&mut dacl), None, Some(&mut sd))
+        };
+        if rc.0 != 0 {
+            return Err(std::io::Error::from_raw_os_error(rc.0 as i32));
+        }
+        Ok((dacl, OwnedLocal(sd.0)))
+    };
+
+    // Fast path: open `dir` with `FILE_FLAG_OPEN_REPARSE_POINT` BEFORE inspecting any child.
     let (ro_handle, _) = open_no_reparse(dir, READ_CONTROL.0, Some(true))?;
-    // Guardrail: never touch a folder that isn't an engine bundle or CEF runtime directory
-    // (full bundle has `libcef.dll` + `opencode-browser-engine.exe`; CEF-only cache has `libcef.dll` + `dxcompiler.dll`).
+    // Guardrail: never touch a folder that isn't an engine bundle or CEF runtime directory.
     let _ = open_no_reparse(&dir.join("libcef.dll"), READ_CONTROL.0, Some(false))?;
     if open_no_reparse(&dir.join("opencode-browser-engine.exe"), READ_CONTROL.0, Some(false)).is_err() {
         let _ = open_no_reparse(&dir.join("dxcompiler.dll"), READ_CONTROL.0, Some(false))?;
@@ -219,9 +214,8 @@ pub(crate) fn grant_sandbox_rx(dir: &Path) -> std::io::Result<()> {
         let sid_wide: Vec<u16> = sid_str.encode_utf16().chain(std::iter::once(0)).collect();
         let mut psid = PSID::default();
         // SAFETY: well-known SID string; freed by `OwnedSids::drop`.
-        unsafe { ConvertStringSidToSidW(PCWSTR(sid_wide.as_ptr()), &mut psid) }.map_err(|e| {
-            std::io::Error::other(format!("convert SID {sid_str}: {e}"))
-        })?;
+        unsafe { ConvertStringSidToSidW(PCWSTR(sid_wide.as_ptr()), &mut psid) }
+            .map_err(|e| std::io::Error::other(format!("convert SID {sid_str}: {e}")))?;
         if psid.0.is_null() {
             return Err(std::io::Error::other(format!("null SID for {sid_str}")));
         }
@@ -232,32 +226,14 @@ pub(crate) fn grant_sandbox_rx(dir: &Path) -> std::io::Result<()> {
     let dir_inherit = OBJECT_INHERIT_ACE | CONTAINER_INHERIT_ACE;
 
     let missing_sids = |handle: HANDLE, need_inherit: bool| -> std::io::Result<Vec<PSID>> {
-        let mut old_dacl: *mut ACL = std::ptr::null_mut();
-        let mut sd = PSECURITY_DESCRIPTOR::default();
-        // SAFETY: `handle` is open with `READ_CONTROL`; `sd` is freed before returning.
-        let rc = unsafe {
-            GetSecurityInfo(
-                handle,
-                SE_FILE_OBJECT,
-                DACL_SECURITY_INFORMATION,
-                None,
-                None,
-                Some(&mut old_dacl),
-                None,
-                Some(&mut sd),
-            )
-        };
-        if rc.0 != 0 {
-            return Err(std::io::Error::from_raw_os_error(rc.0 as i32));
-        }
+        let (old_dacl, _sd) = read_dacl(handle)?;
         let mut missing = sids.0.clone();
         if !old_dacl.is_null() {
             let mut count = 0u32;
             let mut existing: *mut EXPLICIT_ACCESS_W = std::ptr::null_mut();
-            // SAFETY: `old_dacl` is owned by `sd`; `existing` freed immediately below.
-            if unsafe { GetExplicitEntriesFromAclW(old_dacl, &mut count, &mut existing) }.0 == 0
-                && !existing.is_null()
-            {
+            // SAFETY: `old_dacl` is owned by `_sd`; `existing` freed by `_existing`.
+            if unsafe { GetExplicitEntriesFromAclW(old_dacl, &mut count, &mut existing) }.0 == 0 && !existing.is_null() {
+                let _existing = OwnedLocal(existing.cast());
                 // SAFETY: `GetExplicitEntriesFromAclW` initializes `count` entries.
                 let slice = unsafe { std::slice::from_raw_parts(existing, count as usize) };
                 missing.retain(|&want| {
@@ -270,16 +246,6 @@ pub(crate) fn grant_sandbox_rx(dir: &Path) -> std::io::Result<()> {
                             && unsafe { EqualSid(PSID(e.Trustee.ptstrName.0.cast()), want) }.is_ok()
                     })
                 });
-                // SAFETY: allocated by `GetExplicitEntriesFromAclW`.
-                unsafe {
-                    let _ = LocalFree(Some(HLOCAL(existing.cast())));
-                }
-            }
-        }
-        if !sd.0.is_null() {
-            // SAFETY: allocated by `GetSecurityInfo`.
-            unsafe {
-                let _ = LocalFree(Some(HLOCAL(sd.0)));
             }
         }
         Ok(missing)
@@ -291,24 +257,7 @@ pub(crate) fn grant_sandbox_rx(dir: &Path) -> std::io::Result<()> {
     drop(ro_handle);
 
     let grant_on_handle = |handle: HANDLE, is_dir: bool| -> std::io::Result<()> {
-        let mut old_dacl: *mut ACL = std::ptr::null_mut();
-        let mut sd = PSECURITY_DESCRIPTOR::default();
-        // SAFETY: `handle` is open with `READ_CONTROL | WRITE_DAC`.
-        let rc = unsafe {
-            GetSecurityInfo(
-                handle,
-                SE_FILE_OBJECT,
-                DACL_SECURITY_INFORMATION,
-                None,
-                None,
-                Some(&mut old_dacl),
-                None,
-                Some(&mut sd),
-            )
-        };
-        if rc.0 != 0 {
-            return Err(std::io::Error::from_raw_os_error(rc.0 as i32));
-        }
+        let (old_dacl, _sd) = read_dacl(handle)?;
         let inherit = if is_dir { dir_inherit } else { Default::default() };
         let entries: Vec<EXPLICIT_ACCESS_W> = sids
             .0
@@ -327,43 +276,20 @@ pub(crate) fn grant_sandbox_rx(dir: &Path) -> std::io::Result<()> {
             })
             .collect();
         let mut new_dacl: *mut ACL = std::ptr::null_mut();
-        // SAFETY: `entries` and `old_dacl` are valid for this call; `new_dacl` freed below.
+        // SAFETY: `entries` and `old_dacl` are valid for this call; `new_dacl` freed by `_new_dacl`.
         let acl_rc = unsafe { SetEntriesInAclW(Some(&entries), Some(old_dacl), &mut new_dacl) };
-        let set_res = if acl_rc.0 != 0 || new_dacl.is_null() {
-            Err(std::io::Error::from_raw_os_error(acl_rc.0 as i32))
-        } else {
-            // SAFETY: handle-based DACL update cannot be redirected by path-swap races.
-            let set_rc = unsafe {
-                SetSecurityInfo(
-                    handle,
-                    SE_FILE_OBJECT,
-                    DACL_SECURITY_INFORMATION,
-                    None,
-                    None,
-                    Some(new_dacl),
-                    None,
-                )
-            };
-            // SAFETY: allocated by `SetEntriesInAclW`.
-            unsafe {
-                let _ = LocalFree(Some(HLOCAL(new_dacl.cast())));
-            }
-            if set_rc.0 == 0 {
-                Ok(())
-            } else {
-                Err(std::io::Error::from_raw_os_error(set_rc.0 as i32))
-            }
-        };
-        if !sd.0.is_null() {
-            // SAFETY: allocated by `GetSecurityInfo`.
-            unsafe {
-                let _ = LocalFree(Some(HLOCAL(sd.0)));
-            }
+        if acl_rc.0 != 0 || new_dacl.is_null() {
+            return Err(std::io::Error::from_raw_os_error(acl_rc.0 as i32));
         }
-        set_res
+        let _new_dacl = OwnedLocal(new_dacl.cast());
+        // SAFETY: handle-based DACL update cannot be redirected by path-swap races.
+        let set_rc = unsafe {
+            SetSecurityInfo(handle, SE_FILE_OBJECT, DACL_SECURITY_INFORMATION, None, None, Some(new_dacl), None)
+        };
+        if set_rc.0 == 0 { Ok(()) } else { Err(std::io::Error::from_raw_os_error(set_rc.0 as i32)) }
     };
 
-    // Apply handle-based ACL on `dir` and all direct children (never following reparse points).
+    // Apply handle-based ACL on `dir` and all descendants (never following reparse points).
     let mut stack: Vec<(PathBuf, usize)> = vec![(dir.to_path_buf(), 0)];
     while let Some((cur, depth)) = stack.pop() {
         if depth > MAX_DEPTH {
@@ -372,26 +298,19 @@ pub(crate) fn grant_sandbox_rx(dir: &Path) -> std::io::Result<()> {
                 format!("engine directory nesting exceeds limit at {}", cur.display()),
             ));
         }
-        let is_dir = if depth > 0 {
+        let (is_dir, needs_grant) = if depth > 0 {
             let (ro, is_dir) = open_no_reparse(&cur, READ_CONTROL.0, None)?;
-            let needs_grant = !missing_sids(ro.0, is_dir)?.is_empty();
-            drop(ro);
-            if needs_grant {
-                let (handle, is_dir) = open_no_reparse(&cur, (READ_CONTROL | WRITE_DAC).0, Some(is_dir))?;
-                grant_on_handle(handle.0, is_dir)?;
-                drop(handle);
-            }
-            is_dir
+            (is_dir, !missing_sids(ro.0, is_dir)?.is_empty())
         } else {
-            let (handle, is_dir) = open_no_reparse(&cur, (READ_CONTROL | WRITE_DAC).0, Some(true))?;
-            grant_on_handle(handle.0, is_dir)?;
-            drop(handle);
-            is_dir
+            (true, true)
         };
+        if needs_grant {
+            let (handle, is_dir) = open_no_reparse(&cur, (READ_CONTROL | WRITE_DAC).0, Some(is_dir))?;
+            grant_on_handle(handle.0, is_dir)?;
+        }
         if is_dir {
             for entry in std::fs::read_dir(&cur)? {
-                let entry = entry?;
-                stack.push((entry.path(), depth + 1));
+                stack.push((entry?.path(), depth + 1));
             }
         }
     }

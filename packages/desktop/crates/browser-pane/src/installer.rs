@@ -6,58 +6,46 @@
 #[cfg(feature = "engine")]
 use std::path::{Path, PathBuf};
 
+#[cfg(feature = "engine")]
+use net_trust::sidecar::{
+    any_reparse_or_symlink, discard_dir_to_trash, is_plain_file, is_storage_full, move_dir_to_trash,
+    scan_dir_versions, sweep_dead_staging_dirs, sweep_stale_part_files,
+};
 use rune::time::Instant;
-
-pub use crate::ended::Ended;
-
 #[cfg(feature = "engine")]
 use sha2::{Digest, Sha256};
+
+pub use crate::ended::Ended;
+#[cfg(feature = "engine")]
+pub(crate) use net_trust::sidecar::{debug_env_os as dev_override, is_reparse_or_symlink};
 
 /// The engine programs this build speaks to: an engine's version is CEF's (`156.0.26`) and this
 /// revision (`156.0.26.1`). Bump it when the app needs an engine built from newer engine code (a
 /// protocol change); a release of a newer CEF with the same revision is an update for every app
 /// that accepts it.
 pub const ENGINE_REVISION: u32 = 44;
-#[cfg(not(any(windows, target_os = "linux")))]
-pub const ENGINE_BUNDLE_NAME: &str = "OpenCode Browser Engine.app";
-#[cfg(not(any(windows, target_os = "linux")))]
-pub const ENGINE_BIN_REL: &str = "Contents/MacOS/opencode-browser-engine";
-#[cfg(any(windows, target_os = "linux"))]
-pub const ENGINE_BUNDLE_NAME: &str = "OpenCode Browser Engine";
-#[cfg(target_os = "linux")]
-pub const ENGINE_BIN_REL: &str = "opencode-browser-engine";
-#[cfg(windows)]
-pub const ENGINE_BIN_REL: &str = "opencode-browser-engine.exe";
-/// Approximate archive size in decimal megabytes, shown before the first download (the index
-/// gives the exact one once it's read): the 156.0.14.1 macOS zip is `128_330_085` bytes.
-#[cfg(not(any(windows, target_os = "linux")))]
-pub const ENGINE_DOWNLOAD_MB: u64 = 128;
-/// Approximate decimal MB of the stripped 156.0.26.1 linux-x64 tar.zst.
-#[cfg(target_os = "linux")]
-pub const ENGINE_DOWNLOAD_MB: u64 = 131;
-/// Approximate archive size in decimal megabytes: `package-windows.ps1`'s x64 archive of
-/// 156.0.26.1 is `141_657_795` bytes.
-#[cfg(windows)]
-pub const ENGINE_DOWNLOAD_MB: u64 = 142;
+pub const ENGINE_BUNDLE_NAME: &str = if cfg!(any(windows, target_os = "linux")) {
+    "OpenCode Browser Engine"
+} else {
+    "OpenCode Browser Engine.app"
+};
+pub const ENGINE_BIN_REL: &str = if cfg!(windows) {
+    "opencode-browser-engine.exe"
+} else if cfg!(target_os = "linux") {
+    "opencode-browser-engine"
+} else {
+    "Contents/MacOS/opencode-browser-engine"
+};
+/// Approximate archive size in decimal megabytes shown before the first download (macOS 128 MB,
+/// Linux 131 MB, Windows 142 MB; the index gives the exact size once read).
+pub const ENGINE_DOWNLOAD_MB: u64 = if cfg!(windows) { 142 } else if cfg!(target_os = "linux") { 131 } else { 128 };
 
 /// The file in a version's folder naming the trust rule that installed it (`source::marker`).
 #[cfg(feature = "engine")]
 pub(crate) const TRUST_MARKER: &str = "trust";
-
 /// The OS named no folder for the app's data (`Fault::Dirs`).
 #[cfg(feature = "engine")]
 pub(crate) const NO_DIRS: &str = "the OS has no folder for the browser's data";
-
-/// A development override from the environment (`OPENCODE_BROWSER_ENGINE_BIN`, `_APP`,
-/// `OPENCODE_BROWSER_SOCKET`): read only in a debug build, as
-/// `source::inputs` reads `_SOURCE` and `_TRUST`, so a variable can't make a shipped app run an
-/// engine past its trust rule (whoever sets one could also pass a headless flag).
-pub(crate) fn dev_override(name: &str) -> Option<std::ffi::OsString> {
-    cfg!(debug_assertions)
-        .then(|| std::env::var_os(name))
-        .flatten()
-        .filter(|v| !v.is_empty())
-}
 
 /// What went wrong getting the engine or keeping it running: each one names its cause and what
 /// the user can do, and the app words it from its catalog (`Display` is the English the logs and
@@ -209,13 +197,12 @@ impl std::fmt::Display for Fault {
 /// drawn and takes input: no request, timer or thread.
 #[derive(Clone, Debug, PartialEq)]
 pub enum EngineStatus {
-    /// This build has no engine for its platform (it is built without the `engine` feature, or
-    /// for a platform without a Unix-socket engine), so the pane never downloads or starts one.
+    /// This build has no engine for its platform (built without the `engine` feature, or without a
+    /// Unix-socket engine), so the pane never downloads or starts one.
     Unsupported,
     /// Not looked for by this host yet: a page that opens (or BrowserHost::prepare) finds out.
     /// The launch's quiet fetch leaves it so: what it installs is found when a page looks.
     Unchecked,
-
     NotInstalled,
     Downloading { downloaded_bytes: u64, total_bytes: Option<u64> },
     /// The archive is in; its hash and signatures are checked and it moves into place.
@@ -229,8 +216,7 @@ pub enum EngineStatus {
     Failed(Failure),
 }
 
-/// Why a download or start failed, and when the background download tries again (`None`: it
-/// waits for Retry).
+/// Why a download or start failed, and when the background download tries again (`None`: waits for Retry).
 #[derive(Clone, Debug, PartialEq)]
 pub struct Failure {
     pub fault: Fault,
@@ -317,12 +303,7 @@ impl std::fmt::Display for Version {
 }
 
 /// Where everything of the engine lives, the third input beside the source and the trust rule:
-/// its state folder holds the installed versions and each app's browser profile, its cache
-/// folder the sockets. The app passes the folders its own data root decides (`set_home`), so a
-/// scratch profile gets a scratch engine and a real install the real one; without it they are
-/// `rune::dirs`' for `co.anomaly.opencode`, shared by every app that shows a browser pane
-/// (`~/Library/Application Support/co.anomaly.opencode` on macOS, `%LOCALAPPDATA%\co.anomaly.opencode`
-/// on Windows).
+/// its state folder holds installed versions and browser profiles, its cache folder the sockets.
 #[cfg(feature = "engine")]
 static HOME: std::sync::OnceLock<rune::dirs::AppDirs> = std::sync::OnceLock::new();
 
@@ -342,17 +323,12 @@ pub fn quit() {
 
 /// The quit's last step, after [`quit`]: waits, half a second at most, until the engine's download
 /// has closed the files it writes, so the process's end has none of them to close (Windows
-/// Defender scans a half-written DLL inside that close, for seconds). False when they are still
-/// open.
+/// Defender scans a half-written DLL inside that close, for seconds). False when still open.
 pub fn quit_wait() -> bool {
     #[cfg(feature = "engine")]
-    {
-        crate::prefetch::Prefetch::global().wait_closed()
-    }
+    return crate::prefetch::Prefetch::global().wait_closed();
     #[cfg(not(feature = "engine"))]
-    {
-        true
-    }
+    true
 }
 
 #[cfg(feature = "engine")]
@@ -388,9 +364,8 @@ pub struct Installed {
     pub bin: PathBuf,
 }
 
-/// The engine to start: `OPENCODE_BROWSER_ENGINE_BIN` (an executable) or
-/// `OPENCODE_BROWSER_ENGINE_APP` (its folder) when set, a development build's own, and otherwise
-/// the newest installed version this build accepts. Reads one folder; call it off the UI thread.
+/// The engine to start: `OPENCODE_BROWSER_ENGINE_BIN` or `OPENCODE_BROWSER_ENGINE_APP` in debug
+/// builds, and otherwise the newest complete, trusted installed version this build accepts.
 #[cfg(feature = "engine")]
 pub fn installed() -> Option<Installed> {
     if let Some(bin) = dev_override("OPENCODE_BROWSER_ENGINE_BIN").map(PathBuf::from).filter(|p| p.is_file()) {
@@ -400,10 +375,6 @@ pub fn installed() -> Option<Installed> {
         return Some(Installed { version: None, bin });
     }
     let root = try_engines_root()?;
-    // Only a complete version installed under a rule this build accepts: a release build never
-    // starts an engine an older build took from the loopback stand-in, one it can't tell the
-    // origin of, or a half-installed folder missing its executable (which must not hide an older
-    // intact version).
     installed_versions(&root)
         .into_iter()
         .filter(|v| {
@@ -420,11 +391,7 @@ pub fn installed() -> Option<Installed> {
 pub(crate) fn is_complete(version_dir: &Path) -> bool {
     let bundle = version_dir.join(ENGINE_BUNDLE_NAME);
     let bin = bin_in(version_dir);
-    if is_reparse_or_symlink(version_dir)
-        || is_reparse_or_symlink(&bundle)
-        || is_reparse_or_symlink(&bin)
-        || !bin.is_file()
-    {
+    if any_reparse_or_symlink(&[version_dir, &bundle]) || !is_plain_file(&bin) {
         return false;
     }
     #[cfg(windows)]
@@ -440,15 +407,14 @@ pub(crate) fn is_complete(version_dir: &Path) -> bool {
     let extras: [&str; 0] = [];
     extras.iter().all(|name| {
         let file = if cfg!(target_os = "macos") { bundle.join(name) } else { bin.with_file_name(name) };
-        !is_reparse_or_symlink(&file) && file.is_file()
+        is_plain_file(&file)
     })
 }
 
 /// The versions with a folder in `root`, accepted by this build or not.
 #[cfg(feature = "engine")]
 pub(crate) fn installed_versions(root: &Path) -> Vec<Version> {
-    let Ok(entries) = std::fs::read_dir(root) else { return Vec::new() };
-    entries.flatten().filter_map(|e| e.file_name().to_str().and_then(Version::parse)).collect()
+    scan_dir_versions(root, Version::parse)
 }
 
 /// The executable inside a version's folder.
@@ -457,40 +423,35 @@ pub(crate) fn bin_in(version_dir: &Path) -> PathBuf {
     version_dir.join(ENGINE_BUNDLE_NAME).join(ENGINE_BIN_REL)
 }
 
-/// Removes every version folder but `keep` and the newest that each other app revision would
-/// start (Linux: keep the current version and the newest other version), and unpacking folders left by an app that quit mid-install (their process is gone, so
-/// another app's install in progress keeps its own). A folder an engine still runs from stays:
-/// it moves aside first, which Windows refuses while its files are open, so nothing in use is
-/// ever half deleted. Reads one folder; call it off the UI thread.
+/// Removes obsolete version folders (keeping `keep`, anything newer, and the newest of each other
+/// revision; Linux keeps `keep` and the newest other version), dead unpacking folders, and unused
+/// cached CEF runtimes. Moves folders aside before removing so running Windows engines stay intact.
 #[cfg(feature = "engine")]
 pub(crate) fn remove_old(root: &Path, keep: Version) {
     let versions = installed_versions(root);
     #[cfg(target_os = "linux")]
-    let other = versions.iter().filter(|&&v| v != keep).max();
+    let candidates: Vec<Version> = {
+        let other = versions.iter().copied().filter(|&v| v != keep).max();
+        versions.iter().copied().filter(|&v| v != keep && Some(v) != other).collect()
+    };
     #[cfg(not(target_os = "linux"))]
-    let newest_of = |revision: u32| versions.iter().filter(|v| v.revision == revision).max().copied();
-    for v in &versions {
-        #[cfg(not(target_os = "linux"))]
-        if *v == keep || (v.revision != keep.revision && newest_of(v.revision) == Some(*v)) || *v > keep {
-            continue;
-        }
-        let dir = root.join(v.to_string());
+    let candidates = net_trust::sidecar::removable_versions(&versions, keep, |v| v.revision);
+    for v in candidates {
+        let name = v.to_string();
+        let dir = root.join(&name);
         if is_reparse_or_symlink(&dir) {
             continue;
         }
         #[cfg(target_os = "linux")]
         let _executables = {
-            if Some(v) == other || *v == keep { continue; }
             let bin = bin_in(&dir);
-            // Linux denies a write-open on a running ELF (ETXTBSY), and denies exec while a
-            // write descriptor is held. Hold both through removal; this covers older engines
-            // too, even when launched directly or by an app that has since exited.
+            // Linux denies write-open on a running ELF (ETXTBSY) and exec while held open.
             let open = |path| std::fs::OpenOptions::new().write(true).open(path);
             let Ok(main) = open(bin.clone()) else { continue };
             let Ok(helper) = open(bin.with_file_name("opencode-browser-engine-helper")) else { continue };
             (main, helper)
         };
-        move_to_trash(root, &dir, *v);
+        move_dir_to_trash(root, &dir, &name);
     }
     sweep_unpacking(root);
     let mut keep_cefs: Vec<[u32; 3]> = installed_versions(root).into_iter().map(|v| v.cef).collect();
@@ -498,88 +459,30 @@ pub(crate) fn remove_old(root: &Path, keep: Version) {
         keep_cefs.push(keep.cef);
     }
     // Also protect CEF versions referenced by any in-flight staging directory or partial download.
-    if let Ok(entries) = std::fs::read_dir(root) {
-        for entry in entries.flatten() {
-            let name = entry.file_name();
-            let Some(name) = name.to_str() else { continue };
-            let in_flight = name.strip_prefix('.').and_then(|n| {
-                n.split_once(".staging-")
-                    .map(|(v, _)| v)
-                    .or_else(|| n.strip_suffix(".part")?.rsplit_once('-').map(|(v, _)| v))
-                    .and_then(Version::parse)
-            });
-            if let Some(v) = in_flight
-                && !keep_cefs.contains(&v.cef)
-            {
-                keep_cefs.push(v.cef);
-            }
+    for v in scan_dir_versions(root, |name| {
+        let n = name.strip_prefix('.')?;
+        n.split_once(".staging-")
+            .map(|(v, _)| v)
+            .or_else(|| n.strip_suffix(".part")?.rsplit_once('-').map(|(v, _)| v))
+            .and_then(Version::parse)
+    }) {
+        if !keep_cefs.contains(&v.cef) {
+            keep_cefs.push(v.cef);
         }
     }
     crate::cef_runtime::remove_unused(root, keep.cef, &keep_cefs);
 }
 
-/// Removes the unpacking and removal folders a process left behind when it quit (or was killed)
-/// mid-way; each one is as large as an engine.
+/// Removes dead unpacking and trash folders left behind by an exited process.
 #[cfg(feature = "engine")]
 pub(crate) fn sweep_unpacking(root: &Path) {
-    let Ok(entries) = std::fs::read_dir(root) else { return };
-    for entry in entries.flatten() {
-        let name = entry.file_name();
-        let Some(name) = name.to_str() else { continue };
-        // `.<version>.staging-<pid>-<n>` and `.<version>.old-<pid>[-<n>]`: the process that made it is gone.
-        let pid = name.strip_prefix('.').and_then(|name| {
-            let (version, pid) = if let Some((version, rest)) = name.split_once(".staging-") {
-                let (pid, seq) = rest.split_once('-')?;
-                seq.parse::<u64>().ok()?;
-                (version, pid)
-            } else {
-                let (version, rest) = name.split_once(".old-")?;
-                let pid = match rest.split_once('-') {
-                    Some((pid, seq)) => {
-                        seq.parse::<u64>().ok()?;
-                        pid
-                    }
-                    None => rest,
-                };
-                (version, pid)
-            };
-            Version::parse(version)?;
-            pid.parse::<u32>().ok()
-        });
-        if pid.is_some_and(|pid| pid != std::process::id() && !crate::background::pid_alive(pid)) {
-            let path = entry.path();
-            if !is_reparse_or_symlink(&path) {
-                std::fs::remove_dir_all(path).ok();
-            }
-        }
-    }
+    sweep_dead_staging_dirs(root, |v| Version::parse(v).is_some(), crate::background::pid_alive);
 }
 
-/// Removes the partial downloads nobody has touched for a day: an earlier version's, left when
-/// the app was updated before its engine arrived, each up to an archive's size. The one a
-/// download writes is locked (`download::Body`), also by another app or an older build beside
-/// this one, and stays; so does a recent one that such a build goes on from at its next try.
+/// Removes partial downloads untouched for 24 hours without disturbing locked active downloads.
 #[cfg(feature = "engine")]
 pub(crate) fn sweep_partials(root: &Path) {
-    const STALE: std::time::Duration = std::time::Duration::from_secs(24 * 60 * 60);
-    let Ok(entries) = std::fs::read_dir(root) else { return };
-    for entry in entries.flatten() {
-        let name = entry.file_name();
-        // `.<version>-<16 hex of the archive's hash>.part`
-        let ours = name.to_str().and_then(|name| name.strip_prefix('.')?.strip_suffix(".part")?.rsplit_once('-')).is_some_and(|(version, hash)| {
-            Version::parse(version).is_some() && hash.len() == 16 && hash.bytes().all(|b| b.is_ascii_hexdigit())
-        });
-        let path = entry.path();
-        let stale = entry.metadata().and_then(|m| m.modified()).is_ok_and(|at| at.elapsed().is_ok_and(|age| age >= STALE));
-        if !ours || !stale || is_reparse_or_symlink(&path) {
-            continue;
-        }
-        let Ok(file) = std::fs::OpenOptions::new().read(true).write(true).open(&path) else { continue };
-        // Removed while the lock is held, so no download starts on it in between.
-        if file.try_lock().is_ok() {
-            std::fs::remove_file(&path).ok();
-        }
-    }
+    sweep_stale_part_files(root, std::time::Duration::from_secs(24 * 60 * 60), |v| Version::parse(v).is_some());
 }
 
 #[cfg(feature = "engine")]
@@ -592,8 +495,7 @@ pub fn try_socket_path() -> Result<PathBuf, &'static str> {
     #[cfg(target_os = "linux")]
     {
         use std::os::unix::fs::DirBuilderExt;
-        // The cache may already be shared with other callers. Create a dedicated socket
-        // directory with private permissions from the outset, and validate it before use.
+        // Dedicated private IPC dir; validate ownership and mode 0700 before use.
         let dir = dirs.cache().join("ipc");
         std::fs::DirBuilder::new().recursive(true).mode(0o700).create(&dir).map_err(|_| "Couldn't create the browser socket directory.")?;
         let dir = dir.canonicalize().map_err(|_| "Couldn't resolve the browser socket directory.")?;
@@ -606,26 +508,28 @@ pub fn try_socket_path() -> Result<PathBuf, &'static str> {
     }
 }
 
-/// The longest path a socket binds: `sun_path` holds 104 bytes on macOS and 108 on Windows, with
-/// the NUL. Past it the engine can't listen and ends while starting. (Linux keeps its path: the
-/// same limit applies there, but nothing has run this on Linux yet.)
+/// Longest path `sun_path` accepts (104 bytes on macOS, 108 on Windows, with NUL).
 #[cfg(all(feature = "engine", not(target_os = "linux")))]
 const SOCKET_PATH_MAX: usize = if cfg!(target_os = "macos") { 103 } else { 107 };
+/// Length of `/s-<16 hex>.sock` appended under the short socket temp dir.
+#[cfg(all(feature = "engine", not(target_os = "linux")))]
+const SHORT_SOCKET_LEAF: usize = 24;
 
-/// `path`, or when it is too long for a socket (a long home folder or `RUNE_DIRS_ROOT`: the
-/// cache's own part of it is about 60 bytes on macOS), `s-<hash of path>.sock` in a folder only
-/// this user can open under the system's short per-user temporary folder. A path that fits stays
-/// where every app and engine before this looked; a long one never worked, so no running engine
-/// is lost. The hash keeps two apps, or one app with two homes, apart.
+/// Returns `path` when it fits `sun_path`, else hashes it into a short private per-user temp dir.
 #[cfg(all(feature = "engine", not(target_os = "linux")))]
 fn fit_socket(path: PathBuf) -> Result<PathBuf, &'static str> {
     const ERR: &str = "Couldn't create the browser socket directory.";
     if path.as_os_str().len() <= SOCKET_PATH_MAX {
         return Ok(path);
     }
-    let digest = Sha256::digest(path.as_os_str().as_encoded_bytes());
-    let hash: String = digest[..8].iter().map(|b| format!("{b:02x}")).collect();
-    let dir = short_socket_dir();
+    let hash = hex_sha256_prefix(path.as_os_str().as_encoded_bytes(), 8);
+    let tmp = std::env::temp_dir();
+    let candidate = tmp.join("opencode-browser");
+    let dir = if candidate.as_os_str().len() + SHORT_SOCKET_LEAF <= SOCKET_PATH_MAX {
+        candidate
+    } else {
+        short_socket_dir(&tmp)
+    };
     create_private_dir(&dir).map_err(|_| ERR)?;
     let short = dir.join(format!("s-{hash}.sock"));
     if short.as_os_str().len() > SOCKET_PATH_MAX {
@@ -634,60 +538,37 @@ fn fit_socket(path: PathBuf) -> Result<PathBuf, &'static str> {
     Ok(short)
 }
 
-/// macOS: `TMPDIR` (the system's per-user `/var/folders/…/T`, private to the user and about 50
-/// bytes, unless it was moved), or when that is too long too, the folder the system names.
+/// macOS fallback when `TMPDIR` is too long: system per-user temp dir via `confstr`.
 #[cfg(all(feature = "engine", target_os = "macos"))]
 #[allow(unsafe_code)]
-fn short_socket_dir() -> PathBuf {
+fn short_socket_dir(tmp: &Path) -> PathBuf {
     use std::os::unix::ffi::OsStrExt;
-    // `/s-<16 hex>.sock` inside `opencode-browser`.
-    const LEAF: usize = 24;
-    let tmp = std::env::temp_dir();
-    let candidate = tmp.join("opencode-browser");
-    if candidate.as_os_str().len() + LEAF <= SOCKET_PATH_MAX {
-        return candidate;
-    }
     let mut buf = [0u8; 1024];
-    // SAFETY: confstr writes at most `buf.len()` bytes, NUL included, and returns the length the
-    // whole value needs (0 on failure).
+    // SAFETY: confstr writes at most `buf.len()` bytes (NUL included) and returns needed size (0 on failure).
     let n = unsafe { libc::confstr(libc::_CS_DARWIN_USER_TEMP_DIR, buf.as_mut_ptr().cast(), buf.len()) };
-    let base = if n > 1 && n <= buf.len() { PathBuf::from(std::ffi::OsStr::from_bytes(&buf[..n - 1])) } else { tmp };
+    let base = if n > 1 && n <= buf.len() { PathBuf::from(std::ffi::OsStr::from_bytes(&buf[..n - 1])) } else { tmp.to_path_buf() };
     base.join("opencode-browser")
 }
 
-/// Windows: the user's own temporary folder, or when its path is too long (a long user folder name,
-/// or a short one in a script whose UTF-8 bytes add up: Cyrillic, CJK), the same folder by its 8.3
-/// name where the volume keeps them, or a short folder only this user can open (`private_dir`)
-/// where it doesn't. Without them such a user had no browser at all: "Couldn't create the browser
-/// socket directory."
+/// Windows fallback when `%TEMP%` is too long: 8.3 short path, or a private short directory.
 #[cfg(all(feature = "engine", windows))]
 #[allow(unsafe_code)]
-fn short_socket_dir() -> PathBuf {
+fn short_socket_dir(tmp: &Path) -> PathBuf {
     use std::os::windows::ffi::{OsStrExt, OsStringExt};
-    // `\s-<16 hex>.sock` inside `opencode-browser`.
-    const LEAF: usize = 24;
-    let tmp = std::env::temp_dir();
-    let candidate = tmp.join("opencode-browser");
-    if candidate.as_os_str().len() + LEAF <= SOCKET_PATH_MAX {
-        return candidate;
-    }
     let wide: Vec<u16> = tmp.as_os_str().encode_wide().chain(Some(0)).collect();
     let mut buf = [0u16; 1024];
-    // SAFETY: `wide` is a NUL-terminated path that outlives the call; the call writes at most
-    // `buf.len()` units, NUL included, and returns the length written without it (0 on failure, or
-    // the size it needs when `buf` is too small).
+    // SAFETY: `wide` is NUL-terminated; `GetShortPathNameW` writes at most `buf.len()` UTF-16 units.
     let n = unsafe { windows::Win32::Storage::FileSystem::GetShortPathNameW(windows::core::PCWSTR(wide.as_ptr()), Some(&mut buf)) } as usize;
-    let base = if n > 0 && n < buf.len() { PathBuf::from(std::ffi::OsString::from_wide(&buf[..n])) } else { tmp };
+    let base = if n > 0 && n < buf.len() { PathBuf::from(std::ffi::OsString::from_wide(&buf[..n])) } else { tmp.to_path_buf() };
     let short = base.join("opencode-browser");
-    if short.as_os_str().len() + LEAF <= SOCKET_PATH_MAX {
+    if short.as_os_str().len() + SHORT_SOCKET_LEAF <= SOCKET_PATH_MAX {
         return short;
     }
-    // No 8.3 name either (8.3 off, ReFS, a Dev Drive): a short folder only this user can open.
+    // No 8.3 name either (8.3 off, ReFS, Dev Drive): a short folder only this user can open.
     crate::private_dir::private_short_dir().unwrap_or(short)
 }
 
-/// The engine chmods its socket's parent. On Linux, only pass an override in an already private
-/// directory, using a path that another user can't replace between this check and spawn.
+/// Validates a custom socket path (on Linux, requires an existing owned 0700 private directory).
 #[cfg(feature = "engine")]
 pub(crate) fn custom_socket(path: &Path) -> Result<PathBuf, &'static str> {
     #[cfg(target_os = "linux")]
@@ -720,8 +601,7 @@ pub(crate) fn custom_socket(path: &Path) -> Result<PathBuf, &'static str> {
     Ok(path.to_owned())
 }
 
-/// The engine serves one app at a time: the last to connect takes every frame and tab update,
-/// and every app numbers its tabs from 1. So each app (by executable path) runs its own engine.
+/// Per-executable socket file name so each app installation runs its own sidecar.
 #[cfg(feature = "engine")]
 pub fn socket_name_for(exe: &Path, uid: u32) -> String {
     format!("browser-{uid}-{}.sock", exe_tag(exe))
@@ -736,11 +616,15 @@ fn socket_name() -> String {
     socket_name_for(&std::env::current_exe().unwrap_or_default(), uid)
 }
 
+#[cfg(feature = "engine")]
+fn hex_sha256_prefix(bytes: &[u8], n: usize) -> String {
+    Sha256::digest(bytes)[..n].iter().map(|b| format!("{b:02x}")).collect()
+}
+
 /// Eight hex digits of the executable path's hash, pairing an app's socket with its profile.
 #[cfg(feature = "engine")]
 pub(crate) fn exe_tag(exe: &Path) -> String {
-    let digest = Sha256::digest(exe.as_os_str().as_encoded_bytes());
-    digest[..4].iter().map(|b| format!("{b:02x}")).collect()
+    hex_sha256_prefix(exe.as_os_str().as_encoded_bytes(), 4)
 }
 
 #[cfg(all(feature = "engine", not(target_os = "linux")))]
@@ -754,46 +638,14 @@ fn create_private_dir(dir: &Path) -> std::io::Result<()> {
     Ok(())
 }
 
-/// A failed write's fault: no space left, or the OS's words for what else went wrong (access
-/// denied, a path too long, a file held open).
+/// A failed write's fault: disk full or the OS's error message.
 #[cfg(feature = "engine")]
 pub(crate) fn err_write(err: &std::io::Error) -> Fault {
-    // ERROR_HANDLE_DISK_FULL, ERROR_DISK_FULL on Windows; ENOSPC, EDQUOT elsewhere.
-    #[cfg(windows)]
-    let full = matches!(err.raw_os_error(), Some(39 | 112));
-    #[cfg(unix)]
-    let full = matches!(err.raw_os_error(), Some(libc::ENOSPC | libc::EDQUOT));
-    if full || err.kind() == std::io::ErrorKind::StorageFull { Fault::DiskFull } else { Fault::Write(err.to_string()) }
+    if is_storage_full(err) { Fault::DiskFull } else { Fault::Write(err.to_string()) }
 }
 
-#[cfg(feature = "engine")]
-pub(crate) use net_trust::sidecar::is_reparse_or_symlink;
-
-#[cfg(feature = "engine")]
-static DISCARD_SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
-
-#[cfg(feature = "engine")]
-fn move_to_trash(root: &Path, dir: &Path, version: Version) {
-    let seq = DISCARD_SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-    let trash = root.join(format!(".{version}.old-{}-{seq}", std::process::id()));
-    if std::fs::rename(dir, &trash).is_ok() {
-        std::fs::remove_dir_all(&trash).ok();
-    }
-}
-
-/// Removes an installed version whose files are damaged or incomplete, so the next start downloads
-/// it again. Never follows symlinks or Windows junctions. A folder an engine still runs from stays
-/// (Windows refuses the move while its files are open).
+/// Removes a damaged or incomplete version safely without following symlinks or Windows junctions.
 #[cfg(feature = "engine")]
 pub(crate) fn discard(root: &Path, version: Version) {
-    let dir = root.join(version.to_string());
-    let Ok(meta) = std::fs::symlink_metadata(&dir) else { return };
-    if is_reparse_or_symlink(&dir) {
-        return;
-    }
-    if !meta.is_dir() {
-        std::fs::remove_file(&dir).ok();
-        return;
-    }
-    move_to_trash(root, &dir, version);
+    discard_dir_to_trash(root, &version.to_string());
 }

@@ -1,8 +1,10 @@
-//! Shared release-source, trust-policy, URL resolution, and stall-watched HTTP download helpers
-//! for on-demand sidecar engines (`browser-pane` and `opencode-feature-office`).
+//! Shared release-source, trust-policy, URL resolution, staging/trash cleanup, and stall-watched
+//! HTTP download helpers for on-demand sidecar engines (`browser-pane` and `opencode-feature-office`).
 
+use std::ffi::OsString;
 use std::io::{ErrorKind, Read};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, sync_channel};
 use std::time::Duration;
 
@@ -12,6 +14,8 @@ pub const STALL_TIMEOUT: Duration = Duration::from_secs(25);
 pub const BODY_LIMIT: Duration = Duration::from_secs(60 * 60);
 /// Maximum sidecar release-index manifest size read into memory (1 MiB).
 pub const MAX_INDEX_BYTES: u64 = 1 << 20;
+
+static TRASH_SEQ: AtomicU64 = AtomicU64::new(1);
 
 /// How a sidecar archive earns its install.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -54,6 +58,12 @@ impl SidecarTrust {
         }
     }
 
+    /// Whether the trust marker file `marker_name` inside `dir` satisfies this build's trust rule.
+    pub fn accepts_dir(&self, dir: &Path, marker_name: &str) -> bool {
+        let marker = std::fs::read_to_string(dir.join(marker_name)).ok();
+        self.accepts_marker(marker.as_deref())
+    }
+
     /// Normalizes `raw_sha256` to lowercase and verifies 64 ASCII hex digits plus trust rules.
     pub fn validate_sha256(&self, raw_sha256: &str) -> Option<String> {
         let sha256 = raw_sha256.to_ascii_lowercase();
@@ -69,6 +79,23 @@ impl SidecarTrust {
             Self::Sha256(_) | Self::Publisher(_) => url.starts_with("https://") || is_local_source(url),
         }
     }
+}
+
+/// Reads a non-empty environment override in debug builds only so release builds never bypass trust.
+pub fn debug_env_os(name: &str) -> Option<OsString> {
+    cfg!(debug_assertions).then(|| std::env::var_os(name)).flatten().filter(|v| !v.is_empty())
+}
+
+/// Reads a UTF-8 environment override (including empty string) in debug builds only.
+pub fn debug_env_string(name: &str) -> Option<String> {
+    cfg!(debug_assertions).then(|| std::env::var_os(name)).flatten().and_then(|v| v.into_string().ok())
+}
+
+/// Parses a three-part dotted version string (`X.Y.Z`).
+pub fn parse_three_part_version(s: &str) -> Option<[u32; 3]> {
+    let mut parts = s.trim().split('.').map(|p| p.parse::<u32>().ok());
+    let ver = [parts.next()??, parts.next()??, parts.next()??];
+    parts.next().is_none().then_some(ver)
 }
 
 /// Whether `url` is a `file:` URL or plain `http://` targeting loopback.
@@ -141,6 +168,138 @@ pub fn is_reparse_or_symlink(path: &Path) -> bool {
     }
     #[cfg(not(windows))]
     false
+}
+
+/// True when any path in `paths` is a symlink or Windows reparse point.
+pub fn any_reparse_or_symlink(paths: &[&Path]) -> bool {
+    paths.iter().any(|p| is_reparse_or_symlink(p))
+}
+
+/// True when `path` is a regular file and not a symlink or Windows reparse point.
+pub fn is_plain_file(path: &Path) -> bool {
+    !is_reparse_or_symlink(path) && path.is_file()
+}
+
+/// Whether an I/O write error indicates a full disk or exceeded quota.
+pub fn is_storage_full(err: &std::io::Error) -> bool {
+    // ERROR_HANDLE_DISK_FULL (39), ERROR_DISK_FULL (112); ENOSPC (28), EDQUOT (69 macOS / 122 Linux).
+    #[cfg(windows)]
+    let full = matches!(err.raw_os_error(), Some(39 | 112));
+    #[cfg(target_os = "macos")]
+    let full = matches!(err.raw_os_error(), Some(28 | 69));
+    #[cfg(target_os = "linux")]
+    let full = matches!(err.raw_os_error(), Some(28 | 122));
+    #[cfg(not(any(windows, target_os = "macos", target_os = "linux")))]
+    let full = false;
+    full || err.kind() == ErrorKind::StorageFull
+}
+
+/// Lists direct child entries in `root` whose UTF-8 file name parses via `parse`.
+pub fn scan_dir_versions<T>(root: &Path, parse: impl Fn(&str) -> Option<T>) -> Vec<T> {
+    let Ok(entries) = std::fs::read_dir(root) else { return Vec::new() };
+    entries.flatten().filter_map(|e| e.file_name().to_str().and_then(&parse)).collect()
+}
+
+/// Versions in `versions` eligible for removal while retaining `keep`, anything newer than `keep`,
+/// and the newest installed version of every other revision.
+pub fn removable_versions<V: Copy + Ord>(versions: &[V], keep: V, rev: impl Fn(V) -> u32) -> Vec<V> {
+    let keep_rev = rev(keep);
+    versions
+        .iter()
+        .copied()
+        .filter(|&v| {
+            let r = rev(v);
+            v < keep && (r == keep_rev || versions.iter().copied().filter(|&o| rev(o) == r).max() != Some(v))
+        })
+        .collect()
+}
+
+/// Moves `dir` aside to `root/.<name>.old-<pid>-<seq>` and deletes it. Windows refuses the rename
+/// while files inside are open, leaving any running sidecar intact.
+pub fn move_dir_to_trash(root: &Path, dir: &Path, name: &str) {
+    let seq = TRASH_SEQ.fetch_add(1, Ordering::Relaxed);
+    let trash = root.join(format!(".{name}.old-{}-{seq}", std::process::id()));
+    if std::fs::rename(dir, &trash).is_ok() {
+        std::fs::remove_dir_all(&trash).ok();
+    }
+}
+
+/// Removes `root/<name>` safely without following symlinks or Windows junctions.
+pub fn discard_dir_to_trash(root: &Path, name: &str) {
+    let dir = root.join(name);
+    let Ok(meta) = std::fs::symlink_metadata(&dir) else { return };
+    if is_reparse_or_symlink(&dir) {
+        return;
+    }
+    if !meta.is_dir() {
+        std::fs::remove_file(&dir).ok();
+        return;
+    }
+    move_dir_to_trash(root, &dir, name);
+}
+
+/// Removes dead `.<ver>.staging-<pid>-<seq>` and `.<ver>.old-<pid>[-<seq>]` folders under `root`
+/// whose owning process has exited. Never follows symlinks or Windows junctions.
+pub fn sweep_dead_staging_dirs(root: &Path, valid_ver: impl Fn(&str) -> bool, pid_alive: impl Fn(u32) -> bool) {
+    let Ok(entries) = std::fs::read_dir(root) else { return };
+    for entry in entries.flatten() {
+        let name = entry.file_name();
+        let Some(name) = name.to_str() else { continue };
+        let pid = name.strip_prefix('.').and_then(|name| {
+            let (ver, pid) = if let Some((ver, rest)) = name.split_once(".staging-") {
+                let (pid, seq) = rest.split_once('-')?;
+                seq.parse::<u64>().ok()?;
+                (ver, pid)
+            } else {
+                let (ver, rest) = name.split_once(".old-")?;
+                let pid = match rest.split_once('-') {
+                    Some((pid, seq)) => {
+                        seq.parse::<u64>().ok()?;
+                        pid
+                    }
+                    None => rest,
+                };
+                (ver, pid)
+            };
+            valid_ver(ver).then_some(())?;
+            pid.parse::<u32>().ok()
+        });
+        if pid.is_some_and(|pid| pid != std::process::id() && !pid_alive(pid)) {
+            let path = entry.path();
+            if !is_reparse_or_symlink(&path) {
+                std::fs::remove_dir_all(path).ok();
+            }
+        }
+    }
+}
+
+/// Removes stale partial downloads (`.<ver>-<16 hex>.part`) older than `max_age` under `root`.
+/// Holds an exclusive file lock while unlinking so active downloads in other processes stay safe,
+/// and never follows symlinks or Windows junctions.
+pub fn sweep_stale_part_files(root: &Path, max_age: Duration, valid_ver: impl Fn(&str) -> bool) {
+    let Ok(entries) = std::fs::read_dir(root) else { return };
+    for entry in entries.flatten() {
+        let name = entry.file_name();
+        let ours = name
+            .to_str()
+            .and_then(|name| name.strip_prefix('.')?.strip_suffix(".part")?.rsplit_once('-'))
+            .is_some_and(|(ver, hash)| {
+                valid_ver(ver) && hash.len() == 16 && hash.bytes().all(|b| b.is_ascii_hexdigit())
+            });
+        let path = entry.path();
+        let stale = entry
+            .metadata()
+            .and_then(|m| m.modified())
+            .is_ok_and(|at| at.elapsed().is_ok_and(|age| age >= max_age));
+        if !ours || !stale || is_reparse_or_symlink(&path) {
+            continue;
+        }
+        let Ok(file) = std::fs::OpenOptions::new().read(true).write(true).open(&path) else { continue };
+        // Removed while the lock is held, so no download starts on it in between.
+        if file.try_lock().is_ok() {
+            std::fs::remove_file(&path).ok();
+        }
+    }
 }
 
 /// HTTP statuses that mean a proxy, filter, or server refused the download.
@@ -243,13 +402,15 @@ pub enum ReadChunk { Bytes(Vec<u8>), Eof, Timeout, Error(Option<std::io::Error>)
 /// One slice outcome from [`WatchedReader::read_slice`].
 pub enum ReadSlice { Bytes(usize), Silent(Duration), Failed }
 
+/// Explicit reader stream state: active channel with buffered slice or EOF-terminated.
+enum ReaderState {
+    Open { chunks: Receiver<std::io::Result<Vec<u8>>>, held: Vec<u8>, at: usize, silent: Duration },
+    Ended,
+}
+
 /// Reads an HTTP body on a dedicated thread over a bounded 4-slot queue for per-read stall checks.
 pub struct WatchedReader {
-    chunks: Receiver<std::io::Result<Vec<u8>>>,
-    held: Vec<u8>,
-    at: usize,
-    silent: Duration,
-    ended: bool,
+    state: ReaderState,
 }
 
 impl WatchedReader {
@@ -268,39 +429,47 @@ impl WatchedReader {
                 Err(err) => { tx.send(Err(err)).ok(); break; }
             }
         })?;
-        Ok(Self { chunks, held: Vec::new(), at: 0, silent: Duration::ZERO, ended: false })
+        Ok(Self { state: ReaderState::Open { chunks, held: Vec::new(), at: 0, silent: Duration::ZERO } })
     }
 
     /// Waits up to `wait` for the next whole chunk from the reader thread.
     pub fn next_chunk(&mut self, wait: Duration) -> ReadChunk {
-        if self.ended {
+        let ReaderState::Open { chunks, silent, .. } = &mut self.state else {
             return ReadChunk::Eof;
-        }
-        match self.chunks.recv_timeout(wait) {
-            Ok(Ok(chunk)) if chunk.is_empty() => { self.ended = true; self.silent = Duration::ZERO; ReadChunk::Eof }
-            Ok(Ok(chunk)) => { self.silent = Duration::ZERO; ReadChunk::Bytes(chunk) }
+        };
+        match chunks.recv_timeout(wait) {
+            Ok(Ok(chunk)) if chunk.is_empty() => { self.state = ReaderState::Ended; ReadChunk::Eof }
+            Ok(Ok(chunk)) => { *silent = Duration::ZERO; ReadChunk::Bytes(chunk) }
             Ok(Err(e)) => ReadChunk::Error(Some(e)),
             Err(RecvTimeoutError::Disconnected) => ReadChunk::Error(None),
-            Err(RecvTimeoutError::Timeout) => { self.silent += wait; ReadChunk::Timeout }
+            Err(RecvTimeoutError::Timeout) => { *silent += wait; ReadChunk::Timeout }
         }
     }
 
     /// Fills `buf` from buffered or newly arrived bytes, waiting at most `wait`.
     pub fn read_slice(&mut self, buf: &mut [u8], wait: Duration) -> ReadSlice {
-        if self.ended {
-            return ReadSlice::Bytes(0);
-        }
-        if self.at == self.held.len() {
+        if let ReaderState::Open { held, at, .. } = &self.state
+            && *at == held.len()
+        {
             match self.next_chunk(wait) {
-                ReadChunk::Bytes(chunk) => { self.held = chunk; self.at = 0; }
+                ReadChunk::Bytes(chunk) => {
+                    if let ReaderState::Open { held, at, .. } = &mut self.state {
+                        *held = chunk;
+                        *at = 0;
+                    }
+                }
                 ReadChunk::Eof => return ReadSlice::Bytes(0),
-                ReadChunk::Timeout => return ReadSlice::Silent(self.silent),
+                ReadChunk::Timeout => {
+                    let silent = match &self.state { ReaderState::Open { silent, .. } => *silent, ReaderState::Ended => Duration::ZERO };
+                    return ReadSlice::Silent(silent);
+                }
                 ReadChunk::Error(_) => return ReadSlice::Failed,
             }
         }
-        let n = buf.len().min(self.held.len() - self.at);
-        buf[..n].copy_from_slice(&self.held[self.at..self.at + n]);
-        self.at += n;
+        let ReaderState::Open { held, at, .. } = &mut self.state else { return ReadSlice::Bytes(0) };
+        let n = buf.len().min(held.len() - *at);
+        buf[..n].copy_from_slice(&held[*at..*at + n]);
+        *at += n;
         ReadSlice::Bytes(n)
     }
 }

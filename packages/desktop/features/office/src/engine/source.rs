@@ -18,12 +18,9 @@ use super::installer::{Distrust, Fault, OFFICE_ENGINE_REVISION, TRUST_MARKER, Ve
 /// Maximum accepted archive byte size (512 MiB).
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) const MAX_ARCHIVE_BYTES: u64 = 512 * 1024 * 1024;
-
-/// Maximum number of prior immutable history manifests checked when the live index serves a newer
-/// revision than this build accepts.
+/// Maximum number of prior immutable history manifests checked when the live index is newer.
 #[cfg(not(target_arch = "wasm32"))]
 const MAX_HISTORY_LOOKBACK: u64 = 16;
-
 /// Total wall-clock budget for scanning immutable history manifests.
 #[cfg(not(target_arch = "wasm32"))]
 const HISTORY_DEADLINE: Duration = Duration::from_secs(10);
@@ -104,9 +101,11 @@ pub(crate) struct Release {
     pub trust: Trust,
 }
 
-#[allow(clippy::disallowed_methods)]
 fn inputs() -> (String, String) {
-    let runtime = |name: &str| cfg!(debug_assertions).then(|| std::env::var_os(name)).flatten().and_then(|v| v.into_string().ok());
+    #[cfg(not(target_arch = "wasm32"))]
+    let runtime = net_trust::sidecar::debug_env_string;
+    #[cfg(target_arch = "wasm32")]
+    let runtime = |_: &str| None::<String>;
     (
         runtime("OPENCODE_OFFICE_ENGINE_SOURCE").unwrap_or_else(|| SOURCE.to_owned()),
         runtime("OPENCODE_OFFICE_ENGINE_TRUST").unwrap_or_else(|| TRUST.to_owned()),
@@ -161,8 +160,7 @@ fn parse_release(release: &Value, version: Version, source: &str, trust: &Trust)
     }
     let sha256 = trust.validate_sha256(sha256).ok_or(Fault::Untrusted(Distrust::Rule))?;
     let resolved = resolve_relative_url(source, url);
-    // Never let a remote HTTP/HTTPS index redirect an archive download to a local file:/UNC or
-    // loopback URL, and enforce the same scheme/locality rule on the resolved archive URL.
+    // Never let a remote index redirect an archive download to a local file:/UNC or loopback URL.
     if (resolved.starts_with("file:") && !source.starts_with("file:"))
         || (!is_local_source(source) && is_local_source(&resolved))
         || !trust.allows_url(&resolved)
@@ -173,40 +171,32 @@ fn parse_release(release: &Value, version: Version, source: &str, trust: &Trust)
 }
 
 #[cfg(not(target_arch = "wasm32"))]
+fn matches_manifest_coords(doc: &Value, app: &str, artifact: &str, channel: &str) -> bool {
+    doc["app"].as_str() == Some(app) && doc["artifact"].as_str() == Some(artifact) && doc["channel"].as_str() == Some(channel)
+}
+
+#[cfg(not(target_arch = "wasm32"))]
 fn history_spec<'a>(source: &'a str, index: &Value) -> Option<(&'a str, &'a str, &'a str, &'a str, u64)> {
-    if source.contains('?') || source.contains('#') {
+    if source.contains(['?', '#']) {
         return None;
     }
-    let without_ext = source.strip_suffix(".json")?;
-    let (before_channel, channel) = without_ext.rsplit_once('/')?;
+    let (before_channel, channel) = source.strip_suffix(".json")?.rsplit_once('/')?;
     let (app_prefix, artifact) = before_channel.rsplit_once('/')?;
     let (before_app, app) = app_prefix.rsplit_once('/')?;
-    if before_app.is_empty() || before_app.ends_with('/') {
-        return None;
-    }
     let valid_seg = |s: &str| !s.is_empty() && s != "." && s != "..";
-    if !valid_seg(app) || !valid_seg(artifact) || !valid_seg(channel) {
+    if before_app.is_empty() || before_app.ends_with('/') || !valid_seg(app) || !valid_seg(artifact) || !valid_seg(channel) {
         return None;
     }
-    if index["app"].as_str() != Some(app)
-        || index["artifact"].as_str() != Some(artifact)
-        || index["channel"].as_str() != Some(channel)
-    {
+    if !matches_manifest_coords(index, app, artifact, channel) {
         return None;
     }
     let seq = index["sequence"].as_u64()?;
     (seq > 1).then_some((app_prefix, app, artifact, channel, seq))
 }
 
-#[cfg(not(target_arch = "wasm32"))]
-fn is_revoked(revoked: &[String], raw_version: &str, version: Version) -> bool {
-    revoked.iter().any(|entry| entry == raw_version || Version::parse(entry) == Some(version))
-}
-
 /// Extracts the explicit revocation list from the live channel manifest. Fails closed (`None`)
 /// unless at least one of `index["release"]["revoked_versions"]` or `index["revoked_versions"]`
-/// is an explicit JSON array of strings (unioning both if both are present), and rejects any
-/// non-array value or non-string entry so malformed manifests never fail open.
+/// is an explicit JSON array of strings, and rejects any non-array or non-string entry.
 #[cfg(not(target_arch = "wasm32"))]
 fn parse_revoked_versions(index: &Value) -> Option<Vec<String>> {
     let mut revoked = Vec::new();
@@ -226,11 +216,9 @@ fn parse_revoked_versions(index: &Value) -> Option<Vec<String>> {
     has_array.then_some(revoked)
 }
 
-/// Walks back through the release service's immutable history manifests
-/// (`<app_prefix>/history/<artifact>/<channel>/<seq>.json`) when the live channel has already
-/// advanced to a newer `OFFICE_ENGINE_REVISION`, selecting the newest non-revoked compatible
-/// engine that still satisfies this build's trust rule. Fails closed when the live manifest does
-/// not explicitly publish a `revoked_versions` array.
+/// Walks immutable history manifests (`<app_prefix>/history/<artifact>/<channel>/<seq>.json`)
+/// when the live channel serves a newer `OFFICE_ENGINE_REVISION`, picking the newest non-revoked
+/// compatible engine satisfying this build's trust rule. Fails closed if `revoked_versions` is absent.
 #[cfg(not(target_arch = "wasm32"))]
 fn find_compatible_in_history(index: &Value, source: &str, trust: &Trust) -> Option<Release> {
     let (app_prefix, app, artifact, channel, latest_seq) = history_spec(source, index)?;
@@ -239,9 +227,7 @@ fn find_compatible_in_history(index: &Value, source: &str, trust: &Trust) -> Opt
     let started = Instant::now();
 
     for seq in (min_seq..latest_seq).rev() {
-        let Some(remaining) = HISTORY_DEADLINE.checked_sub(started.elapsed()).filter(|d| !d.is_zero()) else {
-            break;
-        };
+        let Some(remaining) = HISTORY_DEADLINE.checked_sub(started.elapsed()).filter(|d| !d.is_zero()) else { break };
         let history_url = format!("{app_prefix}/history/{artifact}/{channel}/{seq}.json");
         if !trust.allows_url(&history_url) {
             break;
@@ -251,27 +237,18 @@ fn find_compatible_in_history(index: &Value, source: &str, trust: &Trust) -> Opt
             Err(Fault::Unreachable { .. } | Fault::Blocked { .. }) => break,
             Err(_) => continue,
         };
-        let Ok(hist) = serde_json::from_slice::<Value>(&bytes) else {
-            continue;
-        };
-        if hist["app"].as_str() != Some(app)
-            || hist["artifact"].as_str() != Some(artifact)
-            || hist["channel"].as_str() != Some(channel)
-            || hist["sequence"].as_u64() != Some(seq)
-        {
+        let Ok(hist) = serde_json::from_slice::<Value>(&bytes) else { continue };
+        if !matches_manifest_coords(&hist, app, artifact, channel) || hist["sequence"].as_u64() != Some(seq) {
             continue;
         }
         let release = &hist["release"];
-        let Some(raw_version) = release["version"].as_str() else {
-            continue;
-        };
-        let Some(version) = Version::parse(raw_version) else {
-            continue;
-        };
+        let Some(raw_version) = release["version"].as_str() else { continue };
+        let Some(version) = Version::parse(raw_version) else { continue };
         if version.revision < OFFICE_ENGINE_REVISION {
             break;
         }
-        if !version.accepted() || is_revoked(&revoked, raw_version, version) {
+        let is_revoked = revoked.iter().any(|e| e == raw_version || Version::parse(e) == Some(version));
+        if !version.accepted() || is_revoked {
             continue;
         }
         if let Ok(found) = parse_release(release, version, source, trust) {
@@ -282,15 +259,8 @@ fn find_compatible_in_history(index: &Value, source: &str, trust: &Trust) -> Opt
 }
 
 #[cfg(not(target_arch = "wasm32"))]
-pub(crate) fn marker(trust: &Trust, sha256: &str) -> String {
-    trust.marker(sha256)
-}
-
-#[cfg(not(target_arch = "wasm32"))]
 pub(crate) fn accepts_install(version_dir: &std::path::Path) -> bool {
-    let Some(trust) = Trust::parse(&inputs().1) else { return false };
-    let marker = std::fs::read_to_string(version_dir.join(TRUST_MARKER)).ok();
-    trust.accepts_marker(marker.as_deref())
+    Trust::parse(&inputs().1).is_some_and(|t| t.accepts_dir(version_dir, TRUST_MARKER))
 }
 
 #[cfg(not(target_arch = "wasm32"))]

@@ -6,10 +6,12 @@ use std::cell::RefCell;
 use std::collections::HashMap;
 use std::sync::Arc;
 
-use office_protocol::{GridMeta, HyperlinkRegion, Kind, PageInfo, Request, Response, SheetLayout};
+use office_protocol::{Kind, PageInfo, Request, Response, SheetLayout};
 
 use super::engine::{self, EngineEvent, EngineStatus};
 use super::sheet::select::{Cell, Selection};
+use super::sheet::state::{Ask, Grid, Read, UiEffect};
+
 mod bitmaps;
 mod gpu;
 mod grid;
@@ -19,8 +21,6 @@ pub use bitmaps::*;
 pub use gpu::*;
 pub use grid::*;
 pub use reopen::reopen_all;
-
-use super::sheet::state::{Ask, Grid, Read, UiEffect};
 
 /// Effect-slot marks of Office pages share this upper half; the lower half numbers the slot.
 const MARK_TAG: u32 = 0x4F46 << 16;
@@ -46,6 +46,24 @@ pub(super) struct Registry {
     idle_sweep: bitmaps::IdleSweep,
 }
 
+impl Registry {
+    fn clear_marks(&mut self, id: u64) {
+        self.marks.retain(|_, (doc, _)| *doc != id);
+        self.by_target.retain(|(doc, _), _| *doc != id);
+    }
+
+    fn bump_waiting(&mut self) -> bool {
+        let mut changed = false;
+        for doc in self.docs.values_mut() {
+            if matches!(doc.state, State::WaitingForEngine { .. }) {
+                doc.version += 1;
+                changed = true;
+            }
+        }
+        changed
+    }
+}
+
 static WAKERS: std::sync::Mutex<Vec<rune::Waker>> = std::sync::Mutex::new(Vec::new());
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
@@ -58,33 +76,6 @@ static NEXT_BITMAP_SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::Atomic
 
 fn next_bitmap_seq() -> u64 {
     NEXT_BITMAP_SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
-}
-
-/// One viewport of a sheet: its rendered bitmap, the grid its headers follow, and its links.
-pub struct SheetFrame {
-    pub bitmap: Bitmap,
-    pub grid: GridMeta,
-    pub links: Vec<HyperlinkRegion>,
-    pub viewport: [f64; 4],
-}
-
-/// What the compositor draws for a mark: a page's bitmap or a sheet's frame.
-pub enum PageDraw {
-    Page(Arc<Bitmap>),
-    Sheet(Arc<SheetFrame>),
-}
-
-impl PageDraw {
-    pub fn bitmap(&self) -> &Bitmap {
-        match self {
-            PageDraw::Page(bmp) => bmp,
-            PageDraw::Sheet(frame) => &frame.bitmap,
-        }
-    }
-
-    pub fn version(&self) -> u64 {
-        self.bitmap().seq
-    }
 }
 
 pub(super) struct Doc {
@@ -126,6 +117,12 @@ pub struct OpenAnswer {
     pub error: Option<String>,
 }
 
+impl OpenAnswer {
+    fn placeholder(id: u64, kind: Kind, size: usize) -> Self {
+        Self { size, document: Some(OpenedDocument { id, kind, pages: 0, sheets: Vec::new() }), error: None }
+    }
+}
+
 type OpenCallback = Box<dyn FnOnce(OpenAnswer)>;
 
 /// Explicit lifecycle state machine for one Office file.
@@ -143,8 +140,7 @@ pub(super) struct Open {
     pub(super) pages: Vec<PageInfo>,
     pub(super) bitmaps: HashMap<usize, PageSlot>,
     pub(super) page_ticket: u64,
-    /// Active page anchored strictly by the latest compositor paint frame; exempt from host-RAM
-    /// bitmap eviction so the displayed page stays instant.
+    /// Active page anchored strictly by the latest compositor paint frame; exempt from host-RAM eviction.
     pub(super) anchor_page: Option<usize>,
     /// Inclusive `(first, last)` page range observed in the latest compositor paint frame.
     pub(super) painted_range: Option<(usize, usize)>,
@@ -158,6 +154,25 @@ pub(super) struct Open {
     page_ratio: f64,
     pub(super) sheet: Sheet,
     pub(super) sheets: Vec<String>,
+}
+
+impl Open {
+    fn new(pages: Vec<PageInfo>, sheets: Vec<String>) -> Self {
+        Self {
+            pages,
+            bitmaps: HashMap::new(),
+            page_ticket: 0,
+            anchor_page: None,
+            painted_range: None,
+            paint_epoch: 0,
+            last_painted: rune::time::Instant::now(),
+            page_scroll: None,
+            page_ratio: 1.0,
+            sheet: Sheet::default(),
+            sheets,
+        }
+    }
+
 }
 
 /// Per-page rasterization state: keeps the last bitmap visible while a higher-res zoom renders.
@@ -212,19 +227,17 @@ pub fn now_serial() -> Option<f64> {
 }
 
 /// Starts opening bytes (size bytes long) and invokes done once opened (or immediately with a
-/// placeholder document if the office engine must download first, so the view shows live download
-/// progress and retry controls).
+/// placeholder document if the office engine must download first).
 pub fn open(kind: Kind, bytes: Vec<u8>, size: usize, waker: Option<rune::Waker>, done: impl FnOnce(OpenAnswer) + 'static) {
     if bytes.len() > office_protocol::MAX_BIN_BYTES {
-        done(OpenAnswer {
-            size,
-            document: None,
-            error: Some("This Office file is too large to preview.".to_owned()),
-        });
+        done(OpenAnswer { size, document: None, error: Some("This Office file is too large to preview.".to_owned()) });
         return;
     }
-    if let (Some(w), Ok(mut all)) = (waker, WAKERS.lock()) {
-        all.push(w);
+    if let Some(w) = waker {
+        let guard = WAKERS.lock();
+        if let Ok(mut all) = guard {
+            all.push(w);
+        }
     }
     engine::ensure_started();
     let current_status = engine::status();
@@ -239,18 +252,11 @@ pub fn open(kind: Kind, bytes: Vec<u8>, size: usize, waker: Option<rune::Waker>,
                 r.docs.insert(id, Doc::new(kind, bytes, State::Opening { waiters: vec![(Box::new(done), size)] }, has_cjk));
             }
             EngineStatus::Starting if engine::is_installed() => {
-                // Already on disk: sidecar starts in milliseconds, so wait briefly for real metadata.
                 r.docs.insert(id, Doc::new(kind, bytes, State::WaitingForEngine { waiters: vec![(Box::new(done), size)] }, false));
             }
             _ => {
-                // First-time download or prior fault: resolve immediately with a live placeholder
-                // document so ui.officePages / ui.officeSheet displays download progress and Retry.
                 r.docs.insert(id, Doc::new(kind, bytes, State::WaitingForEngine { waiters: Vec::new() }, false));
-                done(OpenAnswer {
-                    size,
-                    document: Some(OpenedDocument { id, kind, pages: 0, sheets: Vec::new() }),
-                    error: None,
-                });
+                done(OpenAnswer::placeholder(id, kind, size));
             }
         }
     });
@@ -259,8 +265,7 @@ pub fn open(kind: Kind, bytes: Vec<u8>, size: usize, waker: Option<rune::Waker>,
 fn send_open(id: u64, kind: Kind, bytes: &Arc<Vec<u8>>) -> bool {
     let cjk_dir = super::cjk::pack_dir().map(|p| p.to_string_lossy().into_owned());
     let has_cjk = cjk_dir.is_some();
-    let req = Request::Open { doc_id: id, kind, cjk_dir, now_serial: now_serial() };
-    engine::send(req, Some(Arc::clone(bytes)));
+    engine::send(Request::Open { doc_id: id, kind, cjk_dir, now_serial: now_serial() }, Some(Arc::clone(bytes)));
     has_cjk
 }
 
@@ -268,11 +273,7 @@ fn send_open(id: u64, kind: Kind, bytes: &Arc<Vec<u8>>) -> bool {
 pub fn retry_engine() {
     engine::retry();
     REGISTRY.with_borrow_mut(|r| {
-        for doc in r.docs.values_mut() {
-            if matches!(doc.state, State::WaitingForEngine { .. }) {
-                doc.version += 1;
-            }
-        }
+        r.bump_waiting();
     });
     redraw();
 }
@@ -289,8 +290,7 @@ pub fn close(id: u64) {
         }
         #[cfg(not(target_os = "macos"))]
         r.docs.remove(&id);
-        r.marks.retain(|_, (doc, _)| *doc != id);
-        r.by_target.retain(|(doc, _), _| *doc != id);
+        r.clear_marks(id);
     });
 }
 
@@ -314,9 +314,9 @@ pub fn poll() -> bool {
 }
 
 fn on_engine_status(r: &mut Registry, status: EngineStatus) -> bool {
-    let mut changed = false;
     match status {
         EngineStatus::Ready => {
+            let mut changed = false;
             for (id, doc) in r.docs.iter_mut() {
                 match &mut doc.state {
                     State::WaitingForEngine { waiters } => {
@@ -335,59 +335,39 @@ fn on_engine_status(r: &mut Registry, status: EngineStatus) -> bool {
                     _ => {}
                 }
             }
+            changed
         }
         EngineStatus::Failed(fault) => {
             let _ = crate::gpu_lane::on_engine_stopped();
             let reason = fault.to_string();
+            let mut changed = false;
             for (id, doc) in r.docs.iter_mut() {
                 match &mut doc.state {
                     State::WaitingForEngine { waiters } | State::Opening { waiters } => {
                         for (done, size) in waiters.drain(..) {
-                            done(OpenAnswer {
-                                size,
-                                document: Some(OpenedDocument { id: *id, kind: doc.kind, pages: 0, sheets: Vec::new() }),
-                                error: None,
-                            });
+                            done(OpenAnswer::placeholder(*id, doc.kind, size));
                         }
-                        doc.opened_with_cjk = false;
-                        doc.needs_engine_reopen = false;
-                        doc.state = State::WaitingForEngine { waiters: Vec::new() };
-                        doc.version += 1;
-                        changed = true;
                     }
-                    State::Open(_) => {
-                        eprintln!("office: sidecar stopped while viewing doc {id}: {reason}");
-                        doc.opened_with_cjk = false;
-                        doc.needs_engine_reopen = false;
-                        doc.state = State::WaitingForEngine { waiters: Vec::new() };
-                        doc.version += 1;
-                        changed = true;
-                    }
-                    State::RenderFailed(_) | State::Failed => {}
+                    State::Open(_) => eprintln!("office: sidecar stopped while viewing doc {id}: {reason}"),
+                    State::RenderFailed(_) | State::Failed => continue,
                 }
+                doc.opened_with_cjk = false;
+                doc.needs_engine_reopen = false;
+                doc.state = State::WaitingForEngine { waiters: Vec::new() };
+                doc.version += 1;
+                changed = true;
             }
+            changed
         }
-        EngineStatus::Idle | EngineStatus::Downloading { .. } | EngineStatus::Verifying | EngineStatus::Starting => {
-            for doc in r.docs.values_mut() {
-                if matches!(doc.state, State::WaitingForEngine { .. }) {
-                    doc.version += 1;
-                    changed = true;
-                }
-            }
-        }
+        EngineStatus::Idle | EngineStatus::Downloading { .. } | EngineStatus::Verifying | EngineStatus::Starting => r.bump_waiting(),
     }
-    changed
 }
 
 fn on_message(r: &mut Registry, resp: Response, payload: Vec<u8>) -> bool {
     let resp = match resp {
         Response::Hello { .. } => return false,
-        Response::GpuLane { status } => {
-            return crate::gpu_lane::on_engine_status(status) && gpu::invalidate_pending_in(r, true);
-        }
-        Response::GpuSlotRegistered { slot } => {
-            return crate::gpu_lane::on_slot_registered(slot) && gpu::invalidate_pending_in(r, true);
-        }
+        Response::GpuLane { status } => return crate::gpu_lane::on_engine_status(status) && gpu::invalidate_pending_in(r, true),
+        Response::GpuSlotRegistered { slot } => return crate::gpu_lane::on_slot_registered(slot) && gpu::invalidate_pending_in(r, true),
         Response::GpuSlotRetired { epoch, slot_id, generation } => {
             let _ = crate::gpu_lane::on_slot_retired(epoch, slot_id, generation);
             return false;
@@ -415,6 +395,12 @@ fn on_message(r: &mut Registry, resp: Response, payload: Vec<u8>) -> bool {
     changed || needs_cjk_reload
 }
 
+fn push_ui(effect: Option<UiEffect>) -> bool {
+    let changed = effect.is_some();
+    UI.with_borrow_mut(|ui| ui.extend(effect));
+    changed
+}
+
 fn step_doc(id: u64, doc: &mut Doc, resp: Response, payload: Vec<u8>) -> bool {
     match (&mut doc.state, resp) {
         (State::Opening { waiters }, Response::Opened { opened, .. }) => {
@@ -429,19 +415,7 @@ fn step_doc(id: u64, doc: &mut Doc, resp: Response, payload: Vec<u8>) -> bool {
             if doc.kind == Kind::Spreadsheet && !opened.sheets.is_empty() {
                 engine::send(Request::Layout { doc_id: id, sheet: 0 }, None);
             }
-            doc.state = State::Open(Box::new(Open {
-                pages: opened.pages,
-                bitmaps: HashMap::new(),
-                page_ticket: 0,
-                anchor_page: None,
-                painted_range: None,
-                paint_epoch: 0,
-                last_painted: rune::time::Instant::now(),
-                page_scroll: None,
-                page_ratio: 1.0,
-                sheet: Sheet::default(),
-                sheets: opened.sheets,
-            }));
+            doc.state = State::Open(Box::new(Open::new(opened.pages, opened.sheets)));
             true
         }
         (State::Opening { waiters }, Response::Failed { error, .. }) => {
@@ -456,9 +430,7 @@ fn step_doc(id: u64, doc: &mut Doc, resp: Response, payload: Vec<u8>) -> bool {
             }
             true
         }
-        (State::Open(open), Response::Opened { opened, .. }) => {
-            reopen::apply_reopened(id, doc.kind, &mut doc.wants_cjk, open, opened)
-        }
+        (State::Open(open), Response::Opened { opened, .. }) => reopen::apply_reopened(id, doc.kind, &mut doc.wants_cjk, open, opened),
         (State::Open(_), Response::Failed { error, .. }) => {
             eprintln!("office: document worker failed: {error}");
             doc.state = State::RenderFailed(error);
@@ -502,21 +474,12 @@ fn step_doc(id: u64, doc: &mut Doc, resp: Response, payload: Vec<u8>) -> bool {
             true
         }
         (State::Open(open), Response::Copied { sheet, ticket, copy, .. }) if sheet == open.sheet.index => {
-            let effect = open.sheet.grid.copied(ticket, copy);
-            let changed = effect.is_some();
-            UI.with_borrow_mut(|ui| ui.extend(effect));
-            changed
+            push_ui(open.sheet.grid.copied(ticket, copy))
         }
         (State::Open(open), Response::Position { sheet, ticket, rect, .. }) if sheet == open.sheet.index => {
             let Some(layout) = &open.sheet.layout else { return false };
-            let effect = open.sheet.grid.positioned(ticket, rect, layout, &super::sheet::scroll_key(id));
-            let changed = effect.is_some();
-            UI.with_borrow_mut(|ui| ui.extend(effect));
-            changed
+            push_ui(open.sheet.grid.positioned(ticket, rect, layout, &super::sheet::scroll_key(id)))
         }
-        // Accept any monotonically newer frame for the active sheet so continuous scrolling paints
-        // intermediate rendered frames progressively instead of staying frozen on the pre-scroll
-        // bitmap until scroll momentum completely stops.
         (State::Open(open), Response::Frame { sheet, ticket, css_width, css_height, pixel_width, pixel_height, grid, links, viewport, .. })
             if sheet == open.sheet.index && ticket > open.sheet.shown_ticket && ticket <= open.sheet.ticket =>
         {
@@ -547,40 +510,25 @@ fn step_doc(id: u64, doc: &mut Doc, resp: Response, payload: Vec<u8>) -> bool {
 pub fn snapshot(id: u64) -> Option<Snapshot> {
     REGISTRY.with_borrow(|r| {
         let doc = r.docs.get(&id)?;
+        let mut snap = Snapshot { zoom: doc.zoom, width: doc.width, ..Snapshot::default() };
         match &doc.state {
             State::Open(open) => {
-                let failed_pages = open.bitmaps.iter().filter(|(_, s)| s.failed).map(|(i, _)| *i).collect();
-                Some(Snapshot {
-                    pages: open.pages.clone(),
-                    sheets: open.sheets.clone(),
-                    active_sheet: open.sheet.index,
-                    failed_pages,
-                    render_error: None,
-                    engine_status: None,
-                    zoom: doc.zoom,
-                    width: doc.width,
-                    layout: open.sheet.layout.clone(),
-                    frame: open.sheet.frame.clone(),
-                    selection: open.sheet.grid.selection,
-                    read: open.sheet.grid.read().cloned(),
-                    view: open.sheet.grid.view,
-                    reach: open.sheet.grid.reach,
-                })
+                snap.pages = open.pages.clone();
+                snap.sheets = open.sheets.clone();
+                snap.active_sheet = open.sheet.index;
+                snap.failed_pages = open.bitmaps.iter().filter(|(_, s)| s.failed).map(|(i, _)| *i).collect();
+                snap.layout = open.sheet.layout.clone();
+                snap.frame = open.sheet.frame.clone();
+                snap.selection = open.sheet.grid.selection;
+                snap.read = open.sheet.grid.read().cloned();
+                snap.view = open.sheet.grid.view;
+                snap.reach = open.sheet.grid.reach;
             }
-            State::WaitingForEngine { .. } | State::Opening { .. } => Some(Snapshot {
-                engine_status: Some(engine::status()),
-                zoom: doc.zoom,
-                width: doc.width,
-                ..Snapshot::default()
-            }),
-            State::RenderFailed(reason) => Some(Snapshot {
-                render_error: Some(reason.clone()),
-                zoom: doc.zoom,
-                width: doc.width,
-                ..Snapshot::default()
-            }),
-            State::Failed => Some(Snapshot { zoom: doc.zoom, width: doc.width, ..Snapshot::default() }),
+            State::WaitingForEngine { .. } | State::Opening { .. } => snap.engine_status = Some(engine::status()),
+            State::RenderFailed(reason) => snap.render_error = Some(reason.clone()),
+            State::Failed => {}
         }
+        Some(snap)
     })
 }
 
@@ -598,8 +546,7 @@ pub fn fail_marks(marks: &[u32], reason: &str) {
                 doc.version += 1;
                 woke = true;
             }
-            r.marks.retain(|_, (d, _)| *d != id);
-            r.by_target.retain(|(d, _), _| *d != id);
+            r.clear_marks(id);
         }
     });
     if woke {
@@ -703,14 +650,7 @@ pub fn need_size(mark: u32, want: [u32; 2]) {
         if slot.asked_size == Some(want) {
             return;
         }
-        open.page_ticket += 1;
-        slot.ticket = open.page_ticket;
-        slot.asked_size = Some(want);
-        slot.failed = false;
-        engine::send(
-            Request::RenderPage { doc_id: id, page, pixel_width: want[0], pixel_height: want[1], ticket: slot.ticket },
-            None,
-        );
+        open.request_page(id, page, want);
     });
 }
 
@@ -726,7 +666,8 @@ pub fn zoom(id: u64, f: impl FnOnce(f32) -> f32) -> bool {
 }
 
 pub fn redraw() {
-    if let Ok(all) = WAKERS.lock() {
+    let guard = WAKERS.lock();
+    if let Ok(all) = guard {
         all.iter().for_each(|w| w());
     }
 }

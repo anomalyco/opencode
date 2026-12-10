@@ -1,16 +1,13 @@
 //! Bitmap pixel backing enum and cross-process GPU frame acceptance, promotion, fallback
 //! retry, device-reset invalidation, and CPU heap accounting for the Office registry.
 
-#[cfg(any(target_os = "windows", target_os = "macos"))]
 use std::sync::Arc;
 
 use office_protocol::{GpuFrame, GridMeta, HyperlinkRegion, Request, Response};
 
 #[cfg(any(target_os = "windows", target_os = "macos"))]
 use super::bitmaps::enforce_budget;
-#[cfg(any(target_os = "windows", target_os = "macos"))]
-use super::Target;
-use super::{Open, REGISTRY, Registry, State};
+use super::{Open, REGISTRY, Registry, State, Target};
 use crate::engine;
 
 /// Pixel backing for a rendered Office page or spreadsheet viewport.
@@ -41,6 +38,30 @@ pub struct Bitmap {
 }
 
 impl Bitmap {
+    #[cfg(any(target_os = "windows", target_os = "macos"))]
+    fn gpu_pending(css_width: f64, css_height: f64, lease: crate::gpu_lane::GpuFrameLease) -> Self {
+        Self {
+            seq: super::next_bitmap_seq(),
+            css_width,
+            css_height,
+            pixel_width: lease.width,
+            pixel_height: lease.height,
+            pixels: BitmapPixels::GpuPending(Arc::new(lease)),
+        }
+    }
+
+    #[cfg(any(target_os = "windows", target_os = "macos"))]
+    fn with_pixels(&self, pixels: BitmapPixels) -> Self {
+        Self {
+            seq: self.seq,
+            css_width: self.css_width,
+            css_height: self.css_height,
+            pixel_width: self.pixel_width,
+            pixel_height: self.pixel_height,
+            pixels,
+        }
+    }
+
     /// Total pixel footprint (CPU RGBA8 bytes or imported GPU BGRA8 bytes) tracked by the cache cap.
     pub fn retained_bytes(&self) -> usize {
         match &self.pixels {
@@ -58,6 +79,57 @@ impl Bitmap {
             BitmapPixels::Rgba(rgba) => rgba.capacity(),
             #[cfg(any(target_os = "windows", target_os = "macos"))]
             BitmapPixels::GpuPending(_) | BitmapPixels::GpuImported { .. } => 0,
+        }
+    }
+}
+
+/// One viewport of a sheet: its rendered bitmap, the grid its headers follow, and its links.
+pub struct SheetFrame {
+    pub bitmap: Bitmap,
+    pub grid: GridMeta,
+    pub links: Vec<HyperlinkRegion>,
+    pub viewport: [f64; 4],
+}
+
+/// What the compositor draws for a mark: a page's bitmap or a sheet's frame.
+pub enum PageDraw {
+    Page(Arc<Bitmap>),
+    Sheet(Arc<SheetFrame>),
+}
+
+impl PageDraw {
+    pub fn bitmap(&self) -> &Bitmap {
+        match self {
+            PageDraw::Page(bmp) => bmp,
+            PageDraw::Sheet(frame) => &frame.bitmap,
+        }
+    }
+
+    pub fn version(&self) -> u64 {
+        self.bitmap().seq
+    }
+}
+
+impl Open {
+    pub(super) fn request_page(&mut self, doc_id: u64, page: usize, size: [u32; 2]) {
+        self.page_ticket += 1;
+        let ticket = self.page_ticket;
+        if let Some(slot) = self.bitmaps.get_mut(&page) {
+            slot.ticket = ticket;
+            slot.asked_size = Some(size);
+            slot.failed = false;
+        }
+        engine::send(Request::RenderPage { doc_id, page, pixel_width: size[0], pixel_height: size[1], ticket }, None);
+    }
+
+    pub(super) fn for_each_bitmap(&self, mut f: impl FnMut(Target, &Bitmap)) {
+        for (&page, slot) in &self.bitmaps {
+            if let Some(bmp) = &slot.bitmap {
+                f(Target::Page(page), bmp);
+            }
+        }
+        if let Some(frame) = &self.sheet.frame {
+            f(Target::Sheet, &frame.bitmap);
         }
     }
 }
@@ -87,40 +159,17 @@ pub(super) fn response_doc_id(resp: &Response) -> Option<u64> {
 /// Immediately returns a `Discarded` release credit when a `PageGpu` / `FrameGpu` arrives for a
 /// closed, non-open, or unknown document so shared pool slots never leak.
 pub(super) fn discard_orphan_gpu(resp: &Response) {
-    match resp {
-        Response::PageGpu { frame, .. } | Response::FrameGpu { frame, .. } => {
-            crate::gpu_lane::discard_unaccepted_frame(frame);
-        }
-        _ => {}
+    if let Response::PageGpu { frame, .. } | Response::FrameGpu { frame, .. } = resp {
+        crate::gpu_lane::discard_unaccepted_frame(frame);
     }
-}
-
-fn resend_page(doc_id: u64, open: &mut Open, page: usize, size: [u32; 2]) {
-    open.page_ticket += 1;
-    let ticket = open.page_ticket;
-    if let Some(slot) = open.bitmaps.get_mut(&page) {
-        slot.ticket = ticket;
-        slot.asked_size = Some(size);
-        slot.failed = false;
-    }
-    engine::send(
-        Request::RenderPage { doc_id, page, pixel_width: size[0], pixel_height: size[1], ticket },
-        None,
-    );
 }
 
 fn clamped_sheet_dims(open: &Open, viewport: [f64; 4]) -> (u32, u32) {
     let max = f64::from(office_protocol::gpu::MAX_GPU_FRAME_DIM);
-    let ratio = if open.sheet.ratio.is_finite() && open.sheet.ratio > 0.0 {
-        open.sheet.ratio.clamp(0.5, 4.0)
-    } else {
-        1.0
-    };
+    let ratio = if open.sheet.ratio.is_finite() && open.sheet.ratio > 0.0 { open.sheet.ratio.clamp(0.5, 4.0) } else { 1.0 };
     let vw = if viewport[2].is_finite() && viewport[2] > 0.0 { viewport[2] } else { 1.0 };
     let vh = if viewport[3].is_finite() && viewport[3] > 0.0 { viewport[3] } else { 1.0 };
-    let pw = (vw * ratio).round().clamp(1.0, max) as u32;
-    let ph = (vh * ratio).round().clamp(1.0, max) as u32;
-    (pw, ph)
+    ((vw * ratio).round().clamp(1.0, max) as u32, (vh * ratio).round().clamp(1.0, max) as u32)
 }
 
 fn resend_sheet(doc_id: u64, open: &mut Open, viewport: [f64; 4], pixel_width: u32, pixel_height: u32) {
@@ -142,9 +191,17 @@ fn resend_sheet(doc_id: u64, open: &mut Open, viewport: [f64; 4], pixel_width: u
     );
 }
 
+#[cfg(any(target_os = "windows", target_os = "macos"))]
+fn acquire_valid_gpu_lease(frame: &GpuFrame, payload: &[u8], tag: &str) -> Option<crate::gpu_lane::GpuFrameLease> {
+    if !payload.is_empty() {
+        crate::gpu_lane::discard_unaccepted_frame(frame);
+        let _ = crate::gpu_lane::report_import_failed(frame.epoch, format!("unexpected binary payload on {tag}"));
+        return None;
+    }
+    crate::gpu_lane::acquire_frame_lease(frame).ok()
+}
+
 /// Validates and installs a GPU-backed page frame preserving exact per-page `ticket` matching.
-/// Rejected/stale frames immediately return a `Discarded` release credit; accepted tickets whose
-/// GPU frame fails validation or belongs to a stale epoch are immediately re-requested.
 #[allow(clippy::too_many_arguments)]
 pub(super) fn accept_page_gpu(
     doc_id: u64,
@@ -156,56 +213,29 @@ pub(super) fn accept_page_gpu(
     frame: GpuFrame,
     payload: &[u8],
 ) -> bool {
-    let matches_ticket = open.bitmaps.get(&page).is_some_and(|slot| slot.ticket == ticket);
-    if !matches_ticket {
+    if !open.bitmaps.get(&page).is_some_and(|slot| slot.ticket == ticket) {
         crate::gpu_lane::discard_unaccepted_frame(&frame);
         return false;
     }
     let want = open.bitmaps.get(&page).and_then(|s| s.asked_size);
-    if !payload.is_empty() {
-        crate::gpu_lane::discard_unaccepted_frame(&frame);
-        #[cfg(any(target_os = "windows", target_os = "macos"))]
-        let _ = crate::gpu_lane::report_import_failed(frame.epoch, "unexpected binary payload on PageGpu".to_owned());
-        if let Some(size) = want {
-            resend_page(doc_id, open, page, size);
+    #[cfg(any(target_os = "windows", target_os = "macos"))]
+    if let Some(lease) = acquire_valid_gpu_lease(&frame, payload, "PageGpu") {
+        if let Some(slot) = open.bitmaps.get_mut(&page) {
+            slot.bitmap = Some(Arc::new(Bitmap::gpu_pending(css_width, css_height, lease)));
+            slot.failed = false;
         }
-        return false;
+        enforce_budget(open);
+        return open.bitmaps.get(&page).is_some_and(|s| s.bitmap.is_some());
     }
     #[cfg(not(any(target_os = "windows", target_os = "macos")))]
     {
-        let _ = (css_width, css_height);
+        let _ = (css_width, css_height, payload);
         crate::gpu_lane::discard_unaccepted_frame(&frame);
-        if let Some(size) = want {
-            resend_page(doc_id, open, page, size);
-        }
-        false
     }
-    #[cfg(any(target_os = "windows", target_os = "macos"))]
-    {
-        match crate::gpu_lane::acquire_frame_lease(&frame) {
-            Ok(lease) => {
-                if let Some(slot) = open.bitmaps.get_mut(&page) {
-                    slot.bitmap = Some(std::sync::Arc::new(super::Bitmap {
-                        seq: super::next_bitmap_seq(),
-                        css_width,
-                        css_height,
-                        pixel_width: lease.width,
-                        pixel_height: lease.height,
-                        pixels: super::BitmapPixels::GpuPending(std::sync::Arc::new(lease)),
-                    }));
-                    slot.failed = false;
-                }
-                enforce_budget(open);
-                open.bitmaps.get(&page).is_some_and(|s| s.bitmap.is_some())
-            }
-            Err(crate::gpu_lane::FrameReject::StaleEpoch | crate::gpu_lane::FrameReject::InvalidatedLane) => {
-                if let Some(size) = want {
-                    resend_page(doc_id, open, page, size);
-                }
-                false
-            }
-        }
+    if let Some(size) = want {
+        open.request_page(doc_id, page, size);
     }
+    false
 }
 
 /// Validates and installs a GPU-backed spreadsheet viewport preserving monotonic sheet ticket rules.
@@ -223,63 +253,32 @@ pub(super) fn accept_sheet_gpu(
     frame: GpuFrame,
     payload: &[u8],
 ) -> bool {
-    let matches_ticket = sheet == open.sheet.index && ticket > open.sheet.shown_ticket && ticket <= open.sheet.ticket;
-    if !matches_ticket {
+    if !(sheet == open.sheet.index && ticket > open.sheet.shown_ticket && ticket <= open.sheet.ticket) {
         crate::gpu_lane::discard_unaccepted_frame(&frame);
         return false;
     }
-    if !payload.is_empty() {
-        crate::gpu_lane::discard_unaccepted_frame(&frame);
-        #[cfg(any(target_os = "windows", target_os = "macos"))]
-        let _ = crate::gpu_lane::report_import_failed(frame.epoch, "unexpected binary payload on FrameGpu".to_owned());
-        if ticket == open.sheet.ticket {
-            let vp = open.sheet.asked.unwrap_or(viewport);
-            let (pw, ph) = clamped_sheet_dims(open, vp);
-            resend_sheet(doc_id, open, vp, pw, ph);
-        }
-        return false;
+    #[cfg(any(target_os = "windows", target_os = "macos"))]
+    if let Some(lease) = acquire_valid_gpu_lease(&frame, payload, "FrameGpu") {
+        open.sheet.shown_ticket = ticket;
+        open.sheet.frame = Some(Arc::new(SheetFrame {
+            bitmap: Bitmap::gpu_pending(css_width, css_height, lease),
+            grid,
+            links,
+            viewport,
+        }));
+        return true;
     }
     #[cfg(not(any(target_os = "windows", target_os = "macos")))]
     {
-        let _ = (css_width, css_height, grid, links);
+        let _ = (css_width, css_height, grid, links, payload);
         crate::gpu_lane::discard_unaccepted_frame(&frame);
-        if ticket == open.sheet.ticket {
-            let vp = open.sheet.asked.unwrap_or(viewport);
-            let (pw, ph) = clamped_sheet_dims(open, vp);
-            resend_sheet(doc_id, open, vp, pw, ph);
-        }
-        false
     }
-    #[cfg(any(target_os = "windows", target_os = "macos"))]
-    {
-        match crate::gpu_lane::acquire_frame_lease(&frame) {
-            Ok(lease) => {
-                open.sheet.shown_ticket = ticket;
-                open.sheet.frame = Some(std::sync::Arc::new(super::SheetFrame {
-                    bitmap: super::Bitmap {
-                        seq: super::next_bitmap_seq(),
-                        css_width,
-                        css_height,
-                        pixel_width: lease.width,
-                        pixel_height: lease.height,
-                        pixels: super::BitmapPixels::GpuPending(std::sync::Arc::new(lease)),
-                    },
-                    grid,
-                    links,
-                    viewport,
-                }));
-                true
-            }
-            Err(crate::gpu_lane::FrameReject::StaleEpoch | crate::gpu_lane::FrameReject::InvalidatedLane) => {
-                if ticket == open.sheet.ticket {
-                    let vp = open.sheet.asked.unwrap_or(viewport);
-                    let (pw, ph) = clamped_sheet_dims(open, vp);
-                    resend_sheet(doc_id, open, vp, pw, ph);
-                }
-                false
-            }
-        }
+    if ticket == open.sheet.ticket {
+        let vp = open.sheet.asked.unwrap_or(viewport);
+        let (pw, ph) = clamped_sheet_dims(open, vp);
+        resend_sheet(doc_id, open, vp, pw, ph);
     }
+    false
 }
 
 /// Drops any un-imported `GpuPending` frames whose epoch is no longer active; optionally re-requests
@@ -300,9 +299,7 @@ pub(super) fn invalidate_pending_in(r: &mut Registry, rerequest: bool) -> bool {
                 .bitmaps
                 .iter()
                 .filter_map(|(&page, slot)| match slot.bitmap.as_deref().map(|b| &b.pixels) {
-                    Some(super::BitmapPixels::GpuPending(lease))
-                        if !crate::gpu_lane::is_epoch_active(lease.epoch) =>
-                    {
+                    Some(BitmapPixels::GpuPending(lease)) if !crate::gpu_lane::is_epoch_active(lease.epoch) => {
                         Some((page, slot.asked_size))
                     }
                     _ => None,
@@ -311,22 +308,20 @@ pub(super) fn invalidate_pending_in(r: &mut Registry, rerequest: bool) -> bool {
             for (page, asked) in stale_pages {
                 if let Some(slot) = open.bitmaps.get_mut(&page) {
                     if let Some(bmp) = slot.bitmap.take()
-                        && let super::BitmapPixels::GpuPending(lease) = &bmp.pixels
+                        && let BitmapPixels::GpuPending(lease) = &bmp.pixels
                     {
                         lease.mark_abandoned();
                     }
                     slot.asked_size = None;
                 }
                 if can_send && let Some(size) = asked {
-                    resend_page(doc_id, open, page, size);
+                    open.request_page(doc_id, page, size);
                 }
                 doc.version += 1;
                 changed = true;
             }
             let stale_sheet = open.sheet.frame.as_deref().and_then(|f| match &f.bitmap.pixels {
-                super::BitmapPixels::GpuPending(lease)
-                    if !crate::gpu_lane::is_epoch_active(lease.epoch) =>
-                {
+                BitmapPixels::GpuPending(lease) if !crate::gpu_lane::is_epoch_active(lease.epoch) => {
                     lease.mark_abandoned();
                     Some((f.viewport, f.bitmap.pixel_width, f.bitmap.pixel_height))
                 }
@@ -346,56 +341,36 @@ pub(super) fn invalidate_pending_in(r: &mut Registry, rerequest: bool) -> bool {
     }
 }
 
-/// Invalidates any pending GPU frames from inactive epochs (called from `compositor.rs` after an
-/// adapter change).
+/// Invalidates any pending GPU frames from inactive epochs (called after an adapter change).
 #[cfg(any(target_os = "windows", target_os = "macos"))]
 pub fn invalidate_pending_gpu() {
-    let changed = REGISTRY.with_borrow_mut(|r| invalidate_pending_in(r, true));
-    if changed {
+    if REGISTRY.with_borrow_mut(|r| invalidate_pending_in(r, true)) {
         super::redraw();
     }
 }
 
-/// Awaiting one-shot Windows `NativeSurface` import inside `OfficeCompositor::prepare`.
+/// Awaiting one-shot `NativeSurface` import inside `OfficeCompositor::prepare`.
 #[cfg(any(target_os = "windows", target_os = "macos"))]
 pub struct PendingGpuFrame {
     pub doc_id: u64,
     pub(crate) target: Target,
     pub seq: u64,
-    pub lease: std::sync::Arc<crate::gpu_lane::GpuFrameLease>,
+    pub lease: Arc<crate::gpu_lane::GpuFrameLease>,
 }
 
-/// Collects all un-imported Windows `GpuPending` frames across open documents so shared pool slots
-/// are copied and released in one compositor frame (preventing off-screen prefetches from starving
-/// the bounded ring pool).
+/// Collects all un-imported `GpuPending` frames across open documents so shared pool slots are
+/// copied and released in one compositor frame.
 #[cfg(any(target_os = "windows", target_os = "macos"))]
 pub fn collect_pending_gpu() -> Vec<PendingGpuFrame> {
     REGISTRY.with_borrow(|r| {
         let mut out = Vec::new();
         for (&doc_id, doc) in &r.docs {
             let State::Open(open) = &doc.state else { continue };
-            for (&page, slot) in &open.bitmaps {
-                if let Some(bmp) = &slot.bitmap
-                    && let super::BitmapPixels::GpuPending(lease) = &bmp.pixels
-                {
-                    out.push(PendingGpuFrame {
-                        doc_id,
-                        target: Target::Page(page),
-                        seq: bmp.seq,
-                        lease: std::sync::Arc::clone(lease),
-                    });
+            open.for_each_bitmap(|target, bmp| {
+                if let BitmapPixels::GpuPending(lease) = &bmp.pixels {
+                    out.push(PendingGpuFrame { doc_id, target, seq: bmp.seq, lease: Arc::clone(lease) });
                 }
-            }
-            if let Some(frame) = &open.sheet.frame
-                && let super::BitmapPixels::GpuPending(lease) = &frame.bitmap.pixels
-            {
-                out.push(PendingGpuFrame {
-                    doc_id,
-                    target: Target::Sheet,
-                    seq: frame.bitmap.seq,
-                    lease: std::sync::Arc::clone(lease),
-                });
-            }
+            });
         }
         out
     })
@@ -414,35 +389,22 @@ pub(crate) fn promote_gpu_frame(
     REGISTRY.with_borrow_mut(|r| {
         let Some(doc) = r.docs.get_mut(&doc_id) else { return };
         let State::Open(open) = &mut doc.state else { return };
+        let imported = BitmapPixels::GpuImported { device, surface };
         match target {
             Target::Page(page) => {
                 if let Some(slot) = open.bitmaps.get_mut(&page)
                     && let Some(prev) = slot.bitmap.as_deref()
                     && prev.seq == seq
                 {
-                    slot.bitmap = Some(std::sync::Arc::new(super::Bitmap {
-                        seq: prev.seq,
-                        css_width: prev.css_width,
-                        css_height: prev.css_height,
-                        pixel_width: prev.pixel_width,
-                        pixel_height: prev.pixel_height,
-                        pixels: super::BitmapPixels::GpuImported { device, surface },
-                    }));
+                    slot.bitmap = Some(Arc::new(prev.with_pixels(imported)));
                 }
             }
             Target::Sheet => {
                 if let Some(prev) = open.sheet.frame.as_deref()
                     && prev.bitmap.seq == seq
                 {
-                    open.sheet.frame = Some(std::sync::Arc::new(super::SheetFrame {
-                        bitmap: super::Bitmap {
-                            seq: prev.bitmap.seq,
-                            css_width: prev.bitmap.css_width,
-                            css_height: prev.bitmap.css_height,
-                            pixel_width: prev.bitmap.pixel_width,
-                            pixel_height: prev.bitmap.pixel_height,
-                            pixels: super::BitmapPixels::GpuImported { device, surface },
-                        },
+                    open.sheet.frame = Some(Arc::new(SheetFrame {
+                        bitmap: prev.bitmap.with_pixels(imported),
                         grid: prev.grid.clone(),
                         links: prev.links.clone(),
                         viewport: prev.viewport,
@@ -453,10 +415,8 @@ pub(crate) fn promote_gpu_frame(
     });
 }
 
-/// Clears a `GpuPending` frame after import failure and immediately re-requests it over the active
-/// (fallback RGBA8 byte) lane so the page or sheet renders seamlessly without showing an error.
 #[cfg(any(target_os = "windows", target_os = "macos"))]
-pub(crate) fn retry_after_gpu_fallback(doc_id: u64, target: Target, seq: u64) {
+fn invalidate_target_if(doc_id: u64, target: Target, matches: impl Fn(&Bitmap) -> bool) {
     let mut woke = false;
     REGISTRY.with_borrow_mut(|r| {
         let Some(doc) = r.docs.get_mut(&doc_id) else { return };
@@ -464,13 +424,13 @@ pub(crate) fn retry_after_gpu_fallback(doc_id: u64, target: Target, seq: u64) {
         match target {
             Target::Page(page) => {
                 if let Some(slot) = open.bitmaps.get_mut(&page)
-                    && slot.bitmap.as_deref().is_some_and(|b| b.seq == seq)
+                    && slot.bitmap.as_deref().is_some_and(&matches)
                 {
                     let want = slot.asked_size;
                     slot.bitmap = None;
                     slot.asked_size = None;
                     if let Some(size) = want {
-                        resend_page(doc_id, open, page, size);
+                        open.request_page(doc_id, page, size);
                     }
                     doc.version += 1;
                     woke = true;
@@ -478,7 +438,7 @@ pub(crate) fn retry_after_gpu_fallback(doc_id: u64, target: Target, seq: u64) {
             }
             Target::Sheet => {
                 if let Some(prev) = open.sheet.frame.as_deref()
-                    && prev.bitmap.seq == seq
+                    && matches(&prev.bitmap)
                 {
                     let (vp, pw, ph) = (prev.viewport, prev.bitmap.pixel_width, prev.bitmap.pixel_height);
                     open.sheet.frame = None;
@@ -493,70 +453,34 @@ pub(crate) fn retry_after_gpu_fallback(doc_id: u64, target: Target, seq: u64) {
     if woke {
         super::redraw();
     }
+}
+
+/// Clears a `GpuPending` frame after import failure and immediately re-requests it over the active
+/// (fallback RGBA8 byte) lane.
+#[cfg(any(target_os = "windows", target_os = "macos"))]
+pub(crate) fn retry_after_gpu_fallback(doc_id: u64, target: Target, seq: u64) {
+    invalidate_target_if(doc_id, target, |b| b.seq == seq);
 }
 
 /// Drops a `GpuImported` texture bound to a stale `DeviceKey` (after GPU device reset) and
 /// re-requests the page or sheet on the current device.
 #[cfg(any(target_os = "windows", target_os = "macos"))]
 pub fn invalidate_mark_device(mark: u32, stale_device: rune::compose::DeviceKey) {
-    let mut woke = false;
-    REGISTRY.with_borrow_mut(|r| {
-        let Some(&(doc_id, target)) = r.marks.get(&mark) else { return };
-        let Some(doc) = r.docs.get_mut(&doc_id) else { return };
-        let State::Open(open) = &mut doc.state else { return };
-        match target {
-            Target::Page(page) => {
-                if let Some(slot) = open.bitmaps.get_mut(&page)
-                    && slot.bitmap.as_deref().is_some_and(|b| {
-                        matches!(b.pixels, super::BitmapPixels::GpuImported { device, .. } if device == stale_device)
-                    })
-                {
-                    let want = slot.asked_size;
-                    slot.bitmap = None;
-                    slot.asked_size = None;
-                    if let Some(size) = want {
-                        resend_page(doc_id, open, page, size);
-                    }
-                    doc.version += 1;
-                    woke = true;
-                }
-            }
-            Target::Sheet => {
-                if let Some(prev) = open.sheet.frame.as_deref()
-                    && matches!(prev.bitmap.pixels, super::BitmapPixels::GpuImported { device, .. } if device == stale_device)
-                {
-                    let (vp, pw, ph) = (prev.viewport, prev.bitmap.pixel_width, prev.bitmap.pixel_height);
-                    open.sheet.frame = None;
-                    open.sheet.asked = None;
-                    resend_sheet(doc_id, open, vp, pw, ph);
-                    doc.version += 1;
-                    woke = true;
-                }
-            }
-        }
+    let Some((doc_id, target)) = REGISTRY.with_borrow(|r| r.marks.get(&mark).copied()) else { return };
+    invalidate_target_if(doc_id, target, |b| {
+        matches!(b.pixels, BitmapPixels::GpuImported { device, .. } if device == stale_device)
     });
-    if woke {
-        super::redraw();
-    }
 }
 
 /// Returns approximate CPU heap bytes retained by open Office documents: `(doc_bytes, rgba_bitmap_bytes)`.
 /// Shared/imported GPU frames contribute `0` CPU pixel bytes.
 pub fn memory_bytes() -> (usize, usize) {
     REGISTRY.with_borrow(|r| {
-        let mut docs = 0usize;
-        let mut bitmaps = 0usize;
+        let (mut docs, mut bitmaps) = (0usize, 0usize);
         for doc in r.docs.values() {
             docs = docs.saturating_add(doc.bytes.capacity());
             if let State::Open(open) = &doc.state {
-                for slot in open.bitmaps.values() {
-                    if let Some(bmp) = &slot.bitmap {
-                        bitmaps = bitmaps.saturating_add(bmp.heap_bytes());
-                    }
-                }
-                if let Some(frame) = &open.sheet.frame {
-                    bitmaps = bitmaps.saturating_add(frame.bitmap.heap_bytes());
-                }
+                open.for_each_bitmap(|_, bmp| bitmaps = bitmaps.saturating_add(bmp.heap_bytes()));
             }
         }
         (docs, bitmaps)
@@ -570,21 +494,12 @@ pub(crate) fn resident_gpu_frame_count() -> u32 {
     REGISTRY.with_borrow(|r| {
         let mut count = 0u32;
         for doc in r.docs.values() {
-            let State::Open(open) = &doc.state else { continue };
-            for slot in open.bitmaps.values() {
-                if slot.bitmap.as_ref().is_some_and(|b| {
-                    matches!(b.pixels, BitmapPixels::GpuPending(_) | BitmapPixels::GpuImported { .. })
-                }) {
-                    count = count.saturating_add(1);
-                }
-            }
-            if open.sheet.frame.as_ref().is_some_and(|f| {
-                matches!(
-                    f.bitmap.pixels,
-                    BitmapPixels::GpuPending(_) | BitmapPixels::GpuImported { .. }
-                )
-            }) {
-                count = count.saturating_add(1);
+            if let State::Open(open) = &doc.state {
+                open.for_each_bitmap(|_, bmp| {
+                    if matches!(bmp.pixels, BitmapPixels::GpuPending(_) | BitmapPixels::GpuImported { .. }) {
+                        count = count.saturating_add(1);
+                    }
+                });
             }
         }
         count

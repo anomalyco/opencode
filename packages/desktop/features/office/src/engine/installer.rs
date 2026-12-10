@@ -6,8 +6,14 @@
 use std::path::{Path, PathBuf};
 #[cfg(not(target_arch = "wasm32"))]
 use std::sync::OnceLock;
+
 #[cfg(not(target_arch = "wasm32"))]
-use std::sync::atomic::{AtomicU64, Ordering};
+use net_trust::sidecar::{
+    any_reparse_or_symlink, is_plain_file, is_storage_full, move_dir_to_trash, removable_versions,
+    scan_dir_versions,
+};
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) use net_trust::sidecar::{debug_env_os as dev_override, is_reparse_or_symlink};
 
 /// The office engine revision this build speaks to. An engine's version is BetterOffice's semver
 /// (`0.5.1`) and this revision (`0.5.1.1` on disk, `0.5.1-1` in the release index). Bump it when
@@ -15,17 +21,18 @@ use std::sync::atomic::{AtomicU64, Ordering};
 /// same revision reuse the already-installed engine without redownloading.
 pub const OFFICE_ENGINE_REVISION: u32 = 6;
 
-#[cfg(target_os = "macos")]
-pub const ENGINE_BUNDLE_NAME: &str = "OpenCode Office Engine.app";
-#[cfg(target_os = "macos")]
-pub const ENGINE_BIN_REL: &str = "Contents/MacOS/opencode-office-engine";
-
-#[cfg(not(target_os = "macos"))]
-pub const ENGINE_BUNDLE_NAME: &str = "OpenCode Office Engine";
-#[cfg(windows)]
-pub const ENGINE_BIN_REL: &str = "opencode-office-engine.exe";
-#[cfg(all(not(windows), not(target_os = "macos")))]
-pub const ENGINE_BIN_REL: &str = "opencode-office-engine";
+pub const ENGINE_BUNDLE_NAME: &str = if cfg!(target_os = "macos") {
+    "OpenCode Office Engine.app"
+} else {
+    "OpenCode Office Engine"
+};
+pub const ENGINE_BIN_REL: &str = if cfg!(target_os = "macos") {
+    "Contents/MacOS/opencode-office-engine"
+} else if cfg!(windows) {
+    "opencode-office-engine.exe"
+} else {
+    "opencode-office-engine"
+};
 
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) const TRUST_MARKER: &str = "trust";
@@ -34,8 +41,6 @@ pub(crate) const NO_DIRS: &str = "the OS has no folder for the office engine's d
 
 #[cfg(not(target_arch = "wasm32"))]
 static HOME: OnceLock<rune::dirs::AppDirs> = OnceLock::new();
-#[cfg(not(target_arch = "wasm32"))]
-static DISCARD_SEQ: AtomicU64 = AtomicU64::new(0);
 
 /// Sets the engine's home directories once at app startup (matching `browser-pane::installer::set_home`).
 #[cfg(not(target_arch = "wasm32"))]
@@ -53,15 +58,6 @@ pub fn try_engines_root() -> Option<PathBuf> {
     Some(engine_dirs()?.state().join("office-engine"))
 }
 
-#[cfg(not(target_arch = "wasm32"))]
-#[allow(clippy::disallowed_methods)]
-pub(crate) fn dev_override(name: &str) -> Option<std::ffi::OsString> {
-    cfg!(debug_assertions)
-        .then(|| std::env::var_os(name))
-        .flatten()
-        .filter(|v| !v.is_empty())
-}
-
 /// An engine version: BetterOffice's three numbers plus `OFFICE_ENGINE_REVISION`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub struct Version {
@@ -72,10 +68,7 @@ pub struct Version {
 impl Version {
     pub fn parse(s: &str) -> Option<Self> {
         let mut parts = s.trim().split(['.', '-']).map(|p| p.parse::<u32>().ok());
-        let v = Self {
-            betteroffice: [parts.next()??, parts.next()??, parts.next()??],
-            revision: parts.next()??,
-        };
+        let v = Self { betteroffice: [parts.next()??, parts.next()??, parts.next()??], revision: parts.next()?? };
         parts.next().is_none().then_some(v)
     }
 
@@ -93,14 +86,7 @@ impl std::fmt::Display for Version {
 
 /// Why a server couldn't be reached.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Net {
-    NotFound,
-    Refused,
-    TimedOut,
-    Secure,
-    Proxy,
-    Other,
-}
+pub enum Net { NotFound, Refused, TimedOut, Secure, Proxy, Other }
 
 /// Why an archive isn't trusted.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -203,11 +189,8 @@ pub fn installed() -> Option<Installed> {
 
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) fn is_complete(version_dir: &Path) -> bool {
-    if is_reparse_or_symlink(version_dir) || is_reparse_or_symlink(&version_dir.join(ENGINE_BUNDLE_NAME)) {
-        return false;
-    }
-    let bin = bin_in(version_dir);
-    !is_reparse_or_symlink(&bin) && bin.is_file()
+    let bundle = version_dir.join(ENGINE_BUNDLE_NAME);
+    !any_reparse_or_symlink(&[version_dir, &bundle]) && is_plain_file(&bin_in(version_dir))
 }
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -217,27 +200,18 @@ pub(crate) fn bin_in(version_dir: &Path) -> PathBuf {
 
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) fn installed_versions(root: &Path) -> Vec<Version> {
-    let Ok(entries) = std::fs::read_dir(root) else { return Vec::new() };
-    entries.flatten().filter_map(|e| e.file_name().to_str().and_then(Version::parse)).collect()
+    scan_dir_versions(root, Version::parse)
 }
 
 /// Called only while holding the inter-process install lock (`unpack::install`).
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) fn remove_old(root: &Path, keep: Version) {
     let versions = installed_versions(root);
-    let newest_of = |revision: u32| versions.iter().filter(|v| v.revision == revision).max().copied();
-    for v in &versions {
-        if *v == keep || (v.revision != keep.revision && newest_of(v.revision) == Some(*v)) || *v > keep {
-            continue;
-        }
-        let dir = root.join(v.to_string());
-        if is_reparse_or_symlink(&dir) {
-            continue;
-        }
-        let seq = DISCARD_SEQ.fetch_add(1, Ordering::Relaxed);
-        let trash = root.join(format!(".{v}.old-{}-{seq}", std::process::id()));
-        if std::fs::rename(&dir, &trash).is_ok() {
-            std::fs::remove_dir_all(&trash).ok();
+    for v in removable_versions(&versions, keep, |v| v.revision) {
+        let name = v.to_string();
+        let dir = root.join(&name);
+        if !is_reparse_or_symlink(&dir) {
+            move_dir_to_trash(root, &dir, &name);
         }
     }
     sweep_staging(root);
@@ -248,37 +222,21 @@ pub(crate) fn sweep_staging(root: &Path) {
     let Ok(entries) = std::fs::read_dir(root) else { return };
     for entry in entries.flatten() {
         let name = entry.file_name();
-        let Some(name) = name.to_str() else { continue };
-        let is_dir = name.starts_with('.') && (name.contains(".staging-") || name.contains(".old-"));
-        let is_part = name.starts_with('.') && name.ends_with(".part");
-        if !is_dir && !is_part {
+        let Some(name) = name.to_str().filter(|n| n.starts_with('.')) else { continue };
+        let is_part = name.ends_with(".part");
+        let is_dir = name.contains(".staging-") || name.contains(".old-");
+        if (!is_dir && !is_part) || is_reparse_or_symlink(&entry.path()) {
             continue;
         }
-        let path = entry.path();
-        if !is_reparse_or_symlink(&path) {
-            if is_part {
-                std::fs::remove_file(path).ok();
-            } else {
-                std::fs::remove_dir_all(path).ok();
-            }
+        if is_part {
+            std::fs::remove_file(entry.path()).ok();
+        } else {
+            std::fs::remove_dir_all(entry.path()).ok();
         }
     }
 }
 
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) fn err_write(err: &std::io::Error) -> Fault {
-    #[cfg(windows)]
-    let full = matches!(err.raw_os_error(), Some(39 | 112));
-    #[cfg(unix)]
-    let full = matches!(err.raw_os_error(), Some(libc::ENOSPC | libc::EDQUOT));
-    #[cfg(not(any(windows, unix)))]
-    let full = false;
-    if full || err.kind() == std::io::ErrorKind::StorageFull {
-        Fault::DiskFull
-    } else {
-        Fault::Write(err.to_string())
-    }
+    if is_storage_full(err) { Fault::DiskFull } else { Fault::Write(err.to_string()) }
 }
-
-#[cfg(not(target_arch = "wasm32"))]
-pub(crate) use net_trust::sidecar::is_reparse_or_symlink;
