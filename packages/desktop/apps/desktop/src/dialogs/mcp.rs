@@ -154,10 +154,15 @@ impl Feature<App> for McpFeature {
 // scrolls in it.
 rune_register::register!(crate::scenes::SCENE_LIST: crate::scenes::Scene = [
     ("mcp-sign-in-long", |s| {
-        let error = (1..=30)
-            .map(|i| format!("at frame {i}: invalid_grant from https://auth.example.com/token"))
-            .collect::<Vec<_>>()
-            .join("\n");
+        use std::fmt::Write as _;
+        // One buffer for the 30 lines (~70 bytes each), with no `Vec<String>` to join.
+        let mut error = String::with_capacity(30 * 72);
+        for i in 1..=30 {
+            if i > 1 {
+                error.push('\n');
+            }
+            write!(error, "at frame {i}: invalid_grant from https://auth.example.com/token").ok();
+        }
         s.mcp_mut().sign_in = Some(sign_in::SignIn::failed_auth_preview(
             String::new(),
             "linear".into(),

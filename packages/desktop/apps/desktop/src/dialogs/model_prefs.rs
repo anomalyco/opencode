@@ -6,20 +6,23 @@
 
 pub use session_view::pickers::{ModelPrefs, ModelPresetsStore};
 
+/// Desktop's global store, which holds both keys.
+const GLOBAL: &str = "opencode.global.dat";
+
 pub fn load() -> ModelPrefs {
-    let v = crate::storage::json("opencode.global.dat", "model").unwrap_or_default();
+    let v = crate::storage::json(GLOBAL, "model").unwrap_or_default();
     ModelPrefs::from_json(&v, crate::attended().then_some(write as fn(String)))
 }
 
 pub fn load_presets() -> ModelPresetsStore {
-    let v = crate::storage::json("opencode.global.dat", "model.presets").unwrap_or_default();
+    let v = crate::storage::json(GLOBAL, "model.presets").unwrap_or_default();
     ModelPresetsStore::from_json(&v, crate::attended().then_some(write_presets as fn(String)))
 }
 
 fn write(body: String) {
-    crate::storage::set("opencode.global.dat", "model", body);
+    crate::storage::set(GLOBAL, "model", body);
 }
 
 fn write_presets(body: String) {
-    crate::storage::set("opencode.global.dat", "model.presets", body);
+    crate::storage::set(GLOBAL, "model.presets", body);
 }

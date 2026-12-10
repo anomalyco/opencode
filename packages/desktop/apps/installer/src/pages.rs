@@ -50,12 +50,16 @@ struct Text<'a> {
 }
 
 fn page(p: &Product, text: Text, buttons: &[(i32, &str)], common: i32, flags: i32, error: bool) -> Page {
-    let mut strings = Vec::new();
+    // The title, the four texts and one label per button.
+    let mut strings = Vec::with_capacity(5 + buttons.len());
     let mut keep = |s: &str| -> PCWSTR {
         if s.is_empty() {
             return std::ptr::null();
         }
-        let wide: Vec<u16> = s.encode_utf16().chain(Some(0)).collect();
+        // One allocation: UTF-16 never takes more units than UTF-8 takes bytes, plus the NUL.
+        let mut wide = Vec::with_capacity(s.len() + 1);
+        wide.extend(s.encode_utf16());
+        wide.push(0);
         let ptr = wide.as_ptr();
         strings.push(wide);
         ptr
@@ -258,7 +262,6 @@ pub fn run(p: &Product, root: &Path, args: &Args) -> i32 {
         _ => 2,
     }
 }
-
 
 /// Microseconds since this process was created (`GetProcessTimes`), for the log.
 fn since_start_us() -> u64 {

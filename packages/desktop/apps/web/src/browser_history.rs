@@ -63,7 +63,7 @@ pub(crate) fn listen(handle: rune::AppHandle<App>) {
             web_api::nav_index(s) != start
         });
     });
-    let _ = window.add_event_listener_with_callback("popstate", on_pop.as_ref().unchecked_ref());
+    window.add_event_listener_with_callback("popstate", on_pop.as_ref().unchecked_ref()).ok();
     on_pop.forget();
 }
 
@@ -80,5 +80,7 @@ fn address(s: &App) -> String {
     if web_api::settings_open(s) {
         params.set("settings", "");
     }
-    format!("{}?{}", location.pathname().unwrap_or_default(), String::from(params.to_string()))
+    let (path, query) = (location.pathname().unwrap_or_default(), String::from(params.to_string()));
+    // Exact-size: the path, `?` and the query, in one allocation.
+    [path.as_str(), "?", query.as_str()].concat()
 }

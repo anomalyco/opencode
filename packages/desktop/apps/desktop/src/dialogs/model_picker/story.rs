@@ -80,17 +80,18 @@ fn open(s: &mut App, _: &mut Play<App>) {
     s.open_picker(Kind::Model);
     s.composer_ext.pickers.stage_effort(CURRENT, "xhigh");
     s.choose_picker(CURRENT);
-    s.composer_ext.pickers.prefs.recent = ["console-openai-test:gpt-6.1-terra", "openai:gpt-6-astra", "xai:grok-5"].map(str::to_owned).to_vec();
-    if s.fixture_run.variant == 2 {
+    // `Vec::from` moves the owned array in; `.to_vec()` would clone each `String` once more.
+    s.composer_ext.pickers.prefs.recent = Vec::from(["console-openai-test:gpt-6.1-terra", "openai:gpt-6-astra", "xai:grok-5"].map(str::to_owned));
+    if variant == 2 {
         s.composer_ext.pickers.prefs.favorites = vec!["openai:gpt-6-astra".to_owned()];
     }
     if starred {
         s.composer_ext.pickers.prefs.favorites = vec![STARRED.to_owned()];
     }
     s.composer.focused = false;
-    if s.fixture_run.variant == 3 {
+    if variant == 3 {
         let label = opencode_i18n::t!("usage.budget.left", amount = opencode_i18n::usd(72.0, 2));
-        let mut badges = std::collections::HashMap::new();
+        let mut badges = std::collections::HashMap::with_capacity(2);
         for id in ["opencode:claude-opus-5-5", "opencode:claude-sonnet-5-5"] {
             badges.insert(id.to_owned(), (label.clone(), false, Some(72.0)));
         }
@@ -99,14 +100,14 @@ fn open(s: &mut App, _: &mut Play<App>) {
         s.plugins.clear_model_badges("story", None);
     }
     s.open_picker(Kind::Model);
-    if s.fixture_run.variant == 1 {
+    if variant == 1 {
         s.toggle_effort_flyout(CURRENT);
     }
-    if s.fixture_run.variant == 3 {
+    if variant == 3 {
         s.composer_ext.pickers.activate(CURRENT.into());
         s.picker_key(&rune::KeyEvent { key: rune::Key::Right, mods: Default::default() }, &mut rune::Tx::default());
     }
-    if s.fixture_run.variant == 4 {
+    if variant == 4 {
         s.close_picker(false);
         s.composer_ext.pickers.open_manage();
     }
@@ -115,7 +116,7 @@ fn open(s: &mut App, _: &mut Play<App>) {
         s.composer_ext.pickers.search.focused = true;
         s.composer_ext.pickers.query_changed();
     }
-    if s.fixture_run.variant == 7 {
+    if variant == 7 {
         s.composer_ext.pickers.activate("acme:nimbus-3".into());
         favorite_key(s);
     }

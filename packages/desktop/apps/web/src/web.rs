@@ -152,7 +152,7 @@ pub fn start(password: Option<String>) {
         }
         web_api::attach_perf(app, move || {
             let mut s = web_api::new_preview_app();
-            if let Some(dpr) = web_sys::window().map(|w| w.device_pixel_ratio() as f32).filter(|&v| v > 0.0) {
+            if let Some(dpr) = device_scale() {
                 web_api::set_window_scale(&mut s, dpr);
                 opencode_ui::scroller::set_device_scale(web_api::view_scale(&s));
             }
@@ -194,7 +194,7 @@ pub fn start(password: Option<String>) {
         flush_on_pagehide();
         web_api::attach_perf(app, move || {
             let mut s = web_api::new_app();
-            if let Some(dpr) = web_sys::window().map(|w| w.device_pixel_ratio() as f32).filter(|&v| v > 0.0) {
+            if let Some(dpr) = device_scale() {
                 web_api::set_window_scale(&mut s, dpr);
                 opencode_ui::scroller::set_device_scale(web_api::view_scale(&s));
             }
@@ -209,9 +209,14 @@ pub fn start(password: Option<String>) {
     }
 }
 
+/// The page's device pixel ratio, when the browser gives a usable one.
+fn device_scale() -> Option<f32> {
+    web_sys::window().map(|w| w.device_pixel_ratio() as f32).filter(|&v| v > 0.0)
+}
+
 /// The app's poll, then the browser's history catching up with where it went.
 fn poll(s: &mut App, now: f64, tx: &mut rune::Tx) -> bool {
-    if let Some(dpr) = web_sys::window().map(|w| w.device_pixel_ratio() as f32).filter(|&v| v > 0.0) {
+    if let Some(dpr) = device_scale() {
         web_api::set_window_scale(s, dpr);
     }
     let changed = web_api::poll(s, now, tx);
@@ -261,7 +266,7 @@ fn flush_on_pagehide() {
         web_api::terminal_flush();
         web_api::storage_flush(opencode_storage::FlushReason::Close, false);
     });
-    let _ = window.add_event_listener_with_callback("pagehide", on_hide.as_ref().unchecked_ref());
+    window.add_event_listener_with_callback("pagehide", on_hide.as_ref().unchecked_ref()).ok();
     on_hide.forget();
 }
 
@@ -280,7 +285,7 @@ fn page_args() -> Vec<String> {
             "server" | "session" | "directory" if cfg!(feature = "playground") => {}
             "server" | "session" | "directory" | "language" | "tab-layout" | "preset" | "ui-font" | "code-font" | "font-smoothing" => {
                 if !value.is_empty() {
-                    out.push(format!("--{key}"));
+                    out.push(["--", key.as_str()].concat());
                     out.push(value);
                 }
             }
@@ -302,7 +307,7 @@ fn page_args() -> Vec<String> {
             }
             "debug" | "reduced-motion" | "sidebar-closed" | "read-only" | "no-plugins" | "plugins-eager" | "no-stream" => {
                 if !matches!(value.as_str(), "0" | "false") {
-                    out.push(format!("--{key}"));
+                    out.push(["--", key.as_str()].concat());
                 }
             }
             _ => {}

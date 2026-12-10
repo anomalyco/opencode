@@ -1,5 +1,6 @@
 //! The installing itself, shared by the pages and `--silent`.
 
+use std::ffi::OsString;
 use std::fs::OpenOptions;
 use std::io::Write as _;
 use std::os::windows::process::CommandExt;
@@ -105,7 +106,7 @@ pub fn install(p: &Product, root: &Path, desktop_shortcut: bool, log: &dyn Fn(&s
         return Err(format!("{} is still running. Close it and try again.", p.name()));
     }
     let parent = root.parent().ok_or("The install folder has no parent folder.")?;
-    std::fs::create_dir_all(parent).map_err(|e| format!("{}: {e}", parent.display()))?;
+    std::fs::create_dir_all(parent).map_err(|e| path_error(parent, &e))?;
     let staging = beside(root, &format!("setup-{}", std::process::id()));
     let result = unpack(&staging).and_then(|app| swap(root, &app, log));
     win_install::remove_dir(&staging);
@@ -136,7 +137,7 @@ pub fn install(p: &Product, root: &Path, desktop_shortcut: bool, log: &dyn Fn(&s
 fn unpack(staging: &Path) -> Result<PathBuf, String> {
     // Clear any leftover directory from an earlier crashed process that happened to share this PID.
     win_install::remove_dir(staging);
-    std::fs::create_dir_all(staging).map_err(|e| format!("{}: {e}", staging.display()))?;
+    std::fs::create_dir_all(staging).map_err(|e| path_error(staging, &e))?;
     if tar_zst::is_zstd(PAYLOAD) {
         tar_zst::unpack_slice(PAYLOAD, staging, tar_zst::Policy { symlinks: false, ..Default::default() })?;
     } else {
@@ -159,16 +160,19 @@ fn unpack(staging: &Path) -> Result<PathBuf, String> {
     if staging.join(EXE).is_file() {
         return Ok(staging.to_path_buf());
     }
-    let dirs: Vec<PathBuf> = std::fs::read_dir(staging)
-        .map_err(|e| e.to_string())?
-        .flatten()
-        .filter(entry_is_dir)
-        .map(|e| e.path())
-        .collect();
-    match dirs.as_slice() {
-        [one] if one.join(EXE).is_file() => Ok(one.clone()),
+    // Exactly one folder holding the exe: look at no more than two, with no list.
+    let mut dirs = std::fs::read_dir(staging).map_err(|e| e.to_string())?.flatten().filter(entry_is_dir).map(|e| e.path());
+    match (dirs.next(), dirs.next()) {
+        (Some(one), None) if one.join(EXE).is_file() => Ok(one),
         _ => Err(format!("The app in this setup has no {EXE}.")),
     }
+}
+
+/// `<path>: <error>`, for a folder setup couldn't make; off the install's straight path.
+#[cold]
+#[inline(never)]
+fn path_error(path: &Path, e: &std::io::Error) -> String {
+    format!("{}: {e}", path.display())
 }
 
 fn entry_is_dir(entry: &std::fs::DirEntry) -> bool {
@@ -246,9 +250,17 @@ fn rename(from: &Path, to: &Path) -> std::io::Result<()> {
 }
 
 /// `<parent>\.<folder>.<what>`, beside the install as the updater keeps its folders.
+///
+/// Built as an `OsString` sized once, so a folder name that isn't valid Unicode stays the same
+/// name (`to_string_lossy` would put U+FFFD in it and stage beside a folder that isn't there).
 fn beside(root: &Path, what: &str) -> PathBuf {
-    let name = root.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-    root.parent().unwrap_or(root).join(format!(".{name}.{what}"))
+    let folder = root.file_name().unwrap_or_default();
+    let mut name = OsString::with_capacity(folder.len() + what.len() + 2);
+    name.push(".");
+    name.push(folder);
+    name.push(".");
+    name.push(what);
+    root.parent().unwrap_or(root).join(name)
 }
 
 /// Makes a process from the installed exe and ends it before a line of it runs, on a thread of
@@ -287,8 +299,10 @@ pub fn first_start(root: &Path, log: &Option<PathBuf>) -> std::thread::JoinHandl
             .spawn();
         if let Err(e) = warm {
             args.log(&format!("couldn't warm the GPU's cache for {}: {e}", exe.display()));
-        }    })
+        }
+    })
 }
+
 /// Starts the installed app, in the user's home folder, as its Start menu shortcut does.
 ///
 /// Without `__COMPAT_LAYER`: Windows starts a setup program with its Program Compatibility
