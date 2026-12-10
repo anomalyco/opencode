@@ -87,6 +87,11 @@ fn resolve_tab_handle(
 }
 
 #[cfg(not(target_arch = "wasm32"))]
+fn has_tab(app: &App, id: u64) -> bool {
+    app.workspace_panes.browser.host.tab(id).is_some()
+}
+
+#[cfg(not(target_arch = "wasm32"))]
 fn visible_tabs(app: &App, include_find: bool) -> impl Iterator<Item = &browser_pane::BrowserTab> {
     app.workspace_panes.browser.host.tabs().iter().filter(move |t| {
         !super::embeds::is_embed_tab(app, t.id)
@@ -134,18 +139,12 @@ impl binding::Service for BrowserServiceHost {
                     .collect(),
             })
         })?;
-        let mut tabs = Vec::with_capacity(ids.len());
-        for id in ids {
-            tabs.push(HostHandle::new(tab(ctx, id)?));
-        }
+        let tabs: Vec<_> = ids.into_iter().map(|id| tab(ctx, id).map(HostHandle::new)).collect::<JsResult<_>>()?;
         Ok(tabs.into())
     }
     fn get(&self, ctx: &mut HostCtx<'_>, id: String) -> JsResult<Option<HostHandle<spec::BrowserTab>>> {
         resolve_tab_handle(ctx, "Browser.Get", |app, _| {
-            id.parse::<u64>().ok().filter(|&id| {
-                !super::embeds::is_embed_tab(app, id)
-                    && app.workspace_panes.browser.host.tab(id).is_some()
-            })
+            id.parse::<u64>().ok().filter(|&id| !super::embeds::is_embed_tab(app, id) && has_tab(app, id))
         })
     }
     fn list(
@@ -184,23 +183,13 @@ impl binding::Service for BrowserServiceHost {
     fn active(&self, ctx: &mut HostCtx<'_>, sid: String) -> JsResult<Option<HostHandle<spec::BrowserTab>>> {
         resolve_tab_handle(ctx, "Browser.Active", |app, scope| {
             let sid = scope.target_session(app, Some(&sid))?;
-            app.default_browser_tab_for_session(&sid)
-                .filter(|&id| app.workspace_panes.browser.host.tab(id).is_some())
+            app.default_browser_tab_for_session(&sid).filter(|&id| has_tab(app, id))
         })
     }
-    fn selected(
-        &self,
-        ctx: &mut HostCtx<'_>,
-        sid: Option<String>,
-    ) -> JsResult<Option<HostHandle<spec::BrowserTab>>> {
+    fn selected(&self, ctx: &mut HostCtx<'_>, sid: Option<String>) -> JsResult<Option<HostHandle<spec::BrowserTab>>> {
         resolve_tab_handle(ctx, "Browser.Selected", |app, scope| {
             let sid = scope.target_session(app, sid.as_deref())?;
-            let open = app
-                .kernel
-                .slots
-                .get(&crate::panels::SIDE)
-                .sessions
-                .get(app.panel_root(&sid))
+            let open = app.kernel.slots.get(&crate::panels::SIDE).sessions.get(app.panel_root(&sid))
                 .is_some_and(|st| st.visibility.open())
                 && !app.narrow();
             // An agent's tool hears of its own session's tab; the pane's chrome of the tab on the page,
@@ -210,7 +199,7 @@ impl binding::Service for BrowserServiceHost {
             } else {
                 app.shown_browser_tab_for_session(&sid)
             };
-            selected.filter(|&id| open && app.workspace_panes.browser.host.tab(id).is_some())
+            selected.filter(|&id| open && has_tab(app, id))
         })
     }
     fn focused(&self, ctx: &mut HostCtx<'_>) -> JsResult<Option<HostHandle<spec::BrowserTab>>> {
@@ -642,25 +631,23 @@ pub fn poll(app: &mut App, tx: &mut Tx) -> bool {
         tx.wake_after(delay);
     }
     wake_cell.set(wake);
-    let picks: Vec<_> = if app.workspace_panes.browser.host.has_picked() {
-        app.workspace_panes.browser.host.drain_picked_elements().collect()
-    } else {
-        Vec::new()
-    };
-    for pick in picks {
-        app.open_browser_element_comment(pick.clone());
-        let third_party_ok = scope::tab_visible_to_third_party(app, pick.tab_id);
-        let payload = map([
-            ("tabId", Data::String(pick.tab_id.to_string())),
-            ("ref", Data::String(pick.eref)),
-            ("selector", Data::String(pick.selector)),
-        ]);
-        for i in 0..app.plugins.list.len() {
-            if third_party_ok || app.plugins.list[i].half.is_builtin("browser") {
-                let _ = super::super::fire_named(app, i, "Browser.Picked", payload.clone());
+    if app.workspace_panes.browser.host.has_picked() {
+        let picks: Vec<_> = app.workspace_panes.browser.host.drain_picked_elements().collect();
+        for pick in picks {
+            app.open_browser_element_comment(pick.clone());
+            let third_party_ok = scope::tab_visible_to_third_party(app, pick.tab_id);
+            let payload = map([
+                ("tabId", Data::String(pick.tab_id.to_string())),
+                ("ref", Data::String(pick.eref)),
+                ("selector", Data::String(pick.selector)),
+            ]);
+            for i in 0..app.plugins.list.len() {
+                if third_party_ok || app.plugins.list[i].half.is_builtin("browser") {
+                    let _ = super::super::fire_named(app, i, "Browser.Picked", payload.clone());
+                }
             }
+            changed = true;
         }
-        changed = true;
     }
     changed
 }

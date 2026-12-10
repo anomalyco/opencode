@@ -6,62 +6,23 @@ use url::Url;
 
 const MAX_URL_LENGTH: usize = 2048;
 
+const LINK_SCHEMES: &[&str] = &["https://", "http://", "artifact://", "workspace://", "file://"];
+
 const GENERIC_LABELS: &[&str] = &[
-    "here",
-    "link",
-    "this link",
-    "open",
-    "view",
-    "click here",
-    "url",
-    "page",
-    "preview",
+    "here", "link", "this link", "open", "view", "click here", "url", "page", "preview",
 ];
 
 const GITHUB_CHROME_PATHS: &[&str] = &[
-    "login",
-    "signup",
-    "logout",
-    "settings",
-    "notifications",
-    "session",
-    "sessions",
-    "new",
-    "marketplace",
-    "explore",
-    "sponsors",
-    "features",
-    "pricing",
-    "enterprise",
-    "topics",
-    "trending",
-    "collections",
-    "events",
-    "about",
-    "site",
-    "security",
-    "contact",
-    "customer-stories",
-    "readme",
-    "search",
+    "login", "signup", "logout", "settings", "notifications", "session", "sessions", "new",
+    "marketplace", "explore", "sponsors", "features", "pricing", "enterprise", "topics",
+    "trending", "collections", "events", "about", "site", "security", "contact",
+    "customer-stories", "readme", "search",
 ];
 
 const PREVIEW_SUFFIXES: &[&str] = &[
-    ".trycloudflare.com",
-    ".cfargotunnel.com",
-    ".vercel.app",
-    ".pages.dev",
-    ".netlify.app",
-    ".fly.dev",
-    ".onrender.com",
-    ".railway.app",
-    ".workers.dev",
-    ".ngrok-free.app",
-    ".ngrok-free.dev",
-    ".ngrok.io",
-    ".ngrok.app",
-    ".loca.lt",
-    ".lhr.life",
+    ".trycloudflare.com", ".cfargotunnel.com", ".vercel.app", ".pages.dev", ".netlify.app",
+    ".fly.dev", ".onrender.com", ".railway.app", ".workers.dev", ".ngrok-free.app",
+    ".ngrok-free.dev", ".ngrok.io", ".ngrok.app", ".loca.lt", ".lhr.life",
 ];
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -92,6 +53,32 @@ pub(super) struct ClassifiedLink {
     pub(super) detail: String,
     pub(super) origin: Option<String>,
     pub(super) fallback_icon: &'static str,
+}
+
+impl ClassifiedLink {
+    fn address(address: String, kind: LinkKind, title: String) -> Self {
+        Self {
+            key: address.clone(),
+            url: address.clone(),
+            kind,
+            title,
+            detail: address,
+            origin: None,
+            fallback_icon: "file-document",
+        }
+    }
+
+    fn web(
+        url: String,
+        key: String,
+        detail: String,
+        kind: LinkKind,
+        title: String,
+        origin: Option<String>,
+        fallback_icon: &'static str,
+    ) -> Self {
+        Self { url, key, kind, title, detail, origin, fallback_icon }
+    }
 }
 
 pub(super) struct Options<'a> {
@@ -155,19 +142,16 @@ fn clean_raw_url(raw: &str) -> String {
     let mut value = raw.trim();
     while !value.is_empty() {
         let last = value.as_bytes()[value.len() - 1];
-        if matches!(last, b'.' | b',' | b';' | b':' | b'!' | b'?' | b'\'' | b'"' | b']' | b'>' | b'`') {
+        let trim_punct =
+            matches!(last, b'.' | b',' | b';' | b':' | b'!' | b'?' | b'\'' | b'"' | b']' | b'>' | b'`');
+        let trim_paren = last == b')'
+            && value.bytes().filter(|&b| b == b')').count()
+                > value.bytes().filter(|&b| b == b'(').count();
+        if trim_punct || trim_paren {
             value = &value[..value.len() - 1];
-            continue;
+        } else {
+            break;
         }
-        if last == b')' {
-            let opens = value.bytes().filter(|&b| b == b'(').count();
-            let closes = value.bytes().filter(|&b| b == b')').count();
-            if closes > opens {
-                value = &value[..value.len() - 1];
-                continue;
-            }
-        }
-        break;
     }
     value.to_owned()
 }
@@ -206,14 +190,17 @@ fn is_local_host(host: &str) -> bool {
     {
         return true;
     }
-    let parts: Vec<&str> = host.split('.').collect();
-    if parts.len() != 4 {
+    let mut it = host.split('.');
+    let (Some(a), Some(b), Some(c), Some(d), None) =
+        (it.next(), it.next(), it.next(), it.next(), it.next())
+    else {
         return false;
-    }
-    let Ok(a) = parts[0].parse::<u8>() else { return false };
-    let Ok(b) = parts[1].parse::<u8>() else { return false };
-    let Ok(_) = parts[2].parse::<u8>() else { return false };
-    let Ok(_) = parts[3].parse::<u8>() else { return false };
+    };
+    let (Ok(a), Ok(b), Ok(_), Ok(_)) =
+        (a.parse::<u8>(), b.parse::<u8>(), c.parse::<u8>(), d.parse::<u8>())
+    else {
+        return false;
+    };
     (a == 100 && (64..=127).contains(&b))
         || a == 10
         || (a == 192 && b == 168)
@@ -259,44 +246,23 @@ pub(super) fn classify_session_link(raw: &str, opts: &Options<'_>) -> Option<Cla
     if address.starts_with("artifact://") {
         let item = browser_policy::preview::artifact_address(&address)?;
         let name = file_name_from_path(&item.path);
-        return Some(ClassifiedLink {
-            key: address.clone(),
-            url: address.clone(),
-            kind: LinkKind::Console,
-            title: if name.is_empty() { "Artifact".into() } else { name },
-            detail: address,
-            origin: None,
-            fallback_icon: "file-document",
-        });
+        let title = if name.is_empty() { "Artifact".into() } else { name };
+        return Some(ClassifiedLink::address(address, LinkKind::Console, title));
     }
     if let Some(rest) = address.strip_prefix("workspace://") {
         let prefix = format!("workspace://{}/", opts.session_id);
         if !opts.session_id.is_empty() && !address.starts_with(&prefix) {
             return None;
         }
-        return Some(ClassifiedLink {
-            key: address.clone(),
-            url: address.clone(),
-            kind: LinkKind::Local,
-            title: file_name_from_path(rest),
-            detail: address,
-            origin: None,
-            fallback_icon: "file-document",
-        });
+        let title = file_name_from_path(rest);
+        return Some(ClassifiedLink::address(address, LinkKind::Local, title));
     }
     if let Some(rest) = address.strip_prefix("file://") {
         if !opts.builtin_server {
             return None;
         }
-        return Some(ClassifiedLink {
-            key: address.clone(),
-            url: address.clone(),
-            kind: LinkKind::Local,
-            title: file_name_from_path(rest),
-            detail: address,
-            origin: None,
-            fallback_icon: "file-document",
-        });
+        let title = file_name_from_path(rest);
+        return Some(ClassifiedLink::address(address, LinkKind::Local, title));
     }
     let normalized = normalize_local_host(&address);
     let parsed = Url::parse(&normalized).ok()?;
@@ -308,15 +274,9 @@ pub(super) fn classify_session_link(raw: &str, opts: &Options<'_>) -> Option<Cla
     let detail = bare(&normalized);
     let segments: Vec<&str> = parsed.path().split('/').filter(|s| !s.is_empty()).collect();
     if (host == "opncd.ai" || host.ends_with(".opncd.ai")) && !segments.is_empty() {
-        return Some(ClassifiedLink {
-            url: normalized,
-            key,
-            kind: LinkKind::Console,
-            title: "Artifact".into(),
-            detail,
-            origin: None,
-            fallback_icon: "file-document",
-        });
+        return Some(ClassifiedLink::web(
+            normalized, key, detail, LinkKind::Console, "Artifact".into(), None, "file-document",
+        ));
     }
     if (host == "github.com" || host == "www.github.com")
         && segments.len() >= 2
@@ -324,59 +284,39 @@ pub(super) fn classify_session_link(raw: &str, opts: &Options<'_>) -> Option<Cla
     {
         let repo = format!("{}/{}", segments[0], segments[1]);
         let title = github_title(&repo, &segments);
-        return Some(ClassifiedLink {
-            url: normalized,
-            key,
-            kind: LinkKind::GitHub,
-            title,
-            detail,
-            origin: None,
-            fallback_icon: "github",
-        });
+        return Some(ClassifiedLink::web(normalized, key, detail, LinkKind::GitHub, title, None, "github"));
     }
-    let origin = Some(parsed.origin().ascii_serialization());
-    if is_local_host(&host) {
-        return Some(ClassifiedLink {
-            url: normalized,
-            key,
-            kind: LinkKind::Local,
-            title: String::new(),
-            detail,
-            origin,
-            fallback_icon: "outline-globe",
-        });
-    }
-    if is_preview_host(&host) {
-        return Some(ClassifiedLink {
-            url: normalized,
-            key,
-            kind: LinkKind::Preview,
-            title: String::new(),
-            detail,
-            origin,
-            fallback_icon: "outline-globe",
-        });
-    }
-    None
+    let kind = if is_local_host(&host) {
+        LinkKind::Local
+    } else if is_preview_host(&host) {
+        LinkKind::Preview
+    } else {
+        return None;
+    };
+    Some(ClassifiedLink::web(
+        normalized,
+        key,
+        detail,
+        kind,
+        String::new(),
+        Some(parsed.origin().ascii_serialization()),
+        "outline-globe",
+    ))
 }
 
 fn strip_fenced_code(text: &str) -> String {
     let mut out = String::with_capacity(text.len());
-    let mut fence: Option<char> = None;
+    let mut fence: Option<&str> = None;
     for line in text.split_inclusive('\n') {
         let trimmed = line.trim_start();
-        if let Some(ch) = fence {
-            if (ch == '`' && trimmed.starts_with("```")) || (ch == '~' && trimmed.starts_with("~~~")) {
+        if let Some(mark) = fence {
+            if trimmed.starts_with(mark) {
                 fence = None;
             }
             continue;
         }
-        if trimmed.starts_with("```") {
-            fence = Some('`');
-            continue;
-        }
-        if trimmed.starts_with("~~~") {
-            fence = Some('~');
+        if let Some(mark) = ["```", "~~~"].into_iter().find(|m| trimmed.starts_with(m)) {
+            fence = Some(mark);
             continue;
         }
         out.push_str(line);
@@ -406,46 +346,41 @@ fn extract_text_links(text: &str) -> Vec<(String, Option<String>)> {
     // 1. Markdown links: [label](scheme://...)
     let mut i = 0;
     while i < bytes.len() {
-        if bytes[i] == b'[' {
-            if let Some(close_br) = stripped[i + 1..].find(']') {
-                let label_end = i + 1 + close_br;
-                let label = &stripped[i + 1..label_end];
-                if label.len() <= 200
-                    && !label.contains('\n')
-                    && bytes.get(label_end + 1) == Some(&b'(')
-                {
-                    let url_start = label_end + 2;
-                    let mut depth = 0usize;
-                    let mut end = url_start;
-                    while end < bytes.len() {
-                        let b = bytes[end];
-                        if b.is_ascii_whitespace() || matches!(b, b'<' | b'>') {
+        if bytes[i] == b'['
+            && let Some(close_br) = stripped[i + 1..].find(']')
+        {
+            let label_end = i + 1 + close_br;
+            let label = &stripped[i + 1..label_end];
+            if label.len() <= 200
+                && !label.contains('\n')
+                && bytes.get(label_end + 1) == Some(&b'(')
+            {
+                let url_start = label_end + 2;
+                let mut depth = 0usize;
+                let mut end = url_start;
+                while end < bytes.len() {
+                    let b = bytes[end];
+                    if b.is_ascii_whitespace() || matches!(b, b'<' | b'>') {
+                        break;
+                    }
+                    if b == b'(' {
+                        depth += 1;
+                    } else if b == b')' {
+                        if depth == 0 {
                             break;
                         }
-                        if b == b'(' {
-                            depth += 1;
-                        } else if b == b')' {
-                            if depth == 0 {
-                                break;
-                            }
-                            depth -= 1;
-                        }
-                        end += 1;
+                        depth -= 1;
                     }
-                    if bytes.get(end) == Some(&b')') {
-                        let url = &stripped[url_start..end];
-                        let lower = url.to_ascii_lowercase();
-                        if lower.starts_with("http://")
-                            || lower.starts_with("https://")
-                            || lower.starts_with("artifact://")
-                            || lower.starts_with("workspace://")
-                            || lower.starts_with("file://")
-                        {
-                            covered.push((i, end + 1));
-                            found.push((i, url.to_owned(), clean_label(label, url)));
-                            i = end + 1;
-                            continue;
-                        }
+                    end += 1;
+                }
+                if bytes.get(end) == Some(&b')') {
+                    let url = &stripped[url_start..end];
+                    let lower = url.to_ascii_lowercase();
+                    if LINK_SCHEMES.iter().any(|sc| lower.starts_with(sc)) {
+                        covered.push((i, end + 1));
+                        found.push((i, url.to_owned(), clean_label(label, url)));
+                        i = end + 1;
+                        continue;
                     }
                 }
             }
@@ -453,10 +388,9 @@ fn extract_text_links(text: &str) -> Vec<(String, Option<String>)> {
         i += 1;
     }
     // 2. Bare URLs
-    let schemes = ["https://", "http://", "artifact://", "workspace://", "file://"];
     let mut pos = 0;
     while pos < bytes.len() {
-        let Some(next) = schemes
+        let Some(next) = LINK_SCHEMES
             .iter()
             .filter_map(|sc| stripped[pos..].find(sc).map(|off| pos + off))
             .min()
@@ -489,9 +423,7 @@ pub(super) fn extract_message_links(m: &Message) -> Vec<(String, Option<String>)
             for part in &a.parts {
                 match part {
                     Part::Text { text } => out.extend(extract_text_links(text)),
-                    Part::Tool(t)
-                        if !matches!(t.status, ToolStatus::Pending | ToolStatus::Error) =>
-                    {
+                    Part::Tool(t) if !matches!(t.status, ToolStatus::Pending | ToolStatus::Error) => {
                         if let Some(url) = t.payload.summary().input.url() {
                             out.push((url.to_owned(), None));
                         }
@@ -519,4 +451,3 @@ pub(super) fn message_tail_len(m: Option<&Message>) -> usize {
         _ => 0,
     }
 }
-

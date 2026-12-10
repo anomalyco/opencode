@@ -4,8 +4,8 @@
 use std::cell::{Cell, RefCell};
 
 use opencode_kernel::AppFeedback;
+use opencode_plugin_runtime::js::{Completer, Data, map};
 use rune::Tx;
-use opencode_plugin_runtime::js::{Data, map};
 
 use super::cx::Request;
 use crate::App;
@@ -39,6 +39,18 @@ pub fn carry_out(app: &mut App, tx: &mut Tx) {
     carry_out_bounded(app, tx, None);
 }
 
+fn dismisses_message_popup(request: &Request) -> bool {
+    matches!(
+        request,
+        Request::ClosePopover | Request::CopyText(_) | Request::PromptDialog(_)
+            | Request::OpenExternal(_) | Request::Reveal(_) | Request::OpenSettings(_)
+            | Request::OpenDraft { .. } | Request::NewDraft { .. } | Request::OpenProject { .. }
+            | Request::Toast { .. } | Request::OpenDialog { .. } | Request::OpenPopover { .. }
+            | Request::OpenIn { .. } | Request::RunCommand { .. } | Request::OpenPanel { .. }
+            | Request::TogglePanel { .. } | Request::HidePanel { .. } | Request::OpenLink { .. }
+    )
+}
+
 /// Drains queued plugin requests in strict FIFO order, optionally capped at `limit` per poll pass.
 /// Nested re-entrant calls return immediately; unbounded outer calls drain nested follow-ups up to
 /// [`MAX_UNBOUNDED_ROUNDS`]. Whenever any request remains queued on exit, arms
@@ -61,30 +73,7 @@ pub fn carry_out_bounded(app: &mut App, tx: &mut Tx, limit: Option<usize>) {
                 _ => std::mem::take(&mut *q),
             }
         };
-        let dismiss_msg_popup = asked.iter().any(|(_, request)| {
-            matches!(
-                request,
-                Request::ClosePopover
-                    | Request::CopyText(_)
-                    | Request::OpenDraft { .. }
-                    | Request::NewDraft { .. }
-                    | Request::OpenProject { .. }
-                    | Request::Toast { .. }
-                    | Request::OpenDialog { .. }
-                    | Request::OpenPopover { .. }
-                    | Request::PromptDialog(_)
-                    | Request::OpenIn { .. }
-                    | Request::RunCommand { .. }
-                    | Request::OpenPanel { .. }
-                    | Request::TogglePanel { .. }
-                    | Request::HidePanel { .. }
-                    | Request::OpenExternal(_)
-                    | Request::Reveal(_)
-                    | Request::OpenLink { .. }
-                    | Request::OpenSettings(_)
-            )
-        });
-        if dismiss_msg_popup
+        if asked.iter().any(|(_, r)| dismisses_message_popup(r))
             && app.popup.tag_str().is_some_and(|t| t.starts_with("session.message\0"))
         {
             crate::popup::dismiss(app, tx);
@@ -102,6 +91,53 @@ pub fn carry_out_bounded(app: &mut App, tx: &mut Tx, limit: Option<usize>) {
     bump();
 }
 
+fn finish_instant(app: &mut App, tx: &mut Tx, instant: bool) {
+    if instant {
+        crate::panels::state::flight::cancel(app);
+        tx.instant();
+    }
+}
+
+fn show_pane_action(app: &mut App, tx: &mut Tx, instant: bool, f: impl FnOnce(&mut App)) {
+    if instant {
+        f(app);
+        finish_instant(app, tx, true);
+    } else {
+        app.show_pane_tab(tx, f);
+    }
+}
+
+fn open_draft_with_prompt(
+    app: &mut App,
+    switch_to: Option<&opencode_kit::servers::ServerKey>,
+    directory: String,
+    prompt: String,
+    tx: &mut Tx,
+) {
+    tx.instant();
+    app.close_settings();
+    if let Some(key) = switch_to {
+        crate::servers::runtime::switch(app, key);
+    }
+    if !directory.is_empty() {
+        *app.default_dir = directory;
+    }
+    app.open_draft_tab();
+    app.composer.replace_text(prompt);
+    tx.settle();
+}
+
+fn finish_once(done: &RefCell<Option<Completer>>, data: Data) {
+    let taken = done.borrow_mut().take();
+    if let Some(done) = taken {
+        done.complete(data);
+    }
+}
+
+fn path_data(p: impl AsRef<std::path::Path>) -> Data {
+    Data::String(p.as_ref().to_string_lossy().into_owned())
+}
+
 fn apply(app: &mut App, plugin: &std::rc::Rc<str>, request: Request, tx: &mut Tx) {
     match request {
         Request::OpenPanel { panel, session, instance, pane, background, mode, instant } => {
@@ -109,36 +145,18 @@ fn apply(app: &mut App, plugin: &std::rc::Rc<str>, request: Request, tx: &mut Tx
             let Some(key) = validated_panel_key(app, plugin, &panel, instance.as_deref()) else { return };
             let target_pane = pane.map(resolved_session_pane);
             let run_open = |app: &mut App| {
+                use opencode_plugin_spec::OpenPanelMode as M;
                 let open_it = |app: &mut App| match mode.unwrap_or_default() {
-                    opencode_plugin_spec::OpenPanelMode::Select => {
-                        crate::panels::show_side_tab(app, &sid, &key, target_pane);
-                    }
-                    mode if background => {
-                        append_panel_in_background(app, &sid, &key, target_pane, mode == opencode_plugin_spec::OpenPanelMode::Preview);
-                    }
-                    opencode_plugin_spec::OpenPanelMode::Preview => {
-                        crate::panels::open_side_tab_for_session(app, &sid, &key, target_pane, true, false);
-                    }
-                    opencode_plugin_spec::OpenPanelMode::Append => {
-                        crate::panels::show_side_tab(app, &sid, &key, target_pane);
-                    }
-                    opencode_plugin_spec::OpenPanelMode::Open => {
-                        crate::panels::open_side_tab_for_session(app, &sid, &key, target_pane, false, false);
+                    M::Select => crate::panels::show_side_tab(app, &sid, &key, target_pane),
+                    m if background => append_panel_in_background(app, &sid, &key, target_pane, m == M::Preview),
+                    M::Append => crate::panels::show_side_tab(app, &sid, &key, target_pane),
+                    m @ (M::Preview | M::Open) => {
+                        crate::panels::open_side_tab_for_session(app, &sid, &key, target_pane, m == M::Preview, false);
                     }
                 };
-                if background {
-                    crate::panels::keeping_keyboard(app, open_it);
-                } else {
-                    open_it(app);
-                }
+                if background { crate::panels::keeping_keyboard(app, open_it); } else { open_it(app); }
             };
-            if instant {
-                run_open(app);
-                crate::panels::state::flight::cancel(app);
-                tx.instant();
-            } else {
-                app.show_pane_tab(tx, run_open);
-            }
+            show_pane_action(app, tx, instant, run_open);
             if key == "review:changes" {
                 crate::plugin_host::native::diff::open_review(app, &sid);
             } else if key == crate::files::data::OPEN_TAB_KEY {
@@ -149,33 +167,18 @@ fn apply(app: &mut App, plugin: &std::rc::Rc<str>, request: Request, tx: &mut Tx
             let Some(active) = app.active_session_id().map(str::to_owned) else { return };
             let session = session.unwrap_or(active);
             let Some(key) = validated_panel_key(app, plugin, &panel, instance.as_deref()) else { return };
-            let covered_by_new_tab = app
-                .kernel
-                .slots
-                .get(&crate::panels::SIDE)
-                .sessions
-                .get(&session)
-                .is_some_and(|st| {
-                    let p = crate::panels::tabs::session_tab_pane(&st.tab_state.tabs, &key);
-                    crate::panels::state::shown_new_tab(app, &session, p, Some(&key)).is_some()
-                });
+            let covered_by_new_tab = app.kernel.slots.get(&crate::panels::SIDE).sessions.get(&session).is_some_and(|st| {
+                let p = crate::panels::tabs::session_tab_pane(&st.tab_state.tabs, &key);
+                crate::panels::state::shown_new_tab(app, &session, p, Some(&key)).is_some()
+            });
             if app.tab_state(&session, &key) == 3 && !covered_by_new_tab {
                 app.close_side_tab(&key, tx);
-                if instant {
-                    crate::panels::state::flight::cancel(app);
-                    tx.instant();
-                }
+                finish_instant(app, tx, instant);
             } else {
                 let target_pane = pane.map(resolved_session_pane);
-                if instant {
+                show_pane_action(app, tx, instant, |app| {
                     crate::panels::open_side_tab_for_session(app, &session, &key, target_pane, false, false);
-                    crate::panels::state::flight::cancel(app);
-                    tx.instant();
-                } else {
-                    app.show_pane_tab(tx, |app| {
-                        crate::panels::open_side_tab_for_session(app, &session, &key, target_pane, false, false);
-                    });
-                }
+                });
                 if key == "review:changes" {
                     crate::plugin_host::native::diff::open_review(app, &session);
                 }
@@ -200,8 +203,9 @@ fn apply(app: &mut App, plugin: &std::rc::Rc<str>, request: Request, tx: &mut Tx
             }
         }
         Request::ClosePanel { panel, instance } => {
-            let Some(key) = validated_panel_key(app, plugin, &panel, instance.as_deref()) else { return };
-            app.close_side_tab(&key, tx);
+            if let Some(key) = validated_panel_key(app, plugin, &panel, instance.as_deref()) {
+                app.close_side_tab(&key, tx);
+            }
         }
         Request::HidePanel { panel, session, instance, instant } => {
             let Some(key) = validated_panel_key(app, plugin, &panel, instance.as_deref()) else { return };
@@ -214,10 +218,9 @@ fn apply(app: &mut App, plugin: &std::rc::Rc<str>, request: Request, tx: &mut Tx
             }
             let root = app.panel_root(&target_sid).to_owned();
             if app.panel_session_id() != Some(root.as_str()) {
-                let is_bottom = crate::panels::PanelsHost::side(app)
-                    .sessions
-                    .get(&root)
-                    .is_some_and(|st| crate::panels::tabs::session_tab_pane(&st.tab_state.tabs, &key) == crate::panels::SessionPane::Bottom);
+                let is_bottom = crate::panels::PanelsHost::side(app).sessions.get(&root).is_some_and(|st| {
+                    crate::panels::tabs::session_tab_pane(&st.tab_state.tabs, &key) == crate::panels::SessionPane::Bottom
+                });
                 if is_bottom {
                     crate::panels::session_side_mut(app, &root).bottom_open = false;
                 } else if crate::panels::PanelsHost::shared_side_panel(app) {
@@ -229,10 +232,7 @@ fn apply(app: &mut App, plugin: &std::rc::Rc<str>, request: Request, tx: &mut Tx
                 }
             } else {
                 crate::panels::hide_side_tab(app, &key, tx);
-                if instant {
-                    crate::panels::state::flight::cancel(app);
-                    tx.instant();
-                }
+                finish_instant(app, tx, instant);
             }
         }
         Request::ResizeSide(width) => {
@@ -247,9 +247,7 @@ fn apply(app: &mut App, plugin: &std::rc::Rc<str>, request: Request, tx: &mut Tx
             crate::panels::session_side_mut(app, &sid).session_width = Some(chat_w);
             tx.instant();
         }
-        Request::LayoutScroll { key, offset } => {
-            services::ui::set_scroll_offset(app, plugin, key, offset);
-        }
+        Request::LayoutScroll { key, offset } => services::ui::set_scroll_offset(app, plugin, key, offset),
         Request::OpenPopover { id, anchor, trigger, side, align, gap, data, toggle } => {
             if toggle && app.plugins.overlay.popover_open(plugin, &id) {
                 close_popover(app, tx);
@@ -276,11 +274,7 @@ fn apply(app: &mut App, plugin: &std::rc::Rc<str>, request: Request, tx: &mut Tx
             // Replacing an already-open plugin dialog keeps the original pre-dialog focus target
             // rather than capturing a control inside the dialog that is about to unmount.
             let return_focus = if app.plugins.dialog.is_some() {
-                app.kernel
-                    .overlays
-                    .entries()
-                    .iter()
-                    .rev()
+                app.kernel.overlays.entries().iter().rev()
                     .find(|entry| entry.id == "plugin.dialog")
                     .and_then(|entry| entry.return_focus.clone())
             } else {
@@ -343,121 +337,92 @@ fn apply(app: &mut App, plugin: &std::rc::Rc<str>, request: Request, tx: &mut Tx
         Request::OpenSettings(page) => {
             tx.instant();
             app.open_settings();
-            match page.as_deref().map(|s| s.split_once('#').unwrap_or((s, ""))) {
-                Some((page, target)) if !page.is_empty() => {
-                    let page = if page == "servers" {
-                        crate::settings::pages::Page::Servers
-                    } else {
-                        crate::settings::pages::Page::Plugin(format!("{plugin}.{page}"))
-                    };
-                    if !target.is_empty()
-                        && let Some(entry) = crate::settings::search::index(app)
-                            .into_iter()
-                            .find(|e| e.page == page && e.target.as_deref() == Some(target))
-                    {
-                        crate::settings::search::reveal(app, &entry, tx);
-                    } else {
-                        app.open_settings_page(page, tx);
-                    }
+            if let Some((page, target)) = page.as_deref().map(|s| s.split_once('#').unwrap_or((s, ""))).filter(|(p, _)| !p.is_empty()) {
+                let page = if page == "servers" {
+                    crate::settings::pages::Page::Servers
+                } else {
+                    crate::settings::pages::Page::Plugin(format!("{plugin}.{page}"))
+                };
+                if !target.is_empty()
+                    && let Some(entry) = crate::settings::search::index(app)
+                        .into_iter()
+                        .find(|e| e.page == page && e.target.as_deref() == Some(target))
+                {
+                    crate::settings::search::reveal(app, &entry, tx);
+                } else {
+                    app.open_settings_page(page, tx);
                 }
-                _ => {}
             }
         }
-        Request::NewDraft { directory, prompt } => {
-            tx.instant();
-            if !directory.is_empty() {
-                *app.default_dir = directory;
-            }
-            app.close_settings();
-            app.open_draft_tab();
-            app.composer.replace_text(prompt);
-            tx.settle();
-        }
+        Request::NewDraft { directory, prompt } => open_draft_with_prompt(app, None, directory, prompt, tx),
         Request::OpenDraft { server, directory, prompt } => {
-            let key = match server.as_deref() {
-                None => crate::servers::runtime::active(app).clone(),
-                Some(opencode_kit::servers::ServerScope::LOCAL) => opencode_kit::servers::ServerKey::sidecar(),
-                Some(key) => opencode_kit::servers::ServerKey::new(key),
-            };
-            if !crate::servers::runtime::listed().iter().any(|l| l.key == key) {
-                return;
+            let key = server.as_deref().map_or_else(
+                || crate::servers::runtime::active(app).clone(),
+                services::session_peer::resolve_server_key,
+            );
+            if crate::servers::runtime::listed().iter().any(|l| l.key == key) {
+                open_draft_with_prompt(app, Some(&key), directory, prompt, tx);
             }
-            tx.instant();
-            app.close_settings();
-            crate::servers::runtime::switch(app, &key);
-            if !directory.is_empty() {
-                *app.default_dir = directory;
-            }
-            app.open_draft_tab();
-            app.composer.replace_text(prompt);
-            tx.settle();
         }
         Request::OpenProject { server, title } => super::project_request::request(app, server, title, tx),
         Request::RunCommand { id, input } => match (id.strip_prefix("server:"), input) {
             (Some(key), _) => crate::plugin_host::connect_server(app, key, tx),
-            (None, Some(input)) => {
-                crate::plugin_host::run_slash(app, &id, &input, tx);
-            }
+            (None, Some(input)) => { crate::plugin_host::run_slash(app, &id, &input, tx); }
             (None, None) => app.run_command(&id, tx),
         },
         Request::OpenLink { href, tool_sid, in_tool } => {
             if !in_tool && app.plugins.is_builtin_plugin(plugin) {
                 app.open_reply_link(&href, tx);
             } else {
-                let target_sid = match tool_sid {
-                    Some(caller) => caller,
-                    None => app.active_session_id().map(str::to_owned),
-                };
+                let target_sid = tool_sid.unwrap_or_else(|| app.active_session_id().map(str::to_owned));
                 app.open_restricted_plugin_link(target_sid.as_deref(), &href, in_tool, tx);
             }
         }
-        Request::OpenExternal(url) => {
-            if app.live() {
-                let trimmed = url.trim();
-                let is_http = trimmed.get(..7).is_some_and(|s| s.eq_ignore_ascii_case("http://"))
-                    || trimmed.get(..8).is_some_and(|s| s.eq_ignore_ascii_case("https://"));
-                if !browser_policy::is_safe_os_external_url(trimmed) {
-                    if browser_policy::classify_app_link(trimmed, browser_policy::AppSchemeSource::Conversation).is_some() {
-                        tx.copy(trimmed.to_owned());
-                        app.toast_say(opencode_i18n::t!("common.copied").to_owned(), String::new());
-                    }
-                } else if is_http && !app.external_url_allowed_for_session(app.active_session_id(), trimmed) {
-                    app.toast_fail(opencode_i18n::t!("rune.browser.menu.pageUnavailable").to_owned(), String::new());
-                } else {
-                    crate::open_in::open_external(tx, trimmed);
+        Request::OpenExternal(url) if app.live() => {
+            let trimmed = url.trim();
+            let is_http = trimmed.get(..7).is_some_and(|s| s.eq_ignore_ascii_case("http://"))
+                || trimmed.get(..8).is_some_and(|s| s.eq_ignore_ascii_case("https://"));
+            if !browser_policy::is_safe_os_external_url(trimmed) {
+                if browser_policy::classify_app_link(trimmed, browser_policy::AppSchemeSource::Conversation).is_some() {
+                    tx.copy(trimmed.to_owned());
+                    app.toast_say(opencode_i18n::t!("common.copied").to_owned(), String::new());
                 }
+            } else if is_http && !app.external_url_allowed_for_session(app.active_session_id(), trimmed) {
+                app.toast_fail(opencode_i18n::t!("rune.browser.menu.pageUnavailable").to_owned(), String::new());
+            } else {
+                crate::open_in::open_external(tx, trimmed);
             }
         }
+        Request::OpenExternal(_) => {}
         Request::Reveal(path) => crate::open_in::reveal_abs(app, path),
         Request::CopyText(text) => tx.copy(text),
         Request::ReadClipboardImage { done } => {
             let done = RefCell::new(Some(done));
             let plugin = plugin.clone();
             tx.read_clipboard(move |app: &mut App, content: &rune::ClipboardContent, _tx: &mut Tx| {
-                let Some(done) = done.borrow_mut().take() else { return };
+                let taken = done.borrow_mut().take();
+                let Some(done) = taken else { return };
                 const MAX_CLIPBOARD_DECODED_BYTES: u64 = 64 << 20;
                 let still_running = app.plugins.find(&plugin).is_some_and(|i| app.plugins.list[i].running());
-                let result = match content.image().filter(|_| still_running) {
-                    Some(img) => {
+                let result = content
+                    .image()
+                    .filter(|_| still_running)
+                    .and_then(|img| {
                         let (w, h) = img.size();
-                        let decoded_bytes = u64::from(w).saturating_mul(u64::from(h)).saturating_mul(4);
-                        if w > 0 && h > 0 && decoded_bytes <= MAX_CLIPBOARD_DECODED_BYTES {
+                        let decoded = u64::from(w).saturating_mul(u64::from(h)).saturating_mul(4);
+                        (w > 0 && h > 0 && decoded <= MAX_CLIPBOARD_DECODED_BYTES).then(|| {
                             let id = app.plugins.shared.images.borrow_mut().add(&plugin, img.png(), 0, 0);
-                            if id != 0 {
+                            (id != 0).then(|| {
                                 map([
                                     ("image", Data::Integer(i64::from(id))),
                                     ("width", Data::Integer(i64::from(w))),
                                     ("height", Data::Integer(i64::from(h))),
                                 ])
-                            } else {
-                                Data::Nil
-                            }
-                        } else {
-                            Data::Nil
-                        }
-                    }
-                    None => Data::Nil,
-                };
+                            })
+                        })
+                        .flatten()
+                    })
+                    .unwrap_or(Data::Nil);
                 done.complete(result);
             });
         }
@@ -466,10 +431,9 @@ fn apply(app: &mut App, plugin: &std::rc::Rc<str>, request: Request, tx: &mut Tx
             // `ServerRowItems` (`packages/app/src/servers/registry/row-items.tsx:24-33`, `opencode#67520`):
             // plugin server rows (WSL, SSH) also offer Show/Hide in their Settings › Servers row menu.
             let server_row_key = match &anchor {
-                crate::popup::PopupAnchor::Key(k) => k
-                    .strip_prefix("wsl-row-menu-")
-                    .map(|id| opencode_kit::servers::ServerKey::new(format!("wsl:{id}")))
-                    .or_else(|| k.strip_prefix("ssh-row-menu-").map(|id| opencode_kit::servers::ServerKey::new(format!("ssh:{id}")))),
+                crate::popup::PopupAnchor::Key(k) => [("wsl-row-menu-", "wsl"), ("ssh-row-menu-", "ssh")]
+                    .into_iter()
+                    .find_map(|(pfx, kind)| k.strip_prefix(pfx).map(|id| opencode_kit::servers::ServerKey::new(format!("{kind}:{id}")))),
                 _ => None,
             };
             if let Some(ref key) = server_row_key {
@@ -482,71 +446,52 @@ fn apply(app: &mut App, plugin: &std::rc::Rc<str>, request: Request, tx: &mut Tx
             let done = RefCell::new(Some(done));
             crate::popup::open(app, menu, anchor, tx, move |app: &mut App, picked: Option<&str>, tx: &mut Tx| {
                 let forwarded = match (picked, &server_row_key) {
-                    (Some("__host:server.show"), Some(key)) => {
+                    (Some(p @ ("__host:server.show" | "__host:server.hide")), Some(key)) => {
                         tx.instant();
-                        app.set_server_hidden_tx(key, false, tx);
-                        None
-                    }
-                    (Some("__host:server.hide"), Some(key)) => {
-                        tx.instant();
-                        app.set_server_hidden_tx(key, true, tx);
+                        app.set_server_hidden_tx(key, p == "__host:server.hide", tx);
                         None
                     }
                     (other, _) => other,
                 };
-                if let Some(done) = done.borrow_mut().take() {
-                    done.complete(forwarded.map_or(Data::Nil, |p| Data::String(p.to_owned())));
-                }
+                finish_once(&done, forwarded.map_or(Data::Nil, |p| Data::String(p.to_owned())));
             });
         }
         Request::PickFile { options, multiple, done } => {
             let done = RefCell::new(Some(done));
             if multiple {
                 tx.open_files(options, move |_: &mut App, res, _: &mut Tx| {
-                    if let Some(done) = done.borrow_mut().take() {
-                        let out = match res {
-                            Ok(Some(paths)) if !paths.is_empty() => Data::List(
-                                paths.into_iter().map(|p| Data::String(p.to_string_lossy().into_owned())).collect(),
-                            ),
-                            _ => Data::Nil,
-                        };
-                        done.complete(out);
-                    }
+                    let out = match res {
+                        Ok(Some(paths)) if !paths.is_empty() => Data::List(paths.into_iter().map(path_data).collect()),
+                        _ => Data::Nil,
+                    };
+                    finish_once(&done, out);
                 });
             } else {
                 tx.open_file(options, move |_: &mut App, res, _: &mut Tx| {
-                    if let Some(done) = done.borrow_mut().take() {
-                        let out = match res {
-                            Ok(Some(path)) => Data::List(vec![Data::String(path.to_string_lossy().into_owned())]),
-                            _ => Data::Nil,
-                        };
-                        done.complete(out);
-                    }
+                    let out = match res {
+                        Ok(Some(path)) => Data::List(vec![path_data(path)]),
+                        _ => Data::Nil,
+                    };
+                    finish_once(&done, out);
                 });
             }
         }
         Request::PickDirectory { options, done } => {
             let done = RefCell::new(Some(done));
             tx.open_folder(options, move |_: &mut App, res, _: &mut Tx| {
-                if let Some(done) = done.borrow_mut().take() {
-                    let out = match res {
-                        Ok(Some(path)) => Data::String(path.to_string_lossy().into_owned()),
-                        _ => Data::Nil,
-                    };
-                    done.complete(out);
-                }
+                finish_once(&done, res.ok().flatten().map_or(Data::Nil, path_data));
             });
         }
         Request::SaveFileAs { options, bytes, done } => {
             let payload = RefCell::new(Some((bytes, done)));
             tx.save_file(options, move |_: &mut App, res, _: &mut Tx| {
-                let Some((bytes, done)) = payload.borrow_mut().take() else { return };
+                let taken = payload.borrow_mut().take();
+                let Some((bytes, done)) = taken else { return };
                 match res {
                     Ok(Some(path)) => {
                         #[cfg(not(target_arch = "wasm32"))]
                         crate::plugin_host::tasks::run(move || {
-                            let ok = std::fs::write(&path, &bytes).is_ok();
-                            done.complete(Data::Bool(ok));
+                            done.complete(Data::Bool(std::fs::write(&path, &bytes).is_ok()));
                         });
                         #[cfg(target_arch = "wasm32")]
                         {
@@ -591,11 +536,7 @@ fn apply(app: &mut App, plugin: &std::rc::Rc<str>, request: Request, tx: &mut Tx
             let route_key = services::composer_state::current_route_key(app);
             let event = match text {
                 Some(text) => services::composer_state::GhostEvent::Set {
-                    plugin: plugin.to_string(),
-                    vm,
-                    text,
-                    kind,
-                    route_key,
+                    plugin: plugin.to_string(), vm, text, kind, route_key,
                 },
                 None => services::composer_state::GhostEvent::Clear { plugin: plugin.to_string() },
             };
@@ -603,36 +544,16 @@ fn apply(app: &mut App, plugin: &std::rc::Rc<str>, request: Request, tx: &mut Tx
                 tx.instant();
             }
         }
-        Request::ComposerAttachFile { id, spec } => {
-            services::composer_state::apply_attach_file(app, plugin, id, spec, tx);
-        }
-        Request::ComposerAttachNote { id, spec } => {
-            services::composer_state::apply_attach_note(app, plugin, id, spec, tx);
-        }
-        Request::ComposerUpdateAttachment { id, patch } => {
-            services::composer_state::apply_update_attachment(app, plugin, id, patch, tx);
-        }
-        Request::ComposerDetachAttachment { id } => {
-            services::composer_state::apply_detach_attachment(app, plugin, id, tx);
-        }
-        Request::ComposerSendAttachment { id } => {
-            services::composer_state::apply_send_attachment(app, plugin, id, tx);
-        }
-        Request::CommentAdd { sid, id, spec } => {
-            services::comments::apply_add(app, sid, id, spec, tx);
-        }
-        Request::CommentUpdate { sid, id, comment } => {
-            services::comments::apply_update(app, sid, id, comment, tx);
-        }
-        Request::CommentRemove { sid, id } => {
-            services::comments::apply_remove(app, sid, id, tx);
-        }
-        Request::CommentSetFocused { sid, id } => {
-            services::comments::apply_set_focused(app, sid, id, tx);
-        }
-        Request::CustomDiffFlush => {
-            crate::plugin_host::native::custom_diff::flush_pending(app);
-        }
+        Request::ComposerAttachFile { id, spec } => services::composer_state::apply_attach_file(app, plugin, id, spec, tx),
+        Request::ComposerAttachNote { id, spec } => services::composer_state::apply_attach_note(app, plugin, id, spec, tx),
+        Request::ComposerUpdateAttachment { id, patch } => services::composer_state::apply_update_attachment(app, plugin, id, patch, tx),
+        Request::ComposerDetachAttachment { id } => services::composer_state::apply_detach_attachment(app, plugin, id, tx),
+        Request::ComposerSendAttachment { id } => services::composer_state::apply_send_attachment(app, plugin, id, tx),
+        Request::CommentAdd { sid, id, spec } => services::comments::apply_add(app, sid, id, spec, tx),
+        Request::CommentUpdate { sid, id, comment } => services::comments::apply_update(app, sid, id, comment, tx),
+        Request::CommentRemove { sid, id } => services::comments::apply_remove(app, sid, id, tx),
+        Request::CommentSetFocused { sid, id } => services::comments::apply_set_focused(app, sid, id, tx),
+        Request::CustomDiffFlush => crate::plugin_host::native::custom_diff::flush_pending(app),
         Request::CustomDiffFocus { id, path } => {
             tx.instant();
             crate::plugin_host::native::custom_diff::focus_path(app, plugin, id, &path);
@@ -725,8 +646,7 @@ pub fn step_flyout(app: &mut App, plugin: Option<&std::rc::Rc<str>>, event: Flyo
 /// Pops `"plugin.dialog"` from `OverlayStack` and restores focus to whatever held it before open
 /// (yielding to any focus move the close handler itself makes).
 fn close_dialog_overlay(app: &mut App, tx: &mut Tx) {
-    let effects = app.kernel.step_overlay(opencode_kernel::OverlayEvent::Close("plugin.dialog"));
-    for effect in effects {
+    for effect in app.kernel.step_overlay(opencode_kernel::OverlayEvent::Close("plugin.dialog")) {
         if let opencode_kernel::OverlayEffect::Dismissed { restore_focus: Some(focus), .. } = effect {
             tx.return_focus(focus, tx.focus_visible());
         }
@@ -738,7 +658,14 @@ pub fn dismiss_dialog(app: &mut App, tx: &mut Tx) {
     let Some(open) = app.plugins.dialog.take() else { return };
     tx.instant();
     close_dialog_overlay(app, tx);
-    let found = app.plugins.running().find_map(|(i, p)| (p.half.id == open.plugin).then(|| p.half.contribs.borrow().dialogs.iter().find(|c| c.spec.id == open.id).and_then(|c| c.f("onDismiss").cloned()).map(|f| (i, f))).flatten());
+    let found = app.plugins.running().find_map(|(i, p)| {
+        (p.half.id == open.plugin).then(|| {
+            p.half.contribs.borrow().dialogs.iter()
+                .find(|c| c.spec.id == open.id)
+                .and_then(|c| c.f("onDismiss").cloned())
+                .map(|f| (i, f))
+        }).flatten()
+    });
     if let Some((i, f)) = found {
         super::commands::spawn(app, i, &f, &[], tx);
     }
