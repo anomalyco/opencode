@@ -1,6 +1,9 @@
 import { Config } from "@opencode/core/config"
+import { ConfigIdentityPlugin } from "@opencode/core/config/plugin/identity"
 import { ConfigProviderPlugin } from "@opencode/core/config/plugin/provider"
 import { Credential } from "@opencode/core/credential"
+import { Flag } from "@opencode/core/flag"
+import { Identity } from "@opencode/core/identity"
 import { Integration } from "@opencode/core/integration"
 import { Model } from "@opencode/core/model"
 import { Plugin } from "@opencode/core/plugin"
@@ -16,9 +19,13 @@ import { withEnv } from "../fixture/env"
 import { drain } from "../lib/clock"
 import { eventually } from "../lib/eventually"
 import { testEffect } from "../lib/effect"
-import { PluginTestLayer } from "./fixture"
+import { makePluginTestLayer, PluginTestLayer } from "./fixture"
 
 const it = testEffect(PluginTestLayer)
+// The identity plugin reads the identities flag as the app started with it, not from each test's config.
+const withIdentities = testEffect(
+  makePluginTestLayer(undefined, undefined, [Flag.node.replace(Flag.testLayer([], { overrides: "identities" }))]),
+)
 const providerID = Provider.ID.make("litellm")
 const integrationID = Integration.ID.make("litellm")
 const methodID = Integration.MethodID.make("browser")
@@ -322,6 +329,58 @@ describe("LiteLLMPlugin", () => {
     ),
   )
 
+  withIdentities.live("drops the models when the provider's identity is signed out, until it signs in again", () =>
+    withEnv(unset, () =>
+      Effect.gen(function* () {
+        const litellm = yield* proxy
+        const config = yield* Config.Test
+        const credentials = yield* Credential.Service
+        const integrations = yield* Integration.Service
+        const plugin = yield* Plugin.Service
+        const identity = { issuer: "https://sso.corp.test", client_id: "opencode" }
+        yield* config.setEntries([
+          new Document({
+            type: "document",
+            info: decode({
+              experimental: { litellm: true, identities: true },
+              identities: { corp: { type: "oidc", name: "Corp SSO", ...identity } },
+              providers: {
+                litellm: {
+                  identity: "corp",
+                  settings: { baseURL: litellm.origin },
+                  models: { "team-model": { name: "Team model" } },
+                },
+              },
+            }),
+          }),
+        ])
+        const signedIn = credentials.create({
+          integrationID: Identity.integrationID("corp"),
+          value: Credential.OAuth.make({
+            type: "oauth",
+            methodID: Identity.METHOD,
+            access: "corp-token",
+            refresh: "corp-refresh",
+            expires: Date.now() + 3_600_000,
+            metadata: identity,
+          }),
+        })
+        const stored = yield* signedIn
+        yield* ConfigIdentityPlugin.Plugin.effect(yield* PluginHost.make(plugin, "test"))
+        yield* install()
+        yield* installConfig()
+        expect(yield* discoveredModel("claude-sonnet")).toBeDefined()
+
+        // Only the discovered models go; the one written in config stays.
+        yield* integrations.connection.remove(stored.id)
+        expect(yield* eventually(modelIDs, (ids) => ids.length === 1)).toEqual(["team-model"])
+
+        yield* signedIn
+        expect(yield* discoveredModel("claude-sonnet")).toBeDefined()
+      }),
+    ),
+  )
+
   it.effect("keeps configured models over discovered ones", () =>
     withEnv(unset, () =>
       Effect.gen(function* () {
@@ -399,6 +458,10 @@ describe("LiteLLMPlugin", () => {
         expect(litellm.state.revoked).toEqual([
           { token: "llm_srefresh_2", token_type_hint: "refresh_token", client_id: "llm_dcrc_test" },
         ])
+        expect(yield* eventually(modelIDs, (ids) => ids.length === 0)).toEqual([])
+
+        yield* signIn
+        expect(yield* discoveredModel("claude-sonnet")).toBeDefined()
       }),
     ),
   )
