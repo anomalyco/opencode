@@ -12,9 +12,11 @@
 //! holds still ([`preview_place`], as the place is written), and, streaming or not, as the
 //! window hides, closes or quits. A streamed token or a scroll step never writes it.
 
+use std::cell::RefCell;
 use std::collections::HashMap;
 use std::hash::{DefaultHasher, Hash, Hasher};
-use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
 
 use opencode_kit::model::{CompactionStatus, Message, Part, ToolStatus, Transcript, preview};
 use opencode_kit::servers::ServerKey;
@@ -60,10 +62,179 @@ impl KeptPreview {
     }
 }
 
-/// What each session's preview was last written (or read) from: its messages' stamp, the turn the
-/// place it starts from stood in, and the payload signature for skipping byte-identical writes.
+struct EncodedPreview {
+    seq: u64,
+    server: String,
+    id: String,
+    stamp: u64,
+    turn: Option<usize>,
+    updated: i64,
+    bytes: Vec<u8>,
+    sig: (usize, u64),
+    older: bool,
+}
+
+enum WorkerOutcome {
+    Finished(EncodedPreview),
+    Aborted { id: String, seq: u64 },
+}
+
+/// RAII guard moved into off-UI preview jobs so dropped, stranded, or panicking workers clear
+/// [`PreviewEncodeState::Encoding`] instead of stranding the session forever.
+struct EncodeGuard {
+    id: String,
+    seq: u64,
+    completed: bool,
+    outcomes: Arc<Mutex<Vec<WorkerOutcome>>>,
+    has_outcomes: Arc<AtomicBool>,
+    wake: Option<rune::Waker>,
+}
+
+impl EncodeGuard {
+    fn push(&mut self, outcome: WorkerOutcome) {
+        self.outcomes.lock().unwrap_or_else(std::sync::PoisonError::into_inner).push(outcome);
+        self.has_outcomes.store(true, Ordering::Release);
+        if let Some(w) = self.wake.take() { w(); }
+    }
+
+    fn finish(mut self, ep: EncodedPreview) {
+        self.completed = true;
+        self.push(WorkerOutcome::Finished(ep));
+    }
+}
+
+impl Drop for EncodeGuard {
+    fn drop(&mut self) {
+        if !self.completed {
+            let id = std::mem::take(&mut self.id);
+            self.push(WorkerOutcome::Aborted { id, seq: self.seq });
+        }
+    }
+}
+
+/// Explicit per-session state machine for off-UI preview encoding (`Idle` entries are removed
+/// from `PreviewsInner::encoding` so the map stays empty at rest).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+enum PreviewEncodeState {
+    #[default]
+    Idle,
+    Encoding { seq: u64, server: String, stamp: u64, turn: Option<usize> },
+}
+
+enum PreviewEncodeEvent {
+    Start { seq: u64, server: String, stamp: u64, turn: Option<usize> },
+    Cancel,
+    Finished { seq: u64 },
+    Aborted { seq: u64 },
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum PreviewEncodeEffect { None, Accept }
+
+impl PreviewEncodeState {
+    fn is_encoding(&self, server: &str, stamp: u64, turn: Option<usize>) -> bool {
+        matches!(self, Self::Encoding { server: s, stamp: st, turn: tu, .. } if s == server && *st == stamp && *tu == turn)
+    }
+
+    fn step(&mut self, event: PreviewEncodeEvent) -> PreviewEncodeEffect {
+        match (&*self, event) {
+            (_, PreviewEncodeEvent::Start { seq, server, stamp, turn }) => { *self = Self::Encoding { seq, server, stamp, turn }; PreviewEncodeEffect::None }
+            (_, PreviewEncodeEvent::Cancel) => { *self = Self::Idle; PreviewEncodeEffect::None }
+            (Self::Encoding { seq: cur, .. }, PreviewEncodeEvent::Finished { seq }) if *cur == seq => { *self = Self::Idle; PreviewEncodeEffect::Accept }
+            (Self::Encoding { seq: cur, .. }, PreviewEncodeEvent::Aborted { seq }) if *cur == seq => { *self = Self::Idle; PreviewEncodeEffect::None }
+            _ => PreviewEncodeEffect::None,
+        }
+    }
+}
+
 #[derive(Default)]
-pub struct Previews(HashMap<String, KeptPreview>);
+struct PreviewsInner {
+    kept: HashMap<String, KeptPreview>,
+    next_seq: u64,
+    encoding: HashMap<String, PreviewEncodeState>,
+}
+
+impl PreviewsInner {
+    fn step_encode(&mut self, id: &str, event: PreviewEncodeEvent) -> PreviewEncodeEffect {
+        match event {
+            PreviewEncodeEvent::Start { .. } => self.encoding.entry(id.to_owned()).or_default().step(event),
+            other => {
+                let Some(state) = self.encoding.get_mut(id) else { return PreviewEncodeEffect::None };
+                let effect = state.step(other);
+                if *state == PreviewEncodeState::Idle { self.encoding.remove(id); }
+                effect
+            }
+        }
+    }
+}
+
+/// What each session's preview was last written (or read) from: its messages' stamp, the turn the
+/// place it starts from stood in, and the payload signature for skipping byte-identical writes
+/// (`RefCell` so write-behind updates never bump the `RESTORE` tracked slot).
+#[derive(Default)]
+pub struct Previews {
+    inner: RefCell<PreviewsInner>,
+    outcomes: Arc<Mutex<Vec<WorkerOutcome>>>,
+    has_outcomes: Arc<AtomicBool>,
+}
+
+impl Previews {
+    fn get(&self, id: &str) -> Option<KeptPreview> { self.inner.borrow().kept.get(id).copied() }
+    fn len(&self) -> usize { self.inner.borrow().kept.len() }
+    fn retain_kept(&self, keep: impl FnMut(&String, &mut KeptPreview) -> bool) { self.inner.borrow_mut().kept.retain(keep); }
+    fn cancel_pending(&self, id: &str) { self.inner.borrow_mut().step_encode(id, PreviewEncodeEvent::Cancel); }
+    fn step_outcome(&self, id: &str, event: PreviewEncodeEvent) -> PreviewEncodeEffect { self.inner.borrow_mut().step_encode(id, event) }
+
+    fn is_encoding(&self, id: &str, server: &str, stamp: u64, turn: Option<usize>) -> bool {
+        self.inner.borrow().encoding.get(id).is_some_and(|st| st.is_encoding(server, stamp, turn))
+    }
+
+    fn insert_kept(&self, id: String, kept: KeptPreview) {
+        let mut inner = self.inner.borrow_mut();
+        inner.step_encode(&id, PreviewEncodeEvent::Cancel);
+        inner.kept.insert(id, kept);
+    }
+
+    fn start_encode(&self, id: &str, server: String, stamp: u64, turn: Option<usize>) -> (u64, Arc<Mutex<Vec<WorkerOutcome>>>, Arc<AtomicBool>) {
+        let mut inner = self.inner.borrow_mut();
+        inner.next_seq = inner.next_seq.wrapping_add(1).max(1);
+        let seq = inner.next_seq;
+        inner.step_encode(id, PreviewEncodeEvent::Start { seq, server, stamp, turn });
+        (seq, self.outcomes.clone(), self.has_outcomes.clone())
+    }
+
+    fn mark_closed_pruned(&self, keep_id: &str, tabs: &[String]) {
+        for (session, entry) in &mut self.inner.borrow_mut().kept {
+            if session != keep_id && entry.older == KeptOlder::Persisted(true) && !tabs.contains(session) {
+                entry.older = KeptOlder::Pruned;
+            }
+        }
+    }
+
+    pub(crate) fn estimated_bytes(&self) -> usize {
+        let mut total = 0usize;
+        if let Ok(inner) = self.inner.try_borrow() {
+            total = total
+                .saturating_add(inner.kept.capacity().saturating_mul(size_of::<String>() + size_of::<KeptPreview>() + 1))
+                .saturating_add(inner.encoding.capacity().saturating_mul(size_of::<String>() + size_of::<PreviewEncodeState>() + 1));
+            for k in inner.kept.keys() { total = total.saturating_add(k.capacity()); }
+            for (k, st) in &inner.encoding {
+                total = total.saturating_add(k.capacity());
+                if let PreviewEncodeState::Encoding { server, .. } = st { total = total.saturating_add(server.capacity()); }
+            }
+        }
+        if let Ok(outcomes) = self.outcomes.try_lock() {
+            total = total.saturating_add(outcomes.capacity().saturating_mul(size_of::<WorkerOutcome>()));
+            for item in outcomes.iter() {
+                match item {
+                    WorkerOutcome::Finished(ep) => total = total.saturating_add(ep.server.capacity()).saturating_add(ep.id.capacity()).saturating_add(ep.bytes.capacity()),
+                    WorkerOutcome::Aborted { id, .. } => total = total.saturating_add(id.capacity()),
+                }
+            }
+        }
+        total
+    }
+}
 
 /// Content signature `(byte_len, hash)` scoped by `server` for skipping byte-identical writes.
 pub(crate) fn payload_sig(server: &str, bytes: &[u8]) -> (usize, u64) {
@@ -96,6 +267,17 @@ fn turn_of(messages: &[Message], at: usize) -> usize {
         return 0;
     }
     messages[..=at.min(messages.len() - 1)].iter().rposition(|m| matches!(m, Message::User { .. })).unwrap_or(0)
+}
+
+/// Minimal suffix start index and relative `turn` needed for [`encode`] to produce identical bytes.
+fn preview_slice_start(messages: &[Message], turn: Option<usize>) -> (usize, Option<usize>) {
+    let users: Vec<usize> = messages.iter().enumerate().filter(|(_, m)| matches!(m, Message::User { .. })).map(|(i, _)| i).collect();
+    let start = users.len().checked_sub(2).map_or(0, |i| users[i]);
+    if let Some(place) = turn.filter(|&t| t < start) {
+        let base = users.iter().copied().rev().find(|&u| u < place).unwrap_or(place);
+        return (base, Some(place - base));
+    }
+    (start, None)
 }
 
 /// The preview's bytes: from the start of the turn before the last, trimmed from the front to fit.
@@ -157,7 +339,7 @@ pub(crate) fn take_boot_preview(host: &mut dyn RestoreHost, server: &ServerKey, 
     rune::marks::mark("state.preview");
     host.insert_transcript(id.to_owned(), Transcript::new(id.to_owned(), messages));
     let msg_stamp = host.transcript(id).map(|t| stamp(&t.messages, host.transcript_version(id))).unwrap_or_default();
-    host.restore_mut().previews.0.insert(
+    host.restore().previews.insert_kept(
         id.to_owned(),
         KeptPreview { stamp: msg_stamp, turn: None, bytes_sig, older: KeptOlder::Unknown },
     );
@@ -228,15 +410,70 @@ pub(crate) fn older(host: &dyn RestoreHost, id: &str) -> bool {
     host.storage_json(crate::GLOBAL, OLDER).is_none_or(|v| v[id].as_bool() == Some(true))
 }
 
-/// Writes the shown session's preview if what it would hold (`msg_stamp`, from `turn`) isn't
-/// what it holds, skipping storage writes when the encoded bytes are identical (even if
-/// `session_updated` moved) while still restoring `rune.preview.older` if pruned while closed.
-fn write_preview(host: &mut dyn RestoreHost, server: &str, id: &str, msg_stamp: u64, turn: Option<usize>) {
-    let prev = host.restore().previews.0.get(id).copied();
-    if prev.is_some_and(|p| p.matches(msg_stamp, turn)) {
+/// Commits an encoded preview to storage and updates `Previews` via `RefCell` (zero `RESTORE`
+/// slot bumps), skipping storage writes when the encoded bytes are identical while still restoring
+/// `rune.preview.older` if pruned while closed.
+fn commit_preview(host: &mut dyn RestoreHost, ep: EncodedPreview) {
+    let EncodedPreview { seq: _, server, id, stamp: msg_stamp, turn, updated, bytes, sig, older } = ep;
+    let prev = host.restore().previews.get(&id);
+    let bytes_changed = prev.and_then(|p| p.bytes_sig) != Some(sig);
+    let older_changed = match prev.map(|p| p.older) {
+        // Re-add if another window or an earlier prune removed `id` from the global `OLDER` map.
+        Some(KeptOlder::Persisted(kept)) if kept == older => {
+            older && !bytes_changed && host.storage_json(crate::GLOBAL, OLDER).is_none_or(|v| v[id.as_str()].as_bool() != Some(true))
+        }
+        _ => true,
+    };
+    if bytes_changed { host.storage_set_preview(&server, &id, Some((updated, Arc::from(bytes)))); }
+    host.restore().previews.insert_kept(
+        id.clone(),
+        KeptPreview { stamp: msg_stamp, turn, bytes_sig: Some(sig), older: KeptOlder::Persisted(older) },
+    );
+    // Kept for the sessions that have a tab: a closed one's preview goes with it.
+    if bytes_changed || older_changed || host.restore().previews.len() > 64 {
+        let tabs = host.session_tab_ids();
+        if host.restore().previews.len() > 64 {
+            host.restore().previews.retain_kept(|session, _| *session == id || tabs.contains(session));
+        }
+        if bytes_changed || older_changed {
+            host.restore().previews.mark_closed_pruned(&id, &tabs);
+            host.storage_update_json(crate::GLOBAL, OLDER, &mut |map| {
+                map.retain(|session, _| *session == id || tabs.contains(session));
+                if older { map.insert(id.clone(), true.into()); } else { map.remove(&id); }
+            });
+        }
+    }
+}
+
+/// Drains finished or aborted off-UI preview worker outcomes through [`PreviewEncodeState`].
+fn flush_encoded_previews(host: &mut dyn RestoreHost) {
+    let has_outcomes = &host.restore().previews.has_outcomes;
+    if !has_outcomes.load(Ordering::Acquire) || !has_outcomes.swap(false, Ordering::AcqRel) { return; }
+    let ready = std::mem::take(
+        &mut *host.restore().previews.outcomes.lock().unwrap_or_else(std::sync::PoisonError::into_inner),
+    );
+    for outcome in ready {
+        match outcome {
+            WorkerOutcome::Finished(ep) => {
+                if host.restore().previews.step_outcome(&ep.id, PreviewEncodeEvent::Finished { seq: ep.seq }) == PreviewEncodeEffect::Accept {
+                    commit_preview(host, ep);
+                }
+            }
+            WorkerOutcome::Aborted { id, seq } => {
+                host.restore().previews.step_outcome(&id, PreviewEncodeEvent::Aborted { seq });
+            }
+        }
+    }
+}
+
+/// Synchronously encodes and writes the session's preview (used on window close and app quit,
+/// when `now == true`, so shutdown never drops pending previews; window hide uses the async path).
+fn write_preview_sync(host: &mut dyn RestoreHost, server: &str, id: &str, msg_stamp: u64, turn: Option<usize>) {
+    if host.restore().previews.get(id).is_some_and(|p| p.matches(msg_stamp, turn)) {
+        host.restore().previews.cancel_pending(id);
         return;
     }
-    let (bytes, older): (Vec<u8>, bool) = {
+    let (bytes, older) = {
         let Some(t) = host.transcript(id) else { return };
         let bytes = encode(&t.messages, turn);
         // Before the preview's first message: what the transcript holds, or what its server still does.
@@ -244,48 +481,37 @@ fn write_preview(host: &mut dyn RestoreHost, server: &str, id: &str, msg_stamp: 
         (bytes, older)
     };
     let sig = payload_sig(server, &bytes);
-    let bytes_changed = prev.and_then(|p| p.bytes_sig) != Some(sig);
-    let older_changed = match prev.map(|p| p.older) {
-        Some(KeptOlder::Persisted(kept)) if kept == older => {
-            // Re-add if another window or an earlier prune removed `id` from the global `OLDER` map.
-            older
-                && !bytes_changed
-                && host
-                    .storage_json(crate::GLOBAL, OLDER)
-                    .is_none_or(|v| v[id].as_bool() != Some(true))
-        }
-        _ => true,
+    let updated = host.session_updated(id).unwrap_or(0);
+    commit_preview(host, EncodedPreview { seq: 0, server: server.to_owned(), id: id.to_owned(), stamp: msg_stamp, turn, updated, bytes, sig, older });
+}
+
+/// Encodes and zstd-compresses the session's preview off the UI thread on `host.run_background`
+/// (used on settled turns, scroll-place dwell, and window hide when `now == false`), releasing
+/// thread-local libzstd contexts before returning to the pool.
+fn write_preview_async(host: &mut dyn RestoreHost, server: &str, id: &str, msg_stamp: u64, turn: Option<usize>) {
+    if host.restore().previews.get(id).is_some_and(|p| p.matches(msg_stamp, turn)) {
+        host.restore().previews.cancel_pending(id);
+        return;
+    }
+    if host.restore().previews.is_encoding(id, server, msg_stamp, turn) {
+        return;
+    }
+    let (messages, rel_turn, total_messages, more_above, updated) = {
+        let Some(t) = host.transcript(id) else { return };
+        let (start, rel_turn) = preview_slice_start(&t.messages, turn);
+        (t.messages[start..].to_vec(), rel_turn, t.messages.len(), host.more_above(id), host.session_updated(id).unwrap_or(0))
     };
-    if bytes_changed {
-        let updated = host.session_updated(id).unwrap_or(0);
-        host.storage_set_preview(server, id, Some((updated, Arc::from(bytes))));
-    }
-    host.restore_mut().previews.0.insert(
-        id.to_owned(),
-        KeptPreview { stamp: msg_stamp, turn, bytes_sig: Some(sig), older: KeptOlder::Persisted(older) },
-    );
-    // Kept for the sessions that have a tab: a closed one's preview goes with it.
-    if bytes_changed || older_changed || host.restore().previews.0.len() > 64 {
-        let tabs = host.session_tab_ids();
-        if host.restore().previews.0.len() > 64 {
-            host.restore_mut().previews.0.retain(|session, _| session == id || tabs.contains(session));
-        }
-        if bytes_changed || older_changed {
-            for (session, entry) in &mut host.restore_mut().previews.0 {
-                if session != id && entry.older == KeptOlder::Persisted(true) && !tabs.contains(session) {
-                    entry.older = KeptOlder::Pruned;
-                }
-            }
-            host.storage_update_json(crate::GLOBAL, OLDER, &mut |map| {
-                map.retain(|session, _| session == id || tabs.contains(session));
-                if older {
-                    map.insert(id.to_owned(), true.into());
-                } else {
-                    map.remove(id);
-                }
-            });
-        }
-    }
+    let wake = host.waker();
+    let (server_owned, id_owned) = (server.to_owned(), id.to_owned());
+    let (seq, outcomes, has_outcomes) = host.restore().previews.start_encode(&id_owned, server_owned.clone(), msg_stamp, turn);
+    let guard = EncodeGuard { id: id_owned.clone(), seq, completed: false, outcomes, has_outcomes, wake };
+    host.run_background(Box::new(move || {
+        let bytes = encode(&messages, rel_turn);
+        let older = preview::count(&bytes).is_none_or(|n| n < total_messages) || more_above;
+        let sig = payload_sig(&server_owned, &bytes);
+        opencode_kit::model::release_tls_zstd_contexts();
+        guard.finish(EncodedPreview { seq, server: server_owned, id: id_owned, stamp: msg_stamp, turn, updated, bytes, sig, older });
+    }));
 }
 
 /// Whether session `id` is still actively running (between agent steps, running tools,
@@ -321,13 +547,14 @@ pub fn preview_place(host: &mut dyn RestoreHost) {
         }
         let msg_stamp = stamp(&t.messages, host.transcript_version(id));
         let turn = place_turn(host, id, &t.messages);
-        if host.restore().previews.0.get(id).is_some_and(|p| p.matches(msg_stamp, turn)) {
+        if host.restore().previews.get(id).is_some_and(|p| p.matches(msg_stamp, turn)) {
+            host.restore().previews.cancel_pending(id);
             return;
         }
         (msg_stamp, turn)
     };
     let RestoreRoute::Session { server, id } = host.route() else { return };
-    write_preview(host, server.as_str(), &id, msg_stamp, turn);
+    write_preview_async(host, server.as_str(), &id, msg_stamp, turn);
 }
 
 enum CopyWork {
@@ -345,15 +572,15 @@ fn flush_open_tab_previews(host: &mut dyn RestoreHost, skip_id: Option<&str>) {
             }
             let msg_stamp = stamp(&t.messages, host.transcript_version(&tab.id));
             let turn = place_turn(host, &tab.id, &t.messages);
-            host.restore()
-                .previews
-                .0
-                .get(&tab.id)
-                .is_none_or(|p| !p.matches(msg_stamp, turn))
-                .then_some((msg_stamp, turn))
+            if host.restore().previews.get(&tab.id).is_some_and(|p| p.matches(msg_stamp, turn)) {
+                host.restore().previews.cancel_pending(&tab.id);
+                None
+            } else {
+                Some((msg_stamp, turn))
+            }
         };
         if let Some((msg_stamp, turn)) = next {
-            write_preview(host, tab.server.as_str(), &tab.id, msg_stamp, turn);
+            write_preview_sync(host, tab.server.as_str(), &tab.id, msg_stamp, turn);
         }
     }
 }
@@ -437,6 +664,7 @@ fn active_superseding_deferred<'a>(
 /// compressed bytes on settle, defers repeat SQLite writes for 120 s per session, and flushes
 /// buffered bytes directly on tab switch/close, cross-server switch, or `now`.
 pub fn poll_preview(host: &mut dyn RestoreHost, now: bool) {
+    flush_encoded_previews(host);
     crate::copies::flush_encoded(host, now);
     let route_ver = host.restore_versions().map(|v| v.route);
     let clock = host.clock();
@@ -520,13 +748,20 @@ pub fn poll_preview(host: &mut dyn RestoreHost, now: bool) {
         });
         // The place is read as the messages change and as the window hides, closes or quits; as
         // it moves, `preview_place` keeps up.
-        let kept = host.restore().previews.0.get(id).copied();
+        let kept = host.restore().previews.get(id);
         let turn = if now || kept.is_none_or(|k| k.stamp != msg_stamp) {
             place_turn(host, id, &t.messages)
         } else {
             kept.and_then(|k| k.turn)
         };
-        let needs_preview = kept.is_none_or(|k| !k.matches(msg_stamp, turn));
+        let matches_kept = kept.is_some_and(|k| k.matches(msg_stamp, turn));
+        if matches_kept {
+            host.restore().previews.cancel_pending(id);
+        }
+        let pending = !now
+            && !matches_kept
+            && route_server.is_some_and(|srv| host.restore().previews.is_encoding(id, srv.as_str(), msg_stamp, turn));
+        let needs_preview = !matches_kept && !pending;
         if !needs_preview && copy.is_none() {
             return;
         }
@@ -534,7 +769,11 @@ pub fn poll_preview(host: &mut dyn RestoreHost, now: bool) {
     };
     let RestoreRoute::Session { server, id } = host.route() else { return };
     if needs_preview {
-        write_preview(host, server.as_str(), &id, msg_stamp, turn);
+        if now {
+            write_preview_sync(host, server.as_str(), &id, msg_stamp, turn);
+        } else {
+            write_preview_async(host, server.as_str(), &id, msg_stamp, turn);
+        }
     }
     match copy {
         Some(CopyWork::Sync(bytes)) => crate::copies::store_or_defer(host, &server, &id, msg_stamp, bytes, true),

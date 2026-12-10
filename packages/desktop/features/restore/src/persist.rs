@@ -18,8 +18,8 @@ use serde_json::{Value, json};
 
 use crate::draft_stamp::drafts_stamp;
 use crate::state::{
-    PersistDebounce, PersistDebounceEffect, PersistDebounceEvent, RouteDraftDebounce,
-    RouteDraftDebounceEffect, RouteDraftDebounceEvent, organize_expanded_sorted,
+    Digest, PersistDebounce, PersistDebounceEffect, PersistDebounceEvent, RouteDraftDebounce,
+    RouteDraftDebounceEffect, RouteDraftDebounceEvent, digest_str, digest_value, organize_expanded_sorted,
 };
 use crate::{GLOBAL, RestoreHost, RestoreRoute, RestoreTab, RestoreVersions, doc, draft_doc, hydrated, parked, undo};
 
@@ -234,13 +234,20 @@ fn drafts_now(host: &dyn RestoreHost) -> HashMap<String, String> {
 /// Every draft's document as it stands, by tab key: what a closed window keeps (`windows::reopen`).
 pub fn draft_documents(host: &dyn RestoreHost) -> HashMap<String, String> { drafts_now(host) }
 
-/// Records what stands now as written: the rows read at launch.
-pub(crate) fn note_written(host: &mut dyn RestoreHost) {
-    let keys: HashMap<&'static str, Value> = window_keys(host).into_iter().chain(global_keys(host)).collect();
-    let drafts = drafts_now(host);
-    let r = host.restore_mut();
-    r.written.keys = keys;
-    r.written.drafts.extend(drafts);
+/// Records content digests of what stands now as written: the rows read at launch.
+pub(crate) fn note_written(host: &dyn RestoreHost) {
+    let keys: HashMap<&'static str, Digest> = window_keys(host)
+        .into_iter()
+        .chain(global_keys(host))
+        .map(|(k, v)| (k, digest_value(&v)))
+        .collect();
+    let drafts: HashMap<String, Digest> = drafts_now(host).into_iter().map(|(k, v)| (k, digest_str(&v))).collect();
+    let r = host.restore();
+    {
+        let mut written = r.written.borrow_mut();
+        written.keys = keys;
+        written.drafts.extend(drafts);
+    }
     clear_side_rest_cache(r);
     r.side_deferred.set(false);
     r.drafts_stamp.set(None);
@@ -293,9 +300,10 @@ pub(crate) fn restore_stamp(host: &dyn RestoreHost) -> u64 {
 }
 
 fn save_window_if_changed(host: &mut dyn RestoreHost, key: &'static str, value: Value) {
-    if host.restore().written.keys.get(key) != Some(&value) {
+    let digest = digest_value(&value);
+    if host.restore().written.borrow().keys.get(key) != Some(&digest) {
         doc::save_window_key(host, key, &value);
-        host.restore_mut().written.keys.insert(key, value);
+        host.restore().written.borrow_mut().keys.insert(key, digest);
     }
 }
 
@@ -307,7 +315,8 @@ fn save_window_entries(host: &mut dyn RestoreHost, entries: &[WindowEntry]) {
 }
 
 fn save_global_if_changed(host: &mut dyn RestoreHost, key: &'static str, value: Value) {
-    if host.restore().written.keys.get(key) == Some(&value) { return; }
+    let digest = digest_value(&value);
+    if host.restore().written.borrow().keys.get(key) == Some(&digest) { return; }
     match key.split_once('.') {
         Some(("layout", "sidebar")) => {
             // Keep legacy `layout.sidebar.width` untouched; vertical tabs width lives in `tabsSidebarWidth`.
@@ -319,14 +328,14 @@ fn save_global_if_changed(host: &mut dyn RestoreHost, key: &'static str, value: 
             });
         }
         Some(("layout", sub)) => {
-            let mut slot = Some((sub.to_owned(), value.clone()));
+            let mut slot = Some((sub.to_owned(), value));
             host.storage_update_json(GLOBAL, "layout", &mut |m| {
                 if let Some((k, v)) = slot.take() { m.insert(k, v); }
             });
         }
         _ => host.storage_set_json(GLOBAL, key, &value),
     }
-    host.restore_mut().written.keys.insert(key, value);
+    host.restore().written.borrow_mut().keys.insert(key, digest);
 }
 
 fn clear_persisted_draft(host: &mut dyn RestoreHost, tab: &TabKey) {
@@ -336,15 +345,16 @@ fn clear_persisted_draft(host: &mut dyn RestoreHost, tab: &TabKey) {
 
 fn sync_all_drafts(host: &mut dyn RestoreHost) {
     let drafts = drafts_now(host);
-    let gone: Vec<String> = host.restore().written.drafts.keys().filter(|k| !drafts.contains_key(*k)).cloned().collect();
+    let gone: Vec<String> = host.restore().written.borrow().drafts.keys().filter(|k| !drafts.contains_key(*k)).cloned().collect();
     for key in gone {
-        host.restore_mut().written.drafts.remove(&key);
+        host.restore().written.borrow_mut().drafts.remove(&key);
         if let Some(tab) = TabKey::parse(&key) { clear_persisted_draft(host, &tab); }
     }
     for (key, draft) in drafts {
-        if host.restore().written.drafts.get(&key) != Some(&draft) {
-            if let Some(tab) = TabKey::parse(&key) { doc::save_window_draft(host, &tab, Some(draft.clone())); }
-            host.restore_mut().written.drafts.insert(key, draft);
+        let digest = digest_str(&draft);
+        if host.restore().written.borrow().drafts.get(&key) != Some(&digest) {
+            if let Some(tab) = TabKey::parse(&key) { doc::save_window_draft(host, &tab, Some(draft)); }
+            host.restore().written.borrow_mut().drafts.insert(key, digest);
         }
     }
 }
@@ -354,15 +364,18 @@ fn sync_active_draft(host: &mut dyn RestoreHost) {
     let tab = draft_tab_key(host, &k);
     let encoded_key = tab.encode();
     match encode_shown_draft(host, &k) {
-        Some(draft) if host.restore().written.drafts.get(&encoded_key) != Some(&draft) => {
-            doc::save_window_draft(host, &tab, Some(draft.clone()));
-            let r = host.restore_mut();
-            r.written.drafts.insert(encoded_key, draft);
-            r.drafts_stamp.set(None);
+        Some(draft) => {
+            let digest = digest_str(&draft);
+            if host.restore().written.borrow().drafts.get(&encoded_key) != Some(&digest) {
+                doc::save_window_draft(host, &tab, Some(draft));
+                let r = host.restore();
+                r.written.borrow_mut().drafts.insert(encoded_key, digest);
+                r.drafts_stamp.set(None);
+            }
         }
-        None if host.restore().written.drafts.contains_key(&encoded_key) => {
-            let r = host.restore_mut();
-            r.written.drafts.remove(&encoded_key);
+        None if host.restore().written.borrow().drafts.contains_key(&encoded_key) => {
+            let r = host.restore();
+            r.written.borrow_mut().drafts.remove(&encoded_key);
             r.drafts_stamp.set(None);
             clear_persisted_draft(host, &tab);
         }
@@ -600,8 +613,8 @@ fn poll_restore_mode(host: &mut dyn RestoreHost, now: bool) {
     let route = host.route();
     host.set_active_exit_session(route.session_id());
     let stamp = restore_stamp(host);
-    if host.restore().stamp == Some(stamp) { return; }
-    host.restore_mut().stamp = Some(stamp);
+    if host.restore().stamp.get() == Some(stamp) { return; }
+    host.restore().stamp.set(Some(stamp));
     if !host.persists() { return; }
     let is_hydrated = hydrated(host);
     for (key, value) in window_keys(host) {

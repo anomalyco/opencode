@@ -7,11 +7,18 @@ use std::sync::Arc;
 
 use crate::model::{OutboxRow, WindowFrame};
 
+/// Whether `(name, key)` is a large boot-only row evictable to [`StateVal::Stored`] during
+/// `trim_cold` once clean (keeping `opencode.window.*.dat` resident so window-close snapshots
+/// never block the UI thread).
+pub(crate) fn is_cold_boot_row(name: &str, key: &str) -> bool {
+    name == "rune.dev" && key == "plugins.contributions"
+}
+
 /// A `state` row's value in memory.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum StateVal {
     Present(Arc<str>),
-    /// Evicted cold value for a lazy plugin namespace (`is_lazy_plugin_namespace`): its key stays
+    /// Evicted cold value (lazy plugin namespace or hydration-only boot row): its key stays
     /// resident in `Namespace::Loaded` while its JSON text lives on backing storage.
     Stored,
 }
@@ -129,6 +136,10 @@ pub(crate) struct Cache {
     pub(crate) doc_guards: HashMap<String, DocGuard>,
     pub(crate) dirty_state: HashMap<String, HashMap<String, u64>>,
     pub(crate) state_guards: HashMap<String, StateGuard>,
+    /// `(len, xxh3)` digests of cold boot rows evicted to [`StateVal::Stored`], for native
+    /// write-behind dedup (omitted on `wasm32` so cross-tab `localStorage` writes are never skipped).
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) state_sums: HashMap<String, HashMap<String, (usize, u64)>>,
     /// Lazy namespaces with a `Cmd::LoadState` currently in flight (deduplicates reloads).
     pub(crate) loading_state: HashSet<String>,
     /// Every namespace is in memory: an in-memory store, or a fresh database.
@@ -169,12 +180,25 @@ fn rows_bytes(rows: &BTreeMap<String, StateVal>) -> usize {
         .map(|(k, v)| {
             std::mem::size_of::<(String, StateVal)>()
                 .saturating_add(k.capacity())
-                .saturating_add(match v {
-                    StateVal::Present(s) => s.len(),
-                    StateVal::Stored => 0,
-                })
+                .saturating_add(match v { StateVal::Present(s) => s.len(), StateVal::Stored => 0 })
         })
         .fold(0usize, usize::saturating_add)
+}
+
+fn str_map_bytes<V>(map: &HashMap<String, V>) -> usize {
+    map.capacity()
+        .saturating_mul(std::mem::size_of::<(String, V)>())
+        .saturating_add(map.keys().fold(0usize, |a, k| a.saturating_add(k.capacity())))
+}
+
+fn nested_str_map_bytes<V>(map: &HashMap<String, HashMap<String, V>>) -> usize {
+    str_map_bytes(map).saturating_add(map.values().fold(0usize, |a, m| a.saturating_add(str_map_bytes(m))))
+}
+
+fn str_set_bytes(set: &HashSet<String>) -> usize {
+    set.capacity()
+        .saturating_mul(std::mem::size_of::<String>())
+        .saturating_add(set.iter().fold(0usize, |a, k| a.saturating_add(k.capacity())))
 }
 
 impl Cache {
@@ -204,6 +228,10 @@ impl Cache {
     }
 
     pub fn set(&mut self, name: &str, key: String, value: Option<Arc<str>>) -> u64 {
+        #[cfg(not(target_arch = "wasm32"))]
+        if self.state_sums.get_mut(name).is_some_and(|m| { m.remove(&key); m.is_empty() }) {
+            self.state_sums.remove(name);
+        }
         if let Some(ns) = self.state.get_mut(name) {
             ns.set(key, value);
             return ns.revision();
@@ -213,6 +241,24 @@ impl Cache {
         let rev = fresh.revision();
         self.state.insert(name.to_owned(), fresh);
         rev
+    }
+
+    /// Whether `(name, key)` is currently [`StateVal::Stored`] with a matching `(len, xxh3)`
+    /// digest. Always `false` on `wasm32` so cross-tab `localStorage` updates are never skipped.
+    pub fn is_stored_state_unchanged(&self, name: &str, key: &str, value: &str) -> bool {
+        #[cfg(target_arch = "wasm32")]
+        {
+            let _ = (name, key, value);
+            false
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            let Some(Namespace::Loaded { rows, .. }) = self.state.get(name) else { return false };
+            matches!(rows.get(key), Some(StateVal::Stored))
+                && self.state_sums.get(name).and_then(|m| m.get(key)).is_some_and(|&(len, hash)| {
+                    len == value.len() && hash == twox_hash::XxHash3_64::oneshot(value.as_bytes())
+                })
+        }
     }
 
     /// Marks document `key` as having an uncommitted write at a fresh monotonic generation.
@@ -237,12 +283,8 @@ impl Cache {
     pub fn pin_doc_load(&mut self, key: &str) {
         match self.doc_guards.get_mut(key) {
             Some(DocGuard::Pinned { count, .. }) => *count = count.saturating_add(1),
-            Some(slot @ DocGuard::JustLoaded) => {
-                *slot = DocGuard::Pinned { count: 1, read: false };
-            }
-            None => {
-                self.doc_guards.insert(key.to_owned(), DocGuard::Pinned { count: 1, read: false });
-            }
+            Some(slot @ DocGuard::JustLoaded) => *slot = DocGuard::Pinned { count: 1, read: false },
+            None => { self.doc_guards.insert(key.to_owned(), DocGuard::Pinned { count: 1, read: false }); }
         }
     }
 
@@ -251,12 +293,8 @@ impl Cache {
     pub fn finish_doc_load(&mut self, key: &str) {
         match self.doc_guards.get_mut(key) {
             Some(DocGuard::Pinned { count, .. }) if *count > 1 => *count -= 1,
-            Some(DocGuard::Pinned { read: true, .. }) => {
-                self.doc_guards.remove(key);
-            }
-            Some(slot @ DocGuard::Pinned { read: false, .. }) => {
-                *slot = DocGuard::JustLoaded;
-            }
+            Some(DocGuard::Pinned { read: true, .. }) => { self.doc_guards.remove(key); }
+            Some(slot @ DocGuard::Pinned { read: false, .. }) => *slot = DocGuard::JustLoaded,
             _ => {}
         }
     }
@@ -265,36 +303,26 @@ impl Cache {
     pub fn note_doc_read(&mut self, key: &str) {
         match self.doc_guards.get_mut(key) {
             Some(DocGuard::Pinned { read, .. }) => *read = true,
-            Some(DocGuard::JustLoaded) => {
-                self.doc_guards.remove(key);
-            }
+            Some(DocGuard::JustLoaded) => { self.doc_guards.remove(key); }
             None => {}
         }
     }
 
-    /// Marks lazy plugin state row `(name, key)` as having an uncommitted write at a fresh
-    /// monotonic generation so `trim_cold` keeps it `StateVal::Present` until committed.
+    /// Marks state row `(name, key)` as having an uncommitted write at a fresh monotonic
+    /// generation so `trim_cold` keeps it `StateVal::Present` until committed.
     pub fn mark_state_dirty(&mut self, name: &str, key: &str) -> u64 {
         self.write_gen = self.write_gen.wrapping_add(1).max(1);
         let seq = self.write_gen;
-        self.dirty_state
-            .entry(name.to_owned())
-            .or_default()
-            .insert(key.to_owned(), seq);
+        self.dirty_state.entry(name.to_owned()).or_default().insert(key.to_owned(), seq);
         seq
     }
 
     /// Clears the dirty pin for `(name, key)` only if no newer write superseded `seq`.
     pub fn clear_state_dirty(&mut self, name: &str, key: &str, seq: u64) {
-        let empty = if let Some(keys) = self.dirty_state.get_mut(name) {
-            if keys.get(key) == Some(&seq) {
-                keys.remove(key);
-            }
+        if self.dirty_state.get_mut(name).is_some_and(|keys| {
+            if keys.get(key) == Some(&seq) { keys.remove(key); }
             keys.is_empty()
-        } else {
-            false
-        };
-        if empty {
+        }) {
             self.dirty_state.remove(name);
         }
     }
@@ -303,19 +331,10 @@ impl Cache {
     /// `trim_cold` cannot evict its values before the callback or consumer reads them.
     pub fn pin_state_load(&mut self, name: &str, after: PostLoadGuard) {
         match self.state_guards.get_mut(name) {
-            Some(StateGuard::Pinned { count, after: prev }) => {
-                *count = count.saturating_add(1);
-                *prev = prev.merge(after);
-            }
-            Some(slot @ StateGuard::AwaitingItems) => {
-                *slot = StateGuard::Pinned { count: 1, after: PostLoadGuard::AwaitingItems };
-            }
-            Some(slot @ StateGuard::JustLoaded) => {
-                *slot = StateGuard::Pinned { count: 1, after: PostLoadGuard::JustLoaded.merge(after) };
-            }
-            None => {
-                self.state_guards.insert(name.to_owned(), StateGuard::Pinned { count: 1, after });
-            }
+            Some(StateGuard::Pinned { count, after: prev }) => { *count = count.saturating_add(1); *prev = prev.merge(after); }
+            Some(slot @ StateGuard::AwaitingItems) => *slot = StateGuard::Pinned { count: 1, after: PostLoadGuard::AwaitingItems },
+            Some(slot @ StateGuard::JustLoaded) => *slot = StateGuard::Pinned { count: 1, after: PostLoadGuard::JustLoaded.merge(after) },
+            None => { self.state_guards.insert(name.to_owned(), StateGuard::Pinned { count: 1, after }); }
         }
     }
 
@@ -323,15 +342,9 @@ impl Cache {
     pub fn finish_state_load(&mut self, name: &str) {
         match self.state_guards.get_mut(name) {
             Some(StateGuard::Pinned { count, .. }) if *count > 1 => *count -= 1,
-            Some(slot @ StateGuard::Pinned { after: PostLoadGuard::AwaitingItems, .. }) => {
-                *slot = StateGuard::AwaitingItems;
-            }
-            Some(slot @ StateGuard::Pinned { after: PostLoadGuard::JustLoaded, .. }) => {
-                *slot = StateGuard::JustLoaded;
-            }
-            Some(StateGuard::Pinned { after: PostLoadGuard::None, .. }) => {
-                self.state_guards.remove(name);
-            }
+            Some(slot @ StateGuard::Pinned { after: PostLoadGuard::AwaitingItems, .. }) => *slot = StateGuard::AwaitingItems,
+            Some(slot @ StateGuard::Pinned { after: PostLoadGuard::JustLoaded, .. }) => *slot = StateGuard::JustLoaded,
+            Some(StateGuard::Pinned { after: PostLoadGuard::None, .. }) => { self.state_guards.remove(name); }
             _ => {}
         }
     }
@@ -341,20 +354,19 @@ impl Cache {
     pub fn note_state_items_read(&mut self, name: &str) {
         match self.state_guards.get_mut(name) {
             Some(StateGuard::Pinned { after, .. }) => *after = PostLoadGuard::None,
-            Some(StateGuard::AwaitingItems | StateGuard::JustLoaded) => {
-                self.state_guards.remove(name);
-            }
+            Some(StateGuard::AwaitingItems | StateGuard::JustLoaded) => { self.state_guards.remove(name); }
             None => {}
         }
     }
 
-    /// Evicts clean, delivered `Doc::Present` entries to `Doc::Stored` (when `evict_docs`) and
-    /// clean lazy plugin `StateVal::Present` entries (e.g. `plugin.terminal`) to `StateVal::Stored`
-    /// (when `evict_state`), keeping keys resident and preserving uncommitted dirty pins, active
-    /// load pins, `AwaitingItems` until first `items()` read, and one `JustLoaded` grace pass.
-    /// Caps `preview_sums` and `cache_sums` to `256` entries when `evict_docs` is true, prunes
-    /// empty forgotten `opencode.window.*` namespaces, and shrinks over-allocated maps. Loaded
-    /// `state` namespaces are never downgraded to `Unloaded`.
+    /// Evicts clean, delivered `Doc::Present` entries to `Doc::Stored` (when `evict_docs`), clean
+    /// lazy plugin `StateVal::Present` entries (e.g. `plugin.terminal`), and clean boot-only
+    /// `rune.dev`/`plugins.contributions` rows to `StateVal::Stored` (when `evict_state`), keeping
+    /// keys resident and preserving uncommitted dirty pins, active load pins, `AwaitingItems` until
+    /// first `items()` read, and one `JustLoaded` grace pass. Caps `preview_sums` and `cache_sums`
+    /// to `256` entries when `evict_docs` is true, prunes empty forgotten `opencode.window.*`
+    /// namespaces, and shrinks over-allocated maps. Loaded `state` namespaces are never downgraded
+    /// to `Unloaded`.
     pub fn trim_cold(&mut self, evict_docs: bool, evict_state: bool) -> usize {
         let mut freed = 0usize;
         // Drop empty cleared window namespaces whose window frame was already forgotten.
@@ -372,24 +384,28 @@ impl Cache {
         shrink_map(&mut self.state);
         if evict_state {
             for (name, ns) in &mut self.state {
-                if !crate::is_lazy_plugin_namespace(name) {
+                let Namespace::Loaded { rows, .. } = ns else { continue };
+                let lazy = crate::is_lazy_plugin_namespace(name);
+                if lazy {
+                    match self.state_guards.get(name).copied() {
+                        Some(StateGuard::Pinned { .. } | StateGuard::AwaitingItems) => continue,
+                        Some(StateGuard::JustLoaded) => { self.state_guards.remove(name); continue; }
+                        None => {}
+                    }
+                } else if name != "rune.dev" {
                     continue;
                 }
-                match self.state_guards.get(name).copied() {
-                    Some(StateGuard::Pinned { .. } | StateGuard::AwaitingItems) => continue,
-                    Some(StateGuard::JustLoaded) => {
-                        self.state_guards.remove(name);
-                        continue;
-                    }
-                    None => {}
-                }
-                let Namespace::Loaded { rows, .. } = ns else { continue };
                 let dirty = self.dirty_state.get(name);
                 for (key, val) in rows {
-                    if dirty.is_some_and(|m| m.contains_key(key)) {
+                    if (!lazy && !is_cold_boot_row(name, key)) || dirty.is_some_and(|m| m.contains_key(key)) {
                         continue;
                     }
                     if let StateVal::Present(text) = val {
+                        #[cfg(not(target_arch = "wasm32"))]
+                        if !lazy {
+                            let sum = (text.len(), twox_hash::XxHash3_64::oneshot(text.as_bytes()));
+                            self.state_sums.entry(name.clone()).or_default().insert(key.clone(), sum);
+                        }
                         freed = freed.saturating_add(text.len());
                         *val = StateVal::Stored;
                     }
@@ -472,6 +488,13 @@ impl Cache {
         }
         shrink_map(&mut self.dirty_state);
         shrink_map(&mut self.state_guards);
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            for keys in self.state_sums.values_mut() {
+                shrink_map(keys);
+            }
+            shrink_map(&mut self.state_sums);
+        }
         shrink_set(&mut self.loading_state);
         shrink_map(&mut self.preview_sums);
         shrink_map(&mut self.cache_sums);
@@ -487,6 +510,7 @@ impl Cache {
     pub fn hydrate(&mut self, name: &str, mut rows: BTreeMap<String, Arc<str>>) -> bool {
         let (rows, revision) = match self.state.remove(name) {
             Some(Namespace::Loaded { rows: mut current, revision }) => {
+                self.state_sums.remove(name);
                 current.retain(|k, slot| match slot {
                     StateVal::Present(_) => true,
                     StateVal::Stored => match rows.remove(k) {
@@ -590,7 +614,7 @@ impl Cache {
     }
 
     /// Every row of `name` when all values are resident in memory; none if unloaded or if any
-    /// cold lazy plugin row was evicted to [`StateVal::Stored`].
+    /// cold row was evicted to [`StateVal::Stored`].
     pub fn items(&self, name: &str) -> Option<Vec<(String, Arc<str>)>> {
         match self.state.get(name) {
             Some(Namespace::Loaded { rows, .. }) => {
@@ -610,6 +634,8 @@ impl Cache {
     pub fn clear(&mut self, name: &str) -> u64 {
         self.dirty_state.remove(name);
         self.state_guards.remove(name);
+        #[cfg(not(target_arch = "wasm32"))]
+        self.state_sums.remove(name);
         if let Some(ns) = self.state.get_mut(name) {
             let revision = ns.revision() + 1;
             *ns = Namespace::Loaded { rows: BTreeMap::new(), revision };
@@ -679,27 +705,19 @@ impl Cache {
         }
         total
             .saturating_add(self.preview_sums.capacity().saturating_mul(std::mem::size_of::<((String, String), (i64, u64))>()))
-            .saturating_add(
-                self.preview_sums
-                    .keys()
-                    .fold(0usize, |a, (s, id)| a.saturating_add(s.capacity()).saturating_add(id.capacity())),
-            )
-            .saturating_add(self.cache_sums.capacity().saturating_mul(std::mem::size_of::<(String, (i64, u64))>()))
-            .saturating_add(self.cache_sums.keys().fold(0usize, |a, k| a.saturating_add(k.capacity())))
-            .saturating_add(self.dirty_docs.capacity().saturating_mul(std::mem::size_of::<(String, u64)>()))
-            .saturating_add(self.dirty_docs.keys().fold(0usize, |a, k| a.saturating_add(k.capacity())))
-            .saturating_add(self.doc_guards.capacity().saturating_mul(std::mem::size_of::<(String, DocGuard)>()))
-            .saturating_add(self.doc_guards.keys().fold(0usize, |a, k| a.saturating_add(k.capacity())))
-            .saturating_add(self.dirty_state.capacity().saturating_mul(std::mem::size_of::<(String, HashMap<String, u64>)>()))
-            .saturating_add(self.dirty_state.iter().fold(0usize, |acc, (name, keys)| {
-                acc.saturating_add(name.capacity())
-                    .saturating_add(keys.capacity().saturating_mul(std::mem::size_of::<(String, u64)>()))
-                    .saturating_add(keys.keys().fold(0usize, |a, k| a.saturating_add(k.capacity())))
-            }))
-            .saturating_add(self.state_guards.capacity().saturating_mul(std::mem::size_of::<(String, StateGuard)>()))
-            .saturating_add(self.state_guards.keys().fold(0usize, |a, k| a.saturating_add(k.capacity())))
-            .saturating_add(self.loading_state.capacity().saturating_mul(std::mem::size_of::<String>()))
-            .saturating_add(self.loading_state.iter().fold(0usize, |a, k| a.saturating_add(k.capacity())))
+            .saturating_add(self.preview_sums.keys().fold(0usize, |a, (s, id)| a.saturating_add(s.capacity()).saturating_add(id.capacity())))
+            .saturating_add(str_map_bytes(&self.cache_sums))
+            .saturating_add(str_map_bytes(&self.dirty_docs))
+            .saturating_add(str_map_bytes(&self.doc_guards))
+            .saturating_add(nested_str_map_bytes(&self.dirty_state))
+            .saturating_add(str_map_bytes(&self.state_guards))
+            .saturating_add({
+                #[cfg(not(target_arch = "wasm32"))]
+                { nested_str_map_bytes(&self.state_sums) }
+                #[cfg(target_arch = "wasm32")]
+                { 0 }
+            })
+            .saturating_add(str_set_bytes(&self.loading_state))
     }
 }
 

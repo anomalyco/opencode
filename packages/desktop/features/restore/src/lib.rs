@@ -57,7 +57,7 @@ pub use state::{
 pub use undo::{Kept as KeptUndo, flush_undo, poll_undo, undo_document};
 
 use persist::{closed_json, hot_side_hash, note_written, restore_stamp};
-use state::Written;
+use state::{Written, digest_value};
 
 /// The app-wide keys Desktop keeps the sidebar's and the inbox's state in.
 pub const GLOBAL: &str = "opencode.global.dat";
@@ -201,12 +201,12 @@ pub fn restore_ui(host: &mut dyn RestoreHost, doc: &WindowDoc, server: &str) {
     let _ = show_draft(host);
 
     // What was read is what's stored: nothing is written until something changes.
-    host.restore_mut().written = Written::default();
+    *host.restore().written.borrow_mut() = Written::default();
     note_written(host);
     // `side` is stored as it was read (a profile from before `side.rest` has every session's
     // panels in it): once hydrated, the split is written (`hydrate_restore`).
     if let Some(side) = &doc.side {
-        host.restore_mut().written.keys.insert("side", side.clone());
+        host.restore().written.borrow_mut().keys.insert("side", digest_value(side));
     }
     let initial_hot = hot_side_hash(&host.tabs(), &host.route());
     if let Some(versions) = host.restore_versions() {
@@ -215,11 +215,11 @@ pub fn restore_ui(host: &mut dyn RestoreHost, doc: &WindowDoc, server: &str) {
         r.hot_side_hash.set(Some(initial_hot));
     } else {
         let stamp = restore_stamp(host);
-        host.restore_mut().stamp = Some(stamp);
+        host.restore().stamp.set(Some(stamp));
     }
     if skipped_session {
-        let r = host.restore_mut();
-        r.written.keys.remove("lastActiveUrl");
+        let r = host.restore();
+        r.written.borrow_mut().keys.remove("lastActiveUrl");
         r.invalidate_stamp();
     }
     if host.storage_is_ready() {
@@ -274,8 +274,8 @@ fn take_drafts(host: &mut dyn RestoreHost, drafts: &[(TabKey, Value)]) {
             TabKey::Session { session_id, .. } => session_id.clone(),
         };
         let skip = {
-            let r = host.restore_mut();
-            r.written.drafts.insert(key.encode(), d.to_string());
+            let r = host.restore();
+            r.written.borrow_mut().drafts.insert(key.encode(), digest_value(d));
             r.drafts.contains_key(&k) || r.parked.contains_key(&k) || r.shown.as_deref() == Some(k.as_str())
         };
         if skip {
@@ -320,9 +320,12 @@ pub fn hydrate_restore(host: &mut dyn RestoreHost) -> bool {
         host.restore_side_rest(&raw["side.rest"]);
         let r = host.restore_mut();
         r.unread_closed = parsed.unread_closed;
-        r.written.keys.insert("tabs.closed", closed);
-        r.written.keys.insert("rune.closedDrafts", closed_drafts);
-        r.written.keys.insert("side.rest", raw["side.rest"].clone());
+        {
+            let mut written = r.written.borrow_mut();
+            written.keys.insert("tabs.closed", digest_value(&closed));
+            written.keys.insert("rune.closedDrafts", digest_value(&closed_drafts));
+            written.keys.insert("side.rest", digest_value(&raw["side.rest"]));
+        }
         // The next poll compares every row with what's stored (writes only what differs).
         r.invalidate_stamp();
     }

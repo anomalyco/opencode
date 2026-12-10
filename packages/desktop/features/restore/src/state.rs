@@ -1,8 +1,9 @@
 //! Pure restoration state, route/tab/notice DTOs, inbox disclosures, and organized-sidebar
 //! serialization for `opencode-feature-restore`.
 
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 use std::collections::{BTreeMap, HashMap, HashSet};
+use std::hash::{DefaultHasher, Hasher};
 use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
 
@@ -470,11 +471,74 @@ pub struct RestoreVersions {
     pub hydrated: bool,
 }
 
-/// The rows this window last wrote (or read): its keys and each draft's document by tab key.
+/// Content digest `(byte_len, hash_lo, hash_hi)` of serialized JSON text, replacing full
+/// `serde_json::Value` DOM trees and draft `String`s in [`Written`].
+pub(crate) type Digest = (usize, u64, u64);
+
+struct DigestWriter {
+    len: usize,
+    h1: DefaultHasher,
+    h2: DefaultHasher,
+}
+
+impl DigestWriter {
+    fn new() -> Self {
+        let mut h2 = DefaultHasher::new();
+        h2.write(&[0x5a, 0xa5, 0x3c, 0xc3, 0x96, 0x69, 0xf0, 0x0f]);
+        Self { len: 0, h1: DefaultHasher::new(), h2 }
+    }
+
+    fn feed(&mut self, buf: &[u8]) {
+        self.len = self.len.saturating_add(buf.len());
+        self.h1.write(buf);
+        self.h2.write(buf);
+    }
+
+    fn finish(self) -> Digest {
+        (self.len, self.h1.finish(), self.h2.finish())
+    }
+}
+
+impl std::io::Write for DigestWriter {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        self.feed(buf);
+        Ok(buf.len())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> { Ok(()) }
+}
+
+pub(crate) fn digest_str(s: &str) -> Digest {
+    let mut w = DigestWriter::new();
+    w.feed(s.as_bytes());
+    w.finish()
+}
+
+pub(crate) fn digest_value(v: &Value) -> Digest {
+    let mut w = DigestWriter::new();
+    serde_json::to_writer(&mut w, v).ok();
+    w.finish()
+}
+
+/// Content digests of the rows this window last wrote (or read): its keys and each draft document.
 #[derive(Default)]
 pub(crate) struct Written {
-    pub(crate) keys: HashMap<&'static str, Value>,
-    pub(crate) drafts: HashMap<String, String>,
+    pub(crate) keys: HashMap<&'static str, Digest>,
+    pub(crate) drafts: HashMap<String, Digest>,
+}
+
+impl Written {
+    pub(crate) fn estimated_bytes(&self) -> usize {
+        let mut total = self
+            .keys
+            .capacity()
+            .saturating_mul(size_of::<&'static str>() + size_of::<Digest>() + 1)
+            .saturating_add(self.drafts.capacity().saturating_mul(size_of::<String>() + size_of::<Digest>() + 1));
+        for k in self.drafts.keys() {
+            total = total.saturating_add(k.capacity());
+        }
+        total
+    }
 }
 
 /// The window's state beyond what the first frame needed. The boot packet holds the shown draft
@@ -507,9 +571,10 @@ pub struct Restore {
     /// (`WindowDoc::unread_tabs`), so a launch never loses a tab it doesn't show.
     pub unread_tabs: Vec<Value>,
     pub(crate) unread_closed: Vec<Value>,
-    /// What each row was last written as, so a change writes only the rows it changed.
-    pub(crate) written: Written,
-    pub(crate) stamp: Option<u64>,
+    /// Content digests of each row as last written (`RefCell` so write-behind bookkeeping never
+    /// bumps the `RESTORE` tracked slot).
+    pub(crate) written: RefCell<Written>,
+    pub(crate) stamp: Cell<Option<u64>>,
     /// Last seen monotonic version tuple from `RestoreHost::restore_versions` (`Cell` so recording
     /// post-write versions never bumps the `RESTORE` tracked slot).
     pub(crate) versions: Cell<Option<RestoreVersions>>,
@@ -571,8 +636,9 @@ impl Restore {
     }
 
     /// Clears cached poll stamps via `Cell` so the next [`crate::poll_restore`] performs a full
-    /// rebuild and value diff (used on forced flush / shutdown without bumping `RESTORE`).
+    /// rebuild and digest diff (used on forced flush / shutdown without bumping `RESTORE`).
     pub fn invalidate_cached_stamps(&self) {
+        self.stamp.set(None);
         self.versions.set(None);
         self.debounce.set(PersistDebounce::Clean);
         self.route_draft_debounce.set(RouteDraftDebounce::Clean);
@@ -588,8 +654,7 @@ impl Restore {
     }
 
     /// Forces the next [`crate::poll_restore`] to re-check every persistence group.
-    pub(crate) fn invalidate_stamp(&mut self) {
-        self.stamp = None;
+    pub(crate) fn invalidate_stamp(&self) {
         self.invalidate_cached_stamps();
     }
 
@@ -620,12 +685,12 @@ impl Restore {
     }
 
     /// Approximate heap bytes retained across `copies` (including `copies.deferred`),
-    /// `boot_previews`, `drafts`, `parked`, `edits`, and `undo`.
+    /// `boot_previews`, `written`, `previews`, `drafts`, `parked`, `edits`, and `undo`.
     ///
-    /// Intentionally excludes small persistence/tracking metadata (`written`, `previews`, `blobs`,
-    /// `unread_tabs`, `unread_closed`, `inbox_server_cutoffs`, `shown`, shared `ServerKey`
-    /// `Arc<str>` payloads, and `Quote::source` JSON values) and approximates private
-    /// `rune::TextEdit` undo/redo step payloads at 64 B per step.
+    /// Intentionally excludes small tracking metadata (`blobs`, `unread_tabs`, `unread_closed`,
+    /// `inbox_server_cutoffs`, `shown`, shared `ServerKey` `Arc<str>` payloads, and
+    /// `Quote::source` JSON values) and approximates private `rune::TextEdit` undo/redo step
+    /// payloads at 64 B per step.
     pub fn estimated_bytes(&self) -> usize {
         self.estimated_bytes_with(Parked::estimated_bytes)
     }
@@ -637,10 +702,13 @@ impl Restore {
     }
 
     fn estimated_bytes_with(&self, mut parked_bytes: impl FnMut(&Parked) -> usize) -> usize {
+        let written_bytes = self.written.try_borrow().map_or(0, |w| w.estimated_bytes());
         let mut total = self
             .copies
             .estimated_bytes()
             .saturating_add(self.undo.estimated_bytes())
+            .saturating_add(written_bytes)
+            .saturating_add(self.previews.estimated_bytes())
             .saturating_add(
                 self.boot_previews
                     .capacity()

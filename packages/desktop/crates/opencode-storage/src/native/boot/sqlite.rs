@@ -17,10 +17,11 @@ use crate::native::writer::OpenJournal;
 use crate::native::{EarlyCache, StorageConfig, journal, sql};
 use crate::WindowFrame;
 
-/// Cap memory-mapped SQLite I/O at 4 MiB so small/fresh profiles stay fully mapped while larger
-/// databases (`opencode.sqlite` > 10–40 MiB) rely on the OS file cache instead of inflating
-/// process RSS with cold preview/FTS5/terminal pages. Hot reads live in the in-memory `Cache`.
-const MMAP_SIZE: i64 = 4 * 1024 * 1024;
+/// Disable memory-mapped SQLite I/O (`mmap_size = 0`, matching `history.sqlite`) so cold
+/// preview/FTS5/glyph-mask pages are never pinned in OS RSS (`PRAGMA shrink_memory` does not
+/// unmap `mmap` views). Stage A reads raw `BootRecord` directly, Stage B hydrates off-UI, and
+/// hot reads hit the in-memory `Cache`.
+const MMAP_SIZE: i64 = 0;
 /// SQLite private page cache limit in KiB (negative = KiB): 512 KiB (32 × 16 KiB pages), down
 /// from 2 MiB because hot reads hit the Rust `Cache` rather than SQLite's pager.
 const CACHE_SIZE_KIB: i64 = -512;

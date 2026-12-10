@@ -247,7 +247,7 @@ impl Backend {
                 let queue = self.queue.clone();
                 let urgent = self.urgent.clone();
                 // Below normal: a commit the UI thread asked for (`commit_soon`) never preempts it.
-                let spawned = std::thread::Builder::new().name("opencode-storage".into()).spawn(move || {
+                let spawned = std::thread::Builder::new().name(crate::WRITER_THREAD.into()).spawn(move || {
                     boot::priority(-1);
                     parked.run(rx, queue, urgent)
                 });
