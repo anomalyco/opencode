@@ -188,6 +188,15 @@ fn indent_at(nesting: Nesting, depth: usize) -> f32 {
     }
 }
 
+/// Logical-start padding for a row at `depth`: keeps subagent content clear of its parent's
+/// guide line (including Compact subagents, which omit the root's 16 pt avatar + 8 pt gap).
+fn row_start(nesting: Nesting, depth: usize) -> f32 {
+    if depth == 0 {
+        return 8.0;
+    }
+    indent_at(nesting, depth) + if nesting == Nesting::Compact { 32.0 } else { 8.0 }
+}
+
 fn guide_for(nesting: Nesting, depth: usize) -> f32 {
     let base = match nesting {
         Nesting::Iconless => 8.0,
@@ -201,7 +210,7 @@ fn guide_line(p: &Pal, key: &'static str, x: f32, top: f32, bottom: f32) -> El {
 }
 
 fn render_subagent_more(p: &Pal, nesting: Nesting, more: SubagentMore) -> El {
-    let start = indent_at(nesting, more.depth) + if nesting == Nesting::Compact { 32.0 } else { 8.0 };
+    let start = row_start(nesting, more.depth);
     let label = if more.expanded { t!("ui.common.showLess").to_owned() } else { t!("navigation.subagents.viewAll", count = more.count) };
     let btn_key = more.element_key();
     let wrap_key = format!("nav-sub-more-wrap-{}-{}", more.parent_uid, more.depth);
@@ -389,7 +398,7 @@ fn render_session_row(
     let info = &sr.session;
     let title = crate::tabs::tab_title(&info.title);
     let nesting = nesting_of(layout, under_project);
-    let indent = indent_at(nesting, sr.depth);
+    let start = row_start(nesting, sr.depth);
     let (srv_open, id_open) = (info.server.clone(), info.id.clone());
     let (srv_hover, id_hover) = (info.server.clone(), info.id.clone());
     let (srv_menu, id_menu, archived, pinned, archive_action) = (
@@ -411,6 +420,7 @@ fn render_session_row(
     let inline = inline_actions(p, sr, actions, always_show_actions);
     let detailed = layout.is_some();
     let mut visible_line_count = 1usize;
+    let mut avatar_on_last_line = false;
     let make_title = || {
         text(title.clone())
             .font(if sr.selected { UI_MED } else { UI })
@@ -432,6 +442,9 @@ fn render_session_row(
             .collect();
         lines.retain(|l| !l.is_empty());
         visible_line_count = lines.len();
+        avatar_on_last_line = ctx.named_project
+            && !sr.hidden_until_reply
+            && lines.last().and_then(|l| l.first()) == Some(&RowItem::ProjectName);
         let in_slot = is_slot_status(sr.status) && lines.iter().any(|l| l.contains(&RowItem::Time));
 
         let build_stack = |include_spinner: bool| {
@@ -501,21 +514,21 @@ fn render_session_row(
     let h = if detailed && visible_line_count > 1 { 44.0 } else { 28.0 };
     let has_child_next = next_depth.is_some_and(|d| d > sr.depth);
     let guide_continues = next_depth.is_some_and(|d| d >= sr.depth) || sr.more.iter().any(|m| m.depth == sr.depth);
-    // Start the parent stem 2 pt below the parent's leading icon/avatar (or subagent title)
-    // and pin to the row's bottom edge so it connects down to the first child at any row height.
-    let stem_top = has_child_next.then(|| {
-        if !detailed {
-            // 28 pt row with 16 pt icon centered at y = 6..22.
-            Some(24.0)
-        } else if nesting == Nesting::Named {
-            // Detailed row: py 6 + preceding 16 pt lines (with 1 pt gap) + 16 pt avatar + 2 pt gap.
-            layout.and_then(avatar_line).map(|line| 24.0 + line as f32 * 17.0)
-        } else if sr.depth > 0 {
-            Some(24.0)
-        } else {
-            None
-        }
-    }).flatten();
+    // Start the parent stem 2 pt below the parent's leading icon/avatar and pin to the row's
+    // bottom edge so it connects down to the first child without crossing text. In Detailed or
+    // Custom layouts, only draw a stem when the project avatar sits on the last rendered line;
+    // otherwise the guide starts cleanly at the first child row below the parent's last line.
+    let stem_top = if !has_child_next {
+        None
+    } else if !detailed {
+        // 28 pt compact row with 16 pt icon/title centered at y = 6..22.
+        Some(24.0)
+    } else if nesting == Nesting::Named && avatar_on_last_line {
+        // Detailed row: py 6 + preceding 16 pt lines (with 1 pt gap) + 16 pt avatar + 2 pt gap.
+        Some(24.0 + visible_line_count.saturating_sub(1) as f32 * 17.0)
+    } else {
+        None
+    };
 
     let sel_key = format!("nav:{}", sr.session.key);
     let multi_selected = crate::view::sidebar::selection::is_selected(s, &sel_key);
@@ -529,7 +542,7 @@ fn render_session_row(
         .position_in_set(pos, size)
         .w_full()
         .min_h(h)
-        .pl(8.0 + indent)
+        .pl(start)
         .pr(ROW_END_PAD)
         .py(if detailed { 6.0 } else { 0.0 })
         .gap(ACTION_CLEAR_GAP)
