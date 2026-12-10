@@ -11,7 +11,7 @@
 
 use std::collections::{HashMap, HashSet};
 use std::fs::File;
-use std::io::{BufReader, Read};
+use std::io::{ErrorKind, Read};
 use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
@@ -360,19 +360,28 @@ pub fn hex_encode(digest: &[u8]) -> String {
     out
 }
 
-pub fn sha256_file(path: &Path) -> Result<(u64, String), String> {
-    let file = File::open(path).map_err(|e| format!("could not open {}: {e}", path.display()))?;
-    let mut reader = BufReader::with_capacity(64 * 1024, file);
+/// Computes `(byte_len, lowercase_hex_sha256)` for `path` using a caller-owned `scratch` buffer,
+/// avoiding per-file heap scratch allocations and `BufReader` double-buffering.
+pub fn sha256_file_with_buf(path: &Path, scratch: &mut [u8]) -> Result<(u64, String), String> {
+    let mut file = File::open(path).map_err(|e| format!("could not open {}: {e}", path.display()))?;
+    let mut fallback = [0u8; 8 * 1024];
+    let buf = if scratch.is_empty() { &mut fallback[..] } else { scratch };
     let mut hasher = Sha256::new();
-    let mut buf = vec![0u8; 64 * 1024];
     let mut total = 0u64;
     loop {
-        let n = reader.read(&mut buf).map_err(|e| format!("could not read {}: {e}", path.display()))?;
-        if n == 0 {
-            break;
-        }
+        let n = match file.read(buf) {
+            Ok(0) => break,
+            Ok(n) => n,
+            Err(e) if e.kind() == ErrorKind::Interrupted => continue,
+            Err(e) => return Err(format!("could not read {}: {e}", path.display())),
+        };
         hasher.update(&buf[..n]);
         total = total.checked_add(n as u64).ok_or_else(|| format!("size overflow reading {}", path.display()))?;
     }
     Ok((total, hex_encode(&hasher.finalize())))
+}
+
+pub fn sha256_file(path: &Path) -> Result<(u64, String), String> {
+    let mut buf = [0u8; 16 * 1024];
+    sha256_file_with_buf(path, &mut buf)
 }

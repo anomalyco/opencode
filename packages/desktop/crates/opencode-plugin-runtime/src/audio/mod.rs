@@ -248,19 +248,21 @@ impl Audio {
         let waker = self.waker.clone();
         let slot = Arc::new(Mutex::new(Some(done)));
         let worker_slot = slot.clone();
-        if rune::task::spawn(name, move || {
+        let spawned = rune::task::spawn(name, move || {
             let out = work();
-            if let Some(c) = worker_slot.lock().unwrap_or_else(|e| e.into_inner()).take() {
+            let completer = worker_slot.lock().unwrap_or_else(|e| e.into_inner()).take();
+            if let Some(c) = completer {
                 c.complete(out);
             }
             if let Some(w) = waker {
                 w();
             }
-        })
-        .is_err()
-            && let Some(c) = slot.lock().unwrap_or_else(|e| e.into_inner()).take()
-        {
-            c.complete(fallback);
+        });
+        if spawned.is_err() {
+            let completer = slot.lock().unwrap_or_else(|e| e.into_inner()).take();
+            if let Some(c) = completer {
+                c.complete(fallback);
+            }
         }
     }
 

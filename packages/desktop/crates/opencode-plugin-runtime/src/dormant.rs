@@ -345,7 +345,7 @@ pub fn contribs_of(kinds: &BTreeMap<String, Vec<Entry>>) -> Contribs {
             .flatten()
             .filter_map(|e| {
                 Some(Contrib {
-                    spec: serde_json::from_value(e.spec.clone()).ok()?,
+                    spec: S::deserialize(&e.spec).ok()?,
                     fns: Default::default(),
                     key: icons::intern(&e.key),
                 })

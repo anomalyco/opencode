@@ -247,8 +247,7 @@ struct Answers {
 
 impl Answers {
     fn ask(&self) {
-        let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
-        let eff = state.step(AskEvent::Asked(Instant::now()));
+        let eff = self.state.lock().unwrap_or_else(PoisonError::into_inner).step(AskEvent::Asked(Instant::now()));
         if matches!(eff, AskEffect::Notify) {
             self.changed.notify_all();
         }
@@ -256,14 +255,10 @@ impl Answers {
 
     /// Any message answers; one after the pane said the engine isn't responding takes that back.
     fn heard(&self, link: &Link) {
-        let effect = {
-            let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
-            let effect = state.step(AskEvent::Heard);
-            if matches!(effect, AskEffect::Notify | AskEffect::RecoverAndNotify) {
-                self.changed.notify_all();
-            }
-            effect
-        };
+        let effect = self.state.lock().unwrap_or_else(PoisonError::into_inner).step(AskEvent::Heard);
+        if matches!(effect, AskEffect::Notify | AskEffect::RecoverAndNotify) {
+            self.changed.notify_all();
+        }
         if matches!(effect, AskEffect::RecoverAndNotify) {
             engine_log::log(link.profile.as_deref(), &format!("gen={} recovered-from-hung", link.generation));
             link.recover_hung();
@@ -271,8 +266,7 @@ impl Answers {
     }
 
     fn end(&self) {
-        let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
-        state.step(AskEvent::Ended);
+        self.state.lock().unwrap_or_else(PoisonError::into_inner).step(AskEvent::Ended);
         self.changed.notify_all();
     }
 
@@ -448,11 +442,15 @@ pub(crate) fn wire_stream(stream: UnixStream, mach_service: Option<String>, link
             );
             #[cfg(target_os = "linux")]
             {
-                *link.dmabuf_pools.lock().unwrap_or_else(PoisonError::into_inner) = Some(pools.clone());
+                let prev = link
+                    .dmabuf_pools
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .replace(pools.clone());
+                drop(prev);
             }
             #[cfg(not(target_os = "linux"))]
-            let (mut line, mut raw_buf, mut last_large_at) =
-                (String::new(), Vec::<u8>::new(), Option::<Instant>::None);
+            let (mut raw_buf, mut last_large_at) = (Vec::<u8>::new(), Option::<Instant>::None);
             loop {
                 #[cfg(target_os = "linux")]
                 let (line_bytes, line_at) = {
@@ -463,18 +461,16 @@ pub(crate) fn wire_stream(stream: UnixStream, mach_service: Option<String>, link
                 #[cfg(not(target_os = "linux"))]
                 let line_bytes: &[u8] = {
                     const SHRINK_IDLE: Duration = Duration::from_secs(5);
-                    if line.len() > 64 * 1024 || raw_buf.len() > 64 * 1024 {
+                    if raw_buf.len() > 64 * 1024 {
                         last_large_at = Some(Instant::now());
                     }
                     let idle = last_large_at.is_none_or(|t| t.elapsed() >= SHRINK_IDLE);
-                    line.clear();
                     raw_buf.clear();
                     if idle {
-                        if line.capacity() > 256 * 1024 { line.shrink_to(64 * 1024); }
                         if raw_buf.capacity() > 256 * 1024 { raw_buf.shrink_to(64 * 1024); }
                         last_large_at = None;
                     }
-                    match read_bounded_wire_line(&mut reader, &mut raw_buf, &mut line) {
+                    match read_bounded_wire_line(&mut reader, &mut raw_buf) {
                         BoundedLine::Line => {
                             if !link.current() { break; }
                         }
@@ -484,7 +480,7 @@ pub(crate) fn wire_stream(stream: UnixStream, mach_service: Option<String>, link
                         }
                         BoundedLine::Eof => break,
                     }
-                    line.as_bytes()
+                    raw_buf.as_slice()
                 };
                 if line_bytes.starts_with(b"{\"type\":\"cpu_frame\",")
                     && let Some(paint) = parse_cpu_frame_bytes(line_bytes).or_else(|| {
@@ -559,10 +555,15 @@ pub(crate) fn wire_stream(stream: UnixStream, mach_service: Option<String>, link
             }
             #[cfg(target_os = "linux")]
             {
-                let mut slot = link.dmabuf_pools.lock().unwrap_or_else(PoisonError::into_inner);
-                if slot.as_ref().is_some_and(|p| Arc::ptr_eq(p, &pools)) {
-                    *slot = None;
-                }
+                let retired = {
+                    let mut slot = link.dmabuf_pools.lock().unwrap_or_else(PoisonError::into_inner);
+                    if slot.as_ref().is_some_and(|p| Arc::ptr_eq(p, &pools)) {
+                        slot.take()
+                    } else {
+                        None
+                    }
+                };
+                drop(retired);
             }
             link.preview_chunk_budget.reset();
             answers.end();
@@ -662,8 +663,8 @@ impl PaintTrace {
 
 pub(crate) fn paint_event(event: PaintEvent) {
     static TRACE: Mutex<PaintTrace> = Mutex::new(PaintTrace::Start);
-    let mut trace = TRACE.lock().unwrap_or_else(PoisonError::into_inner);
-    for mark in trace.step(event) {
+    let marks = TRACE.lock().unwrap_or_else(PoisonError::into_inner).step(event);
+    for mark in marks {
         rune::marks::mark(mark);
     }
 }
@@ -698,7 +699,7 @@ enum BoundedLine {
 }
 
 #[cfg(not(target_os = "linux"))]
-fn read_bounded_wire_line<R: BufRead>(reader: &mut R, raw: &mut Vec<u8>, out: &mut String) -> BoundedLine {
+fn read_bounded_wire_line<R: BufRead>(reader: &mut R, raw: &mut Vec<u8>) -> BoundedLine {
     const MAX_WIRE_LINE_BYTES: usize = 32 * 1024 * 1024;
     raw.clear();
     let mut oversized = false;
@@ -728,14 +729,8 @@ fn read_bounded_wire_line<R: BufRead>(reader: &mut R, raw: &mut Vec<u8>, out: &m
         }
         reader.consume(n);
     }
-    if oversized {
+    if oversized || std::str::from_utf8(raw).is_err() {
         return BoundedLine::Oversized;
     }
-    match std::str::from_utf8(raw) {
-        Ok(s) => {
-            out.push_str(s);
-            BoundedLine::Line
-        }
-        Err(_) => BoundedLine::Oversized,
-    }
+    BoundedLine::Line
 }

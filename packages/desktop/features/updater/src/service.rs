@@ -450,9 +450,16 @@ impl Worker {
     fn downloaded(&self, done: u64, total: u64) {
         self.progress[0].store(done, Ordering::Relaxed);
         self.progress[1].store(total, Ordering::Relaxed);
-        let Ok(mut last) = self.last_wake.lock() else { return };
-        if last.elapsed() >= Duration::from_millis(100) || done == total {
-            *last = Instant::now();
+        let should_wake = {
+            let Ok(mut last) = self.last_wake.lock() else { return };
+            if last.elapsed() >= Duration::from_millis(100) || done == total {
+                *last = Instant::now();
+                true
+            } else {
+                false
+            }
+        };
+        if should_wake {
             self.wake();
         }
     }
@@ -463,8 +470,12 @@ impl Worker {
     }
 
     fn wake(&self) {
-        if let Ok(wakers) = self.wakers.lock() {
-            wakers.iter().for_each(|w| w());
+        let wakers = match self.wakers.lock() {
+            Ok(wakers) => wakers.clone(),
+            Err(_) => return,
+        };
+        for w in wakers {
+            w();
         }
     }
 }

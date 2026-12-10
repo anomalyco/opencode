@@ -89,6 +89,7 @@ impl<T: 'static> fmt::Debug for Slot<T> {
 
 #[cold]
 #[inline(never)]
+#[track_caller]
 fn missing_slot<T>(idx: usize) -> ! {
     panic!(
         "StateSlots: slot `{}` (index {idx}) is not registered; register it in Feature::register via builder.register_slot(&SLOT)",
@@ -112,6 +113,7 @@ fn downcast_tracked_mut<T: 'static>(entry: &mut dyn Any) -> &mut Tracked<T> {
     }
 }
 
+#[track_caller]
 fn borrow_ordered<'a, Lo: 'static, Hi: 'static>(
     entries: &'a mut [Option<Box<dyn Any>>],
     ilo: usize,
@@ -182,6 +184,7 @@ impl StateSlots {
     ///
     /// Panics if `slot` has not been registered in this `StateSlots`.
     #[inline]
+    #[track_caller]
     pub fn get<T: 'static>(&self, slot: &'static Slot<T>) -> &T {
         self.tracked(slot)
     }
@@ -190,6 +193,7 @@ impl StateSlots {
     ///
     /// Panics if `slot` has not been registered in this `StateSlots`.
     #[inline]
+    #[track_caller]
     pub fn get_mut<T: 'static>(&mut self, slot: &'static Slot<T>) -> &mut T {
         let idx = slot.index();
         match self.entries.get_mut(idx).and_then(Option::as_deref_mut) {
@@ -267,6 +271,7 @@ impl StateSlots {
     ///
     /// Panics if `slot` has not been registered.
     #[inline]
+    #[track_caller]
     pub fn untracked<T: 'static>(&self, slot: &'static Slot<T>) -> &T {
         Tracked::untracked(self.tracked(slot))
     }
@@ -282,6 +287,7 @@ impl StateSlots {
     ///
     /// Panics if `slot` has not been registered.
     #[inline]
+    #[track_caller]
     pub fn touch<T: 'static>(&self, slot: &'static Slot<T>) {
         Tracked::touch(self.tracked(slot));
     }
@@ -290,6 +296,7 @@ impl StateSlots {
     ///
     /// Panics if `slot` has not been registered.
     #[inline]
+    #[track_caller]
     pub fn version<T: 'static>(&self, slot: &'static Slot<T>) -> u64 {
         Tracked::version(self.tracked(slot))
     }
@@ -298,6 +305,7 @@ impl StateSlots {
     ///
     /// Panics if `slot` has not been registered.
     #[inline]
+    #[track_caller]
     pub fn cell_id<T: 'static>(&self, slot: &'static Slot<T>) -> u64 {
         Tracked::id(self.tracked(slot))
     }
@@ -306,6 +314,7 @@ impl StateSlots {
     ///
     /// Panics if `slot` has not been registered.
     #[inline]
+    #[track_caller]
     pub fn tracked<T: 'static>(&self, slot: &'static Slot<T>) -> &Tracked<T> {
         let idx = slot.index();
         match self.entries.get(idx).and_then(Option::as_deref) {
@@ -325,6 +334,7 @@ impl StateSlots {
     /// [`Tracked`] versions.
     ///
     /// Panics if `a` and `b` refer to the same slot index or either slot is not registered.
+    #[track_caller]
     pub fn get_two_mut<A: 'static, B: 'static>(
         &mut self,
         a: &'static Slot<A>,
@@ -386,6 +396,7 @@ impl<T: 'static> Index<&'static Slot<T>> for StateSlots {
     type Output = T;
 
     #[inline]
+    #[track_caller]
     fn index(&self, slot: &'static Slot<T>) -> &T {
         self.get(slot)
     }

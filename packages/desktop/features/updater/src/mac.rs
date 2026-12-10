@@ -173,11 +173,11 @@ impl Platform for Mac {
 
     fn stage(&self, progress: &dyn Fn(u64, u64)) -> Result<(), String> {
         let found = self.engine.found().ok_or_else(|| "No update to download".to_owned())?;
-        if let Ok(staged) = self.staged.lock()
-            && let Some(st) = staged.as_ref()
-            && found.matches_sha256(&st.sha256)
-            && st.app.exists()
-        {
+        let staged_app = self.staged.lock().ok().and_then(|staged| {
+            let st = staged.as_ref()?;
+            found.matches_sha256(&st.sha256).then(|| st.app.clone())
+        });
+        if staged_app.is_some_and(|app| app.exists()) {
             return Ok(());
         }
         check_replaceable(&self.bundle.path)?;
@@ -203,9 +203,8 @@ impl Platform for Mac {
                 }
             })
         })?;
-        if let Ok(mut slot) = self.staged.lock()
-            && let Some(prev) = slot.replace(staged)
-        {
+        let prev = self.staged.lock().ok().and_then(|mut slot| slot.replace(staged));
+        if let Some(prev) = prev {
             std::fs::remove_dir_all(prev.dir).ok();
         }
         Ok(())

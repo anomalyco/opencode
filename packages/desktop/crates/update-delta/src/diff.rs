@@ -262,6 +262,7 @@ fn build_patch_files(
 
     let mut entries = Vec::with_capacity(new_tree.entries.len());
     let mut stats = DiffStats::default();
+    let mut io_buf = vec![0u8; IO_BUF_BYTES];
 
     for (rel, scanned) in &new_tree.entries {
         match scanned {
@@ -303,7 +304,7 @@ fn build_patch_files(
                         continue;
                     }
                 }
-                stream_file_exact(&new_file.full, new_file.size, &mut encoder)?;
+                stream_file_exact(&new_file.full, new_file.size, &mut encoder, &mut io_buf)?;
                 entries.push(Entry::Replace { path: rel.clone(), size: new_file.size, sha256: new_file.sha256.clone(), mode: new_file.mode });
                 stats.replaced_files += 1;
                 add_payload_bytes(&mut stats.raw_payload_bytes, new_file.size)?;
@@ -329,7 +330,7 @@ fn build_patch_files(
     );
     write_patch_archive(out_path, &manifest_bytes, &mut compressed)?;
 
-    let (patch_bytes, patch_sha) = format::sha256_file(out_path)?;
+    let (patch_bytes, patch_sha) = format::sha256_file_with_buf(out_path, &mut io_buf)?;
     stats.patch_file_bytes = patch_bytes;
     stats.patch_sha256 = patch_sha;
     Ok(stats)
@@ -637,15 +638,16 @@ fn patch_is_worthwhile(raw_patch: &[u8], new_size: u64) -> bool {
     zeros.saturating_mul(100) >= raw_patch.len().saturating_mul(15)
 }
 
-fn stream_file_exact(path: &Path, expected_size: u64, dst: &mut impl Write) -> Result<(), String> {
-    let mut reader = BufReader::with_capacity(IO_BUF_BYTES, File::open(path).map_err(|e| format!("open {}: {e}", path.display()))?);
-    let mut buf = vec![0u8; IO_BUF_BYTES];
+fn stream_file_exact(path: &Path, expected_size: u64, dst: &mut impl Write, buf: &mut [u8]) -> Result<(), String> {
+    let mut file = File::open(path).map_err(|e| format!("open {}: {e}", path.display()))?;
     let mut written = 0u64;
     loop {
-        let n = reader.read(&mut buf).map_err(|e| format!("read {}: {e}", path.display()))?;
-        if n == 0 {
-            break;
-        }
+        let n = match file.read(buf) {
+            Ok(0) => break,
+            Ok(n) => n,
+            Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
+            Err(e) => return Err(format!("read {}: {e}", path.display())),
+        };
         written = written
             .checked_add(n as u64)
             .ok_or_else(|| format!("size overflow streaming {}", path.display()))?;
@@ -664,7 +666,8 @@ fn scan_tree(root: &Path) -> Result<ScannedTree, String> {
     }
     let mut dirs = Vec::new();
     let mut entries = BTreeMap::new();
-    walk_dir(root, "", &mut dirs, &mut entries)?;
+    let mut hash_buf = vec![0u8; IO_BUF_BYTES];
+    walk_dir(root, "", &mut dirs, &mut entries, &mut hash_buf)?;
     dirs.sort();
     Ok(ScannedTree { dirs, entries })
 }
@@ -674,6 +677,7 @@ fn walk_dir(
     prefix: &str,
     dirs: &mut Vec<String>,
     entries: &mut BTreeMap<String, ScannedEntry>,
+    hash_buf: &mut [u8],
 ) -> Result<(), String> {
     let mut children: Vec<fs::DirEntry> = fs::read_dir(current)
         .map_err(|e| format!("could not read dir {}: {e}", current.display()))?
@@ -703,9 +707,9 @@ fn walk_dir(
             entries.insert(rel, ScannedEntry::Symlink(target_str.to_owned()));
         } else if meta.is_dir() {
             dirs.push(rel.clone());
-            walk_dir(&full, &rel, dirs, entries)?;
+            walk_dir(&full, &rel, dirs, entries, hash_buf)?;
         } else if meta.is_file() {
-            let (size, sha256) = format::sha256_file(&full)?;
+            let (size, sha256) = format::sha256_file_with_buf(&full, hash_buf)?;
             entries.insert(rel, ScannedEntry::File(ScannedFile { full, size, sha256, mode: file_mode(&meta) }));
         } else {
             return Err(format!("unsupported special file in bundle: {rel}"));

@@ -91,25 +91,47 @@ impl Engine {
 
     /// The manifest's text: fresh, or the cached one when the service answers 304.
     fn fetch_manifest(&self, url: &str) -> Result<String, String> {
-        let mut cache = self.cache.lock().unwrap_or_else(|e| e.into_inner());
-        if cache.url != url {
-            *cache = ManifestCache { url: url.to_owned(), ..ManifestCache::default() };
-        }
+        let (etag_header, retired_cache) = {
+            let mut cache = self.cache.lock().unwrap_or_else(|e| e.into_inner());
+            if cache.url != url {
+                let prev = std::mem::replace(
+                    &mut *cache,
+                    ManifestCache { url: url.to_owned(), ..ManifestCache::default() },
+                );
+                (None, Some(prev))
+            } else {
+                let etag = cache.body.as_ref().and(cache.etag.as_ref()).cloned();
+                (etag, None)
+            }
+        };
+        drop(retired_cache);
         let mut resp = Self::call(manifest_timeout(), feed::requires_https(url), |agent| {
             let mut request = agent.get(url).header("User-Agent", &self.user_agent()).header("Accept", "application/json");
-            if let (Some(etag), Some(_)) = (&cache.etag, &cache.body) {
+            if let Some(etag) = etag_header.as_deref() {
                 request = request.header("If-None-Match", etag);
             }
             request.call()
         })
         .map_err(|e| e.to_string())?;
         match resp.status().as_u16() {
-            304 => cache.body.clone().ok_or_else(|| "HTTP 304 for a manifest never received".to_owned()),
+            304 => {
+                let body = {
+                    let cache = self.cache.lock().unwrap_or_else(|e| e.into_inner());
+                    if cache.url == url { cache.body.clone() } else { None }
+                };
+                body.ok_or_else(|| "HTTP 304 for a manifest never received".to_owned())
+            }
             200..300 => {
                 let etag = resp.headers().get("etag").and_then(|v| v.to_str().ok()).map(|v| v.trim().to_owned()).filter(|v| !v.is_empty() && !v.chars().any(char::is_control));
                 let text = resp.body_mut().with_config().limit(MAX_MANIFEST_BYTES).read_to_string().map_err(|e| format!("could not read manifest: {e}"))?;
-                cache.etag = etag;
-                cache.body = Some(text.clone());
+                let prev = {
+                    let mut cache = self.cache.lock().unwrap_or_else(|e| e.into_inner());
+                    std::mem::replace(
+                        &mut *cache,
+                        ManifestCache { url: url.to_owned(), etag, body: Some(text.clone()) },
+                    )
+                };
+                drop(prev);
                 Ok(text)
             }
             status => Err(format!("HTTP {status}")),

@@ -400,7 +400,8 @@ fn push_pcm16_le_samples(bytes: &[u8], out: &mut Vec<f32>) {
 
 #[cfg(not(any(target_os = "macos", target_os = "windows")))]
 fn kill_child(slot: &Mutex<Option<std::process::Child>>) {
-    if let Some(mut c) = slot.lock().unwrap_or_else(|e| e.into_inner()).take() {
+    let taken = slot.lock().unwrap_or_else(|e| e.into_inner()).take();
+    if let Some(mut c) = taken {
         c.kill().ok();
         c.wait().ok();
     }

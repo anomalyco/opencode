@@ -323,10 +323,10 @@ struct WatchInbox {
 impl WatchInbox {
     #[cfg(not(target_arch = "wasm32"))]
     fn push_dedup(&mut self, id: u64, rel: String) -> bool {
-        if self.set.contains(&(id, rel.clone())) {
-            return false;
-        }
         if self.queue.len() >= MAX_PENDING {
+            if self.set.contains(&(id, rel)) {
+                return false;
+            }
             // Emit a single root/rescan marker ("") instead of silently dropping events.
             let marker = (id, String::new());
             if self.set.insert(marker.clone()) {
@@ -335,7 +335,9 @@ impl WatchInbox {
             }
             return false;
         }
-        self.set.insert((id, rel.clone()));
+        if !self.set.insert((id, rel.clone())) {
+            return false;
+        }
         self.queue.push_back((id, rel));
         true
     }
@@ -357,8 +359,9 @@ impl WatchEntry {
         };
         if effect == Some(WatchEffect::StopWatcher) {
             #[cfg(not(target_arch = "wasm32"))]
-            if let Ok(mut w) = self.watcher.lock() {
-                w.take();
+            {
+                let stopped = self.watcher.lock().ok().and_then(|mut w| w.take());
+                drop(stopped);
             }
         }
     }
@@ -396,7 +399,7 @@ impl Watchers {
             return (Vec::new(), false);
         }
         let mut popped = Vec::new();
-        let has_more = match self.inbox.lock() {
+        let (has_more, retired_queue) = match self.inbox.lock() {
             Ok(mut q) => {
                 if q.queue.is_empty() {
                     self.has_pending.store(false, Ordering::Release);
@@ -423,12 +426,13 @@ impl Watchers {
                         kept.push_back((id, rel));
                     }
                 }
-                q.queue = kept;
+                let old_queue = std::mem::replace(&mut q.queue, kept);
                 self.has_pending.store(!q.queue.is_empty(), Ordering::Release);
-                remaining_for_vm
+                (remaining_for_vm, old_queue)
             }
             Err(_) => return (Vec::new(), false),
         };
+        drop(retired_queue);
         let entries = self.entries.borrow();
         let mut out = Vec::with_capacity(popped.len());
         for (id, rel) in popped {
@@ -451,17 +455,21 @@ impl Watchers {
             }
             keep
         });
-        if !removed.is_empty() && let Ok(mut q) = self.inbox.lock() {
-            let mut kept = VecDeque::with_capacity(q.queue.len());
-            while let Some((id, rel)) = q.queue.pop_front() {
-                if removed.contains(&id) {
-                    q.set.remove(&(id, rel));
-                } else {
-                    kept.push_back((id, rel));
+        if !removed.is_empty() {
+            let retired_queue = self.inbox.lock().ok().map(|mut q| {
+                let mut kept = VecDeque::with_capacity(q.queue.len());
+                while let Some((id, rel)) = q.queue.pop_front() {
+                    if removed.contains(&id) {
+                        q.set.remove(&(id, rel));
+                    } else {
+                        kept.push_back((id, rel));
+                    }
                 }
-            }
-            q.queue = kept;
-            self.has_pending.store(!q.queue.is_empty(), Ordering::Release);
+                let old_queue = std::mem::replace(&mut q.queue, kept);
+                self.has_pending.store(!q.queue.is_empty(), Ordering::Release);
+                old_queue
+            });
+            drop(retired_queue);
         }
     }
 
@@ -663,7 +671,8 @@ fn install_watcher(
     }
     // Re-check Close() race before installing the watcher.
     let still_open = phase.lock().is_ok_and(|p| *p == WatchPhase::Watching);
-    if still_open && let Ok(mut slot) = watcher_slot.lock() {
-        *slot = Some(rec);
+    if still_open {
+        let prev = watcher_slot.lock().ok().and_then(|mut slot| slot.replace(rec));
+        drop(prev);
     }
 }

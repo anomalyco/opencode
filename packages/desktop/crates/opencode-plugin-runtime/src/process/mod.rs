@@ -188,11 +188,12 @@ impl DetachedSpawnGuard {
     fn finish(&mut self) {
         if std::mem::replace(&mut self.0, false) {
             let (lock, cv) = pending_detached();
-            if let Ok(mut n) = lock.lock() {
+            let notify = lock.lock().is_ok_and(|mut n| {
                 *n = n.saturating_sub(1);
-                if *n == 0 {
-                    cv.notify_all();
-                }
+                *n == 0
+            });
+            if notify {
+                cv.notify_all();
             }
         }
     }
@@ -359,9 +360,8 @@ fn start(mut job: Job) {
         s.write_all(&spec.stdin).and_then(|()| s.flush()).ok();
     }
     if spec.keep_stdin {
-        if let Ok(mut slot) = job.ctl.stdin.lock() {
-            *slot = stdin;
-        }
+        let prev = job.ctl.stdin.lock().ok().and_then(|mut slot| std::mem::replace(&mut *slot, stdin));
+        drop(prev);
     } else {
         drop(stdin);
     }
@@ -410,9 +410,8 @@ fn start(mut job: Job) {
                 break;
             }
         }
-        if let Ok(mut stdin) = waiter.ctl.stdin.lock() {
-            *stdin = None;
-        }
+        let closed_stdin = waiter.ctl.stdin.lock().ok().and_then(|mut stdin| stdin.take());
+        drop(closed_stdin);
         if let Some(text) = log.map(|l| l.take(waiter.spec.encoding)).filter(|t| !t.is_empty()) {
             waiter.send(Event::Output { stream: 2, text });
         }

@@ -186,7 +186,8 @@ impl ProcCancel {
     }
 
     pub(super) fn complete(&self, ok: bool) {
-        if let Some(c) = self.done.lock().unwrap_or_else(|e| e.into_inner()).take() {
+        let done = self.done.lock().unwrap_or_else(|e| e.into_inner()).take();
+        if let Some(c) = done {
             c.complete(Data::Bool(ok));
         }
     }
@@ -194,12 +195,15 @@ impl ProcCancel {
     fn attach(&self, child: std::process::Child) -> bool {
         let mut guard = self.child.lock().unwrap_or_else(|e| e.into_inner());
         if self.cancelled.load(Ordering::Acquire) {
+            drop(guard);
             let mut child = child;
             child.kill().ok();
             child.wait().ok();
             return false;
         }
-        *guard = Some(child);
+        let prev = guard.replace(child);
+        drop(guard);
+        drop(prev);
         true
     }
 
@@ -208,29 +212,25 @@ impl ProcCancel {
     fn wait(&self) -> bool {
         loop {
             if self.is_cancelled() {
-                if let Some(mut child) = self.child.lock().unwrap_or_else(|e| e.into_inner()).take() {
+                let taken = self.child.lock().unwrap_or_else(|e| e.into_inner()).take();
+                if let Some(mut child) = taken {
                     child.kill().ok();
                     child.wait().ok();
                 }
                 return false;
             }
-            let status = {
+            let (status, exited) = {
                 let mut guard = self.child.lock().unwrap_or_else(|e| e.into_inner());
                 let Some(child) = guard.as_mut() else {
                     return false;
                 };
                 match child.try_wait() {
-                    Ok(Some(st)) => {
-                        *guard = None;
-                        Some(st.success())
-                    }
-                    Ok(None) => None,
-                    Err(_) => {
-                        *guard = None;
-                        Some(false)
-                    }
+                    Ok(Some(st)) => (Some(st.success()), guard.take()),
+                    Ok(None) => (None, None),
+                    Err(_) => (Some(false), guard.take()),
                 }
             };
+            drop(exited);
             if let Some(ok) = status {
                 return ok && !self.is_cancelled();
             }
@@ -240,7 +240,8 @@ impl ProcCancel {
 
     pub(super) fn cancel(&self) {
         self.cancelled.store(true, Ordering::Release);
-        if let Some(mut child) = self.child.lock().unwrap_or_else(|e| e.into_inner()).take() {
+        let taken = self.child.lock().unwrap_or_else(|e| e.into_inner()).take();
+        if let Some(mut child) = taken {
             child.kill().ok();
             child.wait().ok();
         }

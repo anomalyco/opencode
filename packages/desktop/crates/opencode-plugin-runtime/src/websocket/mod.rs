@@ -254,9 +254,8 @@ impl Control {
             if let WsEffect::SendClose { code, reason } = effect {
                 #[cfg(not(target_arch = "wasm32"))]
                 {
-                    if let Ok(mut slot) = self.pending_close.lock() {
-                        *slot = Some((code, reason.clone()));
-                    }
+                    let prev = self.pending_close.lock().ok().and_then(|mut slot| slot.replace((code, reason.clone())));
+                    drop(prev);
                     self.tx.try_send(OutboundCmd::Close { code, reason }).ok();
                     self.inbox.space_ready.notify_all();
                 }
@@ -356,23 +355,25 @@ impl WebSockets {
             return (Vec::new(), false);
         }
         let mut popped = Vec::new();
-        let has_more = match self.inbox.state.lock() {
+        let (has_more, retired_queue, discarded) = match self.inbox.state.lock() {
             Ok(mut q) => {
                 if q.queue.is_empty() {
                     self.inbox.has_pending.store(false, Ordering::Release);
                     return (Vec::new(), false);
                 }
                 let mut kept = VecDeque::new();
+                let mut discarded = Vec::new();
                 let mut remaining_for_vm = false;
                 let conns = self.conns.borrow();
                 while let Some((id, ev)) = q.queue.pop_front() {
                     let belongs = conns.get(&id).is_some_and(|e| e.vm == vm);
                     if !belongs {
-                        let bytes = ev.byte_len();
                         if conns.contains_key(&id) {
                             kept.push_back((id, ev));
                         } else {
+                            let bytes = ev.byte_len();
                             q.subtract_bytes(id, bytes);
+                            discarded.push(ev);
                         }
                         continue;
                     }
@@ -385,12 +386,13 @@ impl WebSockets {
                         kept.push_back((id, ev));
                     }
                 }
-                q.queue = kept;
+                let old_queue = std::mem::replace(&mut q.queue, kept);
                 self.inbox.has_pending.store(!q.queue.is_empty(), Ordering::Release);
-                remaining_for_vm
+                (remaining_for_vm, old_queue, discarded)
             }
             Err(_) => return (Vec::new(), false),
         };
+        drop((retired_queue, discarded));
         #[cfg(not(target_arch = "wasm32"))]
         if !popped.is_empty() {
             self.inbox.space_ready.notify_all();
@@ -428,20 +430,28 @@ impl WebSockets {
             }
             keep
         });
-        if !removed.is_empty() && let Ok(mut q) = self.inbox.state.lock() {
-            let mut kept = VecDeque::with_capacity(q.queue.len());
-            while let Some((id, ev)) = q.queue.pop_front() {
-                if removed.contains(&id) {
-                    let bytes = ev.byte_len();
-                    q.subtract_bytes(id, bytes);
-                } else {
-                    kept.push_back((id, ev));
+        if !removed.is_empty() {
+            let purged = self.inbox.state.lock().ok().map(|mut q| {
+                let mut kept = VecDeque::with_capacity(q.queue.len());
+                let mut discarded = Vec::new();
+                while let Some((id, ev)) = q.queue.pop_front() {
+                    if removed.contains(&id) {
+                        let bytes = ev.byte_len();
+                        q.subtract_bytes(id, bytes);
+                        discarded.push(ev);
+                    } else {
+                        kept.push_back((id, ev));
+                    }
                 }
+                let old_queue = std::mem::replace(&mut q.queue, kept);
+                self.inbox.has_pending.store(!q.queue.is_empty(), Ordering::Release);
+                (old_queue, discarded)
+            });
+            if let Some(retired) = purged {
+                #[cfg(not(target_arch = "wasm32"))]
+                self.inbox.space_ready.notify_all();
+                drop(retired);
             }
-            q.queue = kept;
-            self.inbox.has_pending.store(!q.queue.is_empty(), Ordering::Release);
-            #[cfg(not(target_arch = "wasm32"))]
-            self.inbox.space_ready.notify_all();
         }
     }
 }
