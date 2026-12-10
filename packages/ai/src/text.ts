@@ -183,14 +183,12 @@ export const text = <const Model extends LanguageModel>(input: TextInput<Model>,
     }),
   )
 
-/** Run one model call that must answer with `schema`, and return the decoded value. */
-export const object = <
-  const Model extends LanguageModel,
-  S extends OutputSchema,
-  Tools extends RequestTools = RequestTools,
-  const Choice extends ToolChoice.Input = ToolChoice.Input,
->(
-  input: LLMRequestInput<Model, Tools, Choice> & { readonly schema: S },
+/**
+ * Run one model call that must answer with `schema`, and return the decoded value. It takes no `tools`, since a call
+ * to one is never the answer; `loop` with `schema` runs tools first.
+ */
+export const object = <const Model extends LanguageModel, S extends OutputSchema>(
+  input: TextInput<Model> & { readonly schema: S },
   options?: StreamOptions,
 ) => generate(input, options).pipe(Effect.map((response) => response.object))
 
