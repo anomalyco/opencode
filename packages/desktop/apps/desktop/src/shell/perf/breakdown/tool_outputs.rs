@@ -114,6 +114,7 @@ pub(in crate::shell::perf) struct ToolOutputDiagnostics {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(in crate::shell::perf) struct ExportDiagnostics {
     pub(crate) tool_outputs: ToolOutputDiagnostics,
+    pub(crate) pose_scroll: rune::present::PoseTelemetry,
 }
 
 impl ExportDiagnostics {
@@ -243,7 +244,9 @@ impl ExportDiagnostics {
         write_opt_u64(out, d.min_cooldown_remaining_ms)?;
         out.write_all(b", \"maxCooldownElapsedMs\": ")?;
         write_opt_u64(out, t.max_cooldown_elapsed_ms)?;
-        out.write_all(b" }\n    }\n  }")
+        out.write_all(b" }\n    },\n    \"poseScroll\": ")?;
+        crate::shell::perf::pose::write_json(&self.pose_scroll, out)?;
+        out.write_all(b"\n  }")
     }
 }
 
@@ -499,6 +502,7 @@ impl TranscriptAccumulator {
             .saturating_add(p.cold_stored_bytes);
         let total = usize::try_from(p.total_bytes).unwrap_or(usize::MAX);
         let diag = ExportDiagnostics {
+            pose_scroll: rune::present::PoseTelemetry::default(),
             tool_outputs: ToolOutputDiagnostics {
                 partition: self.partition,
                 cold: self.cold,

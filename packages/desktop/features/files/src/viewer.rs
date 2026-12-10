@@ -324,12 +324,21 @@ pub fn code_area<H: FilesHost + PopupHost + 'static>(
         return out.child(view);
     }
     if let Some(page) = ws.shown_html(path) {
-        let find = if doc.is_some_and(|d| d.find_open()) {
+        let find_open = doc.is_some_and(CodeDocState::find_open);
+        let find = if find_open {
             &ws.html_find
         } else {
             &label_find::LabelFind::Closed
         };
-        return out.child(over(html::view(session_id, path, p, page, find.painter(p)), bar));
+        let pose_layer = if !find_open && bar.is_none() && page.is_pose_scroll_certified() {
+            s.html_pose_layer_id(p, session_id, path)
+        } else {
+            None
+        };
+        return out.child(over(
+            html::view(session_id, path, p, page, pose_layer, find.painter(p)),
+            bar,
+        ));
     }
     if let Some(table) = ws.shown_table(path) {
         let painter = if doc.is_some_and(|d| d.find_open()) {

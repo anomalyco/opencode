@@ -205,7 +205,12 @@ pub fn snapshot_for_window(app: &App) -> Rc<PerfSnapshot> {
     {
         let observed = slot.mode == PanelMode::Seeded
             || (slot.state.is_visible() && !slot.state.is_frozen());
-        return Rc::new(PerfSnapshot::from_panel(panel, observed, slot.current_allocator()));
+        let pose = if slot.mode == PanelMode::Seeded {
+            rune::present::PoseTelemetry::default()
+        } else {
+            slot.pose_telemetry.snapshot(slot.state.is_frozen())
+        };
+        return Rc::new(PerfSnapshot::from_panel(panel, observed, pose, slot.current_allocator()));
     }
     Rc::new(PerfSnapshot::empty())
 }

@@ -18,6 +18,7 @@
 mod breakdown;
 pub mod export;
 mod panel;
+mod pose;
 pub mod process;
 mod residency;
 pub mod scenes;
@@ -39,6 +40,7 @@ use rune_perf_monitor::{CacheCounts, Control, HostSpanHandle, MonitorConfig};
 pub use self::export::start_export;
 pub(crate) use self::panel::{PluginLiveChart, live_chart_source};
 pub use self::panel::{dep_version, perf_theme, pub_version, render_edge, snapshot_for_window};
+pub(crate) use self::pose::on_frame_drawn;
 use self::process::AllocatorStats;
 pub use self::scenes::seed_view_data;
 use crate::App;
@@ -163,6 +165,7 @@ pub struct WindowPerf {
     frozen_allocator: Option<AllocatorStats>,
     /// Retained CPU/GPU residency ledger snapshot captured at freeze time.
     frozen_residency: Option<WindowResidency>,
+    pose_telemetry: pose::WindowPoseTelemetry,
     /// Deferred `tx.cancel_wake(PERF_WAKE_KEY)` for hooks executed without `&mut Tx`.
     wake_slot: Cell<WakeSlot>,
     /// Last measured logical window viewport in points (used strictly for `ExportMeta`).
@@ -212,6 +215,7 @@ impl Default for WindowPerf {
             cache_baseline: CacheBaseline::Unset,
             frozen_allocator: None,
             frozen_residency: None,
+            pose_telemetry: pose::WindowPoseTelemetry::default(),
             wake_slot: Cell::new(WakeSlot::Synced),
             viewport: Cell::new([0, 0]),
             export_gate: export::ExportGate::default(),
@@ -291,6 +295,7 @@ impl WindowPerf {
     pub(super) fn clear_frozen(&mut self) {
         self.frozen_allocator = None;
         self.frozen_residency = None;
+        self.pose_telemetry.clear_frozen();
     }
 
     fn fill_frozen(
@@ -300,6 +305,7 @@ impl WindowPerf {
     ) {
         if self.frozen_allocator.is_none() { self.frozen_allocator = alloc(); }
         if self.frozen_residency.is_none() { self.frozen_residency = residency_snap; }
+        self.pose_telemetry.freeze_if_unset();
     }
 
     pub(super) fn reset_live_caches(&mut self, clear_spans: bool) {
@@ -428,6 +434,7 @@ impl WindowPerf {
             && self.state.snapshot().is_none()
             && self.frozen_allocator.is_none()
             && self.frozen_residency.is_none()
+            && !self.pose_telemetry.has_frozen()
             && self.plugin_live.try_borrow().is_ok_and(|p| p.is_none())
     }
 }
@@ -595,6 +602,7 @@ pub fn apply_control(app: &mut App, control: Control, tx: &mut Tx) {
         if visible && !was_frozen && matches!(control, Control::Freeze) {
             slot.frozen_allocator = shared.latest_allocator_for_history();
             slot.frozen_residency = res_snap;
+            slot.pose_telemetry.freeze_if_unset();
         } else if unfreeze {
             slot.clear_frozen();
         }
@@ -678,8 +686,9 @@ pub fn poll(app: &mut App, app_changed: bool, tx: &mut Tx) -> bool {
     let outcome = process::with_feed(|shared| {
         if slot.state.is_frozen() { slot.fill_frozen(|| shared.latest_allocator_for_history(), res_snap); }
         let out = slot.state.poll_with_clock(&mut shared.feed, now, clock, app_changed);
-        if slot.state.is_frozen() && slot.frozen_allocator.is_none() {
-            slot.frozen_allocator = shared.latest_allocator_for_history();
+        if slot.state.is_frozen() {
+            if slot.frozen_allocator.is_none() { slot.frozen_allocator = shared.latest_allocator_for_history(); }
+            slot.pose_telemetry.freeze_if_unset();
         }
         shared.sync_lease_state();
         out

@@ -334,6 +334,12 @@ pub trait FilesHost: opencode_kernel::AppEnv + opencode_kernel::AppFeedback {
         let _ = (p, sid, directory, path);
         None
     }
+    /// Returns the certified `RetainedLayerId` when `(sid, path)` is the window's single
+    /// designated `PoseOnly` Files HTML scroll owner right now (`None` otherwise).
+    fn html_pose_layer_id(&self, p: &Pal, sid: &str, path: &str) -> Option<rune::present::RetainedLayerId> {
+        let _ = (p, sid, path);
+        None
+    }
     /// Returns the host's inline PDF viewer element for `(sid, path)`, if supported.
     fn pdf_file_viewer(
         &self,

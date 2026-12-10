@@ -519,7 +519,7 @@ impl SessionFiles {
         (!self.is_forced_source(path)).then(|| self.diagram.current(self.docs.get(path)?)).flatten()
     }
 
-    pub(crate) fn shown_html(&self, path: &str) -> Option<&std::sync::Arc<html::Page>> {
+    pub fn shown_html(&self, path: &str) -> Option<&std::sync::Arc<html::Page>> {
         markdown::shows_rendered(self, path).then(|| self.html.get(path)).flatten()
     }
 

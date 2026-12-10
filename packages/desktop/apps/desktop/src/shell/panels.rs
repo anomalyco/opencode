@@ -33,7 +33,7 @@ thread_local! {
 }
 
 impl PanelsHost for App {
-    crate::kernel::impl_app_slot_methods!(SIDE => get: side, mut: side_mut -> SideState);
+    crate::kernel::impl_app_slot_methods!(SIDE => get: side, untracked: side_untracked, mut: side_mut -> SideState);
     crate::kernel::delegate_app_host_methods!(
         settings_open, narrow, stage_active,
         knobs, composer_focused, set_composer_focused,
@@ -304,6 +304,19 @@ impl PanelsHost for App {
             crate::surfaces::files::pdf::close_preview(self, session_id, &path);
             crate::files::watch::unwatch(self, session_id, &path);
         }
+    }
+
+    fn pose_chrome_stamp(&self) -> u64 {
+        crate::surfaces::files::pose_chrome_stamp(self)
+    }
+
+    fn pane_pose_bottom_corners(
+        &self,
+        session_id: &str,
+        tab_key: &str,
+        pane_w: f32,
+    ) -> Option<[f32; 2]> {
+        crate::surfaces::files::pane_pose_bottom_corners(self, session_id, tab_key, pane_w)
     }
 
     fn on_side_visibility_changed(&mut self) {

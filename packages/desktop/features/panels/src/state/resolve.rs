@@ -9,7 +9,16 @@ use crate::tabs::{SessionTabs, panel_key, session_tab_pane};
 use crate::width::side_wide;
 use crate::{PanelSessionCtx, SessionPane};
 
-use super::{ResolvedEntry, ResolvedRegion, all_panels};
+use super::{ResolvedEntry, ResolvedRegion, SideState, all_panels};
+
+/// Returns the last cached `ResolvedRegion` stored on `side` without re-entering providers or
+/// subscribing the caller to `Tracked` reads (`None` before the first build or while borrowed).
+pub fn peek_resolved_side_region(side: &SideState) -> Option<Rc<ResolvedRegion>> {
+    side.resolved
+        .try_borrow()
+        .ok()
+        .and_then(|c| c.as_ref().and_then(|(_, _, r)| r.clone()))
+}
 
 /// The routed session's side region: its tabs from every panel's provider, in strip order.
 ///

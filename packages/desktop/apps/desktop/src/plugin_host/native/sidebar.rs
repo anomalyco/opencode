@@ -175,6 +175,12 @@ impl PanelSidebar {
         effects
     }
 
+    /// Whether the inner sidebar resize handle is actively being dragged.
+    #[inline]
+    pub fn is_dragging(&self) -> bool {
+        self.drag.get().is_active()
+    }
+
     /// Resets any active drag and clears the stored custom width back to the default.
     pub fn reset_width(&mut self) {
         let _ = self.step_drag(SplitDragEvent::Reset { value: DEFAULT_W }, &SplitDragConfig::points());
@@ -324,6 +330,7 @@ pub fn view(a: &mut NodeArgs) -> Result<El, String> {
             .w_full()
             .grow(1.0)
             .min_h(0.0)
+            .corners([0.0, 0.0, 10.0, 10.0])
             .fill(pal.bg_base)
             .child(body)
             .child(

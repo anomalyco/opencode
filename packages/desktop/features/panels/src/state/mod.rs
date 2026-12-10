@@ -28,7 +28,7 @@ pub use actions::{
     press_side_toggle, promote_preview_tab, reopen_closed_side_tab, routed_unlisted, select_side_tab, show_pane_tab, show_side_tab,
     sync_empty_side, toggle_bottom_region, toggle_side_region,
 };
-pub use resolve::resolve_side_region;
+pub use resolve::{peek_resolved_side_region, resolve_side_region};
 
 /// `PANE_HEIGHT_MIN` (`side-region.tsx`): each pane of a split side region keeps this much.
 pub const SPLIT_MIN_H: f32 = 120.0;
@@ -423,6 +423,12 @@ pub struct SideState {
 }
 
 impl SideState {
+    /// Stable non-zero per-window slot identity used by retained presentation layers.
+    #[inline]
+    pub fn window_id(&self) -> u32 {
+        self.window_id
+    }
+
     /// Whether the last resolved strip for `sid` contains a visible (including pinned) tab in `pane`.
     pub fn cached_pane_has_tab(&self, sid: &str, pane: SessionPane) -> bool {
         self.resolved.borrow().as_ref().and_then(|(_, _, r)| r.as_ref()).is_some_and(|r| {

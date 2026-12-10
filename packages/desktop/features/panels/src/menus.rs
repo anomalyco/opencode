@@ -54,18 +54,45 @@ pub(crate) struct LauncherPoseInput {
     pub(crate) env_scale: f32,
 }
 
-/// Selects at most one visible launcher pane in the window to own the Phase 1 retained scroll
-/// layer (`POSE_MAX_ARMED_LAYERS == 1`), declining when the diagnostic opt-in is off, geometry
-/// is unknown, or any pane resize / sidebar flight / tab drag is in progress.
-pub(crate) fn designated_pose_launcher_pane(
+/// Single-window retained `PoseOnly` scroll owner classification across `{Side, Split, Bottom}`.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum PosePaneTarget {
+    /// Diagnostic `LAUNCHER_POSE_SCROLL` New Tab card stack (`bottom_corners == [0.0, 0.0]`).
+    Launcher,
+    /// Certified host panel surface (such as plain overflowing Files HTML) with `[br, bl]`
+    /// bottom-corner clip radii on `side-body` / `bottom-body`.
+    Panel { bottom_corners: [f32; 2] },
+}
+
+impl PosePaneTarget {
+    #[inline]
+    pub const fn bottom_corners(self) -> [f32; 2] {
+        match self {
+            Self::Launcher => [0.0, 0.0],
+            Self::Panel { bottom_corners } => bottom_corners,
+        }
+    }
+}
+
+/// Selects at most one visible pane across `{Side, Split, Bottom}` in the window to own the
+/// Phase 1 retained `PoseOnly` scroll layer (`POSE_MAX_ARMED_LAYERS == 1`), preferring
+/// `side.active_pane_focus` and declining fail-closed when geometry is unknown, zoomed (`!= 1.0`),
+/// or any pane resize / sidebar flight / tab close / tab drag is active.
+pub fn designated_pose_pane(
     host: &dyn PanelsHost,
     reg: &ResolvedRegion,
+    side_w: f32,
+    bottom_w: f32,
     geom_known: bool,
-) -> Option<SessionPane> {
-    if !geom_known || !launcher_pose_scroll(host.knobs()) {
+) -> Option<(SessionPane, PosePaneTarget)> {
+    if !geom_known
+        || (host.zoom() - 1.0).abs() > 1e-4
+        || host.settings_open()
+        || host.narrow()
+    {
         return None;
     }
-    let side = host.side();
+    let side = host.side_untracked();
     if side.chat_resize.dragging()
         || side.split_resize.dragging()
         || side.bottom_resize.dragging()
@@ -91,19 +118,45 @@ pub(crate) fn designated_pose_launcher_pane(
                 .iter()
                 .any(|n| n.session_id == reg.session_id && n.pane == SessionPane::Bottom));
 
-    let is_candidate = |pane: SessionPane| -> bool {
+    let empty_tabs = SessionTabs::default();
+    let stored = side
+        .sessions
+        .get(&reg.session_id)
+        .map_or(&empty_tabs, |st| &st.tab_state.tabs);
+    let launcher_on = launcher_pose_scroll(host.knobs());
+
+    let candidate = |pane: SessionPane| -> Option<PosePaneTarget> {
         let shown = match pane {
             SessionPane::Side | SessionPane::Split => side_panes.contains(&pane),
             SessionPane::Bottom => bottom_visible,
         };
-        shown && crate::view::pane_shows_new_tab_view(host, reg, pane)
+        if !shown {
+            return None;
+        }
+        if crate::view::pane_shows_new_tab_view(host, reg, pane) {
+            return launcher_on.then_some(PosePaneTarget::Launcher);
+        }
+        if crate::keys::closing_side_entry(host, reg, pane).is_some() {
+            return None;
+        }
+        let pane_active = reg.pane_active(pane, stored)?;
+        if shown_new_tab(host, &reg.session_id, pane, Some(pane_active.as_str())).is_some() {
+            return None;
+        }
+        let selected = reg.entry(&pane_active)?;
+        let pane_w = if pane == SessionPane::Bottom { bottom_w } else { side_w };
+        let bottom_corners =
+            host.pane_pose_bottom_corners(&reg.view_session, &selected.key, pane_w)?;
+        Some(PosePaneTarget::Panel { bottom_corners })
     };
 
     let focused = side.active_pane_focus;
-    if is_candidate(focused) {
-        return Some(focused);
+    if let Some(target) = candidate(focused) {
+        return Some((focused, target));
     }
-    crate::SESSION_PANES.into_iter().find(|&pane| is_candidate(pane))
+    crate::SESSION_PANES
+        .into_iter()
+        .find_map(|pane| candidate(pane).map(|target| (pane, target)))
 }
 
 pub(crate) fn pane_add_key(pane: SessionPane) -> &'static str {

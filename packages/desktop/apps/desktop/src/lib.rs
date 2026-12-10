@@ -589,6 +589,7 @@ pub fn run_native() {
             }
             if let Some(frame) = telemetry::last_frame() { telemetry::drawn(rt.state.painted_session(), frame); }
             motion_log.frame(rt);
+            shell::perf::on_frame_drawn(rt);
             diag_capture::on_frame_drawn(rt);
             crate::view::tab_preview::on_frame_drawn(&rt.state);
         })

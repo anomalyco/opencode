@@ -116,7 +116,7 @@ pub fn bottom_dock<H: PanelsHost + 'static>(
         (opencode_ui::keymap::overrides::version(), pose_scroll),
         (open, resizing_w, resizing_h, body_w.to_bits(), body_h.to_bits(), scale.to_bits()),
         compact,
-        host.panel_tabs_stamp(),
+        (host.panel_tabs_stamp(), host.pose_chrome_stamp()),
         host.plugin_surfaces_version(),
         host.plugin_tooltip_version(),
         (host.composer_focused_untracked(), host.stage_active(), host.narrow()),
@@ -136,17 +136,21 @@ pub fn bottom_dock<H: PanelsHost + 'static>(
             && body_h > 0.0
             && scale.is_finite()
             && scale > 0.0;
-        let pose_owner = crate::menus::designated_pose_launcher_pane(host, &live_reg, geom_known);
-        let bottom_is_pose_launcher = pose_owner == Some(SessionPane::Bottom);
+        let side_w = crate::width::side_width(host, host.side().laid_w.get());
+        let pose_target =
+            crate::menus::designated_pose_pane(host, &live_reg, side_w, body_w, geom_known);
+        let pose_owner = pose_target
+            .and_then(|(p, t)| (t == crate::menus::PosePaneTarget::Launcher).then_some(p));
+        let bottom_corners = pose_target
+            .and_then(|(p, t)| (p == SessionPane::Bottom).then_some(t.bottom_corners()));
         let mut frame = col()
             .key("bottom-body")
             .w_full()
             .grow(1.0)
             .min_h(0.0);
-        frame = if bottom_is_pose_launcher {
-            frame.clip_corners([10.0, 10.0, 0.0, 0.0])
-        } else {
-            frame.clip_rounded(10.0)
+        frame = match bottom_corners {
+            Some([br, bl]) => frame.clip_corners([10.0, 10.0, br, bl]),
+            None => frame.clip_rounded(10.0),
         };
         // The dock spans the window past the sidebar, 8 in from each side.
         frame.child(

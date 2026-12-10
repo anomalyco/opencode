@@ -228,7 +228,7 @@ pub fn side_region<H: PanelsHost + 'static>(
                 (opencode_i18n::locale().id(), opencode_ui::keymap::overrides::version(), pose_scroll),
                 (col_open, in_strip, compact, compact_bar, resizing_w, resizing_split, resizing_bottom, flying),
                 (body_w.to_bits(), split_key, body_col_key, scale.to_bits()),
-                host.panel_tabs_stamp(),
+                (host.panel_tabs_stamp(), host.pose_chrome_stamp()),
                 host.plugin_surfaces_version(),
                 host.plugin_tooltip_version(),
                 host.composer_focused(),
@@ -338,10 +338,14 @@ fn region_body<H: PanelsHost + 'static>(
     let bottom_dragging = side.bottom_resize.dragging();
     let live_split = split_dragging || bottom_dragging;
     let panes = visible_side_panes(host, reg);
-    let pose_owner = crate::menus::designated_pose_launcher_pane(host, reg, geom_known);
-    let bottom_pane_is_pose_launcher = panes
+    let bottom_w = (side.laid_w.get() - host.sidebar_shown_w() - 16.0).max(0.0);
+    let pose_target =
+        crate::menus::designated_pose_pane(host, reg, width, bottom_w, geom_known);
+    let pose_owner = pose_target
+        .and_then(|(p, t)| (t == crate::menus::PosePaneTarget::Launcher).then_some(p));
+    let bottom_corners = panes
         .last()
-        .is_some_and(|&last| pose_owner == Some(last));
+        .and_then(|&last| pose_target.and_then(|(p, t)| (p == last).then_some(t.bottom_corners())));
     let ratio = split_ratio(host);
     // Split layout height always uses exact `col_h` (never quantized) so dragging the bottom dock
     // scales both panes proportionally with zero `Phase::Down` jump.
@@ -361,14 +365,13 @@ fn region_body<H: PanelsHost + 'static>(
         .grow(1.0)
         .min_h(0.0)
         .on_background_press(|s: &mut H| focus_side_body(s));
-    body = if bottom_pane_is_pose_launcher {
-        // `new_tab_view` is horizontally padded by 24 pt (> 10 pt corner radius) and transparent
-        // over `side-panel`'s rounded `bg_base` fill, so dropping the bottom two clip corners
-        // preserves every pixel while letting `trim_round_mask` clear inherited rounded clipping
-        // ahead of `side-new-tab-scroll`'s `El::retained_layer`.
-        body.clip_corners([10.0, 10.0, 0.0, 0.0])
-    } else {
-        body.clip_rounded(10.0)
+    body = match bottom_corners {
+        // Drop bottom clip corner(s) on the certified `PoseOnly` column (leaving `10.0` on any
+        // open `ui.panelSidebar` tree edge, while `files-panel` / `html::view` round their bottom
+        // `bg_base` paint quads) so `trim_round_mask` clears inherited rounded clipping ahead of
+        // `El::retained_layer` without losing a single corner pixel.
+        Some([br, bl]) => body.clip_corners([10.0, 10.0, br, bl]),
+        None => body.clip_rounded(10.0),
     };
 
     for (idx, &pane) in panes.iter().enumerate() {

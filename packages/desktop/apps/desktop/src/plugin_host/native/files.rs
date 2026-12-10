@@ -515,7 +515,12 @@ pub fn doc_version(app: &App, session: &str, path: &str) -> u64 {
         if let Some(d) = w.docs.get(path) {
             hash_doc_state(w, path, d, &mut h);
         }
-        (w.doc_evicted(path), w.preview_cache_state(path)).hash(&mut h);
+        (
+            w.doc_evicted(path),
+            w.preview_cache_state(path),
+            crate::surfaces::files::html_pose_doc_stamp(app, session, path),
+        )
+            .hash(&mut h);
         w.md.get(path).map(|v| (v.mode, v.matches.len(), v.active)).hash(&mut h);
         w.code_paths.get(path).map(|c| c.rev).hash(&mut h);
         if let Some(img) = w.images.get(path) {

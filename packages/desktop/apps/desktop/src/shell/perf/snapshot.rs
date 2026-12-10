@@ -29,6 +29,7 @@ const MAX_RECENT_BREACHES: usize = 16;
 #[derive(Clone, Debug)]
 pub struct PerfWindow {
     pub observed: bool,
+    pub pose_telemetry: rune::present::PoseTelemetry,
     panel: Rc<PanelSnapshot>,
 }
 
@@ -66,14 +67,16 @@ pub struct PerfSnapshot {
 }
 
 impl PerfSnapshot {
-    /// Wraps an upstream [`PanelSnapshot`] with observation state and optional latest allocator stats.
+    /// Wraps an upstream [`PanelSnapshot`] with observation state, `PoseOnly` scroll telemetry,
+    /// and optional latest allocator stats.
     pub fn from_panel(
         panel: Rc<PanelSnapshot>,
         observed: bool,
+        pose_telemetry: rune::present::PoseTelemetry,
         latest_allocator: Option<AllocatorStats>,
     ) -> Self {
         Self {
-            window: PerfWindow { observed, panel: Rc::clone(&panel) },
+            window: PerfWindow { observed, pose_telemetry, panel: Rc::clone(&panel) },
             process: PerfProcess { panel, latest_allocator },
         }
     }
@@ -82,7 +85,12 @@ impl PerfSnapshot {
     #[cold]
     #[inline(never)]
     pub fn empty() -> Self {
-        Self::from_panel(Rc::new(PanelSnapshot::default()), false, None)
+        Self::from_panel(
+            Rc::new(PanelSnapshot::default()),
+            false,
+            rune::present::PoseTelemetry::default(),
+            None,
+        )
     }
 
     /// Underlying shared [`PanelSnapshot`] for [`rune_perf_monitor::ui::build_shape`].

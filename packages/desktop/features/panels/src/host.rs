@@ -28,6 +28,10 @@ pub struct PanelChrome {
 pub trait PanelsHost: opencode_kernel::AppEnv {
     /// Side/split/bottom panel state (tracked read).
     fn side(&self) -> &SideState;
+    /// Side/split/bottom panel state without subscribing the caller's tracked region.
+    fn side_untracked(&self) -> &SideState {
+        self.side()
+    }
     /// Side/split/bottom panel state (tracked write — callers only invoke when mutating).
     fn side_mut(&mut self) -> &mut SideState;
 
@@ -143,6 +147,23 @@ pub trait PanelsHost: opencode_kernel::AppEnv {
     /// (active session, plugin surfaces, side state, native panels, sessions, projects, debug).
     fn panel_tabs_stamp(&self) -> u64 {
         self.plugin_surfaces_version()
+    }
+    /// Narrow stamp of host-owned `PoseOnly` panel scroll eligibility and bottom-corner clip
+    /// geometry (`0` when no pose-eligible panel tab is open, avoiding unrelated invalidations).
+    fn pose_chrome_stamp(&self) -> u64 {
+        0
+    }
+    /// Bottom-corner clip radii `[bottom_right, bottom_left]` (each `0.0` or `10.0`) when
+    /// `tab_key` in `session_id` is currently a certified `PoseOnly` scroll panel surface at width
+    /// `pane_w`, or `None` for normal panel tabs.
+    fn pane_pose_bottom_corners(
+        &self,
+        session_id: &str,
+        tab_key: &str,
+        pane_w: f32,
+    ) -> Option<[f32; 2]> {
+        let _ = (session_id, tab_key, pane_w);
+        None
     }
     /// Every registered panel provider (sorted by `(order, plugin)` by [`crate::state::all_panels`]).
     fn panel_providers(&self) -> Vec<PanelRegistration> {

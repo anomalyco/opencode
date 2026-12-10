@@ -330,6 +330,7 @@ fn window(mut w: Window, frame: Option<Frame>) -> WindowSpec<App> {
             }
             crate::launch::trace::drawn(rt);
             motion_log.frame(rt);
+            crate::shell::perf::on_frame_drawn(rt);
             crate::diag_capture::on_frame_drawn(rt);
             crate::view::tab_preview::on_frame_drawn(&rt.state);
         })
