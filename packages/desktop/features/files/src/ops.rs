@@ -322,13 +322,9 @@ pub fn ensure_file_loaded(host: &mut dyn FilesHost, session_id: &str, path: &str
         return;
     };
 
-    // No folder yet (a session restored before the server listed it): the file shows
+    // No folder yet (a session restored before the server listed it): a relative file shows
     // loading and reads once the folder is known (`OpenDocument` asks again).
-    let Some(directory) = host
-        .session_directory(session_id)
-        .filter(|d| !d.is_empty())
-        .map(str::to_owned)
-    else {
+    let Some(directory) = crate::data::read_directory(host, session_id, path) else {
         let pane = host.files_mut();
         let wrap = pane.wrap;
         pane.sessions
@@ -457,11 +453,7 @@ pub fn read_file(host: &mut dyn FilesHost, sid: &str, path: &str, force: bool) {
 
 pub fn start_read(host: &mut dyn FilesHost, sid: &str, path: &str, attempt: u64) {
     let Some(server) = host.live_server().cloned() else { return };
-    let Some(directory) = host
-        .session_directory(sid)
-        .filter(|d| !d.is_empty())
-        .map(str::to_owned)
-    else {
+    let Some(directory) = crate::data::read_directory(host, sid, path) else {
         host.files_mut().reads.abandon(sid, path);
         return;
     };
@@ -636,12 +628,10 @@ fn open_workspace_file_in_viewer(
         retry_workspace_files(host, sid);
     }
     ensure_file_loaded(host, sid, path);
+    watch::watch(host, sid, path);
     // A file outside the session's folder (`links::open_outside_file`), and a skill's virtual
-    // file, is not in its tree and is not watched.
+    // file, is not in its tree.
     let outside = crate::data::is_outside(path);
-    if !outside {
-        watch::watch(host, sid, path);
-    }
     let ws = host.files_mut().sessions.entry(sid.to_owned()).or_default();
     ws.narrow = ws.narrow.step(narrow::NarrowFilesEvent::Opened);
     ws.push_recent(path);

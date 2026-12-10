@@ -181,14 +181,10 @@ pub fn poll_files(host: &mut dyn FilesHost, tx: &mut Tx) -> bool {
             should_trim_caches = true;
         }
         if active_file != host.files().shown_watched {
-            let settled = match active_file.as_ref() {
-                None => true,
-                Some((_, path)) if !host.is_live() || crate::data::is_outside(path) => true,
-                Some((sid, path)) => {
-                    host.session_directory(sid).is_some_and(|d| !d.is_empty())
-                        && watch::watch(host, sid, path)
-                }
-            };
+            let prev = host.files().shown_watched.clone();
+            let settled = active_file
+                .as_ref()
+                .is_none_or(|(sid, path)| watch::watch_shown(host, prev.as_ref(), sid, path));
             if settled { host.files_mut().shown_watched = active_file.clone(); }
         }
         let track_visible = host.files().has_tracked_files();
@@ -216,7 +212,7 @@ pub fn poll_files(host: &mut dyn FilesHost, tx: &mut Tx) -> bool {
         if !host.files().pending_mounted_images.borrow().is_empty() {
             let reqs: Vec<(String, String)> = host.files().pending_mounted_images.borrow_mut().drain(..).collect();
             for (sid, path) in reqs {
-                if host.session_directory(&sid).is_none_or(str::is_empty) { continue; }
+                if crate::data::read_directory(host, &sid, &path).is_none() { continue; }
                 let is_vis = visible_files.iter().any(|(s, p)| s == &sid && p == &path);
                 let is_tab = host.files().sessions.get(&sid).is_some_and(|w| w.tab_opened.contains(&path));
                 if !is_vis && (!side_open || is_tab) { continue; }
@@ -488,6 +484,7 @@ fn land_read(host: &mut dyn FilesHost, landed: content::Landed, tx: &mut Tx) -> 
         }
         if matches!(body, content::Body::Missing) {
             ws.md.remove(&path);
+            ws.code_paths.remove(&path);
         } else if let Some(view) = ws.md.get_mut(&path) {
             view.clear_find();
         }
@@ -721,7 +718,7 @@ fn restore_evicted_image(host: &mut dyn FilesHost, sid: &str, path: &str) -> boo
         return false;
     }
     if host.files().reads.running(sid, path)
-        || host.session_directory(sid).is_none_or(str::is_empty)
+        || crate::data::read_directory(host, sid, path).is_none()
     {
         return false;
     }

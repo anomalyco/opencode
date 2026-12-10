@@ -234,7 +234,7 @@ pub(crate) fn open_document_spec(ctx: &mut HostCtx<'_>, path: String) -> JsResul
         // when revealed; skip queueing here so `panel.tabs` / close-slide reads don't loop.
         let evicted = ws.is_some_and(|w| w.doc_evicted(&path));
         let doc = ws.and_then(|w| w.docs.get(&path));
-        let known = app.session(&sid).is_some_and(|i| !i.directory.is_empty());
+        let known = crate::files::data::read_directory(app, &sid, &path).is_some();
         let waiting = known
             && doc.is_some_and(|d| d.content().is_loading())
             && !files.reads.running(&sid, &path)

@@ -292,7 +292,7 @@ pub(crate) fn touch_or_restore_doc(host: &mut dyn FilesHost, sid: &str, path: &s
         (evicted_doc, preview, slab, touch)
     };
     if was_evicted_doc {
-        if host.is_live() && host.session_directory(sid).is_some_and(|d| !d.is_empty()) {
+        if host.is_live() && crate::data::read_directory(host, sid, path).is_some() {
             // Keep `evicted_docs` intact while offline or before `session_directory` loads;
             // once reachable, `ensure_file_loaded` clears it and kicks off the single read.
             ops::ensure_file_loaded(host, sid, path);
