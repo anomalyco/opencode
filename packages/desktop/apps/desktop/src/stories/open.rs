@@ -32,7 +32,7 @@ const CLICK: Trigger = Trigger { key: 'o', label: "Open now", run: click };
 pub fn setup(s: &mut App, at: usize) {
     let prefetched = matches!(at, 1 | 3);
     let png = picture();
-    let mut messages: Vec<_> = (0..24).map(|i| Message::User { id:format!("story_note_{i:02}"), text:format!("Layout review {i}: keep the chart aligned with the session header.") }).collect();
+    let mut messages: Vec<_> = (0..24).map(|i| Message::User { id:format!("story_note_{i:02}"), text:format!("Layout review {i}: keep the chart aligned with the session header.").into() }).collect();
     messages.extend(model::parse_messages(&json!({"data":[
         {"id":"story_image", "type":"user", "text":"Here's the revised dashboard. Does the chart have enough room?", "files":[{"mime":"image/png", "name":"dashboard.png", "uri":format!("media:{MEDIA}")}]},
         {"id":"story_answer", "type":"assistant", "time":{"created":100,"completed":101}, "tokens":{"input":42000}, "content":[{"type":"text","text":"Yes. The chart now fills the available width, and the controls stay aligned with the header.\n\nThe final image size and scroll position should be ready on the first frame."}]}

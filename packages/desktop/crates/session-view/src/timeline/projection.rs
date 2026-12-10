@@ -545,19 +545,24 @@ fn shape(m: &Message, detail: &crate::detail::Detail, script_diffs: bool, flatte
         for p in &a.parts {
             match p {
                 Part::Text { text } => {
-                    // `footer_top(Some(text), sources)` depends only on `ends_with_code` and
-                    // `prose_bottom_trim`, so hashing each once replaces five line scans with one.
-                    (
-                        0u8,
-                        text.trim().is_empty(),
-                        rhythm::prose_top_inset(text).to_bits(),
-                        rhythm::prose_bottom_trim(text).to_bits(),
-                        super::parts::ends_with_code(text),
-                    ).hash(h);
-                    if text.contains("://") {
-                        for tok in text.split_whitespace().filter(|w| w.contains("://")) {
-                            tok.hash(h);
+                    if let Some(live) = text.as_live_str() {
+                        // `footer_top(Some(text), sources)` depends only on `ends_with_code` and
+                        // `prose_bottom_trim`, so hashing each once replaces five line scans with one.
+                        (
+                            0u8,
+                            live.trim().is_empty(),
+                            rhythm::prose_top_inset(live).to_bits(),
+                            rhythm::prose_bottom_trim(live).to_bits(),
+                            super::parts::ends_with_code(live),
+                        ).hash(h);
+                        if live.contains("://") {
+                            for tok in live.split_whitespace().filter(|w| w.contains("://")) {
+                                tok.hash(h);
+                            }
                         }
+                    } else {
+                        // Compressed settled prose is immutable; hash cached `(len, content_hash)` in O(1).
+                        (0u8, 1u8, text.is_blank(), text.len(), text.content_hash()).hash(h);
                     }
                 }
                 Part::Reasoning { text, started, completed } => (1u8, text.is_blank(), started, completed).hash(h),

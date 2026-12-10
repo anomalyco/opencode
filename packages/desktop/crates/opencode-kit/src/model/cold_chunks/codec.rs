@@ -13,7 +13,7 @@ use crate::model::preview::{
 };
 use crate::model::{
     Assistant, AssistantCold, Compaction, CompactionStatus, Finished, Message, Notice, NoticeKind,
-    OptTimestamp, Outcome, PackedTokens, Part, Parts, ReasoningText, Retry, StepError, TextPhase,
+    OptTimestamp, Outcome, PackedTokens, Part, Parts, ProseText, ReasoningText, Retry, StepError, TextPhase,
     ToolPart, ToolPayload, ToolStatus, intern_agent, intern_tool_name,
 };
 
@@ -70,7 +70,7 @@ pub(super) fn decode_messages(bytes: &[u8]) -> Option<Vec<Message>> {
 
 fn write_message(w: &mut W, m: &Message) {
     match m {
-        Message::User { id, text } => { w.push(0); w.s(id); w.s(text); }
+        Message::User { id, text } => { w.push(0); w.s(id); w.s(&text.as_cow()); }
         Message::Assistant(a) => { w.push(1); write_assistant_core(w, a, true); }
         Message::Note { id, text, failed, step } => { w.push(2); w.s(id); w.s(text); w.b(*failed); write_assistant_core(w, step, true); }
         Message::Compaction(c) => { w.push(3); write_compaction(w, c); }
@@ -80,7 +80,7 @@ fn write_message(w: &mut W, m: &Message) {
 
 fn read_message(r: &mut R<'_>) -> Option<Message> {
     Some(match r.u8()? {
-        0 => Message::User { id: r.s()?, text: r.s()? },
+        0 => Message::User { id: r.s()?, text: ProseText::settled(r.str_slice()?) },
         1 => Message::Assistant(read_assistant_core(r, None, true)?),
         2 => Message::Note { id: r.s()?, text: r.s()?, failed: r.b()?, step: Box::new(read_assistant_core(r, None, true)?) },
         3 => Message::Compaction(read_compaction(r, true)?),
@@ -150,12 +150,8 @@ pub(in crate::model) fn read_assistant_core(
     compress_settled: bool,
 ) -> Option<Assistant> {
     let (id, completed) = (r.s()?, OptTimestamp::from_option(r.oi()?));
-    let mut items = (0..r.n()?).map(|_| read_part_core(r, preview_version, compress_settled)).collect::<Option<Vec<_>>>()?;
-    if compress_settled && completed.is_some() {
-        for p in &mut items {
-            if let Part::Reasoning { text, .. } = p { text.settle(); }
-        }
-    }
+    let step_settled = compress_settled && completed.is_some();
+    let items = (0..r.n()?).map(|_| read_part_core(r, preview_version, compress_settled, step_settled)).collect::<Option<Vec<_>>>()?;
     let (parts, text_phases) = if preview_version.is_none() {
         let gens = (0..r.n()?).map(|_| r.u64()).collect::<Option<Vec<_>>>()?;
         if gens.len() != items.len() { return None; }
@@ -199,7 +195,7 @@ pub(in crate::model) fn read_assistant_core(
 
 fn write_part_core(w: &mut W, p: &Part, lossless_cold: bool) {
     match p {
-        Part::Text { text } => { w.push(0); w.s(text); }
+        Part::Text { text } => { w.push(0); w.s(&text.as_cow()); }
         Part::Reasoning { text, started, completed } => { w.push(1); w.s(&text.as_cow()); w.i(*started); w.oi(completed.get()); }
         Part::Tool(tool) => {
             let ToolPart { id, name, payload, files, status } = &**tool;
@@ -216,14 +212,23 @@ fn read_part_core(
     r: &mut R<'_>,
     preview_version: Option<u8>,
     compress_settled: bool,
+    step_settled: bool,
 ) -> Option<Part> {
     Some(match r.u8()? {
-        0 => Part::Text { text: r.s()? },
+        0 => {
+            let raw = r.str_slice()?;
+            let text = if step_settled {
+                ProseText::settled(raw)
+            } else {
+                ProseText::live(raw.to_owned())
+            };
+            Part::Text { text }
+        }
         1 => {
             let raw = r.str_slice()?;
             let started = r.i()?;
             let completed = OptTimestamp::from_option(r.oi()?);
-            let text = if compress_settled && completed.is_some() {
+            let text = if step_settled || (compress_settled && completed.is_some()) {
                 ReasoningText::settled(raw)
             } else {
                 ReasoningText::live(raw.to_owned())

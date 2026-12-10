@@ -93,7 +93,7 @@ impl EventPreCheck {
                     let part_idx = text_slot(&a.parts, ordinal).or_else(|| text_slot(&a.parts, None));
                     match part_idx.and_then(|k| a.parts.get(k)) {
                         Some(Part::Text { text }) => {
-                            let (was_nonempty, first_line_settled) = text_line_state_bounded(text);
+                            let (was_nonempty, first_line_settled) = text.with_str(text_line_state_bounded);
                             PreDetail::TextDelta {
                                 msg_at,
                                 parts_len: a.parts.len(),
@@ -240,8 +240,12 @@ fn hash_assistant_message(a: &Assistant, settle_text: bool) -> u64 {
                     .hash(&mut h);
             }
             Part::Text { text } => {
-                if has_non_whitespace(text) {
-                    (1u8, settle_text.then(|| first_line_trimmed(text))).hash(&mut h);
+                if !text.is_blank() {
+                    if settle_text {
+                        text.with_str(|s| (1u8, Some(first_line_trimmed(s))).hash(&mut h));
+                    } else {
+                        (1u8, None::<Option<&str>>).hash(&mut h);
+                    }
                 }
             }
             Part::Reasoning { .. } => {}

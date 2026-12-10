@@ -83,12 +83,12 @@ pub fn poll(s: &mut dyn SettingsHost, tx: &mut Tx) -> bool {
             if !s.settings_pages().search.text.trim().is_empty() || s.now_ms() >= deadline_ms {
                 return false;
             }
-            if !s.models().iter().any(|m| m.provider == provider) {
+            if !s.models().iter().any(|m| m.provider() == provider) {
                 s.settings_pages_mut().models_reveal = Reveal::Waiting { provider, deadline_ms, expanded };
                 return false;
             }
             if !expanded {
-                let has_paid = s.models().iter().any(|m| m.provider == provider && !m.free);
+                let has_paid = s.models().iter().any(|m| m.provider() == provider && !m.free());
                 let in_console = has_paid && console_group(s).is_some_and(|cg| cg.ids.contains(&provider));
                 if in_console {
                     Folds::expand(s, &[CONSOLE_GROUP_KEY, provider.as_str()]);
@@ -181,7 +181,7 @@ pub(super) const POPULAR: [&str; 10] = ["opencode-go", "opencode", "google-ai-pl
 /// Groups non-speed models by provider in Desktop's order (popular providers first, then by
 /// provider display name, then by model name), optionally filtered by `query`.
 pub(super) fn group_models<'a>(models: &'a [Model], query: &str) -> Vec<(String, Vec<&'a Model>)> {
-    let rank = |m: &Model| match POPULAR.iter().position(|p| *p == m.provider) {
+    let rank = |m: &Model| match POPULAR.iter().position(|p| *p == m.provider()) {
         Some(at) => (at, String::new()),
         None => (POPULAR.len(), m.group.to_lowercase()),
     };
@@ -189,16 +189,16 @@ pub(super) fn group_models<'a>(models: &'a [Model], query: &str) -> Vec<(String,
     // comparison), then sort stably exactly as before.
     let mut ranked: Vec<((usize, String), &Model)> = models
         .iter()
-        .filter(|m| !m.is_speed)
-        .filter(|m| query.is_empty() || opencode_search::model_search::score(query, &[m.group.as_ref(), m.name.as_str(), m.id.as_str()]).is_some())
+        .filter(|m| !m.is_speed())
+        .filter(|m| query.is_empty() || opencode_search::model_search::score(query, &[m.group.as_ref(), m.name.as_ref(), m.id()]).is_some())
         .map(|m| (rank(m), m))
         .collect();
     ranked.sort_by(|(ra, a), (rb, b)| ra.cmp(rb).then_with(|| rune::text::compare_names(&a.name, &b.name)));
     let mut out: Vec<(String, Vec<&Model>)> = Vec::new();
     for (_, m) in ranked {
         match out.last_mut() {
-            Some((p, items)) if *p == m.provider => items.push(m),
-            _ => out.push((m.provider.clone(), vec![m])),
+            Some((p, items)) if p.as_str() == m.provider() => items.push(m),
+            _ => out.push((m.provider().to_owned(), vec![m])),
         }
     }
     out
@@ -276,7 +276,7 @@ fn set_provider_visibility(s: &mut dyn SettingsHost, provider: &str, visible: bo
     let keys: Vec<String> = s
         .models()
         .iter()
-        .filter(|m| !m.is_speed && m.provider == provider && m.free == free)
+        .filter(|m| !m.is_speed() && m.provider() == provider && m.free() == free)
         .map(|m| m.key.to_string())
         .collect();
     for key in keys {
@@ -534,7 +534,7 @@ fn provider_visibility_menu<H: SettingsHost + PopupHost + 'static>(
 /// A direct provider's section: its header folds it and offers the bulk visibility menu; its models
 /// sit in a catalog list with their switches (`provider-group.tsx`, `opencode#67756`).
 fn group<H: SettingsHost + PopupHost + 'static>(s: &H, p: &Pal, category: &str, models: &[&Model], free: bool, open: bool, searching: bool) -> El {
-    let provider_id = models.first().map_or(category, |m| m.provider.as_str());
+    let provider_id = models.first().map_or(category, |m| m.provider());
     // Free models sit in their own section labeled "OpenCode Free"; paid providers keep their own name (`provider-group.tsx:106-107`).
     let name = if free {
         t!("provider.connect.opencode.freeName").to_owned()
@@ -585,11 +585,11 @@ fn model_row<H: SettingsHost + 'static>(s: &H, p: &Pal, m: &Model) -> El {
         })
         .on_drag(move |s: &mut H, d: &mut Drag, tx: &mut Tx| paint_model_drag(s, &drag_key, shown, d, tx))
         .on_press(move |s: &mut H, tx: &mut Tx| toggle_model_visibility(s, &press_key, !shown, tx))
-        .child(text(m.name.clone()).font(NAME_REGULAR).color(p.text).grow(1.0).shrink().min_w(0.0).truncate().help_when_truncated(m.name.clone()).help_above())
+        .child(text(m.name.to_string()).font(NAME_REGULAR).color(p.text).grow(1.0).shrink().min_w(0.0).truncate().help_when_truncated(m.name.to_string()).help_above())
         .child(
             Switch::new(shown)
                 .web()
-                .label(m.name.clone())
+                .label(m.name.to_string())
                 .hide_label()
                 .on_toggle_tx(move |s: &mut H, tx: &mut Tx| toggle_model_visibility(s, &key, !shown, tx))
                 .build(&kit(p)),

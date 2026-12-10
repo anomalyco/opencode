@@ -368,7 +368,7 @@ pub trait SettingsHost: opencode_kernel::AppEnv + opencode_kernel::AppFeedback +
         &[]
     }
     fn model_visible(&self, model: &Model) -> bool {
-        !model.hidden
+        !model.hidden()
     }
     fn set_model_visibility(&mut self, key: &str, visible: bool) {
         let _ = (key, visible);

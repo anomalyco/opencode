@@ -716,13 +716,13 @@ pub(super) fn project<S: TimelineHost>(s: &S, t: &Transcript, inp: &Inputs, rang
     if let Some(id) = inp.queued {
         out.push(RowSpec { key: format!("cmpq-{id}"), content: RowContent::CompactionQueued(Run::default()), streaming: false });
     }
-    let mut prev = match messages.last() {
-        Some(Message::User { text, .. }) if !had_open_turn && !inp.runs_off() && !waits => Some(text.as_str()),
-        _ => None,
+    let mut prev_has_text = match messages.last() {
+        Some(Message::User { text, .. }) if !had_open_turn && !inp.runs_off() && !waits => !text.is_blank(),
+        _ => false,
     };
     let pending = &inp.pending;
     for (k, item) in pending.iter().enumerate() {
-        let above = prev.is_some_and(|x| prompts_join(x, item));
+        let above = prev_has_text && prompts_join("x", item);
         let below = pending.get(k + 1).is_some_and(|n| prompts_join(&item.text, n));
         let has_prior = out.has_prior();
         let top = prompt_images_in(&mut out.pending, &item.id, older || has_prior, above);
@@ -732,7 +732,7 @@ pub(super) fn project<S: TimelineHost>(s: &S, t: &Transcript, inp: &Inputs, rang
         {
             out.push(RowSpec { key: format!("u-{}", item.id), content: RowContent::Pending { id: item.id.clone(), above, below, top }, streaming: false });
         }
-        prev = Some(&item.text);
+        prev_has_text = !item.text.trim().is_empty();
     }
     if !pending.is_empty() {
         out.push(RowSpec {

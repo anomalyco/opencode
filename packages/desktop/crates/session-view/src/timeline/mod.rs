@@ -710,7 +710,7 @@ pub fn interrupted(kind: &str) -> bool {
 fn prompt_dir(t: &Transcript, mi: usize) -> Option<rune::Direction> {
     let upto = (mi + 1).min(t.messages.len());
     t.messages[..upto].iter().rev().find_map(|m| match m {
-        Message::User { text, .. } => Some(rune::Direction::of(text)),
+        Message::User { text, .. } => Some(text.with_str(rune::Direction::of)),
         _ => None,
     })?
 }

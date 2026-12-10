@@ -465,12 +465,12 @@ fn extract_text_links(text: &str) -> Vec<(String, Option<String>)> {
 
 pub(super) fn extract_message_links(m: &Message) -> Vec<(String, Option<String>)> {
     match m {
-        Message::User { text, .. } => extract_text_links(text),
+        Message::User { text, .. } => if text.may_have_url() { text.with_str(extract_text_links) } else { Vec::new() },
         Message::Assistant(a) => {
             let mut out = Vec::new();
             for part in &a.parts {
                 match part {
-                    Part::Text { text } => out.extend(extract_text_links(text)),
+                    Part::Text { text } => if text.may_have_url() { out.extend(text.with_str(extract_text_links)); },
                     Part::Tool(t) if !matches!(t.status, ToolStatus::Pending | ToolStatus::Error) => {
                         if let Some(url) = t.payload.summary().input.url() {
                             out.push((url.to_owned(), None));

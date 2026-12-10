@@ -355,8 +355,8 @@ impl ToolPayload {
         call_error: Option<String>,
     ) -> Self {
         let mut meta = if call.status == CollapsedCallStatus::Completed
-            && let Some(raw) = call.metadata.as_deref()
-            && let Ok(Value::Object(map)) = crate::json::from_str::<Value>(raw)
+            && let Some(raw) = call.metadata()
+            && let Ok(Value::Object(map)) = crate::json::from_str::<Value>(&raw)
         {
             map
         } else {
@@ -458,6 +458,7 @@ impl ToolPayload {
         if !self.0.input.can_compress()
             && !self.0.metadata.can_compress()
             && !self.0.tail.has_compressible()
+            && !self.0.summary.has_compressible()
         {
             return;
         }
@@ -465,16 +466,18 @@ impl ToolPayload {
             inner.input.compress_in_place();
             inner.metadata.compress_in_place();
             inner.tail.compress_in_place();
+            inner.summary.compress_in_place();
         } else {
             let mut input = self.0.input.clone();
             let mut metadata = self.0.metadata.clone();
             let mut tail = self.0.tail.clone();
+            let mut summary = self.0.summary.clone();
             // Bitwise `|` avoids short-circuiting so every field is compressed in one pass.
             let changed = input.compress_in_place()
                 | metadata.compress_in_place()
-                | tail.compress_in_place();
+                | tail.compress_in_place()
+                | summary.compress_in_place();
             if changed {
-                let summary = self.0.summary.clone();
                 self.0 = Arc::new(ToolPayloadInner { summary, input, metadata, tail });
             }
         }
@@ -549,10 +552,11 @@ impl ToolPayload {
             .saturating_add(meta_len_raw)
             .saturating_add(i.tail.boxed_overhead())
             .saturating_add(i.tail.wire_error().map_or(0, str::len));
-        let compressed_fields = u8::from(i.input.is_compressed())
+        let compressed_fields = (u8::from(i.input.is_compressed())
             + u8::from(i.metadata.is_compressed())
             + u8::from(content.is_some_and(ColdStr::is_compressed))
-            + u8::from(meta_out.is_some_and(ColdStr::is_compressed));
+            + u8::from(meta_out.is_some_and(ColdStr::is_compressed)))
+        .saturating_add(i.summary.compressed_meta_count());
         ToolPayloadBytes {
             shared: false,
             output_bytes,

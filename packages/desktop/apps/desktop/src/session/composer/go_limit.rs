@@ -313,8 +313,8 @@ pub(crate) fn dock_stamp(s: &App) -> Option<(u64, i64, bool)> {
 fn is_listed_free_model(s: &App, m: &opencode_kit::model::Model) -> bool {
     let pk = &s.composer_ext.pickers;
     let cat = &*pk.catalog;
-    let connected = cat.provider_order.is_empty() || cat.provider_order.iter().any(|p| p == &m.provider);
-    m.free && !m.is_speed && pk.visible(m) && connected
+    let connected = cat.provider_order.is_empty() || cat.provider_order.iter().any(|p| p.as_str() == m.provider());
+    m.free() && !m.is_speed() && pk.visible(m) && connected
 }
 
 fn has_free_model(s: &App) -> bool {

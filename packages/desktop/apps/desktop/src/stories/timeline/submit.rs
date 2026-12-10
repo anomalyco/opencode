@@ -57,7 +57,7 @@ fn pad_settled_history(s: &mut App, id: &str) {
         let aid = format!("msg_zzzzhist_a{i:02}");
         t.messages.push(opencode_kit::model::Message::User {
             id: uid,
-            text: format!("Check module pass {} and confirm settled row layout.", i + 1),
+            text: format!("Check module pass {} and confirm settled row layout.", i + 1).into(),
         });
         t.messages.extend(opencode_kit::model::parse_messages(&json!({
             "data": [{

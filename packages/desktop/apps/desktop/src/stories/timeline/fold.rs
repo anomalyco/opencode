@@ -136,7 +136,7 @@ fn flip(s: &mut App, tx: &mut Tx) {
     let w = crate::fold::text_width(crate::fold::default_viewport(), false);
     let last = t.messages.iter().rev().find_map(|m| match m {
         opencode_kit::model::Message::User { id, text }
-            if text.lines().count() > crate::fold::OVER || crate::fold::lines(text, w) > crate::fold::OVER =>
+            if text.with_str(|s| s.lines().count() > crate::fold::OVER || crate::fold::lines(s, w) > crate::fold::OVER) =>
         {
             Some(id.clone())
         }

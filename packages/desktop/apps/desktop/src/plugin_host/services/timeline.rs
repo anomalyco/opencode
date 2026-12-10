@@ -254,7 +254,7 @@ pub fn collect_turns(app: &App, sid: &str) -> Vec<TurnSummary> {
                     id: id.clone(),
                     message_id: id.clone(),
                     role: spec::TurnRole::User,
-                    text: text.clone(),
+                    text: text.as_cow().into_owned(),
                     timestamp: ts,
                     steps: 1,
                     completed: true,
@@ -275,11 +275,10 @@ pub fn collect_turns(app: &App, sid: &str) -> Vec<TurnSummary> {
                     entry.timestamp = ts as f64;
                 }
                 for part in &a.parts {
-                    if let Part::Text { text } = part {
-                        let trimmed = text.trim();
-                        if !trimmed.is_empty() {
-                            entry.texts.push(trimmed.to_owned());
-                        }
+                    if let Part::Text { text } = part
+                        && !text.is_blank()
+                    {
+                        entry.texts.push(text.with_str(|s| s.trim().to_owned()));
                     }
                 }
             }

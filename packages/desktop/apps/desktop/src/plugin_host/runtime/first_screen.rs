@@ -324,25 +324,42 @@ pub(super) fn messages_have_code_block(messages: &[Message], languages: &[&str],
         *scanned += text.len();
         languages.iter().any(|lang| fenced(text.as_bytes(), lang))
     };
-    let check_reasoning = |scanned: &mut usize, text: &opencode_kit::model::ReasoningText| -> bool {
-        if !text.may_have_fence() {
+    let check_prose = |scanned: &mut usize, text: &opencode_kit::model::ProseText| -> bool {
+        if text.is_settled() && !text.may_have_fence() {
             return false;
         }
         if text.len() > budget_bytes.saturating_sub(*scanned) {
             return true;
         }
+        if !text.may_have_fence() {
+            *scanned += text.len();
+            return false;
+        }
+        check_str(scanned, &text.as_cow())
+    };
+    let check_reasoning = |scanned: &mut usize, text: &opencode_kit::model::ReasoningText| -> bool {
+        if text.is_settled() && !text.may_have_fence() {
+            return false;
+        }
+        if text.len() > budget_bytes.saturating_sub(*scanned) {
+            return true;
+        }
+        if !text.may_have_fence() {
+            *scanned += text.len();
+            return false;
+        }
         check_str(scanned, &text.as_cow())
     };
     messages.iter().rev().any(|msg| match msg {
-        Message::User { text, .. } => check_str(&mut scanned, text),
+        Message::User { text, .. } => check_prose(&mut scanned, text),
         Message::Assistant(a) => a.parts.iter().rev().any(|part| match part {
-            Part::Text { text } => check_str(&mut scanned, text),
+            Part::Text { text } => check_prose(&mut scanned, text),
             Part::Reasoning { text, .. } => check_reasoning(&mut scanned, text),
             Part::Tool(_) => false,
         }),
         Message::Note { text, step, .. } => {
             step.parts.iter().rev().any(|part| match part {
-                Part::Text { text } => check_str(&mut scanned, text),
+                Part::Text { text } => check_prose(&mut scanned, text),
                 Part::Reasoning { text, .. } => check_reasoning(&mut scanned, text),
                 Part::Tool(_) => false,
             }) || check_str(&mut scanned, text)

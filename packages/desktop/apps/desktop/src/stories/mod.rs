@@ -619,7 +619,7 @@ pub(crate) fn serve_pictures(w: &App) {
 /// A finished reply that shows the storybook's picture inline, at the end of the open session.
 pub(crate) fn add_picture_reply(s: &mut App) {
     let text = format!("Fixed: the first heartbeat after a wake now waits for the socket. Here it is after the fix:\n\n![The sidebar after the fix](/story/{REPLY_PICTURE})\n");
-    let reply = opencode_kit::model::Assistant { id: format!("{ARRIVED}imgreply"), completed: Some(1).into(), parts: vec![opencode_kit::model::Part::Text { text }].into(), ..Default::default() };
+    let reply = opencode_kit::model::Assistant { id: format!("{ARRIVED}imgreply"), completed: Some(1).into(), parts: vec![opencode_kit::model::Part::Text { text: text.into() }].into(), ..Default::default() };
     let session = sid(s);
     if let Some(t) = s.transcripts.get_mut(&session) { t.messages.push(Message::Assistant(reply)); }
 }

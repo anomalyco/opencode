@@ -223,7 +223,7 @@ pub fn prompts(host: &dyn MessageNavHost) -> Vec<Prompt> {
             if let Message::User { id, text } = m
                 && shown.contains(id)
             {
-                let p = Prompt { id: id.clone(), text: text.clone(), created: created(id) };
+                let p = Prompt { id: id.clone(), text: text.as_cow().into_owned(), created: created(id) };
                 match all.iter_mut().find(|x| x.id == *id) {
                     Some(slot) => *slot = p,
                     None => all.push(p),

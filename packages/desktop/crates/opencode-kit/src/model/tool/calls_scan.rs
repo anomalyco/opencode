@@ -297,6 +297,7 @@ pub(crate) struct ToolCallsScan(pub(crate) Option<ExecuteSummary>);
 pub(crate) struct ToolCallsScanSeed<'a> {
     pub(crate) raw_src: &'a str,
     pub(crate) splice_dead: bool,
+    pub(crate) compress: bool,
     pub(crate) spliced_members: &'a mut Vec<(usize, usize)>,
 }
 
@@ -306,6 +307,7 @@ impl<'de> de::DeserializeSeed<'de> for ToolCallsScanSeed<'_> {
         struct V<'a> {
             raw_src: &'a str,
             splice_dead: bool,
+            compress: bool,
             spliced_members: &'a mut Vec<(usize, usize)>,
         }
         impl<'de> Visitor<'de> for V<'_> {
@@ -325,6 +327,7 @@ impl<'de> de::DeserializeSeed<'de> for ToolCallsScanSeed<'_> {
                         builder: &mut builder,
                         raw_src: self.raw_src,
                         splice_dead: self.splice_dead,
+                        compress: self.compress,
                         spliced_members: self.spliced_members,
                         deferred_meta_ranges: &mut deferred_meta_ranges,
                     })?
@@ -339,6 +342,7 @@ impl<'de> de::DeserializeSeed<'de> for ToolCallsScanSeed<'_> {
         d.deserialize_any(V {
             raw_src: self.raw_src,
             splice_dead: self.splice_dead,
+            compress: self.compress,
             spliced_members: self.spliced_members,
         })
     }
@@ -348,6 +352,7 @@ struct CallItemSeed<'a> {
     builder: &'a mut ExecuteSummaryBuilder,
     raw_src: &'a str,
     splice_dead: bool,
+    compress: bool,
     spliced_members: &'a mut Vec<(usize, usize)>,
     deferred_meta_ranges: &'a mut Vec<(usize, usize)>,
 }
@@ -359,6 +364,7 @@ impl<'de> de::DeserializeSeed<'de> for CallItemSeed<'_> {
             builder: &'a mut ExecuteSummaryBuilder,
             raw_src: &'a str,
             splice_dead: bool,
+            compress: bool,
             spliced_members: &'a mut Vec<(usize, usize)>,
             deferred_meta_ranges: &'a mut Vec<(usize, usize)>,
         }
@@ -426,12 +432,35 @@ impl<'de> de::DeserializeSeed<'de> for CallItemSeed<'_> {
                     }
                 }
                 let valid = raw_tool.is_some() && raw_status.as_deref().and_then(inner_status).is_some();
+                let mut cleaned_meta: Option<Cow<'_, str>> = metadata_raw.map(Cow::Borrowed);
+                if keep_raw
+                    && valid
+                    && self.splice_dead
+                    && let Some(tool) = raw_tool.as_deref()
+                    && super::wire_scan::splices_file_diff_meta(tool)
+                    && let Some(raw_m) = metadata_raw
+                    && raw_m.trim_start().starts_with('{')
+                {
+                    let splice_output = tool != "execute";
+                    let (cleaned, inner_ranges) =
+                        super::wire_scan::splice_inner_file_diff_meta(raw_m, splice_output);
+                    if !inner_ranges.is_empty()
+                        && let Some(off) = super::wire_scan::subslice_offset(self.raw_src, raw_m)
+                    {
+                        self.spliced_members
+                            .extend(inner_ranges.into_iter().map(|(s, e)| (off + s, off + e)));
+                    }
+                    // Keep `Some("{}")` distinct from absent `None` so collapsing consecutive
+                    // identical calls clears stale prior metadata and round-trips losslessly.
+                    cleaned_meta = Some(cleaned);
+                }
                 self.builder.push_call(
                     raw_tool.as_deref(),
                     raw_status.as_deref(),
                     quick.filter(|_| valid),
                     input_raw,
-                    metadata_raw,
+                    cleaned_meta.as_deref(),
+                    self.compress,
                 );
                 if let Some(m) = meta_range {
                     let meta_used = valid
@@ -451,6 +480,7 @@ impl<'de> de::DeserializeSeed<'de> for CallItemSeed<'_> {
             builder: &mut *self.builder,
             raw_src: self.raw_src,
             splice_dead: self.splice_dead,
+            compress: self.compress,
             spliced_members: self.spliced_members,
             deferred_meta_ranges: self.deferred_meta_ranges,
         })? {

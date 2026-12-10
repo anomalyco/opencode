@@ -99,7 +99,7 @@ fn row_height<S: TimelineHost>(
         Step::Thought { msg, index, .. } => thought_run_height(s, msg, *index, steps),
         // `grouped_notice` is a 16 pt line with 0 overhang + 16 pt `GROUP_GAP` = 32 pt (`ROW_MIN_H`).
         Step::Notice(_) => ROW_MIN_H,
-        Step::Text { body } => prose_height(body, PROSE_MAX_BYTES, 110.0, 16.0).max(ROW_MIN_H),
+        Step::Text { body } => prose_height(&body.prefix(PROSE_MAX_BYTES), PROSE_MAX_BYTES, 110.0, 16.0).max(ROW_MIN_H),
         st if grouped_read(st) || named_skill(st) => ROW_MIN_H,
         _ if file_like(first) || matches!(first, Step::Change { .. }) => {
             file_run_height(s, session, steps, &placement.output_after)

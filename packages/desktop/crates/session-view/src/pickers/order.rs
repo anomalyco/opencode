@@ -10,7 +10,7 @@ use super::ModelPrefs;
 /// Whether two entries belong to the same provider and share a display name (an alias and its
 /// version, as Claude's `opus` and `claude-opus-5-5`).
 pub(super) fn same_name(a: &Model, b: &Model) -> bool {
-    a.provider == b.provider && a.name == b.name
+    a.provider() == b.provider() && a.name == b.name
 }
 
 /// The row to keep when a provider lists one model under two ids: the session's model, then a
@@ -31,7 +31,7 @@ pub(super) fn collapse_aliases<'a>(
     let mut kept: Vec<(i64, &'a Model)> = Vec::new();
     let mut at: FxHashMap<(&'a str, &'a str), usize> = FxHashMap::default();
     for (score, m) in hits {
-        let name = (m.provider.as_str(), m.name.as_str());
+        let name = (m.provider(), m.name.as_ref());
         match at.entry(name) {
             Entry::Occupied(e) => {
                 let i = *e.get();

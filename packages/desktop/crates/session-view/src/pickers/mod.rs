@@ -295,41 +295,24 @@ impl Pickers {
         {
             let cat = &mut *self.catalog;
             cat.cache = cache::ParsedCache::default();
-            let mut groups: HashMap<String, Arc<str>> = HashMap::new();
+            let mut groups: HashMap<String, opencode_kit::model::ModelGroupName> = HashMap::new();
             let mut variant_pool = Vec::new();
             let parsed: Vec<Model> = fixture["models"].as_array().into_iter().flatten().map(|v| {
-                let s = |key: &str| tight_string(v[key].as_str().unwrap_or(""));
-                let (id, provider) = (s("id"), s("provider"));
+                let id = v["id"].as_str().unwrap_or("");
+                let provider = v["provider"].as_str().unwrap_or("");
                 let raw_group = v["group"].as_str().unwrap_or("");
-                let group = groups.get(raw_group).cloned().unwrap_or_else(|| {
-                    let g: Arc<str> = Arc::from(raw_group);
-                    groups.insert(raw_group.to_owned(), Arc::clone(&g));
-                    g
-                });
+                let group = intern_group(&mut groups, raw_group);
                 let variants = Model::intern_variants(
                     &mut variant_pool,
                     v["variants"].as_array().into_iter().flatten().filter_map(Value::as_str).map(tight_string).collect(),
                 );
-                Model {
-                    key: format!("{provider}:{id}").into_boxed_str(),
-                    id,
-                    provider,
-                    group,
-                    name: s("name"),
-                    variants,
-                    hidden: false,
-                    free: false,
-                    latest: false,
-                    paid: false,
-                    released: v["time"]["released"].as_f64().map_or(0, |r| r as i64),
-                    inputs: {
-                        let input = &v["capabilities"]["input"];
-                        let has = |kind: &str| input.as_array().map_or_else(|| input[kind].as_bool().unwrap_or(false), |list| list.iter().any(|x| x == kind));
-                        Model::inputs_from_flags(has("text"), has("image"), has("pdf"), has("audio"), has("video"))
-                    },
-                    tools: v["capabilities"]["tools"].as_bool().unwrap_or(false),
-                    is_speed: false,
-                }
+                let input = &v["capabilities"]["input"];
+                let has = |kind: &str| input.as_array().map_or_else(|| input[kind].as_bool().unwrap_or(false), |list| list.iter().any(|x| x == kind));
+                Model::new(provider, id, group, v["name"].as_str().unwrap_or(""))
+                    .with_variants(variants)
+                    .with_released(v["time"]["released"].as_f64().map_or(0, |r| r as i64))
+                    .with_inputs(Model::inputs_from_flags(has("text"), has("image"), has("pdf"), has("audio"), has("video")))
+                    .with_tools(v["capabilities"]["tools"].as_bool().unwrap_or(false))
             }).collect();
             cat.set_models_arc(Arc::new(shared::ParsedModels::from_models_with_limits(parsed, &fixture["models"], 0)));
         }
@@ -411,7 +394,7 @@ impl Pickers {
         let cat = &*self.catalog;
         let connected = |id: &str| cat.provider_order.is_empty() || cat.provider_order.iter().any(|p| p == id);
         cat.provider_order.iter().any(|id| id != "opencode")
-            || cat.models.iter().any(|m| connected(&m.provider) && (m.provider != "opencode" || !m.free))
+            || cat.models.iter().any(|m| connected(m.provider()) && (m.provider() != "opencode" || !m.free()))
     }
 
     /// Desktop's model when neither the session nor its agent names one (`selection.tsx:366-404`):
@@ -420,14 +403,14 @@ impl Pickers {
     pub fn fallback_model(&self) -> Option<ModelRef> {
         let cat = &*self.catalog;
         let connected = |provider: &str| cat.provider_order.is_empty() || cat.provider_order.iter().any(|p| p == provider);
-        let find = |provider: &str, id: &str| cat.models.iter().find(|m| m.provider == provider && m.id == id && connected(provider));
-        let pick = |m: &Model| ModelRef { id: m.id.clone(), provider: m.provider.clone(), variant: String::new() };
+        let find = |provider: &str, id: &str| cat.models.iter().find(|m| m.provider() == provider && m.id() == id && connected(provider));
+        let pick = |m: &Model| ModelRef { id: m.id().to_owned(), provider: m.provider().to_owned(), variant: String::new() };
         let configured = cat.configured.clone().filter(|c| find(&c.provider, &c.id).is_some());
         configured
             .or_else(|| self.prefs.recent.iter().find_map(|k| k.split_once(':').and_then(|(p, id)| find(p, id))).map(pick))
             .or_else(|| match cat.provider_order.is_empty() {
                 true => cat.models.first().map(pick),
-                false => cat.provider_order.iter().find_map(|p| cat.models.iter().find(|m| m.provider == *p)).map(pick),
+                false => cat.provider_order.iter().find_map(|p| cat.models.iter().find(|m| m.provider() == p.as_str())).map(pick),
             })
     }
 
@@ -458,7 +441,7 @@ impl Pickers {
     /// Whether the model is listed: as Manage models set it, else as Desktop lists it by default
     /// (`models.tsx:128-140`).
     pub fn visible(&self, m: &Model) -> bool {
-        self.prefs.visibility(&m.key).unwrap_or(!m.hidden)
+        self.prefs.visibility(&m.key).unwrap_or(!m.hidden())
     }
 
     /// Whether the model reads images and PDFs itself (`capabilities.input`), as Desktop's composer
@@ -469,7 +452,7 @@ impl Pickers {
         let mut image = false;
         let mut pdf = false;
         for x in models {
-            if x.id == m.id && x.provider == m.provider {
+            if x.id() == m.id && x.provider() == m.provider {
                 image |= x.inputs.supports_image();
                 pdf |= x.inputs.supports_pdf();
             }
@@ -530,7 +513,7 @@ impl Pickers {
 
     pub fn model_name(&self, m: &ModelRef) -> String {
         let std_key = self.standard_key(&m.key());
-        self.catalog.models.find_key(&std_key).map_or_else(|| m.display(), |x| x.name.clone())
+        self.catalog.models.find_key(&std_key).map_or_else(|| m.display(), |x| x.name.to_string())
     }
 
     /// The provider before the model's name in the composer (`composerProviderName`): its
@@ -565,37 +548,43 @@ fn tight_string(s: &str) -> String {
     out
 }
 
-fn intern_group(cache: &mut HashMap<String, Arc<str>>, label: &str) -> Arc<str> {
+fn intern_group(
+    cache: &mut HashMap<String, opencode_kit::model::ModelGroupName>,
+    label: &str,
+) -> opencode_kit::model::ModelGroupName {
     if let Some(shared) = cache.get(label) {
-        return Arc::clone(shared);
+        return shared.clone();
     }
-    let shared: Arc<str> = Arc::from(label);
-    cache.insert(label.to_owned(), Arc::clone(&shared));
+    let shared = opencode_kit::model::ModelGroupName::new(label);
+    cache.insert(label.to_owned(), shared.clone());
     shared
 }
 
 fn intern_model_groups(models: &mut [Model], names: &HashMap<String, String>) {
-    let mut cache: HashMap<String, Arc<str>> = HashMap::with_capacity(names.len().max(8));
+    let mut cache: HashMap<String, opencode_kit::model::ModelGroupName> = HashMap::with_capacity(names.len().max(8));
     for m in models {
-        let label = names.get(&m.provider).map_or(m.provider.as_str(), String::as_str);
+        let label = names.get(m.provider()).map_or(m.provider(), String::as_str);
         m.group = intern_group(&mut cache, label);
     }
 }
 
 fn parse_model_list(models: &Value, names: &HashMap<String, String>, now: i64) -> Vec<Model> {
-    let s = |v: &Value, key: &str| tight_string(v[key].as_str().unwrap_or(""));
     let listed: Vec<&Value> = models.as_array().into_iter().flatten()
         .filter(|v| v["enabled"].as_bool().unwrap_or(true) && v["status"].as_str() != Some("deprecated")).collect();
     let shown = shown_models(&listed, now);
-    let mut groups: HashMap<String, Arc<str>> = HashMap::with_capacity(names.len().max(8));
+    let mut groups: HashMap<String, opencode_kit::model::ModelGroupName> = HashMap::with_capacity(names.len().max(8));
     let mut variant_pool = Vec::new();
     listed.iter().map(|v| {
-        let (id, provider) = (s(v, "id"), s(v, "providerID"));
-        let key = format!("{provider}:{id}");
+        let id = v["id"].as_str().unwrap_or("");
+        let provider = v["providerID"].as_str().unwrap_or("");
         let raw_name = v["name"].as_str().unwrap_or("");
         let latest = raw_name.contains("(latest)");
-        let name = if latest { tight_string(raw_name.replace("(latest)", "").trim()) } else { tight_string(raw_name.trim()) };
-        let group_label = names.get(&provider).map_or(provider.as_str(), String::as_str);
+        let name: Box<str> = if latest {
+            raw_name.replace("(latest)", "").trim().into()
+        } else {
+            raw_name.trim().into()
+        };
+        let group_label = names.get(provider).map_or(provider, String::as_str);
         let group = intern_group(&mut groups, group_label);
         let input = &v["capabilities"]["input"];
         let has_in = |kind: &str| input.as_array().map_or_else(|| input[kind].as_bool().unwrap_or(false), |list| list.iter().any(|x| x == kind));
@@ -604,23 +593,16 @@ fn parse_model_list(models: &Value, names: &HashMap<String, String>, now: i64) -
             v["variants"].as_array().into_iter().flatten()
                 .filter_map(|x| x["id"].as_str().or(x.as_str())).map(tight_string).collect(),
         );
-        let hidden = !shown.contains(&key);
-        Model {
-            hidden,
-            free: is_free(v),
-            latest,
-            paid: false,
-            released: v["time"]["released"].as_f64().map_or(0, |r| r as i64),
-            inputs: Model::inputs_from_flags(has_in("text"), has_in("image"), has_in("pdf"), has_in("audio"), has_in("video")),
-            tools: v["capabilities"]["tools"].as_bool().unwrap_or(false),
-            key: key.into_boxed_str(),
-            id,
-            group,
-            provider,
-            name,
-            variants,
-            is_speed: false,
-        }
+        let model = Model::new(provider, id, group, name);
+        let hidden = !shown.contains(model.key.as_ref());
+        model
+            .with_variants(variants)
+            .with_hidden(hidden)
+            .with_free(is_free(v))
+            .with_latest(latest)
+            .with_released(v["time"]["released"].as_f64().map_or(0, |r| r as i64))
+            .with_inputs(Model::inputs_from_flags(has_in("text"), has_in("image"), has_in("pdf"), has_in("audio"), has_in("video")))
+            .with_tools(v["capabilities"]["tools"].as_bool().unwrap_or(false))
     }).collect()
 }
 

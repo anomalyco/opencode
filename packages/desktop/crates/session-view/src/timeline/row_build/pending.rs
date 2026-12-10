@@ -118,11 +118,17 @@ impl RowSpec {
         let Message::User { id, text, .. } = &t.messages[message] else {
             return None;
         };
-        if s.user_glow_at(id).is_some() || !can_memo_prompt(s, id, text) {
+        if s.user_glow_at(id).is_some()
+            || s.user_menu_open_on(id)
+            || !model::user_comments(id).is_empty()
+            || !opencode_kit::mention::user_mentions(id).is_empty()
+            || text.may_have_session_id()
+        {
             return None;
         }
-        let (pf, needs_vp) = memo_prompt_fold(s, ctx, &t.session, id, text);
-        let (md_aux, has_math) = prompt_md_aux(s, &t.session, &self.key, text);
+        let text_cow = text.as_cow();
+        let (pf, needs_vp) = memo_prompt_fold(s, ctx, &t.session, id, &text_cow);
+        let (md_aux, has_math) = prompt_md_aux(s, &t.session, &self.key, &text_cow);
         let (turn, more) = if ctx.assistive {
             (turn_of(t, message), ctx.has_more_above)
         } else {
@@ -131,7 +137,7 @@ impl RowSpec {
         let ver = (
             cx.base,
             id.as_str(),
-            text.as_str(),
+            text,
             ([above, below, ctx.smooth_timeline, ctx.assistive], pf.flags),
             pf.quotes_spring,
             [pf.fold.viewport.to_bits(), top.to_bits()],
@@ -144,7 +150,7 @@ impl RowSpec {
         }
         Some(self.memo_row_hashed(p, shell, ver_hash, || {
             let run = Place { above, below, top, fold: pf.fold };
-            self.wrap_turn(s, turn, more, text, user_bubble(s, p, &t.session, id, text, run, 0.0, false, None))
+            self.wrap_turn(s, turn, more, &text_cow, user_bubble(s, p, &t.session, id, &text_cow, run, 0.0, false, None))
         }))
     }
 
@@ -206,24 +212,25 @@ impl RowSpec {
         let Message::User { id, text, .. } = &t.messages[message] else {
             unreachable!()
         };
+        let text_cow = text.as_cow();
         let glow = s.user_glow_at(id).map_or(0.0, |at| crate::knobs::glow(s.knobs(), s.clock() - at));
-        let fold = unmemoized_prompt_fold(s, &t.session, id, text);
+        let fold = unmemoized_prompt_fold(s, &t.session, id, &text_cow);
         let run = Place { above, below, top, fold };
         let bubble = user_bubble(
             s,
             p,
             &t.session,
             id,
-            text,
+            &text_cow,
             run,
             glow,
             false,
-            crate::user_parts::quotes_on_message(s, p, &t.session, id, text, false),
+            crate::user_parts::quotes_on_message(s, p, &t.session, id, &text_cow, false),
         );
         if !s.assistive() {
             return self.wrap(s, bubble);
         }
-        self.wrap_turn(s, turn_of(t, message), s.more_above(&t.session), text, bubble)
+        self.wrap_turn(s, turn_of(t, message), s.more_above(&t.session), &text_cow, bubble)
     }
 
     pub(super) fn build_pending_unmemoized<S: TimelineHost>(

@@ -164,7 +164,7 @@ pub trait PickerHost: ComposerHost {
             Kind::Model => model_items(pk, &selection.model.key()),
             Kind::Agent => pk.catalog.agents.iter().map(|a| Item::new(a.clone(), capitalize(a))).collect(),
             Kind::Effort => {
-                let variants = pk.catalog.models.iter().find(|m| m.id == selection.model.id && m.provider == selection.model.provider);
+                let variants = pk.catalog.models.iter().find(|m| m.id() == selection.model.id && m.provider() == selection.model.provider);
                 std::iter::once(Item::new("default", opencode_i18n::t!("common.default")))
                     .chain(variants.into_iter().flat_map(|m| &m.variants).map(|v| Item::new(v.clone(), effort_label(v)))).collect()
             }
@@ -189,7 +189,7 @@ pub trait PickerHost: ComposerHost {
         let pk = self.pickers();
         let m = pk.catalog.models.iter().find(|m| m.key.as_ref() == key).filter(|m| !m.variants.is_empty())?;
         let s = self.selection();
-        let current = s.model.id == m.id && s.model.provider == m.provider;
+        let current = s.model.id == m.id() && s.model.provider == m.provider();
         let effort = pk.staged.get(key).cloned()
             .or_else(|| current.then(|| s.model.variant.clone()))
             // Any other model's is the one it would inherit (`select-dialog.tsx` `variant`).
@@ -227,7 +227,7 @@ pub trait PickerHost: ComposerHost {
     /// "Default" for no choice) for any model that has variants.
     fn has_effort(&self) -> bool {
         let m = self.selection().model;
-        self.pickers().catalog.models.iter().find(|x| x.id == m.id && x.provider == m.provider).is_some_and(|x| !x.variants.is_empty())
+        self.pickers().catalog.models.iter().find(|x| x.id() == m.id && x.provider() == m.provider).is_some_and(|x| !x.variants.is_empty())
     }
 
     fn has_speeds(&self) -> bool { !self.pickers().speeds_for(&self.selection().model.key()).is_empty() }
@@ -290,7 +290,7 @@ pub trait PickerHost: ComposerHost {
         let opening_agent = kind == Kind::Agent && self.pickers().open() != Some(Kind::Agent);
         if opening_model
             && !self.pickers().has_paid_provider()
-            && self.pickers().catalog.models.iter().any(|m| m.free)
+            && self.pickers().catalog.models.iter().any(|m| m.free())
             && self.picker_open_unpaid(tx)
         {
             return;
@@ -365,8 +365,8 @@ pub trait PickerHost: ComposerHost {
                 let same = prev_std == std_key;
                 // Copies only the two fields it needs into the selection's own buffers, not the
                 // whole catalog `Model` (name, variants, key).
-                selected.model.id.clone_from(&m.id);
-                selected.model.provider.clone_from(&m.provider);
+                m.id().clone_into(&mut selected.model.id);
+                m.provider().clone_into(&mut selected.model.provider);
                 pk.prefs.picked(&std_key);
                 let staged = pk.staged.get(key).cloned();
                 match staged {
@@ -422,8 +422,8 @@ pub trait PickerHost: ComposerHost {
                 let sp = (key != "standard").then_some(key);
                 let Some(target) = pk.speed_model_key(&selected.model.key(), sp) else { return false };
                 let Some(m) = pk.catalog.models.find_key(&target) else { return false };
-                selected.model.id.clone_from(&m.id);
-                selected.model.provider.clone_from(&m.provider);
+                m.id().clone_into(&mut selected.model.id);
+                m.provider().clone_into(&mut selected.model.provider);
                 let std_key = pk.standard_key(&target);
                 pk.prefs.set_speed(&std_key, sp);
             }
@@ -507,9 +507,9 @@ pub trait PickerHost: ComposerHost {
 fn group_by_provider<'a>(models: impl IntoIterator<Item = &'a Model>) -> Vec<(String, Vec<&'a Model>)> {
     let mut out: Vec<(String, Vec<&'a Model>)> = Vec::new();
     for m in models {
-        match out.iter_mut().find(|(p, _)| *p == m.provider) {
+        match out.iter_mut().find(|(p, _)| p.as_str() == m.provider()) {
             Some((_, list)) => list.push(m),
-            None => out.push((m.provider.clone(), vec![m])),
+            None => out.push((m.provider().to_owned(), vec![m])),
         }
     }
     out
@@ -532,17 +532,17 @@ fn group_by_provider<'a>(models: impl IntoIterator<Item = &'a Model>) -> Vec<(St
 fn model_items(pk: &Pickers, current: &str) -> Vec<Item> {
     // Rows are grouped by the provider's id; the header says its name as sent.
     let item = |m: &Model, group: &str, heading: &str, note: bool| Item {
-        key: m.key.to_string(), label: m.name.clone(), group: group.to_owned(), heading: heading.to_owned(),
-        note: if note { m.group.to_string() } else { String::new() }, free: m.free, latest: m.latest,
+        key: m.key.to_string(), label: m.name.to_string(), group: group.to_owned(), heading: heading.to_owned(),
+        note: if note { m.group.to_string() } else { String::new() }, free: m.free(), latest: m.latest(),
         workspace: None,
     };
     let current = &pk.standard_key(current);
     let searching = !pk.search.text.trim().is_empty();
     let (favorites, recent, raw_groups) = if searching {
         let hits = pk.catalog.models.iter()
-            .filter(|m| !m.is_speed && pk.visible(m))
+            .filter(|m| !m.is_speed() && pk.visible(m))
             .filter_map(|m| {
-                let fields = [m.name.as_str(), m.group.as_ref(), m.provider.as_str(), m.id.as_str()];
+                let fields = [m.name.as_ref(), m.group.as_ref(), m.provider(), m.id()];
                 search::score(&pk.search.text, &fields).map(|score| (score, m))
             });
         let mut kept: Vec<(usize, i64, &Model)> = collapse_aliases(hits, current, &pk.prefs)
@@ -556,7 +556,7 @@ fn model_items(pk: &Pickers, current: &str) -> Vec<Item> {
         let prefs = &pk.prefs;
         let find = |k: &str| {
             let std_key = pk.standard_key(k);
-            pk.catalog.models.find_key(&std_key).filter(|m| !m.is_speed && pk.visible(m))
+            pk.catalog.models.find_key(&std_key).filter(|m| !m.is_speed() && pk.visible(m))
         };
         let cur = find(current);
         let favorites = dedup_aliases(prefs.favorites.iter().filter_map(|k| find(k)), current, prefs);
@@ -570,7 +570,7 @@ fn model_items(pk: &Pickers, current: &str) -> Vec<Item> {
         );
         let mut rest: Vec<(usize, &Model)> = dedup_aliases(
             pk.catalog.models.iter()
-                .filter(|m| !m.is_speed && pk.visible(m) && !favorites.iter().chain(&recent).any(|x| same_name(m, x))),
+                .filter(|m| !m.is_speed() && pk.visible(m) && !favorites.iter().chain(&recent).any(|x| same_name(m, x))),
             current,
             prefs,
         )
@@ -589,7 +589,7 @@ fn model_items(pk: &Pickers, current: &str) -> Vec<Item> {
         .chain(recent.iter().map(|m| item(m, RECENT, opencode_i18n::t!("dialog.model.recent"), true)))
         .collect();
     let mut push_group = |g: &opencode_kit::model::ModelGroup<'_>| {
-        out.extend(g.items.iter().map(|m| item(m, &m.provider, &m.group, false)));
+        out.extend(g.items.iter().map(|m| item(m, m.provider(), &m.group, false)));
     };
     for (idx, group) in split.groups.iter().enumerate() {
         if !managed.contains(&group.category) { push_group(group); }
@@ -614,14 +614,14 @@ fn cmp_fold(a: &str, b: &str) -> std::cmp::Ordering {
 }
 
 fn cmp_provider_rank(a: &Model, b: &Model) -> std::cmp::Ordering {
-    let pa = POPULAR.iter().position(|p| *p == a.provider).unwrap_or(POPULAR.len());
-    let pb = POPULAR.iter().position(|p| *p == b.provider).unwrap_or(POPULAR.len());
+    let pa = POPULAR.iter().position(|p| *p == a.provider()).unwrap_or(POPULAR.len());
+    let pb = POPULAR.iter().position(|p| *p == b.provider()).unwrap_or(POPULAR.len());
     pa.cmp(&pb).then_with(|| if pa == POPULAR.len() { cmp_fold(&a.group, &b.group) } else { std::cmp::Ordering::Equal })
 }
 
 /// Where a model's provider goes: a popular one by its place, the rest after them by name.
 pub(super) fn provider_rank(m: &Model) -> (usize, String) {
-    match POPULAR.iter().position(|p| *p == m.provider) {
+    match POPULAR.iter().position(|p| *p == m.provider()) {
         Some(at) => (at, String::new()),
         None => (POPULAR.len(), m.group.to_lowercase()),
     }

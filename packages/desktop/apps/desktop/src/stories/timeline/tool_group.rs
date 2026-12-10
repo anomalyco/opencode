@@ -80,7 +80,7 @@ fn add_tall_group(s: &mut App, session: &str) {
     crate::session::meta::flags::set_fixture(s, dir, "full_codemode", true);
     let Some(t) = s.transcripts.get_mut(session) else { return };
     for n in 0..8 {
-        t.messages.push(Message::User { id: format!("msg_zztallu{n}"), text: format!("Keep going through the reconnect work, pass {n}.") });
+        t.messages.push(Message::User { id: format!("msg_zztallu{n}"), text: format!("Keep going through the reconnect work, pass {n}.").into() });
         t.messages.push(Message::Assistant(Assistant {
             id: format!("msg_zztalla{n}"),
             completed: Some(n as i64 + 1).into(),

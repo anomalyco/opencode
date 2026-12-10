@@ -331,26 +331,24 @@ fn replace_single(
 fn assistant_text(parts: &[opencode_kit::model::Part]) -> Cow<'_, str> {
     use opencode_kit::model::Part;
     let mut texts = parts.iter().filter_map(|p| match p {
-        Part::Text { text } => Some(text.as_str()),
+        Part::Text { text } => Some(text.as_cow()),
         _ => None,
     });
     let Some(first) = texts.next() else {
         return Cow::Borrowed("");
     };
     let Some(second) = texts.next() else {
-        return Cow::Borrowed(first);
+        return first;
     };
-    let mut total = first.len() + 1 + second.len();
-    for t in texts.clone() {
-        total += 1 + t.len();
-    }
+    let rest: Vec<_> = texts.collect();
+    let total = first.len() + 1 + second.len() + rest.iter().map(|t| 1 + t.len()).sum::<usize>();
     let mut out = String::with_capacity(total);
-    out.push_str(first);
+    out.push_str(&first);
     out.push('\n');
-    out.push_str(second);
-    for t in texts {
+    out.push_str(&second);
+    for t in rest {
         out.push('\n');
-        out.push_str(t);
+        out.push_str(&t);
     }
     Cow::Owned(out)
 }
@@ -394,7 +392,8 @@ fn index_entity(writer: &mut FtsWriter<'_>, cache: &IndexCache, key: &str, now: 
             for msg in &messages {
                 // SEARCH's kinds (`opencode_search::fulltext::Kind`): what the user wrote, what came back.
                 let (kind, body): (&'static str, Cow<'_, str>) = match msg {
-                    Message::User { text, .. } | Message::Note { text, .. } => ("user", Cow::Borrowed(text.as_str())),
+                    Message::User { text, .. } => ("user", text.as_cow()),
+                    Message::Note { text, .. } => ("user", Cow::Borrowed(text.as_str())),
                     Message::Assistant(a) => ("assistant", assistant_text(&a.parts)),
                     Message::Compaction(c) => ("assistant", Cow::Borrowed(c.summary.as_str())),
                     Message::Notice(_) => continue,

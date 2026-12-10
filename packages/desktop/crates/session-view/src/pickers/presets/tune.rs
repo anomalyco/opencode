@@ -213,7 +213,7 @@ pub(super) fn speed_submenu<S: PickerHost>(
     active_idx: usize,
 ) -> El {
     let pk = s.pickers();
-    let title = opencode_i18n::t!("model.presets.speeds.title", model = row_item.model.name);
+    let title = opencode_i18n::t!("model.presets.speeds.title", model = &*row_item.model.name);
     let mut list = col()
         .key("model-presets-speeds")
         .role("menu")

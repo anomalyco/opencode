@@ -104,7 +104,7 @@ fn opt_cap(s: Option<&String>) -> usize {
 
 fn message_heap_bytes(m: &Message) -> usize {
     match m {
-        Message::User { id, text } => id.capacity().saturating_add(text.capacity()),
+        Message::User { id, text } => id.capacity().saturating_add(text.heap_bytes()),
         Message::Assistant(a) => assistant_heap_bytes(a),
         Message::Note { id, text, step, .. } => id
             .capacity()
@@ -155,7 +155,7 @@ fn assistant_heap_bytes(a: &Assistant) -> usize {
     }
     for part in &a.parts {
         total = total.saturating_add(match part {
-            Part::Text { text } => text.capacity(),
+            Part::Text { text } => text.heap_bytes(),
             Part::Reasoning { text, .. } => text.retained_bytes(),
             Part::Tool(tool) => tool_part_heap_bytes(tool),
         });

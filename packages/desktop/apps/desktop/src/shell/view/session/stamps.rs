@@ -322,7 +322,7 @@ pub(super) fn transcript_refs_stamp(s: &App, shown: &str) -> u64 {
                         }
                         let mi = start + off;
                         match msg {
-                            Message::User { text, .. } => scan_text(&mut entry.ids, &mut entry.overflow, shown, text),
+                            Message::User { text, .. } => { if text.may_have_session_id() { text.with_str(|s| scan_text(&mut entry.ids, &mut entry.overflow, shown, s)); } }
                             Message::Assistant(a) if last_mi == Some(mi) => {
                                 if !reuse_tail || a.parts.len() < entry.tail_cursors.len() {
                                     entry.tail_msg_id.clear();
@@ -345,19 +345,26 @@ pub(super) fn transcript_refs_stamp(s: &App, shown: &str) -> u64 {
                                     let next_cursor = match part {
                                         Part::Text { text } => {
                                             let epoch = t.text_append_proof(mi, pi).map_or(0, |p| p.epoch.get());
-                                            if let Some(c) = prev
-                                                && epoch != 0
-                                                && c.append_epoch == epoch
-                                                && text.len() >= c.scanned_bytes
-                                            {
-                                                let win = scan_window_start(text, c.scanned_bytes);
-                                                if text[win..].contains("ses_") {
-                                                    scan_text(&mut entry.ids, &mut entry.overflow, shown, text);
+                                            if let Some(live) = text.as_live_str() {
+                                                if let Some(c) = prev
+                                                    && epoch != 0
+                                                    && c.append_epoch == epoch
+                                                    && live.len() >= c.scanned_bytes
+                                                {
+                                                    let win = scan_window_start(live, c.scanned_bytes);
+                                                    if live[win..].contains("ses_") {
+                                                        scan_text(&mut entry.ids, &mut entry.overflow, shown, live);
+                                                    }
+                                                } else {
+                                                    scan_text(&mut entry.ids, &mut entry.overflow, shown, live);
                                                 }
+                                                TailCursor { part_idx: pi as u32, part_gen, append_epoch: epoch, scanned_bytes: live.len() }
                                             } else {
-                                                scan_text(&mut entry.ids, &mut entry.overflow, shown, text);
+                                                if text.may_have_session_id() {
+                                                    scan_text(&mut entry.ids, &mut entry.overflow, shown, &text.as_cow());
+                                                }
+                                                TailCursor { part_idx: pi as u32, part_gen, append_epoch: 0, scanned_bytes: 0 }
                                             }
-                                            TailCursor { part_idx: pi as u32, part_gen, append_epoch: epoch, scanned_bytes: text.len() }
                                         }
                                         Part::Reasoning { text, .. } => {
                                             let epoch = t.reasoning_append_proof(mi, pi).map_or(0, |p| p.epoch.get());
@@ -399,7 +406,11 @@ pub(super) fn transcript_refs_stamp(s: &App, shown: &str) -> u64 {
                             Message::Assistant(a) => {
                                 for part in &a.parts {
                                     match part {
-                                        Part::Text { text } => scan_text(&mut entry.ids, &mut entry.overflow, shown, text),
+                                        Part::Text { text } => {
+                                            if text.may_have_session_id() {
+                                                scan_text(&mut entry.ids, &mut entry.overflow, shown, &text.as_cow());
+                                            }
+                                        }
                                         Part::Reasoning { text, .. } => {
                                             if text.may_have_session_id() {
                                                 scan_text(&mut entry.ids, &mut entry.overflow, shown, &text.as_cow());

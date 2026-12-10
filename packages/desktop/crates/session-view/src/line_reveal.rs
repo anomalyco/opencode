@@ -314,7 +314,7 @@ fn poll_watched<S: TimelineHost>(s: &S, sid: &str, now: f64, tx: &mut Tx) -> Pol
                         let opencode_kit::model::Message::Assistant(a) = m else { continue };
                         for (pi, p) in a.parts.iter().enumerate() {
                             if let opencode_kit::model::Part::Text { text } = p
-                                && !text.trim().is_empty()
+                                && !text.is_blank()
                             {
                                 Hold::mark_seen(&mut seen, &mut seen_order, sid, &a.id, pi);
                             }
@@ -359,8 +359,9 @@ fn poll_watched<S: TimelineHost>(s: &S, sid: &str, now: f64, tx: &mut Tx) -> Pol
                     let remove_msg = if let Some(msg_map) = sess_map.get_mut(&a.id) {
                         let Some(d) = msg_map.get_mut(&pi) else { continue };
                         let was_draining = d.shown < d.last_len;
+                        let text_cow = text.as_cow();
                         let effects = d.step(DripEvent {
-                            text,
+                            text: &text_cow,
                             live: d.role.is_live(),
                             superseded: d.role.is_superseded(),
                             instant,
@@ -412,7 +413,7 @@ fn poll_watched<S: TimelineHost>(s: &S, sid: &str, now: f64, tx: &mut Tx) -> Pol
         // `live` flip so buffered text drains smoothly over 90 ms instead of snapping at turn end.
         let part_has_content = |p: &opencode_kit::model::Part| match p {
             opencode_kit::model::Part::Tool(_) => true,
-            opencode_kit::model::Part::Text { text } => !text.trim().is_empty(),
+            opencode_kit::model::Part::Text { text } => !text.is_blank(),
             opencode_kit::model::Part::Reasoning { text, .. } => !text.is_blank(),
         };
         let mut last_idle = None;
@@ -457,7 +458,7 @@ fn poll_watched<S: TimelineHost>(s: &S, sid: &str, now: f64, tx: &mut Tx) -> Pol
             let (mi, i) = pending[idx];
             let Some(opencode_kit::model::Message::Assistant(a)) = t.messages.get(mi) else { continue };
             let Some(opencode_kit::model::Part::Text { text }) = a.parts.get(i) else { continue };
-            if text.trim().is_empty() {
+            if text.is_blank() {
                 if let Some(d) = drip_mut(&mut drip, sid, &a.id, i) && d.last_len > 0 {
                     Hold::unmark_seen(&mut seen, sid, &a.id, i);
                     let _ = d.step(DripEvent { text: "", live: false, superseded: false, instant: true, now, step_dt });
@@ -472,6 +473,7 @@ fn poll_watched<S: TimelineHost>(s: &S, sid: &str, now: f64, tx: &mut Tx) -> Pol
                 Hold::mark_seen(&mut seen, &mut seen_order, sid, &a.id, i);
                 continue;
             }
+            let text_cow = text.as_cow();
             let (d, created_behind) = if let Some(d) = drip_mut(&mut drip, sid, &a.id, i) {
                 (d, false)
             } else {
@@ -480,14 +482,14 @@ fn poll_watched<S: TimelineHost>(s: &S, sid: &str, now: f64, tx: &mut Tx) -> Pol
                 let already_seen = prior_len.is_none() || a.completed.is_some() || superseded || Hold::has_seen(&seen, sid, &a.id, i);
                 let sess_map = match drip.get_mut(sid) { Some(m) => m, None => drip.entry(sid.to_owned()).or_default() };
                 let msg_map = match sess_map.get_mut(&a.id) { Some(m) => m, None => sess_map.entry(a.id.clone()).or_default() };
-                let d = msg_map.entry(i).or_insert_with(|| Drip::new(text, part_live, already_seen, instant, now));
+                let d = msg_map.entry(i).or_insert_with(|| Drip::new(&text_cow, part_live, already_seen, instant, now));
                 let behind = d.shown < text.len();
                 (d, behind)
             };
             let was_draining = d.shown < d.last_len;
             d.message = mi;
             d.role = DripRole::from_flags(part_live, superseded);
-            let effects = d.step(DripEvent { text, live: part_live, superseded, instant, now, step_dt });
+            let effects = d.step(DripEvent { text: &text_cow, live: part_live, superseded, instant, now, step_dt });
             tail_stepped |= created_behind || effects.shown_changed || (d.shown < d.last_len) != was_draining;
             if let Some(w) = effects.next_wake {
                 next = next.min(w);

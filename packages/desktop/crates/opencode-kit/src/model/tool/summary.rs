@@ -386,6 +386,24 @@ impl ToolSummary {
 
     pub fn execute_has_error_call(&self) -> bool { self.execute().is_some_and(|e| e.has_error_call) }
 
+    pub(crate) fn has_compressible(&self) -> bool {
+        self.execute().is_some_and(ExecuteSummary::has_compressible)
+    }
+
+    pub(crate) fn compress_in_place(&mut self) -> bool {
+        let exec = match &mut self.meta {
+            MetaDetail::Execute { exec, .. } => exec.as_deref_mut(),
+            MetaDetail::ExecuteFiles(ef) => ef.exec.as_deref_mut(),
+            MetaDetail::Overflow(o) => o.execute.as_deref_mut(),
+            _ => None,
+        };
+        exec.is_some_and(ExecuteSummary::compress_in_place)
+    }
+
+    pub(crate) fn compressed_meta_count(&self) -> u8 {
+        self.execute().map_or(0, ExecuteSummary::compressed_meta_count)
+    }
+
     /// Heap bytes of cold sub-structs boxed by this summary (plus any nested `InputScanResult`
     /// overflow boxes inside `ExecuteSummary::collapsed`).
     pub(crate) fn boxed_bytes(&self) -> usize {
@@ -397,8 +415,11 @@ impl ToolSummary {
         let exec_inner = self.execute().map_or(0, |e| {
             e.collapsed.as_deref().map_or(0, |list| {
                 list.iter().fold(0usize, |acc, c| {
-                    acc.saturating_add(c.input_summary.boxed_bytes())
-                        .saturating_add(c.metadata.as_deref().map_or(0, str::len))
+                    acc.saturating_add(c.input_summary.boxed_bytes()).saturating_add(
+                        c.metadata.as_deref().map_or(0, |m| {
+                            std::mem::size_of::<super::ColdStr>().saturating_add(m.resident_bytes())
+                        }),
+                    )
                 })
             })
         });
@@ -424,8 +445,15 @@ impl ToolSummary {
                     } else if seen.as_deref_mut().is_none_or(|s| s.insert(Arc::as_ptr(&c.norm_input).cast::<()>() as usize)) {
                         c.norm_input.len()
                     } else { 0 };
+                    let meta_b = c.metadata.as_deref().map_or(0, |m| {
+                        let inner = match seen.as_deref_mut() {
+                            Some(s) => m.resident_bytes_dedup(s),
+                            None => m.resident_bytes(),
+                        };
+                        size_of::<super::ColdStr>().saturating_add(inner)
+                    });
                     a.saturating_add(c.tool.len()).saturating_add(norm)
-                        .saturating_add(c.input_summary.heap_bytes()).saturating_add(os(&c.metadata))
+                        .saturating_add(c.input_summary.heap_bytes()).saturating_add(meta_b)
                 })
             });
             size_of::<ExecuteSummary>()

@@ -216,7 +216,7 @@ pub fn show_outbox(host: &mut dyn SendFailedHost) {
             .entry(s.session.clone())
             .or_insert_with(|| Transcript::new(s.session.clone(), vec![]));
         if !t.messages.iter().any(|m| m.id() == s.id) {
-            let msg = Message::User { id: s.id.clone(), text: s.draft.text.clone() };
+            let msg = Message::User { id: s.id.clone(), text: s.draft.text.clone().into() };
             let later_pos = t
                 .messages
                 .iter()

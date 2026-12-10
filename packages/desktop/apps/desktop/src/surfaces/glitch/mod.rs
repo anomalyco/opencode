@@ -323,7 +323,7 @@ fn send(s: &mut App, sent: Sent, _: &mut Tx) {
         }
     }
     let t = s.transcripts.entry(session.clone()).or_insert_with(|| Transcript::new(session.clone(), vec![]));
-    t.messages.push(Message::User { id: local, text: display });
+    t.messages.push(Message::User { id: local, text: display.into() });
     close(s, &session);
 }
 

@@ -235,7 +235,7 @@ pub fn fork_target(host: &mut dyn ForkHost, session: &str, target: Target, tx: &
         Target::Before(message_id) => {
             let Some(body) = host.transcript(session).and_then(|t| {
                 t.messages.iter().find_map(|m| match m {
-                    Message::User { id, text } if *id == message_id => Some(text.clone()),
+                    Message::User { id, text } if *id == message_id => Some(text.as_cow().into_owned()),
                     _ => None,
                 })
             }) else {
@@ -409,8 +409,8 @@ pub fn messages(host: &dyn ForkHost) -> Vec<ForkableMessage> {
     let mut out: Vec<ForkableMessage> = t.messages[..shown]
         .iter()
         .filter_map(|m| match m {
-            Message::User { id, text } if !text.trim().is_empty() => {
-                let preview: String = text.replace('\n', " ").chars().take(200).collect();
+            Message::User { id, text } if !text.is_blank() => {
+                let preview: String = text.prefix(800).replace('\n', " ").chars().take(200).collect();
                 Some(ForkableMessage { id: id.clone(), text: preview, time: short_time(id) })
             }
             _ => None,

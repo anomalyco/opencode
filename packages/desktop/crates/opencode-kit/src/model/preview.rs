@@ -12,7 +12,7 @@
 use std::sync::Arc;
 
 use super::cold_chunks::{read_assistant_core, read_compaction, read_notice_core, write_assistant_core, write_compaction, write_notice_core};
-use super::{Attachment, Message, ModelRef, Outcome, Tokens, ToolPayload, intern_model};
+use super::{Attachment, Message, ModelRef, Outcome, ProseText, Tokens, ToolPayload, intern_model};
 use crate::mention::{MentionKind, UserMention};
 use crate::prompt::PathAttachment;
 use crate::quote::PromptComment;
@@ -299,7 +299,7 @@ impl<'a> R<'a> {
 
 fn message(w: &mut W, m: &Message) {
     match m {
-        Message::User { id, text } => { w.0.push(0); w.s(id); w.s(text); user_extras(w, id); }
+        Message::User { id, text } => { w.0.push(0); w.s(id); w.s(&text.as_cow()); user_extras(w, id); }
         Message::Assistant(a) => { w.0.push(1); write_assistant_core(w, a, false); }
         Message::Note { id, text, failed, step } => { w.0.push(2); w.s(id); w.s(text); w.b(*failed); write_assistant_core(w, step, false); }
         Message::Compaction(c) => { w.0.push(3); write_compaction(w, c); }
@@ -310,7 +310,12 @@ fn message(w: &mut W, m: &Message) {
 fn read_message(r: &mut R<'_>, version: u8, extras: Extras) -> Option<Message> {
     Some(match r.u8()? {
         0 => {
-            let (id, text) = (r.s()?, r.s()?);
+            let id = r.s()?;
+            let raw = r.str_slice()?;
+            let text = match extras {
+                Extras::Restore => ProseText::settled(raw),
+                Extras::Skip => ProseText::live(raw.to_owned()),
+            };
             match extras { Extras::Restore => read_user_extras(r, &id)?, Extras::Skip => skip_extras(r)? }
             Message::User { id, text }
         }

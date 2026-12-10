@@ -225,7 +225,7 @@ fn setup_stuck_above_prompt(s: &mut App, id: &str) {
             t.messages.push(assistant_msg(
                 &format!("msg_zzthink_fill_{k}"),
                 Some(20_000 + k * 1_000),
-                vec![Part::Text { text: format!("Verification step {}: confirmed frame-accurate alignment across dark, light, and reduced-motion captures.", k + 1) }],
+                vec![Part::Text { text: format!("Verification step {}: confirmed frame-accurate alignment across dark, light, and reduced-motion captures.", k + 1).into() }],
             ));
         }
     }

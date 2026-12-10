@@ -87,7 +87,7 @@ pub fn unfold_if_hidden(s: &mut dyn FindHost, sid: &str, row_key: &str, end_byte
     }
     let Some(body) = s.transcript(sid).and_then(|t| {
         t.messages.iter().find_map(|m| match m {
-            Message::User { id: mid, text } if mid == id => Some(text.clone()),
+            Message::User { id: mid, text } if mid == id => Some(text.as_cow().into_owned()),
             _ => None,
         })
     }) else {

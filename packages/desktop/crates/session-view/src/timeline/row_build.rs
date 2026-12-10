@@ -22,7 +22,7 @@ use super::group_hash::{
 use super::stamp_cache::{self, CacheWrite, TimelineRowCtx};
 use super::row_height::{
     FLAG_FENCE, FLAG_IMG, FLAG_LINK, FLAG_MATH, FLAG_MERMAID, FLAG_SES, FLAG_TICK, FLAG_UI,
-    FLAG_VIDEO, TextScan, text_scan, text_scan_prefix,
+    FLAG_VIDEO, TextScan, text_scan, text_scan_prefix, text_scan_prose,
 };
 use super::{
     EAGER_ROWS, Projection, ROW_BUILDS, RowContent, RowSpec, TurnRowKind, attachments,
@@ -210,16 +210,26 @@ impl RowSpec {
                     {
                         let hold = s.line_hold();
                         let paced = (!hold.is_empty()).then(|| hold.paced(&t.session, &a.id, *part)).flatten();
-                        let shown_body = paced.filter(|&n| body.is_char_boundary(n)).map_or(body.as_str(), |n| &body[..n]);
                         let streaming = *live || paced.is_some();
                         let proof = t.text_append_proof(*message, *part);
-                        let body_scan = if shown_body.len() < body.len() {
-                            text_scan_prefix(None, proof, shown_body, body.len())
-                                .unwrap_or_else(|| text_scan(None, None, shown_body, false))
+                        let (shown_len, body_scan, paced_slice) = if let Some(n) = paced {
+                            let full = body.as_cow();
+                            let cut = if full.is_char_boundary(n) { n } else { full.len() };
+                            let scan = if cut < body.len() {
+                                text_scan_prefix(None, proof, &full[..cut], body.len())
+                                    .unwrap_or_else(|| text_scan(None, None, &full[..cut], false))
+                            } else {
+                                text_scan(a.part_gen(*part), proof, &full, *live)
+                            };
+                            (cut, scan, (cut < body.len()).then_some(cut))
                         } else {
-                            text_scan(a.part_gen(*part), proof, body, *live)
+                            (body.len(), text_scan_prose(a.part_gen(*part), proof, body, *live), None)
                         };
-                        let ui_on = scan_may_have_ui(body_scan, streaming, shown_body) && s.code_block_lang("ui");
+                        let ui_on = (body_scan.has(FLAG_UI)
+                            || (streaming
+                                && body_scan.has(FLAG_FENCE)
+                                && body.with_str(|b| scan_may_have_ui(body_scan, true, paced_slice.map_or(b, |n| &b[..n])))))
+                            && s.code_block_lang("ui");
                         let dw = if ui_on { crate::genui::width(s).to_bits() } else if body_scan.has(FLAG_MERMAID) { crate::genui::diagram_width(s).to_bits() } else { 0 };
                         let line = (ctx.experiments_ver, paced);
                         let has_fence = body_scan.has(FLAG_FENCE);
@@ -235,7 +245,7 @@ impl RowSpec {
                             (m.markdown.version(), m.viewing.as_ref().map(|v| v.id.as_str()), directory)
                         });
                         let own = parts::has_reply_hover(t, *message, *part, *live, footer).then(|| t.messages[*message].id());
-                        let chips = body_scan.has(FLAG_SES).then(|| crate::session_chips::version(s, shown_body));
+                        let chips = body_scan.has(FLAG_SES).then(|| body.with_str(|b| crate::session_chips::version(s, paced_slice.map_or(b, |n| &b[..n]))));
                         let code = (!streaming && body_scan.has(FLAG_TICK)).then(|| s.code_links_version(&t.session));
                         let videos = (!streaming && body_scan.has(FLAG_VIDEO)).then(|| {
                             (
@@ -248,11 +258,11 @@ impl RowSpec {
                         let reveal = if streaming { fade } else { 0.0 };
                         let ver = (
                             cx.base,
-                            (body_scan.hash, shown_body.len()),
+                            (body_scan.hash, shown_len),
                             [*live, ui_on],
                             [pt.to_bits(), reveal.to_bits()],
                             dw,
-                            body_scan.has(FLAG_FENCE).then(|| s.diagrams().hidden_in(shown_body)).flatten(),
+                            body_scan.has(FLAG_FENCE).then(|| body.with_str(|b| s.diagrams().hidden_in(paced_slice.map_or(b, |n| &b[..n])))).flatten(),
                             line,
                             (copied, wrap, math_gen, pictures, chips, own, (code, videos, inline_media)),
                         );
@@ -267,6 +277,8 @@ impl RowSpec {
                             stamp_cache::store(s, t, self, proj, ctx, w, ver_hash, dep_end, has_math, has_math, None, Box::new([]));
                         }
                         return self.memo_row_hashed(p, shell, ver_hash, || {
+                            let full = body.as_cow();
+                            let shown_body = paced_slice.map_or(full.as_ref(), |n| &full[..n]);
                             if has_math {
                                 rune_kit::math::collect(&self.key, || {
                                     self.text_row_shown(s, p, t, *message, *part, shown_body, body.len(), reveal, *live, streaming, *pt, footer, Some(body_scan), proof)
@@ -305,7 +317,7 @@ impl RowSpec {
                                         let has_math = steps_may_have_math(&steps);
                                         group_has_math = has_math;
                                         hold_math_if(s, has_math);
-                                        let has_code_links = steps.iter().any(|st| matches!(st, Step::Text { body } if body.contains('`')));
+                                        let has_code_links = steps.iter().any(|st| matches!(st, Step::Text { body } if body.may_have_tick()));
                                         let async_ver = (
                                             has_math.then(super::row_height::math_version_tracked),
                                             steps_have_mermaid_fence(&steps).then(|| s.diagrams().open_id()),
@@ -668,8 +680,8 @@ impl RowSpec {
             RowContent::TurnText { message, part, live, pt } => match &t.messages[*message] {
                 Message::Assistant(a) => match &a.parts[*part] {
                     Part::Text { text: body } => {
-                        let scan = text_scan(a.part_gen(*part), t.text_append_proof(*message, *part), body, *live);
-                        return self.text_row(s, p, t, *message, *part, body, fade, *live, *pt, footer_text(t, *message, *part), Some(scan));
+                        let scan = text_scan_prose(a.part_gen(*part), t.text_append_proof(*message, *part), body, *live);
+                        return body.with_str(|b| self.text_row(s, p, t, *message, *part, b, fade, *live, *pt, footer_text(t, *message, *part), Some(scan)));
                     }
                     _ => unreachable!(),
                 },
@@ -764,7 +776,7 @@ impl RowSpec {
                 return match blocks.get(block) {
                     Some(Block::Text { body, live, msg, part, .. }) => {
                         let mi = start + msg;
-                        self.text_row(s, p, t, mi, *part, body, fade, *live, *pt, footer_text(t, mi, *part), None)
+                        body.with_str(|b| self.text_row(s, p, t, mi, *part, b, fade, *live, *pt, footer_text(t, mi, *part), None))
                     }
                     _ => self.wrap_block(s, &t.session, &blocks, block, turn_live, flat_exec, turns::block_row(s, p, &t.session, &blocks, block, *start..end, turn_live, fade, *pt, flat_exec)),
                 };

@@ -247,19 +247,19 @@ fn build_menu(s: &dyn SettingsHost, agent_id: &str, select_label: &str, default_
         let group_label = items.first().map_or_else(|| provider.clone(), |m| m.group.to_string());
         let mut sub = Menu::new(group_label.clone());
         for m in items {
-            let base = format!("{}/{}", m.provider, m.id);
+            let base = format!("{}/{}", m.provider(), m.id());
             if m.variants.is_empty() {
                 let checked = current == base;
-                sub = sub.item(Item::new(base, m.name.clone()).checked(checked));
+                sub = sub.item(Item::new(base, m.name.to_string()).checked(checked));
             } else {
-                let mut vsub = Menu::new(m.name.clone())
+                let mut vsub = Menu::new(m.name.to_string())
                     .item(Item::new(base.clone(), t!("settings.models.titleModel.automatic")).checked(current == base));
                 for v in &m.variants {
                     let full = format!("{base}#{v}");
                     let checked = current == full;
                     vsub = vsub.item(Item::new(full, capitalize(v)).checked(checked));
                 }
-                sub = sub.submenu(format!("role-model-sub-{agent_id}-{base}"), m.name.clone(), vsub);
+                sub = sub.submenu(format!("role-model-sub-{agent_id}-{base}"), m.name.to_string(), vsub);
             }
         }
         menu = menu.submenu(format!("role-model-prov-{agent_id}-{provider}"), group_label, sub);
@@ -285,12 +285,12 @@ fn role_model_row<H: SettingsHost + PopupHost + 'static>(s: &H, p: &Pal, spec: R
     let selected = parsed.as_ref().and_then(|r| {
         s.models()
             .iter()
-            .find(|m| m.provider == r.provider_id && m.id == r.model_id)
+            .find(|m| m.provider() == r.provider_id && m.id() == r.model_id)
     });
     let label_text = if current.is_empty() {
         spec.default_label.clone()
     } else if let Some(m) = selected {
-        m.name.clone()
+        m.name.to_string()
     } else {
         current.clone()
     };

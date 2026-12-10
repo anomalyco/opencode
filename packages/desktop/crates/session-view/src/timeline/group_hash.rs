@@ -448,7 +448,7 @@ fn message_hash(m: &Message, trailing_from: Option<usize>) -> u64 {
                     let trailing = trailing_from.is_some_and(|from| pi >= from)
                         && a.text_phase(pi) != Some(TextPhase::Commentary);
                     if trailing {
-                        (2u8, !text.trim().is_empty()).hash(&mut h);
+                        (2u8, !text.is_blank()).hash(&mut h);
                     } else {
                         (2u8, text).hash(&mut h);
                     }
@@ -562,7 +562,7 @@ pub(crate) fn markdown_width<S: TimelineHost>(s: &S, body: &str) -> (f32, bool) 
 
 pub(super) fn steps_have_mermaid_fence(steps: &[Step<'_>]) -> bool {
     steps.iter().any(|st| match st {
-        Step::Text { body } => has_mermaid_fence(body),
+        Step::Text { body } => body.may_have_mermaid(),
         Step::Thought { body, .. } => body.may_have_mermaid(),
         _ => false,
     })
@@ -570,7 +570,7 @@ pub(super) fn steps_have_mermaid_fence(steps: &[Step<'_>]) -> bool {
 
 pub(super) fn steps_may_have_math(steps: &[Step<'_>]) -> bool {
     steps.iter().any(|st| match st {
-        Step::Text { body } => rune_kit::math::may_have_math(body),
+        Step::Text { body } => body.may_have_math(),
         Step::Thought { body, .. } => body.may_have_math(),
         _ => false,
     })
@@ -594,7 +594,7 @@ pub(super) fn calls_aux_stamp<S: TimelineHost>(s: &S, steps: &[Step<'_>]) -> u64
         } else if let Step::Change { msg, script, index, .. } = st {
             s.tool_row_action_version(&crate::tools::script::change_id(msg, script, *index)).hash(&mut h);
         } else if let Step::Text { body } = st {
-            has_images |= body.contains("![");
+            has_images |= body.may_have_image();
         }
     }
     if has_images {

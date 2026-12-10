@@ -8,8 +8,8 @@ use std::sync::{Arc, OnceLock};
 
 use serde_json::{Map, Value};
 
-use super::ToolStatus;
 use super::calls_scan::scan_input_json;
+use super::{ColdStr, ToolStatus};
 use super::summary::{InputScanResult, truncate_line};
 
 /// Maximum distinct (post-dedup) inner calls flattened into synthetic timeline rows.
@@ -113,11 +113,21 @@ pub struct CollapsedCallSummary {
     pub norm_input: Arc<str>,
     pub input_summary: InputScanResult,
     /// Raw JSON object of the call's own `metadata`, merged under synthetic keys when completed.
-    pub metadata: Option<Box<str>>,
+    /// Stored behind `Option<Box<ColdStr>>` so `CollapsedCallSummary` stays `<= 112 B` inline
+    /// (`0 B` heap when absent) and settled `>= 2048 B` inner metadata blobs zstd/deflate-compress.
+    pub(crate) metadata: Option<Box<ColdStr>>,
+}
+
+impl CollapsedCallSummary {
+    /// Raw JSON object of this inner call's `metadata`, decompressing on demand if cold.
+    #[inline]
+    pub fn metadata(&self) -> Option<Cow<'_, str>> {
+        self.metadata.as_deref().map(ColdStr::as_cow)
+    }
 }
 
 #[cfg(target_pointer_width = "64")]
-const _: () = assert!(std::mem::size_of::<CollapsedCallSummary>() <= 120);
+const _: () = assert!(std::mem::size_of::<CollapsedCallSummary>() <= 112);
 
 /// Counts for `ScriptTool`'s collapsed subtitle (`script_summary` in `session-view`).
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -160,6 +170,37 @@ pub struct ExecuteSummary {
     pub group: ExecuteGroupFacts,
     /// Present when distinct collapsed calls `<= FLATTEN_THRESHOLD`; `None` once exceeded.
     pub collapsed: Option<Box<[CollapsedCallSummary]>>,
+}
+
+impl ExecuteSummary {
+    pub(crate) fn has_compressible(&self) -> bool {
+        self.collapsed.as_deref().is_some_and(|list| {
+            list.iter().any(|c| c.metadata.as_deref().is_some_and(ColdStr::can_compress))
+        })
+    }
+
+    pub(crate) fn compress_in_place(&mut self) -> bool {
+        let Some(list) = self.collapsed.as_deref_mut() else {
+            return false;
+        };
+        let mut changed = false;
+        for c in list {
+            if let Some(meta) = c.metadata.as_deref_mut() {
+                changed |= meta.compress_in_place();
+            }
+        }
+        changed
+    }
+
+    pub(crate) fn compressed_meta_count(&self) -> u8 {
+        self.collapsed.as_deref().map_or(0, |list| {
+            list.iter().fold(0u8, |acc, c| {
+                acc.saturating_add(u8::from(
+                    c.metadata.as_deref().is_some_and(ColdStr::is_compressed),
+                ))
+            })
+        })
+    }
 }
 
 #[cfg(target_pointer_width = "64")]
@@ -274,6 +315,7 @@ impl ExecuteSummaryBuilder {
         quick: Option<InnerQuickInput>,
         raw_input_json: Option<&str>,
         raw_metadata_json: Option<&str>,
+        compress: bool,
     ) {
         self.sum.script.total += 1;
         if raw_status == Some("error") {
@@ -320,12 +362,23 @@ impl ExecuteSummaryBuilder {
         let Some(list) = &mut self.collapsed else { return };
         let norm_val = normalize_execute_input_value(tool_str, parsed.as_ref());
         let norm_raw = serde_json::to_string(&norm_val).unwrap_or_else(|_| "{}".into());
-        let call_meta = (!matches!(tool_str, "Bun" | "fetch" | "search" | "agent" | "llm"))
+        // Distinguish an explicit empty `{}` object (`Some("{}")`) from absent metadata (`None`):
+        // an explicit `{}` on a repeated call clears prior metadata while still storing `None` (0 B heap).
+        let raw_meta_obj = (!matches!(tool_str, "Bun" | "fetch" | "search" | "agent" | "llm"))
             .then_some(raw_metadata_json)
             .flatten()
             .map(str::trim)
-            .filter(|s| s.starts_with('{'))
-            .map(Box::<str>::from);
+            .filter(|s| s.starts_with('{'));
+        let pack_meta = |s: &str| -> Option<Box<ColdStr>> {
+            (s != "{}").then(|| {
+                let cold = if compress {
+                    ColdStr::compress_raw_json(s)
+                } else {
+                    ColdStr::from_raw_json_plain(s)
+                };
+                Box::new(cold)
+            })
+        };
         if let Some(prev) = list.last_mut()
             && prev.tool.as_ref() == norm_tool.as_ref()
             && *prev.norm_input == norm_raw
@@ -338,8 +391,8 @@ impl ExecuteSummaryBuilder {
             } else {
                 status
             };
-            if call_meta.is_some() {
-                prev.metadata = call_meta;
+            if let Some(meta_str) = raw_meta_obj {
+                prev.metadata = pack_meta(meta_str);
             }
             return;
         }
@@ -354,7 +407,7 @@ impl ExecuteSummaryBuilder {
             count: 1,
             norm_input: shared_raw_json(&norm_raw),
             input_summary,
-            metadata: call_meta,
+            metadata: raw_meta_obj.and_then(pack_meta),
         });
     }
 

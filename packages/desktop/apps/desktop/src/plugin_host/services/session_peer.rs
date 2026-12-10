@@ -481,7 +481,7 @@ pub fn models_version(app: &App) -> u64 {
     let mut h = std::hash::DefaultHasher::new();
     (p.models.len(), p.limits.len(), p.paid.len(), p.providers.len()).hash(&mut h);
     for m in &p.models {
-        (&m.provider, &m.id, &m.name, m.free).hash(&mut h);
+        (m.provider(), m.id(), &m.name, m.free()).hash(&mut h);
     }
     if let Some(infos) = app.provider_infos(None) {
         infos.len().hash(&mut h);
@@ -499,7 +499,7 @@ pub fn model_version(app: &App, provider: &str, model: &str) -> u64 {
     let p = &app.composer_ext.pickers.catalog;
     let key = format!("{provider}:{model}");
     hash_of((
-        p.models.iter().find(|m| m.provider == provider && m.id == model).map(|m| &m.name),
+        p.models.iter().find(|m| m.provider() == provider && m.id() == model).map(|m| &m.name),
         p.providers.get(provider),
         p.limits.get(&key),
         p.paid.contains(&key),
@@ -535,18 +535,18 @@ impl models_binding::Service for ModelsHost {
             let key = format!("{provider_id}:{model_id}");
             let ver = hash_of((
                 model_version(app, &provider_id, &model_id),
-                app.composer_ext.pickers.catalog.models.iter().any(|m| m.provider == provider_id),
+                app.composer_ext.pickers.catalog.models.iter().any(|m| m.provider() == provider_id),
             ));
             // Each server has its own catalog.
             active_server_snapshot(ctx, app, "model", Some(&key), ver, || {
                 let p = &app.composer_ext.pickers.catalog;
-                let listed = p.models.iter().find(|m| m.provider == provider_id && m.id == model_id);
+                let listed = p.models.iter().find(|m| m.provider() == provider_id && m.id() == model_id);
                 let provider_name = p.providers.get(&provider_id).cloned().or_else(|| {
-                    p.models.iter().any(|m| m.provider == provider_id).then(|| provider_id.clone())
+                    p.models.iter().any(|m| m.provider() == provider_id).then(|| provider_id.clone())
                 });
                 Ok(spec::ModelInfo {
                     provider_name,
-                    model_name: listed.map(|m| m.name.clone()),
+                    model_name: listed.map(|m| m.name.to_string()),
                     context_limit: p.limits.get(&key).map(|&l| l as i64),
                     output_limit: None,
                     paid: Some(p.paid.contains(&key)),
@@ -570,12 +570,12 @@ impl models_binding::Service for ModelsHost {
             Ok(p.models
                 .iter()
                 .map(|m| spec::ModelEntry {
-                    provider_id: m.provider.clone(),
-                    model_id: m.id.clone(),
-                    name: m.name.clone(),
-                    provider_name: p.providers.get(&m.provider).cloned(),
-                    integration: integrations.get(m.provider.as_str()).map(|s| (*s).to_owned()),
-                    free: m.free,
+                    provider_id: m.provider().to_owned(),
+                    model_id: m.id().to_owned(),
+                    name: m.name.to_string(),
+                    provider_name: p.providers.get(m.provider()).cloned(),
+                    integration: integrations.get(m.provider()).map(|s| (*s).to_owned()),
+                    free: m.free(),
                     paid: p.paid.contains(&m.key),
                 })
                 .collect())

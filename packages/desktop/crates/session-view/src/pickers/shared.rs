@@ -97,7 +97,7 @@ impl ParsedModels {
         let models = models.into_boxed_slice();
         let mut meta = vec![ModelMeta::default(); models.len()].into_boxed_slice();
         for (i, m) in models.iter().enumerate() {
-            if m.paid {
+            if m.paid() {
                 meta[i].flags |= META_PAID;
             }
         }
@@ -169,7 +169,7 @@ impl ParsedModels {
     fn rebuild_speed_index(&mut self) {
         self.speeds_by_base.clear();
         for m in self.models.iter_mut() {
-            m.is_speed = false;
+            m.set_is_speed(false);
         }
         if self.speeds.is_empty() {
             return;
@@ -177,17 +177,18 @@ impl ParsedModels {
         let mut hits: Vec<(usize, Box<str>)> = Vec::new();
         for (idx, m) in self.models.iter().enumerate() {
             let Some(sp) = self.speeds.get(m.key.as_ref()) else { continue };
+            let provider = m.provider();
             if self
                 .by_key
-                .binary_search_by(|&i| cmp_key_parts(&self.models[i as usize].key, &m.provider, &sp.base))
+                .binary_search_by(|&i| cmp_key_parts(&self.models[i as usize].key, provider, &sp.base))
                 .is_ok()
             {
-                hits.push((idx, format!("{}:{}", m.provider, sp.base).into_boxed_str()));
+                hits.push((idx, format!("{provider}:{}", sp.base).into_boxed_str()));
             }
         }
         let mut grouped: HashMap<Box<str>, Vec<u32>> = HashMap::new();
         for (idx, base_key) in hits {
-            self.models[idx].is_speed = true;
+            self.models[idx].set_is_speed(true);
             if let Ok(u) = u32::try_from(idx) {
                 grouped.entry(base_key).or_default().push(u);
             }
@@ -231,10 +232,10 @@ impl ParsedModels {
                 }) {
                     next_meta[i] = saved;
                 }
-                if m.paid {
+                if m.paid() {
                     next_meta[i].flags |= META_PAID;
                 } else if next_meta[i].flags & META_PAID != 0 {
-                    m.paid = true;
+                    m.set_paid(true);
                 }
             }
             self.meta = next_meta;
@@ -254,7 +255,7 @@ impl ParsedModels {
         } else if self.meta.len() != self.models.len() {
             let mut next_meta = vec![ModelMeta::default(); self.models.len()].into_boxed_slice();
             for (i, m) in self.models.iter().enumerate() {
-                if m.paid {
+                if m.paid() {
                     next_meta[i].flags |= META_PAID;
                 }
             }
@@ -299,7 +300,7 @@ impl ParsedModels {
                     let i = idx as usize;
                     apply_meta_entry(&mut self.meta[i], limit, input, is_paid);
                     if is_paid {
-                        self.models[i].paid = true;
+                        self.models[i].set_paid(true);
                     }
                 }
             } else if let Ok(ep) = self.extra_meta.binary_search_by(|(k, _)| cmp_key_parts(k, provider, id)) {
@@ -604,11 +605,11 @@ impl Deref for SharedAgentModels {
 }
 
 fn model_heap_bytes(m: &Model, seen_ptrs: &mut HashSet<usize>) -> usize {
-    let group_bytes = if seen_ptrs.insert(Arc::as_ptr(&m.group).cast::<u8>().addr()) {
-        m.group.len()
-    } else {
-        0
-    };
+    let group_bytes = m
+        .group
+        .arc_ptr()
+        .filter(|&ptr| seen_ptrs.insert(ptr))
+        .map_or(0, |_| m.group.heap_bytes());
     let variants_bytes = m
         .variants
         .arc_ptr()
@@ -616,10 +617,8 @@ fn model_heap_bytes(m: &Model, seen_ptrs: &mut HashSet<usize>) -> usize {
         .map_or(0, |_| m.variants.heap_bytes());
     m.key
         .len()
-        .saturating_add(m.id.capacity())
-        .saturating_add(m.provider.capacity())
         .saturating_add(group_bytes)
-        .saturating_add(m.name.capacity())
+        .saturating_add(m.name.len())
         .saturating_add(variants_bytes)
 }
 

@@ -28,7 +28,7 @@ pub use heights::press_group;
 pub use labels::{Label, label};
 pub use view::{group, group_disclosure_key};
 
-use opencode_kit::model::{Assistant, Attachment, Notice, Part, ReasoningText, ToolFileSummary, ToolPayload, ToolStatus, ToolSummary};
+use opencode_kit::model::{Assistant, Attachment, Notice, Part, ProseText, ReasoningText, ToolFileSummary, ToolPayload, ToolStatus, ToolSummary};
 
 use crate::activity::{events, rules};
 use crate::detail::{Category, Detail, Placement};
@@ -70,7 +70,7 @@ pub enum Step<'a> {
     /// A synthetic tool call or script error flattened from a Code Mode `execute` part (`opencode#67341`).
     Synthetic(std::rc::Rc<codemode::SyntheticTool>),
     Notice(&'a Notice),
-    Text { body: &'a str },
+    Text { body: &'a ProseText },
     Change { msg: &'a str, script: &'a str, index: usize, file: &'a ToolFileSummary, payload: &'a ToolPayload },
 }
 
@@ -158,7 +158,7 @@ impl Loc {
 pub enum Block<'a> {
     /// Folded thoughts, tool calls, notices and commentary; `at`: each step's [`Loc`].
     Group { key: String, steps: Vec<Step<'a>>, at: Vec<Loc> },
-    Text { key: String, body: &'a str, msg: usize, part: usize, live: bool },
+    Text { key: String, body: &'a ProseText, msg: usize, part: usize, live: bool },
     /// Background shells started together, or reporting back one after another, as one events
     /// row (`groupContent`'s `events`, `groupNotices`): "Started 2 shells".
     Events { key: String, steps: Vec<Step<'a>>, at: Vec<Loc> },
@@ -462,7 +462,7 @@ pub fn fold_with_flags<'a>(
                     let n = texts;
                     texts += 1;
                     // An empty text part shows nothing, live or not: its row arrives with its first words.
-                    if text.trim().is_empty() { continue; }
+                    if text.is_blank() { continue; }
                     ends_on_thought = false;
                     let loc = Loc { entry: mi as u32, part: pi as u32, kind: LocKind::Direct };
                     let msg_stem = if a.id.is_empty() { fallback_step_id(scope, loc) } else { a.id.clone() };
@@ -626,10 +626,10 @@ fn run_commentary(entries: &[Entry], run: std::ops::Range<usize>, settled: bool,
     }
     let slice = &out[start..];
     let has_answer = parts().any(|(at, p, _)| {
-        matches!(p, Part::Text { text } if !text.trim().is_empty()) && slice.binary_search(&at).is_err()
+        matches!(p, Part::Text { text } if !text.is_blank()) && slice.binary_search(&at).is_err()
     });
     if settled && !has_answer {
-        let last_visible = parts().rfind(|(_, p, _)| matches!(p, Part::Text { text } if !text.trim().is_empty())).map(|(at, _, _)| at);
+        let last_visible = parts().rfind(|(_, p, _)| matches!(p, Part::Text { text } if !text.is_blank())).map(|(at, _, _)| at);
         if let Some(answer) = last_visible
             && let Some(i) = out[start..].iter().position(|t| *t == answer)
         {

@@ -15,9 +15,9 @@ use super::{ColdStr, PayloadTail, SHELL_MESSAGE, TOOL_ERROR, TOOL_OUTPUT, TOOL_R
 use crate::model::parse::lenient::{Atom, KeyStr, drain_map, drain_seq, hash64, lenient_arms, seq_visitor};
 
 /// Built-in file-mutation and script tools whose wire `metadata` may carry unread `"filediff"`,
-/// top-level `"diff"`, and `files[*].{"before", "after"}` blobs. Custom / MCP tools are excluded so
-/// their metadata remains lossless.
-fn splices_file_diff_meta(tool_name: &str) -> bool {
+/// top-level `"diff"`, and `files[*].{"before", "after"}` blobs (top-level or inside Code Mode
+/// `toolCalls[*].metadata`). Custom / MCP tools are excluded so their metadata remains lossless.
+pub(super) fn splices_file_diff_meta(tool_name: &str) -> bool {
     matches!(
         tool_name,
         "edit" | "multiedit" | "write" | "patch" | "apply_patch" | "notebook_edit" | "execute"
@@ -175,6 +175,12 @@ fn parse_diagnostics(raw: &str) -> Box<[ToolDiagnosticSummary]> {
     out.into_boxed_slice()
 }
 
+pub(super) fn subslice_offset(outer: &str, inner: &str) -> Option<usize> {
+    let start = inner.as_ptr().addr().checked_sub(outer.as_ptr().addr())?;
+    let end = start.checked_add(inner.len())?;
+    (outer.get(start..end) == Some(inner)).then_some(start)
+}
+
 pub(super) fn find_member_range(src: &str, val_raw: &str) -> Option<(usize, usize)> {
     let base = src.as_ptr().addr();
     let sub = val_raw.as_ptr().addr();
@@ -253,7 +259,7 @@ fn normalize_empty_obj(out: String) -> String {
 /// Adjacent spliced siblings within the same JSON object (separated only by ASCII whitespace and
 /// one comma) are coalesced into a single run before computing comma cuts, guaranteeing valid JSON
 /// across leading, middle, trailing, consecutive, nested, and all-members-spliced cases.
-fn splice_out_members(src: &str, members: &mut [(usize, usize)]) -> String {
+pub(super) fn splice_out_members(src: &str, members: &mut [(usize, usize)]) -> String {
     let b = src.as_bytes();
     if let &mut [(m_start, m_end)] = members {
         if m_start >= m_end || m_end > b.len() {
@@ -340,6 +346,7 @@ pub(crate) fn scan_metadata_with_input(
         keep_meta_out: bool,
         splice_file_diffs: bool,
         splice_tool_calls: bool,
+        compress: bool,
         meta: &'a mut MetaSummaryBuilder,
         scanned_content_out: &'a mut Option<Box<str>>,
         scanned_meta_out: &'a mut Option<Box<str>>,
@@ -417,6 +424,7 @@ pub(crate) fn scan_metadata_with_input(
                         let ToolCallsScan(exec) = map.next_value_seed(ToolCallsScanSeed {
                             raw_src: self.raw_src,
                             splice_dead: self.splice_tool_calls,
+                            compress: self.compress,
                             spliced_members: self.spliced_members,
                         })?;
                         self.meta.f.execute = exec.map(Box::new);
@@ -479,6 +487,7 @@ pub(crate) fn scan_metadata_with_input(
             keep_meta_out,
             splice_file_diffs,
             splice_tool_calls,
+            compress,
             meta: &mut meta,
             scanned_content_out: &mut scanned_content_out,
             scanned_meta_out: &mut scanned_meta_out,
@@ -537,6 +546,101 @@ pub(crate) fn scan_metadata_with_input(
     let tail = PayloadTail::pack(pack_opt(content_out), pack_opt(meta_out), wire_error);
 
     ToolPayloadInner { summary, input: input_raw, metadata, tail }
+}
+
+/// Scans an inner built-in file-mutation/script `toolCalls[*].metadata` JSON object and splices
+/// unread `"filediff"`, `"diff"`, and `files[*].{"before","after"}` blobs (plus `"output"` and
+/// `"opencode-kit.output"` when `splice_output` is true — strictly for file-mutation tools, never
+/// nested `"execute"` calls whose runtime errors read `output`) without building a `Value` tree.
+/// Returns both the cleaned JSON slice and the byte ranges relative to `raw_meta` so the parent
+/// `execute` metadata buffer can splice the exact same inner ranges in its single O(N) pass.
+pub(super) fn splice_inner_file_diff_meta(raw_meta: &str, splice_output: bool) -> (Cow<'_, str>, Vec<(usize, usize)>) {
+    struct InnerFileSeed<'a> {
+        raw_src: &'a str,
+        members: &'a mut Vec<(usize, usize)>,
+    }
+    impl<'de> DeserializeSeed<'de> for InnerFileSeed<'_> {
+        type Value = ();
+        fn deserialize<D: de::Deserializer<'de>>(self, d: D) -> Result<(), D::Error> {
+            struct V<'a> { raw_src: &'a str, members: &'a mut Vec<(usize, usize)> }
+            impl<'de> Visitor<'de> for V<'_> {
+                lenient_arms!((), ());
+                fn visit_seq<A: SeqAccess<'de>>(self, seq: A) -> Result<(), A::Error> { drain_seq(seq) }
+                fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<(), A::Error> {
+                    while let Some(k) = map.next_key::<KeyStr<'de>>()? {
+                        match &*k {
+                            "before" | "after" => {
+                                let rv = map.next_value::<&'de RawValue>()?;
+                                if let Some(m) = find_member_range(self.raw_src, rv.get()) {
+                                    self.members.push(m);
+                                }
+                            }
+                            _ => { map.next_value::<IgnoredAny>()?; }
+                        }
+                    }
+                    Ok(())
+                }
+            }
+            d.deserialize_any(V { raw_src: self.raw_src, members: self.members })
+        }
+    }
+    struct InnerFilesSeed<'a> {
+        raw_src: &'a str,
+        members: &'a mut Vec<(usize, usize)>,
+    }
+    impl<'de> DeserializeSeed<'de> for InnerFilesSeed<'_> {
+        type Value = ();
+        fn deserialize<D: de::Deserializer<'de>>(self, d: D) -> Result<(), D::Error> {
+            struct V<'a> { raw_src: &'a str, members: &'a mut Vec<(usize, usize)> }
+            impl<'de> Visitor<'de> for V<'_> {
+                lenient_arms!((), ());
+                fn visit_map<A: MapAccess<'de>>(self, map: A) -> Result<(), A::Error> { drain_map(map) }
+                fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<(), A::Error> {
+                    while seq.next_element_seed(InnerFileSeed { raw_src: self.raw_src, members: self.members })?.is_some() {}
+                    Ok(())
+                }
+            }
+            d.deserialize_any(V { raw_src: self.raw_src, members: self.members })
+        }
+    }
+    struct V<'a> { raw_src: &'a str, splice_output: bool, members: &'a mut Vec<(usize, usize)> }
+    impl<'de> Visitor<'de> for V<'_> {
+        lenient_arms!((), ());
+        fn visit_seq<A: SeqAccess<'de>>(self, seq: A) -> Result<(), A::Error> { drain_seq(seq) }
+        fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<(), A::Error> {
+            while let Some(k) = map.next_key::<KeyStr<'de>>()? {
+                match &*k {
+                    "filediff" | "diff" => {
+                        let rv = map.next_value::<&'de RawValue>()?;
+                        if let Some(m) = find_member_range(self.raw_src, rv.get()) {
+                            self.members.push(m);
+                        }
+                    }
+                    "output" | TOOL_OUTPUT if self.splice_output => {
+                        let rv = map.next_value::<&'de RawValue>()?;
+                        if let Some(m) = find_member_range(self.raw_src, rv.get()) {
+                            self.members.push(m);
+                        }
+                    }
+                    "files" => {
+                        map.next_value_seed(InnerFilesSeed { raw_src: self.raw_src, members: self.members })?;
+                    }
+                    _ => { map.next_value::<IgnoredAny>()?; }
+                }
+            }
+            Ok(())
+        }
+    }
+    let mut members = Vec::new();
+    let mut de = serde_json::Deserializer::from_str(raw_meta);
+    if de.deserialize_any(V { raw_src: raw_meta, splice_output, members: &mut members }).and_then(|()| de.end()).is_err()
+        || members.is_empty()
+    {
+        return (Cow::Borrowed(raw_meta), Vec::new());
+    }
+    let mut local = members.clone();
+    let cleaned = splice_out_members(raw_meta, &mut local);
+    (Cow::Owned(cleaned), members)
 }
 
 /// Extracts ONLY `metadata.files[target_index].patch` via `RawValue` + `IgnoredAny`, skipping

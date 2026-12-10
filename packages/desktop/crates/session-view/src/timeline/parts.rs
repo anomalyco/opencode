@@ -24,7 +24,7 @@ pub struct Place {
 pub fn joins(a: &Message, b: &Message) -> bool {
     match (a, b) {
         (Message::User { text: x, .. }, Message::User { id, text: y }) => {
-            !x.trim().is_empty() && !y.trim().is_empty() && !super::attachments::any(id)
+            !x.is_blank() && !y.is_blank() && !super::attachments::any(id)
         }
         _ => false,
     }
@@ -33,6 +33,10 @@ pub fn joins(a: &Message, b: &Message) -> bool {
 /// Whether pending steer `b` joins the run of the prompt (or steer) with text `a` above it.
 pub fn prompts_join(a: &str, b: &InboxItem) -> bool {
     !a.trim().is_empty() && !b.text.trim().is_empty() && b.files.is_empty() && !super::attachments::any(&b.id)
+}
+
+pub(super) fn prompts_join_prose(a: &model::ProseText, b: &InboxItem) -> bool {
+    !a.is_blank() && !b.text.trim().is_empty() && b.files.is_empty() && !super::attachments::any(&b.id)
 }
 
 /// A read-only host's corner button for a user prompt: Copy message (`copied::glyph`), as
@@ -292,7 +296,7 @@ pub const REPLY_HOVER: &str = "reply-hover";
 pub(super) const META: TextStyle = TextStyle::new(12.0, 440.0).lh(18.0).tracking(0.05);
 
 fn is_non_empty_text(p: &Part) -> bool {
-    matches!(p, Part::Text { text } if !text.trim().is_empty())
+    matches!(p, Part::Text { text } if !text.is_blank())
 }
 
 fn no_assistant_text_in(messages: &[Message]) -> bool {
@@ -541,10 +545,10 @@ pub(crate) fn sources_of<S: TimelineHost>(s: &S, t: &Transcript, index: usize) -
 }
 
 /// A reply's last words, which its footer sits under.
-pub(crate) fn last_reply_text(message: &Message) -> Option<&str> {
+pub(crate) fn last_reply_text(message: &Message) -> Option<&model::ProseText> {
     let Message::Assistant(a) = message else { return None };
     a.parts.iter().rev().find_map(|part| match part {
-        Part::Text { text } if !text.trim().is_empty() => Some(text.as_str()),
+        Part::Text { text } if !text.is_blank() => Some(text),
         _ => None,
     })
 }
@@ -552,13 +556,15 @@ pub(crate) fn last_reply_text(message: &Message) -> Option<&str> {
 /// How far under a reply's `last_text` its footer row sits, Copy's or the Sources chip's
 /// leading it (`sources`, 16 under): as much lower as the prose trimmed its bottom half-leading
 /// (`RowSpec::text_row`), and past a closing code block's 24, which the gap collapses into.
-pub(crate) fn footer_top(last_text: Option<&str>, sources: bool) -> f32 {
+pub(crate) fn footer_top(last_text: Option<&model::ProseText>, sources: bool) -> f32 {
     use crate::working::COPY_AT;
     let gap = if sources { 16.0 } else { COPY_AT.1 };
     let Some(t) = last_text else { return gap };
-    let code = ends_with_code(t);
-    let trim = if code { 0.0 } else { super::rhythm::prose_bottom_trim(t).round() };
-    gap.max(if code { COPY_AT.1 + 16.0 } else { 0.0 }) + trim
+    t.with_str(|s| {
+        let code = t.may_have_fence() && ends_with_code(s);
+        let trim = if code { 0.0 } else { super::rhythm::prose_bottom_trim(s).round() };
+        gap.max(if code { COPY_AT.1 + 16.0 } else { 0.0 }) + trim
+    })
 }
 
 /// Whether a Markdown reply ends with a fenced code block (`pre` inside `[data-component="markdown-code"]`

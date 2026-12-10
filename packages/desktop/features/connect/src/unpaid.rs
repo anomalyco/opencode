@@ -79,13 +79,13 @@ fn featured_providers(host: &dyn ConnectHost) -> Vec<(String, String)> {
 }
 
 fn free_models(host: &dyn ConnectHost) -> Vec<Model> {
-    host.models().iter().filter(|m| m.free).cloned().collect()
+    host.models().iter().filter(|m| m.free()).cloned().collect()
 }
 
 fn targets(host: &dyn ConnectHost) -> Vec<Target> {
     let mut out: Vec<Target> = free_models(host)
         .into_iter()
-        .map(|m| Target::Model { provider: m.provider, id: m.id })
+        .map(|m| Target::Model { provider: m.provider().to_owned(), id: m.id().to_owned() })
         .collect();
     for (id, _) in featured_providers(host) {
         out.push(Target::Provider(id));
@@ -219,7 +219,7 @@ pub fn dialog<H: ConnectHost + 'static>(s: &H, p: &Pal, win: [f32; 2]) -> Vec<El
         let display = display_model_name(&m.name);
         let is_current = current_key.as_deref() == Some(m.key.as_ref());
         let is_active = active == Some(idx);
-        let (provider, id) = (m.provider.clone(), m.id.clone());
+        let (provider, id) = (m.provider().to_owned(), m.id().to_owned());
         let mut r = row()
             .key(format!("unpaid-model-{}", m.key))
             .role("button")
@@ -240,7 +240,7 @@ pub fn dialog<H: ConnectHost + 'static>(s: &H, p: &Pal, win: [f32; 2]) -> Vec<El
             })
             .child(text(display).font(BODY_MED).color(p.text).shrink().min_w(0.0).truncate())
             .child(ui::badge(p, t!("model.tag.free")));
-        if m.latest {
+        if m.latest() {
             r = r.child(ui::badge(p, t!("model.tag.latest")));
         }
         if is_current {

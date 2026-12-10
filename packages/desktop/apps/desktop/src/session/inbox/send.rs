@@ -368,7 +368,7 @@ impl App {
         {
             let t = self.transcripts.entry(id.clone()).or_insert_with(|| Transcript::new(id.clone(), vec![]));
             // As the server's copy will read, so a session mention's badge stays put when it lands.
-            t.messages.push(Message::User { id: local.clone(), text: wire.text });
+            t.messages.push(Message::User { id: local.clone(), text: wire.text.into() });
         }
         if stay_in_place {
             session_view::composer::land_in_place(self, &id, &local, &from, tx);

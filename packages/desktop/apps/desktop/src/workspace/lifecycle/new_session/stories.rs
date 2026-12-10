@@ -136,7 +136,7 @@ fn fail(s: &mut App, tx: &mut Tx) {
             },
         );
     }
-    s.unsent.note(crate::send_failed::Sent::new(&id, &prompt, crate::prompt_history::Entry::of(&rune::TextEdit::new(&text)), vec![], vec![], false));
+    s.unsent.note(crate::send_failed::Sent::new(&id, &prompt, crate::prompt_history::Entry::of(&rune::TextEdit::new(text.as_cow().as_ref())), vec![], vec![], false));
     let _ = crate::incoming::reply(
         s,
         Incoming::SendFailed {

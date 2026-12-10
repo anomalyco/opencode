@@ -605,7 +605,7 @@ pub fn catalogs_changed(host: &mut dyn ConnectHost, tx: &mut Tx) {
 pub fn connection_models(host: &dyn ConnectHost, id: &str) -> Vec<Model> {
     let infos = catalog::provider_infos(host, connect_dir(host)).unwrap_or_default();
     let of = |provider: &str| provider == id || infos.iter().any(|p| p.id == provider && p.integration.as_deref() == Some(id));
-    host.models().iter().filter(|m| of(&m.provider)).cloned().collect()
+    host.models().iter().filter(|m| of(m.provider())).cloned().collect()
 }
 
 /// Whether the connection offers any models to pick from (`controller.ts:hasModels`).

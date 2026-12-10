@@ -166,9 +166,9 @@ fn render_turn_media<S: TimelineHost>(s: &S, p: &Pal, t: &Transcript, reply: usi
         return None;
     }
     let range = crate::media::turn::turn_range(t, reply);
-    let last_text = last_reply_text(&t.messages[reply]).unwrap_or("");
+    let last_text = last_reply_text(&t.messages[reply]).filter(|p| p.may_have_tick()).map_or(std::borrow::Cow::Borrowed(""), opencode_kit::model::ProseText::as_cow);
     let tid = crate::media::turn::turn_id(t, reply);
-    let media = crate::media::turn::turn_gallery_media(tid, &t.messages[range], last_text, &cfg, s.timeline_detail())?;
+    let media = crate::media::turn::turn_gallery_media(tid, &t.messages[range], &last_text, &cfg, s.timeline_detail())?;
     crate::media::gallery::turn_gallery(s, p, &t.session, &media, &cfg, crate::style::content_w().max(0.0))
 }
 
@@ -488,7 +488,7 @@ pub(super) fn turn_tail<S: TimelineHost>(s: &S, p: &Pal, t: &Transcript, row_key
 /// How tall the footer a run's lane holds stands: none with no reply or interruption, else Copy
 /// under the reply's last words, or the Sources chip's row (`sources`). Changed files under the
 /// lane (`span`) read the same.
-pub(super) fn lane_footer(last_text: Option<&str>, has_text: bool, interrupted: bool, sources: bool) -> f32 {
+pub(super) fn lane_footer(last_text: Option<&opencode_kit::model::ProseText>, has_text: bool, interrupted: bool, sources: bool) -> f32 {
     if !(has_text || interrupted) { 0.0 } else { footer_top(last_text, sources && !interrupted) + COPY }
 }
 
@@ -605,7 +605,7 @@ fn copy_press<S: TimelineHost>(s: &S, p: &Pal, button: El, session: &str, id: &s
                             a.parts
                                 .iter()
                                 .filter_map(|part| match part {
-                                    Part::Text { text } => Some(text.as_str()),
+                                    Part::Text { text } => Some(text.as_cow()),
                                     _ => None,
                                 })
                                 .collect::<Vec<_>>()

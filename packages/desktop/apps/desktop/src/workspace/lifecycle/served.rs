@@ -51,14 +51,14 @@ fn stored(log: &[(String, Value)], app: &[Part]) -> Vec<Part> {
         match ty.as_str() {
             "session.text.started" | "session.reasoning.started" => {
                 at.insert(key, parts.len());
-                parts.push(if text { Part::Text { text: String::new() } } else { Part::Reasoning { text: ReasoningText::default(), started: 0, completed: None.into() } });
+                parts.push(if text { Part::Text { text: opencode_kit::model::ProseText::default() } } else { Part::Reasoning { text: ReasoningText::default(), started: 0, completed: None.into() } });
             }
             "session.text.delta" | "session.reasoning.delta" | "session.text.ended" | "session.reasoning.ended" => {
                 let Some(part) = at.get(&key).and_then(|&i| parts.get_mut(i)) else { continue };
                 match part {
                     Part::Text { text: body } => match d["delta"].as_str() {
                         Some(delta) => body.push_str(delta),
-                        None => if let Some(full) = d["text"].as_str() { *body = full.to_owned() },
+                        None => if let Some(full) = d["text"].as_str() { body.replace_live(full.to_owned()) },
                     },
                     Part::Reasoning { text: body, completed, .. } => {
                         match d["delta"].as_str() {

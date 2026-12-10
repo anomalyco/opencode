@@ -500,7 +500,7 @@ impl App {
         self.queue.starts.forget_launch(session);
         let directory = if worktree { directory } else { self.session(session).map(|i| i.directory.clone()).unwrap_or(directory) };
         let fallback_text = self.transcripts.get(session).and_then(|t| {
-            t.messages.iter().find_map(|m| match m { Message::User { text, .. } if !text.is_empty() => Some(text.clone()), _ => None })
+            t.messages.iter().find_map(|m| match m { Message::User { text, .. } if !text.is_empty() => Some(text.as_cow().into_owned()), _ => None })
         });
         let on_session = self.route == Route::here(session.into());
         self.sessions.retain(|s| s.id != session);

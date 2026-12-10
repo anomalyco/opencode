@@ -206,9 +206,9 @@ pub fn group<S: TimelineHost>(
         }
         let at: std::rc::Rc<[Loc]> = at.into();
         let flatten = s.flatten_code_mode();
-        let has_md_media = steps.iter().any(|st| matches!(st, Step::Text { body } if body.contains("![")));
+        let has_md_media = steps.iter().any(|st| matches!(st, Step::Text { body } if body.may_have_image()));
         let has_diagram = steps.iter().any(|st| match st {
-            Step::Text { body } => crate::timeline::group_hash::has_mermaid_fence(body),
+            Step::Text { body } => body.may_have_mermaid(),
             Step::Thought { body, .. } => body.may_have_mermaid(),
             _ => false,
         });
@@ -381,7 +381,7 @@ fn step_head(steps: &[Step]) -> f32 {
         st if is_work(st) => TRIGGER_INSET,
         Step::Thought { .. } => TRIGGER_INSET,
         Step::Notice(_) => 0.0,
-        Step::Text { body } => crate::timeline::rhythm::prose_top_inset(body),
+        Step::Text { body } => crate::timeline::rhythm::prose_top_inset_prose(body),
         st if grouped_read(st) || named_skill(st) => TRIGGER_INSET,
         _ if file_like(first) => if file_run_head_is_card(steps) { 0.0 } else { TRIGGER_INSET },
         st if st.tool_ref().is_some() => TRIGGER_INSET,
@@ -406,7 +406,7 @@ fn step_foot<S: TimelineHost>(
         st if is_work(st) => TRIGGER_INSET,
         Step::Thought { .. } => thought_foot(s, steps),
         Step::Notice(_) => 0.0,
-        Step::Text { body } => crate::timeline::rhythm::prose_bottom_trim(body),
+        Step::Text { body } => body.with_str(crate::timeline::rhythm::prose_bottom_trim),
         st if grouped_read(st) || named_skill(st) => TRIGGER_INSET,
         _ if file_like(first) => if file_run_foot_is_flush(steps, output_after) { 0.0 } else { TRIGGER_INSET },
         st if st.tool_ref().is_some() => {
@@ -460,17 +460,17 @@ fn step_item<S: TimelineHost>(
         // No vertical padding on grouped notices (`timeline-next/row.tsx:1066`, `opencode#67760`).
         Step::Notice(n) => col().key(format!("notice-{}", n.id)).w_full().child(crate::turn_errors::grouped_notice(s, p, n)),
         // Commentary is keyed by its place among the group's steps, as it has no id.
-        Step::Text { body } => col().w_full().child(crate::timeline::parts::markdown_view_find_in(
+        Step::Text { body } => body.with_str(|b| col().w_full().child(crate::timeline::parts::markdown_view_find_in(
             s,
             p,
             cx.session,
             &format!("{group}:{row_key}"),
-            body,
+            b,
             if live { fade } else { 0.0 },
             false,
             None,
             None,
-        )),
+        ))),
         st if grouped_read(st) => {
             let calls: Vec<crate::tools::Call> = steps.iter().filter_map(call).collect();
             col().key(format!("reads-{}", calls[0].id)).w_full().child(crate::tools::cached(s, p, cx, &calls, || crate::tools::read_group(s, p, cx, &calls)))

@@ -50,7 +50,7 @@ pub fn dismiss(s: &mut App, tx: &mut Tx) {
 /// users while integrations are still loading.
 fn any_connection(s: &App) -> Option<bool> {
     let models = &s.composer_ext.pickers.catalog.models;
-    let beyond_free = models.iter().any(|m| m.provider != "opencode");
+    let beyond_free = models.iter().any(|m| m.provider() != "opencode");
     if beyond_free {
         return Some(true);
     }

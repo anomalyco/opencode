@@ -349,14 +349,14 @@ fn comparable(value: &str) -> String {
 
 /// The same model as each connected provider serves it, `model` included, in catalog order.
 pub fn same_models<'a>(model: &'a Model, catalog: &[&'a Model]) -> Vec<&'a Model> {
-    let id = comparable(&model.id);
+    let id = comparable(model.id());
     let name = comparable(&model.name);
     catalog
         .iter()
         .copied()
         .filter(|item| {
             item.key == model.key
-                || comparable(&item.id) == id
+                || comparable(item.id()) == id
                 || (!name.is_empty() && comparable(&item.name) == name)
         })
         .collect()

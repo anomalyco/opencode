@@ -40,7 +40,7 @@ pub fn recent_at_open<S: PickerHost>(s: &S) -> Vec<String> {
             break;
         }
         let key = pk.standard_key(key);
-        let listed = pk.catalog.models.find_key(&key).is_some_and(|m| !m.is_speed && pk.visible(m));
+        let listed = pk.catalog.models.find_key(&key).is_some_and(|m| !m.is_speed() && pk.visible(m));
         if listed && !starred.contains(key.as_str()) && !out.contains(&key) {
             out.push(key);
         }
@@ -67,7 +67,7 @@ pub(super) fn entries<'a, S: PickerHost>(s: &'a S, valid: &[ValidPreset<'a>]) ->
 
     let mut recent: Vec<Row<'a>> = Vec::new();
     for key in &pk.preset_menu.recent {
-        let Some(model) = pk.catalog.models.find_key(key).filter(|m| !m.is_speed) else { continue };
+        let Some(model) = pk.catalog.models.find_key(key).filter(|m| !m.is_speed()) else { continue };
         let in_use = now.as_ref().is_some_and(|now| now.key() == *key);
         // Starred since the menu opened, it has moved up to Favorites. The model in use stays
         // while no favorite is it at this effort and speed, as Desktop keeps a row for it.
@@ -121,7 +121,7 @@ pub(super) fn entries<'a, S: PickerHost>(s: &'a S, valid: &[ValidPreset<'a>]) ->
     let mut listed = by_provider(pk, &[], listed_models(pk));
     // OpenCode's free models last, as the model dialog lists them (`opencode#66847`): their
     // provider is the Console's own, whose first model by name would else decide which leads.
-    listed.sort_by_key(|model| model.free);
+    listed.sort_by_key(|model| model.free());
     let models: Vec<Row<'a>> = listed
         .into_iter()
         .map(|model| {

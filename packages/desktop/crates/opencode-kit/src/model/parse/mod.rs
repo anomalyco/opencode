@@ -9,11 +9,11 @@ use serde_json::Value;
 
 use super::{
     Assistant, AssistantCold, BrowserGrant, Compaction, Message, ModelRef, OptTimestamp,
-    PackedTokens, Part, Project, ReasoningText, Retry, SessionCold, SessionInfo, SessionMetadata, SessionOutcome,
+    PackedTokens, Part, Project, ProseText, ReasoningText, Retry, SessionCold, SessionInfo, SessionMetadata, SessionOutcome,
     SharedStr, StepError, TextPhase, Tokens, ToolPayload, ToolStatus, i, inbox, intern_agent,
     intern_agent_opt, intern_directory, intern_model_opt, intern_parent_opt, intern_project, model_of, notice,
     parse_attachments, parse_user_attachments, s, set_user_comments, set_user_created,
-    set_user_files, shrink_string_slack, strings, tool,
+    set_user_files, strings, tool,
 };
 
 pub fn parse_projects(v: &Value) -> Vec<Project> {
@@ -72,7 +72,7 @@ fn tool_status(v: &Value) -> ToolStatus {
 
 fn parse_part(c: &Value) -> Option<Part> {
     Some(match c["type"].as_str()? {
-        "text" => Part::Text { text: s(&c["text"]) },
+        "text" => Part::Text { text: ProseText::live(s(&c["text"])) },
         "reasoning" => {
             let completed = OptTimestamp::from_option(c["time"]["completed"].as_i64());
             let raw = c["text"].as_str().unwrap_or("");
@@ -140,7 +140,7 @@ pub fn parse_message(m: &Value) -> Option<Message> {
             if let Some(at) = m["time"]["created"].as_i64() {
                 set_user_created(&id, at);
             }
-            Message::User { text, id }
+            Message::User { text: ProseText::live(text), id }
         }
         "assistant" => {
             let content = m["content"].as_array().map_or(&[][..], Vec::as_slice);
@@ -180,7 +180,7 @@ pub(super) fn assistant_of(
     if completed.is_some() {
         for p in &mut parts {
             match p {
-                Part::Text { text } => shrink_string_slack(text),
+                Part::Text { text } => text.settle(),
                 Part::Reasoning { text, .. } => text.settle(),
                 Part::Tool(_) => {}
             }
@@ -240,5 +240,12 @@ pub fn parse_messages(v: &Value) -> Vec<Message> {
         (i(&a["time"]["created"]), a["id"].as_str())
             .cmp(&(i(&b["time"]["created"]), b["id"].as_str()))
     });
-    list.into_iter().filter_map(parse_message).collect()
+    let mut out: Vec<Message> = list.into_iter().filter_map(parse_message).collect();
+    let last = out.len().saturating_sub(1);
+    for (idx, m) in out.iter_mut().enumerate() {
+        if idx < last && let Message::User { text, .. } = m {
+            text.settle();
+        }
+    }
+    out
 }

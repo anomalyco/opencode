@@ -258,7 +258,7 @@ pub(super) fn launch_prompt<S: crate::TimelineHost>(
     let has_text = s
         .with_transcript(session, |t| {
             t.messages.iter().rev().find(|m| m.id() == local).is_some_and(|m| match m {
-                Message::User { text, .. } => !text.trim().is_empty(),
+                Message::User { text, .. } => !text.is_blank(),
                 _ => false,
             })
         })
@@ -285,7 +285,7 @@ pub fn reconcile(echoes: &mut Vec<(String, String, String)>, t: &mut Transcript,
         }
         let known = |mid: &str| t.messages.iter().any(|m| m.id() == mid);
         let twin = fresh.iter().any(|m| {
-            matches!(m, Message::User { id: mid, text } if mid != id && text.trim() == body && !known(mid))
+            matches!(m, Message::User { id: mid, text } if mid != id && text.with_str(|s| s.trim() == body) && !known(mid))
         });
         if twin {
             t.messages.retain(|m| m.id() != id);

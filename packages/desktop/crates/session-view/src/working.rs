@@ -232,7 +232,7 @@ fn active_turn_info<S: TimelineHost>(s: &S, session: &str) -> Option<TurnInfo> {
             .map_or(0, |i| i + 1);
         let run_start = (idle..=last_user).find(|&i| matches!(vis[i], Message::User { .. })).unwrap_or(last_user);
         let reply_id = vis[last_user + 1..].iter().rev().find_map(|m| match m {
-            Message::Assistant(a) if a.parts.iter().any(|p| matches!(p, Part::Text { text } if !text.trim().is_empty())) => Some(a.id.clone()),
+            Message::Assistant(a) if a.parts.iter().any(|p| matches!(p, Part::Text { text } if !text.is_blank())) => Some(a.id.clone()),
             _ => None,
         });
         Some((vis[run_start].id().to_owned(), reply_id))

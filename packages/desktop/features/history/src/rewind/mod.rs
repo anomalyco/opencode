@@ -228,7 +228,7 @@ pub fn rewind_to(host: &mut dyn RewindHost, session: &str, message_id: &str, _tx
     }
     let Some(body) = host.transcript(session).and_then(|t| {
         t.messages.iter().find_map(|m| match m {
-            Message::User { id, text } if id == message_id => Some(text.clone()),
+            Message::User { id, text } if id == message_id => Some(text.as_cow().into_owned()),
             _ => None,
         })
     }) else {
@@ -616,14 +616,13 @@ fn reply_body(host: &dyn RewindHost, session: &str, mid: &str) -> Option<String>
     let t = host.transcript(session)?;
     t.messages.iter().find_map(|m| match m {
         Message::Assistant(a) if a.id == mid => {
-            let texts: Vec<&str> = a
+            let texts: Vec<String> = a
                 .parts
                 .iter()
                 .filter_map(|p| match p {
-                    model::Part::Text { text } => Some(text.trim()),
+                    model::Part::Text { text } if !text.is_blank() => Some(text.with_str(|s| s.trim().to_owned())),
                     _ => None,
                 })
-                .filter(|t| !t.is_empty())
                 .collect();
             Some(texts.join("\n\n"))
         }
@@ -641,7 +640,7 @@ fn message_body(host: &dyn RewindHost, session: &str, mid: &str) -> Option<Strin
     let t = host.transcript(session)?;
     let shown = t.visible_len(revert);
     t.messages[..shown].iter().find_map(|m| match m {
-        Message::User { id, text } if id == mid => Some(text.clone()),
+        Message::User { id, text } if id == mid => Some(text.as_cow().into_owned()),
         _ => None,
     })
 }

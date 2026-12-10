@@ -78,7 +78,7 @@ pub fn earlier_run(host: &dyn AgentRowsHost, child: &str, w: &Window, next: &Opt
 /// there answered in words and called nothing.
 fn finished(host: &dyn AgentRowsHost, child: &str, from: Option<i64>, to: Option<i64>) -> Option<(i64, bool)> {
     let last = steps_of(host, child, from, to).next()?;
-    let answered = last.parts.iter().any(|p| matches!(p, Part::Text { text } if !text.trim().is_empty()));
+    let answered = last.parts.iter().any(|p| matches!(p, Part::Text { text } if !text.is_blank()));
     let called = last.parts.iter().any(|p| matches!(p, Part::Tool(_)));
     let at = last.completed.filter(|_| answered && !called && (from.is_some() || to.is_some()))?;
     Some((at, last.has_error()))

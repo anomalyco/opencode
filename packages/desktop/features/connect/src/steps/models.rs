@@ -50,7 +50,7 @@ fn matches_model_search(query: &str, model: &Model, provider_name: &str) -> bool
     if q.is_empty() {
         return true;
     }
-    let hay = format!("{} {} {}", model.name, model.id, provider_name).to_lowercase();
+    let hay = format!("{} {} {}", model.name, model.id(), provider_name).to_lowercase();
     q.split_whitespace().all(|tok| hay.contains(&tok.to_lowercase()))
 }
 
@@ -156,15 +156,15 @@ pub fn view<H: ConnectHost + 'static>(s: &H, open: &Open, p: &Pal, id: &str, pro
         }
         let lit = active_key == Some(r.model.key.as_ref());
         let name_el = match highlight_span(&r.model.name, query) {
-            Some(span) => rich(r.model.name.clone(), vec![Span::new(span.start, span.end).color(p.accent)]),
-            None => text(r.model.name.clone()),
+            Some(span) => rich(r.model.name.to_string(), vec![Span::new(span.start, span.end).color(p.accent)]),
+            None => text(r.model.name.to_string()),
         };
         let pick_key = r.model.key.clone();
         let hover_key = r.model.key.clone();
         let item = row()
             .key(format!("connected-model-{}", r.model.key))
             .role("option")
-            .label(r.model.name.clone())
+            .label(r.model.name.to_string())
             .transition(Transition::none())
             .h(LIST.row_h)
             .w_full()

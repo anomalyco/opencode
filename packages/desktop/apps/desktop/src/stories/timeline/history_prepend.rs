@@ -44,7 +44,7 @@ fn assistant_msg(id: String, created: i64, text: &str) -> Message {
         completed: Some(created + 400).into(),
         model: model(),
         agent: Some("build".into()),
-        parts: [Part::Text { text: text.to_owned() }].into(),
+        parts: [Part::Text { text: text.into() }].into(),
         ..Default::default()
     })
 }
@@ -76,7 +76,7 @@ fn initial_messages() -> Vec<Message> {
                 "Confirmed: short turn settled at whole-row height.",
             ),
         };
-        out.push(Message::User { id: uid, text: prompt.to_owned() });
+        out.push(Message::User { id: uid, text: prompt.into() });
         out.push(assistant_msg(format!("msg_hist_{:02}", turn * 2 + 1), t0 + 500, reply));
     }
     out
@@ -121,7 +121,7 @@ fn older_page(batch: usize) -> Vec<Message> {
         };
         out.push(Message::User {
             id: format!("msg_older_{batch}_{idx:02}"),
-            text: prompt.to_owned(),
+            text: prompt.into(),
         });
         out.push(assistant_msg(
             format!("msg_older_{batch}_{:02}", idx + 1),

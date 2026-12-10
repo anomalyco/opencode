@@ -26,6 +26,7 @@ mod parse;
 mod pending;
 mod plugin;
 pub mod preview;
+mod prose;
 mod reasoning;
 pub(crate) mod secret;
 mod tool;
@@ -36,7 +37,7 @@ pub use assistant::{Assistant, AssistantCold};
 pub use attachment::{Attachment, base64_decode, has_user_files, media_hash, parse_attachment, parse_user_attachments, prompt_extras_generation, retain_user_files_grace_detached, set_user_files, user_files, user_files_bytes};
 pub use automation::{AutomationAction, AutomationInfo, AutomationOutcome, AutomationStatus, AutomationTarget, AutomationTime, AutomationTrigger, parse_automation, parse_automations};
 pub use background_result::{BackgroundResult, BackgroundResultKind, parse_background_result};
-pub use catalog::{AttachmentInput, FREE_GROUP_KEY, FreeSplit, Model, ModelGroup, ModelPromotion, ModelSpeed, split_free_models};
+pub use catalog::{AttachmentInput, FREE_GROUP_KEY, FreeSplit, Model, ModelGroup, ModelGroupName, ModelPromotion, ModelSpeed, split_free_models};
 pub use cold_chunks::{COLD_CHUNK_TARGET_BYTES, ColdChunk, PackEffect, PackEvent, Packing};
 pub(crate) use attachment::extras_changed;
 use attachment::parse_attachments;
@@ -56,6 +57,7 @@ pub use parse::{MessageStub, MessageStubKind, WireMessagePage, parse_fixture_jso
 pub use pending::{Field, FieldKind, FieldOption, Pending, parse_form, parse_permission};
 pub use secret::{AttachedSecret, EnvSecretScope, EnvSecretSummary, SecretRequestMeta, is_valid_secret_name, normalize_secret_name, parse_attached_secrets, parse_secret_command_name, parse_secret_summaries, parse_secret_summary, set_user_secrets, user_secrets};
 pub use plugin::{PluginFeatures, PluginInfo, PluginSource, PluginState, SkillInfo, parse_plugin, parse_plugins, parse_skill, parse_skills, plugin_labels};
+pub use prose::{ProseText, ProseTopKind};
 pub use reasoning::{ReasoningText, reasoning_heading};
 pub use tool::{CODEMODE_LLM_TOOL, CODEMODE_SEARCH_TOOL, CollapsedCallStatus, CollapsedCallSummary, CustomInputSummary, ExecuteGroupFacts, ExecuteScriptCounts, ExecuteSummary, FLATTEN_THRESHOLD, FileChangeStatus, InputScanResult, JobIdField, ToolDiagnosticSummary, ToolFileSummary, ToolPayload, ToolPayloadBytes, ToolSummary, current_tool_name, is_chainable_patch, normalize_codemode_tool_name, one_line_prefix, release_tls_zstd_contexts, split_tool_namespace, tool_error_metadata};
 pub use transcript::{TextAppendProof, Transcript, UNSEEN};
@@ -451,7 +453,7 @@ impl ToolPart {
 
 #[derive(Clone, Debug)]
 pub enum Part {
-    Text { text: String },
+    Text { text: ProseText },
     Reasoning { text: ReasoningText, started: i64, completed: OptTimestamp },
     Tool(Box<ToolPart>),
 }
@@ -535,7 +537,7 @@ pub fn set_user_created(id: &str, at: i64) {
 #[allow(clippy::large_enum_variant)]
 #[derive(Clone, Debug)]
 pub enum Message {
-    User { id: String, text: String },
+    User { id: String, text: ProseText },
     Assistant(Assistant),
     /// A shell command run from the composer (`!`): `text` reads `$ command`, `failed` when it
     /// timed out or exited non-zero, and `step` holds it as the `shell` call Desktop draws it as
@@ -645,15 +647,15 @@ impl Parts {
         gens.truncate(write);
     }
 
-    /// Trims excess doubling capacity on a settled step's part vectors and streamed text buffers,
-    /// settles reasoning parts into precomputed/compressed `ColdStr` storage, and compresses
-    /// settled `Completed | Error` tool payloads, without bumping `part_gen` (logical contents
-    /// are unchanged).
+    /// Trims excess doubling capacity on a settled step's part vectors, settles text and reasoning
+    /// parts into precomputed/compressed `ColdStr` storage, and compresses settled
+    /// `Completed | Error` tool payloads, without bumping `part_gen` (logical contents are
+    /// unchanged).
     pub(super) fn shrink_settled(&mut self) {
         for part in &mut self.items {
             match part {
                 Part::Text { text } => {
-                    shrink_string_slack(text);
+                    text.settle();
                 }
                 Part::Reasoning { text, .. } => {
                     text.settle();

@@ -285,7 +285,7 @@ fn barrier(entry: &Entry) -> bool {
     !a.has_error()
         && a.failure().is_none()
         && a.retry().is_none()
-        && matches!(a.parts.last(), Some(Part::Text { text }) if !text.trim().is_empty())
+        && matches!(a.parts.last(), Some(Part::Text { text }) if !text.is_blank())
 }
 
 fn relocate_rows(rows: &mut [RowSpec], start: usize, from: usize, blocks: usize, frozen_prefix: bool) -> usize {

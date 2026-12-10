@@ -55,13 +55,13 @@ pub fn turn_id(t: &Transcript, idx: usize) -> &str {
         .map_or("", Message::id)
 }
 
-fn assistant_texts<'a>(messages: &'a [Message]) -> impl Iterator<Item = &'a str> {
+fn assistant_texts<'a>(messages: &'a [Message]) -> impl Iterator<Item = &'a opencode_kit::model::ProseText> {
     messages.iter().flat_map(|m| match m {
         Message::Assistant(a) => &*a.parts,
         _ => &[],
     })
     .filter_map(|part| match part {
-        Part::Text { text } => Some(text.as_str()),
+        Part::Text { text } if text.may_have_tick() => Some(text),
         _ => None,
     })
 }
@@ -74,7 +74,7 @@ pub fn turn_media(messages: &[Message], shown: &str, skip: &[String]) -> Vec<Str
 
     let mut out: Vec<String> = Vec::new();
     for text in assistant_texts(messages) {
-        for path in media_mentions(text) {
+        for path in text.with_str(media_mentions) {
             if hidden.iter().any(|other| same_media_file(other, &path)) {
                 continue;
             }
@@ -92,7 +92,7 @@ pub fn turn_media(messages: &[Message], shown: &str, skip: &[String]) -> Vec<Str
 pub fn turn_media_folders(messages: &[Message]) -> HashMap<String, String> {
     let mut out = HashMap::new();
     for text in assistant_texts(messages) {
-        for (file, folder_path) in media_mention_folders(text) {
+        for (file, folder_path) in text.with_str(media_mention_folders) {
             out.entry(file).or_insert(folder_path);
         }
     }
@@ -234,9 +234,9 @@ pub(crate) fn turn_media_stamp<S: crate::TimelineHost>(
     media_cfg: u64,
     detail: Detail,
 ) -> u64 {
-    let last_text = crate::timeline::parts::last_reply_text(&t.messages[idx]).unwrap_or("");
+    let last_text = crate::timeline::parts::last_reply_text(&t.messages[idx]).filter(|p| p.may_have_tick()).map_or(std::borrow::Cow::Borrowed(""), opencode_kit::model::ProseText::as_cow);
     let cfg = Config::read(true, s.knobs());
-    let paths = turn_gallery_media(turn_id(t, idx), &t.messages[turn_range(t, idx)], last_text, &cfg, detail)
+    let paths = turn_gallery_media(turn_id(t, idx), &t.messages[turn_range(t, idx)], &last_text, &cfg, detail)
         .map(|g| g.paths);
     hash_media_stamp(s, &t.session, media_cfg, paths)
 }

@@ -499,6 +499,23 @@ pub(in crate::timeline) fn text_scan(
     TEXT_SCANS.with_borrow_mut(|m| *m.get_or_insert_with(g, || compute_full(body)).0)
 }
 
+/// Like [`text_scan`], avoiding decompressing settled [`opencode_kit::model::ProseText`] on
+/// `TEXT_SCANS` cache hits.
+pub(in crate::timeline) fn text_scan_prose(
+    part_gen: Option<NonZeroU64>,
+    proof: Option<TextAppendProof>,
+    body: &opencode_kit::model::ProseText,
+    live: bool,
+) -> TextScan {
+    if !live
+        && let Some(g) = part_gen
+        && let Some(hit) = TEXT_SCANS.with_borrow_mut(|m| m.get_mut(&g).copied())
+    {
+        return hit;
+    }
+    body.with_str(|s| text_scan(part_gen, proof, s, live))
+}
+
 /// Resolves a sound `TextScan` (exact flags and prefix hash) for an Adaptive Drip paced prefix
 /// `body` (`body.len() <= full_len`) without thrashing `LIVE_SCAN`.
 pub(in crate::timeline) fn text_scan_prefix(

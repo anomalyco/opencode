@@ -66,13 +66,13 @@ pub fn connection_groups(host: &dyn ConnectHost, id: &str) -> Vec<(ProviderInfo,
         .filter(|p| p.id == id || p.integration.as_deref() == Some(id))
         .cloned()
         .collect();
-    if infos.is_empty() && models.iter().any(|m| m.provider == id) {
+    if infos.is_empty() && models.iter().any(|m| m.provider() == id) {
         infos.push(ProviderInfo { id: id.to_owned(), name: crate::provider_name(host, id), integration: None });
     }
     infos
         .into_iter()
         .map(|p| {
-            let list = models.iter().filter(|m| m.provider == p.id).cloned().collect();
+            let list = models.iter().filter(|m| m.provider() == p.id).cloned().collect();
             (p, list)
         })
         .filter(|(_, m): &(_, Vec<_>)| !m.is_empty())

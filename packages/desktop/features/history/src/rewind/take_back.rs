@@ -20,7 +20,7 @@ pub type TakeBack = opencode_runtime::machines::take_back::TakeBack<SavedDraft>;
 /// The latest prompt (its id and text), unless the model has already answered it with text or a
 /// tool call, or something else has run since: a shell command, a compaction and a synthetic
 /// prompt each start a run of their own (`session-domain.ts:7-27` `selectUnansweredPrompt`).
-pub fn unanswered(messages: &[Message]) -> Option<(&str, &str)> {
+pub fn unanswered(messages: &[Message]) -> Option<(&str, std::borrow::Cow<'_, str>)> {
     let at = messages.iter().rposition(|m| matches!(m, Message::User { .. }))?;
     let Message::User { id, text } = &messages[at] else { return None };
     let answered = messages[at + 1..].iter().any(|m| match m {
@@ -30,12 +30,12 @@ pub fn unanswered(messages: &[Message]) -> Option<(&str, &str)> {
         Message::Notice(n) => matches!(n.kind, NoticeKind::Restart | NoticeKind::Finished(_) | NoticeKind::Job { .. }),
         Message::Assistant(a) => a.parts.iter().any(|p| match p {
             Part::Tool(_) => true,
-            Part::Text { text } => !text.trim().is_empty(),
+            Part::Text { text } => !text.is_blank(),
             Part::Reasoning { .. } => false,
         }),
         Message::User { .. } => false,
     });
-    (!answered).then_some((id.as_str(), text.as_str()))
+    (!answered).then(|| (id.as_str(), text.as_cow()))
 }
 
 /// Stop was asked for in `session`: it takes the prompt back only from an empty composer with
@@ -63,7 +63,7 @@ pub fn run_ended(host: &mut dyn RewindHost, session: &str) {
     if !host.rewind().taking.contains_key(session) {
         return;
     }
-    let found = host.transcript(session).and_then(|t| unanswered(&t.messages)).map(|(id, text)| (id.to_owned(), text.to_owned()));
+    let found = host.transcript(session).and_then(|t| unanswered(&t.messages)).map(|(id, text)| (id.to_owned(), text.into_owned()));
     let unanswered = found.map(|(message, text)| {
         let draft = draft_from_message(host, &message, &text);
         Prompt { message, draft }
@@ -120,7 +120,7 @@ pub fn recall_on_limit(host: &mut dyn RewindHost, session: &str, data: &Value) -
                 Message::User { id, text } => {
                     let pending = host.inbox(session).is_some_and(|i| i.items.iter().any(|x| x.id == *id));
                     if !pending {
-                        return Some((id.clone(), text.clone()));
+                        return Some((id.clone(), text.as_cow().into_owned()));
                     }
                 }
                 Message::Assistant(_) | Message::Notice(_) => {}

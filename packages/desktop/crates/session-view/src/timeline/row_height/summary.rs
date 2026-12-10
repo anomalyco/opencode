@@ -287,12 +287,12 @@ thread_local! {
 
 pub(super) fn cached_markdown_estimate(
     part_gen: Option<NonZeroU64>,
-    body: &str,
+    body: &opencode_kit::model::ProseText,
     col_w_tenths: usize,
     wrap_code: bool,
 ) -> Option<f32> {
     let Some(g) = part_gen else {
-        return estimate_markdown(body, col_w_tenths, wrap_code);
+        return body.with_str(|s| estimate_markdown(s, col_w_tenths, wrap_code));
     };
     let (raw_gen, cfg) = (
         g.get(),
@@ -302,7 +302,7 @@ pub(super) fn cached_markdown_estimate(
     if let Some(hit) = EST_CACHE.with_borrow_mut(|c| c.lookup(idx, raw_gen, cfg, col_w_tenths, wrap_code)) {
         return hit;
     }
-    let summary = scan_markdown_summary(body);
+    let summary = body.with_str(scan_markdown_summary);
     let est = summary.as_ref().and_then(|s| s.eval(col_w_tenths, wrap_code));
     let need_hook = EST_CACHE.with_borrow_mut(|c| c.insert(idx, raw_gen, cfg, est.unwrap_or(0.0), summary));
     if need_hook {

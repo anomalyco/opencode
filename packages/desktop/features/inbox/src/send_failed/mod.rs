@@ -725,7 +725,7 @@ fn fail_send(host: &mut dyn SendFailedHost, id: &str) {
     }
     let t = host.transcripts_mut().entry(sent.session.clone()).or_insert_with(|| Transcript::new(sent.session.clone(), vec![]));
     if !t.messages.iter().any(|m| m.id() == id) {
-        t.messages.push(Message::User { id: id.into(), text: sent.draft.text.clone() });
+        t.messages.push(Message::User { id: id.into(), text: sent.draft.text.clone().into() });
     }
     host.retain_echoes_without(id);
     if !sent.journaled {

@@ -212,15 +212,15 @@ impl super::Pickers {
     fn manage_sections(&self) -> Vec<ManageSection<'_>> {
         let query = self.manage.as_ref().map_or("", |m| m.search.text.as_str()).trim().to_owned();
         let mut models: Vec<&Model> = self.catalog.models.iter()
-            .filter(|m| !m.is_speed)
-            .filter(|m| query.is_empty() || search::score(&query, &[m.group.as_ref(), m.name.as_str(), m.id.as_str()]).is_some())
+            .filter(|m| !m.is_speed())
+            .filter(|m| query.is_empty() || search::score(&query, &[m.group.as_ref(), m.name.as_ref(), m.id()]).is_some())
             .collect();
         models.sort_by(|a, b| host::provider_rank(a).cmp(&host::provider_rank(b)).then_with(|| super::order::newest_first(a, b)));
         let mut groups: Vec<(String, Vec<&Model>)> = Vec::new();
         for m in models {
             match groups.last_mut() {
-                Some((p, list)) if *p == m.provider => list.push(m),
-                _ => groups.push((m.provider.clone(), vec![m])),
+                Some((p, list)) if p.as_str() == m.provider() => list.push(m),
+                _ => groups.push((m.provider().to_owned(), vec![m])),
             }
         }
         let split = opencode_kit::model::split_free_models(groups);
@@ -231,7 +231,7 @@ impl super::Pickers {
             if !managed.contains(&group.category) {
                 sections.push(ManageSection {
                     category: group.category.clone(),
-                    provider_id: group.items[0].provider.clone(),
+                    provider_id: group.items[0].provider().to_owned(),
                     free: false,
                     models: group.items.clone(),
                 });
@@ -243,14 +243,14 @@ impl super::Pickers {
             for mg in split.groups.iter().filter(|g| managed.contains(&g.category)) {
                 sections.push(ManageSection {
                     category: mg.category.clone(),
-                    provider_id: mg.items[0].provider.clone(),
+                    provider_id: mg.items[0].provider().to_owned(),
                     free: false,
                     models: mg.items.clone(),
                 });
             }
         }
         if let Some(free) = split.free {
-            let provider_id = free.items[0].provider.clone();
+            let provider_id = free.items[0].provider().to_owned();
             sections.push(ManageSection {
                 category: free.category,
                 provider_id,
@@ -324,7 +324,7 @@ pub fn layer<S: PickerHost>(s: &S, p: &Pal) -> Vec<El> {
             // `packages/app/src/providers/models/manage.tsx:34-40`: toggling a section's visibility
             // scopes strictly to that provider's paid (`free == false`) or free (`free == true`) models.
             let keys = pk.catalog.models.iter()
-                .filter(|x| !x.is_speed && x.provider == sec.provider_id && x.free == sec.free)
+                .filter(|x| !x.is_speed() && x.provider() == sec.provider_id && x.free() == sec.free)
                 .map(|x| x.key.to_string())
                 .collect();
             (menu.active, keys)
@@ -501,7 +501,7 @@ fn rows<S: PickerHost>(s: &S, p: &Pal, models: &[&Model]) -> El {
         let r = row()
             .key(format!("manage-{key}"))
             .role("switch")
-            .label(m.name.clone())
+            .label(m.name.to_string())
             .w_full()
             .h(36.0)
             .px(8.0)
@@ -527,7 +527,7 @@ fn rows<S: PickerHost>(s: &S, p: &Pal, models: &[&Model]) -> El {
                 }
                 s.pickers_mut().set_shown(vec![press.clone()], !shown);
             })
-            .child(text(m.name.clone()).font(UI_MED).color(p.text).grow(1.0).shrink().min_w(0.0).truncate())
+            .child(text(m.name.to_string()).font(UI_MED).color(p.text).grow(1.0).shrink().min_w(0.0).truncate())
             .child(switch::<S>(p, "switch", shown, move |s: &mut S| {
                 if consume_manage_paint_click(s) {
                     return;

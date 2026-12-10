@@ -12,7 +12,7 @@ use super::{RowContent, RowSpec};
 
 pub(super) use text_scan::{
     FLAG_FENCE, FLAG_IMG, FLAG_INDENT_FENCE, FLAG_LINK, FLAG_MATH, FLAG_MERMAID, FLAG_PIPE,
-    FLAG_SES, FLAG_TICK, FLAG_UI, FLAG_VIDEO, TextScan, text_scan, text_scan_prefix,
+    FLAG_SES, FLAG_TICK, FLAG_UI, FLAG_VIDEO, TextScan, text_scan, text_scan_prefix, text_scan_prose,
 };
 
 /// Minimum column width (pt) below which cold estimation bails out rather than clamping upward.
@@ -206,7 +206,7 @@ fn shape_inner<S: TimelineHost>(s: &S, t: &Transcript, r: &RowSpec, layout: u64,
         if s.user_glow_at(id).is_some()
             || !opencode_kit::model::user_comments(id).is_empty()
             || !opencode_kit::mention::user_mentions(id).is_empty()
-            || text.contains("ses_")
+            || text.may_have_session_id()
         {
             return None;
         }
@@ -217,21 +217,28 @@ fn shape_inner<S: TimelineHost>(s: &S, t: &Transcript, r: &RowSpec, layout: u64,
         }
         let open = prompt_state == Some(crate::disclosure::Disclosure::Open);
         let fold_user = s.fold_user_messages();
+        let user_md = crate::user_markdown::enabled();
+        let quotes = quote_open_stamp(expanded, id)?;
         // `fold::is_past` only selects the click-to-collapse scroll anchor (`fold::toggle`),
         // never rendered height; `row_build` still keys its row memo on it.
-        let viewport = if fold_user && crate::fold::needs_viewport(text) {
-            crate::fold::viewport_for(s, &t.session, text)
+        let (viewport, md_shape) = if fold_user || user_md {
+            let text_cow = text.as_cow();
+            let viewport = if fold_user && crate::fold::needs_viewport(&text_cow) {
+                crate::fold::viewport_for(s, &t.session, &text_cow)
+            } else {
+                crate::fold::default_viewport()
+            };
+            let md_shape = (user_md && crate::user_markdown::has_markdown(&text_cow)).then(|| {
+                let math_v = if text.may_have_math() { record_math_read(); rune_kit::math::version(&r.key) } else { 0 };
+                (super::group_hash::code_wrap_stamp(s.code_wrap_overrides(), &r.key), s.diagrams().hidden_in(&text_cow), s.media_store().markdown.version(), math_v)
+            });
+            (viewport, md_shape)
         } else {
-            crate::fold::default_viewport()
+            (crate::fold::default_viewport(), None)
         };
-        let quotes = quote_open_stamp(expanded, id)?;
         let mut h = DefaultHasher::new();
-        let md_shape = crate::user_markdown::active_on(text).then(|| {
-            let math_v = if rune_kit::math::may_have_math(text) { record_math_read(); rune_kit::math::version(&r.key) } else { 0 };
-            (super::group_hash::code_wrap_stamp(s.code_wrap_overrides(), &r.key), s.diagrams().hidden_in(text), s.media_store().markdown.version(), math_v)
-        });
         (
-            layout, &t.session, &r.key, id.as_str(), text.as_str(),
+            layout, &t.session, &r.key, id.as_str(), text,
             [*above, *below, fold_user, open, s.assistive()],
             [top.to_bits(), viewport.to_bits()],
             quotes, s.user_status_version(id), md_shape,
@@ -248,9 +255,9 @@ fn shape_inner<S: TimelineHost>(s: &S, t: &Transcript, r: &RowSpec, layout: u64,
         if is_turn_text_settling(s, t, *message) { return None; }
     }
     let Part::Text { text: body } = a.parts.get(*part)? else { return None };
-    let scan = text_scan(a.part_gen(*part), t.text_append_proof(*message, *part), body, false);
+    let scan = text_scan_prose(a.part_gen(*part), t.text_append_proof(*message, *part), body, false);
     let mut h = DefaultHasher::new();
-    let hidden_diagram = scan.has(FLAG_FENCE).then(|| s.diagrams().hidden_in(body)).flatten();
+    let hidden_diagram = scan.has(FLAG_FENCE).then(|| body.with_str(|b| s.diagrams().hidden_in(b))).flatten();
     (layout, &t.session, &r.key, &a.id, part, scan.hash, body.len(), pt.to_bits(),
         hidden_diagram, s.expanded().stamp(&r.key)).hash(&mut h);
     // Same row-local keys as the Markdown element memo, without sorting/copying strings.
@@ -319,7 +326,7 @@ pub(super) fn estimate<S: TimelineHost>(
     if !col_w.is_finite() || col_w < MIN_ESTIMATE_COL_W { return None; }
     match &r.content {
         RowContent::User { message, .. } => match t.messages.get(*message)? {
-            Message::User { id, text, .. } => estimate_user(id, text, col_w, fold_user),
+            Message::User { id, text, .. } => text.with_str(|t_str| estimate_user(id, t_str, col_w, fold_user)),
             _ => None,
         },
         RowContent::TurnText { message, part, live: false, .. } => {

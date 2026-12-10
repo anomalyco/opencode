@@ -587,7 +587,7 @@ fn sign_in_model(host: &dyn ConnectHost, provider: &str) -> Option<crate::dialog
     let model = crate::steps::connection_groups(host, provider)
         .into_iter()
         .flat_map(|(_, models)| models)
-        .find(|m| m.provider == provider && m.id == model_id)?;
+        .find(|m| m.provider() == provider && m.id() == model_id)?;
     let variant = model.variants.iter().any(|v| v == preset_variant).then(|| preset_variant.to_owned());
     Some(crate::dialog::ModelChoice { key: model.key.into_string(), variant })
 }

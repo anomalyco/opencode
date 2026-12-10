@@ -25,8 +25,8 @@ use super::lenient::{
 };
 use crate::model::{
     Assistant, AssistantCold, Attachment, Message, ModelRef, OptTimestamp, PackedTokens, Part,
-    ReasoningText, Retry, StepError, TextPhase, Tokens, ToolPayload, ToolStatus, intern_agent,
-    intern_model, parse_attachment, shrink_string_slack,
+    ProseText, ReasoningText, Retry, StepError, TextPhase, Tokens, ToolPayload, ToolStatus,
+    intern_agent, intern_model, parse_attachment,
 };
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -254,7 +254,7 @@ map_visitor!('de, PartItem, PartItem(None), |map| {
         }
     }
     match ty.as_deref() {
-        Some("text") => Ok(PartItem(Some((Part::Text { text: text.unwrap_or_default() }, phase)))),
+        Some("text") => Ok(PartItem(Some((Part::Text { text: ProseText::live(text.unwrap_or_default()) }, phase)))),
         Some("reasoning") => {
             let completed = OptTimestamp::from_option(time.completed);
             let raw = text.unwrap_or_default();
@@ -544,7 +544,7 @@ impl<'de> Visitor<'de> for EnvVisitor {
                 if completed.is_some() {
                     for p in &mut parts {
                         match p {
-                            Part::Text { text } => shrink_string_slack(text),
+                            Part::Text { text } => text.settle(),
                             Part::Reasoning { text, .. } => text.settle(),
                             Part::Tool(_) => {}
                         }
@@ -675,6 +675,12 @@ fn decode_data_seq<'de, A: SeqAccess<'de>>(mut seq: A) -> Result<(Vec<Message>, 
     stubs.shrink_to_fit();
     items.sort_by(|a, b| (a.0, a.1.as_deref()).cmp(&(b.0, b.1.as_deref())));
     let mut messages: Vec<Message> = items.into_iter().map(|(_, _, m)| m).collect();
+    let last = messages.len().saturating_sub(1);
+    for (idx, m) in messages.iter_mut().enumerate() {
+        if idx < last && let Message::User { text, .. } = m {
+            text.settle();
+        }
+    }
     messages.shrink_to_fit();
     Ok((messages, stubs))
 }

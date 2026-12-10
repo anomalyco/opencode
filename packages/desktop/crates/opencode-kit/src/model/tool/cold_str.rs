@@ -1,4 +1,4 @@
-//! Compact on-demand zstd/deflate string storage for settled [`super::ToolPayload`] and [`crate::model::ReasoningText`] fields.
+//! Compact on-demand zstd/deflate string storage for settled [`super::ToolPayload`], [`crate::model::ReasoningText`], and [`crate::model::ProseText`] fields.
 //!
 //! Settled strings (`>= 2048 B`) that shrink below `7/8` of their raw length are compressed once
 //! (`zstd -1` on native via thread-local contexts, `flate2` fast deflate on `wasm32`, matching
@@ -253,6 +253,15 @@ impl ColdStr {
             debug_assert!(decoded.is_some(), "ColdStr decompression failed");
             let s = decoded.unwrap_or_default();
             *self = if s.is_empty() { Self::Empty } else { Self::Plain(Arc::from(s)) };
+        }
+    }
+
+    #[inline]
+    pub(crate) fn as_plain_str(&self) -> Option<&str> {
+        match self {
+            Self::Empty => Some(""),
+            Self::Plain(s) | Self::Incompressible(s) => Some(s),
+            Self::Compressed { .. } => None,
         }
     }
 

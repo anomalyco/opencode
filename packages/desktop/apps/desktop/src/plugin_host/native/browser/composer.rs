@@ -139,14 +139,14 @@ impl binding::Service for ComposerServiceHost {
                 .catalog
                 .models
                 .iter()
-                .find(|m| m.provider == sel.model.provider && m.id == sel.model.id);
+                .find(|m| m.provider() == sel.model.provider && m.id() == sel.model.id);
             let out = found.map(|m| {
                 let variant = (!sel.model.variant.is_empty() && sel.model.variant != "default")
                     .then(|| sel.model.variant.clone());
                 spec::ComposerModel {
-                    provider_id: m.provider.clone(),
-                    model_id: m.id.clone(),
-                    name: m.name.clone(),
+                    provider_id: m.provider().to_owned(),
+                    model_id: m.id().to_owned(),
+                    name: m.name.to_string(),
                     variant,
                 }
             });
@@ -198,7 +198,7 @@ impl binding::Service for ComposerServiceHost {
     ) -> JsResult<()> {
         composer_later("Composer.SetModel", move |s, tx| {
             use crate::pickers::{Effort, PickerHost as _};
-            if !s.composer_ext.pickers.catalog.models.iter().any(|m| m.provider == provider_id && m.id == model_id) {
+            if !s.composer_ext.pickers.catalog.models.iter().any(|m| m.provider() == provider_id && m.id() == model_id) {
                 return;
             }
             tx.instant();
@@ -304,7 +304,7 @@ impl binding::Service for ComposerServiceHost {
                 .catalog
                 .models
                 .iter()
-                .find(|m| m.provider == selection.model.provider && m.id == selection.model.id)
+                .find(|m| m.provider() == selection.model.provider && m.id() == selection.model.id)
             else {
                 return Ok(false);
             };

@@ -23,7 +23,7 @@ pub fn messages() -> Vec<Message> {
             vec![],
             ToolPayload::new("shell", json!({ "command": "git log --oneline -5" }), json!({ "output": LOG })),
         ),
-        Part::Text { text: format!("I'm building three things for you to run in your terminal.\n\n{answer}") },
+        Part::Text { text: format!("I'm building three things for you to run in your terminal.\n\n{answer}").into() },
     ];
     let thinking = vec![Part::Reasoning { text: "Waiting on the builds".into(), started: 0, completed: None.into() }];
     vec![

@@ -348,18 +348,20 @@ fn copy_rows(s: &dyn FindHost, current: &str, key: &CopyKey, copying: Copying, l
                     let Part::Text { text } = part else { continue };
                     let n = texts;
                     texts += 1;
-                    if text.trim().is_empty() && !(last_reply == Some(done) && pi + 1 == a.parts.len()) {
+                    if text.is_blank() && !(last_reply == Some(done) && pi + 1 == a.parts.len()) {
                         continue;
                     }
-                    let kind = if outlines && (text.contains("```ui") || text.contains("~~~ui")) { Kind::Outline } else { Kind::Reply };
-                    push(&mut next, &mut hash, &a.id, n, kind, text);
+                    let text_cow = text.as_cow();
+                    let kind = if outlines && text.may_have_fence() && (text_cow.contains("```ui") || text_cow.contains("~~~ui")) { Kind::Outline } else { Kind::Reply };
+                    push(&mut next, &mut hash, &a.id, n, kind, &text_cow);
                 }
             }
-            Message::User { id, text } if !text.trim().is_empty() || !opencode_kit::model::user_comments(id).is_empty() => {
-                if user_md && session_view::user_markdown::has_markdown(text) {
-                    push(&mut next, &mut hash, id, 0, Kind::UserMarkdown, text);
+            Message::User { id, text } if !text.is_blank() || !opencode_kit::model::user_comments(id).is_empty() => {
+                let text_cow = text.as_cow();
+                if user_md && session_view::user_markdown::has_markdown(&text_cow) {
+                    push(&mut next, &mut hash, id, 0, Kind::UserMarkdown, &text_cow);
                 } else {
-                    let shown = s.bubble_text(id, text);
+                    let shown = s.bubble_text(id, &text_cow);
                     push(&mut next, &mut hash, id, 0, Kind::Bubble, &shown);
                 }
             }

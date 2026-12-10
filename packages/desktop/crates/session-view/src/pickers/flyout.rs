@@ -189,7 +189,7 @@ fn details(p: &Pal, model: &super::Model, context: u64) -> El {
         "pdf" => opencode_i18n::t!("model.details.input.pdf"),
         "audio" => opencode_i18n::t!("model.details.input.audio"),
         _ => opencode_i18n::t!("model.details.input.video"),
-    }).chain(model.tools.then(|| opencode_i18n::t!("model.details.tools"))).collect();
+    }).chain(model.tools().then(|| opencode_i18n::t!("model.details.tools"))).collect();
     // `select-dialog.css:229-231` (`padding: 2px` on `[data-scrollable]`) + `details.tsx:151` (`px-3 py-2`).
     col().key("effort-details").w_full().px(12.0 + MENU.inset).py(8.0)
         .child(text(summary).key("summary").font(STATS).color(p.muted).wrap())

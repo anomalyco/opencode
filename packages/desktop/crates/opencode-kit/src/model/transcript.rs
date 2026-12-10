@@ -197,9 +197,12 @@ impl Transcript {
                             Part::Text { text: f } => {
                                 let ord = text_ord;
                                 text_ord += 1;
-                                if let Some(Part::Text { text: o }) = shown && o.starts_with(f.as_str()) {
+                                if let Some(Part::Text { text: o }) = shown && o.starts_with_prose(f) {
                                     if both_open { keep_streaming.push((true, ord)); }
-                                    if o.len() > f.len() { *f = o.clone(); return true; }
+                                    let mut changed = false;
+                                    if o.len() > f.len() { *f = o.clone(); changed = true; }
+                                    f.ensure_live();
+                                    return changed;
                                 }
                                 false
                             }
@@ -349,7 +352,13 @@ impl Transcript {
                 set_user_created(&id, d["time"]["created"].as_i64().unwrap_or(now));
                 let text = s(&d["text"]);
                 crate::mention::record(&id, &text, d);
-                self.messages.push(Message::User { id, text });
+                for prev in self.messages.iter_mut().rev() {
+                    if let Message::User { text: prev_text, .. } = prev {
+                        prev_text.settle();
+                        break;
+                    }
+                }
+                self.messages.push(Message::User { id, text: super::ProseText::live(text) });
                 Some(at)
             }
             "session.shell.started" => {
@@ -465,7 +474,12 @@ impl Transcript {
                     if ending { a.shrink_settled(); }
                     if a.take_retry().is_some() { low = Some(low.map_or(idx, |l| l.min(idx))); }
                 }
-                if ending { shrink_messages_slack(&mut self.messages, 8); }
+                if ending {
+                    if let Some(Message::User { text, .. }) = self.messages.iter_mut().rev().find(|m| matches!(m, Message::User { .. })) {
+                        text.settle();
+                    }
+                    shrink_messages_slack(&mut self.messages, 8);
+                }
                 low
             }
             ty if notice::is_notice_event(ty) => {
@@ -549,10 +563,9 @@ impl Transcript {
                     a.parts.update(k, |part| match part {
                         Part::Text { text } => {
                             if let Some(f) = full {
-                                text.clear();
-                                text.push_str(f);
+                                text.replace_live(f.to_owned());
                             }
-                            super::shrink_string_slack(text);
+                            text.shrink_live_slack();
                             final_len = text.len();
                         }
                         Part::Reasoning { text, completed, .. } => {
@@ -579,7 +592,7 @@ impl Transcript {
                     let f = full?;
                     let idx = a.parts.len();
                     let part = if want_text {
-                        Part::Text { text: f.to_owned() }
+                        Part::Text { text: super::ProseText::live(f.to_owned()) }
                     } else {
                         Part::Reasoning {
                             text: super::ReasoningText::settled(f),
@@ -693,9 +706,13 @@ impl Transcript {
     }
 }
 
-fn new_stream_part(is_text: bool, mut text: String, started: i64, completed: OptTimestamp) -> Part {
+fn new_stream_part(is_text: bool, text: String, started: i64, completed: OptTimestamp) -> Part {
     if is_text {
-        if completed.is_some() { super::shrink_string_slack(&mut text); }
+        let text = if completed.is_some() {
+            super::ProseText::settled(&text)
+        } else {
+            super::ProseText::live(text)
+        };
         Part::Text { text }
     } else {
         let text = if completed.is_some() {

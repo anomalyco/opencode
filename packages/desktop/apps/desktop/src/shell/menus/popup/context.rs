@@ -58,17 +58,16 @@ pub(crate) fn message_role_and_text(s: &App, session: &str, message_id: &str) ->
         for msg in &t.messages {
             match msg {
                 opencode_kit::model::Message::User { id, text } if id == message_id => {
-                    return Some(("user", text.clone()));
+                    return Some(("user", text.as_cow().into_owned()));
                 }
                 opencode_kit::model::Message::Assistant(a) if a.id == message_id => {
-                    let body: Vec<&str> = a
+                    let body: Vec<String> = a
                         .parts
                         .iter()
                         .filter_map(|p| match p {
-                            opencode_kit::model::Part::Text { text } => Some(text.trim()),
+                            opencode_kit::model::Part::Text { text } if !text.is_blank() => Some(text.with_str(|s| s.trim().to_owned())),
                             _ => None,
                         })
-                        .filter(|t| !t.is_empty())
                         .collect();
                     return Some(("assistant", body.join("\n\n")));
                 }

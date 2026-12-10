@@ -58,8 +58,8 @@ fn maker_icon(p: &Pal, pk: &crate::pickers::Pickers, model: &Model) -> El {
     // wore Claude's logo beside a Fable 5 wearing Anthropic's. Every model it serves is
     // Anthropic's. Desktop's `makerOf` has the same gap, which is plainly a bug: the icon is the
     // maker's "so a model looks the same whichever provider serves it".
-    let glyph = maker_of(&model.id, fam)
-        .or_else(|| (model.provider == "claude-agent").then_some("anthropic"))
+    let glyph = maker_of(model.id(), fam)
+        .or_else(|| (model.provider() == "claude-agent").then_some("anthropic"))
         .and_then(|maker| opencode_ui::provider_mark::icon_for(maker, None, None))
         .unwrap_or_else(|| opencode_ui::provider_mark::mark(&model.key));
     el().key("preset-icon")
@@ -104,7 +104,7 @@ pub fn trigger<S: PickerHost>(s: &S, p: &Pal, chevron: bool) -> El {
     let item = current_model(s);
     let pk = s.pickers();
     let name = item
-        .map(|m| m.name.clone())
+        .map(|m| m.name.to_string())
         .unwrap_or_else(|| opencode_i18n::t!("dialog.model.select.title").to_owned());
     let mut words = row().key("preset-trigger-words").shrink().min_w(0.0).gap(6.0).center_y();
     words = words.child(text(name).key("model-name").font(BUTTON).color(p.muted).shrink().truncate_fade());
@@ -157,7 +157,7 @@ pub fn trigger_label_w<S: PickerHost>(s: &S, measure: impl Fn(&str) -> f32) -> [
     let cur = current_preset(s);
     let item = current_model(s);
     let name = item
-        .map(|m| m.name.as_str())
+        .map(|m| m.name.as_ref())
         .unwrap_or_else(|| opencode_i18n::t!("dialog.model.select.title"));
     let mut w = measure(name);
     if item.is_some() {

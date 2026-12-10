@@ -80,7 +80,7 @@ fn walk_trailing_thoughts_indexed<'a>(
         let mut ordinal = None;
         for (pi, part) in a.parts.iter().enumerate().rev() {
             match part {
-                Part::Text { text } if text.trim().is_empty() => {}
+                Part::Text { text } if text.is_blank() => {}
                 Part::Reasoning { text, completed, .. } => {
                     let ord = ordinal.get_or_insert_with(|| a.parts.iter().filter(|p| matches!(p, Part::Reasoning { .. })).count());
                     *ord = ord.saturating_sub(1);

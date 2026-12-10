@@ -564,7 +564,7 @@ impl TranscriptAccumulator {
         seen_bytes: &mut HashSet<usize>,
     ) -> usize {
         match msg {
-            Message::User { id, text } => id.capacity().saturating_add(text.capacity()),
+            Message::User { id, text } => id.capacity().saturating_add(text.resident_bytes_dedup(seen_bytes)),
             Message::Assistant(a) => self.bridge_assistant_bytes(a, seen_bytes),
             Message::Note { id, text, step, .. } => id
                 .capacity()
@@ -616,7 +616,7 @@ impl TranscriptAccumulator {
         for msg in messages {
             match msg {
                 Message::User { id, text } => {
-                    self.add_overhead(id.capacity().saturating_add(text.capacity()));
+                    self.add_overhead(id.capacity().saturating_add(text.resident_bytes_dedup(seen_bytes)));
                 }
                 Message::Assistant(a) => self.walk_assistant(a, bucket, seen_bytes),
                 Message::Note { id, text, step, .. } => {
@@ -642,7 +642,7 @@ impl TranscriptAccumulator {
         self.add_overhead(assistant_base_bytes(a, seen_bytes));
         for part in &a.parts {
             match part {
-                Part::Text { text } => self.add_overhead(text.capacity()),
+                Part::Text { text } => self.add_overhead(text.resident_bytes_dedup(seen_bytes)),
                 Part::Reasoning { text, .. } => self.add_overhead(text.resident_bytes_dedup(seen_bytes)),
                 Part::Tool(tool) => {
                     self.add_overhead(tool_part_overhead_bytes(tool, seen_bytes));
@@ -689,7 +689,7 @@ impl TranscriptAccumulator {
         let mut total = assistant_base_bytes(a, seen_bytes);
         for part in &a.parts {
             total = total.saturating_add(match part {
-                Part::Text { text } => text.capacity(),
+                Part::Text { text } => text.resident_bytes_dedup(seen_bytes),
                 Part::Reasoning { text, .. } => text.resident_bytes_dedup(seen_bytes),
                 Part::Tool(tool) => {
                     let overhead = tool_part_overhead_bytes(tool, seen_bytes);

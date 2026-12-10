@@ -64,10 +64,10 @@ pub(super) fn model_badge_stamp_for(s: &App, provider: &str, model_id: &str) -> 
     }
     super::header::plugins::with_colon_key(provider, model_id, |key| {
         let model = s.composer_ext.pickers.catalog_untracked().models.find_key(key)?;
-        let left = (!model.free)
+        let left = (!model.free())
             .then(|| s.model_budget_left(key).map(f64::to_bits))
             .flatten();
-        Some((model.free, left))
+        Some((model.free(), left))
     })
 }
 
@@ -83,7 +83,7 @@ pub(super) fn selected_model_badge(s: &App) -> Option<(u64, Option<u64>, bool)> 
         return None;
     }
     super::header::plugins::with_colon_key(&model.provider, &model.id, |key| {
-        let free = s.composer_ext.pickers.catalog_untracked().models.find_key(key)?.free;
+        let free = s.composer_ext.pickers.catalog_untracked().models.find_key(key)?.free();
         let left = (!free)
             .then(|| s.model_budget_left(key).map(f64::to_bits))
             .flatten();

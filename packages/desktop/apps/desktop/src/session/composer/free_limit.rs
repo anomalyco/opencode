@@ -298,16 +298,11 @@ fn scene(s: &mut App, reset_at: Option<i64>) {
     crate::scenes::open_scene(s);
     // Keep only a free OpenCode model so `has_paid_provider()` stays false in the scene.
     s.composer_ext.pickers.catalog.set_provider_order(vec!["opencode".into()]);
-    s.composer_ext.pickers.catalog.set_models(vec![crate::pickers::Model {
-        key: "opencode:big-pickle".into(),
-        id: "big-pickle".into(),
-        provider: "opencode".into(),
-        group: "OpenCode".into(),
-        name: "Big Pickle".into(),
-        free: true,
-        tools: true,
-        ..Default::default()
-    }]);
+    s.composer_ext.pickers.catalog.set_models(vec![
+        crate::pickers::Model::new("opencode", "big-pickle", "OpenCode", "Big Pickle")
+            .with_free(true)
+            .with_tools(true),
+    ]);
     dispatch(s, Event::Seed(State::Active { reset_at }));
 }
 

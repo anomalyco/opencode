@@ -456,7 +456,7 @@ fn last_tool(host: &dyn AgentRowsHost, child: &str, from: Option<i64>) -> Option
 pub(crate) fn answer(host: &dyn AgentRowsHost, child: &str, from: Option<i64>, to: Option<i64>) -> Option<String> {
     steps_of(host, child, from, to).find_map(|a| {
         a.parts.iter().rev().find_map(|p| match p {
-            Part::Text { text } => first_line(text),
+            Part::Text { text } => text.with_str(first_line),
             _ => None,
         })
     })

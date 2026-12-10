@@ -214,7 +214,7 @@ fn scene_browser_new_tab_links(s: &mut App) {
     if let Some(sid) = s.active_session_id().map(str::to_owned)
         && let Some(t) = s.transcripts.get_mut(&sid)
     {
-        let text = "Here are the session links:\n- https://github.com/anomalyco/opencode/pull/67580\n- https://github.com/anomalyco/opencode/pull/67581\n- https://github.com/anomalyco/opencode/pull/67542\n- https://github.com/anomalyco/opencode/pull/67100\n- [Design doc](https://opncd.ai/s/abc123)\n- http://0.0.0.0:3000/dashboard\n- https://pr-42.opencode-preview.vercel.app".to_owned();
+        let text = "Here are the session links:\n- https://github.com/anomalyco/opencode/pull/67580\n- https://github.com/anomalyco/opencode/pull/67581\n- https://github.com/anomalyco/opencode/pull/67542\n- https://github.com/anomalyco/opencode/pull/67100\n- [Design doc](https://opncd.ai/s/abc123)\n- http://0.0.0.0:3000/dashboard\n- https://pr-42.opencode-preview.vercel.app".into();
         let parts = vec![Part::Text { text }].into();
         t.messages.push(Message::Assistant(Assistant { id: "msg_bntl_a1".into(), completed: Some(1).into(), parts, ..Default::default() }));
     }

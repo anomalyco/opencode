@@ -585,7 +585,7 @@ fn hear(app: &App, ty: &str, data: &Value, sid: &str) -> Option<Heard> {
 fn first_sentence(app: &App, sid: &str) -> Option<String> {
     let text = app.transcripts.get(sid)?.messages.iter().rev().find_map(|m| match m {
         Message::Assistant(a) => a.parts.iter().find_map(|p| match p {
-            Part::Text { text } if !text.trim().is_empty() => Some(text.as_str()),
+            Part::Text { text } if !text.is_blank() => Some(text.as_cow()),
             _ => None,
         }),
         _ => None,

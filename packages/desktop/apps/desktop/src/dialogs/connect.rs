@@ -157,7 +157,7 @@ impl ConnectHost for App {
             self.new_session(tx);
         }
         let scope = scope.map(str::to_owned).unwrap_or_else(|| crate::pickers::PickerHost::picker_scope(self));
-        pick_model(self, scope, key, m.provider, m.id, variant.unwrap_or_default().to_owned());
+        pick_model(self, scope, key, m.provider().to_owned(), m.id().to_owned(), variant.unwrap_or_default().to_owned());
     }
 
     fn before_dialog_open(&mut self) {
@@ -316,17 +316,10 @@ mod scenes {
     }
 
     fn scene_model(provider: &str, group: &str, id: &str, name: &str, free: bool, latest: bool) -> crate::pickers::Model {
-        crate::pickers::Model {
-            key: format!("{provider}:{id}").into_boxed_str(),
-            id: id.into(),
-            provider: provider.into(),
-            group: group.into(),
-            name: name.into(),
-            free,
-            latest,
-            tools: true,
-            ..Default::default()
-        }
+        crate::pickers::Model::new(provider, id, group, name)
+            .with_free(free)
+            .with_latest(latest)
+            .with_tools(true)
     }
 
     fn preview_usage_limit(s: &mut App, workspace: bool, status: super::CopyStatus) {
@@ -337,7 +330,7 @@ mod scenes {
     /// 25 models from Drive, the first of them picked.
     fn long_models(s: &mut App) {
         s.composer_ext.pickers.catalog.mutate_models(|models| {
-            models.retain(|m| m.provider != "drive");
+            models.retain(|m| m.provider() != "drive");
             models.extend((1..=25).map(|i| scene_model("drive", "Drive", &format!("model-{i}"), &format!("Drive Model {i}"), false, false)));
         });
         super::preview_step(s, "drive", Step::Models);
@@ -345,7 +338,7 @@ mod scenes {
 
     /// Single-provider models scene: keeps live Drive models when present, or seeds sample ones for fixture runs.
     fn single_models(s: &mut App) {
-        if !s.composer_ext.pickers.catalog.models.iter().any(|m| m.provider == "drive") {
+        if !s.composer_ext.pickers.catalog.models.iter().any(|m| m.provider() == "drive") {
             s.composer_ext.pickers.catalog.mutate_models(|models| {
                 models.extend([
                     scene_model("drive", "Drive", "simulated", "Drive Simulated", false, false),

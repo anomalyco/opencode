@@ -251,8 +251,27 @@ pub(crate) fn prose_bottom_trim(body: &str) -> f32 {
 /// (`timeline-next.css:425-428`, `text-box: trim-both text`), so `whole_rows()` rounds the
 /// trimmed height just as Blink + TanStack Virtual (`virtualizer.tsx:369`) do; the footer under
 /// it moves down by the same trim (`parts::footer_top`), which its tail's room counts.
+/// Like [`prose_top_inset`], reading [`opencode_kit::model::ProseText::top_kind`] in O(1) with
+/// zero decompression on settled prose.
+pub(crate) fn prose_top_inset_prose(body: &opencode_kit::model::ProseText) -> f32 {
+    use opencode_kit::model::ProseTopKind;
+    let style = match body.top_kind() {
+        ProseTopKind::Fence => return 0.0,
+        ProseTopKind::Body => crate::style::md_font(true),
+        ProseTopKind::H1 => crate::style::md_headings()[0],
+        ProseTopKind::H2 => crate::style::md_headings()[1],
+        ProseTopKind::H3 => crate::style::md_headings()[2],
+        ProseTopKind::H4 => crate::style::md_headings()[3],
+    };
+    line_insets(style).0
+}
+
 fn prose(body: &str) -> Edges {
     edges(Who::Agent, Item::Prose, 0.0).with_top(prose_top_inset(body))
+}
+
+fn prose_edges(body: &opencode_kit::model::ProseText) -> Edges {
+    edges(Who::Agent, Item::Prose, 0.0).with_top(prose_top_inset_prose(body))
 }
 
 /// Block `b`'s place in the rhythm, which its row keeps from the fold that made it
@@ -260,7 +279,7 @@ fn prose(body: &str) -> Edges {
 pub fn block_edges(b: &Block, tiles: bool) -> Edges {
     let part = edges(Who::Agent, Item::Line, LINE_INSET).with_flag(FLAG_ASSISTANT_PART);
     match b {
-        Block::Text { body, .. } => prose(body),
+        Block::Text { body, .. } => prose_edges(body),
         // Work reporting back starts a block of its own, which the reply continues; with
         // Timeline icon tiles enabled, tiled shell reports stay on the unified tile pitch.
         Block::Events { steps, .. } => {
@@ -335,7 +354,7 @@ fn edges_of(t: &Transcript, tiles: bool, row: &RowContent) -> Option<Edges> {
         RowContent::Error { .. } => edges(Who::Agent, Item::Line, 0.0),
         RowContent::TurnText { message, part, .. } => match &t.messages[*message] {
             Message::Assistant(a) => match a.parts.get(*part) {
-                Some(Part::Text { text }) => prose(text),
+                Some(Part::Text { text }) => prose_edges(text),
                 _ => prose(""),
             },
             _ => prose(""),

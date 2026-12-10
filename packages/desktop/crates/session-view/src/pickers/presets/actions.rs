@@ -49,8 +49,8 @@ pub fn apply_preset<S: PickerHost>(s: &mut S, preset: &Preset) {
     }
     let mut selected = s.selection();
     let Some(m) = s.pickers().catalog.models.find_key(&target_key).cloned() else { return };
-    selected.model.provider = m.provider;
-    selected.model.id = m.id;
+    selected.model.provider = m.provider().to_owned();
+    selected.model.id = m.id().to_owned();
     selected.model.variant = variant;
     selected.effort = Effort::Chosen;
     s.pickers_mut().prefs.picked(&std_key);
@@ -222,8 +222,8 @@ pub fn next_provider<S: PickerHost>(s: &mut S) {
             .filter(|sp| pk.speeds_for(&target.key).iter().any(|x| x.id == **sp))
             .cloned();
         let next = Preset {
-            provider_id: target.provider.clone(),
-            model_id: target.id.clone(),
+            provider_id: target.provider().to_owned(),
+            model_id: target.id().to_owned(),
             variant,
             speed,
         };
