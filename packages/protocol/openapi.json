@@ -21285,9 +21285,6 @@
               "opencode_api": {
                 "type": "boolean"
               },
-              "mcp_skills": {
-                "type": "boolean"
-              },
               "compaction_jobs": {
                 "type": "boolean"
               },
