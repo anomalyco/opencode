@@ -91,15 +91,14 @@ fn open(s: &mut App, tx: &mut Play<App>) {
     let v = *s.fixture_run.variant;
     s.settings.smooth_timeline = Some(v != 4);
     s.running.remove(CHILD);
-    match v {
-        0 | 4 | 5 => {
-            s.running.insert(CHILD.into());
-        }
-        2 => {
-            let id = sid(s);
-            s.running.insert(id);
-        }
-        _ => {}
+    if matches!(v, 0 | 4 | 5) {
+        s.running.insert(CHILD.into());
+    } else if v == 2 {
+        let id = sid(s);
+        s.running.insert(id);
+    }
+    if matches!(v, 7..=9) {
+        s.fixture_run.fixture["reply"] = json!([]);
     }
     match v {
         3 => {
@@ -117,63 +116,44 @@ fn open(s: &mut App, tx: &mut Play<App>) {
             tx.after(0.4, |s, _| *s.composer = TextEdit::new(LONG));
             tx.after(1.6, |s, tx| send(s, tx));
         }
-        6 => {
-            *s.composer = TextEdit::new(LONG);
-            tx.after(0.8, |s, tx| send(s, tx));
-            tx.after(1.9, |s, tx| {
-                *s.composer = TextEdit::new(STEER);
-                s.submit(false, tx);
-            });
-        }
-        7 => {
-            s.fixture_run.fixture["reply"] = json!([]);
-            *s.composer = TextEdit::new(NEAR_PROMPT);
-            // Settled max is ~1,586 pt; y = 1,376 pt detaches 210 pt above the tail (tail still in overscan).
-            tx.after(0.12, |s, tx| scroll_to_detached(s, tx, 1376.0, false));
-            tx.after(0.65, |s, tx| s.submit(false, tx));
-        }
-        8 => {
-            let id = sid(s);
-            s.fixture_run.fixture["reply"] = json!([]);
-            pad_settled_history(s, &id);
-            *s.composer = TextEdit::new(LONG);
-            // Padded settled max is ~3,660 pt; y = 1,460 pt detaches ~2,200 pt above the culled tail.
-            tx.after(0.12, |s, tx| scroll_to_detached(s, tx, 1460.0, true));
-            tx.after(0.65, |s, tx| send(s, tx));
+        7 | 8 => {
+            let far = v == 8;
+            if far {
+                let id = sid(s);
+                pad_settled_history(s, &id);
+            }
+            *s.composer = TextEdit::new(if far { LONG } else { NEAR_PROMPT });
+            // Detach ~2,200 pt above the padded tail, or ~210 pt above the unpadded tail.
+            let y = if far { 1460.0 } else { 1376.0 };
+            tx.after(0.12, move |s, tx| scroll_to_detached(s, tx, y, far));
+            tx.after(0.65, move |s, tx| if far { send(s, tx) } else { s.submit(false, tx) });
         }
         9 => {
             let id = sid(s);
-            s.fixture_run.fixture["reply"] = json!([]);
             if let Some(t) = s.transcripts.get_mut(&id) {
                 t.messages.truncate(2);
             }
             s.running.insert(id.clone());
             *s.composer = TextEdit::new(STEER_ONE);
             tx.after(0.45, |s, tx| s.submit_mode(SubmitMode::Default, tx));
-            tx.after(1.15, |s, tx| {
-                tx.animated();
-                tx.follow_edge();
-                *s.composer = TextEdit::new(STEER_TWO);
-            });
-            tx.after(1.45, |s, tx| s.submit_mode(SubmitMode::Default, tx));
-            tx.after(2.15, |s, tx| {
-                tx.animated();
-                tx.follow_edge();
-                *s.composer = TextEdit::new(QUEUED_STEER);
-            });
-            tx.after(2.40, |s, tx| s.submit_mode(SubmitMode::Alternate, tx));
+            for (type_at, send_at, text, mode) in [
+                (1.15, 1.45, STEER_TWO, SubmitMode::Default),
+                (2.15, 2.40, QUEUED_STEER, SubmitMode::Alternate),
+            ] {
+                tx.after(type_at, move |s, tx| {
+                    tx.animated();
+                    tx.follow_edge();
+                    *s.composer = TextEdit::new(text);
+                });
+                tx.after(send_at, move |s, tx| s.submit_mode(mode, tx));
+            }
             tx.after(2.90, |s, tx| s.submit_mode(SubmitMode::Alternate, tx));
-            let id_deliver = id;
             tx.after(3.65, move |s, _| {
                 let at = *s.clock;
-                let steers: Vec<(String, String)> = s
-                    .inboxes
-                    .get(&id_deliver)
-                    .map(|i| i.steering().map(|x| (x.id.clone(), x.text.clone())).collect())
-                    .unwrap_or_default();
+                let steers: Vec<_> = s.inboxes.get(&id).into_iter().flat_map(|i| i.steering()).map(|x| (x.id.clone(), x.text.clone())).collect();
                 for (item_id, text) in steers {
-                    s.schedule(at, "session.user.message", json!({ "sessionID": id_deliver, "messageID": item_id, "text": text }));
-                    s.schedule(at + 0.02, "session.inbox.delivered", json!({ "sessionID": id_deliver, "inboxID": item_id }));
+                    s.schedule(at, "session.user.message", json!({ "sessionID": id, "messageID": item_id, "text": text }));
+                    s.schedule(at + 0.02, "session.inbox.delivered", json!({ "sessionID": id, "inboxID": item_id }));
                 }
                 s.wake_at_playback();
             });
@@ -181,6 +161,9 @@ fn open(s: &mut App, tx: &mut Play<App>) {
         _ => {
             *s.composer = TextEdit::new(LONG);
             tx.after(0.8, |s, tx| send(s, tx));
+            if v == 6 {
+                tx.after(1.9, |s, tx| crate::stories::prompt(s, STEER, false, tx));
+            }
         }
     }
 }

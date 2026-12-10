@@ -67,18 +67,22 @@ impl Script<'_> {
     }
 
     /// Typed into the composer at a person's pace: uneven keystrokes, a beat after a comma.
-    fn type_text(&mut self, text: &str) {
+    fn type_and_send(&mut self, text: &str, pause: f64) {
         for c in text.chars() {
             let gap = 0.045 + self.rand() * 0.06 + if matches!(c, ',' | '.') { 0.22 } else if c == ' ' { self.rand() * 0.05 } else { 0.0 };
             self.wait(gap);
             self.ev("demo.type", json!({ "text": c.to_string() }));
         }
+        self.wait(pause);
+        self.ev("demo.send", json!({}));
     }
 
-    fn step(&mut self) -> String {
+    fn step(&mut self, before: f64, after: f64) -> String {
+        self.wait(before);
         self.steps += 1;
         let id = self.ids.message(self.steps);
         self.ev("session.step.started", json!({ "assistantMessageID": id, "agent": "build", "model": { "id": "claude-opus-5-5", "providerID": "anthropic", "variant": "high" } }));
+        self.wait(after);
         id
     }
 
@@ -89,29 +93,10 @@ impl Script<'_> {
 
     /// Words as a model streams them: one to three per delta, uneven gaps, faster in code.
     fn stream(&mut self, kind: &str, mid: &str, ordinal: usize, text: &str) {
-        let base = json!({ "assistantMessageID": mid, "ordinal": ordinal });
-        let with = |extra: Value| {
-            let mut d = base.clone();
-            // Move `extra`'s entries in: it is owned, so no per-key `String`/`Value` clones.
-            if let (Some(dst), Value::Object(src)) = (d.as_object_mut(), extra) {
-                dst.extend(src);
-            }
-            d
-        };
-        self.ev(&["session.", kind, ".started"].concat(), base.clone());
-        let mut pieces = Vec::new();
-        let mut buf = String::new();
-        for c in text.chars() {
-            buf.push(c);
-            if matches!(c, ' ' | '\n') && self.rand() < 0.55 {
-                pieces.push(std::mem::take(&mut buf));
-            }
-        }
-        if !buf.is_empty() {
-            pieces.push(buf);
-        }
+        self.ev(&["session.", kind, ".started"].concat(), json!({ "assistantMessageID": mid, "ordinal": ordinal }));
+        // Choose all boundaries before drawing the random delays, so replay keeps its seeded timing.
+        let pieces: Vec<_> = text.split_inclusive(|c| matches!(c, ' ' | '\n') && self.rand() < 0.55).collect();
         let mut code = false;
-        // One delta event name for the whole stream, not one `format!` per piece.
         let delta = ["session.", kind, ".delta"].concat();
         for p in pieces {
             if p.contains("```") {
@@ -119,10 +104,10 @@ impl Script<'_> {
             }
             let gap = if code { 0.016 + self.rand() * 0.028 } else { 0.03 + self.rand() * 0.05 };
             self.wait(gap);
-            self.ev(&delta, with(json!({ "delta": p })));
+            self.ev(&delta, json!({ "assistantMessageID": mid, "ordinal": ordinal, "delta": p }));
         }
         self.wait(0.15);
-        self.ev(&["session.", kind, ".ended"].concat(), with(json!({ "text": text })));
+        self.ev(&["session.", kind, ".ended"].concat(), json!({ "assistantMessageID": mid, "ordinal": ordinal, "text": text }));
     }
 
     /// A tool call: written, run for `secs`, then its result.
@@ -153,14 +138,10 @@ pub fn events(ids: &Ids) -> Vec<Event> {
 
     // Kit types the prompt and sends it; the run starts.
     s.at(1.0);
-    s.type_text(PROMPT);
-    s.wait(0.6);
-    s.ev("demo.send", json!({}));
+    s.type_and_send(PROMPT, 0.6);
     s.wait(0.35);
     s.ev("session.execution.started", json!({}));
-    s.wait(0.1);
-    let m1 = s.step();
-    s.wait(0.4);
+    let m1 = s.step(0.1, 0.4);
     s.stream("reasoning", &m1, 0, "Settings builds its colors from the theme tokens. I should see how the tokens are defined, whether anything reads prefers-color-scheme yet, and where settings keep their preferences.");
     s.ev("session.renamed", json!({ "title": TITLE }));
     s.wait(0.3);
@@ -171,9 +152,7 @@ pub fn events(ids: &Ids) -> Vec<Event> {
     s.end_step(&m1, 0.06, 18_400);
 
     // The plan, with Markdown and a code block, then the edits and a test run.
-    s.wait(0.25);
-    let m2 = s.step();
-    s.wait(0.3);
+    let m2 = s.step(0.25, 0.3);
     s.stream("text", &m2, 0, PLAN);
     s.wait(0.3);
     let steer_from = s.t + 1.6;
@@ -186,16 +165,12 @@ pub fn events(ids: &Ids) -> Vec<Event> {
 
     // Meanwhile Kit types a second message; it waits as a steer, then the run takes it up.
     let mut typing = Script { ids, t: steer_from, seed: 0x7e3a_11ce, steps: 0, out: Vec::new() };
-    typing.type_text(STEER);
-    typing.wait(0.5);
-    typing.ev("demo.send", json!({}));
+    typing.type_and_send(STEER, 0.5);
     let sent = typing.t;
     s.out.extend(typing.out);
     s.at(m2_end.max(sent + 2.2) + 0.3);
     s.ev("session.inbox.delivered", json!({ "next": "steer" }));
-    s.wait(0.5);
-    let m3 = s.step();
-    s.wait(0.3);
+    let m3 = s.step(0.5, 0.3);
     s.stream("text", &m3, 0, "Good catch: the docs viewer hard-codes its syntax colors. I'll run two agents at once, one moving the docs viewer onto the theme tokens and one sweeping the rest of the app for hard-coded colors.");
     s.wait(0.3);
 
@@ -216,7 +191,7 @@ pub fn events(ids: &Ids) -> Vec<Event> {
         s.ev("session.execution.started", json!({ "sessionID": child }));
         s.wait(0.25);
     }
-    let mut ends = Vec::new();
+    let mut last_child_end = 0.0_f64;
     for (k, (_, answer, steps, secs)) in agents.iter().enumerate() {
         let child = ids.child(k);
         let reply = format!("msg_zzzzzdemo{:02}c{k}", ids.run);
@@ -243,16 +218,14 @@ pub fn events(ids: &Ids) -> Vec<Event> {
         c.ev("session.execution.succeeded", json!({ "sessionID": child }));
         c.wait(0.1);
         c.ev("session.tool.success", json!({ "assistantMessageID": m3, "id": calls[k], "metadata": { "sessionID": child, "status": "completed" }, "content": [{ "type": "text", "text": answer }] }));
-        ends.push(c.t);
+        last_child_end = last_child_end.max(c.t);
         s.out.extend(c.out);
     }
-    s.at(ends.iter().cloned().fold(0.0, f64::max) + 0.3);
+    s.at(last_child_end + 0.3);
     s.end_step(&m3, 0.09, 31_200);
 
     // A question, answered from the dock.
-    s.wait(0.3);
-    let m4 = s.step();
-    s.wait(0.3);
+    let m4 = s.step(0.3, 0.3);
     s.stream("text", &m4, 0, "Both agents are done. One choice before I wire up the toggle:");
     s.wait(0.3);
     let call = format!("call_demo{:02}_question", ids.run);
@@ -270,9 +243,7 @@ pub fn events(ids: &Ids) -> Vec<Event> {
     s.end_step(&m4, 0.05, 33_800);
 
     // The last edit, the full test run, and the summary; the run ends.
-    s.wait(0.3);
-    let m5 = s.step();
-    s.wait(0.3);
+    let m5 = s.step(0.3, 0.3);
     s.tool(&m5, "edit", json!({ "filePath": p("src/settings/store.ts") }), 0.9, edit("src/settings/store.ts", "language: \"en\",", "language: \"en\",\ntheme: \"system\" as Theme,"));
     s.tool(&m5, "shell", json!({ "command": "bun test", "description": "Run all tests" }), 3.4, json!({ "output": "bun test v1.3.2\n\n 48 pass\n 0 fail\nRan 48 tests across 17 files. [1.31s]", "exit": 0 }));
     s.stream("text", &m5, 0, SUMMARY);

@@ -6,7 +6,7 @@
 //! archived sessions are found: Search sessions ends with Show archived sessions, which lists
 //! them, each with Unarchive. R replays, A archives the open session, Z presses ⌘Z, Y ⇧⌘Z, S ⇧⌘S.
 
-use rune::{El, Key, KeyEvent, Mods, Play, col, row, text};
+use rune::{El, Key, KeyEvent, Mods, Play, Step, col, row, text};
 
 use crate::palette::Pal;
 use crate::stories::{Story, Trigger, replay, sid};
@@ -23,58 +23,61 @@ const VARIANTS: &[(&str, usize)] = &[
 
 const KEYS: &[Trigger] = &[
     replay(start),
-    Trigger { key: 'a', label: "Archive the open session", run: |s, tx| archive_open(s, tx) },
+    Trigger::key('a', "Archive the open session", archive_open),
     Trigger { key: 'z', label: "⌘Z", run: |_, tx| tx.press(chord('z', false)) },
     Trigger { key: 'y', label: "⇧⌘Z", run: |_, tx| tx.press(chord('z', true)) },
     Trigger { key: 's', label: "⇧⌘S", run: |_, tx| tx.press(chord('s', true)) },
 ];
 
-/// The primary modifier and `c`, with Shift.
-fn chord(c: char, shift: bool) -> KeyEvent {
+/// The primary modifier and `c`, optionally with Shift.
+pub(super) fn chord(c: char, shift: bool) -> KeyEvent {
     let mac = cfg!(target_os = "macos");
     KeyEvent { key: Key::Command(c), mods: Mods { cmd: mac, ctrl: !mac, shift, ..Mods::default() } }
 }
 
-fn archive_open(s: &mut App, tx: &mut Play<App>) {
+pub(super) fn archive_open(s: &mut App, tx: &mut Play<App>) {
     let id = sid(s);
     if !id.is_empty() {
         s.archive_session(&id, tx);
     }
 }
 
-fn start(s: &mut App, tx: &mut Play<App>) {
+pub(super) fn reset_archives(s: &mut App, tx: &mut Play<App>, reopen_tabs: bool) {
     s.finish_stream();
     crate::status_toast::dismiss(s);
     // Everything archived before comes back, so each replay starts from the same list.
     let archived: Vec<String> = s.inbox_archived().iter().map(|a| a.id.to_string()).collect();
     for id in archived {
         s.unarchive_session(&id);
+        if reopen_tabs {
+            s.reopen_closed(Some(&id), false, tx);
+        }
     }
     *s.composer_ext.undos = Default::default();
+}
+
+fn start(s: &mut App, tx: &mut Play<App>) {
+    reset_archives(s, tx, false);
     s.close_switcher(false);
     tx.instant();
-    match *s.fixture_run.variant {
-        0 => tx.after(0.6, |s, tx| archive_open(s, tx)),
-        1 | 2 | 4 | 5 => {
-            for at in [0.6, 1.1, 1.6] {
-                tx.after(at, |s, tx| archive_open(s, tx));
-            }
-            match *s.fixture_run.variant {
-                2 => {
-                    tx.after(3.2, |_, tx| tx.press(chord('z', false)));
-                    tx.after(5.2, |_, tx| tx.press(chord('z', true)));
-                }
-                4 => tx.after(2.4, |s, tx| s.open_session_search(tx)),
-                5 => tx.after(2.4, |s, tx| s.open_archived_search(tx)),
-                _ => {}
-            }
-        }
+    let variant = *s.fixture_run.variant;
+    let (times, action): (&[f64], Step<App>) = match variant {
+        0 => (&[0.6], archive_open),
+        1 | 2 | 4 | 5 => (&[0.6, 1.1, 1.6], archive_open),
         // The accident's four presses, 0.7–1.5 s apart.
-        _ => {
-            for at in [0.6, 2.1, 3.4, 4.1] {
-                tx.after(at, |_, tx| tx.press(chord('s', true)));
-            }
+        _ => (&[0.6, 2.1, 3.4, 4.1], |_, tx| tx.press(chord('s', true))),
+    };
+    for &at in times {
+        tx.after(at, action);
+    }
+    match variant {
+        2 => {
+            tx.after(3.2, |_, tx| tx.press(chord('z', false)));
+            tx.after(5.2, |_, tx| tx.press(chord('z', true)));
         }
+        4 => tx.after(2.4, |s, tx| s.open_session_search(tx)),
+        5 => tx.after(2.4, |s, tx| s.open_archived_search(tx)),
+        _ => {}
     }
 }
 
@@ -84,14 +87,8 @@ fn view(s: &App, p: &Pal) -> El {
     let mut list = col().key("story-archive-rows").w(360.0).gap(2.0).padding(8.0).fill(p.bg_deep).radius(10.0);
     for info in s.sessions.iter().filter(|x| x.parent.is_none() && !x.is_archived()).take(8) {
         let lit = info.id == open;
-        let line = row()
-            .key(format!("story-archive-{}", info.id))
-            .w_full()
-            .h(30.0)
-            .px(10.0)
-            .center_y()
-            .radius(6.0)
-            .child(text(info.title.clone()).color(if lit { p.text } else { p.muted }).truncate());
+        let title = text(info.title.clone()).color(if lit { p.text } else { p.muted }).truncate();
+        let line = row().key(format!("story-archive-{}", info.id)).w_full().h(30.0).px(10.0).center_y().radius(6.0).child(title);
         list = list.child(if lit { line.fill(p.hover) } else { line });
     }
     let shown = match &*s.route {

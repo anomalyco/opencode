@@ -16,58 +16,54 @@ const KEYS: &[Trigger] = &[replay(open)];
 const M: [&str; 2] = ["msg_zzzzmove_a", "msg_zzzzmove_b"];
 const STEER: &str = "msg_zzzzmove_u1";
 
-fn on(m: &str, more: Value) -> Value {
-    let mut d = json!({ "assistantMessageID": m });
-    if let (Some(dst), Some(src)) = (d.as_object_mut(), more.as_object()) {
-        dst.extend(src.iter().map(|(k, v)| (k.clone(), v.clone())));
-    }
-    d
+enum Words<'a> {
+    Thought(&'a str),
+    Reply(&'a str),
 }
 
-/// A thought in step `m` from `at`, its words one every 50 ms; returns when it ends.
-fn think(v: &mut Vec<(f64, &'static str, Value)>, m: &str, ordinal: usize, text: &str, at: f64) -> f64 {
-    v.push((at, "session.reasoning.started", on(m, json!({ "ordinal": ordinal }))));
+/// Stream one word per delta; only reply endings repeat the full text.
+fn stream(emit: &mut dyn FnMut(f64, &str, Value), m: &str, ordinal: usize, words: Words<'_>, at: f64) -> f64 {
+    let (text, started, delta, ended, gap) = match words {
+        Words::Thought(text) => (text, "session.reasoning.started", "session.reasoning.delta", "session.reasoning.ended", 0.05),
+        Words::Reply(text) => (text, "session.text.started", "session.text.delta", "session.text.ended", 0.04),
+    };
+    let mut part = json!({ "assistantMessageID": m, "ordinal": ordinal });
+    emit(at, started, part.clone());
     let mut t = at + 0.04;
-    for w in text.split_inclusive(' ') {
-        v.push((t, "session.reasoning.delta", on(m, json!({ "ordinal": ordinal, "delta": w }))));
-        t += 0.05;
+    for word in text.split_inclusive(' ') {
+        emit(t, delta, json!({ "assistantMessageID": m, "ordinal": ordinal, "delta": word }));
+        t += gap;
     }
-    v.push((t, "session.reasoning.ended", on(m, json!({ "ordinal": ordinal }))));
+    if let Words::Reply(text) = words {
+        part["text"] = text.into();
+    }
+    emit(t, ended, part);
     t
 }
 
-/// Words in step `m`'s text part `ordinal` from `at`, one every 40 ms; returns when they end.
-fn say(v: &mut Vec<(f64, &'static str, Value)>, m: &str, ordinal: usize, text: &'static str, at: f64) -> f64 {
-    v.push((at, "session.text.started", on(m, json!({ "ordinal": ordinal }))));
-    let mut t = at + 0.04;
-    for w in text.split_inclusive(' ') {
-        v.push((t, "session.text.delta", on(m, json!({ "ordinal": ordinal, "delta": w }))));
-        t += 0.04;
-    }
-    v.push((t, "session.text.ended", on(m, json!({ "ordinal": ordinal, "text": text }))));
-    t
-}
-
-fn events() -> Vec<(f64, &'static str, Value)> {
+fn events(emit: &mut dyn FnMut(f64, &str, Value)) {
     let model = json!({ "agent": "build", "model": { "id": "claude-opus-5-5", "providerID": "anthropic" } });
-    let mut v = vec![(0.0, "session.execution.started", on(M[0], json!({}))), (0.05, "session.step.started", on(M[0], model.clone()))];
+    emit(0.0, "session.execution.started", json!({ "assistantMessageID": M[0] }));
+    let mut step = model;
+    step["assistantMessageID"] = M[0].into();
+    emit(0.05, "session.step.started", step.clone());
     // Thinking, with the thought's heading beside it, while a steer waits.
-    let t = think(&mut v, M[0], 0, "**Tracing the reconnect backoff**\n\nThe loop sleeps on a timer that resets on every message, which ", 0.2);
+    let t = stream(emit, M[0], 0, Words::Thought("**Tracing the reconnect backoff**\n\nThe loop sleeps on a timer that resets on every message, which "), 0.2);
     let item = json!({ "type": "user", "delivery": "steer", "payload": { "text": "Use the fake clock from the test utils" } });
-    v.push((0.8, "session.inbox.enqueued", json!({ "inboxID": STEER, "item": item })));
+    emit(0.8, "session.inbox.enqueued", json!({ "inboxID": STEER, "item": item }));
     // The step ends on the thought; the steer lands and opens a new turn below.
-    v.push((t + 0.6, "session.step.ended", on(M[0], json!({ "finish": "tool-calls" }))));
-    v.push((t + 0.7, "session.inbox.delivered", json!({ "inboxID": STEER })));
-    v.push((t + 0.71, "session.prompted", json!({ "messageID": STEER, "text": "Use the fake clock from the test utils" })));
-    v.push((t + 0.8, "session.step.started", on(M[1], model)));
+    emit(t + 0.6, "session.step.ended", json!({ "assistantMessageID": M[0], "finish": "tool-calls" }));
+    emit(t + 0.7, "session.inbox.delivered", json!({ "inboxID": STEER }));
+    emit(t + 0.71, "session.prompted", json!({ "messageID": STEER, "text": "Use the fake clock from the test utils" }));
+    step["assistantMessageID"] = M[1].into();
+    emit(t + 0.8, "session.step.started", step);
     // Thinking and Working take turns in place.
-    let t = think(&mut v, M[1], 0, "**Finding the fake clock** in the test utils ", t + 2.2);
-    let t = say(&mut v, M[1], 1, "Found it in the shared test utils. ", t + 1.2);
-    let t = think(&mut v, M[1], 2, "**Wiring it through** ", t + 1.2);
-    let t = say(&mut v, M[1], 3, "Switching the backoff to the fake clock now.", t + 1.2);
-    v.push((t + 1.0, "session.step.ended", on(M[1], json!({ "finish": "stop" }))));
-    v.push((t + 1.0, "session.execution.succeeded", json!({})));
-    v
+    let t = stream(emit, M[1], 0, Words::Thought("**Finding the fake clock** in the test utils "), t + 2.2);
+    let t = stream(emit, M[1], 1, Words::Reply("Found it in the shared test utils. "), t + 1.2);
+    let t = stream(emit, M[1], 2, Words::Thought("**Wiring it through** "), t + 1.2);
+    let t = stream(emit, M[1], 3, Words::Reply("Switching the backoff to the fake clock now."), t + 1.2);
+    emit(t + 1.0, "session.step.ended", json!({ "assistantMessageID": M[1], "finish": "stop" }));
+    emit(t + 1.0, "session.execution.succeeded", json!({}));
 }
 
 fn open(s: &mut App, _: &mut Play<App>) {
@@ -77,10 +73,10 @@ fn open(s: &mut App, _: &mut Play<App>) {
     let id = sid(s);
     s.running.insert(id.clone());
     let at = *s.clock + 0.3;
-    for (t, ty, mut d) in events() {
-        d["sessionID"] = id.clone().into();
-        s.schedule(at + t, ty, d);
-    }
+    events(&mut |t, ty, mut data| {
+        data["sessionID"] = id.as_str().into();
+        s.schedule(at + t, ty, data);
+    });
     s.wake_at_playback();
 }
 

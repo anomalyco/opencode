@@ -2,74 +2,42 @@
 //! puts it back. The row fades, then its space closes and the tabs below glide up; Undo opens
 //! the space as the row fades in. R replays, A archives the open session, Z presses ⌘Z.
 
-use rune::{El, Key, KeyEvent, Mods, Play, Tx, col, row};
+use rune::{El, Play, col, row};
 use rune_kit::shell::TabOrientation;
 
 use crate::App;
 use crate::palette::Pal;
-use crate::stories::{Story, Trigger, replay, sid};
+use crate::stories::{Story, Trigger, replay};
+use super::archive_undo::{archive_open, chord, reset_archives};
 
 const VARIANTS: &[(&str, usize)] = &[("Archive one, then Undo", 0), ("Burst of three, then Undo", 1)];
 
 const KEYS: &[Trigger] = &[
     replay(start),
-    Trigger { key: 'a', label: "Archive the open session", run: |s, tx| archive_open(s, tx) },
-    Trigger { key: 'z', label: "⌘Z", run: |s, tx| undo(s, tx) },
+    Trigger::key('a', "Archive the open session", archive_open),
+    Trigger::key('z', "⌘Z", undo),
 ];
 
-/// ⌘Z (Ctrl+Z off the Mac).
-fn undo_key() -> KeyEvent {
-    let mac = cfg!(target_os = "macos");
-    KeyEvent { key: Key::Command('z'), mods: Mods { cmd: mac, ctrl: !mac, ..Mods::default() } }
-}
-
-/// Archives the open session, as ⇧⌘S does.
-fn archive_open(s: &mut App, tx: &mut Tx) {
-    let id = sid(s);
-    if !id.is_empty() {
-        s.archive_session(&id, tx);
-    }
-}
-
 /// ⌘Z, as the window hands it to Undo.
-fn undo(s: &mut App, tx: &mut Tx) {
-    crate::undo::key(s, &undo_key(), tx);
+fn undo(s: &mut App, tx: &mut Play<App>) {
+    crate::undo::key(s, &chord('z', false), tx);
 }
 
 fn start(s: &mut App, tx: &mut Play<App>) {
-    s.finish_stream();
-    crate::status_toast::dismiss(s);
-    let archived: Vec<String> = s.inbox_archived().iter().map(|a| a.id.to_string()).collect();
-    for id in archived {
-        s.unarchive_session(&id);
-        s.reopen_closed(Some(&id), false, tx);
-    }
-    *s.composer_ext.undos = Default::default();
+    reset_archives(s, tx, true);
     tx.instant();
-    let at: &[f64] = if *s.fixture_run.variant == 0 { &[0.6] } else { &[0.6, 1.4, 2.2] };
+    let (at, undo_at): (&[f64], f64) = if *s.fixture_run.variant == 0 { (&[0.6], 2.2) } else { (&[0.6, 1.4, 2.2], 3.8) };
     for &t in at {
-        tx.after(t, |s, tx| archive_open(s, tx));
+        tx.after(t, archive_open);
     }
-    tx.after(if *s.fixture_run.variant == 0 { 2.2 } else { 3.8 }, |s, tx| undo(s, tx));
+    tx.after(undo_at, undo);
 }
 
 /// The side tabs alone, at the sidebar's width.
 fn view(s: &App, p: &Pal) -> El {
-    let tabs = col()
-        .key("story-archive-out-tabs")
-        .w_full()
-        .grow(1.0)
-        .min_h(0.0)
-        .child(crate::shell::view::tab_strip::tab_strip(s, p, "tabs", TabOrientation::Vertical, None, None));
-    let sidebar = col()
-        .key("story-archive-out-sidebar")
-        .w(260.0)
-        .h_full()
-        .padding(8.0)
-        .gap(4.0)
-        .fill(p.bg_deep)
-        .radius(10.0)
-        .child(tabs);
+    let strip = crate::shell::view::tab_strip::tab_strip(s, p, "tabs", TabOrientation::Vertical, None, None);
+    let tabs = col().key("story-archive-out-tabs").w_full().grow(1.0).min_h(0.0).child(strip);
+    let sidebar = col().key("story-archive-out-sidebar").w(260.0).h_full().padding(8.0).gap(4.0).fill(p.bg_deep).radius(10.0).child(tabs);
     row().key("story-archive-out").w_full().h(420.0).padding(16.0).child(sidebar)
 }
 

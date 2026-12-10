@@ -1,40 +1,25 @@
 //! The storybook's Navigation › Back and forward story: a session, another, Home, the first again
 //! and its subagent, then ⌘[ three times and ⌘] once. The strip on top is the history.
 
-use crate::stories::fixture_ids::{MAIN, CHILD, THIRD as OTHER};
-use rune::{El, Play, Step, col, row, text};
+use crate::stories::fixture_ids::{CHILD, MAIN, THIRD as OTHER};
+use rune::{El, Play, col, row, text};
 
 use crate::palette::Pal;
 use crate::{App, Route};
 
 pub const KEYS: &[crate::stories::Trigger] = &[crate::stories::replay(open)];
 
-
 fn open(s: &mut App, tx: &mut Play<App>) {
     s.finish_stream();
-    let steps: [(f64, Step<App>); 8] = [
-        (0.8, |s, tx| s.open(OTHER, tx)),
-        (1.6, |s, tx| {
-            *s.route = Route::Home;
-            tx.instant();
-        }),
-        (2.4, |s, tx| s.open(MAIN, tx)),
-        (3.2, |s, tx| s.open(CHILD, tx)),
-        (4.4, |s, tx| {
-            s.navigate(false, tx);
-        }),
-        (5.2, |s, tx| {
-            s.navigate(false, tx);
-        }),
-        (6.0, |s, tx| {
-            s.navigate(false, tx);
-        }),
-        (6.8, |s, tx| {
-            s.navigate(true, tx);
-        }),
-    ];
-    for (at, run) in steps {
-        tx.after(at, run);
+    tx.after(0.8, |s, tx| s.open(OTHER, tx));
+    tx.after(1.6, |s, tx| {
+        *s.route = Route::Home;
+        tx.instant();
+    });
+    tx.after(2.4, |s, tx| s.open(MAIN, tx));
+    tx.after(3.2, |s, tx| s.open(CHILD, tx));
+    for (at, forward) in [(4.4, false), (5.2, false), (6.0, false), (6.8, true)] {
+        tx.after(at, move |s, tx| { s.navigate(forward, tx); });
     }
 }
 
