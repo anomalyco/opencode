@@ -720,6 +720,55 @@ async fn streams_resumed_turns_after_background_shells_finish() {
     );
 }
 
+// A held backgrounded shell settles from whichever turn its notice reaches: the first prompt holds
+// the card, the notice arrives while the second prompt runs, and the held call, tool and notices
+// the next turn inherits complete the first turn's card inside it.
+#[tokio::test]
+async fn completes_a_held_shell_card_from_a_notice_in_a_later_prompt() {
+    let acp = start_session(
+        WireOptions {
+            on_prompt: Some(events(|call| {
+                let session = call.session_id.as_str();
+                if call.text == "first" {
+                    return turn(session, &call.id, background_shell(session, "sh_first"));
+                }
+                turn(
+                    session,
+                    &call.id,
+                    vec![
+                        shell_notice(session, "msg_notice_first", "sh_first", true),
+                        delivered(session, "msg_notice_first"),
+                        text_delta(session, "msg_second", "second reply", 0),
+                    ],
+                )
+            })),
+            ..WireOptions::default()
+        },
+        json!({}),
+    )
+    .await;
+    let session = acp.session_id.clone();
+
+    assert_eq!(acp.prompt(&session, "first").await.unwrap()["stopReason"], "end_turn");
+    assert_eq!(acp.prompt(&session, "second").await.unwrap()["stopReason"], "end_turn");
+
+    let held: Vec<Value> = acp
+        .turn_updates()
+        .into_iter()
+        .map(|item| item["update"].clone())
+        .filter(|update| update["toolCallId"] == "call_sh_first")
+        .collect();
+    assert_matches(
+        &json!(held),
+        &json!([
+            { "sessionUpdate": "tool_call", "status": "pending", "title": "shell" },
+            { "sessionUpdate": "tool_call_update", "status": "in_progress", "title": "build" },
+            { "sessionUpdate": "tool_call_update", "status": "in_progress", "title": "build" },
+            { "sessionUpdate": "tool_call_update", "status": "completed", "rawOutput": { "metadata": { "state": "completed" } } },
+        ]),
+    );
+}
+
 // The other schedule of a shell that exits at once (`background-turn`'s fast shell): its notice is queued while the
 // turn still runs, so the server delivers it within that execution. The reaction belongs to the prompt's turn and
 // streams before its response, whose usage counts the reaction's step.

@@ -282,6 +282,11 @@ impl Turns {
             state.shells = inherited.shells.clone();
             state.reports = inherited.reports.clone();
             state.subagent_tools = inherited.subagent_tools.clone();
+            // A held backgrounded shell settles from whichever turn its notice reaches, so its held
+            // call, tool and notices travel to the next turn like the delegation state above.
+            state.tools = inherited.tools.clone();
+            state.shell_tools = inherited.shell_tools.clone();
+            state.shell_notices = inherited.shell_notices.clone();
         }
         let scope = self.scope.child_token();
         let (event_sender, events) = mpsc::unbounded_channel();

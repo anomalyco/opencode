@@ -826,12 +826,29 @@ fn completes_a_backgrounded_shell_card_from_its_replayed_notice() {
         ]),
     );
     assert_matches(
-        &run(&[crate::wire::assistant_message("msg_a", json!([tool])), failed]),
+        &run(&[crate::wire::assistant_message("msg_a", json!([tool.clone()])), failed]),
         &json!([
             { "sessionUpdate": "tool_call", "toolCallId": "call_sh_bg", "status": "pending" },
             { "sessionUpdate": "tool_call_update", "toolCallId": "call_sh_bg", "status": "in_progress" },
             { "sessionUpdate": "user_message_chunk", "messageId": "msg_notice" },
             { "sessionUpdate": "tool_call_update", "toolCallId": "call_sh_bg", "status": "failed" },
+        ]),
+    );
+    // A notice the producer stored with metadata - the shape the core always sends - settles the
+    // card carrying that metadata, the same card the live settle attaches it to.
+    let rich = json!({
+        "id": "msg_notice", "type": "user",
+        "text": "<background-result kind=\"shell\" id=\"sh_bg\" state=\"completed\" command=\"build\">\noutput\n</background-result>",
+        "metadata": { "source": "shell", "shellID": "sh_bg", "state": "completed", "exit": 0 },
+    });
+    assert_matches(
+        &run(&[crate::wire::assistant_message("msg_a", json!([tool])), rich]),
+        &json!([
+            { "sessionUpdate": "tool_call", "toolCallId": "call_sh_bg", "status": "pending" },
+            { "sessionUpdate": "tool_call_update", "toolCallId": "call_sh_bg", "status": "in_progress" },
+            { "sessionUpdate": "user_message_chunk", "messageId": "msg_notice" },
+            { "sessionUpdate": "tool_call_update", "toolCallId": "call_sh_bg", "status": "completed",
+              "rawOutput": { "metadata": { "source": "shell", "shellID": "sh_bg", "state": "completed", "exit": 0 } } },
         ]),
     );
 }
@@ -864,6 +881,10 @@ fn streams_shell_calls_through_the_terminal_meta() {
                         "content": [{ "type": "text", "text": "boom" }],
                     }),
                 ),
+                // A non-shell tool never gets terminal meta, capability or not.
+                tool_started(ROOT, "call_read", "read"),
+                tool_called(ROOT, "call_read", json!({ "path": "/workspace/src/index.ts" })),
+                tool_succeeded(ROOT, "call_read", json!({}), "contents"),
             ],
         ]
         .concat(),
@@ -892,6 +913,9 @@ fn streams_shell_calls_through_the_terminal_meta() {
             null,
             { "terminal_output": { "terminal_id": "call_bad", "data": "boom" },
               "terminal_exit": { "terminal_id": "call_bad", "exit_code": 2 } },
+            null,
+            null,
+            null,
         ]),
     );
 }

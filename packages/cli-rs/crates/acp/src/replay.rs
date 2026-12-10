@@ -261,13 +261,18 @@ fn shell_notice_completion<'a>(
         return Vec::new();
     };
     let Some(hold) = holds.remove(&shell) else { return Vec::new() };
+    // The live settle attaches the notice's metadata; replay carries the same stored metadata so a
+    // reloaded card matches the one the live path completed.
+    let metadata = open(metadata);
+    let exit = metadata.as_ref().and_then(|m| m.get("exit")).and_then(Value::as_i64);
+    let metadata = metadata.map(Cow::Owned);
     let mut update: Update = if state == "completed" {
         Kind::ToolCallUpdate(completed_tool_update(
             Cow::Owned(hold.id.clone()),
             &hold.name,
             &hold.input,
             &[],
-            None,
+            metadata,
             cwd,
         ))
         .into()
@@ -278,14 +283,13 @@ fn shell_notice_completion<'a>(
             &hold.name,
             &hold.input,
             &[],
-            None,
+            metadata,
             error,
             cwd,
         ))
         .into()
     };
     if terminals {
-        let exit = metadata.and_then(|m| m.get("exit")).and_then(Value::as_i64);
         terminal_exit(&mut update, &hold.id, exit);
     }
     vec![(update, None)]
