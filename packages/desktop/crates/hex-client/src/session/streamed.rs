@@ -158,19 +158,23 @@ impl Live {
         if (&stable, &tentative) == (&self.shown.0, &self.shown.1) {
             return Ok(None);
         }
-        self.shown = (stable.clone(), tentative.clone());
+        // The last shown words reuse their buffers.
+        self.shown.0.clone_from(&stable);
+        self.shown.1.clone_from(&tentative);
         Ok(Some(Heard::Partial { stable, tentative }))
     }
 
     fn joined(&self, current: &str) -> String {
-        let mut parts: Vec<&str> = self.segments.iter().map(|s| s.trim()).collect();
-        parts.push(current.trim_start());
-        parts.retain(|p| !p.is_empty());
+        let mut parts: Vec<&str> = Vec::with_capacity(self.segments.len() + 1);
+        parts.extend(self.segments.iter().map(|s| s.trim()).chain(std::iter::once(current.trim_start())).filter(|p| !p.is_empty()));
         parts.join(" ")
     }
 }
 
-/// The app's words for the code a stream ended with (Hex's `docs/streams.md`).
+/// The app's words for the code a stream ended with (Hex's `docs/streams.md`): only on the
+/// path that ends a dictation, so it stays out of line.
+#[cold]
+#[inline(never)]
 fn ended(code: &str, message: &str) -> String {
     match code {
         "stream-ended" | "stream-not-found" | "lease-expired" => "Hex stopped listening".into(),

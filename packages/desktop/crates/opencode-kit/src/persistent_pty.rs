@@ -117,6 +117,13 @@ pub fn attachment_id() -> String {
     format!("rune-{:016x}", h.finish())
 }
 
+/// A reply without the part asked for: the rare error path, kept out of line.
+#[cold]
+#[inline(never)]
+fn missing(method: &'static str, path: &str, what: &str) -> WireError {
+    WireError::new(method, path, WireKind::Shape(what.to_owned()))
+}
+
 impl Server {
     /// A session's terminals (`GET /api/experimental/session/:id/terminal`).
     pub fn terminal_list(&self, session_id: &str) -> Result<Vec<PersistentPtyInfo>, WireError> {
@@ -128,7 +135,7 @@ impl Server {
     /// Starts the server's shell for a session (`POST /api/experimental/session/:id/terminal`).
     pub fn terminal_create(&self, session_id: &str, input: &TerminalCreate) -> Result<PersistentPtyInfo, WireError> {
         let path = format!("/api/experimental/session/{}/terminal", encode_component(session_id));
-        let env: serde_json::Map<String, Value> = input.env.iter().map(|(k, v)| (k.clone(), json!(v))).collect();
+        let env: serde_json::Map<String, Value> = input.env.iter().map(|(k, v)| (k.clone(), Value::String(v.clone()))).collect();
         let mut body = json!({ "args": input.args, "title": input.title, "env": env });
         if let Some(cwd) = input.cwd.as_ref().filter(|c| !c.is_empty()) {
             body["cwd"] = json!(cwd);
@@ -140,14 +147,14 @@ impl Server {
             body["size"] = json!({ "cols": cols.max(1), "rows": rows.max(1) });
         }
         let v = self.write("POST", &path, Some(body))?;
-        parse_persistent_pty_info(&v).ok_or_else(|| WireError::new("POST", &path, WireKind::Shape("missing terminal in reply".into())))
+        parse_persistent_pty_info(&v).ok_or_else(|| missing("POST", &path, "missing terminal in reply"))
     }
 
     /// Renames a terminal; `None` gives it back the shell's title (`PUT /api/experimental/persistent-pty/:id`).
     pub fn terminal_rename(&self, pty_id: &str, title: Option<&str>) -> Result<PersistentPtyInfo, WireError> {
         let path = format!("/api/experimental/persistent-pty/{}", encode_component(pty_id));
         let v = self.write("PUT", &path, Some(json!({ "title": title })))?;
-        parse_persistent_pty_info(&v).ok_or_else(|| WireError::new("PUT", &path, WireKind::Shape("missing terminal in reply".into())))
+        parse_persistent_pty_info(&v).ok_or_else(|| missing("PUT", &path, "missing terminal in reply"))
     }
 
     /// Ends the shell and forgets the terminal (`DELETE /api/experimental/persistent-pty/:id`).
@@ -160,7 +167,7 @@ impl Server {
         let path = format!("/api/experimental/persistent-pty/{}/snapshot", encode_component(pty_id));
         let v = self.get(&path)?;
         let d = &v["data"];
-        let info = parse_persistent_pty_info(&d["info"]).ok_or_else(|| WireError::new("GET", &path, WireKind::Shape("missing terminal in reply".into())))?;
+        let info = parse_persistent_pty_info(&d["info"]).ok_or_else(|| missing("GET", &path, "missing terminal in reply"))?;
         let checkpoint = d["checkpoint"].as_str().and_then(crate::model::base64_decode).unwrap_or_default();
         Ok(PersistentPtySnapshot { info, checkpoint })
     }
@@ -176,7 +183,7 @@ impl Server {
             .as_str()
             .or_else(|| v["ticket"].as_str())
             .filter(|t| !t.is_empty())
-            .ok_or_else(|| WireError::new("POST", &path, WireKind::Shape("missing ticket in reply".into())))?;
+            .ok_or_else(|| missing("POST", &path, "missing ticket in reply"))?;
         let ws = match self.base.split_once("://") {
             Some(("https", rest)) => format!("wss://{rest}"),
             Some((_, rest)) => format!("ws://{rest}"),

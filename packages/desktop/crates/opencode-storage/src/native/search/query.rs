@@ -133,11 +133,13 @@ impl Query {
 
     fn select(&self, c: &Connection) -> rusqlite::Result<Vec<Hit>> {
         let Some(query) = opencode_search::tokenizer::fts_query(&self.words) else { return Ok(Vec::new()) };
-        let mut stmt = c.prepare_cached(&format!("SELECT m.server,m.session_id,m.message_id,m.kind,m.project_dir,m.title,m.snippet_zstd,m.updated_ms
+        // One static statement text: the row cap is bound (`?5`) rather than formatted in, so
+        // each keystroke's query builds no SQL string before the statement cache lookup.
+        let mut stmt = c.prepare_cached("SELECT m.server,m.session_id,m.message_id,m.kind,m.project_dir,m.title,m.snippet_zstd,m.updated_ms
             FROM search_fts JOIN search_meta m ON m.id=search_fts.rowid WHERE search_fts MATCH ?1
             AND (?2 IS NULL OR m.server=?2) AND (?3 IS NULL OR m.session_id=?3)
-            AND (?4 OR NOT m.archived) ORDER BY search_fts.rowid LIMIT {LIMIT}"))?;
-        stmt.query_map(params![query,self.scope.server,self.scope.session,self.scope.include_archived], |r| {
+            AND (?4 OR NOT m.archived) ORDER BY search_fts.rowid LIMIT ?5")?;
+        stmt.query_map(params![query,self.scope.server,self.scope.session,self.scope.include_archived,LIMIT], |r| {
             let packed: Vec<u8> = r.get(6)?;
             let body = zstd::bulk::decompress(&packed, 4096).ok().and_then(|b| String::from_utf8(b).ok()).unwrap_or_default();
             Ok(Hit { server: r.get(0)?, session: r.get(1)?, entity: r.get(2)?, kind: r.get(3)?, project_dir: r.get(4)?, title: r.get(5)?, body, updated_ms: r.get(7)? })

@@ -27,8 +27,10 @@ enum Event {
 pub struct Exports(HashMap<ExportTarget, Phase>);
 
 impl Exports {
+    /// Asked every time a menu paints: matched in place (at most a few exports run at once), so
+    /// no key is built for the lookup.
     pub fn is_exporting(&self, server: &ServerKey, id: &str) -> bool {
-        !self.0.is_empty() && self.0.contains_key(&(server.clone(), id.to_owned()))
+        self.0.keys().any(|(s, i)| s == server && i == id)
     }
 
     fn step(&mut self, target: &ExportTarget, event: Event) -> bool {

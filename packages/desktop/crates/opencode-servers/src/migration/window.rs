@@ -84,7 +84,7 @@ impl Entry {
         if let Some(c) = &self.closed {
             v.insert("closedTabs".into(), closed_json(c));
         }
-        v.extend(self.rest.clone());
+        v.extend(self.rest.iter().map(|(k, x)| (k.clone(), x.clone())));
         Value::Object(v)
     }
 }
@@ -137,7 +137,7 @@ pub fn is_legacy(file: Option<&Value>) -> bool {
 /// Each server's entry as the old app read it, in migration order: the window's own entry, else
 /// for the first window `tabs.json`'s list and `ui.json`'s page (`windows/store.rs` `legacy`).
 pub fn entries(input: &Legacy<'_>, ctx: &Context) -> Vec<(String, Entry)> {
-    let keys = |v: Option<&Value>| v.and_then(Value::as_object).into_iter().flatten().map(|(k, _)| k.clone()).filter(|k| is_server_url(k)).collect::<Vec<_>>();
+    let keys = |v: Option<&Value>| v.and_then(Value::as_object).into_iter().flatten().map(|(k, _)| k).filter(|k| is_server_url(k)).cloned().collect::<Vec<_>>();
     let mut urls = keys(input.file);
     if input.first {
         for u in keys(input.tabs_json).into_iter().chain(keys(input.ui_json)) {
@@ -290,10 +290,11 @@ fn derive(doc: &WindowDoc, key: &ServerKey, active: bool) -> Entry {
     }
 }
 
-/// Records each field `derived` gets wrong, as the old entry had it (`null`: it had none).
+/// Records each field `derived` gets wrong, as the old entry had it (`null`: it had none). The
+/// old entry's JSON is built only once a field differs.
 fn overrides(record: &mut Map<String, Value>, e: &Entry, derived: &Entry) {
-    let old = e.to_json();
-    let field = |k: &str| old.get(k).cloned().unwrap_or(Value::Null);
+    let mut old: Option<Value> = None;
+    let mut field = |k: &str| old.get_or_insert_with(|| e.to_json()).get(k).cloned().unwrap_or(Value::Null);
     if e.tabs != derived.tabs {
         record.insert("tabs".into(), field("tabs"));
     }

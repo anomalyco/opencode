@@ -26,7 +26,8 @@ pub fn blob_id(data: &[u8]) -> String {
 /// Fixed-size pieces of `text`; a piece never ends between the halves of a surrogate pair
 /// (`split`, `drafts.ts:520-532`), which in Rust is a char boundary.
 pub fn split(text: &str) -> Vec<&str> {
-    let mut pieces = Vec::new();
+    // Every piece but the last holds at least `TEXT_CHUNK` UTF-16 units, each at least one byte.
+    let mut pieces = Vec::with_capacity(text.len() / TEXT_CHUNK + 1);
     let (mut start, mut units) = (0, 0);
     for (at, c) in text.char_indices() {
         if units >= TEXT_CHUNK {

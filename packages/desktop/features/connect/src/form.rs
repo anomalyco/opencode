@@ -2,6 +2,8 @@
 //! sees every earlier answer (Desktop's `providers/connect/form-machine.ts`). Browser opens take
 //! attempt numbers from `issued`, so a result for an earlier open or step is stale.
 
+use std::borrow::Cow;
+
 use opencode_kit::integration::{Field, FieldKind};
 use serde_json::{Map, Value};
 
@@ -120,7 +122,7 @@ pub fn transition(form: &Form, input: Input) -> (Option<State>, Option<OpenBrows
             if checked == picked.contains(&value) {
                 return (None, None);
             }
-            let picked = if checked { [picked.clone(), vec![value]].concat() } else { picked.iter().filter(|p| **p != value).cloned().collect() };
+            let picked = if checked { pushed(picked, value) } else { picked.iter().filter(|p| **p != value).cloned().collect() };
             (set(Kind::Multiselect { picked, custom: custom.clone() }), None)
         }
         (Kind::Multiselect { picked, custom }, Input::CustomChanged(value)) if step.field.custom && value != *custom => {
@@ -131,7 +133,7 @@ pub fn transition(form: &Form, input: Input) -> (Option<State>, Option<OpenBrows
             if !step.field.custom || value.is_empty() || picked.contains(&value) {
                 return (None, None);
             }
-            (set(Kind::Multiselect { picked: [picked.clone(), vec![value]].concat(), custom: String::new() }), None)
+            (set(Kind::Multiselect { picked: pushed(picked, value), custom: String::new() }), None)
         }
         (Kind::Multiselect { picked, .. }, Input::Submitted) if multiselect_issue(&step.field, picked).is_none() => {
             let value = (!picked.is_empty()).then(|| Value::Array(picked.iter().cloned().map(Value::String).collect()));
@@ -261,7 +263,10 @@ fn active(field: &Field, answer: &Answer) -> bool {
     field.when.iter().all(|w| {
         let Some(value) = answer.get(&w.key) else { return false };
         let hit = match value {
-            Value::Array(items) => items.iter().any(|i| i.as_str() == Some(&string_of(&w.value))),
+            Value::Array(items) => {
+                let want = str_of(&w.value);
+                items.iter().any(|i| i.as_str() == Some(&*want))
+            }
             v => *v == w.value,
         };
         if w.equal { hit } else { !hit }
@@ -269,7 +274,20 @@ fn active(field: &Field, answer: &Answer) -> bool {
 }
 
 fn string_of(v: &Value) -> String {
-    v.as_str().map_or_else(|| v.to_string(), str::to_owned)
+    str_of(v).into_owned()
+}
+
+/// `v`'s text, borrowed when it is a string: the `when` check compares it without copying.
+fn str_of(v: &Value) -> Cow<'_, str> {
+    v.as_str().map_or_else(|| Cow::Owned(v.to_string()), Cow::Borrowed)
+}
+
+/// `picked` with `value` added at the end, allocated once at its exact size.
+fn pushed(picked: &[String], value: String) -> Vec<String> {
+    let mut out = Vec::with_capacity(picked.len() + 1);
+    out.extend_from_slice(picked);
+    out.push(value);
+    out
 }
 
 /// Records the step's answer and moves to the next visible field that applies.

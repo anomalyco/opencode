@@ -76,7 +76,12 @@ pub(super) fn sweep(d: &mut Driver<'_>, clean: bool) {
 
 fn folders(d: &Driver<'_>) -> Vec<Value> {
     let text: Option<String> = d.conn.query_row("SELECT value FROM state WHERE name = ?1 AND key = ?2", [NAME, KEY], |r| r.get(0)).ok();
-    text.and_then(|t| serde_json::from_str::<Value>(&t).ok()).and_then(|v| v["folders"].as_array().cloned()).unwrap_or_default()
+    // The parsed list moves out of its document rather than being copied.
+    let list = text.and_then(|t| serde_json::from_str::<Value>(&t).ok()).and_then(|mut v| v.get_mut("folders").map(Value::take));
+    match list {
+        Some(Value::Array(folders)) => folders,
+        _ => Vec::new(),
+    }
 }
 
 fn record(d: &mut Driver<'_>, folders: &[Value]) {

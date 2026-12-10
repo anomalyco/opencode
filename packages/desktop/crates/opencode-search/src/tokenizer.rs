@@ -48,13 +48,16 @@ fn class(c: char) -> Class {
 pub fn tokenize(text: &str, mode: Mode, mut emit: impl FnMut(Token)) {
     let mut clusters = text.grapheme_indices(true).peekable();
     let fold = SearchFold::default();
+    // One run buffer for the whole text, cleared per word.
+    let mut run: Vec<(usize, char)> = Vec::new();
     while let Some((start, g)) = clusters.next() {
         let first = g.chars().next().unwrap_or(' ');
         let kind = class(first);
         if kind == Class::Separator {
             continue;
         }
-        let mut run = vec![(start, first)];
+        run.clear();
+        run.push((start, first));
         while let Some(&(p, cluster)) = clusters.peek() {
             let c = cluster.chars().next().unwrap_or(' ');
             if class(c) != kind {
@@ -118,11 +121,21 @@ pub fn fts_query(raw: &str) -> Option<String> {
     if words.is_empty() {
         return None;
     }
-    let mut out = words
-        .iter()
-        .map(|w| format!("\"{}\"", w.replace('"', "\"\"")))
-        .collect::<Vec<_>>()
-        .join(" ");
+    // Each word quoted straight into one buffer (a `"` doubled), with no per-word strings.
+    let mut out = String::with_capacity(raw.len() + 3 * words.len() + 1);
+    for (i, w) in words.iter().enumerate() {
+        if i > 0 {
+            out.push(' ');
+        }
+        out.push('"');
+        for (j, piece) in w.split('"').enumerate() {
+            if j > 0 {
+                out.push_str("\"\"");
+            }
+            out.push_str(piece);
+        }
+        out.push('"');
+    }
     if !raw.ends_with(char::is_whitespace) {
         out.push('*');
     }

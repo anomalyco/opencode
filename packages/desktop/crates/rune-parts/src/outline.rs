@@ -44,16 +44,14 @@ impl Node {
     /// Every word the line shows, for counting and for plain text.
     pub fn words(&self) -> String {
         let p = &self.part;
-        let mut out = match (p.key.is_empty(), p.text.is_empty()) {
-            (false, false) => format!("{}: {}", p.key, p.text),
-            (false, true) => p.key.clone(),
-            _ => p.text.clone(),
+        let (head, sep, text) = match (p.key.is_empty(), p.text.is_empty()) {
+            (false, false) => (p.key.as_str(), ": ", p.text.as_str()),
+            (false, true) => (p.key.as_str(), "", ""),
+            _ => (p.text.as_str(), "", ""),
         };
-        if !p.detail.is_empty() {
-            out.push_str(" · ");
-            out.push_str(&p.detail);
-        }
-        out
+        let (dot, detail) = if p.detail.is_empty() { ("", "") } else { (" · ", p.detail.as_str()) };
+        // One exact-size allocation for every piece.
+        [head, sep, text, dot, detail].concat()
     }
 }
 
@@ -150,7 +148,9 @@ pub fn to_plain(nodes: &[Node]) -> String {
         for n in nodes {
             let w = n.words();
             if !w.is_empty() {
-                out.push_str(&"  ".repeat(depth));
+                for _ in 0..depth {
+                    out.push_str("  ");
+                }
                 out.push_str(&w);
                 out.push('\n');
             }

@@ -261,7 +261,7 @@ impl WindowDoc {
         if let Some(s) = &self.side {
             v.insert("side".into(), s.clone());
         }
-        v.extend(self.rest.clone());
+        v.extend(self.rest.iter().map(|(k, x)| (k.clone(), x.clone())));
         if !self.legacy.is_empty() {
             v.insert("legacy".into(), Value::Object(self.legacy.clone()));
         }
@@ -273,13 +273,16 @@ impl WindowDoc {
     /// next save drops them for good, Rune's writes them back.
     pub fn from_json(v: &Value) -> WindowDoc {
         let obj = |k: &str| v[k].as_object().into_iter().flatten();
-        let unread = |k: &str, decodes: fn(&Value) -> bool| v[k].as_array().into_iter().flatten().filter(|x| !decodes(x)).cloned().collect();
+        // Each entry decodes once: what decodes joins the list, what doesn't is kept as it was.
+        let (mut unread_tabs, mut unread_closed) = (Vec::new(), Vec::new());
+        let tabs = v["tabs"].as_array().map(|a| a.iter().filter_map(|x| decoded(Tab::from_json(x), x, &mut unread_tabs)).collect());
+        let closed = v["tabs.closed"].as_array().into_iter().flatten().filter_map(|x| decoded(ClosedTab::from_json(x), x, &mut unread_closed)).collect();
         WindowDoc {
-            unread_tabs: unread("tabs", |x| Tab::from_json(x).is_some()),
-            unread_closed: unread("tabs.closed", |x| ClosedTab::from_json(x).is_some()),
-            tabs: v["tabs"].as_array().map(|a| a.iter().filter_map(Tab::from_json).collect()),
+            unread_tabs,
+            unread_closed,
+            tabs,
             info: obj("tabs.info").filter_map(|(k, i)| Some((TabKey::parse(k)?, TabInfo::from_json(i)))).collect(),
-            closed: v["tabs.closed"].as_array().into_iter().flatten().filter_map(ClosedTab::from_json).collect(),
+            closed,
             recent: v["tabs.recent"]["key"].as_str().and_then(TabKey::parse),
             last_active_url: v["lastActiveUrl"].as_str().map(str::to_owned),
             drafts: obj("drafts").filter_map(|(k, d)| Some((TabKey::parse(k)?, d.clone()))).collect(),
@@ -288,4 +291,12 @@ impl WindowDoc {
             rest: v.as_object().into_iter().flatten().filter(|(k, _)| !DOC_KEYS.contains(&k.as_str())).map(|(k, x)| (k.clone(), x.clone())).collect(),
         }
     }
+}
+
+/// `entry` decoded, or kept in `unread` as it was when it doesn't decode.
+fn decoded<T>(entry: Option<T>, raw: &Value, unread: &mut Vec<Value>) -> Option<T> {
+    if entry.is_none() {
+        unread.push(raw.clone());
+    }
+    entry
 }

@@ -27,8 +27,12 @@ pub fn language_name(tag: &str) -> String {
         2 => t!("intl.names.patternScript"),
         _ => return tag.to_owned(),
     };
-    std::iter::once(base).chain(subs).enumerate().fold(pattern.to_owned(), |text, (i, part)| text.replace(&format!("{{{{{i}}}}}"), part))
+    std::iter::once(base).chain(subs).enumerate().fold(pattern.to_owned(), |text, (i, part)| text.replace(PLACEHOLDERS[i], part))
 }
+
+/// The pattern's `{{0}}`, `{{1}}`, `{{2}}`: the language and at most two subtags (longer tags
+/// return above), so no placeholder string is formatted per part.
+const PLACEHOLDERS: [&str; 3] = ["{{0}}", "{{1}}", "{{2}}"];
 
 /// The name of `code` in a `code<tab>name` table, one a line.
 fn find(table: &'static str, code: &str) -> Option<&'static str> {
@@ -36,5 +40,7 @@ fn find(table: &'static str, code: &str) -> Option<&'static str> {
 }
 
 fn is_script(part: &str) -> bool {
-    part.len() == 4 && part.chars().next().is_some_and(|c| c.is_ascii_uppercase()) && part.chars().skip(1).all(|c| c.is_ascii_lowercase())
+    // ASCII-only, so the bytes decide it: a non-ASCII byte is neither case.
+    let b = part.as_bytes();
+    b.len() == 4 && b[0].is_ascii_uppercase() && b[1..].iter().all(u8::is_ascii_lowercase)
 }

@@ -96,10 +96,14 @@ impl Followers {
             out.extend(effects.into_iter().map(|(generation, effect)| Effect { id: id.clone(), generation, directory: directory.clone(), effect }));
             self.entries.push((id.clone(), entry));
         }
-        // Kept output beyond the last 32 goes, oldest first; missing shells stay known.
-        while self.entries.iter().filter(|(_, e)| matches!(e, Entry::Kept { .. })).count() > KEPT {
-            let Some(i) = self.entries.iter().position(|(_, e)| matches!(e, Entry::Kept { .. })) else { break };
-            self.entries.remove(i);
+        // Kept output beyond the last 32 goes, oldest first, in one pass; missing shells stay known.
+        let mut over = self.entries.iter().filter(|(_, e)| matches!(e, Entry::Kept { .. })).count().saturating_sub(KEPT);
+        if over > 0 {
+            self.entries.retain(|(_, e)| {
+                let gone = over > 0 && matches!(e, Entry::Kept { .. });
+                over -= usize::from(gone);
+                !gone
+            });
         }
         out
     }
