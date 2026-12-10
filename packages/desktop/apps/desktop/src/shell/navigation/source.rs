@@ -1,6 +1,7 @@
 //! Live `App` source collector and per-window `NavSession` memo cache for New navigation
 //! (`packages/app/src/shell/navigation/source.ts`, `opencode#67793`).
 
+use std::collections::HashSet;
 use std::rc::Rc;
 
 use opencode_kit::model::{Pending, Project, SessionInfo};

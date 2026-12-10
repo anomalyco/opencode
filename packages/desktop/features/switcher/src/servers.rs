@@ -90,9 +90,9 @@ impl Remote {
             }
         }
         total
-            .saturating_add(crate::bytes::projects_vec_bytes(&self.projects))
-            .saturating_add(crate::bytes::projects_vec_bytes(&self.used))
-            .saturating_add(crate::bytes::projects_vec_bytes(&self.other))
+            .saturating_add(crate::bytes::projects_vec_bytes(&self.projects, seen_bytes))
+            .saturating_add(crate::bytes::projects_vec_bytes(&self.used, seen_bytes))
+            .saturating_add(crate::bytes::projects_vec_bytes(&self.other, seen_bytes))
             .saturating_add(self.source.estimated_bytes(|_| 0))
     }
 

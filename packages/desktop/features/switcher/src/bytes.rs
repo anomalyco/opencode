@@ -11,18 +11,18 @@ use opencode_search::query::Highlight;
 
 use crate::{Restore, Switcher, order, shown};
 
-fn project_heap_bytes(p: &Project) -> usize {
+fn project_heap_bytes(p: &Project, seen_bytes: &mut HashSet<usize>) -> usize {
     p.id.capacity()
         .saturating_add(p.name.capacity())
         .saturating_add(p.directory.capacity())
-        .saturating_add(p.icon.url.capacity())
-        .saturating_add(p.icon.override_url.capacity())
-        .saturating_add(p.icon.color.capacity())
+        .saturating_add(p.icon.url.heap_bytes(seen_bytes))
+        .saturating_add(p.icon.override_url.heap_bytes(seen_bytes))
+        .saturating_add(p.icon.color.heap_bytes(seen_bytes))
 }
 
-pub(crate) fn projects_vec_bytes(projects: &Vec<Project>) -> usize {
+pub(crate) fn projects_vec_bytes(projects: &Vec<Project>, seen_bytes: &mut HashSet<usize>) -> usize {
     let base = projects.capacity().saturating_mul(size_of::<Project>());
-    projects.iter().fold(base, |acc, p| acc.saturating_add(project_heap_bytes(p)))
+    projects.iter().fold(base, |acc, p| acc.saturating_add(project_heap_bytes(p, seen_bytes)))
 }
 
 impl Switcher {
