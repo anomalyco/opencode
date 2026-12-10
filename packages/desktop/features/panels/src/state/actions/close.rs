@@ -1,0 +1,151 @@
+//! Closing a side tab (and the New-tab / closing-animation follow-ups) and reopening the last one.
+
+use rune::Tx;
+
+use crate::closing::Event as ClosingEvent;
+use crate::host::PanelsHost;
+use crate::keys::run_closing;
+use crate::state::{
+    CloseTabGuardEvent, SideMenu, find_panel, flight, panes_shown, release_strip_width_holds,
+    resolve_side_region, session_side_mut, side_open, side_stored_open,
+};
+use crate::tabs::{ClosedSideTab, close_session_tab, push_closed_tab, session_tab_pane, split_panel_key, take_closed_tab};
+use crate::{ClosedTabInfo, SessionPane};
+
+use super::{finish_show_pane_tab, focus_panel_tab, open_side_tab_for_session, set_side_open, view_session};
+
+pub fn close_side_tab(host: &mut dyn PanelsHost, key: &str, tx: &mut Tx) {
+    let Some(sid) = host.panel_session_id().map(str::to_owned) else { return };
+    let was = panes_shown(host);
+    // The tab's panel hears of the session it drew for.
+    let view = view_session(host, &sid);
+    host.side_mut().menu.close_tab_menu();
+    let reg = resolve_side_region(host);
+    let entry = reg.as_ref().and_then(|r| r.entry(key)).cloned();
+    if entry.as_ref().is_some_and(|e| !e.tab.can_close()) {
+        return;
+    }
+
+    // Capture ClosedSideTab before removing the tab so the provider can still read its URL/state.
+    let now_ms = host.now_ms();
+    let closed_record = entry.as_ref().and_then(|e| {
+        let info = e.provider.closed_info(host, &view, &e.tab);
+        match info {
+            ClosedTabInfo::Deny => None,
+            ClosedTabInfo::Default if e.provider.transient || e.tab.transient => None,
+            ClosedTabInfo::Default => Some(ClosedSideTab {
+                key: key.to_owned(),
+                title: e.tab.title.clone(),
+                icon_name: None,
+                file: e.tab.file.clone(),
+                detail: None,
+                data: None,
+                closed_ms: now_ms,
+            }),
+            ClosedTabInfo::Allow(custom) => Some(ClosedSideTab {
+                key: key.to_owned(),
+                title: custom.title.unwrap_or_else(|| e.tab.title.clone()),
+                icon_name: custom.icon_name,
+                file: e.tab.file.clone(),
+                detail: custom.detail,
+                data: custom.data,
+                closed_ms: now_ms,
+            }),
+        }
+    });
+
+    let was_pane = {
+        let st = session_side_mut(host, &sid);
+        if let Some(rec) = closed_record {
+            push_closed_tab(&mut st.closed, rec);
+        }
+        let p = session_tab_pane(&st.tab_state.tabs, key);
+        st.tab_state = close_session_tab(&st.tab_state, key);
+        p
+    };
+
+    crate::width::clear_panel_compact(host, &sid, key);
+    if let Some(e) = &entry {
+        host.on_side_tab_closing(&view, key, was_pane);
+        e.provider.close(host, &view, &e.tab.id, tx);
+    }
+
+    // As Desktop's region `close`: the bottom pane shuts with its last tab, and the side region
+    // only once the whole strip is empty with no New tab left in its side pane. A side pane
+    // whose last tab closed while the bottom pane holds one stays open on the empty pane.
+    let next_reg = resolve_side_region(host);
+    let strip_empty = next_reg.as_ref().is_none_or(|r| r.strip.is_empty());
+    let side_new = host.side().adding.iter().any(|n| n.session_id == sid && n.pane != SessionPane::Bottom);
+    let any_bottom = next_reg.as_ref().is_some_and(|r| r.strip.iter().any(|e| e.pane == SessionPane::Bottom));
+    if was_pane == SessionPane::Bottom && !any_bottom {
+        let side = host.side_mut();
+        side.sessions.entry(sid.clone()).or_default().bottom_open = false;
+        side.adding.retain(|n| !(n.session_id == sid && n.pane == SessionPane::Bottom));
+        side.menu = SideMenu::Closed;
+        side.focus.blur();
+    }
+    if was_pane == SessionPane::Split
+        && next_reg.as_ref().is_none_or(|r| !r.strip.iter().any(|e| e.pane == SessionPane::Split))
+    {
+        host.side_mut().menu = SideMenu::Closed;
+    }
+    if strip_empty && !side_new && side_stored_open(host) {
+        // The side region slides shut on its spring; restore animation in case the closing tab's
+        // provider or poll caller requested `tx.instant()`, and keep the closed tab on screen until it lands.
+        tx.animated();
+        flight::note_moved(host);
+        let at = host.clock();
+        let shared = host.shared_side_panel();
+        let effects = {
+            let side = host.side_mut();
+            set_side_open(side, shared, &sid, false);
+            side.menu = SideMenu::Closed;
+            side.focus.blur();
+            entry
+                .filter(|_| was_pane != SessionPane::Bottom)
+                .map(|entry| side.closing.step(ClosingEvent::LastTabClosed { session_id: sid, entry: Box::new(entry), at }))
+        };
+        if let Some(effects) = effects {
+            run_closing(effects, tx);
+        }
+        host.on_side_visibility_changed();
+        return;
+    }
+    if was_pane == SessionPane::Bottom {
+        finish_show_pane_tab(host, was, tx);
+        host.on_side_visibility_changed();
+        return;
+    }
+    // Remaining tabs close the gap at once (docs/kit-design.md: immediate).
+    tx.instant();
+    if let Some(active) = next_reg.as_ref().and_then(|r| r.active.as_deref()) {
+        focus_panel_tab(host, &view, active);
+    }
+    host.on_side_visibility_changed();
+}
+
+pub fn reopen_closed_side_tab(host: &mut dyn PanelsHost, key: Option<&str>, tx: &mut Tx) -> bool {
+    let Some(sid) = host.panel_session_id().map(str::to_owned) else {
+        return false;
+    };
+    if host.side().sessions.get(&sid).is_none_or(|st| st.closed.is_empty()) {
+        return false;
+    }
+    let Some(closed) = take_closed_tab(&mut session_side_mut(host, &sid).closed, key) else {
+        return false;
+    };
+    release_strip_width_holds(host);
+    host.side_mut().close_guard.step(CloseTabGuardEvent::RegionOpened);
+    if side_open(host) {
+        tx.instant();
+    }
+    let view = view_session(host, &sid);
+    if let Some((plugin, tab_id)) = split_panel_key(&closed.key)
+        && let Some(prov) = find_panel(host, plugin)
+        && prov.restore(host, &view, tab_id, closed.data.as_deref(), tx)
+    {
+        return true;
+    }
+    open_side_tab_for_session(host, &sid, &closed.key, None, false, false);
+    true
+}
