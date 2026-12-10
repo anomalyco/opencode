@@ -64,6 +64,7 @@ export const OpenResponsesOutputText = Schema.Struct({
   text: Schema.String,
 })
 
+// Intentionally strict: do not loosen without asking the owner.
 export const MessagePhase = Schema.NullOr(Schema.Literals(["commentary", "final_answer"]))
 type MessagePhase = Schema.Schema.Type<typeof MessagePhase>
 
