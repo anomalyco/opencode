@@ -220,9 +220,10 @@ export const Request = Schema.Struct({
   expires: Schema.String.pipe(optional).annotate({
     description: 'When it stops for good: an instant, a wall-clock time in tz, or "in 8 hours".',
   }),
-  timeout: DurationString.pipe(optional).annotate({
+  // Inline, not DurationString: a field annotation on a referenced schema doesn't reach the tool's JSON Schema.
+  timeout: Schema.String.annotate({
     description: 'Code and shell actions only: stop a run after this duration, e.g. "10 minutes"; no limit by default.',
-  }),
+  }).pipe(optional),
 }).annotate({ identifier: "Automation.Request" })
 export interface Request extends Schema.Schema.Type<typeof Request> {}
 

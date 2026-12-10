@@ -21,7 +21,7 @@ Body:
 - `trigger: Automation.Trigger`
 - `action: Automation.ActionInput`
 - `expires?: string`
-- `timeout?: string` A duration such as "90 seconds", "5 minutes" or "2 hours".
+- `timeout?: string` Code and shell actions only: stop a run after this duration, e.g. "10 minutes"; no limit by default.
 
 Returns: `{ data: Automation.Info }`
 

@@ -11822,7 +11822,7 @@ pub struct ExperimentalAutomationCreateInput {
     pub trigger: AutomationTrigger,
     pub action: AutomationActionInput,
     pub expires: Option<String>,
-    pub timeout: Option<AutomationDuration>,
+    pub timeout: Option<String>,
 }
 
 string_type!(AutomationID, "`Automation.ID`");

@@ -19839,7 +19839,8 @@
             "type": "string"
           },
           "timeout": {
-            "$ref": "#/components/schemas/Automation.Duration"
+            "type": "string",
+            "description": "Code and shell actions only: stop a run after this duration, e.g. \"10 minutes\"; no limit by default."
           }
         },
         "required": ["name", "trigger", "action"],
