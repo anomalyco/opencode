@@ -22,7 +22,7 @@ pub const LABEL: TextStyle = TextStyle::new(13.0, 530.0).lh(16.0).tracking(-0.04
 /// some letters too (`Check now` 69.375 against 69.281).
 #[allow(deprecated)]
 pub fn button(label: impl Into<String>, variant: ButtonVariant) -> Button {
-    let label = label.into();
+    let label: String = label.into();
     Button::new(label.clone())
         .variant(variant)
         .size(rune_kit::ButtonSize::Normal)

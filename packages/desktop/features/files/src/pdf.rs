@@ -7,7 +7,7 @@ use opencode_kit::client::Server;
 use opencode_ui::palette::{Pal, kit};
 use opencode_ui::style::{UI, UI_MED};
 use opencode_ui::widgets::button as ui_button;
-use rune::{Align, El, Tx, col, el, icon, row, text};
+use rune::{Align, El, IntoTextStr, Tx, col, el, icon, row, text};
 use rune_kit::ButtonVariant;
 use rune_theme_opencode::icons as ic;
 
@@ -194,8 +194,8 @@ pub(crate) fn unavailable_media_stage<H: FilesHost + 'static>(
     stage_key: &'static str,
     card_key: &'static str,
     reveal_key: &'static str,
-    title: impl Into<String>,
-    detail: impl Into<String>,
+    title: impl IntoTextStr,
+    detail: impl IntoTextStr,
     primary: Option<El>,
 ) -> El {
     let outside = crate::data::is_outside(path);
@@ -226,8 +226,8 @@ pub(crate) fn unavailable_media_stage<H: FilesHost + 'static>(
         .gap(8.0)
         .items_center()
         .child(icon(&ic::OUTLINE_HEXAGONAL_WARNING, 20.0).color(p.muted))
-        .child(text(title.into()).font(UI_MED).color(p.text).align(Align::Center).wrap())
-        .child(text(detail.into()).font(UI).color(p.muted).align(Align::Center).wrap());
+        .child(text(title).font(UI_MED).color(p.text).align(Align::Center).wrap())
+        .child(text(detail).font(UI).color(p.muted).align(Align::Center).wrap());
     if !actions.is_empty() {
         let mut bar = row().mt(8.0).gap(8.0).center_y();
         for btn in actions {
