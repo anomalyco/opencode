@@ -31,7 +31,7 @@ pub use catalog::{
     CatalogRead, Catalogs, ProviderInfo, SyncAfter, integration_of, integrations, invalidate_catalogs,
     on_credential_or_integration_updated, provider_infos, seed_catalogs, sync_catalogs,
 };
-pub use picker_reads::{PickerList, PickerRead, PickerReads};
+pub use picker_reads::{PickerList, PickerRead, PickerReads, SyncActiveStamp};
 pub use run::{ConnectJob, ConnectReply, ConnectRequest, apply_reply, execute_request};
 
 use dialog::{Accounts, Dialog, Event, Provider, Step};
@@ -306,6 +306,11 @@ pub trait ConnectHost: opencode_kernel::AppEnv + opencode_kernel::AppFeedback + 
     fn agent_directory(&self) -> Option<String> {
         let dir = self.active_directory();
         (!dir.is_empty()).then_some(dir)
+    }
+    /// Borrowed variant of [`Self::agent_directory`] avoiding per-frame `String` allocations on
+    /// hosts that can borrow directly from state.
+    fn agent_directory_ref(&self) -> Option<std::borrow::Cow<'_, str>> {
+        self.agent_directory().map(std::borrow::Cow::Owned)
     }
     /// Whether the active live server has finished initial connect so location-scoped reads may run.
     fn server_connected(&self) -> bool {

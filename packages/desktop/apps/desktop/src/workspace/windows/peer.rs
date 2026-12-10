@@ -309,6 +309,20 @@ impl Link {
     /// Shared [`ServerPeer`] pointer identity for deduplicating memory accounting across servers.
     pub(crate) fn peer_id(&self) -> Option<usize> { self.peer.as_ref().map(|p| Rc::as_ptr(p) as usize) }
 
+    /// `Tracked::id` of this server's `sessions` cell without swapping or subscribing.
+    pub(crate) fn sessions_cell_id(&self) -> Option<u64> {
+        match &self.peer {
+            Some(peer) => {
+                let vault = peer.vault.try_borrow().ok()?;
+                (vault.at == At::Home).then(|| Tracked::id(&vault.data.sessions))
+            }
+            None => {
+                let local = self.local.try_borrow().ok()?;
+                Some(Tracked::id(&local.sessions))
+            }
+        }
+    }
+
     /// Reads this server's `projects`, `sessions`, `transcripts`, `inboxes`, and `session_search`
     /// without swapping or subscribing when its vault is at home (or local before joining a peer).
     pub(crate) fn with_home_data<R>(

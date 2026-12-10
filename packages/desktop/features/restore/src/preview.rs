@@ -28,6 +28,9 @@ const BYTES: usize = 48 * 1024;
 const PLACE_BYTES: usize = 12 * 1024;
 /// Maximum open session tabs stashed from the boot packet for synchronous Frame-0 tab switches.
 const MAX_BOOT_PREVIEWS: usize = 16;
+/// Post-launch window (seconds) after which unconsumed boot-packet previews are dropped so tabs
+/// opened later fall back to on-demand SQLite copies instead of pinning boot buffers indefinitely.
+pub const BOOT_PREVIEW_TTL_SECS: f64 = 30.0;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum KeptOlder {
@@ -132,7 +135,12 @@ pub(crate) fn stash_boot_preview(host: &mut dyn RestoreHost, server: &ServerKey,
 pub(crate) fn take_boot_preview(host: &mut dyn RestoreHost, server: &ServerKey, id: &str) -> bool {
     let key = (server.clone(), id.to_owned());
     let stashed = if host.restore().boot_previews.contains_key(&key) {
-        host.restore_mut().boot_previews.remove(&key)
+        let bp = &mut host.restore_mut().boot_previews;
+        let removed = bp.remove(&key);
+        if bp.is_empty() && bp.capacity() > 0 {
+            bp.shrink_to_fit();
+        }
+        removed
     } else {
         None
     };
@@ -175,8 +183,32 @@ pub fn hydrate_boot_preview(host: &mut dyn RestoreHost, id: &str) -> bool {
 pub fn clear_boot_preview(host: &mut dyn RestoreHost, server: &ServerKey, id: &str) {
     let key = (server.clone(), id.to_owned());
     if host.restore().boot_previews.contains_key(&key) {
-        host.restore_mut().boot_previews.remove(&key);
+        let bp = &mut host.restore_mut().boot_previews;
+        bp.remove(&key);
+        if bp.is_empty() && bp.capacity() > 0 {
+            bp.shrink_to_fit();
+        }
     }
+}
+
+/// Drops unconsumed boot previews whose owning server is live/online (`can_drop(server)`) and
+/// frees map capacity when empty, preserving offline tabs' sole Frame-0 previews.
+pub fn clear_stale_boot_previews(
+    host: &mut dyn RestoreHost,
+    can_drop: &dyn Fn(&ServerKey) -> bool,
+) -> bool {
+    let bp = &host.restore().boot_previews;
+    let has_any = bp.keys().any(|(srv, _)| can_drop(srv)) || (bp.is_empty() && bp.capacity() > 0);
+    if !has_any {
+        return false;
+    }
+    let bp = &mut host.restore_mut().boot_previews;
+    let before = bp.len();
+    bp.retain(|(srv, _), _| !can_drop(srv));
+    if bp.is_empty() && bp.capacity() > 0 {
+        bp.shrink_to_fit();
+    }
+    bp.len() != before
 }
 
 /// The turn the shown session's place stands in, when it's read up from its end.

@@ -9,7 +9,7 @@
 
 use std::ops::Range;
 
-use opencode_kit::client::PathAttachment;
+use opencode_kit::client::{Mention, PathAttachment};
 use opencode_kit::model::{Attachment, PromptComment};
 use opencode_runtime::SavedDraft;
 use rune::{Mark, MarkRange, TextEdit};
@@ -79,6 +79,73 @@ impl Parked {
             edit.set_caret(c);
         }
         edit
+    }
+
+    /// Approximate heap bytes retained by this parked draft's pills, attachments, paths, context
+    /// lines, and quotes.
+    pub fn estimated_bytes(&self) -> usize {
+        let mut total = self
+            .pills
+            .capacity()
+            .saturating_mul(size_of::<(Range<usize>, String)>())
+            .saturating_add(self.files.capacity().saturating_mul(size_of::<Attachment>()))
+            .saturating_add(self.paths.capacity().saturating_mul(size_of::<PathAttachment>()))
+            .saturating_add(self.context.capacity().saturating_mul(size_of::<ContextFile>()))
+            .saturating_add(self.quotes.capacity().saturating_mul(size_of::<PromptComment>()));
+        for (_, id) in &self.pills {
+            total = total.saturating_add(id.capacity());
+        }
+        for f in &self.files {
+            total = total
+                .saturating_add(f.mime.capacity())
+                .saturating_add(f.name.capacity())
+                .saturating_add(f.media.as_ref().map_or(0, String::capacity))
+                .saturating_add(f.bytes.len());
+        }
+        for p in &self.paths {
+            total = total
+                .saturating_add(p.name.capacity())
+                .saturating_add(p.mime.capacity())
+                .saturating_add(p.path.capacity())
+                .saturating_add(p.mentions.capacity().saturating_mul(size_of::<Mention>()));
+            for m in &p.mentions {
+                total = total.saturating_add(m.text.capacity());
+            }
+        }
+        for c in &self.context {
+            total = total.saturating_add(c.path.capacity());
+        }
+        for q in &self.quotes {
+            total = total.saturating_add(prompt_comment_bytes(q));
+        }
+        total
+    }
+}
+
+fn prompt_comment_bytes(comment: &PromptComment) -> usize {
+    match comment {
+        PromptComment::Quote(q) => q
+            .text
+            .capacity()
+            .saturating_add(q.comment.as_ref().map_or(0, String::capacity)),
+        PromptComment::File(f) => f
+            .path
+            .capacity()
+            .saturating_add(f.comment.capacity())
+            .saturating_add(f.preview.as_ref().map_or(0, String::capacity))
+            .saturating_add(f.id.as_ref().map_or(0, String::capacity)),
+        PromptComment::Note(n) => n
+            .origin
+            .capacity()
+            .saturating_add(n.label.capacity())
+            .saturating_add(n.title.as_ref().map_or(0, String::capacity))
+            .saturating_add(n.subtitle.as_ref().map_or(0, String::capacity))
+            .saturating_add(n.icon.as_ref().map_or(0, String::capacity))
+            .saturating_add(n.subject.capacity())
+            .saturating_add(n.comment.capacity())
+            .saturating_add(n.href.as_ref().map_or(0, String::capacity))
+            .saturating_add(n.live_subject.as_ref().map_or(0, String::capacity))
+            .saturating_add(n.live_href.as_ref().map_or(0, String::capacity)),
     }
 }
 

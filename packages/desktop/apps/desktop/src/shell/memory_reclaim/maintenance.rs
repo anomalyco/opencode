@@ -261,6 +261,7 @@ pub(super) fn run_tail_hooks(
     kept_ids: &HashSet<String>,
     input_waiting: bool,
 ) {
+    super::trim::trim_caches_post_sweep(s, mode);
     match mode {
         SweepMode::FullRest => {
             storage_cold_trim::mark_trimmed();

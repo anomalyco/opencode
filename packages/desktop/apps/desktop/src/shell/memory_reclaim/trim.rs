@@ -284,3 +284,96 @@ pub(super) fn trim_session_view_tls_active(s: &App, kept_ids: &HashSet<String>) 
     let kept_open_refs: Vec<&str> = kept_open.iter().map(String::as_str).collect();
     session_view::trim_caches_active(&kept_open_refs);
 }
+
+/// Runs bounded post-sweep trims for `Restore` (`Copies::deferred` + stale `boot_previews`),
+/// parked `session_catalog::CATALOG` snapshots (`Maintenance` / `FullRest`), and off-Home stale
+/// `HomeProjectSessions` (`Maintenance` / `FullRest` while online) — each gated by an untracked
+/// pre-check so clean windows never bump tracked slots.
+pub(super) fn trim_caches_post_sweep(s: &mut App, mode: SweepMode) {
+    trim_restore(s, mode);
+    trim_catalog(s, mode);
+    trim_home_project_sessions(s, mode);
+}
+
+fn is_server_live(s: &App, server: &opencode_kit::servers::ServerKey) -> bool {
+    let connected = if server == s.checkout.active_untracked() {
+        matches!(Tracked::untracked(&s.source), Source::Live { requests: Some(_), .. })
+    } else {
+        s.checkout.is_parked_live(server)
+    };
+    connected
+        && Tracked::untracked(&s.services.server_links).state(server.as_str())
+            == opencode_kit::servers::link::Link::Online
+}
+
+fn trim_restore(s: &mut App, mode: SweepMode) {
+    let clock = *s.clock;
+    let force_deferred = mode == SweepMode::FullRest;
+    let allow_boot_trim = matches!(mode, SweepMode::Maintenance | SweepMode::FullRest);
+    let has_work = {
+        let can_drop_boot = |srv: &opencode_kit::servers::ServerKey| is_server_live(s, srv);
+        let boot_gate =
+            allow_boot_trim.then_some(&can_drop_boot as &dyn Fn(&opencode_kit::servers::ServerKey) -> bool);
+        s.kernel.slots.try_untracked(&crate::restore::RESTORE).is_some_and(|r| {
+            let current = match Tracked::untracked(&s.route) {
+                Route::Session { server, id } => Some((server, id.as_str())),
+                _ => None,
+            };
+            r.has_trimmable(current, clock, force_deferred, boot_gate)
+        })
+    };
+    if has_work {
+        // Snapshot online servers so the closure does not borrow `s` across `&mut App`.
+        let online_boot_servers: Vec<opencode_kit::servers::ServerKey> = if allow_boot_trim {
+            s.checkout.keys_untracked_ref().filter(|k| is_server_live(s, k)).cloned().collect()
+        } else {
+            Vec::new()
+        };
+        let can_drop = |srv: &opencode_kit::servers::ServerKey| online_boot_servers.contains(srv);
+        let gate = allow_boot_trim.then_some(&can_drop as &dyn Fn(&opencode_kit::servers::ServerKey) -> bool);
+        crate::restore::trim_restore(s, force_deferred, gate);
+    }
+}
+
+fn trim_catalog(s: &App, mode: SweepMode) {
+    if !matches!(mode, SweepMode::Maintenance | SweepMode::FullRest) {
+        return;
+    }
+    let Some(catalog) = s.kernel.slots.try_untracked(&crate::session_catalog::CATALOG) else {
+        return;
+    };
+    let active_cell = Tracked::id(&s.sessions);
+    if !catalog.has_inactive(&[active_cell]) {
+        return;
+    }
+    let tabs = Tracked::untracked(&s.tabs);
+    let route_srv = match Tracked::untracked(&s.route) {
+        Route::Session { server, .. } => Some(server),
+        _ => None,
+    };
+    let mut keep = vec![active_cell];
+    s.checkout.collect_parked_session_cell_ids(
+        |key| route_srv == Some(key) || tabs.iter().any(|t| t.server == *key),
+        &mut keep,
+    );
+    if catalog.has_inactive(&keep) {
+        let _ = catalog.prune_inactive(&keep);
+    }
+}
+
+fn trim_home_project_sessions(s: &mut App, mode: SweepMode) {
+    if !matches!(mode, SweepMode::Maintenance | SweepMode::FullRest)
+        || matches!(Tracked::untracked(&s.route), Route::Home)
+    {
+        return;
+    }
+    let can_sweep = s
+        .kernel
+        .slots
+        .try_untracked(&crate::home_search::HOME_SEARCH)
+        .and_then(|hs| hs.project_sessions.stale_server())
+        .is_some_and(|srv| is_server_live(s, srv));
+    if can_sweep {
+        let _ = s.kernel.slots.get_mut(&crate::home_search::HOME_SEARCH).project_sessions.sweep_off_home();
+    }
+}

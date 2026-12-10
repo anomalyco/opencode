@@ -265,6 +265,34 @@ impl Checkout {
         std::iter::once(self.slot.active.clone()).chain(self.slot.parked.iter().map(|(k, ..)| k.clone())).collect()
     }
 
+    pub(crate) fn keys_untracked_ref(&self) -> impl Iterator<Item = &ServerKey> {
+        std::iter::once(&self.slot.active).chain(self.slot.parked.iter().map(|(k, ..)| k))
+    }
+
+    /// Whether parked server `key` has a connected live request queue (untracked).
+    pub(crate) fn is_parked_live(&self, key: &ServerKey) -> bool {
+        self.slot.parked.iter().find(|(k, ..)| k == key).is_some_and(|(_, _, half)| {
+            matches!(Tracked::untracked(&half.source), Source::Live { requests: Some(_), .. })
+        })
+    }
+
+    /// Pushes `Tracked::id` of each parked server's `sessions` cell matching `keep_server`
+    /// (untracked, without swapping).
+    pub(crate) fn collect_parked_session_cell_ids(
+        &self,
+        keep_server: impl Fn(&ServerKey) -> bool,
+        out: &mut Vec<u64>,
+    ) {
+        for (key, _, half) in &self.slot.parked {
+            if keep_server(key)
+                && let Some(cell_id) = Tracked::untracked(&half.store).sessions_cell_id()
+                && !out.contains(&cell_id)
+            {
+                out.push(cell_id);
+            }
+        }
+    }
+
     /// Visits every parked server's `(store, pages, pickers, branches)` without swapping or subscribing.
     pub(crate) fn for_each_parked(
         &self,

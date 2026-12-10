@@ -313,6 +313,25 @@ impl App {
         (ran, more)
     }
 
+    fn picker_sync_stamp(&self, active_srv: &opencode_kit::servers::ServerKey) -> crate::connect::SyncActiveStamp {
+        let active_server_hash = active_srv
+            .as_str()
+            .bytes()
+            .fold(0xcbf2_9ce4_8422_2325_u64, |h, b| (h ^ u64::from(b)).wrapping_mul(0x0100_0000_01b3));
+        crate::connect::SyncActiveStamp {
+            route_ver: rune::Tracked::version(&self.route),
+            tabs_ver: rune::Tracked::version(&self.tabs),
+            default_dir_ver: rune::Tracked::version(&self.default_dir),
+            settings_ver: self.kernel.slots.version(&crate::settings::SETTINGS_SCREEN),
+            connect_ver: self.kernel.slots.version(&crate::connect::CONNECT),
+            sessions_lineage_ver: crate::session_cost::sessions_lineage_version(self),
+            checkout_ver: self.checkout.version(),
+            source_ver: (rune::Tracked::id(&self.source), rune::Tracked::version(&self.source)),
+            active_server_hash,
+            picker_reads_rev: self.jobs.server.picker_reads.rev(),
+        }
+    }
+
     /// Lands finished server jobs on the checked-out server half (`servers::runtime::background`).
     pub(crate) fn poll_server_jobs(&mut self, tx: &mut Tx) -> bool {
         let bounded = !crate::headless() || crate::harness_writes();
@@ -375,7 +394,7 @@ impl App {
         // Defer per-directory picker catalog fan-out while held-key navigation repeats are armed;
         // `tabs.navigation` (`stage::INGEST_HYDRATE`) disarms before `jobs.poll` (`stage::INGEST_PAGES`)
         // on the settle tick so the final resting tab syncs immediately without an extra frame.
-        let active_srv = crate::servers::runtime::active(self);
+        let active_srv = self.checkout.active_untracked();
         let deferring_picker = match rune::Tracked::untracked(&self.route) {
             crate::Route::Session { id, server } if server == active_srv => {
                 crate::session::meta::open::is_side_effects_armed(self, server, id)
@@ -383,7 +402,8 @@ impl App {
             _ => false,
         };
         if !deferring_picker {
-            any |= crate::connect::picker_reads::sync_active(self, tx);
+            let stamp = self.picker_sync_stamp(active_srv);
+            any |= crate::connect::picker_reads::sync_active_stamped(self, stamp, tx);
         }
         // In headless mode (`!harness_writes()`), `job_after(Duration::ZERO, ...)` runs inline
         // and pushes its reply straight into `self.jobs.server.rx`. Drain it once so the active

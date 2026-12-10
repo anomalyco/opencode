@@ -62,6 +62,9 @@ pub enum Event<'a> {
     /// Marks cached sessions for `server` stale (cancelling any stale in-flight fetch) so the
     /// next Home poll refetches from the server (`projectSessionsQuery` invalidation).
     Invalidate { server: &'a ServerKey },
+    /// Drops cached `Stale` sessions while off Home during periodic memory sweeps so up to
+    /// `HOME_SESSION_INDEX_LIMIT` `SessionInfo` rows are not retained indefinitely after leaving Home.
+    SweepOffHome,
 }
 
 pub enum Effect {
@@ -218,6 +221,12 @@ impl State {
                     Effects::none()
                 }
             },
+            Event::SweepOffHome => {
+                if matches!(self, State::Stale { .. }) {
+                    *self = State::Idle;
+                }
+                Effects::none()
+            }
         }
     }
 
@@ -287,6 +296,19 @@ impl ProjectSessions {
         !matches!(self.state, State::Idle | State::Stale { .. })
     }
 
+    /// True when [`Self::sweep_off_home`] would release cached `Stale` sessions.
+    pub fn has_stale_sessions(&self) -> bool {
+        matches!(self.state, State::Stale { .. })
+    }
+
+    /// Owning server of cached `Stale` sessions, if currently in `State::Stale`.
+    pub fn stale_server(&self) -> Option<&ServerKey> {
+        match &self.state {
+            State::Stale { target, .. } => Some(&target.server),
+            _ => None,
+        }
+    }
+
     /// Drains a completed background fetch without requiring `&mut self`.
     pub fn take_ready(&self) -> Option<(Attempt, Option<Vec<SessionInfo>>)> {
         self.fetch.take()
@@ -314,6 +336,16 @@ impl ProjectSessions {
                 self.fetch.cancel();
             }
         }
+    }
+
+    /// Releases cached `Stale` sessions while off Home (`State::Stale -> State::Idle`).
+    /// Returns `true` when a `Stale` session list was dropped.
+    pub fn sweep_off_home(&mut self) -> bool {
+        if !self.has_stale_sessions() {
+            return false;
+        }
+        self.state.step(&mut self.seq, Event::SweepOffHome);
+        true
     }
 
     /// Removes `ids` locally from `server`'s cached project sessions without starting a refetch.

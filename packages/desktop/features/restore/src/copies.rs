@@ -36,8 +36,8 @@ const COPY_COOLDOWN_SECS: f64 = 120.0;
 const COOLDOWN_EPS: f64 = 1e-3;
 /// Upper bound on buffered sessions in [`Copies::deferred`] before flushing the oldest entry.
 const MAX_DEFERRED_SESSIONS: usize = 8;
-/// Upper bound on total compressed bytes buffered in [`Copies::deferred`] (`4 MiB`).
-const MAX_DEFERRED_BYTES: usize = 4 << 20;
+/// Upper bound on total compressed bytes buffered in [`Copies::deferred`] (`1 MiB`).
+const MAX_DEFERRED_BYTES: usize = 1 << 20;
 /// The copies, most recently written first (`[server, session]` pairs).
 const INDEX: (&str, &str) = ("rune.copies", "index");
 /// Replaceable keyed wake for deferred copy cooldowns and preview route settle (`"rst_copy"`).
@@ -104,6 +104,83 @@ impl Copies {
 
     pub(crate) fn has_deferred(&self) -> bool {
         !self.deferred.is_empty()
+    }
+
+    /// Untracked pre-check whether any deferred copy is off-route, expired, or due under
+    /// `force_all`, or an empty `deferred` map still retains bucket capacity.
+    pub(crate) fn has_trimmable_deferred(
+        &self,
+        current_route: Option<(&ServerKey, &str)>,
+        clock: f64,
+        force_all: bool,
+    ) -> bool {
+        if self.deferred.is_empty() {
+            return self.deferred.capacity() > 0;
+        }
+        self.deferred.iter().any(|(id, d)| {
+            if force_all {
+                return true;
+            }
+            let is_active = current_route.is_some_and(|(s, i)| *s == d.server && i == id.as_str());
+            let expired = !d.until.is_finite() || !clock.is_finite() || clock + COOLDOWN_EPS >= d.until;
+            !is_active || expired
+        })
+    }
+
+    /// Approximate heap bytes retained by [`Copies`] (primarily `deferred` pre-encoded buffers and
+    /// small per-session tracking maps).
+    pub(crate) fn estimated_bytes(&self) -> usize {
+        let mut total = self
+            .deferred
+            .capacity()
+            .saturating_mul(size_of::<String>() + size_of::<DeferredCopy>() + 1)
+            .saturating_add(
+                self.written
+                    .capacity()
+                    .saturating_mul(size_of::<String>() + size_of::<u64>() + 1),
+            )
+            .saturating_add(
+                self.written_sig
+                    .capacity()
+                    .saturating_mul(size_of::<String>() + size_of::<PayloadSig>() + 1),
+            )
+            .saturating_add(
+                self.last_write
+                    .capacity()
+                    .saturating_mul(size_of::<String>() + size_of::<f64>() + 1),
+            )
+            .saturating_add(
+                self.pending
+                    .capacity()
+                    .saturating_mul(size_of::<String>() + size_of::<(ServerKey, u64)>() + 1),
+            )
+            .saturating_add(self.asked.capacity().saturating_mul(size_of::<String>() + 1));
+        for (k, d) in &self.deferred {
+            total = total.saturating_add(k.capacity()).saturating_add(d.bytes.capacity());
+        }
+        for k in self.written.keys() {
+            total = total.saturating_add(k.capacity());
+        }
+        for k in self.written_sig.keys() {
+            total = total.saturating_add(k.capacity());
+        }
+        for k in self.last_write.keys() {
+            total = total.saturating_add(k.capacity());
+        }
+        for k in self.pending.keys() {
+            total = total.saturating_add(k.capacity());
+        }
+        for k in &self.asked {
+            total = total.saturating_add(k.capacity());
+        }
+        let departed = self.dirty_departed.try_borrow();
+        if let Ok(departed) = departed {
+            total = total.saturating_add(departed.capacity().saturating_mul(size_of::<(ServerKey, String)>()));
+            for (_, id) in departed.iter() {
+                total = total.saturating_add(id.capacity());
+            }
+        }
+        total
     }
 
     pub(crate) fn pending_iter(&self) -> impl Iterator<Item = (&str, &ServerKey)> {
@@ -378,6 +455,9 @@ pub(crate) fn flush_due_deferred(
     skip_id: Option<&str>,
 ) {
     if host.restore().copies.deferred.is_empty() {
+        if host.restore().copies.deferred.capacity() > 0 {
+            host.restore_mut().copies.deferred.shrink_to_fit();
+        }
         return;
     }
     let clock = host.clock();
@@ -396,6 +476,9 @@ pub(crate) fn flush_due_deferred(
         if let Some(entry) = host.restore_mut().copies.deferred.remove(&id) {
             write_to_storage(host, &entry.server, &id, entry.stamp, entry.bytes, entry.sig, clock);
         }
+    }
+    if host.restore().copies.deferred.is_empty() && host.restore().copies.deferred.capacity() > 0 {
+        host.restore_mut().copies.deferred.shrink_to_fit();
     }
 }
 
@@ -484,9 +567,11 @@ fn enforce_deferred_budget(host: &mut dyn RestoreHost, prefer_keep: &str) {
             if deferred.len() <= MAX_DEFERRED_SESSIONS && total_bytes <= MAX_DEFERRED_BYTES {
                 break;
             }
+            // Never evict the active `prefer_keep` session: a single >1 MiB active session keeps
+            // its 120 s cooldown instead of rewriting to SQLite on every settle.
             deferred
                 .iter()
-                .filter(|(k, _)| deferred.len() == 1 || k.as_str() != prefer_keep)
+                .filter(|(k, _)| k.as_str() != prefer_keep)
                 .min_by(|(_, a), (_, b)| a.until.total_cmp(&b.until))
                 .map(|(k, _)| k.clone())
         };

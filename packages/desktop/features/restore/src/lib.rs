@@ -47,8 +47,8 @@ pub use parked::{
 pub use persist::{draft_document_of, draft_documents, draft_tab_key, poll_restore, poll_restore_debounced, poll_restore_now};
 pub use places::{Kept as KeptPlaces, flush_places, land_place, poll_places, restore_places};
 pub use preview::{
-    Previews, clear_boot_preview, encode as encode_preview, hydrate_boot_preview, poll_preview, preview_place,
-    stamp as preview_stamp,
+    BOOT_PREVIEW_TTL_SECS, Previews, clear_boot_preview, clear_stale_boot_previews, encode as encode_preview,
+    hydrate_boot_preview, poll_preview, preview_place, stamp as preview_stamp,
 };
 pub use state::{
     Hydration, InboxUi, OrganizeState, Restore, RestoreRoute, RestoreTab, RestoreVersions, StorageNotice, WorkingPlacement, draft_key,
@@ -360,6 +360,31 @@ pub fn hydrate_restore(host: &mut dyn RestoreHost) -> bool {
 /// Whether the window has everything it saved (`Hydration::Done`).
 pub fn hydrated(host: &dyn RestoreHost) -> bool {
     host.restore().hydrated()
+}
+
+/// Flushes and drops off-route/expired `Copies::deferred` buffers (or all deferred buffers when
+/// `force_deferred` is true), shrinking empty map capacity, and drops stale `boot_previews` for
+/// live/online servers approved by `can_drop_boot_preview` once initial hydration is complete and
+/// [`BOOT_PREVIEW_TTL_SECS`] has elapsed since launch. Callers should guard with
+/// [`Restore::has_trimmable`] via an untracked read so clean windows never bump `RESTORE`.
+pub fn trim_restore(
+    host: &mut dyn RestoreHost,
+    force_deferred: bool,
+    can_drop_boot_preview: Option<&dyn Fn(&ServerKey) -> bool>,
+) {
+    let current_route = match host.route() {
+        RestoreRoute::Session { server, id } => Some((server, id)),
+        _ => None,
+    };
+    copies::flush_due_deferred(host, current_route.as_ref(), force_deferred, None);
+    let clock = host.clock();
+    if let Some(can_drop) = can_drop_boot_preview
+        && host.restore().hydrated()
+        && clock.is_finite()
+        && clock >= preview::BOOT_PREVIEW_TTL_SECS
+    {
+        let _ = preview::clear_stale_boot_previews(host, can_drop);
+    }
 }
 
 /// Settings reopened on its page loads what the page reads, once the server is the source.

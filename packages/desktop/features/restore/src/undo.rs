@@ -118,6 +118,52 @@ pub struct Kept {
     writes: u64,
 }
 
+impl Kept {
+    /// Approximate heap bytes retained by draft undo tracking and pending worker output.
+    pub(crate) fn estimated_bytes(&self) -> usize {
+        let mut total = self
+            .drafts
+            .capacity()
+            .saturating_mul(size_of::<String>() + size_of::<Draft>() + 1)
+            .saturating_add(
+                self.written_fp
+                    .capacity()
+                    .saturating_mul(size_of::<String>() + size_of::<JsonFingerprint>() + 1),
+            )
+            .saturating_add(
+                self.sent
+                    .capacity()
+                    .saturating_mul(size_of::<String>() + size_of::<u64>() + 1),
+            )
+            .saturating_add(self.candidate_doc.as_ref().map_or(0, String::capacity));
+        for k in self.drafts.keys() {
+            total = total.saturating_add(k.capacity());
+        }
+        for k in self.written_fp.keys() {
+            total = total.saturating_add(k.capacity());
+        }
+        for k in self.sent.keys() {
+            total = total.saturating_add(k.capacity());
+        }
+        let print = self.print.try_borrow();
+        if let Ok(p) = print
+            && let Some(pr) = p.as_ref()
+        {
+            total = total.saturating_add(pr.key.capacity()).saturating_add(pr.text.capacity());
+        }
+        let done = self.done.try_lock();
+        if let Ok(done) = done {
+            total = total.saturating_add(done.capacity().saturating_mul(size_of::<DoneHistory>()));
+            for (doc, _, val) in done.iter() {
+                total = total
+                    .saturating_add(doc.capacity())
+                    .saturating_add(val.as_ref().map_or(0, |(s, _)| s.capacity()));
+            }
+        }
+        total
+    }
+}
+
 /// The shown draft as its print was last taken: a new print only when its step counts or words
 /// differ (caret/selection moves are ignored). The field's `Tracked` version says when to look
 /// at all, so a frame that wrote nothing to it compares nothing, and one that did compares its

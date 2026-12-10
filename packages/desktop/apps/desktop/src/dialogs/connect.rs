@@ -45,7 +45,8 @@ impl ConnectHost for App {
         }
     }
 
-    fn agent_directory(&self) -> Option<String> {
+    fn agent_directory_ref(&self) -> Option<std::borrow::Cow<'_, str>> {
+        use std::borrow::Cow;
         if self.settings_open() { return None; }
         let active = crate::servers::runtime::active(self);
         match &*self.route {
@@ -57,18 +58,22 @@ impl ConnectHost for App {
                     self.tabs.iter().find(|t| !t.is_draft() && t.id == *id && t.server == *server)
                         .map(|t| t.directory.as_str()).filter(|d| !d.is_empty())
                 })
-                .map(str::to_owned),
+                .map(Cow::Borrowed),
             crate::Route::Draft(id) => match self.tabs.iter().find(|t| t.id == *id) {
-                Some(t) if t.server == *active && !t.directory.is_empty() => Some(t.directory.clone()),
+                Some(t) if t.server == *active && !t.directory.is_empty() => Some(Cow::Borrowed(t.directory.as_str())),
                 Some(_) => None,
                 None if active.is_sidecar() => {
                     let d = self.draft_dir();
-                    (!d.is_empty()).then(|| d.to_owned())
+                    (!d.is_empty()).then_some(Cow::Borrowed(d))
                 }
                 None => None,
             },
             _ => None,
         }
+    }
+
+    fn agent_directory(&self) -> Option<String> {
+        self.agent_directory_ref().map(std::borrow::Cow::into_owned)
     }
 
     fn server_connected(&self) -> bool { matches!(*self.source, crate::Source::Live { requests: Some(_), .. }) }
