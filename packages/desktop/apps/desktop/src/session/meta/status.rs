@@ -140,6 +140,23 @@ impl RequestReads {
                 && self.sessions.values().any(|s| matches!(s, SessionRead::Queued { .. })))
     }
 
+    /// Earliest pending retry backoff or pacer pause deadline (`None` when no timers are armed).
+    pub(crate) fn next_timer_due(&self) -> Option<f64> {
+        let mut earliest: Option<f64> = None;
+        let mut has_queued = false;
+        for s in self.sessions.values() {
+            match *s {
+                SessionRead::Retry { at, .. } => earliest = Some(earliest.map_or(at, |e| e.min(at))),
+                SessionRead::Queued { .. } => has_queued = true,
+                SessionRead::InFlight { .. } | SessionRead::Read => {}
+            }
+        }
+        if has_queued && let BgPacer::Pause { until } = self.pacer {
+            earliest = Some(earliest.map_or(until, |e| e.min(until)));
+        }
+        earliest
+    }
+
     /// Stamps an SSE `permission.asked` / `form.created` arrival after every already-dispatched
     /// fetch epoch so an in-flight GET cannot prune the live request.
     pub(crate) fn note_sse(&mut self, request_id: &str) {
@@ -536,6 +553,52 @@ fn active_tab_settled(s: &App, open_id: Option<&str>) -> bool {
         !rune::Tracked::untracked(&s.pages).is_fetching_newest(id)
             && rune::Tracked::untracked(&s.request_reads).is_settled(id)
     })
+}
+
+/// Non-swapping O(1) tri-state readiness probe for parked servers (`session_status::poll`),
+/// respecting both `poll_stamp` changes and future retry/pacer deadlines (never bypassing timers).
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn parked_readiness(
+    s: &App,
+    key: &opencode_kit::servers::ServerKey,
+    source: &Source,
+    rr: &RequestReads,
+    cells: &crate::windows::peer::ParkedVaultCells,
+    source_cell: (u64, u64),
+    rr_cell: (u64, u64),
+    now: f64,
+    now_inst: rune::time::Instant,
+) -> crate::tick::ParkedReadiness {
+    use crate::tick::ParkedReadiness;
+    if !matches!(source, Source::Live { requests: Some(_), .. }) {
+        return ParkedReadiness::Idle;
+    }
+    let settled = crate::reconnect::link_of(s, key.as_str()) == opencode_kit::servers::link::Link::Online && cells.synced;
+    let layout = s.tab_layout();
+    let (sessions_id, sessions_ver) =
+        crate::session_cost::sessions_lineage_version_for(s, cells.sessions.0, cells.sessions.1);
+    let flags = u8::from(layout == TabLayout::Inbox) | (u8::from(settled) << 1);
+    let stamp: StatusPollStamp = (
+        [
+            sessions_ver, cells.running.1, cells.requests.1, cells.pending.1,
+            rune::Tracked::version(&s.tabs), rune::Tracked::version(&s.route),
+            source_cell.1, rr_cell.1, rune::Tracked::version(&s.queue.starts), cells.stops.1,
+        ],
+        [
+            sessions_id, cells.running.0, cells.requests.0, cells.pending.0,
+            rune::Tracked::id(&s.tabs), rune::Tracked::id(&s.route),
+            source_cell.0, rr_cell.0, rune::Tracked::id(&s.queue.starts),
+        ],
+        flags,
+        s.settings_open(),
+    );
+    if rr.poll_stamp.get() != Some(stamp) {
+        return ParkedReadiness::ReadyNow;
+    }
+    if settled && let Some(due) = rr.next_timer_due() {
+        return ParkedReadiness::from_clock_due(due, now, now_inst);
+    }
+    ParkedReadiness::Idle
 }
 
 /// Starts the reads the shown tabs and the Inbox's working roots are due. True on a change.

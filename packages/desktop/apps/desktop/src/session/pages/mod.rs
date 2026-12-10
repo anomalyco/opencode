@@ -132,6 +132,35 @@ impl State {
     }
 
     pub fn has_pool(&self) -> bool { self.pool.is_some() }
+
+    /// Non-swapping O(1) tri-state readiness probe for parked servers (`poll_pages`).
+    pub(crate) fn parked_readiness(
+        &self,
+        fp: Option<cold_pack::ParkedFingerprint>,
+        routed: Option<&str>,
+        stall_suppressed: bool,
+        now_inst: Instant,
+    ) -> crate::tick::ParkedReadiness {
+        use crate::tick::ParkedReadiness;
+        if self.pool.as_ref().is_some_and(Pages::has_pending_results) || routed.is_some_and(|id| *self.near_top.borrow() == id) {
+            return ParkedReadiness::ReadyNow;
+        }
+        let silent = (!stall_suppressed).then(|| self.pool.as_ref().and_then(Pages::stalled_for)).flatten();
+        let after = self.stall_after.unwrap_or(STALL_AFTER);
+        let mut out = match (silent, self.stall) {
+            (Some(d), Stall::Quiet) if d >= after => return ParkedReadiness::ReadyNow,
+            (Some(d), Stall::Quiet) => ParkedReadiness::DueAt(now_inst + (after - d)),
+            (None, Stall::Told { .. }) => return ParkedReadiness::ReadyNow,
+            _ => ParkedReadiness::Idle,
+        };
+        if let Some(due) = self.histories.parked_next_due(self.server(), routed) {
+            out = out.merge(ParkedReadiness::from_instant_due(due, now_inst));
+        }
+        if let Some(pfp) = fp {
+            out = out.merge(self.cold_pack.borrow().parked_readiness(pfp, now_inst));
+        }
+        out
+    }
     pub fn has_loaded(&self, id: &str) -> bool { self.pool.as_ref().is_some_and(|p| p.has_loaded(id)) }
     pub(crate) fn has_pending_or_ready(&self, id: &str) -> bool { self.pool.as_ref().is_some_and(|p| p.has_pending_or_ready(id)) }
     pub(crate) fn is_fetching_newest(&self, id: &str) -> bool { self.pool.as_ref().is_some_and(|p| p.is_fetching_newest(id)) }
@@ -320,7 +349,8 @@ pub type PageResult = (u64, PageOutcome);
 pub struct Pages {
     shared: Shared,
     pool: worker::PoolHandle,
-    pub results: Receiver<PageResult>,
+    results: Receiver<PageResult>,
+    peeked: std::cell::RefCell<Option<PageResult>>,
     wake: Option<Waker>,
     /// The server it reads (its base URL; empty for a fixture's or a test's).
     server: String,
@@ -351,7 +381,7 @@ impl Pages {
         let (send, results) = channel();
         let mut q = Queue::default();
         q.ready.extend(ready.into_iter().map(|page| ready::ReadyEntry::Loaded { page, loaded_at: Instant::now() }));
-        (Self { shared: SharedQueue::new(QueueState::Running(Box::new(q))), pool: worker::PoolHandle::none(), results, wake: None, server: String::new(), early: None, io: None }, send)
+        (Self { shared: SharedQueue::new(QueueState::Running(Box::new(q))), pool: worker::PoolHandle::none(), results, peeked: std::cell::RefCell::new(None), wake: None, server: String::new(), early: None, io: None }, send)
     }
 
     pub fn live(server: Server, wake: Waker, early: Option<Early>, images: Arc<rune::ImageCache>) -> Self {
@@ -367,7 +397,7 @@ impl Pages {
         let (out, results) = channel();
         let io = (fetch, out, wake.clone(), images);
         let pool = worker::PoolHandle::register(&shared, &io);
-        Self { shared, pool, results, wake: Some(wake), server: String::new(), early: None, io: Some(io) }
+        Self { shared, pool, results, peeked: std::cell::RefCell::new(None), wake: Some(wake), server: String::new(), early: None, io: Some(io) }
     }
 
     /// Updates the currently routed session (`P0`) and cancels unstarted foreground jobs for tabs
@@ -410,6 +440,17 @@ impl Pages {
     pub(crate) fn clear_ready(&self) { self.with_queue_mut((), Queue::bump_epoch); }
     #[inline] pub(crate) fn epoch(&self) -> u64 { self.shared.epoch() }
     #[inline] pub(crate) fn is_stalled(&self) -> bool { self.shared.is_stalled() }
+
+    /// Non-destructive O(1) readiness probe on `self.results` (peeks at most 1 result).
+    pub(crate) fn has_pending_results(&self) -> bool {
+        self.peeked.borrow().is_some()
+            || self.results.try_recv().ok().is_some_and(|item| { *self.peeked.borrow_mut() = Some(item); true })
+    }
+
+    #[inline]
+    pub(crate) fn try_recv_result(&self) -> Option<PageResult> {
+        self.peeked.borrow_mut().take().or_else(|| self.results.try_recv().ok())
+    }
     /// Memory is ready before the worker wakes the app, so a click racing that wake can paint.
     pub fn peek(&self, id: &str) -> Option<Arc<Page>> { self.with_queue_mut(None, |q| ready::peek(&mut q.ready, id)) }
     pub(super) fn adopt(&self, page: &Arc<Page>) { self.with_queue_mut((), |q| ready::adopt_arc(&mut q.ready, page)); }
@@ -658,7 +699,7 @@ impl crate::App {
                 tx.wake_after(Duration::ZERO);
                 break;
             }
-            let Some((epoch, result)) = self.pages.pool.as_ref().and_then(|p| p.results.try_recv().ok()) else { break };
+            let Some((epoch, result)) = self.pages.pool.as_ref().and_then(Pages::try_recv_result) else { break };
             let current_epoch = *cached_epoch.get_or_insert_with(|| self.pages.pool.as_ref().map_or(0, Pages::epoch));
             if bounded && started.is_none() { started = Some(Instant::now()); }
             seen += 1;

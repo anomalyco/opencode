@@ -111,6 +111,39 @@ impl<'a> ColdPackInspector<'a> {
         Tracked::untracked(&self.app.running).contains(sid) || t.busy()
     }
 
+    /// Full commit-time eligibility recheck for an off-UI compressed chunk: re-runs the exact
+    /// foreground or background eligibility rules (viewport margin, line-reveal, running
+    /// descendants, `in_active_family`, `modal_open`, `ends.place` scroll anchor, unfinished
+    /// todos, unsettled work, `count <= avail`, and `messages.len() - count >= keep_tail`).
+    pub(super) fn can_apply_job(
+        &self,
+        sid: &str,
+        t: &Transcript,
+        count: usize,
+        is_active: bool,
+        now: Instant,
+    ) -> bool {
+        if count == 0 || count >= t.messages.len() {
+            return false;
+        }
+        if is_active {
+            if self.active_id != Some(sid) {
+                return false;
+            }
+            let Some((avail, keep_tail, due)) = self.evaluate_foreground(sid, t, now) else {
+                return false;
+            };
+            due.is_none() && count <= avail && t.messages.len().saturating_sub(count) >= keep_tail
+        } else {
+            if self.active_id == Some(sid) {
+                return false;
+            }
+            let (class, keep_tail, _) = self.evaluate(sid, t, now);
+            matches!(class, TranscriptPackClass::BgEligibleReady { avail }
+                if count <= avail && t.messages.len().saturating_sub(count) >= keep_tail)
+        }
+    }
+
     /// True when `sid` belongs to the active session's parent/child family tree. Busy child
     /// subagents must stay hot because `agent_rows` (`calls.rs:53-85`) reads child `&t.messages`
     /// directly without unpacking cold chunks to compute `Done`/`Steered`, answer, and duration.

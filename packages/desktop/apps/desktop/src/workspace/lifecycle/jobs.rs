@@ -69,6 +69,24 @@ pub(crate) struct ServerJobs {
     server_pending: RefCell<VecDeque<Apply>>,
 }
 
+impl ServerJobs {
+    /// Non-swapping O(1) tri-state readiness probe for parked servers (peeks 1 finished job into
+    /// `server_pending` and surfaces any pending catalog debounce deadline via `DueAt`).
+    pub(crate) fn parked_readiness(&self, now: f64, now_inst: Instant) -> crate::tick::ParkedReadiness {
+        use crate::tick::ParkedReadiness;
+        if !self.server_pending.borrow().is_empty() {
+            return ParkedReadiness::ReadyNow;
+        }
+        if let Ok(first) = self.rx.try_recv() {
+            self.server_pending.borrow_mut().push_back(first);
+            return ParkedReadiness::ReadyNow;
+        }
+        self.picker_reads
+            .next_debounce_due()
+            .map_or(ParkedReadiness::Idle, |due| ParkedReadiness::from_clock_due(due, now, now_inst))
+    }
+}
+
 impl Default for ServerJobs {
     fn default() -> Self {
         let (tx, rx) = channel();

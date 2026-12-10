@@ -479,6 +479,17 @@ impl PickerReads {
     }
     fn has_debouncing(&self) -> bool { self.catalogs.iter().any(|c| c.debouncing_count > 0) }
 
+    /// Earliest pending catalog debounce deadline (`None` in O(1) when nothing is debouncing).
+    pub fn next_debounce_due(&self) -> Option<f64> {
+        if !self.has_debouncing() { return None; }
+        self.catalogs
+            .iter()
+            .filter(|c| c.debouncing_count > 0)
+            .flat_map(|c| c.slots.values())
+            .filter_map(|s| match *s { CatalogSlot::Debouncing { due, .. } => Some(due), _ => None })
+            .reduce(f64::min)
+    }
+
     /// Monotonic revision of this server's catalog cache (advances on every catalog mutation).
     pub fn rev(&self) -> u64 { self.rev }
 

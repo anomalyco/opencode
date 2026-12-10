@@ -100,6 +100,17 @@ struct InboxSnapStamp {
     servers_ver: u64,
     branches: (u64, u64),
     asked_len: usize,
+    asked_hash: u64,
+}
+
+fn hash_asked(asked: &HashMap<String, i64>) -> u64 {
+    if asked.is_empty() { return 0; }
+    use std::hash::{Hash, Hasher};
+    asked.iter().fold(0u64, |acc, (k, v)| {
+        let mut h = std::collections::hash_map::DefaultHasher::new();
+        (k, v).hash(&mut h);
+        acc ^ h.finish()
+    })
 }
 
 /// Memoized per-server snapshot input stamps stored in `RefCell`s so cache hits/updates never
@@ -142,6 +153,7 @@ fn inbox_stamp(s: &App, tab: TabSnapStamp) -> InboxSnapStamp {
         servers_ver: super::runtime::version(),
         branches: Tracked::untracked(&s.sidebar_inbox.branches).version(),
         asked_len: inbox.asked.len(),
+        asked_hash: hash_asked(&inbox.asked),
     }
 }
 
@@ -157,6 +169,53 @@ fn record_inbox_snap(s: &App, key: &ServerKey, tab: TabSnapStamp) {
         s.checkout.state_untracked().snap_stamps.inbox.borrow_mut().insert(key.clone(), inbox_stamp(s, tab));
     } else {
         clear_inbox_stamp(s, key);
+    }
+}
+
+/// Non-swapping O(1) staleness check matching [`snap_background`]: true when this parked server
+/// needs a tab or inbox snapshot refresh.
+pub(super) fn is_parked_stale(
+    s: &App,
+    key: &ServerKey,
+    half: &super::half::Half,
+    cells: &crate::windows::peer::ParkedVaultCells,
+) -> bool {
+    let tab = TabSnapStamp {
+        tabs: cell(&s.tabs),
+        route: cell(&s.route),
+        core: CoreServerStamp {
+            sessions: cells.sessions,
+            projects: cells.projects,
+            running: cells.running,
+            requests: cells.requests,
+            pending: cells.pending,
+            inboxes: cells.inboxes,
+            settings: cell(&s.settings),
+            new_worktree: slot(s, &crate::new_worktree::NEW_WORKTREE),
+            permission_sent: slot(s, &crate::permission::PERMISSION_SENT),
+            menus: slot(s, &crate::session_menu::MENUS),
+            project_sandboxes_ver: opencode_kit::model::project_sandboxes_version(),
+            unread_gen: crate::session_menu::unread::current_generation(),
+        },
+        synced: cells.synced,
+    };
+    let stamps = &s.checkout.state_untracked().snap_stamps;
+    if stamps.tabs.borrow().get(key) != Some(&tab) {
+        return true;
+    }
+    if s.tab_layout() == TabLayout::Inbox {
+        let asked = &s.sidebar_inbox.state_untracked().asked;
+        let cur_inbox = InboxSnapStamp {
+            tab,
+            recent_page: cells.recent_page,
+            servers_ver: super::runtime::version(),
+            branches: Tracked::untracked(&half.branches).version(),
+            asked_len: asked.len(),
+            asked_hash: hash_asked(asked),
+        };
+        stamps.inbox.borrow().get(key) != Some(&cur_inbox)
+    } else {
+        stamps.inbox.borrow().contains_key(key)
     }
 }
 
@@ -185,8 +244,8 @@ pub(super) fn snap_background(
     if s.tab_layout() == TabLayout::Inbox {
         let cur_inbox = inbox_stamp(s, cur_tab);
         let after_inbox = (cell(s.sidebar_inbox.state_tracked()), cell(&s.sidebar_inbox.branches));
-        let inbox_stale = cur_inbox.asked_len != 0
-            || s.checkout.state_untracked().snap_stamps.inbox.borrow().get(key) != Some(&cur_inbox);
+        let inbox_stale =
+            s.checkout.state_untracked().snap_stamps.inbox.borrow().get(key) != Some(&cur_inbox);
         if redraw || tabs_stale || before_tab != after_tab || before_inbox != after_inbox || inbox_stale {
             crate::inbox_model::snap(s);
             record_inbox_snap(s, key, cur_tab);

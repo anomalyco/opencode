@@ -241,6 +241,28 @@ thread_local! {
     static RETRY_WAKE: std::cell::Cell<RetryWake> = const { std::cell::Cell::new(RetryWake::Idle) };
 }
 
+/// Non-swapping O(1) tri-state readiness probe for parked servers (`session_viewed::poll_retries`),
+/// surfacing future deadlines via `DueAt` so multi-server `RETRY_WAKE` never strands a server.
+pub(crate) fn parked_readiness(
+    server: &opencode_kit::servers::ServerKey,
+    now_ms: i64,
+    now_inst: rune::time::Instant,
+) -> crate::tick::ParkedReadiness {
+    use crate::tick::ParkedReadiness;
+    REPORTS.with_borrow(|reports| {
+        let mut earliest: Option<i64> = None;
+        for ((k, _), r) in reports {
+            if k == server && let Some(due) = r.due() {
+                if due <= now_ms {
+                    return ParkedReadiness::ReadyNow;
+                }
+                earliest = Some(earliest.map_or(due, |e| e.min(due)));
+            }
+        }
+        earliest.map_or(ParkedReadiness::Idle, |due| ParkedReadiness::from_ms_due(due, now_ms, now_inst))
+    })
+}
+
 /// Each frame on a checked-out server: sends the reports whose retry is due.
 pub fn poll_retries(s: &mut App, tx: &mut Tx) {
     let server = crate::servers::runtime::active(s);

@@ -228,6 +228,15 @@ pub(super) fn has_mail() -> bool {
     HAS_MAIL.load(Ordering::Acquire)
 }
 
+/// Returns `true` when `server` specifically has undrained outbox mail waiting (O(1) atomic fast
+/// path when the global mailbox is empty so orphaned foreign-server mail never wakes this server).
+pub(super) fn has_mail_for(server: &str) -> bool {
+    if !has_mail() {
+        return false;
+    }
+    mailbox().mail.iter().any(|(s, _)| s == server)
+}
+
 /// Window `waker` polls `server`'s outbox: it's woken when mail for it comes.
 pub(super) fn listen(server: &str, waker: Option<Waker>) {
     let Some(waker) = waker else { return };

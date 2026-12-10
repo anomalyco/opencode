@@ -412,6 +412,23 @@ impl Histories {
         effects
     }
 
+    /// Earliest pending history deadline on `server` (including `History::Expanding` when
+    /// `routed_session` matches a session tab whose server is parked behind Settings).
+    pub fn parked_next_due(&self, server: &str, routed_session: Option<&str>) -> Option<Instant> {
+        let sessions = self.map.get(server)?;
+        let mut earliest: Option<Instant> = None;
+        for (id, h) in sessions {
+            let due = match *h {
+                History::Expanding { due, .. } if routed_session == Some(id.as_str()) => due,
+                History::Filling { at, .. } => at + LOAD_TIMEOUT,
+                History::Loading { at, slow, .. } => at + if slow { LOAD_TIMEOUT } else { HOLD },
+                _ => continue,
+            };
+            earliest = Some(earliest.map_or(due, |prev| if due < prev { due } else { prev }));
+        }
+        earliest
+    }
+
     /// The sessions whose history waits on a timer, on `server`.
     pub fn timed(&self, server: &str) -> Vec<String> {
         self.map

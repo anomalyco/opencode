@@ -6,32 +6,34 @@
 //! native, `flate2` fast deflate on `wasm32`, falling back to uncompressed bytes when a chunk does
 //! not shrink).
 //!
-//! Unlike [`super::preview`] (which truncates inline attachments > 4 KiB and omits
-//! `Assistant::text_phases`, `Parts::gens`, and explicit `NoticeKind::Job::required`), this codec
-//! preserves **every** field of `Message` bit-for-bit using exhaustive destructuring so adding a
-//! new model field produces a compile error until handled here.
+//! Packing splits cleanly into two steps so UI frames never block on zstd compression:
+//! 1. [`Transcript::prepare_pack_prefix`] snapshots and binary-encodes one complete-turn prefix
+//!    on the UI thread (`< 25 µs`) into a `Send` [`PreparedColdPack`].
+//! 2. [`PreparedColdPack::compress`] runs pure CPU compression off-thread (releasing compressor
+//!    state on return) and [`Transcript::apply_compressed_chunk`] validates and commits the chunk
+//!    in O(1) on the UI thread (discarding stale chunks harmlessly if the transcript mutated).
 //!
 //! Global per-user stores (`USER_FILES`, `user_created`, `user_mentions`, `user_path_attachments`,
 //! `user_comments`, `inbox_payloads`) stay untouched while a `Message::User` is cold-packed: every
 //! live [`ColdChunk`] registers its `user_ids` in a process-global refcounted map and removes them
-//! on `Drop`, so both `retain_user_messages` and `retain_user_files_grace_detached` never evict attachments
-//! for cold-packed user messages and never leak once a transcript is evicted.
+//! on `Drop`, so both `retain_user_messages` and `retain_user_files_grace_detached` never evict
+//! attachments for cold-packed user messages and never leak once a transcript is evicted.
 
 #![forbid(unsafe_code)]
+
+mod codec;
 
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 
-use super::preview::{
-    INLINE_MAX, R, W, compress_smaller, outcome_byte, read_files, read_legacy_tool_payload,
-    read_model, read_outcome, read_tokens, write_files, write_model, write_tokens,
+pub(super) use self::codec::{
+    read_assistant_core, read_compaction, read_notice_core, write_assistant_core, write_compaction,
+    write_notice_core,
 };
-use super::{
-    Assistant, AssistantCold, Compaction, CompactionStatus, Finished, Message, Notice, NoticeKind,
-    OptTimestamp, Outcome, PackedTokens, Part, Parts, ReasoningText, Retry, StepError, TextPhase, ToolPart,
-    ToolPayload, ToolStatus, Transcript, intern_agent, intern_tool_name,
-};
+use self::codec::{decode_messages, encode_exact_prefix, encode_turns_prefix};
+use super::preview::{R, W, compress_smaller};
+use super::{Message, Transcript};
 
 /// Uncompressed payload target per cold chunk (`~38–79 µs` p50 `zstd -1` decompress on native).
 pub const COLD_CHUNK_TARGET_BYTES: usize = 64 * 1024;
@@ -110,6 +112,7 @@ struct ColdChunkInner {
     user_ids: Box<[Box<str>]>,
     msg_count: u16,
     raw_len: u32,
+    raw_hash: u64,
     payload: ChunkPayload,
 }
 
@@ -128,6 +131,7 @@ impl ColdChunk {
     #[inline] pub fn max_id(&self) -> &str { &self.0.max_id }
     #[inline] pub fn msg_count(&self) -> usize { usize::from(self.0.msg_count) }
     #[inline] pub fn raw_len(&self) -> usize { self.0.raw_len as usize }
+    #[inline] pub fn raw_hash(&self) -> u64 { self.0.raw_hash }
     #[inline] pub fn stored_bytes(&self) -> usize { self.0.payload.len() }
     #[inline] pub fn user_ids(&self) -> &[Box<str>] { &self.0.user_ids }
     /// Opaque allocation identity (`Arc::as_ptr`) for export-time deduplication of shared chunks.
@@ -152,6 +156,57 @@ impl ColdChunk {
             ChunkPayload::Compressed(bytes) => decode_messages(&decompress(bytes, self.0.raw_len as usize)?),
         }
     }
+}
+
+/// Owned binary snapshot of one complete-turn prefix prepared on the UI thread for off-UI
+/// compression via [`Self::compress`]. Holds no `LIVE_COLD_USERS` registration until compressed.
+#[derive(Debug)]
+pub struct PreparedColdPack {
+    first_id: Box<str>,
+    last_id: Box<str>,
+    min_id: Box<str>,
+    max_id: Box<str>,
+    ids_packed: Box<[u8]>,
+    user_ids: Box<[Box<str>]>,
+    msg_count: u16,
+    raw_len: u32,
+    raw_hash: u64,
+    raw: Vec<u8>,
+}
+
+impl PreparedColdPack {
+    #[inline] pub fn count(&self) -> usize { usize::from(self.msg_count) }
+    #[inline] pub fn first_id(&self) -> &str { &self.first_id }
+    #[inline] pub fn last_id(&self) -> &str { &self.last_id }
+    #[inline] pub fn raw_hash(&self) -> u64 { self.raw_hash }
+
+    /// Pure CPU compression (`zstd -1` on native, `flate2` on `wasm32`) producing a live
+    /// [`ColdChunk`]. Safe to run on any background worker thread; allocates no persistent TLS
+    /// zstd context and registers `user_ids` atomically with `ColdChunkInner` ownership.
+    pub fn compress(self) -> ColdChunk {
+        let Self { first_id, last_id, min_id, max_id, ids_packed, user_ids, msg_count, raw_len, raw_hash, raw } = self;
+        let payload = compress_or_raw(raw);
+        register_user_ids(&user_ids);
+        ColdChunk(Arc::new(ColdChunkInner {
+            first_id, last_id, min_id, max_id, ids_packed, user_ids, msg_count, raw_len, raw_hash, payload,
+        }))
+    }
+}
+
+/// Fast 64-bit word-chunked FNV-1a over the exact lossless binary-encoded chunk bytes.
+#[inline]
+fn hash_raw_bytes(bytes: &[u8]) -> u64 {
+    let mut h = 0xcbf2_9ce4_8422_2325u64;
+    let chunks = bytes.chunks_exact(8);
+    let rem = chunks.remainder();
+    for c in chunks {
+        let w = u64::from_le_bytes([c[0], c[1], c[2], c[3], c[4], c[5], c[6], c[7]]);
+        h = (h ^ w).wrapping_mul(0x0000_0100_0000_01b3);
+    }
+    for &b in rem {
+        h = (h ^ u64::from(b)).wrapping_mul(0x0000_0100_0000_01b3);
+    }
+    h ^ (bytes.len() as u64).rotate_left(17)
 }
 
 /// Explicit packing state machine for older off-viewport messages of a [`Transcript`].
@@ -232,7 +287,9 @@ impl Packing {
 
 impl Transcript {
     /// Creates a hot transcript with no cold chunks.
-    pub fn new(session: String, messages: Vec<Message>) -> Self { Self { session, messages, cold: Packing::Hot, append_proofs: super::transcript::TextAppendTracker::Empty } }
+    pub fn new(session: String, messages: Vec<Message>) -> Self {
+        Self { session, messages, cold: Packing::Hot, append_proofs: super::transcript::TextAppendTracker::Empty }
+    }
     #[inline] pub fn has_cold(&self) -> bool { self.cold.is_tiered() }
     #[inline] pub fn cold_chunks(&self) -> &[ColdChunk] { self.cold.chunks() }
     pub fn cold_bytes(&self) -> usize { self.cold.chunks().iter().map(ColdChunk::stored_bytes).sum() }
@@ -302,25 +359,24 @@ impl Transcript {
         (1..=raw_avail).rev().find(|&i| matches!(self.messages[i], Message::User { .. }))
     }
 
-    /// Packs **at most one** `~64 KiB` chunk of **complete turns** from the oldest end of
-    /// `self.messages`, snapping every cut strictly to a `Message::User` boundary so a turn is
-    /// never split across cold/hot and the entire newest turn plus at least `keep_tail` hot
-    /// messages remain uncompressed for `0.00 ms` instant tab switching.
-    ///
-    /// Returns `true` if a chunk was packed (shifting `self.messages` indices from `0`).
-    pub fn pack_older_one_chunk(&mut self, keep_tail: usize) -> bool {
-        self.pack_older_one_chunk_with_cushion(keep_tail, 0)
+    /// Exact encoded-byte `(len, hash)` of `self.messages[..count]` using the lossless cold codec,
+    /// verifying every field of every `Message` variant before committing an off-UI [`ColdChunk`].
+    pub fn prefix_exact_hash(&self, count: usize, cap_hint: usize) -> Option<(usize, u64)> {
+        if count == 0 || count > self.messages.len() || count > usize::from(u16::MAX) {
+            return None;
+        }
+        let encoded = encode_exact_prefix(&self.messages[..count], cap_hint);
+        Some((encoded.len(), hash_raw_bytes(&encoded)))
     }
 
-    /// Like [`Self::pack_older_one_chunk`], keeping `slack_cushion` spare slots in `self.messages`
-    /// when shrinking post-pack capacity (`0` for idle background tabs, small cushion for active).
-    pub fn pack_older_one_chunk_with_cushion(&mut self, keep_tail: usize, slack_cushion: usize) -> bool {
-        let Some(avail) = self.packable_turn_prefix(keep_tail) else {
-            return false;
-        };
+    /// Step 1 of two-phase off-UI cold packing: snapshots and binary-encodes one `~64 KiB`
+    /// complete-turn prefix leaving at least `keep_tail` hot messages uncompressed (`< 25 µs`).
+    pub fn prepare_pack_prefix(&self, keep_tail: usize) -> Option<PreparedColdPack> {
+        let avail = self.packable_turn_prefix(keep_tail)?;
         let (count, raw) = encode_turns_prefix(&self.messages[..avail]);
-        if count == 0 { return false; }
-        let Ok(raw_len) = u32::try_from(raw.len()) else { return false; };
+        if count == 0 { return None; }
+        let raw_len = u32::try_from(raw.len()).ok()?;
+        let raw_hash = hash_raw_bytes(&raw);
         let slice = &self.messages[..count];
         let first_id: Box<str> = slice[0].id().into();
         let last_id: Box<str> = slice[count - 1].id().into();
@@ -334,23 +390,72 @@ impl Transcript {
             ids_w.s(id);
             if let Message::User { id, .. } = m { user_ids.push(id.as_str().into()); }
         }
-        // Allocate every owned buffer BEFORE registering user IDs so registration is immediately
-        // paired with `ColdChunkInner` ownership (no leak if anything above returns early).
-        let min_id: Box<str> = min_s.into();
-        let max_id: Box<str> = max_s.into();
-        let ids_packed: Box<[u8]> = ids_w.into_inner().into_boxed_slice();
-        let user_ids: Box<[Box<str>]> = user_ids.into_boxed_slice();
-        let payload = compress_or_raw(raw);
-        register_user_ids(&user_ids);
-        let chunk = ColdChunk(Arc::new(ColdChunkInner {
-            first_id, last_id, min_id, max_id, ids_packed,
-            user_ids, msg_count: count as u16, raw_len, payload,
-        }));
+        Some(PreparedColdPack {
+            first_id,
+            last_id,
+            min_id: min_s.into(),
+            max_id: max_s.into(),
+            ids_packed: ids_w.into_inner().into_boxed_slice(),
+            user_ids: user_ids.into_boxed_slice(),
+            msg_count: count as u16,
+            raw_len,
+            raw_hash,
+            raw,
+        })
+    }
+
+    /// Step 3 of two-phase off-UI cold packing: validates `(count, first_id, last_id)`, turn
+    /// boundary, settled status, and exact encoded-byte `(raw_len, raw_hash)` against every field
+    /// of `self.messages[..count]`, then commits `chunk`, updates `append_proofs`, drains
+    /// `..count`, and trims excess `Vec` capacity down to `cushion`. Discards stale `chunk`
+    /// harmlessly if any message in the prefix mutated in flight.
+    pub fn apply_compressed_chunk(
+        &mut self,
+        chunk: ColdChunk,
+        first_id: &str,
+        last_id: &str,
+        count: usize,
+        cushion: usize,
+    ) -> bool {
+        if count == 0
+            || count >= self.messages.len()
+            || chunk.msg_count() != count
+            || chunk.first_id() != first_id
+            || chunk.last_id() != last_id
+            || self.messages[0].id() != first_id
+            || self.messages[count - 1].id() != last_id
+            || !matches!(self.messages[count], Message::User { .. })
+            || self.has_unsettled_work(0..count)
+            || self.prefix_exact_hash(count, chunk.raw_len()) != Some((chunk.raw_len(), chunk.raw_hash()))
+        {
+            return false;
+        }
         self.cold.step(PackEvent::PushChunk(chunk));
         self.append_proofs.step(super::transcript::AppendEvent::InvalidateMessages(&self.messages[..count]));
         self.messages.drain(..count);
-        super::transcript::shrink_messages_slack(&mut self.messages, slack_cushion);
+        super::transcript::shrink_messages_slack(&mut self.messages, cushion);
         true
+    }
+
+    /// Packs **at most one** `~64 KiB` chunk of **complete turns** from the oldest end of
+    /// `self.messages`, snapping every cut strictly to a `Message::User` boundary so a turn is
+    /// never split across cold/hot and the entire newest turn plus at least `keep_tail` hot
+    /// messages remain uncompressed for `0.00 ms` instant tab switching.
+    ///
+    /// Returns `true` if a chunk was packed (shifting `self.messages` indices from `0`).
+    pub fn pack_older_one_chunk(&mut self, keep_tail: usize) -> bool {
+        self.pack_older_one_chunk_with_cushion(keep_tail, 0)
+    }
+
+    /// Like [`Self::pack_older_one_chunk`], keeping `slack_cushion` spare slots in `self.messages`
+    /// when shrinking post-pack capacity (`0` for idle background tabs, small cushion for active).
+    pub fn pack_older_one_chunk_with_cushion(&mut self, keep_tail: usize, slack_cushion: usize) -> bool {
+        let Some(prepared) = self.prepare_pack_prefix(keep_tail) else { return false };
+        let count = prepared.count();
+        let first_id = prepared.first_id().to_owned();
+        let last_id = prepared.last_id().to_owned();
+        let chunk = prepared.compress();
+        self.apply_compressed_chunk(chunk, &first_id, &last_id, count, slack_cushion)
     }
 
     /// Prepends the newest cold chunk back into `self.messages` (`< 0.5 ms` for `64 KiB`).
@@ -466,314 +571,4 @@ fn decompress(bytes: &[u8], raw_len: usize) -> Option<Vec<u8>> {
     let mut out = Vec::with_capacity(raw_len);
     flate2::read::DeflateDecoder::new(bytes).take(raw_len as u64 + 1).read_to_end(&mut out).ok()?;
     (out.len() == raw_len).then_some(out)
-}
-
-/// Encodes one or more **complete turns** from `messages` directly into a single buffer with a
-/// 3-byte fixed header (`[COLD_VERSION, count_lo, count_hi]`, zero double copy).
-/// Caller guarantees `messages.len() <= u16::MAX` and `messages` ends on a turn boundary.
-fn encode_turns_prefix(messages: &[Message]) -> (usize, Vec<u8>) {
-    if messages.is_empty() { return (0, Vec::new()); }
-    let mut out = W::with_capacity(COLD_CHUNK_TARGET_BYTES.min(8192));
-    out.push(COLD_VERSION);
-    out.push(0);
-    out.push(0);
-    let mut count = 0usize;
-    while count < messages.len() {
-        if count > 0 && out.len() >= COLD_CHUNK_TARGET_BYTES { break; }
-        let turn_end = (count + 1..messages.len())
-            .find(|&i| matches!(messages[i], Message::User { .. }))
-            .unwrap_or(messages.len());
-        let mark = out.len();
-        for m in &messages[count..turn_end] { write_message(&mut out, m); }
-        if count > 0 && out.len() > COLD_CHUNK_MAX_MULTI_BYTES {
-            out.truncate(mark);
-            break;
-        }
-        count = turn_end;
-    }
-    let mut buf = out.into_inner();
-    let [lo, hi] = (count as u16).to_le_bytes();
-    buf[1] = lo;
-    buf[2] = hi;
-    (count, buf)
-}
-
-fn decode_messages(bytes: &[u8]) -> Option<Vec<Message>> {
-    let mut r = R::new(bytes);
-    if r.u8()? != COLD_VERSION { return None; }
-    let n = usize::from(u16::from_le_bytes([r.u8()?, r.u8()?]));
-    let mut out = Vec::with_capacity(n.min(4096));
-    for _ in 0..n { out.push(read_message(&mut r)?); }
-    r.is_eof().then_some(out)
-}
-
-fn write_message(w: &mut W, m: &Message) {
-    match m {
-        Message::User { id, text } => { w.push(0); w.s(id); w.s(text); }
-        Message::Assistant(a) => { w.push(1); write_assistant_core(w, a, true); }
-        Message::Note { id, text, failed, step } => { w.push(2); w.s(id); w.s(text); w.b(*failed); write_assistant_core(w, step, true); }
-        Message::Compaction(c) => { w.push(3); write_compaction(w, c); }
-        Message::Notice(n) => { w.push(4); write_notice_core(w, n, true); }
-    }
-}
-
-fn read_message(r: &mut R<'_>) -> Option<Message> {
-    Some(match r.u8()? {
-        0 => Message::User { id: r.s()?, text: r.s()? },
-        1 => Message::Assistant(read_assistant_core(r, None, true)?),
-        2 => Message::Note { id: r.s()?, text: r.s()?, failed: r.b()?, step: Box::new(read_assistant_core(r, None, true)?) },
-        3 => Message::Compaction(read_compaction(r, true)?),
-        4 => Message::Notice(read_notice_core(r, true)?),
-        _ => return None,
-    })
-}
-
-pub(super) fn write_compaction(w: &mut W, Compaction { id, status, manual, summary, tokens, native, error, created }: &Compaction) {
-    w.s(id);
-    w.push(match status { CompactionStatus::Running => 0, CompactionStatus::Completed => 1, CompactionStatus::Failed => 2 });
-    w.b(*manual); w.s(summary); write_tokens(w, tokens.as_ref()); w.b(*native);
-    w.b(error.is_some());
-    if let Some((kind, msg)) = error { w.s(kind); w.s(msg); }
-    w.i(*created);
-}
-
-pub(super) fn read_compaction(r: &mut R<'_>, strict: bool) -> Option<Compaction> {
-    Some(Compaction {
-        id: r.s()?,
-        status: match r.u8()? {
-            0 => CompactionStatus::Running,
-            1 => CompactionStatus::Completed,
-            2 => CompactionStatus::Failed,
-            _ if !strict => CompactionStatus::Failed,
-            _ => return None,
-        },
-        manual: r.b()?, summary: r.s()?, tokens: read_tokens(r)?, native: r.b()?,
-        error: if r.b()? { Some((r.s()?, r.s()?)) } else { None },
-        created: r.i()?,
-    })
-}
-
-pub(super) fn write_assistant_core(w: &mut W, a: &Assistant, lossless_cold: bool) {
-    let Assistant { id, completed, parts, cost, tokens, created, first_token, streamed, model, agent, cold } = a;
-    let empty_cold;
-    let AssistantCold { text_phases, error, failure, retry, changed, tokens_overflow: _ } = match cold.as_deref() {
-        Some(c) => c,
-        None => { empty_cold = AssistantCold::default(); &empty_cold }
-    };
-    let full_tokens = tokens.get(cold.as_deref());
-    w.s(id); w.oi(completed.get());
-    w.n(parts.len()); for p in parts { write_part_core(w, p, lossless_cold); }
-    if lossless_cold {
-        let gens = parts.gens();
-        w.n(gens.len()); for &g in gens { w.u64(g); }
-        w.n(text_phases.len());
-        for &(idx, phase) in text_phases {
-            w.n(idx); w.push(match phase { TextPhase::Commentary => 0, TextPhase::FinalAnswer => 1 });
-        }
-    }
-    w.f(*cost); write_tokens(w, full_tokens.as_ref()); w.os(error.as_deref());
-    w.b(failure.is_some());
-    if let Some(StepError { kind, message, status, retry_after_ms, body }) = failure {
-        w.s(kind); w.s(message); w.oi(status.map(i64::from)); w.oi(*retry_after_ms); w.os(body.as_deref());
-    }
-    w.b(retry.is_some());
-    if let Some(Retry { attempt, at, message }) = retry { w.u64(u64::from(*attempt)); w.i(*at); w.s(message); }
-    w.i(*created); w.oi(first_token.get()); w.oi(streamed.get());
-    write_model(w, model.as_deref()); w.os(agent.as_deref());
-    w.n(changed.len()); for c in changed { w.s(c); }
-}
-
-pub(super) fn read_assistant_core(
-    r: &mut R<'_>,
-    preview_version: Option<u8>,
-    compress_settled: bool,
-) -> Option<Assistant> {
-    let (id, completed) = (r.s()?, OptTimestamp::from_option(r.oi()?));
-    let mut items = (0..r.n()?).map(|_| read_part_core(r, preview_version, compress_settled)).collect::<Option<Vec<_>>>()?;
-    if compress_settled && completed.is_some() {
-        for p in &mut items {
-            if let Part::Reasoning { text, .. } = p { text.settle(); }
-        }
-    }
-    let (parts, text_phases) = if preview_version.is_none() {
-        let gens = (0..r.n()?).map(|_| r.u64()).collect::<Option<Vec<_>>>()?;
-        if gens.len() != items.len() { return None; }
-        let phases = (0..r.n()?).map(|_| {
-            let idx = r.n()?;
-            let phase = match r.u8()? { 0 => TextPhase::Commentary, 1 => TextPhase::FinalAnswer, _ => return None };
-            Some((idx, phase))
-        }).collect::<Option<Vec<_>>>()?;
-        (Parts::from_raw(items, gens), phases)
-    } else {
-        (Parts::from_vec(items), Vec::new())
-    };
-    let cost = r.f()?;
-    let raw_tokens = read_tokens(r)?;
-    if preview_version == Some(3) { r.oi()?; }
-    let error = r.os()?;
-    let failure = if r.b()? {
-        let (kind, message, raw_status) = (r.s()?, r.s()?, r.oi()?);
-        let status = match raw_status {
-            Some(s) => match u16::try_from(s).ok() {
-                Some(v) => Some(v),
-                None if preview_version.is_some() => None,
-                None => return None,
-            },
-            None => None,
-        };
-        Some(StepError { kind, message, status, retry_after_ms: r.oi()?, body: r.os()? })
-    } else { None };
-    let retry = if r.b()? {
-        Some(Retry { attempt: u32::try_from(r.u64()?).ok()?, at: r.i()?, message: r.s()? })
-    } else { None };
-    let (created, first_token, streamed, model, agent) = (
-        r.i()?, OptTimestamp::from_option(r.oi()?), OptTimestamp::from_option(r.oi()?),
-        read_model(r)?, r.os()?.map(|s| intern_agent(&s)),
-    );
-    let changed = (0..r.n()?).map(|_| r.s()).collect::<Option<Vec<_>>>()?;
-    let mut cold = AssistantCold { text_phases, error, failure, retry, changed, tokens_overflow: None };
-    let tokens = PackedTokens::pack_with_cold(raw_tokens, &mut cold);
-    Some(Assistant { id, completed, parts, cost, tokens, created, first_token, streamed, model, agent, cold: Assistant::box_cold(cold) })
-}
-
-fn write_part_core(w: &mut W, p: &Part, lossless_cold: bool) {
-    match p {
-        Part::Text { text } => { w.push(0); w.s(text); }
-        Part::Reasoning { text, started, completed } => { w.push(1); w.s(&text.as_cow()); w.i(*started); w.oi(completed.get()); }
-        Part::Tool(tool) => {
-            let ToolPart { id, name, payload, files, status } = &**tool;
-            w.push(2); w.s(id); w.s(name);
-            w.push(match status { ToolStatus::Pending => 0, ToolStatus::Running => 1, ToolStatus::Completed => 2, ToolStatus::Error => 3 });
-            if !lossless_cold { w.s(&tool.title()); }
-            write_files(w, files.as_deref().unwrap_or(&[]), (!lossless_cold).then_some(INLINE_MAX));
-            payload.write_preview(w);
-        }
-    }
-}
-
-fn read_part_core(
-    r: &mut R<'_>,
-    preview_version: Option<u8>,
-    compress_settled: bool,
-) -> Option<Part> {
-    Some(match r.u8()? {
-        0 => Part::Text { text: r.s()? },
-        1 => {
-            let raw = r.str_slice()?;
-            let started = r.i()?;
-            let completed = OptTimestamp::from_option(r.oi()?);
-            let text = if compress_settled && completed.is_some() {
-                ReasoningText::settled(raw)
-            } else {
-                ReasoningText::live(raw.to_owned())
-            };
-            Part::Reasoning { text, started, completed }
-        }
-        2 => {
-            let id: Box<str> = r.str_slice()?.into();
-            let name = intern_tool_name(r.str_slice()?);
-            let status = match r.u8()? {
-                0 => ToolStatus::Pending, 1 => ToolStatus::Running, 2 => ToolStatus::Completed, 3 => ToolStatus::Error,
-                _ if preview_version.is_some() => ToolStatus::Error,
-                _ => return None,
-            };
-            let settled = compress_settled && matches!(status, ToolStatus::Completed | ToolStatus::Error);
-            if let Some(version) = preview_version {
-                let _title = r.str_slice()?;
-                if version < 6 {
-                    let (files, mut payload) = read_legacy_tool_payload(r, &name)?;
-                    if settled { payload.compress_settled(); }
-                    let files = (!files.is_empty()).then(|| files.into_boxed_slice());
-                    return Some(Part::Tool(Box::new(ToolPart { id, name, payload, files, status })));
-                }
-            }
-            let files = read_files(r)?;
-            let (in_raw, meta_raw) = (r.str_slice()?, r.str_slice()?);
-            let (content_out, meta_out, err, ran) = (
-                r.os()?.map(String::into_boxed_str), r.os()?.map(String::into_boxed_str),
-                r.os()?.map(String::into_boxed_str), r.oi()?,
-            );
-            let payload = ToolPayload::from_preview_settled(&name, in_raw, meta_raw, content_out, meta_out, err, ran, settled);
-            let files = (!files.is_empty()).then(|| files.into_boxed_slice());
-            Part::Tool(Box::new(ToolPart { id, name, payload, files, status }))
-        }
-        _ => return None,
-    })
-}
-
-pub(super) fn write_notice_core(w: &mut W, Notice { id, kind }: &Notice, lossless_cold: bool) {
-    w.s(id);
-    match kind {
-        NoticeKind::Agent { agent, previous } => { w.push(0); w.s(agent); w.os(previous.as_deref()); }
-        NoticeKind::Model { model, previous } => { w.push(1); write_model(w, Some(model)); write_model(w, previous.as_deref()); }
-        NoticeKind::Moved { directory, previous } if lossless_cold => { w.push(2); w.s(directory); w.os(previous.as_deref()); }
-        NoticeKind::Moved { directory, previous: None } => { w.push(2); w.s(directory); }
-        NoticeKind::Moved { directory, previous: Some(prev) } => { w.push(11); w.s(directory); w.s(prev); }
-        NoticeKind::Instructions { sources } => { w.push(3); w.n(sources.len()); for s in sources { w.s(s); } }
-        NoticeKind::Restart => w.push(4),
-        NoticeKind::Finished(Finished { agent, subagent, outcome, data, required, shell, child }) => {
-            w.push(5); w.os(agent.as_deref()); w.b(*subagent); w.push(outcome_byte(*outcome));
-            w.os(data.as_deref()); w.b(*required); w.os(shell.as_deref()); w.os(child.as_deref());
-        }
-        NoticeKind::Text(t) => { w.push(6); w.s(t); }
-        NoticeKind::Idle => w.push(7),
-        NoticeKind::Job { id, description, script, required, body } if lossless_cold => {
-            w.push(8); w.s(id); w.s(description);
-            w.push(match script {
-                None => 0, Some(Outcome::Completed) => 1,
-                Some(Outcome::Error) => 2, Some(Outcome::Cancelled) => 3,
-            });
-            w.b(*required); w.os(body.as_deref());
-        }
-        NoticeKind::Job { id, description, script: None, required, .. } => {
-            w.push(if *required { 10 } else { 8 }); w.s(id); w.s(description);
-        }
-        NoticeKind::Job { id, description, script: Some(outcome), body, .. } => {
-            w.push(if body.is_some() { 12 } else { 9 });
-            w.s(id); w.s(description); w.push(outcome_byte(*outcome));
-            if let Some(body) = body {
-                let cap = body.len().min(INLINE_MAX);
-                w.s(&body[..body.floor_char_boundary(cap)]);
-            }
-        }
-    }
-}
-
-pub(super) fn read_notice_core(r: &mut R<'_>, lossless_cold: bool) -> Option<Notice> {
-    let id = r.s()?;
-    let kind = match r.u8()? {
-        0 => NoticeKind::Agent { agent: r.s()?, previous: r.os()? },
-        1 => NoticeKind::Model { model: read_model(r)??, previous: read_model(r)? },
-        2 if lossless_cold => NoticeKind::Moved { directory: r.s()?, previous: r.os()? },
-        2 => NoticeKind::Moved { directory: r.s()?, previous: None },
-        11 if !lossless_cold => NoticeKind::Moved { directory: r.s()?, previous: Some(r.s()?) },
-        3 => NoticeKind::Instructions { sources: (0..r.n()?).map(|_| r.s()).collect::<Option<Vec<_>>>()? },
-        4 => NoticeKind::Restart,
-        5 => NoticeKind::Finished(Finished {
-            agent: r.os()?, subagent: r.b()?, outcome: read_outcome(r, lossless_cold)?,
-            data: r.os()?, required: r.b()?, shell: r.os()?, child: r.os()?,
-        }),
-        6 => NoticeKind::Text(r.s()?),
-        7 => NoticeKind::Idle,
-        8 if lossless_cold => {
-            let (id, description) = (r.s()?, r.s()?);
-            let script = match r.u8()? {
-                0 => None, 1 => Some(Outcome::Completed), 2 => Some(Outcome::Error), 3 => Some(Outcome::Cancelled),
-                _ => return None,
-            };
-            let required = r.b()?;
-            let body = if r.b()? { super::notice::cap_job_body(r.str_slice()?) } else { None };
-            NoticeKind::Job { id, description, script, required, body }
-        }
-        tag @ (8 | 10) if !lossless_cold => NoticeKind::Job {
-            id: r.s()?, description: r.s()?, script: None, required: tag == 10, body: None,
-        },
-        tag @ (9 | 12) if !lossless_cold => {
-            let (id, description, outcome) = (r.s()?, r.s()?, read_outcome(r, false)?);
-            let body = if tag == 12 { super::notice::cap_job_body(r.str_slice()?) } else { None };
-            NoticeKind::Job { id, description, script: Some(outcome), required: outcome == Outcome::Error, body }
-        }
-        _ => return None,
-    };
-    Some(Notice { id, kind })
 }

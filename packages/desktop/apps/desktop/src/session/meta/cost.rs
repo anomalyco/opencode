@@ -98,11 +98,22 @@ pub(crate) static COST_BUMPS: opencode_kernel::Slot<CostOnlyBumps> = opencode_ke
 /// server checkout swap via `Tracked::id`), while staying constant across pure `.cost` updates in
 /// [`App::usage_updated`]. Consumers that read `SessionInfo.cost` must use raw `Tracked::version`.
 #[inline]
-pub(crate) fn sessions_structural_version(app: &App) -> (u64, u64) {
-    let id = rune::Tracked::id(&app.sessions);
-    let ver = rune::Tracked::version(&app.sessions);
+pub(crate) fn sessions_structural_version_for(app: &App, id: u64, ver: u64) -> (u64, u64) {
     match app.kernel.slots.try_untracked(&COST_BUMPS) {
         Some(bumps) => bumps.structural_version(id, ver),
+        None => (id, ver),
+    }
+}
+
+#[inline]
+pub(crate) fn sessions_structural_version(app: &App) -> (u64, u64) {
+    sessions_structural_version_for(app, rune::Tracked::id(&app.sessions), rune::Tracked::version(&app.sessions))
+}
+
+#[inline]
+pub(crate) fn sessions_lineage_version_for(app: &App, id: u64, ver: u64) -> (u64, u64) {
+    match app.kernel.slots.try_untracked(&COST_BUMPS) {
+        Some(bumps) => bumps.lineage_version(id, ver),
         None => (id, ver),
     }
 }
@@ -112,12 +123,7 @@ pub(crate) fn sessions_structural_version(app: &App) -> (u64, u64) {
 /// staying constant across pure metadata and `.cost` in-place writes.
 #[inline]
 pub(crate) fn sessions_lineage_version(app: &App) -> (u64, u64) {
-    let id = rune::Tracked::id(&app.sessions);
-    let ver = rune::Tracked::version(&app.sessions);
-    match app.kernel.slots.try_untracked(&COST_BUMPS) {
-        Some(bumps) => bumps.lineage_version(id, ver),
-        None => (id, ver),
-    }
+    sessions_lineage_version_for(app, rune::Tracked::id(&app.sessions), rune::Tracked::version(&app.sessions))
 }
 
 /// Lineage + `.cost` version of `app.sessions`: advances whenever lineage or any session's `.cost`

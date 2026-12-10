@@ -5,7 +5,7 @@ use std::collections::{HashMap, HashSet};
 use std::sync::mpsc::{Receiver, Sender};
 
 use opencode_kernel::Slot;
-use opencode_kit::client::{DEFAULT_SERVER, Incoming, Request, Server, Write};
+use opencode_kit::client::{DEFAULT_SERVER, Request, Server, Write};
 use opencode_kit::model::{Inbox, Message, Pending, Project, SessionInfo, Transcript};
 use opencode_kit::servers::ServerKey;
 use rune::{KeyEvent, TextEdit, Tracked, Tx, Waker};
@@ -69,7 +69,7 @@ pub struct App {
     /// and commands).
     pub kernel: opencode_kernel::Kernel<App>,
     pub source: rune::Tracked<Source>,
-    pub(crate) inbox: rune::Tracked<Option<Receiver<Incoming>>>,
+    pub(crate) inbox: rune::Tracked<Option<servers::runtime::InboxRx>>,
     pub(crate) pages: rune::Tracked<session_pages::State>,
     pub(crate) opening: rune::Tracked<Option<session_pages::Opening>>,
     /// The server's projects and sessions. This and the other server data (transcripts, running,

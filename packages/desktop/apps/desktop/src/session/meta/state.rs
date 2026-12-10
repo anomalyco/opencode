@@ -102,6 +102,32 @@ impl States {
 
     /// A tab that closes forgets its session's resolution.
     pub fn forget(&mut self, server: &str, id: &str) { self.0.remove(&(server.to_owned(), id.to_owned())); }
+
+    /// Non-swapping O(1) tri-state readiness probe for parked servers (`session_state::poll`).
+    pub(crate) fn parked_readiness(
+        &self,
+        server: &str,
+        now: f64,
+        now_inst: rune::time::Instant,
+        has_session: impl Fn(&str) -> bool,
+    ) -> crate::tick::ParkedReadiness {
+        use crate::tick::ParkedReadiness;
+        let mut out = ParkedReadiness::Idle;
+        for ((k, id), r) in &self.0 {
+            if k != server { continue; }
+            let next = match *r {
+                Resolution::Resolving { since } => {
+                    if has_session(id) { return ParkedReadiness::ReadyNow; }
+                    ParkedReadiness::from_clock_due(since + TIMEOUT, now, now_inst)
+                }
+                Resolution::Unreachable if has_session(id) => return ParkedReadiness::ReadyNow,
+                _ => ParkedReadiness::Idle,
+            };
+            out = out.merge(next);
+            if out.is_ready() { return out; }
+        }
+        out
+    }
 }
 
 fn server(s: &App) -> ServerId { crate::launch::window_server(s).unwrap_or_default() }

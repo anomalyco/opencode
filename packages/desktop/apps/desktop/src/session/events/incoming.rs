@@ -62,6 +62,10 @@ struct StreamBacklog(RefCell<HashMap<ServerKey, DrainPhase>>);
 
 static STREAM_BACKLOG: opencode_kernel::Slot<StreamBacklog> = opencode_kernel::Slot::new();
 
+pub(crate) fn has_backlog(s: &App, key: &ServerKey) -> bool {
+    s.kernel.slots.try_untracked(&STREAM_BACKLOG).is_some_and(|slot| slot.0.borrow().contains_key(key))
+}
+
 struct DrainBudget {
     bounded: bool,
     motion_wanted: bool,
@@ -84,7 +88,7 @@ impl DrainBudget {
         let mut replied = 0usize;
         loop {
             if self.bounded && (replied >= MAX_REPLIES || (replied >= 1 && self.over_slice())) { return DrainStop::Budget; }
-            let Some(m) = s.inbox.as_ref().and_then(|inbox| inbox.try_recv().ok()) else { return DrainStop::Empty };
+            let Some(m) = s.inbox.as_ref().and_then(crate::servers::runtime::InboxRx::try_recv) else { return DrainStop::Empty };
             if !self.touched { windows::peer::touch(s); self.touched = true; }
             self.changed |= reply(s, m, tx);
             replied += 1;

@@ -517,8 +517,10 @@ impl TranscriptAccumulator {
         }
     }
 
-    /// Walks transcripts owned by a parked server (not polled by the active `cold_pack` driver),
-    /// deduplicating shared payloads and cold chunks against `seen_bytes`.
+    /// Walks transcripts owned by a parked server (which cool via their own per-server
+    /// `cold_pack::Driver` during `poll.bg_servers`, while export attribution keeps their hot tail
+    /// under `ParkedServer` without swapping checkouts), deduplicating shared payloads and cold
+    /// chunks against `seen_bytes`.
     pub(super) fn walk_parked_transcripts(
         &mut self,
         map: &HashMap<String, Transcript>,

@@ -5,6 +5,7 @@
 
 use std::collections::HashMap;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use opencode_kit::client::{PathAttachment, Prompt, Server, Write};
 use opencode_kit::model::{Attachment, Delivery, Inbox, InboxItem, Message, ModelRef, PromptComment, Transcript};
@@ -205,6 +206,17 @@ pub(crate) enum Retry {
 struct ReceiptCheck {
     phase: Check,
     receipts: rune::Latest<Vec<(String, Result<receipt::Receipt, WireError>)>>,
+    /// Set to `true` only after `receipts` publishes a result and before waking the window, so
+    /// in-flight receipt HTTP requests never cause parked servers to spin while awaiting a reply.
+    ready: Arc<AtomicBool>,
+}
+
+/// Tri-state readiness of a server's outbox (`inbox.sends` + `inbox.outbox`).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum OutboxReadiness {
+    Idle,
+    ReadyNow,
+    DueClock(f64),
 }
 
 #[derive(Default)]
@@ -219,6 +231,35 @@ impl Log {
     /// A journaled prompt is still on its way: the outbox keeps pumping.
     pub fn waiting_for_link(&self) -> bool {
         self.sent.iter().any(|s| s.journaled && matches!(s.phase, Phase::Sending { .. } | Phase::Waiting { .. } | Phase::Unconfirmed { .. }))
+    }
+
+    /// Non-mutating O(1) tri-state readiness probe for parked server halves (`inbox.sends` +
+    /// `inbox.outbox`), scoped to this server's own mailbox and completed receipt checks.
+    pub fn parked_readiness(&self, server_base: Option<&str>, now: f64) -> OutboxReadiness {
+        let base = server_base.or_else(|| self.store.server());
+        if base.is_some_and(store::has_mail_for)
+            || self.store.has_ready_read()
+            || self.checks.values().any(|c| c.ready.load(Ordering::Acquire))
+        {
+            return OutboxReadiness::ReadyNow;
+        }
+        if self.sent.is_empty() {
+            return OutboxReadiness::Idle;
+        }
+        if self.slow_writes(now) {
+            return OutboxReadiness::ReadyNow;
+        }
+        let mut earliest = self.slow_next().1;
+        if self.waiting_for_link() {
+            match self.retry {
+                Retry::Ready => return OutboxReadiness::ReadyNow,
+                Retry::Backoff { until, .. } if now >= until => return OutboxReadiness::ReadyNow,
+                Retry::Backoff { until, .. } => {
+                    earliest = Some(earliest.map_or(until, |e| e.min(until)));
+                }
+            }
+        }
+        earliest.map_or(OutboxReadiness::Idle, OutboxReadiness::DueClock)
     }
 
     /// True while the storage thread is still loading this server's persisted outbox rows.
@@ -549,8 +590,16 @@ fn start_checks(host: &mut dyn SendFailedHost, again: bool) {
             continue;
         }
         let server = server.clone();
+        let ready = Arc::new(AtomicBool::new(false));
+        let ready_wake = Arc::clone(&ready);
+        let wake_inner = waker.clone();
+        let notify: rune::Waker = Arc::new(move || {
+            ready_wake.store(true, Ordering::Release);
+            wake_inner();
+        });
         check.phase = Check::Checking { again: false };
-        check.receipts = rune::Latest::new(waker.clone());
+        check.ready = ready;
+        check.receipts = rune::Latest::new(notify);
         check.receipts.request(ask, move |ask| read_receipts(&|path| server.read_media_refs(path), ask));
     }
 }

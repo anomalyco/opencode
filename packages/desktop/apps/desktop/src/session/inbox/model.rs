@@ -732,6 +732,21 @@ pub(crate) fn retry_failed_archived(s: &mut App) {
 pub(crate) use super::snap::project_heap_bytes;
 pub use super::snap::snap;
 
+/// Non-swapping tri-state readiness check for parked-server archived-root fetches (`load_archived`).
+pub(crate) fn parked_archived_readiness(
+    s: &App, key: &ServerKey, source: &Source, now: f64, now_inst: rune::time::Instant,
+) -> crate::tick::ParkedReadiness {
+    use crate::tick::ParkedReadiness as R;
+    if !needs_archived(s) { return R::Idle; }
+    let live = matches!(source, Source::Live { requests: Some(_), .. });
+    match s.sidebar_inbox.archives.get(key).map(|a| &a.fetch) {
+        Some(ArchivedFetch::Loading { landed, .. }) if landed.lock().unwrap_or_else(|e| e.into_inner()).is_some() => R::ReadyNow,
+        Some(ArchivedFetch::Retrying { due, .. }) if live => R::from_clock_due(*due, now, now_inst),
+        None | Some(ArchivedFetch::Idle) if live => R::ReadyNow,
+        _ => R::Idle,
+    }
+}
+
 /// `runtime::poll`, for a server the window isn't checked out on: branches and archived roots load.
 pub fn poll_branches(s: &mut App, now: f64, tx: &mut Tx) -> bool {
     let archived = needs_archived(s) && load_archived(s, now, tx);

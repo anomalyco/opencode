@@ -633,7 +633,7 @@ pub(super) fn connect(s: &mut App, tx: &mut Tx) {
         *writes = Some(w);
         if let Some(id) = routed_lookup { r.send(Request::Lookup(id)).ok(); }
         *requests = Some(r);
-        *s.inbox = Some(inbox);
+        *s.inbox = Some(crate::servers::runtime::InboxRx::new(inbox));
         crate::windows::peer::join(s, Some(inbox_wake.clone()));
         // A window that started in its opener's copy was woken plainly until now.
         crate::windows::peer::set_waker(s, inbox_wake);

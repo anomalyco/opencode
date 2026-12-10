@@ -8,6 +8,7 @@
 
 #[cfg(not(target_arch = "wasm32"))]
 use std::cell::Cell;
+use std::cell::RefCell;
 use std::collections::HashMap;
 use std::ops::{Deref, DerefMut};
 use std::sync::mpsc::Receiver;
@@ -59,6 +60,42 @@ fn swap_tracked<T>(a: &mut Tracked<T>, b: &mut Tracked<T>) {
     std::mem::swap(a, b);
 }
 
+/// 1-item peekable `Receiver<Incoming>` so parked server halves can test inbox readiness in O(1)
+/// without swapping checkouts or dropping a reply before `incoming::poll` drains it.
+pub struct InboxRx {
+    rx: Receiver<Incoming>,
+    peeked: RefCell<Option<Incoming>>,
+}
+
+impl InboxRx {
+    #[inline]
+    pub fn new(rx: Receiver<Incoming>) -> Self {
+        Self { rx, peeked: RefCell::new(None) }
+    }
+
+    /// Non-destructive O(1) readiness probe (peeks at most 1 queued reply into `self.peeked`).
+    pub fn has_pending(&self) -> bool {
+        if self.peeked.borrow().is_some() {
+            return true;
+        }
+        if let Ok(item) = self.rx.try_recv() {
+            *self.peeked.borrow_mut() = Some(item);
+            true
+        } else {
+            false
+        }
+    }
+
+    /// Pops the next queued reply, returning any previously peeked item first.
+    #[inline]
+    pub fn try_recv(&self) -> Option<Incoming> {
+        if let Some(item) = self.peeked.borrow_mut().take() {
+            return Some(item);
+        }
+        self.rx.try_recv().ok()
+    }
+}
+
 /// A window's own part of one server, checked out while working against it. All ten reactive
 /// fields keep their own whole `Tracked` cells (like `ServerData`) so temporary `with_server`
 /// swaps preserve `(id, version)` with zero `Tracked` bumps, while `jobs` holds the untracked
@@ -68,7 +105,7 @@ pub struct Half {
     pub(super) source: Tracked<Source>,
     /// Its file reader, in-flight reads and cached pictures belong to this server.
     pub(super) media: Tracked<crate::attachments::MediaStore>,
-    pub(super) inbox: Tracked<Option<Receiver<Incoming>>>,
+    pub(super) inbox: Tracked<Option<InboxRx>>,
     pub(super) pages: Tracked<crate::session_pages::State>,
     pub(super) opening: Tracked<Option<crate::session_pages::Opening>>,
     pub(super) store: Tracked<Box<peer::Link>>,
@@ -132,6 +169,74 @@ impl Half {
         Tracked::touch(&self.branches);
         #[cfg(not(target_arch = "wasm32"))]
         bump_half_rpc_ver();
+    }
+
+    /// Unified non-swapping O(1) tri-state readiness probe for a parked server half in window `s`,
+    /// covering every `.per_server` system, `Link`'s own peer stream, snapshot staleness, and all
+    /// pending deadlines (returning `ReadyNow`, earliest `DueAt`, or `Idle` with zero duplicate checks).
+    pub(super) fn parked_readiness(
+        &self,
+        s: &App,
+        key: &ServerKey,
+        now: f64,
+        now_ms: i64,
+        now_inst: rune::time::Instant,
+    ) -> crate::tick::ParkedReadiness {
+        use crate::tick::ParkedReadiness;
+        let store = Tracked::untracked(&self.store);
+        if peer::has_pending_events(store)
+            || Tracked::untracked(&self.inbox).as_ref().is_some_and(InboxRx::has_pending)
+            || Tracked::untracked(&self.opening).is_some()
+            || crate::incoming::has_backlog(s, key)
+        {
+            return ParkedReadiness::ReadyNow;
+        }
+        let source = Tracked::untracked(&self.source);
+        let server_base = match source {
+            Source::Live { server, .. } => Some(server.base.as_str()),
+            _ => None,
+        };
+        let (server_data_r, waiting_for_link) = store.parked_server_data_readiness(server_base, now, now_ms, now_inst);
+        let mut out = self.jobs.parked_readiness(now, now_inst)
+            .merge(crate::launch::parked_readiness(s, key, now, now_inst))
+            .merge(crate::session_viewed::parked_readiness(key, now_ms, now_inst))
+            .merge(server_data_r)
+            .merge(crate::inbox_model::parked_archived_readiness(s, key, source, now, now_inst));
+        if out.is_ready() { return out; }
+        if s.tab_layout() == crate::layout_state::TabLayout::Inbox {
+            out = out.merge(Tracked::untracked(&self.branches).parked_readiness(key, source, now, now_inst));
+            if out.is_ready() { return out; }
+        }
+        out = out.merge(s.services.session_states.parked_readiness(key.as_str(), now, now_inst, |sid| store.has_session_untracked(sid)));
+        if out.is_ready() { return out; }
+        let routed = match Tracked::untracked(&s.route) {
+            crate::Route::Session { server, id } if server == key => Some(id.as_str()),
+            _ => None,
+        };
+        let link_down = crate::reconnect::link_of(s, key.as_str()) != opencode_kit::servers::link::Link::Online;
+        let stall_suppressed = waiting_for_link || link_down;
+        let cells = store.parked_vault_cells();
+        let parked_fp = cells.map(|c| crate::session_pages::cold_pack::ParkedFingerprint {
+            active_server_ver: s.checkout.version(),
+            running_ver: c.running.1,
+            sessions_ver: crate::session_cost::sessions_structural_version_for(s, c.sessions.0, c.sessions.1),
+            transcripts_len: c.transcripts_len,
+            unpack_seq: c.unpack_seq,
+            turn_or_tool_settled_seq: c.turn_or_tool_settled_seq,
+        });
+        out = out.merge(Tracked::untracked(&self.pages).parked_readiness(parked_fp, routed, stall_suppressed, now_inst));
+        if out.is_ready() { return out; }
+        if let Some(cells) = cells {
+            if snap::is_parked_stale(s, key, self, &cells) {
+                return ParkedReadiness::ReadyNow;
+            }
+            let source_cell = (Tracked::id(&self.source), Tracked::version(&self.source));
+            let rr_cell = (Tracked::id(&self.request_reads), Tracked::version(&self.request_reads));
+            out = out.merge(crate::session_status::parked_readiness(
+                s, key, source, Tracked::untracked(&self.request_reads), &cells, source_cell, rr_cell, now, now_inst,
+            ));
+        }
+        out
     }
 }
 

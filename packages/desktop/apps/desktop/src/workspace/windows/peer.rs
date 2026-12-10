@@ -193,7 +193,7 @@ struct Member {
 
 /// The server's event stream, while windows hold it (`ServerPeer`'s lifecycle: it opens with
 /// the first window to join and ends with the last to leave, when the peer drops).
-struct Stream { hub: EventHub, events: Receiver<Incoming> }
+struct Stream { hub: EventHub, events: Receiver<Incoming>, peeked: RefCell<Option<Incoming>> }
 
 /// One server's shared data and stream, held by its windows.
 pub struct ServerPeer {
@@ -233,6 +233,23 @@ impl ServerPeer {
         let vault = self.vault.borrow();
         if vault.at != At::Home { Vec::new() } else { vault.data.user_message_ids() }
     }
+
+    /// Non-swapping O(1) readiness probe over `token`'s `heard` queue and SSE stream (1-item peek).
+    pub(crate) fn has_pending_events(&self, token: u64) -> bool {
+        if self.members.borrow().iter().any(|m| m.token == token && !m.heard.is_empty()) || self.stream.peeked.borrow().is_some() {
+            return true;
+        }
+        self.stream.events.try_recv().ok().is_some_and(|m| { *self.stream.peeked.borrow_mut() = Some(m); true })
+    }
+}
+
+/// Non-swapping O(1) snapshot of parked `ServerData` cell versions and cold-pack counters.
+#[derive(Clone, Copy)]
+pub(crate) struct ParkedVaultCells {
+    pub(crate) sessions: (u64, u64), pub(crate) projects: (u64, u64), pub(crate) recent_page: (u64, u64),
+    pub(crate) running: (u64, u64), pub(crate) stops: (u64, u64), pub(crate) requests: (u64, u64),
+    pub(crate) pending: (u64, u64), pub(crate) inboxes: (u64, u64), pub(crate) synced: bool,
+    pub(crate) transcripts_len: usize, pub(crate) unpack_seq: u64, pub(crate) turn_or_tool_settled_seq: u64,
 }
 
 /// Whether a window's turn changed the copy from what only it heard.
@@ -308,6 +325,53 @@ impl Link {
 
     /// Shared [`ServerPeer`] pointer identity for deduplicating memory accounting across servers.
     pub(crate) fn peer_id(&self) -> Option<usize> { self.peer.as_ref().map(|p| Rc::as_ptr(p) as usize) }
+
+    /// Non-swapping O(1) readiness probe on this half's own `self.peer` (matching `peer::heard`).
+    #[inline]
+    pub(crate) fn has_pending_events(&self) -> bool {
+        self.peer.as_ref().is_some_and(|p| p.has_pending_events(self.token))
+    }
+
+    /// Whether this server's known session list contains `sid` without swapping or subscribing.
+    pub(crate) fn has_session_untracked(&self, sid: &str) -> bool {
+        self.with_vault_data(|d| Tracked::untracked(&d.sessions).iter().any(|s| s.id == sid)).unwrap_or(false)
+    }
+
+    /// Non-swapping O(1) tri-state readiness over parked `stops`, `unsent`, and `recent_reload`,
+    /// plus `unsent.waiting_for_link()` for `tell_stall` parity.
+    pub(crate) fn parked_server_data_readiness(
+        &self, server_base: Option<&str>, now: f64, now_ms: i64, now_inst: rune::time::Instant,
+    ) -> (crate::tick::ParkedReadiness, bool) {
+        use crate::tick::ParkedReadiness as R;
+        self.with_vault_data(|d| {
+            let unsent = Tracked::untracked(&d.unsent);
+            let stops = Tracked::untracked(&d.stops).parked_readiness(now_ms, now_inst, Tracked::untracked(&d.running), Tracked::untracked(&d.inboxes), Tracked::untracked(&d.transcripts));
+            let outbox = match unsent.parked_readiness(server_base, now) {
+                crate::send_failed::OutboxReadiness::Idle => R::Idle,
+                crate::send_failed::OutboxReadiness::ReadyNow => R::ReadyNow,
+                crate::send_failed::OutboxReadiness::DueClock(due) => R::from_clock_due(due, now, now_inst),
+            };
+            let reload = match d.recent_reload {
+                crate::recent_page::Reload::Scheduled(at) => R::from_instant_due(at, now_inst),
+                _ => R::Idle,
+            };
+            (stops.merge(outbox).merge(reload), unsent.waiting_for_link())
+        }).unwrap_or((R::Idle, false))
+    }
+
+    /// Reads this parked server's tracked cell versions and cold-pack counters without swapping.
+    pub(crate) fn parked_vault_cells(&self) -> Option<ParkedVaultCells> {
+        #[inline] fn cv<T>(t: &Tracked<T>) -> (u64, u64) { (Tracked::id(t), Tracked::version(t)) }
+        self.with_vault_data(|d| ParkedVaultCells {
+            sessions: cv(&d.sessions), projects: cv(&d.projects), recent_page: cv(&d.recent_page),
+            running: cv(&d.running), stops: cv(&d.stops), requests: cv(&d.requests),
+            pending: cv(&d.pending), inboxes: cv(&d.inboxes),
+            synced: Tracked::untracked(&d.stops).active_sync.synced(),
+            transcripts_len: Tracked::untracked(&d.transcripts).len(),
+            unpack_seq: d.transcript_edits.unpack_seq(),
+            turn_or_tool_settled_seq: d.transcript_edits.turn_or_tool_settled_seq(),
+        })
+    }
 
     /// `Tracked::id` of this server's `sessions` cell without swapping or subscribing.
     pub(crate) fn sessions_cell_id(&self) -> Option<u64> {
@@ -554,7 +618,7 @@ pub fn join(s: &mut App, wake: Option<rune::Waker>) {
                 #[cfg(not(target_arch = "wasm32"))] rpc_ver: next_browser_rpc_ver(),
             };
             let peer = Rc::new(ServerPeer {
-                vault: RefCell::new(vault), stream: Stream { hub, events }, members: RefCell::default(), wakers,
+                vault: RefCell::new(vault), stream: Stream { hub, events, peeked: RefCell::new(None) }, members: RefCell::default(), wakers,
                 #[cfg(not(target_arch = "wasm32"))] browser_rpc_ver: Cell::new(0),
             });
             // The runtime holds it while the server is listed, whatever windows come and go.
@@ -631,6 +695,10 @@ pub fn waker(s: &App) -> Option<rune::Waker> {
 /// out through (`send_failed::Phase::Sending`).
 pub fn token(s: &App) -> u64 { s.store.token }
 
+/// Non-swapping O(1) readiness probe on `link`'s own peer stream and member `heard` queue.
+#[inline]
+pub(crate) fn has_pending_events(link: &Link) -> bool { link.has_pending_events() }
+
 /// The window's server's stream events of type `ty` only, woken by `wake` (`EventHub::subscribe_to`),
 /// with that server's base: None before the window joins one.
 #[cfg(not(target_arch = "wasm32"))]
@@ -702,7 +770,10 @@ pub fn heard(s: &mut App, deadline: rune::time::Instant, max_react: usize) -> (V
                 more = true;
                 break;
             }
-            let Ok(m) = peer.stream.events.try_recv() else { break };
+            let m = match peer.stream.peeked.borrow_mut().take() {
+                Some(m) => m,
+                None => match peer.stream.events.try_recv() { Ok(m) => m, Err(_) => break },
+            };
             raw += 1;
             if coalesce_session_delta(&mut fresh, &m) { continue; }
             fresh.push(m);
