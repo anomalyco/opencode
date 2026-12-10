@@ -84,7 +84,7 @@ impl App {
         opencode_feature_workspace_tools::fulltext::fulltext_rows(self, which)
     }
 
-    pub(crate) fn fulltext_row(&self, which: Surface, id: &str) -> Option<(Arc<Vec<Row>>, usize)> {
+    pub(crate) fn fulltext_row(&self, which: Surface, id: &str) -> Option<(Arc<[Row]>, usize)> {
         opencode_feature_workspace_tools::fulltext::fulltext_row(self, which, id)
     }
 }

@@ -251,27 +251,92 @@ pub fn prompts(host: &dyn MessageNavHost) -> Vec<Prompt> {
 /// match (from a word's start) to 90 on or 16 past it, with `…` where it was cut.
 fn rows(host: &dyn MessageNavHost) -> Vec<Row> {
     let needle = host.jump().search.text.trim().to_lowercase();
+    let needle_chars = needle.chars().count();
     let mut list = prompts(host);
     list.sort_by_key(|a| std::cmp::Reverse(a.created));
+    let mut words_buf = String::new();
+    let mut lower_buf = String::new();
     list.into_iter()
         .filter_map(|prompt| {
-            let words: Vec<char> = prompt.text.split_whitespace().collect::<Vec<_>>().join(" ").chars().collect();
-            let lower: Vec<char> = words.iter().flat_map(|c| c.to_lowercase()).collect();
-            let needle: Vec<char> = needle.chars().collect();
-            // A letter that lowers to more than one keeps the text's own places only when none do.
-            let at = if lower.len() != words.len() { needle.is_empty().then_some(0) } else { find(&lower, &needle) }?;
-            let prefix = at.saturating_sub(16);
-            let space = words.iter().skip(prefix).position(|c| *c == ' ').map(|i| i + prefix);
-            let start = match space {
-                Some(sp) if prefix > 0 && sp < at => sp + 1,
-                _ => prefix,
+            words_buf.clear();
+            for word in prompt.text.split_whitespace() {
+                if !words_buf.is_empty() {
+                    words_buf.push(' ');
+                }
+                words_buf.push_str(word);
+            }
+            let (at, words_chars) = if needle.is_empty() {
+                let len = if words_buf.is_ascii() { words_buf.len() } else { words_buf.chars().count() };
+                (0, len)
+            } else {
+                lower_buf.clear();
+                let mut one_to_one = true;
+                let mut words_chars = 0usize;
+                if words_buf.is_ascii() {
+                    lower_buf.push_str(&words_buf);
+                    lower_buf.make_ascii_lowercase();
+                    words_chars = words_buf.len();
+                } else {
+                    for c in words_buf.chars() {
+                        words_chars += 1;
+                        let mut lc = c.to_lowercase();
+                        if let Some(first) = lc.next() {
+                            lower_buf.push(first);
+                            for extra in lc {
+                                one_to_one = false;
+                                lower_buf.push(extra);
+                            }
+                        }
+                    }
+                }
+                // A letter that lowers to more than one keeps the text's own places only when none do.
+                if !one_to_one {
+                    return None;
+                }
+                let match_byte = lower_buf.find(needle.as_str())?;
+                let at = if words_buf.is_ascii() { match_byte } else { lower_buf[..match_byte].chars().count() };
+                (at, words_chars)
             };
-            let end = words.len().min((start + 90).max(at + needle.len() + 16));
-            let body: String = words[start..end].iter().collect();
-            let snippet = format!("{}{body}{}", if start > 0 { "…" } else { "" }, if end < words.len() { "…" } else { "" });
+            let snippet = snippet_window(&words_buf, words_chars, at, needle_chars);
             Some(Row { prompt, snippet })
         })
         .collect()
+}
+
+fn snippet_window(words: &str, words_chars: usize, at: usize, needle_chars: usize) -> String {
+    let prefix = at.saturating_sub(16);
+    let mut start = prefix;
+    if prefix > 0 {
+        for (offset, c) in words.chars().skip(prefix).take(at - prefix).enumerate() {
+            if c == ' ' {
+                start = prefix + offset + 1;
+                break;
+            }
+        }
+    }
+    let end = words_chars.min((start + 90).max(at + needle_chars + 16));
+    let byte_start = char_byte_index(words, start);
+    let byte_end = byte_start + char_byte_index(&words[byte_start..], end - start);
+    let body = &words[byte_start..byte_end];
+    let lead = if start > 0 { '…'.len_utf8() } else { 0 };
+    let trail = if end < words_chars { '…'.len_utf8() } else { 0 };
+    let mut snippet = String::with_capacity(body.len() + lead + trail);
+    if start > 0 {
+        snippet.push('…');
+    }
+    snippet.push_str(body);
+    if end < words_chars {
+        snippet.push('…');
+    }
+    snippet
+}
+
+fn char_byte_index(s: &str, char_idx: usize) -> usize {
+    if s.is_ascii() {
+        char_idx.min(s.len())
+    } else {
+        s.char_indices().nth(char_idx).map_or(s.len(), |(b, _)| b)
+    }
 }
 
 fn choose(host: &mut dyn MessageNavHost, id: &str, tx: &mut Tx) {
@@ -333,14 +398,6 @@ pub fn key(host: &mut dyn MessageNavHost, ev: &KeyEvent, tx: &mut Tx) -> bool {
     }
 }
 
-/// The first place `needle` starts in `hay`.
-fn find(hay: &[char], needle: &[char]) -> Option<usize> {
-    if needle.is_empty() {
-        return Some(0);
-    }
-    hay.windows(needle.len()).position(|w| w == needle)
-}
-
 /// When prompt `id` was sent: as read with it, else from its id's time.
 fn created(id: &str) -> i64 {
     opencode_kit::model::user_created(id)
@@ -388,15 +445,40 @@ pub fn history(server: &Server, sid: &str, attachment: &str) -> Result<Vec<Promp
     }
 }
 
+fn push_word_line(out: &mut String, prefix: Option<char>, s: &str) {
+    if prefix.is_none() && s.is_empty() {
+        return;
+    }
+    if !out.is_empty() {
+        out.push('\n');
+    }
+    if let Some(p) = prefix {
+        out.push(p);
+    }
+    out.push_str(s);
+}
+
 fn words(m: &Value, attachment: &str) -> String {
     // `mention` is an object `{ start, end, text }` when present (`packages/app/src/session/commands/dialog-jump-to-message.tsx:31-33`).
     let list = |k: &str| m[k].as_array().into_iter().flatten().filter(|x| x["mention"].is_null());
-    let mut labels = vec![m["text"].as_str().unwrap_or_default().to_owned()];
-    labels.extend(list("files").map(|f| f["name"].as_str().filter(|n| !n.is_empty()).unwrap_or(attachment).to_owned()));
-    labels.extend(list("agents").filter_map(|a| a["name"].as_str()).map(|n| format!("@{n}")));
-    labels.extend(list("skills").filter_map(|a| a["name"].as_str()).map(str::to_owned));
-    labels.retain(|l| !l.is_empty());
-    labels.join("\n")
+    let mut out = String::new();
+    if let Some(t) = m["text"].as_str() {
+        push_word_line(&mut out, None, t);
+    }
+    for f in list("files") {
+        push_word_line(&mut out, None, f["name"].as_str().filter(|n| !n.is_empty()).unwrap_or(attachment));
+    }
+    for a in list("agents") {
+        if let Some(n) = a["name"].as_str() {
+            push_word_line(&mut out, Some('@'), n);
+        }
+    }
+    for s in list("skills") {
+        if let Some(n) = s["name"].as_str() {
+            push_word_line(&mut out, None, n);
+        }
+    }
+    out
 }
 
 /// Each frame: a dialog whose session isn't open any more closes, and a prompt being opened

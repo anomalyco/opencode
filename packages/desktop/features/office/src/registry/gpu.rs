@@ -478,7 +478,7 @@ pub fn memory_bytes() -> (usize, usize) {
     REGISTRY.with_borrow(|r| {
         let (mut docs, mut bitmaps) = (0usize, 0usize);
         for doc in r.docs.values() {
-            docs = docs.saturating_add(doc.bytes.capacity());
+            docs = docs.saturating_add(doc.bytes.len());
             if let State::Open(open) = &doc.state {
                 open.for_each_bitmap(|_, bmp| bitmaps = bitmaps.saturating_add(bmp.heap_bytes()));
             }

@@ -72,7 +72,7 @@ pub(super) struct StepRequest {
     pub(super) content_id: u64,
     pub(super) base_line: u32,
     /// Dropped once staged into a `SyntaxSession`'s linear memory.
-    pub(super) source: Option<Arc<String>>,
+    pub(super) source: Option<Arc<str>>,
     /// Exclusive 0-based line index inside the session needed for the requested viewport chunk.
     pub(super) target_end: usize,
     /// Monotonic enqueue sequence: preserved on `Requeue` so one document finishes settling
@@ -417,7 +417,7 @@ pub(super) fn queue_overhead_bytes() -> usize {
             if matches!(job.key, SessionKey::Diff { .. })
                 && let Some(src) = &job.source
             {
-                acc.saturating_add(src.capacity())
+                acc.saturating_add(src.len())
             } else {
                 acc
             }

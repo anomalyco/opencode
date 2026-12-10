@@ -77,7 +77,7 @@ pub struct Row {
 #[derive(Clone)]
 pub enum Shown {
     Nothing,
-    Rows(Arc<Vec<Row>>),
+    Rows(Arc<[Row]>),
     /// The profile has no search tables: message text isn't searched.
     Off,
 }
@@ -114,7 +114,7 @@ enum State {
     #[default]
     Idle,
     Asking { query: String, shown: Last },
-    Answered { query: String, rows: Arc<Vec<Row>>, coverage: Coverage },
+    Answered { query: String, rows: Arc<[Row]>, coverage: Coverage },
     Off { query: String },
 }
 
@@ -123,7 +123,7 @@ enum State {
 enum Last {
     #[default]
     Nothing,
-    Rows(Arc<Vec<Row>>, Coverage),
+    Rows(Arc<[Row]>, Coverage),
     Off,
 }
 
@@ -166,7 +166,7 @@ impl State {
                 Some(Effect::Ask(q))
             }
             (State::Asking { query, .. } | State::Answered { query, coverage: Coverage::Partial, .. }, Event::Landed { query: answered, rows: Ok((coverage, rows)) }) if answered == query => {
-                *self = State::Answered { query, rows: Arc::new(rows), coverage };
+                *self = State::Answered { query, rows: Arc::from(rows), coverage };
                 None
             }
             (State::Answered { query, coverage: Coverage::Partial, .. }, Event::Landed { query: answered, rows: Err(_) }) if answered == query => {
@@ -263,10 +263,10 @@ impl Surfaces {
     /// Shows `rows` on `which` as the whole answer for `query`, as if storage had found them
     /// (stories and fixtures, which have no search tables).
     pub fn stage(&mut self, which: Surface, query: &str, rows: Vec<Row>) {
-        self.get_mut(which).state = State::Answered { query: query.to_owned(), rows: Arc::new(rows), coverage: Coverage::Complete };
+        self.get_mut(which).state = State::Answered { query: query.to_owned(), rows: Arc::from(rows), coverage: Coverage::Complete };
     }
 
-    pub fn row(&self, which: Surface, id: &str) -> Option<(Arc<Vec<Row>>, usize)> {
+    pub fn row(&self, which: Surface, id: &str) -> Option<(Arc<[Row]>, usize)> {
         let Shown::Rows(rows) = self.shown(which) else { return None };
         let at = rows.iter().position(|r| r.session == id)?;
         Some((rows, at))
@@ -302,7 +302,21 @@ fn plain(md: &str) -> String {
         out.push(' ');
     }
     let out = out.replace("**", "").replace("__", "").replace('`', "").replace('|', " ");
-    out.split_whitespace().collect::<Vec<_>>().join(" ")
+    collapse_ws(&out)
+}
+
+fn collapse_ws(s: &str) -> String {
+    let mut words = s.split_whitespace();
+    let Some(first) = words.next() else {
+        return String::new();
+    };
+    let mut out = String::with_capacity(s.len());
+    out.push_str(first);
+    for word in words {
+        out.push(' ');
+        out.push_str(word);
+    }
+    out
 }
 
 fn kind(stored: &str) -> Kind {
@@ -325,7 +339,7 @@ pub fn indexing_history(host: &dyn FulltextHost, which: Surface) -> bool {
 
 /// The query each surface searches now, empty while it searches nothing.
 fn fulltext_query(host: &dyn FulltextHost, which: Surface) -> String {
-    host.surface_query(which).split_whitespace().collect::<Vec<_>>().join(" ")
+    collapse_ws(host.surface_query(which))
 }
 
 /// Asks each surface's question when its query changed, and lands the answers: true when
@@ -502,6 +516,6 @@ pub fn found_message_in_rows(rows: &[Row], session: Option<&SessionInfo>, id: &s
 }
 
 /// The row for `id` among `which`'s full text rows.
-pub fn fulltext_row(host: &dyn FulltextHost, which: Surface, id: &str) -> Option<(Arc<Vec<Row>>, usize)> {
+pub fn fulltext_row(host: &dyn FulltextHost, which: Surface, id: &str) -> Option<(Arc<[Row]>, usize)> {
     host.fulltext().row(which, id)
 }

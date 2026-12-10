@@ -25,7 +25,7 @@ pub(crate) enum SidecarEvent {
 }
 
 pub(crate) struct Sidecar {
-    requests: Sender<(Request, Option<Arc<Vec<u8>>>)>,
+    requests: Sender<(Request, Option<Arc<[u8]>>)>,
     child: Arc<Mutex<Option<Child>>>,
     child_pid: u32,
     gpu_lane_caps: Option<GpuLaneCapabilities>,
@@ -148,13 +148,13 @@ impl Sidecar {
             }
         };
 
-        let (req_tx, req_rx) = mpsc::channel::<(Request, Option<Arc<Vec<u8>>>)>();
+        let (req_tx, req_rx) = mpsc::channel::<(Request, Option<Arc<[u8]>>)>();
         std::thread::Builder::new()
             .name("office-engine-stdin".into())
             .spawn(move || {
                 let mut writer = BufWriter::new(stdin);
                 while let Ok((req, payload)) = req_rx.recv() {
-                    let bytes = payload.as_deref().map_or(&[][..], Vec::as_slice);
+                    let bytes = payload.as_deref().unwrap_or(&[]);
                     match write_frame(&mut writer, &req, bytes) {
                         Ok(()) => {}
                         Err(e) if e.kind() == io::ErrorKind::InvalidData => {
@@ -188,7 +188,7 @@ impl Sidecar {
         self.gpu_lane_caps.as_ref()
     }
 
-    pub(crate) fn send(&self, req: Request, payload: Option<Arc<Vec<u8>>>) -> bool {
+    pub(crate) fn send(&self, req: Request, payload: Option<Arc<[u8]>>) -> bool {
         self.requests.send((req, payload)).is_ok()
     }
 
@@ -210,7 +210,17 @@ impl Drop for Sidecar {
 
 fn drain_stderr(tail: &Mutex<VecDeque<String>>) -> Option<String> {
     let guard = tail.lock().ok()?;
-    let joined = guard.iter().cloned().collect::<Vec<_>>().join(" | ");
+    if guard.is_empty() {
+        return None;
+    }
+    let cap = guard.iter().map(String::len).sum::<usize>() + guard.len().saturating_sub(1) * 3;
+    let mut joined = String::with_capacity(cap);
+    for (i, line) in guard.iter().enumerate() {
+        if i > 0 {
+            joined.push_str(" | ");
+        }
+        joined.push_str(line);
+    }
     (!joined.is_empty()).then_some(joined)
 }
 

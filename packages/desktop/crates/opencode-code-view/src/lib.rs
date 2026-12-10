@@ -74,14 +74,6 @@ pub(crate) fn shrink_vec_slack<T>(v: &mut Vec<T>, min_slack: usize) {
     }
 }
 
-/// Shrinks `s` once immutable if its slack exceeds 25% of `len` (and at least `min_slack` bytes).
-pub(crate) fn shrink_string_slack(s: &mut String, min_slack: usize) {
-    let slack = s.capacity().saturating_sub(s.len());
-    if slack >= min_slack && slack > s.len() / 4 {
-        s.shrink_to_fit();
-    }
-}
-
 /// Releases excess hash-table bucket capacity once a map shrinks well below its allocation.
 pub(crate) fn shrink_map_slack<K: Eq + Hash, V>(m: &mut HashMap<K, V>, floor: usize) {
     if m.capacity() > m.len().saturating_mul(2).saturating_add(floor) {
@@ -460,7 +452,7 @@ pub fn lang_for_path(path: &str) -> Option<&'static str> {
 #[derive(Clone, Debug, Default)]
 pub struct SourceLines {
     // Shared, not copied, with the worker that folds them for Find (`file::state::Slab`).
-    text: std::sync::Arc<String>,
+    text: std::sync::Arc<str>,
     /// Byte start offset of each 1-based line inside `text`; line ends are derived from the next
     /// start (or `text.len()`) with trailing `\n` / `\r\n` stripped on lookup (`4 B/line`).
     starts: std::sync::Arc<[u32]>,
@@ -469,32 +461,35 @@ pub struct SourceLines {
 
 impl SourceLines {
     pub fn new(src: &str) -> Self {
-        Self::from_string(src.to_owned())
+        Self::from_arc(std::sync::Arc::from(src))
     }
 
-    /// `new` for text read on a worker, kept rather than copied.
-    pub fn from_string(mut src: String) -> Self {
-        debug_assert!(src.len() <= u32::MAX as usize, "SourceLines text exceeds u32 byte index");
-        shrink_string_slack(&mut src, 1024);
+    /// `new` for text read on a worker, packed into a single-allocation `Arc<str>`.
+    pub fn from_string(src: String) -> Self {
+        Self::from_arc(std::sync::Arc::from(src))
+    }
+
+    fn from_arc(text: std::sync::Arc<str>) -> Self {
+        debug_assert!(text.len() <= u32::MAX as usize, "SourceLines text exceeds u32 byte index");
         let mut starts = Vec::new();
         let mut max_cols = 0u32;
         let mut start = 0usize;
-        for (i, _) in src.match_indices('\n') {
+        for (i, _) in text.match_indices('\n') {
             let Ok(start_u32) = u32::try_from(start) else { break };
-            let end = if src[..i].ends_with('\r') { i - 1 } else { i };
-            max_cols = max_cols.max(visual_columns(&src[start..end]));
+            let end = if text[..i].ends_with('\r') { i - 1 } else { i };
+            max_cols = max_cols.max(visual_columns(&text[start..end]));
             starts.push(start_u32);
             start = i + 1;
         }
-        if start < src.len()
+        if start < text.len()
             && let Ok(start_u32) = u32::try_from(start)
         {
-            let end = if src.ends_with('\r') { src.len() - 1 } else { src.len() };
-            max_cols = max_cols.max(visual_columns(&src[start..end]));
+            let end = if text.ends_with('\r') { text.len() - 1 } else { text.len() };
+            max_cols = max_cols.max(visual_columns(&text[start..end]));
             starts.push(start_u32);
         }
         Self {
-            text: std::sync::Arc::new(src),
+            text,
             starts: starts.into(),
             columns: max_cols,
         }
@@ -523,7 +518,7 @@ impl SourceLines {
             .saturating_add(self.starts.len().saturating_mul(std::mem::size_of::<u32>()))
     }
 
-    pub(crate) fn text_arc(&self) -> std::sync::Arc<String> {
+    pub(crate) fn text_arc(&self) -> std::sync::Arc<str> {
         std::sync::Arc::clone(&self.text)
     }
 

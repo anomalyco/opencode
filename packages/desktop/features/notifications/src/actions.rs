@@ -200,9 +200,40 @@ pub fn act(host: &mut dyn NotificationsHost, click: &mut rune_notify::Click) -> 
 }
 
 fn clip(s: &str) -> String {
-    let s = s.split_whitespace().collect::<Vec<_>>().join(" ");
-    if s.chars().count() <= WHAT {
-        return s;
+    let mut words = s.split_whitespace();
+    let Some(first) = words.next() else {
+        return String::new();
+    };
+    let mut out = String::with_capacity(s.len().min(WHAT * 4));
+    let mut chars = 0usize;
+    let mut cut_byte = 0usize;
+    let mut push_ch = |out: &mut String, ch: char| -> bool {
+        if chars == WHAT {
+            out.truncate(cut_byte);
+            out.push('…');
+            return false;
+        }
+        if chars == WHAT - 1 {
+            cut_byte = out.len();
+        }
+        out.push(ch);
+        chars += 1;
+        true
+    };
+    for ch in first.chars() {
+        if !push_ch(&mut out, ch) {
+            return out;
+        }
     }
-    format!("{}…", s.chars().take(WHAT - 1).collect::<String>())
+    for word in words {
+        if !push_ch(&mut out, ' ') {
+            return out;
+        }
+        for ch in word.chars() {
+            if !push_ch(&mut out, ch) {
+                return out;
+            }
+        }
+    }
+    out
 }

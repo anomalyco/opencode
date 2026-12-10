@@ -114,7 +114,23 @@ impl Product {
     }
     /// The install folder's name: the name without parentheses (`OpenCode Rune`).
     pub fn folder(&self) -> String {
-        self.name.replace(['(', ')'], "").split_whitespace().collect::<Vec<_>>().join(" ")
+        let mut out = String::with_capacity(self.name.len());
+        let mut need_space = false;
+        for ch in self.name.chars() {
+            if matches!(ch, '(' | ')') {
+                continue;
+            }
+            if ch.is_whitespace() {
+                need_space = !out.is_empty();
+            } else {
+                if need_space {
+                    out.push(' ');
+                    need_space = false;
+                }
+                out.push(ch);
+            }
+        }
+        out
     }
 
 }
