@@ -50,49 +50,85 @@ pub struct DiffViewer<S> {
     get_mut: GetMut<S>,
     sticky_headers: bool,
     whole: bool,
+    overview: bool,
     on_fetch_text: Option<Rc<dyn Fn(&mut S, usize)>>,
     notes: Option<Rc<dyn LineNotes<S>>>,
 }
 
 impl<S: 'static> DiffViewer<S> {
     pub fn new(key: impl Into<String>, get: impl Fn(&S) -> &DiffDocState + 'static, get_mut: impl Fn(&mut S) -> &mut DiffDocState + 'static) -> Self {
-        Self { key: key.into(), get: Rc::new(get), get_mut: Rc::new(get_mut), sticky_headers: true, whole: false, on_fetch_text: None, notes: None }
+        Self { key: key.into(), get: Rc::new(get), get_mut: Rc::new(get_mut), sticky_headers: true, whole: false, overview: false, on_fetch_text: None, notes: None }
     }
 
     pub fn notes(mut self, notes: Rc<dyn LineNotes<S>>) -> Self { self.notes = Some(notes); self }
     pub fn sticky_headers(mut self, enabled: bool) -> Self { self.sticky_headers = enabled; self }
     pub fn whole(mut self, whole: bool) -> Self { self.whole = whole; self }
+    /// Enables the right-edge Review overview & hunk navigator rail (default `false`).
+    pub fn overview(mut self, enabled: bool) -> Self { self.overview = enabled; self }
     pub fn on_fetch_text(mut self, f: impl Fn(&mut S, usize) + 'static) -> Self { self.on_fetch_text = Some(Rc::new(f)); self }
 
     pub fn build(self, s: &S, p: &Pal) -> El {
         let (k, st) = (kit(p), (self.get)(s));
         let (hide_hdr, wrap, root_key, get, get_mut) = (st.hide_file_headers, st.wrap(), self.key.clone(), self.get.clone(), self.get_mut.clone());
+        let show_overview = self.overview && !self.whole;
+        let sticky_cap = self.sticky_headers && !hide_hdr;
         let (sg, sm, mg) = (get.clone(), get_mut.clone(), get.clone());
         let mut dv = DiffView::new(move |s: &S| &(sg)(s).state, move |s: &mut S| &mut (sm)(s).state)
             .key(self.key).look(diff_look(p, &k))
             .syntax_theme(p.syntax.syntax(SyntaxTheme::from_kit(&k), p.diff_add, p.diff_del))
             .code_font(TextStyle::new(13.0, 440.0).mono().lh(LINE_H))
             .fold_row(FoldRow::LineInfo).labels(diff_label)
-            .sticky_headers(self.sticky_headers && !hide_hdr).whole(self.whole && wrap)
+            .sticky_headers(sticky_cap).whole(self.whole && wrap)
             .header_height(if hide_hdr { 0.0 } else { HEADER_H })
             .scroll_bar_styled(crate::scroll_bar(p))
             .marks(move |s: &S, f, at| (mg)(s).find_marks(f, at));
         if !hide_hdr { dv = bind_file_header(dv, *p, get.clone(), get_mut.clone()); }
         if let Some(cb) = self.on_fetch_text { dv = dv.on_fetch_text(move |s: &mut S, f, _| cb(s, f)); }
+        if show_overview {
+            let vp = st.overview.viewport_handle();
+            let gm_vis = get_mut.clone();
+            dv = dv
+                .on_scroll_offset(move |pos| vp.on_scroll(pos))
+                .on_visible_rows(move |s: &mut S, rows| {
+                    let doc = (gm_vis)(s);
+                    let total = doc.row_count();
+                    doc.overview.on_visible_rows_changed(rows, total)
+                });
+        }
         if let Some(notes) = self.notes.clone() {
             let gutters: Vec<f32> = (0..st.files().len()).map(|f| dv.annotation_gutter_w(&st.state, f)).collect();
             dv = bind_notes_hooks(dv, s, *p, get.clone(), notes, gutters);
         }
         let root = dv.build(s, &k);
-        match self.notes {
+        let root = match self.notes.clone() {
             Some(notes) => {
-                let n2 = notes.clone();
+                let (n2, sel_get, sel_key) = (notes.clone(), get.clone(), root_key.clone());
                 root.on_selection_change(move |s: &mut S, change, tx| {
-                    let sel = extract_selection((get)(s), change);
-                    notes.text_selection(s, &root_key, change.dragging(), sel.as_ref().map(|(p, r, b)| (p.as_str(), *r, *b)), tx);
+                    let sel = extract_selection((sel_get)(s), change);
+                    notes.text_selection(s, &sel_key, change.dragging(), sel.as_ref().map(|(p, r, b)| (p.as_str(), *r, *b)), tx);
                 }).on_pointer_move_local(move |s: &mut S, _, tx: &mut Tx| n2.pointer_moved(s, tx))
             }
             None => root,
+        };
+        if !show_overview {
+            return root;
+        }
+        let rail_pair = super::overview::build_rail(s, p, &root_key, sticky_cap, &get, &get_mut, self.notes.as_deref());
+        let gm_w = get_mut.clone();
+        let host = row()
+            .key(format!("{root_key}-overview-host"))
+            .w_full()
+            .grow(1.0)
+            .min_h(0.0)
+            .on_layout_tx(move |s: &mut S, r: [f32; 4], tx: &mut Tx| {
+                if !(gm_w)(s).overview.on_host_width(r[2]) {
+                    tx.live_only();
+                }
+            })
+            .child(root.grow(1.0).min_w(0.0));
+        match rail_pair {
+            Some((rail, tooltip)) => host.child(rail).children(tooltip),
+            None => host,
         }
     }
 

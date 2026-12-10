@@ -586,6 +586,7 @@ pub fn view(a: &mut NodeArgs) -> Result<El, String> {
                 }
             },
         )
+        .overview(true)
         .on_fetch_text(|s: &mut App, f: usize| s.request_review_file_text(f))
         .notes(crate::line_comments::host::Notes::new(&sid, crate::line_comments::Surface::Review))
         .build(app, &pal);

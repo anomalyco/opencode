@@ -101,6 +101,10 @@ pub trait LineNotes<S> {
     fn version(&self, s: &S, path: &str) -> u64;
     /// Whether line `line` on `side` carries a saved comment (`commentedLines`).
     fn commented(&self, s: &S, path: &str, side: Side, line: u32) -> bool;
+    /// Saved comment anchors (`(side, line)`) on `path`, for overview navigator ticks.
+    fn commented_lines(&self, _s: &S, _path: &str) -> Vec<(Side, u32)> { Vec::new() }
+    /// Fingerprint of saved comment anchors on `path` only (ignores drafts and `plus_quiet`).
+    fn saved_comments_version(&self, s: &S, path: &str) -> u64 { self.version(s, path) }
     /// What shows under line `line` on `side`: each annotation's content, in order.
     fn annotations(&self, s: &S, p: &Pal, path: &str, side: Side, line: u32) -> Vec<El>;
     /// The view's selection changed under a gesture, or the gesture ended.

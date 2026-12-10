@@ -21,6 +21,7 @@ pub struct DiffFind {
     slab: Option<FindSlab>,
     hits: Vec<(ShownLine, Range<usize>)>,
     by_line: HashMap<LineId, Vec<(Range<usize>, bool)>>,
+    rev: u64,
 }
 
 impl DiffDocState {
@@ -28,6 +29,11 @@ impl DiffDocState {
     pub fn find_query(&self) -> Option<String> { self.find_open().then(|| self.find.input.text.clone()) }
     pub fn find_count(&self) -> usize { self.find.hits.len() }
     pub fn find_index(&self) -> usize { self.find.state.active() }
+    pub(crate) fn find_rev(&self) -> u64 { self.find.rev }
+    pub(crate) fn find_hit_lines(&self) -> impl Iterator<Item = (usize, Side, u32, bool)> + '_ {
+        let active = self.find.state.active();
+        self.find.hits.iter().enumerate().map(move |(i, (((f, side, line), _), _))| (*f as usize, *side, *line, i == active))
+    }
 
     pub(super) fn seed_find(&mut self, query: String) {
         self.find.state.step(DocFindEvent::Open);
@@ -90,6 +96,7 @@ impl DiffDocState {
         if query.is_empty() {
             self.find.by_line.clear();
             if !self.find_open() { self.find.hits.shrink_to_fit(); self.find.by_line.shrink_to_fit(); }
+            self.find.rev = self.find.rev.wrapping_add(1);
             self.state.invalidate_highlights();
             return;
         }
@@ -122,6 +129,7 @@ impl DiffDocState {
             }
         }
         crate::shrink_map_slack(&mut self.find.by_line, 16);
+        self.find.rev = self.find.rev.wrapping_add(1);
         self.state.invalidate_highlights();
     }
 

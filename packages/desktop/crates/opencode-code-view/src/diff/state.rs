@@ -33,6 +33,7 @@ pub struct DiffDocState {
     pub(crate) syntax: Rc<DiffSyntax>,
     pub(crate) heights: RowHeights,
     pub find: super::find::DiffFind,
+    pub(crate) overview: super::overview::DiffOverview,
 }
 
 impl Deref for DiffDocState { type Target = DiffState; fn deref(&self) -> &DiffState { &self.state } }
@@ -49,7 +50,7 @@ impl DiffDocState {
         if expand_mode == ExpandMode::Expand { state.set_gaps_expanded(true); }
         let syntax = DiffSyntax::from_data(state.shared_files(), data);
         state.set_highlight_provider(Rc::clone(&syntax) as Rc<dyn DiffHighlightProvider>);
-        let mut doc = Self { state, expand_mode, hide_file_headers, syntax, heights: RowHeights::default(), find: Default::default() };
+        let mut doc = Self { state, expand_mode, hide_file_headers, syntax, heights: RowHeights::default(), find: Default::default(), overview: Default::default() };
         if let Some(q) = find_query { doc.seed_find(q); doc.refind(); }
         doc
     }
@@ -119,6 +120,7 @@ impl DiffDocState {
         self.state.clear_highlight_provider();
         self.syntax.clear_files();
         self.heights.clear();
+        self.overview.clear();
         let (s, src) = (self.state.clear_attached_texts(), self.syntax.clear_attached());
         if !s.is_empty() || !src.is_empty() { drop_off_ui((s, src)); }
         self.syntax.reset(16);
@@ -220,7 +222,7 @@ impl DiffDocState {
 
     pub fn estimated_bytes_dedup(&self, seen: &mut HashSet<usize>) -> usize {
         let files = if !self.files().is_empty() && seen.insert(self.files_ptr()) { files_bytes(self.files()) } else { 0 };
-        files.saturating_add(self.syntax.attached_bytes()).saturating_add(self.syntax.chunks_bytes()).saturating_add(self.state.row_count() * 48)
+        files.saturating_add(self.syntax.attached_bytes()).saturating_add(self.syntax.chunks_bytes()).saturating_add(self.state.row_count() * 48).saturating_add(self.overview.estimated_bytes())
     }
 }
 

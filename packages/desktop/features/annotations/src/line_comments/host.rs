@@ -124,6 +124,23 @@ impl<H: LineCommentsHost + 'static> LineNotes<H> for Notes {
         commented_impl(self, s, path, side, line)
     }
 
+    fn commented_lines(&self, s: &H, path: &str) -> Vec<(Side, u32)> {
+        s.line_comments()
+            .session(&self.session)
+            .map(|c| c.on_file(path).map(|it| (it.selection.anchor_side(), it.selection.anchor_line())).collect())
+            .unwrap_or_default()
+    }
+
+    fn saved_comments_version(&self, s: &H, path: &str) -> u64 {
+        let mut h = std::hash::DefaultHasher::new();
+        if let Some(session) = s.line_comments().session(&self.session) {
+            for c in session.on_file(path) {
+                (c.selection.anchor_side(), c.selection.anchor_line()).hash(&mut h);
+            }
+        }
+        h.finish()
+    }
+
     fn annotations(&self, s: &H, p: &Pal, path: &str, side: Side, line: u32) -> Vec<El> {
         super::view::annotations::<H>(s, p, &self.spot(path), side, line)
     }

@@ -20,6 +20,7 @@ const REVIEW_VARIANTS: &[(&str, usize)] = &[
 const INLINE_VARIANTS: &[(&str, usize)] = &[
     ("Unified edit step", 0),
     ("Split edit step", 1),
+    ("Long multi-hunk overview", 2),
 ];
 
 const REVIEW_KEYS: &[Trigger] = &[
@@ -80,15 +81,53 @@ fn setup_review(s: &mut App, _play: &mut Play<'_, App>) {
     init_review(s);
 }
 
+fn long_overview_diff() -> FileDiff {
+    let mut old = String::new();
+    let mut new = String::new();
+    for i in 1..=220u32 {
+        match i {
+            14..=18 => {
+                new.push_str(&format!("const RETRY_STEP_{i} = {} // added backoff tier\n", i * 50));
+            }
+            52..=56 => {
+                old.push_str(&format!("  legacyFlush({i}) // removed blocking flush\n"));
+            }
+            98..=104 => {
+                old.push_str(&format!("  if (queue.length > {i}) dropOldest()\n"));
+                new.push_str(&format!("  if (queue.length > {i}) compactQueue({i})\n"));
+            }
+            148..=154 => {
+                new.push_str(&format!("  metrics.recordSpan(\"sync-{i}\", elapsedMs)\n"));
+            }
+            195..=202 => {
+                old.push_str(&format!("  console.warn(\"stale frame {i}\")\n"));
+                new.push_str(&format!("  scheduler.scheduleRecovery({i})\n"));
+            }
+            _ => {
+                let line = format!("export function step{i}(state: State): number {{ return state.tick + {i} }}\n");
+                old.push_str(&line);
+                new.push_str(&line);
+            }
+        }
+    }
+    FileDiff::from_texts_with_context("src/net/scheduler.ts", &old, &new, session_view::tools::TEXT_CONTEXT)
+}
+
 pub fn init_inline(s: &mut App) {
     crate::open_scene(s);
     s.finish_stream();
-    let mut inline = DiffDocState::inline(FileDiff::from_texts_with_context(
-        "src/net/stream.ts",
-        "export function watchdog(stream: EventStream, reconnect: () => void) {\n  stream.on(\"error\", reconnect)\n}\n",
-        "const QUIET_MS = 25_000\n\nexport function watchdog(stream: EventStream, reconnect: () => void) {\n  let timer = setTimeout(fire, QUIET_MS)\n  function fire() {\n    stream.close()\n    reconnect()\n  }\n  stream.on(\"message\", () => {\n    clearTimeout(timer)\n    timer = setTimeout(fire, QUIET_MS)\n  })\n}\n",
-        session_view::tools::TEXT_CONTEXT,
-    ));
+    let mut inline = if *s.fixture_run.variant == 2 {
+        let mut doc = DiffDocState::new(vec![long_overview_diff()]);
+        doc.set_expand_mode(ExpandMode::Expand);
+        doc
+    } else {
+        DiffDocState::inline(FileDiff::from_texts_with_context(
+            "src/net/stream.ts",
+            "export function watchdog(stream: EventStream, reconnect: () => void) {\n  stream.on(\"error\", reconnect)\n}\n",
+            "const QUIET_MS = 25_000\n\nexport function watchdog(stream: EventStream, reconnect: () => void) {\n  let timer = setTimeout(fire, QUIET_MS)\n  function fire() {\n    stream.close()\n    reconnect()\n  }\n  stream.on(\"message\", () => {\n    clearTimeout(timer)\n    timer = setTimeout(fire, QUIET_MS)\n  })\n}\n",
+            session_view::tools::TEXT_CONTEXT,
+        ))
+    };
     inline.set_mode(if s.fixture_run.variant == 1 { DiffMode::Split } else { DiffMode::Unified });
     s.kernel.slots.get_mut(&super::REVIEW).empty_diffs = inline;
 }
@@ -103,10 +142,12 @@ fn view_review_card(s: &App, p: &Pal) -> El {
 }
 
 fn view_inline_card(s: &App, p: &Pal) -> El {
+    let long = *s.fixture_run.variant == 2;
+    let title = if long { "Review src/net/scheduler.ts — Hunk Navigator" } else { "Edit src/net/stream.ts" };
     col()
         .key("inline-diff-story-card")
         .w(620.0)
-        .h(260.0)
+        .h(if long { 380.0 } else { 260.0 })
         .radius(8.0)
         .clip_rounded(8.0)
         .fill(p.bg_base)
@@ -118,7 +159,7 @@ fn view_inline_card(s: &App, p: &Pal) -> El {
                 .px(10.0)
                 .center_y()
                 .fill(p.layer1)
-                .child(text("Edit src/net/stream.ts").font(UI_MED).color(p.text).truncate_fade()),
+                .child(text(title).font(UI_MED).color(p.text).truncate_fade()),
         )
         .child(el().w_full().h(0.5).fill(p.border_muted))
         .child(
@@ -127,7 +168,8 @@ fn view_inline_card(s: &App, p: &Pal) -> El {
                 |a: &App| &a.kernel.slots.get(&super::REVIEW).empty_diffs,
                 |a: &mut App| &mut a.kernel.slots.get_mut(&super::REVIEW).empty_diffs,
             )
-            .sticky_headers(false)
+            .sticky_headers(long)
+            .overview(long)
             .build(s, p),
         )
 }

@@ -2,9 +2,11 @@
 
 pub mod find;
 pub(crate) mod highlight;
+pub mod overview;
 pub mod state;
 pub mod view;
 
 pub use find::DiffFind;
+pub use overview::{BandKind, DiffOverview, OverviewBand, OverviewTick, RAIL_W, RailEvent, RailMode};
 pub use state::{DiffDocState, ExpandMode, PreparedDiffDoc, SharedFileDiffs};
 pub use view::{DiffViewer, default_file_header};
