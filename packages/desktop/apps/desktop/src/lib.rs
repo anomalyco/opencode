@@ -175,7 +175,7 @@ pub(crate) fn purge_free_pages() {
 extern crate ureq_web as ureq;
 
 pub use session_view::{
-    agent_start, disclosure, fold, jump, line_reveal, odometer, palette, question_row,
+    disclosure, fold, jump, line_reveal, odometer, palette, question_row,
     subagent_card as agent_rows_view, themes, turns,
 };
 

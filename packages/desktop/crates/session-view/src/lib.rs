@@ -14,7 +14,6 @@ pub use opencode_ui::keymap::base as keymap;
 pub use opencode_ui::{dialog, focus, inline, keycap, odometer, palette, portal, roll, scroller, sheet, themes};
 
 pub mod activity;
-pub mod agent_start;
 pub mod arrivals;
 pub mod compaction;
 pub mod composer;

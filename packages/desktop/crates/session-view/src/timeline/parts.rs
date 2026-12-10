@@ -1,5 +1,5 @@
 use opencode_kit::model::{self, InboxItem, Message, Part, Transcript};
-use rune::{Color, El, TextStyle, Tx, col, el, row, text};
+use rune::{El, TextStyle, Tx, col, el, row, text};
 
 use crate::TimelineHost;
 use crate::focus::FocusExt as _;
@@ -70,28 +70,6 @@ const PROMPT_META: TextStyle = TextStyle::new(12.0, 440.0).lh(18.0).tracking(0.0
 /// The chevron's inset from the bubble's top and trailing edges: 8 plus half of what a 21 pt
 /// line has over the 20 pt button (`message-part.css:507-511`).
 const MENU_INSET: f32 = 8.0 + (21.0 - 20.0) / 2.0;
-
-/// The model a prompt ran with, for its meta line: the last its turn's replies named, else the
-/// last one named before it (`projection.ts`'s `indexUserContext`), and a variant other than
-/// default after it.
-pub fn prompt_meta<S: TimelineHost>(s: &S, t: &Transcript, message: Option<usize>) -> Vec<(String, bool)> {
-    let model_of = |m: &Message| match m {
-        Message::Assistant(a) => a.model.clone().filter(|m| !m.id.is_empty() || !m.provider.is_empty()),
-        _ => None,
-    };
-    let turn = message.and_then(|i| {
-        let end = t.messages[i + 1..].iter().position(|m| matches!(m, Message::User { .. } | Message::Note { .. })).map_or(t.messages.len(), |n| i + 1 + n);
-        t.messages[i + 1..end].iter().rev().find_map(model_of)
-    });
-    let before = t.messages[..message.unwrap_or(t.messages.len())].iter().rev().find_map(model_of);
-    // A narrow window shows the agent and model in the composer instead (`message-content.tsx:339`).
-    let Some(m) = turn.or(before).filter(|_| !crate::style::narrow()) else { return Vec::new() };
-    let mut items = vec![(s.model_name(&m), false)];
-    if let Some(variant) = capitalize_variant(&m.variant) {
-        items.push((variant, true));
-    }
-    items
-}
 
 fn capitalize_variant(variant: &str) -> Option<String> {
     (!variant.is_empty() && variant != "default").then(|| {
@@ -665,12 +643,6 @@ fn table_bleed_style<S: TimelineHost>(s: &S, p: &Pal, body: &str, allow_bleed: b
 /// images) opens the reply's menu.
 /// `prompt` is the direction of the prompt the reply answers, which it reads in until its own
 /// words arrive.
-// Public markdown row helper kept stable for callers across apps and features.
-#[allow(clippy::too_many_arguments)]
-pub fn markdown_view_find<S: TimelineHost>(s: &S, p: &Pal, row_key: &str, src: &str, fade: f32, streaming: bool, message: Option<&str>, prompt: Option<rune::Direction>) -> El {
-    markdown_view_inner(s, p, "", row_key, src, fade, streaming, message, prompt, false, None, &[], None).0
-}
-
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn markdown_view_find_in<S: TimelineHost>(s: &S, p: &Pal, session: &str, row_key: &str, src: &str, fade: f32, streaming: bool, message: Option<&str>, prompt: Option<rune::Direction>) -> El {
     markdown_view_inner(s, p, session, row_key, src, fade, streaming, message, prompt, false, None, &[], None).0
@@ -760,9 +732,4 @@ fn markdown_view_inner<S: TimelineHost>(s: &S, p: &Pal, session: &str, row_key: 
         None => el,
     };
     (el, row_max_w, row_pl)
-}
-
-/// Convenience wrapper with explicit body colour and diagram max width.
-pub fn markdown_colored<S: TimelineHost>(p: &Pal, src: &str, fade: f32, streaming: bool, color: Color, width: f32) -> El {
-    markdown_tinted::<S>(p, src, fade, streaming, color, width)
 }

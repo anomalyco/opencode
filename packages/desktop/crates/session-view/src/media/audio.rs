@@ -5,43 +5,26 @@
 //! `rune::Player`.
 
 use std::cell::Cell;
-use std::rc::Rc;
 
 use opencode_kit::path::basename;
-use rune::{El, Icon, Player, PlayerState, TextStyle, Tx, el, icon, row, text};
+use rune::{El, Player, TextStyle, Tx, el, icon, row, text};
 
-use super::{ClipKey, ClipSlots, inline_play_pill, parse::middle_truncate, start_player};
+use super::{
+    ClipFace, ClipSlots, PAUSE_ICON, PLAY_ICON, failed_clip_button, format_clock,
+    inline_play_pill, parse::middle_truncate, toggle_player,
+};
 use crate::TimelineHost;
 use crate::focus::FocusExt as _;
 use crate::palette::Pal;
-use crate::style::{UI, UI_SMALL};
-
-const PLAY: Icon = Icon {
-    name: "audio-play",
-    view: 24.0,
-    body: r#"<path d="M6 4.7c0-.95 1.03-1.54 1.85-1.05l12.07 7.3a1.22 1.22 0 0 1 0 2.1l-12.07 7.3C7.03 20.84 6 20.25 6 19.3z" fill="currentColor"/>"#,
-};
-
-const PAUSE: Icon = Icon {
-    name: "audio-pause",
-    view: 24.0,
-    body: r#"<rect x="5.4" y="3.7" width="4.7" height="16.6" rx="1.2" fill="currentColor"/><rect x="13.9" y="3.7" width="4.7" height="16.6" rx="1.2" fill="currentColor"/>"#,
-};
+use crate::style::UI_SMALL;
 
 const MAX_BAR_W: f32 = 576.0;
 const BAR_H: f32 = 36.0;
 const TIME_FONT: TextStyle = TextStyle::new(11.0, 440.0).lh(16.0);
 
 #[derive(Clone, Copy, PartialEq, Eq)]
-enum Face {
-    Paused,
-    Playing,
-    Failed,
-}
-
-#[derive(Clone, Copy, PartialEq, Eq)]
 struct Presentation {
-    face: Face,
+    face: ClipFace,
     second: u64,
     total: Option<u64>,
 }
@@ -52,19 +35,9 @@ struct AudioClip {
 }
 
 impl AudioClip {
-    fn face(&self) -> Face {
-        if matches!(self.player.state(), PlayerState::Failed(_)) {
-            Face::Failed
-        } else if self.player.is_playing() {
-            Face::Playing
-        } else {
-            Face::Paused
-        }
-    }
-
     fn presentation(&self) -> Presentation {
         Presentation {
-            face: self.face(),
+            face: ClipFace::of(&self.player),
             second: self.player.time().max(0.0) as u64,
             total: self.player.duration().filter(|d| d.is_finite() && *d > 0.0).map(|d| d as u64),
         }
@@ -73,22 +46,6 @@ impl AudioClip {
     fn presentation_changed(&self) -> bool {
         let next = self.presentation();
         self.reported.replace(Some(next)) != Some(next)
-    }
-
-    fn toggle(&self) {
-        if self.player.is_playing() {
-            self.player.pause();
-        } else {
-            self.player.play();
-        }
-    }
-}
-
-fn format_clock(s: u64) -> String {
-    if s < 3600 {
-        format!("{}:{:02}", s / 60, s % 60)
-    } else {
-        format!("{}:{:02}:{:02}", s / 3600, s / 60 % 60, s % 60)
     }
 }
 
@@ -100,14 +57,6 @@ pub(crate) struct AudioClips {
 impl AudioClips {
     pub(crate) fn version(&self) -> u64 {
         self.slots.version()
-    }
-
-    fn invalidate(&self) {
-        self.slots.invalidate();
-    }
-
-    fn activate(&self, key: ClipKey, href: String, source: String) {
-        self.slots.activate(key, href, source);
     }
 
     /// Pauses any playing audio clips owned by galleries whose key starts with `key_prefix`.
@@ -124,10 +73,6 @@ impl AudioClips {
         })
     }
 
-    fn build_clip<S: TimelineHost>(&self, s: &S, source: &str) -> Rc<AudioClip> {
-        Rc::new(AudioClip { player: start_player(s, source), reported: Cell::default() })
-    }
-
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn view<S: TimelineHost>(
         &self,
@@ -141,28 +86,20 @@ impl AudioClips {
         folder_hint: Option<&str>,
         lookup: bool,
     ) -> El {
-        let (key, resolved) = self.slots.resolve(s.active_session_id(), session, gallery_key, index, path, |src| self.build_clip(s, src));
+        let (key, resolved) = self.slots.resolve_player(s, session, gallery_key, index, path, |player| AudioClip {
+            player,
+            reported: Cell::default(),
+        });
 
         let name = basename(path).to_owned();
         if let Some(clip) = resolved {
-            if clip.face() == Face::Failed {
-                let target = path.to_owned();
-                let label = opencode_i18n::t!("common.open");
-                return el()
-                    .key(format!("audio-failed-{index}"))
-                    .role("button")
-                    .focusable(true)
-                    .focus_default(p)
-                    .label(format!("{label}: {name}"))
-                    .child(text(label).font(UI).color(p.muted))
-                    .on_press(move |s: &mut S, tx: &mut Tx| {
-                        if clip.face() == Face::Failed {
-                            s.open_link(&target, tx);
-                        }
-                    });
+            if ClipFace::of(&clip.player) == ClipFace::Failed {
+                return failed_clip_button::<S>(p, format!("audio-failed-{index}"), path.to_owned(), &name, true, move || {
+                    ClipFace::of(&clip.player) == ClipFace::Failed
+                });
             }
             let pres = clip.presentation();
-            let playing = pres.face == Face::Playing;
+            let playing = pres.face == ClipFace::Playing;
             let action = if playing { opencode_i18n::t!("lab.pause") } else { opencode_i18n::t!("lab.play") };
             let time_label = match pres.total {
                 Some(total) => format!("{} / {}", format_clock(pres.second), format_clock(total)),
@@ -184,11 +121,11 @@ impl AudioClips {
                 .focusable(true)
                 .focus_default(p)
                 .label(format!("{action}: {name}"))
-                .child(icon(if playing { &PAUSE } else { &PLAY }, 14.0).color(p.text))
+                .child(icon(if playing { &PAUSE_ICON } else { &PLAY_ICON }, 14.0).color(p.text))
                 .on_press(move |s: &mut S, tx: &mut Tx| {
-                    toggle_clip.toggle();
+                    toggle_player(&toggle_clip.player);
                     if toggle_clip.presentation_changed() {
-                        s.media_store_mut().audio.invalidate();
+                        s.media_store_mut().audio.slots.invalidate();
                     }
                     tx.instant();
                 });
@@ -242,13 +179,13 @@ impl AudioClips {
             true,
             format!("{play}: {display_path}"),
             display_path.to_owned(),
-            &PLAY,
+            &PLAY_ICON,
             name,
             shown_path,
         )
         .on_press(move |s: &mut S, tx: &mut Tx| {
             if let Some(verified) = s.load_reply_media(&key.0, &click_path, click_folder.as_deref(), lookup, tx) {
-                s.media_store_mut().audio.activate(key.clone(), click_path.clone(), verified);
+                s.media_store_mut().audio.slots.activate(key.clone(), click_path.clone(), verified);
                 tx.instant();
             }
         })

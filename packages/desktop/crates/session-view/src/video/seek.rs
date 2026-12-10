@@ -3,7 +3,8 @@
 use std::{cell::Cell, rc::Rc};
 use rune::{Align, Color, Drag, El, Key, Live, LiveText, Phase, Player, SurfaceFit, Tx, el, text};
 
-use super::{Clip, transport::{clock, material}};
+use super::{Clip, transport::material};
+use crate::media::{format_clock, toggle_player};
 use crate::{TimelineHost, style::UI_SMALL};
 
 const INSET: f32 = 14.0;
@@ -125,9 +126,9 @@ impl Track {
         let duration = player.duration();
         let seconds = (at as u64, duration.map(|v| v as u64), self.compact(player));
         if self.seconds.replace(Some(seconds)) != Some(seconds) {
-            let elapsed = clock(seconds.0);
+            let elapsed = format_clock(seconds.0);
             self.time.set(if seconds.2 { elapsed } else {
-                format!("{elapsed} / {}", seconds.1.map_or_else(|| "–:––".into(), clock))
+                format!("{elapsed} / {}", seconds.1.map_or_else(|| "–:––".into(), format_clock))
             });
         }
 
@@ -148,7 +149,7 @@ impl Track {
             self.marker.set([px, 0.0]);
             self.peek_offset.set([(px - bubble_width / 2.0).clamp(0.0, (width - bubble_width).max(0.0)), 0.0]);
             if self.pointed_second.replace(Some(target as u64)) != Some(target as u64) {
-                self.stamp.set(clock(target as u64));
+                self.stamp.set(format_clock(target as u64));
             }
         }
         self.peek_alpha.set(if point.is_some() { 1.0 } else { 0.0 });
@@ -259,6 +260,6 @@ pub(super) fn view<S: TimelineHost>(c: &Rc<Clip>, name: &str) -> El {
         })
         .on_key(move |s: &mut S, key, tx: &mut Tx| {
             if key.mods != rune::Mods::default() || !matches!(&key.key, Key::Text(t) if t == " ") { return false; }
-            keyboard.toggle(); keyboard.refresh(s, tx); true
+            toggle_player(&keyboard.player); keyboard.refresh(s, tx); true
         })
 }

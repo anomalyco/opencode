@@ -10,8 +10,8 @@ use rune::{El, SurfaceFit, col, el, row};
 
 use crate::TimelineHost;
 use crate::images::{
-    Fetched, OUTLINE_PHOTO, Strip as LightboxStrip, bento, gallery, opens, shows, tile_ring,
-    unavailable_chip,
+    Strip as LightboxStrip, TileState, bento, classify_tile, failed_tile_icon, failed_tile_label,
+    gallery, opens, shows, tile_ring, unavailable_chip,
 };
 use crate::media::knobs::Strip;
 use crate::media::turn::{ToolImageSize, shown_tool_images, tool_image_size};
@@ -63,8 +63,8 @@ pub(crate) fn gallery_for_tool<S: TimelineHost>(
         let max_pt = w.max(h).max(THUMB_MAX_PT);
         let ring = tile_ring("border", p.border);
         let base = el().key(k.clone()).label(f.name.clone()).size(w, h).radius(bento::RADIUS).fill(p.layer2);
-        match store.image_sized(f, max_pt) {
-            Some(img) if img.error().is_none() => {
+        match classify_tile(store, f, max_pt) {
+            TileState::Ready(img) => {
                 let thumb = base.pixels_fit(img.pixels(), fit).child(ring);
                 let held = el().key(format!("{k}-held")).size(w, h);
                 items = items.child(
@@ -72,12 +72,10 @@ pub(crate) fn gallery_for_tool<S: TimelineHost>(
                         .cursor(rune::Cursor::ZoomIn),
                 );
             }
-            None if store.fetched(f) == Some(Fetched::Loading) => {
-                items = items.child(base.child(ring));
-            }
-            _ if f.is_image() && f.unavailable().is_none() => {
-                let err_label = opencode_i18n::t!("ui.fileMedia.state.error", kind = opencode_i18n::t!("ui.fileMedia.kind.image"));
-                let failed = base.center().child(rune::icon(&OUTLINE_PHOTO, 20.0).color(p.icon_faint)).child(ring);
+            TileState::Loading => items = items.child(base.child(ring)),
+            TileState::Failed => {
+                let err_label = failed_tile_label();
+                let failed = base.center().child(failed_tile_icon(p)).child(ring);
                 if f.media.is_some() {
                     let retry = f.clone();
                     items = items.child(
@@ -94,7 +92,7 @@ pub(crate) fn gallery_for_tool<S: TimelineHost>(
                     items = items.child(failed.role("img").label(err_label));
                 }
             }
-            _ => chips.push(unavailable_chip(p, k, f)),
+            TileState::Unavailable => chips.push(unavailable_chip(p, k, f)),
         }
     }
     let mut out = col().w_full().pb(8.0).gap(8.0).child(items);

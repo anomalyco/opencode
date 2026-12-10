@@ -293,7 +293,7 @@ pub(crate) fn render_gallery<S: TimelineHost>(
                         .focusable(true)
                         .focus_default(p)
                         .cursor(rune::Cursor::ZoomIn);
-                    let tile = menu::on_image::<S>(draggable::<S>(tile, dragged.clone()), dragged.clone(), message);
+                    let tile = menu::on_image::<S>(draggable::<S>(tile, dragged.clone()), dragged, message);
                     let open_dir = dir_owned.clone();
                     let open_src = resolved_src.clone();
                     let open_fallback = image.clone();
@@ -304,7 +304,7 @@ pub(crate) fn render_gallery<S: TimelineHost>(
                             .token_motion(flight)
                             .on_press(move |s: &mut S, tx: &mut Tx| {
                                 let _ = &retain;
-                                viewer::open_markdown_image(s, &open_id, &name, open_dir.as_deref(), &open_src, open_fallback.clone(), open_nat, dragged.clone(), tx);
+                                viewer::open_markdown_image(s, &open_id, &name, open_dir.as_deref(), &open_src, open_fallback.clone(), open_nat, tx);
                             }),
                     );
                 }
@@ -408,6 +408,9 @@ pub(crate) fn reply_markdown<S: TimelineHost>(
         return None;
     }
 
+    let render = |gkey: &str, paths: &[String], mentioned: &[String]| {
+        render_gallery(s, p, session, gkey, row_key, paths, mentioned, &folders, cfg, width, true, message)
+    };
     if cfg.placement == Placement::Reply {
         let mut all_paths = Vec::new();
         let mut all_mentioned = Vec::new();
@@ -415,29 +418,8 @@ pub(crate) fn reply_markdown<S: TimelineHost>(
             all_paths.extend(g.paths.iter().cloned());
             all_mentioned.extend(g.mentioned.iter().cloned());
         }
-        let gallery_key = format!("{row_key}-media-end");
-        let gallery = render_gallery(
-            s,
-            p,
-            session,
-            &gallery_key,
-            row_key,
-            &all_paths,
-            &all_mentioned,
-            &folders,
-            cfg,
-            width,
-            true,
-            message,
-        )?;
-        let md = render_slice(0..src.len(), "");
-        return Some(
-            col()
-                .w_full()
-                .gap(GALLERY_GAP)
-                .child(md.key("md-0"))
-                .child(gallery.mb(8.0)),
-        );
+        let gallery = render(&format!("{row_key}-media-end"), &all_paths, &all_mentioned)?;
+        return Some(col().w_full().gap(GALLERY_GAP).child(render_slice(0..src.len(), "").key("md-0")).child(gallery.mb(8.0)));
     }
 
     let ref_defs = reference_definitions(src);
@@ -445,24 +427,8 @@ pub(crate) fn reply_markdown<S: TimelineHost>(
     let mut rendered_galleries: Vec<Option<El>> = Vec::with_capacity(groups.len());
     let mut any_gallery = false;
     for (idx, g) in groups.iter().enumerate() {
-        let gkey = format!("{row_key}-media-{idx}");
-        let gal = render_gallery(
-            s,
-            p,
-            session,
-            &gkey,
-            row_key,
-            &g.paths,
-            &g.mentioned,
-            &folders,
-            cfg,
-            width,
-            true,
-            message,
-        );
-        if gal.is_some() {
-            any_gallery = true;
-        }
+        let gal = render(&format!("{row_key}-media-{idx}"), &g.paths, &g.mentioned);
+        any_gallery |= gal.is_some();
         rendered_galleries.push(gal);
     }
     if !any_gallery {

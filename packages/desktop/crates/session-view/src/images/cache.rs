@@ -267,18 +267,11 @@ pub(crate) fn md_effective_pt(size: Option<[u32; 2]>, max_pt: f32) -> f32 {
 }
 
 /// Decodes a thumbnail into `cache`, downscaling oversized rasters before mipmap generation via
-/// `ImageCache::load_scaled`. SVGs (by MIME or content sniff) keep `load` so small badges stay at
-/// natural 2× size; animations <= 2 MP use `load_scaled_with_limits` with `ANIM_STREAM_LIMITS` so
-/// small GIF/WebP/APNGs play eagerly while larger native ones stream at thumbnail scale (on
-/// `wasm32`, `ANIM_STREAM_LIMITS` keeps scaled web animations eager up to Rune's 256 MiB cap).
-pub(crate) fn load_thumb(
-    cache: &ImageCache,
-    bytes: Arc<[u8]>,
-    mime: &str,
-    size: Option<[u32; 2]>,
-    max_pt: f32,
-    scale: f32,
-) -> (Image, u32) {
+/// `ImageCache::load_scaled`, and returns `(image, max_px, scaled_weight)`. SVGs (by MIME or
+/// content sniff) keep `load` so small badges stay at natural 2× size; animations <= 2 MP use
+/// `load_scaled_with_limits` with `ANIM_STREAM_LIMITS` so small GIF/WebP/APNGs play eagerly while
+/// larger native ones stream at thumbnail scale (`wasm32` keeps scaled web animations eager).
+pub(crate) fn decode_thumb(cache: &ImageCache, bytes: Arc<[u8]>, mime: &str, size: Option<[u32; 2]>, max_pt: f32, scale: f32) -> (Image, u32, usize) {
     let max_px = target_px(max_pt, scale);
     let is_svg = mime == "image/svg+xml" || is_svg_bytes(&bytes);
     let is_anim = !is_svg
@@ -291,7 +284,7 @@ pub(crate) fn load_thumb(
     } else {
         cache.load_scaled(bytes, max_pt, scale)
     };
-    (image, max_px)
+    (image, max_px, scaled_weight(size, max_px))
 }
 
 /// Decodes an image at full source resolution for the lightbox viewer. On native, animated
@@ -314,26 +307,15 @@ pub(crate) enum RefSlot {
 }
 
 impl RefSlot {
-    pub(crate) fn bytes(&self) -> &Arc<[u8]> {
-        let (RefSlot::Held { bytes, .. } | RefSlot::Decoded { bytes, .. }) = self;
-        bytes
-    }
+    pub(crate) fn bytes(&self) -> &Arc<[u8]> { let (RefSlot::Held { bytes, .. } | RefSlot::Decoded { bytes, .. }) = self; bytes }
+    pub(crate) fn last_used(&self) -> u64 { let (RefSlot::Held { last_used, .. } | RefSlot::Decoded { last_used, .. }) = self; *last_used }
+    pub(crate) fn last_frame(&self) -> u64 { let (RefSlot::Held { last_frame, .. } | RefSlot::Decoded { last_frame, .. }) = self; *last_frame }
 
     pub(crate) fn size(&self) -> Option<[u32; 2]> {
         match self {
             RefSlot::Held { size, .. } => *size,
             RefSlot::Decoded { size, image, .. } => (*size).or_else(|| image.size()),
         }
-    }
-
-    pub(crate) fn last_used(&self) -> u64 {
-        let (RefSlot::Held { last_used, .. } | RefSlot::Decoded { last_used, .. }) = self;
-        *last_used
-    }
-
-    pub(crate) fn last_frame(&self) -> u64 {
-        let (RefSlot::Held { last_frame, .. } | RefSlot::Decoded { last_frame, .. }) = self;
-        *last_frame
     }
 
     pub(crate) fn pixel_weight(&self) -> usize {
@@ -344,9 +326,7 @@ impl RefSlot {
     }
 
     pub(crate) fn demote(&mut self) -> Option<(usize, Image)> {
-        let RefSlot::Decoded { image, bytes, size, weight, last_used, last_frame, .. } = self else {
-            return None;
-        };
+        let RefSlot::Decoded { image, bytes, size, weight, last_used, last_frame, .. } = self else { return None };
         let freed = live_weight(image, bytes.len(), *weight);
         let sz = (*size).or_else(|| image.size());
         let held = RefSlot::Held { bytes: bytes.clone(), size: sz, last_used: *last_used, last_frame: *last_frame };
@@ -489,10 +469,7 @@ impl Media {
                 .extract_if(|hash, v| matches!(v, Fetched::Ready(_)) && !pin.matches_ref(hash) && !refs.contains_key(hash))
                 .map(|(_, v)| v),
         );
-        let failed = state.values().filter(|v| matches!(v, Fetched::Failed(_))).count();
-        if failed > MAX_META_ENTRIES {
-            state.retain(|_, v| !matches!(v, Fetched::Failed(_)));
-        }
+        let _ = cap_matching(&mut state, MAX_META_ENTRIES, |v| matches!(v, Fetched::Failed(_)));
         shrink_map(&mut state, 16);
     }
 }
@@ -572,17 +549,30 @@ fn fetch_into_state(
 
 /// Clears `map` once it exceeds `MAX_META_ENTRIES` and releases its bucket table.
 pub(crate) fn cap_map<K: Eq + std::hash::Hash, V>(map: &mut HashMap<K, V>) {
-    if map.len() > MAX_META_ENTRIES {
-        map.clear();
-        map.shrink_to_fit();
+    if map.len() > MAX_META_ENTRIES { map.clear(); map.shrink_to_fit(); }
+}
+
+/// Removes every entry matching `is_match` once their count exceeds `max`.
+pub(crate) fn cap_matching<K: Eq + std::hash::Hash, V>(map: &mut HashMap<K, V>, max: usize, mut is_match: impl FnMut(&V) -> bool) -> bool {
+    if map.values().filter(|v| is_match(v)).count() > max { map.retain(|_, v| !is_match(v)); true } else { false }
+}
+
+/// Evicts entries from `map` in ascending `key_of` order until `*total <= budget` or no
+/// eligible entry remains, cloning only the selected victim key per iteration.
+pub(crate) fn evict_lru_while<K: Eq + std::hash::Hash + Clone, V, O: Ord + Copy>(
+    map: &mut HashMap<K, V>, total: &mut usize, budget: usize,
+    mut key_of: impl FnMut(&K, &V) -> Option<O>,
+    mut evict: impl FnMut(&mut HashMap<K, V>, K) -> usize,
+) {
+    while *total > budget {
+        let Some(victim) = map.iter().filter_map(|(k, v)| key_of(k, v).map(|o| (k, o))).min_by_key(|(_, o)| *o).map(|(k, _)| k.clone()) else { break };
+        *total = total.saturating_sub(evict(map, victim));
     }
 }
 
 /// Releases excess hash-table bucket capacity once a map shrinks well below its allocation.
 pub(crate) fn shrink_map<K: Eq + std::hash::Hash, V>(map: &mut HashMap<K, V>, floor: usize) {
-    if map.capacity() > map.len().saturating_mul(2).saturating_add(floor) {
-        map.shrink_to(map.len().max(floor));
-    }
+    if map.capacity() > map.len().saturating_mul(2).saturating_add(floor) { map.shrink_to(map.len().max(floor)); }
 }
 
 /// Drops inline cache entries that have no external `Attachment` references left, discounting
@@ -700,71 +690,46 @@ pub(crate) fn is_recent_frame(last_frame: u64, cur_frame: Option<u64>) -> bool {
 }
 
 /// Total decoded CPU pixel weight across inline attachments and `media:` refs.
-pub(crate) fn pixel_bytes(
-    images: &HashMap<(usize, usize), super::InlineEntry>,
-    refs: &HashMap<String, RefSlot>,
-) -> usize {
-    images
-        .values()
-        .map(super::InlineEntry::weight)
-        .fold(0usize, usize::saturating_add)
+pub(crate) fn pixel_bytes(images: &HashMap<(usize, usize), super::InlineEntry>, refs: &HashMap<String, RefSlot>) -> usize {
+    images.values().map(super::InlineEntry::weight).fold(0usize, usize::saturating_add)
         .saturating_add(refs.values().map(RefSlot::pixel_weight).fold(0usize, usize::saturating_add))
 }
 
 /// Total retained encoded bytes across `media:` ref slots.
-pub(crate) fn ref_bytes(refs: &HashMap<String, RefSlot>) -> usize {
-    refs.values().map(|s| s.bytes().len()).sum()
-}
+pub(crate) fn ref_bytes(refs: &HashMap<String, RefSlot>) -> usize { refs.values().map(|s| s.bytes().len()).sum() }
 
 /// Evicts least-recently-used decoded thumbnails across `images` and `refs` until total decoded
 /// pixel weight fits `budget`, never evicting `pin` or any image touched on `cur_frame`.
 pub(crate) fn evict_pixels(
-    images: &mut HashMap<(usize, usize), super::InlineEntry>,
-    refs: &mut HashMap<String, RefSlot>,
-    budget: usize,
-    pin: super::budget::Pin<'_>,
-    cur_frame: Option<u64>,
-    garbage: &mut MediaGarbage,
+    images: &mut HashMap<(usize, usize), super::InlineEntry>, refs: &mut HashMap<String, RefSlot>,
+    budget: usize, pin: super::budget::Pin<'_>, cur_frame: Option<u64>, garbage: &mut MediaGarbage,
 ) -> Vec<(String, Arc<[u8]>)> {
     let mut total = pixel_bytes(images, refs);
-    if total <= budget {
-        return Vec::new();
-    }
     let mut demoted = Vec::new();
     while total > budget {
-        let oldest_inline = images
-            .iter()
+        let oldest_inline = images.iter()
             .filter(|(k, e)| !pin.matches_inline(**k) && !is_recent_frame(e.last_frame, cur_frame))
-            .min_by_key(|(_, e)| e.last_used)
-            .map(|(&k, e)| (k, e.last_used));
-        let oldest_ref = refs
-            .iter()
+            .min_by_key(|(_, e)| e.last_used).map(|(&k, e)| (k, e.last_used));
+        let oldest_ref = refs.iter()
             .filter(|(k, s)| s.pixel_weight() > 0 && !pin.matches_ref(k.as_str()) && !is_recent_frame(s.last_frame(), cur_frame))
-            .min_by_key(|(_, s)| s.last_used())
-            .map(|(k, s)| (k.clone(), s.last_used()));
-        match (oldest_inline, oldest_ref) {
-            (Some((k, _)), None) => {
-                if let Some(removed) = images.remove(&k) {
-                    total = total.saturating_sub(removed.weight());
-                    garbage.inlines.push(removed);
-                }
+            .min_by_key(|(_, s)| s.last_used()).map(|(k, s)| (k.clone(), s.last_used()));
+        if let Some((k, ti)) = oldest_inline
+            && oldest_ref.as_ref().is_none_or(|(_, tr)| ti <= *tr)
+        {
+            if let Some(removed) = images.remove(&k) {
+                total = total.saturating_sub(removed.weight());
+                garbage.inlines.push(removed);
             }
-            (Some((k, ti)), Some((_, tr))) if ti <= tr => {
-                if let Some(removed) = images.remove(&k) {
-                    total = total.saturating_sub(removed.weight());
-                    garbage.inlines.push(removed);
-                }
+        } else if let Some((hash, _)) = oldest_ref {
+            if let Some(slot) = refs.get_mut(&hash)
+                && let Some((freed, image)) = slot.demote()
+            {
+                total = total.saturating_sub(freed);
+                garbage.images.push(image);
+                demoted.push((hash, slot.bytes().clone()));
             }
-            (_, Some((hash, _))) => {
-                if let Some(slot) = refs.get_mut(&hash)
-                    && let Some((freed, image)) = slot.demote()
-                {
-                    total = total.saturating_sub(freed);
-                    garbage.images.push(image);
-                    demoted.push((hash, slot.bytes().clone()));
-                }
-            }
-            (None, None) => break,
+        } else {
+            break;
         }
     }
     demoted
@@ -773,27 +738,20 @@ pub(crate) fn evict_pixels(
 /// Evicts oldest encoded `media:` ref entries once total cached ref bytes exceed `budget`,
 /// preferring `Held` entries and never evicting `pin` or any entry touched on `cur_frame`.
 pub(crate) fn evict_ref_bytes(
-    refs: &mut HashMap<String, RefSlot>,
-    budget: usize,
-    pin: super::budget::Pin<'_>,
-    cur_frame: Option<u64>,
-    garbage: &mut MediaGarbage,
+    refs: &mut HashMap<String, RefSlot>, budget: usize, pin: super::budget::Pin<'_>,
+    cur_frame: Option<u64>, garbage: &mut MediaGarbage,
 ) -> Vec<String> {
     let mut total = ref_bytes(refs);
-    if total <= budget { return Vec::new(); }
     let mut dropped = Vec::new();
-    while total > budget {
-        let oldest = refs
-            .iter()
-            .filter(|(k, s)| !pin.matches_ref(k.as_str()) && !is_recent_frame(s.last_frame(), cur_frame))
-            .min_by_key(|(_, s)| (s.pixel_weight() > 0, s.last_used()))
-            .map(|(k, _)| k.clone());
-        let Some(hash) = oldest else { break };
-        if let Some(slot) = refs.remove(&hash) {
-            total = total.saturating_sub(slot.bytes().len());
+    evict_lru_while(
+        refs, &mut total, budget,
+        |k, s| (!pin.matches_ref(k.as_str()) && !is_recent_frame(s.last_frame(), cur_frame)).then(|| (s.pixel_weight() > 0, s.last_used())),
+        |map, hash| map.remove(&hash).map_or(0, |slot| {
+            let len = slot.bytes().len();
             garbage.refs.push(slot);
             dropped.push(hash);
-        }
-    }
+            len
+        }),
+    );
     dropped
 }

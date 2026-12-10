@@ -7,21 +7,15 @@ use opencode_ui::video_overlay::Event;
 use rune::{Align, Color, El, Icon, SurfaceFit, TextStyle, Tx, col, el, icon, row, text};
 
 use super::{Clip, seek};
+use crate::media::{PAUSE_ICON, PLAY_ICON, format_clock, toggle_player};
 use crate::{TimelineHost, palette::Pal, style::{INSTANT, UI_SMALL}};
 
 const SKIP: f64 = 15.0;
 const HUD_HEIGHT: f32 = 88.0;
 /// Auto-hide fade-out for the floating video transport once pointer activity settles.
 const HUD_HIDE: rune::Anim = rune::Anim::new(rune::Curve::tween(0.15, rune::Easing::EASE));
-pub(super) const PLAY: Icon = Icon { name: "movie-play", view: 24.0, body: r#"<path d="M6 4.7c0-.95 1.03-1.54 1.85-1.05l12.07 7.3a1.22 1.22 0 0 1 0 2.1l-12.07 7.3C7.03 20.84 6 20.25 6 19.3z" fill="currentColor"/>"# };
-const PAUSE: Icon = Icon { name: "movie-pause", view: 24.0, body: r#"<rect x="5.4" y="3.7" width="4.7" height="16.6" rx="1.2" fill="currentColor"/><rect x="13.9" y="3.7" width="4.7" height="16.6" rx="1.2" fill="currentColor"/>"# };
 const BACK: Icon = Icon { name: "movie-back-15", view: 24.0, body: r#"<path d="M3.7 10.4a8.55 8.55 0 1 0 8.3-6.2H9.3m2.9-2.8L9.3 4.2l2.9 2.9" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"/>"# };
 const AHEAD: Icon = Icon { name: "movie-forward-15", view: 24.0, body: r#"<path d="M20.3 10.4a8.55 8.55 0 1 1-8.3-6.2h2.7m-2.9-2.8 2.9 2.8-2.9 2.9" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"/>"# };
-
-pub(super) fn clock(s: u64) -> String {
-    if s < 3600 { format!("{}:{:02}", s / 60, s % 60) }
-    else { format!("{}:{:02}:{:02}", s / 3600, s / 60 % 60, s % 60) }
-}
 
 pub(super) fn material(e: El, radius: f32) -> El {
     e.radius(radius).continuous_corners().fill(Color::BLACK.alpha(0.78))
@@ -45,7 +39,7 @@ fn button<S: TimelineHost>(key: &'static str, label: String, content: El, width:
         if let Some(by) = delta {
             clip.player.seek(clip.player.time() + by);
             clip.track.sync(&clip.player);
-        } else { clip.toggle(); }
+        } else { toggle_player(&clip.player); }
         clip.refresh(s, tx);
     })
 }
@@ -60,7 +54,7 @@ fn controls<S: TimelineHost>(c: &Rc<Clip>, name: &str) -> El {
         .child(text("0:00").key("time").w_full().align(Align::End)
             .font(UI_SMALL.features("'tnum' 1")).color(Color::WHITE.alpha(0.82)).live_text(&c.track.time));
     if compact && let Some(d) = c.player.duration() {
-        readout.push_child(text(format!("/ {}", clock(d as u64))).key("total").w_full().align(Align::End)
+        readout.push_child(text(format!("/ {}", format_clock(d as u64))).key("total").w_full().align(Align::End)
             .font(TextStyle::new(10.0, 480.0).lh(12.0).features("'tnum' 1")).color(Color::WHITE.alpha(0.62)));
     }
     // Equal flexible wings center the transport. The time's minimum nudges it left
@@ -68,7 +62,7 @@ fn controls<S: TimelineHost>(c: &Rc<Clip>, name: &str) -> El {
     let buttons = row().key("buttons").pin(Some(0.0), None, Some(0.0), Some(0.0)).h(44.0).px(12.0).center_y()
         .child(el().w(0.0).grow(1.0).min_w(0.0))
         .child(button::<S>("back-15", opencode_i18n::t!("rune.video.back15").into(), skip_glyph(&BACK), 44.0, c, Some(-SKIP)))
-        .child(button::<S>("transport", format!("{action}: {name}"), icon(if playing { &PAUSE } else { &PLAY }, 25.0).color(Color::WHITE), 52.0, c, None))
+        .child(button::<S>("transport", format!("{action}: {name}"), icon(if playing { &PAUSE_ICON } else { &PLAY_ICON }, 25.0).color(Color::WHITE), 52.0, c, None))
         .child(button::<S>("forward-15", opencode_i18n::t!("rune.video.forward15").into(), skip_glyph(&AHEAD), 44.0, c, Some(SKIP)))
         .child(row().w(0.0).grow(1.0).min_w(time_w).justify_end().center_y().child(readout));
     let shown = c.shown();
@@ -93,7 +87,7 @@ pub(super) fn stage<S: TimelineHost>(p: &Pal, c: Rc<Clip>, name: &str) -> El {
     let leave = c.clone();
     let picture = el().key("picture").pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
         .video(&c.player, SurfaceFit::Fit).label(name.to_owned())
-        .on_background_press(move |s: &mut S, tx: &mut Tx| { press.toggle(); press.refresh(s, tx); });
+        .on_background_press(move |s: &mut S, tx: &mut Tx| { toggle_player(&press.player); press.refresh(s, tx); });
     el().w_full().max_w(420.0 * ratio).aspect_ratio(ratio).self_center()
         .fill(Color::BLACK).radius(10.0).clip_rounded(10.0).continuous_corners()
         .box_shadow(Pal::ring_in(p.border_muted))

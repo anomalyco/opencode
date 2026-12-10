@@ -15,7 +15,7 @@ use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet};
 use std::rc::{Rc, Weak};
 
-use rune::{Direction, El, Icon, Player, icon, row, text};
+use rune::{Direction, El, Icon, Player, PlayerState, Tx, el, icon, row, text};
 
 use crate::TimelineHost;
 use crate::focus::FocusExt as _;
@@ -23,6 +23,45 @@ use crate::palette::Pal;
 use crate::style::{INSTANT, UI, UI_SMALL};
 
 pub use knobs::{Config, Dedupe, Placement, Strip};
+
+pub(crate) const PLAY_ICON: Icon = Icon {
+    name: "media-play",
+    view: 24.0,
+    body: r#"<path d="M6 4.7c0-.95 1.03-1.54 1.85-1.05l12.07 7.3a1.22 1.22 0 0 1 0 2.1l-12.07 7.3C7.03 20.84 6 20.25 6 19.3z" fill="currentColor"/>"#,
+};
+
+pub(crate) const PAUSE_ICON: Icon = Icon {
+    name: "media-pause",
+    view: 24.0,
+    body: r#"<rect x="5.4" y="3.7" width="4.7" height="16.6" rx="1.2" fill="currentColor"/><rect x="13.9" y="3.7" width="4.7" height="16.6" rx="1.2" fill="currentColor"/>"#,
+};
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum ClipFace {
+    Paused,
+    Playing,
+    Failed,
+}
+
+impl ClipFace {
+    pub(crate) fn of(player: &Player) -> Self {
+        if matches!(player.state(), PlayerState::Failed(_)) {
+            Self::Failed
+        } else if player.is_playing() {
+            Self::Playing
+        } else {
+            Self::Paused
+        }
+    }
+}
+
+pub(crate) fn toggle_player(player: &Player) {
+    if player.is_playing() { player.pause(); } else { player.play(); }
+}
+
+pub(crate) fn format_clock(s: u64) -> String {
+    if s < 3600 { format!("{}:{:02}", s / 60, s % 60) } else { format!("{}:{:02}:{:02}", s / 3600, s / 60 % 60, s % 60) }
+}
 
 pub(crate) type ClipKey = (String, String, usize);
 
@@ -63,21 +102,21 @@ impl<C> ClipSlots<C> {
         }
     }
 
-    pub(crate) fn resolve(
+    pub(crate) fn resolve_player<S: TimelineHost>(
         &self,
-        active_sid: Option<&str>,
+        s: &S,
         session: &str,
         gallery_key: &str,
         index: usize,
         path: &str,
-        build: impl FnOnce(&str) -> Rc<C>,
+        build: impl FnOnce(Player) -> C,
     ) -> (ClipKey, Option<Rc<C>>) {
-        let sid = if session.is_empty() { active_sid.unwrap_or("") } else { session };
+        let sid = if session.is_empty() { s.active_session_id().unwrap_or("") } else { session };
         let key = (sid.to_owned(), gallery_key.to_owned(), index);
         let mut slots = self.slots.borrow_mut();
         let resolved = match slots.get(&key) {
             Some(ClipSlot::Starting { href, source }) if href == path => {
-                let c = build(source);
+                let c = Rc::new(build(start_player(s, source)));
                 slots.insert(key.clone(), ClipSlot::Active { href: path.to_owned(), clip: Rc::downgrade(&c) });
                 Some(c)
             }
@@ -135,7 +174,7 @@ impl<C> ClipSlots<C> {
     }
 }
 
-pub(crate) fn start_player<S: TimelineHost>(s: &S, source: &str) -> Player {
+fn start_player<S: TimelineHost>(s: &S, source: &str) -> Player {
     let player = Player::new(rune::MediaSource::from(source));
     player.set_muted(false);
     if let Some(wake) = &s.media_store().waker {
@@ -143,6 +182,30 @@ pub(crate) fn start_player<S: TimelineHost>(s: &S, source: &str) -> Player {
     }
     player.play();
     player
+}
+
+pub(crate) fn failed_clip_button<S: TimelineHost>(
+    p: &Pal,
+    key: String,
+    target: String,
+    name: &str,
+    focus_ring: bool,
+    is_failed: impl Fn() -> bool + 'static,
+) -> El {
+    let label = opencode_i18n::t!("common.open");
+    let btn = el()
+        .key(key)
+        .role("button")
+        .focusable(true)
+        .label(format!("{label}: {name}"))
+        .child(text(label).font(UI).color(p.muted))
+        .on_press(move |s: &mut S, tx: &mut Tx| {
+            // Retain the failed player with the fallback so a redraw doesn't retry it.
+            if is_failed() {
+                s.open_link(&target, tx);
+            }
+        });
+    if focus_ring { btn.focus_default(p) } else { btn }
 }
 
 #[allow(clippy::too_many_arguments)]

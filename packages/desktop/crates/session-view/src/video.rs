@@ -15,9 +15,8 @@ use pulldown_cmark::{Event, Parser, Tag};
 use rune::{Direction, El, Player, PlayerState, Tx, col, el, icon, text};
 
 use crate::media::{
-    ClipKey, ClipSlots, inline_play_pill,
+    ClipFace, ClipSlots, PLAY_ICON, failed_clip_button, inline_play_pill,
     parse::{format_reference_defs, has_visible_markdown, md_options, middle_truncate},
-    start_player,
 };
 use crate::{TimelineHost, palette::Pal};
 
@@ -25,9 +24,6 @@ use crate::{TimelineHost, palette::Pal};
 pub(crate) struct Clips {
     slots: ClipSlots<Clip>,
 }
-
-#[derive(Clone, Copy, PartialEq)]
-enum Face { Paused, Playing, Failed }
 
 struct Embed {
     end: usize,
@@ -40,7 +36,7 @@ struct Embed {
 /// paint through Live bindings. Expose a fresh slider value to assistive clients each second.
 #[derive(Clone, Copy, PartialEq)]
 struct Presentation {
-    face: Face,
+    face: ClipFace,
     size: Option<(u32, u32)>,
     length: Option<f64>,
     shown: bool,
@@ -57,10 +53,8 @@ struct Clip {
 }
 
 impl Clip {
-    fn face(&self) -> Face {
-        if matches!(self.player.state(), PlayerState::Failed(_)) { Face::Failed }
-        else if self.player.is_playing() { Face::Playing }
-        else { Face::Paused }
+    fn new(player: Player) -> Self {
+        Self { player, overlay: Cell::default(), reported: Cell::default(), track: Default::default() }
     }
 
     fn observe(&self, event: OverlayEvent, tx: &mut Tx) -> bool {
@@ -77,7 +71,7 @@ impl Clip {
 
     fn presentation_changed(&self, tx: &mut Tx) -> bool {
         let next = Presentation {
-            face: self.face(), size: self.player.natural_size(), length: self.player.duration(),
+            face: ClipFace::of(&self.player), size: self.player.natural_size(), length: self.player.duration(),
             inspecting: self.track.dragging(), shown: self.shown(), compact: self.track.compact(&self.player),
             accessible_second: tx.assistive_technology().then(|| self.track.position(&self.player) as u64),
         };
@@ -88,23 +82,13 @@ impl Clip {
     }
 
     fn refresh<S: TimelineHost>(&self, s: &mut S, tx: &mut Tx) {
-        if self.presentation_changed(tx) { s.media_store_mut().videos.invalidate(); }
+        if self.presentation_changed(tx) { s.media_store_mut().videos.slots.invalidate(); }
         else { tx.live_only(); }
-    }
-
-    fn toggle(&self) {
-        if self.player.is_playing() { self.player.pause(); } else { self.player.play(); }
     }
 }
 
 impl Clips {
     pub(crate) fn version(&self) -> u64 { self.slots.version() }
-
-    fn invalidate(&self) { self.slots.invalidate(); }
-
-    fn activate(&self, key: ClipKey, href: String, source: String) {
-        self.slots.activate(key, href, source);
-    }
 
     /// Natural width/height ratio of an active gallery clip, if already loaded.
     pub(crate) fn natural_aspect(&self, session: Option<&str>, gallery_key: &str, index: usize) -> Option<f32> {
@@ -133,7 +117,7 @@ impl Clips {
         lookup: bool,
         size: (f32, f32),
     ) -> El {
-        let (key, resolved) = self.slots.resolve(s.active_session_id(), session, gallery_key, index, path, |src| self.build_clip(s, src));
+        let (key, resolved) = self.slots.resolve_player(s, session, gallery_key, index, path, Clip::new);
         let name = opencode_kit::path::basename(path);
         if let Some(clip) = resolved {
             return self.render_clip::<S>(p, index, path, name, clip).size(size.0, size.1);
@@ -162,7 +146,7 @@ impl Clips {
                     .radius(18.0)
                     .fill(p.layer3)
                     .center()
-                    .child(icon(&transport::PLAY, 16.0).color(p.text)),
+                    .child(icon(&PLAY_ICON, 16.0).color(p.text)),
             )
             .child(
                 text(name.to_owned())
@@ -181,7 +165,7 @@ impl Clips {
             )
             .on_press(move |s: &mut S, tx: &mut Tx| {
                 if let Some(verified) = s.load_reply_media(&key.0, &click_path, click_folder.as_deref(), lookup, tx) {
-                    s.media_store_mut().videos.activate(key.clone(), click_path.clone(), verified);
+                    s.media_store_mut().videos.slots.activate(key.clone(), click_path.clone(), verified);
                     tx.instant();
                 }
             })
@@ -208,27 +192,18 @@ impl Clips {
         })
     }
 
-    fn build_clip<S: TimelineHost>(&self, s: &S, source: &str) -> Rc<Clip> {
-        Rc::new(Clip { player: start_player(s, source), overlay: Cell::default(), reported: Cell::default(), track: Default::default() })
-    }
-
     fn render_clip<S: TimelineHost>(&self, p: &Pal, at: usize, href: &str, name: &str, clip: Rc<Clip>) -> El {
-        if clip.face() == Face::Failed {
-            let target = href.to_owned();
-            let label = opencode_i18n::t!("common.open");
-            return el().key(format!("clip-{at}")).role("button").focusable(true)
-                .label(format!("{label}: {name}")).child(text(label).font(crate::style::UI).color(p.muted))
-                .on_press(move |s: &mut S, tx: &mut Tx| {
-                    // Retain the failed player with the fallback so a redraw doesn't retry it.
-                    if clip.face() == Face::Failed { s.open_link(&target, tx); }
-                });
+        if ClipFace::of(&clip.player) == ClipFace::Failed {
+            return failed_clip_button::<S>(p, format!("clip-{at}"), href.to_owned(), name, false, move || {
+                ClipFace::of(&clip.player) == ClipFace::Failed
+            });
         }
         transport::stage::<S>(p, clip, name).key(format!("clip-{at}"))
     }
 
     fn view<S: TimelineHost>(&self, s: &S, p: &Pal, session: &str, row_key: &str, embed: &Embed) -> El {
         let Embed { end: at, display_path, href, name } = embed;
-        let (key, resolved) = self.slots.resolve(s.active_session_id(), session, row_key, *at, href, |src| self.build_clip(s, src));
+        let (key, resolved) = self.slots.resolve_player(s, session, row_key, *at, href, Clip::new);
         if let Some(clip) = resolved {
             return self.render_clip::<S>(p, *at, href, name, clip);
         }
@@ -242,13 +217,13 @@ impl Clips {
             false,
             format!("{play}: {display_path}"),
             display_path.clone(),
-            &transport::PLAY,
+            &PLAY_ICON,
             play.to_owned(),
             shown_path,
         )
         .on_press(move |s: &mut S, tx: &mut Tx| {
             if let Some(verified) = s.load_reply_video(&key.0, &click_href, tx) {
-                s.media_store_mut().videos.activate(key.clone(), click_href.clone(), verified);
+                s.media_store_mut().videos.slots.activate(key.clone(), click_href.clone(), verified);
                 tx.instant();
             }
         })
