@@ -1,6 +1,7 @@
 import { $ } from "bun"
 import { describe, expect } from "bun:test"
 import fs from "fs/promises"
+import { existsSync } from "fs"
 import path from "path"
 import { Deferred, Duration, Effect, Fiber, Layer, Logger, Option, Schedule, Stream } from "effect"
 import { Config } from "@opencode/core/config"
@@ -31,6 +32,16 @@ const describeNative = process.env.CI ? describe.skip : describe
 const it = testEffect(AppNodeBuilder.build(LayerNode.group([FSUtil.node, Bus.node])))
 
 const configLayer = Config.testLayer()
+
+// Windows throws EISDIR when fs.watch touches a path under a running WSL
+// distribution; no other platform has an equivalent path, so the test below
+// only exists where that backend limitation does.
+const wslDirectory = (() => {
+  if (process.platform !== "win32") return undefined
+  const distros = ["docker-desktop", "Ubuntu", "Ubuntu-22.04", "Ubuntu-24.04", "Debian"]
+  const distro = distros.find((name) => existsSync(`\\\\wsl.localhost\\${name}\\`))
+  return distro === undefined ? undefined : `\\\\wsl.localhost\\${distro}`
+})()
 
 function withNative(native: Watcher.NativeInterface) {
   return Effect.provide(Watcher.layer().pipe(Layer.provide(Layer.succeed(Watcher.Native, native))))
@@ -85,6 +96,26 @@ describe("Watcher lifecycle", () => {
         expect(errors).toHaveLength(1)
       }).pipe(Effect.provide(AppNodeBuilder.build(Watcher.node)), Effect.provide(Logger.layer([logger]))),
     )
+  })
+
+  describe.skipIf(wslDirectory === undefined)("unsupported watch paths", () => {
+    it.live("logs a failed watch once and skips later subscribes to the same path", () => {
+      const errors: unknown[] = []
+      const logger = Logger.make(({ logLevel, message }) => {
+        if (logLevel === "Error") errors.push(message)
+      })
+      return Effect.gen(function* () {
+        const watcher = yield* Watcher.Service
+        const directory = wslDirectory!
+        const subscribe = (name: string) =>
+          watcher
+            .subscribe({ path: directory, type: "entries", names: [name] })
+            .pipe(Effect.flatMap(Stream.runHead))
+        expect(Option.isNone(yield* subscribe("opencode.json"))).toBe(true)
+        expect(Option.isNone(yield* subscribe("opencode.jsonc"))).toBe(true)
+        expect(errors).toHaveLength(1)
+      }).pipe(Effect.provide(AppNodeBuilder.build(Watcher.node)), Effect.provide(Logger.layer([logger])))
+    })
   })
 
   it.effect("signals readiness after acquisition and buffers updates published by the ready callback", () =>
