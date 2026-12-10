@@ -28,6 +28,7 @@ import { OpenRouterPlugin } from "./provider/openrouter.js"
 import { SnowflakeCortexPlugin } from "./provider/snowflake-cortex.js"
 import { OpencodePlugin } from "./provider/opencode.js"
 import { PoePlugin } from "./provider/poe.js"
+import { PortkeyPlugin } from "./provider/portkey.js"
 import { PromptCacheKeyPlugin } from "./provider/prompt-cache-key.js"
 import { SapAICorePlugin } from "./provider/sap-ai-core.js"
 import { VLLMPlugin } from "./provider/vllm.js"
@@ -61,6 +62,7 @@ export const ProviderPlugins: PluginInternal.InternalPlugin[] = [
   OpenAIContextCapsPlugin,
   OpenRouterPlugin,
   PoePlugin,
+  PortkeyPlugin,
   PromptCacheKeyPlugin,
   SapAICorePlugin,
   VLLMPlugin,

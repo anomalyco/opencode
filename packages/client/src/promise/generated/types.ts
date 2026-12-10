@@ -3074,6 +3074,7 @@ export type ConfigEntry =
           compaction_jobs?: boolean
           sqlite_fts?: boolean
           litellm?: boolean
+          portkey?: boolean
           browser_stream_tunnel?: boolean
           identities?: boolean
           rich_media?: boolean
