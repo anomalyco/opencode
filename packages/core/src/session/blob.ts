@@ -129,8 +129,6 @@ function rewriteInbox(row: InboxRow, file: (file: SessionStored.File) => Session
  * otherwise be read from disk and encoded again each time. Bytes under a hash never change, so entries never go stale.
  */
 const cache = new Map<BlobStore.Hash, string>()
-/** The other way round, so the request builder can name the stored file of an attachment it only has bytes for. */
-const hashes = new Map<string, BlobStore.Hash>()
 const CACHE_LIMIT = 64 * 1024 * 1024
 const cached = { size: 0 }
 
@@ -138,12 +136,10 @@ function remember(hash: BlobStore.Hash, data: string) {
   // Two loads that missed the same hash both get here; only the first is counted.
   if (cache.has(hash)) return
   cache.set(hash, data)
-  hashes.set(data, hash)
   cached.size += data.length
   for (const [oldest, value] of cache) {
     if (cached.size <= CACHE_LIMIT) break
     cache.delete(oldest)
-    hashes.delete(value)
     cached.size -= value.length
   }
 }
@@ -752,8 +748,8 @@ export function noteStored(stored: MessageRow["data"], message: SessionMessage.I
 }
 
 /**
- * The stored, read-only file of each pasted user attachment whose bytes are in the blob store, by attachment, for the
- * request builder to name. The path follows the bytes, so it's the same on every step whatever the cache holds.
+ * The stored, read-only file of each pasted user attachment decoded from a blob ref, by attachment, for the request
+ * builder to name. Inline attachments never stored as blobs are skipped without decoding or hashing their bytes.
  */
 export function attachmentPaths(store: BlobStore.Interface, messages: ReadonlyArray<SessionMessage.Info>) {
   const paths = new Map<FileAttachment, string>()
@@ -761,9 +757,8 @@ export function attachmentPaths(store: BlobStore.Interface, messages: ReadonlyAr
     if (message.type !== "user") continue
     for (const file of message.files ?? []) {
       if (file.source.type !== "inline" || keptInline.has(file.mime)) continue
-      const hash =
-        storedHashes.get(file) ?? hashes.get(file.data) ?? BlobStore.Bytes.of(Buffer.from(file.data, "base64")).hash
-      if (existsSync(store.path(hash))) paths.set(file, store.path(hash))
+      const hash = storedHashes.get(file)
+      if (hash !== undefined && existsSync(store.path(hash))) paths.set(file, store.path(hash))
     }
   }
   return paths

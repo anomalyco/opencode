@@ -183,9 +183,15 @@ export const decodeMessageRows = Effect.fnUntraced(function* (
   db: DatabaseService,
   rows: ReadonlyArray<typeof SessionMessageTable.$inferSelect>,
 ) {
-  return yield* Effect.forEach(yield* SessionBlob.hydrate(db, yield* withParts(db, rows)), decodeMessageRow, {
-    concurrency: 1,
-  })
+  const stored = yield* withParts(db, rows)
+  return yield* Effect.forEach(
+    yield* SessionBlob.hydrate(db, stored),
+    (row, index) =>
+      decodeMessageRow(row).pipe(
+        Effect.tap((message) => Effect.sync(() => SessionBlob.noteStored(stored[index]!.data, message))),
+      ),
+    { concurrency: 1 },
+  )
 })
 
 /** {@link decodeMessageRows} for one row. */
@@ -193,8 +199,11 @@ export const loadMessageRow = Effect.fnUntraced(function* (
   db: DatabaseService,
   row: typeof SessionMessageTable.$inferSelect,
 ) {
-  const [hydrated = row] = yield* SessionBlob.hydrate(db, yield* withParts(db, [row]))
-  return yield* decodeMessageRow(hydrated)
+  const [stored = row] = yield* withParts(db, [row])
+  const [hydrated = stored] = yield* SessionBlob.hydrate(db, [stored])
+  const message = yield* decodeMessageRow(hydrated)
+  SessionBlob.noteStored(stored.data, message)
+  return message
 })
 
 /** Decodes rows for clients that fetch media themselves, so files stored in `blob` stay `media:` refs. */

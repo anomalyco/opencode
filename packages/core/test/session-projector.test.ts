@@ -2026,11 +2026,8 @@ describe("SessionProjector", () => {
       expect(paths.get(image!)).toBe(stored)
       expect(paths.has(text!)).toBe(false)
       expect((yield* Effect.promise(() => fs.stat(stored))).mode & 0o222).toBe(0)
-      // The path follows the bytes, not the cache: stored bytes no read went through still get theirs.
-      const other = Buffer.from("never hydrated")
-      const otherBytes = BlobStore.Bytes.of(other)
-      yield* blobs.stage(otherBytes)
-      const otherPath = blobs.path(otherBytes.hash)
+      // Pre-flag inline attachments that were never stored as blob refs are skipped without re-hashing their bytes.
+      const other = Buffer.from("never stored as ref")
       const fresh = SessionMessage.User.make({
         id,
         type: "user",
@@ -2038,8 +2035,7 @@ describe("SessionProjector", () => {
         files: [attachment("other.bin", other, "application/octet-stream")],
         time: { created },
       })
-      const [again] = fresh.files as FileAttachment[]
-      expect(SessionBlob.attachmentPaths(blobs, [fresh]).get(again!)).toBe(otherPath)
+      expect(SessionBlob.attachmentPaths(blobs, [fresh]).size).toBe(0)
     }).pipe(Effect.provide(mediaBlob)),
   )
 
