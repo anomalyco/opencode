@@ -8,12 +8,159 @@ use std::rc::Rc;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU32, Ordering};
 
-use rune_psychoscript::{JsFn, JsVal};
+use opencode_plugin_spec::Manifest;
+use rune_psychoscript::{JsFn, JsVal, Script};
 
 pub use opencode_plugin_runtime::contribs::{Contrib, Contribs, Kind};
 pub use opencode_plugin_runtime::js::Resource;
 
 use crate::plugin_host::cx::Dep;
+use crate::plugin_host::{Hot, Life, Origin, Tier, Trust};
+
+/// Lead window (seconds) before an estimated JS timer deadline at which quiescent polling wakes,
+/// absorbing small `app.clock` vs `Sched::now()` jitter without delaying timer callbacks.
+const TIMER_EARLY_SECS: f64 = 0.025;
+/// Trailing grace window (seconds) past an estimated JS timer deadline before pruning it, so a
+/// timer that fires slightly after `app.clock` stays awake while cancelled timers self-prune.
+const TIMER_LATE_GRACE_SECS: f64 = 0.06;
+/// Defensive cap on tracked per-VM deadlines.
+const MAX_TRACKED_TIMERS: usize = 256;
+
+/// Tracked timer entry for one live VM.
+#[derive(Clone, Copy, Debug)]
+struct TimerEntry {
+    vm_id: u64,
+    timer_id: Option<u64>,
+    due: f64,
+}
+
+/// Result of querying a plugin half's earliest armed timer wake time.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) enum TimerQuery {
+    None,
+    DueAt(f64),
+    /// Timer tracking failed or overflowed `MAX_TRACKED_TIMERS`: fail closed (disable quiescence).
+    Unknown,
+}
+
+impl TimerQuery {
+    pub(crate) fn merge(self, other: Self) -> Self {
+        match (self, other) {
+            (Self::Unknown, _) | (_, Self::Unknown) => Self::Unknown,
+            (Self::None, x) | (x, Self::None) => x,
+            (Self::DueAt(a), Self::DueAt(b)) => Self::DueAt(a.min(b)),
+        }
+    }
+}
+
+/// Explicit per-half timer tracking state (`Exact` vs fail-closed `Unknown`).
+#[derive(Debug)]
+enum TimerTrack {
+    Exact { entries: Vec<TimerEntry> },
+    /// Fail-closed: `vm_id: None` means tracker setup failed; `Some(vm)` means `vm` exceeded
+    /// `MAX_TRACKED_TIMERS` and stays non-quiescent until the VM reloads or stops.
+    Unknown { vm_id: Option<u64> },
+}
+
+impl Default for TimerTrack {
+    fn default() -> Self {
+        Self::Exact { entries: Vec::new() }
+    }
+}
+
+/// Tracks armed JS timer deadlines (`setTimeout`, `setInterval`, `clearTimeout`, `clearInterval`,
+/// `task.delay`, `task.wait`, `task.defer`, `AbortSignal.timeout`) for one plugin half so
+/// `PluginPollState` wakes before any timer comes due and fails closed on overflow/setup failure.
+#[derive(Default)]
+pub(crate) struct VmTimers {
+    state: TimerTrack,
+}
+
+impl VmTimers {
+    pub(crate) fn note(&mut self, vm_id: u64, now: f64, delay_secs: f64, timer_id: Option<u64>) {
+        if delay_secs.is_infinite() && delay_secs.is_sign_positive() {
+            return;
+        }
+        if !now.is_finite() {
+            self.state = TimerTrack::Unknown { vm_id: Some(vm_id) };
+            return;
+        }
+        let delay = if delay_secs.is_finite() && delay_secs > 0.0 { delay_secs } else { 0.0 };
+        let due = now + delay;
+        if let TimerTrack::Exact { entries } = &mut self.state {
+            if let Some(tid) = timer_id
+                && let Some(existing) = entries.iter_mut().find(|e| e.vm_id == vm_id && e.timer_id == Some(tid))
+            {
+                existing.due = due;
+                return;
+            }
+            if entries.len() >= MAX_TRACKED_TIMERS {
+                self.state = TimerTrack::Unknown { vm_id: Some(vm_id) };
+                return;
+            }
+            entries.push(TimerEntry { vm_id, timer_id, due });
+        }
+    }
+
+    pub(crate) fn cancel(&mut self, vm_id: u64, timer_id: u64) {
+        if let TimerTrack::Exact { entries } = &mut self.state {
+            entries.retain(|e| !(e.vm_id == vm_id && e.timer_id == Some(timer_id)));
+            if entries.is_empty() && entries.capacity() > 8 {
+                entries.shrink_to_fit();
+            }
+        }
+    }
+
+    pub(crate) fn mark_unknown(&mut self) {
+        self.state = TimerTrack::Unknown { vm_id: None };
+    }
+
+    pub(crate) fn prune_for_vm(&mut self, active_vm: u64, now: f64) {
+        match &mut self.state {
+            TimerTrack::Exact { entries } => {
+                entries.retain(|e| e.vm_id == active_vm && e.due + TIMER_LATE_GRACE_SECS > now);
+                if entries.is_empty() && entries.capacity() > 8 {
+                    entries.shrink_to_fit();
+                }
+            }
+            TimerTrack::Unknown { vm_id: Some(uvm) } if *uvm != active_vm => {
+                self.state = TimerTrack::Exact { entries: Vec::new() };
+            }
+            TimerTrack::Unknown { .. } => {}
+        }
+    }
+
+    pub(crate) fn retain_vm(&mut self, active_vm: u64) {
+        match &mut self.state {
+            TimerTrack::Exact { entries } => {
+                entries.retain(|e| e.vm_id == active_vm);
+            }
+            TimerTrack::Unknown { vm_id: Some(uvm) } if *uvm != active_vm => {
+                self.state = TimerTrack::Exact { entries: Vec::new() };
+            }
+            TimerTrack::Unknown { .. } => {}
+        }
+    }
+
+    pub(crate) fn clear(&mut self) {
+        self.state = TimerTrack::Exact { entries: Vec::new() };
+    }
+
+    pub(crate) fn next_wake_at(&self, active_vm: u64) -> TimerQuery {
+        match &self.state {
+            TimerTrack::Unknown { .. } => TimerQuery::Unknown,
+            TimerTrack::Exact { entries } => match entries
+                .iter()
+                .filter(|e| e.vm_id == active_vm)
+                .map(|e| (e.due - TIMER_EARLY_SECS).max(0.0))
+                .min_by(f64::total_cmp)
+            {
+                Some(t) => TimerQuery::DueAt(t),
+                None => TimerQuery::None,
+            },
+        }
+    }
+}
 
 pub struct Half {
     pub id: Rc<str>,
@@ -77,6 +224,8 @@ pub struct Half {
     pub failed: RefCell<std::collections::HashSet<String>>,
     /// Slot surfaces whose latest render returned `null` / `undefined` (so memo hits skip host wrappers).
     pub empty: RefCell<std::collections::HashSet<String>>,
+    /// Armed JS timer deadlines (`app.clock` seconds) for quiescent-poll wake scheduling.
+    pub(crate) timers: RefCell<VmTimers>,
 }
 
 impl Half {
@@ -158,6 +307,7 @@ impl Half {
             sessions_read: Cell::default(),
             failed: RefCell::default(),
             empty: RefCell::default(),
+            timers: RefCell::default(),
         })
     }
 
@@ -193,11 +343,63 @@ impl Half {
                 crate::plugin_host::services::timeline::invalidate_reader_cache();
                 self.failed.borrow_mut().clear();
                 self.empty.borrow_mut().clear();
+                self.timers.borrow_mut().retain_vm(vm);
                 self.epoch.set(self.epoch.get() + 1);
+                crate::plugin_host::bump_signal_epoch();
                 crate::plugin_host::contrib::bump();
                 true
             }
             _ => false,
         }
+    }
+}
+
+/// One plugin in this window.
+pub struct Plugin {
+    pub manifest: Manifest,
+    pub origin: Origin,
+    pub tier: Tier,
+    pub life: Life,
+    pub trust: Trust,
+    pub hot: Hot,
+    pub half: Rc<Half>,
+    /// Optional precompiled module bundle prepared by batch cold boot (`boot::adopt`), consumed
+    /// once on start and cleared on reload so disk reloads always recompile fresh.
+    pub precompiled: Option<rune_psychoscript::Compiled>,
+}
+
+impl Plugin {
+    pub fn running(&self) -> bool {
+        self.life.running()
+    }
+
+    /// The window half's script, while it has one.
+    pub fn script(&self) -> Option<&Script> {
+        self.life.script()
+    }
+
+    /// Live VM heap usage in bytes split as `(window_half, app_half)`.
+    pub fn memory_bytes_split(&self) -> (usize, usize) {
+        let window = self.script().map_or(0, Script::memory);
+        let app: usize = super::app_half::each(|a| {
+            (&*a.half.id == self.manifest.id.as_str()).then(|| a.script.memory())
+        })
+        .into_iter()
+        .sum();
+        (window, app)
+    }
+
+    /// Live VM heap usage in bytes across this plugin's window half and app half (`0` when neither
+    /// half has a running script).
+    pub fn memory_bytes(&self) -> usize {
+        let (window, app) = self.memory_bytes_split();
+        window + app
+    }
+
+    /// The window half's script when `half.contribs` belongs to its current VM, preventing
+    /// cross-VM `JsFn` calls if a VM swap has not been adopted yet.
+    pub fn adopted_script(&self) -> Option<&Script> {
+        let script = self.script()?;
+        (self.half.adopted_vm.get() == script.vm_id()).then_some(script)
     }
 }

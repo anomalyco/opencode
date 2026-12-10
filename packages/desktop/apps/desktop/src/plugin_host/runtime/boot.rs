@@ -14,8 +14,10 @@ use crate::plugin_host::{
 /// Starts a single built-in plugin synchronously on `app` when not yet running (used by
 /// standalone storybook stages, which construct a fresh `App` without booting every plugin).
 pub fn boot_builtin(app: &mut App, id: &str) {
-    if app.plugins.waker.is_none() {
-        app.plugins.waker = (*app.waker).clone();
+    if app.plugins.waker.is_none()
+        && let Some(w) = (*app.waker).clone()
+    {
+        let _ = app.plugins.set_waker(w);
     }
     if app.plugins.find(id).is_some_and(|i| app.plugins.list[i].running()) {
         return;
@@ -35,10 +37,10 @@ pub fn boot_builtin(app: &mut App, id: &str) {
 /// Discovers and starts the plugins once the window's waker exists (`--no-plugins` skips it).
 pub fn setup(app: &mut App, waker: Waker) {
     let host = &mut app.plugins;
-    host.shared.images.borrow_mut().start(waker.clone());
-    host.shared.videos.borrow_mut().start(waker.clone());
-    host.shared.audio.borrow_mut().start(waker.clone());
-    host.waker = Some(waker);
+    let wrapped = host.set_waker(waker);
+    host.shared.images.borrow_mut().start(wrapped.clone());
+    host.shared.videos.borrow_mut().start(wrapped.clone());
+    host.shared.audio.borrow_mut().start(wrapped);
     if host.boot.is_started() || crate::flag("--no-plugins") {
         return;
     }

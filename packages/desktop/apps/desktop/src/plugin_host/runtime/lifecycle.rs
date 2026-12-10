@@ -5,8 +5,10 @@ use rune::Tx;
 use rune_psychoscript::bridge::{HostCtx, Val};
 use rune_psychoscript::{Data, ErrorKind, JsVal, LogLevel, Script};
 
+use std::sync::atomic::Ordering;
+
 use super::boot::save_record;
-use super::{app_half, dormant, hot, plugin, sources, vm};
+use super::{app_half, dormant, hot, plugin, poll_state, sources, vm};
 use crate::App;
 use crate::plugin_host::{
     FlyoutEvent, Hot, HotEffect, Life, LifeEffect, LifeEvent, Origin, Overlay, Trust, TrustEffect, TrustEvent,
@@ -34,6 +36,7 @@ pub fn drive(app: &mut App, i: usize, event: LifeEvent) {
     }
     crate::plugin_host::contrib::bump();
     bump();
+    poll_state::mark_dirty(app);
 }
 
 /// [`LifeEffect::Start`]: plugin `i`'s stores, catalogs, app half and window half; then
@@ -159,7 +162,7 @@ const RESTARTS: u32 = 1;
 /// way (Reload, disable, trust) stops its script, which drops the plugin's pending restart.
 #[derive(Default)]
 pub struct Restarts {
-    due: Vec<(String, f64)>,
+    pub(super) due: Vec<(String, f64)>,
     count: std::collections::BTreeMap<String, u32>,
 }
 
@@ -261,6 +264,7 @@ fn stop(app: &mut App, i: usize, script: Script, sleeping: bool) {
     script.close_completions();
     drop(script);
     half.adopted_vm.set(None);
+    half.timers.borrow_mut().clear();
     half.in_flight_async.borrow_mut().clear();
     *half.contribs.borrow_mut() = plugin::Contribs::default();
     crate::plugin_host::contrib::bump();
@@ -440,36 +444,6 @@ pub(crate) struct BadgeScopeStamp(std::cell::Cell<Option<BadgeScopeKey>>);
 
 pub(crate) static BADGE_SCOPE_STAMP: opencode_kernel::Slot<BadgeScopeStamp> = opencode_kernel::Slot::new();
 
-#[cfg(not(feature = "alloc-sites"))]
-fn can_fast_exit_idle(app: &App, entry_epoch: u64, entry_store_gen: u64) -> bool {
-    let plugins = rune::Tracked::untracked(&app.plugins);
-    // `precompile::evict_loaded` only evicts loaded (non-dormant) plugins, which requires running VMs.
-    // `shared.images.has_pending()` covers `decoding_count > 0`, including headless SVG `pending_decodes()`.
-    if plugins.list.iter().any(|p| p.script().and_then(Script::vm_id).is_some())
-        || entry_epoch != epoch() || plugins.last_store_gen.get() != entry_store_gen
-        || !app_half::is_idle_clean(app, entry_epoch, entry_store_gen)
-        || dormant::has_work(app)
-        || !plugins.restarts.due.is_empty() || plugins.dormant.records.is_dirty()
-        || matches!(plugins.project, project_request::State::Waiting { .. })
-        || matches!(&plugins.overlay, Overlay::Popover { flyout, .. } if flyout.due().is_some())
-        || plugins.watcher.is_some() || !plugins.events.borrow().is_empty()
-        || !plugins.pending_requests.borrow().is_empty()
-        || plugins.shared.images.borrow().has_pending()
-        || plugins.shared.videos.borrow().has_pending()
-        || plugins.shared.audio.borrow().has_pending()
-        || crate::plugin_host::aux_windows::has_open(app)
-        || (plugins.boot.is_started() && plugins.synced.get() != crate::plugin_host::contrib::epoch())
-    {
-        return false;
-    }
-    let slots = &app.kernel.slots;
-    slots.try_untracked(&crate::plugin_host::native::embeds::machine::EMBEDS)
-        .is_none_or(|e| e.entries.is_empty() && e.pending_cdp.is_empty() && e.inbound_messages.is_empty())
-        && !services::timeline::has_render_reader(app)
-        && slots.try_untracked(&services::timeline::TIMELINE_NAV)
-            .is_none_or(|t| matches!(t.state, services::timeline::TimelineNavState::Idle))
-}
-
 fn maybe_mark_metrics(app: &App, now: f64) {
     static HAS_FLAG: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     if *HAS_FLAG.get_or_init(|| crate::arg("--plugin-metrics-from").is_some()) { mark(&app.plugins, now); }
@@ -480,9 +454,18 @@ fn maybe_mark_metrics(app: &App, now: f64) {
 /// no VM.
 /// `fresh`: the app's state may have moved since the last poll (`App::poll_panels`); only then
 /// are the plugins' watched signals compared again.
-pub fn poll(app: &mut App, fresh: bool, transcript_fresh: bool, tx: &mut Tx) -> bool {
+pub fn poll(
+    app: &mut App,
+    fresh: bool,
+    transcript_fresh: bool,
+    watched_stamp: u64,
+    transcript_stamp: (u64, u64),
+    tx: &mut Tx,
+) -> bool {
     let entry_epoch = epoch();
     let entry_store_gen = services::store::generation();
+    let entry_wake_seq = rune::Tracked::untracked(&app.plugins).wake_seq.load(Ordering::Acquire);
+    let entry_timer_epoch = poll_state::window_timer_epoch();
     if fresh {
         if let Some(slot) = app.kernel.slots.try_untracked(&BADGE_SCOPE_STAMP) { slot.0.set(None); }
         dormant::prune_mismatched_badges(app);
@@ -501,6 +484,10 @@ pub fn poll(app: &mut App, fresh: bool, transcript_fresh: bool, tx: &mut Tx) -> 
     }
     servers::poll_actions(app, tx);
     let now = *app.clock;
+    if now.is_finite() {
+        rune::Tracked::untracked(&app.plugins).clock_anchor.set(Some((now, rune::time::Instant::now())));
+        app_half::note_clock(now);
+    }
     maybe_mark_metrics(app, now);
     // Set and taken through a cell: a hover or visible-rows entry that asked for nothing writes
     // no host state, so the regions showing plugin surfaces keep (the poll that carries out what
@@ -512,13 +499,24 @@ pub fn poll(app: &mut App, fresh: bool, transcript_fresh: bool, tx: &mut Tx) -> 
         app.plugins.titlebar_focus = focused_pill.map(str::to_owned);
         changed = true;
     }
-    #[cfg(not(feature = "alloc-sites"))]
-    if !changed && can_fast_exit_idle(app, entry_epoch, entry_store_gen) {
+    let poll_snap = poll_state::PollSnap {
+        now,
+        watched_stamp,
+        transcript_stamp,
+        entry_epoch,
+        entry_store_gen,
+        entry_wake_seq,
+        entry_timer_epoch,
+    };
+    if !changed && !asked && !fresh && poll_state::check_quiescent(app, poll_snap) {
         let ui_changed = crate::plugin_host::ui::tooltip::poll(app, tx)
             | crate::plugin_host::services::composer_state::poll_route(app);
-        if ui_changed { rune::Tracked::touch(&app.plugins); }
+        if ui_changed {
+            poll_state::mark_dirty(app);
+            rune::Tracked::touch(&app.plugins);
+        }
         app.plugins.clock.set(now);
-        return ui_changed || asked;
+        return ui_changed;
     }
     let perf_spans = crate::shell::perf::active_span_handle(app);
     let dormant_woke = dormant::has_work(app)
@@ -673,6 +671,9 @@ pub fn poll(app: &mut App, fresh: bool, transcript_fresh: bool, tx: &mut Tx) -> 
         let p = &app.plugins.list[i];
         let Some(script) = p.script() else { continue };
         ran |= spans::record_opt(perf_spans.as_ref(), spans::POLL_PLUGINS_VM, label, || cx::enter(app, || script.poll(now, tx)));
+        if let Some(live_vm) = script.vm_id() {
+            p.half.timers.borrow_mut().prune_for_vm(live_vm, now);
+        }
         changed |= p.half.epoch.get() != before || (!p.half.owns_redraw && ran);
     }
     if services::store::generation() != loop_entry_store_gen {
@@ -696,6 +697,7 @@ pub fn poll(app: &mut App, fresh: bool, transcript_fresh: bool, tx: &mut Tx) -> 
         app.plugins.synced.set(contrib_ep);
         spans::record_opt(perf_spans.as_ref(), spans::POLL_PLUGINS_MEDIA_REQ, Some("plugin_host.contrib_sync"), || crate::plugin_host::contrib::sync(app));
     }
+    poll_state::settle(app, poll_snap, changed, asked);
     changed || asked
 }
 
@@ -708,6 +710,7 @@ fn fire_signal_on(
 ) -> bool {
     let Some(vm) = script.vm_id() else { return false };
     let Some(fire) = half.fire.borrow().get(&vm).cloned() else { return false };
+    poll_state::mark_dirty(app);
     cx::enter(app, || {
         script.spawn_fn_with(&fire, move |ctx| { let mut vals = vec![signal.val(ctx)]; push(ctx, &mut vals); vals }, None).is_ok()
     })

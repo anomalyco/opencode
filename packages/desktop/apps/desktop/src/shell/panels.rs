@@ -462,20 +462,31 @@ impl App {
         let has_running_vm = rune::Tracked::untracked(&self.plugins)
             .list
             .iter()
-            .any(|p| p.script().and_then(rune_psychoscript::Script::vm_id).is_some());
-        let (watched_changed, transcript_changed) = if has_running_vm {
-            let stamp = (
-                plugin_watched_stamp(self),
-                (rune::Tracked::id(&self.transcripts), rune::Tracked::version(&self.transcripts)),
-            );
+            .any(|p| p.half.adopted_vm.get().is_some() || p.script().and_then(rune_psychoscript::Script::vm_id).is_some());
+        let (watched_stamp, transcript_stamp, watched_changed, transcript_changed) = if has_running_vm {
+            let transcript = (rune::Tracked::id(&self.transcripts), rune::Tracked::version(&self.transcripts));
             let seen = &self.kernel.slots.untracked(&PLUGIN_WATCHED_STAMP).0;
-            let prev = seen.replace(Some(stamp));
-            prev.map_or((true, true), |(w, t)| (w != stamp.0, t != stamp.1))
+            let prev = seen.get();
+            if let Some(prev) = prev
+                && capture_watched_fast_key(self, prev.signal_mask) == prev.fast_key
+            {
+                let transcript_changed = prev.transcript != transcript;
+                if transcript_changed {
+                    seen.set(Some(CachedWatchedStamp { transcript, ..prev }));
+                }
+                (prev.base, transcript, false, transcript_changed)
+            } else {
+                let (base, signal_mask) = plugin_watched_stamp(self);
+                let fast_key = capture_watched_fast_key(self, signal_mask);
+                seen.set(Some(CachedWatchedStamp { fast_key, signal_mask, base, transcript }));
+                let (w_ch, t_ch) = prev.map_or((true, true), |p| (p.base != base, p.transcript != transcript));
+                (base, transcript, w_ch, t_ch)
+            }
         } else {
             self.kernel.slots.untracked(&PLUGIN_WATCHED_STAMP).0.set(None);
-            (false, false)
+            (0, (0, 0), false, false)
         };
-        crate::plugin_host::poll(self, watched_changed, transcript_changed, tx)
+        crate::plugin_host::poll(self, watched_changed, transcript_changed, watched_stamp, transcript_stamp, tx)
     }
 
     fwd_panels! {
@@ -495,18 +506,118 @@ impl App {
     }
 }
 
-/// Last observed `(base_stamp, transcript_stamp)` read by `plugin_host::services::watch::fire_watched`.
+/// Allocation-free, zero-hash O(1) guard key covering every input hashed by
+/// [`plugin_watched_stamp`] so steady frames bypass hashing and `RefCell` borrows.
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct WatchedFastKey {
+    checkout: (u64, u64),
+    cells: [(u64, u64); 18],
+    theme_active: usize,
+    theme_gen: u64,
+    locale: usize,
+    servers: (u64, u64, u64, u64, u64),
+    updater_rev: u64,
+    plugin_epoch: u64,
+    store_gen: u64,
+    signal_epoch: u64,
+    composer: (u64, u64),
+    line_comments: (u64, u64),
+    timeline_anchor: u64,
+    custom_diff: u64,
+    flags: u8,
+}
+
+#[derive(Clone, Copy)]
+struct CachedWatchedStamp {
+    fast_key: WatchedFastKey,
+    signal_mask: u8,
+    base: u64,
+    transcript: (u64, u64),
+}
+
+/// Last observed `(base_stamp, transcript_stamp)` and fast-path guard read by
+/// `plugin_host::services::watch::fire_watched`.
 #[derive(Default)]
-struct PluginWatchedStamp(std::cell::Cell<Option<(u64, (u64, u64))>>);
+struct PluginWatchedStamp(std::cell::Cell<Option<CachedWatchedStamp>>);
 
 static PLUGIN_WATCHED_STAMP: Slot<PluginWatchedStamp> = Slot::new();
+
+fn capture_watched_fast_key(app: &App, signal_mask: u8) -> WatchedFastKey {
+    use crate::plugin_host::Half;
+    use rune::Tracked;
+    let stamp = |id: u64, ver: u64| (id, ver);
+    let slots = &app.kernel.slots;
+    let plugins = Tracked::untracked(&app.plugins);
+    let watch_focus = signal_mask & Half::SIG_COMPOSER_FOCUS != 0;
+    let composer = if signal_mask & (Half::SIG_COMPOSER_TEXT | Half::SIG_COMPOSER_FOCUS) != 0 {
+        stamp(Tracked::id(&app.composer), Tracked::version(&app.composer))
+    } else {
+        (0, 0)
+    };
+    let line_comments = if signal_mask & Half::SIG_COMMENTS != 0 {
+        stamp(slots.cell_id(&crate::line_comments::LINE_COMMENTS), slots.version(&crate::line_comments::LINE_COMMENTS))
+    } else {
+        (0, 0)
+    };
+    let timeline_anchor = if signal_mask & Half::SIG_TIMELINE_ACTIVE != 0 {
+        crate::plugin_host::services::timeline::active_anchor_stamp(app)
+    } else {
+        0
+    };
+    let custom_diff = if signal_mask & Half::SIG_CUSTOM_DIFF != 0 {
+        crate::plugin_host::native::custom_diff::watched_stamp(app)
+    } else {
+        0
+    };
+    let flags = u8::from(plugins.dark.get())
+        | (u8::from(plugins.window_blurred.get()) << 1)
+        | (u8::from(app.settings_open()) << 2)
+        | (u8::from(watch_focus && app.has_composer()) << 3)
+        | (u8::from(watch_focus && Tracked::untracked(&app.composer).focused) << 4);
+    WatchedFastKey {
+        checkout: (Tracked::id(app.checkout.tracked()), app.checkout.version()),
+        cells: [
+            stamp(Tracked::id(&app.sessions), Tracked::version(&app.sessions)),
+            stamp(Tracked::id(&app.projects), Tracked::version(&app.projects)),
+            stamp(Tracked::id(&app.running), Tracked::version(&app.running)),
+            stamp(Tracked::id(&app.inboxes), Tracked::version(&app.inboxes)),
+            stamp(Tracked::id(&app.context_windows), Tracked::version(&app.context_windows)),
+            stamp(Tracked::id(&app.route), Tracked::version(&app.route)),
+            stamp(Tracked::id(&app.tabs), Tracked::version(&app.tabs)),
+            stamp(Tracked::id(&app.workspace_panes.browser), Tracked::version(&app.workspace_panes.browser)),
+            stamp(slots.cell_id(&crate::review::REVIEW), slots.version(&crate::review::REVIEW)),
+            stamp(Tracked::id(&app.services.server_links), Tracked::version(&app.services.server_links)),
+            stamp(Tracked::id(&app.plugins), Tracked::version(&app.plugins)),
+            stamp(Tracked::id(&app.appearance_state.reduced_motion), Tracked::version(&app.appearance_state.reduced_motion)),
+            stamp(Tracked::id(&app.requests), Tracked::version(&app.requests)),
+            stamp(Tracked::id(&app.pending), Tracked::version(&app.pending)),
+            stamp(slots.cell_id(&crate::permission::PERMISSION_SENT), slots.version(&crate::permission::PERMISSION_SENT)),
+            stamp(slots.cell_id(&crate::plugin_host::services::app_meta::WINDOW_VISIBILITY), slots.version(&crate::plugin_host::services::app_meta::WINDOW_VISIBILITY)),
+            stamp(Tracked::id(&app.composer_ext.pickers.catalog), Tracked::version(&app.composer_ext.pickers.catalog)),
+            stamp(Tracked::id(&app.source), Tracked::version(&app.source)),
+        ],
+        theme_active: crate::themes::active(),
+        theme_gen: crate::themes::generation(),
+        locale: opencode_i18n::I18N.locale_untracked(),
+        servers: crate::plugin_host::services::servers_version_parts(app),
+        updater_rev: crate::updater::revision_untracked(app),
+        plugin_epoch: crate::plugin_host::epoch(),
+        store_gen: crate::plugin_host::services::store::generation(),
+        signal_epoch: crate::plugin_host::signal_epoch(),
+        composer,
+        line_comments,
+        timeline_anchor,
+        custom_diff,
+        flags,
+    }
+}
 
 /// Stamp of every host input watched by plugin signals (`plugin_host::services::watch`):
 /// `Sessions.Changed`, `Sessions.RoutedChanged`, `Browser.Changed`, `Models.Changed`,
 /// `Theme.Changed`, `I18n.Changed`, `App.LocaleChanged`, `Server.Connected`, `Servers.Changed`,
 /// `ctx.FocusChanged`, `Updater.StateChanged`, `editor.*.{Changed,FocusChanged}`,
 /// `Store.*.Changed`, `Diff.*.Changed`, and `Contracts.*.Changed`.
-fn plugin_watched_stamp(app: &App) -> u64 {
+fn plugin_watched_stamp(app: &App) -> (u64, u8) {
     use rune::Tracked;
     let stamp = |cell_id: u64, cell_ver: u64| (cell_id, cell_ver);
     let slots = &app.kernel.slots;
@@ -588,7 +699,7 @@ fn plugin_watched_stamp(app: &App) -> u64 {
     if mask & Half::SIG_CUSTOM_DIFF != 0 {
         crate::plugin_host::native::custom_diff::watched_stamp(app).hash(&mut h);
     }
-    h.finish()
+    (h.finish(), mask)
 }
 
 /// Kernel feature registration for the session side, split, and bottom panels engine.

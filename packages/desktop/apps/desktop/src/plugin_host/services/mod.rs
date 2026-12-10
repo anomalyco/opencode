@@ -171,6 +171,7 @@ pub fn make_signal(ctx: &mut HostCtx<'_>, vmx: &Rc<Vmx>, name: &str) -> JsResult
         .ok_or_else(|| JsError::runtime(format!("failed to pin host signal {name}")))?;
     vmx.half.signals.borrow_mut().insert(key, pin);
     vmx.half.note_signal(name);
+    crate::plugin_host::bump_signal_epoch();
     Ok(s)
 }
 
@@ -504,14 +505,21 @@ pub fn dep_version(app: &App, dep: &Dep) -> u64 {
     h.finish()
 }
 
+/// Component tuple backing [`servers_version`] for allocation-free equality checks.
+pub fn servers_version_parts(app: &App) -> (u64, u64, u64, u64, u64) {
+    (
+        super::server_sources::version(),
+        crate::servers::version(),
+        crate::servers::runtime::version(),
+        crate::servers::health::version(),
+        rune::Tracked::untracked(&app.plugins).shared.facts.health_version,
+    )
+}
+
 /// A number that changes with the listed servers and their health.
 pub fn servers_version(app: &App) -> u64 {
     let mut h = std::hash::DefaultHasher::new();
-    super::server_sources::version().hash(&mut h);
-    crate::servers::version().hash(&mut h);
-    crate::servers::runtime::version().hash(&mut h);
-    crate::servers::health::version().hash(&mut h);
-    rune::Tracked::untracked(&app.plugins).shared.facts.health_version.hash(&mut h);
+    servers_version_parts(app).hash(&mut h);
     h.finish()
 }
 

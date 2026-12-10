@@ -29,9 +29,12 @@ pub fn build(ctx: &mut HostCtx<'_>, vmx: &Rc<Vmx>, obj: Val) -> JsResult<()> {
             }),
             on_close: Rc::new(move |vm, id| {
                 let mut signals = v_close.half.signals.borrow_mut();
-                signals.remove(&(vm, format!("Askpass.{id}.Prompted")));
-                signals.remove(&(vm, format!("Askpass.{id}.Cleared")));
+                let removed = signals.remove(&(vm, format!("Askpass.{id}.Prompted"))).is_some()
+                    | signals.remove(&(vm, format!("Askpass.{id}.Cleared"))).is_some();
                 drop(signals);
+                if removed {
+                    crate::plugin_host::bump_signal_epoch();
+                }
                 v_close
                     .half
                     .held

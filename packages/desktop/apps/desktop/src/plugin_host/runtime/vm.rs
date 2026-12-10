@@ -113,6 +113,11 @@ fn setup(host: &mut Host<'_>, half: &Rc<Half>) -> JsResult<()> {
     let ctx = host.ctx();
     let script_signal = JsFn::pin(ctx, sig_val)
         .ok_or_else(|| JsError::runtime("script_signal is not callable"))?;
+    // Non-fatal: if installing the timer wrapper fails for any reason, mark this half's timers
+    // Unknown so quiescent polling fails closed without breaking plugin startup.
+    if install_timer_tracker(ctx, half).is_err() {
+        half.timers.borrow_mut().mark_unknown();
+    }
     let vmx = Rc::new(Vmx {
         half: half.clone(),
         vm: Cell::new(0),
@@ -121,6 +126,136 @@ fn setup(host: &mut Host<'_>, half: &Rc<Half>) -> JsResult<()> {
         warned: RefCell::default(),
     });
     ctx.set_user_data(vmx);
+    Ok(())
+}
+
+/// Wraps the VM's prelude timer entrypoints (`setTimeout`, `setInterval`, `clearTimeout`,
+/// `clearInterval`, `AbortSignal.timeout`, `task.defer`, `task.delay`, `task.wait`) via direct
+/// `HostCtx::{get_global,set_global}` bindings (never referencing `globalThis`, which PsychoScript
+/// excludes) so armed/cancelled timers update `half.timers` using the real elapsed clock.
+fn install_timer_tracker(ctx: &mut HostCtx<'_>, half: &Rc<Half>) -> JsResult<()> {
+    let orig_st = ctx.get_global("setTimeout").unwrap_or(Val::UNDEFINED);
+    let orig_si = ctx.get_global("setInterval").unwrap_or(Val::UNDEFINED);
+    let orig_ct = ctx.get_global("clearTimeout").unwrap_or(Val::UNDEFINED);
+    let orig_ci = ctx.get_global("clearInterval").unwrap_or(Val::UNDEFINED);
+    let task_obj = ctx.get_global("task").unwrap_or(Val::UNDEFINED);
+    let abort_sig = ctx.get_global("AbortSignal").unwrap_or(Val::UNDEFINED);
+    let note_half = Rc::clone(half);
+    let note = ctx.new_local_fn("__opencode_note_timer", move |ctx, args| {
+        let delay = args.get(0).as_f64().unwrap_or(0.0);
+        let raw_id = args.get(1).as_f64().unwrap_or(0.0);
+        let timer_id = (raw_id.is_finite() && raw_id >= 1.0).then_some(raw_id as u64);
+        let now = cx::with_app(super::poll_state::real_clock_now)
+            .unwrap_or_else(super::app_half::real_clock_now);
+        note_half.timers.borrow_mut().note(ctx.vm_id(), now, delay, timer_id);
+        super::poll_state::note_timer_armed(note_half.kind);
+        Ok(Val::UNDEFINED)
+    });
+    let cancel_half = Rc::clone(half);
+    let cancel = ctx.new_local_fn("__opencode_cancel_timer", move |ctx, args| {
+        let raw_id = args.get(0).as_f64().unwrap_or(0.0);
+        if raw_id.is_finite() && raw_id >= 1.0 {
+            cancel_half.timers.borrow_mut().cancel(ctx.vm_id(), raw_id as u64);
+        }
+        Ok(Val::UNDEFINED)
+    });
+    let wrap = opencode_plugin_runtime::chunk::eval(
+        ctx,
+        "=opencode.timers",
+        "return (function(origST, origSI, origCT, origCI, taskObj, abortSig, note, cancel) {
+          const MAX_MS = 2147483647;
+          const live = Object.create(null);
+          function wrapClear(orig) {
+            if (typeof orig !== 'function') return orig;
+            return function(id) {
+              const res = orig(id);
+              let n;
+              try { n = typeof id === 'number' ? id : Number(id); } catch (_) { n = NaN; }
+              if (n >= 1 && Number.isFinite(n)) {
+                delete live[n];
+                cancel(n);
+              }
+              return res;
+            };
+          }
+          const wrappedST = typeof origST === 'function' ? function(fn, ms, ...args) {
+            if (typeof fn !== 'function') return origST(fn, ms, ...args);
+            const n = ms === undefined ? 0 : +ms;
+            const d = n > 0 && n <= MAX_MS ? n / 1000 : 0;
+            const id = origST(fn, n, ...args);
+            note(d, id);
+            return id;
+          } : origST;
+          const wrappedSI = typeof origSI === 'function' ? function(fn, ms, ...args) {
+            if (typeof fn !== 'function') return origSI(fn, ms, ...args);
+            const n = ms === undefined ? 0 : +ms;
+            const d = n > 0 && n <= MAX_MS ? n / 1000 : 0;
+            let id = 0;
+            id = origSI(function(...a) {
+              try { return fn.apply(this, a); } finally { if (id > 0 && live[id]) note(d, id); }
+            }, n, ...args);
+            if (id > 0) {
+              live[id] = true;
+              note(d, id);
+            }
+            return id;
+          } : origSI;
+          if (abortSig && typeof abortSig.timeout === 'function') {
+            const origAT = abortSig.timeout;
+            abortSig.timeout = function(ms) {
+              const n = Number(ms);
+              const sig = origAT.call(this, n);
+              note(n / 1000, 0);
+              return sig;
+            };
+          }
+          if (taskObj) {
+            if (typeof taskObj.defer === 'function') {
+              const origDefer = taskObj.defer;
+              taskObj.defer = function(fn, ...args) {
+                const h = origDefer.call(this, fn, ...args);
+                note(0, 0);
+                return h;
+              };
+            }
+            if (typeof taskObj.delay === 'function') {
+              const origDelay = taskObj.delay;
+              taskObj.delay = function(sec, fn, ...args) {
+                const h = origDelay.call(this, sec, fn, ...args);
+                note(typeof sec === 'number' && sec > 0 ? sec : 0, 0);
+                return h;
+              };
+            }
+            if (typeof taskObj.wait === 'function') {
+              const origWait = taskObj.wait;
+              taskObj.wait = function(sec) {
+                const p = origWait.call(this, sec);
+                note(typeof sec === 'number' && sec > 0 ? sec : 0, 0);
+                return p;
+              };
+            }
+          }
+          return {
+            setTimeout: wrappedST,
+            setInterval: wrappedSI,
+            clearTimeout: wrapClear(origCT),
+            clearInterval: wrapClear(origCI),
+          };
+        });",
+    )?;
+    let wrapped = opencode_plugin_runtime::js::call_fn_val(
+        ctx,
+        wrap,
+        Val::UNDEFINED,
+        &[orig_st, orig_si, orig_ct, orig_ci, task_obj, abort_sig, note, cancel],
+    )?;
+    for key in ["setTimeout", "setInterval", "clearTimeout", "clearInterval"] {
+        if let Some(v) = ctx.obj_get_str(wrapped, key)
+            && ctx.is_fn(v)
+        {
+            ctx.set_global(key, v);
+        }
+    }
     Ok(())
 }
 

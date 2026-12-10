@@ -44,7 +44,17 @@ fn with<R>(f: impl FnOnce(&Editors) -> R) -> Option<R> {
 
 /// Makes field `index` of `plugin` if this window has none yet.
 pub fn ensure(plugin: &str, index: usize, initial: &str) {
-    with(|e| e.borrow_mut().entry((plugin.to_owned(), index)).or_insert_with(|| TextEdit::new(initial)).text.len());
+    let inserted = with(|e| match e.borrow_mut().entry((plugin.to_owned(), index)) {
+        std::collections::hash_map::Entry::Occupied(_) => false,
+        std::collections::hash_map::Entry::Vacant(slot) => {
+            slot.insert(TextEdit::new(initial));
+            true
+        }
+    })
+    .unwrap_or(false);
+    if inserted {
+        crate::plugin_host::bump_signal_epoch();
+    }
 }
 
 pub fn text(plugin: &str, index: usize) -> String {
@@ -76,19 +86,31 @@ pub fn set_text(plugin: &str, index: usize, text: &str) {
 }
 
 pub fn focus(plugin: &str, index: usize) {
-    with(|e| {
-        if let Some(edit) = e.borrow_mut().get_mut(&(plugin.to_owned(), index)) {
+    let changed = with(|e| {
+        e.borrow_mut().get_mut(&(plugin.to_owned(), index)).is_some_and(|edit| {
+            let was = edit.focused;
             edit.focused = true;
-        }
-    });
+            !was
+        })
+    })
+    .unwrap_or(false);
+    if changed {
+        crate::plugin_host::bump_signal_epoch();
+    }
 }
 
 pub fn blur(plugin: &str, index: usize) {
-    with(|e| {
-        if let Some(edit) = e.borrow_mut().get_mut(&(plugin.to_owned(), index)) {
+    let changed = with(|e| {
+        e.borrow_mut().get_mut(&(plugin.to_owned(), index)).is_some_and(|edit| {
+            let was = edit.focused;
             edit.focused = false;
-        }
-    });
+            was
+        })
+    })
+    .unwrap_or(false);
+    if changed {
+        crate::plugin_host::bump_signal_epoch();
+    }
 }
 
 pub fn select_all(plugin: &str, index: usize) {

@@ -214,11 +214,17 @@ pub trait SwitcherHost: opencode_kernel::AppEnv + opencode_kernel::AppFeedback +
 }
 
 /// The session search's pick (`SessionSearchState`): an archived session restores before it opens.
-#[derive(Clone, Debug, Default, PartialEq)]
+#[derive(Clone, Debug, Default)]
 pub(crate) enum Restore {
     #[default]
     Idle,
-    Restoring { session: String, due: f64 },
+    /// Waiting for the server to unarchive `session` before opening it, carrying any fallback
+    /// `SessionInfo` fetched into `loaded` so closing/shrinking `loaded` never loses it.
+    Restoring { session: String, due: f64, fallback: Option<Box<SessionInfo>> },
+    /// Dialog closed or timed out while an unarchive request for `session` was still in flight;
+    /// retains only that single fallback `SessionInfo` until `restore_replied` lands without
+    /// keeping `Switcher::needs_poll()` active.
+    Detached { session: String, fallback: Box<SessionInfo> },
 }
 
 /// A source's answer to the request that carried `attempt`; `Err` when it failed.
@@ -285,11 +291,11 @@ impl Switcher {
         matches!(self.phase, SwitcherPhase::Open { .. })
     }
 
-    /// True when the switcher is open or has a pending fixture find or archive-restore timer.
+    /// True when the switcher is open or has a pending fixture find or active archive-restore timer.
     pub fn needs_poll(&self) -> bool {
         self.is_open()
             || self.fixture_find.is_some()
-            || !matches!(self.restore, Restore::Idle)
+            || matches!(self.restore, Restore::Restoring { .. })
     }
 
     pub fn set_waker(&mut self, waker: Waker) {
@@ -347,7 +353,11 @@ impl Switcher {
         self.fixture_find = None;
         self.sessions = search::Source::default();
         self.files = search::Source::default();
-        self.restore = Restore::Idle;
+        self.restore = match std::mem::take(&mut self.restore) {
+            Restore::Restoring { session, fallback: Some(fallback), .. }
+            | Restore::Detached { session, fallback } => Restore::Detached { session, fallback },
+            Restore::Idle | Restore::Restoring { fallback: None, .. } => Restore::Idle,
+        };
     }
 }
 
@@ -439,8 +449,15 @@ pub fn close(host: &mut dyn SwitcherHost, restore: bool) {
         sw.phase = SwitcherPhase::Closed;
         sw.search.focused = false;
         sw.search.cancel_composition();
+        sw.active.clear();
+        sw.loaded.clear();
+        sw.loaded.shrink_to_fit();
+        *sw.order.get_mut() = order::Order::Fresh;
+        sw.shown = shown::Shown::default();
+        *sw.prefetched.get_mut() = None;
         sw.reset_searches();
         sw.remotes.clear();
+        sw.remotes.shrink_to_fit();
     }
     host.after_switcher_close(restore && restore_composer);
     host.on_overlay_closed(OVERLAY_ID);
@@ -472,7 +489,8 @@ pub fn run_action(host: &mut dyn SwitcherHost, action: Action, tx: &mut Tx) {
     // (`session-search-machine.ts`): the dialog waits for it.
     if let (true, Action::Session(id)) = (restore, &action) {
         let due = tx.clock() + RESTORE_TIMEOUT;
-        host.switcher_mut().restore = Restore::Restoring { session: id.clone(), due };
+        let fallback = host.switcher().loaded.iter().find(|s| s.id == *id).cloned().map(Box::new);
+        host.switcher_mut().restore = Restore::Restoring { session: id.clone(), due, fallback };
         tx.wake_at(due);
         let stage = host.is_stage();
         if !host.unarchive_session(id.clone()) || stage {
@@ -487,12 +505,16 @@ pub fn run_action(host: &mut dyn SwitcherHost, action: Action, tx: &mut Tx) {
         Action::Session(id) => found_message(host, id, &q),
         _ => None,
     };
-    close(host, false);
-    if let Action::Session(id) = &action
+    let pending_session = if let Action::Session(id) = &action
         && !restore
         && host.session(id).is_none()
-        && let Some(s) = host.switcher().loaded.iter().find(|s| s.id == *id).cloned()
     {
+        host.switcher().loaded.iter().find(|s| s.id == *id).cloned()
+    } else {
+        None
+    };
+    close(host, false);
+    if let Some(s) = pending_session {
         host.push_session(s);
     }
     match action {

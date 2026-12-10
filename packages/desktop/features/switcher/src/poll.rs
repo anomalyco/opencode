@@ -82,8 +82,8 @@ pub fn poll(host: &mut dyn SwitcherHost, tx: &mut Tx, local_answers: bool) -> bo
         return changed;
     }
     let restoring = match &host.switcher().restore {
-        Restore::Restoring { session, due } => Some((session.clone(), *due)),
-        Restore::Idle => None,
+        Restore::Restoring { session, due, .. } => Some((session.clone(), *due)),
+        Restore::Idle | Restore::Detached { .. } => None,
     };
     if let Some((session, due)) = restoring {
         if now + 1e-9 >= due {

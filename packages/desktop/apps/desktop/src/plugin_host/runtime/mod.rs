@@ -10,6 +10,7 @@ pub(crate) mod hot;
 pub(crate) mod lifecycle;
 pub(crate) mod memory;
 pub(crate) mod plugin;
+pub(crate) mod poll_state;
 pub(crate) mod precompile;
 mod redraw;
 pub mod sources;

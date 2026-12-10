@@ -104,6 +104,18 @@ impl Watcher {
         }
     }
 
+    /// Lock-free check for whether the watcher thread queued any reload event since the last `take`.
+    pub fn has_ready(&self) -> bool {
+        #[cfg(target_arch = "wasm32")]
+        {
+            false
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            self.has_ready.load(Ordering::Acquire)
+        }
+    }
+
     /// What the watcher's thread saw since the last call.
     pub fn take(&self) -> Vec<(usize, HotEvent)> {
         #[cfg(target_arch = "wasm32")]

@@ -61,7 +61,11 @@ fn estimate_file_diff_bytes(f: &FileDiff) -> usize { crate::code_view::diff::sta
 fn remove_signal(app: &App, plugin: &str, id: u64) {
     let Some(half) = app.plugins.half(plugin) else { return };
     let name = format!("Diff.custom.{id}.Changed");
+    let before = half.signals.borrow().len();
     half.signals.borrow_mut().retain(|(_, n), _| n != &name);
+    if half.signals.borrow().len() != before {
+        crate::plugin_host::bump_signal_epoch();
+    }
     half.recompute_signal_mask(half.adopted_vm.get());
     half.seen.borrow_mut().remove(&name);
 }
