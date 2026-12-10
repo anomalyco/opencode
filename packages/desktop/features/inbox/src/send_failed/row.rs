@@ -10,7 +10,7 @@ use opencode_kit::client::{Inline, Prompt};
 use opencode_kit::model::Attachment;
 use opencode_storage::chunk::blob_id;
 use opencode_storage::{OutboxAttachment, OutboxEntry, OutboxPut, OutboxRow, OutboxUpdate};
-use serde_json::{Value, json};
+use serde_json::Value;
 
 use super::machine::Phase;
 use super::{AfterCheck, Sent, State};
@@ -40,14 +40,25 @@ pub fn build(server: String, s: Sent) -> OutboxPut {
         })
         .collect();
     let prompt_json = s.prompt.as_ref().map(|p| {
+        if !p.files.iter().any(|f| f.inline.is_some()) {
+            return serde_json::to_string(p).unwrap_or_else(|_| "null".into());
+        }
         let mut v = serde_json::to_value(p).unwrap_or(Value::Null);
         for (file, input) in v["files"].as_array_mut().into_iter().flatten().zip(&p.files) {
             if let Some(inline) = &input.inline {
-                file["uri"] = json!(format!("blob:{}", blob(&inline.bytes)));
-                file["blobPrefix"] = json!(format!("data:{};base64,", inline.mime));
+                let id = blob(&inline.bytes);
+                let mut uri = String::with_capacity(5 + id.len());
+                uri.push_str("blob:");
+                uri.push_str(&id);
+                let mut prefix = String::with_capacity("data:;base64,".len() + inline.mime.len());
+                prefix.push_str("data:");
+                prefix.push_str(&inline.mime);
+                prefix.push_str(";base64,");
+                file["uri"] = Value::String(uri);
+                file["blobPrefix"] = Value::String(prefix);
             }
         }
-        v.to_string()
+        serde_json::to_string(&v).unwrap_or_else(|_| "null".into())
     });
     let text = |v: Result<String, serde_json::Error>| v.unwrap_or_else(|_| "null".into());
     let state = update(&s);
@@ -116,14 +127,18 @@ pub fn sent(entry: OutboxEntry) -> Sent {
             Attachment { mime: a.mime.clone(), name: a.name.clone(), bytes: data.unwrap_or_else(|| Arc::from([])), media: a.media.clone() }
         })
         .collect();
-    let prompt = row.prompt_json.as_deref().and_then(|t| serde_json::from_str::<Value>(t).ok()).and_then(|mut v| {
+    let prompt = row.prompt_json.as_deref().and_then(|t| {
+        if !t.contains("blob:") {
+            return serde_json::from_str::<Prompt>(t).ok();
+        }
+        let mut v = serde_json::from_str::<Value>(t).ok()?;
         let mut inline: Vec<Option<Inline>> = Vec::new();
         for file in v["files"].as_array_mut().into_iter().flatten() {
             let id = file["uri"].as_str().and_then(|u| u.strip_prefix("blob:")).map(str::to_owned);
             let mime = file["blobPrefix"].as_str().and_then(|p| p.strip_prefix("data:")).and_then(|p| p.strip_suffix(";base64,")).map(str::to_owned);
             inline.push(match (id, mime) {
                 (Some(id), Some(mime)) => {
-                    file["uri"] = json!("");
+                    file["uri"] = Value::String(String::new());
                     match bytes(&id) {
                         Some(bytes) => Some(Inline { mime, bytes }),
                         None => {

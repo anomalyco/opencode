@@ -1,6 +1,7 @@
 //! Live target inspection (`inspect: true` & pre/post-execution `command.target` verification),
 //! fail-closed `frameID` + `contextId`-pinned JavaScript `evaluate`, and deadline-safe `wait`.
 
+use std::fmt::Write as _;
 use std::time::Duration;
 
 use browser_pane::policy::{extension_origin, extension_page_refusal, matches_url};
@@ -118,14 +119,21 @@ pub(super) fn compute_target(
         };
         TargetMeta { resources, key }
     } else if ty == "heap.compare" || cmd.action.get("fileID").and_then(Value::as_str).is_some() {
-        let fids: Vec<&str> = if ty == "heap.compare" {
-            ["before", "after"].into_iter().map(|k| cmd.action.get(k).and_then(Value::as_str).unwrap_or("")).collect()
+        let (fids_buf, fids_len) = if ty == "heap.compare" {
+            (
+                [
+                    cmd.action.get("before").and_then(Value::as_str).unwrap_or(""),
+                    cmd.action.get("after").and_then(Value::as_str).unwrap_or(""),
+                ],
+                2,
+            )
         } else {
-            vec![cmd.action.get("fileID").and_then(Value::as_str).unwrap_or("")]
+            ([cmd.action.get("fileID").and_then(Value::as_str).unwrap_or(""), ""], 1)
         };
+        let fids = &fids_buf[..fids_len];
         let mut resources = Vec::new();
-        for fid in &fids {
-            if let Some(c) = att.captures.get(&host_id).and_then(|l| l.iter().find(|c| c.id == *fid)) {
+        for &fid in fids {
+            if let Some(c) = att.captures.get(&host_id).and_then(|l| l.iter().find(|c| c.id == fid)) {
                 resources.extend(c.resources.iter().cloned());
             } else {
                 resources.extend(att.download_resources(app, host_id, fid).map_err(op_fail)?);
@@ -169,7 +177,17 @@ pub(super) fn compute_target(
                 .ok_or_else(|| op_fail("The ref's frame is no longer tracked. Take a fresh snapshot and retry."))?;
             resources.push(url);
         }
-        TargetMeta { resources, key: format!("refs:{generation}:{}", refs.join(",")) }
+        let mut key = String::with_capacity(
+            "refs::".len() + 20 + refs.iter().map(|r| r.len() + 1).sum::<usize>(),
+        );
+        write!(key, "refs:{generation}:").ok();
+        for (i, r) in refs.iter().enumerate() {
+            if i > 0 {
+                key.push(',');
+            }
+            key.push_str(r);
+        }
+        TargetMeta { resources, key }
     } else if let Some(fid) = cmd.action.get("frameID").and_then(Value::as_str) {
         let frames = att.frames.get(&host_id).ok_or_else(|| {
             op_fail("Frame state unavailable for this tab. Call browser.frames({tabID}) and retry.")
@@ -281,7 +299,7 @@ pub(super) fn step_live_frame_refresh(
                         .get(&host_id)
                         .is_some_and(|f| f.frame_sessions.values().any(|v| v == s))
                 });
-                if sid.is_none() || still_active_oopif || msg.to_ascii_lowercase().contains("extension") {
+                if sid.is_none() || still_active_oopif || contains_ascii_ignore_case(&msg, b"extension") {
                     fatal_err = Some(msg);
                 }
             }
@@ -591,7 +609,11 @@ fn eval_result_to_outcome(
         .and_then(|r| r.get("value"))
         .cloned()
         .unwrap_or(Value::Null);
-    let encoded_len = serde_json::to_string(&result_val).map_or(usize::MAX, |s| s.len());
+    let mut counter = ByteCounter::default();
+    let encoded_len = match serde_json::to_writer(&mut counter, &result_val) {
+        Ok(()) => counter.0,
+        Err(_) => usize::MAX,
+    };
     if encoded_len > MAX_EVAL_JSON_CHARS {
         return op_fail(format!(
             "browser.evaluate result ({encoded_len} chars) exceeds the {MAX_EVAL_JSON_CHARS} character limit. Return a smaller summary or slice."
@@ -673,12 +695,52 @@ pub(super) fn step_wait(
         }
     }
     if now >= st.next_poll {
-        let needle = serde_json::to_string(st.text.as_deref().unwrap_or("")).unwrap_or_else(|_| "\"\"".into());
-        let expr = format!("document.body?.innerText.includes({needle}) ?? false");
+        let text = st.text.as_deref().unwrap_or("");
+        let mut expr = String::with_capacity(
+            "document.body?.innerText.includes(\"\") ?? false".len() + text.len(),
+        );
+        expr.push_str("document.body?.innerText.includes(");
+        if serde_json::to_writer(Utf8Writer(&mut expr), text).is_err() {
+            expr.push_str("\"\"");
+        }
+        expr.push_str(") ?? false");
         if let Ok(req) = send_eval_cdp(app, st.host_id, &expr, false, st.context_id, st.cdp_session.clone()) {
             st.cdp_req = Some(req);
         }
         st.next_poll = next_poll;
     }
     None
+}
+
+#[derive(Default)]
+struct ByteCounter(usize);
+
+impl std::io::Write for ByteCounter {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        self.0 = self.0.saturating_add(buf.len());
+        Ok(buf.len())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+struct Utf8Writer<'a>(&'a mut String);
+
+impl std::io::Write for Utf8Writer<'_> {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        let s = std::str::from_utf8(buf)
+            .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e))?;
+        self.0.push_str(s);
+        Ok(buf.len())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+fn contains_ascii_ignore_case(haystack: &str, needle: &[u8]) -> bool {
+    haystack.as_bytes().windows(needle.len()).any(|w| w.eq_ignore_ascii_case(needle))
 }

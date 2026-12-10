@@ -55,36 +55,39 @@ impl InputGuard {
     }
 }
 
+fn is_prompt_char_allowed(c: char) -> bool {
+    !matches!(
+        c as u32,
+        0x00..=0x08
+            | 0x0b..=0x1f
+            | 0x7f..=0x9f
+            | 0x061c
+            | 0x200e
+            | 0x200f
+            | 0x202a..=0x202e
+            | 0x2066..=0x2069
+            | 0xfeff
+    )
+}
+
 /// Strips control and bidirectional reordering characters and bounds length (`prompt-machine.ts`).
 pub fn sanitize_prompt_text(text: &str, max: usize) -> String {
-    text.chars()
-        .filter(|&c| {
-            let n = c as u32;
-            !matches!(
-                n,
-                0x00..=0x08
-                    | 0x0b..=0x1f
-                    | 0x7f..=0x9f
-                    | 0x061c
-                    | 0x200e
-                    | 0x200f
-                    | 0x202a..=0x202e
-                    | 0x2066..=0x2069
-                    | 0xfeff
-            )
-        })
-        .take(max)
-        .collect()
+    text.chars().filter(|&c| is_prompt_char_allowed(c)).take(max).collect()
 }
 
 /// Single-line sanitization for auth realms, hostnames, and origins (also strips `\n`/`\r`).
 pub fn sanitize_single_line_prompt(text: &str, max: usize) -> String {
-    sanitize_prompt_text(text, max)
-        .chars()
-        .map(|c| if c == '\n' || c == '\r' || c == '\t' { ' ' } else { c })
-        .collect::<String>()
-        .trim()
-        .to_owned()
+    let mut out = String::with_capacity(text.len().min(max.saturating_mul(4)));
+    for c in text.chars().filter(|&c| is_prompt_char_allowed(c)).take(max) {
+        out.push(if matches!(c, '\n' | '\r' | '\t') { ' ' } else { c });
+    }
+    let end = out.trim_end().len();
+    out.truncate(end);
+    let start = out.len() - out.trim_start().len();
+    if start > 0 {
+        out.drain(..start);
+    }
+    out
 }
 
 /// Saved per-site permission decision (`site-permissions.ts` `SiteDecision`).
@@ -125,11 +128,22 @@ pub fn trustworthy_origin(origin: &str) -> bool {
     } else {
         norm_rest.split(':').next().unwrap_or(norm_rest)
     };
-    let lower = host.to_ascii_lowercase();
-    lower == "localhost"
-        || (lower.ends_with(".localhost") && lower.len() > ".localhost".len() && !lower.starts_with('.'))
-        || lower == "[::1]"
-        || is_ipv4_loopback(&lower)
+    const LOCALHOST_SUFFIX: &[u8] = b".localhost";
+    host.eq_ignore_ascii_case("localhost")
+        || (host.len() > LOCALHOST_SUFFIX.len()
+            && !host.starts_with('.')
+            && host.as_bytes()[host.len() - LOCALHOST_SUFFIX.len()..]
+                .eq_ignore_ascii_case(LOCALHOST_SUFFIX))
+        || host == "[::1]"
+        || is_ipv4_loopback(host)
+}
+
+fn is_preview_origin(origin: &str) -> bool {
+    const PREVIEW_SCHEME: &[u8] = b"oc-preview:";
+    origin
+        .as_bytes()
+        .get(..PREVIEW_SCHEME.len())
+        .is_some_and(|prefix| prefix.eq_ignore_ascii_case(PREVIEW_SCHEME))
 }
 
 fn is_ipv4_loopback(host: &str) -> bool {
@@ -297,7 +311,7 @@ impl SitePermissions {
     }
 
     pub fn set(&mut self, origin: String, permission: PermissionKind, setting: SiteSetting) {
-        if origin.is_empty() || origin.to_ascii_lowercase().starts_with("oc-preview:") || !trustworthy_origin(&origin) {
+        if origin.is_empty() || is_preview_origin(&origin) || !trustworthy_origin(&origin) {
             return;
         }
         if let Some(existing) = self
@@ -327,7 +341,7 @@ impl SitePermissions {
         permission: PermissionKind,
         setting: SiteSetting,
     ) {
-        if origin.is_empty() || origin.to_ascii_lowercase().starts_with("oc-preview:") || !trustworthy_origin(&origin) {
+        if origin.is_empty() || is_preview_origin(&origin) || !trustworthy_origin(&origin) {
             return;
         }
         match scope {
@@ -411,8 +425,12 @@ pub(crate) fn scrub_chromium_preferences_for_older_engine(
     if !meta.is_file() || meta.file_type().is_symlink() {
         return;
     }
-    let Ok(raw) = std::fs::read_to_string(&prefs_path) else { return };
-    let Ok(mut root) = serde_json::from_str::<serde_json::Value>(&raw) else { return };
+    let Some(mut root) = std::fs::read_to_string(&prefs_path)
+        .ok()
+        .and_then(|raw| serde_json::from_str::<serde_json::Value>(&raw).ok())
+    else {
+        return;
+    };
     let Some(exceptions) = root
         .get_mut("profile")
         .and_then(|v| v.get_mut("content_settings"))
@@ -462,10 +480,14 @@ pub(crate) fn scrub_chromium_preferences_for_older_engine(
     if !dirty {
         return;
     }
-    let Ok(updated) = serde_json::to_vec(&root) else { return };
     let seq = PREFS_SCRUB_SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     let tmp = prefs_path.with_file_name(format!("Preferences.tmp-{}-{seq}", std::process::id()));
-    if std::fs::write(&tmp, &updated).is_err() || std::fs::rename(&tmp, &prefs_path).is_err() {
+    let wrote = std::fs::File::create(&tmp).and_then(|file| {
+        let mut writer = std::io::BufWriter::new(file);
+        serde_json::to_writer(&mut writer, &root).map_err(std::io::Error::other)?;
+        std::io::Write::flush(&mut writer)
+    });
+    if wrote.is_err() || std::fs::rename(&tmp, &prefs_path).is_err() {
         let _ = std::fs::remove_file(&tmp);
     }
 }

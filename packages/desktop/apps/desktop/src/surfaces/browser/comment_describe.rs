@@ -3,6 +3,8 @@
 //! so the floating spotlight and comment editor match official `packages/gui-plugins/src/browser/`
 //! even when the engine's `PickedElement` carries placeholder `node#N` metadata and a zero rect.
 
+use std::fmt::Write as _;
+
 use browser_pane::PickedElement;
 use opencode_kit::model::NoteComment;
 use serde_json::{Value, json};
@@ -250,6 +252,29 @@ pub fn element_note(tab_id: u64, url: &str, element: &PickedElement, live: bool,
     }
 }
 
+struct FmtWriter<'a, 'b>(&'a mut std::fmt::Formatter<'b>);
+
+impl std::io::Write for FmtWriter<'_, '_> {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        let s = std::str::from_utf8(buf)
+            .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e))?;
+        self.0.write_str(s).map_err(std::io::Error::other)?;
+        Ok(buf.len())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+struct JsonStr<'a>(&'a str);
+
+impl std::fmt::Display for JsonStr<'_> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        serde_json::to_writer(FmtWriter(f), self.0).map_err(|_| std::fmt::Error)
+    }
+}
+
 pub fn page_note(tab_id: u64, url: &str, title: &str, comment: &str) -> NoteComment {
     let host = url
         .split("://")
@@ -263,18 +288,23 @@ pub fn page_note(tab_id: u64, url: &str, title: &str, comment: &str) -> NoteComm
     } else {
         url.to_owned()
     };
-    let titled = if title.is_empty() {
-        String::new()
-    } else {
-        format!(" titled {}", serde_json::to_string(title).unwrap_or_default())
-    };
+    let mut subject = String::with_capacity(
+        "the page in browser tab  at ".len()
+            + 20
+            + url.len()
+            + if title.is_empty() { 0 } else { " titled \"\"".len() + title.len() },
+    );
+    write!(subject, "the page in browser tab {tab_id} at {url}").ok();
+    if !title.is_empty() {
+        write!(subject, " titled {}", JsonStr(title)).ok();
+    }
     NoteComment {
         origin: "browser".into(),
         label,
         title: None,
         subtitle: None,
         icon: Some("globe".into()),
-        subject: format!("the page in browser tab {tab_id} at {url}{titled}"),
+        subject,
         comment: comment.to_owned(),
         href: Some(tab_id.to_string()),
         live_subject: None,
@@ -283,35 +313,52 @@ pub fn page_note(tab_id: u64, url: &str, title: &str, comment: &str) -> NoteComm
 }
 
 fn format_element_subject(tab_id: u64, url: &str, el: &PickedElement, eref: Option<&str>) -> String {
-    let mut details: Vec<String> = Vec::new();
+    let mut out = String::with_capacity(64 + el.label.len() + url.len() + el.selector.len());
+    write!(out, "the {} element in browser tab {tab_id} at {url}", JsonStr(&el.label)).ok();
+    let mut has_detail = false;
+    let mut push_sep = |out: &mut String| {
+        if has_detail {
+            out.push_str("; ");
+        } else {
+            out.push_str(" (");
+            has_detail = true;
+        }
+    };
     if let Some(role) = el.role.as_deref().filter(|s| !s.is_empty()) {
-        details.push(format!("role {role}"));
+        push_sep(&mut out);
+        out.push_str("role ");
+        out.push_str(role);
     }
     if let Some(name) = el.name.as_deref().filter(|s| !s.is_empty()) {
-        details.push(format!("accessible name {}", serde_json::to_string(name).unwrap_or_default()));
+        push_sep(&mut out);
+        write!(out, "accessible name {}", JsonStr(name)).ok();
     }
     if let Some(txt) = el.text.as_deref().filter(|s| !s.is_empty() && Some(*s) != el.name.as_deref()) {
-        let short: String = txt.chars().take(80).collect();
-        details.push(format!("text {}", serde_json::to_string(&short).unwrap_or_default()));
+        let short = match txt.char_indices().nth(80) {
+            Some((idx, _)) => &txt[..idx],
+            None => txt,
+        };
+        push_sep(&mut out);
+        write!(out, "text {}", JsonStr(short)).ok();
     }
     if !el.selector.is_empty() {
-        let shadow = if el.selector.contains(" >>> ") {
-            " (\">>>\" enters a shadow root)"
-        } else {
-            ""
-        };
-        details.push(format!("selector {}{shadow}", serde_json::to_string(&el.selector).unwrap_or_default()));
+        push_sep(&mut out);
+        write!(out, "selector {}", JsonStr(&el.selector)).ok();
+        if el.selector.contains(" >>> ") {
+            out.push_str(" (\">>>\" enters a shadow root)");
+        }
     }
     if let Some(r) = eref {
         let trimmed = r.strip_prefix('@').unwrap_or(r);
-        details.push(format!(
-            "browser ref @{trimmed}, usable as ref in any browser tool including browser.evaluate until the page navigates"
-        ));
+        push_sep(&mut out);
+        out.push_str("browser ref @");
+        out.push_str(trimmed);
+        out.push_str(
+            ", usable as ref in any browser tool including browser.evaluate until the page navigates",
+        );
     }
-    let label_q = serde_json::to_string(&el.label).unwrap_or_else(|_| "\"element\"".into());
-    if details.is_empty() {
-        format!("the {label_q} element in browser tab {tab_id} at {url}")
-    } else {
-        format!("the {label_q} element in browser tab {tab_id} at {url} ({})", details.join("; "))
+    if has_detail {
+        out.push(')');
     }
+    out
 }
