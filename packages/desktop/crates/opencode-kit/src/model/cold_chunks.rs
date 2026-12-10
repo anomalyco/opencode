@@ -186,7 +186,11 @@ impl Packing {
                 Self::Hot => PackEffect::None,
                 Self::Tiered { cold } => {
                     let Some(chunk) = cold.pop() else { *self = Self::Hot; return PackEffect::None; };
-                    if cold.is_empty() { *self = Self::Hot; }
+                    if cold.is_empty() {
+                        *self = Self::Hot;
+                    } else if cold.capacity() > cold.len().saturating_mul(2).saturating_add(8) {
+                        cold.shrink_to(cold.len().saturating_add(4));
+                    }
                     PackEffect::Released(vec![chunk])
                 }
             },
@@ -200,7 +204,11 @@ impl Packing {
                 }
                 Self::Tiered { cold } => {
                     let taken: Vec<ColdChunk> = cold.drain(idx..).collect();
-                    if cold.is_empty() { *self = Self::Hot; }
+                    if cold.is_empty() {
+                        *self = Self::Hot;
+                    } else if cold.capacity() > cold.len().saturating_mul(2).saturating_add(8) {
+                        cold.shrink_to(cold.len().saturating_add(4));
+                    }
                     PackEffect::Released(taken)
                 }
             },
@@ -287,6 +295,13 @@ impl Transcript {
         out
     }
 
+    /// Returns the largest `Message::User`-aligned prefix end `avail` in `1..=raw_avail` leaving
+    /// at least `keep_tail.max(1)` hot messages uncompressed at the tail.
+    pub fn packable_turn_prefix(&self, keep_tail: usize) -> Option<usize> {
+        let raw_avail = self.messages.len().saturating_sub(keep_tail.max(1)).min(usize::from(u16::MAX));
+        (1..=raw_avail).rev().find(|&i| matches!(self.messages[i], Message::User { .. }))
+    }
+
     /// Packs **at most one** `~64 KiB` chunk of **complete turns** from the oldest end of
     /// `self.messages`, snapping every cut strictly to a `Message::User` boundary so a turn is
     /// never split across cold/hot and the entire newest turn plus at least `keep_tail` hot
@@ -294,9 +309,13 @@ impl Transcript {
     ///
     /// Returns `true` if a chunk was packed (shifting `self.messages` indices from `0`).
     pub fn pack_older_one_chunk(&mut self, keep_tail: usize) -> bool {
-        let raw_avail = self.messages.len().saturating_sub(keep_tail.max(1)).min(usize::from(u16::MAX));
-        // Snap `avail` to a `Message::User` boundary so `self.messages[avail]` opens a turn.
-        let Some(avail) = (1..=raw_avail).rev().find(|&i| matches!(self.messages[i], Message::User { .. })) else {
+        self.pack_older_one_chunk_with_cushion(keep_tail, 0)
+    }
+
+    /// Like [`Self::pack_older_one_chunk`], keeping `slack_cushion` spare slots in `self.messages`
+    /// when shrinking post-pack capacity (`0` for idle background tabs, small cushion for active).
+    pub fn pack_older_one_chunk_with_cushion(&mut self, keep_tail: usize, slack_cushion: usize) -> bool {
+        let Some(avail) = self.packable_turn_prefix(keep_tail) else {
             return false;
         };
         let (count, raw) = encode_turns_prefix(&self.messages[..avail]);
@@ -330,7 +349,7 @@ impl Transcript {
         self.cold.step(PackEvent::PushChunk(chunk));
         self.append_proofs.step(super::transcript::AppendEvent::InvalidateMessages(&self.messages[..count]));
         self.messages.drain(..count);
-        if self.messages.capacity() > self.messages.len().saturating_add(32) { self.messages.shrink_to_fit(); }
+        super::transcript::shrink_messages_slack(&mut self.messages, slack_cushion);
         true
     }
 

@@ -6,6 +6,7 @@ use std::collections::{HashMap, VecDeque};
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use opencode_kit::model::Transcript;
+use rune::time::Instant;
 use serde_json::Value;
 
 use super::child_summary::{ChildStampCache, EventPreCheck, SummaryImpact};
@@ -170,6 +171,10 @@ pub(crate) struct TranscriptEdits {
     sessions: HashMap<String, SessionEditLog>,
     map_ring: VecDeque<MapEditSpan>,
     pub(super) stamp_cache: RefCell<ChildStampCache>,
+    /// Monotonic counter bumped whenever any accounted write unpacks cold transcript chunks.
+    unpack_seq: u64,
+    /// Pending per-session unpack timestamps drained by `cold_pack::Driver` into unpack grace.
+    unpacked_at: HashMap<String, Instant>,
 }
 
 impl TranscriptEdits {
@@ -187,6 +192,9 @@ impl TranscriptEdits {
                 if let Ok(mut cache) = self.stamp_cache.try_borrow_mut() {
                     cache.clear_children();
                 }
+            }
+            if self.cell != cell {
+                self.unpacked_at.clear();
             }
             self.cell = cell;
             self.map_covered_from = before;
@@ -228,7 +236,11 @@ impl TranscriptEdits {
         let rows = &mut **map;
         self.sync_before_write(cell, before);
         let t = rows.get_mut(id)?;
+        let cold_before = t.cold_chunks().len();
         let (dirty, out) = f(t);
+        if t.cold_chunks().len() < cold_before {
+            self.note_unpacked(id);
+        }
         if let Some(at) = dirty {
             self.touched_with(id, at, SummaryImpact::From(at));
         }
@@ -255,7 +267,11 @@ impl TranscriptEdits {
         self.sync_before_write(cell, before);
         let t = rows.get_mut(id)?;
         let pre = EventPreCheck::before(ty, data, t);
+        let cold_before = t.cold_chunks().len();
         let (dirty, out) = f(t);
+        if t.cold_chunks().len() < cold_before {
+            self.note_unpacked(id);
+        }
         let summary_changed = if let Some(at) = dirty {
             let impact = pre.after(ty, data, dirty, t);
             self.touched_with(id, at, impact);
@@ -291,7 +307,11 @@ impl TranscriptEdits {
         let t = rows
             .entry(id.to_owned())
             .or_insert_with(|| Transcript::new(id.to_owned(), Vec::new()));
+        let cold_before = t.cold_chunks().len();
         let (dirty, out) = f(t, first);
+        if t.cold_chunks().len() < cold_before {
+            self.note_unpacked(id);
+        }
         if first {
             self.touched_with(id, 0, SummaryImpact::From(0));
         } else if let Some(at) = dirty {
@@ -310,6 +330,7 @@ impl TranscriptEdits {
         self.sync_before_write(cell, before);
         let removed = rows.remove(id);
         self.sessions.remove(id);
+        self.unpacked_at.remove(id);
         if let Ok(mut cache) = self.stamp_cache.try_borrow_mut() {
             cache.forget_child(id);
         }
@@ -530,7 +551,37 @@ impl TranscriptEdits {
             .saturating_mul(size_of::<MapEditSpan>())
             .saturating_add(self.map_ring.iter().fold(0usize, |a, s| a.saturating_add(s.session.capacity())));
         let cache_bytes = self.stamp_cache.try_borrow().map_or(0, |c| c.estimated_bytes());
-        sessions_bytes.saturating_add(ring_bytes).saturating_add(cache_bytes)
+        let unpack_bytes = self
+            .unpacked_at
+            .capacity()
+            .saturating_mul(size_of::<String>() + size_of::<Instant>() + 1)
+            .saturating_add(
+                self.unpacked_at.keys().fold(0usize, |a, k| a.saturating_add(k.capacity())),
+            );
+        sessions_bytes
+            .saturating_add(ring_bytes)
+            .saturating_add(cache_bytes)
+            .saturating_add(unpack_bytes)
+    }
+
+    fn note_unpacked(&mut self, id: &str) {
+        self.unpack_seq = self.unpack_seq.wrapping_add(1);
+        self.unpacked_at.insert(id.to_owned(), Instant::now());
+    }
+
+    /// Monotonic counter advanced whenever any accounted write unpacks cold transcript chunks.
+    pub(crate) fn unpack_seq(&self) -> u64 {
+        self.unpack_seq
+    }
+
+    /// Pending unpack timestamp for `id`, if unpacked since the last `cold_pack` poll drained it.
+    pub(crate) fn unpacked_at(&self, id: &str) -> Option<Instant> {
+        self.unpacked_at.get(id).copied()
+    }
+
+    /// Drains pending per-session unpack timestamps into `cold_pack::Driver`.
+    pub(crate) fn take_unpacked(&mut self) -> HashMap<String, Instant> {
+        std::mem::take(&mut self.unpacked_at)
     }
 }
 
