@@ -16,3 +16,8 @@ export function foldSettings(entries: readonly Entry[], id: string, initial: Pro
     .filter((entry): entry is Document => entry.type === "document")
     .reduce((settings, entry) => Provider.mergeOverlay(settings, entry.info.providers?.[id]?.settings), initial)
 }
+
+/** The provider's configured `settings.apiKey`, when it is a non-empty string. */
+export function configuredAPIKey(settings: Provider.Settings | undefined) {
+  return typeof settings?.apiKey === "string" && settings.apiKey !== "" ? settings.apiKey : undefined
+}

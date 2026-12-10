@@ -1,8 +1,11 @@
 import { Agent } from "@opencode/core/agent"
 import { Bus } from "@opencode/core/bus"
 import { Config } from "@opencode/core/config"
+import { ConfigIdentityPlugin } from "@opencode/core/config/plugin/identity"
 import { ConfigProviderPlugin } from "@opencode/core/config/plugin/provider"
 import { Credential } from "@opencode/core/credential"
+import { Flag } from "@opencode/core/flag"
+import { Identity } from "@opencode/core/identity"
 import { Integration } from "@opencode/core/integration"
 import { Model } from "@opencode/core/model"
 import { Plugin } from "@opencode/core/plugin"
@@ -16,13 +19,18 @@ import { define } from "@opencode/plugin/effect/plugin"
 import { Document, Event, Info } from "@opencode/schema/config"
 import { describe, expect } from "bun:test"
 import { Effect, Schema } from "effect"
+import { TestClock } from "effect/testing"
 import { withEnv } from "../fixture/env"
-import { drain } from "../lib/clock"
+import { advance, drain } from "../lib/clock"
 import { eventually } from "../lib/eventually"
 import { testEffect } from "../lib/effect"
-import { PluginTestLayer } from "./fixture"
+import { makePluginTestLayer, PluginTestLayer } from "./fixture"
 
 const it = testEffect(PluginTestLayer)
+// The identity plugin reads the identities flag as the app started with it, not from each test's config.
+const withIdentities = testEffect(
+  makePluginTestLayer(undefined, undefined, [Flag.node.replace(Flag.testLayer([], { overrides: "identities" }))]),
+)
 const providerID = Provider.ID.make("kong")
 const integrationID = Integration.ID.make("kong")
 const decode = Schema.decodeUnknownSync(Info)
@@ -110,25 +118,30 @@ const Catalog = define({
 })
 
 // The flag is off outside local and dev builds, so each test turns it on the way a user would.
-const configure = Effect.fn(function* (providers?: unknown, flag = true) {
+const configure = Effect.fn(function* (providers?: unknown, flag = true, extra: Record<string, unknown> = {}) {
   const config = yield* Config.Test
   yield* config.setEntries([
     new Document({
       type: "document",
-      info: decode({ experimental: { kong: flag }, ...(providers ? { providers } : {}) }),
+      info: decode({
+        ...extra,
+        experimental: { kong: flag, ...(extra.identities ? { identities: true } : {}) },
+        ...(providers ? { providers } : {}),
+      }),
     }),
   ])
 })
 
-const install = Effect.fn(function* (options?: { readonly config?: boolean }) {
+const install = Effect.fn(function* (options?: { readonly config?: boolean; readonly identities?: boolean }) {
   const plugin = yield* Plugin.Service
+  if (options?.identities) yield* ConfigIdentityPlugin.Plugin.effect(yield* PluginHost.make(plugin, "test"))
   yield* Catalog.effect(yield* PluginHost.make(plugin, "test"))
   yield* KongPlugin.effect(yield* PluginHost.make(plugin, "test"))
   // Built-in provider plugins activate before config's, as they do in the app.
   if (options?.config) yield* ConfigProviderPlugin.Plugin.effect(yield* PluginHost.make(plugin, "test"))
 })
 
-const connect = Effect.fn(function* (key: string, metadata: Record<string, string>) {
+const connect = Effect.fn(function* (key: string, metadata: Record<string, string> = {}) {
   const credentials = yield* Credential.Service
   yield* credentials.create({ integrationID, value: Credential.Key.make({ type: "key", key, metadata }) })
 })
@@ -177,7 +190,7 @@ describe("KongPlugin", () => {
     Effect.sync(() => expect(ProviderPlugins.map((item) => item.id)).toContain("opencode.provider.kong")),
   )
 
-  it.effect("offers an API key with the key-auth header and asks for the route only when nothing sets it", () =>
+  it.effect("asks only for the route URL and the key, and only for the key when something sets the route", () =>
     withEnv(unset, () =>
       Effect.gen(function* () {
         const kong = yield* gateway
@@ -186,26 +199,26 @@ describe("KongPlugin", () => {
         yield* configure()
         yield* install()
 
-        expect(yield* integrations.get(integrationID)).toMatchObject({
-          name: "Kong AI Gateway",
-          methods: [
-            {
-              type: "key",
-              label: "Kong API key",
-              form: [{ key: "baseURL", required: true }, { key: "keyHeader", default: "apikey" }, { key: "models" }],
-            },
-            { type: "env", names: ["KONG_API_KEY"] },
-          ],
-        })
+        expect((yield* integrations.get(integrationID))?.methods).toEqual([
+          {
+            type: "key",
+            label: "Kong API key",
+            form: [expect.objectContaining({ key: "baseURL", required: true })],
+          },
+          { type: "env", names: ["KONG_API_KEY"] },
+        ])
 
-        // Managed config that names the route and its models leaves only the key and its header to ask for.
-        yield* configure({ kong: { settings: { baseURL: kong.route }, models: { "gpt-test": {} } } })
+        // Managed config that names the route leaves only the key to ask for.
+        yield* configure({ kong: { settings: { baseURL: kong.route } } })
         yield* bus.publish(Event.Updated, {})
         const methods = yield* eventually(
           integrations.get(integrationID).pipe(Effect.map((integration) => integration?.methods ?? [])),
-          (list) => list[0]?.type === "key" && list[0].form?.length === 1,
+          (list) => list[0]?.type === "key" && list[0].form === undefined,
         )
-        expect(methods[0]).toMatchObject({ type: "key", form: [{ key: "keyHeader" }] })
+        expect(methods).toEqual([
+          { type: "key", label: "Kong API key" },
+          { type: "env", names: ["KONG_API_KEY"] },
+        ])
       }),
     ),
   )
@@ -218,7 +231,7 @@ describe("KongPlugin", () => {
         kong.state.key = { header: "apikey", value: "kong-key" }
         yield* configure()
         // Entered in /connect with a trailing slash.
-        yield* connect("kong-key", { baseURL: `${kong.route}/`, keyHeader: "apikey" })
+        yield* connect("kong-key", { baseURL: `${kong.route}/` })
         yield* install()
 
         const gpt = yield* model("gpt-test")
@@ -259,62 +272,29 @@ describe("KongPlugin", () => {
     ),
   )
 
-  it.effect("uses the models entered in /connect when the gateway lists none", () =>
-    withEnv(unset, () =>
-      Effect.gen(function* () {
-        const kong = yield* gateway
-        kong.state.models = { status: 404, body: { message: "no Route matched with those values" } }
-        yield* configure()
-        yield* connect("kong-key", { baseURL: kong.route, keyHeader: "X-API-Key", models: "gpt-test, house-model," })
-        yield* install()
-
-        expect(yield* model("gpt-test")).toMatchObject({ name: "GPT Test", limit: { context: 400_000 } })
-        expect(yield* modelIDs).toEqual(["gpt-test", "house-model"])
-        expect(kong.state.requests[0]?.headers.get("x-api-key")).toBe("kong-key")
-      }),
-    ),
-  )
-
-  it.effect("sends the key in the key-auth header and leaves other tokens alone", () =>
+  it.effect("sends the key in Kong's apikey header and leaves other tokens alone", () =>
     withEnv(unset, () =>
       Effect.gen(function* () {
         const kong = yield* gateway
         yield* configure()
-        yield* connect("kong-key", { baseURL: kong.route, keyHeader: "X-API-Key" })
+        yield* connect("kong-key", { baseURL: kong.route })
         yield* install()
         yield* model("gpt-test")
 
         const moved = yield* chatRequest({ authorization: "Bearer kong-key", "content-type": "application/json" })
-        expect(moved.get("x-api-key")).toBe("kong-key")
+        expect(moved.get("apikey")).toBe("kong-key")
         expect(moved.has("authorization")).toBe(false)
         expect(moved.get("content-type")).toBe("application/json")
 
         // A session that resolved its model before a switch to another key still sends the key it resolved.
-        yield* connect("second-key", { baseURL: kong.route, keyHeader: "apikey" })
-        const stale = yield* chatRequest({ authorization: "Bearer kong-key" })
-        expect(stale.get("x-api-key")).toBe("kong-key")
+        yield* connect("second-key", { baseURL: kong.route })
+        expect((yield* chatRequest({ authorization: "Bearer kong-key" })).get("apikey")).toBe("kong-key")
         expect((yield* chatRequest({ authorization: "Bearer second-key" })).get("apikey")).toBe("second-key")
 
         // A token from the provider's headers, such as a company sign-in, is not a saved key and stays.
         const kept = yield* chatRequest({ authorization: "Bearer company-token" })
         expect(kept.get("authorization")).toBe("Bearer company-token")
-        expect(kept.has("x-api-key")).toBe(false)
-      }),
-    ),
-  )
-
-  it.effect("keeps a Bearer key when the key header is Authorization", () =>
-    withEnv(unset, () =>
-      Effect.gen(function* () {
-        const kong = yield* gateway
-        kong.state.key = { header: "authorization", value: "Bearer kong-key" }
-        yield* configure()
-        yield* connect("kong-key", { baseURL: kong.route, keyHeader: "Authorization" })
-        yield* install()
-
-        yield* model("gpt-test")
-        const sent = yield* chatRequest({ authorization: "Bearer kong-key" })
-        expect(sent.get("authorization")).toBe("Bearer kong-key")
+        expect(kept.has("apikey")).toBe(false)
       }),
     ),
   )
@@ -363,7 +343,7 @@ describe("KongPlugin", () => {
     ),
   )
 
-  it.effect("connects from the environment", () =>
+  it.effect("connects from the environment from the first request", () =>
     Effect.gen(function* () {
       const kong = yield* gateway
       yield* withEnv({ KONG_BASE_URL: `${kong.route}/chat/completions`, KONG_API_KEY: "env-key" }, () =>
@@ -373,7 +353,9 @@ describe("KongPlugin", () => {
           yield* install()
 
           expect(yield* model("gpt-test")).toBeDefined()
+          // The env method is registered before the first discovery, so even that one sends the key.
           expect(kong.state.requests[0]?.path).toBe("/openai/models")
+          expect(kong.state.requests[0]?.headers.get("apikey")).toBe("env-key")
           expect((yield* chatRequest({ authorization: "Bearer env-key" })).get("apikey")).toBe("env-key")
         }),
       )
@@ -385,7 +367,7 @@ describe("KongPlugin", () => {
       Effect.gen(function* () {
         const kong = yield* gateway
         yield* configure()
-        yield* connect("kong-key", { baseURL: kong.route, keyHeader: "apikey" })
+        yield* connect("kong-key", { baseURL: kong.route })
         yield* install()
         yield* model("gpt-test")
 
@@ -410,6 +392,143 @@ describe("KongPlugin", () => {
           Response.json({ error: { message: "Incorrect API key provided" } }, { status: 401 }),
         )
         expect(upstream.body).toEqual({ error: { message: "Incorrect API key provided" } })
+      }),
+    ),
+  )
+
+  it.effect("authenticates the first discovery from config, before config's plugin applies it", () =>
+    withEnv(unset, () =>
+      Effect.gen(function* () {
+        const kong = yield* gateway
+        kong.state.key = { header: "apikey", value: "config-key" }
+        yield* configure({
+          kong: { settings: { baseURL: kong.route, apiKey: "config-key" }, headers: { "X-Team": "payments" } },
+        })
+        yield* install()
+
+        expect(yield* model("gpt-test")).toBeDefined()
+        expect(kong.state.requests[0]?.headers.get("apikey")).toBe("config-key")
+        expect(kong.state.requests[0]?.headers.get("x-team")).toBe("payments")
+        // Chat sends the configured key as a bearer token, which goes in the apikey header too.
+        expect((yield* chatRequest({ authorization: "Bearer config-key" })).get("apikey")).toBe("config-key")
+      }),
+    ),
+  )
+
+  it.effect("keeps the last model list while the gateway is unavailable", () =>
+    withEnv(unset, () =>
+      Effect.gen(function* () {
+        const kong = yield* gateway
+        yield* configure()
+        yield* connect("kong-key", { baseURL: kong.route })
+        yield* install()
+        yield* model("gpt-test")
+
+        kong.state.models = { status: 503, body: { message: "unavailable" } }
+        const before = kong.state.requests.length
+        yield* TestClock.adjust("10 minutes")
+        // The shared cache retries a 503 three times before keeping its last good value.
+        yield* advance(() => kong.state.requests.length - before >= 4)
+        yield* drain
+        expect(yield* modelIDs).toEqual(["anthropic/claude-test", "gpt-test", "house-model"])
+      }),
+    ),
+  )
+
+  it.live("authenticates discovery with the identity the provider names, as chat does", () =>
+    withEnv(unset, () =>
+      Effect.gen(function* () {
+        const kong = yield* gateway
+        kong.state.key = { header: "authorization", value: "Bearer corp-token" }
+        yield* configure(
+          {
+            kong: {
+              identity: "corp",
+              settings: { baseURL: kong.route },
+              headers: { "X-Tenant": "{identity:corp}" },
+            },
+          },
+          true,
+          {
+            identities: {
+              corp: {
+                type: "command",
+                name: "Corp SSO",
+                command: [process.execPath, "-e", "process.stdout.write('corp-token')"],
+              },
+            },
+          },
+        )
+        // Chat ignores a saved key once the provider names an identity, so discovery must too.
+        yield* connect("kong-key", { baseURL: kong.route })
+        yield* install()
+
+        expect(yield* model("gpt-test")).toBeDefined()
+        expect(kong.state.requests[0]?.headers.get("authorization")).toBe("Bearer corp-token")
+        expect(kong.state.requests[0]?.headers.get("x-tenant")).toBe("corp-token")
+        expect(kong.state.requests[0]?.headers.has("apikey")).toBe(false)
+      }),
+    ),
+  )
+
+  withIdentities.live("drops the discovered models while the provider's identity is signed out", () =>
+    withEnv(unset, () =>
+      Effect.gen(function* () {
+        const kong = yield* gateway
+        const credentials = yield* Credential.Service
+        const integrations = yield* Integration.Service
+        const identity = { issuer: "https://sso.corp.test", client_id: "opencode" }
+        kong.state.key = { header: "authorization", value: "Bearer corp-token" }
+        yield* configure(
+          {
+            kong: {
+              identity: "corp",
+              settings: { baseURL: kong.route },
+              models: { "team-model": { name: "Team model" } },
+            },
+          },
+          true,
+          { identities: { corp: { type: "oidc", name: "Corp SSO", ...identity } } },
+        )
+        const signedIn = credentials.create({
+          integrationID: Identity.integrationID("corp"),
+          value: Credential.OAuth.make({
+            type: "oauth",
+            methodID: Identity.METHOD,
+            access: "corp-token",
+            refresh: "corp-refresh",
+            expires: Date.now() + 3_600_000,
+            metadata: identity,
+          }),
+        })
+        const stored = yield* signedIn
+        yield* install({ config: true, identities: true })
+        expect(yield* model("gpt-test")).toBeDefined()
+
+        // Only the discovered models go; the one written in config stays.
+        yield* integrations.connection.remove(stored.id)
+        expect(yield* eventually(modelIDs, (ids) => ids.length === 1)).toEqual(["team-model"])
+
+        yield* signedIn
+        expect(yield* model("gpt-test")).toBeDefined()
+      }),
+    ),
+  )
+
+  withIdentities.effect("offers only the identity's sign-in in /connect when the provider names one", () =>
+    withEnv(unset, () =>
+      Effect.gen(function* () {
+        const kong = yield* gateway
+        const integrations = yield* Integration.Service
+        yield* configure({ kong: { identity: "corp", settings: { baseURL: kong.route } } }, true, {
+          identities: { corp: { type: "oidc", name: "Corp SSO", issuer: "https://sso.corp.test", client_id: "x" } },
+        })
+        yield* install({ config: true, identities: true })
+
+        expect(yield* integrations.get(integrationID)).toMatchObject({
+          name: "Kong AI Gateway",
+          methods: [{ type: "oauth", label: "Sign in with Corp SSO" }],
+        })
       }),
     ),
   )

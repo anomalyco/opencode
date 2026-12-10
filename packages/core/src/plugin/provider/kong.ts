@@ -4,9 +4,11 @@ import { Form } from "@opencode/schema/form"
 import { Effect, Option, Result, Schema, Stream } from "effect"
 import { HttpClient, HttpClientRequest, HttpClientResponse } from "effect/http"
 import { App } from "../../app.js"
+import { Bus } from "../../bus.js"
 import { Config } from "../../config.js"
 import { Credential } from "../../credential.js"
 import { Flag } from "../../flag.js"
+import { Identity } from "../../identity.js"
 import { Integration } from "../../integration.js"
 import { IntegrationConnection } from "../../integration/connection.js"
 import { Model } from "../../model.js"
@@ -14,7 +16,7 @@ import { Provider } from "../../provider.js"
 import { SharedCache } from "../../shared-cache.js"
 import { Variant } from "../../variant.js"
 import type { PluginInternal } from "../internal.js"
-import { foldSettings } from "./configured.js"
+import { configuredAPIKey, foldSettings } from "./configured.js"
 import { ProviderRefresh } from "./refresh.js"
 
 const providerID = Provider.ID.make("kong")
@@ -22,8 +24,9 @@ const integrationID = Integration.ID.make("kong")
 const modelPackage = "@opencode/ai/providers/openai-compatible"
 const keyEnv = ["KONG_API_KEY"]
 const baseURLEnv = "KONG_BASE_URL"
-// Kong's key-auth plugin reads the key from an `apikey` header unless the route's `key_names` name another.
-const defaultKeyHeader = "apikey"
+// Kong's key-auth plugin reads the key from an `apikey` header unless the route's `key_names` name another, which goes
+// in the provider's `headers` instead.
+const keyHeader = "apikey"
 // The catalogs of the providers Kong's AI Proxy plugins route to, in the order a bare model ID is looked up.
 const catalogs = [
   "openai",
@@ -58,13 +61,7 @@ const decodeRefusal = Schema.decodeUnknownOption(
 // What AI Proxy answers for a body over its max_request_body_size, which a coding agent's first prompt exceeds on Kong
 // versions that default it to 8 KB.
 const unreadBody = "request body doesn't contain valid prompts"
-const decodeMetadata = Schema.decodeUnknownOption(
-  Schema.Struct({
-    baseURL: Schema.optional(Schema.String),
-    keyHeader: Schema.optional(Schema.String),
-    models: Schema.optional(Schema.String),
-  }),
-)
+const decodeMetadata = Schema.decodeUnknownOption(Schema.Struct({ baseURL: Schema.optional(Schema.String) }))
 
 const baseURLField = Form.StringField.make({
   type: "string",
@@ -75,96 +72,139 @@ const baseURLField = Form.StringField.make({
   pattern: "^https?://\\S+$",
   required: true,
 })
-const keyHeaderField = Form.StringField.make({
-  type: "string",
-  key: "keyHeader",
-  title: "Key header",
-  description: "Where Kong's key-auth plugin looks for the key",
-  pattern: "^[A-Za-z0-9_-]+$",
-  default: defaultKeyHeader,
-})
-const modelsField = Form.StringField.make({
-  type: "string",
-  key: "models",
-  title: "Model IDs",
-  description: "Comma-separated; leave empty when the gateway lists its models at /models",
-  placeholder: "e.g. gpt-5.4, claude-sonnet-4-6",
-})
 
 export const KongPlugin = define({
   id: "opencode.provider.kong",
   effect: Effect.fn(function* (ctx) {
     if (!(yield* Flag.enabled("kong"))) return
     const config = yield* Effect.serviceOption(Config.Service)
+    const bus = yield* Bus.Service
     const providers = yield* Provider.Service
+    const identities = yield* Identity.Service
+    const flags = yield* Flag.Service
     const cache = yield* SharedCache.Service
     const http = HttpClient.filterStatusOk(yield* HttpClient.HttpClient)
     const credentials = yield* Credential.Service
-    const readConfig = Effect.fnUntraced(function* () {
+    const readConfigured = Effect.fnUntraced(function* () {
       const entries = Option.isSome(config) ? yield* config.value.entries() : []
+      const items = entries.flatMap((entry) =>
+        entry.type === "document" && entry.info.providers?.[providerID] ? [entry.info.providers[providerID]] : [],
+      )
       return {
         settings: foldSettings(entries, providerID, undefined),
+        headers: items.reduce<Record<string, string> | undefined>(
+          (headers, item) => Provider.mergeHeaders(headers, item.headers),
+          undefined,
+        ),
+        env: items.flatMap((item) => item.env ?? []),
+        identity: items.findLast((item) => item.identity)?.identity,
         // Their IDs, and the model each one names, so the catalog lookup below sees them before config overlays them.
         models: new Map(
-          entries.flatMap((entry) =>
-            entry.type === "document"
-              ? Object.entries(entry.info.providers?.[providerID]?.models ?? {}).map(
-                  ([id, model]) => [id, model.modelID ?? id] as const,
-                )
-              : [],
+          items.flatMap((item) =>
+            Object.entries(item.models ?? {}).map(([id, model]) => [id, model.modelID ?? id] as const),
           ),
         ),
       }
     })
-    const configured = yield* readConfig()
-    // Chat requests send the catalog provider's headers, which config fills, and fall back to its `settings.apiKey`
-    // without a connection, so discovery reads the same.
+    const configured = yield* readConfigured()
+    // Chat requests send the catalog provider's headers and fall back to its `settings.apiKey` without a connection.
+    // Config's own plugin puts them there only after this one starts, so until then they come from config directly.
     const requestAuth = Effect.fnUntraced(function* () {
       const provider = yield* providers.get(providerID)
-      return { headers: provider?.headers ?? {}, apiKey: configuredAPIKey(provider?.settings) }
+      return {
+        identity:
+          provider?.experimental?.identity ?? ((yield* flags.enabled("identities")) ? configured.identity : undefined),
+        headers: provider?.headers ?? configured.headers ?? {},
+        apiKey:
+          configured.env.map((name) => process.env[name]).find(Boolean) ??
+          configuredAPIKey(provider?.settings) ??
+          configuredAPIKey(configured.settings),
+      }
     })
-    // The key and the header it goes in: a saved or environment key first, then the provider's `settings.apiKey`.
-    const keyAuth = Effect.fnUntraced(function* () {
+    // The key chat sends without an identity: the active saved or environment key, else the configured one.
+    const activeKey = Effect.fnUntraced(function* () {
       const connection = yield* ctx.integration.connection.active(integrationID)
       const credential = connection
         ? yield* ctx.integration.connection.resolve(connection).pipe(Effect.orElseSucceed(() => undefined))
         : undefined
-      const request = yield* requestAuth()
-      const key = credential?.type === "key" ? credential.key : request.apiKey
-      return { connection, credential, headers: request.headers, key, header: keyHeader(credential) }
+      return credential?.type === "key" ? credential.key : (yield* requestAuth()).apiKey
+    })
+
+    // Registered before the first discovery, so it already sees a key from KONG_API_KEY.
+    yield* ctx.integration.transform((editor) => {
+      const preset = resolveBaseURL(configured.settings?.baseURL ?? process.env[baseURLEnv])
+      editor.update(integrationID, (integration) => {
+        integration.name = "Kong AI Gateway"
+      })
+      editor.method.update({
+        integrationID,
+        method: {
+          type: "key",
+          label: "Kong API key",
+          // A URL from config or the environment is used instead, so the field would only collect an ignored value.
+          form: preset ? undefined : Form.Fields.make([baseURLField]),
+        },
+      })
+      editor.method.update({ integrationID, method: { type: "env", names: keyEnv } })
     })
 
     const discovered = yield* ProviderRefresh.start({
       integrationID,
       initial: undefined as
-        | {
-            readonly key: string
-            readonly baseURL: string
-            readonly listed: readonly string[]
-            readonly discovered: readonly string[]
-          }
+        | { readonly key: string; readonly baseURL: string; readonly discovered: readonly string[] }
         | undefined,
       active: ctx.integration.connection.active(integrationID),
       reload: ctx.provider.reload(),
       load: Effect.fn("KongPlugin.load")(function* (current, options) {
-        const auth = yield* keyAuth()
-        const metadata = Option.getOrUndefined(decodeMetadata(auth.credential?.metadata))
+        const connection = yield* ctx.integration.connection.active(integrationID)
+        const request = yield* requestAuth()
+        // A provider that names an identity sends that identity's token instead of a saved key, as chat does.
+        const named = request.identity
+        const resolved = named
+          ? yield* identities.token(named).pipe(
+              Effect.map((token) => Credential.Key.make({ type: "key", key: token })),
+              Effect.result,
+            )
+          : connection
+            ? yield* ctx.integration.connection.resolve(connection).pipe(Effect.result)
+            : Result.succeed(undefined)
+        const stored = Result.isSuccess(resolved) && !named ? resolved.success : undefined
         // Config overlays the provider's settings after this plugin, so it also wins for discovery.
-        const baseURL = resolveBaseURL(configured.settings?.baseURL ?? metadata?.baseURL ?? process.env[baseURLEnv])
-        if (!baseURL) return { connection: auth.connection, value: undefined, poll: false }
-        const headers = { ...auth.headers, ...(auth.key ? keyHeaders(auth.header, auth.key) : {}) }
-        const key = `kong:${IntegrationConnection.key(auth.connection) ?? "settings"}:${fingerprint(JSON.stringify(headers))}:${baseURL}`
+        const baseURL = resolveBaseURL(
+          configured.settings?.baseURL ??
+            Option.getOrUndefined(decodeMetadata(stored?.metadata))?.baseURL ??
+            process.env[baseURLEnv],
+        )
+        if (!baseURL) return { connection, value: undefined, poll: false }
+        // Without a sign-in for the identity, chat asks for one, so the discovered models go until it signs in again.
+        // Configured models stay.
+        if (
+          Result.isFailure(resolved) &&
+          (resolved.failure instanceof Identity.SignInRequiredError ||
+            resolved.failure instanceof Identity.NotFoundError)
+        )
+          return { connection, value: { key: "", baseURL, discovered: [] }, poll: true }
+        // Chat also fills `{identity:<id>}` in header values with that identity's token.
+        const filled = yield* identities.headers(request.headers).pipe(Effect.result)
+        // Its requests will fail too, so the list stays as it was rather than showing an empty provider.
+        if (Result.isFailure(resolved) || Result.isFailure(filled)) return { connection, value: current, poll: true }
+        const token = resolved.success?.type === "key" ? resolved.success.key : undefined
+        const headers = named
+          ? Identity.bearer(filled.success, token ?? "")
+          : { ...filled.success, ...((token ?? request.apiKey) ? { [keyHeader]: token ?? request.apiKey } : {}) }
+        // An identity's token changes on every renewal, but the user it names stays the same.
+        const secret = named ? `identity:${named}` : fingerprint(JSON.stringify(headers))
+        const key = `kong:${IntegrationConnection.key(connection) ?? "settings"}:${secret}:${fingerprint(JSON.stringify(request.headers))}:${baseURL}`
         const previous = current?.key === key ? current : undefined
         const models = yield* cache
           .get({ key, ...options, load: fetchModels(http, baseURL, headers, ctx.app) })
           .pipe(Effect.result)
         return {
-          connection: auth.connection,
+          connection,
           value: {
             key,
             baseURL,
-            listed: splitList(metadata?.models),
-            // Most routes answer 400 or 404 here because nothing serves the list; their models come from /connect or config.
+            // Most routes answer 400 or 404 here because nothing serves the list; their models come from config.
             discovered: Result.isSuccess(models) ? models.success : (previous?.discovered ?? []),
           },
           poll: true,
@@ -177,6 +217,7 @@ export const KongPlugin = define({
       const connection = yield* ctx.integration.connection.active(integrationID)
       return [
         resolveBaseURL(configured.settings?.baseURL),
+        request.identity,
         IntegrationConnection.key(connection),
         fingerprint(request.apiKey),
         fingerprint(JSON.stringify(request.headers)),
@@ -188,7 +229,7 @@ export const KongPlugin = define({
     yield* ctx.event.subscribe({ types: ["config.updated", "provider.updated", "integration.updated"] }).pipe(
       Stream.runForEach(() =>
         Effect.gen(function* () {
-          Object.assign(configured, yield* readConfig())
+          Object.assign(configured, yield* readConfigured())
           const next = yield* inputs()
           const models = JSON.stringify([...configured.models])
           if (models !== watched.models) {
@@ -203,35 +244,24 @@ export const KongPlugin = define({
       ),
       Effect.forkScoped({ startImmediately: true }),
     )
-
-    yield* ctx.integration.transform((editor) => {
-      const preset = resolveBaseURL(configured.settings?.baseURL ?? process.env[baseURLEnv])
-      // Models listed in config need no answer here.
-      const models = configured.models.size > 0 ? [] : [modelsField]
-      editor.update(integrationID, (integration) => {
-        integration.name = "Kong AI Gateway"
-      })
-      editor.method.update({
-        integrationID,
-        method: {
-          type: "key",
-          label: "Kong API key",
-          // A URL from config or the environment is used instead, so the field would only collect an ignored value.
-          form: preset
-            ? Form.Fields.make([keyHeaderField, ...models])
-            : Form.Fields.make([baseURLField, keyHeaderField, ...models]),
-        },
-      })
-      editor.method.update({ integrationID, method: { type: "env", names: keyEnv } })
-    })
+    // An identity keeps its sign-in under its own integration, so signing in or out of it switches no Kong credential.
+    yield* bus.subscribe(Credential.Event.Switched).pipe(
+      Stream.filterEffect((event) =>
+        requestAuth().pipe(
+          Effect.map(
+            (request) =>
+              request.identity !== undefined && event.data.integrationID === Identity.integrationID(request.identity),
+          ),
+        ),
+      ),
+      Stream.runForEach(() => discovered.refresh),
+      Effect.forkScoped({ startImmediately: true }),
+    )
 
     yield* ctx.provider.transform((editor) => {
       const state = discovered.current
       if (!state) return
-      const ids = new Map([
-        ...[...state.discovered, ...state.listed].map((id) => [id, id] as const),
-        ...configured.models,
-      ])
+      const ids = new Map([...state.discovered.map((id) => [id, id] as const), ...configured.models])
       if (ids.size === 0) return
       editor.update(providerID, (provider) => {
         provider.name = "Kong AI Gateway"
@@ -271,25 +301,23 @@ export const KongPlugin = define({
       }
     })
 
-    // The OpenAI-compatible package sends the key as `Authorization: Bearer`; key-auth reads it from its own header.
-    // Only a key OpenCode knows is moved, so a token set in the provider's headers is left as it is. Saved keys other
-    // than the active one count too: a session resolved before a switch still sends the key it resolved.
+    // The OpenAI-compatible package sends the key as `Authorization: Bearer`; key-auth reads it from `apikey`. Only a key
+    // OpenCode knows is moved, so an identity's token or one set in the provider's headers is left as it is. Saved keys
+    // other than the active one count too: a session resolved before a switch still sends the key it resolved.
     yield* ctx.session.hook(
       "http.request",
       (event) =>
         Effect.gen(function* () {
           const authorization = event.request.headers.get("authorization")
           if (!authorization?.startsWith("Bearer ")) return
-          const auth = yield* keyAuth()
+          const active = yield* activeKey()
           const saved = (yield* credentials.list(integrationID)).flatMap((item) =>
-            item.value.type === "key" ? [{ key: item.value.key, header: keyHeader(item.value) }] : [],
+            item.value.type === "key" ? [item.value.key] : [],
           )
-          const match = [...(auth.key ? [{ key: auth.key, header: auth.header }] : []), ...saved].find(
-            (item) => authorization === `Bearer ${item.key}`,
-          )
-          if (!match || match.header === "authorization") return
+          const match = [...(active ? [active] : []), ...saved].find((key) => authorization === `Bearer ${key}`)
+          if (!match) return
           event.request.headers.delete("authorization")
-          event.request.headers.set(match.header, match.key)
+          event.request.headers.set(keyHeader, match)
         }),
       { providerID },
     )
@@ -305,7 +333,7 @@ export const KongPlugin = define({
               ? `Kong AI Gateway couldn't read the request (${unreadBody}). This usually means it was larger than the AI Proxy plugin's max_request_body_size, which older Kong versions set to 8 KB: raise it on the route.`
               : undefined
             : body?.message
-              ? `Kong AI Gateway refused the request: ${body.message}. Check the key and the header it is sent in with /connect, or the token in the provider's headers.`
+              ? `Kong AI Gateway refused the request: ${body.message}. Check the key in /connect, or the header or token set in the provider's headers.`
               : undefined
         if (!message) return
         // A new body, so the original's length and encoding no longer apply.
@@ -353,36 +381,12 @@ function lookup(editor: ProviderEditor, id: string) {
     .find((model) => model !== undefined && model.enabled)
 }
 
-function keyHeader(credential: Credential.Value | undefined) {
-  const header = Option.getOrUndefined(decodeMetadata(credential?.metadata))?.keyHeader?.trim()
-  return (header || defaultKeyHeader).toLowerCase()
-}
-
-function keyHeaders(header: string, key: string): Record<string, string> {
-  return header === "authorization" ? { authorization: `Bearer ${key}` } : { [header]: key }
-}
-
-function splitList(value: string | undefined) {
-  return [
-    ...new Set(
-      (value ?? "")
-        .split(",")
-        .map((item) => item.trim())
-        .filter(Boolean),
-    ),
-  ]
-}
-
 // Kong routes match by path prefix and the package appends `/chat/completions`, so the route's URL is used as entered.
 function resolveBaseURL(input: unknown) {
   if (typeof input !== "string") return undefined
   const url = URL.parse(input.trim())
   if (!url || (url.protocol !== "http:" && url.protocol !== "https:")) return undefined
   return `${url.origin}${url.pathname}`.replace(/\/+$/, "").replace(/\/chat\/completions$/, "")
-}
-
-function configuredAPIKey(settings: Provider.Settings | undefined) {
-  return typeof settings?.apiKey === "string" && settings.apiKey !== "" ? settings.apiKey : undefined
 }
 
 function fingerprint(secret: string | undefined) {
