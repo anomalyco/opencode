@@ -460,7 +460,8 @@ fn parse_raw_header(h: &[u8; 512], allow_extended: bool) -> Result<RawHeader, Er
         return Err(Error::Format("archive is not a valid ustar tar stream".into()));
     }
     let stored_sum = parse_octal(&h[148..156], allow_extended).ok_or_else(|| Error::Format("archive has malformed header checksum".to_owned()))?;
-    let computed_sum: u64 = h.iter().enumerate().map(|(i, &b)| if (148..156).contains(&i) { 32 } else { u64::from(b) }).sum();
+    let sum_bytes = |slice: &[u8]| slice.iter().map(|&b| u64::from(b)).sum::<u64>();
+    let computed_sum: u64 = sum_bytes(&h[..148]) + 8 * 32 + sum_bytes(&h[156..]);
     if stored_sum != computed_sum {
         return Err(Error::Format("archive tar header checksum mismatch".into()));
     }
@@ -495,12 +496,14 @@ fn parse_octal(bytes: &[u8], allow_empty: bool) -> Option<u64> {
 
 /// Supports both standard ASCII octal sizes and GNU/POSIX base-256 positive sizes (high bit set).
 fn parse_size_field(bytes: &[u8]) -> Option<u64> {
-    if bytes.first().is_some_and(|&b| b & 0x80 != 0) {
-        if bytes[0] & 0x40 != 0 {
+    if let Some((&first, tail)) = bytes.split_first()
+        && first & 0x80 != 0
+    {
+        if first & 0x40 != 0 {
             return None;
         }
-        let mut val: u64 = u64::from(bytes[0] & 0x3f);
-        for &b in &bytes[1..] {
+        let mut val = u64::from(first & 0x3f);
+        for &b in tail {
             val = val.checked_mul(256)?.checked_add(u64::from(b))?;
         }
         Some(val)

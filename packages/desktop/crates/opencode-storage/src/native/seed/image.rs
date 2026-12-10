@@ -30,10 +30,6 @@ const ATTEMPTS: u32 = 3;
 const WAL_HEADER: usize = 32;
 const FRAME_HEADER: usize = 24;
 
-fn be(bytes: &[u8], at: usize) -> u32 {
-    u32::from_be_bytes([bytes[at], bytes[at + 1], bytes[at + 2], bytes[at + 3]])
-}
-
 fn page_size_ok(size: usize) -> bool {
     size.is_power_of_two() && (512..=65536).contains(&size)
 }
@@ -41,13 +37,17 @@ fn page_size_ok(size: usize) -> bool {
 /// SQLite's WAL checksum (`walChecksumBytes`) over `bytes` (a multiple of 8 long), carried on
 /// from `sum`. `big`: the WAL's magic says its 32-bit words are big-endian.
 fn checksum(big: bool, bytes: &[u8], mut sum: (u32, u32)) -> (u32, u32) {
-    let word = |b: &[u8]| {
-        let b = [b[0], b[1], b[2], b[3]];
-        if big { u32::from_be_bytes(b) } else { u32::from_le_bytes(b) }
-    };
-    for pair in bytes.chunks_exact(8) {
-        sum.0 = sum.0.wrapping_add(word(&pair[..4])).wrapping_add(sum.1);
-        sum.1 = sum.1.wrapping_add(word(&pair[4..])).wrapping_add(sum.0);
+    let (pairs, _) = bytes.as_chunks::<8>();
+    if big {
+        for &[a0, a1, a2, a3, b0, b1, b2, b3] in pairs {
+            sum.0 = sum.0.wrapping_add(u32::from_be_bytes([a0, a1, a2, a3])).wrapping_add(sum.1);
+            sum.1 = sum.1.wrapping_add(u32::from_be_bytes([b0, b1, b2, b3])).wrapping_add(sum.0);
+        }
+    } else {
+        for &[a0, a1, a2, a3, b0, b1, b2, b3] in pairs {
+            sum.0 = sum.0.wrapping_add(u32::from_le_bytes([a0, a1, a2, a3])).wrapping_add(sum.1);
+            sum.1 = sum.1.wrapping_add(u32::from_le_bytes([b0, b1, b2, b3])).wrapping_add(sum.0);
+        }
     }
     sum
 }
@@ -66,38 +66,48 @@ struct Wal {
 /// a checksum that carries on from the frame before it. None when no commit is in the WAL (an
 /// empty one, one from before a restart, or not a WAL): the database file is then the database.
 fn committed(bytes: Vec<u8>) -> Option<Wal> {
-    if bytes.len() < WAL_HEADER {
-        return None;
-    }
-    let magic = be(&bytes, 0);
-    let page_size = be(&bytes, 8) as usize;
-    if magic & !1 != 0x377f_0682 || be(&bytes, 4) != 3_007_000 || !page_size_ok(page_size) {
+    let (hdr, rest) = bytes.split_first_chunk::<WAL_HEADER>()?;
+    let magic = u32::from_be_bytes([hdr[0], hdr[1], hdr[2], hdr[3]]);
+    let format = u32::from_be_bytes([hdr[4], hdr[5], hdr[6], hdr[7]]);
+    let page_size = u32::from_be_bytes([hdr[8], hdr[9], hdr[10], hdr[11]]) as usize;
+    if magic & !1 != 0x377f_0682 || format != 3_007_000 || !page_size_ok(page_size) {
         return None;
     }
     let big = magic & 1 == 1;
-    let mut sum = checksum(big, &bytes[..24], (0, 0));
-    if sum != (be(&bytes, 24), be(&bytes, 28)) {
+    let mut sum = checksum(big, &hdr[..24], (0, 0));
+    let expected = (
+        u32::from_be_bytes([hdr[24], hdr[25], hdr[26], hdr[27]]),
+        u32::from_be_bytes([hdr[28], hdr[29], hdr[30], hdr[31]]),
+    );
+    if sum != expected {
         return None;
     }
     let (mut at, mut pending, mut pages) = (HashMap::new(), Vec::new(), 0u32);
-    let mut frame = WAL_HEADER;
-    while frame + FRAME_HEADER + page_size <= bytes.len() {
-        let data = frame + FRAME_HEADER;
-        let page = be(&bytes, frame);
-        if page == 0 || bytes[frame + 8..frame + 16] != bytes[16..24] {
+    let frame_size = FRAME_HEADER + page_size;
+    let mut data_offset = WAL_HEADER + FRAME_HEADER;
+    for chunk in rest.chunks_exact(frame_size) {
+        let Some((fhdr, page_bytes)) = chunk.split_first_chunk::<FRAME_HEADER>() else {
+            break;
+        };
+        let page = u32::from_be_bytes([fhdr[0], fhdr[1], fhdr[2], fhdr[3]]);
+        if page == 0 || fhdr[8..16] != hdr[16..24] {
             break;
         }
-        sum = checksum(big, &bytes[data..data + page_size], checksum(big, &bytes[frame..frame + 8], sum));
-        if sum != (be(&bytes, frame + 16), be(&bytes, frame + 20)) {
+        sum = checksum(big, page_bytes, checksum(big, &fhdr[..8], sum));
+        let frame_sum = (
+            u32::from_be_bytes([fhdr[16], fhdr[17], fhdr[18], fhdr[19]]),
+            u32::from_be_bytes([fhdr[20], fhdr[21], fhdr[22], fhdr[23]]),
+        );
+        if sum != frame_sum {
             break;
         }
-        pending.push((page, data));
-        let size = be(&bytes, frame + 4);
+        pending.push((page, data_offset));
+        let size = u32::from_be_bytes([fhdr[4], fhdr[5], fhdr[6], fhdr[7]]);
         if size != 0 {
             at.extend(pending.drain(..));
             pages = size;
         }
-        frame = data + page_size;
+        data_offset += frame_size;
     }
     (pages != 0).then_some(Wal { bytes, page_size, at, pages })
 }

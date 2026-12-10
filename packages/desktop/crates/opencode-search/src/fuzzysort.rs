@@ -220,29 +220,34 @@ fn strict(s: &Search, t: &Target, next: &[usize]) -> Option<Hit> {
         && !is_sub_begin
     {
         let mut i = 0;
-        while i < next.len() {
-            if i > found && (0..slen).all(|k| h.get(i + k) == Some(&q[k])) {
+        while let Some(&step) = next.get(i) {
+            if i > found && h.get(i..).is_some_and(|tail| tail.starts_with(q)) {
                 sub = Some(i);
                 is_sub_begin = true;
                 break;
             }
-            i = next[i];
+            i = step;
         }
     }
 
     let score_of = |m: &[usize]| {
         let mut score = 0.0;
         let mut groups = 0.0;
-        for i in 1..slen {
-            if m[i] as isize - m[i - 1] as isize != 1 {
-                score -= m[i] as f64;
+        for w in m.windows(2) {
+            let &[prev, curr] = w else {
+                continue;
+            };
+            if curr as isize - prev as isize != 1 {
+                score -= curr as f64;
                 groups += 1.0;
             }
         }
-        let unmatched = m[slen - 1] as f64 - m[0] as f64 - (slen - 1) as f64;
+        let first = m.first().copied().unwrap_or(0);
+        let last = m.last().copied().unwrap_or(0);
+        let unmatched = last as f64 - first as f64 - (slen - 1) as f64;
         score -= (12.0 + unmatched) * groups;
-        if m[0] != 0 {
-            score -= (m[0] * m[0]) as f64 * 0.2;
+        if first != 0 {
+            score -= (first * first) as f64 * 0.2;
         }
         if !success {
             score *= 1000.0;
@@ -295,22 +300,26 @@ fn spaces(s: &Search, t: &Target, partial: bool) -> (Option<Hit>, Vec<f64>) {
             return (None, shares);
         };
         any = true;
-        if i != n - 1 && hit.indexes.windows(2).all(|w| w[1] as isize - w[0] as isize == 1) {
-            let begin = hit.indexes[hit.indexes.len() - 1] + 1;
+        if i != n - 1
+            && let Some(&last_idx) = hit.indexes.last()
+            && hit.indexes.windows(2).all(|w| w[1] as isize - w[0] as isize == 1)
+        {
+            let begin = last_idx + 1;
             let replace = nx(&next, begin - 1, t.lower.len());
-            for k in (0..begin).rev() {
-                if next.get(k) != Some(&replace) {
-                    break;
+            if let Some(prefix) = next.get_mut(..begin) {
+                for slot in prefix.iter_mut().rev().take_while(|s| **s == replace) {
+                    *slot = begin;
                 }
-                next[k] = begin;
             }
         }
         score += hit.score / n as f64;
         shares[i] = hit.score / n as f64;
-        if hit.indexes[0] < first {
-            score -= (first - hit.indexes[0]) as f64 * 2.0;
+        if let Some(&hit_first) = hit.indexes.first() {
+            if hit_first < first {
+                score -= (first - hit_first) as f64 * 2.0;
+            }
+            first = hit_first;
         }
-        first = hit.indexes[0];
         for j in hit.indexes {
             if !seen.contains(&j) {
                 seen.push(j);

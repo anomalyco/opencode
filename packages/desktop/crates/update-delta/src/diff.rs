@@ -451,34 +451,46 @@ fn find_identical_spans(old: &[u8], new: &[u8]) -> Vec<IdenticalSpan> {
     select_monotone_spans(candidates)
 }
 
-fn expand_backward(old: &[u8], new: &[u8], mut old_pos: usize, mut new_pos: usize, new_floor: usize) -> (usize, usize) {
-    while old_pos >= EXPAND_BLOCK_BYTES
-        && new_pos >= new_floor + EXPAND_BLOCK_BYTES
-        && old[old_pos - EXPAND_BLOCK_BYTES..old_pos] == new[new_pos - EXPAND_BLOCK_BYTES..new_pos]
-    {
-        old_pos -= EXPAND_BLOCK_BYTES;
-        new_pos -= EXPAND_BLOCK_BYTES;
+fn expand_backward(old: &[u8], new: &[u8], old_pos: usize, new_pos: usize, new_floor: usize) -> (usize, usize) {
+    let max_back = old_pos.min(new_pos.saturating_sub(new_floor));
+    let old_pre = &old[old_pos - max_back..old_pos];
+    let new_pre = &new[new_pos - max_back..new_pos];
+    let mut matched = 0usize;
+    for (oc, nc) in old_pre.rchunks_exact(EXPAND_BLOCK_BYTES).zip(new_pre.rchunks_exact(EXPAND_BLOCK_BYTES)) {
+        if oc != nc {
+            break;
+        }
+        matched += EXPAND_BLOCK_BYTES;
     }
-    while old_pos > 0 && new_pos > new_floor && old[old_pos - 1] == new[new_pos - 1] {
-        old_pos -= 1;
-        new_pos -= 1;
-    }
-    (old_pos, new_pos)
+    let rem = max_back - matched;
+    let tail_match = old_pre[..rem]
+        .iter()
+        .rev()
+        .zip(new_pre[..rem].iter().rev())
+        .take_while(|(a, b)| a == b)
+        .count();
+    let total = matched + tail_match;
+    (old_pos - total, new_pos - total)
 }
 
-fn expand_forward(old: &[u8], new: &[u8], mut old_pos: usize, mut new_pos: usize) -> (usize, usize) {
-    while old_pos + EXPAND_BLOCK_BYTES <= old.len()
-        && new_pos + EXPAND_BLOCK_BYTES <= new.len()
-        && old[old_pos..old_pos + EXPAND_BLOCK_BYTES] == new[new_pos..new_pos + EXPAND_BLOCK_BYTES]
-    {
-        old_pos += EXPAND_BLOCK_BYTES;
-        new_pos += EXPAND_BLOCK_BYTES;
+fn expand_forward(old: &[u8], new: &[u8], old_pos: usize, new_pos: usize) -> (usize, usize) {
+    let max_fwd = old.len().saturating_sub(old_pos).min(new.len().saturating_sub(new_pos));
+    let old_suf = &old[old_pos..old_pos + max_fwd];
+    let new_suf = &new[new_pos..new_pos + max_fwd];
+    let mut matched = 0usize;
+    for (oc, nc) in old_suf.chunks_exact(EXPAND_BLOCK_BYTES).zip(new_suf.chunks_exact(EXPAND_BLOCK_BYTES)) {
+        if oc != nc {
+            break;
+        }
+        matched += EXPAND_BLOCK_BYTES;
     }
-    while old_pos < old.len() && new_pos < new.len() && old[old_pos] == new[new_pos] {
-        old_pos += 1;
-        new_pos += 1;
-    }
-    (old_pos, new_pos)
+    let tail_match = old_suf[matched..]
+        .iter()
+        .zip(&new_suf[matched..])
+        .take_while(|(a, b)| a == b)
+        .count();
+    let total = matched + tail_match;
+    (old_pos + total, new_pos + total)
 }
 
 /// Selects the highest-total-length subsequence of candidate spans (already disjoint and sorted
@@ -491,29 +503,42 @@ fn select_monotone_spans(candidates: Vec<IdenticalSpan>) -> Vec<IdenticalSpan> {
     let mut best_weight = vec![0usize; n];
     let mut prev: Vec<Option<usize>> = vec![None; n];
     let mut best_end = 0usize;
-    for i in 0..n {
-        let mut w = candidates[i].len;
+    let mut best_end_w = 0usize;
+    for (i, prev_slot) in prev.iter_mut().enumerate() {
+        let (cand_head, cand_tail) = candidates.split_at(i);
+        let Some(&cand_i) = cand_tail.first() else {
+            break;
+        };
+        let (bw_head, bw_tail) = best_weight.split_at_mut(i);
+        let Some(bw_slot) = bw_tail.first_mut() else {
+            break;
+        };
+        let mut w = cand_i.len;
         let mut p = None;
-        for j in 0..i {
-            if candidates[j].old_start + candidates[j].len <= candidates[i].old_start {
-                let cand_w = best_weight[j].saturating_add(candidates[i].len);
+        for (j, (&cand_j, &bw_j)) in cand_head.iter().zip(bw_head.iter()).enumerate() {
+            if cand_j.old_start + cand_j.len <= cand_i.old_start {
+                let cand_w = bw_j.saturating_add(cand_i.len);
                 if cand_w > w {
                     w = cand_w;
                     p = Some(j);
                 }
             }
         }
-        best_weight[i] = w;
-        prev[i] = p;
-        if w > best_weight[best_end] {
+        *bw_slot = w;
+        *prev_slot = p;
+        if w > best_end_w {
+            best_end_w = w;
             best_end = i;
         }
     }
     let mut chosen = Vec::new();
     let mut cur = Some(best_end);
     while let Some(idx) = cur {
-        chosen.push(candidates[idx]);
-        cur = prev[idx];
+        let (Some(&span), Some(&parent)) = (candidates.get(idx), prev.get(idx)) else {
+            break;
+        };
+        chosen.push(span);
+        cur = parent;
     }
     chosen.reverse();
     chosen

@@ -16,7 +16,7 @@ use rune_core::time::Instant;
 const KEPT: usize = 2_000;
 /// The longest mark body read (`D;<exit>;aid=...`); longer ones are cut there.
 const BODY_MAX: usize = 64;
-const PREFIX: &[u8] = b"\x1b]133;";
+const PREFIX: [u8; 6] = *b"\x1b]133;";
 
 /// A command that finished: its exit code (when the shell said it) and its run time.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -84,47 +84,60 @@ impl Marks {
 
 /// Finds `ESC ] 133 ; <body> (BEL | ESC \)` across chunk boundaries, skipping to each ESC.
 #[derive(Default)]
-struct Scan {
-    matched: usize,
-    body: Option<Vec<u8>>,
-    esc: bool,
+enum Scan {
+    #[default]
+    Idle,
+    /// Matched `1..6` leading bytes of `\x1b]133;`.
+    Prefix(u8),
+    /// Collecting OSC 133 payload bytes; `esc` is true right after seeing `0x1b`.
+    Body { buf: Vec<u8>, esc: bool },
 }
 
 impl Scan {
     fn next(&mut self, bytes: &[u8]) -> Option<(usize, Vec<u8>)> {
-        let mut i = 0;
-        while i < bytes.len() {
-            if self.body.is_none() && self.matched == 0 {
-                i += memchr::memchr(0x1b, &bytes[i..])?;
-            }
-            let b = bytes[i];
-            i += 1;
-            if let Some(body) = &mut self.body {
-                if b == 0x07 || (self.esc && b == b'\\') {
-                    self.esc = false;
-                    return self.body.take().map(|body| (i, body));
+        let total = bytes.len();
+        let mut rest = bytes;
+        loop {
+            match self {
+                Self::Idle => {
+                    let pos = memchr::memchr(0x1b, rest)?;
+                    rest = rest.get(pos + 1..)?;
+                    *self = Self::Prefix(1);
                 }
-                if self.esc {
-                    // ESC then something else: not a terminator, so not a mark.
-                    (self.body, self.esc, self.matched) = (None, false, usize::from(b == 0x1b));
-                    continue;
+                Self::Prefix(matched) => {
+                    let (&b, tail) = rest.split_first()?;
+                    rest = tail;
+                    let idx = usize::from(*matched);
+                    if let Some(&want) = PREFIX.get(idx)
+                        && b == want
+                    {
+                        if idx + 1 == PREFIX.len() {
+                            *self = Self::Body { buf: Vec::new(), esc: false };
+                        } else {
+                            *matched += 1;
+                        }
+                    } else {
+                        *self = if b == 0x1b { Self::Prefix(1) } else { Self::Idle };
+                    }
                 }
-                if b == 0x1b {
-                    self.esc = true;
-                } else if body.len() < BODY_MAX {
-                    body.push(b);
+                Self::Body { buf, esc } => {
+                    let (&b, tail) = rest.split_first()?;
+                    rest = tail;
+                    if b == 0x07 || (*esc && b == b'\\') {
+                        let done = std::mem::take(buf);
+                        *self = Self::Idle;
+                        return Some((total - rest.len(), done));
+                    }
+                    if *esc {
+                        // ESC then something else: not a terminator, so not a mark.
+                        *self = if b == 0x1b { Self::Prefix(1) } else { Self::Idle };
+                    } else if b == 0x1b {
+                        *esc = true;
+                    } else if buf.len() < BODY_MAX {
+                        buf.push(b);
+                    }
                 }
-                continue;
-            }
-            if b == PREFIX[self.matched] {
-                self.matched += 1;
-                if self.matched == PREFIX.len() {
-                    (self.matched, self.body) = (0, Some(Vec::new()));
-                }
-            } else {
-                self.matched = usize::from(b == 0x1b);
             }
         }
-        None
     }
 }

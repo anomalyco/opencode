@@ -2,7 +2,7 @@
 
 #![forbid(unsafe_code)]
 
-use std::collections::{HashMap, VecDeque};
+use std::collections::{HashMap, VecDeque, hash_map::Entry};
 use std::sync::Arc;
 
 use crate::core::{SnapshotDirty, VtCore};
@@ -185,15 +185,20 @@ fn cache_row(
     id: u128,
     row: Arc<TerminalRow>,
 ) {
-    if !row_cache.contains_key(&id) {
-        if row_lru.len() >= ROW_CACHE_CAP
-            && let Some(evicted) = row_lru.pop_front()
-        {
-            row_cache.remove(&evicted);
+    match row_cache.entry(id) {
+        Entry::Occupied(mut e) => {
+            e.insert(row);
         }
-        row_lru.push_back(id);
+        Entry::Vacant(e) => {
+            e.insert(row);
+            row_lru.push_back(id);
+            if row_lru.len() > ROW_CACHE_CAP
+                && let Some(evicted) = row_lru.pop_front()
+            {
+                row_cache.remove(&evicted);
+            }
+        }
     }
-    row_cache.insert(id, row);
 }
 
 fn extract_row(
@@ -213,11 +218,11 @@ fn extract_row(
         *h = (*h ^ v).wrapping_mul(0x0100_0000_01b3);
     };
 
+    let default_bg = Rgb::from_ffi(colors.background);
+    let (sel_start, sel_end) = header.selection.unwrap_or((u16::MAX, 0));
     let mut col = 0u16;
     while let Some(cell) = cell_cursor.next_cell() {
-        let selected = header
-            .selection
-            .is_some_and(|(start_x, end_x)| col >= start_x && col <= end_x);
+        let selected = col >= sel_start && col <= sel_end;
         let summary = cell.summary();
 
         let mut flags = CellFlags(0);
@@ -268,7 +273,7 @@ fn extract_row(
         let mut fg = summary.fg.map_or(default_fg, Rgb::from_ffi);
         let mut bg = summary.bg.map(Rgb::from_ffi);
         if flags.contains(CellFlags::INVERSE) {
-            let resolved_bg = bg.unwrap_or_else(|| Rgb::from_ffi(colors.background));
+            let resolved_bg = bg.unwrap_or(default_bg);
             bg = Some(fg);
             fg = resolved_bg;
         }
@@ -320,16 +325,17 @@ fn extract_row(
             );
         }
 
+        let next_col = col.saturating_add(1);
         if bg.is_some() || selected {
             match bg_spans.last_mut() {
                 Some(last)
                     if last.end_col == col && last.color == bg && last.selected == selected =>
                 {
-                    last.end_col = col + 1;
+                    last.end_col = next_col;
                 }
                 _ => bg_spans.push(BgSpan {
                     start_col: col,
-                    end_col: col + 1,
+                    end_col: next_col,
                     color: bg,
                     selected,
                 }),
@@ -345,7 +351,7 @@ fn extract_row(
             underline,
             selected,
         });
-        col = col.saturating_add(1);
+        col = next_col;
     }
 
     mix(&mut hash, u64::from(header.wrapped));
