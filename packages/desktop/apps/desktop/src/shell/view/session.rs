@@ -143,8 +143,8 @@ pub(super) fn session_body(s: &App, p: &Pal, id: &str, page_key: &'static str, m
         (session_chrome_id, crate::keymap::overrides::version(), s.narrow(), s.layout.narrow.sm()),
     );
     let composer_hash = composer_dock_hash(s, p, composer_surfaces_ver, pill_tip_ver, Some((id, session_chrome_id)));
-    let page_inputs = (min_h_zero, timeline_area_inputs, header_page_inputs, composer_hash);
-    let page = rune::region_with(page_key, page_inputs, || {
+    let content_inputs = (timeline_area_inputs, header_page_inputs);
+    let content = rune::region_with("session-content", content_inputs, || {
         let timeline = rune::region_with("timeline-area", timeline_area_inputs, || {
             let area = match displayed {
                 Some(shown) => {
@@ -310,22 +310,28 @@ pub(super) fn session_body(s: &App, p: &Pal, id: &str, page_key: &'static str, m
             .then(|| narrow_find_bar(s, p, chrome_now.hairline))
             .flatten()
             .map(|bar| if opening_inert { bar.inert() } else { bar });
-        let mut page = col().key(page_key).transition(rune::Transition::none()).grow(1.0).w_full();
-        if min_h_zero {
-            page = page.min_h(0.0);
-        }
-        page
-            .on_layout_tx(|s: &mut App, r: [f32; 4], tx: &mut Tx| {
-                let nav = s.kernel.slots.untracked(&crate::message_nav::MESSAGE_NAV);
-                if nav.page.get() != Some(r) {
-                    nav.page.set(Some(r));
-                }
-                tx.live_only();
-            })
+        col()
+            .grow(1.0)
+            .shrink()
+            .min_h(0.0)
+            .w_full()
             .children(narrow_find)
             .child(timeline_stack)
-            .child(composer_dock_with(s, p, composer_hash))
     });
+    let mut page = col().key(page_key).transition(rune::Transition::none()).grow(1.0).w_full();
+    if min_h_zero {
+        page = page.min_h(0.0);
+    }
+    let page = page
+        .on_layout_tx(|s: &mut App, r: [f32; 4], tx: &mut Tx| {
+            let nav = s.kernel.slots.untracked(&crate::message_nav::MESSAGE_NAV);
+            if nav.page.get() != Some(r) {
+                nav.page.set(Some(r));
+            }
+            tx.live_only();
+        })
+        .child(content)
+        .child(composer_dock_with(s, p, composer_hash));
     if *s.diag.debug {
         let mut wrap = col().key("session-debug-wrap").grow(1.0).w_full();
         if min_h_zero {
