@@ -108,14 +108,7 @@ impl Listed {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
-pub enum Move {
-    Next,
-    Previous,
-    NextSection,
-    PreviousSection,
-    First,
-    Last,
-}
+pub enum Move { Next, Previous, NextSection, PreviousSection, First, Last }
 
 /// `needle`'s letters appear in `hay` in order, as the server's fuzzy file search matches them.
 fn subsequence(hay: &str, needle: &str) -> bool {
@@ -163,9 +156,8 @@ fn matches_lower(e: &Entry, q: &str) -> bool {
     }
     let (id, group) = match &e.action {
         Action::Session(id) | Action::RemoteSession { id, .. } => (id.as_str(), ""),
-        Action::Command(_) => ("", e.group),
+        Action::Command(_) | Action::Setting(_) => ("", e.group),
         Action::File(path) => (path.as_str(), e.group),
-        Action::Setting(_) => ("", e.group),
         Action::Project { .. } => ("", ""),
     };
     if let Some(exact) = crate::parse_session_id(q)
@@ -181,11 +173,7 @@ fn matches_lower(e: &Entry, q: &str) -> bool {
 /// match every session).
 pub fn matches(e: &Entry, q: &str) -> bool {
     let q = q.trim();
-    if q.is_empty() {
-        return true;
-    }
-    let q = q.to_lowercase();
-    matches_lower(e, &q)
+    q.is_empty() || matches_lower(e, &q.to_lowercase())
 }
 
 /// `rankCommandPaletteEntries`: commands lead, then projects, sessions (open tabs first, then the
@@ -198,16 +186,9 @@ pub fn rank(entries: Vec<Entry>) -> Vec<Entry> {
         Action::Setting(_) => 3,
         Action::File(_) => 4,
     };
+    let sessions = |a: &Entry, b: &Entry| if kind(a) == 2 && kind(b) == 2 { b.open.cmp(&a.open).then(b.updated.cmp(&a.updated)) } else { std::cmp::Ordering::Equal };
     let mut indexed: Vec<(usize, Entry)> = entries.into_iter().enumerate().collect();
-    indexed.sort_unstable_by(|(ia, a), (ib, b)| {
-        kind(a)
-            .cmp(&kind(b))
-            .then_with(|| match (&a.action, &b.action) {
-                (Action::Session(_) | Action::RemoteSession { .. }, Action::Session(_) | Action::RemoteSession { .. }) => b.open.cmp(&a.open).then(b.updated.cmp(&a.updated)),
-                _ => std::cmp::Ordering::Equal,
-            })
-            .then_with(|| ia.cmp(ib))
-    });
+    indexed.sort_unstable_by(|(ia, a), (ib, b)| kind(a).cmp(&kind(b)).then_with(|| sessions(a, b)).then_with(|| ia.cmp(ib)));
     indexed.into_iter().map(|(_, e)| e).collect()
 }
 
@@ -243,13 +224,7 @@ pub fn target(sections: &[&str], index: usize, mv: Move) -> Option<usize> {
         Move::Previous => cycle(count, Some(index), -1),
         Move::PreviousSection => {
             let current = start(index);
-            if index > current {
-                current
-            } else if current == 0 {
-                start(count - 1)
-            } else {
-                start(current - 1)
-            }
+            if index > current { current } else { start(current.checked_sub(1).unwrap_or(count - 1)) }
         }
         Move::NextSection => {
             let current = start(index);
@@ -284,21 +259,14 @@ pub fn merged_roots<'a>(sessions: &'a [SessionInfo], extra: &'a [SessionInfo]) -
 /// the host's recency timestamp (`SwitcherHost::session_active_ms`).
 pub fn merged_roots_for<'a>(host: &'a dyn SwitcherHost, extra: &'a [SessionInfo]) -> Vec<&'a SessionInfo> {
     let mut all = merged_roots(host.sessions(), extra);
-    all.sort_unstable_by(|a, b| {
-        host.session_active_ms(b)
-            .cmp(&host.session_active_ms(a))
-            .then_with(|| a.id.encode_utf16().cmp(b.id.encode_utf16()))
-    });
+    all.sort_unstable_by(|a, b| host.session_active_ms(b).cmp(&host.session_active_ms(a)).then_with(|| a.id.encode_utf16().cmp(b.id.encode_utf16())));
     all
 }
 
 /// The session whose folder the palette searches for files: Desktop lists files only where
 /// the palette opens over a session (`DialogCommandPalette`), not on Home.
 pub(crate) fn files_session(host: &dyn SwitcherHost) -> Option<&str> {
-    match host.switcher().mode {
-        SwitcherMode::All => host.active_session_id(),
-        _ => None,
-    }
+    if host.switcher().mode == SwitcherMode::All { host.active_session_id() } else { None }
 }
 
 /// The list: the typed query's matches; while it's searched with none yet, the rows on screen
@@ -353,17 +321,9 @@ pub(crate) fn matches_for(host: &dyn SwitcherHost, q: &str) -> Vec<Entry> {
     let sw = host.switcher();
     let all = host.palette_commands();
     let command = |c: &PaletteCommand| Entry {
-        key: format!("command:{}", c.id),
-        action: Action::Command(c.id),
-        title: c.title.clone(),
-        project: String::new(),
-        description: c.description.clone(),
         hint: c.hint,
         chord: c.chord,
-        group: opencode_i18n::t!("palette.group.commands"),
-        updated: None,
-        open: false,
-        archived: false,
+        ..row(format!("command:{}", c.id), Action::Command(c.id), c.title.clone(), c.description.clone(), opencode_i18n::t!("palette.group.commands"))
     };
     if sw.mode == SwitcherMode::Commands {
         let q_lower = q.trim().to_lowercase();
@@ -391,19 +351,7 @@ pub(crate) fn matches_for(host: &dyn SwitcherHost, q: &str) -> Vec<Entry> {
     }
     let all_sessions = if !host.switcher().remotes.is_empty() {
         // Merge every online visible server's sessions (`createAllServerSessionEntries`, `opencode#67779`).
-        let tag = servers::own_tag(host);
-        let mut combined: Vec<(usize, Entry)> = sessions
-            .into_iter()
-            .map(|e| Entry { description: servers::located(&e.description, tag.as_deref()), ..e })
-            .chain(servers::remote_matches(host, q, group, listed))
-            .enumerate()
-            .collect();
-        if q.is_empty() && combined.len() > RECENT {
-            combined.select_nth_unstable_by(RECENT, cmp_updated_desc);
-            combined.truncate(RECENT);
-        }
-        combined.sort_unstable_by(cmp_updated_desc);
-        combined.into_iter().map(|(_, e)| e).collect()
+        every_server(host, q, group, listed, sessions, RECENT)
     } else {
         sessions
     };
@@ -429,6 +377,19 @@ pub(crate) fn matches_for(host: &dyn SwitcherHost, q: &str) -> Vec<Entry> {
     rank(found)
 }
 
+/// `sessions` and every other server's matches, newest first; with no query, the newest `limit`.
+fn every_server(host: &dyn SwitcherHost, q: &str, group: &'static str, listed: Listed, sessions: Vec<Entry>, limit: usize) -> Vec<Entry> {
+    let tag = servers::own_tag(host);
+    let located = sessions.into_iter().map(|e| Entry { description: servers::located(&e.description, tag.as_deref()), ..e });
+    let mut rows: Vec<(usize, Entry)> = located.chain(servers::remote_matches(host, q, group, listed)).enumerate().collect();
+    if q.is_empty() && rows.len() > limit {
+        rows.select_nth_unstable_by(limit, cmp_updated_desc);
+        rows.truncate(limit);
+    }
+    rows.sort_unstable_by(cmp_updated_desc);
+    rows.into_iter().map(|(_, e)| e).collect()
+}
+
 fn cmp_updated_desc((ia, a): &(usize, Entry), (ib, b): &(usize, Entry)) -> std::cmp::Ordering {
     b.updated.cmp(&a.updated).then_with(|| ia.cmp(ib))
 }
@@ -437,19 +398,7 @@ fn cmp_updated_desc((ia, a): &(usize, Entry), (ib, b): &(usize, Entry)) -> std::
 fn searched_sessions(host: &dyn SwitcherHost, q: &str, group: &'static str, listed: Listed, sessions: Vec<Entry>) -> Vec<Entry> {
     if !host.switcher().remotes.is_empty() {
         // Every server's sessions, newest first (`session-search.tsx:73-79`).
-        let tag = servers::own_tag(host);
-        let mut all_rows: Vec<(usize, Entry)> = sessions
-            .into_iter()
-            .map(|e| Entry { description: servers::located(&e.description, tag.as_deref()), ..e })
-            .chain(servers::remote_matches(host, q, group, listed))
-            .enumerate()
-            .collect();
-        if q.is_empty() && all_rows.len() > RECENT_SESSIONS {
-            all_rows.select_nth_unstable_by(RECENT_SESSIONS, cmp_updated_desc);
-            all_rows.truncate(RECENT_SESSIONS);
-        }
-        all_rows.sort_unstable_by(cmp_updated_desc);
-        return all_rows.into_iter().map(|(_, e)| e).collect();
+        return every_server(host, q, group, listed, sessions, RECENT_SESSIONS);
     }
     if q.is_empty() {
         return sessions.into_iter().take(RECENT_SESSIONS).collect();
@@ -460,19 +409,8 @@ fn searched_sessions(host: &dyn SwitcherHost, q: &str, group: &'static str, list
 /// The "Show archived sessions" command as the empty session search's last row, under Archived.
 fn archived_entry(host: &dyn SwitcherHost) -> Option<Entry> {
     let c = host.palette_commands().into_iter().find(|c| c.id == ARCHIVED_SEARCH_ID)?;
-    Some(Entry {
-        key: format!("command:{}", c.id),
-        action: Action::Command(c.id),
-        title: c.title,
-        project: String::new(),
-        description: String::new(),
-        hint: c.hint,
-        chord: c.chord,
-        group: opencode_i18n::t!("sidebar.inbox.section.archived"),
-        updated: None,
-        open: false,
-        archived: false,
-    })
+    let group = opencode_i18n::t!("sidebar.inbox.section.archived");
+    Some(Entry { hint: c.hint, chord: c.chord, ..row(format!("command:{}", c.id), Action::Command(c.id), c.title, String::new(), group) })
 }
 
 /// Settings' rows for the query (`createSettingsPaletteEntries`): the settings search's best
@@ -495,18 +433,9 @@ fn settings_entries(host: &dyn SwitcherHost, q: &str, value: &str) -> Vec<Entry>
     prefix
         .into_iter()
         .chain(other.into_iter().take(need))
-        .map(|e| Entry {
-            key: format!("setting:{}", e.id),
-            action: Action::Setting(e.id),
-            description: if e.where_ == e.title { String::new() } else { e.where_ },
-            title: e.title,
-            project: String::new(),
-            hint: None,
-            chord: None,
-            group: opencode_i18n::t!("palette.group.settings"),
-            updated: None,
-            open: false,
-            archived: false,
+        .map(|e| {
+            let description = if e.where_ == e.title { String::new() } else { e.where_ };
+            row(format!("setting:{}", e.id), Action::Setting(e.id), e.title, description, opencode_i18n::t!("palette.group.settings"))
         })
         .collect()
 }
@@ -546,17 +475,10 @@ fn found_files(host: &dyn SwitcherHost, q: &str) -> Vec<Entry> {
 }
 
 fn file_entry(path: String) -> Entry {
-    Entry {
-        key: format!("file:{path}"),
-        action: Action::File(path.clone()),
-        title: path,
-        project: String::new(),
-        description: String::new(),
-        hint: None,
-        chord: None,
-        group: opencode_i18n::t!("palette.group.files"),
-        updated: None,
-        open: false,
-        archived: false,
-    }
+    row(format!("file:{path}"), Action::File(path.clone()), path, String::new(), opencode_i18n::t!("palette.group.files"))
+}
+
+/// A row with no project, chord or time that isn't an open or archived session.
+fn row(key: String, action: Action, title: String, description: String, group: &'static str) -> Entry {
+    Entry { key, action, title, project: String::new(), description, hint: None, chord: None, group, updated: None, open: false, archived: false }
 }

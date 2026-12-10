@@ -79,10 +79,7 @@ pub struct Snapshot {
 
 impl Default for Snapshot {
     fn default() -> Self {
-        Self {
-            models: HashMap::new(),
-            subagents: default_subagents(),
-        }
+        Self { models: HashMap::new(), subagents: default_subagents() }
     }
 }
 
@@ -95,26 +92,17 @@ fn default_subagents() -> Vec<SubagentEntry> {
 
 /// Parses `provider/model` or `provider/model#variant` (`parseAgentModelRef`, `agent-models.ts`).
 pub fn parse_agent_model_ref(raw: &str) -> Option<AgentModelRef> {
-    let trimmed = raw.trim();
-    if trimmed.is_empty() {
+    let (provider_id, rest) = raw.trim().split_once('/')?;
+    let (model_id, variant) = rest.split_once('#').map_or((rest, None), |(m, v)| (m, non_empty(Some(v))));
+    if provider_id.is_empty() || model_id.is_empty() {
         return None;
     }
-    let (provider_id, rest) = trimmed.split_once('/')?;
-    if provider_id.is_empty() || rest.is_empty() {
-        return None;
-    }
-    let (model_id, variant) = match rest.split_once('#') {
-        Some((m, v)) => (m, (!v.is_empty()).then(|| v.to_owned())),
-        None => (rest, None),
-    };
-    if model_id.is_empty() {
-        return None;
-    }
-    Some(AgentModelRef {
-        provider_id: provider_id.to_owned(),
-        model_id: model_id.to_owned(),
-        variant,
-    })
+    Some(AgentModelRef { provider_id: provider_id.to_owned(), model_id: model_id.to_owned(), variant })
+}
+
+/// `s` as an owned string, unless it is missing or empty.
+fn non_empty(s: Option<&str>) -> Option<String> {
+    s.filter(|s| !s.is_empty()).map(str::to_owned)
 }
 
 /// Formats a config `agents.<id>.model` value (string or `{ providerID, model, variant? }`)
@@ -159,46 +147,22 @@ pub fn extract_global_agent_models(entries: &[Value]) -> Snapshot {
                 continue;
             }
             cur.disabled = false;
-            if let Some(model) = item.get("model") {
-                cur.model = Some(format_config_value(model));
-            }
-            if let Some(mode) = item.get("mode").and_then(Value::as_str) {
-                cur.mode = Some(mode.to_owned());
-            }
-            if let Some(desc) = item.get("description").and_then(Value::as_str) {
-                cur.description = Some(desc.to_owned());
-            }
-            if let Some(hidden) = item.get("hidden").and_then(Value::as_bool) {
-                cur.hidden = Some(hidden);
-            }
+            let str_of = |key: &str| item.get(key).and_then(Value::as_str).map(str::to_owned);
+            cur.model = item.get("model").map(format_config_value).or(cur.model.take());
+            cur.mode = str_of("mode").or(cur.mode.take());
+            cur.description = str_of("description").or(cur.description.take());
+            cur.hidden = item.get("hidden").and_then(Value::as_bool).or(cur.hidden);
         }
     }
 
-    let models: HashMap<String, String> = agents
-        .iter()
-        .filter_map(|(id, a)| {
-            let m = a.model.as_deref().filter(|s| !s.is_empty())?;
-            Some((id.clone(), m.to_owned()))
+    let models: HashMap<String, String> = agents.iter().filter_map(|(id, a)| Some((id.clone(), non_empty(a.model.as_deref())?))).collect();
+    let mut subagents: Vec<SubagentEntry> = BuiltinSubagent::ALL
+        .into_iter()
+        .filter_map(|b| {
+            let cfg = agents.get(b.id());
+            (!cfg.is_some_and(|a| a.disabled)).then(|| SubagentEntry { id: b.id().to_owned(), builtin: Some(b), description: non_empty(cfg.and_then(|a| a.description.as_deref())) })
         })
         .collect();
-
-    let mut subagents: Vec<SubagentEntry> = Vec::new();
-    for builtin in BuiltinSubagent::ALL {
-        let cfg = agents.get(builtin.id());
-        if cfg.is_some_and(|a| a.disabled) {
-            continue;
-        }
-        let description = cfg
-            .and_then(|a| a.description.as_deref())
-            .filter(|d| !d.is_empty())
-            .map(str::to_owned);
-        subagents.push(SubagentEntry {
-            id: builtin.id().to_owned(),
-            builtin: Some(builtin),
-            description,
-        });
-    }
-
     let mut custom: Vec<SubagentEntry> = agents
         .iter()
         .filter(|(id, a)| {
@@ -207,11 +171,7 @@ pub fn extract_global_agent_models(entries: &[Value]) -> Snapshot {
                 && a.hidden != Some(true)
                 && matches!(a.mode.as_deref(), Some("subagent" | "all"))
         })
-        .map(|(id, a)| SubagentEntry {
-            id: id.clone(),
-            builtin: None,
-            description: a.description.as_deref().filter(|d| !d.is_empty()).map(str::to_owned),
-        })
+        .map(|(id, a)| SubagentEntry { id: id.clone(), builtin: None, description: non_empty(a.description.as_deref()) })
         .collect();
     custom.sort_by(|a, b| rune::text::compare_names(&a.id, &b.id));
     subagents.extend(custom);
@@ -227,16 +187,11 @@ pub struct State {
 
 impl State {
     pub fn current(&self, server: &ServerKey, agent_id: &str) -> &str {
-        self.by_server
-            .get(server)
-            .and_then(|snap| snap.models.get(agent_id))
-            .map_or("", String::as_str)
+        self.by_server.get(server).and_then(|snap| snap.models.get(agent_id)).map_or("", String::as_str)
     }
 
     pub fn subagents(&self, server: &ServerKey) -> Vec<SubagentEntry> {
-        self.by_server
-            .get(server)
-            .map_or_else(default_subagents, |snap| snap.subagents.clone())
+        self.by_server.get(server).map_or_else(default_subagents, |snap| snap.subagents.clone())
     }
 
     pub fn set_model(&mut self, server: ServerKey, agent_id: &str, value: String) -> String {
@@ -252,27 +207,18 @@ impl State {
 /// Reads `GET /api/config` for the selected server to populate agent role rows.
 pub fn load(s: &mut dyn SettingsHost) {
     let key = s.settings_pages().server.key.clone();
-    s.spawn_job(SettingsJob::ForServer {
-        server: key.clone(),
-        request: SettingsRequest::LoadAgentModels { key },
-    });
+    s.spawn_job(SettingsJob::ForServer { server: key.clone(), request: SettingsRequest::LoadAgentModels { key } });
 }
 
 /// Optimistically sets `agents.<agent_id>.model` on the selected server and writes
 /// `PATCH /api/experimental/config`.
 pub fn select(s: &mut dyn SettingsHost, agent_id: String, value: String) {
     let key = s.settings_pages().server.key.clone();
-    let previous = s
-        .settings_pages_mut()
-        .roles
-        .set_model(key.clone(), &agent_id, value.clone());
+    let previous = s.settings_pages_mut().roles.set_model(key.clone(), &agent_id, value.clone());
     if previous == value {
         return;
     }
-    s.spawn_job(SettingsJob::ForServer {
-        server: key.clone(),
-        request: SettingsRequest::SetAgentModel { key, agent_id, value, previous },
-    });
+    s.spawn_job(SettingsJob::ForServer { server: key.clone(), request: SettingsRequest::SetAgentModel { key, agent_id, value, previous } });
 }
 
 fn capitalize(s: &str) -> String {
