@@ -103,13 +103,13 @@ fn google() -> Value {
     }])
 }
 
-fn fake(integrations: Value, status: Arc<Mutex<Value>>, mode: &'static str) -> Fake {
+fn fake(integrations: Arc<Mutex<Value>>, status: Arc<Mutex<Value>>, mode: &'static str) -> Fake {
     Fake::new(move |seen| match (seen.method.as_str(), seen.path.as_str()) {
         ("GET", "/api/location") => (
             200,
             json!({ "directory": DIRECTORY, "project": { "id": "proj_app", "directory": DIRECTORY, "canonical": DIRECTORY } }),
         ),
-        ("GET", "/api/integration") => (200, list(DIRECTORY, integrations.clone())),
+        ("GET", "/api/integration") => (200, list(DIRECTORY, integrations.lock().unwrap().clone())),
         ("GET", "/api/session") => (200, json!({ "data": [], "cursor": {} })),
         ("GET", "/api/model") => (200, list(DIRECTORY, json!([support::model("openai", "m", "Model M")]))),
         ("GET", "/api/provider") => (
@@ -161,6 +161,7 @@ fn pending() -> Value {
 
 struct Kit {
     harness: Harness,
+    integrations: Arc<Mutex<Value>>,
     status: Arc<Mutex<Value>>,
     log: Log,
     opened: Rc<RefCell<Vec<String>>>,
@@ -180,8 +181,9 @@ impl Kit {
 
     fn sized(integrations: Value, mode: &'static str, width: u16, height: u16) -> Self {
         let home = opencode_util::temp::tempdir().unwrap();
+        let integrations = Arc::new(Mutex::new(integrations));
         let status = Arc::new(Mutex::new(pending()));
-        let fake = fake(integrations, status.clone(), mode);
+        let fake = fake(integrations.clone(), status.clone(), mode);
         let log = fake.log();
         let deps = Deps {
             directory: DIRECTORY.into(),
@@ -200,7 +202,7 @@ impl Kit {
                 Ok(())
             });
         }
-        let kit = Self { harness, status, log, opened, _home: home };
+        let kit = Self { harness, integrations, status, log, opened, _home: home };
         kit.wait_for("Model M");
         // The integrations are read at startup, so the dialog opens on the list.
         let read = kit.app.wait_until(WAIT, || kit.tui.local.integrations().is_some());
@@ -658,6 +660,22 @@ fn an_identity_sign_in_offers_no_other_account_and_signs_out_everywhere() {
     kit.app.press("ctrl+d");
     kit.wait_for("Signed out of Acme SSO everywhere");
     assert_eq!(kit.writes(), [write("DELETE", "/api/credential/cred_acme", Value::Null)]);
+}
+
+#[test]
+fn connecting_says_who_signed_in_unless_named_after_the_integration() {
+    for (label, want) in
+        [("alice@acme.test", "Connected Claude Agent as alice@acme.test"), ("Claude Agent", "Connected Claude Agent")]
+    {
+        let kit = Kit::new();
+        opencode_tui::dialogs::integration::show_auto_connect(&kit.tui, &IntegrationID("claude-agent".into()), None);
+        kit.wait_for("Connect Claude Agent");
+        kit.app.type_text("sk-test");
+        kit.integrations.lock().unwrap()[4]["connections"] = json!([credential("cred_new", label, None)]);
+        kit.app.press("return");
+        let shown = kit.wait_for(want);
+        assert_eq!(shown.contains("Connected Claude Agent as"), label != "Claude Agent", "{shown}");
+    }
 }
 
 #[test]

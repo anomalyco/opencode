@@ -1408,7 +1408,17 @@ fn connected(flow: &Flow, integration: &IntegrationInfo) {
             local.toasts.error(error.to_string());
             return;
         }
-        local.toasts.show(ToastOptions::new(Variant::Success, format!("Connected {}", integration.name)));
+        // Says who signed in. A connection nothing named is labeled after the integration, which the message already
+        // says.
+        let before: Vec<_> = credentials(&integration).into_iter().map(|item| item.id).collect();
+        let added = flow
+            .latest(&integration.id)
+            .and_then(|updated| credentials(&updated).into_iter().find(|connection| !before.contains(&connection.id)));
+        let message = match added.filter(|added| !added.label.starts_with(&integration.name)) {
+            Some(added) => format!("Connected {} as {}", integration.name, added.label),
+            None => format!("Connected {}", integration.name),
+        };
+        local.toasts.show(ToastOptions::new(Variant::Success, message));
         match &flow.on_connected {
             Some(on_connected) => {
                 // One integration can serve several providers, such as OpenCode's workspace models and OpenCode Go, so
