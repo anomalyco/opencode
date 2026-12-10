@@ -1,7 +1,6 @@
 //! Live target inspection (`inspect: true` & pre/post-execution `command.target` verification),
 //! fail-closed `frameID` + `contextId`-pinned JavaScript `evaluate`, and deadline-safe `wait`.
 
-use std::fmt::Write as _;
 use std::time::Duration;
 
 use browser_pane::policy::{extension_origin, extension_page_refusal, matches_url};
@@ -44,13 +43,7 @@ impl EvalState {
             }
             EvalStage::CallOnRef { object_id, cdp_req } => {
                 app.workspace_panes.browser.host.cancel_cdp(*cdp_req);
-                let _ = send_rpc_cdp(
-                    app,
-                    self.host_id,
-                    "Runtime.releaseObject",
-                    json!({ "objectId": object_id }),
-                    self.cdp_session.clone(),
-                );
+                release_cdp_object(app, self.host_id, object_id, self.cdp_session.clone());
             }
         }
     }
@@ -82,6 +75,44 @@ impl WaitState {
     }
 }
 
+fn str_arg<'a>(cmd: &'a Command, key: &str) -> Option<&'a str> {
+    cmd.action.get(key).and_then(Value::as_str)
+}
+
+fn release_cdp_object(app: &mut App, host_id: u64, object_id: &str, cdp_session: Option<String>) {
+    send_rpc_cdp(app, host_id, "Runtime.releaseObject", json!({ "objectId": object_id }), cdp_session).ok();
+}
+
+#[inline]
+fn ok_json<T: serde::Serialize>(val: T) -> Outcome {
+    Outcome::ok(serde_json::to_value(val).unwrap_or(Value::Null), Vec::new())
+}
+
+fn stale_ref(msg: &str) -> Outcome {
+    Outcome::fail(failure_code::STALE_REF, msg)
+}
+
+#[inline]
+fn unmet(msg: impl Into<String>) -> Outcome {
+    Outcome::fail(failure_code::CONDITION_UNMET, msg)
+}
+
+fn parse_nav_url(raw: &str) -> Result<String, Outcome> {
+    parse_agent_url(raw).map_err(|msg| Outcome::fail(failure_code::NAVIGATION_FAILED, msg))
+}
+
+fn compute_tabless_target(cmd: &Command, ty: &str) -> Result<TargetMeta, Outcome> {
+    let mut resources = Vec::new();
+    if let Some(trimmed) = str_arg(cmd, "url").map(str::trim) {
+        if !trimmed.is_empty() {
+            resources.push(parse_nav_url(trimmed)?);
+        }
+    } else if let Some(p) = str_arg(cmd, "path") {
+        resources.push(p.to_owned());
+    }
+    Ok(TargetMeta { resources, key: ty.to_owned() })
+}
+
 /// Computes metadata-only authorization target (`resources`, `key`) for `cmd`
 /// (`chromium.ts:1956-2002`). Shared by `inspect: true` and pre/post-execution enforcement.
 pub(super) fn compute_target(
@@ -90,124 +121,95 @@ pub(super) fn compute_target(
     cmd: &Command,
 ) -> Result<TargetMeta, Outcome> {
     let ty = cmd.action_type().unwrap_or("");
-    let Some(wire_id) = cmd.tab_id() else {
-        let mut resources = Vec::new();
-        if let Some(u) = cmd.action.get("url").and_then(Value::as_str) {
-            let trimmed = u.trim();
-            if !trimmed.is_empty() {
-                let parsed = parse_agent_url(trimmed)
-                    .map_err(|msg| Outcome::fail(failure_code::NAVIGATION_FAILED, msg))?;
-                resources.push(parsed);
-            }
-        } else if let Some(p) = cmd.action.get("path").and_then(Value::as_str) {
-            resources.push(p.to_owned());
-        }
-        resources.sort();
-        resources.dedup();
-        return Ok(TargetMeta { resources, key: ty.to_owned() });
-    };
-    let host_id = att.resolve_tab(app, wire_id).map_err(op_fail)?;
-    let Some(tab) = app.workspace_panes.browser.host.tab(host_id) else {
-        return Err(op_fail("Browser tab unavailable."));
-    };
-    let generation = att.generation_of(host_id);
-    let mut target = if ty == "dialog" {
-        let resources = att.source_urls(app, host_id).map_err(op_fail)?;
-        let key = match tab.prompts.dialog.open() {
-            Some(open) => format!("dialog:{generation}:{}", open.id),
-            None => format!("dialog:{generation}:none"),
+    let mut target = if let Some(wire_id) = cmd.tab_id() {
+        let host_id = att.resolve_tab(app, wire_id).map_err(op_fail)?;
+        let Some(tab) = app.workspace_panes.browser.host.tab(host_id) else {
+            return Err(op_fail("Browser tab unavailable."));
         };
-        TargetMeta { resources, key }
-    } else if ty == "heap.compare" || cmd.action.get("fileID").and_then(Value::as_str).is_some() {
-        let (fids_buf, fids_len) = if ty == "heap.compare" {
-            (
-                [
-                    cmd.action.get("before").and_then(Value::as_str).unwrap_or(""),
-                    cmd.action.get("after").and_then(Value::as_str).unwrap_or(""),
-                ],
-                2,
-            )
-        } else {
-            ([cmd.action.get("fileID").and_then(Value::as_str).unwrap_or(""), ""], 1)
-        };
-        let fids = &fids_buf[..fids_len];
-        let mut resources = Vec::new();
-        for &fid in fids {
-            if let Some(c) = att.captures.get(&host_id).and_then(|l| l.iter().find(|c| c.id == fid)) {
-                resources.extend(c.resources.iter().cloned());
+        let generation = att.generation_of(host_id);
+        if ty == "dialog" {
+            let resources = att.source_urls(app, host_id).map_err(op_fail)?;
+            let key = match tab.prompts.dialog.open() {
+                Some(open) => format!("dialog:{generation}:{}", open.id),
+                None => format!("dialog:{generation}:none"),
+            };
+            TargetMeta { resources, key }
+        } else if ty == "heap.compare" || str_arg(cmd, "fileID").is_some() {
+            let (buf, len) = if ty == "heap.compare" {
+                ([str_arg(cmd, "before").unwrap_or(""), str_arg(cmd, "after").unwrap_or("")], 2)
             } else {
-                resources.extend(att.download_resources(app, host_id, fid).map_err(op_fail)?);
+                ([str_arg(cmd, "fileID").unwrap_or(""), ""], 1)
+            };
+            let fids = &buf[..len];
+            let mut resources = Vec::new();
+            for &fid in fids {
+                if let Some(c) = att.captures.get(&host_id).and_then(|l| l.iter().find(|c| c.id == fid)) {
+                    resources.extend(c.resources.iter().cloned());
+                } else {
+                    resources.extend(att.download_resources(app, host_id, fid).map_err(op_fail)?);
+                }
             }
-        }
-        let key = if fids.len() == 1 { format!("file:{}", fids[0]) } else { format!("files:{}:{}", fids[0], fids[1]) };
-        TargetMeta { resources, key }
-    } else if matches!(ty, "trace.stop" | "cpu.stop") {
-        super::profile::stop_target(att, app, host_id, ty == "trace.stop")?
-    } else if ty == "network.get" {
-        let req_id = cmd.action.get("id").and_then(Value::as_str).unwrap_or("");
-        let res_url = att
-            .diagnostics
-            .get(&host_id)
-            .and_then(|d| d.network_hop(req_id))
-            .map(|h| h.url.as_ref().to_owned())
-            .unwrap_or_else(|| tab.url.clone());
-        TargetMeta { resources: vec![res_url], key: format!("network:{req_id}") }
-    } else if ty == "navigate" {
-        let norm = match cmd.action.get("url").and_then(Value::as_str) {
-            Some(raw) => parse_agent_url(raw)
-                .map_err(|msg| Outcome::fail(failure_code::NAVIGATION_FAILED, msg))?,
-            None => tab.url.clone(),
-        };
-        TargetMeta { resources: vec![norm.clone()], key: format!("navigate:{norm}") }
-    } else if ty == "navigate.path" {
-        let path = cmd.action.get("path").and_then(Value::as_str).unwrap_or("").to_owned();
-        TargetMeta { resources: vec![path.clone()], key: format!("navigate.path:{generation}:{path}") }
-    } else if let Some(refs) = super::action_refs(cmd).filter(|r| !r.is_empty() && !super::CAPTURES.contains(&ty)) {
-        // A ref names its own frame, which wins over any `frameID` the caller passed (official
-        // `chromium.ts:2112-2118`): authorise the frames the refs live in, never the caller's.
-        let mut resources = vec![tab.url.clone()];
-        for r in &refs {
-            // An unknown ref is stale here, as official `target(ref)` throws (`chromium.ts:2112`).
-            let (_, _, Some(fid)) = resolve_ref_str(att, host_id, r)? else { continue };
-            let url = att
-                .frames
+            let key = if fids.len() == 1 { format!("file:{}", fids[0]) } else { format!("files:{}:{}", fids[0], fids[1]) };
+            TargetMeta { resources, key }
+        } else if matches!(ty, "trace.stop" | "cpu.stop") {
+            super::profile::stop_target(att, app, host_id, ty == "trace.stop")?
+        } else if ty == "network.get" {
+            let req_id = str_arg(cmd, "id").unwrap_or("");
+            let res_url = att
+                .diagnostics
                 .get(&host_id)
-                .filter(|f| !f.frame_cap_exceeded)
-                .and_then(|f| f.frame_urls.get(&fid).cloned())
-                .ok_or_else(|| op_fail("The ref's frame is no longer tracked. Take a fresh snapshot and retry."))?;
-            resources.push(url);
-        }
-        let mut key = String::with_capacity(
-            "refs::".len() + 20 + refs.iter().map(|r| r.len() + 1).sum::<usize>(),
-        );
-        write!(key, "refs:{generation}:").ok();
-        for (i, r) in refs.iter().enumerate() {
-            if i > 0 {
-                key.push(',');
+                .and_then(|d| d.network_hop(req_id))
+                .map(|h| h.url.as_ref().to_owned())
+                .unwrap_or_else(|| tab.url.clone());
+            TargetMeta { resources: vec![res_url], key: format!("network:{req_id}") }
+        } else if ty == "navigate" {
+            let norm = match str_arg(cmd, "url") {
+                Some(raw) => parse_nav_url(raw)?,
+                None => tab.url.clone(),
+            };
+            TargetMeta { resources: vec![norm.clone()], key: format!("navigate:{norm}") }
+        } else if ty == "navigate.path" {
+            let path = str_arg(cmd, "path").unwrap_or("").to_owned();
+            TargetMeta { resources: vec![path.clone()], key: format!("navigate.path:{generation}:{path}") }
+        } else if let Some(refs) = super::action_refs(cmd).filter(|r| !r.is_empty() && !super::CAPTURES.contains(&ty)) {
+            // A ref names its own frame, which wins over any `frameID` the caller passed (official
+            // `chromium.ts:2112-2118`): authorise the frames the refs live in, never the caller's.
+            let mut resources = vec![tab.url.clone()];
+            for r in &refs {
+                // An unknown ref is stale here, as official `target(ref)` throws (`chromium.ts:2112`).
+                let (_, _, Some(fid)) = resolve_ref_str(att, host_id, r)? else { continue };
+                let url = att
+                    .frames
+                    .get(&host_id)
+                    .filter(|f| !f.frame_cap_exceeded)
+                    .and_then(|f| f.frame_urls.get(&fid).cloned())
+                    .ok_or_else(|| op_fail("The ref's frame is no longer tracked. Take a fresh snapshot and retry."))?;
+                resources.push(url);
             }
-            key.push_str(r);
+            TargetMeta { resources, key: format!("refs:{generation}:{}", refs.join(",")) }
+        } else if let Some(fid) = str_arg(cmd, "frameID") {
+            let frames = att.frames.get(&host_id).ok_or_else(|| {
+                op_fail("Frame state unavailable for this tab. Call browser.frames({tabID}) and retry.")
+            })?;
+            if frames.frame_cap_exceeded {
+                return Err(op_fail("Tab exceeded tracked frame cap; cannot verify frame authorization safely."));
+            }
+            let frame_url = frames.frame_urls.get(fid).cloned().ok_or_else(|| {
+                op_fail("Frame ID was not found in tracked frames. Call browser.frames({tabID}) and retry.")
+            })?;
+            let mut resources = vec![frame_url];
+            if !tab.url.is_empty() {
+                resources.push(tab.url.clone());
+            }
+            TargetMeta { resources, key: format!("frame:{generation}:{fid}") }
+        } else {
+            let resources = att.source_urls(app, host_id).map_err(op_fail)?;
+            TargetMeta { resources, key: format!("tab:{generation}") }
         }
-        TargetMeta { resources, key }
-    } else if let Some(fid) = cmd.action.get("frameID").and_then(Value::as_str) {
-        let frames = att.frames.get(&host_id).ok_or_else(|| {
-            op_fail("Frame state unavailable for this tab. Call browser.frames({tabID}) and retry.")
-        })?;
-        if frames.frame_cap_exceeded {
-            return Err(op_fail("Tab exceeded tracked frame cap; cannot verify frame authorization safely."));
-        }
-        let frame_url = frames.frame_urls.get(fid).cloned().ok_or_else(|| {
-            op_fail("Frame ID was not found in tracked frames. Call browser.frames({tabID}) and retry.")
-        })?;
-        let mut resources = vec![frame_url];
-        if !tab.url.is_empty() {
-            resources.push(tab.url.clone());
-        }
-        TargetMeta { resources, key: format!("frame:{generation}:{fid}") }
     } else {
-        let resources = att.source_urls(app, host_id).map_err(op_fail)?;
-        TargetMeta { resources, key: format!("tab:{generation}") }
+        compute_tabless_target(cmd, ty)?
     };
-    target.resources.sort();
+    target.resources.sort_unstable();
     target.resources.dedup();
     Ok(target)
 }
@@ -244,11 +246,7 @@ pub(super) fn queue_live_frame_refresh(
         pending.push((req, None));
     }
     if app.workspace_panes.browser.host.engine_agent_tools() {
-        let oopif_sids = att
-            .frames
-            .get(&host_id)
-            .map(|f| f.oopif_sessions())
-            .unwrap_or_default();
+        let oopif_sids = att.frames.get(&host_id).map(|f| f.oopif_sessions()).unwrap_or_default();
         for sid in oopif_sids {
             if let Ok(req) = app.workspace_panes.browser.host.send_typed_cdp(
                 host_id,
@@ -278,12 +276,7 @@ pub(super) fn step_live_frame_refresh(
     for (req_id, sid) in pending.drain(..) {
         match app.workspace_panes.browser.host.take_cdp_response(req_id) {
             Some(Ok(val)) => {
-                if att
-                    .frames
-                    .entry(host_id)
-                    .or_default()
-                    .ingest_frame_tree(&val, sid.as_deref())
-                {
+                if att.frames.entry(host_id).or_default().ingest_frame_tree(&val, sid.as_deref()) {
                     att.bump_generation(host_id);
                 }
                 if sid.is_none()
@@ -295,9 +288,7 @@ pub(super) fn step_live_frame_refresh(
             Some(Err(err)) => {
                 let msg = cdp_err_msg(&err);
                 let still_active_oopif = sid.as_deref().is_some_and(|s| {
-                    att.frames
-                        .get(&host_id)
-                        .is_some_and(|f| f.frame_sessions.values().any(|v| v == s))
+                    att.frames.get(&host_id).is_some_and(|f| f.frame_sessions.values().any(|v| v == s))
                 });
                 if sid.is_none() || still_active_oopif || contains_ascii_ignore_case(&msg, b"extension") {
                     fatal_err = Some(msg);
@@ -316,7 +307,7 @@ pub(super) fn step_live_frame_refresh(
 
 fn target_outcome(att: &SessionAttachment, app: &App, cmd: &Command) -> Outcome {
     match compute_target(att, app, cmd) {
-        Ok(target) => Outcome::ok(serde_json::to_value(target).unwrap_or(Value::Null), Vec::new()),
+        Ok(target) => ok_json(target),
         Err(err) => err,
     }
 }
@@ -326,9 +317,7 @@ fn target_outcome(att: &SessionAttachment, app: &App, cmd: &Command) -> Outcome 
 /// OOPIFs are never missed from `resources`.
 pub(super) fn start_inspect(att: &mut SessionAttachment, app: &mut App, cmd: Command) -> StepOutcome {
     let ty = cmd.action_type().unwrap_or("");
-    let needs_live_frames = cmd.tab_id().is_some()
-        && !matches!(ty, "navigate" | "navigate.path" | "network.get" | "files.get");
-    if needs_live_frames
+    if !matches!(ty, "navigate" | "navigate.path" | "network.get" | "files.get")
         && let Some(wire_id) = cmd.tab_id()
         && let Ok(host_id) = att.resolve_tab(app, wire_id)
         && app.workspace_panes.browser.host.tab_open_in_engine(host_id)
@@ -408,23 +397,15 @@ pub(super) fn send_eval_cdp(
         let cid = context_id
             .ok_or_else(|| "Refusing unpinned Runtime.evaluate without a verified contextId.".to_owned())?;
         params["contextId"] = json!(cid);
-        return app
-            .workspace_panes
-            .browser
-            .host
-            .send_typed_cdp(host_id, "Runtime.evaluate", params, cdp_session);
+        return app.workspace_panes.browser.host.send_typed_cdp(host_id, "Runtime.evaluate", params, cdp_session);
     }
-    app.workspace_panes
-        .browser
-        .host
-        .send_cdp(host_id, "Runtime.evaluate", params, None)
+    app.workspace_panes.browser.host.send_cdp(host_id, "Runtime.evaluate", params, None)
 }
 
 fn start_evaluate(att: &mut SessionAttachment, app: &mut App, cmd: &Command) -> Result<StepOutcome, Outcome> {
     let wire_id = cmd_tab_id(cmd)?;
     let script = require_str_arg(cmd, "script", "Missing script.")?;
-    let ref_arg = cmd.action.get("ref").and_then(Value::as_str);
-    let frame_arg = cmd.action.get("frameID").and_then(Value::as_str);
+    let (ref_arg, frame_arg) = (str_arg(cmd, "ref"), str_arg(cmd, "frameID"));
     if ref_arg.is_some() && frame_arg.is_some() {
         return Err(op_fail("Pass either ref or frameID to browser.evaluate, not both."));
     }
@@ -434,15 +415,8 @@ fn start_evaluate(att: &mut SessionAttachment, app: &mut App, cmd: &Command) -> 
 
     let (cdp_session, stage) = if let Some(r) = ref_arg {
         let (bid, ref_session, ref_frame) = resolve_ref_str(att, host_id, r)?;
-        let cdp_req = send_rpc_cdp_in_frame(
-            app,
-            host_id,
-            "DOM.resolveNode",
-            json!({ "backendNodeId": bid }),
-            ref_session.clone(),
-            ref_frame,
-        )
-        .map_err(op_fail)?;
+        let cdp_req = send_rpc_cdp_in_frame(app, host_id, "DOM.resolveNode", json!({ "backendNodeId": bid }), ref_session.clone(), ref_frame)
+            .map_err(op_fail)?;
         (ref_session, EvalStage::ResolveRef { cdp_req })
     } else {
         let (context_id, cdp_session) = resolve_frame_eval_target(att, app, host_id, frame_arg)?;
@@ -465,34 +439,22 @@ fn start_wait(
     now: Instant,
 ) -> Result<StepOutcome, Outcome> {
     let (_, host_id) = resolve_guarded_tab(att, app, cmd, "wait")?;
-    let condition = cmd
-        .action
-        .get("condition")
-        .and_then(Value::as_str)
-        .unwrap_or("load")
-        .to_owned();
+    let condition = str_arg(cmd, "condition").unwrap_or("load").to_owned();
     if !matches!(condition.as_str(), "load" | "delay" | "url" | "text" | "textGone") {
         return Err(op_fail(format!("Unsupported wait condition '{condition}'.")));
     }
-    let timeout_ms = cmd
-        .action
-        .get("timeoutMs")
-        .and_then(Value::as_u64)
-        .unwrap_or(10_000)
-        .min(MAX_WAIT_MS);
-    let text = cmd.action.get("text").and_then(Value::as_str).map(str::to_owned);
-    let url_pattern = cmd.action.get("url").and_then(Value::as_str).map(str::to_owned);
-    let frame_arg = cmd.action.get("frameID").and_then(Value::as_str);
-    if matches!(condition.as_str(), "text" | "textGone")
-        && text.as_deref().is_none_or(str::is_empty)
-    {
+    let timeout_ms = cmd.action.get("timeoutMs").and_then(Value::as_u64).unwrap_or(10_000).min(MAX_WAIT_MS);
+    let text = str_arg(cmd, "text").map(str::to_owned);
+    let url_pattern = str_arg(cmd, "url").map(str::to_owned);
+    let is_text = matches!(condition.as_str(), "text" | "textGone");
+    if is_text && text.as_deref().is_none_or(str::is_empty) {
         return Err(op_fail("browser.wait requires non-empty text for condition 'text' or 'textGone'."));
     }
     if condition == "url" && url_pattern.is_none() {
         return Err(op_fail("A URL wait requires a url pattern."));
     }
-    let (context_id, cdp_session) = if matches!(condition.as_str(), "text" | "textGone") {
-        resolve_frame_eval_target(att, app, host_id, frame_arg)?
+    let (context_id, cdp_session) = if is_text {
+        resolve_frame_eval_target(att, app, host_id, str_arg(cmd, "frameID"))?
     } else {
         (None, None)
     };
@@ -520,16 +482,10 @@ pub(super) fn step_eval(att: &SessionAttachment, app: &mut App, st: &mut EvalSta
         EvalStage::ResolveRef { cdp_req } => {
             let resp = app.workspace_panes.browser.host.take_cdp_response(*cdp_req)?;
             let Ok(val) = resp else {
-                return Some(Outcome::fail(
-                    failure_code::STALE_REF,
-                    "Element ref no longer exists. Refresh the snapshot first.",
-                ));
+                return Some(stale_ref("Element ref no longer exists. Refresh the snapshot first."));
             };
-            let Some(oid) = val.get("object").and_then(|o| o.get("objectId")).and_then(Value::as_str) else {
-                return Some(Outcome::fail(
-                    failure_code::STALE_REF,
-                    "Element ref could not be resolved. Refresh the snapshot first.",
-                ));
+            let Some(oid) = val.pointer("/object/objectId").and_then(Value::as_str) else {
+                return Some(stale_ref("Element ref could not be resolved. Refresh the snapshot first."));
             };
             let decl = format!(
                 "function(...args) {{ if (!this.isConnected) throw new Error('browser.detached_ref'); return ({}\n).apply(this, args); }}",
@@ -558,13 +514,7 @@ pub(super) fn step_eval(att: &SessionAttachment, app: &mut App, st: &mut EvalSta
         }
         EvalStage::CallOnRef { object_id, cdp_req } => {
             let resp = app.workspace_panes.browser.host.take_cdp_response(*cdp_req)?;
-            let _ = send_rpc_cdp(
-                app,
-                st.host_id,
-                "Runtime.releaseObject",
-                json!({ "objectId": object_id }),
-                st.cdp_session.clone(),
-            );
+            release_cdp_object(app, st.host_id, object_id, st.cdp_session.clone());
             Some(eval_result_to_outcome(att, app, st.host_id, resp, true))
         }
     }
@@ -583,16 +533,12 @@ fn eval_result_to_outcome(
     };
     if let Some(ex) = val.get("exceptionDetails") {
         let desc = ex
-            .get("exception")
-            .and_then(|e| e.get("description"))
+            .pointer("/exception/description")
             .and_then(Value::as_str)
             .or_else(|| ex.get("text").and_then(Value::as_str))
             .unwrap_or("JavaScript exception");
         if is_ref && super::is_detached_ref(desc) {
-            return Outcome::fail(
-                failure_code::STALE_REF,
-                "Element is no longer attached to the page. Refresh the snapshot first.",
-            );
+            return stale_ref("Element is no longer attached to the page. Refresh the snapshot first.");
         }
         // Official `chromium.ts` evaluate's wording; the details are the page's, attributed and capped.
         let what = format!(
@@ -604,11 +550,7 @@ fn eval_result_to_outcome(
     let Some(tab) = att.wire_tab(app, host_id) else {
         return op_fail("Tab unavailable.");
     };
-    let result_val = val
-        .get("result")
-        .and_then(|r| r.get("value"))
-        .cloned()
-        .unwrap_or(Value::Null);
+    let result_val = val.pointer("/result/value").cloned().unwrap_or(Value::Null);
     let mut counter = ByteCounter::default();
     let encoded_len = match serde_json::to_writer(&mut counter, &result_val) {
         Ok(()) => counter.0,
@@ -624,7 +566,7 @@ fn eval_result_to_outcome(
 
 fn wire_tab_or_fail(att: &SessionAttachment, app: &App, host_id: u64) -> Outcome {
     match att.wire_tab(app, host_id) {
-        Some(wire) => Outcome::ok(serde_json::to_value(wire).unwrap_or(Value::Null), Vec::new()),
+        Some(wire) => ok_json(wire),
         None => op_fail("Browser tab closed while waiting."),
     }
 }
@@ -635,12 +577,8 @@ pub(super) fn step_wait(
     st: &mut WaitState,
     now: Instant,
 ) -> Option<Outcome> {
-    let Some((tab_url, tab_loading)) = app
-        .workspace_panes
-        .browser
-        .host
-        .tab(st.host_id)
-        .map(|t| (t.url.clone(), t.loading))
+    let Some((tab_url, tab_loading)) =
+        app.workspace_panes.browser.host.tab(st.host_id).map(|t| (t.url.clone(), t.loading))
     else {
         st.cancel_cleanup(app);
         return Some(op_fail("Browser tab closed while waiting."));
@@ -649,34 +587,23 @@ pub(super) fn step_wait(
         st.cancel_cleanup(app);
         return Some(op_fail(extension_page_refusal(&tab_url)));
     }
-    if st.condition == "delay" {
-        return (now >= st.deadline).then(|| wire_tab_or_fail(att, app, st.host_id));
-    }
-    if st.condition == "load" {
-        if !tab_loading {
-            return Some(wire_tab_or_fail(att, app, st.host_id));
+    match st.condition.as_str() {
+        "delay" => return (now >= st.deadline).then(|| wire_tab_or_fail(att, app, st.host_id)),
+        "load" if !tab_loading => return Some(wire_tab_or_fail(att, app, st.host_id)),
+        "load" => return (now >= st.deadline).then(|| unmet("Page was still loading.")),
+        "url" => {
+            let pat = st.url_pattern.as_deref().unwrap_or("");
+            if matches_url(&tab_url, pat) {
+                return Some(wire_tab_or_fail(att, app, st.host_id));
+            }
+            return (now >= st.deadline)
+                .then(|| unmet(format!("URL did not match '{pat}' (current: {tab_url}).")));
         }
-        return (now >= st.deadline)
-            .then(|| Outcome::fail(failure_code::CONDITION_UNMET, "Page was still loading."));
-    }
-    if st.condition == "url" {
-        let pat = st.url_pattern.as_deref().unwrap_or("");
-        if matches_url(&tab_url, pat) {
-            return Some(wire_tab_or_fail(att, app, st.host_id));
-        }
-        return (now >= st.deadline).then(|| {
-            Outcome::fail(
-                failure_code::CONDITION_UNMET,
-                format!("URL did not match '{pat}' (current: {tab_url})."),
-            )
-        });
+        _ => {}
     }
     if now >= st.deadline {
         st.cancel_cleanup(app);
-        return Some(Outcome::fail(
-            failure_code::CONDITION_UNMET,
-            format!("Wait condition '{}' did not hold before timeout.", st.condition),
-        ));
+        return Some(unmet(format!("Wait condition '{}' did not hold before timeout.", st.condition)));
     }
     let next_poll = (now + WAIT_POLL_INTERVAL).min(st.deadline);
     if let Some(req) = st.cdp_req {
@@ -687,9 +614,8 @@ pub(super) fn step_wait(
         st.cdp_req = None;
         st.next_poll = next_poll;
         if let Ok(v) = resp {
-            let present = v.get("result").and_then(|r| r.get("value")).and_then(Value::as_bool).unwrap_or(false);
-            let met = if st.condition == "text" { present } else { !present };
-            if met {
+            let present = v.pointer("/result/value").and_then(Value::as_bool).unwrap_or(false);
+            if present == (st.condition == "text") {
                 return Some(wire_tab_or_fail(att, app, st.host_id));
             }
         }
@@ -720,7 +646,6 @@ impl std::io::Write for ByteCounter {
         self.0 = self.0.saturating_add(buf.len());
         Ok(buf.len())
     }
-
     fn flush(&mut self) -> std::io::Result<()> {
         Ok(())
     }
@@ -735,7 +660,6 @@ impl std::io::Write for Utf8Writer<'_> {
         self.0.push_str(s);
         Ok(buf.len())
     }
-
     fn flush(&mut self) -> std::io::Result<()> {
         Ok(())
     }

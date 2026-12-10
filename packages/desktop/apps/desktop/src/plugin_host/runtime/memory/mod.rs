@@ -1,8 +1,16 @@
 //! The app process's memory for `Diagnostics:Memory`: what the OS counts and what the app's
 //! counting allocator holds.
 
+mod gc_state;
+
 use rustc_hash::FxHashMap;
 use serde_json::{Value, json};
+
+pub(crate) use gc_state::GcSlot;
+use gc_state::{
+    AppHalfCursor, AppHalfEvent, GcDecision, GcEvent, VmActivity, VmGcAction, VmGcEvent, VmGcState,
+    step_app_half_cursor, step_gc_cursor, step_vm_gc,
+};
 
 /// The report as JSON: `footprint`, `footprintPeak`, `resident` and `heap`.
 pub fn report() -> String {
@@ -45,202 +53,9 @@ const MAX_FULL_COLLECT_PER_SWEEP: usize = 2;
 /// first eligible VM) and background incremental `Session::gc_step()` passes.
 const FULL_COLLECT_BUDGET: std::time::Duration = std::time::Duration::from_millis(3);
 
-/// Post-GC live heap ceiling (`8 MiB`) above which a VM defers active full collection to
-/// `App::on_rest` and runs only bounded incremental `Session::gc_step()` so large plugins never
-/// stall a UI frame.
-const MAX_ACTIVE_FULL_GC_BYTES: usize = 8 * 1024 * 1024;
-
-/// Consecutive active sweeps a continuously mutating VM may defer before running a shrinking
-/// `Script::collect_garbage()` anyway (draining stranded `8k–64k`-slot bursts during streaming).
-const MAX_DIRTY_DEFER_SWEEPS: u8 = 2;
-
 /// Minimum elapsed time between sampling the same shared process-wide `app.js` half across open
 /// windows so `N` windows polling asynchronously do not shorten its settle window.
 const APP_HALF_MIN_SAMPLE_GAP: std::time::Duration = std::time::Duration::from_secs(25);
-
-/// Lightweight, allocation-free execution watermark for one running PsychoScript VM.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-struct VmActivity {
-    vm_calls: u64,
-    renders: u64,
-    rows: u64,
-    version: u64,
-    epoch: u64,
-}
-
-impl VmActivity {
-    fn sample(script: &rune_psychoscript::Script, half: &super::plugin::Half) -> Self {
-        let m = script.metrics();
-        Self {
-            vm_calls: m.vm_calls,
-            renders: m.renders,
-            rows: m.rows,
-            version: script.version(),
-            epoch: half.epoch.get(),
-        }
-    }
-}
-
-/// Explicit per-VM active GC state machine:
-/// - `LiveSession::enter` already triggers `gc_live_exit` under `GcShrinkMode::Idle` (`8k`-slot
-///   `IDLE_ROOM`, `~1.56 MiB` headroom); active shrinking drops settled/stale VMs down to
-///   `GcShrinkMode::Full` (`4k`-slot `ARENA_SHRINK_FLOOR`) and drains stranded `8k–64k`-slot
-///   bursts in `<= 3.5 min` once warmed instead of `21–70 min` (`~0.5–2 MiB` steady, `~5–20 MiB`
-///   burst drain).
-/// - Freshly booted `Uncollected` VMs always run one bounded incremental `Session::gc_step()`
-///   first (`Uncollected -> Warming`) instead of a blind `FullCollect` with no settle window.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-enum VmGcState {
-    #[default]
-    Uncollected,
-    /// Stepped incrementally once since start; waits to settle before its initial `FullCollect`.
-    Warming { last_activity: VmActivity, dirty_sweeps: u8 },
-    /// Shrunk via `Script::collect_garbage()` at `activity` with post-GC live heap `last_bytes`.
-    Collected { activity: VmActivity, last_bytes: usize },
-    /// Mutated since `Collected`; shrinks once settled or after `MAX_DIRTY_DEFER_SWEEPS`, unless
-    /// `last_bytes > MAX_ACTIVE_FULL_GC_BYTES` (deferred to `App::on_rest`).
-    Dirty { last_activity: VmActivity, last_bytes: usize, dirty_sweeps: u8 },
-}
-
-#[derive(Clone, Copy, Debug)]
-enum VmGcEvent {
-    Turn { activity: VmActivity },
-    Observe { activity: VmActivity },
-    Collected { activity: VmActivity, last_bytes: usize },
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum VmGcAction {
-    Skip,
-    Step,
-    FullCollect,
-}
-
-fn step_vm_gc(state: &mut VmGcState, event: VmGcEvent) -> VmGcAction {
-    match (*state, event) {
-        (_, VmGcEvent::Collected { activity, last_bytes }) => {
-            *state = VmGcState::Collected { activity, last_bytes };
-            VmGcAction::Skip
-        }
-        (VmGcState::Uncollected, VmGcEvent::Turn { activity } | VmGcEvent::Observe { activity }) => {
-            *state = VmGcState::Warming { last_activity: activity, dirty_sweeps: 0 };
-            VmGcAction::Step
-        }
-        (VmGcState::Warming { last_activity, dirty_sweeps }, VmGcEvent::Turn { activity }) => {
-            let settled = activity == last_activity;
-            let next_dirty = if settled { dirty_sweeps } else { dirty_sweeps.saturating_add(1) };
-            if settled || next_dirty >= MAX_DIRTY_DEFER_SWEEPS {
-                VmGcAction::FullCollect
-            } else {
-                *state = VmGcState::Warming {
-                    last_activity: activity,
-                    dirty_sweeps: next_dirty.min(MAX_DIRTY_DEFER_SWEEPS),
-                };
-                VmGcAction::Step
-            }
-        }
-        (VmGcState::Warming { last_activity, dirty_sweeps }, VmGcEvent::Observe { activity }) => {
-            if activity != last_activity {
-                *state = VmGcState::Warming {
-                    last_activity: activity,
-                    dirty_sweeps: dirty_sweeps.saturating_add(1).min(MAX_DIRTY_DEFER_SWEEPS),
-                };
-            }
-            VmGcAction::Step
-        }
-        (VmGcState::Collected { activity: prev, .. }, VmGcEvent::Turn { activity } | VmGcEvent::Observe { activity })
-            if activity == prev =>
-        {
-            VmGcAction::Skip
-        }
-        (VmGcState::Collected { last_bytes, .. }, VmGcEvent::Turn { activity } | VmGcEvent::Observe { activity }) => {
-            *state = VmGcState::Dirty { last_activity: activity, last_bytes, dirty_sweeps: 0 };
-            VmGcAction::Step
-        }
-        (VmGcState::Dirty { last_activity, last_bytes, dirty_sweeps }, VmGcEvent::Turn { activity }) => {
-            let settled = activity == last_activity;
-            let oversized = last_bytes > MAX_ACTIVE_FULL_GC_BYTES;
-            let next_dirty = if settled { dirty_sweeps } else { dirty_sweeps.saturating_add(1) };
-            if !oversized && (settled || next_dirty >= MAX_DIRTY_DEFER_SWEEPS) {
-                VmGcAction::FullCollect
-            } else {
-                *state = VmGcState::Dirty {
-                    last_activity: activity,
-                    last_bytes,
-                    dirty_sweeps: next_dirty.min(MAX_DIRTY_DEFER_SWEEPS),
-                };
-                VmGcAction::Step
-            }
-        }
-        (VmGcState::Dirty { last_activity, last_bytes, dirty_sweeps }, VmGcEvent::Observe { activity }) => {
-            if activity != last_activity {
-                *state = VmGcState::Dirty {
-                    last_activity: activity,
-                    last_bytes,
-                    dirty_sweeps: dirty_sweeps.saturating_add(1).min(MAX_DIRTY_DEFER_SWEEPS),
-                };
-            }
-            VmGcAction::Step
-        }
-    }
-}
-
-/// Explicit per-window round-robin state machine for staggered PsychoScript JS GC during active
-/// 30-second sweeps: rotates across running window halves, then yields turns to the shared
-/// UI-thread app-half cursor ([`APP_HALF_GC`]).
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub(crate) enum GcCursor {
-    /// Fresh cycle or just completed a full rest GC.
-    #[default]
-    Idle,
-    /// Next turn visits running window-half `index`.
-    WindowHalf { index: usize },
-    /// Next turn visits the next process-wide app half via [`APP_HALF_GC`]; `taken` counts how
-    /// many app-half turns this window has yielded in the current cycle.
-    AppHalfTurn { taken: usize },
-}
-
-/// Per-window active GC cursor and per-VM watermark table stored in [`GC_CURSOR`].
-#[derive(Clone, Default, PartialEq, Eq)]
-pub(crate) struct GcSlot {
-    cursor: GcCursor,
-    vms: FxHashMap<u64, VmGcState>,
-}
-
-/// Explicit UI-thread-shared cursor over process-wide plugin app halves so multiple open windows
-/// rotate cleanly across distinct app halves instead of collecting the same VM redundantly.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-enum AppHalfCursor {
-    #[default]
-    Idle,
-    At { index: usize },
-}
-
-impl AppHalfCursor {
-    fn index(self) -> usize {
-        match self {
-            Self::Idle => 0,
-            Self::At { index } => index,
-        }
-    }
-}
-
-#[derive(Clone, Copy, Debug)]
-enum AppHalfEvent {
-    Stepped { visited: usize, total: usize },
-    Empty,
-    FullRest,
-}
-
-fn step_app_half_cursor(state: &mut AppHalfCursor, event: AppHalfEvent) {
-    *state = match event {
-        AppHalfEvent::Empty | AppHalfEvent::FullRest => AppHalfCursor::Idle,
-        AppHalfEvent::Stepped { visited, total } if total > 0 => {
-            AppHalfCursor::At { index: (visited + 1) % total }
-        }
-        AppHalfEvent::Stepped { .. } => AppHalfCursor::Idle,
-    };
-}
 
 #[derive(Clone, Copy, Debug)]
 struct AppHalfEntry {
@@ -256,75 +71,6 @@ struct AppHalfGcState {
 
 thread_local! {
     static APP_HALF_GC: std::cell::RefCell<AppHalfGcState> = std::cell::RefCell::new(AppHalfGcState::default());
-}
-
-#[derive(Clone, Copy, Debug)]
-enum GcEvent {
-    Sweep { window_vms: usize },
-    AppHalfDone { taken: usize, app_vms: usize, window_vms: usize },
-    FullRest,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum GcDecision {
-    None,
-    StepWindowHalf(usize),
-    StepAppHalf { taken: usize },
-}
-
-fn next_after_window(index: usize, window_vms: usize) -> GcCursor {
-    if index + 1 < window_vms {
-        GcCursor::WindowHalf { index: index + 1 }
-    } else {
-        GcCursor::AppHalfTurn { taken: 0 }
-    }
-}
-
-fn step_gc_cursor(state: &mut GcCursor, event: GcEvent) -> GcDecision {
-    match (*state, event) {
-        (_, GcEvent::FullRest) => {
-            *state = GcCursor::Idle;
-            GcDecision::None
-        }
-        (GcCursor::Idle, GcEvent::Sweep { window_vms }) => {
-            if window_vms > 0 {
-                *state = next_after_window(0, window_vms);
-                GcDecision::StepWindowHalf(0)
-            } else {
-                GcDecision::StepAppHalf { taken: 0 }
-            }
-        }
-        (GcCursor::WindowHalf { index }, GcEvent::Sweep { window_vms }) => {
-            if index < window_vms {
-                *state = next_after_window(index, window_vms);
-                GcDecision::StepWindowHalf(index)
-            } else {
-                GcDecision::StepAppHalf { taken: 0 }
-            }
-        }
-        (GcCursor::AppHalfTurn { taken }, GcEvent::Sweep { .. }) => {
-            GcDecision::StepAppHalf { taken }
-        }
-        (_, GcEvent::AppHalfDone { app_vms: 0, window_vms: 0, .. }) => {
-            *state = GcCursor::Idle;
-            GcDecision::None
-        }
-        (_, GcEvent::AppHalfDone { app_vms: 0, window_vms, .. }) => {
-            *state = next_after_window(0, window_vms);
-            GcDecision::StepWindowHalf(0)
-        }
-        (_, GcEvent::AppHalfDone { taken, app_vms, window_vms }) => {
-            let next_taken = taken.saturating_add(1);
-            *state = if next_taken < app_vms {
-                GcCursor::AppHalfTurn { taken: next_taken }
-            } else if window_vms > 0 {
-                GcCursor::WindowHalf { index: 0 }
-            } else {
-                GcCursor::AppHalfTurn { taken: 0 }
-            };
-            GcDecision::None
-        }
-    }
 }
 
 /// Runs one `VmGcAction` on `script` without holding any external state-map borrow across JS GC.
@@ -347,7 +93,7 @@ fn execute_vm_action(
         VmGcAction::FullCollect => {
             script.collect_garbage();
             let last_bytes = script.memory();
-            let _ = step_vm_gc(&mut next, VmGcEvent::Collected { activity, last_bytes });
+            step_vm_gc(&mut next, VmGcEvent::Collected { activity, last_bytes });
             (true, true, next)
         }
     }
@@ -397,9 +143,21 @@ fn run_app_half_vm(
     (ran, full)
 }
 
+fn visit_app_half_at(target: usize, mut f: impl FnMut(&super::app_half::AppHalf, u64)) -> usize {
+    let mut total = 0usize;
+    super::app_half::each(|a| {
+        let vm_id = a.script.vm_id()?;
+        if total == target {
+            f(a, vm_id);
+        }
+        total += 1;
+        None::<()>
+    });
+    total
+}
+
 fn turn_one_app_half(visited: &mut Vec<u64>, now: rune::time::Instant) -> (bool, bool, usize, bool) {
     let target = APP_HALF_GC.with(|c| c.borrow().cursor.index());
-    let mut total = 0usize;
     let mut picked: Option<(bool, bool, bool)> = None;
     let mut run_at = |a: &super::app_half::AppHalf, vm_id: u64| {
         if visited.contains(&vm_id) {
@@ -410,31 +168,16 @@ fn turn_one_app_half(visited: &mut Vec<u64>, now: rune::time::Instant) -> (bool,
         let (ran, full) = run_app_half_vm(a, vm_id, now, true);
         picked = Some((ran, full, false));
     };
-    let _ = super::app_half::each(|a| {
-        let vm_id = a.script.vm_id()?;
-        if total == target {
-            run_at(a, vm_id);
-        }
-        total += 1;
-        None::<()>
-    });
+    let total = visit_app_half_at(target, &mut run_at);
     if total == 0 {
         APP_HALF_GC.with(|c| step_app_half_cursor(&mut c.borrow_mut().cursor, AppHalfEvent::Empty));
         return (false, false, 0, false);
     }
+    // Live app-half list shrank past `target`; wrap to index 0 on this turn.
     let at = if target < total {
         target
     } else {
-        // Live app-half list shrank past `target`; wrap to index 0 on this turn.
-        let mut seen = 0usize;
-        let _ = super::app_half::each(|a| {
-            let vm_id = a.script.vm_id()?;
-            if seen == 0 {
-                run_at(a, vm_id);
-            }
-            seen += 1;
-            None::<()>
-        });
+        visit_app_half_at(0, &mut run_at);
         0
     };
     APP_HALF_GC.with(|c| {
@@ -442,6 +185,28 @@ fn turn_one_app_half(visited: &mut Vec<u64>, now: rune::time::Instant) -> (bool,
     });
     let (ran, full, dup) = picked.unwrap_or((false, false, false));
     (ran, full, total, dup)
+}
+
+fn store_gc_slot(app: &mut crate::App, prev: &GcSlot, next: GcSlot) {
+    if next != *prev {
+        *app.kernel.slots.get_or_default(&GC_CURSOR) = next;
+    }
+}
+
+fn collected_vm_state(
+    script: &rune_psychoscript::Script,
+    half: &super::plugin::Half,
+) -> Option<(u64, VmGcState)> {
+    if script.is_entered() {
+        return None;
+    }
+    let vm_id = script.vm_id()?;
+    let mut st = VmGcState::Uncollected;
+    step_vm_gc(
+        &mut st,
+        VmGcEvent::Collected { activity: VmActivity::sample(script, half), last_bytes: script.memory() },
+    );
+    Some((vm_id, st))
 }
 
 pub(crate) static GC_CURSOR: opencode_kernel::Slot<GcSlot> = opencode_kernel::Slot::new();
@@ -470,11 +235,9 @@ pub fn collect_garbage_active(app: &mut crate::App, input_waiting: bool) -> bool
     let prev_slot = app.kernel.slots.try_untracked(&GC_CURSOR).cloned().unwrap_or_default();
     let mut next_slot = prev_slot.clone();
     if total_vms == 0 {
-        let _ = step_gc_cursor(&mut next_slot.cursor, GcEvent::FullRest);
+        step_gc_cursor(&mut next_slot.cursor, GcEvent::FullRest);
         next_slot.vms.clear();
-        if next_slot != prev_slot {
-            *app.kernel.slots.get_or_default(&GC_CURSOR) = next_slot;
-        }
+        store_gc_slot(app, &prev_slot, next_slot);
         return false;
     }
     next_slot.vms.retain(|id, _| live_win.contains(id));
@@ -526,11 +289,9 @@ pub fn collect_garbage_active(app: &mut crate::App, input_waiting: bool) -> bool
         ran_any |= ran;
     }
     if started.elapsed() < FULL_COLLECT_BUDGET {
-        let _ = super::app_half::each(|a| {
-            if started.elapsed() >= FULL_COLLECT_BUDGET {
-                return None::<()>;
-            }
-            if let Some(vm_id) = a.script.vm_id()
+        super::app_half::each(|a| {
+            if started.elapsed() < FULL_COLLECT_BUDGET
+                && let Some(vm_id) = a.script.vm_id()
                 && !visited.contains(&vm_id)
             {
                 let (ran, _) = run_app_half_vm(a, vm_id, started, false);
@@ -540,9 +301,7 @@ pub fn collect_garbage_active(app: &mut crate::App, input_waiting: bool) -> bool
         });
     }
 
-    if next_slot != prev_slot {
-        *app.kernel.slots.get_or_default(&GC_CURSOR) = next_slot;
-    }
+    store_gc_slot(app, &prev_slot, next_slot);
     ran_any
 }
 
@@ -553,29 +312,16 @@ pub fn reset_gc_cursor(app: &mut crate::App) {
     let plugins = rune::Tracked::untracked(&app.plugins);
     let prev_slot = app.kernel.slots.try_untracked(&GC_CURSOR).cloned().unwrap_or_default();
     let mut next_slot = GcSlot::default();
-    let _ = step_gc_cursor(&mut next_slot.cursor, GcEvent::FullRest);
+    step_gc_cursor(&mut next_slot.cursor, GcEvent::FullRest);
     for p in &plugins.list {
-        if let Some(script) = p.script()
-            && !script.is_entered()
-            && let Some(vm_id) = script.vm_id()
-        {
-            let activity = VmActivity::sample(script, &p.half);
-            let mut st = VmGcState::Uncollected;
-            let _ = step_vm_gc(&mut st, VmGcEvent::Collected { activity, last_bytes: script.memory() });
+        if let Some((vm_id, st)) = p.script().and_then(|s| collected_vm_state(s, &p.half)) {
             next_slot.vms.insert(vm_id, st);
         }
     }
-    if next_slot != prev_slot {
-        *app.kernel.slots.get_or_default(&GC_CURSOR) = next_slot;
-    }
+    store_gc_slot(app, &prev_slot, next_slot);
     let mut app_vms = FxHashMap::default();
-    let _ = super::app_half::each(|a| {
-        if !a.script.is_entered()
-            && let Some(vm_id) = a.script.vm_id()
-        {
-            let activity = VmActivity::sample(&a.script, &a.half);
-            let mut st = VmGcState::Uncollected;
-            let _ = step_vm_gc(&mut st, VmGcEvent::Collected { activity, last_bytes: a.script.memory() });
+    super::app_half::each(|a| {
+        if let Some((vm_id, st)) = collected_vm_state(&a.script, &a.half) {
             app_vms.insert(vm_id, AppHalfEntry { state: st, last_sampled: now });
         }
         None::<()>
@@ -600,7 +346,8 @@ pub fn collect_garbage(app: &crate::App) {
 pub fn publish_vms(app: &crate::App) {
     let mut vms: Vec<(String, usize)> = app.plugins.list.iter().filter_map(|p| p.script().map(|s| (p.half.id.to_string(), s.memory()))).collect();
     vms.extend(super::app_half::each(|a| Some((format!("{}@app", a.half.id), a.script.memory()))));
-    if let Ok(mut v) = VMS.lock() {
+    let guard = VMS.lock();
+    if let Ok(mut v) = guard {
         *v = vms;
     }
 }
@@ -610,7 +357,10 @@ pub fn publish_vms(app: &crate::App) {
 #[cfg(all(feature = "alloc-sites", not(target_arch = "wasm32")))]
 pub fn register_reports() {
     opencode_storage::count_sqlite_memory();
-    procwatch::alloc::sites::contribute("plugin-vms", || VMS.lock().map(|v| v.iter().map(|(id, bytes)| format!("vm {bytes} {id}\n")).collect()).unwrap_or_default());
+    procwatch::alloc::sites::contribute("plugin-vms", || {
+        let guard = VMS.lock();
+        guard.map(|v| v.iter().map(|(id, bytes)| format!("vm {bytes} {id}\n")).collect()).unwrap_or_default()
+    });
     procwatch::alloc::sites::contribute("sqlite", || {
         let (used, high) = opencode_storage::sqlite_memory();
         format!("sqlite {used} {high}\n")
@@ -653,7 +403,7 @@ fn mimalloc_pages() -> String {
         // SAFETY: plain calls into the linked mimalloc; the visitor writes only `by`.
         unsafe { if abandoned { mi_heap_visit_abandoned_blocks(mi_heap_main(), false, visit, arg); } else { mi_heap_visit_blocks(mi_heap_main(), false, visit, arg); } }
         let mut rows: Vec<_> = by.into_iter().collect();
-        rows.sort_by_key(|(_, [_, _, u, os])| std::cmp::Reverse(os.saturating_sub(*u)));
+        rows.sort_unstable_by_key(|(size, [_, _, u, os])| (std::cmp::Reverse(os.saturating_sub(*u)), *size));
         let total = rows.iter().fold([0usize; 4], |t, (_, r)| [t[0] + r[0], t[1] + r[1], t[2] + r[2], t[3] + r[3]]);
         out.push_str(&format!("{name} total {} {} {} {}\n", total[0], total[1], total[2], total[3]));
         for (size, [pages, committed, used, os]) in rows.iter().take(30) {
