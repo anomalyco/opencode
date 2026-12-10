@@ -35,6 +35,11 @@ pub(crate) struct Marks {
 }
 
 impl Marks {
+    #[inline]
+    pub(crate) fn is_empty(&self) -> bool {
+        self.by_row.is_empty()
+    }
+
     /// The end of the next OSC 133 sequence in `bytes` (past its terminator) and its body.
     pub(crate) fn next(&mut self, bytes: &[u8]) -> Option<(usize, Vec<u8>)> {
         self.scan.next(bytes)

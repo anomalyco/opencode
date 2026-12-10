@@ -169,6 +169,14 @@ fn handle_drag(host: &mut dyn TerminalSurfaceHost, input: &ViewportInput, d: &mu
 /// auto-scroll interval does (`selection-manager.ts:797-829`). The session runs the scroll before
 /// the selection, so the edge row is the one the scroll brought into view.
 pub(crate) fn poll_edge_scroll(host: &mut dyn TerminalSurfaceHost, tx: &mut Tx) -> bool {
+    let any_active = host
+        .terminal_untracked()
+        .workspaces
+        .values()
+        .any(|ws| ws.tabs.iter().any(|t| t.edge_scroll.is_some()));
+    if !any_active {
+        return false;
+    }
     let now = tx.clock();
     let mut stepped = false;
     for ws in host.terminal_mut().workspaces.values_mut() {

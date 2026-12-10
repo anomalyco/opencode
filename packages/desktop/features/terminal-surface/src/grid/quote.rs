@@ -34,6 +34,13 @@ pub struct QuoteSource {
     grid: (u16, u16),
 }
 
+impl QuoteSource {
+    #[inline]
+    pub(crate) fn matches_snap(self, snap: &TerminalSnapshot) -> bool {
+        self.written == snap.written && self.grid == (snap.cols, snap.rows)
+    }
+}
+
 impl crate::TerminalTab {
     /// The quote last taken with its comment editor, while its rows still hold. The screen is
     /// drawn again when it changes: the mark the editor measures from is on the screen in the

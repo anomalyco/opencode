@@ -434,6 +434,7 @@ pub fn persistent_tab(
         focused: Cell::new(false),
         hover: HoverLink::None,
         quote_source: Cell::new(None),
+        retained: crate::retained::TabRetained::default(),
     })
 }
 
@@ -494,6 +495,7 @@ fn insert_stream_with(
         focused: Cell::new(false),
         hover: HoverLink::None,
         quote_source: Cell::new(None),
+        retained: crate::retained::TabRetained::default(),
     });
     ws.active = Some(id.to_owned());
     Some(id.to_owned())

@@ -64,6 +64,8 @@ pub struct VtCore {
     pub(crate) row_cache: HashMap<u128, Arc<TerminalRow>>,
     pub(crate) row_lru: VecDeque<u128>,
     pub(crate) last_viewport_rows: Vec<Arc<TerminalRow>>,
+    /// Reusable UTF-8 spill buffer for multi-codepoint grapheme clusters (> 15 B).
+    pub(crate) grapheme_overflow: Vec<u8>,
     /// Finished commands, from the shell's OSC 133 marks (`marks.rs`).
     pub(crate) marks: crate::marks::Marks,
     /// Configured scrollback target in physical lines (`TerminalConfig::scrollback_lines`).
@@ -109,6 +111,7 @@ impl VtCore {
             row_cache: HashMap::new(),
             row_lru: VecDeque::new(),
             last_viewport_rows: Vec::new(),
+            grapheme_overflow: Vec::new(),
             marks: Default::default(),
             scrollback_lines,
             scrollback_max_bytes: max_bytes,
@@ -279,6 +282,10 @@ impl VtCore {
             self.row_lru.clear();
             self.row_lru.shrink_to(0);
         }
+        if !self.grapheme_overflow.is_empty() || self.grapheme_overflow.capacity() > 0 {
+            self.grapheme_overflow.clear();
+            self.grapheme_overflow.shrink_to(0);
+        }
         self.cache_bytes_dirty = true;
     }
 
@@ -301,11 +308,13 @@ impl VtCore {
                 .saturating_mul(std::mem::size_of::<(u128, Arc<TerminalRow>)>() + 8),
         );
         total = total.saturating_add(self.row_lru.capacity().saturating_mul(std::mem::size_of::<u128>()));
-        total = total.saturating_add(
-            self.last_viewport_rows
-                .capacity()
-                .saturating_mul(std::mem::size_of::<Arc<TerminalRow>>()),
-        );
+        total = total
+            .saturating_add(
+                self.last_viewport_rows
+                    .capacity()
+                    .saturating_mul(std::mem::size_of::<Arc<TerminalRow>>()),
+            )
+            .saturating_add(self.grapheme_overflow.capacity());
         for row in self.row_cache.values() {
             if !self.last_viewport_rows.iter().any(|v| Arc::ptr_eq(v, row)) {
                 total = total.saturating_add(row.estimated_bytes());

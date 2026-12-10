@@ -84,6 +84,10 @@ pub(crate) fn sync_window_palette(s: &App, cx: &Cx<App>) -> std::sync::Arc<Pal> 
 pub fn app(s: &App, cx: &mut Cx<App>) -> El {
     s.bump_view_runs();
     rune::Tracked::untracked(&s.plugins).shared.images.borrow().sync_frame(s.view_runs());
+    let a11y_active = cx.a11y_active();
+    if let Some(term) = s.kernel.slots.try_untracked(&crate::terminal::TERMINAL) {
+        term.a11y_active.set(a11y_active);
+    }
     cx.zoom(*s.zoom);
     let p = &sync_window_palette(s, cx);
     session_view::knobs::sync_tables(&s.diag.knobs);

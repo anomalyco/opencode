@@ -20,10 +20,44 @@ use crate::types::{
 
 /// Off-screen extracted rows cached while actively scrolling (4-10 viewports; trimmed on idle).
 const ROW_CACHE_CAP: usize = 256;
+/// Maximum retained capacity of `VtCore::grapheme_overflow` between snapshots.
+const MAX_GRAPHEME_SCRATCH_CAP: usize = 4096;
+
+/// O(1) lookup of a row with `id` in the previous viewport slice: probes `row_idx` in place,
+/// then `row_idx + scroll_delta` for scrolled viewports, latching `scroll_delta` lazily on the
+/// first shifted row hit so subsequent rows avoid HashMap probes even while a selection is active.
+#[inline]
+fn find_prev_viewport_row<'a>(
+    prev: &'a [Arc<TerminalRow>],
+    row_idx: usize,
+    id: u128,
+    scroll_delta: &mut Option<isize>,
+) -> Option<&'a Arc<TerminalRow>> {
+    if let Some(r) = prev.get(row_idx)
+        && r.id == id
+    {
+        return Some(r);
+    }
+    if let Some(delta) = *scroll_delta
+        && let Some(shifted) = row_idx.checked_add_signed(delta)
+        && let Some(r) = prev.get(shifted)
+        && r.id == id
+    {
+        return Some(r);
+    }
+    if scroll_delta.is_none()
+        && let Some(found) = prev.iter().position(|r| r.id == id)
+    {
+        *scroll_delta = Some(found as isize - row_idx as isize);
+        return prev.get(found);
+    }
+    None
+}
 
 impl VtCore {
     /// Updates `GhosttyRenderState` and produces an immutable [`TerminalSnapshot`].
-    /// Clean rows (`dirty == false`) and scrolled scrollback rows reuse their `Arc<TerminalRow>`.
+    /// Clean rows (`dirty == false`), scroll-shifted viewport rows, and re-emitted identical rows
+    /// reuse their existing `Arc<TerminalRow>` with zero redundant cloning.
     pub fn snapshot(&mut self) -> Arc<TerminalSnapshot> {
         let mut frame = self.render.update(&self.term);
         let meta = frame.meta();
@@ -31,20 +65,17 @@ impl VtCore {
         let scroll_only = self.snapshot_dirty == SnapshotDirty::Clean;
         let default_fg = Rgb::from_ffi(meta.colors.foreground);
         let mut screen_rows = Vec::with_capacity(usize::from(meta.rows));
-        let mut grapheme_overflow = Vec::new();
+        let mut scroll_delta: Option<isize> = None;
 
         let mut rows = frame.rows_iter();
         let mut row_idx = 0usize;
         while let Some(mut row) = rows.next_row() {
             let (id, row_dirty) = row.id_and_dirty();
-            let reused = if !row_dirty {
-                self.last_viewport_rows
-                    .get(row_idx)
-                    .filter(|r| r.id == id)
+            let prev_hit = find_prev_viewport_row(&self.last_viewport_rows, row_idx, id, &mut scroll_delta);
+            let reused = if !row_dirty || scroll_only {
+                prev_hit
                     .cloned()
                     .or_else(|| self.row_cache.get(&id).cloned())
-            } else if scroll_only {
-                self.row_cache.get(&id).cloned()
             } else {
                 None
             };
@@ -52,19 +83,27 @@ impl VtCore {
             let arc_row = match reused {
                 Some(r) => r,
                 None => {
-                    let built = Arc::new(extract_row(
+                    let built = extract_row(
                         &mut row,
                         id,
                         meta.cols,
                         &meta.colors,
                         default_fg,
-                        &mut grapheme_overflow,
-                    ));
-                    if !self.has_selection {
-                        cache_row(&mut self.row_cache, &mut self.row_lru, id, built.clone());
-                        self.cache_bytes_dirty = true;
+                        &mut self.grapheme_overflow,
+                    );
+                    let existing = prev_hit.or_else(|| self.row_cache.get(&id));
+                    if let Some(same) = existing
+                        .filter(|e| e.content_hash == built.content_hash && e.as_ref() == &built)
+                    {
+                        Arc::clone(same)
+                    } else {
+                        let arc = Arc::new(built);
+                        if !self.has_selection {
+                            cache_row(&mut self.row_cache, &mut self.row_lru, id, Arc::clone(&arc));
+                            self.cache_bytes_dirty = true;
+                        }
+                        arc
                     }
-                    built
                 }
             };
             screen_rows.push(arc_row);
@@ -72,19 +111,29 @@ impl VtCore {
         }
         frame.clean();
 
+        self.grapheme_overflow.clear();
+        if self.grapheme_overflow.capacity() > MAX_GRAPHEME_SCRATCH_CAP {
+            self.grapheme_overflow.shrink_to(0);
+            self.cache_bytes_dirty = true;
+        }
+
         self.last_viewport_rows.clone_from(&screen_rows);
         self.snapshot_dirty = SnapshotDirty::Clean;
 
         let find = self.find_view(meta.cols, meta.rows);
-        let marks = screen_rows
-            .iter()
-            .enumerate()
-            .filter_map(|(i, r)| {
-                self.marks
-                    .on_row(r.id, r.content_hash)
-                    .map(|m| (i as u16, m))
-            })
-            .collect();
+        let marks = if self.marks.is_empty() {
+            Vec::new()
+        } else {
+            screen_rows
+                .iter()
+                .enumerate()
+                .filter_map(|(i, r)| {
+                    self.marks
+                        .on_row(r.id, r.content_hash)
+                        .map(|m| (i as u16, m))
+                })
+                .collect()
+        };
         let cursor_color = if meta.colors.cursor_has_value {
             Rgb::from_ffi(meta.colors.cursor)
         } else {
@@ -264,6 +313,12 @@ fn extract_row(
                 (u64::from(b.r) << 16) | (u64::from(b.g) << 8) | u64::from(b.b),
             );
         }
+        if let Some(uc) = underline_color {
+            mix(
+                &mut hash,
+                0x100_0000 | (u64::from(uc.r) << 16) | (u64::from(uc.g) << 8) | u64::from(uc.b),
+            );
+        }
 
         if bg.is_some() || selected {
             match bg_spans.last_mut() {
@@ -292,6 +347,8 @@ fn extract_row(
         });
         col = col.saturating_add(1);
     }
+
+    mix(&mut hash, u64::from(header.wrapped));
 
     TerminalRow {
         id,

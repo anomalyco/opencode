@@ -760,6 +760,7 @@ pub fn ensure_terminal_workspace_hydrated(host: &mut dyn TerminalSurfaceHost, ws
                 focused: Cell::new(false),
                 hover: HoverLink::None,
                 quote_source: Cell::new(None),
+                retained: crate::retained::TabRetained::default(),
             })
         })
         .collect();
