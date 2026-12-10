@@ -128,7 +128,7 @@ export const make = (
       auth: resolve(api.auth, request.model.auth, request.apiKey),
       encodeBody: Schema.encodeSync(Schema.fromJsonString(Body)),
     })
-    const post = yield* ProviderShared.jsonPostEffect({
+    const post = yield* ProviderShared.jsonPost({
       url: parts.url,
       body: parts.bodyText,
       headers: parts.headers,
