@@ -29,6 +29,7 @@ export interface Connector {
 }
 
 const MAX_FRAME_BYTES = 16 * 1024 * 1024
+const OVERSIZED_BODY_PREFIX = 2000
 const transportError = (
   message: string,
   input: {
@@ -209,15 +210,23 @@ export const fromWebSocket = (ws: Socket.WebSocketLike, input: Handshake): Effec
     // fiber must absorb whole read buffers. Bun delivers over a thousand small frames in one tick.
     const messages = yield* Queue.unbounded<string | Uint8Array, AIError | Cause.Done<void>>()
 
+    // UTF-8 takes at most 3 bytes per UTF-16 code unit, so only long frames need measuring.
     const oversized = (message: string | Uint8Array) =>
-      typeof message === "string" ? new Blob([message]).size > MAX_FRAME_BYTES : message.byteLength > MAX_FRAME_BYTES
+      typeof message === "string"
+        ? message.length * 3 > MAX_FRAME_BYTES && new Blob([message]).size > MAX_FRAME_BYTES
+        : message.byteLength > MAX_FRAME_BYTES
     const rejectOversized = (message: string | Uint8Array) => {
       if (!oversized(message)) return false
       Queue.failCauseUnsafe(
         messages,
         Cause.fail(
           transportError("WebSocket message exceeds the 16 MiB limit", {
-            body: typeof message === "string" ? message : new TextDecoder().decode(message),
+            // A prefix copied through bytes: a sliced string keeps the whole frame alive.
+            body: new TextDecoder().decode(
+              typeof message === "string"
+                ? new TextEncoder().encode(message.slice(0, OVERSIZED_BODY_PREFIX))
+                : message.subarray(0, OVERSIZED_BODY_PREFIX),
+            ),
             url: input.url,
             operation: "read",
             code: "message-too-large",

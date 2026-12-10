@@ -6,6 +6,7 @@ import { AIError, TransportError, WebSocket } from "../src/effect.js"
 import { AI, WebSocket as PromiseWebSocket, type StreamEvent } from "../src/index.js"
 import { OpenAI } from "../src/providers/openai.js"
 import type { WebSocketChannelExchange } from "../src/route/transport/index.js"
+import { WebSocketSource } from "../src/promise-websocket-source.js"
 import { WebSocketPool } from "../src/route/transport/websocket-pool.js"
 import { it } from "./lib/effect.js"
 
@@ -399,5 +400,36 @@ describe("Promise WebSocket lifecycle", () => {
     expect(closed).toBe(1)
     await pool.closeAll()
     await client.dispose()
+  })
+})
+
+describe("Promise WebSocket pool", () => {
+  test("closing a session whose channel's close rejects resolves", async () => {
+    const pool = PromiseWebSocket.pool({
+      connector: {
+        connect: () => {
+          const frames: string[] = []
+          let wake = () => {}
+          return {
+            send: () => {
+              frames.push("done")
+              wake()
+            },
+            receive: {
+              async *[Symbol.asyncIterator]() {
+                while (true) {
+                  const frame = frames.shift()
+                  if (frame !== undefined) yield frame
+                  else await new Promise<void>((resolve) => (wake = resolve))
+                }
+              },
+            },
+            close: () => Promise.reject(new Error("close failed")),
+          }
+        },
+      },
+    })
+    expect(await Effect.runPromise(run(pool[WebSocketSource.poolKey], exchange("one")))).toEqual(["done"])
+    await expect(pool.close("a")).resolves.toBeUndefined()
   })
 })

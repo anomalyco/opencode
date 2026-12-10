@@ -1070,6 +1070,30 @@ describe("WebSocket channel execution", () => {
     }),
   )
 
+  it.effect("keeps only a prefix of an oversized frame on its error", () =>
+    Effect.gen(function* () {
+      class TestSocket extends EventTarget {
+        readyState = globalThis.WebSocket.OPEN
+        closes: number[] = []
+        send() {}
+        close(code: number) {
+          this.closes.push(code)
+        }
+      }
+      const socket = new TestSocket()
+      const connection = yield* WebSocketTransport.fromWebSocket(socket, {
+        url: "wss://provider.test/responses",
+        headers: Headers.empty,
+      })
+      socket.dispatchEvent(new MessageEvent("message", { data: "x".repeat(16 * 1024 * 1024 + 1) }))
+      const error = yield* connection.receive.pipe(Stream.runDrain, Effect.flip)
+
+      expect(error.reason).toMatchObject({ _tag: "Transport", code: "message-too-large", phase: "receive" })
+      expect(error.reason.body).toBe("x".repeat(2000))
+      expect(socket.closes).toEqual([1009])
+      yield* connection.close
+    }),
+  )
   it.effect("uses HTTP when no per-call WebSocket executor is provided", () =>
     Effect.gen(function* () {
       const response = yield* generateResponse(request).pipe(Effect.provide(fixedResponse(sseEvents(...frames))))
