@@ -14,4 +14,6 @@ export function sender(tls: Tls): Sender | undefined {
   return { fetch: fetch as unknown as typeof globalThis.fetch, init: { dispatcher: agent } }
 }
 
+export { keepAliveSender } from "./keep-alive.js"
+
 export * as ClientTls from "./client-tls.node.js"

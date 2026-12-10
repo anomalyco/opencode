@@ -220,6 +220,14 @@ WebSocket transport, `chunkTimeout` bounds the gap between frames instead and de
 A request that exceeds either limit fails with a transport error. OpenCode retries a timed-out request up to three
 times before giving up.
 
+## TCP keepalive
+
+For HTTP model requests behind a load balancer with an idle connection timeout, set
+`OPENCODE_MODEL_TCP_KEEPALIVE_SECONDS` in the OpenCode server process. For example, use `240`
+for a listener that expires idle TCP connections after 900 seconds. This enables TCP probes after
+240 seconds of inactivity. Omit the variable or set it to `0` to use the default transport.
+Provider response timeouts still apply.
+
 ## Request encoding
 
 `settings.encoding` compresses HTTP request bodies with `"zstd"` or `"gzip"`, or sends plain JSON with `"none"`. Set it

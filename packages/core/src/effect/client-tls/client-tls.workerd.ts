@@ -5,4 +5,8 @@ export function sender(_tls: Tls): Sender | undefined {
   return undefined
 }
 
+export function keepAliveSender(_tls?: Tls): undefined {
+  return undefined
+}
+
 export * as ClientTls from "./client-tls.workerd.js"

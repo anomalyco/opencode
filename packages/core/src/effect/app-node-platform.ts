@@ -28,9 +28,10 @@ const withClientCertificate = Layer.effect(
     const client = yield* HttpClient.HttpClient
     return HttpClient.transform(client, (effect, request) =>
       Effect.gen(function* () {
-        const tls = yield* AI.CurrentTls
-        if (!tls || !request.url.startsWith("https:")) return yield* effect
-        const sender = ClientTls.sender(tls)
+        const tls = request.url.startsWith("https:") ? yield* AI.CurrentTls : undefined
+        const keepAlive = ClientTls.keepAliveSender(tls)
+        if (!tls && !keepAlive) return yield* effect
+        const sender = keepAlive ? yield* Effect.promise(() => keepAlive) : tls && ClientTls.sender(tls)
         if (!sender)
           return yield* new HttpClientError.HttpClientError({
             reason: new HttpClientError.TransportError({
@@ -47,7 +48,7 @@ const withClientCertificate = Layer.effect(
             ...sender.init,
             // A followed redirect keeps the TLS options, so it would present the certificate to whatever host the
             // server names.
-            redirect: init.redirect === "manual" ? "manual" : "error",
+            ...(tls && { redirect: init.redirect === "manual" ? "manual" : "error" }),
           }),
         )
       }),

@@ -188,11 +188,13 @@ function prepareOptions(model: RuntimeInfo, pkg: string, outbound: Fetch, bearer
     Object.assign(opts, target.init)
 
     const https = String(target.input instanceof Request ? target.input.url : target.input).startsWith("https:")
-    const certified = tls && https ? ClientTls.sender(tls) : undefined
-    if (tls && https && !certified) throw new Error("Client certificates aren't supported on this runtime")
+    const certificate = https ? tls : undefined
+    const keepAlive = certificate || !isFetch(customFetch) ? await ClientTls.keepAliveSender(certificate) : undefined
+    const sender = keepAlive ?? (certificate && ClientTls.sender(certificate))
+    if (certificate && !sender) throw new Error("Client certificates aren't supported on this runtime")
     // A followed redirect keeps the TLS options, so it would present the client certificate to another host.
-    if (certified) Object.assign(opts, certified.init, { redirect: "error" })
-    const send: Fetch = certified ? certified.fetch : isFetch(customFetch) ? customFetch : outbound
+    if (sender) Object.assign(opts, sender.init, certificate && { redirect: "error" })
+    const send: Fetch = sender?.fetch ?? (isFetch(customFetch) ? customFetch : outbound)
     const middleware = httpMiddleware.getStore()
     const res = await (
       middleware

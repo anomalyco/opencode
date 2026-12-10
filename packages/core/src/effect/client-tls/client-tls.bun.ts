@@ -5,4 +5,6 @@ export function sender(tls: Tls): Sender | undefined {
   return { fetch: globalThis.fetch, init: { tls } }
 }
 
+export { keepAliveSender } from "./keep-alive.js"
+
 export * as ClientTls from "./client-tls.bun.js"
