@@ -389,9 +389,8 @@ impl crate::BrowserHost {
         let url = if refused.is_some() { "about:blank".to_owned() } else { candidate };
         let can_open_in_engine = proxy_err.is_none() && ctx_ok;
         let (id, surface) = self.alloc_tab_surface(TabSurface::new());
-        if !context.is_isolated() {
-            self.site_zoom.prepare();
-        }
+        let initial_zoom = if !context.is_isolated() { self.site_zoom.get(&url) } else { 1.0 };
+        let sync_site_zoom = !context.is_isolated() && crate::site_zoom::site_of(&url).is_some();
         let ((width_pt, height_pt), scale) = self.last_viewport;
         if can_open_in_engine {
             self.clear_stale_fault_if_empty();
@@ -402,6 +401,7 @@ impl crate::BrowserHost {
         let engine_unavailable = matches!(status, EngineStatus::Failed(_) | EngineStatus::Unsupported);
         let mut tab = crate::preview::new_tab(id, url.clone(), surface, (width_pt, height_pt), scale, context.clone());
         tab.title = "New tab".into();
+        tab.zoom = initial_zoom;
         tab.loading = refused.is_none() && !engine_unavailable;
         tab.refusal = refused.clone();
         tab.rejected = u64::from(refused.is_some());
@@ -420,6 +420,9 @@ impl crate::BrowserHost {
                     id, url, width_pt, height_pt, scale, true, Vec::new(), context, None,
                     agent_driven, allow_extension_pages, ext_open_request_id,
                 );
+                if sync_site_zoom {
+                    self.send(HostMsg::SetZoom { tab_id: id, factor: initial_zoom });
+                }
             } else if !engine_unavailable {
                 self.pending_opens.push((id, url));
                 self.ensure_connected();

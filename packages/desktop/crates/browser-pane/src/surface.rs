@@ -3,10 +3,12 @@
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
+use std::time::Duration;
 
+use rune::time::Instant;
 use rune::{
-    Align, Drag, El, Key, KeyEvent, MagnifyEvent, Phase, PointerButton, PointerEvent, WheelEvent,
-    el,
+    Align, Drag, El, GesturePhase, Key, KeyEvent, MagnifyEvent, Phase, PointerButton, PointerEvent,
+    WheelEvent, el,
 };
 
 use crate::client::{BrowserHost, KeyForward};
@@ -17,6 +19,13 @@ use crate::protocol::{HostMsg, PointerBtn, pack_mods};
 const IME_CARET_W: f32 = 2.0;
 const IME_CARET_H: f32 = 18.0;
 const MAX_IME_HOSTS: usize = 32;
+/// Window points of pixel-precise `Ctrl/Cmd+wheel` scroll per zoom preset step (matches macOS
+/// `LINE_POINTS` and Rune's `PINCH_WHEEL * (1.2 - 1.0)`).
+const ZOOM_WHEEL_POINTS: f32 = 40.0;
+/// Idle gap after which a partial zoom-wheel gesture accumulator resets.
+const ZOOM_WHEEL_IDLE: Duration = Duration::from_millis(300);
+/// Tolerance below `1.0` notch so `f32` round-trip of `ln(1.2^-1) / ln(1.2)` fires on one notch.
+const ZOOM_STEP_THRESHOLD: f32 = 0.999;
 
 /// Target kind for shared OSR pointer, wheel, and keyboard input forwarding.
 pub(crate) enum OsrTarget<S> {
@@ -98,11 +107,37 @@ pub(crate) fn wire_osr_pointer_and_keys<S: 'static>(
                 if host.tab(tab_id).is_some_and(|t| t.prompts.has_blocking_modal()) {
                     return false;
                 }
-                let zoom_mod = if cfg!(target_os = "macos") { w.mods.cmd && !w.mods.ctrl } else { w.mods.ctrl && !w.mods.cmd };
-                if zoom_mod && !w.mods.alt && w.dy.abs() > 0.0 {
-                    host.step_zoom(tab_id, if w.dy > 0.0 { 1 } else { -1 });
+                let zoom_mod = if cfg!(target_os = "macos") {
+                    w.mods.cmd && !w.mods.ctrl
+                } else {
+                    w.mods.ctrl && !w.mods.logo
+                };
+                if zoom_mod && !w.mods.alt {
+                    if w.cancelled || w.phase == GesturePhase::Ended {
+                        host.reset_zoom_wheel(tab_id);
+                        tx.live_only();
+                        return true;
+                    }
+                    if w.phase == GesturePhase::Began {
+                        host.reset_zoom_wheel(tab_id);
+                    }
+                    if !w.momentum && w.dy.is_finite() && w.dy != 0.0 {
+                        let step_units = if w.notch && !w.precise {
+                            w.dy.signum()
+                        } else if let Some(ticks) = w.ticks.filter(|&t| t != 0.0) {
+                            ticks
+                        } else {
+                            (w.dy * z) / ZOOM_WHEEL_POINTS
+                        };
+                        if let Some(dir) = host.accumulate_zoom_wheel(tab_id, step_units) {
+                            host.step_zoom(tab_id, dir);
+                            return true;
+                        }
+                    }
+                    tx.live_only();
                     return true;
                 }
+                host.reset_zoom_wheel(tab_id);
                 host.note_wheel_scroll(tab_id);
             }
             host.send_wheel(tab_id, w.x * z, w.y * z, w.dx, w.dy, pack_mods(w.mods));
@@ -151,6 +186,13 @@ pub(crate) fn wire_osr_pointer_and_keys<S: 'static>(
         })
 }
 
+#[derive(Clone, Copy)]
+struct ZoomWheelAccum {
+    tab_id: u64,
+    accum: f32,
+    last_at: Instant,
+}
+
 /// Per-host UI-thread IME focus, click-anchor, live CEF caret-rect, and active-composition tracking.
 /// Stored out-of-line keyed by `Arc::as_ptr(&host.shared)` (stable for the lifetime of a
 /// `BrowserHost`) so every surface gets an `El::ime_cursor` anchor while focused.
@@ -161,6 +203,8 @@ struct HostImeState {
     /// Live caret/composition bounds from CEF `OnImeCompositionRangeChanged` in view points.
     rects: HashMap<u64, (i32, i32, u32, u32)>,
     composing: HashSet<u64>,
+    /// Active tab's accumulated `Ctrl/Cmd+wheel` or pinch zoom delta in notch-equivalent steps.
+    zoom_wheel: Option<ZoomWheelAccum>,
 }
 
 thread_local! {
@@ -297,7 +341,11 @@ impl BrowserHost {
             // Ctrl + wheel (and off macOS a pinch, which arrives as one) steps the page's zoom
             // presets (`chromium.ts:289` `zoom-changed`), leaving the window's own pinch zoom alone.
             // A macOS pinch gesture is no `zoom-changed` in Electron, so it goes on to the window.
-            .on_magnify(move |s: &mut S, m: MagnifyEvent, _tx| {
+            // Deltas accumulate per tab so smooth-scroll / trackpad pinch gestures step at most one
+            // preset per notch threshold instead of blasting from 100% to 25% / 500%. Because
+            // `apps/browser-engine` has no unhandled-wheel round-trip, `browser-pane` stays
+            // authoritative for zoom so CEF, `SiteZoom`, `Ctrl+0`, and the zoom pill stay in sync.
+            .on_magnify(move |s: &mut S, m: MagnifyEvent, tx| {
                 if cfg!(target_os = "macos") && !m.wheel {
                     return false;
                 }
@@ -305,9 +353,22 @@ impl BrowserHost {
                 if host.tab(tab_id).is_some_and(|t| t.prompts.has_blocking_modal()) {
                     return false;
                 }
-                if m.delta.abs() > 0.0 {
-                    host.step_zoom(tab_id, if m.delta > 0.0 { 1 } else { -1 });
+                if m.cancelled || m.phase == GesturePhase::Ended {
+                    host.reset_zoom_wheel(tab_id);
+                    tx.live_only();
+                    return true;
                 }
+                if m.phase == GesturePhase::Began {
+                    host.reset_zoom_wheel(tab_id);
+                }
+                if m.delta.is_finite() && m.delta != 0.0 {
+                    let step_units = (1.0 + m.delta).max(0.01).ln() / 1.2_f32.ln();
+                    if let Some(dir) = host.accumulate_zoom_wheel(tab_id, step_units) {
+                        host.step_zoom(tab_id, dir);
+                        return true;
+                    }
+                }
+                tx.live_only();
                 true
             })
     }
@@ -540,11 +601,52 @@ impl BrowserHost {
         })
     }
 
+    fn accumulate_zoom_wheel(&self, tab_id: u64, step_units: f32) -> Option<i32> {
+        if !step_units.is_finite() || step_units == 0.0 {
+            return None;
+        }
+        let now = Instant::now();
+        with_host_ime_mut(self.ime_host_key(), |st| {
+            let mut acc = match st.zoom_wheel {
+                Some(prev)
+                    if prev.tab_id == tab_id
+                        && now.saturating_duration_since(prev.last_at) <= ZOOM_WHEEL_IDLE
+                        && (prev.accum == 0.0 || prev.accum.signum() == step_units.signum()) =>
+                {
+                    prev.accum
+                }
+                _ => 0.0,
+            };
+            acc += step_units;
+            let step = if acc.abs() >= ZOOM_STEP_THRESHOLD {
+                let dir = if acc > 0.0 { 1 } else { -1 };
+                let rem = (acc.abs() - 1.0).max(0.0);
+                acc = if rem > 0.0 && rem < 1.0 { rem.copysign(acc) } else { 0.0 };
+                Some(dir)
+            } else {
+                None
+            };
+            st.zoom_wheel = Some(ZoomWheelAccum { tab_id, accum: acc, last_at: now });
+            step
+        })
+    }
+
+    pub(crate) fn reset_zoom_wheel(&self, tab_id: u64) {
+        with_host_ime_mut(self.ime_host_key(), |st| {
+            if st.zoom_wheel.is_some_and(|z| z.tab_id == tab_id) {
+                st.zoom_wheel = None;
+            }
+        });
+    }
+
     pub(crate) fn clear_tab_ime(&self, tab_id: u64) {
         with_host_ime_mut(self.ime_host_key(), |st| {
             st.anchors.remove(&tab_id);
             st.rects.remove(&tab_id);
             st.composing.remove(&tab_id);
+            if st.zoom_wheel.is_some_and(|z| z.tab_id == tab_id) {
+                st.zoom_wheel = None;
+            }
         });
     }
 

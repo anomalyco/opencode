@@ -232,7 +232,7 @@ function field(env, view, tab, bar, zoom, fieldWidth) {
         }
     }
     const body = [];
-    const textAvail = Math.max(16, fieldWidth - 44 - (zoomed ? 48 : 0));
+    const textAvail = Math.max(16, fieldWidth - 44 - (zoomed ? 52 : 0));
     if (bar.editing) {
         body.push(ui.field({
             key: "browser-address-input",
@@ -255,26 +255,27 @@ function field(env, view, tab, bar, zoom, fieldWidth) {
     ));
     // Any zoom but 100% stays in sight; a click resets it.
     if (zoomed) {
+        const zoomPct = Math.floor(zoom * 100 + 0.5);
+        const zoomHint = env.I18n.T("zoom.resetHint", { percent: zoomPct });
         items.push(ui.row({
             key: "browser-address-zoom",
             role: "button",
             // `bar.css:137`: `cursor: default` inside the field.
             cursor: "default",
-            label: env.I18n.T("zoom.reset"),
-            help: env.I18n.T("zoom.reset"),
+            label: zoomHint,
+            help: zoomHint,
             helpSide: "top",
-            h: 16,
-            px: 4,
-            radius: 2,
+            h: 20, px: 5, radius: 4,
             border: "border-base",
             borderWidth: 0.5,
             fill: "surface-2",
+            hover: "surface-hover",
+            press: "surface-press",
+            hoverTransition: "instant",
             align: "center",
             hoverGroup: true,
-            onPress: () => {
-                env.act("zoom", tab, "reset");
-            },
-        }, [ui.text(env.I18n.T("zoom.percent", { percent: Math.floor(zoom * 100 + 0.5) }), {
+            onPress: () => env.act("zoom", tab, "reset"),
+        }, [ui.text(env.I18n.T("zoom.percent", { percent: zoomPct }), {
             size: 11,
             weight: "medium",
             lineHeight: 12,
@@ -297,7 +298,7 @@ function field(env, view, tab, bar, zoom, fieldWidth) {
         minW: 0,
         h: 28,
         pl: site ? 4 : 8,
-        pr: 8,
+        pr: zoomed ? 4 : 8,
         gap: (site || editingPage) ? 8 : 6,
         radius: 6,
         align: "center",
@@ -305,9 +306,7 @@ function field(env, view, tab, bar, zoom, fieldWidth) {
         hoverTransition: "instant",
         // A press on the edited field's own box (its padding, its icon) keeps the keyboard in the input
         // (`panel.tsx:1000-1006`); at rest a press starts the edit.
-        onPress: () => {
-            env.act(bar.editing ? "focus" : "edit", tab);
-        },
+        onPress: () => env.act(bar.editing ? "focus" : "edit", tab),
     };
     if (bar.editing) {
         rowProps.border = "border-focus";

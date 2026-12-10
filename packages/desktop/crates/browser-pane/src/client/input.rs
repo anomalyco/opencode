@@ -96,6 +96,7 @@ impl BrowserHost {
         }
         if let Some(dir) = page_zoom_dir(ev) {
             if down {
+                self.reset_zoom_wheel(tab_id);
                 self.step_zoom(tab_id, dir);
                 return KeyForward::StateChanged;
             }

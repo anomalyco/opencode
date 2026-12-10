@@ -50,7 +50,14 @@ impl BrowserHost {
                     Some(BlockedGuardReason::InheritedPermission { .. })
                 );
             let url_changed = t.url != snap.url;
-            let new_site = site_of(&snap.url).is_some() && site_of(&t.url) != site_of(&snap.url);
+            let is_site = site_of(&snap.url).is_some();
+            let new_site = is_site && site_of(&t.url) != site_of(&snap.url);
+            let first_confirm = !t.engine_confirmed;
+            let target_zoom = if is_site && !t.context.is_isolated() { want_zoom } else { t.zoom };
+            let zoom_changed = (t.zoom - target_zoom).abs() > 0.001;
+            let sync_engine_zoom = is_site
+                && !t.context.is_isolated()
+                && (new_site || first_confirm || zoom_changed || (snap.zoom - target_zoom).abs() > 0.001);
             let clear_refusal =
                 !blank_after_inherited && (url_changed || snap.load_error.is_some()) && t.refusal.is_some();
             t.prompts.on_snapshot_document(snap.document);
@@ -84,7 +91,7 @@ impl BrowserHost {
                 || t.audible != snap.audible
                 || t.can_go_back != snap.can_go_back
                 || t.can_go_forward != snap.can_go_forward
-                || (t.zoom - snap.zoom).abs() > 0.001
+                || zoom_changed
                 || t.load_error != snap.load_error
                 || t.favicon != resolved_favicon
                 || clear_refusal
@@ -105,7 +112,7 @@ impl BrowserHost {
                 }
             };
             let cursor_changed = next_cursor.is_some_and(|c| std::mem::replace(&mut t.cursor, c) != c);
-            let mut changed = non_cursor_changed || cursor_changed;
+            let changed = non_cursor_changed || cursor_changed;
             if clear_refusal {
                 t.refusal = None;
             }
@@ -118,7 +125,7 @@ impl BrowserHost {
             t.audible = snap.audible;
             t.can_go_back = snap.can_go_back;
             t.can_go_forward = snap.can_go_forward;
-            t.zoom = snap.zoom;
+            t.zoom = target_zoom;
             let keep_artifact_missing = t.load_error.as_deref() == Some("browser.artifact.missing")
                 && (t.preview == Some(PreviewKindTag::Artifact)
                     || snap.preview == Some(PreviewKindTag::Artifact));
@@ -145,10 +152,8 @@ impl BrowserHost {
                     now: rune::time::Instant::now(),
                 },
             );
-            if new_site && !t.context.is_isolated() {
-                changed |= (t.zoom - want_zoom).abs() > 0.001;
-                t.zoom = want_zoom;
-                self.send(HostMsg::SetZoom { tab_id: snap.tab_id, factor: want_zoom });
+            if sync_engine_zoom {
+                self.send(HostMsg::SetZoom { tab_id: snap.tab_id, factor: target_zoom });
             }
             for id in cancel_perms {
                 self.send(HostMsg::AnswerPermission {
@@ -180,7 +185,7 @@ impl BrowserHost {
         let mut restored_ctx = snap.context;
         restored_ctx.resolve_cached_proxy(&self.remote_proxies, true, false);
         let is_site = !restored_ctx.is_isolated() && site_of(&snap.url).is_some();
-        if is_site && (snap.zoom - want_zoom).abs() > 0.001 {
+        if is_site {
             self.send(HostMsg::SetZoom { tab_id: snap.tab_id, factor: want_zoom });
         }
         let mut prompts = TabPromptState::default();

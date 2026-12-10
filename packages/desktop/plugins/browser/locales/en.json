@@ -142,6 +142,7 @@
   "zoom.out": "Zoom out",
   "zoom.reset": "Reset zoom",
   "zoom.percent": "{{percent}}%",
+  "zoom.resetHint": "Page zoom {{percent}}% — Click to reset to 100%",
   "history.clear": "Clear history",
   "history.clear.failed": "Couldn't clear the history. Try again.",
   "download.failed": "Couldn't save this download. Try again.",

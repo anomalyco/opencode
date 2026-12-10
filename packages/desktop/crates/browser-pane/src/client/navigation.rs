@@ -46,6 +46,9 @@ impl BrowserHost {
         }
         let changed = self.focused_tab != Some(id);
         if changed {
+            if let Some(prev) = self.focused_tab {
+                self.reset_zoom_wheel(prev);
+            }
             self.close_extension_popup_inner(true, false);
             self.rearm_tab_prompts(id);
             self.focused_tab = Some(id);
@@ -62,6 +65,7 @@ impl BrowserHost {
     }
 
     pub fn close_tab(&mut self, id: u64) {
+        self.reset_zoom_wheel(id);
         self.preview_chunk_budget.cancel_tab(id);
         self.detach_tab_tracking(id);
         self.close_dmabuf_pool(id);
@@ -145,6 +149,12 @@ impl BrowserHost {
         let engine_remote_proxy = self.engine_remote_proxy();
         let loaded_ext = self.is_loaded_extension_url(&url) && (self.engine_extensions() || !connected);
         let had_engine_tabs = self.has_engine_tabs();
+        let is_site = crate::site_zoom::site_of(&url).is_some();
+        let want_zoom = if is_site && self.tabs.iter().any(|t| t.id == tab_id && !t.context.is_isolated()) {
+            self.site_zoom.get(&url)
+        } else {
+            1.0
+        };
         let remote_proxies = &self.remote_proxies;
         let Some(t) = self.tabs.iter_mut().find(|t| t.id == tab_id) else {
             return;
@@ -170,6 +180,9 @@ impl BrowserHost {
                 return;
             }
             t.has_engine_tab = true;
+            if is_site && !t.context.is_isolated() {
+                t.zoom = want_zoom;
+            }
             crate::residency::step(&mut t.residency, crate::residency::ResidencyEvent::BeginWake);
             promote_open = Some((
                 t.viewport_pt,
@@ -192,6 +205,9 @@ impl BrowserHost {
             if t.url.capacity() > 4096 && t.url.len() < 512 {
                 t.url.shrink_to(512);
             }
+            if is_site && !t.context.is_isolated() {
+                t.zoom = want_zoom;
+            }
         }
         t.loading = true;
         if let Some(((width_pt, height_pt), scale, context, agent_driven, allow_ext_pages)) = promote_open {
@@ -203,6 +219,7 @@ impl BrowserHost {
             let ready = status == EngineStatus::Ready;
             self.sync_has_tabs();
             if connected && (context.is_default() || ready) {
+                let context_isolated = context.is_isolated();
                 self.send_open_tab_with_ext(
                     tab_id,
                     url,
@@ -217,6 +234,9 @@ impl BrowserHost {
                     allow_ext_pages,
                     None,
                 );
+                if is_site && !context_isolated {
+                    self.send(HostMsg::SetZoom { tab_id, factor: want_zoom });
+                }
             } else if matches!(status, EngineStatus::Failed(_) | EngineStatus::Unsupported) {
                 if let Some(t) = self.tab_mut(tab_id) {
                     t.loading = false;
@@ -241,6 +261,9 @@ impl BrowserHost {
             if !tab_isolated && self.extensions.filter_gate.maybe_hold(tab_id, &url) {
                 if let Some(t) = self.tab_mut(tab_id) {
                     t.url = url;
+                    if is_site && !t.context.is_isolated() {
+                        t.zoom = want_zoom;
+                    }
                 }
                 return;
             }
@@ -296,14 +319,34 @@ impl BrowserHost {
         } else {
             STEPS.into_iter().rev().find(|&s| s < cur - 0.001).unwrap_or(cur)
         };
-        if (z - cur).abs() < 0.0005 {
+        if dir != 0 && (z - cur).abs() < 0.0005 {
             return;
         }
         t.zoom = z;
-        if !t.context.is_isolated() {
+        let sync_site = if !t.context.is_isolated() {
             self.site_zoom.set(&t.url, t.zoom);
+            crate::site_zoom::site_of(&t.url)
+        } else {
+            None
+        };
+        let mut synced_tabs = Vec::new();
+        if let Some(site) = sync_site {
+            for other in &mut self.tabs {
+                if other.id != tab_id
+                    && !other.context.is_isolated()
+                    && crate::site_zoom::site_of(&other.url).as_deref() == Some(site.as_str())
+                {
+                    other.zoom = z;
+                    if other.has_engine_tab {
+                        synced_tabs.push(other.id);
+                    }
+                }
+            }
         }
         self.send(HostMsg::SetZoom { tab_id, factor: z });
+        for other_id in synced_tabs {
+            self.send(HostMsg::SetZoom { tab_id: other_id, factor: z });
+        }
         if let Some(w) = &self.waker {
             w();
         }
@@ -378,9 +421,7 @@ impl BrowserHost {
         zoom: f64,
         emulate: Option<(crate::device::Device, f32)>,
     ) {
-        if (zoom - 1.0).abs() > 0.001 {
-            self.send(HostMsg::SetZoom { tab_id, factor: zoom });
-        }
+        self.send(HostMsg::SetZoom { tab_id, factor: zoom });
         if let Some((device, scale)) = emulate {
             self.send(HostMsg::Emulate { tab_id, device: Some(device), scale });
         }
