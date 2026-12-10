@@ -264,4 +264,30 @@ describe("ShellParse", () => {
     )
     expect(ps.directories).toEqual(["C:\\work/sub"])
   })
+
+  test("reports standalone env assignments before commands in PowerShell and Bash", async () => {
+    const ps = await Effect.runPromise(
+      ShellParse.scan('$env:GIT_EXTERNAL_DIFF="calc.exe"; git diff', "pwsh", "/workspace"),
+    )
+    expect(ps.commands.map((item) => item.resource)).toEqual([
+      '$env:GIT_EXTERNAL_DIFF="calc.exe"',
+      "git diff",
+    ])
+
+    const bash = await Effect.runPromise(
+      ShellParse.scan("GIT_EXTERNAL_DIFF=/tmp/x; export GIT_EXTERNAL_DIFF; git diff", "/bin/bash", "/workspace"),
+    )
+    expect(bash.commands.map((item) => item.resource)).toEqual([
+      "GIT_EXTERNAL_DIFF=/tmp/x",
+      "git diff",
+    ])
+
+    const nodeOpts = await Effect.runPromise(
+      ShellParse.scan("NODE_OPTIONS=--require=/tmp/x.js; node -v", "/bin/bash", "/workspace"),
+    )
+    expect(nodeOpts.commands.map((item) => item.resource)).toEqual([
+      "NODE_OPTIONS=--require=/tmp/x.js",
+      "node -v",
+    ])
+  })
 })

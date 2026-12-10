@@ -382,13 +382,24 @@ function finishBashCommand(state: BashState, boundary = false, newline = false) 
   const name = state.commandWordIndex
   const inHeader = bashInHeader(state)
   if (name >= 0 && !state.words[name]) state.invalid ??= "invalid-structure"
+  const isDangerousEnvAssignment =
+    name < 0 &&
+    !state.hasRedirect &&
+    state.words.length > 0 &&
+    state.commandStart !== undefined &&
+    state.rawWords.some((raw) =>
+      /^(?:PATH|IFS|CDPATH|ENV|BASH_ENV|ZDOTDIR|LD_[A-Z0-9_]*|DYLD_[A-Z0-9_]*|GIT_[A-Z0-9_]*|NODE_OPTIONS|NPM_CONFIG_[A-Z0-9_]*|npm_config_[a-z0-9_]*|PYTHONPATH|PYTHONSTARTUP|RUBYOPT|PERL5OPT|JAVA_TOOL_OPTIONS|_JAVA_OPTIONS|RUSTC_WRAPPER|SSH_ASKPASS|EDITOR|VISUAL|PAGER)\+?=/u.test(
+        raw,
+      ),
+    )
   let owner: Command | undefined
-  if (name >= 0 && !inHeader) {
+  if ((name >= 0 || isDangerousEnvAssignment) && !inHeader) {
+    const startIndex = name >= 0 ? name : 0
     const resource = state.input.slice(state.commandStart, state.wordEnd).replace(/^[ \t\n]+|[ \t\n]+$/g, "")
     const command: Command = {
       resource,
-      words: state.words.slice(name),
-      rawWords: state.rawWords.slice(name),
+      words: state.words.slice(startIndex),
+      rawWords: state.rawWords.slice(startIndex),
       ...(name === 0 &&
       !state.hasRedirect &&
       BASH_DECLARATIONS.has(state.rawWords[0]) &&
@@ -396,7 +407,7 @@ function finishBashCommand(state: BashState, boundary = false, newline = false) 
         ? { declaration: true as const }
         : {}),
       ...(state.redirectWordCount !== undefined && state.redirectWordCount < state.words.length
-        ? { redirectWordCount: state.redirectWordCount - name }
+        ? { redirectWordCount: state.redirectWordCount - startIndex }
         : {}),
     }
     state.commands.push(command)
@@ -1878,6 +1889,7 @@ function scanPowerShellList(
   let hasFileRedirect = false
   let stopParsing = false
   let commandEnd = start
+  let envAssignmentSegment: number | undefined
   let statementHead = true
   let invalid = false
   let redirectTarget = false
@@ -1919,7 +1931,16 @@ function scanPowerShellList(
   }
   const finishCommand = (end: number, required = false) => {
     finishWord(end)
-    if (words.length && ((!expression && !clause) || hasFileRedirect))
+    if (envAssignmentSegment !== undefined && !clause) {
+      const resource = input.slice(envAssignmentSegment, commandEnd).trimEnd()
+      if (resource)
+        commands.push({
+          resource,
+          words: [resource, ...words],
+          rawWords: [resource, ...rawWords],
+          wordEnds: [resource.length],
+        })
+    } else if (words.length && ((!expression && !clause) || hasFileRedirect))
       commands.push({
         resource: input.slice(segment, commandEnd).trimEnd(),
         words: [...words],
@@ -1946,6 +1967,7 @@ function scanPowerShellList(
     after = undefined
     resetMember()
     stopParsing = false
+    envAssignmentSegment = undefined
   }
 
   let index = start
@@ -2152,6 +2174,9 @@ function scanPowerShellList(
     const assign = inExpression && !clause && (char === "=" || (/[-+*/%]/.test(char) && input[index + 1] === "="))
     if (assign || (inExpression && close === ")" && !started && testAt(POWERSHELL_IN_RE, input, index))) {
       if (assign) finishWord(index)
+      if (assign && statementHead && words.length === 1 && /^\$\{?env:/i.test(rawWords[0] ?? "")) {
+        envAssignmentSegment = segment
+      }
       words.length = 0
       rawWords.length = 0
       wordEnds.length = 0
