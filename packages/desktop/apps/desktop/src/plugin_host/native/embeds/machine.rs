@@ -1,6 +1,9 @@
 //! Explicit state machine, strict URL policy, and kernel-slot storage for plugin-owned
 //! embedded web surfaces (`Embeds` service and `ui.embed`).
 
+mod transition;
+mod validation;
+
 use std::cell::{Cell, RefCell};
 use std::collections::{BTreeMap, VecDeque};
 use std::hash::{Hash, Hasher};
@@ -8,10 +11,12 @@ use std::rc::Rc;
 
 use rustc_hash::FxHashMap;
 
-use base64::Engine as _;
 use opencode_plugin_spec as spec;
 use rune::time::Instant;
 use rune_psychoscript::{Completer, Data};
+
+pub use transition::step;
+pub use validation::{validate_embed_url, validate_inline_html};
 
 /// Upper bound for inline HTML or `data:text/html` payloads (4 MiB).
 pub const MAX_INLINE_HTML_BYTES: usize = 4 * 1024 * 1024;
@@ -307,298 +312,12 @@ pub enum EmbedEffect {
     EmitChanged,
 }
 
-/// Pure transition function for [`EmbedPhase`].
-pub fn step(phase: &mut EmbedPhase, event: EmbedEvent) -> Vec<EmbedEffect> {
-    let mut effects = Vec::new();
-    match event {
-        EmbedEvent::Navigate(target) => {
-            let Some(tab_id) = phase.tab_id() else {
-                if let EmbedPhase::Unavailable { url, .. } = phase {
-                    *url = target.display_url().to_owned();
-                    effects.push(EmbedEffect::EmitChanged);
-                }
-                return effects;
-            };
-            let (doc, html, nav_url) = match *target {
-                EmbedTarget::Url(url) => (phase.next_doc(url.clone()), HtmlInjection::None, url),
-                EmbedTarget::Html { display_url, html } => {
-                    (phase.next_doc(display_url), HtmlInjection::Pending(html), "about:blank".to_owned())
-                }
-            };
-            *phase = EmbedPhase::Loading { tab_id, doc, html };
-            effects.push(EmbedEffect::NavigateTab { tab_id, url: nav_url });
-            effects.push(EmbedEffect::EmitChanged);
-        }
-        EmbedEvent::NavigateRefused { url, error } => {
-            if matches!(phase, EmbedPhase::Closed | EmbedPhase::Unavailable { .. }) {
-                return effects;
-            }
-            let tab_id = phase.tab_id();
-            let doc = phase.next_doc(url);
-            *phase = EmbedPhase::Error { tab_id, doc, error };
-            if let Some(tab_id) = tab_id {
-                effects.push(EmbedEffect::NavigateTab { tab_id, url: "about:blank".to_owned() });
-            }
-            effects.push(EmbedEffect::EmitChanged);
-        }
-        EmbedEvent::Reload => match phase {
-            EmbedPhase::Ready { tab_id, doc, inline_html } => {
-                // Navigate back to a fresh `about:blank` realm before re-injecting inline HTML
-                // so top-level `let`/`const` declarations never collide and disconnected
-                // sidecars wait cleanly for readiness.
-                let (tid, doc, html) = (*tab_id, std::mem::take(doc), HtmlInjection::from_inline(inline_html.take()));
-                effects.push(if html.is_inline() {
-                    EmbedEffect::NavigateTab { tab_id: tid, url: "about:blank".to_owned() }
-                } else {
-                    EmbedEffect::ReloadTab(tid)
-                });
-                *phase = EmbedPhase::Loading { tab_id: tid, doc, html };
-                effects.push(EmbedEffect::EmitChanged);
-            }
-            EmbedPhase::Loading { tab_id, .. } => effects.push(EmbedEffect::ReloadTab(*tab_id)),
-            EmbedPhase::Error { tab_id: Some(tid), .. } => effects.push(EmbedEffect::ReloadTab(*tid)),
-            EmbedPhase::Unavailable { .. } | EmbedPhase::Error { tab_id: None, .. } | EmbedPhase::Closed => {}
-        },
-        EmbedEvent::Back => {
-            if let Some(tid) = phase.tab_id() {
-                effects.push(EmbedEffect::BackTab(tid));
-            }
-        }
-        EmbedEvent::Forward => {
-            if let Some(tid) = phase.tab_id() {
-                effects.push(EmbedEffect::ForwardTab(tid));
-            }
-        }
-        EmbedEvent::HtmlInjectionDispatched => {
-            if let EmbedPhase::Loading { html, .. } = phase {
-                html.mark_dispatched();
-            }
-        }
-        EmbedEvent::HtmlInjected => {
-            if let EmbedPhase::Loading { tab_id, doc, html } = phase {
-                let tid = *tab_id;
-                let doc = std::mem::take(doc);
-                let inline_html = std::mem::replace(html, HtmlInjection::None).into_html();
-                *phase = EmbedPhase::Ready { tab_id: tid, doc, inline_html };
-                effects.push(EmbedEffect::EmitChanged);
-            }
-        }
-        EmbedEvent::HtmlInjectFailed(error) => {
-            let tab_id = phase.tab_id();
-            let doc = phase.next_doc(phase.url().to_owned());
-            *phase = EmbedPhase::Error { tab_id, doc, error };
-            effects.push(EmbedEffect::EmitChanged);
-        }
-        EmbedEvent::EngineSync(sync) => {
-            let EngineSyncPayload { url, title, loading, can_go_back, can_go_forward, error } = *sync;
-            // Enforce embed URL policy on engine-reported navigations too (redirects, meta
-            // refresh, `location.href`, or link clicks to disallowed non-loopback http:// or
-            // banned schemes are reset to `about:blank` and reported as `Error`).
-            let is_inline_blank = (matches!(phase, EmbedPhase::Loading { html, .. } if html.is_inline())
-                || matches!(phase, EmbedPhase::Ready { inline_html: Some(_), .. }))
-                && url.eq_ignore_ascii_case("about:blank");
-            let already_errored_url = matches!(phase, EmbedPhase::Error { doc, .. } if doc.url == url);
-            if !already_errored_url && !is_inline_blank && !url.is_empty() && !url.eq_ignore_ascii_case("about:blank") {
-                let disallowed = match validate_embed_url(&url) {
-                    Ok(EmbedTarget::Url(_)) => None,
-                    Ok(EmbedTarget::Html { .. }) => Some("Embedded page cannot redirect to data: URLs.".to_owned()),
-                    Err(reason) => Some(reason),
-                };
-                if let Some(reason) = disallowed
-                    && let Some(tid) = phase.tab_id()
-                {
-                    let doc = EmbedDocMeta {
-                        url,
-                        title: pick_title(phase.title(), &title),
-                        can_go_back,
-                        can_go_forward,
-                    };
-                    *phase = EmbedPhase::Error { tab_id: Some(tid), doc, error: reason };
-                    effects.push(EmbedEffect::NavigateTab { tab_id: tid, url: "about:blank".to_owned() });
-                    effects.push(EmbedEffect::EmitChanged);
-                    return effects;
-                }
-            }
-            let before = phase.version_hash();
-            match phase {
-                EmbedPhase::Loading { tab_id, doc, html } => {
-                    let (tid, is_inline) = (*tab_id, html.is_inline());
-                    if let Some(err) = error {
-                        doc.update((!is_inline).then_some(url), &title, can_go_back, can_go_forward);
-                        let doc = std::mem::take(doc);
-                        *phase = EmbedPhase::Error { tab_id: Some(tid), doc, error: err };
-                    } else if is_inline {
-                        doc.update(None, &title, can_go_back, can_go_forward);
-                    } else if !loading {
-                        doc.update(Some(url), &title, can_go_back, can_go_forward);
-                        let doc = std::mem::take(doc);
-                        *phase = EmbedPhase::Ready { tab_id: tid, doc, inline_html: None };
-                    } else {
-                        doc.update(Some(url), &title, can_go_back, can_go_forward);
-                    }
-                }
-                EmbedPhase::Ready { tab_id, doc, inline_html } => {
-                    let tid = *tab_id;
-                    let is_inline = inline_html.is_some() && url.eq_ignore_ascii_case("about:blank");
-                    if let Some(err) = error {
-                        doc.update((!is_inline).then_some(url), &title, can_go_back, can_go_forward);
-                        let doc = std::mem::take(doc);
-                        *phase = EmbedPhase::Error { tab_id: Some(tid), doc, error: err };
-                    } else if loading && !is_inline {
-                        doc.update(Some(url), &title, can_go_back, can_go_forward);
-                        let doc = std::mem::take(doc);
-                        *phase = EmbedPhase::Loading { tab_id: tid, doc, html: HtmlInjection::None };
-                    } else {
-                        if !is_inline {
-                            *inline_html = None;
-                        }
-                        doc.update((!is_inline).then_some(url), &title, can_go_back, can_go_forward);
-                    }
-                }
-                EmbedPhase::Error { tab_id: Some(tid), doc, .. } => {
-                    let tid = *tid;
-                    if error.is_none() && !loading && !url.eq_ignore_ascii_case("about:blank") && doc.url != url {
-                        doc.update(Some(url), &title, can_go_back, can_go_forward);
-                        let doc = std::mem::take(doc);
-                        *phase = EmbedPhase::Ready { tab_id: tid, doc, inline_html: None };
-                    } else if !title.is_empty() && title != "New tab" {
-                        doc.title = title;
-                    }
-                }
-                EmbedPhase::Unavailable { .. } | EmbedPhase::Error { tab_id: None, .. } | EmbedPhase::Closed => {}
-            }
-            if phase.version_hash() != before {
-                effects.push(EmbedEffect::EmitChanged);
-            }
-        }
-        EmbedEvent::Close => {
-            if matches!(phase, EmbedPhase::Closed) {
-                return effects;
-            }
-            if let Some(tid) = phase.tab_id() {
-                effects.push(EmbedEffect::CloseTab(tid));
-            }
-            *phase = EmbedPhase::Closed;
-            effects.push(EmbedEffect::EmitChanged);
-        }
-        EmbedEvent::EngineClosed => {
-            if !matches!(phase, EmbedPhase::Closed) {
-                *phase = EmbedPhase::Closed;
-                effects.push(EmbedEffect::EmitChanged);
-            }
-        }
-    }
-    effects
-}
-
 fn pick_title(existing: &str, engine_title: &str) -> String {
     if !engine_title.is_empty() && engine_title != "New tab" && engine_title != "about:blank" {
         engine_title.to_owned()
     } else {
         existing.to_owned()
     }
-}
-
-/// Validates an inline HTML document for `Embeds:CreateAsync({ html = ... })`.
-pub fn validate_inline_html(html: &str) -> Result<EmbedTarget, String> {
-    if html.len() > MAX_INLINE_HTML_BYTES {
-        return Err(format!("Inline HTML exceeds maximum size of {MAX_INLINE_HTML_BYTES} bytes"));
-    }
-    Ok(EmbedTarget::Html { display_url: "about:srcdoc".to_owned(), html: html.to_owned() })
-}
-
-/// Enforces `browser-policy` URL safety for plugin embeds.
-pub fn validate_embed_url(raw: &str) -> Result<EmbedTarget, String> {
-    let trimmed = raw.trim();
-    if trimmed.is_empty() || trimmed.eq_ignore_ascii_case("about:blank") {
-        return Ok(EmbedTarget::Url("about:blank".to_owned()));
-    }
-    if let Some(html) = parse_data_html(trimmed)? {
-        return Ok(EmbedTarget::Html { display_url: "data:text/html".to_owned(), html });
-    }
-    if browser_policy::is_file_scheme(trimmed) {
-        return Err("Embeds cannot load file:// URLs.".to_owned());
-    }
-    if browser_policy::is_http_with_credentials(trimmed) {
-        return Err("Embeds do not allow URLs with embedded credentials.".to_owned());
-    }
-    let Some(origin) = browser_policy::destination_origin(trimmed) else {
-        return Err(
-            "Embed URLs must use https://, loopback http:// (localhost / 127.0.0.1), about:blank, or data:text/html."
-                .to_owned(),
-        );
-    };
-    if origin.starts_with("https://") {
-        return Ok(EmbedTarget::Url(trimmed.to_owned()));
-    }
-    if let Some(authority) = origin.strip_prefix("http://") {
-        let host = if let Some(rest) = authority.strip_prefix('[') {
-            rest.split(']').next().unwrap_or("")
-        } else {
-            authority.split(':').next().unwrap_or("")
-        };
-        if browser_policy::loopback_host(host) {
-            return Ok(EmbedTarget::Url(trimmed.to_owned()));
-        }
-        return Err(
-            "Plain http:// embed URLs are only permitted for localhost / 127.0.0.1 loopback hosts; use https://."
-                .to_owned(),
-        );
-    }
-    Err("Unsupported embed URL scheme.".to_owned())
-}
-
-fn parse_data_html(trimmed: &str) -> Result<Option<String>, String> {
-    if trimmed.len() < 5 || !trimmed.as_bytes()[..5].eq_ignore_ascii_case(b"data:") {
-        return Ok(None);
-    }
-    let Some((meta, payload)) = trimmed[5..].split_once(',') else {
-        return Err("Malformed data:text/html URL.".to_owned());
-    };
-    let parts: Vec<&str> = meta.split(';').map(str::trim).filter(|p| !p.is_empty()).collect();
-    if !parts.first().is_some_and(|mime| mime.eq_ignore_ascii_case("text/html")) {
-        return Err("Only data:text/html data URLs are allowed in embeds.".to_owned());
-    }
-    let is_base64 = parts.iter().skip(1).any(|p| p.eq_ignore_ascii_case("base64"));
-    let decoded = if is_base64 {
-        let compact: String = payload.chars().filter(|c| !c.is_ascii_whitespace()).collect();
-        if compact.len() > MAX_INLINE_HTML_BYTES * 2 {
-            return Err("data:text/html payload exceeds maximum size.".to_owned());
-        }
-        let bytes = base64::engine::general_purpose::STANDARD
-            .decode(compact.as_bytes())
-            .map_err(|e| format!("Invalid base64 in data:text/html URL: {e}"))?;
-        String::from_utf8(bytes).map_err(|_| "data:text/html payload must be valid UTF-8.".to_owned())?
-    } else {
-        if payload.len() > MAX_INLINE_HTML_BYTES * 3 {
-            return Err("data:text/html payload exceeds maximum size.".to_owned());
-        }
-        percent_decode_utf8(payload)?
-    };
-    if decoded.len() > MAX_INLINE_HTML_BYTES {
-        return Err(format!("data:text/html payload exceeds maximum size of {MAX_INLINE_HTML_BYTES} bytes"));
-    }
-    Ok(Some(decoded))
-}
-
-fn percent_decode_utf8(raw: &str) -> Result<String, String> {
-    let bytes = raw.as_bytes();
-    let mut out = Vec::with_capacity(bytes.len());
-    let mut i = 0;
-    while i < bytes.len() {
-        if bytes[i] == b'%' && i + 2 < bytes.len() {
-            let hi = (bytes[i + 1] as char).to_digit(16);
-            let lo = (bytes[i + 2] as char).to_digit(16);
-            if let (Some(h), Some(l)) = (hi, lo) {
-                out.push(((h << 4) | l) as u8);
-                i += 3;
-                continue;
-            }
-        }
-        out.push(bytes[i]);
-        i += 1;
-    }
-    String::from_utf8(out).map_err(|_| "data:text/html payload must be valid UTF-8.".to_owned())
 }
 
 /// One plugin-owned embed entry.
