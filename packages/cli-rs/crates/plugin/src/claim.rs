@@ -138,6 +138,11 @@ pub fn with_fence_width<T>(width: u16, build: impl FnOnce() -> T) -> T {
     built
 }
 
+/// The width a fence built now gets before its layout: [`with_fence_width`]'s, else the terminal's.
+pub(crate) fn fence_width(app: &App) -> u16 {
+    FENCE_WIDTH.get().unwrap_or(app.size().0)
+}
+
 /// Every claimed part mounted on this thread, oldest first.
 pub fn mounted() -> Vec<Shown> {
     LIVE.with_borrow(|live| {
@@ -590,7 +595,7 @@ impl Core {
     ) -> Result<(), crate::reconcile::Refused> {
         let owner = self.claim.owner.clone();
         let act: Act = Rc::new(move |action| crate::node::act(&owner, action));
-        let slot = |_: &View, path: &str| {
+        let slot = |path: &str| {
             log::warn!("claim {} cannot show slot {path}: a part has no slots", self.id.surface);
             None
         };
@@ -710,10 +715,10 @@ impl Shows for Core {
         &self.claim.host_time
     }
 
-    fn show(&self, key: ImageKey, image: &opentui::native::Image) {
-        self.state.borrow().tree.each_image(&mut |source, view| {
+    fn show(&self, key: ImageKey, image: Option<&opentui::native::Image>) {
+        self.state.borrow().tree.each_image(&mut |source, node| {
             if ImageKey::of(source) == Some(key) {
-                view.image(Some(image.clone()));
+                node.set(image.cloned());
             }
         });
     }
@@ -826,7 +831,7 @@ pub(crate) fn fence(claim: Rc<Registered>) -> crate::CodeBlockRender {
             Some(held) => held,
             None => {
                 let key = format!("fence-{}", KEYS.fetch_add(1, Ordering::Relaxed));
-                let width = FENCE_WIDTH.get().unwrap_or(block.app.size().0);
+                let width = fence_width(block.app);
                 let core = Core::new(claim.clone(), block.app, &key, width);
                 // The fence holds the widget's children and not the widget, whose handlers hold the fence.
                 let slot = View::new(block.app).column().shrink(0.0).visible(false);

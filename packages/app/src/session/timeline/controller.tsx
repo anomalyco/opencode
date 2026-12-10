@@ -26,6 +26,7 @@ import {
   type SessionDeleteEvent,
 } from "@/session/delete-machine"
 import { useSessionExporter } from "@/session/commands/export-session"
+import { useSessionTitleRegenerator } from "@/session/commands/regenerate-title"
 import {
   createSessionHeaderTitleState,
   selectSessionHeaderTitleView,
@@ -75,6 +76,10 @@ export function createTimelineController(input: {
   active: Accessor<boolean>
   /** Whether this timeline is the New timeline experiment. */
   next: boolean
+  /** The server's `full_codemode` flag: without it, a script's changes neither show nor count. */
+  scriptDiffs: Accessor<boolean>
+  /** Flatten Code Mode scripts into native rows in the New timeline even when `full_codemode` is on. */
+  flattenCodeMode?: Accessor<boolean>
 }) {
   const navigate = useNavigate()
   const sdk = useWorkspaceLocation()
@@ -86,6 +91,7 @@ export function createTimelineController(input: {
   const dialog = useDialog()
   const language = useLanguage()
   const exporter = useSessionExporter()
+  const titleRegenerator = useSessionTitleRegenerator()
 
   // Pending inputs and the handoff hold with the history while the view is detached, so a hidden view never shows
   // one against history it has not caught up with.
@@ -213,10 +219,14 @@ export function createTimelineController(input: {
     pendingInputIDs,
     queuedCompactionIDs,
     turnDiffs: settings.general.showTurnDiffs,
+    scriptDiffs: input.scriptDiffs,
   }
 
   const projection = input.next
-    ? createNextTimelineProjection(projectionInput)
+    ? createNextTimelineProjection({
+        ...projectionInput,
+        flattenCodeMode: input.flattenCodeMode,
+      })
     : createTimelineProjection({
         ...projectionInput,
         reasoningMode,
@@ -450,8 +460,39 @@ export function createTimelineController(input: {
           editable: editable(),
           currentTitle: titleLabel(),
         }),
+      // As in the TUI, `/rename <title>` renames and a bare `/rename` asks the server to generate a new title.
+      generating: () => {
+        const sessionID = input.session.identity.sessionID()
+
+        return !!sessionID && titleRegenerator.regenerating({ server: server.key, sessionID })
+      },
+      set: (title: string) => {
+        const sessionID = input.session.identity.sessionID()
+
+        if (!sessionID || !editable()) return
+        const next = title.trim()
+
+        if (!next) {
+          titleRegenerator.regenerate({ server: server.key, sessionID })
+
+          return
+        }
+
+        return Promise.try(() => serverSDK.api.session.update({ sessionID, title: next })).then(
+          () => {
+            data.session.invalidate(sessionID)
+
+            return data.session.sync(sessionID)
+          },
+          (cause: unknown) => {
+            showToast({ title: language.t("common.requestFailed"), description: errorMessage(cause) })
+          },
+        )
+      },
     },
     action: {
+      regenerateTitle: (id: string) => titleRegenerator.regenerate({ server: server.key, sessionID: id }),
+      regeneratingTitle: (id: string) => titleRegenerator.regenerating({ server: server.key, sessionID: id }),
       export: (id: string) => exporter.export({ server: server.key, sessionID: id }),
       exporting: (id: string) => exporter.exporting({ server: server.key, sessionID: id }),
       showDelete: (id: string) => dialog.show(() => <DeleteDialog sessionID={id} />),

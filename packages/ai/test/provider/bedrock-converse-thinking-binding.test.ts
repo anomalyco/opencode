@@ -2,7 +2,7 @@ import { describe, expect } from "bun:test"
 import { Effect } from "effect"
 import { ai, LanguageModel, type GenerationOptionsFields } from "../../src/effect.js"
 import { compileRequest } from "../../src/route/client.js"
-import { AmazonBedrock } from "../../src/providers.js"
+import { AmazonBedrock } from "../../src/providers/amazon-bedrock.js"
 import { it } from "../lib/effect.js"
 
 const binding = { prefix_mismatch_behavior: "drop_block" }
@@ -14,7 +14,6 @@ const bedrock = (id: string, settings: Parameters<typeof AmazonBedrock.model>[1]
 const fields = (model: LanguageModel, generation?: GenerationOptionsFields) =>
   compileRequest(
     ai.request({
-      id: "req_1",
       model,
       system: "You are concise.",
       prompt: "Say hello.",

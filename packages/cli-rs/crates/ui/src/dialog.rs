@@ -2,6 +2,7 @@
 
 use crate::bind;
 use crate::keymap::{KeymapLayer, TuiKeymap};
+use crate::scroll;
 use crate::theme::{Surface, Theme};
 use opentui::keymap::{Condition, Disposer};
 use opentui::prelude::*;
@@ -75,6 +76,8 @@ struct Inner {
     theme: RefCell<Theme>,
     host: View,
     backdrop: View,
+    /// Told when the backdrop shows or goes ([`Dialogs::on_backdrop`]).
+    on_backdrop: RefCell<Option<Box<dyn Fn()>>>,
     panel: View,
     stack: RefCell<Vec<Entry>>,
     size: Cell<DialogSize>,
@@ -83,6 +86,8 @@ struct Inner {
     layer: RefCell<Option<Disposer>>,
     focus: RefCell<Option<AnyWidget>>,
     dismiss: Cell<bool>,
+    /// The wheel step of every dialog's scroll areas.
+    scroll: scroll::Live,
     /// A rebuild in the new theme is queued.
     restyle: Cell<bool>,
     rebuilding: Cell<bool>,
@@ -114,6 +119,7 @@ impl Dialogs {
             theme: RefCell::new(theme),
             host,
             backdrop,
+            on_backdrop: RefCell::default(),
             panel,
             stack: RefCell::new(Vec::new()),
             size: Cell::new(DialogSize::Medium),
@@ -122,6 +128,7 @@ impl Dialogs {
             layer: RefCell::new(None),
             focus: RefCell::new(None),
             dismiss: Cell::new(false),
+            scroll: scroll::Live::new(scroll::Config::default()),
             restyle: Cell::new(false),
             rebuilding: Cell::new(false),
         }));
@@ -332,9 +339,21 @@ impl Dialogs {
         }
         self.0.mode.borrow_mut().take();
         self.0.backdrop.visible(false);
+        self.told();
         let focus = self.0.focus.borrow_mut().take();
         if let Some(widget) = focus.filter(|widget| widget.is_shown()) {
             widget.focus();
+        }
+    }
+
+    /// Calls `told` after the backdrop showed or went, and at times when it did neither.
+    pub fn on_backdrop(&self, told: impl Fn() + 'static) {
+        *self.0.on_backdrop.borrow_mut() = Some(Box::new(told));
+    }
+
+    fn told(&self) {
+        if let Some(told) = &*self.0.on_backdrop.borrow() {
+            told();
         }
     }
 
@@ -361,6 +380,7 @@ impl Dialogs {
             None => self.0.theme.borrow().surface(Surface::Dialog).background.base,
         };
         self.0.panel.width(self.0.size.get().width()).max_width(i32::from(width) - 2).bg(background);
+        self.told();
     }
 
     pub fn is_open(&self) -> bool {
@@ -396,6 +416,11 @@ impl Dialogs {
     pub fn set_centered(&self, centered: bool) {
         self.0.centered.set(centered);
         self.layout_frame();
+    }
+
+    /// `scroll.speed` and `scroll.acceleration` for dialog scroll areas: a change reaches the open dialog's boxes.
+    pub fn set_scroll(&self, config: scroll::Config) {
+        self.0.scroll.set(config);
     }
 
     /// The page theme. The open dialog is built again in it after the current event, which may be a key the dialog
@@ -464,6 +489,18 @@ impl DialogCx {
         if let Some((x, y)) = self.keep(move || kept.scroll_position()) {
             scroll.scroll_to(x, y);
         }
+    }
+
+    /// A scroll area in this dialog. Its wheel steps follow `scroll.speed`, as TS dialogs' `scrollAcceleration` do.
+    pub fn scroll_box(&self) -> ScrollBox {
+        let scroll = ScrollBox::new(&self.app);
+        self.configure_scroll(&scroll);
+        scroll
+    }
+
+    /// Makes a scroll area made before this build, such as one kept across rebuilds, follow `scroll.speed`.
+    pub fn configure_scroll(&self, scroll: &ScrollBox) {
+        self.dialogs.0.scroll.apply(scroll);
     }
 
     /// Whether this build replaces one in an older theme, so the state it would set up at opening is kept instead.

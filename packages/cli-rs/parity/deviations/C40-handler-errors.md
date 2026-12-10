@@ -1,6 +1,6 @@
 # C06, C07, C25, C40: handler errors
 
-TypeScript: when the server answers `models`, `reload`, `debug agents`, or `debug config` with an error,
+TypeScript: when the server answers `models`, `reload`, `pair`, `debug agents`, or `debug config` with an error,
 the error escapes the handler. Effect prints it to stderr with its name, message, and a JavaScript stack
 trace, and the process exits 1. Example (`reload` against a declared 503):
 

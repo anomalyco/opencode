@@ -4,12 +4,14 @@ import { Agent } from "@opencode/core/agent"
 import { Automation } from "@opencode/core/automation"
 import { AppNodeBuilder } from "@opencode/core/effect/app-node-builder"
 import { Config } from "@opencode/core/config"
+import { Environment } from "@opencode/core/environment/index"
 import { PermissionPolicy } from "@opencode/core/permission/policy"
 import { Project } from "@opencode/core/project"
 import { AbsolutePath } from "@opencode/core/schema"
 import { Session } from "@opencode/core/session"
 import { Tool } from "@opencode/core/tool"
 import { AutomationTools } from "@opencode/core/tool/plugin/automation"
+import { Workspace } from "@opencode/core/workspace"
 import { Document, Info } from "@opencode/schema/config"
 import type { CommandDefinition } from "@opencode/plugin/effect/command"
 import { testEffect } from "./lib/effect"
@@ -32,6 +34,11 @@ const names = [
 ].map((name) => name.replace("automation_", "automation."))
 
 const it = testEffect(AppNodeBuilder.build(Tool.node, toolNodeReplacements()))
+/** The server's own environment, which the tool layer does not build on its own. */
+const localEnvironment = Layer.succeed(
+  Environment.Service,
+  Environment.make(Environment.localID, Environment.makeMemoryDriver(), { local: true }),
+)
 
 /** An in-memory Automation service. The real one is covered in automation.test.ts; this exercises the tool layer. */
 const memory = () => {
@@ -82,6 +89,7 @@ const memory = () => {
       ),
     pause: (id) => update(id, "paused"),
     resume: (id) => update(id, "active"),
+    runNow: find,
     remove: (id) => find(id).pipe(Effect.map(() => void rows.delete(id))),
     enabled: () => Effect.sync(() => config.enabled),
     tick: Effect.void,
@@ -119,6 +127,7 @@ const setup = (automationsEnabled?: boolean) =>
       Effect.provide(Layer.succeed(Automation.Service, automations.service)),
       Effect.provide(sessions),
       Effect.provide(permissionLayer({ assert: () => Effect.void })),
+      Effect.provide(localEnvironment),
     )
     return { registry: yield* Tool.Service, ...automations, commands, prompts }
   })
@@ -319,6 +328,108 @@ describe("AutomationTools", () => {
         `aut_2 "watch": cron "0 9 * * 1-5" (America/New_York), paused, next 2026-10-27T09:20:00.000-04:00, code: "const t = await tools.slack.read_thread({})"`,
       ])
       expect(list).toStartWith("Now: ")
+    }),
+  )
+
+  it.effect("formats every trigger and action variant in text summaries", () =>
+    Effect.gen(function* () {
+      const { registry } = yield* setup()
+      const cases = [
+        {
+          trigger: { type: "at", at: "2026-10-27T14:00:00Z" },
+          action: { type: "shell", command: "echo once" },
+          triggerText: "at 2026-10-27T14:00:00Z",
+          actionText: `shell: "echo once"`,
+        },
+        {
+          trigger: { type: "every", every: "1 hour" },
+          action: { type: "prompt", prompt: "ping" },
+          triggerText: "every 1 hour",
+          actionText: `prompt ${sessionID}: "ping"`,
+        },
+        {
+          trigger: { type: "cron", cron: "0 9 * * 1-5" },
+          action: { type: "code", code: "await tools.slack.read_thread({})" },
+          triggerText: `cron "0 9 * * 1-5"`,
+          actionText: `code: "await tools.slack.read_thread({})"`,
+        },
+        {
+          trigger: { type: "event", server: "ci", event: "build.changed" },
+          action: { type: "prompt", prompt: "check", to: { subagent: "helper" } },
+          triggerText: "on ci build.changed",
+          actionText: `prompt subagent helper: "check"`,
+        },
+        {
+          trigger: { type: "every", every: "1 hour" },
+          action: { type: "prompt", prompt: "check", to: { subagent: "helper", model: "test/subagent#low" } },
+          triggerText: "every 1 hour",
+          actionText: `prompt subagent helper on test/subagent#low: "check"`,
+        },
+      ] as const
+      for (const item of cases) {
+        const text = yield* direct(registry, "automation_create", {
+          name: "summary",
+          trigger: item.trigger,
+          action: item.action,
+        })
+        expect(text).toContain(`: ${item.triggerText} (`)
+        expect(text).toContain(`, ${item.actionText}`)
+      }
+    }),
+  )
+
+  it.effect("registers nothing in a confined workspace environment", () =>
+    Effect.gen(function* () {
+      const commands: CommandDefinition[] = []
+      yield* registerToolPlugin(AutomationTools.Plugin, {
+        event: { subscribe: () => Stream.never },
+        command: {
+          list: () => Effect.die("unused command.list"),
+          reload: () => Effect.void,
+          transform: (callback) =>
+            Effect.sync(() => {
+              callback({ add: (definition) => commands.push(definition) })
+              return { dispose: Effect.void }
+            }),
+        },
+      }).pipe(
+        Effect.provide(Config.testLayer()),
+        Effect.provide(Layer.succeed(Automation.Service, memory().service)),
+        Effect.provide(sessions),
+        Effect.provide(
+          Layer.succeed(
+            Environment.Service,
+            Environment.workspace(Workspace.ID.make("wrk_automation_tool"), Environment.makeMemoryDriver()),
+          ),
+        ),
+      )
+      expect(yield* paths(yield* Tool.Service)).toEqual([])
+      expect(commands).toEqual([])
+    }),
+  )
+
+  it.effect("keeps automation tools registered on a bare server environment", () =>
+    Effect.gen(function* () {
+      const commands: CommandDefinition[] = []
+      yield* registerToolPlugin(AutomationTools.Plugin, {
+        event: { subscribe: () => Stream.never },
+        command: {
+          list: () => Effect.die("unused command.list"),
+          reload: () => Effect.void,
+          transform: (callback) =>
+            Effect.sync(() => {
+              callback({ add: (definition) => commands.push(definition) })
+              return { dispose: Effect.void }
+            }),
+        },
+      }).pipe(
+        Effect.provide(Config.testLayer()),
+        Effect.provide(Layer.succeed(Automation.Service, memory().service)),
+        Effect.provide(sessions),
+        Effect.provide(Layer.succeed(Environment.Service, Environment.bare())),
+      )
+      expect(yield* paths(yield* Tool.Service)).toContain("automation.create")
+      expect(commands.map((command) => command.name)).toContain("automation")
     }),
   )
 

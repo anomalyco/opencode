@@ -33,7 +33,9 @@ pub(crate) struct Mount {
     mount: Option<MountFn>,
     /// The slot it renders in.
     path: String,
-    slot_input: SlotInput,
+    slot_input: RefCell<SlotInput>,
+    /// The slot it renders into, which the slots its node nests mount inside.
+    within: Option<crate::WeakSlot>,
     /// What its render gets: the slot's input, and the size the last frame laid the claim out at.
     input: RefCell<abi::SlotInput>,
     /// What it shows: `None` before the first render, `Some(None)` while hidden.
@@ -42,8 +44,6 @@ pub(crate) struct Mount {
     tree: RefCell<reconcile::Tree>,
     /// The layout of its node, which the root takes.
     layout: Cell<Option<abi::Layout>>,
-    /// The mounted slots, once it nests one: a slot that mounts or goes moves the claims that degrade onto it.
-    live: RefCell<Option<Rc<crate::slot::Live>>>,
     watch: RefCell<Option<Disposer>>,
     /// The renders for a new size in the current frame.
     resized: Cell<u8>,
@@ -63,20 +63,14 @@ impl Mount {
         host: &dyn Host,
         owner: Weak<dyn Host>,
         path: &str,
-        slot_input: &SlotInput,
+        (slot_input, within): (&SlotInput, Option<crate::WeakSlot>),
         render: SlotRender,
         on_mount: Option<MountFn>,
         sized: bool,
         charge: Charge,
     ) -> Rc<Self> {
-        let input = abi::SlotInput {
-            session_id: slot_input.session_id.clone(),
-            prompt: slot_input
-                .prompt
-                .as_ref()
-                .map(|prompt| abi::PromptInput { shell: prompt.shell, show_details: prompt.show_details }),
-            ..abi::SlotInput::default()
-        };
+        let mut input = abi::SlotInput::default();
+        take_input(&mut input, slot_input);
         if let Some(on_mount) = &on_mount {
             on_mount(host, &input, true);
         }
@@ -86,12 +80,12 @@ impl Mount {
             render,
             mount: on_mount,
             path: path.to_owned(),
-            slot_input: slot_input.clone(),
+            slot_input: RefCell::new(slot_input.clone()),
+            within,
             input: RefCell::new(input),
             shown: RefCell::new(None),
             tree: RefCell::default(),
             layout: Cell::new(None),
-            live: RefCell::new(None),
             watch: RefCell::new(None),
             resized: Cell::new(0),
             charge,
@@ -193,16 +187,19 @@ impl Mount {
                 }
                 let owner = self.owner.clone();
                 let act: Act = Rc::new(move |action| act(&owner, action));
-                let slot = |parent: &View, path: &str| {
-                    if !nests(&self.path, path) {
-                        log::warn!("a claim in slot {} cannot show slot {path}: it is not a slot inside it", self.path);
-                        return None;
+                let slot = |path: &str| {
+                    let within = self.within.as_ref().filter(|_| slot::PATHS.contains(&path));
+                    let mounted = within.map(|within| within.mount(path, self.slot_input.borrow().clone()));
+                    match mounted {
+                        Some(Ok(mounted)) => Some(crate::SlotMount(mounted)),
+                        _ => {
+                            log::warn!(
+                                "a claim in slot {} cannot show slot {path}: it is not a slot inside it",
+                                self.path
+                            );
+                            None
+                        }
                     }
-                    let mounted = host.slot(parent, path, &self.slot_input)?;
-                    if let Some(live) = mounted.live() {
-                        *self.live.borrow_mut() = Some(live.clone());
-                    }
-                    Some(mounted)
                 };
                 let source = |source: &v2::Source| match source {
                     v2::Source::Text(text) => Some(Rc::from(text.as_str())),
@@ -236,15 +233,9 @@ impl Mount {
                 }
             }
         }
-        let slots_changed = tree.slots_changed();
         drop(tree);
         self.root.visible(node.is_some());
         *self.shown.borrow_mut() = Some(node);
-        // The slots it nests may have mounted or gone, which moves the claims that degrade onto their ancestors.
-        let live = self.live.borrow().clone();
-        if let (true, Some(live)) = (slots_changed, live) {
-            crate::settle(host, &live);
-        }
         host.app().request_redraw();
     }
 }
@@ -255,6 +246,13 @@ impl Drop for Mount {
             on_mount(&*host, &self.input.borrow(), false);
         }
     }
+}
+
+/// Puts what the plugin ABI passes of `slot` in `input`.
+pub(crate) fn take_input(input: &mut abi::SlotInput, slot: &SlotInput) {
+    input.session_id.clone_from(&slot.session_id);
+    input.prompt =
+        slot.prompt.as_ref().map(|prompt| abi::PromptInput { shell: prompt.shell, show_details: prompt.show_details });
 }
 
 /// Takes from a claim's node the layout its slot root takes instead: its width and growth, its heights, so a percent
@@ -291,11 +289,6 @@ pub(crate) fn root_layout(root: &View, layout: &abi::Layout) {
     lay_out(root, layout);
 }
 
-/// Whether a claim in slot `path` may show slot `nested`: a published slot inside it.
-fn nests(path: &str, nested: &str) -> bool {
-    slot::PATHS.contains(&nested) && slot::contains(path, nested)
-}
-
 impl Claimed for Rc<Mount> {
     fn root(&self) -> View {
         self.root.clone()
@@ -304,6 +297,15 @@ impl Claimed for Rc<Mount> {
     fn sync(&self, host: &dyn Host, changed: &abi::Changed) {
         self.draw(host, changed);
         self.tree.borrow().each_slot(&mut |slots| slots.sync(host, Some(changed)));
+    }
+
+    /// It renders again with the slot's new input, and keeps its mount.
+    fn set_input(&self, input: &SlotInput) -> bool {
+        let Some(host) = self.owner.upgrade() else { return false };
+        *self.slot_input.borrow_mut() = input.clone();
+        take_input(&mut self.input.borrow_mut(), input);
+        self.sync(&*host, &abi::Changed::everything());
+        true
     }
 
     /// A render reads its colors from the host, so it renders again, and its widgets take the new theme in
@@ -766,12 +768,13 @@ impl Fences {
         Self { keys: Rc::default(), gone }
     }
 
-    /// Renders `block` through `render`, which gets the block with its key.
+    /// Renders `block` through `render`, which gets the block with its key, and again at each new width the block is
+    /// laid out at.
     pub fn render(
         &self,
         block: &CodeBlock<'_>,
         theme: &Theme,
-        render: impl FnOnce(Fence) -> Fenced,
+        render: impl Fn(&Fence) -> Fenced + 'static,
     ) -> Option<AnyWidget> {
         // Keys are unique across registrations, so a plugin that renders several languages keeps one map.
         static NEXT: AtomicU64 = AtomicU64::new(1);
@@ -786,14 +789,17 @@ impl Fences {
             streaming: block.streaming,
             closed: block.closed,
             key,
-            width: block.app.size().0,
+            // Before its first layout, a guess: `fitted` draws the block again if it is laid out at another.
+            width: match block.previous.map(|widget| widget.rect().width as u16) {
+                Some(width) if width > 0 => width,
+                _ => crate::claim::fence_width(block.app),
+            },
         };
-        let widget = match render(fence) {
+        let widget = match render(&fence) {
             Fenced::Code => None,
-            Fenced::Keep => block.previous.cloned(),
-            Fenced::Lines { lines, fg, drag } => {
-                let scroll = if drag { Scroll::Drag } else { Scroll::Wheel };
-                let widget = lines_widget(block.app, theme, &lines, fg.as_ref(), scroll);
+            Fenced::Keep => shown.and_then(|_| block.previous.cloned()),
+            drawn @ Fenced::Lines { .. } => {
+                let widget = fitted(block.app, theme, fence, drawn, render);
                 // A focus handler, which never runs on these rows, is what drops with the widget.
                 let forget = Forget { keys: Rc::downgrade(&self.keys), id: widget.id(), gone: self.gone.clone() };
                 widget.on_focus(move |_, _| {
@@ -812,6 +818,44 @@ impl Fences {
         self.keys.borrow_mut().insert(widget.id(), key);
         Some(widget)
     }
+}
+
+/// The widget of the rows `drawn` for `fence`, which `render` draws again when the block is laid out at another width.
+/// A render that gives no rows there leaves the last ones, and the same rows keep their place under a sideways scroll.
+fn fitted(
+    app: &App,
+    theme: &Theme,
+    mut fence: Fence,
+    mut drawn: Fenced,
+    render: impl Fn(&Fence) -> Fenced + 'static,
+) -> AnyWidget {
+    let theme = theme.clone();
+    let rows = move |app: &App, drawn: &Fenced| {
+        let Fenced::Lines { lines, fg, drag } = drawn else { return None };
+        let scroll = if *drag { Scroll::Drag } else { Scroll::Wheel };
+        Some(lines_widget(app, &theme, lines, fg.as_ref(), scroll))
+    };
+    // The handler holds the slot and not the widget it is on, which it would keep alive.
+    let slot = View::new(app).column().shrink(0.0);
+    if let Some(rows) = rows(app, &drawn) {
+        slot.add(&rows);
+    }
+    let widget = View::new(app).column().width(Length::percent(100.0)).shrink(0.0).child(&slot);
+    widget.on_resize(move |cx, rect| {
+        let width = rect.width as u16;
+        if width == 0 || width == fence.width {
+            return;
+        }
+        fence.width = width;
+        let next = render(&fence);
+        if next != drawn
+            && let Some(rows) = rows(cx.app(), &next)
+        {
+            slot.clear().add(&rows);
+            drawn = next;
+        }
+    });
+    widget.as_any()
 }
 
 /// The host as a render reads it in process: the theme it draws in, and the theme's mode.
@@ -911,6 +955,15 @@ fn drag(app: &App, text: Text, height: f32, content_width: f64) -> View {
     let scroll = Rc::new(Cell::new(0.0));
     let this = text.clone();
     let view = View::new(app).width(Length::percent(100.0)).height(height).child(&text);
+    // A wider view has less to scroll.
+    let (resized, offset) = (text.clone(), scroll.clone());
+    view.on_resize(move |_, rect| {
+        let max = (content_width - f64::from(rect.width)).max(0.0);
+        if offset.get() > max {
+            offset.set(max);
+            resized.scroll_to(max, 0.0);
+        }
+    });
     view.on_mouse(move |cx, event| match event.kind {
         MouseEventKind::Down(MouseButton::Left) => {
             cx.app().clear_selection();
@@ -1128,14 +1181,16 @@ mod tests {
             }
         }
         let lines = || Fenced::Lines { lines: vec![vec![abi::Span::new("a")]], fg: None, drag: false };
-        let key = Cell::new(0);
-        let first = fences.render(&block(&app, None), &theme, |fence| {
-            key.set(fence.key);
+        let key = Rc::new(Cell::new(0));
+        let seen = key.clone();
+        let first = fences.render(&block(&app, None), &theme, move |fence| {
+            seen.set(fence.key);
             lines()
         });
         let first = first.unwrap();
-        let second = fences.render(&block(&app, Some(&first)), &theme, |fence| {
-            assert_eq!(fence.key, key.get());
+        let seen = key.get();
+        let second = fences.render(&block(&app, Some(&first)), &theme, move |fence| {
+            assert_eq!(fence.key, seen);
             lines()
         });
         drop(first);
@@ -1144,9 +1199,10 @@ mod tests {
         drop(second);
         assert!(fences.keys.borrow().is_empty(), "a freed widget keeps its fence key");
         assert_eq!(*gone.borrow(), [key.get()]);
-        let shown = fences.render(&block(&app, None), &theme, |_| lines()).unwrap();
-        let code = fences.render(&block(&app, Some(&shown)), &theme, |fence| {
-            key.set(fence.key);
+        let shown = fences.render(&block(&app, None), &theme, move |_| lines()).unwrap();
+        let seen = key.clone();
+        let code = fences.render(&block(&app, Some(&shown)), &theme, move |fence| {
+            seen.set(fence.key);
             Fenced::Code
         });
         assert!(code.is_none());
@@ -1159,5 +1215,45 @@ mod tests {
             assert!(fences.render(&block(&app, None), &theme, |_| Fenced::Code).is_none());
         }
         assert_eq!(gone.borrow().len(), 2);
+        // Keep with no previous widget, or with a foreign widget this Fences instance never drew, falls back to code.
+        assert!(fences.render(&block(&app, None), &theme, |_| Fenced::Keep).is_none());
+        let foreign = opentui::widget::Text::new(&app, "foreign").as_any();
+        assert!(fences.render(&block(&app, Some(&foreign)), &theme, |_| Fenced::Keep).is_none());
+        assert_eq!(gone.borrow().len(), 2);
+    }
+
+    /// At each width it is resized to, a fence shows what a fresh one shows there, also after a drag at the last width.
+    #[test]
+    fn a_resized_fence_matches_a_fresh_one() {
+        let theme = Catalog::default().load("opencode", ThemeMode::Dark).unwrap().theme;
+        let shown = |widths: &[u16]| {
+            let app = TestApp::new(widths[0], 20);
+            let (fences, dark) = (Fences::default(), theme.clone());
+            let mut renderers = opencode_ui::markdown::CodeBlockRenderers::default();
+            let render = move |block: &CodeBlock<'_>| {
+                fences.render(block, &dark, |fence| {
+                    // Folds once, as a diagram does: some widths give the same rows, and a narrow one cuts them.
+                    let cells: Vec<char> = ('!'..='~').collect();
+                    let rows = cells.chunks(if fence.width < 70 { 40 } else { 80 });
+                    let lines = rows.map(|row| vec![abi::Span::new(row.iter().collect::<String>())]).collect();
+                    Fenced::Lines { lines, fg: None, drag: true }
+                })
+            };
+            renderers.register("x", Rc::new(render));
+            let syntax = opencode_ui::code::syntax_theme(&theme);
+            let view = opencode_ui::markdown::view(&app, &theme, &syntax, &renderers, true, false);
+            app.root().add(&view.set_markdown("```x\n```\n\n> ```x\n> ```"));
+            app.render();
+            for width in &widths[1..] {
+                app.drag((20, 0), (2, 0));
+                app.resize(*width, 20);
+                app.render();
+            }
+            app.text()
+        };
+        let widths = [60, 30, 90, 50, 24, 60, 120, 30, 90];
+        for at in 1..widths.len() {
+            assert_eq!(shown(&widths[..=at]), shown(&widths[at..=at]), "{:?}", &widths[..=at]);
+        }
     }
 }

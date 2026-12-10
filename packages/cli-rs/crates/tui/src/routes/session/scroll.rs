@@ -1,10 +1,7 @@
 //! Scroll commands, history loading, and the jump-to-latest hint.
 
-use std::time::Instant;
-
 use opencode_local::cli_config::{Grouping, Info, SubmitScroll, Verbosity};
 use opentui::input::MouseEventKind;
-use opentui::widget::{MacOsScroll, ScrollAcceleration};
 
 use super::grouping::DEFAULT_VERBOSITY;
 use super::messages::list::{ScrollAnchor, Transcript};
@@ -27,7 +24,9 @@ pub(super) struct Inner {
     /// The message navigation aligned last (`navigationMessage`).
     pub(super) navigation: RefCell<Option<String>>,
     /// `session.first` is loading the history.
-    first_jump: Cell<bool>,
+    pub(super) first_jump: Cell<bool>,
+    /// Counts `session.first`'s jumps, so the page read of one that ended ends no later one.
+    jumps: Cell<u64>,
     away: Cell<bool>,
     scrollbar: Cell<bool>,
     /// Do not overwrite the saved position until restoration finishes.
@@ -61,6 +60,7 @@ impl Controls {
             slack_height: Cell::new(0.0),
             navigation: RefCell::default(),
             first_jump: Cell::new(false),
+            jumps: Cell::new(0),
             away: Cell::new(false),
             scrollbar: Cell::new(false),
             restored: Cell::new(false),
@@ -83,7 +83,13 @@ impl Controls {
         prompt.on_submit(move |tui| {
             let keep =
                 tui.settings.info().session.and_then(|session| session.submit_scroll) == Some(SubmitScroll::Keep);
-            if let Some(inner) = weak.upgrade().filter(|_| !keep) {
+            // Short of the tail, the window would not show the submission at all.
+            let Some(inner) = weak.upgrade() else { return };
+            let detached = inner
+                .transcript
+                .session()
+                .is_some_and(|session| tui.data.read(|state| state.has_newer_messages(&session)));
+            if !keep || detached {
                 inner.to_bottom(tui);
             }
         });
@@ -93,10 +99,12 @@ impl Controls {
     /// moved meanwhile (`restoreScrollPosition`).
     pub fn restore(&self, tui: &Tui) {
         let inner = &self.0;
-        if inner.restored.replace(true) || inner.is_away() {
+        let Some(session) = inner.transcript.session() else { return };
+        // A window short of the tail is away from the bottom without a move of the reader's.
+        let detached = tui.data.read(|state| state.has_newer_messages(&session));
+        if inner.restored.replace(true) || inner.is_away() && !detached {
             return;
         }
-        let Some(session) = inner.transcript.session() else { return };
         let Some(anchor) =
             tui.tabs.scroll_anchor(tui, &session.0).filter(|anchor| inner.transcript.mount_around(tui, anchor))
         else {
@@ -131,6 +139,18 @@ impl Inner {
         *self.settings.borrow_mut() = Some(tui.settings.subscribe(bind!(weak, |inner, tui| {
             inner.configure(&tui.settings.info());
             inner.register(tui);
+            // A verbosity that folds more can leave the rows shorter than the view. At the tail nothing is below them.
+            if inner.transcript.at_end() {
+                return;
+            }
+            after_layout(
+                &tui.app,
+                bind!(inner.this, |inner| {
+                    if let Some(tui) = inner.tui.upgrade() {
+                        inner.fill(&tui);
+                    }
+                }),
+            );
         })));
         let weak = self.this.clone();
         self.latest.mouse_pointer(MousePointer::POINTER).on_click(bind!(weak, |inner, _, _| {
@@ -154,11 +174,15 @@ impl Inner {
             }
             cx.set_timeout(Duration::ZERO, bind!(weak, |inner, _| inner.update_away()));
         });
-        self.transcript.scroll().content_view().on_resize(bind!(self.this, |inner, _, _| inner.update_away()));
+        self.transcript.scroll().content_view().on_resize(bind!(self.this, |inner, _, _| {
+            if !inner.transcript.resizing() {
+                inner.update_away();
+            }
+        }));
         // A resize ends message navigation and drops its slack; the hint follows once the new size is laid out.
         self.resize.set(Some(tui.app.on_resize(bind!(self.this, |inner, cx, _, _| {
             inner.clear_navigation();
-            after_layout(cx.app(), bind!(inner.this, |inner| inner.update_away()));
+            inner.update_away_after_resize(cx.app());
         }))));
         let weak = self.this.clone();
         self.transcript.publish(
@@ -179,6 +203,7 @@ impl Inner {
     fn plugin_scroll(&self, verb: &opencode_plugin::abi::v2::Scroll) {
         use opencode_plugin::abi::v2::{Edge, Scroll};
         let Some(tui) = self.tui.upgrade() else { return };
+        self.transcript.clear_resize_pin();
         let scroll = self.transcript.scroll();
         let (_, top) = scroll.scroll_position();
         let up = match verb {
@@ -229,13 +254,7 @@ impl Inner {
         let padding = u16::from(scrollbar);
         scroll.content_view().padding_edge(Edge::Right, padding);
         scroll.wrapper_view().padding_edge(Edge::Right, padding);
-        let speed = info.scroll.as_ref();
-        if speed.and_then(|scroll| scroll.acceleration) == Some(true) {
-            scroll.scroll_acceleration(MacOsScroll::default());
-        } else {
-            let speed = speed.and_then(|scroll| scroll.speed).map_or(3.0, |speed| speed.0);
-            scroll.scroll_acceleration(Speed(speed));
-        }
+        opencode_ui::scroll::apply(scroll, crate::dialogs::scroll_config(info));
     }
 
     /// Register scroll commands with their focus and mode restrictions.
@@ -295,6 +314,14 @@ impl Inner {
                 },
             )
             .palette(),
+            // Rust-only (E08-sticky-group-header), without a key: key names come from TypeScript. Listed while the first
+            // line shows an open group's header.
+            command("session.group.collapse", "Collapse group", |inner, tui| inner.transcript.collapse_group(tui))
+                .palette()
+                .enabled({
+                    let this = self.this.clone();
+                    Condition::when(move || this.upgrade().is_some_and(|inner| inner.transcript.collapsible()))
+                }),
             command("session.messages_last_user", "Jump to last user message", Inner::last_user),
             command("session.message.next", "Next message", |inner, tui| inner.to_message(tui, true, false)),
             command("session.message.previous", "Previous message", |inner, tui| inner.to_message(tui, false, false)),
@@ -314,14 +341,18 @@ impl Inner {
             })
         };
         let layers = [
-            KeymapLayer::global(commands).bindings([
-                "session.page.up",
-                "session.page.down",
-                "session.line.up",
-                "session.line.down",
-                "session.half.page.up",
-                "session.half.page.down",
-            ]),
+            KeymapLayer::global(commands),
+            // Not while the media viewer covers the transcript.
+            KeymapLayer::global(Vec::new())
+                .enabled(Condition::when(bind!(tui, |tui| !tui.media.viewer_open())))
+                .bindings([
+                    "session.page.up",
+                    "session.page.down",
+                    "session.line.up",
+                    "session.line.down",
+                    "session.half.page.up",
+                    "session.half.page.down",
+                ]),
             // In composer mode (a subagent session's open composer has no prompt), so Home and End still jump.
             KeymapLayer::default()
                 .mode(crate::composer::MODE)
@@ -363,10 +394,14 @@ impl Inner {
     /// follows once they are laid out.
     fn move_by(&self, tui: &Tui, delta: f64) {
         self.clear_navigation();
+        self.transcript.clear_resize_pin();
         let scroll = self.transcript.scroll().clone();
         if delta < 0.0 && self.transcript.reveal_older(tui) || delta > 0.0 && self.transcript.reveal_newer(tui) {
             let weak = self.this.clone();
             after_layout(&tui.app, move || {
+                if let Some(inner) = weak.upgrade() {
+                    inner.transcript.clear_resize_pin();
+                }
                 scroll.scroll_by(0.0, delta);
                 if let Some(inner) = weak.upgrade() {
                     inner.update_away();
@@ -379,27 +414,34 @@ impl Inner {
         self.update_away();
     }
 
-    /// `session.first`: loads every older page, mounts the oldest rows, and scrolls to the top. The
-    /// history hint shows meanwhile.
+    /// `session.first`: reads the first page in place of the loaded ones (unless they hold it), mounts the oldest rows,
+    /// and scrolls to the top. The history hint shows meanwhile.
     fn first(&self, tui: &Tui) {
         if self.first_jump.get() {
             return;
         }
         self.clear_navigation();
         self.first_jump.set(true);
+        self.jumps.set(self.jumps.get() + 1);
+        let jump = self.jumps.get();
         self.transcript.hint().visible(true);
         self.update_away();
         let weak = self.this.clone();
-        self.transcript.load_all(
+        self.transcript.load_window(
             tui,
+            None,
             bind!(weak, |inner, tui, result| {
-                if !inner.first_jump.get() {
+                if !inner.jumping(jump) {
                     return;
                 }
-                if let Err(error) = result {
-                    inner.end_first_jump();
-                    tui.toasts.error(error);
-                    return;
+                match result {
+                    Ok(true) => {}
+                    // Another window read ended this one.
+                    Ok(false) => return inner.end_first_jump(),
+                    Err(error) => {
+                        inner.end_first_jump();
+                        return tui.toasts.error(error);
+                    }
                 }
                 inner.transcript.mount_head(tui);
                 let scroll = inner.transcript.scroll();
@@ -408,15 +450,85 @@ impl Inner {
                 after_layout(
                     &tui.app,
                     bind!(inner.this, |inner| {
-                        if !inner.first_jump.get() {
-                            return;
+                        if let Some(tui) = inner.tui.upgrade() {
+                            inner.fill_head(&tui, jump);
                         }
-                        inner.transcript.scroll().scroll_to(0.0, 0.0);
-                        inner.end_first_jump();
                     }),
                 );
             }),
         );
+    }
+
+    /// `session.first`'s jump `jump` runs: no move of the reader's ended it, and no later jump began.
+    fn jumping(&self, jump: u64) -> bool {
+        self.first_jump.get() && self.jumps.get() == jump
+    }
+
+    /// Ends `session.first`'s jump at the top once the head is laid out. Folded turns can leave the head shorter than
+    /// the view: it takes the rows below it first, until it fills (see [`Self::below`]). A move of the reader's
+    /// meanwhile ends the jump, and with it the page read (`clear_navigation`).
+    fn fill_head(&self, tui: &Tui, jump: u64) {
+        if !self.jumping(jump) {
+            return;
+        }
+        self.transcript.scroll().scroll_to(0.0, 0.0);
+        let below = self.rows_height() < self.height()
+            && self.below(tui, move |inner, tui, more| {
+                if !inner.jumping(jump) {
+                    return;
+                }
+                match more {
+                    true => inner.fill_head(tui, jump),
+                    false => inner.end_first_jump(),
+                }
+            });
+        if !below {
+            self.end_first_jump();
+        }
+    }
+
+    /// Takes the rows below while the rows stop short of the view (see [`Self::below`]), once a change shortened them or
+    /// grew the view, unless the reader moves meanwhile. Rows short of the view do not resize the content, so the hint
+    /// follows here.
+    fn fill(&self, tui: &Tui) {
+        if self.first_jump.get() {
+            return;
+        }
+        let (_, at) = self.transcript.scroll().scroll_position();
+        let short = self.rows_height() < self.height();
+        let below = short
+            && self.below(tui, move |inner, tui, more| {
+                if more && inner.transcript.scroll().scroll_position().1 == at {
+                    inner.fill(tui);
+                }
+            });
+        if !below {
+            self.update_away();
+        }
+    }
+
+    /// Mounts the rows below the window, or past the loaded ones reads the next newer page while the window stops short
+    /// of the tail and holds fewer than [`opencode_store::MAX_MESSAGES`]. `then` runs once what came is laid out, with
+    /// whether anything did (a page that fails or does not publish does not). Returns false when nothing is below.
+    pub(super) fn below(&self, tui: &Tui, then: impl FnOnce(&Inner, &Tui, bool) + 'static) -> bool {
+        let laid = bind!(self.this, |inner, tui: &Tui, more: bool| {
+            after_layout(
+                &tui.app,
+                bind!(inner.this, |inner| {
+                    if let Some(tui) = inner.tui.upgrade() {
+                        then(&inner, &tui, more);
+                    }
+                }),
+            )
+        });
+        if self.transcript.mount_newer(tui) {
+            laid(tui, true);
+            return true;
+        }
+        let room = self.transcript.session().is_some_and(|session| {
+            tui.data.read(|state| state.messages(&session).len() < opencode_store::MAX_MESSAGES)
+        });
+        room && self.transcript.load_newer(tui, laid)
     }
 
     fn end_first_jump(&self) {
@@ -427,6 +539,18 @@ impl Inner {
 
     pub(super) fn to_bottom(&self, tui: &Tui) {
         self.clear_navigation();
+        // A window short of the tail stays so until the newest page lands, and "Jump to latest" with it.
+        if let Some(session) = self.transcript.session() {
+            tui.app.spawn(
+                tui.data.message_latest(&session),
+                bind!(self.this, |inner, _, result: Result<(), opencode_store::Error>| {
+                    if let (Err(error), Some(tui)) = (result, inner.tui.upgrade()) {
+                        tui.toasts.error(error.tui_message());
+                    }
+                    inner.update_away();
+                }),
+            );
+        }
         self.transcript.to_tail(tui);
         self.away.set(false);
         self.latest.visible(false);
@@ -473,9 +597,16 @@ impl Inner {
     pub(super) fn clear_navigation(&self) {
         if self.first_jump.replace(false) {
             self.transcript.hint().visible(false);
+            // The first page, if it still comes, moves nothing now, and nor does a newer page.
+            if let (Some(tui), Some(session)) = (self.tui.upgrade(), self.transcript.session()) {
+                tui.data.message_window_cancel(&session);
+                self.transcript.cancel_newer();
+            }
         }
-        self.navigation.replace(None);
-        self.set_slack(0.0);
+        let had = self.navigation.replace(None).is_some() || self.slack_height.get() > 0.0;
+        if had {
+            self.set_slack(0.0);
+        }
     }
 
     pub(super) fn set_slack(&self, height: f64) {
@@ -483,7 +614,27 @@ impl Inner {
         self.slack.height(height.max(0.0) as u16);
         let navigating = self.navigation.borrow().is_some() || height > 0.0;
         self.transcript.navigating(navigating);
-        self.transcript.scroll().sticky(!navigating);
+        self.transcript.scroll().sticky(!navigating && self.transcript.at_end() && !self.transcript.resizing());
+    }
+
+    /// Waits for the resize layout and any deferred `refit` or `mount_newer` re-anchor before updating the hint.
+    fn update_away_after_resize(&self, app: &App) {
+        let mut first = true;
+        let weak = self.this.clone();
+        app.animate(move |_, _| {
+            if std::mem::take(&mut first) {
+                return true;
+            }
+            let Some(inner) = weak.upgrade() else { return false };
+            if inner.transcript.resizing() {
+                return true;
+            }
+            inner.update_away();
+            if let Some(tui) = inner.tui.upgrade() {
+                inner.fill(&tui);
+            }
+            false
+        });
     }
 
     /// `updateAwayFromBottom`: shows "Jump to latest" while the reader is away from the bottom.
@@ -491,7 +642,7 @@ impl Inner {
         let away = self.is_away();
         self.away.set(away);
         self.latest.visible(away && !self.first_jump.get());
-        if !away {
+        if !away && !self.transcript.resizing() {
             self.transcript.scroll().sticky(true);
         }
         if let Some(tui) = self.tui.upgrade() {
@@ -530,14 +681,4 @@ pub(super) fn after_layout(app: &App, continuation: impl FnOnce() + 'static) {
         }
         false
     });
-}
-
-struct Speed(f64);
-
-impl ScrollAcceleration for Speed {
-    fn tick(&mut self, _now: Instant) -> f64 {
-        self.0
-    }
-
-    fn reset(&mut self) {}
 }

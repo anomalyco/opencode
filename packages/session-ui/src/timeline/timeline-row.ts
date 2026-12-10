@@ -1,4 +1,6 @@
 import { Data, Match, Predicate } from "effect"
+import { isScriptFilePartID } from "./facts"
+import type { TurnLimitKind } from "./turn-phase-machine"
 
 export type PartRef = {
   messageID: string
@@ -37,9 +39,15 @@ export namespace TimelineRow {
     messageID: string
   }> {}
 
+  /**
+   * `alongside` is a second notice drawn in the same row: the model switched to with the agent before one prompt.
+   * `from` is the first model switch of a run that later ones replaced, which the row names the change since.
+   */
   export class Notice extends Data.TaggedClass("Notice")<{
     userMessageID: string
     messageID: string
+    alongside?: string
+    from?: string
   }> {}
 
   export class TurnDivider extends Data.TaggedClass("TurnDivider")<{
@@ -63,14 +71,20 @@ export namespace TimelineRow {
   /**
    * `free-limit` marks OpenCode Zen's daily free allowance running out and `go-limit` an OpenCode Go subscription's
    * usage limit. `budget-limit` marks an OpenCode Console budget
-   * on all spend pausing paid models, and `model-budget-limit` one pausing only the models it covers. `resetAt` is when
-   * the allowance or budget comes back, if known.
+   * on all spend pausing paid models, and `model-budget-limit` one pausing only the models it covers. `go-ended`,
+   * `go-lapsed` and `go-paused` mark OpenCode Go refusing for its subscription's standing with a step to offer.
+   * `resetAt` is when the allowance, budget or paused Go comes back, if known.
    */
   export class Error extends Data.TaggedClass("Error")<{
     userMessageID: string
     text: string
-    kind?: "free-limit" | "go-limit" | "budget-limit" | "model-budget-limit"
+    kind?: TurnLimitKind
     resetAt?: number
+    goWindow?: "5 hour" | "weekly" | "monthly"
+    goUpgrade?: string
+    goTeams?: boolean
+    goActionKind?: "renew" | "pay" | "update_payment" | "resume"
+    goActionURL?: string
   }> {}
 
   /** The active turn waits to retry its step: `attempt` counts tries, `next` is when the next one starts. */
@@ -152,7 +166,11 @@ export namespace TimelineRow {
     TurnGap: () => (other: TimelineRow) => Predicate.isTagged(other, "TurnGap"),
     UserMessage: () => (other: TimelineRow) => Predicate.isTagged(other, "UserMessage"),
     Shell: (row) => (other: TimelineRow) => Predicate.isTagged(other, "Shell") && other.messageID === row.messageID,
-    Notice: (row) => (other: TimelineRow) => Predicate.isTagged(other, "Notice") && other.messageID === row.messageID,
+    Notice: (row) => (other: TimelineRow) =>
+      Predicate.isTagged(other, "Notice") &&
+      other.messageID === row.messageID &&
+      other.alongside === row.alongside &&
+      other.from === row.from,
     TurnDivider: () => (other: TimelineRow) => Predicate.isTagged(other, "TurnDivider"),
     AssistantPart: (row) => (other: TimelineRow) =>
       Predicate.isTagged(other, "AssistantPart") &&
@@ -168,7 +186,12 @@ export namespace TimelineRow {
       Predicate.isTagged(other, "Error") &&
       other.text === row.text &&
       other.kind === row.kind &&
-      other.resetAt === row.resetAt,
+      other.resetAt === row.resetAt &&
+      other.goWindow === row.goWindow &&
+      other.goUpgrade === row.goUpgrade &&
+      other.goTeams === row.goTeams &&
+      other.goActionKind === row.goActionKind &&
+      other.goActionURL === row.goActionURL,
     Retry: (row) => (other: TimelineRow) =>
       Predicate.isTagged(other, "Retry") &&
       other.attempt === row.attempt &&
@@ -185,6 +208,17 @@ export namespace TimelineRow {
     Worked: () => (other: TimelineRow) => Predicate.isTagged(other, "Worked"),
     Activity: () => (other: TimelineRow) => Predicate.isTagged(other, "Activity"),
   })
+
+  /**
+   * A row of the changes a script made, drawn as their own cards, which belongs to the script's block above it. Changes
+   * grouped into a summary row with other edits stand apart from the script, as any other block does.
+   */
+  export function scriptChanges(row: TimelineRow) {
+    if (!Predicate.isTagged(row, "AssistantPart") || row.group.type !== "file") return false
+    const refs = row.group.refs
+
+    return refs.length > 0 && refs.every((ref) => isScriptFilePartID(ref.partID))
+  }
 
   export function equals(a: TimelineRow, b: TimelineRow) {
     return a === b || (a.userMessageID === b.userMessageID && sameFields(a)(b))
@@ -228,8 +262,13 @@ export type TimelineRowMap = {
   Error: {
     userMessageID: string
     text: string
-    kind?: "free-limit" | "go-limit" | "budget-limit" | "model-budget-limit"
+    kind?: TurnLimitKind
     resetAt?: number
+    goWindow?: "5 hour" | "weekly" | "monthly"
+    goUpgrade?: string
+    goTeams?: boolean
+    goActionKind?: "renew" | "pay" | "update_payment" | "resume"
+    goActionURL?: string
   }
   CompactionQueued: { userMessageID: string; inboxID: string }
   TurnDiff: { userMessageID: string; messageID: string; from: string; files: readonly string[] }

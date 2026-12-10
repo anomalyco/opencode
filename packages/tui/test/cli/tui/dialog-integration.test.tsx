@@ -12,7 +12,7 @@ import { Keymap } from "../../../src/context/keymap"
 import { LocationProvider, useLocation } from "../../../src/context/location"
 import { ThemeProvider } from "../../../src/context/theme"
 import { DialogProvider, useDialog } from "../../../src/ui/dialog"
-import { ToastProvider } from "../../../src/ui/toast"
+import { Toast, ToastProvider } from "../../../src/ui/toast"
 import { emptyThemeSource } from "../../fixture/fixture"
 import { createApi, createEventStream, createFetch, json } from "../../fixture/tui-client"
 import { TestTuiContexts } from "../../fixture/tui-environment"
@@ -164,6 +164,49 @@ test("requires delete confirmation and preserves the account manager when anothe
   }
 })
 
+const acme: Account = {
+  type: "credential",
+  method: "oauth",
+  id: "cred_acme",
+  label: "alice@acme.test · Acme SSO",
+  experimental: { identity: "Acme SSO" },
+}
+
+test("offers neither another account nor a rename for an identity's sign-in", async () => {
+  const fixture = await renderIntegration(undefined, undefined, [acme])
+
+  try {
+    const frame = fixture.app.captureCharFrame()
+    expect(frame).not.toContain("Add account")
+    expect(frame).toContain("alice@acme.test · Acme SSO")
+    expect(frame).toContain("delete")
+    expect(frame).not.toContain("rename")
+
+    fixture.app.mockInput.pressKey("r", { ctrl: true })
+    await fixture.app.renderOnce()
+    expect(fixture.app.captureCharFrame()).not.toContain("Rename account")
+    expect(fixture.requests).toEqual([])
+  } finally {
+    fixture.app.renderer.destroy()
+  }
+})
+
+test("says that removing an identity's shared sign-in signs out everywhere", async () => {
+  const fixture = await renderIntegration(undefined, undefined, [acme])
+
+  try {
+    fixture.app.mockInput.pressKey("d", { ctrl: true })
+    await fixture.app.waitForFrame((frame) => frame.includes("again to sign out of Acme SSO"))
+    expect(fixture.requests).toEqual([])
+
+    fixture.app.mockInput.pressKey("d", { ctrl: true })
+    await fixture.app.waitForFrame((frame) => frame.includes("Signed out of Acme SSO everywhere"))
+    expect(fixture.requests).toEqual([{ method: "DELETE", path: "/api/credential/cred_acme" }])
+  } finally {
+    fixture.app.renderer.destroy()
+  }
+})
+
 test("renames the account label rather than its delete-confirmation message", async () => {
   const fixture = await renderIntegration()
 
@@ -263,6 +306,19 @@ test("still offers an MCP integration when the MCP dialog asks for it", async ()
   expect(fixture.app.captureCharFrame()).not.toContain("OpenAI")
 })
 
+test("search matches integrations by ID as well as name", async () => {
+  await using fixture = await renderMenu()
+  await fixture.app.waitForFrame(
+    (frame) => frame.includes("OpenAI") && fixture.app.renderer.currentFocusedRenderable instanceof InputRenderable,
+  )
+
+  await fixture.app.mockInput.typeText("google")
+  await fixture.app.waitForFrame((frame) => !frame.includes("OpenAI"))
+  const frame = fixture.app.captureCharFrame()
+  expect(frame).toContain("Gemini API key")
+  expect(frame).toContain("Google AI Ultra plan")
+})
+
 async function renderMenu(integrationID?: string) {
   const calls = createFetch(async (url, request) => {
     if (url.pathname !== "/api/integration") return undefined
@@ -271,6 +327,13 @@ async function renderMenu(integrationID?: string) {
       location: { directory, project: { id: "proj_test", directory, canonical: directory } },
       data: [
         { id: "openai", name: "OpenAI", methods: [{ type: "key", label: "API key" }], connections: [] },
+        { id: "google", name: "Gemini API key", methods: [{ type: "key", label: "Gemini API key" }], connections: [] },
+        {
+          id: "google-ai-plan",
+          name: "Google AI Ultra plan",
+          methods: [{ type: "oauth", id: "google", label: "Sign in with Google (AI Ultra)" }],
+          connections: [],
+        },
         {
           id: "linear",
           name: "Linear",
@@ -315,7 +378,7 @@ async function renderMenu(integrationID?: string) {
         </ConfigProvider>
       </TestTuiContexts>
     ),
-    { width: 100, height: 30, kittyKeyboard: true },
+    { width: 100, height: 30, kittyKeyboard: true, targetFps: 60 },
   )
   app.renderer.start()
 
@@ -325,15 +388,23 @@ async function renderMenu(integrationID?: string) {
   }
 }
 
-async function renderIntegration(activeLocation?: LocationRef, form?: FormFields) {
+type Account = {
+  readonly type: "credential"
+  readonly method: "key" | "oauth"
+  readonly id: string
+  readonly label: string
+  readonly experimental?: { readonly identity?: string }
+}
+
+async function renderIntegration(activeLocation?: LocationRef, form?: FormFields, initial?: Account[]) {
   const events = createEventStream()
   const requests: Array<{ method: string; path: string; body?: unknown }> = []
   const locations: LocationRef[] = []
   const credentialQueries: string[] = []
   const reads = { integration: 0, model: 0, provider: 0 }
-  let accounts = [
-    { type: "credential" as const, method: "key" as const, id: "cred_personal", label: "Personal" },
-    { type: "credential" as const, method: "key" as const, id: "cred_work", label: "Work" },
+  let accounts: Account[] = initial ?? [
+    { type: "credential", method: "key", id: "cred_personal", label: "Personal" },
+    { type: "credential", method: "key", id: "cred_work", label: "Work" },
   ]
 
   const calls = createFetch(async (url, request) => {
@@ -457,6 +528,7 @@ async function renderIntegration(activeLocation?: LocationRef, form?: FormFields
                       <DialogProvider>
                         <Probe />
                       </DialogProvider>
+                      <Toast />
                     </ThemeProvider>
                   </LocationProvider>
                 </DataProvider>
@@ -466,12 +538,14 @@ async function renderIntegration(activeLocation?: LocationRef, form?: FormFields
         </ConfigProvider>
       </TestTuiContexts>
     ),
-    { width: 100, height: 30, kittyKeyboard: true },
+    { width: 100, height: 30, kittyKeyboard: true, targetFps: 60 },
   )
 
   app.renderer.start()
+  // An identity's sign-in leaves nothing to add.
+  const adds = !accounts.some((account) => account.experimental?.identity)
   await app.waitForFrame(
-    (frame) => frame.includes("Add account") && frame.includes("Personal") && frame.includes("Work"),
+    (frame) => frame.includes("Add account") === adds && accounts.every((account) => frame.includes(account.label)),
   )
   await app.waitFor(() => app.renderer.currentFocusedEditor instanceof InputRenderable)
 
@@ -577,7 +651,7 @@ async function renderOAuth(input: { paste?: true; newDesigns: boolean }) {
         </ConfigProvider>
       </TestTuiContexts>
     ),
-    { width: 100, height: 30, kittyKeyboard: true },
+    { width: 100, height: 30, kittyKeyboard: true, targetFps: 60 },
   )
   app.renderer.start()
 

@@ -1,25 +1,18 @@
 import { describe, expect, test } from "bun:test"
-import { ai, AIError, Message } from "@opencode/ai/effect"
-import {
-  LLMClient,
-  RequestExecutor,
-  WebSocketTransport,
-  type ChannelObservation,
-  type WebSocketChannelExchange,
-} from "@opencode/ai/route"
-import { configure } from "@opencode/ai/providers/openai"
+import { AI, ai, AIError, Message } from "@opencode/ai/effect"
+import { WebSocketTransport, type ChannelObservation, type WebSocketChannelExchange } from "@opencode/ai/internal"
+import { model as openai } from "@opencode/ai/providers/openai"
 import { SessionModelTransport } from "@opencode/core/session/model-transport"
 import { WebSocketConstructor } from "@opencode/core/effect/websocket-constructor"
 import { Session } from "@opencode/schema/session"
 import { Effect, Fiber, Layer, Stream } from "effect"
-import { Headers } from "effect/http"
+import { Headers, HttpClient } from "effect/http"
 import { Socket } from "effect/socket"
 import { makeWebSocketServer, type WebSocketServerFixture, type WebSocketServerOptions } from "./lib/websocket-server"
 
 const sessionID = Session.ID.make("ses_live_websocket")
 
 const exchange = (server: WebSocketServerFixture, id: string): WebSocketChannelExchange => ({
-  id,
   connect: {
     url: server.url,
     headers: Headers.fromInput({ authorization: "Bearer local-secret", "x-handshake": "visible" }),
@@ -108,16 +101,16 @@ describe("SessionModelTransport local WebSocket server", () => {
         Effect.gen(function* () {
           const transport = yield* SessionModelTransport.Service
           const executor = transport.bind(sessionID)
-          const model = configure({
+          const model = openai("gpt-5.2", {
             baseURL: server.url.replace(/^ws/, "http").replace(/responses$/, ""),
             apiKey: "local",
-          }).responses("gpt-5.2")
-          const client = LLMClient.Service
-          const layer = LLMClient.layer.pipe(
+          })
+          const client = AI.Service
+          const layer = AI.layer.pipe(
             Layer.provide(
               Layer.succeed(
-                RequestExecutor.Service,
-                RequestExecutor.Service.of({ execute: () => Effect.die("Unexpected HTTP request") }),
+                HttpClient.HttpClient,
+                HttpClient.make(() => Effect.die("Unexpected HTTP request")),
               ),
             ),
           )
@@ -137,8 +130,8 @@ describe("SessionModelTransport local WebSocket server", () => {
             )
             .pipe(Effect.provide(layer))
 
-          expect(first.text).toBe("Hello")
-          expect(second.text).toBe("Brief")
+          expect(Message.text(first.message)).toBe("Hello")
+          expect(Message.text(second.message)).toBe("Brief")
           expect(server.state.opens).toBe(1)
           expect(requests[1]).toMatchObject({
             previous_response_id: "resp_1",
@@ -188,15 +181,15 @@ describe("SessionModelTransport local WebSocket server", () => {
         Effect.gen(function* () {
           const transport = yield* SessionModelTransport.Service
           const executor = transport.bind(sessionID)
-          const model = configure({
+          const model = openai("gpt-5.2", {
             baseURL: server.url.replace(/^ws/, "http").replace(/responses$/, ""),
             apiKey: "local",
-          }).responses("gpt-5.2")
-          const layer = LLMClient.layer.pipe(
+          })
+          const layer = AI.layer.pipe(
             Layer.provide(
               Layer.succeed(
-                RequestExecutor.Service,
-                RequestExecutor.Service.of({ execute: () => Effect.die("Unexpected HTTP request") }),
+                HttpClient.HttpClient,
+                HttpClient.make(() => Effect.die("Unexpected HTTP request")),
               ),
             ),
           )
@@ -205,14 +198,14 @@ describe("SessionModelTransport local WebSocket server", () => {
             messages: [Message.user("First"), Message.assistant("Hello"), Message.user("Continue")],
           })
 
-          yield* LLMClient.Service.use((llm) =>
+          yield* AI.Service.use((llm) =>
             llm.generate(ai.request({ model, prompt: "First" }), { webSocket: executor }),
           ).pipe(Effect.provide(layer))
-          const rejected = yield* LLMClient.Service.use((llm) => llm.generate(request, { webSocket: executor })).pipe(
+          const rejected = yield* AI.Service.use((llm) => llm.generate(request, { webSocket: executor })).pipe(
             Effect.provide(layer),
             Effect.flip,
           )
-          const recovered = yield* LLMClient.Service.use((llm) => llm.generate(request, { webSocket: executor })).pipe(
+          const recovered = yield* AI.Service.use((llm) => llm.generate(request, { webSocket: executor })).pipe(
             Effect.provide(layer),
           )
 
@@ -221,7 +214,7 @@ describe("SessionModelTransport local WebSocket server", () => {
             delivery: "rejected",
             recovery: "retry-full",
           })
-          expect(recovered.text).toBe("Recovered")
+          expect(Message.text(recovered.message)).toBe("Recovered")
           expect(requests).toHaveLength(3)
           expect(requests[1]).toHaveProperty("previous_response_id", "resp_1")
           expect(requests[2]).not.toHaveProperty("previous_response_id")

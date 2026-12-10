@@ -1,3 +1,5 @@
+import type { Key } from "../i18n"
+
 export const dict = {
   "app.title": "Yapay Zeka Model Kullanım Sıralamaları | OpenCode Data",
   "app.description":
@@ -12,6 +14,9 @@ export const dict = {
   "nav.cacheRatio": "Önbellek Oranı",
   "nav.marketShare": "Pazar Payı",
   "nav.geoBreakdown": "Coğrafi Dağılım",
+  "nav.benchmarks": "Kıyaslamalar",
+  "nav.modelSpeed": "Model Hızı",
+  "nav.speed": "Hız",
   "nav.overview": "Genel Bakış",
   "nav.usage": "Kullanım",
   "nav.users": "Kullanıcılar",
@@ -108,6 +113,8 @@ export const dict = {
   "home.noMarketDescription": "Bu aralıkla eşleşen model satırı yok.",
   "home.marketChart": "Model yazarına göre pazar payı",
   "home.noData": "Veri yok",
+  "home.showAll": "Tümünü göster ({{count}})",
+  "home.showTop": "İlk {{count}} modeli göster",
   "home.geoTitle": "Coğrafi Dağılım",
   "home.noGeoTitle": "Coğrafi veri yok",
   "home.noGeoDescription": "Bu aralıkla eşleşen coğrafi satır yok.",
@@ -125,6 +132,29 @@ export const dict = {
   "home.noSessionCostTitle": "Oturum maliyeti verisi yok",
   "home.noSessionCostDescription": "Bu ürünle eşleşen oturum içeren model satırı yok.",
   "home.costSession": "Maliyet/Oturum",
+  "home.newModelsTitle": "Yeni Modeller",
+  "home.newModelsDescription": "Son 30 günün en büyük lansmanı.",
+  "home.retentionDescription": "Bir haftadaki kullanıcıların ertesi hafta geri dönme oranı.",
+  "home.noRetentionTitle": "Elde tutma verisi yok",
+  "home.noRetentionDescription": "Elde tutma verileri, tam bir geri dönüş haftası tamamlandığında görünür.",
+  "home.comparisonsTitle": "Model Karşılaştırmaları",
+  "home.comparisonsDescription": "Sıralamadaki popüler model çiftleri.",
+  "table.rank": "Sıra",
+  "newModels.releasedBy": "{{author}}, {{date}} tarihinde yayınlandı",
+  "newModels.released": "{{date}} tarihinde yayınlandı",
+  "newModels.free": "OpenCode'da ücretsiz",
+  "newModels.tokensSinceLaunch": "lansmandan bu yana token",
+  "newModels.usersTried": "deneyen kullanıcı",
+  "newModels.alsoNew": "Diğer yeniler",
+  "newModels.dailyUsage": "{{model}} günlük kullanımı",
+  "retention.marker": "Elde tutma",
+  "retention.rate": "Oran",
+  "retention.eligible": "Uygun",
+  "retention.aria": "{{model}}, haftalık elde tutma {{rate}}, uygun kullanıcı-hafta {{users}}",
+  "compare.detail.topTwo": "Son kullanıma göre ilk iki",
+  "compare.detail.leaderChallenger": "Lider karşı rakip",
+  "compare.detail.adjacent": "Sıralamada komşu ikili",
+  "compare.detail.topAlternative": "En iyi modele alternatif",
   "lab.title": "{{lab}} Yapay Zeka Model Kullanımı ve Sıralamaları | OpenCode Data",
   "lab.description":
     "OpenCode'da kullanılan {{lab}} modellerini karşılaştırın: token kullanımı, model sıralamaları, bağlam pencereleri, yayın tarihleri, maliyetler ve modele özel veriler.",
@@ -248,6 +278,9 @@ export const dict = {
     "Oturum maliyeti, OpenCode oturumu başına ortalama maliyettir. Token fiyatları, OpenCode model kataloğundaki liste fiyatlarıdır.",
   "methodology.retentionLabel": "Elde tutma",
   "methodology.retention": "Bir modelin bir haftadaki kullanıcılarından sonraki hafta onu yeniden kullananların payı.",
+  "methodology.benchmarksLabel": "Kıyaslamalar",
+  "methodology.benchmarks":
+    "models.dev kataloğundan yayımlanan puanlar; her görünümde tek bir kıyaslama sürümüyle eşleştirilir.",
   "methodology.citeLabel": "Kaynak gösterme",
   "methodology.cite":
     "Kaynak olarak OpenCode Data (opencode.ai/data) ile sayfanın üst kısmında gösterilen güncelleme zamanını belirtin.",
@@ -290,6 +323,39 @@ export const dict = {
   "share.tokenCost.stat": "{{name}} için 1M çıktı token'ı başına",
   "share.cache.headline": "{{name}}, girdi token'larının {{ratio}} kadarını önbellekten sundu",
   "share.cache.stat": "{{name}} girdi token'larının önbellekten gelen kısmı",
+  "share.weights.open": "Açık ağırlıklar",
+  "share.weights.closed": "Kapalı ağırlıklar",
+  "share.benchmarks.headline": "{{name}}, {{benchmark}} testinde {{score}} ile lider",
+  "share.benchmarks.headline.open":
+    "{{name}}, {{benchmark}} testinde {{score}} ile açık ağırlıklı modeller arasında lider",
+  "share.benchmarks.headline.closed": "{{name}}, {{benchmark}} testinde {{score}} ile kapalı modeller arasında lider",
+  "share.benchmarks.stat": "{{name}} için {{benchmark}} puanı",
+  "share.speed.tps.range": "Saniye başına çıktı token'ı",
+  "share.speed.tps.headline": "{{name}}, {{value}} ile OpenCode'daki en hızlı model",
+  "share.speed.tps.headline.open": "{{name}}, {{value}} ile OpenCode'daki en hızlı açık ağırlıklı model",
+  "share.speed.tps.headline.closed": "{{name}}, {{value}} ile OpenCode'daki en hızlı kapalı model",
+  "share.speed.tps.stat": "{{name}} için çıktı hızı",
+  "share.speed.ttft.range": "İlk token'a kadar geçen süre",
+  "share.speed.ttft.headline": "{{name}}, {{value}} ile OpenCode'daki en kısa ilk token süresine sahip",
+  "share.speed.ttft.headline.open":
+    "{{name}}, {{value}} ile açık ağırlıklı modeller arasında en kısa ilk token süresine sahip",
+  "share.speed.ttft.headline.closed":
+    "{{name}}, {{value}} ile kapalı modeller arasında en kısa ilk token süresine sahip",
+  "share.speed.ttft.stat": "{{name}} için ilk token'a kadar geçen süre",
+  "share.benchmarks.place": "{{name}}, {{benchmark}} testinde {{score}} ile #{{rank}} sırada",
+  "share.benchmarks.place.open":
+    "{{name}}, {{benchmark}} testinde {{score}} ile açık ağırlıklı modeller arasında #{{rank}} sırada",
+  "share.benchmarks.place.closed":
+    "{{name}}, {{benchmark}} testinde {{score}} ile kapalı modeller arasında #{{rank}} sırada",
+  "share.speed.tps.place": "{{name}}, {{value}} ile OpenCode'da çıktı hızında #{{rank}} sırada",
+  "share.speed.tps.place.open":
+    "{{name}}, {{value}} ile açık ağırlıklı modeller arasında çıktı hızında #{{rank}} sırada",
+  "share.speed.tps.place.closed": "{{name}}, {{value}} ile kapalı modeller arasında çıktı hızında #{{rank}} sırada",
+  "share.speed.ttft.place": "{{name}}, {{value}} ile OpenCode'da ilk token'a kadar geçen sürede #{{rank}} sırada",
+  "share.speed.ttft.place.open":
+    "{{name}}, {{value}} ile açık ağırlıklı modeller arasında ilk token'a kadar geçen sürede #{{rank}} sırada",
+  "share.speed.ttft.place.closed":
+    "{{name}}, {{value}} ile kapalı modeller arasında ilk token'a kadar geçen sürede #{{rank}} sırada",
   "share.market.headline": "{{lab}}, {{when}} OpenCode token'larının {{share}} kadarını sundu",
   "share.market.stat": "OpenCode token'larının {{lab}} modellerine giden kısmı, {{when}}",
   "share.geo.headline": "Son 2 ayda en çok OpenCode token'ını {{country}} gönderdi, toplamın {{share}} kadarı",
@@ -305,7 +371,7 @@ export const dict = {
   "share.comparison.cache": "Önbellekten girdi",
   "share.card.outro": "Dünyanın en büyük\nçıkarım altyapısı",
   "share.card.tokens": "Token",
-  "share.card.versus": "vs",
+  "share.card.versus": "karşı",
   "share.card.updated": "Güncelleme: {{date}}",
   "share.embed.missing": "Bu yerleştirme mevcut değil.",
   "share.embed.open": "OpenCode Data'da {{title}}",
@@ -324,6 +390,8 @@ export const dict = {
   "share.lead": "Öne çıkar",
   "share.lead.top": "Lider model",
   "share.lead.total": "Toplam",
+  "share.highlight": "Vurgula",
+  "share.highlight.leader": "Lider",
   "share.chart": "Grafik",
   "share.chart.bars": "Çubuklar",
   "share.chart.race": "Yarış",
@@ -342,9 +410,6 @@ export const dict = {
   "share.style.dark": "Koyu",
   "share.style.light": "Açık",
   "share.style.top": "Lider",
-  "share.data": "Veri",
-  "share.data.live": "Canlı veri",
-  "share.data.fixed": "Sabit veri",
   "share.music": "Müzik",
   "share.music.none": "Müzik yok",
   "share.music.mute": "Müziği kapat",
@@ -376,4 +441,4 @@ export const dict = {
   "share.calendar.previous": "Önceki ay",
   "share.calendar.next": "Sonraki ay",
   "share.calendar.wholeRange": "Tüm aralık",
-} as const
+} satisfies Record<Key, string>
