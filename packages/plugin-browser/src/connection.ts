@@ -488,6 +488,22 @@ export const make = Effect.fn("BrowserConnection.make")(function* (
       Effect.catchCause((cause) => Effect.logWarning("Browser permission revoke failed", cause)),
     ),
   )
+  // An unattached session lists neither the browser tools nor their skill, so nothing says why they are missing.
+  // One line in the request tells the agent, which can then ask the user to open the session's browser pane.
+  yield* ctx.session.hook("context", (event) =>
+    BrowserMachine.hasSession(machine.state, event.sessionID)
+      ? Effect.void
+      : Effect.sync(() => {
+          event.system.push({
+            type: "text",
+            text: [
+              "# Browser",
+              "The browser tools and the browser skill are hidden until a browser pane is attached to this session.",
+              "If the task needs a browser, ask the user to open this session in the OpenCode desktop app with its browser pane.",
+            ].join("\n"),
+          })
+        }),
+  )
   // Registered last, so it runs first: attachments close and revokes drain while the RPC and `work` are still open.
   yield* Effect.addFinalizer(() => dispatch({ type: "disposed" }).pipe(Effect.andThen(Deferred.await(drained))))
 
