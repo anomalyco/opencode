@@ -294,6 +294,7 @@ export const dict = {
   "ui.sessionTurn.goLimit.window.weekly": "週間",
   "ui.sessionTurn.goLimit.window.monthly": "月間",
   "ui.sessionTurn.goLimit.upgrade": "Go Plus にアップグレード",
+  "ui.sessionTurn.goLimit.useBalance": "Use balance を有効にする",
   "ui.sessionTurn.goAction.renew": "{{product}} を更新",
   "ui.sessionTurn.goAction.pay": "翌月分を支払う",
   "ui.sessionTurn.goAction.updatePayment": "支払い方法を更新",

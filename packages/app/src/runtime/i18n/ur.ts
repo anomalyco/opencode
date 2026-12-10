@@ -1161,7 +1161,7 @@ export const dict = {
   "session.goAction.extraUsage": "Use balance آن کریں",
   "session.goAction.upgrade": "Go Plus پر اپ گریڈ کریں",
   "session.goAction.addBalance": "بیلنس شامل کریں",
-  "session.goBalance.goTitle": "Go کی حد ختم ہو گئی۔",
+  "session.goBalance.goTitle": "OpenCode Go کی حد ختم ہو گئی۔",
   "session.goBalance.title": "آپ کا بیلنس خالی ہے۔",
   "session.goBalance.empty": "آپ کا بیلنس ختم ہو گیا ہے۔",
   "session.goBalance.ownerOrAdmin": "مالک یا ایڈمن بیلنس شامل کر سکتا ہے۔",

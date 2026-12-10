@@ -288,6 +288,7 @@ export const dict = {
   "ui.sessionTurn.goLimit.window.weekly": "nedēļas",
   "ui.sessionTurn.goLimit.window.monthly": "mēneša",
   "ui.sessionTurn.goLimit.upgrade": "Jaunināt uz Go Plus",
+  "ui.sessionTurn.goLimit.useBalance": "Ieslēgt Use balance",
   "ui.sessionTurn.goAction.renew": "Atjaunot {{product}}",
   "ui.sessionTurn.goAction.pay": "Apmaksāt nākamo mēnesi",
   "ui.sessionTurn.goAction.updatePayment": "Atjaunināt maksājuma veidu",

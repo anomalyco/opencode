@@ -1177,7 +1177,7 @@ export const dict = {
   "session.goAction.extraUsage": "Vklopi Use balance",
   "session.goAction.upgrade": "Nadgradi na Go Plus",
   "session.goAction.addBalance": "Dodaj dobroimetje",
-  "session.goBalance.goTitle": "Omejitev Go je porabljena.",
+  "session.goBalance.goTitle": "Omejitev OpenCode Go je porabljena.",
   "session.goBalance.title": "Vaše dobroimetje je prazno.",
   "session.goBalance.empty": "Vaše dobroimetje je porabljeno.",
   "session.goBalance.ownerOrAdmin": "Lastnik ali skrbnik lahko doda dobroimetje.",

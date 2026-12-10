@@ -351,6 +351,7 @@ export const dict = {
   "ui.sessionTurn.goLimit.window.weekly": "أسبوعي",
   "ui.sessionTurn.goLimit.window.monthly": "شهري",
   "ui.sessionTurn.goLimit.upgrade": "الترقية إلى Go Plus",
+  "ui.sessionTurn.goLimit.useBalance": "تفعيل Use balance",
   "ui.sessionTurn.goAction.renew": "تجديد {{product}}",
   "ui.sessionTurn.goAction.pay": "دفع رسوم الشهر التالي",
   "ui.sessionTurn.goAction.updatePayment": "تحديث طريقة الدفع",

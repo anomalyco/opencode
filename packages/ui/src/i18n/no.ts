@@ -301,6 +301,7 @@ export const dict: Record<Keys, string> = {
   "ui.sessionTurn.goLimit.window.weekly": "ukentlig",
   "ui.sessionTurn.goLimit.window.monthly": "månedlig",
   "ui.sessionTurn.goLimit.upgrade": "Oppgrader til Go Plus",
+  "ui.sessionTurn.goLimit.useBalance": "Slå på Use balance",
   "ui.sessionTurn.goAction.renew": "Forny {{product}}",
   "ui.sessionTurn.goAction.pay": "Betal for neste måned",
   "ui.sessionTurn.goAction.updatePayment": "Oppdater betalingsmåte",

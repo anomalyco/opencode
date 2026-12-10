@@ -1146,7 +1146,7 @@ export const dict = {
   "session.goAction.extraUsage": "Միացնել Use balance-ը",
   "session.goAction.upgrade": "Անցնել Go Plus-ի",
   "session.goAction.addBalance": "Ավելացնել մնացորդ",
-  "session.goBalance.goTitle": "Go սահմանաչափը սպառված է։",
+  "session.goBalance.goTitle": "OpenCode Go սահմանաչափը սպառված է։",
   "session.goBalance.title": "Ձեր մնացորդը դատարկ է։",
   "session.goBalance.empty": "Ձեր մնացորդը սպառվել է։",
   "session.goBalance.ownerOrAdmin": "Սեփականատերը կամ ադմինիստրատորը կարող է մնացորդ ավելացնել։",

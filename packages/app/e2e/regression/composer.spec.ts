@@ -636,7 +636,7 @@ for (const width of [1440, 1024]) {
       ).toBe(true)
     }
 
-    await unclipped("Go has ended. Your sessions and settings are unchanged.")
+    await unclipped("OpenCode Go has ended. Your sessions and settings are unchanged.")
     await expect(
       page
         .getByRole("status")
@@ -670,13 +670,19 @@ for (const width of [1440, 1024]) {
       }),
     ])
 
-    await unclipped(/Go 5-hour limit reached\. It resets at .+?\./)
+    await unclipped(/^OpenCode Go 5-hour limit reached\. It resets at .+?\./)
     await expect(tray.getByRole("button", { name: "Turn on Use balance", exact: true })).toBeVisible()
 
     const line = page
       .getByRole("status")
       .filter({ hasText: /^You've reached your OpenCode Go 5-hour limit\. It resets at / })
 
+    // The line offers the same steps as the tray, in the same order.
+    await expect(line.getByRole("link")).toHaveText(["Turn on Use balance", "Upgrade to Go Plus"])
+    await expect(line.getByRole("link", { name: "Turn on Use balance", exact: true })).toHaveAttribute(
+      "href",
+      `${goPage}?use_balance=1`,
+    )
     await expect(line.getByRole("link", { name: "Upgrade to Go Plus", exact: true })).toHaveAttribute(
       "href",
       `${goPage}?upgrade=1`,
@@ -702,7 +708,7 @@ for (const width of [1440, 1024]) {
         },
       }),
     ])
-    await unclipped("Go is waiting for its renewal. It comes back as soon as next month is paid.")
+    await unclipped("OpenCode Go is waiting for its renewal. It comes back as soon as next month is paid.")
     await expect(tray.getByRole("button", { name: "Pay for next month", exact: true })).toBeVisible()
 
     await view.push([
@@ -720,7 +726,9 @@ for (const width of [1440, 1024]) {
         },
       }),
     ])
-    await unclipped(/Go monthly limit reached\. It resets at .+?\. An owner or admin can turn on Use balance\./)
+    await unclipped(
+      /^OpenCode Go monthly limit reached\. It resets at .+?\. An owner or admin can turn on Use balance\./,
+    )
     await expect(tray.getByRole("button", { name: "Turn on Use balance", exact: true })).toHaveCount(0)
 
     const billing = "https://opencode.ai/console/wrk_go/billing?credits=1"
@@ -739,12 +747,112 @@ for (const width of [1440, 1024]) {
         },
       }),
     ])
-    await unclipped("Go limit used up. Your balance has run out.")
+    await unclipped("OpenCode Go limit used up. Your balance has run out.")
     const topUp = page.waitForEvent("popup")
     await tray.getByRole("button", { name: "Add balance", exact: true }).click()
     await expect(await topUp).toHaveURL(billing)
   })
 }
+
+test("with go_notices, a Go limit the session view missed shows from history once, even after leaving and coming back", async ({
+  page,
+  context,
+}) => {
+  await page.setViewportSize({ width: 1440, height: 900 })
+  await page.clock.setFixedTime(T0)
+  await context.route("https://opencode.ai/**", (route) => route.fulfill({ body: "Go" }))
+  const sessionID = "ses_go_missed"
+  const otherID = "ses_go_missed_other"
+  const model = { id: "glm-5-go", providerID: "opencode-go" }
+  const goPage = "https://opencode.ai/console/wrk_go/go"
+
+  const error = {
+    type: "provider.go-limit",
+    message: "OpenCode Go 5 hour usage limit reached.",
+    status: 429,
+    retryAfterMs: 3_600_000,
+    response: {
+      body: JSON.stringify({
+        type: "error",
+        error: { type: "GoUsageLimitError", message: "OpenCode Go usage limit reached" },
+        metadata: {
+          workspace: "wrk_go",
+          limitName: "5 hour",
+          product: "go",
+          action: { kind: "extra_usage", url: `${goPage}?use_balance=1` },
+          secondary: { kind: "upgrade", url: `${goPage}?upgrade=1` },
+        },
+      }),
+    },
+  }
+
+  // The refusal reached the client before this view listened for the session (a new session's first prompt is sent
+  // while the draft is still becoming the session), so only the history has it: no event is pushed.
+  const view = await openSession(page, {
+    name: "GoMissed",
+    flags: { go_notices: true },
+    sessions: [
+      { id: sessionID, agent: "build", model },
+      { id: otherID, title: "Other session" },
+    ],
+    provider: () => ({
+      all: [
+        {
+          id: "opencode-go",
+          name: "OpenCode Go",
+          models: {
+            "glm-5-go": {
+              id: "glm-5-go",
+              name: "GLM-5 Go",
+              cost: { input: 1, output: 1 },
+              limit: { context: 200_000 },
+            },
+          },
+        },
+      ],
+      connected: ["opencode-go"],
+      default: { build: "opencode-go/glm-5-go" },
+    }),
+    seed: { tabs: [sessionID, otherID] },
+    pageMessages: pageMessagesFrom({
+      [otherID]: [],
+      [sessionID]: [
+        { id: "msg_missed_user", type: "user", text: "Refactor the parser", time: { created: T0 - 3 } },
+        {
+          id: "msg_missed_assistant",
+          type: "assistant",
+          agent: "build",
+          model,
+          content: [],
+          finish: "error",
+          error,
+          time: { created: T0 - 2, completed: T0 - 1 },
+        },
+        { id: "msg_missed_idle", type: "idle", outcome: "failed", error, time: { created: T0 - 1 } },
+      ],
+    }),
+  })
+
+  const tray = page.locator('[data-component="session-go-limit-tray"]')
+
+  await expect(tray).toContainText(/^OpenCode Go 5-hour limit reached\./)
+  await expect(tray.getByRole("button", { name: "Turn on Use balance", exact: true })).toBeVisible()
+  await expect(view.editor).toHaveText("Refactor the parser")
+
+  // Past it, then away and back while the refusal is still fresh: neither the tray nor the prompt comes back.
+  await tray.locator('[data-action="session-go-limit-dismiss"]').click()
+  await view.editor.fill("")
+  await expect(tray).toHaveCount(0)
+  await page.locator(`[data-titlebar-tab-link][href="${sessionHref(otherID)}"]`).click()
+  await expectPath(page, sessionHref(otherID))
+  await page.locator(`[data-titlebar-tab-link][href="${sessionHref(sessionID)}"]`).click()
+  await expectPath(page, sessionHref(sessionID))
+  await expect(
+    page.getByRole("status").filter({ hasText: /^You've reached your OpenCode Go 5-hour limit/ }),
+  ).toBeVisible()
+  await expect(tray).toHaveCount(0)
+  await expect(view.editor).toHaveText("")
+})
 
 test("ChatGPT's usage limit opens the ChatGPT usage dialog", async ({ page }) => {
   await page.clock.setFixedTime(T0)

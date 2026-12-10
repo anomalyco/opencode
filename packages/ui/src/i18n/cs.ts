@@ -303,6 +303,7 @@ export const dict = {
   "ui.sessionTurn.goLimit.window.weekly": "týdenní",
   "ui.sessionTurn.goLimit.window.monthly": "měsíční",
   "ui.sessionTurn.goLimit.upgrade": "Upgradovat na Go Plus",
+  "ui.sessionTurn.goLimit.useBalance": "Zapnout Use balance",
   "ui.sessionTurn.goAction.renew": "Obnovit {{product}}",
   "ui.sessionTurn.goAction.pay": "Zaplatit další měsíc",
   "ui.sessionTurn.goAction.updatePayment": "Aktualizovat platební metodu",

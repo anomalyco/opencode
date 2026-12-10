@@ -272,6 +272,7 @@ export const dict = {
   "ui.sessionTurn.goLimit.window.weekly": "ሳምንታዊ",
   "ui.sessionTurn.goLimit.window.monthly": "ወርሃዊ",
   "ui.sessionTurn.goLimit.upgrade": "ወደ Go Plus አሻሽል",
+  "ui.sessionTurn.goLimit.useBalance": "Use balanceን አብራ",
   "ui.sessionTurn.goAction.renew": "{{product}} ዕቅድን አድስ",
   "ui.sessionTurn.goAction.pay": "የሚቀጥለውን ወር ክፈል",
   "ui.sessionTurn.goAction.updatePayment": "የክፍያ ዘዴን አዘምን",

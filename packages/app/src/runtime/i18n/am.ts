@@ -1094,7 +1094,7 @@ export const dict = {
   "session.goAction.extraUsage": "Use balanceን አብራ",
   "session.goAction.upgrade": "ወደ Go Plus አሻሽል",
   "session.goAction.addBalance": "ቀሪ ሂሳብ አክል",
-  "session.goBalance.goTitle": "የGo ገደብ ተጠቅሟል።",
+  "session.goBalance.goTitle": "የOpenCode Go ገደብ ተጠቅሟል።",
   "session.goBalance.title": "ቀሪ ሂሳብዎ ባዶ ነው።",
   "session.goBalance.empty": "ቀሪ ሂሳብዎ አልቋል።",
   "session.goBalance.ownerOrAdmin": "ባለቤት ወይም አስተዳዳሪ ቀሪ ሂሳብ ማከል ይችላል።",

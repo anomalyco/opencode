@@ -1154,7 +1154,7 @@ export const dict = {
   "session.goAction.extraUsage": "開啟 Use balance",
   "session.goAction.upgrade": "升級至 Go Plus",
   "session.goAction.addBalance": "儲值餘額",
-  "session.goBalance.goTitle": "Go 額度已用完。",
+  "session.goBalance.goTitle": "OpenCode Go 額度已用完。",
   "session.goBalance.title": "你的餘額為空。",
   "session.goBalance.empty": "你的餘額已用完。",
   "session.goBalance.ownerOrAdmin": "擁有者或管理員可以儲值餘額。",

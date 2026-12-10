@@ -1213,7 +1213,7 @@ export const dict = {
   "session.goAction.extraUsage": "Aktifkan Use balance",
   "session.goAction.upgrade": "Tingkatkan ke Go Plus",
   "session.goAction.addBalance": "Tambah saldo",
-  "session.goBalance.goTitle": "Batas Go sudah habis.",
+  "session.goBalance.goTitle": "Batas OpenCode Go sudah habis.",
   "session.goBalance.title": "Saldo Anda kosong.",
   "session.goBalance.empty": "Saldo Anda sudah habis.",
   "session.goBalance.ownerOrAdmin": "Pemilik atau admin dapat menambahkan saldo.",

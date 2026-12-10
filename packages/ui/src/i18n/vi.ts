@@ -275,6 +275,7 @@ export const dict = {
   "ui.sessionTurn.goLimit.window.weekly": "hàng tuần",
   "ui.sessionTurn.goLimit.window.monthly": "hàng tháng",
   "ui.sessionTurn.goLimit.upgrade": "Nâng cấp lên Go Plus",
+  "ui.sessionTurn.goLimit.useBalance": "Bật Use balance",
   "ui.sessionTurn.goAction.renew": "Gia hạn {{product}}",
   "ui.sessionTurn.goAction.pay": "Thanh toán tháng tiếp theo",
   "ui.sessionTurn.goAction.updatePayment": "Cập nhật phương thức thanh toán",

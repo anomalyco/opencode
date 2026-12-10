@@ -108,6 +108,7 @@ const source = {
   "ui.sessionTurn.goLimit.window.weekly": "weekly",
   "ui.sessionTurn.goLimit.window.monthly": "monthly",
   "ui.sessionTurn.goLimit.upgrade": "Upgrade to Go Plus",
+  "ui.sessionTurn.goLimit.useBalance": "Turn on Use balance",
   "ui.sessionTurn.goAction.renew": "Renew {{product}}",
   "ui.sessionTurn.goAction.pay": "Pay for next month",
   "ui.sessionTurn.goAction.updatePayment": "Update payment method",
