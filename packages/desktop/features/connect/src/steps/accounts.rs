@@ -27,12 +27,17 @@ fn menu_surface_key(id: &str) -> String {
     format!("account-menu-{id}")
 }
 
-/// An identity's sign-in is shared, and its label with it.
-fn can_rename(host: &dyn ConnectHost, id: &str) -> bool {
+/// The account is a company identity's sign-in, shared with other providers and MCP servers.
+fn shared_identity(host: &dyn ConnectHost, id: &str) -> bool {
     let pid = provider_id(host);
-    !catalog::integration_of(host, crate::connect_dir(host), &pid)
+    catalog::integration_of(host, crate::connect_dir(host), &pid)
         .and_then(|i| i.connections.iter().find(|c| c.id == id))
         .is_some_and(|c| c.identity.as_deref().is_some_and(|name| !name.is_empty()))
+}
+
+/// An identity's sign-in is shared, and its label with it.
+fn can_rename(host: &dyn ConnectHost, id: &str) -> bool {
+    !shared_identity(host, id)
 }
 
 fn menu_keys(renamable: bool) -> &'static [&'static str] {
@@ -202,7 +207,7 @@ fn activate_menu_item(host: &mut dyn ConnectHost, menu: &AccountMenu, tx: &mut T
     let keys = menu_keys(can_rename(host, &menu.id));
     match focused_menu_index(tx, keys).or(menu.active).and_then(|i| keys.get(i).copied()) {
         Some("account-rename") => start_rename(host, &menu.id, tx),
-        Some("account-remove") => prompt_remove(host, &menu.id, tx),
+        Some("account-remove") => remove_from_menu(host, &menu.id, tx),
         _ => {}
     }
     true
@@ -224,8 +229,12 @@ fn start_rename(host: &mut dyn ConnectHost, id: &str, tx: &mut Tx) {
     }
 }
 
-fn prompt_remove(host: &mut dyn ConnectHost, id: &str, tx: &mut Tx) {
-    crate::connect_event(host, Event::RemovePrompted(id.to_owned()), tx);
+/// Removes a plain account at once (design, Victor, Dec 10; official confirms every removal in
+/// `packages/app/src/providers/connect/dialog.tsx`). An identity sign-in still asks first: removing
+/// it signs out every provider and MCP server that shares it.
+fn remove_from_menu(host: &mut dyn ConnectHost, id: &str, tx: &mut Tx) {
+    let event = if shared_identity(host, id) { Event::RemovePrompted(id.to_owned()) } else { Event::RemoveRequested(id.to_owned()) };
+    crate::connect_event(host, event, tx);
     if let Some(o) = host.connect_mut().dialog_mut() {
         o.menu = None;
     }
@@ -243,6 +252,8 @@ fn add_account(host: &mut dyn ConnectHost, tx: &mut Tx) {
     crate::connect_event(host, Event::AccountAdd, tx);
 }
 
+/// The confirmation's small buttons are `button-v2` size small, which only the deprecated `ButtonSize` has.
+#[allow(deprecated)]
 pub(super) fn view<H: ConnectHost + 'static>(s: &H, p: &Pal, can_add: bool, identity: Option<&str>) -> El {
     let Some(o) = s.connect().dialog() else { return col() };
     let Some(Step::Accounts { action, .. }) = o.dialog.provider.as_ref().map(|p| &p.step) else { return col() };
@@ -277,9 +288,17 @@ pub(super) fn view<H: ConnectHost + 'static>(s: &H, p: &Pal, can_add: bool, iden
                     .center_y()
                     .radius(6.0)
                     .child(text(prompt).role("alert").font(BODY).color(p.text).grow(1.0).shrink().truncate())
-                    .child(ui::button(opencode_i18n::t!("common.cancel"), ButtonVariant::GhostMuted).on_press(|s: &mut H, tx: &mut Tx| cancel_remove(s, tx)).build(&kit(p)))
+                    // Design (Victor, Dec 10): small buttons, Remove in red text; official pairs
+                    // normal-size ghost-muted and neutral (`packages/app/src/providers/connect/dialog.tsx`).
                     .child(
-                        ui::button(opencode_i18n::t!("dialog.provider.accounts.remove"), ButtonVariant::Neutral)
+                        ui::button(opencode_i18n::t!("common.cancel"), ButtonVariant::GhostMuted)
+                            .size(rune_kit::ButtonSize::Small)
+                            .on_press(|s: &mut H, tx: &mut Tx| cancel_remove(s, tx))
+                            .build(&kit(p)),
+                    )
+                    .child(
+                        ui::button(opencode_i18n::t!("dialog.provider.accounts.remove"), ButtonVariant::Danger)
+                            .size(rune_kit::ButtonSize::Small)
                             .on_press(move |s: &mut H, tx: &mut Tx| confirm_remove(s, &confirm, tx))
                             .build(&kit(p)),
                     ),
@@ -471,8 +490,12 @@ fn account_menu<H: ConnectHost + 'static>(
         );
     }
     let remove_idx = usize::from(renamable);
+    // Only an identity's Remove opens a confirmation, so only its label ends in `…`. It reuses the
+    // translated "Remove" so every locale keeps its word.
+    let remove_word = opencode_i18n::t!("dialog.provider.accounts.remove");
+    let remove_label = if renamable { remove_word.to_owned() } else { format!("{remove_word}…") };
     overlay.child(
-        item(remove_idx, MENU_KEYS[1], opencode_i18n::t!("dialog.provider.accounts.remove"))
-            .on_press(move |s: &mut H, tx: &mut Tx| prompt_remove(s, &remove, tx)),
+        item(remove_idx, MENU_KEYS[1], &remove_label)
+            .on_press(move |s: &mut H, tx: &mut Tx| remove_from_menu(s, &remove, tx)),
     )
 }

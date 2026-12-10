@@ -121,6 +121,8 @@ pub enum Event {
     RemovePrompted(String),
     RemoveCancelled,
     RemoveConfirmed(String),
+    /// Removes an account straight from its options menu, with no confirmation.
+    RemoveRequested(String),
     AccountSettled { session: u32, attempt: u32 },
     ActivateRequested(String),
     ClaudeCheck { replacing: Vec<String> },
@@ -363,6 +365,13 @@ fn account(d: &Dialog, p: &Provider, action: &AccountAction, connect: &Conn, e: 
     let busy = matches!(action, AccountAction::Activating { .. } | AccountAction::Removing { .. });
     let set = |a: AccountAction| (with_step(d, p, Step::Accounts { action: a, connect: connect.clone() }), vec![]);
     let same = (d.clone(), vec![]);
+    let remove = |id: String| {
+        let attempt = d.attempt + 1;
+        let last = p.accounts.count == 1;
+        let step = Step::Accounts { action: AccountAction::Removing { attempt, account: id.clone(), last }, connect: connect.clone() };
+        let next = Dialog { attempt, ..with_step(d, p, step) };
+        (next, vec![Effect::AccountRemove { session: d.session, attempt, provider: p.id.clone(), account: id }])
+    };
     match e {
         Event::AccountSettled { session, attempt } => {
             let a = match action {
@@ -390,13 +399,8 @@ fn account(d: &Dialog, p: &Provider, action: &AccountAction, connect: &Conn, e: 
             let next = Dialog { attempt, ..with_step(d, p, step) };
             (next, vec![Effect::AccountActivate { session: d.session, attempt, provider: p.id.clone(), account: id }])
         }
-        Event::RemoveConfirmed(id) if *action == AccountAction::Confirming(id.clone()) => {
-            let attempt = d.attempt + 1;
-            let last = p.accounts.count == 1;
-            let step = Step::Accounts { action: AccountAction::Removing { attempt, account: id.clone(), last }, connect: connect.clone() };
-            let next = Dialog { attempt, ..with_step(d, p, step) };
-            (next, vec![Effect::AccountRemove { session: d.session, attempt, provider: p.id.clone(), account: id }])
-        }
+        Event::RemoveConfirmed(id) if *action == AccountAction::Confirming(id.clone()) => remove(id),
+        Event::RemoveRequested(id) if *action == AccountAction::Idle => remove(id),
         Event::AccountAdd => {
             if p.id == CLAUDE {
                 return (with_step(d, p, Step::Claude { back: ReturnTo::Accounts, phase: ClaudePhase::Idle, connect: connect.clone() }), vec![]);
