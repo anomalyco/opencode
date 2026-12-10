@@ -388,7 +388,7 @@ mod imp {
             return true;
         };
         let dir = crate::view::ui_direction();
-        let card_view_size = measure_card_view_size(content);
+        let card_view_size = measure_card_view_size(content, dir);
         let win_view_size = cx.window_size();
         let Some(placement) = build_placement(
             anchor_view,

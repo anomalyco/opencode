@@ -551,11 +551,14 @@ pub(super) fn build_spec(placement: PopupPlacement) -> PopupSpec {
         .dismiss_on_parent_deactivate(true)
 }
 
-pub(super) fn measure_card_view_size(content: &CardContent) -> (f32, f32) {
+pub(super) fn measure_card_view_size(content: &CardContent, dir: Direction) -> (f32, f32) {
+    let wrap = rune::text::RichLayoutOptions::new()
+        .wrap_anywhere()
+        .direction(dir);
     let project_h = (!content.project.is_empty())
-        .then(|| rune::text::measure(&content.project, &[], PROJECT, None).1);
+        .then(|| rune::text::measure_with(&content.project, &[], PROJECT, Some(INNER_W), wrap).1);
     let title_h = (!content.title.is_empty())
-        .then(|| rune::text::measure(&content.title, &[], TITLE, Some(INNER_W)).1);
+        .then(|| rune::text::measure_with(&content.title, &[], TITLE, Some(INNER_W), wrap).1);
     let header_h = match (project_h, title_h) {
         (Some(p), Some(t)) => p + GAP + t,
         (Some(p), None) => p,
@@ -564,7 +567,8 @@ pub(super) fn measure_card_view_size(content: &CardContent) -> (f32, f32) {
     };
     let mut total_h = PAD * 2.0 + header_h;
     if !content.detail.is_empty() {
-        total_h += GAP + rune::text::measure(&content.detail, &[], PROJECT, Some(INNER_W)).1;
+        total_h +=
+            GAP + rune::text::measure_with(&content.detail, &[], PROJECT, Some(INNER_W), wrap).1;
     }
     if let Some(server) = &content.server {
         total_h += GAP + rune::text::measure(server, &[], SERVER, None).1;

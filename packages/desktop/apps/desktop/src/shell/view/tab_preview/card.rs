@@ -66,17 +66,21 @@ pub(super) fn card_body(content: &CardContent, p: &Pal) -> El {
                 .max_w(INNER_W)
                 .gap(GAP)
                 .children((!content.project.is_empty()).then(|| {
+                    // Wrap multi-word project names (matching official) and also break unbroken folder/worktree
+                    // names mid-word: official `tab-popover.css:55-61` omits `overflow-wrap`, overflowing the 256 px card.
                     text(content.project.clone())
                         .key("project-name")
                         .font(PROJECT)
                         .color(p.muted)
+                        .wrap_anywhere()
                 }))
                 .children((!content.title.is_empty()).then(|| {
+                    // Official `tab-popover.css:63-70` sets `overflow-wrap: anywhere` on `[data-slot="title"]`.
                     text(content.title.clone())
                         .key("title")
                         .font(TITLE)
                         .color(p.text)
-                        .wrap()
+                        .wrap_anywhere()
                 })),
         )
         .children((!content.detail.is_empty()).then(|| {
@@ -85,7 +89,7 @@ pub(super) fn card_body(content: &CardContent, p: &Pal) -> El {
                     .key("detail")
                     .font(PROJECT)
                     .color(p.muted)
-                    .wrap()
+                    .wrap_anywhere()
                     .grow(1.0)
                     .shrink()
                     .min_w(0.0),
@@ -114,7 +118,8 @@ pub(super) fn resolve_card(s: &App) -> Option<(String, String, bool, CardContent
         face.dir
     };
     let project = crate::view::project_or_dir(face.project, dir);
-    // Paths break after their separators, not inside a folder's name (`<wbr>`).
+    // Paths prefer breaking after separators (`<wbr>`, `tab-popover.tsx:124-128`); a single folder
+    // name wider than the card still breaks mid-word via `wrap_anywhere` (`tab-popover.css:81-82`).
     let detail = breakable(&s.tilde(&tab.server, dir));
     // The server, only while several are listed in the registry and it isn't the app's own (`servers.tag`, `tab-nav.tsx:202-207`).
     let server = crate::servers::registry::tag_of(s, &tab.server);
