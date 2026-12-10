@@ -5,9 +5,9 @@
   "upstream_head": "9f3a85d5eea6517f4e634681b7b46988021c58d8",
   "upstream_pre_window_base": "3751be8138ebcf33343eb3f3d011b32fc814103c",
   "rune_desktop_repo": "anomalyco/opencode-rune",
-  "rune_desktop_head": "66b0cedff1",
-  "post_1114_commit_count": 1760,
-  "post_1114_in_ledger": 540,
+  "rune_desktop_head": "ad633dadac",
+  "post_1114_commit_count": 1762,
+  "post_1114_in_ledger": 542,
   "post_1114_skipped": 1220,
   "post_1114_skipped_breakdown": {
     "test-only": 113,
@@ -18,10 +18,10 @@
     "server-core-ai-codemode-internal": 702
   },
   "pre_1114_carryover_rows": 15,
-  "total_ledger_rows": 561,
+  "total_ledger_rows": 563,
   "status_counts": {
-    "have it": 398,
-    "not applicable": 156,
+    "have it": 399,
+    "not applicable": 157,
     "differs on purpose": 1,
     "partly": 2,
     "missing": 4
@@ -15343,6 +15343,75 @@
       "status": "not applicable",
       "rune_files": [],
       "status_evidence": "Server-side core MCP skill-loading default (packages/core/src/mcp/index.ts and packages/core/test/mcp/{app.test.ts,harness.ts,identity.test.ts}), removal of the mcp_skills flag from schema/OpenAPI/generated TypeScript client/cli-rs bindings (packages/schema/src/config/flag.ts, packages/protocol/openapi.json, packages/client/src/promise/generated/types.ts, packages/cli-rs/crates/{api-types/src/types.rs,local/src/generated/flags.rs,plugin/src/script/opencode-plugin.d.ts}), and site documentation (services/site/src/docs/content/skills.mdx) only; zero watched desktop or UI packages touched. Rune desktop stores GET /api/experimental/flag responses dynamically in a BTreeMap<String, bool> (apps/desktop/src/session/meta/flags.rs) with zero references to mcp_skills across apps/, crates/, or features/, and its skill list and virtual skill file viewer (crates/opencode-kit/src/{client/plugins.rs,model/plugin.rs}, features/mentions/src/lib.rs, features/files/src/data.rs; ported in UP-218 / #1226) already consume MCP server skills returned by GET /api/skill and GET /api/experimental/skill/<id>/file/<path> without gating on a flag.",
+      "depends_on": "none",
+      "risks": "none",
+      "workstream": "N/A"
+    },
+    {
+      "id": "UP-541",
+      "window": "post-1120",
+      "pr": 69619,
+      "sha": "f3b39b9241",
+      "title": "feat(app): ship Go notices",
+      "merged": "2026-12-10",
+      "packages": [
+        "app",
+        "cli-rs",
+        "client",
+        "protocol",
+        "schema",
+        "server",
+        "session-ui",
+        "tui"
+      ],
+      "main_files": [
+        "packages/app/src/session/composer/go-limit-tray.tsx",
+        "packages/session-ui/src/timeline-next/row.tsx",
+        "packages/session-ui/src/timeline/session-timeline-row.tsx",
+        "packages/schema/src/config/flag.ts",
+        "packages/protocol/openapi.json",
+        "packages/client/src/promise/generated/types.ts",
+        "packages/tui/src/component/usage.tsx"
+      ],
+      "summary": "Removes the experimental go_notices feature flag and ships OpenCode Go usage-limit, subscription-standing, and empty-balance notices unconditionally across the composer Go limit tray, session timeline error rows, and TUI, and removes go_notices from schema, OpenAPI, generated client types, and cli-rs flags.",
+      "size": "S",
+      "status": "have it",
+      "rune_files": [
+        "apps/desktop/src/session/composer/go_limit.rs",
+        "apps/desktop/src/session/meta/flags.rs",
+        "apps/desktop/src/shell/view/session/host.rs",
+        "apps/desktop/src/stories/timeline/turn_errors.rs",
+        "crates/opencode-kit/src/model/go_refusal.rs",
+        "crates/session-view/src/lib.rs",
+        "crates/session-view/src/timeline/row_build.rs",
+        "crates/session-view/src/turn_errors.rs"
+      ],
+      "status_evidence": "Ported in #3259 (5930128695): removes flags::go_notices from apps/desktop/src/session/meta/flags.rs and TimelineHost::go_notices from crates/session-view/src/lib.rs and apps/desktop/src/shell/view/session/host.rs; decodes structured Go notices unconditionally in apps/desktop/src/session/composer/go_limit.rs (on_step_failed and scene fixtures) and renders windowed Go limit and Go access status lines unconditionally in crates/session-view/src/turn_errors.rs and row_build.rs; updates turn_errors stories and go_refusal.rs comments. Schema/protocol/client/cli-rs/server/TUI/e2e hunks are N/A on Rune desktop.",
+      "depends_on": "UP-538",
+      "risks": "none",
+      "workstream": "N/A",
+      "rune_pr": "#3259"
+    },
+    {
+      "id": "UP-542",
+      "window": "post-1120",
+      "pr": 69639,
+      "sha": "fdaffb8ed6",
+      "title": "fix(ui): keep dialogs visible on hover in Firefox",
+      "merged": "2026-12-10",
+      "packages": [
+        "app",
+        "ui"
+      ],
+      "main_files": [
+        "packages/ui/src/context/dialog.tsx",
+        "packages/ui/src/overlays/dialog/dialog.css"
+      ],
+      "summary": "Wraps each dialog layer's Kobalte.Overlay backdrop and dialog container inside one position: fixed [data-dialog-portal] box and switches the inner overlay, layer, and dialog-v2 boxes to position: absolute so Firefox's retained display list does not drop sibling fixed boxes during hover repaints, plus a Playwright CSS component test.",
+      "size": "XS",
+      "status": "not applicable",
+      "rune_files": [],
+      "status_evidence": "Firefox CSS/DOM retained-display-list repaint workaround in SolidJS/Kobalte dialog portal markup (packages/ui/src/context/dialog.tsx), dialog stylesheet (packages/ui/src/overlays/dialog/dialog.css), and Playwright CSS assertion (packages/app/component-tests/dialog-popups.spec.ts) only. Rune native desktop has no DOM, CSS position: fixed layers, Kobalte portals, or Firefox compositor; dialogs and scrims render directly in Rune's native overlay stack (apps/desktop/src/shell/overlays.rs, crates/opencode-kernel/src/overlay/, crates/opencode-ui/src/{dialog.rs,popover/mod.rs,widgets.rs}).",
       "depends_on": "none",
       "risks": "none",
       "workstream": "N/A"
