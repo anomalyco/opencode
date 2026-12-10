@@ -46,20 +46,19 @@ export function permissionPresentation(
 
   if (action === "read" || action === "list") {
     const value = text(input.path) || resources[0] || ""
-    const title = I18n.t(action === "read" ? "permission.action.read" : "permission.action.list")
+    const path = formatPath(value)
     return {
       icon: "→",
-      title: `${title} ${formatPath(value)}`,
-      lines: value ? [I18n.t("permission.field.path", { path: formatPath(value) })] : [],
+      title: I18n.t(action === "read" ? "permission.title.read" : "permission.title.list", { path }),
+      lines: value ? [I18n.t("permission.field.path", { path })] : [],
     }
   }
 
   if (action === "glob" || action === "grep") {
     const pattern = text(input.pattern) || resources[0] || ""
-    const title = I18n.t(action === "glob" ? "permission.action.glob" : "permission.action.grep")
     return {
       icon: "✱",
-      title: `${title} "${pattern}"`,
+      title: I18n.t(action === "glob" ? "permission.title.glob" : "permission.title.grep", { pattern }),
       lines: pattern ? [I18n.t("permission.field.pattern", { pattern })] : [],
     }
   }
