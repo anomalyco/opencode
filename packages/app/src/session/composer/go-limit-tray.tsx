@@ -157,14 +157,15 @@ export function SessionGoLimitTray(props: {
 
     if (refusal.reason === "lapsed") {
       const kind = (refusal.action ?? refusal.secondary)?.kind
-      const bodyKey =
-        kind === "pay" || kind === "update_payment"
-          ? ({ pay: "session.goAccess.lapsedPay", update_payment: "session.goAccess.lapsedUpdatePayment" } as const)[kind]
-          : undefined
+
+      const lapsedBody = {
+        pay: "session.goAccess.lapsedPay",
+        update_payment: "session.goAccess.lapsedUpdatePayment",
+      } as const
 
       return {
         title: language.t("session.goAccess.lapsed", { product }),
-        body: bodyKey ? language.t(bodyKey) : undefined,
+        body: kind === "pay" || kind === "update_payment" ? language.t(lapsedBody[kind]) : undefined,
         actions,
       }
     }
