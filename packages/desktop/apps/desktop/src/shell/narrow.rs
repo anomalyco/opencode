@@ -118,9 +118,9 @@ impl NarrowHost for App {
             }
             None => {
                 let stored = self.kernel.slots.get(&crate::panels::SIDE).sessions.get(self.panel_root(session_id)).map(|st| &st.tab_state.tabs);
-                let active = stored.and_then(|t| t.active.clone()).filter(|k| k.starts_with(&format!("{view}:")));
+                // `{view}:` prefix test without allocating the prefix or cloning the key.
+                let active = stored.and_then(|t| t.active.as_deref()).filter(|k| k.strip_prefix(view).is_some_and(|rest| rest.starts_with(':')));
                 match active
-                    .as_deref()
                     .and_then(|k| reg.entry(k))
                     .or_else(|| reg.entries.iter().find(|e| e.plugin == view && !e.tab.hidden))
                 {

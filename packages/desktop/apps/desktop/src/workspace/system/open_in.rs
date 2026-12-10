@@ -300,7 +300,7 @@ impl App {
             } else if rel.is_empty() {
                 dir.to_owned()
             } else {
-                format!("{}/{rel}", dir.trim_end_matches(['/', '\\']))
+                [dir.trim_end_matches(['/', '\\']), "/", rel].concat()
             })
         }
     }

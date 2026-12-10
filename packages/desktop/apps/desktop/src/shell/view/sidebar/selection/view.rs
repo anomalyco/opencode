@@ -177,7 +177,7 @@ pub(crate) fn open_bulk_menu(s: &mut App, anchor: PopupAnchor, above: bool, tx: 
     if !info.sessions.is_empty() {
         menu = menu
             .separator()
-            .item(Item::new("delete", format!("{}\u{2026}", t!("common.delete"))).danger(true));
+            .item(Item::new("delete", [t!("common.delete"), "\u{2026}"].concat()).danger(true));
     }
 
     tx.instant();

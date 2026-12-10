@@ -118,7 +118,7 @@ struct TokenResponse {
 /// `GET /auth/connect/<code>` on `url`: the session token, or whether the server refused it (401).
 fn connect(url: &str, code: &str) -> Result<SecretString, bool> {
     let agent = net_trust::build_agent(net_trust::agent_config().timeout_global(Some(Duration::from_secs(5))).http_status_as_error(false).build());
-    let mut resp = agent.get(format!("{url}/auth/connect/{code}")).call().map_err(|_| false)?;
+    let mut resp = agent.get([url, "/auth/connect/", code].concat()).call().map_err(|_| false)?;
     if resp.status().as_u16() == 401 {
         return Err(true);
     }

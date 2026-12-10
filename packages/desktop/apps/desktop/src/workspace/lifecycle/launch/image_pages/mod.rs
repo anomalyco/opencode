@@ -348,13 +348,16 @@ fn write_list(path: &std::path::Path, runs: &[(u32, u32)], image: &Image) {
     // Written beside under a PID-tagged name and renamed so concurrent launches never collide on
     // the temp file and readers see either the old list or the new.
     let partial = path.with_file_name(format!("launch-pages.bin.{}.new", std::process::id()));
-    if std::fs::write(&partial, encode(runs, image)).is_ok() {
-        if std::fs::rename(&partial, path).is_err() {
-            std::fs::remove_file(&partial).ok();
-        }
-    } else {
-        std::fs::remove_file(&partial).ok();
+    if std::fs::write(&partial, encode(runs, image)).is_err() || std::fs::rename(&partial, path).is_err() {
+        discard_partial(&partial);
     }
+}
+
+/// Removes the temp list a failed write or rename left behind (the rare path, kept out of line).
+#[cold]
+#[inline(never)]
+fn discard_partial(partial: &std::path::Path) {
+    std::fs::remove_file(partial).ok();
 }
 
 /// Whether `page` lies in a readable, non-writable, non-discardable section of `image`.

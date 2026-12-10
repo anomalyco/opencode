@@ -31,7 +31,7 @@ pub(super) fn groups(s: &App, p: &Pal, dropdown: bool, width: f32) -> El {
     for v in &s.kernel.slots.get(&crate::projects::HOME_STATE).servers {
         let collapsed = home_state::collapsed(&v.key);
         let selected = sel.server.as_ref() == Some(&v.key) && sel.directory.is_none();
-        let mut group = col().key(format!("home-server-{}", v.key)).w_full().gap(4.0).child(server_row(s, p, v, selected, collapsed));
+        let mut group = col().key(["home-server-", v.key.as_str()].concat()).w_full().gap(4.0).child(server_row(s, p, v, selected, collapsed));
         let signing = v.sign_in_required() || v.connecting();
         let projects = projects_of(s, v);
         if signing {
@@ -138,7 +138,7 @@ fn server_row(s: &App, p: &Pal, v: &ServerView, selected: bool, collapsed: bool)
     let fade = surface(hovered);
     let (menu_target, add_target) = (key.clone(), key.clone());
     let add_enabled = !v.failed() || auth;
-    let mut add = super::projects::icon_button(p, &format!("home-server-add-{}", v.key), t!("home.project.add"), &ic::FOLDER_ADD_LEFT, false).help(t!("home.project.add"));
+    let mut add = super::projects::icon_button(p, &["home-server-add-", v.key.as_str()].concat(), t!("home.project.add"), &ic::FOLDER_ADD_LEFT, false).help(t!("home.project.add"));
     add = if add_enabled { add.on_press(move |s: &mut App, tx: &mut Tx| choose_project(s, &add_target, tx)) } else { add.disabled(true).opacity(0.5).hit().cursor(rune::Cursor::NotAllowed) };
     let actions = row()
         .key("actions")
@@ -152,7 +152,7 @@ fn server_row(s: &App, p: &Pal, v: &ServerView, selected: bool, collapsed: bool)
         .child(super::projects::icon_button(p, &menu, t!("common.moreOptions"), &ic::OUTLINE_DOTS, menu_open).menu_button(menu.clone(), move |s: &mut App, tx: &mut Tx| open_menu(s, &menu_target, tx)))
         .child(add);
     let mut r = row()
-        .key(format!("hs-{}", v.key))
+        .key(["hs-", v.key.as_str()].concat())
         .w_full()
         .h(28.0)
         .center_y()
@@ -207,7 +207,7 @@ fn authenticate_button(p: &Pal, v: &ServerView) -> El {
 }
 
 fn menu_key(key: &ServerKey) -> String {
-    format!("hs-menu-{key}")
+    ["hs-menu-", key.as_str()].concat()
 }
 
 /// A server row: Home focuses the server, all of its projects; one waiting for a sign-in asks
@@ -278,7 +278,7 @@ fn open_menu(s: &mut App, key: &ServerKey, tx: &mut Tx) {
         menu = menu.item(Item::new("hide", t!("server.menu.hide")));
     }
     if http.is_some() {
-        menu = menu.separator().item(Item::new("remove", format!("{}…", t!("dialog.server.menu.remove"))));
+        menu = menu.separator().item(Item::new("remove", [t!("dialog.server.menu.remove"), "…"].concat()));
     }
     let key = key.clone();
     popup::open_drawn(s, menu, menu_key(&key), tx, move |s: &mut App, picked, tx| match (picked, &http) {

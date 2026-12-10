@@ -113,7 +113,7 @@ fn build_plugin_native_item(
     let mut item = MenuItem::with_action(entry.title.clone(), move |s: &mut App, tx: &mut Tx| {
         crate::plugin_host::run_menubar(s, key, tx);
     })
-    .id(format!("Plugin/{key}"))
+    .id(["Plugin/", key].concat())
     .enabled(entry.enabled);
     if let Some(menu) = native_submenu_title(entry.menu) {
         item = item.menu(menu);
@@ -145,7 +145,7 @@ fn resolve_native_after(
             && (p.key.eq_ignore_ascii_case(after)
                 || p.key.rsplit_once('.').is_some_and(|(_, short)| short.eq_ignore_ascii_case(after)))
     }) {
-        return Some(format!("Plugin/{}", sib.key));
+        return Some(["Plugin/", sib.key].concat());
     }
     let mapped = match (menu, lower.as_str()) {
         ("app", "settings") => "App/Settings",

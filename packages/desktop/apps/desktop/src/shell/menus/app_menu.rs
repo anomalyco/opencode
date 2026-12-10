@@ -185,7 +185,7 @@ fn menu(s: &App) -> Menu {
         let theirs: Vec<_> = plugin_items.iter().filter(|e| e.menu.eq_ignore_ascii_case(name)).collect();
         let mut placed = vec![false; theirs.len()];
         let make_plugin_item = |e: &crate::plugin_host::contrib::MenubarEntry| {
-            let mut item = Item::new(format!("{PLUGIN}{}", e.key), e.title.clone()).enabled(e.enabled);
+            let mut item = Item::new([PLUGIN, e.key].concat(), e.title.clone()).enabled(e.enabled);
             if let Some(bind) = e.bind.as_deref()
                 && let Ok(kb) = bind.parse::<rune::Keybind>()
                 && let Some(chord) = kb.chords().first().copied()

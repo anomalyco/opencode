@@ -48,7 +48,7 @@ fn drafts_strip(s: &App, p: &Pal, drafts: &[&crate::tabs::Tab], consolidated: bo
         let active_tab = selected == Some(uid.as_str());
         let shortcut = nav_order.iter().take(9).position(|u| u == &uid).map(|i| i + 1);
         let title = crate::tabs::draft_title(s.draft_text(&tab.id).as_deref());
-        let sel_key = format!("tab:{uid}");
+        let sel_key = ["tab:", uid.as_str()].concat();
         let multi_selected = sel_on && selection::is_selected(s, &sel_key);
         let mut item = TabItem::new(uid.clone(), title).closable(true).marked(multi_selected);
         item = match shortcut {
@@ -87,7 +87,7 @@ fn drafts_strip(s: &App, p: &Pal, drafts: &[&crate::tabs::Tab], consolidated: bo
         .busy_indicator(|k| session_view::style::tab_busy_glyph(k, 14.0))
         .label(t!("sidebar.inbox.section.drafts"))
         .on_select(|s: &mut App, id, tx| {
-            if selection::handle_press(s, &format!("tab:{id}"), tx) {
+            if selection::handle_press(s, &["tab:", id].concat(), tx) {
                 return;
             }
             s.select_tab(id, tx);
@@ -95,8 +95,8 @@ fn drafts_strip(s: &App, p: &Pal, drafts: &[&crate::tabs::Tab], consolidated: bo
         .on_close(|s: &mut App, id, tx| s.close_tab(id, tx))
         .select_on_drag_start(!session_view::style::touch_controls() && !sel_active);
     let row_h = if consolidated && view.metadata { 48.0 } else { 31.0 };
-    let h = rune::memo::layout_with(&format!("{strip_key}-list"), |r| r[3]).unwrap_or(drafts.len() as f32 * row_h);
-    col().key(format!("{strip_key}-box")).w_full().h(h).child(strip.build(&crate::palette::kit(p)))
+    let h = rune::memo::layout_with("recent-draft-tabs-list", |r| r[3]).unwrap_or(drafts.len() as f32 * row_h);
+    col().key("recent-draft-tabs-box").w_full().h(h).child(strip.build(&crate::palette::kit(p)))
 }
 
 fn open_draft_menu(s: &mut App, uid: &str, press: rune::PointerPress, tx: &mut Tx) {

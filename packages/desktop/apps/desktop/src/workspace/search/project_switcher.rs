@@ -151,7 +151,7 @@ impl ProjectSwitcherHost for App {
             return Vec::new();
         }
         let drilled = drilled_project.map(str::to_owned);
-        let mut out = Vec::new();
+        let mut out = Vec::with_capacity(all.len());
         for e in all.into_iter().filter(|e| e.conn.http().is_some()) {
             let key = e.key();
             if opencode_servers::health::is_failed(crate::servers::health::get(&key).as_ref()) {

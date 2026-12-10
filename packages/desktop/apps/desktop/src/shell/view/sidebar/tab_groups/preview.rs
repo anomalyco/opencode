@@ -56,7 +56,7 @@ pub(crate) fn overlay(s: &App, cx: &mut Cx<App>) -> Vec<El> {
                 None => 0.0,
             };
             let card = preview_tab(s, p, tab, &shortcuts, show_hints, true);
-            float_ghost(el().key(format!("tg-preview-tab-{}", tab.uid())), base_x, w, shift_x, origin_y + top + active.offset_y).h(28.0).child(card)
+            float_ghost(el().key(["tg-preview-tab-", tab.uid().as_str()].concat()), base_x, w, shift_x, origin_y + top + active.offset_y).h(28.0).child(card)
         }
         drag::Source::Group { group_key } => {
             let Some(top) = active.geometry.blocks.iter().find_map(|b| match b {
@@ -107,7 +107,7 @@ fn preview_tab(s: &App, p: &Pal, t: &crate::tabs::Tab, nav_order: &[String], sho
         Some(m @ (TabItemStatus::Unread | TabItemStatus::Failed)) if !active => Some(super::super::sections::status_mark(p, m)),
         _ => None,
     };
-    let highlighted = active || super::super::selection::is_selected(s, &format!("tab:{uid}"));
+    let highlighted = active || super::super::selection::is_selected(s, &["tab:", uid.as_str()].concat());
     let ink = if highlighted || (!muted && mark.is_some()) { p.text } else { p.muted };
     let label = text(face.title).font(UI).color(ink).grow(1.0).shrink().a11y_hidden().dir(rune::Direction::Auto);
     let title_row = row().key("title").grow(1.0).shrink().min_w(0.0).h(28.0).center_y();
