@@ -228,6 +228,13 @@ impl DocRecall {
         Some(SavedScroll::OffsetY(scrolled_y))
     }
 
+    fn has_off_viewport_rows(&self) -> bool {
+        let (vis_a, vis_b) = self.visible.get();
+        self.rows
+            .try_borrow()
+            .is_ok_and(|rows| rows.keys().any(|&r| r < vis_a || r >= vis_b))
+    }
+
     fn trim_on_rest(&self) {
         let (vis_a, vis_b) = self.visible.get();
         let mut rows = self.rows.borrow_mut();
@@ -559,6 +566,16 @@ impl MdVirtualCache {
         self.shrink_slack();
     }
 
+    fn has_trimmable(&self) -> bool {
+        (self.map.is_empty() && self.map.capacity() > 0)
+            || self.map.values().any(|entry| match &entry.kind {
+                CachedKind::Eager { .. } => true,
+                CachedKind::Virtual { recall, .. } => {
+                    !recall.is_mounted() || recall.has_off_viewport_rows()
+                }
+            })
+    }
+
     fn rest_trim(&mut self) {
         self.map.retain(|_, entry| match &entry.kind {
             CachedKind::Eager { .. } => false,
@@ -729,6 +746,19 @@ pub(super) fn evict_doc(sid: &str, path: &str) {
             }
         })
         .ok();
+}
+
+/// Whether `MD_VIRTUAL_CACHE` on this thread holds unmounted plans or off-viewport row marks.
+pub fn has_trimmable_cache() -> bool {
+    MD_VIRTUAL_CACHE
+        .try_with(|cell| cell.try_borrow().is_ok_and(|c| c.has_trimmable()))
+        .unwrap_or(false)
+}
+
+/// Runs `MD_VIRTUAL_CACHE::rest_trim` on this thread, dropping unmounted plans while keeping
+/// any mounted virtual Markdown document warm.
+pub fn rest_trim_cache() {
+    rest_markdown_cache();
 }
 
 /// Approximate heap bytes currently held in `MD_VIRTUAL_CACHE` on this thread.

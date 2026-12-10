@@ -245,7 +245,16 @@ impl Reads {
     }
 
     pub fn running(&self, sid: &str, path: &str) -> bool {
-        matches!(self.states.get(&(sid.to_owned(), path.to_owned())), Some(Read::Reading { .. }))
+        if !self.has_active() {
+            return false;
+        }
+        if self.states.len() <= 32 {
+            self.states
+                .iter()
+                .any(|((s, p), r)| s == sid && p == path && matches!(r, Read::Reading { .. }))
+        } else {
+            matches!(self.states.get(&(sid.to_owned(), path.to_owned())), Some(Read::Reading { .. }))
+        }
     }
 
     /// True when any file read is currently in flight on a background worker.

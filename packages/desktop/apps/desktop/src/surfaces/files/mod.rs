@@ -402,6 +402,14 @@ impl FilesHost for App {
 }
 
 impl App {
+    /// Whether any concrete `file:*` tab or the workspace file tree is currently visible.
+    pub(crate) fn files_visible(&self) -> bool {
+        if self.narrow() {
+            return self.narrow_view().starts_with("file");
+        }
+        !self.visible_file_tabs().is_empty() || self.files_tree_shown_session().is_some()
+    }
+
     /// Returns `(session_id, Some(file_path) | None /* file:open */)` when a `file:*` tab is active & visible:
     /// the routed session, which the tab draws for (a subagent on its root's strip).
     pub fn active_file_tab(&self) -> Option<(String, Option<String>)> {

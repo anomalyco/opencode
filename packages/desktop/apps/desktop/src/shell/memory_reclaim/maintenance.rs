@@ -378,6 +378,7 @@ pub(super) fn run_tail_hooks(
             win_optimize::on_sweep(true, input_waiting);
         }
         SweepMode::Active => {
+            super::trim::trim_session_view_tls_active(s, kept_ids);
             rune_kit::markdown::trim_unused();
             rune_kit::syntax::trim_unused();
             storage_cold_trim::on_active_sweep(*s.clock);

@@ -31,6 +31,19 @@ impl FilePdf {
             opencode_i18n::bytes(self.size as u64),
         ]
     }
+
+    /// Whether this PDF currently holds buffered bytes (false when oversized or already evicted).
+    pub(crate) fn has_bytes(&self) -> bool {
+        self.bytes.is_some()
+    }
+
+    /// Approximate heap bytes owned by this PDF's buffered `Arc<[u8]>`, deduplicated via `seen`.
+    pub(crate) fn estimated_bytes(&self, seen: &mut std::collections::HashSet<usize>) -> usize {
+        self.bytes.as_ref().map_or(0, |b| {
+            let ptr = Arc::as_ptr(b).cast::<()>() as usize;
+            if seen.insert(ptr) { b.len() } else { 0 }
+        })
+    }
 }
 
 /// Whether `path` names a `.pdf` document (non-empty stem, case-insensitive extension).

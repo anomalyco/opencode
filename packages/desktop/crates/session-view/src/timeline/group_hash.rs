@@ -181,6 +181,14 @@ pub(super) fn rest_trim(kept: &[(u64, String)], full_rest: bool) {
     });
 }
 
+pub(super) fn forget_sessions(ids: &[String]) {
+    CACHE.with(|cell| {
+        if let Ok(mut m) = cell.try_borrow_mut() {
+            m.retain_and_shrink(|k, _| !ids.iter().any(|id| id == &k.1));
+        }
+    });
+}
+
 pub(super) fn cache_bytes() -> usize {
     CACHE.with(|cell| {
         cell.try_borrow().map_or(0, |m| {

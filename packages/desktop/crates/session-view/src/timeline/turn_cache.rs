@@ -241,6 +241,25 @@ pub(super) fn rest_trim(kept: &[(u64, String)], full_rest: bool) {
     });
 }
 
+pub(super) fn retain_kept(kept: &[(u64, String)]) {
+    TURNS.with(|cell| {
+        let Ok(mut m) = cell.try_borrow_mut() else { return };
+        if kept.is_empty() {
+            m.trim_to(0);
+        } else {
+            m.retain_and_shrink(|k, _| kept.iter().any(|(src, id)| *src == k.0 && id == &k.1));
+        }
+    });
+}
+
+pub(super) fn forget_sessions(ids: &[String]) {
+    TURNS.with(|cell| {
+        if let Ok(mut m) = cell.try_borrow_mut() {
+            m.retain_and_shrink(|k, _| !ids.iter().any(|id| id == &k.1));
+        }
+    });
+}
+
 pub(super) fn cache_bytes(seen_rc: &mut std::collections::HashSet<usize>) -> usize {
     TURNS.with(|cell| {
         cell.try_borrow().map_or(0, |m| {

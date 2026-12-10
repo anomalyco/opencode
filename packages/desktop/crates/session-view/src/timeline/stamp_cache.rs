@@ -538,6 +538,14 @@ pub(super) fn rest_trim(kept: &[(u64, String)], full_rest: bool) {
     });
 }
 
+pub(super) fn forget_sessions(ids: &[String]) {
+    CACHE.with(|cell| {
+        if let Ok(mut m) = cell.try_borrow_mut() {
+            m.retain_and_shrink(|k, _| !ids.iter().any(|id| id == &k.1));
+        }
+    });
+}
+
 #[allow(clippy::too_many_arguments)]
 pub(super) fn turn_tail_ver_hash<S: TimelineHost>(
     s: &S,

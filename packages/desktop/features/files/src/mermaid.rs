@@ -115,6 +115,10 @@ impl Stage {
         *self.0.get_mut() = None;
     }
 
+    pub(crate) fn matches_doc(&self, doc: &CodeDocState) -> bool {
+        self.0.borrow().as_ref().is_some_and(|c| c.rev == doc.keys_rev)
+    }
+
     pub(crate) fn clear(&mut self, doc: &CodeDocState) {
         if self.0.get_mut().as_ref().is_some_and(|c| c.rev == doc.keys_rev) {
             *self.0.get_mut() = None;

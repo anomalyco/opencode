@@ -715,6 +715,13 @@ pub(super) fn rest_trim_for(keep_sessions: Option<&[&str]>) -> Option<Vec<(u64, 
         m.keys().map(|k| (k.0, k.1.clone())).collect()
     }))
 }
+pub(super) fn forget_sessions(ids: &[String]) {
+    SESSIONS.with(|c| {
+        if let Ok(mut m) = c.try_borrow_mut() {
+            m.retain_and_shrink(|k, _| !ids.iter().any(|id| id == &k.1));
+        }
+    });
+}
 pub(super) fn cache_bytes(seen_rc: &mut std::collections::HashSet<usize>) -> usize {
     SESSIONS.with(|c| c.try_borrow().map_or(0, |m| m.table_bytes().saturating_add(m.iter().fold(0, |a, (k, s)| a.saturating_add(k.1.capacity()).saturating_add(super::tls::session_bytes(s, seen_rc))))))
 }

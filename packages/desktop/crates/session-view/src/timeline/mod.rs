@@ -33,7 +33,7 @@ pub use parts::*;
 pub use tail::*;
 pub use projection::{Projection, TurnMeta, poll as projection_poll, rows, wanted as projection_wanted};
 pub(crate) use row_height::{math_version_tracked, note_math_changed};
-pub(crate) use tls::rest_trim;
+pub(crate) use tls::{forget_sessions, rest_trim, retain_sessions};
 pub use tls::tls_cache_bytes;
 
 thread_local! {
@@ -266,6 +266,17 @@ pub(super) fn rest_turn_of(kept: &[(u64, String)]) {
         } else if g.1.capacity() > g.1.len().max(16).saturating_mul(2) {
             let len = g.1.len();
             g.1.shrink_to(len);
+        }
+    });
+}
+
+pub(super) fn forget_turn_of(ids: &[String]) {
+    TURN_OF.with(|c| {
+        let Ok(mut g) = c.try_borrow_mut() else { return };
+        if g.0.as_ref().is_some_and(|(sid, _, _)| ids.iter().any(|id| id == sid)) {
+            g.0 = None;
+            g.1.clear();
+            g.1.shrink_to_fit();
         }
     });
 }

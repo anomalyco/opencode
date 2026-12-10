@@ -404,6 +404,29 @@ impl SessionFiles {
         }
         false
     }
+
+    /// Whether this session holds any non-error decoded image not protected by `is_pinned`.
+    pub(crate) fn has_evictable_image(&self, is_pinned: impl Fn(&str) -> bool) -> bool {
+        self.images.iter().any(|(path, img)| !img.has_error() && !is_pinned(path))
+    }
+
+    /// Evicts all non-error decoded images not protected by `is_pinned` off the UI thread.
+    pub(crate) fn evict_hidden_images(&mut self, is_pinned: impl Fn(&str) -> bool) -> bool {
+        let victims: Vec<String> = self
+            .images
+            .iter()
+            .filter(|(path, img)| !img.has_error() && !is_pinned(path))
+            .map(|(path, _)| path.clone())
+            .collect();
+        let mut evicted = false;
+        for path in victims {
+            evicted |= self.evict_image(&path);
+        }
+        if evicted {
+            crate::shrink_if_empty(&mut self.images);
+        }
+        evicted
+    }
 }
 
 impl FilesPane {

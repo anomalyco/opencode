@@ -5,6 +5,7 @@
 #![forbid(unsafe_code)]
 
 mod cache_budget;
+mod sweep;
 pub mod code_paths;
 pub mod content;
 pub mod data;
@@ -40,6 +41,7 @@ use rune_kit::{FileNode, TreeModel};
 
 use data::build_workspace_tree;
 
+pub use sweep::{FilesSweepMode, hibernate_sessions, sweep_files};
 pub use code_paths::{
     CodePaths, PathCheck, check_code_paths, open_code_path, open_file_picker, reply_code_links,
 };

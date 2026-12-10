@@ -442,6 +442,7 @@ fn collect_plugins(app: &App, seen_bytes: &mut HashSet<usize>) -> PluginBreakdow
     if let Ok(sweep) = plugins.session_sweep.try_borrow() {
         host_caches = host_caches.saturating_add(sweep.estimated_bytes(seen_bytes));
     }
+    host_caches = host_caches.saturating_add(crate::plugin_host::ui::code_node::estimated_bytes());
     let mut plugin_images = 0usize;
     if let Ok(images) = plugins.shared.images.try_borrow() {
         host_caches = host_caches.saturating_add(images.estimated_bytes(seen_bytes));

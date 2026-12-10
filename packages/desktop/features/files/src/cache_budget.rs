@@ -31,7 +31,7 @@ pub(crate) const HIDDEN_DOC_BUDGET: usize = 16 * 1024 * 1024;
 
 /// Hidden docs at or above this size are evicted before small source files when enforcing
 /// [`HIDDEN_DOC_BUDGET`], so a single 20 MiB log does not evict dozens of 20 KiB `.rs` tabs.
-const LARGE_DOC_THRESHOLD: usize = 512 * 1024;
+pub(crate) const LARGE_DOC_THRESHOLD: usize = 512 * 1024;
 
 /// Kind of parsed preview dropped from a hidden tab whose raw `doc.text()` is still resident.
 /// Strictly mutually exclusive with `SessionFiles::tables` and `SessionFiles::html`.
@@ -60,6 +60,7 @@ impl FilesPane {
         let mut seen_packed: HashSet<usize> = HashSet::new();
         let mut seen_sets: HashSet<usize> = HashSet::new();
         let mut seen_dirs: HashSet<usize> = HashSet::new();
+        let mut seen_pdfs: HashSet<usize> = HashSet::new();
         let mut count_packed = |set: &std::sync::Arc<crate::path_index::PackedPaths>| -> usize {
             if !seen_packed.insert(std::sync::Arc::as_ptr(set) as usize) {
                 return 0;
@@ -83,6 +84,11 @@ impl FilesPane {
             }
             for (k, page) in &ws.html {
                 docs = docs.saturating_add(k.capacity()).saturating_add(page.estimated_bytes());
+            }
+            for (k, pdf) in &ws.pdfs {
+                docs = docs
+                    .saturating_add(k.capacity())
+                    .saturating_add(pdf.estimated_bytes(&mut seen_pdfs));
             }
             for (k, img) in &ws.images {
                 images = images.saturating_add(k.capacity()).saturating_add(img.decoded_bytes());
@@ -120,6 +126,7 @@ impl FilesPane {
                     || !ws.docs.is_empty()
                     || !ws.tables.is_empty()
                     || !ws.html.is_empty()
+                    || !ws.pdfs.is_empty()
                     || !ws.evicted_previews.is_empty()
                     || !ws.evicted_docs.is_empty()
             })
@@ -261,6 +268,21 @@ impl SessionFiles {
         crate::shrink_if_empty(&mut self.code_paths);
         crate::shrink_if_empty(&mut self.doc_last_used);
         true
+    }
+
+    /// Drops an unmounted `tab_opened` PDF's buffered bytes and binary placeholder doc, recording
+    /// `path` in `evicted_docs` so reopening the tab reloads it lazily from the live server.
+    pub(crate) fn evict_pdf(&mut self, path: &str) -> Option<std::sync::Arc<[u8]>> {
+        let pdf = self.pdfs.remove(path)?;
+        if let Some(mut doc) = self.docs.remove(path) {
+            doc.release_buffers_off_ui();
+        }
+        self.doc_last_used.remove(path);
+        self.evicted_docs.insert(path.to_owned());
+        shrink_map_slack(&mut self.docs);
+        crate::shrink_if_empty(&mut self.pdfs);
+        crate::shrink_if_empty(&mut self.doc_last_used);
+        pdf.bytes
     }
 }
 

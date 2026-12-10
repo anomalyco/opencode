@@ -22,6 +22,7 @@ use rune_kit::Markdown;
 use rune_kit::markdown::Case;
 use serde_json::Value;
 
+pub use cache::{has_trimmable_cache, rest_trim_cache};
 pub use index::MIN_VIRTUAL_BLOCKS;
 
 use super::links::slug;

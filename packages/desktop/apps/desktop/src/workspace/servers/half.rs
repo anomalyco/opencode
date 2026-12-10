@@ -124,7 +124,11 @@ impl Half {
         Tracked::touch(&self.request_reads);
         Tracked::touch(&self.used);
         Tracked::touch(&self.closed);
-        Tracked::touch(&self.pickers);
+        if Tracked::untracked(&self.pickers).has_inactive_lru() {
+            self.pickers.clear_inactive_lru();
+        } else {
+            Tracked::touch(&self.pickers);
+        }
         Tracked::touch(&self.branches);
         #[cfg(not(target_arch = "wasm32"))]
         bump_half_rpc_ver();

@@ -641,6 +641,20 @@ pub(super) fn viewable_rest_trim(keep_sessions: Option<&[&str]>) {
     });
 }
 
+pub(super) fn forget_viewable_sessions(ids: &[String]) {
+    if ids.is_empty() {
+        return;
+    }
+    VIEWABLE.with(|cell| {
+        let Ok(mut c) = cell.try_borrow_mut() else { return };
+        let before = c.len();
+        c.retain(|((_, sid), _, _)| !ids.iter().any(|id| id == sid));
+        if c.len() < before {
+            c.shrink_to_fit();
+        }
+    });
+}
+
 pub(super) fn viewable_cache_bytes() -> usize {
     VIEWABLE.with(|cell| {
         cell.try_borrow().map_or(0, |v| {

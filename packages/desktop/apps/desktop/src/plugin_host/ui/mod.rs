@@ -1,7 +1,7 @@
 //! Plugin UI: PsychoScript surfaces, host nodes, editors, panels, widgets, and settings view.
 
 mod code_field;
-mod code_node;
+pub(crate) mod code_node;
 pub(crate) mod dnd;
 pub(crate) mod editors;
 pub(crate) mod inspector;

@@ -124,6 +124,21 @@ impl<K, V> Default for ParsedLru<K, V> {
     }
 }
 
+impl<K, V> ParsedLru<K, V> {
+    fn is_empty(&self) -> bool {
+        self.entries.is_empty() && self.entries.capacity() == 0
+    }
+
+    fn clear_and_shrink(&mut self) -> bool {
+        if self.is_empty() {
+            return false;
+        }
+        self.entries.clear();
+        self.entries.shrink_to_fit();
+        true
+    }
+}
+
 impl<K: Copy + Eq, V> ParsedLru<K, V> {
     fn contains(&self, key: K) -> bool {
         self.entries.iter().any(|e| e.key == key)
@@ -257,6 +272,25 @@ impl PickerCatalog {
         Arc::make_mut(&mut arc).provider_order = order.into_boxed_slice();
         self.set_providers_arc(arc);
         self.cache.active_providers = 0;
+    }
+
+    /// Whether this catalog retains any inactive per-server LRU entries or spare capacity.
+    pub fn has_inactive_lru(&self) -> bool {
+        !self.cache.providers.is_empty()
+            || !self.cache.config.is_empty()
+            || !self.cache.models.is_empty()
+            || !self.cache.agents.is_empty()
+    }
+
+    /// Clears inactive per-server parsed picker LRU slots and shrinks their backing vectors,
+    /// leaving the active `providers`/`configured`/`models`/`agents` `Arc` views untouched.
+    pub fn clear_inactive_lru(&mut self) -> bool {
+        let mut cleared = false;
+        cleared |= self.cache.providers.clear_and_shrink();
+        cleared |= self.cache.config.clear_and_shrink();
+        cleared |= self.cache.models.clear_and_shrink();
+        cleared |= self.cache.agents.clear_and_shrink();
+        cleared
     }
 
     /// Approximate heap bytes owned by this server's active picker catalog and cached LRU slices,

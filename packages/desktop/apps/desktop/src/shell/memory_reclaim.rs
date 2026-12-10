@@ -5,6 +5,7 @@
 mod keep;
 mod maintenance;
 mod sweep;
+mod trim;
 
 use std::collections::HashSet;
 
@@ -521,6 +522,12 @@ pub(crate) fn on_tab_closed(s: &mut App, server: &ServerKey, id: &str, was_shown
         crate::restore::clear_boot_preview(s, server, &id);
     }
     // Drop server-agnostic per-window slots only for sessions not open under another server key.
+    let other_all_shown = if !other_unreported && !dropped_ids.is_empty() {
+        windows::other_windows_all_shown(&s.window.id)
+    } else {
+        Vec::new()
+    };
+    let mut forget_tls = Vec::new();
     for sid in &dropped_ids {
         let open_elsewhere = s.tabs.iter().any(|t| !t.is_draft() && t.id == *sid)
             || matches!(&*s.route, Route::Session { id: rid, .. } if rid == sid)
@@ -532,6 +539,12 @@ pub(crate) fn on_tab_closed(s: &mut App, server: &ServerKey, id: &str, was_shown
         forget_files_session_all(s, sid);
         s.turn_diffs.forget(sid);
         crate::panels::width::forget_session_compact(s, sid);
+        if !other_unreported && !other_all_shown.iter().any(|r| r == sid) {
+            forget_tls.push(sid.clone());
+        }
+    }
+    if !forget_tls.is_empty() {
+        session_view::forget_sessions(&forget_tls);
     }
     if !other_unreported && !dropped_ids.is_empty() {
         retain_global_user_messages(s);
@@ -591,10 +604,12 @@ fn sweep_all(s: &mut App, mode: SweepMode, input_waiting: bool) {
         s.kernel.slots.get_mut(&files::FILES).retain_reply_links(|id| acc.kept_ids.contains(id));
         for id in &files_gone { forget_files_session_all(s, id); }
     }
+    trim::prune_files(s, mode);
     if full_rest || acc.removed_any {
         s.turn_diffs.retain(&|id| acc.kept_ids.contains(id));
         s.timeline_fx.ends.retain_bounded(&|id| acc.kept_ids.contains(id), 50);
     }
+    trim::trim_turn_diffs(s, mode);
     opencode_code_view::sweep_syntax_pool(full_rest);
     run_user_retain(s, acc.transcript_hashes, acc.removed_any, full_rest, other_unreported, input_waiting);
     // Keep `diagram.rest()` / `MATH.rest()` gated on empty tabs until Files markdown preview,
@@ -651,7 +666,7 @@ fn sweep_current_server(
             s.pages.rest_with(&keep_id, !is_initial);
             s.context_windows.retain(active_server.as_str(), &keep_id);
         } else { Tracked::untracked(&s.pages).trim_active(&keep_id, !is_initial); }
-        if !is_initial {
+        if !is_initial || matches!(mode, SweepMode::Maintenance | SweepMode::FullRest) {
             let mut keep_dirs: Vec<&str> = Vec::new();
             for t in tabs {
                 if t.server == active_server && !t.directory.is_empty() && !keep_dirs.contains(&t.directory.as_str()) {
@@ -663,10 +678,25 @@ fn sweep_current_server(
             if !default_dir.is_empty() && !keep_dirs.contains(&default_dir) {
                 keep_dirs.push(default_dir);
             }
+            if is_initial
+                && let Route::Session { server, id } = route
+                && *server == active_server
+                && let Some(dir) = Tracked::untracked(&s.sessions)
+                    .iter()
+                    .find(|sess| sess.id.as_str() == id.as_str())
+                    .map(|sess| sess.directory.as_str())
+                    .filter(|d| !d.is_empty())
+                && !keep_dirs.contains(&dir)
+            {
+                keep_dirs.push(dir);
+            }
             let _ = s.jobs.server.picker_reads.trim_parked(&keep_dirs);
         }
         (any_tab_here, route_here, draft_route_here, gone)
     };
+    if !is_initial && Tracked::untracked(&s.composer_ext.pickers.catalog).has_inactive_lru() {
+        s.composer_ext.pickers.catalog.clear_inactive_lru();
+    }
     acc.removed_any |= !gone.is_empty();
     let dropped_transcripts: Vec<_> = gone.iter().filter_map(|id| s.transcript_edits.remove(&mut s.transcripts, id)).collect();
     offload_transcripts(dropped_transcripts);
