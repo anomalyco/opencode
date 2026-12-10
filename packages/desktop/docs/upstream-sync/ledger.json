@@ -5,7 +5,7 @@
   "upstream_head": "9f3a85d5eea6517f4e634681b7b46988021c58d8",
   "upstream_pre_window_base": "3751be8138ebcf33343eb3f3d011b32fc814103c",
   "rune_desktop_repo": "anomalyco/opencode-rune",
-  "rune_desktop_head": "ad633dadac",
+  "rune_desktop_head": "6a441f4641",
   "post_1114_commit_count": 1762,
   "post_1114_in_ledger": 542,
   "post_1114_skipped": 1220,
@@ -15411,7 +15411,7 @@
       "size": "XS",
       "status": "not applicable",
       "rune_files": [],
-      "status_evidence": "Firefox CSS/DOM retained-display-list repaint workaround in SolidJS/Kobalte dialog portal markup (packages/ui/src/context/dialog.tsx), dialog stylesheet (packages/ui/src/overlays/dialog/dialog.css), and Playwright CSS assertion (packages/app/component-tests/dialog-popups.spec.ts) only. Rune native desktop has no DOM, CSS position: fixed layers, Kobalte portals, or Firefox compositor; dialogs and scrims render directly in Rune's native overlay stack (apps/desktop/src/shell/overlays.rs, crates/opencode-kernel/src/overlay/, crates/opencode-ui/src/{dialog.rs,popover/mod.rs,widgets.rs}).",
+      "status_evidence": "[verified-hunks] Firefox CSS/DOM retained-display-list repaint workaround only: wraps Kobalte.Overlay and [data-dialog-layer] in one position: fixed [data-dialog-portal] container and removes per-layer z-index/fixed positioning in packages/ui/src/context/dialog.tsx:197-235, switches [data-component=\"dialog-overlay\"] and [data-dialog-layer] > [data-component=\"dialog-v2\"] to position: absolute in packages/ui/src/overlays/dialog/dialog.css:3-12, and adds a Playwright CSS/backdrop-dismiss assertion in packages/app/component-tests/dialog-popups.spec.ts:51-62. Rune desktop has no DOM, Kobalte portals, or CSS position: fixed sibling dialog/scrim layers (zero matches for data-dialog-portal, data-dialog-layer, data-dialog-backdrop, dialog-overlay, or dialog-v2 across apps/, crates/, features/, plugins/): desktop overlay stacking layers are declared in apps/desktop/src/shell/overlays.rs:35-74 and rendered natively in apps/desktop/src/shell/view/mod.rs:170-171 via OverlayDispatcher::render_all (crates/opencode-kernel/src/overlay/dispatcher.rs:517-530) and portal::host_layers (crates/opencode-ui/src/portal.rs:29-43); modal dialogs and scrims render as native Rune elements in crates/opencode-ui/src/widgets.rs:123-156 with transitions in crates/opencode-ui/src/dialog.rs:70-77, and narrow sheets render via crates/opencode-ui/src/sheet.rs:20-60. In the wasm32 web target (apps/web/src/lib.rs:1-16, apps/web/src/web.rs:1-22), all app dialogs render inside Rune's canvas; the sole HTML role=\"dialog\" shell card (#stay in apps/web/index.html:40,70-74,314-346) has no backdrop sibling (#status is removed at line 315 before #stay shows, and #notice only shows after #stay is removed). Independently verified against dev 6a441f4641.",
       "depends_on": "none",
       "risks": "none",
       "workstream": "N/A"
