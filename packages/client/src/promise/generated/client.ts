@@ -391,6 +391,8 @@ import type {
   WebsearchQueryOutput,
   ExperimentalUsageLimitsInput,
   ExperimentalUsageLimitsOutput,
+  ExperimentalUsageAccountsInput,
+  ExperimentalUsageAccountsOutput,
   ExperimentalFlagGetInput,
   ExperimentalFlagGetOutput,
   ConfigGetInput,
@@ -2332,6 +2334,18 @@ export function make(options: ClientOptions) {
               query: { location: input?.["location"] },
               successStatus: 200,
               declaredStatuses: [400, 401, 404, 503],
+              empty: false,
+            },
+            requestOptions,
+          ),
+        accounts: (input?: ExperimentalUsageAccountsInput, requestOptions?: RequestOptions) =>
+          request<ExperimentalUsageAccountsOutput>(
+            {
+              method: "GET",
+              path: `/api/experimental/usage/accounts`,
+              query: { location: input?.["location"] },
+              successStatus: 200,
+              declaredStatuses: [400, 401, 404],
               empty: false,
             },
             requestOptions,

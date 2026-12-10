@@ -116,8 +116,25 @@ export const useComposerCommands = (input: { model?: ModelSelection } = {}) => {
   }
 
   const viewUsage = async () => {
-    const { DialogUsage } = await import("@/usage/dialog")
     const current = model.current()
+
+    // Behind usage_accounts, every provider's usage: the server lists none while the flag is off.
+    const accounts = await data.location.usage.accounts
+      .sync(workspace().ref)
+      .then(() => data.location.usage.accounts.list(workspace().ref) ?? [])
+      .catch(() => [])
+
+    if (accounts.length > 0) {
+      const { DialogUsageAccounts } = await import("@/usage/accounts-dialog")
+
+      void dialog.show(() => (
+        <DialogUsageAccounts location={workspace().ref} providerID={current?.provider.id} onSwitchModel={chooseModel} />
+      ))
+
+      return
+    }
+
+    const { DialogUsage } = await import("@/usage/dialog")
 
     // Console refuses with 402 only when the workspace can't pay, which the dialog explains.
     const last = params.id

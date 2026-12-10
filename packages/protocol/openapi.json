@@ -19166,6 +19166,97 @@
         "summary": "Get usage limits"
       }
     },
+    "/api/experimental/usage/accounts": {
+      "get": {
+        "tags": ["usage"],
+        "operationId": "experimental.usage.accounts",
+        "parameters": [
+          {
+            "name": "location",
+            "in": "query",
+            "schema": {
+              "type": "object",
+              "properties": {
+                "directory": {
+                  "anyOf": [
+                    {
+                      "type": "string"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ],
+                  "description": "Absolute path of the directory."
+                }
+              },
+              "additionalProperties": false
+            },
+            "required": false,
+            "style": "deepObject",
+            "explode": true,
+            "description": "Location to run the request in, sent as location[directory]. Omit to use the server's default location."
+          }
+        ],
+        "security": [],
+        "responses": {
+          "200": {
+            "description": "Success",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "location": {
+                      "$ref": "#/components/schemas/Location.PublicRef"
+                    },
+                    "data": {
+                      "type": "array",
+                      "items": {
+                        "$ref": "#/components/schemas/UsageLimits.Account"
+                      }
+                    }
+                  },
+                  "required": ["location", "data"],
+                  "additionalProperties": false
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "InvalidRequestError",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/InvalidRequestErrorEncoded"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "UnauthorizedError",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/UnauthorizedErrorEncoded"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "LocationNotFoundError",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/LocationNotFoundErrorEncoded"
+                }
+              }
+            }
+          }
+        },
+        "description": "Experimental: may change without compatibility guarantees. Return the usage and limits every provider reports for the account the location is signed in with: OpenCode Go, OpenCode Console budgets and providers such as LiteLLM. Empty unless the usage_accounts flag is on.",
+        "summary": "List usage accounts"
+      }
+    },
     "/api/experimental/flag": {
       "get": {
         "tags": ["flag"],
@@ -21313,6 +21404,9 @@
                 "type": "boolean"
               },
               "sidebar_multi_select": {
+                "type": "boolean"
+              },
+              "usage_accounts": {
                 "type": "boolean"
               },
               "env_secrets": {
@@ -31224,6 +31318,101 @@
         "required": ["_tag", "providerID", "modelID", "capability", "message"],
         "additionalProperties": false
       },
+      "UsageLimits.Account": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "providers": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Provider.ID"
+            }
+          },
+          "name": {
+            "type": "string"
+          },
+          "label": {
+            "type": "string"
+          },
+          "balance": {
+            "$ref": "#/components/schemas/Money.USD"
+          },
+          "url": {
+            "type": "string"
+          },
+          "limits": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/UsageLimits.Limit"
+            }
+          },
+          "checkedAt": {
+            "type": "number",
+            "description": "Milliseconds since the Unix epoch"
+          }
+        },
+        "required": ["id", "providers", "name", "limits", "checkedAt"],
+        "additionalProperties": false
+      },
+      "UsageLimits.Amount": {
+        "anyOf": [
+          {
+            "type": "object",
+            "properties": {
+              "kind": {
+                "type": "string",
+                "enum": ["percent"]
+              },
+              "percent": {
+                "type": "number",
+                "minimum": 0,
+                "maximum": 100
+              }
+            },
+            "required": ["kind", "percent"],
+            "additionalProperties": false
+          },
+          {
+            "type": "object",
+            "properties": {
+              "kind": {
+                "type": "string",
+                "enum": ["money"]
+              },
+              "spent": {
+                "$ref": "#/components/schemas/Money.USD"
+              },
+              "limit": {
+                "$ref": "#/components/schemas/Money.USD"
+              }
+            },
+            "required": ["kind", "spent"],
+            "additionalProperties": false
+          },
+          {
+            "type": "object",
+            "properties": {
+              "kind": {
+                "type": "string",
+                "enum": ["count"]
+              },
+              "used": {
+                "type": "number"
+              },
+              "limit": {
+                "type": "number"
+              },
+              "unit": {
+                "type": "string"
+              }
+            },
+            "required": ["kind", "used", "limit", "unit"],
+            "additionalProperties": false
+          }
+        ]
+      },
       "UsageLimits.Budget": {
         "type": "object",
         "properties": {
@@ -31354,6 +31543,71 @@
           }
         },
         "required": ["workspace", "budgets"],
+        "additionalProperties": false
+      },
+      "UsageLimits.Limit": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "scope": {
+            "type": "string",
+            "enum": ["you", "shared"]
+          },
+          "sharedWith": {
+            "type": "string"
+          },
+          "amount": {
+            "$ref": "#/components/schemas/UsageLimits.Amount"
+          },
+          "limited": {
+            "type": "boolean"
+          },
+          "warning": {
+            "type": "boolean"
+          },
+          "window": {
+            "type": "number",
+            "description": "Milliseconds"
+          },
+          "resetsAt": {
+            "type": "number",
+            "description": "Milliseconds since the Unix epoch"
+          },
+          "setBy": {
+            "type": "string"
+          },
+          "providers": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Provider.ID"
+            }
+          },
+          "models": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "providerID": {
+                  "$ref": "#/components/schemas/Provider.ID"
+                },
+                "modelID": {
+                  "type": "string"
+                },
+                "name": {
+                  "type": "string"
+                }
+              },
+              "required": ["providerID", "modelID", "name"],
+              "additionalProperties": false
+            }
+          }
+        },
+        "required": ["id", "name", "scope", "amount", "limited"],
         "additionalProperties": false
       },
       "UsageLimits.Meter": {

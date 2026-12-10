@@ -14,6 +14,7 @@ import {
   lazy,
   on,
   onCleanup,
+  onMount,
   untrack,
 } from "solid-js"
 import { createStore } from "solid-js/store"
@@ -70,6 +71,9 @@ import { providerAccounts } from "@/settings/providers/accounts"
 import { useProviderAccountActions } from "@/settings/providers/account-actions"
 import { accountSection, pickerSections, signInAccounts, splitFreeModels, type PickerSection } from "./picker-sections"
 import { WorkspaceHeader } from "./picker-header"
+import { AccountMeter } from "@/usage/account-meter"
+import { providerLimits } from "@/usage/accounts"
+import { DialogUsageAccounts } from "@/usage/accounts-dialog"
 import "@/settings/settings.css"
 import "@/shell/commands/dialog.css"
 import "./select-dialog.css"
@@ -603,6 +607,12 @@ export function DialogSelectModel(props: { provider?: string; model?: ModelState
 
   // Loaded with the budgets above. Only a workspace the member subscribes to Go in has an allowance.
   const goUsage = () => data.location.usage.limits(location().ref)?.go
+  // Every provider's reported usage, behind the usage_accounts flag: the server answers none while it is off.
+  const usageAccounts = () => data.location.usage.accounts.list(location().ref)
+  onMount(() => {
+    data.location.usage.accounts.invalidate(location().ref)
+    void data.location.usage.accounts.sync(location().ref).catch(() => undefined)
+  })
 
   // `navigated`: the arrows have moved through the results since the query last changed.
   const [query, setQuery] = createStore({ search: "", navigated: false })
@@ -1231,6 +1241,27 @@ export function DialogSelectModel(props: { provider?: string; model?: ModelState
                       <span class="min-w-0 truncate">
                         {row.list ? language.t(listTitles[row.list]) : row.item.provider.name}
                       </span>
+                      <Show
+                        when={
+                          !row.list &&
+                          !(row.item.provider.id === "opencode-go" && goUsage()) &&
+                          providerLimits(usageAccounts(), row.item.provider.id)
+                        }
+                      >
+                        {(limits) => (
+                          <span class="ms-auto flex min-w-0 ps-2">
+                            <AccountMeter
+                              title={row.item.provider.name}
+                              limits={limits()}
+                              onViewAll={() =>
+                                void dialog.show(() => (
+                                  <DialogUsageAccounts location={location().ref} providerID={row.item.provider.id} />
+                                ))
+                              }
+                            />
+                          </span>
+                        )}
+                      </Show>
                     </span>
                   }
                 >

@@ -22,6 +22,21 @@ export const UsageGroup = HttpApiGroup.make("server.usage")
         }),
       ),
   )
+  .add(
+    HttpApiEndpoint.get("usage.accounts", "/api/experimental/usage/accounts", {
+      query: LocationQuery,
+      success: Location.response(Schema.Array(UsageLimits.Account)),
+    })
+      .annotateMerge(locationQueryOpenApi)
+      .annotateMerge(
+        OpenApi.annotations({
+          identifier: "experimental.usage.accounts",
+          summary: "List usage accounts",
+          description:
+            "Experimental: may change without compatibility guarantees. Return the usage and limits every provider reports for the account the location is signed in with: OpenCode Go, OpenCode Console budgets and providers such as LiteLLM. Empty unless the usage_accounts flag is on.",
+        }),
+      ),
+  )
   .annotateMerge(
     OpenApi.annotations({
       title: "usage",

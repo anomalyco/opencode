@@ -100,6 +100,7 @@ import { useWorkingDirectoryActions } from "../../ui/working-directory-actions"
 import { truncateFilePath } from "../../ui/file-path"
 import { PromptMetadataRow } from "./metadata"
 import { limitLabel, useUsageLimits } from "../usage"
+import { promptLimitLabel, providerLimits } from "../usage-accounts"
 
 export type PromptProps = {
   sessionID?: string
@@ -1757,13 +1758,16 @@ export function Prompt(props: PromptProps) {
   createEffect(() => {
     const selected = local.model.current()
     if (selected && limits.served(selected.providerID) && limits.info() === undefined) limits.load()
+    if (limits.accounts() === undefined) limits.loadAccounts()
   })
   const limit = createMemo(() => {
     const selected = local.model.current()
     const model = limits
       .models()
       .find((item) => item.providerID === selected?.providerID && item.id === selected?.modelID)
-    return model ? limitLabel(limits.usage(model), model) : undefined
+    const console = model ? limitLabel(limits.usage(model), model) : undefined
+    // Any other provider that reports its limits, once one of them runs low.
+    return console ?? (selected ? promptLimitLabel(providerLimits(limits.accounts(), selected.providerID)) : undefined)
   })
   const highlight = createMemo(() => {
     if (muted()) return theme.border.base

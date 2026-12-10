@@ -133,6 +133,7 @@ import { VcsGitPlugin } from "./vcs/git.js"
 import { VerbosityPlugin } from "./verbosity.js"
 import { WarmingPlugin } from "./warming.js"
 import { WellKnownPlugin } from "../wellknown/plugin.js"
+import { UsageAccounts } from "../usage-accounts.js"
 
 const nodes = [
   Agent.node,
@@ -180,6 +181,7 @@ const nodes = [
   Form.node,
   Reference.node,
   WebSearch.node,
+  UsageAccounts.node,
   Ripgrep.node,
   RipgrepBinary.node,
   Automation.node,

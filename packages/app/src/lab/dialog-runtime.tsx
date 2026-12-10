@@ -1,4 +1,4 @@
-import type { IntegrationInfo, PluginInfo, UsageLimitsInfo } from "@opencode/client/promise"
+import type { IntegrationInfo, PluginInfo, UsageLimitsAccount, UsageLimitsInfo } from "@opencode/client/promise"
 import { QueryClient, QueryClientProvider } from "@tanstack/solid-query"
 import type { ParentProps } from "solid-js"
 import { LocalProvider } from "@/providers/models/selection"
@@ -507,6 +507,7 @@ type DialogLabRuntimeOptions = {
   integrations?: IntegrationInfo[]
   /** The Console usage limits the location reports; signed out (`null`) by default. */
   usageLimits?: UsageLimitsInfo | null
+  usageAccounts?: UsageLimitsAccount[]
 }
 
 const REDIRECT_PASTE = ["openai", "gitlab", "snowflake-cortex", "google-ai-plan"]
@@ -536,6 +537,7 @@ const labPlugins: PluginInfo[] = [
 export function createLabFetch(
   overrides: IntegrationInfo[] = [],
   usageLimits: UsageLimitsInfo | null = null,
+  usageAccounts: UsageLimitsAccount[] = [],
 ): typeof fetch {
   const integrations = [
     ...overrides,
@@ -553,8 +555,7 @@ export function createLabFetch(
       return errorResponse("UnauthorizedError", "Authentication required", 401)
     }
 
-    const directory =
-      url.searchParams.get("location[directory]") ?? url.searchParams.get("directory") ?? LAB_DIRECTORY
+    const directory = url.searchParams.get("location[directory]") ?? url.searchParams.get("directory") ?? LAB_DIRECTORY
 
     const location = locationEnvelope(directory)
 
@@ -724,6 +725,10 @@ export function createLabFetch(
       return jsonResponse({ location, data: usageLimits })
     }
 
+    if (pathname === "/api/experimental/usage/accounts") {
+      return jsonResponse({ location, data: usageAccounts })
+    }
+
     if (pathname === "/api/agent") {
       return jsonResponse({
         location,
@@ -813,7 +818,7 @@ export function DialogLabRuntime(props: ParentProps<DialogLabRuntimeOptions>) {
     restart: async () => {},
     notify: async () => {},
     storage: createMemoryStorage(),
-    fetch: createLabFetch(props.integrations, props.usageLimits),
+    fetch: createLabFetch(props.integrations, props.usageLimits, props.usageAccounts),
   }
 
   const client = new QueryClient({

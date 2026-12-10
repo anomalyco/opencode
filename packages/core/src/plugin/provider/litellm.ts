@@ -19,9 +19,11 @@ import { OauthCallbackPage } from "../../oauth/page.js"
 import { OauthRedirect } from "../../oauth/redirect.js"
 import { Provider } from "../../provider.js"
 import { SharedCache } from "../../shared-cache.js"
+import { UsageAccounts } from "../../usage-accounts.js"
 import { Variant } from "../../variant.js"
 import type { PluginInternal } from "../internal.js"
 import { foldSettings } from "./configured.js"
+import { LiteLLMUsage } from "./litellm-usage.js"
 import { ProviderRefresh } from "./refresh.js"
 
 const providerID = Provider.ID.make("litellm")
@@ -169,6 +171,7 @@ export const LiteLLMPlugin = define({
     const identities = yield* Identity.Service
     const flags = yield* Flag.Service
     const cache = yield* SharedCache.Service
+    const usage = yield* UsageAccounts.Service
     const client = yield* HttpClient.HttpClient
     const http = HttpClient.filterStatusOk(client)
     const readConfigured = Effect.fnUntraced(function* () {
@@ -246,6 +249,26 @@ export const LiteLLMPlugin = define({
       editor.method.update({ integrationID, method: { type: "env", names: keyEnv } })
     })
 
+    // The credential chat requests use: a named identity's token, else the active connection's key or sign-in.
+    const credentialFor = (
+      identity: string | undefined,
+      connection: Parameters<typeof ctx.integration.connection.resolve>[0] | undefined,
+    ) =>
+      identity
+        ? identities.token(identity).pipe(Effect.map((token) => Credential.Key.make({ type: "key", key: token })))
+        : connection
+          ? ctx.integration.connection.resolve(connection)
+          : Effect.succeed(undefined)
+    // Config overlays the provider's settings after this plugin, so it also wins for discovery.
+    const rootFor = (credential: Credential.Value | undefined) =>
+      resolveRoot(
+        configured.settings?.baseURL ??
+          credential?.metadata?.baseURL ??
+          baseURLEnv.map((name) => process.env[name]).find(Boolean),
+      )
+    const apiKeyFor = (credential: Credential.Value | undefined, fallback: string | undefined) =>
+      credential?.type === "key" ? credential.key : credential?.type === "oauth" ? credential.access : fallback
+
     const discovered = yield* ProviderRefresh.start({
       integrationID,
       initial: undefined as
@@ -260,14 +283,7 @@ export const LiteLLMPlugin = define({
         const request = yield* requestAuth()
         // A provider that names an identity sends that identity's token instead, as chat does.
         const named = request.identity
-        const resolved = named
-          ? yield* identities.token(named).pipe(
-              Effect.map((token) => Credential.Key.make({ type: "key", key: token })),
-              Effect.result,
-            )
-          : connection
-            ? yield* ctx.integration.connection.resolve(connection).pipe(Effect.result)
-            : Result.succeed(undefined)
+        const resolved = yield* credentialFor(named, connection).pipe(Effect.result)
         const refused =
           Result.isFailure(resolved) &&
           resolved.failure instanceof Integration.AuthorizationError &&
@@ -292,19 +308,9 @@ export const LiteLLMPlugin = define({
         const headers = yield* identities.headers(request.headers).pipe(Effect.result)
         if (Result.isFailure(resolved) || Result.isFailure(headers)) return { connection, value: current, poll: true }
         const credential = resolved.success
-        // Config overlays the provider's settings after this plugin, so it also wins for discovery.
-        const root = resolveRoot(
-          configured.settings?.baseURL ??
-            credential?.metadata?.baseURL ??
-            baseURLEnv.map((name) => process.env[name]).find(Boolean),
-        )
+        const root = rootFor(credential)
         if (!root) return { connection, value: undefined, poll: false }
-        const apiKey =
-          credential?.type === "key"
-            ? credential.key
-            : credential?.type === "oauth"
-              ? credential.access
-              : request.apiKey
+        const apiKey = apiKeyFor(credential, request.apiKey)
         // A sign-in's or identity's token changes on every renewal, but the user it names stays the same.
         const secret = named ? `identity:${named}` : credential?.type === "oauth" ? "sign-in" : fingerprint(apiKey)
         const key = `litellm:${IntegrationConnection.key(connection) ?? "settings"}:${secret}:${fingerprint(JSON.stringify(request.headers))}:${root}`
@@ -356,6 +362,30 @@ export const LiteLLMPlugin = define({
       ),
       Stream.runForEach(() => discovered.refresh),
       Effect.forkScoped({ startImmediately: true }),
+    )
+
+    // Only once the proxy served models: the key that lists them is the one whose spend and budgets these read.
+    yield* usage.transform((editor) =>
+      editor.add({
+        id: providerID,
+        read: Effect.fnUntraced(function* () {
+          if (!discovered.current) return []
+          const request = yield* requestAuth()
+          const credential = yield* credentialFor(
+            request.identity,
+            yield* ctx.integration.connection.active(integrationID),
+          )
+          const root = rootFor(credential)
+          if (!root) return []
+          const headers = yield* identities.headers(request.headers)
+          return yield* LiteLLMUsage.read(
+            client,
+            root,
+            { apiKey: apiKeyFor(credential, request.apiKey), headers: headers ?? {} },
+            ctx.app,
+          )
+        }),
+      }),
     )
 
     yield* ctx.provider.transform((providers) => {

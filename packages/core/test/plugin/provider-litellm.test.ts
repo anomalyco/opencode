@@ -10,6 +10,7 @@ import { Plugin } from "@opencode/core/plugin"
 import { PluginHost } from "@opencode/core/plugin/host"
 import { LiteLLMPlugin } from "@opencode/core/plugin/provider/litellm"
 import { Provider } from "@opencode/core/provider"
+import { UsageAccounts } from "@opencode/core/usage-accounts"
 import { Document, Info } from "@opencode/schema/config"
 import { describe, expect } from "bun:test"
 import { Clock, Effect, Schema } from "effect"
@@ -49,6 +50,10 @@ const proxy = Effect.acquireRelease(
       generation: 0,
       live: { access: "", refresh: "" },
       requests: [] as { readonly path: string; readonly headers: Headers }[],
+      // What the key reads about its own spend and budgets; a member may be refused their user's info.
+      key: { info: { spend: 0 } } as unknown,
+      user: undefined as unknown,
+      team: { team_info: { team_alias: "Payments" } } as unknown,
       refreshes: [] as Record<string, string>[],
       revoked: [] as Record<string, string>[],
     }
@@ -114,7 +119,10 @@ const proxy = Effect.acquireRelease(
           return Response.json({})
         }
         if (!authorized) return Response.json({ error: { message: "No api key passed in." } }, { status: 401 })
-        if (url.pathname === "/team/info") return Response.json({ team_info: { team_alias: "Payments" } })
+        if (url.pathname === "/team/info") return Response.json(state.team)
+        if (url.pathname === "/key/info") return Response.json(state.key)
+        if (url.pathname === "/user/info")
+          return state.user ? Response.json(state.user) : Response.json({ detail: "Not allowed" }, { status: 403 })
         if (url.pathname === "/v1/model/info") return Response.json(state.info)
         if (url.pathname === "/v1/models") return Response.json(captured.models)
         return new Response(null, { status: 404 })
@@ -126,12 +134,15 @@ const proxy = Effect.acquireRelease(
 )
 
 // The flag is off outside local and dev builds, so each test turns it on the way a user would.
-const configure = Effect.fn(function* (providers?: unknown, flag = true) {
+const configure = Effect.fn(function* (providers?: unknown, flag = true, usage = false) {
   const config = yield* Config.Test
   yield* config.setEntries([
     new Document({
       type: "document",
-      info: decode({ experimental: { litellm: flag }, ...(providers ? { providers } : {}) }),
+      info: decode({
+        experimental: { litellm: flag, ...(usage ? { usage_accounts: true } : {}) },
+        ...(providers ? { providers } : {}),
+      }),
     }),
   ])
 })
@@ -490,6 +501,132 @@ describe("LiteLLMPlugin", () => {
             "LiteLLM refused to renew your sign-in (the user is no longer a member of the team this grant was issued for). Sign in with LiteLLM again.",
         })
         expect(yield* modelIDs).toEqual(["bare-custom", "claude-sonnet", "stub-chat"])
+      }),
+    ),
+  )
+
+  it.effect("reports the key's, its user's and its team's spend and budgets behind usage_accounts", () =>
+    withEnv(unset, () =>
+      Effect.gen(function* () {
+        const litellm = yield* proxy
+        const usage = yield* UsageAccounts.Service
+        litellm.state.key = {
+          key: "88dc28d0f030c55ed4ab77ed8faf098196cb1c05df778539800c9f1243fe6b4b",
+          info: {
+            spend: 12.4,
+            max_budget: 50,
+            // LiteLLM keeps a key's soft budget in its linked budget row.
+            litellm_budget_table: { soft_budget: 10, max_budget: null },
+            budget_reset_at: "2026-12-31T00:00:00Z",
+            key_alias: null,
+            user_id: "alice@company.example",
+            team_id: "team-payments",
+            model_max_budget: { "claude-sonnet": { budget_limit: 20, time_period: "30d" } },
+            model_spend: { "claude-sonnet": 4.5 },
+          },
+        }
+        litellm.state.user = {
+          user_id: "alice@company.example",
+          user_info: { spend: 88, max_budget: 200, user_email: "alice@company.example" },
+        }
+        litellm.state.team = {
+          team_id: "team-payments",
+          team_info: { team_alias: "Payments", spend: 450, max_budget: 500, soft_budget: 400 },
+        }
+        yield* configure({ litellm: { settings: { baseURL: litellm.origin, apiKey: "sk-key" } } }, true, true)
+        yield* install()
+        yield* discoveredModel("claude-sonnet")
+
+        expect<unknown>(yield* usage.list()).toEqual([
+          {
+            id: "litellm",
+            providers: ["litellm"],
+            name: "LiteLLM",
+            label: "alice@company.example · Payments",
+            url: `${litellm.origin}/ui`,
+            checkedAt: expect.any(Number),
+            limits: [
+              {
+                id: "key",
+                name: "This key",
+                scope: "you",
+                amount: { kind: "money", spent: 12.4, limit: 50 },
+                limited: false,
+                warning: true,
+                resetsAt: Date.parse("2026-12-31T00:00:00Z"),
+              },
+              {
+                id: "user",
+                name: "You",
+                scope: "you",
+                amount: { kind: "money", spent: 88, limit: 200 },
+                limited: false,
+              },
+              {
+                id: "team",
+                name: "Team Payments",
+                scope: "shared",
+                sharedWith: "the Payments team",
+                amount: { kind: "money", spent: 450, limit: 500 },
+                limited: false,
+                warning: true,
+              },
+              {
+                id: "model:claude-sonnet",
+                name: "claude-sonnet budget",
+                scope: "you",
+                amount: { kind: "money", spent: 4.5, limit: 20 },
+                limited: false,
+                models: [{ providerID: "litellm", modelID: "claude-sonnet", name: "claude-sonnet" }],
+              },
+            ],
+          },
+        ])
+        // Every read sends the key chat uses.
+        expect(
+          litellm.state.requests
+            .filter((request) => ["/key/info", "/user/info", "/team/info"].includes(request.path))
+            .map((request) => request.headers.get("authorization")),
+        ).toEqual(["Bearer sk-key", "Bearer sk-key", "Bearer sk-key"])
+      }),
+    ),
+  )
+
+  it.effect("reports a key without budgets by its spend, and leaves out a user's info the proxy refuses", () =>
+    withEnv(unset, () =>
+      Effect.gen(function* () {
+        const litellm = yield* proxy
+        const usage = yield* UsageAccounts.Service
+        litellm.state.key = { info: { spend: 3.25, max_budget: null, key_alias: "laptop", user_id: "bob" } }
+        yield* configure({ litellm: { settings: { baseURL: litellm.origin, apiKey: "sk-key" } } }, true, true)
+        yield* install()
+        yield* discoveredModel("claude-sonnet")
+
+        expect<unknown>(yield* usage.list()).toMatchObject([
+          {
+            id: "litellm",
+            label: "bob",
+            limits: [
+              { id: "key", name: "Key laptop", scope: "you", amount: { kind: "money", spent: 3.25 }, limited: false },
+            ],
+          },
+        ])
+      }),
+    ),
+  )
+
+  it.effect("reports nothing while usage_accounts is off", () =>
+    withEnv(unset, () =>
+      Effect.gen(function* () {
+        const litellm = yield* proxy
+        const usage = yield* UsageAccounts.Service
+        litellm.state.key = { info: { spend: 12.4, max_budget: 50 } }
+        yield* configure({ litellm: { settings: { baseURL: litellm.origin, apiKey: "sk-key" } } })
+        yield* install()
+        yield* discoveredModel("claude-sonnet")
+
+        expect(yield* usage.list()).toEqual([])
+        expect(litellm.state.requests.some((request) => request.path === "/key/info")).toBe(false)
       }),
     ),
   )

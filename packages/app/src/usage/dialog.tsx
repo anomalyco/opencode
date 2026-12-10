@@ -133,10 +133,7 @@ export function DialogUsage(props: {
             <Match when={view().status === "signed-out"}>
               <div class="flex flex-col px-3 pb-3">
                 <Panel gap={8}>
-                  <Message
-                    title={language.t("usage.signedOut.title")}
-                    body={language.t("usage.signedOut.body")}
-                  />
+                  <Message title={language.t("usage.signedOut.title")} body={language.t("usage.signedOut.body")} />
                 </Panel>
               </div>
             </Match>
@@ -431,7 +428,7 @@ export function UsageDialogContent(props: {
   )
 }
 
-function UsageFrame(props: { children: JSX.Element; footer?: JSX.Element }) {
+export function UsageFrame(props: { children: JSX.Element; footer?: JSX.Element }) {
   const language = useLanguage()
 
   return (
@@ -451,7 +448,13 @@ function UsageFrame(props: { children: JSX.Element; footer?: JSX.Element }) {
   )
 }
 
-function Section(props: { label: string; badge?: string; dimmed?: boolean; children: JSX.Element }) {
+export function Section(props: {
+  label: string
+  badge?: string
+  dimmed?: boolean
+  action?: JSX.Element
+  children: JSX.Element
+}) {
   return (
     <div class="flex flex-col gap-3" classList={{ "opacity-60": props.dimmed }}>
       <div class="flex items-center gap-2 pr-5 pl-4">
@@ -463,13 +466,16 @@ function Section(props: { label: string; badge?: string; dimmed?: boolean; child
             </span>
           )}
         </Show>
+        <Show when={props.action}>
+          <span class="ms-auto flex">{props.action}</span>
+        </Show>
       </div>
       <div class="flex flex-col px-3">{props.children}</div>
     </div>
   )
 }
 
-function Panel(props: { gap?: 8 | 16; children: JSX.Element }) {
+export function Panel(props: { gap?: 8 | 16; children: JSX.Element }) {
   return (
     <div
       class="flex flex-col self-stretch rounded-lg border-[0.5px] border-v2-border-border-base bg-v2-background-bg-base py-4"
@@ -480,11 +486,11 @@ function Panel(props: { gap?: 8 | 16; children: JSX.Element }) {
   )
 }
 
-function Item(props: { children: JSX.Element }) {
+export function Item(props: { children: JSX.Element }) {
   return <div class="flex flex-col gap-4 self-stretch px-4">{props.children}</div>
 }
 
-function Message(props: { title: string; body: string }) {
+export function Message(props: { title: string; body: string }) {
   return (
     <div class="flex flex-col gap-1 self-stretch px-4">
       <Line class="font-[530] text-v2-text-text-base">{props.title}</Line>
@@ -495,12 +501,12 @@ function Message(props: { title: string; body: string }) {
   )
 }
 
-function Divider() {
+export function Divider() {
   return <div class="h-[0.5px] shrink-0 self-stretch bg-v2-border-border-base" />
 }
 
 /** One line of 13px text that truncates rather than wraps. */
-function Line(props: { class?: string; children: JSX.Element }) {
+export function Line(props: { class?: string; children: JSX.Element }) {
   return (
     <span
       class={`min-w-0 truncate text-[13px] leading-text-compact font-[440] tracking-[-0.04px] ${props.class ?? ""}`}
@@ -526,7 +532,7 @@ function GoItem(props: { row: GoRow; used: string; children: JSX.Element }) {
   )
 }
 
-function Spend(props: { status: string; reached: boolean; children: JSX.Element }) {
+export function Spend(props: { status: string; reached: boolean; children: JSX.Element }) {
   return (
     <div class="flex shrink-0 items-center gap-1.5">
       <Line

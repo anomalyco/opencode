@@ -6,6 +6,7 @@ import { createStore } from "solid-js/store"
 import { DialogLabRuntime } from "@/lab/dialog-runtime"
 import type { ModelSelection } from "./selection"
 import { DialogSelectModel } from "./select-dialog"
+import { allAccounts, fixtures, viaConsole } from "@/usage/accounts.fixtures"
 
 type LabModel = NonNullable<ReturnType<ModelSelection["current"]>>
 
@@ -180,6 +181,89 @@ const goUsage = (percents: [number, number, number], limited = false): UsageLimi
   }
 }
 
+// One model each from providers that report usage: windows, budgets and request counts.
+const providerUsageModels: LabModel[] = [
+  ...[
+    { id: "claude-opus-5", name: "claude-opus-5", family: "claude-opus" },
+    { id: "gpt-5.5", name: "gpt-5.5", family: "gpt" },
+  ].map((model) =>
+    makeModel({ ...model, providerID: "litellm", providerName: "LiteLLM", inputCost: 5, outputCost: 25 }),
+  ),
+  makeModel({
+    id: "gpt-5.5-codex",
+    name: "GPT-5.5 Codex",
+    providerID: "openai",
+    providerName: "OpenAI",
+    family: "gpt",
+    inputCost: 0,
+    outputCost: 0,
+  }),
+  makeModel({
+    id: "claude-sonnet-5",
+    name: "Claude Sonnet 5",
+    providerID: "github-copilot",
+    providerName: "GitHub Copilot",
+    family: "claude-sonnet",
+    inputCost: 0,
+    outputCost: 0,
+  }),
+  makeModel({
+    id: "deepseek-v4",
+    name: "DeepSeek V4",
+    providerID: "openrouter",
+    providerName: "OpenRouter",
+    family: "deepseek",
+    inputCost: 0.5,
+    outputCost: 1.5,
+  }),
+  makeModel({
+    id: "kimi-k3",
+    name: "Kimi K3",
+    providerID: "opencode-go",
+    providerName: "OpenCode Go",
+    family: "kimi",
+    inputCost: 1,
+    outputCost: 3,
+  }),
+]
+
+// A Console workspace with its own LiteLLM gateway connection beside Zen and Go.
+const viaConsoleModels: LabModel[] = [
+  ...[
+    { id: "claude-opus-5", name: "Claude Opus 5", family: "claude-opus" },
+    { id: "gpt-5.5", name: "GPT-5.5", family: "gpt" },
+  ].map((model) =>
+    makeModel({
+      ...model,
+      providerID: "acme-litellm",
+      providerName: "Acme / LiteLLM",
+      integrationID: "opencode",
+      inputCost: 5,
+      outputCost: 25,
+    }),
+  ),
+  makeModel({
+    id: "claude-opus-5-5",
+    name: "Claude Opus 5.5",
+    providerID: "opencode",
+    providerName: "Acme / OpenCode",
+    integrationID: "opencode",
+    family: "claude-opus",
+    inputCost: 5,
+    outputCost: 25,
+  }),
+  makeModel({
+    id: "kimi-k3",
+    name: "Kimi K3",
+    providerID: "opencode-go",
+    providerName: "Acme / OpenCode Go",
+    integrationID: "opencode",
+    family: "kimi",
+    inputCost: 1,
+    outputCost: 3,
+  }),
+]
+
 const keyOf = (model: LabModel) => `${model.provider.id}:${model.id}`
 
 function SelectorLab(props: {
@@ -188,13 +272,29 @@ function SelectorLab(props: {
   empty?: boolean
   many?: boolean
   workspace?: boolean
+  usage?: boolean
+  console?: boolean
 }) {
-  const all = props.workspace ? workspaceModels : props.many ? manyModels : models
+  const all = props.console
+    ? viaConsoleModels
+    : props.usage
+      ? providerUsageModels
+      : props.workspace
+        ? workspaceModels
+        : props.many
+          ? manyModels
+          : models
 
   const dialog = useDialog()
 
   const [store, setStore] = createStore<{ current: string; favorite: string[]; variant?: string }>({
-    current: props.empty ? "" : "opencode:claude-opus-5-5",
+    current: props.empty
+      ? ""
+      : props.console
+        ? "acme-litellm:claude-opus-5"
+        : props.usage
+          ? "litellm:claude-opus-5"
+          : "opencode:claude-opus-5-5",
     favorite: props.many
       ? ["anthropic:claude-sonnet-5", "zeta:zz-model-24"]
       : props.favorite
@@ -327,6 +427,24 @@ export const WorkspaceGoLimited = {
   render: () => (
     <DialogLabRuntime integrations={consoleAccounts("Personal")} usageLimits={goUsage([100, 78, 52], true)}>
       <SelectorLab workspace />
+    </DialogLabRuntime>
+  ),
+}
+
+/** POC: every provider that reports usage gets the Go meter on its header, windows or budgets alike. */
+export const ProviderUsage = {
+  render: () => (
+    <DialogLabRuntime usageAccounts={allAccounts()}>
+      <SelectorLab usage />
+    </DialogLabRuntime>
+  ),
+}
+
+/** POC: LiteLLM behind the Console workspace, its meter reading Console's budgets and the gateway key's together. */
+export const ProviderUsageViaConsole = {
+  render: () => (
+    <DialogLabRuntime usageAccounts={[viaConsole(), fixtures.go()]}>
+      <SelectorLab console />
     </DialogLabRuntime>
   ),
 }

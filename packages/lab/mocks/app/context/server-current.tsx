@@ -51,6 +51,11 @@ const fallbackData = {
       limits: () => undefined,
       sync: async () => {},
       invalidate: () => {},
+      accounts: {
+        list: () => undefined,
+        sync: async () => {},
+        invalidate: () => {},
+      },
     },
   },
 }

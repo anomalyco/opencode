@@ -3256,8 +3256,20 @@ export type ExperimentalUsageLimitsOperation<E = never> = (
   input?: ExperimentalUsageLimitsInput,
 ) => Effect.Effect<ExperimentalUsageLimitsOutput, E>
 
+export type ExperimentalUsageAccountsInput = {
+  readonly location?: { readonly directory?: string | undefined } | undefined
+}
+export type ExperimentalUsageAccountsOutput = {
+  readonly location: Location.PublicRef
+  readonly data: ReadonlyArray<UsageLimits.Account>
+}
+export type ExperimentalUsageAccountsOperation<E = never> = (
+  input?: ExperimentalUsageAccountsInput,
+) => Effect.Effect<ExperimentalUsageAccountsOutput, E>
+
 export interface ExperimentalUsageApi<E = never> {
   readonly limits: ExperimentalUsageLimitsOperation<E>
+  readonly accounts: ExperimentalUsageAccountsOperation<E>
 }
 
 export type ExperimentalFlagGetInput = { readonly location?: { readonly directory?: string | undefined } | undefined }

@@ -592,6 +592,11 @@ export type SessionMessageCompactionRunning = {
 
 export type UsageLimitsBudgetModel = { providerID: ProviderID; modelID: string; name: string; spent?: MoneyUSD }
 
+export type UsageLimitsAmount =
+  | { kind: "percent"; percent: number }
+  | { kind: "money"; spent: MoneyUSD; limit?: MoneyUSD }
+  | { kind: "count"; used: number; limit: number; unit: string }
+
 export type SessionGenerateResponse = { data: { text: string; tokens: TokenUsageInfo; cost: MoneyUSD } }
 
 export type FileSystemEntry = { path: RelativePath; type: "file" | "directory" }
@@ -1427,6 +1432,21 @@ export type UsageLimitsBudget = {
   picked: boolean
   shared: boolean
   resetsAt: number
+}
+
+export type UsageLimitsLimit = {
+  id: string
+  name: string
+  scope: "you" | "shared"
+  sharedWith?: string
+  amount: UsageLimitsAmount
+  limited: boolean
+  warning?: boolean
+  window?: number
+  resetsAt?: number
+  setBy?: string
+  providers?: Array<ProviderID>
+  models?: Array<{ providerID: ProviderID; modelID: string; name: string }>
 }
 
 export type GenerateImageResult = {
@@ -3081,6 +3101,7 @@ export type ConfigEntry =
           rich_media?: boolean
           mcp_apps?: boolean
           sidebar_multi_select?: boolean
+          usage_accounts?: boolean
           env_secrets?: boolean
           video_generate?:
             | boolean
@@ -3119,6 +3140,17 @@ export type UsageLimitsInfo = {
   workspace: { id: string; name?: string; usageURL: string }
   go?: UsageLimitsGo
   budgets: Array<UsageLimitsBudget>
+}
+
+export type UsageLimitsAccount = {
+  id: string
+  providers: Array<ProviderID>
+  name: string
+  label?: string
+  balance?: MoneyUSD
+  url?: string
+  limits: Array<UsageLimitsLimit>
+  checkedAt: number
 }
 
 export type GenerateImageResponse = { data: GenerateImageResult }
@@ -5713,6 +5745,12 @@ export type ExperimentalUsageLimitsInput = {
 }
 
 export type ExperimentalUsageLimitsOutput = { location: LocationPublicRef; data: UsageLimitsInfo | null }
+
+export type ExperimentalUsageAccountsInput = {
+  readonly location?: { readonly directory?: string | undefined } | undefined
+}
+
+export type ExperimentalUsageAccountsOutput = { location: LocationPublicRef; data: Array<UsageLimitsAccount> }
 
 export type ExperimentalFlagGetInput = { readonly location?: { readonly directory?: string | undefined } | undefined }
 

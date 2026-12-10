@@ -36,6 +36,7 @@ import type {
   ShellInfo,
   SkillInfo,
   ToolContent,
+  UsageLimitsAccount,
   UsageLimitsInfo,
   VcsInfo,
   OpenCodeEvent,
@@ -121,6 +122,7 @@ type LocationData = {
   // The Go allowance and Console budgets of the OpenCode Console workspace the location is signed in to; null when it
   // isn't signed in.
   usageLimits?: UsageLimitsInfo | null
+  usageAccounts?: UsageLimitsAccount[]
   // Currently running shell commands for this location, keyed by shell id. Entries are removed
   // once the command exits or is deleted, so this only ever holds in-flight shells.
   shell?: Record<string, ShellWithLocation>
@@ -1694,6 +1696,11 @@ export function createData(config: CreateDataInput) {
       sync.has(`location.usageLimits:${locationKey(location)}`)
     usageLimits.invalidate(location)
     if (loaded) refresh(() => usageLimits.sync(location))
+    const accounts =
+      store.location[locationKey(location)]?.usageAccounts !== undefined ||
+      sync.has(`location.usageAccounts:${locationKey(location)}`)
+    usageAccounts.invalidate(location)
+    if (accounts) refresh(() => usageAccounts.sync(location))
   }
 
   function locationResource<Field extends keyof LocationData>(
@@ -1720,6 +1727,10 @@ export function createData(config: CreateDataInput) {
 
   const vcs = locationResource("vcs", (location) => api().vcs.get({ location }))
   const usageLimits = locationResource("usageLimits", (location) => api().experimental.usage.limits({ location }))
+  const usageAccounts = locationResource("usageAccounts", async (location) => {
+    const response = await api().experimental.usage.accounts({ location })
+    return { location: response.location, data: [...response.data] }
+  })
   // Locations whose flags were invalidated by location.shutdown; reconnects skip them until something syncs them again.
   const dormantFlags = new Set<string>()
   const [canonicalDirectory, setCanonicalDirectory] = createStore<Record<string, string>>({})
@@ -2551,7 +2562,16 @@ export function createData(config: CreateDataInput) {
         return flags.list(ref)?.[key] === true
       },
       flags: { list: flags.list, sync: flags.sync, invalidate: flags.invalidate },
-      usage: { limits: usageLimits.list, sync: usageLimits.sync, invalidate: usageLimits.invalidate },
+      usage: {
+        limits: usageLimits.list,
+        sync: usageLimits.sync,
+        invalidate: usageLimits.invalidate,
+        accounts: {
+          list: usageAccounts.list,
+          sync: usageAccounts.sync,
+          invalidate: usageAccounts.invalidate,
+        },
+      },
       agent: locationResource("agent", (location) => api().agent.list({ location })),
       command: locationResource("command", (location) => api().command.list({ location })),
       config: locationResource("config", async (location) => ({

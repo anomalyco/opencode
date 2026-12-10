@@ -8,6 +8,7 @@ import { useLocal } from "../context/local"
 import { useLocation } from "../context/location"
 import { useTheme } from "../context/theme"
 import { SplitBorder } from "../ui/border"
+import { DialogUsageAccounts } from "./usage-accounts"
 import { Link } from "../ui/link"
 import { DIALOG_LIST_INSET, DialogHeader, DialogLayout, useDialog } from "../ui/dialog"
 import { DialogSelect } from "../ui/dialog-select"
@@ -50,6 +51,12 @@ export function useUsageLimits() {
       if (refresh) data.location.usage.invalidate(ref())
       void data.location.usage.sync(ref()).catch(() => undefined)
     },
+    /** Every provider's reported usage, behind the usage_accounts flag: the server lists none while it is off. */
+    accounts: () => data.location.usage.accounts.list(ref()),
+    loadAccounts: (refresh = false) => {
+      if (refresh) data.location.usage.accounts.invalidate(ref())
+      void data.location.usage.accounts.sync(ref()).catch(() => undefined)
+    },
     models: () => data.location.model.list(ref()) ?? [],
     usage,
     /** The workspace's Go allowance, shown at the top of `/usage`. */
@@ -79,8 +86,12 @@ export function limitLabel(usage: ModelUsage | undefined, model: ModelInfo) {
 export function DialogUsage() {
   const limits = useUsageLimits()
   const dialog = useDialog()
+  const local = useLocal()
   const theme = useTheme().surface("dialog")
-  onMount(() => limits.load(true))
+  onMount(() => {
+    limits.load(true)
+    limits.loadAccounts(true)
+  })
   const key = (model: ModelInfo) => `${model.providerID}/${model.id}`
   const rows = createMemo(() =>
     limits
@@ -104,6 +115,9 @@ export function DialogUsage() {
 
   return (
     <Switch>
+      <Match when={limits.accounts()?.length}>
+        <DialogUsageAccounts accounts={limits.accounts() ?? []} providerID={local.model.current()?.providerID} />
+      </Match>
       <Match when={limits.info()}>
         {(info) => (
           <DialogSelect
@@ -252,7 +266,9 @@ export function useUsageAlerts(sessionID: () => string) {
   const limits = useUsageLimits()
   onCleanup(
     data.on("session.execution.succeeded", (event) => {
-      if (event.data.sessionID === sessionID() && limits.info()) limits.load(true)
+      if (event.data.sessionID !== sessionID()) return
+      if (limits.info()) limits.load(true)
+      if (limits.accounts()?.length) limits.loadAccounts(true)
     }),
   )
   createEffect(() => {
