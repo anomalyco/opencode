@@ -72,7 +72,15 @@ pub(super) enum Decision {
     Fail(String),
 }
 
-/// EnsureTiming (packages/client/src/service-timing.ts:1-25).
+/// After SIGTERM, a service has this many milliseconds to tear down before it reports what is
+/// stuck and exits (`shutdownDeadline`, `packages/client/src/service.ts:37-38`).
+const SHUTDOWN_DEADLINE_MS: u32 = 10_000;
+/// Milliseconds a service then takes to flush its logs before it exits
+/// (`shutdownLogFlush`, `packages/client/src/service.ts:40-41`).
+const SHUTDOWN_LOG_FLUSH_MS: u32 = 1_500;
+const STOP_POLL_INTERVAL_MS: u32 = 50;
+
+/// EnsureTiming (packages/client/src/service-timing.ts:1-28).
 #[derive(Clone, Copy, Debug)]
 pub(super) struct EnsureTiming {
     pub(super) poll_interval: Duration,
@@ -90,9 +98,16 @@ pub(super) const DEFAULT_TIMING: EnsureTiming = EnsureTiming {
     spawn_delay: Duration::from_secs(5),
     max_spawn_delay: Duration::from_secs(30),
     promise_timeout: Duration::from_secs(120),
-    stop_poll_interval: Duration::from_millis(50),
-    stop_poll_attempts: 100,
+    stop_poll_interval: Duration::from_millis(STOP_POLL_INTERVAL_MS as u64),
+    // Give a stopping service its whole shutdown deadline before SIGKILL cuts its teardown short.
+    stop_poll_attempts: (SHUTDOWN_DEADLINE_MS + SHUTDOWN_LOG_FLUSH_MS).div_ceil(STOP_POLL_INTERVAL_MS),
 };
+
+const _: () = assert!(
+    DEFAULT_TIMING.stop_poll_attempts == 230
+        && DEFAULT_TIMING.stop_poll_interval.as_millis() * (DEFAULT_TIMING.stop_poll_attempts as u128)
+            >= (SHUTDOWN_DEADLINE_MS + SHUTDOWN_LOG_FLUSH_MS) as u128
+);
 
 pub(super) struct EnsureOptions<'a> {
     pub(super) file: &'a Path,
@@ -654,6 +669,8 @@ pub(super) fn stop(file: &Path, pty: PtyMode, timing: EnsureTiming) -> Result<()
     Ok(())
 }
 
+/// 50ms cadence bounded by the service's shutdown deadline, for stop escalation
+/// (`packages/client/src/effect/service.ts:166-168`).
 fn wait_until_stopped(pid: u32, timing: EnsureTiming) -> bool {
     for attempt in 0..=timing.stop_poll_attempts {
         if !process::is_alive(pid) {
