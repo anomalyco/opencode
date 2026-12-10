@@ -52,6 +52,7 @@ pub mod turn_errors;
 pub mod turns;
 pub mod usage;
 pub use timeline::user_markdown;
+pub use tools::fallback::ScriptFileFallback;
 
 /// Trims UI-thread timeline and tool TLS caches to active session(s) (`keep_sessions`), shrinking
 /// map/buffer capacities while keeping active sessions warm for 0 ms resume.
@@ -615,6 +616,33 @@ pub trait TimelineHost: Sized + 'static {
     }
     /// Loads that diff again after a failure.
     fn retry_turn_diff(&mut self, _session: &str, _from: &str) {}
+    /// Fallback content for a script file change that arrived without an inline `patch`.
+    /// When `request_load` is true (the row is expanded) and the file is not yet loaded, the host
+    /// may queue an async read and return [`ScriptFileFallback::Loading`].
+    fn script_file_fallback(
+        &self,
+        _session: &str,
+        _msg: &str,
+        _path: &str,
+        _request_load: bool,
+    ) -> ScriptFileFallback<'_> {
+        ScriptFileFallback::Unloaded
+    }
+    /// Monotonic version bumped whenever a script fallback file starts, finishes loading, or
+    /// changes state in `session`, invalidating open fallback rows without idle repaint churn.
+    fn script_file_version(&self, _session: &str) -> u64 {
+        0
+    }
+    /// Starts (or retries) an asynchronous read of `path` for `session`.
+    fn load_script_file(&mut self, _session: &str, _path: &str) {}
+    /// Releases any script-fallback cache pin held for `path` when its row collapses.
+    fn unpin_script_file(&mut self, _session: &str, _path: &str) {}
+    /// Whether [`Self::open_script_file`] can open a script-changed file in the host's file viewer.
+    fn can_open_script_file(&self) -> bool {
+        false
+    }
+    /// Opens `path` (workspace-relative or absolute) in the host's file viewer.
+    fn open_script_file(&mut self, _session: &str, _path: &str, _tx: &mut Tx) {}
     /// The key of the pane the timeline scrolls in, header and composer included: Desktop's
     /// timeline viewport runs under both, and Jump to latest shows past its height from the end.
     /// Rune measures it as the timeline scrolls, so no view reads it. None: the timeline's own.

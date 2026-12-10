@@ -218,6 +218,16 @@ impl Disclosures {
         self.0.is_empty()
     }
 
+    /// True when any script-file accordion (`tool:…-file-…/file:…`) is open or springing shut.
+    pub fn any_script_file_active(&self) -> bool {
+        !self.0.is_empty()
+            && self.0.iter().any(|(k, d)| {
+                (d.is_open() || matches!(d, Disclosure::Shutting { .. }))
+                    && k.contains("-file-")
+                    && k.contains("/file:")
+            })
+    }
+
     /// Single-pass order-independent stamp of all touched disclosures (including staged `skip`).
     pub(crate) fn all_stamp(&self) -> u64 {
         if self.0.is_empty() { return 0; }

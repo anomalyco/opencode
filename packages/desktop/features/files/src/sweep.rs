@@ -28,7 +28,7 @@ pub enum FilesSweepMode {
 }
 
 fn can_evict_preview(ws: &SessionFiles, path: &str) -> bool {
-    ws.tab_opened.contains(path)
+    ws.is_evictable_owner(path)
         && !ws
             .docs
             .get(path)
@@ -38,7 +38,7 @@ fn can_evict_preview(ws: &SessionFiles, path: &str) -> bool {
 fn diagram_owned_by_plugin(ws: &SessionFiles) -> bool {
     ws.docs
         .iter()
-        .any(|(path, doc)| !ws.tab_opened.contains(path) && ws.diagram.matches_doc(doc))
+        .any(|(path, doc)| !ws.is_evictable_owner(path) && ws.diagram.matches_doc(doc))
 }
 
 fn can_evict_text_doc(
@@ -55,7 +55,7 @@ fn can_evict_text_doc(
         ws.images.get(path).is_some_and(crate::image::FileImage::has_error)
     };
     doc.content().is_text()
-        && ws.tab_opened.contains(path)
+        && ws.is_evictable_owner(path)
         && !doc.find_open()
         && doc.selection().is_none()
         && !reads.running(sid, path)
@@ -85,10 +85,12 @@ impl FilesPane {
         } else {
             HIDDEN_DOC_BUDGET
         };
+        let script_pins = self.mounted_script_pins.borrow();
         let is_pinned = |sid: &str, path: &str| {
             (files_visible && self.shown_visible.iter().any(|(s, p)| s == sid && p == path))
                 || (self.shown_side_open
                     && self.mounted_image_pins.iter().any(|(s, p)| s == sid && p == path))
+                || (active_sid == Some(sid) && script_pins.iter().any(|(s, p)| s == sid && p == path))
         };
         let mut doc_total: usize = 0;
         for (sid, ws) in &self.sessions {
@@ -100,7 +102,7 @@ impl FilesPane {
                     && !keep_active_media
                     && ws.pdfs.iter().any(|(p, pdf)| {
                         pdf.has_bytes()
-                            && ws.tab_opened.contains(p)
+                            && ws.is_evictable_owner(p)
                             && !self.reads.running(sid, p)
                             && !is_pinned(sid, p)
                     }))
@@ -139,7 +141,7 @@ impl FilesPane {
             || ws.html.keys().any(|p| can_evict_preview(ws, p))
             || (is_live
                 && ws.pdfs.iter().any(|(p, pdf)| {
-                    pdf.has_bytes() && ws.tab_opened.contains(p) && !self.reads.running(sid, p)
+                    pdf.has_bytes() && ws.is_evictable_owner(p) && !self.reads.running(sid, p)
                 }))
             || (ws.diagram.has_any() && !diagram_owned_by_plugin(ws))
             || ws.code_paths.keys().any(|p| !ws.docs.contains_key(p))
@@ -185,9 +187,12 @@ pub fn sweep_files(host: &mut dyn FilesHost, mode: FilesSweepMode) -> bool {
 
     {
         let pane = host.files();
+        let script_pins = pane.mounted_script_pins.borrow();
         let is_pinned = |sid: &str, path: &str| {
             visible.iter().any(|(s, p)| s == sid && p == path)
                 || (side_open && pane.mounted_image_pins.iter().any(|(s, p)| s == sid && p == path))
+                || (active_sid.as_deref() == Some(sid)
+                    && script_pins.iter().any(|(s, p)| s == sid && p == path))
         };
         let mut doc_total: usize = 0;
         let mut eligible_docs: Vec<(String, String, u64, usize)> = Vec::new();
@@ -203,7 +208,7 @@ pub fn sweep_files(host: &mut dyn FilesHost, mode: FilesSweepMode) -> bool {
                 }
                 for (path, pdf) in &ws.pdfs {
                     if pdf.has_bytes()
-                        && ws.tab_opened.contains(path)
+                        && ws.is_evictable_owner(path)
                         && !pane.reads.running(sid, path)
                         && !is_pinned(sid, path)
                         && crate::data::read_directory(host, sid, path).is_some()
@@ -340,7 +345,7 @@ pub fn hibernate_sessions(host: &mut dyn FilesHost, sids: &[&str]) -> bool {
             let Some(ws) = pane.sessions.get(sid) else { continue };
             for (path, pdf) in &ws.pdfs {
                 if pdf.has_bytes()
-                    && ws.tab_opened.contains(path)
+                    && ws.is_evictable_owner(path)
                     && !pane.reads.running(sid, path)
                     && crate::data::read_directory(host, sid, path).is_some()
                 {
@@ -367,6 +372,7 @@ pub fn hibernate_sessions(host: &mut dyn FilesHost, sids: &[&str]) -> bool {
                 reads,
                 shown_visible,
                 mounted_image_pins,
+                mounted_script_pins,
                 last_vis_stamp,
                 ..
             } = pane;
@@ -376,6 +382,7 @@ pub fn hibernate_sessions(host: &mut dyn FilesHost, sids: &[&str]) -> bool {
                 last_vis_stamp.set(None);
             }
             mounted_image_pins.retain(|(s, _)| !sids.contains(&s.as_str()));
+            mounted_script_pins.borrow_mut().retain(|(s, _)| !sids.contains(&s.as_str()));
 
             for (sid, path) in pdf_candidates {
                 reads.clear(&sid, &path);

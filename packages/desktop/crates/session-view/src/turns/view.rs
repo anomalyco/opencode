@@ -124,7 +124,7 @@ pub fn group<S: TimelineHost>(
     // A card of files or an expanded thought in the group holds headers that stick under this one
     // (Desktop's `--sticky-accordion-top`, `message-part.css:1330-1332`, `opencode#65246`).
     let files = (open || shutting)
-        && steps.iter().any(|st| file_tool(st) || matches!(st, Step::Change { file, .. } if file.is_card()));
+        && steps.iter().any(|st| file_tool(st) || matches!(st, Step::Change { msg, file, .. } if crate::tools::script::is_expandable(s, session, msg, file)));
     let open_thought = (open || shutting) && has_open_thought(s, steps);
     if open || shutting {
         trigger = trigger.fill(p.bg_base).sticky_top(crate::style::sticky_top());
@@ -214,7 +214,8 @@ pub fn group<S: TimelineHost>(
         });
         let media_ver = has_md_media.then(|| (s.media_store().markdown.version(), s.media_store().viewing.as_ref().map(|v| v.id.as_str())));
         let diagram_ver = has_diagram.then(|| s.diagrams().open_id());
-        let version = (key, &*keys, flat, flatten, media_ver, diagram_ver);
+        let script_file_ver = crate::tools::script::has_open_fallback(s, session, steps).then(|| s.script_file_version(session));
+        let version = (key, &*keys, flat, flatten, media_ver, diagram_ver, script_file_ver);
         let (count, session, p, group_key) = (items.len(), session.to_owned(), *p, key.to_owned());
         let (row_keys, span, step_keys) = (keys.clone(), turn, keys.clone());
         let list = col().key("rows").w_full().transition(rune::Transition::none()).growth(rune::GrowthSpec { spring: fold, edge })

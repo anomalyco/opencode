@@ -245,17 +245,31 @@ pub(crate) fn open_document_spec(ctx: &mut HostCtx<'_>, path: String) -> JsResul
         // Hidden tabs evicted under `HIDDEN_DOC_BUDGET` reload via `touch_or_restore_doc`
         // when revealed; skip queueing here so `panel.tabs` / close-slide reads don't loop.
         let evicted = ws.is_some_and(|w| w.doc_evicted(&path));
+        let script_loaded = ws.is_some_and(|w| w.is_script_loaded(&path));
         let doc = ws.and_then(|w| w.docs.get(&path));
         let known = crate::files::data::read_directory(app, &sid, &path).is_some();
         let waiting = known
             && doc.is_some_and(|d| d.content().is_loading())
             && !files.reads.running(&sid, &path)
             && !files.video_loading(&sid, &path);
-        if !evicted && (doc.is_none() || waiting || (known && files.reads.stale(&sid, &path))) {
+        let need_load = !evicted && (doc.is_none() || waiting || (known && files.reads.stale(&sid, &path)));
+        if script_loaded || need_load {
             let (id, at) = (sid.clone(), path.clone());
             app.later(Box::new(move |s: &mut App, tx: &mut Tx| {
                 tx.instant();
-                s.ensure_file_loaded(&id, &at);
+                if s.kernel
+                    .slots
+                    .untracked(&crate::files::FILES)
+                    .sessions
+                    .get(&id)
+                    .is_some_and(|ws| ws.is_script_loaded(&at))
+                    && let Some(ws) = s.kernel.slots.get_mut(&crate::files::FILES).sessions.get_mut(&id)
+                {
+                    ws.clear_script_loaded(&at);
+                }
+                if need_load {
+                    s.ensure_file_loaded(&id, &at);
+                }
             }));
         }
         Ok((sid, path))

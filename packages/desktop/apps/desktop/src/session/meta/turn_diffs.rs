@@ -8,8 +8,7 @@
 
 use std::borrow::Borrow;
 use std::cell::{Cell, RefCell};
-use std::collections::hash_map::Entry;
-use std::hash::{Hash, Hasher};
+use std::hash::{DefaultHasher, Hash, Hasher};
 
 use rustc_hash::FxHashMap;
 use serde_json::Value;
@@ -136,9 +135,9 @@ pub struct TurnDiffs {
     seq: Cell<u64>,
     /// Incremented by `poll_turn_diffs` only when at least one `view()` ran since the previous
     /// poll, so idle ticks and async completions never age out still-mounted rows.
-    epoch: u64,
+    epoch: Cell<u64>,
     view_stamp: Cell<u64>,
-    last_poll_view_stamp: u64,
+    last_poll_view_stamp: Cell<u64>,
     /// Asked for while drawing, read on the next poll.
     wanted: RefCell<Vec<Key>>,
     waker: Option<rune::Waker>,
@@ -159,14 +158,31 @@ impl TurnDiffs {
         next
     }
 
-    fn advance_epoch(&mut self) -> bool {
+    fn advance_epoch(&self) -> bool {
         let stamp = self.view_stamp.get();
-        if stamp == self.last_poll_view_stamp {
+        if stamp == self.last_poll_view_stamp.get() {
             return false;
         }
-        self.last_poll_view_stamp = stamp;
-        self.epoch = self.epoch.saturating_add(1);
+        self.last_poll_view_stamp.set(stamp);
+        self.epoch.set(self.epoch.get().saturating_add(1));
         true
+    }
+
+    fn needs_evict_ready(&self) -> bool {
+        let hot_floor = self.epoch.get().saturating_sub(1);
+        let mut ready_count = 0usize;
+        let mut ready_bytes = 0usize;
+        let mut has_cold = false;
+        for st in self.states.values() {
+            if let State::Ready { bytes, seen_epoch, .. } = st {
+                ready_count += 1;
+                ready_bytes = ready_bytes.saturating_add(*bytes);
+                if seen_epoch.get() < hot_floor {
+                    has_cold = true;
+                }
+            }
+        }
+        ready_count > READY_CAP || (ready_count > 1 && ready_bytes > READY_MAX_BYTES && has_cold)
     }
 
     fn evict_ready(&mut self, protect: Option<&Key>, evicted: &mut Vec<Box<[TurnDiffFile]>>, evicted_bytes: &mut usize) {
@@ -194,7 +210,7 @@ impl TurnDiffs {
         }
         // Protect rows seen in the current or previous view epoch so 2+ simultaneously mounted
         // TurnDiff cards totaling > READY_MAX_BYTES stay resident instead of refetch-thrashing.
-        let hot_floor = self.epoch.saturating_sub(1);
+        let hot_floor = self.epoch.get().saturating_sub(1);
         while ready_count > 1 && ready_bytes > READY_MAX_BYTES {
             let oldest_cold = self
                 .states
@@ -217,7 +233,7 @@ impl TurnDiffs {
 
     fn insert_ready(&mut self, key: Key, diffs: Box<[TurnDiffFile]>, bytes: usize) {
         let seq = Cell::new(self.next_seq());
-        let seen_epoch = Cell::new(self.epoch);
+        let seen_epoch = Cell::new(self.epoch.get());
         let mut evicted = Vec::new();
         let mut evicted_bytes = 0usize;
         if let Some(State::Ready { diffs: old, bytes: old_bytes, .. }) =
@@ -264,7 +280,7 @@ impl TurnDiffs {
         match self.states.get(lookup) {
             Some(State::Ready { diffs, seq, seen_epoch, .. }) => {
                 seq.set(self.next_seq());
-                seen_epoch.set(self.epoch);
+                seen_epoch.set(self.epoch.get());
                 View::Ready(diffs)
             }
             Some(State::Failed { seq }) => {
@@ -283,6 +299,55 @@ impl TurnDiffs {
                 View::Loading
             }
         }
+    }
+
+    /// True when at least one finished turn in `session` has cached `State::Ready` diffs.
+    pub fn has_ready_for(&self, session: &str) -> bool {
+        self.states
+            .iter()
+            .any(|(k, st)| &*k.0 == session && matches!(st, State::Ready { .. }))
+    }
+
+    /// Order-independent stamp of `State::Ready` turn diffs for `session` (`0` when none),
+    /// unaffected by other sessions or no-change polls.
+    pub fn ready_stamp(&self, session: &str) -> u64 {
+        let mut sum = 0u64;
+        let mut count = 0u64;
+        for (k, st) in &self.states {
+            if &*k.0 == session
+                && let State::Ready { diffs, bytes, .. } = st
+            {
+                let mut h = DefaultHasher::new();
+                (&*k.1, diffs.as_ptr().addr(), diffs.len(), *bytes).hash(&mut h);
+                sum = sum.wrapping_add(h.finish());
+                count += 1;
+            }
+        }
+        if count == 0 { 0 } else { sum.wrapping_mul(0x9e37_79b9_7f4a_7c15) ^ count }
+    }
+
+    /// Read-only lookup of a patch-bearing [`TurnDiffFile`] matching `path` inside turn
+    /// `(session, from)` without touching `wanted` or triggering a network fetch.
+    pub fn file_in_turn(
+        &self,
+        session: &str,
+        from: &str,
+        path: &str,
+        directory: Option<&str>,
+    ) -> Option<&TurnDiffFile> {
+        let lookup: &dyn PromptKey = &KeyRef(session, from);
+        let State::Ready { diffs, .. } = self.states.get(lookup)? else {
+            return None;
+        };
+        let dir = directory.filter(|d| !d.is_empty());
+        let want = canonical_diff_path(path, dir)?;
+        diffs.iter().find(|tf| {
+            let Some(file) = tf.file.as_deref() else { return false };
+            if !tf.patch.as_deref().is_some_and(|p| !p.is_empty()) {
+                return false;
+            }
+            canonical_diff_path(file, dir).is_some_and(|got| same_diff_path(&got, &want, dir, file, path))
+        })
     }
 
     pub fn set_waker(&mut self, waker: rune::Waker) {
@@ -325,7 +390,7 @@ impl TurnDiffs {
     /// Fast read-only pre-check for [`Self::trim_cold`] so clean windows never bump `Tracked`.
     pub fn has_trimmable(&self, active_sid: Option<&str>, full_rest: bool) -> bool {
         if full_rest {
-            let hot_floor = self.epoch.saturating_sub(1);
+            let hot_floor = self.epoch.get().saturating_sub(1);
             return self.states.iter().any(|(k, st)| match st {
                 State::Ready { seen_epoch, .. } => {
                     active_sid != Some(&*k.0) || seen_epoch.get() < hot_floor
@@ -355,7 +420,7 @@ impl TurnDiffs {
         let mut evicted = Vec::new();
         let mut evicted_bytes = 0usize;
         if full_rest {
-            let hot_floor = self.epoch.saturating_sub(1);
+            let hot_floor = self.epoch.get().saturating_sub(1);
             self.states.retain(|k, st| {
                 if let State::Ready { diffs, bytes, seen_epoch, .. } = st
                     && (active_sid != Some(&*k.0) || seen_epoch.get() < hot_floor)
@@ -396,10 +461,72 @@ impl TurnDiffs {
     }
 }
 
+/// Canonicalizes a path for turn-diff matching: strips `dir` only when an absolute path lies
+/// genuinely inside `dir`, preserves the leading root on outside absolute paths so `/tmp/a`
+/// never falsely matches workspace-relative `tmp/a`, and normalizes relative separators / `./`.
+fn canonical_diff_path(path: &str, dir: Option<&str>) -> Option<String> {
+    let trimmed = path.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    if crate::files::data::is_virtual(trimmed) {
+        let key = crate::files::data::document_path(trimmed);
+        return (!key.is_empty()).then_some(key);
+    }
+    if opencode_kit::path::is_absolute(trimmed) {
+        if let Some(d) = dir
+            && let Some(rel) = crate::files::data::relative_path(trimmed, d)
+        {
+            return Some(rel);
+        }
+        if trimmed.starts_with("\\\\") || trimmed.starts_with("//") {
+            let norm = crate::files::data::normalize_path(trimmed);
+            return (!norm.is_empty()).then(|| format!("//{norm}"));
+        }
+        let key = crate::files::data::document_path(trimmed);
+        return (!key.is_empty()).then_some(key);
+    }
+    let fwd = trimmed.replace('\\', "/");
+    let mut rel = fwd.as_str();
+    while let Some(rest) = rel.strip_prefix("./") {
+        rel = rest;
+    }
+    let norm = crate::files::data::normalize_path(rel);
+    (!norm.is_empty()).then_some(norm)
+}
+
+fn is_windows_path(path: &str) -> bool {
+    let p = path.trim();
+    let b = p.as_bytes();
+    (b.len() >= 2
+        && b[0].is_ascii_alphabetic()
+        && b[1] == b':'
+        && matches!(b.get(2), Some(b'\\' | b'/')))
+        || p.starts_with("\\\\")
+}
+
+fn same_diff_path(a: &str, b: &str, dir: Option<&str>, raw_a: &str, raw_b: &str) -> bool {
+    if dir.is_some_and(is_windows_path)
+        || is_windows_path(a)
+        || is_windows_path(b)
+        || is_windows_path(raw_a)
+        || is_windows_path(raw_b)
+    {
+        a.eq_ignore_ascii_case(b)
+    } else {
+        a == b
+    }
+}
+
 impl App {
     /// Starts reading the diffs drawing asked for; true when one landed or failed at once.
+    /// Avoids mutating `Tracked<TurnDiffs>` on no-change polls.
     pub fn poll_turn_diffs(&mut self) -> bool {
-        if self.turn_diffs.advance_epoch() {
+        let should_evict = {
+            let td = rune::Tracked::untracked(&self.turn_diffs);
+            td.advance_epoch() && td.needs_evict_ready()
+        };
+        if should_evict {
             let mut evicted = Vec::new();
             let mut evicted_bytes = 0usize;
             self.turn_diffs.evict_ready(None, &mut evicted, &mut evicted_bytes);
@@ -408,25 +535,23 @@ impl App {
                 retire_diffs(evicted, evicted_bytes);
             }
         }
-        let wanted = std::mem::take(&mut *self.turn_diffs.wanted.borrow_mut());
+        let wanted = std::mem::take(&mut *rune::Tracked::untracked(&self.turn_diffs).wanted.borrow_mut());
         let mut changed = false;
         for key in wanted {
-            let Entry::Vacant(v) = self.turn_diffs.states.entry(key) else {
+            if rune::Tracked::untracked(&self.turn_diffs).states.contains_key(&key) {
                 continue;
-            };
-            if !matches!(*self.source, crate::Source::Live { .. }) {
-                let key = v.into_key();
+            }
+            if !matches!(*rune::Tracked::untracked(&self.source), crate::Source::Live { .. }) {
                 self.turn_diffs.insert_failed(key);
                 changed = true;
                 continue;
             }
             let path = format!(
                 "/api/session/{}/diff?from={}",
-                crate::switcher::encode(&v.key().0),
-                crate::switcher::encode(&v.key().1),
+                crate::switcher::encode(&key.0),
+                crate::switcher::encode(&key.1),
             );
-            let key = v.key().clone();
-            v.insert(State::Loading);
+            self.turn_diffs.states.insert(key.clone(), State::Loading);
             self.job(move |server| {
                 let loaded = match server.get_within(&path, std::time::Duration::from_secs(30)) {
                     Ok(mut v) => v

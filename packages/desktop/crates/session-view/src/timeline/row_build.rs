@@ -311,6 +311,7 @@ impl RowSpec {
                             let mut can_memo = true;
                             let mut cached_steps = None;
                             let mut group_has_math = false;
+                            let mut group_file_ver = None;
                             let open_aux = if open || shutting {
                                 match (!group.is_empty()).then(|| steps_from_locs(group, &t.messages[*start..range.end], script_diffs)).flatten() {
                                     Some(steps) => {
@@ -318,10 +319,12 @@ impl RowSpec {
                                         group_has_math = has_math;
                                         hold_math_if(s, has_math);
                                         let has_code_links = steps.iter().any(|st| matches!(st, Step::Text { body } if body.may_have_tick()));
+                                        group_file_ver = crate::tools::script::has_open_fallback(s, &t.session, &steps).then(|| s.script_file_version(&t.session));
                                         let async_ver = (
                                             has_math.then(super::row_height::math_version_tracked),
                                             steps_have_mermaid_fence(&steps).then(|| s.diagrams().open_id()),
                                             has_code_links.then(|| s.code_links_version(&t.session)),
+                                            group_file_ver,
                                         );
                                         let aux = (cx.tools_aux(s, Some(&self.key), &steps), async_ver);
                                         cached_steps = Some(steps);
@@ -357,7 +360,7 @@ impl RowSpec {
                                 if let Some(w) = cache && !live && !group.is_empty() && !(ctx.tiles() && disclosure.contains(":events:")) {
                                     let ids = cached_steps.as_deref().map_or_else(|| Box::new([]) as Box<[Box<str>]>, stamp_cache::collect_action_ids);
                                     let shell_ver = (open || shutting).then(|| s.shell_output_version());
-                                    stamp_cache::store(s, t, self, proj, ctx, w, ver_hash, range.end, group_has_math, false, shell_ver, ids);
+                                    stamp_cache::store_with_files(s, t, self, proj, ctx, w, ver_hash, range.end, group_has_math, false, shell_ver, group_file_ver, ids);
                                 }
                                 return self.memo_row_hashed(p, shell, ver_hash, || {
                                     if !group.is_empty()
@@ -508,6 +511,7 @@ impl RowSpec {
                                     let eff_script = script_loc.filter(|_| flat_exec);
                                     let aux = cx.tools_aux(s, None, &steps);
                                     let tool_media_ver = s.transcript_media().then(|| crate::media::turn::tool_media_stamp(t, *start, ctx.media_cfg));
+                                    let script_file_ver = (*ckind == turns::Calls::Files && crate::tools::script::has_open_fallback(s, &t.session, &steps)).then(|| s.script_file_version(&t.session));
                                     let ver = (
                                         turn_cx,
                                         group_hash::detail_of(s, t, range.clone(), &detail, script_diffs, flatten_cm),
@@ -515,12 +519,12 @@ impl RowSpec {
                                         live,
                                         pt.to_bits(),
                                         aux,
-                                        tool_media_ver,
+                                        (tool_media_ver, script_file_ver),
                                     );
                                     let ver_hash = stamp_cache::hash_content_ver(stamp_cache::TAG_CALLS, ver);
                                     if let Some(w) = cache && !live {
                                         let dep_end = if s.transcript_media() { stamp_cache::turn_dep_end(t, *start) } else { range.end };
-                                        stamp_cache::store(s, t, self, proj, ctx, w, ver_hash, dep_end, false, false, Some(s.shell_output_version()), stamp_cache::collect_action_ids(&steps));
+                                        stamp_cache::store_with_files(s, t, self, proj, ctx, w, ver_hash, dep_end, false, false, Some(s.shell_output_version()), script_file_ver, stamp_cache::collect_action_ids(&steps));
                                     }
                                     return self.memo_row_hashed(p, shell, ver_hash, || {
                                         with_calls_output_after(eff_script, slice, script_diffs, &steps, |out_after| {

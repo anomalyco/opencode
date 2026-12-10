@@ -21,6 +21,7 @@ mod diff;
 mod diff_cache;
 pub mod error;
 mod execute;
+pub(crate) mod fallback;
 mod files;
 mod lists;
 mod log;
@@ -302,7 +303,7 @@ pub fn view_with<S: TimelineHost>(s: &S, p: &Pal, cx: Ctx, c: &Call, after_chang
             _ => lists::generic(s, p, cx, c),
         }
     };
-    cached_with(s, p, cx, &[*c], after_changes, 0, build)
+    cached_with(s, p, cx, &[*c], after_changes, (0, 0), build)
 }
 
 /// A shell command run from the composer (`SessionShellMessage`): its shell call, and under it
@@ -334,14 +335,14 @@ fn shell_message<S: TimelineHost>(s: &S, p: &Pal, cx: Ctx, c: &Call) -> El {
 /// `build` for `calls`, kept until one of them, the parts of them held open, their copy
 /// buttons, the host's buttons beside them or the look changes.
 pub fn cached<S: TimelineHost>(s: &S, p: &Pal, cx: Ctx, calls: &[Call], build: impl FnOnce() -> El) -> El {
-    cached_with(s, p, cx, calls, false, 0, build)
+    cached_with(s, p, cx, calls, false, (0, 0), build)
 }
 
-pub(super) fn cached_tag<S: TimelineHost>(s: &S, p: &Pal, cx: Ctx, calls: &[Call], tag: u8, build: impl FnOnce() -> El) -> El {
+pub(super) fn cached_tag<S: TimelineHost>(s: &S, p: &Pal, cx: Ctx, calls: &[Call], tag: (u8, u64), build: impl FnOnce() -> El) -> El {
     cached_with(s, p, cx, calls, false, tag, build)
 }
 
-fn cached_with<S: TimelineHost>(s: &S, p: &Pal, cx: Ctx, calls: &[Call], after_changes: bool, tag: u8, build: impl FnOnce() -> El) -> El {
+fn cached_with<S: TimelineHost>(s: &S, p: &Pal, cx: Ctx, calls: &[Call], after_changes: bool, tag: (u8, u64), build: impl FnOnce() -> El) -> El {
     let Some(first) = calls.first() else { return col() };
     let mut h = std::hash::DefaultHasher::new();
     let shimmer_knobs = cx.live.then(|| crate::knobs::working_shimmer_knobs(s.knobs()));

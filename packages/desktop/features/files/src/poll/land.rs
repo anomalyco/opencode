@@ -90,6 +90,7 @@ pub(super) fn land_read(host: &mut dyn FilesHost, landed: content::Landed, tx: &
         ws.clear_derived_previews(&path);
         ws.evicted_previews.remove(&path);
         ws.evicted_docs.remove(&path);
+        ws.docs_rev = ws.docs_rev.wrapping_add(1);
         ws.doc_last_used.insert(path.clone(), dseq);
         let doc = ws.docs.entry(path.clone()).or_insert_with(|| wrap.doc(&path, ""));
         let pdf_sync = if let content::Body::Pdf { len, data } = body {

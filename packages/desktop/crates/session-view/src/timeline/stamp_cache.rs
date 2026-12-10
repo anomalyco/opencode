@@ -245,6 +245,7 @@ struct CachedRow {
     find_ver: u64,
     action_stamp: u64,
     shell_ver: Option<u64>,
+    script_file_ver: Option<u64>,
     hold_math: bool,
     collect_math: bool,
     action_ids: Box<[Box<str>]>,
@@ -476,6 +477,9 @@ pub(super) fn lookup<S: TimelineHost>(
         if let Some(sv) = row.shell_ver && s.shell_output_version() != sv {
             return None;
         }
+        if let Some(fv) = row.script_file_ver && s.script_file_version(&t.session) != fv {
+            return None;
+        }
         if !row.action_ids.is_empty() && action_stamp(s, &row.action_ids) != row.action_stamp {
             return None;
         }
@@ -504,6 +508,25 @@ pub(super) fn store<S: TimelineHost>(
     shell_ver: Option<u64>,
     action_ids: Box<[Box<str>]>,
 ) {
+    store_with_files(s, t, r, proj, ctx, write, ver_hash, dep_end, hold_math, collect_math, shell_ver, None, action_ids);
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(super) fn store_with_files<S: TimelineHost>(
+    s: &S,
+    t: &Transcript,
+    r: &RowSpec,
+    proj: &Projection,
+    ctx: &TimelineRowCtx,
+    write: CacheWrite,
+    ver_hash: u64,
+    dep_end: usize,
+    hold_math: bool,
+    collect_math: bool,
+    shell_ver: Option<u64>,
+    script_file_ver: Option<u64>,
+    action_ids: Box<[Box<str>]>,
+) {
     let Some(version) = s.transcript_version(&t.session) else { return };
     let Some(sig) = spec_sig(s, t, r, proj, ctx) else { return };
     let action_st = action_stamp(s, &action_ids);
@@ -517,6 +540,7 @@ pub(super) fn store<S: TimelineHost>(
         find_ver: write.find_ver,
         action_stamp: action_st,
         shell_ver,
+        script_file_ver,
         hold_math,
         collect_math,
         action_ids,

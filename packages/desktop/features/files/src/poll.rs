@@ -45,6 +45,31 @@ pub fn poll_files(host: &mut dyn FilesHost, tx: &mut Tx) -> bool {
     changed |= poll_tree_timers(host, tx);
     let mut should_trim_images = false;
     let mut should_trim_caches = false;
+    if !host.files().pending_script_reads.borrow().is_empty() {
+        let reqs: Vec<(String, String)> = host.files().pending_script_reads.borrow_mut().drain(..).collect();
+        for (sid, path) in reqs {
+            let prev_rev = host.files().docs_version(&sid);
+            if host.is_live() {
+                ops::read_script_file(host, &sid, &path, false);
+            } else if host.fixture_root().is_some_and(|v| !v.is_null()) {
+                {
+                    let pane = host.files_mut();
+                    let ws = pane.sessions.entry(sid.clone()).or_default();
+                    if !ws.docs.contains_key(&path)
+                        && !ws.tab_opened.contains(&path)
+                        && !ws.evicted_docs.contains(&path)
+                    {
+                        ws.script_loaded.insert(path.clone());
+                    }
+                    pane.pin_script_doc(&sid, &path);
+                }
+                ops::ensure_file_loaded(host, &sid, &path);
+            }
+            if host.files().docs_version(&sid) != prev_rev {
+                changed = true;
+            }
+        }
+    }
     while let Some(landed) = host.files().reads.take() {
         let was_img = matches!(landed.body, content::Body::Image { .. } | content::Body::Svg { image: Some(_), .. });
         if land_read(host, landed, tx) {
@@ -78,6 +103,7 @@ pub fn poll_files(host: &mut dyn FilesHost, tx: &mut Tx) -> bool {
             let pane = host.files_mut();
             pane.shown_session.clone_from(&session);
             pane.mounted_image_pins.clear();
+            pane.mounted_script_pins.borrow_mut().clear();
             for (sid, ws) in pane.sessions.iter_mut() {
                 if session.as_deref() != Some(sid.as_str()) && ws.diagram.has_any() {
                     ws.diagram.clear_all();
@@ -554,6 +580,7 @@ fn touch_visible_file(host: &mut dyn FilesHost, sid: &str, path: &str) -> bool {
         && let Some(ws) = host.files_mut().sessions.get_mut(sid)
     {
         ws.tab_opened.insert(path.to_owned());
+        ws.script_loaded.remove(path);
     }
     cache_budget::touch_or_restore_doc(host, sid, path) | touch_or_restore_image(host, sid, path)
 }

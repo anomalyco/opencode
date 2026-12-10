@@ -59,7 +59,7 @@ pub use ops::{
     apply_reply, ensure_file_loaded, ensure_workspace_files, execute_job, filtered_files,
     filtered_sidebar_files, on_tree_shown, open_workspace_file, open_workspace_file_at,
     open_workspace_file_for_session, open_workspace_file_source, open_workspace_file_viewer,
-    prepare_preview_reload, read_file, refresh_workspace_tree, request_file_search,
+    prepare_preview_reload, read_file, read_script_file, refresh_workspace_tree, request_file_search,
     request_sidebar_file_search, retry_workspace_files, start_read, submit_files_filter,
     toggle_workspace_dir,
 };
@@ -109,6 +109,9 @@ pub struct SessionFiles {
     /// Paths opened as concrete `file:` side-panel tabs so `prune_closed_tabs` never evicts
     /// documents created directly by third-party plugins via `Workspace.OpenDocument`.
     pub(crate) tab_opened: HashSet<String>,
+    /// Paths loaded lazily by expanded patchless script file rows so hidden-tab cache budgets and
+    /// sweeps evict them once unpinned without touching plugin `Workspace.OpenDocument` handles.
+    pub(crate) script_loaded: HashSet<String>,
     /// Video files, each with its player and controls.
     pub videos: HashMap<String, video::FileVideo>,
     /// Loaded PDF metadata and bounded bytes for inline browser-pane PDF preview.
@@ -123,6 +126,8 @@ pub struct SessionFiles {
     pub(crate) tree_refresh_gen: u64,
     /// Monotonic revision bumped whenever the rebuilt workspace tree changes.
     pub tree_rev: u64,
+    /// Monotonic revision bumped whenever a document read starts, lands, or invalidates.
+    pub docs_rev: u64,
     /// What the narrow window's Files view shows (`narrow`).
     pub narrow: narrow::NarrowFiles,
 }
@@ -212,6 +217,7 @@ impl Default for SessionFiles {
             evicted_docs: HashSet::new(),
             doc_last_used: HashMap::new(),
             tab_opened: HashSet::new(),
+            script_loaded: HashSet::new(),
             videos: HashMap::new(),
             pdfs: HashMap::new(),
             tree_load: TreeLoad::Idle,
@@ -219,12 +225,29 @@ impl Default for SessionFiles {
             tree_load_gen: 0,
             tree_refresh_gen: 0,
             tree_rev: 0,
+            docs_rev: 0,
             narrow: narrow::NarrowFiles::default(),
         }
     }
 }
 
 impl SessionFiles {
+    pub fn has_evicted_image(&self, path: &str) -> bool {
+        self.evicted_images.contains_key(path)
+    }
+
+    pub fn is_script_loaded(&self, path: &str) -> bool {
+        self.script_loaded.contains(path)
+    }
+
+    pub fn clear_script_loaded(&mut self, path: &str) {
+        self.script_loaded.remove(path);
+    }
+
+    pub(crate) fn is_evictable_owner(&self, path: &str) -> bool {
+        self.tab_opened.contains(path) || self.script_loaded.contains(path)
+    }
+
     pub(crate) fn is_forced_source(&self, path: &str) -> bool {
         self.md.get(path).is_some_and(|v| v.mode.is_forced_source())
     }
@@ -254,6 +277,7 @@ impl SessionFiles {
         let had_pdf = self.pdfs.remove(path).is_some();
         self.clear_derived_previews(path);
         self.md.remove(path);
+        self.docs_rev = self.docs_rev.wrapping_add(1);
         had_pdf || pdf::is_pdf(path)
     }
 
@@ -308,6 +332,7 @@ impl SessionFiles {
         self.invalidate_document(path);
         self.remove_image(path);
         self.tab_opened.remove(path);
+        self.script_loaded.remove(path);
         self.videos.remove(path);
         self.pending_jump.remove(path);
         self.link_opens.remove(path);
@@ -319,7 +344,7 @@ impl SessionFiles {
         shrink_empty!(
             self.docs, self.images, self.evicted_images, self.evicted_previews,
             self.doc_last_used, self.tables, self.html, self.videos, self.pdfs,
-            self.code_paths, self.md, self.evicted_docs, self.tab_opened,
+            self.code_paths, self.md, self.evicted_docs, self.tab_opened, self.script_loaded,
         );
     }
 
@@ -452,6 +477,11 @@ pub struct FilesPane {
     pub(crate) mounted_image_pins: VecDeque<(String, String)>,
     /// Evicted images rendered by a live pane and queued for reload on the next `poll_files`.
     pub(crate) pending_mounted_images: std::cell::RefCell<Vec<(String, String)>>,
+    /// Open patchless script file rows rendered unloaded and queued for read on the next `poll_files`.
+    pub(crate) pending_script_reads: std::cell::RefCell<Vec<(String, String)>>,
+    /// Active-session open script fallback docs pinned against immediate self-eviction (at most 4;
+    /// cleared on session switch so background script docs evict under hidden-tab budgets).
+    pub(crate) mounted_script_pins: std::cell::RefCell<VecDeque<(String, String)>>,
     pub(crate) waker: Option<Waker>,
     /// The zoom a picture's stage acts on while no picture is open.
     pub spare_zoom: rune_kit::StageZoom,
@@ -494,6 +524,8 @@ impl Default for FilesPane {
             doc_seq: 0,
             mounted_image_pins: VecDeque::new(),
             pending_mounted_images: Default::default(),
+            pending_script_reads: Default::default(),
+            mounted_script_pins: Default::default(),
             waker: None,
             spare_zoom: rune_kit::StageZoom::default(),
             stage_size: Default::default(),
@@ -504,6 +536,71 @@ impl Default for FilesPane {
 impl FilesPane {
     pub fn reply_version(&self, sid: &str) -> u64 {
         self.replies.version(sid)
+    }
+
+    pub fn docs_version(&self, sid: &str) -> u64 {
+        self.sessions.get(sid).map_or(0, |ws| ws.docs_rev)
+    }
+
+    /// Queues an asynchronous read for an expanded patchless script file row on the next
+    /// `poll_files` tick without mutating `Tracked` state during view construction.
+    pub fn queue_script_read(&self, sid: &str, path: String) {
+        let mut pending = self.pending_script_reads.borrow_mut();
+        if pending.len() < 32 && !pending.iter().any(|(s, p)| s == sid && p == &path) {
+            pending.push((sid.to_owned(), path));
+            if let Some(w) = &self.waker {
+                w();
+            }
+        }
+    }
+
+    /// Pins an active-session open script fallback doc (at most 4 MRU) against self-eviction.
+    /// Skips non-evictable plugin-owned documents so they never consume a pin slot.
+    pub fn pin_script_doc(&self, sid: &str, path: &str) {
+        if !self.sessions.get(sid).is_some_and(|ws| ws.is_evictable_owner(path)) {
+            return;
+        }
+        let mut pins = self.mounted_script_pins.borrow_mut();
+        if let Some(pos) = pins.iter().position(|(s, p)| s == sid && p == path) {
+            if pos + 1 != pins.len()
+                && let Some(item) = pins.remove(pos)
+            {
+                pins.push_back(item);
+            }
+            return;
+        }
+        if pins.len() >= 4 {
+            pins.pop_front();
+        }
+        pins.push_back((sid.to_owned(), path.to_owned()));
+    }
+
+    /// Releases an active script fallback pin (and any queued read) once no open script disclosure
+    /// in `sid` still references `path`, so script-only docs become eligible for cache budgets and
+    /// idle sweeps.
+    pub fn unpin_script_doc(&self, sid: &str, path: &str) {
+        let mut pins = self.mounted_script_pins.borrow_mut();
+        if !pins.is_empty() {
+            pins.retain(|(s, p)| !(s == sid && p == path));
+        }
+        drop(pins);
+        let mut pending = self.pending_script_reads.borrow_mut();
+        if !pending.is_empty() {
+            pending.retain(|(s, p)| !(s == sid && p == path));
+        }
+    }
+
+    /// Clears all script fallback pins (and queued reads) for `sid` when no script row is open.
+    pub fn clear_script_pins(&self, sid: &str) {
+        let mut pins = self.mounted_script_pins.borrow_mut();
+        if !pins.is_empty() {
+            pins.retain(|(s, _)| s != sid);
+        }
+        drop(pins);
+        let mut pending = self.pending_script_reads.borrow_mut();
+        if !pending.is_empty() {
+            pending.retain(|(s, _)| s != sid);
+        }
     }
 
     pub fn retain_reply_links(&self, keep: impl Fn(&str) -> bool) {

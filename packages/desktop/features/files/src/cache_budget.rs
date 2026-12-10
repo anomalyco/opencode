@@ -123,6 +123,7 @@ impl FilesPane {
         !self.shown_visible.is_empty()
             || !self.mounted_image_pins.is_empty()
             || !self.pending_mounted_images.borrow().is_empty()
+            || !self.mounted_script_pins.borrow().is_empty()
             || self.sessions.values().any(|ws| {
                 !ws.images.is_empty()
                     || !ws.evicted_images.is_empty()
@@ -138,6 +139,7 @@ impl FilesPane {
     /// Removes session `id` and offloads its heavy document, preview, image, PDF, and catalog
     /// buffers off the UI thread via `bg-drop`.
     pub fn remove_session(&mut self, id: &str) {
+        self.clear_script_pins(id);
         let Some(mut sess) = self.sessions.remove(id) else { return };
         for (_, mut doc) in sess.docs.drain() {
             doc.release_buffers_off_ui();
@@ -263,7 +265,14 @@ impl SessionFiles {
         self.doc_last_used.remove(path);
         doc.release_buffers_off_ui();
         drop(doc);
-        self.evicted_docs.insert(path.to_owned());
+        self.script_loaded.remove(path);
+        if self.script_loaded.is_empty() && self.script_loaded.capacity() > 8 {
+            self.script_loaded.shrink_to_fit();
+        }
+        if self.tab_opened.contains(path) {
+            self.evicted_docs.insert(path.to_owned());
+        }
+        self.docs_rev = self.docs_rev.wrapping_add(1);
         shrink_map_slack(&mut self.docs);
         crate::shrink_if_empty(&mut self.tables);
         crate::shrink_if_empty(&mut self.html);
@@ -273,15 +282,22 @@ impl SessionFiles {
         true
     }
 
-    /// Drops an unmounted `tab_opened` PDF's buffered bytes and binary placeholder doc, recording
-    /// `path` in `evicted_docs` so reopening the tab reloads it lazily from the live server.
+    /// Drops an unmounted `tab_opened` / `script_loaded` PDF's buffered bytes and binary
+    /// placeholder doc, recording `path` in `evicted_docs` when opened as a file tab.
     pub(crate) fn evict_pdf(&mut self, path: &str) -> Option<std::sync::Arc<[u8]>> {
         let pdf = self.pdfs.remove(path)?;
         if let Some(mut doc) = self.docs.remove(path) {
             doc.release_buffers_off_ui();
         }
         self.doc_last_used.remove(path);
-        self.evicted_docs.insert(path.to_owned());
+        self.script_loaded.remove(path);
+        if self.script_loaded.is_empty() && self.script_loaded.capacity() > 8 {
+            self.script_loaded.shrink_to_fit();
+        }
+        if self.tab_opened.contains(path) {
+            self.evicted_docs.insert(path.to_owned());
+        }
+        self.docs_rev = self.docs_rev.wrapping_add(1);
         shrink_map_slack(&mut self.docs);
         crate::shrink_if_empty(&mut self.pdfs);
         crate::shrink_if_empty(&mut self.doc_last_used);
@@ -362,10 +378,13 @@ pub(crate) fn trim_hidden_caches(host: &mut dyn FilesHost, visible: &[(String, S
     let mut doc_victims: Vec<(String, String)> = Vec::new();
 
     {
+        let active_sid = host.active_session_id();
         let pane = host.files();
+        let script_pins = pane.mounted_script_pins.borrow();
         let is_pinned = |sid: &str, path: &str| {
             visible.iter().any(|(s, p)| s == sid && p == path)
                 || (side_open && pane.mounted_image_pins.iter().any(|(s, p)| s == sid && p == path))
+                || (active_sid == Some(sid) && script_pins.iter().any(|(s, p)| s == sid && p == path))
         };
 
         // Pass 1: hidden syntax-highlight chunks and folded Find slabs.
@@ -389,7 +408,7 @@ pub(crate) fn trim_hidden_caches(host: &mut dyn FilesHost, visible: &[(String, S
                 }
             }
             for (path, table) in &ws.tables {
-                if is_pinned(sid, path) || !ws.tab_opened.contains(path) {
+                if is_pinned(sid, path) || !ws.is_evictable_owner(path) {
                     continue;
                 }
                 let used = ws.doc_last_used.get(path).copied().unwrap_or(0);
@@ -398,7 +417,7 @@ pub(crate) fn trim_hidden_caches(host: &mut dyn FilesHost, visible: &[(String, S
                 preview_entries.push((sid.clone(), path.clone(), used, bytes));
             }
             for (path, page) in &ws.html {
-                if is_pinned(sid, path) || !ws.tab_opened.contains(path) {
+                if is_pinned(sid, path) || !ws.is_evictable_owner(path) {
                     continue;
                 }
                 let used = ws.doc_last_used.get(path).copied().unwrap_or(0);
@@ -443,14 +462,17 @@ pub(crate) fn trim_hidden_caches(host: &mut dyn FilesHost, visible: &[(String, S
             let mut doc_total: usize = 0;
             let mut eligible: Vec<(String, String, u64, usize)> = Vec::new();
             for (sid, ws) in &pane.sessions {
-                if host.session_directory(sid).is_none_or(str::is_empty) {
-                    continue;
-                }
+                let has_dir = host.session_directory(sid).is_some_and(|d| !d.is_empty());
                 for (path, doc) in &ws.docs {
                     if is_pinned(sid, path) || !doc.content().is_text() {
                         continue;
                     }
-                    let can_evict = ws.tab_opened.contains(path)
+                    if !has_dir
+                        && (crate::data::is_virtual(path) || !opencode_kit::path::is_absolute(path))
+                    {
+                        continue;
+                    }
+                    let can_evict = ws.is_evictable_owner(path)
                         && !doc.find_open()
                         && doc.selection().is_none()
                         && !pane.reads.running(sid, path)
