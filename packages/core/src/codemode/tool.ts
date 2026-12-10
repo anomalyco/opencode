@@ -43,6 +43,7 @@ import { CodeModeExecution } from "./execution.js"
 import { CodeModeFetch } from "./fetch.js"
 import { CodeModeJobRun } from "./job-run.js"
 import { ServerHandoff } from "./handoff-signal.js"
+import { CodeModeErrorHint } from "./error-hint.js"
 import { CodeModeInputBlocks } from "./input-blocks.js"
 import { CodeModePath } from "./path.js"
 import type { Database } from "../database/database.js"
@@ -1503,6 +1504,7 @@ function formatResult(result: CodeMode.Result, calls: ReadonlyArray<ExecuteCall>
     : [
         result.error.message,
         ...(result.error.suggestions ?? []).filter((hint) => !result.error.message.includes(hint)),
+        ...[CodeModeErrorHint.forMessage(result.error.message)].filter((hint) => hint !== undefined),
         ...(result.error.kind === "ToolFailure" ? failedCall(calls) : []),
       ]
         .join("\n")
