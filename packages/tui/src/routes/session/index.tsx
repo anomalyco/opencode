@@ -2149,7 +2149,9 @@ function BackgroundToolHint(props: { messages: SessionMessageInfo[] }) {
     )
     const part = current?.content.find((part): part is SessionMessageAssistantTool => {
       if (part.type !== "tool" || part.state.status !== "running") return false
-      return canonicalToolName(part.name) === "shell"
+      const name = canonicalToolName(part.name)
+      // Only a script running as a job can move to the background.
+      return name === "shell" || (name === "execute" && part.state.metadata.background === true)
     })
     if (!current || !part) return
     return { key: `${current.id}:${part.id}`, started: part.time.ran ?? part.time.created }
