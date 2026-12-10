@@ -1,11 +1,9 @@
 //! Scripts tab: the Code Mode scripts the session runs in the background (`scripts-tab.tsx`).
 
+use super::{Inner, Page, Row, RowState, Tab, window};
 use opencode_api::generated::{
     JobInfo, SessionMessageAssistantContentItem, SessionMessageAssistantToolState, SessionMessageInfo,
 };
-use opentui::prelude::Container;
-
-use super::{Inner, Label, RowState, Tab, row, window};
 
 use crate::prelude::*;
 
@@ -134,33 +132,41 @@ pub(super) fn commands(inner: &Rc<Inner>) -> Vec<TuiCommand> {
     ]
 }
 
-pub(super) fn draw(inner: &Rc<Inner>, tui: &Tui, theme: &Theme) -> Vec<(String, String)> {
+pub(super) fn hover(inner: &Rc<Inner>, tui: &Tui, slot: usize) {
+    let changed = {
+        let mut state = inner.scripts.borrow_mut();
+        let range = window(&state.entries, state.offset);
+        let index = range.start + slot;
+        index < range.end && std::mem::replace(&mut state.selected, index) != index
+    };
+    if changed {
+        inner.redraw_later(tui);
+    }
+}
+
+pub(super) fn page(inner: &Rc<Inner>, tui: &Tui) -> Page {
     let (entries, selected, offset) = {
         let state = inner.scripts.borrow();
         (state.entries.clone(), state.selected, state.offset)
     };
     let now = crate::dialogs::session_list::now_ms();
-    for index in window(&entries, offset) {
-        let entry = &entries[index];
-        let hover = bind!(inner, |inner| {
-            let Some(tui) = inner.tui.upgrade() else { return };
-            if std::mem::replace(&mut inner.scripts.borrow_mut().selected, index) != index {
-                inner.redraw_later(&tui);
+    let rows = window(&entries, offset)
+        .map(|index| {
+            let entry = &entries[index];
+            Row {
+                state: if index == selected { RowState::Focused } else { RowState::Base },
+                text: entry.label.clone(),
+                status: Some(elapsed(now - entry.started)),
+                clickable: false,
             }
-        });
-        inner.body.add(&row(
-            tui,
-            theme,
-            if index == selected { RowState::Focused } else { RowState::Base },
-            Label { text: entry.label.clone(), status: Some(elapsed(now - entry.started)), truncate: true, gap: 1 },
-            hover,
-            || {},
-        ));
-    }
-    if entries.get(selected).is_none() {
-        return Vec::new();
-    }
-    vec![("cancel".to_owned(), tui.keymap.shortcut("composer.script.cancel").unwrap_or_default())]
+        })
+        .collect();
+    let hints = if entries.get(selected).is_none() {
+        Vec::new()
+    } else {
+        vec![("cancel".to_owned(), tui.keymap.shortcut("composer.script.cancel").unwrap_or_default())]
+    };
+    Page { empty: None, rows, hints }
 }
 
 /// Seconds under a minute, else `Locale.duration`.

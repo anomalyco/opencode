@@ -1,6 +1,6 @@
 export default {
-  "command.toggle": "디버그 표시줄 전환",
-  providerAriaLabel: "공급자 성능 진단",
+  "command.toggle": "디버그 바 토글",
+  providerAriaLabel: "프로바이더 성능 진단",
   na: "해당 없음",
   "duration.label": "TIME",
   "duration.tip": "최근 턴을 시작한 프롬프트부터 응답이 완료될 때까지 걸린 시간입니다.",
@@ -15,7 +15,7 @@ export default {
   "direction.ltr": "LTR",
   "direction.rtl": "RTL",
   "close.label": "디버그 바 숨기기",
-  "close.tip": "디버그 바를 숨깁니다. 명령 팔레트의 디버그 바 표시/숨기기로 다시 표시할 수 있습니다.",
+  "close.tip": "디버그 바를 숨깁니다. 명령 팔레트의 디버그 바 토글로 다시 표시할 수 있습니다.",
   "command.heap": "힙 스냅샷 캡처",
   "command.heap.description": "앱과 서버의 메모리를 폴더에 저장합니다",
   "heap.loading": "힙 스냅샷 캡처 중…",

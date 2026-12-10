@@ -217,6 +217,21 @@ fn preserves_prompt_draft_keeps_match_on_case_or_whitespace_change_and_closes_on
     assert!(h.app.wait_until(WAIT, || !h.app.text().contains("Find in session...")));
 }
 
+/// A mounted reply that is only a code fence has no inline hook, and Find still counts the fence.
+#[test]
+fn counts_a_mounted_hook_free_code_fence() {
+    let messages = vec![user_msg("m1", "ask z", 1), assistant_msg("m2", "```rust\nlet z = 1;\n```", 2)];
+    let h = mount_session(100, 30, messages, true);
+    assert!(h.app.wait_until(WAIT, || h.app.text().contains("let z = 1;")));
+    h.app.press("ctrl+x");
+    h.app.press("f");
+    // One keystroke: a second would replace Find's hook and count the fence anyway.
+    h.app.type_text("z");
+    assert!(h.app.wait_until(WAIT, || h.app.text().contains("Find · 1 of 2")), "{}", h.app.text());
+    h.app.render();
+    assert!(h.app.text().contains("Find · 1 of 2"), "{}", h.app.text());
+}
+
 #[test]
 fn narrow_terminal_hides_next_and_previous_hints_and_keeps_esc_close() {
     let messages = vec![user_msg("m1", "hello needle", 1)];
@@ -295,6 +310,29 @@ fn find_counter(screen: &str) -> Option<(usize, usize)> {
     }
     let total: usize = words.next()?.parse().ok()?;
     Some((current, total))
+}
+
+/// Waits for the Find total to hold still for three consecutive reads. The total can briefly be
+/// `No matches` while a mounted Markdown find pass is still running.
+fn settled_find_total(h: &Harness) -> usize {
+    let mut previous = None;
+    let mut stable = 0;
+    assert!(
+        h.app.wait_until(WAIT, || {
+            let current = find_counter(&h.app.text()).map(|(_, total)| total);
+            if current.is_some() && current == previous {
+                stable += 1;
+            } else {
+                previous = current;
+                stable = 1;
+            }
+            stable == 3
+        }),
+        "find counter did not settle:
+{}",
+        h.app.text()
+    );
+    previous.unwrap()
 }
 
 /// Counts matches using `MarkdownParser` alone (no widgets, no layout). Returns `None` when a
@@ -392,9 +430,7 @@ fn unmounted_and_mounted_find_counts_match_across_markdown_corpus() {
                 "{mode_name}/{name}: find counter never appeared:\n{}",
                 h.app.text()
             );
-            h.app.render();
-            h.app.render();
-            let (_, unmounted_session_total) = find_counter(&h.app.text()).unwrap();
+            let unmounted_session_total = settled_find_total(&h);
             if let Some(expected) = static_count {
                 assert_eq!(
                     expected,
@@ -416,9 +452,7 @@ fn unmounted_and_mounted_find_counts_match_across_markdown_corpus() {
                 "{mode_name}/{name}: direct find counter never appeared:\n{}",
                 direct.app.text()
             );
-            direct.app.render();
-            direct.app.render();
-            let (_, mounted_total) = find_counter(&direct.app.text()).unwrap();
+            let mounted_total = settled_find_total(&direct);
             assert_eq!(
                 unmounted_session_total,
                 mounted_total,

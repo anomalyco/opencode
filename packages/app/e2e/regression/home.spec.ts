@@ -211,6 +211,7 @@ test("the session context menu renames, exports, and deletes a Home session", as
     "Open",
     "Open in background",
     "Rename",
+    "Regenerate title",
     "Copy",
     "Export…",
     "Delete…",

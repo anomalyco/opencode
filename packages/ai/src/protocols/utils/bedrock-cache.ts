@@ -1,17 +1,10 @@
-import { Schema } from "effect"
-import { CacheTTL, type CacheHint, type LLMRequest } from "../../schema/index.js"
+import type { CacheTTL, CacheHint, LLMRequest } from "../../schema/index.js"
 import { newBreakpoints, take } from "./cache.js"
 
 // Bedrock cache markers are positional: emit a `cachePoint` block immediately
 // after the content the caller wants treated as a cacheable prefix. Bedrock
 // accepts an optional `ttl` such as "5m" or "1h" on cachePoint.
-export const CachePointBlock = Schema.Struct({
-  cachePoint: Schema.Struct({
-    type: Schema.tag("default"),
-    ttl: Schema.optional(CacheTTL),
-  }),
-})
-export type CachePointBlock = Schema.Schema.Type<typeof CachePointBlock>
+export type CachePointBlock = { readonly cachePoint: { readonly type: "default"; readonly ttl?: CacheTTL } }
 
 const LEGACY_CLAUDE = ["anthropic.claude-instant", "anthropic.claude-v1", "anthropic.claude-v2", "anthropic.claude-3-"]
 
@@ -31,13 +24,15 @@ export const BEDROCK_BREAKPOINT_CAP = 4
 export const breakpoints = (model: LLMRequest["model"]) => {
   // Substring matching also handles regional prefixes and model-bearing ARNs.
   const short = CLAUDE_5M.some((id) => model.id.includes(id))
+  const cache = model.capabilities?.cache
+  const declared = cache === false || typeof cache?.explicit !== "object" ? undefined : cache.explicit.targets
   return {
     ...newBreakpoints(BEDROCK_BREAKPOINT_CAP),
-    // An explicit Anthropic cache format opts opaque IDs such as application inference profile ARNs in.
+    // Declared markers on tools, Anthropic's layout, opt opaque IDs such as application inference profile ARNs in.
     // Assume modern Claude releases retain caching support; older generations need an explicit exception.
     // Other model families use implicit caching where available.
     supported:
-      model.compatibility?.cacheFormat === "anthropic" ||
+      declared?.includes("tools") === true ||
       (model.id.includes("anthropic.claude-") && (short || !LEGACY_CLAUDE.some((id) => model.id.includes(id)))),
     ttl1h: !short,
   }

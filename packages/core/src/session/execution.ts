@@ -22,8 +22,14 @@ export interface Interface {
   readonly active: Effect.Effect<ReadonlySet<SessionSchema.ID>>
   /** Checks process-local ownership, including interruption cleanup and terminal settlement. */
   readonly isActive: (sessionID: SessionSchema.ID) => Effect.Effect<boolean>
-  /** Starts execution while idle or joins the active execution. */
-  readonly resume: (sessionID: SessionSchema.ID) => Effect.Effect<void, SessionRunner.RunError>
+  /**
+   * Starts execution while idle or joins the active execution. `continued` picks up a turn a
+   * restart interrupted, so queued prompts keep waiting until that turn ends.
+   */
+  readonly resume: (
+    sessionID: SessionSchema.ID,
+    options?: { readonly continued?: boolean },
+  ) => Effect.Effect<void, SessionRunner.RunError>
   /** Registers newly recorded work. Repeated wakeups may coalesce. */
   readonly wake: (sessionID: SessionSchema.ID) => Effect.Effect<void>
   /**
@@ -102,6 +108,17 @@ export const layer = Layer.effect(
     })
     // Why a Session's execution is being interrupted, read from the coordinator once it exists.
     let interruption: (sessionID: SessionSchema.ID) => InterruptReason | undefined = () => undefined
+    // Stops a running execution as a user's stop, retiring its doorbells without resuming steering.
+    const stop = (sessionID: SessionSchema.ID, reason: InterruptReason) =>
+      db
+        .transaction(() =>
+          Effect.gen(function* () {
+            if (!(yield* coordinator.isActive(sessionID)) || coordinator.interruption(sessionID)) return false
+            yield* SessionInbox.retireWakes(db, sessionID)
+            return yield* coordinator.interrupt(sessionID, reason)
+          }),
+        )
+        .pipe(Effect.orDie)
     const drain = Effect.fnUntraced(function* (
       sessionID: SessionSchema.ID,
       at: SessionRunner.Position,
@@ -115,6 +132,7 @@ export const layer = Layer.effect(
           at,
           promotable,
           interruption: () => interruption(sessionID),
+          stopReason: (reason) => stop(sessionID, reason),
         }),
       ).pipe(
         Effect.provideServiceEffect(CodeModeJob.Current, background),
@@ -147,7 +165,8 @@ export const layer = Layer.effect(
             })
           }),
         ),
-      drain: (sessionID, force, promotable) => drain(sessionID, { _tag: "Fresh", forced: force }, promotable),
+      drain: (sessionID, force, promotable, continued) =>
+        drain(sessionID, continued ? { _tag: "Continue", step: 1 } : { _tag: "Fresh", forced: force }, promotable),
       // One terminal observation per busy period, covering every coalesced drain.
       settled: (sessionID, exit, reason) =>
         reportLifecycle(
@@ -180,7 +199,9 @@ export const layer = Layer.effect(
       isActive: coordinator.isActive,
       interrupt: (sessionID, options) =>
         Effect.gen(function* () {
-          const interrupted = yield* coordinator.interrupt(sessionID, "user")
+          // The user stops pending doorbells along with the current execution. Serialize
+          // their retirement with report acknowledgement; later notices get fresh wakes.
+          const interrupted = yield* stop(sessionID, "user")
           if (!options?.resume) return interrupted
           // Resume steering input and between-turn control work from the interrupted
           // intent. Queued next-turn prompts stay parked: a steer-scoped drain never

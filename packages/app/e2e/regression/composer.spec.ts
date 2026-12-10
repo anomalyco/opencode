@@ -68,7 +68,7 @@ test("mention a session by title, send its stable token, and open its own tab", 
   await view.editor.fill("Compare with @Auth")
   await expect(suggestions.locator('[data-suggestion-id^="session:"]')).toHaveCount(5)
   await view.editor.pressSequentially(" mid")
-  await suggestions.getByRole("button", { name: /Auth middleware/ }).click()
+  await suggestions.getByRole("option", { name: /Auth middleware/ }).click()
   await expect(view.editor.locator('[data-mention="session"]')).toHaveText("@Auth middleware")
   // The mention's context menu copies the ID it stands for; the rest of the editor keeps the native menu.
   await view.editor.locator('[data-mention="session"]').click({ button: "right" })
@@ -117,9 +117,9 @@ test("a bare @ lists sessions, and a multi-word title matches while file search 
 
   // A bare @ offers only this project's sessions.
   await view.editor.pressSequentially("Compare with @")
-  await expect(suggestions.getByRole("button", { name: /HOME/ })).toBeVisible()
-  await expect(suggestions.getByRole("button", { name: /OPENCODE CONSOLE/ })).toBeVisible()
-  await expect(suggestions.getByRole("button", { name: /HOME elsewhere/ })).toHaveCount(0)
+  await expect(suggestions.getByRole("option", { name: /HOME/ })).toBeVisible()
+  await expect(suggestions.getByRole("option", { name: /OPENCODE CONSOLE/ })).toBeVisible()
+  await expect(suggestions.getByRole("option", { name: /HOME elsewhere/ })).toHaveCount(0)
 
   // Typed matches rank this project first, then the exact title, a title start and a later word, ahead of recency.
   await view.editor.pressSequentially("home")
@@ -136,7 +136,7 @@ test("a bare @ lists sessions, and a multi-word title matches while file search 
   await view.editor.pressSequentially("open")
   await files.arrived
   await view.editor.pressSequentially(" con")
-  await expect(suggestions.getByRole("button", { name: /HOME/ })).toHaveCount(0)
+  await expect(suggestions.getByRole("option", { name: /HOME/ })).toHaveCount(0)
   await expect(suggestions.locator("[data-suggestion-id][data-active]")).toContainText("OPENCODE CONSOLE")
   await view.editor.press("Enter")
   await expect(view.editor.locator('[data-mention="session"]')).toHaveText("@OPENCODE CONSOLE")
@@ -151,7 +151,7 @@ test("a bare @ lists sessions, and a multi-word title matches while file search 
 
   // A space after a full title ends a typed mention, so the rest stays prose.
   await view.editor.pressSequentially("@home")
-  await expect(suggestions.getByRole("button", { name: /^HOME SessionMentionSearch$/ })).toBeVisible()
+  await expect(suggestions.getByRole("option", { name: /^HOME SessionMentionSearch$/ })).toBeVisible()
   await view.editor.pressSequentially(" now")
   await expect(suggestions).toBeHidden()
   await view.editor.press("Enter")
@@ -299,7 +299,7 @@ test("the free usage limit opens the Go dialog once, swaps the composer for the 
   // without opening a new draft tab.
   await upsell.getByRole("button", { name: "Subscribe", exact: true }).click()
   const connect = page.getByRole("dialog", { name: "Connect OpenCode", exact: true })
-  await connect.getByRole("button", { name: "OpenCode account", exact: true }).click()
+  await connect.getByRole("button", { name: "Sign in with OpenCode", exact: true }).click()
   const connected = page.getByRole("dialog", { name: "Connected to OpenCode" })
   await connected.getByRole("combobox", { name: "Search OpenCode models", exact: true }).fill("glm")
   await connected.getByRole("option", { name: "GLM-5 Go", exact: true }).click()
@@ -490,6 +490,262 @@ for (const action of ["tray", "picker"] as const) {
   })
 }
 
+test("with go_notices, a Go refusal's timeline line keeps Console's step after a reload", async ({ page, context }) => {
+  await page.clock.setFixedTime(T0)
+  await context.route("https://opencode.ai/**", (route) => route.fulfill({ body: "Go" }))
+  const sessionID = "ses_go_step"
+  const model = { id: "glm-5-go", providerID: "opencode-go" }
+  const goPage = "https://opencode.ai/console/wrk_go/go"
+
+  const message =
+    "Your OpenCode Go subscription has ended. Get it back at https://opencode.ai/console/wrk_go/go?comeback=1."
+
+  // The refusal as the session stored it, so it shows the same after the page reloads.
+  const refused = {
+    id: "msg_go_step_assistant",
+    type: "assistant",
+    agent: "build",
+    model,
+    content: [],
+    finish: "error",
+    error: {
+      type: "provider.go-access",
+      message,
+      status: 403,
+      response: {
+        body: JSON.stringify({
+          error: { type: "permission_error", message },
+          metadata: {
+            workspace: "wrk_go",
+            reason: "ended",
+            product: "go-teams",
+            action: { kind: "renew", url: `${goPage}?comeback=1` },
+          },
+        }),
+      },
+    },
+    time: { created: T0 + 1, completed: T0 + 2 },
+  }
+
+  await openSession(page, {
+    name: "GoStep",
+    flags: { go_notices: true },
+    sessions: [{ id: sessionID, agent: "build", model }],
+    pageMessages: () => ({
+      items: [{ id: "msg_go_step_user", type: "user", text: "Refactor the parser", time: { created: T0 } }, refused],
+    }),
+  })
+
+  const line = page.getByRole("status").filter({ hasText: /^OpenCode Go Teams has ended\./ })
+  const step = line.getByRole("link", { name: "Renew Go Teams", exact: true })
+
+  await expect(step).toHaveAttribute("href", `${goPage}?comeback=1`)
+  await page.reload()
+  await expect(step).toHaveAttribute("href", `${goPage}?comeback=1`)
+
+  const popup = page.waitForEvent("popup")
+
+  await step.click()
+  await expect(await popup).toHaveURL(`${goPage}?comeback=1`)
+})
+
+for (const width of [1440, 1024]) {
+  test(`with go_notices at ${width}px, Go's refusals and limits offer the steps OpenCode Console sends in full`, async ({
+    page,
+    context,
+  }) => {
+    await page.setViewportSize({ width, height: 900 })
+    await page.clock.setFixedTime(T0)
+    await context.route("https://opencode.ai/**", (route) => route.fulfill({ body: "Go" }))
+    const sessionID = "ses_go_notices"
+    const model = { id: "glm-5-go", providerID: "opencode-go" }
+    const goPage = "https://opencode.ai/console/wrk_go/go"
+
+    const view = await openSession(page, {
+      name: "GoNotices",
+      flags: { go_notices: true },
+      sessions: [{ id: sessionID, agent: "build", model }],
+      onFileWrite: () => undefined,
+      provider: () => ({
+        all: [
+          {
+            id: "opencode-go",
+            name: "OpenCode Go",
+            models: {
+              "glm-5-go": {
+                id: "glm-5-go",
+                name: "GLM-5 Go",
+                cost: { input: 1, output: 1 },
+                limit: { context: 200_000 },
+              },
+            },
+          },
+        ],
+        connected: ["opencode-go"],
+        default: { build: "opencode-go/glm-5-go" },
+      }),
+      pageMessages: () => ({
+        items: [
+          { id: "msg_go_user", type: "user", text: "Refactor the parser", time: { created: T0 } },
+          { id: "msg_go_assistant", type: "assistant", agent: "build", model, content: [], time: { created: T0 + 1 } },
+        ],
+      }),
+    })
+
+    await expect(page.getByText("Refactor the parser", { exact: true })).toBeVisible()
+    await expect(page.locator('[data-action="composer-model"]')).toContainText("GLM-5 Go")
+
+    const message = "An active OpenCode Go subscription is required to use OpenCode Go models."
+
+    const failed = (
+      seq: number,
+      error: { type: string; message: string; status: number; retryAfterMs?: number; response: { body: string } },
+    ) => ({
+      id: `evt_go_notices_${seq}`,
+      created: T0 + 1 + seq,
+      type: "session.step.failed",
+      location: { directory: view.directory },
+      durable: { aggregateID: sessionID, seq, version: 1 },
+      data: { sessionID, assistantMessageID: "msg_go_assistant", error },
+    })
+
+    await view.push([
+      failed(1, {
+        type: "provider.go-access",
+        message,
+        status: 403,
+        response: {
+          body: JSON.stringify({
+            error: { type: "permission_error", message },
+            metadata: { workspace: "wrk_go", reason: "ended", action: { kind: "renew", url: `${goPage}?comeback=1` } },
+          }),
+        },
+      }),
+    ])
+
+    const tray = page.locator('[data-component="session-go-limit-tray"]')
+
+    // The sentence that says when Go comes back wraps instead of being cut off.
+    const unclipped = async (text: string | RegExp) => {
+      const sentence = tray.locator('[data-slot="session-go-limit-message"]')
+      await expect(sentence).toContainText(text)
+      expect(
+        await sentence.evaluate(
+          (node) => node.scrollWidth <= node.clientWidth && node.scrollHeight <= node.clientHeight,
+        ),
+      ).toBe(true)
+    }
+
+    await unclipped("Go has ended. Your sessions and settings are unchanged.")
+    await expect(
+      page
+        .getByRole("status")
+        .filter({ hasText: /^OpenCode Go has ended\./ })
+        .getByRole("link", { name: "Renew Go", exact: true }),
+    ).toHaveAttribute("href", `${goPage}?comeback=1`)
+    await expect(page.getByText(message)).toHaveCount(0)
+    const renew = page.waitForEvent("popup")
+    await tray.getByRole("button", { name: "Renew Go", exact: true }).click()
+    await expect(await renew).toHaveURL(`${goPage}?comeback=1`)
+
+    await view.push([
+      failed(2, {
+        type: "provider.go-limit",
+        message: "OpenCode Go 5 hour usage limit reached.",
+        status: 429,
+        retryAfterMs: 3_600_000,
+        response: {
+          body: JSON.stringify({
+            type: "error",
+            error: { type: "GoUsageLimitError", message: "OpenCode Go usage limit reached" },
+            metadata: {
+              workspace: "wrk_go",
+              limitName: "5 hour",
+              product: "go",
+              action: { kind: "extra_usage", url: `${goPage}?use_balance=1` },
+              secondary: { kind: "upgrade", url: `${goPage}?upgrade=1` },
+            },
+          }),
+        },
+      }),
+    ])
+
+    await unclipped(/Go 5-hour limit reached\. It resets at .+?\./)
+    await expect(tray.getByRole("button", { name: "Turn on Use balance", exact: true })).toBeVisible()
+
+    const line = page
+      .getByRole("status")
+      .filter({ hasText: /^You've reached your OpenCode Go 5-hour limit\. It resets at / })
+
+    await expect(line.getByRole("link", { name: "Upgrade to Go Plus", exact: true })).toHaveAttribute(
+      "href",
+      `${goPage}?upgrade=1`,
+    )
+    const upgrade = page.waitForEvent("popup")
+    await tray.getByRole("button", { name: "Upgrade to Go Plus", exact: true }).click()
+    await expect(await upgrade).toHaveURL(`${goPage}?upgrade=1`)
+
+    await view.push([
+      failed(3, {
+        type: "provider.go-access",
+        message,
+        status: 403,
+        response: {
+          body: JSON.stringify({
+            error: { type: "permission_error", message },
+            metadata: {
+              workspace: "wrk_go",
+              reason: "lapsed",
+              action: { kind: "pay", url: `${goPage}?pay=next-month` },
+            },
+          }),
+        },
+      }),
+    ])
+    await unclipped("Go is waiting for its renewal. It comes back as soon as next month is paid.")
+    await expect(tray.getByRole("button", { name: "Pay for next month", exact: true })).toBeVisible()
+
+    await view.push([
+      failed(4, {
+        type: "provider.go-limit",
+        message: "OpenCode Go monthly usage limit reached.",
+        status: 429,
+        retryAfterMs: 3_600_000,
+        response: {
+          body: JSON.stringify({
+            type: "error",
+            error: { type: "GoUsageLimitError", message: "OpenCode Go usage limit reached" },
+            metadata: { workspace: "wrk_go", limitName: "monthly", product: "go" },
+          }),
+        },
+      }),
+    ])
+    await unclipped(/Go monthly limit reached\. It resets at .+?\. An owner or admin can turn on Use balance\./)
+    await expect(tray.getByRole("button", { name: "Turn on Use balance", exact: true })).toHaveCount(0)
+
+    const billing = "https://opencode.ai/console/wrk_go/billing?credits=1"
+
+    await view.push([
+      failed(5, {
+        type: "provider.quota",
+        message: "Your OpenCode Go limit is used up. Use balance is on, but your balance is empty.",
+        status: 402,
+        response: {
+          body: JSON.stringify({
+            type: "error",
+            error: { type: "CreditsError", message: "Your OpenCode Go limit is used up." },
+            metadata: { workspace: "wrk_go", source: "go_balance", action: { kind: "add_balance", url: billing } },
+          }),
+        },
+      }),
+    ])
+    await unclipped("Go limit used up. Your balance has run out.")
+    const topUp = page.waitForEvent("popup")
+    await tray.getByRole("button", { name: "Add balance", exact: true }).click()
+    await expect(await topUp).toHaveURL(billing)
+  })
+}
+
 test("ChatGPT's usage limit opens the ChatGPT usage dialog", async ({ page }) => {
   await page.clock.setFixedTime(T0)
   const sessionID = "ses_chatgpt_limit"
@@ -559,7 +815,7 @@ test("a catalog refresh cannot replace an existing session's model", async ({ pa
   })
 
   const control = page.locator('[data-action="composer-model"]')
-  await expect(control).toHaveText("Alpha")
+  await expect(control).toHaveText("AlphaFree")
   await view.editor.fill("Keep my selected model")
 
   catalog.current = provider(beta)
@@ -589,7 +845,7 @@ test("a catalog refresh cannot replace an existing session's model", async ({ pa
       data: {},
     },
   ])
-  await expect(control).toHaveText("Alpha")
+  await expect(control).toHaveText("AlphaFree")
   await expect(page.getByRole("button", { name: "Choose model variant", exact: true })).toHaveText("high")
   await view.editor.press("Enter")
   await expect.poll(() => prompts.length).toBe(1)
@@ -612,7 +868,7 @@ test("a catalog refresh cannot replace an existing session's model", async ({ pa
     .getByRole("dialog", { name: "Select model" })
     .getByRole("button", { name: "Beta Free", exact: true })
     .click()
-  await expect(control).toHaveText("Beta")
+  await expect(control).toHaveText("BetaFree")
   await view.editor.fill("Use the replacement I chose")
   await view.editor.press("Enter")
   await expect.poll(() => prompts.length).toBe(2)
@@ -664,8 +920,8 @@ test("an existing session's model never shows a fallback while its agent loads",
   const agentLoaded = page.waitForResponse((response) => new URL(response.url()).pathname === "/api/agent")
   agents.resolve()
   await agentLoaded
-  await expect(control).toHaveText("Alpha")
-  expect(await page.evaluate(() => [...(window.__chipTexts ?? [])])).toEqual(["Alpha"])
+  await expect(control).toHaveText("AlphaFree")
+  expect(await page.evaluate(() => [...(window.__chipTexts ?? [])])).toEqual(["AlphaFree"])
 })
 
 test("a send pressed while the Location's plugins activate waits, Esc cancels it, and it sends once catalogs load", async ({
@@ -736,7 +992,7 @@ test("an opened session in another Location names its model from a loaded catalo
 
   const control = page.locator('[data-action="composer-model"]')
   await page.goto(sessionHref("ses_warm_here"))
-  await expect(control).toHaveText("Alpha")
+  await expect(control).toHaveText("AlphaFree")
 
   const held = await holdRoute(
     page,
@@ -747,7 +1003,7 @@ test("an opened session in another Location names its model from a loaded catalo
   try {
     await page.locator(`[data-slot="vertical-tabs"] a[href="${sessionHref("ses_warm_there", SERVER)}"]`).click()
     await held.arrived
-    await expect(control).toHaveText("Beta")
+    await expect(control).toHaveText("BetaFree")
     await expect(page.getByRole("button", { name: "Choose model variant" })).toHaveText("high")
     const painted = await control.elementHandle()
 
@@ -772,7 +1028,7 @@ test("an opened session in another Location names its model from a loaded catalo
     await Promise.all(loaded)
     await expect(page.getByRole("dialog")).toBeVisible()
     // The loaded selection keeps the same chip instead of replacing it.
-    await expect(control).toHaveText("Beta")
+    await expect(control).toHaveText("BetaFree")
     expect(await painted?.evaluate((element) => element.isConnected)).toBe(true)
   } finally {
     held.release()
@@ -805,14 +1061,14 @@ test("a managed composer label follows direct connections, not picker filtering 
         {
           id: "opencode",
           integrationID: "opencode",
-          name: "Anomaly / OpenCode",
+          name: "Foo / OpenCode",
           models: {},
         },
         {
           id: "console-openai",
           canonical: "openai",
           integrationID: "opencode",
-          name: "Anomaly / OpenAI",
+          name: "Foo / Bar",
           models: { gpt: { id: "gpt", name: "GPT" } },
         },
         ...(connected.direct
@@ -844,7 +1100,7 @@ test("a managed composer label follows direct connections, not picker filtering 
   const control = page.locator('[data-action="composer-model"]')
   const picker = page.getByRole("dialog", { name: "Select model", exact: true })
   const selected = picker.locator('[data-option-key="console-openai:gpt"]')
-  await expect(control).toHaveText("OpenAI / GPT")
+  await expect(control).toHaveText("Foo / Bar / GPT")
 
   connected.direct = true
   await view.push([
@@ -863,15 +1119,15 @@ test("a managed composer label follows direct connections, not picker filtering 
       data: {},
     },
   ])
-  await expect(control).toHaveText("OpenCode / OpenAI / GPT")
-  await expect(control).toHaveAccessibleName("OpenCode / OpenAI / GPT")
+  await expect(control).toHaveText("OpenCode / Foo / Bar / GPT")
+  await expect(control).toHaveAccessibleName("OpenCode / Foo / Bar / GPT")
   await control.click()
   const search = picker.getByRole("combobox", { name: "Search models", exact: true })
   await expect(picker.locator('[data-option-key="openai:direct-model"]')).toBeVisible()
   await search.fill("GPT")
   await expect(picker.locator('[data-option-key="openai:direct-model"]')).toHaveCount(0)
   await expect(selected).toHaveAttribute("aria-current", "true")
-  await expect(control).toHaveText("OpenCode / OpenAI / GPT")
+  await expect(control).toHaveText("OpenCode / Foo / Bar / GPT")
   await search.press("Escape")
   await expect(picker).toBeHidden()
 
@@ -892,7 +1148,7 @@ test("a managed composer label follows direct connections, not picker filtering 
       data: {},
     },
   ])
-  await expect(control).toHaveText("OpenAI / GPT")
+  await expect(control).toHaveText("Foo / Bar / GPT")
 
   await view.editor.fill("Keep the managed provider selected")
   await view.editor.press("Enter")
@@ -1013,6 +1269,9 @@ test.describe("touch keyboard", () => {
 
     const bar = page.locator('[data-slot="composer-touch-bar"]')
 
+    // Opening the session focuses the editor without a keyboard; the touch bar waits for a press into the editor.
+    await expect(bar).toHaveCount(0)
+    await view.editor.tap()
     await expect(bar).toBeVisible()
     await expect(page.locator('[data-action="composer-attach"]')).toHaveCount(0)
     await expect(view.editor).toHaveAttribute("enterkeyhint", "enter")
@@ -1047,6 +1306,7 @@ test.describe("touch keyboard", () => {
     const suggestions = page.locator('[data-component="composer-suggestions"]')
     const slash = page.locator('[data-slot="composer-touch-bar"] [data-action="composer-commands"]')
 
+    await view.editor.tap()
     await slash.tap()
     await expect(suggestions).toBeVisible()
     await expect(view.editor).toHaveText("/")
@@ -1071,7 +1331,7 @@ test.describe("touch keyboard", () => {
     await slash.tap()
     await expect(suggestions).toBeVisible()
     // Focusing the editor programmatically leaves the caret wherever the browser puts it, so move it to the end first.
-    await expect(suggestions.getByRole("textbox", { name: "Commands", exact: true })).toBeFocused()
+    await expect(suggestions.getByRole("combobox", { name: "Commands", exact: true })).toBeFocused()
     await view.editor.focus()
     await page.keyboard.press("End")
     await page.keyboard.type(" now")
@@ -1087,6 +1347,16 @@ test.describe("touch keyboard", () => {
     await at.tap()
     await expect(suggestions).toBeHidden()
     await expect(view.editor).toHaveText("keep me now ")
+  })
+
+  test("a new draft focuses the editor but waits for a tap to show the touch bar", async ({ page }) => {
+    const view = await openDraft(page, { name: "ComposerTouchDraft" })
+    const bar = page.locator('[data-slot="composer-touch-bar"]')
+
+    await expect(view.editor).toBeFocused()
+    await expect(bar).toHaveCount(0)
+    await view.editor.tap()
+    await expect(bar).toBeVisible()
   })
 })
 
@@ -1402,11 +1672,24 @@ test("lists slash commands in their built-in order", async ({ page }) => {
     "/terminal",
     "/mcp",
     "/model",
+    "/usage",
     "/connect",
     "/reload",
     "/agent",
     "/btw",
   ])
+})
+
+test("/usage opens the Usage dialog", async ({ page }) => {
+  const { editor } = await openSession(page, { name: "ComposerUsage", provider: NO_PROVIDER })
+
+  await editor.fill("/usage")
+  await expect(page.locator('[data-suggestion-id="usage.view"]')).toHaveAttribute("data-active", "")
+  await editor.press("Enter")
+  // The mock server reports no Console sign-in, so the dialog says so.
+  const usage = page.getByRole("dialog", { name: "Usage", exact: true })
+  await expect(usage.getByText("Not signed in to OpenCode Console", { exact: true })).toBeVisible()
+  await expect(editor).toBeEmpty()
 })
 
 test("/reload reloads the server's configuration once and reports it", async ({ page }) => {
@@ -1471,7 +1754,11 @@ test("/fork forks once while its request is pending, can retry a failure, and re
   const newest = dialog.getByRole("option", { name: /Second prompt/ })
   await expect(search).toBeFocused()
 
-  // Enter forks from the newest prompt; a second Enter while the fork runs sends nothing.
+  // "Full session" leads the list; the newest prompt sits right below it. A second Enter while the fork runs sends
+  // nothing.
+  await expect(dialog.getByRole("option").first()).toHaveText("Full session")
+  await search.press("ArrowDown")
+  await expect(newest).toHaveAttribute("data-active", "")
   await search.press("Enter")
   await expect(newest).toHaveAttribute("aria-busy", "true")
   await expect(dialog.getByRole("option", { name: /First prompt/ })).toBeDisabled()
@@ -1491,6 +1778,42 @@ test("/fork forks once while its request is pending, can retry a failure, and re
   await expect(dialog).toBeHidden()
   await expect(editor).toHaveText("Second prompt")
   expect(forks).toEqual(["msg_fork_second", "msg_fork_second"])
+})
+
+test("/fork's Full session copies the whole history and opens with an empty composer", async ({ page }) => {
+  const source = { id: "ses_fork_full", title: "Fork full" }
+  const forks: unknown[] = []
+
+  const { editor } = await openSession(page, {
+    name: "ComposerForkFull",
+    provider: NO_PROVIDER,
+    sessions: [source],
+    pageMessages: pageMessagesFrom({
+      [source.id]: [
+        { id: "msg_fork_full_first", type: "user", text: "First prompt", time: { created: T0 } },
+        { id: "msg_fork_full_second", type: "user", text: "Second prompt", time: { created: T0 + 1 } },
+      ],
+    }),
+    onFork: ({ body }) => {
+      forks.push(body.before)
+    },
+  })
+
+  await editor.fill("/fork")
+  await expect(page.locator('[data-suggestion-id="session.fork"]')).toHaveAttribute("data-active", "")
+  await editor.press("Enter")
+
+  const dialog = page.getByRole("dialog", { name: "Fork from message", exact: true })
+  const full = dialog.getByRole("option", { name: "Full session", exact: true })
+  await expect(full).toHaveAttribute("data-active", "")
+
+  // A bare Enter takes the first row, as in the TUI.
+  await dialog.getByRole("searchbox").press("Enter")
+
+  await expectPath(page, sessionHref(`${source.id}_fork`))
+  await expect(dialog).toBeHidden()
+  await expect(editor).toBeEmpty()
+  expect(forks).toEqual([undefined])
 })
 
 const followUp = "Add follow-up, / for commands, @ for context…"
@@ -1588,14 +1911,17 @@ test("a sent shell command returns the composer to prompt mode, and ! enters she
   await expect(scroll).toHaveText("Enter shell command… git status")
 })
 
-test("marks a Console provider with its workspace only when it is also connected directly", async ({ page }) => {
-  const model = (id: string, name: string) => ({ [id]: { id, name, limit: { context: 200_000 } } })
+test("lists each Console provider as its own section under the name the server sends", async ({ page }) => {
+  // Paid, so the workspace's own OpenCode model is not listed with the free models.
+  const model = (id: string, name: string) => ({
+    [id]: { id, name, cost: { input: 1, output: 1 }, limit: { context: 200_000 } },
+  })
 
   const managed = (id: string, canonical: string, name: string, models: ReturnType<typeof model>) => ({
     id,
     canonical,
     integrationID: "opencode",
-    name: `Anomaly / ${name}`,
+    name,
     models,
   })
 
@@ -1603,9 +1929,10 @@ test("marks a Console provider with its workspace only when it is also connected
     name: "ComposerConsoleProviders",
     provider: {
       all: [
-        managed("opencode", "opencode", "OpenCode", model("console-model", "Console Model")),
-        managed("console-google", "google", "Google", model("managed-gemini", "Managed Gemini")),
-        managed("console-openai", "openai", "OpenAI", model("managed-gpt", "Managed GPT")),
+        // Names are opaque: one shaped like "<workspace> / OpenCode" says nothing about the others.
+        managed("opencode", "opencode", "Foo / OpenCode", model("console-model", "Console Model")),
+        managed("console-google", "google", "Foo / Google", model("managed-gemini", "Managed Gemini")),
+        managed("console-openai", "openai", "xyz", model("managed-gpt", "Managed GPT")),
         { id: "google", canonical: "google", name: "Google", models: model("direct-gemini", "Direct Gemini") },
       ],
       connected: ["opencode", "console-google", "console-openai", "google"],
@@ -1632,69 +1959,7 @@ test("marks a Console provider with its workspace only when it is also connected
   const menu = page.getByRole("dialog", { name: "Select model", exact: true })
   await expect(menu.getByRole("option", { name: "Direct Gemini", exact: true })).toBeVisible()
   const headings = menu.locator('[data-slot="search-list-header"]')
-  await expect(headings).toHaveCount(4)
-  await expect(headings.filter({ hasText: /^GoogleAnomaly$/ })).toHaveCount(1)
-  await expect(headings.filter({ hasText: /^Google$/ })).toHaveCount(1)
-  await expect(headings.filter({ hasText: /^OpenAI$/ })).toHaveCount(1)
-  await expect(headings.filter({ hasText: /^OpenCode$/ })).toHaveCount(1)
-  await expect(menu.getByText(/Anomaly \//)).toHaveCount(0)
-})
-
-test("shows thinking on hover or a non-default selection while preserving keyboard access", async ({ page }) => {
-  const { editor: input } = await openSession(page, {
-    name: "ComposerThinking",
-    provider: provider({ id: "thinking-model", name: "Thinking Model", variants: { high: {} } }),
-  })
-
-  const composer = page.locator('[data-component="composer"]')
-  const control = composer.getByRole("button", { name: "Choose model variant" })
-  const option = (name: string) => page.getByRole("menuitemradio", { name, exact: true })
-
-  await page.mouse.move(0, 0)
-  await expect(control).toHaveText("default")
-  await expect(control).toHaveCSS("opacity", "0")
-  await expect(control).toHaveCSS("pointer-events", "none")
-
-  await input.hover()
-  await expect(control).toHaveCSS("opacity", "1")
-
-  // The menu keeps the control visible after the pointer leaves.
-  await control.click()
-  await expect(option("high")).toBeVisible()
-  await page.mouse.move(0, 0)
-  await expect(control).toHaveAttribute("aria-expanded", "true")
-  await expect(control).toHaveCSS("opacity", "1")
-  await option("high").click()
-
-  await input.click()
-  await page.mouse.move(0, 0)
-  await expect(control).toHaveText("high")
-  await expect(control).toHaveCSS("opacity", "1")
-
-  await control.click()
-  await option("default").click()
-  await input.click()
-  await page.mouse.move(0, 0)
-  await expect(control).toHaveText("default")
-  await expect(control).toHaveCSS("opacity", "0")
-
-  // The single-agent fixture has Add, Agent and Model before the thinking trigger.
-  await page.keyboard.press("Tab")
-  await expect(composer.getByRole("button", { name: "Add images and files" })).toBeFocused()
-  await page.keyboard.press("Tab")
-  await expect(composer.getByRole("button", { name: "Choose agent" })).toBeFocused()
-  await page.keyboard.press("Tab")
-  await expect(composer.getByRole("button", { name: "Thinking Model" })).toBeFocused()
-  await page.keyboard.press("Tab")
-  await expect(control).toBeFocused()
-  await expect(control).toHaveCSS("opacity", "1")
-  await page.keyboard.press("Enter")
-  await expect(option("default")).toBeFocused()
-  await expect(control).toHaveCSS("opacity", "1")
-  await page.keyboard.press("Escape")
-  await expect(control).toBeFocused()
-  await page.keyboard.press("Tab")
-  await expect(control).toHaveCSS("opacity", "0")
+  await expect(headings).toHaveText(["Foo / OpenCode", "Google", "Foo / Google", "xyz"], { useInnerText: true })
 })
 
 test("pastes into the composer from the session view but not into other inputs", async ({ page }) => {

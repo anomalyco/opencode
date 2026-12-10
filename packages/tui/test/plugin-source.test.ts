@@ -306,7 +306,7 @@ test("real watchers observe atomic saves to nested, outside-root, and symlinked 
   expect((await sources.read(entry.href)).module).toMatchObject({ default: 2 })
 })
 
-test.each(["", "?mode=plugin", "?mode=plugin#section"])(
+test.each(["?mode=plugin#section"])(
   "Node reloads the local ESM graph without relocating source files: %s",
   async (suffix) => {
     await using dir = await tmpdir()

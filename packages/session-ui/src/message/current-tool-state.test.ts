@@ -6,6 +6,8 @@ import {
   currentToolInput,
   currentToolMetadata,
   currentToolOutput,
+  executeToolCalls,
+  executeToolSubtitle,
 } from "./current-tool-state"
 
 const time = { created: 1 }
@@ -154,5 +156,29 @@ describe("current tool state", () => {
     } satisfies SessionMessageAssistantTool
 
     expect(currentToolImages(tool)).toEqual([])
+  })
+
+  test("decodes interrupted execute calls and keeps them in the collapsed subtitle", () => {
+    const batch = {
+      toolCalls: [
+        { tool: "read", status: "interrupted", input: { path: "a.tsx" } },
+        { tool: "read", status: "error", input: { path: "tooltip.tsx" } },
+        { tool: "shell", status: "interrupted", input: { command: "rg foo" } },
+      ],
+      error: true,
+    }
+
+    expect(executeToolCalls(batch).map((item) => [item.index, item.call.tool, item.call.status])).toEqual([
+      [0, "read", "interrupted"],
+      [1, "read", "error"],
+      [2, "shell", "interrupted"],
+    ])
+
+    const jsCrash = {
+      toolCalls: [{ tool: "shell", status: "interrupted", input: { command: "git show" } }],
+      error: true,
+    }
+
+    expect(executeToolSubtitle(jsCrash)).toBe("shell [command=git show]")
   })
 })

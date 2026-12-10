@@ -3,10 +3,13 @@ import { Cause, Deferred, Effect, Exit, Layer, Queue } from "effect"
 import { AppNodeBuilder } from "@opencode/core/effect/app-node-builder"
 import { LayerNode } from "@opencode/util/effect/layer-node"
 import { Bus } from "@opencode/core/bus"
+import { EnvironmentHost } from "@opencode/core/environment/host"
+import { Environment } from "@opencode/core/environment/index"
 import { Location } from "@opencode/core/location"
 import { Pty } from "@opencode/core/pty"
 import { AbsolutePath } from "@opencode/core/schema"
 import { ShellSelect } from "@opencode/core/shell/select"
+import { Workspace } from "@opencode/core/workspace"
 import { location } from "../fixture/location"
 import { testEffect } from "../lib/effect"
 
@@ -223,27 +226,55 @@ describe("pty create defaults", () => {
   )
 })
 
-const unsupportedIt = testEffect(Pty.unsupportedLayer)
+const sandboxIt = testEffect(
+  AppNodeBuilder.build(LayerNode.group([Pty.node, Bus.node]), [
+    Location.node.replace(locationLayer),
+    Environment.node.replace(
+      Layer.succeed(
+        Environment.Service,
+        Environment.workspace(Workspace.ID.make("wrk_pty_sandbox"), Environment.makeMemoryDriver()),
+      ),
+    ),
+  ]),
+)
 
-describe("Pty.unsupportedLayer", () => {
-  unsupportedIt.effect("returns empty list, fails lookups with NotFoundError, and reports create as unavailable", () =>
+const unavailableHostIt = testEffect(
+  AppNodeBuilder.build(LayerNode.group([Pty.node, Bus.node]), [
+    Location.node.replace(locationLayer),
+    EnvironmentHost.node.replace(EnvironmentHost.unavailableLayer),
+  ]),
+)
+
+describe("Pty.create environment confinement", () => {
+  sandboxIt.effect("rejects PTY creation on a non-local workspace sandbox Location", () =>
     Effect.gen(function* () {
       const pty = yield* Pty.Service
-      const id = Pty.ID.make("pty_unsupported")
-
-      expect(yield* pty.list()).toEqual([])
-      expect(yield* pty.get(id).pipe(Effect.flip)).toEqual(new Pty.NotFoundError({ ptyID: id }))
-      expect(yield* pty.update(id, { title: "nope" }).pipe(Effect.flip)).toEqual(new Pty.NotFoundError({ ptyID: id }))
-      expect(yield* pty.remove(id).pipe(Effect.flip)).toEqual(new Pty.NotFoundError({ ptyID: id }))
-      expect(yield* pty.write(id, "hi").pipe(Effect.flip)).toEqual(new Pty.NotFoundError({ ptyID: id }))
-      expect(yield* pty.attach(id, { onData: () => {}, onEnd: () => {} }).pipe(Effect.flip)).toEqual(
-        new Pty.NotFoundError({ ptyID: id }),
-      )
-
-      // A declared failure, not a defect, so the server can answer 503 instead of an undeclared 500.
       expect(yield* pty.create({}).pipe(Effect.flip)).toEqual(
-        new Pty.UnavailableError({ message: "PTY sessions are not available in this runtime" }),
+        new Pty.UnavailableError({ message: "PTY sessions are not available for this location" }),
       )
     }),
+  )
+
+  unavailableHostIt.effect(
+    "returns empty list, fails lookups with NotFoundError, and rejects PTY creation when EnvironmentHost is unavailable",
+    () =>
+      Effect.gen(function* () {
+        const pty = yield* Pty.Service
+        const id = Pty.ID.make("pty_unsupported")
+
+        expect(yield* pty.list()).toEqual([])
+        expect(yield* pty.get(id).pipe(Effect.flip)).toEqual(new Pty.NotFoundError({ ptyID: id }))
+        expect(yield* pty.update(id, { title: "nope" }).pipe(Effect.flip)).toEqual(new Pty.NotFoundError({ ptyID: id }))
+        expect(yield* pty.remove(id).pipe(Effect.flip)).toEqual(new Pty.NotFoundError({ ptyID: id }))
+        expect(yield* pty.write(id, "hi").pipe(Effect.flip)).toEqual(new Pty.NotFoundError({ ptyID: id }))
+        expect(yield* pty.attach(id, { onData: () => {}, onEnd: () => {} }).pipe(Effect.flip)).toEqual(
+          new Pty.NotFoundError({ ptyID: id }),
+        )
+
+        // A declared failure, not a defect, so the server can answer 503 instead of an undeclared 500.
+        expect(yield* pty.create({}).pipe(Effect.flip)).toEqual(
+          new Pty.UnavailableError({ message: "PTY sessions are not available in this runtime" }),
+        )
+      }),
   )
 })

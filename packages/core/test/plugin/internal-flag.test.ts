@@ -10,6 +10,7 @@ import { ImageGenerateTool } from "@opencode/core/tool/plugin/image-generate"
 import { VideoGenerateTool } from "@opencode/core/tool/plugin/video-generate"
 import { WebSearchTool } from "@opencode/core/tool/plugin/websearch"
 import { SessionInterruptTool } from "@opencode/core/tool/plugin/session-interrupt"
+import { CancelTool } from "@opencode/core/tool/plugin/cancel"
 import { PluginTestLayer } from "./fixture"
 import { drain } from "../lib/clock"
 import { App } from "@opencode/core/app"
@@ -34,6 +35,7 @@ import { offlineModels } from "../fixture/models"
 import { tmpdirScoped } from "../fixture/tmpdir"
 import { testEffect } from "../lib/effect"
 import { toolDefinitions } from "../lib/tool"
+import { makeLocationServiceMap } from "../fixture/location-service-map"
 
 const unexpected = (pkg: string) =>
   Effect.fail(new Npm.InstallFailedError({ add: [pkg], dir: "", cause: new Error(`Unexpected Npm call: ${pkg}`) }))
@@ -41,7 +43,7 @@ const unexpected = (pkg: string) =>
 const instances = Layer.effect(
   LocationServiceMap.Service,
   Effect.gen(function* () {
-    const map = yield* LocationServiceMap.make(
+    const map = yield* makeLocationServiceMap(
       (ref: Location.Ref) => Instance.layer(ref, { discovery: false, replacements: bindings }),
       { idleTimeToLive: Duration.infinity },
     )
@@ -106,6 +108,7 @@ describe("PluginInternal flags", () => {
 
       expect(registered).toContain("opencode_artifact_create")
       expect(registered).toContain("shell")
+      expect(registered).toContain("opencode_session_interrupt")
       expect(registered).not.toContain(TodoTool.name)
       expect(direct).not.toContain("shell")
     }).pipe(Effect.provideService(Flag.Overrides, undefined)),
@@ -126,6 +129,7 @@ describe("Flag-driven tool reloads", () => {
       yield* ArtifactTools.Plugin.effect(host)
       yield* WebSearchTool.Plugin.effect(host)
       yield* SessionInterruptTool.Plugin.effect(host)
+      yield* CancelTool.Plugin.effect(host)
       yield* ImageGenerateTool.Plugin.effect(host)
       yield* VideoGenerateTool.Plugin.effect(host)
       yield* AutomationTools.Plugin.effect(host)
@@ -136,6 +140,9 @@ describe("Flag-driven tool reloads", () => {
       yield* drain
       const initial = builds.count
       expect((yield* tools.list()).map((tool) => tool.id)).not.toContain(TodoTool.name)
+      expect((yield* tools.list()).map((tool) => tool.id)).not.toContain(CancelTool.name)
+      // Not gated on full_codemode.
+      expect((yield* tools.list()).map((tool) => tool.id)).toContain("opencode_session_interrupt")
       expect((yield* toolDefinitions(tools)).map((tool) => tool.name)).toContain("websearch")
 
       yield* config.setEntries([new Document({ type: "document", info: new Info({ shell: "/bin/sh" }) })])
@@ -156,6 +163,8 @@ describe("Flag-driven tool reloads", () => {
       expect(builds.count).toBe(initial + 1)
       expect((yield* tools.list()).map((tool) => tool.id)).toContain(TodoTool.name)
       expect((yield* tools.list()).map((tool) => tool.id)).toContain("opencode_artifact_create")
+      // A top-level tool even with full_codemode.
+      expect((yield* toolDefinitions(tools)).map((tool) => tool.name)).toContain(CancelTool.name)
       expect((yield* toolDefinitions(tools)).map((tool) => tool.name)).not.toContain("websearch")
 
       yield* config.setEntries([])

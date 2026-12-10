@@ -16,7 +16,7 @@
  "steps": [
   {"checkpoint":"home","until":"Ask anything","masks":[{"x":16,"y":16,"width":74,"height":1,"reason":"random placeholder example"}],"fixture":"E.11b/worktrees/home"},
   {"type":"/worktrees"},
-  {"checkpoint":"slash","until":"Manage workspaces","fixture":"E.11b/worktrees/slash"},
+  {"checkpoint":"slash","until":"Manage workspaces","deviation":[{"file":"X03-automations-dialog","cells":18}],"fixture":"E.11b/worktrees/slash"},
   {"keys":["enter"]},
   {"checkpoint":"list","until":"opencode-spike","fixture":"E.11b/worktrees/list"},
   {"keys":["down","ctrl+d"]},
@@ -35,6 +35,7 @@
    {"method":"GET","path":"/api/agent","query":{"location[directory]":["/tmp/opencode/packages/tui"]},"status":200,"json":{"location":{"directory":"/tmp/opencode/packages/tui","project":{"id":"proj_test","directory":"/tmp/opencode","canonical":"/tmp/opencode"}},"data":[]}},
    {"method":"GET","path":"/api/command","query":{"location[directory]":["/tmp/opencode/packages/tui"]},"status":200,"json":{"location":{"directory":"/tmp/opencode/packages/tui","project":{"id":"proj_test","directory":"/tmp/opencode","canonical":"/tmp/opencode"}},"data":[]}},
    {"method":"GET","path":"/api/config","query":{"location[directory]":["/tmp/opencode/packages/tui"]},"status":200,"json":[]},
+   {"method":"GET","path":"/api/experimental/flag","query":{"location[directory]":["/tmp/opencode/packages/tui"]},"status":200,"json":{"location":{"directory":"/tmp/opencode/packages/tui","project":{"id":"proj_test","directory":"/tmp/opencode","canonical":"/tmp/opencode"}},"data":{}}},
    {"method":"GET","path":"/api/experimental/migration/v1","query":{},"status":200,"json":{"status":"completed"}},
    {"method":"GET","path":"/api/form","query":{"location[directory]":["/tmp/opencode/packages/tui"]},"status":200,"json":{"location":{"directory":"/tmp/opencode/packages/tui","project":{"id":"proj_test","directory":"/tmp/opencode"}},"data":[]}},
    {"method":"GET","path":"/api/fs/list","query":{"location[directory]":["<cwd>"]},"status":200,"json":{"location":{"directory":"/tmp/opencode/packages/tui","project":{"id":"proj_test","directory":"/tmp/opencode","canonical":"/tmp/opencode"}},"data":[]}},

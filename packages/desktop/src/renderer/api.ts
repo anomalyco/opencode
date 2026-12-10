@@ -22,8 +22,7 @@ export const api: ElectronAPI = {
   reconnectService: (signal) => cancellable("AppReconnectService", undefined, signal),
   onSidecarChanged: (cb) => listen("SidecarChanged", (event) => cb({ url: event.url })),
   onSystemResumed: (cb) => listen("SystemResumed", () => cb()),
-  readyDeepLinks: () => send("AppReadyDeepLinks"),
-  acknowledgeDeepLinks: (attempt) => send("AppAcknowledgeDeepLinks", { attempt }),
+  takeDeepLinks: () => invoke("AppTakeDeepLinks").then(mutable),
   isFirstLaunchOnboardingPending: () => invoke("AppIsFirstLaunchOnboardingPending"),
   finishFirstLaunchOnboarding: (createDefaultProject) =>
     invoke("AppFinishFirstLaunchOnboarding", { createDefaultProject }),
@@ -45,7 +44,7 @@ export const api: ElectronAPI = {
   getWindowBootstrap: () => window.electron.bootstrap,
   themeReady: () => invoke("WindowThemeReady"),
   onMenuCommand: (cb) => listen("MenuCommandTriggered", (event) => cb(event.id, event.accelerator)),
-  onDeepLink: (cb) => listen("DeepLinksOpened", (event) => cb({ attempt: event.attempt, urls: mutable(event.urls) })),
+  onDeepLink: (cb) => listen("DeepLinkReceived", () => cb()),
 
   openDirectoryPicker: (opts) => invoke("FilesOpenDirectoryPicker", { options: opts }).then(mutable),
   openFilePicker: (opts) => invoke("FilesOpenFilePicker", { options: opts }).then(mutable),
@@ -74,6 +73,8 @@ export const api: ElectronAPI = {
   showToast: (toast) => invoke("WindowShowToast", toast),
   dismissToast: (tag) => invoke("WindowDismissToast", { tag }),
   onToastActivated: (cb) => listen("ToastActivated", (event) => cb(event.tag)),
+  openSettingsWindow: (url) => invoke("WindowOpenSettings", { url }),
+  onWindowNavigate: (cb) => listen("WindowNavigate", (event) => cb(event.url)),
   relaunch: () => send("AppRelaunch"),
   getZoomFactor: () => invoke("WindowGetZoomFactor"),
   setZoomFactor: (factor) => invoke("WindowSetZoomFactor", { factor }),

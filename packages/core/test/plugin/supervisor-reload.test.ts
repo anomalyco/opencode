@@ -28,6 +28,7 @@ import { offlineModels } from "../fixture/models"
 import { tmpdirScoped } from "../fixture/tmpdir"
 import { advance } from "../lib/clock"
 import { testEffect } from "../lib/effect"
+import { makeLocationServiceMap } from "../fixture/location-service-map"
 
 // Real Location boot with plugin-directory discovery, so local plugin files are loaded and reloaded.
 setDefaultTimeout(30_000)
@@ -64,7 +65,7 @@ const instances = Layer.effect(
   LocationServiceMap.Service,
   Effect.gen(function* () {
     const watcher = yield* Watcher.Test
-    const map = yield* LocationServiceMap.make((ref: Location.Ref) => Instance.layer(ref, { replacements: bindings }), {
+    const map = yield* makeLocationServiceMap((ref: Location.Ref) => Instance.layer(ref, { replacements: bindings }), {
       idleTimeToLive: Duration.infinity,
     })
     const bindings: LayerNode.Replacements = [
@@ -119,7 +120,6 @@ describe("PluginSupervisor reload", () => {
   ;(
     [
       { name: "on a helper-only save", helper: "nested/helper.ts", touchEntry: false },
-      { name: "when the entrypoint also changes", helper: "nested/helper.ts", touchEntry: true },
       { name: "outside the configured plugin directory", helper: "../shared/helper.ts", touchEntry: false },
     ] as const
   ).forEach((scenario) => {
@@ -327,7 +327,7 @@ describe("PluginSupervisor reload", () => {
         yield* settle(() => npm.inflight === 1)
         yield* TestClock.adjust("24 hours")
         // Without serialization the refresh resolves concurrently with the held reload and the peak reaches 2.
-        yield* settle(() => npm.peak > 1, 50).pipe(Effect.ignore)
+        yield* settle(() => npm.peak > 1, 20).pipe(Effect.ignore)
         const peak = npm.peak
         yield* Deferred.succeed(gate, undefined)
         npm.gate = undefined

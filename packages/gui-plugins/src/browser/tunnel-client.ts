@@ -33,6 +33,119 @@ export class TunnelUpgradeError extends Error {
   }
 }
 
+/** Whether a prewarm failure is transient and safe to retry inside the network controller. */
+export function isRetryableUpgradeError(error: TunnelUpgradeError): boolean {
+  if (error.kind === "transport") return true
+
+  if (error.kind === "ticket") {
+    if (error.statusCode === 408 || error.statusCode === 429) return true
+
+    if (error.statusCode !== undefined && error.statusCode >= 400 && error.statusCode < 500) return false
+
+    return true
+  }
+
+  return false
+}
+
+const TRANSIENT_UPGRADE_STATUSES: ReadonlySet<number> = new Set([408, 429, 502, 503, 504])
+
+export type TicketFailureInput =
+  | Error
+  | {
+      readonly _tag?: string
+      readonly type?: string
+      readonly code?: string
+      readonly message?: string
+      readonly status?: number
+      readonly statusCode?: number
+      readonly response?: { readonly status?: number }
+    }
+
+/**
+ * Classifies an Effect RPC `tunnel.ticket` rejection by structured tag/type/status rather than
+ * server message prose so permanent auth/protocol failures never spin in retries.
+ */
+export function classifyTicketFailure(cause: TicketFailureInput): TunnelUpgradeError {
+  if (cause instanceof TunnelUpgradeError) return cause
+
+  const tag = readStringField(cause, "_tag")
+  const type = readStringField(cause, "type")
+  const code = readStringField(cause, "code")
+  const status = readStatusCode(cause)
+  const message = cause instanceof Error ? cause.message : (readStringField(cause, "message") ?? "")
+
+  if (tag === "UnauthorizedError" || tag === "ForbiddenError" || status === 401 || status === 403) {
+    return new TunnelUpgradeError("auth", "Browser stream ticket request failed authentication.", status)
+  }
+
+  if (
+    tag === "SessionNotFoundError" ||
+    tag === "LocationNotFoundError" ||
+    tag === "SchemaError" ||
+    type === "rpc.method_not_found" ||
+    type === "rpc.invalid_input" ||
+    type === "rpc.invalid_output" ||
+    type === "rpc.internal" ||
+    status === 400 ||
+    status === 404 ||
+    status === 405 ||
+    status === 501
+  ) {
+    return new TunnelUpgradeError("protocol", "Browser stream ticket is unsupported for this attachment.", status)
+  }
+
+  const isTransientIo = /ECONNRESET|EPIPE|ETIMEDOUT|ECONNREFUSED|UND_ERR|timed out|connection reset/i.test(
+    `${code ?? ""} ${message}`,
+  )
+
+  if (
+    !isTransientIo &&
+    /CERT|UNABLE_TO_VERIFY|SELF_SIGNED|UNKNOWN_CA|HOSTNAME_MISMATCH|DEPTH_ZERO_SELF_SIGNED/i.test(
+      `${code ?? ""} ${message}`,
+    )
+  ) {
+    return new TunnelUpgradeError("tls", "Browser stream ticket request failed TLS verification.", status)
+  }
+
+  if (
+    tag === "TimeoutException" ||
+    tag === "TimeoutError" ||
+    tag === "ServiceUnavailableError" ||
+    tag === "RequestError" ||
+    tag === "ResponseError" ||
+    tag === "HttpClientError" ||
+    (cause instanceof Error && cause.name === "TimeoutError") ||
+    type === "unavailable" ||
+    type === "rpc.unavailable" ||
+    (status !== undefined && (TRANSIENT_UPGRADE_STATUSES.has(status) || status >= 500))
+  ) {
+    return new TunnelUpgradeError("transport", "Browser stream ticket request failed transiently.", status)
+  }
+
+  return new TunnelUpgradeError("ticket", "Could not obtain browser stream upgrade ticket.", status)
+}
+
+function readStringField(input: TicketFailureInput, key: "_tag" | "type" | "code" | "message"): string | undefined {
+  if (!Predicate.hasProperty(input, key)) return undefined
+
+  return Predicate.isString(input[key]) ? input[key] : undefined
+}
+
+function readStatusCode(input: TicketFailureInput): number | undefined {
+  if (Predicate.hasProperty(input, "statusCode") && Predicate.isNumber(input.statusCode)) return input.statusCode
+
+  if (Predicate.hasProperty(input, "status") && Predicate.isNumber(input.status)) return input.status
+
+  if (Predicate.hasProperty(input, "response") && Predicate.isObject(input.response)) {
+    if (Predicate.hasProperty(input.response, "status") && Predicate.isNumber(input.response.status)) {
+      return input.response.status
+    }
+  }
+
+  return undefined
+}
+
 /**
  * Derives the binary WebSocket upgrade URL solely from the configured server endpoint using the
  * same base-path prefix joining rules as the authenticated HTTP SDK (`HttpClientRequest.prependUrl`).
@@ -77,7 +190,10 @@ export function resolveBrowserTunnelUrl(input: {
     wsUrl.username !== "" ||
     wsUrl.password !== ""
   ) {
-    throw new TunnelUpgradeError("protocol", "Derived browser tunnel upgrade URL did not match configured server authority.")
+    throw new TunnelUpgradeError(
+      "protocol",
+      "Derived browser tunnel upgrade URL did not match configured server authority.",
+    )
   }
 
   wsUrl.searchParams.set("location[directory]", input.location.directory)
@@ -98,6 +214,7 @@ export async function openAuthenticatedWebSocket(input: {
   readonly ticket: string
   readonly path?: string
   readonly protocol: number
+  readonly signal?: AbortSignal
 }): Promise<BrowserTunnelHost.BinarySocket> {
   // Validate reply path and derive URL strictly from the configured endpoint BEFORE touching credentials or sockets.
   const wsUrl = resolveBrowserTunnelUrl({
@@ -135,11 +252,20 @@ export async function openAuthenticatedWebSocket(input: {
       if (settled) return
 
       settled = true
+      input.signal?.removeEventListener("abort", onAbort)
       ws.off("open", onOpen)
       ws.off("unexpected-response", onUnexpectedResponse)
       ws.off("error", onError)
       ws.off("close", onClose)
       fn()
+    }
+
+    const onAbort = () => {
+      finish(() => {
+        ws.on("error", () => undefined)
+        ws.terminate()
+        reject(new TunnelUpgradeError("transport", "Browser stream tunnel handshake was cancelled."))
+      })
     }
 
     const onOpen = () => {
@@ -160,6 +286,14 @@ export async function openAuthenticatedWebSocket(input: {
               `Browser stream tunnel upgrade was rejected (HTTP ${status}). Check server credentials and attachment state.`,
               status,
             ),
+          )
+
+          return
+        }
+
+        if (TRANSIENT_UPGRADE_STATUSES.has(status)) {
+          reject(
+            new TunnelUpgradeError("transport", `Browser stream tunnel upgrade hit transient HTTP ${status}.`, status),
           )
 
           return
@@ -194,10 +328,13 @@ export async function openAuthenticatedWebSocket(input: {
       )
     }
 
+    input.signal?.addEventListener("abort", onAbort, { once: true })
     ws.once("open", onOpen)
     ws.once("unexpected-response", onUnexpectedResponse)
     ws.once("error", onError)
     ws.once("close", onClose)
+
+    if (input.signal?.aborted) onAbort()
   })
 }
 
@@ -278,7 +415,14 @@ function adaptNodeWebSocket(ws: NodeWebSocket): BrowserTunnelHost.BinarySocket {
 function classifySocketError(error: Error): TunnelUpgradeError {
   const code = Predicate.hasProperty(error, "code") && Predicate.isString(error.code) ? error.code : ""
 
-  if (/CERT|TLS|SSL|HOSTNAME_MISMATCH|UNABLE_TO_VERIFY|SELF_SIGNED/i.test(`${code} ${error.message}`)) {
+  const isTransientIo = /ECONNRESET|EPIPE|ETIMEDOUT|ECONNREFUSED|timed out|connection reset/i.test(
+    `${code} ${error.message}`,
+  )
+
+  if (
+    !isTransientIo &&
+    /CERT|HOSTNAME_MISMATCH|UNABLE_TO_VERIFY|SELF_SIGNED|UNKNOWN_CA/i.test(`${code} ${error.message}`)
+  ) {
     return new TunnelUpgradeError(
       "tls",
       `Browser stream tunnel TLS verification failed (${code || error.message}). Check the server certificate.`,

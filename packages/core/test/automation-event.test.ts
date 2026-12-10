@@ -282,6 +282,15 @@ it.effect("a timer added to a running watch fires without reopening its stream",
   }),
 )
 
+it.effect("refuses to run a watch now, without an event", () =>
+  Effect.gen(function* () {
+    const f = yield* setup()
+    const watch = yield* f.create()
+    expect(yield* Effect.flip(f.automations.runNow(watch.id))).toMatchObject({ _tag: "Automation.InvalidError" })
+    expect(yield* f.automations.get(watch.id)).toMatchObject({ status: "active", runCount: 0 })
+  }),
+)
+
 it.effect("continues on the same stream after a nonterminal producer error", () =>
   Effect.gen(function* () {
     const f = yield* setup()
@@ -682,7 +691,7 @@ it.effect("records a failed code run, moves past its event and stays active", ()
     expect(yield* f.settled(watch.id, (row) => row.lastOutcome === "failed")).toMatchObject({
       status: "active",
       runCount: 0,
-      lastOutput: "Error: bad build",
+      lastOutput: "Error: bad build\n    at <program>:1:49",
     })
     const { db } = yield* Database.Service
     expect((yield* db.select().from(AutomationTable).get())?.event_position?.cursor).toBe("one")

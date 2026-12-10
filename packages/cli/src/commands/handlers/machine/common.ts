@@ -3,13 +3,16 @@ import {
   isForbiddenError,
   isInvalidRequestError,
   isMachineNotFoundError,
+  isServiceUnavailableError,
   OpenCode,
   type MachineInfo,
   type MachineInvite,
   type MachineStatus,
+  type MachineUpdateResult,
 } from "@opencode/client/promise"
 import { Service } from "@opencode/client/effect/service"
-import { MACHINE_LINK_PATH, type MachineReach } from "@opencode/protocol/groups/machine"
+import { MACHINE_LINK_PATH } from "@opencode/protocol/groups/machine"
+import type { Machine } from "@opencode/schema/machine"
 import { Effect, Option } from "effect"
 import { EOL } from "node:os"
 import { Server, Standalone } from "../../commands"
@@ -33,7 +36,7 @@ export const ensureMachineClient = Effect.fn("cli.machine.client")(function* () 
   return OpenCode.make({ baseUrl: server.endpoint.url, headers: Service.headers(server.endpoint) })
 })
 
-export function machineReach(urls: ReadonlyArray<string>): Array<MachineReach> {
+export function machineReach(urls: ReadonlyArray<string>): Array<Machine.Reach> {
   const parsed = urls.map((raw) => {
     const url = new URL(MACHINE_LINK_PATH, raw)
     url.protocol = url.protocol === "https:" ? "wss:" : "ws:"
@@ -87,15 +90,16 @@ export function formatMachineList(machines: ReadonlyArray<MachineInfo>) {
     .join(EOL)
 }
 
-function formatMachineDetails(status: MachineStatus) {
+export function formatMachineDetails(status: MachineStatus) {
   if (status.type === "online") {
     const connection = status.connection
+    const route = connection?.type === "iroh" ? connection.route : undefined
     const carrier = connection
-      ? [connection.kind, connection.path, connection.rtt === undefined ? undefined : `${Math.round(connection.rtt)}ms`]
-          .filter((part) => part !== undefined)
-          .join(" ")
+      ? [connection.type, route?.path, route && `${Math.round(route.rtt)}ms`].filter((part) => part).join(" ")
       : undefined
-    return [`${status.os}/${status.arch}`, carrier].filter((part) => part !== undefined).join("  ")
+    return [`${status.os}/${status.arch}`, status.version ? `v${status.version}` : undefined, carrier]
+      .filter((part) => part !== undefined)
+      .join("  ")
   }
   if (status.type !== "incompatible") return undefined
   const reason = status.reason
@@ -123,11 +127,35 @@ export function formatMachineError(error: unknown, name?: string) {
   return errorMessage(error)
 }
 
+export function formatMachineUpdate(result: MachineUpdateResult) {
+  switch (result.state) {
+    case "up-to-date":
+      return `${result.machine} already runs worker ${result.version}.`
+    case "downloading":
+      return `${result.machine} is downloading worker ${result.version}.`
+    case "draining":
+      return `${result.machine} has worker ${result.version} ready and restarts once ${plural(result.runningProcesses ?? 0, "running command")} and ${plural(result.activeForwards ?? 0, "port forward")} finish.`
+    case "restarting":
+      return `${result.machine} is restarting on worker ${result.version}.`
+  }
+}
+
+/** The server words refusals, offline machines and invalid versions itself; the rest read as any machine error. */
+export function formatMachineUpdateError(error: unknown, name?: string) {
+  if (isConflictError(error) || isServiceUnavailableError(error)) return error.message
+  if (isInvalidRequestError(error) && error.kind === "invalid_version") return error.message
+  return formatMachineError(error, name)
+}
+
 export function reportMachineError(error: unknown, name?: string) {
   return Effect.sync(() => {
     process.stderr.write(formatMachineError(error, name) + EOL)
     process.exitCode = 1
   })
+}
+
+function plural(count: number, noun: string) {
+  return `${count} ${noun}${count === 1 ? "" : "s"}`
 }
 
 function formatExpiry(expires: number, now = Date.now()) {

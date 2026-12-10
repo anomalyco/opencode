@@ -55,6 +55,26 @@ OpenCode 內建來自 [models.dev](https://models.dev) 的供應商與模型目�
 }
 ```
 
+## Claude Agent
+
+你可以使用自己的 Claude 方案，也可以使用其他已登入 Claude Code 的帳號。Claude Agent 會在你的電腦上執行 Claude Code，因此請先安裝 Claude Code
+2.1.248 或更新版本並登入。
+
+```bash
+claude auth login
+```
+
+接著連接 **Claude Agent** 並選擇模型。模型清單來自 Claude Code。各個推理強度都是模型變體，例如
+`claude-agent/opus#high`。
+
+```text
+/connect
+# Select Claude Agent.
+/models
+```
+
+詳情請參閱 [Claude Agent](/claude-agent)。
+
 ## 自訂
 
 當供應商的 API 尚未收錄在目錄中時，請新增供應商。這個 OpenAI 相容範例會同時定義憑證、
@@ -636,6 +656,9 @@ ID。
 | Bedrock 沒有出現 | 指定 AWS 設定檔，或提供 AWS 憑證鏈支援的其他憑證來源。單獨的 `AWS_REGION` 只會選擇地區。 |
 | Ollama 沒有模型 | 確認伺服器在從 `baseURL` 推導的路徑上提供 `/api/tags` 與 `/api/show`，且 `/api/show` 回報 `completion` 能力。 |
 | Copilot 沒有模型 | 確認作用中的 OAuth 帳號具有 Copilot Chat 存取權。模型同步失敗會記錄為 `failed to sync GitHub Copilot models`。 |
+| `Claude Code is not installed` | 安裝 Claude Code，或將 `OPENCODE_CLAUDE_PATH` 設為其路徑。 |
+| `Claude Code is not logged in` | 執行 `claude auth login`，然後再次連接 Claude Agent。使用 `configDir` 時，請為該資料夾執行錯誤訊息顯示的指令。 |
+| `Claude Code ... is too old` | 執行 `claude update`。 |
 
 V2 會拒絕已淘汰的供應商 ID，並直接提供替代方案。請使用 `azure/<model>` 取代
 `azure-cognitive-services/<model>`，並使用 `google-vertex/<model>` 取代 `google-vertex-anthropic/<model>`。

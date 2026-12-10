@@ -2,20 +2,25 @@ import { describe, expect } from "bun:test"
 import { Deferred, Effect, Fiber, Layer, Ref, Stream } from "effect"
 import { Headers, HttpClientError, HttpClientRequest, HttpClientResponse } from "effect/http"
 import { Socket } from "effect/socket"
-import { ai, AIError, HttpContext, InvalidProviderOutputError, isRetryable, TransportError } from "../src/effect.js"
 import {
-  LLMClient,
-  RequestExecutor,
-  WebSocketTransport,
-  type HttpMiddleware,
-  type WebSocketChannelExecutor,
-} from "../src/route.js"
-import { route } from "../src/protocols/openai-chat.js"
-import { configure } from "../src/providers/openai.js"
+  AI,
+  ai,
+  AIError,
+  HttpContext,
+  InvalidProviderOutputError,
+  LanguageModel,
+  TransportError,
+} from "../src/effect.js"
+import { RequestExecutor, type HttpMiddleware } from "../src/route/executor.js"
+import { WebSocketTransport, type WebSocketChannelExecutor } from "../src/route/transport/index.js"
+import { OpenAIChat } from "../src/protocols/openai-chat.js"
+import { openai } from "../src/providers/openai.js"
 import { dynamicResponse, fixedResponse, handlerLayer, systemError, truncatedStream } from "./lib/http.js"
-import { deltaChunk } from "./lib/openai-chunks.js"
+import { deltaChunk, finishChunk } from "./lib/openai-chunks.js"
 import { sseEvents, sseRaw } from "./lib/sse.js"
 import { it } from "./lib/effect.js"
+import { generateResponse } from "./lib/response.js"
+import { session, through } from "./lib/websocket.js"
 
 const request = HttpClientRequest.post("https://provider.test/v1/chat?api_key=secret&key=secret&debug=1").pipe(
   HttpClientRequest.setHeaders(Headers.fromInput({ authorization: "Bearer secret", "x-safe": "visible" })),
@@ -26,6 +31,12 @@ const secretRequest = HttpClientRequest.post("https://provider.test/v1/chat?api_
 )
 
 const sseRequest = HttpClientRequest.post("https://provider.test/v1/messages")
+
+const responseBody = (
+  executor: RequestExecutor.Interface,
+  request: HttpClientRequest.HttpClientRequest,
+  middleware?: HttpMiddleware,
+) => Stream.unwrap(Effect.map(executor.execute(request, middleware), RequestExecutor.responseStream))
 
 const expectAIError = (error: unknown) => {
   expect(error).toBeInstanceOf(AIError)
@@ -130,7 +141,7 @@ describe("RequestExecutor", () => {
   it.effect("parses response body failures at the executor seam", () =>
     Effect.gen(function* () {
       const executor = yield* RequestExecutor.Service
-      const error = yield* RequestExecutor.stream(executor, secretRequest).pipe(Stream.runDrain, Effect.flip)
+      const error = yield* responseBody(executor, secretRequest).pipe(Stream.runDrain, Effect.flip)
 
       expectAIError(error)
       expect(error.message).toBe(
@@ -162,7 +173,7 @@ describe("RequestExecutor", () => {
   it.effect("unwraps native transport failure causes", () =>
     Effect.gen(function* () {
       const executor = yield* RequestExecutor.Service
-      const error = yield* RequestExecutor.stream(executor, secretRequest).pipe(Stream.runDrain, Effect.flip)
+      const error = yield* responseBody(executor, secretRequest).pipe(Stream.runDrain, Effect.flip)
 
       expectAIError(error)
       expect(error.message).toBe("Connection lost while reading the response: ECONNRESET: socket closed")
@@ -200,7 +211,7 @@ describe("RequestExecutor", () => {
             new Response(body, { status: response.status, headers: response.headers }),
           )
         })
-      const error = yield* RequestExecutor.stream(executor, sseRequest, rewrap).pipe(
+      const error = yield* responseBody(executor, sseRequest, rewrap).pipe(
         Stream.runForEach((chunk) => Effect.sync(() => chunks.push(chunk))),
         Effect.flip,
       )
@@ -211,7 +222,7 @@ describe("RequestExecutor", () => {
       expect(error.reason.cause).toBeInstanceOf(TypeError)
       expect(error.reason.http).toMatchObject({ status: 200 })
       expect(error.reason).toMatchObject({ _tag: "Transport", operation: "read", code: "ECONNRESET" })
-      expect(isRetryable(error)).toBeTrue()
+      expect(error.isRetryable).toBeTrue()
     }).pipe(
       Effect.provide(
         truncatedStream(
@@ -225,12 +236,12 @@ describe("RequestExecutor", () => {
   it.effect("does not report a body read failure without a native cause as a decode error", () =>
     Effect.gen(function* () {
       const executor = yield* RequestExecutor.Service
-      const error = yield* RequestExecutor.stream(executor, sseRequest).pipe(Stream.runDrain, Effect.flip)
+      const error = yield* responseBody(executor, sseRequest).pipe(Stream.runDrain, Effect.flip)
 
       expectAIError(error)
       expect(error.message).toBe("Connection lost while reading the response")
       expect(error.reason).toMatchObject({ _tag: "Transport", operation: "read", code: undefined })
-      expect(isRetryable(error)).toBeTrue()
+      expect(error.isRetryable).toBeTrue()
     }).pipe(Effect.provide(truncatedStream(['data: {"type":"ping"}\n\n'], new DOMException("aborted", "AbortError")))),
   )
 
@@ -288,21 +299,15 @@ describe("RequestExecutor", () => {
   it.effect("runs shared middleware outside per-call middleware", () => {
     const calls: Array<string> = []
     const record = (name: string) => Effect.sync(() => calls.push(name))
-    const base = RequestExecutor.layer.pipe(
-      Layer.provide(handlerLayer((input) => record("handler").pipe(Effect.as(input.respond("ok"))))),
-    )
+    const base = AI.layerWith(handlerLayer((input) => record("handler").pipe(Effect.as(input.respond("ok")))))
     return Effect.gen(function* () {
-      const executor = yield* RequestExecutor.Service
+      const executor = yield* RequestExecutor.current
       yield* executor.execute(request, (input, next) => record("per-call").pipe(Effect.andThen(next(input))))
       expect(calls).toEqual(["outer", "per-call", "handler"])
       calls.length = 0
       yield* executor.execute(request)
       expect(calls).toEqual(["outer", "handler"])
-    }).pipe(
-      Effect.provide(
-        RequestExecutor.middleware((input, next) => record("outer").pipe(Effect.andThen(next(input))), base),
-      ),
-    )
+    }).pipe(Effect.provide(AI.middleware((input, next) => record("outer").pipe(Effect.andThen(next(input))), base)))
   })
 
   it.effect("runs scoped middleware between shared and per-call middleware, outer scopes first", () => {
@@ -311,22 +316,41 @@ describe("RequestExecutor", () => {
       (name: string): HttpMiddleware =>
       (input, next) =>
         Effect.sync(() => calls.push(name)).pipe(Effect.andThen(next(input)))
-    const base = RequestExecutor.layer.pipe(
-      Layer.provide(
-        handlerLayer((input) => Effect.sync(() => calls.push("handler")).pipe(Effect.as(input.respond("ok")))),
-      ),
+    const base = AI.layerWith(
+      handlerLayer((input) => Effect.sync(() => calls.push("handler")).pipe(Effect.as(input.respond("ok")))),
     )
     return Effect.gen(function* () {
-      const executor = yield* RequestExecutor.Service
+      const executor = yield* RequestExecutor.current
       yield* executor
         .execute(request, record("per-call"))
-        .pipe(RequestExecutor.withMiddleware(record("inner")), RequestExecutor.withMiddleware(record("outer")))
+        .pipe(AI.withMiddleware(record("inner")), AI.withMiddleware(record("outer")))
       expect(calls).toEqual(["shared", "outer", "inner", "per-call", "handler"])
       calls.length = 0
       // Outside the scope, nothing scoped runs.
       yield* executor.execute(request)
       expect(calls).toEqual(["shared", "handler"])
-    }).pipe(Effect.provide(RequestExecutor.middleware(record("shared"), base)))
+    }).pipe(Effect.provide(AI.middleware(record("shared"), base)))
+  })
+
+  it.effect("shows the HttpClient a request's client certificate through AI.CurrentTls", () => {
+    const tls = { cert: "cert", key: "key" }
+    const seen: Array<unknown> = []
+    const model = openai({ baseURL: "https://provider.test/v1", apiKey: "test" }).model("gpt-4o-mini", {
+      api: "chat-completions",
+    })
+    const http = handlerLayer((input) =>
+      Effect.gen(function* () {
+        seen.push(yield* AI.CurrentTls)
+        return input.respond(sseEvents(deltaChunk({ content: "ok" }), finishChunk("stop")), {
+          headers: { "content-type": "text/event-stream" },
+        })
+      }),
+    )
+    return Effect.gen(function* () {
+      yield* ai.generate({ model, prompt: "Hello", http: { tls } })
+      yield* ai.generate({ model, prompt: "Hello" })
+      expect(seen).toEqual([tls, undefined])
+    }).pipe(Effect.provide(AI.layer.pipe(Layer.provide(http))))
   })
 
   it.effect("applies scoped middleware to a stream and to requests sent through a per-request fetch", () => {
@@ -338,7 +362,7 @@ describe("RequestExecutor", () => {
     })
     return Effect.gen(function* () {
       const executor = yield* RequestExecutor.Service
-      const body = yield* RequestExecutor.stream(executor, request).pipe(
+      const body = yield* responseBody(executor, request).pipe(
         Stream.decodeText(),
         Stream.mkString,
         RequestExecutor.withMiddleware(scoped),
@@ -406,7 +430,7 @@ describe("RequestExecutor", () => {
     }).pipe(Effect.provide(fixedResponse("request too large", { status: 413 }))),
   )
 
-  it.effect("classifies Anthropic request_too_large as context overflow", () =>
+  it.effect("classifies Anthropic request_too_large as payload too large", () =>
     Effect.gen(function* () {
       const executor = yield* RequestExecutor.Service
       const error = yield* executor.execute(request).pipe(Effect.flip)
@@ -414,7 +438,7 @@ describe("RequestExecutor", () => {
       expectAIError(error)
       expect(error.reason).toMatchObject({
         _tag: "InvalidRequest",
-        classification: "context-overflow",
+        classification: "payload-too-large",
       })
       expect(error.reason.http?.status).toBe(413)
     }).pipe(
@@ -788,25 +812,31 @@ describe("RequestExecutor", () => {
   it.effect("does not re-execute after a successful response reaches stream parsing", () =>
     Effect.gen(function* () {
       const attempts = yield* Ref.make(0)
-      const model = route.with({ endpoint: { baseURL: "https://api.openai.test/v1" } }).model({ id: "gpt-4o-mini" })
-      const error = yield* LLMClient.generate(ai.request({ model, prompt: "Say hello." })).pipe(
-        Effect.provide(
-          dynamicResponse((input) =>
-            Ref.update(attempts, (value) => value + 1).pipe(
-              Effect.as(
-                input.respond(
-                  sseRaw(
-                    `data: ${JSON.stringify(deltaChunk({ role: "assistant", content: "Hello" }))}`,
-                    "data: not-json",
+      const model = LanguageModel.make({
+        id: "gpt-4o-mini",
+        provider: "openai",
+        api: OpenAIChat.api.with({ baseURL: "https://api.openai.test/v1", metadataKey: "openai" }),
+      })
+      const error = yield* ai
+        .generate(ai.request({ model, prompt: "Say hello." }))
+        .pipe(
+          Effect.provide(
+            dynamicResponse((input) =>
+              Ref.update(attempts, (value) => value + 1).pipe(
+                Effect.as(
+                  input.respond(
+                    sseRaw(
+                      `data: ${JSON.stringify(deltaChunk({ role: "assistant", content: "Hello" }))}`,
+                      "data: not-json",
+                    ),
+                    { headers: { "content-type": "text/event-stream" } },
                   ),
-                  { headers: { "content-type": "text/event-stream" } },
                 ),
               ),
             ),
           ),
-        ),
-        Effect.flip,
-      )
+          Effect.flip,
+        )
 
       expectAIError(error)
       expect(error.reason).toMatchObject({ _tag: "InvalidProviderOutput" })
@@ -819,7 +849,7 @@ describe("RequestExecutor", () => {
 })
 
 describe("WebSocket channel execution", () => {
-  const model = configure({ baseURL: "https://api.openai.test/v1/", apiKey: "test" }).responses("gpt-4.1-mini")
+  const model = openai({ baseURL: "https://api.openai.test/v1/", apiKey: "test" }).model("gpt-4.1-mini")
   const request = ai.request({ model, prompt: "Say hello." })
   const frames = [
     JSON.stringify({ type: "response.output_item.added", item: { type: "message", id: "msg_1" } }),
@@ -849,7 +879,7 @@ describe("WebSocket channel execution", () => {
       expect(observed).toEqual({ url: "wss://provider.test/responses", options: { headers } })
       const event = new CloseEvent("close", { code: 1011, reason: "upstream trace: req_close" })
       socket.dispatchEvent(event)
-      const error = yield* connection.messages.pipe(Stream.runDrain, Effect.flip)
+      const error = yield* connection.receive.pipe(Stream.runDrain, Effect.flip)
 
       expect(error.reason).toMatchObject({ _tag: "Transport", code: "1011", phase: "close" })
       expect(error.message).toBe("WebSocket closed with code 1011")
@@ -885,7 +915,7 @@ describe("WebSocket channel execution", () => {
 
       socket.readyState = globalThis.WebSocket.OPEN
       const connection = yield* open
-      const sent = yield* connection.sendText("create").pipe(Effect.flip)
+      const sent = yield* connection.send("create").pipe(Effect.flip)
       expect(sent.reason.cause).toBe(cause)
       expect(sent.message).toBe(cause.message)
       yield* connection.close
@@ -901,17 +931,15 @@ describe("WebSocket channel execution", () => {
         status: 101,
         headers: { upgrade: "websocket" },
       })
-      const executor = WebSocketTransport.makeDirect({
-        open: () =>
-          Effect.succeed({
-            http,
-            sendText: () => Effect.void,
-            messages: Stream.make(frame),
-            close: Effect.void,
-          }),
-      })
+      const executor = WebSocketTransport.makeDirect(() =>
+        Effect.succeed({
+          http,
+          send: () => Effect.void,
+          receive: Stream.make(frame),
+          close: Effect.void,
+        }),
+      )
       const execution = yield* executor.execute({
-        id: "exchange_error",
         connect: { url: "wss://provider.test/responses", headers: Headers.empty },
         fallback: () => Stream.empty,
         driver: {
@@ -942,28 +970,26 @@ describe("WebSocket channel execution", () => {
   it.effect("retains diagnostic fields when annotating transport delivery", () =>
     Effect.gen(function* () {
       const cause = new Error("connection closed")
-      const executor = WebSocketTransport.makeDirect({
-        open: () =>
-          Effect.succeed({
-            sendText: () => Effect.void,
-            messages: Stream.fail(
-              new AIError({
-                reason: new TransportError({
-                  message: "Socket closed",
-                  transport: "websocket",
-                  operation: "read",
-                  phase: "close",
-                  recovery: "retry-full",
-                  body: "server close detail",
-                  cause,
-                }),
+      const executor = WebSocketTransport.makeDirect(() =>
+        Effect.succeed({
+          send: () => Effect.void,
+          receive: Stream.fail(
+            new AIError({
+              reason: new TransportError({
+                message: "Socket closed",
+                transport: "websocket",
+                operation: "read",
+                phase: "close",
+                recovery: "retry-full",
+                body: "server close detail",
+                cause,
               }),
-            ),
-            close: Effect.void,
-          }),
-      })
+            }),
+          ),
+          close: Effect.void,
+        }),
+      )
       const execution = yield* executor.execute({
-        id: "exchange_closed",
         connect: { url: "wss://provider.test/responses", headers: Headers.empty },
         fallback: () => Stream.empty,
         driver: {
@@ -986,18 +1012,16 @@ describe("WebSocket channel execution", () => {
       const sent = yield* Ref.make("")
       const closed = yield* Ref.make(false)
       const observed = yield* Ref.make(0)
-      const webSocket = WebSocketTransport.makeDirect({
-        open: () =>
-          Effect.succeed({
-            sendText: (message) => Ref.set(sent, message),
-            messages: Stream.make("one", "done", "late"),
-            close: Ref.set(closed, true),
-          }),
-      })
+      const webSocket = WebSocketTransport.makeDirect(() =>
+        Effect.succeed({
+          send: (message) => Ref.set(sent, message),
+          receive: Stream.make("one", "done", "late"),
+          close: Ref.set(closed, true),
+        }),
+      )
       const received = yield* Effect.scoped(
         Effect.gen(function* () {
           const execution = yield* webSocket.execute({
-            id: "exchange_1",
             connect: { url: "wss://api.openai.test/v1/responses", headers: Headers.empty },
             fallback: () => Stream.empty,
             driver: {
@@ -1038,7 +1062,7 @@ describe("WebSocket channel execution", () => {
       })
       socket.readyState = globalThis.WebSocket.CLOSED
 
-      const error = yield* connection.sendText("create").pipe(Effect.flip)
+      const error = yield* connection.send("create").pipe(Effect.flip)
 
       expect(error.reason).toMatchObject({ _tag: "Transport", phase: "send", delivery: "not-sent" })
       expect(socket.sends).toBe(0)
@@ -1048,7 +1072,7 @@ describe("WebSocket channel execution", () => {
 
   it.effect("uses HTTP when no per-call WebSocket executor is provided", () =>
     Effect.gen(function* () {
-      const response = yield* LLMClient.generate(request).pipe(Effect.provide(fixedResponse(sseEvents(...frames))))
+      const response = yield* generateResponse(request).pipe(Effect.provide(fixedResponse(sseEvents(...frames))))
 
       expect(response.text).toBe("Hi")
     }),
@@ -1065,23 +1089,30 @@ describe("WebSocket channel execution", () => {
           }),
       })
 
-      const response = yield* LLMClient.generate(request, {
-        webSocket: executor(Stream.fromArray(frames)),
-      }).pipe(Effect.provide(fixedResponse("")))
+      const response = yield* generateResponse(request, { webSocket: session }).pipe(
+        Effect.provideContext(through(executor(Stream.fromArray(frames)))),
+        Effect.provide(fixedResponse("")),
+      )
       expect(response.text).toBe("Hi")
       expect(yield* Ref.get(commits)).toBe(1)
 
-      yield* LLMClient.generate(request, { webSocket: executor(Stream.make("not-json")) }).pipe(
-        Effect.provide(fixedResponse("")),
-        Effect.flip,
-      )
+      yield* ai
+        .generate(request, { webSocket: session })
+        .pipe(
+          Effect.provideContext(through(executor(Stream.make("not-json")))),
+          Effect.provide(fixedResponse("")),
+          Effect.flip,
+        )
       expect(yield* Ref.get(commits)).toBe(1)
 
-      yield* LLMClient.stream(request, { webSocket: executor(Stream.fromArray(frames)) }).pipe(
-        Stream.take(1),
-        Stream.runDrain,
-        Effect.provide(fixedResponse("")),
-      )
+      yield* ai
+        .stream(request, { webSocket: session })
+        .pipe(
+          Stream.take(1),
+          Stream.runDrain,
+          Effect.provideContext(through(executor(Stream.fromArray(frames)))),
+          Effect.provide(fixedResponse("")),
+        )
       expect(yield* Ref.get(commits)).toBe(1)
     }),
   )
@@ -1101,11 +1132,14 @@ describe("WebSocket channel execution", () => {
             complete: Ref.update(commits, (value) => value + 1),
           }),
       }
-      const fiber = yield* LLMClient.stream(request, { webSocket: executor }).pipe(
-        Stream.runDrain,
-        Effect.provide(fixedResponse("")),
-        Effect.forkChild({ startImmediately: true }),
-      )
+      const fiber = yield* ai
+        .stream(request, { webSocket: session })
+        .pipe(
+          Stream.runDrain,
+          Effect.provideContext(through(executor)),
+          Effect.provide(fixedResponse("")),
+          Effect.forkChild({ startImmediately: true }),
+        )
 
       yield* Deferred.await(started)
       yield* Fiber.interrupt(fiber)

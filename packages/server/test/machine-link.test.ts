@@ -199,15 +199,11 @@ const dial = Effect.fnUntraced(function* (url: URL, open: () => Socket.WebSocket
 const turn = Effect.promise(() => new Promise((resolve) => setImmediate(resolve)))
 
 /**
- * Waits for the home to act on what a socket brought it, since nothing it does then is sent back. The bound is only
- * there to end a loop whose test has already failed, and is far more than a loaded machine needs.
+ * Waits for the home to act on what a socket brought it, since nothing it does then is sent back. A condition that
+ * never holds hangs until the test timeout.
  */
 const until = Effect.fnUntraced(function* (condition: Effect.Effect<boolean>) {
-  const deadline = performance.now() + 30_000
-  while (!(yield* condition)) {
-    if (performance.now() > deadline) return yield* Effect.die(new Error("the home never got there"))
-    yield* turn
-  }
+  while (!(yield* condition)) yield* turn
 })
 
 const online = (machines: Machines.Interface) =>
@@ -604,31 +600,6 @@ it.live("makes its WebSocket server for the first link, not with the routes", ()
   }),
 )
 
-it.live("answers as an unknown route does while machines are off", () =>
-  Effect.gen(function* () {
-    const directory = (yield* tmpdirScoped("opencode-machine-link-")).path
-    const started = yield* ServerProcess.start<never, never>({
-      ...options(directory, false),
-      hostname: "127.0.0.1",
-      port: 0,
-    })
-    const base = HttpServer.formatAddress(started.address)
-    const requests: ReadonlyArray<Record<string, string>> = [
-      websocket,
-      { ...websocket, authorization },
-      {},
-      { authorization },
-    ]
-    for (const headers of requests) {
-      const unknown = yield* exchange(base, OTHER, headers)
-      expect(unknown.split("\r\n")[0]).toBe(
-        "authorization" in headers ? "HTTP/1.1 404 Not Found" : "HTTP/1.1 401 Unauthorized",
-      )
-      expect(yield* exchange(base, MACHINE_LINK_PATH, headers)).toBe(unknown)
-    }
-  }),
-)
-
 it.live("answers as an unknown route does while machines are off, where the routes are served alone", () =>
   Effect.gen(function* () {
     // As an embedding host serves them, with a password and without one.
@@ -893,6 +864,69 @@ it.effect("gives a machine five seconds to answer the close, and a stranger none
   }),
 )
 
+it.effect(
+  "closes gracefully after hello-refused so a slow worker reads the hint without holding a handshake slot",
+  () =>
+    Effect.gen(function* () {
+      const server = yield* home()
+      const id = yield* server.machines.add("gpu")
+      const printed = yield* invite(server.machines, id)
+      const identity = Identity.fromSeed(randomBytes(32))
+
+      // Pause the client before sending its incompatible hello so the home finishes Link.serve before the client reads.
+      const client = new NodeWS.WebSocket(server.url)
+      const socket = yield* dial(server.url, () => client)
+      const dialed = yield* Link.dial(socket, { home: printed.home, identity, secret: printed.secret })
+      client.pause()
+      yield* Frames.write(socket, dialed.send, new TextEncoder().encode(JSON.stringify({ type: "hello", protocol: 2 })))
+
+      // The home sent hello-refused and began a graceful close rather than dropping the TCP socket at once.
+      yield* until(
+        Effect.sync(() => {
+          const [linked] = [...server.sockets.clients]
+          return linked !== undefined && linked.readyState === linked.CLOSING
+        }),
+      )
+
+      client.resume()
+      const hint = JSON.parse(new TextDecoder().decode(yield* Frames.read(socket, dialed.receive)))
+      expect(hint).toEqual({
+        type: "hello-refused",
+        reason: "protocol-mismatch",
+        minProtocol: 3,
+        maxProtocol: 4,
+        recommendedVersion: "0.2.0",
+      })
+      expect(yield* socket.closed).toEqual(CLOSED)
+      yield* until(Effect.sync(() => server.sockets.clients.size === 0))
+
+      // A refused worker that never answers the close frees its handshake slot at once and is dropped after five seconds.
+      const stalledClient = new NodeWS.WebSocket(server.url)
+      const stalledSocket = yield* dial(server.url, () => stalledClient)
+      const stalledDialed = yield* Link.dial(stalledSocket, { home: printed.home, identity })
+      stalledClient.pause()
+      yield* Frames.write(
+        stalledSocket,
+        stalledDialed.send,
+        new TextEncoder().encode(JSON.stringify({ type: "hello", protocol: 2 })),
+      )
+      yield* until(
+        Effect.sync(() => {
+          const [linked] = [...server.sockets.clients]
+          return linked !== undefined && linked.readyState === linked.CLOSING
+        }),
+      )
+      expect(yield* room(server.url)).toBe(MAX_HANDSHAKES)
+      yield* until(Effect.sync(() => server.sockets.clients.size === 1))
+      yield* TestClock.adjust("4999 millis")
+      expect(server.sockets.clients.size).toBe(1)
+      yield* TestClock.adjust("1 millis")
+      yield* until(Effect.sync(() => server.sockets.clients.size === 0))
+      stalledClient.resume()
+      expect(yield* stalledSocket.closed).toEqual(CLOSED)
+    }),
+)
+
 it.effect("closes every link as the server begins to stop, without waiting out what it gives open connections", () =>
   Effect.gen(function* () {
     // The whole server, with a peer that has only connected. Nothing here moves the clock, so neither its ten seconds
@@ -1038,24 +1072,61 @@ it.effect("on a real socket, returns from a send when the peer has taken it and 
     // 64 MiB, more than the connection holds between the two: while the client reads nothing, not all of it is taken.
     const frame = new Uint8Array(65_535)
     const frames = Array.from({ length: 1024 }, () => frame)
-    const send = Effect.forkChild(Effect.forEach(frames, link.send, { discard: true }), { startImmediately: true })
+    const sent = { bytes: 0 }
+    const send = Effect.forkChild(
+      Effect.forEach(
+        frames,
+        (message) =>
+          link.send(message).pipe(
+            Effect.tap(() =>
+              Effect.sync(() => {
+                sent.bytes += message.length
+              }),
+            ),
+          ),
+        { discard: true },
+      ),
+      { startImmediately: true },
+    )
+    // Waits for `condition`, but fails as soon as it can no longer come true: the sending fiber has finished or either
+    // end of the socket is no longer open, saying which one it was and what the socket looked like.
+    const waitFor = Effect.fnUntraced(function* (
+      step: string,
+      condition: () => boolean,
+      sending?: { readonly pollUnsafe: () => unknown },
+    ) {
+      while (!condition()) {
+        const ended = sending?.pollUnsafe() !== undefined
+        const closed = transport.readyState !== transport.OPEN || client.readyState !== client.OPEN
+        if (ended || closed)
+          return yield* Effect.die(
+            new Error(
+              `${step}: ${ended ? "the send finished" : "the socket closed"} first; ` +
+                `home readyState ${transport.readyState}, client readyState ${client.readyState}, ` +
+                `bufferedAmount ${transport.bufferedAmount}, sends returned for ${sent.bytes} bytes, client received ${received.bytes}`,
+            ),
+          )
+        yield* turn
+      }
+    })
 
     client.pause()
     const held = yield* send
-    yield* until(Effect.sync(() => transport.bufferedAmount > 0))
+    yield* waitFor("bytes wait behind a paused client", () => transport.bufferedAmount > 0, held)
     expect(held.pollUnsafe()).toBeUndefined()
     client.resume()
     yield* Fiber.join(held)
     expect(transport.bufferedAmount).toBe(0)
-    yield* until(Effect.sync(() => received.bytes === frames.length * frame.length))
+    yield* waitFor("the client receives every frame", () => received.bytes === frames.length * frame.length)
 
     // A minute passes only once bytes wait in the socket behind a client that reads nothing: a send still on its way
     // there is not one the peer is failing to take. A minute in which the connection took some more is not the last.
     client.pause()
+    sent.bytes = 0
     const stalled = yield* send
     const minutes: Array<number> = []
     while (transport.readyState === transport.OPEN) {
-      yield* until(Effect.sync(() => transport.bufferedAmount > 0))
+      yield* waitFor(`bytes wait before minute ${minutes.length + 1}`, () => transport.bufferedAmount > 0, stalled)
       expect(stalled.pollUnsafe()).toBeUndefined()
       minutes.push(transport.bufferedAmount)
       yield* TestClock.adjust("60 seconds")

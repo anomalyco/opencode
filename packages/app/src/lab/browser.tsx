@@ -26,7 +26,7 @@ import { canvas, commandPalette, restyle, split, toast, type CommandPalette } fr
 import { Tree } from "knobs/ui/solid"
 import { useLanguage } from "@/runtime/i18n/language"
 import { SessionRouteFrame } from "@/session/session-frame"
-import { fileName, knobArgs, labFields, stateArgs, type LabEntry, type StoryArgs } from "./catalog"
+import { fileName, knobArgs, labFields, stateArgs, type LabEntry, type LabArgs } from "./catalog"
 import {
   createLabStageState,
   INITIAL_LAB_BROWSE_STATE,
@@ -38,7 +38,8 @@ import {
   type LabStageEffect,
   type LabStageEvent,
 } from "./machine"
-import { applyMotionPatch, motionFields, motionScopes, motionValues, sameMotion, storyMotion } from "./motion"
+import { changedArgs, loadSavedArgs, saveArgs } from "./saved-args"
+import { applyMotionPatch, motionFields, motionScopes, motionValues, sameMotion, pageMotion } from "./motion"
 import "./inspector.css"
 
 // How long Play holds each state at full speed. Slow motion doubles it while the motion itself runs 4× longer, so
@@ -88,7 +89,7 @@ export function LabBrowser(props: {
   const selected = createMemo(() => (grid() ? undefined : entries().find((entry) => entry.file === page())))
 
   const open = (file: string) => {
-    dispatchBrowse({ type: "story.opened", fromTree: pages.contains(document.activeElement) })
+    dispatchBrowse({ type: "page.opened", fromTree: pages.contains(document.activeElement) })
     props.setParams({ page: file, view: undefined })
   }
 
@@ -308,15 +309,24 @@ function Stage(props: {
   const entry = props.entry
   const fields = labFields(entry)
   const names = entry.states.map((state) => state.name)
-  const [args, setArgs] = createStore<StoryArgs>(stateArgs(entry, 0))
+  const [args, setArgs] = createStore<LabArgs>(stateArgs(entry, 0))
   const [stageState, setStageState] = createSignal(createLabStageState(names))
   const index = createMemo(() => labStageIndex(stageState()))
   const [canvas, setCanvas] = createSignal<HTMLDivElement>()
   const component = entry.component
-  const fallback = component && ((values: StoryArgs) => <Dynamic component={component} {...values} />)
+  const fallback = component && ((values: LabArgs) => <Dynamic component={component} {...values} />)
   // Switching to a state that shares the current render function keeps the mounted instance, so its transitions play.
   const render = () => entry.states[index()]?.render ?? entry.render ?? fallback
   let timer: ReturnType<typeof setTimeout> | undefined
+
+  // The controls a reload left behind for the shown state, over its own args.
+  const restore = () => {
+    const values = loadSavedArgs(entry.file)[names[untrack(index)] ?? ""] ?? {}
+
+    if (Object.keys(values).length === 0) return
+    setArgs(values)
+    store.sync(values)
+  }
 
   // A state is a variant: its chip, a digit, `[` and `]` and Play all apply it, so the panel shows where it is.
   const preset = (next: number): void => store.preset(next === 0 ? "default" : (names[next] ?? "default"))
@@ -349,16 +359,18 @@ function Stage(props: {
 
       // Undo or a reset moved the state: bring the other knobs to the state's args too.
       if (effect.preset === "later")
-        queueMicrotask(() => {
-          if (untrack(stageState).status !== "disposed") preset(effect.index)
+        return queueMicrotask(() => {
+          if (untrack(stageState).status === "disposed") return
+          preset(effect.index)
+          restore()
         })
 
-      return
+      return restore()
     }
 
     // Coalesced: a page registers its replay buttons one by one.
     if (effect.type === "motion.queue") return queueMicrotask(() => dispatch({ type: "motion.flushed" }))
-    const next = storyMotion(entry.motion)
+    const next = pageMotion(entry.motion)
 
     if (!sameMotion(next, motion)) return setShown(next)
     store.sync(motionValues(motion))
@@ -370,7 +382,7 @@ function Stage(props: {
     first === undefined || rest.length === 0
       ? {}
       : {
-          // Story args can themselves be named `state` (e.g. the touch composer) or `play`.
+          // Page args can themselves be named `state` (e.g. the touch composer) or `play`.
           "lab.preset": choice(first, [first, ...rest], { variants: true }),
           "lab.playback": toolbar(
             [
@@ -395,7 +407,7 @@ function Stage(props: {
 
   // The page's Knobs join its args here, so the inspector is the one place for its controls. Registering a knob or a
   // replay button (as the page mounts) rebuilds it where it was.
-  let motion = storyMotion(entry.motion)
+  let motion = pageMotion(entry.motion)
   const [shown, setShown] = createSignal(motion, { equals: sameMotion })
 
   const inspect = () => {
@@ -418,6 +430,17 @@ function Stage(props: {
         scopedPresets: scopes.scopedPresets,
         onChange: (patch, values, meta) => {
           applyMotionPatch(motion, patch)
+
+          // A state's chip or a held compare shows values without changing them; anything else is kept for a reload.
+          if (meta.source !== "preset" && meta.source !== "compare") {
+            const state = names.find((name) => name === values["lab.preset"]) ?? names[untrack(index)] ?? ""
+
+            saveArgs(
+              entry.file,
+              state,
+              changedArgs(knobArgs(fields, values), stateArgs(entry, Math.max(0, names.indexOf(state)))),
+            )
+          }
 
           if (!("lab.preset" in patch)) {
             if (meta.source !== "preset") dispatch({ type: "pause" })
@@ -456,6 +479,8 @@ function Stage(props: {
         setArgs(reconcile(stateArgs(entry, index())))
         preset(index())
       })
+
+    untrack(restore)
   })
 
   onCleanup(motionTuning.subscribe(() => dispatch({ type: "motion.changed" })))

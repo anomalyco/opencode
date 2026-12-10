@@ -21,6 +21,7 @@ workspace = true
 
 [dependencies]
 base64.workspace = true
+flate2.workspace = true
 futures-util.workspace = true
 indexmap.workspace = true
 log = { workspace = true, features = ["kv"] }
@@ -28,6 +29,7 @@ regex.workspace = true
 reqwest.workspace = true
 serde.workspace = true
 serde_json.workspace = true
+tar.workspace = true
 tokio.workspace = true
 unicode-width.workspace = true
 url.workspace = true
@@ -44,7 +46,7 @@ opencode-service.workspace = true
 opencode-store.workspace = true
 opencode-tui.workspace = true
 opencode-ui.workspace = true
-opencode-util.workspace = true
+opencode-util = { workspace = true, features = ["ring"] }
 
 [target.'cfg(unix)'.dependencies]
 rustix = { workspace = true, features = ["termios", "event", "pty"] }
@@ -53,10 +55,10 @@ libc.workspace = true
 [features]
 # TypeScript TUI plugins on the JS host: the pipe carrier, the JS host and its embedded `host.ts` and `compat.js`
 # (ts-feature). On by default; `OPENCODE_PLUGIN_JS=0` still turns the host off at run time.
-default = ["ts", "luau"]
+default = ["ts", "script"]
 ts = ["opencode-tui/ts", "opencode-plugin/ts"]
-# Luau plugins, in process. On by default; `OPENCODE_PLUGIN_LUAU=0` turns them off at run time.
-luau = ["opencode-tui/luau"]
+# Script plugins, in process. On by default; `OPENCODE_PLUGIN_SCRIPT=0` turns them off at run time.
+script = ["opencode-tui/script"]
 
 [dev-dependencies]
 serde_json.workspace = true

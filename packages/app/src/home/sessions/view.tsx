@@ -111,6 +111,8 @@ export type HomeSessionsViewProps = {
     title: string,
     signal: AbortSignal,
   ) => Promise<boolean>
+  onRegenerateSessionTitle: (server: ServerConnection.Key, session: SessionInfo) => void
+  isRegeneratingSessionTitle: (server: ServerConnection.Key, session: SessionInfo) => boolean
   onExportSession: (server: ServerConnection.Key, session: SessionInfo) => void
   isExportingSession: (server: ServerConnection.Key, session: SessionInfo) => boolean
   onDeleteSession: (server: ServerConnection.Key, session: SessionInfo) => void
@@ -920,9 +922,18 @@ function HomeSessionRow(
             </Menu.Item>
             <Menu.Separator />
             <Menu.Item
+              disabled={props.isRegeneratingSessionTitle(props.server, props.record.session)}
               onSelect={() => props.onRowEvent({ type: "rename.start", sessionID: sessionID(), title: title() })}
             >
               {props.language.t("common.rename")}
+            </Menu.Item>
+            <Menu.Item
+              disabled={
+                !!props.record.session.parentID || props.isRegeneratingSessionTitle(props.server, props.record.session)
+              }
+              onSelect={() => props.onRegenerateSessionTitle(props.server, props.record.session)}
+            >
+              {props.language.t("common.regenerateTitle")}
             </Menu.Item>
             <SessionReadMenuItem server={props.server} session={props.record.session} />
             <Menu.Separator />

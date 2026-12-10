@@ -6,17 +6,22 @@ import { Database } from "@opencode/core/database/database"
 import { AppNodeBuilder } from "@opencode/core/effect/app-node-builder"
 import { LayerNode } from "@opencode/util/effect/layer-node"
 import { Bus } from "@opencode/core/bus"
+import { CodeModeAgents } from "@opencode/core/codemode/agents"
 import { Instance } from "@opencode/core/instance/service"
 import { Job } from "@opencode/core/job"
 import { JobTable } from "@opencode/core/job/sql"
 import { KV } from "@opencode/core/kv"
 import { LocationServiceMap } from "@opencode/core/location-service-map"
+import { makeLocationServiceMap } from "./fixture/location-service-map"
 import type { LocationServices } from "@opencode/core/location-services"
 import { Project } from "@opencode/core/project"
 import { ProjectTable } from "@opencode/core/project/sql"
 import { AbsolutePath } from "@opencode/core/schema"
 import { Session } from "@opencode/core/session"
 import { SessionExecution } from "@opencode/core/session/execution"
+import { CodeModeRepl } from "@opencode/core/codemode/repl"
+import { CodeModeSnapshotFile } from "@opencode/core/codemode/snapshot-file"
+import { CodeModeSnapshots } from "@opencode/core/codemode/snapshots"
 import { SessionRestart } from "@opencode/core/session/execution/restart"
 import { SessionEvent } from "@opencode/core/session/event"
 import { SessionInbox } from "@opencode/core/session/inbox"
@@ -25,24 +30,57 @@ import { SessionRunner } from "@opencode/core/session/runner/index"
 import { SessionInboxTable, SessionTable } from "@opencode/core/session/sql"
 import { SessionStore } from "@opencode/core/session/store"
 import { Shell } from "@opencode/core/shell"
+import path from "node:path"
 import { BlobStore } from "@opencode/core/blob-store"
+import { Environments } from "@opencode/core/environments"
 import { Environment } from "@opencode/core/environment/index"
+import { FileAccess } from "@opencode/core/file-access"
+import { Flag } from "@opencode/core/flag"
+import { Location } from "@opencode/core/location"
+import { Machines } from "@opencode/core/machine/machines"
+import { Permission } from "@opencode/core/permission"
+import { Tool } from "@opencode/core/tool"
 import { VideoGeneration } from "@opencode/core/video-generation"
 import { VideoID } from "@opencode/schema/generate"
 import { FSUtil } from "@opencode/util/fs-util"
 import { Global } from "@opencode/util/global"
+import { location } from "./fixture/location"
 import { tmpdirScoped } from "./fixture/tmpdir"
 import { Agent } from "@opencode/core/agent"
 import { ID } from "@opencode/core/model"
 import { Provider } from "@opencode/core/provider"
 import { daemonShells } from "./fixture/shell-daemon"
-import { Cause, Context, Deferred, Effect, Exit, Fiber, Layer, Logger, Schedule, Scope, Stream } from "effect"
+import {
+  Cause,
+  Context,
+  Deferred,
+  Effect,
+  Exit,
+  Fiber,
+  Layer,
+  Logger,
+  Option,
+  Schedule,
+  Schema,
+  Scope,
+  Stream,
+} from "effect"
 import { eq } from "drizzle-orm"
 import { testEffect } from "./lib/effect"
 
 const it = testEffect(
   AppNodeBuilder.build(
-    LayerNode.group([Database.node, Bus.node, SessionStore.node, SessionInbox.node, Job.node, KV.node, Session.node]),
+    LayerNode.group([
+      Database.node,
+      Bus.node,
+      SessionStore.node,
+      SessionInbox.node,
+      Job.node,
+      KV.node,
+      CodeModeRepl.node,
+      CodeModeSnapshotFile.node,
+      Session.node,
+    ]),
   ),
 )
 
@@ -196,6 +234,31 @@ describe("SessionExecution lifecycle", () => {
     }),
   )
 
+  it.effect("a drain that stops itself for the user (a declined tool call) releases the claim", () =>
+    Effect.gen(function* () {
+      const database = yield* Database.Service
+      const sessionID = Session.ID.make("ses_claim_declined")
+      yield* seedSessions(database, [sessionID])
+
+      const drained: Session.ID[] = []
+      const context = yield* buildExecution(yield* Scope.fork(yield* Effect.scope), (input) =>
+        Effect.sync(() => void drained.push(input.sessionID)).pipe(
+          Effect.andThen(input.stopReason?.("user") ?? Effect.void),
+          Effect.andThen(Effect.interrupt),
+        ),
+      )
+      const execution = Context.get(context, SessionExecution.Service)
+      yield* execution.resume(sessionID).pipe(Effect.exit)
+      yield* execution.awaitIdle(sessionID)
+      expect((yield* claims(database))[sessionID]).toBe(false)
+
+      // Nothing is left for the next server start to resume.
+      yield* Context.get(context, SessionRestart.Service).resumeSuspendedSessions
+      yield* execution.awaitIdle(sessionID)
+      expect(drained).toEqual([sessionID])
+    }),
+  )
+
   it.effect("tells the drain once the user stopped it", () =>
     Effect.gen(function* () {
       const database = yield* Database.Service
@@ -325,6 +388,61 @@ describe("SessionExecution lifecycle", () => {
     }),
   )
 
+  it.effect("settles a subagent a declined permission interrupted instead of treating it as a shutdown", () =>
+    Effect.gen(function* () {
+      const database = yield* Database.Service
+      const parent = Session.ID.make("ses_declined_child_parent")
+      const child = Session.ID.make("ses_declined_child")
+      yield* seedSessions(database, [parent])
+      yield* seedSessions(database, [child], { parent_id: parent })
+
+      const started = yield* Deferred.make<void>()
+      const declined = yield* Deferred.make<void>()
+      const scope = yield* Scope.make()
+      yield* Effect.addFinalizer(() => Scope.close(scope, Exit.void))
+      const jobs = yield* Job.make.pipe(Scope.provide(scope))
+      const context = yield* buildExecution(
+        scope,
+        (input) =>
+          // SessionStep records the stop a decline causes before it interrupts the step.
+          Deferred.succeed(started, undefined).pipe(
+            Effect.andThen(Deferred.await(declined)),
+            Effect.andThen(input.stopReason?.("user") ?? Effect.void),
+            Effect.andThen(Effect.interrupt),
+          ),
+        undefined,
+        jobs,
+      )
+      const execution = Context.get(context, SessionExecution.Service)
+      yield* jobs.start({
+        id: child,
+        type: "subagent",
+        recovery: {
+          kind: "subagent",
+          parentSessionID: parent,
+          childSessionID: child,
+          agent: "general",
+          description: "Declined inspection",
+        },
+        run: execution.resume(child).pipe(Effect.as("unused")),
+      })
+      yield* Deferred.await(started)
+      yield* jobs.background(child)
+      expect((yield* claims(database))[child]).toBe(true)
+
+      yield* Deferred.succeed(declined, undefined)
+      yield* execution.awaitIdle(child)
+      yield* jobs.wait({ id: child })
+
+      // The parent must still learn the child stopped, and no durable row may stay running.
+      expect(yield* SessionInbox.list(database.db, parent)).toMatchObject([
+        { payload: { text: expect.stringContaining("Subagent cancelled"), metadata: { state: "cancelled" } } },
+      ])
+      expect(yield* jobs.pendingBackground).toEqual([])
+      expect((yield* claims(database))[child]).toBe(false)
+    }),
+  )
+
   it.effect("honors a job cancellation persisted before its child could release the claim", () =>
     Effect.gen(function* () {
       const database = yield* Database.Service
@@ -438,6 +556,30 @@ describe("SessionExecution lifecycle", () => {
       expect(drained.length).toBe(2)
       expect(continued.length).toBe(2)
       yield* Scope.close(scope, Exit.void)
+    }),
+  )
+
+  it.effect("keeps a queued prompt parked while restart continues the interrupted turn", () =>
+    Effect.gen(function* () {
+      const database = yield* Database.Service
+      const sessionID = Session.ID.make("ses_resume_queued")
+      yield* seedSessions(database, [sessionID], { time_suspended: Date.now() })
+      yield* seedInbox(database, sessionID, ["queue"])
+
+      const drains: Array<{ at?: SessionRunner.Position; promotable?: SessionInbox.Promotable }> = []
+      const drained = yield* Deferred.make<void>()
+      const context = yield* buildExecution(yield* Scope.fork(yield* Effect.scope), (input) =>
+        Effect.sync(() => void drains.push({ at: input.at, promotable: input.promotable })).pipe(
+          Effect.andThen(Deferred.succeed(drained, undefined)),
+        ),
+      )
+      yield* Context.get(context, SessionRestart.Service).resumeSuspendedSessions
+      yield* Deferred.await(drained)
+      yield* Context.get(context, SessionExecution.Service).awaitIdle(sessionID)
+
+      // Entering mid-turn reaches only steers and a queued control, so the queued prompt waits
+      // for the turn's idle boundary instead of joining the continuation.
+      expect(drains).toEqual([{ at: { _tag: "Continue", step: 1 }, promotable: "input" }])
     }),
   )
 
@@ -965,6 +1107,214 @@ describe("SessionRestart background recovery", () => {
     }),
   )
 
+  it.live("stops and releases a dead worker's Code Mode shells", () =>
+    Effect.gen(function* () {
+      const database = yield* Database.Service
+      const store = yield* SessionStore.Service
+      const jobs = yield* Job.Service
+      const bus = yield* Bus.Service
+      const worker = Session.ID.make("ses_dead_worker_shells")
+      yield* seedSessions(database, [worker], {
+        time_suspended: Date.now(),
+        metadata: { [CodeModeAgents.METADATA_KEY]: { childID: worker, structured: false, closed: true } },
+      })
+      const execute = yield* seedToolCall(bus, worker, "call-execute", "execute")
+
+      const daemon = yield* daemonShells()
+      const [command, backgrounded] = yield* daemon.withShell("/project", (shell) =>
+        Effect.all([
+          shell.create({
+            shell: "/bin/sh",
+            command: "sleep 60",
+            cwd: "/tmp",
+            retain: true,
+            metadata: { sessionID: worker, callID: execute.callID },
+            toolCall: { sessionID: worker, assistantMessageID: execute.assistantMessageID, callID: "call-inner" },
+          }),
+          shell.create({
+            shell: "/bin/sh",
+            command: "sleep 60",
+            cwd: "/tmp",
+            retain: true,
+            metadata: { sessionID: worker },
+          }),
+        ]),
+      )
+      // Only the background job knows this command: the shell job sweep alone must stop and release it.
+      yield* seedBackground(jobs, worker, [{ id: "call-background", shellID: backgrounded.id, command: "sleep 60" }])
+
+      const scope = yield* Scope.make()
+      yield* Effect.addFinalizer(() => Scope.close(scope, Exit.void))
+      const shell = yield* daemon.openShell("/project")
+      const context = yield* buildExecution(
+        scope,
+        ({ sessionID }) => SessionInbox.promote(database.db, bus, sessionID, "steer").pipe(Effect.asVoid),
+        undefined,
+        undefined,
+        shell,
+      )
+      yield* Context.get(context, SessionRestart.Service).resumeSuspendedSessions
+
+      const processOf = (id: string) => daemon.daemon.processes.find((item) => item.pipe?.metadata.id === id)
+      for (const shell of [command, backgrounded]) {
+        const process = processOf(shell.id)
+        expect(process && daemon.signals(process.id)).toContain("SIGTERM")
+        expect(process?.pipe?.metadata).not.toHaveProperty("retain")
+      }
+      expect(yield* store.listSuspended()).toEqual([])
+      expect((yield* jobs.pendingBackground).map((item) => item.id)).toEqual([])
+    }),
+  )
+
+  // A dead worker's script is discarded and its running part failed, but no notice is admitted: one would wake the
+  // worker for a turn nobody waits on.
+  it.live("does not wake a dead worker for its interrupted Code Mode call", () =>
+    Effect.gen(function* () {
+      const database = yield* Database.Service
+      const store = yield* SessionStore.Service
+      const jobs = yield* Job.Service
+      const bus = yield* Bus.Service
+      const snapshots = yield* CodeModeSnapshots.Service
+      const worker = Session.ID.make("ses_dead_worker_silent")
+      yield* seedSessions(database, [worker], {
+        time_suspended: Date.now(),
+        metadata: { [CodeModeAgents.METADATA_KEY]: { childID: worker, structured: false, closed: true } },
+      })
+      const runID = "cm_dead_worker_silent"
+      yield* seedToolCall(bus, worker, "call-execute", "execute", { runID })
+      yield* jobs.start({
+        id: runID,
+        type: "codemode",
+        recovery: { kind: "codemode", sessionID: worker, jobID: runID },
+        run: Effect.never,
+      })
+      yield* jobs.background(runID)
+      yield* snapshots.write(runID, { fingerprint: "test", runID, sessionID: worker, state: {} }, new Uint8Array())
+
+      const drained: Session.ID[] = []
+      const scope = yield* Scope.make()
+      yield* Effect.addFinalizer(() => Scope.close(scope, Exit.void))
+      const context = yield* buildExecution(scope, ({ sessionID }) => Effect.sync(() => void drained.push(sessionID)))
+      yield* Context.get(context, SessionRestart.Service).resumeSuspendedSessions
+
+      // The worker stays asleep even though its script was interrupted: no notice sits in its inbox to wake it.
+      expect(yield* SessionInbox.list(database.db, worker)).toEqual([])
+      yield* Effect.sleep(50)
+      expect(drained).toEqual([])
+      expect(yield* shellCallState(store, worker)).toMatchObject({
+        status: "error",
+        error: { type: "aborted", message: "Interrupted by server restart." },
+      })
+      expect(Option.isNone(yield* snapshots.read(runID))).toBe(true)
+      expect(yield* store.listSuspended()).toEqual([])
+      expect((yield* jobs.pendingBackground).map((item) => item.id)).toEqual([])
+    }),
+  )
+
+  it.live("keeps Code Mode shells with full_codemode off", () =>
+    Effect.gen(function* () {
+      const database = yield* Database.Service
+      const store = yield* SessionStore.Service
+      const bus = yield* Bus.Service
+      const worker = Session.ID.make("ses_codemode_flag_off")
+      yield* seedSessions(database, [worker], {
+        time_suspended: Date.now(),
+        metadata: { [CodeModeAgents.METADATA_KEY]: { childID: worker, structured: false, closed: true } },
+      })
+      const execute = yield* seedToolCall(bus, worker, "call-execute", "execute")
+      yield* bus.publish(SessionEvent.Tool.Success, {
+        sessionID: worker,
+        assistantMessageID: execute.assistantMessageID,
+        id: execute.callID,
+        content: [{ type: "text", text: "done" }],
+        executed: false,
+      })
+
+      const daemon = yield* daemonShells()
+      const command = yield* daemon.withShell("/project", (shell) =>
+        shell.create({
+          shell: "/bin/sh",
+          command: "sleep 60",
+          cwd: "/tmp",
+          retain: true,
+          metadata: { sessionID: worker, callID: execute.callID },
+        }),
+      )
+
+      const scope = yield* Scope.make()
+      yield* Effect.addFinalizer(() => Scope.close(scope, Exit.void))
+      const shell = yield* daemon.openShell("/project")
+      const context = yield* buildExecution(
+        scope,
+        ({ sessionID }) => SessionInbox.promote(database.db, bus, sessionID, "steer").pipe(Effect.asVoid),
+        undefined,
+        undefined,
+        shell,
+        undefined,
+        { flagOverrides: "-full_codemode" },
+      )
+      yield* Context.get(context, SessionRestart.Service).resumeSuspendedSessions
+
+      const process = daemon.daemon.processes.find((item) => item.pipe?.metadata.id === command.id)
+      expect(process?.lifecycle.status).toBe("running")
+      expect(process && daemon.signals(process.id)).toEqual([])
+      expect(process?.pipe?.metadata).toHaveProperty("retain", true)
+      expect(yield* store.listSuspended()).toEqual([])
+    }),
+  )
+
+  it.live("settles a Code Mode shell for a finished script job in a session that is not suspended", () =>
+    Effect.gen(function* () {
+      const database = yield* Database.Service
+      const bus = yield* Bus.Service
+      const jobs = yield* Job.Service
+      const sessionID = Session.ID.make("ses_codemode_finished_job")
+      yield* seedSessions(database, [sessionID])
+      const execute = yield* seedToolCall(bus, sessionID, "call-execute", "execute")
+      yield* bus.publish(SessionEvent.Tool.Success, {
+        sessionID,
+        assistantMessageID: execute.assistantMessageID,
+        id: execute.callID,
+        content: [{ type: "text", text: "done" }],
+        executed: false,
+      })
+      yield* jobs.start({
+        id: "cm_finished",
+        type: "codemode",
+        recovery: { kind: "codemode", sessionID, jobID: "cm_finished" },
+        run: Effect.succeed("done"),
+      })
+      yield* jobs.background("cm_finished")
+      yield* jobs.wait({ id: "cm_finished" })
+
+      const daemon = yield* daemonShells()
+      const command = yield* daemon.withShell("/project", (shell) =>
+        shell.create({
+          shell: "/bin/sh",
+          command: "sleep 60",
+          cwd: "/tmp",
+          retain: true,
+          metadata: { sessionID, callID: execute.callID },
+        }),
+      )
+      const scope = yield* Scope.make()
+      yield* Effect.addFinalizer(() => Scope.close(scope, Exit.void))
+      const shell = yield* daemon.openShell("/project")
+      const context = yield* buildExecution(
+        scope,
+        ({ sessionID }) => SessionInbox.promote(database.db, bus, sessionID, "steer").pipe(Effect.asVoid),
+        undefined,
+        undefined,
+        shell,
+      )
+      yield* Context.get(context, SessionRestart.Service).resumeSuspendedSessions
+
+      const process = daemon.daemon.processes.find((item) => item.pipe?.metadata.id === command.id)
+      expect(process && daemon.signals(process.id)).toContain("SIGTERM")
+      expect(process?.pipe?.metadata).not.toHaveProperty("retain")
+    }),
+  )
+
   it.effect("preserves locally running background work", () =>
     Effect.gen(function* () {
       const database = yield* Database.Service
@@ -1134,6 +1484,111 @@ describe("SessionRestart background recovery", () => {
       ])
       expect(waited).toEqual([videoID])
       expect((yield* files.read("/tmp/running.mp4")).bytes).toEqual(Uint8Array.of(1, 2, 3))
+    }),
+  )
+
+  it.live("recovers remote video jobs onto their recorded target environment with restored cwd and permissions", () =>
+    Effect.gen(function* () {
+      const database = yield* Database.Service
+      const bus = yield* Bus.Service
+      const store = yield* SessionStore.Service
+      const jobs = yield* Job.Service
+      const directory = (yield* tmpdirScoped("opencode-video-remote-restart-")).path
+      const hostEnvironment = Environment.make(Environment.localID, Environment.makeMemoryDriver(), { local: true })
+      const remoteID = Environment.ID.make("gpu")
+      const remoteEnvironment = Environment.make(remoteID, Environment.makeMemoryDriver(), { path: path.posix })
+      const environments = Environments.Service.of({
+        get: (id) => Effect.succeed(id === remoteID ? remoteEnvironment : hostEnvironment),
+        lookup: (id) =>
+          id === remoteID ? Effect.succeed(remoteEnvironment) : Effect.fail(new Machines.NotFound({ machine: id })),
+        has: (id) => Effect.succeed(id === Environment.localID || id === remoteID),
+        availability: () => Effect.succeed({ _tag: "Ready" }),
+      })
+
+      // Deny external_directory so /work/out.mp4 and /work/out-1.mp4 only pass when restored cwd (/work on gpu) is provided.
+      const sessionID = Session.ID.make("ses_video_remote_ok")
+      yield* seedSessions(database, [sessionID], {
+        permission: [
+          { action: "*", resource: "*", effect: "allow" },
+          { action: "external_directory", resource: "*", effect: "deny" },
+        ],
+      })
+      const videoID = VideoID.create()
+      const remoteWork = { absolute: AbsolutePath.make("/work"), environment: { id: remoteID } }
+      yield* jobs.start({
+        id: videoID,
+        type: "generate_video",
+        recovery: {
+          kind: "video",
+          sessionID,
+          path: "/work/out.mp4",
+          videoID,
+          target: {
+            base: remoteWork,
+            cwd: remoteWork,
+            agent: Agent.defaultID,
+            messageID: SessionMessage.ID.create(),
+            callID: Tool.CallID.make(`call_${videoID}`),
+            authorizedExternal: [],
+          },
+        },
+        run: Effect.never,
+      })
+      yield* jobs.background(videoID)
+
+      const scope = yield* Scope.fork(yield* Effect.scope)
+      const services = yield* Layer.buildWithScope(
+        AppNodeBuilder.build(
+          LayerNode.group([BlobStore.node, Environment.node, Environments.node, FileAccess.node, Permission.node]),
+          [
+            Global.node.replace(Global.layerWith({ data: directory, config: directory })),
+            Database.node.replace(Layer.succeed(Database.Service, database)),
+            Bus.node.replace(Layer.succeed(Bus.Service, bus)),
+            SessionStore.node.replace(Layer.succeed(SessionStore.Service, store)),
+            Environment.node.replace(Layer.succeed(Environment.Service, hostEnvironment)),
+            Environments.node.replace(Layer.succeed(Environments.Service, environments)),
+            Location.node.replace(
+              Layer.succeed(
+                Location.Service,
+                Location.Service.of(location({ directory: AbsolutePath.make("/project") })),
+              ),
+            ),
+            Flag.node.replace(Flag.testLayer([], { overrides: "machines" })),
+          ],
+        ),
+        scope,
+      )
+      const blobs = Context.get(services, BlobStore.Service)
+      const [b0, b1] = yield* Effect.all([0, 1].map((n) => blobs.write(Stream.make(Uint8Array.of(1, n)))))
+      const restarted = yield* Job.make.pipe(Effect.provideService(Scope.Scope, scope))
+      const videos = VideoGeneration.Service.of({
+        start: () => Effect.die("a recovered video must not be submitted again"),
+        get: () => Effect.die("unused"),
+        wait: (id) => Effect.succeed({ id, status: "completed" as const, blobs: [b0, b1] }),
+        cancel: () => Effect.die("unused"),
+      })
+      const context = yield* buildExecution(
+        scope,
+        () => Effect.void,
+        undefined,
+        restarted,
+        undefined,
+        Layer.mergeAll(Layer.succeedContext(services), Layer.succeed(VideoGeneration.Service, videos)),
+      )
+      yield* Context.get(context, SessionRestart.Service).resumeSuspendedSessions
+      yield* restarted.wait({ id: videoID })
+
+      const texts = yield* SessionInbox.list(database.db, sessionID).pipe(
+        Effect.map((inbox) => inbox.flatMap((item) => (item.type === "synthetic" ? [item.payload.text] : []))),
+        Effect.repeat({ until: (texts) => texts.length === 1, schedule: Schedule.spaced("5 millis") }),
+        Effect.timeout("10 seconds"),
+      )
+      expect(texts).toEqual([
+        `<background-result kind="video" id="${videoID}" state="completed">\nVideo request finished. Saved 2 videos: /work/out.mp4, /work/out-1.mp4.\n</background-result>`,
+      ])
+      expect((yield* remoteEnvironment.files.read("/work/out.mp4")).bytes).toEqual(Uint8Array.of(1, 0))
+      expect((yield* remoteEnvironment.files.read("/work/out-1.mp4")).bytes).toEqual(Uint8Array.of(1, 1))
+      expect(yield* Environment.exists(hostEnvironment.files, "/work/out.mp4")).toBe(false)
     }),
   )
 
@@ -1574,6 +2029,43 @@ describe("SessionRestart background recovery", () => {
     }),
   )
 
+  it.effect("a user stop retires a report wake received during the parent execution", () =>
+    Effect.gen(function* () {
+      const database = yield* Database.Service
+      const jobs = yield* Job.Service
+      const parent = Session.ID.make("ses_stop_report_parent")
+      const child = Session.ID.make("ses_stop_report_child")
+      yield* seedSessions(database, [parent])
+      yield* seedSessions(database, [child], { parent_id: parent })
+      const started = yield* Deferred.make<void>()
+      const context = yield* buildExecution(yield* Scope.fork(yield* Effect.scope), () =>
+        Deferred.succeed(started, undefined).pipe(Effect.andThen(Effect.never)),
+      )
+      const execution = Context.get(context, SessionExecution.Service)
+      const restart = Context.get(context, SessionRestart.Service)
+      yield* execution.wake(parent)
+      yield* Deferred.await(started)
+      yield* jobs.recordSubagentReport({
+        notificationID: SessionMessage.ID.create(),
+        status: "completed",
+        output: "done",
+        recovery: {
+          kind: "subagent",
+          parentSessionID: parent,
+          childSessionID: child,
+          agent: "review",
+          description: "review",
+        },
+      })
+      yield* restart.resumeSuspendedSessions
+      expect(yield* execution.interrupt(parent)).toBe(true)
+      yield* execution.awaitIdle(parent)
+      yield* restart.resumeSuspendedSessions
+      expect(yield* execution.isActive(parent)).toBe(false)
+      expect(yield* SessionInbox.list(database.db, parent)).toHaveLength(1)
+    }),
+  )
+
   it.effect("wakes the parent of an admitted report if the restart sweep fails afterward", () =>
     Effect.gen(function* () {
       const database = yield* Database.Service
@@ -1800,6 +2292,7 @@ describe("SessionRestart background recovery", () => {
         expect(yield* SessionInbox.list(database.db, parent)).toHaveLength(2)
         expect(yield* restarted.pendingBackground).toEqual([])
         yield* restart.resumeSuspendedSessions
+        yield* execution.awaitIdle(parent)
         expect(drained).toHaveLength(resumeAttempts < 2 ? 1 : 0)
       }),
     )
@@ -2123,7 +2616,12 @@ function seedInbox(
 function seedSessions(
   database: Database.Service["Service"],
   sessionIDs: ReadonlyArray<Session.ID>,
-  values: Partial<Pick<typeof SessionTable.$inferInsert, "time_suspended" | "resume_attempts" | "parent_id">> = {},
+  values: Partial<
+    Pick<
+      typeof SessionTable.$inferInsert,
+      "time_suspended" | "resume_attempts" | "parent_id" | "permission" | "metadata"
+    >
+  > = {},
 ) {
   return Effect.gen(function* () {
     yield* database.db
@@ -2184,6 +2682,10 @@ function buildExecution(
   shell?: Shell.Interface,
   // Extra Location services, such as those a recovered video job continues with.
   extra?: Layer.Layer<never>,
+  restart?: {
+    // Defaults to full_codemode on, as the locations that save durable data run.
+    readonly flagOverrides?: string
+  },
 ) {
   return Effect.gen(function* () {
     const database = yield* Database.Service
@@ -2217,12 +2719,13 @@ function buildExecution(
     )
     const locations = Layer.effect(
       LocationServiceMap.Service,
-      LocationServiceMap.make(
+      makeLocationServiceMap(
         () =>
           // The local execution test only needs the Session runner (and the Shell, if given) from the Location graph.
           // oxlint-disable-next-line typescript-eslint/no-unsafe-type-assertion
           Layer.mergeAll(
             runner,
+            Flag.testLayer([], { overrides: restart?.flagOverrides ?? "full_codemode" }),
             shell ? Layer.succeed(Shell.Service, shell) : Layer.empty,
             extra ?? Layer.empty,
           ) as unknown as Layer.Layer<LocationServices, FileSystem.DirectoryNotFoundError>,
@@ -2277,6 +2780,31 @@ function seedShellCall(bus: Bus.Interface, sessionID: Session.ID, callID: string
       executed: false,
     })
     return assistantMessageID
+  })
+}
+
+/** Records a running tool call, with the durable data a previous server saved on its part when given. */
+function seedToolCall(bus: Bus.Interface, sessionID: Session.ID, callID: string, name: string, data?: Schema.Json) {
+  return Effect.gen(function* () {
+    const assistantMessageID = SessionMessage.ID.create()
+    yield* bus.publish(SessionEvent.Step.Started, {
+      sessionID,
+      assistantMessageID,
+      agent: Agent.ID.make("build"),
+      model: { id: ID.make("fake-model"), providerID: Provider.ID.make("fake") },
+      started: 0,
+    })
+    yield* bus.publish(SessionEvent.Tool.Input.Started, { sessionID, assistantMessageID, id: callID, name })
+    yield* bus.publish(SessionEvent.Tool.Called, {
+      sessionID,
+      assistantMessageID,
+      id: callID,
+      input: {},
+      executed: false,
+    })
+    if (data !== undefined)
+      yield* bus.publish(SessionEvent.Tool.Durable, { sessionID, assistantMessageID, id: callID, data })
+    return { assistantMessageID, callID }
   })
 }
 
