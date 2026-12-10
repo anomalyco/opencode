@@ -1,4 +1,5 @@
-//! `icon-lab` monochrome glyphs and `8 pt` corner status pip icons for timeline event tiles.
+//! `icon-lab` monochrome glyphs, `8 pt` corner status pip icons, and notched `22 pt` tile frame
+//! silhouettes for timeline event tiles.
 //!
 //! `Kind::Mono` bodies, `currentColor` only, zero `<mask>`, zero `#hex`.
 
@@ -53,6 +54,84 @@ pub(super) static UPDATE_RING: Icon = Icon {
     view: 8.0,
     body: r#"<circle cx="4" cy="4" r="2.75" fill="none" stroke="currentColor" stroke-width="1.35"/><circle cx="4" cy="4" r="1.1" fill="currentColor"/>"#,
 };
+
+/// Bottom-right corner notch geometry for a `22 x 22` (`rx = 6.5`) tile carrying a corner badge,
+/// keeping a `1.5 pt` transparent clearance gap on any underlying hover, popover, or card surface.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Cutout {
+    /// `8 pt` circular badge at `(20, 20)` (`R = 5.5` circular notch).
+    Pip,
+    /// `5 pt` circular `SoftDot` at `(20, 20)` (`R = 4.0` circular notch).
+    Dot,
+    /// `5 x 5` rounded-square `Stopped` mark at `(20, 20)` (`[16, 24]^2`, `r = 2.2` notch).
+    Stop,
+    /// `6.25 x 6.25` 2x2 micro-grid at `(19.75, 19.75)` (`[15.125, 24.375]^2`, `r = 2.6` notch).
+    Grid2,
+}
+
+static TILE_FILL_PIP: Icon = Icon {
+    name: "tiles-fill-cut-pip",
+    view: 22.0,
+    body: r#"<path fill="currentColor" d="M6.5 0H15.5A6.5 6.5 0 0 1 22 6.5V14.877A5.5 5.5 0 0 0 14.877 22H6.5A6.5 6.5 0 0 1 0 15.5V6.5A6.5 6.5 0 0 1 6.5 0Z"/>"#,
+};
+static TILE_BORDER_PIP: Icon = Icon {
+    name: "tiles-border-cut-pip",
+    view: 22.0,
+    body: r#"<path fill="none" stroke="currentColor" stroke-width="1" stroke-linecap="round" d="M21.5 14.191V6.5A6 6 0 0 0 15.5 0.5H6.5A6 6 0 0 0 0.5 6.5V15.5A6 6 0 0 0 6.5 21.5H14.191"/>"#,
+};
+
+static TILE_FILL_DOT: Icon = Icon {
+    name: "tiles-fill-cut-dot",
+    view: 22.0,
+    body: r#"<path fill="currentColor" d="M6.5 0H15.5A6.5 6.5 0 0 1 22 6.5V15.5A6.5 6.5 0 0 1 21.924 16.493A4 4 0 0 0 16.493 21.924A6.5 6.5 0 0 1 15.5 22H6.5A6.5 6.5 0 0 1 0 15.5V6.5A6.5 6.5 0 0 1 6.5 0Z"/>"#,
+};
+static TILE_BORDER_DOT: Icon = Icon {
+    name: "tiles-border-cut-dot",
+    view: 22.0,
+    body: r#"<path fill="none" stroke="currentColor" stroke-width="1" stroke-linecap="round" d="M21.495 15.755A6 6 0 0 0 21.5 15.5V6.5A6 6 0 0 0 15.5 0.5H6.5A6 6 0 0 0 0.5 6.5V15.5A6 6 0 0 0 6.5 21.5H15.5A6 6 0 0 0 15.755 21.495"/>"#,
+};
+
+static TILE_FILL_STOP: Icon = Icon {
+    name: "tiles-fill-cut-stop",
+    view: 22.0,
+    body: r#"<path fill="currentColor" d="M6.5 0H15.5A6.5 6.5 0 0 1 22 6.5V15.5A6.5 6.5 0 0 1 21.981 16H18.2A2.2 2.2 0 0 0 16 18.2V21.981A6.5 6.5 0 0 1 15.5 22H6.5A6.5 6.5 0 0 1 0 15.5V6.5A6.5 6.5 0 0 1 6.5 0Z"/>"#,
+};
+static TILE_BORDER_STOP: Icon = Icon {
+    name: "tiles-border-cut-stop",
+    view: 22.0,
+    body: r#"<path fill="none" stroke="currentColor" stroke-width="1" stroke-linecap="round" d="M21.5 15.5V6.5A6 6 0 0 0 15.5 0.5H6.5A6 6 0 0 0 0.5 6.5V15.5A6 6 0 0 0 6.5 21.5H15.5"/>"#,
+};
+
+static TILE_FILL_GRID2: Icon = Icon {
+    name: "tiles-fill-cut-grid2",
+    view: 22.0,
+    body: r#"<path fill="currentColor" d="M6.5 0H15.5A6.5 6.5 0 0 1 22 6.5V15.125H17.725A2.6 2.6 0 0 0 15.125 17.725V22H6.5A6.5 6.5 0 0 1 0 15.5V6.5A6.5 6.5 0 0 1 6.5 0Z"/>"#,
+};
+static TILE_BORDER_GRID2: Icon = Icon {
+    name: "tiles-border-cut-grid2",
+    view: 22.0,
+    body: r#"<path fill="none" stroke="currentColor" stroke-width="1" stroke-linecap="round" d="M21.5 14.625V6.5A6 6 0 0 0 15.5 0.5H6.5A6 6 0 0 0 0.5 6.5V15.5A6 6 0 0 0 6.5 21.5H14.625"/>"#,
+};
+
+impl Cutout {
+    pub(super) const fn fill_icon(self) -> &'static Icon {
+        match self {
+            Self::Pip => &TILE_FILL_PIP,
+            Self::Dot => &TILE_FILL_DOT,
+            Self::Stop => &TILE_FILL_STOP,
+            Self::Grid2 => &TILE_FILL_GRID2,
+        }
+    }
+
+    pub(super) const fn border_icon(self) -> &'static Icon {
+        match self {
+            Self::Pip => &TILE_BORDER_PIP,
+            Self::Dot => &TILE_BORDER_DOT,
+            Self::Stop => &TILE_BORDER_STOP,
+            Self::Grid2 => &TILE_BORDER_GRID2,
+        }
+    }
+}
 
 pub fn glyph_of(kind: TileKind) -> &'static Icon {
     match kind {

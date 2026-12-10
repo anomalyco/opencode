@@ -2,19 +2,19 @@
 
 use std::sync::OnceLock;
 
-use rune::{Color, Cycle, Easing, El, LoopSpec, el, icon};
+use rune::{Beat, Color, Cycle, Direction, Easing, El, LoopSpec, Sequence, el, icon};
 
-use super::icons::{DONE_CHECK, RUN_ARC, RUN_RING, UPDATE_RING};
+use super::icons::{Cutout, DONE_CHECK, RUN_ARC, RUN_RING, UPDATE_RING};
 use super::{RX, SIZE, TileKind, TileOpts, TileRunning, TileState, TileStatus};
 use crate::palette::Pal;
 
 const PIP: f32 = 8.0;
 const PIP_CENTER: f32 = 20.0;
-const HALO: f32 = 1.5;
 
 const SOFT_DOT: f32 = 5.0;
 const GRID_DOT: f32 = 2.5;
 const GRID_GAP: f32 = 1.25;
+const GRID_STEP: f32 = GRID_DOT + GRID_GAP;
 const GRID_BOX: f32 = GRID_DOT * 2.0 + GRID_GAP;
 const GRID_CENTER: f32 = 19.75;
 
@@ -42,7 +42,77 @@ const BREATH_PERIOD: f32 = 2.6;
 const BREATH_STILL: f32 = 0.62;
 const DOT_PERIOD: f32 = 2.2;
 const DOT_STILL: f32 = 0.72;
-const GRID_PERIOD: f32 = 1.6;
+const GRID_PERIOD: f64 = 1.15;
+
+const TICK: f32 = 5.0;
+const TICK_INSET: f32 = 2.0;
+const TICK_RADIUS: f32 = RX - TICK_INSET;
+const ORBIT_TRAIL_DELAY: f64 = 0.11;
+
+/// `TL <-> BR`: one dot recedes from a corner, crosses, and settles into the opposite one, dimming
+/// as it leaves so the eye reads a ping into the corner rather than a dot sliding along a rail.
+const PING: &[Beat] = &[
+    Beat::new(0.0).translate(0.0, 0.0).opacity(0.94),
+    Beat::new(0.85).translate(GRID_STEP, GRID_STEP).opacity(0.94),
+    Beat::new(1.15).translate(GRID_STEP, GRID_STEP).opacity(0.40),
+    Beat::new(2.0).translate(0.0, 0.0).opacity(0.94),
+];
+
+/// `TL -> TR -> BR -> BL -> TL`: the head traces the square clockwise, one leg every 0.45 s.
+const ORBIT: &[Beat] = &[
+    Beat::new(0.0).translate(0.0, 0.0).opacity(0.92),
+    Beat::new(0.45).translate(GRID_STEP, 0.0).opacity(0.92),
+    Beat::new(0.9).translate(GRID_STEP, GRID_STEP).opacity(0.92),
+    Beat::new(1.35).translate(0.0, GRID_STEP).opacity(0.92),
+    Beat::new(1.8).translate(0.0, 0.0).opacity(0.92),
+];
+
+/// The head's own path a beat behind and much fainter: the afterglow that keeps the trace smooth.
+const ORBIT_TRAIL: &[Beat] = &[
+    Beat::new(0.0).translate(0.0, 0.0).opacity(0.28),
+    Beat::new(0.45).translate(GRID_STEP, 0.0).opacity(0.28),
+    Beat::new(0.9).translate(GRID_STEP, GRID_STEP).opacity(0.28),
+    Beat::new(1.35).translate(0.0, GRID_STEP).opacity(0.28),
+    Beat::new(1.8).translate(0.0, 0.0).opacity(0.28),
+];
+
+const CROSS_A: &[Beat] = &[
+    Beat::new(0.0).opacity(0.95),
+    Beat::new(1.2).opacity(0.16),
+    Beat::new(2.4).opacity(0.95),
+];
+
+const CROSS_B: &[Beat] = &[
+    Beat::new(0.0).opacity(0.16),
+    Beat::new(1.2).opacity(0.95),
+    Beat::new(2.4).opacity(0.16),
+];
+
+const TICK_BREATH: &[Beat] = &[
+    Beat::new(0.0).opacity(0.32),
+    Beat::new(1.3).opacity(0.92),
+    Beat::new(2.6).opacity(0.32),
+];
+
+const fn grid2_ring() -> [[Beat; 5]; 4] {
+    const PROFILE: [f32; 4] = [0.96, 0.20, 0.20, 0.20];
+    const STEP: f64 = GRID_PERIOD / 4.0;
+    let mut out = [[Beat::new(0.0); 5]; 4];
+    let mut k = 0;
+    while k < 4 {
+        let mut j = 0;
+        while j < 5 {
+            let lag = (j + 4 - k) % 4;
+            let t = if j == 4 { GRID_PERIOD } else { j as f64 * STEP };
+            out[k][j] = Beat::new(t).opacity(PROFILE[lag]);
+            j += 1;
+        }
+        k += 1;
+    }
+    out
+}
+
+const GRID2_RING: [[Beat; 5]; 4] = grid2_ring();
 
 /// Raised-cosine pulse over `[0, width)` resting at `low` for `[width, 1]`; `width = 1.0` is a full cosine.
 fn hump_stops(n: usize, width: f32, low: f32, high: f32) -> &'static [(f32, f32)] {
@@ -62,6 +132,16 @@ fn hump_stops(n: usize, width: f32, low: f32, high: f32) -> &'static [(f32, f32)
 
 fn with_cycle(node: El, cycle: Cycle, still: f32, reduced_motion: bool) -> El {
     if reduced_motion { node.opacity(still) } else { node.cycle(cycle) }
+}
+
+fn with_sequence(node: El, beats: &'static [Beat], delay: f64, still: f32, reduced_motion: bool) -> El {
+    if reduced_motion {
+        node.opacity(still)
+    } else {
+        let mut spec = LoopSpec::sequence(Sequence::new(beats).repeating().fps(TILE_FPS));
+        spec.delay = delay;
+        node.looping(spec)
+    }
 }
 
 fn breath_cycle(stagger: usize) -> Cycle {
@@ -88,53 +168,147 @@ fn dot_cycle(stagger: usize) -> Cycle {
     }
 }
 
+/// A physical `2.5 pt` micro-grid dot at `(x, y)` inside an LTR corner box, in the tile's own icon ink.
+fn grid_pip(p: &Pal, key: String, x: f32, y: f32) -> El {
+    el().key(key)
+        .absolute(x, y)
+        .unmirrored()
+        .size(GRID_DOT, GRID_DOT)
+        .radius(0.6)
+        .fill(p.icon)
+        .a11y_hidden()
+}
+
+/// `Micro grid` (2×2): 4 stationary corner dots pulse clockwise in a circle (`TL -> TR -> BR -> BL`).
 fn micro_grid(p: &Pal, stagger: usize, reduced_motion: bool) -> El {
-    // Non-rotational diagonal/raster step order (TL -> BR -> TR -> BL) so 4 stacked rows never swirl.
-    const ORDER: [(usize, f32, f32, f32); 4] = [
-        (0, 0.0, 0.0, 0.78),
-        (2, GRID_DOT + GRID_GAP, 0.0, 0.26),
-        (3, 0.0, GRID_DOT + GRID_GAP, 0.26),
-        (1, GRID_DOT + GRID_GAP, GRID_DOT + GRID_GAP, 0.78),
+    const CLOCKWISE: [(f32, f32, f32); 4] = [
+        (0.0, 0.0, 0.82),
+        (GRID_STEP, 0.0, 0.56),
+        (GRID_STEP, GRID_STEP, 0.36),
+        (0.0, GRID_STEP, 0.22),
     ];
-    static STOPS: OnceLock<&'static [(f32, f32)]> = OnceLock::new();
-    let stops = *STOPS.get_or_init(|| hump_stops(40, 0.42, 0.20, 0.96));
-    let base_phase = ((stagger % 4) as f32) * 0.22;
-    // Keep cycling dot leaves unkeyed under the keyed container so `CyclePaint::has_keyed_cycle`
-    // stays false and `loop_step` can patch GPU instances without rewinding.
-    let mut g = el().key("micro-grid").size(GRID_BOX, GRID_BOX).pixel_snap(false);
-    for (step, x, y, still) in ORDER {
-        let px = el()
-            .absolute(x, y)
-            .size(GRID_DOT, GRID_DOT)
-            .radius(0.6)
-            .fill(p.icon)
-            .a11y_hidden();
-        let cycle = Cycle {
-            period: GRID_PERIOD,
-            phase: (base_phase + step as f32 * 0.25).rem_euclid(1.0),
-            stops,
-            still,
-            fps: TILE_FPS,
-        };
-        g = g.child(with_cycle(px, cycle, still, reduced_motion));
+    let delay = (stagger % 4) as f64 * 0.22;
+    let mut g = el().key("micro-grid").dir(Direction::Ltr).size(GRID_BOX, GRID_BOX).pixel_snap(false);
+    for (k, (x, y, still)) in CLOCKWISE.into_iter().enumerate() {
+        let dot = grid_pip(p, format!("g{k}"), x, y);
+        g = g.child(with_sequence(dot, &GRID2_RING[k], delay, still, reduced_motion));
     }
     g
 }
 
-fn badge_wrap(p: &Pal, top: f32, cx: f32, size: f32, radius: f32, inner: El) -> El {
-    let outer = size + HALO * 2.0;
-    let half = outer / 2.0;
+/// `Corner ping`: one dot settles into opposite corners of the micro grid in turn.
+fn corner_ping(p: &Pal, stagger: usize, reduced_motion: bool) -> El {
+    let g = el().key("corner-ping").dir(Direction::Ltr).size(GRID_BOX, GRID_BOX).pixel_snap(false);
+    if reduced_motion {
+        return g
+            .child(grid_pip(p, "ping-tl".to_owned(), 0.0, 0.0).opacity(0.82))
+            .child(grid_pip(p, "ping-br".to_owned(), GRID_STEP, GRID_STEP).opacity(0.34));
+    }
+    let mut spec = LoopSpec::sequence(Sequence::new(PING).repeating().fps(TILE_FPS));
+    spec.delay = (stagger % 4) as f64 * 0.25;
+    g.child(grid_pip(p, "ping".to_owned(), 0.0, 0.0).looping(spec))
+}
+
+/// `Corner orbit`: a crisp clockwise trace of the four grid corners with a faint afterglow behind it.
+fn corner_orbit(p: &Pal, stagger: usize, reduced_motion: bool) -> El {
+    let mut g = el().key("corner-orbit").dir(Direction::Ltr).size(GRID_BOX, GRID_BOX).pixel_snap(false);
+    if reduced_motion {
+        const STILL: [(f32, f32, f32); 4] = [
+            (0.0, 0.0, 0.86),
+            (GRID_STEP, 0.0, 0.58),
+            (GRID_STEP, GRID_STEP, 0.36),
+            (0.0, GRID_STEP, 0.20),
+        ];
+        for (k, (x, y, alpha)) in STILL.into_iter().enumerate() {
+            g = g.child(grid_pip(p, format!("co{k}"), x, y).opacity(alpha));
+        }
+        return g;
+    }
+    let head_delay = (stagger % 4) as f64 * 0.2;
+    let mut h = LoopSpec::sequence(Sequence::new(ORBIT).repeating().fps(TILE_FPS));
+    h.delay = head_delay;
+    let mut t = LoopSpec::sequence(Sequence::new(ORBIT_TRAIL).repeating().fps(TILE_FPS));
+    t.delay = head_delay + ORBIT_TRAIL_DELAY;
+    g.child(grid_pip(p, "orbit-trail".to_owned(), 0.0, 0.0).looping(t))
+        .child(grid_pip(p, "orbit-head".to_owned(), 0.0, 0.0).looping(h))
+}
+
+/// `Corner cross`: the TL+BR diagonal and the TR+BL diagonal trade brightness, breathing against
+/// each other rather than travelling.
+fn corner_cross(p: &Pal, stagger: usize, reduced_motion: bool) -> El {
+    const DOTS: [(usize, f32, f32, f32); 4] = [
+        (0, 0.0, 0.0, 0.62),
+        (1, GRID_STEP, 0.0, 0.26),
+        (1, 0.0, GRID_STEP, 0.26),
+        (0, GRID_STEP, GRID_STEP, 0.62),
+    ];
+    let delay = (stagger % 4) as f64 * 0.22;
+    let mut g = el().key("corner-cross").dir(Direction::Ltr).size(GRID_BOX, GRID_BOX).pixel_snap(false);
+    for (k, (pair, x, y, still)) in DOTS.into_iter().enumerate() {
+        let beats = if pair == 0 { CROSS_A } else { CROSS_B };
+        let dot = grid_pip(p, format!("cc{k}"), x, y);
+        g = g.child(with_sequence(dot, beats, delay, still, reduced_motion));
+    }
+    g
+}
+
+/// `Four corners`: four hairline ticks on the tile's own corners breathe inward together, framing
+/// the tile instead of holding a badge in its pip.
+pub(super) fn corner_ticks_layer(p: &Pal, opts: TileOpts) -> El {
+    let ink = if p.forced {
+        p.border
+    } else {
+        p.text.alpha(if p.dark { 0.42 } else { 0.34 })
+    };
+    let delay = (opts.stagger % 4) as f64 * 0.24;
+    let far = SIZE - TICK - TICK_INSET;
+    // (x, y, per-corner radii, per-side widths [top, right, bottom, left]) for TL, TR, BR, BL.
+    let ticks = [
+        (TICK_INSET, TICK_INSET, [TICK_RADIUS, 0.0, 0.0, 0.0], [1.0, 0.0, 0.0, 1.0]),
+        (far, TICK_INSET, [0.0, TICK_RADIUS, 0.0, 0.0], [1.0, 1.0, 0.0, 0.0]),
+        (far, far, [0.0, 0.0, TICK_RADIUS, 0.0], [0.0, 1.0, 1.0, 0.0]),
+        (TICK_INSET, far, [0.0, 0.0, 0.0, TICK_RADIUS], [0.0, 0.0, 1.0, 1.0]),
+    ];
+    let mut g = el()
+        .key("corner-ticks")
+        .dir(Direction::Ltr)
+        .absolute(0.0, 0.0)
+        .size(SIZE, SIZE)
+        .inert()
+        .a11y_hidden();
+    for (k, (x, y, corners, sides)) in ticks.into_iter().enumerate() {
+        let tick = el()
+            .key(format!("ct{k}"))
+            .absolute(x, y)
+            .unmirrored()
+            .size(TICK, TICK)
+            .corners(corners)
+            .border_sides(sides, ink);
+        g = g.child(with_sequence(tick, TICK_BREATH, delay, 0.52, opts.reduced_motion));
+    }
+    g
+}
+
+fn badge_wrap(top: f32, cx: f32, size: f32, inner: El) -> El {
+    let half = size * 0.5;
     el().key("pip")
+        .dir(Direction::Ltr)
         .pin(Some(cx - half), Some(top + cx - half), None, None)
-        .size(outer, outer)
-        .radius(radius)
-        .fill(p.bg_base)
-        .center()
+        .size(size, size)
+        .inert()
+        .a11y_hidden()
         .child(inner)
 }
 
-pub(super) fn corner_badge(p: &Pal, opts: TileOpts, kind: TileKind, state: TileState, top: f32) -> Option<El> {
-    let pip_wrap = |inner: El| badge_wrap(p, top, PIP_CENTER, PIP, PIP / 2.0 + HALO, inner);
+pub(super) fn corner_badge(
+    p: &Pal,
+    opts: TileOpts,
+    kind: TileKind,
+    state: TileState,
+    top: f32,
+) -> Option<(Cutout, El)> {
+    let pip_wrap = |inner: El| (Cutout::Pip, badge_wrap(top, PIP_CENTER, PIP, inner));
+    let grid_wrap = |inner: El| (Cutout::Grid2, badge_wrap(top, GRID_CENTER, GRID_BOX, inner));
     let dot = |c: Color| pip_wrap(el().size(PIP, PIP).radius(PIP / 2.0).fill(c));
     match state {
         TileState::Waiting => Some(dot(p.warning)),
@@ -161,17 +335,16 @@ pub(super) fn corner_badge(p: &Pal, opts: TileOpts, kind: TileKind, state: TileS
                     opts.reduced_motion,
                 );
                 let wrap = el().key("soft-dot").size(SOFT_DOT, SOFT_DOT).child(dot);
-                Some(badge_wrap(p, top, PIP_CENTER, SOFT_DOT, SOFT_DOT / 2.0 + HALO, wrap))
+                Some((Cutout::Dot, badge_wrap(top, PIP_CENTER, SOFT_DOT, wrap)))
             }
-            TileRunning::MicroGrid => Some(badge_wrap(
-                p,
-                top,
-                GRID_CENTER,
-                GRID_BOX,
-                2.6,
-                micro_grid(p, opts.stagger, opts.reduced_motion),
-            )),
-            TileRunning::SheenSweep | TileRunning::BorderBreath | TileRunning::Calm => None,
+            TileRunning::MicroGrid => Some(grid_wrap(micro_grid(p, opts.stagger, opts.reduced_motion))),
+            TileRunning::CornerPing => Some(grid_wrap(corner_ping(p, opts.stagger, opts.reduced_motion))),
+            TileRunning::CornerOrbit => Some(grid_wrap(corner_orbit(p, opts.stagger, opts.reduced_motion))),
+            TileRunning::CornerCross => Some(grid_wrap(corner_cross(p, opts.stagger, opts.reduced_motion))),
+            TileRunning::SheenSweep
+            | TileRunning::BorderBreath
+            | TileRunning::FourCorners
+            | TileRunning::Calm => None,
         },
         TileState::Done if opts.status == TileStatus::CheckPip && matches!(kind, TileKind::Subagent | TileKind::Script) => {
             Some(pip_wrap(icon(&DONE_CHECK, PIP).key("done-check").color(p.icon).opacity(0.78)))
@@ -181,7 +354,7 @@ pub(super) fn corner_badge(p: &Pal, opts: TileOpts, kind: TileKind, state: TileS
         }
         TileState::Stopped if opts.status == TileStatus::CheckPip && matches!(kind, TileKind::Subagent | TileKind::Script) => {
             let sq = el().key("stop-sq").size(5.0, 5.0).radius(1.1).fill(p.icon_muted);
-            Some(badge_wrap(p, top, PIP_CENTER, 5.0, 2.2, sq))
+            Some((Cutout::Stop, badge_wrap(top, PIP_CENTER, 5.0, sq)))
         }
         TileState::Idle | TileState::Updated | TileState::Done | TileState::Stopped => None,
     }

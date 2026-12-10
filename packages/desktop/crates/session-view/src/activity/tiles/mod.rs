@@ -88,6 +88,10 @@ pub enum TileRunning {
     SoftDot,
     MicroGrid,
     Calm,
+    CornerPing,
+    CornerOrbit,
+    CornerCross,
+    FourCorners,
 }
 
 /// How running subagent elapsed durations update in the right column.
@@ -152,6 +156,10 @@ pub fn running_of(knobs: &Knobs) -> TileRunning {
             TileRunning::SoftDot,
             TileRunning::MicroGrid,
             TileRunning::Calm,
+            TileRunning::CornerPing,
+            TileRunning::CornerOrbit,
+            TileRunning::CornerCross,
+            TileRunning::FourCorners,
         ],
     )
 }
@@ -200,35 +208,84 @@ pub fn tint_ink(p: &Pal) -> Color {
     p.text.alpha(if p.dark { 0.075 } else { 0.06 })
 }
 
-fn face(p: &Pal, opts: TileOpts, kind: TileKind, state: TileState) -> El {
+fn face(
+    p: &Pal,
+    opts: TileOpts,
+    kind: TileKind,
+    state: TileState,
+    cutout: Option<icons::Cutout>,
+) -> El {
     let ink = if state.active_ink(opts.status) { p.icon } else { p.icon_muted };
-    let mut t = el().key("tile").size(SIZE, SIZE).radius(RX).center();
-    t = match opts.frame {
-        TileFrame::Whisper => {
-            let t = t.fill(tint_ink(p));
-            if p.forced { t.border(1.0, p.border) } else { t }
+    let mut t = el().key("tile").size(SIZE, SIZE).center();
+    match (opts.frame, cutout) {
+        (TileFrame::Whisper, None) => {
+            t = t.radius(RX).fill(tint_ink(p));
+            if p.forced {
+                t = t.border(1.0, p.border);
+            }
         }
-        TileFrame::Border => t.border(1.0, if p.forced { p.border } else { ring_ink(p) }),
-    };
+        (TileFrame::Border, None) => {
+            t = t.radius(RX).border(1.0, if p.forced { p.border } else { ring_ink(p) });
+        }
+        (TileFrame::Whisper, Some(cut)) => {
+            t = t.child(
+                icon(cut.fill_icon(), SIZE)
+                    .key("tile-fill")
+                    .absolute(0.0, 0.0)
+                    .color(tint_ink(p))
+                    .mirror_in_rtl()
+                    .inert()
+                    .a11y_hidden(),
+            );
+            if p.forced {
+                t = t.child(
+                    icon(cut.border_icon(), SIZE)
+                        .key("tile-border")
+                        .absolute(0.0, 0.0)
+                        .color(p.border)
+                        .mirror_in_rtl()
+                        .inert()
+                        .a11y_hidden(),
+                );
+            }
+        }
+        (TileFrame::Border, Some(cut)) => {
+            let border_ink = if p.forced { p.border } else { ring_ink(p) };
+            t = t.child(
+                icon(cut.border_icon(), SIZE)
+                    .key("tile-border")
+                    .absolute(0.0, 0.0)
+                    .color(border_ink)
+                    .mirror_in_rtl()
+                    .inert()
+                    .a11y_hidden(),
+            );
+        }
+    }
     if state == TileState::Running && opts.running == TileRunning::SheenSweep {
         t = t.clip_rounded(RX).child(motion::sheen_layer(p, opts));
     }
     if state == TileState::Running && opts.running == TileRunning::BorderBreath {
         t = t.child(motion::breath_layer(p, opts));
     }
+    if state == TileState::Running && opts.running == TileRunning::FourCorners {
+        t = t.child(motion::corner_ticks_layer(p, opts));
+    }
     t.child(icon(glyph_of(kind), GLYPH).key("glyph").color(ink))
 }
 
-/// A `22 pt` squircle tile centred vertically in a `22 x ROW_H` slot with an optional `1.5 pt`
-/// page-coloured halo cutout around its bottom-right status pip (which overhangs cleanly by `2 pt`
-/// without pushing pip-less titles away).
+/// A `22 pt` squircle tile centred vertically in a `22 x ROW_H` slot with a true `1.5 pt`
+/// notched corner cutout around any bottom-right status or running badge (which overhangs cleanly
+/// by up to `2 pt` with zero opaque background patch).
 pub fn slot(p: &Pal, opts: TileOpts, kind: TileKind, state: TileState) -> El {
     let top = TILE_INSET.round();
+    let badge = motion::corner_badge(p, opts, kind, state, top);
+    let cutout = badge.as_ref().map(|(c, _)| *c);
     el().key("slot")
         .size(SIZE, ROW_H)
         .transition(Transition::none())
-        .child(el().pin(Some(0.0), Some(top), None, None).child(face(p, opts, kind, state)))
-        .children(motion::corner_badge(p, opts, kind, state, top))
+        .child(el().pin(Some(0.0), Some(top), None, None).child(face(p, opts, kind, state, cutout)))
+        .children(badge.map(|(_, b)| b))
 }
 
 /// Symmetric horizontal overhang (pt) for an interactive tile row's hover highlight so the

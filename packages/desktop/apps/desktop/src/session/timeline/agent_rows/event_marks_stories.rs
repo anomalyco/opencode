@@ -10,11 +10,13 @@ use opencode_kit::model::{
     Assistant, Finished, Message, ModelRef, Notice, NoticeKind, Outcome, Part, Pending,
     SessionInfo, ToolStatus, tool_error_metadata,
 };
-use rune::Play;
+use rune::{El, Play, col, row, text as label};
 use rune_knobs::Group;
 use serde_json::{Value, json};
+use session_view::activity::tiles::{self, TileFrame, TileKind, TileOpts, TileRunning, TileState};
 
 use crate::App;
+use crate::palette::Pal;
 use crate::stories::{Trigger, replay, sid};
 
 pub const VARIANTS: &[(&str, usize)] = &[
@@ -28,7 +30,80 @@ pub const VARIANTS: &[(&str, usize)] = &[
     ("Lifecycle & rhythm", 7),
     ("Script expand", 8),
     ("Script completes", 9),
+    ("Corner runners", 10),
 ];
+
+/// Every running indicator variation, with `Calm` listed last.
+const RUNNERS: &[(&str, TileRunning)] = &[
+    ("Corner spinner", TileRunning::CornerSpinner),
+    ("Sheen sweep", TileRunning::SheenSweep),
+    ("Border breath", TileRunning::BorderBreath),
+    ("Soft dot", TileRunning::SoftDot),
+    ("Micro grid", TileRunning::MicroGrid),
+    ("Corner ping", TileRunning::CornerPing),
+    ("Corner orbit", TileRunning::CornerOrbit),
+    ("Corner cross", TileRunning::CornerCross),
+    ("Four corners", TileRunning::FourCorners),
+    ("Calm", TileRunning::Calm),
+];
+
+/// `Corner runners`: every running indicator on its own `22 pt` tile at once, beside hovered-row
+/// and raised-card surfaces proving the true corner cutout across `Whisper` and `Border` frames.
+/// Each left-column row is keyed `runner-<slug>` for a cropped capture.
+fn runners_view(s: &App, p: &Pal) -> El {
+    let base = TileOpts::from_knobs(&s.diag.knobs, 0, *s.appearance_state.reduced_motion);
+    let mut list = col().key("runners").gap(13.0);
+    for (name, running) in RUNNERS {
+        let opts = TileOpts { running: *running, ..base };
+        let slug = name.to_lowercase().replace(' ', "-");
+        list = list.child(
+            row()
+                .key(format!("runner-{slug}"))
+                .gap(15.0)
+                .h(28.0)
+                .center_y()
+                .child(tiles::slot(p, opts, TileKind::Subagent, TileState::Running))
+                .child(label(*name).font(crate::view::UI).color(p.text)),
+        );
+    }
+    let sample = |frame: TileFrame, tag: &str| {
+        let mk = |running, state| tiles::slot(p, TileOpts { frame, running, ..base }, TileKind::Subagent, state);
+        row()
+            .gap(10.0)
+            .center_y()
+            .child(mk(TileRunning::MicroGrid, TileState::Running))
+            .child(mk(TileRunning::CornerSpinner, TileState::Running))
+            .child(mk(TileRunning::Calm, TileState::Waiting))
+            .child(label(tag).font(crate::view::UI).color(p.muted))
+    };
+    let surfaces = col()
+        .key("cutout-surfaces")
+        .gap(12.0)
+        .child(
+            col()
+                .key("surface-hover")
+                .gap(8.0)
+                .px(12.0)
+                .py(10.0)
+                .radius(6.0)
+                .fill(p.hover)
+                .child(sample(TileFrame::Whisper, "Hovered · Whisper"))
+                .child(sample(TileFrame::Border, "Hovered · Border")),
+        )
+        .child(
+            col()
+                .key("surface-raised")
+                .gap(8.0)
+                .px(12.0)
+                .py(10.0)
+                .radius(10.0)
+                .fill(p.layer2)
+                .border(1.0, p.border_muted)
+                .child(sample(TileFrame::Whisper, "Raised card · Whisper"))
+                .child(sample(TileFrame::Border, "Raised card · Border")),
+        );
+    row().gap(36.0).px(30.0).py(24.0).child(list).child(surfaces)
+}
 pub const KEYS: &[Trigger] = &[
     replay(open),
     Trigger {
@@ -514,6 +589,11 @@ fn setup_open(s: &mut App) {
     s.finish_stream();
     let parent = sid(s);
     let variant = *s.fixture_run.variant;
+    if variant == 10 {
+        // Every running indicator at once, on its own tile, instead of a timeline.
+        crate::stories::stage(s, runners_view);
+        return;
+    }
     let tiled = matches!(variant, 5..=9);
     s.settings.timeline_tiles = tiled.then_some(true);
     s.pending.clear();

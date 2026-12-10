@@ -78,7 +78,18 @@ pub const TILE_STYLE: Knob = Knob::choice("Tile style", &["Whisper outline", "Bo
 /// Monochrome running indicator for 22 pt timeline icon tiles.
 pub const TILE_RUNNING: Knob = Knob::choice(
     "Tile running",
-    &["Corner spinner", "Sheen sweep", "Border breath", "Soft dot", "Micro grid", "Calm"],
+    &[
+        "Corner spinner",
+        "Sheen sweep",
+        "Border breath",
+        "Soft dot",
+        "Micro grid",
+        "Calm",
+        "Corner ping",
+        "Corner orbit",
+        "Corner cross",
+        "Four corners",
+    ],
     0,
 )
 .about("How running timeline icon tiles show activity")
@@ -87,8 +98,12 @@ pub const TILE_RUNNING: Knob = Knob::choice(
     "Soft light sweep across the tile face",
     "Hairline 1 pt outline breathes in brightness",
     "Quiet 5 pt corner dot gently breathes",
-    "Tiny 2x2 corner grid steps one dot",
+    "Tiny 2×2 corner grid pulses clockwise",
     "No tile badge; elapsed timer carries liveness",
+    "One grid dot pings into opposite corners",
+    "Four grid corners traced with a faint afterglow",
+    "Grid diagonals trade brightness against each other",
+    "Hairline ticks on the tile corners breathe inward",
 ]);
 
 /// How running subagent elapsed times update in the trailing metadata column.

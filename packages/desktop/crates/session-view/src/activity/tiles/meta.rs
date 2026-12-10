@@ -204,8 +204,12 @@ pub fn time_slot(p: &Pal, spec: TimeSpec<'_>) -> El {
 
 /// Trailing metadata cluster: optional status word (`Needs you` / `Failed` / `Done` / `Updated` /
 /// `Started` / `Stopped`), optional specialist agent name (`P3`: non-`General`), and optional
-/// tabular elapsed time. In `SubagentTimer::Hidden`, a running timer (and its leading `·`
-/// separator) hides at rest and reveals instantaneously on row hover/focus with zero layout shift.
+/// tabular elapsed time, in `[word] · [agent] · [time]` order.
+///
+/// In `SubagentTimer::Hidden` a running timer reveals on row hover/focus instead, and it moves to
+/// the **left** of the word (`1s · Updated`): the cluster is the row's last child, so it grows
+/// leftward and the word keeps the right margin flush at rest with no reserved gap beside it, and
+/// revealing it never shifts the word.
 pub fn right_meta(
     p: &Pal,
     word: Option<RightWord>,
@@ -216,14 +220,26 @@ pub fn right_meta(
     if word.is_none() && agent.is_none() && time.is_none() {
         return None;
     }
-    let hide_time = time.is_some_and(|t| t.running && t.mode == SubagentTimer::Hidden);
+    // A pointer that can't hover (a touch screen) shows the time at rest, where it always belongs.
+    let hover_only = time.is_some_and(|t| t.running && t.mode == SubagentTimer::Hidden);
+    let hide_time = hover_only && !crate::style::hover_none();
     let mut r = row().key("right").gap(6.0).center_y().transition(Transition::none());
     let mut need_dot_before_time = false;
+    if hide_time && let Some(spec) = time {
+        // Hover-only timer: `[time]` leads the word so the word holds the right margin at rest.
+        let mut lead = row().key("time-lead").gap(6.0).center_y().child(time_slot(p, spec));
+        if matches!(word, Some(RightWord::Alert(..))) {
+            lead = lead.mr(4.0);
+        } else if word.is_some() || agent.is_some() {
+            lead = lead.child(text("\u{00b7}").key("sep").font(UI).color(p.faint));
+        }
+        r = r.child(lead.group_opacity(0.0, 1.0));
+    }
     if let Some(word) = word {
         match word {
             RightWord::Alert(w, ink) => {
                 let mut t = text(w.to_owned()).key("word").font(UI).color(ink);
-                if agent.is_some() || time.is_some() {
+                if agent.is_some() || (time.is_some() && !hide_time) {
                     t = t.mr(4.0);
                 }
                 r = r.child(t);
@@ -232,7 +248,7 @@ pub fn right_meta(
                 r = r.child(text(w.to_owned()).key("word").font(UI).color(ink));
                 if agent.is_some() {
                     r = r.child(text("\u{00b7}").key("word-sep").font(UI).color(p.faint));
-                } else if time.is_some() {
+                } else if time.is_some() && !hide_time {
                     need_dot_before_time = true;
                 }
             }
@@ -240,19 +256,16 @@ pub fn right_meta(
     }
     if let Some(a) = agent {
         r = r.child(text(a.to_owned()).key("subagent-agent").font(UI).color(p.faint));
-        if time.is_some() {
+        if time.is_some() && !hide_time {
             need_dot_before_time = true;
         }
     }
-    if let Some(spec) = time {
+    if !hide_time && let Some(spec) = time {
         let mut tail = row().key("time-tail").gap(6.0).center_y();
         if need_dot_before_time {
             tail = tail.child(text("\u{00b7}").key("sep").font(UI).color(p.faint));
         }
         tail = tail.child(time_slot(p, spec));
-        if hide_time {
-            tail = tail.group_opacity(0.0, 1.0);
-        }
         r = r.child(tail);
     }
     Some(r)
