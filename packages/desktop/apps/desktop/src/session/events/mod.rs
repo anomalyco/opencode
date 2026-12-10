@@ -675,7 +675,7 @@ impl App {
         let Some(parent) = data["parentID"].as_str().filter(|p| !p.is_empty()) else { return false };
         if let Some(idx) = self.session_index(sid) {
             if rune::Tracked::untracked(&self.sessions)[idx].parent.is_none() {
-                self.sessions[idx].parent = Some(Box::from(parent));
+                self.sessions[idx].parent = opencode_kit::model::intern_parent(parent);
                 return true;
             }
             return false;
@@ -683,7 +683,7 @@ impl App {
         let created = event_ms(data, now);
         self.sessions.push(opencode_kit::model::SessionInfo {
             id: opencode_kit::model::SharedStr::new(sid),
-            parent: Some(Box::from(parent)),
+            parent: opencode_kit::model::intern_parent(parent),
             project: opencode_kit::model::intern_project(data["projectID"].as_str().unwrap_or("")),
             title: Box::from(data["title"].as_str().unwrap_or("")),
             directory: opencode_kit::model::intern_directory(data["location"]["directory"].as_str().unwrap_or("")),
@@ -691,7 +691,12 @@ impl App {
             model: opencode_kit::model::intern_model_opt(opencode_kit::model::ModelRef::parse(&data["model"])),
             agent: opencode_kit::model::intern_agent_opt(data["agent"].as_str().unwrap_or("")),
             created,
-            metadata: opencode_kit::model::SessionMetadata::from_ref(&data["metadata"]),
+            cold: opencode_kit::model::SessionCold::pack(
+                None,
+                None,
+                opencode_kit::model::OptTimestamp::NONE,
+                opencode_kit::model::SessionMetadata::from_ref(&data["metadata"]),
+            ),
             browser: opencode_kit::model::BrowserGrant::of(&data["permissions"]),
             ..Default::default()
         });
@@ -710,8 +715,8 @@ impl App {
             "session.metadata.updated" => {
                 let Some(idx) = self.session_index(sid) else { return false };
                 let next = opencode_kit::model::SessionMetadata::from_ref(&data["metadata"]);
-                if rune::Tracked::untracked(&self.sessions)[idx].metadata == next { return false; }
-                self.write_session_meta_at(idx, |s| s.metadata = next);
+                if *rune::Tracked::untracked(&self.sessions)[idx].metadata() == next { return false; }
+                self.write_session_meta_at(idx, |s| s.set_metadata(next));
                 true
             }
             "session.archived" => {
@@ -720,7 +725,7 @@ impl App {
                     return false;
                 };
                 let at = opencode_kit::model::OptTimestamp::some(event_ms(data, *self.now_ms));
-                self.write_session_meta_at(idx, |i| i.archived = at);
+                self.write_session_meta_at(idx, |i| i.set_archived(at));
                 self.inbox_file(rune::Tracked::untracked(&self.sessions)[idx].clone());
                 true
             }

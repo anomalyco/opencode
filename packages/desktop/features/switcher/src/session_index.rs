@@ -52,7 +52,7 @@ pub(crate) fn session_matches(host: &dyn SwitcherHost, q: &str, group: &'static 
         let Some(s) = search_index::search_session(host, &id) else { continue };
         let s = sw.loaded.iter().find(|x| x.id == s.id && x.updated >= s.updated).unwrap_or(s);
         // The newer copy may be listed otherwise now (unarchived from its row, or archived).
-        if !titles && !listed.has(s.archived.is_some()) {
+        if !titles && !listed.has(s.is_archived()) {
             continue;
         }
         hits.push((score, updated, s));
@@ -64,7 +64,7 @@ pub(crate) fn session_matches(host: &dyn SwitcherHost, q: &str, group: &'static 
     if !needle.is_empty() {
         for s in sw.loaded.iter().chain(host.sessions().iter()) {
             let exact = exact_id == Some(s.id.as_str());
-            if !(exact || (s.parent.is_none() && listed.has(s.archived.is_some()) && contains_fold(&s.id, &needle))) {
+            if !(exact || (s.parent.is_none() && listed.has(s.is_archived()) && contains_fold(&s.id, &needle))) {
                 continue;
             }
             if !hits.iter().any(|(_, _, h)| h.id == s.id) {
@@ -77,7 +77,7 @@ pub(crate) fn session_matches(host: &dyn SwitcherHost, q: &str, group: &'static 
     let found: Vec<&SessionInfo> = sw
         .loaded
         .iter()
-        .filter(|s| listed.has(s.archived.is_some()) && search_index::search_session(host, &s.id).is_none() && !hits.iter().any(|(_, _, h)| h.id == s.id))
+        .filter(|s| listed.has(s.is_archived()) && search_index::search_session(host, &s.id).is_none() && !hits.iter().any(|(_, _, h)| h.id == s.id))
         .collect();
     if !found.is_empty() {
         if needle.is_empty() {
@@ -122,7 +122,7 @@ pub(crate) fn session_matches(host: &dyn SwitcherHost, q: &str, group: &'static 
             group,
             updated: Some(host.session_active_ms(s)),
             open: host.is_tab_open(None, &s.id),
-            archived: s.archived.is_some(),
+            archived: s.is_archived(),
         })
         .collect()
 }

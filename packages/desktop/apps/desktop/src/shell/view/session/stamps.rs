@@ -68,7 +68,7 @@ pub(crate) fn session_chrome_stamp(s: &App, id: &str) -> u64 {
             i.project.as_str(),
             proj_id,
             i.revert(),
-            i.archived,
+            i.archived(),
             i.agent.as_str(),
             model.map(|m| (m.provider.as_str(), m.id.as_str(), m.variant.as_str())),
             subagent_dock,
@@ -226,7 +226,7 @@ pub(super) fn transcript_refs_stamp(s: &App, shown: &str) -> u64 {
                 &*i.title,
                 i.agent.as_str(),
                 i.revert(),
-                i.archived,
+                i.archived(),
                 i.outcome_str(),
                 (i.busy, i.idle, i.created, i.updated, i.directory.as_str(), i.project.as_str()),
             )

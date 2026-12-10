@@ -254,7 +254,7 @@ pub(crate) fn collect_items(s: &App) -> Vec<SelectableItem> {
                     push(SelectableItem {
                         server: Some(row.server.clone()),
                         session_id: Some(row.id.clone()),
-                        archived: Some(entry.session.archived.is_some()),
+                        archived: Some(entry.session.is_archived()),
                         inbox_key: Some(ekey.clone()),
                         ..SelectableItem::base(format!("inbox:{ekey}"), s.inbox_selected(&entry))
                     });
@@ -340,7 +340,7 @@ pub(crate) fn summarize(s: &App, selected_keys: &[String], items: &[SelectableIt
                 sessions[*e.get()].items.push(item.clone());
             }
             Entry::Vacant(v) => {
-                let live_archived = lookup_session(s, here, server, session_id).is_some_and(|i| i.archived.is_some());
+                let live_archived = lookup_session(s, here, server, session_id).is_some_and(|i| i.is_archived());
                 let archived = item.archived.unwrap_or(live_archived);
                 let idx = sessions.len();
                 v.insert(idx);

@@ -243,7 +243,7 @@ pub fn has_parent(host: &dyn SubagentsHost) -> bool {
 /// Navigates from a subagent's session back to the session that started it.
 pub fn open_parent(host: &mut dyn SubagentsHost, tx: &mut Tx) -> bool {
     let Some(id) = host.active_session_id() else { return false };
-    let Some(parent) = host.session_info(id).and_then(|s| s.parent.clone()) else { return false };
+    let Some(parent) = host.session_info(id).and_then(|s| s.parent.clone().into_option()) else { return false };
     host.navigate_to_session(&parent, tx);
     true
 }

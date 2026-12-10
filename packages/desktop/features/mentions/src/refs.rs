@@ -70,7 +70,7 @@ pub fn session_ref_of(host: &dyn MentionsHost, id: &str) -> Option<SessionRef> {
         look_up_session(host, id);
         return None;
     };
-    if info.archived.is_some() {
+    if info.is_archived() {
         return None;
     }
     let parent = info.parent.as_deref().map(|p| host.session_info(p).map(title_of).unwrap_or_default());
@@ -94,7 +94,7 @@ pub fn open_session_chip_menu(host: &mut dyn MentionsHost, id: &str, press: Poin
     let title = host
         .session_info(id)
         .or_else(|| host.mentions().found_session(&server, id))
-        .filter(|s| s.archived.is_none())
+        .filter(|s| !s.is_archived())
         .map(|s| s.title.trim())
         .filter(|t| !t.is_empty())
         .map(str::to_owned);

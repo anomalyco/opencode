@@ -82,7 +82,7 @@ fn start(s: &mut App, tx: &mut Play<App>) {
 fn view(s: &App, p: &Pal) -> El {
     let open = sid(s);
     let mut list = col().key("story-archive-rows").w(360.0).gap(2.0).padding(8.0).fill(p.bg_deep).radius(10.0);
-    for info in s.sessions.iter().filter(|x| x.parent.is_none() && x.archived.is_none()).take(8) {
+    for info in s.sessions.iter().filter(|x| x.parent.is_none() && !x.is_archived()).take(8) {
         let lit = info.id == open;
         let line = row()
             .key(format!("story-archive-{}", info.id))

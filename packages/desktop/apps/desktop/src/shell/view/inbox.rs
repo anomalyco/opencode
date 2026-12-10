@@ -516,7 +516,7 @@ fn card(s: &App, p: &Pal, e: &Entry<'_>, in_shelf: bool, group: Group, card_epoc
     }
     let (id, menu_id, sel_press, sel_ctx) = (key.clone(), key.clone(), format!("inbox:{key}"), format!("inbox:{key}"));
     let highlighted = selected || super::sidebar::selection::is_selected(s, &sel_press);
-    let archived = info.archived.is_some();
+    let archived = info.is_archived();
     // `inbox.tsx` `InboxSessionCard`: a pinned session's pin after its title, muted.
     let pin = pins::state(s).doc.is_pinned(&PinRef::new(e.server.clone(), info.id.clone())).then(|| icon(&PIN, 16.0).key("pin").color(p.icon_muted).label_static(t!("sidebar.recent.pinned")));
     let card_key = format!("ib-{key}");
@@ -677,7 +677,7 @@ mod archived_peek_scene {
             updated,
             idle: opencode_kit::model::OptTimestamp::some(updated),
             viewed: opencode_kit::model::OptTimestamp::some(updated),
-            archived: opencode_kit::model::OptTimestamp::from_option(archived),
+            cold: opencode_kit::model::SessionCold::pack(None, None, opencode_kit::model::OptTimestamp::from_option(archived), opencode_kit::model::SessionMetadata::EMPTY),
             ..SessionInfo::default()
         };
         *s.sessions = vec![make("ses_peek_active", "Active session", t0, None)];

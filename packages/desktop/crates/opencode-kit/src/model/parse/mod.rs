@@ -11,7 +11,7 @@ use super::{
     Assistant, AssistantCold, BrowserGrant, Compaction, Message, ModelRef, OptTimestamp,
     PackedTokens, Part, Project, ReasoningText, Retry, SessionCold, SessionInfo, SessionMetadata, SessionOutcome,
     SharedStr, StepError, TextPhase, Tokens, ToolPayload, ToolStatus, i, inbox, intern_agent,
-    intern_agent_opt, intern_directory, intern_model_opt, intern_project, model_of, notice,
+    intern_agent_opt, intern_directory, intern_model_opt, intern_parent_opt, intern_project, model_of, notice,
     parse_attachments, parse_user_attachments, s, set_user_comments, set_user_created,
     set_user_files, shrink_string_slack, strings, tool,
 };
@@ -24,9 +24,11 @@ pub fn parse_projects(v: &Value) -> Vec<Project> {
 pub fn parse_session(p: &Value) -> SessionInfo {
     let (outcome, custom_outcome) = SessionOutcome::parse(p["outcome"].as_str());
     let revert = p["revert"]["messageID"].as_str().map(Box::<str>::from);
+    let archived = OptTimestamp::from_option(p["time"]["archived"].as_i64());
+    let metadata = SessionMetadata::from_ref(&p["metadata"]);
     SessionInfo {
         id: SharedStr::new(p["id"].as_str().unwrap_or("")),
-        parent: p["parentID"].as_str().map(Box::<str>::from),
+        parent: intern_parent_opt(p["parentID"].as_str()),
         project: intern_project(p["projectID"].as_str().unwrap_or("")),
         title: Box::from(p["title"].as_str().unwrap_or("")),
         directory: intern_directory(p["location"]["directory"].as_str().unwrap_or("")),
@@ -39,9 +41,7 @@ pub fn parse_session(p: &Value) -> SessionInfo {
         agent: intern_agent_opt(p["agent"].as_str().unwrap_or("")),
         created: i(&p["time"]["created"]),
         outcome,
-        archived: OptTimestamp::from_option(p["time"]["archived"].as_i64()),
-        metadata: SessionMetadata::from_ref(&p["metadata"]),
-        cold: SessionCold::pack(revert, custom_outcome),
+        cold: SessionCold::pack(revert, custom_outcome, archived, metadata),
         browser: BrowserGrant::of(&p["permissions"]),
     }
 }

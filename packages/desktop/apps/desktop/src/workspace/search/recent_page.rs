@@ -234,7 +234,7 @@ impl App {
         for old in self.sessions.drain(..) {
             if self.recent_page.entries.contains_key(old.id.as_str()) { continue; }
             let vanished = old.parent.is_none()
-                && old.archived.is_none()
+                && !old.is_archived()
                 && prev_listed.contains(old.id.as_str())
                 && (complete || new_oldest.is_some_and(|oldest| old.active_ms() >= oldest));
             if vanished {
@@ -392,7 +392,7 @@ impl App {
                     && (self.stops.has(&s.id)
                         || self.queue.starts.has(&s.id)
                         || (s.parent.is_none()
-                            && ((s.archived.is_none() && s.unread())
+                            && ((!s.is_archived() && s.unread())
                                 || (has_manual_unread
                                     && crate::session_menu::unread::manual(self, here, &s.id)))))
                 {
@@ -404,12 +404,12 @@ impl App {
                 mark(&a.id, false, &mut protected, &mut family_seeds);
             }
             let mut archived_roots: Vec<usize> = (0..len)
-                .filter(|&i| list[i].parent.is_none() && list[i].archived.is_some())
+                .filter(|&i| list[i].parent.is_none() && list[i].is_archived())
                 .collect();
             if archived_roots.len() > arch_limit {
                 archived_roots.select_nth_unstable_by_key(arch_limit, |&i| {
                     let s = &list[i];
-                    (std::cmp::Reverse(s.archived.unwrap_or(0)), std::cmp::Reverse(s.active_ms()), i)
+                    (std::cmp::Reverse(s.archived().unwrap_or(0)), std::cmp::Reverse(s.active_ms()), i)
                 });
                 archived_roots.truncate(arch_limit);
             }
@@ -457,7 +457,7 @@ impl App {
                 let recent_visible =
                     crate::view::sidebar::recent::VISIBLE.saturating_add(self.project_state.recent.revealed);
                 let mut active_roots: Vec<usize> = (0..len)
-                    .filter(|&i| list[i].parent.is_none() && list[i].archived.is_none())
+                    .filter(|&i| list[i].parent.is_none() && !list[i].is_archived())
                     .collect();
                 if active_roots.len() > recent_visible {
                     active_roots.select_nth_unstable_by_key(recent_visible, |&i| {
@@ -473,12 +473,12 @@ impl App {
             // Separate unarchived-root budget so large protected subagent trees cannot starve older
             // active roots out of memory.
             let protected_active_roots = (0..len)
-                .filter(|&i| protected[i] && list[i].parent.is_none() && list[i].archived.is_none())
+                .filter(|&i| protected[i] && list[i].parent.is_none() && !list[i].is_archived())
                 .count();
             let root_budget = MAX_RETAINED_ROOTS.saturating_sub(protected_active_roots);
             if root_budget > 0 {
                 let mut extra_roots: Vec<usize> = (0..len)
-                    .filter(|&i| !protected[i] && list[i].parent.is_none() && list[i].archived.is_none())
+                    .filter(|&i| !protected[i] && list[i].parent.is_none() && !list[i].is_archived())
                     .collect();
                 if extra_roots.len() > root_budget {
                     extra_roots.select_nth_unstable_by_key(root_budget, |&i| {
@@ -497,7 +497,7 @@ impl App {
             let extra_budget = MAX_RETAINED_SESSIONS.saturating_sub(protected_count);
             if extra_budget > 0 {
                 let mut unprotected: Vec<usize> = (0..len)
-                    .filter(|&i| !protected[i] && (list[i].parent.is_some() || list[i].archived.is_some()))
+                    .filter(|&i| !protected[i] && (list[i].parent.is_some() || list[i].is_archived()))
                     .collect();
                 if unprotected.len() > extra_budget {
                     unprotected.select_nth_unstable_by_key(extra_budget, |&i| {

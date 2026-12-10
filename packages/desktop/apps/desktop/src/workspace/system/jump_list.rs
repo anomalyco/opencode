@@ -103,7 +103,7 @@ mod native {
             .map(|p| JumpItem::new(if p.name.is_empty() { crate::projects::folder_name(&p.directory) } else { p.name.clone() }, link(&format!("open?project={}", percent(&p.directory)))).description(p.directory.clone()))
             .collect();
         let mut top: Vec<(&opencode_kit::model::SessionInfo, i64)> = Vec::with_capacity(RECENT);
-        for info in s.sessions.iter().filter(|i| i.parent.is_none() && i.archived.is_none() && !i.title.is_empty()) {
+        for info in s.sessions.iter().filter(|i| i.parent.is_none() && !i.is_archived() && !i.title.is_empty()) {
             let ms = s.recent_page.active_ms(info);
             if top.len() == RECENT && ms <= top[RECENT - 1].1 {
                 continue;

@@ -83,7 +83,7 @@ fn open(s: &mut App, play: &mut Play<App>) {
     for (k, (agent, provider, model, variant, title, ago)) in TASKS.iter().enumerate() {
         s.sessions.push(SessionInfo {
             id: child(k).into(),
-            parent: Some(Box::from(parent.as_str())),
+            parent: opencode_kit::model::intern_parent(&parent),
             project: from.project.clone(),
             directory: from.directory.share(),
             title: (*title).into(),

@@ -228,7 +228,7 @@ impl SubagentsHost for App {
             let from = self.session(parent).cloned().unwrap_or_default();
             self.sessions.push(SessionInfo {
                 id: opencode_kit::model::SharedStr::new(child),
-                parent: Some(Box::from(parent)),
+                parent: opencode_kit::model::intern_parent(parent),
                 project: from.project,
                 directory: from.directory,
                 title: Box::from(title),

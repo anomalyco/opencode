@@ -29,7 +29,8 @@ impl App {
             || matches!(&*self.route, Route::Session { server, id: rid }
                 if !self.settings_open() && *server == here && self.ancestors(rid).any(|a| a == id));
         let Some(info) = self.sessions.iter_mut().find(|s| s.id == id) else { return };
-        info.archived = opencode_kit::model::OptTimestamp::some(info.archived.unwrap_or(now));
+        let at = opencode_kit::model::OptTimestamp::some(info.archived().unwrap_or(now));
+        info.set_archived(at);
         let info = info.clone();
         self.inbox_file(info);
         let tab = self.tabs.iter().find(|t| t.is(&here, id) && !t.is_draft()).map(crate::tabs::Tab::uid);
@@ -105,7 +106,7 @@ impl App {
 
     /// [`Self::unarchive_session`]; whether its write went.
     pub(crate) fn unarchive_session_sent(&mut self, id: &str) -> bool {
-        let was = self.session(id).or_else(|| self.inbox_archived().iter().find(|a| a.id == id)).and_then(|i| i.archived.get());
+        let was = self.session(id).or_else(|| self.inbox_archived().iter().find(|a| a.id == id)).and_then(|i| i.archived().get());
         self.unarchive_session_locally(id);
         let sent = self.write(opencode_kit::client::Write::Unarchive(id.to_owned()));
         if let Some(at) = was {
@@ -121,8 +122,11 @@ impl App {
         let here = crate::servers::runtime::active(self).clone();
         let filed = self.sidebar_inbox.archives.get_mut(&here).and_then(|a| a.list.iter().position(|a| a.id == id).map(|at| a.list.remove(at)));
         match self.sessions.iter_mut().find(|s| s.id == id) {
-            Some(info) => info.archived = opencode_kit::model::OptTimestamp::NONE,
-            None => if let Some(info) = filed { self.sessions.insert(0, SessionInfo { archived: opencode_kit::model::OptTimestamp::NONE, ..info }); },
+            Some(info) => info.set_archived(opencode_kit::model::OptTimestamp::NONE),
+            None => if let Some(mut info) = filed {
+                info.set_archived(opencode_kit::model::OptTimestamp::NONE);
+                self.sessions.insert(0, info);
+            },
         }
         self.invalidate_home_project_sessions(&here);
     }

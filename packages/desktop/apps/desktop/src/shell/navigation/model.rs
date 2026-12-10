@@ -4,6 +4,7 @@
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 
+use opencode_kit::model::OptParentId;
 use opencode_kit::servers::ServerKey;
 
 use super::groups::{GroupsDoc, NavGroup};
@@ -31,7 +32,7 @@ pub struct NavSession {
     pub vkey: Box<str>,
     pub server: ServerKey,
     pub id: String,
-    pub parent_id: Option<Box<str>>,
+    pub parent_id: OptParentId,
     pub title: Box<str>,
     pub directory: Box<str>,
     pub project_id: Option<Box<str>>,
@@ -50,7 +51,7 @@ pub struct NavSession {
 }
 
 #[cfg(target_pointer_width = "64")]
-const _: () = assert!(std::mem::size_of::<NavSession>() <= 272);
+const _: () = assert!(std::mem::size_of::<NavSession>() <= 264);
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct NavDraft {

@@ -101,7 +101,7 @@ pub fn run_thirty(s: &mut App) {
         let (created, idle) = if k % 3 == 2 { (*s.now_ms - ago * 40, Some(*s.now_ms - ago)) } else { (*s.now_ms - ago, None) };
         s.sessions.push(SessionInfo {
             id: id.as_str().into(),
-            parent: Some(Box::from(parent.as_str())),
+            parent: opencode_kit::model::intern_parent(&parent),
             project: from.project.clone(),
             directory: from.directory.share(),
             title: (*title).into(),

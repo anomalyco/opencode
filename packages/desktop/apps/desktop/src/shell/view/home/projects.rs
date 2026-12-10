@@ -290,7 +290,7 @@ fn open_project_menu_in(s: &mut App, id: &str, dir: Option<&str>, anchor: String
 fn project_unread<'a>(s: &'a App, proj: &'a model::Project) -> impl Iterator<Item = &'a SessionInfo> + 'a {
     let dir = crate::projects::clean_dir(&proj.directory);
     s.sessions.iter().filter(move |i| {
-        i.parent.is_none() && i.archived.is_none() && (i.unread() || crate::session_menu::unread::manual(s, crate::servers::runtime::active(s), &i.id)) && crate::projects::clean_dir(&i.directory) == dir
+        i.parent.is_none() && !i.is_archived() && (i.unread() || crate::session_menu::unread::manual(s, crate::servers::runtime::active(s), &i.id)) && crate::projects::clean_dir(&i.directory) == dir
     })
 }
 

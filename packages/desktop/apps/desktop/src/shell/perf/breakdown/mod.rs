@@ -160,7 +160,7 @@ pub(super) fn collect(app: &App, now: Instant, has_rune_rewind: bool) -> Breakdo
     push("app.context_windows", Tracked::untracked(&app.context_windows).estimated_bytes());
     push("app.find", slots.try_untracked(&crate::find::FIND).map_or(0, |f| f.estimated_bytes()));
     if let Some(nav) = slots.try_untracked(&crate::shell::navigation::NEW_NAV) {
-        let nav_bytes = nav.session_cache.try_borrow().map_or(0, |cache| cache.estimated_bytes());
+        let nav_bytes = nav.session_cache.try_borrow().map_or(0, |cache| cache.estimated_bytes(&mut seen_bytes));
         push("app.navigation", nav_bytes);
     }
 
@@ -216,7 +216,7 @@ fn collect_servers(app: &App, now: Instant, seen_bytes: &mut HashSet<usize>) -> 
     let live_sessions = Tracked::untracked(&app.sessions);
     let mut sessions = sessions_bytes(live_sessions, live_sessions.capacity(), seen_bytes);
     let live_projects = Tracked::untracked(&app.projects);
-    let mut projects = projects_bytes(live_projects, live_projects.capacity());
+    let mut projects = projects_bytes(live_projects, live_projects.capacity(), seen_bytes);
     let mut parked_branches = 0usize;
     let mut pickers =
         Tracked::untracked(&app.composer_ext.pickers.catalog).estimated_bytes(&mut seen_pickers);
@@ -230,7 +230,7 @@ fn collect_servers(app: &App, now: Instant, seen_bytes: &mut HashSet<usize>) -> 
         if peer_unique {
             let _ = link.with_home_data(
                 |parked_projects, parked_sessions, parked_transcripts, parked_inboxes, parked_search| {
-                    projects = projects.saturating_add(projects_bytes(parked_projects, parked_projects.len()));
+                    projects = projects.saturating_add(projects_bytes(parked_projects, parked_projects.len(), seen_bytes));
                     let parked = sessions_bytes(parked_sessions, parked_sessions.len(), seen_bytes);
                     sessions = sessions.saturating_add(parked);
                     transcript_acc.walk_parked_transcripts(parked_transcripts, seen_bytes);
@@ -483,9 +483,9 @@ fn model_ref_arc_bytes(m: &Arc<ModelRef>, seen_bytes: &mut HashSet<usize>) -> us
 }
 
 /// `slots` is the owned `Vec` capacity, or the length for a borrowed parked slice.
-fn projects_bytes(projects: &[Project], slots: usize) -> usize {
+fn projects_bytes(projects: &[Project], slots: usize, seen_bytes: &mut HashSet<usize>) -> usize {
     let base = slots.saturating_mul(size_of::<Project>());
-    projects.iter().fold(base, |acc, p| acc.saturating_add(crate::inbox_model::project_heap_bytes(p)))
+    projects.iter().fold(base, |acc, p| acc.saturating_add(crate::inbox_model::project_heap_bytes(p, seen_bytes)))
 }
 
 /// `slots` is the owned `Vec` capacity, or the length for a borrowed parked slice.
@@ -499,16 +499,16 @@ fn session_heap_bytes(s: &SessionInfo, seen_bytes: &mut HashSet<usize>) -> usize
         size_of::<SessionCold>()
             .saturating_add(c.revert.as_deref().map_or(0, str::len))
             .saturating_add(c.custom_outcome.as_deref().map_or(0, str::len))
+            .saturating_add(c.metadata.heap_bytes(seen_bytes))
     });
     s.id.heap_bytes(seen_bytes)
-        .saturating_add(s.parent.as_deref().map_or(0, str::len))
+        .saturating_add(s.parent.heap_bytes(seen_bytes))
         .saturating_add(s.project.heap_bytes(seen_bytes))
         .saturating_add(s.title.len())
         .saturating_add(s.directory.heap_bytes(seen_bytes))
         .saturating_add(s.model.as_ref().map_or(0, |m| model_ref_arc_bytes(m, seen_bytes)))
         .saturating_add(s.agent.heap_bytes(seen_bytes))
         .saturating_add(cold_bytes)
-        .saturating_add(s.metadata.heap_bytes(seen_bytes))
 }
 
 fn sat_sum(bytes: impl Iterator<Item = usize>) -> usize {

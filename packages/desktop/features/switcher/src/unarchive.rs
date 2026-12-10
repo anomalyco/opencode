@@ -19,7 +19,7 @@ impl Switcher {
     /// Its copies of session `id` say `archived` now: an Unarchive made, or one refused.
     pub fn set_archived(&mut self, id: &str, archived: Option<i64>) {
         for s in self.loaded.iter_mut().filter(|s| s.id == id) {
-            s.archived = OptTimestamp::from_option(archived);
+            s.set_archived(OptTimestamp::from_option(archived));
         }
         for r in &mut self.remotes {
             r.set_archived(id, archived);

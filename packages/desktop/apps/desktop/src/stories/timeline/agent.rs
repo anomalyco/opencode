@@ -151,7 +151,7 @@ fn spawn_as(s: &mut App, tx: &mut Tx, titled: bool) {
     let from = s.session(&parent).cloned().unwrap_or_default();
     s.sessions.push(SessionInfo {
         id: id.as_str().into(),
-        parent: Some(Box::from(parent.as_str())),
+        parent: opencode_kit::model::intern_parent(&parent),
         project: from.project,
         directory: from.directory,
         title: title.into(),

@@ -48,13 +48,13 @@ pub fn setup(s: &mut App, at: usize) {
     s.transcripts.insert("ses_open_previous".into(), Transcript::new("ses_open_previous".into(), vec![Message::User { id:"story_previous".into(), text:"Keep this session visible while the dashboard review gets ready.".into() }]));
     if !s.sessions.iter().any(|i| i.id == TARGET) {
         let mut info = s.sessions.first().cloned().unwrap_or_default();
-        info.id = TARGET.into(); info.title = "Dashboard review".into(); info.parent = None;
+        info.id = TARGET.into(); info.title = "Dashboard review".into(); info.parent = opencode_kit::model::OptParentId::NONE;
         s.sessions.push(info.clone());
         info.id = "ses_open_previous".into(); info.title = "Current session".into();
         s.sessions.push(info);
     }
     if let Some(info) = s.sessions.iter_mut().find(|i| i.id == TARGET) {
-        info.parent = (at == 3).then(|| "ses_open_previous".into());
+        info.parent = opencode_kit::model::intern_parent_opt((at == 3).then_some("ses_open_previous"));
     }
     s.composer.focused = false;
     *s.kernel.slots.get_mut(&OPEN_DEMO) = Some(Demo { page, send, png, at, before: false });

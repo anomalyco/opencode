@@ -465,7 +465,7 @@ fn fetch_dir_sessions(server: &Server, dir: &str) -> Option<Vec<SessionInfo>> {
     server
         .get(&path)
         .ok()
-        .map(|v| model::parse_sessions(&v).into_iter().filter(|s| s.parent.is_none() && s.archived.is_none()).collect())
+        .map(|v| model::parse_sessions(&v).into_iter().filter(|s| s.parent.is_none() && !s.is_archived()).collect())
 }
 
 /// Fetches checkout directories concurrently on native (`Promise.allSettled` in

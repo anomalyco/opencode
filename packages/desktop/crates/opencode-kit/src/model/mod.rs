@@ -45,9 +45,10 @@ pub use console_extensions::{CONSOLE_URL, ConsoleMcp, ConsoleMcpLinks, ConsoleWo
 pub use go_refusal::{GoAction, GoActionKind, GoFundingSource, GoReason, GoRefusal, GoWindow, decode_go_limit_legacy, decode_go_refusal, has_raw_go_action, legacy_go_link, parse_iso_ms};
 pub use inbox::{Delivery, Inbox, InboxChange, InboxItem, NoticeEffect, NoticeEvent, NoticeState, forget_inbox_payload, inbox_payload, parse_inbox_item, step_notice};
 pub use intern::{
-    InternedDir, InternedStr, InternedToolName, OptInternedStr, OptTimestamp, PackedTokens,
-    SessionMetadata, SharedStr, intern_agent, intern_agent_opt, intern_directory, intern_model,
-    intern_model_opt, intern_project, intern_tool_name, interner_table_bytes, prune_interners,
+    InternedDir, InternedStr, InternedToolName, OptInternedStr, OptParentId, OptSharedStr,
+    OptTimestamp, PackedTokens, SessionMetadata, SharedStr, intern_agent, intern_agent_opt,
+    intern_directory, intern_model, intern_model_opt, intern_parent, intern_parent_opt,
+    intern_project, intern_tool_name, interner_table_bytes, prune_interners,
 };
 pub use job::{JobInfo, JobKind, JobKindFilter, JobListQuery, JobLoadPhase, JobStatus, JobTime, JobTracker, JobTrackerEffect, JobTrackerEvent, is_job_event, merge_job_list, parse_job, parse_job_updated, parse_jobs};
 pub use notice::{Finished, Notice, NoticeKind, Outcome, Retry, StepError, is_notice_event, parse_inbox_notice};
@@ -72,17 +73,25 @@ pub struct Project {
 }
 
 /// The project's `icon`: a discovered image (`url`, usually a data URL), a chosen one
-/// (`override`) or a chosen avatar colour. Empty strings when unset.
-#[derive(Clone, Debug, Default, PartialEq)]
+/// (`override`) or a chosen avatar colour. Backed by `Option<Arc<str>>` (`OptSharedStr`) so
+/// unset fields allocate 0 B and cloning a `Project` never copies multi-KiB data URLs.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct ProjectIcon {
-    pub url: String,
-    pub override_url: String,
-    pub color: String,
+    pub url: OptSharedStr,
+    pub override_url: OptSharedStr,
+    pub color: OptSharedStr,
 }
+
+#[cfg(target_pointer_width = "64")]
+const _: () = assert!(size_of::<ProjectIcon>() == 48);
 
 impl ProjectIcon {
     pub fn parse(v: &Value) -> ProjectIcon {
-        ProjectIcon { url: s(&v["url"]), override_url: s(&v["override"]), color: s(&v["color"]) }
+        ProjectIcon {
+            url: OptSharedStr::new(v["url"].as_str().unwrap_or("")),
+            override_url: OptSharedStr::new(v["override"].as_str().unwrap_or("")),
+            color: OptSharedStr::new(v["color"].as_str().unwrap_or("")),
+        }
     }
 
     /// The image to show for project `id`, as Desktop picks it (`getProjectAvatarSource`,
@@ -90,7 +99,7 @@ impl ProjectIcon {
     /// OpenCode's favicon for OpenCode's own repo, else the discovered one.
     pub fn source(&self, id: &str) -> Option<&str> {
         if !self.override_url.is_empty() {
-            return Some(&self.override_url);
+            return Some(self.override_url.as_str());
         }
         if !self.color.is_empty() {
             return None;
@@ -239,20 +248,38 @@ pub struct SessionCold {
     pub revert: Option<Box<str>>,
     /// Fallback string when [`SessionInfo::outcome`] is [`SessionOutcome::Custom`].
     pub custom_outcome: Option<Box<str>>,
+    /// When the session was archived (`time.archived`).
+    pub archived: OptTimestamp,
+    /// The session's `metadata`, which the server copies onto every child it starts.
+    pub metadata: SessionMetadata,
 }
 
 impl SessionCold {
-    pub const fn is_empty(&self) -> bool { self.revert.is_none() && self.custom_outcome.is_none() }
+    pub const fn is_empty(&self) -> bool {
+        self.revert.is_none()
+            && self.custom_outcome.is_none()
+            && self.archived.is_none()
+            && self.metadata.is_empty()
+    }
 
-    pub fn pack(revert: Option<Box<str>>, custom_outcome: Option<Box<str>>) -> Option<Box<Self>> {
-        if revert.is_none() && custom_outcome.is_none() { None } else { Some(Box::new(Self { revert, custom_outcome })) }
+    pub fn pack(
+        revert: Option<Box<str>>,
+        custom_outcome: Option<Box<str>>,
+        archived: OptTimestamp,
+        metadata: SessionMetadata,
+    ) -> Option<Box<Self>> {
+        if revert.is_none() && custom_outcome.is_none() && archived.is_none() && metadata.is_empty() {
+            None
+        } else {
+            Some(Box::new(Self { revert, custom_outcome, archived, metadata }))
+        }
     }
 }
 
 #[derive(Debug, Default)]
 pub struct SessionInfo {
     pub id: SharedStr,
-    pub parent: Option<Box<str>>,
+    pub parent: OptParentId,
     pub project: OptInternedStr,
     pub title: Box<str>,
     pub directory: InternedDir,
@@ -270,11 +297,8 @@ pub struct SessionInfo {
     pub agent: OptInternedStr,
     pub created: i64,
     pub outcome: SessionOutcome,
-    /// When it was archived (`time.archived`).
-    pub archived: OptTimestamp,
-    /// The session's `metadata`, which the server copies onto every child it starts.
-    pub metadata: SessionMetadata,
-    /// Rarely populated fields (`revert` boundary, custom `outcome`), boxed out of inline layout.
+    /// Rarely populated fields (`revert` boundary, custom `outcome`, `archived`, `metadata`),
+    /// boxed out of inline layout.
     pub cold: Option<Box<SessionCold>>,
     /// Whether a desktop holds the session's browser.
     pub browser: BrowserGrant,
@@ -297,8 +321,6 @@ impl Clone for SessionInfo {
             agent: self.agent.clone(),
             created: self.created,
             outcome: self.outcome,
-            archived: self.archived,
-            metadata: self.metadata.clone(),
             cold: self.cold.clone(),
             browser: self.browser,
         }
@@ -308,8 +330,8 @@ impl Clone for SessionInfo {
 #[cfg(target_pointer_width = "64")]
 const _: () = {
     assert!(size_of::<SessionMetadata>() == 8);
-    assert!(size_of::<SessionCold>() == 32);
-    assert!(size_of::<SessionInfo>() == 160);
+    assert!(size_of::<SessionCold>() == 48);
+    assert!(size_of::<SessionInfo>() == 136);
 };
 
 /// Whether a desktop holds a session's browser: the server writes a grant into the session's
@@ -343,6 +365,9 @@ impl SessionInfo {
     #[inline] pub fn model_ref(&self) -> Option<&ModelRef> { self.model.as_deref() }
     #[inline] pub fn revert(&self) -> Option<&str> { self.cold.as_deref().and_then(|c| c.revert.as_deref()) }
     #[inline] pub fn has_revert(&self) -> bool { self.revert().is_some() }
+    #[inline] pub fn archived(&self) -> OptTimestamp { self.cold.as_deref().map_or(OptTimestamp::NONE, |c| c.archived) }
+    #[inline] pub fn is_archived(&self) -> bool { self.archived().is_some() }
+    #[inline] pub fn metadata(&self) -> &SessionMetadata { self.cold.as_deref().map_or(&SessionMetadata::EMPTY, |c| &c.metadata) }
     #[inline] pub fn cold(&self) -> Option<&SessionCold> { self.cold.as_deref() }
 
     #[inline]
@@ -372,6 +397,28 @@ impl SessionInfo {
 
     pub fn set_revert(&mut self, value: Option<String>) {
         self.update_cold(value.map(Box::<str>::from), |c| &mut c.revert);
+    }
+
+    pub fn set_archived(&mut self, archived: OptTimestamp) {
+        if archived.is_some() {
+            self.cold.get_or_insert_with(Default::default).archived = archived;
+        } else if let Some(cold) = self.cold.as_deref_mut() {
+            cold.archived = OptTimestamp::NONE;
+            if cold.is_empty() {
+                self.cold = None;
+            }
+        }
+    }
+
+    pub fn set_metadata(&mut self, metadata: SessionMetadata) {
+        if !metadata.is_empty() {
+            self.cold.get_or_insert_with(Default::default).metadata = metadata;
+        } else if let Some(cold) = self.cold.as_deref_mut() {
+            cold.metadata = SessionMetadata::EMPTY;
+            if cold.is_empty() {
+                self.cold = None;
+            }
+        }
     }
 }
 

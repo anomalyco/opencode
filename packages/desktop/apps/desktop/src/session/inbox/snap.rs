@@ -63,7 +63,7 @@ fn same_face(a: &Row, b: &Row) -> bool {
     a.session.id == b.session.id
         && a.session.title == b.session.title
         && a.session.updated == b.session.updated
-        && a.session.archived == b.session.archived
+        && a.session.archived() == b.session.archived()
         && a.status == b.status
         && a.since == b.since
         && a.branch == b.branch
@@ -94,7 +94,7 @@ fn hash_archived(list: &[SessionInfo]) -> u64 {
     list.len().hash(&mut h);
     for a in list {
         (&a.id, &a.parent, &a.project, &a.title, &a.directory).hash(&mut h);
-        (a.updated, a.created, a.idle, a.viewed, a.busy, a.outcome_str(), a.archived).hash(&mut h);
+        (a.updated, a.created, a.idle, a.viewed, a.busy, a.outcome_str(), a.archived()).hash(&mut h);
     }
     h.finish()
 }
@@ -178,14 +178,15 @@ pub fn snap(s: &mut App) {
     inbox.snap_stamps.insert(key, stamp);
 }
 
-/// Approximate heap bytes owned by one [`Project`]'s string and icon buffers.
-pub(crate) fn project_heap_bytes(p: &Project) -> usize {
+/// Approximate heap bytes owned by one [`Project`]'s string and icon buffers
+/// (deduplicating shared `ProjectIcon` `Arc<str>` buffers via `seen_bytes`).
+pub(crate) fn project_heap_bytes(p: &Project, seen_bytes: &mut HashSet<usize>) -> usize {
     p.id.capacity()
         .saturating_add(p.name.capacity())
         .saturating_add(p.directory.capacity())
-        .saturating_add(p.icon.url.capacity())
-        .saturating_add(p.icon.override_url.capacity())
-        .saturating_add(p.icon.color.capacity())
+        .saturating_add(p.icon.url.heap_bytes(seen_bytes))
+        .saturating_add(p.icon.override_url.heap_bytes(seen_bytes))
+        .saturating_add(p.icon.color.heap_bytes(seen_bytes))
 }
 
 fn server_key_bytes(k: &ServerKey, seen_bytes: &mut HashSet<usize>) -> usize {
@@ -218,7 +219,7 @@ impl SidebarInboxState {
                 {
                     total = total
                         .saturating_add(size_of::<Project>())
-                        .saturating_add(project_heap_bytes(proj));
+                        .saturating_add(project_heap_bytes(proj, seen_bytes));
                 }
             }
         }

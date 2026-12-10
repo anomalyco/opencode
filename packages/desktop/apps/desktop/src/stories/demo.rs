@@ -89,7 +89,7 @@ pub fn apply(s: &mut App, ty: &str, data: &Value, tx: &mut Tx) {
             let from = s.session(&parent).cloned().unwrap_or_default();
             s.sessions.push(SessionInfo {
                 id: id.as_str().into(),
-                parent: Some(parent.into_boxed_str()),
+                parent: opencode_kit::model::intern_parent(&parent),
                 project: from.project,
                 directory: from.directory,
                 title: data["title"].as_str().unwrap_or("").into(),

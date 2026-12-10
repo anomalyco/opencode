@@ -61,7 +61,7 @@ pub(crate) fn seed_subagents(
         if !s.sessions.iter().any(|info| info.id == id) {
             s.sessions.push(opencode_kit::model::SessionInfo {
                 id: id.into(),
-                parent: Some(Box::from(parent)),
+                parent: opencode_kit::model::intern_parent(parent),
                 project: project.clone(),
                 directory: directory.share(),
                 title: title.into(),

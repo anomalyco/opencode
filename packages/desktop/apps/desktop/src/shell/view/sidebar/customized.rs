@@ -63,7 +63,7 @@ fn gather(s: &App, show_subagents: bool) -> (Vec<Row>, Vec<Item<'_>>) {
     if crate::servers::registry::is_hidden(s, &here) {
         return (rows, items);
     }
-    for info in rune::Tracked::untracked(&s.sessions).iter().filter(|i| i.archived.is_none() && !crate::view::is_automation(&i.title)) {
+    for info in rune::Tracked::untracked(&s.sessions).iter().filter(|i| !i.is_archived() && !crate::view::is_automation(&i.title)) {
         if info.parent.is_some() && !show_subagents {
             continue;
         }
@@ -75,7 +75,7 @@ fn gather(s: &App, show_subagents: bool) -> (Vec<Row>, Vec<Item<'_>>) {
         let active = !s.settings_open() && *s.route == Route::here(info.id.to_string());
         if info.parent.is_some()
             && !active
-            && s.ancestors(&info.id).skip(1).any(|a| s.session_untracked(a).is_some_and(|p| p.archived.is_some()))
+            && s.ancestors(&info.id).skip(1).any(|a| s.session_untracked(a).is_some_and(|p| p.is_archived()))
         {
             continue;
         }

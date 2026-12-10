@@ -180,7 +180,7 @@ impl App {
     pub(crate) fn open_root_archived(&self) -> Option<(String, bool)> {
         let id = self.open_root_session()?;
         let info = self.session(&id).or_else(|| self.inbox_archived().iter().find(|a| a.id == id))?;
-        let archived = info.archived.is_some();
+        let archived = info.is_archived();
         Some((id, archived))
     }
 

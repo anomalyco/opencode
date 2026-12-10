@@ -101,5 +101,5 @@ pub fn archived_passes(session: &SessionInfo, cutoff: Option<i64>) -> bool {
     let Some(cutoff) = cutoff.filter(|&c| c > 0) else {
         return true;
     };
-    session.archived.unwrap_or(0) >= cutoff
+    session.archived().unwrap_or(0) >= cutoff
 }

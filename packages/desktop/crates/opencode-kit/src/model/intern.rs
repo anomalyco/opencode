@@ -5,8 +5,10 @@
 //! repeated [`ModelRef`] and agent strings across assistant steps, and provides 8 B
 //! [`OptTimestamp`] (`i64::MIN` sentinel) and 24 B inline [`PackedTokens`].
 
+use std::cmp::Ordering;
 use std::collections::HashSet;
 use std::collections::hash_map::DefaultHasher;
+use std::fmt;
 use std::hash::{Hash, Hasher};
 use std::ops::Deref;
 use std::sync::{Arc, Mutex, PoisonError, Weak};
@@ -15,7 +17,7 @@ use serde_json::Value;
 
 mod strings;
 
-pub use strings::{InternedDir, InternedToolName, OptInternedStr, SharedStr};
+pub use strings::{InternedDir, InternedToolName, OptInternedStr, OptParentId, OptSharedStr, SharedStr};
 
 use super::{AssistantCold, ModelRef, Tokens};
 
@@ -25,6 +27,7 @@ const AGENT_INTERN_CAP: usize = 128;
 const PROJECT_INTERN_CAP: usize = 256;
 const DIR_INTERN_CAP: usize = 256;
 const TOOL_NAME_INTERN_CAP: usize = 256;
+const PARENT_INTERN_CAP: usize = 256;
 // Matches serde_json's default recursion limit.
 const CANONICAL_MAX_DEPTH: usize = 128;
 
@@ -115,6 +118,7 @@ static AGENT_INTERNER: WeakInterner<Box<str>, AGENT_INTERN_CAP> = WeakInterner::
 static PROJECT_INTERNER: WeakInterner<Box<str>, PROJECT_INTERN_CAP> = WeakInterner::new();
 static DIR_INTERNER: WeakInterner<String, DIR_INTERN_CAP> = WeakInterner::new();
 static TOOL_NAME_INTERNER: WeakInterner<Box<str>, TOOL_NAME_INTERN_CAP> = WeakInterner::new();
+static PARENT_INTERNER: WeakInterner<Box<str>, PARENT_INTERN_CAP> = WeakInterner::new();
 
 fn hash_str(s: &str) -> u64 {
     let mut h = DefaultHasher::new();
@@ -194,6 +198,21 @@ pub fn intern_tool_name(name: &str) -> InternedToolName {
     InternedToolName::from_interned(InternedStr(arc))
 }
 
+/// Interns an optional parent session ID through `PARENT_INTERNER` (`<= 256` slots), storing `""` as `None`.
+pub fn intern_parent(parent: &str) -> OptParentId {
+    if parent.is_empty() {
+        return OptParentId::NONE;
+    }
+    let hash = hash_str(parent);
+    let arc = PARENT_INTERNER.get_or_insert(hash, parent, |existing, p| &**existing == *p, Box::from);
+    OptParentId::from_interned(InternedStr(arc))
+}
+
+/// Interns an optional parent session ID through `PARENT_INTERNER`, mapping `None` and `Some("")` to `OptParentId::NONE`.
+pub fn intern_parent_opt(parent: Option<&str>) -> OptParentId {
+    parent.map_or(OptParentId::NONE, intern_parent)
+}
+
 /// Sweeps dead weak slots from all model interners and trims excess slot-table slack.
 pub fn prune_interners() {
     META_INTERNER.prune();
@@ -202,6 +221,7 @@ pub fn prune_interners() {
     PROJECT_INTERNER.prune();
     DIR_INTERNER.prune();
     TOOL_NAME_INTERNER.prune();
+    PARENT_INTERNER.prune();
 }
 
 /// Approximate heap bytes reserved by the model interner weak-slot tables.
@@ -213,6 +233,7 @@ pub fn interner_table_bytes() -> usize {
         .saturating_add(PROJECT_INTERNER.table_bytes())
         .saturating_add(DIR_INTERNER.table_bytes())
         .saturating_add(TOOL_NAME_INTERNER.table_bytes())
+        .saturating_add(PARENT_INTERNER.table_bytes())
 }
 
 /// Thin (`8 B`) interned UTF-8 string backed by `Arc<Box<str>>`.
@@ -243,9 +264,29 @@ impl PartialEq for InternedStr {
     }
 }
 
+impl PartialOrd for InternedStr {
+    #[inline]
+    fn partial_cmp(&self, other: &Self) -> Option<Ordering> {
+        Some(self.cmp(other))
+    }
+}
+
+impl Ord for InternedStr {
+    #[inline]
+    fn cmp(&self, other: &Self) -> Ordering {
+        self.as_str().cmp(other.as_str())
+    }
+}
+
 impl Hash for InternedStr {
     fn hash<H: Hasher>(&self, state: &mut H) {
         self.as_str().hash(state);
+    }
+}
+
+impl fmt::Display for InternedStr {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.as_str())
     }
 }
 
@@ -302,6 +343,8 @@ struct InternedMeta {
 pub struct SessionMetadata(Option<Arc<InternedMeta>>);
 
 impl SessionMetadata {
+    pub const EMPTY: Self = Self(None);
+
     /// Wraps `value`, storing `None` for `Value::Null` and empty objects (`{}`).
     pub fn from_value(value: Value) -> Self {
         Self::from_ref(&value)
@@ -338,7 +381,7 @@ impl SessionMetadata {
     }
 
     /// True when no metadata is stored (`Null` or empty `{}`).
-    pub fn is_empty(&self) -> bool {
+    pub const fn is_empty(&self) -> bool {
         self.0.is_none()
     }
 
@@ -366,6 +409,12 @@ impl PartialEq for SessionMetadata {
 }
 
 impl Eq for SessionMetadata {}
+
+impl Hash for SessionMetadata {
+    fn hash<H: Hasher>(&self, state: &mut H) {
+        self.0.as_deref().map(|m| &*m.json).hash(state);
+    }
+}
 
 fn is_neg_zero(n: &serde_json::Number) -> bool {
     n.is_f64() && n.as_f64().is_some_and(|f| f == 0.0 && f.is_sign_negative())

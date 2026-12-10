@@ -460,7 +460,7 @@ fn home_search_step(host: &mut dyn HomeSearchHost, event: Event<'_>, tx: &mut Tx
                 host.home_search_mut().lookup.request(id, move |id| {
                     let found = server.get(&format!("/api/session/{}", percent_encode(&id))).ok().map(|v| model::parse_session(v.get("data").unwrap_or(&v)));
                     // An archived session isn't one Home finds (`lookup`).
-                    (attempt, found.filter(|s| s.archived.is_none()))
+                    (attempt, found.filter(|s| !s.is_archived()))
                 });
             }
             Effect::Abort => host.home_search_mut().lookup.cancel(),
@@ -509,7 +509,7 @@ pub fn home_search_results<'a>(host: &'a dyn HomeSearchHost, selected: Option<&P
         .into_iter()
         .filter(|(score, _, _)| *score >= opencode_search::SUBSTRING)
         .filter_map(|(_, _, id)| host.search_session(&id))
-        .filter(|s| (archived || s.archived.is_none()) && selected.is_none_or(|proj| host.session_in_project(s, proj)))
+        .filter(|s| (archived || !s.is_archived()) && selected.is_none_or(|proj| host.session_in_project(s, proj)))
         .take(50)
         .collect();
     // Merge server title matches (`homeSessionSearchQuery`, `opencode#68892`) through the live
@@ -522,7 +522,7 @@ pub fn home_search_results<'a>(host: &'a dyn HomeSearchHost, selected: Option<&P
         let project_name = host.project_for_session(s).map_or("", |p| p.name.as_str());
         let matches_text = fold.fold(&s.title).contains(&needle)
             || (!project_name.is_empty() && fold.fold(project_name).contains(&needle));
-        if (archived || s.archived.is_none())
+        if (archived || !s.is_archived())
             && !records.iter().any(|r| r.id == s.id)
             && selected.is_none_or(|proj| host.session_in_project(s, proj))
             && matches_text
@@ -536,7 +536,7 @@ pub fn home_search_results<'a>(host: &'a dyn HomeSearchHost, selected: Option<&P
             if records.len() >= 50 {
                 break;
             }
-            if (archived || s.archived.is_none())
+            if (archived || !s.is_archived())
                 && !records.iter().any(|r| r.id == s.id)
                 && host.session_in_project(s, proj)
                 && fold.fold(&s.title).contains(&needle)
@@ -571,7 +571,7 @@ pub fn home_roots<'a>(host: &'a dyn HomeSearchHost, selected: Option<&Project>) 
     let selected = selected.cloned();
     host.merged_roots_with(extra)
         .into_iter()
-        .filter(move |ses| ses.archived.is_none() && selected.as_ref().is_none_or(|proj| host.session_in_project(ses, proj)))
+        .filter(move |ses| !ses.is_archived() && selected.as_ref().is_none_or(|proj| host.session_in_project(ses, proj)))
 }
 
 /// Opens result `id`, closing the search; a session only its messages matched opens with Find

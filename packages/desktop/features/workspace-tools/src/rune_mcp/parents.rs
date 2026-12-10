@@ -7,7 +7,7 @@
 use std::collections::hash_map::Entry;
 use std::sync::{Arc, Mutex};
 
-use opencode_kit::model::SessionInfo;
+use opencode_kit::model::{OptParentId, SessionInfo};
 use opencode_kit::servers::ServerKey;
 use rustc_hash::{FxHashMap, FxHashSet};
 
@@ -25,7 +25,7 @@ const MAX_OVERLAY: usize = 64;
 /// duplicate session IDs cannot produce a false cache hit.
 pub(super) struct BaseEntry {
     index: usize,
-    parent: Option<Box<str>>,
+    parent: OptParentId,
 }
 
 /// Maps each session ID to its [`BaseEntry`].
@@ -36,7 +36,7 @@ pub(super) type ParentsMap = FxHashMap<Arc<str>, BaseEntry>;
 #[derive(Clone, PartialEq, Eq)]
 enum ParentOverlay {
     Removed,
-    Set(Option<Box<str>>),
+    Set(OptParentId),
 }
 
 /// Indexed overlay entry pairing a dense `0..MAX_OVERLAY` bit position (for `diff`'s `u64` seen

@@ -90,7 +90,7 @@ pub(crate) fn open(s: &mut App, tx: &mut Tx) {
 pub(crate) fn history(s: &mut App, key: &ServerKey, project: &model::Project, tx: &mut Tx) {
     let (restore_focus, restore_composer) = capture_restore(s, tx);
     let sessions = runtime::with_server(s, key, |s| {
-        let mut rows: Vec<_> = s.sessions.iter().filter(|i| i.archived.is_none() && i.parent.is_none() && s.project_for_session(i).is_some_and(|p| p.id == project.id)).collect();
+        let mut rows: Vec<_> = s.sessions.iter().filter(|i| !i.is_archived() && i.parent.is_none() && s.project_for_session(i).is_some_and(|p| p.id == project.id)).collect();
         rows.sort_by_key(|i| std::cmp::Reverse(s.recent_page.active_ms(i)));
         rows.into_iter().map(|i| (i.id.to_string(), title_of(i).to_owned())).collect()
     }).unwrap_or_default();
@@ -173,7 +173,7 @@ fn collect_items(s: &App) -> (Vec<BrowseItem>, usize) {
             let on_active = server == runtime::active(s);
             let is_archived = |id: &str| {
                 on_active
-                    && (s.session(id).is_some_and(|i| i.archived.is_some())
+                    && (s.session(id).is_some_and(|i| i.is_archived())
                         || s.inbox_archived().iter().any(|a| a.id == id))
             };
             for (id, title) in sessions.iter().filter(|(id, title)| !is_archived(id) && title.to_lowercase().contains(&query)) {

@@ -74,7 +74,7 @@ pub fn call(s: &mut App, tx: &mut Tx) {
         let from = s.session(&parent).cloned().unwrap_or_default();
         s.sessions.push(SessionInfo {
             id: CHILD.into(),
-            parent: Some(Box::from(parent.as_str())),
+            parent: opencode_kit::model::intern_parent(&parent),
             project: from.project,
             directory: from.directory,
             title: CALLS[0].0.into(),

@@ -88,7 +88,7 @@ pub(crate) fn save(s: &App) {
         return;
     }
     let tabs: HashSet<&str> = s.tabs.iter().filter(|t| !t.is_draft()).map(|t| t.id.as_str()).collect();
-    let mut roots: Vec<&SessionInfo> = s.sessions.iter().filter(|x| x.parent.is_none() && x.archived.is_none()).collect();
+    let mut roots: Vec<&SessionInfo> = s.sessions.iter().filter(|x| x.parent.is_none() && !x.is_archived()).collect();
     roots.sort_by_key(|x| (std::cmp::Reverse(s.recent_page.time(x)), &x.id));
     let newest: HashSet<&str> = roots.iter().take(SESSIONS).map(|x| x.id.as_str()).collect();
     // In the list's own order, so a launch sorts what the server sorted.
@@ -105,7 +105,7 @@ pub(crate) fn save(s: &App) {
 /// A session as the server lists it (`opencode_kit::model::parse_session` reads it back).
 fn session_json(x: &SessionInfo) -> Value {
     let mut time = json!({ "created": x.created, "updated": x.updated });
-    for (key, at) in [("idle", x.idle), ("viewed", x.viewed), ("busy", x.busy), ("archived", x.archived)] {
+    for (key, at) in [("idle", x.idle), ("viewed", x.viewed), ("busy", x.busy), ("archived", x.archived())] {
         if let Some(at) = at.get() {
             time[key] = at.into();
         }
@@ -133,8 +133,8 @@ fn session_json(x: &SessionInfo) -> Value {
     if let Some(message) = x.revert() {
         v["revert"] = json!({ "messageID": message });
     }
-    if !x.metadata.is_empty() {
-        v["metadata"] = x.metadata.to_value();
+    if !x.metadata().is_empty() {
+        v["metadata"] = x.metadata().to_value();
     }
     v
 }

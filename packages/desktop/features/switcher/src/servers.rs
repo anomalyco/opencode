@@ -99,7 +99,7 @@ impl Remote {
     /// Its copy of session `id` says `archived` now.
     pub(crate) fn set_archived(&mut self, id: &str, archived: Option<i64>) {
         for s in self.known.iter_mut().filter(|s| s.id == id) {
-            s.archived = OptTimestamp::from_option(archived);
+            s.set_archived(OptTimestamp::from_option(archived));
         }
     }
 
@@ -182,7 +182,7 @@ pub(crate) fn remote_matches(host: &dyn SwitcherHost, q: &str, group: &'static s
             .iter()
             .filter(|i| {
                 let exact = exact_id == Some(i.id.as_str());
-                (listed.has(i.archived.is_some()) || exact) && !(needle.is_empty() && is_automation(&i.title))
+                (listed.has(i.is_archived()) || exact) && !(needle.is_empty() && is_automation(&i.title))
             })
             .collect();
         rows.sort_unstable_by_key(|&a| (Reverse(r.active_ms(a)), a.id.as_str()));
@@ -209,7 +209,7 @@ pub(crate) fn remote_matches(host: &dyn SwitcherHost, q: &str, group: &'static s
                 group,
                 updated: Some(r.active_ms(ses)),
                 open: host.is_tab_open(Some(&r.server), &ses.id),
-                archived: ses.archived.is_some(),
+                archived: ses.is_archived(),
             });
             if out.len() >= if needle.is_empty() { RECENT_SESSIONS } else { MATCHES } * remotes.len() {
                 break;

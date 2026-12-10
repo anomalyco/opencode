@@ -707,7 +707,7 @@ impl App {
             NavSurface::Customize => {
                 let show_sub = self.project_state.customize.show.subagents
                     && server == crate::servers::runtime::active(self)
-                    && self.session(id).is_some_and(|i| i.parent.is_some() && i.archived.is_none() && !crate::view::is_automation(&i.title));
+                    && self.session(id).is_some_and(|i| i.parent.is_some() && !i.is_archived() && !crate::view::is_automation(&i.title));
                 if show_sub { id.as_str() } else { self.root_of(id) }
             }
             NavSurface::NewNavSessions if self.settings.new_navigation.subagents && !self.session(id).is_some_and(|i| crate::view::is_automation(&i.title)) => id.as_str(),

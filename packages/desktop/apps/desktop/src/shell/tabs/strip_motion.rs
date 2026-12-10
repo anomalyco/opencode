@@ -231,7 +231,7 @@ fn poll(s: &mut App, tx: &mut Tx) -> bool {
         let was_shown = s.current_tab().as_deref() == Some(entry.uid.as_str());
         if entry.archived_only {
             // Its archive refused and put back meanwhile, on whichever server it lives: it stays.
-            let kept = crate::servers::runtime::with_server(s, &server, |s| s.session(&id).is_some_and(|i| i.archived.is_none())).unwrap_or(false);
+            let kept = crate::servers::runtime::with_server(s, &server, |s| s.session(&id).is_some_and(|i| !i.is_archived())).unwrap_or(false);
             if kept {
                 continue;
             }

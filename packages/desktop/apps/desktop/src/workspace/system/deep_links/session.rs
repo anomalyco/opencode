@@ -120,14 +120,14 @@ fn resolve_root_chain(
     let mut chain = vec![session.clone()];
     let mut seen = HashSet::new();
     seen.insert(session.id.to_string());
-    let mut parent = session.parent.clone();
+    let mut parent = session.parent.clone().into_option();
     while let Some(pid) = parent {
         if chain.len() >= MAX_ROOT_HOPS || !seen.insert(pid.to_string()) {
             return None;
         }
         let remaining = deadline.saturating_duration_since(Instant::now());
         let info = fetch_session_info(server, &pid, remaining)?;
-        parent = info.parent.clone();
+        parent = info.parent.clone().into_option();
         chain.push(info);
     }
     Some(chain)

@@ -529,7 +529,7 @@ fn fulltext_rank(host: &dyn FulltextHost, which: Surface, query: &str, stored: V
         let fallback = listed.is_none().then(|| fulltext_fallback(host, h)).flatten();
         let Some(info) = listed.or(fallback.as_ref()) else { continue };
         let project = host.project_for_session(info).map(|p| p.id.as_str());
-        if info.archived.is_some() != archived || home_project.as_deref().is_some_and(|p| Some(p) != project) {
+        if info.is_archived() != archived || home_project.as_deref().is_some_and(|p| Some(p) != project) {
             continue;
         }
         let title = if h.title.is_empty() { info.title.to_string() } else { h.title.clone() };

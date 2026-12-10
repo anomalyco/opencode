@@ -250,7 +250,7 @@ impl App {
         top.sort_unstable_by_key(|(at, _)| *at);
         // An automation's sessions (Flow's) stay out of it; the open one still shows, as `current`.
         let rest: Vec<Entry<'_>> = list.iter().filter(|e| rank(e).is_none() && !crate::view::is_automation(&e.session.title)).copied().collect();
-        let active = || rest.iter().filter(|e| e.session.archived.is_none()).copied();
+        let active = || rest.iter().filter(|e| !e.session.is_archived()).copied();
         // An archived session that asks for something joins Needs attention until it's answered,
         // then goes back to Archived (`inbox.tsx` `sections`, opencode#66327).
         let mut needs: Vec<_> = rest.iter().filter(|e| e.waiting()).copied().collect();
@@ -283,12 +283,12 @@ impl App {
             let start = |e: &Entry<'_>| working_since(e.session).unwrap_or(i64::MAX);
             start(a).cmp(&start(b)).then_with(|| a.session.id.cmp(&b.session.id))
         });
-        let mut filed: Vec<_> = rest.iter().filter(|e| e.session.archived.is_some() && !e.waiting() && (self.inbox_selected(e) || super::cutoff::archived_passes(e.session, super::cutoff::for_server(self, e.server)))).copied().collect();
+        let mut filed: Vec<_> = rest.iter().filter(|e| e.session.is_archived() && !e.waiting() && (self.inbox_selected(e) || super::cutoff::archived_passes(e.session, super::cutoff::for_server(self, e.server)))).copied().collect();
         filed.sort_unstable_by(|a, b| {
             b.session
-                .archived
+                .archived()
                 .unwrap_or(0)
-                .cmp(&a.session.archived.unwrap_or(0))
+                .cmp(&a.session.archived().unwrap_or(0))
                 .then_with(|| b.active_ms.cmp(&a.active_ms))
                 .then_with(|| a.server.cmp(b.server))
                 .then_with(|| a.session.id.cmp(&b.session.id))
@@ -518,7 +518,7 @@ impl SidebarInboxState {
             server.hash(h);
             rows.len().hash(h);
             for r in rows {
-                (&r.session.id, &r.session.title, r.session.updated, r.session.archived, r.status, r.since).hash(h);
+                (&r.session.id, &r.session.title, r.session.updated, r.session.archived(), r.status, r.since).hash(h);
             }
         }
     }
@@ -685,7 +685,7 @@ fn load_archived(s: &mut App, now: f64, tx: &mut Tx) -> bool {
         return match archive.fetch.step(ArchivedEvent::Landed { result, now }) {
             Some(ArchivedEffect::Loaded { list, started_ms }) => {
                 // Keep sessions archived locally while the read ran ahead of the fresh server page.
-                let mut next: Vec<SessionInfo> = archive.list.drain(..).filter(|a| a.archived.is_some_and(|t| t >= started_ms) && !list.iter().any(|r| r.id == a.id)).collect();
+                let mut next: Vec<SessionInfo> = archive.list.drain(..).filter(|a| a.archived().is_some_and(|t| t >= started_ms) && !list.iter().any(|r| r.id == a.id)).collect();
                 next.extend(list);
                 archive.list = next;
                 true

@@ -12,7 +12,7 @@ use std::time::Duration;
 
 use opencode_kit::client::{Ticket, TicketKind, Write};
 use opencode_kit::mention;
-use opencode_kit::model::{Message, OptTimestamp, SessionInfo, SessionOutcome, SharedStr, Transcript};
+use opencode_kit::model::{Message, OptParentId, OptTimestamp, SessionInfo, SessionOutcome, SharedStr, Transcript};
 use opencode_kit::wire_error::WireError;
 use opencode_search::query::cycle;
 use opencode_ui::dialog as dlg;
@@ -307,7 +307,7 @@ fn create_fixture_fork(host: &mut dyn ForkHost, session: &str, before_message: O
     let info = match host.session(session).cloned() {
         Some(parent) => SessionInfo {
             id: SharedStr::from(forked_id.as_str()),
-            parent: None,
+            parent: OptParentId::NONE,
             project: parent.project,
             title: fork_title(&parent.title).into_boxed_str(),
             directory: parent.directory,

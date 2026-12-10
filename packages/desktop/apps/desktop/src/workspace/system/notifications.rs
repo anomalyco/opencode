@@ -272,7 +272,7 @@ impl App {
         if crate::view::is_automation(&info.title) {
             return None;
         }
-        if info.archived.is_some() {
+        if info.is_archived() {
             let (permission, form) = self.family_requests(&info.id);
             if permission.is_none() && form.is_none() {
                 return None;

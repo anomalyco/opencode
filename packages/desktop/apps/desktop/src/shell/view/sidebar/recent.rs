@@ -74,10 +74,10 @@ fn partition(s: &App) -> (Vec<&SessionInfo>, Vec<&SessionInfo>, bool) {
                 .filter_map(|(_, id)| if sessions.len() >= crate::session_catalog::THRESHOLD {
                     s.kernel.slots.untracked(&crate::session_catalog::CATALOG).lookup_index_untracked(&s.sessions, id, crate::session_cost::sessions_catalog_epochs(s))
                 } else { sessions.iter().position(|x| x.id == id) })
-                .filter(|&i| sessions[i].archived.is_none() && shown(&sessions[i]))
+                .filter(|&i| !sessions[i].is_archived() && shown(&sessions[i]))
                 .collect();
             let mut visible: Vec<usize> = sessions.iter().enumerate()
-                .filter(|(_, i)| i.parent.is_none() && i.archived.is_none() && !crate::view::is_automation(&i.title)
+                .filter(|(_, i)| i.parent.is_none() && !i.is_archived() && !crate::view::is_automation(&i.title)
                     && !pinned.iter().any(|&p| sessions[p].id == i.id) && shown(i))
                 .map(|(idx, _)| idx)
                 .collect();
@@ -251,7 +251,7 @@ fn consolidated_groups(s: &App) -> (Vec<ViewGroup<&SessionInfo>>, bool) {
     let (visible, more) = CONSOLIDATED_CACHE.with_borrow_mut(|slot| {
         if !slot.as_ref().is_some_and(|c| c.key == stamp && c.pins == pins && c.server == here.as_str()) {
             let mut all: Vec<usize> = sessions.iter().enumerate()
-                .filter(|(_, i)| i.parent.is_none() && i.archived.is_none() && !crate::view::is_automation(&i.title)
+                .filter(|(_, i)| i.parent.is_none() && !i.is_archived() && !crate::view::is_automation(&i.title)
                     && !preferences::hidden(here, &i.id) && !crate::tabs::pins::holds_session(s, here, &i.id))
                 .map(|(idx, _)| idx)
                 .collect();

@@ -481,7 +481,7 @@ fn recent_sessions(host: &dyn SwitcherHost, archived: bool, limit: usize) -> Vec
     let mut rows: Vec<(i64, &str)> = host
         .sessions()
         .iter()
-        .filter(|s| s.parent.is_none() && s.archived.is_some() == archived && !crate::is_automation(&s.title))
+        .filter(|s| s.parent.is_none() && s.is_archived() == archived && !crate::is_automation(&s.title))
         .map(|s| (host.session_active_ms(s), s.id.as_str()))
         .collect();
     if limit < rows.len() {
@@ -532,7 +532,7 @@ fn session_snapshot(host: &dyn SwitcherHost) -> Snapshot {
         id_data.push_str(&s.id);
         id_ends.push(id_end);
         ends.push(text_end);
-        rows.push(Row { active_ms: host.session_active_ms(s), archived: s.archived.is_some(), automation: crate::is_automation(&s.title), project: *project });
+        rows.push(Row { active_ms: host.session_active_ms(s), archived: s.is_archived(), automation: crate::is_automation(&s.title), project: *project });
     }
     Snapshot { version: session_version(host), text, id_data, id_ends, ends, rows, projects }
 }

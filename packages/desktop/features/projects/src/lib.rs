@@ -21,7 +21,7 @@ use std::ops::{Deref, DerefMut};
 use std::rc::Rc;
 
 use opencode_kit::client::{DEFAULT_SERVER, Write};
-use opencode_kit::model::{LocationInfo, OptTimestamp, Project, ProjectIcon, SessionInfo, SessionOutcome, SharedStr, intern_agent_opt, intern_directory, intern_model_opt, intern_project};
+use opencode_kit::model::{LocationInfo, OptParentId, OptTimestamp, Project, ProjectIcon, SessionInfo, SessionOutcome, SharedStr, intern_agent_opt, intern_directory, intern_model_opt, intern_project};
 use opencode_kit::path;
 use opencode_kit::servers::ServerKey;
 use rune::{Tracked, Tx};
@@ -536,7 +536,7 @@ fn make_fixture_session(host: &mut dyn ProjectsHost, project_id: &str, directory
     let now = host.now_ms();
     SessionInfo {
         id: SharedStr::from(format!("ses_fxopen{opened:04}aaaaaaaaaaaaaa")),
-        parent: None,
+        parent: OptParentId::NONE,
         project: intern_project(project_id),
         title: Box::default(),
         directory: intern_directory(directory),

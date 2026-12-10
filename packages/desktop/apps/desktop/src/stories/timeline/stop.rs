@@ -27,7 +27,7 @@ pub fn background(s: &mut App) {
     for k in 0..6 {
         let id = format!("ses_stop_background_{k}");
         s.sessions.push(opencode_kit::model::SessionInfo {
-            id: id.as_str().into(), parent: Some(Box::from(parent.as_str())), title: format!("Background helper {}", k + 1).into_boxed_str(),
+            id: id.as_str().into(), parent: opencode_kit::model::intern_parent(&parent), title: format!("Background helper {}", k + 1).into_boxed_str(),
             agent: opencode_kit::model::intern_agent_opt("general"), ..from.clone()
         });
         s.running.insert(id);
@@ -42,7 +42,7 @@ fn add_helper(s: &mut App, parent: &str, k: usize) {
     if !s.sessions.iter().any(|i| i.id == id) {
         s.sessions.push(opencode_kit::model::SessionInfo {
             id: id.as_str().into(),
-            parent: Some(Box::from(parent)),
+            parent: opencode_kit::model::intern_parent(parent),
             title: format!("Background helper {}", k + 1).into_boxed_str(),
             agent: opencode_kit::model::intern_agent_opt("general"),
             ..from

@@ -324,9 +324,9 @@ impl App {
         }
         let (server, sid) = self.inbox_target(&current);
         let archived = if server == *crate::servers::runtime::active(self) {
-            self.session(&sid).is_some_and(|s| s.archived.is_some()) || self.inbox_archived().iter().any(|a| a.id == sid)
+            self.session(&sid).is_some_and(|s| s.is_archived()) || self.inbox_archived().iter().any(|a| a.id == sid)
         } else {
-            self.sidebar_inbox.servers.iter().find(|(s, _)| s == &server).is_some_and(|(_, rows)| rows.iter().any(|r| r.session.id == sid && r.session.archived.is_some()))
+            self.sidebar_inbox.servers.iter().find(|(s, _)| s == &server).is_some_and(|(_, rows)| rows.iter().any(|r| r.session.id == sid && r.session.is_archived()))
                 || self.sidebar_inbox.archives.get(&server).is_some_and(|a| a.list.iter().any(|s| s.id == sid))
         };
         if archived && self.sidebar_inbox.shown.as_ref().is_some_and(|(k, _)| k == &current) {
@@ -417,7 +417,7 @@ impl App {
             return false;
         }
         self.inbox_entry_of(server, id).is_some_and(|e| {
-            e.status == crate::inbox_model::InboxStatus::Working && e.session.archived.is_none() && !crate::view::is_automation(&e.session.title)
+            e.status == crate::inbox_model::InboxStatus::Working && !e.session.is_archived() && !crate::view::is_automation(&e.session.title)
         })
     }
 
@@ -518,7 +518,7 @@ impl App {
             kv.hash(&mut one);
             acc ^ one.finish()
         }).hash(&mut h);
-        self.inbox_archived().iter().map(|a| (&a.id, &a.title, a.archived)).for_each(|a| a.hash(&mut h));
+        self.inbox_archived().iter().map(|a| (&a.id, &a.title, a.archived())).for_each(|a| a.hash(&mut h));
         inbox.other_servers_hash(&mut h);
         h.finish()
     }

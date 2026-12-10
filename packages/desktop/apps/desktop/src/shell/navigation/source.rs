@@ -33,7 +33,7 @@ pub(crate) struct SessionCache {
 impl SessionCache {
     /// Approximate owned heap bytes retained by this window's navigation session/project cache
     /// (excluding shared `ServerKey` `Arc<str>` backing bytes owned by the server registry).
-    pub(crate) fn estimated_bytes(&self) -> usize {
+    pub(crate) fn estimated_bytes(&self, seen_bytes: &mut HashSet<usize>) -> usize {
         let projects_bytes = self.projects.as_deref().map_or(0, |list| {
             list.iter().fold(
                 list.len().saturating_mul(std::mem::size_of::<NavProject>()),
@@ -53,7 +53,7 @@ impl SessionCache {
                 .saturating_add(n.uid.len())
                 .saturating_add(n.vkey.len())
                 .saturating_add(n.id.capacity())
-                .saturating_add(n.parent_id.as_deref().map_or(0, str::len))
+                .saturating_add(n.parent_id.heap_bytes(seen_bytes))
                 .saturating_add(n.title.len())
                 .saturating_add(n.directory.len())
                 .saturating_add(n.project_id.as_deref().map_or(0, str::len))
@@ -224,7 +224,7 @@ pub fn collect_input(s: &App) -> ViewInput {
         } else if open_here_id == Some(info.id.as_str()) && !crate::session_menu::unread::manual(s, &here, &info.id) {
             Status::Idle
         } else if in_sessions
-            && info.archived.is_none()
+            && !info.is_archived()
             && info.parent.is_none()
             && (info.unread() || crate::session_menu::unread::manual(s, &here, &info.id))
         {
@@ -242,7 +242,7 @@ pub fn collect_input(s: &App) -> ViewInput {
         let request_since = matches!(st, Status::Approval | Status::Question).then_some(info.updated);
         let run_since = (st == Status::Working).then_some(info.updated);
         let activity = s.recent_page.time(info);
-        let archived = info.archived.is_some();
+        let archived = info.is_archived();
         let hidden = crate::session_menu::preferences::hidden(&here, &info.id);
         let hidden_at = crate::session_menu::preferences::hidden_at(&here, &info.id);
         let running_children = running_by_parent.get(info.id.as_str()).copied().unwrap_or(0);
@@ -261,7 +261,7 @@ pub fn collect_input(s: &App) -> ViewInput {
                 continue;
             }
             if c.nav.title == info.title
-                && c.nav.parent_id.as_deref() == info.parent.as_deref()
+                && c.nav.parent_id == info.parent
                 && c.nav.branch == branch
                 && c.nav.detached == detached
                 && c.nav.running_children == running_children
