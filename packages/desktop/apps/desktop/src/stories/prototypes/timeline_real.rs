@@ -44,6 +44,7 @@ pub const VARIANTS: &[(&str, usize)] = &[
     ("Bursty + stalls (100ms batch)", 3),
     ("Table column resize (live)", 4),
     ("All transitions (end-to-end)", 5),
+    ("Ultra-fast 5s multi-tool (220 tok/s)", 6),
 ];
 
 const PROSE_TURN_1: &str = concat!(
@@ -98,6 +99,14 @@ const CODE_ENDING_PROSE: &str = concat!(
 );
 
 const INTERRUPTED_PROSE: &str = "Streaming partial response right before the user hits Escape so Working hands off cleanly to Copy and trailing Interrupted...";
+
+const FLASH_STEP_1: &str = "I'll take a look at the project.";
+const FLASH_STEP_2: &str = "The parser only accepts a single `number+unit` pair, but the tests expect compound forms like `1h30m`. Fixing it:";
+const FLASH_STEP_3: &str = "Both tests pass now.";
+const FLASH_FINAL: &str = concat!(
+    "The bug (`src/duration.ts`): `parseDuration` matched the input against `^(\\d+)([hms])$`, which only allows one `number+unit` pair, so `\"1h30m\"` and `\"1h2m3s\"` fell into the `invalid duration` throw.\n\n",
+    "**The fix:** validate the whole string with `^(\\d+[hms])+$`, then sum every `(\\d+)([hms])` group. Single units (`45s`, `2h`) still work, and anything else — trailing junk like `1hx30m`, or empty input — is still rejected with the same error."
+);
 
 /// Splits `text` into realistic word/punctuation tokens preserving whitespace and newlines.
 fn tokenize(text: &str) -> Vec<&str> {
@@ -298,6 +307,60 @@ fn all_transitions_script(tok_per_sec: f64, batch_ms: f64) -> Vec<(f64, &'static
     v
 }
 
+/// Variant 6: ultra-fast 5 s multi-tool turn (1-line commentary -> grouped reads/shells -> inline-code fix).
+fn flash_multi_tool_script(tok_per_sec: f64, batch_ms: f64) -> Vec<(f64, &'static str, Value)> {
+    let mut v = Vec::new();
+    let on = |msg: &'static str, mut val: Value| {
+        val["assistantMessageID"] = msg.into();
+        val
+    };
+    let (m1, m2, m3, m4) = ("msg_zzzzfl_1", "msg_zzzzfl_2", "msg_zzzzfl_3", "msg_zzzzfl_4");
+    let model = json!({ "agent": "build", "model": { "id": "claude-opus-5-5", "providerID": "anthropic" } });
+    v.push((0.05, "session.prompted", json!({ "messageID": "msg_zzzzfl_u1", "text": "here's a failing test in src/demo-bug - can you find and fix it?" })));
+    v.push((0.10, "session.execution.started", on(m1, json!({}))));
+    v.push((0.12, "session.step.started", on(m1, model.clone())));
+    let mut t = stream_batched(&mut v, m1, FLASH_STEP_1, 0.22, tok_per_sec, batch_ms, false);
+    for (i, file) in ["package.json", "src/duration.ts", "src/index.ts", "test/duration.test.ts", "tsconfig.json", "README.md"].into_iter().enumerate() {
+        let id = format!("call_fl_r{i}");
+        let tool = json!({ "id": id, "name": "read", "input": { "filePath": file }, "output": "ok", "title": file });
+        let t0 = t + 0.02 + i as f64 * 0.07;
+        v.push((t0, "session.tool.input.started", on(m1, tool.clone())));
+        v.push((t0 + 0.01, "session.tool.called", on(m1, tool.clone())));
+        v.push((t0 + 0.05, "session.tool.success", on(m1, tool)));
+    }
+    t += 0.50;
+    let sh1 = json!({ "id": "call_fl_sh1", "name": "bash", "input": { "command": "bun test" }, "output": "1 fail", "title": "bun test" });
+    v.push((t, "session.tool.input.started", on(m1, sh1.clone())));
+    v.push((t + 0.01, "session.tool.called", on(m1, sh1.clone())));
+    v.push((t + 0.16, "session.tool.success", on(m1, sh1)));
+    v.push((t + 0.18, "session.step.ended", on(m1, json!({ "finish": "tool-calls" }))));
+
+    t += 0.22;
+    v.push((t, "session.step.started", on(m2, model.clone())));
+    t = stream_batched(&mut v, m2, FLASH_STEP_2, t + 0.02, tok_per_sec, batch_ms, false);
+    let ed = json!({ "id": "call_fl_ed1", "name": "edit", "input": { "filePath": "src/duration.ts" }, "output": "edited", "title": "duration.ts" });
+    v.push((t + 0.02, "session.tool.input.started", on(m2, ed.clone())));
+    v.push((t + 0.03, "session.tool.called", on(m2, ed.clone())));
+    v.push((t + 0.10, "session.tool.success", on(m2, ed)));
+    let sh2 = json!({ "id": "call_fl_sh2", "name": "bash", "input": { "command": "bun test" }, "output": "2 pass", "title": "bun test" });
+    v.push((t + 0.12, "session.tool.input.started", on(m2, sh2.clone())));
+    v.push((t + 0.13, "session.tool.called", on(m2, sh2.clone())));
+    v.push((t + 0.26, "session.tool.success", on(m2, sh2)));
+    v.push((t + 0.28, "session.step.ended", on(m2, json!({ "finish": "tool-calls" }))));
+
+    t += 0.32;
+    v.push((t, "session.step.started", on(m3, model.clone())));
+    t = stream_batched(&mut v, m3, FLASH_STEP_3, t + 0.02, tok_per_sec, batch_ms, false);
+    v.push((t + 0.04, "session.step.ended", on(m3, json!({ "finish": "tool-calls" }))));
+
+    t += 0.08;
+    v.push((t, "session.step.started", on(m4, model)));
+    t = stream_batched(&mut v, m4, FLASH_FINAL, t + 0.02, tok_per_sec, batch_ms, false);
+    v.push((t + 0.06, "session.step.ended", on(m4, json!({ "finish": "stop" }))));
+    v.push((t + 0.06, "session.execution.succeeded", on(m4, json!({}))));
+    v
+}
+
 fn settle(s: &mut App) {
     crate::stories::scenes::open_scene(s);
     s.finish_stream();
@@ -322,6 +385,7 @@ fn open_inner(s: &mut App, tx: &mut Play<App>, apply_variant_defaults: bool) {
         3 => (65.0, 100.0, true, false),
         4 => (65.0, 32.0, false, false),
         5 => (95.0, 32.0, false, false),
+        6 => (220.0, 24.0, false, false),
         _ => (65.0, 100.0, false, true),
     };
     if apply_variant_defaults {
@@ -337,6 +401,7 @@ fn open_inner(s: &mut App, tx: &mut Play<App>, apply_variant_defaults: bool) {
     let events = match v {
         4 => table_resize_script(tok_s, batch_ms),
         5 => all_transitions_script(tok_s, batch_ms),
+        6 => flash_multi_tool_script(tok_s, batch_ms),
         _ => script(tok_s, batch_ms, bursty, two_turns),
     };
     for (t, ty, mut d) in events {

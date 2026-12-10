@@ -32,11 +32,11 @@ pub fn stream_edge(k: &Knobs) -> StreamEdge {
     StreamEdge {
         mask_max: feather,
         floor: 0.0,
-        shrink: 300.0,
+        shrink: 240.0,
         clip: true,
         overflow: false,
         word_fade: fade,
-        line_lag: true,
+        line_lag: false,
         ..edge::FEATHER
     }
 }
