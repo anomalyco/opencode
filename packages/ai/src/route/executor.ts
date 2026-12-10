@@ -8,14 +8,7 @@ import {
   HttpClientResponse,
 } from "effect/http"
 import { AIError, HttpContext, HttpRateLimitDetails, TransportError } from "../schema/errors.js"
-import {
-  DEFAULT_CHUNK_TIMEOUT_MS,
-  DEFAULT_HTTP_TIMEOUT_MS,
-  timeoutConfig,
-  type ClientTls,
-  type HttpTimeout,
-  type RequestTimeout,
-} from "../schema/options.js"
+import { decodeTimeouts, type ClientTls, type RequestTimeout, type Timeouts } from "../schema/options.js"
 import { classifyProviderFailure, providerErrorMessage } from "../provider-error.js"
 import {
   BodyTimeoutError,
@@ -176,9 +169,6 @@ export const httpFailure = (input: {
   })
 }
 
-const timeoutDuration = (value: HttpTimeout | undefined, fallback = DEFAULT_HTTP_TIMEOUT_MS) =>
-  value === false ? Duration.infinity : Duration.millis(value ?? fallback)
-
 const timeoutError = (
   url: string,
   operation: HttpOperation,
@@ -257,16 +247,14 @@ export const make = (http: HttpClient.HttpClient): Interface => {
   const executeOnce = (
     request: HttpClientRequest.HttpClientRequest,
     middleware: HttpMiddleware | undefined,
-    timeout: RequestTimeout | undefined,
+    timeouts: Timeouts,
   ) =>
     Effect.gen(function* () {
       const started = yield* Clock.currentTimeMillis
-      const limits = timeoutConfig(timeout)
-      // Unlike the header and chunk limits, the whole-request budget has no default.
-      const total = limits.total ? Duration.millis(limits.total) : Duration.infinity
-      const headersLimit = Duration.min(timeoutDuration(limits.headers), total)
+      const total = timeouts.total
+      const headersLimit = Duration.min(timeouts.headers, total)
       // A whole-request budget shorter than the header limit is the one that elapses first.
-      const headersScope = Duration.isLessThan(total, timeoutDuration(limits.headers)) ? "total" : "headers"
+      const headersScope = Duration.isLessThan(total, timeouts.headers) ? "total" : "headers"
       const send = !middleware
         ? http.execute(request).pipe(Effect.mapError((error) => httpError({ error, request, operation: "request" })))
         : middleware(request, (input) =>
@@ -288,7 +276,7 @@ export const make = (http: HttpClient.HttpClient): Interface => {
       )
       const deadline = Duration.isFinite(total) ? started + Duration.toMillis(total) : undefined
       const response = yield* withBodyTimeouts(raw, {
-        chunk: timeoutDuration(limits.chunk, DEFAULT_CHUNK_TIMEOUT_MS),
+        chunk: timeouts.chunk,
         deadline,
       })
       return yield* statusError(response)
@@ -299,10 +287,10 @@ export const make = (http: HttpClient.HttpClient): Interface => {
     execute: (request, next) =>
       Effect.gen(function* () {
         const middleware = composeMiddleware(yield* ClientMiddleware, composeMiddleware(yield* CurrentMiddleware, next))
-        const timeout = yield* CurrentTimeout
-        return yield* executeOnce(request, middleware, timeout).pipe(
+        const timeouts = yield* CurrentTimeout
+        return yield* executeOnce(request, middleware, timeouts).pipe(
           Effect.provideService(CurrentMiddleware, undefined),
-          Effect.provideService(CurrentTimeout, undefined),
+          Effect.provideService(CurrentTimeout, CurrentTimeout.defaultValue()),
         )
       }),
   })
@@ -340,10 +328,11 @@ export const withTls = (execute: Interface["execute"], tls: ClientTls | undefine
 export const withTimeout = (
   execute: Interface["execute"],
   timeout: RequestTimeout | undefined,
-): Interface["execute"] =>
-  timeout === undefined
-    ? execute
-    : (request, middleware) => execute(request, middleware).pipe(Effect.provideService(CurrentTimeout, timeout))
+): Interface["execute"] => {
+  if (timeout === undefined) return execute
+  const timeouts = decodeTimeouts(timeout)
+  return (request, middleware) => execute(request, middleware).pipe(Effect.provideService(CurrentTimeout, timeouts))
+}
 
 /**
  * Per-call middleware that sends through `fetch` instead of the executor's HTTP client. Executor middleware and

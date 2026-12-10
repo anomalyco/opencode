@@ -1,4 +1,4 @@
-import { Schema, Struct } from "effect"
+import { Duration, Schema, Struct } from "effect"
 import type { MaxTokensField } from "@opencode/schema/model-compatibility"
 import { ModelID, ProviderID } from "./ids.js"
 import type { Api } from "../api.js"
@@ -79,25 +79,35 @@ export interface ClientTls {
   readonly passphrase?: string
 }
 
-/** Per-phase time limits in milliseconds. */
-export interface TimeoutConfig {
+/**
+ * Per-phase time limits, each `false` to disable it. The Effect API takes any `Duration.Input`, where a number is
+ * milliseconds; the Promise API takes milliseconds.
+ */
+export interface TimeoutConfig<Time = Duration.Input> {
   /** The whole request, from send until the response completes. Unbounded when unset. */
-  readonly total?: HttpTimeout
+  readonly total?: Time | false
   /** Until response headers arrive. */
-  readonly headers?: HttpTimeout
+  readonly headers?: Time | false
   /** Between streamed response chunks once headers have arrived. */
-  readonly chunk?: HttpTimeout
+  readonly chunk?: Time | false
 }
 
-/** Milliseconds for the whole request, `false` to disable it, or per-phase limits. */
-export type RequestTimeout = HttpTimeout | TimeoutConfig
+/** A limit for the whole request, `false` to disable it, or per-phase limits. */
+export type RequestTimeout<Time = Duration.Input> = Time | false | TimeoutConfig<Time>
+
+/** Per-phase limits decoded from a `RequestTimeout`, defaults applied; a disabled phase is `Duration.infinity`. */
+export interface Timeouts {
+  readonly total: Duration.Duration
+  readonly headers: Duration.Duration
+  readonly chunk: Duration.Duration
+}
 
 /** HTTP settings shared by requests, models and routes. */
-export interface HttpOptions {
+export interface HttpOptions<Time = Duration.Input> {
   /** Merged over the provider's headers; these win. */
   readonly headers?: Record<string, string>
   /** Applied to every HTTP request. */
-  readonly timeout?: RequestTimeout
+  readonly timeout?: RequestTimeout<Time>
   readonly query?: Record<string, string>
   /** Deep-merged over the provider-native JSON body. */
   readonly body?: Record<string, unknown>
@@ -107,15 +117,26 @@ export interface HttpOptions {
   readonly tls?: ClientTls
 }
 
+/** The HTTP option types with their time limits as `Time`, for an API to narrow from one definition. */
+export interface HttpOptionTypes<Time> {
+  readonly timeout: RequestTimeout<Time>
+  readonly timeoutConfig: TimeoutConfig<Time>
+  readonly options: HttpOptions<Time>
+  readonly request: RequestHttpOptions<Time>
+}
+
 /** HTTP settings for one request. */
-export interface RequestHttpOptions extends HttpOptions {
+export interface RequestHttpOptions<Time = Duration.Input> extends HttpOptions<Time> {
   /** Sends this call through `fetch` instead of the client's HTTP executor. */
   readonly fetch?: typeof globalThis.fetch
 }
 
-/** Transport settings shared by requests, models and routes. */
+/**
+ * Deployment transport settings of models and APIs. Both APIs share models and APIs, so their time limits are
+ * milliseconds; a request's own `http` takes a `Duration` in the Effect API.
+ */
 export interface TransportOptions {
-  readonly http?: HttpOptions
+  readonly http?: HttpOptions<number>
 }
 
 /** The fields every request shares, whatever its modality. */
@@ -127,8 +148,44 @@ export interface BaseRequest<Model, Options = NativeOptions> {
   readonly apiKey?: ApiKeyInput
 }
 
-export const timeoutConfig = (timeout: RequestTimeout | undefined): TimeoutConfig =>
-  typeof timeout === "object" ? timeout : { total: timeout }
+export const timeoutConfig = <Time extends Duration.Input>(
+  timeout: RequestTimeout<Time> | undefined,
+): TimeoutConfig<Time> => (isTimeoutConfig(timeout) ? timeout : { total: timeout })
+
+const DEFAULT_HTTP_TIMEOUT = Duration.millis(DEFAULT_HTTP_TIMEOUT_MS)
+const DEFAULT_CHUNK_TIMEOUT = Duration.millis(DEFAULT_CHUNK_TIMEOUT_MS)
+
+/**
+ * Decode a `RequestTimeout` into the `Duration` of each phase. Unlike headers and chunks, `total` has no default, and a
+ * zero `total` means no whole-request limit, as it always has.
+ */
+export const decodeTimeouts = (timeout: RequestTimeout | undefined): Timeouts => {
+  const config = timeoutConfig(timeout)
+  const total = decodeTimeout(config.total, Duration.infinity)
+  return {
+    total: Duration.isZero(total) ? Duration.infinity : total,
+    headers: decodeTimeout(config.headers, DEFAULT_HTTP_TIMEOUT),
+    chunk: decodeTimeout(config.chunk, DEFAULT_CHUNK_TIMEOUT),
+  }
+}
+
+/** Decode one time option: `fallback` when unset, `Duration.infinity` when `false`. */
+export const decodeTimeout = (timeout: Duration.Input | false | undefined, fallback: Duration.Duration) => {
+  if (timeout === undefined) return fallback
+  if (timeout === false) return Duration.infinity
+  return Duration.fromInputUnsafe(timeout)
+}
+
+const DURATION_FIELDS = ["weeks", "days", "hours", "minutes", "seconds", "milliseconds", "microseconds", "nanoseconds"]
+
+// A `Duration`, a `[seconds, nanos]` tuple and a `Duration.DurationObject` are objects too.
+const isTimeoutConfig = <Time extends Duration.Input>(
+  timeout: RequestTimeout<Time> | undefined,
+): timeout is TimeoutConfig<Time> =>
+  typeof timeout === "object" &&
+  !Array.isArray(timeout) &&
+  !Duration.isDuration(timeout) &&
+  !DURATION_FIELDS.some((field) => field in timeout)
 
 const last = <A>(values: ReadonlyArray<A | undefined>) => values.findLast((value) => value !== undefined)
 
@@ -136,7 +193,9 @@ const someDefined = <A extends object>(value: A) =>
   Object.values(value).some((item) => item !== undefined) ? value : undefined
 
 /** Merge transport settings; later items win, headers, query and body merge by key. */
-export const mergeTransport = (...items: ReadonlyArray<TransportOptions | undefined>): TransportOptions => {
+export const mergeTransport = <Time extends Duration.Input = Duration.Input>(
+  ...items: ReadonlyArray<{ readonly http?: HttpOptions<Time> } | undefined>
+): { readonly http?: HttpOptions<Time> } => {
   const http = items.map((item) => item?.http)
   const timeouts = http.map((item) => timeoutConfig(item?.timeout))
   return {

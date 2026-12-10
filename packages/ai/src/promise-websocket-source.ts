@@ -18,10 +18,13 @@ export interface Connector {
 type Hook = "onEvent" | "onHandshake" | "onSend" | "onReceive"
 type Promised<F> = F extends (input: infer I) => Effect.Effect<infer A> ? (input: I) => A | Promise<A> : never
 
-/** `WebSocketPool.Settings` with hooks that return values or Promises. */
-export type Settings = Omit<WebSocketPool.Settings, Hook | "connector"> & {
+/** `WebSocketPool.Settings` with times in milliseconds and hooks that return values or Promises. */
+export type Settings = Omit<WebSocketPool.Settings<number>, Hook | "connector"> & {
   readonly connector?: Connector
-} & { readonly [K in Hook]?: Promised<NonNullable<WebSocketPool.Settings[K]>> }
+} & { readonly [K in Hook]?: Promised<NonNullable<WebSocketPool.Settings<number>[K]>> }
+
+/** `WebSocketPool.Options` with `idleTimeout` in milliseconds. */
+export type Options = WebSocketPool.Options<number>
 
 export interface Pool {
   readonly close: (session: string) => Promise<void>

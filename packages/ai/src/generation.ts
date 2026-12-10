@@ -42,13 +42,19 @@ export interface Started<Response> {
   readonly route: Route<Response>
 }
 
-export interface Poll {
-  readonly interval?: Duration.Input
-  readonly timeout?: Duration.Input
+/**
+ * How a queued generation is polled. The Effect API takes any `Duration.Input`, where a number is milliseconds; the
+ * Promise API takes milliseconds.
+ */
+export interface Poll<Time = Duration.Input> {
+  /** Between status reads; 5 seconds by default. */
+  readonly interval?: Time
+  /** For the whole wait; 10 minutes by default. */
+  readonly timeout?: Time
 }
 
-export interface AwaitOptions {
-  readonly poll?: Poll
+export interface AwaitOptions<Time = Duration.Input> {
+  readonly poll?: Poll<Time>
 }
 
 /** `Poll` with its durations parsed and defaults applied. */
