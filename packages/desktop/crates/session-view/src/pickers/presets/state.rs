@@ -441,7 +441,11 @@ pub fn entries<'a, S: PickerHost>(s: &'a S) -> Vec<Entry<'a>> {
             let hits: Vec<Row<'_>> = keep_named(
                 offers
                     .into_iter()
-                    .filter(|e| filter != OfferFilter::Free || e.offer.free)
+                    .filter(|e| match filter {
+                        OfferFilter::Free => e.offer.free,
+                        OfferFilter::Discount => e.offer.until.is_some(),
+                        OfferFilter::Any => true,
+                    })
                     .filter_map(|e| {
                         let named = offer_text.is_empty()
                             || search::named(search::score(&offer_text, &[&e.model.name, &e.model.id, &e.model.group])?);

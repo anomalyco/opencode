@@ -92,6 +92,8 @@ pub struct Offer {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum OfferFilter {
     Free,
+    /// A price cut that ends: not the models that are free for good (Rune's own).
+    Discount,
     Any,
 }
 
@@ -203,7 +205,11 @@ pub fn offer_query(query: &str) -> (Option<OfferFilter>, String) {
     let lowered = lowercase_cow(query.trim());
     let offer_of_word = |w: &str| match w {
         "free" => Some(OfferFilter::Free),
-        "deal" | "deals" | "offer" | "offers" | "discount" | "sale" | "promo" => Some(OfferFilter::Any),
+        "deal" | "deals" | "offer" | "offers" | "sale" | "promo" => Some(OfferFilter::Any),
+        // "discount", "discounts", "discounted" list what is discounted, as "free" lists what is
+        // free. Desktop takes the bare word alone, as any offer, so it listed the free models too
+        // and the other words found nothing (Rune's own).
+        _ if w.starts_with("discount") => Some(OfferFilter::Discount),
         _ => None,
     };
     let found = lowered.split_whitespace().find_map(|w| offer_of_word(w).map(|f| (w, f)));

@@ -6,7 +6,8 @@
 //! model, and searches whose rows name who serves them, a slip of the fingers, what's free and a
 //! speed. R replays. `Pickers/Model presets, one list` is the same catalog as the one list
 //! (`presets::list`, Settings › Experimental › Model favorites in one list): a new user, one
-//! favorite beside another model in use, several favorites and a search.
+//! favorite beside another model in use, several favorites and its searches (a name, what's free,
+//! what's discounted).
 
 use crate::pickers::PickerHost as _;
 use rune::Play;
@@ -121,6 +122,8 @@ const LIST_VARIANTS: &[(&str, usize)] = &[
     ("One favorite, another in use", 1),
     ("Favorites", 0),
     ("Search", 4),
+    ("Search, free", 6),
+    ("Search, discounted", 10),
 ];
 
 fn open(s: &mut App, play: &mut Play<App>) {
@@ -181,6 +184,7 @@ fn open_as(s: &mut App, _: &mut Play<App>, one_list: bool) {
         5 => search(s, "gemiin"),
         6 => search(s, "free"),
         7 => search(s, "fast"),
+        10 => search(s, "discounted"),
         8 => {
             set_view(s, PresetView::All, &mut tx);
             s.composer_ext.pickers.preset_menu.active = "model:opencode:gpt-6.2-sol".into();
