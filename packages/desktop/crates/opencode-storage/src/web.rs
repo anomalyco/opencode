@@ -77,9 +77,7 @@ unsafe impl Send for Backend {}
 #[allow(unsafe_code)]
 unsafe impl Sync for Backend {}
 
-pub(crate) fn now_ms() -> i64 {
-    js_sys::Date::now() as i64
-}
+pub(crate) fn now_ms() -> i64 { js_sys::Date::now() as i64 }
 
 impl Storage {
     /// Opens the browser's stores: `localStorage` read into memory now, IndexedDB opening behind.
@@ -104,15 +102,9 @@ impl Storage {
                             cache.windows.insert(key.to_owned(), f);
                         }
                     }
-                    PLUGINS => {
-                        cache.plugins.insert(key.to_owned(), value == "1");
-                    }
-                    TRUST => {
-                        cache.trust.insert(key.to_owned(), value);
-                    }
-                    _ => {
-                        rows.entry(name.to_owned()).or_default().insert(key.to_owned(), crate::cache::StateVal::Present(value.into()));
-                    }
+                    PLUGINS => { cache.plugins.insert(key.to_owned(), value == "1"); }
+                    TRUST => { cache.trust.insert(key.to_owned(), value); }
+                    _ => { rows.entry(name.to_owned()).or_default().insert(key.to_owned(), crate::cache::StateVal::Present(value.into())); }
                 }
             }
         }
@@ -135,9 +127,7 @@ impl Storage {
 }
 
 impl Backend {
-    pub(crate) fn memory() -> Backend {
-        Backend { web: None }
-    }
+    pub(crate) fn memory() -> Backend { Backend { web: None } }
 
     pub(crate) fn send(&self, cmd: Cmd) {
         match &self.web {
@@ -147,40 +137,18 @@ impl Backend {
     }
 
     pub(crate) fn flush(&self, _reason: FlushReason, _deadline: std::time::Duration) -> FlushReport {
-        let Some(web) = &self.web else { return FlushReport { clean: true, ..FlushReport::default() } };
-        if !wb::has_pending(&web.borrow().state) {
-            return FlushReport { clean: true, ..FlushReport::default() };
-        }
+        let Some(web) = self.web.as_ref().filter(|w| wb::has_pending(&w.borrow().state)) else { return FlushReport { clean: true, ..FlushReport::default() } };
         let rows = state_event(web, WriteBehindEvent::FlushRequested);
         // IndexedDB writes were issued as they came; the browser finishes them on its own.
         FlushReport { clean: false, rows, ..FlushReport::default() }
     }
 
-    pub(crate) fn first_frame(&self, done: Option<crate::Loaded>) {
-        if let Some(done) = done {
-            done();
-        }
-    }
-
-    pub(crate) fn close(&self) -> FlushReport {
-        self.flush(FlushReason::Quit, std::time::Duration::ZERO)
-    }
-
-    pub(crate) fn evictable_docs(&self) -> bool {
-        self.web.as_ref().is_some_and(|w| matches!(w.borrow().idb, Idb::Open(_)))
-    }
-
-    pub(crate) fn evictable_state(&self) -> bool {
-        self.web.as_ref().is_some_and(|w| w.borrow().ls.is_some())
-    }
-
-    pub(crate) fn tracks_dirty_docs(&self) -> bool {
-        self.web.as_ref().is_some_and(|w| !matches!(w.borrow().idb, Idb::Failed))
-    }
-
-    pub(crate) fn tracks_dirty_state(&self) -> bool {
-        self.evictable_state()
-    }
+    pub(crate) fn first_frame(&self, done: Option<crate::Loaded>) { if let Some(done) = done { done(); } }
+    pub(crate) fn close(&self) -> FlushReport { self.flush(FlushReason::Quit, std::time::Duration::ZERO) }
+    pub(crate) fn evictable_docs(&self) -> bool { self.web.as_ref().is_some_and(|w| matches!(w.borrow().idb, Idb::Open(_))) }
+    pub(crate) fn evictable_state(&self) -> bool { self.web.as_ref().is_some_and(|w| w.borrow().ls.is_some()) }
+    pub(crate) fn tracks_dirty_docs(&self) -> bool { self.web.as_ref().is_some_and(|w| !matches!(w.borrow().idb, Idb::Failed)) }
+    pub(crate) fn tracks_dirty_state(&self) -> bool { self.evictable_state() }
 
     pub(crate) fn read_state_cold(&self, name: &str, key: &str) -> crate::ColdRead {
         let Some(web) = self.web.as_ref() else { return crate::ColdRead::Unavailable };
@@ -194,10 +162,7 @@ impl Backend {
     }
 
     pub(crate) fn shrink_memory(&self) {}
-
-    pub(crate) fn sqlite_memory_bytes(&self) -> usize {
-        0
-    }
+    pub(crate) fn sqlite_memory_bytes(&self) -> usize { 0 }
 }
 
 fn offline(cmd: Cmd) {
@@ -216,11 +181,7 @@ fn offline(cmd: Cmd) {
 fn ls_set(web: &Rc<RefCell<Web>>, key: &str, value: Option<&str>) -> Result<(), String> {
     let w = web.borrow();
     let Some(ls) = &w.ls else { return Ok(()) };
-    match value {
-        Some(v) => ls.set_item(key, v),
-        None => ls.remove_item(key),
-    }
-    .map_err(|e| format!("{e:?}"))
+    value.map_or_else(|| ls.remove_item(key), |v| ls.set_item(key, v)).map_err(|e| format!("{e:?}"))
 }
 
 fn handle(web: &Rc<RefCell<Web>>, cmd: Cmd) {
@@ -237,26 +198,19 @@ fn handle(web: &Rc<RefCell<Web>>, cmd: Cmd) {
                 let Some(ls) = &w.ls else { return };
                 (0..ls.length().unwrap_or(0)).filter_map(|i| ls.key(i).ok().flatten()).filter(|k| k.starts_with(&prefix)).collect()
             };
-            for k in keys {
-                ls_set(web, &k, None).ok();
-            }
+            for k in keys { ls_set(web, &k, None).ok(); }
         }
         Cmd::Window { id, frame } => {
             ls_set(web, &format!("{FRAMES}:{id}"), frame.map(|f| f.to_json().to_string()).as_deref()).ok();
         }
         Cmd::PluginRecord { id, record, done } => {
             let r = ls_set(web, &format!("{PLUGINS}:{id}"), record.enabled.map(|on| if on { "1" } else { "0" })).and_then(|()| ls_set(web, &format!("{TRUST}:{id}"), record.trusted.as_deref()));
-            if let Some(done) = done {
-                done(r.map_err(crate::StorageError));
-            }
+            if let Some(done) = done { done(r.map_err(crate::StorageError)); }
         }
         // Every namespace was read at open; rehydrate any evicted lazy plugin rows from localStorage.
         Cmd::LoadState { names, done } => {
             use crate::cache::PostLoadGuard;
-            let (ls, cache) = {
-                let w = web.borrow();
-                (w.ls.clone(), w.cache.clone())
-            };
+            let (ls, cache) = { let w = web.borrow(); (w.ls.clone(), w.cache.clone()) };
             let has_done = done.is_some();
             let mut pinned = Vec::new();
             {
@@ -276,9 +230,7 @@ fn handle(web: &Rc<RefCell<Web>>, cmd: Cmd) {
                         let mut absent = Vec::new();
                         for key in keys {
                             match ls.get_item(&format!("{name}:{key}")) {
-                                Ok(Some(v)) => {
-                                    found.insert(key, Arc::<str>::from(v));
-                                }
+                                Ok(Some(v)) => { found.insert(key, Arc::<str>::from(v)); }
                                 Ok(None) => absent.push(key),
                                 Err(_) => {}
                             }
@@ -291,14 +243,10 @@ fn handle(web: &Rc<RefCell<Web>>, cmd: Cmd) {
                     }
                 }
             }
-            if let Some(done) = done {
-                done();
-            }
+            if let Some(done) = done { done(); }
             if !pinned.is_empty() {
                 let mut c = lock_cache(&cache);
-                for name in &pinned {
-                    c.finish_state_load(name);
-                }
+                for name in &pinned { c.finish_state_load(name); }
             }
         }
         other => idb(web, other),
@@ -317,20 +265,14 @@ fn state_event(web: &Rc<RefCell<Web>>, event: WriteBehindEvent<StateKey, StateVa
         match effect {
             WriteBehindEffect::ArmTimer { attempt, delay_ms } => {
                 let again = web.clone();
-                later(delay_ms, move || {
-                    state_event(&again, WriteBehindEvent::TimerFired { attempt });
-                });
+                later(delay_ms, move || { state_event(&again, WriteBehindEvent::TimerFired { attempt }); });
             }
             WriteBehindEffect::WriteBatch { attempt, batch } => {
                 let result = write_state(web, &batch);
                 if result.is_ok() {
                     let cache = web.borrow().cache.clone();
                     let mut guard = lock_cache(&cache);
-                    for ((name, key), (_, seq)) in &batch {
-                        if *seq > 0 {
-                            guard.clear_state_dirty(name, key, *seq);
-                        }
-                    }
+                    for ((name, key), (_, seq)) in &batch { if *seq > 0 { guard.clear_state_dirty(name, key, *seq); } }
                 }
                 written += batch.len();
                 let event = match result {
@@ -367,11 +309,8 @@ pub(crate) fn on_success(req: &IdbRequest, f: impl FnOnce(JsValue) + 'static) {
 }
 
 fn open_idb(web: &Rc<RefCell<Web>>) {
-    let Some(factory) = web_sys::window().and_then(|w| w.indexed_db().ok().flatten()) else {
-        web.borrow_mut().idb = Idb::Failed;
-        return;
-    };
-    let Ok(req) = factory.open_with_u32(DB, 1) else {
+    let opening = web_sys::window().and_then(|w| w.indexed_db().ok().flatten()).and_then(|factory| factory.open_with_u32(DB, 1).ok());
+    let Some(req) = opening else {
         web.borrow_mut().idb = Idb::Failed;
         return;
     };
@@ -388,9 +327,7 @@ fn open_idb(web: &Rc<RefCell<Web>>) {
     let failed = web.clone();
     let on_error = Closure::once_into_js(move || {
         let queued = std::mem::replace(&mut failed.borrow_mut().idb, Idb::Failed);
-        if let Idb::Opening(cmds) = queued {
-            cmds.into_iter().for_each(offline);
-        }
+        if let Idb::Opening(cmds) = queued { cmds.into_iter().for_each(offline); }
     });
     req.set_onerror(Some(on_error.unchecked_ref()));
     let opened = web.clone();
@@ -398,11 +335,7 @@ fn open_idb(web: &Rc<RefCell<Web>>) {
         let Ok(db) = result.dyn_into::<IdbDatabase>() else { return };
         let queued = std::mem::replace(&mut opened.borrow_mut().idb, Idb::Open(db));
         index_documents(&opened);
-        if let Idb::Opening(cmds) = queued {
-            for cmd in cmds {
-                idb(&opened, cmd);
-            }
-        }
+        if let Idb::Opening(cmds) = queued { cmds.into_iter().for_each(|cmd| idb(&opened, cmd)); }
     });
 }
 
@@ -446,9 +379,7 @@ fn put(web: &Rc<RefCell<Web>>, name: &str, key: &str, value: Option<&JsValue>, d
     let tx = {
         let w = web.borrow();
         let Idb::Open(db) = &w.idb else {
-            if let Some(done) = done {
-                done(Err(crate::StorageError("IndexedDB is unavailable".into())));
-            }
+            if let Some(done) = done { done(Err(crate::StorageError("IndexedDB is unavailable".into()))); }
             return;
         };
         db.transaction_with_str_and_mode(name, IdbTransactionMode::Readwrite).ok()
@@ -574,12 +505,9 @@ fn idb(web: &Rc<RefCell<Web>>, cmd: Cmd) {
                     }
                 }
                 rows.values_mut().for_each(|l| l.sort_by_key(|r| r.seq));
-                {
-                    let mut c = lock_cache(&cache);
-                    if matches!(c.outbox, OutboxCache::Unloaded) {
-                        c.outbox = OutboxCache::Loaded(rows);
-                    }
-                }
+                let mut c = lock_cache(&cache);
+                if matches!(c.outbox, OutboxCache::Unloaded) { c.outbox = OutboxCache::Loaded(rows); }
+                drop(c);
                 if let Some(done) = done { done(); }
             };
             match req {
@@ -609,23 +537,14 @@ pub(crate) fn outbox_json(row: &OutboxRow) -> String {
 pub(crate) fn outbox_from(text: &str) -> Option<OutboxRow> {
     let v: serde_json::Value = serde_json::from_str(text).ok()?;
     let s = |k: &str| v[k].as_str().unwrap_or_default().to_owned();
+    let opt = |k: &str| v[k].as_str().map(str::to_owned);
+    let flag = |k: &str, default: bool| v[k].as_bool().unwrap_or(default);
     Some(OutboxRow {
-        server: s("server"),
-        id: s("id"),
-        seq: v["seq"].as_i64().unwrap_or(0),
-        session: s("session"),
-        state: s("state"),
-        operation_json: s("operation_json"),
-        draft_json: s("draft_json"),
-        prompt_json: v["prompt_json"].as_str().map(str::to_owned),
-        attachments: serde_json::from_value(v["attachments"].clone()).unwrap_or_default(),
-        paths_json: s("paths_json"),
-        inbox: v["inbox"].as_bool().unwrap_or(false),
-        why: s("why"),
-        after_check: v["after_check"].as_str().map(str::to_owned),
-        restored: v["restored"].as_bool().unwrap_or(false),
-        durable: v["durable"].as_bool().unwrap_or(true),
-        legacy_json: v["legacy_json"].as_str().map(str::to_owned),
+        server: s("server"), id: s("id"), seq: v["seq"].as_i64().unwrap_or(0), session: s("session"), state: s("state"),
+        operation_json: s("operation_json"), draft_json: s("draft_json"), prompt_json: opt("prompt_json"),
+        attachments: serde_json::from_value(v["attachments"].clone()).unwrap_or_default(), paths_json: s("paths_json"),
+        inbox: flag("inbox", false), why: s("why"), after_check: opt("after_check"), restored: flag("restored", false),
+        durable: flag("durable", true), legacy_json: opt("legacy_json"),
     })
 }
 
@@ -645,9 +564,7 @@ fn gc_run(web: &Rc<RefCell<Web>>, effects: Vec<DraftGcEffect>) {
         match effect {
             DraftGcEffect::ArmTimer { attempt, delay_ms } => {
                 let again = web.clone();
-                later(u64::try_from(delay_ms).unwrap_or(0), move || {
-                    gc_event(&again, DraftGcEvent::TimerFired { attempt, at_ms: now_ms() });
-                });
+                later(u64::try_from(delay_ms).unwrap_or(0), move || gc_event(&again, DraftGcEvent::TimerFired { attempt, at_ms: now_ms() }));
             }
             DraftGcEffect::Collect { attempt, at_ms, before_ms } => collect(web, attempt, at_ms, before_ms),
             DraftGcEffect::ReportError(e) => web_sys::console::warn_1(&format!("opencode-storage: blob sweep failed: {e}").into()),
@@ -692,9 +609,7 @@ fn collect(web: &Rc<RefCell<Web>>, attempt: rune_core::machine::Attempt, at_ms: 
                 .collect();
             (stale, oldest)
         };
-        for id in &stale {
-            put(&web, "blobs", id, None, None);
-        }
+        for id in &stale { put(&web, "blobs", id, None, None); }
         web.borrow_mut().touched.retain(|_, t| *t >= at_ms - BLOB_GRACE_MS);
         gc_event(&web, DraftGcEvent::CollectSucceeded { attempt, at_ms, oldest_orphan_ms: oldest });
     });
@@ -706,25 +621,15 @@ pub struct StorageConfig(());
 impl StorageConfig {
     /// The app's storage ([`crate::AppStorage`]): in the browser, its own stores; the folders
     /// and the import mean nothing here.
-    pub fn app(_app: crate::AppStorage) -> Option<StorageConfig> {
-        Some(StorageConfig(()))
-    }
-
+    pub fn app(_app: crate::AppStorage) -> Option<StorageConfig> { Some(StorageConfig(())) }
     /// The native open's packet hook: here the packet is ready at once.
-    pub fn on_packet(self, _sent: fn()) -> StorageConfig {
-        self
-    }
-
+    pub fn on_packet(self, _sent: fn()) -> StorageConfig { self }
     /// The native open's wait for the single-instance claim: one tab, nothing to wait for.
-    pub fn after_claim(self) -> StorageConfig {
-        self
-    }
+    pub fn after_claim(self) -> StorageConfig { self }
 
     /// The native open's early cache read; the browser keeps no cache rows yet, so nothing is
     /// offered.
-    pub fn early_cache(self, _key: &'static str, _version: i64, _offer: impl FnOnce(&[u8]) + Send + 'static) -> StorageConfig {
-        self
-    }
+    pub fn early_cache(self, _key: &'static str, _version: i64, _offer: impl FnOnce(&[u8]) + Send + 'static) -> StorageConfig { self }
 }
 
 /// The open, as the native backend stages it: here it's done at once (the state is read from
@@ -735,14 +640,8 @@ pub struct Opening {
 }
 
 impl Opening {
-    pub fn boot(&self) -> crate::BootPacket {
-        self.boot.clone()
-    }
-
-    pub fn try_storage(&mut self) -> Option<(Storage, BootReport)> {
-        self.ready.take()
-    }
-
+    pub fn boot(&self) -> crate::BootPacket { self.boot.clone() }
+    pub fn try_storage(&mut self) -> Option<(Storage, BootReport)> { self.ready.take() }
     pub fn proceed(&self) {}
 
     pub fn storage(mut self) -> (Storage, BootReport) {
@@ -760,6 +659,4 @@ impl Storage {
 }
 
 /// Desktop's databases aren't reachable from a browser.
-pub fn desktop_recent_tabs(_dirs: &[std::path::PathBuf]) -> Option<(serde_json::Value, serde_json::Value)> {
-    None
-}
+pub fn desktop_recent_tabs(_dirs: &[std::path::PathBuf]) -> Option<(serde_json::Value, serde_json::Value)> { None }

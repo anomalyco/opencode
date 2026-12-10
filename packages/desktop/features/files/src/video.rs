@@ -28,20 +28,13 @@ pub use opencode_kit::path::is_video;
 /// Open-codec web video containers (`.webm`, `.ogv`) that the embedded Chromium browser can
 /// decode natively (VP8/VP9/AV1, Opus/Vorbis/Theora) even when the OS native player cannot.
 pub fn is_open_web_video(path: &str) -> bool {
-    opencode_kit::path::basename(path)
-        .rsplit_once('.')
-        .is_some_and(|(stem, ext)| {
-            !stem.is_empty() && (ext.eq_ignore_ascii_case("webm") || ext.eq_ignore_ascii_case("ogv"))
-        })
+    let open_ext = |ext: &str| ext.eq_ignore_ascii_case("webm") || ext.eq_ignore_ascii_case("ogv");
+    opencode_kit::path::basename(path).rsplit_once('.').is_some_and(|(stem, ext)| !stem.is_empty() && open_ext(ext))
 }
 
 fn lowercase_ext(path: &str) -> String {
     let ext = opencode_kit::path::basename(path).rsplit('.').next().unwrap_or("");
-    if ext.bytes().any(|b| b.is_ascii_uppercase()) {
-        ext.to_ascii_lowercase()
-    } else {
-        ext.to_owned()
-    }
+    if ext.bytes().any(|b| b.is_ascii_uppercase()) { ext.to_ascii_lowercase() } else { ext.to_owned() }
 }
 
 /// Builds the `/api/fs/read/...` path and lowercase file extension for downloading remote media
@@ -63,11 +56,7 @@ pub fn remote_read_request(directory: &str, path: &str) -> (String, String) {
         (directory, path)
     };
     let normalized = rel.replace('\\', "/");
-    let req = format!(
-        "/api/fs/read/{}?location%5Bdirectory%5D={}",
-        encode_fs_path(&normalized),
-        percent_encode(directory)
-    );
+    let req = format!("/api/fs/read/{}?location%5Bdirectory%5D={}", encode_fs_path(&normalized), percent_encode(directory));
     (req, lowercase_ext(rel))
 }
 
@@ -119,44 +108,25 @@ type AuthVideoDone = (String, String, u64, Result<AuthVideoSource, String>);
 /// Lifecycle of one authenticated remote video download.
 #[cfg(not(target_arch = "wasm32"))]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum AuthVideoState {
-    Loading { attempt: u64 },
-    Failed,
-}
+enum AuthVideoState { Loading { attempt: u64 }, Failed }
 
 #[cfg(not(target_arch = "wasm32"))]
 #[derive(Clone, Copy, Debug)]
-enum AuthVideoEvent {
-    Start,
-    SpawnFailed { attempt: u64 },
-    Landed { attempt: u64, ok: bool },
-    Clear,
-}
+enum AuthVideoEvent { Start, SpawnFailed { attempt: u64 }, Landed { attempt: u64, ok: bool }, Clear }
 
 #[cfg(not(target_arch = "wasm32"))]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum AuthVideoEffect {
-    None,
-    Spawn { attempt: u64 },
-    Install,
-    FallbackRead,
-}
+enum AuthVideoEffect { None, Spawn { attempt: u64 }, Install, FallbackRead }
 
 #[cfg(not(target_arch = "wasm32"))]
-fn step_auth_video(
-    state: Option<AuthVideoState>,
-    event: AuthVideoEvent,
-    next: u64,
-) -> (Option<AuthVideoState>, AuthVideoEffect) {
+fn step_auth_video(state: Option<AuthVideoState>, event: AuthVideoEvent, next: u64) -> (Option<AuthVideoState>, AuthVideoEffect) {
     match (state, event) {
         (None, AuthVideoEvent::Start) => (Some(AuthVideoState::Loading { attempt: next }), AuthVideoEffect::Spawn { attempt: next }),
         (
             Some(AuthVideoState::Loading { attempt }),
             AuthVideoEvent::SpawnFailed { attempt: a } | AuthVideoEvent::Landed { attempt: a, ok: false },
         ) if attempt == a => (Some(AuthVideoState::Failed), AuthVideoEffect::FallbackRead),
-        (Some(AuthVideoState::Loading { attempt }), AuthVideoEvent::Landed { attempt: a, ok: true }) if attempt == a => {
-            (None, AuthVideoEffect::Install)
-        }
+        (Some(AuthVideoState::Loading { attempt }), AuthVideoEvent::Landed { attempt: a, ok: true }) if attempt == a => (None, AuthVideoEffect::Install),
         (_, AuthVideoEvent::Clear) => (None, AuthVideoEffect::None),
         (state, _) => (state, AuthVideoEffect::None),
     }
@@ -182,42 +152,24 @@ impl Default for AuthVideoDownloads {
 
 #[cfg(not(target_arch = "wasm32"))]
 impl AuthVideoDownloads {
-    pub(crate) fn has_loading(&self) -> bool {
-        self.states.values().any(|s| matches!(s, AuthVideoState::Loading { .. }))
-    }
+    pub(crate) fn has_loading(&self) -> bool { self.states.values().any(|s| matches!(s, AuthVideoState::Loading { .. })) }
 
     fn step(&mut self, sid: &str, path: &str, event: AuthVideoEvent) -> AuthVideoEffect {
         let key = (sid.to_owned(), path.to_owned());
         let (next_state, effect) = step_auth_video(self.states.get(&key).copied(), event, self.next + 1);
-        if matches!(effect, AuthVideoEffect::Spawn { .. }) {
-            self.next += 1;
-        }
-        match next_state {
-            Some(s) => { self.states.insert(key, s); }
-            None => { self.states.remove(&key); }
-        }
+        if matches!(effect, AuthVideoEffect::Spawn { .. }) { self.next += 1; }
+        if let Some(s) = next_state { self.states.insert(key, s); } else { self.states.remove(&key); }
         effect
     }
 
     /// Starts downloading an authenticated remote video if not already loading or failed.
     /// Returns `true` if a download is running (newly started or already in flight), or `false`
     /// if spawning failed or the video already failed and should fall back to `read_file`.
-    pub(crate) fn start(
-        &mut self,
-        server: &opencode_kit::client::Server,
-        directory: &str,
-        sid: &str,
-        path: &str,
-        waker: Option<rune::Waker>,
-    ) -> bool {
-        let attempt = match self.step(sid, path, AuthVideoEvent::Start) {
-            AuthVideoEffect::Spawn { attempt } => attempt,
-            _ => return self.is_loading(sid, path),
-        };
+    pub(crate) fn start(&mut self, server: &opencode_kit::client::Server, directory: &str, sid: &str, path: &str, waker: Option<rune::Waker>) -> bool {
+        let AuthVideoEffect::Spawn { attempt } = self.step(sid, path, AuthVideoEvent::Start) else { return self.is_loading(sid, path) };
         let srv = server.clone();
         let (req, ext) = remote_read_request(directory, path);
-        let sid_owned = sid.to_owned();
-        let path_owned = path.to_owned();
+        let (sid_owned, path_owned) = (sid.to_owned(), path.to_owned());
         let is_machine = crate::data::is_machine_file(path);
         let tx = self.tx.clone();
         if std::thread::Builder::new()
@@ -231,22 +183,16 @@ impl AuthVideoDownloads {
                 {
                     let expires_in = ticket.expires.map(|ms| {
                         let margin_ms = ms.saturating_sub(TICKET_REFRESH_MARGIN_MS);
-                        let now_ms = server_now_ms.unwrap_or_else(|| {
-                            std::time::SystemTime::now()
-                                .duration_since(std::time::UNIX_EPOCH)
-                                .ok()
-                                .map_or(0, |d| d.as_millis() as u64)
-                        });
+                        let since_epoch = || std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).ok();
+                        let now_ms = server_now_ms.unwrap_or_else(|| since_epoch().map_or(0, |d| d.as_millis() as u64));
                         std::time::Duration::from_millis(margin_ms.saturating_sub(now_ms))
                     });
                     Ok(AuthVideoSource::Stream { url: ticket.url, expires_in })
                 } else {
                     srv.download_media_temp(&req, &ext).map(AuthVideoSource::Temp)
                 };
-                let _ = tx.send((sid_owned, path_owned, attempt, res));
-                if let Some(w) = waker {
-                    w();
-                }
+                tx.send((sid_owned, path_owned, attempt, res)).ok();
+                if let Some(w) = waker { w(); }
             })
             .is_err()
         {
@@ -260,22 +206,15 @@ impl AuthVideoDownloads {
         self.states.iter().find_map(|((s, p), &st)| (s == sid && p == path).then_some(st))
     }
 
-    pub(crate) fn is_loading(&self, sid: &str, path: &str) -> bool {
-        matches!(self.state_of(sid, path), Some(AuthVideoState::Loading { .. }))
-    }
-
-    pub(crate) fn has_failed(&self, sid: &str, path: &str) -> bool {
-        self.state_of(sid, path) == Some(AuthVideoState::Failed)
-    }
+    pub(crate) fn is_loading(&self, sid: &str, path: &str) -> bool { matches!(self.state_of(sid, path), Some(AuthVideoState::Loading { .. })) }
+    pub(crate) fn has_failed(&self, sid: &str, path: &str) -> bool { self.state_of(sid, path) == Some(AuthVideoState::Failed) }
 
     pub(crate) fn clear(&mut self, sid: &str, path: &str) { self.step(sid, path, AuthVideoEvent::Clear); }
     pub(crate) fn forget_session(&mut self, sid: &str) { self.states.retain(|(s, _), _| s != sid); }
     /// Lock-free poll of completed downloads (`&self`), so `video::poll` never bumps `FILES`
     /// while downloads are in flight and always drops temp files for closed tabs/sessions.
     pub(crate) fn take(&self) -> Option<AuthVideoDone> { self.rx.try_recv().ok() }
-    fn land(&mut self, sid: &str, path: &str, attempt: u64, ok: bool) -> AuthVideoEffect {
-        self.step(sid, path, AuthVideoEvent::Landed { attempt, ok })
-    }
+    fn land(&mut self, sid: &str, path: &str, attempt: u64, ok: bool) -> AuthVideoEffect { self.step(sid, path, AuthVideoEvent::Landed { attempt, ok }) }
 }
 
 /// How often a playing clip's time and timeline move: Chromium's `timeupdate`.
@@ -292,16 +231,10 @@ enum TimeUpdate {
 }
 
 #[derive(Clone, Copy, Debug)]
-enum TimeUpdateEvent {
-    Active { now: f64 },
-    Inactive,
-}
+enum TimeUpdateEvent { Active { now: f64 }, Inactive }
 
 #[derive(Clone, Copy, Debug, Default)]
-struct TimeUpdateEffect {
-    wake_at: Option<f64>,
-    redraw: bool,
-}
+struct TimeUpdateEffect { wake_at: Option<f64>, redraw: bool }
 
 fn step_time_update(state: &mut TimeUpdate, event: TimeUpdateEvent) -> TimeUpdateEffect {
     match (*state, event) {
@@ -315,9 +248,7 @@ fn step_time_update(state: &mut TimeUpdate, event: TimeUpdateEvent) -> TimeUpdat
             *state = TimeUpdate::Scheduled { due: next };
             TimeUpdateEffect { wake_at: Some(next), redraw: true }
         }
-        (TimeUpdate::Scheduled { due }, TimeUpdateEvent::Active { .. }) => {
-            TimeUpdateEffect { wake_at: Some(due), redraw: false }
-        }
+        (TimeUpdate::Scheduled { due }, TimeUpdateEvent::Active { .. }) => TimeUpdateEffect { wake_at: Some(due), redraw: false },
         (_, TimeUpdateEvent::Inactive) => {
             *state = TimeUpdate::Idle;
             TimeUpdateEffect::default()
@@ -369,9 +300,7 @@ impl FileVideo {
     pub fn new(source: &str, waker: Option<rune::Waker>) -> FileVideo {
         let player = Player::new(source.into());
         player.set_muted(false);
-        if let Some(waker) = waker {
-            player.set_waker(waker);
-        }
+        if let Some(waker) = waker { player.set_waker(waker); }
         player.preload();
         FileVideo {
             player,
@@ -437,10 +366,7 @@ impl FileVideo {
     fn presentation(&self) -> Presentation {
         let p = &self.player;
         let shown = self.controls_shown();
-        let scrub_bits = match self.scrub.get() {
-            Scrub::Idle => None,
-            Scrub::Dragging { preview, .. } => Some(preview.at().to_bits()),
-        };
+        let scrub_bits = match self.scrub.get() { Scrub::Idle => None, Scrub::Dragging { preview, .. } => Some(preview.at().to_bits()) };
         Presentation {
             state: std::mem::discriminant(&p.state()),
             loading: self.is_loading(),
@@ -457,9 +383,7 @@ impl FileVideo {
 
     /// Hashes only visible video presentation state (excluding idle-timer deadlines and hidden
     /// playback timestamps) so pointer moves and hidden playback don't rebuild the panel.
-    pub fn version_hash(&self, h: &mut impl Hasher) {
-        self.presentation().hash(h);
-    }
+    pub fn version_hash(&self, h: &mut impl Hasher) { self.presentation().hash(h); }
 
     fn presentation_changed(&self) -> bool {
         let next = self.presentation();
@@ -470,25 +394,17 @@ impl FileVideo {
         let mut state = self.overlay.get();
         let was_shown = state.shown();
         let was_loading = state == Overlay::Loading;
-        if let Some(Effect::WakeAt(due)) = step(&mut state, event) {
-            tx.wake_at(due);
-        }
+        if let Some(Effect::WakeAt(due)) = step(&mut state, event) { tx.wake_at(due); }
         self.overlay.set(state);
         was_shown != state.shown() || was_loading != (state == Overlay::Loading)
     }
 
     fn sync_time_update(&self, now: f64, tx: &mut Tx) -> bool {
         let mut state = self.time_update.get();
-        let event = if self.player.is_playing() && self.controls_shown() {
-            TimeUpdateEvent::Active { now }
-        } else {
-            TimeUpdateEvent::Inactive
-        };
+        let event = if self.player.is_playing() && self.controls_shown() { TimeUpdateEvent::Active { now } } else { TimeUpdateEvent::Inactive };
         let eff = step_time_update(&mut state, event);
         self.time_update.set(state);
-        if let Some(due) = eff.wake_at {
-            tx.wake_at(due);
-        }
+        if let Some(due) = eff.wake_at { tx.wake_at(due); }
         eff.redraw
     }
 
@@ -497,25 +413,16 @@ impl FileVideo {
         if matches!(scrub, Scrub::Dragging { preview: PreviewSeek::Pending(_), .. }) {
             let effects = step_scrub(&mut scrub, ScrubEvent::Frame);
             self.scrub.set(scrub);
-            if let Some(to) = effects.seek {
-                self.player.seek(to);
-            }
+            if let Some(to) = effects.seek { self.player.seek(to); }
         }
     }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
-pub enum PreviewSeek {
-    Sent(f64),
-    Pending(f64),
-}
+pub enum PreviewSeek { Sent(f64), Pending(f64) }
 
 impl PreviewSeek {
-    pub fn at(self) -> f64 {
-        match self {
-            Self::Sent(t) | Self::Pending(t) => t,
-        }
-    }
+    pub fn at(self) -> f64 { match self { Self::Sent(t) | Self::Pending(t) => t } }
 }
 
 /// The timeline's drag (Chromium's range input): where it points, where it started (for cancel),
@@ -536,11 +443,7 @@ enum ScrubEvent {
 }
 
 #[derive(Clone, Copy, Debug, Default)]
-struct ScrubEffects {
-    pause: bool,
-    play: bool,
-    seek: Option<f64>,
-}
+struct ScrubEffects { pause: bool, play: bool, seek: Option<f64> }
 
 fn step_scrub(state: &mut Scrub, event: ScrubEvent) -> ScrubEffects {
     match (*state, event) {
@@ -614,9 +517,7 @@ pub fn poll(host: &mut dyn FilesHost, tx: &mut Tx) -> bool {
         }
     }
     if host.files().sessions.values().all(|ws| ws.videos.is_empty()) {
-        if loaded_changed {
-            tx.animated();
-        }
+        if loaded_changed { tx.animated(); }
         return loaded_changed;
     }
     let now = tx.clock();
@@ -676,20 +577,14 @@ pub(crate) fn toggle_play(host: &mut dyn FilesHost, sid: &str, path: &str, tx: &
     true
 }
 
-pub(super) fn on_stage_press(host: &mut dyn FilesHost, sid: &str, path: &str, tx: &mut Tx) {
-    toggle_play(host, sid, path, tx);
-}
+pub(super) fn on_stage_press(host: &mut dyn FilesHost, sid: &str, path: &str, tx: &mut Tx) { toggle_play(host, sid, path, tx); }
 
 pub(super) fn on_stage_pointer_move(host: &mut dyn FilesHost, sid: &str, path: &str, tx: &mut Tx) {
     step_stage_overlay(host, sid, path, Event::Moved { now: tx.clock() }, tx);
 }
 
 pub(super) fn on_stage_hover_change(host: &mut dyn FilesHost, sid: &str, path: &str, inside: bool, tx: &mut Tx) {
-    if inside {
-        tx.live_only();
-    } else {
-        step_stage_overlay(host, sid, path, Event::Left, tx);
-    }
+    if inside { tx.live_only(); } else { step_stage_overlay(host, sid, path, Event::Left, tx); }
 }
 
 pub(super) fn on_button_press(host: &mut dyn FilesHost, sid: &str, path: &str, press: fn(&mut FileVideo), tx: &mut Tx) {

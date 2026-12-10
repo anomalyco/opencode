@@ -47,31 +47,21 @@ pub enum ErrorKind {
 impl Error {
     #[cold]
     #[inline(never)]
-    pub fn format(msg: impl Into<Box<str>>) -> Self {
-        Self(Box::new(ErrorKind::Format(msg.into())))
-    }
+    pub fn format(msg: impl Into<Box<str>>) -> Self { Self(Box::new(ErrorKind::Format(msg.into()))) }
 
     #[cold]
     #[inline(never)]
-    pub fn write(context: impl Into<Box<str>>, source: io::Error) -> Self {
-        Self(Box::new(ErrorKind::Write { context: context.into(), source }))
-    }
+    pub fn write(context: impl Into<Box<str>>, source: io::Error) -> Self { Self(Box::new(ErrorKind::Write { context: context.into(), source })) }
 
     #[cold]
     #[inline(never)]
-    pub fn memory(msg: impl Into<Box<str>>) -> Self {
-        Self(Box::new(ErrorKind::Memory(msg.into())))
-    }
+    pub fn memory(msg: impl Into<Box<str>>) -> Self { Self(Box::new(ErrorKind::Memory(msg.into()))) }
 
     #[inline]
-    pub fn kind(&self) -> &ErrorKind {
-        &self.0
-    }
+    pub fn kind(&self) -> &ErrorKind { &self.0 }
 
     #[inline]
-    pub fn into_kind(self) -> ErrorKind {
-        *self.0
-    }
+    pub fn into_kind(self) -> ErrorKind { *self.0 }
 }
 
 impl fmt::Display for Error {
@@ -175,9 +165,7 @@ pub fn unpack_reader_with<R: Read>(reader: R, dest: &Path, policy: Policy<'_>, h
 
 /// Unpacks a buffered `.tar.zst` stream into `dest` with typed errors and callbacks.
 pub fn unpack_with<R: BufRead>(reader: R, dest: &Path, policy: Policy<'_>, mut hooks: Hooks<'_>) -> Result<(), Error> {
-    if let Some(root) = policy.required_root
-        && !safe_component(root, policy.portable_names)
-    {
+    if let Some(root) = policy.required_root && !safe_component(root, policy.portable_names) {
         return Err(Error::format(format!("invalid required archive root: {root:?}")));
     }
     let dest_meta = std::fs::symlink_metadata(dest).map_err(|e| Error::write("could not inspect unpack dir", e))?;
@@ -186,8 +174,7 @@ pub fn unpack_with<R: BufRead>(reader: R, dest: &Path, policy: Policy<'_>, mut h
     }
     // Use `with_buffer` directly on `R: BufRead` to avoid double-buffering. Creating the decoder
     // performs no reads; failure indicates its zstd context could not be allocated.
-    let mut decoder = zstd::stream::read::Decoder::with_buffer(reader)
-        .map_err(|e| Error::memory(format!("could not initialize zstd decoder: {e}")))?;
+    let mut decoder = zstd::stream::read::Decoder::with_buffer(reader).map_err(|e| Error::memory(format!("could not initialize zstd decoder: {e}")))?;
     decoder.window_log_max(MAX_WINDOW_LOG).map_err(|e| Error::format(format!("could not configure zstd window: {e}")))?;
 
     let mut made_dirs = HashSet::from([dest.to_owned()]);
@@ -195,24 +182,16 @@ pub fn unpack_with<R: BufRead>(reader: R, dest: &Path, policy: Policy<'_>, mut h
     let mut buf = alloc_buf(policy.io_buf_bytes.max(512), "could not allocate unpack buffer")?;
     let mut header = [0u8; 512];
     let mut overrides = NextEntryOverrides::default();
-    let mut total_bytes: u64 = 0;
-    let mut entry_count: usize = 0;
-
+    let (mut total_bytes, mut entry_count) = (0u64, 0usize);
     loop {
-        if !read_header_block(&mut decoder, &mut header)? {
-            return Err(Error::format("archive ended before tar EOF marker"));
-        }
+        if !read_header_block(&mut decoder, &mut header)? { return Err(Error::format("archive ended before tar EOF marker")); }
         if header.iter().all(|&b| b == 0) {
-            if overrides.is_pending() {
-                return Err(Error::format("archive ended with dangling extended tar header"));
-            }
+            if overrides.is_pending() { return Err(Error::format("archive ended with dangling extended tar header")); }
             drain_trailing_zero_blocks(&mut decoder)?;
             break;
         }
         entry_count += 1;
-        if entry_count > policy.max_entries {
-            return Err(Error::format("archive exceeds maximum entry count"));
-        }
+        if entry_count > policy.max_entries { return Err(Error::format("archive exceeds maximum entry count")); }
         let raw = parse_raw_header(&header, policy.allow_extended_headers)?;
         if policy.allow_extended_headers && matches!(raw.typeflag, b'x' | b'g' | b'L' | b'K') {
             let data = read_bounded_bytes(&mut decoder, raw.size, MAX_EXTENDED_HEADER_BYTES)?;
@@ -226,31 +205,21 @@ pub fn unpack_with<R: BufRead>(reader: R, dest: &Path, policy: Policy<'_>, mut h
             }
             continue;
         }
-
         let ov = std::mem::take(&mut overrides);
         let size = ov.size.unwrap_or(raw.size);
         let raw_path = ov.path.unwrap_or(raw.path);
         let raw_link = ov.linkpath.unwrap_or(raw.linkpath);
-
         match raw.typeflag {
             b'5' => {
-                if size != 0 {
-                    return Err(Error::format("archive directory entry has non-zero size"));
-                }
+                if size != 0 { return Err(Error::format("archive directory entry has non-zero size")); }
                 if let Some(rel) = normalize_rel_path(&raw_path, true, policy)? {
                     make_dir(&dest.join(&rel), &mut made_dirs)?;
                 }
             }
             b'0' | 0 => {
-                if size > policy.max_entry_bytes {
-                    return Err(Error::format("archive file exceeds size limit"));
-                }
-                total_bytes = total_bytes
-                    .checked_add(size)
-                    .filter(|&t| t <= policy.max_total_bytes)
-                    .ok_or_else(|| Error::format("archive exceeds total unpacked size limit"))?;
-                let rel = normalize_rel_path(&raw_path, false, policy)?
-                    .ok_or_else(|| Error::format("archive contains empty file path"))?;
+                if size > policy.max_entry_bytes { return Err(Error::format("archive file exceeds size limit")); }
+                total_bytes = total_bytes.checked_add(size).filter(|&t| t <= policy.max_total_bytes).ok_or_else(|| Error::format("archive exceeds total unpacked size limit"))?;
+                let rel = normalize_rel_path(&raw_path, false, policy)?.ok_or_else(|| Error::format("archive contains empty file path"))?;
                 let path = dest.join(&rel);
                 let parent = path.parent().ok_or_else(|| Error::format("archive file has no parent directory"))?;
                 make_dir(parent, &mut made_dirs)?;
@@ -271,23 +240,16 @@ pub fn unpack_with<R: BufRead>(reader: R, dest: &Path, policy: Policy<'_>, mut h
                 }
                 out.flush().map_err(|e| Error::write(format!("could not flush {}", rel.display()), e))?;
                 drop(out);
-                if let Some(on_file) = hooks.on_file.as_deref_mut() {
-                    on_file(&path);
-                }
+                if let Some(on_file) = hooks.on_file.as_deref_mut() { on_file(&path); }
                 skip_padding(&mut decoder, size)?;
             }
             b'2' => {
-                if size != 0 {
-                    return Err(Error::format("archive symlink entry has non-zero size"));
-                }
+                if size != 0 { return Err(Error::format("archive symlink entry has non-zero size")); }
                 symlinks.extract(dest, &raw_path, &raw_link, policy, &mut made_dirs)?;
             }
-            other => {
-                return Err(Error::format(format!("archive contains unsupported tar entry type '{}'", char::from(other))));
-            }
+            other => return Err(Error::format(format!("archive contains unsupported tar entry type '{}'", char::from(other)))),
         }
     }
-
     symlinks.validate_chains(dest, policy.required_root)
 }
 
@@ -310,9 +272,7 @@ mod symlink_support {
         let cap = segments.iter().map(String::len).sum::<usize>() + segments.len().saturating_sub(1);
         let mut out = String::with_capacity(cap);
         for (i, seg) in segments.iter().enumerate() {
-            if i > 0 {
-                out.push('/');
-            }
+            if i > 0 { out.push('/'); }
             if seg.is_ascii() {
                 let start = out.len();
                 out.push_str(seg);
@@ -324,28 +284,16 @@ mod symlink_support {
         out
     }
 
-    pub(super) struct SymlinkTracker {
-        links: HashMap<String, (PathBuf, String)>,
-    }
+    pub(super) struct SymlinkTracker { links: HashMap<String, (PathBuf, String)> }
 
     impl SymlinkTracker {
-        pub(super) fn new() -> Self {
-            Self { links: HashMap::new() }
-        }
+        pub(super) fn new() -> Self { Self { links: HashMap::new() } }
 
-        pub(super) fn extract(
-            &mut self,
-            dest: &Path,
-            raw_path: &str,
-            raw_link: &str,
-            policy: Policy<'_>,
-            made_dirs: &mut HashSet<PathBuf>,
-        ) -> Result<(), Error> {
+        pub(super) fn extract(&mut self, dest: &Path, raw_path: &str, raw_link: &str, policy: Policy<'_>, made_dirs: &mut HashSet<PathBuf>) -> Result<(), Error> {
             if !policy.symlinks {
                 return Err(Error::format(format!("archive contains disallowed symlink entry: {raw_path}")));
             }
-            let rel = normalize_rel_path(raw_path, false, policy)?
-                .ok_or_else(|| Error::format("archive contains empty symlink path"))?;
+            let rel = normalize_rel_path(raw_path, false, policy)?.ok_or_else(|| Error::format("archive contains empty symlink path"))?;
             validate_single_symlink(&rel, raw_link, isize::from(policy.required_root.is_some()))?;
             let segments = path_segments(&rel);
             let key = folded_key(&segments);
@@ -367,55 +315,37 @@ mod symlink_support {
         /// OS-canonicalized targets on disk), rejecting cycles and multi-hop escapes on both
         /// case-sensitive and case-insensitive (APFS) filesystems.
         pub(super) fn validate_chains(&self, dest: &Path, required_root: Option<&str>) -> Result<(), Error> {
-            if self.links.is_empty() {
-                return Ok(());
-            }
+            if self.links.is_empty() { return Ok(()); }
             let canon_dest = std::fs::canonicalize(dest).map_err(|e| Error::write("could not canonicalize unpack root", e))?;
-            let confine_root = match required_root {
-                Some(root) => canon_dest.join(root),
-                None => canon_dest,
-            };
+            let confine_root = if let Some(root) = required_root { canon_dest.join(root) } else { canon_dest };
             for (start_rel, _) in self.links.values() {
+                let fail = |what: &str| Err(Error::format(format!("archive symlink {what}: {}", start_rel.display())));
                 let mut pending: VecDeque<String> = path_segments(start_rel).into();
                 let mut resolved: Vec<String> = Vec::new();
-                let mut hops: usize = 0;
-                let mut steps: usize = 0;
+                let (mut hops, mut steps) = (0usize, 0usize);
                 while let Some(seg) = pending.pop_front() {
                     steps += 1;
-                    if steps > MAX_CHAIN_STEPS {
-                        return Err(Error::format(format!("archive symlink chain exceeds step limit: {}", start_rel.display())));
-                    }
+                    if steps > MAX_CHAIN_STEPS { return fail("chain exceeds step limit"); }
                     match seg.as_str() {
                         "" | "." => continue,
                         ".." => {
-                            if resolved.pop().is_none() || (required_root.is_some() && resolved.is_empty()) {
-                                return Err(Error::format(format!("archive symlink chain escapes root: {}", start_rel.display())));
-                            }
+                            if resolved.pop().is_none() || (required_root.is_some() && resolved.is_empty()) { return fail("chain escapes root"); }
                             continue;
                         }
                         _ => resolved.push(seg),
                     }
-                    let key = folded_key(&resolved);
-                    if let Some((_, target)) = self.links.get(&key) {
+                    if let Some((_, target)) = self.links.get(&folded_key(&resolved)) {
                         hops += 1;
-                        if hops > MAX_SYMLINK_HOPS {
-                            return Err(Error::format(format!("archive symlink chain exceeds hop limit: {}", start_rel.display())));
-                        }
+                        if hops > MAX_SYMLINK_HOPS { return fail("chain exceeds hop limit"); }
                         resolved.pop();
-                        for part in target.split('/').rev() {
-                            pending.push_front(part.to_owned());
-                        }
+                        target.split('/').rev().for_each(|part| pending.push_front(part.to_owned()));
                     }
                 }
-                if let Some(root) = required_root
-                    && resolved.first().map(String::as_str) != Some(root)
-                {
-                    return Err(Error::format(format!("archive symlink chain escapes root: {}", start_rel.display())));
+                if let Some(root) = required_root && resolved.first().map(String::as_str) != Some(root) {
+                    return fail("chain escapes root");
                 }
-                if let Ok(canon_target) = std::fs::canonicalize(dest.join(start_rel))
-                    && !canon_target.starts_with(&confine_root)
-                {
-                    return Err(Error::format(format!("archive symlink escapes root on disk: {}", start_rel.display())));
+                if let Ok(canon_target) = std::fs::canonicalize(dest.join(start_rel)) && !canon_target.starts_with(&confine_root) {
+                    return fail("escapes root on disk");
                 }
             }
             Ok(())
@@ -458,40 +388,23 @@ mod symlink_support {
     pub(super) struct SymlinkTracker;
 
     impl SymlinkTracker {
-        pub(super) fn new() -> Self {
-            Self
-        }
+        pub(super) fn new() -> Self { Self }
 
-        pub(super) fn extract(
-            &mut self,
-            _dest: &Path,
-            raw_path: &str,
-            _raw_link: &str,
-            _policy: Policy<'_>,
-            _made_dirs: &mut HashSet<PathBuf>,
-        ) -> Result<(), Error> {
+        pub(super) fn extract(&mut self, _dest: &Path, raw_path: &str, _raw_link: &str, _policy: Policy<'_>, _made_dirs: &mut HashSet<PathBuf>) -> Result<(), Error> {
             Err(Error::format(format!("archive contains unsupported symlink entry: {raw_path}")))
         }
 
-        pub(super) fn validate_chains(&self, _dest: &Path, _required_root: Option<&str>) -> Result<(), Error> {
-            Ok(())
-        }
+        pub(super) fn validate_chains(&self, _dest: &Path, _required_root: Option<&str>) -> Result<(), Error> { Ok(()) }
     }
 }
 
 use symlink_support::SymlinkTracker;
 
 #[derive(Default)]
-struct NextEntryOverrides {
-    path: Option<String>,
-    linkpath: Option<String>,
-    size: Option<u64>,
-}
+struct NextEntryOverrides { path: Option<String>, linkpath: Option<String>, size: Option<u64> }
 
 impl NextEntryOverrides {
-    fn is_pending(&self) -> bool {
-        self.path.is_some() || self.linkpath.is_some() || self.size.is_some()
-    }
+    fn is_pending(&self) -> bool { self.path.is_some() || self.linkpath.is_some() || self.size.is_some() }
 }
 
 struct RawHeader {
@@ -504,15 +417,11 @@ struct RawHeader {
 }
 
 fn parse_raw_header(h: &[u8; 512], allow_extended: bool) -> Result<RawHeader, Error> {
-    if &h[257..262] != b"ustar" {
-        return Err(Error::format("archive is not a valid ustar tar stream"));
-    }
+    if &h[257..262] != b"ustar" { return Err(Error::format("archive is not a valid ustar tar stream")); }
     let stored_sum = parse_octal(&h[148..156], allow_extended).ok_or_else(|| Error::format("archive has malformed header checksum"))?;
     let sum_bytes = |slice: &[u8]| slice.iter().map(|&b| u64::from(b)).sum::<u64>();
     let computed_sum: u64 = sum_bytes(&h[..148]) + 8 * 32 + sum_bytes(&h[156..]);
-    if stored_sum != computed_sum {
-        return Err(Error::format("archive tar header checksum mismatch"));
-    }
+    if stored_sum != computed_sum { return Err(Error::format("archive tar header checksum mismatch")); }
     let mode_u64 = parse_octal(&h[100..108], allow_extended).ok_or_else(|| Error::format("archive has malformed file mode"))?;
     let mode = u32::try_from(mode_u64).map_err(|_| Error::format("archive mode out of range"))?;
     let size = if allow_extended { parse_size_field(&h[124..136]) } else { parse_octal(&h[124..136], false) }
@@ -533,23 +442,13 @@ fn parse_raw_header(h: &[u8; 512], allow_extended: bool) -> Result<RawHeader, Er
 fn parse_octal(bytes: &[u8], allow_empty: bool) -> Option<u64> {
     let end = bytes.iter().position(|&b| b == 0).unwrap_or(bytes.len());
     let s = std::str::from_utf8(&bytes[..end]).ok()?.trim();
-    if s.is_empty() {
-        allow_empty.then_some(0)
-    } else if s.starts_with('+') {
-        None
-    } else {
-        u64::from_str_radix(s, 8).ok()
-    }
+    if s.is_empty() { allow_empty.then_some(0) } else if s.starts_with('+') { None } else { u64::from_str_radix(s, 8).ok() }
 }
 
 /// Supports both standard ASCII octal sizes and GNU/POSIX base-256 positive sizes (high bit set).
 fn parse_size_field(bytes: &[u8]) -> Option<u64> {
-    if let Some((&first, tail)) = bytes.split_first()
-        && first & 0x80 != 0
-    {
-        if first & 0x40 != 0 {
-            return None;
-        }
+    if let Some((&first, tail)) = bytes.split_first() && first & 0x80 != 0 {
+        if first & 0x40 != 0 { return None; }
         let mut val = u64::from(first & 0x3f);
         for &b in tail {
             val = val.checked_mul(256)?.checked_add(u64::from(b))?;
@@ -563,9 +462,7 @@ fn parse_size_field(bytes: &[u8]) -> Option<u64> {
 fn parse_pax_records(data: &[u8], out: &mut NextEntryOverrides) -> Result<(), Error> {
     let mut rest = data;
     while !rest.is_empty() {
-        let Some(sp) = rest.iter().position(|&b| b == b' ') else {
-            return Err(Error::format("malformed PAX extended header"));
-        };
+        let Some(sp) = rest.iter().position(|&b| b == b' ') else { return Err(Error::format("malformed PAX extended header")) };
         let len_str = std::str::from_utf8(&rest[..sp]).map_err(|_| Error::format("malformed PAX record length"))?;
         let len: usize = len_str.parse().map_err(|_| Error::format("invalid PAX record length"))?;
         if len <= sp + 1 || len > rest.len() || rest[len - 1] != b'\n' {
@@ -622,12 +519,8 @@ fn normalize_rel_path(raw: &str, is_dir: bool, policy: Policy<'_>) -> Result<Opt
         return Ok(Some(rel));
     }
     let mut s = raw;
-    while let Some(stripped) = s.strip_prefix("./") {
-        s = stripped;
-    }
-    if is_dir {
-        s = s.trim_end_matches('/');
-    }
+    while let Some(stripped) = s.strip_prefix("./") { s = stripped; }
+    if is_dir { s = s.trim_end_matches('/'); }
     if s.is_empty() || s == "." {
         return if is_dir { Ok(None) } else { Err(Error::format(format!("archive contains unsafe path: {raw:?}"))) };
     }
@@ -657,21 +550,15 @@ fn safe_component(name: &str, portable: bool) -> bool {
 }
 
 fn make_dir(path: &Path, made_dirs: &mut HashSet<PathBuf>) -> Result<(), Error> {
-    if made_dirs.contains(path) {
-        return Ok(());
-    }
+    if made_dirs.contains(path) { return Ok(()); }
     let parent = path.parent().ok_or_else(|| Error::format("cannot create directory without parent"))?;
     make_dir(parent, made_dirs)?;
     let mut builder = DirBuilder::new();
     #[cfg(unix)]
     builder.mode(0o755);
-    match builder.recursive(false).create(path) {
-        Ok(()) => {
-            made_dirs.insert(path.to_owned());
-            Ok(())
-        }
-        Err(e) => Err(create_error(path, "directory", e)),
-    }
+    builder.recursive(false).create(path).map_err(|e| create_error(path, "directory", e))?;
+    made_dirs.insert(path.to_owned());
+    Ok(())
 }
 
 fn create_error(path: &Path, kind: &str, source: io::Error) -> Error {
@@ -718,9 +605,7 @@ fn alloc_buf(len: usize, msg: &str) -> Result<Vec<u8>, Error> {
 }
 
 fn read_bounded_bytes(r: &mut dyn Read, size: u64, limit: u64) -> Result<Vec<u8>, Error> {
-    if size > limit {
-        return Err(Error::format("archive extended header exceeds size limit"));
-    }
+    if size > limit { return Err(Error::format("archive extended header exceeds size limit")); }
     let mut data = alloc_buf(size as usize, "could not allocate extended header buffer")?;
     read_exact_zstd(r, &mut data)?;
     Ok(data)
@@ -728,9 +613,7 @@ fn read_bounded_bytes(r: &mut dyn Read, size: u64, limit: u64) -> Result<Vec<u8>
 
 fn skip_padding(r: &mut dyn Read, size: u64) -> Result<(), Error> {
     let pad = (512 - size % 512) % 512;
-    if pad == 0 {
-        return Ok(());
-    }
+    if pad == 0 { return Ok(()); }
     let mut discard = [0u8; 512];
     read_exact_zstd(r, &mut discard[..pad as usize])
 }
