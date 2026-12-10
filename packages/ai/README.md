@@ -1677,6 +1677,7 @@ await client.generate({ model, messages }, { webSocket: { session: "chat-123" } 
 // 2. A pool you create, configure and close
 const pool = WebSocket.pool({
   rotateAfter: 50 * 60_000,
+  closeIdleAfter: 10 * 60_000,
   fallback: "sticky",
   onEvent: (event) => console.log(event.type, event.session, event.attributes),
   onHandshake: ({ url, headers }) => ({ url, headers: { ...headers, "x-trace": "1" } }),
@@ -1698,7 +1699,7 @@ const custom = AI.make({
 })
 ```
 
-A pool keeps one socket per session and runs one call per session at a time. It replaces a socket before the next send once it reaches `rotateAfter` (55 minutes by default, under OpenAI's 60-minute limit) or when the handshake URL or headers change. A continuation lives on its socket: after a rotation, a rejected continuation or a provider error, the next call sends the full request on a new socket.
+A pool keeps one socket per session and runs one call per session at a time. It replaces a socket before the next send once it reaches `rotateAfter` (55 minutes by default, under OpenAI's 60-minute limit) or when the handshake URL or headers change. With `closeIdleAfter` set (off by default), a socket left unused between calls for that long closes, and the session's next call opens a new one. A continuation lives on its socket: after a rotation, an idle close, a rejected continuation or a provider error, the next call sends the full request on a new socket.
 
 When a socket fails to open, or doesn't open within `connectTimeout` (15 seconds), the call uses HTTP. With `fallback: "sticky"`, the default, the session then stays on HTTP until `pool.close(session)`, as it does after 5 consecutive calls lost to the socket or a frame over the server's size limit. `"request"` falls back for that call only, and `"never"` fails the call. A call that receives no frame for its `idleTimeout` fails; it defaults to the request's chunk timeout (`http.timeout.chunk`), else 30 minutes.
 
@@ -1706,7 +1707,7 @@ A call names its session and optionally its `idleTimeout`; the pool's settings c
 
 A channel is `{ send(frame), receive, close() }`: `receive` is an `AsyncIterable` of frames that ends or throws when the socket closes; a binary frame fails the call. Throw an `AIError` with a `TransportError` to choose how a failure is classified, such as a `1009` close code.
 
-In Effect, a pool is a scoped resource that calls read from context as `WebSocket.Service`. Hooks return Effects, and `connectTimeout`, `rotateAfter` and `idleTimeout` take a `Duration.Input` such as `"15 seconds"`; from `@opencode/ai` they are milliseconds.
+In Effect, a pool is a scoped resource that calls read from context as `WebSocket.Service`. Hooks return Effects, and `connectTimeout`, `rotateAfter`, `closeIdleAfter` and `idleTimeout` take a `Duration.Input` such as `"15 seconds"`; from `@opencode/ai` they are milliseconds.
 
 ```ts
 import { AI, ai, WebSocket } from "@opencode/ai/effect"
