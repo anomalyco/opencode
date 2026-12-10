@@ -319,7 +319,7 @@ pub(crate) fn tile<S: TimelineHost>(
         .label(words)
         .expanded(open)
         .on_press(crate::disclosure::set_in_row::<S>(key.clone(), false, fold_row.clone(), hold.clone(), 0.0));
-    let c = col().w_full().child(trigger);
+    let c = col().w_full().min_w(0.0).child(trigger);
     if !open && !shutting {
         return c;
     }
@@ -362,6 +362,7 @@ pub(crate) fn classic<S: TimelineHost>(
         return row()
             .key("notice")
             .w_full()
+            .min_w(0.0)
             .gap(8.0)
             .center_y()
             .min_h(16.0)
@@ -383,7 +384,6 @@ pub(crate) fn classic<S: TimelineHost>(
             .gap(8.0)
             .center_y()
             .min_h(16.0)
-            .self_start()
             .shrink()
             .min_w(0.0)
             .my(-4.0)
@@ -396,7 +396,10 @@ pub(crate) fn classic<S: TimelineHost>(
     .on_press(crate::disclosure::set_in_row::<S>(key.clone(), false, fold_row.clone(), hold.clone(), 0.0))
     .child(event_row::mark(p, m, &words))
     .children(kids);
-    let c = col().w_full().child(trigger);
+    // Bound `trigger` inside a full-width row rather than `self_start()` directly in `col()`:
+    // a non-stretched row inside a column sizes to its unwrapped `truncate_fade()` leaf's full
+    // min-content width instead of shrinking, overflowing past the timeline column.
+    let c = col().w_full().min_w(0.0).child(row().w_full().min_w(0.0).child(trigger));
     if !open && !shutting {
         return c;
     }

@@ -174,10 +174,11 @@ pub fn grouped_view<S: TimelineHost>(
             .child(count_el);
         words = words.child(failed_row);
     }
-    // `self_start`: its hover fill hugs its words rather than the timeline's width. One outer
-    // `animate_layout` layer propagates `RowLayout::Horizontal`, `SLIDE`, and `quiet_row` mount
-    // suppression down the trigger subtree without replay on mount or virtual recycling.
-    let mut trigger = row().key("trigger").h(28.0).gap(4.0).center_y().self_start().shrink().min_w(0.0).transition(rune::Transition::none()).child(words);
+    // Wrapped in `row().w_full()` below so its hover fill hugs short labels while still shrinking
+    // cleanly inside the timeline column when narrow (avoiding `self_start()` min-content overflow).
+    // One outer `animate_layout` layer propagates `RowLayout::Horizontal`, `SLIDE`, and `quiet_row`
+    // mount suppression down the trigger subtree without replay on mount or virtual recycling.
+    let mut trigger = row().key("trigger").h(28.0).gap(4.0).center_y().shrink().min_w(0.0).transition(rune::Transition::none()).child(words);
     if animate {
         trigger = trigger.animate_layout().animated_changes().motion(SLIDE);
     }
@@ -193,7 +194,7 @@ pub fn grouped_view<S: TimelineHost>(
             .child(if open || crate::style::hover_none() { a } else { a.group_opacity(0.0, 1.0) });
     }
     // The trigger is the row's own `trigger`, which a fold holds in place (`disclosure::toggle_group`).
-    let c = col().w_full().child(trigger);
+    let c = col().w_full().min_w(0.0).child(row().w_full().min_w(0.0).child(trigger));
     // Shutting, the list stays mounted under the row's clip while its height falls; its wrapper
     // is there open and shut alike, so the list never remounts on the way out.
     let shutting = crate::disclosure::is_shutting(s, key);
@@ -219,7 +220,7 @@ fn item<S: TimelineHost>(_s: &S, p: &Pal, _session: &str, k: usize, e: &Event) -
     let said = if e.failed { format!("{shell} {command}, {failed}") } else { format!("{shell} {command}") };
     let code_font = TOOL_CODE;
     let line = text(crate::tools::plain::one_line(&command)).key("title").dir(rune::Direction::Ltr).font(code_font).color(p.text).truncate_fade();
-    row().key(format!("item-{k}")).h(28.0).gap(6.0).center_y().shrink().min_w(0.0).role("group").label(said).help(command)
+    row().key(format!("item-{k}")).h(28.0).w_full().gap(6.0).center_y().shrink().min_w(0.0).role("group").label(said).help(command)
         .child(text(shell).key("name").font(UI).color(p.muted))
         .child(crate::style::align_baseline(readable(p, line).shrink().min_w(0.0), UI, code_font))
         .children(crate::tools::codemode::repeat_badge(p, e.count))
@@ -300,7 +301,7 @@ fn mark_with(p: &Pal, m: Mark, word: &str, animate: bool) -> El {
 /// An interactive event row's hover: a quiet fill that comes and goes at once, 6 past its words
 /// each side with a 4 radius, and the shared ring 2 outside it while the keyboard has it. No underline.
 pub(super) fn hoverable(p: &Pal, row: El) -> El {
-    row.ml(-6.0).px(6.0).radius(4.0).hover(p.hover).hover_group_focus()
+    row.ml(-6.0).mr(-6.0).px(6.0).radius(4.0).hover(p.hover).hover_group_focus()
         .hover_motion(INSTANT, INSTANT)
         .focus_default(p)
 }

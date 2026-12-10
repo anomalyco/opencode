@@ -240,6 +240,7 @@ fn row_line_raw(key: &'static str, slot_el: El, left: El, right: Option<El>) -> 
     let mut r = row()
         .key(key)
         .h(ROW_H)
+        .min_w(0.0)
         .gap(TILE_GAP)
         .center_y()
         .transition(Transition::none())
