@@ -11,4 +11,6 @@ export const popularProviders = [
   "google",
   "openrouter",
   "vercel",
+  "munito",
+  "munito-eu",
 ]
