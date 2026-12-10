@@ -6,6 +6,13 @@
 //! `wrk_[A-Za-z0-9_-]+`; the rest starts at a root as the server roots them (`/`, `~`, `~/`, and
 //! on a machine also a drive or `~\`) and never with two slashes (`//`, `\\`: URL-like or UNC).
 
+use std::borrow::Cow;
+
+#[inline]
+fn slash_cow(s: &str) -> Cow<'_, str> {
+    if s.as_bytes().contains(&b'\\') { Cow::Owned(s.replace('\\', "/")) } else { Cow::Borrowed(s) }
+}
+
 /// A machine path split at its machine.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct MachinePath<'a> {
@@ -37,7 +44,7 @@ pub fn is_machine_path(value: &str) -> bool {
 /// (`win:C:/Users/kit/a.png`), any other as written. `None` when it's no machine path.
 pub fn canonical(value: &str) -> Option<String> {
     let p = parse(value)?;
-    let path = if drive(p.path) || p.path.starts_with("~\\") { p.path.replace('\\', "/") } else { p.path.to_owned() };
+    let path = if drive(p.path) || p.path.starts_with("~\\") { slash_cow(p.path) } else { Cow::Borrowed(p.path) };
     Some(format!("{}:{path}", p.machine))
 }
 
@@ -90,11 +97,8 @@ pub fn split_file(input: &str) -> Option<MachineFile<'_>> {
         trimmed.rfind('/')
     }?;
     let parent = &trimmed[..=separator];
-    let directory = if windows {
-        format!("{}:{}", parsed.machine, parent.replace('\\', "/"))
-    } else {
-        format!("{}:{parent}", parsed.machine)
-    };
+    let parent_norm = if windows { slash_cow(parent) } else { Cow::Borrowed(parent) };
+    let directory = format!("{}:{parent_norm}", parsed.machine);
     Some(MachineFile { directory, name: &trimmed[separator + 1..], windows })
 }
 

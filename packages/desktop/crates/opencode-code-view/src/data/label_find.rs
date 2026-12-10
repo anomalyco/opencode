@@ -85,7 +85,7 @@ pub type TableFind = LabelFind<Arc<Table>>;
 pub enum LabelFind<D> {
     #[default]
     Closed,
-    Showing { doc: D, nav: DocFind, hits: Rc<Vec<SlabMatch>> },
+    Showing { doc: D, nav: DocFind, hits: Rc<[SlabMatch]> },
 }
 
 impl<D: Document + 'static> LabelFind<D> {
@@ -100,13 +100,13 @@ impl<D: Document + 'static> LabelFind<D> {
         if replaced {
             let mut nav = DocFind::default();
             nav.step(DocFindEvent::Open);
-            *self = Self::Showing { doc: doc.clone(), nav, hits: Default::default() };
+            *self = Self::Showing { doc: doc.clone(), nav, hits: Rc::from([]) };
         }
         let Self::Showing { nav, hits, .. } = self else { return false };
         if !nav.step(DocFindEvent::Query(query)) {
             return replaced;
         }
-        *hits = Rc::new(doc.scan(query));
+        *hits = Rc::from(doc.scan(query));
         true
     }
 
@@ -132,7 +132,7 @@ impl<D: Document + 'static> LabelFind<D> {
 
     pub fn painter(&self, p: &Pal) -> impl Fn(&D, D::Key) -> Vec<TextHighlight> + 'static {
         let snapshot = match self {
-            Self::Showing { doc, nav, hits } => Some((doc.clone(), nav.active(), hits.clone())),
+            Self::Showing { doc, nav, hits } => Some((doc.clone(), nav.active(), Rc::clone(hits))),
             Self::Closed => None,
         };
         let pal = *p;

@@ -41,10 +41,10 @@ pub(crate) fn inbox(s: &App, p: &Pal, inset: (f32, f32)) -> El {
     let n = items.len();
     // The last group's own 10 of padding under it, then the list's 4.
     let pb = if matches!(items.last(), Some(Line::Card { .. } | Line::Draft { .. } | Line::More | Line::Toggle(_))) { 14.0 } else { 4.0 };
-    let version = (order.generation, ui, drafts.as_slice().to_vec());
-    let (keys, built, pal) = (items.clone(), items.clone(), *p);
+    let version = (order.generation, ui, drafts.to_vec());
+    let (keys, built, pal) = (Rc::clone(&items), items, *p);
     let (key_order, built_order) = (order.clone(), order.clone());
-    let (key_drafts, built_drafts) = (drafts.clone(), drafts.clone());
+    let (key_drafts, built_drafts) = (Rc::clone(&drafts), drafts);
     let built_epoch = epoch.clone();
     let list = col()
         .key("content")
@@ -193,8 +193,8 @@ fn epoch(items: &[Line], order: &Order) -> String {
 struct InboxSnapshot {
     order: Rc<Order>,
     ui: InboxUi,
-    drafts: Rc<Vec<String>>,
-    items: Rc<Vec<Line>>,
+    drafts: Rc<[String]>,
+    items: Rc<[Line]>,
     epoch: String,
 }
 
@@ -202,8 +202,8 @@ impl InboxSnapshot {
     fn of(s: &App) -> Self {
         let order = s.inbox_order();
         let ui = s.kernel.slots.get(&crate::restore::RESTORE).inbox;
-        let drafts = Rc::new(draft_ids(s));
-        let items = Rc::new(items(&order, ui, drafts.len()));
+        let drafts: Rc<[String]> = Rc::from(draft_ids(s));
+        let items: Rc<[Line]> = Rc::from(items(&order, ui, drafts.len()));
         let epoch = epoch(&items, &order);
         Self { order, ui, drafts, items, epoch }
     }

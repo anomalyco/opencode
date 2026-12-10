@@ -191,8 +191,7 @@ fn strip(s: &App, p: &Pal, key: &str, orientation: TabOrientation, viewport: Opt
     let current = if s.settings_open() { None } else { s.current_tab() };
     let vertical = orientation == TabOrientation::Vertical;
     let tabs: Vec<&crate::tabs::Tab> = indices.iter().filter_map(|&i| s.tabs.get(i)).collect();
-    let uids: Vec<String> = tabs.iter().map(|t| t.uid()).collect();
-    let nav_ids: std::rc::Rc<Vec<String>> = std::rc::Rc::new(uids.clone());
+    let nav_ids: std::rc::Rc<[String]> = tabs.iter().map(|t| t.uid()).collect();
     // Keep the enclosing region subscribed to async project-icon loads even when every tab's
     // per-tab avatar memo hits.
     let _ = &*s.appearance_state.icons;
@@ -203,7 +202,7 @@ fn strip(s: &App, p: &Pal, key: &str, orientation: TabOrientation, viewport: Opt
     let previewed = banded.then(|| s.previewed_tab()).flatten();
     let slots = tabs
         .iter()
-        .zip(&uids)
+        .zip(nav_ids.iter())
         .map(|(t, uid)| {
             let keep = banded && {
                 let target = target(s, t);
@@ -212,11 +211,10 @@ fn strip(s: &App, p: &Pal, key: &str, orientation: TabOrientation, viewport: Opt
             TabSlot { id: uid.as_str().into(), pinned: false, two_line: false, keep }
         })
         .collect();
-    let (built_tabs, built_uids) = (tabs.clone(), uids.clone());
-    let active_index = current.as_deref().and_then(|cur| built_uids.iter().position(|u| u == cur));
+    let active_index = current.as_deref().and_then(|cur| nav_ids.iter().position(|u| u == cur));
     let show_hints = crate::tab_hints::shown(s);
     let nav_order = s.nav_order();
-    let shortcuts: Vec<Option<usize>> = built_uids
+    let shortcuts: Vec<Option<usize>> = nav_ids
         .iter()
         .map(|uid| nav_order.iter().take(9).position(|u| u == uid).map(|i| i + 1))
         .collect();
@@ -248,6 +246,7 @@ fn strip(s: &App, p: &Pal, key: &str, orientation: TabOrientation, viewport: Opt
         sel_on,
         sel_mod,
     };
+    let nav_ids_for_tabs = std::rc::Rc::clone(&nav_ids);
     let mut strip = TabStrip::new(key, orientation)
         .words(tab_words())
         .lazy_tabs(slots, move |index| {
@@ -258,10 +257,10 @@ fn strip(s: &App, p: &Pal, key: &str, orientation: TabOrientation, viewport: Opt
                 s,
                 p,
                 key,
-                built_tabs[index],
-                built_uids[index].clone(),
+                tabs[index],
+                nav_ids_for_tabs[index].clone(),
                 index,
-                nav_ids.clone(),
+                std::rc::Rc::clone(&nav_ids_for_tabs),
                 hide_avatars || bare.get(index).copied().unwrap_or(false),
                 label,
                 shortcuts[index],
@@ -402,7 +401,7 @@ fn item<'a>(
     t: &'a crate::tabs::Tab,
     uid: String,
     index: usize,
-    nav_ids: std::rc::Rc<Vec<String>>,
+    nav_ids: std::rc::Rc<[String]>,
     hide_avatar: bool,
     label: Option<String>,
     shortcut: Option<usize>,

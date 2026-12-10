@@ -30,7 +30,7 @@ pub(super) type ParentsMap = HashMap<Arc<str>, (usize, Option<Box<str>>)>;
 #[derive(Clone)]
 pub(super) struct KnownParents {
     base: Arc<ParentsMap>,
-    overlay: Option<Arc<Vec<(Arc<str>, Option<Box<str>>)>>>,
+    overlay: Option<Arc<[(Arc<str>, Option<Box<str>>)]>>,
     /// False in the common append-only case (no session re-parented), letting `diff` skip scanning
     /// `overlay` for every unchanged `base` entry.
     has_base_override: bool,
@@ -173,12 +173,10 @@ pub(super) fn resolve(
             Diff::Unchanged => (prev, false),
             Diff::Overlay { has_base_override } => {
                 let overlay = (!pending.is_empty()).then(|| {
-                    Arc::new(
-                        pending
-                            .iter()
-                            .map(|&i| (sessions[i].id.clone_arc(), sessions[i].parent.clone()))
-                            .collect(),
-                    )
+                    pending
+                        .iter()
+                        .map(|&i| (sessions[i].id.clone_arc(), sessions[i].parent.clone()))
+                        .collect::<Arc<[_]>>()
                 });
                 (KnownParents { base: Arc::clone(&prev.base), overlay, has_base_override }, true)
             }
@@ -225,7 +223,7 @@ fn diff(cached: &KnownParents, sessions: &[SessionInfo], seen: &mut Vec<u64>, pe
     seen[..words].fill(0);
     pending.clear();
 
-    let prev_ov = cached.overlay.as_deref().map_or(&[][..], Vec::as_slice);
+    let prev_ov = cached.overlay.as_deref().unwrap_or(&[]);
     let mut seen_ov: u64 = 0;
     let mut seen_base = 0usize;
     let mut overlay_changed = false;

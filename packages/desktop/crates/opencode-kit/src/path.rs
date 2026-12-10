@@ -94,15 +94,23 @@ pub fn tilde(path: &str, home: &str) -> String {
 /// `global-sync/bootstrap.ts:76-83`): `/Users/<you>`, `/home/<you>`, `/root` or
 /// `C:\Users\<you>`, in `dir`'s own separators; empty when it's in none.
 pub fn infer_home(dir: &str) -> String {
-    let path = dir.replace('\\', "/");
-    let parts: Vec<&str> = path.split('/').collect();
-    let home = match parts.as_slice() {
-        ["", "root", ..] => "/root".to_owned(),
-        ["", top @ ("Users" | "home"), you, ..] if !you.is_empty() => format!("/{top}/{you}"),
-        [drive, "Users", you, ..] if drive.len() == 2 && drive.ends_with(':') && drive.as_bytes()[0].is_ascii_alphabetic() && !you.is_empty() => format!("{drive}/Users/{you}"),
-        _ => return String::new(),
-    };
-    if dir.contains('\\') { home.replace('/', "\\") } else { home }
+    let mut parts = dir.split(SEPARATORS);
+    match (parts.next(), parts.next(), parts.next()) {
+        (Some(""), Some("root"), _) => {
+            if dir.as_bytes().contains(&b'\\') { "\\root".to_owned() } else { "/root".to_owned() }
+        }
+        (Some(""), Some(top @ ("Users" | "home")), Some(you)) if !you.is_empty() => {
+            let sep = if dir.as_bytes().contains(&b'\\') { '\\' } else { '/' };
+            format!("{sep}{top}{sep}{you}")
+        }
+        (Some(drive), Some("Users"), Some(you))
+            if drive.len() == 2 && drive.as_bytes()[1] == b':' && drive.as_bytes()[0].is_ascii_alphabetic() && !you.is_empty() =>
+        {
+            let sep = if dir.as_bytes().contains(&b'\\') { '\\' } else { '/' };
+            format!("{drive}{sep}Users{sep}{you}")
+        }
+        _ => String::new(),
+    }
 }
 
 /// Whether `path` starts at a root: `/`, `C:` or a UNC share.
@@ -144,15 +152,24 @@ pub fn absolute(directory: &str, path: &str) -> String {
 /// `encodeFilePath`: each segment percent-encoded as `encodeURIComponent` does, `/` kept, and
 /// a Windows drive rooted (`/C:/…`), for a `file://` URI.
 pub fn encode_path(path: &str) -> String {
-    let normalized = path.replace('\\', "/");
-    let drive = |s: &str| s.len() == 2 && s.as_bytes()[0].is_ascii_alphabetic() && s.as_bytes()[1] == b':';
-    let rooted = if normalized.get(..2).is_some_and(drive) { format!("/{normalized}") } else { normalized };
-    rooted
-        .split('/')
-        .enumerate()
-        .map(|(i, seg)| if i == 1 && drive(seg) { seg.to_owned() } else { crate::client::encode_component(seg) })
-        .collect::<Vec<String>>()
-        .join("/")
+    let is_drive = |s: &str| s.len() == 2 && s.as_bytes()[0].is_ascii_alphabetic() && s.as_bytes()[1] == b':';
+    let prepend_slash = path.get(..2).is_some_and(is_drive);
+    let mut out = String::with_capacity(path.len() + usize::from(prepend_slash));
+    if prepend_slash {
+        out.push('/');
+    }
+    let drive_idx = usize::from(!prepend_slash);
+    for (i, seg) in path.split(SEPARATORS).enumerate() {
+        if i > 0 {
+            out.push('/');
+        }
+        if i == drive_idx && is_drive(seg) {
+            out.push_str(seg);
+        } else {
+            out.push_str(&crate::client::encode_component(seg));
+        }
+    }
+    out
 }
 
 /// A Windows path: a drive (`C:`) or a UNC share (`\\server`).
