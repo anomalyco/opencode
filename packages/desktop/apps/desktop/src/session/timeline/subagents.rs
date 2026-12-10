@@ -17,7 +17,7 @@ use crate::{App, Source};
 pub(crate) static SHELLS: Slot<Shells> = Slot::new();
 /// Whole-second elapsed-time clock for the open activity panel, isolated from [`SHELLS`] so
 /// 1-second ticks dirty only the open activity overlay, never the timeline or capsule (`ours.md` §3.2).
-pub(crate) static ACTIVITY_CLOCK: Slot<i64> = Slot::new();
+pub(crate) static ACTIVITY_CLOCK: Slot<Option<i64>> = Slot::new();
 /// Per-server sessions whose latest live step failed or is waiting to retry over SSE, isolated
 /// from [`SHELLS`] so only the open activity panel subscribes to it.
 pub(crate) static SUBAGENT_FAILURES: Slot<SubagentFailures> = Slot::new();
@@ -152,6 +152,10 @@ impl SubagentsHost for App {
         Some(self.own_transcript_version(session))
     }
 
+    fn transcript_tools_version(&self, session: &str) -> Option<u64> {
+        Some(self.own_transcript_summary_version(session))
+    }
+
     fn transcript_changed_from(&self, session: &str, since: u64) -> Option<usize> {
         App::transcript_changed_from(self, session, since)
     }
@@ -213,6 +217,13 @@ impl SubagentsHost for App {
 
     fn is_shell_console_open(&self, call: &session_view::tools::Call<'_>) -> bool {
         session_view::tools::console_open(self, call)
+    }
+
+    fn shell_console_open_version(&self) -> Option<(u64, u64)> {
+        Some((
+            rune::Tracked::version(&self.timeline_fx.expanded),
+            rune::Tracked::version(&self.settings),
+        ))
     }
 
     fn knobs(&self) -> &Knobs {
@@ -281,12 +292,15 @@ impl SubagentsHost for App {
     }
 
     fn activity_clock_sec(&self) -> i64 {
-        let sec = *self.kernel.slots.get(&ACTIVITY_CLOCK);
-        if sec > 0 { sec } else { self.now_ms.div_euclid(1000) }
+        (*self.kernel.slots.get(&ACTIVITY_CLOCK)).unwrap_or_else(|| self.now_ms.div_euclid(1000))
+    }
+
+    fn stored_activity_clock_sec(&self) -> Option<i64> {
+        *self.kernel.slots.untracked(&ACTIVITY_CLOCK)
     }
 
     fn set_activity_clock_sec(&mut self, second: i64) {
-        *self.kernel.slots.get_mut(&ACTIVITY_CLOCK) = second;
+        *self.kernel.slots.get_mut(&ACTIVITY_CLOCK) = Some(second);
     }
 }
 
@@ -409,9 +423,7 @@ impl Feature<App> for SubagentsFeature {
             let stamp = poll_stamp(s);
             let prev = s.kernel.slots.untracked(&POLL_STAMP).0.get();
             let sh = s.kernel.slots.untracked(&SHELLS);
-            let quiet = prev == Some(stamp)
-                && sh.timers_quiet(*s.now_ms, now)
-                && !(sh.is_open() && sh.has_running_work());
+            let quiet = prev == Some(stamp) && sh.timers_quiet(*s.now_ms, now);
             if quiet {
                 return false;
             }

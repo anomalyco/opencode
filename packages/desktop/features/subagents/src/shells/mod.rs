@@ -9,10 +9,10 @@ mod capsule;
 pub mod follow;
 pub mod tail;
 pub mod view;
+mod wake;
 
 use std::cell::{Cell, RefCell};
 use std::collections::{BTreeMap, HashSet};
-use std::time::Duration;
 
 use opencode_kit::client::{JobEndpoint, Server};
 use opencode_kit::model::{Assistant, JobInfo, JobKind, JobListQuery, JobTracker, Message, Part, ToolStatus};
@@ -23,6 +23,7 @@ use crate::activity::{self, Activity, Effect, EndInfo, EndStatus, Event, Kind, T
 use crate::jobs;
 use crate::shells::follow::Followers;
 use crate::shells::tail::{Page, TailEffect, TailEvent};
+use crate::shells::wake::WakeState;
 use crate::{SubagentsHost, running_subagents};
 
 /// A running shell the server lists (`ShellInfo`).
@@ -130,13 +131,16 @@ pub struct Shells {
     timers: Vec<(i64, Due)>,
     capsule_track: RefCell<capsule::CapsuleTrack>,
     followable: RefCell<FollowableCache>,
-    work_stamp: RefCell<Option<WorkStamp>>,
+    work_stamp: RefCell<Option<CachedStamp<WorkStampVersions>>>,
+    follow_stamp: RefCell<Option<CachedStamp<FollowStampVersions>>>,
     follow_synced: RefCell<Option<FollowSynced>>,
-    timer_wake: Cell<Option<(i64, f64)>>, clock_wake: Cell<Option<(i64, f64)>>,
+    timer_wake: Cell<WakeState>,
+    clock_wake: Cell<WakeState>,
 }
 
 type WorkStampVersions = ((u64, u64, u64), bool, u64, u64, (u64, u64), Option<u64>);
-struct WorkStamp { versions: WorkStampVersions, scope: String, session: Option<String> }
+type FollowStampVersions = ((u64, u64, u64), u64, (u64, u64), (u64, u64), Option<u64>);
+struct CachedStamp<V> { versions: V, scope: String, session: Option<String> }
 struct FollowSynced { ver: u64, shown: Vec<(String, String, bool)> }
 
 const FOLLOWABLE_KEPT: usize = 8;
@@ -164,14 +168,11 @@ impl Shells {
 
     /// Whether the activity list or a shell's panel is currently open.
     pub fn is_open(&self) -> bool { self.activity.is_open() }
-    /// True when no shell or capsule-hold timer is due and every future deadline has a wake armed.
+    /// True when no shell, activity-clock, or capsule-hold timer is due and every wake is synced.
     pub fn timers_quiet(&self, now_ms: i64, now_clock: f64) -> bool {
-        if !self.capsule_track.borrow().is_quiet(now_clock) {
-            return false;
-        }
-        let Some(next) = self.timers.iter().map(|(at, _)| *at).min() else { return true };
-        let wait_s = (next - now_ms) as f64 / 1000.0;
-        next > now_ms && self.timer_wake.get().is_some_and(|(ms, clk)| clk > now_clock + 1e-6 && clk - now_clock <= wait_s + 0.5 && ms <= next)
+        let next_timer = self.timers.iter().map(|(at, _)| *at).min();
+        self.capsule_track.borrow().is_quiet(now_clock)
+            && wake::is_quiet(self.timer_wake.get(), self.clock_wake.get(), next_timer, self.is_open() && self.has_running_work(), now_ms, now_clock)
     }
     /// True when the active session's cached `Work` lists any running subagent, script, or shell.
     pub fn has_running_work(&self) -> bool {
@@ -480,27 +481,33 @@ fn work_stamp_parts(host: &dyn SubagentsHost) -> Option<WorkStampVersions> {
     let active = host.active_session_id();
     let sh = host.shells();
     let has_bg = sh.has_running_work() || active.is_some_and(|s| sh.running.iter().any(|r| r.session == s)) || jobs::running(host).next().is_some();
-    let tv = match (has_bg, active) { (true, Some(s)) => Some(host.transcript_version(s)?), _ => None };
+    let tv = match (has_bg, active) { (true, Some(s)) => Some(host.transcript_tools_version(s)?), _ => None };
     Some((host.host_cache_id(), host.background_activity_enabled(), sv, rv, iv, tv))
 }
 
-fn work_stamp_matches(host: &dyn SubagentsHost) -> bool {
-    let Some(versions) = work_stamp_parts(host) else { return false };
-    host.shells().work_stamp.borrow().as_ref().is_some_and(|s| {
+fn follow_stamp_parts(host: &dyn SubagentsHost) -> Option<FollowStampVersions> {
+    let (sv, iv, ov) = (host.shells_version()?, host.session_infos_version()?, host.shell_console_open_version()?);
+    let tv = match host.active_session_id() { Some(s) => Some(host.transcript_tools_version(s)?), None => None };
+    Some((host.host_cache_id(), sv, iv, ov, tv))
+}
+
+fn stamp_matches<V: PartialEq>(host: &dyn SubagentsHost, slot: fn(&Shells) -> &RefCell<Option<CachedStamp<V>>>, versions: Option<V>) -> bool {
+    let Some(versions) = versions else { return false };
+    slot(host.shells()).borrow().as_ref().is_some_and(|s| {
         s.versions == versions && s.scope == host.server_scope() && s.session.as_deref() == host.active_session_id()
     })
 }
 
-fn store_work_stamp(host: &dyn SubagentsHost) {
-    let Some(versions) = work_stamp_parts(host) else { return };
+fn store_stamp<V>(host: &dyn SubagentsHost, slot: fn(&Shells) -> &RefCell<Option<CachedStamp<V>>>, versions: Option<V>) {
+    let Some(versions) = versions else { return };
     let (scope, active) = (host.server_scope(), host.active_session_id());
-    let mut slot = host.shells().work_stamp.borrow_mut();
-    if let Some(s) = slot.as_mut() {
+    let mut guard = slot(host.shells()).borrow_mut();
+    if let Some(s) = guard.as_mut() {
         s.versions = versions;
         if s.scope != scope { s.scope.clear(); s.scope.push_str(scope); }
         if s.session.as_deref() != active { s.session = active.map(str::to_owned); }
     } else {
-        *slot = Some(WorkStamp { versions, scope: scope.to_owned(), session: active.map(str::to_owned) });
+        *guard = Some(CachedStamp { versions, scope: scope.to_owned(), session: active.map(str::to_owned) });
     }
 }
 
@@ -533,29 +540,36 @@ pub fn poll(host: &mut dyn SubagentsHost, tx: &mut Tx) -> bool {
             }
         }
     }
-    if !work_stamp_matches(host) {
+    let work_v = work_stamp_parts(host);
+    if !stamp_matches(host, |s| &s.work_stamp, work_v) {
         let current_work = work(host);
         if current_work != host.shells().work {
             let prev = host.shells().activity.clone();
             dispatch_with_work(host, Event::WorkSynced { now }, current_work);
             activity_changed |= host.shells().activity != prev;
         }
-        store_work_stamp(host);
+        let work_v = work_stamp_parts(host);
+        store_stamp(host, |s| &s.work_stamp, work_v);
     }
-    let shown = followed(host);
-    if !shown.is_empty() || host.shells().follow.shows_any() {
-        let same_follow = host.shells_version().is_some_and(|sv| {
-            host.shells().follow_synced.borrow().as_ref().is_some_and(|f| f.ver == sv && f.shown == shown)
-        });
-        if !same_follow {
-            let effects = host.shells_mut().follow.sync(&shown);
-            run_follow(host, effects);
-            let next = if shown.is_empty() { None } else { host.shells_version().map(|ver| FollowSynced { ver, shown }) };
-            *host.shells().follow_synced.borrow_mut() = next;
+    let follow_v = follow_stamp_parts(host);
+    if !stamp_matches(host, |s| &s.follow_stamp, follow_v) {
+        let shown = followed(host);
+        if !shown.is_empty() || host.shells().follow.shows_any() {
+            let same_follow = host.shells_version().is_some_and(|sv| {
+                host.shells().follow_synced.borrow().as_ref().is_some_and(|f| f.ver == sv && f.shown == shown)
+            });
+            if !same_follow {
+                let effects = host.shells_mut().follow.sync(&shown);
+                run_follow(host, effects);
+                let next = if shown.is_empty() { None } else { host.shells_version().map(|ver| FollowSynced { ver, shown }) };
+                *host.shells().follow_synced.borrow_mut() = next;
+            }
+        } else {
+            let mut synced = host.shells().follow_synced.borrow_mut();
+            if synced.is_some() { *synced = None; }
         }
-    } else {
-        let mut synced = host.shells().follow_synced.borrow_mut();
-        if synced.is_some() { *synced = None; }
+        let follow_v = follow_stamp_parts(host);
+        store_stamp(host, |s| &s.follow_stamp, follow_v);
     }
     // Settle the capsule's counts after the work and the panel moved: treat a list that
     // `WorkSynced` just auto-closed on the final item finishing as open for this poll so no ghost
@@ -571,29 +585,8 @@ pub fn poll(host: &mut dyn SubagentsHost, tx: &mut Tx) -> bool {
         (live, was_open || sh.activity.is_open())
     };
     changed |= capsule::steady(host, live, panel_open, tx);
-    let now_clock = host.clock();
-    match host.shells().timers.iter().map(|(at, _)| *at).min() {
-        Some(next) => arm_wake(&host.shells().timer_wake, next, now, now_clock, tx),
-        None => host.shells().timer_wake.set(None),
-    }
-    // The list's run times tick on whole seconds while it's open over running work. Writing only
-    // the host's dedicated activity-clock slot keeps `SHELLS` (and the timeline) clean (ours.md §3.2).
-    if host.shells().activity.is_open() && host.shells().has_running_work() {
-        let second = now.div_euclid(1000);
-        arm_wake(&host.shells().clock_wake, (second + 1) * 1000, now, now_clock, tx);
-        if host.activity_clock_sec() != second { host.set_activity_clock_sec(second); changed = true; }
-    } else {
-        host.shells().clock_wake.set(None);
-    }
+    changed |= wake::sync_poll_wakes(host, now, tx);
     changed || activity_changed
-}
-
-fn arm_wake(cell: &Cell<Option<(i64, f64)>>, due_ms: i64, now_ms: i64, now_clock: f64, tx: &mut Tx) {
-    let wait_ms = (due_ms - now_ms).max(0) as u64;
-    let wait_s = wait_ms as f64 / 1000.0;
-    if let Some((ms, clk)) = cell.get() && clk > now_clock + 1e-6 && clk - now_clock <= wait_s + 0.5 && ms <= due_ms { return; }
-    cell.set(Some((due_ms, now_clock + wait_s)));
-    tx.wake_after(Duration::from_millis(wait_ms));
 }
 
 fn assistant_step(m: &Message) -> Option<&Assistant> {

@@ -83,6 +83,14 @@ pub trait SubagentsHost: opencode_kernel::AppEnv + opencode_kernel::AppFeedback 
     fn transcript_version(&self, _session: &str) -> Option<u64> {
         self.transcripts_version()
     }
+    /// Monotonic version of `session`'s transcript for edits that can affect tool/step state
+    /// (`Part::Tool`, open-step completion, message/key changes, cold unpacks, or unaccounted
+    /// writes), skipping steady `Part::Text` / `Part::Reasoning` deltas, empty
+    /// `session.text.started`, `session.step.first-token`, `session.step.streamed`, and
+    /// `session.retry.scheduled`.
+    fn transcript_tools_version(&self, session: &str) -> Option<u64> {
+        self.transcript_version(session)
+    }
     /// Session `session`'s first message that may have changed since version `since` of
     /// [`Self::transcripts_version`], when only a streamed reply's writes came between; `None`
     /// when anything else may have changed it.
@@ -160,6 +168,11 @@ pub trait SubagentsHost: opencode_kernel::AppEnv + opencode_kernel::AppFeedback 
         let _ = call;
         false
     }
+    /// Monotonic stamp of host inputs read by [`Self::is_shell_console_open`] (disclosure state
+    /// and timeline-detail defaults) when tracked by the host.
+    fn shell_console_open_version(&self) -> Option<(u64, u64)> {
+        None
+    }
 
     /// Live look-and-feel knobs (capsule fill/ring/radius, popover motion).
     fn knobs(&self) -> &Knobs;
@@ -196,6 +209,13 @@ pub trait SubagentsHost: opencode_kernel::AppEnv + opencode_kernel::AppFeedback 
     /// [`Shells`] so 1-second ticks dirty only the open panel, never the timeline (`ours.md` §3.2).
     fn activity_clock_sec(&self) -> i64 {
         self.now_ms().div_euclid(1000)
+    }
+
+    /// Stored whole-second value of the host's activity-panel clock (`None` before the first
+    /// write). Used by `shells::poll` so the first active tick seeds the slot instead of
+    /// comparing against the `now_ms` fallback.
+    fn stored_activity_clock_sec(&self) -> Option<i64> {
+        Some(self.activity_clock_sec())
     }
 
     /// Updates the host's dedicated activity-panel clock second.
