@@ -1,8 +1,11 @@
 import { Agent } from "@opencode/core/agent"
 import { Bus } from "@opencode/core/bus"
 import { Config } from "@opencode/core/config"
+import { ConfigIdentityPlugin } from "@opencode/core/config/plugin/identity"
 import { ConfigProviderPlugin } from "@opencode/core/config/plugin/provider"
 import { Credential } from "@opencode/core/credential"
+import { Flag } from "@opencode/core/flag"
+import { Identity } from "@opencode/core/identity"
 import { Integration } from "@opencode/core/integration"
 import { Model } from "@opencode/core/model"
 import { Plugin } from "@opencode/core/plugin"
@@ -16,13 +19,18 @@ import { Document, Event, Info } from "@opencode/schema/config"
 import { Money } from "@opencode/schema/money"
 import { describe, expect } from "bun:test"
 import { Effect, Schema } from "effect"
+import { TestClock } from "effect/testing"
 import { withEnv } from "../fixture/env"
-import { drain } from "../lib/clock"
+import { advance, drain } from "../lib/clock"
 import { eventually } from "../lib/eventually"
 import { testEffect } from "../lib/effect"
-import { PluginTestLayer } from "./fixture"
+import { makePluginTestLayer, PluginTestLayer } from "./fixture"
 
 const it = testEffect(PluginTestLayer)
+// The identity plugin reads the identities flag as the app started with it, not from each test's config.
+const withIdentities = testEffect(
+  makePluginTestLayer(undefined, undefined, [Flag.node.replace(Flag.testLayer([], { overrides: "identities" }))]),
+)
 const providerID = Provider.ID.make("portkey")
 const integrationID = Integration.ID.make("portkey")
 const decode = Schema.decodeUnknownSync(Info)
@@ -56,6 +64,9 @@ const gateway = Effect.acquireRelease(
         state.urls.push(url)
         state.headers.push(request.headers)
         if (url.pathname !== "/v1/models") return new Response(null, { status: 404 })
+        // Portkey reads the key from its own header, or from a bearer token without it.
+        if (!request.headers.has("x-portkey-api-key") && !request.headers.has("authorization"))
+          return Response.json({ status: "failure", message: "Portkey API Key Not Found" }, { status: 401 })
         if (state.reply) return Response.json(state.reply.body, { status: state.reply.status })
         // Two to a page, so discovery has to follow `total`.
         const offset = Number(url.searchParams.get("offset") ?? 0)
@@ -126,6 +137,27 @@ const configure = Effect.fn(function* (providers?: unknown, flag = true) {
     new Document({
       type: "document",
       info: decode({ experimental: { portkey: flag }, ...(providers ? { providers } : {}) }),
+    }),
+  ])
+})
+
+// A command identity whose token stands in for a Portkey Enterprise JWT.
+const commandIdentity = {
+  type: "command",
+  name: "Corp SSO",
+  command: [process.execPath, "-e", "process.stdout.write('corp-jwt')"],
+}
+
+const configureIdentity = Effect.fn(function* (portkey: Record<string, unknown>, identity: unknown = commandIdentity) {
+  const config = yield* Config.Test
+  yield* config.setEntries([
+    new Document({
+      type: "document",
+      info: decode({
+        experimental: { portkey: true, identities: true },
+        identities: { corp: identity },
+        providers: { portkey },
+      }),
     }),
   ])
 })
@@ -281,10 +313,12 @@ describe("PortkeyPlugin", () => {
           authorization: "Bearer pk-stored",
           "x-portkey-api-key": "pk-stored",
         })
-        expect(yield* send({ authorization: "Bearer idp-token", "x-portkey-api-key": "pk-header" })).toEqual({
-          authorization: "Bearer idp-token",
-          "x-portkey-api-key": "pk-header",
+        // A header config or an identity filled in, such as an Enterprise JWT, is left as it is.
+        expect(yield* send({ authorization: "Bearer pk-stored", "x-portkey-api-key": "corp-jwt" })).toEqual({
+          authorization: "Bearer pk-stored",
+          "x-portkey-api-key": "corp-jwt",
         })
+        expect(yield* send({ "x-portkey-api-key": "corp-jwt" })).toEqual({ "x-portkey-api-key": "corp-jwt" })
       }),
     ),
   )
@@ -335,6 +369,137 @@ describe("PortkeyPlugin", () => {
     ),
   )
 
+  it.effect("authenticates the first discovery from config, before config's plugin applies it", () =>
+    withEnv({ ...unset, CORP_PORTKEY_KEY: "pk-env-list" }, () =>
+      Effect.gen(function* () {
+        const portkey = yield* gateway
+        yield* configure({
+          portkey: {
+            env: ["CORP_PORTKEY_KEY"],
+            settings: { baseURL: portkey.origin },
+            headers: { "x-portkey-config": "pc-routing" },
+          },
+        })
+        yield* install()
+
+        yield* discoveredModel("@openai-prod/gpt-4o")
+        expect(portkey.state.headers[0]?.get("x-portkey-api-key")).toBe("pk-env-list")
+        expect(portkey.state.headers[0]?.get("x-portkey-config")).toBe("pc-routing")
+      }),
+    ),
+  )
+
+  it.live("authenticates discovery with the identity the provider names, as chat does", () =>
+    withEnv(unset, () =>
+      Effect.gen(function* () {
+        const portkey = yield* gateway
+        const credentials = yield* Credential.Service
+        yield* configureIdentity({
+          identity: "corp",
+          settings: { baseURL: portkey.origin },
+          headers: { "x-portkey-config": "pc-routing" },
+        })
+        // Chat ignores a saved key once the provider names an identity, so discovery must too.
+        yield* credentials.create({ integrationID, value: Credential.Key.make({ type: "key", key: "pk-saved" }) })
+        yield* install()
+
+        yield* discoveredModel("@openai-prod/gpt-4o")
+        const sent = portkey.state.headers[0]
+        expect(sent?.get("authorization")).toBe("Bearer corp-jwt")
+        expect(sent?.get("x-portkey-api-key")).toBe("corp-jwt")
+        expect(sent?.get("x-portkey-config")).toBe("pc-routing")
+      }),
+    ),
+  )
+
+  it.live("sends an identity's JWT in x-portkey-api-key alone when the header names it", () =>
+    withEnv(unset, () =>
+      Effect.gen(function* () {
+        const portkey = yield* gateway
+        yield* configureIdentity({
+          identity: "corp",
+          settings: { baseURL: portkey.origin },
+          headers: { "x-portkey-api-key": "{identity:corp}" },
+        })
+        yield* install()
+
+        yield* discoveredModel("@openai-prod/gpt-4o")
+        // Chat sends a header that carries the identity's token instead of a bearer token.
+        expect(portkey.state.headers[0]?.get("x-portkey-api-key")).toBe("corp-jwt")
+        expect(portkey.state.headers[0]?.has("authorization")).toBe(false)
+      }),
+    ),
+  )
+
+  it.live("fills an identity's JWT into x-portkey-api-key without naming the identity, beside a saved key", () =>
+    withEnv(unset, () =>
+      Effect.gen(function* () {
+        const portkey = yield* gateway
+        const credentials = yield* Credential.Service
+        yield* configureIdentity({
+          settings: { baseURL: portkey.origin },
+          headers: { "x-portkey-api-key": "{identity:corp}" },
+        })
+        yield* credentials.create({ integrationID, value: Credential.Key.make({ type: "key", key: "pk-saved" }) })
+        yield* install()
+
+        yield* discoveredModel("@openai-prod/gpt-4o")
+        // As in chat: the saved key is the bearer token, and the hook leaves the filled header alone.
+        expect(portkey.state.headers[0]?.get("x-portkey-api-key")).toBe("corp-jwt")
+        expect(portkey.state.headers[0]?.get("authorization")).toBe("Bearer pk-saved")
+      }),
+    ),
+  )
+
+  withIdentities.live(
+    "offers only the identity's sign-in and drops the models while it is signed out, keeping configured ones",
+    () =>
+      withEnv(unset, () =>
+        Effect.gen(function* () {
+          const portkey = yield* gateway
+          const credentials = yield* Credential.Service
+          const integrations = yield* Integration.Service
+          const plugin = yield* Plugin.Service
+          const identity = { issuer: "https://sso.corp.test", client_id: "opencode" }
+          yield* configureIdentity(
+            {
+              identity: "corp",
+              settings: { baseURL: portkey.origin },
+              models: { "team-model": { name: "Team model" } },
+            },
+            { type: "oidc", name: "Corp SSO", ...identity },
+          )
+          const signedIn = credentials.create({
+            integrationID: Identity.integrationID("corp"),
+            value: Credential.OAuth.make({
+              type: "oauth",
+              methodID: Identity.METHOD,
+              access: "corp-jwt",
+              refresh: "corp-refresh",
+              expires: Date.now() + 3_600_000,
+              metadata: identity,
+            }),
+          })
+          const stored = yield* signedIn
+          yield* ConfigIdentityPlugin.Plugin.effect(yield* PluginHost.make(plugin, "test"))
+          yield* install()
+          yield* ConfigProviderPlugin.Plugin.effect(yield* PluginHost.make(plugin, "test"))
+
+          expect((yield* integrations.get(integrationID))?.methods).toEqual([
+            { id: Integration.MethodID.make("identity:corp"), type: "oauth", label: "Sign in with Corp SSO" },
+          ])
+          yield* discoveredModel("@openai-prod/gpt-4o")
+          expect(portkey.state.headers.at(-1)?.get("x-portkey-api-key")).toBe("corp-jwt")
+
+          yield* integrations.connection.remove(stored.id)
+          expect(yield* eventually(modelIDs, (ids) => ids.length === 1)).toEqual(["team-model"])
+
+          yield* signedIn
+          yield* discoveredModel("@openai-prod/gpt-4o")
+        }),
+      ),
+  )
+
   it.effect("keeps configured models over discovered ones and rediscovers when the config changes", () =>
     withEnv(unset, () =>
       Effect.gen(function* () {
@@ -367,6 +532,27 @@ describe("PortkeyPlugin", () => {
         yield* eventually(modelIDs, (ids) => !ids.includes("@openai-prod/o3"))
         expect(portkey.state.headers.at(-1)?.get("x-portkey-api-key")).toBe("pk-rotated")
         expect(yield* modelIDs).toEqual(["@openai-prod/gpt-4o", "hand-listed"])
+      }),
+    ),
+  )
+
+  it.effect("keeps the last model list while the gateway is unavailable", () =>
+    withEnv(unset, () =>
+      Effect.gen(function* () {
+        const portkey = yield* gateway
+        yield* configure()
+        yield* connect("pk-workspace", portkey.origin)
+        yield* install()
+        yield* discoveredModel("@openai-prod/gpt-4o")
+        const before = yield* modelIDs
+
+        portkey.state.reply = { status: 503, body: { status: "failure", message: "unavailable" } }
+        const sent = portkey.state.urls.length
+        yield* TestClock.adjust("10 minutes")
+        // The shared cache retries a 503 three times before keeping its last good value.
+        yield* advance(() => portkey.state.urls.length - sent >= 4)
+        yield* drain
+        expect(yield* modelIDs).toEqual(before)
       }),
     ),
   )

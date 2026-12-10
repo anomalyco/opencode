@@ -615,8 +615,8 @@ runtime, use the [custom provider](#custom) recipe and list its models explicitl
 ## Portkey
 
 <Callout type="warning">
-  Portkey support is experimental and may change in any release. Turn it on with `"experimental": { "portkey": true }`
-  or `OPENCODE_FLAGS=portkey`.
+  Portkey support is experimental and may change in any release. It's on in development builds; in releases, turn it on
+  with `"experimental": { "portkey": true }` or `OPENCODE_FLAGS=portkey`.
 </Callout>
 
 Run `/connect`, select Portkey, and enter a Portkey API key. OpenCode lists the models in that workspace's
@@ -645,6 +645,19 @@ chat requests, so a key or JWT set in `headers` works without `/connect`. With a
 Portkey [lists](https://portkey.ai/docs/api-reference/inference-api/models/models) that provider's own models instead;
 add `"x-portkey-fetch-integrated-models": "true"` to keep the catalog's. The key needs the `models.list` or
 `completions.write` scope. A rejected key shows as needing a new key in `/connect`.
+
+Portkey Enterprise also accepts a JWT from your identity provider as the key. Define the identity under `identities`
+(behind the `identities` flag), name it as the provider's `identity`, and put its token in Portkey's header, as below.
+Without the header, the token goes as the bearer token, which Portkey reads too. Discovery and chat send the same token,
+`/connect` offers only **Sign in with** that identity, and while it is signed out the discovered models are hidden.
+
+```jsonc title="opencode.jsonc"
+{
+  "providers": {
+    "portkey": { "identity": "acme", "headers": { "x-portkey-api-key": "{identity:acme}" } },
+  },
+}
+```
 
 Portkey's list has no limits, capabilities or prices, so OpenCode takes them from the same model on models.dev, and leaves
 out the embedding, image and audio models it knows of. A model models.dev doesn't know keeps tool calling on, takes text
