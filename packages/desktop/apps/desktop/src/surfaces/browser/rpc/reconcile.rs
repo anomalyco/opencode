@@ -3,12 +3,12 @@
 //! `packages/gui-plugins/src/browser/model.ts` `session.presence`).
 //!
 //! Keeps attachments alive for every active route, browser-owning tab, and active/busy session across
-//! active and parked servers, while idle text-only offscreen tabs are pruned after 60 s or LRU-capped (`idle_prune`)
+//! active and parked servers, while idle text-only offscreen tabs are pruned after 30 s or LRU-capped (`idle_prune`)
 //! and lazily re-attached on focus or background resume; binds each attachment across
 //! both the checked-out server and every parked server in the window, binding each attachment to
 //! its own [`Server`] handle (never substituting `active_server`'s handle for a parked server).
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, btree_map::Entry};
 
 use opencode_kit::browser_rpc::{AttachEvent, AttachState, BlockReason, LocationRef};
 use opencode_kit::client::Server;
@@ -221,7 +221,7 @@ pub(super) fn reconcile_sessions(app: &mut App, now: Instant) -> bool {
             });
         defer_routed = crate::session::meta::open::is_side_effects_armed(app, rk, id)
             && !already_active
-            && !comes_back::has_live_browser_tab(app, id);
+            && !comes_back::has_active_engine_browser_tab(app, id);
         if !defer_routed {
             let dir = session_directory_for(app, rk, id, prev_dir(&key));
             if !dir.is_empty() {
@@ -257,7 +257,8 @@ pub(super) fn reconcile_sessions(app: &mut App, now: Instant) -> bool {
         .filter(|t| !t.is_draft())
         .map(|t| ((t.server.clone(), t.id.clone()), ()))
         .collect();
-    let host = &Tracked::untracked(&app.workspace_panes.browser).host;
+    let browser = Tracked::untracked(&app.workspace_panes.browser);
+    let host = &browser.host;
     let engine_known = host.engine_caps_known();
     let engine_remote_proxy = host.engine_remote_proxy();
     let needs_mut = {
@@ -269,8 +270,10 @@ pub(super) fn reconcile_sessions(app: &mut App, now: Instant) -> bool {
                 .routed_sessions
                 .iter()
                 .any(|k| !open_dirs.contains_key(k) && !open_tab_keys.contains_key(k));
+        let stale_preserved = !st.preserved_wire_tabs.is_empty()
+            && comes_back::has_stale_preserved_wire_tabs(st, browser);
         let mut sessions_changed = false;
-        if !screen_changed && !routed_changed {
+        if !screen_changed && !routed_changed && !stale_preserved {
             let mut wanted_count = 0usize;
             for (k, dir) in &open_dirs {
                 if !st.routed_sessions.contains(k) {
@@ -309,17 +312,19 @@ pub(super) fn reconcile_sessions(app: &mut App, now: Instant) -> bool {
             }
             sessions_changed |= wanted_count != st.sessions.len();
         }
-        screen_changed || routed_changed || sessions_changed
+        screen_changed || routed_changed || sessions_changed || stale_preserved
     };
     let mut changed = false;
     let mut pending_effects = Vec::new();
     let mut disposed = Vec::new();
     if needs_mut {
+        let browser = Tracked::untracked(&app.workspace_panes.browser);
         let st = app.kernel.slots.get_mut(&BROWSER_RPC);
         let came = comes_back::came_on_screen(st, routed_now.as_ref());
         st.routed_sessions.extend(routed_now.into_iter().chain(unopened));
         st.routed_sessions
             .retain(|k| open_dirs.contains_key(k) || open_tab_keys.contains_key(k));
+        comes_back::prune_preserved_wire_tabs(st, browser);
         let wanted: BTreeMap<Key, (String, Server)> = open_dirs
             .into_iter()
             .filter(|(k, _)| st.routed_sessions.contains(k))
@@ -336,6 +341,7 @@ pub(super) fn reconcile_sessions(app: &mut App, now: Instant) -> bool {
             if !keep
                 && let Some(mut old) = st.remove_session(&key)
             {
+                comes_back::stash_preserved_wire_tabs(st, browser, key.clone(), &old);
                 if let Some((_, next_srv)) = wanted.get(&key)
                     && !same_handle(&old.server, next_srv)
                 {
@@ -352,19 +358,25 @@ pub(super) fn reconcile_sessions(app: &mut App, now: Instant) -> bool {
             let sse_ready = st.sse_connected.get(&key.0).copied().unwrap_or(false)
                 || is_base_connected(&srv.base);
             let waker = st.waker.clone();
-            let next_scope = &mut st.next_diag_scope;
-            let att = st.sessions.entry(key.clone()).or_insert_with(|| {
-                changed = true;
-                *next_scope = next_scope.saturating_add(1);
-                SessionAttachment::new(
-                    key.0.clone(),
-                    key.1.clone(),
-                    LocationRef::new(dir.clone(), None),
-                    srv.clone(),
-                    *next_scope,
-                    waker,
-                )
-            });
+            let att = match st.sessions.entry(key.clone()) {
+                Entry::Occupied(e) => e.into_mut(),
+                Entry::Vacant(e) => {
+                    changed = true;
+                    st.next_diag_scope = st.next_diag_scope.saturating_add(1);
+                    let mut att = SessionAttachment::new(
+                        key.0.clone(),
+                        key.1.clone(),
+                        LocationRef::new(dir.clone(), None),
+                        srv.clone(),
+                        st.next_diag_scope,
+                        waker,
+                    );
+                    if let Some(preserved) = st.preserved_wire_tabs.remove(&key) {
+                        att.seed_preserved_wire_tabs(preserved);
+                    }
+                    e.insert(att)
+                }
+            };
             if att.location.directory != dir {
                 att.location.directory = dir;
                 let effs = att.attach.step(AttachEvent::SessionMoved, now);
@@ -445,6 +457,7 @@ pub fn on_server_replaced(app: &mut App, server_key: &ServerKey, old_base: &str)
     let now = Instant::now();
     let mut disposed = Vec::new();
     {
+        let browser = Tracked::untracked(&app.workspace_panes.browser);
         let st = app.kernel.slots.get_mut(&BROWSER_RPC);
         st.sse_connected.remove(server_key);
         if st.server_verdicts.remove(server_key).is_some() {
@@ -453,6 +466,7 @@ pub fn on_server_replaced(app: &mut App, server_key: &ServerKey, old_base: &str)
         let drop_keys: Vec<Key> = st.sessions.keys().filter(|(k, _)| k == server_key).cloned().collect();
         for key in drop_keys {
             if let Some(mut old) = st.remove_session(&key) {
+                comes_back::stash_preserved_wire_tabs(st, browser, key, &old);
                 let _ = old.attach.step(AttachEvent::Dispose, now);
                 disposed.push(old);
             }
@@ -476,6 +490,7 @@ pub fn dispose_all(app: &mut App) {
     {
         let st = app.kernel.slots.get_mut(&BROWSER_RPC);
         st.routed_sessions.clear();
+        st.preserved_wire_tabs.clear();
         st.on_screen = None;
         st.created_starts.clear();
         st.router.clear();

@@ -1,5 +1,5 @@
-//! The connection's threads: the fetch worker answering `Request`s, the writer running
-//! `Write`s and the event stream, each waking the window when something lands.
+//! The connection's workers: the serial fetch queue answering `Request`s, the serial write queue
+//! running `Write`s, and the event stream thread, each waking the window when something lands.
 
 use std::ops::ControlFlow;
 #[cfg(not(target_arch = "wasm32"))]
@@ -9,6 +9,7 @@ use std::time::Duration;
 
 use rune_core::Waker;
 use rune_core::machine::Effects;
+use rune_core::task::Queue;
 
 use super::{Incoming, Request, Server, Write, encode_component, list};
 use crate::model;
@@ -231,16 +232,16 @@ pub(super) fn wake_reconnects() {
     RETRY.1.notify_all();
 }
 
-/// Starts the worker, writer and event threads (the first loads already happened). Returns the
-/// request and write senders and the inbox.
-pub fn connect(server: Server, wake: Waker) -> (Sender<Request>, Sender<Write>, Receiver<Incoming>) {
+/// Starts the event stream and serial fetch/write queues (the first loads already happened).
+/// Returns the request and write queues and the inbox.
+pub fn connect(server: Server, wake: Waker) -> (Queue<Request>, Queue<Write>, Receiver<Incoming>) {
     connect_with_idle(server, wake, EVENTS_IDLE)
 }
 
 /// [`connect`], dropping and reopening the event stream once it has been silent for `idle`
 /// (heartbeats included) instead of [`EVENTS_IDLE`]: a slow or dead link (a tunnel that still
 /// accepts but never answers) is noticed sooner.
-pub fn connect_with_idle(server: Server, wake: Waker, idle: Duration) -> (Sender<Request>, Sender<Write>, Receiver<Incoming>) {
+pub fn connect_with_idle(server: Server, wake: Waker, idle: Duration) -> (Queue<Request>, Queue<Write>, Receiver<Incoming>) {
     let (inbox_tx, inbox) = channel();
     let (req_tx, write_tx) = spawn_workers(&server, &inbox_tx, &wake);
     #[cfg(not(target_arch = "wasm32"))]
@@ -395,12 +396,10 @@ fn handoff_exec(
     None
 }
 
-/// The fetch and write threads, answering into `inbox_tx`.
-pub(super) fn spawn_workers(server: &Server, inbox_tx: &Sender<Incoming>, wake: &Waker) -> (Sender<Request>, Sender<Write>) {
-    let (req_tx, req_rx) = channel::<Request>();
-    let (write_tx, write_rx) = channel::<Write>();
-
-    {
+/// The serial fetch and write queues, answering into `inbox_tx` while borrowing shared task-pool
+/// workers only when active (zero dedicated idle OS threads per server).
+pub(super) fn spawn_workers(server: &Server, inbox_tx: &Sender<Incoming>, wake: &Waker) -> (Queue<Request>, Queue<Write>) {
+    let write_tx = {
         let server = server.clone();
         let inbox_tx = inbox_tx.clone();
         let wake = wake.clone();
@@ -609,7 +608,7 @@ pub(super) fn spawn_workers(server: &Server, inbox_tx: &Sender<Incoming>, wake: 
             active: std::sync::Arc<()>,
         }
         let mut lanes: std::collections::HashMap<_, WriteLaneEntry> = std::collections::HashMap::new();
-        if let Err(e) = rune_core::task::serve("opencode-write", write_rx, move |w| {
+        rune_core::task::queue("opencode-write", move |w: Write| {
             let key = w.lane();
             if lanes.len() > 1 || (lanes.len() == 1 && !lanes.contains_key(&key)) {
                 lanes.retain(|k, entry| *k == key || std::sync::Arc::get_mut(&mut entry.active).is_none());
@@ -641,17 +640,15 @@ pub(super) fn spawn_workers(server: &Server, inbox_tx: &Sender<Incoming>, wake: 
                 return handle(item);
             }
             ControlFlow::Continue(())
-        }) {
-            eprintln!("opencode-kit: couldn't spawn opencode-write thread: {e}");
-        }
-    }
+        })
+    };
 
-    {
+    let req_tx = {
         let server = server.clone();
         let inbox_tx = inbox_tx.clone();
         let wake = wake.clone();
         let send = move |m: Incoming| { let ok = inbox_tx.send(m).is_ok(); wake(); ok };
-        if let Err(e) = rune_core::task::serve("opencode-fetch", req_rx, move |r| {
+        rune_core::task::queue("opencode-fetch", move |r: Request| {
                     let send_res = |res: Result<Incoming, WireError>| send(res.unwrap_or_else(Incoming::Failed));
                     let ok = match r {
                         Request::Session(id) => send_res(server.read_message_page(&format!("/api/session/{id}/message?limit=80&order=desc"), true, false).map(|(page, _)| Incoming::Messages { session: id, messages: page.messages })),
@@ -687,14 +684,11 @@ pub(super) fn spawn_workers(server: &Server, inbox_tx: &Sender<Incoming>, wake: 
                     if !ok {
                         return ControlFlow::Break(());
                     }
-                    // The channel blocks when idle. User-requested reads should drain without
-                    // a timer between them: opening a session queues several reads together.
+                    // The queue releases its pool worker once drained. User-requested reads drain
+                    // back-to-back without a timer: opening a session queues several reads together.
                     ControlFlow::Continue(())
-            })
-        {
-            eprintln!("opencode-kit: couldn't spawn opencode-fetch thread: {e}");
-        }
-    }
+        })
+    };
 
     (req_tx, write_tx)
 }

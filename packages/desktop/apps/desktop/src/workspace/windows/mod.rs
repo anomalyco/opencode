@@ -9,7 +9,7 @@
 //! A tab dragged off the strip opens in a window of its own under the pointer (`tear`).
 
 use std::cell::RefCell;
-use std::sync::mpsc::{Receiver, Sender};
+use std::sync::mpsc::Receiver;
 
 use opencode_kit::client::{Incoming, Request, Write};
 use rune::{AppHandle, WindowHandle};
@@ -525,7 +525,7 @@ pub fn view_scale(s: &App) -> f32 {
 
 /// A window's own reads and writes on `server`. The event stream is its server's, which every
 /// window on it shares (`peer`).
-pub fn connect(server: &opencode_kit::client::Server, wake: rune::Waker) -> (Sender<Request>, Sender<Write>, Receiver<Incoming>) {
+pub fn connect(server: &opencode_kit::client::Server, wake: rune::Waker) -> (rune::task::Queue<Request>, rune::task::Queue<Write>, Receiver<Incoming>) {
     opencode_kit::client::connect_workers(server.clone(), wake)
 }
 

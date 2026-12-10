@@ -20,25 +20,48 @@ type Key = (ServerKey, String);
 /// Depth cap when walking intermediate subagent ancestors of a running/busy child session.
 pub(super) const MAX_ANCESTOR_DEPTH: usize = 32;
 
-/// Whether any tab ID in `ids` refers to a live (including hibernated) non-private browser tab in
-/// `browser.host` (matching `SessionAttachment::sync_tabs`, which excludes `ContextKind::Private`).
+/// Cap on cold offscreen sessions whose hibernated browser-tab `host_id -> tab_<uuid>` IDs are
+/// stashed across idle pruning so lazy re-attach restores identical wire IDs.
+const MAX_PRESERVED_WIRE_SESSIONS: usize = 64;
+
+/// Whether `t` is a non-private browser tab backed by an active (live, hidden, frozen, or waking)
+/// engine tab — excluding `TabResidency::Hibernated` and non-engine placeholder tabs so
+/// hibernated disk-restored tabs do not pin offscreen `browser-rpc-attach` threads.
 #[inline]
-pub(super) fn has_live_non_private_tab(browser: &crate::surfaces::browser::BrowserPane, ids: &[u64]) -> bool {
-    ids.iter().copied().any(|id| {
-        browser
-            .host
-            .tab(id)
-            .is_some_and(|t| !matches!(t.context, browser_pane::ContextKind::Private))
-    })
+pub(super) fn is_active_engine_non_private_tab(t: &browser_pane::BrowserTab) -> bool {
+    !matches!(t.context, browser_pane::ContextKind::Private)
+        && t.has_engine_tab()
+        && !t.residency().is_hibernated()
 }
 
-/// Whether `sid` currently owns at least one live non-private browser tab in `BrowserHost`.
-pub(super) fn has_live_browser_tab(app: &App, sid: &str) -> bool {
+/// Whether any tab ID in `ids` refers to an active-engine (non-hibernated) non-private browser tab
+/// in `browser.host`.
+#[inline]
+pub(super) fn has_live_non_private_tab(browser: &crate::surfaces::browser::BrowserPane, ids: &[u64]) -> bool {
+    ids.iter()
+        .copied()
+        .any(|id| browser.host.tab(id).is_some_and(is_active_engine_non_private_tab))
+}
+
+/// Whether `sid` currently owns at least one active-engine (non-hibernated) non-private browser
+/// tab in `BrowserHost`. Live, hidden, frozen, and waking CEF tabs stay permanently pinned.
+pub(super) fn has_active_engine_browser_tab(app: &App, sid: &str) -> bool {
     let browser = Tracked::untracked(&app.workspace_panes.browser);
     browser
         .session_tabs
         .get(sid)
         .is_some_and(|ids| has_live_non_private_tab(browser, ids))
+}
+
+fn has_active_engine_wire_tab(app: &App, att: &SessionAttachment) -> bool {
+    if att.host_to_wire.is_empty() {
+        return false;
+    }
+    let browser = Tracked::untracked(&app.workspace_panes.browser);
+    att.host_to_wire
+        .keys()
+        .copied()
+        .any(|id| browser.host.tab(id).is_some_and(is_active_engine_non_private_tab))
 }
 
 fn has_active_work(att: &SessionAttachment) -> bool {
@@ -50,20 +73,128 @@ fn has_active_work(att: &SessionAttachment) -> bool {
         || !att.heap_chunks.is_empty()
 }
 
-/// Whether `att` owns live browser tabs (when attached — stale `host_to_wire` on detached
-/// `Backoff`/`Replaced` entries does not pin; `has_live_browser_tab` covers open/hibernated tabs),
-/// desktop captures, queued non-HTML previews, pending outbound command results, or active work.
-pub(super) fn has_attachment_pin(att: &SessionAttachment) -> bool {
-    (att.attach.is_attached() && !att.host_to_wire.is_empty())
+/// Whether `att` owns active-engine browser tabs (when attached — stale `host_to_wire` on detached
+/// `Backoff`/`Replaced` entries and hibernated-only tabs do not pin), desktop captures, queued
+/// non-HTML previews, pending outbound command results, or active work.
+pub(super) fn has_attachment_pin(app: &App, att: &SessionAttachment) -> bool {
+    (att.attach.is_attached() && has_active_engine_wire_tab(app, att))
         || !att.captures.is_empty()
         || att.pending_previews.has_queued()
         || att.has_pending_outbound()
         || has_active_work(att)
 }
 
+/// Whether `server_key` has a live SSE stream, matching `reconcile_sessions` (`st.sse_connected`
+/// or shared `CONNECTED_BASES` for parked servers / sibling windows on the same base URL).
+pub(super) fn is_sse_ready(app: &App, st: &BrowserRpcState, server_key: &ServerKey) -> bool {
+    st.sse_connected.get(server_key).copied().unwrap_or(false)
+        || super::reconcile::resolve_server(app, server_key)
+            .is_some_and(|srv| super::workers::is_base_connected(&srv.base))
+}
+
+/// Stashes `host_id -> tab_<uuid>` mappings for still-open non-private tabs of `key` when its
+/// attachment is pruned so lazy re-attach restores identical wire IDs.
+pub(super) fn stash_preserved_wire_tabs(
+    st: &mut BrowserRpcState,
+    browser: &crate::surfaces::browser::BrowserPane,
+    key: Key,
+    att: &SessionAttachment,
+) {
+    if att.host_to_wire.is_empty() && att.restored_wire_tabs.is_empty() {
+        return;
+    }
+    let Some(sids) = browser.session_tabs.get(&key.1) else {
+        st.preserved_wire_tabs.remove(&key);
+        return;
+    };
+    let mut kept = BTreeMap::new();
+    for (&hid, wid) in att.restored_wire_tabs.iter().chain(att.host_to_wire.iter()) {
+        if sids.contains(&hid)
+            && browser
+                .host
+                .tab(hid)
+                .is_some_and(|t| !matches!(t.context, browser_pane::ContextKind::Private))
+        {
+            kept.insert(hid, wid.clone());
+        }
+    }
+    if kept.is_empty() {
+        st.preserved_wire_tabs.remove(&key);
+        return;
+    }
+    st.preserved_wire_tabs.insert(key, kept);
+    while st.preserved_wire_tabs.len() > MAX_PRESERVED_WIRE_SESSIONS {
+        let _ = st.preserved_wire_tabs.pop_first();
+    }
+}
+
+/// True if any preserved wire-tab entry references a closed (or now-private) browser tab.
+pub(super) fn has_stale_preserved_wire_tabs(
+    st: &BrowserRpcState,
+    browser: &crate::surfaces::browser::BrowserPane,
+) -> bool {
+    st.preserved_wire_tabs.iter().any(|(key, tabs)| {
+        browser.session_tabs.get(&key.1).is_none_or(|sids| {
+            tabs.keys().any(|hid| {
+                !sids.contains(hid)
+                    || browser
+                        .host
+                        .tab(*hid)
+                        .is_none_or(|t| matches!(t.context, browser_pane::ContextKind::Private))
+            })
+        })
+    })
+}
+
+/// Drops preserved wire-tab entries whose individual browser tabs were closed, while retaining
+/// background subagents and transiently unlisted servers whose browser tabs remain open.
+pub(super) fn prune_preserved_wire_tabs(
+    st: &mut BrowserRpcState,
+    browser: &crate::surfaces::browser::BrowserPane,
+) {
+    st.preserved_wire_tabs.retain(|key, tabs| {
+        let Some(sids) = browser.session_tabs.get(&key.1) else {
+            return false;
+        };
+        tabs.retain(|hid, _| {
+            sids.contains(hid)
+                && browser
+                    .host
+                    .tab(*hid)
+                    .is_some_and(|t| !matches!(t.context, browser_pane::ContextKind::Private))
+        });
+        !tabs.is_empty()
+    });
+}
+
+#[inline]
+fn is_readonly_subagent_agent(agent: &str) -> bool {
+    matches!(agent, "explore" | "title" | "compaction" | "summary")
+}
+
+/// Built-in non-browser read-only subagents (`explore`, `title`, `compaction`, `summary`) are
+/// skipped during background auto-attach (`keep_subagents` / `unopened`), while explicit user
+/// navigation (`app.route`) still attaches immediately.
+fn is_readonly_subagent(app: &App, server_key: &ServerKey, sid: &str, active_srv: &ServerKey) -> bool {
+    if *server_key == *active_srv {
+        app.session_untracked(sid)
+            .is_some_and(|info| info.parent.is_some() && is_readonly_subagent_agent(info.agent.as_str()))
+    } else {
+        crate::servers::runtime::with_parked_session_data(app, server_key, |sessions, _| {
+            sessions
+                .iter()
+                .find(|info| info.id == sid)
+                .is_some_and(|info| info.parent.is_some() && is_readonly_subagent_agent(info.agent.as_str()))
+        })
+        .unwrap_or(false)
+    }
+}
+
+/// Matches `App::inbox_busy` so parked `Delivery::Queue` items and synthetic waiting notices do
+/// not pin idle offscreen `browser-rpc-attach` threads.
 #[inline]
 pub(super) fn inbox_has_work(inbox: &Inbox) -> bool {
-    !inbox.items.is_empty() || inbox.compaction.is_some()
+    inbox.steering().next().is_some() || inbox.compaction.is_some()
 }
 
 fn session_has_activity(
@@ -107,10 +238,10 @@ fn push_server_busy_seeds(
 
 pub(super) fn subagent_busy_or_unsynced(
     app: &App,
-    st: &BrowserRpcState,
     key: &Key,
     active_srv: &ServerKey,
     active_synced: bool,
+    parked_sse_ready: bool,
 ) -> bool {
     let sid = key.1.as_str();
     let starting = Tracked::untracked(&app.queue.starts).has(sid);
@@ -127,7 +258,7 @@ pub(super) fn subagent_busy_or_unsynced(
             Tracked::untracked(&app.requests),
         );
     }
-    if !st.sse_connected.get(&key.0).copied().unwrap_or(false) {
+    if !parked_sse_ready {
         return true;
     }
     // Mirror active server 1:1 on parked servers; keep (`true`) when vault is unavailable or unsynced.
@@ -157,6 +288,7 @@ fn should_keep_subagent(
     key: &Key,
     active_srv: &ServerKey,
     active_synced: bool,
+    parked_sse_ready: bool,
 ) -> bool {
     if matches!(
         Tracked::untracked(&app.route),
@@ -164,13 +296,13 @@ fn should_keep_subagent(
     ) {
         return true;
     }
-    if subagent_busy_or_unsynced(app, st, key, active_srv, active_synced) {
+    if subagent_busy_or_unsynced(app, key, active_srv, active_synced, parked_sse_ready) {
         return true;
     }
-    if has_live_browser_tab(app, &key.1) {
+    if has_active_engine_browser_tab(app, &key.1) {
         return true;
     }
-    st.sessions.get(key).is_some_and(has_attachment_pin)
+    st.sessions.get(key).is_some_and(|att| has_attachment_pin(app, att))
 }
 
 fn walk_ancestors<'a>(seed: &str, root: &str, parent_of: impl Fn(&str) -> Option<&'a str>) -> Vec<String> {
@@ -233,10 +365,20 @@ pub(super) fn keep_subagents(app: &App, open_dirs: &mut BTreeMap<Key, String>) {
     let active_synced = Tracked::untracked(&app.stops).active_sync.synced();
     let starts = Tracked::untracked(&app.queue.starts);
     let st = app.kernel.slots.untracked(&BROWSER_RPC);
+    let mut sse_cache: HashMap<ServerKey, bool> = HashMap::new();
+    let mut parked_sse_ready = |srv: &ServerKey| -> bool {
+        if srv == active_srv {
+            return true;
+        }
+        *sse_cache.entry(srv.clone()).or_insert_with(|| is_sse_ready(app, st, srv))
+    };
     let mut candidates: BTreeSet<Key> = st
         .routed_sessions
         .iter()
-        .filter(|k| !open_dirs.contains_key(*k) && should_keep_subagent(app, st, k, active_srv, active_synced))
+        .filter(|k| {
+            !open_dirs.contains_key(*k)
+                && should_keep_subagent(app, st, k, active_srv, active_synced, parked_sse_ready(&k.0))
+        })
         .cloned()
         .collect();
     // If `app.route` is a pruned subagent whose `SessionInfo.directory` is empty, add it so it
@@ -257,6 +399,9 @@ pub(super) fn keep_subagents(app: &App, open_dirs: &mut BTreeMap<Key, String>) {
     if active_synced {
         let running = Tracked::untracked(&app.running);
         for sid in running {
+            if is_readonly_subagent(app, active_srv, sid, active_srv) {
+                continue;
+            }
             let key = (active_srv.clone(), sid.clone());
             if !open_dirs.contains_key(&key) {
                 candidates.insert(key);
@@ -273,10 +418,11 @@ pub(super) fn keep_subagents(app: &App, open_dirs: &mut BTreeMap<Key, String>) {
     }
     let parked_srvs: BTreeSet<ServerKey> = open_dirs
         .keys()
-        .filter(|(srv, _)| srv != active_srv && st.sse_connected.get(srv).copied().unwrap_or(false))
+        .filter(|(srv, _)| srv != active_srv && parked_sse_ready(srv))
         .map(|(srv, _)| srv.clone())
         .collect();
     for srv in &parked_srvs {
+        let mut parked_running = Vec::new();
         crate::servers::runtime::with_parked_browser_rpc_data(
             app,
             srv,
@@ -285,14 +431,18 @@ pub(super) fn keep_subagents(app: &App, open_dirs: &mut BTreeMap<Key, String>) {
                     return;
                 }
                 for sid in running {
-                    let key = (srv.clone(), sid.clone());
-                    if !open_dirs.contains_key(&key) {
-                        candidates.insert(key);
+                    if !open_dirs.contains_key(&(srv.clone(), sid.clone())) {
+                        parked_running.push(sid.clone());
                     }
                 }
                 push_server_busy_seeds(srv, running, inboxes, pending, requests, &mut busy_seeds);
             },
         );
+        for sid in parked_running {
+            if !is_readonly_subagent(app, srv, &sid, active_srv) {
+                candidates.insert((srv.clone(), sid));
+            }
+        }
     }
     if !busy_seeds.is_empty() {
         collect_busy_ancestors(app, st, active_srv, open_dirs, &busy_seeds, &mut candidates);
@@ -334,6 +484,7 @@ pub(super) fn unopened(app: &App, open_dirs: &BTreeMap<Key, String>) -> Vec<Key>
             };
             !routed.contains(*k)
                 && synced
+                && !is_readonly_subagent(app, &k.0, &k.1, active_srv)
                 && session_running_on(app, &k.0, &k.1)
                 && session_browser_grant_on(app, &k.0, &k.1) == Some(BrowserGrant::Free)
         })
@@ -421,10 +572,12 @@ pub(super) fn dispose_keys(app: &mut App, drop_keys: Vec<Key>, grant: GrantOnDis
     let now = Instant::now();
     let mut disposed = Vec::new();
     {
+        let browser = Tracked::untracked(&app.workspace_panes.browser);
         let st = app.kernel.slots.get_mut(&BROWSER_RPC);
         for key in drop_keys {
             st.routed_sessions.remove(&key);
             if let Some(mut old) = st.remove_session(&key) {
+                stash_preserved_wire_tabs(st, browser, key, &old);
                 let blocked = matches!(old.attach.state, AttachState::Blocked { .. });
                 let _ = old.attach.step(AttachEvent::Dispose, now);
                 disposed.push((old, blocked));
@@ -489,8 +642,8 @@ pub(super) fn prune_offscreen(app: &mut App, server_key: &ServerKey) {
                 && !visible.contains(sid.as_str())
                 && !visible.contains(&root)
                 && !session_running_on(app, server_key, sid)
-                && !has_attachment_pin(att)
-                && !has_live_browser_tab(app, sid)
+                && !has_attachment_pin(app, att)
+                && !has_active_engine_browser_tab(app, sid)
         })
         .map(|(k, _)| k.clone())
         .collect();

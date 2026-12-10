@@ -31,7 +31,7 @@ pub use opencode_runtime::TabStatus;
 
 #[derive(Default)]
 pub enum Source {
-    Live { server: Server, requests: Option<Sender<Request>>, writes: Option<Sender<Write>>, allow_send: bool },
+    Live { server: Server, requests: Option<rune::task::Queue<Request>>, writes: Option<rune::task::Queue<Write>>, allow_send: bool },
     #[default]
     Fixture,
 }

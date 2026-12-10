@@ -5,11 +5,11 @@ pub use opencode_feature_inbox::send_failed::*;
 pub(crate) mod stories;
 
 use std::collections::HashMap;
-use std::sync::mpsc::Sender;
 
 use opencode_kit::client::{PathAttachment, Prompt, Server, Write};
 use opencode_kit::model::{Attachment, Inbox, Message, ModelRef, PromptComment, Transcript};
 use opencode_kit::wire_error::WireError;
+use rune::task::Queue;
 use rune::{TextEdit, Tx};
 use session_view::composer::history::Entry;
 
@@ -75,7 +75,7 @@ impl SendFailedHost for App {
         matches!(*self.source, Source::Live { allow_send: true, .. })
     }
 
-    fn live_writer(&self) -> Option<Sender<Write>> {
+    fn live_writer(&self) -> Option<Queue<Write>> {
         match &*self.source {
             Source::Live { writes: Some(writer), .. } => Some(writer.clone()),
             _ => None,

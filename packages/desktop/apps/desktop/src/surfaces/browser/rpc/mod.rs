@@ -106,6 +106,9 @@ pub(super) enum ServerRpcVerdict {
 
 pub struct BrowserRpcState {
     sessions: BTreeMap<(ServerKey, String), SessionAttachment>,
+    /// Cold stash of `host_id -> tab_<uuid>` wire tab IDs preserved when an offscreen idle
+    /// session owning only hibernated tabs is pruned; cleaned on tab/session close.
+    preserved_wire_tabs: BTreeMap<(ServerKey, String), BTreeMap<u64, String>>,
     /// Sessions that attach while they stay open: the ones the person routed into on this window,
     /// and the ones that ran in a tab nobody had opened (`comes_back::unopened`).
     routed_sessions: BTreeSet<(ServerKey, String)>,
@@ -148,7 +151,8 @@ impl Default for BrowserRpcState {
     fn default() -> Self {
         let (worker_tx, worker_rx) = mpsc::channel();
         Self {
-            sessions: BTreeMap::new(), routed_sessions: BTreeSet::new(), on_screen: None,
+            sessions: BTreeMap::new(), preserved_wire_tabs: BTreeMap::new(),
+            routed_sessions: BTreeSet::new(), on_screen: None,
             created_starts: BTreeSet::new(), start_waiters: Vec::new(), sse_connected: BTreeMap::new(),
             server_verdicts: BTreeMap::new(), probe_gen: 0, mcp_suppressed: BTreeMap::new(),
             tunnels: Default::default(), worker_tx, worker_rx, held_worker_msg: None, waker: None,
@@ -323,6 +327,17 @@ pub fn on_session_lifecycle(app: &mut App, server_key: &ServerKey, ty: &str, ses
         _ => return,
     };
     let key = (server_key.clone(), session_id.to_owned());
+    if ty == "session.deleted" {
+        let has_cold = {
+            let st = app.kernel.slots.untracked(&BROWSER_RPC);
+            st.preserved_wire_tabs.contains_key(&key) || st.routed_sessions.contains(&key)
+        };
+        if has_cold {
+            let st = app.kernel.slots.get_mut(&BROWSER_RPC);
+            st.routed_sessions.remove(&key);
+            st.preserved_wire_tabs.remove(&key);
+        }
+    }
     if !app.kernel.slots.untracked(&BROWSER_RPC).sessions.contains_key(&key) {
         return;
     }
@@ -339,6 +354,7 @@ pub fn on_session_lifecycle(app: &mut App, server_key: &ServerKey, ty: &str, ses
         let removed = {
             let st = app.kernel.slots.get_mut(&BROWSER_RPC);
             st.routed_sessions.remove(&key);
+            st.preserved_wire_tabs.remove(&key);
             st.remove_session(&key)
         };
         if let Some(mut att) = removed {
@@ -405,7 +421,7 @@ pub fn poll(app: &mut App, tx: &mut Tx) -> bool {
         }
     }
 
-    // 3b. Periodic idle pruning of offscreen, text-only attachments (15 s sweep, >= 60 s idle, cap 4).
+    // 3b. Periodic idle pruning of offscreen, text-only attachments (15 s sweep, >= 30 s idle, cap 2).
     changed |= idle_prune::poll(app, now);
 
     // 4. Start newly fetched commands & step in-flight commands without blocking the UI thread.
@@ -434,7 +450,7 @@ pub fn poll(app: &mut App, tx: &mut Tx) -> bool {
     let mut released_pin = false;
     for (key, conn_id, req_id, res) in fetched_commands {
         if let Some(att) = sessions.get_mut(&key) {
-            let was_pinned = comes_back::has_attachment_pin(att);
+            let was_pinned = comes_back::has_attachment_pin(app, att);
             att.fetch_aborts.remove(&req_id);
             match res {
                 Ok(cmd) => exec::start_command(att, app, conn_id, req_id, cmd, now, waker.clone(), tx),
@@ -453,14 +469,14 @@ pub fn poll(app: &mut App, tx: &mut Tx) -> bool {
                 }
             }
             dirty_sync.insert(key);
-            if was_pinned && !comes_back::has_attachment_pin(att) { released_pin = true; }
+            if was_pinned && !comes_back::has_attachment_pin(app, att) { released_pin = true; }
         }
     }
 
     let mut tick_effects = Vec::new();
     let mut earliest_wake: Option<Instant> = None;
     for (key, att) in &mut sessions {
-        let was_pinned = comes_back::has_attachment_pin(att);
+        let was_pinned = comes_back::has_attachment_pin(app, att);
         let mut att_mutated = dirty_sync.contains(key);
         if !att.bootstrap_frame_reqs.is_empty() && att.drain_bootstrap_frames(app) {
             min_wake(&mut earliest_wake, now + std::time::Duration::from_millis(25));
@@ -514,7 +530,7 @@ pub fn poll(app: &mut App, tx: &mut Tx) -> bool {
                 min_wake(&mut earliest_wake, deadline);
             }
         }
-        if was_pinned && !comes_back::has_attachment_pin(att) {
+        if was_pinned && !comes_back::has_attachment_pin(app, att) {
             step4_mutated_state = true;
             released_pin = true;
         }

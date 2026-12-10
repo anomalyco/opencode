@@ -1,11 +1,10 @@
 //! The worker threads the host's plugin work runs on off the app's thread: health checks,
 //! server reads, log lines.
 //!
-//! The workers start with the first job and live as long as the app. On Windows a thread's start
-//! and exit run every loaded library's thread-attach and -detach code under the loader lock,
-//! which the app's thread then waits on while it draws: a thread started for a press stalled
-//! the window for over 100 ms in a debug build. Long-lived workers pay that once. A browser has no
-//! threads: there the work runs on `rune::task`'s fibers.
+//! Workers spawn lazily on demand (`0..=4`) and retire after 30 s of idleness back to zero OS
+//! threads when no plugin work is running, while keeping warm threads across active bursts so
+//! repeated jobs avoid Windows loader-lock thread-attach overhead. A browser has no threads:
+//! there the work runs on `rune::task`'s fibers.
 
 #[cfg(not(target_arch = "wasm32"))]
 mod native {
@@ -17,8 +16,9 @@ mod native {
 
     use rune::time::Instant;
 
-    /// Four: a long job (the SSH plugin's sign-in listener) leaves the others free.
-    const WORKERS: usize = 4;
+    /// Up to four elastic workers: a long job (the SSH plugin's sign-in listener) leaves the
+    /// others free, while idle workers retire back to zero after [`IDLE_EXIT_DELAY`].
+    const MAX_WORKERS: usize = 4;
     /// Match the main thread's 8 MiB stack (`apps/desktop/build.rs`) so off-thread plugin
     /// compilation never overflows the Windows 1 MiB default (reserved virtually, committed lazily).
     const WORKER_STACK_BYTES: usize = 8 * 1024 * 1024;
@@ -28,22 +28,111 @@ mod native {
     /// `mi_collect(true)` arena scan.
     const IDLE_COLLECT_DELAY: Duration = Duration::from_secs(2);
 
+    /// Idle lifetime after which an unused worker thread exits back to `0` threads.
+    const IDLE_EXIT_DELAY: Duration = Duration::from_secs(30);
+
     /// Shrink the job queue buffer once empty if a transient burst grew it past this many slots.
     const QUEUE_SHRINK_THRESHOLD: usize = 64;
     const QUEUE_SHRINK_TARGET: usize = 16;
 
     pub(super) type Job = Box<dyn FnOnce() + Send>;
 
+    /// Explicit state machine governing the elastic `0..=MAX_WORKERS` worker pool.
+    #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+    enum PoolState {
+        /// Zero worker threads exist (at boot and after all idle workers retire).
+        #[default]
+        Dormant,
+        /// `live` worker threads exist (`1..=MAX_WORKERS`), `idle` of which are parked on the
+        /// condvar (`idle <= live`).
+        Active { live: usize, idle: usize },
+    }
+
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    enum PoolEvent {
+        /// A new job was pushed (`queued` is the post-push queue length).
+        JobEnqueued { queued: usize },
+        /// Spawning a reserved worker thread failed; roll back its `live` slot.
+        SpawnFailed,
+        /// A live worker is about to wait on the condvar.
+        WorkerWaiting,
+        /// A waiting worker woke from the condvar.
+        WorkerAwoke,
+        /// A worker is retiring normally (observed empty queue past [`IDLE_EXIT_DELAY`]) or unwinding.
+        WorkerExited { queued: usize },
+    }
+
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    enum PoolEffect {
+        None,
+        NotifyOne,
+        SpawnWorker { notify: bool },
+        DropStrandedJobs,
+    }
+
+    fn step_pool(state: &mut PoolState, event: PoolEvent) -> PoolEffect {
+        match (*state, event) {
+            (PoolState::Dormant, PoolEvent::JobEnqueued { .. }) => {
+                *state = PoolState::Active { live: 1, idle: 0 };
+                PoolEffect::SpawnWorker { notify: false }
+            }
+            (PoolState::Active { live, idle }, PoolEvent::JobEnqueued { queued }) => {
+                if queued > idle && live < MAX_WORKERS {
+                    *state = PoolState::Active { live: live + 1, idle };
+                    PoolEffect::SpawnWorker { notify: idle > 0 }
+                } else if idle > 0 {
+                    PoolEffect::NotifyOne
+                } else {
+                    PoolEffect::None
+                }
+            }
+            (PoolState::Active { live, idle }, PoolEvent::SpawnFailed) if live > 1 => {
+                let next_live = live - 1;
+                *state = PoolState::Active { live: next_live, idle: idle.min(next_live) };
+                if idle > 0 { PoolEffect::NotifyOne } else { PoolEffect::None }
+            }
+            (PoolState::Active { .. } | PoolState::Dormant, PoolEvent::SpawnFailed) => {
+                *state = PoolState::Dormant;
+                PoolEffect::DropStrandedJobs
+            }
+            (PoolState::Active { live, idle }, PoolEvent::WorkerWaiting) => {
+                *state = PoolState::Active { live, idle: (idle + 1).min(live) };
+                PoolEffect::None
+            }
+            (PoolState::Active { live, idle }, PoolEvent::WorkerAwoke) => {
+                *state = PoolState::Active { live, idle: idle.saturating_sub(1) };
+                PoolEffect::None
+            }
+            (PoolState::Active { live, .. }, PoolEvent::WorkerExited { queued }) if live <= 1 && queued > 0 => {
+                *state = PoolState::Active { live: 1, idle: 0 };
+                PoolEffect::SpawnWorker { notify: false }
+            }
+            (PoolState::Active { live, .. }, PoolEvent::WorkerExited { .. }) if live <= 1 => {
+                *state = PoolState::Dormant;
+                PoolEffect::None
+            }
+            (PoolState::Active { live, idle }, PoolEvent::WorkerExited { .. }) => {
+                let next_live = live - 1;
+                *state = PoolState::Active { live: next_live, idle: idle.min(next_live) };
+                PoolEffect::None
+            }
+            (PoolState::Dormant, PoolEvent::WorkerWaiting | PoolEvent::WorkerAwoke | PoolEvent::WorkerExited { .. }) => {
+                PoolEffect::None
+            }
+        }
+    }
+
     struct QueueInner {
         jobs: VecDeque<Job>,
-        live_workers: usize,
+        pool: PoolState,
+        next_worker_id: u64,
     }
 
     type SharedQueue = Arc<(Mutex<QueueInner>, Condvar)>;
 
     /// Optional host callback invoked on a worker thread after it has been idle for
-    /// [`IDLE_COLLECT_DELAY`] right before parking indefinitely (for example `mi_collect(true)` so
-    /// temporary HTTP/JSON buffers do not stay pinned in parked worker thread heaps).
+    /// [`IDLE_COLLECT_DELAY`] before waiting out [`IDLE_EXIT_DELAY`] (for example `mi_collect(true)`
+    /// so temporary HTTP/JSON buffers do not stay pinned in parked worker thread heaps).
     static ON_IDLE: OnceLock<fn()> = OnceLock::new();
 
     /// Registers the once-per-process worker-idle callback (idempotent; first caller wins).
@@ -51,33 +140,34 @@ mod native {
         ON_IDLE.set(on_idle).ok();
     }
 
-    /// Explicit state machine tracking whether a worker thread completed work since its last idle
-    /// heap collection and whether its idle grace window has elapsed.
+    /// Explicit state machine tracking a worker's post-job heap-collection grace and idle
+    /// retirement deadline.
     #[derive(Clone, Copy, Debug, PartialEq, Eq)]
     enum WorkerState {
-        /// Fresh or already collected since the last completed job; park indefinitely until work.
-        Clean,
-        /// Completed at least one job; start the [`IDLE_COLLECT_DELAY`] window once queue empties.
+        /// Fresh or already collected since the last completed job; retires at `exit_at`.
+        Clean { exit_at: Instant },
+        /// Completed at least one job; arms `Cooling` (when `ON_IDLE` is set) or `Clean` on empty.
         Dirty,
-        /// Queue was observed empty; collect once `now >= deadline` or `wait_timeout` expires.
-        Cooling { deadline: Instant },
+        /// Queue observed empty with `ON_IDLE` registered; collect at `collect_at`, retire at `exit_at`.
+        Cooling { collect_at: Instant, exit_at: Instant },
     }
 
     enum WorkerEvent {
         Job(Job),
-        Empty { now: Instant, timed_out: bool },
+        Empty { now: Instant, timed_out: bool, has_on_idle: bool },
     }
 
     enum WorkerStep {
         Run(Job),
-        WaitGrace(Duration),
+        Wait(Duration),
         CollectIdle,
-        Park,
+        Exit,
     }
 
     enum WorkerAction {
         Run(Job),
         CollectIdle,
+        Exit,
     }
 
     fn step_worker(state: &mut WorkerState, event: WorkerEvent) -> WorkerStep {
@@ -86,39 +176,71 @@ mod native {
                 *state = WorkerState::Dirty;
                 WorkerStep::Run(job)
             }
-            (WorkerState::Dirty, WorkerEvent::Empty { now, .. }) => {
-                *state = WorkerState::Cooling { deadline: now + IDLE_COLLECT_DELAY };
-                WorkerStep::WaitGrace(IDLE_COLLECT_DELAY)
+            (WorkerState::Dirty, WorkerEvent::Empty { now, has_on_idle, .. }) => {
+                let exit_at = now + IDLE_EXIT_DELAY;
+                if has_on_idle {
+                    *state = WorkerState::Cooling { collect_at: now + IDLE_COLLECT_DELAY, exit_at };
+                    WorkerStep::Wait(IDLE_COLLECT_DELAY)
+                } else {
+                    *state = WorkerState::Clean { exit_at };
+                    WorkerStep::Wait(IDLE_EXIT_DELAY)
+                }
             }
-            (WorkerState::Cooling { .. }, WorkerEvent::Empty { timed_out: true, .. }) => {
-                *state = WorkerState::Clean;
+            (WorkerState::Cooling { exit_at, .. }, WorkerEvent::Empty { timed_out: true, .. }) => {
+                *state = WorkerState::Clean { exit_at };
                 WorkerStep::CollectIdle
             }
-            (WorkerState::Cooling { deadline }, WorkerEvent::Empty { now, timed_out: false }) => {
-                match deadline.checked_duration_since(now) {
-                    Some(rem) if !rem.is_zero() => WorkerStep::WaitGrace(rem),
+            (WorkerState::Cooling { collect_at, exit_at }, WorkerEvent::Empty { now, timed_out: false, .. }) => {
+                match collect_at.checked_duration_since(now) {
+                    Some(rem) if !rem.is_zero() => WorkerStep::Wait(rem),
                     _ => {
-                        *state = WorkerState::Clean;
+                        *state = WorkerState::Clean { exit_at };
                         WorkerStep::CollectIdle
                     }
                 }
             }
-            (WorkerState::Clean, WorkerEvent::Empty { .. }) => WorkerStep::Park,
+            (WorkerState::Clean { .. }, WorkerEvent::Empty { timed_out: true, .. }) => WorkerStep::Exit,
+            (WorkerState::Clean { exit_at }, WorkerEvent::Empty { now, timed_out: false, .. }) => {
+                match exit_at.checked_duration_since(now) {
+                    Some(rem) if !rem.is_zero() => WorkerStep::Wait(rem),
+                    _ => WorkerStep::Exit,
+                }
+            }
         }
     }
 
-    /// Decrements `live_workers` on worker exit and discards queued jobs when the last worker goes
-    /// away so callers observe disconnect semantics instead of leaking unserviced jobs.
-    struct WorkerGuard<'a>(&'a SharedQueue);
+    /// Steps [`PoolState`] on unexpected worker unwind (disarmed on normal [`WorkerAction::Exit`]),
+    /// spawning a replacement if queued jobs would otherwise be left with zero workers.
+    struct WorkerGuard<'a> {
+        shared: &'a SharedQueue,
+        armed: bool,
+    }
 
     impl Drop for WorkerGuard<'_> {
         fn drop(&mut self) {
-            let (lock, _) = &**self.0;
-            let mut inner = lock.lock().unwrap_or_else(PoisonError::into_inner);
-            inner.live_workers = inner.live_workers.saturating_sub(1);
-            if inner.live_workers == 0 {
-                inner.jobs.clear();
-                inner.jobs.shrink_to_fit();
+            if !self.armed {
+                return;
+            }
+            let (lock, _) = &**self.shared;
+            let spawn_id = {
+                let mut inner = lock.lock().unwrap_or_else(PoisonError::into_inner);
+                let queued = inner.jobs.len();
+                match step_pool(&mut inner.pool, PoolEvent::WorkerExited { queued }) {
+                    PoolEffect::SpawnWorker { .. } => {
+                        let id = inner.next_worker_id;
+                        inner.next_worker_id = inner.next_worker_id.wrapping_add(1);
+                        Some(id)
+                    }
+                    _ => {
+                        if inner.pool == PoolState::Dormant && inner.jobs.is_empty() {
+                            inner.jobs.shrink_to_fit();
+                        }
+                        None
+                    }
+                }
+            };
+            if let Some(id) = spawn_id {
+                spawn_worker(self.shared, id);
             }
         }
     }
@@ -126,35 +248,53 @@ mod native {
     fn queue() -> &'static SharedQueue {
         static QUEUE: OnceLock<SharedQueue> = OnceLock::new();
         QUEUE.get_or_init(|| {
-            let shared: SharedQueue = Arc::new((
+            Arc::new((
                 Mutex::new(QueueInner {
                     jobs: VecDeque::new(),
-                    live_workers: 0,
+                    pool: PoolState::Dormant,
+                    next_worker_id: 0,
                 }),
                 Condvar::new(),
-            ));
-            let (lock, _) = &*shared;
-            let mut inner = lock.lock().unwrap_or_else(PoisonError::into_inner);
-            for i in 0..WORKERS {
-                let worker_shared = Arc::clone(&shared);
-                match std::thread::Builder::new()
-                    .name(format!("plugin-worker-{i}"))
-                    .stack_size(WORKER_STACK_BYTES)
-                    .spawn(move || work(&worker_shared))
-                {
-                    Ok(_) => inner.live_workers += 1,
-                    Err(e) => eprintln!("plugin worker {i} didn't start: {e}"),
-                }
-            }
-            drop(inner);
-            shared
+            ))
         })
+    }
+
+    fn spawn_worker(shared: &SharedQueue, id: u64) {
+        let worker_shared = Arc::clone(shared);
+        if let Err(e) = std::thread::Builder::new()
+            .name(format!("plugin-worker-{id}"))
+            .stack_size(WORKER_STACK_BYTES)
+            .spawn(move || work(&worker_shared))
+        {
+            eprintln!("plugin worker {id} didn't start: {e}");
+            let (lock, cvar) = &**shared;
+            let (notify, stranded) = {
+                let mut inner = lock.lock().unwrap_or_else(PoisonError::into_inner);
+                match step_pool(&mut inner.pool, PoolEvent::SpawnFailed) {
+                    PoolEffect::NotifyOne => (true, VecDeque::new()),
+                    PoolEffect::DropStrandedJobs => {
+                        let stranded = std::mem::take(&mut inner.jobs);
+                        inner.jobs.shrink_to_fit();
+                        (false, stranded)
+                    }
+                    PoolEffect::None | PoolEffect::SpawnWorker { .. } => (false, VecDeque::new()),
+                }
+            };
+            if notify {
+                cvar.notify_one();
+            }
+            if !stranded.is_empty() {
+                drop(stranded);
+                eprintln!("plugin job dropped: no worker");
+            }
+        }
     }
 
     fn next_action(shared: &SharedQueue, state: &mut WorkerState) -> WorkerAction {
         let (lock, cvar) = &**shared;
         let mut inner = lock.lock().unwrap_or_else(PoisonError::into_inner);
         let mut timed_out = false;
+        let has_on_idle = ON_IDLE.get().is_some();
         loop {
             let event = match inner.jobs.pop_front() {
                 Some(job) => WorkerEvent::Job(job),
@@ -165,6 +305,7 @@ mod native {
                     WorkerEvent::Empty {
                         now: rune::time::now(),
                         timed_out,
+                        has_on_idle,
                     }
                 }
             };
@@ -172,15 +313,21 @@ mod native {
             match step_worker(state, event) {
                 WorkerStep::Run(job) => return WorkerAction::Run(job),
                 WorkerStep::CollectIdle => return WorkerAction::CollectIdle,
-                WorkerStep::WaitGrace(rem) => {
+                WorkerStep::Exit => {
+                    let _ = step_pool(&mut inner.pool, PoolEvent::WorkerExited { queued: 0 });
+                    if inner.pool == PoolState::Dormant && inner.jobs.is_empty() {
+                        inner.jobs.shrink_to_fit();
+                    }
+                    return WorkerAction::Exit;
+                }
+                WorkerStep::Wait(rem) => {
+                    let _ = step_pool(&mut inner.pool, PoolEvent::WorkerWaiting);
                     let (guard, result) = cvar
                         .wait_timeout(inner, rem)
                         .unwrap_or_else(PoisonError::into_inner);
                     inner = guard;
+                    let _ = step_pool(&mut inner.pool, PoolEvent::WorkerAwoke);
                     timed_out = result.timed_out();
-                }
-                WorkerStep::Park => {
-                    inner = cvar.wait(inner).unwrap_or_else(PoisonError::into_inner);
                 }
             }
         }
@@ -197,8 +344,8 @@ mod native {
     }
 
     fn work(shared: &SharedQueue) {
-        let _guard = WorkerGuard(shared);
-        let mut state = WorkerState::Clean;
+        let mut guard = WorkerGuard { shared, armed: true };
+        let mut state = WorkerState::Clean { exit_at: rune::time::now() + IDLE_EXIT_DELAY };
         loop {
             match next_action(shared, &mut state) {
                 WorkerAction::Run(job) => {
@@ -212,26 +359,42 @@ mod native {
                         on_idle();
                     }
                 }
+                WorkerAction::Exit => {
+                    guard.armed = false;
+                    return;
+                }
             }
         }
     }
 
     pub(super) fn run(job: Job) {
-        let (lock, cvar) = &**queue();
-        let dropped = {
+        let shared = queue();
+        let (lock, cvar) = &**shared;
+        let (effect, spawn_id) = {
             let mut inner = lock.lock().unwrap_or_else(PoisonError::into_inner);
-            if inner.live_workers == 0 {
-                Some(job)
+            inner.jobs.push_back(job);
+            let queued = inner.jobs.len();
+            let eff = step_pool(&mut inner.pool, PoolEvent::JobEnqueued { queued });
+            let id = if matches!(eff, PoolEffect::SpawnWorker { .. }) {
+                let id = inner.next_worker_id;
+                inner.next_worker_id = inner.next_worker_id.wrapping_add(1);
+                Some(id)
             } else {
-                inner.jobs.push_back(job);
                 None
-            }
+            };
+            (eff, id)
         };
-        if dropped.is_some() {
-            drop(dropped);
-            eprintln!("plugin job dropped: no worker");
-        } else {
-            cvar.notify_one();
+        match effect {
+            PoolEffect::NotifyOne => cvar.notify_one(),
+            PoolEffect::SpawnWorker { notify } => {
+                if notify {
+                    cvar.notify_one();
+                }
+                if let Some(id) = spawn_id {
+                    spawn_worker(shared, id);
+                }
+            }
+            PoolEffect::None | PoolEffect::DropStrandedJobs => {}
         }
     }
 }

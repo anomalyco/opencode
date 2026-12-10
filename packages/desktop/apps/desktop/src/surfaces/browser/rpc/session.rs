@@ -106,6 +106,9 @@ pub(super) struct SessionAttachment {
     pub fetch_aborts: HashMap<String, AbortHandle>,
     pub wire_to_host: BTreeMap<String, u64>,
     pub host_to_wire: BTreeMap<u64, String>,
+    /// Preserved `host_id -> tab_<uuid>` IDs restored from `BrowserRpcState::preserved_wire_tabs`
+    /// and consumed on the first `sync_tabs` pass so lazy re-attach keeps identical wire tab IDs.
+    pub restored_wire_tabs: BTreeMap<u64, String>,
     pub generations: HashMap<u64, u64>,
     pub last_urls: HashMap<u64, String>,
     pub refs: HashMap<u64, TabRefs>,
@@ -152,6 +155,7 @@ impl SessionAttachment {
             fetch_aborts: HashMap::new(),
             wire_to_host: BTreeMap::new(),
             host_to_wire: BTreeMap::new(),
+            restored_wire_tabs: BTreeMap::new(),
             generations: HashMap::new(),
             last_urls: HashMap::new(),
             refs: HashMap::new(),
@@ -175,6 +179,10 @@ impl SessionAttachment {
             hold_touched: Vec::new(),
             diag_scope_seed,
         }
+    }
+
+    pub(super) fn seed_preserved_wire_tabs(&mut self, preserved: BTreeMap<u64, String>) {
+        self.restored_wire_tabs = preserved;
     }
 
     #[inline]
@@ -496,7 +504,7 @@ impl SessionAttachment {
                 .entry(*host_id)
                 .or_insert_with(|| {
                     added_ids.push(*host_id);
-                    let wid = new_tab_id();
+                    let wid = self.restored_wire_tabs.remove(host_id).unwrap_or_else(new_tab_id);
                     self.wire_to_host.insert(wid.clone(), *host_id);
                     wid
                 })
@@ -536,6 +544,9 @@ impl SessionAttachment {
                 }
             }
             tabs.push(build_wire_tab(&wire_id, tab, generation));
+        }
+        if !self.restored_wire_tabs.is_empty() {
+            self.restored_wire_tabs.clear();
         }
 
         let active_wire = app

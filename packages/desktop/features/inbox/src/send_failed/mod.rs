@@ -5,12 +5,12 @@
 
 use std::collections::HashMap;
 use std::sync::Arc;
-use std::sync::mpsc::Sender;
 
 use opencode_kit::client::{PathAttachment, Prompt, Server, Write};
 use opencode_kit::model::{Attachment, Delivery, Inbox, InboxItem, Message, ModelRef, PromptComment, Transcript};
 use opencode_kit::wire_error::WireError;
 use rune::TextEdit;
+use rune::task::Queue;
 use opencode_ui::prompt_history::Entry;
 
 pub mod machine;
@@ -78,7 +78,7 @@ pub trait SendFailedHost: opencode_kernel::AppEnv + opencode_kernel::AppFeedback
     /// Whether the live server connection permits sending prompts (`allow_send`).
     fn live_allow_send(&self) -> bool { false }
     /// Live server write channel sender, if connected and writable.
-    fn live_writer(&self) -> Option<Sender<Write>> { None }
+    fn live_writer(&self) -> Option<Queue<Write>> { None }
     /// Queues a write directly on the host (used by local non-journaled retry).
     fn write(&mut self, write: Write) -> bool;
     /// Builds the write used to send `prompt` to `session`.
