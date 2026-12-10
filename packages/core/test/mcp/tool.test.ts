@@ -229,6 +229,34 @@ describe("MCP tools", () => {
     }),
   )
 
+  it.live("note binary parts that are not media when a resource also has media", () =>
+    Effect.gen(function* () {
+      const { tools, call, place, permission } = yield* setup
+      const mcp: Mcp.Interface = {
+        ...place.mcp,
+        readResource: (input) =>
+          Effect.succeed({
+            ...input,
+            contents: [
+              { type: "blob", uri: "docs://logo", blob: "aGVsbG8=", mimeType: "image/png" },
+              { type: "blob", uri: "docs://data.zip", blob: "UEsDBA==", mimeType: "application/zip" },
+              { type: "blob", uri: "docs://unknown", blob: "AAAA" },
+            ],
+          }),
+      }
+      yield* registerToolPlugin(McpResourceTools.Plugin).pipe(
+        Effect.provideService(Tool.Service, tools),
+        Effect.provideService(Mcp.Service, mcp),
+        Effect.provide(permission),
+      )
+      expect((yield* call("opencode_read_mcp_resource", { server: "fixture", uri: "docs://bundle" })).content).toEqual([
+        { type: "file", uri: "data:image/png;base64,aGVsbG8=", mime: "image/png" },
+        text("[Resource docs://data.zip (application/zip): binary content omitted]"),
+        text("[Resource docs://unknown: binary content omitted]"),
+      ])
+    }),
+  )
+
   it.live("list and read resources and events through Code Mode", () =>
     Effect.gen(function* () {
       const { tools, run, asked, place, permission } = yield* setup

@@ -87,11 +87,12 @@ export const Plugin = {
                   const label = part.mimeType === undefined ? part.uri : `${part.uri} (${part.mimeType})`
                   return [{ type: "text", text: `[Resource ${label}]\n${part.text}` }]
                 }
-                if (part.mimeType === undefined) return []
-                const mime = Mime.essence(part.mimeType)
-                return ReadToolFileSystem.MEDIA_MIMES.has(mime)
-                  ? [{ type: "file", uri: `data:${mime};base64,${part.blob}`, mime }]
-                  : []
+                const mime = part.mimeType === undefined ? undefined : Mime.essence(part.mimeType)
+                if (mime !== undefined && ReadToolFileSystem.MEDIA_MIMES.has(mime))
+                  return [{ type: "file", uri: `data:${mime};base64,${part.blob}`, mime }]
+                // Other binary parts are only noted, so the model still sees they exist.
+                const label = part.mimeType === undefined ? part.uri : `${part.uri} (${part.mimeType})`
+                return [{ type: "text", text: `[Resource ${label}: binary content omitted]` }]
               })
               return {
                 // A part's `_meta` is for MCP App hosts, such as a view's CSP, not for the model.
