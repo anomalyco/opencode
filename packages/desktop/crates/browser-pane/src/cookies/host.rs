@@ -35,19 +35,19 @@ impl BrowserHost {
         }
     }
 
-    /// Requests a listing of all cookies in the default profile (or `Some(partition)` for a
-    /// `RemoteServer` partition), excluding the internal persistence probe cookie.
-    pub fn request_profile_cookies(&mut self, partition: Option<String>) -> Option<u64> {
+    fn send_cookie_request(&mut self, build: impl FnOnce(u64) -> HostMsg) -> Option<u64> {
         if !self.engine_cookies() {
             return None;
         }
-        let request_id = self.next_req_id;
-        self.next_req_id += 1;
-        self.send(HostMsg::ProfileCookiesList {
-            request_id,
-            partition,
-        });
+        let request_id = self.alloc_request_id();
+        self.send(build(request_id));
         Some(request_id)
+    }
+
+    /// Requests a listing of all cookies in the default profile (or `Some(partition)` for a
+    /// `RemoteServer` partition), excluding the internal persistence probe cookie.
+    pub fn request_profile_cookies(&mut self, partition: Option<String>) -> Option<u64> {
+        self.send_cookie_request(|request_id| HostMsg::ProfileCookiesList { request_id, partition })
     }
 
     /// Writes `cookies` into the default profile (or `Some(partition)`) and flushes the store.
@@ -56,17 +56,7 @@ impl BrowserHost {
         partition: Option<String>,
         cookies: Vec<WireCookie>,
     ) -> Option<u64> {
-        if !self.engine_cookies() {
-            return None;
-        }
-        let request_id = self.next_req_id;
-        self.next_req_id += 1;
-        self.send(HostMsg::ProfileCookiesSet {
-            request_id,
-            partition,
-            cookies,
-        });
-        Some(request_id)
+        self.send_cookie_request(|request_id| HostMsg::ProfileCookiesSet { request_id, partition, cookies })
     }
 
     /// Deletes a single cookie by URL and name and flushes the store.
@@ -76,59 +66,33 @@ impl BrowserHost {
         url: String,
         name: String,
     ) -> Option<u64> {
-        if !self.engine_cookies() {
-            return None;
-        }
-        let request_id = self.next_req_id;
-        self.next_req_id += 1;
-        self.send(HostMsg::ProfileCookieDelete {
-            request_id,
-            partition,
-            url,
-            name,
-        });
-        Some(request_id)
+        self.send_cookie_request(|request_id| HostMsg::ProfileCookieDelete { request_id, partition, url, name })
     }
 
     /// Writes the short-lived persistence probe cookie and flushes the default cookie store so the
     /// host can call `cookies::database::probe_disk_cookies` on the returned `cache_dir` and then
     /// remove the probe cookie via `delete_profile_cookie`.
     pub fn probe_profile_cookies(&mut self) -> Option<u64> {
-        if !self.engine_cookies() {
-            return None;
-        }
-        let request_id = self.next_req_id;
-        self.next_req_id += 1;
-        self.send(HostMsg::ProfileProbeCookies { request_id });
-        Some(request_id)
+        self.send_cookie_request(|request_id| HostMsg::ProfileProbeCookies { request_id })
     }
 
     /// "Sign out everywhere": clears all cookies, HTTP auth credentials, certificate exceptions,
     /// and site storage/caches across the default profile and every active remote server partition;
     /// `sites` (origins) are checked afterwards for anything left.
     pub fn clear_profile_data(&mut self, sites: Vec<String>) -> Option<u64> {
-        if !self.engine_cookies() {
-            return None;
-        }
-        let request_id = self.next_req_id;
-        self.next_req_id += 1;
-        self.send(HostMsg::ClearProfileData { request_id, sites });
-        Some(request_id)
+        self.send_cookie_request(|request_id| HostMsg::ClearProfileData { request_id, sites })
     }
 
     /// Explicitly reconciles a `RemoteServer` partition's cookies with the default profile.
     pub fn sync_remote_cookies(&mut self, partition: String, from_remote: bool) -> Option<u64> {
-        if !self.engine_cookies() || !self.share_sign_ins {
+        if !self.share_sign_ins {
             return None;
         }
-        let request_id = self.next_req_id;
-        self.next_req_id += 1;
-        self.send(HostMsg::SyncRemoteCookies {
+        self.send_cookie_request(|request_id| HostMsg::SyncRemoteCookies {
             request_id,
             partition,
             from_remote,
-        });
-        Some(request_id)
+        })
     }
 
     /// Takes the queued profile/cookie engine responses `wanted` picks, leaving the others for

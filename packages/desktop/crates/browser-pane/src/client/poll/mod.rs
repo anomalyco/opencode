@@ -115,7 +115,7 @@ impl BrowserHost {
             return false;
         }
         let shared_quiet = {
-            let s = self.shared.lock().unwrap_or_else(PoisonError::into_inner);
+            let s = self.lock_shared();
             #[cfg(feature = "engine")]
             let needs_fresh = s.needs_fresh_spawn();
             #[cfg(not(feature = "engine"))]
@@ -138,7 +138,7 @@ impl BrowserHost {
             has_mail = true;
         }
         let (needs_fresh, status_same, connected, ready) = {
-            let s = self.shared.lock().unwrap_or_else(PoisonError::into_inner);
+            let s = self.lock_shared();
             #[cfg(feature = "engine")]
             let needs_fresh = s.needs_fresh_spawn();
             #[cfg(not(feature = "engine"))]
@@ -154,13 +154,13 @@ impl BrowserHost {
 
     /// Returns `(is_connected, is_ready)` under a single shared-engine lock.
     pub fn engine_state_flags(&self) -> (bool, bool) {
-        let s = self.shared.lock().unwrap_or_else(PoisonError::into_inner);
+        let s = self.lock_shared();
         (s.is_connected(), shared_is_ready(&s))
     }
 
     /// Monotonic counter bumped on every shared-engine state machine step.
     pub fn status_seq(&self) -> u64 {
-        self.shared.lock().unwrap_or_else(PoisonError::into_inner).status_seq()
+        self.lock_shared().status_seq()
     }
 
     /// Re-arms the installed message waker once when bounded downstream work remains pending.
@@ -287,7 +287,7 @@ impl BrowserHost {
                     ..
                 } => {
                     if !matches!(
-                        self.shared.lock().unwrap_or_else(PoisonError::into_inner).step(EngineEvent::Ready),
+                        self.lock_shared().step(EngineEvent::Ready),
                         EngineEffect::ReadyApplied
                     ) {
                         return;
@@ -346,18 +346,12 @@ impl BrowserHost {
                         .filter(|t| t.has_engine_tab && !self.pending_opens.iter().any(|(id, _)| *id == t.id))
                         .map(|t| {
                             t.sent_resize = None;
-                            let emu = t.device.as_ref().map(|d| (d.clone(), d.fit([t.viewport_pt.0, t.viewport_pt.1])));
-                            (t.id, t.zoom, emu)
+                            (t.id, t.zoom, t.device_emulation(), t.prompts.agent_driven)
                         })
                         .collect();
-                    for (tab_id, zoom, emulate) in tabs_to_sync {
-                        if (zoom - 1.0).abs() > 0.001 {
-                            self.send(HostMsg::SetZoom { tab_id, factor: zoom });
-                        }
-                        if let Some((device, scale)) = emulate {
-                            self.send(HostMsg::Emulate { tab_id, device: Some(device), scale });
-                        }
-                        if self.tabs.iter().any(|t| t.id == tab_id && t.prompts.agent_driven) {
+                    for (tab_id, zoom, emulate, agent_driven) in tabs_to_sync {
+                        self.send_tab_zoom_and_emulation(tab_id, zoom, emulate);
+                        if agent_driven {
                             self.send(HostMsg::SetAgentDriven { tab_id, agent_driven: true });
                         }
                     }
@@ -390,8 +384,7 @@ impl BrowserHost {
                     changed = true;
                 }
                 EngineMsg::Refused { tab_id, reason } => {
-                    if let Some(t) = self.tabs.iter_mut().find(|t| t.id == tab_id) {
-                        t.loading = false;
+                    if let Some(t) = self.tab_mut(tab_id) {
                         if !t.engine_confirmed
                             && matches!(
                                 reason.as_str(),
@@ -409,17 +402,14 @@ impl BrowserHost {
                                 },
                             );
                         }
-                        t.refusal = Some(reason);
-                        t.rejected += 1;
+                        t.fail_refusal(reason);
                         changed = true;
                     }
                     self.sync_has_tabs();
                 }
                 EngineMsg::ControlledPermissionRefused { tab_id, url } => {
-                    if let Some(t) = self.tabs.iter_mut().find(|t| t.id == tab_id) {
-                        t.loading = false;
-                        t.refusal = Some("browser.controlled.inherited_permission".to_owned());
-                        t.rejected += 1;
+                    if let Some(t) = self.tab_mut(tab_id) {
+                        t.fail_refusal("browser.controlled.inherited_permission");
                         if t.prompts.agent_driven {
                             t.prompts.set_blocked_guard_notice(
                                 crate::prompts::BlockedGuardReason::InheritedPermission { url },
@@ -458,10 +448,7 @@ impl BrowserHost {
                     }
                     self.pending_opens.retain(|(id, _)| *id != tab_id);
                     self.download_save_requests.retain(|r| r.tab_id != tab_id);
-                    self.tab_favicons.remove(&tab_id);
-                    self.visible_tabs.retain(|&x| x != tab_id);
-                    self.unthrottled_tabs.remove(&tab_id);
-                    self.retained_hidden.retain(|&x| x != tab_id);
+                    self.detach_tab_tracking(tab_id);
                     self.clear_tab_ime(tab_id);
                     let fatal_close = if let Some(pos) = self.tabs.iter().position(|t| t.id == tab_id) {
                         let removed = self.tabs.remove(pos);
@@ -651,19 +638,19 @@ impl BrowserHost {
         #[cfg(feature = "engine")]
         self.check_for_update_once();
         #[cfg(feature = "engine")]
-        if self.shared.lock().unwrap_or_else(PoisonError::into_inner).needs_fresh_spawn() {
+        if self.lock_shared().needs_fresh_spawn() {
             flags.0 |= Self::POLL_HOST_MUTATED;
             if self.has_engine_tabs() {
                 self.requeue_tabs();
                 self.connect_fresh();
             } else {
-                self.shared.lock().unwrap_or_else(PoisonError::into_inner).step(EngineEvent::Shutdown);
+                self.lock_shared().step(EngineEvent::Shutdown);
             }
         }
         // An idle engine exited right as a new tab opened (before it could confirm it), or a
         // download finished while a tab waited for it: requeue unconfirmed tabs and reconnect.
         let (connected, status) = {
-            let s = self.shared.lock().unwrap_or_else(PoisonError::into_inner);
+            let s = self.lock_shared();
             (s.is_connected(), s.status())
         };
         if !connected && status == EngineStatus::Installed && self.has_engine_tabs() {
