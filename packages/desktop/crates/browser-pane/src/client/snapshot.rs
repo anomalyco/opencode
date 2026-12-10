@@ -46,7 +46,7 @@ impl BrowserHost {
             }
             let blank_after_inherited = snap.url.eq_ignore_ascii_case("about:blank")
                 && matches!(
-                    t.prompts.blocked_guard_notice,
+                    t.prompts.blocked_guard.reason(),
                     Some(BlockedGuardReason::InheritedPermission { .. })
                 );
             let url_changed = t.url != snap.url;
@@ -54,16 +54,14 @@ impl BrowserHost {
             let clear_refusal =
                 !blank_after_inherited && (url_changed || snap.load_error.is_some()) && t.refusal.is_some();
             t.prompts.on_snapshot_document(snap.document);
-            let preserved_notice = blank_after_inherited
-                .then(|| (t.prompts.blocked_guard_notice.clone(), t.prompts.blocked_guard_input));
+            let preserved_notice = blank_after_inherited.then(|| t.prompts.blocked_guard.clone());
             let (cancel_perms, cancel_auth) = if url_changed {
                 t.prompts.on_document_committed(&t.url, &snap.url, snap.document == 0)
             } else {
                 (Vec::new(), Vec::new())
             };
-            if let Some((Some(notice), guard)) = preserved_notice {
-                t.prompts.blocked_guard_notice = Some(notice);
-                t.prompts.blocked_guard_input = guard;
+            if let Some(banner) = preserved_notice {
+                t.prompts.blocked_guard = banner;
             }
             let (last_eng_fav, url_favs) = self.tab_favicons.entry(snap.tab_id).or_default();
             let engine_fav_changed = *last_eng_fav != snap.favicon;

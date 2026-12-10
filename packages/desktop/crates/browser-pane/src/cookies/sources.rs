@@ -65,27 +65,17 @@ fn user_home() -> PathBuf {
         .unwrap_or_default()
 }
 
-fn chromium_def(id: &'static str, name: &'static str, root: PathBuf) -> Definition {
-    Definition {
-        id,
-        name,
-        engine: BrowserEngineKind::Chromium,
-        root,
-        keychain: None,
-        keyring: &[],
-        flat: false,
-    }
+fn join_rel(base: &Path, parts: &[&str]) -> PathBuf {
+    parts.iter().fold(base.to_path_buf(), |p, s| p.join(s))
 }
 
-fn firefox_def(id: &'static str, name: &'static str, root: PathBuf) -> Definition {
-    Definition {
-        id,
-        name,
-        engine: BrowserEngineKind::Firefox,
-        root,
-        keychain: None,
-        keyring: &[],
-        flat: false,
+fn base_def(id: &'static str, name: &'static str, engine: BrowserEngineKind, root: PathBuf) -> Definition {
+    Definition { id, name, engine, root, keychain: None, keyring: &[], flat: false }
+}
+
+fn push_firefox_defs(out: &mut Vec<Definition>, base: &Path, specs: &[(&'static str, &'static str, &[&str])]) {
+    for &(id, name, rel) in specs {
+        out.push(base_def(id, name, BrowserEngineKind::Firefox, join_rel(base, rel)));
     }
 }
 
@@ -94,88 +84,68 @@ fn definitions() -> Vec<Definition> {
     let home = user_home();
     let local = std::env::var_os("LOCALAPPDATA")
         .map(PathBuf::from)
-        .unwrap_or_else(|| home.join("AppData").join("Local"));
+        .unwrap_or_else(|| join_rel(&home, &["AppData", "Local"]));
     let roaming = std::env::var_os("APPDATA")
         .map(PathBuf::from)
-        .unwrap_or_else(|| home.join("AppData").join("Roaming"));
-
-    let mut opera = chromium_def(
-        "opera",
-        "Opera",
-        roaming.join("Opera Software").join("Opera Stable"),
-    );
-    opera.flat = true;
-
-    vec![
-        chromium_def("chrome", "Google Chrome", local.join("Google").join("Chrome").join("User Data")),
-        chromium_def("edge", "Microsoft Edge", local.join("Microsoft").join("Edge").join("User Data")),
-        chromium_def("helium", "Helium", local.join("imput").join("Helium").join("User Data")),
-        chromium_def("brave", "Brave", local.join("BraveSoftware").join("Brave-Browser").join("User Data")),
-        chromium_def(
-            "arc",
-            "Arc",
-            local
-                .join("Packages")
-                .join("TheBrowserCompany.Arc_ttt1ap7aakyb4")
-                .join("LocalCache")
-                .join("Local")
-                .join("Arc")
-                .join("User Data"),
-        ),
-        chromium_def("vivaldi", "Vivaldi", local.join("Vivaldi").join("User Data")),
-        opera,
-        chromium_def("chromium", "Chromium", local.join("Chromium").join("User Data")),
-        firefox_def("firefox", "Firefox", roaming.join("Mozilla").join("Firefox")),
-        firefox_def("zen", "Zen", roaming.join("zen")),
-        firefox_def("librewolf", "LibreWolf", roaming.join("librewolf")),
-        firefox_def("floorp", "Floorp", roaming.join("Floorp")),
-    ]
+        .unwrap_or_else(|| join_rel(&home, &["AppData", "Roaming"]));
+    let chromium: &[(&'static str, &'static str, &Path, &[&str], bool)] = &[
+        ("chrome", "Google Chrome", &local, &["Google", "Chrome", "User Data"], false),
+        ("edge", "Microsoft Edge", &local, &["Microsoft", "Edge", "User Data"], false),
+        ("helium", "Helium", &local, &["imput", "Helium", "User Data"], false),
+        ("brave", "Brave", &local, &["BraveSoftware", "Brave-Browser", "User Data"], false),
+        ("arc", "Arc", &local, &["Packages", "TheBrowserCompany.Arc_ttt1ap7aakyb4", "LocalCache", "Local", "Arc", "User Data"], false),
+        ("vivaldi", "Vivaldi", &local, &["Vivaldi", "User Data"], false),
+        ("opera", "Opera", &roaming, &["Opera Software", "Opera Stable"], true),
+        ("chromium", "Chromium", &local, &["Chromium", "User Data"], false),
+    ];
+    let mut out: Vec<Definition> = chromium
+        .iter()
+        .map(|&(id, name, base, rel, flat)| Definition {
+            flat,
+            ..base_def(id, name, BrowserEngineKind::Chromium, join_rel(base, rel))
+        })
+        .collect();
+    push_firefox_defs(&mut out, &roaming, &[
+        ("firefox", "Firefox", &["Mozilla", "Firefox"]),
+        ("zen", "Zen", &["zen"]),
+        ("librewolf", "LibreWolf", &["librewolf"]),
+        ("floorp", "Floorp", &["Floorp"]),
+    ]);
+    out
 }
 
 #[cfg(target_os = "macos")]
 fn definitions() -> Vec<Definition> {
     let home = user_home();
-    let support = home.join("Library").join("Application Support");
-    let kc = |id: &'static str,
-              name: &'static str,
-              root: PathBuf,
-              account: &'static str,
-              service: &'static str,
-              flat: bool| Definition {
-        id,
-        name,
-        engine: BrowserEngineKind::Chromium,
-        root,
-        keychain: Some((service, account)),
-        keyring: &[],
-        flat,
-    };
-
-    vec![
-        kc("chrome", "Google Chrome", support.join("Google").join("Chrome"), "Chrome", "Chrome Safe Storage", false),
-        kc("edge", "Microsoft Edge", support.join("Microsoft Edge"), "Microsoft Edge", "Microsoft Edge Safe Storage", false),
-        kc("helium", "Helium", support.join("net.imput.helium"), "Helium", "Helium Storage Key", false),
-        kc("arc", "Arc", support.join("Arc").join("User Data"), "Arc", "Arc Safe Storage", false),
-        kc("brave", "Brave", support.join("BraveSoftware").join("Brave-Browser"), "Brave", "Brave Safe Storage", false),
-        kc("dia", "Dia", support.join("Dia").join("User Data"), "Dia", "Dia Safe Storage", false),
-        kc("comet", "Comet", support.join("Comet"), "Comet", "Comet Safe Storage", false),
-        kc("vivaldi", "Vivaldi", support.join("Vivaldi"), "Vivaldi", "Vivaldi Safe Storage", false),
-        kc("opera", "Opera", support.join("com.operasoftware.Opera"), "Opera", "Opera Safe Storage", true),
-        kc("chromium", "Chromium", support.join("Chromium"), "Chromium", "Chromium Safe Storage", false),
-        Definition {
-            id: "safari",
-            name: "Safari",
-            engine: BrowserEngineKind::Safari,
-            root: home.join("Library"),
-            keychain: None,
-            keyring: &[],
-            flat: false,
-        },
-        firefox_def("firefox", "Firefox", support.join("Firefox")),
-        firefox_def("zen", "Zen", support.join("zen")),
-        firefox_def("librewolf", "LibreWolf", support.join("librewolf")),
-        firefox_def("floorp", "Floorp", support.join("Floorp")),
-    ]
+    let support = join_rel(&home, &["Library", "Application Support"]);
+    let chromium: &[(&'static str, &'static str, &[&str], &'static str, &'static str, bool)] = &[
+        ("chrome", "Google Chrome", &["Google", "Chrome"], "Chrome", "Chrome Safe Storage", false),
+        ("edge", "Microsoft Edge", &["Microsoft Edge"], "Microsoft Edge", "Microsoft Edge Safe Storage", false),
+        ("helium", "Helium", &["net.imput.helium"], "Helium", "Helium Storage Key", false),
+        ("arc", "Arc", &["Arc", "User Data"], "Arc", "Arc Safe Storage", false),
+        ("brave", "Brave", &["BraveSoftware", "Brave-Browser"], "Brave", "Brave Safe Storage", false),
+        ("dia", "Dia", &["Dia", "User Data"], "Dia", "Dia Safe Storage", false),
+        ("comet", "Comet", &["Comet"], "Comet", "Comet Safe Storage", false),
+        ("vivaldi", "Vivaldi", &["Vivaldi"], "Vivaldi", "Vivaldi Safe Storage", false),
+        ("opera", "Opera", &["com.operasoftware.Opera"], "Opera", "Opera Safe Storage", true),
+        ("chromium", "Chromium", &["Chromium"], "Chromium", "Chromium Safe Storage", false),
+    ];
+    let mut out: Vec<Definition> = chromium
+        .iter()
+        .map(|&(id, name, rel, account, service, flat)| Definition {
+            keychain: Some((service, account)),
+            flat,
+            ..base_def(id, name, BrowserEngineKind::Chromium, join_rel(&support, rel))
+        })
+        .collect();
+    out.push(base_def("safari", "Safari", BrowserEngineKind::Safari, home.join("Library")));
+    push_firefox_defs(&mut out, &support, &[
+        ("firefox", "Firefox", &["Firefox"]),
+        ("zen", "Zen", &["zen"]),
+        ("librewolf", "LibreWolf", &["librewolf"]),
+        ("floorp", "Floorp", &["Floorp"]),
+    ]);
+    out
 }
 
 #[cfg(not(any(windows, target_os = "macos")))]
@@ -185,42 +155,31 @@ fn definitions() -> Vec<Definition> {
         .filter(|s| !s.is_empty())
         .map(PathBuf::from)
         .unwrap_or_else(|| home.join(".config"));
-    let kr = |id: &'static str,
-              name: &'static str,
-              root: PathBuf,
-              keyring: &'static [&'static str],
-              flat: bool| Definition {
-        id,
-        name,
-        engine: BrowserEngineKind::Chromium,
-        root,
-        keychain: None,
-        keyring,
-        flat,
-    };
-
-    vec![
-        kr("chrome", "Google Chrome", config.join("google-chrome"), &["chrome"], false),
-        kr("edge", "Microsoft Edge", config.join("microsoft-edge"), &["chromium"], false),
-        kr("helium", "Helium", config.join("net.imput.helium"), &["helium", "chromium"], false),
-        kr("brave", "Brave", config.join("BraveSoftware").join("Brave-Browser"), &["brave"], false),
-        kr("vivaldi", "Vivaldi", config.join("vivaldi"), &["vivaldi", "chrome"], false),
-        kr("opera", "Opera", config.join("opera"), &["chromium"], true),
-        kr("chromium", "Chromium", config.join("chromium"), &["chromium"], false),
-        firefox_def("firefox", "Firefox", home.join(".mozilla").join("firefox")),
-        firefox_def(
-            "firefox-snap",
-            "Firefox (Snap)",
-            home.join("snap")
-                .join("firefox")
-                .join("common")
-                .join(".mozilla")
-                .join("firefox"),
-        ),
-        firefox_def("zen", "Zen", home.join(".zen")),
-        firefox_def("librewolf", "LibreWolf", home.join(".librewolf")),
-        firefox_def("floorp", "Floorp", home.join(".floorp")),
-    ]
+    let chromium: &[(&'static str, &'static str, &[&str], &'static [&'static str], bool)] = &[
+        ("chrome", "Google Chrome", &["google-chrome"], &["chrome"], false),
+        ("edge", "Microsoft Edge", &["microsoft-edge"], &["chromium"], false),
+        ("helium", "Helium", &["net.imput.helium"], &["helium", "chromium"], false),
+        ("brave", "Brave", &["BraveSoftware", "Brave-Browser"], &["brave"], false),
+        ("vivaldi", "Vivaldi", &["vivaldi"], &["vivaldi", "chrome"], false),
+        ("opera", "Opera", &["opera"], &["chromium"], true),
+        ("chromium", "Chromium", &["chromium"], &["chromium"], false),
+    ];
+    let mut out: Vec<Definition> = chromium
+        .iter()
+        .map(|&(id, name, rel, keyring, flat)| Definition {
+            keyring,
+            flat,
+            ..base_def(id, name, BrowserEngineKind::Chromium, join_rel(&config, rel))
+        })
+        .collect();
+    push_firefox_defs(&mut out, &home, &[
+        ("firefox", "Firefox", &[".mozilla", "firefox"]),
+        ("firefox-snap", "Firefox (Snap)", &["snap", "firefox", "common", ".mozilla", "firefox"]),
+        ("zen", "Zen", &[".zen"]),
+        ("librewolf", "LibreWolf", &[".librewolf"]),
+        ("floorp", "Floorp", &[".floorp"]),
+    ]);
+    out
 }
 
 fn sanitize_profile_name(raw: &str, fallback: &str) -> String {

@@ -3,7 +3,7 @@
 use rune::time::Instant;
 
 use super::{
-    AuthGate, BlockedGuardReason, PermissionDecision, PermissionScope, PermissionStore, PopupGate,
+    AuthGate, BlockedGuardReason, PermissionDecision, PermissionScope, PermissionStore,
     PopupRequest, SitePermissions, SiteSetting, TabDriver,
 };
 use crate::protocol::{EngineMsg, HostMsg, SitePermissionEntry};
@@ -52,16 +52,8 @@ impl crate::BrowserHost {
         &self.site_permissions
     }
 
-    pub fn site_permissions_mut(&mut self) -> &mut SitePermissions {
-        &mut self.site_permissions
-    }
-
     pub fn engine_prompts(&self) -> bool {
         self.caps.prompts()
-    }
-
-    pub fn engine_popups(&self) -> bool {
-        self.caps.popups()
     }
 
     pub fn set_agent_driven(&mut self, tab_id: u64, agent_driven: bool) {
@@ -241,14 +233,7 @@ impl crate::BrowserHost {
     }
 
     pub fn take_blocked_popup_url(&mut self, tab_id: u64) -> Option<String> {
-        let t = self.tabs.iter_mut().find(|t| t.id == tab_id)?;
-        let PopupGate::Blocked { url, input, .. } = &t.prompts.popup else { return None };
-        if !input.is_live() {
-            return None;
-        }
-        let url = url.clone();
-        t.prompts.popup = PopupGate::Idle;
-        Some(url)
+        self.tabs.iter_mut().find(|t| t.id == tab_id)?.prompts.popup.take_live_url()
     }
 
     /// True when at least one Copy image result is queued for the host clipboard.
@@ -304,13 +289,6 @@ impl crate::BrowserHost {
         prompt_next.into_iter().chain(cursor_next).min()
     }
 
-    /// Whether `tick_prompts(now)` would mutate any tab's prompt or scroll-cursor state.
-    pub fn needs_prompt_tick(&self, now: Instant) -> bool {
-        self.tabs
-            .iter()
-            .any(|t| t.prompts.wake_at().is_some_and(|at| now >= at) || t.scroll_cursor.needs_tick(now))
-    }
-
     /// Single-pass combined check returning `(needs_tick, earliest_wake)` for idle polls.
     /// When `needs_tick` is `true`, `earliest_wake` is `None` (caller runs `tick_prompts(now)`).
     pub fn prompt_tick_or_wake(&self, now: Instant) -> (bool, Option<Instant>) {
@@ -341,9 +319,7 @@ impl crate::BrowserHost {
             }
             changed |= t.prompts.auth.tick(now);
             changed |= t.prompts.popup.tick(now);
-            if let Some(guard) = t.prompts.blocked_guard_input.as_mut() {
-                changed |= guard.tick(now);
-            }
+            changed |= t.prompts.blocked_guard.tick(now);
         }
         for (tab_id, id) in expired {
             self.send(HostMsg::AnswerPermission { tab_id, id, allow: false, dismiss: true, persist: false });
@@ -389,14 +365,14 @@ impl crate::BrowserHost {
         self.tabs
             .iter_mut()
             .find(|t| t.id == tab_id)
-            .and_then(|t| t.prompts.agent_passkey_refused.take())
+            .and_then(|t| t.prompts.doc.passkey.take_agent_refusal())
     }
 
     pub fn take_agent_file_chooser_blocked(&mut self, tab_id: u64) -> bool {
         self.tabs
             .iter_mut()
             .find(|t| t.id == tab_id)
-            .is_some_and(|t| std::mem::take(&mut t.prompts.agent_file_chooser_blocked))
+            .is_some_and(|t| std::mem::take(&mut t.prompts.doc.agent_file_chooser_blocked))
     }
 
     pub(crate) fn handle_prompt_msg(&mut self, msg: EngineMsg) -> bool {
@@ -527,20 +503,18 @@ impl crate::BrowserHost {
                 if !main_frame && (origin.is_none() || origin != main_origin) {
                     return false;
                 }
-                let mut ui_changed = false;
-                if t.prompts.agent_driven && !t.prompts.passkey_interrupted {
-                    t.prompts.passkey_interrupted = true;
-                    let site = main_origin
-                        .as_deref()
-                        .or(origin.as_deref())
-                        .and_then(|o| o.split_once("://").map(|(_, rest)| rest))
-                        .unwrap_or("")
-                        .to_owned();
-                    t.prompts.agent_passkey_refused = Some(site);
-                    ui_changed = true;
-                }
-                if !t.prompts.passkey_noticed {
-                    t.prompts.passkey_noticed = true;
+                let (ui_changed, show_banner) = t.prompts.doc.passkey.record_refusal(
+                    t.prompts.agent_driven,
+                    || {
+                        main_origin
+                            .as_deref()
+                            .or(origin.as_deref())
+                            .and_then(|o| o.split_once("://").map(|(_, rest)| rest))
+                            .unwrap_or("")
+                            .to_owned()
+                    },
+                );
+                if show_banner {
                     t.prompts.set_blocked_guard_notice(
                         BlockedGuardReason::Passkey {
                             native: cfg!(windows),
@@ -548,7 +522,6 @@ impl crate::BrowserHost {
                         },
                         now,
                     );
-                    ui_changed = true;
                 }
                 ui_changed
             }
@@ -582,7 +555,7 @@ impl crate::BrowserHost {
                 if let Some(t) = self.tabs.iter_mut().find(|t| t.id == tab_id) {
                     t.prompts.file_chooser_blocked = t.prompts.file_chooser_blocked.saturating_add(1);
                     if t.prompts.agent_driven {
-                        t.prompts.agent_file_chooser_blocked = true;
+                        t.prompts.doc.agent_file_chooser_blocked = true;
                     }
                     t.prompts.set_blocked_guard_notice(BlockedGuardReason::Action, now);
                     true

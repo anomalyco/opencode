@@ -28,52 +28,94 @@ pub use store::{
 
 use crate::protocol::{AuthChallenge, DialogKind, PageDialog, PermissionKind, PermissionPrompt};
 
+/// Common queue-entry interface shared by [`QueuedPermission`] and [`QueuedAuth`].
+pub trait QueuedPrompt {
+    fn primary_id(&self) -> u64;
+    fn extra_ids(&self) -> &[u64];
+    fn input(&self) -> InputGuard;
+    fn input_mut(&mut self) -> &mut InputGuard;
+
+    fn all_ids(&self) -> Vec<u64> {
+        let extra = self.extra_ids();
+        let mut ids = Vec::with_capacity(1 + extra.len());
+        ids.push(self.primary_id());
+        ids.extend_from_slice(extra);
+        ids
+    }
+}
+
+/// Shared FIFO queue gate behind [`PermissionGate`] and [`AuthGate`].
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum PromptQueueGate<T> {
+    Idle,
+    Prompting { queue: VecDeque<T> },
+}
+
+impl<T> Default for PromptQueueGate<T> {
+    fn default() -> Self { Self::Idle }
+}
+
+impl<T> PromptQueueGate<T> {
+    pub fn active(&self) -> Option<&T> {
+        match self { Self::Prompting { queue } => queue.front(), Self::Idle => None }
+    }
+
+    pub fn waiting_count(&self) -> usize {
+        match self { Self::Prompting { queue } => queue.len().saturating_sub(1), Self::Idle => 0 }
+    }
+
+    fn push_entry(&mut self, entry: T) {
+        match self {
+            Self::Idle => *self = Self::Prompting { queue: VecDeque::from([entry]) },
+            Self::Prompting { queue } => queue.push_back(entry),
+        }
+    }
+}
+
+impl<T: QueuedPrompt> PromptQueueGate<T> {
+    pub fn armed(&self) -> bool { self.active().is_some_and(|item| item.input().is_live()) }
+
+    pub fn take_active(&mut self, id: u64, now: Instant) -> Option<(T, Vec<u64>)> {
+        let Self::Prompting { queue } = self else { return None };
+        if queue.front().is_none_or(|item| item.primary_id() != id) { return None; }
+        let item = queue.pop_front()?;
+        let ids = item.all_ids();
+        if let Some(next) = queue.front_mut() { *next.input_mut() = InputGuard::arm(now); } else { *self = Self::Idle; }
+        Some((item, ids))
+    }
+
+    pub fn drain_all_ids(&mut self) -> Vec<u64> {
+        let Self::Prompting { queue } = std::mem::take(self) else { return Vec::new() };
+        queue.into_iter().flat_map(|item| item.all_ids()).collect()
+    }
+
+    pub fn rearm(&mut self, now: Instant) {
+        if let Self::Prompting { queue } = self && let Some(head) = queue.front_mut() {
+            *head.input_mut() = InputGuard::arm(now);
+        }
+    }
+}
+
 /// A tab's JavaScript dialog state (`dialog-machine.ts`).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum DialogGate {
     Idle { stopped: bool, closed_at: Option<Instant> },
-    Open {
-        dialog: PageDialog,
-        queue: VecDeque<PageDialog>,
-        repeat: bool,
-        input: InputGuard,
-    },
+    Open { dialog: PageDialog, queue: VecDeque<PageDialog>, repeat: bool, input: InputGuard },
 }
 
 impl Default for DialogGate {
-    fn default() -> Self {
-        Self::Idle { stopped: false, closed_at: None }
-    }
+    fn default() -> Self { Self::Idle { stopped: false, closed_at: None } }
 }
 
 impl DialogGate {
     pub fn open(&self) -> Option<&PageDialog> {
-        match self {
-            Self::Open { dialog, .. } => Some(dialog),
-            Self::Idle { .. } => None,
-        }
+        match self { Self::Open { dialog, .. } => Some(dialog), Self::Idle { .. } => None }
     }
 
-    pub fn armed(&self) -> bool {
-        matches!(self, Self::Open { input: InputGuard::Live, .. })
-    }
-
-    pub fn repeat(&self) -> bool {
-        matches!(self, Self::Open { repeat: true, .. })
-    }
-
-    pub fn waiting_count(&self) -> usize {
-        match self {
-            Self::Open { queue, .. } => queue.len(),
-            Self::Idle { .. } => 0,
-        }
-    }
+    pub fn armed(&self) -> bool { matches!(self, Self::Open { input: InputGuard::Live, .. }) }
 
     pub fn wake_at(&self) -> Option<Instant> {
-        match self {
-            Self::Open { input, .. } => input.wake_at(),
-            Self::Idle { .. } => None,
-        }
+        match self { Self::Open { input, .. } => input.wake_at(), Self::Idle { .. } => None }
     }
 
     pub fn opened(&mut self, mut dialog: PageDialog, now: Instant) -> Option<(u64, bool, String)> {
@@ -81,46 +123,25 @@ impl DialogGate {
         dialog.message = sanitize_prompt_text(&dialog.message, PROMPT_TEXT_MAX);
         dialog.default_text = sanitize_prompt_text(&dialog.default_text, PROMPT_TEXT_MAX);
         match self {
-            Self::Idle { stopped: true, .. } if scripted => {
-                Some((dialog.id, false, String::new()))
-            }
+            Self::Idle { stopped: true, .. } if scripted => Some((dialog.id, false, String::new())),
             Self::Idle { closed_at, .. } => {
-                let repeat = scripted
-                    && closed_at.is_some_and(|at| {
-                        now.saturating_duration_since(at) <= Duration::from_millis(REPEAT_DIALOG_MS)
-                    });
-                *self = Self::Open {
-                    dialog,
-                    queue: VecDeque::new(),
-                    repeat,
-                    input: InputGuard::arm(now),
-                };
+                let repeat = scripted && closed_at.is_some_and(|at| {
+                    now.saturating_duration_since(at) <= Duration::from_millis(REPEAT_DIALOG_MS)
+                });
+                *self = Self::Open { dialog, queue: VecDeque::new(), repeat, input: InputGuard::arm(now) };
                 None
             }
-            Self::Open { queue, .. } => {
-                queue.push_back(dialog);
-                None
-            }
+            Self::Open { queue, .. } => { queue.push_back(dialog); None }
         }
     }
 
     /// Answers the active dialog, returning the engine reply plus any auto-dismissed queued dialogs
     /// if the user chose to stop further scripted dialogs from this document.
-    pub fn answer(
-        &mut self,
-        id: u64,
-        accept: bool,
-        text: String,
-        stop: bool,
-        now: Instant,
-    ) -> Vec<(u64, bool, String)> {
+    pub fn answer(&mut self, id: u64, accept: bool, text: String, stop: bool, now: Instant) -> Vec<(u64, bool, String)> {
         let Self::Open { dialog, queue, repeat, .. } = self else { return Vec::new() };
-        if dialog.id != id {
-            return Vec::new();
-        }
+        if dialog.id != id { return Vec::new(); }
         let kind = dialog.kind;
-        let was_repeat = *repeat;
-        let stopped = stop && was_repeat && kind != DialogKind::Leave;
+        let stopped = stop && *repeat && kind != DialogKind::Leave;
         let reply = if kind == DialogKind::Prompt && accept { text } else { String::new() };
         let mut replies = vec![(id, accept, reply)];
         let mut remaining = std::mem::take(queue);
@@ -131,12 +152,7 @@ impl DialogGate {
                 continue;
             }
             let next_repeat = next.kind != DialogKind::Leave && closed_at.is_some();
-            *self = Self::Open {
-                dialog: next,
-                queue: remaining,
-                repeat: next_repeat,
-                input: InputGuard::arm(now),
-            };
+            *self = Self::Open { dialog: next, queue: remaining, repeat: next_repeat, input: InputGuard::arm(now) };
             return replies;
         }
         *self = Self::Idle { stopped, closed_at };
@@ -145,27 +161,17 @@ impl DialogGate {
 
     /// A new document committed in the main frame: allow dialogs again (`dialog-machine.ts:182`).
     pub fn on_document_committed(&mut self) {
-        if let Self::Idle { stopped, closed_at } = self {
-            *stopped = false;
-            *closed_at = None;
-        }
+        if let Self::Idle { stopped, closed_at } = self { (*stopped, *closed_at) = (false, None); }
     }
 
-    pub fn reset(&mut self) {
-        *self = Self::default();
-    }
+    pub fn reset(&mut self) { *self = Self::default(); }
 
     pub fn rearm(&mut self, now: Instant) {
-        if let Self::Open { input, .. } = self {
-            *input = InputGuard::arm(now);
-        }
+        if let Self::Open { input, .. } = self { *input = InputGuard::arm(now); }
     }
 
     pub fn tick(&mut self, now: Instant) -> bool {
-        match self {
-            Self::Open { input, .. } => input.tick(now),
-            Self::Idle { .. } => false,
-        }
+        match self { Self::Open { input, .. } => input.tick(now), Self::Idle { .. } => false }
     }
 }
 
@@ -194,65 +200,32 @@ pub struct QueuedPermission {
     pub expires_at: Option<Instant>,
 }
 
-impl QueuedPermission {
-    fn all_ids(&self) -> Vec<u64> {
-        let mut ids = Vec::with_capacity(1 + self.extra_ids.len());
-        ids.push(self.request.id);
-        ids.extend_from_slice(&self.extra_ids);
-        ids
-    }
+impl QueuedPrompt for QueuedPermission {
+    fn primary_id(&self) -> u64 { self.request.id }
+    fn extra_ids(&self) -> &[u64] { &self.extra_ids }
+    fn input(&self) -> InputGuard { self.input }
+    fn input_mut(&mut self) -> &mut InputGuard { &mut self.input }
 }
 
 /// A tab's queued site permission prompt state (`site-permissions.ts`, `prompt-machine.ts`).
-#[derive(Clone, Debug, PartialEq, Eq, Default)]
-pub enum PermissionGate {
-    #[default]
-    Idle,
-    Prompting { queue: VecDeque<QueuedPermission> },
-}
+pub type PermissionGate = PromptQueueGate<QueuedPermission>;
 
 fn permission_key(request: &PermissionPrompt, agent_driven: bool) -> String {
     let mut key = request.origin.clone();
     key.push('\n');
     for (i, kind) in request.kinds.iter().enumerate() {
-        if i > 0 {
-            key.push(',');
-        }
+        if i > 0 { key.push(','); }
         key.push_str(kind.as_str());
     }
-    if agent_driven {
-        key.push_str("\nagent");
-    }
+    if agent_driven { key.push_str("\nagent"); }
     key
 }
 
 impl PermissionGate {
-    pub fn active(&self) -> Option<&QueuedPermission> {
-        match self {
-            Self::Prompting { queue } => queue.front(),
-            Self::Idle => None,
-        }
-    }
-
-    pub fn armed(&self) -> bool {
-        self.active().is_some_and(|q| q.input.is_live())
-    }
-
-    pub fn waiting_count(&self) -> usize {
-        match self {
-            Self::Prompting { queue } => queue.len().saturating_sub(1),
-            Self::Idle => 0,
-        }
-    }
-
     pub fn wake_at(&self) -> Option<Instant> {
         let Self::Prompting { queue } = self else { return None };
         let head_guard = queue.front().and_then(|q| q.input.wake_at());
-        queue
-            .iter()
-            .filter_map(|q| q.expires_at)
-            .chain(head_guard)
-            .min()
+        queue.iter().filter_map(|q| q.expires_at).chain(head_guard).min()
     }
 
     /// Evaluates an incoming permission request against scope-partitioned kept + visit decisions.
@@ -273,90 +246,42 @@ impl PermissionGate {
             return Some((false, true, false));
         }
         let is_profile = matches!(scope, PermissionScope::Profile);
-        let mut all_allowed = true;
-        let mut all_kept = true;
+        let (mut all_allowed, mut all_kept) = (true, true);
         for &kind in &request.kinds {
             let kept_val = kept.get_scoped(scope, &request.origin, kind);
             let visit_val = visit.get(&(request.origin.clone(), kind)).copied();
-            if kept_val == Some(SiteSetting::Block) {
-                return Some((false, !is_profile, is_profile));
-            }
-            if visit_val == Some(SiteSetting::Block) {
-                return Some((false, true, false));
-            }
-            if kept_val != Some(SiteSetting::Allow) {
-                all_kept = false;
-            }
-            let allowed = if agent_driven {
-                // Agent tabs never inherit kept user permissions (`site-permissions.ts`).
-                false
-            } else {
-                kept_val == Some(SiteSetting::Allow) || visit_val == Some(SiteSetting::Allow)
-            };
-            if !allowed {
+            if kept_val == Some(SiteSetting::Block) { return Some((false, !is_profile, is_profile)); }
+            if visit_val == Some(SiteSetting::Block) { return Some((false, true, false)); }
+            if kept_val != Some(SiteSetting::Allow) { all_kept = false; }
+            // Agent tabs never inherit kept user permissions (`site-permissions.ts`).
+            if agent_driven || (kept_val != Some(SiteSetting::Allow) && visit_val != Some(SiteSetting::Allow)) {
                 all_allowed = false;
             }
         }
-        if all_allowed {
-            return Some((true, false, all_kept && is_profile));
-        }
+        if all_allowed { return Some((true, false, all_kept && is_profile)); }
         let key = permission_key(&request, agent_driven);
-        let expires_at = agent_driven.then(|| now + Duration::from_millis(AGENT_PERMISSION_TIMEOUT_MS));
-        match self {
-            Self::Idle => {
-                let mut queue = VecDeque::new();
-                queue.push_back(QueuedPermission {
-                    key,
-                    request,
-                    extra_ids: Vec::new(),
-                    asked: 1,
-                    agent_driven,
-                    input: InputGuard::arm(now),
-                    expires_at,
-                });
-                *self = Self::Prompting { queue };
-            }
-            Self::Prompting { queue } => {
-                if let Some((_, item)) = queue.iter_mut().enumerate().find(|(_, q)| q.key == key) {
-                    // Coalesce duplicate requests without resetting `InputGuard` so a spamming page
-                    // cannot keep buttons permanently locked or flicker an active prompt.
-                    item.extra_ids.push(request.id);
-                    item.asked = item.asked.saturating_add(1);
-                } else {
-                    queue.push_back(QueuedPermission {
-                        key,
-                        request,
-                        extra_ids: Vec::new(),
-                        asked: 1,
-                        agent_driven,
-                        input: InputGuard::arm(now),
-                        expires_at,
-                    });
-                }
-            }
-        }
-        None
-    }
-
-    pub fn take_active(&mut self, id: u64, now: Instant) -> Option<(QueuedPermission, Vec<u64>)> {
-        let Self::Prompting { queue } = self else { return None };
-        if queue.front().is_none_or(|q| q.request.id != id) {
+        if let Self::Prompting { queue } = self && let Some(item) = queue.iter_mut().find(|q| q.key == key) {
+            // Coalesce duplicate requests without resetting `InputGuard` so a spamming page
+            // cannot keep buttons permanently locked or flicker an active prompt.
+            item.extra_ids.push(request.id);
+            item.asked = item.asked.saturating_add(1);
             return None;
         }
-        let item = queue.pop_front()?;
-        let ids = item.all_ids();
-        if let Some(next) = queue.front_mut() {
-            next.input = InputGuard::arm(now);
-        } else {
-            *self = Self::Idle;
-        }
-        Some((item, ids))
+        self.push_entry(QueuedPermission {
+            key,
+            request,
+            extra_ids: Vec::new(),
+            asked: 1,
+            agent_driven,
+            input: InputGuard::arm(now),
+            expires_at: agent_driven.then(|| now + Duration::from_millis(AGENT_PERMISSION_TIMEOUT_MS)),
+        });
+        None
     }
 
     pub fn dismiss_by_id(&mut self, id: u64, now: Instant) -> bool {
         let Self::Prompting { queue } = self else { return false };
-        let mut changed = false;
-        let mut remove_idx = None;
+        let (mut changed, mut remove_idx) = (false, None);
         for (idx, item) in queue.iter_mut().enumerate() {
             if item.request.id == id {
                 changed = true;
@@ -378,39 +303,20 @@ impl PermissionGate {
             queue.remove(idx);
             if queue.is_empty() {
                 *self = Self::Idle;
-            } else if idx == 0
-                && let Some(next) = queue.front_mut()
-            {
+            } else if idx == 0 && let Some(next) = queue.front_mut() {
                 next.input = InputGuard::arm(now);
             }
         }
         changed
     }
 
-    pub fn drain_all_ids(&mut self) -> Vec<u64> {
-        let Self::Prompting { queue } = std::mem::take(self) else { return Vec::new() };
-        queue.into_iter().flat_map(|q| q.all_ids()).collect()
-    }
-
-    pub fn rearm(&mut self, now: Instant) {
-        if let Self::Prompting { queue } = self
-            && let Some(head) = queue.front_mut()
-        {
-            head.input = InputGuard::arm(now);
-        }
-    }
-
     pub fn tick(&mut self, now: Instant) -> (bool, Vec<u64>) {
         let Self::Prompting { queue } = self else { return (false, Vec::new()) };
-        let mut expired = Vec::new();
-        let mut head_changed = false;
-        let mut idx = 0;
+        let (mut expired, mut head_changed, mut idx) = (Vec::new(), false, 0);
         while idx < queue.len() {
             if queue[idx].expires_at.is_some_and(|exp| now >= exp) {
                 if let Some(item) = queue.remove(idx) {
-                    if idx == 0 {
-                        head_changed = true;
-                    }
+                    head_changed |= idx == 0;
                     expired.extend(item.all_ids());
                 }
             } else {
@@ -423,11 +329,7 @@ impl PermissionGate {
         }
         let mut changed = !expired.is_empty();
         if let Some(head) = queue.front_mut() {
-            if head_changed {
-                head.input = InputGuard::arm(now);
-            } else {
-                changed |= head.input.tick(now);
-            }
+            if head_changed { head.input = InputGuard::arm(now); } else { changed |= head.input.tick(now); }
         }
         (changed, expired)
     }
@@ -445,112 +347,32 @@ pub struct QueuedAuth {
     pub input: InputGuard,
 }
 
-impl QueuedAuth {
-    fn all_ids(&self) -> Vec<u64> {
-        let mut ids = Vec::with_capacity(1 + self.extra_ids.len());
-        ids.push(self.challenge.id);
-        ids.extend_from_slice(&self.extra_ids);
-        ids
-    }
+impl QueuedPrompt for QueuedAuth {
+    fn primary_id(&self) -> u64 { self.challenge.id }
+    fn extra_ids(&self) -> &[u64] { &self.extra_ids }
+    fn input(&self) -> InputGuard { self.input }
+    fn input_mut(&mut self) -> &mut InputGuard { &mut self.input }
 }
 
 /// A tab's queued HTTP authentication prompt state (`site-auth.ts`, `prompt-machine.ts`).
-#[derive(Clone, Debug, PartialEq, Eq, Default)]
-pub enum AuthGate {
-    #[default]
-    Idle,
-    Prompting { queue: VecDeque<QueuedAuth> },
-}
+pub type AuthGate = PromptQueueGate<QueuedAuth>;
 
 impl AuthGate {
-    pub fn active(&self) -> Option<&QueuedAuth> {
-        match self {
-            Self::Prompting { queue } => queue.front(),
-            Self::Idle => None,
-        }
-    }
-
-    pub fn armed(&self) -> bool {
-        self.active().is_some_and(|a| a.input.is_live())
-    }
-
-    pub fn failed(&self) -> bool {
-        self.active().is_some_and(|a| a.attempt > 1)
-    }
-
-    pub fn waiting_count(&self) -> usize {
-        match self {
-            Self::Prompting { queue } => queue.len().saturating_sub(1),
-            Self::Idle => 0,
-        }
-    }
-
-    pub fn wake_at(&self) -> Option<Instant> {
-        self.active().and_then(|a| a.input.wake_at())
-    }
+    pub fn wake_at(&self) -> Option<Instant> { self.active().and_then(|a| a.input.wake_at()) }
 
     pub fn push(&mut self, key: String, challenge: AuthChallenge, attempt: u8, now: Instant) {
-        match self {
-            Self::Idle => {
-                let mut queue = VecDeque::new();
-                queue.push_back(QueuedAuth {
-                    key,
-                    challenge,
-                    extra_ids: Vec::new(),
-                    attempt,
-                    asked: 1,
-                    input: InputGuard::arm(now),
-                });
-                *self = Self::Prompting { queue };
-            }
-            Self::Prompting { queue } => {
-                if let Some((idx, item)) = queue.iter_mut().enumerate().find(|(_, a)| a.key == key) {
-                    item.extra_ids.push(challenge.id);
-                    item.attempt = item.attempt.max(attempt);
-                    item.asked = item.asked.saturating_add(1);
-                    if idx == 0 {
-                        item.input = InputGuard::arm(now);
-                    }
-                } else {
-                    queue.push_back(QueuedAuth {
-                        key,
-                        challenge,
-                        extra_ids: Vec::new(),
-                        attempt,
-                        asked: 1,
-                        input: InputGuard::arm(now),
-                    });
-                }
-            }
-        }
-    }
-
-    pub fn take_active(&mut self, id: u64, now: Instant) -> Option<(QueuedAuth, Vec<u64>)> {
-        let Self::Prompting { queue } = self else { return None };
-        if queue.front().is_none_or(|a| a.challenge.id != id) {
-            return None;
-        }
-        let item = queue.pop_front()?;
-        let ids = item.all_ids();
-        if let Some(next) = queue.front_mut() {
-            next.input = InputGuard::arm(now);
-        } else {
-            *self = Self::Idle;
-        }
-        Some((item, ids))
-    }
-
-    pub fn drain_all_ids(&mut self) -> Vec<u64> {
-        let Self::Prompting { queue } = std::mem::take(self) else { return Vec::new() };
-        queue.into_iter().flat_map(|a| a.all_ids()).collect()
-    }
-
-    pub fn rearm(&mut self, now: Instant) {
         if let Self::Prompting { queue } = self
-            && let Some(head) = queue.front_mut()
+            && let Some((idx, item)) = queue.iter_mut().enumerate().find(|(_, a)| a.key == key)
         {
-            head.input = InputGuard::arm(now);
+            item.extra_ids.push(challenge.id);
+            item.attempt = item.attempt.max(attempt);
+            item.asked = item.asked.saturating_add(1);
+            if idx == 0 { item.input = InputGuard::arm(now); }
+            return;
         }
+        self.push_entry(QueuedAuth {
+            key, challenge, extra_ids: Vec::new(), attempt, asked: 1, input: InputGuard::arm(now),
+        });
     }
 
     pub fn tick(&mut self, now: Instant) -> bool {
@@ -566,11 +388,7 @@ impl AuthGate {
 pub enum PopupGate {
     #[default]
     Idle,
-    Blocked {
-        url: String,
-        count: u32,
-        input: InputGuard,
-    },
+    Blocked { url: String, count: u32, input: InputGuard },
 }
 
 impl PopupGate {
@@ -582,37 +400,29 @@ impl PopupGate {
     }
 
     pub fn record(&mut self, url: String, now: Instant) {
-        let count = match self {
-            Self::Blocked { count, .. } => count.saturating_add(1),
-            Self::Idle => 1,
-        };
+        let count = match self { Self::Blocked { count, .. } => count.saturating_add(1), Self::Idle => 1 };
         *self = Self::Blocked { url, count, input: InputGuard::arm(now) };
     }
 
-    pub fn dismiss(&mut self) -> bool {
-        let had = !matches!(self, Self::Idle);
-        *self = Self::Idle;
-        had
+    pub fn dismiss(&mut self) -> bool { !matches!(std::mem::take(self), Self::Idle) }
+
+    pub fn take_live_url(&mut self) -> Option<String> {
+        let Self::Blocked { input, .. } = self else { return None };
+        if !input.is_live() { return None; }
+        let Self::Blocked { url, .. } = std::mem::take(self) else { return None };
+        Some(url)
     }
 
     pub fn wake_at(&self) -> Option<Instant> {
-        match self {
-            Self::Blocked { input, .. } => input.wake_at(),
-            Self::Idle => None,
-        }
+        match self { Self::Blocked { input, .. } => input.wake_at(), Self::Idle => None }
     }
 
     pub fn rearm(&mut self, now: Instant) {
-        if let Self::Blocked { input, .. } = self {
-            *input = InputGuard::arm(now);
-        }
+        if let Self::Blocked { input, .. } = self { *input = InputGuard::arm(now); }
     }
 
     pub fn tick(&mut self, now: Instant) -> bool {
-        match self {
-            Self::Blocked { input, .. } => input.tick(now),
-            Self::Idle => false,
-        }
+        match self { Self::Blocked { input, .. } => input.tick(now), Self::Idle => false }
     }
 }
 
@@ -650,6 +460,76 @@ pub enum BlockedGuardReason {
     Passkey { native: bool, url: Option<String> },
 }
 
+/// Explicit state machine for a tab's dismissible controlled-tab or passkey notice banner,
+/// pairing the displayed [`BlockedGuardReason`] with its 500 ms [`InputGuard`] activation delay.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub enum BlockedGuardBanner {
+    #[default]
+    Hidden,
+    Shown { reason: BlockedGuardReason, guard: InputGuard },
+}
+
+impl BlockedGuardBanner {
+    pub fn reason(&self) -> Option<&BlockedGuardReason> {
+        match self { Self::Hidden => None, Self::Shown { reason, .. } => Some(reason) }
+    }
+
+    pub fn show(&mut self, reason: BlockedGuardReason, now: Instant) {
+        if self.reason() != Some(&reason) {
+            *self = Self::Shown { reason, guard: InputGuard::arm(now) };
+        }
+    }
+
+    pub fn clear(&mut self) { *self = Self::Hidden; }
+    pub fn is_armed(&self) -> bool { match self { Self::Hidden => true, Self::Shown { guard, .. } => guard.is_live() } }
+    pub fn rearm(&mut self, now: Instant) { if let Self::Shown { guard, .. } = self { *guard = InputGuard::arm(now); } }
+    pub fn wake_at(&self) -> Option<Instant> { match self { Self::Hidden => None, Self::Shown { guard, .. } => guard.wake_at() } }
+    pub fn tick(&mut self, now: Instant) -> bool { match self { Self::Hidden => false, Self::Shown { guard, .. } => guard.tick(now) } }
+}
+
+/// Per-document WebAuthn/passkey refusal phase (`chromium.ts:807,892-893`).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub enum PasskeyDocPhase {
+    #[default]
+    Clean,
+    /// Passkey refusal notice banner already shown once on this document.
+    Noticed,
+    /// Notice shown and agent interrupted once on this document; `pending_refusal` holds the
+    /// one-shot site string until `take_agent_passkey_refused` consumes it.
+    Interrupted { pending_refusal: Option<String> },
+}
+
+impl PasskeyDocPhase {
+    /// Records a refused passkey request, returning `(ui_changed, show_banner)`.
+    pub fn record_refusal(&mut self, agent_driven: bool, site: impl FnOnce() -> String) -> (bool, bool) {
+        let show_banner = matches!(self, Self::Clean);
+        let changed = match self {
+            Self::Clean | Self::Noticed if agent_driven => {
+                *self = Self::Interrupted { pending_refusal: Some(site()) };
+                true
+            }
+            Self::Clean => { *self = Self::Noticed; true }
+            Self::Noticed | Self::Interrupted { .. } => false,
+        };
+        (changed, show_banner)
+    }
+
+    pub fn take_agent_refusal(&mut self) -> Option<String> {
+        match self { Self::Interrupted { pending_refusal } => pending_refusal.take(), Self::Clean | Self::Noticed => None }
+    }
+}
+
+/// Per-document prompt flags cleared together on main-frame document change, engine reset, or
+/// context switch (`chromium.ts:377,399,424,807,871,887,892-893,907`).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct DocumentPromptState {
+    /// True once the host has forwarded real user pointer/key input to the current document.
+    pub document_input: bool,
+    pub passkey: PasskeyDocPhase,
+    /// One-shot pending agent interruption for a blocked native file picker (`file-choosers.ts:10`).
+    pub agent_file_chooser_blocked: bool,
+}
+
 /// Official agent interruption message when a site requests a passkey (`webauthn-gate.ts:111-113`).
 pub fn agent_passkey_refusal_message(site: Option<&str>) -> String {
     let who = site.map(str::trim).filter(|s| !s.is_empty()).unwrap_or("The page");
@@ -676,25 +556,15 @@ pub struct TabPromptState {
     pub auth_dismissed: HashSet<String>,
     /// Last origin where an agent tab hit an HTTP auth challenge (`sign_in_required`).
     pub agent_auth_required: Option<String>,
-    /// One-shot pending agent interruption for a refused WebAuthn/passkey request on this page.
-    pub agent_passkey_refused: Option<String>,
-    /// Once-per-document flags matching official `chromium.ts:807,892-893`.
-    pub passkey_noticed: bool,
-    pub passkey_interrupted: bool,
     /// Count of blocked native file choosers on agent-driven tabs.
     pub file_chooser_blocked: u64,
-    /// One-shot pending agent interruption for a blocked native file picker (`file-choosers.ts:10`).
-    pub agent_file_chooser_blocked: bool,
-    /// Active dismissible controlled-tab notice reason on this document.
-    pub blocked_guard_notice: Option<BlockedGuardReason>,
-    /// 500 ms activation delay for `"Open in new tab"` on `blocked_guard_notice`.
-    pub blocked_guard_input: Option<InputGuard>,
+    /// Active dismissible controlled-tab / passkey notice banner and its activation guard.
+    pub blocked_guard: BlockedGuardBanner,
     /// Last seen main-frame `on_load_start` counter (`TabSnapshot::document`), immune to
     /// `history.replaceState` / `pushState` / hash changes.
     pub document: u64,
-    /// True once the host has forwarded real user pointer/key input to the current document
-    /// (cleared on navigation/reload/context switch; matches official `chromium.ts:377,399,424,871,887,907`).
-    pub document_input: bool,
+    /// Per-document input, passkey refusal, and file-chooser flags.
+    pub doc: DocumentPromptState,
     /// Bumped on every input or navigation the person sends this tab, on any tab, driven or not.
     /// A plugin's close right ends at the first one (official `pane.ts:846,1245`: `userInput`).
     pub user_takeovers: u64,
@@ -703,26 +573,15 @@ pub struct TabPromptState {
 impl TabPromptState {
     pub fn record_document_input(&mut self) {
         self.user_takeovers = self.user_takeovers.wrapping_add(1);
-        if !self.agent_driven {
-            self.document_input = true;
-        }
+        if !self.agent_driven { self.doc.document_input = true; }
     }
 
     pub fn set_blocked_guard_notice(&mut self, reason: BlockedGuardReason, now: Instant) {
-        if self.blocked_guard_notice.as_ref() != Some(&reason) {
-            self.blocked_guard_notice = Some(reason);
-            self.blocked_guard_input = Some(InputGuard::arm(now));
-        }
+        self.blocked_guard.show(reason, now);
     }
 
-    pub fn clear_blocked_guard_notice(&mut self) {
-        self.blocked_guard_notice = None;
-        self.blocked_guard_input = None;
-    }
-
-    pub fn blocked_guard_armed(&self) -> bool {
-        self.blocked_guard_input.is_none_or(InputGuard::is_live)
-    }
+    pub fn clear_blocked_guard_notice(&mut self) { self.blocked_guard.clear(); }
+    pub fn blocked_guard_armed(&self) -> bool { self.blocked_guard.is_armed() }
 
     /// Re-arms every open prompt/banner `InputGuard` when a tab is revealed or focused so prompts
     /// that opened while hidden never accept a click within 500 ms of becoming visible.
@@ -731,9 +590,7 @@ impl TabPromptState {
         self.permission.rearm(now);
         self.auth.rearm(now);
         self.popup.rearm(now);
-        if self.blocked_guard_notice.is_some() {
-            self.blocked_guard_input = Some(InputGuard::arm(now));
-        }
+        self.blocked_guard.rearm(now);
     }
 
     /// Resets "stop further dialogs" strictly when the engine reports a new main-frame document
@@ -742,11 +599,7 @@ impl TabPromptState {
         if snap_doc > 0 && snap_doc != self.document {
             if self.document > 0 {
                 self.dialog.on_document_committed();
-                self.document_input = false;
-                self.agent_passkey_refused = None;
-                self.agent_file_chooser_blocked = false;
-                self.passkey_noticed = false;
-                self.passkey_interrupted = false;
+                self.doc = DocumentPromptState::default();
             }
             self.document = snap_doc;
         }
@@ -763,16 +616,10 @@ impl TabPromptState {
     }
 
     pub fn wake_at(&self) -> Option<Instant> {
-        [
-            self.dialog.wake_at(),
-            self.permission.wake_at(),
-            self.auth.wake_at(),
-            self.popup.wake_at(),
-            self.blocked_guard_input.and_then(InputGuard::wake_at),
-        ]
-        .into_iter()
-        .flatten()
-        .min()
+        [self.dialog.wake_at(), self.permission.wake_at(), self.auth.wake_at(), self.popup.wake_at(), self.blocked_guard.wake_at()]
+            .into_iter()
+            .flatten()
+            .min()
     }
 
     pub fn reset_for_engine(&mut self) {
@@ -781,11 +628,7 @@ impl TabPromptState {
         self.auth = AuthGate::Idle;
         self.popup = PopupGate::Idle;
         self.document = 0;
-        self.document_input = false;
-        self.agent_passkey_refused = None;
-        self.agent_file_chooser_blocked = false;
-        self.passkey_noticed = false;
-        self.passkey_interrupted = false;
+        self.doc = DocumentPromptState::default();
     }
 
     /// Context switched (`reopen_tab_as_preview` / `reopen_tab_as_web`): clears visit-scoped
@@ -795,10 +638,6 @@ impl TabPromptState {
         self.auth_attempts.clear();
         self.auth_dismissed.clear();
         self.agent_auth_required = None;
-        self.agent_passkey_refused = None;
-        self.agent_file_chooser_blocked = false;
-        self.passkey_noticed = false;
-        self.passkey_interrupted = false;
         self.clear_blocked_guard_notice();
         self.reset_for_engine();
     }
@@ -809,7 +648,7 @@ impl TabPromptState {
         self.auth_attempts.clear();
         self.auth_dismissed.clear();
         self.popup.dismiss();
-        self.document_input = false;
+        self.doc.document_input = false;
     }
 
     /// Top-level URL changed: allow scripted dialogs again only on a new document (`new_document`:
@@ -817,26 +656,13 @@ impl TabPromptState {
     /// a page could use to undo "stop dialogs"), clear visit permissions and auth/permission
     /// prompts on origin change (`prompt-machine.ts:189`, `dialog-machine.ts:182`).
     /// Returns `(cancel_permission_ids, cancel_auth_ids)` to settle in the engine.
-    pub fn on_document_committed(
-        &mut self,
-        old_url: &str,
-        new_url: &str,
-        new_document: bool,
-    ) -> (Vec<u64>, Vec<u64>) {
-        if new_document {
-            self.dialog.on_document_committed();
-        }
+    pub fn on_document_committed(&mut self, old_url: &str, new_url: &str, new_document: bool) -> (Vec<u64>, Vec<u64>) {
+        if new_document { self.dialog.on_document_committed(); }
         self.popup.dismiss();
         self.agent_auth_required = None;
-        self.agent_passkey_refused = None;
-        self.agent_file_chooser_blocked = false;
-        self.passkey_noticed = false;
-        self.passkey_interrupted = false;
+        self.doc = DocumentPromptState::default();
         self.clear_blocked_guard_notice();
-        self.document_input = false;
-        let same_origin = crate::policy::destination_origin(old_url)
-            == crate::policy::destination_origin(new_url);
-        if same_origin {
+        if crate::policy::destination_origin(old_url) == crate::policy::destination_origin(new_url) {
             return (Vec::new(), Vec::new());
         }
         self.visit_permissions.clear();
@@ -847,13 +673,9 @@ impl TabPromptState {
 
     pub fn auth_challenge(&mut self, mut challenge: AuthChallenge, now: Instant) -> Option<u64> {
         let key = format!("{}\n{}", challenge.origin, challenge.scheme.to_ascii_lowercase());
-        if self.auth_dismissed.contains(&key) {
-            return Some(challenge.id);
-        }
+        if self.auth_dismissed.contains(&key) { return Some(challenge.id); }
         let next = self.auth_attempts.get(&key).copied().unwrap_or(0).saturating_add(1);
-        if next > MAX_SIGN_IN_ATTEMPTS {
-            return Some(challenge.id);
-        }
+        if next > MAX_SIGN_IN_ATTEMPTS { return Some(challenge.id); }
         self.auth_attempts.insert(key.clone(), next);
         challenge.realm = sanitize_single_line_prompt(&challenge.realm, REALM_TEXT_MAX);
         challenge.host = sanitize_single_line_prompt(&challenge.host, REALM_TEXT_MAX);
@@ -865,7 +687,7 @@ impl TabPromptState {
     pub fn hash_state(&self, h: &mut impl Hasher) {
         self.agent_driven.hash(h);
         self.driver.hash(h);
-        self.blocked_guard_notice.hash(h);
+        self.blocked_guard.reason().hash(h);
         match &self.dialog {
             DialogGate::Idle { stopped, .. } => (0u8, *stopped).hash(h),
             DialogGate::Open { dialog, queue, repeat, input } => {
@@ -874,19 +696,15 @@ impl TabPromptState {
         }
         match &self.permission {
             PermissionGate::Idle => 0u8.hash(h),
-            PermissionGate::Prompting { queue } => {
-                if let Some(q) = queue.front() {
-                    (1u8, q.request.id, q.asked, queue.len(), q.agent_driven, q.input.is_live()).hash(h);
-                }
-            }
+            PermissionGate::Prompting { queue } => if let Some(q) = queue.front() {
+                (1u8, q.request.id, q.asked, queue.len(), q.agent_driven, q.input.is_live()).hash(h);
+            },
         }
         match &self.auth {
             AuthGate::Idle => 0u8.hash(h),
-            AuthGate::Prompting { queue } => {
-                if let Some(a) = queue.front() {
-                    (1u8, a.challenge.id, a.attempt, a.asked, queue.len(), a.input.is_live()).hash(h);
-                }
-            }
+            AuthGate::Prompting { queue } => if let Some(a) = queue.front() {
+                (1u8, a.challenge.id, a.attempt, a.asked, queue.len(), a.input.is_live()).hash(h);
+            },
         }
         match &self.popup {
             PopupGate::Idle => 0u8.hash(h),

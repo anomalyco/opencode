@@ -256,54 +256,10 @@ fn resolve_reparse_hop(parent_dir: &str, target: &str, relative: bool, rest: &[&
 /// Resolves a local workspace root directory once up front: allows a symlink/junction alias whose
 /// NTFS target stays on a verified local fixed drive (common in `subst`-free dev setups), while
 /// refusing UNC/network/mapped-drive/volume-GUID targets BEFORE following them.
-pub(super) fn resolve_root(clean: &str, hops: u8) -> Result<VerifiedLocalPath, LocalPathError> {
-    if hops >= MAX_ROOT_ALIAS_HOPS {
+fn walk_path(clean: &str, depth: u8, alias_hops: Option<u8>) -> Result<VerifiedLocalPath, LocalPathError> {
+    if alias_hops.is_some_and(|h| h >= MAX_ROOT_ALIAS_HOPS) {
         return Err(LocalPathError::SymlinkOrReparse);
     }
-    let native = clean.replace('/', "\\");
-    if !is_safe_fixed_drive(&native, 0) {
-        return Err(LocalPathError::NonLocalDrive);
-    }
-    let drive = format!("{}:\\", native.as_bytes()[0].to_ascii_uppercase() as char);
-    let segs: Vec<&str> = native[3..].split('\\').filter(|s| !s.is_empty() && *s != ".").collect();
-    let mut cur = PathBuf::from(&drive);
-    if segs.is_empty() {
-        let (file, info) = open_no_reparse(&cur)?;
-        if (info.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) == 0 {
-            return Err(LocalPathError::UnsafePath);
-        }
-        let final_path = final_dos_path(file.as_raw_handle() as HANDLE).ok_or(LocalPathError::NonLocalDrive)?;
-        return Ok(VerifiedLocalPath { path: final_path, is_dir: true, is_file: false });
-    }
-    for (idx, seg) in segs.iter().enumerate() {
-        if *seg == ".." {
-            return Err(LocalPathError::UnsafePath);
-        }
-        let parent_str = cur.to_string_lossy().into_owned();
-        cur.push(seg);
-        let (file, info, tag) = open_raw_no_reparse(&cur)?;
-        if let Some(tag) = tag
-            && !is_allowed_local_reparse_tag(tag)
-        {
-            let (target, relative) = read_reparse_target(file.as_raw_handle() as HANDLE, tag)
-                .ok_or(LocalPathError::SymlinkOrReparse)?;
-            let next_clean = resolve_reparse_hop(&parent_str, &target, relative, &segs[idx + 1..])
-                .ok_or(LocalPathError::NonLocalDrive)?;
-            return resolve_root(&next_clean, hops + 1);
-        }
-        let is_dir = (info.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) != 0;
-        if !is_dir {
-            return Err(LocalPathError::UnsafePath);
-        }
-        if idx + 1 == segs.len() {
-            let final_path = final_dos_path(file.as_raw_handle() as HANDLE).ok_or(LocalPathError::NonLocalDrive)?;
-            return Ok(VerifiedLocalPath { path: final_path, is_dir: true, is_file: false });
-        }
-    }
-    Err(LocalPathError::UnsafePath)
-}
-
-pub(super) fn verify_path(clean: &str, depth: u8) -> Result<VerifiedLocalPath, LocalPathError> {
     let native = clean.replace('/', "\\");
     if !is_safe_fixed_drive(&native, depth) {
         return Err(LocalPathError::NonLocalDrive);
@@ -323,11 +279,28 @@ pub(super) fn verify_path(clean: &str, depth: u8) -> Result<VerifiedLocalPath, L
         if *seg == ".." {
             return Err(LocalPathError::UnsafePath);
         }
+        let parent_str = alias_hops.is_some().then(|| cur.to_string_lossy().into_owned());
         cur.push(seg);
-        let (file, info) = open_no_reparse(&cur)?;
+        let (file, info, tag) = open_raw_no_reparse(&cur)?;
+        if let Some(tag) = tag
+            && !is_allowed_local_reparse_tag(tag)
+        {
+            let Some(hops) = alias_hops else {
+                return Err(LocalPathError::SymlinkOrReparse);
+            };
+            let (target, relative) = read_reparse_target(file.as_raw_handle() as HANDLE, tag)
+                .ok_or(LocalPathError::SymlinkOrReparse)?;
+            let next_clean = resolve_reparse_hop(parent_str.as_deref().unwrap_or(""), &target, relative, &segs[idx + 1..])
+                .ok_or(LocalPathError::NonLocalDrive)?;
+            return walk_path(&next_clean, 0, Some(hops + 1));
+        }
         let is_dir = (info.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) != 0;
         let is_last = idx + 1 == segs.len();
-        if !is_last && !is_dir {
+        if alias_hops.is_some() {
+            if !is_dir {
+                return Err(LocalPathError::UnsafePath);
+            }
+        } else if !is_last && !is_dir {
             return Err(LocalPathError::NotFound);
         }
         if is_last {
@@ -338,9 +311,17 @@ pub(super) fn verify_path(clean: &str, depth: u8) -> Result<VerifiedLocalPath, L
     Err(LocalPathError::UnsafePath)
 }
 
+pub(super) fn resolve_root(clean: &str, hops: u8) -> Result<VerifiedLocalPath, LocalPathError> {
+    walk_path(clean, 0, Some(hops))
+}
+
+pub(super) fn verify_path(clean: &str, depth: u8) -> Result<VerifiedLocalPath, LocalPathError> {
+    walk_path(clean, depth, None)
+}
+
 /// Strictly non-alias containment walk: `root` must already be a physical non-reparse root
 /// (callers supporting symlinked workspaces resolve and pin `root` once up front via
-/// `resolve_safe_local_workspace_root`).
+/// `resolve_local_workspace_root_status`).
 pub(super) fn verify_within_root(target_lex: &str, root: &str, require_existing_leaf: bool) -> Option<String> {
     let verified_root = verify_path(&safe_local_reveal_path(root)?, 0).ok()?;
     if !verified_root.is_dir {

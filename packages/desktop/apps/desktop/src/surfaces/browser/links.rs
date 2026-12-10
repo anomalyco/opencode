@@ -462,7 +462,7 @@ mod review {
             // Official (`refusal-notice.ts:52-54`, `chromium.ts:377,399,424,871,887,907`):
             // page editor schemes downgrade to Copy without direct user input on this document.
             if source == AppSchemeSource::Page
-                && !tab.prompts.document_input
+                && !tab.prompts.doc.document_input
                 && browser_policy::is_page_only_app_scheme(href)
             {
                 action = AppSchemeAction::Copy;

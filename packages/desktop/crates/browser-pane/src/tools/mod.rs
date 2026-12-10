@@ -9,3 +9,8 @@ pub mod frames;
 pub mod keys;
 pub mod profiling;
 pub mod snapshot;
+
+/// Truncates `s` to at most `max` Unicode scalar values (fast-pathing when `s.len() <= max`).
+pub(crate) fn truncate_chars(s: &str, max: usize) -> String {
+    if s.len() <= max { s.to_owned() } else { s.chars().take(max).collect() }
+}

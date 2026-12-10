@@ -16,21 +16,6 @@ pub fn bare_url(url: &str) -> String {
     url.trim_start_matches("https://").trim_start_matches("http://").trim_end_matches('/').to_owned()
 }
 
-/// Just the host of `url` (`github.com`).
-pub fn host_of(url: &str) -> String {
-    bare_url(url).split('/').next().unwrap_or(url).to_owned()
-}
-
-/// Canonical ASCII/punycode authority of an `http:` or `https:` URL (port kept, credentials
-/// rejected), left-elided behind `"…"` when longer than `max` characters so the registrable
-/// right edge is never hidden (`host-display.ts::displayHost`).
-pub fn display_host(url: &str, max: usize) -> String {
-    let Some(parts) = host_display(url) else {
-        return String::new();
-    };
-    elide_host_left(&parts.host, max)
-}
-
 /// Parts of a credential-free `http:` / `https:` address for the address bar (`host-display.ts::hostDisplay`).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct HostDisplay {
@@ -208,8 +193,4 @@ impl BrowserTab {
         if self.url.is_empty() || self.url == "about:blank" { opencode_i18n::t!("plugin.browser.tab.new").into() } else { bare_url(&self.url) }
     }
 
-    /// No page yet.
-    pub fn is_blank(&self) -> bool {
-        self.url.is_empty() || self.url == "about:blank"
-    }
 }

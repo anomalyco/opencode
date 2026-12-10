@@ -5,6 +5,8 @@ use std::collections::{BTreeMap, HashMap};
 
 use serde_json::{Value, json};
 
+use super::truncate_chars;
+
 const MAX_NAME: usize = 2_048;
 const MAX_TEXT: usize = 100_000;
 
@@ -406,11 +408,4 @@ impl HeapSnapshot {
             }).collect::<Vec<_>>(),
         })
     }
-}
-
-fn truncate_chars(s: &str, max: usize) -> String {
-    if s.len() <= max {
-        return s.to_owned();
-    }
-    s.chars().take(max).collect()
 }

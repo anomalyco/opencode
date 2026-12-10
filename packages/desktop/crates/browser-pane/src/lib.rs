@@ -69,7 +69,7 @@ mod trust;
 #[cfg(feature = "engine")]
 mod unpack;
 
-pub use address::{bare_url, host_of, resolve_address};
+pub use address::{bare_url, resolve_address};
 pub use client::{BrowserHost, BrowserTab, CdpEvent};
 pub use surface::{EmbedKeyOutcome, SurfaceImeStamp};
 pub use extensions::{

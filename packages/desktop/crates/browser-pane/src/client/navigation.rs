@@ -29,10 +29,6 @@ impl BrowserHost {
         self.open_tab_with_context(raw_url, Vec::new(), ContextKind::Default, true, false)
     }
 
-    pub fn open_tab_with_roots(&mut self, raw_url: &str, file_roots: Vec<String>, from_address: bool) -> u64 {
-        self.open_tab_with_context(raw_url, file_roots, ContextKind::Default, from_address, false)
-    }
-
     pub fn open_tab_with_context(
         &mut self,
         raw_url: &str,
@@ -42,17 +38,6 @@ impl BrowserHost {
         agent_driven: bool,
     ) -> u64 {
         self.open_tab_full(raw_url, file_roots, context, from_address, agent_driven, false, None)
-    }
-
-    pub fn set_tab_policy(&mut self, tab_id: u64, _file_roots: Vec<String>) {
-        if let Some(t) = self.tab_mut(tab_id)
-            && !t.file_roots.is_empty()
-        {
-            t.file_roots.clear();
-            if self.is_connected() && self.engine_policy() {
-                self.send(HostMsg::SetTabPolicy { tab_id, file_roots: Vec::new() });
-            }
-        }
     }
 
     pub fn focus_tab(&mut self, id: u64) -> bool {

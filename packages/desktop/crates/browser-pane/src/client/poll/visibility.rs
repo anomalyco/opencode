@@ -11,11 +11,6 @@ use super::super::BrowserHost;
 const MAX_RETAINED_HIDDEN_SURFACES: usize = 6;
 
 impl BrowserHost {
-    /// Whether the connected engine supports `SetVisibleTabs` and `SetTabUnthrottled`.
-    pub fn engine_tab_lifecycle(&self) -> bool {
-        self.caps.tab_lifecycle()
-    }
-
     /// Currently tracked visible browser tab ids (read-only fast path for callers behind `Tracked`).
     pub fn visible_tabs(&self) -> &[u64] {
         &self.visible_tabs

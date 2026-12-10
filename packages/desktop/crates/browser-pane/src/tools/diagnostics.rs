@@ -8,6 +8,8 @@ use std::hash::Hash;
 use browser_policy::extension_origin;
 use serde_json::{Value, json};
 
+use super::truncate_chars;
+
 pub const MAX_RETAINED_MESSAGES: usize = 500;
 pub const MAX_RETAINED_REQUESTS: usize = 500;
 /// Hard per-tab approximate heap budget across retained console messages, network requests, and
@@ -340,10 +342,7 @@ impl TabDiagnostics {
                     self.mutate_native(params, session_id, |prev| {
                         if let HopPhase::Pending { started } = prev.phase {
                             let ts = params.get("timestamp").and_then(Value::as_f64).unwrap_or(started);
-                            let (headers, trunc) = redact_headers(redirect.get("headers"));
-                            if merge_headers(&mut prev.response_headers, headers) || trunc { prev.flags |= FLAG_HEADERS_TRUNCATED; }
-                            prev.status_code = prev.status_code.or_else(|| parse_status_code(redirect.get("status")));
-                            prev.mime_type = truncate_chars(redirect.get("mimeType").and_then(Value::as_str).unwrap_or(""), MAX_MIME_LEN).into_boxed_str();
+                            apply_response_meta(prev, redirect);
                             prev.phase = HopPhase::Completed { duration_ms: ((ts - started) * 1000.0).max(0.0) };
                         }
                     });
@@ -394,28 +393,19 @@ impl TabDiagnostics {
             }
             "Network.requestWillBeSentExtraInfo" => {
                 if !self.mutate_native(params, session_id, |hop| {
-                    let (extra, trunc) = redact_headers(params.get("headers"));
-                    if merge_headers(&mut hop.request_headers, extra) || trunc { hop.flags |= FLAG_HEADERS_TRUNCATED; }
+                    merge_redacted_headers(&mut hop.request_headers, &mut hop.flags, params.get("headers"));
                 }) {
                     self.stash(method, params, session_id);
                 }
             }
             "Network.responseReceived" => {
                 if let Some(resp) = params.get("response") {
-                    self.mutate_native(params, session_id, |hop| {
-                        let (headers, trunc) = redact_headers(resp.get("headers"));
-                        if merge_headers(&mut hop.response_headers, headers) || trunc { hop.flags |= FLAG_HEADERS_TRUNCATED; }
-                        if hop.status_code.is_none() {
-                            hop.status_code = parse_status_code(resp.get("status"));
-                        }
-                        hop.mime_type = truncate_chars(resp.get("mimeType").and_then(Value::as_str).unwrap_or(""), MAX_MIME_LEN).into_boxed_str();
-                    });
+                    self.mutate_native(params, session_id, |hop| apply_response_meta(hop, resp));
                 }
             }
             "Network.responseReceivedExtraInfo" => {
                 if !self.mutate_native(params, session_id, |hop| {
-                    let (extra, trunc) = redact_headers(params.get("headers"));
-                    if merge_headers(&mut hop.response_headers, extra) || trunc { hop.flags |= FLAG_HEADERS_TRUNCATED; }
+                    merge_redacted_headers(&mut hop.response_headers, &mut hop.flags, params.get("headers"));
                     if let Some(code) = parse_status_code(params.get("statusCode")) {
                         hop.status_code = Some(code);
                     }
@@ -788,6 +778,13 @@ fn approx_json_bytes(root: &Value, cap: usize) -> usize {
     total
 }
 
-fn truncate_chars(s: &str, max: usize) -> String {
-    if s.len() <= max { s.to_owned() } else { s.chars().take(max).collect() }
+fn merge_redacted_headers(dst: &mut HeaderSlice, flags: &mut u8, raw: Option<&Value>) {
+    let (extra, trunc) = redact_headers(raw);
+    if merge_headers(dst, extra) || trunc { *flags |= FLAG_HEADERS_TRUNCATED; }
+}
+
+fn apply_response_meta(hop: &mut NetworkHop, resp: &Value) {
+    merge_redacted_headers(&mut hop.response_headers, &mut hop.flags, resp.get("headers"));
+    if hop.status_code.is_none() { hop.status_code = parse_status_code(resp.get("status")); }
+    hop.mime_type = truncate_chars(resp.get("mimeType").and_then(Value::as_str).unwrap_or(""), MAX_MIME_LEN).into_boxed_str();
 }

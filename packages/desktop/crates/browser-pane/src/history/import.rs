@@ -174,11 +174,6 @@ pub fn read_profile_history_in(
     }
 }
 
-/// Reads up to [`MAX_PAGES`] web history rows from `db_path` using the default scratch location.
-pub fn read_profile_history(engine: ImportEngine, db_path: &Path) -> Result<Vec<PageVisit>, String> {
-    read_profile_history_in(engine, db_path, None)
-}
-
 struct ScratchDir(PathBuf);
 impl Drop for ScratchDir {
     fn drop(&mut self) {

@@ -241,13 +241,6 @@ pub fn resolve_local_workspace_root_status(root: &str, home: Option<&str>) -> Lo
     }
 }
 
-pub fn resolve_safe_local_workspace_root(root: &str, home: Option<&str>) -> Option<String> {
-    match resolve_local_workspace_root_status(root, home) {
-        LocalWorkspaceRoot::Safe(path) => Some(path),
-        _ => None,
-    }
-}
-
 /// Local-machine workspace root check for callers validating an already-physical root (fail-closed
 /// on symlinks/junctions so `path_within_root` and the browser engine never re-resolve aliases).
 pub fn is_safe_local_workspace_root(root: &str, home: Option<&str>) -> bool {

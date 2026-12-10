@@ -7,6 +7,8 @@ use browser_policy::extension_origin;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
+use super::truncate_chars;
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct FrameInfo {
     pub id: String,
@@ -58,11 +60,4 @@ fn walk(node: &Value, parent_id: Option<&str>, in_ext: bool, out: &mut ParsedFra
             walk(child, next_parent, ext, out);
         }
     }
-}
-
-fn truncate_chars(s: &str, max: usize) -> String {
-    if s.len() <= max {
-        return s.to_owned();
-    }
-    s.chars().take(max).collect()
 }

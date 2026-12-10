@@ -32,7 +32,7 @@ pub fn view_bars(s: &App, p: &Pal, tab_id: u64) -> Vec<El> {
     let mut out = Vec::new();
     let k = &kit(p);
 
-    if let Some(reason) = tab.prompts.blocked_guard_notice.as_ref()
+    if let Some(reason) = tab.prompts.blocked_guard.reason()
         && (tab.prompts.agent_driven || matches!(reason, browser_pane::BlockedGuardReason::Passkey { .. }))
     {
         let plugin_name = match tab.prompts.driver.as_ref() {

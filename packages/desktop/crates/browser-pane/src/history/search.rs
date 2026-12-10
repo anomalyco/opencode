@@ -279,24 +279,8 @@ impl PageIndex {
     }
 
     /// Ranks up to `limit` matching pages plus the best host-prefix front page when typing a single
-    /// host prefix (`search.ts::findPages`).
-    pub fn find_pages<FShown, FFront>(
-        &self,
-        text: &str,
-        limit: usize,
-        now_ms: i64,
-        shown: FShown,
-        front: FFront,
-    ) -> Vec<FoundPage>
-    where
-        FShown: FnMut(i64) -> Option<(String, String)>,
-        FFront: FnMut(&str) -> Option<(String, String)>,
-    {
-        self.find_pages_with_cold(text, limit, now_ms, |_, _| {}, shown, front)
-    }
-
-    /// Like [`Self::find_pages`], streaming additional cold SQLite rows (not present in `self`)
-    /// through the same frecency/host-prefix ranker without keeping all 50k rows resident in RAM.
+    /// host prefix (`search.ts::findPages`), streaming additional cold SQLite rows (not present in
+    /// `self`) through the same frecency/host-prefix ranker without keeping all 50k rows in RAM.
     pub(crate) fn find_pages_with_cold<FCold, FShown, FFront>(
         &self,
         text: &str,

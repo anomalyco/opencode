@@ -149,74 +149,14 @@ fn join_unix_symlink(prefix_segs: &[&str], link_target: &str, rest: &[&str]) -> 
 /// links or Fedora Silverblue `/home -> /var/home`), refusing autofs and network mounts BEFORE
 /// traversing them. Uses kernel `F_GETPATH` (macOS) / `/proc/self/fd` (Linux) on the verified
 /// open directory descriptor so canonical APFS casing is always returned.
-pub(super) fn resolve_root_open(clean: &str, hops: u8) -> Result<(VerifiedLocalPath, OwnedFd), LocalPathError> {
-    if hops >= MAX_ROOT_ALIAS_HOPS {
+fn walk_open(
+    clean: &str,
+    require_dir: bool,
+    alias_hops: Option<u8>,
+) -> Result<(VerifiedLocalPath, OwnedFd), LocalPathError> {
+    if alias_hops.is_some_and(|h| h >= MAX_ROOT_ALIAS_HOPS) {
         return Err(LocalPathError::SymlinkOrReparse);
     }
-    if is_unix_autofs_path(clean) {
-        return Err(LocalPathError::NonLocalDrive);
-    }
-    let walked = normalize_unix_root(clean);
-    let root_c = CString::new("/").map_err(|_| LocalPathError::UnsafePath)?;
-    // SAFETY: constant NUL-terminated path "/".
-    let root_fd = unsafe { libc::open(root_c.as_ptr(), libc::O_RDONLY | libc::O_DIRECTORY | libc::O_CLOEXEC) };
-    if root_fd < 0 {
-        return Err(LocalPathError::UnsafePath);
-    }
-    let mut held = OwnedFd(root_fd);
-    if !is_local_mount(held.0) {
-        return Err(LocalPathError::NonLocalDrive);
-    }
-    let segs: Vec<&str> = walked.split('/').filter(|s| !s.is_empty() && *s != ".").collect();
-    if segs.is_empty() {
-        return Ok((VerifiedLocalPath { path: "/".into(), is_dir: true, is_file: false }, held));
-    }
-    for (idx, seg) in segs.iter().enumerate() {
-        if *seg == ".." {
-            return Err(LocalPathError::UnsafePath);
-        }
-        let c_seg = CString::new(*seg).map_err(|_| LocalPathError::UnsafePath)?;
-        let flags = libc::O_RDONLY | libc::O_NOFOLLOW | libc::O_CLOEXEC | libc::O_DIRECTORY;
-        // SAFETY: `held.0` is an open directory fd and `c_seg` is a NUL-terminated component.
-        let next = unsafe { libc::openat(held.0, c_seg.as_ptr(), flags) };
-        if next < 0 {
-            let err = std::io::Error::last_os_error().raw_os_error().unwrap_or(0);
-            if (err == libc::ELOOP || err == libc::ENOTDIR)
-                && let Some(target) = readlink_at(held.0, &c_seg)
-            {
-                let next_clean = join_unix_symlink(&segs[..idx], &target, &segs[idx + 1..])
-                    .ok_or(LocalPathError::NonLocalDrive)?;
-                return resolve_root_open(&next_clean, hops + 1);
-            }
-            return Err(match err {
-                libc::ENOENT => LocalPathError::NotFound,
-                libc::ELOOP => LocalPathError::SymlinkOrReparse,
-                _ => LocalPathError::UnsafePath,
-            });
-        }
-        held = OwnedFd(next);
-        if !is_local_mount(held.0) {
-            return Err(LocalPathError::NonLocalDrive);
-        }
-        let st = fstat_of(held.0).ok_or(LocalPathError::UnsafePath)?;
-        if (st.st_mode & libc::S_IFMT) != libc::S_IFDIR {
-            return Err(LocalPathError::UnsafePath);
-        }
-        if idx + 1 == segs.len() {
-            #[cfg(target_os = "macos")]
-            let canonical = final_path_of(held.0).ok_or(LocalPathError::UnsafePath)?;
-            #[cfg(not(target_os = "macos"))]
-            let canonical = final_path_of(held.0).unwrap_or(walked);
-            if is_unix_autofs_path(&canonical) {
-                return Err(LocalPathError::NonLocalDrive);
-            }
-            return Ok((VerifiedLocalPath { path: canonical, is_dir: true, is_file: false }, held));
-        }
-    }
-    Err(LocalPathError::UnsafePath)
-}
-
-fn verify_path_open(clean: &str, require_dir: bool) -> Result<(VerifiedLocalPath, OwnedFd), LocalPathError> {
     if is_unix_autofs_path(clean) {
         return Err(LocalPathError::NonLocalDrive);
     }
@@ -249,6 +189,14 @@ fn verify_path_open(clean: &str, require_dir: bool) -> Result<(VerifiedLocalPath
         let next = unsafe { libc::openat(held.0, c_seg.as_ptr(), flags) };
         if next < 0 {
             let err = std::io::Error::last_os_error().raw_os_error().unwrap_or(0);
+            if let Some(hops) = alias_hops
+                && (err == libc::ELOOP || err == libc::ENOTDIR)
+                && let Some(target) = readlink_at(held.0, &c_seg)
+            {
+                let next_clean = join_unix_symlink(&segs[..idx], &target, &segs[idx + 1..])
+                    .ok_or(LocalPathError::NonLocalDrive)?;
+                return walk_open(&next_clean, true, Some(hops + 1));
+            }
             return Err(match err {
                 libc::ENOENT => LocalPathError::NotFound,
                 libc::ELOOP => LocalPathError::SymlinkOrReparse,
@@ -271,13 +219,28 @@ fn verify_path_open(clean: &str, require_dir: bool) -> Result<(VerifiedLocalPath
             let canonical = final_path_of(held.0).ok_or(LocalPathError::UnsafePath)?;
             #[cfg(not(target_os = "macos"))]
             let canonical = final_path_of(held.0).unwrap_or(walked);
+            if alias_hops.is_some() && is_unix_autofs_path(&canonical) {
+                return Err(LocalPathError::NonLocalDrive);
+            }
             return Ok((VerifiedLocalPath { path: canonical, is_dir, is_file }, held));
         }
         if kind != libc::S_IFDIR {
-            return Err(LocalPathError::NotFound);
+            return Err(if alias_hops.is_some() {
+                LocalPathError::UnsafePath
+            } else {
+                LocalPathError::NotFound
+            });
         }
     }
     Err(LocalPathError::UnsafePath)
+}
+
+pub(super) fn resolve_root_open(clean: &str, hops: u8) -> Result<(VerifiedLocalPath, OwnedFd), LocalPathError> {
+    walk_open(clean, true, Some(hops))
+}
+
+fn verify_path_open(clean: &str, require_dir: bool) -> Result<(VerifiedLocalPath, OwnedFd), LocalPathError> {
+    walk_open(clean, require_dir, None)
 }
 
 pub(super) fn verify_path(clean: &str) -> Result<VerifiedLocalPath, LocalPathError> {
@@ -299,7 +262,7 @@ fn is_case_insensitive_volume(_fd: i32) -> bool {
 
 /// Strictly non-alias containment walk: `root` must already be a physical non-symlink root
 /// (callers supporting symlinked workspaces resolve and pin `root` once up front via
-/// `resolve_safe_local_workspace_root`).
+/// `resolve_local_workspace_root_status`).
 pub(super) fn verify_within_root(target_lex: &str, root: &str, require_existing_leaf: bool) -> Option<String> {
     let (verified_root, mut held) = verify_path_open(&safe_local_reveal_path(root)?, true).ok()?;
     let target_norm = normalize_unix_root(&safe_local_reveal_path(target_lex)?);
