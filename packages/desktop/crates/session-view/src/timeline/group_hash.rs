@@ -352,7 +352,7 @@ fn detail_assistant_hash(
 ) {
     (&a.id, a.completed, a.error(), a.text_phases(), a.parts.len()).hash(h);
     if let Some(f) = a.failure() {
-        (true, &f.kind, &f.message, f.retry_after_ms, &f.body).hash(h);
+        (true, &f.kind, &f.message, f.status, f.retry_after_ms, &f.body).hash(h);
     } else {
         false.hash(h);
     }

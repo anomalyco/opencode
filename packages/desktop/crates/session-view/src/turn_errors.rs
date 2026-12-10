@@ -8,8 +8,8 @@
 //! (`timeline::tail`, from [`retry_copy_for`]).
 
 use opencode_kit::model::{
-    Assistant, GoActionKind, GoReason, GoWindow, Notice, NoticeKind, Retry, StepError, capitalize,
-    decode_go_refusal, effort_label, is_default_effort,
+    Assistant, GoActionKind, GoFundingSource, GoReason, GoWindow, Notice, NoticeKind, Retry,
+    StepError, capitalize, decode_go_refusal, effort_label, has_raw_go_action, is_default_effort,
 };
 use rune::{El, Link, LinkPaint, LocalTime, Span, Tx, col, icon, row, text};
 
@@ -191,13 +191,15 @@ fn mark(p: &Pal) -> El {
 
 const SWITCH_MODEL_HREF: &str = "switch-model";
 
-/// A Go subscription refusal that turns into a muted status line
+/// A Go subscription or empty-balance refusal that turns into a muted status line
 /// (`packages/session-ui/src/timeline/go-access.ts`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum GoAccessKind {
     Ended,
     Lapsed,
     Paused,
+    GoBalance,
+    Balance,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -206,6 +208,7 @@ enum GoStepKind {
     Pay,
     UpdatePayment,
     Resume,
+    AddBalance,
 }
 
 struct GoLimitMeta {
@@ -237,11 +240,41 @@ fn go_limit_meta(body: Option<&str>) -> GoLimitMeta {
     GoLimitMeta { window, upgrade, go_teams }
 }
 
-/// OpenCode Go refusing for its subscription's standing when Console offers a step
-/// (`goAccess`, `packages/session-ui/src/timeline/go-access.ts:10-35`). Anything else stays a
-/// plain error.
+/// OpenCode Console refusing for an empty balance (402), behind Go's Use balance or for OpenCode
+/// API billing, with the Add balance step it offered (`goBalance`,
+/// `packages/session-ui/src/timeline/go-access.ts:60-75`). Without one the line says who can take
+/// it, unless Console sent a step this client doesn't know.
+fn go_balance_meta(body: Option<&str>) -> Option<GoAccessMeta> {
+    let refusal = decode_go_refusal(body)?;
+    let kind = match refusal.source? {
+        GoFundingSource::GoBalance => GoAccessKind::GoBalance,
+        GoFundingSource::Balance => GoAccessKind::Balance,
+    };
+    let action = [refusal.action, refusal.secondary]
+        .into_iter()
+        .flatten()
+        .find(|a| a.kind == GoActionKind::AddBalance)
+        .map(|a| (GoStepKind::AddBalance, a.url));
+    if action.is_some() {
+        return Some(GoAccessMeta { kind, reset_at: None, go_teams: false, action });
+    }
+    if refusal.workspace.is_none() || has_raw_go_action(body) {
+        return None;
+    }
+    Some(GoAccessMeta { kind, reset_at: None, go_teams: false, action: None })
+}
+
+/// OpenCode Go refusing for its subscription's standing when Console offers a step, or an empty
+/// balance (402) (`goAccess`, `packages/session-ui/src/timeline/go-access.ts:12-43`). Anything
+/// else stays a plain error.
 fn go_access_meta(a: &Assistant) -> Option<GoAccessMeta> {
     let e = a.failure()?;
+    if e.kind == "provider.go-limit" {
+        return None;
+    }
+    if e.status == Some(402) {
+        return go_balance_meta(e.body.as_deref());
+    }
     if e.kind != "provider.go-access" {
         return None;
     }
@@ -289,12 +322,29 @@ fn go_action_label(kind: GoStepKind, go_teams: bool) -> String {
         GoStepKind::Pay => opencode_i18n::t!("ui.sessionTurn.goAction.pay").to_owned(),
         GoStepKind::UpdatePayment => opencode_i18n::t!("ui.sessionTurn.goAction.updatePayment").to_owned(),
         GoStepKind::Resume => opencode_i18n::t!("ui.sessionTurn.goAction.resume", product = product),
+        GoStepKind::AddBalance => opencode_i18n::t!("ui.sessionTurn.goAction.addBalance").to_owned(),
     }
 }
 
 fn go_access_line(meta: &GoAccessMeta) -> String {
     let product = go_product_name(meta.go_teams);
     match meta.kind {
+        GoAccessKind::GoBalance | GoAccessKind::Balance => {
+            let title = if meta.kind == GoAccessKind::GoBalance {
+                format!(
+                    "{} {}",
+                    opencode_i18n::t!("ui.sessionTurn.goBalance.goTitle"),
+                    opencode_i18n::t!("ui.sessionTurn.goBalance.empty"),
+                )
+            } else {
+                opencode_i18n::t!("ui.sessionTurn.goBalance.title").to_owned()
+            };
+            if meta.action.is_some() {
+                title
+            } else {
+                format!("{title} {}", opencode_i18n::t!("ui.sessionTurn.goBalance.ownerOrAdmin"))
+            }
+        }
         GoAccessKind::Ended => opencode_i18n::t!("ui.sessionTurn.goAccess.ended", product = product),
         GoAccessKind::Lapsed => opencode_i18n::t!("ui.sessionTurn.goAccess.lapsed", product = product),
         GoAccessKind::Paused => match meta.reset_at {
@@ -390,7 +440,7 @@ pub fn error<S: TimelineHost>(s: &S, p: &Pal, a: &Assistant) -> El {
             .map(|label| InlineAction::SwitchModel(label.to_owned()));
         return status_line::<S>(p, words, action);
     }
-    if a.failure().is_some_and(|f| f.kind == "provider.go-access")
+    if a.failure().is_some_and(|f| f.kind == "provider.go-access" || f.status == Some(402))
         && let Some(meta) = go_access_meta(a)
     {
         let words = go_access_line(&meta);
