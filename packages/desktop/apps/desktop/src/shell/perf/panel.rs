@@ -413,7 +413,7 @@ fn render_edge_inner(
                     pub_rev,
                     proc_rev,
                     app,
-                    slot.frozen_residency,
+                    slot.frozen_residency.as_deref(),
                     is_frozen,
                 )
             })
@@ -537,9 +537,10 @@ fn handle_action(app: &mut App, action: PerfAction, tx: &mut Tx) {
                 let snap = slot.state.snapshot()?;
                 let heap_live = snap.process.latest().and_then(|m| m.heap_live_bytes);
                 let res = (slot.mode != PanelMode::Seeded)
-                    .then(|| residency::export_snapshot(app, slot.frozen_residency, slot.state.is_frozen()))
+                    .then(|| residency::export_snapshot(app, slot.frozen_residency.as_deref(), slot.state.is_frozen()))
                     .flatten();
-                let gauges = residency::memory_gauges(slot.current_allocator(), heap_live, res);
+                // Gauges, owner rows, and `residencyLayerPools` all come from this one pair.
+                let gauges = residency::memory_gauges(slot.current_allocator(), heap_live, res.map(|s| s.residency()));
                 let spans = slot.state.recent_host_spans();
                 let attr = PerfAttribution { spans: &spans, gauges: gauges.as_slice() };
                 let mut text = format_summary_text(Some(PANEL_TITLE), &snap, attr);

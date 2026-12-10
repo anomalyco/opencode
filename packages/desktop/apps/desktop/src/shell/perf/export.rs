@@ -19,13 +19,14 @@ use std::sync::{Arc, Mutex};
 
 use opencode_plugin_runtime::js::{Completer, Data, map};
 use rune::Tx;
+use rune::render::residency::LayerSurfacePools;
 use rune_perf_monitor::{CaptureExport, ExportMeta};
 
 use crate::{App, Route};
 
 use super::breakdown;
 
-use super::{PERF, PanelMode, WindowPerf, process};
+use super::{PERF, PanelMode, WindowPerf, process, residency};
 
 /// Explicit per-window export job state machine (at most one export in flight per window).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -215,11 +216,15 @@ struct ExportBundle {
     diagnostics: breakdown::ExportDiagnostics,
     /// Opt-in plugin dep-stamp aggregates (`"pluginDepStamps"`); `None` unless the collector is on.
     dep_stamps: Option<crate::plugin_host::ui::dep_stamps::Report>,
+    /// `memory.residency.layerPools` from the same `ResidencySample` as `memory.residency`;
+    /// `None` (field left out) when that sample carried no breakdown.
+    layer_pools: Option<LayerSurfacePools>,
 }
 
 fn write_bundle_json(bundle: &ExportBundle, out: &mut impl std::io::Write) -> std::io::Result<()> {
     let mut buf = Vec::with_capacity(4_096 + bundle.capture.frame_count().saturating_mul(96));
     bundle.capture.write_json(&mut buf)?;
+    residency::splice_layer_pools(&mut buf, bundle.layer_pools.as_ref());
     // `CaptureExport::write_json` closes the root JSON object with `\n}\n`; splice top-level
     // `"diagnostics"` right before the closing brace without touching `memory.breakdown` sums.
     let close_idx = buf
@@ -286,13 +291,17 @@ fn prepare_capture(app: &App) -> Result<(ExportResetGuard, String, ExportBundle)
     report.diagnostics.pose_scroll = slot.pose_telemetry.snapshot(slot.state.is_frozen());
     report.diagnostics.timeline_veto = slot.timeline_veto.snapshot(slot.state.is_frozen());
     let capture = capture.with_memory_breakdown(report.rows);
-    let capture = match breakdown::collect_residency(app, slot.frozen_residency, slot.state.is_frozen()) {
-        Some(res) => capture.with_residency(res),
+    // `memory.residency` owners and `memory.residency.layerPools` come from one captured pair.
+    let sample = breakdown::collect_residency(app, slot.frozen_residency.as_deref(), slot.state.is_frozen());
+    let capture = match sample {
+        Some(res) => capture.with_residency(res.residency()),
         None => capture,
     };
+    let layer_pools = sample.and_then(|s| s.layer_pools());
     let (memo_hits, renders) = super::plugin_cache_counts(app);
     let dep_stamps = crate::plugin_host::ui::dep_stamps::report(renders, memo_hits);
-    Ok((guard, stem, ExportBundle { capture, diagnostics: report.diagnostics, dep_stamps }))
+    let bundle = ExportBundle { capture, diagnostics: report.diagnostics, dep_stamps, layer_pools };
+    Ok((guard, stem, bundle))
 }
 
 /// Starts a per-window JSON trace export for the native `PerfPanel` button (`PerfAction::ExportTrace`).

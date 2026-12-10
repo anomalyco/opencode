@@ -7,18 +7,29 @@
 //!   textures and buffers) are strictly separated from OS `Private WS` / `RssAnon` /
 //!   `phys_footprint` and Rust `heapLive` (`memory.breakdown`), and never double-count
 //!   `app.office.shared_surfaces` (host Mach IOSurface receiver table).
+//! - Atomic pair invariant: export (`memory.residency` + `memory.residency.layerPools`) and
+//!   `CopySummary` read one [`ResidencySample`] from `WindowHandle::residency_sample` (owner
+//!   totals and the optional `LayerSurfaces` breakdown from the same walk), and a frozen panel
+//!   keeps that pair as one unit. Pool detail is never taken from another publication.
+//! - Opt-in detail invariant: [`DetailLease`] sets `ResidencyDetail::LayerPools` on a window only
+//!   while its panel holds an active sampling lease, and `ResidencyDetail::Owners` again on pause,
+//!   hide, freeze, close, and drop, so other windows and untracked frames do no pool work.
 
 use std::fmt::Write as _;
 use std::hash::{Hash, Hasher};
 use std::sync::{Mutex, OnceLock};
 
-use rune::Tracked;
+use rune::render::residency::{
+    LayerSurfaceClass, LayerSurfacePools, ResidencyDetail, ResidencySample,
+};
 use rune::render::{
     OwnerResidency, WindowResidency, residency_ledger_snapshot, set_residency_tracking,
 };
+use rune::{Tracked, WindowHandle};
 use rune_perf_monitor::ui::{PerfByteGauge, format_bytes_gauge};
 
 use super::process::{AllocatorStats, allocator_gauges};
+use super::{PERF, PanelMode, perf_slot};
 use crate::App;
 
 /// Explicit process-wide state machine governing [`rune::render::set_residency_tracking`].
@@ -65,24 +76,106 @@ pub(super) fn sync_panel_leases(active: bool) {
     }
 }
 
-/// Reads the latest per-window CPU/GPU residency snapshot published by `app`'s native window host
-/// (`None` before first tracked/trimmed snapshot, after GPU teardown/loss, or on `wasm32`).
-pub(super) fn window_snapshot(app: &App) -> Option<WindowResidency> {
-    let win_id = &Tracked::untracked(&app.window).id;
-    crate::windows::handle(win_id).and_then(|h| h.residency())
+fn window_handle(app: &App) -> Option<WindowHandle> {
+    crate::windows::handle(&Tracked::untracked(&app.window).id)
 }
 
-/// Resolves the per-window residency snapshot to attach to `CaptureExport::with_residency`,
-/// preferring a freeze-time snapshot when frozen so frozen exports stay consistent.
+/// Reads the latest residency publication of `app`'s native window host as one pair: owner totals
+/// and the optional `LayerSurfaces` breakdown from the same walk, under one lock
+/// (`None` before the first tracked/trimmed publication, after GPU teardown/loss, or on `wasm32`).
+pub(super) fn window_snapshot(app: &App) -> Option<ResidencySample> {
+    window_handle(app).and_then(|h| h.residency_sample())
+}
+
+/// Owner totals only, for the 1 Hz panel gauges (never copies the pool breakdown).
+fn window_owners(app: &App) -> Option<WindowResidency> {
+    window_handle(app).and_then(|h| h.residency())
+}
+
+/// Resolves the residency pair for `memory.residency` and `CopySummary`. When frozen it prefers
+/// the freeze-time pair as a whole; it never mixes a frozen owner snapshot with live pool detail.
 pub(super) fn export_snapshot(
     app: &App,
-    frozen: Option<WindowResidency>,
+    frozen: Option<&ResidencySample>,
     is_frozen: bool,
-) -> Option<WindowResidency> {
+) -> Option<ResidencySample> {
     if is_frozen {
-        frozen.or_else(|| window_snapshot(app))
+        frozen.copied().or_else(|| window_snapshot(app))
     } else {
         window_snapshot(app)
+    }
+}
+
+/// Explicit per-window state machine for upstream `WindowHandle::set_residency_detail`.
+#[derive(Default)]
+pub(super) enum DetailLease {
+    /// `ResidencyDetail::Owners` (upstream default): publications walk owner totals only.
+    #[default]
+    Owners,
+    /// `ResidencyDetail::LayerPools` is set on this handle while the panel holds a sampling lease.
+    LayerPools(WindowHandle),
+}
+
+pub(super) enum DetailEvent {
+    /// The panel holds an active sampling lease on the window behind this handle.
+    Leased(WindowHandle),
+    /// The panel paused, hid, froze, closed, or dropped its lease.
+    Released,
+}
+
+/// `set_residency_detail` call for the caller to run.
+#[must_use]
+pub(super) struct DetailEffect(WindowHandle, ResidencyDetail);
+
+impl DetailEffect {
+    pub(super) fn run(self) {
+        self.0.set_residency_detail(self.1);
+    }
+}
+
+pub(super) fn step_detail(state: &mut DetailLease, event: DetailEvent) -> Option<DetailEffect> {
+    match (std::mem::take(state), event) {
+        (DetailLease::Owners, DetailEvent::Leased(h)) => {
+            *state = DetailLease::LayerPools(h.clone());
+            Some(DetailEffect(h, ResidencyDetail::LayerPools))
+        }
+        (DetailLease::LayerPools(h), DetailEvent::Released) => {
+            Some(DetailEffect(h, ResidencyDetail::Owners))
+        }
+        (held, _) => {
+            *state = held;
+            None
+        }
+    }
+}
+
+impl DetailLease {
+    #[inline]
+    pub(super) fn is_held(&self) -> bool {
+        matches!(self, Self::LayerPools(_))
+    }
+}
+
+/// Opts `app`'s window into upstream `ResidencyDetail::LayerPools` exactly while its panel holds
+/// an active sampling lease, and back to `ResidencyDetail::Owners` once it does not. Call after
+/// every lease transition (open, pause, hide, freeze/resume, close). Idle cost: one slot read.
+pub(super) fn sync_detail(app: &mut App) {
+    let Some(slot) = perf_slot(app) else { return };
+    let want = slot.mode != PanelMode::Seeded && slot.state.has_active_lease();
+    if want == slot.detail.is_held() {
+        return;
+    }
+    let event = if want {
+        match window_handle(app) {
+            Some(h) => DetailEvent::Leased(h),
+            None => return,
+        }
+    } else {
+        DetailEvent::Released
+    };
+    let effect = app.kernel.slots.try_get_mut(&PERF).and_then(|s| step_detail(&mut s.detail, event));
+    if let Some(effect) = effect {
+        effect.run();
     }
 }
 
@@ -120,7 +213,7 @@ impl ResidencyCache {
         pub_rev: u64,
         proc_rev: u64,
         app: &App,
-        frozen: Option<WindowResidency>,
+        frozen: Option<&ResidencySample>,
         is_frozen: bool,
     ) -> Option<WindowResidency> {
         let wants_warmup = !is_frozen
@@ -133,7 +226,10 @@ impl ResidencyCache {
             CacheKey::Live(proc_rev)
         };
         if self.key != Some(next_key) {
-            self.snapshot = export_snapshot(app, frozen, is_frozen);
+            self.snapshot = match frozen.filter(|_| is_frozen) {
+                Some(pair) => Some(pair.residency()),
+                None => window_owners(app),
+            };
             self.key = Some(next_key);
         }
         self.snapshot
@@ -278,12 +374,74 @@ fn write_summary(out: &mut String, res: WindowResidency) -> std::fmt::Result {
     Ok(())
 }
 
-/// Appends a privacy-safe, domain-separated per-owner residency breakdown to `CopySummary` output.
-pub(super) fn append_summary(out: &mut String, res: Option<WindowResidency>) {
-    let Some(res) = res else {
+/// `LayerSurfaces` classes from the same walk as the owners above: non-zero classes only, or
+/// `none resident` for a measured all-zero breakdown.
+fn write_pools_summary(out: &mut String, pools: &LayerSurfacePools) -> std::fmt::Result {
+    if pools.is_empty() {
+        out.push_str("\nresidencyLayerPools: none resident");
+        return Ok(());
+    }
+    out.push_str("\nresidencyLayerPools:");
+    for (class, r) in pools.iter().filter(|(_, r)| *r != OwnerResidency::ZERO) {
+        write!(out, "\n  {}: {}", class.as_str(), fmt_owner_totals(r))?;
+    }
+    Ok(())
+}
+
+/// Appends a privacy-safe, domain-separated per-owner residency breakdown to `CopySummary` output,
+/// with the `LayerSurfaces` classes when the same sample carries them (left out when it does not).
+pub(super) fn append_summary(out: &mut String, res: Option<ResidencySample>) {
+    let Some(sample) = res else {
         return;
     };
-    if write_summary(out, res).is_err() {
+    let written = write_summary(out, sample.residency())
+        .and_then(|()| sample.layer_pools().map_or(Ok(()), |p| write_pools_summary(out, &p)));
+    if written.is_err() {
         // Writing to `String` is infallible; ignore unreachable fmt error.
     }
+}
+
+/// Writes `"layerPools": { "<class>": { allocated, used, pinned, evictable, inFlight, allocations } }`
+/// with the counter keys of `rune-perf-monitor`'s `memory.residency.owners` rows. Zero classes are
+/// left out, so a measured all-zero breakdown writes `{}`.
+fn write_layer_pools(out: &mut Vec<u8>, pools: &LayerSurfacePools) -> std::io::Result<()> {
+    use std::io::Write as _;
+    out.extend_from_slice(b",\n      \"layerPools\": {");
+    let rows = pools.iter().filter(|(_, r)| *r != OwnerResidency::ZERO);
+    for (i, (class, r)) in rows.enumerate() {
+        out.extend_from_slice(if i == 0 { b"\n        \"" } else { b",\n        \"" });
+        write!(
+            out,
+            "{}\": {{ \"allocated\": {}, \"used\": {}, \"pinned\": {}, \"evictable\": {}, \"inFlight\": {}, \"allocations\": {} }}",
+            class.as_str(),
+            r.allocated_bytes,
+            r.used_bytes,
+            r.pinned_bytes,
+            r.evictable_bytes,
+            r.in_flight_bytes,
+            r.allocations,
+        )?;
+    }
+    out.extend_from_slice(if pools.is_empty() { b"}" } else { b"\n      }" });
+    Ok(())
+}
+
+/// Splices `layerPools` into the `memory.residency` object written by
+/// `CaptureExport::write_json` (its last member is `owners`, closed by `\n    }`). `None`, or an
+/// export without `memory.residency`, leaves `buf` byte-for-byte unchanged.
+pub(super) fn splice_layer_pools(buf: &mut Vec<u8>, pools: Option<&LayerSurfacePools>) {
+    const KEY: &[u8] = b"\n    \"residency\": {";
+    const CLOSE: &[u8] = b"\n    }";
+    let Some(pools) = pools else { return };
+    let Some(start) = buf.windows(KEY.len()).position(|w| w == KEY) else { return };
+    let body = start + KEY.len();
+    let Some(close) = buf[body..].windows(CLOSE.len()).position(|w| w == CLOSE) else { return };
+    let at = body + close;
+    let mut rows = Vec::with_capacity(32 + 112 * LayerSurfaceClass::COUNT);
+    if write_layer_pools(&mut rows, pools).is_err() {
+        return;
+    }
+    let tail = buf.split_off(at);
+    buf.extend_from_slice(&rows);
+    buf.extend_from_slice(&tail);
 }
