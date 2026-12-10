@@ -338,7 +338,11 @@ fn go_notice(error: &SessionStructuredError, resets: &str, from_console: bool) -
         return None;
     }
     let refusal = Refusal::decode(error.response.as_ref().map(|response| response.body.as_str()))?;
-    let plan = if refusal.product.as_deref() == Some("go-teams") { "Go Teams" } else { "Go" };
+    let plan = match refusal.product.as_deref() {
+        Some("go-teams") => "Go Teams",
+        Some("go-plus") => "Go Plus",
+        _ => "Go",
+    };
     let links = refusal.links(plan);
     let offered = !links.is_empty();
     let admin = |text: &str| if offered { String::new() } else { format!("{text} ") };
@@ -689,6 +693,27 @@ mod tests {
         // A source this client does not know yet is no Go balance notice at all.
         let unknown = refusal("provider", 402, r#"{"metadata":{"source":"future","workspace":"wrk_1"}}"#);
         assert!(go_notice(&unknown, "", true).is_none());
+    }
+
+    #[test]
+    fn go_plus_names_itself_in_titles_and_steps() {
+        let limit = refusal(
+            "provider.go-limit",
+            429,
+            r#"{"metadata":{"workspace":"wrk_1","limitName":"weekly","product":"go-plus","action":{"kind":"extra_usage","url":"https://opencode.ai/console/wrk_1/go"}}}"#,
+        );
+        let notice = go_notice(&limit, "Resets Jan 15, 8:00 PM. ", false).unwrap();
+        assert_eq!(notice.title, "OpenCode Go Plus weekly limit reached");
+        assert_eq!(notice.body, "Resets Jan 15, 8:00 PM. Switch to a free model with");
+
+        let ended = refusal(
+            "provider.go-access",
+            403,
+            r#"{"metadata":{"reason":"ended","product":"go-plus","action":{"kind":"renew","url":"https://opencode.ai/console/wrk_1/go"}}}"#,
+        );
+        let notice = go_notice(&ended, "", false).unwrap();
+        assert_eq!(notice.title, "OpenCode Go Plus has ended");
+        assert_eq!(notice.links, [("Renew Go Plus:".to_owned(), "https://opencode.ai/console/wrk_1/go".to_owned())]);
     }
 
     #[test]
