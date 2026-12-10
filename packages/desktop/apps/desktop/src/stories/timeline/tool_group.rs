@@ -314,6 +314,7 @@ fn codemode_scene(s: &mut App, full_codemode: bool, separate: bool) {
     let session = crate::stories::sid(s);
     let dir = s.session(&session).map(|i| i.directory.clone()).filter(|d| !d.is_empty());
     crate::session::meta::flags::set_fixture(s, dir, "full_codemode", full_codemode);
+    s.settings.new_code_mode_timeline = Some(false);
     if separate {
         s.settings.timeline_detail = session_view::detail::PRESETS[0].2;
     }
@@ -547,6 +548,7 @@ fn codemode_script_cards_scene(s: &mut App) {
     tour(s, None, &[]);
     let dir = s.session(sid).map(|i| i.directory.clone()).filter(|d| !d.is_empty());
     crate::session::meta::flags::set_fixture(s, dir, "full_codemode", true);
+    s.settings.new_code_mode_timeline = Some(false);
     let Some(t) = s.transcripts.get_mut(sid) else { return };
     let patch_a = "--- a/src/config.ts\n+++ b/src/config.ts\n@@ -1,2 +1,3 @@\n export const timeout = 5000;\n+export const retries = 3;\n export const host = \"api\";\n";
     let patch_b = "--- a/src/client.ts\n+++ b/src/client.ts\n@@ -1,2 +1,2 @@\n-export const mode = \"old\";\n+export const mode = \"next\";\n export const ready = true;\n";

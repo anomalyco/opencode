@@ -90,7 +90,7 @@ pub struct Settings {
     pub terminal_font_name: String,
     /// Rune records the last minute of frames for ⌘⇧⌥R (`glitch`); on by default.
     pub record_glitches: bool,
-    /// Desktop's Interface layout (`appearance.tabLayout`): top tabs unless changed. The shell
+    /// Desktop's Interface layout (`appearance.tabLayout`): side tabs unless changed. The shell
     /// renders [`Settings::effective_tab_layout`].
     pub tab_layout: TabLayout,
     /// The navigation prototype's Tabs or List (`appearance.navigation`, #64668).
@@ -101,8 +101,7 @@ pub struct Settings {
     /// One side panel open state for every session tab instead of one per tab (`general.sharedSidePanel`, #64950).
     pub shared_side_panel: bool,
     /// Questions answer from the composer instead of Classic (Desktop's `general.questionComposer`,
-    /// Settings › Experimental › New question UI, `opencode#66825`). Only local and dev builds offer
-    /// it, on by default there.
+    /// Settings › Experimental › New question UI, `opencode#68047`), on by default in every build.
     pub question_composer: Option<bool>,
     /// Experimental side tab groups (`general.tabGroups`, #64407): opt-in (`false` by default).
     pub tab_groups: Option<bool>,
@@ -118,7 +117,7 @@ pub struct Settings {
     /// Experimental › Snooze tabs (`snoozeTabs`, Rune's own, off by default): a tab's menu puts it
     /// away for a while and it comes back on its own (`apps/desktop/src/shell/tabs/snooze`).
     pub snooze_tabs: Option<bool>,
-    /// Flatten Code Mode scripts into native rows (`newCodeModeTimeline`, `opencode#67515`).
+    /// Flatten Code Mode scripts into native rows (`newCodeModeTimeline`, default true, `opencode#67515`).
     pub new_code_mode_timeline: Option<bool>,
     /// Experimental › Media in the timeline (`general.transcriptMedia`, `opencode#68464`).
     pub transcript_media: Option<bool>,
