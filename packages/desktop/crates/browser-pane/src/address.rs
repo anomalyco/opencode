@@ -49,17 +49,6 @@ pub fn host_display(address: &str) -> Option<HostDisplay> {
     })
 }
 
-/// Keeps the rightmost `max - 1` characters behind `"…"` when `host` exceeds `max` Unicode scalar values.
-pub fn elide_host_left(host: &str, max: usize) -> String {
-    let len = host.chars().count();
-    if max == 0 || len <= max {
-        return host.to_owned();
-    }
-    let keep = max.saturating_sub(1);
-    let tail: String = host.chars().skip(len - keep).collect();
-    format!("…{tail}")
-}
-
 /// Lowercases ASCII host labels and encodes non-ASCII IDN labels to RFC 3492 punycode (`xn--...`),
 /// preserving IPv6 literals and valid numeric ports.
 fn canonical_authority(authority: &str) -> Option<String> {

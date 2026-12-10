@@ -44,16 +44,8 @@ impl ConsoleEntry {
     }
 
     pub fn to_json(&self) -> Value {
-        let mut obj = json!({
-            "id": self.id,
-            "timestampMs": self.timestamp_ms,
-            "level": self.level,
-            "text": self.text,
-            "textTruncated": self.text_truncated,
-        });
-        if let Some((url, line, col)) = &self.source {
-            obj["source"] = json!({ "url": url, "line": line, "column": col });
-        }
+        let mut obj = json!({ "id": self.id, "timestampMs": self.timestamp_ms, "level": self.level, "text": self.text, "textTruncated": self.text_truncated });
+        if let Some((url, line, col)) = &self.source { obj["source"] = json!({ "url": url, "line": line, "column": col }); }
         obj
     }
 }
@@ -65,22 +57,22 @@ pub type HeaderSlice = Box<[(Box<str>, Box<str>)]>;
 #[repr(u8)]
 pub enum HttpMethod { Get, Post, Put, Delete, Patch, Head, Options, Other }
 
+const HTTP_METHODS: &[(HttpMethod, &str)] = &[
+    (HttpMethod::Get, "GET"), (HttpMethod::Post, "POST"), (HttpMethod::Put, "PUT"),
+    (HttpMethod::Delete, "DELETE"), (HttpMethod::Patch, "PATCH"), (HttpMethod::Head, "HEAD"),
+    (HttpMethod::Options, "OPTIONS"),
+];
+
 impl HttpMethod {
     fn from_raw(raw: &str) -> (Self, Option<Box<str>>) {
-        match raw {
-            "GET" => (Self::Get, None), "POST" => (Self::Post, None), "PUT" => (Self::Put, None),
-            "DELETE" => (Self::Delete, None), "PATCH" => (Self::Patch, None), "HEAD" => (Self::Head, None),
-            "OPTIONS" => (Self::Options, None),
-            other => (Self::Other, Some(truncate_chars(other, MAX_METHOD_LEN).into_boxed_str())),
+        match HTTP_METHODS.iter().find(|(_, s)| *s == raw) {
+            Some((m, _)) => (*m, None),
+            None => (Self::Other, Some(truncate_chars(raw, MAX_METHOD_LEN).into_boxed_str())),
         }
     }
 
     pub fn as_str(self) -> Option<&'static str> {
-        match self {
-            Self::Get => Some("GET"), Self::Post => Some("POST"), Self::Put => Some("PUT"),
-            Self::Delete => Some("DELETE"), Self::Patch => Some("PATCH"), Self::Head => Some("HEAD"),
-            Self::Options => Some("OPTIONS"), Self::Other => None,
-        }
+        HTTP_METHODS.iter().find(|(m, _)| *m == self).map(|(_, s)| *s)
     }
 }
 
@@ -88,23 +80,21 @@ impl HttpMethod {
 #[repr(u8)]
 pub enum ResourceType { Document, Stylesheet, Image, Media, Font, Script, Xhr, Fetch, EventSource, WebSocket, Manifest, Other }
 
+const RESOURCE_TYPES: &[(ResourceType, &str)] = &[
+    (ResourceType::Document, "document"), (ResourceType::Stylesheet, "stylesheet"),
+    (ResourceType::Image, "image"), (ResourceType::Media, "media"), (ResourceType::Font, "font"),
+    (ResourceType::Script, "script"), (ResourceType::Xhr, "xhr"), (ResourceType::Fetch, "fetch"),
+    (ResourceType::EventSource, "eventsource"), (ResourceType::WebSocket, "websocket"),
+    (ResourceType::Manifest, "manifest"),
+];
+
 impl ResourceType {
     fn from_raw(raw: &str) -> Self {
-        match raw.to_ascii_lowercase().as_str() {
-            "document" => Self::Document, "stylesheet" => Self::Stylesheet, "image" => Self::Image,
-            "media" => Self::Media, "font" => Self::Font, "script" => Self::Script, "xhr" => Self::Xhr,
-            "fetch" => Self::Fetch, "eventsource" => Self::EventSource, "websocket" => Self::WebSocket,
-            "manifest" => Self::Manifest, _ => Self::Other,
-        }
+        RESOURCE_TYPES.iter().find(|(_, s)| raw.eq_ignore_ascii_case(s)).map_or(Self::Other, |(t, _)| *t)
     }
 
     pub fn as_str(self) -> &'static str {
-        match self {
-            Self::Document => "document", Self::Stylesheet => "stylesheet", Self::Image => "image",
-            Self::Media => "media", Self::Font => "font", Self::Script => "script", Self::Xhr => "xhr",
-            Self::Fetch => "fetch", Self::EventSource => "eventsource", Self::WebSocket => "websocket",
-            Self::Manifest => "manifest", Self::Other => "other",
-        }
+        RESOURCE_TYPES.iter().find(|(t, _)| *t == self).map_or("other", |(_, s)| *s)
     }
 }
 
@@ -273,58 +263,26 @@ impl TabDiagnostics {
                 let text = params
                     .get("args")
                     .and_then(Value::as_array)
-                    .map(|args| {
-                        args.iter()
-                            .map(|a| {
-                                if a.get("type").and_then(Value::as_str) == Some("string") {
-                                    a.get("value").and_then(Value::as_str).unwrap_or("").to_owned()
-                                } else if let Some(v) = a.get("value") {
-                                    v.to_string()
-                                } else {
-                                    a.get("description")
-                                        .or_else(|| a.get("unserializableValue"))
-                                        .or_else(|| a.get("type"))
-                                        .and_then(Value::as_str)
-                                        .unwrap_or("")
-                                        .to_owned()
-                                }
-                            })
-                            .collect::<Vec<_>>()
-                            .join(" ")
-                    })
+                    .map(|args| args.iter().map(format_console_arg).collect::<Vec<_>>().join(" "))
                     .unwrap_or_default();
-                let source = first_frame_source(params.get("stackTrace"));
                 let ts = params.get("timestamp").and_then(Value::as_f64).unwrap_or(0.0);
-                self.push_console(level, &text, ts, source);
+                self.push_console(level, &text, ts, first_frame_source(params.get("stackTrace")));
             }
             "Log.entryAdded" => {
-                let Some(entry) = params.get("entry") else { return };
-                let url = entry.get("url").and_then(Value::as_str);
-                if url.is_some_and(extension_origin) || stack_is_extension(entry.get("stackTrace")) { return; }
+                let Some(entry) = params.get("entry").filter(|e| !entry_is_extension(e)) else { return };
                 let level = match entry.get("level").and_then(Value::as_str).unwrap_or("info") {
                     "verbose" => "debug", "warning" => "warning", "error" => "error", _ => "info",
                 };
                 let text = entry.get("text").and_then(Value::as_str).unwrap_or("");
                 let ts = entry.get("timestamp").and_then(Value::as_f64).unwrap_or(0.0);
-                let source = url.filter(|u| !u.is_empty()).map(|u| {
-                    let line = entry.get("lineNumber").and_then(Value::as_u64).unwrap_or(0) + 1;
-                    (truncate_chars(u, MAX_TEXT), line, 1)
-                });
-                self.push_console(level, text, ts, source);
+                self.push_console(level, text, ts, frame_source(entry, false));
             }
             "Runtime.exceptionThrown" => {
-                let Some(details) = params.get("exceptionDetails") else { return };
-                let url = details.get("url").and_then(Value::as_str);
-                if url.is_some_and(extension_origin) || stack_is_extension(details.get("stackTrace")) { return; }
+                let Some(details) = params.get("exceptionDetails").filter(|d| !entry_is_extension(d)) else { return };
                 let text = details.get("exception").and_then(|e| e.get("description")).and_then(Value::as_str)
                     .or_else(|| details.get("text").and_then(Value::as_str)).unwrap_or("Uncaught exception");
                 let ts = params.get("timestamp").and_then(Value::as_f64).unwrap_or(0.0);
-                let source = url.filter(|u| !u.is_empty()).map(|u| {
-                    let line = details.get("lineNumber").and_then(Value::as_u64).unwrap_or(0) + 1;
-                    let col = details.get("columnNumber").and_then(Value::as_u64).unwrap_or(0) + 1;
-                    (truncate_chars(u, MAX_TEXT), line, col)
-                });
-                self.push_console("error", text, ts, source);
+                self.push_console("error", text, ts, frame_source(details, true));
             }
             "Network.requestWillBeSent" => {
                 let Some(req_id) = params.get("requestId").and_then(Value::as_str) else { return };
@@ -343,7 +301,7 @@ impl TabDiagnostics {
                         if let HopPhase::Pending { started } = prev.phase {
                             let ts = params.get("timestamp").and_then(Value::as_f64).unwrap_or(started);
                             apply_response_meta(prev, redirect);
-                            prev.phase = HopPhase::Completed { duration_ms: ((ts - started) * 1000.0).max(0.0) };
+                            prev.phase = HopPhase::Completed { duration_ms: elapsed_ms(started, ts) };
                         }
                     });
                 }
@@ -356,7 +314,7 @@ impl TabDiagnostics {
                 let cold = (cold_sid.is_some() || post_data.is_some() || custom_method.is_some())
                     .then(|| Box::new(HopCold { session_id: cold_sid, post_data, custom_method }));
                 let id = self.next_id();
-                let key = format!("{}:{req_id}", session_id.unwrap_or(""));
+                let key = native_key(session_id, req_id);
                 self.by_native.insert(key.clone(), id.clone());
                 let hop = NetworkHop {
                     id: id.into_boxed_str(),
@@ -417,23 +375,17 @@ impl TabDiagnostics {
                 let ts = params.get("timestamp").and_then(Value::as_f64).unwrap_or(0.0);
                 self.mutate_native(params, session_id, |hop| {
                     if let HopPhase::Pending { started } = hop.phase {
-                        hop.phase = HopPhase::Completed { duration_ms: ((ts - started) * 1000.0).max(0.0) };
+                        hop.phase = HopPhase::Completed { duration_ms: elapsed_ms(started, ts) };
                     }
                 });
             }
             "Network.loadingFailed" => {
                 let ts = params.get("timestamp").and_then(Value::as_f64).unwrap_or(0.0);
-                let err = params
-                    .get("errorText")
-                    .and_then(Value::as_str)
-                    .unwrap_or("Request failed")
-                    .to_owned();
+                let err = params.get("errorText").and_then(Value::as_str).unwrap_or("Request failed").to_owned();
                 self.mutate_native(params, session_id, |hop| {
                     if let HopPhase::Pending { started } = hop.phase {
-                        hop.phase = HopPhase::Failed(Box::new(FailedHop {
-                            duration_ms: ((ts - started) * 1000.0).max(0.0),
-                            failure: truncate_chars(&err, 2_048).into_boxed_str(),
-                        }));
+                        let failure = truncate_chars(&err, 2_048).into_boxed_str();
+                        hop.phase = HopPhase::Failed(Box::new(FailedHop { duration_ms: elapsed_ms(started, ts), failure }));
                     }
                 });
             }
@@ -447,7 +399,7 @@ impl TabDiagnostics {
         let Some(req_id) = params.get("requestId").and_then(Value::as_str) else { return };
         let ev_bytes = size_of::<(String, Value)>() + method.len() + approx_json_bytes(params, MAX_STASHED_BYTES);
         if ev_bytes > MAX_STASHED_BYTES { return; }
-        let key = format!("{}:{req_id}", session_id.unwrap_or(""));
+        let key = native_key(session_id, req_id);
         if let Some(chain) = self.stashed.get_mut(&key) {
             if chain.events.len() >= MAX_WIRE_QUEUE || chain.bytes.saturating_add(ev_bytes) > MAX_STASHED_BYTES {
                 return;
@@ -463,14 +415,11 @@ impl TabDiagnostics {
             self.stash_order.push_back(key);
             self.stashed_bytes = self.stashed_bytes.saturating_add(chain_bytes);
         }
-        while self.stash_order.len() > MAX_STASHED_CHAINS || self.stashed_bytes > MAX_STASHED_BYTES {
-            let Some(oldest) = self.stash_order.pop_front() else { self.stashed_bytes = 0; break; };
-            if let Some(removed) = self.stashed.remove(&oldest) {
-                self.stashed_bytes = self.stashed_bytes.saturating_sub(removed.bytes);
-            }
-        }
+        let stashed = &mut self.stashed;
+        evict_ring(&mut self.stash_order, &mut self.stashed_bytes, 0, MAX_STASHED_CHAINS, MAX_STASHED_BYTES, |oldest| {
+            stashed.remove(&oldest).map_or(0, |r| r.bytes)
+        });
         shrink_map(&mut self.stashed);
-        shrink_deque(&mut self.stash_order);
     }
 
     fn mutate_native(&mut self, params: &Value, session_id: Option<&str>, f: impl FnOnce(&mut NetworkHop)) -> bool {
@@ -484,93 +433,51 @@ impl TabDiagnostics {
     }
 
     fn evict_requests(&mut self) {
-        // Keep at least the newest hop when enforcing the byte cap so it stays inspectable.
-        while self.requests.len() > MAX_RETAINED_REQUESTS
-            || (self.request_bytes > MAX_REQUEST_BYTES && self.requests.len() > 1)
-        {
-            let Some(old) = self.requests.pop_front() else { self.request_bytes = 0; break; };
-            self.request_bytes = self.request_bytes.saturating_sub(old.estimated_bytes());
-            let k = format!("{}:{}", old.session_id().unwrap_or(""), old.native_id);
-            if self.by_native.get(&k).map(String::as_str) == Some(old.id.as_ref()) {
-                self.by_native.remove(&k);
+        let by_native = &mut self.by_native;
+        self.dropped_requests += evict_ring(&mut self.requests, &mut self.request_bytes, 1, MAX_RETAINED_REQUESTS, MAX_REQUEST_BYTES, |old| {
+            let k = native_key(old.session_id(), &old.native_id);
+            if by_native.get(&k).map(String::as_str) == Some(old.id.as_ref()) {
+                by_native.remove(&k);
             }
-            self.dropped_requests += 1;
-        }
-        shrink_deque(&mut self.requests);
+            old.estimated_bytes()
+        });
         shrink_map(&mut self.by_native);
     }
 
     fn find_native_mut(&mut self, params: &Value, session_id: Option<&str>) -> Option<&mut NetworkHop> {
         let req_id = params.get("requestId").and_then(Value::as_str)?;
-        let key = format!("{}:{req_id}", session_id.unwrap_or(""));
-        let pub_id = self.by_native.get(&key)?.clone();
+        let pub_id = self.by_native.get(&native_key(session_id, req_id))?.clone();
         self.requests.iter_mut().rev().find(|h| h.id.as_ref() == pub_id)
     }
 
-    fn push_console(
-        &mut self,
-        level: &'static str,
-        raw_text: &str,
-        timestamp_ms: f64,
-        source: Option<(String, u64, u64)>,
-    ) {
-        let truncated = raw_text.chars().count() > 2_000;
-        let id = self.next_id();
+    fn push_console(&mut self, level: &'static str, raw_text: &str, timestamp_ms: f64, source: Option<(String, u64, u64)>) {
         let entry = ConsoleEntry {
-            id,
+            id: self.next_id(),
             timestamp_ms,
             level,
             text: truncate_chars(raw_text, 2_000),
-            text_truncated: truncated,
+            text_truncated: raw_text.chars().count() > 2_000,
             source,
         };
         self.message_bytes = self.message_bytes.saturating_add(entry.approx_bytes());
         self.messages.push_back(entry);
-        // Keep at least the newest message when enforcing the byte cap so it stays inspectable.
-        while self.messages.len() > MAX_RETAINED_MESSAGES
-            || (self.message_bytes > MAX_MESSAGE_BYTES && self.messages.len() > 1)
-        {
-            let Some(old) = self.messages.pop_front() else { self.message_bytes = 0; break; };
-            self.message_bytes = self.message_bytes.saturating_sub(old.approx_bytes());
-            self.dropped_messages += 1;
-        }
-        shrink_deque(&mut self.messages);
+        self.dropped_messages += evict_ring(&mut self.messages, &mut self.message_bytes, 1, MAX_RETAINED_MESSAGES, MAX_MESSAGE_BYTES, |old| old.approx_bytes());
     }
 
     pub fn query_console(&self, min_level: Option<&str>, limit: Option<usize>) -> Value {
         let min_rank = level_rank(min_level.unwrap_or("info"));
-        let matching: Vec<Value> = self
-            .messages
-            .iter()
-            .filter(|e| level_rank(e.level) >= min_rank)
-            .map(ConsoleEntry::to_json)
-            .collect();
-        let (items, truncated) = bounded_tail(&matching, limit.unwrap_or(100));
-        json!({
-            "messages": items,
-            "truncated": truncated,
-            "dropped": self.dropped_messages,
-        })
+        let matching: Vec<Value> = self.messages.iter().filter(|e| level_rank(e.level) >= min_rank).map(ConsoleEntry::to_json).collect();
+        paged_json("messages", &matching, limit, self.dropped_messages)
     }
 
-    pub fn query_network_list(
-        &self,
-        url_contains: Option<&str>,
-        resource_type: Option<&str>,
-        limit: Option<usize>,
-    ) -> Value {
+    pub fn query_network_list(&self, url_contains: Option<&str>, resource_type: Option<&str>, limit: Option<usize>) -> Value {
         let matching: Vec<Value> = self
             .requests
             .iter()
-            .filter(|h| {
-                !h.is_extension()
-                    && url_contains.is_none_or(|sub| h.url.contains(sub))
-                    && resource_type.is_none_or(|rt| h.resource_type.as_str() == rt)
-            })
+            .filter(|h| !h.is_extension() && url_contains.is_none_or(|sub| h.url.contains(sub)) && resource_type.is_none_or(|rt| h.resource_type.as_str() == rt))
             .map(NetworkHop::summary_json)
             .collect();
-        let (items, truncated) = bounded_tail(&matching, limit.unwrap_or(100));
-        json!({ "requests": items, "truncated": truncated, "dropped": self.dropped_requests })
+        paged_json("requests", &matching, limit, self.dropped_requests)
     }
 
     pub fn network_hop(&self, id: &str) -> Option<&NetworkHop> {
@@ -584,15 +491,20 @@ impl TabDiagnostics {
         max_body_chars: usize,
         fetched_response: Option<Result<String, &'static str>>,
     ) -> Value {
-        let req_headers: Vec<Value> = hop.request_headers.iter().map(|(k, v)| json!({ "name": &**k, "value": &**v })).collect();
-        let resp_headers: Vec<Value> = hop.response_headers.iter().map(|(k, v)| json!({ "name": &**k, "value": &**v })).collect();
+        let headers_json = |h: &HeaderSlice| -> Vec<Value> {
+            h.iter().map(|(k, v)| json!({ "name": &**k, "value": &**v })).collect()
+        };
+        let unavail = |reason: &str| json!({ "state": "unavailable", "reason": reason });
+        let text_body = |data: &str, pre_trunc: bool| {
+            let truncated = pre_trunc || data.chars().count() > max_body_chars;
+            json!({ "state": "text", "text": truncate_chars(data, max_body_chars), "truncated": truncated })
+        };
         let req_body = if !include_body {
             json!({ "state": "notRequested" })
         } else if let Some(data) = hop.post_data() {
-            let truncated = hop.post_data_truncated() || data.chars().count() > max_body_chars;
-            json!({ "state": "text", "text": truncate_chars(data, max_body_chars), "truncated": truncated })
+            text_body(data, hop.post_data_truncated())
         } else if hop.has_post_data() {
-            json!({ "state": "unavailable", "reason": "notCaptured" })
+            unavail("notCaptured")
         } else {
             json!({ "state": "empty" })
         };
@@ -602,24 +514,21 @@ impl TabDiagnostics {
         } else if matches!(hop.phase, HopPhase::Pending { .. }) {
             json!({ "state": "pending" })
         } else if !hop.response_captured() {
-            json!({ "state": "unavailable", "reason": "notCaptured" })
+            unavail("notCaptured")
         } else if !hop.is_text_response() {
-            json!({ "state": "unavailable", "reason": "binary" })
+            unavail("binary")
         } else {
             match fetched_response {
                 Some(Ok(text)) if text.is_empty() => json!({ "state": "empty" }),
-                Some(Ok(text)) => {
-                    let truncated = text.chars().count() > max_body_chars;
-                    json!({ "state": "text", "text": truncate_chars(&text, max_body_chars), "truncated": truncated })
-                }
-                Some(Err(reason)) => json!({ "state": "unavailable", "reason": reason }),
-                None => json!({ "state": "unavailable", "reason": "backendUnavailable" }),
+                Some(Ok(text)) => text_body(&text, false),
+                Some(Err(reason)) => unavail(reason),
+                None => unavail("backendUnavailable"),
             }
         };
         json!({
             "request": hop.summary_json(),
-            "requestHeaders": req_headers,
-            "responseHeaders": resp_headers,
+            "requestHeaders": headers_json(&hop.request_headers),
+            "responseHeaders": headers_json(&hop.response_headers),
             "headersTruncated": hop.headers_truncated(),
             "requestBody": req_body,
             "responseBody": resp_body,
@@ -713,16 +622,52 @@ fn stack_is_extension(stack: Option<&Value>) -> bool {
     false
 }
 
-fn first_frame_source(stack: Option<&Value>) -> Option<(String, u64, u64)> {
-    let frame = stack?.get("callFrames")?.as_array()?.first()?;
-    let url = frame.get("url").and_then(Value::as_str).filter(|u| !u.is_empty())?;
-    let line = frame.get("lineNumber").and_then(Value::as_u64).unwrap_or(0) + 1;
-    let col = frame.get("columnNumber").and_then(Value::as_u64).unwrap_or(0) + 1;
+#[inline]
+fn elapsed_ms(started: f64, ts: f64) -> f64 { ((ts - started) * 1000.0).max(0.0) }
+
+fn format_console_arg(a: &Value) -> String {
+    if a.get("type").and_then(Value::as_str) == Some("string") {
+        a.get("value").and_then(Value::as_str).unwrap_or("").to_owned()
+    } else if let Some(v) = a.get("value") {
+        v.to_string()
+    } else {
+        a.get("description").or_else(|| a.get("unserializableValue")).or_else(|| a.get("type")).and_then(Value::as_str).unwrap_or("").to_owned()
+    }
+}
+
+fn entry_is_extension(v: &Value) -> bool {
+    v.get("url").and_then(Value::as_str).is_some_and(extension_origin) || stack_is_extension(v.get("stackTrace"))
+}
+
+fn native_key(session_id: Option<&str>, req_id: &str) -> String { format!("{}:{req_id}", session_id.unwrap_or("")) }
+
+fn frame_source(v: &Value, read_col: bool) -> Option<(String, u64, u64)> {
+    let url = v.get("url").and_then(Value::as_str).filter(|u| !u.is_empty())?;
+    let line = v.get("lineNumber").and_then(Value::as_u64).unwrap_or(0) + 1;
+    let col = if read_col { v.get("columnNumber").and_then(Value::as_u64).unwrap_or(0) + 1 } else { 1 };
     Some((truncate_chars(url, MAX_TEXT), line, col))
 }
 
-fn level_rank(level: &str) -> u8 {
-    match level { "debug" => 0, "info" => 1, "warning" => 2, "error" => 3, _ => 1 }
+fn first_frame_source(stack: Option<&Value>) -> Option<(String, u64, u64)> {
+    frame_source(stack?.get("callFrames")?.as_array()?.first()?, true)
+}
+
+fn evict_ring<T>(ring: &mut VecDeque<T>, bytes: &mut usize, min_keep: usize, max_len: usize, max_bytes: usize, mut on_evict: impl FnMut(T) -> usize) -> u64 {
+    let mut dropped = 0u64;
+    while ring.len() > max_len || (*bytes > max_bytes && ring.len() > min_keep) {
+        let Some(old) = ring.pop_front() else { *bytes = 0; break; };
+        *bytes = bytes.saturating_sub(on_evict(old));
+        dropped += 1;
+    }
+    shrink_deque(ring);
+    dropped
+}
+
+fn level_rank(level: &str) -> u8 { match level { "debug" => 0, "info" => 1, "warning" => 2, "error" => 3, _ => 1 } }
+
+fn paged_json(key: &str, matching: &[Value], limit: Option<usize>, dropped: u64) -> Value {
+    let (items, truncated) = bounded_tail(matching, limit.unwrap_or(100));
+    json!({ key: items, "truncated": truncated, "dropped": dropped })
 }
 
 fn bounded_tail(items: &[Value], limit: usize) -> (Vec<Value>, bool) {

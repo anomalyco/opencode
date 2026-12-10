@@ -12,7 +12,7 @@
 //!   `Manifest` strictly from those exact hashed bytes (zero manifest-to-digest TOCTOU).
 //! - `approve_staged` consumes `StagedInstall` by value, verifies the approval token in constant
 //!   time, hard-blocks `ManifestV2`, and re-verifies the staged SHA-256 tree digest before swap.
-//! - `rollback_swap` and `remove_managed_dir` strictly confine deletions to `canonicalize(self.root)/<id>`.
+//! - `remove_managed_dir` strictly confines deletions to `canonicalize(self.root)/<id>`.
 
 use std::path::{Path, PathBuf};
 
@@ -457,20 +457,19 @@ impl ExtensionManager {
         Ok(StagedInstall { token, staged_dir: staging, record, review })
     }
 
+    fn canonical_staging_child(&self, dir: &Path) -> Option<PathBuf> {
+        if !is_real_dir(&self.root) || !is_real_dir(dir) {
+            return None;
+        }
+        let (cr, cs) = (std::fs::canonicalize(&self.root).ok()?, std::fs::canonicalize(dir).ok()?);
+        (cs.parent() == Some(cr.as_path())
+            && cs.file_name().and_then(|n| n.to_str()).is_some_and(|n| n.starts_with(STAGING_PREFIX)))
+        .then_some(cs)
+    }
+
     /// Removes a staging directory strictly confined to a direct `.staging-*` child of non-symlink `self.root`.
     pub fn remove_staging_dir(&self, dir: &Path) {
-        if !is_real_dir(&self.root) {
-            return;
-        }
-        if let (Ok(canon_root), Ok(canon_dir)) = (
-            std::fs::canonicalize(&self.root),
-            std::fs::canonicalize(dir),
-        ) && canon_dir.parent() == Some(canon_root.as_path())
-            && canon_dir
-                .file_name()
-                .and_then(|n| n.to_str())
-                .is_some_and(|n| n.starts_with(STAGING_PREFIX))
-        {
+        if let Some(canon_dir) = self.canonical_staging_child(dir) {
             std::fs::remove_dir_all(canon_dir).ok();
         }
     }
@@ -487,120 +486,65 @@ impl ExtensionManager {
         staged: StagedInstall,
         approval_token: &str,
     ) -> Result<SwappedInstall, InstallFailure> {
+        let fail = |reason| {
+            self.remove_staging_dir(&staged.staged_dir);
+            Err(reason)
+        };
         if !is_valid_ext_id(&staged.record.id)
             || Path::new(&staged.record.directory) != self.root.join(&staged.record.id)
             || !constant_time_eq(staged.token.as_bytes(), approval_token.as_bytes())
             || !constant_time_eq(staged.review.token.as_bytes(), approval_token.as_bytes())
         {
-            self.remove_staging_dir(&staged.staged_dir);
-            return Err(InstallFailure::Expired);
+            return fail(InstallFailure::Expired);
         }
         if matches!(
             staged.review.compatibility.cause,
-            Some(
-                crate::UnsupportedCause::ManifestV2
-                    | crate::UnsupportedCause::DisallowedPermission
-            )
+            Some(crate::UnsupportedCause::ManifestV2 | crate::UnsupportedCause::DisallowedPermission)
         ) {
-            self.remove_staging_dir(&staged.staged_dir);
-            return Err(InstallFailure::Load);
+            return fail(InstallFailure::Load);
         }
         if ensure_dir_no_symlink_user_only(&self.root).is_err() {
-            self.remove_staging_dir(&staged.staged_dir);
-            return Err(InstallFailure::Manifest);
+            return fail(InstallFailure::Manifest);
         }
-        // Verify `staged.staged_dir` is strictly a direct `.staging-*` child of `self.root`.
-        let staged_contained = is_real_dir(&staged.staged_dir)
-            && std::fs::canonicalize(&self.root)
-                .ok()
-                .zip(std::fs::canonicalize(&staged.staged_dir).ok())
-                .is_some_and(|(cr, cs)| {
-                    cs.parent() == Some(cr.as_path())
-                        && cs
-                            .file_name()
-                            .and_then(|n| n.to_str())
-                            .is_some_and(|n| n.starts_with(STAGING_PREFIX))
-                });
-        if !staged_contained {
+        if self.canonical_staging_child(&staged.staged_dir).is_none() {
             return Err(InstallFailure::Expired);
         }
         let Some(expected_digest) = staged.record.digest.as_deref() else {
-            self.remove_staging_dir(&staged.staged_dir);
-            return Err(InstallFailure::Expired);
+            return fail(InstallFailure::Expired);
         };
         if !verify_extension_dir(&staged.staged_dir, &staged.record.id, expected_digest) {
-            self.remove_staging_dir(&staged.staged_dir);
-            return Err(InstallFailure::Expired);
+            return fail(InstallFailure::Expired);
         }
         let target = self.root.join(&staged.record.id);
-        let backup = self.root.join(format!(
-            "{}-previous",
-            staged
-                .staged_dir
-                .file_name()
-                .and_then(|n| n.to_str())
-                .unwrap_or(".staging-backup")
-        ));
+        let stem = staged.staged_dir.file_name().and_then(|n| n.to_str()).unwrap_or(".staging-backup");
+        let backup = self.root.join(format!("{stem}-previous"));
         let had_existing = match std::fs::rename(&target, &backup) {
             Ok(()) => true,
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => false,
-            Err(_) => {
-                self.remove_staging_dir(&staged.staged_dir);
-                return Err(InstallFailure::Manifest);
+            Err(_) => return fail(InstallFailure::Manifest),
+        };
+        let restore_backup = || {
+            if had_existing {
+                std::fs::rename(&backup, &target).ok();
             }
         };
         if std::fs::rename(&staged.staged_dir, &target).is_err() {
             self.remove_staging_dir(&staged.staged_dir);
-            if had_existing {
-                std::fs::rename(&backup, &target).ok();
-            }
+            restore_backup();
             return Err(InstallFailure::Manifest);
         }
         let Some(profile) = self.describe(&staged.record, false, None) else {
             std::fs::remove_dir_all(&target).ok();
-            if had_existing {
-                std::fs::rename(&backup, &target).ok();
-            }
+            restore_backup();
             return Err(InstallFailure::Manifest);
         };
-        Ok(SwappedInstall {
-            record: staged.record,
-            profile,
-            backup_dir: had_existing.then_some(backup),
-        })
+        Ok(SwappedInstall { record: staged.record, profile, backup_dir: had_existing.then_some(backup) })
     }
 
     /// Removes the backup created by [`approve_staged`] after the engine successfully loads it.
     pub fn finalize_swap(&self, swap: &SwappedInstall) {
         if let Some(backup) = &swap.backup_dir {
             self.remove_staging_dir(backup);
-        }
-    }
-
-    /// Rolls back a swapped install if Chromium fails to load it (`profile/index.ts:404-410`).
-    /// Strictly validates `swap.record.id` and non-symlink `self.root` containment before deleting.
-    pub fn rollback_swap(&self, swap: &SwappedInstall) {
-        if !is_valid_ext_id(&swap.record.id) || !is_real_dir(&self.root) {
-            return;
-        }
-        let expected = self.root.join(&swap.record.id);
-        let Ok(canon_root) = std::fs::canonicalize(&self.root) else {
-            return;
-        };
-        if let Ok(canon_target) = std::fs::canonicalize(&expected)
-            && canon_target == canon_root.join(&swap.record.id)
-        {
-            std::fs::remove_dir_all(&canon_target).ok();
-        }
-        if let Some(backup) = &swap.backup_dir
-            && let Ok(canon_backup) = std::fs::canonicalize(backup)
-            && canon_backup.parent() == Some(canon_root.as_path())
-            && canon_backup
-                .file_name()
-                .and_then(|n| n.to_str())
-                .is_some_and(|n| n.starts_with(STAGING_PREFIX))
-        {
-            std::fs::rename(canon_backup, canon_root.join(&swap.record.id)).ok();
         }
     }
 

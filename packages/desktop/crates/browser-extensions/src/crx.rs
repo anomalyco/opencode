@@ -133,14 +133,14 @@ pub fn store_redirect(store: StoreKind, location: &str) -> Option<String> {
                     return None;
                 }
                 let host = authority.to_ascii_lowercase();
-                if !is_ms_http_delivery_host(&host) {
+                if !is_ms_delivery_host(&host, false) {
                     return None;
                 }
                 let upgraded = host.replacen("msedgeextensions.", "msedgeextensions.s", 1);
                 (upgraded.clone(), format!("https://{upgraded}{tail}"))
             } else {
                 let (host, _) = parse_https_no_cred_no_port(trimmed)?;
-                if host != "edge.microsoft.com" && !is_ms_https_delivery_host(&host) {
+                if host != "edge.microsoft.com" && !is_ms_delivery_host(&host, true) {
                     return None;
                 }
                 (host, trimmed.to_owned())
@@ -163,24 +163,13 @@ pub fn store_redirect(store: StoreKind, location: &str) -> Option<String> {
     Some(candidate)
 }
 
-fn is_ms_http_delivery_host(host: &str) -> bool {
-    matches!(
-        host,
-        "msedgeextensions.f.dl.delivery.mp.microsoft.com"
-            | "msedgeextensions.b.dl.delivery.mp.microsoft.com"
-            | "msedgeextensions.f.tlu.dl.delivery.mp.microsoft.com"
-            | "msedgeextensions.b.tlu.dl.delivery.mp.microsoft.com"
-    )
-}
-
-fn is_ms_https_delivery_host(host: &str) -> bool {
-    matches!(
-        host,
-        "msedgeextensions.sf.dl.delivery.mp.microsoft.com"
-            | "msedgeextensions.sb.dl.delivery.mp.microsoft.com"
-            | "msedgeextensions.sf.tlu.dl.delivery.mp.microsoft.com"
-            | "msedgeextensions.sb.tlu.dl.delivery.mp.microsoft.com"
-    )
+fn is_ms_delivery_host(host: &str, https: bool) -> bool {
+    let tiers = if https { ["sf", "sb"] } else { ["f", "b"] };
+    tiers.iter().any(|t| {
+        host.strip_prefix("msedgeextensions.")
+            .and_then(|r| r.strip_prefix(t))
+            .is_some_and(|r| matches!(r, ".dl.delivery.mp.microsoft.com" | ".tlu.dl.delivery.mp.microsoft.com"))
+    })
 }
 
 fn parse_https_no_cred_no_port(url: &str) -> Option<(String, String)> {
@@ -295,13 +284,6 @@ fn pinned_publisher_key_sha256(store: StoreKind) -> &'static [u8; 32] {
         StoreKind::Chrome => &CHROME_WEB_STORE_PUBLISHER_KEY_SHA256,
         StoreKind::Edge => &EDGE_ADDONS_PUBLISHER_KEY_SHA256,
     }
-}
-
-/// Parses and cryptographically verifies a CRX3 package against `expected_id` without trusting
-/// legacy RSA-1024 keys (`store = None`).
-#[cfg(not(target_arch = "wasm32"))]
-pub fn parse_crx<'a>(bytes: &'a [u8], expected_id: &str) -> Option<VerifiedCrx<'a>> {
-    parse_crx_for_store(bytes, expected_id, None)
 }
 
 /// Parses and cryptographically verifies a CRX3 package against `expected_id`

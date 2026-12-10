@@ -22,11 +22,9 @@ const MAX_PREVIEW_CREDIT_BYTES: usize = 2 * 1024 * 1024;
 /// `PREVIEW_PER_READ_TIMEOUT` so unconsumed `fetch()` or paused media cannot pin workers forever).
 const PREVIEW_CREDIT_WAIT_TIMEOUT: Duration = Duration::from_secs(20);
 
-#[derive(Default)]
-struct FlowEntry {
-    tab_id: u64,
-    credit: usize,
-    canceled: bool,
+enum FlowEntry {
+    Active { tab_id: u64, credit: usize },
+    Canceled,
 }
 
 /// End-to-end per-proxy byte-credit flow control between host `PreviewFetchPool` workers and
@@ -48,7 +46,7 @@ impl PreviewChunkBudget {
     #[cfg_attr(not(feature = "engine"), allow(dead_code))]
     pub(crate) fn on_fetch(&self, req_id: u64, tab_id: u64) {
         let mut map = self.entries.lock().unwrap_or_else(PoisonError::into_inner);
-        map.insert(req_id, FlowEntry { tab_id, credit: INITIAL_PREVIEW_CREDIT_BYTES, canceled: false });
+        map.insert(req_id, FlowEntry::Active { tab_id, credit: INITIAL_PREVIEW_CREDIT_BYTES });
     }
 
     #[cfg_attr(not(feature = "engine"), allow(dead_code))]
@@ -56,11 +54,12 @@ impl PreviewChunkBudget {
         let mut map = self.entries.lock().unwrap_or_else(PoisonError::into_inner);
         if let Some(entry) = map.get_mut(&req_id) {
             if cancel {
-                entry.canceled = true;
-            } else {
-                entry.credit = entry.credit.saturating_add(bytes).min(MAX_PREVIEW_CREDIT_BYTES);
+                *entry = FlowEntry::Canceled;
+                self.ready.notify_all();
+            } else if let FlowEntry::Active { credit, .. } = entry {
+                *credit = credit.saturating_add(bytes).min(MAX_PREVIEW_CREDIT_BYTES);
+                self.ready.notify_all();
             }
-            self.ready.notify_all();
         }
     }
 
@@ -68,8 +67,8 @@ impl PreviewChunkBudget {
         let mut map = self.entries.lock().unwrap_or_else(PoisonError::into_inner);
         let mut woke = false;
         for entry in map.values_mut() {
-            if entry.tab_id == tab_id {
-                entry.canceled = true;
+            if matches!(entry, FlowEntry::Active { tab_id: id, .. } if *id == tab_id) {
+                *entry = FlowEntry::Canceled;
                 woke = true;
             }
         }
@@ -96,38 +95,33 @@ impl PreviewChunkBudget {
         let deadline = Instant::now() + PREVIEW_CREDIT_WAIT_TIMEOUT;
         let mut map = self.entries.lock().unwrap_or_else(PoisonError::into_inner);
         loop {
-            if !alive.load(Ordering::Acquire)
-                || !shared.lock().unwrap_or_else(PoisonError::into_inner).is_connected()
-            {
+            let connected = shared.lock().unwrap_or_else(PoisonError::into_inner).is_connected();
+            if !alive.load(Ordering::Acquire) || !connected {
                 return false;
             }
             let Some(entry) = map.get_mut(&req_id) else {
                 return false;
             };
-            if entry.canceled {
+            let FlowEntry::Active { credit, .. } = entry else {
                 return false;
-            }
+            };
             // Pre-credit `#281`-era engines (`Ready.preview == true, preview_credit == false`) do
             // not emit `EngineMsg::PreviewCredit`: skip credit blocking so >1 MiB previews never
             // deadlock (engine's own queue cap + pool caps still bound in-flight data).
             if !self.credit_enabled.load(Ordering::Acquire) {
                 return true;
             }
-            if entry.credit >= need {
-                entry.credit -= need;
+            if *credit >= need {
+                *credit -= need;
                 return true;
             }
             let now = Instant::now();
             if now >= deadline {
-                entry.canceled = true;
+                *entry = FlowEntry::Canceled;
                 return false;
             }
             let wait = deadline.saturating_duration_since(now).min(Duration::from_millis(50));
-            let (next, _) = self
-                .ready
-                .wait_timeout(map, wait)
-                .unwrap_or_else(PoisonError::into_inner);
-            map = next;
+            map = self.ready.wait_timeout(map, wait).unwrap_or_else(PoisonError::into_inner).0;
         }
     }
 
@@ -254,16 +248,7 @@ impl BrowserHost {
     ///   refuses cleanly with `"browser.preview.unsupported"`.
     pub fn open_preview_tab(&mut self, display_url: &str, spec: PreviewSpec, agent_driven: bool) -> u64 {
         rune::marks::mark("browser.tab.open");
-        let id = self.alloc_tab_id();
-        let surface = TabSurface::new();
-        if let Some(w) = &self.waker {
-            crate::frame::wake_window(&surface, w);
-        }
-        self.surfaces
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .insert(id, surface.clone());
-
+        let (id, surface) = self.alloc_tab_surface(TabSurface::new());
         let ((width_pt, height_pt), scale) = self.last_viewport;
         self.clear_stale_fault_if_empty();
         let connected = self.is_connected();
@@ -324,51 +309,65 @@ impl BrowserHost {
         id
     }
 
-    /// Replaces the CEF browser behind `tab_id` when navigating between a preview tab and a normal
-    /// web tab (or vice versa), so web pages always run in the user's normal signed-in context and
-    /// previews always run in a fresh isolated preview context.
-    pub fn reopen_tab_as_web(&mut self, tab_id: u64, url: &str, mut context: ContextKind) {
+    fn reset_tab_for_reopen(
+        &mut self,
+        tab_id: u64,
+        context: ContextKind,
+        preview: Option<(PreviewKindTag, PreviewSpec)>,
+        dest: Result<&str, &str>,
+    ) -> Option<((f32, f32), f32, bool, bool)> {
         self.preview_chunk_budget.cancel_tab(tab_id);
         self.cancel_download_save_requests(tab_id);
-        let focused = self.focused_tab == Some(tab_id);
-        let ready = self.engine_caps_known();
-        let proxy_err = self.resolve_remote_context(&mut context);
-        let ctx_ok = !ready || context.is_supported(self.engine_partitions(), self.engine_remote_proxy());
-        let refused = proxy_err
-            .map(str::to_owned)
-            .or_else(|| (!ctx_ok).then(|| "browser.partitions.unsupported".to_owned()));
-        let ((width_pt, height_pt), scale, had_engine_tab, agent_driven) = {
-            let Some(t) = self.tabs.iter_mut().find(|t| t.id == tab_id) else { return };
-            let had = t.has_engine_tab;
-            t.preview = None;
-            t.preview_spec = None;
-            t.context = context.clone();
-            t.file_roots.clear();
-            t.files.clear();
-            t.load_error = None;
-            t.engine_confirmed = false;
-            t.prompts.reset_for_context_switch();
-            if let Some(code) = &refused {
-                t.url = "about:blank".into();
-                t.loading = false;
-                t.refusal = Some(code.clone());
-                t.rejected += 1;
-                t.has_engine_tab = false;
-            } else {
+        let awake = self.visible_tabs.contains(&tab_id) || self.unthrottled_tabs.contains(&tab_id);
+        let t = self.tabs.iter_mut().find(|t| t.id == tab_id)?;
+        let had = t.has_engine_tab;
+        (t.preview, t.preview_spec) = match preview {
+            Some((tag, spec)) => (Some(tag), Some(spec)),
+            None => (None, None),
+        };
+        t.context = context;
+        t.file_roots.clear();
+        t.files.clear();
+        t.load_error = None;
+        t.engine_confirmed = false;
+        t.prompts.reset_for_context_switch();
+        match dest {
+            Ok(url) => {
                 t.url = url.to_owned();
                 t.loading = true;
                 t.refusal = None;
                 t.has_engine_tab = true;
             }
-            step_reopen_residency(&mut t.residency, t.has_engine_tab, self.visible_tabs.contains(&tab_id) || self.unthrottled_tabs.contains(&tab_id));
-            (t.viewport_pt, t.scale, had, t.prompts.agent_driven)
+            Err(code) => t.abort_pending_open(code),
+        }
+        step_reopen_residency(&mut t.residency, t.has_engine_tab, awake);
+        Some((t.viewport_pt, t.scale, had, t.prompts.agent_driven))
+    }
+
+    /// Replaces the CEF browser behind `tab_id` when navigating between a preview tab and a normal
+    /// web tab (or vice versa), so web pages always run in the user's normal signed-in context and
+    /// previews always run in a fresh isolated preview context.
+    pub fn reopen_tab_as_web(&mut self, tab_id: u64, url: &str, mut context: ContextKind) {
+        let focused = self.focused_tab == Some(tab_id);
+        let ready = self.engine_caps_known();
+        let proxy_err = self.resolve_remote_context(&mut context);
+        let ctx_ok = !ready || context.is_supported(self.engine_partitions(), self.engine_remote_proxy());
+        let dest = match proxy_err {
+            Some(err) => Err(err),
+            None if !ctx_ok => Err("browser.partitions.unsupported"),
+            None => Ok(url),
         };
-        if refused.is_none() && !had_engine_tab && self.tabs.iter().filter(|t| t.has_engine_tab).count() == 1 {
+        let Some(((width_pt, height_pt), scale, had_engine_tab, agent_driven)) =
+            self.reset_tab_for_reopen(tab_id, context.clone(), None, dest)
+        else {
+            return;
+        };
+        if dest.is_ok() && !had_engine_tab && self.tabs.iter().filter(|t| t.has_engine_tab).count() == 1 {
             self.clear_stale_fault();
         }
         let connected = self.is_connected();
         self.begin_reopen(tab_id, connected, had_engine_tab);
-        if refused.is_some() {
+        if dest.is_err() {
             return;
         }
         if connected && (context.is_default() || ready) {
@@ -382,42 +381,27 @@ impl BrowserHost {
 
     /// Replaces the CEF browser behind `tab_id` with a fresh isolated preview context.
     pub fn reopen_tab_as_preview(&mut self, tab_id: u64, display_url: &str, spec: PreviewSpec) {
-        self.preview_chunk_budget.cancel_tab(tab_id);
-        self.cancel_download_save_requests(tab_id);
         let focused = self.focused_tab == Some(tab_id);
         self.clear_stale_fault_if_empty();
         let connected = self.is_connected();
         let ready = self.engine_caps_known();
         let engine_preview = self.engine_preview();
         let ctx_kind = spec.context_kind(tab_id);
-        let ((width_pt, height_pt), scale, had_engine_tab, agent_driven) = {
-            let Some(t) = self.tabs.iter_mut().find(|t| t.id == tab_id) else { return };
-            let had = t.has_engine_tab;
-            t.preview = Some(spec.tag());
-            t.preview_spec = Some(spec.clone());
-            t.context = ctx_kind.clone();
-            t.file_roots.clear();
-            t.files.clear();
-            t.url = display_url.to_owned();
-            t.loading = true;
-            t.load_error = None;
-            t.refusal = None;
-            t.engine_confirmed = false;
-            t.prompts.reset_for_context_switch();
-            t.has_engine_tab = !(connected && ready && !engine_preview);
-            step_reopen_residency(&mut t.residency, t.has_engine_tab, self.visible_tabs.contains(&tab_id) || self.unthrottled_tabs.contains(&tab_id));
-            (t.viewport_pt, t.scale, had, t.prompts.agent_driven)
+        let dest = if connected && ready && !engine_preview {
+            Err("browser.preview.unsupported")
+        } else {
+            Ok(display_url)
+        };
+        let Some(((width_pt, height_pt), scale, had_engine_tab, agent_driven)) =
+            self.reset_tab_for_reopen(tab_id, ctx_kind.clone(), Some((spec.tag(), spec.clone())), dest)
+        else {
+            return;
         };
         self.begin_reopen(tab_id, connected, had_engine_tab);
         if connected && ready {
             if engine_preview {
                 self.send_open_tab(tab_id, "about:blank".into(), width_pt, height_pt, scale, focused, Vec::new(), ctx_kind, Some(spec), agent_driven);
                 self.replay_tab_lifecycle(tab_id);
-            } else if let Some(t) = self.tabs.iter_mut().find(|t| t.id == tab_id) {
-                t.url = "about:blank".into();
-                t.loading = false;
-                t.refusal = Some("browser.preview.unsupported".to_owned());
-                t.rejected += 1;
             }
         } else {
             self.pending_opens.push((tab_id, display_url.to_owned()));
@@ -449,16 +433,10 @@ impl BrowserHost {
     /// Inserts a locally refused tab (e.g., `browser.preview.unsupported` or policy refusal)
     /// WITHOUT sending any `HostMsg::OpenTab` to the engine (`notes/review-rd281.md` PR 2 Blocker #4).
     pub fn open_refused_tab(&mut self, code: &str, context: ContextKind) -> u64 {
-        let id = self.alloc_tab_id();
-        let surface = TabSurface::new();
-        self.surfaces
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .insert(id, surface.clone());
+        let (id, surface) = self.alloc_tab_surface(TabSurface::new());
         let (viewport_pt, scale) = self.last_viewport;
         let mut tab = new_tab(id, "about:blank".into(), surface, viewport_pt, scale, context);
-        tab.refusal = Some(code.to_owned());
-        tab.rejected = 1;
+        tab.fail_refusal(code);
         self.tabs.push(tab);
         self.focused_tab = Some(id);
         id
@@ -496,30 +474,20 @@ impl BrowserHost {
         }
     }
 
-    /// Creates a synthetic preview tab without spawning CEF, used by deterministic Storybook stages
-    /// and headless UI tests.
+    /// Creates a synthetic preview tab without spawning CEF, used by deterministic Storybook stages.
     pub fn insert_mock_tab(&mut self, url: &str, title: &str, status: crate::installer::EngineStatus) -> u64 {
-        let id = self.alloc_tab_id();
-        let surface = crate::frame::preview();
-        if let Some(w) = &self.waker {
-            crate::frame::wake_window(&surface, w);
-        }
-        self.surfaces.lock().unwrap_or_else(PoisonError::into_inner).insert(id, surface.clone());
+        let (id, surface) = self.alloc_tab_surface(crate::frame::preview());
         let mut tab = new_tab(id, url.to_owned(), surface, (800.0, 600.0), 2.0, ContextKind::Default);
         tab.title = title.to_owned();
         tab.can_go_back = true;
         self.tabs.push(tab);
         self.focused_tab = Some(id);
-        self.last_polled_status = status.clone();
-        self.shared
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .step(crate::machine::EngineEvent::MockStatus(status));
+        self.set_mock_status(status);
         id
     }
 
     /// Shows `url` titled `title` in mock tab `id`, loaded at once, as an engine would report a
-    /// finished navigation (stories, captures and tests have no engine).
+    /// finished navigation (stories and captures have no engine).
     pub fn set_mock_page(&mut self, id: u64, url: &str, title: &str) {
         if let Some(t) = self.tabs.iter_mut().find(|t| t.id == id) {
             t.can_go_back |= !t.url.is_empty() && t.url != "about:blank";
@@ -532,9 +500,7 @@ impl BrowserHost {
 
     pub fn set_mock_refusal(&mut self, id: u64, reason: &str) {
         if let Some(t) = self.tabs.iter_mut().find(|t| t.id == id) {
-            t.loading = false;
-            t.refusal = Some(reason.to_owned());
-            t.rejected += 1;
+            t.fail_refusal(reason);
         }
     }
 
@@ -550,16 +516,6 @@ impl BrowserHost {
             t.can_go_back = back;
             t.can_go_forward = forward;
         }
-    }
-
-    /// Sends every message to the returned receiver instead of an engine (tests).
-    pub fn capture_sent(&mut self) -> std::sync::mpsc::Receiver<HostMsg> {
-        let (tx, rx) = std::sync::mpsc::channel();
-        self.shared
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .step(crate::machine::EngineEvent::Capture(tx));
-        rx
     }
 
     pub fn set_mock_status(&mut self, status: crate::installer::EngineStatus) {
@@ -596,7 +552,7 @@ fn step_reopen_residency(residency: &mut crate::residency::TabResidency, has_eng
     }
 }
 
-fn new_tab(id: u64, url: String, surface: TabSurface, viewport_pt: (f32, f32), scale: f32, context: ContextKind) -> BrowserTab {
+pub(crate) fn new_tab(id: u64, url: String, surface: TabSurface, viewport_pt: (f32, f32), scale: f32, context: ContextKind) -> BrowserTab {
     BrowserTab {
         id,
         url,

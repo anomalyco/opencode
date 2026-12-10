@@ -100,13 +100,6 @@ impl BrowserTab {
         self.residency
     }
 
-    /// The pixel size the engine renders this tab's frames at: its viewport in whole points (the
-    /// engine's view rect) times its scale.
-    pub fn frame_px(&self) -> (u32, u32) {
-        let px = |pt: f32| (pt.round().max(1.0) * self.scale).ceil() as u32;
-        (px(self.viewport_pt.0), px(self.viewport_pt.1))
-    }
-
     /// Active `(emulation_scale, is_mobile)` for pointer resolution (`chromium.ts:2486-2499`).
     pub fn emulation_info(&self) -> (f64, bool) {
         self.device.as_ref().map_or((1.0, false), |d| {
@@ -123,13 +116,13 @@ impl BrowserTab {
             .map(|d| (d.clone(), d.fit([self.viewport_pt.0, self.viewport_pt.1])))
     }
 
-    pub(super) fn fail_refusal(&mut self, reason: impl Into<String>) {
+    pub(crate) fn fail_refusal(&mut self, reason: impl Into<String>) {
         self.loading = false;
         self.refusal = Some(reason.into());
         self.rejected = self.rejected.saturating_add(1);
     }
 
-    pub(super) fn abort_pending_open(&mut self, reason: impl Into<String>) {
+    pub(crate) fn abort_pending_open(&mut self, reason: impl Into<String>) {
         self.url = "about:blank".into();
         self.has_engine_tab = false;
         self.fail_refusal(reason);
@@ -386,24 +379,6 @@ impl BrowserHost {
         self.caps.preview()
     }
 
-    /// Whether the connected engine confirmed Chromium's OS process sandbox is active.
-    pub fn engine_os_sandbox(&self) -> bool {
-        self.caps.os_sandbox()
-    }
-
-    /// Keeps the engine's cookies and sign-ins in `dir` instead of this app's own profile
-    /// (`OPENCODE_BROWSER_PROFILE` in the environment still wins). Takes effect at the next spawn.
-    pub fn set_profile_dir(&mut self, dir: PathBuf) {
-        self.profile_dir = Some(dir);
-    }
-
-    /// Marks a mock tab loading or done (stories and tests).
-    pub fn set_mock_loading(&mut self, id: u64, loading: bool) {
-        if let Some(t) = self.tab_mut(id) {
-            t.loading = loading;
-        }
-    }
-
     pub fn set_shell_shortcut(&mut self, check: fn(&KeyEvent) -> bool) {
         self.shell_shortcut = Some(check);
     }
@@ -432,17 +407,6 @@ impl BrowserHost {
 
     #[cfg(not(feature = "engine"))]
     pub fn network_changed(&self) {}
-
-    pub fn with_socket(socket: PathBuf) -> Self {
-        let mut h = Self::new();
-        h.socket_override = Some(socket);
-        #[cfg(feature = "engine")]
-        {
-            h.last_polled_status = EngineStatus::Unchecked;
-            h.lock_shared().step(EngineEvent::MockStatus(EngineStatus::Unchecked));
-        }
-        h
-    }
 
     pub fn has_socket_override(&self) -> bool {
         self.socket_override.is_some()
@@ -502,10 +466,6 @@ impl BrowserHost {
         self.tabs.iter().any(|t| t.id == id)
     }
 
-    pub fn retry_install(&mut self) {
-        self.start_install();
-    }
-
     pub fn shutdown_sidecar(&mut self) {
         self.close_extension_popup_inner(false, false);
         let effect = self.lock_shared().step(EngineEvent::Shutdown);
@@ -530,6 +490,15 @@ impl BrowserHost {
         id
     }
 
+    pub(crate) fn alloc_tab_surface(&mut self, surface: TabSurface) -> (u64, TabSurface) {
+        let id = self.alloc_tab_id();
+        if let Some(w) = &self.waker {
+            frame::wake_window(&surface, w);
+        }
+        self.surfaces.lock().unwrap_or_else(PoisonError::into_inner).insert(id, surface.clone());
+        (id, surface)
+    }
+
     pub(crate) fn alloc_request_id(&mut self) -> u64 {
         let id = self.next_req_id;
         self.next_req_id += 1;
@@ -546,7 +515,8 @@ impl BrowserHost {
     }
 
     pub(crate) fn send(&self, msg: HostMsg) {
-        if let Some(tx) = self.lock_shared().outbox() {
+        let guard = self.lock_shared();
+        if let Some(tx) = guard.outbox() {
             tx.send(msg).ok();
         }
     }

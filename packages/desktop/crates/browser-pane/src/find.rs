@@ -2,15 +2,13 @@
 
 use std::hash::{Hash, Hasher};
 use std::path::PathBuf;
-use std::sync::PoisonError;
 use std::sync::atomic::Ordering;
 
-use crate::client::BrowserTab;
 use crate::frame::TabSurface;
 use crate::installer::EngineStatus;
 use crate::protocol::{
-    ContextKind, ContextMenuCommand, CursorKind, DownloadFile, DownloadSaveRequest, HostMsg,
-    PageContextMenu, PreviewSpec, RemoteProxyConfig,
+    ContextKind, ContextMenuCommand, DownloadFile, DownloadSaveRequest, HostMsg, PageContextMenu,
+    PreviewSpec, RemoteProxyConfig,
 };
 
 /// Explicit state of a tab's in-page find session.
@@ -112,8 +110,7 @@ impl crate::BrowserHost {
     pub fn engine_trace_isolation(&self) -> bool { self.caps.trace_isolation() }
 
     fn send_request(&mut self, make: impl FnOnce(u64) -> HostMsg) -> u64 {
-        let request_id = self.next_req_id;
-        self.next_req_id += 1;
+        let request_id = self.alloc_request_id();
         self.send(make(request_id));
         request_id
     }
@@ -255,27 +252,20 @@ impl crate::BrowserHost {
                 tab_id, request_id, method, params, session_id, frame_id,
             }));
         }
+        self.check_and_send_cdp(tab_id, method, params, session_id)
+    }
+
+    fn check_and_send_cdp(&mut self, tab_id: u64, method: String, params: serde_json::Value, session_id: Option<String>) -> Result<u64, String> {
         crate::policy::check_cdp(&method, &params, self.engine_policy())?;
-        Ok(self.send_request(|request_id| HostMsg::CdpCall {
-            tab_id, request_id, method, params, session_id,
-        }))
+        Ok(self.send_request(|request_id| HostMsg::CdpCall { tab_id, request_id, method, params, session_id }))
     }
 
     /// Sends confined `UploadFiles` for files staged in `<profile>/opencode-page-uploads/<tab_id>/`.
-    pub fn upload_files(
-        &mut self,
-        tab_id: u64,
-        backend_node_id: i64,
-        files: Vec<String>,
-        session_id: Option<String>,
-        frame_id: Option<String>,
-    ) -> Result<u64, String> {
+    pub fn upload_files(&mut self, tab_id: u64, backend_node_id: i64, files: Vec<String>, session_id: Option<String>, frame_id: Option<String>) -> Result<u64, String> {
         if !self.engine_agent_files() {
             return Err("File uploads require an updated browser engine.".into());
         }
-        Ok(self.send_request(|request_id| HostMsg::UploadFiles {
-            tab_id, request_id, backend_node_id, files, session_id, frame_id,
-        }))
+        Ok(self.send_request(|request_id| HostMsg::UploadFiles { tab_id, request_id, backend_node_id, files, session_id, frame_id }))
     }
 
     /// Sends confined `DropFiles` at page point `(x, y)` for files staged like [`Self::upload_files`].
@@ -398,12 +388,7 @@ impl crate::BrowserHost {
         };
         let url = if refused.is_some() { "about:blank".to_owned() } else { candidate };
         let can_open_in_engine = proxy_err.is_none() && ctx_ok;
-        let id = self.alloc_tab_id();
-        let surface = TabSurface::new();
-        if let Some(w) = &self.waker {
-            crate::frame::wake_window(&surface, w);
-        }
-        self.surfaces.lock().unwrap_or_else(PoisonError::into_inner).insert(id, surface.clone());
+        let (id, surface) = self.alloc_tab_surface(TabSurface::new());
         if !context.is_isolated() {
             self.site_zoom.prepare();
         }
@@ -415,45 +400,18 @@ impl crate::BrowserHost {
         let status = self.status();
         let ready = status == EngineStatus::Ready;
         let engine_unavailable = matches!(status, EngineStatus::Failed(_) | EngineStatus::Unsupported);
-        let mut prompts = crate::prompts::TabPromptState::default();
-        prompts.agent_driven = agent_driven;
-        let residency = self.initial_residency(id);
-        self.tabs.push(BrowserTab {
-            id,
-            url: url.clone(),
-            title: "New tab".into(),
-            loading: refused.is_none() && !engine_unavailable,
-            audible: false,
-            can_go_back: false,
-            can_go_forward: false,
-            zoom: 1.0,
-            cursor: CursorKind::Default,
-            scroll_cursor: Default::default(),
-            load_error: None,
-            favicon: None,
-            preview: None,
-            preview_spec: None,
-            refusal: refused.clone(),
-            rejected: u64::from(refused.is_some()),
-            inspecting: false,
-            files: Vec::new(),
-            prompts,
-            find: Default::default(),
-            surface,
-            surface_origin: (0.0, 0.0),
-            view_zoom: 1.0,
-            context: context.clone(),
-            allow_extension_pages,
-            file_roots: Vec::new(),
-            viewport_pt: (width_pt, height_pt),
-            device: None,
-            scale,
-            sent_resize: (can_open_in_engine && connected && (context.is_default() || ready))
-                .then_some((width_pt, height_pt, scale)),
-            has_engine_tab: can_open_in_engine,
-            engine_confirmed: false,
-            residency,
-        });
+        let mut tab = crate::preview::new_tab(id, url.clone(), surface, (width_pt, height_pt), scale, context.clone());
+        tab.title = "New tab".into();
+        tab.loading = refused.is_none() && !engine_unavailable;
+        tab.refusal = refused.clone();
+        tab.rejected = u64::from(refused.is_some());
+        tab.prompts.agent_driven = agent_driven;
+        tab.allow_extension_pages = allow_extension_pages;
+        tab.sent_resize = (can_open_in_engine && connected && (context.is_default() || ready))
+            .then_some((width_pt, height_pt, scale));
+        tab.has_engine_tab = can_open_in_engine;
+        tab.residency = self.initial_residency(id);
+        self.tabs.push(tab);
         self.sync_has_tabs();
         self.focused_tab = Some(id);
         if can_open_in_engine {
@@ -592,13 +550,7 @@ impl crate::BrowserHost {
         Ok(self.send_request(|request_id| HostMsg::ClearSiteCache { tab_id, request_id }))
     }
 
-    pub fn send_cdp(
-        &mut self,
-        tab_id: u64,
-        method: impl Into<String>,
-        params: serde_json::Value,
-        session_id: Option<String>,
-    ) -> Result<u64, String> {
+    pub fn send_cdp(&mut self, tab_id: u64, method: impl Into<String>, params: serde_json::Value, session_id: Option<String>) -> Result<u64, String> {
         self.require_connected()?;
         if session_id.is_some() {
             return Err("DevTools CdpCall does not permit targeting a child sessionId.".into());
@@ -606,11 +558,7 @@ impl crate::BrowserHost {
         if self.tabs.iter().find(|t| t.id == tab_id).is_some_and(|t| crate::policy::extension_origin(&t.url)) {
             return Err("DevTools calls are not permitted on extension pages.".into());
         }
-        let method = method.into();
-        crate::policy::check_cdp(&method, &params, self.engine_policy())?;
-        Ok(self.send_request(|request_id| HostMsg::CdpCall {
-            tab_id, request_id, method, params, session_id: None,
-        }))
+        self.check_and_send_cdp(tab_id, method.into(), params, None)
     }
 
     /// Starts or advances an in-page text search (`FindHandler`).
@@ -719,8 +667,10 @@ impl crate::BrowserHost {
             {
                 return None;
             }
-            let lmeta = std::fs::symlink_metadata(&file.path).ok()?;
-            if !lmeta.is_file() || is_reparse_or_symlink(&lmeta) {
+            let fpath = std::path::Path::new(&file.path);
+            if !std::fs::symlink_metadata(fpath).is_ok_and(|m| m.is_file())
+                || crate::installer::is_reparse_or_symlink(fpath)
+            {
                 return None;
             }
             let profile = std::fs::canonicalize(crate::profile::for_spawn(self.profile_dir.as_deref())?).ok()?;
@@ -762,19 +712,4 @@ impl crate::BrowserHost {
             None
         }
     }
-}
-
-#[cfg(feature = "engine")]
-fn is_reparse_or_symlink(meta: &std::fs::Metadata) -> bool {
-    if meta.file_type().is_symlink() {
-        return true;
-    }
-    #[cfg(windows)]
-    {
-        use std::os::windows::fs::MetadataExt as _;
-        if (meta.file_attributes() & 0x0400) != 0 {
-            return true;
-        }
-    }
-    false
 }

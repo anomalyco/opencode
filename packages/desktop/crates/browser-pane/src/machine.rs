@@ -80,7 +80,8 @@ pub(crate) enum EnginePhase {
         /// Tabs `wire_stream` sent behind `Hello`, drained once by `flush_pending_opens`.
         early: EarlyOpensMap,
     },
-    /// Synthetic outbox installed by `BrowserHost::capture_sent`, keeping arbitrary status.
+    /// Synthetic outbox keeping arbitrary status.
+    #[allow(dead_code)]
     Captured {
         status: EngineStatus,
         outbox: Sender<HostMsg>,
@@ -104,7 +105,6 @@ pub(crate) struct SharedEngine {
 
 pub(crate) enum EngineEvent {
     MockStatus(EngineStatus),
-    Capture(Sender<HostMsg>),
     Ready,
     Shutdown,
     #[cfg(feature = "engine")]
@@ -246,24 +246,87 @@ impl SharedEngine {
         }
     }
 
+    fn shutdown_phase(&mut self) -> EngineEffect {
+        #[cfg(feature = "engine")]
+        let prev_gen = self.generation;
+        #[cfg(feature = "engine")]
+        {
+            self.idle_ready = false;
+        }
+        self.generation = self.generation.wrapping_add(1);
+        let prev = std::mem::replace(&mut self.phase, EnginePhase::Disconnected(EngineStatus::Unsupported));
+        #[cfg(feature = "engine")]
+        let mut active_sock: Option<PathBuf> = None;
+        let (next_phase, outbox) = match prev {
+            #[cfg(feature = "engine")]
+            EnginePhase::Connected { stage: LiveStage::Hung { .. }, sock, outbox, pid: Some(pid), .. } => {
+                active_sock = Some(sock.clone());
+                (EnginePhase::HungDetached { spawn_gen: prev_gen, pid, sock }, Some(outbox))
+            }
+            #[cfg(feature = "engine")]
+            EnginePhase::Connected { stage: LiveStage::Hung { .. }, sock, outbox, pid: None, .. } => {
+                active_sock = Some(sock);
+                (EnginePhase::Disconnected(EngineStatus::Failed(crate::installer::Fault::Hung.into())), Some(outbox))
+            }
+            #[cfg(feature = "engine")]
+            EnginePhase::Connected { sock, outbox, .. } => {
+                active_sock = Some(sock);
+                (EnginePhase::Disconnected(EngineStatus::Installed), Some(outbox))
+            }
+            #[cfg(feature = "engine")]
+            EnginePhase::RetryFresh => (EnginePhase::Disconnected(EngineStatus::Installed), None),
+            #[cfg(feature = "engine")]
+            EnginePhase::HungDetached { spawn_gen, pid, sock } => {
+                active_sock = Some(sock.clone());
+                (EnginePhase::HungDetached { spawn_gen, pid, sock }, None)
+            }
+            EnginePhase::Captured { status, outbox } => {
+                (EnginePhase::Disconnected(normalize_shutdown_status(status)), Some(outbox))
+            }
+            EnginePhase::Disconnected(status) => {
+                (EnginePhase::Disconnected(normalize_shutdown_status(status)), None)
+            }
+        };
+        self.phase = next_phase;
+        EngineEffect::Shutdown {
+            outbox,
+            #[cfg(feature = "engine")]
+            sock: active_sock,
+        }
+    }
+
+    #[cfg(feature = "engine")]
+    fn end_live_hung(&mut self, replacement: EngineStatus) -> Option<EngineEffect> {
+        if !matches!(
+            &self.phase,
+            EnginePhase::Connected { stage: LiveStage::Hung { .. }, .. } | EnginePhase::HungDetached { .. }
+        ) {
+            return None;
+        }
+        self.idle_ready = false;
+        match std::mem::replace(&mut self.phase, EnginePhase::Disconnected(replacement)) {
+            EnginePhase::Connected { sock, outbox, pid, .. } => {
+                self.generation = self.generation.wrapping_add(1);
+                Some(EngineEffect::EndHung { kill_pid: pid, sock: Some(sock), outbox: pid.is_none().then_some(outbox) })
+            }
+            EnginePhase::HungDetached { pid, sock, .. } => {
+                Some(EngineEffect::EndHung { kill_pid: Some(pid), sock: Some(sock), outbox: None })
+            }
+            _ => None,
+        }
+    }
+
     pub(crate) fn step(&mut self, event: EngineEvent) -> EngineEffect {
         self.status_seq = self.status_seq.wrapping_add(1);
         match event {
             EngineEvent::MockStatus(next) => {
-                // Accepted difference from the old separate `status`/`outbox` locks, which only
-                // overwrote `status` and left `outbox` intact: turning `Connected` into
-                // `Disconnected` is safe because `MockStatus` is only called by `set_mock_status`,
-                // `insert_mock_tab`, and `with_socket` (stories, fixtures, and fresh hosts), never
+                // Turning `Connected` into `Disconnected` is safe because `MockStatus` is only
+                // called by `set_mock_status` and `insert_mock_tab` (stories and fixtures), never
                 // on a live sidecar connection.
                 self.phase = match std::mem::replace(&mut self.phase, EnginePhase::Disconnected(EngineStatus::Unsupported)) {
                     EnginePhase::Captured { outbox, .. } => EnginePhase::Captured { status: next, outbox },
                     _ => EnginePhase::Disconnected(next),
                 };
-                EngineEffect::None
-            }
-            EngineEvent::Capture(outbox) => {
-                let status = self.status();
-                self.phase = EnginePhase::Captured { status, outbox };
                 EngineEffect::None
             }
             EngineEvent::Ready => match &mut self.phase {
@@ -281,62 +344,7 @@ impl SharedEngine {
                 EnginePhase::RetryFresh | EnginePhase::HungDetached { .. } => EngineEffect::None,
                 EnginePhase::Disconnected(_) => EngineEffect::None,
             },
-            EngineEvent::Shutdown => {
-                #[cfg(feature = "engine")]
-                let prev_gen = self.generation;
-                #[cfg(feature = "engine")]
-                {
-                    self.idle_ready = false;
-                }
-                self.generation = self.generation.wrapping_add(1);
-                let prev = std::mem::replace(&mut self.phase, EnginePhase::Disconnected(EngineStatus::Unsupported));
-                #[cfg(feature = "engine")]
-                let mut active_sock: Option<PathBuf> = None;
-                let (next_phase, outbox) = match prev {
-                    #[cfg(feature = "engine")]
-                    EnginePhase::Connected { stage: LiveStage::Hung { .. }, sock, outbox, pid: Some(pid), .. } => {
-                        active_sock = Some(sock.clone());
-                        (EnginePhase::HungDetached { spawn_gen: prev_gen, pid, sock }, Some(outbox))
-                    }
-                    #[cfg(feature = "engine")]
-                    EnginePhase::Connected { stage: LiveStage::Hung { .. }, sock, outbox, pid: None, .. } => {
-                        active_sock = Some(sock);
-                        (EnginePhase::Disconnected(EngineStatus::Failed(crate::installer::Fault::Hung.into())), Some(outbox))
-                    }
-                    #[cfg(feature = "engine")]
-                    EnginePhase::Connected { sock, outbox, .. } => {
-                        active_sock = Some(sock);
-                        (EnginePhase::Disconnected(EngineStatus::Installed), Some(outbox))
-                    }
-                    #[cfg(feature = "engine")]
-                    EnginePhase::RetryFresh => (EnginePhase::Disconnected(EngineStatus::Installed), None),
-                    #[cfg(feature = "engine")]
-                    EnginePhase::HungDetached { spawn_gen, pid, sock } => {
-                        active_sock = Some(sock.clone());
-                        (EnginePhase::HungDetached { spawn_gen, pid, sock }, None)
-                    }
-                    EnginePhase::Captured { status, outbox } => {
-                        let next = match status {
-                            EngineStatus::Ready | EngineStatus::Connecting => EngineStatus::Installed,
-                            other => other,
-                        };
-                        (EnginePhase::Disconnected(next), Some(outbox))
-                    }
-                    EnginePhase::Disconnected(status) => {
-                        let next = match status {
-                            EngineStatus::Ready | EngineStatus::Connecting => EngineStatus::Installed,
-                            other => other,
-                        };
-                        (EnginePhase::Disconnected(next), None)
-                    }
-                };
-                self.phase = next_phase;
-                EngineEffect::Shutdown {
-                    outbox,
-                    #[cfg(feature = "engine")]
-                    sock: active_sock,
-                }
-            }
+            EngineEvent::Shutdown => self.shutdown_phase(),
             #[cfg(feature = "engine")]
             EngineEvent::BeginConnect => {
                 self.idle_ready = false;
@@ -347,65 +355,26 @@ impl SharedEngine {
             #[cfg(feature = "engine")]
             EngineEvent::EndHung => {
                 self.idle_ready = false;
-                let is_hung = matches!(
+                let hung_status = || EngineStatus::Failed(crate::installer::Fault::Hung.into());
+                if let Some(eff) = self.end_live_hung(hung_status()) {
+                    eff
+                } else if matches!(
                     &self.phase,
-                    EnginePhase::Connected { stage: LiveStage::Hung { .. }, .. }
-                        | EnginePhase::HungDetached { .. }
-                ) || matches!(&self.phase, EnginePhase::Disconnected(s) if s.is_hung())
-                    || matches!(&self.phase, EnginePhase::Captured { status, .. } if status.is_hung());
-                if !is_hung {
-                    return EngineEffect::None;
-                }
-                let prev = std::mem::replace(
-                    &mut self.phase,
-                    EnginePhase::Disconnected(EngineStatus::Failed(crate::installer::Fault::Hung.into())),
-                );
-                match prev {
-                    EnginePhase::Connected { sock, outbox, pid, .. } => {
-                        self.generation = self.generation.wrapping_add(1);
-                        let shutdown_tx = pid.is_none().then_some(outbox);
-                        EngineEffect::EndHung { kill_pid: pid, sock: Some(sock), outbox: shutdown_tx }
-                    }
-                    EnginePhase::HungDetached { pid, sock, .. } => {
-                        EngineEffect::EndHung { kill_pid: Some(pid), sock: Some(sock), outbox: None }
-                    }
-                    _ => EngineEffect::EndHung { kill_pid: None, sock: None, outbox: None },
+                    EnginePhase::Disconnected(s) | EnginePhase::Captured { status: s, .. } if s.is_hung()
+                ) {
+                    self.phase = EnginePhase::Disconnected(hung_status());
+                    EngineEffect::EndHung { kill_pid: None, sock: None, outbox: None }
+                } else {
+                    EngineEffect::None
                 }
             }
             #[cfg(feature = "engine")]
             EngineEvent::Unprepare => {
-                if !self.is_connected() {
-                    return EngineEffect::None;
+                if self.is_connected() {
+                    self.shutdown_phase()
+                } else {
+                    EngineEffect::None
                 }
-                self.idle_ready = false;
-                let prev_gen = self.generation;
-                self.generation = self.generation.wrapping_add(1);
-                let prev = std::mem::replace(&mut self.phase, EnginePhase::Disconnected(EngineStatus::Unsupported));
-                let mut active_sock: Option<PathBuf> = None;
-                let (next_phase, outbox) = match prev {
-                    EnginePhase::Connected { stage: LiveStage::Hung { .. }, sock, outbox, pid: Some(pid), .. } => {
-                        active_sock = Some(sock.clone());
-                        (EnginePhase::HungDetached { spawn_gen: prev_gen, pid, sock }, Some(outbox))
-                    }
-                    EnginePhase::Connected { stage: LiveStage::Hung { .. }, sock, outbox, pid: None, .. } => {
-                        active_sock = Some(sock);
-                        (EnginePhase::Disconnected(EngineStatus::Failed(crate::installer::Fault::Hung.into())), Some(outbox))
-                    }
-                    EnginePhase::Connected { sock, outbox, .. } => {
-                        active_sock = Some(sock);
-                        (EnginePhase::Disconnected(EngineStatus::Installed), Some(outbox))
-                    }
-                    EnginePhase::Captured { status, outbox } => {
-                        let next = match status {
-                            EngineStatus::Ready | EngineStatus::Connecting => EngineStatus::Installed,
-                            other => other,
-                        };
-                        (EnginePhase::Disconnected(next), Some(outbox))
-                    }
-                    detached @ (EnginePhase::Disconnected(_) | EnginePhase::RetryFresh | EnginePhase::HungDetached { .. }) => (detached, None),
-                };
-                self.phase = next_phase;
-                EngineEffect::Shutdown { outbox, sock: active_sock }
             }
             #[cfg(feature = "engine")]
             EngineEvent::Attach { generation, origin, sock, outbox, early } => {
@@ -572,17 +541,7 @@ impl SharedEngine {
                 if !has_tabs {
                     if matches!(self.phase, EnginePhase::Connected { stage: LiveStage::Ready, .. }) {
                         self.idle_ready = true;
-                    } else if matches!(
-                        &self.phase,
-                        EnginePhase::Disconnected(EngineStatus::Failed(f))
-                            if matches!(
-                                f.fault,
-                                crate::installer::Fault::Stopped { .. }
-                                    | crate::installer::Fault::OutOfMemory
-                                    | crate::installer::Fault::Hung
-                                    | crate::installer::Fault::Exited(_)
-                            )
-                    ) {
+                    } else if matches!(&self.phase, EnginePhase::Disconnected(EngineStatus::Failed(f)) if is_transient_fault(&f.fault)) {
                         self.phase = EnginePhase::Disconnected(EngineStatus::Installed);
                     }
                 }
@@ -600,43 +559,34 @@ impl SharedEngine {
                 if self.has_tabs {
                     return EngineEffect::None;
                 }
-                match &self.phase {
-                    EnginePhase::Disconnected(EngineStatus::Failed(f))
-                        if matches!(
-                            f.fault,
-                            crate::installer::Fault::Stopped { .. }
-                                | crate::installer::Fault::OutOfMemory
-                                | crate::installer::Fault::Hung
-                                | crate::installer::Fault::Exited(_)
-                        ) =>
-                    {
-                        self.phase = EnginePhase::Disconnected(EngineStatus::Installed);
-                        EngineEffect::None
-                    }
-                    EnginePhase::HungDetached { .. } => {
-                        let EnginePhase::HungDetached { pid, sock, .. } =
-                            std::mem::replace(&mut self.phase, EnginePhase::Disconnected(EngineStatus::Installed))
-                        else {
-                            return EngineEffect::None;
-                        };
-                        EngineEffect::EndHung { kill_pid: Some(pid), sock: Some(sock), outbox: None }
-                    }
-                    EnginePhase::Connected { stage: LiveStage::Hung { .. }, .. } => {
-                        let EnginePhase::Connected { sock, outbox, pid, .. } =
-                            std::mem::replace(&mut self.phase, EnginePhase::Disconnected(EngineStatus::Installed))
-                        else {
-                            return EngineEffect::None;
-                        };
-                        self.generation = self.generation.wrapping_add(1);
-                        self.idle_ready = false;
-                        let shutdown_tx = pid.is_none().then_some(outbox);
-                        EngineEffect::EndHung { kill_pid: pid, sock: Some(sock), outbox: shutdown_tx }
-                    }
-                    _ => EngineEffect::None,
+                if let Some(eff) = self.end_live_hung(EngineStatus::Installed) {
+                    return eff;
                 }
+                if matches!(&self.phase, EnginePhase::Disconnected(EngineStatus::Failed(f)) if is_transient_fault(&f.fault)) {
+                    self.phase = EnginePhase::Disconnected(EngineStatus::Installed);
+                }
+                EngineEffect::None
             }
         }
     }
+}
+
+fn normalize_shutdown_status(status: EngineStatus) -> EngineStatus {
+    match status {
+        EngineStatus::Ready | EngineStatus::Connecting => EngineStatus::Installed,
+        other => other,
+    }
+}
+
+#[cfg(feature = "engine")]
+fn is_transient_fault(fault: &crate::installer::Fault) -> bool {
+    matches!(
+        fault,
+        crate::installer::Fault::Stopped { .. }
+            | crate::installer::Fault::OutOfMemory
+            | crate::installer::Fault::Hung
+            | crate::installer::Fault::Exited(_)
+    )
 }
 
 /// Capabilities advertised by the running (or most recently run) engine's `Ready` message.
@@ -672,101 +622,25 @@ pub(crate) enum EngineCaps {
     },
 }
 
-impl EngineCaps {
-    pub(crate) fn downloads(self) -> bool {
-        matches!(self, Self::Known { downloads: true, .. })
-    }
-
-    pub(crate) fn policy(self) -> bool {
-        matches!(self, Self::Known { policy: true, .. })
-    }
-
-    pub(crate) fn prompts(self) -> bool {
-        matches!(self, Self::Known { prompts: true, .. })
-    }
-
-    pub(crate) fn popups(self) -> bool {
-        matches!(self, Self::Known { popups: true, .. })
-    }
-
-    pub(crate) fn find(self) -> bool {
-        matches!(self, Self::Known { find: true, .. })
-    }
-
-    pub(crate) fn context_menu(self) -> bool {
-        matches!(self, Self::Known { context_menu: true, .. })
-    }
-
-    pub(crate) fn partitions(self) -> bool {
-        matches!(self, Self::Known { partitions: true, .. })
-    }
-
-    pub(crate) fn remote_proxy(self) -> bool {
-        matches!(self, Self::Known { remote_proxy: true, .. })
-    }
-
-    pub(crate) fn agent_tools(self) -> bool {
-        matches!(self, Self::Known { agent_tools: true, .. })
-    }
-
-    pub(crate) fn preview(self) -> bool {
-        matches!(self, Self::Known { preview: true, .. })
-    }
-
-    pub(crate) fn extensions(self) -> bool {
-        matches!(self, Self::Known { extensions: true, .. })
-    }
-
-    pub(crate) fn permission_sync(self) -> bool {
-        matches!(self, Self::Known { permission_sync: true, .. })
-    }
-
-    pub(crate) fn frame_authority(self) -> bool {
-        matches!(self, Self::Known { frame_authority: true, .. })
-    }
-
-    pub(crate) fn agent_files(self) -> bool {
-        matches!(self, Self::Known { agent_files: true, .. })
-    }
-
-    #[allow(dead_code)]
-    pub(crate) fn passkeys(self) -> bool {
-        matches!(self, Self::Known { passkeys: true, .. })
-    }
-
-    pub(crate) fn trace_isolation(self) -> bool {
-        matches!(self, Self::Known { trace_isolation: true, .. })
-    }
-
-    pub(crate) fn menu_extras(self) -> bool {
-        matches!(self, Self::Known { menu_extras: true, .. })
-    }
-
-    pub(crate) fn tab_lifecycle(self) -> bool {
-        matches!(self, Self::Known { tab_lifecycle: true, .. })
-    }
-
-    pub(crate) fn tab_hibernation(self) -> bool {
-        matches!(self, Self::Known { tab_hibernation: true, .. })
-    }
-
-    pub(crate) fn host_clipboard(self) -> bool {
-        matches!(self, Self::Known { host_clipboard: true, .. })
-    }
-
-    #[cfg(target_os = "linux")]
-    pub(crate) fn x11_clipboard(self) -> bool {
-        matches!(self, Self::Known { x11_clipboard: true, .. })
-    }
-
-    pub(crate) fn retain_hidden_frame(self) -> bool {
-        matches!(self, Self::Known { retain_hidden_frame: true, .. })
-    }
-
-    pub(crate) fn os_sandbox(self) -> bool {
-        matches!(self, Self::Known { os_sandbox: true, .. })
-    }
+macro_rules! engine_cap_getters {
+    ($($(#[$meta:meta])* $field:ident),* $(,)?) => {
+        impl EngineCaps {
+            $($(#[$meta])* pub(crate) fn $field(self) -> bool {
+                matches!(self, Self::Known { $field: true, .. })
+            })*
+        }
+    };
 }
+
+engine_cap_getters!(
+    downloads, policy, prompts, popups, find, context_menu, partitions, remote_proxy,
+    agent_tools, preview, extensions, permission_sync, frame_authority, agent_files,
+    #[allow(dead_code)] passkeys,
+    trace_isolation, menu_extras, tab_lifecycle, tab_hibernation, host_clipboard,
+    #[cfg(target_os = "linux")] x11_clipboard,
+    retain_hidden_frame,
+    #[allow(dead_code)] os_sandbox,
+);
 
 /// One-shot background update check per `BrowserHost`, started once the first page reaches `Ready`.
 #[cfg(feature = "engine")]
