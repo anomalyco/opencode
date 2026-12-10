@@ -268,7 +268,45 @@ impl Default for ProjectSessions {
     }
 }
 
+impl Target {
+    fn estimated_bytes(&self) -> usize {
+        let mut total = self
+            .scope
+            .capacity()
+            .saturating_add(self.directories.capacity().saturating_mul(size_of::<String>()));
+        for dir in &self.directories {
+            total = total.saturating_add(dir.capacity());
+        }
+        total
+    }
+}
+
 impl ProjectSessions {
+    /// Approximate heap bytes retained by Home's selected-project session cache (`state` target
+    /// and `sessions` capacity, including stale/refreshing entries), deduplicating shared session
+    /// interner handles via `seen_bytes`.
+    pub fn estimated_bytes(
+        &self,
+        seen_bytes: &mut std::collections::HashSet<usize>,
+        session_bytes: fn(&SessionInfo, &mut std::collections::HashSet<usize>) -> usize,
+    ) -> usize {
+        let (target, sessions) = match &self.state {
+            State::Idle => return 0,
+            State::Loading { target, .. } | State::Failed { target } => (target, None),
+            State::Refreshing { target, sessions, .. }
+            | State::Loaded { target, sessions }
+            | State::Stale { target, sessions } => (target, Some(sessions)),
+        };
+        let mut total = target.estimated_bytes();
+        if let Some(sessions) = sessions {
+            total = total.saturating_add(sessions.capacity().saturating_mul(size_of::<SessionInfo>()));
+            for s in sessions {
+                total = total.saturating_add(session_bytes(s, seen_bytes));
+            }
+        }
+        total
+    }
+
     pub fn set_waker(&mut self, waker: Waker) {
         self.fetch = Latest::new(waker);
     }

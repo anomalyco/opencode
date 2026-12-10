@@ -7,7 +7,9 @@
 //! content hash, their bytes stored once. While another draft shows, the composer's own editor
 //! is kept too (`Restore::edits`), so its undo history is there when it shows again.
 
+use std::collections::HashSet;
 use std::ops::Range;
+use std::sync::Arc;
 
 use opencode_kit::client::{Mention, PathAttachment};
 use opencode_kit::model::{Attachment, PromptComment};
@@ -84,6 +86,23 @@ impl Parked {
     /// Approximate heap bytes retained by this parked draft's pills, attachments, paths, context
     /// lines, and quotes.
     pub fn estimated_bytes(&self) -> usize {
+        self.estimated_bytes_with(|f| f.bytes.len())
+    }
+
+    /// Like [`Self::estimated_bytes`], deduplicating shared `Attachment::bytes` (`Arc<[u8]>`)
+    /// payloads against `seen_bytes` so attachments shared with transcripts, inboxes, or media
+    /// caches are never double-counted.
+    pub fn estimated_bytes_dedup(&self, seen_bytes: &mut HashSet<usize>) -> usize {
+        self.estimated_bytes_with(|f| {
+            if !f.bytes.is_empty() && seen_bytes.insert(Arc::as_ptr(&f.bytes).cast::<()>().addr()) {
+                f.bytes.len()
+            } else {
+                0
+            }
+        })
+    }
+
+    fn estimated_bytes_with(&self, mut file_bytes: impl FnMut(&Attachment) -> usize) -> usize {
         let mut total = self
             .pills
             .capacity()
@@ -100,7 +119,7 @@ impl Parked {
                 .saturating_add(f.mime.capacity())
                 .saturating_add(f.name.capacity())
                 .saturating_add(f.media.as_ref().map_or(0, String::capacity))
-                .saturating_add(f.bytes.len());
+                .saturating_add(file_bytes(f));
         }
         for p in &self.paths {
             total = total

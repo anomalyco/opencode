@@ -174,3 +174,23 @@ pub(crate) fn step<T>(seq: &mut Seq, source: &mut Source<T>, event: Event<T>) ->
         },
     }
 }
+
+impl<T> Source<T> {
+    pub(crate) fn estimated_bytes(&self, item_bytes: fn(&T) -> usize) -> usize {
+        let (query, settled) = match self {
+            Self::Unasked => return 0,
+            Self::Ready { query, settled }
+            | Self::Debouncing { query, settled, .. }
+            | Self::Loading { query, settled, .. }
+            | Self::Failed { query, settled } => (query, settled),
+        };
+        let mut total = query
+            .capacity()
+            .saturating_add(settled.query.capacity())
+            .saturating_add(settled.items.capacity().saturating_mul(size_of::<T>()));
+        for item in &settled.items {
+            total = total.saturating_add(item_bytes(item));
+        }
+        total
+    }
+}

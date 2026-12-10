@@ -125,6 +125,14 @@ impl Glitch {
             State::Detached | State::Recording { .. } => None,
         }
     }
+
+    /// Approximate heap bytes retained by the attached [`Rewind`] tape (`0` when detached).
+    pub(crate) fn estimated_bytes(&self) -> usize {
+        match &self.state {
+            State::Detached => 0,
+            State::Recording { rewind } | State::Scrubbing { rewind, .. } => rewind.bytes(),
+        }
+    }
 }
 
 /// Attaches the recorder while the setting is on, and lets it go when it's turned off.

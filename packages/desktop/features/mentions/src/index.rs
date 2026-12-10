@@ -397,3 +397,57 @@ fn attachment_item(id: &str, label: &str, detail: &str) -> Item {
         recent: false,
     }
 }
+
+impl Cache {
+    pub(crate) fn estimated_bytes(&self) -> usize {
+        let mut total = 0usize;
+        if let Some(s) = &self.sessions {
+            total = total
+                .saturating_add(sessions_key_bytes(&s.key))
+                .saturating_add(s.rows.capacity().saturating_mul(size_of::<Session>()));
+            for row in &s.rows {
+                total = total
+                    .saturating_add(row.id.capacity())
+                    .saturating_add(row.title.capacity())
+                    .saturating_add(row.description.capacity());
+            }
+        }
+        if let Some((key, items)) = &self.items {
+            total = total
+                .saturating_add(key.query.capacity())
+                .saturating_add(sessions_key_bytes(&key.sessions))
+                .saturating_add(key.files.0.capacity())
+                .saturating_add(key.recent.capacity().saturating_mul(size_of::<String>()))
+                .saturating_add(
+                    key.attachments
+                        .capacity()
+                        .saturating_mul(size_of::<(String, String, String)>()),
+                )
+                .saturating_add(items.capacity().saturating_mul(size_of::<Item>()));
+            for r in &key.recent {
+                total = total.saturating_add(r.capacity());
+            }
+            for (a, b, c) in &key.attachments {
+                total = total
+                    .saturating_add(a.capacity())
+                    .saturating_add(b.capacity())
+                    .saturating_add(c.capacity());
+            }
+            for item in items {
+                total = total
+                    .saturating_add(item.key.capacity())
+                    .saturating_add(item.label.capacity())
+                    .saturating_add(item.description.capacity())
+                    .saturating_add(item.content.capacity());
+            }
+        }
+        total
+    }
+}
+
+fn sessions_key_bytes(key: &SessionsKey) -> usize {
+    key.route
+        .as_ref()
+        .map_or(0, String::capacity)
+        .saturating_add(key.directory.capacity())
+}

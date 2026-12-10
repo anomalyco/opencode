@@ -25,6 +25,7 @@ use opencode_ui::style::SESSION as SPEECH_BUBBLE;
 
 pub mod attachment;
 pub mod badge;
+mod bytes;
 pub mod directory;
 pub mod fuzzysort;
 pub mod index;

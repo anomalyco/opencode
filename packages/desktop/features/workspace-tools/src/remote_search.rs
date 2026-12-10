@@ -90,6 +90,35 @@ impl RemoteSearch {
             && (q != self.dispatched || self.in_flight.is_some())
     }
 
+    /// Approximate heap bytes retained by Home's remote title-search cache (`target`, query
+    /// buffers, `results_key`, and `results` capacity), deduplicating shared session interner
+    /// handles via `seen_bytes`.
+    pub fn estimated_bytes(
+        &self,
+        seen_bytes: &mut HashSet<usize>,
+        session_bytes: fn(&SessionInfo, &mut HashSet<usize>) -> usize,
+    ) -> usize {
+        let mut total = self
+            .query
+            .capacity()
+            .saturating_add(self.dispatched.capacity())
+            .saturating_add(self.results_key.as_ref().map_or(0, |(s, _)| s.capacity()))
+            .saturating_add(self.results.capacity().saturating_mul(size_of::<SessionInfo>()));
+        if let Some(target) = &self.target {
+            total = total.saturating_add(target.scope.capacity());
+            if let Some(dirs) = &target.directories {
+                total = total.saturating_add(dirs.capacity().saturating_mul(size_of::<String>()));
+                for dir in dirs {
+                    total = total.saturating_add(dir.capacity());
+                }
+            }
+        }
+        for s in &self.results {
+            total = total.saturating_add(session_bytes(s, seen_bytes));
+        }
+        total
+    }
+
     /// Server title matches for `(scope, archived)`, kept across keystrokes on the same scope
     /// until replacement matches arrive.
     pub fn results_for(&self, scope: &str, archived: bool) -> &[SessionInfo] {

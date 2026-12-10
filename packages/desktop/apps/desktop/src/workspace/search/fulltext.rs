@@ -3,6 +3,7 @@
 
 pub use opencode_feature_workspace_tools::fulltext::*;
 
+use std::collections::HashSet;
 use std::sync::Arc;
 
 use opencode_kit::model::{Project, SessionInfo};
@@ -11,6 +12,44 @@ use opencode_storage::Storage;
 use crate::App;
 
 pub(crate) static FULLTEXT: opencode_kernel::Slot<Surfaces> = opencode_kernel::Slot::new();
+
+/// Approximate heap bytes retained by [`FULLTEXT`] across the palette and Home surfaces
+/// (`Shown::Rows`), deduplicating shared `Arc<[Row]>` buffers and session interner handles via
+/// `seen_bytes`.
+pub(crate) fn estimated_bytes(
+    app: &App,
+    seen_bytes: &mut HashSet<usize>,
+    session_bytes: fn(&SessionInfo, &mut HashSet<usize>) -> usize,
+) -> usize {
+    let Some(surfaces) = app.kernel.slots.try_untracked(&FULLTEXT) else {
+        return 0;
+    };
+    let mut total = 0usize;
+    for which in [Surface::Palette, Surface::Home] {
+        if let Shown::Rows(rows) = surfaces.shown(which)
+            && !rows.is_empty()
+            && seen_bytes.insert(Arc::as_ptr(&rows).cast::<()>().addr())
+        {
+            total = total.saturating_add(rows.len().saturating_mul(size_of::<Row>()));
+            for row in rows.iter() {
+                total = total
+                    .saturating_add(row.session.capacity())
+                    .saturating_add(row.message.as_ref().map_or(0, String::capacity))
+                    .saturating_add(row.snippet.text.capacity())
+                    .saturating_add(
+                        row.snippet
+                            .marks
+                            .capacity()
+                            .saturating_mul(size_of::<std::ops::Range<usize>>()),
+                    )
+                    .saturating_add(
+                        row.fallback.as_ref().map_or(0, |s| session_bytes(s, seen_bytes)),
+                    );
+            }
+        }
+    }
+    total
+}
 
 impl FulltextHost for App {
     fn fulltext(&self) -> &Surfaces {

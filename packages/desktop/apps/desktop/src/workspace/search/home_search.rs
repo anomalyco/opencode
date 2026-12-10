@@ -3,6 +3,8 @@
 
 pub use opencode_feature_workspace_tools::home_search::*;
 
+use std::collections::HashSet;
+
 use opencode_kit::model::{Project, SessionInfo};
 use opencode_kit::servers::ServerKey;
 use rune::{El, Key, KeyEvent, Play, TextEdit, Tx, col};
@@ -13,6 +15,19 @@ use crate::stories::{Story, Trigger, replay, stage};
 use crate::{App, Route, Source};
 
 pub(crate) static HOME_SEARCH: opencode_kernel::Slot<HomeSearch> = opencode_kernel::Slot::new();
+
+/// Approximate heap bytes retained by [`HOME_SEARCH`], deduplicating shared session interner
+/// handles via `seen_bytes`.
+pub(crate) fn estimated_bytes(
+    app: &App,
+    seen_bytes: &mut HashSet<usize>,
+    session_bytes: fn(&SessionInfo, &mut HashSet<usize>) -> usize,
+) -> usize {
+    app.kernel
+        .slots
+        .try_untracked(&HOME_SEARCH)
+        .map_or(0, |hs| hs.estimated_bytes(seen_bytes, session_bytes))
+}
 
 impl HomeSearchHost for App {
     crate::kernel::impl_app_slot_methods!(HOME_SEARCH => get: home_search, mut: home_search_mut -> HomeSearch);

@@ -3,6 +3,7 @@
 pub use opencode_feature_mentions::*;
 
 use std::borrow::Cow;
+use std::collections::HashSet;
 
 use opencode_kernel::{Feature, KernelBuilder, Slot};
 use opencode_kit::client::{Request, Server};
@@ -15,6 +16,26 @@ use crate::{App, Route, Source};
 
 pub(crate) static MENTIONS: Slot<Mentions> = Slot::new();
 static SESSION_REFS: Slot<refs::Lookups> = Slot::new();
+
+/// Approximate heap bytes retained by [`MENTIONS`] and [`SESSION_REFS`], deduplicating shared
+/// session interner handles via `seen_bytes`.
+pub(crate) fn estimated_bytes(
+    app: &App,
+    seen_bytes: &mut HashSet<usize>,
+    session_bytes: fn(&SessionInfo, &mut HashSet<usize>) -> usize,
+) -> usize {
+    let mentions = app
+        .kernel
+        .slots
+        .try_untracked(&MENTIONS)
+        .map_or(0, |m| m.estimated_bytes(seen_bytes, session_bytes));
+    let refs = app
+        .kernel
+        .slots
+        .try_untracked(&SESSION_REFS)
+        .map_or(0, refs::Lookups::estimated_bytes);
+    mentions.saturating_add(refs)
+}
 
 impl MentionsHost for App {
     fn mentions(&self) -> &Mentions {

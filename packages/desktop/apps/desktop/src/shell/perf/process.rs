@@ -405,6 +405,12 @@ pub(super) fn latest_allocator() -> Option<AllocatorStats> {
     with_feed(|st| st.latest_allocator_for_history())
 }
 
+/// Returns the shared process-feed revision alongside allocator stats matching the latest
+/// retained OS sample, without starting collection.
+pub(super) fn latest_allocator_with_rev() -> (u64, Option<AllocatorStats>) {
+    with_feed(|st| (st.feed.revision(), st.latest_allocator_for_history()))
+}
+
 /// Ingests any newly completed OS sample while reading conditional `mimalloc` arena counters
 /// strictly outside the shared mutex so `subproc->heaps_lock` never nests under our lock.
 pub(super) fn ingest_outside_lock() {

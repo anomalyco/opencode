@@ -627,6 +627,16 @@ impl Restore {
     /// `Arc<str>` payloads, and `Quote::source` JSON values) and approximates private
     /// `rune::TextEdit` undo/redo step payloads at 64 B per step.
     pub fn estimated_bytes(&self) -> usize {
+        self.estimated_bytes_with(Parked::estimated_bytes)
+    }
+
+    /// Like [`Self::estimated_bytes`], deduplicating shared `Attachment::bytes` (`Arc<[u8]>`)
+    /// payloads inside `parked` drafts against `seen_bytes`.
+    pub fn estimated_bytes_dedup(&self, seen_bytes: &mut HashSet<usize>) -> usize {
+        self.estimated_bytes_with(|p| p.estimated_bytes_dedup(seen_bytes))
+    }
+
+    fn estimated_bytes_with(&self, mut parked_bytes: impl FnMut(&Parked) -> usize) -> usize {
         let mut total = self
             .copies
             .estimated_bytes()
@@ -658,7 +668,7 @@ impl Restore {
             total = total.saturating_add(k.capacity()).saturating_add(v.capacity());
         }
         for (k, p) in &self.parked {
-            total = total.saturating_add(k.capacity()).saturating_add(p.estimated_bytes());
+            total = total.saturating_add(k.capacity()).saturating_add(parked_bytes(p));
         }
         for (k, e) in &self.edits {
             let (undo, redo) = e.history_len();

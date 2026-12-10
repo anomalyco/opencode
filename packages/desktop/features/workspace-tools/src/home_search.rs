@@ -281,6 +281,24 @@ impl Search {
         &self.query
     }
 
+    pub(crate) fn estimated_bytes(
+        &self,
+        seen_bytes: &mut std::collections::HashSet<usize>,
+        session_bytes: fn(&SessionInfo, &mut std::collections::HashSet<usize>) -> usize,
+    ) -> usize {
+        let status_bytes = match &self.status {
+            Status::Idle => 0,
+            Status::LookingUp { id, .. } => id.capacity(),
+            Status::Found(session) => {
+                size_of::<SessionInfo>().saturating_add(session_bytes(session, seen_bytes))
+            }
+        };
+        self.scope
+            .capacity()
+            .saturating_add(self.query.capacity())
+            .saturating_add(status_bytes)
+    }
+
     /// What tells one status from another.
     fn mark(&self) -> (u8, Option<Attempt>, Option<String>) {
         match &self.status {
@@ -352,6 +370,39 @@ impl HomeSearch {
     /// The query changed: the first result lights (search-machine.ts:87).
     pub fn query_changed(&mut self) {
         self.active.clear();
+    }
+
+    /// Approximate heap bytes retained by Home's search state (`search`, `active`, `hovered`,
+    /// `hold`, `loaded`, `project_sessions`, and `remote_search`), deduplicating shared session
+    /// interner handles via `seen_bytes`.
+    pub fn estimated_bytes(
+        &self,
+        seen_bytes: &mut std::collections::HashSet<usize>,
+        session_bytes: fn(&SessionInfo, &mut std::collections::HashSet<usize>) -> usize,
+    ) -> usize {
+        let mut total = self
+            .search
+            .estimated_bytes(seen_bytes, session_bytes)
+            .saturating_add(self.hovered.as_ref().map_or(0, String::capacity))
+            .saturating_add(self.loaded.capacity().saturating_mul(size_of::<SessionInfo>()))
+            .saturating_add(self.project_sessions.estimated_bytes(seen_bytes, session_bytes))
+            .saturating_add(self.remote_search.estimated_bytes(seen_bytes, session_bytes));
+        if let Highlight::Chosen { key, .. } = &self.active {
+            total = total.saturating_add(key.capacity());
+        }
+        if let Some(at) = self.hold.at() {
+            total = total.saturating_add(
+                at.capacity()
+                    .saturating_mul(size_of::<String>() + size_of::<(usize, usize)>() + 1),
+            );
+            for key in at.keys() {
+                total = total.saturating_add(key.capacity());
+            }
+        }
+        for s in &self.loaded {
+            total = total.saturating_add(session_bytes(s, seen_bytes));
+        }
+        total
     }
 
     /// Drops any exact-id search match (or in-flight lookup) matching `ids`.

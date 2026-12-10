@@ -44,6 +44,18 @@ impl Lookups {
     pub fn clear(&mut self) {
         self.asked.get_mut().clear();
     }
+
+    /// Approximate heap bytes retained by the recorded session-lookup set.
+    pub fn estimated_bytes(&self) -> usize {
+        let Ok(asked) = self.asked.try_borrow() else {
+            return 0;
+        };
+        let mut total = asked.capacity().saturating_mul(size_of::<String>() + 1);
+        for id in asked.iter() {
+            total = total.saturating_add(id.capacity());
+        }
+        total
+    }
 }
 
 /// What session `id` is, as loaded or as the `@` search found it; one neither knows is

@@ -185,10 +185,12 @@ pub struct WindowPerf {
     right_region: RetainedRegion,
     /// Forces one full root rebuild on the next tick when a root-overlay toast was pushed.
     needs_root_rebuild: Cell<bool>,
-    /// Live host sub-spans sampled once per `pub_rev` for `RightFull` (zero per-frame busting).
+    /// Live host sub-spans cached per `win_rev` (or `pub_rev` when frozen) for `RightFull`.
     cached_spans: RefCell<panel::SpanCache>,
-    /// Live per-window residency snapshot cached once per `pub_rev` (zero per-frame busting).
+    /// Live per-window residency snapshot cached per `proc_rev` (`1 Hz`, or `pub_rev` during warmup/freeze).
     cached_residency: RefCell<residency::ResidencyCache>,
+    /// Live per-window allocator stats cached per shared process-feed revision `(feed_rev, stats)`.
+    cached_allocator: Cell<Option<(u64, Option<AllocatorStats>)>>,
     poll_clock: Cell<PerfPollClock>,
     budget_ms: f32,
 }
@@ -231,6 +233,7 @@ impl Default for WindowPerf {
             needs_root_rebuild: Cell::new(false),
             cached_spans: RefCell::new(panel::SpanCache::default()),
             cached_residency: RefCell::new(residency::ResidencyCache::default()),
+            cached_allocator: Cell::new(None),
             poll_clock: Cell::new(PerfPollClock::Unpolled),
             budget_ms,
         }
@@ -319,6 +322,7 @@ impl WindowPerf {
         self.cache_baseline = CacheBaseline::Unset;
         self.self_draw_filter.set(SelfDrawFilter::Normal);
         self.cached_residency.borrow_mut().clear();
+        self.cached_allocator.set(None);
         if clear_spans { self.cached_spans.borrow_mut().clear(); }
     }
 
@@ -629,6 +633,7 @@ pub fn apply_control(app: &mut App, control: Control, tx: &mut Tx) {
     if unfreeze {
         slot.cache_baseline = CacheBaseline::Synced { hits, renders };
         slot.cached_residency.borrow_mut().clear();
+        slot.cached_allocator.set(None);
     }
     if matches!(control, Control::Clear) {
         slot.cached_spans.borrow_mut().clear();

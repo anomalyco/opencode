@@ -86,32 +86,55 @@ pub(super) fn export_snapshot(
     }
 }
 
-/// Per-window cached residency snapshot refreshed strictly once per `pub_rev` so rapid drawn
-/// frames between 1 Hz scalar publishes never bust the panel's `rune::region_with` memo cache.
+/// Explicit cache-invalidation key for per-window live/frozen perf panel caches.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum CacheKey {
+    /// Warmup phase before the first 1 Hz process sample or initial residency snapshot lands
+    /// (tracks `pub_rev` so Frame-1 GPU residency populates immediately).
+    Warmup(u64),
+    /// Steady-state live capture keyed on the narrow producer revision (`proc_rev` for residency
+    /// gauges, `win_rev` for host sub-spans).
+    Live(u64),
+    /// Frozen capture keyed on `pub_rev` so entering freeze refreshes immediately from the
+    /// freeze-time snapshot.
+    Frozen(u64),
+}
+
+/// Per-window cached residency snapshot keyed on [`CacheKey`] so steady-state live frames refresh
+/// at `1 Hz` (`proc_rev`) without 4 Hz `WindowResidency` mutex snapshots or gauge digest churn,
+/// while warmup and freeze transitions update immediately.
 #[derive(Default)]
 pub(super) struct ResidencyCache {
-    pub_rev: u64,
-    populated: bool,
+    key: Option<CacheKey>,
     snapshot: Option<WindowResidency>,
 }
 
 impl ResidencyCache {
     pub(super) fn clear(&mut self) {
-        self.populated = false;
+        self.key = None;
         self.snapshot = None;
     }
 
     pub(super) fn refresh(
         &mut self,
         pub_rev: u64,
+        proc_rev: u64,
         app: &App,
         frozen: Option<WindowResidency>,
         is_frozen: bool,
     ) -> Option<WindowResidency> {
-        if !self.populated || self.pub_rev != pub_rev {
+        let wants_warmup = !is_frozen
+            && (proc_rev == 0 || (cfg!(not(target_arch = "wasm32")) && self.snapshot.is_none()));
+        let next_key = if is_frozen {
+            CacheKey::Frozen(pub_rev)
+        } else if wants_warmup {
+            CacheKey::Warmup(pub_rev)
+        } else {
+            CacheKey::Live(proc_rev)
+        };
+        if self.key != Some(next_key) {
             self.snapshot = export_snapshot(app, frozen, is_frozen);
-            self.pub_rev = pub_rev;
-            self.populated = true;
+            self.key = Some(next_key);
         }
         self.snapshot
     }

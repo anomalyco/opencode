@@ -278,7 +278,11 @@ fn prepare_capture(app: &App) -> Result<(ExportResetGuard, String, ExportBundle)
     // stay frozen). No frame draws synchronously inside `prepare_capture`, so `memory.residency`
     // attaches the freeze-time snapshot or the window host's latest published snapshot, keeping
     // logical GPU bytes strictly separate from `heapLive`.
-    let mut report = breakdown::collect(app, now);
+    let has_rune_rewind = capture
+        .memory_breakdown()
+        .iter()
+        .any(|&(name, bytes)| name == "rune.runtime.rewind" && bytes > 0);
+    let mut report = breakdown::collect(app, now, has_rune_rewind);
     report.diagnostics.pose_scroll = slot.pose_telemetry.snapshot(slot.state.is_frozen());
     report.diagnostics.timeline_veto = slot.timeline_veto.snapshot(slot.state.is_frozen());
     let capture = capture.with_memory_breakdown(report.rows);

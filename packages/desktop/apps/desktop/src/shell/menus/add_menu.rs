@@ -175,6 +175,19 @@ impl AddMenu {
         let next = to.and_then(|k| self.parked.remove(k)).unwrap_or_default();
         mode::step(&mut self.mode, Event::Synced(next));
     }
+
+    /// Approximate heap bytes retained by parked draft shell modes (`Slash`'s internal command
+    /// slots and projection buffers live inside `features/composer-input`).
+    pub(crate) fn estimated_bytes(&self) -> usize {
+        let mut total = self
+            .parked
+            .capacity()
+            .saturating_mul(size_of::<String>() + size_of::<Mode>() + 1);
+        for key in self.parked.keys() {
+            total = total.saturating_add(key.capacity());
+        }
+        total
+    }
 }
 
 impl App {
