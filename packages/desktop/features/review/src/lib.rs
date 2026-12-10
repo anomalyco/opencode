@@ -135,8 +135,8 @@ impl Default for SessionReview {
 
 fn drop_review_parts_off_ui(
     diffs: DiffDocState,
-    meta: Vec<ReviewFileMeta>,
-    listed: Vec<String>,
+    meta: SharedSlice<ReviewFileMeta>,
+    listed: SharedSlice<String>,
     tree: TreeModel<FileNode<ReviewFileMeta>>,
     folders: HashMap<String, folders::Listing>,
     narrow: mobile::NarrowReview,
