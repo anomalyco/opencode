@@ -599,3 +599,78 @@ it.effect("forwards configured baseURL and headers for built-in voice providers"
     ])
   }),
 )
+
+it.effect("does not let a local OpenAI key shadow OpenCode Console realtime models", () =>
+  Effect.gen(function* () {
+    const requests: HttpClientRequest.HttpClientRequest[] = []
+    const consoleLive: Model.Info = {
+      ...Model.Info.default(Provider.ID.make("opencode"), Model.ID.make("gpt-live-1.1")),
+      type: "realtime",
+      name: "Console GPT-Live 1.1",
+      realtime: { protocol: "openai-live", transports: ["webrtc"] },
+      settings: { baseURL: "https://live.console.example/v1" },
+    }
+    const connections = {
+      openai: [credential("active", "key")],
+      opencode: [credential("console", "oauth")],
+    }
+    const layer = Voice.layer.pipe(
+      Layer.provide(
+        Layer.mergeAll(
+          modelsDev,
+          mockModels([...onModels, consoleLive]),
+          mockIntegration((id) => connections[id as keyof typeof connections] ?? [], resolveCredential),
+          Layer.effect(AIHttpClient, Effect.service(HttpClient.HttpClient)).pipe(
+            Layer.provide(
+              Layer.succeed(
+                HttpClient.HttpClient,
+                HttpClient.make((req: HttpClientRequest.HttpClientRequest) =>
+                  Effect.sync(() => {
+                    requests.push(req)
+                    return HttpClientResponse.fromWeb(req, Response.json({ transport: { sdp: "v=0\r\no=answer\r\n" } }))
+                  }),
+                ),
+              ),
+            ),
+          ),
+        ),
+      ),
+    )
+
+    const listed = yield* Effect.flatMap(Voice.Service, (voice) => voice.models()).pipe(Effect.provide(layer))
+    expect(listed.default).toBe("opencode/gpt-live-1.1")
+    expect(
+      listed.models
+        .filter((item) => item.engine === "openai-live")
+        .map((item) => [item.model, item.provider, item.available]),
+    ).toEqual([
+      ["opencode/gpt-live-1.1", "opencode", true],
+      ["gpt-live-1.1", "openai", true],
+      ["gpt-live-1", "openai", true],
+      ["opencode/gpt-live-1", "opencode", true],
+    ])
+
+    // Console's configured realtime model connects using Console OAuth and org header even when OpenAI key is set.
+    yield* Effect.flatMap(Voice.Service, (voice) =>
+      voice.session({ model: "opencode/gpt-live-1.1", transport: { type: "webrtc", sdp: "v=0" } }),
+    ).pipe(Effect.provide(layer))
+    // Console's models.dev hosted model is also directly reachable alongside OpenAI's bare model.
+    yield* Effect.flatMap(Voice.Service, (voice) =>
+      voice.session({ model: "opencode/gpt-live-1", transport: { type: "webrtc", sdp: "v=0" } }),
+    ).pipe(Effect.provide(layer))
+    yield* Effect.flatMap(Voice.Service, (voice) =>
+      voice.session({ model: "gpt-live-1", transport: { type: "webrtc", sdp: "v=0" } }),
+    ).pipe(Effect.provide(layer))
+    expect(
+      requests.map((req): (string | undefined)[] => [
+        req.url,
+        req.headers.authorization,
+        req.headers["x-opencode-org-id"],
+      ]),
+    ).toEqual([
+      ["https://live.console.example/v1/live/sessions", "Bearer console-access", "wrk_console"],
+      ["https://opencode.ai/inference/openai/v1/live/sessions", "Bearer console-access", "wrk_console"],
+      ["https://api.openai.com/v1/live/sessions", "Bearer sk-active", undefined],
+    ])
+  }),
+)
