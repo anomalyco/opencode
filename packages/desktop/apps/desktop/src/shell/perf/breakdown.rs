@@ -85,6 +85,7 @@ pub(super) fn collect(app: &App) -> Vec<(&'static str, u64)> {
         push("app.files.docs", docs);
         push("app.files.images", images);
         push("app.files.paths", paths);
+        push("app.files.markdown", crate::files::markdown::estimated_bytes(files));
     }
 
     if let Some(review) = app.kernel.slots.try_untracked(&crate::review::REVIEW) {
