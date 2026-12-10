@@ -215,7 +215,7 @@ describe("MCP tools", () => {
 
   it.live("list and read resources and events through Code Mode", () =>
     Effect.gen(function* () {
-      const { tools, run, asked, place, permission } = yield* setup
+      const { tools, call, run, asked, place, permission } = yield* setup
       yield* registerToolPlugin(McpResourceTools.Plugin).pipe(
         Effect.provideService(Tool.Service, tools),
         Effect.provideService(Mcp.Service, place.mcp),
@@ -240,6 +240,12 @@ describe("MCP tools", () => {
         { type: "file", uri: "data:image/png;base64,aGVsbG8=", mime: "image/png" },
       ])
       expect(asked.at(-1)).toMatchObject({ action: "opencode_read_mcp_resource", resources: ["fixture:docs://readme"] })
+      // Called directly, the model reads only `content`, so the text parts come along with the image.
+      expect((yield* call("opencode_read_mcp_resource", { server: "fixture", uri: README.uri })).content).toEqual([
+        text("[Resource docs://readme]\nhello"),
+        text("[Resource docs://logo (image/png)]"),
+        { type: "file", uri: "data:image/png;base64,aGVsbG8=", mime: "image/png" },
+      ])
       const missing = yield* run(
         'return await tools.opencode.read_mcp_resource({ server: "missing", uri: "docs://readme" })',
       )

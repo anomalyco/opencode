@@ -81,16 +81,24 @@ export const Plugin = {
                 return yield* new ToolFailure({
                   message: `MCP server "${input.server}" is not connected or does not expose resources`,
                 })
+              const content = resource.contents.flatMap((part) => {
+                if (part.type === "text")
+                  return [{ type: "text" as const, text: `[Resource ${part.uri}]\n${part.text}` }]
+                if (part.mimeType === undefined) return []
+                const mime = Mime.essence(part.mimeType)
+                return ReadToolFileSystem.MEDIA_MIMES.has(mime)
+                  ? [
+                      { type: "text" as const, text: `[Resource ${part.uri} (${mime})]` },
+                      { type: "file" as const, uri: `data:${mime};base64,${part.blob}`, mime },
+                    ]
+                  : []
+              })
               return {
                 // A part's `_meta` is for MCP App hosts, such as a view's CSP, not for the model.
                 output: { ...resource, contents: resource.contents.map(({ _meta: _, ...part }) => part) },
-                content: resource.contents.flatMap((part) => {
-                  if (part.type !== "blob" || part.mimeType === undefined) return []
-                  const mime = Mime.essence(part.mimeType)
-                  return ReadToolFileSystem.MEDIA_MIMES.has(mime)
-                    ? [{ type: "file" as const, uri: `data:${mime};base64,${part.blob}`, mime }]
-                    : []
-                }),
+                // Without media the model reads the stringified output; with it, it reads only `content`, so the text
+                // parts have to come along.
+                content: content.some((part) => part.type === "file") ? content : [],
               }
             }).pipe(
               Effect.mapError((error) =>
