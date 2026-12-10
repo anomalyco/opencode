@@ -15,8 +15,8 @@ use serde_json::{Value, json};
 
 use super::manifest::{extension_id_from_target_url, extension_id_from_url};
 use super::{
-    AttachGateEffect, AttachGateEvent, AttachedSession, ExecutionContextMeta, ExpectedTarget,
-    ExtEffect, ExtensionHost, SessionKind, ShimState, shim_source,
+    AttachedSession, ExecutionContextMeta, ExpectedTarget, ExtEffect, ExtensionHost, SessionKind,
+    shim_source,
 };
 
 const MAX_METRIC_SAMPLES: usize = 256;

@@ -1,6 +1,6 @@
 # Written by scripts/guardrails/engine-revision.mjs --write: the engine's inputs at this ENGINE_REVISION.
 # Inputs: apps/browser-engine, crates/browser-policy, crates/browser-extensions/src/icon.rs, crates/browser-extensions/src/integrity.rs, crates/browser-extensions/src/manifest.rs, crates/browser-pane/src/device.rs
-# same-revision: perf(browser-engine,browser-extensions): single-syscall filesystem I/O in downloads and extension integrity with identical observable behavior
+# same-revision: fix(browser-engine): remove duplicate AttachGateEffect/AttachGateEvent/ShimState imports in extensions/cdp/mod.rs so ENGINE_REVISION 45 compiles
 revision 45
 0a006ceedcb72b86a2aa4d7497ff9a21fddfd428 apps/browser-engine/Cargo.lock
 931b2a947cc75a343a0577a9e903596a6c147ee0 apps/browser-engine/Cargo.toml
@@ -48,7 +48,7 @@ bd5d0d1ad07e484a066198278ec24d8bdaf6d40b apps/browser-engine/src/engine/picks.rs
 1604a21152716638b4244818eb53a88593f2025d apps/browser-engine/src/engine/profile_cookies.rs
 22fc50b715114f1debd374d59e68b26925e94401 apps/browser-engine/src/engine/sign_in_gate.rs
 30a5fec09db01a0f2de5ad4d86da1472d592ae41 apps/browser-engine/src/extensions/cdp/bindings.rs
-49baedaeb1f44e899b1e21501e809b2ec8858c47 apps/browser-engine/src/extensions/cdp/mod.rs
+6b1109b641d99e2c013aa5320f5f2028e9c80454 apps/browser-engine/src/extensions/cdp/mod.rs
 95f2a74d7545d3cf15f5288cbd8637cd4df96384 apps/browser-engine/src/extensions/cdp/replies.rs
 7fb08a988f464e95030a07b6e560a05f74cd6edc apps/browser-engine/src/extensions/context_menus.rs
 cbee06e3b0331fe86af42e7ba90b4633a840db08 apps/browser-engine/src/extensions/integrity.rs
