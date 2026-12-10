@@ -9,107 +9,44 @@ const DEFAULT_INTERVAL_SECS: u64 = 30;
 const MAX_INTERVAL_SECS: u64 = 86_400;
 const KIB: f64 = 1024.0;
 
-struct Counters {
-    tx_count: AtomicU64,
-    tx_noop_count: AtomicU64,
-    commit_soon_count: AtomicU64,
-    durable_tx_count: AtomicU64,
-    wal_sync_count: AtomicU64,
-    passive_ckpt_count: AtomicU64,
-    truncate_ckpt_count: AtomicU64,
-    boot_rebuild_count: AtomicU64,
-    boot_rebuild_bytes: AtomicU64,
-    search_tx_count: AtomicU64,
-    wal_bytes_est: AtomicU64,
-    journal_writes: AtomicU64,
-    journal_bytes: AtomicU64,
-    state_rows: AtomicU64,
-    state_bytes: AtomicU64,
-    doc_rows: AtomicU64,
-    doc_bytes: AtomicU64,
-    draft_rev_rows: AtomicU64,
-    blob_rows: AtomicU64,
-    blob_bytes: AtomicU64,
-    window_rows: AtomicU64,
-    window_bytes: AtomicU64,
-    outbox_rows: AtomicU64,
-    outbox_bytes: AtomicU64,
-    preview_rows: AtomicU64,
-    preview_bytes: AtomicU64,
-    cache_rows: AtomicU64,
-    cache_bytes: AtomicU64,
-    cache_copy_bytes: AtomicU64,
+/// Declares the relaxed atomic `Counters`, their plain `Snapshot`, and per-field `delta` from one
+/// field list, so every counter is loaded, snapshotted, and diffed identically.
+macro_rules! counters {
+    ($($f:ident),+ $(,)?) => {
+        struct Counters {
+            $($f: AtomicU64,)+
+        }
+
+        impl Counters {
+            const fn new() -> Self {
+                Self { $($f: AtomicU64::new(0),)+ }
+            }
+
+            fn snapshot(&self) -> Snapshot {
+                Snapshot { $($f: self.$f.load(Ordering::Relaxed),)+ }
+            }
+        }
+
+        #[derive(Clone, Copy, Default)]
+        struct Snapshot {
+            $($f: u64,)+
+        }
+
+        impl Snapshot {
+            fn delta(self, prev: Self) -> Self {
+                Self { $($f: self.$f.saturating_sub(prev.$f),)+ }
+            }
+        }
+    };
 }
 
-impl Counters {
-    const fn new() -> Self {
-        Self {
-            tx_count: AtomicU64::new(0),
-            tx_noop_count: AtomicU64::new(0),
-            commit_soon_count: AtomicU64::new(0),
-            durable_tx_count: AtomicU64::new(0),
-            wal_sync_count: AtomicU64::new(0),
-            passive_ckpt_count: AtomicU64::new(0),
-            truncate_ckpt_count: AtomicU64::new(0),
-            boot_rebuild_count: AtomicU64::new(0),
-            boot_rebuild_bytes: AtomicU64::new(0),
-            search_tx_count: AtomicU64::new(0),
-            wal_bytes_est: AtomicU64::new(0),
-            journal_writes: AtomicU64::new(0),
-            journal_bytes: AtomicU64::new(0),
-            state_rows: AtomicU64::new(0),
-            state_bytes: AtomicU64::new(0),
-            doc_rows: AtomicU64::new(0),
-            doc_bytes: AtomicU64::new(0),
-            draft_rev_rows: AtomicU64::new(0),
-            blob_rows: AtomicU64::new(0),
-            blob_bytes: AtomicU64::new(0),
-            window_rows: AtomicU64::new(0),
-            window_bytes: AtomicU64::new(0),
-            outbox_rows: AtomicU64::new(0),
-            outbox_bytes: AtomicU64::new(0),
-            preview_rows: AtomicU64::new(0),
-            preview_bytes: AtomicU64::new(0),
-            cache_rows: AtomicU64::new(0),
-            cache_bytes: AtomicU64::new(0),
-            cache_copy_bytes: AtomicU64::new(0),
-        }
-    }
-
-    fn snapshot(&self) -> Snapshot {
-        let g = |a: &AtomicU64| a.load(Ordering::Relaxed);
-        Snapshot {
-            tx_count: g(&self.tx_count),
-            tx_noop_count: g(&self.tx_noop_count),
-            commit_soon_count: g(&self.commit_soon_count),
-            durable_tx_count: g(&self.durable_tx_count),
-            wal_sync_count: g(&self.wal_sync_count),
-            passive_ckpt_count: g(&self.passive_ckpt_count),
-            truncate_ckpt_count: g(&self.truncate_ckpt_count),
-            boot_rebuild_count: g(&self.boot_rebuild_count),
-            boot_rebuild_bytes: g(&self.boot_rebuild_bytes),
-            search_tx_count: g(&self.search_tx_count),
-            wal_bytes_est: g(&self.wal_bytes_est),
-            journal_writes: g(&self.journal_writes),
-            journal_bytes: g(&self.journal_bytes),
-            state_rows: g(&self.state_rows),
-            state_bytes: g(&self.state_bytes),
-            doc_rows: g(&self.doc_rows),
-            doc_bytes: g(&self.doc_bytes),
-            draft_rev_rows: g(&self.draft_rev_rows),
-            blob_rows: g(&self.blob_rows),
-            blob_bytes: g(&self.blob_bytes),
-            window_rows: g(&self.window_rows),
-            window_bytes: g(&self.window_bytes),
-            outbox_rows: g(&self.outbox_rows),
-            outbox_bytes: g(&self.outbox_bytes),
-            preview_rows: g(&self.preview_rows),
-            preview_bytes: g(&self.preview_bytes),
-            cache_rows: g(&self.cache_rows),
-            cache_bytes: g(&self.cache_bytes),
-            cache_copy_bytes: g(&self.cache_copy_bytes),
-        }
-    }
+counters! {
+    tx_count, tx_noop_count, commit_soon_count, durable_tx_count, wal_sync_count,
+    passive_ckpt_count, truncate_ckpt_count, boot_rebuild_count, boot_rebuild_bytes,
+    search_tx_count, wal_bytes_est, journal_writes, journal_bytes, state_rows, state_bytes,
+    doc_rows, doc_bytes, draft_rev_rows, blob_rows, blob_bytes, window_rows, window_bytes,
+    outbox_rows, outbox_bytes, preview_rows, preview_bytes, cache_rows, cache_bytes,
+    cache_copy_bytes,
 }
 
 static STATS: Counters = Counters::new();
@@ -232,74 +169,7 @@ pub(super) fn record_cache(key: &str, bytes: usize) {
     }
 }
 
-#[derive(Clone, Copy, Default)]
-struct Snapshot {
-    tx_count: u64,
-    tx_noop_count: u64,
-    commit_soon_count: u64,
-    durable_tx_count: u64,
-    wal_sync_count: u64,
-    passive_ckpt_count: u64,
-    truncate_ckpt_count: u64,
-    boot_rebuild_count: u64,
-    boot_rebuild_bytes: u64,
-    search_tx_count: u64,
-    wal_bytes_est: u64,
-    journal_writes: u64,
-    journal_bytes: u64,
-    state_rows: u64,
-    state_bytes: u64,
-    doc_rows: u64,
-    doc_bytes: u64,
-    draft_rev_rows: u64,
-    blob_rows: u64,
-    blob_bytes: u64,
-    window_rows: u64,
-    window_bytes: u64,
-    outbox_rows: u64,
-    outbox_bytes: u64,
-    preview_rows: u64,
-    preview_bytes: u64,
-    cache_rows: u64,
-    cache_bytes: u64,
-    cache_copy_bytes: u64,
-}
-
 impl Snapshot {
-    fn delta(self, prev: Self) -> Self {
-        Self {
-            tx_count: self.tx_count.saturating_sub(prev.tx_count),
-            tx_noop_count: self.tx_noop_count.saturating_sub(prev.tx_noop_count),
-            commit_soon_count: self.commit_soon_count.saturating_sub(prev.commit_soon_count),
-            durable_tx_count: self.durable_tx_count.saturating_sub(prev.durable_tx_count),
-            wal_sync_count: self.wal_sync_count.saturating_sub(prev.wal_sync_count),
-            passive_ckpt_count: self.passive_ckpt_count.saturating_sub(prev.passive_ckpt_count),
-            truncate_ckpt_count: self.truncate_ckpt_count.saturating_sub(prev.truncate_ckpt_count),
-            boot_rebuild_count: self.boot_rebuild_count.saturating_sub(prev.boot_rebuild_count),
-            boot_rebuild_bytes: self.boot_rebuild_bytes.saturating_sub(prev.boot_rebuild_bytes),
-            search_tx_count: self.search_tx_count.saturating_sub(prev.search_tx_count),
-            wal_bytes_est: self.wal_bytes_est.saturating_sub(prev.wal_bytes_est),
-            journal_writes: self.journal_writes.saturating_sub(prev.journal_writes),
-            journal_bytes: self.journal_bytes.saturating_sub(prev.journal_bytes),
-            state_rows: self.state_rows.saturating_sub(prev.state_rows),
-            state_bytes: self.state_bytes.saturating_sub(prev.state_bytes),
-            doc_rows: self.doc_rows.saturating_sub(prev.doc_rows),
-            doc_bytes: self.doc_bytes.saturating_sub(prev.doc_bytes),
-            draft_rev_rows: self.draft_rev_rows.saturating_sub(prev.draft_rev_rows),
-            blob_rows: self.blob_rows.saturating_sub(prev.blob_rows),
-            blob_bytes: self.blob_bytes.saturating_sub(prev.blob_bytes),
-            window_rows: self.window_rows.saturating_sub(prev.window_rows),
-            window_bytes: self.window_bytes.saturating_sub(prev.window_bytes),
-            outbox_rows: self.outbox_rows.saturating_sub(prev.outbox_rows),
-            outbox_bytes: self.outbox_bytes.saturating_sub(prev.outbox_bytes),
-            preview_rows: self.preview_rows.saturating_sub(prev.preview_rows),
-            preview_bytes: self.preview_bytes.saturating_sub(prev.preview_bytes),
-            cache_rows: self.cache_rows.saturating_sub(prev.cache_rows),
-            cache_bytes: self.cache_bytes.saturating_sub(prev.cache_bytes),
-            cache_copy_bytes: self.cache_copy_bytes.saturating_sub(prev.cache_copy_bytes),
-        }
-    }
-
     fn is_idle(self) -> bool {
         self.tx_count == 0
             && self.tx_noop_count == 0
@@ -428,31 +298,37 @@ fn emit(tag: &str, dt: f64, d: Snapshot, wal_bytes: u64, io: OsIo) {
     let logical = d.logical_bytes() as f64 / KIB;
     let rate = logical / dt;
     let kib = |b: u64| b as f64 / KIB;
-    match io.physical {
-        Some(phys) => eprintln!(
-            "opencode-storage: {tag} dt={dt:.1}s tx={}(noop={}) soon={} full={} sync={} ckpt={}p/{}t wal={:.1}KiB(+{:.1}KiB) boot={}({:.1}KiB) search_fts={} mmap={}({:.1}KiB) logical={logical:.1}KiB({rate:.2}KiB/s) [state={}:{:.1} doc={}:{:.1} rev={} blob={}:{:.1} win={}:{:.1} outbox={}:{:.1} prev={}:{:.1} cache={}:{:.1}(copy={:.1})] os_log={:.1}KiB({:.2}KiB/s) os_phys={:.1}KiB({:.2}KiB/s)",
-            d.tx_count, d.tx_noop_count, d.commit_soon_count, d.durable_tx_count, d.wal_sync_count,
-            d.passive_ckpt_count, d.truncate_ckpt_count, kib(wal_bytes), kib(d.wal_bytes_est),
-            d.boot_rebuild_count, kib(d.boot_rebuild_bytes), d.search_tx_count,
-            d.journal_writes, kib(d.journal_bytes),
-            d.state_rows, kib(d.state_bytes), d.doc_rows, kib(d.doc_bytes), d.draft_rev_rows,
-            d.blob_rows, kib(d.blob_bytes), d.window_rows, kib(d.window_bytes),
-            d.outbox_rows, kib(d.outbox_bytes), d.preview_rows, kib(d.preview_bytes),
-            d.cache_rows, kib(d.cache_bytes), kib(d.cache_copy_bytes),
-            kib(io.logical), kib(io.logical) / dt, kib(phys), kib(phys) / dt,
-        ),
-        None => eprintln!(
-            "opencode-storage: {tag} dt={dt:.1}s tx={}(noop={}) soon={} full={} sync={} ckpt={}p/{}t wal={:.1}KiB(+{:.1}KiB) boot={}({:.1}KiB) search_fts={} mmap={}({:.1}KiB) logical={logical:.1}KiB({rate:.2}KiB/s) [state={}:{:.1} doc={}:{:.1} rev={} blob={}:{:.1} win={}:{:.1} outbox={}:{:.1} prev={}:{:.1} cache={}:{:.1}(copy={:.1})] os_write={:.1}KiB({:.2}KiB/s)",
-            d.tx_count, d.tx_noop_count, d.commit_soon_count, d.durable_tx_count, d.wal_sync_count,
-            d.passive_ckpt_count, d.truncate_ckpt_count, kib(wal_bytes), kib(d.wal_bytes_est),
-            d.boot_rebuild_count, kib(d.boot_rebuild_bytes), d.search_tx_count,
-            d.journal_writes, kib(d.journal_bytes),
-            d.state_rows, kib(d.state_bytes), d.doc_rows, kib(d.doc_bytes), d.draft_rev_rows,
-            d.blob_rows, kib(d.blob_bytes), d.window_rows, kib(d.window_bytes),
-            d.outbox_rows, kib(d.outbox_bytes), d.preview_rows, kib(d.preview_bytes),
-            d.cache_rows, kib(d.cache_bytes), kib(d.cache_copy_bytes),
-            kib(io.logical), kib(io.logical) / dt,
-        ),
+    let os = OsTail { io, dt };
+    eprintln!(
+        "opencode-storage: {tag} dt={dt:.1}s tx={}(noop={}) soon={} full={} sync={} ckpt={}p/{}t wal={:.1}KiB(+{:.1}KiB) boot={}({:.1}KiB) search_fts={} mmap={}({:.1}KiB) logical={logical:.1}KiB({rate:.2}KiB/s) [state={}:{:.1} doc={}:{:.1} rev={} blob={}:{:.1} win={}:{:.1} outbox={}:{:.1} prev={}:{:.1} cache={}:{:.1}(copy={:.1})] {os}",
+        d.tx_count, d.tx_noop_count, d.commit_soon_count, d.durable_tx_count, d.wal_sync_count,
+        d.passive_ckpt_count, d.truncate_ckpt_count, kib(wal_bytes), kib(d.wal_bytes_est),
+        d.boot_rebuild_count, kib(d.boot_rebuild_bytes), d.search_tx_count,
+        d.journal_writes, kib(d.journal_bytes),
+        d.state_rows, kib(d.state_bytes), d.doc_rows, kib(d.doc_bytes), d.draft_rev_rows,
+        d.blob_rows, kib(d.blob_bytes), d.window_rows, kib(d.window_bytes),
+        d.outbox_rows, kib(d.outbox_bytes), d.preview_rows, kib(d.preview_bytes),
+        d.cache_rows, kib(d.cache_bytes), kib(d.cache_copy_bytes),
+    );
+}
+
+/// The OS write counters' tail of a trace line: logical and physical bytes where the OS reports
+/// both, else the logical bytes written.
+struct OsTail {
+    io: OsIo,
+    dt: f64,
+}
+
+impl std::fmt::Display for OsTail {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let (logical, dt) = (self.io.logical as f64 / KIB, self.dt);
+        match self.io.physical {
+            Some(phys) => {
+                let phys = phys as f64 / KIB;
+                write!(f, "os_log={logical:.1}KiB({:.2}KiB/s) os_phys={phys:.1}KiB({:.2}KiB/s)", logical / dt, phys / dt)
+            }
+            None => write!(f, "os_write={logical:.1}KiB({:.2}KiB/s)", logical / dt),
+        }
     }
 }
 

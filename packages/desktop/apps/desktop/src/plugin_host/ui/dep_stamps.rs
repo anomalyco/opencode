@@ -64,142 +64,38 @@ fn resolve() -> bool {
     on
 }
 
-/// Static names of every `cx::Dep` variant, indexed by [`kind`].
-const KIND_NAMES: [&str; 64] = [
-    "Session",
-    "Routed",
-    "Sessions",
-    "Model",
-    "Models",
-    "Resource",
-    "Store",
-    "MemoryStore",
-    "Editor",
-    "Popover",
-    "Flyout",
-    "Dialog",
-    "AnyDialog",
-    "Panel",
-    "SideWidth",
-    "StoredPanels",
-    "LayoutScroll",
-    "SplitPane",
-    "Narrow",
-    "Locale",
-    "ReducedMotion",
-    "HostWindowCount",
-    "Tooltip",
-    "Server",
-    "Servers",
-    "Contract",
-    "Dev",
-    "Console",
-    "Perf",
-    "Diff",
-    "DiffMode",
-    "DiffTotals",
-    "DiffTree",
-    "DiffMeta",
-    "NarrowReview",
-    "Files",
-    "FilesMissing",
-    "FilesTree",
-    "FilesDoc",
-    "Terminals",
-    "TerminalScreen",
-    "Sidebar",
-    "Plugin",
-    "Office",
-    "Updater",
-    "Browser",
-    "EmbedEngine",
-    "Embed",
-    "AuxWindow",
-    "AuxWindows",
-    "Image",
-    "Video",
-    "VideoHandle",
-    "VideoControls",
-    "Composer",
-    "ComposerText",
-    "Tabs",
-    "PeerSessions",
-    "AllSessions",
-    "TimelineTurns",
-    "TimelineActive",
-    "ComposerFocus",
-    "Comments",
-    "CustomDiff",
-];
+/// Declares [`KIND_NAMES`] and [`kind`] from one `cx::Dep` variant list, so the name table and
+/// the exhaustive index match stay in the same order (`Kind`'s discriminants are the indices).
+macro_rules! dep_kinds {
+    ($($v:ident $(($rest:tt))?),+ $(,)?) => {
+        #[repr(u8)]
+        enum Kind {
+            $($v,)+
+        }
 
-/// The dep's variant index into [`KIND_NAMES`]. Exhaustive so a new `Dep` gets a name.
-fn kind(dep: &Dep) -> u8 {
-    match dep {
-        Dep::Session(..) => 0,
-        Dep::Routed => 1,
-        Dep::Sessions => 2,
-        Dep::Model(..) => 3,
-        Dep::Models => 4,
-        Dep::Resource(..) => 5,
-        Dep::Store(..) => 6,
-        Dep::MemoryStore(..) => 7,
-        Dep::Editor(..) => 8,
-        Dep::Popover(..) => 9,
-        Dep::Flyout(..) => 10,
-        Dep::Dialog(..) => 11,
-        Dep::AnyDialog => 12,
-        Dep::Panel(..) => 13,
-        Dep::SideWidth => 14,
-        Dep::StoredPanels(..) => 15,
-        Dep::LayoutScroll(..) => 16,
-        Dep::SplitPane(..) => 17,
-        Dep::Narrow => 18,
-        Dep::Locale => 19,
-        Dep::ReducedMotion => 20,
-        Dep::HostWindowCount => 21,
-        Dep::Tooltip(..) => 22,
-        Dep::Server => 23,
-        Dep::Servers => 24,
-        Dep::Contract(..) => 25,
-        Dep::Dev(..) => 26,
-        Dep::Console => 27,
-        Dep::Perf => 28,
-        Dep::Diff(..) => 29,
-        Dep::DiffMode => 30,
-        Dep::DiffTotals(..) => 31,
-        Dep::DiffTree(..) => 32,
-        Dep::DiffMeta(..) => 33,
-        Dep::NarrowReview(..) => 34,
-        Dep::Files(..) => 35,
-        Dep::FilesMissing(..) => 36,
-        Dep::FilesTree(..) => 37,
-        Dep::FilesDoc(..) => 38,
-        Dep::Terminals(..) => 39,
-        Dep::TerminalScreen(..) => 40,
-        Dep::Sidebar => 41,
-        Dep::Plugin(..) => 42,
-        Dep::Office(..) => 43,
-        Dep::Updater => 44,
-        Dep::Browser => 45,
-        Dep::EmbedEngine => 46,
-        Dep::Embed(..) => 47,
-        Dep::AuxWindow(..) => 48,
-        Dep::AuxWindows(..) => 49,
-        Dep::Image(..) => 50,
-        Dep::Video(..) => 51,
-        Dep::VideoHandle(..) => 52,
-        Dep::VideoControls(..) => 53,
-        Dep::Composer => 54,
-        Dep::ComposerText => 55,
-        Dep::Tabs => 56,
-        Dep::PeerSessions(..) => 57,
-        Dep::AllSessions => 58,
-        Dep::TimelineTurns(..) => 59,
-        Dep::TimelineActive => 60,
-        Dep::ComposerFocus => 61,
-        Dep::Comments(..) => 62,
-        Dep::CustomDiff(..) => 63,
-    }
+        /// Static names of every `cx::Dep` variant, indexed by [`kind`].
+        const KIND_NAMES: &[&str] = &[$(stringify!($v)),+];
+
+        /// The dep's variant index into [`KIND_NAMES`]. Exhaustive so a new `Dep` gets a name.
+        fn kind(dep: &Dep) -> u8 {
+            match dep {
+                $(Dep::$v $(($rest))? => Kind::$v as u8,)+
+            }
+        }
+    };
+}
+
+dep_kinds! {
+    Session(..), Routed, Sessions, Model(..), Models, Resource(..), Store(..), MemoryStore(..),
+    Editor(..), Popover(..), Flyout(..), Dialog(..), AnyDialog, Panel(..), SideWidth,
+    StoredPanels(..), LayoutScroll(..), SplitPane(..), Narrow, Locale, ReducedMotion,
+    HostWindowCount, Tooltip(..), Server, Servers, Contract(..), Dev(..), Console, Perf, Diff(..),
+    DiffMode, DiffTotals(..), DiffTree(..), DiffMeta(..), NarrowReview(..), Files(..),
+    FilesMissing(..), FilesTree(..), FilesDoc(..), Terminals(..), TerminalScreen(..), Sidebar,
+    Plugin(..), Office(..), Updater, Browser, EmbedEngine, Embed(..), AuxWindow(..), AuxWindows(..),
+    Image(..), Video(..), VideoHandle(..), VideoControls(..), Composer, ComposerText, Tabs,
+    PeerSessions(..), AllSessions, TimelineTurns(..), TimelineActive, ComposerFocus, Comments(..),
+    CustomDiff(..),
 }
 
 static SITE_LOCS: [OnceLock<&'static Location<'static>>; SITES] =

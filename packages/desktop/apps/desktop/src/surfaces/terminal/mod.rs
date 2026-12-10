@@ -329,130 +329,63 @@ impl TerminalSurfaceHost for App {
 
 }
 
+/// Expands `App` methods forwarding 1:1 to this feature's free `$name(self, ...)` functions.
+macro_rules! forward_to_feature {
+    (@fn ($($sig:tt)*) ($call:expr) -> $ret:ty) => { $($sig)* -> $ret { $call } };
+    (@fn ($($sig:tt)*) ($call:expr)) => { $($sig)* { $call; } };
+    () => {};
+    ($(#[$m:meta])* $vis:vis fn $name:ident(&self $(, $arg:ident: $ty:ty)* $(,)?) $(-> $ret:ty)?; $($rest:tt)*) => {
+        forward_to_feature!(@fn ($(#[$m])* $vis fn $name(&self $(, $arg: $ty)*)) ($name(self $(, $arg)*)) $(-> $ret)?);
+        forward_to_feature!($($rest)*);
+    };
+    ($(#[$m:meta])* $vis:vis fn $name:ident(&mut self $(, $arg:ident: $ty:ty)* $(,)?) $(-> $ret:ty)?; $($rest:tt)*) => {
+        forward_to_feature!(@fn ($(#[$m])* $vis fn $name(&mut self $(, $arg: $ty)*)) ($name(self $(, $arg)*)) $(-> $ret)?);
+        forward_to_feature!($($rest)*);
+    };
+}
+
 impl App {
-    pub(crate) fn select_session_terminal(&mut self, sid: &str, id: &str, focus: bool) {
-        select_session_terminal(self, sid, id, focus);
-    }
-
-    pub(crate) fn live_terminals(&self) -> Option<(Server, bool)> {
-        live_terminals(self)
-    }
-
-    pub(crate) fn terminal_dark(&self) -> bool {
-        terminal_dark(self)
-    }
-
-    pub fn terminal_waker(&self) -> Waker {
-        terminal_waker(self)
-    }
-
-    pub fn terminal_workspace_key_for_session(&self, session_id: &str) -> String {
-        terminal_workspace_key_for_session(self, session_id)
-    }
-
-    pub fn active_terminal_workspace_key(&self) -> Option<String> {
-        active_terminal_workspace_key(self)
+    forward_to_feature! {
+        pub(crate) fn select_session_terminal(&mut self, sid: &str, id: &str, focus: bool);
+        pub(crate) fn live_terminals(&self) -> Option<(Server, bool)>;
+        pub(crate) fn terminal_dark(&self) -> bool;
+        pub fn terminal_waker(&self) -> Waker;
+        pub fn terminal_workspace_key_for_session(&self, session_id: &str) -> String;
+        pub fn active_terminal_workspace_key(&self) -> Option<String>;
+        pub fn open_terminal_for_session(&mut self, sid: &str, new_tab: bool) -> Option<String>;
+        pub fn focus_terminal_surface(&mut self);
+        pub fn terminal_tab_mut(&mut self, ws_key: &str, tab_id: &str) -> Option<&mut TerminalTab>;
+        pub fn select_terminal_tab(&mut self, ws_key: &str, tab_id: &str);
+        pub fn select_adjacent_terminal_tab(&mut self, ws_key: &str, offset: i32, tx: &mut Tx) -> bool;
+        pub fn close_terminal_tab(&mut self, ws_key: &str, tab_id: &str, tx: &mut Tx);
+        pub(crate) fn start_terminal(&self, sid: &str, title: Option<String>, cwd: Option<String>, command: Option<String>, args: Vec<String>) -> Result<PersistentPtyInfo, String>;
+        pub(crate) fn adopt_terminal(&mut self, sid: &str, info: PersistentPtyInfo);
+        #[allow(clippy::too_many_arguments)]
+        pub fn insert_stream_terminal(&mut self, ws_key: &str, id: &str, title: &str, title_number: usize, config: TerminalConfig, restore: Option<RestoreState>, initial_bytes: &[u8]) -> Option<String>;
+        pub fn poll_terminal(&mut self, tx: &mut Tx) -> bool;
+        pub(crate) fn terminal_focus(&self) -> Option<(String, String)>;
+        pub(crate) fn toggle_terminal(&mut self, tx: &mut Tx);
+        pub fn apply_pty_event(&mut self, ty: &str, data: &Value) -> bool;
+        pub fn load_persisted_terminals(&mut self, server_base: &str);
+        pub fn queue_terminal_save(&mut self);
+        pub fn ensure_terminal_workspace_hydrated(&mut self, ws_key: &str) -> bool;
+        pub(crate) fn paste_into_terminal(&mut self, ws: &str, tab: &str, text: String, tx: &mut Tx);
     }
 
     pub fn ensure_workspace_ready(&mut self, ws_key: &str) {
         ensure_workspace_ready(self, ws_key, calls::After::Nothing);
     }
 
-    pub fn open_terminal_for_session(&mut self, sid: &str, new_tab: bool) -> Option<String> {
-        open_terminal_for_session(self, sid, new_tab)
-    }
-
-    pub fn focus_terminal_surface(&mut self) {
-        focus_terminal_surface(self);
-    }
-
-    pub fn terminal_tab_mut(&mut self, ws_key: &str, tab_id: &str) -> Option<&mut TerminalTab> {
-        terminal_tab_mut(self, ws_key, tab_id)
-    }
-
-    pub fn select_terminal_tab(&mut self, ws_key: &str, tab_id: &str) {
-        select_terminal_tab(self, ws_key, tab_id);
-    }
-
-    pub fn select_adjacent_terminal_tab(&mut self, ws_key: &str, offset: i32, tx: &mut Tx) -> bool {
-        select_adjacent_terminal_tab(self, ws_key, offset, tx)
-    }
-
-    pub fn close_terminal_tab(&mut self, ws_key: &str, tab_id: &str, tx: &mut Tx) {
-        close_terminal_tab(self, ws_key, tab_id, tx);
-    }
-
     pub fn new_terminal_in(&mut self, ws_key: &str) -> Option<String> {
         new_terminal_in(self, ws_key, calls::After::Nothing)
-    }
-
-    pub(crate) fn start_terminal(
-        &self,
-        sid: &str,
-        title: Option<String>,
-        cwd: Option<String>,
-        command: Option<String>,
-        args: Vec<String>,
-    ) -> Result<PersistentPtyInfo, String> {
-        start_terminal(self, sid, title, cwd, command, args)
-    }
-
-    pub(crate) fn adopt_terminal(&mut self, sid: &str, info: PersistentPtyInfo) {
-        adopt_terminal(self, sid, info);
-    }
-
-    #[allow(clippy::too_many_arguments)]
-    pub fn insert_stream_terminal(
-        &mut self,
-        ws_key: &str,
-        id: &str,
-        title: &str,
-        title_number: usize,
-        config: TerminalConfig,
-        restore: Option<RestoreState>,
-        initial_bytes: &[u8],
-    ) -> Option<String> {
-        insert_stream_terminal(self, ws_key, id, title, title_number, config, restore, initial_bytes)
-    }
-
-    pub fn poll_terminal(&mut self, tx: &mut Tx) -> bool {
-        poll_terminal(self, tx)
-    }
-
-    pub(crate) fn terminal_focus(&self) -> Option<(String, String)> {
-        terminal_focus(self)
     }
 
     pub(crate) fn create_terminal_tab(&mut self, pane: Option<SessionPane>, tx: &mut Tx) {
         create_terminal_tab(self, pane.map(from_session_pane), tx);
     }
 
-    pub(crate) fn toggle_terminal(&mut self, tx: &mut Tx) {
-        toggle_terminal(self, tx);
-    }
-
     pub(crate) fn first_terminal(&mut self, tx: &mut Tx) {
         side_ops::first_terminal(self, tx);
-    }
-
-    pub fn apply_pty_event(&mut self, ty: &str, data: &Value) -> bool {
-        apply_pty_event(self, ty, data)
-    }
-
-    pub fn load_persisted_terminals(&mut self, server_base: &str) {
-        load_persisted_terminals(self, server_base);
-    }
-
-    pub fn queue_terminal_save(&mut self) {
-        queue_terminal_save(self);
-    }
-
-    pub fn ensure_terminal_workspace_hydrated(&mut self, ws_key: &str) -> bool {
-        ensure_terminal_workspace_hydrated(self, ws_key)
-    }
-
-    pub(crate) fn paste_into_terminal(&mut self, ws: &str, tab: &str, text: String, tx: &mut Tx) {
-        paste_into_terminal(self, ws, tab, text, tx);
     }
 }
 
