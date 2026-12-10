@@ -1178,7 +1178,7 @@ export const dict = {
   "session.goAction.extraUsage": "Zapnúť Use balance",
   "session.goAction.upgrade": "Prejsť na Go Plus",
   "session.goAction.addBalance": "Dobiť zostatok",
-  "session.goBalance.goTitle": "Limit Go je vyčerpaný.",
+  "session.goBalance.goTitle": "Limit OpenCode Go je vyčerpaný.",
   "session.goBalance.title": "Váš zostatok je prázdny.",
   "session.goBalance.empty": "Váš zostatok sa minul.",
   "session.goBalance.ownerOrAdmin": "Vlastník alebo správca môže dobiť zostatok.",

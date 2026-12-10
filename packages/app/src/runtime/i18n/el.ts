@@ -1177,7 +1177,7 @@ export const dict = {
   "session.goAction.extraUsage": "Ενεργοποίηση Use balance",
   "session.goAction.upgrade": "Αναβάθμιση σε Go Plus",
   "session.goAction.addBalance": "Προσθήκη υπολοίπου",
-  "session.goBalance.goTitle": "Το όριο Go εξαντλήθηκε.",
+  "session.goBalance.goTitle": "Το όριο OpenCode Go εξαντλήθηκε.",
   "session.goBalance.title": "Το υπόλοιπό σας είναι κενό.",
   "session.goBalance.empty": "Το υπόλοιπό σας εξαντλήθηκε.",
   "session.goBalance.ownerOrAdmin": "Ένας κάτοχος ή διαχειριστής μπορεί να προσθέσει υπόλοιπο.",

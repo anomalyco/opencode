@@ -276,6 +276,7 @@ export const dict = {
   "ui.sessionTurn.goLimit.window.weekly": "heti",
   "ui.sessionTurn.goLimit.window.monthly": "havi",
   "ui.sessionTurn.goLimit.upgrade": "Frissítés Go Plus csomagra",
+  "ui.sessionTurn.goLimit.useBalance": "Use balance bekapcsolása",
   "ui.sessionTurn.goAction.renew": "{{product}} megújítása",
   "ui.sessionTurn.goAction.pay": "Következő hónap kifizetése",
   "ui.sessionTurn.goAction.updatePayment": "Fizetési mód frissítése",

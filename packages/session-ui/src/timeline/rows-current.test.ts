@@ -1860,6 +1860,75 @@ describe("current session timeline rows", () => {
     )
   })
 
+  test("keeps both steps a Go usage limit offers, Use balance and Go Plus, for its line", () => {
+    const user = { id: "msg_user", type: "user", text: "prompt", time: { created: 1 } } satisfies SessionMessageInfo
+    const page = "https://opencode.ai/console/wrk_go/go"
+
+    const limited = (metadata: {
+      workspace: string
+      limitName: string
+      product: string
+      action?: { kind: string; url: string }
+      secondary?: { kind: string; url: string }
+    }) =>
+      Timeline.constructSessionMessageRows(
+        [
+          user,
+          {
+            id: "msg_assistant",
+            type: "assistant",
+            agent: "build",
+            model: { id: "glm-5", providerID: "opencode-go" },
+            content: [],
+            finish: "error",
+            error: {
+              type: "provider.go-limit",
+              message: "OpenCode Go usage limit reached",
+              status: 429,
+              response: {
+                body: JSON.stringify({
+                  type: "error",
+                  error: { type: "GoUsageLimitError", message: "OpenCode Go usage limit reached" },
+                  metadata,
+                }),
+              },
+            },
+            time: { created: 2, completed: 3 },
+          },
+        ],
+        true,
+        { type: "idle" },
+      ).rows.at(-1)
+
+    expect(
+      limited({
+        workspace: "wrk_go",
+        limitName: "5 hour",
+        product: "go",
+        action: { kind: "extra_usage", url: `${page}?use_balance=1` },
+        secondary: { kind: "upgrade", url: `${page}?upgrade=1` },
+      }),
+    ).toMatchObject({
+      kind: "go-limit",
+      goWindow: "5 hour",
+      goUseBalance: `${page}?use_balance=1`,
+      goUpgrade: `${page}?upgrade=1`,
+    })
+    // Go Plus and Go Teams owners get Use balance alone; a plain member or service key gets neither.
+    expect(
+      limited({
+        workspace: "wrk_go",
+        limitName: "weekly",
+        product: "go-teams",
+        action: { kind: "extra_usage", url: `${page}?use_balance=1` },
+      }),
+    ).toMatchObject({ goUseBalance: `${page}?use_balance=1`, goUpgrade: undefined, goTeams: true })
+    expect(limited({ workspace: "wrk_go", limitName: "monthly", product: "go" })).toMatchObject({
+      goUseBalance: undefined,
+      goUpgrade: undefined,
+    })
+  })
+
   test("summarizes a turn's changed files after the idle marker that ends it", () => {
     const step = (id: string, files?: string[]) =>
       ({

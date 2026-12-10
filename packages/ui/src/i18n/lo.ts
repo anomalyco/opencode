@@ -275,6 +275,7 @@ export const dict = {
   "ui.sessionTurn.goLimit.window.weekly": "ລາຍອາທິດ",
   "ui.sessionTurn.goLimit.window.monthly": "ລາຍເດືອນ",
   "ui.sessionTurn.goLimit.upgrade": "ອັບເກຣດເປັນ Go Plus",
+  "ui.sessionTurn.goLimit.useBalance": "ເປີດ Use balance",
   "ui.sessionTurn.goAction.renew": "ຕໍ່ອາຍຸ {{product}}",
   "ui.sessionTurn.goAction.pay": "ຊຳລະເດືອນຖັດໄປ",
   "ui.sessionTurn.goAction.updatePayment": "ອັບເດດວິທີຊຳລະເງິນ",

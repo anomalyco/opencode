@@ -1627,7 +1627,8 @@ export function createNextTimelineRowRenderer(input: {
         : i18n.t(keys.lineReset, { time })
     })
 
-    // With `go_notices`, a Go plan's limit offers Go Plus beside its line, as the composer's tray does.
+    // With `go_notices`, a Go limit offers the steps the composer's tray does beside its line: Use balance, then Go Plus.
+    const goUseBalance = () => (data.flag("go_notices") ? current().goUseBalance : undefined)
     const goUpgrade = () => (data.flag("go_notices") ? current().goUpgrade : undefined)
 
     // With `go_notices`, OpenCode Go refusing for its subscription's standing reads as a status line; the composer's tray
@@ -1725,6 +1726,21 @@ export function createNextTimelineRowRenderer(input: {
                           class="font-[530] text-v2-text-text-base hover:underline focus-visible:underline focus-visible:outline-none"
                         >
                           {action().label}
+                        </a>
+                      </>
+                    )}
+                  </Show>
+                  <Show when={goUseBalance()}>
+                    {(href) => (
+                      <>
+                        <span aria-hidden="true">{" · "}</span>
+                        <a
+                          href={href()}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          class="font-[530] text-v2-text-text-base hover:underline focus-visible:underline focus-visible:outline-none"
+                        >
+                          {i18n.t("ui.sessionTurn.goLimit.useBalance")}
                         </a>
                       </>
                     )}

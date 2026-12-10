@@ -1234,7 +1234,7 @@ export const dict = {
   "session.goAction.extraUsage": "Увімкнути Use balance",
   "session.goAction.upgrade": "Перейти на Go Plus",
   "session.goAction.addBalance": "Поповнити баланс",
-  "session.goBalance.goTitle": "Ліміт Go вичерпано.",
+  "session.goBalance.goTitle": "Ліміт OpenCode Go вичерпано.",
   "session.goBalance.title": "Ваш баланс порожній.",
   "session.goBalance.empty": "Ваш баланс вичерпано.",
   "session.goBalance.ownerOrAdmin": "Власник або адміністратор може поповнити баланс.",

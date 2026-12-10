@@ -283,6 +283,7 @@ export const dict = {
   "ui.sessionTurn.goLimit.window.weekly": "ހަފްތާއަކު",
   "ui.sessionTurn.goLimit.window.monthly": "މަހަކު",
   "ui.sessionTurn.goLimit.upgrade": "Go Plus އަށް އަޕްގްރޭޑް ކުރޭ",
+  "ui.sessionTurn.goLimit.useBalance": "Use balance އޮން ކުރޭ",
   "ui.sessionTurn.goAction.renew": "{{product}} އައުކުރޭ",
   "ui.sessionTurn.goAction.pay": "ދެން އޮތް މަހަށް ދައްކާ",
   "ui.sessionTurn.goAction.updatePayment": "ފައިސާ ދެއްކުމުގެ ގޮތް އައުކުރޭ",

@@ -296,6 +296,7 @@ export const dict = {
   "ui.sessionTurn.goLimit.window.weekly": "주간",
   "ui.sessionTurn.goLimit.window.monthly": "월간",
   "ui.sessionTurn.goLimit.upgrade": "Go Plus로 업그레이드",
+  "ui.sessionTurn.goLimit.useBalance": "Use balance 켜기",
   "ui.sessionTurn.goAction.renew": "{{product}} 갱신",
   "ui.sessionTurn.goAction.pay": "다음 달 요금 결제",
   "ui.sessionTurn.goAction.updatePayment": "결제 수단 업데이트",

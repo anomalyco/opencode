@@ -1147,7 +1147,7 @@ export const dict = {
   "session.goAction.extraUsage": "Ota Use balance käyttöön",
   "session.goAction.upgrade": "Päivitä Go Plusiin",
   "session.goAction.addBalance": "Lisää saldoa",
-  "session.goBalance.goTitle": "Go-raja on käytetty.",
+  "session.goBalance.goTitle": "OpenCode Go-raja on käytetty.",
   "session.goBalance.title": "Saldosi on tyhjä.",
   "session.goBalance.empty": "Saldosi on loppunut.",
   "session.goBalance.ownerOrAdmin": "Omistaja tai järjestelmänvalvoja voi lisätä saldoa.",

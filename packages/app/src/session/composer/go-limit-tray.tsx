@@ -1,6 +1,6 @@
-import { createEffect, createMemo, createSignal, For, on, onCleanup, Show } from "solid-js"
+import { createEffect, createMemo, createSignal, For, on, onCleanup, Show, untrack } from "solid-js"
 import { Option, Schema } from "effect"
-import type { SessionStepFailed } from "@opencode/client/promise"
+import type { SessionMessageInfo, SessionStepFailed } from "@opencode/client/promise"
 import { GoRefusal } from "@opencode/schema/go-refusal"
 import { Button } from "@opencode/ui/button"
 import { Icon } from "@opencode/ui/icon"
@@ -63,13 +63,48 @@ const actionKeys = {
   add_balance: "session.goAction.addBalance",
 } as const
 
+type StepFailure = Pick<SessionStepFailed, "created" | "data">
+
+// Which refusals the tray and the prompt restore already handled, for the whole app rather than one session view, so
+// leaving a session and coming back while its refusal is still fresh doesn't offer it again.
+const handled = { tray: new Set<string>(), recall: new Set<string>() }
+
+/** Claims `failure` for `use`, once per session and failed step: false when it was already handled. */
+export function claimFailure(use: keyof typeof handled, failure: StepFailure) {
+  // A retry can fail the same step again, so when it failed is part of the step's failure.
+  const key = `${failure.data.sessionID}:${failure.data.assistantMessageID}:${failure.created}`
+
+  if (handled[use].has(key)) return false
+  handled[use].add(key)
+
+  return true
+}
+
+/**
+ * The failure that ended the session's last step, read from its history while it is fresh. A new session's first
+ * prompt can be refused before the session view listens for it, while the draft is still becoming the session.
+ */
+export function recentFailure(
+  sessionID: string | undefined,
+  messages: ReadonlyArray<SessionMessageInfo>,
+): StepFailure | undefined {
+  // The run's end marker follows the refused step.
+  const last = messages.findLast((item) => item.type !== "idle")
+
+  if (!sessionID || last?.type !== "assistant" || !last.error || last.time.completed === undefined) return
+
+  if (Date.now() - last.time.completed > 60_000) return
+
+  return { created: last.time.completed, data: { sessionID, assistantMessageID: last.id, error: last.error } }
+}
+
 const windowKeys = {
   "5 hour": "session.goLimit.window.fiveHour",
   weekly: "session.goLimit.window.weekly",
   monthly: "session.goLimit.window.monthly",
 } as const
 
-function goLimit(locale: string, event: SessionStepFailed): GoLimit {
+function goLimit(locale: string, event: StepFailure): GoLimit {
   const metadata = Option.getOrUndefined(decodeGoLimitBody(event.data.error.response?.body))?.metadata
   const workspace = metadata?.workspace
 
@@ -88,6 +123,7 @@ function goLimit(locale: string, event: SessionStepFailed): GoLimit {
 // limit: when Go is back, and how to keep going now.
 export function SessionGoLimitTray(props: {
   sessionID: string | undefined
+  messages: () => ReadonlyArray<SessionMessageInfo>
   selection: () => ModelSelection | undefined
 }) {
   const language = useLanguage()
@@ -99,14 +135,15 @@ export function SessionGoLimitTray(props: {
   // With `go_notices`, a Go refusal, limit or empty balance names what happened and links the steps OpenCode Console
   // offers in its metadata. Console offers no step to a plain member or a service key, so a limit or empty balance then
   // says who can take it; other refusals without a step keep the tray out of the way.
-  const next = (event: SessionStepFailed): GoNext | undefined => {
+  const next = (event: StepFailure): GoNext | undefined => {
     if (!data.location.flag("go_notices", { directory: location().directory })) return
     const refusal = GoRefusal.decode(event.data.error.response?.body)
 
     if (!refusal) return
 
-    // Go Teams names itself; Go and Go Plus both read as Go.
+    // Go Teams names itself; Go and Go Plus both read as Go. Titles name OpenCode, as the TUI's notices do.
     const product = refusal.product === "go-teams" ? "Go Teams" : "Go"
+    const plan = `OpenCode ${product}`
 
     const actions = [refusal.action, refusal.secondary].flatMap((action) =>
       action ? [{ label: language.t(actionKeys[action.kind], { product }), url: action.url }] : [],
@@ -135,7 +172,7 @@ export function SessionGoLimitTray(props: {
           : undefined
 
       const title = window
-        ? language.t("session.goLimit.titleWindow", { product, name: language.t(window) })
+        ? language.t("session.goLimit.titleWindow", { product: plan, name: language.t(window) })
         : language.t("session.goLimit.title")
 
       if (actions.length > 0) return { title, actions }
@@ -150,7 +187,7 @@ export function SessionGoLimitTray(props: {
 
     if (refusal.reason === "ended")
       return {
-        title: language.t("session.goAccess.ended", { product }),
+        title: language.t("session.goAccess.ended", { product: plan }),
         body: language.t("session.goAccess.unchanged"),
         actions,
       }
@@ -164,7 +201,7 @@ export function SessionGoLimitTray(props: {
       } as const
 
       return {
-        title: language.t("session.goAccess.lapsed", { product }),
+        title: language.t("session.goAccess.lapsed", { product: plan }),
         body: kind === "pay" || kind === "update_payment" ? language.t(lapsedBody[kind]) : undefined,
         actions,
       }
@@ -173,12 +210,12 @@ export function SessionGoLimitTray(props: {
     if (refusal.reason === "paused")
       return refusal.resumesAt === undefined
         ? {
-            title: language.t("session.goAccess.pausedUndated", { product }),
+            title: language.t("session.goAccess.pausedUndated", { product: plan }),
             actions,
           }
         : {
             title: language.t("session.goAccess.paused", {
-              product,
+              product: plan,
               date: new Intl.DateTimeFormat(language.locale(), { month: "short", day: "numeric" }).format(
                 refusal.resumesAt,
               ),
@@ -196,21 +233,37 @@ export function SessionGoLimitTray(props: {
     return current && `${current.provider.id}:${current.id}`
   })
 
-  createEffect(on(model, () => setLimit(undefined), { defer: true }))
-
-  onCleanup(
-    location().event.on("session.step.failed", (event) => {
-      if (!props.sessionID || event.data.sessionID !== props.sessionID) return
-
-      const type = event.data.error.type
-
-      if (type !== "provider.go-limit" && type !== "provider.go-access" && event.data.error.status !== 402) return
-      const notice = next(event)
-
-      if (type !== "provider.go-limit" && !notice) return
-      setLimit({ ...goLimit(language.locale(), event), next: notice })
-    }),
+  // Switching models dismisses the tray; the session's model loading after a refusal it shows from history does not.
+  createEffect(
+    on(
+      model,
+      (next, previous) => {
+        if (previous !== undefined && next !== previous) setLimit(undefined)
+      },
+      { defer: true },
+    ),
   )
+
+  const show = (event: StepFailure) => {
+    if (!props.sessionID || event.data.sessionID !== props.sessionID || !claimFailure("tray", event)) return
+
+    const type = event.data.error.type
+
+    if (type !== "provider.go-limit" && type !== "provider.go-access" && event.data.error.status !== 402) return
+    const notice = next(event)
+
+    if (type !== "provider.go-limit" && !notice) return
+    setLimit({ ...goLimit(language.locale(), event), next: notice })
+  }
+
+  onCleanup(location().event.on("session.step.failed", show))
+
+  // A refusal that arrived before the tray listened for this session still shows once the session's history has it.
+  createEffect(() => {
+    const failure = recentFailure(props.sessionID, props.messages())
+
+    if (failure) untrack(() => show(failure))
+  })
 
   // The next step means the user found a way to keep going, so the tray has done its job.
   onCleanup(

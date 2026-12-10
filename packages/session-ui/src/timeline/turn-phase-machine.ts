@@ -13,8 +13,9 @@ export type TurnErrorInfo = {
   readonly text: string
   readonly kind?: TurnLimitKind
   readonly resetAt?: number
-  /** With `go-limit`: which Go window refused, and the Go Plus upgrade OpenCode Console offered. */
+  /** With `go-limit`: which Go window refused, and the Use balance and Go Plus steps OpenCode Console offered. */
   readonly goWindow?: "5 hour" | "weekly" | "monthly"
+  readonly goUseBalance?: string
   readonly goUpgrade?: string
   /** With a Go kind: the refusing plan is Go Teams, which the line names. */
   readonly goTeams?: boolean
@@ -112,6 +113,7 @@ export function sameTurnPhase(a: TurnPhase, b: TurnPhase) {
       a.error.kind === b.error.kind &&
       a.error.resetAt === b.error.resetAt &&
       a.error.goWindow === b.error.goWindow &&
+      a.error.goUseBalance === b.error.goUseBalance &&
       a.error.goUpgrade === b.error.goUpgrade &&
       a.error.goTeams === b.error.goTeams &&
       a.error.goActionKind === b.error.goActionKind &&

@@ -303,6 +303,7 @@ export const dict = {
   "ui.sessionTurn.goLimit.window.weekly": "savaitinis",
   "ui.sessionTurn.goLimit.window.monthly": "mėnesinis",
   "ui.sessionTurn.goLimit.upgrade": "Naujovinti į Go Plus",
+  "ui.sessionTurn.goLimit.useBalance": "Įjungti Use balance",
   "ui.sessionTurn.goAction.renew": "Atnaujinti {{product}}",
   "ui.sessionTurn.goAction.pay": "Apmokėti kitą mėnesį",
   "ui.sessionTurn.goAction.updatePayment": "Atnaujinti mokėjimo būdą",

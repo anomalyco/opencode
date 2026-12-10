@@ -274,6 +274,7 @@ export const dict = {
   "ui.sessionTurn.goLimit.window.weekly": "седмичен",
   "ui.sessionTurn.goLimit.window.monthly": "месечен",
   "ui.sessionTurn.goLimit.upgrade": "Надстройване до Go Plus",
+  "ui.sessionTurn.goLimit.useBalance": "Включване на Use balance",
   "ui.sessionTurn.goAction.renew": "Подновяване на {{product}}",
   "ui.sessionTurn.goAction.pay": "Плащане за следващия месец",
   "ui.sessionTurn.goAction.updatePayment": "Актуализиране на начина на плащане",

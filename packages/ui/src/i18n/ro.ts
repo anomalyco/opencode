@@ -290,6 +290,7 @@ export const dict = {
   "ui.sessionTurn.goLimit.window.weekly": "săptămânală",
   "ui.sessionTurn.goLimit.window.monthly": "lunară",
   "ui.sessionTurn.goLimit.upgrade": "Fă upgrade la Go Plus",
+  "ui.sessionTurn.goLimit.useBalance": "Activează Use balance",
   "ui.sessionTurn.goAction.renew": "Reînnoiește {{product}}",
   "ui.sessionTurn.goAction.pay": "Plătește luna următoare",
   "ui.sessionTurn.goAction.updatePayment": "Actualizează metoda de plată",

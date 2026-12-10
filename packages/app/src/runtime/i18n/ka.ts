@@ -1149,7 +1149,7 @@ export const dict = {
   "session.goAction.extraUsage": "Use balance-ის ჩართვა",
   "session.goAction.upgrade": "Go Plus-ზე გადასვლა",
   "session.goAction.addBalance": "ბალანსის დამატება",
-  "session.goBalance.goTitle": "Go-ს ლიმიტი ამოიწურა.",
+  "session.goBalance.goTitle": "OpenCode Go-ს ლიმიტი ამოიწურა.",
   "session.goBalance.title": "თქვენი ბალანსი ცარიელია.",
   "session.goBalance.empty": "თქვენი ბალანსი ამოიწურა.",
   "session.goBalance.ownerOrAdmin": "მფლობელს ან ადმინისტრატორს შეუძლია ბალანსის დამატება.",

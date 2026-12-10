@@ -843,7 +843,7 @@ export const dict = {
   "session.goAction.extraUsage": "Turn on Use balance",
   "session.goAction.upgrade": "Upgrade to Go Plus",
   "session.goAction.addBalance": "Add balance",
-  "session.goBalance.goTitle": "Go limit used up.",
+  "session.goBalance.goTitle": "OpenCode Go limit used up.",
   "session.goBalance.title": "Your balance is empty.",
   "session.goBalance.empty": "Your balance has run out.",
   "session.goBalance.ownerOrAdmin": "An owner or admin can add balance.",

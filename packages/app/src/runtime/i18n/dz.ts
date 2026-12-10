@@ -1171,7 +1171,7 @@ export const dict = {
   "session.goAction.extraUsage": "Use balance ཁ་ཕྱེ།",
   "session.goAction.upgrade": "Go Plus ལུ་ཡར་སེང་འབད།",
   "session.goAction.addBalance": "ལྷག་ལུས་ཁ་སྐོང་།",
-  "session.goBalance.goTitle": "Go ཚད་མཐའ་ལག་ལེན་འཐབ་ཚར་ཡི།",
+  "session.goBalance.goTitle": "OpenCode Go ཚད་མཐའ་ལག་ལེན་འཐབ་ཚར་ཡི།",
   "session.goBalance.title": "ཁྱོད་ཀྱི་ལྷག་ལུས་སྟོངམ་ཨིན།",
   "session.goBalance.empty": "ཁྱོད་ཀྱི་ལྷག་ལུས་རྫོགས་ཡི།",
   "session.goBalance.ownerOrAdmin": "བདག་པོའམ་བདག་སྐྱོང་པ་གིས་ལྷག་ལུས་ཁ་སྐོང་འབད་ཚུགས།",

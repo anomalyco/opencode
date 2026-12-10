@@ -81,6 +81,7 @@ export namespace TimelineRow {
     kind?: TurnLimitKind
     resetAt?: number
     goWindow?: "5 hour" | "weekly" | "monthly"
+    goUseBalance?: string
     goUpgrade?: string
     goTeams?: boolean
     goActionKind?: "renew" | "pay" | "update_payment" | "resume"
@@ -188,6 +189,7 @@ export namespace TimelineRow {
       other.kind === row.kind &&
       other.resetAt === row.resetAt &&
       other.goWindow === row.goWindow &&
+      other.goUseBalance === row.goUseBalance &&
       other.goUpgrade === row.goUpgrade &&
       other.goTeams === row.goTeams &&
       other.goActionKind === row.goActionKind &&
@@ -265,6 +267,7 @@ export type TimelineRowMap = {
     kind?: TurnLimitKind
     resetAt?: number
     goWindow?: "5 hour" | "weekly" | "monthly"
+    goUseBalance?: string
     goUpgrade?: string
     goTeams?: boolean
     goActionKind?: "renew" | "pay" | "update_payment" | "resume"
