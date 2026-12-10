@@ -16,9 +16,13 @@ use std::rc::Rc;
 
 use opencode_kit::model::{self, Message, NoticeKind, Part, Transcript};
 
+mod assemble;
+
+use self::assemble::{HeightsMeta, assemble};
+pub(super) use self::assemble::shifted;
 use super::lru::{OwnedSessionKey, SessionKey, SessionLru};
 use super::span::{self, Inputs, MsgIx, SpanOut};
-use super::{RowSpec, dividers, rhythm};
+use super::{RowSpec, rhythm};
 use crate::TimelineHost;
 
 /// How many messages a span holds at least, above the newest.
@@ -55,40 +59,12 @@ pub struct Projection {
     /// While busy, known heights stop before the newest span (including its preceding seam).
     /// Those rows are measured normally, never seeded from an obsolete recalled height.
     pub stable_rows: usize,
+    /// Row index strictly preceding the active turn's trailing open/streaming assistant step and
+    /// `TurnTail`, extending `stamp_cache` eligibility to completed prefix rows inside a busy turn.
+    pub stamp_settled_rows: usize,
 }
 
 impl Projection {
-    /// `same`: the rows' keys are the previous projection's (`generation`), in the same order.
-    /// `older`: messages are still to land above the first row.
-    #[allow(clippy::too_many_arguments)]
-    fn new(
-        spans: Vec<Rc<[RowSpec]>>, turns: Vec<TurnMeta>, prev: Option<&Projection>,
-        t: &Transcript, tiles: bool, same: Option<u64>, older: bool, heights: (u64, usize),
-    ) -> Projection {
-        let mut starts = Vec::with_capacity(spans.len());
-        let mut len = 0;
-        for s in &spans { starts.push(len); len += s.len(); }
-        let generation = same.unwrap_or_else(|| { let g = GENERATION.get() + 1; GENERATION.set(g); g });
-        let mut p = Projection { spans, starts, len, seams: Vec::new(), turns, older, generation, heights_generation: heights.0, stable_rows: heights.1 };
-        p.seams = p.space_seams(t, tiles, prev);
-        // The first row with messages still to land above takes no room over it: the row that
-        // lands above it brings the room between them (`rhythm::space_at`), so the first row is
-        // the same row before and after (official `packages/app/AGENTS.md`, "Rows that load
-        // above the reader"). The session's first row keeps the room it starts the timeline with.
-        if older && let Some(mut first) = p.get(0).cloned() {
-            match &mut first.content {
-                super::RowContent::Gap { height, divider } => { *height = 0.0; *divider = None; }
-                c => { if let Some(top) = rhythm::top_of(c) { *top = 0.0; } dividers::wait(c); }
-            }
-            let first = Rc::new(first);
-            match p.seams.first_mut().filter(|(at, _)| *at == 0) {
-                Some(seam) => seam.1 = first,
-                None => p.seams.insert(0, (0, first)),
-            }
-        }
-        p
-    }
-
     pub fn len(&self) -> usize { self.len }
     pub fn is_empty(&self) -> bool { self.len == 0 }
     pub fn iter(&self) -> impl Iterator<Item = &RowSpec> { (0..self.len).filter_map(|i| self.get(i)) }
@@ -112,39 +88,6 @@ impl Projection {
     fn base(&self, i: usize) -> Option<&RowSpec> {
         let k = self.starts.partition_point(|&s| s <= i).checked_sub(1)?;
         self.spans[k].get(i - self.starts[k])
-    }
-
-    /// Where two chunks meet, each chunk spaced its rows among themselves: the last row of the one
-    /// above and the first of the one below learn what's beside them (`dividers`, `rhythm`).
-    /// Unchanged `Rc::ptr_eq` chunk pairs reuse their previously computed seam rows directly.
-    fn space_seams(&self, t: &Transcript, tiles: bool, prev: Option<&Projection>) -> Vec<(usize, Rc<RowSpec>)> {
-        let mut out: Vec<(usize, Rc<RowSpec>)> = Vec::new();
-        for (k, &seam) in self.starts.iter().enumerate().skip(1).filter(|&(_, &s)| s > 0 && s < self.len) {
-            let tail = if matches!(self.base(seam).map(|r| &r.content), Some(super::RowContent::Gap { .. })) { 2 } else { 1 };
-            let end_idx = (seam + tail).min(self.len);
-            while out.last().is_some_and(|(i, _)| *i >= seam - 1) { out.pop(); }
-            if seam >= 3
-                && self.spans[k - 1].len() >= 3
-                && self.spans[k].len() >= tail + 2
-                && let Some(prev) = prev
-                && let Ok(pk) = prev.starts.binary_search(&seam)
-                && pk >= 1
-                && Rc::ptr_eq(&self.spans[k - 1], &prev.spans[pk - 1])
-                && Rc::ptr_eq(&self.spans[k], &prev.spans[pk])
-                && let Ok(i0) = prev.seams.binary_search_by_key(&(seam - 1), |(at, _)| *at)
-                && prev.seams.get(i0..i0 + 1 + (end_idx - seam)).is_some_and(|s| s.iter().enumerate().all(|(d, (at, _))| *at == seam - 1 + d))
-            {
-                out.extend_from_slice(&prev.seams[i0..i0 + 1 + (end_idx - seam)]);
-                continue;
-            }
-            let (from, to) = (seam.saturating_sub(3), (seam + 4).min(self.len));
-            let mut window: Vec<RowSpec> = (from..to).filter_map(|i| self.base(i).cloned()).collect();
-            let at = seam - 1 - from..end_idx - from;
-            dividers::stack_at(t, &mut window, at.clone());
-            rhythm::space_at(t, tiles, &mut window, at.clone());
-            out.extend(at.map(|j| (from + j, Rc::new(window[j].clone()))));
-        }
-        out
     }
 }
 
@@ -291,7 +234,11 @@ fn project_unversioned_cold<S: TimelineHost>(s: &S, t: &Transcript) -> Rc<Projec
         inp.timeline_tiles(),
         None,
         s.more_above(&t.session),
-        (next_heights_generation(), usize::MAX),
+        HeightsMeta {
+            generation: next_heights_generation(),
+            stable_rows: usize::MAX,
+            stamp_settled_rows: usize::MAX,
+        },
     ))
 }
 
@@ -499,31 +446,6 @@ fn update<S: TimelineHost>(s: &S, t: &Transcript, inp: &Inputs, mut k: Session, 
     Ok(assemble(t, inp, k))
 }
 
-/// Row `r` of messages that moved down `by`: the same row, at the messages' new places.
-pub(super) fn shifted(r: &RowSpec, by: usize) -> RowSpec {
-    use super::RowContent::*;
-    let mut r = r.clone();
-    let by32 = u32::try_from(by).unwrap_or(u32::MAX);
-    match &mut r.content {
-        User { message, .. } | Error { message, .. } | TurnText { message, .. } => *message += by,
-        Compaction { message, .. } => *message = message.saturating_add(by32),
-        TurnTail { reply, anchor, .. } | TurnFooter { reply, anchor, .. } => {
-            if let Some(r) = reply { *r = r.saturating_add(by32); }
-            *anchor = anchor.saturating_add(by32);
-        }
-        Notice { message, alongside, from, .. } => {
-            *message = message.saturating_add(by32);
-            if let Some(j) = alongside { *j = j.saturating_add(by32); }
-            if let Some(j) = from { *j = j.saturating_add(by32); }
-        }
-        Turn { start, end, .. } => { *start += by; *end += by; }
-        ToolImages { start, end, .. } => { *start = start.saturating_add(by32); *end = end.saturating_add(by32); }
-        TurnDiff { detail, .. } => detail.idle = detail.idle.saturating_add(by32),
-        Gap { .. } | Pending { .. } | PendingFooter | PendingNotice(..) | CompactionQueued(_) | TurnDivider(_) | UserImages { .. } => {}
-    }
-    r
-}
-
 /// Projects one more span above a partial projection; with the climb at the transcript's top,
 /// lands them all at once (each landing costs the timeline's list a pass over all its keys).
 /// Returns the session and whether the spans landed.
@@ -548,59 +470,6 @@ fn fill<S: TimelineHost>(s: &S, t: &Transcript, inp: &Inputs, mut k: Session) ->
     k.spans = climbed;
     k.top = messages.get(k.top()).map(|m| m.id().to_owned());
     (assemble(t, inp, k), true)
-}
-
-/// Compares row keys across two chunked lists, skipping `Rc::ptr_eq` aligned chunks in `O(1)`.
-fn same_keys(old: &[Rc<[RowSpec]>], old_len: usize, next: &[Rc<[RowSpec]>], next_len: usize) -> bool {
-    if old_len != next_len { return false; }
-    let (mut ia, mut oa, mut ib, mut ob) = (0, 0, 0, 0);
-    while ia < old.len() && ib < next.len() {
-        let (a, b) = (&old[ia], &next[ib]);
-        if oa == 0 && ob == 0 && a.len() == b.len() && Rc::ptr_eq(a, b) { ia += 1; ib += 1; continue; }
-        let n = (a.len() - oa).min(b.len() - ob);
-        if (0..n).any(|j| a[oa + j].key != b[ob + j].key) { return false; }
-        oa += n;
-        ob += n;
-        if oa == a.len() { ia += 1; oa = 0; }
-        if ob == b.len() { ib += 1; ob = 0; }
-    }
-    ia == old.len() && ib == next.len()
-}
-
-/// The session's rows from its spans. While a reply streams only its newest span projects again,
-/// sharing frozen `turn_cache` `Rc<[RowSpec]>` chunks directly; when keys stay identical, the
-/// projection keeps its generation so `virtual_rows` skips key re-collection.
-fn assemble(t: &Transcript, inp: &Inputs, mut k: Session) -> Session {
-    let chunk_cap = k.spans.iter().map(|sp| sp.out.chunks.len()).sum::<usize>() + k.newest.1.chunks.len();
-    let turn_cap = k.spans.iter().map(|sp| sp.out.turns.len()).sum::<usize>() + k.newest.1.turns.len();
-    let mut spans = Vec::with_capacity(chunk_cap);
-    let mut turns = Vec::with_capacity(turn_cap);
-    for sp in &k.spans {
-        spans.extend(sp.out.chunks.iter().cloned());
-        turns.extend_from_slice(&sp.out.turns);
-    }
-    spans.extend(k.newest.1.chunks.iter().cloned());
-    turns.extend_from_slice(&k.newest.1.turns);
-    let older = inp.older() || k.top() > 0;
-    let old = &k.rows.spans;
-    if k.rows.heights_generation == k.heights_generation
-        && k.rows.older == older
-        && k.rows.turns == turns
-        && old.len() == spans.len()
-        && old.iter().zip(&spans).all(|(a, b)| Rc::ptr_eq(a, b))
-    {
-        return k;
-    }
-    let new_len: usize = spans.iter().map(|c| c.len()).sum();
-    let same = same_keys(old, k.rows.len, &spans, new_len).then_some(k.rows.generation);
-    let prev = Some(&*k.rows);
-    let stable_rows = if k.tail.is_busy() {
-        k.spans.iter().flat_map(|sp| &sp.out.chunks).map(|c| c.len()).sum::<usize>().saturating_sub(1)
-    } else {
-        new_len
-    };
-    k.rows = Rc::new(Projection::new(spans, turns, prev, t, inp.timeline_tiles(), same, older, (k.heights_generation, stable_rows)));
-    k
 }
 
 fn next_heights_generation() -> u64 { let n = HEIGHTS_GENERATION.get().wrapping_add(1); HEIGHTS_GENERATION.set(n); n }

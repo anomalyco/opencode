@@ -30,6 +30,24 @@ enum FoldEdge {
 }
 
 impl RowSpec {
+    /// Whether this row is still live inside `proj` and must bypass the settled stamp cache.
+    #[inline]
+    pub(super) fn is_live_turn_row(&self, proj: &super::Projection) -> bool {
+        match &self.content {
+            RowContent::Turn { start, end, detail, .. } => {
+                let turn_live = proj.turn_bounds(*start, *end, detail.live).1;
+                turn_live && (detail.live || detail.shimmers)
+            }
+            RowContent::TurnText { live, .. } => *live,
+            RowContent::TurnTail { .. }
+            | RowContent::Pending { .. }
+            | RowContent::PendingFooter
+            | RowContent::PendingNotice(..)
+            | RowContent::CompactionQueued(_) => true,
+            _ => false,
+        }
+    }
+
     /// A row that folds open and shut under its header, held in `expanded` by its row key or
     /// the key its body toggles ([Self::disclosure]): a tool group, a row of thoughts, a call on
     /// its own row, a question, a notice, or the quiet Compacted divider's summary.

@@ -345,23 +345,54 @@ pub(crate) struct MarkdownLinkOpts {
     pub message: Option<Rc<str>>,
 }
 
+thread_local! {
+    static EMPTY_TIPS: Rc<[(String, String)]> = Rc::from([]);
+}
+
+/// Shared zero-allocation empty session-chip tooltip slice for Markdown builds without chips.
+#[inline]
+pub(crate) fn empty_tips() -> Rc<[(String, String)]> {
+    EMPTY_TIPS.with(Rc::clone)
+}
+
+#[inline]
+fn shared_tips(chips: &[(String, String)]) -> Rc<[(String, String)]> {
+    if chips.is_empty() {
+        empty_tips()
+    } else {
+        Rc::from(chips)
+    }
+}
+
 /// Bundled shared Markdown chrome parameters threaded through [`configure_markdown`].
 pub(crate) struct MarkdownExtras<H> {
     pub style: MarkdownStyle,
     pub highlights: Vec<H>,
     pub copied: Vec<String>,
-    pub tips: Vec<(String, String)>,
+    pub tips: Rc<[(String, String)]>,
     pub has_session_refs: bool,
+    pub has_fence: bool,
     pub code_links: Option<CodeLinks>,
     pub code_wrap: CodeWrap,
     pub link_opts: MarkdownLinkOpts,
 }
 
 fn code_links_key(links: Option<&HashMap<String, Option<String>>>) -> Option<u64> {
-    let mut entries: Vec<_> = links?.iter().map(|(k, v)| (k.as_str(), v.as_deref())).collect();
-    entries.sort_unstable_by_key(|(k, _)| *k);
-    let mut h = std::collections::hash_map::DefaultHasher::new();
-    entries.hash(&mut h);
+    let links = links?;
+    let mut sum = 0u64;
+    for (k, v) in links {
+        let mut one = rustc_hash::FxHasher::default();
+        (k.as_str(), v.as_deref()).hash(&mut one);
+        let mut m = one.finish();
+        m ^= m >> 30;
+        m = m.wrapping_mul(0xbf58_476d_1ce4_e5b9);
+        m ^= m >> 27;
+        m = m.wrapping_mul(0x94d0_49bb_1331_11eb);
+        m ^= m >> 31;
+        sum = sum.wrapping_add(m);
+    }
+    let mut h = rustc_hash::FxHasher::default();
+    (links.len(), sum).hash(&mut h);
     Some(h.finish())
 }
 
@@ -378,9 +409,10 @@ pub(crate) fn configure_markdown<S: TimelineHost, H: rune_kit::markdown::Highlig
     extras: MarkdownExtras<H>,
 ) -> Markdown {
     use crate::user_parts::{session_of_link, session_of_raw_link};
-    let MarkdownExtras { style, highlights, copied, tips, has_session_refs, code_links, code_wrap, link_opts } = extras;
+    let MarkdownExtras { style, highlights, copied, tips, has_session_refs, has_fence, code_links, code_wrap, link_opts } = extras;
     let style = style.math_scale(crate::scroller::device_scale());
-    let (pal, full) = (*p, Rc::new(style.clone()));
+    let pal = *p;
+    let full = has_fence.then(|| Rc::new(style.clone()));
     let code_key = code_links_key(code_links.as_deref());
     let (code_click, code_help, code_menu) = (code_links.clone(), code_links.clone(), code_links.clone());
     let (wrap_default, wrap_scope, overflow_frame) = (code_wrap.default, code_wrap.scope.clone(), code_wrap.overflow_frame.clone());
@@ -394,8 +426,6 @@ pub(crate) fn configure_markdown<S: TimelineHost, H: rune_kit::markdown::Highlig
         // so long URLs wrap inside the column while `scroll_wide(true)` keeps code and tables scrolling.
         .wrap_anywhere(true)
         .wrap_code(wrap_default)
-        .diagram_frame(move |card, d| crate::diagram::frame::<S>(&pal, card, d, &full))
-        .diagram_frame_key((pal.theme, pal.generation, pal.dark, pal.forced, pal.readable, opencode_ui::readability::stamp(), opencode_i18n::locale().id(), crate::diagram::shown_id()))
         .code_frame_key((
             pal.theme, pal.generation, pal.dark, pal.forced, pal.readable,
             opencode_ui::readability::stamp(), opencode_i18n::locale().id(),
@@ -419,7 +449,12 @@ pub(crate) fn configure_markdown<S: TimelineHost, H: rune_kit::markdown::Highlig
                 s.open_link(url, tx);
             }
         });
-    if let Some(ver) = S::reply_link_help_version() { md = md.link_help_key((code_key, &tips, ver, opencode_i18n::locale().id())); }
+    if let Some(full) = full {
+        md = md
+            .diagram_frame(move |card, d| crate::diagram::frame::<S>(&pal, card, d, &full))
+            .diagram_frame_key((pal.theme, pal.generation, pal.dark, pal.forced, pal.readable, opencode_ui::readability::stamp(), opencode_i18n::locale().id(), crate::diagram::shown_id()));
+    }
+    if let Some(ver) = S::reply_link_help_version() { md = md.link_help_key((code_key, &*tips, ver, opencode_i18n::locale().id())); }
     // A verified inline-code path shows its resolved target when workspace suffix search
     // redirected a bare/partial name (or when shadowed by an external path), and `None` when
     // it opens the exact path written. Attacker-authored `opencode-code-path:` Markdown links
@@ -478,6 +513,7 @@ pub(crate) struct MarkdownHints {
     pub(crate) has_img: bool,
     pub(crate) has_link: bool,
     pub(crate) has_ses_raw: bool,
+    pub(crate) has_fence: bool,
 }
 
 /// Like [`markdown_styled`], with explicit code-block wrapping preference and per-block overrides.
@@ -526,6 +562,7 @@ pub(crate) fn markdown_styled_wrap_scanned<S: TimelineHost, H: rune_kit::markdow
         // host rewrite or `table_fmt` in-place edit falls back cleanly to exact content checks.
         let verified_key = stream_key.filter(|k| streaming && rewritten.is_none() && !enhanced.is_edited() && k.len == md_src.len());
         let base = verified_key.map_or_else(|| Markdown::borrowed().streaming(streaming), Markdown::for_stream);
+        let has_fence = hints.map_or_else(|| md_src.contains("```") || md_src.contains("~~~"), |h| h.has_fence);
         let mut md = configure_markdown::<S, _>(
             p,
             base,
@@ -533,8 +570,9 @@ pub(crate) fn markdown_styled_wrap_scanned<S: TimelineHost, H: rune_kit::markdow
                 style,
                 highlights: remapped_highlights,
                 copied,
-                tips: chips.to_vec(),
+                tips: shared_tips(chips),
                 has_session_refs,
+                has_fence,
                 code_links,
                 code_wrap,
                 link_opts,

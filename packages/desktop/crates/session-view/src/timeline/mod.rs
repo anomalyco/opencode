@@ -8,7 +8,7 @@ use crate::TimelineHost;
 use crate::compaction::Run;
 use crate::palette::Pal;
 use crate::style::UI;
-use crate::turns::{self, Block, Entry, Step};
+use crate::turns::{self, Entry};
 
 pub mod attachments;
 mod delivery;
@@ -32,6 +32,7 @@ pub use dividers::divider_runs;
 pub use parts::*;
 pub use tail::*;
 pub use projection::{Projection, TurnMeta, poll as projection_poll, rows, wanted as projection_wanted};
+pub use turn_cache::turn_rows;
 pub(crate) use row_height::{math_version_tracked, note_math_changed};
 pub(crate) use tls::{forget_sessions, rest_trim, retain_sessions};
 pub use tls::tls_cache_bytes;
@@ -454,7 +455,7 @@ pub fn timeline<S: TimelineHost>(s: &S, p: &Pal, id: &str, t: Option<&Transcript
                     focus_key: &focus_key,
                 };
                 s.with_transcript(&id, |t| {
-                    let settle_eligible = i < specs.stable_rows && !r.streaming && !EAGER_ROWS.get();
+                    let settle_eligible = i < specs.stamp_settled_rows && !r.streaming && !r.is_live_turn_row(&specs) && !EAGER_ROWS.get();
                     if settle_eligible {
                         let find_ver = s.find_row_version(&r.key);
                         if let Some(hit) = stamp_cache::lookup(s, t, r, &specs, &row_ctx, find_ver) {
@@ -667,110 +668,6 @@ pub fn part_gap(prev: Option<bool>, tool: bool) -> f32 {
         None => 0.0,
         Some(true) if tool => 8.0,
         Some(_) => 16.0,
-    }
-}
-
-/// A turn's rows, `steps` being its messages `start..end` one for one. `live`: these steps end
-/// the transcript and the last one is still running.
-#[allow(clippy::too_many_arguments)]
-pub fn turn_rows(session: &str, out: &mut Vec<RowSpec>, steps: &[Entry], start: usize, end: usize, live: bool, detail: &crate::detail::Detail, script_diffs: bool, flatten_cm: bool, tiles: bool) {
-    let blocks = turns::fold_with_flags((session, start), steps, live, detail, script_diffs, flatten_cm);
-    let script_links = turns::script_placement_locs(&blocks);
-    let direct = end - start == steps.len();
-    // Whether the row above was a tool; `None` above the turn's first row.
-    let mut prev: Option<bool> = None;
-    let take_locs = |at: &mut Vec<turns::Loc>| std::rc::Rc::<[turns::Loc]>::from(std::mem::take(at));
-    let group_fold = |key: &str, steps: &[Step]| {
-        let f = turns::group_disclosure_key(key, steps);
-        (f != key).then(|| f.into_boxed_str())
-    };
-    for (i, mut b) in blocks.into_iter().enumerate() {
-        let tool = !matches!(b, Block::Text { .. });
-        let pt = part_gap(prev, tool);
-        if direct && let Block::Text { key, msg, part, live, .. } = b {
-            out.push(RowSpec {
-                content: RowContent::TurnText { message: start + msg, part, live, pt },
-                key,
-                streaming: live,
-            });
-            prev = Some(tool);
-            continue;
-        }
-        let shimmers = match &b {
-            Block::Thought { live: thinking, steps, .. } => *thinking || (live && steps.iter().any(|st| matches!(st, Step::Thought { took_ms: None, .. }))),
-            Block::Group { steps, .. } => {
-                live && !steps.is_empty()
-                    && steps.iter().all(|st| matches!(st, Step::Thought { .. }))
-                    && steps.iter().any(|st| matches!(st, Step::Thought { took_ms: None, .. }))
-            }
-            _ => false,
-        };
-        let (after_changes, script_loc) = script_links.get(i).copied().unwrap_or((false, None));
-        let kind = if direct {
-            match &mut b {
-                Block::Group { key, steps, at } => {
-                    TurnRowKind::Group { after_changes, group: take_locs(at), fold: group_fold(key, steps) }
-                }
-                Block::Events { at, .. } => TurnRowKind::Events { group: take_locs(at) },
-                Block::Subagent { at, .. } => TurnRowKind::Subagent { loc: *at },
-                Block::Question { at, .. } => TurnRowKind::Question { loc: *at },
-                Block::Secret { at, .. } => TurnRowKind::Secret { loc: *at },
-                Block::Thought { at, live: thinking, .. } => TurnRowKind::Thought { thinking: *thinking, group: take_locs(at) },
-                Block::Calls { kind: k, at, .. } => TurnRowKind::Calls { kind: *k, after_changes, script_loc, group: take_locs(at) },
-                Block::Text { .. } => TurnRowKind::Fallback { fold: None },
-            }
-        } else {
-            let fold = match &b {
-                Block::Group { key, steps, .. } => group_fold(key, steps),
-                _ => None,
-            };
-            TurnRowKind::Fallback { fold }
-        };
-        let content = RowContent::Turn {
-            start,
-            end,
-            pt,
-            detail: Box::new(TurnRow { block: i as u32, edges: rhythm::block_edges(&b, tiles), kind, live, shimmers }),
-        };
-        match b {
-            Block::Group { key, steps, .. } => {
-                // An open group's steps arrive whole: as a streaming row, opening one paced its
-                // height at text-reveal speeds (seconds for a long group) and shutting snapped.
-                out.push(RowSpec { streaming: false, content, key });
-                // A group shows all of its calls' images once in a single gallery below the group,
-                // open or closed (`context-group.tsx:370-373`, opencode#66430).
-                let tools = attachments::group_tool_image_ids(&steps);
-                if let Some(first) = tools.first() {
-                    let key = format!("ti-{first}");
-                    let content = RowContent::ToolImages { start: start as u32, end: end as u32, tools: tools.into_boxed_slice() };
-                    out.push(RowSpec { key, content, streaming: false });
-                }
-            }
-            Block::Text { key, live, .. } => {
-                out.push(RowSpec { content, key, streaming: live });
-            }
-            Block::Events { key, .. } | Block::Subagent { key, .. } | Block::Thought { key, .. } | Block::Calls { key, .. } => {
-                out.push(RowSpec { key, content, streaming: false });
-            }
-            Block::Question { id, .. } => out.push(RowSpec { key: format!("q-{id}"), content, streaming: false }),
-            Block::Secret { id, .. } => out.push(RowSpec { key: format!("sec-{id}"), content, streaming: false }),
-        }
-        prev = Some(tool);
-    }
-    // Like Desktop, only the turn's last step reports its error, 24 below the work above it. A
-    // running step's retry shows in the turn's tail (`tail::turn_tail`), so nothing mounts as it
-    // starts or clears.
-    let Some((at, a)) = steps.iter().enumerate().rev().find_map(|(i, e)| match e {
-        Entry::Step(a) => Some((i, *a)),
-        _ => None,
-    }) else { return };
-    let message = start + at;
-    if live && a.retry().is_some() {
-        return;
-    }
-    if a.has_error() && !a.failure().is_some_and(|f| interrupted(&f.kind)) {
-        // 24 below what's above it (`pt-6`), until `rhythm` respaces it.
-        out.push(RowSpec { key: format!("e-{}", a.id), content: RowContent::Error { message, pt: 24.0 }, streaming: false });
     }
 }
 

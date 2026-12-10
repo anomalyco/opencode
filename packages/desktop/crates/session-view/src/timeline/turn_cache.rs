@@ -8,14 +8,14 @@ use std::cell::RefCell;
 use std::collections::BTreeSet;
 use std::rc::Rc;
 
-use opencode_kit::model::{Message, NoticeKind, Part, Transcript};
+use opencode_kit::model::{self, Message, NoticeKind, Part, Transcript};
 
 use super::lru::SessionLru;
 use super::span::SpanBuilder;
-use super::{RowContent, RowSpec, TurnMeta, interrupted, parts, rhythm};
+use super::{RowContent, RowSpec, TurnMeta, TurnRow, TurnRowKind, attachments, interrupted, part_gap, parts, rhythm};
 use crate::TimelineHost;
 use crate::detail::{Category, Detail, Placement};
-use crate::turns::Entry;
+use crate::turns::{self, Block, Entry, Step};
 
 const CHUNK: usize = 64;
 const KEPT: usize = 64;
@@ -142,7 +142,7 @@ pub(super) fn rows<S: TimelineHost>(
         } else {
             steps
         };
-        return super::turn_rows(&t.session, &mut out.pending, all, start, end, live, detail, script_diffs, flatten, tiles);
+        return turn_rows(&t.session, &mut out.pending, all, start, end, live, detail, script_diffs, flatten, tiles);
     };
     let source_id = s.transcript_source_id();
     let msg_id = t.messages[start].id();
@@ -359,7 +359,7 @@ fn project_chunk(
     tiles: bool,
 ) -> Chunk {
     let mut rows = Vec::new();
-    super::turn_rows(&t.session, &mut rows, steps, from, end, true, detail, script_diffs, flatten, tiles);
+    turn_rows(&t.session, &mut rows, steps, from, end, true, detail, script_diffs, flatten, tiles);
     let count = relocate_rows(&mut rows, start, from, blocks, true);
     rhythm::space(t, tiles, &mut rows);
     let mut last_step = None;
@@ -410,6 +410,185 @@ fn project_tail(
     tiles: bool,
 ) {
     let base = out.len();
-    super::turn_rows(session, out, steps, from, end, live, detail, script_diffs, flatten, tiles);
+    turn_rows(session, out, steps, from, end, live, detail, script_diffs, flatten, tiles);
     relocate_rows(&mut out[base..], start, from, blocks, false);
+}
+
+#[inline]
+fn entry_is_completed(steps: &[Entry<'_>], entry_idx: usize) -> bool {
+    match steps.get(entry_idx) {
+        Some(Entry::Step(a)) => a.completed.is_some(),
+        Some(Entry::Notice(_)) => true,
+        _ => false,
+    }
+}
+
+#[inline]
+fn step_is_active(st: &Step<'_>) -> bool {
+    st.tool_ref()
+        .is_some_and(|t| matches!(t.status, model::ToolStatus::Pending | model::ToolStatus::Running))
+        || matches!(st, Step::Thought { took_ms: None, .. })
+}
+
+/// Whether a non-trailing block inside a live turn is strictly completed (every referenced
+/// assistant step has `completed.is_some()` and no tool or thought inside it is still active),
+/// allowing `TurnRow.live = false` so it settles and hits `stamp_cache` while the turn streams.
+fn block_is_settled_prefix(
+    b: &Block<'_>,
+    steps: &[Entry<'_>],
+    index: usize,
+    block_count: usize,
+    direct: bool,
+    shimmers: bool,
+    script_loc: Option<turns::Loc>,
+) -> bool {
+    if !direct || shimmers || index + 1 >= block_count {
+        return false;
+    }
+    if let Some(sl) = script_loc
+        && !entry_is_completed(steps, sl.entry as usize)
+    {
+        return false;
+    }
+    match b {
+        Block::Group { steps: bsteps, at, .. } | Block::Calls { steps: bsteps, at, .. } => {
+            !at.is_empty()
+                && at.iter().all(|loc| entry_is_completed(steps, loc.entry as usize))
+                && !bsteps.iter().any(step_is_active)
+        }
+        Block::Thought { steps: bsteps, at, live: thinking, .. } => {
+            !*thinking
+                && !at.is_empty()
+                && at.iter().all(|loc| entry_is_completed(steps, loc.entry as usize))
+                && !bsteps.iter().any(step_is_active)
+        }
+        Block::Events { at, .. } => {
+            !at.is_empty() && at.iter().all(|loc| entry_is_completed(steps, loc.entry as usize))
+        }
+        Block::Subagent { step, at, .. } => {
+            entry_is_completed(steps, at.entry as usize) && !step_is_active(step)
+        }
+        Block::Question { status, at, .. } | Block::Secret { status, at, .. } => {
+            entry_is_completed(steps, at.entry as usize)
+                && !matches!(status, model::ToolStatus::Pending | model::ToolStatus::Running)
+        }
+        Block::Text { .. } => false,
+    }
+}
+
+/// A turn's rows, `steps` being its messages `start..end` one for one. `live`: these steps end
+/// the transcript and the last one is still running.
+#[allow(clippy::too_many_arguments)]
+pub fn turn_rows(
+    session: &str,
+    out: &mut Vec<RowSpec>,
+    steps: &[Entry],
+    start: usize,
+    end: usize,
+    live: bool,
+    detail: &Detail,
+    script_diffs: bool,
+    flatten_cm: bool,
+    tiles: bool,
+) {
+    let blocks = turns::fold_with_flags((session, start), steps, live, detail, script_diffs, flatten_cm);
+    let script_links = turns::script_placement_locs(&blocks);
+    let direct = end - start == steps.len();
+    let block_count = blocks.len();
+    // Whether the row above was a tool; `None` above the turn's first row.
+    let mut prev: Option<bool> = None;
+    let take_locs = |at: &mut Vec<turns::Loc>| Rc::<[turns::Loc]>::from(std::mem::take(at));
+    let group_fold = |key: &str, steps: &[Step]| {
+        let f = turns::group_disclosure_key(key, steps);
+        (f != key).then(|| f.into_boxed_str())
+    };
+    for (i, mut b) in blocks.into_iter().enumerate() {
+        let tool = !matches!(b, Block::Text { .. });
+        let pt = part_gap(prev, tool);
+        if direct && let Block::Text { key, msg, part, live, .. } = b {
+            out.push(RowSpec {
+                content: RowContent::TurnText { message: start + msg, part, live, pt },
+                key,
+                streaming: live,
+            });
+            prev = Some(tool);
+            continue;
+        }
+        let shimmers = match &b {
+            Block::Thought { live: thinking, steps, .. } => *thinking || (live && steps.iter().any(|st| matches!(st, Step::Thought { took_ms: None, .. }))),
+            Block::Group { steps, .. } => {
+                live && !steps.is_empty()
+                    && steps.iter().all(|st| matches!(st, Step::Thought { .. }))
+                    && steps.iter().any(|st| matches!(st, Step::Thought { took_ms: None, .. }))
+            }
+            _ => false,
+        };
+        let (after_changes, script_loc) = script_links.get(i).copied().unwrap_or((false, None));
+        let block_live = live && !block_is_settled_prefix(&b, steps, i, block_count, direct, shimmers, script_loc);
+        let kind = if direct {
+            match &mut b {
+                Block::Group { key, steps, at } => {
+                    TurnRowKind::Group { after_changes, group: take_locs(at), fold: group_fold(key, steps) }
+                }
+                Block::Events { at, .. } => TurnRowKind::Events { group: take_locs(at) },
+                Block::Subagent { at, .. } => TurnRowKind::Subagent { loc: *at },
+                Block::Question { at, .. } => TurnRowKind::Question { loc: *at },
+                Block::Secret { at, .. } => TurnRowKind::Secret { loc: *at },
+                Block::Thought { at, live: thinking, .. } => TurnRowKind::Thought { thinking: *thinking, group: take_locs(at) },
+                Block::Calls { kind: k, at, .. } => TurnRowKind::Calls { kind: *k, after_changes, script_loc, group: take_locs(at) },
+                Block::Text { .. } => TurnRowKind::Fallback { fold: None },
+            }
+        } else {
+            let fold = match &b {
+                Block::Group { key, steps, .. } => group_fold(key, steps),
+                _ => None,
+            };
+            TurnRowKind::Fallback { fold }
+        };
+        let content = RowContent::Turn {
+            start,
+            end,
+            pt,
+            detail: Box::new(TurnRow { block: i as u32, edges: rhythm::block_edges(&b, tiles), kind, live: block_live, shimmers }),
+        };
+        match b {
+            Block::Group { key, steps, .. } => {
+                // An open group's steps arrive whole: as a streaming row, opening one paced its
+                // height at text-reveal speeds (seconds for a long group) and shutting snapped.
+                out.push(RowSpec { streaming: false, content, key });
+                // A group shows all of its calls' images once in a single gallery below the group,
+                // open or closed (`context-group.tsx:370-373`, opencode#66430).
+                let tools = attachments::group_tool_image_ids(&steps);
+                if let Some(first) = tools.first() {
+                    let key = format!("ti-{first}");
+                    let content = RowContent::ToolImages { start: start as u32, end: end as u32, tools: tools.into_boxed_slice() };
+                    out.push(RowSpec { key, content, streaming: false });
+                }
+            }
+            Block::Text { key, live, .. } => {
+                out.push(RowSpec { content, key, streaming: live });
+            }
+            Block::Events { key, .. } | Block::Subagent { key, .. } | Block::Thought { key, .. } | Block::Calls { key, .. } => {
+                out.push(RowSpec { key, content, streaming: false });
+            }
+            Block::Question { id, .. } => out.push(RowSpec { key: format!("q-{id}"), content, streaming: false }),
+            Block::Secret { id, .. } => out.push(RowSpec { key: format!("sec-{id}"), content, streaming: false }),
+        }
+        prev = Some(tool);
+    }
+    // Like Desktop, only the turn's last step reports its error, 24 below the work above it. A
+    // running step's retry shows in the turn's tail (`tail::turn_tail`), so nothing mounts as it
+    // starts or clears.
+    let Some((at, a)) = steps.iter().enumerate().rev().find_map(|(i, e)| match e {
+        Entry::Step(a) => Some((i, *a)),
+        _ => None,
+    }) else { return };
+    let message = start + at;
+    if live && a.retry().is_some() {
+        return;
+    }
+    if a.has_error() && !a.failure().is_some_and(|f| interrupted(&f.kind)) {
+        // 24 below what's above it (`pt-6`), until `rhythm` respaces it.
+        out.push(RowSpec { key: format!("e-{}", a.id), content: RowContent::Error { message, pt: 24.0 }, streaming: false });
+    }
 }

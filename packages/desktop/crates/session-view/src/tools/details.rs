@@ -38,6 +38,45 @@ const MAX_JSON_FORMAT_BYTES: usize = 256 * 1024;
 const MAX_SYNTAX_BYTES: usize = 64 * 1024;
 const MAX_SHAPED_LINE_BYTES: usize = 4096;
 const VIRTUAL_LINES: usize = 120;
+const STATIC_LINE_KEYS: usize = 2048;
+/// Fixed-stride 6-byte ASCII slots covering `"l-0"`..`"l-2047"` (max 6 bytes each).
+const LINE_KEY_STRIDE: usize = 6;
+const LINE_KEY_DATA: ([u8; STATIC_LINE_KEYS * LINE_KEY_STRIDE], [u8; STATIC_LINE_KEYS]) = {
+    let (mut bytes, mut lens, mut i) = ([0u8; STATIC_LINE_KEYS * LINE_KEY_STRIDE], [0u8; STATIC_LINE_KEYS], 0usize);
+    while i < STATIC_LINE_KEYS {
+        let (base, mut digits, mut count, mut n) = (i * LINE_KEY_STRIDE, [0u8; 4], 0usize, i);
+        bytes[base] = b'l';
+        bytes[base + 1] = b'-';
+        loop {
+            digits[count] = b'0' + (n % 10) as u8;
+            count += 1;
+            n /= 10;
+            if n == 0 { break; }
+        }
+        let mut d = 0usize;
+        while d < count {
+            bytes[base + 2 + d] = digits[count - 1 - d];
+            d += 1;
+        }
+        lens[i] = (2 + count) as u8;
+        i += 1;
+    }
+    (bytes, lens)
+};
+const LINE_KEY_BYTES: &[u8] = &LINE_KEY_DATA.0;
+static LINE_KEY_STR: &str = match std::str::from_utf8(LINE_KEY_BYTES) { Ok(s) => s, Err(_) => "" };
+static LINE_KEY_LENS: [u8; STATIC_LINE_KEYS] = LINE_KEY_DATA.1;
+
+#[inline]
+fn line_key(idx: usize) -> Cow<'static, str> {
+    let table: &'static str = LINE_KEY_STR;
+    if let Some(&len) = LINE_KEY_LENS.get(idx)
+        && let Some(s) = table.get(idx * LINE_KEY_STRIDE..idx * LINE_KEY_STRIDE + usize::from(len))
+    {
+        return Cow::Borrowed(s);
+    }
+    Cow::Owned(format!("l-{idx}"))
+}
 
 const TITLE_FONT: TextStyle = TextStyle::new(13.5, 530.0).lh(18.0).tracking(-0.08);
 const STATUS_FONT: TextStyle = TextStyle::new(12.0, 530.0).lh(16.0);
@@ -590,7 +629,7 @@ fn shape_visual_row(
     let (shown, spans) = expand_tabs(slice, spans);
     let base_ink = ink.unwrap_or(p.syntax.parameter);
     row()
-        .key(format!("l-{idx}")).w_full().h(LINE_H).items_start()
+        .key(line_key(idx).into_owned()).w_full().h(LINE_H).items_start()
         .child(gutter_cell(layout, vrow.mark))
         .child(row().key("c").h(LINE_H).pl(CODE_PL).pr(CODE_PR).center_y().child(readable(p, text(shown).font(CODE_FONT).color(base_ink).spans(spans).nowrap())))
 }
@@ -628,7 +667,7 @@ fn build_lines<S: TimelineHost>(
     let version = (raw.len(), count, pal.theme, pal.generation, pal.dark, ink.is_some(), layout.sticky_gutter);
     let el = list
         .growth(GrowthSpec::default())
-        .virtual_rows(count, LINE_H, move |_: &S, idx| Cow::Owned(format!("l-{idx}")), move |_: &S, idx| {
+        .virtual_rows(count, LINE_H, move |_: &S, idx| line_key(idx), move |_: &S, idx| {
             let paint_ref = paint.as_ref().map(|(side, limit)| (side, &theme, *limit));
             shape_visual_row(&pal, &raw_rc, vrows[idx], paint_ref, ink, layout, idx)
         })

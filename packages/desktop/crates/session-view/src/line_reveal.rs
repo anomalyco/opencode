@@ -9,9 +9,10 @@ use std::{cell::{Cell, RefCell}, collections::VecDeque};
 use rune::Tx;
 use rustc_hash::{FxHashMap, FxHashSet};
 
+mod drip;
 mod snap;
 
-use self::snap::{initial_stream_seed, next_reveal_offset, snap_stream_slice_with};
+use self::drip::{Drip, DripEvent, DripPhase, DripRole, MAX_ARMED_SPAN, drip_step};
 use crate::TimelineHost;
 
 /// Eviction FIFO entry for `(session_id, message_id, part_index)`.
@@ -31,6 +32,14 @@ enum WakeState {
     #[default]
     Disarmed,
     Armed { due: f64 },
+}
+
+/// Fast-path skip decision when the watched session's transcript version is unchanged.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum PollSkip {
+    None,
+    Armed,
+    Steady,
 }
 
 /// How much of each live streaming text part shows while Adaptive Drip paces batches.
@@ -62,271 +71,6 @@ enum Poll {
         instant: bool,
         len: usize,
     },
-}
-
-/// Explicit lifecycle phase for one dripping text part.
-#[derive(Clone, Copy, Debug, Default, PartialEq)]
-enum DripPhase {
-    #[default]
-    Streaming,
-    /// Caught up to an incomplete trailing Markdown table row until `\n` arrives or `release_at`.
-    HoldingTable { release_at: f64 },
-    /// Superseded mid-turn by later content: commits full length for one frame with `paced` active
-    /// so `.reveal(fade)` fades the flushed tail, then retires to [`Self::Done`] on the next wake.
-    SupersededFlush { at: f64 },
-    /// Turn ended (or hitched past `STALL_SNAP_SECS`) with buffered bytes; drains over [`DRAIN`].
-    Draining { started_at: f64, from: usize },
-    /// Fully caught up after the turn ended or a superseded flush retired.
-    Done,
-}
-
-struct DripEvent<'a> {
-    text: &'a str,
-    live: bool,
-    superseded: bool,
-    instant: bool,
-    now: f64,
-    step_dt: f64,
-}
-
-struct DripEffects {
-    shown_changed: bool,
-    next_wake: Option<f64>,
-}
-
-/// Explicit turn-structure role cached on each [`Drip`] from the last transcript sync so
-/// sub-delta frames step pending drips in place without rescanning `t.messages`.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-enum DripRole {
-    Live,
-    Superseded,
-    #[default]
-    Settled,
-}
-
-impl DripRole {
-    #[inline]
-    fn from_flags(live: bool, superseded: bool) -> Self {
-        if superseded {
-            Self::Superseded
-        } else if live {
-            Self::Live
-        } else {
-            Self::Settled
-        }
-    }
-
-    #[inline]
-    fn is_live(self) -> bool {
-        matches!(self, Self::Live)
-    }
-
-    #[inline]
-    fn is_superseded(self) -> bool {
-        matches!(self, Self::Superseded)
-    }
-}
-
-/// Continuous leaky-bucket Adaptive Drip state for one streaming text part.
-#[derive(Clone, Debug, Default, PartialEq)]
-struct Drip {
-    phase: DripPhase,
-    role: DripRole,
-    message: usize,
-    cursor: f64,
-    rate: f64,
-    arr_rate: f64,
-    last_len: usize,
-    last_arrival: f64,
-    ema_batch_dt: f64,
-    last_tick: f64,
-    shown: usize,
-}
-
-/// How long a reply's remaining buffer drains once its turn ends: 90 ms, linearly.
-const DRAIN: f64 = 0.09;
-/// Main-thread freeze threshold above which buffered bytes enter [`DripPhase::Draining`].
-const STALL_SNAP_SECS: f64 = 0.25;
-/// Quiet pause after which a held partial Markdown table row releases instead of stranding.
-const TABLE_HOLD_MAX_SECS: f64 = 0.18;
-/// Upper bound on boundary-aligned streaming wakes (strictly below the 100 ms `dt` clamp and `STALL_SNAP_SECS`).
-const MAX_BOUNDARY_WAIT: f64 = 0.08;
-
-/// Target drip cadence: 120 Hz on ProMotion displays, 60 Hz otherwise.
-fn drip_step(hz: Option<f64>) -> f64 {
-    let hz = hz.filter(|h| h.is_finite() && *h >= 30.0).unwrap_or(60.0).clamp(60.0, 120.0);
-    1.0 / hz
-}
-
-impl Drip {
-    fn new(text: &str, live: bool, already_seen: bool, reduced: bool, now: f64) -> Self {
-        let len = text.len();
-        let start = if live && !already_seen && !reduced && len <= 256 {
-            initial_stream_seed(text)
-        } else {
-            len
-        };
-        let init_rate = ((len as f64) / 0.08).clamp(90.0, 420.0);
-        Self {
-            phase: if live { DripPhase::Streaming } else { DripPhase::Done },
-            role: if live { DripRole::Live } else { DripRole::Settled },
-            message: 0,
-            cursor: start as f64,
-            rate: init_rate,
-            arr_rate: init_rate,
-            last_len: len,
-            last_arrival: now,
-            ema_batch_dt: 0.065,
-            last_tick: now,
-            shown: start,
-        }
-    }
-
-    /// Advances the drip state machine against `ev.text` at `ev.now`.
-    fn step(&mut self, ev: DripEvent<'_>) -> DripEffects {
-        let DripEvent { text, live, superseded, instant, now, step_dt } = ev;
-        let len = text.len();
-        let was_behind = (matches!(self.phase, DripPhase::Streaming) && self.cursor < self.last_len as f64)
-            || (matches!(self.phase, DripPhase::Draining { .. }) && self.shown < self.last_len);
-        let stalled = was_behind && (now - self.last_tick) > STALL_SNAP_SECS;
-        if instant || len < self.last_len {
-            let shown_changed = self.shown != len;
-            self.snap_to_end(len, now);
-            self.phase = if live { DripPhase::Streaming } else { DripPhase::Done };
-            return DripEffects { shown_changed, next_wake: None };
-        }
-        if superseded {
-            let shown_changed = self.shown < len;
-            let hold_flush = matches!(self.phase, DripPhase::SupersededFlush { at } if now <= at);
-            self.snap_to_end(len, now);
-            if shown_changed {
-                self.phase = DripPhase::SupersededFlush { at: now };
-                return DripEffects { shown_changed, next_wake: Some(step_dt) };
-            }
-            if hold_flush {
-                return DripEffects { shown_changed, next_wake: Some(step_dt) };
-            }
-            self.phase = DripPhase::Done;
-            return DripEffects { shown_changed, next_wake: None };
-        }
-        if len > self.last_len {
-            let added = (len - self.last_len) as f64;
-            let gap = (now - self.last_arrival).clamp(0.016, 0.35);
-            let inst_rate = (added / gap).clamp(24.0, 2400.0);
-            let w = 1.0 - (-gap / 0.28).exp();
-            self.arr_rate += (inst_rate - self.arr_rate) * w;
-            self.ema_batch_dt = self.ema_batch_dt * 0.65 + gap * 0.35;
-            self.last_arrival = now;
-            self.last_len = len;
-        }
-        self.phase = if stalled && self.shown < len {
-            DripPhase::Draining { started_at: now, from: self.shown }
-        } else {
-            match (self.phase, live) {
-                (DripPhase::Draining { started_at, from }, _) if self.shown < len => {
-                    DripPhase::Draining { started_at, from }
-                }
-                (_, true) => DripPhase::Streaming,
-                (DripPhase::Streaming | DripPhase::HoldingTable { .. }, false) if self.shown < len => {
-                    DripPhase::Draining { started_at: now, from: self.shown }
-                }
-                _ => DripPhase::Done,
-            }
-        };
-        let dt = if was_behind { (now - self.last_tick).clamp(0.0, 0.1) } else { step_dt };
-        self.last_tick = now;
-        let mut streaming_v_target = 0.0f64;
-        let target = match self.phase {
-            DripPhase::Streaming | DripPhase::HoldingTable { .. } => {
-                if self.cursor < len as f64 {
-                    if now - self.last_arrival > self.ema_batch_dt * 1.25 && dt > 0.0 {
-                        self.arr_rate = (self.arr_rate * (-dt / 0.45).exp()).max(24.0);
-                    }
-                    let backlog = len as f64 - self.cursor;
-                    let tau = (self.ema_batch_dt * 1.45).clamp(0.075, 0.260);
-                    let c_des = self.arr_rate * (self.ema_batch_dt * 0.65).clamp(0.025, 0.140);
-                    let v_target = if backlog >= c_des {
-                        self.arr_rate + (backlog - c_des) / tau
-                    } else {
-                        (self.arr_rate * (backlog / c_des.max(8.0))).max(backlog / tau).max(18.0)
-                    };
-                    streaming_v_target = v_target;
-                    let smooth_tau = if v_target > self.rate { 0.065 } else { 0.140 };
-                    let alpha = if dt > 0.0 { 1.0 - (-dt / smooth_tau).exp() } else { 0.0 };
-                    self.rate += (v_target - self.rate) * alpha;
-                    if dt > 0.0 {
-                        self.cursor = (self.cursor + self.rate * dt).min(len as f64);
-                    }
-                }
-                self.cursor.floor() as usize
-            }
-            DripPhase::Draining { started_at, from } => {
-                if now >= started_at + DRAIN {
-                    self.cursor = len as f64;
-                    len
-                } else {
-                    let done = ((now - started_at) / DRAIN).clamp(0.0, 1.0);
-                    let c = from as f64 + (len.saturating_sub(from) as f64) * done;
-                    self.cursor = c.max(self.cursor).min(len as f64);
-                    self.cursor.floor() as usize
-                }
-            }
-            DripPhase::SupersededFlush { .. } | DripPhase::Done => {
-                self.cursor = len as f64;
-                len
-            }
-        };
-        let quiet_release = target >= len && now - self.last_arrival >= TABLE_HOLD_MAX_SECS;
-        let draining = matches!(self.phase, DripPhase::Draining { .. });
-        let snapped = if target >= len && (draining || matches!(self.phase, DripPhase::Done)) {
-            self.phase = if live { DripPhase::Streaming } else { DripPhase::Done };
-            len
-        } else {
-            snap_stream_slice_with(text, target, quiet_release || draining).max(self.shown.min(len))
-        };
-        if matches!(self.phase, DripPhase::Streaming)
-            && target >= len
-            && !quiet_release
-            && snapped < snap_stream_slice_with(text, len, true)
-        {
-            self.phase = DripPhase::HoldingTable { release_at: self.last_arrival + TABLE_HOLD_MAX_SECS };
-        }
-        let shown_changed = snapped != self.shown;
-        self.shown = snapped;
-        if self.shown >= len {
-            self.phase = if live { DripPhase::Streaming } else { DripPhase::Done };
-        }
-        let next_wake = match self.phase {
-            DripPhase::Streaming if self.cursor < len as f64 => {
-                let next_k = next_reveal_offset(text, target, self.shown, quiet_release);
-                let eff_rate = self.rate.max(streaming_v_target).max(18.0);
-                let dt_to_next = ((next_k as f64 - self.cursor).max(0.0) + 0.05) / eff_rate;
-                Some(dt_to_next.clamp(step_dt, MAX_BOUNDARY_WAIT.max(step_dt)))
-            }
-            DripPhase::HoldingTable { release_at } => Some((release_at - now).max(0.001)),
-            DripPhase::Draining { started_at, from } if self.shown < len => {
-                let rem = (started_at + DRAIN - now).max(0.0);
-                let next_k = next_reveal_offset(text, target, self.shown, true);
-                let dt_to_next = if next_k >= len || len <= from {
-                    rem
-                } else {
-                    let frac = (next_k.saturating_sub(from) as f64) / ((len - from) as f64);
-                    (started_at + frac * DRAIN - now).max(0.0)
-                };
-                Some(dt_to_next.max(step_dt).min(rem))
-            }
-            _ => None,
-        };
-        DripEffects { shown_changed, next_wake }
-    }
-
-    fn snap_to_end(&mut self, len: usize, now: f64) {
-        self.cursor = len as f64;
-        self.shown = len;
-        self.last_len = len;
-        self.last_arrival = now;
-        self.last_tick = now;
-    }
 }
 
 const SEEN_CAP: usize = 1024;
@@ -434,9 +178,27 @@ pub fn poll<S: TimelineHost>(s: &mut S, now: f64, tx: &mut Tx) -> bool {
     poll_outcome(s, now, tx).changed()
 }
 
+fn set_watching(slot: &mut Poll, sid: &str, version: Option<u64>, live: bool, instant: bool, len: usize) {
+    match slot {
+        Poll::Watching { session, version: v, live: l, instant: i, len: plen } if session == sid => {
+            *v = version;
+            *l = live;
+            *i = instant;
+            *plen = len;
+        }
+        _ => *slot = Poll::Watching { session: sid.to_owned(), version, live, instant, len },
+    }
+}
+
 fn reset_unwatched<S: TimelineHost>(s: &mut S, clear_only: bool) -> PollOutcome {
     let retired = {
         let hold = s.line_hold();
+        if hold.wake.get() == WakeState::Disarmed
+            && matches!(&*hold.poll.borrow(), Poll::Unwatched)
+            && hold.drip.borrow().is_empty()
+        {
+            return PollOutcome::default();
+        }
         hold.wake.set(WakeState::Disarmed);
         *hold.poll.borrow_mut() = Poll::Unwatched;
         hold.pending.borrow_mut().clear();
@@ -465,29 +227,31 @@ pub fn poll_outcome<S: TimelineHost>(s: &mut S, now: f64, tx: &mut Tx) -> PollOu
     if !crate::experiments::drip(s.knobs()) {
         return reset_unwatched(s, true);
     }
-    let watched = tx.window_visible()
-        && s.is_timeline_visible()
-        && s.active_session_id().is_some_and(|sid| !s.ends().is_far_untracked(sid));
-    if !watched {
-        return reset_unwatched(s, false);
+    let outcome = {
+        let watched_sid = (tx.window_visible() && s.is_timeline_visible())
+            .then(|| s.active_session_id())
+            .flatten()
+            .filter(|sid| !s.ends().is_far_untracked(sid));
+        watched_sid.map(|sid| poll_watched(s, sid, now, tx))
+    };
+    match outcome {
+        Some(outcome) => {
+            if outcome.changed() {
+                let _ = s.line_hold_mut();
+            }
+            outcome
+        }
+        None => reset_unwatched(s, false),
     }
-    let outcome = poll_watched(s, now, tx);
-    if outcome.changed() {
-        let _ = s.line_hold_mut();
-    }
-    outcome
 }
 
-fn poll_watched<S: TimelineHost>(s: &S, now: f64, tx: &mut Tx) -> PollOutcome {
-    let Some(sid) = s.active_session_id() else {
-        return PollOutcome::default();
-    };
+fn poll_watched<S: TimelineHost>(s: &S, sid: &str, now: f64, tx: &mut Tx) -> PollOutcome {
     let stopped = s.is_session_stopped(sid);
     let live = !stopped && s.is_session_live(sid);
     let instant = s.reduced_motion() || stopped;
     let version = s.transcript_version(sid);
     let hold = s.line_hold();
-    let (prior_len, prior, steady_skip) = {
+    let (prior_len, prior, skip) = {
         let poll_ref = hold.poll.borrow();
         let prior_len = match &*poll_ref {
             Poll::Watching { session, len, .. } if session == sid => Some(*len),
@@ -501,12 +265,30 @@ fn poll_watched<S: TimelineHost>(s: &S, now: f64, tx: &mut Tx) -> PollOutcome {
             }
             _ => None,
         };
-        let steady = prior.is_some_and(|(v, _)| Some(v) == version) && hold.pending.borrow().is_empty();
-        (prior_len, prior, steady)
+        let same_version = prior.is_some_and(|(v, _)| Some(v) == version);
+        let skip = if same_version {
+            // An armed wake guarantees the next visible word boundary or hold release is at `due`,
+            // while matching `(session, version, live, instant)` ensures no transcript or control
+            // state changed since `due` was computed.
+            if matches!(hold.wake.get(), WakeState::Armed { due } if now + 1e-4 < due && due - now <= MAX_ARMED_SPAN) {
+                PollSkip::Armed
+            } else if hold.pending.borrow().is_empty() {
+                PollSkip::Steady
+            } else {
+                PollSkip::None
+            }
+        } else {
+            PollSkip::None
+        };
+        (prior_len, prior, skip)
     };
-    if steady_skip {
-        hold.wake.set(WakeState::Disarmed);
-        return PollOutcome::default();
+    match skip {
+        PollSkip::Armed => return PollOutcome::default(),
+        PollSkip::Steady => {
+            hold.wake.set(WakeState::Disarmed);
+            return PollOutcome::default();
+        }
+        PollSkip::None => {}
     }
     let retired = if prior_len.is_none() {
         hold.retire_drips()
@@ -539,7 +321,7 @@ fn poll_watched<S: TimelineHost>(s: &S, now: f64, tx: &mut Tx) -> PollOutcome {
                         }
                     }
                 });
-                *hold.poll.borrow_mut() = Poll::Watching { session: sid.to_owned(), version, live, instant, len };
+                set_watching(&mut hold.poll.borrow_mut(), sid, version, live, instant, len);
                 hold.pending.borrow_mut().clear();
             }
         } else {
@@ -741,15 +523,7 @@ fn poll_watched<S: TimelineHost>(s: &S, now: f64, tx: &mut Tx) -> PollOutcome {
     });
     let mut poll = hold.poll.borrow_mut();
     match checked {
-        Some(len) => match &mut *poll {
-            Poll::Watching { session, version: v, live: l, instant: i, len: plen } if session == sid => {
-                *v = version;
-                *l = live;
-                *i = instant;
-                *plen = len;
-            }
-            slot => *slot = Poll::Watching { session: sid.to_owned(), version, live, instant, len },
-        },
+        Some(len) => set_watching(&mut poll, sid, version, live, instant, len),
         None => {
             *poll = Poll::Unwatched;
             hold.pending.borrow_mut().clear();

@@ -39,7 +39,7 @@ impl SpanOut {
                     RowContent::Turn { start, end, detail, .. } => {
                         if let Ok(i) = turns.binary_search_by_key(start, |m| m.start) {
                             *end = turns[i].end;
-                            detail.live = turns[i].live;
+                            detail.live &= turns[i].live;
                             detail.shimmers &= turns[i].live;
                         }
                     }
