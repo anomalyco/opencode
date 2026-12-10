@@ -40,7 +40,17 @@ import {
   TextPart,
 } from "./schema/index.js"
 import { encodeJson } from "./utils/json.js"
-import { compiled, isTool, toEntry, tool, type ExecutableTool, type Tool, type ToolSchema } from "./tool.js"
+import {
+  compiled,
+  isTool,
+  toEntry,
+  tool,
+  type AnyTool,
+  type ExecutableTool,
+  type PromiseExecutableTool,
+  type Tool,
+  type ToolSchema,
+} from "./tool.js"
 import { runTools } from "./tool-runtime.js"
 import { addUsage, nextRequest, pendingCalls, stepAssistant } from "./loop.js"
 import { foldTools } from "./tool-updates.js"
@@ -60,22 +70,26 @@ export type TextInput<Model extends LanguageModel = LanguageModel> = Omit<
   PromptOrMessages
 
 /** What a request's `tools` takes. */
-export type RequestTools = ReadonlyArray<Tool | ToolEntryInput>
+export type RequestTools = ReadonlyArray<AnyTool | ToolEntryInput>
 
 /**
  * What `loop`'s `tools` takes: tools it can run, which need `execute`, and wire entries such as hosted provider tools,
  * which the provider runs. A plain wire definition is sent to the model but never run here; a call to it gets an error
  * result.
  */
-export type LoopTools = ReadonlyArray<ExecutableTool | ToolEntryInput>
+export type LoopTools = ReadonlyArray<ExecutableTool | PromiseExecutableTool | ToolEntryInput>
 
 /**
  * The names a request's `toolChoice` may force: the literal name of each `tool(...)`, or any string when a tool's name
  * is not known statically (raw definitions, dynamic arrays).
  */
-// `Tool<any, any>` matches tools of any schemas.
+// `Tool<any, any, Name, unknown>` matches tools of any schemas, from either entry point.
 export type ToolNames<Tools> =
-  Tools extends ReadonlyArray<infer Entry> ? (Entry extends Tool<any, any, infer Name> ? Name : string) : string
+  Tools extends ReadonlyArray<infer Entry>
+    ? Entry extends Tool<any, any, infer Name, unknown>
+      ? Name
+      : string
+    : string
 
 // A forced name typed as a literal must be one of `Tools`; a plain `string` name, such as a built request's, is
 // checked when the request is sent.
@@ -289,7 +303,7 @@ export function loop(input: LLMLoopInput & { readonly schema?: OutputSchema }, o
 // Tools that `Message.tools(...)` adds run like top-level ones; a later change with the same name replaces or removes them.
 const runnableTools = (tools: LoopTools, messages: ReadonlyArray<Message | Message.Input>) =>
   messages
-    .reduce<ReadonlyArray<Tool | ToolEntryInput>>(
+    .reduce<ReadonlyArray<AnyTool | ToolEntryInput>>(
       (current, message) =>
         message.role === "system" && message.tools !== undefined
           ? foldTools(
@@ -376,7 +390,7 @@ const finishStep = (
 }
 
 interface LoopContext {
-  readonly tools: ReadonlyArray<Tool>
+  readonly tools: ReadonlyArray<AnyTool>
   readonly until: LLMLoopInput["until"]
   readonly output: Tool | undefined
   readonly options: StreamOptions | undefined

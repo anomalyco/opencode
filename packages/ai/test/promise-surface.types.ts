@@ -1,4 +1,4 @@
-import type { Context, Duration, Effect, Layer, Scope, Stream } from "effect"
+import { Schema, type Context, type Duration, type Effect, type Layer, type Scope, type Stream } from "effect"
 import type { Headers, HttpClientRequest } from "effect/http"
 import type {
   AI,
@@ -6,20 +6,24 @@ import type {
   AssetRunOptions,
   Client,
   ClientOptions,
+  ExecutableTool,
   GenerationAwaitOptions,
   Media,
+  Provider,
   RunOptions,
-  tool,
+  ToolOptions,
   WebSocket,
 } from "../src/index.js"
+import { tool } from "../src/index.js"
 import type { HttpMiddleware } from "../src/route/executor-service.js"
 import type { AIError, Tool } from "../src/effect.js"
 
 // Nothing the Promise entry's own API takes or returns names an Effect type: the client, its options and results,
-// `tool`, `Media` and `WebSocket` use plain values, Promises and AsyncIterables. A failing check names the paths
-// to what it found, seven levels deep. Shared with the Effect entry on purpose, so not walked: `Tool` (its built
-// `execute` is the Effect function the runtime calls), `AIError` (a yieldable error class), the schema values and
-// branded IDs from `./public.js`, and provider authoring (`Api`, `Provider`).
+// `tool` and the tools it builds, `Media`, `WebSocket` and what `Provider.make` takes besides `apis` use plain
+// values, Promises and AsyncIterables. A failing check names the paths to what it found, seven levels deep. Shared
+// with the Effect entry on purpose, so not walked: an Effect `Tool` (requests take tools from either entry),
+// `AIError` (a yieldable error class), the schema values and branded IDs from `./public.js`, and the APIs a provider
+// serves (`Api`).
 
 type Assert<T extends Record<string, true>> = T
 
@@ -78,4 +82,19 @@ export type Checks = [
   Assert<Leaks<RunOptions, "RunOptions">>,
   Assert<Leaks<AssetRunOptions, "AssetRunOptions">>,
   Assert<Leaks<GenerationAwaitOptions, "GenerationAwaitOptions">>,
+  Assert<Leaks<ExecutableTool<typeof Input, typeof Output>["execute"], "ExecutableTool.execute">>,
+  Assert<Leaks<NonNullable<ToolOptions<typeof Input, typeof Output>["execute"]>, "ToolOptions.execute">>,
+  Assert<Leaks<typeof weather.execute, "tool().execute">>,
+  Assert<Leaks<Omit<Provider.Input<Provider.Apis>, "apis">, "Provider.Input">>,
 ]
+
+const Input = Schema.Struct({ city: Schema.String })
+const Output = Schema.Struct({ forecast: Schema.String })
+// The Effect `Tool` isn't walked, so the built tool's `execute` is checked on its own.
+const weather = tool({
+  name: "weather",
+  description: "Get weather.",
+  input: Input,
+  output: Output,
+  execute: async ({ city }) => ({ forecast: city }),
+})

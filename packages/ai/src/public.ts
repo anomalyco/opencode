@@ -203,14 +203,11 @@ export { Secret } from "./secret.js"
 export type { ApiKeyInput } from "./secret.js"
 export type { JobOptions, Status as GenerationStatus } from "./generation.js"
 export type {
-  ExecutableTool,
-  Tool,
   ToolChangesInput,
   ToolExecuteContext,
   ToolInput,
   ToolInputType,
   ToolModelOutputInput,
-  ToolOptions,
   ToolOutputEncoded,
   ToolOutputSchema,
   ToolOutputValue,

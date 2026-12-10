@@ -651,15 +651,18 @@ describe("AI promise client", () => {
         ),
       ),
     })
+    const execute = async () => "hello"
     const read_file = tool({
       name: "read_file",
       description: "Read a file.",
       input: Schema.Struct({ path: Schema.String }),
-      execute: async () => "hello",
+      execute,
     })
     const model = openai.model("gpt-4o-mini", { api: "chat-completions" })
+    // The tool keeps the given `execute`, and the loop still runs a spread copy of it.
+    expect(read_file.execute).toBe(execute)
 
-    const looped = await ai.collect(ai.loop({ model, prompt: "Read the file.", tools: [read_file] }))
+    const looped = await ai.collect(ai.loop({ model, prompt: "Read the file.", tools: [{ ...read_file }] }))
     expect(Message.text(looped.message)).toBe("Hello world")
     expect(looped.steps).toHaveLength(2)
     expect(looped.messages.map((message) => message.role)).toEqual(["assistant", "tool", "assistant"])
