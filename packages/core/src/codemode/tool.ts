@@ -1504,6 +1504,7 @@ function formatResult(result: CodeMode.Result, calls: ReadonlyArray<ExecuteCall>
         result.error.message,
         ...(result.error.suggestions ?? []).filter((hint) => !result.error.message.includes(hint)),
         ...(result.error.kind === "ToolFailure" ? failedCall(calls) : []),
+        ...ranCalls(calls),
       ]
         .join("\n")
         .trim()
@@ -1517,21 +1518,35 @@ function formatResult(result: CodeMode.Result, calls: ReadonlyArray<ExecuteCall>
   return [value, warnings, logs].filter((part) => part !== undefined && part !== "").join("\n\n")
 }
 
-// Which call failed and what already ran, since a script's earlier calls aren't undone. Only when one of several calls
-// failed: the row is then the one that stopped the script, and a single call needs no pointing out.
+// Which call failed, only when one of several calls failed: the row is then the one that stopped the script, and a
+// single call needs no pointing out.
 function failedCall(calls: ReadonlyArray<ExecuteCall>) {
   const failed = calls.filter((call) => call.status === "error")
   if (failed.length !== 1 || calls.length < 2) return []
-  const [call] = failed
-  const input = JSON.stringify(call.input ?? {})
-  const completed = calls.filter((call) => call.status === "completed").length
+  return ["", `Failed call: ${callLine(failed[0], 300)}`]
+}
+
+const RAN_CALLS_SHOWN = 10
+
+// What already ran, whatever stopped the script, since a failed script's earlier calls aren't undone and rerunning it
+// would repeat them. The latest calls are closest to the failure, so those are the ones listed.
+function ranCalls(calls: ReadonlyArray<ExecuteCall>) {
+  const ran = calls.filter((call) => call.status === "completed" || call.status === "interrupted")
+  if (ran.length === 0) return []
   return [
     "",
-    `Failed call: ${call.tool}(${input.length > 300 ? `${TextBoundary.head(input, 300)}…` : input})`,
-    ...(completed > 0 ? [`Other calls completed: ${completed}. A failed script doesn't undo them.`] : []),
+    "Tool calls that already ran; a failed script doesn't undo them:",
+    ...(ran.length > RAN_CALLS_SHOWN ? [`- … ${ran.length - RAN_CALLS_SHOWN} earlier calls`] : []),
+    ...ran
+      .slice(-RAN_CALLS_SHOWN)
+      .map((call) => `- ${callLine(call, 150)}${call.status === "interrupted" ? " (interrupted; it may have partly run)" : ""}`),
   ]
 }
 
+function callLine(call: ExecuteCall, limit: number) {
+  const input = JSON.stringify(call.input ?? {})
+  return `${call.tool}(${input.length > limit ? `${TextBoundary.head(input, limit)}…` : input})`
+}
 // Compact JSON: indentation adds tokens on every later step without helping the model. Clients pretty-print it.
 function formatValue(value: CodeMode.DataValue) {
   if (typeof value === "string") return value
