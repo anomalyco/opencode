@@ -3,7 +3,6 @@
 //! plugin reload or stop.
 
 use std::cell::RefCell;
-use std::collections::HashMap;
 use std::rc::Rc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
@@ -15,6 +14,7 @@ use opencode_plugin_spec as spec;
 use rune::{El, Tx, col};
 use rune_kit::diff::{DiffMode, FileDiff, FileStatus};
 use rune_psychoscript::NodeArgs;
+use rustc_hash::FxHashMap;
 
 use super::super::cx::{self, Dep, Request};
 use super::super::services::{signal, with_app};
@@ -47,7 +47,7 @@ pub struct CustomDiffEntry {
 
 #[derive(Default)]
 pub struct CustomDiffStore {
-    pub entries: HashMap<u64, CustomDiffEntry>,
+    pub entries: FxHashMap<u64, CustomDiffEntry>,
     /// Newly created entries waiting for `flush_pending` at the end of the VM turn.
     pub pending: RefCell<Vec<CustomDiffEntry>>,
     pub empty: DiffDocState,
@@ -219,8 +219,11 @@ pub fn version(app: &App, id: u64) -> u64 {
             e.active_path.as_deref(),
         )
             .hash(&mut h);
-    } else if let Some(e) = store.pending.borrow().iter().find(|e| e.id == id) {
-        (e.stamp, e.active_path.as_deref()).hash(&mut h);
+    } else {
+        let pending = store.pending.borrow();
+        if let Some(e) = pending.iter().find(|e| e.id == id) {
+            (e.stamp, e.active_path.as_deref()).hash(&mut h);
+        }
     }
     h.finish()
 }

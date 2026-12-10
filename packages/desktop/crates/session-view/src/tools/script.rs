@@ -5,6 +5,8 @@
 //! card with shared outer corners and 1 pt overlapped dividers. Repeated diff-bearing changes to
 //! the same path merge under one row keyed by the id of its first change.
 
+use std::fmt::Write as _;
+
 use opencode_kit::model::{ToolFileSummary, ToolPayload, ToolStatus};
 use rune::{El, col};
 
@@ -88,12 +90,12 @@ pub(crate) fn estimate_changes_height<S: TimelineHost>(
     output_after: &std::collections::HashMap<String, (&str, String)>,
 ) -> f32 {
     let mut total = 0.0f32;
+    let mut key_buf = String::new();
     for (bi, block) in blocks(list, output_after).into_iter().enumerate() {
         if bi > 0 {
             total += CARD_GAP;
         }
         let last = list[block.end - 1];
-        let last_id = change_id(last.0, last.1, last.2);
         let mut diff_ids: Vec<String> = Vec::new();
         let mut diff_meta: Vec<(&str, u64, u64, bool)> = Vec::new();
         let mut count_rows = 0usize;
@@ -117,7 +119,9 @@ pub(crate) fn estimate_changes_height<S: TimelineHost>(
             card_h += first_row + (count_rows - 1) as f32 * 31.0;
         }
         total += card_h;
-        if let Some((script_id, text)) = output_after.get(&last_id).filter(|(_, t)| !t.is_empty()) {
+        if let Some((script_id, text)) =
+            output_at(output_after, &mut key_buf, last.0, last.1, last.2)
+        {
             total += (crate::timeline::rhythm::M - 2.0)
                 + estimate_flat_output_row(s, script_id, text, text.len());
         }
@@ -129,6 +133,27 @@ pub(crate) fn estimate_changes_height<S: TimelineHost>(
 /// card's call and disclosure key.
 pub fn change_id(msg: &str, script: &str, index: usize) -> String {
     format!("{msg}-{script}-file-{index}")
+}
+
+/// The non-empty script `Output` placed after change `(msg, script, index)`. Builds the
+/// [`change_id`] lookup key into the reused `key_buf` (no per-change `format!`) and skips it
+/// entirely when no script places an `Output` row (`output_after` empty, the common case).
+fn output_at<'m, 'a>(
+    output_after: &'m std::collections::HashMap<String, (&'a str, String)>,
+    key_buf: &mut String,
+    msg: &str,
+    script: &str,
+    index: usize,
+) -> Option<&'m (&'a str, String)> {
+    if output_after.is_empty() {
+        return None;
+    }
+    key_buf.clear();
+    // Writing into a `String` cannot fail.
+    write!(key_buf, "{msg}-{script}-file-{index}").ok();
+    output_after
+        .get(key_buf.as_str())
+        .filter(|(_, t)| !t.is_empty())
 }
 
 /// Between a patch group and whatever is beside it (`--timeline-gap-s`, `timeline-next.css`).
@@ -149,9 +174,9 @@ fn blocks(
 ) -> Vec<std::ops::Range<usize>> {
     let mut out: Vec<std::ops::Range<usize>> = Vec::new();
     let mut start = 0;
+    let mut key_buf = String::new();
     for (i, &(msg, script, index, _, _)) in list.iter().enumerate() {
-        let id = change_id(msg, script, index);
-        if output_after.get(&id).is_some_and(|(_, t)| !t.is_empty()) {
+        if output_at(output_after, &mut key_buf, msg, script, index).is_some() {
             out.push(start..i + 1);
             start = i + 1;
         }
@@ -177,11 +202,11 @@ pub fn changes<S: TimelineHost>(
 ) -> El {
     let mut out = col().key("script-changes").w_full();
     let mut has_above = false;
+    let mut key_buf = String::new();
     for block in blocks(list, output_after) {
         let first_change = list[block.start];
-        let last_change = list[block.end - 1];
+        let (last_msg, last_script, last_index, ..) = list[block.end - 1];
         let block_key = change_id(first_change.0, first_change.1, first_change.2);
-        let last_id = change_id(last_change.0, last_change.1, last_change.2);
         let (diffs, counts): (Vec<usize>, Vec<usize>) = block.partition(|&i| list[i].3.is_card());
         let has_diffs = !diffs.is_empty();
         let mut card = col().key(format!("change-{block_key}")).w_full();
@@ -223,7 +248,13 @@ pub fn changes<S: TimelineHost>(
         }
         out = out.child(if has_above { card.mt(CARD_GAP) } else { card });
         has_above = true;
-        if let Some((script_id, text)) = output_after.get(&last_id).filter(|(_, t)| !t.is_empty()) {
+        if let Some((script_id, text)) = output_at(
+            output_after,
+            &mut key_buf,
+            last_msg,
+            last_script,
+            last_index,
+        ) {
             // `margin-top: calc(var(--timeline-gap-m) - var(--execute-line-trim))` (20 - 2 = 18 pt, `timeline-next.css:80`, `opencode#67434`).
             out = out.child(super::execute::output_row(s, p, cx.session, script_id, text, true).mt(crate::timeline::rhythm::M - 2.0));
         }

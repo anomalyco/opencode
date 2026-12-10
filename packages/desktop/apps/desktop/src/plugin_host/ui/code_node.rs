@@ -4,13 +4,14 @@
 //! `CodeDocument`, backed by an entry- and byte-bounded thread-local highlight cache.
 
 use std::cell::RefCell;
-use std::collections::{HashMap, VecDeque};
+use std::collections::VecDeque;
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::sync::Arc;
 
 use opencode_code_view::{CodeLook, HighlightChunk, LINE_H, SourceLines, lang_for_path};
 use rune::{El, col, el, row, text};
 use rune_psychoscript::NodeArgs;
+use rustc_hash::FxHashMap;
 
 use crate::App;
 use crate::palette::{Pal, pal};
@@ -32,7 +33,8 @@ struct CachedSnippet {
 
 #[derive(Default)]
 struct SnippetCache {
-    map: HashMap<u64, CachedSnippet>,
+    /// Keyed by an already-mixed `DefaultHasher` digest of `(content, lang)` (`cache_key`).
+    map: FxHashMap<u64, CachedSnippet>,
     order: VecDeque<u64>,
     total_bytes: usize,
 }

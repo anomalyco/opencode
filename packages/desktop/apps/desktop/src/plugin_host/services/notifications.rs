@@ -3,7 +3,7 @@
 //! plugin reload or stop.
 
 use std::cell::RefCell;
-use std::collections::{HashMap, VecDeque};
+use std::collections::VecDeque;
 use std::rc::Rc;
 #[cfg(not(target_arch = "wasm32"))]
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -15,6 +15,7 @@ use opencode_plugin_runtime::bindings::{
 use opencode_plugin_spec as spec;
 #[cfg(not(target_arch = "wasm32"))]
 use rune::Tx;
+use rustc_hash::FxHashMap;
 
 use super::{HostCtx, JsFn, JsResult, Val, spec_half};
 use crate::App;
@@ -57,7 +58,7 @@ struct ClickCallback {
 /// Per-window kernel slot holding window-half notification `onClick` callbacks.
 #[derive(Default)]
 pub struct PluginNotifications {
-    callbacks: HashMap<u64, ClickCallback>,
+    callbacks: FxHashMap<u64, ClickCallback>,
     order: VecDeque<u64>,
 }
 

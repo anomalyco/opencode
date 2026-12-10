@@ -2,7 +2,6 @@
 //! Commands and Notifications. Reads answer at once; changes are queued and carried out with the
 //! transaction the entry came with.
 
-use std::collections::HashMap;
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::rc::Rc;
 
@@ -12,6 +11,7 @@ use opencode_plugin_runtime::bindings::{
     services::toast as toast_binding,
 };
 use opencode_plugin_spec as spec;
+use rustc_hash::FxHashMap;
 
 use super::{
     Completer, Data, HostCtx, JsError, JsFn, JsResult, Val, arg_val, method, spec_half, with_app,
@@ -30,7 +30,9 @@ pub(crate) static LAYOUT_SCROLL: opencode_kernel::Slot<LayoutScrollSlot> =
 
 #[derive(Default)]
 pub(crate) struct LayoutScrollSlot {
-    pub offsets: HashMap<Rc<str>, HashMap<String, f64>>,
+    /// Plugin id -> scroll key -> offset; keys are plugin-chosen and capped at
+    /// `MAX_SCROLL_KEYS_PER_PLUGIN` x `MAX_SCROLL_KEY_LEN` per plugin.
+    pub offsets: FxHashMap<Rc<str>, FxHashMap<String, f64>>,
 }
 
 /// Resolves a plugin's panel argument into a canonical `"<plugin>:<tab>"` key, supporting both

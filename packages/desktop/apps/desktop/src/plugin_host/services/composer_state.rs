@@ -3,13 +3,14 @@
 //! composer attachments (strictly plugin-owned, unified with `features/annotations`).
 
 use std::cell::RefCell;
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use opencode_kernel::Slot;
 use opencode_kit::model::{CommentOrigin, FileComment, NoteComment, PromptComment};
 use opencode_plugin_spec as spec;
 use rune::Tx;
+use rustc_hash::{FxHashMap, FxHashSet};
 
 use crate::{App, Route};
 
@@ -223,9 +224,9 @@ pub fn ghost_version(app: &App) -> u64 {
 /// strict plugin ownership isolation.
 #[derive(Default)]
 pub struct ComposerAttachmentStore {
-    pub id_to_entry: HashMap<String, (String, u64)>,
-    pub in_flight_added: RefCell<HashMap<String, String>>,
-    pub in_flight_removed: RefCell<HashSet<(String, String)>>,
+    pub id_to_entry: FxHashMap<String, (String, u64)>,
+    pub in_flight_added: RefCell<FxHashMap<String, String>>,
+    pub in_flight_removed: RefCell<FxHashSet<(String, String)>>,
 }
 
 /// Kernel-registered slot tracking plugin composer attachment ids.
@@ -318,7 +319,7 @@ pub fn apply_attach_file(app: &mut App, plugin: &str, id: String, spec: Composer
         id: None,
     });
     if !app.kernel.slots.untracked(&COMPOSER_ATTACHMENTS).id_to_entry.is_empty() {
-        let live_keys: HashSet<u64> =
+        let live_keys: FxHashSet<u64> =
             app.kernel.slots.get(&crate::quote::QUOTE).items.iter().map(|q| q.key).collect();
         app.kernel.slots.get_mut(&COMPOSER_ATTACHMENTS).id_to_entry.retain(|_, (_, k)| live_keys.contains(k));
     }
@@ -351,7 +352,7 @@ pub fn apply_attach_note(app: &mut App, plugin: &str, id: String, spec: Composer
         live_href: None,
     });
     if !app.kernel.slots.untracked(&COMPOSER_ATTACHMENTS).id_to_entry.is_empty() {
-        let live_keys: HashSet<u64> =
+        let live_keys: FxHashSet<u64> =
             app.kernel.slots.get(&crate::quote::QUOTE).items.iter().map(|q| q.key).collect();
         app.kernel.slots.get_mut(&COMPOSER_ATTACHMENTS).id_to_entry.retain(|_, (_, k)| live_keys.contains(k));
     }
