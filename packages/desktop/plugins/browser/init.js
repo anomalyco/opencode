@@ -371,22 +371,13 @@ module.exports = plugin.defineWindow((ctx) => {
     let nextNoticeId = 0;
     const unseenTabs = {};
     const revealUntil = {};
-    let panelHandle = null;
-    let newTabBarHandle = null;
-    let newTabRecentHandle = null;
+    // Window-half redraw signal: bumps only this plugin half's epoch without invalidating unrelated plugins.
+    const changed = ctx.CreateSignal();
     let newTabTarget = { sessionId: null, pane: null };
     let lastFocusToken = null;
 
     function refresh() {
-        if (panelHandle != null) {
-            panelHandle.Refresh();
-        }
-        if (newTabBarHandle != null) {
-            newTabBarHandle.Refresh();
-        }
-        if (newTabRecentHandle != null) {
-            newTabRecentHandle.Refresh();
-        }
+        changed.Fire();
     }
 
     function visits() {
@@ -1578,7 +1569,7 @@ module.exports = plugin.defineWindow((ctx) => {
         return host !== "" ? host : url;
     }
 
-    panelHandle = ctx.AddPanel({
+    ctx.AddPanel({
         id: PANEL,
         title: I18n.T("tab.title"),
         icon: "globe",
@@ -1983,9 +1974,6 @@ module.exports = plugin.defineWindow((ctx) => {
         };
     }
 
-    let settingsHandle = null;
-    let importDialogHandle = null;
-    let extDialogHandle = null;
     let clearNoticeText = null;
     let clearing = false;
     let settingsDrawnAt = null;
@@ -2047,9 +2035,7 @@ module.exports = plugin.defineWindow((ctx) => {
     }
 
     function refreshImportDialog() {
-        if (importDialogHandle != null) {
-            importDialogHandle.Refresh();
-        }
+        changed.Fire();
     }
 
     function profileKey(target) {
@@ -2422,15 +2408,11 @@ module.exports = plugin.defineWindow((ctx) => {
     }
 
     function refreshSettings() {
-        if (settingsHandle != null) {
-            settingsHandle.Refresh();
-        }
+        changed.Fire();
     }
 
     function refreshExtDialog() {
-        if (extDialogHandle != null) {
-            extDialogHandle.Refresh();
-        }
+        changed.Fire();
     }
 
     extensionsStore.Changed.Connect(() => {
@@ -2633,7 +2615,7 @@ module.exports = plugin.defineWindow((ctx) => {
         }),
     });
 
-    extDialogHandle = ctx.AddDialog({
+    ctx.AddDialog({
         id: "add-extension",
         title: I18n.T("settings.extensions.add.title"),
         size: "normal",
@@ -2781,7 +2763,7 @@ module.exports = plugin.defineWindow((ctx) => {
 
     // One dialog, `tall` (`site-chooser.tsx:356`): its top edge stays where it is, and "Only sites I
     // choose" grows it downward.
-    importDialogHandle = ctx.AddDialog({
+    ctx.AddDialog({
         id: "import-history",
         title: I18n.T("settings.import.title"),
         size: "tall",
@@ -3295,7 +3277,7 @@ module.exports = plugin.defineWindow((ctx) => {
         }, view, variant, offering, width);
     };
 
-    settingsHandle = ctx.AddSettingsPage({
+    ctx.AddSettingsPage({
         id: "browser",
         icon: "globe",
         title: I18n.T("settings.title"),

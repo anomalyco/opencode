@@ -230,6 +230,14 @@ impl App {
     /// Session `id` opened: its window starts now, unless this window holds it from an earlier
     /// opening on the same connection, as Desktop's store keeps a session's pages.
     pub(crate) fn window_opened(&mut self, id: &str) {
+        if rune::Tracked::untracked(&self.context_windows)
+            .map
+            .get(server_str(self))
+            .and_then(|m| m.get(id))
+            .is_some_and(|w| w.sync == Sync::Current)
+        {
+            return;
+        }
         let first = if self.settings.timeline_detail.preset() == Some(COMPACT) { 40 } else { 20 };
         let srv = server_str(self).to_owned();
         let opened = *self.now_ms;

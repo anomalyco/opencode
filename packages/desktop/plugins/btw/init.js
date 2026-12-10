@@ -21,9 +21,10 @@ module.exports = plugin.defineWindow((ctx) => {
     const Store = ctx.GetService("Store");
     const chats = Store.SessionValue("chats", { chats: [] });
     const state = machine.new();
-    let handle = null;
+    // Window-half redraw signal: bumps only this plugin half's epoch without invalidating unrelated plugins.
+    const changed = ctx.CreateSignal();
     function refresh() {
-        if (handle) handle.Refresh();
+        changed.Fire();
     }
     // Ids handed out by this window, so two asks in one millisecond differ.
     let counter = 0;
@@ -210,7 +211,7 @@ module.exports = plugin.defineWindow((ctx) => {
     });
 
     // One tab per question, titled by it.
-    handle = ctx.AddPanel({
+    ctx.AddPanel({
         id: "main",
         title: I18n.T("tab.title"),
         icon: "comment",

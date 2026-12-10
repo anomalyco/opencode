@@ -154,8 +154,38 @@ pub(crate) struct UsageInputs {
     revert: Option<String>,
 }
 
+/// Cached outcome of scanning `t.messages` for the latest held usage step.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum CachedAt { Found(usize), Empty, Compacted(usize) }
+
+impl CachedAt {
+    fn found(self) -> Option<usize> {
+        match self { Self::Found(at) => Some(at), Self::Empty | Self::Compacted(_) => None }
+    }
+}
+
 /// Each session's last step with token usage, and the inputs it was read from.
-pub(crate) type CachedUsage = (UsageInputs, Option<usize>);
+pub(crate) type CachedUsage = (UsageInputs, CachedAt);
+
+fn scan_usage_range(t: &opencode_kit::model::Transcript, start: usize, end: usize, held: impl Fn(&str) -> bool) -> CachedAt {
+    use opencode_kit::model::{CompactionStatus, Message};
+    for (offset, m) in t.messages[start..end].iter().enumerate().rev() {
+        let i = start + offset;
+        match m {
+            Message::Compaction(c) if c.status == CompactionStatus::Completed && held(&c.id) => return CachedAt::Compacted(i),
+            Message::Assistant(a) if a.has_tokens() && held(&a.id) => return CachedAt::Found(i),
+            _ => {}
+        }
+    }
+    CachedAt::Empty
+}
+
+fn scan_usage(t: &opencode_kit::model::Transcript, boundary: Option<&str>, held: impl Fn(&str) -> bool) -> CachedAt {
+    let Some(end) = boundary.map_or(Some(t.messages.len()), |b| t.messages.iter().position(|m| m.id() == b && held(b))) else {
+        return CachedAt::Empty;
+    };
+    scan_usage_range(t, 0, end, held)
+}
 
 /// Session `info`'s step whose tokens fill the context window (`session_view::usage`).
 pub(crate) fn last_usage_for<'a>(
@@ -170,28 +200,44 @@ pub(crate) fn last_usage_for<'a>(
     let window = Stamp::of(&app.context_windows);
     let revert = info.revert();
     let last_usage = &rune::Tracked::untracked(&app.plugins).last_usage;
-    if let Some((_, at)) = last_usage.borrow().get(id).filter(|(k, _)| {
-        &k.server == server
-            && k.transcripts == transcripts
-            && k.window == window
-            && k.revert.as_deref() == revert
+    if let Some((_, cached)) = last_usage.borrow().get(id).filter(|(k, _)| {
+        &k.server == server && k.transcripts == transcripts && k.window == window && k.revert.as_deref() == revert
     }) {
-        return session_view::usage::at(t, (*at)?);
+        return session_view::usage::at(t, cached.found()?);
     }
-    let at = session_view::usage::last_with_usage_at(t, revert, |m| app.holds(id, m));
-    let key = UsageInputs {
-        server: server.clone(),
-        transcripts,
-        window,
-        revert: revert.map(str::to_owned),
-    };
+    let held = |m: &str| app.holds(id, m);
     let mut cache = last_usage.borrow_mut();
-    if let Some(slot) = cache.get_mut(id) {
-        *slot = (key, at);
+    let cached = if let Some((k, prev)) = cache.get_mut(id) {
+        let next = if &k.server == server && k.transcripts.0 == transcripts.0 && k.window == window
+            && k.revert.as_deref() == revert && revert.is_none()
+            && let Some(from) = app.transcript_changed_from(id, k.transcripts.1)
+            && from <= t.messages.len()
+        {
+            match scan_usage_range(t, from, t.messages.len(), held) {
+                CachedAt::Empty => match *prev {
+                    CachedAt::Found(p) if p < from => CachedAt::Found(p),
+                    CachedAt::Compacted(c) if c < from => CachedAt::Compacted(c),
+                    CachedAt::Empty => CachedAt::Empty,
+                    _ if from > 0 => scan_usage_range(t, 0, from, held),
+                    _ => CachedAt::Empty,
+                },
+                hit => hit,
+            }
+        } else {
+            scan_usage(t, revert, held)
+        };
+        if &k.server != server { k.server.clone_from(server); }
+        if k.revert.as_deref() != revert { k.revert = revert.map(str::to_owned); }
+        (k.transcripts, k.window, *prev) = (transcripts, window, next);
+        next
     } else {
-        cache.insert(id.to_owned(), (key, at));
-    }
-    session_view::usage::at(t, at?)
+        let next = scan_usage(t, revert, held);
+        let key = UsageInputs { server: server.clone(), transcripts, window, revert: revert.map(str::to_owned) };
+        cache.insert(id.to_owned(), (key, next));
+        next
+    };
+    drop(cache);
+    session_view::usage::at(t, cached.found()?)
 }
 
 /// Session `info`'s project ID as Desktop's `MountedSession.project` resolves it

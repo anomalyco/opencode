@@ -169,10 +169,12 @@ pub fn build(ctx: &mut HostCtx<'_>, vmx: &Rc<Vmx>, hot: &JsObj) -> JsResult<Val>
         &[obj, names_csv, get_service],
     )?;
 
-    // A plugin's own signal is how it says what it draws changed: each fire redraws its
-    // surfaces, as `Contribution.Refresh` does (`crate::plugin_host::poll`).
+    // A plugin's own signal is how it says what it draws changed: each fire advances its half
+    // epoch so surfaces and `panel_tabs_stamp` redraw without bumping global `plugin_host::EPOCH`
+    // (including legacy `Kind::Window` halves invoked via `Script::eval_fn`, which does not
+    // advance `Script::version`).
     let signal = vmx.script_signal.clone();
-    if half.owns_redraw {
+    if half.owns_redraw || half.kind == Kind::Window {
         let owner = Rc::downgrade(half);
         let redraw = ctx.new_local_fn("ctx.CreateSignal.redraw", move |_, _| {
             if let Some(half) = owner.upgrade() {
@@ -274,8 +276,10 @@ fn contribution(ctx: &mut HostCtx<'_>, vmx: &Rc<Vmx>, kind: ContributionKind, id
 
     let v = vmx.clone();
     method(ctx, handle, "Refresh", move |_, _| {
-        v.half.epoch.set(v.half.epoch.get() + 1);
-        crate::plugin_host::bump();
+        v.half.epoch.set(v.half.epoch.get().wrapping_add(1));
+        if v.half.kind != Kind::Window {
+            crate::plugin_host::bump();
+        }
         Ok(Val::UNDEFINED)
     });
 

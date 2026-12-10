@@ -68,7 +68,7 @@ impl Shown {
 /// The rows, grouped in order, and what shows around them.
 #[derive(Debug, Default, PartialEq)]
 pub struct Order {
-    pub rows: Vec<Shown>,
+    pub rows: Rc<[Shown]>,
     /// Where each group's rows are in `rows`, in [`Group::ALL`]'s order.
     pub groups: [Range<usize>; 5],
     /// How many of Recent's rows are pinned: they lead it, whatever Show more says.
@@ -168,7 +168,7 @@ impl Order {
             .position(|e| app.inbox_selected(e))
             .map(|k| groups[Group::Archived as usize].start + k);
         GENERATION.set(GENERATION.get() + 1);
-        Order { rows, groups, pinned: sections.pinned, more: sections.more, open, selected_working, selected_archived, generation: GENERATION.get() }
+        Order { rows: Rc::from(rows), groups, pinned: sections.pinned, more: sections.more, open, selected_working, selected_archived, generation: GENERATION.get() }
     }
 }
 
@@ -192,11 +192,57 @@ thread_local! {
     static GENERATION: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
 }
 
+/// Route-independent inbox rows and group slices cached while `inbox_entries_key` holds.
+/// Only stored when `Group::Current` is empty and no archived row bypassed its server cutoff solely
+/// because it was selected, so any route landing on an existing row can derive selection indices in
+/// O(N) without rebuilding `inbox_entries()` or cloning row strings.
+struct CachedEntries {
+    key: u64,
+    rows: Rc<[Shown]>,
+    groups: [Range<usize>; 5],
+    pinned: usize,
+    more: bool,
+}
+
+struct CachedOrder {
+    key: (u64, u64),
+    order: Rc<Order>,
+}
+
+struct LocatedSelection {
+    open: Option<usize>,
+    selected_working: Option<usize>,
+    selected_archived: Option<usize>,
+    found: bool,
+}
+
+fn locate_selected(
+    rows: &[Shown],
+    groups: &[Range<usize>; 5],
+    selected: Option<(&ServerKey, &str)>,
+) -> LocatedSelection {
+    let Some((server, root)) = selected else {
+        return LocatedSelection { open: None, selected_working: None, selected_archived: None, found: true };
+    };
+    let is_selected = |r: &Shown| &r.server == server && r.id.as_str() == root;
+    let find_in = |g: Group| {
+        let range = &groups[g as usize];
+        rows[range.clone()].iter().position(is_selected).map(|k| range.start + k)
+    };
+    let in_recent = find_in(Group::Recent);
+    let selected_archived = find_in(Group::Archived);
+    let open = in_recent.or(selected_archived);
+    let selected_working = find_in(Group::Working);
+    let found = open.is_some() || selected_working.is_some() || find_in(Group::Needs).is_some();
+    LocatedSelection { open, selected_working, selected_archived, found }
+}
+
 /// The order last read, and what it was read from.
 
 #[derive(Default)]
 pub struct Kept {
-    order: RefCell<Option<(u64, Rc<Order>)>>,
+    order: RefCell<Option<CachedOrder>>,
+    entries: RefCell<Option<CachedEntries>>,
     shown: Cell<Option<ShownInputs>>,
 }
 
@@ -340,24 +386,75 @@ impl App {
     }
 
     /// The inbox's rows in order (`inbox_sections`), read again only when something they're read
-    /// from changed.
+    /// from changed. Route-only changes derive `(open, selected_working, selected_archived)` in O(N)
+    /// over the cached route-independent `rows` slice without re-sorting or cloning row strings.
     pub fn inbox_order(&self) -> Rc<Order> {
-        let key = self.inbox_order_key();
-        if let Some((k, order)) = &*self.sidebar_inbox.order.order.borrow()
-            && *k == key
+        let entries_key = self.inbox_entries_key();
+        let route_ver = Tracked::version(&self.route);
+        let key = (entries_key, route_ver);
+        if let Some(cached) = &*self.sidebar_inbox.order.order.borrow()
+            && cached.key == key
         {
-            return order.clone();
+            return cached.order.clone();
         }
-        let order = Rc::new(Order::of(self, &self.inbox_sections_with(true, true)));
-        *self.sidebar_inbox.order.order.borrow_mut() = Some((key, order.clone()));
+        let derived = {
+            let entries = self.sidebar_inbox.order.entries.borrow();
+            entries.as_ref().filter(|c| c.key == entries_key).and_then(|c| {
+                let selected = match &*self.route {
+                    crate::Route::Session { id, server } if !self.settings_open() => Some((server, self.root_of(id))),
+                    _ => None,
+                };
+                let loc = locate_selected(&c.rows, &c.groups, selected);
+                loc.found.then(|| {
+                    GENERATION.set(GENERATION.get() + 1);
+                    Rc::new(Order {
+                        rows: c.rows.clone(),
+                        groups: c.groups.clone(),
+                        pinned: c.pinned,
+                        more: c.more,
+                        open: loc.open,
+                        selected_working: loc.selected_working,
+                        selected_archived: loc.selected_archived,
+                        generation: GENERATION.get(),
+                    })
+                })
+            })
+        };
+        if let Some(order) = derived {
+            *self.sidebar_inbox.order.order.borrow_mut() = Some(CachedOrder { key, order: order.clone() });
+            return order;
+        }
+        let sections = self.inbox_sections_with(true, true);
+        let order = Rc::new(Order::of(self, &sections));
+        let pure = sections.current.is_empty()
+            && sections.selected_archived.is_none_or(|i| {
+                let e = &sections.archived[i];
+                super::cutoff::archived_passes(e.session, super::cutoff::for_server(self, e.server))
+            });
+        {
+            let mut entries = self.sidebar_inbox.order.entries.borrow_mut();
+            if pure {
+                *entries = Some(CachedEntries {
+                    key: entries_key,
+                    rows: order.rows.clone(),
+                    groups: order.groups.clone(),
+                    pinned: order.pinned,
+                    more: order.more,
+                });
+            } else if entries.as_ref().is_some_and(|c| c.key != entries_key) {
+                *entries = None;
+            }
+        }
+        *self.sidebar_inbox.order.order.borrow_mut() = Some(CachedOrder { key, order: order.clone() });
         order
     }
 
-    /// Everything `inbox_sections` reads: the app's versions of what's tracked, and of the
-    /// inbox's own state what a row's place depends on (another server's rows, the requests'
-    /// ages, the archived list). The tick and the laid-out height move it every second while
-    /// something works, so the inbox's state isn't read by version.
-    fn inbox_order_key(&self) -> u64 {
+    /// Everything route-independent `inbox_sections` reads: the app's versions of what's tracked
+    /// (excluding `self.route`), and of the inbox's own state what a row's place depends on
+    /// (another server's rows, the requests' ages, the archived list). The tick and the laid-out
+    /// height move it every second while something works, so the inbox's state isn't read by
+    /// version.
+    fn inbox_entries_key(&self) -> u64 {
         let mut h = DefaultHasher::new();
         (
             crate::session_cost::sessions_structural_version(self),
@@ -370,7 +467,6 @@ impl App {
             Tracked::version(&self.projects),
             Tracked::version(&self.settings),
             self.kernel.slots.version(&crate::settings::SETTINGS_SCREEN),
-            Tracked::version(&self.route),
             self.kernel.slots.version(&crate::session_menu::MENUS),
         )
             .hash(&mut h);

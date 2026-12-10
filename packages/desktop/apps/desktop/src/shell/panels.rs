@@ -184,7 +184,7 @@ impl PanelsHost for App {
         for (_, p) in plugins.listed() {
             let c = p.half.contribs.borrow();
             if !c.panels.is_empty() || c.menu_items.iter().any(|m| m.spec.menu == opencode_plugin_spec::MenuName::SessionPanel) {
-                (p.manifest.id.as_str(), p.running(), p.half.adopted_vm.get(), c.panels.iter().any(|q| q.spec.transient == Some(true))).hash(&mut h);
+                (p.manifest.id.as_str(), p.running(), p.half.adopted_vm.get(), p.half.epoch.get(), c.panels.iter().any(|q| q.spec.transient == Some(true))).hash(&mut h);
             }
         }
         if !has_transient { return h.finish(); }
