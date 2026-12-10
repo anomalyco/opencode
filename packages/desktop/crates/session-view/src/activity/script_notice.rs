@@ -111,9 +111,14 @@ fn script_summary<S: TimelineHost>(s: &S, session: &str, id: &str) -> ScriptSumm
             let first_line = sum.input.code_first_line().map(crate::tools::plain::one_line);
             let has_code = sum.input.has_code;
             let has_call_result = !has_code && {
-                let call = crate::tools::Call::from_payload(cid, "execute", status, payload);
-                let has_err = call.summary().error().is_some_and(|e| !e.is_empty()) && *status == ToolStatus::Error;
-                has_err || has_clean_text(Some(crate::tools::output(&call)), id)
+                let has_err = sum.error().is_some_and(|e| !e.is_empty()) && *status == ToolStatus::Error;
+                let has_out = if *status == ToolStatus::Running {
+                    let call = crate::tools::Call::from_payload(cid, "execute", status, payload);
+                    has_clean_text(Some(&crate::tools::output(&call)), id)
+                } else {
+                    sum.has_clean_output() && !sum.is_bg_placeholder()
+                };
+                has_err || has_out
             };
             ScriptSummary { first_line, has_code, has_call_result }
         })

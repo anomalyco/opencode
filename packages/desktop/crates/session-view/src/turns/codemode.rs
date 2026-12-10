@@ -168,11 +168,11 @@ pub fn script_runtime_error_payload(status: &ToolStatus, payload: &ToolPayload) 
     if *status != ToolStatus::Error && summary.meta_error != Some(true) {
         return None;
     }
-    let raw = summary
-        .error()
-        .filter(|_| *status == ToolStatus::Error)
-        .or_else(|| payload.output(status))?;
-    clean_runtime_error(raw)
+    if let Some(err) = summary.error().filter(|_| *status == ToolStatus::Error) {
+        return clean_runtime_error(err);
+    }
+    let out = payload.output(status)?;
+    clean_runtime_error(&out)
 }
 
 fn clean_runtime_error(raw: &str) -> Option<String> {

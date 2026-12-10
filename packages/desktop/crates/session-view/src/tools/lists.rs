@@ -232,21 +232,22 @@ fn link<S: TimelineHost>(p: &Pal, url: &str) -> El {
 /// A web search: "{Provider} Web Search" and its query; open, the links it found. It opens once
 /// it has finished.
 pub fn websearch<S: TimelineHost>(s: &S, p: &Pal, cx: Ctx, c: &Call) -> El {
-    let out = output(c);
+    let out_len = super::output_len(c);
     // Very large search reports use the same virtual result reader as a shell, with links
     // recognised on mounted lines only. Never scan or allocate their URLs in a shut row.
-    let large = out.len() > 8192;
-    let opens = !busy(c.status, cx.live) && (large || !super::plain::urls(out).is_empty());
+    let large = out_len > 8192;
+    let opens = !busy(c.status, cx.live) && (large || super::websearch_has_urls(c));
     let d = Display::of(s, cx, c, opens);
     // Named by what it did rather than the provider (`WebSearchTool`).
     let t = Trigger { title: opencode_i18n::t!("ui.tool.searchWeb").into(), subtitle: c.summary().query().map(str::to_owned), ..Default::default() };
     let press = if opens { Press::Toggle(super::key(c.id)) } else { Press::None };
     disclosure(s, trigger(s, p, cx, c, d, t, press, None), d, || {
+        let out = output(c);
         if large {
-            return body(super::console::capped(super::console::output_view::<S>(p,cx.session,c.id,out,true)),true,4.0);
+            return body(super::console::capped(super::console::output_view::<S>(p,cx.session,c.id,&out,true)),true,4.0);
         }
         let mut links: Vec<&str> = Vec::new();
-        for r in super::plain::urls(out) {
+        for r in super::plain::urls(&out) {
             if !links.contains(&&out[r.clone()]) {
                 links.push(&out[r]);
             }

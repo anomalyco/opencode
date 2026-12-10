@@ -1,18 +1,17 @@
 //! Single-pass streaming raw-JSON metadata scanner, `"output"` byte-range splicer, and targeted
 //! single-file `patch` reader for [`super::ToolPayload`].
 
-use std::sync::Arc;
+use std::borrow::Cow;
 
 use serde::de::{self, DeserializeSeed, Deserializer as _, IgnoredAny, MapAccess, SeqAccess, Visitor};
 use serde_json::{Value, value::RawValue};
 
 use super::calls_scan::ToolCallsScan;
-use super::codemode::shared_raw_json;
 use super::summary::{
     FileChangeStatus, InputScanResult, JobIdField, MetaSummaryBuilder, ToolDiagnosticSummary,
     ToolFileSummary, is_chainable_patch, summarize_file_entry,
 };
-use super::{SHELL_MESSAGE, TOOL_ERROR, TOOL_OUTPUT, TOOL_RAN, ToolPayloadInner};
+use super::{ColdStr, PayloadTail, SHELL_MESSAGE, TOOL_ERROR, TOOL_OUTPUT, TOOL_RAN, ToolPayloadInner};
 use crate::model::parse::lenient::{Atom, KeyStr, drain_seq, hash64, lenient_arms, seq_visitor};
 
 struct FileItemSeed {
@@ -151,20 +150,20 @@ fn single_cut_range(src: &str, m_start: usize, m_end: usize) -> (usize, usize) {
     if before > 0 && b[before - 1] == b',' { ((before - 1), m_end) } else { (m_start, m_end) }
 }
 
-fn splice_out_members(src: &str, members: &[(usize, usize)]) -> Arc<str> {
+fn splice_out_members(src: &str, members: &[(usize, usize)]) -> String {
     if let &[(m_start, m_end)] = members {
         let (cut_start, cut_end) = single_cut_range(src, m_start, m_end);
         let mut out = String::with_capacity(src.len().saturating_sub(cut_end - cut_start));
         out.push_str(&src[..cut_start]);
         out.push_str(&src[cut_end..]);
-        return shared_raw_json(&out);
+        return out;
     }
     let mut buf = src.to_owned();
     for &(m_start, m_end) in members.iter().rev() {
         let (cut_start, cut_end) = single_cut_range(&buf, m_start, m_end);
         buf.replace_range(cut_start..cut_end, "");
     }
-    shared_raw_json(&buf)
+    buf
 }
 
 /// Scans `metadata_raw` JSON without building a `Value` tree, combining it with a pre-scanned
@@ -172,7 +171,7 @@ fn splice_out_members(src: &str, members: &[(usize, usize)]) -> Arc<str> {
 /// superseded by `content_output`) out of the retained raw slice so tool output text is stored once.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn scan_metadata_with_input(
-    input_raw: Arc<str>,
+    input_raw: ColdStr,
     input: InputScanResult,
     metadata_raw: &str,
     wire_content_out: Option<Box<str>>,
@@ -180,6 +179,7 @@ pub(crate) fn scan_metadata_with_input(
     wire_error: Option<Box<str>>,
     wire_ran: Option<i64>,
     keep_meta_out: bool,
+    compress: bool,
 ) -> ToolPayloadInner {
     let wire_has_content = wire_content_out.is_some();
     let mut meta = MetaSummaryBuilder::with_wire(wire_error.clone(), wire_ran);
@@ -333,11 +333,12 @@ pub(crate) fn scan_metadata_with_input(
         meta_out = None;
     }
 
-    let cleaned_meta = if !output_members.is_empty() && (content_out.is_some() || meta_out.is_some()) {
-        splice_out_members(metadata_raw, &output_members)
-    } else {
-        shared_raw_json(metadata_raw)
-    };
+    let cleaned_meta: Cow<'_, str> =
+        if !output_members.is_empty() && (content_out.is_some() || meta_out.is_some()) {
+            Cow::Owned(splice_out_members(metadata_raw, &output_members))
+        } else {
+            Cow::Borrowed(metadata_raw)
+        };
 
     let metadata_hash = hash64((
         &*cleaned_meta,
@@ -346,16 +347,32 @@ pub(crate) fn scan_metadata_with_input(
         wire_error.as_deref(),
         wire_ran,
     ));
-    let summary = meta.finish(input, metadata_hash);
+    let count_lines = input.has_code
+        || meta.f.execute.is_some()
+        || !matches!(meta.f.job_id, JobIdField::Absent)
+        || cleaned_meta == "{}"
+        || cleaned_meta == "null";
+    let settled_output = content_out.as_deref().or(meta_out.as_deref());
+    let out_facts = super::output_scan::scan_output_facts(
+        settled_output,
+        meta.f.job_id.as_str(),
+        count_lines,
+    );
+    let summary = meta.finish(input, metadata_hash, out_facts);
 
-    ToolPayloadInner {
-        summary,
-        input: input_raw,
-        metadata: cleaned_meta,
-        content_output: content_out,
-        meta_output: meta_out,
-        wire_error,
-    }
+    let metadata = if compress {
+        ColdStr::compress_raw_json(&cleaned_meta)
+    } else {
+        ColdStr::from_raw_json_plain(&cleaned_meta)
+    };
+    let pack_opt = |opt: Option<Box<str>>| -> Option<ColdStr> {
+        opt.map(|b| {
+            if compress { ColdStr::compress_str(&b) } else { ColdStr::from_str_plain(&b) }
+        })
+    };
+    let tail = PayloadTail::pack(pack_opt(content_out), pack_opt(meta_out), wire_error);
+
+    ToolPayloadInner { summary, input: input_raw, metadata, tail }
 }
 
 /// Extracts ONLY `metadata.files[target_index].patch` via `RawValue` + `IgnoredAny`, skipping

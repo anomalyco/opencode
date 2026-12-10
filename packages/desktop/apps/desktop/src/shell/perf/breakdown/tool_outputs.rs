@@ -8,9 +8,9 @@
 //!   zero double-counting. When `hotToolOutputsBgIneligibleBytes` is non-zero, an optional
 //!   `ineligibleOutputBytesByReason` sub-breakdown subdivides those same charged hot output bytes
 //!   by `IneligibleReason` without adding to `totalBytes` (charged bytes, not reclaimable bytes).
-//! - Deduplicates shared `Arc<ToolPayloadInner>`, `Arc<str>`, `Arc<ColdChunkInner>`, `Arc<[u8]>`,
-//!   and `Arc<ModelRef>` allocation identities across active transcripts, parked server halves,
-//!   and reconnect bridges via the shared `seen_bytes` pointer set.
+//! - Counts actual resident bytes for `ColdStr` fields (`data.len()` for `Compressed`, `s.len()`
+//!   for `Plain`), deduplicating shared `Arc<ToolPayloadInner>`, `Arc<str>`, `Arc<[u8]>`,
+//!   `Arc<ColdChunkInner>`, and `Arc<ModelRef>` identities via the shared `seen_bytes` pointer set.
 //! - Emits strictly compile-time static JSON keys and numeric counters / static enum labels
 //!   (zero output text, URLs, session IDs, file paths, or hashes).
 
@@ -66,7 +66,9 @@ pub(in crate::shell::perf) struct ToolPayloadDiagnostics {
     pub(crate) unique_output_strings: u64,
     pub(crate) total_output_string_refs: u64,
     pub(crate) unique_output_bytes: u64,
+    pub(crate) unique_output_raw_bytes: u64,
     pub(crate) total_output_bytes: u64,
+    pub(crate) compressed_payload_fields: u64,
     pub(crate) content_output_strings: u64,
     pub(crate) meta_output_strings: u64,
     pub(crate) completed_tool_parts_with_output: u64,
@@ -226,7 +228,9 @@ impl ExportDiagnostics {
              \"uniqueOutputStrings\": {}, \
              \"totalOutputStringRefs\": {}, \
              \"uniqueOutputBytes\": {}, \
+             \"uniqueOutputRawBytes\": {}, \
              \"totalOutputBytes\": {}, \
+             \"compressedPayloadFields\": {}, \
              \"contentOutputStrings\": {}, \
              \"metaOutputStrings\": {}, \
              \"completedToolPartsWithOutput\": {}, \
@@ -271,18 +275,11 @@ impl ExportDiagnostics {
             c.compressed_chunks,
             c.raw_fallback_chunks,
             c.cold_messages,
-            pl.total_tool_parts,
-            pl.unique_payloads,
-            pl.shared_payload_refs,
-            pl.shared_bridge_payload_refs,
-            pl.unique_output_strings,
-            pl.total_output_string_refs,
-            pl.unique_output_bytes,
-            pl.total_output_bytes,
-            pl.content_output_strings,
-            pl.meta_output_strings,
-            pl.completed_tool_parts_with_output,
-            pl.non_completed_tool_parts_with_output,
+            pl.total_tool_parts, pl.unique_payloads, pl.shared_payload_refs, pl.shared_bridge_payload_refs,
+            pl.unique_output_strings, pl.total_output_string_refs,
+            pl.unique_output_bytes, pl.unique_output_raw_bytes, pl.total_output_bytes, pl.compressed_payload_fields,
+            pl.content_output_strings, pl.meta_output_strings,
+            pl.completed_tool_parts_with_output, pl.non_completed_tool_parts_with_output,
             e.transcripts_total,
             e.active_server_transcripts,
             e.parked_server_transcripts,
@@ -658,14 +655,11 @@ impl TranscriptAccumulator {
                     } else {
                         pl.unique_payloads = pl.unique_payloads.saturating_add(1);
                         pl.unique_output_strings = pl.unique_output_strings.saturating_add(slots);
-                        pl.unique_output_bytes =
-                            pl.unique_output_bytes.saturating_add(pb.output_bytes as u64);
-                        if pb.has_content_output {
-                            pl.content_output_strings = pl.content_output_strings.saturating_add(1);
-                        }
-                        if pb.has_meta_output {
-                            pl.meta_output_strings = pl.meta_output_strings.saturating_add(1);
-                        }
+                        pl.unique_output_bytes = pl.unique_output_bytes.saturating_add(pb.output_bytes as u64);
+                        pl.unique_output_raw_bytes = pl.unique_output_raw_bytes.saturating_add(pb.raw_output_bytes as u64);
+                        pl.compressed_payload_fields = pl.compressed_payload_fields.saturating_add(u64::from(pb.compressed_fields));
+                        if pb.has_content_output { pl.content_output_strings = pl.content_output_strings.saturating_add(1); }
+                        if pb.has_meta_output { pl.meta_output_strings = pl.meta_output_strings.saturating_add(1); }
                     }
                     if pb.total_output_bytes > 0 {
                         if tool.status == ToolStatus::Completed {

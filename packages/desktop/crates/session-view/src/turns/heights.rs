@@ -174,9 +174,9 @@ fn tool_body_height<S: TimelineHost>(
     }
     match c.name {
         "shell" | "bash" => {
-            let out = crate::tools::current_output(s, c);
+            let out_len = crate::tools::current_output_len(s, c);
             let open = crate::tools::Display::of(s, cx, c, true).open();
-            if out.len() > crate::tools::LOG_INLINE {
+            if out_len > crate::tools::LOG_INLINE {
                 // `Excerpt::Ends` card: 80 pt total while shut (`32 + 48`), ~144 pt when expanded.
                 return if open { 108.0 } else { 48.0 };
             }
@@ -185,9 +185,10 @@ fn tool_body_height<S: TimelineHost>(
                 return 24.0;
             }
             let cmd_h = if c.summary().command().is_some_and(|cmd| !cmd.is_empty()) { 40.0 } else { 0.0 };
-            let out_h = if out.is_empty() {
+            let out_h = if out_len == 0 {
                 0.0
             } else {
+                let out = crate::tools::current_output(s, c);
                 let slice = &out[..out.floor_char_boundary(out.len().min(4096))];
                 20.0 + slice.lines().take(11).count().max(1) as f32 * 20.0
             };
@@ -203,19 +204,17 @@ fn tool_body_height<S: TimelineHost>(
             let (_, limit) = crate::tools::shown_calls(s, flat_c.id);
             let has_err = crate::tools::execute_has_error(&flat_c);
             let call_rows = if valid_calls > 0 { valid_calls.min(limit) } else { usize::from(has_err) };
-            let out_h = if has_err || after_changes {
+            let out_h = if has_err || after_changes || !crate::tools::has_script_output(&flat_c) {
                 0.0
+            } else if !crate::tools::is_execute_output_open(s, flat_c.id) {
+                20.0
             } else {
-                let prefix = crate::tools::flat_output_prefix(&flat_c, 4096);
-                if prefix.is_empty() {
-                    0.0
+                let raw_len = crate::tools::output_len(&flat_c);
+                if raw_len > crate::tools::LOG_INLINE {
+                    120.0
                 } else {
-                    crate::tools::script::estimate_flat_output_row(
-                        s,
-                        flat_c.id,
-                        &prefix,
-                        crate::tools::output(&flat_c).len(),
-                    )
+                    let prefix = crate::tools::flat_output_prefix(&flat_c, 4096);
+                    crate::tools::script::estimate_flat_output_row(s, flat_c.id, &prefix, raw_len)
                 }
             };
             call_rows as f32 * CALL_H + out_h
@@ -224,13 +223,13 @@ fn tool_body_height<S: TimelineHost>(
             (crate::tools::script::estimate_file_calls_height(s, cx.session, &[*c]) - ROW_MIN_H).max(0.0)
         }
         "websearch" => {
-            let out = crate::tools::output(c);
-            if out.len() > 8192 {
-                let slice = &out[..out.floor_char_boundary(out.len().min(2048))];
+            if crate::tools::output_len(c) > 8192 {
+                let slice = crate::tools::output_prefix(c, 2048);
                 return (slice.lines().take(6).count().max(1) as f32 * 20.0).min(116.0);
             }
+            let out = crate::tools::output(c);
             let mut seen: Vec<&str> = Vec::new();
-            for r in crate::tools::plain::urls(out) {
+            for r in crate::tools::plain::urls(&out) {
                 let u = &out[r];
                 if !seen.contains(&u) {
                     seen.push(u);

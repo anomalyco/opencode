@@ -597,11 +597,20 @@ impl Parts {
     }
 
     /// Trims excess doubling capacity on a settled step's part vectors and streamed text/reasoning
-    /// buffers without bumping `part_gen` (contents are unchanged).
+    /// buffers, and compresses settled `Completed | Error` tool payloads, without bumping
+    /// `part_gen` (logical contents are unchanged).
     pub(super) fn shrink_settled(&mut self) {
         for part in &mut self.items {
-            if let Part::Text { text } | Part::Reasoning { text, .. } = part {
-                shrink_string_slack(text);
+            match part {
+                Part::Text { text } | Part::Reasoning { text, .. } => {
+                    shrink_string_slack(text);
+                }
+                Part::Tool(tool)
+                    if matches!(tool.status, ToolStatus::Completed | ToolStatus::Error) =>
+                {
+                    tool.payload.compress_settled();
+                }
+                Part::Tool(_) => {}
             }
         }
         if self.items.capacity() > self.items.len() { self.items.shrink_to_fit(); }

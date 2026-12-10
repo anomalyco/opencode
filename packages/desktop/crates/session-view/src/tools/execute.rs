@@ -3,6 +3,7 @@
 //! shared helpers for `ScriptTool` (`tools/codemode.rs`), `ExecuteDetails` (`tools/details.rs`),
 //! and script change output rows (`tools/script.rs`).
 
+use std::borrow::Cow;
 use std::cell::RefCell;
 use std::collections::VecDeque;
 use std::rc::Rc;
@@ -23,33 +24,61 @@ use crate::style::{INSTANT, TOOL_CODE, UI, readable};
 /// = `(20 - 16) / 2 = 2 pt` (`timeline-next.css:74-77`, `opencode#67434`).
 const LINE_TRIM: f32 = 2.0;
 
-fn clean_script_output_cow(raw: &str) -> std::borrow::Cow<'_, str> {
+fn clean_script_output_cow(raw: &str) -> Cow<'_, str> {
     if raw.trim().is_empty() {
-        return std::borrow::Cow::Borrowed("");
+        return Cow::Borrowed("");
     }
     match super::plain::clean(raw) {
-        std::borrow::Cow::Borrowed(s) => {
+        Cow::Borrowed(s) => {
             let trimmed = s.trim();
-            if trimmed == "undefined" { std::borrow::Cow::Borrowed("") } else { std::borrow::Cow::Borrowed(trimmed) }
+            if trimmed == "undefined" { Cow::Borrowed("") } else { Cow::Borrowed(trimmed) }
         }
-        std::borrow::Cow::Owned(s) => {
+        Cow::Owned(s) => {
             let trimmed = s.trim();
             if trimmed.is_empty() || trimmed == "undefined" {
-                std::borrow::Cow::Borrowed("")
+                Cow::Borrowed("")
             } else if trimmed.len() == s.len() {
-                std::borrow::Cow::Owned(s)
+                Cow::Owned(s)
             } else {
-                std::borrow::Cow::Owned(trimmed.to_owned())
+                Cow::Owned(trimmed.to_owned())
             }
         }
     }
 }
 
-fn script_output_cow<'a>(c: &Call<'a>) -> std::borrow::Cow<'a, str> {
+fn script_output_cow<'a>(c: &Call<'a>) -> Cow<'a, str> {
     if has_error(c) {
-        return std::borrow::Cow::Borrowed("");
+        return Cow::Borrowed("");
     }
-    clean_script_output_cow(output(c))
+    match output(c) {
+        Cow::Borrowed(raw) => clean_script_output_cow(raw),
+        Cow::Owned(raw) => {
+            let cleaned = match clean_script_output_cow(&raw) {
+                Cow::Borrowed("") => return Cow::Borrowed(""),
+                Cow::Borrowed(s) if s.len() == raw.len() => None,
+                Cow::Borrowed(s) => Some(s.to_owned()),
+                Cow::Owned(s) => Some(s),
+            };
+            Cow::Owned(cleaned.unwrap_or(raw))
+        }
+    }
+}
+
+/// Whether `c` has non-empty cleaned script output without decompressing settled payloads.
+pub(crate) fn has_script_output(c: &Call) -> bool {
+    if has_error(c) {
+        return false;
+    }
+    if *c.status == ToolStatus::Running {
+        !script_output_cow(c).is_empty()
+    } else {
+        c.summary().has_clean_output()
+    }
+}
+
+/// Whether `c`'s flat-execute `Output` disclosure row is currently expanded.
+pub(crate) fn is_output_open<S: TimelineHost>(s: &S, id: &str) -> bool {
+    s.expanded().contains(&sub_key(id, "output"))
 }
 
 /// What a script returned, shown as its Output row (`scriptOutputText`, `tool-renderer.tsx:1071`).
@@ -58,27 +87,41 @@ pub fn script_output_text(c: &Call) -> String {
     script_output_cow(c).into_owned()
 }
 
-/// Bounded prefix of `c`'s cleaned flat-execute output (empty on error or `"undefined"`),
-/// avoiding scanning multi-MB outputs when estimating staged group open heights.
-pub(crate) fn flat_output_prefix<'a>(c: &Call<'a>, max_bytes: usize) -> std::borrow::Cow<'a, str> {
-    if has_error(c) {
-        return std::borrow::Cow::Borrowed("");
-    }
-    let trimmed = output(c).trim_start();
+fn flat_output_prefix_str(raw: &str, max_bytes: usize, truncated: bool) -> Cow<'_, str> {
+    let trimmed = raw.trim_start();
     let slice = &trimmed[..trimmed.floor_char_boundary(trimmed.len().min(max_bytes))];
     let cleaned = clean_script_output_cow(slice);
-    if cleaned == "undefined" && trimmed.len() > slice.len() {
-        return std::borrow::Cow::Borrowed("undefined…");
+    if cleaned == "undefined" && (truncated || trimmed.len() > slice.len()) {
+        return Cow::Borrowed("undefined…");
     }
     cleaned
 }
 
+/// Bounded prefix of `c`'s cleaned flat-execute output (empty on error or `"undefined"`),
+/// streaming only the leading bytes from compressed payloads when estimating open heights.
+pub(crate) fn flat_output_prefix<'a>(c: &Call<'a>, max_bytes: usize) -> Cow<'a, str> {
+    if has_error(c) {
+        return Cow::Borrowed("");
+    }
+    let full_len = super::output_len(c);
+    let read_bytes = max_bytes.saturating_add(64);
+    match super::output_prefix(c, read_bytes) {
+        Cow::Borrowed(raw) => flat_output_prefix_str(raw, max_bytes, full_len > raw.len()),
+        Cow::Owned(raw) => match flat_output_prefix_str(&raw, max_bytes, full_len > raw.len()) {
+            Cow::Borrowed("") => Cow::Borrowed(""),
+            Cow::Borrowed("undefined…") => Cow::Borrowed("undefined…"),
+            Cow::Borrowed(s) => Cow::Owned(s.to_owned()),
+            Cow::Owned(s) => Cow::Owned(s),
+        },
+    }
+}
+
 /// Whether a flat `execute` block under `full_codemode` renders rows below its title line.
 pub(super) fn shows_flat_body(c: &Call, after_changes: bool) -> bool {
-    let any_calls = c.summary().execute().is_some_and(|e| e.has_any_tool_str);
-    let has_err = has_error(c);
-    let has_out = !has_err && !after_changes && !script_output_cow(c).is_empty();
-    any_calls || has_err || has_out
+    if c.summary().execute().is_some_and(|e| e.has_any_tool_str) || has_error(c) {
+        return true;
+    }
+    !after_changes && has_script_output(c)
 }
 
 /// Flat `Execute` block used in the New timeline when `full_codemode` is enabled
@@ -88,8 +131,7 @@ pub(super) fn shows_flat_body(c: &Call, after_changes: bool) -> bool {
 pub fn execute<S: TimelineHost>(s: &S, p: &Pal, cx: Ctx, c: &Call, after_changes: bool) -> El {
     let any_calls = c.summary().execute().is_some_and(|e| e.has_any_tool_str);
     let error = error(c);
-    let out = if error.is_some() || after_changes { std::borrow::Cow::Borrowed("") } else { script_output_cow(c) };
-    let output_here = !out.is_empty();
+    let output_here = error.is_none() && !after_changes && has_script_output(c);
     let opens = any_calls || error.is_some() || output_here;
     let mut d = Display::of(s, cx, c, opens);
     d.fold = if opens { Fold::Expanded } else { Fold::Collapsed };
@@ -121,7 +163,7 @@ pub fn execute<S: TimelineHost>(s: &S, p: &Pal, cx: Ctx, c: &Call, after_changes
         list = list.child(call_row(s, p, cx, c, 0, None, Some(e)));
     }
     if output_here {
-        list = list.child(output_row(s, p, cx.session, c.id, &out, true));
+        list = list.child(output_row_for_call(s, p, cx.session, c, true));
     }
     // Flat: 6 pt trigger bottom overhang + 2 pt = 8 pt `--execute-title-gap` (`timeline-next.css:503`).
     root.child(body(list, false, 2.0))
@@ -261,7 +303,8 @@ fn flat_calls_plan(id: &str, payload: &ToolPayload, limit: usize) -> Rc<FlatCall
         FLAT_CALLS_MAX_BYTES,
         |(cid, h, lim)| *h == hash && *lim == limit && cid.as_ref() == id,
         || {
-            let plan = build_flat_calls_plan(payload.raw_metadata(), limit);
+            let raw_meta = payload.raw_metadata();
+            let plan = build_flat_calls_plan(&raw_meta, limit);
             let bytes = id.len().saturating_add(plan.retained_bytes());
             ((id.into(), hash, limit), bytes, Rc::new(plan))
         },
@@ -312,11 +355,18 @@ fn more_button<S: TimelineHost>(p: &Pal, id: &str, press: usize, hidden: usize) 
 /// A runtime failure's message, without its "Error:" prefix; "Failed" when it says nothing.
 pub fn error(c: &Call) -> Option<String> {
     has_error(c).then(|| {
-        let raw = c
+        let out;
+        let raw = match c
             .summary()
             .error()
             .filter(|e| !e.is_empty() && *c.status == ToolStatus::Error)
-            .unwrap_or(output(c));
+        {
+            Some(e) => e,
+            None => {
+                out = output(c);
+                &out
+            }
+        };
         let text = strip_ansi(raw);
         let text = text.trim_start().strip_prefix("Error:").unwrap_or(&text).trim().to_owned();
         if text.is_empty() { opencode_i18n::t!("ui.toolErrorCard.failed").to_owned() } else { text }
@@ -373,10 +423,8 @@ fn chevron(p: &Pal, open: bool) -> El {
 fn call_row<S: TimelineHost>(s: &S, p: &Pal, cx: Ctx, c: &Call, n: usize, call: Option<&FlatCall>, error: Option<&str>) -> El {
     let id = c.id;
     let failed = call.is_none_or(|fc| fc.failed);
-    let raw_input = call
-        .and_then(|fc| fc.raw_input_range)
-        .and_then(|(start, end)| c.payload.raw_metadata().get(start as usize..end as usize));
-    let opens = raw_input.is_some() || error.is_some();
+    let raw_input_range = call.and_then(|fc| fc.raw_input_range);
+    let opens = raw_input_range.is_some() || error.is_some();
     let k = sub_key(id, format!("call-{n}"));
     let open = opens && s.expanded().contains(&k);
     let warn_icon = || icon(&rune_theme_opencode::icons::OUTLINE_HEXAGONAL_WARNING, 14.0).color(p.danger).offset(0.0, 1.0);
@@ -430,7 +478,9 @@ fn call_row<S: TimelineHost>(s: &S, p: &Pal, cx: Ctx, c: &Call, n: usize, call: 
     if !open {
         return item;
     }
-    if let Some(raw_in) = raw_input
+    let raw_meta = raw_input_range.map(|_| c.payload.raw_metadata());
+    if let Some((start, end)) = raw_input_range
+        && let Some(raw_in) = raw_meta.as_deref().and_then(|m| m.get(start as usize..end as usize))
         && let Ok(Value::Object(obj)) = serde_json::from_str::<Value>(raw_in)
         && !obj.is_empty()
     {
@@ -460,14 +510,8 @@ fn call_row<S: TimelineHost>(s: &S, p: &Pal, cx: Ctx, c: &Call, n: usize, call: 
     item
 }
 
-/// Script output row (`ExecuteOutputRow`).
-pub(crate) fn output_row<S: TimelineHost>(s: &S, p: &Pal, session: &str, id: &str, out: &str, flat: bool) -> El {
+fn output_row_header<S: TimelineHost>(p: &Pal, id: &str, lines: usize, open: bool, flat: bool) -> El {
     let k = sub_key(id, "output");
-    // Shutting, the chevron and the row flip at once, while the output stays mounted under the
-    // row's clip: its height drops now so the fold springs from the press.
-    let open = s.expanded().contains(&k);
-    let shutting = crate::disclosure::is_shutting(s, &k);
-    let lines = out.split('\n').count();
     let mut line = row()
         .key(if flat { format!("output-row-{id}") } else { "output-row".into() })
         .w_full()
@@ -489,7 +533,33 @@ pub(crate) fn output_row<S: TimelineHost>(s: &S, p: &Pal, session: &str, id: &st
     line = line
         .child(text(opencode_i18n::t!("ui.tool.execute.output")).key("name").font(name_font).color(name_color))
         .child(text(opencode_i18n::plural!("ui.tool.execute.lines", lines)).key("args").font(TOOL_CODE).color(p.muted).group_color(p.text));
-    let c = col().key(if flat { format!("script-output-{id}") } else { "output-item".into() }).w_full().child(line);
+    col().key(if flat { format!("script-output-{id}") } else { "output-item".into() }).w_full().child(line)
+}
+
+fn output_row_for_call<S: TimelineHost>(s: &S, p: &Pal, session: &str, c: &Call, flat: bool) -> El {
+    let k = sub_key(c.id, "output");
+    let open = s.expanded().contains(&k);
+    let shutting = crate::disclosure::is_shutting(s, &k);
+    if !open
+        && !shutting
+        && *c.status != ToolStatus::Running
+        && let Some(lines) = c.summary().clean_output_lines()
+    {
+        return output_row_header::<S>(p, c.id, lines, open, flat);
+    }
+    let out = script_output_cow(c);
+    output_row(s, p, session, c.id, &out, flat)
+}
+
+/// Script output row (`ExecuteOutputRow`).
+pub(crate) fn output_row<S: TimelineHost>(s: &S, p: &Pal, session: &str, id: &str, out: &str, flat: bool) -> El {
+    let k = sub_key(id, "output");
+    // Shutting, the chevron and the row flip at once, while the output stays mounted under the
+    // row's clip: its height drops now so the fold springs from the press.
+    let open = s.expanded().contains(&k);
+    let shutting = crate::disclosure::is_shutting(s, &k);
+    let lines = out.split('\n').count();
+    let c = output_row_header::<S>(p, id, lines, open, flat);
     if !open && !shutting {
         return c;
     }

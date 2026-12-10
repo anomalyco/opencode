@@ -654,10 +654,12 @@ fn read_part_core(r: &mut R<'_>, preview_version: Option<u8>) -> Option<Part> {
                 _ if preview_version.is_some() => ToolStatus::Error,
                 _ => return None,
             };
+            let settled = matches!(status, ToolStatus::Completed | ToolStatus::Error);
             if let Some(version) = preview_version {
                 let _title = r.str_slice()?;
                 if version < 6 {
-                    let (files, payload) = read_legacy_tool_payload(r, &name)?;
+                    let (files, mut payload) = read_legacy_tool_payload(r, &name)?;
+                    if settled { payload.compress_settled(); }
                     let files = (!files.is_empty()).then(|| files.into_boxed_slice());
                     return Some(Part::Tool(Box::new(ToolPart { id, name, payload, files, status })));
                 }
@@ -668,7 +670,7 @@ fn read_part_core(r: &mut R<'_>, preview_version: Option<u8>) -> Option<Part> {
                 r.os()?.map(String::into_boxed_str), r.os()?.map(String::into_boxed_str),
                 r.os()?.map(String::into_boxed_str), r.oi()?,
             );
-            let payload = ToolPayload::from_preview(&name, in_raw, meta_raw, content_out, meta_out, err, ran);
+            let payload = ToolPayload::from_preview_settled(&name, in_raw, meta_raw, content_out, meta_out, err, ran, settled);
             let files = (!files.is_empty()).then(|| files.into_boxed_slice());
             Part::Tool(Box::new(ToolPart { id, name, payload, files, status }))
         }

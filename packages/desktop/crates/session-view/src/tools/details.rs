@@ -735,7 +735,7 @@ fn find(t: &opencode_kit::model::Transcript, id: &str) -> Option<Details> {
             let output = if *status != ToolStatus::Completed || error.is_some() {
                 String::new()
             } else {
-                let t = norm(&super::plain::clean(super::output(&c))).trim_end().to_owned();
+                let t = norm(&super::plain::clean(&super::output(&c))).trim_end().to_owned();
                 if t.is_empty() || t == "undefined" { String::new() } else { t }
             };
             let inp = payload.input();

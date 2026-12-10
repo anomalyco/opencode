@@ -175,7 +175,8 @@ map_visitor!('de, PartItem, PartItem(None), |map| {
             let input_str = st.input_raw.map_or("null", RawValue::get);
             let meta_str = st.metadata_raw.map_or("null", RawValue::get);
             let ran = time["ran"].as_i64().or_else(|| time["created"].as_i64());
-            let payload = ToolPayload::from_preview(
+            let settled = matches!(status, ToolStatus::Completed | ToolStatus::Error);
+            let payload = ToolPayload::from_preview_settled(
                 &name,
                 input_str,
                 meta_str,
@@ -183,6 +184,7 @@ map_visitor!('de, PartItem, PartItem(None), |map| {
                 None,
                 st.error,
                 ran,
+                settled,
             );
             Ok(PartItem(Some((
                 Part::tool(id, &name, status, st.content.files, payload),

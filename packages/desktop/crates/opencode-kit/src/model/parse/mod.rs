@@ -84,18 +84,21 @@ fn parse_part(c: &Value) -> Option<Part> {
             let content = &state["content"];
             let err = state["error"]["message"].as_str().or_else(|| state["error"].as_str()).map(Box::from);
             let ran = c["time"]["ran"].as_i64().or_else(|| c["time"]["created"].as_i64());
-            let payload = ToolPayload::from_values(
+            let status = tool_status(&state["status"]);
+            let settled = matches!(status, ToolStatus::Completed | ToolStatus::Error);
+            let payload = ToolPayload::from_values_settled(
                 name,
                 &state["input"],
                 &state["metadata"],
                 tool::extract_tool_output(content),
                 err,
                 ran,
+                settled,
             );
             Part::tool(
                 c["id"].as_str().unwrap_or(""),
                 name,
-                tool_status(&state["status"]),
+                status,
                 parse_attachments(content),
                 payload,
             )
