@@ -179,7 +179,7 @@ describe("experimental Realtime", () => {
         yield* Realtime.connect({
           engine: Realtime.engines[1],
           model: "vertex-gemini-live",
-          apiKey: Redacted.make("sk-litellm"),
+          apiKey: Secret.make("sk-litellm"),
           baseURL: "https://litellm.example.com/v1/",
           headers: { "x-tenant": "acme" },
           session: { type: "realtime", instructions: "Brief." },
@@ -206,7 +206,7 @@ describe("experimental Realtime", () => {
         yield* Realtime.connect({
           engine: Realtime.engines[2],
           model: "grok-proxy",
-          apiKey: Redacted.make("xai-proxy-key"),
+          apiKey: Secret.make("xai-proxy-key"),
           baseURL: "https://proxy.example.com/xai/v1",
           headers: { "x-route": "xai" },
           transport: { type: "websocket" },
@@ -222,7 +222,7 @@ describe("experimental Realtime", () => {
         yield* Realtime.connect({
           engine: Realtime.engines[3],
           model: "gemini-3.8-live",
-          apiKey: Redacted.make("gemini-proxy-key"),
+          apiKey: Secret.make("gemini-proxy-key"),
           baseURL: "https://proxy.example.com/gemini/v1beta/",
           headers: { "x-route": "gemini" },
           transport: { type: "websocket" },
@@ -286,7 +286,7 @@ describe("experimental Realtime", () => {
         yield* Realtime.connect({
           engine: Realtime.engines[1],
           model: "vertex-gemini-live",
-          apiKey: Redacted.make("sk-scoped-virtual"),
+          apiKey: Secret.make("sk-scoped-virtual"),
           baseURL: "https://litellm.example.com/v1",
           auth: "direct",
           transport: { type: "websocket" },

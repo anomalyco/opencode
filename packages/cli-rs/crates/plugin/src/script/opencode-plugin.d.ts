@@ -2744,6 +2744,11 @@ declare module "opencode:plugin" {
 
   export type ModelMediaInput = "assets" | "state" | "root"
 
+  export type ModelPromotion = {
+    factor: number
+    until: string
+  }
+
   export type ModelRealtime = {
     protocol: string
     transports?: Array<"webrtc" | "websocket">
@@ -2751,11 +2756,6 @@ declare module "opencode:plugin" {
   }
 
   export type ModelRealtimeAuth = "ephemeral" | "none" | "direct"
-
-  export type ModelPromotion = {
-    factor: number
-    until: string
-  }
 
   export type ModelReasoningField = "reasoning" | "reasoning_content" | "reasoning_text" | string
 
