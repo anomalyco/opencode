@@ -11,25 +11,13 @@ use rune::Tracked;
 use super::model::{Row, is_worktree};
 use crate::App;
 use crate::layout_state::TabLayout;
-
-type CellVer = (u64, u64);
+use crate::servers::runtime::{CellVer, CoreServerStamp, cell};
 
 /// Exact version stamp of every input read by [`snap`] for one checked-out server.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) struct SnapStamp {
-    sessions: CellVer,
+    core: CoreServerStamp,
     recent_page: CellVer,
-    projects: CellVer,
-    running: CellVer,
-    requests: CellVer,
-    pending: CellVer,
-    inboxes: CellVer,
-    settings: CellVer,
-    new_worktree: CellVer,
-    permission_sent: CellVer,
-    menus: CellVer,
-    project_sandboxes_ver: u64,
-    unread_gen: u64,
     branches: (u64, u64),
     asked_hash: u64,
     archived_hash: u64,
@@ -81,14 +69,6 @@ fn same_face(a: &Row, b: &Row) -> bool {
         && a.worktree == b.worktree
 }
 
-fn cell<T>(t: &Tracked<T>) -> CellVer {
-    (Tracked::id(t), Tracked::version(t))
-}
-
-fn slot<T: 'static>(s: &App, id: &'static opencode_kernel::Slot<T>) -> CellVer {
-    (s.kernel.slots.cell_id(id), s.kernel.slots.version(id))
-}
-
 fn hash_asked(asked: &HashMap<String, i64>) -> u64 {
     if asked.is_empty() {
         return 0;
@@ -121,19 +101,8 @@ fn snap_stamp(s: &App, key: &ServerKey) -> SnapStamp {
     let inbox = s.sidebar_inbox.state_untracked();
     let archived: &[SessionInfo] = inbox.archives.get(key).map_or(&[], |a| a.list.as_slice());
     SnapStamp {
-        sessions: cell(&s.sessions),
+        core: CoreServerStamp::capture(s),
         recent_page: cell(&s.recent_page),
-        projects: cell(&s.projects),
-        running: cell(&s.running),
-        requests: cell(&s.requests),
-        pending: cell(&s.pending),
-        inboxes: cell(&s.inboxes),
-        settings: cell(&s.settings),
-        new_worktree: slot(s, &crate::new_worktree::NEW_WORKTREE),
-        permission_sent: slot(s, &crate::permission::PERMISSION_SENT),
-        menus: slot(s, &crate::session_menu::MENUS),
-        project_sandboxes_ver: opencode_kit::model::project_sandboxes_version(),
-        unread_gen: crate::session_menu::unread::current_generation(),
         branches: Tracked::untracked(&s.sidebar_inbox.branches).version(),
         asked_hash: hash_asked(&inbox.asked),
         archived_hash: hash_archived(archived),

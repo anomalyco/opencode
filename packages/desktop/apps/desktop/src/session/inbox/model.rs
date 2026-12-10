@@ -56,15 +56,9 @@ pub struct Entry<'a> {
 
 impl Entry<'_> {
     /// The row's identity across servers (`${server}\0${session.id}`), as tabs name theirs.
-    pub fn key(&self) -> String {
-        crate::tabs::session_uid(self.server, &self.session.id)
-    }
-
-    /// Waiting on a person: a permission to decide or a question to answer (`inboxWaiting`,
-    /// `inbox-model.ts`).
-    pub fn waiting(&self) -> bool {
-        matches!(self.status, InboxStatus::Approval | InboxStatus::Input)
-    }
+    pub fn key(&self) -> String { crate::tabs::session_uid(self.server, &self.session.id) }
+    /// Waiting on a person: a permission to decide or a question to answer (`inboxWaiting`, `inbox-model.ts`).
+    pub fn waiting(&self) -> bool { matches!(self.status, InboxStatus::Approval | InboxStatus::Input) }
 }
 
 /// A root session of a server the window isn't checked out on, as of its last checkout.
@@ -77,6 +71,21 @@ pub(super) struct Row {
     pub(super) worktree: bool,
     /// Its folder's branch, once its server's `Branches` read it.
     pub(super) branch: Option<String>,
+}
+
+impl Row {
+    fn entry<'a>(&'a self, server: &'a ServerKey) -> Entry<'a> {
+        Entry {
+            server,
+            session: &self.session,
+            active_ms: self.session.updated,
+            status: self.status,
+            since: self.since,
+            project: self.project.as_ref(),
+            worktree: self.worktree,
+            branch: self.branch.as_deref(),
+        }
+    }
 }
 
 /// The sidebar's groups, in their order (`inbox.tsx` `sections`).
@@ -122,10 +131,7 @@ impl<'a> Sections<'a> {
 /// (`time.idle` after `time.busy`) or the server never recorded one.
 pub fn working_since(s: &SessionInfo) -> Option<i64> {
     let busy = s.busy.get()?;
-    if s.idle.is_some_and(|idle| idle > busy) {
-        return None;
-    }
-    Some(busy)
+    (!s.idle.is_some_and(|idle| idle > busy)).then_some(busy)
 }
 
 impl App {
@@ -137,24 +143,16 @@ impl App {
             Vec::new()
         } else {
             let mut resolver = super::snap::ProjectResolver::new(self);
-            let mut l: Vec<_> = rune::Tracked::untracked(&self.sessions)
+            rune::Tracked::untracked(&self.sessions)
                 .iter()
                 .filter(|s| s.parent.is_none())
+                .chain(self.inbox_archived().iter().filter(|a| self.session_untracked(&a.id).is_none()))
                 .map(|s| self.inbox_entry_with(here, s, resolver.resolve(self, s)))
-                .collect();
-            l.extend(
-                self.inbox_archived()
-                    .iter()
-                    .filter(|a| self.session_untracked(&a.id).is_none())
-                    .map(|a| self.inbox_entry_with(here, a, resolver.resolve(self, a))),
-            );
-            l
+                .collect()
         };
         let listed = crate::servers::runtime::listed();
         let shown = |key: &ServerKey| key != here && !crate::servers::registry::is_hidden(self, key) && listed.iter().any(|l| l.key == *key && !l.signed_out);
-        list.extend(self.sidebar_inbox.servers.iter().filter(|(key, _)| shown(key)).flat_map(|(server, rows)| {
-            rows.iter().map(move |r| Entry { server, session: &r.session, active_ms: r.session.updated, status: r.status, since: r.since, project: r.project.as_ref(), worktree: r.worktree, branch: r.branch.as_deref() })
-        }));
+        list.extend(self.sidebar_inbox.servers.iter().filter(|(key, _)| shown(key)).flat_map(|(server, rows)| rows.iter().map(move |r| r.entry(server))));
         // Ties follow listed server order (`inbox-model.ts:164-166`, `:228`, `opencode#67520`).
         let place = |e: &Entry<'_>| listed.iter().position(|l| l.key == *e.server).unwrap_or(usize::MAX);
         list.sort_by_key(|e| (std::cmp::Reverse(e.active_ms), place(e)));
@@ -166,16 +164,12 @@ impl App {
     pub fn inbox_entry_of<'a>(&'a self, server: &ServerKey, id: &str) -> Option<Entry<'a>> {
         let here = crate::servers::runtime::active(self);
         if server == here {
-            return self.session_untracked(id).or_else(|| self.inbox_archived().iter().find(|a| a.id == id)).map(|s| self.inbox_entry(here, s));
+            return self.session_untracked(id)
+                .or_else(|| self.inbox_archived().iter().find(|a| a.id == id))
+                .map(|s| self.inbox_entry_with(here, s, self.project_for_session(s)));
         }
         let (server, rows) = self.sidebar_inbox.servers.iter().find(|(key, _)| key == server)?;
-        let r = rows.iter().find(|r| r.session.id == id)?;
-        Some(Entry { server, session: &r.session, active_ms: r.session.updated, status: r.status, since: r.since, project: r.project.as_ref(), worktree: r.worktree, branch: r.branch.as_deref() })
-    }
-
-    fn inbox_entry<'a>(&'a self, server: &'a ServerKey, session: &'a SessionInfo) -> Entry<'a> {
-        let project = self.project_for_session(session);
-        self.inbox_entry_with(server, session, project)
+        rows.iter().find(|r| r.session.id == id).map(|r| r.entry(server))
     }
 
     fn inbox_entry_with<'a>(&'a self, server: &'a ServerKey, session: &'a SessionInfo, project: Option<&'a Project>) -> Entry<'a> {
@@ -197,12 +191,11 @@ impl App {
     pub(super) fn inbox_status(&self, session: &SessionInfo) -> (InboxStatus, Option<i64>) {
         let root = session.id.as_str();
         let (permission, form) = self.family_requests(root);
-        let busy = self.family_busy(root);
         let status = if permission.is_some() {
             InboxStatus::Approval
         } else if form.is_some() {
             InboxStatus::Input
-        } else if busy {
+        } else if self.family_busy(root) {
             InboxStatus::Working
         } else if !session.unread() && !crate::session_menu::unread::manual(self, crate::servers::runtime::active(self), root) {
             InboxStatus::Ready
@@ -216,10 +209,7 @@ impl App {
             InboxStatus::Working => working_since(session),
             InboxStatus::Approval | InboxStatus::Input => {
                 let request = if status == InboxStatus::Approval { permission } else { form };
-                request
-                    .and_then(|id| self.sidebar_inbox.asked.get(id).copied())
-                    .or_else(|| working_since(session))
-                    .or(Some(session.updated))
+                request.and_then(|id| self.sidebar_inbox.asked.get(id).copied()).or_else(|| working_since(session)).or(Some(session.updated))
             }
             _ => session.idle.or(Some(session.updated)),
         };
@@ -262,9 +252,7 @@ impl App {
         let mut settled: Vec<_> = active().filter(|e| matches!(e.status, InboxStatus::Done | InboxStatus::Failed | InboxStatus::Ready) && super::cutoff::passes(e.session, e.since, super::cutoff::for_server(self, e.server))).collect();
         settled.sort_by_key(|e| std::cmp::Reverse(e.since.unwrap_or(0)));
         let more = settled.len() > RECENT_LIMIT;
-        if !expanded {
-            settled.truncate(RECENT_LIMIT);
-        }
+        if !expanded { settled.truncate(RECENT_LIMIT); }
         let pinned = top.len();
         let recent: Vec<_> = top.into_iter().map(|(_, e)| e).chain(settled).collect();
         // `time.updated` moves with every message of a run, so Working keeps run-start order.
@@ -285,13 +273,10 @@ impl App {
 
     /// The Working shelf opens or shuts (`workingExpanded`).
     pub fn toggle_inbox_working(&mut self) { let w = &mut self.kernel.slots.get_mut(&crate::restore::RESTORE).inbox.working_expanded; *w = !*w; self.record_inbox_shown(); }
-
     /// Archived opens or shuts (`archivedExpanded`).
     pub fn toggle_inbox_archived(&mut self) { let a = &mut self.kernel.slots.get_mut(&crate::restore::RESTORE).inbox.archived_expanded; *a = !*a; self.record_inbox_shown(); }
-
     /// Working sessions go to the shelf or into the list (`workingPlacement`).
     pub fn place_inbox_working(&mut self, at: crate::restore::WorkingPlacement) { self.kernel.slots.get_mut(&crate::restore::RESTORE).inbox.working_placement = at; self.record_inbox_shown(); }
-
     /// Show more / Show less under Recent (`recentExpanded`).
     pub fn toggle_inbox_recent(&mut self) { let r = &mut self.kernel.slots.get_mut(&crate::restore::RESTORE).inbox.recent_expanded; *r = !*r; self.record_inbox_shown(); }
 
@@ -341,21 +326,15 @@ pub struct SidebarInbox {
 }
 
 impl SidebarInbox {
-    #[inline]
-    pub(crate) fn state_tracked(&self) -> &rune::Tracked<SidebarInboxState> { &self.state }
-    #[inline]
-    pub(crate) fn state_untracked(&self) -> &SidebarInboxState { rune::Tracked::untracked(&self.state) }
+    #[inline] pub(crate) fn state_tracked(&self) -> &rune::Tracked<SidebarInboxState> { &self.state }
+    #[inline] pub(crate) fn state_untracked(&self) -> &SidebarInboxState { rune::Tracked::untracked(&self.state) }
 }
-
 impl std::ops::Deref for SidebarInbox {
     type Target = SidebarInboxState;
-    #[inline]
-    fn deref(&self) -> &SidebarInboxState { &self.state }
+    #[inline] fn deref(&self) -> &SidebarInboxState { &self.state }
 }
-
 impl std::ops::DerefMut for SidebarInbox {
-    #[inline]
-    fn deref_mut(&mut self) -> &mut SidebarInboxState { &mut self.state }
+    #[inline] fn deref_mut(&mut self) -> &mut SidebarInboxState { &mut self.state }
 }
 
 /// Window-scoped inbox state (everything except per-server git `branches`).
@@ -515,22 +494,14 @@ impl SidebarInboxState {
     }
 
     /// A request arrived live at `at`.
-    pub fn asked(&mut self, id: &str, at: i64) {
-        self.asked.entry(id.to_owned()).or_insert(at);
-    }
-
+    pub fn asked(&mut self, id: &str, at: i64) { self.asked.entry(id.to_owned()).or_insert(at); }
     /// Whether the inbox still shows its loader.
     pub fn loading(&self) -> bool { matches!(self.settle, Settle::Loading { .. }) }
-
     /// The server's session list arrived.
     pub fn heard_sessions(&mut self) { self.settle.step(SettleEvent::HeardSessions); }
-
     pub fn settled(&self) -> bool { matches!(self.settle, Settle::Settled) }
-
     /// A session's pending requests arrived.
-    pub fn heard_pending(&mut self, session: &str) -> bool {
-        matches!(self.settle.step(SettleEvent::HeardPending(session)), SettleEffect::PendingAdded)
-    }
+    pub fn heard_pending(&mut self, session: &str) -> bool { matches!(self.settle.step(SettleEvent::HeardPending(session)), SettleEffect::PendingAdded) }
 
     /// Starts or finishes the first load at `now` (wall ms), waiting on the requests of the
     /// `working` roots: a source with nothing to wait for (a fixture) settles at once. True when
@@ -544,16 +515,15 @@ impl SidebarInboxState {
     }
 }
 
-/// The inbox's clock: ages tick each second while something works and each minute otherwise,
-/// and the shown rows' branches load. True when the sidebar should draw again.
 /// The first load's settling, now rather than at the next poll.
 pub fn settle_now(s: &mut App, tx: &mut Tx) -> bool {
     if s.sidebar_inbox.settled() { return false; }
-    let live = s.live();
-    let working = s.inbox_request_ids();
+    let (live, working) = (s.live(), s.inbox_request_ids());
     s.sidebar_inbox.settle(live, &working, *s.now_ms, tx)
 }
 
+/// The inbox's clock: ages tick each second while something works and each minute otherwise,
+/// and the shown rows' branches load. True when the sidebar should draw again.
 pub fn poll(s: &mut App, now: f64, tx: &mut Tx) -> bool {
     // Every poll comes here: the inbox is written only when an answered request leaves it.
     if s.sidebar_inbox.asked.keys().any(|id| !s.requests.iter().any(|(_, r)| r == id)) {
@@ -562,17 +532,16 @@ pub fn poll(s: &mut App, now: f64, tx: &mut Tx) -> bool {
     // The new-session page names its folder's branch (`NewSessionBranch`); an explicit draft on
     // screen always loads its branch, while passive Home/Inbox rows stay on `observe`.
     let draft_dir = matches!(*s.route, crate::Route::Draft(_)).then(|| s.draft_dir().to_owned());
-    // So does a Home row under the pointer, as Desktop syncs a row's location on hover.
-    let hs = s.kernel.slots.get(&crate::home_search::HOME_SEARCH);
-    let hovered = (s.route == crate::Route::Home)
-        .then(|| hs.hovered.as_deref().and_then(|id| s.session(id).or_else(|| hs.loaded.iter().find(|x| x.id == id))))
-        .flatten()
-        .map(|i| i.directory.clone());
-    // Alt held on Home shows every row's location, so their branches load (`alt-hold.ts`).
-    let revealed: Vec<String> = if s.route == crate::Route::Home && hs.alt_held {
-        s.home_sessions(None).iter().map(|i| i.directory.clone()).collect()
+    // Home row under the pointer (`hovered`) and Alt-held locations (`alt-hold.ts`) load branches too.
+    let (hovered, revealed) = if s.route == crate::Route::Home {
+        let hs = s.kernel.slots.get(&crate::home_search::HOME_SEARCH);
+        let hovered = hs.hovered.as_deref()
+            .and_then(|id| s.session(id).or_else(|| hs.loaded.iter().find(|x| x.id == id)))
+            .map(|i| i.directory.clone());
+        let revealed = if hs.alt_held { s.home_sessions(None).iter().map(|i| i.directory.clone()).collect() } else { Vec::new() };
+        (hovered, revealed)
     } else {
-        Vec::new()
+        (None, Vec::new())
     };
     let nav_dirs = crate::shell::navigation::source::branch_dirs(s);
     if s.tab_layout() != TabLayout::Inbox {
@@ -584,9 +553,7 @@ pub fn poll(s: &mut App, now: f64, tx: &mut Tx) -> bool {
     // A working root's pending requests load in `session_status::poll`, so a run waiting on a
     // person shows in Needs attention rather than Working (`inbox-settle-machine`).
     // Read first: writing the inbox's state every poll would build the sidebar again each frame.
-    if s.sidebar_inbox.focus_next.is_some()
-        && let Some((key, ring)) = s.sidebar_inbox.focus_next.take()
-    {
+    if s.sidebar_inbox.focus_next.is_some() && let Some((key, ring)) = s.sidebar_inbox.focus_next.take() {
         tx.focus(key, ring);
     }
     let mut changed = super::cutoff::reconcile_app(s) | settle_now(s, tx);
@@ -631,28 +598,16 @@ fn sync_branches(
     tx: &mut Tx,
 ) -> bool {
     let (needs_draft, to_observe, needs_poll) = {
-        let server = crate::servers::runtime::active(s);
-        let branches = &s.sidebar_inbox.branches;
+        let (server, branches) = (crate::servers::runtime::active(s), &s.sidebar_inbox.branches);
         let needs_draft = branches.needs_draft(server, draft_dir.as_deref());
-        let mut to_observe = Vec::new();
-        for dir in observe_dirs {
-            if branches.needs_observe(server, &dir) {
-                to_observe.push(dir);
-            }
-        }
+        let to_observe: Vec<_> = observe_dirs.into_iter().filter(|dir| branches.needs_observe(server, dir)).collect();
         let needs_poll = needs_draft || !to_observe.is_empty() || !branches.is_quiet(server, &s.source, now);
         (needs_draft, to_observe, needs_poll)
     };
-    if !needs_poll {
-        return false;
-    }
+    if !needs_poll { return false; }
     let server = crate::servers::runtime::active(s).clone();
-    if needs_draft {
-        s.sidebar_inbox.branches.enqueue_draft(&server, draft_dir);
-    }
-    if !to_observe.is_empty() {
-        s.sidebar_inbox.branches.observe(&server, to_observe);
-    }
+    if needs_draft { s.sidebar_inbox.branches.enqueue_draft(&server, draft_dir); }
+    if !to_observe.is_empty() { s.sidebar_inbox.branches.observe(&server, to_observe); }
     let waker = (*s.waker).clone();
     s.sidebar_inbox.branches.poll(&server, &s.source, waker.as_ref(), now, tx)
 }
@@ -662,15 +617,11 @@ fn sync_branches(
 fn load_archived(s: &mut App, now: f64, tx: &mut Tx) -> bool {
     let here = crate::servers::runtime::active(s);
     // Read first: every poll comes here, and a write to the inbox draws the sidebar again.
-    let fetch = s.sidebar_inbox.archives.get(here).map(|a| &a.fetch);
-    let landed = match fetch {
-        Some(ArchivedFetch::Loading { landed, .. }) => landed.lock().unwrap_or_else(|e| e.into_inner()).take(),
-        _ => None,
-    };
-    let resting = match fetch {
-        None | Some(ArchivedFetch::Idle) => false,
-        Some(ArchivedFetch::Retrying { due, .. }) => *due > now + 1e-9,
-        Some(ArchivedFetch::Loading { .. } | ArchivedFetch::Loaded | ArchivedFetch::Failed) => true,
+    let (landed, resting) = match s.sidebar_inbox.archives.get(here).map(|a| &a.fetch) {
+        Some(ArchivedFetch::Loading { landed, .. }) => (landed.lock().unwrap_or_else(|e| e.into_inner()).take(), true),
+        None | Some(ArchivedFetch::Idle) => (None, false),
+        Some(ArchivedFetch::Retrying { due, .. }) => (None, *due > now + 1e-9),
+        Some(ArchivedFetch::Loaded | ArchivedFetch::Failed) => (None, true),
     };
     if let Some(result) = landed {
         let here = here.clone();
@@ -707,6 +658,7 @@ fn load_archived(s: &mut App, now: f64, tx: &mut Tx) -> bool {
 }
 
 fn needs_archived(s: &App) -> bool { s.tab_layout() == TabLayout::Inbox || (s.settings.new_navigation_enabled() && s.settings.new_navigation.archived) }
+
 pub(crate) fn reset_archived(s: &mut App) {
     let here = crate::servers::runtime::active(s).clone();
     if let Some(a) = s.sidebar_inbox.archives.get_mut(&here) { a.fetch.step(ArchivedEvent::Reset); }
@@ -727,12 +679,10 @@ pub use super::snap::snap;
 pub fn poll_branches(s: &mut App, now: f64, tx: &mut Tx) -> bool {
     let archived = needs_archived(s) && load_archived(s, now, tx);
     if archived { snap(s); }
-    if s.tab_layout() != TabLayout::Inbox { return archived; }
-    if s.sidebar_inbox.branches.is_quiet(crate::servers::runtime::active(s), &s.source, now) {
+    if s.tab_layout() != TabLayout::Inbox || s.sidebar_inbox.branches.is_quiet(crate::servers::runtime::active(s), &s.source, now) {
         return archived;
     }
-    let server = crate::servers::runtime::active(s).clone();
-    let waker = (*s.waker).clone();
+    let (server, waker) = (crate::servers::runtime::active(s).clone(), (*s.waker).clone());
     archived | s.sidebar_inbox.branches.poll(&server, &s.source, waker.as_ref(), now, tx)
 }
 
@@ -749,21 +699,7 @@ pub fn age(status: InboxStatus, since: Option<i64>, now_ms: i64) -> Option<Strin
 }
 
 pub(super) fn is_worktree(project: Option<&Project>, dir: &str) -> bool {
-    project.is_some_and(|p| !same_path(&p.directory, dir))
-}
-
-fn same_path(a: &str, b: &str) -> bool {
-    let a = a.trim_end_matches(['/', '\\']);
-    let b = b.trim_end_matches(['/', '\\']);
-    if a.is_ascii() && b.is_ascii() {
-        return a.len() == b.len()
-            && a.bytes().zip(b.bytes()).all(|(x, y)| {
-                let nx = if x == b'\\' { b'/' } else { x.to_ascii_lowercase() };
-                let ny = if y == b'\\' { b'/' } else { y.to_ascii_lowercase() };
-                nx == ny
-            });
-    }
-    a.replace('\\', "/").to_lowercase() == b.replace('\\', "/").to_lowercase()
+    project.is_some_and(|p| !opencode_kit::path::same(opencode_kit::path::trim(&p.directory), opencode_kit::path::trim(dir)))
 }
 
 /// The layout's test scene: Home with the fixture's sessions in the Inbox, one in each state. The
@@ -775,13 +711,9 @@ fn scene(s: &mut App) {
     let now = *s.now_ms;
     s.requests.insert(("ses_fx0003aaaaaaaaaaaaaaaaaa".into(), "que_fx0001".into()));
     for (id, busy) in [("ses_fx0006aaaaaaaaaaaaaaaaaa", 95_000), ("ses_fx0018aaaaaaaaaaaaaaaaaa", 12_000)] {
-        if let Some(info) = s.sessions.iter_mut().find(|i| i.id == id) {
-            info.busy = opencode_kit::model::OptTimestamp::some(now - busy);
-        }
+        if let Some(info) = s.sessions.iter_mut().find(|i| i.id == id) { info.busy = opencode_kit::model::OptTimestamp::some(now - busy); }
     }
-    if let Some(info) = s.sessions.iter_mut().find(|i| i.id == "ses_fx0007aaaaaaaaaaaaaaaaaa") {
-        info.set_outcome(Some("failed"));
-    }
+    if let Some(info) = s.sessions.iter_mut().find(|i| i.id == "ses_fx0007aaaaaaaaaaaaaaaaaa") { info.set_outcome(Some("failed")); }
 }
 
 rune_register::register!(crate::scenes::SCENE_LIST: crate::scenes::Scene = [("layout-inbox", scene)]);

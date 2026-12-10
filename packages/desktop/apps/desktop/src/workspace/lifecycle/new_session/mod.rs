@@ -34,17 +34,12 @@ const CANCELLED_CAP: usize = 64;
 /// The prompt a start waits to send: its outbox row (Preparing from Enter, so a kill while the
 /// worktree is made or the MCP servers settle loses nothing; Desktop holds it in memory).
 #[derive(Clone)]
-struct Held {
-    id: String,
-}
+struct Held { id: String }
 
 /// Whether a quiet `Request::Lookup` probe is already in flight to reconcile a `Start::Creating`
 /// whose create ack may have been dropped (e.g. during a service restart or reconnect).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Reconcile {
-    Idle,
-    Probing,
-}
+enum Reconcile { Idle, Probing }
 
 /// A session on screen that the server may not have yet (`NewSessionStartState`). It shows
 /// while its worktree is made (`worktree`), while its folder's MCP toggles settle (`mcp`) and
@@ -60,6 +55,20 @@ enum Start {
     Mcp { attempt: Attempt, draft: Option<String>, held: Held, directory: String, created: bool, waiting: Vec<Attempt>, failed: bool, due: f64 },
     /// Being created in `directory`, in place of draft tab `draft`.
     Creating { directory: String, draft: Option<String>, created: bool, held: Option<Held>, reconcile: Reconcile, due: f64 },
+}
+
+impl Start {
+    fn due(&self) -> f64 {
+        match *self { Self::Worktree { due, .. } | Self::Mcp { due, .. } | Self::Creating { due, .. } => due }
+    }
+
+    fn into_rollback(self, why: Why) -> Effect {
+        match self {
+            Self::Worktree { draft, held, .. } => Effect::Rollback { directory: String::new(), draft, held: Some(held), worktree: false, why },
+            Self::Mcp { draft, held, directory, created, .. } => Effect::Rollback { directory, draft, held: Some(held), worktree: created, why },
+            Self::Creating { directory, draft, created, held, .. } => Effect::Rollback { directory, draft, held, worktree: created, why },
+        }
+    }
 }
 
 /// Where a start's session runs.
@@ -121,26 +130,13 @@ pub struct Starts {
 }
 
 impl Starts {
-    pub fn has(&self, session: &str) -> bool {
-        self.starts.contains_key(session)
-    }
-
-    pub fn is_empty(&self) -> bool {
-        self.starts.is_empty()
-    }
-
-    pub fn is_cancelled(&self, session: &str) -> bool {
-        self.cancelled.contains(session)
-    }
-
-    pub fn take_cancelled(&mut self, session: &str) -> bool {
-        self.cancelled.remove(session)
-    }
+    pub fn has(&self, session: &str) -> bool { self.starts.contains_key(session) }
+    pub fn is_empty(&self) -> bool { self.starts.is_empty() }
+    pub fn is_cancelled(&self, session: &str) -> bool { self.cancelled.contains(session) }
+    pub fn take_cancelled(&mut self, session: &str) -> bool { self.cancelled.remove(session) }
 
     fn note_cancelled(&mut self, session: &str) {
-        if self.cancelled.len() >= CANCELLED_CAP {
-            self.cancelled.clear();
-        }
+        if self.cancelled.len() >= CANCELLED_CAP { self.cancelled.clear(); }
         self.cancelled.insert(session.to_owned());
     }
 
@@ -162,14 +158,7 @@ impl Starts {
     }
 
     /// When the next phase's time runs out.
-    fn due(&self) -> Option<f64> {
-        self.starts
-            .values()
-            .map(|s| match s {
-                Start::Worktree { due, .. } | Start::Mcp { due, .. } | Start::Creating { due, .. } => *due,
-            })
-            .reduce(f64::min)
-    }
+    fn due(&self) -> Option<f64> { self.starts.values().map(Start::due).reduce(f64::min) }
 
     fn step(&mut self, session: &str, event: Event) -> Vec<Effect> {
         match (self.starts.remove(session), event) {
@@ -207,22 +196,10 @@ impl Starts {
                 self.create(session, draft, held, directory, created, now)
             }
             (Some(Start::Creating { .. }), Event::Created) => vec![Effect::Promote],
-            (Some(Start::Creating { directory, draft, created, held, .. }), Event::Failed) => {
-                vec![Effect::Rollback { directory, draft, held, worktree: created, why: Why::Quiet }]
-            }
+            (Some(start @ Start::Creating { .. }), Event::Failed) => vec![start.into_rollback(Why::Quiet)],
             (Some(start), Event::Cancel) => {
                 self.note_cancelled(session);
-                match start {
-                    Start::Worktree { draft, held, .. } => {
-                        vec![Effect::Rollback { directory: String::new(), draft, held: Some(held), worktree: false, why: Why::Quiet }]
-                    }
-                    Start::Mcp { draft, held, directory, created, .. } => {
-                        vec![Effect::Rollback { directory, draft, held: Some(held), worktree: created, why: Why::Quiet }]
-                    }
-                    Start::Creating { directory, draft, created, held, .. } => {
-                        vec![Effect::Rollback { directory, draft, held, worktree: created, why: Why::Quiet }]
-                    }
-                }
+                vec![start.into_rollback(Why::Quiet)]
             }
             (Some(Start::Creating { directory, draft, created, held, reconcile, due }), Event::Probe { force }) => {
                 let should = force || reconcile == Reconcile::Idle;
@@ -236,28 +213,19 @@ impl Starts {
                     Vec::new()
                 } else {
                     self.note_cancelled(session);
-                    let why = Why::Failed { title: FAILED, message: String::new() };
-                    vec![Effect::Rollback { directory, draft, held, worktree: created, why }]
+                    vec![Effect::Rollback { directory, draft, held, worktree: created, why: Why::Failed { title: FAILED, message: String::new() } }]
                 }
             }
             // A phase's time only ends that phase; a later phase has its own.
-            (Some(Start::Worktree { draft, held, due, .. }), Event::Tick { now }) if now + 1e-9 >= due => {
-                let why = Why::TimedOut { title: opencode_i18n::t!("prompt.toast.worktreeCreateFailed.title") };
-                vec![Effect::Rollback { directory: String::new(), draft, held: Some(held), worktree: false, why }]
+            (Some(start), Event::Tick { now }) if now + 1e-9 >= start.due() => {
+                let title = match &start {
+                    Start::Worktree { .. } => opencode_i18n::t!("prompt.toast.worktreeCreateFailed.title"),
+                    Start::Mcp { .. } => opencode_i18n::t!("session.summary.mcp.prepareFailed"),
+                    Start::Creating { .. } => { self.note_cancelled(session); FAILED }
+                };
+                vec![start.into_rollback(Why::TimedOut { title })]
             }
-            (Some(Start::Mcp { draft, held, directory, created, due, .. }), Event::Tick { now }) if now + 1e-9 >= due => {
-                let why = Why::TimedOut { title: opencode_i18n::t!("session.summary.mcp.prepareFailed") };
-                vec![Effect::Rollback { directory, draft, held: Some(held), worktree: created, why }]
-            }
-            (Some(Start::Creating { directory, draft, created, held, due, .. }), Event::Tick { now }) if now + 1e-9 >= due => {
-                self.note_cancelled(session);
-                let why = Why::TimedOut { title: FAILED };
-                vec![Effect::Rollback { directory, draft, held, worktree: created, why }]
-            }
-            (Some(start), _) => {
-                self.starts.insert(session.to_owned(), start);
-                Vec::new()
-            }
+            (Some(start), _) => { self.starts.insert(session.to_owned(), start); Vec::new() }
             (None, _) => Vec::new(),
         }
     }
@@ -265,9 +233,7 @@ impl Starts {
     /// Skips the MCP phase when no toggle in the folder is in flight (`prepare`).
     #[allow(clippy::too_many_arguments)]
     fn prepare(&mut self, session: &str, attempt: Attempt, draft: Option<String>, held: Held, directory: String, created: bool, toggling: Vec<Attempt>, now: f64) -> Vec<Effect> {
-        if toggling.is_empty() {
-            return self.create(session, draft, held, directory, created, now);
-        }
+        if toggling.is_empty() { return self.create(session, draft, held, directory, created, now); }
         self.starts.insert(session.to_owned(), Start::Mcp { attempt, draft, held, directory, created, waiting: toggling, failed: false, due: now + MCP_SECS });
         Vec::new()
     }
@@ -284,6 +250,23 @@ impl Starts {
 pub const FAILED: &str = "Couldn't start the session";
 
 impl App {
+    fn step_start(&mut self, id: &str, event: Event, tx: &mut Tx) -> bool {
+        let effects = self.queue.starts.step(id, event);
+        let acted = !effects.is_empty();
+        self.start_effects(id, effects, tx);
+        acted
+    }
+
+    fn insert_creating(&mut self, id: &str, directory: String, draft: Option<String>, held: Option<Held>) {
+        let due = *self.clock + SESSION_SECS;
+        self.queue.starts.cancelled.remove(id);
+        self.queue.starts.starts.insert(id.to_owned(), Start::Creating { directory, draft, created: false, held, reconcile: Reconcile::Idle, due });
+    }
+
+    fn has_server_reply(&self, id: &str) -> bool {
+        self.transcripts.get(id).is_some_and(|t| t.messages.iter().any(|m| !matches!(m, Message::User { .. })))
+    }
+
     /// Prepares session `id`'s provisional metadata and promotes the open draft tab before
     /// registering the start in `queue.starts` and routing to it via `open_now`. Returns the
     /// draft's id, or None when no draft showed.
@@ -318,9 +301,7 @@ impl App {
         let draft = self.prepare_start(id, &directory);
         if self.live() {
             let held = self.unsent.latest_for_session(id).map(|pid| Held { id: pid.to_owned() });
-            let due = *self.clock + SESSION_SECS;
-            self.queue.starts.cancelled.remove(id);
-            self.queue.starts.starts.insert(id.to_owned(), Start::Creating { directory, draft, created: false, held, reconcile: Reconcile::Idle, due });
+            self.insert_creating(id, directory, draft, held);
         }
         self.open_with(id, crate::session::meta::open::OpenCommit::KeepMotion, tx);
     }
@@ -330,13 +311,9 @@ impl App {
     /// stays) when the outbox couldn't take a start that needed no phase.
     pub(crate) fn begin_start(&mut self, id: &str, sent: Sent, prompt: Prompt, tx: &mut Tx) -> bool {
         let place = self.start_place();
-        let directory = match &place {
-            Place::Existing(d) => d.clone(),
-            Place::New { from, .. } => from.clone(),
-        };
-        let toggling = match &place {
-            Place::Existing(d) => self.mcp_toggling_in(d),
-            Place::New { .. } => Vec::new(),
+        let (directory, toggling) = match &place {
+            Place::Existing(d) => (d.clone(), self.mcp_toggling_in(d)),
+            Place::New { from, .. } => (from.clone(), Vec::new()),
         };
         let held = Held { id: sent.id.clone() };
         // A start with nothing to wait for journals at once, as before, so a write the outbox
@@ -346,9 +323,7 @@ impl App {
                 return false;
             }
             let draft = self.prepare_start(id, &directory);
-            let due = *self.clock + SESSION_SECS;
-            self.queue.starts.cancelled.remove(id);
-            self.queue.starts.starts.insert(id.to_owned(), Start::Creating { directory, draft, created: false, held: Some(held), reconcile: Reconcile::Idle, due });
+            self.insert_creating(id, directory, draft, Some(held));
             self.open_with(id, crate::session::meta::open::OpenCommit::KeepMotion, tx);
             return true;
         }
@@ -357,9 +332,7 @@ impl App {
             Place::New { project, from, branch } => Write::StartInNewWorktree { session: id.to_owned(), project: project.clone(), from: from.clone(), branch: branch.clone(), prompt },
             Place::Existing(d) => Write::StartAs { session: id.to_owned(), directory: d.clone(), prompt },
         };
-        if !self.enqueue_prepared(sent, write) {
-            return false;
-        }
+        if !self.enqueue_prepared(sent, write) { return false; }
         let draft = self.prepare_start(id, &directory);
         let now = *self.clock;
         // Register in `queue.starts` before `open_with` so its pending-start guard skips
@@ -374,26 +347,18 @@ impl App {
     pub(crate) fn start_mcp_settled(&mut self, directory: &str, toggle: Attempt, ok: bool, tx: &mut Tx) {
         let waiting: Vec<String> = self.queue.starts.starts.iter().filter(|(_, s)| matches!(s, Start::Mcp { directory: d, .. } if d == directory)).map(|(id, _)| id.clone()).collect();
         let now = *self.clock;
-        for id in waiting {
-            let effects = self.queue.starts.step(&id, Event::McpSettled { directory: directory.to_owned(), toggle, ok, now });
-            self.start_effects(&id, effects, tx);
-        }
+        for id in waiting { self.step_start(&id, Event::McpSettled { directory: directory.to_owned(), toggle, ok, now }, tx); }
     }
 
     /// Each frame: reconciles pending starts against outbox/transcript state and rolls back any
     /// phase whose timer ran out.
     pub(crate) fn start_timers(&mut self, tx: &mut Tx) {
-        if self.queue.starts.is_empty() {
-            return;
-        }
+        if self.queue.starts.is_empty() { return; }
         self.reconcile_starts(tx);
         let now = *self.clock;
         if self.queue.starts.due().is_some_and(|d| now + 1e-9 >= d) {
             let ids: Vec<String> = self.queue.starts.starts.keys().cloned().collect();
-            for id in ids {
-                let effects = self.queue.starts.step(&id, Event::Tick { now });
-                self.start_effects(&id, effects, tx);
-            }
+            for id in ids { self.step_start(&id, Event::Tick { now }, tx); }
         }
         if let Some(due) = self.queue.starts.due().filter(|d| d.is_finite()) {
             tx.wake_after(std::time::Duration::from_secs_f64((due - now).max(0.0)));
@@ -404,30 +369,16 @@ impl App {
     /// so a lost create ack (service restart, dropped HTTP response, receipt check acceptance, or
     /// `Operation::Start` downgraded to `Operation::Send`) can never strand `"Starting session"`.
     fn reconcile_starts(&mut self, tx: &mut Tx) {
-        let creating: Vec<(String, Option<String>)> = self
-            .queue
-            .starts
-            .starts
-            .iter()
-            .filter_map(|(id, s)| match s {
-                Start::Creating { held, .. } => Some((id.clone(), held.as_ref().map(|h| h.id.clone()))),
-                _ => None,
-            })
+        let creating: Vec<(String, Option<String>)> = self.queue.starts.starts.iter()
+            .filter_map(|(id, s)| match s { Start::Creating { held, .. } => Some((id.clone(), held.as_ref().map(|h| h.id.clone()))), _ => None })
             .collect();
         for (id, held_id) in creating {
-            let has_server_turn = self.running.contains(&id)
-                || self.transcripts.get(&id).is_some_and(|t| t.messages.iter().any(|m| !matches!(m, Message::User { .. })));
-            if has_server_turn {
+            if self.running.contains(&id) || self.has_server_reply(&id) {
                 self.promote_start(&id, None, tx);
                 continue;
             }
             let Some(prompt_id) = held_id else { continue };
-            enum Action {
-                None,
-                Promote,
-                Failed(String),
-                Probe,
-            }
+            enum Action { None, Promote, Failed(String), Probe }
             let action = match self.unsent.get(&prompt_id) {
                 Some(sent) if sent.phase == Phase::Accepted || !sent.creates() => Action::Promote,
                 Some(sent) if matches!(sent.phase, Phase::Failed { .. }) => Action::Failed(sent.why().to_owned()),
@@ -437,20 +388,13 @@ impl App {
             };
             match action {
                 Action::None => {}
-                Action::Promote => {
-                    self.promote_start(&id, None, tx);
-                }
+                Action::Promote => { self.promote_start(&id, None, tx); }
                 Action::Failed(message) => {
-                    let effects = self.queue.starts.step(&id, Event::Failed);
-                    if let Some(Effect::Rollback { directory, draft, held, worktree, .. }) = effects.into_iter().next() {
-                        let why = Why::Failed { title: FAILED, message };
-                        self.roll_back_start(&id, directory, draft, held, worktree, why, tx);
+                    if let Some(Effect::Rollback { directory, draft, held, worktree, .. }) = self.queue.starts.step(&id, Event::Failed).into_iter().next() {
+                        self.roll_back_start(&id, directory, draft, held, worktree, Why::Failed { title: FAILED, message }, tx);
                     }
                 }
-                Action::Probe => {
-                    let effects = self.queue.starts.step(&id, Event::Probe { force: false });
-                    self.start_effects(&id, effects, tx);
-                }
+                Action::Probe => { self.step_start(&id, Event::Probe { force: false }, tx); }
             }
         }
     }
@@ -459,30 +403,18 @@ impl App {
     /// `Start::Creating` so a session created before the drop promotes even if the create ack was
     /// lost and the session falls outside `Request::Sessions`.
     pub(crate) fn reconnected_starts(&mut self, tx: &mut Tx) {
-        let ids: Vec<String> = self
-            .queue
-            .starts
-            .starts
-            .iter()
+        let ids: Vec<String> = self.queue.starts.starts.iter()
             .filter_map(|(id, s)| matches!(s, Start::Creating { .. }).then(|| id.clone()))
             .collect();
-        for id in ids {
-            let effects = self.queue.starts.step(&id, Event::Probe { force: true });
-            self.start_effects(&id, effects, tx);
-        }
+        for id in ids { self.step_start(&id, Event::Probe { force: true }, tx); }
     }
 
     /// `Incoming::LookupMissing` for a pending `Start::Creating`: if the durable outbox still has
     /// a live create write waiting to run, keep waiting; otherwise roll back cleanly.
     pub(crate) fn start_lookup_missing(&mut self, id: &str, tx: &mut Tx) -> bool {
-        if !self.queue.starts.has(id) {
-            return false;
-        }
+        if !self.queue.starts.has(id) { return false; }
         let has_pending_write = self.unsent.is_reading() || self.unsent.has_pending_start(id);
-        let effects = self.queue.starts.step(id, Event::Missing { has_pending_write });
-        let acted = !effects.is_empty();
-        self.start_effects(id, effects, tx);
-        acted
+        self.step_start(id, Event::Missing { has_pending_write }, tx)
     }
 
     /// Cancels a pending start on Stop / Escape: rolls back to the draft tab with the prompt
@@ -490,40 +422,29 @@ impl App {
     /// discarding the session (returning `false` when the session is actively running so `App::stop`
     /// proceeds immediately to interrupt it).
     pub(crate) fn cancel_start(&mut self, sid: &str, tx: &mut Tx) -> bool {
-        if !self.queue.starts.has(sid) {
-            return false;
-        }
+        if !self.queue.starts.has(sid) { return false; }
         let running = self.running.contains(sid);
-        let has_reply = self.transcripts.get(sid).is_some_and(|t| t.messages.iter().any(|m| !matches!(m, Message::User { .. })));
-        if running || has_reply {
+        if running || self.has_server_reply(sid) {
             self.promote_start(sid, None, tx);
             return !running;
         }
-        let effects = self.queue.starts.step(sid, Event::Cancel);
-        self.start_effects(sid, effects, tx);
+        self.step_start(sid, Event::Cancel, tx);
         true
     }
 
     /// Server emitted `session.deleted` for a session still in `queue.starts`: roll back quietly.
     pub(crate) fn start_deleted(&mut self, sid: &str, tx: &mut Tx) -> bool {
-        if !self.queue.starts.has(sid) {
-            return false;
-        }
-        let effects = self.queue.starts.step(sid, Event::Failed);
-        self.start_effects(sid, effects, tx);
+        if !self.queue.starts.has(sid) { return false; }
+        self.step_start(sid, Event::Failed, tx);
         true
     }
 
     /// A late `Incoming::Created` for a start the user already cancelled (or that timed out):
     /// stop the orphaned run on the server and record the session without hijacking the draft tab.
     pub(crate) fn handle_cancelled_created(&mut self, info: SessionInfo) -> bool {
-        if !self.queue.starts.take_cancelled(&info.id) {
-            return false;
-        }
+        if !self.queue.starts.take_cancelled(&info.id) { return false; }
         let id = info.id.to_string();
-        if self.session(&id).is_none() {
-            self.sessions.insert(0, info);
-        }
+        if self.session(&id).is_none() { self.sessions.insert(0, info); }
         let _ = self.write_quiet(Write::Interrupt(id));
         true
     }
@@ -533,15 +454,10 @@ impl App {
     /// behind; removing one the server never made is harmless
     /// (`packages/app/src/new-session/composer-adapter.ts:198-226`, `opencode#68093`).
     pub(crate) fn handle_cancelled_failed(&mut self, session: &str) -> bool {
-        if !self.queue.starts.take_cancelled(session) {
-            return false;
-        }
+        if !self.queue.starts.take_cancelled(session) { return false; }
         if self.session(session).is_none() {
             let id = session.to_owned();
-            self.job(move |srv| {
-                let _ = srv.delete_session(&id);
-                Box::new(|_, _| {})
-            });
+            self.job(move |srv| { let _ = srv.delete_session(&id); Box::new(|_, _| {}) });
         }
         true
     }
@@ -577,9 +493,7 @@ impl App {
                     self.release_prepared(&held.id, Some(directory));
                 }
                 Effect::Lookup => {
-                    if let Source::Live { requests: Some(r), .. } = &*self.source {
-                        r.send(Request::Lookup(id.to_owned())).ok();
-                    }
+                    if let Source::Live { requests: Some(r), .. } = &*self.source { r.send(Request::Lookup(id.to_owned())).ok(); }
                 }
                 Effect::Promote => {}
                 Effect::Rollback { directory, draft, held, worktree, why } => self.roll_back_start(id, directory, draft, held, worktree, why, tx),
@@ -592,15 +506,11 @@ impl App {
             info.directory = opencode_kit::model::intern_directory(directory);
         }
         let server = crate::servers::runtime::active(self).clone();
-        let mut updated = false;
         if let Some(tab) = self.tabs.iter_mut().find(|t| !t.is_draft() && t.server == server && t.id == id)
             && tab.directory != directory
         {
             tab.directory.clear();
             tab.directory.push_str(directory);
-            updated = true;
-        }
-        if updated {
             self.save_tabs();
         }
     }
@@ -623,9 +533,7 @@ impl App {
     /// Promotes a `Start::Creating` entry once the server proves session `id` exists (from the
     /// create ack, a streamed event, a session/page/inbox/active snapshot, or outbox admission).
     pub(crate) fn promote_start(&mut self, id: &str, info: Option<SessionInfo>, tx: &mut Tx) -> bool {
-        if !matches!(self.queue.starts.step(id, Event::Created).first(), Some(Effect::Promote)) {
-            return false;
-        }
+        if !matches!(self.queue.starts.step(id, Event::Created).first(), Some(Effect::Promote)) { return false; }
         let had_info = info.is_some();
         if let Some(mut info) = info {
             if let Some(old) = self.sessions.iter_mut().find(|s| s.id == id) {
@@ -638,12 +546,8 @@ impl App {
         }
         crate::session_state::known(self, id, tx);
         if let Source::Live { requests: Some(r), .. } = &*self.source {
-            if !had_info {
-                r.send(Request::Info(id.to_owned())).ok();
-            }
-            if !self.pages.has_pool() {
-                r.send(Request::Session(id.to_owned())).ok();
-            }
+            if !had_info { r.send(Request::Info(id.to_owned())).ok(); }
+            if !self.pages.has_pool() { r.send(Request::Session(id.to_owned())).ok(); }
             r.send(Request::Inbox(id.to_owned())).ok();
             self.list_children(id);
             self.window_opened(id);
@@ -664,11 +568,9 @@ impl App {
     /// made), and the new-session page comes back with the prompt in its composer. False when
     /// `session` isn't starting.
     pub(crate) fn start_failed(&mut self, session: &str, prompt: &str, error: &opencode_kit::wire_error::WireError, tx: &mut Tx) -> bool {
-        let effects = self.queue.starts.step(session, Event::Failed);
-        let Some(Effect::Rollback { directory, draft, worktree, .. }) = effects.into_iter().next() else { return false };
-        let held = Some(Held { id: prompt.to_owned() });
+        let Some(Effect::Rollback { directory, draft, worktree, .. }) = self.queue.starts.step(session, Event::Failed).into_iter().next() else { return false };
         let why = Why::Failed { title: FAILED, message: crate::errors::said(self, "", error) };
-        self.roll_back_start(session, directory, draft, held, worktree, why, tx);
+        self.roll_back_start(session, directory, draft, Some(Held { id: prompt.to_owned() }), worktree, why, tx);
         true
     }
 
@@ -678,10 +580,7 @@ impl App {
     fn roll_back_start(&mut self, session: &str, directory: String, draft: Option<String>, held: Option<Held>, worktree: bool, why: Why, tx: &mut Tx) {
         let directory = if worktree { directory } else { self.session(session).map(|i| i.directory.clone()).unwrap_or(directory) };
         let fallback_text = self.transcripts.get(session).and_then(|t| {
-            t.messages.iter().find_map(|m| match m {
-                Message::User { text, .. } if !text.is_empty() => Some(text.clone()),
-                _ => None,
-            })
+            t.messages.iter().find_map(|m| match m { Message::User { text, .. } if !text.is_empty() => Some(text.clone()), _ => None })
         });
         let on_session = self.route == Route::here(session.into());
         self.sessions.retain(|s| s.id != session);
@@ -703,12 +602,8 @@ impl App {
             *self.route = Route::Draft(draft.clone());
             // The composer swaps to the draft's words now, so the prompt below lands in them.
             self.show_draft();
-            if worktree {
-                self.set_draft_dir(directory);
-            }
-            if crate::auto_focus_composer(tx) {
-                self.composer.focused = true;
-            }
+            if worktree { self.set_draft_dir(directory); }
+            if crate::auto_focus_composer(tx) { self.composer.focused = true; }
             tx.settle();
         }
         if let Some(sent) = held.and_then(|h| self.unsent.take(&h.id)) {

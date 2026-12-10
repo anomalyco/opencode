@@ -38,6 +38,16 @@ enum Phase {
     Ready(Storage),
 }
 
+impl Phase {
+    fn storage(&self) -> Option<&Storage> {
+        match self { Self::Ready(s) | Self::Early { storage: s, .. } | Self::Memory(s) => Some(s), _ => None }
+    }
+
+    fn disk_storage(&self) -> Option<&Storage> {
+        match self { Self::Ready(s) | Self::Early { storage: s, .. } => Some(s), _ => None }
+    }
+}
+
 /// What the phase machine asks for.
 enum Effect {
     /// Wait for stage B on a thread of its own, then [`Event::Joined`].
@@ -100,6 +110,7 @@ pub const DEV: &str = "rune.dev";
 
 static PHASE: Mutex<Option<Phase>> = Mutex::new(None);
 static READY: Condvar = Condvar::new();
+
 /// What the windows are told about where their state is, once, by the first window to take it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Notice {
@@ -210,16 +221,12 @@ impl WriteStatus {
 }
 
 /// The boot-time notice hand-over and ongoing write status owed to the windows.
-struct Told {
-    boot: BootNotice,
-    writes: WriteStatus,
-}
+struct Told { boot: BootNotice, writes: WriteStatus }
 
 static TOLD: Mutex<Told> = Mutex::new(Told { boot: BootNotice::Booting, writes: WriteStatus::Saving });
 
-fn told() -> MutexGuard<'static, Told> {
-    TOLD.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
-}
+fn told() -> MutexGuard<'static, Told> { TOLD.lock().unwrap_or_else(std::sync::PoisonError::into_inner) }
+
 /// Each window's waker, woken once the storage is ready.
 static WAKERS: Mutex<Vec<Waker>> = Mutex::new(Vec::new());
 /// The boot packet's size and, of it, the plugin values', for the launch trace.
@@ -282,37 +289,40 @@ impl Queued {
         self.state.iter().rev().find(|(n, k, _)| n == name && k == key).map(|(_, _, v)| v.clone())
     }
 
+    fn current_state(&self, boot: &BootPacket, name: &str, key: &str) -> Option<Arc<str>> {
+        self.state(name, key).unwrap_or_else(|| boot.state(name, key).map(Arc::from))
+    }
+
     fn doc(&self, key: &str) -> Option<Option<String>> {
         self.docs.iter().rev().find(|(k, ..)| k == key).map(|(_, v, _)| v.clone())
     }
 
+    fn frame(&self, boot: &BootPacket, id: &str) -> Option<WindowFrame> {
+        self.frames.iter().rev().find(|(i, _)| i == id).map(|(_, f)| *f).or_else(|| boot.frame(id))
+    }
+
     fn apply(self, s: &Storage) {
         for (name, key, value) in self.state {
-            match value {
-                Some(v) => s.state().set(&name, &key, v),
-                None => s.state().delete(&name, &key),
-            };
+            match value { Some(v) => { s.state().set(&name, &key, v); } None => { s.state().delete(&name, &key); } }
         }
-        for (key, value, rev) in self.docs {
-            s.documents().set_rev(&key, value, rev);
-        }
-        for (id, frame) in self.frames {
-            s.windows().set_frame(&id, frame);
-        }
-        for id in self.forgotten {
-            s.windows().forget(&id);
-        }
-        for (server, session, value) in self.previews {
-            s.previews().set(&server, &session, value);
-        }
-        for f in self.later {
-            f(s);
-        }
+        for (key, value, rev) in self.docs { s.documents().set_rev(&key, value, rev); }
+        for (id, frame) in self.frames { s.windows().set_frame(&id, frame); }
+        for id in self.forgotten { s.windows().forget(&id); }
+        for (server, session, value) in self.previews { s.previews().set(&server, &session, value); }
+        for f in self.later { f(s); }
     }
 }
 
-fn lock() -> MutexGuard<'static, Option<Phase>> {
-    PHASE.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+fn lock() -> MutexGuard<'static, Option<Phase>> { PHASE.lock().unwrap_or_else(std::sync::PoisonError::into_inner) }
+
+fn ready_storage() -> Option<Storage> {
+    let guard = lock();
+    guard.as_ref().and_then(Phase::disk_storage).cloned()
+}
+
+fn notify_presented(storage: Storage) {
+    storage.first_frame_presented(Some(Box::new(wake_all)));
+    wake_all();
 }
 
 /// Runs the machine on `event` and carries out what it asks.
@@ -328,16 +338,13 @@ fn send(event: Event) {
             told().boot.step(BootNoticeEvent::Adopted { opened: was_opened, held_by_another_copy });
         }
         #[cfg(not(target_arch = "wasm32"))]
-        if let Phase::Booted { boot, .. } = &next {
-            BOOT_BYTES.get_or_init(|| (boot.len(), boot.plugin_bytes()));
-        }
+        if let Phase::Booted { boot, .. } = &next { BOOT_BYTES.get_or_init(|| (boot.len(), boot.plugin_bytes())); }
         *guard = Some(next);
         effect
     };
     match effect {
         Some(Effect::Join(opening)) => {
-            let spawned = std::thread::Builder::new().name("opencode-storage-join".into()).spawn(move || joined(opening));
-            if let Err(e) = spawned {
+            if let Err(e) = std::thread::Builder::new().name("opencode-storage-join".into()).spawn(move || joined(opening)) {
                 eprintln!("opencode-storage: couldn't start the join thread: {e}");
             }
         }
@@ -345,15 +352,9 @@ fn send(event: Event) {
         Some(Effect::Adopt(storage, queued, _, frame)) => {
             queued.apply(&storage);
             READY.notify_all();
-            if matches!(frame, Frame::Presented) {
-                storage.first_frame_presented(Some(Box::new(wake_all)));
-                wake_all();
-            }
+            if matches!(frame, Frame::Presented) { notify_presented(storage); }
         }
-        Some(Effect::Presented(storage)) => {
-            storage.first_frame_presented(Some(Box::new(wake_all)));
-            wake_all();
-        }
+        Some(Effect::Presented(storage)) => notify_presented(storage),
         None => {}
     }
 }
@@ -367,11 +368,8 @@ fn joined(opening: Opening) {
 /// A run in memory by design (headless, fixtures) has nothing to tell.
 pub fn take_notice() -> Option<Notice> {
     let mut t = told();
-    if let Some(n) = t.boot.step(BootNoticeEvent::Take) {
-        return Some(n);
-    }
     // Writes that start or stop failing, told once each way (by the first window to poll).
-    t.writes.step(opencode_storage::write_trouble())
+    t.boot.step(BootNoticeEvent::Take).or_else(|| t.writes.step(opencode_storage::write_trouble()))
 }
 
 /// This process is the app's one instance: the open may take the database's lock now (the
@@ -379,20 +377,16 @@ pub fn take_notice() -> Option<Notice> {
 #[cfg(not(target_arch = "wasm32"))]
 pub fn claimed() {
     rune::marks::mark("instance.claimed");
-    if let Some(Phase::Opening { opening } | Phase::Booted { opening, .. }) = &*lock() {
-        opening.proceed();
-    }
+    let guard = lock();
+    if let Some(Phase::Opening { opening } | Phase::Booted { opening, .. }) = &*guard { opening.proceed(); }
 }
 
 /// True when an existing draft journal from the previous run attached and replayed cleanly.
-pub fn drafts_replayed() -> bool {
-    told().boot.drafts_replayed()
-}
+pub fn drafts_replayed() -> bool { told().boot.drafts_replayed() }
 
 pub(crate) fn wake_all() {
-    for w in WAKERS.lock().unwrap_or_else(std::sync::PoisonError::into_inner).iter() {
-        w();
-    }
+    let wakers = WAKERS.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    for w in wakers.iter() { w(); }
 }
 
 /// `main`, first thing: opens the database on its own thread, or keeps this run in memory. The
@@ -411,9 +405,7 @@ pub fn start() {
 /// The database for a run with a person at it (or the harness standing in for one, under a
 /// scratch root); none keeps the run in memory.
 fn config() -> Option<StorageConfig> {
-    if !crate::attended() || crate::arg("--fixture").is_some() || crate::demo::requested() {
-        return None;
-    }
+    if !crate::attended() || crate::arg("--fixture").is_some() || crate::demo::requested() { return None; }
     let mut sidecar = vec![opencode_kit::client::DEFAULT_SERVER.to_owned()];
     sidecar.extend(crate::arg("--server"));
     // Every group of legacy files is cut over: the app reads and writes none of them.
@@ -434,29 +426,24 @@ pub fn presented() {
 pub fn join_for_headless() {
     presented();
     let guard = lock();
-    READY
-        .wait_timeout_while(guard, Duration::from_secs(5), |g| matches!(g, Some(Phase::Joining { .. })))
-        .ok();
+    READY.wait_timeout_while(guard, Duration::from_secs(5), |g| matches!(g, Some(Phase::Joining { .. }))).ok();
 }
 
 /// Window `waker` is woken once the storage is ready (at once when it is).
 pub fn on_ready(waker: Waker) {
     let ready = is_ready();
     WAKERS.lock().unwrap_or_else(std::sync::PoisonError::into_inner).push(waker.clone());
-    if ready {
-        waker();
-    }
+    if ready { waker(); }
 }
 
 /// Whether this run keeps its state in the database (not a run in memory).
 #[cfg(not(target_arch = "wasm32"))]
-pub fn on_disk() -> bool {
-    !matches!(&*lock(), Some(Phase::Memory(_)) | None)
-}
+pub fn on_disk() -> bool { !in_memory() }
 
 /// Whether every stored value is in memory (stage B joined, or a run in memory).
 pub fn is_ready() -> bool {
-    matches!(&*lock(), Some(Phase::Ready(_) | Phase::Early { .. } | Phase::Memory(_)) | None)
+    let guard = lock();
+    guard.as_ref().is_none_or(|p| p.storage().is_some())
 }
 
 /// Runs `f` with the storage when it's ready; otherwise with the boot packet and the queue.
@@ -490,25 +477,14 @@ fn with<R>(ready: impl FnOnce(&Storage) -> R, booting: impl FnOnce(&BootPacket, 
 /// A `state` value (JSON text): `name` is Desktop's storage name (`opencode.global.dat`, a
 /// window's `opencode.window.<id>.dat`, `plugin.file`), `key` its key.
 pub fn text(name: &str, key: &str) -> Option<Arc<str>> {
-    with(|s| s.state().text(name, key), |boot, queued| queued.state(name, key).unwrap_or_else(|| boot.state(name, key).map(Arc::from)))
+    with(|s| s.state().text(name, key), |boot, queued| queued.current_state(boot, name, key))
 }
 
-pub fn json(name: &str, key: &str) -> Option<Value> {
-    serde_json::from_str(&text(name, key)?).ok()
-}
-
+pub fn json(name: &str, key: &str) -> Option<Value> { serde_json::from_str(&text(name, key)?).ok() }
 /// Sets `name`/`key` to `value` (JSON text). An unchanged value writes nothing.
-pub fn set(name: &str, key: &str, value: String) {
-    put(name, key, Some(Arc::from(value)));
-}
-
-pub fn set_json(name: &str, key: &str, value: &Value) {
-    set(name, key, value.to_string());
-}
-
-pub fn delete(name: &str, key: &str) {
-    put(name, key, None);
-}
+pub fn set(name: &str, key: &str, value: String) { put(name, key, Some(Arc::from(value))); }
+pub fn set_json(name: &str, key: &str, value: &Value) { set(name, key, value.to_string()); }
+pub fn delete(name: &str, key: &str) { put(name, key, None); }
 
 fn put(name: &str, key: &str, value: Option<Arc<str>>) {
     with(
@@ -517,8 +493,7 @@ fn put(name: &str, key: &str, value: Option<Arc<str>>) {
             None => { s.state().delete(name, key); }
         },
         |boot, queued| {
-            let current = queued.state(name, key).unwrap_or_else(|| boot.state(name, key).map(Arc::from));
-            if current != value {
+            if queued.current_state(boot, name, key) != value {
                 queued.state.push((name.to_owned(), key.to_owned(), value.clone()));
             }
         },
@@ -530,12 +505,8 @@ fn put(name: &str, key: &str, value: Option<Arc<str>>) {
 pub fn update(name: &str, key: &str, f: impl FnOnce(&mut serde_json::Map<String, Value>)) {
     let before = json(name, key).filter(Value::is_object).unwrap_or_else(|| Value::Object(Default::default()));
     let mut after = before.clone();
-    if let Some(map) = after.as_object_mut() {
-        f(map);
-    }
-    if after != before {
-        set_json(name, key, &after);
-    }
+    if let Some(map) = after.as_object_mut() { f(map); }
+    if after != before { set_json(name, key, &after); }
 }
 
 /// A document's JSON text (drafts, prompt history); `None` when absent, `Pending` while it waits
@@ -546,10 +517,7 @@ pub fn doc(key: &str) -> Lookup {
         |boot, queued| match queued.doc(key) {
             Some(v) => Lookup::Ready(v.map(Arc::from)),
             // The packet holds each window's shown draft; any other waits for stage B.
-            None => match boot.document(key) {
-                Some(v) => Lookup::Ready(Some(Arc::from(v))),
-                None => Lookup::Pending,
-            },
+            None => boot.document(key).map_or(Lookup::Pending, |v| Lookup::Ready(Some(Arc::from(v)))),
         },
     )
 }
@@ -572,28 +540,20 @@ pub fn hand_off_doc(key: &str) -> u64 {
 
 fn put_doc(key: &str, value: Option<String>, rev: u64, commit: bool) {
     with(
-        |s| {
-            if s.documents().set_rev(key, value.clone(), rev) && commit { s.commit_soon(); }
-        },
+        |s| { if s.documents().set_rev(key, value.clone(), rev) && commit { s.commit_soon(); } },
         |boot, queued| {
             let current = queued.doc(key).unwrap_or_else(|| boot.document(key).map(str::to_owned));
-            if current != value {
-                queued.docs.push((key.to_owned(), value.clone(), rev));
-            }
+            if current != value { queued.docs.push((key.to_owned(), value.clone(), rev)); }
         },
     );
 }
 
 /// The documents stored under `prefix`; empty until the storage is ready.
-pub fn doc_keys(prefix: &str) -> Vec<String> {
-    with(|s| s.documents().keys(prefix), |_, _| Vec::new())
-}
+pub fn doc_keys(prefix: &str) -> Vec<String> { with(|s| s.documents().keys(prefix), |_, _| Vec::new()) }
 
 /// Reads documents into memory on the storage thread; `done` runs there once they're in (at
 /// once when they are, or when nothing is stored).
-pub fn load_docs(keys: &[&str], done: Box<dyn FnOnce() + Send>) {
-    with(|s| s.documents().load(keys, Some(done)), |_, _| {});
-}
+pub fn load_docs(keys: &[&str], done: Box<dyn FnOnce() + Send>) { with(|s| s.documents().load(keys, Some(done)), |_, _| {}); }
 
 /// The window ids saved at the last quit, in order; none when no list was ever saved.
 pub fn window_ids() -> Option<Vec<String>> {
@@ -601,81 +561,60 @@ pub fn window_ids() -> Option<Vec<String>> {
     Some(ids.into_iter().filter(|id| !id.is_empty()).collect())
 }
 
-pub fn save_window_ids(ids: &[String]) {
-    set_json("opencode.settings", "windowIds", &serde_json::json!(ids));
-}
+pub fn save_window_ids(ids: &[String]) { set_json("opencode.settings", "windowIds", &serde_json::json!(ids)); }
 
 /// Window `id`'s frame as last saved.
 #[cfg(not(target_arch = "wasm32"))]
 pub fn frame(id: &str) -> Option<WindowFrame> {
-    with(|s| s.windows().frame(id), |boot, queued| queued.frames.iter().rev().find(|(i, _)| i == id).map(|(_, f)| *f).or_else(|| boot.frame(id)))
+    with(|s| s.windows().frame(id), |boot, queued| queued.frame(boot, id))
 }
 
 /// Records window `id`'s frame (coalesced under `WINDOWS_MS`; call when a move or resize settles and on close).
 pub fn set_frame(id: &str, frame: WindowFrame) {
     with(
-        |s| {
-            s.windows().set_frame(id, frame);
-        },
-        |boot, queued| {
-            if queued.frames.iter().rev().find(|(i, _)| i == id).map(|(_, f)| *f).or_else(|| boot.frame(id)) != Some(frame) {
-                queued.frames.push((id.to_owned(), frame));
-            }
-        },
+        |s| { s.windows().set_frame(id, frame); },
+        |boot, queued| { if queued.frame(boot, id) != Some(frame) { queued.frames.push((id.to_owned(), frame)); } },
     );
 }
 
 /// Every row of a namespace the first frame doesn't draw (`plugin.terminal`); none until it's loaded
 /// (`StateStore::load`, through [`with_storage`]).
-pub fn items(name: &str) -> Option<Vec<(String, Arc<str>)>> {
-    with(|s| s.state().items(name), |_, _| None)
-}
+pub fn items(name: &str) -> Option<Vec<(String, Arc<str>)>> { with(|s| s.state().items(name), |_, _| None) }
 
 /// Whether this run keeps its state in memory by design (headless, fixtures): everything is there.
 pub fn in_memory() -> bool {
-    matches!(&*lock(), Some(Phase::Memory(_)) | None)
+    let guard = lock();
+    matches!(&*guard, Some(Phase::Memory(_)) | None)
 }
 
 /// Whether every row of namespace `name` is in memory (never before stage B).
-pub fn is_loaded(name: &str) -> bool {
-    with(|s| s.state().is_loaded(name), |_, _| false)
-}
+pub fn is_loaded(name: &str) -> bool { with(|s| s.state().is_loaded(name), |_, _| false) }
 
 /// A plugin's value (a `plugin.<id>` row): from memory, or before stage B from the boot packet;
 /// `Pending` when neither has it yet (a namespace not loaded, a value too large for the record).
 pub fn plugin_value(name: &str, key: &str) -> Lookup {
     with(
         |s| s.state().get(name, key),
-        |boot, queued| match queued.state(name, key) {
-            Some(v) => Lookup::Ready(v),
-            None => boot.plugin_value(name, key),
-        },
+        |boot, queued| queued.state(name, key).map_or_else(|| boot.plugin_value(name, key), Lookup::Ready),
     )
 }
 
 /// A read the boot packet can't answer wants stage B: adopted now if the open has finished,
 /// never waited for. Whether the storage is in memory now.
 pub fn need() -> bool {
-    if !is_ready() {
-        send(Event::TakeBoot);
-        send(Event::Need);
-    }
+    if !is_ready() { send(Event::TakeBoot); send(Event::Need); }
     is_ready()
 }
 
 /// The boot packet, while the first frames are built from it.
 pub fn boot_packet() -> Option<Arc<BootPacket>> {
-    match &*lock() {
-        Some(Phase::Booted { boot, .. } | Phase::Joining { boot, .. }) => Some(boot.clone()),
-        _ => None,
-    }
+    let guard = lock();
+    match &*guard { Some(Phase::Booted { boot, .. } | Phase::Joining { boot, .. }) => Some(boot.clone()), _ => None }
 }
 
 /// The boot packet's bytes and, of them, the plugin values'.
 #[cfg(not(target_arch = "wasm32"))]
-pub fn boot_bytes() -> Option<(usize, usize)> {
-    BOOT_BYTES.get().copied()
-}
+pub fn boot_bytes() -> Option<(usize, usize)> { BOOT_BYTES.get().copied() }
 
 /// Every plugin's enabled override and trusted files: from memory, or the boot packet when it
 /// knows them; none until stage B when it doesn't (the plugin files weren't imported yet).
@@ -707,25 +646,12 @@ pub fn load_state(names: Vec<String>, done: Box<dyn FnOnce() + Send>) {
 /// outbox's rows), never read before the first frame.
 pub fn with_storage(f: impl FnOnce(&Storage) + Send + 'static) {
     let f: std::cell::Cell<Option<StorageTask>> = std::cell::Cell::new(Some(Box::new(f)));
-    with(
-        |s| {
-            if let Some(f) = f.take() {
-                f(s);
-            }
-        },
-        |_, queued| queued.later.extend(f.take()),
-    );
+    with(|s| { if let Some(f) = f.take() { f(s); } }, |_, queued| queued.later.extend(f.take()));
 }
 
 /// Window `id` closed for good: its frame, tabs, panes and drafts go (Desktop's `registry.closed`).
 pub fn forget_window(id: &str) {
-    with(
-        |s| {
-            s.windows().forget(id);
-            s.commit_soon();
-        },
-        |_, queued| queued.forgotten.push(id.to_owned()),
-    );
+    with(|s| { s.windows().forget(id); s.commit_soon(); }, |_, queued| queued.forgotten.push(id.to_owned()));
 }
 
 /// Window `id`'s own namespace (`opencode.window.<id>.dat`), every row of it: what the packet
@@ -738,10 +664,7 @@ pub fn window_rows(id: &str) -> BTreeMap<String, Arc<str>> {
             let mut rows: BTreeMap<String, Arc<str>> = boot.namespace(&name).map(|(k, v)| (k.to_owned(), Arc::from(v))).collect();
             for (n, k, v) in &queued.state {
                 if *n == name {
-                    match v {
-                        Some(v) => rows.insert(k.clone(), v.clone()),
-                        None => rows.remove(k),
-                    };
+                    match v { Some(v) => { rows.insert(k.clone(), v.clone()); } None => { rows.remove(k); } }
                 }
             }
             rows
@@ -753,7 +676,11 @@ pub fn window_rows(id: &str) -> BTreeMap<String, Arc<str>> {
 /// session, before the storage is ready): its `updated_at` and bytes.
 pub fn boot_preview(server: &str, session: &str) -> Option<(i64, Vec<u8>)> {
     // Stage B may be in hand before the first frame (`Early`): the packet still answers for it.
-    if let Some(Phase::Early { boot, .. }) = &*lock() {
+    let early = {
+        let guard = lock();
+        match &*guard { Some(Phase::Early { boot, .. }) => Some(boot.clone()), _ => None }
+    };
+    if let Some(boot) = early {
         return boot.preview(server, session).map(|(at, b)| (at, b.to_vec()));
     }
     with(|_| None, |boot, _| boot.preview(server, session).map(|(at, b)| (at, b.to_vec())))
@@ -774,9 +701,8 @@ pub fn flush(reason: FlushReason, wait: bool) {
             guard = READY.wait_timeout(guard, Duration::from_secs(5)).map(|(g, _)| g).unwrap_or_else(|e| e.into_inner().0);
         }
     }
-    let storage = match &*lock() { Some(Phase::Ready(s) | Phase::Early { storage: s, .. }) => s.clone(), _ => return };
-    let deadline = if wait { Duration::from_secs(2) } else { Duration::ZERO };
-    storage.flush(reason, deadline);
+    let Some(storage) = ready_storage() else { return };
+    storage.flush(reason, if wait { Duration::from_secs(2) } else { Duration::ZERO });
 }
 
 /// The app is ending: every queued row lands, the WAL is checkpointed when it holds writes, and
@@ -786,11 +712,11 @@ pub fn flush(reason: FlushReason, wait: bool) {
 pub fn close() {
     crate::launch::last_exit::mark_clean();
     flush(FlushReason::Quit, true);
-    let storage = match &*lock() { Some(Phase::Ready(s) | Phase::Early { storage: s, .. }) => s.clone(), _ => return };
-    storage.close();
+    if let Some(storage) = ready_storage() { storage.close(); }
 }
+
 /// Non-blocking approximate bytes in the storage read cache and SQLite (`(0, 0)` if unready/contended).
 pub fn memory_bytes() -> (usize, usize) {
     let Ok(g) = PHASE.try_lock() else { return (0, 0) };
-    match &*g { Some(Phase::Ready(s) | Phase::Memory(s) | Phase::Early { storage: s, .. }) => (s.cache_estimated_bytes(), s.sqlite_memory_bytes()), _ => (0, 0) }
+    g.as_ref().and_then(Phase::storage).map_or((0, 0), |s| (s.cache_estimated_bytes(), s.sqlite_memory_bytes()))
 }
