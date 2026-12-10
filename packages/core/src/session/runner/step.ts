@@ -169,8 +169,23 @@ export const make = Effect.gen(function* () {
                   if (input.endsTurnTool !== undefined && event.name === input.endsTurnTool) endsTurn = true
                   return publisher.toolExecution(event.id, event.name, outcome)
                 }),
+                // A failed tool's message reaches the model like its output does, so it gets the same limits.
                 Effect.catchTag("Tool.Error", (error) =>
-                  publisher.failTool(event.id, toSessionError(error), error.metadata).pipe(Effect.asVoid),
+                  toolOutput.truncate({ content: [{ type: "text", text: error.message }] }).pipe(
+                    Effect.flatMap((bounded) =>
+                      publisher.failTool(
+                        event.id,
+                        {
+                          ...toSessionError(error),
+                          message: bounded.content
+                            .flatMap((item) => (item.type === "text" ? [item.text] : []))
+                            .join("\n"),
+                        },
+                        error.metadata,
+                      ),
+                    ),
+                    Effect.asVoid,
+                  ),
                 ),
               ),
             ).pipe(Effect.forkScoped),
