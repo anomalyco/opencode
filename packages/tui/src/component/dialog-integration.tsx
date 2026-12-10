@@ -1331,7 +1331,12 @@ async function connected(
     data.location.model.sync(location),
     data.location.provider.sync(location),
   ])
-  toast.show({ variant: "success", message: `Connected ${integration.name}` })
+  // Says who signed in. A connection nothing named is labeled after the integration, which the message already says.
+  const before = new Set(credentialConnections(integration).map((connection) => connection.id))
+  const updated = data.location.integration.list(location)?.find((item) => item.id === integration.id)
+  const added = updated && credentialConnections(updated).find((connection) => !before.has(connection.id))
+  const who = added && !added.label.startsWith(integration.name) ? ` as ${added.label}` : ""
+  toast.show({ variant: "success", message: `Connected ${integration.name}${who}` })
   if (onConnected) {
     // One integration can serve several providers, such as OpenCode's workspace models and OpenCode Go, so the
     // model picker that follows lists all of them rather than the first.
