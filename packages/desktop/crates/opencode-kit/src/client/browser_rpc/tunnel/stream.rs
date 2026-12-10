@@ -33,6 +33,19 @@ const GRANT_WAIT_TIMEOUT: Duration = Duration::from_secs(5);
 const MODE_WAIT_SLICE: Duration = Duration::from_millis(100);
 const MAX_PREWARM_ATTEMPTS: u32 = 6;
 
+fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
+    m.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+fn wait_slice<'a, T>(cv: &Condvar, guard: std::sync::MutexGuard<'a, T>, until: Instant) -> Option<std::sync::MutexGuard<'a, T>> {
+    let now = Instant::now();
+    if now >= until {
+        return None;
+    }
+    let wait = until.saturating_duration_since(now).min(MODE_WAIT_SLICE);
+    Some(cv.wait_timeout(guard, wait).unwrap_or_else(PoisonError::into_inner).0)
+}
+
 /// Explicit negotiated transport state machine for one remote attachment.
 enum TransportState {
     /// Waiting for `attached` capabilities.
@@ -215,18 +228,13 @@ impl TransportController {
         }
     }
 
-    pub fn mode_tag(&self) -> TransportModeTag {
-        self.state.lock().unwrap_or_else(PoisonError::into_inner).tag()
-    }
+    pub fn mode_tag(&self) -> TransportModeTag { lock(&self.state).tag() }
 
     pub fn stream_active(&self) -> bool {
-        let g = self.state.lock().unwrap_or_else(PoisonError::into_inner);
-        matches!(&*g, TransportState::Stream(m) if !m.is_closed())
+        matches!(&*lock(&self.state), TransportState::Stream(m) if !m.is_closed())
     }
 
-    pub fn advertises_stream(&self) -> bool {
-        self.state.lock().unwrap_or_else(PoisonError::into_inner).advertises_stream()
-    }
+    pub fn advertises_stream(&self) -> bool { lock(&self.state).advertises_stream() }
 
     /// Activates the negotiated transport once `attached` arrives (`network.ts:179-194`).
     pub fn activate(
@@ -328,29 +336,13 @@ impl TransportController {
                             drop(g);
                             self.cv.notify_all();
                         }
-                        TransportEffect::NotifyStreamClosed(info) => {
-                            self.emit_diag(TunnelDiag::PrewarmFailed {
-                                attempt,
-                                kind,
-                                phase,
-                                status,
-                                cause,
-                                retryable,
-                            });
-                            if let Some(cb) = closed_slot.lock().unwrap_or_else(PoisonError::into_inner).take() {
+                        other => {
+                            self.emit_diag(TunnelDiag::PrewarmFailed { attempt, kind, phase, status, cause, retryable });
+                            if let TransportEffect::NotifyStreamClosed(info) = other
+                                && let Some(cb) = lock(&closed_slot).take()
+                            {
                                 cb(info);
                             }
-                            return;
-                        }
-                        _ => {
-                            self.emit_diag(TunnelDiag::PrewarmFailed {
-                                attempt,
-                                kind,
-                                phase,
-                                status,
-                                cause,
-                                retryable,
-                            });
                             return;
                         }
                     }
@@ -360,14 +352,9 @@ impl TransportController {
     }
 
     fn wait_until_retry_or_disposed(&self) -> bool {
-        let mut g = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut g = lock(&self.state);
         while let TransportState::Retrying { next_at, .. } = *g {
-            let now = Instant::now();
-            if now >= next_at {
-                return true;
-            }
-            let wait = next_at.saturating_duration_since(now).min(MODE_WAIT_SLICE);
-            let (next, _) = self.cv.wait_timeout(g, wait).unwrap_or_else(PoisonError::into_inner);
+            let Some(next) = wait_slice(&self.cv, g, next_at) else { return true };
             g = next;
         }
         false
@@ -483,23 +470,12 @@ impl TransportController {
 
     fn wait_pending_grant(&self, target: &TunnelTarget, abort: &AbortHandle) {
         let key = (target.host.to_ascii_lowercase(), target.port);
-        let gate = self
-            .grants
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .get(&key)
-            .cloned();
-        let Some(gate) = gate else { return };
+        let Some(gate) = lock(&self.grants).get(&key).cloned() else { return };
         let deadline = Instant::now() + GRANT_WAIT_TIMEOUT;
-        let (lock, cv) = &*gate;
-        let mut done = lock.lock().unwrap_or_else(PoisonError::into_inner);
+        let (done_lock, cv) = &*gate;
+        let mut done = lock(done_lock);
         while !*done && !abort.is_aborted() {
-            let now = Instant::now();
-            if now >= deadline {
-                break;
-            }
-            let wait = deadline.saturating_duration_since(now).min(MODE_WAIT_SLICE);
-            let (next, _) = cv.wait_timeout(done, wait).unwrap_or_else(PoisonError::into_inner);
+            let Some(next) = wait_slice(cv, done, deadline) else { break };
             done = next;
         }
     }
@@ -524,18 +500,10 @@ impl TransportController {
                     TransportState::Stream(mux) => break Ok(Some(mux.clone())),
                     TransportState::Legacy { .. } => break Ok(None),
                     TransportState::Failed(err) => break Err(err.message.clone()),
-                    TransportState::Pending
-                    | TransportState::Prewarming { .. }
-                    | TransportState::Retrying { .. } => {
-                        let now = Instant::now();
-                        if now >= deadline {
+                    TransportState::Pending | TransportState::Prewarming { .. } | TransportState::Retrying { .. } => {
+                        let Some(next) = wait_slice(&self.cv, g, deadline) else {
                             return Err("Browser stream tunnel timed out while connecting.".into());
-                        }
-                        let wait = deadline.saturating_duration_since(now).min(MODE_WAIT_SLICE);
-                        let (next, _) = self
-                            .cv
-                            .wait_timeout(g, wait)
-                            .unwrap_or_else(PoisonError::into_inner);
+                        };
                         g = next;
                     }
                 }
@@ -666,68 +634,39 @@ impl LegacyStream {
     }
 
     fn write_all(&self, data: &[u8], end: bool, abort: &AbortHandle) -> Result<(), String> {
+        let send = |chunk: &[u8], last: bool| {
+            self.inner.server.browser_rpc_tunnel_write_abortable(
+                &self.inner.location, &self.inner.session_id, &self.inner.connection_id,
+                &self.inner.tunnel_id, chunk, last, abort,
+            ).map_err(|e| e.to_string())
+        };
         if data.is_empty() {
-            return self
-                .inner
-                .server
-                .browser_rpc_tunnel_write_abortable(
-                    &self.inner.location,
-                    &self.inner.session_id,
-                    &self.inner.connection_id,
-                    &self.inner.tunnel_id,
-                    &[],
-                    end,
-                    abort,
-                )
-                .map_err(|e| e.to_string());
+            return send(&[], end);
         }
         let total = data.chunks(TUNNEL_CHUNK_BYTES).len();
         for (idx, chunk) in data.chunks(TUNNEL_CHUNK_BYTES).enumerate() {
-            let is_last = end && idx + 1 == total;
-            self.inner
-                .server
-                .browser_rpc_tunnel_write_abortable(
-                    &self.inner.location,
-                    &self.inner.session_id,
-                    &self.inner.connection_id,
-                    &self.inner.tunnel_id,
-                    chunk,
-                    is_last,
-                    abort,
-                )
-                .map_err(|e| e.to_string())?;
+            send(chunk, end && idx + 1 == total)?;
         }
         Ok(())
     }
 
-    fn close(&self) {
-        if self.inner.closed.swap(true, Ordering::AcqRel) {
-            return;
-        }
-        let _ = self.inner.server.browser_rpc_tunnel_close(
-            &self.inner.location,
-            &self.inner.session_id,
-            &self.inner.connection_id,
-            &self.inner.tunnel_id,
-        );
-    }
+    fn close(&self) { self.inner.close_once(); }
 
     fn is_reusable(&self) -> bool {
         !self.inner.closed.load(Ordering::Acquire) && !self.inner.eof_seen.load(Ordering::Acquire)
     }
 }
 
-impl Drop for LegacyInner {
-    fn drop(&mut self) {
+impl LegacyInner {
+    fn close_once(&self) {
         if !self.closed.swap(true, Ordering::AcqRel) {
-            let _ = self.server.browser_rpc_tunnel_close(
-                &self.location,
-                &self.session_id,
-                &self.connection_id,
-                &self.tunnel_id,
-            );
+            let _ = self.server.browser_rpc_tunnel_close(&self.location, &self.session_id, &self.connection_id, &self.tunnel_id);
         }
     }
+}
+
+impl Drop for LegacyInner {
+    fn drop(&mut self) { self.close_once(); }
 }
 
 /// Unified remote stream over either binary WebSocket [`MuxStream`] or legacy chunked RPC.

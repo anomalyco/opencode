@@ -15,8 +15,6 @@ pub const FRAME_DATA_CHUNK_BYTES: usize = 16 * 1024;
 pub const MAX_FRAME_PAYLOAD_BYTES: usize = 64 * 1024;
 /// Hard WebSocket maxPayload cap including header overhead.
 pub const MAX_WS_FRAME_BYTES: usize = MAX_FRAME_PAYLOAD_BYTES + FRAME_HEADER_BYTES + 1024;
-/// Default server-side per-stream receive window for uploads (1.5 MiB).
-pub const DEFAULT_STREAM_WINDOW_BYTES: u32 = 1536 * 1024;
 /// Default desktop-side per-stream receive window for downloads (512 KiB; derives a 128 KiB credit batch).
 pub const DEFAULT_CLIENT_STREAM_WINDOW_BYTES: u32 = 512 * 1024;
 /// Hard upper bound on any stream window to prevent credit overflow attacks (4 MiB).

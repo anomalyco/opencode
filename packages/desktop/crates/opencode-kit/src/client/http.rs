@@ -198,11 +198,6 @@ impl Server {
         self.get_json(path, None, timeout).map(|(v, _)| v)
     }
 
-    /// Like [`Server::read`], waiting up to `timeout` for the answer.
-    pub fn read_within(&self, path: &str, timeout: Duration) -> Result<Value, WireError> {
-        self.get_json(path, self.media_refs.then_some(crate::client::MEDIA_CAPABILITY), timeout).map(|(v, _)| v)
-    }
-
     /// Non-speculative message/inbox read for an explicitly opened session: always attaches
     /// `X-OpenCode-Capabilities: experimental-media-uri` so the server may return `media:<hash>`
     /// refs instead of multi-megabyte inline payloads (`packages/client/src/solid/data.ts`,

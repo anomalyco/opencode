@@ -280,7 +280,7 @@ impl Server {
     /// (45 s) per-read timeout.
     pub(super) fn events(&self, stream: &streams::Stream, epoch: u64, state: &mut worker::StreamState) -> Result<(), WireError> {
         use crate::wire_error::{read_failure, transport};
-        use worker::{Handshake, StreamEffect, StreamEvent, StreamState, stream_step};
+        use worker::{FrameDelivery, StreamEvent, StreamState, deliver_frame_effects, stream_step};
 
         let down = |kind: WireKind| WireError::new("GET", "/api/event", kind);
         let handshake_deadline = Instant::now() + worker::CONNECT_TIMEOUT;
@@ -389,38 +389,12 @@ impl Server {
                     return Err(err);
                 }
             };
-            let connected = matches!(&event, Incoming::Event { ty, .. } if ty == "server.connected");
-            let mut pending_frame = Some(event);
-            let mut delivered = false;
-            for effect in stream_step(state, StreamEvent::Frame { connected, now: Instant::now() }) {
-                match effect {
-                    StreamEffect::DeliverHandshake(h) => {
-                        *gate.lock().unwrap_or_else(|e| e.into_inner()) = HandshakeGate::Open;
-                        let msg = match h {
-                            Handshake::Opened => Incoming::Opened,
-                            Handshake::Reconnected => Incoming::Reconnected,
-                        };
-                        if stream.inbox.send(msg).is_err() {
-                            stream_step(state, StreamEvent::Closed);
-                            return Ok(());
-                        }
-                        delivered = true;
-                    }
-                    StreamEffect::DeliverFrame => {
-                        if let Some(msg) = pending_frame.take() {
-                            if stream.inbox.send(msg).is_err() {
-                                stream_step(state, StreamEvent::Closed);
-                                return Ok(());
-                            }
-                            delivered = true;
-                        }
-                    }
-                    StreamEffect::RejectHandshake(err) => return Err(err),
-                    _ => {}
-                }
-            }
-            if delivered {
-                (stream.wake)();
+            match deliver_frame_effects(state, event, &stream.inbox, || {
+                *gate.lock().unwrap_or_else(|e| e.into_inner()) = HandshakeGate::Open;
+            })? {
+                FrameDelivery::InboxClosed => return Ok(()),
+                FrameDelivery::Delivered(true) => (stream.wake)(),
+                FrameDelivery::Delivered(false) => {}
             }
         }
         Err(down(WireKind::Dropped("the stream ended".into())))

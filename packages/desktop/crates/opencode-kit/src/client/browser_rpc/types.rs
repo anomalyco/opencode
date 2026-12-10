@@ -125,23 +125,6 @@ pub fn new_connection_id() -> String {
     uuid_v4()
 }
 
-/// Allocates `n` cryptographically random bytes encoded as lowercase hex.
-pub fn random_hex(bytes: usize) -> String {
-    let mut buf = vec![0u8; bytes];
-    fill_random(&mut buf);
-    let mut out = String::with_capacity(bytes * 2);
-    for b in buf {
-        out.push_str(&format!("{b:02x}"));
-    }
-    out
-}
-
-/// Whether `id` matches `Browser.TabID` (`^tab_[a-f0-9-]{36}$`).
-pub fn is_valid_tab_id(id: &str) -> bool {
-    let Some(rest) = id.strip_prefix("tab_") else { return false };
-    rest.len() == 36 && rest.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f' | b'-'))
-}
-
 /// Whether `id` matches `Browser.FileID` (`^file_[a-f0-9-]{36}$`).
 pub fn is_valid_file_id(id: &str) -> bool {
     let Some(rest) = id.strip_prefix("file_") else { return false };

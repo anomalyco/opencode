@@ -11,7 +11,8 @@
 
 use std::sync::Arc;
 
-use super::{Assistant, AssistantCold, Attachment, Compaction, CompactionStatus, Finished, Message, ModelRef, Notice, NoticeKind, OptTimestamp, Outcome, PackedTokens, Part, Retry, StepError, Tokens, ToolPart, ToolPayload, ToolStatus, intern_agent, intern_model, intern_tool_name};
+use super::cold_chunks::{read_assistant_core, read_compaction, read_notice_core, write_assistant_core, write_compaction, write_notice_core};
+use super::{Attachment, Message, ModelRef, Outcome, Tokens, ToolPayload, intern_model};
 use crate::mention::{MentionKind, UserMention};
 use crate::prompt::PathAttachment;
 use crate::quote::PromptComment;
@@ -38,7 +39,7 @@ const MAX_DECOMPRESSED_BYTES: usize = 8 << 20;
 const ZSTD_WINDOW_LOG_MAX: u32 = 23;
 /// An inline file larger than this keeps its name and kind but not its bytes (the server's
 /// copy fills it in once it answers): a preview stays a few pages of the database.
-const INLINE_MAX: usize = 4 * 1024;
+pub(super) const INLINE_MAX: usize = 4 * 1024;
 
 fn varint_len(mut v: usize) -> usize {
     let mut n = 1;
@@ -53,8 +54,7 @@ fn is_supported_codec(codec: u8) -> bool {
     { matches!(codec, CODEC_RAW | CODEC_DEFLATE) }
 }
 
-fn try_compress(body: &[u8]) -> Option<(u8, Vec<u8>)> {
-    if body.len() < COMPRESS_MIN_BYTES || body.len() > MAX_DECOMPRESSED_BYTES { return None; }
+pub(super) fn compress_smaller(body: &[u8]) -> Option<(u8, Vec<u8>)> {
     #[cfg(not(target_arch = "wasm32"))]
     {
         let c = zstd::bulk::compress(body, 1).ok()?;
@@ -68,6 +68,11 @@ fn try_compress(body: &[u8]) -> Option<(u8, Vec<u8>)> {
         let c = enc.finish().ok()?;
         (c.len() < body.len()).then_some((CODEC_DEFLATE, c))
     }
+}
+
+fn try_compress(body: &[u8]) -> Option<(u8, Vec<u8>)> {
+    if !(COMPRESS_MIN_BYTES..=MAX_DECOMPRESSED_BYTES).contains(&body.len()) { return None; }
+    compress_smaller(body)
 }
 
 fn decompress_body(codec: u8, src: &[u8], max_bytes: usize) -> Option<Vec<u8>> {
@@ -293,46 +298,11 @@ impl<'a> R<'a> {
 
 fn message(w: &mut W, m: &Message) {
     match m {
-        Message::User { id, text } => {
-            w.0.push(0);
-            w.s(id);
-            w.s(text);
-            user_extras(w, id);
-        }
-        Message::Assistant(a) => {
-            w.0.push(1);
-            assistant(w, a);
-        }
-        Message::Note { id, text, failed, step } => {
-            w.0.push(2);
-            w.s(id);
-            w.s(text);
-            w.b(*failed);
-            assistant(w, step);
-        }
-        Message::Compaction(c) => {
-            w.0.push(3);
-            w.s(&c.id);
-            w.0.push(match c.status {
-                CompactionStatus::Running => 0,
-                CompactionStatus::Completed => 1,
-                CompactionStatus::Failed => 2,
-            });
-            w.b(c.manual);
-            w.s(&c.summary);
-            tokens(w, c.tokens.as_ref());
-            w.b(c.native);
-            w.b(c.error.is_some());
-            if let Some((kind, message)) = &c.error {
-                w.s(kind);
-                w.s(message);
-            }
-            w.i(c.created);
-        }
-        Message::Notice(n) => {
-            w.0.push(4);
-            notice(w, n);
-        }
+        Message::User { id, text } => { w.0.push(0); w.s(id); w.s(text); user_extras(w, id); }
+        Message::Assistant(a) => { w.0.push(1); write_assistant_core(w, a, false); }
+        Message::Note { id, text, failed, step } => { w.0.push(2); w.s(id); w.s(text); w.b(*failed); write_assistant_core(w, step, false); }
+        Message::Compaction(c) => { w.0.push(3); write_compaction(w, c); }
+        Message::Notice(n) => { w.0.push(4); write_notice_core(w, n, false); }
     }
 }
 
@@ -343,30 +313,17 @@ fn read_message(r: &mut R<'_>, version: u8, extras: Extras) -> Option<Message> {
             match extras { Extras::Restore => read_user_extras(r, &id)?, Extras::Skip => skip_extras(r)? }
             Message::User { id, text }
         }
-        1 => Message::Assistant(read_assistant(r, version)?),
-        2 => Message::Note { id: r.s()?, text: r.s()?, failed: r.b()?, step: Box::new(read_assistant(r, version)?) },
-        3 => Message::Compaction(Compaction {
-            id: r.s()?,
-            status: match r.u8()? {
-                0 => CompactionStatus::Running,
-                1 => CompactionStatus::Completed,
-                _ => CompactionStatus::Failed,
-            },
-            manual: r.b()?,
-            summary: r.s()?,
-            tokens: read_tokens(r)?,
-            native: r.b()?,
-            error: if r.b()? { Some((r.s()?, r.s()?)) } else { None },
-            created: r.i()?,
-        }),
-        4 => Message::Notice(read_notice(r)?),
+        1 => Message::Assistant(read_assistant_core(r, Some(version))?),
+        2 => Message::Note { id: r.s()?, text: r.s()?, failed: r.b()?, step: Box::new(read_assistant_core(r, Some(version))?) },
+        3 => Message::Compaction(read_compaction(r, false)?),
+        4 => Message::Notice(read_notice_core(r, false)?),
         _ => return None,
     })
 }
 
 /// What a user message keeps beside its text, from the stores the timeline reads.
 fn user_extras(w: &mut W, id: &str) {
-    files(w, &super::user_files(id));
+    write_files(w, &super::user_files(id), Some(INLINE_MAX));
     let paths = crate::mention::user_path_attachments(id);
     w.n(paths.len());
     for p in paths.iter() {
@@ -440,183 +397,57 @@ fn read_user_extras(r: &mut R<'_>, id: &str) -> Option<()> {
     Some(())
 }
 
-fn files(w: &mut W, files: &[Attachment]) {
+pub(super) fn write_files(w: &mut W, files: &[Attachment], cap: Option<usize>) {
     w.n(files.len());
-    for f in files {
-        w.s(&f.mime);
-        w.s(&f.name);
-        w.bytes(if f.bytes.len() <= INLINE_MAX { &f.bytes } else { &[] });
-        w.os(f.media.as_deref());
+    for Attachment { mime, name, bytes, media } in files {
+        w.s(mime);
+        w.s(name);
+        w.bytes(if cap.is_none_or(|max| bytes.len() <= max) { bytes } else { &[] });
+        w.os(media.as_deref());
     }
 }
 
-fn read_files(r: &mut R<'_>) -> Option<Vec<Attachment>> {
+pub(super) fn read_files(r: &mut R<'_>) -> Option<Vec<Attachment>> {
     (0..r.n()?).map(|_| Some(Attachment { mime: r.s()?, name: r.s()?, bytes: Arc::from(r.raw()?), media: r.os()? })).collect()
 }
 
-fn tokens(w: &mut W, t: Option<&Tokens>) {
+pub(super) fn write_tokens(w: &mut W, t: Option<&Tokens>) {
     w.b(t.is_some());
-    if let Some(t) = t {
-        for v in [t.input, t.output, t.cache_read, t.cache_write, t.reasoning] {
-            w.u64(v);
-        }
+    if let Some(&Tokens { input, output, cache_read, cache_write, reasoning }) = t {
+        for v in [input, output, cache_read, cache_write, reasoning] { w.u64(v); }
     }
 }
 
-fn read_tokens(r: &mut R<'_>) -> Option<Option<Tokens>> {
-    if !r.b()? {
-        return Some(None);
-    }
+pub(super) fn read_tokens(r: &mut R<'_>) -> Option<Option<Tokens>> {
+    if !r.b()? { return Some(None); }
     Some(Some(Tokens { input: r.u64()?, output: r.u64()?, cache_read: r.u64()?, cache_write: r.u64()?, reasoning: r.u64()? }))
 }
 
-fn model(w: &mut W, m: Option<&ModelRef>) {
+pub(super) fn write_model(w: &mut W, m: Option<&ModelRef>) {
     w.b(m.is_some());
-    if let Some(m) = m {
-        w.s(&m.id);
-        w.s(&m.provider);
-        w.s(&m.variant);
-    }
+    if let Some(ModelRef { id, provider, variant }) = m { w.s(id); w.s(provider); w.s(variant); }
 }
 
-fn read_model(r: &mut R<'_>) -> Option<Option<Arc<ModelRef>>> {
-    if !r.b()? {
-        return Some(None);
-    }
+pub(super) fn read_model(r: &mut R<'_>) -> Option<Option<Arc<ModelRef>>> {
+    if !r.b()? { return Some(None); }
     Some(Some(intern_model(ModelRef { id: r.s()?, provider: r.s()?, variant: r.s()? })))
 }
 
-fn assistant(w: &mut W, a: &Assistant) {
-    w.s(&a.id);
-    w.oi(a.completed.get());
-    w.n(a.parts.len());
-    for p in &a.parts {
-        part(w, p);
-    }
-    w.f(a.cost);
-    let full_tokens = a.tokens();
-    tokens(w, full_tokens.as_ref());
-    w.os(a.error());
-    w.b(a.failure().is_some());
-    if let Some(e) = a.failure() {
-        w.s(&e.kind);
-        w.s(&e.message);
-        w.oi(e.status.map(i64::from));
-        w.oi(e.retry_after_ms);
-        w.os(e.body.as_deref());
-    }
-    w.b(a.retry().is_some());
-    if let Some(t) = a.retry() {
-        w.n(t.attempt as usize);
-        w.i(t.at);
-        w.s(&t.message);
-    }
-    w.i(a.created);
-    w.oi(a.first_token.get());
-    w.oi(a.streamed.get());
-    model(w, a.model.as_deref());
-    w.os(a.agent.as_deref());
-    let changed = a.changed();
-    w.n(changed.len());
-    for c in changed {
-        w.s(c);
-    }
+pub(super) fn outcome_byte(o: Outcome) -> u8 {
+    match o { Outcome::Completed => 0, Outcome::Error => 1, Outcome::Cancelled => 2 }
 }
 
-fn read_assistant(r: &mut R<'_>, version: u8) -> Option<Assistant> {
-    let id = r.s()?;
-    let completed = OptTimestamp::from_option(r.oi()?);
-    let parts = (0..r.n()?).map(|_| read_part(r, version)).collect::<Option<Vec<_>>>()?;
-    let cost = r.f()?;
-    let raw_tokens = read_tokens(r)?;
-    if version == 3 {
-        r.oi()?;
-    }
-    let error = r.os()?;
-    let failure = if r.b()? {
-        Some(StepError { kind: r.s()?, message: r.s()?, status: r.oi()?.and_then(|s| u16::try_from(s).ok()), retry_after_ms: r.oi()?, body: r.os()? })
-    } else {
-        None
-    };
-    let retry = if r.b()? { Some(Retry { attempt: u32::try_from(r.n()?).ok()?, at: r.i()?, message: r.s()? }) } else { None };
-    let (created, first_token, streamed, model, agent) = (
-        r.i()?,
-        OptTimestamp::from_option(r.oi()?),
-        OptTimestamp::from_option(r.oi()?),
-        read_model(r)?,
-        r.os()?.map(|s| intern_agent(&s)),
-    );
-    let changed = (0..r.n()?).map(|_| r.s()).collect::<Option<Vec<_>>>()?;
-    let mut cold = AssistantCold { text_phases: Vec::new(), error, failure, retry, changed, tokens_overflow: None };
-    let tokens = PackedTokens::pack_with_cold(raw_tokens, &mut cold);
-    Some(Assistant { id, completed, parts: parts.into(), cost, tokens, created, first_token, streamed, model, agent, cold: Assistant::box_cold(cold) })
-}
-
-fn part(w: &mut W, p: &Part) {
-    match p {
-        Part::Text { text } => {
-            w.0.push(0);
-            w.s(text);
-        }
-        Part::Reasoning { text, started, completed } => {
-            w.0.push(1);
-            w.s(text);
-            w.i(*started);
-            w.oi(completed.get());
-        }
-        Part::Tool(tool) => {
-            w.0.push(2);
-            w.s(&tool.id);
-            w.s(&tool.name);
-            w.0.push(match tool.status {
-                ToolStatus::Pending => 0,
-                ToolStatus::Running => 1,
-                ToolStatus::Completed => 2,
-                ToolStatus::Error => 3,
-            });
-            // Retain derived title in v7 wire format so older preview readers decode cleanly.
-            w.s(&tool.title());
-            files(w, tool.files());
-            tool.payload.write_preview(w);
-        }
-    }
-}
-
-fn read_part(r: &mut R<'_>, version: u8) -> Option<Part> {
+pub(super) fn read_outcome(r: &mut R<'_>, strict: bool) -> Option<Outcome> {
     Some(match r.u8()? {
-        0 => Part::Text { text: r.s()? },
-        1 => Part::Reasoning { text: r.s()?, started: r.i()?, completed: OptTimestamp::from_option(r.oi()?) },
-        2 => {
-            let id: Box<str> = r.str_slice()?.into();
-            let name = intern_tool_name(r.str_slice()?);
-            let status = match r.u8()? {
-                0 => ToolStatus::Pending,
-                1 => ToolStatus::Running,
-                2 => ToolStatus::Completed,
-                _ => ToolStatus::Error,
-            };
-            let _title = r.str_slice()?;
-            if version < 6 {
-                let (files, payload) = read_legacy_tool_payload(r, &name)?;
-                let files = (!files.is_empty()).then(|| files.into_boxed_slice());
-                return Some(Part::Tool(Box::new(ToolPart { id, name, payload, files, status })));
-            }
-            let files = read_files(r)?;
-            let in_raw = r.str_slice()?;
-            let meta_raw = r.str_slice()?;
-            let content_out = r.os()?.map(String::into_boxed_str);
-            let meta_out = r.os()?.map(String::into_boxed_str);
-            let err = r.os()?.map(String::into_boxed_str);
-            let ran = r.oi()?;
-            let payload = ToolPayload::from_preview(&name, in_raw, meta_raw, content_out, meta_out, err, ran);
-            let files = (!files.is_empty()).then(|| files.into_boxed_slice());
-            Part::Tool(Box::new(ToolPart { id, name, payload, files, status }))
-        }
+        0 => Outcome::Completed,
+        1 => Outcome::Error,
+        2 => Outcome::Cancelled,
+        _ if !strict => Outcome::Cancelled,
         _ => return None,
     })
 }
 
-fn read_legacy_tool_payload(r: &mut R<'_>, name: &str) -> Option<(Vec<Attachment>, ToolPayload)> {
+pub(super) fn read_legacy_tool_payload(r: &mut R<'_>, name: &str) -> Option<(Vec<Attachment>, ToolPayload)> {
     let mut buf = std::mem::take(&mut r.scratch);
     buf.clear();
     read_legacy_json(r, &mut buf, 0)?;
@@ -631,9 +462,7 @@ fn read_legacy_tool_payload(r: &mut R<'_>, name: &str) -> Option<(Vec<Attachment
 }
 
 fn read_legacy_json(r: &mut R<'_>, buf: &mut Vec<u8>, depth: usize) -> Option<()> {
-    if depth > 128 {
-        return None;
-    }
+    if depth > 128 { return None; }
     match r.u8()? {
         0 => buf.extend_from_slice(b"null"),
         1 => buf.extend_from_slice(b"false"),
@@ -648,9 +477,7 @@ fn read_legacy_json(r: &mut R<'_>, buf: &mut Vec<u8>, depth: usize) -> Option<()
             let n = r.n()?;
             buf.push(b'[');
             for i in 0..n {
-                if i > 0 {
-                    buf.push(b',');
-                }
+                if i > 0 { buf.push(b','); }
                 read_legacy_json(r, buf, depth + 1)?;
             }
             buf.push(b']');
@@ -659,9 +486,7 @@ fn read_legacy_json(r: &mut R<'_>, buf: &mut Vec<u8>, depth: usize) -> Option<()
             let n = r.n()?;
             buf.push(b'{');
             for i in 0..n {
-                if i > 0 {
-                    buf.push(b',');
-                }
+                if i > 0 { buf.push(b','); }
                 serde_json::to_writer(&mut *buf, r.str_slice()?).ok()?;
                 buf.push(b':');
                 read_legacy_json(r, buf, depth + 1)?;
@@ -671,112 +496,4 @@ fn read_legacy_json(r: &mut R<'_>, buf: &mut Vec<u8>, depth: usize) -> Option<()
         _ => return None,
     }
     Some(())
-}
-
-fn notice(w: &mut W, n: &Notice) {
-    w.s(&n.id);
-    match &n.kind {
-        NoticeKind::Agent { agent, previous } => {
-            w.0.push(0);
-            w.s(agent);
-            w.os(previous.as_deref());
-        }
-        NoticeKind::Model { model: m, previous } => {
-            w.0.push(1);
-            model(w, Some(m));
-            model(w, previous.as_deref());
-        }
-        NoticeKind::Moved { directory, previous: None } => {
-            w.0.push(2);
-            w.s(directory);
-        }
-        NoticeKind::Moved { directory, previous: Some(prev) } => {
-            w.0.push(11);
-            w.s(directory);
-            w.s(prev);
-        }
-        NoticeKind::Instructions { sources } => {
-            w.0.push(3);
-            w.n(sources.len());
-            for s in sources {
-                w.s(s);
-            }
-        }
-        NoticeKind::Restart => w.0.push(4),
-        NoticeKind::Finished(f) => {
-            w.0.push(5);
-            w.os(f.agent.as_deref());
-            w.b(f.subagent);
-            w.0.push(outcome_byte(f.outcome));
-            w.os(f.data.as_deref());
-            w.b(f.required);
-            w.os(f.shell.as_deref());
-            w.os(f.child.as_deref());
-        }
-        NoticeKind::Text(t) => {
-            w.0.push(6);
-            w.s(t);
-        }
-        NoticeKind::Idle => w.0.push(7),
-        NoticeKind::Job { id, description, script: None, required: false, .. } => {
-            w.0.push(8);
-            w.s(id);
-            w.s(description);
-        }
-        NoticeKind::Job { id, description, script: Some(outcome), body, .. } => {
-            w.0.push(if body.is_some() { 12 } else { 9 });
-            w.s(id);
-            w.s(description);
-            w.0.push(outcome_byte(*outcome));
-            if let Some(body) = body {
-                let cap = body.len().min(INLINE_MAX);
-                w.s(&body[..body.floor_char_boundary(cap)]);
-            }
-        }
-        NoticeKind::Job { id, description, script: None, required: true, .. } => {
-            w.0.push(10);
-            w.s(id);
-            w.s(description);
-        }
-    }
-}
-
-fn outcome_byte(o: Outcome) -> u8 {
-    match o { Outcome::Completed => 0, Outcome::Error => 1, Outcome::Cancelled => 2 }
-}
-
-fn byte_outcome(b: u8) -> Outcome {
-    match b { 0 => Outcome::Completed, 1 => Outcome::Error, _ => Outcome::Cancelled }
-}
-
-fn read_notice(r: &mut R<'_>) -> Option<Notice> {
-    let id = r.s()?;
-    let kind = match r.u8()? {
-        0 => NoticeKind::Agent { agent: r.s()?, previous: r.os()? },
-        1 => NoticeKind::Model { model: read_model(r)??, previous: read_model(r)? },
-        2 => NoticeKind::Moved { directory: r.s()?, previous: None },
-        11 => NoticeKind::Moved { directory: r.s()?, previous: Some(r.s()?) },
-        3 => NoticeKind::Instructions { sources: (0..r.n()?).map(|_| r.s()).collect::<Option<Vec<_>>>()? },
-        4 => NoticeKind::Restart,
-        5 => NoticeKind::Finished(Finished {
-            agent: r.os()?,
-            subagent: r.b()?,
-            outcome: byte_outcome(r.u8()?),
-            data: r.os()?,
-            required: r.b()?,
-            shell: r.os()?,
-            child: r.os()?,
-        }),
-        6 => NoticeKind::Text(r.s()?),
-        7 => NoticeKind::Idle,
-        8 => NoticeKind::Job { id: r.s()?, description: r.s()?, script: None, required: false, body: None },
-        tag @ (9 | 12) => {
-            let (id, description, outcome) = (r.s()?, r.s()?, byte_outcome(r.u8()?));
-            let body = if tag == 12 { super::notice::cap_job_body(r.str_slice()?) } else { None };
-            NoticeKind::Job { id, description, script: Some(outcome), required: outcome == Outcome::Error, body }
-        }
-        10 => NoticeKind::Job { id: r.s()?, description: r.s()?, script: None, required: true, body: None },
-        _ => return None,
-    };
-    Some(Notice { id, kind })
 }

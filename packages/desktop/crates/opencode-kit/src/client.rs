@@ -10,9 +10,6 @@ use std::net::{SocketAddr, TcpStream};
 use std::time::Duration;
 
 use rune_core::time::Instant;
-
-#[cfg(target_arch = "wasm32")]
-use rune_core::Waker;
 use serde_json::Value;
 
 use crate::model::{self, Delivery, Pending, SessionInfo};
@@ -39,8 +36,6 @@ mod polled;
 mod preview;
 #[cfg(not(target_arch = "wasm32"))]
 pub use preview::{PreviewAbort, PreviewHttpHead};
-#[cfg(not(target_arch = "wasm32"))]
-mod reach;
 pub mod rewrite;
 mod secrets;
 mod sse;
@@ -54,34 +49,17 @@ mod worker;
 
 pub use automations::{AutomationEndpoint, is_automation_endpoint_unsupported};
 pub use downloads::{export_filename, save_download, set_download_dir};
-pub use hub::{EventHub, HUB_AT, connect_workers, heard_at};
+pub use hub::{EventHub, HUB_AT, connect_workers, heard_at, try_coalesce_delta};
 pub use ids::{message_id, session_id};
 pub use jobs::{JobEndpoint, is_job_endpoint_unsupported};
 pub use machine_files::{MachineFileTicket, machine_file_route};
 pub use plugins::{PluginEndpoint, is_plugin_endpoint_unsupported};
-#[cfg(not(target_arch = "wasm32"))]
-pub use reach::reach_back;
 #[cfg(not(target_arch = "wasm32"))]
 pub use streams::verify as verify_streams;
 
 /// In a browser the page's own connection is the stream: nothing to verify.
 #[cfg(target_arch = "wasm32")]
 pub fn verify_streams() {}
-
-/// In a browser no address is watched: the page's own requests find a server back.
-#[cfg(target_arch = "wasm32")]
-pub fn reach_back(_seen: &mut u64) -> Vec<String> {
-    Vec::new()
-}
-
-#[cfg(target_arch = "wasm32")]
-impl Server {
-    pub fn watch_reach(&self, _wake: Option<Waker>) {}
-
-    pub fn refusing(&self) -> bool {
-        false
-    }
-}
 pub use upload::UploadError;
 pub use wire::{FlagsOutcome, Incoming, Request, Ticket, TicketKind, Write};
 pub use worker::{SESSION_INDEX_LIMIT, SESSION_INDEX_PATH, connect, connect_with_idle};

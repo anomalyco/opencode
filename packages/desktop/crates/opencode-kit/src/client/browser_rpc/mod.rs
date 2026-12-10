@@ -43,6 +43,6 @@ pub use types::{
     PROTOCOL_VERSION, REGISTER_TIMEOUT_MS, RETRY_BASE_MS, RETRY_MAX_MS, RPC_ID, ResultPayload,
     RpcCallError, STREAM_CAPABILITY, STREAM_PROTOCOL_VERSION, TUNNEL_CHUNK_BYTES, Tab, TargetMeta,
     TunnelRead, TunnelTarget, TunnelTicket, TunnelUpgradeError, TunnelUpgradeFailureKind,
-    WireFile, decode_control, failure_code, is_valid_file_id, is_valid_tab_id, new_connection_id,
-    new_file_id, new_tab_id, normalize_ref, random_hex, uuid_v4,
+    WireFile, decode_control, failure_code, is_valid_file_id, new_connection_id, new_file_id,
+    new_tab_id, normalize_ref, uuid_v4,
 };

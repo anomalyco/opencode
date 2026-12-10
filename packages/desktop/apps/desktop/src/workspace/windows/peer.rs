@@ -27,7 +27,7 @@ use std::rc::Rc;
 use std::sync::mpsc::Receiver;
 use std::sync::{Arc, Mutex};
 
-use opencode_kit::client::{EventHub, Incoming};
+use opencode_kit::client::{EventHub, Incoming, try_coalesce_delta};
 use opencode_kit::model::{Inbox, Pending, Project, SessionInfo, Transcript};
 use rune::Tracked;
 
@@ -156,6 +156,11 @@ impl ServerData {
         }
         self.unsent.absorb(std::mem::take(&mut *from.unsent));
     }
+
+    fn user_message_ids(&self) -> Vec<String> {
+        self.transcripts.values().flat_map(|t| t.user_message_ids().into_iter().map(str::to_owned))
+            .chain(self.inboxes.values().flat_map(|i| i.items.iter().map(|it| it.id.clone()))).collect()
+    }
 }
 
 /// The peer's half of the copy's trade with the window whose turn it is. A turn trades `data`
@@ -248,9 +253,7 @@ impl ServerPeer {
     /// server's window resting must not prune user-message metadata belonging to this server).
     pub fn user_message_ids(&self) -> Vec<String> {
         let vault = self.vault.borrow();
-        if vault.at != At::Home { return Vec::new(); }
-        vault.data.transcripts.values().flat_map(|t| t.user_message_ids().into_iter().map(str::to_owned))
-            .chain(vault.data.inboxes.values().flat_map(|i| i.items.iter().map(|it| it.id.clone()))).collect()
+        if vault.at != At::Home { Vec::new() } else { vault.data.user_message_ids() }
     }
 }
 
@@ -281,9 +284,7 @@ pub struct Link {
 impl Link {
     /// User message ids in transcripts held locally before joining a peer (plus inbox items).
     pub(crate) fn local_user_message_ids(&self) -> Vec<String> {
-        let local = self.local.borrow();
-        local.transcripts.values().flat_map(|t| t.user_message_ids().into_iter().map(str::to_owned))
-            .chain(local.inboxes.values().flat_map(|i| i.items.iter().map(|it| it.id.clone()))).collect()
+        self.local.borrow().user_message_ids()
     }
 
     /// Version stamp of this server's `projects`, `sessions`, and `recent_page` cells, whether
@@ -698,42 +699,6 @@ pub fn joined(s: &App) -> bool { s.store.peer.is_some() }
 /// first state, built before its first turn).
 pub fn in_turn(s: &mut App, f: impl FnOnce(&mut App)) {
     crate::servers::runtime::enter(s); f(s); crate::servers::runtime::leave(s);
-}
-
-/// Merges adjacent `session.text.delta` or `session.reasoning.delta` events with the same
-/// non-empty `(sessionID, assistantMessageID)` and exact `(ordinal, partID)` across TCP reads
-/// queued between frames, preserving strict FIFO ordering and keeping the oldest `hubAt`.
-fn try_coalesce_delta(prev: &mut Incoming, next: &Incoming) -> bool {
-    let (
-        Incoming::Event { ty: prev_ty, data: prev_data },
-        Incoming::Event { ty: next_ty, data: next_data },
-    ) = (prev, next) else {
-        return false;
-    };
-    if prev_ty != next_ty || !matches!(prev_ty.as_str(), "session.text.delta" | "session.reasoning.delta") {
-        return false;
-    }
-    let (Some(pm), Some(nm)) = (prev_data.as_object_mut(), next_data.as_object()) else {
-        return false;
-    };
-    let same_id = |k: &str| {
-        pm.get(k).and_then(serde_json::Value::as_str).is_some_and(|s| !s.is_empty())
-            && pm.get(k) == nm.get(k)
-    };
-    if !same_id("sessionID")
-        || !same_id("assistantMessageID")
-        || pm.get("ordinal") != nm.get("ordinal")
-        || pm.get("partID") != nm.get("partID")
-    {
-        return false;
-    }
-    if let (Some(serde_json::Value::String(dst)), Some(serde_json::Value::String(src))) =
-        (pm.get_mut("delta"), nm.get("delta"))
-    {
-        dst.push_str(src);
-        return true;
-    }
-    false
 }
 
 /// `poll`: the stream's new events, applied to the copy once by whichever window polls first,

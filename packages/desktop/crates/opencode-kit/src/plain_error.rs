@@ -1,15 +1,6 @@
 //! A transport error's plain words, for what the UI says. The raw text (`GET /x: timeout:
 //! global`) is for logs.
 
-/// Whether the server may simply be busy or briefly gone, so the same read is worth asking again.
-/// A 4xx or an unreadable reply won't change on a retry.
-pub fn is_transient(raw: &str) -> bool {
-    let e = raw.to_lowercase();
-    ["timeout", "timed out", "connection", "refused", "broken pipe", "unexpected eof", "stream ended", "http status: 502", "http status: 503", "http status: 504"]
-        .iter()
-        .any(|k| e.contains(k))
-}
-
 /// Whether a failed write certainly never reached the server: a refusal (4xx) or no connection.
 /// A timeout, a dropped connection or a 5xx may have arrived, so those are not.
 pub fn failed_for_sure(raw: &str) -> bool {

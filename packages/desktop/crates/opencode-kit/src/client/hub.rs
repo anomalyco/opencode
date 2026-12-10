@@ -240,8 +240,7 @@ pub fn heard_at(data: &serde_json::Value) -> Option<Instant> {
 /// Merges adjacent `session.text.delta` or `session.reasoning.delta` events that share the same
 /// non-empty `(sessionID, assistantMessageID)` and exact `(ordinal, partID)`, keeping `prev`'s
 /// `hubAt` timestamp so `stream.paint` latency reflects the oldest unshown delta.
-#[cfg(not(target_arch = "wasm32"))]
-fn try_coalesce_delta(prev: &mut Incoming, next: &Incoming) -> bool {
+pub fn try_coalesce_delta(prev: &mut Incoming, next: &Incoming) -> bool {
     let (
         Incoming::Event { ty: prev_ty, data: prev_data },
         Incoming::Event { ty: next_ty, data: next_data },

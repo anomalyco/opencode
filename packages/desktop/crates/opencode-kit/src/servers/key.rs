@@ -110,11 +110,6 @@ pub fn session_state_key(scope: &ServerScope, route: &str) -> String {
     format!("{}{SCOPE_SEPARATOR}{route}", scope.as_str())
 }
 
-/// `ScopedKey.from(scope, ...parts)` (`scope.ts:62-65`).
-pub fn scoped_key(scope: &ServerScope, parts: &[&str]) -> String {
-    std::iter::once(scope.as_str()).chain(parts.iter().copied()).collect::<Vec<_>>().join(&SCOPE_SEPARATOR.to_string())
-}
-
 /// A tab's identity across every server a window shows (`tabKey`, `tabs.tsx:70-71`).
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum TabKey {

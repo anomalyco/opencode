@@ -60,6 +60,15 @@ const CLIENT_POLL_SLICE: Duration = Duration::from_millis(500);
 const MAX_UNAUTH_CONNS: usize = MAX_TUNNELS;
 const MAX_CONCURRENT_CONNS: usize = MAX_TUNNELS;
 
+fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
+    m.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+fn abort_and_shutdown(aborts: Vec<AbortHandle>, clients: Vec<TcpStream>) {
+    for abort in aborts { abort.abort(); }
+    for stream in clients { stream.shutdown(Shutdown::Both).ok(); }
+}
+
 /// Binds an exclusive loopback TCP listener on `127.0.0.1:0`. On Windows, sets
 /// `SO_EXCLUSIVEADDRUSE` before `bind` so no same-user process can co-bind/hijack via `SO_REUSEADDR`.
 fn bind_exclusive_loopback() -> std::io::Result<TcpListener> {
@@ -255,10 +264,8 @@ impl TunnelProxy {
     /// transient remote reconnect so requests fail closed with `503` without tearing down tabs).
     pub fn set_suspended(&self, suspended: bool) {
         let (clients, aborts) = {
-            let mut g = self.shared.lock().unwrap_or_else(PoisonError::into_inner);
-            if g.suspended == suspended {
-                return;
-            }
+            let mut g = lock(&self.shared);
+            if g.suspended == suspended { return; }
             g.suspended = suspended;
             if suspended { g.drain_all() } else { (Vec::new(), Vec::new()) }
         };
@@ -267,12 +274,7 @@ impl TunnelProxy {
             self.pool.clear();
             self.watchdog_cv.notify_all();
         }
-        for abort in aborts {
-            abort.abort();
-        }
-        for stream in clients {
-            stream.shutdown(Shutdown::Both).ok();
-        }
+        abort_and_shutdown(aborts, clients);
     }
 
     /// Closes the proxy immediately: stops accepting, aborts all in-flight `tunnel.{open,read,write}`
@@ -281,28 +283,19 @@ impl TunnelProxy {
         self.transport.dispose();
         self.pool.close();
         let (clients, aborts, effect) = {
-            let mut g = self.shared.lock().unwrap_or_else(PoisonError::into_inner);
+            let mut g = lock(&self.shared);
             let effect = g.state.step(ProxyEvent::Close);
             let (clients, aborts) = g.drain_all();
             (clients, aborts, effect)
         };
         self.watchdog_cv.notify_all();
         if effect == Some(ProxyEffect::Shutdown) {
-            for abort in aborts {
-                abort.abort();
-            }
-            for stream in clients {
-                stream.shutdown(Shutdown::Both).ok();
-            }
+            abort_and_shutdown(aborts, clients);
             // Wake blocking `TcpListener::incoming()` so the accept thread exits cleanly.
             let _ = TcpStream::connect_timeout(&self.listener_addr, Duration::from_millis(200));
         }
-        if let Some(handle) = self.accept_thread.take() {
-            handle.join().ok();
-        }
-        if let Some(handle) = self.watchdog_thread.take() {
-            handle.join().ok();
-        }
+        if let Some(handle) = self.accept_thread.take() { handle.join().ok(); }
+        if let Some(handle) = self.watchdog_thread.take() { handle.join().ok(); }
     }
 }
 
@@ -313,49 +306,29 @@ impl Drop for TunnelProxy {
 }
 
 fn watchdog_loop(shared: Arc<Mutex<SharedProxy>>, cv: Arc<Condvar>) {
-    let mut g = shared.lock().unwrap_or_else(PoisonError::into_inner);
-    loop {
-        if !g.state.admits() {
-            break;
-        }
+    let mut g = lock(&shared);
+    while g.state.admits() {
         let now = Instant::now();
-        let mut kill_streams = Vec::new();
-        let mut kill_aborts = Vec::new();
-        let mut next_deadline: Option<Instant> = None;
+        let (mut kill_streams, mut kill_aborts, mut next_deadline) = (Vec::new(), Vec::new(), None);
         let SharedProxy { unauth_clients, auth_clients, .. } = &mut *g;
         for c in unauth_clients.values_mut().chain(auth_clients.values_mut()) {
-            if c.expired {
-                continue;
-            }
-            let Some(deadline) = c.deadline else {
-                continue;
-            };
+            let Some(deadline) = c.deadline.filter(|_| !c.expired) else { continue };
             if deadline <= now {
                 c.expired = true;
-                if let Ok(s) = c.stream.try_clone() {
-                    kill_streams.push(s);
-                }
+                if let Ok(s) = c.stream.try_clone() { kill_streams.push(s); }
                 kill_aborts.extend(c.aborts.iter().cloned());
             } else {
-                next_deadline = Some(next_deadline.map_or(deadline, |cur| cur.min(deadline)));
+                next_deadline = Some(next_deadline.map_or(deadline, |cur: Instant| cur.min(deadline)));
             }
         }
         if !kill_streams.is_empty() || !kill_aborts.is_empty() {
             drop(g);
-            for abort in kill_aborts {
-                abort.abort();
-            }
-            for stream in kill_streams {
-                stream.shutdown(Shutdown::Both).ok();
-            }
-            g = shared.lock().unwrap_or_else(PoisonError::into_inner);
+            abort_and_shutdown(kill_aborts, kill_streams);
+            g = lock(&shared);
             continue;
         }
         g = match next_deadline {
-            Some(at) => {
-                let wait = at.saturating_duration_since(Instant::now()).max(Duration::from_millis(5));
-                cv.wait_timeout(g, wait).unwrap_or_else(PoisonError::into_inner).0
-            }
+            Some(at) => cv.wait_timeout(g, at.saturating_duration_since(Instant::now()).max(Duration::from_millis(5))).unwrap_or_else(PoisonError::into_inner).0,
             None => cv.wait(g).unwrap_or_else(PoisonError::into_inner),
         };
     }
@@ -402,26 +375,17 @@ impl ConnGuard {
     }
 
     fn track_abort(&mut self, abort: &AbortHandle) -> bool {
-        let mut g = self.ctx.shared.lock().unwrap_or_else(PoisonError::into_inner);
-        if !g.state.admits() || g.suspended {
-            abort.abort();
-            return false;
+        let mut g = lock(&self.ctx.shared);
+        if g.state.admits() && !g.suspended && let Some(entry) = g.client_mut(self.client_id) && !entry.expired {
+            entry.aborts.push(abort.clone());
+            return true;
         }
-        let Some(entry) = g.client_mut(self.client_id) else {
-            abort.abort();
-            return false;
-        };
-        if entry.expired {
-            abort.abort();
-            return false;
-        }
-        entry.aborts.push(abort.clone());
-        true
+        abort.abort();
+        false
     }
 
     fn reset_aborts(&mut self) {
-        let mut g = self.ctx.shared.lock().unwrap_or_else(PoisonError::into_inner);
-        if let Some(entry) = g.client_mut(self.client_id) {
+        if let Some(entry) = lock(&self.ctx.shared).client_mut(self.client_id) {
             entry.aborts.clear();
         }
     }
@@ -429,12 +393,8 @@ impl ConnGuard {
 
 impl Drop for ConnGuard {
     fn drop(&mut self) {
-        let mut g = self.ctx.shared.lock().unwrap_or_else(PoisonError::into_inner);
-        if self.authenticated {
-            g.auth_clients.remove(&self.client_id);
-        } else {
-            g.unauth_clients.remove(&self.client_id);
-        }
+        let mut g = lock(&self.ctx.shared);
+        if self.authenticated { g.auth_clients.remove(&self.client_id); } else { g.unauth_clients.remove(&self.client_id); }
     }
 }
 
@@ -501,22 +461,21 @@ impl ProxyCtx {
         self.shared.lock().unwrap_or_else(PoisonError::into_inner).suspended
     }
 
-    fn emit_reject(
-        &self,
-        status: u16,
-        method: ProxyMethod,
-        target: Option<&TunnelTarget>,
-        cause: ProxyRejectCause,
-    ) {
+    fn emit_reject(&self, status: u16, method: ProxyMethod, target: Option<&TunnelTarget>, cause: ProxyRejectCause) {
         self.transport.emit_diag(TunnelDiag::ProxyRejected {
-            status,
-            method,
-            host: target.map(|t| t.host.clone()),
-            port: target.map(|t| t.port),
-            mode: self.transport.mode_tag(),
-            suspended: self.is_suspended(),
-            cause,
+            status, method, host: target.map(|t| t.host.clone()), port: target.map(|t| t.port),
+            mode: self.transport.mode_tag(), suspended: self.is_suspended(), cause,
         });
+    }
+
+    fn reject_admit(&self, stream: &mut TcpStream, method: ProxyMethod, err: AdmitError) {
+        let cause = match err {
+            AdmitError::Suspended => ProxyRejectCause::Suspended,
+            AdmitError::AtCapacity => ProxyRejectCause::AtCapacity,
+            AdmitError::Closed => return,
+        };
+        self.emit_reject(503, method, None, cause);
+        write_status(stream, "503 Service Unavailable").ok();
     }
 
     pub(super) fn is_expired(&self, client_id: u64) -> bool {
@@ -543,9 +502,7 @@ fn accept_loop(listener: TcpListener, ctx: Arc<ProxyCtx>) {
                     .ok();
             }
             Err(err @ (AdmitError::AtCapacity | AdmitError::Suspended)) => {
-                let cause = if matches!(err, AdmitError::Suspended) { ProxyRejectCause::Suspended } else { ProxyRejectCause::AtCapacity };
-                ctx.emit_reject(503, ProxyMethod::Unknown, None, cause);
-                write_status(&mut stream, "503 Service Unavailable").ok();
+                ctx.reject_admit(&mut stream, ProxyMethod::Unknown, err);
                 stream.shutdown(Shutdown::Write).ok();
             }
             Err(AdmitError::Closed) => {
@@ -587,17 +544,9 @@ fn handle_client(stream: TcpStream, ctx: Arc<ProxyCtx>, mut guard: ConnGuard) {
         } else {
             ProxyMethod::Http
         };
-        if !guard.authenticated {
-            match guard.promote_authenticated() {
-                Ok(()) => {}
-                Err(err @ (AdmitError::AtCapacity | AdmitError::Suspended)) => {
-                    let cause = if matches!(err, AdmitError::Suspended) { ProxyRejectCause::Suspended } else { ProxyRejectCause::AtCapacity };
-                    ctx.emit_reject(503, method_tag, None, cause);
-                    write_status(reader.get_mut(), "503 Service Unavailable").ok();
-                    return;
-                }
-                Err(AdmitError::Closed) => return,
-            }
+        if !guard.authenticated && let Err(err) = guard.promote_authenticated() {
+            ctx.reject_admit(reader.get_mut(), method_tag, err);
+            return;
         } else if !ctx.admits() {
             ctx.emit_reject(503, method_tag, None, ProxyRejectCause::Suspended);
             write_status(reader.get_mut(), "503 Service Unavailable").ok();

@@ -121,25 +121,20 @@ pub fn rpc_path(method: &str, location: &LocationRef) -> String {
 /// `packages/gui-plugins/src/browser/pane-machine.ts:184-193`).
 /// Parses structured `_tag` / `type` before falling back to untagged `404 | 405 | 501`
 /// `Unsupported` so domain 404s (`SessionNotFoundError`, `LocationNotFoundError`) are preserved.
+fn parse_error_envelope(body: &[u8]) -> Option<Value> {
+    crate::json::from_slice(body).ok()
+}
+
 pub fn classify_error(method: &str, path: &str, status: u16, body: &[u8]) -> RpcCallError {
-    let parsed: Option<Value> = crate::json::from_slice(body).ok();
-    let tag = parsed.as_ref().and_then(|v| v.get("_tag")).and_then(Value::as_str);
-    let err_type = parsed.as_ref().and_then(|v| v.get("type")).and_then(Value::as_str);
-    let msg = parsed
-        .as_ref()
-        .and_then(|v| v.get("message"))
-        .and_then(Value::as_str)
-        .map(str::to_owned)
-        .unwrap_or_else(|| format!("HTTP {status}"));
+    let parsed = parse_error_envelope(body);
+    let str_field = |k: &str| parsed.as_ref().and_then(|v| v.get(k)).and_then(Value::as_str);
+    let (tag, err_type) = (str_field("_tag"), str_field("type"));
+    let msg = str_field("message").map_or_else(|| format!("HTTP {status}"), str::to_owned);
     if tag == Some("SessionNotFoundError") {
         return RpcCallError::Missing(msg);
     }
     if tag == Some("LocationNotFoundError") {
-        return RpcCallError::Transport(WireError::new(
-            "POST",
-            path,
-            WireKind::Status { status, tag: tag.map(str::to_owned), message: Some(msg) },
-        ));
+        return RpcCallError::Transport(WireError::new("POST", path, WireKind::Status { status, tag: tag.map(str::to_owned), message: Some(msg) }));
     }
     match err_type {
         Some("rpc.unavailable") => return RpcCallError::Unavailable(msg),
@@ -153,15 +148,7 @@ pub fn classify_error(method: &str, path: &str, status: u16, body: &[u8]) -> Rpc
     if matches!(status, 404 | 405 | 501) {
         return RpcCallError::Unsupported(format!("Server returned HTTP {status} for {method}."));
     }
-    RpcCallError::Transport(WireError::new(
-        "POST",
-        path,
-        WireKind::Status {
-            status,
-            tag: tag.map(str::to_owned),
-            message: Some(msg),
-        },
-    ))
+    RpcCallError::Transport(WireError::new("POST", path, WireKind::Status { status, tag: tag.map(str::to_owned), message: Some(msg) }))
 }
 
 /// Maps an `attach` HTTP error body into [`AttachOutcome`], distinguishing `rpc.unavailable`
@@ -169,33 +156,70 @@ pub fn classify_error(method: &str, path: &str, status: u16, body: &[u8]) -> Rpc
 /// (missing session -> `Missing`; other -> backoff) and domain 404 `_tag` errors.
 pub fn classify_attach_error(status: u16, body: &[u8]) -> AttachOutcome {
     if matches!(status, 401 | 403) {
-        // Stop infinite 30 s retries on auth/permission failure; wake on reconnect/user action.
         return AttachOutcome::Unavailable;
     }
-    let parsed: Option<Value> = crate::json::from_slice(body).ok();
-    let tag = parsed.as_ref().and_then(|v| v.get("_tag")).and_then(Value::as_str);
-    let err_type = parsed.as_ref().and_then(|v| v.get("type")).and_then(Value::as_str);
-    let msg = parsed.as_ref().and_then(|v| v.get("message")).and_then(Value::as_str);
-    if tag == Some("SessionNotFoundError") {
-        return AttachOutcome::Missing;
+    let parsed = parse_error_envelope(body);
+    let str_field = |k: &str| parsed.as_ref().and_then(|v| v.get(k)).and_then(Value::as_str);
+    match (str_field("_tag"), str_field("type"), str_field("message")) {
+        (Some("SessionNotFoundError"), _, _) | (_, Some("unavailable"), Some("Session not found.")) => AttachOutcome::Missing,
+        (Some("LocationNotFoundError"), _, _) | (_, Some("unavailable"), _) => AttachOutcome::Closed,
+        (_, Some("rpc.unavailable"), _) => AttachOutcome::Unavailable,
+        (_, Some("rpc.not_found" | "rpc.method_not_found" | "rpc.invalid_input"), _) => AttachOutcome::Unsupported,
+        _ if matches!(status, 404 | 405 | 501) => AttachOutcome::Unsupported,
+        _ => AttachOutcome::Transport(format!("HTTP {status}")),
     }
-    if tag == Some("LocationNotFoundError") {
-        return AttachOutcome::Closed;
-    }
-    match err_type {
-        Some("rpc.unavailable") => return AttachOutcome::Unavailable,
-        Some("rpc.not_found" | "rpc.method_not_found" | "rpc.invalid_input") => return AttachOutcome::Unsupported,
-        Some("unavailable") if msg == Some("Session not found.") => return AttachOutcome::Missing,
-        Some("unavailable") => return AttachOutcome::Closed,
-        _ => {}
-    }
-    if matches!(status, 404 | 405 | 501) {
-        return AttachOutcome::Unsupported;
-    }
-    AttachOutcome::Transport(format!("HTTP {status}"))
 }
 
 impl Server {
+    fn encode_rpc_input<I: Serialize>(method: &str, location: &LocationRef, input: &I) -> Result<(String, Vec<u8>), RpcCallError> {
+        let path = rpc_path(method, location);
+        let payload = serde_json::to_vec(&json!({ "input": input }))
+            .map_err(|e| RpcCallError::InvalidInput(e.to_string()))?;
+        Ok((path, payload))
+    }
+
+    fn decode_rpc_output(method: &str, path: &str, status: u16, body: &[u8]) -> Result<Value, RpcCallError> {
+        if status >= 300 {
+            return Err(classify_error(method, path, status, body));
+        }
+        if body.is_empty() {
+            return Ok(Value::Null);
+        }
+        let mut val: Value = crate::json::from_slice(body)
+            .map_err(|e| RpcCallError::Internal(format!("Invalid JSON from browser.{method}: {e}")))?;
+        Ok(val.get_mut("output").map_or(Value::Null, Value::take))
+    }
+
+    fn abortable_rpc_post<I: Serialize>(
+        &self,
+        method: &str,
+        location: &LocationRef,
+        input: &I,
+        abort: &AbortHandle,
+        timeout: Option<Duration>,
+        ok_limit: u64,
+    ) -> Result<(String, Vec<u8>), RpcCallError> {
+        let (path, payload) = Self::encode_rpc_input(method, location, input)?;
+        let (status, body) = self.abortable_post_limited(&path, &payload, abort, timeout, ok_limit)?;
+        if status >= 300 {
+            return Err(classify_error(method, &path, status, &body));
+        }
+        Ok((path, body))
+    }
+
+    fn abortable_rpc_call<I: Serialize>(
+        &self,
+        method: &str,
+        location: &LocationRef,
+        input: &I,
+        abort: &AbortHandle,
+        timeout: Option<Duration>,
+        ok_limit: u64,
+    ) -> Result<Value, RpcCallError> {
+        let (path, body) = self.abortable_rpc_post(method, location, input, abort, timeout, ok_limit)?;
+        Self::decode_rpc_output(method, &path, 200, &body)
+    }
+
     /// Posts one short-lived `experimental.browser/:method` call and returns its decoded `output`.
     fn browser_rpc_call<I: Serialize>(
         &self,
@@ -204,21 +228,9 @@ impl Server {
         input: &I,
         timeout: Option<Duration>,
     ) -> Result<Value, RpcCallError> {
-        let path = rpc_path(method, location);
-        let payload = serde_json::to_vec(&json!({ "input": input }))
-            .map_err(|e| RpcCallError::InvalidInput(e.to_string()))?;
-        let ans = self
-            .exchange("POST", &path, Some(&payload), timeout, &[])
-            .map_err(RpcCallError::Transport)?;
-        if ans.status >= 300 {
-            return Err(classify_error(method, &path, ans.status, &ans.body));
-        }
-        if ans.body.is_empty() {
-            return Ok(Value::Null);
-        }
-        let val: Value = crate::json::from_slice(&ans.body)
-            .map_err(|e| RpcCallError::Internal(format!("Invalid JSON from browser.{method}: {e}")))?;
-        Ok(val.get("output").cloned().unwrap_or(Value::Null))
+        let (path, payload) = Self::encode_rpc_input(method, location, input)?;
+        let ans = self.exchange("POST", &path, Some(&payload), timeout, &[]).map_err(RpcCallError::Transport)?;
+        Self::decode_rpc_output(method, &path, ans.status, &ans.body)
     }
 
     /// One-shot non-mutating capability probe (`POST /api/rpc/experimental.browser/state` with
@@ -264,23 +276,8 @@ impl Server {
         request_id: &str,
         abort: &AbortHandle,
     ) -> Result<Command, RpcCallError> {
-        let path = rpc_path("command", location);
-        let payload = serde_json::to_vec(&json!({
-            "input": {
-                "sessionID": session_id,
-                "connectionID": connection_id,
-                "requestID": request_id,
-            }
-        }))
-        .map_err(|e| RpcCallError::InvalidInput(e.to_string()))?;
-        let (status, body) =
-            self.abortable_post_limited(&path, &payload, abort, Some(SHORT_TIMEOUT), 10 << 20)?;
-        if status >= 300 {
-            return Err(classify_error("command", &path, status, &body));
-        }
-        let val: Value = crate::json::from_slice(&body)
-            .map_err(|e| RpcCallError::Internal(format!("Invalid JSON from browser.command: {e}")))?;
-        let out = val.get("output").cloned().unwrap_or(Value::Null);
+        let input = json!({ "sessionID": session_id, "connectionID": connection_id, "requestID": request_id });
+        let out = self.abortable_rpc_call("command", location, &input, abort, Some(SHORT_TIMEOUT), 10 << 20)?;
         let cmd: Command = serde_json::from_value(out)
             .map_err(|e| RpcCallError::InvalidInput(format!("Could not decode browser command: {e}")))?;
         WireFile::validate_batch(&cmd.files).map_err(RpcCallError::InvalidInput)?;
@@ -417,25 +414,9 @@ impl Server {
         target: &TunnelTarget,
         abort: &AbortHandle,
     ) -> Result<String, RpcCallError> {
-        let path = rpc_path("tunnel.open", location);
-        let payload = serde_json::to_vec(&json!({
-            "input": {
-                "sessionID": session_id,
-                "connectionID": connection_id,
-                "target": target,
-            }
-        }))
-        .map_err(|e| RpcCallError::InvalidInput(e.to_string()))?;
-        let (status, body) = self.abortable_post(&path, &payload, abort, Some(TUNNEL_OPEN_TIMEOUT))?;
-        if status >= 300 {
-            return Err(classify_error("tunnel.open", &path, status, &body));
-        }
-        let val: Value = crate::json::from_slice(&body)
-            .map_err(|e| RpcCallError::Internal(format!("Invalid JSON from tunnel.open: {e}")))?;
-        val.get("output")
-            .and_then(Value::as_str)
-            .map(str::to_owned)
-            .ok_or_else(|| RpcCallError::Internal("tunnel.open did not return a tunnel ID".into()))
+        let input = json!({ "sessionID": session_id, "connectionID": connection_id, "target": target });
+        let out = self.abortable_rpc_call("tunnel.open", location, &input, abort, Some(TUNNEL_OPEN_TIMEOUT), 256 << 10)?;
+        out.as_str().map(str::to_owned).ok_or_else(|| RpcCallError::Internal("tunnel.open did not return a tunnel ID".into()))
     }
 
     /// Writes up to 64 KiB to a server tunnel (`experimental.browser/tunnel.write`), abortable
@@ -455,32 +436,16 @@ impl Server {
         if data.len() > TUNNEL_CHUNK_BYTES {
             return Err(RpcCallError::InvalidInput("Tunnel chunk exceeds 64 KiB.".into()));
         }
-        let encoded = base64::engine::general_purpose::STANDARD.encode(data);
-        let input = if end {
-            json!({
-                "sessionID": session_id,
-                "connectionID": connection_id,
-                "tunnelID": tunnel_id,
-                "data": encoded,
-                "end": true,
-            })
-        } else {
-            json!({
-                "sessionID": session_id,
-                "connectionID": connection_id,
-                "tunnelID": tunnel_id,
-                "data": encoded,
-            })
-        };
-        let path = rpc_path("tunnel.write", location);
-        let payload = serde_json::to_vec(&json!({ "input": input }))
-            .map_err(|e| RpcCallError::InvalidInput(e.to_string()))?;
-        let (status, body) =
-            self.abortable_post_limited(&path, &payload, abort, Some(SHORT_TIMEOUT), 64 << 10)?;
-        if status >= 300 {
-            return Err(classify_error("tunnel.write", &path, status, &body));
+        let mut input = json!({
+            "sessionID": session_id,
+            "connectionID": connection_id,
+            "tunnelID": tunnel_id,
+            "data": base64::engine::general_purpose::STANDARD.encode(data),
+        });
+        if end {
+            input["end"] = json!(true);
         }
-        Ok(())
+        self.abortable_rpc_post("tunnel.write", location, &input, abort, Some(SHORT_TIMEOUT), 64 << 10).map(|_| ())
     }
 
     /// Closes a server tunnel (`experimental.browser/tunnel.close`, 5 s timeout).
@@ -510,22 +475,8 @@ impl Server {
         tunnel_id: &str,
         abort: &AbortHandle,
     ) -> Result<TunnelRead, RpcCallError> {
-        let path = rpc_path("tunnel.read", location);
-        let payload = serde_json::to_vec(&json!({
-            "input": {
-                "sessionID": session_id,
-                "connectionID": connection_id,
-                "tunnelID": tunnel_id,
-            }
-        }))
-        .map_err(|e| RpcCallError::InvalidInput(e.to_string()))?;
-        let (status, body) = self.abortable_post(&path, &payload, abort, None)?;
-        if status >= 300 {
-            return Err(classify_error("tunnel.read", &path, status, &body));
-        }
-        let val: Value = crate::json::from_slice(&body)
-            .map_err(|e| RpcCallError::Internal(format!("Invalid JSON from tunnel.read: {e}")))?;
-        let out = val.get("output").unwrap_or(&Value::Null);
+        let input = json!({ "sessionID": session_id, "connectionID": connection_id, "tunnelID": tunnel_id });
+        let out = self.abortable_rpc_call("tunnel.read", location, &input, abort, None, 256 << 10)?;
         let data_b64 = out.get("data").and_then(Value::as_str).unwrap_or("");
         let eof = out.get("eof").and_then(Value::as_bool).unwrap_or(false);
         let data = base64::engine::general_purpose::STANDARD
@@ -685,51 +636,24 @@ impl Server {
 }
 
 fn classify_ticket_error(message: &str, status: Option<u16>) -> TunnelUpgradeError {
+    let mk = |kind, msg| match status {
+        Some(s) => TunnelUpgradeError::with_status(kind, msg, s),
+        None => TunnelUpgradeError::new(kind, msg),
+    };
     let lower = message.to_ascii_lowercase();
-    if matches!(status, Some(401 | 403))
-        || lower.contains("401")
-        || lower.contains("403")
-        || lower.contains("unauthor")
-        || lower.contains("forbid")
+    let has_any = |pats: &[&str]| pats.iter().any(|p| lower.contains(p));
+    if matches!(status, Some(401 | 403)) || has_any(&["401", "403", "unauthor", "forbid"]) {
+        return mk(TunnelUpgradeFailureKind::Auth, format!("Browser stream ticket request failed authentication: {message}"));
+    }
+    if matches!(status, Some(404 | 405 | 501)) || has_any(&["rpc.not_found", "sessionnotfound", "session not found", "stream tunnel is disabled"]) {
+        return mk(TunnelUpgradeFailureKind::Protocol, format!("Browser stream ticket is not supported for this attachment: {message}"));
+    }
+    if !has_any(&["connection reset", "unexpected eof", "broken pipe", "timed out"])
+        && has_any(&["cert", "self-signed", "self_signed", "unable to verify", "unknown issuer", "hostname mismatch"])
     {
-        let msg = format!("Browser stream ticket request failed authentication: {message}");
-        return match status {
-            Some(s) => TunnelUpgradeError::with_status(TunnelUpgradeFailureKind::Auth, msg, s),
-            None => TunnelUpgradeError::new(TunnelUpgradeFailureKind::Auth, msg),
-        };
+        return TunnelUpgradeError::new(TunnelUpgradeFailureKind::Tls, format!("Browser stream ticket request failed TLS verification: {message}"));
     }
-    if matches!(status, Some(404 | 405 | 501))
-        || lower.contains("rpc.not_found")
-        || lower.contains("sessionnotfound")
-        || lower.contains("session not found")
-        || lower.contains("stream tunnel is disabled")
-    {
-        let msg = format!("Browser stream ticket is not supported for this attachment: {message}");
-        return match status {
-            Some(s) => TunnelUpgradeError::with_status(TunnelUpgradeFailureKind::Protocol, msg, s),
-            None => TunnelUpgradeError::new(TunnelUpgradeFailureKind::Protocol, msg),
-        };
-    }
-    let is_transient_io =
-        lower.contains("connection reset") || lower.contains("unexpected eof") || lower.contains("broken pipe") || lower.contains("timed out");
-    if !is_transient_io
-        && (lower.contains("cert")
-            || lower.contains("self-signed")
-            || lower.contains("self_signed")
-            || lower.contains("unable to verify")
-            || lower.contains("unknown issuer")
-            || lower.contains("hostname mismatch"))
-    {
-        return TunnelUpgradeError::new(
-            TunnelUpgradeFailureKind::Tls,
-            format!("Browser stream ticket request failed TLS verification: {message}"),
-        );
-    }
-    let msg = format!("Could not obtain browser stream upgrade ticket: {message}");
-    match status {
-        Some(s) => TunnelUpgradeError::with_status(TunnelUpgradeFailureKind::Ticket, msg, s),
-        None => TunnelUpgradeError::new(TunnelUpgradeFailureKind::Ticket, msg),
-    }
+    mk(TunnelUpgradeFailureKind::Ticket, format!("Could not obtain browser stream upgrade ticket: {message}"))
 }
 
 impl std::fmt::Debug for AbortHandle {
