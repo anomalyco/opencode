@@ -351,11 +351,18 @@ Teams، هو مفتاح API الشخصي لأي عضو.
 | Iceman Contributor Free    | ليس ZDR            |
 | SubQ Savant 1.4 Free       | ليس ZDR            |
 | Hy4 flash                  | 0 أيام             |
+| Jev 1.14                   | 0 أيام             |
+| Gemini Decision 1          | 55 يومًا           |
+| GPT 6 Luna Decision        | 30 يومًا           |
+| text-embedding-3-small     | 30 يومًا           |
+| Qwen3 Embedding 8B         | ليس ZDR            |
+| Gemini Embedding 2         | 55 يومًا           |
 
 - **Grok 4.7:** يعطّل ZDR ميزات API مهمة تعتمد على البيانات المخزّنة، منها واجهة Responses التي تحتفظ بالحالة، وFiles and Collections، وBatch API. [اعرف المزيد](https://docs.x.ai/developers/faq/security#what-is-zero-data-retention-zdr).
-- **GPT 6 Luna / GPT 5.6 Luna:** تُنشأ سجلات مراقبة إساءة الاستخدام لكل استخدام لميزات API وتُحفظ حتى 30 يومًا. [اعرف المزيد](https://developers.openai.com/api/docs/guides/your-data#data-retention-controls-for-abuse-monitoring).
+- **GPT 6 Luna / GPT 5.6 Luna / GPT 6 Luna Decision / text-embedding-3-small:** تُنشأ سجلات مراقبة إساءة الاستخدام لكل استخدام لميزات API وتُحفظ حتى 30 يومًا. [اعرف المزيد](https://developers.openai.com/api/docs/guides/your-data#data-retention-controls-for-abuse-monitoring).
 - **Claude Haiku 5.5:** تُحفظ الطلبات 30 يومًا وفقًا لـ [Anthropic's Data Policies](https://docs.anthropic.com/en/docs/claude-code/data-usage).
-- **Gemini 4 Argon:** تُحفظ الطلبات حتى 55 يومًا لمراقبة إساءة الاستخدام وفقًا لـ [شروط Gemini API من Google](https://ai.google.dev/gemini-api/terms).
+- **Gemini 4 Argon / Gemini Decision 1 / Gemini Embedding 2:** تُحفظ الطلبات حتى 55 يومًا لمراقبة إساءة الاستخدام وفقًا لـ [شروط Gemini API من Google](https://ai.google.dev/gemini-api/terms).
+- **Qwen3 Embedding 8B:** دون تدريب على البيانات: لا تُستخدم طلباتك لتدريب النماذج، لكن المزوّد قد يحتفظ بها.
 - **Muse Spark 1.3 Contributor:** تسعير رموز مخفّض بشدة مقابل إذن باستخدام مطالباتك وإكمالاتك لتدريب نماذج Meta المستقبلية. ويقتصر التوفر على المناطق التي تسمح بها [سياسة الاستخدام الجغرافي](https://ai.developer.meta.com/legal/geographic-use-policy) من Meta. [اعرف المزيد](https://dev.meta.ai/docs/pricing-rate-limits#contributor-tier).
 - **Muse Spark 1.2 Contributor:** تسعير رموز مخفّض بشدة مقابل إذن باستخدام مطالباتك وإكمالاتك لتدريب نماذج Meta المستقبلية. ويقتصر التوفر على المناطق التي تسمح بها [سياسة الاستخدام الجغرافي](https://ai.developer.meta.com/legal/geographic-use-policy) من Meta. [اعرف المزيد](https://dev.meta.ai/docs/pricing-rate-limits#contributor-tier).
 - **Iceman Contributor Free:** مجاني لفترة محدودة مقابل إذن باستخدام مطالباتك وإكمالاتك لتحسين النموذج.
