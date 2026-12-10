@@ -7,11 +7,13 @@
 
 use std::ops::Range;
 use std::rc::Rc;
+use std::sync::Arc;
 
 use rune::{El, Span, col, el, row, text};
-use rune_kit::diff::{FileDiff, Hunk, Line, LineKind};
+use rune_kit::diff::{FileDiff, Line, LineKind};
 use rune_kit::syntax::{Highlight, SyntaxTheme};
 
+use super::diff_cache::{Item, PreparedDiff};
 use crate::palette::Pal;
 use crate::style::{CODE, INSTANT, readable};
 
@@ -98,60 +100,46 @@ impl Look {
 /// (`timeline-next.css:89-96`) so code reads plain without green addition washes.
 pub fn view<S: 'static>(p: &Pal, fd: Rc<FileDiff>, plain_add: bool) -> El {
     let look = Look::new(p, &fd, plain_add);
-    let lang = language(&fd);
+    let prepared = super::diff_cache::prepare(&fd, language(&fd));
     // Code reads left to right in any window: numbers and bars at the left.
     let out = col().key("diff").dir(rune::Direction::Ltr).w_full().fill(p.code_bg);
-    let rows = fd.hunks.iter().map(|h| h.lines.len()).sum::<usize>() + fd.hunks.len().saturating_sub(1);
-    if rows > VIRTUAL {
-        return virtual_view::<S>(look, lang, fd, out);
+    if prepared.items().len() > VIRTUAL {
+        return virtual_view::<S>(look, fd, prepared, out);
     }
     let mut out = out;
     for (hi, h) in fd.hunks.iter().enumerate() {
         if hi > 0 {
             out = out.child(look.separator(hi));
         }
-        let paint = HunkPaint::new(h, lang.as_deref());
+        let hunk = prepared.hunk(hi, h);
         for (li, l) in h.lines.iter().enumerate() {
-            let side = if l.kind == LineKind::Removed { &paint.old } else { &paint.new };
-            let at = paint.at[li];
-            out = out.child(look.line(l, hi, li, &side.within(at..at + l.text.len())));
+            let highlights: &[Highlight] = hunk.map_or(&[], |cached| cached.line_highlights(li));
+            out = out.child(look.line(l, hi, li, highlights));
         }
     }
     out
 }
 
-/// One row of a long change: a hunk's line, or the quiet row between two hunks.
-#[derive(Clone, Copy)]
-enum Item {
-    Line(usize, usize),
-    Separator(usize),
-}
-
 /// [`view`]'s rows built by index: each hunk coloured as a whole the first time one of its
-/// lines shows, and its colours split by line once.
-fn virtual_view<S: 'static>(look: Look, lang: Option<String>, fd: Rc<FileDiff>, out: El) -> El {
-    let mut items = Vec::new();
-    for (hi, h) in fd.hunks.iter().enumerate() {
-        if hi > 0 {
-            items.push(Item::Separator(hi));
-        }
-        items.extend((0..h.lines.len()).map(|li| Item::Line(hi, li)));
-    }
-    let painted: Rc<[std::cell::OnceCell<Vec<Vec<Highlight>>>]> = fd.hunks.iter().map(|_| std::cell::OnceCell::new()).collect();
-    let version = (fd.old_path.clone(), fd.new_path.clone(), items.len());
-    let items = Rc::new(items);
-    let keys = items.clone();
-    let key = move |i: usize| match keys[i] {
+/// lines shows, and its colours split by line once — reused across view rebuilds via
+/// [`PreparedDiff`] while resolving palette, wrap width, selection, and virtual rows fresh.
+fn virtual_view<S: 'static>(look: Look, fd: Rc<FileDiff>, prepared: Arc<PreparedDiff>, out: El) -> El {
+    let count = prepared.items().len();
+    let version = prepared.rows_version();
+    let keys = Arc::clone(&prepared);
+    let key = move |i: usize| match keys.items()[i] {
         Item::Line(hi, li) => format!("l-{hi}-{li}"),
         Item::Separator(hi) => format!("sep-{hi}"),
     };
     out.growth(rune::GrowthSpec::default())
-        .virtual_rows(items.len(), ROW, move |_: &S, i| key(i).into(), move |_: &S, i| match items[i] {
+        .virtual_rows(count, ROW, move |_: &S, i| key(i).into(), move |_: &S, i| match prepared.items()[i] {
             Item::Separator(hi) => look.separator(hi),
             Item::Line(hi, li) => {
                 let h = &fd.hunks[hi];
-                let lines = painted[hi].get_or_init(|| HunkPaint::new(h, lang.as_deref()).by_line(h));
-                look.line(&h.lines[li], hi, li, &lines[li])
+                let highlights: &[Highlight] = prepared
+                    .hunk(hi, h)
+                    .map_or(&[], |cached| cached.line_highlights(li));
+                look.line(&h.lines[li], hi, li, highlights)
             }
         })
         .virtual_rows_version(version)
@@ -164,10 +152,9 @@ pub(super) fn syntax(p: &Pal) -> SyntaxTheme {
     p.syntax.syntax(SyntaxTheme::from_kit(&crate::palette::kit(p)), p.diff_add, p.diff_del)
 }
 
-
 /// The highlighter's name for `fd`'s language, from its file name as Desktop's diffs pick it.
-fn language(fd: &FileDiff) -> Option<String> {
-    rune_kit::syntax::lang_for_path(fd.path()).map(str::to_owned)
+fn language(fd: &FileDiff) -> Option<&'static str> {
+    rune_kit::syntax::lang_for_path(fd.path())
 }
 
 /// One side of a hunk coloured as a whole: its highlights over the side's lines joined by `\n`.
@@ -188,55 +175,6 @@ impl Side {
             .take_while(|(r, _)| r.start < range.end)
             .map(|(r, paint)| (r.start.max(range.start) - range.start..r.end.min(range.end) - range.start, *paint))
             .collect()
-    }
-}
-
-/// A hunk's two sides, each coloured once, and where each line starts in its side.
-struct HunkPaint {
-    old: Side,
-    new: Side,
-    at: Vec<usize>,
-}
-
-impl HunkPaint {
-    fn new(h: &Hunk, lang: Option<&str>) -> Self {
-        let (mut old, mut new) = (String::new(), String::new());
-        let mut at = Vec::with_capacity(h.lines.len());
-        for l in &h.lines {
-            let side = if l.kind == LineKind::Removed { &mut old } else { &mut new };
-            at.push(side.len());
-            side.push_str(&l.text);
-            side.push('\n');
-            if l.kind == LineKind::Context {
-                old.push_str(&l.text);
-                old.push('\n');
-            }
-        }
-        let paint = |code: &str| Side(rune_kit::syntax::Highlighter::builtin().highlight(lang, code));
-        HunkPaint { old: paint(&old), new: paint(&new), at }
-    }
-
-    /// Each of `h`'s lines' colours, from its own start, as [`Side::within`] cuts them: each
-    /// colour found once among the lines its side shows, not once per line.
-    fn by_line(&self, h: &Hunk) -> Vec<Vec<Highlight>> {
-        let mut out = vec![Vec::new(); h.lines.len()];
-        // The old side shows the removed lines; the new one the rest.
-        for (side, removed) in [(&self.old, true), (&self.new, false)] {
-            let lines: Vec<usize> = (0..h.lines.len()).filter(|&li| (h.lines[li].kind == LineKind::Removed) == removed).collect();
-            for (r, paint) in side.0.iter() {
-                let first = lines.partition_point(|&li| self.at[li] + h.lines[li].text.len() <= r.start);
-                for &li in &lines[first..] {
-                    let (at, end) = (self.at[li], self.at[li] + h.lines[li].text.len());
-                    if at >= r.end && at > r.start {
-                        break;
-                    }
-                    if r.end > at && r.start < end {
-                        out[li].push((r.start.max(at) - at..r.end.min(end) - at, *paint));
-                    }
-                }
-            }
-        }
-        out
     }
 }
 
