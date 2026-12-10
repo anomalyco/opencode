@@ -29,7 +29,7 @@ impl ServerKey {
 
     /// A contributed server's key, `<plugin>:<id>`.
     pub fn plugin(plugin: &str, id: &str) -> ServerKey {
-        ServerKey::new(format!("{plugin}:{id}"))
+        ServerKey(Arc::from([plugin, ":", id].concat()))
     }
 
     pub fn is_sidecar(&self) -> bool {
@@ -107,7 +107,12 @@ pub fn session_route_key(dir: Option<&str>, session_id: Option<&str>) -> String 
 /// `SessionStateKey.from(scope, route)` (`scope.ts:39-45`): `<scope>\0<route>`, the key a
 /// session's side tabs and scroll keep in the global layout.
 pub fn session_state_key(scope: &ServerScope, route: &str) -> String {
-    format!("{}{SCOPE_SEPARATOR}{route}", scope.as_str())
+    let scope = scope.as_str();
+    let mut key = String::with_capacity(scope.len() + SCOPE_SEPARATOR.len_utf8() + route.len());
+    key.push_str(scope);
+    key.push(SCOPE_SEPARATOR);
+    key.push_str(route);
+    key
 }
 
 /// A tab's identity across every server a window shows (`tabKey`, `tabs.tsx:70-71`).
@@ -157,7 +162,11 @@ impl TabKey {
 
 impl fmt::Display for TabKey {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(&self.encode())
+        // Writes `encode`'s parts straight into the formatter instead of a whole-key `String`.
+        match self {
+            TabKey::Draft(id) => write!(f, "draft:{id}"),
+            TabKey::Session { server, session_id } => write!(f, "{server}\n{}", session_href(server, session_id)),
+        }
     }
 }
 
@@ -237,8 +246,11 @@ pub fn normalize_server_url(input: &str) -> Option<String> {
     if trimmed.is_empty() {
         return None;
     }
-    let with_scheme = if trimmed.starts_with("http://") || trimmed.starts_with("https://") { trimmed.to_owned() } else { format!("http://{trimmed}") };
-    Some(with_scheme.trim_end_matches('/').to_owned())
+    let mut url = if trimmed.starts_with("http://") || trimmed.starts_with("https://") { trimmed.to_owned() } else { ["http://", trimmed].concat() };
+    // Drops the trailing `/`s in place instead of copying the trimmed slice a second time.
+    let keep = url.trim_end_matches('/').len();
+    url.truncate(keep);
+    Some(url)
 }
 
 const B64: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
@@ -284,6 +296,9 @@ pub fn base64_url_decode(input: &str) -> Option<Vec<u8>> {
 
 /// `decodeURIComponent`, keeping a malformed escape as written.
 fn decode_component(s: &str) -> String {
+    if !s.contains('%') {
+        return s.to_owned();
+    }
     let b = s.as_bytes();
     let mut out = Vec::with_capacity(b.len());
     let mut i = 0;

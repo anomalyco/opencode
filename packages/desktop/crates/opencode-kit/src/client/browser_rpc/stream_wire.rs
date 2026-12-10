@@ -116,23 +116,37 @@ fn valid_host(host: &str) -> bool {
             .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b':' | b'%' | b'-'))
 }
 
+/// `Invalid {what}: {value}.`, built off the hot encode/decode path.
+#[cold]
+#[inline(never)]
+fn invalid_value(what: &'static str, value: u32) -> WireProtocolError {
+    WireProtocolError(format!("Invalid {what}: {value}."))
+}
+
+/// `Invalid {kind} payload length: {length}.`, built off the hot decode path.
+#[cold]
+#[inline(never)]
+fn invalid_length(kind: &'static str, length: usize) -> WireProtocolError {
+    WireProtocolError(format!("Invalid {kind} payload length: {length}."))
+}
+
 fn assert_stream_id(id: u32) -> Result<(), WireProtocolError> {
     if id == 0 {
-        return Err(WireProtocolError(format!("Invalid streamID: {id}.")));
+        return Err(invalid_value("streamID", id));
     }
     Ok(())
 }
 
 fn assert_port(port: u16) -> Result<(), WireProtocolError> {
     if port == 0 {
-        return Err(WireProtocolError(format!("Invalid port: {port}.")));
+        return Err(invalid_value("port", u32::from(port)));
     }
     Ok(())
 }
 
 fn assert_window(bytes: u32) -> Result<(), WireProtocolError> {
     if bytes == 0 || bytes > MAX_STREAM_WINDOW_BYTES {
-        return Err(WireProtocolError(format!("Invalid window/credit size: {bytes}.")));
+        return Err(invalid_value("window/credit size", bytes));
     }
     Ok(())
 }
@@ -255,7 +269,7 @@ pub fn decode_frame(raw: &[u8]) -> Result<Frame, WireProtocolError> {
         0x01 => {
             assert_stream_id(stream_id)?;
             if !(7..=6 + MAX_HOST_BYTES).contains(&length) {
-                return Err(WireProtocolError(format!("Invalid OPEN payload length: {length}.")));
+                return Err(invalid_length("OPEN", length));
             }
             let port = u16::from_be_bytes([payload[0], payload[1]]);
             assert_port(port)?;
@@ -270,7 +284,7 @@ pub fn decode_frame(raw: &[u8]) -> Result<Frame, WireProtocolError> {
         0x02 => {
             assert_stream_id(stream_id)?;
             if length != 4 {
-                return Err(WireProtocolError(format!("Invalid OPENED payload length: {length}.")));
+                return Err(invalid_length("OPENED", length));
             }
             let initial_window = u32::from_be_bytes([payload[0], payload[1], payload[2], payload[3]]);
             assert_window(initial_window)?;
@@ -286,9 +300,7 @@ pub fn decode_frame(raw: &[u8]) -> Result<Frame, WireProtocolError> {
         0x04 => {
             assert_stream_id(stream_id)?;
             if length != 4 {
-                return Err(WireProtocolError(format!(
-                    "Invalid WINDOW_UPDATE payload length: {length}."
-                )));
+                return Err(invalid_length("WINDOW_UPDATE", length));
             }
             let delta = u32::from_be_bytes([payload[0], payload[1], payload[2], payload[3]]);
             assert_window(delta)?;
@@ -297,14 +309,14 @@ pub fn decode_frame(raw: &[u8]) -> Result<Frame, WireProtocolError> {
         0x05 => {
             assert_stream_id(stream_id)?;
             if length != 0 {
-                return Err(WireProtocolError(format!("Invalid FIN payload length: {length}.")));
+                return Err(invalid_length("FIN", length));
             }
             Ok(Frame::Fin { stream_id })
         }
         0x06 => {
             assert_stream_id(stream_id)?;
             if !(2..=2 + MAX_REASON_BYTES).contains(&length) {
-                return Err(WireProtocolError(format!("Invalid RESET payload length: {length}.")));
+                return Err(invalid_length("RESET", length));
             }
             let code = ResetCode::from_u16(u16::from_be_bytes([payload[0], payload[1]]));
             let reason = if length > 2 { decode_utf8(&payload[2..])? } else { String::new() };
@@ -315,7 +327,7 @@ pub fn decode_frame(raw: &[u8]) -> Result<Frame, WireProtocolError> {
                 return Err(WireProtocolError("PING/PONG must use streamID 0.".into()));
             }
             if length != 8 {
-                return Err(WireProtocolError(format!("Invalid PING/PONG payload length: {length}.")));
+                return Err(invalid_length("PING/PONG", length));
             }
             let mut token = [0u8; 8];
             token.copy_from_slice(payload);
@@ -330,7 +342,7 @@ pub fn decode_frame(raw: &[u8]) -> Result<Frame, WireProtocolError> {
                 return Err(WireProtocolError("GOAWAY must use streamID 0.".into()));
             }
             if !(2..=2 + MAX_REASON_BYTES).contains(&length) {
-                return Err(WireProtocolError(format!("Invalid GOAWAY payload length: {length}.")));
+                return Err(invalid_length("GOAWAY", length));
             }
             let code = ResetCode::from_u16(u16::from_be_bytes([payload[0], payload[1]]));
             let reason = if length > 2 { decode_utf8(&payload[2..])? } else { String::new() };

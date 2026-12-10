@@ -82,7 +82,9 @@ pub fn console_mcps(entries: &[Value], active: Option<&[Value]>) -> Vec<ConsoleM
     }
 
     let mut items: Vec<(String, GatewaySource)> = offered.into_iter().collect();
-    items.sort_by(|(a, _), (b, _)| rune_text::compare_names(a, b));
+    // Names are unique map keys; the byte-order tie-break keeps names `compare_names` ranks equal
+    // in one order every run (`HashMap` iteration order is random).
+    items.sort_unstable_by(|(a, _), (b, _)| rune_text::compare_names(a, b).then_with(|| a.cmp(b)));
     items
         .into_iter()
         .map(|(name, source)| {
@@ -122,10 +124,12 @@ pub fn console_mcp_links(item: &ConsoleMcp) -> ConsoleMcpLinks {
             connect: item.server.clone(),
         };
     };
-    let root = format!("{}/{}/extensions", item.server, encode_component(workspace));
+    let root = [item.server.as_str(), "/", encode_component(workspace).as_str(), "/extensions"].concat();
+    // Encodes the slug once for both links.
+    let slug = encode_component(&item.slug);
     ConsoleMcpLinks {
-        manage: format!("{root}/mcp/{}", encode_component(&item.slug)),
-        connect: format!("{root}?connect={}", encode_component(&item.slug)),
+        manage: [root.as_str(), "/mcp/", slug.as_str()].concat(),
+        connect: [root.as_str(), "?connect=", slug.as_str()].concat(),
     }
 }
 
@@ -199,7 +203,7 @@ fn parse_gateway_url(raw: &str) -> Option<(String, String)> {
     if slug.is_empty() || slug.contains('/') {
         return None;
     }
-    Some((format!("{scheme}://{authority}{prefix}"), slug.to_owned()))
+    Some(([scheme, "://", authority, prefix].concat(), slug.to_owned()))
 }
 
 /// Decodes Console's `Authorization: Bearer ocgw_<base64url claims>.<signature>` workspace (`w`).

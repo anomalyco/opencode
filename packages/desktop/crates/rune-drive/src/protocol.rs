@@ -191,8 +191,9 @@ pub(crate) fn handshake(params: &Value, version: &str) -> Result<Value, String> 
     if client["name"].as_str().is_none_or(str::is_empty) || client["version"].as_str().is_none_or(str::is_empty) {
         return Err("simulation.handshake: params.client: expected a non-empty name and version".into());
     }
-    let versions: Vec<u64> = params["offeredVersions"].as_array().map(|v| v.iter().filter_map(Value::as_u64).collect()).unwrap_or_default();
-    let offered = params["offeredVersions"].as_array().map_or(0, Vec::len);
+    let offered_versions = params["offeredVersions"].as_array();
+    let versions: Vec<u64> = offered_versions.map(|v| v.iter().filter_map(Value::as_u64).collect()).unwrap_or_default();
+    let offered = offered_versions.map_or(0, Vec::len);
     if versions.is_empty() || versions.len() != offered || versions.contains(&0) || (1..versions.len()).any(|i| versions[..i].contains(&versions[i])) {
         return Err("simulation.handshake: params.offeredVersions: expected unique positive integers".into());
     }
@@ -202,8 +203,11 @@ pub(crate) fn handshake(params: &Value, version: &str) -> Result<Value, String> 
     if !versions.contains(&1) {
         return Err("No mutually supported simulation protocol version".into());
     }
-    let required: Vec<&str> = params["requiredCapabilities"].as_array().map(|v| v.iter().filter_map(Value::as_str).collect()).unwrap_or_default();
-    let missing: Vec<&str> = required.into_iter().filter(|c| !CAPABILITIES.contains(c)).collect();
+    // One pass over the required capabilities, collecting only the missing ones.
+    let missing: Vec<&str> = params["requiredCapabilities"]
+        .as_array()
+        .map(|v| v.iter().filter_map(Value::as_str).filter(|c| !CAPABILITIES.contains(c)).collect())
+        .unwrap_or_default();
     if !missing.is_empty() {
         return Err(format!("Simulation endpoint is missing required capabilities: {}", missing.join(", ")));
     }

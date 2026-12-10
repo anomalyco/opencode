@@ -125,7 +125,9 @@ pub fn endpoint(setting: &str) -> Option<SocketAddr> {
     let v = setting.trim();
     if v == "1" { return MOTEL.parse().ok(); }
     let rest = v.strip_prefix("http://").unwrap_or(v);
-    let host = rest.split('/').next()?.replace("localhost", "127.0.0.1");
+    let host = rest.split('/').next()?;
+    // Copies the host only when it names `localhost`.
+    let host: std::borrow::Cow<'_, str> = if host.contains("localhost") { host.replace("localhost", "127.0.0.1").into() } else { host.into() };
     host.parse::<SocketAddr>().ok().filter(|a| a.ip().is_loopback())
 }
 
@@ -142,9 +144,13 @@ pub fn start(service: &'static str, version: &'static str, to: Option<SocketAddr
 /// print it: `hostname`, a console program started from the app, opened a console window (on
 /// Windows Terminal's desktop, when it is the default terminal) on every launch that sent a span.
 fn host_name() -> Option<String> {
-    let host = system_host_name()?;
-    let host = host.trim();
-    (!host.is_empty()).then(|| host.to_owned())
+    let mut host = system_host_name()?;
+    // Reuses the system's `String` unless trimming changed it.
+    let trimmed = host.trim();
+    if trimmed.len() != host.len() {
+        host = trimmed.to_owned();
+    }
+    (!host.is_empty()).then_some(host)
 }
 
 #[cfg(windows)]
@@ -169,7 +175,7 @@ fn system_host_name() -> Option<String> {
         return None;
     }
     let end = name.iter().position(|&b| b == 0).unwrap_or(name.len());
-    String::from_utf8(name[..end].to_vec()).ok()
+    std::str::from_utf8(&name[..end]).ok().map(str::to_owned)
 }
 
 #[cfg(not(any(windows, unix)))]

@@ -201,7 +201,17 @@ fn file_link(code: &str) -> (String, Option<(u32, u32)>) {
             p => out.push(p),
         }
     }
-    (format!("{prefix}{}", out.join("/")), lines)
+    // Builds `prefix` + the `/`-joined parts in one exact-size buffer (no `join` temporary).
+    let len = prefix.len() + out.iter().map(|p| p.len()).sum::<usize>() + out.len().saturating_sub(1);
+    let mut joined = String::with_capacity(len);
+    joined.push_str(prefix);
+    for (i, part) in out.iter().enumerate() {
+        if i > 0 {
+            joined.push('/');
+        }
+        joined.push_str(part);
+    }
+    (joined, lines)
 }
 
 fn is_absolute_link(path: &str) -> bool {
@@ -297,12 +307,13 @@ fn resolve_reply_path(srv: &Server, dir: &str, home: &str, code: &str) -> Option
         return machine_file_exists(srv, machine).then_some(ReplyMatch::Exact { outside: true });
     }
     let (path, _) = file_link(code);
-    let home_norm = home.replace('\\', "/");
+    // `home` is normalized only when the path starts with `~` (`replace` keeps it empty iff `home` is).
     let expanded = path
         .strip_prefix("~/")
         .or((path == "~").then_some(""))
-        .filter(|_| !home_norm.is_empty())
+        .filter(|_| !home.is_empty())
         .map(|rest| {
+            let home_norm = home.replace('\\', "/");
             let base = home_norm.trim_end_matches('/');
             if rest.is_empty() { base.to_owned() } else { format!("{base}/{rest}") }
         });
@@ -335,7 +346,8 @@ fn candidates(src: &str) -> Vec<String> {
     let mut out: Vec<String> = Vec::new();
     let mut fenced = false;
     for line in src.lines() {
-        if line.trim_start().starts_with("```") || line.trim_start().starts_with("~~~") {
+        let lead = line.trim_start();
+        if lead.starts_with("```") || lead.starts_with("~~~") {
             fenced = !fenced;
             continue;
         }

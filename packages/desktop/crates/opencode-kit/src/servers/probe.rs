@@ -27,33 +27,34 @@ impl HttpBase {
     /// `endpointCredentials` (`runtime/server/machine.ts:92-94`): `<url>\n<password>`, what a
     /// probe answered for and what a controller is bound to.
     pub fn credentials(&self) -> String {
-        format!("{}\n{}", self.url, self.password.as_deref().unwrap_or(""))
+        [self.url.as_str(), "\n", self.password.as_deref().unwrap_or("")].concat()
     }
 }
 
 /// `loopbackOrigin` (`registry.tsx:41-48`): `<scheme>//127.0.0.1:<port>` for a loopback address.
 pub fn loopback_origin(url: &str) -> Option<String> {
     let (scheme, rest) = url.trim().split_once("://")?;
-    let scheme = scheme.to_ascii_lowercase();
-    if scheme != "http" && scheme != "https" {
+    // ASCII case-insensitive compares on borrowed slices: no lowercased scheme or host copies.
+    let scheme = if scheme.eq_ignore_ascii_case("https") {
+        "https"
+    } else if scheme.eq_ignore_ascii_case("http") {
+        "http"
+    } else {
         return None;
-    }
+    };
     let authority = rest.split(['/', '?', '#']).next()?;
     let authority = authority.rsplit_once('@').map_or(authority, |(_, a)| a);
-    let (host, port) = match authority.strip_prefix('[') {
+    let loopback = match authority.strip_prefix('[') {
         Some(v6) => {
             let (host, after) = v6.split_once(']')?;
-            (format!("[{host}]"), after.strip_prefix(':').unwrap_or(""))
+            host.eq_ignore_ascii_case("::1").then(|| after.strip_prefix(':').unwrap_or(""))
         }
-        None => match authority.rsplit_once(':') {
-            Some((h, p)) => (h.to_owned(), p),
-            None => (authority.to_owned(), ""),
-        },
+        None => {
+            let (host, port) = authority.rsplit_once(':').unwrap_or((authority, ""));
+            (host.eq_ignore_ascii_case("localhost") || host == "127.0.0.1" || host.eq_ignore_ascii_case("[::1]")).then_some(port)
+        }
     };
-    let host = host.to_ascii_lowercase();
-    if host != "localhost" && host != "127.0.0.1" && host != "[::1]" {
-        return None;
-    }
+    let port = loopback?;
     let default = if scheme == "https" { "443" } else { "80" };
     let port = if port.is_empty() || port == default { default } else { port };
     Some(format!("{scheme}://127.0.0.1:{port}"))

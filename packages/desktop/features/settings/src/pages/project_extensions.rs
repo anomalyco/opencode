@@ -159,7 +159,8 @@ pub fn view<H: SettingsHost + 'static>(s: &H, p: &Pal, x: &Project) -> El {
     let body = match st.tab {
         Tab::Mcps => {
             let shared = names(s.mcp_servers("").unwrap_or_default().iter().map(|m| m.name.clone()).collect());
-            let own = names(s.mcp_servers(&x.directory).unwrap_or_default().iter().map(|m| m.name.clone()).filter(|n| !shared.contains(n)).collect());
+            // `shared` is sorted and deduplicated by `names`, so membership is a binary search.
+            let own = names(s.mcp_servers(&x.directory).unwrap_or_default().iter().filter(|m| shared.binary_search(&m.name).is_err()).map(|m| m.name.clone()).collect());
             let make_rows = |list: &[String], key: &str| catalog(p, key, list.iter().map(|name| mcp_row::<H>(s, p, &x.directory, &st.sources, key, name)).collect());
             section_with::<H>(s, p, "mcps", manage(p), own.is_empty(), None, split("mcps", &own, &shared, make_rows), st.sources.failed())
         }
@@ -228,7 +229,8 @@ fn split<T>(kind: &str, own: &[T], shared: &[T], make_rows: impl Fn(&[T], &str) 
 }
 
 fn names(mut v: Vec<String>) -> Vec<String> {
-    v.sort();
+    // Equal `String`s are indistinguishable, so an unstable sort gives the same result.
+    v.sort_unstable();
     v.dedup();
     v
 }

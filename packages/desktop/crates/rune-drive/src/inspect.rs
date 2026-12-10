@@ -128,13 +128,21 @@ fn ids(elements: &[ElementInfo], named: &[&ElementInfo]) -> Vec<String> {
     preferred
         .into_iter()
         .map(|id| {
-            let mut unique = id.clone();
+            // Checks before inserting, so a free id is cloned once (not twice) and a clash
+            // allocates only the suffixed candidates it tries.
+            if !taken.contains(id.as_str()) {
+                taken.insert(id.clone());
+                return id;
+            }
             let mut n = 2;
-            while !taken.insert(unique.clone()) {
-                unique = format!("{id}#{n}");
+            loop {
+                let unique = format!("{id}#{n}");
+                if !taken.contains(unique.as_str()) {
+                    taken.insert(unique.clone());
+                    return unique;
+                }
                 n += 1;
             }
-            unique
         })
         .collect()
 }

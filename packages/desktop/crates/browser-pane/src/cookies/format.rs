@@ -20,14 +20,22 @@ pub fn chromium_time(micros: i64) -> Option<f64> {
 /// Returns the request URL a cookie binds to (IPv6 bracketed, leading dot stripped).
 pub fn cookie_url(host: &str, path: &str, secure: bool) -> String {
     let bare = host.trim_start_matches('.');
-    let bracketed = if bare.contains(':') && !bare.starts_with('[') {
-        format!("[{bare}]")
-    } else {
-        bare.to_owned()
-    };
+    let bracket = bare.contains(':') && !bare.starts_with('[');
     let scheme = if secure { "https" } else { "http" };
     let norm_path = if path.starts_with('/') { path } else { "/" };
-    format!("{scheme}://{bracketed}{norm_path}")
+    // One exact-size buffer instead of a bracketed host copy plus the final `format!`.
+    let mut url = String::with_capacity(scheme.len() + 3 + bare.len() + 2 * usize::from(bracket) + norm_path.len());
+    url.push_str(scheme);
+    url.push_str("://");
+    if bracket {
+        url.push('[');
+    }
+    url.push_str(bare);
+    if bracket {
+        url.push(']');
+    }
+    url.push_str(norm_path);
+    url
 }
 
 /// A cookie host a browser would store: a plain hostname (letters, digits, `-`, `_`, dot-separated
@@ -174,7 +182,7 @@ fn from_json(c: JsonCookie) -> WireCookie {
     let bare = c.domain.trim_start_matches('.');
     let host = match c.host_only {
         Some(true) => bare.to_owned(),
-        Some(false) => format!(".{bare}"),
+        Some(false) => [".", bare].concat(),
         None => c.domain,
     };
     let seconds = c
@@ -222,20 +230,18 @@ fn netscape_row(line: &str) -> NetscapeLine {
     if body.trim().is_empty() || body.starts_with('#') {
         return NetscapeLine::Skip;
     }
-    let fields: Vec<&str> = body.split('\t').collect();
-    if fields.len() < 7 {
+    // The seventh field is the rest of the line, tabs and all (the value), so `splitn` yields it
+    // whole with no `Vec` of fields and no re-`join`.
+    let mut fields = body.splitn(7, '\t');
+    let (Some(domain), Some(subdomains), Some(path), Some(secure), Some(expiry), Some(name), Some(value)) =
+        (fields.next(), fields.next(), fields.next(), fields.next(), fields.next(), fields.next(), fields.next())
+    else {
         return NetscapeLine::Invalid;
-    }
-    let domain = fields[0];
-    let subdomains = fields[1];
-    let path = fields[2];
-    let secure = fields[3];
-    let expiry = fields[4];
-    let name = fields[5];
-    let value = fields[6..].join("\t");
+    };
+    let value = value.to_owned();
     let bare = domain.trim_start_matches('.');
     let host = if subdomains == "TRUE" {
-        format!(".{bare}")
+        [".", bare].concat()
     } else {
         bare.to_owned()
     };

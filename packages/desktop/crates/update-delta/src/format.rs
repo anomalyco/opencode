@@ -120,11 +120,15 @@ pub fn safe_name(name: &str) -> bool {
     {
         return false;
     }
-    let stem = name.split('.').next().unwrap_or(name).trim_end_matches(' ').to_ascii_uppercase();
-    if matches!(stem.as_str(), "CON" | "PRN" | "AUX" | "NUL" | "CONIN$" | "CONOUT$") {
+    // ASCII case-insensitive compares on the borrowed stem: no uppercased copy per path segment.
+    let stem = name.split('.').next().unwrap_or(name).trim_end_matches(' ');
+    if ["CON", "PRN", "AUX", "NUL", "CONIN$", "CONOUT$"].iter().any(|r| stem.eq_ignore_ascii_case(r)) {
         return false;
     }
-    let port = stem.strip_prefix("COM").or_else(|| stem.strip_prefix("LPT"));
+    let port = stem
+        .get(..3)
+        .filter(|p| p.eq_ignore_ascii_case("COM") || p.eq_ignore_ascii_case("LPT"))
+        .map(|_| &stem[3..]);
     !port.is_some_and(|n| matches!(n.as_bytes(), [b'0'..=b'9']) || matches!(n, "¹" | "²" | "³"))
 }
 
@@ -194,7 +198,8 @@ fn resolve_symlink_within_root(
             }
             _ => {
                 base_segments.push(seg);
-                let joined_ci = base_segments.join("/").to_ascii_lowercase();
+                let mut joined_ci = base_segments.join("/");
+                joined_ci.make_ascii_lowercase();
                 if let Some(next_target) = symlinks_ci.get(&joined_ci) {
                     hops += 1;
                     if hops > MAX_SYMLINK_HOPS {
