@@ -22,6 +22,8 @@ import { Project } from "@opencode/core/project"
 import { ProjectTable } from "@opencode/core/project/sql"
 import { Provider } from "@opencode/core/provider"
 import { AbsolutePath, RelativePath } from "@opencode/core/schema"
+import { Automation } from "@opencode/schema/automation"
+import { AutomationTable } from "@opencode/core/automation/sql"
 import { Session } from "@opencode/core/session"
 import { SessionMessage } from "@opencode/core/session/message"
 import { SessionProjector } from "@opencode/core/session/projector"
@@ -256,6 +258,24 @@ describe("Session.create", () => {
           .get()
           .pipe(Effect.orDie)
         if (!before) return yield* Effect.die(new Error("created session not found"))
+        const automation = (id: string, projectID: Project.ID, directory: string) => ({
+          id: Automation.ID.make(id),
+          project_id: projectID,
+          session_id: created.id,
+          directory,
+          name: id,
+          trigger: { type: "at" as const, at: "2030-01-01T00:00:00Z" },
+          tz: "UTC",
+          action: { type: "prompt" as const, prompt: "Run", to: { session: created.id } },
+        })
+        yield* db
+          .insert(AutomationTable)
+          .values([
+            automation("aut_root", created.projectID, directory),
+            automation("aut_nested", child.projectID, nested.directory),
+          ])
+          .run()
+          .pipe(Effect.orDie)
 
         yield* Effect.promise(() => initGit(directory))
         const unborn = yield* projects.resolve(ref.directory)
@@ -318,6 +338,17 @@ describe("Session.create", () => {
           location: nested,
           subpath: RelativePath.make("packages/app"),
         })
+        expect(
+          yield* db
+            .select({ id: AutomationTable.id, projectID: AutomationTable.project_id })
+            .from(AutomationTable)
+            .orderBy(asc(AutomationTable.id))
+            .all()
+            .pipe(Effect.orDie),
+        ).toEqual([
+          { id: Automation.ID.make("aut_nested"), projectID: project.id },
+          { id: Automation.ID.make("aut_root"), projectID: project.id },
+        ])
         // Adoption is a project-domain fact; the session log records nothing new.
         expect(log.map((event) => event.type)).toEqual([
           "session.created",
