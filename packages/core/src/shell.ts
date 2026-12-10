@@ -85,6 +85,9 @@ type CreateInput = Shell.CreateInput & {
   retain?: boolean
   // Where the working directory lives, and so where the command runs. The Location's own environment when unset.
   environment?: Environment.Interface
+  // Caller variables applied over the base environment and default `TERM=xterm-256color`, before `shell`
+  // `create.before` hooks run (so hooks can change or delete any of them).
+  env?: Readonly<Record<string, string>>
 }
 
 // What a server needs to take a daemon-run command back after a restart, kept in the daemon's metadata.
@@ -973,7 +976,7 @@ const layer = () =>
           cwd: input.cwd ?? cwdBase,
           timeout: input.timeout ?? 0,
           shell: target.shell ?? input.shell ?? (yield* shell.resolve({ priority: "config" })),
-          env: { ...baseEnv, TERM: "xterm-256color", OPENCODE_TERMINAL: "1" },
+          env: { ...baseEnv, TERM: "xterm-256color", ...input.env, OPENCODE_TERMINAL: "1" },
         }
         yield* hooks.trigger("shell", "create.before", invocation)
         if (before) yield* before(invocation)
