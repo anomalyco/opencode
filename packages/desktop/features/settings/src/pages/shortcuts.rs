@@ -18,9 +18,23 @@ use crate::change_settings;
 use crate::host::SettingsHost;
 
 const TITLE: TextStyle = TextStyle::new(13.0, 440.0).lh(16.0).tracking(-0.04);
+const DESC: TextStyle = TextStyle::new(13.0, 440.0).lh(18.0).tracking(-0.04);
 const KEYS: TextStyle = TextStyle::new(13.0, 530.0).lh(16.0).tracking(-0.04);
 const KEYS_BUTTON: TextStyle = KEYS.features("\"tnum\"");
 const UNASSIGNED: TextStyle = TITLE.features("\"tnum\"");
+
+/// Reserved capture id for the single-chord terminal leader key (`Settings::terminal_leader_key`).
+pub const LEADER_KEY_ID: &str = "terminal.leaderKey";
+
+/// Whether `chord` carries a shortcut modifier suitable for a terminal leader prefix.
+/// Disallows bare and Shift-only keys so normal terminal typing can never be locked out.
+fn has_leader_modifier(chord: Chord) -> bool {
+    chord.has(ChordMod::Primary)
+        || chord.has(ChordMod::Ctrl)
+        || chord.has(ChordMod::Alt)
+        || chord.has(ChordMod::Super)
+        || chord.has(ChordMod::Hyper)
+}
 
 #[derive(Default)]
 pub struct State {
@@ -120,6 +134,13 @@ impl Capture {
                 Vec::new()
             }
             (Event::Stroke { chord, taken }, Some(id)) => {
+                if id == LEADER_KEY_ID {
+                    if !has_leader_modifier(chord) {
+                        return Vec::new();
+                    }
+                    *self = Self::Idle;
+                    return vec![Effect::Bind { id, spec: chord.to_string() }];
+                }
                 let mut strokes = self.prefix().to_vec();
                 strokes.push(chord);
                 // A clashing key keeps recording, so the next press tries again.
@@ -246,7 +267,7 @@ pub fn view<H: SettingsHost + 'static>(s: &H, p: &Pal) -> El {
     let st = &s.settings_pages().shortcuts;
     let query = st.filter.text.trim().to_owned();
     let list = entries(s);
-    let changed = !s.settings().keybinds.is_empty();
+    let changed = !s.settings().keybinds.is_empty() || s.settings().terminal_leader_key.is_some();
     let reset = ghost_button::<H>(p, "settings-shortcuts-reset", t!("settings.shortcuts.reset.button"), None, false, changed, reset_button_pressed);
     let head = col()
         .w_full()
@@ -255,6 +276,10 @@ pub fn view<H: SettingsHost + 'static>(s: &H, p: &Pal) -> El {
         .child(filter_field::<H>(p, "settings-shortcuts-search", t!("settings.shortcuts.search.placeholder"), &st.filter, |st| &mut st.shortcuts.filter));
     let mut body = col().key("settings-shortcuts").w_full().gap(32.0);
     let mut any = false;
+    if let Some(leader_card) = leader_section::<H>(s, p, &query) {
+        any = true;
+        body = body.child(leader_card);
+    }
     for section in Section::ALL {
         let mut rows: Vec<&Entry> = list
             .iter()
@@ -380,8 +405,102 @@ fn controls<H: SettingsHost + 'static>(s: &H, p: &Pal, e: &Entry) -> El {
     row().gap(4.0).center_y().child(row().gap(4.0).center_y().children(unbind).child(button)).children(add)
 }
 
+fn leader_section<H: SettingsHost + 'static>(s: &H, p: &Pal, query: &str) -> Option<El> {
+    let title = t!("rune.settings.shortcuts.leader.title");
+    let description = t!("rune.settings.shortcuts.leader.description");
+    let off = t!("rune.settings.shortcuts.leader.off");
+    let chord = s.settings().terminal_leader_key();
+    let keys = chord.map(|c| label(&[c])).unwrap_or_default();
+    if !query.is_empty() {
+        let matched = opencode_search::model_search::score(query, &[title]).is_some()
+            || opencode_search::model_search::score(query, &[description]).is_some()
+            || opencode_search::model_search::score(query, &["leader terminal prefix"]).is_some()
+            || (!keys.is_empty() && opencode_search::model_search::score(query, &[&keys]).is_some())
+            || (keys.is_empty() && opencode_search::model_search::score(query, &[off]).is_some());
+        if !matched {
+            return None;
+        }
+    }
+    let info = col()
+        .gap(4.0)
+        .grow(1.0)
+        .shrink()
+        .min_w(0.0)
+        .child(text(title.to_owned()).font(KEYS).color(p.text).wrap())
+        .child(text(description.to_owned()).font(DESC).color(p.muted).wrap());
+    let r = row()
+        .key("setting-terminal-leader-key")
+        .w_full()
+        .gap(16.0)
+        .center_y()
+        .child(info)
+        .child(leader_controls(s, p, title, chord, &keys));
+    let card = col()
+        .key("settings-shortcuts-terminal-leader")
+        .w_full()
+        .padding(20.0)
+        .radius(6.0)
+        .fill(p.layer1)
+        .box_shadow(Pal::ring_in(p.border_muted))
+        .child(super::revealable(s, p, "terminal-leader-key", 20.0, r));
+    Some(super::section(p, "settings-shortcuts-section-leader", None, card))
+}
+
+fn leader_controls<H: SettingsHost + 'static>(s: &H, p: &Pal, title: &str, chord: Option<Chord>, keys: &str) -> El {
+    use opencode_ui::keycap::{self, Size as KeycapSize, Tone as KeycapTone};
+    let recording = s.settings_pages().shortcuts.capture.recording() == Some(LEADER_KEY_ID);
+    let (a11y_words, content, compact_pad) = if recording {
+        let w = t!("settings.shortcuts.pressKeys").to_owned();
+        (w.clone(), text(w).font(KEYS_BUTTON).color(p.text), false)
+    } else if let Some(c) = chord {
+        let caps = sequence::caps(&[c]);
+        (keys.to_owned(), keycap::chord(p, &caps, KeycapSize::Md, KeycapTone::Row), true)
+    } else {
+        let w = t!("rune.settings.shortcuts.leader.off").to_owned();
+        (w.clone(), text(w).font(UNASSIGNED).color(p.muted), false)
+    };
+    let button = row()
+        .key("shortcut-button-terminal-leader-key")
+        .role("button")
+        .label(format!("{title}: {a11y_words}"))
+        .expanded(recording)
+        .h(26.0)
+        .px(if compact_pad { 4.0 } else { 9.0 })
+        .center_y()
+        .radius(6.0)
+        .focus_default(p)
+        .fill(if recording { p.pressed } else { rune::Color::TRANSPARENT })
+        .hover(if recording { p.pressed } else { p.hover })
+        .press(p.pressed)
+        .on_press(|s: &mut H, tx: &mut Tx| start_capture(s, Event::Toggled(LEADER_KEY_ID.into()), tx))
+        .child(content);
+    let clear = (recording && chord.is_some()).then(|| {
+        row()
+            .key("shortcut-clear-terminal-leader-key")
+            .role("button")
+            .label_static(t!("rune.settings.shortcuts.leader.clear"))
+            .h(24.0)
+            .px(9.0)
+            .center_y()
+            .radius(4.0)
+            .focus_default(p)
+            .hover(p.danger_bg)
+            .press(p.pressed)
+            .on_press(|s: &mut H, tx: &mut Tx| unbind_shortcut(s, LEADER_KEY_ID, tx))
+            .child(text(t!("rune.settings.shortcuts.leader.clear")).font(KEYS).color(p.danger))
+    });
+    row().gap(4.0).center_y().children(clear).child(button)
+}
+
 /// Saves `spec` as command `id`'s keys and puts it to work.
 pub fn bind(s: &mut dyn SettingsHost, id: &str, spec: &str) {
+    if id == LEADER_KEY_ID {
+        let next = (!spec.is_empty() && !spec.eq_ignore_ascii_case("none")).then(|| spec.to_owned());
+        change_settings(s, |x| {
+            x.terminal_leader_key = next;
+        });
+        return;
+    }
     let (id, spec) = (id.to_owned(), spec.to_owned());
     change_settings(s, |x| {
         x.keybinds.insert(id, spec);
@@ -391,7 +510,10 @@ pub fn bind(s: &mut dyn SettingsHost, id: &str, spec: &str) {
 
 pub fn reset(s: &mut dyn SettingsHost) {
     s.settings_pages_mut().shortcuts.capture = Capture::Idle;
-    change_settings(s, |x| x.keybinds.clear());
+    change_settings(s, |x| {
+        x.keybinds.clear();
+        x.terminal_leader_key = None;
+    });
     overrides::apply(&s.settings().keybinds);
     s.toast_say(t!("settings.shortcuts.reset.toast.title").into(), t!("settings.shortcuts.reset.toast.description").into());
 }
@@ -403,7 +525,7 @@ fn chord_of(ev: &KeyEvent, tx: &Tx) -> Option<Chord> {
         Key::Text(t) => {
             let mut chars = t.chars();
             let c = chars.next().filter(|_| chars.next().is_none())?;
-            let c = if c == ' ' {
+            let c = if c == ' ' || (c.is_control() && tx.key_base() == Some(' ')) {
                 ' '
             } else {
                 tx.key_base()
@@ -489,6 +611,15 @@ pub fn key(s: &mut dyn SettingsHost, ev: &KeyEvent, tx: &mut Tx) -> bool {
         Key::Modifier { .. } => return true,
         _ => {
             let Some(chord) = chord_of(ev, tx) else { return true };
+            // Terminal leader key is a prefix inside the terminal and may intentionally reuse any
+            // single chord without conflicting with app shortcuts.
+            if id == LEADER_KEY_ID {
+                if !has_leader_modifier(chord) {
+                    return true;
+                }
+                dispatch(s, Event::Stroke { chord, taken: Vec::new() });
+                return true;
+            }
             // Exact duplicates and prefix clashes via `rune::Keymap` (`replace_action_bindings` +
             // `detect_conflicts`): one starts the other, so the shorter would run before the longer.
             let mut strokes = s.settings_pages().shortcuts.capture.prefix().to_vec();

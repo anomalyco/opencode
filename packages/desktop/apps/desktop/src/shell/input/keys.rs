@@ -118,6 +118,14 @@ fn overlays_and_shortcuts(s: &mut App, ev: &KeyEvent, tx: &mut Tx, include_panel
         || ((s.pickers().open().is_some() || (!s.settings_open() && s.has_composer())) && s.picker_key(ev, tx))
 }
 
+/// Dispatches a shortcut invoked after the terminal leader key: overlays, panel/window shortcuts,
+/// global shortcuts, and undo — never falling back to `type_to_compose` or `escape`.
+pub(crate) fn on_key_from_leader(s: &mut App, ev: &KeyEvent, tx: &mut Tx) -> bool {
+    crate::plugin_host::doze_owed(s);
+    crate::status_toast::hotkey(s, ev, tx);
+    overlays_and_shortcuts(s, ev, tx, true) || global(s, ev, tx) || crate::undo::key(s, ev, tx)
+}
+
 /// The window's commands that a focused field doesn't keep for itself, as Desktop matches its
 /// command keybinds on the document before the field (`command.tsx` `handleKeyDown`, capture):
 /// the composer and Home search ask for them first too, so Alt+Home goes Home from them.

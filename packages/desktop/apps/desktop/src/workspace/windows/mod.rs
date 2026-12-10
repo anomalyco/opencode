@@ -585,6 +585,9 @@ impl App {
             crate::keymap::overrides::apply(&self.settings.keybinds);
             crate::menubar::refresh();
         }
+        if prev.terminal_leader_key != self.settings.terminal_leader_key {
+            crate::key_sequence::disarm_leader(self, tx);
+        }
         if prev.spellcheck_languages != self.settings.spellcheck_languages {
             rune::spell::set_languages(&self.settings.spellcheck_languages);
         }

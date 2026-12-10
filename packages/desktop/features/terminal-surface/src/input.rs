@@ -19,26 +19,52 @@ pub enum KeyOutcome {
     Paste,
 }
 
+/// How terminal key dispatch treats app/chrome shortcuts relative to the PTY.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DispatchMode {
+    /// No terminal leader key configured (default behavior).
+    Standard,
+    /// Terminal leader key is active: keep pure terminal/clipboard shortcuts, while letting
+    /// app/chrome Ctrl/Alt (and Kitty-protocol Cmd) shortcuts reach the PTY directly.
+    LeaderActive,
+    /// Double-tap `<leader>` `<leader>`: bypass app, chrome, and clipboard interception so the
+    /// leader keystroke itself reaches the PTY directly.
+    ForceTerminal,
+}
+
+/// Per-event host options for [`dispatch_key`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct DispatchCtx {
+    pub viewport_rows: u16,
+    pub option_meta: bool,
+    pub plugin_takes_chord: bool,
+    pub mode: DispatchMode,
+}
+
 pub fn dispatch_key(
     session: &TabSession,
     fixture: Option<(&StreamHandle, &str)>,
     ev: &KeyEvent,
-    viewport_rows: u16,
-    option_meta: bool,
-    plugin_takes_chord: bool,
+    ctx: DispatchCtx,
     tx: &mut Tx,
 ) -> KeyOutcome {
+    let DispatchCtx { viewport_rows, option_meta, plugin_takes_chord, mode } = ctx;
     // macOS Option as Meta (a setting): the chord is the key it's on, unmodified, with Alt, which
     // the key encoder sends as Esc and the key. A key that types no single character keeps Option.
     let meta = meta_key(ev, option_meta, tx);
     let ev = meta.as_ref().unwrap_or(ev);
 
+    if mode == DispatchMode::ForceTerminal {
+        return send_to_terminal(session, fixture, ev);
+    }
+
     let m = ev.mods;
 
     // F6 and Shift+F6 leave the terminal for the next or previous pane (the app's F6 cycle), so
     // Tab and every other key stay the shell's and the keyboard is never trapped here; Ctrl+F6
-    // gives the shell its F6.
-    if ev.key == Key::Function(6) {
+    // gives the shell its F6. When a terminal leader key is active, send F6 straight to the PTY
+    // and leave focus via `<leader> F6`.
+    if mode == DispatchMode::Standard && ev.key == Key::Function(6) {
         if !m.ctrl {
             return KeyOutcome::Ignored;
         }
@@ -106,15 +132,40 @@ pub fn dispatch_key(
     }
 
     // Find: Ctrl+F (⌘F); a program on the alternate screen keeps Ctrl+F (vim, less page with it),
-    // and Ctrl+Shift+F opens it there.
+    // and Ctrl+Shift+F opens it there. When a terminal leader key is active, unshifted Ctrl+F goes
+    // straight to the shell off macOS (and on macOS under Kitty keyboard protocol); Ctrl+Shift+F
+    // and `<leader> f` still open Find.
     let primary = if cfg!(target_os = "macos") { m.cmd } else { m.ctrl };
-    if primary && !m.alt && ev.is_command('f') && (m.shift || !session.snapshot().alt_screen) {
+    let find_unshifted_allowed = match mode {
+        DispatchMode::Standard => !session.snapshot().alt_screen,
+        DispatchMode::LeaderActive => {
+            cfg!(target_os = "macos")
+                && session.snapshot().kitty_keyboard_flags == 0
+                && !session.snapshot().alt_screen
+        }
+        DispatchMode::ForceTerminal => false,
+    };
+    if primary && !m.alt && ev.is_command('f') && (m.shift || find_unshifted_allowed) {
         tx.instant();
         return KeyOutcome::OpenFind;
     }
 
     // Ctrl+Up / Ctrl+Down (⌘ on macOS) jump between the shell's prompts (OSC 133 marks).
-    if primary && !m.alt && !m.shift && matches!(ev.key, Key::Up | Key::Down) && !session.snapshot().alt_screen {
+    // With a terminal leader key active, let Ctrl+Up/Down (and Kitty ⌘+Up/Down) reach the PTY.
+    let prompt_jump_allowed = match mode {
+        DispatchMode::Standard => true,
+        DispatchMode::LeaderActive => {
+            cfg!(target_os = "macos") && session.snapshot().kitty_keyboard_flags == 0
+        }
+        DispatchMode::ForceTerminal => false,
+    };
+    if prompt_jump_allowed
+        && primary
+        && !m.alt
+        && !m.shift
+        && matches!(ev.key, Key::Up | Key::Down)
+        && !session.snapshot().alt_screen
+    {
         session.scroll(ScrollOp::Prompt(if ev.key == Key::Up { -1 } else { 1 }));
         return KeyOutcome::Consumed;
     }
@@ -141,7 +192,20 @@ pub fn dispatch_key(
     // Ctrl chord leaves only when it is one of the app's commands (Ctrl+T, Ctrl+K, Ctrl+`). Alt
     // chords do the same: Desktop's keymap listens on the document's capture phase, so its
     // Alt+Up and Alt+Down switch sessions before the terminal sees them.
-    if logo_held(m) || ((m.cmd || m.alt) && takes_from_pane(ev, tx)) || plugin_takes_chord {
+    // When a terminal leader key is active, let Ctrl/Alt (and Kitty-protocol ⌘) reach the PTY;
+    // keep legacy macOS ⌘ bubbling when Kitty keyboard protocol is off.
+    let bubble_to_app = match mode {
+        DispatchMode::Standard => {
+            logo_held(m) || ((m.cmd || m.alt) && takes_from_pane(ev, tx)) || plugin_takes_chord
+        }
+        DispatchMode::LeaderActive => {
+            cfg!(target_os = "macos")
+                && logo_held(m)
+                && session.snapshot().kitty_keyboard_flags == 0
+        }
+        DispatchMode::ForceTerminal => false,
+    };
+    if bubble_to_app {
         return KeyOutcome::Ignored;
     }
 
@@ -193,6 +257,14 @@ pub fn dispatch_key(
         return KeyOutcome::ConsumedResetBlink;
     }
 
+    send_to_terminal(session, fixture, ev)
+}
+
+fn send_to_terminal(
+    session: &TabSession,
+    fixture: Option<(&StreamHandle, &str)>,
+    ev: &KeyEvent,
+) -> KeyOutcome {
     let Some(ki) = map_key_event(ev) else {
         return KeyOutcome::Ignored;
     };
@@ -315,6 +387,7 @@ fn echo_fixture_key(st: &StreamHandle, ev: &KeyEvent, short_dir: &str) {
 
 fn map_key_event(ev: &KeyEvent) -> Option<KeyInput> {
     let m = ev.mods;
+    let ctrl = m.ctrl || (!cfg!(target_os = "macos") && m.cmd);
     let (key, text, unshifted) = match &ev.key {
         Key::Enter => (GhosttyKey::Enter, None, Some('\r' as u32)),
         Key::Backspace => (GhosttyKey::Backspace, None, Some(0x7f)),
@@ -356,8 +429,17 @@ fn map_key_event(ev: &KeyEvent) -> Option<KeyInput> {
             let mut chars = s.chars();
             let first = chars.next()?;
             if chars.next().is_none() {
-                let (gk, base_cp) = char_to_ghostty_key(first);
-                let txt = (!m.ctrl && !m.alt).then(|| s.clone());
+                let folded = if ctrl {
+                    match first {
+                        '\0' => ' ',
+                        '\u{01}'..='\u{1a}' => char::from(first as u8 + 0x60),
+                        _ => first,
+                    }
+                } else {
+                    first
+                };
+                let (gk, base_cp) = char_to_ghostty_key(folded);
+                let txt = (!ctrl && !m.alt && !logo_held(m)).then(|| s.clone());
                 (gk, txt, Some(base_cp))
             } else {
                 (GhosttyKey::Unidentified, Some(s.clone()), Some(first as u32))
@@ -370,9 +452,9 @@ fn map_key_event(ev: &KeyEvent) -> Option<KeyInput> {
         key,
         action: KeyAction::Press,
         shift: m.shift,
-        ctrl: m.ctrl,
+        ctrl,
         alt: m.alt,
-        cmd: false,
+        cmd: logo_held(m),
         text,
         unshifted_codepoint: unshifted,
     })

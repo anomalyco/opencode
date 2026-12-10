@@ -61,8 +61,8 @@ pub use persist::{ensure_terminal_workspace_hydrated, load_persisted_terminals, 
 pub use poll::poll_terminal;
 pub use rename::stamp as rename_stamp;
 pub use side_ops::{
-    PLUGIN, apply_pty_event, create_terminal_tab, ime_terminal, key_terminal, on_focus, poll_panel,
-    surface, tab_label, terminal_focus, toggle_terminal,
+    PLUGIN, apply_pty_event, create_terminal_tab, dispatch_terminal_leader_chrome, ime_terminal,
+    key_terminal, on_focus, poll_panel, surface, tab_label, terminal_focus, toggle_terminal,
 };
 
 use persist::StoredWorkspace;
@@ -400,6 +400,21 @@ impl TerminalPane {
     }
 }
 
+/// Result of host-level terminal key interception (leader key and multi-stroke chords).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TerminalKeyIntercept {
+    /// Proceed with normal terminal key handling.
+    Pass,
+    /// Consumed by the host (leader arm/cancel/dispatch or multi-stroke chord).
+    Consumed,
+    /// Double-tap `<leader>` `<leader>`: bypass leader/app/chrome interception and send
+    /// this keystroke straight to the terminal PTY.
+    SendToTerminal,
+    /// Skip terminal handling and let the key bubble up to the host shell (used while
+    /// dispatching a leader command or `<leader> F6` focus leave).
+    SkipTerminal,
+}
+
 /// Object-safe host boundary for the terminal surface, workspace tabs, persistence,
 /// inline tab rename, hyperlinks, context menus, paste guard, and narrow mobile view.
 pub trait TerminalSurfaceHost: opencode_kernel::AppEnv + opencode_kernel::AppFeedback + opencode_kernel::AppOverlays {
@@ -482,6 +497,15 @@ pub trait TerminalSurfaceHost: opencode_kernel::AppEnv + opencode_kernel::AppFee
     /// macOS: treat Option as Meta (`Esc` + key) inside the terminal.
     fn terminal_option_meta(&self) -> bool {
         false
+    }
+    /// Configured terminal leader chord (`terminal.leaderKey`), if any.
+    fn terminal_leader_key(&self) -> Option<rune::Chord> {
+        None
+    }
+    /// Host-level terminal key interception for leader key and multi-stroke chords.
+    fn intercept_terminal_key(&mut self, ev: &KeyEvent, tx: &mut Tx) -> TerminalKeyIntercept {
+        let _ = (ev, tx);
+        TerminalKeyIntercept::Pass
     }
     /// Shell IDs (`integration::Shell::id`) enabled for OSC 133 prompt marks.
     fn terminal_marks(&self) -> &[String] {

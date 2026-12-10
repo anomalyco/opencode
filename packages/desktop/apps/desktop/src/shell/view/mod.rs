@@ -187,7 +187,7 @@ pub fn app(s: &App, cx: &mut Cx<App>) -> El {
         })
         .on_any_press(|s: &mut App, _, _, tx| {
             crate::tabs::navigation::cancel(s);
-            let changed = crate::panels::sync_main_focus(s);
+            let changed = crate::panels::sync_main_focus(s) | crate::key_sequence::disarm_leader(s, tx);
             s.inbox_focus.note_pointer();
             *crate::shell::navigation::state(s).deferred_focus.borrow_mut() = crate::shell::navigation::DeferredFocus::Idle;
             s.preview_pointer_pressed(tx);
@@ -197,6 +197,7 @@ pub fn app(s: &App, cx: &mut Cx<App>) -> El {
         .on_window_focus(|s: &mut App, focused, tx| {
             let was_blurred = s.plugins.window_blurred.replace(!focused);
             if !focused {
+                crate::key_sequence::disarm_leader(s, tx);
                 crate::tabs::navigation::cancel(s);
                 *crate::shell::navigation::state(s).deferred_focus.borrow_mut() = crate::shell::navigation::DeferredFocus::Idle;
                 #[cfg(not(target_arch = "wasm32"))]

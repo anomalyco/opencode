@@ -136,6 +136,10 @@ pub struct Settings {
     /// The shells the terminal starts with prompt marks ([`TerminalMarkShell::id`]),
     /// each turned on by the user; none by default.
     pub terminal_marks: Vec<String>,
+    /// Optional terminal leader key chord (e.g. `"ctrl+space"`, `"ctrl+x"`). When set, shortcuts
+    /// pass straight to the terminal and pressing the leader key first dispatches OpenCode
+    /// shortcuts; pressing it twice sends the leader keystroke to the terminal.
+    pub terminal_leader_key: Option<String>,
     /// The display language Settings picked (Desktop's `language` store), an `opencode_i18n`
     /// locale id; `None` follows the system's languages.
     pub language: Option<String>,
@@ -232,6 +236,7 @@ impl Default for Settings {
             timeline_tiles: None,
             terminal_option_meta: false,
             terminal_marks: Vec::new(),
+            terminal_leader_key: None,
             language: None,
             start_in: StartIn::default(),
             worktree: Worktree::default(),
@@ -292,6 +297,11 @@ impl Settings {
     /// every build while preserving any explicit `Some(true)` / `Some(false)` saved by the user.
     pub fn tab_groups(&self) -> bool { self.tab_groups.unwrap_or(false) }
 
+    /// Configured terminal leader chord, if set and valid (`terminal.leaderKey`).
+    pub fn terminal_leader_key(&self) -> Option<rune::Chord> {
+        self.terminal_leader_key.as_deref().and_then(|s| s.parse::<rune::Chord>().ok())
+    }
+
     fn to_json_base(&self) -> Value {
         json!({
             "showAgentPicker": self.show_agent,
@@ -312,7 +322,7 @@ impl Settings {
             "navigation": self.navigation.name(),
             "tabGrouping": self.tab_grouping.name(),
             "sharedSidePanel": self.shared_side_panel,
-            "terminal": { "optionAsMeta": self.terminal_option_meta, "marks": self.terminal_marks },
+            "terminal": { "optionAsMeta": self.terminal_option_meta, "marks": self.terminal_marks, "leaderKey": self.terminal_leader_key },
             "language": self.language,
             "workspaces": { "startIn": self.start_in.name(), "worktree": self.worktree.name(), "lastUsed": self.last_used },
             "followUpBehavior": self.follow_up.name(),
@@ -384,6 +394,7 @@ impl Settings {
             timeline_tiles: v["timelineTiles"].as_bool(),
             terminal_option_meta: v["terminal"]["optionAsMeta"].as_bool().unwrap_or(false),
             terminal_marks: strings(&v["terminal"]["marks"]),
+            terminal_leader_key: parse_leader_key(v["terminal"]["leaderKey"].as_str()),
             language: v["language"].as_str().filter(|l| opencode_i18n::locales().iter().any(|locale| locale.id() == *l)).map(str::to_owned),
             start_in: StartIn::parse(v["workspaces"]["startIn"].as_str()),
             worktree: match v["workspaces"]["worktree"].as_str() {
@@ -554,6 +565,14 @@ pub fn families(settings: &Settings) -> (String, String) {
         pick(&settings.ui_font_name, &UI_FONTS[settings.ui_font.min(UI_FONTS.len() - 1)], &UI_FONTS[0]),
         pick(&settings.code_font_name, &CODE_FONTS[settings.code_font.min(CODE_FONTS.len() - 1)], &CODE_FONTS[0]),
     )
+}
+
+fn parse_leader_key(raw: Option<&str>) -> Option<String> {
+    let s = raw?.trim();
+    if s.is_empty() || s.eq_ignore_ascii_case("none") {
+        return None;
+    }
+    s.parse::<rune::Chord>().ok().map(|c| c.to_string())
 }
 
 /// A saved theme id: one of Desktop's, or a plugin's (`<plugin>:<id>`), kept as written since

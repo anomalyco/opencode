@@ -148,6 +148,14 @@ impl TerminalSurfaceHost for App {
         self.settings.terminal_option_meta
     }
 
+    fn terminal_leader_key(&self) -> Option<rune::Chord> {
+        self.settings.terminal_leader_key()
+    }
+
+    fn intercept_terminal_key(&mut self, ev: &KeyEvent, tx: &mut Tx) -> TerminalKeyIntercept {
+        crate::key_sequence::terminal_key(self, ev, tx)
+    }
+
     fn terminal_marks(&self) -> &[String] {
         &self.settings.terminal_marks
     }

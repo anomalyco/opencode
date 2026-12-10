@@ -1,22 +1,28 @@
 //! Key chords in progress (`shell/commands/command.tsx`, `keymap.ts`, `key-sequence.tsx`,
-//! opencode#64395): a shortcut of several strokes (`"Ctrl+K Ctrl+C"`) holds the keys it has so
-//! far via `rune::ChordMachine` (no-timeout mode), and a card at the window's foot lists the
-//! reachable continuations from `rune::Keymap::pending_continuations_in`. Escape clears it,
-//! Backspace pops its last stroke, and a key that doesn't continue it ends it and passes on.
+//! opencode#64395) and the terminal leader key: a shortcut of several strokes (`"Ctrl+K Ctrl+C"`)
+//! holds the keys it has so far via `rune::ChordMachine` (no-timeout mode), and a card at the
+//! window's foot lists the reachable continuations from `rune::Keymap::pending_continuations_in`.
+//! Escape clears it, Backspace pops its last stroke, and a key that doesn't continue it ends it
+//! and passes on. Inside a focused terminal, an optional leader key arms a single-shot prefix
+//! that dispatches OpenCode shortcuts (with bare-key shorthand and double-tap passthrough).
 //! Desktop reads these keys on the document before the focused element: here a focused field asks
 //! first ([`field_key`], from `App::shortcut`) and the window's key handler asks before anything
 //! else ([`window_key`]).
 
+use opencode_i18n::t;
 use opencode_kernel::OverlayKind;
+use opencode_ui::keycap::{self, Size as KeycapSize, Tone as KeycapTone};
 use opencode_ui::keymap::sequence;
 use opencode_ui::palette::{Elevate, Pal};
 use rune::{
     BufferedKey, Chord, ChordEffect, ChordEvent, ChordKey, ChordMachine, ChordMod, El, Key,
-    KeyContext, KeyEvent, Modifier, Mods, PendingScope, StrokeRef, TextStyle, Tx, col, row, text,
+    KeyContext, KeyEvent, KeyPlatform, Modifier, Mods, PendingScope, StrokeRef, TextStyle, Tx, col,
+    row, text,
 };
 
 use crate::App;
 use crate::keymap::{self, Bind};
+use crate::terminal::TerminalKeyIntercept;
 
 /// What the focused field's handler did with the last key it showed the chords: nothing to
 /// remember, or it passed that key on, so the window's handler doesn't step the sequence again.
@@ -31,6 +37,10 @@ enum Seen {
 pub(crate) struct State {
     machine: ChordMachine,
     seen: Seen,
+    leader_armed: bool,
+    leader_stroke: Option<BufferedKey>,
+    dispatching_leader: bool,
+    leave_focus_key: Option<KeyEvent>,
 }
 
 pub(crate) static SEQUENCE: opencode_kernel::Slot<State> = opencode_kernel::Slot::new();
@@ -50,9 +60,44 @@ fn suppress_in_text_field(chord: Chord) -> bool {
     rune::types_character(chord) || (!has_shortcut_mod && chord.key() != ChordKey::Tab)
 }
 
+/// `createAppKeymap`'s `blocked`: no shortcut or leader prefix runs while Settings records one or
+/// a dialog is open.
+fn is_blocked(s: &App) -> bool {
+    let recording = s.settings_open()
+        && s.kernel
+            .slots
+            .untracked(&crate::settings::SETTINGS_PAGES)
+            .shortcuts
+            .capture
+            .recording()
+            .is_some();
+    recording || s.kernel.overlays.has_kind(OverlayKind::Dialog)
+}
+
+/// Disarms any pending terminal leader prefix and clears stale leave-focus state. Returns `true`
+/// when the leader prefix was visibly armed (and schedules an instant frame).
+pub(crate) fn disarm_leader(s: &mut App, tx: &mut Tx) -> bool {
+    let (armed, has_aux) = {
+        let st = s.kernel.slots.untracked(&SEQUENCE);
+        (st.leader_armed, st.leader_stroke.is_some() || st.leave_focus_key.is_some())
+    };
+    if !armed && !has_aux {
+        return false;
+    }
+    let slot = s.kernel.slots.get_mut(&SEQUENCE);
+    slot.leader_armed = false;
+    slot.leader_stroke = None;
+    slot.leave_focus_key = None;
+    if armed {
+        tx.instant();
+    }
+    armed
+}
+
 /// A key from a focused text field, before the field edits with it. A chord whose first key
 /// types a character never starts here (`outsideText`).
 pub(crate) fn field_key(s: &mut App, ev: &KeyEvent, tx: &mut Tx) -> bool {
+    disarm_leader(s, tx);
     if resting(s) {
         return false;
     }
@@ -63,6 +108,16 @@ pub(crate) fn field_key(s: &mut App, ev: &KeyEvent, tx: &mut Tx) -> bool {
 
 /// A key at the window's handler: nothing has focus, or what has passed the key on.
 pub(crate) fn window_key(s: &mut App, ev: &KeyEvent, tx: &mut Tx) -> bool {
+    let disarm = {
+        let st = s.kernel.slots.untracked(&SEQUENCE);
+        st.leader_armed && (tx.focused() != Some(crate::terminal::grid::SCREEN_KEY) || is_blocked(s))
+    };
+    if disarm {
+        disarm_leader(s, tx);
+    }
+    if s.kernel.slots.untracked(&SEQUENCE).leave_focus_key.as_ref().is_some_and(|k| k != ev) {
+        s.kernel.slots.get_mut(&SEQUENCE).leave_focus_key = None;
+    }
     if resting(s) {
         return false;
     }
@@ -72,6 +127,253 @@ pub(crate) fn window_key(s: &mut App, ev: &KeyEvent, tx: &mut Tx) -> bool {
         return false;
     }
     key(s, ev, false, tx)
+}
+
+/// Terminal-focused key interception for the optional terminal leader key and multi-stroke chords.
+pub(crate) fn terminal_key(s: &mut App, ev: &KeyEvent, tx: &mut Tx) -> TerminalKeyIntercept {
+    let (dispatching, leave_matches, has_stale_leave, armed) = {
+        let st = s.kernel.slots.untracked(&SEQUENCE);
+        let leave_matches = st.leave_focus_key.as_ref() == Some(ev);
+        (st.dispatching_leader, leave_matches, st.leave_focus_key.is_some() && !leave_matches, st.leader_armed)
+    };
+    if dispatching {
+        return TerminalKeyIntercept::SkipTerminal;
+    }
+    if leave_matches {
+        s.kernel.slots.get_mut(&SEQUENCE).leave_focus_key = None;
+        return TerminalKeyIntercept::SkipTerminal;
+    }
+    if has_stale_leave {
+        s.kernel.slots.get_mut(&SEQUENCE).leave_focus_key = None;
+    }
+    if matches!(ev.key, Key::Modifier { .. }) {
+        return TerminalKeyIntercept::Pass;
+    }
+    if is_blocked(s) {
+        disarm_leader(s, tx);
+        if s.kernel.slots.untracked(&SEQUENCE).machine.is_pending() {
+            key(s, ev, false, tx);
+        }
+        return TerminalKeyIntercept::Pass;
+    }
+
+    let leader_key = s.settings.terminal_leader_key();
+
+    // Case A: leader prefix is armed.
+    if armed {
+        let Some(leader) = leader_key else {
+            disarm_leader(s, tx);
+            return TerminalKeyIntercept::Pass;
+        };
+        let bare = ev.mods == Mods::default();
+        if matches!(ev.key, Key::Escape) && bare {
+            disarm_leader(s, tx);
+            return TerminalKeyIntercept::Consumed;
+        }
+        if leader.matches_tx(ev, tx) {
+            if tx.key_repeat() {
+                return TerminalKeyIntercept::Consumed;
+            }
+            disarm_leader(s, tx);
+            return TerminalKeyIntercept::SendToTerminal;
+        }
+        let leader_stroke = {
+            let slot = s.kernel.slots.get_mut(&SEQUENCE);
+            slot.leader_armed = false;
+            slot.leader_stroke.take()
+        };
+        tx.instant();
+
+        // 1. Check whether [leader_key, ev] completes or continues a multi-stroke chord.
+        if let Some(leader_buf) = leader_stroke
+            && try_leader_multi_stroke(s, leader_buf, ev, tx)
+        {
+            return TerminalKeyIntercept::Consumed;
+        }
+
+        // 2. F6 / Shift+F6 leaves terminal focus via Rune's landmark cycle.
+        if ev.key == Key::Function(6) && !ev.mods.ctrl && !ev.mods.alt && !ev.mods.cmd {
+            s.kernel.slots.get_mut(&SEQUENCE).leave_focus_key = Some(ev.clone());
+            return TerminalKeyIntercept::SkipTerminal;
+        }
+
+        // 3. Dispatch terminal-chrome and app shortcuts (plus bare-key shorthands).
+        dispatch_from_leader(s, ev, tx);
+        return TerminalKeyIntercept::Consumed;
+    }
+
+    // Case B: leader prefix is not armed.
+    if let Some(leader) = leader_key
+        && !tx.key_repeat()
+        && leader.matches_tx(ev, tx)
+    {
+        let stroke = BufferedKey {
+            ev: ev.clone(),
+            physical_key: tx.physical_key(),
+            key_base: tx.key_base(),
+            key_modifier_state: tx.key_modifier_state(),
+            key_fallback: tx.key_fallback(),
+            chord: leader,
+        };
+        let slot = s.kernel.slots.get_mut(&SEQUENCE);
+        slot.leader_armed = true;
+        slot.leader_stroke = Some(stroke);
+        tx.instant();
+        return TerminalKeyIntercept::Consumed;
+    }
+
+    // Multi-stroke chords bound in Settings › Shortcuts also work inside the terminal without
+    // hijacking unmodified typing. When a terminal leader key is set, skip starting new chords
+    // here so unarmed Ctrl/Alt shortcuts pass straight to the PTY (while still finishing any
+    // pending chord).
+    if (leader_key.is_none() || s.kernel.slots.untracked(&SEQUENCE).machine.is_pending())
+        && terminal_chord_key(s, ev, tx)
+    {
+        return TerminalKeyIntercept::Consumed;
+    }
+
+    TerminalKeyIntercept::Pass
+}
+
+fn try_leader_multi_stroke(s: &mut App, leader_buf: BufferedKey, ev: &KeyEvent, tx: &mut Tx) -> bool {
+    let Some(chords) = keymap::overrides::chords_keymap() else {
+        return false;
+    };
+    let ctx = KeyContext::new();
+    let strokes = [leader_buf.as_stroke(), StrokeRef::from_tx(ev, tx)];
+    let matched = chords.match_strokes_filtered(&strokes, &ctx, &[&ctx], |_| false);
+    if let Some(id) = matched.exact.into_iter().flatten().next() {
+        run(s, &id, tx);
+        return true;
+    }
+    if matched.has_longer_prefix
+        && let Some(chord) = matched.last_chord
+    {
+        let mut machine = s.kernel.slots.untracked(&SEQUENCE).machine.clone();
+        drop(machine.step(ChordEvent::Cancel));
+        drop(machine.step(ChordEvent::Buffer {
+            key: leader_buf,
+            has_exact_match: false,
+            scope: PendingScope::default(),
+            now: 0.0,
+            timeout_secs: f64::INFINITY,
+        }));
+        drop(machine.step(ChordEvent::Buffer {
+            key: BufferedKey {
+                ev: ev.clone(),
+                physical_key: tx.physical_key(),
+                key_base: tx.key_base(),
+                key_modifier_state: tx.key_modifier_state(),
+                key_fallback: tx.key_fallback(),
+                chord,
+            },
+            has_exact_match: false,
+            scope: PendingScope::default(),
+            now: 0.0,
+            timeout_secs: f64::INFINITY,
+        }));
+        s.kernel.slots.get_mut(&SEQUENCE).machine = machine;
+        tx.instant();
+        return true;
+    }
+    false
+}
+
+fn terminal_chord_key(s: &mut App, ev: &KeyEvent, tx: &mut Tx) -> bool {
+    let pending = s.kernel.slots.untracked(&SEQUENCE).machine.is_pending();
+    if !pending && !keymap::overrides::has_chords() {
+        return false;
+    }
+    if !pending {
+        let m = ev.mods;
+        let has_shortcut_mod = m.cmd || m.ctrl || m.alt || m.logo || tx.key_modifier_state().hyper();
+        if !has_shortcut_mod {
+            return false;
+        }
+    }
+    let took = key(s, ev, false, tx);
+    s.kernel.slots.get_mut(&SEQUENCE).seen = if took { Seen::Nothing } else { Seen::Passed(ev.clone()) };
+    took
+}
+
+fn dispatch_from_leader(s: &mut App, ev: &KeyEvent, tx: &mut Tx) {
+    s.kernel.slots.get_mut(&SEQUENCE).dispatching_leader = true;
+    if !dispatch_leader_candidate(s, ev, tx) {
+        dispatch_leader_shorthand(s, ev, tx);
+    }
+    s.kernel.slots.get_mut(&SEQUENCE).dispatching_leader = false;
+}
+
+fn dispatch_leader_candidate(s: &mut App, ev: &KeyEvent, tx: &mut Tx) -> bool {
+    crate::terminal::dispatch_terminal_leader_chrome(s, ev, tx)
+        || super::keys::on_key_from_leader(s, ev, tx)
+}
+
+fn dispatch_leader_shorthand(s: &mut App, ev: &KeyEvent, tx: &mut Tx) -> bool {
+    let m = ev.mods;
+    if m.ctrl || m.cmd || m.alt || m.logo || tx.key_modifier_state().hyper() {
+        return false;
+    }
+    let mac = KeyPlatform::current() == KeyPlatform::Mac;
+    if let Some(ev_primary) = synthesize_shorthand(ev, tx, true, mac)
+        && dispatch_leader_candidate(s, &ev_primary, tx)
+    {
+        return true;
+    }
+    if mac
+        && let Some(ev_ctrl) = synthesize_shorthand(ev, tx, false, true)
+        && dispatch_leader_candidate(s, &ev_ctrl, tx)
+    {
+        return true;
+    }
+    false
+}
+
+fn synthesize_shorthand(ev: &KeyEvent, tx: &Tx, primary: bool, mac: bool) -> Option<KeyEvent> {
+    let mods = if primary {
+        if mac {
+            Mods { shift: ev.mods.shift, cmd: true, logo: true, alt: false, ctrl: false }
+        } else {
+            Mods { shift: ev.mods.shift, cmd: true, ctrl: true, alt: false, logo: false }
+        }
+    } else {
+        Mods { shift: ev.mods.shift, ctrl: true, cmd: false, alt: false, logo: false }
+    };
+    let key = match &ev.key {
+        Key::Text(t) => {
+            let mut chars = t.chars();
+            let c = chars.next().filter(|_| chars.next().is_none())?;
+            if c == ' ' {
+                Key::Text(" ".into())
+            } else {
+                let base = if ev.mods.shift && c.is_ascii_punctuation() {
+                    c
+                } else {
+                    tx.key_base()
+                        .filter(|b| b.is_ascii() && !b.is_whitespace())
+                        .unwrap_or(c)
+                        .to_ascii_lowercase()
+                };
+                if primary { Key::Command(base) } else { Key::Text(base.to_string()) }
+            }
+        }
+        Key::Up
+        | Key::Down
+        | Key::Left
+        | Key::Right
+        | Key::Home
+        | Key::End
+        | Key::PageUp
+        | Key::PageDown
+        | Key::Tab
+        | Key::Enter
+        | Key::Backspace
+        | Key::Delete
+        | Key::Insert
+        | Key::Function(_) => ev.key.clone(),
+        _ => return None,
+    };
+    Some(KeyEvent { key, mods })
 }
 
 /// No chord is bound and none is in progress: keys cost nothing here.
@@ -88,16 +390,7 @@ fn key(s: &mut App, ev: &KeyEvent, editing: bool, tx: &mut Tx) -> bool {
         return false;
     }
     let bare = ev.mods == Mods::default();
-    // `createAppKeymap`'s `blocked`: no shortcut runs while Settings records one or a dialog is open.
-    let recording = s.settings_open()
-        && s.kernel
-            .slots
-            .untracked(&crate::settings::SETTINGS_PAGES)
-            .shortcuts
-            .capture
-            .recording()
-            .is_some();
-    let blocked = recording || s.kernel.overlays.has_kind(OverlayKind::Dialog);
+    let blocked = is_blocked(s);
     let mut machine = s.kernel.slots.untracked(&SEQUENCE).machine.clone();
     let mut run_id: Option<String> = None;
     let (took, effects) = if blocked {
@@ -184,20 +477,28 @@ fn title(s: &App, id: &str) -> String {
 }
 
 /// `KeySequenceHint`: the strokes so far as neutral keycaps, then a row per key that continues
-/// them: its keycaps and the command it runs, or "…" when more keys follow. It takes no pointer.
+/// them: its keycaps and the command it runs, or "…" when more keys follow. While the terminal
+/// leader key is armed, shows the leader keycaps with quick action hints. It takes no pointer.
 pub(crate) fn view(s: &App, p: &Pal) -> Option<El> {
     let state = s.kernel.slots.get(&SEQUENCE);
-    if !state.machine.is_pending() {
-        return None;
+    if state.machine.is_pending() {
+        return Some(pending_chord_view(s, p, &state.machine));
     }
+    if state.leader_armed {
+        return leader_view(s, p);
+    }
+    None
+}
+
+fn pending_chord_view(s: &App, p: &Pal, machine: &ChordMachine) -> El {
     let ghost = |chord: Chord| {
-        opencode_ui::keycap::chord(p, keymap::caps(chord), opencode_ui::keycap::Size::Md, opencode_ui::keycap::Tone::Quiet)
+        keycap::chord(p, keymap::caps(chord), KeycapSize::Md, KeycapTone::Quiet)
     };
     let chords = keymap::overrides::chords_keymap();
     let ctx = KeyContext::new();
     let next = chords
         .as_deref()
-        .map(|km| km.pending_continuations_in(&state.machine, &ctx, &[&ctx]))
+        .map(|km| km.pending_continuations_in(machine, &ctx, &[&ctx]))
         .unwrap_or_default();
     let mut keys = col().key("key-sequence-keys").gap(4.0);
     let mut names = col().key("key-sequence-names").gap(4.0).grow(1.0).shrink().min_w(0.0);
@@ -211,7 +512,7 @@ pub(crate) fn view(s: &App, p: &Pal) -> Option<El> {
         keys = keys.child(row().key(format!("key-{n}")).h(18.0).center_y().child(ghost(cont.chord)));
         names = names.child(row().key(format!("name-{n}")).h(18.0).center_y().child(text(name).font(ROW).color(p.text).truncate()));
     }
-    let held_caps: Vec<String> = state.machine.pending_chords().flat_map(keymap::caps).collect();
+    let held_caps: Vec<String> = machine.pending_chords().flat_map(keymap::caps).collect();
     let card = col()
         .key("key-sequence-hint")
         .role("status")
@@ -222,7 +523,68 @@ pub(crate) fn view(s: &App, p: &Pal) -> Option<El> {
         .radius(10.0)
         .fill(p.bg_base)
         .elevate(p.floating)
-        .child(opencode_ui::keycap::chord(p, &held_caps, opencode_ui::keycap::Size::Md, opencode_ui::keycap::Tone::Selected))
+        .child(keycap::chord(p, &held_caps, KeycapSize::Md, KeycapTone::Selected))
+        .child(row().gap(12.0).child(keys).child(names));
+    row().key("key-sequence").pin(Some(0.0), None, Some(0.0), Some(24.0)).justify_center().inert().raise().child(card)
+}
+
+fn leader_view(s: &App, p: &Pal) -> Option<El> {
+    let leader = s.settings.terminal_leader_key()?;
+    if is_blocked(s) || s.terminal_focus().is_none() {
+        return None;
+    }
+    let leader_caps = keymap::caps(leader);
+    let mut hints: Vec<(Vec<String>, String)> = vec![
+        (leader_caps.clone(), t!("rune.keySequence.sendToTerminal").to_owned()),
+        (keymap::caps(Chord::new(ChordKey::Escape)), t!("rune.keySequence.cancel").to_owned()),
+    ];
+    let live: [(Vec<String>, String); 4] = [
+        (Bind::Palette.keycaps(), Bind::Palette.binding().title()),
+        (keymap::TERMINAL_TOGGLE.keycaps(), t!("desktop.menu.toggleTerminal").to_owned()),
+        (Bind::TabClose.keycaps(), Bind::TabClose.binding().title()),
+        (
+            if s.shows_sidebar() { Bind::Sidebar.keycaps() } else { Vec::new() },
+            Bind::Sidebar.binding().title(),
+        ),
+    ];
+    for (caps, label) in live {
+        if !caps.is_empty() {
+            hints.push((caps, label));
+        }
+    }
+    let mut keys = col().key("key-sequence-keys").gap(4.0);
+    let mut names = col().key("key-sequence-names").gap(4.0).grow(1.0).shrink().min_w(0.0);
+    for (n, (caps, name)) in hints.into_iter().enumerate() {
+        keys = keys.child(
+            row()
+                .key(format!("key-{n}"))
+                .h(18.0)
+                .center_y()
+                .child(keycap::chord(p, &caps, KeycapSize::Md, KeycapTone::Quiet)),
+        );
+        names = names.child(
+            row()
+                .key(format!("name-{n}"))
+                .h(18.0)
+                .center_y()
+                .child(text(name).font(ROW).color(p.text).truncate()),
+        );
+    }
+    let header = row()
+        .gap(8.0)
+        .center_y()
+        .child(keycap::chord(p, &leader_caps, KeycapSize::Md, KeycapTone::Selected))
+        .child(text(t!("rune.keySequence.leader")).font(ROW).color(p.muted));
+    let card = col()
+        .key("key-sequence-hint")
+        .role("status")
+        .min_w(240.0)
+        .padding(12.0)
+        .gap(8.0)
+        .radius(10.0)
+        .fill(p.bg_base)
+        .elevate(p.floating)
+        .child(header)
         .child(row().gap(12.0).child(keys).child(names));
     Some(row().key("key-sequence").pin(Some(0.0), None, Some(0.0), Some(24.0)).justify_center().inert().raise().child(card))
 }

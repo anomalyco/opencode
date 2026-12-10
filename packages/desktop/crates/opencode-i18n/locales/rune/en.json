@@ -578,5 +578,12 @@
   "rune.plugins.inspector.repl.placeholder": "Evaluate JavaScript in this plugin's VM…",
   "rune.plugins.inspector.repl.run": "Run",
   "rune.plugins.inspector.repl.notRunning": "Plugin is not running. Reload or enable it to evaluate expressions.",
-  "rune.plugins.inspector.missing": "This plugin is no longer loaded."
+  "rune.plugins.inspector.missing": "This plugin is no longer loaded.",
+  "rune.keySequence.leader": "Leader",
+  "rune.keySequence.sendToTerminal": "Send to terminal",
+  "rune.keySequence.cancel": "Cancel",
+  "rune.settings.shortcuts.leader.title": "Terminal leader key",
+  "rune.settings.shortcuts.leader.description": "Pass shortcuts directly to the terminal. Press the leader key first to run an OpenCode shortcut, or press it twice to send it to the terminal.",
+  "rune.settings.shortcuts.leader.off": "Off",
+  "rune.settings.shortcuts.leader.clear": "Clear"
 }
