@@ -707,9 +707,9 @@ impl Job {
             return Ok(());
         }
         let name = cef_runtime::format_cef(cef_build);
-        let partial = cef_root.join(format!(".{name}-{}.part", &artifact.sha256[..16]));
+        let partial = partial_path(&cef_root, &name, &artifact.sha256);
         *active = Some((partial.clone(), artifact.size));
-        let staging = cef_root.join(format!(".{name}.staging-{}-{}", std::process::id(), STAGING_SEQ.fetch_add(1, Ordering::Relaxed)));
+        let staging = staging_path(&cef_root, &name);
         self.install_stage(
             &cef_root,
             &dest,
@@ -769,19 +769,13 @@ impl Job {
         } else {
             wrapper.size.saturating_add(cef.size)
         };
-        let partial = root.join(format!(".{version}-{}.part", &wrapper.sha256[..16]));
+        let tag = version.to_string();
+        let partial = partial_path(root, &tag, &wrapper.sha256);
         *active = Some((partial.clone(), wrapper.size));
-        let staging = root.join(format!(".{version}.staging-{}-{}", std::process::id(), STAGING_SEQ.fetch_add(1, Ordering::Relaxed)));
-        let have = std::fs::metadata(&partial).map_or(0, |m| m.len()).min(wrapper.size);
-        let need = (wrapper.size - have).saturating_add(wrapper.size.saturating_mul(3));
-        let headroom = if self.ctl.mode() == Some(Mode::Launch) { LAUNCH_HEADROOM } else { 0 };
-        if let Some(free) = background::free_space(root).filter(|&free| free < need.saturating_add(headroom)) {
-            return Err(Cut::Failed(Fault::NoSpace { need, free }));
-        }
-        std::fs::remove_dir_all(&staging).ok();
-        std::fs::create_dir_all(&staging).map_err(|e| Cut::Failed(err_write(&e)))?;
+        let staging = staging_path(root, &tag);
+        self.prepare_stage(root, &partial, &staging, wrapper.size)?;
         self.ctl.files(Files::Open);
-        let fetched = self.fetch_macos_wrapper(wrapper, &partial, &staging, (0, progress_total), low);
+        let fetched = self.fetch_and_unpack(wrapper, &partial, &staging, (0, progress_total), low, false, &mut |_| {});
         self.ctl.files(Files::Closed);
         if matches!(fetched, Err(Cut::Failed(Fault::Busy))) && self.follow(&partial, wrapper.size, 0, progress_total) {
             std::fs::remove_dir_all(&staging).ok();
@@ -847,88 +841,16 @@ impl Job {
             std::fs::remove_file(&partial).ok();
             return Err(Cut::Rejected(Fault::Corrupt));
         }
-        if let Err(e) = std::fs::write(staging.join(installer::TRUST_MARKER), source::marker(&wrapper.trust, &wrapper.sha256)) {
+        if let Err(e) = std::fs::write(staging.join(installer::TRUST_MARKER), wrapper.trust.marker(&wrapper.sha256)) {
             std::fs::remove_dir_all(&staging).ok();
             return Err(Cut::Failed(err_write(&e)));
         }
-        if std::fs::symlink_metadata(&dest).is_ok() && !already_installed() {
-            if installer::is_reparse_or_symlink(&dest) {
-                std::fs::remove_dir_all(&staging).ok();
-                return Err(Cut::Failed(Fault::Write("refusing to replace a link at the engine install path".into())));
-            }
-            installer::discard(root, version);
-        }
-        let done = match std::fs::rename(&staging, &dest) {
-            Ok(()) => Ok(()),
-            Err(_) if already_installed() => Ok(()),
-            Err(e) => Err(Cut::Failed(err_write(&e))),
-        };
+        let done = replace_dest(&dest, &staging, &already_installed, || installer::discard(root, version));
         if done.is_ok() {
             std::fs::remove_file(&partial).ok();
         }
         std::fs::remove_dir_all(&staging).ok();
         done
-    }
-
-    #[cfg(target_os = "macos")]
-    fn fetch_macos_wrapper(
-        &self,
-        artifact: &Artifact,
-        partial: &Path,
-        staging: &Path,
-        (progress_base, progress_total): (u64, u64),
-        low: &Arc<AtomicBool>,
-    ) -> Result<(), Cut> {
-        let mut progress = |downloaded_bytes: u64, _total: u64| {
-            self.ctl.report(EngineStatus::Downloading {
-                downloaded_bytes: progress_base.saturating_add(downloaded_bytes),
-                total_bytes: Some(progress_total),
-            });
-        };
-        let mut checked = Instant::now();
-        let mut pace = || {
-            let Some(mode) = self.ctl.mode() else { return Pace::Stop };
-            self.pace_thread(mode, true, low);
-            if mode == Mode::Urgent {
-                return Pace::Full;
-            }
-            if checked.elapsed() >= PAUSE_CHECK {
-                checked = Instant::now();
-                if background::pause_reason(mode == Mode::Update).is_some() {
-                    return Pace::Stop;
-                }
-            }
-            if mode == Mode::Update { Pace::Limit(BACKGROUND_RATE) } else { Pace::Quiet }
-        };
-        let tar_zst = artifact.url.split('?').next().is_some_and(|u| u.ends_with(".tar.zst"));
-        let mut body = Body::open(&artifact.url, partial, artifact.size, &mut progress, &mut pace, low).map_err(Cut::Failed)?;
-        if body.resumed_at() > 0 {
-            log(&format!(
-                "browser engine: the download goes on from {} of {} MB",
-                body.resumed_at() / 1_000_000,
-                artifact.size.div_ceil(1_000_000),
-            ));
-        }
-        if std::io::copy(&mut body, &mut std::io::sink()).is_err() {
-            return Err(body.cut().cloned().unwrap_or(Cut::Failed(Fault::Interrupted { have: 0, total: artifact.size })));
-        }
-        let sha256 = body.finish()?;
-        rune::marks::mark("browser.engine.downloaded");
-        self.ctl.report(EngineStatus::Verifying);
-        if sha256 != artifact.sha256 {
-            return Err(Cut::Rejected(Fault::Corrupt));
-        }
-        self.keep_pace(low);
-        if tar_zst {
-            let mut archive = std::io::BufReader::new(std::fs::File::open(partial).map_err(|e| Cut::Failed(err_write(&e)))?);
-            let mut unpacked = |_file: &Path| {
-                self.keep_pace(low);
-            };
-            unpack::tar_zst(&mut archive, staging, &mut unpacked).map_err(unpack::UnpackError::cut)?;
-        } else {
-            unzip(partial, staging)?;
-        }
-        Ok(())
     }
 
     /// Downloads, verifies, optionally pairs with cached CEF via hard links on Windows/Linux, and
@@ -950,9 +872,10 @@ impl Job {
         if installer::is_complete(&dest) && source::accepts_install(&dest) {
             return Ok(());
         }
-        let partial = root.join(format!(".{version}-{}.part", &artifact.sha256[..16]));
+        let tag = version.to_string();
+        let partial = partial_path(root, &tag, &artifact.sha256);
         *active = Some((partial.clone(), artifact.size));
-        let staging = root.join(format!(".{version}.staging-{}-{}", std::process::id(), STAGING_SEQ.fetch_add(1, Ordering::Relaxed)));
+        let staging = staging_path(root, &tag);
         self.install_stage(
             root,
             &dest,
@@ -1015,14 +938,7 @@ impl Job {
         discard_existing: impl FnOnce(),
         finalize: impl FnOnce(&Path) -> Result<(), Cut>,
     ) -> Result<(), Cut> {
-        let have = std::fs::metadata(partial).map_or(0, |m| m.len()).min(artifact.size);
-        let need = (artifact.size - have).saturating_add(artifact.size.saturating_mul(3));
-        let headroom = if self.ctl.mode() == Some(Mode::Launch) { LAUNCH_HEADROOM } else { 0 };
-        if let Some(free) = background::free_space(parent).filter(|&free| free < need.saturating_add(headroom)) {
-            return Err(Cut::Failed(Fault::NoSpace { need, free }));
-        }
-        std::fs::remove_dir_all(staging).ok();
-        std::fs::create_dir_all(staging).map_err(|e| Cut::Failed(err_write(&e)))?;
+        self.prepare_stage(parent, partial, staging, artifact.size)?;
         self.ctl.files(Files::Open);
         let result = self.fetch_artifact(artifact, partial, staging, bundle_name, progress, low, finalize);
         self.ctl.files(Files::Closed);
@@ -1033,19 +949,7 @@ impl Job {
         if matches!(result, Err(Cut::Rejected(_))) {
             std::fs::remove_file(partial).ok();
         }
-        let done = result.and_then(|()| {
-            if std::fs::symlink_metadata(dest).is_ok() && !already_installed() {
-                if installer::is_reparse_or_symlink(dest) {
-                    return Err(Cut::Failed(Fault::Write("refusing to replace a link at the engine install path".into())));
-                }
-                discard_existing();
-            }
-            match std::fs::rename(staging, dest) {
-                Ok(()) => Ok(()),
-                Err(_) if already_installed() => Ok(()),
-                Err(e) => Err(Cut::Failed(err_write(&e))),
-            }
-        });
+        let done = result.and_then(|()| replace_dest(dest, staging, &already_installed, discard_existing));
         if done.is_ok() {
             std::fs::remove_file(partial).ok();
         }
@@ -1056,15 +960,15 @@ impl Job {
     }
 
     #[allow(clippy::too_many_arguments)]
-    fn fetch_artifact(
+    fn fetch_and_unpack(
         &self,
         artifact: &Artifact,
         partial: &Path,
         staging: &Path,
-        bundle_name: &str,
         (progress_base, progress_total): (u64, u64),
         low: &Arc<AtomicBool>,
-        finalize: impl FnOnce(&Path) -> Result<(), Cut>,
+        allow_stream_unpack: bool,
+        on_file: &mut dyn FnMut(&Path),
     ) -> Result<(), Cut> {
         let mut progress = |downloaded_bytes: u64, _total: u64| {
             self.ctl.report(EngineStatus::Downloading {
@@ -1073,24 +977,10 @@ impl Job {
             });
         };
         let mut checked = Instant::now();
-        let mut pace = || {
-            let Some(mode) = self.ctl.mode() else { return Pace::Stop };
-            self.pace_thread(mode, true, low);
-            if mode == Mode::Urgent {
-                return Pace::Full;
-            }
-            if checked.elapsed() >= PAUSE_CHECK {
-                checked = Instant::now();
-                if background::pause_reason(mode == Mode::Update).is_some() {
-                    return Pace::Stop;
-                }
-            }
-            if mode == Mode::Update { Pace::Limit(BACKGROUND_RATE) } else { Pace::Quiet }
-        };
-        let verifier = Verifier::new(&artifact.trust);
+        let mut pace = || self.pace_for(&mut checked, low);
         let mut unpacked = |file: &Path| {
             self.keep_pace(low);
-            verifier.file(file);
+            on_file(file);
         };
         let tar_zst = artifact.url.split('?').next().is_some_and(|u| u.ends_with(".tar.zst"));
         #[cfg(not(target_os = "macos"))]
@@ -1098,7 +988,7 @@ impl Job {
             return Err(Cut::Rejected(Fault::Corrupt));
         }
         let mut body = Body::open(&artifact.url, partial, artifact.size, &mut progress, &mut pace, low).map_err(Cut::Failed)?;
-        let stream_unpack = tar_zst && body.resumed_at() == 0;
+        let stream_unpack = allow_stream_unpack && tar_zst && body.resumed_at() == 0;
         if body.resumed_at() > 0 {
             log(&format!(
                 "browser engine: the download goes on from {} of {} MB",
@@ -1117,7 +1007,6 @@ impl Job {
             return Err(body.cut().cloned().unwrap_or(cut));
         }
         let sha256 = body.finish()?;
-
         rune::marks::mark("browser.engine.downloaded");
         self.ctl.report(EngineStatus::Verifying);
         if sha256 != artifact.sha256 {
@@ -1132,13 +1021,55 @@ impl Job {
         if !tar_zst {
             unzip(partial, staging)?;
         }
+        Ok(())
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn fetch_artifact(
+        &self,
+        artifact: &Artifact,
+        partial: &Path,
+        staging: &Path,
+        bundle_name: &str,
+        progress: (u64, u64),
+        low: &Arc<AtomicBool>,
+        finalize: impl FnOnce(&Path) -> Result<(), Cut>,
+    ) -> Result<(), Cut> {
+        let verifier = Verifier::new(&artifact.trust);
+        self.fetch_and_unpack(artifact, partial, staging, progress, low, true, &mut |file| verifier.file(file))?;
         self.keep_pace(low);
         verifier.finish(&staging.join(bundle_name)).map_err(Cut::Rejected)?;
         rune::marks::mark("browser.engine.verified");
         finalize(staging)?;
-        std::fs::write(staging.join(installer::TRUST_MARKER), source::marker(&artifact.trust, &artifact.sha256))
+        std::fs::write(staging.join(installer::TRUST_MARKER), artifact.trust.marker(&artifact.sha256))
             .map_err(|e| Cut::Failed(err_write(&e)))?;
         Ok(())
+    }
+
+    fn prepare_stage(&self, parent: &Path, partial: &Path, staging: &Path, size: u64) -> Result<(), Cut> {
+        let have = std::fs::metadata(partial).map_or(0, |m| m.len()).min(size);
+        let need = (size - have).saturating_add(size.saturating_mul(3));
+        let headroom = if self.ctl.mode() == Some(Mode::Launch) { LAUNCH_HEADROOM } else { 0 };
+        if let Some(free) = background::free_space(parent).filter(|&free| free < need.saturating_add(headroom)) {
+            return Err(Cut::Failed(Fault::NoSpace { need, free }));
+        }
+        std::fs::remove_dir_all(staging).ok();
+        std::fs::create_dir_all(staging).map_err(|e| Cut::Failed(err_write(&e)))
+    }
+
+    fn pace_for(&self, checked: &mut Instant, low: &Arc<AtomicBool>) -> Pace {
+        let Some(mode) = self.ctl.mode() else { return Pace::Stop };
+        self.pace_thread(mode, true, low);
+        if mode == Mode::Urgent {
+            return Pace::Full;
+        }
+        if checked.elapsed() >= PAUSE_CHECK {
+            *checked = Instant::now();
+            if background::pause_reason(mode == Mode::Update).is_some() {
+                return Pace::Stop;
+            }
+        }
+        if mode == Mode::Update { Pace::Limit(BACKGROUND_RATE) } else { Pace::Quiet }
     }
 
     /// The thread's priority for `mode`: normal when a page waits, background for a launch's
@@ -1216,6 +1147,33 @@ fn wake_all(wakes: Vec<Waker>) {
 fn set(shared: &Mutex<SharedEngine>, waker: Option<&Waker>, next: EngineStatus) {
     if let Some(wake) = tell(shared, waker, EngineEvent::InstallStatus(next)) {
         wake();
+    }
+}
+
+fn partial_path(parent: &Path, tag: &str, sha256: &str) -> PathBuf {
+    parent.join(format!(".{tag}-{}.part", &sha256[..16]))
+}
+
+fn staging_path(parent: &Path, tag: &str) -> PathBuf {
+    parent.join(format!(".{tag}.staging-{}-{}", std::process::id(), STAGING_SEQ.fetch_add(1, Ordering::Relaxed)))
+}
+
+fn replace_dest(
+    dest: &Path,
+    staging: &Path,
+    already_installed: &impl Fn() -> bool,
+    discard_existing: impl FnOnce(),
+) -> Result<(), Cut> {
+    if std::fs::symlink_metadata(dest).is_ok() && !already_installed() {
+        if installer::is_reparse_or_symlink(dest) {
+            return Err(Cut::Failed(Fault::Write("refusing to replace a link at the engine install path".into())));
+        }
+        discard_existing();
+    }
+    match std::fs::rename(staging, dest) {
+        Ok(()) => Ok(()),
+        Err(_) if already_installed() => Ok(()),
+        Err(e) => Err(Cut::Failed(err_write(&e))),
     }
 }
 

@@ -12,7 +12,7 @@ use std::time::Duration;
 
 use rusqlite::{Connection, OpenFlags};
 
-use super::{ImportFailure, PROBE_COOKIE_HOST, PROBE_COOKIE_NAME};
+use super::ImportFailure;
 
 const PREFIX: &str = "opencode-browser-import-";
 /// Hard upper bound per copied SQLite cookie database or WAL/journal sidecar (128 MiB).
@@ -316,40 +316,6 @@ impl Drop for Cleanup {
         remove_dir_retry(&self.0);
         live_remove(&self.0);
     }
-}
-/// Checks whether the short-lived `PROBE_COOKIE` actually reached Chromium's SQLite cookie DB on
-/// disk under `cache_dir` (`profile/probe.ts`).
-///
-/// Returns `true` if the probe cookie is found on disk OR if the DB cannot be read (e.g. Windows
-/// exclusive lock, matching upstream `read.length === 0 || read.some(c => c > 0)`). Returns `false`
-/// when a readable cookie DB exists on disk yet holds 0 rows for the flushed probe cookie (denied
-/// macOS Keychain or locked Linux keyring).
-pub fn probe_disk_cookies(cache_dir: &Path, scratch: &SnapshotScratch) -> bool {
-    let candidates = [
-        cache_dir.join("Network").join("Cookies"),
-        cache_dir.join("Cookies"),
-    ];
-    let mut readable = 0usize;
-    let mut found = false;
-    for file in candidates {
-        if !file.is_file() {
-            continue;
-        }
-        let count = snapshot_database(&file, scratch, |conn| {
-            conn.query_row(
-                "SELECT count(*) FROM cookies WHERE host_key = ?1 AND name = ?2",
-                [PROBE_COOKIE_HOST, PROBE_COOKIE_NAME],
-                |row| row.get::<_, i64>(0),
-            )
-        });
-        if let Ok(n) = count {
-            readable += 1;
-            if n > 0 {
-                found = true;
-            }
-        }
-    }
-    readable == 0 || found
 }
 
 fn create_private_dir(path: &Path) -> io::Result<()> {

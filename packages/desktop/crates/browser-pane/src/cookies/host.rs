@@ -59,40 +59,11 @@ impl BrowserHost {
         self.send_cookie_request(|request_id| HostMsg::ProfileCookiesSet { request_id, partition, cookies })
     }
 
-    /// Deletes a single cookie by URL and name and flushes the store.
-    pub fn delete_profile_cookie(
-        &mut self,
-        partition: Option<String>,
-        url: String,
-        name: String,
-    ) -> Option<u64> {
-        self.send_cookie_request(|request_id| HostMsg::ProfileCookieDelete { request_id, partition, url, name })
-    }
-
-    /// Writes the short-lived persistence probe cookie and flushes the default cookie store so the
-    /// host can call `cookies::database::probe_disk_cookies` on the returned `cache_dir` and then
-    /// remove the probe cookie via `delete_profile_cookie`.
-    pub fn probe_profile_cookies(&mut self) -> Option<u64> {
-        self.send_cookie_request(|request_id| HostMsg::ProfileProbeCookies { request_id })
-    }
-
     /// "Sign out everywhere": clears all cookies, HTTP auth credentials, certificate exceptions,
     /// and site storage/caches across the default profile and every active remote server partition;
     /// `sites` (origins) are checked afterwards for anything left.
     pub fn clear_profile_data(&mut self, sites: Vec<String>) -> Option<u64> {
         self.send_cookie_request(|request_id| HostMsg::ClearProfileData { request_id, sites })
-    }
-
-    /// Explicitly reconciles a `RemoteServer` partition's cookies with the default profile.
-    pub fn sync_remote_cookies(&mut self, partition: String, from_remote: bool) -> Option<u64> {
-        if !self.share_sign_ins {
-            return None;
-        }
-        self.send_cookie_request(|request_id| HostMsg::SyncRemoteCookies {
-            request_id,
-            partition,
-            from_remote,
-        })
     }
 
     /// Takes the queued profile/cookie engine responses `wanted` picks, leaving the others for
@@ -101,10 +72,5 @@ impl BrowserHost {
         let (taken, kept): (Vec<_>, Vec<_>) = self.profile_events.drain(..).partition(|ev| wanted(ev));
         self.profile_events.extend(kept);
         taken
-    }
-
-    /// Drains pending profile/cookie engine responses queued since the last call.
-    pub fn take_profile_events(&mut self) -> Vec<ProfileEvent> {
-        self.profile_events.drain(..).collect()
     }
 }

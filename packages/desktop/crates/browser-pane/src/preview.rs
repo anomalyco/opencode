@@ -288,41 +288,17 @@ impl BrowserHost {
             prompts.driver = Some(crate::prompts::TabDriver::Agent);
         }
         let residency = self.initial_residency(id);
-        self.tabs.push(BrowserTab {
-            id,
-            url: initial_url,
-            title: String::new(),
-            loading,
-            audible: false,
-            can_go_back: false,
-            can_go_forward: false,
-            zoom: 1.0,
-            cursor: CursorKind::Default,
-            scroll_cursor: Default::default(),
-            load_error: None,
-            favicon: None,
-            preview: Some(tag),
-            preview_spec: Some(spec.clone()),
-            refusal: refusal.clone(),
-            rejected: u64::from(refusal.is_some()),
-            inspecting: false,
-            files: Vec::new(),
-            prompts,
-            find: Default::default(),
-            surface,
-            surface_origin: (0.0, 0.0),
-            view_zoom: 1.0,
-            context: ctx_kind.clone(),
-            allow_extension_pages: false,
-            file_roots: Vec::new(),
-            viewport_pt: (width_pt, height_pt),
-            device: None,
-            scale,
-            sent_resize: can_send.then_some((width_pt, height_pt, scale)),
-            has_engine_tab: send_open || !can_send,
-            engine_confirmed: false,
-            residency,
-        });
+        let mut tab = new_tab(id, initial_url, surface, (width_pt, height_pt), scale, ctx_kind.clone());
+        tab.loading = loading;
+        tab.preview = Some(tag);
+        tab.preview_spec = Some(spec.clone());
+        tab.rejected = u64::from(refusal.is_some());
+        tab.refusal = refusal;
+        tab.prompts = prompts;
+        tab.sent_resize = can_send.then_some((width_pt, height_pt, scale));
+        tab.has_engine_tab = send_open || !can_send;
+        tab.residency = residency;
+        self.tabs.push(tab);
         self.sync_has_tabs();
         self.focused_tab = Some(id);
 
@@ -384,64 +360,21 @@ impl BrowserHost {
                 t.refusal = None;
                 t.has_engine_tab = true;
             }
-            if t.residency.is_hibernated() {
-                if t.has_engine_tab {
-                    crate::residency::step(&mut t.residency, crate::residency::ResidencyEvent::BeginWake);
-                }
-            } else {
-                let awake = self.visible_tabs.contains(&tab_id) || self.unthrottled_tabs.contains(&tab_id);
-                crate::residency::step(
-                    &mut t.residency,
-                    crate::residency::ResidencyEvent::ContextReopened {
-                        has_engine_tab: t.has_engine_tab,
-                        awake,
-                        now: rune::time::Instant::now(),
-                    },
-                );
-            }
+            step_reopen_residency(&mut t.residency, t.has_engine_tab, self.visible_tabs.contains(&tab_id) || self.unthrottled_tabs.contains(&tab_id));
             (t.viewport_pt, t.scale, had, t.prompts.agent_driven)
         };
         if refused.is_none() && !had_engine_tab && self.tabs.iter().filter(|t| t.has_engine_tab).count() == 1 {
             self.clear_stale_fault();
         }
         let connected = self.is_connected();
-        self.sync_has_tabs();
-        self.retained_hidden.retain(|&x| x != tab_id);
-        self.forget_dmabuf_pool(tab_id);
-        let had_live_engine = had_engine_tab && !self.pending_opens.iter().any(|(id, _)| *id == tab_id);
+        self.begin_reopen(tab_id, connected, had_engine_tab);
         if refused.is_some() {
-            self.pending_opens.retain(|(id, _)| *id != tab_id);
-            if connected && had_live_engine {
-                *self.reopening_tabs.entry(tab_id).or_default() += 1;
-                self.send(HostMsg::CloseTab { tab_id });
-            }
             return;
         }
         if connected && (context.is_default() || ready) {
-            if had_live_engine {
-                *self.reopening_tabs.entry(tab_id).or_default() += 1;
-                self.send(HostMsg::CloseTab { tab_id });
-            }
-            self.pending_opens.retain(|(id, _)| *id != tab_id);
-            self.send_open_tab(
-                tab_id,
-                url.to_owned(),
-                width_pt,
-                height_pt,
-                scale,
-                focused,
-                Vec::new(),
-                context,
-                None,
-                agent_driven,
-            );
+            self.send_open_tab(tab_id, url.to_owned(), width_pt, height_pt, scale, focused, Vec::new(), context, None, agent_driven);
             self.replay_tab_lifecycle(tab_id);
         } else {
-            if connected && had_live_engine {
-                *self.reopening_tabs.entry(tab_id).or_default() += 1;
-                self.send(HostMsg::CloseTab { tab_id });
-            }
-            self.pending_opens.retain(|(id, _)| *id != tab_id);
             self.pending_opens.push((tab_id, url.to_owned()));
             self.ensure_connected();
         }
@@ -472,66 +405,21 @@ impl BrowserHost {
             t.engine_confirmed = false;
             t.prompts.reset_for_context_switch();
             t.has_engine_tab = !(connected && ready && !engine_preview);
-            if t.residency.is_hibernated() {
-                if t.has_engine_tab {
-                    crate::residency::step(&mut t.residency, crate::residency::ResidencyEvent::BeginWake);
-                }
-            } else {
-                let awake = self.visible_tabs.contains(&tab_id) || self.unthrottled_tabs.contains(&tab_id);
-                crate::residency::step(
-                    &mut t.residency,
-                    crate::residency::ResidencyEvent::ContextReopened {
-                        has_engine_tab: t.has_engine_tab,
-                        awake,
-                        now: rune::time::Instant::now(),
-                    },
-                );
-            }
+            step_reopen_residency(&mut t.residency, t.has_engine_tab, self.visible_tabs.contains(&tab_id) || self.unthrottled_tabs.contains(&tab_id));
             (t.viewport_pt, t.scale, had, t.prompts.agent_driven)
         };
-        self.sync_has_tabs();
-        self.retained_hidden.retain(|&x| x != tab_id);
-        self.forget_dmabuf_pool(tab_id);
-        let had_live_engine = had_engine_tab && !self.pending_opens.iter().any(|(id, _)| *id == tab_id);
+        self.begin_reopen(tab_id, connected, had_engine_tab);
         if connected && ready {
             if engine_preview {
-                if had_live_engine {
-                    *self.reopening_tabs.entry(tab_id).or_default() += 1;
-                    self.send(HostMsg::CloseTab { tab_id });
-                }
-                self.pending_opens.retain(|(id, _)| *id != tab_id);
-                self.send_open_tab(
-                    tab_id,
-                    "about:blank".into(),
-                    width_pt,
-                    height_pt,
-                    scale,
-                    focused,
-                    Vec::new(),
-                    ctx_kind,
-                    Some(spec),
-                    agent_driven,
-                );
+                self.send_open_tab(tab_id, "about:blank".into(), width_pt, height_pt, scale, focused, Vec::new(), ctx_kind, Some(spec), agent_driven);
                 self.replay_tab_lifecycle(tab_id);
-            } else {
-                if had_live_engine {
-                    *self.reopening_tabs.entry(tab_id).or_default() += 1;
-                    self.send(HostMsg::CloseTab { tab_id });
-                }
-                self.pending_opens.retain(|(id, _)| *id != tab_id);
-                if let Some(t) = self.tabs.iter_mut().find(|t| t.id == tab_id) {
-                    t.url = "about:blank".into();
-                    t.loading = false;
-                    t.refusal = Some("browser.preview.unsupported".to_owned());
-                    t.rejected += 1;
-                }
+            } else if let Some(t) = self.tabs.iter_mut().find(|t| t.id == tab_id) {
+                t.url = "about:blank".into();
+                t.loading = false;
+                t.refusal = Some("browser.preview.unsupported".to_owned());
+                t.rejected += 1;
             }
         } else {
-            if connected && had_live_engine {
-                *self.reopening_tabs.entry(tab_id).or_default() += 1;
-                self.send(HostMsg::CloseTab { tab_id });
-            }
-            self.pending_opens.retain(|(id, _)| *id != tab_id);
             self.pending_opens.push((tab_id, display_url.to_owned()));
             self.ensure_connected();
         }
@@ -567,42 +455,11 @@ impl BrowserHost {
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .insert(id, surface.clone());
-        let ((width_pt, height_pt), scale) = self.last_viewport;
-        self.tabs.push(BrowserTab {
-            id,
-            url: "about:blank".into(),
-            title: String::new(),
-            loading: false,
-            audible: false,
-            can_go_back: false,
-            can_go_forward: false,
-            zoom: 1.0,
-            cursor: CursorKind::Default,
-            scroll_cursor: Default::default(),
-            load_error: None,
-            favicon: None,
-            preview: None,
-            preview_spec: None,
-            refusal: Some(code.to_owned()),
-            rejected: 1,
-            inspecting: false,
-            files: Vec::new(),
-            prompts: Default::default(),
-            find: Default::default(),
-            surface,
-            surface_origin: (0.0, 0.0),
-            view_zoom: 1.0,
-            context,
-            allow_extension_pages: false,
-            file_roots: Vec::new(),
-            viewport_pt: (width_pt, height_pt),
-            device: None,
-            scale,
-            sent_resize: None,
-            has_engine_tab: false,
-            engine_confirmed: false,
-            residency: crate::residency::TabResidency::Active,
-        });
+        let (viewport_pt, scale) = self.last_viewport;
+        let mut tab = new_tab(id, "about:blank".into(), surface, viewport_pt, scale, context);
+        tab.refusal = Some(code.to_owned());
+        tab.rejected = 1;
+        self.tabs.push(tab);
         self.focused_tab = Some(id);
         id
     }
@@ -631,33 +488,6 @@ impl BrowserHost {
         }
     }
 
-    pub fn send_preview_response_head(
-        &self,
-        req_id: u64,
-        ok: bool,
-        status: u16,
-        mime: String,
-        content_length: Option<u64>,
-        content_range: Option<String>,
-    ) {
-        self.send(HostMsg::PreviewResponseHead {
-            req_id,
-            ok,
-            status,
-            mime,
-            content_length,
-            content_range,
-        });
-    }
-
-    pub fn send_preview_response_chunk(&self, req_id: u64, data_b64: String) {
-        self.send(HostMsg::PreviewResponseChunk { req_id, data_b64 });
-    }
-
-    pub fn send_preview_response_end(&self, req_id: u64, ok: bool) {
-        self.send(HostMsg::PreviewResponseEnd { req_id, ok });
-    }
-
     /// Marks a mock tab as a preview (stories and fixture tests).
     pub fn set_mock_preview(&mut self, id: u64, kind: PreviewKindTag, spec: PreviewSpec) {
         if let Some(t) = self.tabs.iter_mut().find(|t| t.id == id) {
@@ -675,41 +505,10 @@ impl BrowserHost {
             crate::frame::wake_window(&surface, w);
         }
         self.surfaces.lock().unwrap_or_else(PoisonError::into_inner).insert(id, surface.clone());
-        self.tabs.push(BrowserTab {
-            id,
-            url: url.to_owned(),
-            title: title.to_owned(),
-            loading: false,
-            audible: false,
-            can_go_back: true,
-            can_go_forward: false,
-            zoom: 1.0,
-            cursor: CursorKind::Default,
-            scroll_cursor: Default::default(),
-            load_error: None,
-            favicon: None,
-            preview: None,
-            preview_spec: None,
-            refusal: None,
-            rejected: 0,
-            inspecting: false,
-            files: Vec::new(),
-            prompts: Default::default(),
-            find: Default::default(),
-            surface,
-            surface_origin: (0.0, 0.0),
-            view_zoom: 1.0,
-            context: ContextKind::Default,
-            allow_extension_pages: false,
-            file_roots: Vec::new(),
-            viewport_pt: (800.0, 600.0),
-            device: None,
-            scale: 2.0,
-            sent_resize: None,
-            has_engine_tab: false,
-            engine_confirmed: false,
-            residency: crate::residency::TabResidency::Active,
-        });
+        let mut tab = new_tab(id, url.to_owned(), surface, (800.0, 600.0), 2.0, ContextKind::Default);
+        tab.title = title.to_owned();
+        tab.can_go_back = true;
+        self.tabs.push(tab);
         self.focused_tab = Some(id);
         self.last_polled_status = status.clone();
         self.shared
@@ -769,5 +568,68 @@ impl BrowserHost {
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .step(crate::machine::EngineEvent::MockStatus(status));
+    }
+
+    fn begin_reopen(&mut self, tab_id: u64, connected: bool, had_engine_tab: bool) {
+        self.sync_has_tabs();
+        self.retained_hidden.retain(|&x| x != tab_id);
+        self.forget_dmabuf_pool(tab_id);
+        let had_live_engine = had_engine_tab && !self.pending_opens.iter().any(|(id, _)| *id == tab_id);
+        self.pending_opens.retain(|(id, _)| *id != tab_id);
+        if connected && had_live_engine {
+            *self.reopening_tabs.entry(tab_id).or_default() += 1;
+            self.send(HostMsg::CloseTab { tab_id });
+        }
+    }
+}
+
+fn step_reopen_residency(residency: &mut crate::residency::TabResidency, has_engine_tab: bool, awake: bool) {
+    if residency.is_hibernated() {
+        if has_engine_tab {
+            crate::residency::step(residency, crate::residency::ResidencyEvent::BeginWake);
+        }
+    } else {
+        crate::residency::step(
+            residency,
+            crate::residency::ResidencyEvent::ContextReopened { has_engine_tab, awake, now: rune::time::Instant::now() },
+        );
+    }
+}
+
+fn new_tab(id: u64, url: String, surface: TabSurface, viewport_pt: (f32, f32), scale: f32, context: ContextKind) -> BrowserTab {
+    BrowserTab {
+        id,
+        url,
+        title: String::new(),
+        loading: false,
+        audible: false,
+        can_go_back: false,
+        can_go_forward: false,
+        zoom: 1.0,
+        cursor: CursorKind::Default,
+        scroll_cursor: Default::default(),
+        load_error: None,
+        favicon: None,
+        preview: None,
+        preview_spec: None,
+        refusal: None,
+        rejected: 0,
+        inspecting: false,
+        files: Vec::new(),
+        prompts: Default::default(),
+        find: Default::default(),
+        surface,
+        surface_origin: (0.0, 0.0),
+        view_zoom: 1.0,
+        context,
+        allow_extension_pages: false,
+        file_roots: Vec::new(),
+        viewport_pt,
+        device: None,
+        scale,
+        sent_resize: None,
+        has_engine_tab: false,
+        engine_confirmed: false,
+        residency: crate::residency::TabResidency::Active,
     }
 }

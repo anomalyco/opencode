@@ -139,8 +139,7 @@ impl Fault {
 
     #[cfg(not(target_arch = "wasm32"))]
     pub(crate) fn host(url: &str) -> String {
-        let rest = url.split_once("://").map_or(url, |(_, rest)| rest);
-        rest.split(['/', '?', '#']).next().unwrap_or_default().to_owned()
+        net_trust::sidecar::url_host(url)
     }
 }
 
@@ -282,18 +281,4 @@ pub(crate) fn err_write(err: &std::io::Error) -> Fault {
 }
 
 #[cfg(not(target_arch = "wasm32"))]
-pub(crate) fn is_reparse_or_symlink(path: &Path) -> bool {
-    let Ok(meta) = std::fs::symlink_metadata(path) else { return false };
-    if meta.file_type().is_symlink() {
-        return true;
-    }
-    #[cfg(windows)]
-    {
-        use std::os::windows::fs::MetadataExt;
-        const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x0400;
-        if meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0 {
-            return true;
-        }
-    }
-    false
-}
+pub(crate) use net_trust::sidecar::is_reparse_or_symlink;

@@ -151,8 +151,7 @@ impl Fault {
     /// `url`'s host, as a fault names it.
     #[cfg(feature = "engine")]
     pub(crate) fn host(url: &str) -> String {
-        let rest = url.split_once("://").map_or(url, |(_, rest)| rest);
-        rest.split(['/', '?', '#']).next().unwrap_or_default().to_owned()
+        net_trust::sidecar::url_host(url)
     }
 }
 
@@ -242,11 +241,6 @@ impl EngineStatus {
     /// The engine runs but didn't answer a request in time.
     pub fn is_hung(&self) -> bool {
         matches!(self, Self::Failed(f) if f.fault == Fault::Hung)
-    }
-
-    /// The source publishes no engine this build accepts for this platform.
-    pub fn is_not_published(&self) -> bool {
-        matches!(self, Self::Failed(f) if f.fault == Fault::NotPublished)
     }
 
     /// The source publishes no engine or only an incompatible revision for this build.
@@ -366,12 +360,6 @@ pub(crate) fn engine_dirs() -> Option<rune::dirs::AppDirs> {
     HOME.get().cloned().or_else(|| rune::dirs::AppDirs::new("co.anomaly.opencode"))
 }
 
-/// The folder holding one folder per installed engine version.
-#[cfg(feature = "engine")]
-pub fn engines_root() -> PathBuf {
-    try_engines_root().unwrap_or_else(|| fallback_dir().join("browser-engine"))
-}
-
 #[cfg(feature = "engine")]
 pub(crate) fn fallback_dir() -> PathBuf {
     #[cfg(unix)]
@@ -431,44 +419,29 @@ pub fn installed() -> Option<Installed> {
 #[cfg(feature = "engine")]
 pub(crate) fn is_complete(version_dir: &Path) -> bool {
     let bundle = version_dir.join(ENGINE_BUNDLE_NAME);
-    if is_reparse_or_symlink(version_dir) || is_reparse_or_symlink(&bundle) {
-        return false;
-    }
     let bin = bin_in(version_dir);
-    if is_reparse_or_symlink(&bin) || !bin.is_file() {
+    if is_reparse_or_symlink(version_dir)
+        || is_reparse_or_symlink(&bundle)
+        || is_reparse_or_symlink(&bin)
+        || !bin.is_file()
+    {
         return false;
     }
     #[cfg(windows)]
-    {
-        for name in ["opencode-browser-engine.dll", "chrome_elf.dll", "libcef.dll"] {
-            let file = bin.with_file_name(name);
-            if is_reparse_or_symlink(&file) || !file.is_file() {
-                return false;
-            }
-        }
-    }
+    let extras = ["opencode-browser-engine.dll", "chrome_elf.dll", "libcef.dll"];
     #[cfg(target_os = "linux")]
-    {
-        for name in ["opencode-browser-engine-helper", "libcef.so"] {
-            let file = bin.with_file_name(name);
-            if is_reparse_or_symlink(&file) || !file.is_file() {
-                return false;
-            }
-        }
-    }
+    let extras = ["opencode-browser-engine-helper", "libcef.so"];
     #[cfg(target_os = "macos")]
-    {
-        for rel in [
-            "Contents/Frameworks/Chromium Embedded Framework.framework/Chromium Embedded Framework",
-            "Contents/Frameworks/Chromium Embedded Framework.framework/Libraries/libcef_sandbox.dylib",
-        ] {
-            let file = bundle.join(rel);
-            if is_reparse_or_symlink(&file) || !file.is_file() {
-                return false;
-            }
-        }
-    }
-    true
+    let extras = [
+        "Contents/Frameworks/Chromium Embedded Framework.framework/Chromium Embedded Framework",
+        "Contents/Frameworks/Chromium Embedded Framework.framework/Libraries/libcef_sandbox.dylib",
+    ];
+    #[cfg(not(any(windows, target_os = "linux", target_os = "macos")))]
+    let extras: [&str; 0] = [];
+    extras.iter().all(|name| {
+        let file = if cfg!(target_os = "macos") { bundle.join(name) } else { bin.with_file_name(name) };
+        !is_reparse_or_symlink(&file) && file.is_file()
+    })
 }
 
 /// The versions with a folder in `root`, accepted by this build or not.
@@ -517,11 +490,7 @@ pub(crate) fn remove_old(root: &Path, keep: Version) {
             let Ok(helper) = open(bin.with_file_name("opencode-browser-engine-helper")) else { continue };
             (main, helper)
         };
-        let seq = DISCARD_SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-        let trash = root.join(format!(".{v}.old-{}-{seq}", std::process::id()));
-        if std::fs::rename(&dir, &trash).is_ok() {
-            std::fs::remove_dir_all(&trash).ok();
-        }
+        move_to_trash(root, &dir, *v);
     }
     sweep_unpacking(root);
     let mut keep_cefs: Vec<[u32; 3]> = installed_versions(root).into_iter().map(|v| v.cef).collect();
@@ -611,12 +580,6 @@ pub(crate) fn sweep_partials(root: &Path) {
             std::fs::remove_file(&path).ok();
         }
     }
-}
-
-/// The socket for this app. Connections use `try_socket_path` to report directory errors.
-#[cfg(feature = "engine")]
-pub fn socket_path() -> PathBuf {
-    try_socket_path().unwrap_or_else(|_| fallback_dir().join(socket_name()))
 }
 
 #[cfg(feature = "engine")]
@@ -803,27 +766,20 @@ pub(crate) fn err_write(err: &std::io::Error) -> Fault {
     if full || err.kind() == std::io::ErrorKind::StorageFull { Fault::DiskFull } else { Fault::Write(err.to_string()) }
 }
 
-/// True when `path` itself is a symlink or (on Windows) any reparse point such as a junction.
 #[cfg(feature = "engine")]
-pub(crate) fn is_reparse_or_symlink(path: &Path) -> bool {
-    let Ok(meta) = std::fs::symlink_metadata(path) else { return false };
-    if meta.file_type().is_symlink() {
-        return true;
-    }
-    #[cfg(windows)]
-    {
-        use std::os::windows::fs::MetadataExt as _;
-        const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x0400;
-        meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0
-    }
-    #[cfg(not(windows))]
-    {
-        false
-    }
-}
+pub(crate) use net_trust::sidecar::is_reparse_or_symlink;
 
 #[cfg(feature = "engine")]
 static DISCARD_SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+
+#[cfg(feature = "engine")]
+fn move_to_trash(root: &Path, dir: &Path, version: Version) {
+    let seq = DISCARD_SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let trash = root.join(format!(".{version}.old-{}-{seq}", std::process::id()));
+    if std::fs::rename(dir, &trash).is_ok() {
+        std::fs::remove_dir_all(&trash).ok();
+    }
+}
 
 /// Removes an installed version whose files are damaged or incomplete, so the next start downloads
 /// it again. Never follows symlinks or Windows junctions. A folder an engine still runs from stays
@@ -839,9 +795,5 @@ pub(crate) fn discard(root: &Path, version: Version) {
         std::fs::remove_file(&dir).ok();
         return;
     }
-    let seq = DISCARD_SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-    let trash = root.join(format!(".{version}.old-{}-{seq}", std::process::id()));
-    if std::fs::rename(&dir, &trash).is_ok() {
-        std::fs::remove_dir_all(&trash).ok();
-    }
+    move_to_trash(root, &dir, version);
 }
