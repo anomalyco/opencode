@@ -163,6 +163,13 @@ pub(super) fn fire_submit(
     }
 }
 
+fn find_handed_key(handed: &[(rune::Key, bool, &'static str)], ev: &rune::KeyEvent) -> Option<&'static str> {
+    handed
+        .iter()
+        .find(|(key, shift, _)| ev.key == *key && ev.mods.shift == *shift && !ev.mods.cmd && !ev.mods.ctrl && !ev.mods.alt)
+        .map(|&(_, _, name)| name)
+}
+
 /// Desktop's `TextInput` over the plugin's editor (`ctx:CreateEditor`). Enter fires the
 /// editor's `Submitted` signal and any `onSubmit` handler prop.
 fn field(a: &mut NodeArgs) -> Result<El, String> {
@@ -204,9 +211,6 @@ fn field(a: &mut NodeArgs) -> Result<El, String> {
                 super::editors::note_side_field(app, &edit_plugin);
                 super::editors::get_mut(app, &edit_plugin, index)
             });
-        }
-        if a.string("w") == Some("full") {
-            input = input.width(None);
         }
         if a.string("size") == Some("large") {
             input = input.large();
@@ -259,11 +263,7 @@ fn field(a: &mut NodeArgs) -> Result<El, String> {
                     bump();
                     return true;
                 }
-                let Some(&(_, _, name)) = handed.iter().find(|(key, shift, _)| {
-                    ev.key == *key && ev.mods.shift == *shift && !ev.mods.cmd && !ev.mods.ctrl && !ev.mods.alt
-                }) else {
-                    return false;
-                };
+                let Some(name) = find_handed_key(&handed, ev) else { return false };
                 tx.instant();
                 key_pressed(app, &key_plugin, index, name, tx);
                 true
@@ -337,11 +337,7 @@ fn bare_field(a: &NodeArgs, edit: &rune::TextEdit, plugin: String, index: usize,
                 super::editors::mark_pasted(&on_key, index);
                 return false;
             }
-            let Some(&(_, _, name)) = handed.iter().find(|(key, shift, _)| {
-                ev.key == *key && ev.mods.shift == *shift && !ev.mods.cmd && !ev.mods.ctrl && !ev.mods.alt
-            }) else {
-                return false;
-            };
+            let Some(name) = find_handed_key(&handed, ev) else { return false };
             tx.instant();
             key_pressed(app, &on_key, index, name, tx);
             true
@@ -378,17 +374,81 @@ fn step_filter_highlight(list: &[String], current: Option<&str>, down: bool) -> 
     Some(list[next].clone())
 }
 
-fn clear_filter_highlight(app: &mut App, field_key: &str) {
-    let Some(sid) = app.active_session_id().map(str::to_owned) else { return };
-    if field_key == "files-filter" {
-        if let Some(ws) = app.kernel.slots.get_mut(&crate::files::FILES).sessions.get_mut(&sid) {
-            ws.highlighted_filter_path = None;
+#[derive(Clone, Copy)]
+enum FilterTarget {
+    Files,
+    Review,
+}
+
+impl FilterTarget {
+    fn parse(key: &str) -> Option<Self> {
+        match key {
+            "files-filter" => Some(Self::Files),
+            "review-filter" => Some(Self::Review),
+            _ => None,
         }
-    } else if field_key == "review-filter"
-        && let Some(sr) = app.kernel.slots.get_mut(&crate::review::REVIEW).sessions.get_mut(&sid)
-    {
-        sr.highlighted_filter_path = None;
-        sr.stamp += 1;
+    }
+
+    fn candidates(self, app: &App, sid: &str, query: &str) -> (Vec<String>, Option<String>) {
+        match self {
+            Self::Files => {
+                let list = app.filtered_files(sid, query);
+                let cur = app
+                    .kernel
+                    .slots
+                    .get(&crate::files::FILES)
+                    .sessions
+                    .get(sid)
+                    .and_then(|w| w.highlighted_filter_path.clone());
+                (list, cur)
+            }
+            Self::Review => {
+                let sr = app.kernel.slots.get(&crate::review::REVIEW).sessions.get(sid);
+                let all: Vec<String> = sr.map(|r| r.meta.iter().map(|m| m.path.clone()).collect()).unwrap_or_default();
+                let cur = sr.and_then(|r| r.highlighted_filter_path.clone());
+                (crate::review::data::filter_review_files(&all, query), cur)
+            }
+        }
+    }
+
+    fn open_match(self, app: &mut App, sid: &str, path: &str, tx: &mut Tx) {
+        match self {
+            Self::Files => crate::files::ops::open_workspace_file_or_page(app, path, false, tx),
+            Self::Review => {
+                if let Some(sr) = app.kernel.slots.get_mut(&crate::review::REVIEW).sessions.get_mut(sid) {
+                    sr.show(path);
+                    sr.tree.reveal(path, tx);
+                }
+            }
+        }
+    }
+
+    fn set_highlight(self, app: &mut App, sid: &str, path: Option<String>, tx: Option<&mut Tx>) {
+        match self {
+            Self::Files => {
+                if let Some(ws) = app.kernel.slots.get_mut(&crate::files::FILES).sessions.get_mut(sid) {
+                    ws.highlighted_filter_path = path.clone();
+                }
+                if let (Some(next), Some(tx)) = (path, tx) {
+                    tx.scroll_into_view(format!("ff:{next}"));
+                }
+            }
+            Self::Review => {
+                if let Some(sr) = app.kernel.slots.get_mut(&crate::review::REVIEW).sessions.get_mut(sid) {
+                    sr.highlighted_filter_path = path.clone();
+                    sr.stamp += 1;
+                }
+                if let (Some(next), Some(tx)) = (path, tx) {
+                    tx.scroll_into_view(format!("rf:{next}"));
+                }
+            }
+        }
+    }
+}
+
+fn clear_filter_highlight(app: &mut App, field_key: &str) {
+    if let (Some(target), Some(sid)) = (FilterTarget::parse(field_key), app.active_session_id().map(str::to_owned)) {
+        target.set_highlight(app, &sid, None, None);
     }
 }
 
@@ -420,53 +480,15 @@ fn filter_field(a: &NodeArgs, edit: &rune::TextEdit, plugin: String, index: usiz
         move |app: &mut App, tx: &mut Tx| {
             let query = super::editors::get_mut(app, &on_submit, index).text.trim().to_owned();
             if !query.is_empty()
+                && let Some(target) = FilterTarget::parse(&key_sub)
                 && let Some(sid) = app.active_session_id().map(str::to_owned)
             {
-                if key_sub == "files-filter" {
-                    let list = app.filtered_files(&sid, &query);
-                    let pick = app
-                        .kernel
-                        .slots
-                        .get(&crate::files::FILES)
-                        .sessions
-                        .get(&sid)
-                        .and_then(|w| w.highlighted_filter_path.clone())
-                        .filter(|p| list.contains(p))
-                        .or_else(|| list.first().cloned());
-                    if let Some(path) = pick {
-                        tx.instant();
-                        crate::files::ops::open_workspace_file_or_page(app, &path, false, tx);
-                        bump();
-                        return;
-                    }
-                } else if key_sub == "review-filter" {
-                    let all: Vec<String> = app
-                        .kernel
-                        .slots
-                        .get(&crate::review::REVIEW)
-                        .sessions
-                        .get(&sid)
-                        .map(|r| r.meta.iter().map(|m| m.path.clone()).collect())
-                        .unwrap_or_default();
-                    let list = crate::review::data::filter_review_files(&all, &query);
-                    let pick = app
-                        .kernel
-                        .slots
-                        .get(&crate::review::REVIEW)
-                        .sessions
-                        .get(&sid)
-                        .and_then(|sr| sr.highlighted_filter_path.clone())
-                        .filter(|p| list.contains(p))
-                        .or_else(|| list.first().cloned());
-                    if let Some(path) = pick {
-                        tx.instant();
-                        if let Some(sr) = app.kernel.slots.get_mut(&crate::review::REVIEW).sessions.get_mut(&sid) {
-                            sr.show(&path);
-                            sr.tree.reveal(&path, tx);
-                        }
-                        bump();
-                        return;
-                    }
+                let (list, cur) = target.candidates(app, &sid, &query);
+                if let Some(path) = cur.filter(|p| list.contains(p)).or_else(|| list.into_iter().next()) {
+                    tx.instant();
+                    target.open_match(app, &sid, &path, tx);
+                    bump();
+                    return;
                 }
             }
             fire_submit(app, &on_submit, index, on_submit_cb.as_ref(), tx);
@@ -502,55 +524,15 @@ fn filter_field(a: &NodeArgs, edit: &rune::TextEdit, plugin: String, index: usiz
                 if query.is_empty() {
                     return false;
                 }
-                let Some(sid) = app.active_session_id().map(str::to_owned) else {
+                let (Some(target), Some(sid)) = (FilterTarget::parse(&key_k), app.active_session_id().map(str::to_owned)) else {
                     return false;
                 };
-                let down = ev.key == rune::Key::Down;
-                if key_k == "files-filter" {
-                    let list = app.filtered_files(&sid, &query);
-                    let cur = app
-                        .kernel
-                        .slots
-                        .get(&crate::files::FILES)
-                        .sessions
-                        .get(&sid)
-                        .and_then(|w| w.highlighted_filter_path.clone());
-                    if let Some(next) = step_filter_highlight(&list, cur.as_deref(), down) {
-                        tx.instant();
-                        if let Some(ws) = app.kernel.slots.get_mut(&crate::files::FILES).sessions.get_mut(&sid) {
-                            ws.highlighted_filter_path = Some(next.clone());
-                        }
-                        tx.scroll_into_view(format!("ff:{next}"));
-                        bump();
-                        return true;
-                    }
-                } else if key_k == "review-filter" {
-                    let all: Vec<String> = app
-                        .kernel
-                        .slots
-                        .get(&crate::review::REVIEW)
-                        .sessions
-                        .get(&sid)
-                        .map(|r| r.meta.iter().map(|m| m.path.clone()).collect())
-                        .unwrap_or_default();
-                    let list = crate::review::data::filter_review_files(&all, &query);
-                    let cur = app
-                        .kernel
-                        .slots
-                        .get(&crate::review::REVIEW)
-                        .sessions
-                        .get(&sid)
-                        .and_then(|sr| sr.highlighted_filter_path.clone());
-                    if let Some(next) = step_filter_highlight(&list, cur.as_deref(), down) {
-                        tx.instant();
-                        if let Some(sr) = app.kernel.slots.get_mut(&crate::review::REVIEW).sessions.get_mut(&sid) {
-                            sr.highlighted_filter_path = Some(next.clone());
-                            sr.stamp += 1;
-                        }
-                        tx.scroll_into_view(format!("rf:{next}"));
-                        bump();
-                        return true;
-                    }
+                let (list, cur) = target.candidates(app, &sid, &query);
+                if let Some(next) = step_filter_highlight(&list, cur.as_deref(), ev.key == rune::Key::Down) {
+                    tx.instant();
+                    target.set_highlight(app, &sid, Some(next), Some(tx));
+                    bump();
+                    return true;
                 }
                 return false;
             }

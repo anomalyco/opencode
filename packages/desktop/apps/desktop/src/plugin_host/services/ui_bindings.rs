@@ -9,7 +9,10 @@ use opencode_plugin_spec as spec;
 use super::{Data, HostCtx, JsResult, Val, arg_str, method, with_app};
 use crate::App;
 use crate::plugin_host::cx::{self, Dep, Request};
-use crate::plugin_host::ui::prompt_dialog::{PromptDialogRequest, SelectOption};
+use crate::plugin_host::ui::prompt_dialog::{
+    AlertDialogSpec, ConfirmDialogSpec, PromptDialogRequest, PromptDialogRequestKind, PromptInputSpec,
+    SelectDialogSpec, SelectOption,
+};
 
 struct PopoverHost(Rc<str>);
 
@@ -66,6 +69,19 @@ impl svc_bindings::popover::Service for PopoverHost {
 
 struct DialogHost(Rc<str>);
 
+impl DialogHost {
+    fn ask_prompt(
+        &self,
+        title: String,
+        body: Option<String>,
+        done: rune_psychoscript::Completer,
+        kind: PromptDialogRequestKind,
+    ) -> JsResult<()> {
+        cx::ask(&self.0, Request::PromptDialog(PromptDialogRequest::new(self.0.clone(), title, body, done, kind)));
+        Ok(())
+    }
+}
+
 impl svc_bindings::dialog::Service for DialogHost {
     fn open(&self, ctx: &mut HostCtx<'_>, id: String, data: Option<Val>) -> JsResult<()> {
         let data = data.map_or(Data::Nil, |v| Data::from_val(ctx, v));
@@ -90,108 +106,62 @@ impl svc_bindings::dialog::Service for DialogHost {
         with_app("Dialog.AnyOpen", |app| Ok(super::ui::any_dialog_open(app)))
     }
 
-    fn confirm_async(
-        &self,
-        _ctx: &mut HostCtx<'_>,
-        s: spec::DialogConfirmSpec,
-        done: TypedCompleter<bool>,
-    ) -> JsResult<()> {
-        cx::ask(
-            &self.0,
-            Request::PromptDialog(PromptDialogRequest::Confirm {
-                plugin: self.0.clone(),
-                title: s.title,
-                body: s.body,
-                confirm_label: s
-                    .confirm_label
-                    .unwrap_or_else(|| opencode_i18n::t!("ui.common.confirm").to_owned()),
-                cancel_label: s
-                    .cancel_label
-                    .unwrap_or_else(|| opencode_i18n::t!("common.cancel").to_owned()),
+    fn confirm_async(&self, _ctx: &mut HostCtx<'_>, s: spec::DialogConfirmSpec, done: TypedCompleter<bool>) -> JsResult<()> {
+        self.ask_prompt(
+            s.title,
+            s.body,
+            done.into_raw(),
+            PromptDialogRequestKind::Confirm(ConfirmDialogSpec {
+                confirm_label: s.confirm_label.unwrap_or_else(|| opencode_i18n::t!("ui.common.confirm").to_owned()),
+                cancel_label: s.cancel_label.unwrap_or_else(|| opencode_i18n::t!("common.cancel").to_owned()),
                 destructive: s.destructive == Some(true),
-                done: done.into_raw(),
             }),
-        );
-        Ok(())
+        )
     }
 
-    fn alert_async(
-        &self,
-        _ctx: &mut HostCtx<'_>,
-        s: spec::DialogAlertSpec,
-        done: TypedCompleter<()>,
-    ) -> JsResult<()> {
-        cx::ask(
-            &self.0,
-            Request::PromptDialog(PromptDialogRequest::Alert {
-                plugin: self.0.clone(),
-                title: s.title,
-                body: s.body,
-                ok_label: s
-                    .ok_label
-                    .unwrap_or_else(|| opencode_i18n::t!("common.ok").to_owned()),
-                done: done.into_raw(),
+    fn alert_async(&self, _ctx: &mut HostCtx<'_>, s: spec::DialogAlertSpec, done: TypedCompleter<()>) -> JsResult<()> {
+        self.ask_prompt(
+            s.title,
+            s.body,
+            done.into_raw(),
+            PromptDialogRequestKind::Alert(AlertDialogSpec {
+                ok_label: s.ok_label.unwrap_or_else(|| opencode_i18n::t!("common.ok").to_owned()),
             }),
-        );
-        Ok(())
+        )
     }
 
-    fn prompt_async(
-        &self,
-        _ctx: &mut HostCtx<'_>,
-        s: spec::DialogPromptSpec,
-        done: TypedCompleter<Option<String>>,
-    ) -> JsResult<()> {
-        cx::ask(
-            &self.0,
-            Request::PromptDialog(PromptDialogRequest::Prompt {
-                plugin: self.0.clone(),
-                title: s.title,
-                body: s.body,
+    fn prompt_async(&self, _ctx: &mut HostCtx<'_>, s: spec::DialogPromptSpec, done: TypedCompleter<Option<String>>) -> JsResult<()> {
+        self.ask_prompt(
+            s.title,
+            s.body,
+            done.into_raw(),
+            PromptDialogRequestKind::Prompt {
+                spec: PromptInputSpec {
+                    placeholder: s.placeholder.unwrap_or_default(),
+                    confirm_label: s.confirm_label.unwrap_or_else(|| opencode_i18n::t!("common.ok").to_owned()),
+                    cancel_label: s.cancel_label.unwrap_or_else(|| opencode_i18n::t!("common.cancel").to_owned()),
+                    secret: s.secret == Some(true),
+                },
                 initial: s.initial.unwrap_or_default(),
-                placeholder: s.placeholder.unwrap_or_default(),
-                confirm_label: s
-                    .confirm_label
-                    .unwrap_or_else(|| opencode_i18n::t!("common.ok").to_owned()),
-                cancel_label: s
-                    .cancel_label
-                    .unwrap_or_else(|| opencode_i18n::t!("common.cancel").to_owned()),
-                secret: s.secret == Some(true),
-                done: done.into_raw(),
-            }),
-        );
-        Ok(())
+            },
+        )
     }
 
-    fn select_async(
-        &self,
-        _ctx: &mut HostCtx<'_>,
-        s: spec::DialogSelectSpec,
-        done: TypedCompleter<Option<String>>,
-    ) -> JsResult<()> {
+    fn select_async(&self, _ctx: &mut HostCtx<'_>, s: spec::DialogSelectSpec, done: TypedCompleter<Option<String>>) -> JsResult<()> {
         let options = s
             .options
             .into_iter()
-            .map(|o| SelectOption {
-                value: o.value,
-                label: o.label,
-                description: o.description,
-                group: o.group,
-            })
+            .map(|o| SelectOption { value: o.value, label: o.label, description: o.description, group: o.group })
             .collect();
-        cx::ask(
-            &self.0,
-            Request::PromptDialog(PromptDialogRequest::Select {
-                plugin: self.0.clone(),
-                title: s.title,
-                body: s.body,
-                options,
+        self.ask_prompt(
+            s.title,
+            s.body,
+            done.into_raw(),
+            PromptDialogRequestKind::Select {
+                spec: SelectDialogSpec { options, placeholder: s.placeholder },
                 initial_value: s.value,
-                placeholder: s.placeholder,
-                done: done.into_raw(),
-            }),
-        );
-        Ok(())
+            },
+        )
     }
 }
 
@@ -210,15 +180,17 @@ impl svc_bindings::menu::Service for MenuHost {
 
 struct LayoutHost(Rc<str>);
 
+impl LayoutHost {
+    fn ask(&self, req: Request) -> JsResult<()> {
+        cx::ask(&self.0, req);
+        Ok(())
+    }
+}
+
 impl svc_bindings::layout::Service for LayoutHost {
-    fn open_panel(
-        &self,
-        _ctx: &mut HostCtx<'_>,
-        panel_id: String,
-        options: Option<spec::OpenPanelOptions>,
-    ) -> JsResult<()> {
+    fn open_panel(&self, _ctx: &mut HostCtx<'_>, panel_id: String, options: Option<spec::OpenPanelOptions>) -> JsResult<()> {
         let o = options.unwrap_or_default();
-        cx::ask(&self.0, Request::OpenPanel {
+        self.ask(Request::OpenPanel {
             panel: panel_id,
             session: o.session_id,
             instance: o.instance,
@@ -226,60 +198,35 @@ impl svc_bindings::layout::Service for LayoutHost {
             background: o.background == Some(true),
             mode: o.mode,
             instant: o.transition == Some(spec::Transition::None),
-        });
-        Ok(())
+        })
     }
 
-    fn toggle_panel(
-        &self,
-        _ctx: &mut HostCtx<'_>,
-        panel_id: String,
-        options: Option<spec::OpenPanelOptions>,
-    ) -> JsResult<()> {
+    fn toggle_panel(&self, _ctx: &mut HostCtx<'_>, panel_id: String, options: Option<spec::OpenPanelOptions>) -> JsResult<()> {
         let o = options.unwrap_or_default();
-        cx::ask(&self.0, Request::TogglePanel {
+        self.ask(Request::TogglePanel {
             panel: panel_id,
             session: o.session_id,
             instance: o.instance,
             pane: o.pane,
             instant: o.transition == Some(spec::Transition::None),
-        });
-        Ok(())
+        })
     }
 
-    fn close_panel(
-        &self,
-        _ctx: &mut HostCtx<'_>,
-        panel_id: String,
-        options: Option<spec::OpenPanelOptions>,
-    ) -> JsResult<()> {
-        let o = options.unwrap_or_default();
-        cx::ask(&self.0, Request::ClosePanel { panel: panel_id, instance: o.instance });
-        Ok(())
+    fn close_panel(&self, _ctx: &mut HostCtx<'_>, panel_id: String, options: Option<spec::OpenPanelOptions>) -> JsResult<()> {
+        self.ask(Request::ClosePanel { panel: panel_id, instance: options.unwrap_or_default().instance })
     }
 
-    fn hide_panel(
-        &self,
-        _ctx: &mut HostCtx<'_>,
-        panel_id: String,
-        options: Option<spec::OpenPanelOptions>,
-    ) -> JsResult<()> {
+    fn hide_panel(&self, _ctx: &mut HostCtx<'_>, panel_id: String, options: Option<spec::OpenPanelOptions>) -> JsResult<()> {
         let o = options.unwrap_or_default();
-        cx::ask(&self.0, Request::HidePanel {
+        self.ask(Request::HidePanel {
             panel: panel_id,
             session: o.session_id,
             instance: o.instance,
             instant: o.transition == Some(spec::Transition::None),
-        });
-        Ok(())
+        })
     }
 
-    fn panel_state(
-        &self,
-        _ctx: &mut HostCtx<'_>,
-        panel_id: String,
-        session_id: Option<String>,
-    ) -> JsResult<spec::PanelState> {
+    fn panel_state(&self, _ctx: &mut HostCtx<'_>, panel_id: String, session_id: Option<String>) -> JsResult<spec::PanelState> {
         cx::read(Dep::Panel(self.0.clone(), panel_id.clone()));
         with_app("Layout.PanelState", |app| {
             let session = session_id.as_deref().or(app.active_session_id()).unwrap_or_default();
@@ -294,9 +241,7 @@ impl svc_bindings::layout::Service for LayoutHost {
 
     fn side_width(&self, _ctx: &mut HostCtx<'_>) -> JsResult<f64> {
         cx::read(Dep::SideWidth);
-        with_app("Layout.SideWidth", |app| {
-            Ok(f64::from(crate::plugin_host::ui::panels::side_width_for_plugin(app)))
-        })
+        with_app("Layout.SideWidth", |app| Ok(f64::from(crate::plugin_host::ui::panels::side_width_for_plugin(app))))
     }
 
     fn resize_side(&self, _ctx: &mut HostCtx<'_>, width: f64) -> JsResult<()> {
@@ -306,21 +251,11 @@ impl svc_bindings::layout::Service for LayoutHost {
         Ok(())
     }
 
-    fn set_panel_compact(
-        &self,
-        _ctx: &mut HostCtx<'_>,
-        panel_id: String,
-        compact: bool,
-    ) -> JsResult<()> {
-        cx::ask(&self.0, Request::SetPanelCompact { panel: panel_id, compact });
-        Ok(())
+    fn set_panel_compact(&self, _ctx: &mut HostCtx<'_>, panel_id: String, compact: bool) -> JsResult<()> {
+        self.ask(Request::SetPanelCompact { panel: panel_id, compact })
     }
 
-    fn stored_panels(
-        &self,
-        _ctx: &mut HostCtx<'_>,
-        session_id: Option<String>,
-    ) -> JsResult<Encoded<Vec<String>>> {
+    fn stored_panels(&self, _ctx: &mut HostCtx<'_>, session_id: Option<String>) -> JsResult<Encoded<Vec<String>>> {
         with_app("Layout.StoredPanels", |app| {
             let sid = session_id.as_deref().or(app.active_session_id()).unwrap_or_default().to_owned();
             cx::read(Dep::StoredPanels(sid.clone()));
@@ -359,40 +294,23 @@ impl svc_bindings::layout::Service for LayoutHost {
     }
 
     fn open_settings(&self, _ctx: &mut HostCtx<'_>, page_id: Option<String>) -> JsResult<()> {
-        cx::ask(&self.0, Request::OpenSettings(page_id));
-        Ok(())
+        self.ask(Request::OpenSettings(page_id))
     }
 
-    fn new_draft(
-        &self,
-        _ctx: &mut HostCtx<'_>,
-        directory: String,
-        prompt: Option<String>,
-    ) -> JsResult<()> {
-        cx::ask(&self.0, Request::NewDraft { directory, prompt: prompt.unwrap_or_default() });
-        Ok(())
+    fn new_draft(&self, _ctx: &mut HostCtx<'_>, directory: String, prompt: Option<String>) -> JsResult<()> {
+        self.ask(Request::NewDraft { directory, prompt: prompt.unwrap_or_default() })
     }
 
     fn open_draft(&self, _ctx: &mut HostCtx<'_>, spec: spec::DraftSpec) -> JsResult<()> {
-        cx::ask(&self.0, Request::OpenDraft {
+        self.ask(Request::OpenDraft {
             server: spec.server_key,
             directory: spec.directory,
             prompt: spec.prompt.unwrap_or_default(),
-        });
-        Ok(())
+        })
     }
 
-    fn open_project(
-        &self,
-        _ctx: &mut HostCtx<'_>,
-        server_key: String,
-        title: Option<String>,
-    ) -> JsResult<()> {
-        cx::ask(&self.0, Request::OpenProject {
-            server: server_key,
-            title: title.unwrap_or_default(),
-        });
-        Ok(())
+    fn open_project(&self, _ctx: &mut HostCtx<'_>, server_key: String, title: Option<String>) -> JsResult<()> {
+        self.ask(Request::OpenProject { server: server_key, title: title.unwrap_or_default() })
     }
 
     fn narrow(&self, _ctx: &mut HostCtx<'_>) -> JsResult<bool> {
@@ -410,12 +328,7 @@ impl svc_bindings::layout::Service for LayoutHost {
                 crate::plugin_host::native::sidebar::Side::Start => spec::PanelSidebarSide::Start,
                 crate::plugin_host::native::sidebar::Side::End => spec::PanelSidebarSide::End,
             };
-            Ok(spec::PanelSidebarInfo {
-                opened: s.is_opened(pane_w),
-                width: f64::from(width),
-                side,
-            }
-            .into())
+            Ok(spec::PanelSidebarInfo { opened: s.is_opened(pane_w), width: f64::from(width), side }.into())
         })
     }
 
@@ -431,15 +344,9 @@ impl svc_bindings::layout::Service for LayoutHost {
         })
     }
 
-    fn open_drawer_view(
-        &self,
-        ctx: &mut HostCtx<'_>,
-        title: String,
-        data: Option<Val>,
-    ) -> JsResult<()> {
+    fn open_drawer_view(&self, ctx: &mut HostCtx<'_>, title: String, data: Option<Val>) -> JsResult<()> {
         let data = data.map_or(Data::Nil, |v| Data::from_val(ctx, v));
-        cx::ask(&self.0, Request::DrawerView { title, data });
-        Ok(())
+        self.ask(Request::DrawerView { title, data })
     }
 
     fn region_open(&self, _ctx: &mut HostCtx<'_>, session_id: Option<String>) -> JsResult<bool> {
@@ -466,8 +373,7 @@ impl svc_bindings::layout::Service for LayoutHost {
     }
 
     fn focus(&self, _ctx: &mut HostCtx<'_>, key: String) -> JsResult<()> {
-        cx::ask(&self.0, Request::Focus(key));
-        Ok(())
+        self.ask(Request::Focus(key))
     }
 }
 
@@ -532,11 +438,7 @@ impl svc_bindings::commands::Service for CommandsHost {
                 .or_else(|| {
                     app.kernel.commands.iter_with_chords().find(|(c, _)| c.id == id).and_then(
                         |(c, chord)| {
-                            if c.bind_id.and_then(crate::keymap::Bind::by_id).is_some() {
-                                None
-                            } else {
-                                chord
-                            }
+                            if c.bind_id.and_then(crate::keymap::Bind::by_id).is_some() { None } else { chord }
                         },
                     )
                 })
@@ -558,39 +460,19 @@ impl svc_bindings::commands::Service for CommandsHost {
     }
 }
 
-pub(super) fn register_popover(
-    ctx: &mut HostCtx<'_>,
-    obj: Val,
-    half: spec::Half,
-    plugin: Rc<str>,
-) -> JsResult<()> {
+pub(super) fn register_popover(ctx: &mut HostCtx<'_>, obj: Val, half: spec::Half, plugin: Rc<str>) -> JsResult<()> {
     svc_bindings::popover::register(ctx, obj, half, Rc::new(PopoverHost(plugin)))
 }
 
-pub(super) fn register_dialog(
-    ctx: &mut HostCtx<'_>,
-    obj: Val,
-    half: spec::Half,
-    plugin: Rc<str>,
-) -> JsResult<()> {
+pub(super) fn register_dialog(ctx: &mut HostCtx<'_>, obj: Val, half: spec::Half, plugin: Rc<str>) -> JsResult<()> {
     svc_bindings::dialog::register(ctx, obj, half, Rc::new(DialogHost(plugin)))
 }
 
-pub(super) fn register_menu(
-    ctx: &mut HostCtx<'_>,
-    obj: Val,
-    half: spec::Half,
-    plugin: Rc<str>,
-) -> JsResult<()> {
+pub(super) fn register_menu(ctx: &mut HostCtx<'_>, obj: Val, half: spec::Half, plugin: Rc<str>) -> JsResult<()> {
     svc_bindings::menu::register(ctx, obj, half, Rc::new(MenuHost(plugin)))
 }
 
-pub(super) fn register_layout(
-    ctx: &mut HostCtx<'_>,
-    obj: Val,
-    half: spec::Half,
-    plugin: Rc<str>,
-) -> JsResult<()> {
+pub(super) fn register_layout(ctx: &mut HostCtx<'_>, obj: Val, half: spec::Half, plugin: Rc<str>) -> JsResult<()> {
     svc_bindings::layout::register(ctx, obj, half, Rc::new(LayoutHost(plugin)))?;
     // Handwritten opt-out (`rust: false`): `PanelSidebar.move` (`packages/plugin/src/gui/solid.ts`)
     // leniently delegates any string to `Side::parse`.
@@ -599,9 +481,7 @@ pub(super) fn register_layout(
         with_app("Layout.MovePanelSidebar", |app| {
             app.later(Box::new(move |s: &mut App, tx: &mut rune::Tx| {
                 tx.instant();
-                s.workspace_panes
-                    .panel_sidebar
-                    .move_to(crate::plugin_host::native::sidebar::Side::parse(&side));
+                s.workspace_panes.panel_sidebar.move_to(crate::plugin_host::native::sidebar::Side::parse(&side));
                 crate::plugin_host::bump();
             }));
             Ok(Val::UNDEFINED)
@@ -610,20 +490,10 @@ pub(super) fn register_layout(
     Ok(())
 }
 
-pub(super) fn register_links(
-    ctx: &mut HostCtx<'_>,
-    obj: Val,
-    half: spec::Half,
-    plugin: Rc<str>,
-) -> JsResult<()> {
+pub(super) fn register_links(ctx: &mut HostCtx<'_>, obj: Val, half: spec::Half, plugin: Rc<str>) -> JsResult<()> {
     svc_bindings::links::register(ctx, obj, half, Rc::new(LinksHost(plugin)))
 }
 
-pub(super) fn register_commands(
-    ctx: &mut HostCtx<'_>,
-    obj: Val,
-    half: spec::Half,
-    plugin: Rc<str>,
-) -> JsResult<()> {
+pub(super) fn register_commands(ctx: &mut HostCtx<'_>, obj: Val, half: spec::Half, plugin: Rc<str>) -> JsResult<()> {
     svc_bindings::commands::register(ctx, obj, half, Rc::new(CommandsHost(plugin)))
 }

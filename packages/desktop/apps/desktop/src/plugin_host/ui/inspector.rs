@@ -133,9 +133,7 @@ pub fn step(state: &mut InspectorState, event: InspectorEvent) -> Vec<InspectorE
             }
         }
         InspectorEvent::PollConsole(version) => {
-            if let InspectorState::Open(session) = state
-                && session.last_console_version != version
-            {
+            if let InspectorState::Open(session) = state && session.last_console_version != version {
                 session.last_console_version = version;
                 effects.push(InspectorEffect::ConsoleChanged);
             }
@@ -144,15 +142,16 @@ pub fn step(state: &mut InspectorState, event: InspectorEvent) -> Vec<InspectorE
             if let InspectorState::Open(session) = state
                 && let SceneEval::Pending { vm_logs, repl } = std::mem::take(&mut session.scene_eval)
             {
-                effects.push(InspectorEffect::RunSceneEvals {
-                    plugin_id: session.plugin_id.clone(),
-                    vm_logs,
-                    repl,
-                });
+                effects.push(InspectorEffect::RunSceneEvals { plugin_id: session.plugin_id.clone(), vm_logs, repl });
             }
         }
     }
     effects
+}
+
+fn dispatch(app: &mut App, event: InspectorEvent, tx: Option<&mut Tx>) {
+    let effects = step(&mut app.kernel.slots.get_mut(&PLUGIN_INSPECTOR).state, event);
+    run_effects(app, effects, tx);
 }
 
 /// Opens the Plugin Inspector modal for `plugin_id`.
@@ -160,74 +159,54 @@ pub fn open(app: &mut App, plugin_id: String, tx: &mut Tx) {
     requests::close_popover(app, tx);
     let return_focus = tx.focused().map(str::to_owned);
     let focus_repl = app.plugins.find(&plugin_id).is_some_and(|i| can_eval(&app.plugins.list[i]));
-    step_tx(
+    dispatch(
         app,
-        InspectorEvent::Open {
-            plugin_id,
-            return_focus,
-            focus_repl,
-            console_version: console::version(),
-            scene_eval: SceneEval::Idle,
-        },
-        tx,
+        InspectorEvent::Open { plugin_id, return_focus, focus_repl, console_version: console::version(), scene_eval: SceneEval::Idle },
+        Some(tx),
     );
 }
 
 /// Dismisses the Plugin Inspector modal (Escape, backdrop click, or Close button).
 pub fn dismiss(app: &mut App, tx: &mut Tx) {
-    step_tx(app, InspectorEvent::Close, tx);
+    dispatch(app, InspectorEvent::Close, Some(tx));
 }
 
 /// Runs once after `plugin_host::setup` finishes so `--scene plugin-inspector` evaluates live in
 /// the booted plugin VM.
 pub fn on_setup(app: &mut App, _waker: rune::Waker) {
-    let effects = step(&mut app.kernel.slots.get_mut(&PLUGIN_INSPECTOR).state, InspectorEvent::TakeSceneEval);
-    run_effects(app, effects, None);
+    dispatch(app, InspectorEvent::TakeSceneEval, None);
 }
 
 /// Live redraw poll (active only while the Inspector is open) so async plugin logs such as
 /// `setTimeout(() => console.log(...))` repaint immediately.
 pub fn poll(app: &mut App, _now: f64, tx: &mut Tx) -> bool {
-    let InspectorState::Open(session) = &app.kernel.slots.get(&PLUGIN_INSPECTOR).state else {
-        return false;
-    };
+    let InspectorState::Open(session) = &app.kernel.slots.get(&PLUGIN_INSPECTOR).state else { return false };
     let ver = console::version();
     if session.last_console_version == ver {
         return false;
     }
-    step_tx(app, InspectorEvent::PollConsole(ver), tx);
+    dispatch(app, InspectorEvent::PollConsole(ver), Some(tx));
     true
 }
 
 fn submit_repl(app: &mut App, tx: &mut Tx) {
-    let InspectorState::Open(session) = &app.kernel.slots.get(&PLUGIN_INSPECTOR).state else {
-        return;
-    };
+    let InspectorState::Open(session) = &app.kernel.slots.get(&PLUGIN_INSPECTOR).state else { return };
     let plugin_id = session.plugin_id.clone();
     let Some(idx) = app.plugins.find(&plugin_id) else { return };
     if matches!(app.plugins.list[idx].life, Life::Dormant) {
         let _ = dormant::wake(app, &plugin_id, dormant::Why::Use);
     }
-    if !app.plugins.find(&plugin_id).is_some_and(|i| app.plugins.list[i].running()) {
-        return;
+    if app.plugins.find(&plugin_id).is_some_and(|i| app.plugins.list[i].running()) {
+        dispatch(app, InspectorEvent::SubmitRepl, Some(tx));
     }
-    step_tx(app, InspectorEvent::SubmitRepl, tx);
-}
-
-fn step_tx(app: &mut App, event: InspectorEvent, tx: &mut Tx) {
-    let effects = step(&mut app.kernel.slots.get_mut(&PLUGIN_INSPECTOR).state, event);
-    run_effects(app, effects, Some(tx));
 }
 
 fn sync_console_version(app: &mut App) {
-    let _ = step(
-        &mut app.kernel.slots.get_mut(&PLUGIN_INSPECTOR).state,
-        InspectorEvent::PollConsole(console::version()),
-    );
+    let _ = step(&mut app.kernel.slots.get_mut(&PLUGIN_INSPECTOR).state, InspectorEvent::PollConsole(console::version()));
 }
 
 fn run_effects(app: &mut App, effects: Vec<InspectorEffect>, mut tx: Option<&mut Tx>) {
-    let mut changed = false;
+    let changed = !effects.is_empty();
     for effect in effects {
         match effect {
             InspectorEffect::OverlayOpened { return_focus, focus_repl } => {
@@ -237,58 +216,41 @@ fn run_effects(app: &mut App, effects: Vec<InspectorEffect>, mut tx: Option<&mut
                 if focus_repl && let Some(t) = tx.as_deref_mut() {
                     t.focus(REPL_INPUT_KEY, t.focus_visible());
                 }
-                changed = true;
             }
             InspectorEffect::OverlayClosed => {
-                let overlay_effects = app.kernel.step_overlay(opencode_kernel::OverlayEvent::Close(OVERLAY_ID));
-                for fx in overlay_effects {
+                for fx in app.kernel.step_overlay(opencode_kernel::OverlayEvent::Close(OVERLAY_ID)) {
                     if let opencode_kernel::OverlayEffect::Dismissed { restore_focus: Some(focus), .. } = fx
                         && let Some(t) = tx.as_deref_mut()
                     {
                         t.return_focus(focus, t.focus_visible());
                     }
                 }
-                changed = true;
             }
             InspectorEffect::Eval { plugin_id, source } => {
                 eval_into_console(app, &plugin_id, &source, tx.as_deref_mut());
                 sync_console_version(app);
-                changed = true;
             }
             InspectorEffect::ClearPluginLogs { plugin_id } => {
                 console::clear_for(&plugin_id);
                 sync_console_version(app);
-                changed = true;
             }
-            InspectorEffect::ConsoleChanged => {
-                changed = true;
-            }
+            InspectorEffect::ConsoleChanged => {}
             InspectorEffect::RunSceneEvals { plugin_id, vm_logs, repl } => {
                 if !ensure_plugin_running(app, &plugin_id) {
                     boot_builtin(app, &plugin_id);
                 }
                 let target = resolve_scene_plugin(app, &plugin_id);
-                let _ = step(
-                    &mut app.kernel.slots.get_mut(&PLUGIN_INSPECTOR).state,
-                    InspectorEvent::Retarget(target.clone()),
-                );
+                let _ = step(&mut app.kernel.slots.get_mut(&PLUGIN_INSPECTOR).state, InspectorEvent::Retarget(target.clone()));
                 let _ = dormant::wake(app, &target, dormant::Why::Use);
-                for source in vm_logs {
-                    let _ = console::eval(app, &target, &source);
-                }
-                for source in repl {
-                    eval_into_console(app, &target, &source, tx.as_deref_mut());
-                }
+                for source in vm_logs { let _ = console::eval(app, &target, &source); }
+                for source in repl { eval_into_console(app, &target, &source, tx.as_deref_mut()); }
                 sync_console_version(app);
-                changed = true;
             }
         }
     }
     if changed {
         bump();
-        if let Some(t) = tx {
-            t.instant();
-        }
+        if let Some(t) = tx { t.instant(); }
     }
 }
 
@@ -312,27 +274,20 @@ fn eval_into_console(app: &mut App, plugin_id: &str, source: &str, tx: Option<&m
             // `eval_fn_with` already logs runtime exceptions via `on_log`; push directly only when
             // compile/missing-VM errors didn't log the same line.
             let already_logged = console::version() != ver_before
-                && console::lines_for(plugin_id)
-                    .last()
-                    .is_some_and(|l| l.level == LogLevel::Error && l.message == err);
+                && console::lines_for(plugin_id).last().is_some_and(|l| l.level == LogLevel::Error && l.message == err);
             if !already_logged {
                 console::push(plugin_id, LogLevel::Error, &err);
             }
         }
     }
-    if let Some(t) = tx {
-        requests::carry_out(app, t);
-    } else {
-        app.plugins.asked.set(true);
-    }
+    if let Some(t) = tx { requests::carry_out(app, t); } else { app.plugins.asked.set(true); }
 }
 
 /// Key handler registered with `OverlayDispatcher` (Escape closes; REPL Enter goes via `on_submit`).
 pub fn key(app: &mut App, ev: &KeyEvent, tx: &mut Tx) -> bool {
-    if !matches!(app.kernel.slots.get(&PLUGIN_INSPECTOR).state, InspectorState::Open(_)) {
-        return false;
-    }
-    if app.kernel.overlays.top().is_some_and(|top| top.id != OVERLAY_ID) {
+    if !matches!(app.kernel.slots.get(&PLUGIN_INSPECTOR).state, InspectorState::Open(_))
+        || app.kernel.overlays.top().is_some_and(|top| top.id != OVERLAY_ID)
+    {
         return false;
     }
     if ev.key == Key::Escape {
@@ -368,6 +323,20 @@ fn dialog_shell(p: &Pal, label: String, inner: El) -> El {
         .child(inner)
 }
 
+fn header_row(p: &Pal, left: Vec<El>, extra_right: Option<El>) -> El {
+    row()
+        .key("plugin-inspector-header")
+        .w_full()
+        .px(16.0)
+        .py(12.0)
+        .gap(8.0)
+        .center_y()
+        .children(left)
+        .child(spacer())
+        .children(extra_right)
+        .child(close_button(p))
+}
+
 fn inspector_card(p: &Pal, lp: &Plugin, session: &InspectorSession) -> El {
     let lines = console::lines_for(&lp.manifest.id);
     let last_error = last_error_text(lp);
@@ -388,16 +357,11 @@ fn inspector_card(p: &Pal, lp: &Plugin, session: &InspectorSession) -> El {
 }
 
 fn missing_card(p: &Pal, plugin_id: &str) -> El {
-    let head = row()
-        .key("plugin-inspector-header")
-        .w_full()
-        .px(16.0)
-        .py(12.0)
-        .gap(8.0)
-        .center_y()
-        .child(text(format!("{} ({plugin_id})", t!("rune.plugins.inspector.title"))).font(TITLE).color(p.text))
-        .child(spacer())
-        .child(close_button(p));
+    let head = header_row(
+        p,
+        vec![text(format!("{} ({plugin_id})", t!("rune.plugins.inspector.title"))).font(TITLE).color(p.text)],
+        None,
+    );
     let body = col()
         .w_full()
         .grow(1.0)
@@ -414,12 +378,7 @@ fn header(p: &Pal, lp: &Plugin) -> El {
     let (status_key, status_label, status_color) = status_meta(p, &lp.life);
     let status_pill = row()
         .key("plugin-inspector-status")
-        .h(20.0)
-        .pl(3.0)
-        .pr(7.0)
-        .gap(2.0)
-        .center_y()
-        .radius(4.0)
+        .h(20.0).pl(3.0).pr(7.0).gap(2.0).center_y().radius(4.0)
         .fill(p.layer2)
         .box_shadow(Pal::ring_in(p.border))
         .child(status_dot(p, status_key))
@@ -442,19 +401,15 @@ fn header(p: &Pal, lp: &Plugin) -> El {
             .build(k)
             .key("plugin-inspector-reload")
     });
-    row()
-        .key("plugin-inspector-header")
-        .w_full()
-        .px(16.0)
-        .py(12.0)
-        .gap(8.0)
-        .center_y()
-        .child(text(lp.manifest.name.clone()).font(TITLE).color(p.text))
-        .child(text(format!("v{}", lp.manifest.version)).font(VERSION).color(p.muted))
-        .child(status_pill)
-        .child(spacer())
-        .children(reload_btn)
-        .child(close_button(p))
+    header_row(
+        p,
+        vec![
+            text(lp.manifest.name.clone()).font(TITLE).color(p.text),
+            text(format!("v{}", lp.manifest.version)).font(VERSION).color(p.muted),
+            status_pill,
+        ],
+        reload_btn,
+    )
 }
 
 fn close_button(p: &Pal) -> El {
@@ -464,9 +419,7 @@ fn close_button(p: &Pal) -> El {
         .label_static(close_label)
         .help(close_label)
         .help_keys([t!("common.key.esc")])
-        .size(28.0, 28.0)
-        .radius(6.0)
-        .center()
+        .size(28.0, 28.0).radius(6.0).center()
         .focus_default(p)
         .hover(p.hover)
         .press(p.pressed)
@@ -488,48 +441,33 @@ fn status_meta(p: &Pal, life: &Life) -> (&'static str, &'static str, rune::Color
 
 fn metrics_strip(p: &Pal, lp: &Plugin) -> El {
     let (win_bytes, app_bytes) = lp.memory_bytes_split();
-    let total_bytes = win_bytes + app_bytes;
-    let heap_text = format_heap_split(win_bytes, app_bytes, total_bytes);
+    let heap_text = format_heap_split(win_bytes, app_bytes, win_bytes + app_bytes);
     let m = lp.script().map(Script::metrics).unwrap_or_default();
     let vm_ms = format!("{:.2} ms", m.vm_time.as_secs_f64() * 1e3);
-    let heap_grow = if app_bytes > 0 { 1.9 } else { 1.1 };
+    let items = [
+        ("heap", t!("rune.plugins.inspector.metrics.heap"), heap_text, if app_bytes > 0 { 1.9 } else { 1.1 }),
+        ("vm-time", t!("rune.plugins.inspector.metrics.vmTime"), vm_ms, 1.0),
+        ("renders", t!("rune.plugins.inspector.metrics.renders"), m.renders.to_string(), 0.85),
+        ("vm-calls", t!("rune.plugins.inspector.metrics.vmCalls"), m.vm_calls.to_string(), 0.9),
+        ("reloads", t!("rune.plugins.inspector.metrics.reloads"), m.reloads.to_string(), 0.85),
+        ("contract", t!("rune.plugins.inspector.metrics.contract"), lp.manifest.contract.clone(), 0.9),
+    ];
     let cards = row()
         .key("plugin-inspector-metrics-row")
-        .w_full()
-        .gap(8.0)
-        .child(metric_cell(p, "heap", t!("rune.plugins.inspector.metrics.heap"), heap_text, heap_grow))
-        .child(metric_cell(p, "vm-time", t!("rune.plugins.inspector.metrics.vmTime"), vm_ms, 1.0))
-        .child(metric_cell(p, "renders", t!("rune.plugins.inspector.metrics.renders"), m.renders.to_string(), 0.85))
-        .child(metric_cell(p, "vm-calls", t!("rune.plugins.inspector.metrics.vmCalls"), m.vm_calls.to_string(), 0.9))
-        .child(metric_cell(p, "reloads", t!("rune.plugins.inspector.metrics.reloads"), m.reloads.to_string(), 0.85))
-        .child(metric_cell(p, "contract", t!("rune.plugins.inspector.metrics.contract"), lp.manifest.contract.clone(), 0.9));
+        .w_full().gap(8.0)
+        .children(items.into_iter().map(|(id, label, val, grow)| metric_cell(p, id, label, val, grow)));
     let source_row = row()
         .key("plugin-inspector-source-row")
-        .w_full()
-        .gap(6.0)
-        .center_y()
+        .w_full().gap(6.0).center_y()
         .child(text(format!("{}:", t!("rune.plugins.inspector.metrics.path"))).font(METRIC_LABEL).color(p.faint))
         .child(text(lp.origin.describe()).font(MONO_SMALL).color(p.muted).truncate().shrink().min_w(0.0));
-    col()
-        .key("plugin-inspector-metrics")
-        .w_full()
-        .px(16.0)
-        .py(10.0)
-        .gap(8.0)
-        .fill(p.bg_base)
-        .child(cards)
-        .child(source_row)
+    col().key("plugin-inspector-metrics").w_full().px(16.0).py(10.0).gap(8.0).fill(p.bg_base).child(cards).child(source_row)
 }
 
 fn metric_cell(p: &Pal, id: &str, label: &'static str, value: String, grow: f32) -> El {
     col()
         .key(format!("plugin-inspector-metric-{id}"))
-        .grow(grow)
-        .min_w(0.0)
-        .px(8.0)
-        .py(6.0)
-        .gap(2.0)
-        .radius(6.0)
+        .grow(grow).min_w(0.0).px(8.0).py(6.0).gap(2.0).radius(6.0)
         .fill(p.layer1)
         .box_shadow(Pal::ring_in(p.border_muted))
         .child(text(label).font(METRIC_LABEL).color(p.faint).truncate())
@@ -541,15 +479,9 @@ fn kb_num(bytes: usize) -> u64 {
 }
 
 fn format_kb(bytes: usize) -> String {
-    if bytes == 0 {
-        return "0 KB".to_owned();
-    }
+    if bytes == 0 { return "0 KB".to_owned(); }
     let kb = kb_num(bytes);
-    if kb >= 1024 {
-        format!("{:.1} MB", bytes as f64 / (1024.0 * 1024.0))
-    } else {
-        format!("{kb} KB")
-    }
+    if kb >= 1024 { format!("{:.1} MB", bytes as f64 / (1024.0 * 1024.0)) } else { format!("{kb} KB") }
 }
 
 fn format_heap_split(win_bytes: usize, app_bytes: usize, total_bytes: usize) -> String {
@@ -564,23 +496,17 @@ fn format_heap_split(win_bytes: usize, app_bytes: usize, total_bytes: usize) -> 
 }
 
 fn last_error_text(lp: &Plugin) -> Option<String> {
-    if let Some(why) = lp.life.why() {
-        return Some(why.to_owned());
-    }
-    lp.script().and_then(Script::error).map(|e| e.message.clone())
+    lp.life.why().map(str::to_owned).or_else(|| lp.script().and_then(Script::error).map(|e| e.message.clone()))
 }
 
 fn error_banner(p: &Pal, err: &str) -> El {
     let content = col()
-        .w_full()
-        .px(16.0)
-        .py(8.0)
-        .gap(4.0)
+        .w_full().px(16.0).py(8.0).gap(4.0)
         .child(text(t!("rune.plugins.inspector.error.title")).font(SECTION_TITLE).color(p.danger))
         .child(text(err.to_owned()).font(MONO).color(p.text).wrap().w_full());
     // A long stack trace stays in the banner instead of crushing the logs and REPL below it.
-    let body = col().w_full().max_h(160.0).fill(p.layer2);
-    let body = session_view::scroller::scroller("plugin-inspector-error-scroll").build::<App>(p, body, content);
+    let body = session_view::scroller::scroller("plugin-inspector-error-scroll")
+        .build::<App>(p, col().w_full().max_h(160.0).fill(p.layer2), content);
     col().key("plugin-inspector-error-banner").w_full().child(body).child(rule(0.5, p.danger))
 }
 
@@ -593,63 +519,40 @@ fn logs_pane(p: &Pal, plugin_id: &str, lines: &[console::Line], has_error: bool)
             let cur_lines = console::lines_for(&copy_id);
             let cur_err = s.plugins.list.iter().find(|lp| lp.manifest.id == copy_id).and_then(last_error_text);
             let payload = format_logs_for_copy(&cur_lines, cur_err.as_deref());
-            if !payload.is_empty() {
-                tx.copy(payload);
-            }
+            if !payload.is_empty() { tx.copy(payload); }
         })
         .build(k)
         .key("plugin-inspector-copy-logs");
     let clear_btn = button(t!("rune.plugins.inspector.logs.clear").to_owned(), ButtonVariant::Ghost)
         .disabled(lines.is_empty())
-        .on_press(|s: &mut App, tx: &mut Tx| step_tx(s, InspectorEvent::ClearLogs, tx))
+        .on_press(|s: &mut App, tx: &mut Tx| dispatch(s, InspectorEvent::ClearLogs, Some(tx)))
         .build(k)
         .key("plugin-inspector-clear-logs");
     let count_pill = row()
         .key("plugin-inspector-logs-count")
-        .h(18.0)
-        .px(5.0)
-        .center()
-        .radius(4.0)
+        .h(18.0).px(5.0).center().radius(4.0)
         .fill(p.layer2)
         .box_shadow(Pal::ring_in(p.border_muted))
         .child(text(lines.len().to_string()).font(MONO_SMALL).color(p.muted));
     let bar = row()
         .key("plugin-inspector-logs-bar")
-        .w_full()
-        .px(16.0)
-        .py(6.0)
-        .gap(8.0)
-        .center_y()
+        .w_full().px(16.0).py(6.0).gap(8.0).center_y()
         .child(text(t!("rune.plugins.inspector.logs.title")).font(SECTION_TITLE).color(p.muted))
         .child(count_pill)
         .child(spacer())
         .child(copy_btn)
         .child(clear_btn);
     let content = if lines.is_empty() {
-        col()
-            .key("plugin-inspector-logs-empty")
-            .w_full()
-            .padding(24.0)
-            .center()
+        col().key("plugin-inspector-logs-empty").w_full().padding(24.0).center()
             .child(text(t!("rune.plugins.inspector.logs.empty")).font(BODY).color(p.faint).wrap())
     } else {
-        let mut list = col().key("plugin-inspector-logs-list").w_full().px(12.0).py(8.0).gap(4.0);
-        for (idx, line) in lines.iter().enumerate() {
-            list = list.child(log_row(p, idx, line));
-        }
-        list
+        col().key("plugin-inspector-logs-list").w_full().px(12.0).py(8.0).gap(4.0)
+            .children(lines.iter().enumerate().map(|(idx, line)| log_row(p, idx, line)))
     };
     let scroll = session_view::scroller::scroller("plugin-inspector-logs-scroll")
         .stick_bottom()
         .build::<App>(p, col().w_full().grow(1.0).min_h(0.0), content);
-    col()
-        .key("plugin-inspector-logs-pane")
-        .w_full()
-        .grow(1.0)
-        .min_h(0.0)
-        .child(bar)
-        .child(rule(0.5, p.border_muted))
-        .child(scroll)
+    col().key("plugin-inspector-logs-pane").w_full().grow(1.0).min_h(0.0).child(bar).child(rule(0.5, p.border_muted)).child(scroll)
 }
 
 fn log_row(p: &Pal, idx: usize, line: &console::Line) -> El {
@@ -670,11 +573,7 @@ fn log_row(p: &Pal, idx: usize, line: &console::Line) -> El {
     let body_color = if is_prompt { p.interactive } else if line.level == LogLevel::Error { p.danger } else { p.text };
     col()
         .key(format!("plugin-inspector-log-{idx}"))
-        .w_full()
-        .px(10.0)
-        .py(6.0)
-        .gap(2.0)
-        .radius(6.0)
+        .w_full().px(10.0).py(6.0).gap(2.0).radius(6.0)
         .fill(p.bg_base)
         .box_shadow(Pal::ring_in(border_color))
         .child(meta)
@@ -684,9 +583,7 @@ fn log_row(p: &Pal, idx: usize, line: &console::Line) -> El {
 fn format_logs_for_copy(lines: &[console::Line], last_error: Option<&str>) -> String {
     let mut out = String::new();
     if let Some(err) = last_error {
-        out.push_str("[LAST ERROR]\n");
-        out.push_str(err);
-        out.push('\n');
+        out.push_str(&format!("[LAST ERROR]\n{err}\n"));
     }
     for line in lines {
         let lvl = match line.level {
@@ -694,11 +591,8 @@ fn format_logs_for_copy(lines: &[console::Line], last_error: Option<&str>) -> St
             LogLevel::Warn => "WARN",
             LogLevel::Error => "ERROR",
         };
-        if line.count > 1 {
-            out.push_str(&format!("[{lvl} x{}] {}\n", line.count, line.message));
-        } else {
-            out.push_str(&format!("[{lvl}] {}\n", line.message));
-        }
+        let count = if line.count > 1 { format!(" x{}", line.count) } else { String::new() };
+        out.push_str(&format!("[{lvl}{count}] {}\n", line.message));
     }
     out
 }
@@ -710,11 +604,7 @@ fn can_eval(lp: &Plugin) -> bool {
 fn repl_bar(p: &Pal, lp: &Plugin, session: &InspectorSession) -> El {
     let k = &kit(p);
     let can_eval = can_eval(lp);
-    let placeholder = if can_eval {
-        t!("rune.plugins.inspector.repl.placeholder")
-    } else {
-        t!("rune.plugins.inspector.repl.notRunning")
-    };
+    let placeholder = if can_eval { t!("rune.plugins.inspector.repl.placeholder") } else { t!("rune.plugins.inspector.repl.notRunning") };
     let mut field = TextInput::new(&session.repl_input)
         .width(None)
         .disabled(!can_eval)
@@ -739,11 +629,7 @@ fn repl_bar(p: &Pal, lp: &Plugin, session: &InspectorSession) -> El {
         .key("plugin-inspector-repl-run");
     row()
         .key("plugin-inspector-repl")
-        .w_full()
-        .px(16.0)
-        .py(10.0)
-        .gap(8.0)
-        .center_y()
+        .w_full().px(16.0).py(10.0).gap(8.0).center_y()
         .fill(p.layer1)
         .child(text(">").font(UI_MED).color(p.interactive))
         .child(el().grow(1.0).min_w(0.0).child(field))
@@ -757,17 +643,14 @@ rune_register::register!(crate::scenes::SCENE_LIST: crate::scenes::Scene = [
         crate::open_scene(s);
         s.finish_stream();
         s.open_settings_at(crate::settings::pages::Page::Extensions);
-        let sp = s.kernel.slots.get_mut(&crate::settings::SETTINGS_PAGES);
-        sp.tab = crate::settings::pages::ExtensionsTab::Plugins;
+        s.kernel.slots.get_mut(&crate::settings::SETTINGS_PAGES).tab = crate::settings::pages::ExtensionsTab::Plugins;
         let vm_logs = vec![
             r#"console.log("Browser plugin VM ready")"#.to_owned(),
             r#"console.warn("Live heap & console stream active")"#.to_owned(),
         ];
-        let repl = vec![
-            r#"({ plugin: "browser", contract: require("@opencode/plugin").contract, sum: 21 * 2 })"#.to_owned(),
-        ];
-        let effects = step(
-            &mut s.kernel.slots.get_mut(&PLUGIN_INSPECTOR).state,
+        let repl = vec![r#"({ plugin: "browser", contract: require("@opencode/plugin").contract, sum: 21 * 2 })"#.to_owned()];
+        dispatch(
+            s,
             InspectorEvent::Open {
                 plugin_id: "browser".to_owned(),
                 return_focus: None,
@@ -775,7 +658,7 @@ rune_register::register!(crate::scenes::SCENE_LIST: crate::scenes::Scene = [
                 console_version: console::version(),
                 scene_eval: SceneEval::Pending { vm_logs, repl },
             },
+            None,
         );
-        run_effects(s, effects, None);
     }),
 ]);

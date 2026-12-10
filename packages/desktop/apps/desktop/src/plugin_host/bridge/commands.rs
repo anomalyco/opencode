@@ -42,6 +42,15 @@ fn eval_bool(script: &Script, f: &JsFn, args: &[Data], default: bool) -> bool {
     script.eval_fn(f, args).map_or(default, |d| data_truthy(&d))
 }
 
+fn wake_and_find_fn(
+    app: &mut App,
+    owns: impl Fn(&plugin::Contribs) -> bool,
+    pick: impl Fn(&plugin::Contribs) -> Option<JsFn>,
+) -> Option<(usize, JsFn)> {
+    dormant::wake_owners(app, owns);
+    app.plugins.running().find_map(|(i, p)| Some((i, pick(&p.half.contribs.borrow())?)))
+}
+
 /// One plugin command as the app lists it.
 pub struct Cmd {
     pub id: &'static str,
@@ -243,6 +252,18 @@ pub fn current_tool_caller(ctx: &HostCtx<'_>) -> (Option<Option<String>>, Vec<St
     read_tool_scope(ctx, true)
 }
 
+fn pin_wrapper(ctx: &mut HostCtx<'_>, chunk: &'static str, src: &'static str, args: &[Val]) -> JsResult<JsFn> {
+    let f_val = opencode_plugin_runtime::chunk::eval_call(ctx, chunk, src, args)?;
+    JsFn::pin(ctx, f_val)
+        .ok_or_else(|| JsError::runtime(format!("{}: wrapper not callable", chunk.trim_start_matches('='))))
+}
+
+fn pop_active(active: &mut Vec<u64>, id: u64) {
+    if let Some(pos) = active.iter().rposition(|&x| x == id) {
+        active.remove(pos);
+    }
+}
+
 fn command_wrapper(ctx: &mut HostCtx<'_>) -> JsResult<JsFn> {
     if let Some(w) = ctx.get_user_data::<CommandWrapper>() {
         return Ok(w.0);
@@ -251,8 +272,7 @@ fn command_wrapper(ctx: &mut HostCtx<'_>) -> JsResult<JsFn> {
         DECLINED.set(true);
         Ok(Val::UNDEFINED)
     });
-    let f_val = opencode_plugin_runtime::chunk::eval_call(ctx, "=opencode.command", COMMAND_JS, &[declined])?;
-    let f = JsFn::pin(ctx, f_val).ok_or_else(|| JsError::runtime("opencode.command: wrapper not callable"))?;
+    let f = pin_wrapper(ctx, "=opencode.command", COMMAND_JS, &[declined])?;
     ctx.set_user_data(CommandWrapper(f.clone()));
     Ok(f)
 }
@@ -261,14 +281,14 @@ fn tool_wrapper(ctx: &mut HostCtx<'_>) -> JsResult<JsFn> {
     if let Some(w) = ctx.get_user_data::<ToolWrapper>() {
         return Ok(w.0);
     }
-    let scopes = ctx
-        .with_user_data_or_default::<ToolScopes, _>(|s| s.clone())
-        .unwrap_or_default();
+    let scopes = ctx.with_user_data_or_default::<ToolScopes, _>(|s| s.clone()).unwrap_or_default();
     let enter_scopes = scopes.clone();
     let enter = ctx.new_local_fn("opencode.tool.enter", move |ctx, args| {
-        let id = arg_u64(args, 0).map_err(|e| e.to_val(ctx))?;
-        let target = arg_opt_str(ctx, args, 1).map_err(|e| e.to_val(ctx))?;
-        let caller = arg_opt_str(ctx, args, 2).map_err(|e| e.to_val(ctx))?;
+        let (id, target, caller) = (
+            arg_u64(args, 0).map_err(|e| e.to_val(ctx))?,
+            arg_opt_str(ctx, args, 1).map_err(|e| e.to_val(ctx))?,
+            arg_opt_str(ctx, args, 2).map_err(|e| e.to_val(ctx))?,
+        );
         let mut st = enter_scopes.0.borrow_mut();
         st.in_flight.insert(id, ToolScopeEntry { target, caller, deadline: rune::time::Instant::now() + TOOL_TIMEOUT });
         st.active.push(id);
@@ -276,33 +296,23 @@ fn tool_wrapper(ctx: &mut HostCtx<'_>) -> JsResult<JsFn> {
     });
     let leave_scopes = scopes.clone();
     let leave_sync = ctx.new_local_fn("opencode.tool.leaveSync", move |ctx, args| {
-        let id = arg_u64(args, 0).map_err(|e| e.to_val(ctx))?;
-        let mut st = leave_scopes.0.borrow_mut();
-        if let Some(pos) = st.active.iter().rposition(|&x| x == id) {
-            st.active.remove(pos);
-        }
+        pop_active(&mut leave_scopes.0.borrow_mut().active, arg_u64(args, 0).map_err(|e| e.to_val(ctx))?);
         Ok(Val::UNDEFINED)
     });
-    let finish_scopes = scopes;
     let finish = ctx.new_local_fn("opencode.tool.finish", move |ctx, args| {
         let id = arg_u64(args, 0).map_err(|e| e.to_val(ctx))?;
-        let ok = args.get(1).as_bool().unwrap_or(false);
-        let value = arg_val(args, 2);
+        let (ok, value) = (args.get(1).as_bool().unwrap_or(false), arg_val(args, 2));
         {
-            let mut st = finish_scopes.0.borrow_mut();
+            let mut st = scopes.0.borrow_mut();
             st.in_flight.remove(&id);
-            if let Some(pos) = st.active.iter().rposition(|&x| x == id) {
-                st.active.remove(pos);
-            }
+            pop_active(&mut st.active, id);
         }
-        let Some((call, _)) = cx::with_app(|app| app.plugins.mcp_calls.borrow_mut().remove(&id)).flatten() else {
-            return Ok(Val::UNDEFINED);
-        };
-        call.respond(tool_result(ctx, ok, value));
+        if let Some((call, _)) = cx::with_app(|app| app.plugins.mcp_calls.borrow_mut().remove(&id)).flatten() {
+            call.respond(tool_result(ctx, ok, value));
+        }
         Ok(Val::UNDEFINED)
     });
-    let f_val = opencode_plugin_runtime::chunk::eval_call(ctx, "=opencode.tool", TOOL_JS, &[enter, leave_sync, finish])?;
-    let f = JsFn::pin(ctx, f_val).ok_or_else(|| JsError::runtime("opencode.tool: wrapper not callable"))?;
+    let f = pin_wrapper(ctx, "=opencode.tool", TOOL_JS, &[enter, leave_sync, finish])?;
     ctx.set_user_data(ToolWrapper(f.clone()));
     Ok(f)
 }
@@ -373,18 +383,23 @@ fn effective_keybind_matches(c: &Cmd, ev: &KeyEvent, tx: &Tx) -> bool {
     crate::keymap::overrides::command(c.id).as_deref().or(c.keybind.as_ref()).is_some_and(|k| k.matches_tx(ev, tx))
 }
 
+fn run_matching_key(app: &mut App, ev: &KeyEvent, tx: &mut Tx, extra: impl Fn(&Cmd) -> bool) -> bool {
+    let hits: Vec<&'static str> = all(app)
+        .into_iter()
+        .filter(|c| offered(app, c) && effective_keybind_matches(c, ev, tx) && extra(c))
+        .map(|c| c.id)
+        .collect();
+    hits.into_iter().any(|id| run(app, id, None, tx))
+}
+
 /// A plugin command's keybind.
 pub fn key(app: &mut App, ev: &KeyEvent, tx: &mut Tx) -> bool {
     let plain = !(ev.mods.cmd || ev.mods.ctrl || ev.mods.alt);
     if !plain {
         crate::plugin_host::runtime::boot::adopt_later_kinds(app, &["Command"]);
     }
-    let hits: Vec<&'static str> = all(app)
-        .into_iter()
-        .filter(|c| offered(app, c) && effective_keybind_matches(c, ev, tx) && (!plain || c.editable || tx.focused().is_none()))
-        .map(|c| c.id)
-        .collect();
-    hits.into_iter().any(|id| run(app, id, None, tx))
+    let unfocused = tx.focused().is_none();
+    run_matching_key(app, ev, tx, |c| !plain || c.editable || unfocused)
 }
 
 /// Whether `ev` is the chord (with Ctrl, Alt or the primary key) of a command a plugin offers
@@ -392,10 +407,8 @@ pub fn key(app: &mut App, ev: &KeyEvent, tx: &mut Tx) -> bool {
 /// keymap takes a modified chord on the document's capture phase before the terminal sees it
 /// (`command.tsx` `handleKeyDown`).
 pub fn takes_chord(app: &App, ev: &KeyEvent, tx: &Tx) -> bool {
-    if !(ev.mods.cmd || ev.mods.ctrl || ev.mods.alt) {
-        return false;
-    }
-    all(app).iter().any(|c| offered(app, c) && effective_keybind_matches(c, ev, tx))
+    (ev.mods.cmd || ev.mods.ctrl || ev.mods.alt)
+        && all(app).iter().any(|c| offered(app, c) && effective_keybind_matches(c, ev, tx))
 }
 
 /// A chord (with Ctrl, Alt or the primary key) of a command of a plugin with panels, ahead of the
@@ -406,16 +419,7 @@ pub fn panel_key(app: &mut App, ev: &KeyEvent, tx: &mut Tx) -> bool {
         return false;
     }
     let panels: Vec<&str> = panels::providers(app).iter().map(|p| p.plugin).collect();
-    let hits: Vec<&'static str> = all(app)
-        .into_iter()
-        .filter(|c| {
-            offered(app, c)
-                && panels.iter().any(|p| c.id.strip_prefix(*p).is_some_and(|r| r.starts_with('.')))
-                && effective_keybind_matches(c, ev, tx)
-        })
-        .map(|c| c.id)
-        .collect();
-    hits.into_iter().any(|id| run(app, id, None, tx))
+    run_matching_key(app, ev, tx, |c| panels.iter().any(|p| c.id.strip_prefix(*p).is_some_and(|r| r.starts_with('.'))))
 }
 
 // ---- Menu items, links, code blocks, MCP and the app menu ------------------------------------------
@@ -505,34 +509,28 @@ pub fn message_menu_items(app: &App, session: &str, message_id: &str, role: &str
     out.into_iter().map(|(_, item)| item).collect()
 }
 
+fn find_menu_fn(app: &mut App, key: &str, name: &str) -> Option<(usize, JsFn)> {
+    wake_and_find_fn(app, |c| c.menu_items.iter().any(|c| c.key == key), |c| c.menu_items.iter().find(|c| c.key == key)?.f(name).cloned())
+}
+
 /// Runs plugin `session.message` menu item `key` for `(session, message_id, role, text)`.
 pub fn run_message_menu_item(app: &mut App, key: &str, session: &str, message_id: &str, role: &str, text: &str, tx: &mut Tx) -> bool {
-    dormant::wake_owners(app, |c| c.menu_items.iter().any(|c| c.key == key));
-    let found = app.plugins.running().find_map(|(i, p)| Some((i, p.half.contribs.borrow().menu_items.iter().find(|c| c.key == key)?.f("run")?.clone())));
-    let Some((i, f)) = found else { return false };
-    let ctx = message_ctx_data(session, message_id, role, text);
-    spawn(app, i, &f, &[Data::String(message_id.to_owned()), ctx], tx);
+    let Some((i, f)) = find_menu_fn(app, key, "run") else { return false };
+    spawn(app, i, &f, &[Data::String(message_id.to_owned()), message_ctx_data(session, message_id, role, text)], tx);
     true
 }
 
 /// Runs plugin menu item `key` for `target`; false when it isn't one.
 pub fn run_menu_item(app: &mut App, key: &str, target: &str, tx: &mut Tx) -> bool {
-    dormant::wake_owners(app, |c| c.menu_items.iter().any(|c| c.key == key));
-    let found = app.plugins.running().find_map(|(i, p)| Some((i, p.half.contribs.borrow().menu_items.iter().find(|c| c.key == key)?.f("run")?.clone())));
-    let Some((i, f)) = found else { return false };
-    if target.is_empty() {
-        spawn(app, i, &f, &[], tx);
-    } else {
-        spawn(app, i, &f, &[Data::String(target.to_owned())], tx);
-    }
+    let Some((i, f)) = find_menu_fn(app, key, "run") else { return false };
+    let args = if target.is_empty() { Vec::new() } else { vec![Data::String(target.to_owned())] };
+    spawn(app, i, &f, &args, tx);
     true
 }
 
 /// Runs menu item `key`'s `hover`, when it has one, for `target`.
 pub fn hover_menu_item(app: &mut App, key: &str, target: &str, tx: &mut Tx) {
-    dormant::wake_owners(app, |c| c.menu_items.iter().any(|c| c.key == key));
-    let found = app.plugins.running().find_map(|(i, p)| Some((i, p.half.contribs.borrow().menu_items.iter().find(|c| c.key == key)?.f("hover")?.clone())));
-    if let Some((i, f)) = found {
+    if let Some((i, f)) = find_menu_fn(app, key, "hover") {
         spawn(app, i, &f, &[Data::String(target.to_owned())], tx);
     }
 }
@@ -561,9 +559,7 @@ pub fn open_link(app: &mut App, href: &str, tx: &mut Tx) -> bool {
 }
 
 pub fn run_code_block_action(app: &mut App, key: &str, code: &str, language: &str, tx: &mut Tx) {
-    dormant::wake_owners(app, |c| c.code_block_actions.iter().any(|c| c.key == key));
-    let found = app.plugins.running().find_map(|(i, p)| Some((i, p.half.contribs.borrow().code_block_actions.iter().find(|c| c.key == key)?.f("run")?.clone())));
-    if let Some((i, f)) = found {
+    if let Some((i, f)) = wake_and_find_fn(app, |c| c.code_block_actions.iter().any(|c| c.key == key), |c| c.code_block_actions.iter().find(|c| c.key == key)?.f("run").cloned()) {
         spawn(app, i, &f, &[map([("code", Data::String(code.to_owned())), ("language", Data::String(language.to_owned()))])], tx);
     }
 }
@@ -584,17 +580,14 @@ fn tools(contribs: &plugin::Contribs) -> Vec<(String, String, serde_json::Value)
 /// which answers the call when it returns or resolves, then carries out what it asked for.
 /// Hands the call back when no plugin has the tool.
 pub fn mcp_call(app: &mut App, call: McpCall, session: &str, directory: &str, tx: &mut Tx) -> Option<McpCall> {
-    dormant::wake_owners(app, |c| c.mcp_tools.iter().any(|t| t.spec.name == call.name));
-    let found = app.plugins.running().find_map(|(i, p)| Some((i, p.half.contribs.borrow().mcp_tools.iter().find(|c| c.spec.name == call.name)?.f("call")?.clone())));
-    let Some((i, f)) = found else { return Some(call) };
+    let Some((i, f)) = wake_and_find_fn(app, |c| c.mcp_tools.iter().any(|t| t.spec.name == call.name), |c| c.mcp_tools.iter().find(|c| c.spec.name == call.name)?.f("call").cloned()) else {
+        return Some(call);
+    };
     dormant::note_in_use(app, &app.plugins.list[i].manifest.id);
     let Some(script) = app.plugins.list[i].adopted_script() else { return Some(call) };
-    let wrap = match script.with_ctx(tool_wrapper) {
-        Some(Ok(w)) => w,
-        _ => {
-            call.respond(McpResult::error("The plugin isn't running"));
-            return None;
-        }
+    let Some(Ok(wrap)) = script.with_ctx(tool_wrapper) else {
+        call.respond(McpResult::error("The plugin isn't running"));
+        return None;
     };
     let input = json_to_data(&call.arguments);
     let caller = call.session_id.clone().filter(|s| !s.is_empty()).unwrap_or_else(|| session.to_owned());
@@ -638,32 +631,24 @@ pub struct MenubarRow {
     pub bind: Option<String>,
 }
 
+fn menubar_row(key: &'static str, s: &opencode_plugin_spec::MenubarItemSpec, enabled: bool) -> MenubarRow {
+    MenubarRow { key, menu: s.menu.as_str().to_owned(), label: s.label.clone(), order: s.order.unwrap_or(0), enabled, after: s.after.clone(), bind: s.bind.clone() }
+}
+
 /// Evaluates a running app-half menubar item's `enabled` boolean or `() => boolean` predicate,
 /// entering `cx::enter(app, ...)` when `app` is available so predicates can read host services,
 /// and falling back to the last cached value when `app` is `None`.
-pub(crate) fn eval_menubar_enabled(
-    app: Option<&App>,
-    script: &Script,
-    key: &'static str,
-    static_enabled: Option<bool>,
-    enabled_fn: Option<&JsFn>,
-    updater_on: bool,
-) -> bool {
+pub(crate) fn eval_menubar_enabled(app: Option<&App>, script: &Script, key: &'static str, static_enabled: Option<bool>, enabled_fn: Option<&JsFn>, updater_on: bool) -> bool {
     if key == "updater.check" {
         return updater_on;
     }
-    if let Some(f) = enabled_fn {
-        if let Some(a) = app {
-            let val = cx::enter(a, || eval_bool(script, f, &[], true));
-            MENUBAR_ENABLED_CACHE.with_borrow_mut(|m| { m.insert(key, val); });
-            return val;
-        }
-        if let Some(cached) = MENUBAR_ENABLED_CACHE.with_borrow(|m| m.get(key).copied()) {
-            return cached;
-        }
-        return eval_bool(script, f, &[], true);
+    let Some(f) = enabled_fn else { return static_enabled.unwrap_or(true) };
+    if let Some(a) = app {
+        let val = cx::enter(a, || eval_bool(script, f, &[], true));
+        MENUBAR_ENABLED_CACHE.with_borrow_mut(|m| { m.insert(key, val); });
+        return val;
     }
-    static_enabled.unwrap_or(true)
+    MENUBAR_ENABLED_CACHE.with_borrow(|m| m.get(key).copied()).unwrap_or_else(|| eval_bool(script, f, &[], true))
 }
 
 /// App menu items plugin app halves add, evaluating dynamic `enabled` predicates on live halves
@@ -671,41 +656,12 @@ pub(crate) fn eval_menubar_enabled(
 pub fn menubar_items_in(app: Option<&App>) -> Vec<MenubarRow> {
     let updater_on = crate::updater::shared_enabled();
     let running = app_half::each(|a| {
-        let snapshot: Vec<_> = a.half.contribs.borrow().menubar_items.iter().map(|c| (c.key, c.spec.clone(), c.f("enabled").cloned())).collect();
-        let rows = snapshot
-            .into_iter()
-            .map(|(key, spec, enabled_fn)| MenubarRow {
-                key,
-                menu: spec.menu.as_str().to_owned(),
-                label: spec.label,
-                order: spec.order.unwrap_or(0),
-                enabled: eval_menubar_enabled(app, &a.script, key, spec.enabled, enabled_fn.as_ref(), updater_on),
-                after: spec.after,
-                bind: spec.bind,
-            })
-            .collect::<Vec<_>>();
-        Some(rows)
-    })
-    .into_iter()
-    .flatten();
+        let snap: Vec<_> = a.half.contribs.borrow().menubar_items.iter().map(|c| (c.key, c.spec.clone(), c.f("enabled").cloned())).collect();
+        Some(snap.into_iter().map(|(k, s, f)| menubar_row(k, &s, eval_menubar_enabled(app, &a.script, k, s.enabled, f.as_ref(), updater_on))).collect::<Vec<_>>())
+    }).into_iter().flatten();
     let dormant = dormant::each_app_half(|_, c| {
-        let rows = c
-            .menubar_items
-            .iter()
-            .map(|c| MenubarRow {
-                key: c.key,
-                menu: c.spec.menu.as_str().to_owned(),
-                label: c.spec.label.clone(),
-                order: c.spec.order.unwrap_or(0),
-                enabled: if c.key == "updater.check" { updater_on } else { c.spec.enabled.unwrap_or(true) },
-                after: c.spec.after.clone(),
-                bind: c.spec.bind.clone(),
-            })
-            .collect::<Vec<_>>();
-        Some(rows)
-    })
-    .into_iter()
-    .flatten();
+        Some(c.menubar_items.iter().map(|c| menubar_row(c.key, &c.spec, if c.key == "updater.check" { updater_on } else { c.spec.enabled.unwrap_or(true) })).collect::<Vec<_>>())
+    }).into_iter().flatten();
     running.chain(dormant).collect()
 }
 
@@ -726,9 +682,7 @@ pub fn run_menubar(app: &mut App, key: &str, tx: &mut Tx) -> bool {
             return None;
         }
         Some((a.half.id.clone(), run_fn))
-    })
-    .into_iter()
-    .next();
+    }).into_iter().next();
     let Some((plugin_id, f)) = found else { return false };
     let _ = crate::plugin_host::ensure_plugin_running(app, &plugin_id);
     dormant::note_in_use(app, &plugin_id);
@@ -740,14 +694,10 @@ pub fn run_menubar(app: &mut App, key: &str, tx: &mut Tx) -> bool {
 }
 
 /// Runs plugin command `id` (`<plugin>.<command>`); false when it declined or is gone.
-pub fn run_command(app: &mut App, id: &str, tx: &mut Tx) -> bool {
-    run(app, id, None, tx)
-}
+pub fn run_command(app: &mut App, id: &str, tx: &mut Tx) -> bool { run(app, id, None, tx) }
 
 /// Runs plugin command `id` from the composer's `/name words` with `words` as its input.
-pub fn run_slash(app: &mut App, id: &str, input: &str, tx: &mut Tx) -> bool {
-    run(app, id, Some(input), tx)
-}
+pub fn run_slash(app: &mut App, id: &str, input: &str, tx: &mut Tx) -> bool { run(app, id, Some(input), tx) }
 
 /// One plugin command the composer's `/` offers: hidden ones too (`/btw`), while enabled.
 pub struct SlashCommand {
@@ -771,23 +721,20 @@ pub fn commands(app: &App, only_offered: bool) -> Vec<(Option<i64>, crate::comma
         .into_iter()
         .filter(|c| !only_offered || offered(app, c))
         .map(|c| {
-            (
-                c.order,
-                crate::commands::Command {
-                    id: c.id,
-                    title: c.title,
-                    description: c.description,
-                    slash: c.slash,
-                    complete: None,
-                    keys: None,
-                    chord: c.keybind.as_ref().and_then(|k| k.chords().first().copied()),
-                    section: c.section,
-                    hidden: c.hidden,
-                    follows: c.follows,
-                    featured: c.featured,
-                    run: crate::commands::Run::Plugin(c.id),
-                },
-            )
+            (c.order, crate::commands::Command {
+                id: c.id,
+                title: c.title,
+                description: c.description,
+                slash: c.slash,
+                complete: None,
+                keys: None,
+                chord: c.keybind.as_ref().and_then(|k| k.chords().first().copied()),
+                section: c.section,
+                hidden: c.hidden,
+                follows: c.follows,
+                featured: c.featured,
+                run: crate::commands::Run::Plugin(c.id),
+            })
         })
         .collect()
 }
