@@ -117,6 +117,8 @@ pub fn view<H: SettingsHost + PopupHost + 'static>(s: &H, p: &Pal, (width, heigh
     let pad_start = 0.0;
     let pad_end = 12.0;
     let margin = (12.0 + 16.0 * t, -4.0 * t);
+    let nav_w = rail_w - pad_start - pad_end;
+    let nav_inputs = nav_region_inputs(s, p, nav_w, height);
     let rail = col()
         .key("settings-sidebar")
         .w(rail_w)
@@ -125,7 +127,7 @@ pub fn view<H: SettingsHost + PopupHost + 'static>(s: &H, p: &Pal, (width, heigh
         .pl(pad_start)
         .pr(pad_end)
         .sticky_top(0.0)
-        .child(nav(s, p, rail_w - pad_start - pad_end, height));
+        .child(rune::region_with("settings-nav", nav_inputs, || nav(s, p, nav_w, height)));
     let page = col().key("settings-content").grow(1.0).shrink().min_w(0.0).max_w(728.0).ml(margin.0).mr(margin.1).child(content);
     col()
         .key("settings-page")
@@ -136,6 +138,64 @@ pub fn view<H: SettingsHost + PopupHost + 'static>(s: &H, p: &Pal, (width, heigh
         .on_key_preview(|s: &mut H, ev, tx| pages::shortcuts::preview_key(s, ev, tx))
         // `padding-inline: max(24px, calc((100% - 1056px) / 2 + 24px))`.
         .child(screen(row().w_full().px(24.0).justify_center().child(row().w_full().max_w(1056.0 - 48.0).items_start().child(rail).child(page))))
+}
+
+/// Narrow untracked + structural inputs for `"settings-nav"` so plugin body ticks (such as
+/// `plugin:updater` advancing `updater::revision_untracked` or its own surface version) reuse the
+/// built navigation rail without rebuilding it.
+fn nav_region_inputs(s: &dyn SettingsHost, p: &Pal, width: f32, height: f32) -> u64 {
+    use std::hash::{DefaultHasher, Hash, Hasher};
+
+    let mut h = DefaultHasher::new();
+    let pages = s.settings_pages();
+    (
+        (p.theme, p.generation, p.dark, p.forced, p.readable, opencode_ui::readability::stamp()),
+        (width.to_bits(), height.to_bits()),
+        opencode_i18n::locale().id(),
+        opencode_ui::scroller::device_scale().to_bits(),
+        (opencode_ui::style::touch_controls(), opencode_ui::style::hover_none()),
+        (
+            opencode_ui::scroller::gutter("settings-nav-groups") > 0.0,
+            opencode_ui::scroller::gutter("settings-results-scroll") > 0.0,
+        ),
+        s.is_settings_window(),
+        &pages.page,
+        s.settings().model_roles(),
+        s.env_secrets_flag(&pages.server.key),
+        pages::servers::count(s) > 1,
+    )
+        .hash(&mut h);
+    let plugin_tabs = s.plugin_pages();
+    plugin_tabs.len().hash(&mut h);
+    for meta in &plugin_tabs {
+        (&meta.id, &meta.title, meta.in_about_group, meta.in_server_group).hash(&mut h);
+        match &meta.icon {
+            rune::IconSource::Static(ic) => (0u8, ic.name).hash(&mut h),
+            rune::IconSource::Dynamic(ic) => (1u8, ic.view().to_bits(), ic.body()).hash(&mut h),
+        }
+    }
+    let searching = search::active(s);
+    searching.hash(&mut h);
+    if searching {
+        (
+            &pages.find.query.text,
+            pages.find.query.focused,
+            pages.find.highlighted.as_deref(),
+            pages.find.selected.as_deref(),
+            opencode_ui::keymap::overrides::version(),
+        )
+            .hash(&mut h);
+        for item in s.plugin_search_entries() {
+            (&item.owner, &item.page, &item.id, &item.title, &item.description, &item.keywords).hash(&mut h);
+        }
+        for srv in s.servers_inventory() {
+            (&srv.key, &srv.name, srv.availability.can_index()).hash(&mut h);
+        }
+        for proj in s.projects() {
+            (&proj.id, &proj.name, &proj.directory).hash(&mut h);
+        }
+    }
+    h.finish()
 }
 
 /// `.settings-nav`: Back button, search, then page groups (`navigation.tsx`, `opencode#67970`).

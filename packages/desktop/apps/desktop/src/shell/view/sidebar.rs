@@ -11,6 +11,7 @@ use opencode_i18n::t;
 
 mod auto_sections;
 pub(crate) mod customized;
+mod list_stamp;
 mod menu;
 pub(crate) mod grouping;
 pub(crate) mod pinned_area;
@@ -265,9 +266,9 @@ fn surface_width(s: &App) -> f32 {
 }
 
 /// Narrow untracked `SessionInfo` stamp for the active sidebar surface: tab-only modes hash
-/// `sessions_lineage_version` plus open tabs (and pins when mounted) so background session
-/// `viewed`/`busy`/`idle`/`updated`/`title` ticks never rebuild the sidebar, while full-list
-/// surfaces keep `sessions_structural_version`.
+/// `sessions_lineage_version` plus open tabs (and pins when mounted), and list surfaces hash a
+/// cached `(sessions_lineage_version, visible_row_digest)` with relative-age-bucketed `updated`
+/// timestamps so same-order streaming ticks on an already-top session never rebuild the sidebar.
 fn sidebar_sessions_stamp(s: &App) -> (u8, u64, u64) {
     if !s.shows_sidebar() {
         return (0, 0, 0);
@@ -281,14 +282,11 @@ fn sidebar_sessions_stamp(s: &App) -> (u8, u64, u64) {
         NavSurface::ConsolidatedTabs
         | NavSurface::ConsolidatedSections
         | NavSurface::NewNavTabs => (2, super::tab_strip::open_tabs_sessions_stamp(s, true), 0),
-        NavSurface::Inbox
+        surface @ (NavSurface::Inbox
         | NavSurface::Customize
         | NavSurface::Recent
         | NavSurface::ConsolidatedList
-        | NavSurface::NewNavSessions => {
-            let (id, ver) = crate::session_cost::sessions_structural_version(s);
-            (3, id, ver)
-        }
+        | NavSurface::NewNavSessions) => list_stamp::stamp(s, surface),
     }
 }
 

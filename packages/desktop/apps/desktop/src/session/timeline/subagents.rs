@@ -27,8 +27,9 @@ struct PollStamp {
     shells: u64,
     route: u64,
     running: (u64, u64),
-    sessions: (u64, u64),
-    transcripts: (u64, u64),
+    sessions_lineage: (u64, u64),
+    running_started: u64,
+    active_transcript: (u64, u64),
     expanded: u64,
     settings: u64,
     checkout: u64,
@@ -41,15 +42,59 @@ struct PollStampCell(std::cell::Cell<Option<PollStamp>>);
 
 static POLL_STAMP: Slot<PollStampCell> = Slot::new();
 
+/// Order-independent stamp of `(created, idle, busy)` for currently running sessions and running
+/// background jobs' ancestor chains (`App::run_started` reads `created` and `idle`); returns `0`
+/// in O(1) when nothing runs.
+fn running_started_stamp(s: &App) -> u64 {
+    use std::hash::{DefaultHasher, Hash, Hasher};
+    let running = rune::Tracked::untracked(&s.running);
+    let shells = s.kernel.slots.untracked(&SHELLS);
+    let tracker = shells.jobs.get(SubagentsHost::server_scope(s));
+    let has_jobs = tracker.is_some_and(|t| t.running().next().is_some());
+    if running.is_empty() && !has_jobs {
+        return 0;
+    }
+    let mut sum = 0u64;
+    let mut add = |sid: &str| {
+        let mut h = DefaultHasher::new();
+        sid.hash(&mut h);
+        if let Some(info) = s.session_untracked(sid) {
+            (info.created, info.idle, info.busy).hash(&mut h);
+        }
+        sum = sum.wrapping_add(h.finish());
+    };
+    for sid in running {
+        add(sid);
+    }
+    if let Some(tracker) = tracker {
+        for job in tracker.running() {
+            for anc in s.ancestors(job.owner()).take(32) {
+                add(anc);
+            }
+        }
+    }
+    sum
+}
+
 fn poll_stamp(s: &App) -> PollStamp {
     use rune::Tracked;
     let slots = &s.kernel.slots;
+    // `shells::poll` and `shells::sync_capsule` read only the active session's tool/step parts
+    // (`task`/`subagent`/`shell`/`execute`), never `Part::Text`/`Part::Reasoning` streaming deltas
+    // or other sessions' transcripts.
+    let active_transcript = match Tracked::untracked(&s.route) {
+        crate::Route::Session { id, .. } => {
+            (Tracked::id(&s.transcripts), s.own_transcript_summary_version(id))
+        }
+        _ => (Tracked::id(&s.transcripts), 0),
+    };
     PollStamp {
         shells: slots.version(&SHELLS),
         route: Tracked::version(&s.route),
         running: (Tracked::id(&s.running), Tracked::version(&s.running)),
-        sessions: crate::session_cost::sessions_structural_version(s),
-        transcripts: (Tracked::id(&s.transcripts), Tracked::version(&s.transcripts)),
+        sessions_lineage: crate::session_cost::sessions_lineage_version(s),
+        running_started: running_started_stamp(s),
+        active_transcript,
         expanded: Tracked::version(&s.timeline_fx.expanded),
         settings: Tracked::version(&s.settings),
         checkout: s.checkout.version(),

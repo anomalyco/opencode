@@ -141,6 +141,16 @@ pub fn reveal_of(s: &dyn SettingsHost, target: &str) -> Option<bool> {
     }
 }
 
+/// Active search-reveal target and phase (`Some((target, lit))`, or `None` when idle) for
+/// invalidating memoized plugin Settings sections across `Idle -> Lit -> Fading -> Idle`.
+pub fn reveal_stamp(s: &dyn SettingsHost) -> Option<(&str, bool)> {
+    match &s.settings_pages().find.reveal {
+        Reveal::Lit { target, .. } => Some((target.as_str(), true)),
+        Reveal::Fading { target, .. } => Some((target.as_str(), false)),
+        Reveal::Idle => None,
+    }
+}
+
 /// Clears the search, as Escape or closing Settings does.
 pub fn clear(s: &mut dyn SettingsHost) {
     let find = &mut s.settings_pages_mut().find;

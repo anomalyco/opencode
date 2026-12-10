@@ -97,6 +97,12 @@ impl ProjectsState {
         Tracked::version(&self.state)
     }
 
+    /// Untracked read of the window-scoped sidebar/organize/Home project state.
+    #[inline]
+    pub fn state_untracked(&self) -> &ProjectsInner {
+        Tracked::untracked(&self.state)
+    }
+
     /// Untracked hash of the fields read by [`home::sync`] (`used`), so Home's sync stamp does
     /// not churn when per-server swaps restore identical values.
     pub fn home_sync_stamp(&self) -> u64 {

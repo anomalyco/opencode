@@ -29,7 +29,7 @@ fn nav_sessions(st: &Settings, _: &dyn SettingsHost) -> bool {
     st.new_navigation_enabled() && st.new_navigation.mode == NavMode::Sessions
 }
 
-fn visible_server_count(s: &dyn SettingsHost) -> usize {
+pub(super) fn visible_server_count(s: &dyn SettingsHost) -> usize {
     let disabled = s.local_server_disabled();
     s.servers_inventory()
         .into_iter()

@@ -238,7 +238,7 @@ fn interface_rows<H: SettingsHost + PopupHost + 'static>(s: &H, p: &Pal) -> Vec<
     rows
 }
 
-pub fn view<H: SettingsHost + PopupHost + 'static>(s: &H, p: &Pal) -> El {
+fn build_general_section<H: SettingsHost + PopupHost + 'static>(s: &H, p: &Pal) -> El {
     let mut rows = interface_rows(s, p);
     preferences::push_rows(s, p, MAIN_PREFERENCES, &mut rows);
     let placement_help = t!("rune.settings.general.row.terminalPlacement.description");
@@ -265,12 +265,35 @@ pub fn view<H: SettingsHost + PopupHost + 'static>(s: &H, p: &Pal) -> El {
         }
     }
     let rows = super::rows(s, p, 20.0, rows);
-    let general = super::section(p, "settings-general-section", Some(t!("settings.general.section.general")), list(p, "settings-list", rows));
+    super::section(p, "settings-general-section", Some(t!("settings.general.section.general")), list(p, "settings-list", rows))
+}
+
+pub fn view<H: SettingsHost + PopupHost + 'static>(s: &H, p: &Pal) -> El {
+    let pal_key = (p.theme, p.generation, p.dark, p.forced, p.readable, opencode_ui::readability::stamp());
+    let shared_inputs = (
+        pal_key,
+        (crate::rows_wrap(), crate::compact()),
+        opencode_i18n::locale().id(),
+        opencode_ui::scroller::device_scale().to_bits(),
+        (opencode_ui::style::touch_controls(), opencode_ui::style::hover_none()),
+    );
+    let visible_servers = s.settings().new_navigation_enabled().then(|| super::sidebar_nav::visible_server_count(s));
+    let general_inputs = (
+        shared_inputs,
+        s.narrow(),
+        s.server_directory(),
+        opencode_ui::keymap::overrides::version(),
+        visible_servers,
+    );
+    // Isolate native Preferences and Timeline sections from contributed plugin sections so
+    // background plugin updates (e.g. `plugin:updater`) rebuild only their own small card.
+    let general = rune::region_with("settings-general-section", general_inputs, || build_general_section(s, p));
+    let timeline = rune::region_with("settings-timeline-section", shared_inputs, || super::timeline::section(s, p));
     let body = col()
         .w_full()
         .gap(32.0)
         .child(general)
-        .child(super::timeline::section(s, p))
+        .child(timeline)
         .children(s.plugin_sections_for_page(p, "general"));
     page_with(
         p,

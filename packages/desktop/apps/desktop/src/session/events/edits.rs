@@ -551,6 +551,15 @@ impl App {
         self.transcript_edits.own_version(cell, now, session, present)
     }
 
+    /// Monotonic summary version of `session`'s own transcript: invariant across pure
+    /// `Part::Text` / `Part::Reasoning` streaming deltas on open steps (and all other sessions'
+    /// edits), while advancing on every tool call, step start/end, message/key change, cold unpack,
+    /// or unaccounted write.
+    pub(crate) fn own_transcript_summary_version(&self, session: &str) -> u64 {
+        let (cell, now, present) = self.transcript_state(session);
+        self.transcript_edits.summary_version(cell, now, session, present)
+    }
+
     /// Session `session`'s first message that may have changed since [`Self::own_transcript_version`]
     /// returned `since`. Survives interleaved multi-subagent and background streams.
     pub(crate) fn transcript_changed_from(&self, session: &str, since: u64) -> Option<usize> {

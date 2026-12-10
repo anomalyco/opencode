@@ -1,7 +1,9 @@
 //! Incremental per-session cache of `task` / `subagent` tool calls and active [`Running`] slices
 //! so the floating subagent capsule never rescans full 2,000+ message transcripts per frame.
 
+use std::borrow::Borrow;
 use std::cell::{Cell, RefCell};
+use std::hash::{Hash, Hasher};
 
 use opencode_kit::model::{Message, Part};
 use rustc_hash::FxHashMap;
@@ -19,10 +21,73 @@ struct CachedSubagentCall {
     ran: Option<i64>,
 }
 
-type ScopeKey = ((u64, u64, u64), String, String);
+#[derive(Clone, PartialEq, Eq)]
+struct ScopeKey((u64, u64, u64), String, String);
 
-fn evict_oldest<V>(map: &mut FxHashMap<ScopeKey, V>, key: &ScopeKey, last_used: impl Fn(&V) -> u64) {
-    if !map.contains_key(key)
+#[derive(Clone, Copy)]
+struct ScopeKeyRef<'a> {
+    host: (u64, u64, u64),
+    server: &'a str,
+    session: &'a str,
+}
+
+impl From<ScopeKeyRef<'_>> for ScopeKey {
+    fn from(k: ScopeKeyRef<'_>) -> Self {
+        Self(k.host, k.server.to_owned(), k.session.to_owned())
+    }
+}
+
+trait ScopeKeyParts {
+    fn parts(&self) -> ((u64, u64, u64), &str, &str);
+}
+
+impl ScopeKeyParts for ScopeKey {
+    #[inline]
+    fn parts(&self) -> ((u64, u64, u64), &str, &str) {
+        (self.0, self.1.as_str(), self.2.as_str())
+    }
+}
+
+impl ScopeKeyParts for ScopeKeyRef<'_> {
+    #[inline]
+    fn parts(&self) -> ((u64, u64, u64), &str, &str) {
+        (self.host, self.server, self.session)
+    }
+}
+
+impl Hash for ScopeKey {
+    #[inline]
+    fn hash<H: Hasher>(&self, state: &mut H) {
+        self.parts().hash(state);
+    }
+}
+
+impl<'a> Borrow<dyn ScopeKeyParts + 'a> for ScopeKey {
+    #[inline]
+    fn borrow(&self) -> &(dyn ScopeKeyParts + 'a) {
+        self
+    }
+}
+
+impl PartialEq for dyn ScopeKeyParts + '_ {
+    #[inline]
+    fn eq(&self, other: &Self) -> bool {
+        self.parts() == other.parts()
+    }
+}
+
+impl Eq for dyn ScopeKeyParts + '_ {}
+
+impl Hash for dyn ScopeKeyParts + '_ {
+    #[inline]
+    fn hash<H: Hasher>(&self, state: &mut H) {
+        self.parts().hash(state);
+    }
+}
+
+fn evict_oldest<V>(map: &mut FxHashMap<ScopeKey, V>, key: ScopeKeyRef<'_>, last_used: impl Fn(&V) -> u64) {
+    let lookup: &dyn ScopeKeyParts = &key;
+    if !map.contains_key(lookup)
         && map.len() >= CALL_CACHE_KEPT
         && let Some(oldest) = map.iter().min_by_key(|(_, v)| last_used(v)).map(|(k, _)| k.clone())
     {
@@ -64,10 +129,10 @@ impl<T: Clone> TranscriptScanCache<T> {
         };
         self.tick = self.tick.wrapping_add(1);
         let tick = self.tick;
-        let scope_key = (host.host_cache_id(), host.server_scope().to_owned(), id.to_owned());
-        evict_oldest(&mut self.map, &scope_key, |v| v.last_used);
+        let scope_key = ScopeKeyRef { host: host.host_cache_id(), server: host.server_scope(), session: id };
+        let lookup: &dyn ScopeKeyParts = &scope_key;
         let first_id = t.messages.first().map(Message::id);
-        if let Some(entry) = self.map.get_mut(&scope_key) {
+        if let Some(entry) = self.map.get_mut(lookup) {
             entry.last_used = tick;
             if entry.version == version && entry.len == t.messages.len() && entry.first_id.as_deref() == first_id {
                 return entry.items.clone();
@@ -84,13 +149,23 @@ impl<T: Clone> TranscriptScanCache<T> {
                     entry.len = t.messages.len();
                     return entry.items.clone();
                 }
-                _ => {}
+                _ => {
+                    entry.items.clear();
+                    scan_from(&t.messages, 0, &mut entry.items);
+                    entry.version = version;
+                    entry.len = t.messages.len();
+                    if entry.first_id.as_deref() != first_id {
+                        entry.first_id = first_id.map(str::to_owned);
+                    }
+                    return entry.items.clone();
+                }
             }
         }
+        evict_oldest(&mut self.map, scope_key, |v| v.last_used);
         let mut items = Vec::new();
         scan_from(&t.messages, 0, &mut items);
         self.map.insert(
-            scope_key,
+            ScopeKey::from(scope_key),
             ScanEntry {
                 version,
                 first_id: first_id.map(str::to_owned),
@@ -138,10 +213,17 @@ fn scan_subagent_calls(messages: &[Message], from: usize, out: &mut Vec<CachedSu
     }
 }
 
-fn store_running_cache(scope_key: ScopeKey, key: (u64, u64, (u64, u64), u64), items: Vec<(Running, Option<i64>)>, tick: u64) {
+fn store_running_cache(scope_key: ScopeKeyRef<'_>, key: (u64, u64, (u64, u64), u64), items: Vec<(Running, Option<i64>)>, tick: u64) {
     RUNNING_CACHE.with_borrow_mut(|map| {
-        evict_oldest(map, &scope_key, |v| v.last_used);
-        map.insert(scope_key, RunningCacheEntry { key, items, last_used: tick });
+        let lookup: &dyn ScopeKeyParts = &scope_key;
+        if let Some(entry) = map.get_mut(lookup) {
+            entry.key = key;
+            entry.items = items;
+            entry.last_used = tick;
+            return;
+        }
+        evict_oldest(map, scope_key, |v| v.last_used);
+        map.insert(ScopeKey::from(scope_key), RunningCacheEntry { key, items, last_used: tick });
     });
 }
 
@@ -157,7 +239,7 @@ pub fn running_subagents(host: &dyn SubagentsHost, id: &str) -> Vec<Running> {
     }
     let tick = SUBAGENT_LRU_TICK.get().wrapping_add(1);
     SUBAGENT_LRU_TICK.set(tick);
-    let scope_key = (host.host_cache_id(), host.server_scope().to_owned(), id.to_owned());
+    let scope_key = ScopeKeyRef { host: host.host_cache_id(), server: host.server_scope(), session: id };
     let cache_key = host
         .transcript_version(id)
         .zip(host.running_sessions_version())
@@ -166,7 +248,8 @@ pub fn running_subagents(host: &dyn SubagentsHost, id: &str) -> Vec<Running> {
         .map(|(((tv, rv), sv), jv)| (tv, rv, sv, jv));
     if let Some(key) = cache_key {
         let hit = RUNNING_CACHE.with_borrow_mut(|map| {
-            let entry = map.get_mut(&scope_key)?;
+            let lookup: &dyn ScopeKeyParts = &scope_key;
+            let entry = map.get_mut(lookup)?;
             if entry.key != key {
                 return None;
             }
