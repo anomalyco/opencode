@@ -2,12 +2,12 @@
 //! URL paste), and server-side command execution output.
 
 use opencode_ui::focus::FocusExt;
-use rune::{El, TextStyle, Tx, col, el, icon, row, spacer, text};
+use rune::{Cursor, El, Link, LinkPaint, Span, TextStyle, Tx, col, el, icon, row, spacer, text};
 use rune_kit::{ButtonVariant, TextInput};
 use rune_theme_opencode::icons as ic;
 use opencode_ui::palette::{Pal, kit};
 
-use super::{current, input, provider_id, step_text};
+use super::{current, input, open_url, provider_id, step_text};
 use crate::machine::{self as conn, Event as Input, State as Conn};
 use crate::ui::{self, BODY, BODY_MED, LABEL};
 use crate::{AuthHost, ConnectHost};
@@ -295,6 +295,62 @@ pub(super) fn console_key<H: ConnectHost + 'static>(s: &H, p: &Pal, sign_in: Opt
         ))
 }
 
+/// Splits a provider sign-in notice on its first `http(s)://...` URL, matching `SignInNotice`
+/// (`packages/app/src/providers/connect/dialog.tsx`).
+fn split_notice(raw: &str) -> (&str, Option<&str>) {
+    let mut offset = 0;
+    while let Some(rest) = raw.get(offset..) {
+        let found = match (rest.find("https://"), rest.find("http://")) {
+            (Some(a), Some(b)) if a < b => Some((a, 8)),
+            (Some(_), Some(b)) => Some((b, 7)),
+            (Some(a), None) => Some((a, 8)),
+            (None, Some(b)) => Some((b, 7)),
+            (None, None) => None,
+        };
+        let Some((rel, scheme)) = found else { break };
+        let start = offset + rel;
+        let after = start + scheme;
+        let tail = &raw[after..];
+        let end = tail.find(char::is_whitespace).map_or(raw.len(), |i| after + i);
+        if end > after {
+            return (raw[..start].trim_end(), Some(&raw[start..end]));
+        }
+        offset = after;
+    }
+    (raw, None)
+}
+
+/// Renders a provider's sign-in notice as one muted paragraph, turning the URL it ends on into an
+/// underlined "Learn more" external link (`SignInNotice` in `providers/connect/dialog.tsx`).
+fn auth_notice<H: ConnectHost + 'static>(c: &Conn, p: &Pal) -> Option<El> {
+    let notice = conn::authorization(c)?.notice.as_deref().filter(|n| !n.is_empty())?;
+    let (body, href) = split_notice(notice);
+    let Some(href) = href else {
+        return Some(step_text(p, body.to_owned()).key("connect-notice"));
+    };
+    let more = opencode_i18n::t!("common.learnMore");
+    let (full, start) = if body.is_empty() {
+        (more.to_owned(), 0)
+    } else {
+        (format!("{body} {more}"), body.len() + 1)
+    };
+    let end = start + more.len();
+    Some(
+        step_text(p, full)
+            .key("connect-notice")
+            .spans(vec![Span::new(start, end).underline(p.muted)])
+            .link(
+                Link::new(start..end, href)
+                    .role("link")
+                    .label(more)
+                    .hover(LinkPaint::new().color(p.text).underline(p.text)),
+            )
+            // Plain `ExternalLink` (`packages/ui/src/styles/base.css:84` gives `a` `cursor: default`).
+            .link_cursor(Cursor::Default)
+            .on_link(|s: &mut H, url: &str, tx: &mut Tx| open_url(s, url, tx)),
+    )
+}
+
 pub(super) fn code<H: ConnectHost + 'static>(s: &H, p: &Pal) -> El {
     let c = current(s);
     let name = crate::provider_name(s, &provider_id(s));
@@ -305,6 +361,7 @@ pub(super) fn code<H: ConnectHost + 'static>(s: &H, p: &Pal) -> El {
         .px(8.0)
         .gap(20.0)
         .child(step_text(p, opencode_i18n::t!("provider.connect.oauth.code.description", provider = name)))
+        .children(auth_notice::<H>(c, p))
         .child(entry_form(
             s,
             p,
@@ -325,7 +382,8 @@ pub(super) fn browser<H: ConnectHost + 'static>(s: &H, p: &Pal) -> El {
         .key("connect-browser")
         .px(8.0)
         .gap(20.0)
-        .child(step_text(p, opencode_i18n::t!("provider.connect.oauth.auto.description", provider = name)));
+        .child(step_text(p, opencode_i18n::t!("provider.connect.oauth.auto.description", provider = name)))
+        .children(auth_notice::<H>(c, p));
     if let Some(code) = confirmation_code(c) {
         e = e.child(copy_field::<H>(p, "connect-confirmation", Some(opencode_i18n::t!("provider.connect.oauth.auto.confirmationCode")), None, None, code));
     }
