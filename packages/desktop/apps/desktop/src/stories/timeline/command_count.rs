@@ -10,6 +10,7 @@ use rune::Play;
 use serde_json::{Value, json};
 
 use crate::App;
+use crate::stories::prototypes::{Ev, on, play, step_started};
 use crate::stories::{Story, Trigger, replay, sid};
 
 const KEYS: &[Trigger] = &[replay(open)];
@@ -34,20 +35,13 @@ fn id(name: &str) -> String {
 }
 const CMDS: [&str; 5] = ["gh pr list", "gh run list", "git status -sb", "cargo metadata --no-deps", "ls target"];
 
-type Ev = (f64, &'static str, Value);
-
-fn on(mut more: Value) -> Value {
-    more["assistantMessageID"] = msg().into();
-    more
-}
-
 /// Tool `name` called with `input` at `at`, succeeding with `metadata` after `dur`.
 fn call(v: &mut Vec<Ev>, id: String, name: &str, input: Value, metadata: Value, at: f64, dur: f64) {
     let tool = json!({ "id": id, "name": name, "input": input });
-    v.push((at, "session.tool.called", on(tool.clone())));
+    v.push((at, "session.tool.called", on(&msg(), tool.clone())));
     let mut ok = tool;
     ok["metadata"] = metadata;
-    v.push((at + dur, "session.tool.success", on(ok)));
+    v.push((at + dur, "session.tool.success", on(&msg(), ok)));
 }
 
 /// One call per command in `cmds` from `from`, 0.7 s apart: shells, or scripts with no nested
@@ -69,16 +63,16 @@ fn commands(v: &mut Vec<Ev>, from: f64, cmds: &[&str], script: bool) -> f64 {
 fn code_mode(v: &mut Vec<Ev>, from: f64) -> f64 {
     let id = id("x0");
     let code = "for (const c of cmds) await tools.shell({ command: c })";
-    v.push((from, "session.tool.called", on(json!({ "id": id, "name": "execute", "input": { "code": code } }))));
+    v.push((from, "session.tool.called", on(&msg(), json!({ "id": id, "name": "execute", "input": { "code": code } }))));
     let mut calls = Vec::new();
     let mut t = from + 0.4;
     for c in CMDS {
         calls.push(json!({ "tool": "shell", "status": "completed", "input": { "command": c } }));
-        v.push((t, "session.tool.progress", on(json!({ "id": id, "metadata": { "toolCalls": calls.clone() } }))));
+        v.push((t, "session.tool.progress", on(&msg(), json!({ "id": id, "metadata": { "toolCalls": calls.clone() } }))));
         t += 0.7;
     }
     let done = json!({ "id": id, "name": "execute", "input": { "code": code }, "metadata": { "toolCalls": calls } });
-    v.push((t, "session.tool.success", on(done)));
+    v.push((t, "session.tool.success", on(&msg(), done)));
     t
 }
 
@@ -107,22 +101,17 @@ fn open(s: &mut App, _: &mut Play<App>) {
     let dir = s.session(&id).map(|i| i.directory.clone()).filter(|d| !d.is_empty());
     crate::session::meta::flags::set_fixture(s, dir, "full_codemode", v == 1);
     s.running.insert(id.clone());
-    let mut evs = vec![(0.1, "session.step.started", on(json!({ "agent": "build", "model": { "id": "claude-opus-5-5", "providerID": "anthropic" } })))];
+    let mut evs = vec![(0.0, "session.execution.started", on(&msg(), json!({}))), (0.1, "session.step.started", on(&msg(), step_started("claude-opus-5-5")))];
     let end = match v {
         1 => code_mode(&mut evs, 0.4),
         2 => commands(&mut evs, 0.4, &CMDS, true),
         3 => edit_joins(&mut evs, 0.4),
         _ => commands(&mut evs, 0.4, &CMDS, false),
     };
-    evs.push((end + 0.3, "session.step.ended", on(json!({ "finish": "stop" }))));
+    evs.push((end + 0.3, "session.step.ended", on(&msg(), json!({ "finish": "stop" }))));
     evs.push((end + 0.3, "session.execution.succeeded", json!({})));
     let at = *s.clock + 0.3;
-    s.schedule(at, "session.execution.started", json!({ "sessionID": id, "assistantMessageID": msg() }));
-    for (t, ty, mut d) in evs {
-        d["sessionID"] = id.clone().into();
-        s.schedule(at + t, ty, d);
-    }
-    s.wake_at_playback();
+    play(s, &id, at, evs);
 }
 
 rune_register::register!(crate::stories::STORY_LIST: Story = [

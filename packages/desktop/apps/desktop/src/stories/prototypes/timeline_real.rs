@@ -6,13 +6,15 @@
 
 use rune::Play;
 use rune_knobs::{Group, Knob};
-use serde_json::{Value, json};
+use serde_json::json;
 use session_view::disclosure::{FOLD_FEATHER, FOLD_MOTION};
 use session_view::experiments::{FEATHER, PACER, WORD_FADE_S};
 use session_view::knobs::ROW_GROWTH;
 
 use crate::App;
 use crate::stories::{Story, Trigger, last_tool_group_key, replay, sid};
+
+use super::{Ev, on, play, push_tool, push_turn_done, step_started, think};
 
 /// Simulated server batch flush interval in ms (0 = unbatched per-word, 32 = fast flush, 100 = legacy).
 pub const SIM_BATCH_MS: Knob = Knob::new("Server batch ms", 0.0, 160.0, 100.0)
@@ -162,15 +164,8 @@ fn stream_batched(out: &mut Vec<Ev>, msg: &'static str, text: &str, start_t: f64
     t + 0.02
 }
 
-type Ev = (f64, &'static str, Value);
-
-fn on(msg: &'static str, mut val: Value) -> Value {
-    val["assistantMessageID"] = msg.into();
-    val
-}
-
 fn push_step_started(v: &mut Vec<Ev>, msg: &'static str, t: f64) {
-    v.push((t, "session.step.started", on(msg, json!({ "agent": "build", "model": { "id": "claude-opus-5-5", "providerID": "anthropic" } }))));
+    v.push((t, "session.step.started", on(msg, step_started("claude-opus-5-5"))));
 }
 
 fn push_turn_start(v: &mut Vec<Ev>, user_id: &str, text: &str, msg: &'static str, timing: (f64, f64, f64)) {
@@ -179,35 +174,15 @@ fn push_turn_start(v: &mut Vec<Ev>, user_id: &str, text: &str, msg: &'static str
     push_step_started(v, msg, timing.0 + timing.2);
 }
 
-fn push_turn_done(v: &mut Vec<Ev>, msg: &'static str, t: f64) {
-    v.push((t, "session.step.ended", on(msg, json!({ "finish": "stop" }))));
-    v.push((t, "session.execution.succeeded", on(msg, json!({}))));
-}
-
-fn push_tool(v: &mut Vec<Ev>, msg: &'static str, t0: f64, call_dt: f64, done_dt: f64, tool: Value) {
-    v.push((t0, "session.tool.input.started", on(msg, tool.clone())));
-    v.push((t0 + call_dt, "session.tool.called", on(msg, tool.clone())));
-    v.push((t0 + done_dt, "session.tool.success", on(msg, tool)));
-}
-
-fn push_reasoning(v: &mut Vec<Ev>, msg: &'static str, d1: &str, d2: &str) {
-    v.push((0.35, "session.reasoning.started", on(msg, json!({ "ordinal": 0 }))));
-    v.push((0.40, "session.reasoning.delta", on(msg, json!({ "ordinal": 0, "delta": d1 }))));
-    v.push((0.95, "session.reasoning.delta", on(msg, json!({ "ordinal": 0, "delta": d2 }))));
-    v.push((1.40, "session.reasoning.ended", on(msg, json!({ "ordinal": 0 }))));
-}
-
 fn script(tok_per_sec: f64, batch_ms: f64, bursty: bool, two_turns: bool) -> Vec<Ev> {
     let mut v = Vec::new();
     let (m1, m2, m3) = ("msg_zzzzsim_1", "msg_zzzzsim_2", "msg_zzzzsim_3");
 
     push_turn_start(&mut v, "msg_zzzzsim_u1", "Diagnose the streaming stutter and show the smooth leaky-bucket fix", m1, (0.05, 0.05, 0.07));
-    push_reasoning(
-        &mut v,
-        m1,
-        "**Inspecting streaming pipeline**\n\nChecking server batch coalescing and growth stack physics.",
-        "\n\n**Verifying table column springs**\n\nChecking horizontal resize springs and bottom borders.",
-    );
+    think(&mut v, m1, 0, 0.35, &[
+        (0.40, "**Inspecting streaming pipeline**\n\nChecking server batch coalescing and growth stack physics."),
+        (0.95, "\n\n**Verifying table column springs**\n\nChecking horizontal resize springs and bottom borders."),
+    ], 1.40);
     for (i, tool) in [
         json!({ "id": "call_sim_1", "name": "read", "input": { "filePath": "crates/session-view/src/line_reveal.rs" }, "output": "ok", "title": "line_reveal.rs" }),
         json!({ "id": "call_sim_2", "name": "read", "input": { "filePath": "crates/rune-core/src/growth.rs" }, "output": "ok", "title": "growth.rs" }),
@@ -249,12 +224,10 @@ fn all_transitions_script(tok_per_sec: f64, batch_ms: f64) -> Vec<Ev> {
     // prose + live table column glide + closed code-block ending -> still-frame Working -> Copy
     let (m1, m2, m3, m4) = ("msg_zzzztr_1", "msg_zzzztr_2", "msg_zzzztr_3", "msg_zzzztr_4");
     push_turn_start(&mut v, "msg_zzzztr_u1", "Walk through every timeline transition: Thinking, shell morph, table glide, code landing", m1, (0.05, 0.05, 0.07));
-    push_reasoning(
-        &mut v,
-        m1,
-        "**Auditing every transition**\n\nChecking unified Working <-> Thinking rollover.",
-        "\n\n**Checking odometer & table borders**\n\nVerifying rolling counts and rounded card frames.",
-    );
+    think(&mut v, m1, 0, 0.35, &[
+        (0.40, "**Auditing every transition**\n\nChecking unified Working <-> Thinking rollover."),
+        (0.95, "\n\n**Checking odometer & table borders**\n\nVerifying rolling counts and rounded card frames."),
+    ], 1.40);
     for (i, tool) in [
         json!({ "id": "call_tr_r1", "name": "read", "input": { "filePath": "crates/session-view/src/working.rs" }, "output": "ok", "title": "working.rs" }),
         json!({ "id": "call_tr_r2", "name": "read", "input": { "filePath": "crates/session-view/src/turns/view.rs" }, "output": "ok", "title": "view.rs" }),
@@ -342,10 +315,7 @@ fn open(s: &mut App, tx: &mut Play<App>, apply_variant_defaults: bool) {
 
     let id = sid(s);
     let at = *s.clock + 0.15;
-    for (t, ty, mut d) in build(tok_s, batch_ms) {
-        d["sessionID"] = id.clone().into();
-        s.schedule(at + t, ty, d);
-    }
+    play(s, &id, at, build(tok_s, batch_ms));
     // Variant 5 also exercises the 0.20 s disclosure & shell springs after the timeline turns finish.
     if v == 5 {
         s.settings.tab_layout = crate::settings::TabLayout::Vertical;
@@ -357,7 +327,6 @@ fn open(s: &mut App, tx: &mut Play<App>, apply_variant_defaults: bool) {
         tx.after(10.6, |s, tx| { s.toggle_side_region(tx); });
         tx.after(11.3, |s, tx| { s.toggle_side_region(tx); });
     }
-    s.wake_at_playback();
 }
 
 fn toggle_last_tool_group(s: &mut App, tx: &mut Play<App>) {

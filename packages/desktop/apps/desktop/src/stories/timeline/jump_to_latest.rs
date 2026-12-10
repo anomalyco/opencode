@@ -4,11 +4,11 @@
 
 use rune::{Play, TextEdit};
 use rune_knobs::Group;
-use serde_json::json;
 use session_view::jump::styles::JumpStyle;
 use session_view::knobs::{CAPSULE_FILL, CAPSULE_RADIUS, CAPSULE_RING, COMPOSER_FADE, JUMP_STYLE};
 
 use crate::App;
+use crate::stories::prototypes::finished_turn;
 use crate::stories::{Story, Trigger, replay, scroll_key, sid};
 
 const CAPSULE_GROUP: Group = Group::new(
@@ -106,22 +106,8 @@ fn set_subagents(s: &mut App, active: bool) {
 fn seed_code_turn(s: &mut App) {
     let id = sid(s);
     let reply = "msg_zzzzjump_a1";
-    if s.transcripts.get(&id).is_some_and(|t| t.messages.iter().any(|m| m.id() == reply)) {
-        return;
-    }
-    s.apply_event("session.user.created", &json!({ "sessionID": id, "userMessageID": "msg_zzzzjump_u1", "text": CODE_PROMPT }));
-    for (ty, mut data) in [
-        ("session.execution.started", json!({})),
-        ("session.step.started", json!({ "agent": "build", "model": { "id": "claude-sonnet-4-5", "providerID": "anthropic" } })),
-        ("session.text.started", json!({ "ordinal": 0 })),
-        ("session.text.delta", json!({ "ordinal": 0, "delta": CODE_REPLY })),
-        ("session.text.ended", json!({ "ordinal": 0 })),
-        ("session.step.succeeded", json!({})),
-        ("session.execution.succeeded", json!({})),
-    ] {
-        data["sessionID"] = id.clone().into();
-        data["assistantMessageID"] = reply.into();
-        s.apply_event(ty, &data);
+    if s.transcripts.get(&id).is_none_or(|t| t.messages.iter().all(|m| m.id() != reply)) {
+        finished_turn(s, &id, ("msg_zzzzjump_u1", reply), CODE_PROMPT, "claude-sonnet-4-5", CODE_REPLY);
     }
 }
 

@@ -5,7 +5,7 @@
 //! the workspace's reached; out of credits; no budgets; and signed out.
 //! `--playground Dialogs/Usage --variant <name> --whole-window --snap out.png`.
 
-use rune::{El, Play, col};
+use rune::{El, col};
 use serde_json::{Value, json};
 
 use crate::App;
@@ -23,13 +23,9 @@ const VARIANTS: &[(&str, usize)] = &[
     ("Signed out", 6),
 ];
 
-const KEYS: &[Trigger] = &[replay(open)];
+const KEYS: &[Trigger] = &[replay(|s, _| setup(s))];
 
 const HOUR: i64 = 3_600_000;
-
-fn open(s: &mut App, _: &mut Play<App>) {
-    setup(s);
-}
 
 fn setup(s: &mut App) {
     s.finish_stream();

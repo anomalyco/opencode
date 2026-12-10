@@ -2,11 +2,11 @@
 //! experimental High-readability timeline mode across prose, lists, inline code, headings, and
 //! fenced code blocks.
 
-use serde_json::json;
-
 use crate::App;
 use crate::settings::Scheme;
 use crate::stories::{Trigger, replay, sid};
+
+use super::finished_turn;
 
 const VARIANTS: &[(&str, usize)] = &[("Standard (oc-2)", 0), ("Readable (oc-2)", 1), ("Standard (TokyoNight)", 2), ("Readable (TokyoNight)", 3)];
 
@@ -28,8 +28,6 @@ fn setup(s: &mut App) {
     s.settings.theme = if v >= 2 { "tokyonight" } else { crate::themes::DEFAULT }.into();
 
     let id = sid(s);
-    let reply = "msg_zzzzreadability_reply";
-    let user = "msg_zzzzreadability_user";
     let prompt = "Can we audit why staring at a long session timeline gets tiring? Check the contrast between primary text, muted labels, faint placeholders, inline code chips, and prose line width on both dark and light mode.";
 
     let body = "\
@@ -50,14 +48,7 @@ pub fn markdown_style(p: &Pal, color: Color, width: f32) -> MarkdownStyle {
 }
 ```";
 
-    s.apply_event("session.user.created", &json!({ "sessionID": id, "userMessageID": user, "text": prompt }));
-    s.apply_event("session.execution.started", &json!({ "sessionID": id, "assistantMessageID": reply }));
-    s.apply_event("session.step.started", &json!({ "sessionID": id, "assistantMessageID": reply, "agent": "build", "model": { "id": "claude-opus-5-5", "providerID": "anthropic" } }));
-    s.apply_event("session.text.started", &json!({ "sessionID": id, "assistantMessageID": reply, "ordinal": 0 }));
-    s.apply_event("session.text.delta", &json!({ "sessionID": id, "assistantMessageID": reply, "ordinal": 0, "delta": body }));
-    s.apply_event("session.text.ended", &json!({ "sessionID": id, "assistantMessageID": reply, "ordinal": 0 }));
-    s.apply_event("session.step.succeeded", &json!({ "sessionID": id, "assistantMessageID": reply }));
-    s.apply_event("session.execution.succeeded", &json!({ "sessionID": id, "assistantMessageID": reply }));
+    finished_turn(s, &id, ("msg_zzzzreadability_user", "msg_zzzzreadability_reply"), prompt, "claude-opus-5-5", body);
 }
 
 rune_register::register!(crate::stories::STORY_LIST: crate::stories::Story = [

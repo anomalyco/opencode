@@ -105,8 +105,8 @@ pub fn view(s: &App, p: &Pal) -> El {
 fn tabs(s: &App, p: &Pal, menu: Option<El>) -> El {
     let list = view::tab_strip(s, p, "story-tabs", rune_kit::shell::TabOrientation::Vertical, None, None);
     let side = col().key("story-sidebar").w(*s.sidebar_w).h(280.0).pt(8.0).pl(11.0).pr(3.0).fill(p.bg_deep).radius(10.0).child(list);
-    let stage = el().key("story-stage").w_full().h(300.0).child(side).child(row().key("story-tab-0").absolute(11.0, 8.0).w(*s.sidebar_w - 14.0).h(28.0));
-    place(stage, menu, 36.0 + 8.0, 40.0)
+    let anchor = row().key("story-tab-0").absolute(11.0, 8.0).w(*s.sidebar_w - 14.0).h(28.0);
+    staged(300.0, side, anchor, menu, (40.0, 36.0 + 8.0))
 }
 
 fn rows(s: &App, p: &Pal, menu: Option<El>) -> El {
@@ -117,22 +117,17 @@ fn rows(s: &App, p: &Pal, menu: Option<El>) -> El {
             list = list.child(view::session_row(s, p, info, &ids, i));
         }
     }
-    let stage = el().key("story-stage").w_full().h(300.0).child(list).child(row().key("story-row-0").absolute(12.0, 12.0).w(400.0).h(40.0));
-    place(stage, menu, 52.0, 60.0)
+    staged(300.0, list, row().key("story-row-0").absolute(12.0, 12.0).w(400.0).h(40.0), menu, (60.0, 52.0))
 }
 
 fn header(s: &App, p: &Pal, menu: Option<El>) -> El {
-    let stage = el()
-        .key("story-stage")
-        .w_full()
-        .h(220.0)
-        .child(col().key("story-header").w_full().fill(p.bg_base).radius(10.0).child(view::story_header(s, p)))
-        .child(row().key("story-title").absolute(150.0, 10.0).w(240.0).h(28.0));
-    place(stage, menu, 44.0, 150.0)
+    let body = col().key("story-header").w_full().fill(p.bg_base).radius(10.0).child(view::story_header(s, p));
+    staged(220.0, body, row().key("story-title").absolute(150.0, 10.0).w(240.0).h(28.0), menu, (150.0, 44.0))
 }
 
-/// `menu` hanging from (`x`, `y`) of the stage.
-fn place(stage: El, menu: Option<El>, y: f32, x: f32) -> El {
+/// `body` and the `anchor` box a native menu opens from, with `menu` hanging from (`x`, `y`) of the stage.
+fn staged(h: f32, body: El, anchor: El, menu: Option<El>, (x, y): (f32, f32)) -> El {
+    let stage = el().key("story-stage").w_full().h(h).child(body).child(anchor);
     match menu {
         Some(m) => stage.child(m.absolute(x, y)),
         None => stage,
