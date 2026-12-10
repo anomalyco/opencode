@@ -69,30 +69,40 @@ const fakeAzure = (routes: { resource?: Route; management?: Route }) =>
   Effect.acquireRelease(
     Effect.sync(() => {
       const requests: AzureRequest[] = []
+      const inflight = { count: 0 }
+      const respond = (raw: Request) => {
+        const url = new URL(raw.url)
+        const request = {
+          method: raw.method,
+          path: url.pathname + url.search,
+          origin: url.origin,
+          key: raw.headers.get("api-key"),
+          authorization: raw.headers.get("authorization"),
+        }
+        requests.push(request)
+        if (request.path.startsWith("/openai/deployments")) return routes.resource?.(request) ?? notFound()
+        if (request.path.startsWith("/providers/Microsoft.ResourceGraph/"))
+          return Response.json({ data: [{ id: resourceID }] })
+        return routes.management?.(request) ?? notFound()
+      }
       const server = Bun.serve({
         port: 0,
-        fetch: (raw) => {
-          const url = new URL(raw.url)
-          const request = {
-            method: raw.method,
-            path: url.pathname + url.search,
-            origin: url.origin,
-            key: raw.headers.get("api-key"),
-            authorization: raw.headers.get("authorization"),
+        fetch: async (raw) => {
+          inflight.count++
+          try {
+            return await respond(raw)
+          } finally {
+            inflight.count--
           }
-          requests.push(request)
-          if (request.path.startsWith("/openai/deployments")) return routes.resource?.(request) ?? notFound()
-          if (request.path.startsWith("/providers/Microsoft.ResourceGraph/"))
-            return Response.json({ data: [{ id: resourceID }] })
-          return routes.management?.(request) ?? notFound()
         },
       })
-      return { requests, server }
+      return { requests, server, busy: () => inflight.count > 0 }
     }),
     ({ server }) => Effect.promise(() => server.stop(true)),
   ).pipe(
-    Effect.map(({ requests, server }) => ({
+    Effect.map(({ requests, server, busy }) => ({
       requests,
+      busy,
       endpoints: { resource: () => `${server.url.origin}/openai`, management: server.url.origin },
     })),
   )
@@ -219,14 +229,19 @@ const eventually = <A, R>(effect: Effect.Effect<A, never, R>, predicate: (value:
   )
 
 // Lets real Azure answers arrive between TestClock steps, so retries and the 10 minute refresh need no real waiting.
-const eventuallyOnClock = <A, R>(effect: Effect.Effect<A, never, R>, predicate: (value: A) => boolean) =>
+// The clock holds still while Azure is answering: each request has a 10 second timeout on that clock.
+const eventuallyOnClock = <A, R>(
+  azure: { readonly busy: () => boolean },
+  effect: Effect.Effect<A, never, R>,
+  predicate: (value: A) => boolean,
+) =>
   Effect.gen(function* () {
     const deadline = performance.now() + 15_000
     while (performance.now() < deadline) {
       const value = yield* effect
       if (predicate(value)) return value
       yield* TestClock.withLive(Effect.sleep("1 millis"))
-      yield* TestClock.adjust("500 millis")
+      if (!azure.busy()) yield* TestClock.adjust("500 millis")
     }
     return yield* Effect.die(new Error("Timed out waiting for value"))
   })
@@ -446,12 +461,12 @@ describe("AzurePlugin discovery", () => {
       yield* seedCatalog
       yield* connect(cliCredential())
       yield* addPlugin(azure.endpoints).pipe(cli.provide)
-      yield* eventuallyOnClock(azureModelIDs, (ids) => ids.length === 1)
+      yield* eventuallyOnClock(azure, azureModelIDs, (ids) => ids.length === 1)
 
       state.paged = true
       yield* TestClock.adjust("10 minutes")
       const pages = Effect.sync(() => azure.requests.filter((request) => request.path.startsWith("/page-2")).length)
-      yield* eventuallyOnClock(pages, (count) => count === 4)
+      yield* eventuallyOnClock(azure, pages, (count) => count === 4)
       yield* Effect.repeat(
         TestClock.withLive(Effect.sleep("1 millis")).pipe(Effect.andThen(TestClock.adjust("500 millis"))),
         { times: 3 },
@@ -475,7 +490,7 @@ describe("AzurePlugin discovery", () => {
       yield* addPlugin(azure.endpoints).pipe(cli.provide)
 
       // The resource's 404 would wait for the next refresh; the management API's 503 is retried within seconds.
-      expect(yield* eventuallyOnClock(azureModelIDs, (ids) => ids.length === 1)).toEqual(["mini"])
+      expect(yield* eventuallyOnClock(azure, azureModelIDs, (ids) => ids.length === 1)).toEqual(["mini"])
       expect(yield* Clock.currentTimeMillis).toBeLessThan(60_000)
       expect(azure.requests.filter((request) => request.path.startsWith("/openai/deployments"))).toHaveLength(1)
     }),

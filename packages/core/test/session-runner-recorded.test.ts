@@ -1,6 +1,6 @@
+import { AI, LanguageModel, Provider, Secret } from "@opencode/ai/effect"
 import { HttpRecorder } from "@opencode/http-recorder"
-import { OpenAIChat } from "@opencode/ai/protocols/openai-chat"
-import { Auth, LLMClient, type LLMClientService, RequestExecutor } from "@opencode/ai/route"
+import { ChatCompletions } from "@opencode/ai/apis"
 import { Model } from "@opencode/core/model"
 import { Database } from "@opencode/core/database/database"
 import { AppNodeBuilder } from "@opencode/core/effect/app-node-builder"
@@ -54,17 +54,20 @@ if (process.env.RECORD === "true") {
   HttpRecorder.removeCassetteSync(cassetteName, { directory: cassetteDirectory })
 }
 const cassette = HttpRecorder.layerFetch(cassetteName, { directory: cassetteDirectory })
-const executor = RequestExecutor.layer.pipe(Layer.provide(cassette))
-const client = LLMClient.layer.pipe(Layer.provide(executor))
+const client = AI.layer.pipe(Layer.provide(cassette))
 const permission = permissionLayer()
-const model = OpenAIChat.route
-  .with({
-    endpoint: { baseURL: "https://api.openai.com/v1" },
-    auth: Auth.bearer(process.env.OPENAI_API_KEY ?? "fixture"),
-    maxTokens: 20,
-    temperature: 0,
-  })
-  .model({ id: "gpt-4o-mini", capabilities: { promptCacheKey: true } })
+const model = LanguageModel.make({
+  id: "gpt-4o-mini",
+  provider: "openai",
+  api: ChatCompletions.with({
+    baseURL: "https://api.openai.com/v1",
+    auth: Provider.apiKey("OPENAI_API_KEY"),
+    metadataKey: "openai",
+  }),
+  auth: { type: "key", key: Secret.make(process.env.OPENAI_API_KEY ?? "fixture") },
+  options: { maxTokens: 20, temperature: 0 },
+  capabilities: { cache: { affinity: true } },
+})
 const models = Layer.mock(SessionRunnerModel.Service)({
   select: (session) => Effect.fail(new SessionRunnerModel.ModelNotSelectedError({ sessionID: session.id })),
   resolve: () =>
@@ -96,10 +99,10 @@ const promptModels = Layer.mock(Model.Service, {
   default: () => Effect.undefined,
   small: () => Effect.undefined,
 })
-const runnerLayer = (llmClient: Layer.Layer<LLMClientService>) =>
+const runnerLayer = (aiClient: Layer.Layer<AI.Service>) =>
   AppNodeBuilder.build(SessionRunnerLLM.node, [
     Snapshot.node.replace(Snapshot.noopLayer),
-    LayerNodePlatform.llmClient.replace(llmClient),
+    LayerNodePlatform.aiClient.replace(aiClient),
     SessionRunnerModel.node.replace(models),
     InstructionBuiltIns.node.replace(systemContext),
     InstructionDiscovery.node.replace(instructionContext),
@@ -112,7 +115,7 @@ const runnerLayer = (llmClient: Layer.Layer<LLMClientService>) =>
     PluginSupervisor.node.replace(Layer.empty),
     Plugin.node.replace(Layer.mock(Plugin.Service, { awaitActivation: Effect.void })),
   ])
-const execution = (llmClient: Layer.Layer<LLMClientService>) =>
+const execution = (aiClient: Layer.Layer<AI.Service>) =>
   Layer.effect(
     SessionExecution.Service,
     Effect.gen(function* () {
@@ -130,8 +133,8 @@ const execution = (llmClient: Layer.Layer<LLMClientService>) =>
         awaitIdle: coordinator.awaitIdle,
       })
     }),
-  ).pipe(Layer.provide(runnerLayer(llmClient)), Layer.orDie)
-const testLayer = (llmClient: Layer.Layer<LLMClientService>) =>
+  ).pipe(Layer.provide(runnerLayer(aiClient)), Layer.orDie)
+const testLayer = (aiClient: Layer.Layer<AI.Service>) =>
   AppNodeBuilder.build(
     LayerNode.group([
       Database.node,
@@ -155,7 +158,7 @@ const testLayer = (llmClient: Layer.Layer<LLMClientService>) =>
     [
       Bus.node.replace(Bus.configured({ persist: true })),
       LocationServiceMap.node.replace(promptLocationNode),
-      LayerNodePlatform.llmClient.replace(llmClient),
+      LayerNodePlatform.aiClient.replace(aiClient),
       Permission.node.replace(permission),
       Model.node.replace(promptModels),
       SessionRunnerModel.node.replace(models),
@@ -168,7 +171,7 @@ const testLayer = (llmClient: Layer.Layer<LLMClientService>) =>
       Snapshot.node.replace(Snapshot.noopLayer),
       PluginSupervisor.node.replace(Layer.empty),
       Plugin.node.replace(Layer.mock(Plugin.Service, { awaitActivation: Effect.void })),
-      SessionExecution.node.replace(execution(llmClient)),
+      SessionExecution.node.replace(execution(aiClient)),
     ],
   )
 const spans: Tracer.NativeSpan[] = []

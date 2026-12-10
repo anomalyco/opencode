@@ -436,9 +436,6 @@ fn footer(viewer: &Viewer, cx: &v2::View<'_>, docked: bool, help: Option<String>
             .padding_sides(Edges { left: 2, right: 1, ..Edges::default() })
             .layout(Layout::default().height(Width::Cells(1)).shrink(false)),
     );
-    if docked {
-        children.push(Node::column(Vec::new()).layout(Layout::default().height(Width::Cells(1)).shrink(false)));
-    }
     Node::column(children).bg("background.base").layout(Layout::default().shrink(false))
 }
 

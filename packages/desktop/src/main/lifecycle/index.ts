@@ -11,7 +11,7 @@ import { sendMenuCommand } from "../native/menu"
 import { onNativeTranslations } from "../native/translations"
 import { DesktopStorage } from "../storage"
 import { safeWebContentsOrigin } from "../windows/state"
-import { getLastFocusedWindow, mainWindows } from "../windows"
+import { getLastFocusedWindow, getMainWindows, mainWindows } from "../windows"
 import type { Scope } from "@opencode/plugin/gui/host"
 import { marks } from "./marks"
 import { createBackgroundNotice } from "./background-notice"
@@ -38,6 +38,7 @@ export interface Interface {
    */
   readonly restart: (keep: Scope, handoff?: Handoff) => Promise<void>
   readonly createWindow: () => BrowserWindow
+  readonly openSettingsWindow: (url?: string) => BrowserWindow
   readonly restoreWindows: () => BrowserWindow[]
 }
 
@@ -96,6 +97,7 @@ const runtime = Layer.effect(
     })
 
     const createWindow = windows.create
+    const openSettingsWindow = windows.openSettings
     const restoreWindows = windows.restore
 
     const focusWindow = (win: BrowserWindow | null) => {
@@ -106,7 +108,7 @@ const runtime = Layer.effect(
       win.focus()
     }
 
-    const deepLinks = yield* DeepLinks.make(focusWindow)
+    const deepLinks = DeepLinks.make(focusWindow)
 
     // A development build's jump list would start Electron without the app, so only installed builds set one.
     if (process.platform === "win32" && app.isPackaged) {
@@ -140,12 +142,9 @@ const runtime = Layer.effect(
 
       const urls = deepLinkArguments(argv)
 
-      if (urls.length) {
-        runFork(Effect.logInfo("deep link received via second-instance", { urls }))
-        deepLinks.receive(urls)
-      }
-
-      if (!urls.length) focusWindow(getLastFocusedWindow())
+      if (!urls.length) return focusWindow(getLastFocusedWindow())
+      runFork(Effect.logInfo("deep link received via second-instance", { urls }))
+      deepLinks.receive(urls)
     }
 
     const openUrl = (event: Event, url: string) => {
@@ -206,7 +205,7 @@ const runtime = Layer.effect(
     const activate = () => {
       if (!restoresWindows(driver.state())) return
 
-      if (BrowserWindow.getAllWindows().length === 0) restoreWindows()
+      if (getMainWindows().length === 0) restoreWindows()
     }
 
     let windowsWired = false
@@ -251,6 +250,7 @@ const runtime = Layer.effect(
       state: driver.state,
       restart: driver.restart,
       createWindow,
+      openSettingsWindow,
       restoreWindows: () => {
         // A quit that started while the layers loaded (the user closed the first window) opens no new window.
         if (!restoresWindows(driver.state())) return []

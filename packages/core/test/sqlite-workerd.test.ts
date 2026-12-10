@@ -2,6 +2,11 @@ import { describe, expect, test } from "bun:test"
 import { Effect, Layer } from "effect"
 import { SqlClient } from "effect/sql"
 import { SqlError } from "effect/sql/SqlError"
+import { EffectDrizzleSqlite } from "@opencode/core/database/drizzle"
+import { DatabaseMigration } from "@opencode/core/database/migration"
+import workspaceNameMigration from "@opencode/core/database/migration/20260410174513_workspace-name"
+import eventSourcedSessionInputMigration from "@opencode/core/database/migration/20260604172448_event_sourced_session_input"
+import projectDirStrategyMigration from "@opencode/core/database/migration/20260612174303_project_dir_strategy"
 import { sqliteLayer } from "@opencode/core/database/sqlite.workerd"
 import type { DurableObjectStorage } from "@opencode/core/database/sqlite.workerd"
 import { makeDurableObjectStorage } from "./fixture/durable-object-storage"
@@ -28,17 +33,22 @@ describe("sqlite.workerd", () => {
   })
 
   test("normalizes ArrayBuffer blob values to Uint8Array", async () => {
-    const rows = await run(
+    const result = await run(
       makeDurableObjectStorage(),
       Effect.gen(function* () {
         const sql = yield* SqlClient.SqlClient
         yield* sql`CREATE TABLE blob (data BLOB NOT NULL)`
         yield* sql`INSERT INTO blob (data) VALUES (${new Uint8Array([1, 2, 3])})`
-        return yield* sql<{ data: Uint8Array }>`SELECT data FROM blob`
+        return {
+          rows: yield* sql<{ data: Uint8Array }>`SELECT data FROM blob`,
+          values: yield* sql`SELECT data FROM blob`.values,
+        }
       }),
     )
-    expect(rows[0].data).toBeInstanceOf(Uint8Array)
-    expect(Array.from(rows[0].data)).toEqual([1, 2, 3])
+    expect(result.rows[0].data).toBeInstanceOf(Uint8Array)
+    expect(Array.from(result.rows[0].data)).toEqual([1, 2, 3])
+    expect(result.values[0][0]).toBeInstanceOf(Uint8Array)
+    expect(Array.from(result.values[0][0] as Uint8Array)).toEqual([1, 2, 3])
   })
 
   test("withTransaction commits on success and rolls back on failure", async () => {
@@ -159,5 +169,98 @@ describe("sqlite.workerd", () => {
         expect(yield* sql`SELECT * FROM _child`).toEqual([])
       }),
     )
+  })
+
+  test("applyOnly defers foreign key enforcement until commit when foreignKeys is false", async () => {
+    const result = await Effect.runPromise(
+      Effect.gen(function* () {
+        const sql = yield* SqlClient.SqlClient
+        const db = yield* EffectDrizzleSqlite.makeWithDefaults()
+        yield* sql`CREATE TABLE _parent (id TEXT PRIMARY KEY)`
+        yield* sql`CREATE TABLE _child (parent_id TEXT NOT NULL REFERENCES _parent(id))`
+
+        yield* DatabaseMigration.applyOnly(db, [
+          {
+            id: "deferred-ok",
+            foreignKeys: false,
+            statements: ["INSERT INTO _child (parent_id) VALUES ('p1')", "INSERT INTO _parent (id) VALUES ('p1')"],
+          },
+        ])
+
+        const children = yield* sql<{ parent_id: string }>`SELECT parent_id FROM _child`
+        const applied = yield* sql<{ id: string }>`SELECT id FROM migration`
+
+        const dangling = yield* DatabaseMigration.applyOnly(db, [
+          {
+            id: "deferred-dangling",
+            foreignKeys: false,
+            statements: ["INSERT INTO _child (parent_id) VALUES ('missing')"],
+          },
+        ]).pipe(Effect.flip)
+
+        return { children, applied, dangling }
+      }).pipe(
+        Effect.provide(sqliteLayer({ storage: makeDurableObjectStorage() })),
+        Effect.provide(tempGlobalLayer),
+        Effect.scoped,
+      ),
+    )
+
+    expect(result.dangling).toBeInstanceOf(SqlError)
+    if (result.dangling instanceof SqlError) {
+      expect(result.dangling.reason.operation).toBe("transaction")
+      expect(String(result.dangling.reason.cause)).toContain("FOREIGN KEY constraint failed")
+    }
+    expect(result.children).toEqual([{ parent_id: "p1" }])
+    expect(result.applied).toEqual([{ id: "deferred-ok" }])
+  })
+
+  test("applies legacy table-rebuild migrations cleanly under Durable Object foreign_keys restrictions", async () => {
+    const storage = makeDurableObjectStorage()
+    const result = await Effect.runPromise(
+      Effect.gen(function* () {
+        const sql = yield* SqlClient.SqlClient
+        const db = yield* EffectDrizzleSqlite.makeWithDefaults()
+        yield* sql`CREATE TABLE project (id TEXT PRIMARY KEY)`
+        yield* sql`INSERT INTO project (id) VALUES ('prj_1')`
+        yield* sql`CREATE TABLE workspace (id TEXT PRIMARY KEY, type TEXT NOT NULL, branch TEXT, directory TEXT, extra TEXT, project_id TEXT NOT NULL REFERENCES project(id) ON DELETE CASCADE)`
+        yield* sql`INSERT INTO workspace (id, type, branch, directory, extra, project_id) VALUES ('wrk_1', 'remote', 'main', '/repo', '{}', 'prj_1')`
+        yield* sql`CREATE TABLE session (id TEXT PRIMARY KEY, workspace_id TEXT)`
+        yield* sql`CREATE TABLE session_input (id TEXT PRIMARY KEY, session_id TEXT NOT NULL)`
+        yield* sql`CREATE TABLE session_message (id TEXT PRIMARY KEY, session_id TEXT NOT NULL, seq INTEGER NOT NULL)`
+        yield* sql`CREATE TABLE event (id TEXT PRIMARY KEY, aggregate_id TEXT NOT NULL, seq INTEGER NOT NULL)`
+        yield* sql`CREATE TABLE event_sequence (aggregate_id TEXT PRIMARY KEY, seq INTEGER NOT NULL)`
+        yield* sql`CREATE TABLE project_directory (project_id TEXT NOT NULL REFERENCES project(id) ON DELETE CASCADE, directory TEXT NOT NULL, type TEXT, time_created INTEGER NOT NULL, PRIMARY KEY (project_id, directory))`
+        yield* sql`INSERT INTO project_directory (project_id, directory, type, time_created) VALUES ('prj_1', '/repo', 'main', 1)`
+
+        yield* DatabaseMigration.applyOnly(db, [workspaceNameMigration])
+        const workspaces = yield* sql`SELECT id, type, name, branch, directory, extra, project_id FROM workspace`
+
+        // 20260604172448_event_sourced_session_input intentionally resets pre-event-sourced workspace rows.
+        yield* DatabaseMigration.applyOnly(db, [
+          workspaceNameMigration,
+          eventSourcedSessionInputMigration,
+          projectDirStrategyMigration,
+        ])
+
+        return {
+          applied: yield* sql<{ id: string }>`SELECT id FROM migration ORDER BY id`,
+          workspaces,
+          directories: yield* sql`SELECT project_id, directory, type, strategy, time_created FROM project_directory`,
+        }
+      }).pipe(Effect.provide(sqliteLayer({ storage })), Effect.provide(tempGlobalLayer), Effect.scoped),
+    )
+
+    expect(result.applied.map((row) => row.id)).toEqual([
+      "20260410174513_workspace-name",
+      "20260604172448_event_sourced_session_input",
+      "20260612174303_project_dir_strategy",
+    ])
+    expect(result.workspaces).toEqual([
+      { id: "wrk_1", type: "remote", name: "", branch: "main", directory: "/repo", extra: "{}", project_id: "prj_1" },
+    ])
+    expect(result.directories).toEqual([
+      { project_id: "prj_1", directory: "/repo", type: "main", strategy: null, time_created: 1 },
+    ])
   })
 })

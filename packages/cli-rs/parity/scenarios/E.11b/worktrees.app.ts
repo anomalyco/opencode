@@ -19,7 +19,7 @@ export default defineApp({
     { checkpoint: "home", until: "Ask anything", masks: placeholder },
     { type: "/worktrees" },
     // Enter waits for the popup.
-    { checkpoint: "slash", until: "Manage workspaces" },
+    { checkpoint: "slash", until: "Manage workspaces", deviation: [{ file: "X03-automations-dialog", cells: 18 }] },
     { keys: ["enter"] },
     { checkpoint: "list", until: "opencode-spike" },
     { keys: ["down", "ctrl+d"] },

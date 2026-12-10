@@ -3,6 +3,36 @@
 export const legalHistory = {
   "/legal/privacy-policy": [
     {
+      sha: "0cbec1b75043bfeeb914c3de494bb734d4c6dc00",
+      date: "2026-11-30",
+      subject: "docs(legal): cover signing in to AI providers from the app (#67403)",
+      effective: "Dec 1, 2026",
+      first: false,
+      added: [
+        "Effective date: Dec 1, 2026",
+        "For clarity, except as described in Signing In to AI Providers from the OpenCode App, our open source software that is not provided to you on a hosted basis is subject to the open source license and terms set forth on the applicable repository where you access such open source software, and such license and terms will exclusively govern your use of such open source software.",
+        "Signing In to AI Providers from the OpenCode App",
+        "This Privacy Policy also describes, in Signing In to AI Providers from the OpenCode App below, how the OpenCode app handles information when you sign in to a third-party AI provider from the app, including when you run the app on your own device.",
+        "Retention and deletion.",
+        "Google user data.",
+        "OpenCode's use and transfer to any other app of information received from Google APIs will adhere to the Google API Services User Data Policy, including the Limited Use requirements.",
+        "The OpenCode app lets you sign in with certain third-party AI providers, such as Google (Google AI plan), OpenAI (ChatGPT), GitHub Copilot, GitLab, xAI (SuperGrok), DigitalOcean, Poe and Snowflake, so you can use your own plan or subscription with that provider inside OpenCode.",
+        "What we access.",
+        "When you sign in, the provider asks you to authorize OpenCode.",
+        "For the Google AI plan, OpenCode requests permission to see your basic Google account information (your name, email address and Google account ID) and to use Gemini models under your Google AI plan.",
+        "From that sign-in, OpenCode keeps only your email address, to show which account is connected, and your Google account ID, along with the access and refresh tokens Google issues.",
+      ],
+      removed: [
+        "Effective date: Nov 9, 2026",
+        "For clarity, our open source software that is not provided to you on a hosted basis is subject to the open source license and terms set forth on the applicable repository where you access such open source software, and such license and terms will exclusively govern your use of such open source software.",
+      ],
+      addedCount: 35,
+      removedCount: 2,
+      source:
+        "https://github.com/anomalyco/opencode/blob/0cbec1b75043bfeeb914c3de494bb734d4c6dc00/services/site/src/lib/legal/privacy-policy.ts",
+      diff: "https://github.com/anomalyco/opencode/commit/0cbec1b75043bfeeb914c3de494bb734d4c6dc00#diff-13f1bdb3583f198406200946a0d6bde1bc1f9271e4e629272db2023a211e2819",
+    },
+    {
       sha: "9e9b551e3a72b12b839ba3fe266a0db89c909602",
       date: "2026-11-08",
       subject: "docs(legal): cover hosted agent sessions and their retention (#62789)",

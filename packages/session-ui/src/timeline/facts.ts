@@ -45,7 +45,7 @@ export type PlaceFact = {
   mode: FactMode
   status: Tool["state"]["status"] | "user"
   failed: boolean
-  /** The user stopped it, by stopping the turn or cancelling its command. */
+  /** Stopped before finishing (user interrupted the turn or command, or a script aborted an in-flight call). */
   stopped: boolean
   /** The model finished writing what to call it with. */
   called: boolean
@@ -65,6 +65,8 @@ export type CallFact = PlaceFact & {
   time?: { started?: number; completed?: number }
   toolCalls?: number
   matches?: number
+  /** A script with no steps to count, counted as itself. */
+  fallback?: boolean
 }
 
 export type FileFact = {
@@ -110,6 +112,7 @@ const modes = new Map<string, FactMode>(
     webfetch: "explore",
     websearch: "explore",
     skill: "explore",
+    codemode_search: "explore",
     edit: "edit",
     write: "edit",
     patch: "edit",
@@ -204,6 +207,7 @@ function placeFact(tool: Tool, id: string, read: Reads, scriptDiffs = true): Pla
   const name = toolName(tool.name)
   const state = tool.state
   const stopped = toolStopped(tool)
+  const repeat = tool.name === "read" ? read.metadata().repeatCount : undefined
 
   return {
     kind: "call",
@@ -219,7 +223,8 @@ function placeFact(tool: Tool, id: string, read: Reads, scriptDiffs = true): Pla
       tool.name === "read" &&
       state.status !== "error" &&
       !readImagePath(read.input()) &&
-      !currentToolHasLoadedFiles(tool),
+      !currentToolHasLoadedFiles(tool) &&
+      !(Predicate.isNumber(repeat) && repeat > 1),
     background: name === "subagent" || (name === "shell" && read.input().background === true),
     changes: name === "execute" && scriptDiffs ? scriptChanges(tool, read).length : 0,
   }
@@ -288,7 +293,7 @@ function toolFacts(tool: Tool, id: string, scriptDiffs: boolean, scriptSteps = f
   if (fact.name === "execute")
     return [
       // A script with no steps to count yet, or none at all, counts as itself.
-      ...(steps.length ? steps : [call]),
+      ...(steps.length ? steps : [scriptSteps ? { ...call, fallback: true } : call]),
       // One fact per change, in order: a script can change the same file more than once.
       ...scriptChanges(tool, read).map((file, index) => scriptFileFactOf(file, index, id, state.status)),
     ]
@@ -302,6 +307,19 @@ function toolFacts(tool: Tool, id: string, scriptDiffs: boolean, scriptSteps = f
   const files = changed.length ? changed : path ? [{ file: path }] : []
 
   return [call, ...files.map((file) => fileFact(file, id, state.status, "direct"))]
+}
+
+/** Drops scripts counted as themselves where anything else in the group counts, other than their own files. */
+export function withoutFallbacks<T extends Fact>(facts: T[]) {
+  const scripts = facts.flatMap((fact) => (fact.kind === "call" && fact.fallback ? [fact.id] : []))
+  const own = (by: string) => scripts.some((id) => id === by || id.endsWith(`:${by}`) || by.endsWith(`:${id}`))
+
+  const counted = facts.some(
+    (fact) =>
+      (fact.kind === "call" && !fact.fallback) || (fact.kind === "file" && !own(fact.by)) || fact.kind === "outcome",
+  )
+
+  return counted ? facts.filter((fact) => fact.kind !== "call" || !fact.fallback) : facts
 }
 
 // The tool a script's `Bun` file call counts as: `Bun.write` edits a file and `Bun.file` reads one.
@@ -320,7 +338,7 @@ function stepFacts(metadata: Schema.JsonObject, id: string): CallFact[] {
 
     const status = call.status
 
-    if (status !== "running" && status !== "completed" && status !== "error") return []
+    if (status !== "running" && status !== "completed" && status !== "error" && status !== "interrupted") return []
 
     const input = Predicate.isObject(call.input) ? call.input : {}
     const bun = call.tool === "Bun" && Predicate.isString(input.method) ? bunTools.get(input.method) : undefined
@@ -328,6 +346,7 @@ function stepFacts(metadata: Schema.JsonObject, id: string): CallFact[] {
     if (call.tool === "Bun" && !bun) return []
 
     const name = bun ?? toolName(call.tool)
+    const interrupted = status === "interrupted"
 
     const fact: CallFact = {
       kind: "call",
@@ -335,9 +354,9 @@ function stepFacts(metadata: Schema.JsonObject, id: string): CallFact[] {
       name,
       tool: bun ?? call.tool,
       mode: modes.get(name) ?? "tool",
-      status,
+      status: interrupted ? "error" : status,
       failed: status === "error",
-      stopped: false,
+      stopped: interrupted,
       called: true,
       groupedRead: name === "read",
       // Code Mode's shell has no background.

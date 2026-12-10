@@ -652,8 +652,9 @@ export const dict = {
   "site.hexPromo.label": "Hex, голосовой ввод",
   "site.hexPromo.titleComputer": "Говорите вместо того, чтобы печатать",
   "site.hexPromo.titleDevice": "Говорите вместо того, чтобы печатать",
-  "site.hexPromo.body": "Hex — бесплатная диктовка с открытым исходным кодом для Mac, Windows и Linux.",
+  "site.hexPromo.body": "Hex — open source диктовка для Mac, Windows, Linux и телефонов.",
   "site.hexPromo.get": "Скачать Hex",
+  "site.hexPromo.appStoreLabel": "Загрузить Hex в App Store",
   "site.hexPromo.later": "Может, позже",
   "site.action.learnMoreAbout": "Подробнее о {{name}}",
   "home.console.body":

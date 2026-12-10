@@ -1,6 +1,7 @@
 import { Show, createEffect, createMemo, createSignal, onCleanup, untrack } from "solid-js"
 import { makeEventListener } from "@solid-primitives/event-listener"
 import { createMediaQuery } from "@solid-primitives/media"
+import { Badge } from "@opencode/ui/badge"
 import { Button } from "@opencode/ui/button"
 import { useDialog } from "@opencode/ui/context/dialog"
 import { Icon } from "@opencode/ui/icon"
@@ -10,8 +11,18 @@ import { Tooltip } from "@opencode/ui/tooltip"
 import { ComposerEditor } from "./editor/editor"
 import { DialogSelectModel, ModelSelectorDrawer } from "@/providers/models/select-dialog"
 import { DialogSelectModelUnpaid } from "@/providers/models/unpaid"
+import { ModelPresetControl } from "@/providers/models/preset-menu"
+import { useSettings } from "@/settings/model"
 import { formatKeybind, useCommand } from "@/shell/commands/command"
 import { useLanguage } from "@/runtime/i18n/language"
+import { useUsageFormat } from "@/usage/format"
+import type { ModelBadge } from "@/usage/limits"
+import { composerSecrets, secretScopeKey } from "@/secrets/composer-secret-state"
+import { InlineSecretBar } from "@/secrets/inline-secret-bar"
+import { useSessionLayout } from "@/session/session-layout"
+import { createEnvSecretsEnabled } from "@/secrets/enabled"
+import { useData } from "@/runtime/server/current"
+import { useWorkspaceLocation } from "@/workspaces/location"
 import type { ComposerModel } from "./model"
 import type { ComposerModelLabel } from "./model-label"
 import {
@@ -31,6 +42,24 @@ export function Composer(props: {
   const dialog = useDialog()
   const command = useCommand()
   const language = useLanguage()
+  const data = useData()
+  const workspace = useWorkspaceLocation()
+
+  const envSecrets = createEnvSecretsEnabled(
+    () => data,
+    () => workspace().directory,
+  )
+
+  const layout = useSessionLayout()
+  const secretScope = () => secretScopeKey(layout.params.id, workspace().directory)
+
+  const settings = useSettings()
+  const mobile = createMediaQuery("(max-width: 767px)")
+
+  // The preset menu (Settings › Experimental) stands in for the model dialog on wider screens, once the catalog has
+  // loaded and for accounts that can choose a model.
+  const presetMenu = () =>
+    settings.general.modelPresets() !== "off" && !mobile() && !props.model.model.loading && props.model.model.paid
 
   const modelName = () => {
     const preview = props.model.model.preview
@@ -65,6 +94,7 @@ export function Composer(props: {
         readOnly={props.readOnly}
         class={props.class}
         modelControlsVisible={!props.model.model.loading || !!props.model.model.preview}
+        modelControlTunes={presetMenu()}
         attachKeybind={command.keybindParts("file.attach")}
         attachShortcut={command.keybind("file.attach")}
         alternateKeybind={[formatKeybind("mod", language.t), "↵"]}
@@ -72,11 +102,49 @@ export function Composer(props: {
         queueFirstLabel={language.t("session.queue.first")}
         exitShellKeybind={[formatKeybind("esc", language.t)]}
         suggestionBoundary={props.suggestionBoundary}
+        secrets={envSecrets() ? composerSecrets.attached(secretScope()) : undefined}
+        secretLabel={language.t("settings.secrets.action.add")}
+        onAddSecret={envSecrets() ? () => composerSecrets.open(secretScope()) : undefined}
+        onSecretClick={(secret) =>
+          composerSecrets.open(secretScope(), {
+            mode: "rotate",
+            name: secret.name,
+            scope: secret.scope,
+            projectID: secret.projectID,
+          })
+        }
+        onSecretRemove={(name) => composerSecrets.detach(secretScope(), name)}
+        secretEditor={
+          // Only while a draft is open: the editor wraps whatever it gets in padding, so an empty element would still show.
+          envSecrets() && composerSecrets.draft(secretScope()) ? (
+            <Show when={composerSecrets.draft(secretScope())} keyed>
+              {(draft) => (
+                <InlineSecretBar
+                  mode={draft.mode}
+                  initialName={draft.name}
+                  initialScope={draft.scope}
+                  projectID={draft.mode === "rotate" ? draft.projectID : workspace().current?.project.id}
+                  onSaved={(saved) => {
+                    composerSecrets.attach(secretScope(), saved)
+                    composerSecrets.close(secretScope())
+                    props.model.restoreFocus()
+                  }}
+                  onCancel={() => {
+                    composerSecrets.close(secretScope())
+                    props.model.restoreFocus()
+                  }}
+                />
+              )}
+            </Show>
+          ) : undefined
+        }
         modelControl={
           <ComposerModelControl
+            presets={presetMenu()}
             loading={props.model.model.loading}
             preview={!!props.model.model.preview}
             paid={props.model.model.paid}
+            badge={(props.model.model.preview ?? props.model.model).badge}
             title={language.t("command.model.choose")}
             keybind={command.keybindParts("model.choose")}
             model={props.model.model.selection}
@@ -91,9 +159,11 @@ export function Composer(props: {
 }
 
 function ComposerModelControl(props: {
+  presets: boolean
   loading: boolean
   preview: boolean
   paid: boolean
+  badge?: ModelBadge
   title: string
   keybind: string[]
   model: ComposerModel["model"]["selection"]
@@ -105,6 +175,21 @@ function ComposerModelControl(props: {
   const shouldAnimate = createMemo<boolean>((previous) => previous ?? (props.loading && !props.preview))
   const mobile = createMediaQuery("(max-width: 767px)")
   const dialog = useDialog()
+  const language = useLanguage()
+  const format = useUsageFormat()
+
+  const badge = () => {
+    const value = props.badge
+
+    if (!value) return
+
+    if (value.kind === "free") return { label: language.t("model.tag.free"), danger: false }
+
+    return {
+      label: language.t("usage.budget.left", { amount: format.money(value.left, "auto") }),
+      danger: value.danger,
+    }
+  }
 
   const open = (detail: number) => {
     if (!props.paid) return props.onUnpaidClick()
@@ -172,6 +257,13 @@ function ComposerModelControl(props: {
         </Show>
         <bdi class="min-w-0 truncate">{props.label.model}</bdi>
       </span>
+      <Show when={badge()}>
+        {(item) => (
+          <Badge class="shrink-0" variant={item().danger ? "danger" : "neutral"}>
+            {item().label}
+          </Badge>
+        )}
+      </Show>
       <span class="-ml-0.5 -mr-1 flex shrink-0">
         <Icon name="chevron-down" />
       </span>
@@ -180,6 +272,19 @@ function ComposerModelControl(props: {
 
   return (
     <Show when={!props.loading || props.preview}>
+      <Show when={props.presets} fallback={chipControl()}>
+        <ModelPresetControl
+          model={props.model}
+          title={props.title}
+          keybind={props.keybind}
+          onClose={props.onClose}
+        />
+      </Show>
+    </Show>
+  )
+
+  function chipControl() {
+    return (
       <Tooltip
         inactive={mobile()}
         placement="top"
@@ -239,6 +344,6 @@ function ComposerModelControl(props: {
           />
         </Show>
       </Tooltip>
-    </Show>
-  )
+    )
+  }
 }

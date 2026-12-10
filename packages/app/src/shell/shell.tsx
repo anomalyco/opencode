@@ -1,4 +1,5 @@
-import { Show, startTransition, Suspense, type ParentProps } from "solid-js"
+import { Title } from "@solidjs/meta"
+import { createEffect, createMemo, Show, Suspense, type ParentProps } from "solid-js"
 import { createStore } from "solid-js/store"
 import { createMediaQuery } from "@solid-primitives/media"
 import { ResizeHandle } from "@opencode/ui/resize-handle"
@@ -16,9 +17,6 @@ import { PluginServerCover } from "@/runtime/plugin/server-shell"
 import { PluginSlot } from "@/runtime/plugin/render"
 import { COMMAND_SEARCH_ID, useCommand } from "@/shell/commands/command"
 import { useLanguage } from "@/runtime/i18n/language"
-import { useGlobal } from "@/runtime/server/runtime"
-import { useServers } from "@/runtime/server/registry"
-import { useTabs } from "@/shell/tabs/tabs"
 import {
   CollapsedSidebarToggle,
   collapsedSidebarToggleEnd,
@@ -28,6 +26,7 @@ import {
 import { createPanelMotion, guardClosingFocus, panelOpacity, setPanelResizing } from "@/shell/panel-motion"
 import { createSidebarPeek } from "@/shell/sidebar-peek"
 import { windowDragEnabled } from "@/session/header/drag-area"
+import { useLayout } from "@/shell/state/layout"
 
 type SidebarPose = { closed: number; peek: number | undefined }
 
@@ -35,14 +34,109 @@ export const sidebarToggleCommand = { id: "sidebar.toggle", keybind: "mod+shift+
 
 export default function Layout(props: ParentProps) {
   const platform = usePlatform()
+
+  if (platform.settingsWindow) return <SettingsWindowShell>{props.children}</SettingsWindowShell>
+
+  return <MainShell>{props.children}</MainShell>
+}
+
+const settingsMacTitlebarHeight = 42
+
+const settingsWindowsTitlebarHeight = 44
+
+const settingsWindowsControlsBaseWidth = 138
+
+const settingsMinTitlebarZoom = 0.25
+
+function SettingsWindowShell(props: ParentProps) {
+  const platform = usePlatform()
+  const command = useCommand()
+  const language = useLanguage()
+
+  const mac = createMemo(() => platform.platform === "desktop" && platform.os === "macos")
+  const windows = createMemo(() => platform.platform === "desktop" && platform.os === "windows")
+  const customTitlebar = createMemo(() => windowDragEnabled(platform))
+  const zoom = () => platform.webviewZoom?.() ?? 1
+  const titlebarZoom = () => (windows() ? Math.max(zoom(), settingsMinTitlebarZoom) : zoom())
+  const windowsControlsWidth = () => `${settingsWindowsControlsBaseWidth / Math.max(titlebarZoom(), 1)}px`
+
+  createEffect(() => {
+    if (!mac()) return
+    void platform.setTrafficLightsPosition?.({ x: 14, y: 14 })
+  })
+
+  command.register("settings-window", () => [
+    {
+      id: "settings.window.close",
+      title: language.t("desktop.menu.closeWindow"),
+      category: language.t("command.category.settings"),
+      keybind: "mod+w",
+      hidden: true,
+      onSelect: () => {
+        if (platform.platform === "desktop") {
+          void platform.runDesktopMenuAction?.("window.close")
+
+          return
+        }
+
+        window.close()
+      },
+    },
+  ])
+
+  return (
+    <div
+      data-slot="settings-window-shell"
+      class="relative bg-v2-background-bg-deep flex-1 min-h-0 min-w-0 flex flex-col select-none [&_input]:select-text [&_textarea]:select-text [&_[contenteditable]]:select-text"
+      style={{
+        "--shell-inline-inset": "8px",
+        "--shell-top-inset": customTitlebar() ? "0px" : "8px",
+        "--shell-bottom-inset": "8px",
+      }}
+    >
+      <Title>{`${language.t("sidebar.settings")} · OpenCode`}</Title>
+      <Show when={customTitlebar()}>
+        <header
+          data-slot="settings-window-titlebar"
+          class="shrink-0 relative flex items-center bg-v2-background-bg-deep select-none"
+          classList={{
+            "justify-center px-24": mac(),
+            "justify-start ps-3.5": windows(),
+          }}
+          style={{
+            height: mac() ? `${settingsMacTitlebarHeight / zoom()}px` : undefined,
+            "min-height": windows()
+              ? `env(titlebar-area-height, ${settingsWindowsTitlebarHeight / Math.min(titlebarZoom(), 1)}px)`
+              : undefined,
+            width: windows() ? `env(titlebar-area-width, calc(100vw - ${windowsControlsWidth()}))` : undefined,
+            "max-width": windows() ? `env(titlebar-area-width, calc(100vw - ${windowsControlsWidth()}))` : undefined,
+            "margin-right": windows() ? "auto" : undefined,
+          }}
+          data-tauri-drag-region
+        >
+          <span class="pointer-events-none truncate text-[13px] font-medium leading-[var(--line-height-compact)] text-v2-text-text-muted">
+            {language.t("sidebar.settings")}
+          </span>
+        </header>
+      </Show>
+      <main class="flex-1 min-h-0 min-w-0 overflow-x-hidden flex flex-col items-start contain-content">
+        <PluginServerCover>
+          <Suspense>{props.children}</Suspense>
+        </PluginServerCover>
+      </main>
+      <ToastRegion />
+    </div>
+  )
+}
+
+function MainShell(props: ParentProps) {
+  const platform = usePlatform()
   const settings = useSettingsSurface()
   const preferences = useSettings()
   const command = useCommand()
   const language = useLanguage()
   const dialog = useDialog()
-  const global = useGlobal()
-  const servers = useServers()
-  const tabs = useTabs()
+  const layout = useLayout()
   const mobile = createMediaQuery("(max-width: 767px)")
 
   createTipToasts()
@@ -50,12 +144,10 @@ export default function Layout(props: ParentProps) {
   useDeepLinks()
 
   const [state, setState] = createStore<{
-    tabsWidth: number
     tabsMount: HTMLElement | undefined
     tabsAside: HTMLElement | undefined
     tabsPanel: HTMLElement | undefined
   }>({
-    tabsWidth: 240,
     tabsMount: undefined,
     tabsAside: undefined,
     tabsPanel: undefined,
@@ -121,17 +213,18 @@ export default function Layout(props: ParentProps) {
       sidebar.closed = closed
       const aside = state.tabsAside
 
-      if (aside) aside.style.width = `${state.tabsWidth * (1 - closed)}px`
+      if (aside) aside.style.width = `${layout.tabsSidebar.width() * (1 - closed)}px`
 
       // Dims the contents, background included, as they leave and brightens them as they arrive.
       paintSidebarContents()
       paintCollapsedSlots(closed)
     },
     // The contents slide by their own width, which a peek widens past the docked sidebar's.
-    measure: () => measureSidebarToggles((state.tabsMount?.offsetWidth ?? state.tabsWidth) * sidebarHidden()),
+    measure: () =>
+      measureSidebarToggles((state.tabsMount?.offsetWidth ?? layout.tabsSidebar.width()) * sidebarHidden()),
     // A dock from a peek already shows the sidebar, so reduced motion has nothing to fade in.
     element: () => (peek.handedOff() ? undefined : state.tabsPanel),
-    distance: () => state.tabsWidth,
+    distance: () => layout.tabsSidebar.width(),
   })
 
   const peek = createSidebarPeek({
@@ -176,24 +269,8 @@ export default function Layout(props: ParentProps) {
       title: language.t("command.palette"),
       hidden: true,
       onSelect: async () => {
-        const conn = servers.visible.find((item) => servers.current(item)) ?? servers.visible[0]
-
-        if (!conn) return
-        const { HomeCommandPalette } = await import("@/home/start/command-palette")
-        void dialog.show(() => (
-          <HomeCommandPalette
-            server={conn}
-            onSelectSession={(entry) => {
-              if (!entry.sessionID || !entry.directory || !entry.server) return
-              const sessionID = entry.sessionID
-              const server = entry.server
-              global.serverCtx(server)?.projects.touch(entry.project?.worktree ?? entry.directory)
-              void startTransition(() => {
-                tabs.select(tabs.addSessionTab({ server, sessionId: sessionID }))
-              })
-            }}
-          />
-        ))
+        const { DialogCommandPalette } = await import("@/shell/commands/dialog")
+        void dialog.show(() => <DialogCommandPalette />)
       },
     },
   ])
@@ -254,8 +331,8 @@ export default function Layout(props: ParentProps) {
             data-peek={peek.shown() ? "" : undefined}
             style={{
               "--sidebar-peek-width": peek.shown()
-                ? `calc(${state.tabsWidth}px + var(--shell-inline-inset, 8px))`
-                : `${state.tabsWidth}px`,
+                ? `calc(${layout.tabsSidebar.width()}px + var(--shell-inline-inset, 8px))`
+                : `${layout.tabsSidebar.width()}px`,
             }}
             ref={(element) => setState("tabsAside", element)}
             class="relative z-10 h-full min-h-0 shrink-0"
@@ -299,10 +376,10 @@ export default function Layout(props: ParentProps) {
             <Show when={preferences.appearance.sidebarOpen()}>
               <ResizeHandle
                 direction="horizontal"
-                size={state.tabsWidth}
+                size={layout.tabsSidebar.width()}
                 min={136}
                 max={640}
-                onResize={(width) => setState("tabsWidth", width)}
+                onResize={layout.tabsSidebar.resize}
                 onDraggingChange={setPanelResizing}
               />
             </Show>

@@ -1,10 +1,10 @@
 import { describe, expect } from "bun:test"
-import { ToolDefinition } from "@opencode/ai/effect"
-import { OpenAIChat } from "@opencode/ai/protocols"
+import { AssistantMessage, LanguageModel, Message, ReasoningPart, TextPart, ToolDefinition } from "@opencode/ai/effect"
+import { ChatCompletions } from "@opencode/ai/apis"
 import { Agent } from "@opencode/schema/agent"
 import { Money } from "@opencode/schema/money"
 import { Session } from "@opencode/schema/session"
-import type { SessionRequestKind } from "@opencode/plugin/effect/session"
+import type { SessionRequestKind, SessionRequestMessage } from "@opencode/plugin/effect/session"
 import { Location } from "@opencode/core/location"
 import { PluginHooks } from "@opencode/core/plugin/hooks"
 import { Project } from "@opencode/core/project"
@@ -12,7 +12,7 @@ import { AbsolutePath } from "@opencode/core/schema"
 import { SessionModelRequest } from "@opencode/core/session/model-request"
 import { SessionModelTransport } from "@opencode/core/session/model-transport"
 import { SessionRunnerModel } from "@opencode/core/session/runner/model"
-import { DateTime, Effect, Stream } from "effect"
+import { Context, DateTime, Effect } from "effect"
 import { HttpClientRequest, HttpClientResponse } from "effect/http"
 import { testEffect } from "./lib/effect"
 import { PluginTestLayer } from "./plugin/fixture"
@@ -29,13 +29,20 @@ const session = Session.Info.make({
   time: { created: DateTime.makeUnsafe(0), updated: DateTime.makeUnsafe(0) },
   location: Location.Ref.make({ directory: AbsolutePath.make("/project") }),
 })
-const model = SessionRunnerModel.resolved(OpenAIChat.route.model({ id: "gpt-5.5", provider: "test" }), {
-  capabilities: { tools: true, input: ["text"], output: ["text"] },
-  cost: [],
-  limit: { context: 200_000, output: 32_000 },
-})
+const model = SessionRunnerModel.resolved(
+  LanguageModel.make({
+    id: "gpt-5.5",
+    provider: "test",
+    api: ChatCompletions.with({ baseURL: "https://api.openai.com/v1" }),
+  }),
+  {
+    capabilities: { tools: true, input: ["text"], output: ["text"] },
+    cost: [],
+    limit: { context: 200_000, output: 32_000 },
+  },
+)
 const transport = SessionModelTransport.Service.of({
-  bind: () => ({ execute: () => Effect.die("unused WebSocket execution") }),
+  context: () => Context.empty(),
   close: () => Effect.void,
   closeAll: Effect.void,
 })
@@ -161,6 +168,44 @@ describe("SessionModelRequest HTTP hooks", () => {
     }).pipe(Effect.provideService(SessionModelTransport.Service, transport)),
   )
 
+  it.effect("answers a request with a response an http.request hook supplies, without sending it", () =>
+    Effect.gen(function* () {
+      const hooks = yield* PluginHooks.Service
+      const seen: string[] = []
+      yield* hooks.register("session", "http.request", (event) =>
+        Effect.sync(() => {
+          seen.push(`request:${"response" in event}`)
+          event.response = Response.json({ error: { message: "answered by plugin" } }, { status: 403 })
+        }),
+      )
+      yield* hooks.register("session", "http.response", (event) =>
+        Effect.sync(() => void seen.push(`response:${event.response.status}`)),
+      )
+      const requests = yield* SessionModelRequest.Service.pipe(Effect.provide(SessionModelRequest.layer))
+      const prepared = yield* requests.primary({
+        session,
+        agent: Agent.ID.make("build"),
+        model,
+        system: [],
+        messages: [],
+      })
+      const http = prepared.options.http
+      if (!http) throw new Error("Expected HTTP middleware")
+      let sent = 0
+      const response = yield* http(HttpClientRequest.post("https://example.test/v1/chat/completions"), (request) =>
+        Effect.sync(() => {
+          sent += 1
+          return HttpClientResponse.fromWeb(request, new Response("{}", { status: 200 }))
+        }),
+      )
+
+      expect(sent).toBe(0)
+      expect(response.status).toBe(403)
+      expect(yield* response.json).toEqual({ error: { message: "answered by plugin" } })
+      expect(seen).toEqual(["request:true", "response:403"])
+    }).pipe(Effect.provideService(SessionModelTransport.Service, transport)),
+  )
+
   it.effect("keeps hook edits to a tool schema out of later requests", () =>
     Effect.gen(function* () {
       const hooks = yield* PluginHooks.Service
@@ -194,7 +239,95 @@ describe("SessionModelRequest HTTP hooks", () => {
     }).pipe(Effect.provideService(SessionModelTransport.Service, transport)),
   )
 
-  it.effect("offers the WebSocket executor alongside HTTP hooks and routes the WebSocket hooks", () =>
+  const signed = (signature: string) => ({ test: { signature } })
+  const transcript = [
+    Message.assistant([ReasoningPart.make("Think", { native: signed("stored") }), TextPart.make("Answer")]),
+  ]
+  const sent = (signature: string) => [
+    ReasoningPart.make("Think", { native: signed(signature) }),
+    TextPart.make("Answer"),
+  ]
+  const editReasoning = (
+    messages: Array<SessionRequestMessage>,
+    edit: (part: Extract<SessionRequestMessage["content"][number], { type: "reasoning" }>) => object,
+  ) =>
+    messages.map((message) =>
+      message.role === "assistant"
+        ? { ...message, content: message.content.map((part) => (part.type === "reasoning" ? edit(part) : part)) }
+        : message,
+    ) as Array<SessionRequestMessage>
+
+  it.effect("lets message hooks read and edit providerMetadata as before", () =>
+    Effect.gen(function* () {
+      const hooks = yield* PluginHooks.Service
+      const seen: unknown[] = []
+      const hook = (event: { messages: Array<SessionRequestMessage> }) =>
+        Effect.sync(() => {
+          const [reasoning] = event.messages[0]?.content ?? []
+          seen.push(reasoning?.type === "reasoning" ? reasoning.providerMetadata : undefined)
+          event.messages = editReasoning(event.messages, (part) => ({ ...part, providerMetadata: signed("edited") }))
+        })
+      yield* hooks.register("session", "context", hook)
+      yield* hooks.register("session", "compaction", hook)
+      yield* hooks.register("session", "generate", hook)
+      yield* hooks.register("session", "title", hook)
+      const requests = yield* SessionModelRequest.Service.pipe(Effect.provide(SessionModelRequest.layer))
+
+      for (const kind of KINDS) {
+        const prepared = yield* requests[kind]({
+          session,
+          agent: Agent.ID.make("build"),
+          model,
+          system: [],
+          messages: transcript,
+        })
+        expect(prepared.request.messages[0]?.content).toEqual(sent("edited"))
+      }
+      expect(seen).toEqual(KINDS.map(() => signed("stored")))
+    }).pipe(Effect.provideService(SessionModelTransport.Service, transport)),
+  )
+
+  it.effect("lets message hooks set native and rebuild messages with AI constructors", () =>
+    Effect.gen(function* () {
+      const hooks = yield* PluginHooks.Service
+      const edits = [
+        (messages: Array<SessionRequestMessage>) =>
+          editReasoning(messages, (part) => ({ ...part, native: signed("edited") })),
+        (messages: Array<SessionRequestMessage>) =>
+          messages.map((message) =>
+            message.role === "assistant"
+              ? new AssistantMessage({ ...message, content: [...message.content] })
+              : message,
+          ),
+      ]
+      let edit = edits[0]!
+      const seen: unknown[] = []
+      yield* hooks.register("session", "context", (event) =>
+        Effect.sync(() => {
+          event.messages = edit(event.messages)
+        }),
+      )
+      // A later plugin still reads `providerMetadata`, whatever the earlier one did.
+      yield* hooks.register("session", "context", (event) =>
+        Effect.sync(() => {
+          const [reasoning] = event.messages[0]?.content ?? []
+          seen.push(reasoning?.type === "reasoning" ? reasoning.providerMetadata : undefined)
+        }),
+      )
+      const requests = yield* SessionModelRequest.Service.pipe(Effect.provide(SessionModelRequest.layer))
+      const content = yield* Effect.forEach(edits, (next) => {
+        edit = next
+        return requests
+          .primary({ session, agent: Agent.ID.make("build"), model, system: [], messages: transcript })
+          .pipe(Effect.map((prepared) => prepared.request.messages[0]?.content))
+      })
+
+      expect(content).toEqual([sent("edited"), sent("stored")])
+      expect(seen).toEqual([signed("edited"), signed("stored")])
+    }).pipe(Effect.provideService(SessionModelTransport.Service, transport)),
+  )
+
+  it.effect("offers WebSocket alongside HTTP hooks and routes the WebSocket hooks", () =>
     Effect.gen(function* () {
       const hooks = yield* PluginHooks.Service
       const seen: string[] = []
@@ -218,22 +351,12 @@ describe("SessionModelRequest HTTP hooks", () => {
           event.frame = event.frame.toUpperCase()
         }),
       )
-      const bound: Array<{ url: string; headers: Record<string, string> }> = []
-      const frames: string[] = []
+      let interceptor: SessionModelTransport.Interceptor | undefined
       const websocketTransport = SessionModelTransport.Service.of({
-        bind: (_sessionID, interceptor) => ({
-          execute: () =>
-            Effect.gen(function* () {
-              if (!interceptor?.handshake || !interceptor.send || !interceptor.receive)
-                throw new Error("Expected a full WebSocket interceptor")
-              bound.push(
-                yield* interceptor.handshake({ url: "wss://example.test/v1/responses", headers: { "api-key": "k" } }),
-              )
-              frames.push(yield* interceptor.send("create"))
-              frames.push(yield* interceptor.receive("created"))
-              return { frames: Stream.empty, complete: Effect.void }
-            }),
-        }),
+        context: (given) => {
+          interceptor = given
+          return Context.empty()
+        },
         close: () => Effect.void,
         closeAll: Effect.void,
       })
@@ -244,12 +367,19 @@ describe("SessionModelRequest HTTP hooks", () => {
       const prepared = yield* requests.primary({
         session,
         agent: Agent.ID.make("build"),
-        model: SessionRunnerModel.resolved(OpenAIChat.route.model({ id: "gpt-5.5", provider: "test" }), {
-          capabilities: { tools: true, input: ["text"], output: ["text"] },
-          cost: [],
-          limit: { context: 200_000, output: 32_000 },
-          transport: "websocket",
-        }),
+        model: SessionRunnerModel.resolved(
+          LanguageModel.make({
+            id: "gpt-5.5",
+            provider: "test",
+            api: ChatCompletions.with({ baseURL: "https://api.openai.com/v1" }),
+          }),
+          {
+            capabilities: { tools: true, input: ["text"], output: ["text"] },
+            cost: [],
+            limit: { context: 200_000, output: 32_000 },
+            transport: "websocket",
+          },
+        ),
         system: [],
         messages: [],
         webSocket: "session",
@@ -257,7 +387,12 @@ describe("SessionModelRequest HTTP hooks", () => {
 
       expect(prepared.options.http).toBeDefined()
       expect(prepared.options.webSocket).toBeDefined()
-      yield* prepared.options.webSocket!.execute({} as never)
+      if (!interceptor?.handshake || !interceptor.send || !interceptor.receive)
+        throw new Error("Expected a full WebSocket interceptor")
+      const bound = [
+        yield* interceptor.handshake({ url: "wss://example.test/v1/responses", headers: { "api-key": "k" } }),
+      ]
+      const frames = [yield* interceptor.send("create"), yield* interceptor.receive("created")]
       expect(bound).toEqual([{ url: "wss://example.test/v1/responses", headers: { authorization: "Bearer minted" } }])
       expect(frames).toEqual(["create+plugin", "CREATED"])
       expect(seen).toEqual([

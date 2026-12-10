@@ -5,6 +5,7 @@ import { Automation } from "@opencode/schema/automation"
 import { Array, Effect, Option, Result, Schema } from "effect"
 import { Agent } from "../agent.js"
 import { CodeModeTool } from "../codemode/tool.js"
+import { Flag } from "../flag.js"
 import { Permission } from "../permission.js"
 import { Plugin } from "../plugin/service.js"
 import type { SessionMessage } from "../session/message.js"
@@ -21,6 +22,7 @@ const CODE_LIMITS: CodeMode.ExecutionLimits = {
   timeoutMs: TIMEOUT_MS,
   maxOutputBytes: MAX_OUTPUT_BYTES,
 }
+const VALUE_TRUNCATED = `exceeds the ${MAX_OUTPUT_BYTES}-byte output limit; return a smaller value]`
 
 export function boundedOutput(text: string) {
   if (Buffer.byteLength(text) <= MAX_OUTPUT_BYTES) return text
@@ -75,8 +77,12 @@ function scan(code: string) {
   return scanned
 }
 
+// Prepared as `Tool.check` prepares it when the program runs, so authorization at creation and every run see the same
+// program whatever the flags.
 function scanProgram(code: string): Result.Result<ProgramScan, string> {
-  const scanned = CodeMode.scanProgram(code, ["fetch", "Bun"], ["slice"])
+  const prepared = CodeModeTool.prepare(code)
+  if (!prepared.ok) return Result.fail(prepared.error.message)
+  const scanned = CodeMode.scanProgram(prepared.script.ast, ["fetch", "Bun"], ["slice"])
   if (Result.isFailure(scanned)) return Result.fail(scanned.failure.message)
   const forbidden = scanned.success.tools.find((path) => FORBIDDEN_TOOLS.has(path))
   if (forbidden !== undefined) return Result.fail(`Tool ${forbidden} cannot be used inside an automation`)
@@ -227,6 +233,7 @@ export const run = Effect.fnUntraced(
     const result = yield* resolved.success.tools
       .check({
         code: action.code,
+        mode: { full: yield* Flag.enabled("full_codemode"), agents: false },
         tools: scanned.success.tools,
         bindings: { ...bindings, input: bindings },
         policy,
@@ -244,6 +251,14 @@ export const run = Effect.fnUntraced(
 
     const output = result.logs?.length ? boundedOutput(result.logs.join("\n")) : undefined
     if (!result.ok) return { ok: false as const, error: result.error.message, output }
+    // Logs can be cut too, so only a value replaced by Code Mode's truncation notice means the result was lost.
+    if (result.truncated && typeof result.value === "string" && result.value.endsWith(VALUE_TRUNCATED)) {
+      return {
+        ok: false as const,
+        error: `The automation's return value exceeded the ${MAX_OUTPUT_BYTES}-byte output limit; return a smaller value`,
+        output,
+      }
+    }
     const decoded = Automation.decodeCodeResult(result.value)
     if (Result.isFailure(decoded)) {
       return {

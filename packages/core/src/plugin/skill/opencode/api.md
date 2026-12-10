@@ -5,6 +5,7 @@ Call any endpoint below from Code Mode with `fetch("opencode:///api/...")`. Each
 - `current` in place of a session ID names the calling session, as in `opencode:///api/session/current`.
 - Requests use the session's directory unless the `location[directory]` query or `x-opencode-directory` header sets one.
 - Failed requests return a non-2xx status with `{ _tag, message }`.
+- `opencode:///` resolves to the current server and is already authenticated, so requests need no host, port, or `Authorization` header.
 
 ## api/agent.md
 
@@ -19,10 +20,16 @@ Call any endpoint below from Code Mode with `fetch("opencode:///api/...")`. Each
 - DELETE /api/experimental/automation/{automationID} (experimental): Delete automation
 - POST /api/experimental/automation/{automationID}/pause (experimental): Pause automation
 - POST /api/experimental/automation/{automationID}/resume (experimental): Resume automation
+- POST /api/experimental/automation/{automationID}/run (experimental): Run automation now
 
 ## api/blob.md
 
-- GET /api/experimental/blob/{id} (experimental): Read a blob
+- GET /api/experimental/blob (experimental): List blobs
+- POST /api/experimental/blob (experimental): Create blob
+- GET /api/experimental/blob/{blobID} (experimental): Get blob
+- PATCH /api/experimental/blob/{blobID} (experimental): Update blob
+- DELETE /api/experimental/blob/{blobID} (experimental): Delete blob
+- GET /api/experimental/blob/{blobID}/content (experimental): Read blob content
 
 ## api/command.md
 

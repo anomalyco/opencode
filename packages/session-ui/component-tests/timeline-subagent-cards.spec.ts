@@ -1,4 +1,4 @@
-import { expect, story } from "../../stories/playwright/story"
+import { expect, test } from "../../lab/playwright/test"
 
 const consecutive = "current-session-research-agents--consecutive-subagents"
 
@@ -7,7 +7,7 @@ const research = "current-session-research-agents--agent-research"
 // A subagent's card is a block of its own: the current timeline's 28px click-area rule for rows of text must not
 // squeeze it, so consecutive cards keep the 16px block gap both standalone and inside an opened group.
 for (const placement of ["separate", "grouped"] as const) {
-  story(`consecutive subagent cards stand 16px apart when ${placement}`, async ({ mount }) => {
+  test(`consecutive subagent cards stand 16px apart when ${placement}`, async ({ mount }) => {
     const timeline = await mount(consecutive, { args: { subagents: placement } })
 
     if (placement === "grouped") {
@@ -45,7 +45,7 @@ for (const placement of ["separate", "grouped"] as const) {
 
 // An error card's trigger keeps the 28px click area (16px line + 6px padding above and below) rather than collapsing to
 // tool-error-card.css's 24px height with 12px of padding, which would squeeze its title into a 12px box.
-story("tool error card triggers keep their 28px click area in the current timeline", async ({ mount }) => {
+test("tool error card triggers keep their 28px click area in the current timeline", async ({ mount }) => {
   const timeline = await mount(research, { args: { scenario: "failures" } })
 
   const triggers = timeline.locator(

@@ -1,12 +1,12 @@
 {
   "$schema": "https://json.schemastore.org/package.json",
   "name": "@opencode/tui",
-  "version": "2.4.3",
+  "version": "2.5.1",
   "private": true,
   "type": "module",
   "license": "MIT",
   "scripts": {
-    "test": "bun test --timeout 30000 --only-failures",
+    "test": "bun test --timeout 30000 --only-failures --parallel=2 --no-isolate",
     "typecheck": "bun check --no-script -b",
     "typecheck:tsc": "tsc -b"
   },
@@ -76,6 +76,7 @@
     "@opencode/server": "workspace:*",
     "@tsconfig/bun": "catalog:",
     "@types/bun": "catalog:",
-    "@typescript/native": "catalog:"
+    "@typescript/native": "catalog:",
+    "fast-check": "catalog:"
   }
 }

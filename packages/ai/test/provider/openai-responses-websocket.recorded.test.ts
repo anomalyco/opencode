@@ -3,20 +3,21 @@ import { Effect, Stream } from "effect"
 import { Socket } from "effect/socket"
 import { ai, Message, ToolRuntime } from "../../src/effect.js"
 import {
-  LLMClient,
   WebSocketTransport,
   type ChannelCheckpoint,
   type ChannelObservation,
   type WebSocketChannelExchange,
   type WebSocketChannelExecutor,
   type WebSocketConnection,
-} from "../../src/route.js"
-import { configure } from "../../src/providers/openai.js"
+} from "../../src/route/transport/index.js"
+import { openai } from "../../src/providers/openai.js"
 import { decodeJson } from "../../src/protocols/shared.js"
 import { weatherRuntimeTool, weatherTool } from "../recorded-scenarios.js"
 import { recordedTests } from "../recorded-test.js"
+import { generateResponse } from "../lib/response.js"
+import { session, through } from "../lib/websocket.js"
 
-const model = configure({ apiKey: process.env.OPENAI_API_KEY ?? "fixture" }).responses("gpt-5.5")
+const model = openai({ apiKey: process.env.OPENAI_API_KEY ?? "fixture" }).model("gpt-5.5")
 const recorded = recordedTests({
   prefix: "openai-responses-websocket",
   provider: "openai",
@@ -71,10 +72,10 @@ const makeChannel = Effect.gen(function* () {
         if (create.mode === "full") checkpoint = undefined
         pending = undefined
         sent.push(decodeJson(create.message))
-        yield* current.sendText(create.message)
+        yield* current.send(create.message)
         const decoder = new TextDecoder()
         return {
-          frames: current.messages.pipe(
+          frames: current.receive.pipe(
             Stream.map((message) => WebSocketTransport.messageText(message, decoder)),
             Stream.mapEffect((frame) => exchange.driver.observe(create, frame)),
             Stream.tap((observation) =>
@@ -116,7 +117,6 @@ describe("OpenAI Responses WebSocket recorded", () => {
     Effect.gen(function* () {
       const channel = yield* makeChannel
       const request = ai.request({
-        id: "recorded_openai_responses_websocket_tool",
         model,
         system: "Call get_weather once, then reply exactly: Paris is sunny.",
         prompt: "What is the weather in Paris?",
@@ -124,11 +124,13 @@ describe("OpenAI Responses WebSocket recorded", () => {
         maxTokens: 50,
         cache: "none",
       })
-      const first = yield* LLMClient.generate(request, { webSocket: channel.executor })
+      const first = yield* generateResponse(request, { webSocket: session }).pipe(
+        Effect.provideContext(through(channel.executor)),
+      )
       const call = first.toolCalls[0]
       if (!call) yield* Effect.die("Expected get_weather tool call")
       const result = yield* ToolRuntime.dispatch([weatherRuntimeTool], call)
-      const second = yield* LLMClient.generate(
+      const second = yield* generateResponse(
         {
           ...request,
           messages: [
@@ -137,8 +139,8 @@ describe("OpenAI Responses WebSocket recorded", () => {
             Message.tool({ id: call.id, name: call.name, result: result.result }),
           ],
         },
-        { webSocket: channel.executor },
-      )
+        { webSocket: session },
+      ).pipe(Effect.provideContext(through(channel.executor)))
 
       expect(second.text).toBe("Paris is sunny.")
       expect(channel.opens()).toBe(1)
@@ -156,19 +158,20 @@ describe("OpenAI Responses WebSocket recorded", () => {
     Effect.gen(function* () {
       const channel = yield* makeChannel
       const request = ai.request({
-        id: "recorded_openai_responses_websocket_reconnect",
         model,
         system: "Follow the user's exact reply instruction.",
         prompt: "Reply exactly: Alpha.",
         maxTokens: 30,
         cache: "none",
       })
-      const first = yield* LLMClient.generate(request, { webSocket: channel.executor })
-      yield* channel.reconnect()
-      const second = yield* LLMClient.generate(
-        { ...request, messages: [...request.messages, first.message, Message.user("Reply exactly: Beta.")] },
-        { webSocket: channel.executor },
+      const first = yield* generateResponse(request, { webSocket: session }).pipe(
+        Effect.provideContext(through(channel.executor)),
       )
+      yield* channel.reconnect()
+      const second = yield* generateResponse(
+        { ...request, messages: [...request.messages, first.message, Message.user("Reply exactly: Beta.")] },
+        { webSocket: session },
+      ).pipe(Effect.provideContext(through(channel.executor)))
 
       expect(first.text).toBe("Alpha.")
       expect(second.text).toBe("Beta.")
@@ -187,21 +190,26 @@ describe("OpenAI Responses WebSocket recorded", () => {
     Effect.gen(function* () {
       const channel = yield* makeChannel
       const request = ai.request({
-        id: "recorded_openai_responses_websocket_rejection",
         model,
         system: "Follow the user's exact reply instruction.",
         prompt: "Reply exactly: Ready.",
         maxTokens: 30,
         cache: "none",
       })
-      const first = yield* LLMClient.generate(request, { webSocket: channel.executor })
+      const first = yield* generateResponse(request, { webSocket: session }).pipe(
+        Effect.provideContext(through(channel.executor)),
+      )
       const continuation = {
         ...request,
         messages: [...request.messages, first.message, Message.user("Reply exactly: Recovered.")],
       }
       yield* channel.reconnect(true)
-      const rejected = yield* LLMClient.generate(continuation, { webSocket: channel.executor }).pipe(Effect.flip)
-      const recovered = yield* LLMClient.generate(continuation, { webSocket: channel.executor })
+      const rejected = yield* ai
+        .generate(continuation, { webSocket: session })
+        .pipe(Effect.provideContext(through(channel.executor)), Effect.flip)
+      const recovered = yield* generateResponse(continuation, { webSocket: session }).pipe(
+        Effect.provideContext(through(channel.executor)),
+      )
 
       expect(rejected).toMatchObject({
         reason: { _tag: "Transport", delivery: "rejected", recovery: "retry-full" },

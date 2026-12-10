@@ -1,5 +1,6 @@
 //! One-time pairing links. Remote pairing enables the tunnel before requesting its URL.
 
+use std::net::Ipv4Addr;
 use std::time::Duration;
 
 use opencode_api::client::Client;
@@ -31,6 +32,7 @@ pub fn run(_context: &Context, args: &PairArgs) -> error::Result<()> {
         bail!("--remote cannot be combined with --url");
     }
     if args.remote && config.remote.is_none() {
+        block_on(local.assert_remote_allowed(None))??;
         if !consent(&local, &config, args.yes)? {
             return Ok(());
         }
@@ -48,6 +50,10 @@ async fn pair(local: &Local, args: &PairArgs) -> error::Result<()> {
     let found = local.ensure().await?;
     let endpoint = found.service.endpoint;
     let client = endpoint.client(local.transport())?;
+    // Before the wait for the tunnel, which such a policy keeps from starting.
+    if args.remote {
+        local.assert_remote_allowed(Some(&client)).await?;
+    }
     let urls = match args.remote {
         true => vec![remote_url(local, &client).await?],
         false => server_urls(&client, args.url.as_deref()).await?,
@@ -137,7 +143,10 @@ fn ssh_hint(endpoint: &str) -> Option<String> {
 }
 
 pub(crate) fn is_loopback(hostname: &str) -> bool {
-    hostname == "localhost" || hostname.ends_with(".localhost") || hostname.starts_with("127.") || hostname == "[::1]"
+    let normalized = hostname.strip_suffix('.').unwrap_or(hostname);
+    matches!(normalized, "localhost" | "::1" | "[::1]")
+        || normalized.ends_with(".localhost")
+        || normalized.parse::<Ipv4Addr>().is_ok_and(|ip| ip.is_loopback())
 }
 
 /// `remoteConsent`: remote access is explained and accepted only the first time it is turned on. Returns
@@ -210,6 +219,25 @@ mod tests {
         assert!(links(&[], "abc", 90).contains("expire in 2 minutes.\n\n  (no server URLs)\n"));
         let remote = links(&["https://x.example/base".into()], "abc", 600);
         assert!(remote.contains("  https://x.example/auth/connect/abc\n\n  ████"));
+        assert!(!links(&["http://localhost.:4096".into()], "abc", 600).contains("████"));
+        assert!(links(&["https://127.example.com".into()], "abc", 600).contains("████"));
+    }
+
+    /// machine.test.ts "machine reach".
+    #[test]
+    fn loopback_hosts_match_typescript() {
+        for (hostname, expected) in [
+            ("localhost", true),
+            ("localhost.", true),
+            ("api.localhost.", true),
+            ("127.0.0.1", true),
+            ("127.example.com", false),
+            ("::1", true),
+            ("[::1]", true),
+            ("example.com", false),
+        ] {
+            assert_eq!(is_loopback(hostname), expected, "{hostname}");
+        }
     }
 
     #[test]

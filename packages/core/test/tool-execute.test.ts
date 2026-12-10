@@ -5,7 +5,7 @@ import { CodeModeDiffs } from "@opencode/core/codemode/diffs"
 import { CodeModeApi } from "@opencode/core/codemode/api"
 import { CodeModeTool } from "@opencode/core/codemode/tool"
 import { ai, LanguageModel } from "@opencode/ai/effect"
-import { OpenAI } from "@opencode/ai/providers"
+import { openai } from "@opencode/ai/providers"
 import { compileRequest } from "@opencode/ai/testing"
 import { Location } from "@opencode/core/location"
 import { AbsolutePath } from "@opencode/core/schema"
@@ -16,7 +16,7 @@ import { Agent } from "@opencode/schema/agent"
 import { Session } from "@opencode/schema/session"
 import { SessionMessage } from "@opencode/schema/session-message"
 import type { Info } from "@opencode/schema/tool"
-import { Context, Deferred, Effect, Fiber, Schema } from "effect"
+import { Cause, Context, Deferred, Effect, Fiber, Schema } from "effect"
 import { TestClock } from "effect/testing"
 import { codeModeServices } from "./fixture/codemode"
 import { location } from "./fixture/location"
@@ -42,7 +42,14 @@ const createCodeMode = (
   services?: Context.Context<CodeModeTool.Services>,
   api?: Context.Context<CodeModeTool.Api>,
 ) =>
-  CodeModeTool.create({ tools }, (_, tool, input, context) => execute(tool, input, context), permission, services, api)
+  CodeModeTool.create({
+    inventory: { tools },
+    mode: { full: services !== undefined, agents: false },
+    executeTool: (_, tool, input, context) => execute(tool, input, context),
+    permission,
+    services,
+    api,
+  })
 
 test("execute takes raw code as freeform text, and Code Mode calls freeform tools with a string", async () => {
   const input = Schema.Struct({ text: Schema.NonEmptyString })
@@ -103,7 +110,7 @@ test("execute rows cap long input strings, and cut them to a preview once a scri
 })
 
 test("with full_codemode, raw-text models set execute's timeout and background on a first line", async () => {
-  const base = OpenAI.model("gpt-5.4", { apiKey: "test" })
+  const base = openai({ apiKey: "test" }).model("gpt-5.4")
   const model = LanguageModel.update(base, {
     capabilities: { ...base.capabilities, tools: { ...base.capabilities?.tools, freeform: ["text", "lark", "regex"] } },
   })
@@ -140,12 +147,22 @@ test("with full_codemode, raw-text models set execute's timeout and background o
 test("with full_codemode, execute names Bun's file APIs instead of ruling out filesystem access", () => {
   const description = createCodeMode(new Map(), allowAll, codeModeServices(process.cwd())).description
   expect(description).toContain(
-    "`fetch` is available for HTTP requests, and Bun's file APIs (`Bun.file`, `Bun.write`, `Bun.Glob`) for files, in place of Node's `fs`. Imports and timers are unavailable: there is no `setTimeout` or sleep. All other external access goes through `tools`.",
+    "`fetch` does HTTP; `Bun.file`, `Bun.write` and `Bun.Glob` replace Node's `fs`. No imports or timers (no `setTimeout` or sleep). All other external access is via `tools`.",
   )
   expect(description).not.toContain("direct filesystem access")
   expect(description.split("\n")[0]).toBe(
-    "Run JavaScript in a confined Code Mode runtime to work with files and data, script tool calls and HTTP requests, and compose their results.",
+    "Run JavaScript in a confined Code Mode runtime to work with files and data, script tool calls and HTTP requests, and compose results.",
   )
+  // claude-agent serves tools over MCP, which cuts every description at 2048 characters.
+  const longest = CodeModeTool.create({
+    inventory: { tools: new Map() },
+    mode: { full: true, agents: false, repl: true },
+    executeTool: (_, tool, input, context) => execute(tool, input, context),
+    permission: allowAll,
+    services: codeModeServices(process.cwd()),
+  }).description
+  expect(longest).toContain("Persistent REPL")
+  expect(longest.length).toBeLessThanOrEqual(2048)
 })
 
 test("canonical execution distinguishes declared, model-only, and raw schema outputs", async () => {
@@ -224,6 +241,47 @@ test("foreign typed failures settle as Tool.Error at the untrusted boundary", as
   const error = await Effect.runPromise(execute(lying, {}, context).pipe(Effect.flip))
   expect(error).toBeInstanceOf(Tool.Error)
   expect(error.message).toBe("transport died")
+})
+
+test("permission settlements keep their reason through tool error wrappers", async () => {
+  const settlements = [
+    new Permission.BlockedError({
+      rules: [],
+      permission: "skill",
+      resources: ["private"],
+      reason: "Blocked by Acme's policy",
+    }),
+    new Permission.CorrectedError({ feedback: "Use the docs site instead" }),
+  ]
+  for (const settlement of settlements) {
+    for (const failure of [settlement, new Tool.Error({ message: "Unable to load skill private", error: settlement })]) {
+      const tool: Info = {
+        name: "settled",
+        description: "Fails with a permission settlement",
+        input: Schema.Struct({}),
+        execute: () => Effect.fail(failure) as never,
+      }
+      const error = await Effect.runPromise(execute(tool, {}, context).pipe(Effect.flip))
+      expect(error).toBeInstanceOf(Tool.Error)
+      expect(error.message).toBe(settlement.message)
+      expect(error.error).toBe(settlement)
+    }
+  }
+})
+
+test("permission hard declines remain defects at the settlement boundary", async () => {
+  const decline = new Permission.DeclinedError()
+  const tool: Info = {
+    name: "declined",
+    description: "Dies with a permission decline",
+    input: Schema.Struct({}),
+    execute: () => Effect.die(decline) as never,
+  }
+
+  const exit = await Effect.runPromiseExit(execute(tool, {}, context))
+
+  expect(exit._tag).toBe("Failure")
+  if (exit._tag === "Failure") expect(exit.cause).toEqual(Cause.die(decline))
 })
 
 test("execute rejects filesystem fetches", async () => {
@@ -562,7 +620,7 @@ describe("execute output", () => {
 
   test("a program that only warns shows just its warnings", async () => {
     expect(await run('const rejected = Promise.reject(new Error("boom"))')).toBe(
-      "Warnings:\n- [ExecutionFailure] Unhandled rejection from an un-awaited promise: Error: boom",
+      "Warnings:\n- [ExecutionFailure] Unhandled rejection from an un-awaited promise: Error: boom\n    at <program>:1:33",
     )
   })
 
@@ -740,13 +798,20 @@ describe("fetch permissions", () => {
     })
     const result = await Effect.runPromise(
       createCodeMode(new Map(), denied).execute(
-        { code: `try { await fetch("${server.url.origin}/redirect") } catch (e) { return e.message }` },
+        {
+          code: `const manual = await fetch("${server.url.origin}/redirect", { redirect: "manual" })
+          const error = await fetch("${server.url.origin}/redirect", { redirect: "error" }).catch((e) => e.name)
+          const denied = await fetch("${server.url.origin}/redirect").catch((e) => e.message)
+          return [manual.status, manual.redirected, manual.headers.get("location"), error, denied]`,
+        },
         context,
       ),
     )
 
-    expect(result.output.output).toContain("Permission denied")
-    expect(hits).toEqual(["GET /redirect"])
+    const [status, redirected, location, error, followed] = JSON.parse(result.output.output)
+    expect([status, redirected, location, error]).toEqual([302, false, `${server.url.origin}/blocked`, "TypeError"])
+    expect(followed).toContain("Permission denied")
+    expect(hits).toEqual(["GET /redirect", "GET /redirect", "GET /redirect"])
   })
 
   test("fetch matches rules without the fragment and rejects credentials in the URL", async () => {
@@ -999,10 +1064,20 @@ test("executions share the prepared runtime of an inventory while keeping per-ca
     execute: (input) => Effect.succeed({ content: (input as { value: string }).value }),
   }
   const inventory = { tools: new Map([["echo", echo]]) }
-  const codeMode = CodeModeTool.create(inventory, (_, tool, input, context) => execute(tool, input, context), allowAll)
+  const codeMode = CodeModeTool.create({
+    inventory,
+    mode: CodeModeTool.plain,
+    executeTool: (_, tool, input, context) => execute(tool, input, context),
+    permission: allowAll,
+  })
   const run = (id: string) => {
     const progress: Array<Tool.Metadata> = []
-    return CodeModeTool.create(inventory, (_, tool, input, context) => execute(tool, input, context), allowAll)
+    return CodeModeTool.create({
+      inventory,
+      mode: CodeModeTool.plain,
+      executeTool: (_, tool, input, context) => execute(tool, input, context),
+      permission: allowAll,
+    })
       .execute(
         { code: `return await tools.echo({ value: "${id}" })` },
         { ...context, id: Tool.CallID.make(id), progress: (update) => Effect.sync(() => progress.push(update)) },
@@ -1132,7 +1207,46 @@ it.effect("interrupted execute sends its latest progress rows before it settles"
     yield* TestClock.adjust("1 second")
     expect(progress).toEqual([
       { toolCalls: [row("step", "running")] },
-      { toolCalls: [row("step", "completed"), row("step", "completed"), row("wait", "error")] },
+      { toolCalls: [row("step", "completed"), row("step", "completed"), row("wait", "interrupted")] },
     ])
+  }),
+)
+
+it.effect("execute marks interrupted sibling calls as interrupted, not error", () =>
+  Effect.gen(function* () {
+    const slow: Info = {
+      name: "slow",
+      description: "Waits until interrupted",
+      input: Schema.Struct({ name: Schema.String }),
+      output: Schema.String,
+      execute: () => Effect.never,
+    }
+    const fail: Info = {
+      name: "fail",
+      description: "Fails immediately",
+      input: Schema.Struct({ path: Schema.String }),
+      output: Schema.String,
+      execute: ({ path }) => Effect.fail(new Tool.Error({ message: `File not found: ${path}` })),
+    }
+    const codeMode = createCodeMode(
+      new Map<string, Info>([
+        ["slow", slow],
+        ["fail", fail],
+      ]),
+    )
+
+    const batch = yield* codeMode.execute(
+      {
+        code: 'await Promise.all([tools.slow({ name: "a" }), tools.fail({ path: "missing.ts" }), tools.slow({ name: "b" })])',
+      },
+      context,
+    )
+    expect(batch.output.error).toBe(true)
+    expect(batch.output.toolCalls).toEqual([
+      { tool: "slow", status: "interrupted", input: { name: "a" } },
+      { tool: "fail", status: "error", input: { path: "missing.ts" } },
+      { tool: "slow", status: "interrupted", input: { name: "b" } },
+    ])
+    expect(batch.output.output).toContain('Failed call: fail({"path":"missing.ts"})')
   }),
 )

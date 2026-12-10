@@ -344,7 +344,7 @@ async function listModelStats(grain: StatGrain): Promise<ModelStatMetric[]> {
       `select period_key, updated_at, tier, provider, model, sessions, requests, unique_users, input_tokens,
     output_tokens, reasoning_tokens, cache_read_tokens, total_tokens, input_cost_microcents, output_cost_microcents,
     total_cost_microcents, avg_ttfb_ms, avg_output_tps from model_stat where grain = ? and dataset = 'zen' and client = 'all'
-    and source = 'all' and tier in (${SITE_TIER_PLACEHOLDERS}) order by period_key`,
+    and source = 'all' and tier in (${SITE_TIER_PLACEHOLDERS}) and total_tokens > 0 order by period_key`,
       [grain, ...DATA_SITE_TIERS],
     )
   ).map((row) => ({
@@ -665,7 +665,7 @@ function buildNewModelCandidates(
     .toSorted((a, b) => b.tokens - a.tokens || a.model.localeCompare(b.model))
 }
 
-function buildStatsModelData(
+export function buildStatsModelData(
   modelParam: string,
   modelRows: ModelStatMetric[],
   weekRows: ModelStatMetric[],
@@ -745,7 +745,7 @@ function buildStatsModelData(
   }
 }
 
-function buildStatsLabData(
+export function buildStatsLabData(
   providerParam: string,
   modelRows: ModelStatMetric[],
   weekRows: ModelStatMetric[],
@@ -1338,6 +1338,8 @@ export function normalizeStatRows(rows: ModelStatMetric[]) {
 }
 
 function normalizeStatRow(row: ModelStatMetric): StatMetricRow[] {
+  // Ignore stale zero-token rows (e.g. pre-routing rejections) so they never resolve to empty pages.
+  if (row.totalTokens <= 0) return []
   const periodStart = periodKeyTime(row.periodKey)
   const updatedAt = dateTime(row.updatedAt)
   if (!Number.isFinite(periodStart) || !Number.isFinite(updatedAt)) return []

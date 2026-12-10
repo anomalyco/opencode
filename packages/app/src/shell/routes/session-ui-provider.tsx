@@ -1,4 +1,13 @@
-import { DataProvider, type ToolFileSource, type TurnDiffInput } from "@opencode/session-ui/context"
+import {
+  DataProvider,
+  type McpAppSource,
+  type SecretRequestHost,
+  type SecretRequestPending,
+  type ToolFileSource,
+  type TurnDiffInput,
+} from "@opencode/session-ui/context"
+import type { ExperimentalSecretSetInput } from "@opencode/client/promise"
+import { Option, Schema } from "effect"
 import { MarkdownProvider, type ReadMarkdownImage } from "@opencode/session-ui/context/markdown"
 import { useNavigate, useParams } from "@solidjs/router"
 import { createEffect, createMemo, createSignal, on, onCleanup, untrack, type ParentProps } from "solid-js"
@@ -8,9 +17,11 @@ import type { ServerConnection } from "@/runtime/server/registry"
 import { sessionHref } from "@/shell/routes/session"
 import { useData } from "@/runtime/server/current"
 import { useServerSDK } from "@/runtime/server/client"
+import { usePlatform } from "@/runtime/platform/platform"
 import { formatServerError, isSessionNotFoundError } from "@/runtime/server/errors"
 import { findSessionTab, useTabs } from "@/shell/tabs/tabs"
 import { readLocalImage } from "@/runtime/server/image"
+import { mediaExperiment, setMediaExperimentEnabled } from "@opencode/session-ui/media/experiment"
 import { useLanguage } from "@/runtime/i18n/language"
 import { showToast } from "@/shell/notifications/toast"
 import { SessionExportProvider } from "@/session/commands/export-session"
@@ -44,12 +55,22 @@ export function SessionUIProvider(
   const tabs = useTabs()
   const language = useLanguage()
   const settings = useSettings()
+  const platform = usePlatform()
   const directory = () => props.directory
+
+  createEffect(() => setMediaExperimentEnabled(settings.general.transcriptMedia()))
 
   const readImage = createMemo<ReadMarkdownImage>(() => {
     const dir = directory()
 
-    return (path, signal) => readLocalImage(serverSDK.api, dir, path, signal)
+    // The media experiment also looks for a file where agents commonly mean.
+    const lookup = mediaExperiment.enabled && mediaExperiment.lookup
+
+    // With it, video and audio are read too, and a file that is not there yet is read again on the next mount, not
+    // retried on a timer.
+    const media = mediaExperiment.enabled
+
+    return (path, signal) => readLocalImage(serverSDK.api, dir, path, signal, { lookup, missingIsEmpty: media, media })
   })
 
   const href = (sessionID: string) => sessionHref(props.server, sessionID)
@@ -240,6 +261,23 @@ export function SessionUIProvider(
     }
   })
 
+  // The web app's CSP reaches the srcdoc frame a view loads in and blocks its inline scripts, so views show on desktop only.
+  const mcpApp = (): McpAppSource | undefined =>
+    platform.platform === "desktop"
+      ? {
+          read: (input, signal) =>
+            serverSDK.api.experimental.mcp.app
+              .resource({ ...input, location: { directory: directory() } }, { signal })
+              .then((result) => result.data),
+          call: (input) =>
+            serverSDK.api.experimental.mcp.app
+              .call({ ...input, location: { directory: directory() } })
+              .then((result) => result.data),
+          openLink: (url) => platform.openExternal(url),
+          version: platform.version ?? "unknown",
+        }
+      : undefined
+
   const sessionUIData = createMemo(() => ({
     provider: providers.ready()
       ? { all: providers.all(), default: providers.default(), connected: providers.connected().map((item) => item.id) }
@@ -256,6 +294,81 @@ export function SessionUIProvider(
     session_diff: {},
   }))
 
+  const SecretFormMeta = Schema.Struct({
+    kind: Schema.Literal("env-secret"),
+    name: Schema.String,
+    reason: Schema.optionalKey(Schema.String),
+    projectID: Schema.optionalKey(Schema.String),
+    defaultScope: Schema.optionalKey(Schema.Literals(["global", "project"])),
+    tool: Schema.optionalKey(Schema.Struct({ id: Schema.String })),
+  })
+
+  const decodeSecretMeta = Schema.decodeUnknownOption(SecretFormMeta)
+
+  const secretRequest: SecretRequestHost = {
+    pending: (query) => {
+      const sid = params.id
+
+      if (!sid) return undefined
+      const forms = data.session.form.list(sid) ?? []
+
+      const match =
+        (query.callID
+          ? forms.find((form) => Option.getOrUndefined(decodeSecretMeta(form.metadata))?.tool?.id === query.callID)
+          : undefined) ??
+        (query.name
+          ? forms.find((form) => Option.getOrUndefined(decodeSecretMeta(form.metadata))?.name === query.name)
+          : undefined)
+
+      if (!match) return undefined
+      const meta = Option.getOrUndefined(decodeSecretMeta(match.metadata))
+
+      if (!meta) return undefined
+      const sessionLocation = data.session.get(sid)?.location
+
+      const pending: SecretRequestPending = {
+        formID: match.id,
+        sessionID: match.sessionID,
+        name: meta.name,
+        reason: meta.reason,
+        defaultScope: meta.defaultScope ?? (meta.projectID ? "project" : "global"),
+        projectID: meta.projectID,
+        location: sessionLocation,
+      }
+
+      return pending
+    },
+    save: async (input) => {
+      const payload: ExperimentalSecretSetInput =
+        input.scope === "project" && input.projectID
+          ? { name: input.name, value: input.value, scope: input.scope, projectID: input.projectID }
+          : { name: input.name, value: input.value, scope: "global" }
+
+      await serverSDK.api.experimental.secret.set(payload)
+      await data.session.form.reply(
+        {
+          sessionID: input.sessionID,
+          formID: input.formID,
+          answer: { status: "saved", scope: input.scope },
+        },
+        input.location,
+      )
+      showToast({
+        variant: "success",
+        title: language.t("settings.secrets.toast.saved", { name: input.name }),
+      })
+    },
+    dismiss: async (input) => {
+      await data.session.form.cancel(
+        {
+          sessionID: input.sessionID,
+          formID: input.formID,
+        },
+        input.location,
+      )
+    },
+  }
+
   return (
     <LocalProvider>
       <DataProvider
@@ -269,7 +382,9 @@ export function SessionUIProvider(
         readMedia={(uri, mime, signal) => serverSDK.media.load(uri, mime, signal)}
         peekMedia={(uri, mime) => serverSDK.media.peek(uri, mime)}
         toolFile={toolFile}
+        mcpApp={mcpApp()}
         turnDiff={turnDiff()}
+        secretRequest={secretRequest}
         onNavigateToSession={navigateToSession}
         onSessionHref={href}
       >

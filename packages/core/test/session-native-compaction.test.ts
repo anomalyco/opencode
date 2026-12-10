@@ -1,11 +1,11 @@
 import { expect, test } from "bun:test"
-import { LLMClient, LanguageModel, Message, ToolDefinition } from "@opencode/ai/effect"
-import { OpenAI } from "@opencode/ai/providers"
+import { AI, ToolDefinition, TextPart } from "@opencode/ai/effect"
+import { azure, openai } from "@opencode/ai/providers"
 import { Agent } from "@opencode/core/agent"
 import { Bus } from "@opencode/core/bus"
 import { Database } from "@opencode/core/database/database"
 import { AppNodeBuilder } from "@opencode/core/effect/app-node-builder"
-import { llmClient } from "@opencode/core/effect/app-node-platform"
+import { aiClient } from "@opencode/core/effect/app-node-platform"
 import { Instructions } from "@opencode/core/instructions/index"
 import { PluginHooks } from "@opencode/core/plugin/hooks"
 import { Location } from "@opencode/core/location"
@@ -41,7 +41,7 @@ const it = testEffect(
       SessionCompaction.node,
       SessionModelRequest.node,
       PluginHooks.node,
-      llmClient,
+      aiClient,
     ]),
     [
       Bus.node.replace(Bus.configured({ persist: true })),
@@ -139,20 +139,15 @@ const setup = Effect.fnUntraced(function* (options: { endpoint?: boolean } = {})
         void server.stop(true)
       }),
   )
-  const native = OpenAI.configure({ apiKey: "fixture", baseURL: server.url.toString() }).responses("gpt-5.4-mini")
-  const model = SessionRunnerModel.resolved(
-    endpoint
-      ? LanguageModel.update(native, {
-          route: native.route.with({ compact: { endpoint: native.route.compact.endpoint } }),
-        })
-      : native,
-    {
-      capabilities: { tools: true, input: ["text", "image"], output: ["text"] },
-      cost: [],
-      limit: { context: 200_000, output: 32_000 },
-      compaction: { type: "native" },
-    },
-  )
+  // Azure serves OpenAI Responses with the compact endpoint and no in-band trigger.
+  const settings = { apiKey: "fixture", baseURL: server.url.toString() }
+  const native = endpoint ? azure(settings).model("gpt-5.4-mini") : openai(settings).model("gpt-5.4-mini")
+  const model = SessionRunnerModel.resolved(native, {
+    capabilities: { tools: true, input: ["text", "image"], output: ["text"] },
+    cost: [],
+    limit: { context: 200_000, output: 32_000 },
+    compaction: { type: "native" },
+  })
   const sessionID = SessionSchema.ID.create()
   yield* db
     .insert(ProjectTable)
@@ -272,7 +267,7 @@ it.live(
         tools: context.tools,
         ...SessionModelRequest.baseTranscript({ ...context, agent: context.agent.info }),
       })
-      const client = yield* LLMClient.Service
+      const client = yield* AI.Service
       yield* client.generate(prepared.request, prepared.options)
       expect(JSON.stringify(fixture.bodies[1])).toContain("encrypted_1")
       expect(JSON.stringify(fixture.bodies[1])).toContain("Current instructions")
@@ -283,7 +278,7 @@ it.live(
         decode(second)
           .filter((message) => message.role === "user")
           .map((message) => message.content),
-      ).toEqual([[Message.text("First real user request")], [Message.text("Second real user request")]])
+      ).toEqual([[TextPart.make("First real user request")], [TextPart.make("Second real user request")]])
       expect(JSON.stringify(second.native.messages)).not.toContain("encrypted_1")
       expect(yield* fixture.store.get(fixture.sessionID)).toMatchObject({ tokens: { input: 40, output: 8 } })
       // Nothing new since the checkpoint is not compactable, exactly like a fresh local summary.
@@ -333,7 +328,7 @@ it.live("manual and automatic endpoint compaction keep the provider replacement 
     yield* fixture.prompt("Later user")
     expect(yield* fixture.overflow).toEqual({ status: "completed" })
     const replacement = decode(yield* fixture.checkpoint)
-    expect(replacement[0]?.content).toEqual([Message.text("endpoint retained")])
+    expect(replacement[0]?.content).toEqual([TextPart.make("endpoint retained")])
     expect(JSON.stringify(replacement)).not.toContain("Original user")
     expect(fixture.state.calls).toBe(2)
     expect(fixture.headers[0]?.get("x-http-hook")).toBe("compaction")
@@ -402,7 +397,7 @@ it.live("compaction hooks supply the summary instead of provider compaction", ()
 )
 
 test("retained user budget counts attachments and drops whole oldest messages", () => {
-  const model = SessionRunnerModel.resolved(OpenAI.responses("gpt-5.4-mini"), {
+  const model = SessionRunnerModel.resolved(openai().model("gpt-5.4-mini"), {
     capabilities: { tools: true, input: ["text", "image"], output: ["text"] },
     cost: [],
     limit: { context: 200_000, output: 32_000 },

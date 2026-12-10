@@ -94,7 +94,7 @@ const layer = Layer.effect(
   }),
 )
 
-function prefixEnd(prefix: string) {
+export function prefixEnd(prefix: string) {
   const points = Array.from(prefix)
   const index = points.findLastIndex((value) => value.codePointAt(0)! < 0x10ffff)
   if (index < 0) return undefined

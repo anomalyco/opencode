@@ -89,6 +89,7 @@ const memory = () => {
       ),
     pause: (id) => update(id, "paused"),
     resume: (id) => update(id, "active"),
+    runNow: find,
     remove: (id) => find(id).pipe(Effect.map(() => void rows.delete(id))),
     enabled: () => Effect.sync(() => config.enabled),
     tick: Effect.void,
@@ -357,6 +358,12 @@ describe("AutomationTools", () => {
           action: { type: "prompt", prompt: "check", to: { subagent: "helper" } },
           triggerText: "on ci build.changed",
           actionText: `prompt subagent helper: "check"`,
+        },
+        {
+          trigger: { type: "every", every: "1 hour" },
+          action: { type: "prompt", prompt: "check", to: { subagent: "helper", model: "test/subagent#low" } },
+          triggerText: "every 1 hour",
+          actionText: `prompt subagent helper on test/subagent#low: "check"`,
         },
       ] as const
       for (const item of cases) {

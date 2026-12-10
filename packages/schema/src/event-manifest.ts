@@ -6,6 +6,7 @@ import { Artifact } from "./artifact.js"
 import { Command } from "./command.js"
 import { Config } from "./config.js"
 import { Credential } from "./credential.js"
+import { EnvSecret } from "./env-secret.js"
 import { Durable } from "./durable-event-manifest.js"
 import { Event } from "./event.js"
 import { FileSystem } from "./filesystem.js"
@@ -71,6 +72,7 @@ const featureDefinitions = Event.inventory(
   ...WebSearch.Event.Definitions,
   ...Push.Event.Definitions,
   ...Artifact.Event.Definitions,
+  ...EnvSecret.Event.Definitions,
 )
 
 export const ServerDefinitions = Event.inventory(

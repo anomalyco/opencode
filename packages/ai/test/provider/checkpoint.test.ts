@@ -1,14 +1,16 @@
 import { expect } from "bun:test"
 import { Effect, Stream } from "effect"
-import { ai, LLMClient } from "../../src/effect.js"
-import { Azure, OpenAI } from "../../src/providers.js"
+import { AI, ai } from "../../src/effect.js"
+import { Azure } from "../../src/providers/azure.js"
+import { OpenAI } from "../../src/providers/openai.js"
 import { testEffect } from "../lib/effect.js"
 import { dynamicResponse, fixedResponse } from "../lib/http.js"
 import { sseEvents } from "../lib/sse.js"
+import { session, through } from "../lib/websocket.js"
 
 const checkpoint = { type: "compaction", id: "cmp_1", encrypted_content: "opaque" }
 const request = ai.request({
-  model: OpenAI.configure({ apiKey: "fixture" }).responses("fixture"),
+  model: OpenAI.openai({ apiKey: "fixture" }).model("fixture"),
   prompt: "hello",
 })
 const trigger = { mechanism: "trigger" } as const
@@ -72,10 +74,10 @@ testEffect(
       model: request.model,
       system: "Keep the context",
       prompt: "hello",
-      promptCacheKey: "session-key",
+      affinity: "session-key",
       tools: [{ name: "lookup", description: "Lookup", inputSchema: { type: "object", properties: {} } }],
       toolChoice: { type: "tool", name: "lookup" },
-      providerOptions: {
+      native: {
         store: true,
         reasoningEffort: "high",
         reasoningSummary: "auto",
@@ -84,8 +86,8 @@ testEffect(
         maxToolCalls: 1,
         textVerbosity: "low",
       },
-      headers: { "chatgpt-account-id": "fixture-account", "x-beta-features": "remote_compaction_v2" },
       http: {
+        headers: { "chatgpt-account-id": "fixture-account", "x-beta-features": "remote_compaction_v2" },
         query: { trace: "request" },
         body: {
           service_tier: "priority",
@@ -135,9 +137,9 @@ testEffect(
 ).effect("keeps explicit verbosity on a trigger checkpoint for prompt cache reuse", () =>
   ai.compact(
     ai.request({
-      model: OpenAI.configure({ apiKey: "fixture" }).responses("gpt-5.5"),
+      model: OpenAI.openai({ apiKey: "fixture" }).model("gpt-5.5"),
       prompt: "Hello.",
-      providerOptions: { textVerbosity: "low" },
+      native: { textVerbosity: "low" },
       http: { body: { text: { format: { type: "json_object" } } } },
     }),
     trigger,
@@ -158,10 +160,10 @@ testEffect(
 ).effect("keeps the effective body-overlay verbosity and text formatting", () =>
   ai.compact(
     ai.request({
-      model: OpenAI.configure({ apiKey: "fixture" }).responses("gpt-5.5"),
+      model: OpenAI.openai({ apiKey: "fixture" }).model("gpt-5.5"),
       prompt: "Hello.",
       maxTokens: 20_000,
-      providerOptions: { textVerbosity: "low" },
+      native: { textVerbosity: "low" },
       http: { body: { text: { verbosity: "high", format: { type: "json_object" } } } },
     }),
     trigger,
@@ -183,7 +185,7 @@ testEffect(
     const error = yield* ai
       .compact(
         ai.request({
-          model: OpenAI.configure({ apiKey: "fixture" }).responses("gpt-5.5"),
+          model: OpenAI.openai({ apiKey: "fixture" }).model("gpt-5.5"),
           prompt: "Hello.",
           maxTokens: 128,
         }),
@@ -279,9 +281,9 @@ testEffect(dynamicResponse(() => Effect.die("Must reject before sending"))).effe
   "endpoint support does not grant trigger support, including for untyped callers",
   () =>
     Effect.gen(function* () {
-      const client = yield* LLMClient.Service
+      const client = yield* AI.Service
       const unsupported = ai.request({
-        model: Azure.configure({ resourceName: "fixture" }).responses("fixture"),
+        model: Azure.azure({ resourceName: "fixture" }).model("fixture"),
         prompt: "Hello",
       })
       expect(ai.canCompact(unsupported)).toBe(true)
@@ -300,23 +302,24 @@ testEffect(fixedResponse("must not use HTTP")).effect(
   () =>
     Effect.gen(function* () {
       let completed = 0
-      const operation = ai.compact(request, {
-        mechanism: "trigger",
-        webSocket: {
-          execute: () =>
-            Effect.succeed({
-              frames: Stream.make(
-                JSON.stringify({
-                  type: "response.completed",
-                  response: { id: "resp_1", output: [] },
+      const operation = ai.compact(request, { mechanism: "trigger", webSocket: session }).pipe(
+        Effect.provideContext(
+          through({
+            execute: () =>
+              Effect.succeed({
+                frames: Stream.make(
+                  JSON.stringify({
+                    type: "response.completed",
+                    response: { id: "resp_1", output: [] },
+                  }),
+                ),
+                complete: Effect.sync(() => {
+                  completed++
                 }),
-              ),
-              complete: Effect.sync(() => {
-                completed++
               }),
-            }),
-        },
-      })
+          }),
+        ),
+      )
       const error = yield* operation.pipe(Effect.flip)
       expect(error.reason._tag).toBe("InvalidProviderOutput")
       expect(completed).toBe(0)

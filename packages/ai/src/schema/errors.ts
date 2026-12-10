@@ -2,10 +2,15 @@ import { Schema } from "effect"
 import { NonNegativeInt } from "@opencode/schema"
 import { Tool } from "@opencode/schema/tool"
 import { ProviderID, RouteID } from "./ids.js"
-import type { LLMResponse } from "./events.js"
+import { FinishDetails, PartialResponse } from "./finish.js"
 import { awsErrorType, providerCodes } from "../utils/provider-codes.js"
 
-export const ProviderFailureClassification = Schema.Literals(["context-overflow", "payload-too-large"])
+export const ProviderFailureClassification = Schema.Literals([
+  "context-overflow",
+  "payload-too-large",
+  "media-limit",
+  "invalid-reasoning",
+])
 export type ProviderFailureClassification = typeof ProviderFailureClassification.Type
 
 export class HttpContext extends Schema.Class<HttpContext>("AI.HttpContext")({
@@ -117,6 +122,8 @@ export class TransportError extends Schema.TaggedError<TransportError>("AI.Error
   recovery: Schema.optional(
     Schema.Literals(["retry-connect", "retry-full", "rotate-and-retry-full", "fallback-http", "fail"]),
   ),
+  /** Which HTTP limit elapsed, when `code` is `"Timeout"`: response headers, the next body chunk or the whole request. */
+  timeout: Schema.optional(Schema.Literals(["headers", "chunk", "total"])),
 }) {}
 
 export class InvalidProviderOutputError extends Schema.TaggedError<InvalidProviderOutputError>(
@@ -132,11 +139,40 @@ export class UnknownProviderError extends Schema.TaggedError<UnknownProviderErro
   ReasonFields,
 ) {}
 
-/** A caller-supplied deadline elapsed, such as `Generation.await` polling past its `Poll.timeout`. */
+/** A caller-supplied deadline elapsed: `generate` polled a job past its `Poll.timeout`. */
 export class TimeoutError extends Schema.TaggedError<TimeoutError>("AI.Error.Timeout")("Timeout", {
   ...ReasonFields,
   timeoutMs: Schema.optional(NonNegativeInt),
 }) {}
+
+/**
+ * A call that returns only a value got no complete answer: the model finished with anything but `stop`. `ai.text`,
+ * `ai.object` and media calls that must return a complete result fail with it; `finish` says how the model stopped
+ * and `AIError.partial` holds what arrived.
+ */
+export class IncompleteError extends Schema.TaggedError<IncompleteError>("AI.Error.Incomplete")("Incomplete", {
+  ...ReasonFields,
+  finish: FinishDetails,
+}) {}
+
+/** A `schema` answer that couldn't be read: the model didn't call the answer tool (`missing`), or its input doesn't decode (`decode`). */
+export class StructuredOutputError extends Schema.TaggedError<StructuredOutputError>("AI.Error.StructuredOutput")(
+  "StructuredOutput",
+  {
+    ...ReasonFields,
+    problem: Schema.Literals(["missing", "decode"]),
+  },
+) {}
+
+/** `result()` read a queued job that is still running, or was cancelled or expired, so it has no output. */
+export class JobIncompleteError extends Schema.TaggedError<JobIncompleteError>("AI.Error.JobIncomplete")(
+  "JobIncomplete",
+  {
+    ...ReasonFields,
+    state: Schema.Literals(["running", "cancelled", "expired"]),
+    jobId: Schema.String,
+  },
+) {}
 
 export const AIErrorReason = Schema.Union([
   InvalidRequestError,
@@ -150,21 +186,84 @@ export const AIErrorReason = Schema.Union([
   InvalidProviderOutputError,
   UnknownProviderError,
   TimeoutError,
+  IncompleteError,
+  StructuredOutputError,
+  JobIncompleteError,
 ]).pipe(Schema.toTaggedUnion("_tag"))
 export type AIErrorReason = Schema.Schema.Type<typeof AIErrorReason>
 
+/** Fields of a failure the provider reported, in a failed response or a mid-stream error event. */
+interface ProviderReport {
+  /** HTTP status of the failed response; absent for an error reported mid-stream. */
+  readonly status?: number
+  /** The provider's error code from the response body or `x-amzn-errortype`, such as `"model_not_found"`. */
+  readonly code?: string
+}
+
+interface RetryAfter {
+  /** Delay the provider asked for before retrying, from `retry-after` style headers. */
+  readonly retryAfterMs?: number
+}
+
+/**
+ * What went wrong, as plain data. Narrow on `kind` to read the fields that kind of failure carries:
+ *
+ * - `rate-limit`: throttled; send again later. `quota-exceeded`: out of credits or plan limits; waiting rarely helps.
+ * - `context-overflow`: the request is longer than the model's context window. `payload-too-large`: the request
+ *   body is over the provider's size limit. `media-limit`: the request contains more images, PDFs, audio or video
+ *   attachments than the provider allows.
+ * - `invalid-reasoning`: the provider rejected reasoning state sent back to it, such as a thinking signature.
+ * - `invalid-request`: the provider rejected the request as sent, such as an unknown model or a bad parameter.
+ * - `auth`: missing, invalid or unauthorized credentials. `content-filter`: blocked by the provider's content policy.
+ * - `incomplete`: a call that needs a complete answer (`ai.text`, `ai.object`, media) got none; `finish` says how the
+ *   model stopped and `partial` holds what arrived. `structured-output`: a `schema` answer was `missing` or doesn't
+ *   `decode`.
+ * - `provider`: the provider failed: a server error, an overload, a stream that ended early or an unrecognized error.
+ *   Sending again may work.
+ * - `invalid-output`: the provider answered with output that doesn't decode; sending again won't fix it.
+ * - `timeout`: a deadline elapsed; `scope` says which: the HTTP limit for response `headers`, the next body
+ *   `chunk` or the `total` request, or a job's `poll` deadline. `network`: the connection failed.
+ * - `unsupported`: the model's route does not implement the operation; detected before any request.
+ * - `job-incomplete`: `result()` read a queued job that is still `running`, or was `cancelled` or `expired`.
+ */
+export type AIErrorDetails =
+  | ({ readonly kind: "rate-limit" } & ProviderReport & RetryAfter)
+  | ({ readonly kind: "quota-exceeded" } & ProviderReport & RetryAfter)
+  | ({ readonly kind: "context-overflow" } & ProviderReport)
+  | ({ readonly kind: "payload-too-large" } & ProviderReport)
+  | ({ readonly kind: "media-limit" } & ProviderReport)
+  | ({ readonly kind: "invalid-reasoning" } & ProviderReport)
+  | ({ readonly kind: "invalid-request"; readonly parameter?: string } & ProviderReport)
+  | ({ readonly kind: "auth" } & ProviderReport)
+  | ({ readonly kind: "content-filter" } & ProviderReport)
+  | { readonly kind: "incomplete"; readonly finish: FinishDetails; readonly partial: PartialResponse }
+  | { readonly kind: "structured-output"; readonly problem: "missing" | "decode" }
+  | ({ readonly kind: "provider" } & ProviderReport & RetryAfter)
+  | ({ readonly kind: "invalid-output"; readonly route?: string } & ProviderReport)
+  | {
+      readonly kind: "timeout"
+      /** Absent when the transport timed out on its own rather than at one of the executor's limits. */
+      readonly scope?: TimeoutScope
+      readonly timeoutMs?: number
+    }
+  | {
+      readonly kind: "network"
+      /** The system or WebSocket error code, such as `"ECONNRESET"`. */
+      readonly code?: string
+    }
+  | { readonly kind: "unsupported"; readonly operation: string }
+  | ({ readonly kind: "job-incomplete" } & Pick<JobIncompleteError, "state" | "jobId">)
+
+export type AIErrorKind = AIErrorDetails["kind"]
+
+export type TimeoutScope = "headers" | "chunk" | "total" | "poll"
+
 export class AIError extends Schema.TaggedError<AIError>()("AI.Error", {
   reason: AIErrorReason,
+  /** What arrived before the call failed; see `PartialResponse`. */
+  partial: Schema.optional(PartialResponse),
 }) {
   override readonly cause = this.reason
-  /** Output that arrived before `generate` (including its `schema` decode) or a `loop` step failed. Not in the schema, so encoding omits it. */
-  readonly partial?: LLMResponse
-
-  constructor(props: Pick<AIError, "reason" | "partial">) {
-    super({ reason: props.reason })
-    this.partial = props.partial
-  }
-
   override get message(): string {
     return this.reason.message
   }
@@ -203,6 +302,60 @@ export class AIError extends Schema.TaggedError<AIError>()("AI.Error", {
     return undefined
   }
 
+  /** What went wrong, as plain data discriminated by `kind`. Read from `reason`, which keeps every detail. */
+  get details(): AIErrorDetails {
+    const reason = this.reason
+    const report = { status: this.status, code: this.code }
+    switch (reason._tag) {
+      case "RateLimit":
+        return { kind: "rate-limit", ...report, retryAfterMs: this.retryAfterMs }
+      case "QuotaExceeded":
+        return { kind: "quota-exceeded", ...report, retryAfterMs: this.retryAfterMs }
+      case "InvalidRequest":
+        if (reason.classification === "context-overflow") return { kind: "context-overflow", ...report }
+        if (reason.classification === "payload-too-large") return { kind: "payload-too-large", ...report }
+        if (reason.classification === "media-limit") return { kind: "media-limit", ...report }
+        if (reason.classification === "invalid-reasoning") return { kind: "invalid-reasoning", ...report }
+        return { kind: "invalid-request", ...report, parameter: reason.parameter }
+      case "Authentication":
+        return { kind: "auth", ...report }
+      case "ContentPolicy":
+        return { kind: "content-filter", ...report }
+      case "ProviderInternal":
+        return { kind: "provider", ...report, retryAfterMs: this.retryAfterMs }
+      // A stream that ended early may finish when sent again; output that doesn't decode won't.
+      case "InvalidProviderOutput":
+        if (reason.classification === "incomplete-stream") return { kind: "provider", ...report }
+        return { kind: "invalid-output", ...report, route: reason.route }
+      case "UnknownProvider":
+        return { kind: "provider", ...report }
+      case "Timeout":
+        return { kind: "timeout", scope: "poll", timeoutMs: reason.timeoutMs }
+      // The executor reports its request and response deadlines as a transport failure with code `Timeout`.
+      case "Transport":
+        if (reason.code === "Timeout")
+          return reason.timeout === undefined ? { kind: "timeout" } : { kind: "timeout", scope: reason.timeout }
+        return { kind: "network", code: this.code }
+      case "UnsupportedOperation":
+        return { kind: "unsupported", operation: reason.operation }
+      case "Incomplete":
+        return { kind: "incomplete", finish: reason.finish, partial: this.partial ?? { text: "" } }
+      case "StructuredOutput":
+        return { kind: "structured-output", problem: reason.problem }
+      case "JobIncomplete":
+        return { kind: "job-incomplete", state: reason.state, jobId: reason.jobId }
+      default: {
+        const exhaustive: never = reason
+        return exhaustive
+      }
+    }
+  }
+
+  /** Whether the request is longer than the model's context window. */
+  get isContextOverflow(): boolean {
+    return this.reason._tag === "InvalidRequest" && this.reason.classification === "context-overflow"
+  }
+
   /**
    * Whether a failed call may succeed when sent again: rate limits, provider-side failures, transport failures that did
    * not deliver an accepted write, and unrecognized failures. Callers decide which calls are safe to repeat.
@@ -233,6 +386,9 @@ export class AIError extends Schema.TaggedError<AIError>()("AI.Error", {
       case "InvalidRequest":
       case "UnsupportedOperation":
       case "Timeout":
+      case "Incomplete":
+      case "StructuredOutput":
+      case "JobIncomplete":
         return false
       default: {
         const exhaustive: never = this.reason
@@ -242,8 +398,14 @@ export class AIError extends Schema.TaggedError<AIError>()("AI.Error", {
   }
 }
 
+/** Whether `error` is an `AIError` that may succeed when sent again; see `AIError.isRetryable`. */
+export const isRetryable = (error: unknown): boolean => error instanceof AIError && error.isRetryable
+
+/** Whether `error` is an `AIError` for a request longer than the model's context window. */
+export const isContextOverflow = (error: unknown): boolean => error instanceof AIError && error.isContextOverflow
+
 /** Return `error` with `partial` attached, or unchanged when there is no partial output. */
-export const withPartial = (error: AIError, partial: LLMResponse | undefined) =>
+export const withPartial = (error: AIError, partial: PartialResponse | undefined) =>
   partial === undefined ? error : new AIError({ reason: error.reason, partial })
 
 /**

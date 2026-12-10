@@ -16,7 +16,7 @@ export function mountTabStrip(input: { titles: string[]; width: number; dir: "lt
   setState({ titles: input.titles, width: input.width })
   host.dataset.testid = "tab-strip-fixture"
   host.dir = input.dir
-  // Above the story, at a fixed place in the viewport, so pointer positions stay put.
+  // Above the page, at a fixed place in the viewport, so pointer positions stay put.
   host.style.cssText = "position: fixed; top: 200px; left: 20px; z-index: 1000"
   document.body.appendChild(host)
   render(() => {

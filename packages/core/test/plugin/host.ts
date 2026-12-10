@@ -86,6 +86,11 @@ export function host(overrides: Overrides = {}): Plugin.Context {
         list: () => Effect.die("unused experimental.automation.list"),
         delete: () => Effect.die("unused experimental.automation.delete"),
       },
+      push: {
+        hook: () => Effect.die("unused experimental.push.hook"),
+        send: () => Effect.die("unused experimental.push.send"),
+        clear: () => Effect.die("unused experimental.push.clear"),
+      },
     },
     generate: overrides.generate ?? {
       text: () => Effect.die("unused generate.text"),
@@ -200,6 +205,13 @@ export function host(overrides: Overrides = {}): Plugin.Context {
       wait: overrides.session?.wait ?? (() => Effect.die("unused session.wait")),
       context: overrides.session?.context ?? (() => Effect.die("unused session.context")),
       message: overrides.session?.message ?? { get: () => Effect.die("unused session.message.get") },
+      form: overrides.session?.form ?? {
+        list: () => Effect.die("unused session.form.list"),
+        create: () => Effect.die("unused session.form.create"),
+        get: () => Effect.die("unused session.form.get"),
+        reply: () => Effect.die("unused session.form.reply"),
+        cancel: () => Effect.die("unused session.form.cancel"),
+      },
       instructions: overrides.session?.instructions ?? {
         entry: {
           list: () => Effect.die("unused session.instructions.entry.list"),

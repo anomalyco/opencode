@@ -2,7 +2,7 @@ import { describe, expect } from "bun:test"
 import { Effect } from "effect"
 import { ai, LanguageModel, type GenerationOptionsFields } from "../../src/effect.js"
 import { compileRequest } from "../../src/route/client.js"
-import { AmazonBedrock } from "../../src/providers.js"
+import { AmazonBedrock } from "../../src/providers/amazon-bedrock.js"
 import { it } from "../lib/effect.js"
 
 const binding = { prefix_mismatch_behavior: "drop_block" }
@@ -14,7 +14,6 @@ const bedrock = (id: string, settings: Parameters<typeof AmazonBedrock.model>[1]
 const fields = (model: LanguageModel, generation?: GenerationOptionsFields) =>
   compileRequest(
     ai.request({
-      id: "req_1",
       model,
       system: "You are concise.",
       prompt: "Say hello.",
@@ -88,17 +87,17 @@ describe("Bedrock Converse thinking block binding", () => {
     }),
   )
 
-  it.effect("honors the compatibility override in both directions", () =>
+  it.effect("honors the capability override in both directions", () =>
     Effect.gen(function* () {
       const arn = "arn:aws:bedrock:us-east-1:123456789012:application-inference-profile/abc123"
       expect(yield* fields(bedrock(arn))).toBeUndefined()
       expect(
-        yield* fields(LanguageModel.update(bedrock(arn), { compatibility: { supportsThinkingBlockBinding: true } })),
+        yield* fields(LanguageModel.update(bedrock(arn), { capabilities: { reasoning: { blockBinding: true } } })),
       ).toEqual({ thinking: { type: "adaptive", block_binding: binding }, anthropic_beta: beta })
       expect(
         yield* fields(
           LanguageModel.update(bedrock("global.anthropic.claude-fable-5-1"), {
-            compatibility: { supportsThinkingBlockBinding: false },
+            capabilities: { reasoning: { blockBinding: false } },
           }),
         ),
       ).toBeUndefined()

@@ -510,6 +510,17 @@ fn escape_twice_interrupts_a_running_session() {
     setup.wait_for("esc interrupt");
     setup.app.press("escape");
     setup.wait_for("esc again to interrupt");
+    setup.tui.data.set_status(&SessionID("ses_a".into()), opencode_store::SessionStatus::Idle);
+    setup.wait_gone("esc again to interrupt");
+    setup.tui.data.set_status(&SessionID("ses_a".into()), opencode_store::SessionStatus::Running);
+    setup.wait_for("esc interrupt");
+
+    setup.app.press("escape");
+    setup.wait_for("esc again to interrupt");
+    setup.tui.keymap.dispatch("prompt.clear", None);
+    assert!(setup.app.text().contains("esc interrupt"), "{}", setup.app.text());
+    setup.app.press("escape");
+    setup.wait_for("esc again to interrupt");
     assert!(setup.requests("POST", "/interrupt").is_empty());
     setup.app.press("escape");
     setup.wait_request("POST", "/api/session/ses_a/interrupt", 1);
@@ -708,7 +719,6 @@ fn interrupt_undo_harness(
         ("GET", "/api/session/active") => (200, json!({ "data": { "ses_interrupt_undo": { "type": "running" } } })),
         ("GET", p) if p == format!("/api/session/{id}") => (200, json!({ "data": session })),
         ("GET", p) if p == format!("/api/session/{id}/inbox") => (200, json!({ "data": pending })),
-        ("GET", p) if p == format!("/api/session/{id}/permission") => (200, json!({ "data": [] })),
         ("GET", p) if p == format!("/api/session/{id}/message") => (200, json!({ "data": [reply, ask], "cursor": {} })),
         ("POST", p) if p == format!("/api/session/{id}/interrupt") => (200, json!({ "interrupted": interrupted })),
         ("POST", p) if p == format!("/api/experimental/session/{id}/wait") => (204, Value::Null),

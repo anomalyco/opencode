@@ -596,7 +596,7 @@
     }
 
     /* Pulls the glyph toward the reply's text edge. */
-    [data-component="tooltip-v2-trigger"]:first-child {
+    > [data-component="tooltip-v2-trigger"]:first-child {
       margin-inline-start: -2px;
     }
   }
@@ -645,11 +645,6 @@
     flex: none;
   }
 
-  [data-slot="text-part-copy-wrapper"][data-interrupted] {
-    width: 100%;
-    justify-content: flex-end;
-  }
-
   :root[data-motion="reduce"] & [data-slot="text-part-copy-wrapper"] {
     transition: none;
   }
@@ -663,6 +658,10 @@
       }
     }
   }
+}
+
+[data-slot="text-part-time-tooltip-muted"] {
+  color: var(--v2-text-text-faint);
 }
 
 [data-timeline-row="AssistantPart"][data-timeline-spacing="content"] [data-component="text-part"] {
@@ -784,6 +783,74 @@
   padding-top: 8px;
 }
 
+[data-component="mcp-app"] {
+  padding-top: 8px;
+
+  /* In the side panel: the view fills it and stays put while the timeline scrolls. */
+  &[data-fill] {
+    height: 100%;
+    padding-top: 0;
+  }
+}
+
+/* Above the view rather than over it: the pointer is inside the view's frame, so a hover-only action never shows. */
+[data-slot="mcp-app-bar"] {
+  display: flex;
+  justify-content: flex-end;
+  margin-bottom: 4px;
+}
+
+[data-slot="mcp-app-moved"] {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-top: 8px;
+  padding: 6px 6px 6px 10px;
+  border: 0.5px dashed var(--v2-border-border-base);
+  border-radius: 6px;
+  font-size: 13px;
+  line-height: var(--line-height-compact);
+  color: var(--v2-text-text-muted);
+}
+
+[data-slot="mcp-app-moved-label"] {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+[data-slot="mcp-app-status"] {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  min-height: 24px;
+  font-size: 13px;
+  line-height: var(--line-height-compact);
+  color: var(--v2-text-text-muted);
+}
+
+[data-slot="mcp-app-error"] {
+  color: var(--v2-text-text-faint);
+}
+
+[data-slot="mcp-app-frame"] {
+  display: block;
+  box-sizing: border-box;
+  width: 100%;
+  border: none;
+  border-radius: 6px;
+  background: transparent;
+  color-scheme: normal;
+
+  /* A real border: an inset box-shadow does not paint over the frame's content. */
+  &[data-border] {
+    border: 0.5px solid var(--v2-border-border-base);
+  }
+}
+
 [data-slot="tool-result-image"] {
   position: relative;
   display: flex;
@@ -820,6 +887,19 @@
 
   &[data-retry] {
     cursor: pointer;
+  }
+
+  &[data-size="large"] {
+    height: 200px;
+  }
+
+  /* A file the reply names: tall enough to read, and whole rather than cropped. */
+  &[data-size="named"] {
+    height: 280px;
+
+    img {
+      object-fit: contain;
+    }
   }
 
   img {
@@ -1188,6 +1268,11 @@
 
   [data-slot="execute-tool-call"][aria-expanded="true"] [data-slot="execute-tool-call-arrow"] {
     transform: rotate(90deg);
+  }
+
+  [data-slot="execute-tool-call"][data-status="interrupted"] [data-slot="execute-tool-call-name"],
+  [data-slot="execute-tool-call"][data-status="interrupted"] [data-slot="execute-tool-call-args"] {
+    color: var(--v2-text-text-faint);
   }
 
   [data-slot="execute-tool-call"][data-status="error"] [data-slot="execute-tool-call-marker"],
@@ -1666,6 +1751,14 @@
     align-items: center;
   }
 
+  /* The resource list scrolls within 240px, or less when the header and footer leave less room, so every resource can be reviewed. */
+  [data-slot="permission-row"][data-variant="patterns"] {
+    grid-template-rows: minmax(0, 1fr);
+    align-items: stretch;
+    flex: 0 1 auto;
+    min-height: 0;
+  }
+
   [data-slot="permission-icon"] {
     display: inline-flex;
     align-items: center;
@@ -1738,12 +1831,24 @@
     padding: 1px 0 8px;
     flex: 1;
     min-height: 0;
+    max-height: 240px;
     overflow-y: auto;
-    scrollbar-width: none;
-    -ms-overflow-style: none;
 
-    &::-webkit-scrollbar {
-      display: none;
+    /* The user approves every command in this list, so its thumb stays visible without hover to show when more are
+       below. Hover and drag still darken it, as in the shared scrollbar. */
+    @media (hover: hover) and (pointer: fine) {
+      &::-webkit-scrollbar-thumb {
+        background-color: var(--v2-border-border-muted);
+      }
+
+      &::-webkit-scrollbar-thumb:hover,
+      &::-webkit-scrollbar-thumb:active {
+        background-color: var(--v2-border-border-strong);
+      }
+
+      @supports not selector(::-webkit-scrollbar) {
+        scrollbar-color: var(--v2-border-border-muted) transparent;
+      }
     }
 
     code {
@@ -2153,11 +2258,6 @@
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
-  }
-
-  [data-slot="user-message-quote-reference-detail"] {
-    flex: none;
-    color: var(--v2-text-text-faint);
   }
 }
 

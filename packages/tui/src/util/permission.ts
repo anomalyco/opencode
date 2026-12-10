@@ -128,6 +128,14 @@ export function permissionPresentation(
     }
   }
 
+  if (action === "artifact_publish") {
+    return {
+      icon: "↑",
+      title: `Publish "${text(metadata.title)}" to ${text(metadata.destination)} (${text(metadata.visibility)})`,
+      lines: [],
+    }
+  }
+
   if (action === "doom_loop") {
     return {
       icon: "⟳",

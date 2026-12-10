@@ -19,7 +19,13 @@ export const {
   context: ClientContext,
 } = createSimpleContext({
   name: "Client",
-  init: (props: { api: OpenCodeClient; url?: string; headers?: Record<string, string>; service?: ManagedService }) => {
+  init: (props: {
+    api: OpenCodeClient
+    url?: string
+    headers?: Record<string, string>
+    service?: ManagedService
+    reconnectDelay?: number
+  }) => {
     const log = useLog({ component: "client" })
     const service = props.service
     const events = createGlobalEmitter<ClientEventMap>()
@@ -30,6 +36,7 @@ export const {
     const media = createMediaCache(() => api)
 
     const connection = createClientConnection(api, {
+      reconnectDelay: props.reconnectDelay,
       reconnect: service
         ? async (signal) => {
             const next = await service.reconnect(signal)
