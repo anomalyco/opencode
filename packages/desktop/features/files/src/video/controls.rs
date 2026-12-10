@@ -1,11 +1,10 @@
 //! Stage layout and Chromium-style playback controls for a video open in the Files panel.
 
 use opencode_ui::palette::{Pal, kit};
-use opencode_ui::style::{UI, UI_MED};
 use opencode_ui::widgets::button as ui_button;
 use rune::{
-    Align, Anim, Color, Curve, Easing, El, Family, Icon, Key, Shadow, SurfaceFit, TextStyle, Tx,
-    col, el, icon, row, text,
+    Anim, Color, Curve, Easing, El, Family, Icon, Key, Shadow, SurfaceFit, TextStyle, Tx, el, icon,
+    row, text,
 };
 use rune_kit::ButtonVariant;
 use rune_theme_opencode::icons as ic;
@@ -32,76 +31,30 @@ const TIME: TextStyle = TextStyle::new(14.0, 400.0)
 /// Fallback stage when the native player cannot decode `path` (for example WebM/Ogg on macOS
 /// AVFoundation, missing HEVC codec on Windows, or platforms without a native video backend).
 fn failed_stage<H: FilesHost + 'static>(s: &H, p: &Pal, session_id: &str, path: &str) -> El {
-    let outside = crate::data::is_outside(path);
-    let can_browser = !outside && super::is_open_web_video(path) && s.can_preview_in_browser(session_id);
-    let can_reveal = !crate::data::is_virtual(path)
-        && if outside { s.can_reveal_outside() } else { s.can_open_in() };
-    let mut actions = Vec::new();
-    if can_browser {
+    let can_browser = !crate::data::is_outside(path)
+        && super::is_open_web_video(path)
+        && s.can_preview_in_browser(session_id);
+    let primary = can_browser.then(|| {
         let (sid, at) = (session_id.to_owned(), path.to_owned());
-        actions.push(
-            ui_button(opencode_i18n::t!("plugin.file.view.openInBrowser"), ButtonVariant::Neutral)
-                .build(&kit(p))
-                .key("artifact-video-open-browser")
-                .on_press(move |h: &mut H, tx: &mut Tx| {
-                    tx.instant();
-                    h.open_workspace_preview(&sid, &at, tx);
-                }),
-        );
-    }
-    if can_reveal {
-        let at = path.to_owned();
-        let label = opencode_i18n::t!("plugin.file.view.reveal", app = s.open_in_finder_label());
-        let variant = if actions.is_empty() { ButtonVariant::Neutral } else { ButtonVariant::Ghost };
-        actions.push(
-            ui_button(label, variant)
-                .build(&kit(p))
-                .key("artifact-video-reveal")
-                .on_press(move |h: &mut H, tx: &mut Tx| {
-                    tx.instant();
-                    if opencode_kit::path::is_absolute(&at) {
-                        crate::links::reveal_outside_file(h, &at);
-                    } else {
-                        h.open_in_reveal(&at);
-                    }
-                }),
-        );
-    }
-    let mut card = col()
-        .key("artifact-video-unsupported")
-        .max_w(360.0)
-        .gap(8.0)
-        .items_center()
-        .child(icon(&ic::OUTLINE_HEXAGONAL_WARNING, 20.0).color(p.muted))
-        .child(
-            text(opencode_i18n::t!("rune.files.video.unsupported"))
-                .font(UI_MED)
-                .color(p.text)
-                .align(Align::Center)
-                .wrap(),
-        )
-        .child(
-            text(opencode_i18n::t!("rune.files.video.unsupportedHint"))
-                .font(UI)
-                .color(p.muted)
-                .align(Align::Center)
-                .wrap(),
-        );
-    if !actions.is_empty() {
-        let mut bar = row().mt(8.0).gap(8.0).center_y();
-        for btn in actions {
-            bar = bar.child(btn);
-        }
-        card = card.child(bar);
-    }
-    el().key("artifact-stage")
-        .grow(1.0)
-        .min_h(0.0)
-        .w_full()
-        .fill(p.layer1)
-        .padding(24.0)
-        .center()
-        .child(card)
+        ui_button(opencode_i18n::t!("plugin.file.view.openInBrowser"), ButtonVariant::Neutral)
+            .build(&kit(p))
+            .key("artifact-video-open-browser")
+            .on_press(move |h: &mut H, tx: &mut Tx| {
+                tx.instant();
+                h.open_workspace_preview(&sid, &at, tx);
+            })
+    });
+    crate::pdf::unavailable_media_stage(
+        s,
+        p,
+        path,
+        "artifact-stage",
+        "artifact-video-unsupported",
+        "artifact-video-reveal",
+        opencode_i18n::t!("rune.files.video.unsupported"),
+        opencode_i18n::t!("rune.files.video.unsupportedHint"),
+        primary,
+    )
 }
 
 /// The stage for `v`, filling the panel under the toolbar.

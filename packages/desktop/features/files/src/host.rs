@@ -380,10 +380,6 @@ pub trait FilesHost: opencode_kernel::AppEnv + opencode_kernel::AppFeedback {
         let _ = (sid, href);
         false
     }
-    /// Opens a URL in a new embedded browser tab for session `sid`.
-    fn open_page_tab(&mut self, sid: &str, url: &str) {
-        let _ = (sid, url);
-    }
 
     /// Ensures session `sid`'s review diff metadata is loaded (called when opening a file link).
     fn ensure_session_review(&mut self, sid: &str) {

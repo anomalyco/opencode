@@ -15,7 +15,7 @@ use sha2::{Digest as _, Sha256};
 
 use super::feed;
 #[cfg(any(target_os = "macos", target_os = "windows"))]
-use super::protocol::Patch;
+use super::protocol::{ArchiveFormat, Patch};
 use super::protocol::{self, Decision, Target};
 
 /// The facts a check needs.
@@ -37,6 +37,14 @@ pub struct Found {
     pub version: String,
     pub target: Target,
     pub fallback: Option<Target>,
+}
+
+impl Found {
+    /// Whether `sha256` matches either the primary target or its fallback archive.
+    #[cfg(any(target_os = "macos", target_os = "windows"))]
+    pub fn matches_sha256(&self, sha256: &str) -> bool {
+        self.target.sha256 == sha256 || self.fallback.as_ref().is_some_and(|fb| fb.sha256 == sha256)
+    }
 }
 
 pub struct Engine {
@@ -185,11 +193,7 @@ impl Engine {
     /// Downloads `target` to `archive`, checking its size and SHA-256 against the manifest's;
     /// `progress` hears the bytes so far and the total.
     pub fn download_target(&self, target: &Target, archive: &Path, progress: &dyn Fn(u64, u64)) -> Result<(), String> {
-        let result = self.fetch_blob(&target.url, target.size, &target.sha256, "archive", archive, progress);
-        if result.is_err() {
-            std::fs::remove_file(archive).ok();
-        }
-        result
+        self.fetch_blob(&target.url, target.size, &target.sha256, "archive", archive, progress)
     }
 
     /// Downloads the last check's primary archive to `archive`, checking its size and SHA-256
@@ -210,14 +214,93 @@ impl Engine {
     /// Downloads a binary delta patch to `dest`, checking its exact byte length and SHA-256.
     #[cfg(any(target_os = "macos", target_os = "windows"))]
     pub fn download_patch(&self, patch: &Patch, dest: &Path, progress: &dyn Fn(u64, u64)) -> Result<(), String> {
-        let result = self.fetch_blob(&patch.url, patch.size, &patch.sha256, "delta patch", dest, progress);
+        self.fetch_blob(&patch.url, patch.size, &patch.sha256, "delta patch", dest, progress)
+    }
+
+    /// Direct download URL for `target_slug` on this engine's feed and channel.
+    pub fn artifact_url(&self, target_slug: &str) -> String {
+        format!("{}/{}/{}/{}/{target_slug}", self.facts.service.trim_end_matches('/'), protocol::APP_NAME, protocol::ARTIFACT_NAME, self.facts.channel)
+    }
+
+    /// Validates an external update URL and records it for the harness; `Ok(None)` if recorded.
+    pub fn preflight_external_url(raw: &str) -> Result<Option<&str>, String> {
+        let url = raw.trim();
+        if !feed::allowed_update_url(url) || !browser_policy::is_safe_os_external_url(url) {
+            return Err("Refusing unsafe update URL".into());
+        }
+        Ok((!harness_log::record("openExternal", &[("url", url)])).then_some(url))
+    }
+
+    /// Stages `found`: matching `ocpatch-v1` delta -> primary full archive -> legacy `.zip` fallback.
+    #[cfg(any(target_os = "macos", target_os = "windows"))]
+    pub fn stage_found<T>(&self, found: &Found, stage_one: impl Fn(&Target, Option<&Patch>) -> Result<T, String>) -> Result<T, String> {
+        let primary = match self.matching_patch(&found.target) {
+            Some(patch) => stage_one(&found.target, Some(&patch)).or_else(|why| {
+                eprintln!("updater: delta patch failed ({why}); falling back to full archive");
+                stage_one(&found.target, None)
+            }),
+            None => stage_one(&found.target, None),
+        };
+        match primary {
+            Ok(staged) => Ok(staged),
+            Err(primary_err) if found.target.format == ArchiveFormat::TarZst => {
+                let Some(fallback) = found.fallback.as_ref().filter(|fb| fb.format == ArchiveFormat::Zip) else {
+                    return Err(primary_err);
+                };
+                eprintln!("updater: tar.zst staging failed ({primary_err}); retrying with legacy zip fallback");
+                stage_one(fallback, None)
+            }
+            Err(err) => Err(err),
+        }
+    }
+
+    /// Downloads `patch` into `dirs.0`, reconstructs `target` from `source_dir` into `dirs.1`,
+    /// verifies `dirs.1`, and logs delta statistics.
+    #[cfg(any(target_os = "macos", target_os = "windows"))]
+    #[allow(clippy::too_many_arguments)]
+    pub fn download_and_apply_delta(
+        &self, version: &str, patch: &Patch, target: &Target, source_dir: &Path, dirs: (&Path, &Path),
+        progress: &dyn Fn(u64, u64), verify: impl FnOnce(&Path) -> Result<(), String>,
+    ) -> Result<(), String> {
+        let patch_path = dirs.0.join("update.ocpatch");
+        self.download_patch(patch, &patch_path, progress)?;
+        let stats = update_delta::apply_patch(source_dir, &patch_path, dirs.1, Some(&patch.from_sha256), Some(&target.sha256))?;
+        std::fs::remove_file(&patch_path).ok();
+        verify(dirs.1)?;
+        eprintln!(
+            "updater: applied delta for {version} ({} bytes vs {} full; {} copied, {} patched, {} replaced)",
+            patch.size, target.size, stats.copied_files, stats.patched_files, stats.replaced_files
+        );
+        Ok(())
+    }
+
+    /// Downloads `target` into `dirs.0`, unpacks into `dirs.1`, and removes the archive file.
+    #[cfg(any(target_os = "macos", target_os = "windows"))]
+    pub fn download_and_unpack_archive(
+        &self, version: &str, target: &Target, dirs: (&Path, &Path), symlinks: bool,
+        progress: &dyn Fn(u64, u64), unpack_zip: impl FnOnce(&Path, &Path) -> Result<(), String>,
+    ) -> Result<(), String> {
+        let ext = match target.format { ArchiveFormat::TarZst => "tar.zst", ArchiveFormat::Zip => "zip" };
+        let archive = dirs.0.join(format!("update.{ext}"));
+        self.download_target(target, &archive, progress)?;
+        eprintln!("updater: downloaded {version} ({} bytes, SHA-256 {} matches)", target.size, target.sha256);
+        match target.format {
+            ArchiveFormat::TarZst => { tar_zst::unpack_file(&archive, dirs.1, tar_zst::Policy { symlinks, ..Default::default() })?; }
+            ArchiveFormat::Zip => unpack_zip(&archive, dirs.1)?,
+        }
+        std::fs::remove_file(&archive).ok();
+        Ok(())
+    }
+
+    fn fetch_blob(&self, url: &str, expected_size: u64, expected_sha256: &str, label: &str, dest: &Path, progress: &dyn Fn(u64, u64)) -> Result<(), String> {
+        let result = self.fetch_blob_inner(url, expected_size, expected_sha256, label, dest, progress);
         if result.is_err() {
             std::fs::remove_file(dest).ok();
         }
         result
     }
 
-    fn fetch_blob(&self, url: &str, expected_size: u64, expected_sha256: &str, label: &str, dest: &Path, progress: &dyn Fn(u64, u64)) -> Result<(), String> {
+    fn fetch_blob_inner(&self, url: &str, expected_size: u64, expected_sha256: &str, label: &str, dest: &Path, progress: &dyn Fn(u64, u64)) -> Result<(), String> {
         if !feed::allowed_update_url(url) {
             return Err("refusing insecure download URL".into());
         }
@@ -284,6 +367,18 @@ pub fn read_installed_sha(running_version: &str) -> Option<String> {
     let raw = opencode_platform::storage::read_json(NAMESPACE, "rune.installedRelease")?;
     let (ver, sha) = raw.as_str()?.split_once(' ')?;
     (ver == running_version && sha.len() == 64).then(|| sha.to_owned())
+}
+
+/// Probes whether `dir` accepts file creation and deletion by this process.
+#[cfg(any(target_os = "macos", target_os = "windows"))]
+pub fn probe_writable_dir(dir: &Path) -> std::io::Result<()> {
+    let probe = dir.join(format!(".opencode-rune-update-probe-{}", std::process::id()));
+    std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&probe)
+        .map(drop)
+        .and_then(|()| std::fs::remove_file(&probe))
 }
 
 /// Records the verified archive only after its bundle has reached the install path.

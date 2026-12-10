@@ -42,10 +42,10 @@ use std::process::{Command, Stdio};
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicU64, Ordering};
 
-use super::engine::{Engine, Facts};
+use super::engine::{self, Engine, Facts};
 use super::feed;
 use super::platform::Platform;
-use super::protocol::{ArchiveFormat, Target};
+use super::protocol::Target;
 
 pub const EXE: &str = "opencode-desktop.exe";
 
@@ -183,19 +183,17 @@ impl Platform for Windows {
         let Some(version) = self.engine.check()? else { return Ok(None) };
         // Never overwrite an install that isn't the setup's, or one this user can't replace.
         if !self.owned || check_replaceable(&self.root).is_err() {
-            return Ok(Some(super::machine::Target::External { version, url: self.download_url() }));
+            let url = self.engine.artifact_url(&format!("{}-setup", feed::target_name()));
+            return Ok(Some(super::machine::Target::External { version, url }));
         }
         Ok(Some(super::machine::Target::Restart(version)))
     }
 
     fn stage(&self, progress: &dyn Fn(u64, u64)) -> Result<(), String> {
         let found = self.engine.found().ok_or_else(|| "No update to download".to_owned())?;
-        let matched_staged = receipt::staged_dir_if_matches(&self.root, &found.version, &found.target.sha256)
-            .map(|dir| (found.target.sha256.clone(), dir))
-            .or_else(|| {
-                let fb = found.fallback.as_ref()?;
-                receipt::staged_dir_if_matches(&self.root, &found.version, &fb.sha256).map(|dir| (fb.sha256.clone(), dir))
-            });
+        let matched_staged = std::iter::once(&found.target)
+            .chain(found.fallback.as_ref())
+            .find_map(|t| receipt::staged_dir_if_matches(&self.root, &found.version, &t.sha256).map(|dir| (t.sha256.clone(), dir)));
         if let Some((sha256, staged_dir)) = matched_staged {
             self.verify_quick(&staged_dir)?;
             first_start(&staged_dir.join(EXE));
@@ -204,24 +202,28 @@ impl Platform for Windows {
         }
         if let Ok(staged) = self.staged.lock()
             && let Some(st) = staged.as_ref()
-            && (st.sha256 == found.target.sha256
-                || found.fallback.as_ref().is_some_and(|fb| st.sha256 == fb.sha256))
+            && found.matches_sha256(&st.sha256)
             && st.dir.join(EXE).is_file()
         {
             return Ok(());
         }
         check_replaceable(&self.root)?;
-        let staged = match self.stage_target(&found.version, &found.target, progress) {
-            Ok(staged) => staged,
-            Err(primary_err) if found.target.format == ArchiveFormat::TarZst => {
-                let Some(fallback) = found.fallback.as_ref().filter(|fb| fb.format == ArchiveFormat::Zip) else {
-                    return Err(primary_err);
-                };
-                log(&format!("updater: tar.zst staging failed ({primary_err}); retrying with legacy zip fallback"));
-                self.stage_target_archive(&found.version, fallback, progress)?
-            }
-            Err(err) => return Err(err),
-        };
+        let staged = self.engine.stage_found(&found, |target, patch| {
+            self.stage_in_dir(&found.version, target, |download, unpack| {
+                if let Some(patch) = patch {
+                    self.engine.download_and_apply_delta(&found.version, patch, target, &self.root, (download, unpack), progress, |app| {
+                        self.verify(app)?;
+                        self.verify_reconstructed_version(app, &found.version)
+                    })?;
+                    Ok(unpack.to_path_buf())
+                } else {
+                    self.engine.download_and_unpack_archive(&found.version, target, (download, unpack), false, progress, unpack_zip)?;
+                    let app = locate(unpack)?;
+                    self.verify(&app)?;
+                    Ok(app)
+                }
+            })
+        })?;
         log(&format!("updater: {} staged in {}", staged.version, staged.dir.display()));
         if let Ok(mut slot) = self.staged.lock() {
             *slot = Some(staged);
@@ -254,15 +256,10 @@ impl Platform for Windows {
     }
 
     fn external_install(&self, url: &str) -> Result<(), String> {
-        let url = url.trim();
-        if !feed::allowed_update_url(url) || !browser_policy::is_safe_os_external_url(url) {
-            return Err("Refusing unsafe update URL".into());
-        }
-        if harness_log::record("openExternal", &[("url", url)]) {
+        let Some(url) = Engine::preflight_external_url(url)? else {
             return Ok(());
-        }
-        let system = std::env::var_os("SystemRoot").map_or_else(|| PathBuf::from(r"C:\Windows"), PathBuf::from);
-        match Command::new(system.join("System32").join("rundll32.exe")).arg("url.dll,FileProtocolHandler").arg(url).creation_flags(CREATE_NO_WINDOW).status() {
+        };
+        match Command::new(system32("rundll32.exe")).arg("url.dll,FileProtocolHandler").arg(url).creation_flags(CREATE_NO_WINDOW).status() {
             Ok(s) if s.success() => Ok(()),
             Ok(s) => Err(format!("Could not open the download ({s})")),
             Err(e) => Err(format!("Could not open the download: {e}")),
@@ -271,25 +268,18 @@ impl Platform for Windows {
 }
 
 impl Windows {
-    fn stage_target(&self, version: &str, target: &Target, progress: &dyn Fn(u64, u64)) -> Result<Staged, String> {
-        if let Some(res) = self.stage_target_patch(version, target, progress) {
-            match res {
-                Ok(staged) => return Ok(staged),
-                Err(why) => log(&format!("updater: delta patch failed ({why}); falling back to full archive")),
-            }
-        }
-        self.stage_target_archive(version, target, progress)
-    }
-
-    /// Attempts to stage `target` by downloading and applying an `ocpatch-v1` binary delta
-    /// directly from the running install directory into a fresh staging directory, followed by
-    /// full Authenticode and reconstructed-version verification.
-    fn stage_target_patch(&self, version: &str, target: &Target, progress: &dyn Fn(u64, u64)) -> Option<Result<Staged, String>> {
-        let patch = self.engine.matching_patch(target)?;
+    /// Allocates isolated download and sibling same-volume staging directories, runs
+    /// `build(download, unpack)` to produce the verified install folder, atomically renames it to a
+    /// PID-tagged `ready-*` sibling, writes the stage receipt, flushes, warms via `first_start`,
+    /// and cleans up temporary directories.
+    fn stage_in_dir(
+        &self,
+        version: &str,
+        target: &Target,
+        build: impl FnOnce(&Path, &Path) -> Result<PathBuf, String>,
+    ) -> Result<Staged, String> {
         let updates = &self.engine.facts.updates;
-        if let Err(e) = std::fs::create_dir_all(updates) {
-            return Some(Err(format!("could not create update dir: {e}")));
-        }
+        std::fs::create_dir_all(updates).map_err(|e| format!("could not create update dir: {e}"))?;
         let pid = std::process::id();
         let seq = SEQ.fetch_add(1, Ordering::Relaxed);
         let download = updates.join(format!("download-{pid}-{seq}"));
@@ -297,21 +287,15 @@ impl Windows {
         let result: Result<Staged, String> = (|| {
             std::fs::create_dir_all(&download).map_err(|e| format!("could not create download dir: {e}"))?;
             std::fs::create_dir_all(&unpack).map_err(|e| format!("could not create unpack dir: {e}"))?;
-            let patch_path = download.join("update.ocpatch");
-            self.engine.download_patch(&patch, &patch_path, progress)?;
-            let stats = update_delta::apply_patch(&self.root, &patch_path, &unpack, Some(&patch.from_sha256), Some(&target.sha256))?;
-            std::fs::remove_file(&patch_path).ok();
-            self.verify(&unpack)?;
-            self.verify_reconstructed_version(&unpack, version)?;
-            log(&format!(
-                "updater: applied delta for {version} ({} bytes vs {} full; {} copied, {} patched, {} replaced)",
-                patch.size, target.size, stats.copied_files, stats.patched_files, stats.replaced_files
-            ));
+            let app = build(&download, &unpack)?;
+            // Always stage into a PID-tagged sibling directory so another profile sharing this
+            // install root sees our live PID in `sweep()` and never retires our active stage, and
+            // an obstructed legacy `.ready-<sha256>` (locked file or reparse point) is never touched.
             let dest = beside(&self.root, &format!("ready-{}-{pid}-{seq}", target.sha256));
             if std::fs::symlink_metadata(&dest).is_ok() {
                 return Err(format!("could not stage the update: stage path {} already exists", dest.display()));
             }
-            std::fs::rename(&unpack, &dest).map_err(|e| format!("could not stage the update: {e}"))?;
+            std::fs::rename(&app, &dest).map_err(|e| format!("could not stage the update: {e}"))?;
             receipt::stage(&dest, version, &target.sha256)?;
             flush(&dest);
             first_start(&dest.join(EXE));
@@ -319,7 +303,7 @@ impl Windows {
         })();
         std::fs::remove_dir_all(&download).ok();
         std::fs::remove_dir_all(&unpack).ok();
-        Some(result)
+        result
     }
 
     /// Confirms the reconstructed binary reports the expected release version (and channel on
@@ -365,52 +349,6 @@ impl Windows {
                 Err(e) => return Err(format!("failed waiting on reconstructed {EXE} --version: {e}")),
             }
         }
-    }
-
-    fn stage_target_archive(&self, version: &str, target: &Target, progress: &dyn Fn(u64, u64)) -> Result<Staged, String> {
-        let updates = &self.engine.facts.updates;
-        std::fs::create_dir_all(updates).map_err(|e| format!("could not create update dir: {e}"))?;
-        let seq = SEQ.fetch_add(1, Ordering::Relaxed);
-        let download = updates.join(format!("download-{}-{seq}", std::process::id()));
-        let unpack = beside(&self.root, &format!("staging-{}-{seq}", std::process::id()));
-        let result: Result<Staged, String> = (|| {
-            std::fs::create_dir_all(&download).map_err(|e| format!("could not create download dir: {e}"))?;
-            let ext = match target.format {
-                ArchiveFormat::TarZst => "tar.zst",
-                ArchiveFormat::Zip => "zip",
-            };
-            let archive = download.join(format!("update.{ext}"));
-            self.engine.download_target(target, &archive, progress)?;
-            log(&format!("updater: downloaded {version} ({} bytes, SHA-256 {} matches)", target.size, target.sha256));
-            std::fs::create_dir_all(&unpack).map_err(|e| format!("could not create unpack dir: {e}"))?;
-            match target.format {
-                ArchiveFormat::TarZst => tar_zst::unpack_file(&archive, &unpack, tar_zst::Policy { symlinks: false, ..Default::default() })?,
-                ArchiveFormat::Zip => unpack_zip(&archive, &unpack)?,
-            }
-            let app = locate(&unpack)?;
-            self.verify(&app)?;
-            // Always stage into a PID-tagged sibling directory so another profile sharing this
-            // install root sees our live PID in `sweep()` and never retires our active stage, and
-            // an obstructed legacy `.ready-<sha256>` (locked file or reparse point) is never touched.
-            let dest = beside(&self.root, &format!("ready-{}-{}-{seq}", target.sha256, std::process::id()));
-            if std::fs::symlink_metadata(&dest).is_ok() {
-                return Err(format!("could not stage the update: stage path {} already exists", dest.display()));
-            }
-            std::fs::rename(&app, &dest).map_err(|e| format!("could not stage the update: {e}"))?;
-            receipt::stage(&dest, version, &target.sha256)?;
-            flush(&dest);
-            first_start(&dest.join(EXE));
-            Ok(Staged { version: version.to_owned(), sha256: target.sha256.clone(), dir: dest })
-        })();
-        std::fs::remove_dir_all(&download).ok();
-        std::fs::remove_dir_all(&unpack).ok();
-        result
-    }
-
-    /// The channel's setup for this PC (`…/opencode/desktop-rune/dev/windows-x64-setup`).
-    fn download_url(&self) -> String {
-        let facts = &self.engine.facts;
-        format!("{}/{}/{}/{}/{}-setup", facts.service.trim_end_matches('/'), super::protocol::APP_NAME, super::protocol::ARTIFACT_NAME, facts.channel, feed::target_name())
     }
 
     /// Every program and library in `app` must be signed by the release's publisher (or, from a
@@ -569,21 +507,27 @@ fn first_start(exe: &Path) {
         Err(e) => log(&format!("updater: the staged {EXE} could not be run ahead: {e}")),
     }
 }
+
+fn system32(exe: &str) -> PathBuf {
+    std::env::var_os("SystemRoot").map_or_else(|| PathBuf::from(r"C:\Windows"), PathBuf::from).join("System32").join(exe)
+}
+
+fn dir_name(path: &Path) -> String {
+    path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default()
+}
+
+fn parse_pid_prefix(rest: &str) -> Option<u32> {
+    rest.split_once('-')?.0.parse().ok()
+}
+
 /// `<root's parent>\.<root's name>.<what>`: beside the install, on its volume.
 pub fn beside(root: &Path, what: &str) -> PathBuf {
-    let name = root.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-    root.parent().unwrap_or(root).join(format!(".{name}.{what}"))
+    root.parent().unwrap_or(root).join(format!(".{}.{what}", dir_name(root)))
 }
 
 fn check_replaceable(root: &Path) -> Result<(), String> {
     let parent = root.parent().ok_or_else(|| "The install folder has no parent folder.".to_owned())?;
-    let probe = parent.join(format!(".opencode-rune-update-probe-{}", std::process::id()));
-    std::fs::OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .open(&probe)
-        .map(drop)
-        .and_then(|()| std::fs::remove_file(&probe))
+    engine::probe_writable_dir(parent)
         .map_err(|_| format!("{} is not writable, so OpenCode can't update itself there.", parent.display()))
 }
 
@@ -592,9 +536,8 @@ fn check_replaceable(root: &Path) -> Result<(), String> {
 /// `测试`) arrives as `??` and the update fails: so no path goes in an argument. The archive
 /// comes on standard input and the target is the working directory.
 fn unpack_zip(zip: &Path, into: &Path) -> Result<(), String> {
-    let system = std::env::var_os("SystemRoot").map_or_else(|| PathBuf::from(r"C:\Windows"), PathBuf::from);
     let archive = std::fs::File::open(zip).map_err(|e| format!("could not open update archive: {e}"))?;
-    let out = Command::new(system.join("System32").join("tar.exe"))
+    let out = Command::new(system32("tar.exe"))
         .args(["-xf", "-"])
         .current_dir(into)
         .stdin(archive)
@@ -640,9 +583,7 @@ fn sweep(root: &Path, updates: &Path) {
     if let Ok(entries) = std::fs::read_dir(updates) {
         for e in entries.flatten() {
             let n = e.file_name().to_string_lossy().into_owned();
-            if let Some(pid) = n.strip_prefix("download-").and_then(|s| s.split_once('-')).and_then(|(p, _)| p.parse::<u32>().ok())
-                && bundle::process_gone(pid)
-            {
+            if n.strip_prefix("download-").and_then(parse_pid_prefix).is_some_and(bundle::process_gone) {
                 std::fs::remove_dir_all(e.path()).ok();
             } else if let Some(rest) = n.strip_prefix("opencode-update-helper-") {
                 // A helper's copy can't be removed while it runs. A hard-linked helper can (its
@@ -656,30 +597,23 @@ fn sweep(root: &Path, updates: &Path) {
         }
     }
     let root_intact = root.join(EXE).is_file();
-    let name = root.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+    let name = dir_name(root);
     let keep_ready = receipt::staged()
         .and_then(|st| st.staged_path(root).file_name().map(|n| n.to_string_lossy().into_owned()));
     if let Some(parent) = root.parent()
         && let Ok(entries) = std::fs::read_dir(parent)
     {
-        let old_prefix = format!(".{name}.old-");
-        let staging_prefix = format!(".{name}.staging-");
-        let ready_prefix = format!(".{name}.ready-");
+        let (old_prefix, staging_prefix, ready_prefix) = (format!(".{name}.old-"), format!(".{name}.staging-"), format!(".{name}.ready-"));
         let entries: Vec<(String, PathBuf)> = entries.flatten().map(|e| (e.file_name().to_string_lossy().into_owned(), e.path())).collect();
         let swap_in_progress = entries
             .iter()
             .any(|(n, _)| n.strip_prefix(&old_prefix).and_then(|pid| pid.parse::<u32>().ok()).is_some_and(|pid| !bundle::process_gone(pid)));
         for (n, path) in &entries {
-            if root_intact
-                && let Some(pid) = n.strip_prefix(&old_prefix).and_then(|pid| pid.parse::<u32>().ok())
-                && bundle::process_gone(pid)
+            if root_intact && n.strip_prefix(&old_prefix).and_then(|p| p.parse::<u32>().ok()).is_some_and(bundle::process_gone)
+                || n.strip_prefix(&staging_prefix).and_then(parse_pid_prefix).is_some_and(bundle::process_gone)
             {
                 // A locked image does not protect the assets beside it. Never remove even one
                 // entry on a refusal; another launch tries again. Stages belong to their helper.
-                bundle::retire(path).ok();
-            } else if let Some(pid) = n.strip_prefix(&staging_prefix).and_then(|s| s.split_once('-')).and_then(|(p, _)| p.parse::<u32>().ok())
-                && bundle::process_gone(pid)
-            {
                 bundle::retire(path).ok();
             } else if root_intact
                 && !swap_in_progress
@@ -690,10 +624,7 @@ fn sweep(root: &Path, updates: &Path) {
                 // Reclaim orphaned `.ready-*` folders from skipped releases (matching official
                 // `installer.nsh:152-215` `removeStagedUpdates`), keeping any stage owned by a
                 // still-living process (including another profile sharing this install root).
-                let live_owner = rest
-                    .split_once('-')
-                    .and_then(|(_, tail)| tail.split_once('-'))
-                    .and_then(|(pid, _)| pid.parse::<u32>().ok())
+                let live_owner = rest.split_once('-').and_then(|(_, tail)| parse_pid_prefix(tail))
                     .is_some_and(|pid| pid == std::process::id() || !bundle::process_gone(pid));
                 if !live_owner {
                     bundle::retire(path).ok();
@@ -711,7 +642,7 @@ fn repair_interrupted(root: &Path) {
         return;
     }
     let Some(parent) = root.parent() else { return };
-    let name = root.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+    let name = dir_name(root);
     let Ok(entries) = std::fs::read_dir(parent) else { return };
     let mut dead_old: Option<PathBuf> = None;
     for e in entries.flatten() {

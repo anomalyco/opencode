@@ -23,7 +23,7 @@ use serde::{Deserialize, Serialize};
 use super::engine::{self, Engine, Facts};
 use super::feed;
 use super::platform::Platform;
-use super::protocol::{ArchiveFormat, Target};
+use super::protocol::Target;
 
 /// Team release bundle ID installed from the release feed (the dev channel's, the only one).
 pub const TEAM_BUNDLE_ID: &str = "anomaly.opencode-rune";
@@ -165,7 +165,8 @@ impl Platform for Mac {
         // overwritten: the update links to the DMG instead.
         if let Err(why) = check_replaceable(&self.bundle.path) {
             eprintln!("updater: {why}; offering the download instead");
-            return Ok(Some(super::machine::Target::External { version, url: self.download_url() }));
+            let url = self.engine.artifact_url(&format!("{}-dmg", feed::target_name()));
+            return Ok(Some(super::machine::Target::External { version, url }));
         }
         Ok(Some(super::machine::Target::Restart(version)))
     }
@@ -174,24 +175,34 @@ impl Platform for Mac {
         let found = self.engine.found().ok_or_else(|| "No update to download".to_owned())?;
         if let Ok(staged) = self.staged.lock()
             && let Some(st) = staged.as_ref()
-            && (st.sha256 == found.target.sha256
-                || found.fallback.as_ref().is_some_and(|fb| st.sha256 == fb.sha256))
+            && found.matches_sha256(&st.sha256)
             && st.app.exists()
         {
             return Ok(());
         }
         check_replaceable(&self.bundle.path)?;
-        let staged = match self.stage_target(&found.version, &found.target, progress) {
-            Ok(staged) => staged,
-            Err(primary_err) if found.target.format == ArchiveFormat::TarZst => {
-                let Some(fallback) = found.fallback.as_ref().filter(|fb| fb.format == ArchiveFormat::Zip) else {
-                    return Err(primary_err);
-                };
-                eprintln!("updater: tar.zst staging failed ({primary_err}); retrying with legacy zip fallback");
-                self.stage_target_archive(&found.version, fallback, progress)?
-            }
-            Err(err) => return Err(err),
-        };
+        let staged = self.engine.stage_found(&found, |target, patch| {
+            self.stage_in_dir(&found.version, target, |dir, unpacked| {
+                if let Some(patch) = patch {
+                    let name = self.bundle.path.file_name().ok_or_else(|| "app bundle has no name".to_owned())?;
+                    let app = unpacked.join(name);
+                    self.engine.download_and_apply_delta(&found.version, patch, target, &self.bundle.path, (dir, app.as_path()), progress, |app| {
+                        verify_bundle(app, &self.bundle.id, self.check_team.as_deref(), self.check_gatekeeper)?;
+                        let info = bundle_info(app)?;
+                        if info.version != found.version {
+                            return Err(format!("reconstructed bundle version {} did not match expected {}", info.version, found.version));
+                        }
+                        Ok(())
+                    })?;
+                    Ok(app)
+                } else {
+                    self.engine.download_and_unpack_archive(&found.version, target, (dir, unpacked), true, progress, unpack_zip)?;
+                    let app = find_app_bundle(unpacked)?;
+                    verify_bundle(&app, &self.bundle.id, self.check_team.as_deref(), self.check_gatekeeper)?;
+                    Ok(app)
+                }
+            })
+        })?;
         if let Ok(mut slot) = self.staged.lock()
             && let Some(prev) = slot.replace(staged)
         {
@@ -234,13 +245,9 @@ impl Platform for Mac {
     }
 
     fn external_install(&self, url: &str) -> Result<(), String> {
-        let url = url.trim();
-        if !feed::allowed_update_url(url) || !browser_policy::is_safe_os_external_url(url) {
-            return Err("Refusing unsafe update URL".into());
-        }
-        if harness_log::record("openExternal", &[("url", url)]) {
+        let Some(url) = Engine::preflight_external_url(url)? else {
             return Ok(());
-        }
+        };
         match Command::new("/usr/bin/open").arg(url).status() {
             Ok(s) if s.success() => Ok(()),
             Ok(s) => Err(format!("Could not open the download (open {s})")),
@@ -307,78 +314,24 @@ done
 "#;
 
 impl Mac {
-    fn stage_target(&self, version: &str, target: &Target, progress: &dyn Fn(u64, u64)) -> Result<Staged, String> {
-        if let Some(res) = self.stage_target_patch(version, target, progress) {
-            match res {
-                Ok(staged) => return Ok(staged),
-                Err(why) => eprintln!("updater: delta patch failed ({why}); falling back to full archive"),
-            }
-        }
-        self.stage_target_archive(version, target, progress)
-    }
-
-    /// Attempts to stage `target` by downloading and applying an `ocpatch-v1` binary delta
-    /// directly from the running `.app` bundle into a fresh staging directory, followed by full
-    /// code-signature, Gatekeeper, and version verification.
-    fn stage_target_patch(&self, version: &str, target: &Target, progress: &dyn Fn(u64, u64)) -> Option<Result<Staged, String>> {
-        let patch = self.engine.matching_patch(target)?;
-        let root = &self.engine.facts.updates;
-        if let Err(e) = std::fs::create_dir_all(root) {
-            return Some(Err(format!("could not create update dir: {e}")));
-        }
-        let dir = root.join(format!("stage-{}-{}", std::process::id(), STAGE_SEQ.fetch_add(1, Ordering::Relaxed)));
-        std::fs::remove_dir_all(&dir).ok();
-        if let Err(e) = std::fs::create_dir_all(&dir) {
-            return Some(Err(format!("could not create stage dir: {e}")));
-        }
-        let result = (|| {
-            let patch_path = dir.join("update.ocpatch");
-            self.engine.download_patch(&patch, &patch_path, progress)?;
-            let unpacked = dir.join("unpacked");
-            std::fs::create_dir_all(&unpacked).map_err(|e| format!("could not create unpack dir: {e}"))?;
-            let bundle_name = self.bundle.path.file_name().ok_or_else(|| "app bundle has no name".to_owned())?;
-            let app = unpacked.join(bundle_name);
-            let stats = update_delta::apply_patch(&self.bundle.path, &patch_path, &app, Some(&patch.from_sha256), Some(&target.sha256))?;
-            std::fs::remove_file(&patch_path).ok();
-            verify_bundle(&app, &self.bundle.id, self.check_team.as_deref(), self.check_gatekeeper)?;
-            let info = bundle_info(&app)?;
-            if info.version != version {
-                return Err(format!("reconstructed bundle version {} did not match expected {version}", info.version));
-            }
-            eprintln!(
-                "updater: applied delta for {version} ({} bytes vs {} full; {} copied, {} patched, {} replaced)",
-                patch.size, target.size, stats.copied_files, stats.patched_files, stats.replaced_files
-            );
-            first_run(&app.join(&self.exe_rel));
-            Ok(Staged { version: version.to_owned(), dir: dir.clone(), app, sha256: target.sha256.clone() })
-        })();
-        if result.is_err() {
-            std::fs::remove_dir_all(&dir).ok();
-        }
-        Some(result)
-    }
-
-    fn stage_target_archive(&self, version: &str, target: &Target, progress: &dyn Fn(u64, u64)) -> Result<Staged, String> {
+    /// Creates a fresh `updates/stage-<pid>-<seq>` workspace, runs `build(dir, unpacked)` to
+    /// produce the verified `.app` bundle, warms its executable via `first_run`, and cleans up
+    /// on error.
+    fn stage_in_dir(
+        &self,
+        version: &str,
+        target: &Target,
+        build: impl FnOnce(&Path, &Path) -> Result<PathBuf, String>,
+    ) -> Result<Staged, String> {
         let root = &self.engine.facts.updates;
         std::fs::create_dir_all(root).map_err(|e| format!("could not create update dir: {e}"))?;
         let dir = root.join(format!("stage-{}-{}", std::process::id(), STAGE_SEQ.fetch_add(1, Ordering::Relaxed)));
         std::fs::remove_dir_all(&dir).ok();
         std::fs::create_dir_all(&dir).map_err(|e| format!("could not create stage dir: {e}"))?;
         let result = (|| {
-            let ext = match target.format {
-                ArchiveFormat::TarZst => "tar.zst",
-                ArchiveFormat::Zip => "zip",
-            };
-            let archive = dir.join(format!("update.{ext}"));
-            self.engine.download_target(target, &archive, progress)?;
             let unpacked = dir.join("unpacked");
             std::fs::create_dir_all(&unpacked).map_err(|e| format!("could not create unpack dir: {e}"))?;
-            let app = match target.format {
-                ArchiveFormat::TarZst => unpack_tar_zst(&archive, &unpacked)?,
-                ArchiveFormat::Zip => unpack_zip(&archive, &unpacked)?,
-            };
-            std::fs::remove_file(&archive).ok();
-            verify_bundle(&app, &self.bundle.id, self.check_team.as_deref(), self.check_gatekeeper)?;
+            let app = build(&dir, &unpacked)?;
             first_run(&app.join(&self.exe_rel));
             Ok(Staged { version: version.to_owned(), dir: dir.clone(), app, sha256: target.sha256.clone() })
         })();
@@ -386,12 +339,6 @@ impl Mac {
             std::fs::remove_dir_all(&dir).ok();
         }
         result
-    }
-
-    /// The channel's DMG for this Mac (`…/opencode/desktop-rune/dev/macos-arm64-dmg`).
-    fn download_url(&self) -> String {
-        let facts = &self.engine.facts;
-        format!("{}/{}/{}/{}/{}-dmg", facts.service.trim_end_matches('/'), super::protocol::APP_NAME, super::protocol::ARTIFACT_NAME, facts.channel, feed::target_name())
     }
 
     /// Spawns a detached non-GUI `/bin/sh` helper that waits for this process to exit and leave
@@ -462,14 +409,7 @@ fn check_replaceable(app: &Path) -> Result<(), String> {
         return Err(format!("Move {} to Applications so it can update itself.", super::build_info().product_name));
     }
     let parent = app.parent().ok_or_else(|| "App bundle has no parent folder.".to_owned())?;
-    let probe = parent.join(format!(".opencode-rune-update-probe-{}", std::process::id()));
-    std::fs::OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .open(&probe)
-        .map(drop)
-        .and_then(|()| std::fs::remove_file(&probe))
-        .map_err(|_| format!("{} is not writable.", parent.display()))?;
+    engine::probe_writable_dir(parent).map_err(|_| format!("{} is not writable.", parent.display()))?;
     // Moving the bundle aside renames it, which needs write access to the bundle folder itself
     // (an administrator's copy in /Applications is often root's).
     if !Command::new("/bin/test").arg("-w").arg(app).status().is_ok_and(|s| s.success()) {
@@ -501,17 +441,12 @@ fn first_run(exe: &Path) {
     }
 }
 
-fn unpack_tar_zst(archive: &Path, into: &Path) -> Result<PathBuf, String> {
-    tar_zst::unpack_file(archive, into, tar_zst::Policy { symlinks: true, ..Default::default() })?;
-    find_app_bundle(into)
-}
-
-fn unpack_zip(zip: &Path, into: &Path) -> Result<PathBuf, String> {
+fn unpack_zip(zip: &Path, into: &Path) -> Result<(), String> {
     let out = Command::new("/usr/bin/ditto").args(["-x", "-k"]).arg(zip).arg(into).output().map_err(|e| format!("failed to run ditto: {e}"))?;
     if !out.status.success() {
         return Err(format!("could not unpack update archive: {}", String::from_utf8_lossy(&out.stderr).trim()));
     }
-    find_app_bundle(into)
+    Ok(())
 }
 
 fn find_app_bundle(into: &Path) -> Result<PathBuf, String> {
@@ -616,20 +551,17 @@ fn is_real_dir(path: &Path) -> bool {
     std::fs::symlink_metadata(path).is_ok_and(|m| !m.file_type().is_symlink() && m.is_dir())
 }
 
+fn parse_pid_prefix(rest: &str) -> Option<u32> {
+    rest.split_once('-')?.0.parse().ok()
+}
+
 fn sweep_old_stages(root: &Path) {
-    if !is_real_dir(root) {
-        return;
-    }
+    if !is_real_dir(root) { return; }
     let Ok(entries) = std::fs::read_dir(root) else { return };
     for entry in entries.flatten() {
         let name = entry.file_name();
-        let Some(name) = name.to_str() else { continue };
-        let Some(rest) = name.strip_prefix("stage-") else { continue };
-        let live = rest
-            .split_once('-')
-            .and_then(|(pid, _)| pid.parse::<u32>().ok())
-            .is_some_and(pid_alive);
-        if !live && is_real_dir(&entry.path()) {
+        let Some(rest) = name.to_str().and_then(|n| n.strip_prefix("stage-")) else { continue };
+        if !parse_pid_prefix(rest).is_some_and(pid_alive) && is_real_dir(&entry.path()) {
             std::fs::remove_dir_all(entry.path()).ok();
         }
     }
@@ -638,26 +570,20 @@ fn sweep_old_stages(root: &Path) {
 /// Removes dead-PID swap leftovers beside `app` (and non-symlink legacy `.update`/`.previous` dirs),
 /// never following symlinks and never touching leftovers of a still-running process.
 fn sweep_swap_leftovers(app: &Path) {
-    let Some(parent) = app.parent() else { return };
-    if !is_real_dir(parent) {
-        return;
-    }
+    let Some(parent) = app.parent().filter(|p| is_real_dir(p)) else { return };
     let Some(name) = app.file_name().and_then(|n| n.to_str()) else { return };
     let Ok(entries) = std::fs::read_dir(parent) else { return };
-    let legacy_u = format!(".{name}.update");
-    let legacy_p = format!(".{name}.previous");
-    let prefix_u = format!(".{name}.update-");
-    let prefix_p = format!(".{name}.previous-");
+    let (legacy_u, legacy_p) = (format!(".{name}.update"), format!(".{name}.previous"));
+    let (prefix_u, prefix_p) = (format!(".{name}.update-"), format!(".{name}.previous-"));
     for entry in entries.flatten() {
         let n = entry.file_name();
         let Some(n) = n.to_str() else { continue };
-        let dead = if n == legacy_u || n == legacy_p {
-            true
-        } else if let Some(rest) = n.strip_prefix(&prefix_u).or_else(|| n.strip_prefix(&prefix_p)) {
-            rest.split_once('-').and_then(|(pid, _)| pid.parse::<u32>().ok()).is_some_and(|pid| !pid_alive(pid))
-        } else {
-            false
-        };
+        let dead = n == legacy_u
+            || n == legacy_p
+            || n.strip_prefix(&prefix_u)
+                .or_else(|| n.strip_prefix(&prefix_p))
+                .and_then(parse_pid_prefix)
+                .is_some_and(|pid| !pid_alive(pid));
         if dead && is_real_dir(&entry.path()) {
             std::fs::remove_dir_all(entry.path()).ok();
         }

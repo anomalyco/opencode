@@ -14,7 +14,7 @@ use super::engine::{Engine, Facts};
 use super::feed;
 use super::machine::Target;
 use super::platform::Platform;
-use super::protocol::{APP_NAME, ARTIFACT_NAME, DEFAULT_SERVICE_URL};
+use super::protocol::DEFAULT_SERVICE_URL;
 
 /// What the `.deb` and `.rpm` install as (`apps/desktop/scripts/package-linux.sh`).
 const PACKAGE: &str = "opencode-rune";
@@ -100,21 +100,16 @@ fn detect_format(exe: &Path) -> Option<Format> {
     None
 }
 
-impl Linux {
-    /// The channel's direct download link for this install's target.
-    fn latest(&self) -> String {
-        let facts = &self.engine.facts;
-        format!("{}/{APP_NAME}/{ARTIFACT_NAME}/{}/{}", facts.service.trim_end_matches('/'), facts.channel, self.target)
-    }
-}
-
 impl Platform for Linux {
     fn version(&self) -> &str {
         &self.version
     }
 
     fn check(&self) -> Result<Option<Target>, String> {
-        Ok(self.engine.check_target(&self.target)?.map(|found| Target::External { version: found.version, url: self.latest() }))
+        Ok(self.engine.check_target(&self.target)?.map(|found| Target::External {
+            version: found.version,
+            url: self.engine.artifact_url(&self.target),
+        }))
     }
 
     fn stage(&self, _progress: &dyn Fn(u64, u64)) -> Result<(), String> {
@@ -130,13 +125,9 @@ impl Platform for Linux {
     }
 
     fn external_install(&self, url: &str) -> Result<(), String> {
-        let trimmed = url.trim();
-        if !feed::allowed_update_url(trimmed) || !browser_policy::is_safe_os_external_url(trimmed) {
-            return Err("Refusing unsafe update URL".into());
-        }
-        if harness_log::record("openExternal", &[("url", trimmed)]) {
+        let Some(trimmed) = Engine::preflight_external_url(url)? else {
             return Ok(());
-        }
+        };
         let opener = ["/usr/bin/xdg-open", "/bin/xdg-open"].into_iter().find(|p| Path::new(p).is_file()).unwrap_or("xdg-open");
         let status = Command::new(opener).arg(trimmed).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).status();
         match status {

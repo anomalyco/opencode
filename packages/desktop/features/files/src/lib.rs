@@ -57,9 +57,9 @@ pub use ops::{
     apply_reply, ensure_file_loaded, ensure_workspace_files, execute_job, filtered_files,
     filtered_sidebar_files, on_tree_shown, open_workspace_file, open_workspace_file_at,
     open_workspace_file_for_session, open_workspace_file_source, open_workspace_file_viewer,
-    prepare_preview_reload, read_file, refresh_workspace_tree, relist_workspace_dir,
-    request_file_search, request_sidebar_file_search, retry_workspace_files, start_read,
-    submit_files_filter, toggle_workspace_dir,
+    prepare_preview_reload, read_file, refresh_workspace_tree, request_file_search,
+    request_sidebar_file_search, retry_workspace_files, start_read, submit_files_filter,
+    toggle_workspace_dir,
 };
 pub use poll::{key_files, poll_files, poll_reply_links};
 
@@ -272,59 +272,45 @@ pub enum TreeRefreshEffect {
 
 impl TreeRefresh {
     pub fn step(&mut self, event: TreeRefreshEvent) -> TreeRefreshEffect {
+        use TreeRefreshEvent as Ev;
         match (*self, event) {
-            (Self::Idle | Self::Stale, TreeRefreshEvent::Request(now)) => {
+            (Self::Idle | Self::Stale, Ev::Request(now))
+            | (Self::Idle | Self::Cooldown { .. } | Self::Scheduled { .. } | Self::Stale, Ev::Force(now)) => {
                 *self = Self::Running { started: now };
                 TreeRefreshEffect::Run
             }
-            (Self::Cooldown { until }, TreeRefreshEvent::Request(now)) if now >= until => {
+            (Self::Cooldown { until: t } | Self::Scheduled { due: t }, Ev::Request(now)) if now >= t => {
                 *self = Self::Running { started: now };
                 TreeRefreshEffect::Run
             }
-            (Self::Cooldown { until }, TreeRefreshEvent::Request(now)) => {
+            (Self::Cooldown { until }, Ev::Request(now)) => {
                 *self = Self::Scheduled { due: until };
                 TreeRefreshEffect::WakeAfter(until - now)
             }
-            (Self::Scheduled { due }, TreeRefreshEvent::Request(now)) if now >= due => {
-                *self = Self::Running { started: now };
-                TreeRefreshEffect::Run
-            }
-            (Self::Running { started }, TreeRefreshEvent::Request(_) | TreeRefreshEvent::Force(_) | TreeRefreshEvent::MarkStale) => {
+            (Self::Running { started }, Ev::Request(_) | Ev::Force(_) | Ev::MarkStale) => {
                 *self = Self::RunningStale { started };
                 TreeRefreshEffect::None
             }
-            (Self::Idle | Self::Cooldown { .. } | Self::Scheduled { .. } | Self::Stale, TreeRefreshEvent::Force(now)) => {
-                *self = Self::Running { started: now };
-                TreeRefreshEffect::Run
-            }
-            (Self::Idle | Self::Cooldown { .. } | Self::Scheduled { .. } | Self::Stale, TreeRefreshEvent::MarkStale) => {
+            (Self::Idle | Self::Cooldown { .. } | Self::Scheduled { .. } | Self::Stale, Ev::MarkStale)
+            | (Self::Running { .. } | Self::RunningStale { .. }, Ev::Cancel) => {
                 *self = Self::Stale;
                 TreeRefreshEffect::None
             }
-            (Self::Running { .. }, TreeRefreshEvent::Finished(now)) => {
+            (Self::Running { .. }, Ev::Finished(now))
+            | (Self::Stale | Self::Idle | Self::Cooldown { .. }, Ev::Synced(now)) => {
                 *self = Self::Cooldown { until: now + TREE_REFRESH_THROTTLE };
                 TreeRefreshEffect::None
             }
-            (Self::RunningStale { .. }, TreeRefreshEvent::Finished(now)) => {
+            (Self::RunningStale { .. }, Ev::Finished(now)) => {
                 *self = Self::Scheduled { due: now + TREE_REFRESH_THROTTLE };
                 TreeRefreshEffect::WakeAfter(TREE_REFRESH_THROTTLE)
             }
-            (Self::Running { .. } | Self::RunningStale { .. }, TreeRefreshEvent::Cancel) => {
-                *self = Self::Stale;
-                TreeRefreshEffect::None
-            }
-            (Self::Stale | Self::Idle | Self::Cooldown { .. }, TreeRefreshEvent::Synced(now)) => {
-                *self = Self::Cooldown { until: now + TREE_REFRESH_THROTTLE };
-                TreeRefreshEffect::None
-            }
-            (Self::Scheduled { due }, TreeRefreshEvent::Poll(now)) if now < due => {
-                TreeRefreshEffect::WakeAfter(due - now)
-            }
-            (Self::Scheduled { .. }, TreeRefreshEvent::Poll(now)) => {
+            (Self::Scheduled { due }, Ev::Poll(now)) if now < due => TreeRefreshEffect::WakeAfter(due - now),
+            (Self::Scheduled { .. }, Ev::Poll(now)) => {
                 *self = Self::Running { started: now };
                 TreeRefreshEffect::Run
             }
-            (Self::Cooldown { until }, TreeRefreshEvent::Poll(now)) if now >= until => {
+            (Self::Cooldown { until }, Ev::Poll(now)) if now >= until => {
                 *self = Self::Idle;
                 TreeRefreshEffect::None
             }
@@ -431,6 +417,21 @@ impl Default for SessionFiles {
 }
 
 impl SessionFiles {
+    pub(crate) fn is_forced_source(&self, path: &str) -> bool {
+        self.md.get(path).is_some_and(|v| v.mode.is_forced_source())
+    }
+
+    pub(crate) fn clear_derived_previews(&mut self, path: &str) {
+        if let Some(previous) = self.tables.remove(path) {
+            self.table_find.forget(&previous);
+            opencode_code_view::drop_off_ui(previous);
+        }
+        if let Some(previous) = self.html.remove(path) {
+            self.html_find.forget(&previous);
+            opencode_code_view::drop_off_ui(previous);
+        }
+    }
+
     /// A reread starts with no rendered document. Drop the projection at the same time as the
     /// source: two revisions with the same path, dimensions and query can have different hits.
     pub fn invalidate_document(&mut self, path: &str) -> bool {
@@ -443,14 +444,7 @@ impl SessionFiles {
         self.doc_last_used.remove(path);
         self.code_paths.remove(path);
         let had_pdf = self.pdfs.remove(path).is_some();
-        if let Some(previous) = self.tables.remove(path) {
-            self.table_find.forget(&previous);
-            opencode_code_view::drop_off_ui(previous);
-        }
-        if let Some(previous) = self.html.remove(path) {
-            self.html_find.forget(&previous);
-            opencode_code_view::drop_off_ui(previous);
-        }
+        self.clear_derived_previews(path);
         self.md.remove(path);
         had_pdf || pdf::is_pdf(path)
     }
@@ -458,14 +452,10 @@ impl SessionFiles {
     /// Only a loaded, shown table is a Find target. A table in the source view keeps CodeViewer's
     /// ordinary selection, scroll and match ranges.
     pub(crate) fn shown_table(&self, path: &str) -> Option<&std::sync::Arc<delimited::Table>> {
-        if self.md.get(path).is_some_and(|v| v.mode.is_forced_source()) {
+        if self.is_forced_source(path) {
             return None;
         }
-        self.tables.get(path).filter(|_| {
-            self.docs
-                .get(path)
-                .is_some_and(|d| d.content().is_text())
-        })
+        self.tables.get(path).filter(|_| self.docs.get(path).is_some_and(|d| d.content().is_text()))
     }
 
     /// (Active index, count) for both the visible bar and its polite announcement.
@@ -507,53 +497,30 @@ impl SessionFiles {
     /// Releases all buffers (code, decoded images, video players, tables, HTML, code-path checks,
     /// pending jumps/link opens) when a file side tab closes or a preview tab is displaced.
     pub fn close_file(&mut self, path: &str) {
-        self.close_preview(path);
-        if let Some(t) = self.tables.remove(path) { opencode_code_view::drop_off_ui(t); }
-        if let Some(h) = self.html.remove(path) { opencode_code_view::drop_off_ui(h); }
+        self.invalidate_document(path);
         self.remove_image(path);
         self.tab_opened.remove(path);
         self.videos.remove(path);
-        self.pdfs.remove(path);
-        self.code_paths.remove(path);
         self.pending_jump.remove(path);
         self.link_opens.remove(path);
-        self.evicted_previews.remove(path);
-        self.evicted_docs.remove(path);
-        self.doc_last_used.remove(path);
-        if let Some(mut doc) = self.docs.remove(path) {
-            doc.release_buffers_off_ui();
+        macro_rules! shrink_empty {
+            ($($c:expr),+ $(,)?) => {
+                $(if $c.is_empty() && $c.capacity() > 8 { $c.shrink_to_fit(); })+
+            };
         }
-        shrink_if_empty(&mut self.docs);
-        shrink_if_empty(&mut self.images);
-        shrink_if_empty(&mut self.evicted_images);
-        shrink_if_empty(&mut self.evicted_previews);
-        shrink_if_empty(&mut self.doc_last_used);
-        shrink_if_empty(&mut self.tables);
-        shrink_if_empty(&mut self.html);
-        shrink_if_empty(&mut self.videos);
-        shrink_if_empty(&mut self.pdfs);
-        shrink_if_empty(&mut self.code_paths);
-        shrink_if_empty(&mut self.md);
-        if self.evicted_docs.is_empty() && self.evicted_docs.capacity() > 8 {
-            self.evicted_docs.shrink_to_fit();
-        }
-        if self.tab_opened.is_empty() && self.tab_opened.capacity() > 8 {
-            self.tab_opened.shrink_to_fit();
-        }
+        shrink_empty!(
+            self.docs, self.images, self.evicted_images, self.evicted_previews,
+            self.doc_last_used, self.tables, self.html, self.videos, self.pdfs,
+            self.code_paths, self.md, self.evicted_docs, self.tab_opened,
+        );
     }
 
     pub(crate) fn shown_diagram(&self, path: &str) -> Option<std::rc::Rc<mermaid::Diagram>> {
-        if self.md.get(path).is_some_and(|v| v.mode.is_forced_source()) {
-            return None;
-        }
-        self.diagram.current(self.docs.get(path)?)
+        (!self.is_forced_source(path)).then(|| self.diagram.current(self.docs.get(path)?)).flatten()
     }
 
     pub(crate) fn shown_html(&self, path: &str) -> Option<&std::sync::Arc<html::Page>> {
-        if !markdown::shows_rendered(self, path) {
-            return None;
-        }
-        self.html.get(path)
+        markdown::shows_rendered(self, path).then(|| self.html.get(path)).flatten()
     }
 
     pub(crate) fn previewable(&self, path: &str) -> bool {
@@ -574,22 +541,18 @@ impl SessionFiles {
 
     /// The known files changed: their index builds again, off the UI thread.
     pub fn reindex(&mut self, waker: Option<&Waker>) {
+        let packed = std::sync::Arc::clone(&self.known_files);
         match &mut self.dir_binding {
             path_index::DirBinding::Unbound(paths) => {
-                if let Some(w) = waker {
-                    paths.set_waker(w.clone());
-                }
-                paths.changed_packed(std::sync::Arc::clone(&self.known_files));
+                if let Some(w) = waker { paths.set_waker(w.clone()); }
+                paths.changed_packed(packed);
             }
             path_index::DirBinding::Shared(dir) => {
                 let mut shared = dir.borrow_mut();
-                if !std::sync::Arc::ptr_eq(&shared.known_files, &self.known_files) {
-                    shared.known_files = std::sync::Arc::clone(&self.known_files);
+                if !std::sync::Arc::ptr_eq(&shared.known_files, &packed) {
+                    shared.known_files = std::sync::Arc::clone(&packed);
                 }
-                if let Some(w) = waker {
-                    shared.paths.set_waker(w.clone());
-                }
-                let packed = std::sync::Arc::clone(&shared.known_files);
+                if let Some(w) = waker { shared.paths.set_waker(w.clone()); }
                 shared.paths.changed_packed(packed);
             }
         }
@@ -601,12 +564,7 @@ impl SessionFiles {
         let mut first = true;
         for id in selected {
             if self.tree.contains(&id) {
-                if first {
-                    self.tree.select(&id);
-                    first = false;
-                } else {
-                    self.tree.set_selected(&id, true);
-                }
+                if first { self.tree.select(&id); first = false; } else { self.tree.set_selected(&id, true); }
             }
         }
         self.tree_rev = self.tree_rev.wrapping_add(1);
@@ -741,56 +699,27 @@ impl FilesPane {
         self.replies.retain(keep);
     }
 
-    pub fn video_loading(&self, sid: &str, path: &str) -> bool {
-        #[cfg(not(target_arch = "wasm32"))]
-        {
-            self.auth_videos.is_loading(sid, path)
-        }
-        #[cfg(target_arch = "wasm32")]
-        {
-            let _ = (sid, path);
-            false
-        }
-    }
-
-    pub(crate) fn video_auth_failed(&self, sid: &str, path: &str) -> bool {
-        #[cfg(not(target_arch = "wasm32"))]
-        {
-            self.auth_videos.has_failed(sid, path)
-        }
-        #[cfg(target_arch = "wasm32")]
-        {
-            let _ = (sid, path);
-            false
-        }
-    }
-
-    pub fn forget_video_auth(&mut self, sid: &str, path: &str) {
-        #[cfg(not(target_arch = "wasm32"))]
-        {
-            self.auth_videos.clear(sid, path);
-        }
-        #[cfg(target_arch = "wasm32")]
-        {
-            let _ = (sid, path);
-        }
-    }
-
-    pub(crate) fn forget_video_auth_session(&mut self, sid: &str) {
-        #[cfg(not(target_arch = "wasm32"))]
-        {
-            self.auth_videos.forget_session(sid);
-        }
-        #[cfg(target_arch = "wasm32")]
-        {
-            let _ = sid;
-        }
-    }
-
     pub fn set_waker(&mut self, waker: Waker) {
         opencode_code_view::register_syntax_waker(waker.clone());
         self.reads.set_waker(waker.clone());
         self.find_fetch.set_waker(waker.clone());
         self.waker = Some(waker);
     }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+impl FilesPane {
+    pub fn video_loading(&self, sid: &str, path: &str) -> bool { self.auth_videos.is_loading(sid, path) }
+    pub(crate) fn video_auth_failed(&self, sid: &str, path: &str) -> bool { self.auth_videos.has_failed(sid, path) }
+    pub fn forget_video_auth(&mut self, sid: &str, path: &str) { self.auth_videos.clear(sid, path); }
+    pub(crate) fn forget_video_auth_session(&mut self, sid: &str) { self.auth_videos.forget_session(sid); }
+}
+
+#[cfg(target_arch = "wasm32")]
+#[allow(unused_variables)]
+impl FilesPane {
+    pub fn video_loading(&self, sid: &str, path: &str) -> bool { false }
+    pub(crate) fn video_auth_failed(&self, sid: &str, path: &str) -> bool { false }
+    pub fn forget_video_auth(&mut self, sid: &str, path: &str) {}
+    pub(crate) fn forget_video_auth_session(&mut self, sid: &str) {}
 }
