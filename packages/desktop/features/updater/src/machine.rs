@@ -67,7 +67,15 @@ pub struct ExternalRefresh {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Refresh {
     Checking { attempt: Attempt, waiters: Vec<Waiter> },
-    Staging { attempt: Attempt, next: String, waiters: Vec<Waiter> },
+    Staging { attempt: Attempt, next: String, waiters: Box<[Waiter]> },
+}
+
+/// Boxed payload for [`Plan::ExternalChecking`].
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ExternalCheckingPlan {
+    pub url: String,
+    pub attempt: Attempt,
+    pub waiters: Vec<Waiter>,
 }
 
 /// The step an installation is at (`InstallingPlan`). A restart: a last check for a newer
@@ -77,11 +85,42 @@ pub enum Refresh {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Plan {
     Checking { attempt: Attempt, waiters: Vec<Waiter> },
-    Staging { attempt: Attempt, next: String, waiters: Vec<Waiter> },
+    Staging { attempt: Attempt, next: String, waiters: Box<[Waiter]> },
     Restarting { attempt: Attempt },
     Quitting,
-    ExternalChecking { url: String, attempt: Attempt, waiters: Vec<Waiter> },
+    ExternalChecking(Box<ExternalCheckingPlan>),
     Opening { url: String, attempt: Attempt },
+}
+
+/// Cold metadata and waiter tail for [`State::Downloading`].
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DownloadingInfo {
+    pub meta: Meta,
+    pub waiters: Vec<Waiter>,
+}
+
+/// Cold metadata and version tail for [`State::Ready`].
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ReadyInfo {
+    pub meta: Meta,
+    pub version: String,
+}
+
+/// Boxed payload for [`State::DownloadRequired`].
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DownloadRequiredState {
+    pub meta: Meta,
+    pub version: String,
+    pub url: String,
+    pub refresh: Option<ExternalRefresh>,
+}
+
+/// Cold metadata, version, and install waiters for [`State::Installing`].
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct InstallingInfo {
+    pub meta: Meta,
+    pub version: String,
+    pub installs: Vec<Waiter>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -89,14 +128,14 @@ pub enum State {
     Starting { waiters: Vec<Waiter> },
     Disabled,
     Idle(Meta),
-    Checking { meta: Meta, attempt: Attempt, waiters: Vec<Waiter> },
-    Downloading { meta: Meta, attempt: Attempt, version: String, waiters: Vec<Waiter> },
+    Checking { meta: Box<Meta>, attempt: Attempt, waiters: Vec<Waiter> },
+    Downloading { info: Box<DownloadingInfo>, attempt: Attempt, version: String },
     UpToDate(Meta),
-    Installed { meta: Meta, version: String },
-    Ready { meta: Meta, version: String, refresh: Option<Refresh> },
-    DownloadRequired { meta: Meta, version: String, url: String, refresh: Option<ExternalRefresh> },
-    Installing { meta: Meta, version: String, plan: Plan, installs: Vec<Waiter> },
-    Error { meta: Meta, message: String },
+    Installed { meta: Box<Meta>, version: String },
+    Ready { info: Box<ReadyInfo>, refresh: Option<Refresh> },
+    DownloadRequired(Box<DownloadRequiredState>),
+    Installing { info: Box<InstallingInfo>, plan: Plan },
+    Error { meta: Box<Meta>, message: String },
     Disposed(View),
 }
 
@@ -151,6 +190,18 @@ pub fn init() -> State {
     State::Starting { waiters: Vec::new() }
 }
 
+fn ready_state(meta: Meta, version: String, refresh: Option<Refresh>) -> State {
+    State::Ready { info: Box::new(ReadyInfo { meta, version }), refresh }
+}
+
+fn download_required_state(meta: Meta, version: String, url: String, refresh: Option<ExternalRefresh>) -> State {
+    State::DownloadRequired(Box::new(DownloadRequiredState { meta, version, url, refresh }))
+}
+
+fn installing_state(meta: Meta, version: String, plan: Plan, installs: Vec<Waiter>) -> State {
+    State::Installing { info: Box::new(InstallingInfo { meta, version, installs }), plan }
+}
+
 pub fn view(state: &State) -> View {
     match state {
         State::Starting { .. } => View::Starting,
@@ -160,9 +211,9 @@ pub fn view(state: &State) -> View {
         State::Downloading { version, .. } => View::Downloading(version.clone()),
         State::UpToDate(_) => View::UpToDate,
         State::Installed { version, .. } => View::Installed(version.clone()),
-        State::Ready { version, .. } => View::Ready(version.clone()),
-        State::DownloadRequired { version, .. } => View::DownloadRequired(version.clone()),
-        State::Installing { version, .. } => View::Installing(version.clone()),
+        State::Ready { info, .. } => View::Ready(info.version.clone()),
+        State::DownloadRequired(d) => View::DownloadRequired(d.version.clone()),
+        State::Installing { info, .. } => View::Installing(info.version.clone()),
         State::Error { message, .. } => View::Error(message.clone()),
         State::Disposed(last) => last.clone(),
     }
@@ -177,7 +228,7 @@ pub fn transition(state: &State, event: Event) -> Transition {
     }
     if let Event::ApplyFailed(message) = event {
         return match state {
-            State::Idle(meta) => (State::Error { meta: meta.clone(), message }, Vec::new()),
+            State::Idle(meta) => (State::Error { meta: Box::new(meta.clone()), message }, Vec::new()),
             _ => (state.clone(), Vec::new()),
         };
     }
@@ -220,7 +271,7 @@ fn starting(waiters: &[Waiter], event: Event) -> Transition {
             }
             let (meta, attempt) = issue(&idle);
             effects.push(Effect::Check(attempt));
-            (State::Checking { meta, attempt, waiters: waiters.to_vec() }, effects)
+            (State::Checking { meta: Box::new(meta), attempt, waiters: waiters.to_vec() }, effects)
         }
         Event::Unavailable => with_checks(State::Disabled, waiters.to_vec(), Vec::new()),
         Event::CheckRequested(w) => (State::Starting { waiters: plus(waiters, w) }, Vec::new()),
@@ -248,10 +299,10 @@ fn dispose(state: &State) -> Transition {
     {
         effects.push(Effect::Cancel(attempt));
     }
-    if let State::Installing { installs, .. } = state
-        && !installs.is_empty()
+    if let State::Installing { info, .. } = state
+        && !info.installs.is_empty()
     {
-        effects.push(Effect::RejectInstalls(installs.clone(), STOPPED.into()));
+        effects.push(Effect::RejectInstalls(info.installs.clone(), STOPPED.into()));
     }
     with_checks(State::Disposed(last), check_waiters(state), effects)
 }
@@ -259,13 +310,11 @@ fn dispose(state: &State) -> Transition {
 fn meta(state: &State) -> Meta {
     match state {
         State::Idle(m) | State::UpToDate(m) => m.clone(),
-        State::Installed { meta, .. }
-        | State::Checking { meta, .. }
-        | State::Downloading { meta, .. }
-        | State::Ready { meta, .. }
-        | State::DownloadRequired { meta, .. }
-        | State::Installing { meta, .. }
-        | State::Error { meta, .. } => meta.clone(),
+        State::Installed { meta, .. } | State::Checking { meta, .. } | State::Error { meta, .. } => (**meta).clone(),
+        State::Downloading { info, .. } => info.meta.clone(),
+        State::Ready { info, .. } => info.meta.clone(),
+        State::DownloadRequired(d) => d.meta.clone(),
+        State::Installing { info, .. } => info.meta.clone(),
         State::Starting { .. } | State::Disabled | State::Disposed(_) => Meta { current: String::new(), issued: 0, external: false },
     }
 }
@@ -281,34 +330,37 @@ fn check_requested(state: &State, w: Waiter) -> Transition {
     match state {
         State::Idle(_) | State::UpToDate(_) | State::Installed { .. } | State::Error { .. } => {
             let (meta, attempt) = issue(state);
-            (State::Checking { meta, attempt, waiters: vec![w] }, vec![Effect::Check(attempt)])
+            (State::Checking { meta: Box::new(meta), attempt, waiters: vec![w] }, vec![Effect::Check(attempt)])
         }
         State::Checking { meta, attempt, waiters } => (State::Checking { meta: meta.clone(), attempt: *attempt, waiters: plus(waiters, w) }, Vec::new()),
-        State::Downloading { meta, attempt, version, waiters } => {
-            (State::Downloading { meta: meta.clone(), attempt: *attempt, version: version.clone(), waiters: plus(waiters, w) }, Vec::new())
-        }
+        State::Downloading { info, attempt, version } => (
+            State::Downloading { info: Box::new(DownloadingInfo { meta: info.meta.clone(), waiters: plus(&info.waiters, w) }), attempt: *attempt, version: version.clone() },
+            Vec::new(),
+        ),
         // A staged update stays on screen while a silent check runs; later checks join it.
-        State::Ready { meta, version, refresh: Some(refresh) } => {
+        State::Ready { info, refresh: Some(refresh) } => {
             let refresh = match refresh {
                 Refresh::Checking { attempt, waiters } => Refresh::Checking { attempt: *attempt, waiters: plus(waiters, w) },
-                Refresh::Staging { attempt, next, waiters } => Refresh::Staging { attempt: *attempt, next: next.clone(), waiters: plus(waiters, w) },
+                Refresh::Staging { attempt, next, waiters } => Refresh::Staging { attempt: *attempt, next: next.clone(), waiters: plus(waiters, w).into_boxed_slice() },
             };
-            (State::Ready { meta: meta.clone(), version: version.clone(), refresh: Some(refresh) }, Vec::new())
+            (ready_state(info.meta.clone(), info.version.clone(), Some(refresh)), Vec::new())
         }
-        State::Ready { version, refresh: None, .. } => {
+        State::Ready { info, refresh: None } => {
             let (meta, attempt) = issue(state);
-            (State::Ready { meta, version: version.clone(), refresh: Some(Refresh::Checking { attempt, waiters: vec![w] }) }, vec![Effect::Check(attempt)])
+            (ready_state(meta, info.version.clone(), Some(Refresh::Checking { attempt, waiters: vec![w] })), vec![Effect::Check(attempt)])
         }
         // An offered download stays on screen too.
-        State::DownloadRequired { meta, version, url, refresh: Some(r) } => {
-            let refresh = ExternalRefresh { attempt: r.attempt, waiters: plus(&r.waiters, w) };
-            (State::DownloadRequired { meta: meta.clone(), version: version.clone(), url: url.clone(), refresh: Some(refresh) }, Vec::new())
-        }
-        State::DownloadRequired { version, url, refresh: None, .. } => {
-            let (meta, attempt) = issue(state);
-            let refresh = ExternalRefresh { attempt, waiters: vec![w] };
-            (State::DownloadRequired { meta, version: version.clone(), url: url.clone(), refresh: Some(refresh) }, vec![Effect::Check(attempt)])
-        }
+        State::DownloadRequired(d) => match &d.refresh {
+            Some(r) => {
+                let refresh = ExternalRefresh { attempt: r.attempt, waiters: plus(&r.waiters, w) };
+                (download_required_state(d.meta.clone(), d.version.clone(), d.url.clone(), Some(refresh)), Vec::new())
+            }
+            None => {
+                let (meta, attempt) = issue(state);
+                let refresh = ExternalRefresh { attempt, waiters: vec![w] };
+                (download_required_state(meta, d.version.clone(), d.url.clone(), Some(refresh)), vec![Effect::Check(attempt)])
+            }
+        },
         // An installation is underway: report it without checking again.
         _ => with_checks(state.clone(), vec![w], Vec::new()),
     }
@@ -320,29 +372,31 @@ fn install_requested(state: &State, w: Waiter) -> Transition {
     match state {
         // The app already quits into the update and nothing settles this step again.
         State::Installing { plan: Plan::Quitting, .. } => (state.clone(), vec![Effect::ResolveInstalls(vec![w])]),
-        State::Installing { meta, version, plan, installs } => (State::Installing { meta: meta.clone(), version: version.clone(), plan: plan.clone(), installs: plus(installs, w) }, Vec::new()),
-        State::Ready { meta, version, refresh: Some(refresh) } => {
+        State::Installing { info, plan } => (installing_state(info.meta.clone(), info.version.clone(), plan.clone(), plus(&info.installs, w)), Vec::new()),
+        State::Ready { info, refresh: Some(refresh) } => {
             let plan = match refresh.clone() {
                 Refresh::Checking { attempt, waiters } => Plan::Checking { attempt, waiters },
                 Refresh::Staging { attempt, next, waiters } => Plan::Staging { attempt, next, waiters },
             };
-            (State::Installing { meta: meta.clone(), version: version.clone(), plan, installs: vec![w] }, Vec::new())
+            (installing_state(info.meta.clone(), info.version.clone(), plan, vec![w]), Vec::new())
         }
-        State::Ready { version, refresh: None, .. } => {
+        State::Ready { info, refresh: None } => {
             let (meta, attempt) = issue(state);
-            (State::Installing { meta, version: version.clone(), plan: Plan::Checking { attempt, waiters: Vec::new() }, installs: vec![w] }, vec![Effect::Check(attempt)])
+            (installing_state(meta, info.version.clone(), Plan::Checking { attempt, waiters: Vec::new() }, vec![w]), vec![Effect::Check(attempt)])
         }
-        State::DownloadRequired { meta, .. } if !meta.external => (state.clone(), vec![Effect::RejectInstalls(vec![w], EXTERNAL_UNAVAILABLE.into())]),
+        State::DownloadRequired(d) if !d.meta.external => (state.clone(), vec![Effect::RejectInstalls(vec![w], EXTERNAL_UNAVAILABLE.into())]),
         // A silent check already running becomes the install's last check.
-        State::DownloadRequired { meta, version, url, refresh: Some(r) } => {
-            let plan = Plan::ExternalChecking { url: url.clone(), attempt: r.attempt, waiters: r.waiters.clone() };
-            (State::Installing { meta: meta.clone(), version: version.clone(), plan, installs: vec![w] }, Vec::new())
-        }
-        State::DownloadRequired { version, url, refresh: None, .. } => {
-            let (meta, attempt) = issue(state);
-            let plan = Plan::ExternalChecking { url: url.clone(), attempt, waiters: Vec::new() };
-            (State::Installing { meta, version: version.clone(), plan, installs: vec![w] }, vec![Effect::Check(attempt)])
-        }
+        State::DownloadRequired(d) => match &d.refresh {
+            Some(r) => {
+                let plan = Plan::ExternalChecking(Box::new(ExternalCheckingPlan { url: d.url.clone(), attempt: r.attempt, waiters: r.waiters.clone() }));
+                (installing_state(d.meta.clone(), d.version.clone(), plan, vec![w]), Vec::new())
+            }
+            None => {
+                let (meta, attempt) = issue(state);
+                let plan = Plan::ExternalChecking(Box::new(ExternalCheckingPlan { url: d.url.clone(), attempt, waiters: Vec::new() }));
+                (installing_state(meta, d.version.clone(), plan, vec![w]), vec![Effect::Check(attempt)])
+            }
+        },
         _ => (state.clone(), vec![Effect::RejectInstalls(vec![w], NOT_READY.into())]),
     }
 }
@@ -351,13 +405,24 @@ fn install_requested(state: &State, w: Waiter) -> Transition {
 fn waiter_cancelled(state: &State, w: Waiter) -> Transition {
     let mut next = state.clone();
     match &mut next {
-        State::Checking { waiters, .. } | State::Downloading { waiters, .. } => waiters.retain(|x| *x != w),
-        State::Ready { refresh: Some(Refresh::Checking { waiters, .. } | Refresh::Staging { waiters, .. }), .. } => waiters.retain(|x| *x != w),
-        State::DownloadRequired { refresh: Some(r), .. } => r.waiters.retain(|x| *x != w),
-        State::Installing { plan, installs, .. } => {
-            installs.retain(|x| *x != w);
-            if let Plan::Checking { waiters, .. } | Plan::Staging { waiters, .. } | Plan::ExternalChecking { waiters, .. } = plan {
-                waiters.retain(|x| *x != w);
+        State::Checking { waiters, .. } => waiters.retain(|x| *x != w),
+        State::Downloading { info, .. } => info.waiters.retain(|x| *x != w),
+        State::Ready { refresh: Some(Refresh::Checking { waiters, .. }), .. } => waiters.retain(|x| *x != w),
+        State::Ready { refresh: Some(Refresh::Staging { waiters, .. }), .. } => {
+            *waiters = waiters.iter().copied().filter(|x| *x != w).collect();
+        }
+        State::DownloadRequired(d) => {
+            if let Some(r) = &mut d.refresh {
+                r.waiters.retain(|x| *x != w);
+            }
+        }
+        State::Installing { info, plan } => {
+            info.installs.retain(|x| *x != w);
+            match plan {
+                Plan::Checking { waiters, .. } => waiters.retain(|x| *x != w),
+                Plan::Staging { waiters, .. } => *waiters = waiters.iter().copied().filter(|x| *x != w).collect(),
+                Plan::ExternalChecking(p) => p.waiters.retain(|x| *x != w),
+                Plan::Restarting { .. } | Plan::Quitting | Plan::Opening { .. } => {}
             }
         }
         _ => {}
@@ -372,33 +437,36 @@ fn settle(state: &State, event: Event) -> Transition {
             Event::CheckFailed(_, message) => with_checks(State::Error { meta: meta.clone(), message }, waiters.clone(), Vec::new()),
             _ => (state.clone(), Vec::new()),
         },
-        State::Downloading { meta, version, waiters, .. } => match event {
-            Event::StageSucceeded(_) => with_checks(State::Ready { meta: meta.clone(), version: version.clone(), refresh: None }, waiters.clone(), vec![Effect::PersistSet(version.clone())]),
+        State::Downloading { info, version, .. } => match event {
+            Event::StageSucceeded(_) => with_checks(ready_state(info.meta.clone(), version.clone(), None), info.waiters.clone(), vec![Effect::PersistSet(version.clone())]),
             Event::StageFallback(_, url, message) => with_checks(
-                State::DownloadRequired { meta: meta.clone(), version: version.clone(), url, refresh: None },
-                waiters.clone(),
+                download_required_state(info.meta.clone(), version.clone(), url, None),
+                info.waiters.clone(),
                 vec![Effect::PersistClear, Effect::Log(true, format!("staging failed, falling back to download link: {message}"))],
             ),
-            Event::StageFailed(_, message) => with_checks(State::Error { meta: meta.clone(), message }, waiters.clone(), Vec::new()),
+            Event::StageFailed(_, message) => with_checks(State::Error { meta: Box::new(info.meta.clone()), message }, info.waiters.clone(), Vec::new()),
             _ => (state.clone(), Vec::new()),
         },
-        State::Ready { meta, version, refresh: Some(refresh) } => refresh_settled(meta, version, refresh, state, event),
-        State::DownloadRequired { meta, version, url, refresh: Some(r) } => match event {
-            Event::CheckSucceeded(_, target) => discovered(state, target, r.waiters.clone()),
-            Event::CheckFailed(_, message) => {
-                let offered = State::DownloadRequired { meta: meta.clone(), version: version.clone(), url: url.clone(), refresh: None };
-                with_checks(offered, r.waiters.clone(), vec![external_refresh_failed(&message)])
+        State::Ready { info, refresh: Some(refresh) } => refresh_settled(&info.meta, &info.version, refresh, state, event),
+        State::DownloadRequired(d) => {
+            let Some(r) = &d.refresh else { return (state.clone(), Vec::new()) };
+            match event {
+                Event::CheckSucceeded(_, target) => discovered(state, target, r.waiters.clone()),
+                Event::CheckFailed(_, message) => {
+                    let offered = download_required_state(d.meta.clone(), d.version.clone(), d.url.clone(), None);
+                    with_checks(offered, r.waiters.clone(), vec![external_refresh_failed(&message)])
+                }
+                _ => (state.clone(), Vec::new()),
             }
-            _ => (state.clone(), Vec::new()),
-        },
-        State::Installing { meta, version, plan: plan @ (Plan::ExternalChecking { .. } | Plan::Opening { .. }), installs } => external_settled(meta, version, plan, installs, state, event),
-        State::Installing { meta, version, plan, installs } => restart_settled(meta, version, plan, installs, state, event),
+        }
+        State::Installing { info, plan: plan @ (Plan::ExternalChecking(_) | Plan::Opening { .. }) } => external_settled(&info.meta, &info.version, plan, &info.installs, state, event),
+        State::Installing { info, plan } => restart_settled(&info.meta, &info.version, plan, &info.installs, state, event),
         _ => (state.clone(), Vec::new()),
     }
 }
 
 fn refresh_settled(meta: &Meta, version: &str, refresh: &Refresh, state: &State, event: Event) -> Transition {
-    let ready = State::Ready { meta: meta.clone(), version: version.to_owned(), refresh: None };
+    let ready = ready_state(meta.clone(), version.to_owned(), None);
     match (refresh, event) {
         (Refresh::Checking { waiters, .. }, Event::CheckSucceeded(_, target)) => {
             if keeps_staged(version, target.as_ref()) {
@@ -406,13 +474,16 @@ fn refresh_settled(meta: &Meta, version: &str, refresh: &Refresh, state: &State,
             }
             let Some(Target::Restart(next)) = target else { return discovered(state, target, waiters.clone()) };
             let (meta, attempt) = issue(state);
-            (State::Ready { meta, version: version.to_owned(), refresh: Some(Refresh::Staging { attempt, next, waiters: waiters.clone() }) }, vec![Effect::Stage(attempt)])
+            (ready_state(meta, version.to_owned(), Some(Refresh::Staging { attempt, next, waiters: waiters.clone().into_boxed_slice() })), vec![Effect::Stage(attempt)])
         }
         (Refresh::Staging { next, waiters, .. }, Event::StageSucceeded(_)) => {
-            with_checks(State::Ready { meta: meta.clone(), version: next.clone(), refresh: None }, waiters.clone(), vec![Effect::PersistSet(next.clone())])
+            with_checks(ready_state(meta.clone(), next.clone(), None), waiters.to_vec(), vec![Effect::PersistSet(next.clone())])
         }
-        (Refresh::Checking { waiters, .. } | Refresh::Staging { waiters, .. }, Event::CheckFailed(_, message) | Event::StageFailed(_, message)) => {
+        (Refresh::Checking { waiters, .. }, Event::CheckFailed(_, message) | Event::StageFailed(_, message)) => {
             with_checks(ready, waiters.clone(), vec![staged_refresh_failed(version, &message)])
+        }
+        (Refresh::Staging { waiters, .. }, Event::CheckFailed(_, message) | Event::StageFailed(_, message)) => {
+            with_checks(ready, waiters.to_vec(), vec![staged_refresh_failed(version, &message)])
         }
         _ => (state.clone(), Vec::new()),
     }
@@ -436,20 +507,23 @@ fn restart_settled(meta: &Meta, version: &str, plan: &Plan, installs: &[Waiter],
                 }
             };
             let (meta, attempt) = issue(state);
-            let plan = Plan::Staging { attempt, next, waiters: waiters.clone() };
-            (State::Installing { meta, version: version.to_owned(), plan, installs: installs.to_vec() }, vec![Effect::Stage(attempt)])
+            let plan = Plan::Staging { attempt, next, waiters: waiters.clone().into_boxed_slice() };
+            (installing_state(meta, version.to_owned(), plan, installs.to_vec()), vec![Effect::Stage(attempt)])
         }
         // The staged release still installs when the last-minute check or download fails.
-        (Plan::Checking { waiters, .. }, Event::CheckFailed(_, message)) | (Plan::Staging { waiters, .. }, Event::StageFailed(_, message)) => {
+        (Plan::Checking { waiters, .. }, Event::CheckFailed(_, message)) => {
             restart(state, version, waiters.clone(), vec![staged_refresh_failed(version, &message)])
         }
-        (Plan::Staging { next, waiters, .. }, Event::StageSucceeded(_)) => restart(state, next, waiters.clone(), vec![Effect::PersistSet(next.clone())]),
+        (Plan::Staging { waiters, .. }, Event::StageFailed(_, message)) => {
+            restart(state, version, waiters.to_vec(), vec![staged_refresh_failed(version, &message)])
+        }
+        (Plan::Staging { next, waiters, .. }, Event::StageSucceeded(_)) => restart(state, next, waiters.to_vec(), vec![Effect::PersistSet(next.clone())]),
         (Plan::Restarting { .. }, Event::RestartSucceeded(_)) => {
-            (State::Installing { meta: meta.clone(), version: version.to_owned(), plan: Plan::Quitting, installs: Vec::new() }, vec![Effect::ResolveInstalls(installs.to_vec())])
+            (installing_state(meta.clone(), version.to_owned(), Plan::Quitting, Vec::new()), vec![Effect::ResolveInstalls(installs.to_vec())])
         }
         // The app keeps running, so the user can retry (or download manually on Linux).
         (Plan::Restarting { .. }, Event::RestartFallback(_, url, message)) => (
-            State::DownloadRequired { meta: meta.clone(), version: version.to_owned(), url, refresh: None },
+            download_required_state(meta.clone(), version.to_owned(), url, None),
             vec![
                 Effect::PersistClear,
                 Effect::Log(true, format!("install failed, falling back to download link: {message}")),
@@ -457,7 +531,7 @@ fn restart_settled(meta: &Meta, version: &str, plan: &Plan, installs: &[Waiter],
             ],
         ),
         (Plan::Restarting { .. }, Event::RestartFailed(_, message)) => {
-            (State::Ready { meta: meta.clone(), version: version.to_owned(), refresh: None }, vec![Effect::RejectInstalls(installs.to_vec(), message)])
+            (ready_state(meta.clone(), version.to_owned(), None), vec![Effect::RejectInstalls(installs.to_vec(), message)])
         }
         _ => (state.clone(), Vec::new()),
     }
@@ -466,15 +540,15 @@ fn restart_settled(meta: &Meta, version: &str, plan: &Plan, installs: &[Waiter],
 // The external installer opens the current download only. Once it opened, or failed to, the
 // download stays offered: the app keeps running, so the user can open it again.
 fn external_settled(meta: &Meta, version: &str, plan: &Plan, installs: &[Waiter], state: &State, event: Event) -> Transition {
-    let offered = |version: &str, url: &str| State::DownloadRequired { meta: meta.clone(), version: version.to_owned(), url: url.to_owned(), refresh: None };
+    let offered = |version: &str, url: &str| download_required_state(meta.clone(), version.to_owned(), url.to_owned(), None);
     match (plan, event) {
-        (Plan::ExternalChecking { waiters, .. }, Event::CheckSucceeded(_, Some(Target::External { version, url }))) => open(state, &version, &url, waiters.clone(), Vec::new()),
-        (Plan::ExternalChecking { waiters, .. }, Event::CheckSucceeded(_, target)) => {
-            let (next, mut effects) = discovered(state, target, waiters.clone());
+        (Plan::ExternalChecking(p), Event::CheckSucceeded(_, Some(Target::External { version, url }))) => open(state, &version, &url, p.waiters.clone(), Vec::new()),
+        (Plan::ExternalChecking(p), Event::CheckSucceeded(_, target)) => {
+            let (next, mut effects) = discovered(state, target, p.waiters.clone());
             effects.push(Effect::RejectInstalls(installs.to_vec(), EXTERNAL_UNAVAILABLE.into()));
             (next, effects)
         }
-        (Plan::ExternalChecking { url, waiters, .. }, Event::CheckFailed(_, message)) => open(state, version, url, waiters.clone(), vec![external_refresh_failed(&message)]),
+        (Plan::ExternalChecking(p), Event::CheckFailed(_, message)) => open(state, version, &p.url, p.waiters.clone(), vec![external_refresh_failed(&message)]),
         (Plan::Opening { url, .. }, Event::ExternalSucceeded(_)) => (offered(version, url), vec![Effect::ResolveInstalls(installs.to_vec())]),
         (Plan::Opening { url, .. }, Event::ExternalFailed(_, message)) => (offered(version, url), vec![Effect::RejectInstalls(installs.to_vec(), message)]),
         _ => (state.clone(), Vec::new()),
@@ -485,15 +559,15 @@ fn external_settled(meta: &Meta, version: &str, plan: &Plan, installs: &[Waiter]
 fn discovered(state: &State, target: Option<Target>, waiters: Vec<Waiter>) -> Transition {
     let m = meta(state);
     match target {
-        Some(Target::Installed(version)) => with_checks(State::Installed { meta: m, version }, waiters, vec![Effect::PersistClear]),
+        Some(Target::Installed(version)) => with_checks(State::Installed { meta: Box::new(m), version }, waiters, vec![Effect::PersistClear]),
         // The engine already decided this is another build (by its SHA-256 when known), so a
         // release with the running version's text still installs (`release:docs/protocol.md`,
         // "Client rules" 4).
         Some(Target::Restart(version)) => {
             let (meta, attempt) = issue(state);
-            (State::Downloading { meta, attempt, version, waiters }, vec![Effect::Stage(attempt)])
+            (State::Downloading { info: Box::new(DownloadingInfo { meta, waiters }), attempt, version }, vec![Effect::Stage(attempt)])
         }
-        Some(Target::External { version, url }) => with_checks(State::DownloadRequired { meta: m, version, url, refresh: None }, waiters, vec![Effect::PersistClear]),
+        Some(Target::External { version, url }) => with_checks(download_required_state(m, version, url, None), waiters, vec![Effect::PersistClear]),
         _ => with_checks(State::UpToDate(m), waiters, vec![Effect::PersistClear]),
     }
 }
@@ -501,21 +575,21 @@ fn discovered(state: &State, target: Option<Target>, waiters: Vec<Waiter>) -> Tr
 fn open(state: &State, version: &str, url: &str, waiters: Vec<Waiter>, mut effects: Vec<Effect>) -> Transition {
     let (meta, attempt) = issue(state);
     let installs = match state {
-        State::Installing { installs, .. } => installs.clone(),
+        State::Installing { info, .. } => info.installs.clone(),
         _ => Vec::new(),
     };
     effects.push(Effect::External(attempt, url.to_owned()));
-    with_checks(State::Installing { meta, version: version.to_owned(), plan: Plan::Opening { url: url.to_owned(), attempt }, installs }, waiters, effects)
+    with_checks(installing_state(meta, version.to_owned(), Plan::Opening { url: url.to_owned(), attempt }, installs), waiters, effects)
 }
 
 fn restart(state: &State, version: &str, waiters: Vec<Waiter>, mut effects: Vec<Effect>) -> Transition {
     let (meta, attempt) = issue(state);
     let installs = match state {
-        State::Installing { installs, .. } => installs.clone(),
+        State::Installing { info, .. } => info.installs.clone(),
         _ => Vec::new(),
     };
     effects.push(Effect::Restart(attempt));
-    with_checks(State::Installing { meta, version: version.to_owned(), plan: Plan::Restarting { attempt }, installs }, waiters, effects)
+    with_checks(installing_state(meta, version.to_owned(), Plan::Restarting { attempt }, installs), waiters, effects)
 }
 
 fn keeps_staged(staged: &str, target: Option<&Target>) -> bool {
@@ -546,21 +620,26 @@ fn active_attempt(state: &State) -> Option<Attempt> {
     match state {
         State::Checking { attempt, .. } | State::Downloading { attempt, .. } => Some(*attempt),
         State::Ready { refresh: Some(Refresh::Checking { attempt, .. } | Refresh::Staging { attempt, .. }), .. } => Some(*attempt),
-        State::DownloadRequired { refresh: Some(r), .. } => Some(r.attempt),
+        State::DownloadRequired(d) => d.refresh.as_ref().map(|r| r.attempt),
         State::Installing {
-            plan: Plan::Checking { attempt, .. } | Plan::Staging { attempt, .. } | Plan::Restarting { attempt } | Plan::ExternalChecking { attempt, .. } | Plan::Opening { attempt, .. },
+            plan: Plan::Checking { attempt, .. } | Plan::Staging { attempt, .. } | Plan::Restarting { attempt } | Plan::Opening { attempt, .. },
             ..
         } => Some(*attempt),
+        State::Installing { plan: Plan::ExternalChecking(p), .. } => Some(p.attempt),
         _ => None,
     }
 }
 
 fn check_waiters(state: &State) -> Vec<Waiter> {
     match state {
-        State::Starting { waiters } | State::Checking { waiters, .. } | State::Downloading { waiters, .. } => waiters.clone(),
-        State::Ready { refresh: Some(Refresh::Checking { waiters, .. } | Refresh::Staging { waiters, .. }), .. } => waiters.clone(),
-        State::DownloadRequired { refresh: Some(r), .. } => r.waiters.clone(),
-        State::Installing { plan: Plan::Checking { waiters, .. } | Plan::Staging { waiters, .. } | Plan::ExternalChecking { waiters, .. }, .. } => waiters.clone(),
+        State::Starting { waiters } | State::Checking { waiters, .. } => waiters.clone(),
+        State::Downloading { info, .. } => info.waiters.clone(),
+        State::Ready { refresh: Some(Refresh::Checking { waiters, .. }), .. } => waiters.clone(),
+        State::Ready { refresh: Some(Refresh::Staging { waiters, .. }), .. } => waiters.to_vec(),
+        State::DownloadRequired(d) => d.refresh.as_ref().map_or_else(Vec::new, |r| r.waiters.clone()),
+        State::Installing { plan: Plan::Checking { waiters, .. }, .. } => waiters.clone(),
+        State::Installing { plan: Plan::Staging { waiters, .. }, .. } => waiters.to_vec(),
+        State::Installing { plan: Plan::ExternalChecking(p), .. } => p.waiters.clone(),
         _ => Vec::new(),
     }
 }
@@ -586,3 +665,12 @@ fn with_checks(state: State, waiters: Vec<Waiter>, mut effects: Vec<Effect>) -> 
     }
     (state, effects)
 }
+
+#[cfg(target_pointer_width = "64")]
+const _: () = {
+    assert!(std::mem::size_of::<Refresh>() <= 56);
+    assert!(std::mem::size_of::<Plan>() <= 56);
+    assert!(std::mem::size_of::<State>() <= 72);
+    assert!(std::mem::size_of::<View>() <= 32);
+    assert!(std::mem::size_of::<Event>() <= 72);
+};

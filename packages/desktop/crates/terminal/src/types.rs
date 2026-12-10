@@ -29,14 +29,14 @@ impl CursorShape {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct CursorSnapshot {
-    pub in_viewport: bool,
     pub col: u16,
     pub row: u16,
+    pub shape: CursorShape,
+    pub in_viewport: bool,
     pub wide_tail: bool,
     pub visible: bool,
     pub blinking: bool,
     pub password_input: bool,
-    pub shape: CursorShape,
 }
 
 impl Default for CursorSnapshot {
@@ -322,14 +322,14 @@ pub enum KeyAction {
 
 #[derive(Clone, Debug)]
 pub struct KeyInput {
+    pub text: Option<String>,
+    pub unshifted_codepoint: Option<u32>,
     pub key: GhosttyKey,
     pub action: KeyAction,
     pub shift: bool,
     pub ctrl: bool,
     pub alt: bool,
     pub cmd: bool,
-    pub text: Option<String>,
-    pub unshifted_codepoint: Option<u32>,
 }
 
 impl KeyInput {
@@ -368,10 +368,10 @@ pub enum MouseBtn {
 
 #[derive(Clone, Copy, Debug)]
 pub struct MouseInput {
-    pub kind: MouseKind,
-    pub button: MouseBtn,
     pub x_px: f32,
     pub y_px: f32,
+    pub kind: MouseKind,
+    pub button: MouseBtn,
     pub shift: bool,
     pub ctrl: bool,
     pub alt: bool,
@@ -385,3 +385,14 @@ pub enum VtEvent {
     PwdChanged(String),
     RenderHold(bool),
 }
+
+#[cfg(target_pointer_width = "64")]
+const _: () = {
+    assert!(std::mem::size_of::<CursorSnapshot>() <= 12);
+    assert!(std::mem::size_of::<ScrollbarSnapshot>() <= 32);
+    assert!(std::mem::size_of::<BgSpan>() <= 10);
+    assert!(std::mem::size_of::<FindHit>() <= 8);
+    assert!(std::mem::size_of::<KeyInput>() <= 48);
+    assert!(std::mem::size_of::<MouseInput>() <= 16);
+    assert!(std::mem::size_of::<VtEvent>() <= 32);
+};

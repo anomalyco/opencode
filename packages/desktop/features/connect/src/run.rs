@@ -32,6 +32,52 @@ pub enum ConnectJob {
     Defer { reply: ConnectReply },
 }
 
+/// Boxed payload for [`ConnectRequest::StartSignIn`].
+#[derive(Clone, Debug)]
+pub struct StartSignInRequest {
+    pub session: u32,
+    pub provider: String,
+    pub dir: Option<String>,
+    pub attempt: u32,
+    pub method_id: String,
+    pub kind: MethodKind,
+    pub answer: Option<Value>,
+    pub window_id: String,
+}
+
+/// Boxed payload for [`ConnectRequest::PollSignIn`].
+#[derive(Clone, Debug)]
+pub struct PollSignInRequest {
+    pub session: u32,
+    pub provider: String,
+    pub dir: Option<String>,
+    pub attempt: u32,
+    pub signin: Signin,
+}
+
+/// Boxed payload for [`ConnectRequest::PasteOauth`].
+#[derive(Clone, Debug)]
+pub struct PasteOauthRequest {
+    pub session: u32,
+    pub provider: String,
+    pub dir: Option<String>,
+    pub attempt: u32,
+    pub attempt_id: String,
+    pub value: String,
+}
+
+/// Boxed payload for [`ConnectRequest::SubmitEntry`].
+#[derive(Clone, Debug)]
+pub struct SubmitEntryRequest {
+    pub session: u32,
+    pub provider: String,
+    pub dir: Option<String>,
+    pub attempt: u32,
+    pub signin: Signin,
+    pub value: String,
+    pub answer: Option<Value>,
+}
+
 /// Off-thread server work executed by [`execute_request`].
 #[derive(Clone, Debug)]
 pub enum ConnectRequest {
@@ -51,46 +97,16 @@ pub enum ConnectRequest {
         dir: Option<String>,
         attempt: u32,
     },
-    StartSignIn {
-        session: u32,
-        provider: String,
-        dir: Option<String>,
-        attempt: u32,
-        method_id: String,
-        kind: MethodKind,
-        answer: Option<Value>,
-        window_id: String,
-    },
-    PollSignIn {
-        session: u32,
-        provider: String,
-        dir: Option<String>,
-        attempt: u32,
-        signin: Signin,
-    },
-    PasteOauth {
-        session: u32,
-        provider: String,
-        dir: Option<String>,
-        attempt: u32,
-        attempt_id: String,
-        value: String,
-    },
+    StartSignIn(Box<StartSignInRequest>),
+    PollSignIn(Box<PollSignInRequest>),
+    PasteOauth(Box<PasteOauthRequest>),
     CancelSignIn {
         provider: String,
         dir: Option<String>,
         command: bool,
         attempt_id: String,
     },
-    SubmitEntry {
-        session: u32,
-        provider: String,
-        dir: Option<String>,
-        attempt: u32,
-        signin: Signin,
-        value: String,
-        answer: Option<Value>,
-    },
+    SubmitEntry(Box<SubmitEntryRequest>),
     AccountActivate {
         session: u32,
         attempt: u32,
@@ -115,7 +131,28 @@ pub enum ConnectRequest {
     },
 }
 
+/// Boxed payload for [`ConnectReply::DialogResult`].
+#[derive(Clone, Debug)]
+pub struct DialogResultReply {
+    pub session: u32,
+    pub provider: String,
+    pub event: Answer,
+    pub catalog: Option<Snapshot>,
+}
+
+/// Boxed payload for [`ConnectReply::AccountActivated`] and [`ConnectReply::AccountRemoved`].
+#[derive(Clone, Debug)]
+pub struct AccountOpReply {
+    pub session: u32,
+    pub attempt: u32,
+    pub provider_name: String,
+    pub account_label: String,
+    pub result: Result<(), String>,
+}
+
 /// Result of a [`ConnectRequest`] or timer, applied on the UI thread by [`apply_reply`].
+// `CatalogsSynced` keeps `CatalogRead` inline because external callers construct it directly.
+#[allow(clippy::large_enum_variant)]
 #[derive(Clone, Debug)]
 pub enum ConnectReply {
     CatalogsSynced {
@@ -131,26 +168,9 @@ pub enum ConnectReply {
         value: Option<Value>,
         client_error: bool,
     },
-    DialogResult {
-        session: u32,
-        provider: String,
-        event: Answer,
-        catalog: Option<Snapshot>,
-    },
-    AccountActivated {
-        session: u32,
-        attempt: u32,
-        provider_name: String,
-        account_label: String,
-        result: Result<(), String>,
-    },
-    AccountRemoved {
-        session: u32,
-        attempt: u32,
-        provider_name: String,
-        account_label: String,
-        result: Result<(), String>,
-    },
+    DialogResult(Box<DialogResultReply>),
+    AccountActivated(Box<AccountOpReply>),
+    AccountRemoved(Box<AccountOpReply>),
     AccountRenamed {
         dir: Option<String>,
         result: Result<(), String>,
@@ -169,12 +189,18 @@ pub enum ConnectReply {
     None,
 }
 
+#[cfg(target_pointer_width = "64")]
+const _: () = {
+    assert!(std::mem::size_of::<ConnectRequest>() <= 104);
+    assert!(std::mem::size_of::<ConnectReply>() <= 368);
+};
+
 pub(crate) fn read_only() -> String {
     opencode_i18n::t!("rune.jobs.readOnly").to_owned()
 }
 
 fn dialog_result(session: u32, provider: String, event: Answer) -> ConnectReply {
-    ConnectReply::DialogResult { session, provider, event, catalog: None }
+    ConnectReply::DialogResult(Box::new(DialogResultReply { session, provider, event, catalog: None }))
 }
 
 fn defer_dialog(host: &mut dyn ConnectHost, session: u32, provider: String, event: Answer) {
@@ -201,7 +227,8 @@ pub fn execute_request(srv: &Server, request: ConnectRequest) -> ConnectReply {
             };
             dialog_result(session, provider, Answer::Loaded { attempt, catalog, manual: false })
         }
-        ConnectRequest::StartSignIn { session, provider, dir, attempt, method_id, kind, answer, window_id } => {
+        ConnectRequest::StartSignIn(req) => {
+            let StartSignInRequest { session, provider, dir, attempt, method_id, kind, answer, window_id } = *req;
             let console = provider == CONSOLE;
             let result = match kind {
                 MethodKind::Command => srv.command_connect(&provider, dir.as_deref(), &method_id).map(|id| Answer::CommandStarted { attempt, id }),
@@ -221,11 +248,13 @@ pub fn execute_request(srv: &Server, request: ConnectRequest) -> ConnectReply {
             };
             dialog_result(session, provider, result.unwrap_or_else(|e| start_failed_event(attempt, console, kind, e)))
         }
-        ConnectRequest::PollSignIn { session, provider, dir, attempt, signin } => {
+        ConnectRequest::PollSignIn(req) => {
+            let PollSignInRequest { session, provider, dir, attempt, signin } = *req;
             let outcome = poll(srv, &provider, dir.as_deref(), &signin, provider == CONSOLE);
             dialog_result(session, provider, Answer::Polled { attempt, outcome })
         }
-        ConnectRequest::PasteOauth { session, provider, dir, attempt, attempt_id, value } => {
+        ConnectRequest::PasteOauth(req) => {
+            let PasteOauthRequest { session, provider, dir, attempt, attempt_id, value } = *req;
             let result = srv.oauth_complete(&provider, &attempt_id, dir.as_deref(), &value);
             dialog_result(session, provider, Answer::PasteResult { attempt, result })
         }
@@ -237,7 +266,8 @@ pub fn execute_request(srv: &Server, request: ConnectRequest) -> ConnectReply {
             }
             ConnectReply::None
         }
-        ConnectRequest::SubmitEntry { session, provider, dir, attempt, signin, value, answer } => {
+        ConnectRequest::SubmitEntry(req) => {
+            let SubmitEntryRequest { session, provider, dir, attempt, signin, value, answer } = *req;
             let code = matches!(signin, Signin::Code { .. });
             let result = match &signin {
                 Signin::Code { auth, .. } => srv.oauth_complete(&provider, &auth.attempt, dir.as_deref(), &value),
@@ -247,11 +277,11 @@ pub fn execute_request(srv: &Server, request: ConnectRequest) -> ConnectReply {
         }
         ConnectRequest::AccountActivate { session, attempt, provider_name, account_label, account } => {
             let result = srv.credential_activate(&account);
-            ConnectReply::AccountActivated { session, attempt, provider_name, account_label, result }
+            ConnectReply::AccountActivated(Box::new(AccountOpReply { session, attempt, provider_name, account_label, result }))
         }
         ConnectRequest::AccountRemove { session, attempt, provider_name, account_label, account } => {
             let result = srv.credential_remove(&account);
-            ConnectReply::AccountRemoved { session, attempt, provider_name, account_label, result }
+            ConnectReply::AccountRemoved(Box::new(AccountOpReply { session, attempt, provider_name, account_label, result }))
         }
         ConnectRequest::AccountRename { dir, credential, label } => {
             let result = srv.credential_rename(&credential, &label);
@@ -297,10 +327,12 @@ pub fn apply_reply(host: &mut dyn ConnectHost, reply: ConnectReply, tx: &mut Tx)
                 tx,
             );
         }
-        ConnectReply::DialogResult { session, provider, event, catalog } => {
+        ConnectReply::DialogResult(reply) => {
+            let DialogResultReply { session, provider, event, catalog } = *reply;
             crate::connect_event(host, Event::Result { session, provider, event, catalog }, tx);
         }
-        ConnectReply::AccountActivated { session, attempt, provider_name, account_label, result } => {
+        ConnectReply::AccountActivated(reply) => {
+            let AccountOpReply { session, attempt, provider_name, account_label, result } = *reply;
             if result.is_ok() {
                 host.toast_succeed(
                     opencode_i18n::t!("settings.providers.account.switched.title", provider = provider_name),
@@ -309,7 +341,8 @@ pub fn apply_reply(host: &mut dyn ConnectHost, reply: ConnectReply, tx: &mut Tx)
             }
             settle_account(host, session, attempt);
         }
-        ConnectReply::AccountRemoved { session, attempt, provider_name, account_label, result } => {
+        ConnectReply::AccountRemoved(reply) => {
+            let AccountOpReply { session, attempt, provider_name, account_label, result } = *reply;
             if result.is_ok() {
                 host.toast_succeed(
                     format!("{account_label} removed"),
@@ -385,11 +418,8 @@ fn run_account_op(host: &mut dyn ConnectHost, session: u32, attempt: u32, provid
     let account_label = account_label(host, provider, &account);
     if !host.can_write() {
         let result = Err(read_only());
-        let reply = if remove {
-            ConnectReply::AccountRemoved { session, attempt, provider_name, account_label, result }
-        } else {
-            ConnectReply::AccountActivated { session, attempt, provider_name, account_label, result }
-        };
+        let op = Box::new(AccountOpReply { session, attempt, provider_name, account_label, result });
+        let reply = if remove { ConnectReply::AccountRemoved(op) } else { ConnectReply::AccountActivated(op) };
         host.spawn_job(ConnectJob::Defer { reply });
         return;
     }
@@ -446,7 +476,7 @@ fn run_sign_in(host: &mut dyn ConnectHost, session: u32, provider: String, effec
                 return;
             }
             let window_id = host.window_id().to_owned();
-            spawn_server(host, ConnectRequest::StartSignIn { session, provider, dir, attempt, method_id, kind, answer, window_id });
+            spawn_server(host, ConnectRequest::StartSignIn(Box::new(StartSignInRequest { session, provider, dir, attempt, method_id, kind, answer, window_id })));
         }
         SignIn::OpenBrowser { attempt_id, url } => {
             let opened = !host.is_headless() && host.open_external(&url, tx);
@@ -461,7 +491,7 @@ fn run_sign_in(host: &mut dyn ConnectHost, session: u32, provider: String, effec
             let every = if command || console { 0.5 } else { 1.0 };
             host.spawn_job(ConnectJob::Server {
                 delay: Duration::from_secs_f64(if delay { every } else { 0.0 }),
-                request: ConnectRequest::PollSignIn { session, provider, dir, attempt, signin },
+                request: ConnectRequest::PollSignIn(Box::new(PollSignInRequest { session, provider, dir, attempt, signin })),
             });
         }
         SignIn::PollStop | SignIn::Complete { .. } => {}
@@ -470,7 +500,7 @@ fn run_sign_in(host: &mut dyn ConnectHost, session: u32, provider: String, effec
                 defer_dialog(host, session, provider, Answer::PasteResult { attempt, result: Err(read_only()) });
                 return;
             }
-            spawn_server(host, ConnectRequest::PasteOauth { session, provider, dir, attempt, attempt_id, value });
+            spawn_server(host, ConnectRequest::PasteOauth(Box::new(PasteOauthRequest { session, provider, dir, attempt, attempt_id, value })));
         }
         SignIn::Cancel { command, attempt_id } => {
             if host.can_write() {
@@ -484,7 +514,7 @@ fn run_sign_in(host: &mut dyn ConnectHost, session: u32, provider: String, effec
                 defer_dialog(host, session, provider, submit_result_event(attempt, code, Err(read_only())));
                 return;
             }
-            spawn_server(host, ConnectRequest::SubmitEntry { session, provider, dir, attempt, signin, value, answer });
+            spawn_server(host, ConnectRequest::SubmitEntry(Box::new(SubmitEntryRequest { session, provider, dir, attempt, signin, value, answer })));
         }
         SignIn::Refresh { attempt, method } => {
             let wait = console && method.kind != MethodKind::Key;

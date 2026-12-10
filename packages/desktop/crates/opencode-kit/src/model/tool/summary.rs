@@ -157,8 +157,9 @@ struct ExecuteFilesMeta {
     exec: Option<Box<ExecuteSummary>>,
     files_len: usize,
     files: Box<[ToolFileSummary]>,
-    job_id: JobIdField,
+    job_id: Option<Box<str>>,
     clean_output_lines: u32,
+    job_state: JobIdState,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -299,9 +300,9 @@ impl ToolSummary {
         pub fn error(&self) -> Option<&str> { MetaDetail::Error(e) => Some(e), MetaDetail::Overflow(o) => o.error.as_deref(); _ => None }
         pub fn meta_session_id(&self) -> Option<&str> { MetaDetail::Subagent { session_id, .. } => Some(session_id), MetaDetail::Overflow(o) => o.meta_session_id.as_deref(); _ => None }
         pub fn shell_id(&self) -> Option<&str> { MetaDetail::Shell { shell_id, .. } => shell_id.as_deref(), MetaDetail::Overflow(o) => o.shell_id.as_deref(); _ => None }
-        pub fn job_id_str(&self) -> Option<&str> { MetaDetail::Execute { job_id, job_state: JobIdState::NonNull, .. } => job_id.as_deref(), MetaDetail::ExecuteFiles(ef) => ef.job_id.as_str(), MetaDetail::Overflow(o) => o.job_id.as_str(); _ => None }
-        pub fn job_id_is_absent(&self) -> bool { MetaDetail::Execute { job_state, .. } => *job_state == JobIdState::Absent, MetaDetail::ExecuteFiles(ef) => matches!(ef.job_id, JobIdField::Absent), MetaDetail::Overflow(o) => matches!(o.job_id, JobIdField::Absent); _ => true }
-        pub fn job_id_is_non_null(&self) -> bool { MetaDetail::Execute { job_state, .. } => *job_state == JobIdState::NonNull, MetaDetail::ExecuteFiles(ef) => matches!(ef.job_id, JobIdField::NonNull(_)), MetaDetail::Overflow(o) => matches!(o.job_id, JobIdField::NonNull(_)); _ => false }
+        pub fn job_id_str(&self) -> Option<&str> { MetaDetail::Execute { job_id, job_state: JobIdState::NonNull, .. } => job_id.as_deref(), MetaDetail::ExecuteFiles(ef) => if ef.job_state == JobIdState::NonNull { ef.job_id.as_deref() } else { None }, MetaDetail::Overflow(o) => o.job_id.as_str(); _ => None }
+        pub fn job_id_is_absent(&self) -> bool { MetaDetail::Execute { job_state, .. } => *job_state == JobIdState::Absent, MetaDetail::ExecuteFiles(ef) => ef.job_state == JobIdState::Absent, MetaDetail::Overflow(o) => matches!(o.job_id, JobIdField::Absent); _ => true }
+        pub fn job_id_is_non_null(&self) -> bool { MetaDetail::Execute { job_state, .. } => *job_state == JobIdState::NonNull, MetaDetail::ExecuteFiles(ef) => ef.job_state == JobIdState::NonNull, MetaDetail::Overflow(o) => matches!(o.job_id, JobIdField::NonNull(_)); _ => false }
         pub fn meta_status(&self) -> Option<&str> { MetaDetail::Shell { status, .. } | MetaDetail::Synthetic { status, .. } | MetaDetail::Subagent { status, .. } => status.as_str(), MetaDetail::Overflow(o) => o.meta_status.as_deref(); _ => None }
         pub fn meta_name(&self) -> Option<&str> { MetaDetail::Skill(n) => Some(n), MetaDetail::Overflow(o) => o.meta_name.as_deref(); _ => None }
         pub fn meta_command(&self) -> Option<&str> { MetaDetail::Overflow(o) => o.meta_command.as_deref(); _ => None }
@@ -445,7 +446,7 @@ impl ToolSummary {
             MetaDetail::Execute { exec, job_id, .. } => exec_b(exec, &mut seen).saturating_add(os(job_id)),
             MetaDetail::ExecuteFiles(ef) => size_of::<ExecuteFilesMeta>()
                 .saturating_add(exec_b(&ef.exec, &mut seen)).saturating_add(files_b(&ef.files))
-                .saturating_add(ef.job_id.as_str().map_or(0, str::len)),
+                .saturating_add(os(&ef.job_id)),
             MetaDetail::Overflow(o) => [&o.error, &o.meta_session_id, &o.shell_id, &o.meta_status, &o.meta_name, &o.meta_command, &o.source_call_id]
                 .into_iter().fold(size_of::<MetaFields>(), |a, s| a.saturating_add(os(s)))
                 .saturating_add(o.job_id.as_str().map_or(0, str::len))
@@ -573,12 +574,18 @@ impl MetaSummaryBuilder {
             };
             MetaDetail::Execute { exec: f.execute, job_id, job_state, clean_output_lines: lines }
         } else if src == 0 && m & !(EXEC | FILES | JID) == 0 && let Some(files_len) = f.files_len {
+            let (job_id, job_state) = match f.job_id {
+                JobIdField::Absent => (None, JobIdState::Absent),
+                JobIdField::Null => (None, JobIdState::Null),
+                JobIdField::NonNull(s) => (s, JobIdState::NonNull),
+            };
             MetaDetail::ExecuteFiles(Box::new(ExecuteFilesMeta {
                 exec: f.execute,
                 files_len,
                 files: f.files,
-                job_id: f.job_id,
+                job_id,
                 clean_output_lines: lines,
+                job_state,
             }))
         } else {
             f.clean_output_lines = lines;
@@ -656,4 +663,9 @@ pub(crate) fn summarize_file_entry(
 const _: () = {
     assert!(std::mem::size_of::<MetaDetail>() == 32);
     assert!(std::mem::size_of::<ToolSummary>() <= 112);
+    assert!(std::mem::size_of::<ToolFileSummary>() == 48);
+    assert!(std::mem::size_of::<ToolDiagnosticSummary>() == 48);
+    assert!(std::mem::size_of::<ExecuteFilesMeta>() <= 56);
+    assert!(std::mem::size_of::<MetaFields>() <= 304);
+    assert!(std::mem::size_of::<MetaSummaryBuilder>() <= 336);
 };

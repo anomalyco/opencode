@@ -14,6 +14,7 @@
 
 use std::cell::Cell;
 use std::hash::{DefaultHasher, Hash, Hasher};
+use std::num::NonZeroU32;
 
 use rune::machine::Effects;
 use rune::{RetainedRegion, Selector, Tx, WakeKey};
@@ -167,6 +168,14 @@ pub(crate) fn apply_ime_effects(effects: Effects<ImeSyncEffect>, tx: &mut Tx) ->
     rebuild
 }
 
+const FLAG_MOUSE_TRACKING: u8 = 1 << 0;
+const FLAG_PASSWORD_INPUT: u8 = 1 << 1;
+const FLAG_REVEALED: u8 = 1 << 2;
+const FLAG_STATUS_FAILED: u8 = 1 << 3;
+const FLAG_FIND_OPEN: u8 = 1 << 4;
+const FLAG_FOLLOWS_LINK: u8 = 1 << 5;
+const FLAG_HAS_FIND_COUNTS: u8 = 1 << 6;
+
 /// Narrow structural outer-shell digest of a [`TerminalTab`]: captures ONLY state rendered
 /// outside the isolated `screen` and `scrollbar` [`RetainedRegion`]s.
 ///
@@ -175,25 +184,24 @@ pub(crate) fn apply_ime_effects(effects: Effects<ImeSyncEffect>, tx: &mut Tx) ->
 /// `region_with` / `memo_with_hash` caches or triggers Psychoscript JS re-entry.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct OuterShellStamp {
-    pub cols: u16,
-    pub rows: u16,
-    pub mouse_tracking: bool,
-    pub password_input: bool,
-    pub revealed: bool,
-    pub status_failed: bool,
-    pub failure_hash: u64,
-    pub find_open: bool,
-    pub find_counts: Option<(usize, Option<usize>)>,
-    pub marks_hash: u64,
-    pub quote_corner: Option<(u16, u16)>,
-    pub follows_link: bool,
-    pub ime_pos: Option<(u16, u16)>,
-    pub drag: TextDrag,
-    pub mount: Mount,
-    pub hover: HoverLink,
-    pub preedit_hash: u64,
-    pub quote_source: Option<QuoteSource>,
+    failure_hash: u64,
+    marks_hash: u64,
+    preedit_hash: u64,
+    quote_source: Option<QuoteSource>,
+    drag: TextDrag,
+    mount: Mount,
+    find_total: u32,
+    find_selected: Option<NonZeroU32>,
+    hover: HoverLink,
+    quote_corner: Option<(u16, u16)>,
+    ime_pos: Option<(u16, u16)>,
+    cols: u16,
+    rows: u16,
+    flags: u8,
 }
+
+#[cfg(target_pointer_width = "64")]
+const _: () = assert!(std::mem::size_of::<OuterShellStamp>() <= 112);
 
 /// Per-tab [`RetainedRegion`] owners, reactive [`Selector`], and structural diffing state.
 #[derive(Default)]
@@ -330,25 +338,52 @@ pub(crate) fn compute_outer_stamp(
             HoverLink::Followable { col, row } => !links::span(snap, col, row).is_empty(),
             HoverLink::None | HoverLink::Plain { .. } => false,
         };
+    let mut flags = 0u8;
+    if snap.mouse_tracking {
+        flags |= FLAG_MOUSE_TRACKING;
+    }
+    if snap.cursor.password_input {
+        flags |= FLAG_PASSWORD_INPUT;
+    }
+    if tab.session.revealed() {
+        flags |= FLAG_REVEALED;
+    }
+    if status_failed {
+        flags |= FLAG_STATUS_FAILED;
+    }
+    if find_open {
+        flags |= FLAG_FIND_OPEN;
+    }
+    if follows_link {
+        flags |= FLAG_FOLLOWS_LINK;
+    }
+    let (find_total, find_selected) = match find_counts {
+        Some((total, selected)) => {
+            flags |= FLAG_HAS_FIND_COUNTS;
+            let total = total.min(u32::MAX as usize) as u32;
+            let selected = selected.map(|i| {
+                let n = i.min((u32::MAX - 1) as usize) as u32 + 1;
+                NonZeroU32::new(n).unwrap_or(NonZeroU32::MAX)
+            });
+            (total, selected)
+        }
+        None => (0, None),
+    };
     OuterShellStamp {
-        cols: snap.cols,
-        rows: snap.rows,
-        mouse_tracking: snap.mouse_tracking,
-        password_input: snap.cursor.password_input,
-        revealed: tab.session.revealed(),
-        status_failed,
         failure_hash,
-        find_open,
-        find_counts,
         marks_hash: hash_marks(snap),
-        quote_corner,
-        follows_link,
-        ime_pos,
-        drag: tab.drag,
-        mount: tab.mount,
-        hover: tab.hover,
         preedit_hash: hash_preedit(tab),
         quote_source: tab.quote_source.get().filter(|s| s.matches_snap(snap)),
+        drag: tab.drag,
+        mount: tab.mount,
+        find_total,
+        find_selected,
+        hover: tab.hover,
+        quote_corner,
+        ime_pos,
+        cols: snap.cols,
+        rows: snap.rows,
+        flags,
     }
 }
 

@@ -45,18 +45,33 @@ pub(super) fn hash_pair(a: &str, b: &str) -> u64 {
     mix64(fold_bytes(h ^ 0xff, b.as_bytes()))
 }
 
+const SUMMARY_IMMEDIATE_WORK: u8 = 1 << 0;
+const SUMMARY_ANY_ATTACHED: u8 = 1 << 1;
+const SUMMARY_ANY_AGENT_TAB: u8 = 1 << 2;
+const SUMMARY_ANY_REMOTE: u8 = 1 << 3;
+const SUMMARY_CAPTURES_OVER_CAP: u8 = 1 << 4;
+
 /// Cached O(1) summary of `BrowserRpcState::sessions` keyed by `BROWSER_RPC` slot version,
 /// eliminating per-frame `O(sessions)` scans in `reconcile_stamp`, `step4_quiet`, and
 /// `busy_wire_summary`.
 #[derive(Clone, Copy)]
 pub(super) struct SessionSummary {
-    pub(super) has_immediate_work: bool,
-    pub(super) any_attached: bool,
-    pub(super) any_agent_tab: bool,
-    pub(super) any_remote: bool,
-    pub(super) any_wire_tabs: bool,
-    pub(super) captures_over_cap: bool,
     pub(super) earliest_deadline: Option<Instant>,
+    pub(super) any_wire_tabs: bool,
+    flags: u8,
+}
+
+impl SessionSummary {
+    #[inline]
+    const fn has_immediate_work(self) -> bool { self.flags & SUMMARY_IMMEDIATE_WORK != 0 }
+    #[inline]
+    const fn any_attached(self) -> bool { self.flags & SUMMARY_ANY_ATTACHED != 0 }
+    #[inline]
+    const fn any_agent_tab(self) -> bool { self.flags & SUMMARY_ANY_AGENT_TAB != 0 }
+    #[inline]
+    const fn any_remote(self) -> bool { self.flags & SUMMARY_ANY_REMOTE != 0 }
+    #[inline]
+    const fn captures_over_cap(self) -> bool { self.flags & SUMMARY_CAPTURES_OVER_CAP != 0 }
 }
 
 pub(super) fn session_summary(st: &BrowserRpcState, rpc_ver: u64) -> SessionSummary {
@@ -65,25 +80,22 @@ pub(super) fn session_summary(st: &BrowserRpcState, rpc_ver: u64) -> SessionSumm
     {
         return cached;
     }
-    let mut has_immediate_work = false;
-    let mut any_attached = false;
-    let mut any_agent_tab = false;
-    let mut any_remote = false;
+    let mut flags = 0u8;
     let mut any_wire_tabs = false;
     let mut capture_bytes: usize = 0;
     let mut earliest_deadline: Option<Instant> = None;
     for ((k, _), att) in &st.sessions {
         if !(k.is_sidecar() && att.server.is_local()) {
-            any_remote = true;
+            flags |= SUMMARY_ANY_REMOTE;
         }
         if !att.host_to_wire.is_empty() {
             any_wire_tabs = true;
         }
         if att.attach.is_attached() {
-            any_attached = true;
+            flags |= SUMMARY_ANY_ATTACHED;
         }
         if att.agent_tab_id.is_some() {
-            any_agent_tab = true;
+            flags |= SUMMARY_ANY_AGENT_TAB;
         }
         if !att.bootstrap_frame_reqs.is_empty()
             || !att.pending_close_tabs.is_empty()
@@ -94,7 +106,7 @@ pub(super) fn session_summary(st: &BrowserRpcState, rpc_ver: u64) -> SessionSumm
             || att.trace_recording.as_ref().is_some_and(|r| r.auto_stopped.is_none())
             || att.cpu_started.values().any(|r| r.auto_stopped.is_none())
         {
-            has_immediate_work = true;
+            flags |= SUMMARY_IMMEDIATE_WORK;
         }
         if let Some(deadline) = att.attach.next_deadline() {
             earliest_deadline = Some(earliest_deadline.map_or(deadline, |cur| cur.min(deadline)));
@@ -104,15 +116,10 @@ pub(super) fn session_summary(st: &BrowserRpcState, rpc_ver: u64) -> SessionSumm
     for preserved in st.preserved_captures.values() {
         capture_bytes = capture_bytes.saturating_add(super::session::payload_bytes(&preserved.captures));
     }
-    let summary = SessionSummary {
-        has_immediate_work,
-        any_attached,
-        any_agent_tab,
-        any_remote,
-        any_wire_tabs,
-        captures_over_cap: capture_bytes > MAX_GLOBAL_IDLE_CAPTURE_BYTES,
-        earliest_deadline,
-    };
+    if capture_bytes > MAX_GLOBAL_IDLE_CAPTURE_BYTES {
+        flags |= SUMMARY_CAPTURES_OVER_CAP;
+    }
+    let summary = SessionSummary { earliest_deadline, any_wire_tabs, flags };
     st.session_summary.set(Some((rpc_ver, summary)));
     summary
 }
@@ -366,7 +373,7 @@ fn live_browser_tabs_stamp(app: &App, st: &BrowserRpcState) -> (u64, u32) {
 pub(super) fn reconcile_stamp(app: &App, st: &BrowserRpcState) -> ReconcileStamp {
     let rpc_ver = app.kernel.slots.version(&BROWSER_RPC);
     let host = &Tracked::untracked(&app.workspace_panes.browser).host;
-    let any_remote = session_summary(st, rpc_ver).any_remote;
+    let any_remote = session_summary(st, rpc_ver).any_remote();
     let flags = u8::from(host.engine_caps_known())
         | (u8::from(host.engine_remote_proxy()) << 1)
         | (u8::from(host.message_waker().is_some()) << 2)
@@ -506,14 +513,14 @@ pub(super) fn step4_quiet(
     }
     let summary = session_summary(st, rpc_ver);
     let tabs_synced = st.tabs_sync_stamp.get() == Some(tabs_stamp);
-    if summary.has_immediate_work
-        || (summary.any_attached && !tabs_synced)
+    if summary.has_immediate_work()
+        || (summary.any_attached() && !tabs_synced)
         || summary.earliest_deadline.is_some_and(|d| now >= d)
     {
         return None;
     }
     let mut earliest_wake = summary.earliest_deadline;
-    if summary.captures_over_cap {
+    if summary.captures_over_cap() {
         let active_server = crate::servers::runtime::active(app);
         let active_root = app.active_session_id().map(|sid| app.panel_root(sid));
         let is_protected = |srv: &opencode_kit::servers::ServerKey, sid: &str| {
@@ -535,7 +542,7 @@ pub(super) fn step4_quiet(
             return None;
         }
     }
-    if !st.holds.is_empty() || summary.any_agent_tab {
+    if !st.holds.is_empty() || summary.any_agent_tab() {
         let busy_key = HoldsBusyKey {
             rpc_ver,
             browser: tabs_stamp.browser,
@@ -549,7 +556,7 @@ pub(super) fn step4_quiet(
         };
         let hs = HoldsQuietStamp {
             busy_key,
-            transcript_busy: holds_transcript_busy(app, st, busy_key, summary.any_agent_tab),
+            transcript_busy: holds_transcript_busy(app, st, busy_key, summary.any_agent_tab()),
             parked_stamp: app.checkout.parked_browser_rpc_stamp(),
         };
         let hold_wake = if let Some((prev_hs, prev_wake)) = st.holds_quiet_cache.get()
@@ -608,5 +615,12 @@ pub(super) fn is_dormant_poll(app: &mut App) -> bool {
     if prev != cur {
         return false;
     }
-    st.preserved_captures.is_empty() || !session_summary(st, cur.rpc_ver).captures_over_cap
+    st.preserved_captures.is_empty() || !session_summary(st, cur.rpc_ver).captures_over_cap()
 }
+
+#[cfg(target_pointer_width = "64")]
+const _: () = {
+    assert!(std::mem::size_of::<SessionSummary>() <= 24);
+    assert!(std::mem::size_of::<TabsSyncStamp>() <= 104);
+    assert!(std::mem::size_of::<Step4Pre>() <= 24);
+};

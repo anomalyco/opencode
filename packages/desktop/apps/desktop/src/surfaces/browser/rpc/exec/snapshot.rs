@@ -149,13 +149,15 @@ pub(super) struct SnapshotState {
 impl SnapshotState {
     pub fn cancel_cleanup(&mut self, app: &mut App) {
         match &mut self.stage {
-            SnapshotStage::CheckFrame { pending, .. } | SnapshotStage::VerifyPost { pending, .. } => {
-                cancel_cdp_pending(app, pending);
-            }
-            SnapshotStage::FetchAx { cdp_req } | SnapshotStage::FetchBoxes { cdp_req, .. } => {
+            SnapshotStage::CheckFrame(s) => cancel_cdp_pending(app, &mut s.pending),
+            SnapshotStage::VerifyPost(s) => cancel_cdp_pending(app, &mut s.pending),
+            SnapshotStage::FetchAx { cdp_req } => {
                 app.workspace_panes.browser.host.cancel_cdp(*cdp_req);
             }
-            SnapshotStage::ResolveFields { step, .. } => match step {
+            SnapshotStage::FetchBoxes(s) => {
+                app.workspace_panes.browser.host.cancel_cdp(s.cdp_req);
+            }
+            SnapshotStage::ResolveFields(s) => match &s.step {
                 FieldResolveStep::ResolveNode { cdp_req, .. } => {
                     app.workspace_panes.browser.host.cancel_cdp(*cdp_req);
                 }
@@ -174,32 +176,46 @@ impl SnapshotState {
     }
 }
 
-pub(super) enum SnapshotStage {
-    CheckFrame { pending: Vec<(u64, Option<String>)>, top_tree: Option<Value> },
-    FetchAx { cdp_req: u64 },
-    ResolveFields {
-        prepared: PreparedSnapshot,
-        queue: Vec<(i64, String)>,
-        readable: HashMap<i64, bool>,
-        boxes: HashMap<i64, String>,
-        box_queue: Vec<i64>,
-        step: FieldResolveStep,
-    },
-    FetchBoxes {
-        prepared: PreparedSnapshot,
-        readable: HashMap<i64, bool>,
-        boxes: HashMap<i64, String>,
-        box_queue: Vec<i64>,
-        current_id: i64,
-        cdp_req: u64,
-    },
-    VerifyPost {
-        pending: Vec<(u64, Option<String>)>,
-        prepared: PreparedSnapshot,
-        readable: HashMap<i64, bool>,
-        boxes: HashMap<i64, String>,
-    },
+pub(super) struct CheckFrameStage {
+    pending: Vec<(u64, Option<String>)>,
+    top_tree: Option<Value>,
 }
+
+pub(super) struct ResolveFieldsStage {
+    prepared: PreparedSnapshot,
+    queue: Vec<(i64, String)>,
+    readable: HashMap<i64, bool>,
+    boxes: HashMap<i64, String>,
+    box_queue: Vec<i64>,
+    step: FieldResolveStep,
+}
+
+pub(super) struct FetchBoxesStage {
+    prepared: PreparedSnapshot,
+    readable: HashMap<i64, bool>,
+    boxes: HashMap<i64, String>,
+    box_queue: Vec<i64>,
+    current_id: i64,
+    cdp_req: u64,
+}
+
+pub(super) struct VerifyPostStage {
+    pending: Vec<(u64, Option<String>)>,
+    prepared: PreparedSnapshot,
+    readable: HashMap<i64, bool>,
+    boxes: HashMap<i64, String>,
+}
+
+pub(super) enum SnapshotStage {
+    CheckFrame(Box<CheckFrameStage>),
+    FetchAx { cdp_req: u64 },
+    ResolveFields(Box<ResolveFieldsStage>),
+    FetchBoxes(Box<FetchBoxesStage>),
+    VerifyPost(Box<VerifyPostStage>),
+}
+
+#[cfg(target_pointer_width = "64")]
+const _: () = assert!(std::mem::size_of::<SnapshotStage>() <= 16);
 
 pub(super) enum FieldResolveStep {
     ResolveNode { id: i64, name: String, cdp_req: u64 },
@@ -279,7 +295,7 @@ fn start_snapshot(
         if pending.is_empty() {
             return Err(op_fail("Failed to query live frame tree on this tab."));
         }
-        (None, SnapshotStage::CheckFrame { pending, top_tree: None })
+        (None, SnapshotStage::CheckFrame(Box::new(CheckFrameStage { pending, top_tree: None })))
     } else {
         let cdp_req = send_rpc_cdp(app, host_id, "Accessibility.getFullAXTree", json!({}), ref_session.clone())
             .map_err(op_fail)?;
@@ -351,7 +367,8 @@ pub(super) fn step_snapshot(
     ref_counter: &mut u64,
 ) -> Option<Outcome> {
     match &mut st.stage {
-        SnapshotStage::CheckFrame { pending, top_tree } => {
+        SnapshotStage::CheckFrame(stage) => {
+            let CheckFrameStage { pending, top_tree } = stage.as_mut();
             match step_live_frame_refresh(att, app, st.host_id, pending, Some(top_tree)) {
                 Ok(false) => return None,
                 Ok(true) => {}
@@ -423,14 +440,14 @@ pub(super) fn step_snapshot(
                     st.frame_id.clone(),
                 ) {
                     Ok(req) => {
-                        st.stage = SnapshotStage::ResolveFields {
+                        st.stage = SnapshotStage::ResolveFields(Box::new(ResolveFieldsStage {
                             prepared,
                             queue: val_queue,
                             readable: HashMap::new(),
                             boxes: HashMap::new(),
                             box_queue,
                             step: FieldResolveStep::ResolveNode { id: first_id, name: first_name, cdp_req: req },
-                        };
+                        }));
                         None
                     }
                     Err(_) => Some(finish_snapshot(att, app, st, prepared, &HashMap::new(), &HashMap::new(), ref_counter)),
@@ -441,7 +458,8 @@ pub(super) fn step_snapshot(
                 Some(finish_snapshot(att, app, st, prepared, &HashMap::new(), &HashMap::new(), ref_counter))
             }
         }
-        SnapshotStage::ResolveFields { queue, readable, step, .. } => {
+        SnapshotStage::ResolveFields(stage) => {
+            let ResolveFieldsStage { queue, readable, step, .. } = stage.as_mut();
             let cdp_req = match step {
                 FieldResolveStep::ResolveNode { cdp_req, .. } | FieldResolveStep::CallDescribe { cdp_req, .. } => *cdp_req,
             };
@@ -485,38 +503,41 @@ pub(super) fn step_snapshot(
                 *step = FieldResolveStep::ResolveNode { id: next_id, name: next_name, cdp_req: req };
                 return None;
             }
-            let SnapshotStage::ResolveFields { prepared, readable, boxes, box_queue, .. } =
+            let SnapshotStage::ResolveFields(stage) =
                 std::mem::replace(&mut st.stage, SnapshotStage::FetchAx { cdp_req: 0 })
             else {
                 return None;
             };
+            let ResolveFieldsStage { prepared, readable, boxes, box_queue, .. } = *stage;
             advance_boxes_or_finish(att, app, st, prepared, readable, boxes, box_queue, ref_counter)
         }
-        SnapshotStage::FetchBoxes { boxes, current_id, cdp_req, .. } => {
-            let resp = app.workspace_panes.browser.host.take_cdp_response(*cdp_req)?;
+        SnapshotStage::FetchBoxes(stage) => {
+            let resp = app.workspace_panes.browser.host.take_cdp_response(stage.cdp_req)?;
             if let Ok(v) = resp
                 && let Some(rect_str) = format_quad_box(&v)
             {
-                boxes.insert(*current_id, rect_str);
+                stage.boxes.insert(stage.current_id, rect_str);
             }
-            let SnapshotStage::FetchBoxes { prepared, readable, boxes, box_queue, .. } =
+            let SnapshotStage::FetchBoxes(stage) =
                 std::mem::replace(&mut st.stage, SnapshotStage::FetchAx { cdp_req: 0 })
             else {
                 return None;
             };
+            let FetchBoxesStage { prepared, readable, boxes, box_queue, .. } = *stage;
             advance_boxes_or_finish(att, app, st, prepared, readable, boxes, box_queue, ref_counter)
         }
-        SnapshotStage::VerifyPost { pending, .. } => {
-            match step_live_frame_refresh(att, app, st.host_id, pending, None) {
+        SnapshotStage::VerifyPost(stage) => {
+            match step_live_frame_refresh(att, app, st.host_id, &mut stage.pending, None) {
                 Ok(false) => return None,
                 Ok(true) => {}
                 Err(msg) => return Some(op_fail(msg)),
             }
-            let SnapshotStage::VerifyPost { prepared, readable, boxes, .. } =
+            let SnapshotStage::VerifyPost(stage) =
                 std::mem::replace(&mut st.stage, SnapshotStage::FetchAx { cdp_req: 0 })
             else {
                 return None;
             };
+            let VerifyPostStage { prepared, readable, boxes, .. } = *stage;
             Some(finish_snapshot(att, app, st, prepared, &readable, &boxes, ref_counter))
         }
     }
@@ -543,20 +564,20 @@ fn advance_boxes_or_finish(
             st.frame_id.clone(),
         )
     {
-        st.stage = SnapshotStage::FetchBoxes {
+        st.stage = SnapshotStage::FetchBoxes(Box::new(FetchBoxesStage {
             prepared,
             readable,
             boxes,
             box_queue,
             current_id: next_id,
             cdp_req: req,
-        };
+        }));
         return None;
     }
     if st.expected_target.is_some() && app.workspace_panes.browser.host.tab_open_in_engine(st.host_id) {
         let pending = queue_live_frame_refresh(att, app, st.host_id);
         if !pending.is_empty() {
-            st.stage = SnapshotStage::VerifyPost { pending, prepared, readable, boxes };
+            st.stage = SnapshotStage::VerifyPost(Box::new(VerifyPostStage { pending, prepared, readable, boxes }));
             return None;
         }
     }

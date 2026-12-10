@@ -39,7 +39,7 @@ pub enum PluginState {
     Active,
     Failed {
         error: String,
-        r#ref: Option<String>,
+        r#ref: Option<Box<str>>,
     },
     Unknown(String),
 }
@@ -144,7 +144,7 @@ pub fn parse_plugin(v: &Value) -> Option<PluginInfo> {
         Some("active") | None => PluginState::Active,
         Some("failed") => PluginState::Failed {
             error: str_field(&v["state"], "error").unwrap_or_default(),
-            r#ref: str_field(&v["state"], "ref").filter(|s| !s.is_empty()),
+            r#ref: v["state"]["ref"].as_str().filter(|s| !s.is_empty()).map(Box::<str>::from),
         },
         Some(other) => PluginState::Unknown(other.to_owned()),
     };
@@ -168,3 +168,11 @@ pub fn parse_skill(v: &Value) -> Option<SkillInfo> {
 pub fn parse_skills(v: &Value) -> Vec<SkillInfo> {
     list(v).iter().filter_map(parse_skill).collect()
 }
+
+#[cfg(target_pointer_width = "64")]
+const _: () = {
+    assert!(std::mem::size_of::<PluginFeatures>() == 4);
+    assert!(std::mem::size_of::<PluginState>() <= 48);
+    assert!(std::mem::size_of::<PluginSource>() <= 64);
+    assert!(std::mem::size_of::<PluginInfo>() <= 144);
+};

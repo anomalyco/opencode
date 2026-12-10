@@ -55,39 +55,48 @@ pub struct OverZone {
     pub local: [f32; 2],
 }
 
+/// Boxed payload for [`DragState::Armed`].
+#[derive(Clone, Debug, PartialEq)]
+pub struct ArmedDrag {
+    pub plugin: Rc<str>,
+    pub group: String,
+    pub data: String,
+    pub label: Option<String>,
+    pub origin: [f32; 2],
+}
+
+/// Boxed payload for [`DragState::Dragging`].
+#[derive(Clone, Debug, PartialEq)]
+pub struct ActiveDrag {
+    pub plugin: Rc<str>,
+    pub group: String,
+    pub data: String,
+    pub label: Option<String>,
+    pub over_zone: Option<OverZone>,
+}
+
 /// Explicit drag-and-drop state machine.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub enum DragState {
     #[default]
     Idle,
     /// Pointer pressed on a `ui.dragItem`; becomes `Dragging` once moved past `DRAG_THRESHOLD`.
-    Armed {
-        plugin: Rc<str>,
-        group: String,
-        data: String,
-        label: Option<String>,
-        origin: [f32; 2],
-    },
+    Armed(Box<ArmedDrag>),
     /// Active drag in progress.
-    Dragging {
-        plugin: Rc<str>,
-        group: String,
-        data: String,
-        label: Option<String>,
-        over_zone: Option<OverZone>,
-    },
+    Dragging(Box<ActiveDrag>),
 }
 
 impl DragState {
     fn plugin(&self) -> Option<&str> {
         match self {
             Self::Idle => None,
-            Self::Armed { plugin, .. } | Self::Dragging { plugin, .. } => Some(plugin.as_ref()),
+            Self::Armed(a) => Some(a.plugin.as_ref()),
+            Self::Dragging(d) => Some(d.plugin.as_ref()),
         }
     }
 
     pub fn is_dragging(&self) -> bool {
-        matches!(self, Self::Dragging { .. })
+        matches!(self, Self::Dragging(_))
     }
 
     fn is_idle(&self) -> bool {
@@ -96,11 +105,11 @@ impl DragState {
 
     fn visual_key(&self) -> Option<(Option<&str>, Option<DropPlacement>)> {
         match self {
-            Self::Dragging { over_zone, .. } => Some((
-                over_zone.as_ref().map(|z| z.zone_key.as_str()),
-                over_zone.as_ref().map(|z| z.placement),
+            Self::Dragging(d) => Some((
+                d.over_zone.as_ref().map(|z| z.zone_key.as_str()),
+                d.over_zone.as_ref().map(|z| z.placement),
             )),
-            Self::Idle | Self::Armed { .. } => None,
+            Self::Idle | Self::Armed(_) => None,
         }
     }
 }
@@ -125,6 +134,23 @@ pub enum DragEvent {
     ClearPlugin(Rc<str>),
 }
 
+/// Boxed payload for [`DragEffect::Over`].
+pub struct DragOverEffect {
+    pub zone_key: String,
+    pub group: String,
+    pub data: String,
+    pub placement: DropPlacement,
+    pub local: [f32; 2],
+}
+
+/// Boxed payload for [`DragEffect::Drop`].
+pub struct DragDropEffect {
+    pub zone_key: String,
+    pub group: String,
+    pub data: String,
+    pub placement: DropPlacement,
+}
+
 /// Effects returned by [`step`] for the caller to run.
 pub enum DragEffect {
     Start {
@@ -132,19 +158,8 @@ pub enum DragEffect {
         data: String,
         pointer: [f32; 2],
     },
-    Over {
-        zone_key: String,
-        group: String,
-        data: String,
-        placement: DropPlacement,
-        local: [f32; 2],
-    },
-    Drop {
-        zone_key: String,
-        group: String,
-        data: String,
-        placement: DropPlacement,
-    },
+    Over(Box<DragOverEffect>),
+    Drop(Box<DragDropEffect>),
     End {
         group: String,
         data: String,
@@ -152,71 +167,77 @@ pub enum DragEffect {
     },
 }
 
+#[cfg(target_pointer_width = "64")]
+const _: () = {
+    assert!(std::mem::size_of::<DragState>() <= 16);
+    assert!(std::mem::size_of::<DragEffect>() <= 64);
+};
+
 /// Pure transition function for [`DragState`].
 pub fn step(state: &mut DragState, event: DragEvent) -> Vec<DragEffect> {
     let mut effects = Vec::new();
     match event {
         DragEvent::Press { plugin, group, data, label, pointer } => {
-            *state = DragState::Armed { plugin, group, data, label, origin: pointer };
+            *state = DragState::Armed(Box::new(ArmedDrag { plugin, group, data, label, origin: pointer }));
         }
         DragEvent::Move { pointer, hit } => match state {
-            DragState::Armed { plugin, group, data, label, origin } => {
-                let dx = pointer[0] - origin[0];
-                let dy = pointer[1] - origin[1];
+            DragState::Armed(armed) => {
+                let dx = pointer[0] - armed.origin[0];
+                let dy = pointer[1] - armed.origin[1];
                 if dx * dx + dy * dy >= DRAG_THRESHOLD * DRAG_THRESHOLD {
-                    let plugin = plugin.clone();
-                    let group = group.clone();
-                    let data = data.clone();
-                    let label = label.clone();
+                    let DragState::Armed(armed) = std::mem::take(state) else { unreachable!() };
+                    let ArmedDrag { plugin, group, data, label, .. } = *armed;
                     effects.push(DragEffect::Start { group: group.clone(), data: data.clone(), pointer });
                     if let Some(ref z) = hit {
-                        effects.push(DragEffect::Over {
+                        effects.push(DragEffect::Over(Box::new(DragOverEffect {
                             zone_key: z.zone_key.clone(),
                             group: group.clone(),
                             data: data.clone(),
                             placement: z.placement,
                             local: z.local,
-                        });
+                        })));
                     }
-                    *state = DragState::Dragging { plugin, group, data, label, over_zone: hit };
+                    *state = DragState::Dragging(Box::new(ActiveDrag { plugin, group, data, label, over_zone: hit }));
                 }
             }
-            DragState::Dragging { group, data, over_zone, .. } => {
-                let changed_target = match (&*over_zone, &hit) {
+            DragState::Dragging(drag) => {
+                let changed_target = match (&drag.over_zone, &hit) {
                     (Some(a), Some(b)) => a.zone_key != b.zone_key || a.placement != b.placement,
                     (None, Some(_)) => true,
                     _ => false,
                 };
-                *over_zone = hit.clone();
+                drag.over_zone = hit.clone();
                 if changed_target && let Some(z) = hit {
-                    effects.push(DragEffect::Over {
+                    effects.push(DragEffect::Over(Box::new(DragOverEffect {
                         zone_key: z.zone_key,
-                        group: group.clone(),
-                        data: data.clone(),
+                        group: drag.group.clone(),
+                        data: drag.data.clone(),
                         placement: z.placement,
                         local: z.local,
-                    });
+                    })));
                 }
             }
             DragState::Idle => {}
         },
         DragEvent::Release { cancelled } => {
             let prev = std::mem::take(state);
-            if let DragState::Dragging { group, data, over_zone, .. } = prev {
+            if let DragState::Dragging(drag) = prev {
+                let ActiveDrag { group, data, over_zone, .. } = *drag;
                 if !cancelled && let Some(z) = over_zone {
-                    effects.push(DragEffect::Drop {
+                    effects.push(DragEffect::Drop(Box::new(DragDropEffect {
                         zone_key: z.zone_key,
                         group: group.clone(),
                         data: data.clone(),
                         placement: z.placement,
-                    });
+                    })));
                 }
                 effects.push(DragEffect::End { group, data, cancelled });
             }
         }
         DragEvent::Cancel => {
             let prev = std::mem::take(state);
-            if let DragState::Dragging { group, data, .. } = prev {
+            if let DragState::Dragging(drag) = prev {
+                let ActiveDrag { group, data, .. } = *drag;
                 effects.push(DragEffect::End { group, data, cancelled: true });
             }
         }
@@ -372,7 +393,8 @@ fn run_effects(
                     );
                 }
             }
-            DragEffect::Over { zone_key, group, data, placement, local } => {
+            DragEffect::Over(over) => {
+                let DragOverEffect { zone_key, group, data, placement, local } = *over;
                 let cb = app
                     .kernel
                     .slots
@@ -395,7 +417,8 @@ fn run_effects(
                     );
                 }
             }
-            DragEffect::Drop { zone_key, group, data, placement } => {
+            DragEffect::Drop(drop) => {
+                let DragDropEffect { zone_key, group, data, placement } = *drop;
                 let cb = app
                     .kernel
                     .slots
@@ -628,9 +651,10 @@ pub(crate) fn clear_plugin(app: &mut App, plugin: &str) {
 pub(crate) fn overlay(app: &App, p: &Pal) -> Vec<El> {
     let rt = app.kernel.slots.get(&DRAG);
     let state = rt.state.borrow();
-    let DragState::Dragging { label, over_zone, .. } = &*state else {
+    let DragState::Dragging(drag) = &*state else {
         return Vec::new();
     };
+    let ActiveDrag { label, over_zone, .. } = drag.as_ref();
     let mut out = Vec::new();
     if let Some(z) = over_zone {
         let [rx, ry, rw, rh] = z.rect;
