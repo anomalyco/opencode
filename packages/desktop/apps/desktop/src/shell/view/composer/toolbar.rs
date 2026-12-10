@@ -1,7 +1,8 @@
-//! Memoized composer toolbar row (`composer-toolbar-items`) and narrow fold layout.
+//! Memoized composer toolbar rows (`composer-toolbar-items` and `composer-toolbar-trailing`) and
+//! narrow fold layout.
 //!
-//! Cached in its own `rune::region_with` so plain typing (characters 2..N, backspace, cursor
-//! moves, multiline auto-grow) hits cache and reuses the flattened toolbar slice without
+//! Cached in their own `rune::region_with` regions so plain typing (characters 2..N, backspace,
+//! cursor moves, multiline auto-grow) hits cache and reuses the flattened toolbar slices without
 //! re-cloning model selections, re-measuring labels via `narrow::text_w`, or rebuilding pickers.
 
 use opencode_i18n::t;
@@ -10,9 +11,8 @@ use super::super::narrow::{self, Agent};
 use super::super::*;
 use super::picker_trigger;
 
-/// The items before `submit` in the bar under the editor, cached inside its own
-/// `region_with` so plain typing (chars 2..N, backspace, cursor moves, multiline growth) reuses
-/// the flattened toolbar slice without re-shaping labels in `folds()` or rebuilding pickers.
+/// The leading items and spacer (`room`) before the trailing cluster in the bar under the editor,
+/// cached inside its own `region_with`.
 pub(super) fn items(s: &App, p: &Pal, scope: &str, queues: bool) -> Vec<El> {
     let editing_ready = s.queue_editing().is_some() && session_view::composer::ready(s);
     let selected = s.selection();
@@ -42,8 +42,35 @@ pub(super) fn items(s: &App, p: &Pal, scope: &str, queues: bool) -> Vec<El> {
     })]
 }
 
-/// Builds the toolbar items before `submit`. In a narrow window its pickers fold, a step at a
-/// time (`narrow::Toolbar`), so Send never clips (p263).
+/// Trailing toolbar controls placed immediately before `submit-slot` (`exit-shell` and the
+/// dictation mic), cached in their own `region_with` and grouped inside `toolbar-trailing` so
+/// wide-to-dock launches glide them together with `submit-slot` along the shrinking right edge.
+pub(super) fn trailing(s: &App, p: &Pal, scope: &str) -> Vec<El> {
+    let selected = s.selection();
+    let key = super::super::header::scoped(scope, "composer-toolbar-trailing");
+    let inputs = (
+        (p.theme, p.generation, p.dark, p.forced, p.readable, opencode_ui::readability::stamp()),
+        opencode_i18n::locale().id(),
+        session_view::style::dock_w().to_bits(),
+        session_view::scroller::device_scale().to_bits(),
+        session_view::style::hover_none(),
+        (s.narrow(), s.layout.narrow.sm()),
+        crate::keymap::overrides::version(),
+        crate::speech::listening(s),
+        (selected.model, selected.agent, s.picker_show_agent()),
+    );
+    vec![rune::region_with(key.clone(), inputs, || {
+        row()
+            .key(key)
+            .h(28.0)
+            .center_y()
+            .shrink()
+            .children(trailing_inner(s, p, scope))
+    })]
+}
+
+/// Builds the leading toolbar items and `room` spacer. In a narrow window its pickers fold, a step
+/// at a time (`narrow::Toolbar`), so Send never clips (p263).
 fn items_inner(s: &App, p: &Pal, scope: &str, queues: bool, editing_ready: bool) -> Vec<El> {
     let selected = s.selection();
     let model = selected.model;
@@ -61,12 +88,12 @@ fn items_inner(s: &App, p: &Pal, scope: &str, queues: bool, editing_ready: bool)
     } else {
         session_view::pickers::view::model_label_w(&s.diag.knobs, &model, provider.as_deref(), &model_name, |w| narrow::text_w(w, UI))
     };
-    let mic = crate::dictation::toolbar(s, p);
+    let has_mic = crate::dictation::toolbar(s, p).is_some();
     let dictating = crate::dictation::is_active(s);
     let default_effort = model.variant.is_empty() || model.variant == "default";
     let badge = (!presets).then(|| session_view::pickers::view::model_trigger_badge(s, &model.key())).flatten();
     let badge_text = badge.as_ref().map(|(l, _)| l.as_str());
-    let fold_with = |effort: Option<&str>| folds(s, scope, agent.as_deref(), model_w, badge_text, effort, mic.is_some(), dictating);
+    let fold_with = |effort: Option<&str>| folds(s, scope, agent.as_deref(), model_w, badge_text, effort, has_mic, dictating);
     let fold = fold_with((!presets && s.has_effort()).then_some(effort.as_str()).filter(|_| !default_effort));
     let effort_shows = !presets && s.has_effort() && fold.effort && (!default_effort || fold_with(Some(effort.as_str())) == fold);
     let agent = agent.and_then(|name| match fold.agent {
@@ -100,28 +127,63 @@ fn items_inner(s: &App, p: &Pal, scope: &str, queues: bool, editing_ready: bool)
             out.push(hidden(sp));
         }
     }
-    // Shell mode has no other delivery, and its Exit stands where that hint would.
-    let actions = if s.kernel.slots.get(&crate::add_menu::ADD_MENU).shell() {
-        Some(crate::add_menu::exit_shell_button(p, s.layout.narrow.sm()))
-    } else {
-        // An open queued prompt's other delivery steers it, whether or not a turn runs
-        // (`editor.tsx:1430-1440`).
-        let editing = editing_ready;
-        let steer = editing || s.settings.follow_up == crate::settings::FollowUp::Queue;
-        let has_queue = !editing && matches!(&*s.route, Route::Session { id, .. } if !crate::queue::rows(s, id).is_empty());
-        (queues || editing)
-            .then(|| crate::queue::alternate_hint_for_room::<App>(p, "room", s.layout.narrow.sm(), steer, has_queue))
-            .flatten()
-    };
+    let actions = (!s.kernel.slots.get(&crate::add_menu::ADD_MENU).shell())
+        .then(|| {
+            // An open queued prompt's other delivery steers it, whether or not a turn runs
+            // (`editor.tsx:1430-1440`).
+            let editing = editing_ready;
+            let steer = editing || s.settings.follow_up == crate::settings::FollowUp::Queue;
+            let has_queue = !editing && matches!(&*s.route, Route::Session { id, .. } if !crate::queue::rows(s, id).is_empty());
+            (queues || editing)
+                .then(|| crate::queue::alternate_hint_for_room::<App>(p, "room", s.layout.narrow.sm(), steer, has_queue))
+                .flatten()
+        })
+        .flatten();
     out.push(spacer().key("room").h(28.0).min_w(0.0).justify_end().center_y().children(actions));
-    // Shell mode keeps only Exit beside Send (`editor.tsx:491-528`), unless a dictation runs.
-    // It goes and comes back at once, so Exit never lands over it; while it shows, it rides the
-    // composer's edge as Send does (an instant-changes slot would jump to where it lands).
-    out.extend(
-        mic.filter(|_| (fold.mic && !s.kernel.slots.get(&crate::add_menu::ADD_MENU).shell()) || dictating)
-            .map(|m| m.transition(rune::Transition::none())),
-    );
     out
+}
+
+fn trailing_inner(s: &App, p: &Pal, scope: &str) -> Vec<El> {
+    let shell = s.kernel.slots.get(&crate::add_menu::ADD_MENU).shell();
+    let mic = crate::dictation::toolbar(s, p);
+    let dictating = crate::dictation::is_active(s);
+    let mut out = Vec::new();
+    // Shell mode keeps Exit 12 pt before Send (`me-3`: 10 pt + 2 pt toolbar gap), unless a
+    // dictation also runs beside it (`editor.tsx:491-528`).
+    if shell {
+        out.push(crate::add_menu::exit_shell_button(p, s.layout.narrow.sm()).mr(12.0));
+    }
+    if let Some(m) = mic {
+        let show_mic = dictating || (!shell && fold_for_mic(s, scope, dictating).mic);
+        if show_mic {
+            out.push(m.mr(2.0).transition(rune::Transition::none()));
+        }
+    }
+    out
+}
+
+fn fold_for_mic(s: &App, scope: &str, dictating: bool) -> narrow::Toolbar {
+    let selected = s.selection();
+    let model = selected.model;
+    let effort = if model::is_default_effort(&model.variant) {
+        t!("common.default").into()
+    } else {
+        model::effort_label(&model.variant)
+    };
+    let agent = s.picker_show_agent().then(|| model::capitalize(&selected.agent));
+    let presets = s.picker_model_presets();
+    let model_name = s.composer_ext.pickers.model_name(&model);
+    let provider = s.composer_ext.pickers.provider_label(&model);
+    let model_w = if presets {
+        session_view::pickers::presets::view::trigger_label_w(s, |w| narrow::text_w(w, UI))
+    } else {
+        session_view::pickers::view::model_label_w(&s.diag.knobs, &model, provider.as_deref(), &model_name, |w| narrow::text_w(w, UI))
+    };
+    let default_effort = model.variant.is_empty() || model.variant == "default";
+    let badge = (!presets).then(|| session_view::pickers::view::model_trigger_badge(s, &model.key())).flatten();
+    let badge_text = badge.as_ref().map(|(l, _)| l.as_str());
+    let eff = (!presets && s.has_effort()).then_some(effort.as_str()).filter(|_| !default_effort);
+    folds(s, scope, agent.as_deref(), model_w, badge_text, eff, true, dictating)
 }
 
 /// How far the toolbar folds to fit the width the composer had at the last layout.

@@ -331,7 +331,7 @@ fn settled(s: &mut App, ticket: Ticket, result: Result<Option<SessionInfo>, open
 }
 
 /// One reply to this window's own reads and writes.
-fn reply(s: &mut App, m: Incoming, tx: &mut Tx) -> bool {
+pub(crate) fn reply(s: &mut App, m: Incoming, tx: &mut Tx) -> bool {
     let link_changed = !matches!(m, Incoming::Status(_) | Incoming::Failed(_) | Incoming::ActiveFailed(_) | Incoming::StreamDown(_) | Incoming::Unanswered(_) | Incoming::SendFailed { .. })
         && reconnect::heard(s);
     match m {
@@ -352,7 +352,8 @@ fn reply(s: &mut App, m: Incoming, tx: &mut Tx) -> bool {
         }
         Incoming::Info(mut info) => {
             let sid = info.id.clone();
-            let promoted = s.queue.starts.has(&sid) && s.promote_start(&sid, Some(info.clone()), tx);
+            let promoted = Tracked::untracked(&s.queue.starts).has(&sid) && s.promote_start(&sid, Some(info.clone()), tx);
+            if !promoted && info.busy.is_some() && Tracked::untracked(&s.queue.starts).has_promoted_rollback(&sid) { s.confirm_start_turn(&sid); }
             if rune::Tracked::untracked(&s.recent_page).would_record_info(&info) {
                 s.recent_page.record_info(&info);
             }
@@ -497,6 +498,7 @@ fn reply(s: &mut App, m: Incoming, tx: &mut Tx) -> bool {
                 let dirty = if echo_dropped { 0 } else { dirty };
                 ((dirty != usize::MAX).then_some(dirty), (first, delivered))
             });
+            if Tracked::untracked(&s.queue.starts).has_promoted_rollback(&session) && s.has_server_turn(&session) { s.confirm_start_turn(&session); }
             crate::subagents::marks::note_transcript(s, &session);
             reconnect::page_in(s, &session);
             if has_inbox {
@@ -544,7 +546,8 @@ fn reply(s: &mut App, m: Incoming, tx: &mut Tx) -> bool {
         Incoming::RequestReplied(id) => s.reply_answered(&id, Ok(())),
         Incoming::SecretFormSettled { form, name, error } => s.secret_form_settled(&form, &name, error),
         Incoming::PromptAccepted { session, id } => {
-            let promoted = s.queue.starts.has(&session) && s.promote_start(&session, None, tx);
+            let promoted = Tracked::untracked(&s.queue.starts).has(&session) && s.promote_start(&session, None, tx);
+            if Tracked::untracked(&s.queue.starts).has_promoted_rollback(&session) { s.confirm_start_turn(&session); }
             let admitted = promoted | s.prompt_accepted(&session, &id) | s.admitted_send(&id);
             s.pump_outbox();
             return admitted;
@@ -566,13 +569,12 @@ fn reply(s: &mut App, m: Incoming, tx: &mut Tx) -> bool {
             return true;
         }
         Incoming::SendFailed { session, id, error } => {
+            if s.handle_cancelled_failed(&session) { return false; }
             if s.unsent.journaled(&id) {
                 s.send_failed(&id, &error);
-                if s.queue.starts.has(&session) && s.unsent.state(&id) == Some(crate::send_failed::State::Failed) {
+                if Tracked::untracked(&s.queue.starts).has_rollback(&session) && s.unsent.state(&id) == Some(crate::send_failed::State::Failed) {
                     s.start_failed(&session, &id, &error, tx);
                 }
-            } else if s.handle_cancelled_failed(&session) {
-                return false;
             } else if !s.start_failed(&session, &id, &error, tx) && !s.send_failed(&id, &error) {
                 status_toast::from_wire(s, error);
             }
@@ -625,11 +627,10 @@ fn reply(s: &mut App, m: Incoming, tx: &mut Tx) -> bool {
                 }
             }
             let reconciled: Vec<String> = merged.iter().cloned().collect();
-            if !s.queue.starts.is_empty() {
+            if Tracked::untracked(&s.queue.starts).has_any_rollback() {
                 for id in &reconciled {
-                    if s.queue.starts.has(id) {
-                        s.promote_start(id, None, tx);
-                    }
+                    if Tracked::untracked(&s.queue.starts).has(id) { s.promote_start(id, None, tx); }
+                    if Tracked::untracked(&s.queue.starts).has_promoted_rollback(id) { s.confirm_start_turn(id); }
                 }
             }
             s.stops.reconcile(&reconciled);
@@ -675,13 +676,8 @@ fn reply(s: &mut App, m: Incoming, tx: &mut Tx) -> bool {
             crate::surfaces::browser::rpc::hold_start_gate(s, &session, &directory, release);
             return false;
         }
-        Incoming::Created(info) if s.queue.starts.has(&info.id) => {
-            s.started(info, tx);
-        }
-        Incoming::Created(info) => {
-            if s.handle_cancelled_created(info.clone()) {
-                return true;
-            }
+        Incoming::Created(mut info) => {
+            if let Some(changed) = s.created_ack(&mut info, tx) { return changed; }
             let id = info.id.clone();
             // A command sent from a draft started it: the draft's tab becomes its tab.
             if let Some(draft) = s.promote_draft(&id, &info.directory) {

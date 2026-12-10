@@ -421,7 +421,7 @@ fn shell(s: &App, cx: &mut Cx<App>) -> El {
             .radius(10.0).fill(p.bg_base).elevate(p.raised).clip_soft(0.0);
         if switching { frame.motion(GLIDE).raise() } else { frame.motion(crate::panels::view::SIDE_SPRING).motion_snaps() }
     };
-    let page = col()
+    let page = scope_draft_exit(s, col()
         .key("panel")
         .role("main")
         .on_background_press(|s: &mut App| {
@@ -445,7 +445,7 @@ fn shell(s: &App, cx: &mut Cx<App>) -> El {
             Route::Session { id, .. } => session_page(s, p, id),
             Route::Draft(_) => draft_region(s, p, panel_sz.0),
         } })
-        .child(crate::dropzone::overlay(s, p, panel_sz));
+        .child(crate::dropzone::overlay(s, p, panel_sz)));
     let panel = if inset_l + inset_r > 0.0 {
         surface(col().key("panel-frame").pl(inset_l).pr(inset_r)).child(page.grow(1.0).w_full().min_h(0.0))
     } else {
@@ -661,11 +661,20 @@ fn draft_region(s: &App, p: &Pal, panel_w: f32) -> El {
             crate::plugin_host::services::composer_state::ghost_version(s),
         ),
         (s.kernel.slots.version(&crate::egg::EGG), s.kernel.slots.version(&crate::new_worktree::NEW_WORKTREE), draft_location::used_state()),
-        rune::Tracked::untracked(&s.composer),
+        (
+            rune::Tracked::untracked(&s.composer),
+            composer::composer_launch_token(s),
+            session_view::TimelineHost::reduced_motion(s),
+        ),
     );
     let page = rune::region_with("draft", inputs, || draft_page(s, p, panel_w));
     if *s.diag.debug {
-        col().key("draft-debug-wrap").grow(1.0).w_full().min_h(0.0).child(page).child(status_bar(s, p, None))
+        draft::apply_draft_root_transition(s, col().key("draft-debug-wrap"))
+            .grow(1.0)
+            .w_full()
+            .min_h(0.0)
+            .child(page)
+            .child(status_bar(s, p, None))
     } else {
         page
     }

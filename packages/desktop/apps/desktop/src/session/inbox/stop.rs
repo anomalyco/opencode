@@ -264,7 +264,7 @@ pub fn escape_stops(s: &App) -> bool {
     if !session_view::composer::is_stop_shortcut(&rune::KeyEvent { key: rune::Key::Escape, mods: rune::Mods::default() }) {
         return false;
     }
-    (s.has_composer() && s.composer.focused && (s.busy(id) || s.stopping(id))) || s.queue.starts.has(id)
+    (s.has_composer() && s.composer.focused && (s.busy(id) || s.stopping(id))) || s.queue.starts.has_rollback(id)
 }
 
 /// Esc or ⌃G in the composer while the open session runs, as Desktop's: stops it. Also cancels a
@@ -275,7 +275,7 @@ pub fn key(s: &mut App, ev: &rune::KeyEvent, tx: &mut rune::Tx) -> bool {
     if s.dock_shown() || !session_view::composer::is_stop_shortcut_tx(ev, tx) {
         return false;
     }
-    if s.queue.starts.has(&id) {
+    if s.queue.starts.has_rollback(&id) {
         press(s, tx);
         return true;
     }

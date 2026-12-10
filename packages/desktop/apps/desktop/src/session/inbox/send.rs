@@ -375,6 +375,9 @@ impl App {
         } else {
             session_view::composer::land(self, &id, &local, &from, tx);
         }
+        if starting && !session_view::TimelineHost::smooth_timeline(self) {
+            tx.settle();
+        }
         self.composer.clear();
         crate::plugin_host::services::composer_state::on_composer_edit(self);
         rune::marks::mark("send.landed");

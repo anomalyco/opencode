@@ -624,7 +624,7 @@ pub(super) fn session_body(s: &App, p: &Pal, id: &str, page_key: &'static str, m
             .then(|| narrow_find_bar(s, p, chrome_now.hairline))
             .flatten()
             .map(|bar| if opening_inert { bar.inert() } else { bar });
-        let mut page = col().key(page_key).grow(1.0).w_full();
+        let mut page = col().key(page_key).transition(rune::Transition::none()).grow(1.0).w_full();
         if min_h_zero {
             page = page.min_h(0.0);
         }

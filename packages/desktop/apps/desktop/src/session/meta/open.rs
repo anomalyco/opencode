@@ -396,6 +396,9 @@ impl App {
             crate::plugin_host::native::diff::prepare_route(self, id);
         }
         if commit == OpenCommit::Settle {
+            if rune::Tracked::untracked(&self.queue.starts).has_launches() {
+                self.queue.starts.clear_launches();
+            }
             session_view::jump::settle(self, tx);
         }
         match (&*self.source, mode) {

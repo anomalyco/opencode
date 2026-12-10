@@ -188,8 +188,8 @@ impl App {
         // Promote a pending start as soon as the server emits any event for its session ID
         // (or roll it back quietly if the server deleted it).
         let mut promoted = false;
-        if ty.starts_with("session.") && let Some(id) = e.data["sessionID"].as_str() && !id.is_empty() && self.queue.starts.has(id) {
-            promoted = if ty == "session.deleted" { self.start_deleted(id, tx) } else { self.promote_start(id, None, tx) };
+        if ty.starts_with("session.") && let Some(id) = e.data["sessionID"].as_str() && !id.is_empty() {
+            promoted = self.note_start_event(ty, id, tx);
         }
         if !matches!(self.kernel.slots.untracked(&TAIL_CHANGE), TailChange::Page)
             && let Some(id) = e.data["sessionID"].as_str()

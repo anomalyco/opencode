@@ -1,22 +1,62 @@
-//! Composer › New session: the new-session page with a prompt typed, sent 0.6 s in. The page
-//! switches at once to the new session, the prompt rising into place with Working under it,
-//! and the reply streams in. R replays, S sends now, F fails the start and goes back.
-use opencode_kit::model::Message;
+//! Composer › New session: the new-session page with a prompt typed, sent from `Route::Draft`.
+//! The page switches at once to the new session: the composer glides down to its bottom dock
+//! while the wordmark and location tray fade out, the prompt rises into place with Working under
+//! it, and the reply streams in.
+//!
+//! Variants:
+//! - `Default`: single-line prompt sent at 0.6 s.
+//! - `Live server ack`: simulates a real live `StartAs` launch where SSE `session.created`,
+//!   `session.inbox.enqueued`, and `session.execution.started` promote the pending start at +45 ms
+//!   and the worker's `Incoming::Created` + `Incoming::PromptAccepted` + `session.updated` arrive
+//!   at +85 ms while both the bubble and composer flights are mid-air.
+//! - `Wide multiline`: 1,040 pt wide frame so the 880 pt multi-line draft composer morphs smoothly
+//!   into the 720 pt single-line session dock across the +45 ms / +85 ms server acks.
+//! - `Smooth timeline off`: verifies 1-frame instant settlement when Smooth Timeline is disabled.
+//!
+//! R replays, S sends now, F fails the start and goes back.
+
+use opencode_kit::client::Incoming;
+use opencode_kit::model::{Message, SessionInfo};
 use rune::{El, Play, Tx};
+use serde_json::json;
 
 use crate::palette::Pal;
 use crate::stories::{Story, Trigger, frame, replay, stage};
 use crate::{App, Route};
 
 const TEXT: &str = "Find out why the sidebar flickers when the stream reconnects";
+const MULTILINE_TEXT: &str = "Trace the new-session launch sequence across SSE session.created and the trailing worker Incoming::Created reply.\nMake sure the composer glides straight down to its dock without cross-fading a ghost duplicate.\nKeep Reduce Motion instant on frame 0.";
 
-const KEYS: &[Trigger] = &[replay(open), Trigger { key: 's', label: "Send", run: |s, tx| send(s, tx) }, Trigger { key: 'f', label: "Fail the start", run: |s, tx| fail(s, tx) }];
+const VARIANTS: &[(&str, usize)] = &[
+    ("Default", 0),
+    ("Live server ack", 1),
+    ("Wide multiline", 2),
+    ("Smooth timeline off", 3),
+];
+
+const KEYS: &[Trigger] = &[
+    replay(open),
+    Trigger { key: 's', label: "Send", run: |s, tx| send(s, tx) },
+    Trigger { key: 'f', label: "Fail the start", run: |s, tx| fail(s, tx) },
+];
 
 fn open(s: &mut App, tx: &mut Play<App>) {
+    let v = *s.fixture_run.variant;
+    s.settings.smooth_timeline = Some(v != 3);
     s.new_session(tx);
-    *s.composer = rune::TextEdit::new(TEXT);
+    let body = if v == 2 { MULTILINE_TEXT } else { TEXT };
+    *s.composer = rune::TextEdit::new(body);
     s.composer.focused = true;
-    tx.after(0.6, |s, tx| send(s, tx));
+    match v {
+        1..=3 => {
+            tx.after(0.30, |s, tx| send_with_live_acks(s, tx));
+            tx.after(0.345, |s, tx| deliver_sse_promotion(s, tx));
+            tx.after(0.385, |s, tx| deliver_worker_created_ack(s, tx));
+        }
+        _ => {
+            tx.after(0.6, |s, tx| send(s, tx));
+        }
+    }
 }
 
 fn send(s: &mut App, tx: &mut Tx) {
@@ -25,27 +65,105 @@ fn send(s: &mut App, tx: &mut Tx) {
     }
 }
 
+fn send_with_live_acks(s: &mut App, tx: &mut Tx) {
+    let Route::Draft(draft) = (*s.route).clone() else { return };
+    s.send(tx);
+    let Route::Session { id, .. } = (*s.route).clone() else { return };
+    // Hold playback's automatic fixture events until our explicit +45 ms / +85 ms server waves,
+    // and register `Start::Creating` in `queue.starts` just as `begin_start` does on a live server.
+    let prompt_id = s
+        .transcripts
+        .get(&id)
+        .and_then(|t| t.messages.iter().find_map(|m| match m { Message::User { id, .. } => Some(id.clone()), _ => None }));
+    let directory = s.session(&id).map(|i| i.directory.to_string()).unwrap_or_else(|| s.draft_dir().to_owned());
+    let held = prompt_id.map(|id| super::machine::Held { id });
+    let now = *s.clock;
+    let _ = s.queue.starts.step(&id, super::machine::Event::BeginCreating { directory, draft: Some(draft), held, now });
+}
+
+fn deliver_sse_promotion(s: &mut App, tx: &mut Tx) {
+    let Route::Session { id, .. } = (*s.route).clone() else { return };
+    let _ = s.live_event("session.created".into(), json!({ "sessionID": id }), tx);
+    let _ = s.live_event("session.execution.started".into(), json!({ "sessionID": id, "eventCreated": *s.now_ms }), tx);
+}
+
+fn deliver_worker_created_ack(s: &mut App, tx: &mut Tx) {
+    let Route::Session { id, .. } = (*s.route).clone() else { return };
+    let prompt_id = s
+        .transcripts
+        .get(&id)
+        .and_then(|t| t.messages.iter().find_map(|m| match m { Message::User { id, .. } => Some(id.clone()), _ => None }))
+        .unwrap_or_default();
+    let base = s.session(&id).cloned().unwrap_or_default();
+    let ack_info = SessionInfo {
+        id: id.as_str().into(),
+        created: base.created,
+        updated: base.updated,
+        directory: base.directory,
+        project: base.project,
+        agent: base.agent,
+        model: base.model,
+        // Mirrors `start_as`: `POST /api/session` returned `SessionInfo` before execution started.
+        ..Default::default()
+    };
+    let _ = crate::incoming::reply(s, Incoming::Created(ack_info), tx);
+    if !prompt_id.is_empty() {
+        let _ = crate::incoming::reply(s, Incoming::PromptAccepted { session: id.clone(), id: prompt_id }, tx);
+    }
+    let _ = s.live_event(
+        "session.updated".into(),
+        json!({ "sessionID": id, "info": { "id": id, "title": "New session launch motion" } }),
+        tx,
+    );
+}
+
 /// As the server's refusal would: the session goes and the words come back.
 fn fail(s: &mut App, tx: &mut Tx) {
     let Route::Session { id, .. } = (*s.route).clone() else { return };
     let Some(Message::User { id: prompt, text }) = s.transcripts.get(&id).and_then(|t| t.messages.iter().find(|m| matches!(m, Message::User { .. }))).cloned() else { return };
     s.fixture_run.playback.retain(|e| e.2["sessionID"] != id.as_str());
-    let directory = s.draft_dir().to_owned();
-    s.queue.starts.starts.insert(id.clone(), super::Start::Creating { directory, draft: None, created: false, held: Some(super::Held { id: prompt.clone() }), reconcile: super::Reconcile::Idle, due: f64::INFINITY });
+    if !s.queue.starts.has_rollback(&id) {
+        let directory = s.draft_dir().to_owned();
+        let draft = s.queue.starts.launch_token(&id).map(str::to_owned);
+        let now = *s.clock;
+        let _ = s.queue.starts.step(
+            &id,
+            super::machine::Event::BeginCreating {
+                directory,
+                draft,
+                held: Some(super::machine::Held { id: prompt.clone() }),
+                now,
+            },
+        );
+    }
     s.unsent.note(crate::send_failed::Sent::new(&id, &prompt, crate::prompt_history::Entry::of(&rune::TextEdit::new(&text)), vec![], vec![], false));
-    s.start_failed(&id, &prompt, &opencode_kit::wire_error::WireError::new("POST", "/api/session", opencode_kit::wire_error::WireKind::Unreachable("Connection refused".into())), tx);
+    let _ = crate::incoming::reply(
+        s,
+        Incoming::SendFailed {
+            session: id,
+            id: prompt,
+            error: opencode_kit::wire_error::WireError::new("POST", "/api/session", opencode_kit::wire_error::WireKind::Unreachable("Connection refused".into())),
+        },
+        tx,
+    );
 }
 
 fn view(s: &App, p: &Pal) -> El {
+    let wide = *s.fixture_run.variant == 2;
+    let draft_w = if wide { 1040.0 } else { 820.0 };
     let page = match &*s.route {
         Route::Session { id, .. } => crate::view::session_page(s, p, id),
-        _ => crate::view::draft_page(s, p, 820.0),
+        _ => crate::view::draft_page(s, p, draft_w),
     };
-    frame(p, "story-new-session").h_full().max_h(680.0).child(page)
+    let mut stage_frame = crate::view::scope_draft_exit(s, frame(p, "story-new-session").h_full().max_h(680.0));
+    if wide {
+        stage_frame = stage_frame.max_w(1040.0);
+    }
+    stage_frame.child(page)
 }
 
 rune_register::register!(crate::stories::STORY_LIST: Story = [
-    Story { path: "Composer/New session", scene: |s| stage(s, view), knobs: &[], keys: KEYS, variants: &[] },
+    Story { path: "Composer/New session", scene: |s| stage(s, view), knobs: &[], keys: KEYS, variants: VARIANTS },
 ]);
 
 /// The `start-*` scenes: a session just sent from the new-session page, held in one of its
@@ -57,13 +175,13 @@ fn start_scene(s: &mut App, worktree: bool) {
         _ => String::new(),
     };
     let (id, prompt) = ("ses_zzzzstartscene".to_owned(), "msg_zzzzstartscene".to_owned());
-    s.sessions.insert(0, opencode_kit::model::SessionInfo { id: id.as_str().into(), directory: opencode_kit::model::intern_directory(&directory), ..Default::default() });
+    s.sessions.insert(0, SessionInfo { id: id.as_str().into(), directory: opencode_kit::model::intern_directory(&directory), ..Default::default() });
     s.transcripts.insert(id.clone(), opencode_kit::model::Transcript::new(id.clone(), vec![Message::User { id: prompt.clone(), text: TEXT.into() }]));
     *s.route = Route::here(id.clone());
     let start = if worktree {
-        super::Start::Worktree { attempt: rune::machine::Attempt(1), draft: None, project_directory: directory, held: super::Held { id: prompt.clone() }, due: f64::INFINITY }
+        super::machine::Start::Worktree { attempt: rune::machine::Attempt(1), draft: None, project_directory: directory, held: super::machine::Held { id: prompt }, due: f64::INFINITY }
     } else {
-        super::Start::Creating { directory, draft: None, created: false, held: None, reconcile: super::Reconcile::Idle, due: f64::INFINITY }
+        super::machine::Start::Creating { directory, draft: None, created: false, held: None, reconcile: super::machine::Reconcile::Idle, due: f64::INFINITY }
     };
     s.queue.starts.starts.insert(id, start);
 }
