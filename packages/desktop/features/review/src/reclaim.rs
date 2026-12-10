@@ -16,8 +16,9 @@ use opencode_code_view::prepared::drop_off_ui;
 use rune_kit::{FileNode, TreeModel};
 
 use crate::{
-    CachedReview, CachedVcs, ChangeMode, Load, REVIEW_CACHE_CAP, REVIEW_SESSIONS_CAP,
-    ReviewCacheKey, ReviewPane, SessionReview, dir_key, folders::Listing,
+    CachedReview, CachedVcs, ChangeMode, DiffPayloadsEvent, REVIEW_CACHE_CAP, REVIEW_CACHE_MAX_BYTES,
+    REVIEW_CACHE_MAX_LINES, REVIEW_SESSIONS_CAP, REVIEW_SESSIONS_MAX_INACTIVE_BYTES, ReviewCacheKey,
+    ReviewPane, SessionReview, dir_key, folders::Listing, meta_lines,
 };
 
 /// Active routing and visible-surface context for one [`ReviewPane`] maintenance sweep.
@@ -122,9 +123,11 @@ impl SessionReview {
     }
 
     /// Releases heavy `DiffDocState` and narrow diff buffers off the UI thread while preserving
-    /// lightweight UI navigation state (`active_path`, expanded/collapsed `tree` folders,
-    /// `narrow.open_paths()`, `mode`, and `find_query`) so returning to an open tab or reopening
-    /// Review re-hydrates without losing the user's spot.
+    /// lightweight summary metadata (`meta`, `listed`, `tree`, `folders`, `root_count`) and
+    /// navigation state (`active_path`, `narrow.open_paths()`, `mode`, `find_query`). Transitions
+    /// `DiffPayloads::Full -> DiffPayloads::SummaryOnly` without resetting `Load::Ready`, so
+    /// `Diff.Summary` and `Diff.Files` stay `"ready"` with zero `"loading"` flicker and zero
+    /// refetch churn while Review is closed.
     pub(crate) fn release_heavy_diffs(&mut self) -> bool {
         if !self.has_heavy_diffs() {
             return false;
@@ -136,9 +139,7 @@ impl SessionReview {
             drop_off_ui(old_diffs.into_send_drop());
         }
         let _ = self.narrow.release_heavy_diffs();
-        if !matches!(self.load, Load::Loading { .. }) {
-            self.load.restart();
-        }
+        self.payloads.step(DiffPayloadsEvent::ReleaseHeavy);
         self.stamp += 1;
         true
     }
@@ -462,6 +463,60 @@ impl ReviewPane {
         if self.sessions.capacity() > self.sessions.len().max(REVIEW_SESSIONS_CAP) * 2 {
             self.sessions.shrink_to(self.sessions.len());
         }
+    }
+
+    pub(crate) fn evict_inactive_sessions(&mut self, keep: &str, active: Option<&str>) {
+        loop {
+            let asked_id = self.asked.as_ref().map(|(sid, ..)| sid.as_str());
+            let can_evict = |id: &str| id != keep && active != Some(id) && asked_id != Some(id) && !self.waiting.contains(id);
+            let inactive: usize = self.sessions.iter().filter(|(k, _)| can_evict(k.as_str())).map(|(_, sr)| sr.retained_bytes()).fold(0, usize::saturating_add);
+            if self.sessions.len() <= REVIEW_SESSIONS_CAP && inactive <= REVIEW_SESSIONS_MAX_INACTIVE_BYTES { break; }
+            let oldest = self.sessions.iter().filter(|(k, _)| can_evict(k.as_str())).min_by_key(|(_, sr)| sr.last_used).map(|(k, _)| k.clone());
+            let Some(id) = oldest else { break };
+            if let Some(evicted) = self.sessions.remove(&id) { evicted.drop_heavy_off_ui(); }
+        }
+        if self.sessions.capacity() > REVIEW_SESSIONS_CAP * 2 { self.sessions.shrink_to(REVIEW_SESSIONS_CAP); }
+    }
+
+    pub(crate) fn store_cache(&mut self, key: ReviewCacheKey, mut entry: CachedReview) {
+        if meta_lines(&entry.meta) > REVIEW_CACHE_MAX_LINES || entry.bytes > REVIEW_CACHE_MAX_BYTES {
+            entry.drop_heavy_off_ui();
+            return;
+        }
+        self.cache_seq += 1;
+        entry.seq = self.cache_seq;
+        if let Some(replaced) = self.cache.insert(key, entry) { replaced.drop_heavy_off_ui(); }
+        while self.cache.len() > REVIEW_CACHE_CAP
+            || self.cache.values().map(|v| meta_lines(&v.meta)).sum::<usize>() > REVIEW_CACHE_MAX_LINES
+            || self.cache.values().map(|v| v.bytes).sum::<usize>() > REVIEW_CACHE_MAX_BYTES
+        {
+            let Some(oldest) = self.cache.iter().min_by_key(|(_, v)| v.seq).map(|(k, _)| k.clone()) else { break };
+            if let Some(evicted) = self.cache.remove(&oldest) { evicted.drop_heavy_off_ui(); }
+        }
+    }
+
+    /// Whether `prune_cache` would remove any cached diff, VCS record, orphaned `waiting` key, or cold `full_texts`.
+    pub fn has_prunable_cache(&self, keep_sessions: &HashSet<&str>, keep_dirs: &HashSet<String>) -> bool {
+        self.cache.keys().any(|k| k.is_prunable(keep_sessions, keep_dirs))
+            || self.vcs_cache.keys().any(|(_, dir)| !keep_dirs.contains(dir))
+            || self.waiting.iter().any(|sid| !self.sessions.contains_key(sid))
+            || self.sessions.iter().any(|(sid, sr)| !keep_sessions.contains(sid.as_str()) && sr.has_full_texts())
+    }
+
+    /// Drops cached diffs, VCS records, and cold full texts for sessions/directories outside the
+    /// active/warm set (`App::rest`), keeping memory bounded when windows rest.
+    pub fn prune_cache(&mut self, keep_sessions: &HashSet<&str>, keep_dirs: &HashSet<String>) {
+        let drop_keys: Vec<ReviewCacheKey> = self.cache.keys().filter(|k| k.is_prunable(keep_sessions, keep_dirs)).cloned().collect();
+        let evicted: Vec<_> = drop_keys.into_iter().filter_map(|k| self.cache.remove(&k).map(CachedReview::into_send)).collect();
+        if !evicted.is_empty() { drop_off_ui(evicted); }
+        self.vcs_cache.retain(|(_, dir), _| keep_dirs.contains(dir));
+        self.waiting.retain(|sid| self.sessions.contains_key(sid));
+        for (sid, sr) in &mut self.sessions {
+            if !keep_sessions.contains(sid.as_str()) { sr.clear_full_texts(); }
+        }
+        if self.cache.capacity() > self.cache.len().max(REVIEW_CACHE_CAP) * 2 { self.cache.shrink_to(self.cache.len()); }
+        if self.vcs_cache.capacity() > self.vcs_cache.len().max(8) * 2 { self.vcs_cache.shrink_to(self.vcs_cache.len()); }
+        if self.sessions.capacity() > self.sessions.len().max(REVIEW_SESSIONS_CAP) * 2 { self.sessions.shrink_to(self.sessions.len()); }
     }
 }
 

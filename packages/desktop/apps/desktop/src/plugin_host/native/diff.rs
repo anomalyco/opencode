@@ -162,7 +162,12 @@ impl binding::Service for DiffServiceHost {
         let mode = ChangeMode::parse(s.source.as_str()).unwrap_or_default();
         let sid = s.session_id;
         with_app("Diff.Open", |app| {
-            if !app.kernel.slots.get(&crate::review::REVIEW).has_read(&sid, mode) {
+            let scope = if app.review_surface_visible() {
+                crate::review::data::ReviewFetchScope::Full
+            } else {
+                crate::review::data::ReviewFetchScope::SummaryOnly
+            };
+            if !app.kernel.slots.get(&crate::review::REVIEW).has_read_scope(&sid, mode, scope) {
                 let id = sid.clone();
                 // The plugin read its saved source before the server listed the session, so under
                 // a key without the session's folder: `mode` is its default, not its choice. The

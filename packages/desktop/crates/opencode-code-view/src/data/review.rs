@@ -87,15 +87,37 @@ pub struct ReviewFetchSpec {
     pub narrow_open: Vec<String>,
 }
 
-pub struct PreparedReview {
+/// Scope of a live review diff fetch: lightweight summary metadata or full diff hunks.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum ReviewFetchScope {
+    SummaryOnly,
+    Full,
+}
+
+/// Full worker-prepared diff payload, boxed inside [`PreparedDiffPayloads::Full`] so
+/// `SummaryOnly` payloads do not carry the stack size of [`PreparedDiffDoc`].
+pub struct PreparedFullPayloads {
     pub diffs: PreparedDiffDoc,
+    pub narrow: Vec<(String, PreparedDiffDoc)>,
+}
+
+/// Whether a worker-prepared review carries only lightweight summary metadata or full diff hunks.
+pub enum PreparedDiffPayloads {
+    /// Summary-only load: zero `FileDiff`, `DiffDocState`, `PreparedDiff`, or `DiffSyntaxData`
+    /// allocations.
+    SummaryOnly,
+    /// Full diff hydration ready to install onto `SessionReview`.
+    Full(Box<PreparedFullPayloads>),
+}
+
+pub struct PreparedReview {
+    pub payloads: PreparedDiffPayloads,
     pub meta: Vec<Arc<ReviewFileMeta>>,
     pub listed: Vec<String>,
     pub tree: TreeModel<FileNode<Arc<ReviewFileMeta>>>,
     pub folders: Vec<String>,
     pub count: usize,
     pub active_path: Option<String>,
-    pub narrow: Vec<(String, PreparedDiffDoc)>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -140,6 +162,14 @@ impl ChangeList {
     /// row's decoded patch string is dropped as soon as its [`FileDiff`] is built.
     pub fn read_json_bytes(bytes: &[u8]) -> Result<Self, String> {
         super::diff_json::read_json_bytes(bytes)
+    }
+
+    /// Streams `/api/vcs/diff` or `/api/session/:id/diff` JSON bytes into a summary-only
+    /// [`ChangeList`] (`files` stays empty): skips `"patch"` string allocation/parsing while
+    /// extracting `file`, `status`, `additions`, `deletions`, `folders`, `count`, and `more`
+    /// (falling back to zero-allocation raw-slice `+`/`-` counting when explicit counts are omitted).
+    pub fn read_json_bytes_summary_only(bytes: &[u8]) -> Result<Self, String> {
+        super::diff_json::read_json_bytes_summary_only(bytes)
     }
 }
 
@@ -367,16 +397,34 @@ pub fn fetch_live_vcs(server: &Server, directory: &str) -> Option<FetchedVcs> {
 /// Matches `REVIEW_DIFF_TIMEOUT_MS = 30_000` (`packages/gui-plugins/src/review/model.ts`).
 const REVIEW_DIFF_TIMEOUT: Duration = Duration::from_secs(30);
 
+/// Fetches and prepares only lightweight summary metadata (`meta`, `listed`, `tree`, `folders`,
+/// `count`) without decoding patches or allocating `Vec<FileDiff>`, `DiffDocState`,
+/// `PreparedDiff`, or `DiffSyntaxData`.
+pub fn fetch_live_summary_only(server: &Server, spec: ReviewFetchSpec) -> FetchedDiffs {
+    fetch_live_review(server, spec, ReviewFetchScope::SummaryOnly)
+}
+
 /// Fetches and prepares only the diff list (`/api/vcs/diff` or `/api/session/:id/diff`),
 /// without blocking on `/api/vcs` or materializing an intermediate `serde_json::Value` DOM.
 pub fn fetch_live_diff_only(server: &Server, spec: ReviewFetchSpec) -> FetchedDiffs {
+    fetch_live_review(server, spec, ReviewFetchScope::Full)
+}
+
+fn fetch_live_review(server: &Server, spec: ReviewFetchSpec, scope: ReviewFetchScope) -> FetchedDiffs {
     let loc = format!("location%5Bdirectory%5D={}", encode_uri_component(&spec.directory));
     let url = match spec.mode {
         ChangeMode::Turn => format!("/api/session/{}/diff", encode_uri_component(&spec.session_id)),
         ChangeMode::Branch => format!("/api/vcs/diff?{loc}&mode=branch&untracked=folders"),
         ChangeMode::Git => format!("/api/vcs/diff?{loc}&mode=working&untracked=folders"),
     };
-    let raw_diff = server.get_json_within_with(&url, REVIEW_DIFF_TIMEOUT, ChangeList::read_json_bytes);
+    let raw_diff = match scope {
+        ReviewFetchScope::SummaryOnly => {
+            server.get_json_within_with(&url, REVIEW_DIFF_TIMEOUT, ChangeList::read_json_bytes_summary_only)
+        }
+        ReviewFetchScope::Full => {
+            server.get_json_within_with(&url, REVIEW_DIFF_TIMEOUT, ChangeList::read_json_bytes)
+        }
+    };
 
     let changes = raw_diff.map(|parsed| {
         let meta: Vec<Arc<ReviewFileMeta>> = parsed.meta.into_iter().map(Arc::new).collect();
@@ -392,28 +440,33 @@ pub fn fetch_live_diff_only(server: &Server, spec: ReviewFetchSpec) -> FetchedDi
         if let Some(p) = &active_path {
             tree.select(p);
         }
-        let narrow = prepare_narrow_paths(&spec.narrow_open, &parsed.files);
-        let deferred_cap = match spec.mode {
-            ChangeMode::Git => crate::diff::highlight::MAX_DEFERRED_FULL_TEXT_BYTES,
-            ChangeMode::Branch | ChangeMode::Turn => crate::diff::highlight::MAX_FULL_TEXT_BYTES,
+        let payloads = match scope {
+            ReviewFetchScope::SummaryOnly => PreparedDiffPayloads::SummaryOnly,
+            ReviewFetchScope::Full => {
+                let narrow = prepare_narrow_paths(&spec.narrow_open, &parsed.files);
+                let deferred_cap = match spec.mode {
+                    ChangeMode::Git => crate::diff::highlight::MAX_DEFERRED_FULL_TEXT_BYTES,
+                    ChangeMode::Branch | ChangeMode::Turn => crate::diff::highlight::MAX_FULL_TEXT_BYTES,
+                };
+                let diffs = DiffDocState::prepared_with_deferred_cap(
+                    parsed.files,
+                    spec.diff_mode,
+                    spec.expand_mode,
+                    active_path.as_deref(),
+                    spec.find_query,
+                    deferred_cap,
+                );
+                PreparedDiffPayloads::Full(Box::new(PreparedFullPayloads { diffs, narrow }))
+            }
         };
-        let diffs = DiffDocState::prepared_with_deferred_cap(
-            parsed.files,
-            spec.diff_mode,
-            spec.expand_mode,
-            active_path.as_deref(),
-            spec.find_query,
-            deferred_cap,
-        );
         PreparedReview {
-            diffs,
+            payloads,
             meta,
             listed,
             tree,
             folders: parsed.folders,
             count: parsed.count,
             active_path,
-            narrow,
         }
     });
 

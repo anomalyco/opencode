@@ -305,8 +305,7 @@ impl App {
         self.show_pane_tab(tx, |s| s.show_side_tab(sid, REVIEW_KEY, None));
         self.ensure_session_review(sid);
         let Some(sr) = self.kernel.slots.get_mut(&crate::review::REVIEW).sessions.get_mut(sid) else { return REVIEW_KEY.to_owned() };
-        if let crate::review::Load::Loading { focus } = &mut sr.load {
-            *focus = Some((path.to_owned(), anchor.cloned()));
+        if sr.defer_focus(path, anchor, None) {
             return REVIEW_KEY.to_owned();
         }
         if self.focus_review_change(sid, path, anchor, tx) {

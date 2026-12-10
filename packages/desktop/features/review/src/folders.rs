@@ -130,9 +130,16 @@ pub(crate) fn apply_loaded(
                 let mut listed = (0..meta.len()).collect::<Vec<_>>();
                 listed.sort_unstable_by_key(|i| meta[*i].listed);
                 let paths = listed.into_iter().map(|i| meta[i].path.clone()).collect();
-                let mut files = sr.diffs.take_files();
-                files.extend(rows.files);
-                sr.land(files, meta, paths, diff_mode, expand_mode, wrap);
+                if sr.payloads.is_full() {
+                    let mut files = sr.diffs.take_files();
+                    files.extend(rows.files);
+                    sr.land(files, meta, paths, diff_mode, expand_mode, wrap);
+                } else {
+                    sr.land_summary(meta, crate::SharedSlice::from(paths));
+                    if !rows.files.is_empty() {
+                        opencode_code_view::prepared::drop_off_ui(rows.files);
+                    }
+                }
                 for (folder, open) in opened {
                     sr.tree.set_expanded(&folder, open);
                 }

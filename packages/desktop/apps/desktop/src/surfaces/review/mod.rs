@@ -22,6 +22,7 @@ impl ReviewHost for App {
     );
     crate::kernel::forward_app_methods! {
         fn review_shown(&self) -> bool;
+        fn review_surface_visible(&self) -> bool;
     }
     crate::kernel::impl_app_spawn_reply_job!(ReviewJob, execute_job, apply_reply);
 
@@ -109,10 +110,7 @@ impl App {
         self.side_open() || (self.narrow() && self.narrow_view().starts_with("review"))
     }
 
-    /// Review-specific visibility: true when the built-in Review tab is open in a wide pane,
-    /// narrow Changes (or its More drawer view) is shown, or any currently visible plugin surface
-    /// renders `ui.diffView` over a session `DiffDocument`.
-    pub fn review_surface_visible(&self) -> bool {
+    fn builtin_review_visible(&self) -> bool {
         (!self.narrow() && (self.side_tab_visible(REVIEW_KEY) || (self.side_open() && self.is_review_active())))
             || (self.narrow()
                 && (self.narrow_view().starts_with("review")
@@ -121,6 +119,13 @@ impl App {
                         .more
                         .drawn_view()
                         .is_some_and(|v| v.starts_with("review"))))
+    }
+
+    /// Review-specific visibility: true when the built-in Review tab is open in a wide pane,
+    /// narrow Changes (or its More drawer view) is shown, or any currently visible plugin surface
+    /// renders `ui.diffView` over a session `DiffDocument`.
+    pub fn review_surface_visible(&self) -> bool {
+        self.builtin_review_visible()
             || crate::plugin_host::native::diff::has_visible_diff_view(self)
     }
 
@@ -136,7 +141,11 @@ impl App {
     }
 
     pub fn ensure_session_review(&mut self, session_id: &str) {
-        ensure_session(self, session_id);
+        if self.review_surface_visible() {
+            ensure_session(self, session_id);
+        } else {
+            ensure_session_summary(self, session_id);
+        }
     }
 
     pub fn prefetch_review_vcs(&mut self, directory: &str) {
@@ -215,17 +224,18 @@ impl Feature<App> for ReviewFeature {
         builder
             .schedule(crate::tick::stage::REACT_PANELS, "review.poll", |s, _, tx| {
                 let mut changed = poll(s, tx);
-                let has_reclaimed_loading = s.kernel.slots.try_untracked(&REVIEW).is_some_and(|r| {
-                    !r.diff_fetch_pending()
-                        && r.sessions.values().any(|sr| matches!(sr.load, Load::Loading { .. }))
-                });
-                if has_reclaimed_loading {
-                    if s.review_surface_visible()
-                        && let Some(sid) = s.active_session_id().map(str::to_owned)
-                    {
+                let needs_rehydrate = s
+                    .kernel
+                    .slots
+                    .try_untracked(&REVIEW)
+                    .is_some_and(ReviewPane::needs_rehydrate_check);
+                if needs_rehydrate {
+                    for sid in crate::plugin_host::native::diff::visible_diff_session_ids(s) {
                         changed |= rehydrate_if_reclaimed(s, &sid, tx);
                     }
-                    for sid in crate::plugin_host::native::diff::visible_diff_session_ids(s) {
+                    if s.builtin_review_visible()
+                        && let Some(sid) = s.active_session_id().map(str::to_owned)
+                    {
                         changed |= rehydrate_if_reclaimed(s, &sid, tx);
                     }
                 }
