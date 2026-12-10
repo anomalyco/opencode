@@ -5,6 +5,7 @@ import { mkdtemp, rm } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { fileURLToPath } from "node:url"
+import ts from "typescript"
 
 const root = fileURLToPath(new URL("../../..", import.meta.url))
 const names = [
@@ -244,18 +245,16 @@ for (const module of envModules) {
 
   const transpiler = new Bun.Transpiler({ loader: "js" })
   const bundled = await Bun.file(join(consumer, "dist/worker.js")).text()
-  // Quoted strings and one-line template literals are skipped: an error message naming `Bun.write` isn't a reference
-  // to the global. A template's `${...}` interpolations are still code, so they're kept and scanned. One line at a
-  // time, because over the whole ~28 MB bundle the regex stops matching partway and leaves later strings in place.
-  const strip = (line: string): string =>
-    line.replace(/"(?:[^"\\\n]|\\.)*"|'(?:[^'\\\n]|\\.)*'|`(?:[^`\\\n$]|\\.|\$(?!\{)|\$\{[^{}\n]*\})*`/g, (literal) =>
-      literal.startsWith("`")
-        ? Array.from(literal.matchAll(/\$\{([^{}]*)\}/g), (match) => strip(match[1])).join(";")
-        : '""',
-    )
-  const code = bundled.split("\n").map(strip).join("\n")
-  const bunGlobals = Array.from(new Set(code.match(/\bBun\.[A-Za-z_$][\w$]*/g) ?? []))
-  if (bunGlobals.length > 0) throw new Error(`Packed workerd bundle references Bun globals: ${bunGlobals.join(", ")}`)
+  // Parsed rather than searched, so strings, templates and comments naming `Bun.write` aren't counted as uses.
+  const bunGlobals = new Set<string>()
+  const visit = (node: ts.Node): void => {
+    if (ts.isPropertyAccessExpression(node) && ts.isIdentifier(node.expression) && node.expression.text === "Bun")
+      bunGlobals.add(`Bun.${node.name.text}`)
+    ts.forEachChild(node, visit)
+  }
+  visit(ts.createSourceFile("worker.js", bundled, ts.ScriptTarget.Latest, false, ts.ScriptKind.JS))
+  if (bunGlobals.size > 0)
+    throw new Error(`Packed workerd bundle references Bun globals: ${[...bunGlobals].join(", ")}`)
   const leaked = [
     ...transpiler
       .scanImports(bundled)
