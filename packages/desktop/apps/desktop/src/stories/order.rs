@@ -119,6 +119,7 @@ pub(crate) const ORDER: &[&str] = &[
     "Composer/Queue row sending",
     "Composer/Quote cards",
     "Timeline/Quote scrolls away",
+    "Timeline/Quote while streaming",
     "Harness/Raster probe",
     "Harness/Thin lines",
     "Session/Reconnecting",

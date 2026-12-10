@@ -361,6 +361,8 @@ pub fn timeline<S: TimelineHost>(s: &S, p: &Pal, id: &str, t: Option<&Transcript
     let specs = t.map(|t| rows(s, t)).unwrap_or_default();
     let working_foot = crate::working::LANE - crate::working::LANE_TEXT_TOP - crate::working::LINE;
     let fade_floor = (crate::jump::fade(s, lane) - working_foot).max(crate::jump::fade(s, 0.0));
+    let scroll_key = format!("scroll-{id}");
+    let select_key = scroll_key.clone();
     let mut stack = col()
         .key("timeline")
         .w_full()
@@ -377,7 +379,7 @@ pub fn timeline<S: TimelineHost>(s: &S, p: &Pal, id: &str, t: Option<&Transcript
         // typing went to the composer.
         .selection_group(true)
         .tab_index(-1).no_focus_ring()
-        .on_selection_change(S::on_timeline_selection_change)
+        .on_selection_change(move |s: &mut S, change: &rune::SelectionChange, tx: &mut Tx| on_selection_change(s, &select_key, change, tx))
         // While a panel's spring moves the timeline's edge, rows take the width they land at,
         // so their text wraps once, and glide from where the first in view was
         // (`virtualizer.tsx:254-268`, `panel-motion.ts` `holdLandingWidth`).
@@ -392,7 +394,6 @@ pub fn timeline<S: TimelineHost>(s: &S, p: &Pal, id: &str, t: Option<&Transcript
     marks.set_header(sticky);
     stack = marks.stack(stack);
     let latest_copy = t.and_then(|t| parts::latest_copy_message(s, t));
-    let scroll_key = format!("scroll-{id}");
     // Eager construction is the benchmark and regression-test reference.
     if eager && let Some(t) = t {
         let (vis_marks, vis_keys) = (std::rc::Rc::clone(&marks), std::rc::Rc::clone(&specs));
@@ -642,6 +643,17 @@ pub fn timeline<S: TimelineHost>(s: &S, p: &Pal, id: &str, t: Option<&Transcript
 pub(crate) fn project<S: TimelineHost>(s: &S, t: &Transcript) -> Vec<RowSpec> {
     let inputs = span::Inputs::read(s, t);
     span::project(s, t, &inputs, 0..inputs.shown, true).flatten()
+}
+
+/// A selection made in the timeline stops it following its end, as new rows would scroll the
+/// selection, and the Quote toolbar or comment editor standing by it, away (Desktop's timeline
+/// `onClick`: "Following would scroll a selection away", `virtualizer.tsx:1231-1234`). Arriving
+/// back at the end follows again (`crate::follow`).
+fn on_selection_change<S: TimelineHost>(s: &mut S, scroll_key: &str, change: &rune::SelectionChange, tx: &mut Tx) {
+    if !change.dragging() && change.selection().is_some_and(|sel| !sel.text().is_empty()) {
+        tx.release_stick_bottom(scroll_key);
+    }
+    S::on_timeline_selection_change(s, change, tx);
 }
 
 /// The first message of transcript `t`'s row keyed `key`, if it has one.

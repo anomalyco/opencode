@@ -10,6 +10,12 @@
 //! out under the header or the composer, and back with it. A glides the text away, B back.
 //! `--script apps/desktop/scripts/quote-away-top.json` (or `-bottom`) swipes the text out and
 //! back as a trackpad does.
+//!
+//! Timeline › Quote while streaming: a reply streams in at the end of the finished session, the
+//! timeline following it. A selection made in it stops the following, so the text, and the
+//! comment editor opened over it, stay where they are while the reply streams on. S streams
+//! another reply. `--size 1400x600 --script apps/desktop/scripts/quote-streaming.json` selects
+//! words in the reply above the streaming one, quotes them, and types a comment.
 
 use crate::fixture_ids::{LAST_PROMPT, PROMPT, REPLY_ROW as REPLY};
 use rune::{Play, Tx};
@@ -31,6 +37,11 @@ const AWAY_KEYS: &[Trigger] = &[
     replay(scrolls_away),
     Trigger { key: 'a', label: "Scroll the text away", run: |s, tx| away(s, tx) },
     Trigger { key: 'b', label: "Scroll back to the text", run: |s, tx| back(s, tx) },
+];
+
+const STREAMING_KEYS: &[Trigger] = &[
+    replay(streaming),
+    Trigger { key: 's', label: "Stream a reply", run: |s, _| stream_reply(s) },
 ];
 
 const WORDS: std::ops::Range<usize> = 4..38;
@@ -64,6 +75,16 @@ fn scrolls_away(s: &mut App, tx: &mut Play<App>) {
     tx.after(1.4, |s, tx| crate::quote::add(s, true, tx));
 }
 
+fn streaming(s: &mut App, _: &mut Play<App>) {
+    s.finish_stream();
+    stream_reply(s);
+}
+
+fn stream_reply(s: &mut App) {
+    let id = crate::stories::sid(s);
+    crate::stream_pace::queue(s, &id, "msg_zzquotestream", crate::stream_pace::Pace::Steady(12.0), usize::MAX);
+}
+
 /// The timeline glides to the end it doesn't show the quoted prompt at.
 fn away(s: &mut App, tx: &mut Tx) {
     tx.scroll_to(scroll_key(s), 0.0, if bottom(s) { 0.0 } else { f32::MAX });
@@ -78,4 +99,5 @@ rune_register::register!(crate::stories::STORY_LIST: crate::stories::Story = [
     crate::stories::Story::session("Timeline/Quote scrolls away", AWAY_KEYS)
         .knobs(&[crate::quote::place::GROUP])
         .variants(&[("Top", 0), ("Bottom", 1)]),
+    crate::stories::Story::session("Timeline/Quote while streaming", STREAMING_KEYS),
 ]);
