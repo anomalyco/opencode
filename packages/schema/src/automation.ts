@@ -26,6 +26,7 @@ export const DurationString = Schema.String.annotate({
   identifier: "Automation.Duration",
   description: 'A duration such as "90 seconds", "5 minutes" or "2 hours".',
 })
+export type DurationString = typeof DurationString.Type
 
 const zone = {
   tz: Schema.String.pipe(optional).annotate({
@@ -152,6 +153,8 @@ export const Info = Schema.Struct({
   lastRunAt: DateTimeUtcFromMillis.pipe(optional),
   lastOutcome: Outcome.pipe(optional),
   lastOutput: Schema.String.pipe(optional),
+  /** A run that takes longer than this is stopped and recorded as failed. */
+  timeout: DurationString.pipe(optional),
   /** True while a shell command or code run is in progress on the server that answered. Prompt runs only enqueue. */
   running: Schema.Boolean.pipe(optional),
   state: Schema.Json.pipe(optional),
@@ -216,6 +219,9 @@ export const Request = Schema.Struct({
   }),
   expires: Schema.String.pipe(optional).annotate({
     description: 'When it stops for good: an instant, a wall-clock time in tz, or "in 8 hours".',
+  }),
+  timeout: DurationString.pipe(optional).annotate({
+    description: 'Stop a run after this duration, e.g. "10 minutes"; no limit by default (prompt actions: delivery only).',
   }),
 }).annotate({ identifier: "Automation.Request" })
 export interface Request extends Schema.Schema.Type<typeof Request> {}

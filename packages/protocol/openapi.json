@@ -19837,6 +19837,9 @@
           },
           "expires": {
             "type": "string"
+          },
+          "timeout": {
+            "$ref": "#/components/schemas/Automation.Duration"
           }
         },
         "required": ["name", "trigger", "action"],
@@ -19899,6 +19902,9 @@
           },
           "lastOutput": {
             "type": "string"
+          },
+          "timeout": {
+            "$ref": "#/components/schemas/Automation.Duration"
           },
           "running": {
             "type": "boolean"

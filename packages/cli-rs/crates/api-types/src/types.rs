@@ -11822,6 +11822,7 @@ pub struct ExperimentalAutomationCreateInput {
     pub trigger: AutomationTrigger,
     pub action: AutomationActionInput,
     pub expires: Option<String>,
+    pub timeout: Option<AutomationDuration>,
 }
 
 string_type!(AutomationID, "`Automation.ID`");
@@ -11943,6 +11944,8 @@ pub struct AutomationInfo {
     pub last_outcome: Option<AutomationOutcome>,
     #[serde(rename = "lastOutput", default, skip_serializing_if = "Option::is_none")]
     pub last_output: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub timeout: Option<AutomationDuration>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub running: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]

@@ -1708,6 +1708,9 @@ pub fn experimental_automation_create(
     if let Some(value) = &input.expires {
         call.field("expires", value);
     }
+    if let Some(value) = &input.timeout {
+        call.field("timeout", value);
+    }
     call
 }
 
@@ -3331,6 +3334,7 @@ pub fn probe(name: &str, input: &serde_json::Value) -> Option<Result<Call<serde_
                 trigger: field(input, "trigger")?,
                 action: field(input, "action")?,
                 expires: field(input, "expires")?,
+                timeout: field(input, "timeout")?,
             })
             .cast())
         })()),

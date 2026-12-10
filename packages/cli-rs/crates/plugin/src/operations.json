@@ -139,7 +139,7 @@
 "experimental.blob.update":{"method":"PATCH","path":"/api/experimental/blob/:blobID","fields":[["blobID","params",false,"string"],["name","payload",true,null],["metadata","payload",true,null]],"body":"object","reply":"data"},
 "experimental.blob.remove":{"method":"DELETE","path":"/api/experimental/blob/:blobID","fields":[["blobID","params",false,"string"]],"body":null,"reply":"empty"},
 "experimental.browser.tunnel":{"method":"GET","path":"/api/experimental/browser/tunnel","fields":[],"body":null,"reply":"json"},
-"experimental.automation.create":{"method":"POST","path":"/api/experimental/automation","fields":[["sessionID","payload",true,null],["directory","payload",true,null],["name","payload",false,null],["trigger","payload",false,null],["action","payload",false,null],["expires","payload",true,null]],"body":"object","reply":"data"},
+"experimental.automation.create":{"method":"POST","path":"/api/experimental/automation","fields":[["sessionID","payload",true,null],["directory","payload",true,null],["name","payload",false,null],["trigger","payload",false,null],["action","payload",false,null],["expires","payload",true,null],["timeout","payload",true,null]],"body":"object","reply":"data"},
 "experimental.automation.list":{"method":"GET","path":"/api/experimental/automation","fields":[["sessionID","query",true,"string?"],["directory","query",true,"string?"]],"body":null,"reply":"data"},
 "experimental.automation.get":{"method":"GET","path":"/api/experimental/automation/:automationID","fields":[["automationID","params",false,"string"]],"body":null,"reply":"data"},
 "experimental.automation.pause":{"method":"POST","path":"/api/experimental/automation/:automationID/pause","fields":[["automationID","params",false,"string"]],"body":null,"reply":"data"},

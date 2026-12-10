@@ -1168,6 +1168,7 @@ declare module "opencode:plugin" {
     lastRunAt?: number
     lastOutcome?: AutomationOutcome
     lastOutput?: string
+    timeout?: AutomationDuration
     running?: boolean
     state?: unknown
     time: {
@@ -4931,6 +4932,7 @@ declare module "opencode:plugin" {
           trigger: AutomationTrigger
           action: AutomationActionInput
           expires?: string
+          timeout?: AutomationDuration
         }) => Promise<AutomationInfo>
         delete: (input: {
           automationID: string

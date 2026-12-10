@@ -30,6 +30,8 @@ export const AutomationTable = sqliteTable(
     last_message_id: text().$type<SessionMessage.ID>(),
     last_outcome: text().$type<Automation.Outcome>(),
     last_output: text(),
+    /** The run time limit as given, a duration string. Null means no limit. */
+    timeout: text(),
     /** The loop leaves a due row alone until then, e.g. while its location has automations turned off. */
     retry_at: integer(),
     /** Code action state persisted across runs. */

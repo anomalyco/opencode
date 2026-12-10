@@ -1546,6 +1546,26 @@ describe("Automation", () => {
       yield* automations.remove(stuck.id)
       expect(yield* automations.list()).toSatisfy((rows) => rows.every((row) => row.running === undefined))
       yield* Fiber.interrupt(runner)
+
+      // With a timeout, a run that gets stuck fails at the limit, and the next run goes ahead.
+      const limited = yield* automations.create({
+        sessionID,
+        name: "limited",
+        trigger: every("1 hour"),
+        action: prompt("limited"),
+        timeout: "5 minutes",
+      })
+      activationGate = Effect.never
+      const stopping = yield* Effect.forkChild(automations.runNow(limited.id), { startImmediately: true })
+      yield* TestClock.adjust("5 minutes")
+      expect(yield* Fiber.join(stopping)).toMatchObject({
+        status: "active",
+        runCount: 0,
+        lastOutcome: "failed",
+        lastOutput: "Timed out after 5 minutes",
+      })
+      activationGate = Effect.void
+      expect(yield* automations.runNow(limited.id)).toMatchObject({ runCount: 1, lastOutcome: "fired" })
     }),
   )
 
@@ -2436,6 +2456,17 @@ describe("Automation", () => {
             automations.create({ sessionID, name: "fast", trigger: every("10 seconds"), action: code("return") }),
           ),
         ).toMatchObject({ reason: "every must be at least 15 seconds" })
+        expect(
+          yield* Effect.flip(
+            automations.create({
+              sessionID,
+              name: "limit",
+              trigger: every("1 minute"),
+              action: code("return"),
+              timeout: "soon",
+            }),
+          ),
+        ).toMatchObject({ reason: "Invalid duration: soon" })
 
         agentRules = [{ action: "slack_post", resource: "*", effect: "deny" }]
         const map = yield* LocationServiceMap.Service
@@ -2445,7 +2476,7 @@ describe("Automation", () => {
       }),
     )
 
-    it.effect("waits for plugins when authorizing, but counts activation against the run timeout", () =>
+    it.effect("waits for plugins when authorizing and runs, with a time limit only when one is set", () =>
       Effect.gen(function* () {
         const automations = yield* setup()
         const gate = yield* Latch.make()
@@ -2455,7 +2486,7 @@ describe("Automation", () => {
             sessionID,
             name: "thread",
             trigger: every("1 minute"),
-            action: code(`await tools.slack.read_thread({})`),
+            action: code(`await tools.slack.read_thread({}); return`),
           }),
         )
         yield* Effect.repeat(Effect.yieldNow, { times: 5 })
@@ -2464,15 +2495,34 @@ describe("Automation", () => {
         const automation = yield* Fiber.join(creating)
         expect(automation.status).toBe("active")
 
+        const limited = yield* automations.create({
+          sessionID,
+          name: "limited",
+          trigger: every("1 minute"),
+          action: code(`await tools.slack.read_thread({}); return`),
+          timeout: "45 seconds",
+        })
+        expect(limited.timeout).toBe("45 seconds")
+
+        // Without a timeout a run waits as long as it takes; with one it fails and the automation keeps its schedule.
         yield* gate.close
         yield* TestClock.adjust("1 minute")
         const running = yield* Effect.forkChild(automations.tick, { startImmediately: true })
-        yield* TestClock.adjust("30 seconds")
-        yield* Fiber.join(running)
-        expect(yield* automations.get(automation.id)).toMatchObject({
+        yield* TestClock.adjust("45 seconds")
+        expect(yield* automations.get(limited.id)).toMatchObject({
+          status: "active",
           runCount: 0,
-          lastOutput: "Timed out after 30000ms",
+          lastOutcome: "failed",
+          lastOutput: "Timed out after 45 seconds",
         })
+        expect((yield* automations.get(limited.id)).running).toBeUndefined()
+        expect(yield* automations.get(automation.id)).toMatchObject({ runCount: 0, running: true })
+        yield* TestClock.adjust("1 hour")
+        yield* gate.open
+        yield* Fiber.join(running)
+        expect(yield* automations.get(automation.id)).toMatchObject({ runCount: 1, lastOutcome: "fired" })
+        yield* automations.tick
+        expect(yield* automations.get(limited.id)).toMatchObject({ runCount: 1, lastOutcome: "late" })
       }),
     )
   })
