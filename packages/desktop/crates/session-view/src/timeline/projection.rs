@@ -17,7 +17,7 @@ use std::rc::Rc;
 use opencode_kit::model::{self, Message, NoticeKind, Part, Transcript};
 
 use super::lru::{OwnedSessionKey, SessionKey, SessionLru};
-use super::span::{self, Inputs, SpanOut};
+use super::span::{self, Inputs, MsgIx, SpanOut};
 use super::{RowSpec, dividers, rhythm};
 use crate::TimelineHost;
 
@@ -152,31 +152,42 @@ impl Projection {
 #[derive(PartialEq)]
 pub(super) struct Global {
     extras: u64,
-    detail: crate::detail::Detail,
-    turn_diffs: bool,
-    full_codemode: bool,
-    flatten_code_mode: bool,
-    timeline_tiles: bool,
-    fold_user: bool,
     pub(super) revert: Option<String>,
-    /// The Sources experiment, whose chip leads finished turns' footers (`RowContent::TurnFooter`).
-    sources: bool,
     /// The device scale the rows were spaced at (`rhythm::prose_insets`): a projection filled
     /// before a window's first view spaced them at 1, so the view that knows the scale respaces.
     scale: u32,
+    /// Bit-packed `Detail` (21 bits: 7 × 3) + 6 boolean projection flags (`turn_diffs`,
+    /// `full_codemode`, `flatten_code_mode`, `timeline_tiles`, `fold_user`, `sources`).
+    detail_flags: u32,
 }
 
 /// What only the newest span reads: whether the turn runs or was stopped, its tail, and what
 /// waits to send.
 #[derive(PartialEq)]
 pub(super) struct Tail {
-    older: bool,
-    busy: bool,
-    flags: [bool; 7],
-    actions: Option<usize>,
     pub(super) queued: Option<String>,
     inbox: u64,
+    actions: Option<MsgIx>,
+    /// Bit 0 = `older`, bit 1 = `busy`, bits 2..=8 = newest-span status flags.
+    flags: u16,
 }
+
+impl Tail {
+    const OLDER: u16 = 1 << 0;
+    const BUSY: u16 = 1 << 1;
+
+    #[inline]
+    const fn is_older(&self) -> bool { (self.flags & Self::OLDER) != 0 }
+
+    #[inline]
+    const fn is_busy(&self) -> bool { (self.flags & Self::BUSY) != 0 }
+}
+
+#[cfg(target_pointer_width = "64")]
+const _: () = {
+    assert!(std::mem::size_of::<Global>() <= 40);
+    assert!(std::mem::size_of::<Tail>() <= 40);
+};
 
 /// A span above the newest: its messages, their stamp, and its projected chunks/turns.
 pub(super) struct Kept {
@@ -244,17 +255,12 @@ pub fn rows<S: TimelineHost>(s: &S, t: &Transcript) -> Rc<Projection> {
     };
     let fold_user = s.fold_user_messages();
     let inp = Inputs::read(s, t);
+    let sources = s.knobs().get(&crate::knobs::SOURCES_ENABLED) > 0.5;
     let global = Global {
         extras: model::prompt_extras_generation(),
-        detail: inp.detail,
-        turn_diffs: inp.turn_diffs,
-        full_codemode: inp.full_codemode,
-        flatten_code_mode: inp.flatten_code_mode,
-        timeline_tiles: inp.timeline_tiles,
-        fold_user,
         revert: inp.revert.map(str::to_owned),
-        sources: s.knobs().get(&crate::knobs::SOURCES_ENABLED) > 0.5,
         scale: crate::scroller::device_scale().to_bits(),
+        detail_flags: pack_detail_flags(inp.detail, &inp, fold_user, sources),
     };
     let tail = tail_of(s, t, &inp);
     // Only a reader at the end can start with the newest rows: one scrolled up needs the row it
@@ -282,7 +288,7 @@ fn project_unversioned_cold<S: TimelineHost>(s: &S, t: &Transcript) -> Rc<Projec
         out.turns,
         None,
         t,
-        inp.timeline_tiles,
+        inp.timeline_tiles(),
         None,
         s.more_above(&t.session),
         (next_heights_generation(), usize::MAX),
@@ -318,10 +324,41 @@ fn rebuild_projection_miss_cold<S: TimelineHost>(
     rows
 }
 
+const _: () = {
+    assert!(crate::detail::Category::ALL.len() <= 7);
+    assert!(std::mem::size_of::<crate::detail::Detail>() == 14);
+};
+
+fn pack_detail_flags(detail: crate::detail::Detail, inp: &Inputs, fold_user: bool, sources: bool) -> u32 {
+    let mut bits = 0u32;
+    for (i, act) in detail.0.iter().enumerate() {
+        let p = match act.placement {
+            crate::detail::Placement::Separate => 0u32,
+            crate::detail::Placement::Grouped => 1u32,
+            crate::detail::Placement::Hidden => 2u32,
+        };
+        bits |= (p | (u32::from(act.expanded) << 2)) << (i * 3);
+    }
+    bits | (u32::from(inp.turn_diffs()) << 21)
+        | (u32::from(inp.full_codemode()) << 22)
+        | (u32::from(inp.flatten_code_mode()) << 23)
+        | (u32::from(inp.timeline_tiles()) << 24)
+        | (u32::from(fold_user) << 25)
+        | (u32::from(sources) << 26)
+}
+
 fn tail_of<S: TimelineHost>(s: &S, t: &Transcript, inp: &Inputs) -> Tail {
     let sid = &t.session;
-    let flags = [inp.stopped, inp.executing, inp.turn_busy, !inp.pending.is_empty(), s.working_label_for(sid).is_some(), s.session_waiting(sid).is_some(), s.subagents_awaited(sid) > 0];
-    Tail { older: inp.older, busy: inp.busy, flags, actions: inp.actions, queued: inp.queued.map(str::to_owned), inbox: inbox_hash(s, t, inp.shown) }
+    let flags = u16::from(inp.older())
+        | (u16::from(inp.busy()) << 1)
+        | (u16::from(inp.stopped()) << 2)
+        | (u16::from(inp.executing()) << 3)
+        | (u16::from(inp.turn_busy()) << 4)
+        | (u16::from(!inp.pending.is_empty()) << 5)
+        | (u16::from(s.working_label_for(sid).is_some()) << 6)
+        | (u16::from(s.session_waiting(sid).is_some()) << 7)
+        | (u16::from(s.subagents_awaited(sid) > 0) << 8);
+    Tail { queued: inp.queued.map(str::to_owned), inbox: inbox_hash(s, t, inp.shown), actions: inp.actions, flags }
 }
 
 /// A session's projection afresh: its newest span, then older ones, all of them, or (`partial`)
@@ -410,7 +447,7 @@ fn update<S: TimelineHost>(s: &S, t: &Transcript, inp: &Inputs, mut k: Session, 
     // Whether older messages remain above is the transcript's first span's to read (its first
     // row starts the session, or stands under what is still to land): it projects again when
     // that changes, whether or not a message did.
-    if k.tail.older != tail.older && let Some(sp) = k.spans.first_mut().filter(|sp| sp.range.start == 0) {
+    if k.tail.is_older() != tail.is_older() && let Some(sp) = k.spans.first_mut().filter(|sp| sp.range.start == 0) {
         sp.out = span::project(s, t, inp, sp.range.clone(), false);
         stamp_all(t, inp, &mut k.spans[..1]);
         structure_dirty = true;
@@ -437,8 +474,8 @@ fn update<S: TimelineHost>(s: &S, t: &Transcript, inp: &Inputs, mut k: Session, 
     // A host without an edit range conservatively reports 0. Historical content edits must
     // invalidate even when they preserve every row key and structural message stamp.
     if shifted || dirty <= k.newest.0.start || inp.shown < k.newest.0.end
-        || k.tail.older != tail.older || k.tail.busy != tail.busy
-        || (!tail.busy && (k.version != version || k.tail != tail))
+        || k.tail.is_older() != tail.is_older() || k.tail.is_busy() != tail.is_busy()
+        || (!tail.is_busy() && (k.version != version || k.tail != tail))
     {
         k.heights_generation = next_heights_generation();
     }
@@ -455,7 +492,7 @@ fn update<S: TimelineHost>(s: &S, t: &Transcript, inp: &Inputs, mut k: Session, 
     if k.spans.is_empty() {
         super::lru::sync_opt_str(&mut k.top, messages.get(start).map(Message::id));
     }
-    let older = inp.older || k.top() > 0;
+    let older = inp.older() || k.top() > 0;
     if !structure_dirty && k.rows.heights_generation == k.heights_generation && k.rows.older == older {
         return Ok(k);
     }
@@ -544,7 +581,7 @@ fn assemble(t: &Transcript, inp: &Inputs, mut k: Session) -> Session {
     }
     spans.extend(k.newest.1.chunks.iter().cloned());
     turns.extend_from_slice(&k.newest.1.turns);
-    let older = inp.older || k.top() > 0;
+    let older = inp.older() || k.top() > 0;
     let old = &k.rows.spans;
     if k.rows.heights_generation == k.heights_generation
         && k.rows.older == older
@@ -557,12 +594,12 @@ fn assemble(t: &Transcript, inp: &Inputs, mut k: Session) -> Session {
     let new_len: usize = spans.iter().map(|c| c.len()).sum();
     let same = same_keys(old, k.rows.len, &spans, new_len).then_some(k.rows.generation);
     let prev = Some(&*k.rows);
-    let stable_rows = if k.tail.busy {
+    let stable_rows = if k.tail.is_busy() {
         k.spans.iter().flat_map(|sp| &sp.out.chunks).map(|c| c.len()).sum::<usize>().saturating_sub(1)
     } else {
         new_len
     };
-    k.rows = Rc::new(Projection::new(spans, turns, prev, t, inp.timeline_tiles, same, older, (k.heights_generation, stable_rows)));
+    k.rows = Rc::new(Projection::new(spans, turns, prev, t, inp.timeline_tiles(), same, older, (k.heights_generation, stable_rows)));
     k
 }
 
@@ -605,9 +642,9 @@ fn span_stamp(messages: &[Message], inp: &Inputs, r: &Range<usize>, from: usize,
     let end = if r.end < messages.len() { super::delivery::end(0..0, &[], messages, r.end, &inp.detail) } else { r.end };
     if end <= from { return None; }
     let mut h = hasher();
-    (span::run_at(messages, r.start), (r.start == 0).then_some(inp.older)).hash(&mut h);
+    (span::run_at(messages, r.start), (r.start == 0).then_some(inp.older())).hash(&mut h);
     for m in &messages[r.start..end.min(messages.len())] {
-        shape(m, &inp.detail, inp.full_codemode, inp.flatten_code_mode, user_shells).hash(&mut h);
+        shape(m, &inp.detail, inp.full_codemode(), inp.flatten_code_mode(), user_shells).hash(&mut h);
     }
     Some(h.finish())
 }
@@ -619,7 +656,7 @@ fn refresh_shapes(t: &Transcript, inp: &Inputs, range: Range<usize>, from: usize
     let from = from.max(range.start).min(range.start + old_len).min(range.end);
     let mut user_shells = super::UserShells::new(&t.messages[..inp.shown]);
     for i in from..range.end {
-        let value = shape(&t.messages[i], &inp.detail, inp.full_codemode, inp.flatten_code_mode, &mut user_shells);
+        let value = shape(&t.messages[i], &inp.detail, inp.full_codemode(), inp.flatten_code_mode(), &mut user_shells);
         let slot = &mut kept[i - range.start];
         changed |= *slot != value;
         *slot = value;

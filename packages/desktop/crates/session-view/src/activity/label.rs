@@ -112,27 +112,41 @@ const PRIORITY: [Mode; 4] = [Mode::Edit, Mode::Run, Mode::Tool, Mode::Explore];
 /// nested `execute` call, avoiding O(N²) read deduplication and intermediate call vectors.
 #[derive(Default)]
 struct Counts<'s> {
-    has_edit: bool,
-    has_run: bool,
-    has_tool: bool,
-    has_explore: bool,
     files: Vec<&'s str>,
     seen_files: HashSet<&'s str>,
     reads: HashSet<&'s str>,
-    searches: usize,
-    web_searches: usize,
-    pages: usize,
-    skills: usize,
-    runs: usize,
-    model_calls: usize,
     direct_namespaces: Vec<String>,
     seen_namespaces: HashSet<String>,
     used: Vec<&'s str>,
     seen_used: HashSet<&'s str>,
-    unknown_tool: bool,
+    searches: u32,
+    web_searches: u32,
+    pages: u32,
+    skills: u32,
+    runs: u32,
+    model_calls: u32,
+    flags: u8,
 }
 
+#[cfg(target_pointer_width = "64")]
+const _: () = assert!(std::mem::size_of::<Counts<'_>>() <= 296);
+
 impl<'s> Counts<'s> {
+    const FLAG_EDIT: u8 = 1 << 0;
+    const FLAG_RUN: u8 = 1 << 1;
+    const FLAG_TOOL: u8 = 1 << 2;
+    const FLAG_EXPLORE: u8 = 1 << 3;
+    const FLAG_UNKNOWN_TOOL: u8 = 1 << 4;
+
+    #[inline]
+    fn set_flag(&mut self, bit: u8) { self.flags |= bit; }
+
+    #[inline]
+    const fn has_flag(&self, bit: u8) -> bool { (self.flags & bit) != 0 }
+
+    #[inline]
+    fn sat_u32(n: usize) -> u32 { u32::try_from(n).unwrap_or(u32::MAX) }
+
     fn add_file(&mut self, p: &'s str) {
         if self.seen_files.insert(p) {
             self.files.push(p);
@@ -148,7 +162,7 @@ impl<'s> Counts<'s> {
     ) {
         match rule.mode {
             Mode::Edit => {
-                self.has_edit = true;
+                self.set_flag(Self::FLAG_EDIT);
                 let mut any = false;
                 for f in summary.files() {
                     self.add_file(&f.file);
@@ -159,14 +173,14 @@ impl<'s> Counts<'s> {
                 }
             }
             Mode::Run => {
-                self.has_run = true;
-                self.runs += 1;
+                self.set_flag(Self::FLAG_RUN);
+                self.runs = self.runs.saturating_add(1);
             }
             Mode::Tool => {
-                self.has_tool = true;
+                self.set_flag(Self::FLAG_TOOL);
                 let name = rules::current_name(raw_name);
                 if name == crate::turns::codemode::CODEMODE_LLM_TOOL {
-                    self.model_calls += 1;
+                    self.model_calls = self.model_calls.saturating_add(1);
                 } else if let Some((ns, _)) = crate::turns::codemode::split_tool_namespace(name) {
                     if self.seen_namespaces.insert(ns.to_owned()) {
                         self.direct_namespaces.push(ns.to_owned());
@@ -174,14 +188,14 @@ impl<'s> Counts<'s> {
                 } else {
                     let title = crate::turns::tool_title(name);
                     if script_steps && title == name {
-                        self.unknown_tool = true;
+                        self.set_flag(Self::FLAG_UNKNOWN_TOOL);
                     } else if self.seen_used.insert(title) {
                         self.used.push(title);
                     }
                 }
             }
             Mode::Explore => {
-                self.has_explore = true;
+                self.set_flag(Self::FLAG_EXPLORE);
             }
         }
         match rule.name {
@@ -190,10 +204,10 @@ impl<'s> Counts<'s> {
                     self.reads.insert(p);
                 }
             }
-            "glob" | "grep" | "list" | "codemode_search" => self.searches += 1,
-            "websearch" => self.web_searches += 1,
-            "webfetch" => self.pages += 1,
-            "skill" => self.skills += 1,
+            "glob" | "grep" | "list" | "codemode_search" => self.searches = self.searches.saturating_add(1),
+            "websearch" => self.web_searches = self.web_searches.saturating_add(1),
+            "webfetch" => self.pages = self.pages.saturating_add(1),
+            "skill" => self.skills = self.skills.saturating_add(1),
             _ => {}
         }
     }
@@ -207,31 +221,31 @@ impl<'s> Counts<'s> {
             return false;
         }
         if g.has_edit {
-            self.has_edit = true;
+            self.set_flag(Self::FLAG_EDIT);
         }
         if g.has_explore {
-            self.has_explore = true;
+            self.set_flag(Self::FLAG_EXPLORE);
         }
         if g.runs > 0 {
-            self.has_run = true;
-            self.runs += g.runs;
+            self.set_flag(Self::FLAG_RUN);
+            self.runs = self.runs.saturating_add(Self::sat_u32(g.runs));
         }
         if g.model_calls > 0 {
-            self.has_tool = true;
-            self.model_calls += g.model_calls;
+            self.set_flag(Self::FLAG_TOOL);
+            self.model_calls = self.model_calls.saturating_add(Self::sat_u32(g.model_calls));
         }
         for r in &g.reads {
             self.reads.insert(r.as_ref());
         }
-        self.searches += g.searches;
-        self.web_searches += g.web_searches;
-        self.pages += g.pages;
-        self.skills += g.skills;
+        self.searches = self.searches.saturating_add(Self::sat_u32(g.searches));
+        self.web_searches = self.web_searches.saturating_add(Self::sat_u32(g.web_searches));
+        self.pages = self.pages.saturating_add(Self::sat_u32(g.pages));
+        self.skills = self.skills.saturating_add(Self::sat_u32(g.skills));
         for tool in &g.tools {
-            self.has_tool = true;
+            self.set_flag(Self::FLAG_TOOL);
             let title = crate::turns::tool_title(tool);
             if title == tool.as_ref() {
-                self.unknown_tool = true;
+                self.set_flag(Self::FLAG_UNKNOWN_TOOL);
             } else if self.seen_used.insert(title) {
                 self.used.push(title);
             }
@@ -241,10 +255,10 @@ impl<'s> Counts<'s> {
 
     fn has_mode(&self, m: Mode) -> bool {
         match m {
-            Mode::Edit => self.has_edit,
-            Mode::Run => self.has_run,
-            Mode::Tool => self.has_tool,
-            Mode::Explore => self.has_explore,
+            Mode::Edit => self.has_flag(Self::FLAG_EDIT),
+            Mode::Run => self.has_flag(Self::FLAG_RUN),
+            Mode::Tool => self.has_flag(Self::FLAG_TOOL),
+            Mode::Explore => self.has_flag(Self::FLAG_EXPLORE),
         }
     }
 }
@@ -305,8 +319,8 @@ pub fn activity_with_work<'s>(steps: &[Step<'s>], work: &[Event], script_steps: 
         }
     }
     if !fallback_scripts.is_empty() && !non_fallback_calls && !other_script_files && buckets.is_empty() {
-        counts.has_run = true;
-        counts.runs += fallback_scripts.len();
+        counts.set_flag(Counts::FLAG_RUN);
+        counts.runs = counts.runs.saturating_add(Counts::sat_u32(fallback_scripts.len()));
     }
     // Counting a script's steps, an edit step leads only once its files have landed
     // (`packages/session-ui/src/timeline-next/tools/activity-label.ts:53-59`).
@@ -360,25 +374,26 @@ pub fn activity_with_work<'s>(steps: &[Step<'s>], work: &[Event], script_steps: 
         };
         let n = counts.reads.len();
         add("read", n, if main { plural!("ui.timeline.activity.files", n) } else { plural!("ui.timeline.activity.reads", n) });
-        add("search", counts.searches, plural!("ui.timeline.activity.searches", counts.searches));
-        add("web-search", counts.web_searches, plural!("ui.timeline.activity.webSearches", counts.web_searches));
-        add("page", counts.pages, plural!("ui.timeline.activity.pages", counts.pages));
-        add("skill", counts.skills, plural!("ui.timeline.activity.skills", counts.skills));
+        add("search", counts.searches as usize, plural!("ui.timeline.activity.searches", counts.searches as usize));
+        add("web-search", counts.web_searches as usize, plural!("ui.timeline.activity.webSearches", counts.web_searches as usize));
+        add("page", counts.pages as usize, plural!("ui.timeline.activity.pages", counts.pages as usize));
+        add("skill", counts.skills as usize, plural!("ui.timeline.activity.skills", counts.skills as usize));
         out
     };
     // Commands are counted, never quoted: a command can be any length.
     let commands: Vec<Clause> = (counts.runs > 0)
-        .then(|| Clause { id: "command".to_owned(), count: Some(counts.runs), text: plural!("ui.timeline.activity.commands", counts.runs) })
+        .then(|| Clause { id: "command".to_owned(), count: Some(counts.runs as usize), text: plural!("ui.timeline.activity.commands", counts.runs as usize) })
         .into_iter()
         .collect();
     let mut used: Vec<Clause> = Vec::new();
     if counts.model_calls > 0 {
-        used.push(Clause { id: "model-call".to_owned(), count: Some(counts.model_calls), text: plural!("ui.timeline.activity.modelCalls", counts.model_calls) });
+        used.push(Clause { id: "model-call".to_owned(), count: Some(counts.model_calls as usize), text: plural!("ui.timeline.activity.modelCalls", counts.model_calls as usize) });
     }
+    let unknown_tool = counts.has_flag(Counts::FLAG_UNKNOWN_TOOL);
     for u in counts.used {
         used.push(Clause { id: format!("tool-{u}"), count: None, text: u.to_owned() });
     }
-    if counts.unknown_tool {
+    if unknown_tool {
         let other = t!("ui.timeline.activity.otherTool");
         if counts.seen_used.insert(other) {
             used.push(Clause { id: "tool-other".to_owned(), count: None, text: other.to_owned() });

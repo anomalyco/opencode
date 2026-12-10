@@ -66,18 +66,16 @@ impl TextBuf {
     }
 
     fn push_mark(&mut self, start: usize, i: Inline) {
-        if start < self.text.len()
-            && (i.bold || i.italic || i.mono || i.link || i.underline || i.mark)
-        {
+        if start < self.text.len() && i.has_visual_mark() {
             self.marks.push(SpanMark {
                 start,
                 end: self.text.len(),
-                bold: i.bold,
-                italic: i.italic,
-                mono: i.mono,
-                link: i.link,
-                underline: i.underline,
-                mark: i.mark,
+                bold: i.bold(),
+                italic: i.italic(),
+                mono: i.mono(),
+                link: i.is_link(),
+                underline: i.underline(),
+                mark: i.mark(),
             });
         }
     }
@@ -102,10 +100,10 @@ impl TextBuf {
     }
 
     fn words(&mut self, value: &str, i: Inline, budget: &mut usize) -> Option<()> {
-        if i.hidden || value.is_empty() {
+        if i.hidden() || value.is_empty() {
             return Some(());
         }
-        if i.pre {
+        if i.pre() {
             let mut slice = value;
             if self.pre_leading_nl {
                 self.pre_leading_nl = false;
@@ -297,7 +295,7 @@ impl Flow {
         i = apply_style_inline(i, &hints);
 
         if tag == "hr" {
-            if !i.hidden {
+            if !i.hidden() {
                 self.flush()?;
                 let top = if self.items.is_empty() {
                     0.0
@@ -384,13 +382,13 @@ impl Flow {
                 self.kind = kind;
             }
             "pre" => {
-                i.pre = true;
+                i.set_pre(true);
                 self.font = CODE_BLOCK;
                 self.kind = RunKind::CodeBlock;
                 self.buf.pre_leading_nl = true;
             }
             "figcaption" => self.kind = RunKind::Muted,
-            "br" if !i.hidden => {
+            "br" if !i.hidden() => {
                 self.buf.space = false;
                 self.buf.pre_leading_nl = false;
                 self.buf.emit_prefix(&mut self.output_bytes)?;
@@ -555,7 +553,7 @@ impl Flow {
 
             let mut ci = apply_style_inline(row_inline, &chints);
             if is_th {
-                ci.bold = true;
+                ci.set_bold(true);
             }
             let mut buf = TextBuf::default();
             let mut lists = Vec::new();
@@ -624,9 +622,9 @@ impl Flow {
                 let mut ci =
                     apply_inline_tag(apply_style_inline(i, &hints), tag, v.attr("href").is_some());
                 if matches!(tag, "h1" | "h2" | "h3" | "h4" | "h5" | "h6") {
-                    ci.bold = true;
+                    ci.set_bold(true);
                 } else if tag == "pre" {
-                    ci.mono = true;
+                    ci.set_mono(true);
                 }
                 let is_block = hints.display_block
                     || matches!(
@@ -650,7 +648,7 @@ impl Flow {
                 if tag == "li" {
                     buf.pending_prefix = Some(next_list_marker(lists, v.attr("value")));
                 }
-                if tag == "br" && !ci.hidden {
+                if tag == "br" && !ci.hidden() {
                     buf.newline(&mut self.output_bytes)?;
                 }
                 self.collect_cell(el, ci, depth + 1, buf, lists)?;

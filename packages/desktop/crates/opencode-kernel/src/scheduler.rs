@@ -299,6 +299,7 @@ impl<S> LifecycleScheduler<S> {
     /// - any `after` dependency names an unknown system,
     /// - any `after` dependency points to a later phase or later stage, or
     /// - any `after` dependency forms a cycle (including self-dependencies).
+    #[track_caller]
     pub fn resolve(&mut self) {
         let Some(inner) = self.inner.as_mut() else { return };
         let sched = Arc::make_mut(inner);
@@ -467,6 +468,7 @@ impl<S> LifecycleScheduler<S> {
     }
 
     #[inline]
+    #[track_caller]
     fn resolved_inner(&self) -> Option<&Schedule<S>> {
         let inner = self.inner.as_deref()?;
         assert!(
@@ -477,6 +479,7 @@ impl<S> LifecycleScheduler<S> {
     }
 
     /// Runs all four phases in order (`Ingest` -> `Derive` -> `React` -> `Persist`).
+    #[track_caller]
     pub fn run_all(&self, state: &mut S, now: f64, tx: &mut rune::Tx) -> bool {
         let Some(inner) = self.resolved_inner() else { return false };
         let mut changed = false;
@@ -490,6 +493,7 @@ impl<S> LifecycleScheduler<S> {
 
     /// Dense-indexed variant of [`Self::run_all`]: invokes `around` with each system's global
     /// resolved index (`0..system_count()`) without loading `(stage, name)` metadata.
+    #[track_caller]
     pub fn run_all_indexed<F>(
         &self,
         state: &mut S,
@@ -512,6 +516,7 @@ impl<S> LifecycleScheduler<S> {
 
     /// Runs every system marked with [`Scheduled::per_server`] in the global resolved schedule
     /// order across all phases. Returns `true` if any per-server callback reported a change.
+    #[track_caller]
     pub fn run_per_server(&self, state: &mut S, now: f64, tx: &mut rune::Tx) -> bool {
         let Some(inner) = self.resolved_inner() else { return false };
         let mut changed = false;
@@ -524,6 +529,7 @@ impl<S> LifecycleScheduler<S> {
     }
 
     /// Zero-allocation instrumented variant of [`Self::run_per_server`].
+    #[track_caller]
     pub fn run_per_server_timed<F>(
         &self,
         state: &mut S,
@@ -577,6 +583,7 @@ impl<S> LifecycleScheduler<S> {
     }
 
     /// Iterates the resolved names of systems registered in `phase`.
+    #[track_caller]
     pub fn system_names(&self, phase: Phase) -> impl Iterator<Item = &'static str> + '_ {
         if let Some(inner) = self.inner.as_deref() {
             assert!(inner.resolved, "LifecycleScheduler: call resolve() before inspecting systems");
@@ -588,6 +595,7 @@ impl<S> LifecycleScheduler<S> {
     }
 
     /// Iterates the resolved `(stage_name, system_name)` pairs in execution order for `phase`.
+    #[track_caller]
     pub fn resolved_systems(&self, phase: Phase) -> impl Iterator<Item = (&'static str, &'static str)> + '_ {
         if let Some(inner) = self.inner.as_deref() {
             assert!(inner.resolved, "LifecycleScheduler: call resolve() before inspecting systems");
@@ -603,6 +611,7 @@ impl<S> LifecycleScheduler<S> {
     }
 
     /// Total number of tick systems across all phases.
+    #[track_caller]
     pub fn system_count(&self) -> usize {
         if let Some(inner) = self.inner.as_deref() {
             assert!(inner.resolved, "LifecycleScheduler: call resolve() before inspecting systems");

@@ -9,17 +9,74 @@ use super::RunKind;
 
 const MAX_MARGIN: f32 = 128.0;
 
-#[derive(Clone, Copy, Default)]
-pub(super) struct Inline {
-    pub bold: bool,
-    pub italic: bool,
-    pub mono: bool,
-    pub link: bool,
-    pub underline: bool,
-    pub mark: bool,
-    pub pre: bool,
-    pub hidden: bool,
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+#[repr(transparent)]
+pub(super) struct Inline(u8);
+
+impl Inline {
+    const BOLD: u8 = 1 << 0;
+    const ITALIC: u8 = 1 << 1;
+    const MONO: u8 = 1 << 2;
+    const LINK: u8 = 1 << 3;
+    const UNDERLINE: u8 = 1 << 4;
+    const MARK: u8 = 1 << 5;
+    const PRE: u8 = 1 << 6;
+    const HIDDEN: u8 = 1 << 7;
+    const VISUAL_MASK: u8 = Self::BOLD | Self::ITALIC | Self::MONO | Self::LINK | Self::UNDERLINE | Self::MARK;
+
+    #[inline]
+    const fn has(self, bit: u8) -> bool {
+        (self.0 & bit) != 0
+    }
+
+    #[inline]
+    fn set(&mut self, bit: u8, on: bool) {
+        if on {
+            self.0 |= bit;
+        } else {
+            self.0 &= !bit;
+        }
+    }
+
+    #[inline]
+    pub(super) const fn bold(self) -> bool { self.has(Self::BOLD) }
+    #[inline]
+    pub(super) const fn italic(self) -> bool { self.has(Self::ITALIC) }
+    #[inline]
+    pub(super) const fn mono(self) -> bool { self.has(Self::MONO) }
+    #[inline]
+    pub(super) const fn is_link(self) -> bool { self.has(Self::LINK) }
+    #[inline]
+    pub(super) const fn underline(self) -> bool { self.has(Self::UNDERLINE) }
+    #[inline]
+    pub(super) const fn mark(self) -> bool { self.has(Self::MARK) }
+    #[inline]
+    pub(super) const fn pre(self) -> bool { self.has(Self::PRE) }
+    #[inline]
+    pub(super) const fn hidden(self) -> bool { self.has(Self::HIDDEN) }
+    #[inline]
+    pub(super) const fn has_visual_mark(self) -> bool { (self.0 & Self::VISUAL_MASK) != 0 }
+
+    #[inline]
+    pub(super) fn set_bold(&mut self, on: bool) { self.set(Self::BOLD, on); }
+    #[inline]
+    pub(super) fn set_italic(&mut self, on: bool) { self.set(Self::ITALIC, on); }
+    #[inline]
+    pub(super) fn set_mono(&mut self, on: bool) { self.set(Self::MONO, on); }
+    #[inline]
+    pub(super) fn set_link(&mut self, on: bool) { self.set(Self::LINK, on); }
+    #[inline]
+    pub(super) fn set_underline(&mut self, on: bool) { self.set(Self::UNDERLINE, on); }
+    #[inline]
+    pub(super) fn set_mark(&mut self, on: bool) { self.set(Self::MARK, on); }
+    #[inline]
+    pub(super) fn set_pre(&mut self, on: bool) { self.set(Self::PRE, on); }
+    #[inline]
+    pub(super) fn set_hidden(&mut self, on: bool) { self.set(Self::HIDDEN, on); }
 }
+
+#[cfg(target_pointer_width = "64")]
+const _: () = assert!(std::mem::size_of::<Inline>() == 1);
 
 #[derive(Default)]
 pub(super) struct StyleHints {
@@ -129,28 +186,28 @@ pub(super) fn parse_inline_style(attr: Option<&str>) -> StyleHints {
 
 pub(super) fn apply_style_inline(mut i: Inline, hints: &StyleHints) -> Inline {
     if let Some(visible) = hints.visibility {
-        i.hidden = !visible;
+        i.set_hidden(!visible);
     }
     if let Some(bold) = hints.bold {
-        i.bold = bold;
+        i.set_bold(bold);
     }
     if let Some(italic) = hints.italic {
-        i.italic = italic;
+        i.set_italic(italic);
     }
     if let Some(underline) = hints.underline {
-        i.underline = underline;
+        i.set_underline(underline);
     }
     i
 }
 
 pub(super) fn apply_inline_tag(mut i: Inline, tag: &str, has_href: bool) -> Inline {
     match tag {
-        "strong" | "b" | "dt" | "summary" | "th" => i.bold = true,
-        "em" | "i" | "cite" | "var" | "dfn" | "address" => i.italic = true,
-        "code" | "samp" | "kbd" | "tt" => i.mono = true,
-        "a" if has_href => i.link = true,
-        "u" | "ins" => i.underline = true,
-        "mark" => i.mark = true,
+        "strong" | "b" | "dt" | "summary" | "th" => i.set_bold(true),
+        "em" | "i" | "cite" | "var" | "dfn" | "address" => i.set_italic(true),
+        "code" | "samp" | "kbd" | "tt" => i.set_mono(true),
+        "a" if has_href => i.set_link(true),
+        "u" | "ins" => i.set_underline(true),
+        "mark" => i.set_mark(true),
         _ => {}
     }
     i

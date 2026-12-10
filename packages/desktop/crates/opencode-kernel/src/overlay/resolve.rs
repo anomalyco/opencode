@@ -5,6 +5,7 @@ use std::collections::{BTreeSet, HashMap, HashSet};
 
 use super::dispatcher::{DispatchTable, EscapeEntry, KeyedEntry, RenderedEntry};
 
+#[track_caller]
 pub(super) fn resolve_table<S>(table: &mut DispatchTable<S>) {
     let key_band_rank = index_unique("key band", table.key_bands.iter().map(|b| b.name));
     let layer_rank = index_unique("overlay layer", table.layers.iter().map(|l| l.name));
@@ -50,6 +51,7 @@ pub(super) fn resolve_table<S>(table: &mut DispatchTable<S>) {
     }
 }
 
+#[track_caller]
 fn index_unique(kind: &str, names: impl Iterator<Item = &'static str>) -> HashMap<&'static str, usize> {
     let mut map = HashMap::new();
     for (rank, name) in names.enumerate() {
@@ -70,6 +72,7 @@ struct GraphDiag {
 
 /// Validates intra/cross-bucket ordering edges and runs deterministic Kahn topological sort per
 /// bucket, returning the resolved item indices for each bucket in order.
+#[track_caller]
 #[allow(clippy::too_many_arguments)]
 fn kahn_buckets<'a, K: Ord>(
     n: usize,
@@ -93,12 +96,12 @@ fn kahn_buckets<'a, K: Ord>(
         let mut seen = HashSet::new();
         for &dep in deps_of(idx) {
             assert!(dep != id, "overlay dispatcher: {} cycle: '{id}' {}", diag.cycle, diag.self_verb);
-            let &dep_idx = by_id.get(dep).unwrap_or_else(|| {
-                panic!("overlay dispatcher: {} '{id}' {} '{dep}'", diag.item, diag.missing)
-            });
-            let dep_rank = ranks[dep_idx].unwrap_or_else(|| {
-                panic!("overlay dispatcher: {} '{id}' {} '{dep}'", diag.item, diag.unranked)
-            });
+            let Some(&dep_idx) = by_id.get(dep) else {
+                panic!("overlay dispatcher: {} '{id}' {} '{dep}'", diag.item, diag.missing);
+            };
+            let Some(dep_rank) = ranks[dep_idx] else {
+                panic!("overlay dispatcher: {} '{id}' {} '{dep}'", diag.item, diag.unranked);
+            };
             if dep_rank > rank {
                 panic!(
                     "overlay dispatcher: {} '{id}' ({}) {} '{dep}' in later {} ({})",
@@ -156,25 +159,26 @@ fn kahn_buckets<'a, K: Ord>(
     ordered
 }
 
+#[track_caller]
 fn resolve_render<S>(
     table: &mut DispatchTable<S>,
     layer_rank: &HashMap<&'static str, usize>,
     overlay_by_id: &HashMap<&'static str, usize>,
 ) {
-    let ranks: Vec<Option<usize>> = table
-        .pending_overlays
-        .iter()
-        .map(|reg| {
-            reg.render.map(|_| {
-                let layer = reg.layer.unwrap_or_else(|| {
-                    panic!("overlay dispatcher: renderable overlay '{}' has no declared OverlayLayer", reg.id)
-                });
-                *layer_rank.get(layer.name).unwrap_or_else(|| {
-                    panic!("overlay dispatcher: overlay '{}' targets undeclared layer '{}'", reg.id, layer.name)
-                })
-            })
-        })
-        .collect();
+    let mut ranks: Vec<Option<usize>> = Vec::with_capacity(table.pending_overlays.len());
+    for reg in &table.pending_overlays {
+        if reg.render.is_some() {
+            let Some(layer) = reg.layer else {
+                panic!("overlay dispatcher: renderable overlay '{}' has no declared OverlayLayer", reg.id);
+            };
+            let Some(&rank) = layer_rank.get(layer.name) else {
+                panic!("overlay dispatcher: overlay '{}' targets undeclared layer '{}'", reg.id, layer.name);
+            };
+            ranks.push(Some(rank));
+        } else {
+            ranks.push(None);
+        }
+    }
 
     const DIAG: GraphDiag = GraphDiag {
         cycle: "render",
@@ -211,6 +215,7 @@ fn resolve_render<S>(
     }
 }
 
+#[track_caller]
 fn resolve_keys<S>(
     table: &mut DispatchTable<S>,
     layer_rank: &HashMap<&'static str, usize>,
@@ -222,23 +227,23 @@ fn resolve_keys<S>(
         .iter()
         .map(|reg| reg.layer.and_then(|l| layer_rank.get(l.name).copied()))
         .collect();
-    let band_ranks: Vec<Option<usize>> = table
-        .pending_overlays
-        .iter()
-        .map(|reg| {
-            reg.on_key.map(|_| {
-                let band = reg.key_band.or_else(|| reg.layer.map(|l| l.default_key_band)).unwrap_or_else(|| {
-                    panic!(
-                        "overlay dispatcher: keyed overlay '{}' has no OverlayLayer or explicit KeyBand; use `with_key_in`",
-                        reg.id
-                    )
-                });
-                *key_band_rank.get(band.name).unwrap_or_else(|| {
-                    panic!("overlay dispatcher: overlay '{}' targets undeclared key band '{}'", reg.id, band.name)
-                })
-            })
-        })
-        .collect();
+    let mut band_ranks: Vec<Option<usize>> = Vec::with_capacity(table.pending_overlays.len());
+    for reg in &table.pending_overlays {
+        if reg.on_key.is_some() {
+            let Some(band) = reg.key_band.or_else(|| reg.layer.map(|l| l.default_key_band)) else {
+                panic!(
+                    "overlay dispatcher: keyed overlay '{}' has no OverlayLayer or explicit KeyBand; use `with_key_in`",
+                    reg.id
+                );
+            };
+            let Some(&rank) = key_band_rank.get(band.name) else {
+                panic!("overlay dispatcher: overlay '{}' targets undeclared key band '{}'", reg.id, band.name);
+            };
+            band_ranks.push(Some(rank));
+        } else {
+            band_ranks.push(None);
+        }
+    }
 
     const DIAG: GraphDiag = GraphDiag {
         cycle: "key",
@@ -277,15 +282,16 @@ fn resolve_keys<S>(
     }
 }
 
+#[track_caller]
 fn resolve_escape<S>(table: &mut DispatchTable<S>, band_rank: &HashMap<&'static str, usize>) {
     let n = table.pending_escape.len();
     let mut by_id: HashMap<&'static str, usize> = HashMap::with_capacity(n);
     let mut ranks: Vec<Option<usize>> = Vec::with_capacity(n);
     for (idx, layer) in table.pending_escape.iter().enumerate() {
         assert!(by_id.insert(layer.id, idx).is_none(), "overlay dispatcher: duplicate escape layer id '{}'", layer.id);
-        let &rank = band_rank.get(layer.band.name).unwrap_or_else(|| {
-            panic!("overlay dispatcher: escape layer '{}' targets undeclared band '{}'", layer.id, layer.band.name)
-        });
+        let Some(&rank) = band_rank.get(layer.band.name) else {
+            panic!("overlay dispatcher: escape layer '{}' targets undeclared band '{}'", layer.id, layer.band.name);
+        };
         ranks.push(Some(rank));
     }
 

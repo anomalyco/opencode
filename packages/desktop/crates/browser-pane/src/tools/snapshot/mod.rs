@@ -5,6 +5,8 @@
 mod format;
 
 use std::collections::{BTreeMap, HashMap, HashSet};
+use std::num::NonZeroU32;
+use std::rc::Rc;
 
 use serde_json::Value;
 
@@ -77,20 +79,42 @@ pub(super) struct Line {
     pub reading: Option<ReadingKind>,
 }
 
-struct Branch {
-    node_idx: usize,
-    level: usize,
-    parent_id: String,
-    parent_name: String,
-    scope: String,
-    item: String,
-    ordinal: usize,
-    emphasis: bool,
-    priority: usize,
-    area_idx: Option<usize>,
-    collection_idx: Option<usize>,
-    entry_idx: Option<usize>,
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[repr(transparent)]
+struct SnapIx(NonZeroU32);
+
+impl SnapIx {
+    #[inline]
+    fn new(idx: usize) -> Option<Self> {
+        u32::try_from(idx).ok()?.checked_add(1).and_then(NonZeroU32::new).map(Self)
+    }
+
+    #[inline]
+    const fn get(self) -> usize {
+        (self.0.get() - 1) as usize
+    }
 }
+
+struct Branch {
+    parent_id: Rc<str>,
+    parent_name: Rc<str>,
+    scope: Rc<str>,
+    item: Rc<str>,
+    node_idx: u32,
+    level: u32,
+    ordinal: u32,
+    area_idx: Option<SnapIx>,
+    collection_idx: Option<SnapIx>,
+    entry_idx: Option<SnapIx>,
+    priority: u8,
+    emphasis: bool,
+}
+
+#[cfg(target_pointer_width = "64")]
+const _: () = {
+    assert!(std::mem::size_of::<Option<SnapIx>>() == 4);
+    assert!(std::mem::size_of::<Branch>() <= 96);
+};
 
 /// First phase of snapshot generation: walked accessibility tree lines ready for async
 /// `readableValue` (sensitive-field redaction) and optional `box` CDP lookups.
@@ -163,20 +187,21 @@ pub fn prepare_snapshot(
             root_idx = Some(i);
         }
     }
-    let Some(root_idx) = root_idx else {
+    let Some(root_idx) = root_idx.and_then(|i| u32::try_from(i).ok()) else {
         return Err(
             "Element is absent from this frame's accessibility snapshot. Refresh the snapshot without ref."
                 .into(),
         );
     };
 
+    let empty: Rc<str> = Rc::from("");
     let mut pending = vec![Branch {
         node_idx: root_idx,
         level: 0,
-        parent_id: String::new(),
-        parent_name: String::new(),
-        scope: String::new(),
-        item: String::new(),
+        parent_id: Rc::clone(&empty),
+        parent_name: Rc::clone(&empty),
+        scope: Rc::clone(&empty),
+        item: empty,
         ordinal: 1,
         emphasis: false,
         priority: 5,
@@ -188,11 +213,11 @@ pub fn prepare_snapshot(
     let mut areas: Vec<Area> = Vec::new();
     let mut items: Vec<Item> = Vec::new();
     let mut seen: HashSet<&str> = HashSet::new();
-    let mut headings: HashMap<String, String> = HashMap::new();
+    let mut headings: HashMap<Rc<str>, Rc<str>> = HashMap::new();
     let query = opts.text.as_deref().map(str::to_lowercase);
 
     while let Some(branch) = pending.pop() {
-        let node = &nodes[branch.node_idx];
+        let node = &nodes[branch.node_idx as usize];
         let node_id = node.get("nodeId").and_then(Value::as_str).unwrap_or("");
         if !seen.insert(node_id) {
             continue;
@@ -222,18 +247,18 @@ pub fn prepare_snapshot(
         let visible = !ignored
             && !wrapper
             && role != "InlineTextBox"
-            && !(role == "StaticText" && name == branch.parent_name && known.is_none());
+            && !(role == "StaticText" && name.as_str() == &*branch.parent_name && known.is_none());
 
         let area_idx = if visible
             && let Some(bid) = id
             && (is_landmark(&role) || is_collection(&role))
         {
             areas.push(Area { id: bid, role: role.clone(), skipped: 0 });
-            Some(areas.len() - 1)
+            SnapIx::new(areas.len() - 1)
         } else {
             branch.area_idx
         };
-        let collection_idx = if area_idx.is_some_and(|ai| is_collection(&areas[ai].role)) {
+        let collection_idx = if area_idx.is_some_and(|ai| is_collection(&areas[ai.get()].role)) {
             area_idx
         } else {
             branch.collection_idx
@@ -247,18 +272,18 @@ pub fn prepare_snapshot(
         let inherited = headings
             .get(&branch.parent_id)
             .cloned()
-            .unwrap_or_else(|| branch.scope.clone());
-        let scope = if opts.interactive
+            .unwrap_or_else(|| Rc::clone(&branch.scope));
+        let scope: Rc<str> = if opts.interactive
             && visible
             && !name.is_empty()
             && (is_landmark(&role) || is_collection(&role) || role == "heading")
         {
-            format!("{role} {}", json_quote(&excerpt(&name, 60)))
+            Rc::from(format!("{role} {}", json_quote(&excerpt(&name, 60))))
         } else {
-            inherited.clone()
+            Rc::clone(&inherited)
         };
         if opts.interactive && visible && role == "heading" && !name.is_empty() {
-            headings.insert(branch.parent_id.clone(), scope.clone());
+            headings.insert(Rc::clone(&branch.parent_id), Rc::clone(&scope));
         }
 
         let child_ids: Vec<&str> = node
@@ -272,25 +297,25 @@ pub fn prepare_snapshot(
         } else {
             name.clone()
         };
-        let item_str = if opts.interactive && is_item {
+        let item_str: Rc<str> = if opts.interactive && is_item {
             if item_name.is_empty() {
-                format!("{role} {}", branch.ordinal)
+                Rc::from(format!("{role} {}", branch.ordinal))
             } else {
-                format!("{role} {}", json_quote(&excerpt(&item_name, 60)))
+                Rc::from(format!("{role} {}", json_quote(&excerpt(&item_name, 60))))
             }
         } else {
-            branch.item.clone()
+            Rc::clone(&branch.item)
         };
 
         let entry_idx = if is_item && let Some(col_ai) = collection_idx {
             items.push(Item {
-                area_idx: col_ai,
+                area_idx: col_ai.get(),
                 keep: false,
                 meaningful: false,
                 shown: 0,
-                parent: branch.entry_idx,
+                parent: branch.entry_idx.map(SnapIx::get),
             });
-            Some(items.len() - 1)
+            SnapIx::new(items.len() - 1)
         } else {
             branch.entry_idx
         };
@@ -300,7 +325,7 @@ pub fn prepare_snapshot(
             .any(|&k| props.get(k).is_some_and(is_truthy_prop));
 
         if visible && let Some(ei) = entry_idx && (interactive || !name.trim().is_empty() || important) && important {
-            let mut cur = Some(ei);
+            let mut cur = Some(ei.get());
             while let Some(ci) = cur {
                 items[ci].keep = true;
                 cur = items[ci].parent;
@@ -330,7 +355,7 @@ pub fn prepare_snapshot(
                 }
             }
             let context = if opts.interactive {
-                [inherited.as_str(), branch.item.as_str()]
+                [&*inherited, &*branch.item]
                     .into_iter()
                     .filter(|s| !s.is_empty())
                     .collect::<Vec<_>>()
@@ -363,12 +388,12 @@ pub fn prepare_snapshot(
                 let pad = if opts.interactive {
                     String::new()
                 } else {
-                    "  ".repeat(branch.level.min(12))
+                    "  ".repeat((branch.level as usize).min(12))
                 };
                 if let Some(ei) = entry_idx
                     && (interactive || !name.trim().is_empty() || important)
                 {
-                    items[ei].meaningful = true;
+                    items[ei.get()].meaningful = true;
                 }
                 let raw_val = ax_str(node.get("value"));
                 let value = if interactive
@@ -381,7 +406,7 @@ pub fn prepare_snapshot(
                 };
                 let keep_id = if interactive
                     || known.is_some()
-                    || area_idx.is_some_and(|ai| Some(areas[ai].id) == id)
+                    || area_idx.is_some_and(|ai| Some(areas[ai.get()].id) == id)
                 {
                     id
                 } else {
@@ -394,16 +419,16 @@ pub fn prepare_snapshot(
                 } else {
                     Some(ReadingKind::Prose)
                 };
-                let bucket_i = if role == "RootWebArea" { 0 } else { priority.min(5) };
+                let bucket_i = if role == "RootWebArea" { 0 } else { usize::from(priority.min(5)) };
                 buckets[bucket_i].push(Line {
                     label: format!("{pad}{label}"),
                     value,
                     id: keep_id,
                     interactive,
-                    area_idx,
-                    entry_idx,
+                    area_idx: area_idx.map(SnapIx::get),
+                    entry_idx: entry_idx.map(SnapIx::get),
                     important,
-                    deep: opts.depth.is_some_and(|d| branch.level > d),
+                    deep: opts.depth.is_some_and(|d| (branch.level as usize) > d),
                     reading,
                 });
             }
@@ -414,22 +439,29 @@ pub fn prepare_snapshot(
             continue;
         }
 
-        for (i, cid) in child_ids.iter().enumerate().rev() {
-            if let Some(&cidx) = index.get(cid) {
-                pending.push(Branch {
-                    node_idx: cidx,
-                    level: branch.level + usize::from(visible),
-                    parent_id: if visible { node_id.to_owned() } else { branch.parent_id.clone() },
-                    parent_name: if visible { name.clone() } else { branch.parent_name.clone() },
-                    scope: scope.clone(),
-                    item: item_str.clone(),
-                    emphasis,
-                    priority,
-                    area_idx,
-                    collection_idx,
-                    entry_idx,
-                    ordinal: i + 1,
-                });
+        if !child_ids.is_empty() {
+            let next_level = branch.level.saturating_add(u32::from(visible));
+            let next_parent_id: Rc<str> = if visible { Rc::from(node_id) } else { Rc::clone(&branch.parent_id) };
+            let next_parent_name: Rc<str> = if visible { Rc::from(name.as_str()) } else { Rc::clone(&branch.parent_name) };
+            for (i, cid) in child_ids.iter().enumerate().rev() {
+                if let Some(&cidx) = index.get(cid)
+                    && let Ok(node_idx) = u32::try_from(cidx)
+                {
+                    pending.push(Branch {
+                        node_idx,
+                        level: next_level,
+                        parent_id: Rc::clone(&next_parent_id),
+                        parent_name: Rc::clone(&next_parent_name),
+                        scope: Rc::clone(&scope),
+                        item: Rc::clone(&item_str),
+                        emphasis,
+                        priority,
+                        area_idx,
+                        collection_idx,
+                        entry_idx,
+                        ordinal: u32::try_from(i.saturating_add(1)).unwrap_or(u32::MAX),
+                    });
+                }
             }
         }
     }
@@ -590,7 +622,7 @@ fn is_landmark(role: &str) -> bool {
     )
 }
 
-fn landmark_rank(role: &str) -> usize {
+fn landmark_rank(role: &str) -> u8 {
     match role {
         "alert" | "alertdialog" | "dialog" => 1,
         "main" => 2,

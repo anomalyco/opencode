@@ -412,6 +412,7 @@ impl<S> OverlayDispatcher<S> {
 
     /// Validates all declared layers, key bands, Escape bands, registrations, and ordering edges,
     /// then resolves every list once into deterministic, registration-order-independent slices.
+    #[track_caller]
     pub fn resolve(&mut self) {
         let Some(inner) = self.inner.as_mut() else { return };
         let table = Arc::make_mut(inner);
@@ -462,6 +463,7 @@ impl<S> OverlayDispatcher<S> {
 
     /// Dispatches a key event across pre-sorted overlay key handlers in declared `band`.
     /// Panics if `band` was not declared or the dispatcher has not been resolved.
+    #[track_caller]
     pub fn handle_key_band(
         &self,
         band: KeyBand,
@@ -476,12 +478,9 @@ impl<S> OverlayDispatcher<S> {
             table.resolved,
             "OverlayDispatcher: unresolved registrations; call resolve() or KernelBuilder::build() before dispatching"
         );
-        let range = table
-            .keyed_ranges
-            .iter()
-            .find(|(b, _)| *b == band)
-            .map(|(_, r)| r.clone())
-            .unwrap_or_else(|| panic!("OverlayDispatcher: undeclared key band '{}'", band.name));
+        let Some(range) = table.keyed_ranges.iter().find(|(b, _)| *b == band).map(|(_, r)| r.clone()) else {
+            panic!("OverlayDispatcher: undeclared key band '{}'", band.name);
+        };
         for entry in &table.keyed[range] {
             if (entry.on_key)(state, ev, tx) {
                 return true;
@@ -492,6 +491,7 @@ impl<S> OverlayDispatcher<S> {
 
     /// Renders all pre-sorted registered overlays in declared `layer` (bottom-to-top).
     /// Panics if `layer` was not declared or the dispatcher has not been resolved.
+    #[track_caller]
     pub fn render_layer(&self, layer: OverlayLayer, state: &S, cx: &mut rune::Cx<S>) -> Vec<rune::El> {
         let Some(table) = self.inner.as_deref() else {
             return Vec::new();
@@ -500,12 +500,9 @@ impl<S> OverlayDispatcher<S> {
             table.resolved,
             "OverlayDispatcher: unresolved registrations; call resolve() or KernelBuilder::build() before rendering"
         );
-        let range = table
-            .rendered_ranges
-            .iter()
-            .find(|(l, _)| *l == layer)
-            .map(|(_, r)| r.clone())
-            .unwrap_or_else(|| panic!("OverlayDispatcher: undeclared overlay layer '{}'", layer.name));
+        let Some(range) = table.rendered_ranges.iter().find(|(l, _)| *l == layer).map(|(_, r)| r.clone()) else {
+            panic!("OverlayDispatcher: undeclared overlay layer '{}'", layer.name);
+        };
         let mut out = Vec::new();
         for entry in &table.rendered[range] {
             out.extend((entry.render)(state, cx));
@@ -514,6 +511,7 @@ impl<S> OverlayDispatcher<S> {
     }
 
     /// Renders every pre-sorted registered overlay across all declared layers in bottom-to-top order.
+    #[track_caller]
     pub fn render_all(&self, state: &S, cx: &mut rune::Cx<S>) -> Vec<rune::El> {
         let Some(table) = self.inner.as_deref() else {
             return Vec::new();
@@ -530,6 +528,7 @@ impl<S> OverlayDispatcher<S> {
     }
 
     /// Dismisses the first open Escape layer in resolved dismissal order.
+    #[track_caller]
     pub fn handle_escape(&self, state: &mut S, ev: &rune::KeyEvent, tx: &mut rune::Tx) -> bool {
         let Some(table) = self.inner.as_deref() else {
             return false;

@@ -5,6 +5,7 @@
 //! changed, newest first.
 
 use std::collections::BTreeSet;
+use std::num::NonZeroU32;
 use std::ops::Range;
 use std::rc::Rc;
 
@@ -303,34 +304,81 @@ impl<'a> TurnBuild<'a> {
     }
 }
 
+/// Non-zero-packed message index (`idx + 1`), shrinking `Option<MsgIx>` from 16 B to 4 B.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[repr(transparent)]
+pub(super) struct MsgIx(NonZeroU32);
+
+impl MsgIx {
+    #[inline]
+    pub(super) fn new(idx: usize) -> Option<Self> {
+        u32::try_from(idx).ok()?.checked_add(1).and_then(NonZeroU32::new).map(Self)
+    }
+
+    #[inline]
+    pub(super) const fn get(self) -> usize { (self.0.get() - 1) as usize }
+
+    #[inline]
+    pub(super) const fn get_u32(self) -> u32 { self.0.get() - 1 }
+}
+
+/// Bit-packed booleans for [`Inputs`] (10 flags in 2 bytes instead of 10 bytes).
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+#[repr(transparent)]
+pub(super) struct InputFlags(u16);
+
+impl InputFlags {
+    const BUSY: u16 = 1 << 0;
+    const EXECUTING: u16 = 1 << 1;
+    const TURN_BUSY: u16 = 1 << 2;
+    const STOPPED: u16 = 1 << 3;
+    const RUNS_OFF: u16 = 1 << 4;
+    const OLDER: u16 = 1 << 5;
+    const TURN_DIFFS: u16 = 1 << 6;
+    const FULL_CODEMODE: u16 = 1 << 7;
+    const FLATTEN_CODE_MODE: u16 = 1 << 8;
+    const TIMELINE_TILES: u16 = 1 << 9;
+
+    #[inline]
+    const fn has(self, bit: u16) -> bool { (self.0 & bit) != 0 }
+}
+
 /// What a projection reads from the host, read once for all its spans.
 pub(super) struct Inputs<'a> {
-    /// The session's run (`TimelineHost::run_state`), whose turn the last span's tail is.
-    pub busy: bool,
-    /// Whether this session's own server execution is active (`TimelineHost::is_session_executing`).
-    pub executing: bool,
-    /// Whether this session's own last turn can still stream or hold a live trailing thought
-    /// (false when reverted, preparing, awaiting only detached subagents, or blocked on user wait/retry).
-    pub turn_busy: bool,
-    pub stopped: bool,
     /// A staged revert's boundary: it hides its message, all after it and the waiting steers.
     pub revert: Option<&'a str>,
+    pub pending: Box<[&'a InboxItem]>,
+    pub queued: Option<&'a str>,
     /// The messages shown: those before the revert's boundary.
     pub shown: usize,
-    pub pending: Vec<&'a InboxItem>,
-    pub queued: Option<&'a str>,
     /// The message Working and the turn's footer belong to.
-    pub actions: Option<usize>,
-    pub runs_off: bool,
-    pub older: bool,
+    pub actions: Option<MsgIx>,
+    pub flags: InputFlags,
     pub detail: Detail,
-    pub turn_diffs: bool,
-    pub full_codemode: bool,
-    pub flatten_code_mode: bool,
-    pub timeline_tiles: bool,
 }
 
 impl<'a> Inputs<'a> {
+    #[inline]
+    pub(super) const fn busy(&self) -> bool { self.flags.has(InputFlags::BUSY) }
+    #[inline]
+    pub(super) const fn executing(&self) -> bool { self.flags.has(InputFlags::EXECUTING) }
+    #[inline]
+    pub(super) const fn turn_busy(&self) -> bool { self.flags.has(InputFlags::TURN_BUSY) }
+    #[inline]
+    pub(super) const fn stopped(&self) -> bool { self.flags.has(InputFlags::STOPPED) }
+    #[inline]
+    pub(super) const fn runs_off(&self) -> bool { self.flags.has(InputFlags::RUNS_OFF) }
+    #[inline]
+    pub(super) const fn older(&self) -> bool { self.flags.has(InputFlags::OLDER) }
+    #[inline]
+    pub(super) const fn turn_diffs(&self) -> bool { self.flags.has(InputFlags::TURN_DIFFS) }
+    #[inline]
+    pub(super) const fn full_codemode(&self) -> bool { self.flags.has(InputFlags::FULL_CODEMODE) }
+    #[inline]
+    pub(super) const fn flatten_code_mode(&self) -> bool { self.flags.has(InputFlags::FLATTEN_CODE_MODE) }
+    #[inline]
+    pub(super) const fn timeline_tiles(&self) -> bool { self.flags.has(InputFlags::TIMELINE_TILES) }
+
     pub fn read<S: TimelineHost>(s: &'a S, t: &Transcript) -> Inputs<'a> {
         let run = s.run_state(&t.session);
         let busy = run.is_running();
@@ -346,12 +394,14 @@ impl<'a> Inputs<'a> {
         // A steer the transcript already has is a prompt, not Pending, however late the inbox
         // learns it was delivered: it shows once, under its key, as the turn it starts runs.
         let delivered = |id: &str| t.messages[..shown].iter().rev().take(DELIVERED).any(|m| matches!(m, Message::User { id: u, .. } if u == id));
-        let pending = if revert.is_some() { Vec::new() } else { s.inbox_for(&t.session).map(|i| i.steering().filter(|i| !delivered(&i.id)).collect()).unwrap_or_default() };
+        let pending: Box<[&'a InboxItem]> = if revert.is_some() { Box::default() } else { s.inbox_for(&t.session).map(|i| i.steering().filter(|i| !delivered(&i.id)).collect()).unwrap_or_default() };
         // Working, or a compaction waiting to start, sits between the last prompt and the steers.
         let queued = if revert.is_none() { s.queued_compaction(&t.session) } else { None };
         // A new session's first prompt has no reply above it yet, and Working (or Interrupted if
         // stopped before the first reply arrives) shows under it all the same.
-        let actions = last_assistant.or_else(|| ((busy || stopped) && revert.is_none() && shown > 0).then(|| last_turn.unwrap_or(shown - 1)));
+        let actions = last_assistant
+            .or_else(|| ((busy || stopped) && revert.is_none() && shown > 0).then(|| last_turn.unwrap_or(shown - 1)))
+            .and_then(MsgIx::new);
         let detail = s.timeline_detail();
         let blocked_thinking = matches!(
             run.activity(),
@@ -362,25 +412,17 @@ impl<'a> Inputs<'a> {
             && s.working_label_for(&t.session).is_none()
             && s.subagents_awaited(&t.session) == 0
             && !(blocked_thinking && turns::ends_in_thought(&t.messages[..shown], &detail, executing));
-        Inputs {
-            busy,
-            executing,
-            turn_busy,
-            stopped,
-            revert,
-            shown,
-            pending,
-            queued,
-            actions,
-            runs_off: actions.is_some() || queued.is_some(),
-            // Not the session's start while older messages remain to land above.
-            older: s.more_above(&t.session),
-            detail,
-            turn_diffs: s.turn_diffs(),
-            full_codemode: s.full_codemode(&t.session),
-            flatten_code_mode: s.flatten_code_mode(),
-            timeline_tiles: s.timeline_tiles(),
-        }
+        let bits = u16::from(busy)
+            | (u16::from(executing) << 1)
+            | (u16::from(turn_busy) << 2)
+            | (u16::from(stopped) << 3)
+            | (u16::from(actions.is_some() || queued.is_some()) << 4)
+            | (u16::from(s.more_above(&t.session)) << 5)
+            | (u16::from(s.turn_diffs()) << 6)
+            | (u16::from(s.full_codemode(&t.session)) << 7)
+            | (u16::from(s.flatten_code_mode()) << 8)
+            | (u16::from(s.timeline_tiles()) << 9);
+        Inputs { revert, pending, queued, shown, actions, flags: InputFlags(bits), detail }
     }
 }
 
@@ -433,12 +475,20 @@ fn run_key(messages: &[Message], turn: &str) -> String {
 /// first row, its last reply with words, its last assistant step, and whether its last step was
 /// interrupted.
 struct Open {
-    turn: String,
-    first: usize,
-    reply: Option<usize>,
-    last_step: Option<usize>,
+    turn: Box<str>,
+    first: u32,
+    reply: Option<MsgIx>,
+    last_step: Option<MsgIx>,
     aborted: bool,
 }
+
+#[cfg(target_pointer_width = "64")]
+const _: () = {
+    assert!(std::mem::size_of::<Option<MsgIx>>() == 4);
+    assert!(std::mem::size_of::<InputFlags>() == 2);
+    assert!(std::mem::size_of::<Inputs<'_>>() <= 80);
+    assert!(std::mem::size_of::<Open>() <= 32);
+};
 
 /// The rows of messages `range` of `t`, spaced among themselves. A span that isn't the `last`
 /// ends where the next starts ([`boundary`]): the turn before it ends there, and what follows the
@@ -446,20 +496,20 @@ struct Open {
 pub(super) fn project<S: TimelineHost>(s: &S, t: &Transcript, inp: &Inputs, range: Range<usize>, last: bool) -> SpanOut {
     // Rows stand above a span that doesn't start the transcript.
     let base = range.start > 0;
-    let older = inp.older || base;
-    let mut out = SpanBuilder::new(inp.timeline_tiles, older);
+    let older = inp.older() || base;
+    let mut out = SpanBuilder::new(inp.timeline_tiles(), older);
     let shown = inp.shown;
     let messages = &t.messages[..shown];
     let mut user_shells = UserShells::new(messages);
     let detail = &inp.detail;
-    let script_diffs = inp.full_codemode;
-    let flatten_cm = inp.flatten_code_mode;
-    let turn_diffs = inp.turn_diffs;
+    let script_diffs = inp.full_codemode();
+    let flatten_cm = inp.flatten_code_mode();
+    let turn_diffs = inp.turn_diffs();
     let mut turn_build = TurnBuild::Idle;
     // The run under way (`execution`): its first prompt and the files its steps changed.
     let mut run = if base { run_at(messages, range.start) } else { None };
     let mut open = Open {
-        turn: messages.get(range.start).map_or_else(String::new, |m| m.id().to_owned()),
+        turn: messages.get(range.start).map_or_else(Box::<str>::default, |m| Box::from(m.id())),
         first: 0,
         reply: None,
         last_step: None,
@@ -487,10 +537,10 @@ pub(super) fn project<S: TimelineHost>(s: &S, t: &Transcript, inp: &Inputs, rang
                     )
                 {
                     if let Some(ls) = hit.last_step {
-                        open.last_step = Some(ls);
+                        open.last_step = MsgIx::new(ls);
                     }
                     if let Some(lr) = hit.last_reply {
-                        open.reply = Some(lr);
+                        open.reply = MsgIx::new(lr);
                     }
                     open.aborted = hit.aborted;
                     turn_build = TurnBuild::Assistant { start: mi, prefix_end: hit.cursor, steps: Vec::new() };
@@ -503,10 +553,10 @@ pub(super) fn project<S: TimelineHost>(s: &S, t: &Transcript, inp: &Inputs, rang
                 if let Some(r) = &mut run {
                     r.1.extend(a.changed().iter().cloned());
                 }
-                open.last_step = Some(mi);
+                open.last_step = MsgIx::new(mi);
                 let step_aborted = a.failure().is_some_and(|f| interrupted(&f.kind));
                 if super::parts::last_reply_text(m).is_some() {
-                    open.reply = Some(mi);
+                    open.reply = MsgIx::new(mi);
                 }
                 open.aborted = step_aborted;
                 turn_build.push(mi, Entry::Step(a));
@@ -564,19 +614,19 @@ pub(super) fn project<S: TimelineHost>(s: &S, t: &Transcript, inp: &Inputs, rang
                 turn_build.flush_extended(s, t, &mut out, extra, end, false, detail, script_diffs, flatten_cm, turn_diffs);
                 seal(s, t, &mut out, &open);
                 let has_prior = out.has_prior();
-                delivery::rows(&mut out.pending, has_prior, messages, mi..end, older, detail, inp.pending.first().copied().filter(|_| !inp.runs_off));
+                delivery::rows(&mut out.pending, has_prior, messages, mi..end, older, detail, inp.pending.first().copied().filter(|_| !inp.runs_off()));
                 // The turn is its last prompt's: a steer joining a run of prompts opens its own.
                 let turn = messages[mi..end].iter().rev().find_map(|m| match m {
-                    Message::User { id, .. } => Some(id.clone()),
+                    Message::User { id, .. } => Some(id.as_str()),
                     _ => None,
                 });
-                open = Open { turn: turn.unwrap_or_else(|| id.clone()), first: out.len(), reply: None, last_step: None, aborted: false };
+                open = Open { turn: Box::from(turn.unwrap_or(id.as_str())), first: u32::try_from(out.len()).unwrap_or(u32::MAX), reply: None, last_step: None, aborted: false };
                 while at.next_if(|(i, _)| *i < end).is_some() {}
             }
             Message::Note { id, step, .. } => {
                 turn_build.flush(s, t, &mut out, mi, false, detail, script_diffs, flatten_cm, turn_diffs);
                 seal(s, t, &mut out, &open);
-                open = Open { turn: id.clone(), first: out.len(), reply: None, last_step: None, aborted: false };
+                open = Open { turn: Box::from(id.as_str()), first: u32::try_from(out.len()).unwrap_or(u32::MAX), reply: None, last_step: None, aborted: false };
                 let gap = if out.is_empty() && !base { 8.0 } else { 16.0 };
                 out.shell_gaps.push((out.pending.len(), mi, gap));
                 turn_build = TurnBuild::Shell { start: mi, steps: vec![Entry::Step(step)] };
@@ -598,8 +648,8 @@ pub(super) fn project<S: TimelineHost>(s: &S, t: &Transcript, inp: &Inputs, rang
         return out.finish(t);
     }
     let had_open_turn = turn_build.is_open();
-    let trailing_live = inp.turn_busy
-        && turn_build.has_live_step_since_idle(messages, inp.executing);
+    let trailing_live = inp.turn_busy()
+        && turn_build.has_live_step_since_idle(messages, inp.executing());
     turn_build.flush(s, t, &mut out, shown, trailing_live, detail, script_diffs, flatten_cm, turn_diffs);
     // Background shells and subagents that came back wait, each a notice of its own, in the
     // order the server admitted them (`visibleTimelineMessages`): above the run's tail, where
@@ -616,20 +666,21 @@ pub(super) fn project<S: TimelineHost>(s: &S, t: &Transcript, inp: &Inputs, rang
     };
     let waits = !notices.is_empty();
     match inp.actions {
-        Some(last) => {
+        Some(last_ix) => {
+            let last = last_ix.get();
             let has_pending_work = !inp.pending.is_empty()
                 || inp.queued.is_some()
-                || inp.executing
+                || inp.executing()
                 || s.session_waiting(&t.session).is_some()
                 || s.working_label_for(&t.session).is_some()
                 || s.subagents_awaited(&t.session) > 0;
             let assistant_settled = !has_pending_work
                 && matches!(&messages[last], Message::Assistant(a) if {
                     let idle_after = messages[last + 1..].iter().any(|m| matches!(m, Message::Notice(n) if n.kind == model::NoticeKind::Idle));
-                    idle_after || !assistant_step_live(a, inp.executing)
+                    idle_after || !assistant_step_live(a, inp.executing())
                 });
-            let tail_busy = inp.busy && inp.revert.is_none() && !assistant_settled;
-            let at = out.tail_at(t, open.first);
+            let tail_busy = inp.busy() && inp.revert.is_none() && !assistant_settled;
+            let at = out.tail_at(t, open.first as usize);
             let reports = notices.len();
             out.bump_shells(at, reports + 1);
             out.pending.splice(at..at, notices);
@@ -638,8 +689,8 @@ pub(super) fn project<S: TimelineHost>(s: &S, t: &Transcript, inp: &Inputs, rang
             out.pending.insert(at, RowSpec {
                 key: format!("tail-{}", open.turn),
                 content: RowContent::TurnTail {
-                    reply: open.reply.map(|i| i as u32),
-                    anchor: last as u32,
+                    reply: open.reply.map(MsgIx::get_u32),
+                    anchor: last_ix.get_u32(),
                     detail: Box::new(super::TurnTailDetail {
                         run: run_key(messages, &open.turn).into_boxed_str(),
                         tail,
@@ -649,9 +700,9 @@ pub(super) fn project<S: TimelineHost>(s: &S, t: &Transcript, inp: &Inputs, rang
                 streaming: false,
             });
             if let Some(RowSpec { content: RowContent::TurnDiff { detail, .. }, .. }) = out.pending.get_mut(at + 1) {
-                let text = open.reply.and_then(|i| super::parts::last_reply_text(&t.messages[i]));
-                let interrupted = !tail_busy && (inp.stopped || crate::run_state::aborted(&t.messages[last]));
-                let sources = !tail_busy && open.reply.is_some_and(|i| super::parts::sources_of(s, t, i).is_some());
+                let text = open.reply.and_then(|i| super::parts::last_reply_text(&t.messages[i.get()]));
+                let interrupted = !tail_busy && (inp.stopped() || crate::run_state::aborted(&t.messages[last]));
+                let sources = !tail_busy && open.reply.is_some_and(|i| super::parts::sources_of(s, t, i.get()).is_some());
                 let footer = super::tail::lane_footer(text, open.reply.is_some(), interrupted, sources);
                 let lane_h = (tail + crate::working::LANE).max(footer);
                 detail.pt = (detail.pt - (lane_h - footer).max(0.0)).max(0.0);
@@ -666,7 +717,7 @@ pub(super) fn project<S: TimelineHost>(s: &S, t: &Transcript, inp: &Inputs, rang
         out.push(RowSpec { key: format!("cmpq-{id}"), content: RowContent::CompactionQueued(Run::default()), streaming: false });
     }
     let mut prev = match messages.last() {
-        Some(Message::User { text, .. }) if !had_open_turn && !inp.runs_off && !waits => Some(text.as_str()),
+        Some(Message::User { text, .. }) if !had_open_turn && !inp.runs_off() && !waits => Some(text.as_str()),
         _ => None,
     };
     let pending = &inp.pending;
@@ -706,13 +757,13 @@ fn seal<S: TimelineHost>(s: &S, t: &Transcript, out: &mut SpanBuilder, open: &Op
     if open.reply.is_none() && !open.aborted {
         return;
     }
-    let at = out.tail_at(t, open.first);
+    let at = out.tail_at(t, open.first as usize);
     out.bump_shells(at, 1);
-    let anchor = open.reply.or(open.last_step).unwrap_or(0);
-    let sources = !open.aborted && open.reply.is_some_and(|i| super::parts::sources_of(s, t, i).is_some());
+    let anchor = open.reply.or(open.last_step).map_or(0, MsgIx::get_u32);
+    let sources = !open.aborted && open.reply.is_some_and(|i| super::parts::sources_of(s, t, i.get()).is_some());
     out.pending.insert(at, RowSpec {
         key: format!("tail-{}", open.turn),
-        content: RowContent::TurnFooter { reply: open.reply.map(|i| i as u32), anchor: anchor as u32, interrupted: open.aborted, sources },
+        content: RowContent::TurnFooter { reply: open.reply.map(MsgIx::get_u32), anchor, interrupted: open.aborted, sources },
         streaming: false,
     });
 }
