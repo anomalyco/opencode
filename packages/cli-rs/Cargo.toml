@@ -50,6 +50,8 @@ opentui = { version = "=0.9.15", features = ["static", "tokio", "tree-sitter"] }
 # `name.workspace = true` and adds features with `features = [...]`.
 base64 = "0.23"
 bytes = "1"
+# `opencode-native upgrade` unpacks the release's .tar.gz in Rust: no C, and no `tar` program.
+flate2 = { version = "1", default-features = false, features = ["rust_backend"] }
 futures-util = { version = "0.3", default-features = false, features = ["std", "sink"] }
 # The IDNA stub: `url` rejects non-ASCII hosts instead of pulling ICU4X (deviation A10-ascii-hosts). Pinned so a
 # `cargo update` cannot bring 1.2 back.
@@ -75,6 +77,7 @@ rustls-platform-verifier = "0.7"
 serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["preserve_order", "raw_value"] }
 sha1 = "0.11"
+tar = { version = "0.4", default-features = false }
 thiserror = "2"
 tokio = { version = "1.53", features = ["rt-multi-thread", "macros", "sync", "time", "io-util", "process", "fs", "net", "signal"] }
 tokio-tungstenite = { version = "0.30", features = ["rustls-tls-native-roots"] }

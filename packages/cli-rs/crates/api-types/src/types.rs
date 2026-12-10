@@ -5874,6 +5874,8 @@ pub struct GenerateImageResult {
     pub tokens: Option<GenerateUsage>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub native: Option<GenerateNative>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub warnings: Option<Vec<String>>,
 }
 
 /// Output of `Client::experimental_generate_image`.
@@ -7108,6 +7110,8 @@ pub struct IntegrationAttempt {
     pub mode: IntegrationAttemptMode,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub paste: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub notice: Option<String>,
     pub time: IntegrationAttemptTime,
 }
 
@@ -14453,6 +14457,8 @@ pub struct ConfigEntryDocumentInfoExperimental {
     pub rich_media: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub mcp_apps: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sidebar_multi_select: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub env_secrets: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]

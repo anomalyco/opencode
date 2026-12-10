@@ -21302,6 +21302,9 @@
               "mcp_apps": {
                 "type": "boolean"
               },
+              "sidebar_multi_select": {
+                "type": "boolean"
+              },
               "env_secrets": {
                 "type": "boolean"
               },
@@ -23842,6 +23845,12 @@
           },
           "native": {
             "$ref": "#/components/schemas/Generate.Native"
+          },
+          "warnings": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
           }
         },
         "required": ["images"],
@@ -24280,6 +24289,9 @@
           "paste": {
             "type": "boolean",
             "enum": [true]
+          },
+          "notice": {
+            "type": "string"
           },
           "time": {
             "type": "object",

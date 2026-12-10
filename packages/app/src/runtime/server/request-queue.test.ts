@@ -1,4 +1,4 @@
-import { describe, expect, test } from "bun:test"
+import { afterEach, beforeEach, describe, expect, jest, test } from "bun:test"
 import { createRequestQueue } from "./request-queue"
 import type { RequestStallSnapshot } from "./request-queue-machine"
 
@@ -34,10 +34,20 @@ function setup(input?: {
     ),
   })
 
-  const settle = () => new Promise<void>((resolve) => setTimeout(resolve, 0))
+  // setImmediate stays real under fake timers, so a settle lets promise work finish without moving the clock.
+  const settle = () => new Promise<void>((resolve) => setImmediate(resolve))
 
   return { queue, pending, logs, settle, tick: (ms: number) => (clock += ms) }
 }
+
+// The stall watcher and headers deadlines run on fake timers; `tick` moves the injected clock the queue reads.
+beforeEach(() => {
+  jest.useFakeTimers()
+})
+
+afterEach(() => {
+  jest.useRealTimers()
+})
 
 describe("createRequestQueue", () => {
   test("starts a free slot before the caller continues its synchronous work", async () => {
@@ -183,7 +193,8 @@ describe("createRequestQueue", () => {
     await expect(aborted).rejects.toBeInstanceOf(DOMException)
     expect(input.queue.queued()).toBe(0)
     input.tick(1_000)
-    await new Promise((resolve) => setTimeout(resolve, 20))
+    jest.advanceTimersByTime(20)
+    await input.settle()
     expect(input.logs).toEqual([])
     expect(input.pending.map((item) => new URL(item.url).pathname)).toEqual(["/api/stuck"])
   })
@@ -215,6 +226,10 @@ describe("createRequestQueue", () => {
     const dead = input.queue.fetch("http://server/api/dead")
     const next = input.queue.fetch("http://server/api/next")
     expect(input.queue.queued()).toBe(1)
+    jest.advanceTimersByTime(9)
+    await input.settle()
+    expect(input.pending[0]!.signal.aborted).toBe(false)
+    jest.advanceTimersByTime(1)
     const error = await dead.catch((cause: unknown) => cause)
     expect(error).toBeInstanceOf(DOMException)
     expect(error instanceof DOMException && error.name).toBe("TimeoutError")
@@ -234,13 +249,16 @@ describe("createRequestQueue", () => {
       input.queue.fetch("http://server/api/worktree?location[directory]=%2Fa", { method: "DELETE" }),
     ]
 
+    jest.advanceTimersByTime(10)
     const errors = await Promise.all(others.map((request) => request.catch((cause: unknown) => cause)))
     expect(errors.map((error) => error instanceof DOMException && error.name)).toEqual([
       "TimeoutError",
       "TimeoutError",
       "TimeoutError",
     ])
-    // Past the normal deadline, the create is still on the wire.
+    // Past the normal deadline, and up to its own, the create is still on the wire.
+    jest.advanceTimersByTime(189)
+    await input.settle()
     expect(input.pending[0]!.signal.aborted).toBe(false)
     input.pending[0]!.resolve()
     await expect(create).resolves.toBeInstanceOf(Response)
@@ -272,7 +290,8 @@ describe("createRequestQueue", () => {
     }
 
     await Promise.all(responses)
-    await new Promise((resolve) => setTimeout(resolve, 20))
+    jest.advanceTimersByTime(20)
+    await input.settle()
     expect(input.logs).toEqual([])
   })
 
@@ -287,7 +306,8 @@ describe("createRequestQueue", () => {
     input.queue.fetch("http://server/api/info").catch(() => undefined)
     expect(input.logs).toEqual([])
     input.tick(2_000)
-    await new Promise((resolve) => setTimeout(resolve, 20))
+    jest.advanceTimersByTime(20)
+    await input.settle()
     expect(input.logs).toEqual([
       {
         message: "server thrashing detected",
@@ -306,10 +326,12 @@ describe("createRequestQueue", () => {
     ])
     // Still stalled within the rate limit: no repeat.
     input.tick(2_000)
-    await new Promise((resolve) => setTimeout(resolve, 20))
+    jest.advanceTimersByTime(20)
+    await input.settle()
     expect(input.logs).toHaveLength(1)
     input.tick(10_000)
-    await new Promise((resolve) => setTimeout(resolve, 20))
+    jest.advanceTimersByTime(20)
+    await input.settle()
     expect(input.logs).toHaveLength(2)
   })
 })

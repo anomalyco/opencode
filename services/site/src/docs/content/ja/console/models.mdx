@@ -134,7 +134,7 @@ Console は OpenCode の他のプロバイダーと同じように動作しま�
 | Iceman Free | iceman-free | `https://opencode.ai/inference/openai/v1/chat/completions` | `@ai-sdk/openai-compatible` |
 | DeepSeek V4.1 Flash Free | deepseek-v4.1-flash-free | `https://opencode.ai/inference/openai/v1/chat/completions` | `@ai-sdk/openai-compatible` |
 | Beam Free | beam-free | `https://opencode.ai/inference/openai/v1/chat/completions` | `@ai-sdk/openai-compatible` |
-| Flint 40B Free | flint-40b-free | `https://opencode.ai/inference/openai/v1/chat/completions` | `@ai-sdk/openai-compatible` |
+| Flint 1.1 Free | flint-v1.1-free | `https://opencode.ai/inference/openai/v1/chat/completions` | `@ai-sdk/openai-compatible` |
 | Hy4 flash Free | hy4-flash-free | `https://opencode.ai/inference/openai/v1/chat/completions` | `@ai-sdk/openai-compatible` |
 | MiMo-V2.6-Flash Free | mimo-v2.6-flash-free | `https://opencode.ai/inference/openai/v1/chat/completions` | `@ai-sdk/openai-compatible` |
 | Nemotron 3.5 Lightning Free | nemotron-3.5-lightning-free | `https://opencode.ai/inference/openai/v1/chat/completions` | `@ai-sdk/openai-compatible` |
@@ -286,7 +286,7 @@ Console は従量課金制です。以下は **100 万トークンあたり**の
 | Iceman Free | 無料 | 無料 | 無料 | - |
 | DeepSeek V4.1 Flash Free | 無料 | 無料 | 無料 | - |
 | Beam Free | 無料 | 無料 | 無料 | - |
-| Flint 40B Free | 無料 | 無料 | 無料 | - |
+| Flint 1.1 Free | 無料 | 無料 | 無料 | - |
 | Hy4 flash Free | 無料 | 無料 | 無料 | - |
 | MiMo-V2.6-Flash Free | 無料 | 無料 | 無料 | - |
 | Nemotron 3.5 Lightning Free | 無料 | 無料 | 無料 | - |
@@ -438,7 +438,7 @@ Console は従量課金制です。以下は **100 万トークンあたり**の
 - Seaglass Alpha Free は、期間限定で OpenCode 上で無料のステルスモデルです。チームはこの期間にフィードバックを収集し、モデルの改善に役立てています。
 - Iceman Free は、期間限定で OpenCode 上で無料のステルスモデルです。チームはこの期間にフィードバックを収集し、モデルの改善に役立てています。
 - Beam Free は、期間限定で OpenCode 上で無料です。プロバイダーはあなたのデータをモデルの学習に使用せず、安全上の理由から 30 日間保持します。アンゴラ、ベラルーシ、カンボジア、中国（香港とマカオを含む）、キューバ、コンゴ民主共和国、赤道ギニア、イラン、イラク、ラオス、リビア、ナイジェリア、北朝鮮、ロシア、シリア、トルクメニスタン、ウズベキスタン、ベネズエラ、ウクライナのクリミア、ドネツク、ルハンスク地域では利用できません。
-- Flint 40B Free は、期間限定で OpenCode 上で無料です。チームはこの期間にフィードバックを収集し、モデルの改善に役立てています。
+- Flint 1.1 Free は、期間限定で OpenCode 上で無料です。チームはこの期間にフィードバックを収集し、モデルの改善に役立てています。
 - Hy4 flash Free は、期間限定で OpenCode 上で無料です。プロバイダーはゼロ保持ポリシーに従い、あなたのデータをモデルの学習に使用しません。
 - Jev 1.13 Free は、期間限定で OpenCode 上で利用できます。
 
@@ -489,7 +489,7 @@ OpenCode で無料モデルを非表示にするには、`OPENCODE_DISABLE_FREE_
 - Tidepool Alpha Free：無料期間中、収集されたデータは保持され、モデルの改善に使用されます。
 - Seaglass Alpha Free：無料期間中、収集されたデータは保持され、モデルの改善に使用されます。
 - Iceman Free：無料期間中、収集されたデータは保持され、モデルの改善に使用されます。
-- Flint 40B Free：無料期間中、収集されたデータがモデルの改善に使用される場合があります。データは 30 日間保持されます。
+- Flint 1.1 Free：無料期間中、収集されたデータがモデルの改善に使用される場合があります。データは 30 日間保持されます。
 - Nemotron 3.5 Lightning Free（NVIDIA の無料エンドポイント）：トライアル利用のみです。個人情報や機密情報を送信しないでください。利用状況は、セキュリティ上の理由と NVIDIA の製品・サービスの改善のために記録されます。改善目的で記録されるセッションデータは、あなたの身元や永続的な識別子とは関連付けられません。データ処理の詳細については、[プライバシーポリシー](https://assets.ngc.nvidia.com/products/api-catalog/legal/NVIDIA%20API%20Trial%20Terms%20of%20Service.pdf)を参照してください。このエンドポイントを利用することで、当該情報の収集、記録、使用、および [NVIDIA API トライアル利用規約](https://assets.ngc.nvidia.com/products/api-catalog/legal/NVIDIA%20API%20Trial%20Terms%20of%20Service.pdf)に同意したものとみなされます。
 - Nemotron 3.5 Super VL Free（NVIDIA の無料エンドポイント）：トライアル利用のみです。個人情報や機密情報を送信しないでください。利用状況は、セキュリティ上の理由と NVIDIA の製品・サービスの改善のために記録されます。改善目的で記録されるセッションデータは、あなたの身元や永続的な識別子とは関連付けられません。データ処理の詳細については、[プライバシーポリシー](https://assets.ngc.nvidia.com/products/api-catalog/legal/NVIDIA%20API%20Trial%20Terms%20of%20Service.pdf)を参照してください。このエンドポイントを利用することで、当該情報の収集、記録、使用、および [NVIDIA API トライアル利用規約](https://assets.ngc.nvidia.com/products/api-catalog/legal/NVIDIA%20API%20Trial%20Terms%20of%20Service.pdf)に同意したものとみなされます。
 - OpenAI API：リクエストは [OpenAI's Data Policies](https://platform.openai.com/docs/guides/your-data) に従って 30 日間保持されます。
