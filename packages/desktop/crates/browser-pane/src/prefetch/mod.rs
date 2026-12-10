@@ -196,10 +196,13 @@ impl Prefetch {
         ctl.run = next;
         let mut wake = None;
         if mode == Mode::Urgent {
-            if !ctl.watchers.iter().any(|w| Arc::ptr_eq(&w.shared, shared)) {
+            // A page already watching hears every report; telling it again each poll wakes it forever.
+            let joining = !ctl.watchers.iter().any(|w| Arc::ptr_eq(&w.shared, shared));
+            if joining {
                 ctl.watchers.push(Watcher { shared: shared.clone(), waker: waker.clone() });
             }
             if effect == Some(Effect::Nudge)
+                && joining
                 && matches!(ctl.shown, EngineStatus::Downloading { .. } | EngineStatus::Verifying)
             {
                 wake = tell(shared, waker.as_ref(), EngineEvent::InstallStatus(ctl.shown.clone()));
