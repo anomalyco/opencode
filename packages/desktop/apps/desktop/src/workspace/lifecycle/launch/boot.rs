@@ -237,8 +237,8 @@ pub fn initial_server() -> Server {
     // This connection is also cloned by restore, prefetch and reconnect. Negotiating media
     // references can initialize a server location and count it as a project visit. A shared
     // reader must therefore take ordinary message payloads, including for the initial page.
-    let server = Server::new(&explicit.clone().unwrap_or_else(opencode_kit::client::default_server));
-    if explicit.is_none() && !deferred() {
+    let server = Server::new(&explicit.unwrap_or_else(opencode_kit::client::default_server));
+    if !crate::servers::has_explicit_server() && !deferred() {
         opencode_kit::local_service::discover_local_server(&server)
     } else {
         server
@@ -374,7 +374,7 @@ static HEAD: std::sync::Mutex<Option<Head>> = std::sync::Mutex::new(None);
 #[cfg(not(target_arch = "wasm32"))]
 pub fn head_start() {
     // As `App::load` decides a live window, and `spawn_probe_waking` that it discovers its server.
-    if crate::arg("--server").is_some() || crate::arg("--fixture").is_some() || crate::demo::requested() {
+    if crate::servers::has_explicit_server() || crate::arg("--fixture").is_some() || crate::demo::requested() {
         return;
     }
     let (reached, reach) = std::sync::mpsc::channel();
@@ -463,7 +463,7 @@ pub(super) fn spawn_probe_waking(s: &App, beta_tabs: bool, fallback_fixture: boo
     // `service.json` names.
     let own = crate::servers::runtime::active(s).is_sidecar();
     let fallback = fallback_fixture && own;
-    let discover_local = own && crate::arg("--server").is_none();
+    let discover_local = own && !crate::servers::has_explicit_server();
     let server = if discover_local {
         crate::servers::runtime::own_server().unwrap_or(server)
     } else {

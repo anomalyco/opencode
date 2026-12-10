@@ -89,7 +89,7 @@ impl FilesHost for App {
     /// `sync.data.path.home`), as `App::tilde` reads it.
     fn home_directory(&self) -> std::borrow::Cow<'_, str> {
         let server = crate::servers::runtime::active(self);
-        if server.is_sidecar() {
+        if crate::servers::runtime::is_local_sidecar(server) {
             return self.home.as_str().into();
         }
         crate::servers::health::home(server).unwrap_or_default().into()

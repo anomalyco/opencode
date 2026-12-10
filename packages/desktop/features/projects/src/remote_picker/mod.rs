@@ -151,7 +151,11 @@ pub fn pick(host: &mut dyn ProjectsHost, server: &ServerKey, title: String, tx: 
 pub fn pick_settling(host: &mut dyn ProjectsHost, server: &ServerKey, title: String, tx: &mut Tx, on_pick: OnPick, on_cancel: Option<OnCancel>) {
     let entry = host.listed_servers().into_iter().find(|e| e.key() == *server);
     let own = host.own_server_base();
-    let local = !host.is_live() || entry.as_ref().map_or_else(|| server.is_sidecar(), |e| e.conn.local(own.as_deref()));
+    let local = !host.is_live()
+        || entry.as_ref().map_or_else(
+            || server.is_sidecar() && own.as_deref().is_none_or(|url| url.is_empty() || opencode_kit::servers::loopback_origin(url).is_some()),
+            |e| e.conn.local(own.as_deref()),
+        );
     tx.instant();
     if local {
         let options = FileDialogOptions { title, ..Default::default() };

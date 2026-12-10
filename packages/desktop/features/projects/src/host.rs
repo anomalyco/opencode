@@ -201,7 +201,7 @@ pub trait ProjectsHost: opencode_kernel::AppEnv + opencode_kernel::AppOverlays {
     }
     /// Display label for server connection `conn` (`servers::registry::label`).
     fn server_label(&self, conn: &ServerConn) -> String {
-        opencode_servers::registry::server_label(conn, conn.builtin(), None, opencode_i18n::t!("server.thisComputer"))
+        opencode_servers::registry::server_label(conn, conn.is_local_builtin(), None, opencode_i18n::t!("server.thisComputer"))
     }
     /// Display label for server `key` (`servers::registry::label_of`).
     fn server_label_of(&self, key: &ServerKey) -> String {

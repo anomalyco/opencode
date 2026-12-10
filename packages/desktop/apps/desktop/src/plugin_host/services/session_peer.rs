@@ -165,8 +165,7 @@ fn server_endpoint_record(
         return None;
     }
     let url = sanitize_endpoint_url(raw_url)?;
-    let same_machine = target.is_sidecar()
-        || reg.as_ref().is_some_and(|e| e.conn.local(own_url))
+    let same_machine = reg.as_ref().is_some_and(|e| e.conn.local(own_url))
         || live.as_ref().is_some_and(|s| s.is_local());
     Some(spec::ServerEndpointInfo { key: server_id(&target), url, same_machine })
 }
@@ -379,8 +378,7 @@ impl servers_binding::Service for ServersHost {
                             Kind::Plugin(rec) if !rec.label.is_empty() => Some(rec.label.clone()),
                             _ => None,
                         };
-                        let local = x.key.is_sidecar()
-                            || x.connection.as_ref().is_some_and(|c| c.local(own.as_deref()));
+                        let local = x.connection.as_ref().is_some_and(|c| c.local(own.as_deref()));
                         let version = opencode_servers::health::version(x.health.as_ref())
                             .map(str::to_owned);
                         (

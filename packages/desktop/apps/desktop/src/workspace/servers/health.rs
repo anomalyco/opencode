@@ -376,7 +376,7 @@ fn probe_http(server: &opencode_kit::client::Server, conn: &ServerConn) -> Probe
 fn probe(s: &App, key: &ServerKey, attempt: Attempt) -> Option<ProbeResult> {
     let conn = HEALTH.with_borrow(|h| h.conns.get(key).cloned())?;
     let server = super::registry::server_for(&conn)?;
-    let discover_sidecar = key.is_sidecar() && crate::arg("--server").is_none();
+    let discover_sidecar = key.is_sidecar() && !super::has_explicit_server();
     let wake = s.launch.inbox_wake.clone().or_else(|| (*s.waker).clone());
     let ask_home = HEALTH.with_borrow(|h| !h.homes.contains_key(key));
     let send = HEALTH.with_borrow(|h| h.answers.0.clone());

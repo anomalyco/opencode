@@ -44,7 +44,7 @@ mod native {
         if !s.live() || !s.persists() || !matches!(s.checkout.boot, crate::servers::runtime::Boot::Ready) || now - last < EVERY {
             return;
         }
-        let is_sidecar = crate::servers::runtime::active(s).is_sidecar();
+        let is_sidecar = crate::servers::runtime::is_local_sidecar(crate::servers::runtime::active(s));
         let stamp: JumpStamp = (
             is_sidecar,
             rune::Tracked::version(&s.sessions),
@@ -93,7 +93,7 @@ mod native {
             .task(JumpItem::new(opencode_i18n::t!("desktop.menu.newSession"), link("new-session")))
             .task(JumpItem::new(opencode_i18n::t!("desktop.menu.newWindow"), link("new-window")));
         // Only the app's own server's: a link opens there.
-        if !crate::servers::runtime::active(s).is_sidecar() {
+        if !crate::servers::runtime::is_local_sidecar(crate::servers::runtime::active(s)) {
             return list;
         }
         let projects = s

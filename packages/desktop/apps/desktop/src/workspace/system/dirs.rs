@@ -169,7 +169,7 @@ impl App {
     /// fixture's, in a fixture run) for the app's own server, another's as it reported it
     /// (`servers::health::home`), else the folder as it is (`previewPath`, `tab-nav.tsx:146-155`).
     pub(crate) fn tilde(&self, server: &opencode_kit::servers::ServerKey, dir: &str) -> String {
-        if server.is_sidecar() {
+        if crate::servers::runtime::is_local_sidecar(server) {
             return opencode_kit::path::tilde(dir, &self.home);
         }
         crate::servers::health::home(server).map_or_else(|| dir.to_owned(), |home| opencode_kit::path::tilde(dir, &home))

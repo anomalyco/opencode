@@ -66,11 +66,19 @@ impl ServerConn {
         matches!(self, ServerConn::Plugin { managed: true, .. })
     }
 
-    /// `ServerConnection.local(conn, ownUrl)` (`registry.tsx:216-227`): the sidecar, or an HTTP
-    /// server on the same loopback port as the app's own. Other loopback ports may be a WSL
+    /// Whether this connection is the app's own local ("This computer") server: a built-in
+    /// sidecar whose endpoint is empty (fixture) or loopback. False when `--server` or
+    /// `OPENCODE_SERVER_URL` binds the primary slot to a remote host.
+    pub fn is_local_builtin(&self) -> bool {
+        matches!(self, ServerConn::Sidecar { http, .. } if http.url.is_empty() || loopback_origin(&http.url).is_some())
+    }
+
+    /// `ServerConnection.local(conn, ownUrl)` (`registry.tsx:216-227`): the local sidecar, or an
+    /// HTTP server on the same loopback port as the app's own. A primary slot pointed at a remote
+    /// host (`--server`, `OPENCODE_SERVER_URL`) is never local; other loopback ports may be a WSL
     /// server, a tunnel or a container with its own filesystem, so they aren't.
     pub fn local(&self, own_url: Option<&str>) -> bool {
-        if self.builtin() {
+        if self.is_local_builtin() {
             return true;
         }
         let (ServerConn::Http { http, .. }, Some(own)) = (self, own_url) else { return false };

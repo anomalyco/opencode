@@ -66,7 +66,7 @@ fn web_url(href: &str) -> bool {
 fn is_remote_session(app: &App, session: Option<&str>) -> bool {
     let non_local = app.live_server().is_some_and(|s| !s.is_local());
     #[cfg(not(target_arch = "wasm32"))]
-    let non_sidecar = !app.browser_server_for_session(resolve_session(app, session)).is_sidecar();
+    let non_sidecar = !crate::servers::runtime::is_local_sidecar(&app.browser_server_for_session(resolve_session(app, session)));
     #[cfg(target_arch = "wasm32")]
     let non_sidecar = false;
     non_local || non_sidecar

@@ -226,7 +226,7 @@ pub(super) fn service_methods(ctx: &mut HostCtx<'_>, obj: Val) -> JsResult<()> {
                 return Ok(Vec::new());
             }
             let active_server = crate::servers::runtime::active(app);
-            let builtin_server = active_server.is_sidecar();
+            let builtin_server = crate::servers::runtime::is_local_sidecar(active_server);
             let server_url = match &*app.source {
                 crate::Source::Live { server, .. } => Some(server.base.clone()),
                 crate::Source::Fixture => None,

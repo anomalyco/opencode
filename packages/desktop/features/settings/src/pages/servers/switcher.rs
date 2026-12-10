@@ -65,7 +65,8 @@ fn build_switcher_menu(s: &dyn SettingsHost) -> Menu {
     let this_computer = t!("server.thisComputer");
     let items = servers.iter().map(|x| {
         let item = Item::new(x.key.as_str(), x.name.clone()).status(popup_indicator(indicator(x.availability.health().as_ref()))).checked(x.key == current);
-        let item = if matches!(x.kind, Kind::Own { .. }) && x.name != this_computer { item.hint(this_computer) } else { item };
+        let is_local_own = matches!(x.kind, Kind::Own { .. }) && x.connection.as_ref().is_none_or(|c| c.is_local_builtin());
+        let item = if is_local_own && x.name != this_computer { item.hint(this_computer) } else { item };
         if x.availability.unreachable() { item.note(t!("settings.server.switcher.unreachable")) } else { item }
     });
     Menu::new(t!("settings.server.switcher.label"))

@@ -106,6 +106,11 @@ pub fn own_server() -> Option<Server> {
     RUNTIME.with_borrow(|r| r.sidecar.clone())
 }
 
+/// Whether `key` is the primary (`"sidecar"`) slot on this machine (loopback, or fixture).
+pub fn is_local_sidecar(key: &ServerKey) -> bool {
+    key.is_sidecar() && RUNTIME.with_borrow(|r| r.sidecar.as_ref().is_none_or(Server::is_local))
+}
+
 /// The listed servers, the app's own first.
 pub fn listed() -> Vec<Listed> {
     RUNTIME.with_borrow(|r| r.listed.clone())
@@ -199,6 +204,9 @@ pub fn label(key: &ServerKey) -> String {
         return name;
     }
     if key.is_sidecar() {
+        if let Some(own) = own_server().filter(|s| !s.is_local()) {
+            return own.base.trim_start_matches("https://").trim_start_matches("http://").trim_end_matches('/').to_owned();
+        }
         return super::health::hostname(key).unwrap_or_else(|| opencode_i18n::t!("server.thisComputer").to_owned());
     }
     key.as_str().trim_start_matches("https://").trim_start_matches("http://").trim_end_matches('/').to_owned()
@@ -206,10 +214,10 @@ pub fn label(key: &ServerKey) -> String {
 
 /// What tells server `key` apart where tabs of several servers mix (`servers.tag`,
 /// `registry.tsx:357-359`): its name, while more than one server is listed and it isn't the
-/// app's own.
+/// app's own local server.
 pub fn tag(key: &ServerKey) -> Option<String> {
     let all = RUNTIME.with_borrow(|r| r.listed.len());
-    opencode_servers::registry::server_tag(all, key.is_sidecar(), || label(key))
+    opencode_servers::registry::server_tag(all, is_local_sidecar(key), || label(key))
 }
 
 /// Server `key`'s health (`global.servers.health[key]`).

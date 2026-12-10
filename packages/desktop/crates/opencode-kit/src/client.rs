@@ -278,12 +278,7 @@ impl Server {
 
     /// The server shares this machine's filesystem, so a local path means the same file there.
     pub fn is_local(&self) -> bool {
-        if self.remote_files {
-            return false;
-        }
-        let host = self.base.split("://").nth(1).unwrap_or("").split('/').next().unwrap_or("");
-        let host = host.rsplit_once(':').map_or(host, |(h, _)| h);
-        matches!(host, "127.0.0.1" | "localhost" | "[::1]")
+        !self.remote_files && crate::servers::loopback_origin(&self.base).is_some()
     }
 
     pub fn get(&self, path: &str) -> Result<Value, WireError> {

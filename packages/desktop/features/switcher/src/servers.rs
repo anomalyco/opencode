@@ -89,7 +89,8 @@ impl Remote {
 
 /// The searches take two servers or more to show a server's name.
 pub fn tag(host: &dyn SwitcherHost, key: &ServerKey, servers: usize) -> Option<String> {
-    (servers >= 2 && !key.is_sidecar()).then(|| host.server_label(key))
+    let local = key.is_sidecar() && host.live_server().is_none_or(|s| s.is_local());
+    (servers >= 2 && !local).then(|| host.server_label(key))
 }
 
 /// The servers the search reads besides the window's own: the visible ones that aren't down and

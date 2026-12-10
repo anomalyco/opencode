@@ -27,6 +27,23 @@ use serde_json::{Value, json};
 use crate::App;
 use crate::jobs::Apply;
 
+/// Whether launch targeted an explicit server (`--server` or `OPENCODE_SERVER_URL`).
+pub fn has_explicit_server() -> bool {
+    if crate::arg("--server").is_some() {
+        return true;
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        std::env::var_os("OPENCODE_SERVER_URL")
+            .and_then(|v| v.into_string().ok())
+            .is_some_and(|v| !v.trim().is_empty())
+    }
+    #[cfg(target_arch = "wasm32")]
+    {
+        false
+    }
+}
+
 /// A server added by address.
 #[derive(Clone, PartialEq, Eq)]
 pub struct Server {

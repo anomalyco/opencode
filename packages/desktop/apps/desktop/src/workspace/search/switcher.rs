@@ -154,7 +154,7 @@ impl SwitcherHost for App {
         let count = usable.len();
         let mut out = Vec::new();
         for key in usable.into_iter().filter(|k| *k != active) {
-            let tag = (count >= 2 && !key.is_sidecar()).then(|| crate::servers::registry::label_of(self, &key));
+            let tag = (count >= 2 && !crate::servers::runtime::is_local_sidecar(&key)).then(|| crate::servers::registry::label_of(self, &key));
             let read = |s: &mut App| {
                 let conn = match &*s.source {
                     Source::Live { server, .. } => Some(server.clone()),
