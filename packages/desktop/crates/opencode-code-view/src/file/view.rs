@@ -10,6 +10,7 @@ use rune_kit::ScrollBar;
 use rune_kit::diff::Side;
 use opencode_ui::palette::Pal;
 
+use super::pose::PoseRoute;
 use super::state::{CodeDocState, Content, FileLineSelection};
 use crate::notes::{Handoff, LineNotes, LineRange};
 use crate::{CodeLook, EDGE_FADE, LINE_H, TraceHooks, expand_tabs};
@@ -25,6 +26,7 @@ pub struct CodeViewer<S> {
     get_mut: GetMut<S>,
     notes: Option<Rc<dyn LineNotes<S>>>,
     trace: Option<TraceHooks>,
+    pose: PoseRoute,
 }
 
 impl<S: 'static> CodeViewer<S> {
@@ -43,6 +45,7 @@ impl<S: 'static> CodeViewer<S> {
             get_mut,
             notes: None,
             trace: None,
+            pose: PoseRoute::Baseline,
         }
     }
 
@@ -55,6 +58,16 @@ impl<S: 'static> CodeViewer<S> {
     /// Optional view/row build instrumentation hooks.
     pub fn trace(mut self, hooks: TraceHooks) -> Self {
         self.trace = Some(hooks);
+        self
+    }
+
+    /// Marks this viewer as the narrow Files source route of the `PoseOnly` scroll pilot, with
+    /// the host's layer for it while the host certifies this file as the window's one owner.
+    /// The layer attaches only while the document is eligible
+    /// (`CodeDocState::pose_scroll_eligible`) and its line comments are quiet
+    /// (`LineNotes::pose_quiet`); otherwise the view draws as before.
+    pub fn pose_scroll(mut self, layer: Option<rune::present::RetainedLayerId>) -> Self {
+        self.pose = PoseRoute::Pilot(layer);
         self
     }
 
@@ -136,7 +149,16 @@ impl<S: 'static> CodeViewer<S> {
         let gutter_w = if wrap { 0.0 } else { inner.look.number_w(st.digits()) };
         let view_get = inner.v.get.clone();
         let view_mut = inner.v.get_mut.clone();
-        let root = wrap_scroll(root_key, scroll_key, wrap, gutter_w, p, bar, list, view_get, view_mut);
+        let pose = inner.v.pose.certify(st, || {
+            inner
+                .v
+                .notes
+                .as_ref()
+                .is_none_or(|n| n.pose_quiet(s, st.path()))
+        });
+        let root = wrap_scroll(
+            root_key, scroll_key, wrap, gutter_w, p, bar, list, view_get, view_mut, pose,
+        );
         match inner.v.notes.clone() {
             Some(notes) => root.on_pointer_move_local(move |s: &mut S, _, tx: &mut Tx| notes.pointer_moved(s, tx)),
             None => root,
@@ -216,6 +238,7 @@ fn wrap_scroll<S: 'static>(
     list: El,
     get: Rc<dyn Fn(&S) -> &CodeDocState>,
     get_mut: Rc<dyn Fn(&mut S) -> &mut CodeDocState>,
+    pose: PoseRoute,
 ) -> El {
     let scroll = col()
         .key(scroll_key)
@@ -233,7 +256,14 @@ fn wrap_scroll<S: 'static>(
         })
         .scroll(ScrollSpec { stick_bottom: false });
     let scroll = if wrap {
-        scroll.child(list).scroll_bar_styled(bar)
+        // `El::retained_layer` goes on before `scroll_bar_styled` registers the native scroll
+        // chrome, as Files HTML's certified view does.
+        let scroll = scroll.child(list);
+        let scroll = match pose.spec() {
+            Some(spec) => scroll.retained_layer(spec),
+            None => scroll,
+        };
+        scroll.scroll_bar_styled(bar)
     } else {
         scroll
             .scroll_xy()
@@ -241,6 +271,9 @@ fn wrap_scroll<S: 'static>(
             .child(list)
             .scroll_bars_xy_styled(bar, bar.horizontal().track_offset(gutter_w, 0.0))
     };
+    if let PoseRoute::Pilot(_) = pose {
+        return super::pose::pilot_root(root_key, p.bg_base, scroll);
+    }
     // The rows on `background-stronger`, the panel's own background under them.
     col().key(root_key).w_full().grow(1.0).min_h(0.0).fill(p.bg_base).child(scroll)
 }

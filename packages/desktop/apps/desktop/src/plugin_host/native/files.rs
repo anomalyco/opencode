@@ -474,6 +474,8 @@ pub fn version(app: &App, session: &str) -> u64 {
         hash_path_map(&w.pdfs, |path, pdf, eh| hash_pdf_state(app, session, path, pdf, eh), &mut h);
         files.stage_size.get().map(f32::to_bits).hash(&mut h);
     }
+    // The narrow Files view's `PoseOnly` scroll owner and key (`C9-2`).
+    crate::surfaces::files::code_pose_stamp(app, session).hash(&mut h);
     h.finish()
 }
 

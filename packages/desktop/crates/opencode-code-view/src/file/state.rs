@@ -136,6 +136,9 @@ pub struct CodeDocState {
     /// The line (1-based) the keyboard's line cursor is on: the view's one Tab stop, which Up
     /// and Down move (a roving tab index).
     pub(super) cursor: u32,
+    /// Counts Find's open, close, query and step transitions, so a `PoseOnly` scroll key
+    /// (`CodeDocState::pose_scroll_key`) never replays rows lit for an earlier find state.
+    pub(super) pose_epoch: u32,
 }
 
 impl Default for CodeDocState {
@@ -186,6 +189,7 @@ impl CodeDocState {
             rev: 1,
             keys_rev: 1,
             cursor: 1,
+            pose_epoch: 0,
         };
         if !content.is_empty() {
             s.set_text(content);
@@ -441,6 +445,11 @@ impl CodeDocState {
         self.step_lines(LineEvent::Move { at });
     }
 
+    /// A press or drag on the line numbers is in progress (rune-kit's line-selection gesture).
+    pub(super) fn line_gesture_active(&self) -> bool {
+        self.lines.tracking()
+    }
+
     /// The one selected line, while a press on its number waits to see whether it drags.
     pub(crate) fn unselecting(&self) -> Option<FileLineSelection> {
         match self.lines {
@@ -487,6 +496,7 @@ impl CodeDocState {
     pub fn set_find_open(&mut self, open: bool) {
         let event = if open { DocFindEvent::Open } else { DocFindEvent::Close };
         if self.find.step(event) {
+            self.pose_epoch = self.pose_epoch.wrapping_add(1);
             self.slab = Slab::Absent;
             self.prepare_slab();
             self.find_input = TextEdit::new("");
@@ -499,6 +509,7 @@ impl CodeDocState {
         if !self.find.step(DocFindEvent::Query(&self.find_input.text)) {
             return false;
         }
+        self.pose_epoch = self.pose_epoch.wrapping_add(1);
         self.recompute_matches();
         true
     }
@@ -536,6 +547,7 @@ impl CodeDocState {
         if !self.find.step(DocFindEvent::Step { forward, count: self.matches.len() }) {
             return;
         }
+        self.pose_epoch = self.pose_epoch.wrapping_add(1);
         self.rebuild_line_match_index();
         let line = self.matches[self.find.active()].0;
         self.scroll_to_line(scroll_key, line, false, tx);

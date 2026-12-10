@@ -160,6 +160,23 @@ impl<H: LineCommentsHost + 'static> LineNotes<H> for Notes {
     fn pointer_moved(&self, s: &mut H, tx: &mut Tx) {
         pointer_moved_impl(s, tx);
     }
+
+    fn pose_quiet(&self, s: &H, path: &str) -> bool {
+        pose_quiet(s.line_comments(), &self.session, self.surface, path)
+    }
+}
+
+/// No native text selection in flight or offered, and on `path` in `session`'s `surface`: no
+/// saved comment (its annotation row), selected lines, draft or comment editor (`Mode::Idle`),
+/// and no reveal. Hosts that cache a view by other dependencies read `lc` tracked, so any of
+/// these changing rebuilds the view (`C9-2` `PoseOnly` scroll pilot).
+pub fn pose_quiet(lc: &super::LineComments, session: &str, surface: Surface, path: &str) -> bool {
+    matches!(lc.selection, selection::State::Idle)
+        && lc.session(session).is_none_or(|c| {
+            c.focus.target().is_none()
+                && matches!(c.mode(surface, path), Mode::Idle)
+                && c.on_file(path).next().is_none()
+        })
 }
 
 pub(super) fn hash_mode(mode: &Mode, h: &mut impl Hasher) {

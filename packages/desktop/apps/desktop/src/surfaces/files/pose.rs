@@ -1,5 +1,7 @@
 //! Single-window `PoseOnly` ownership, fail-closed document certification, and bottom-corner clip
-//! policy for plain overflowing Files HTML previews (`R1-W2c` / `C7-3` Phase 1).
+//! policy for plain overflowing Files HTML previews (`R1-W2c` / `C7-3` Phase 1), and for the narrow
+//! Files view's wrapped source file (`C9-2` Phase 1). Every owner shares the window's slot 7 (narrow)
+//! or `4..=6` (wide panes) with the New Tab launcher's `1..=3`, one owner per window.
 
 use std::collections::hash_map::DefaultHasher;
 use std::hash::{Hash, Hasher};
@@ -188,25 +190,7 @@ fn designated_html_pose_slot(
         return None;
     }
     if app.narrow() {
-        if !app.narrow_view().starts_with("file") {
-            return None;
-        }
-        let files = app.kernel.slots.untracked(&FILES);
-        if files
-            .sessions
-            .get(sid)
-            .is_some_and(|w| w.narrow == crate::files::narrow::NarrowFiles::Browse)
-        {
-            return None;
-        }
-        let tabs = &side.sessions.get(&reg.session_id)?.tab_state.tabs;
-        let is_concrete = |k: &str| k.strip_prefix("file:").and_then(data::file_tab_path);
-        let selected = tabs
-            .active
-            .as_deref()
-            .filter(|a| is_concrete(a).is_some() && tabs.all.iter().any(|t| t == a))
-            .and_then(is_concrete)
-            .or_else(|| tabs.all.iter().find_map(|k| is_concrete(k)))?;
+        let selected = narrow_files_selected(app, sid)?;
         return (selected == path).then_some((7, doc_rev, page));
     }
 
@@ -235,4 +219,134 @@ fn designated_html_pose_slot(
         .strip_prefix("file:")
         .and_then(data::file_tab_path)?;
     (active_path == path).then_some((4 + owner_pane as u8, doc_rev, page))
+}
+
+/// The narrow Files view's selected concrete file in `sid` (its file route, never Browse), as
+/// `features/files/src/narrow.rs` picks it: the active `file:` tab, else the first one.
+fn narrow_files_selected(app: &App, sid: &str) -> Option<String> {
+    if !app.narrow() || !app.narrow_view().starts_with("file") {
+        return None;
+    }
+    let side = app.kernel.slots.untracked(&crate::panels::SIDE);
+    let reg = crate::panels::peek_resolved_side_region(side)?;
+    if reg.view_session != sid {
+        return None;
+    }
+    let files = app.kernel.slots.untracked(&FILES);
+    if files
+        .sessions
+        .get(sid)
+        .is_some_and(|w| w.narrow == crate::files::narrow::NarrowFiles::Browse)
+    {
+        return None;
+    }
+    let tabs = &side.sessions.get(&reg.session_id)?.tab_state.tabs;
+    let is_concrete = |k: &str| k.strip_prefix("file:").and_then(data::file_tab_path);
+    tabs.active
+        .as_deref()
+        .filter(|a| is_concrete(a).is_some() && tabs.all.iter().any(|t| t == a))
+        .and_then(is_concrete)
+        .or_else(|| tabs.all.iter().find_map(|k| is_concrete(k)))
+}
+
+/// The pose key of the narrow Files view's selected file `path` in `sid`, drawn as source (not
+/// HTML) by a document `CodeDocState::pose_scroll_candidate` certifies, with quiet line comments,
+/// in a window at zoom 1, left to right, outside Settings and fixtures (`None` otherwise). The
+/// viewer adds the measured overflow after its build commits it. O(1) in documents and highlight
+/// chunks.
+///
+/// Reads `LINE_COMMENTS` tracked: the narrow view caches on `Dep::Files` only, so a comment,
+/// selection, focus or mode change must rebuild it (dropping the layer) through this stamp.
+fn certified_narrow_code(app: &App, sid: &str, path: &str) -> Option<u64> {
+    let zoom = *rune::Tracked::untracked(&app.zoom);
+    if (zoom - 1.0).abs() > 1e-4
+        || app.settings_open()
+        || app.fixture_run.stage.is_some()
+        || opencode_i18n::direction() == opencode_i18n::Direction::Rtl
+    {
+        return None;
+    }
+    let files = app.kernel.slots.untracked(&FILES);
+    let ws = files.sessions.get(sid)?;
+    if ws.shown_html(path).is_some() {
+        return None;
+    }
+    let doc = ws.docs.get(path)?;
+    if !doc.pose_scroll_candidate() {
+        return None;
+    }
+    let lc = app.kernel.slots.get(&crate::line_comments::LINE_COMMENTS);
+    let surface = crate::line_comments::Surface::Files;
+    crate::line_comments::host::pose_quiet(lc, sid, surface, path).then(|| doc.pose_scroll_key())
+}
+
+/// Resolves the slot 7 `RetainedLayerId` for the narrow Files view's source file `(sid, path)`
+/// (`C9-2` Phase 1), only inside the built-in `file` plugin's narrow (`:mobile`) panel render:
+/// docked tabs and other plugins' `ui.codeView` surfaces stay on the baseline path.
+pub(super) fn code_pose_layer_id(
+    app: &App,
+    p: &Pal,
+    sid: &str,
+    path: &str,
+) -> Option<rune::present::RetainedLayerId> {
+    let plugin = crate::plugin_host::cx::rendering()?;
+    if plugin.as_ref() != "file"
+        || !rune::Tracked::untracked(&app.plugins).is_builtin_plugin("file")
+    {
+        return None;
+    }
+    let surface = crate::plugin_host::ui::tooltip::current_surface();
+    let narrow_surface = surface
+        .strip_prefix("panel:main:")
+        .and_then(|r| r.strip_prefix(sid))
+        .and_then(|r| r.strip_prefix(':'))
+        .is_some_and(|r| r.ends_with(":mobile"));
+    if !narrow_surface {
+        return None;
+    }
+    if narrow_files_selected(app, sid)? != path {
+        return None;
+    }
+    let key = certified_narrow_code(app, sid, path)?;
+    let window_id = app.kernel.slots.untracked(&crate::panels::SIDE).window_id();
+    let scale = opencode_ui::scroller::device_scale();
+    let mut h = DefaultHasher::new();
+    (
+        "code",
+        sid,
+        path,
+        key,
+        (p.theme, p.generation, p.dark),
+        opencode_i18n::locale().id(),
+        scale.to_bits(),
+    )
+        .hash(&mut h);
+    let raw = h.finish();
+    // The same `(owner32 << 32) | gen32` layout as `crate::files::html::pose_layer_id`, on slot 7.
+    let gen32 = ((raw as u32) ^ ((raw >> 32) as u32)).max(1);
+    let owner32 = ((window_id.max(1) & 0x1FFF_FFFF) << 3) | 7;
+    Some(rune::present::RetainedLayerId(
+        (u64::from(owner32) << 32) | u64::from(gen32),
+    ))
+}
+
+/// Narrow `Dep::Files` stamp (`0` unless the narrow Files view's selected source file in `sid` is
+/// the certified slot 7 owner), so a change of owner or of its pose key rebuilds the view before a
+/// stale layer could replay.
+pub(crate) fn code_pose_stamp(app: &App, sid: &str) -> u64 {
+    let Some(path) = narrow_files_selected(app, sid) else {
+        return 0;
+    };
+    let Some(key) = certified_narrow_code(app, sid, &path) else {
+        return 0;
+    };
+    // DPI and locale rotate the layer's `gen32` too (`code_pose_layer_id`).
+    let mut h = DefaultHasher::new();
+    (
+        key,
+        opencode_ui::scroller::device_scale().to_bits(),
+        opencode_i18n::locale().id(),
+    )
+        .hash(&mut h);
+    h.finish().max(1)
 }

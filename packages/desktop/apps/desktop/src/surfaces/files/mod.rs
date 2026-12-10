@@ -6,7 +6,9 @@ pub(crate) mod pdf;
 mod pose;
 pub(crate) mod reply;
 
-pub(crate) use self::pose::{html_pose_doc_stamp, pane_pose_bottom_corners, pose_chrome_stamp};
+pub(crate) use self::pose::{
+    code_pose_stamp, html_pose_doc_stamp, pane_pose_bottom_corners, pose_chrome_stamp,
+};
 mod link_tip_stories;
 mod markdown_stories;
 mod stories;
@@ -362,6 +364,15 @@ impl FilesHost for App {
         path: &str,
     ) -> Option<rune::present::RetainedLayerId> {
         pose::html_pose_layer_id(self, p, sid, path)
+    }
+
+    fn code_pose_layer_id(
+        &self,
+        p: &Pal,
+        sid: &str,
+        path: &str,
+    ) -> Option<rune::present::RetainedLayerId> {
+        pose::code_pose_layer_id(self, p, sid, path)
     }
 
     fn pdf_file_viewer(

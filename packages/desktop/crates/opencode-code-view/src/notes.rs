@@ -116,6 +116,13 @@ pub trait LineNotes<S> {
     fn plus_quiet(&self, s: &S) -> bool;
     /// The pointer moved over the view.
     fn pointer_moved(&self, s: &mut S, tx: &mut Tx);
+    /// Whether `path` shows no comment state a `PoseOnly` scroll could replay stale: no saved
+    /// comment, no selected lines, draft or comment editor, and no reveal on its way. A host
+    /// that doesn't say keeps the view off the pose-only scroll path.
+    fn pose_quiet(&self, s: &S, path: &str) -> bool {
+        let _ = (s, path);
+        false
+    }
 }
 
 /// Read both ends from the same selection snapshot. A range crossing files can't be a file comment.
