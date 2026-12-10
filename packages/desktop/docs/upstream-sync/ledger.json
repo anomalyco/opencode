@@ -5,9 +5,9 @@
   "upstream_head": "9f3a85d5eea6517f4e634681b7b46988021c58d8",
   "upstream_pre_window_base": "3751be8138ebcf33343eb3f3d011b32fc814103c",
   "rune_desktop_repo": "anomalyco/opencode-rune",
-  "rune_desktop_head": "4344c5eed1",
-  "post_1114_commit_count": 1766,
-  "post_1114_in_ledger": 546,
+  "rune_desktop_head": "71d177547d",
+  "post_1114_commit_count": 1767,
+  "post_1114_in_ledger": 547,
   "post_1114_skipped": 1220,
   "post_1114_skipped_breakdown": {
     "test-only": 113,
@@ -18,9 +18,9 @@
     "server-core-ai-codemode-internal": 702
   },
   "pre_1114_carryover_rows": 15,
-  "total_ledger_rows": 567,
+  "total_ledger_rows": 568,
   "status_counts": {
-    "have it": 401,
+    "have it": 402,
     "not applicable": 159,
     "differs on purpose": 1,
     "partly": 2,
@@ -15565,6 +15565,43 @@
       "risks": "none",
       "workstream": "N/A",
       "rune_pr": "#3316, #3321"
+    },
+    {
+      "id": "UP-547",
+      "window": "post-1120",
+      "pr": 69629,
+      "sha": "2e540907c3",
+      "title": "fix(app): name Go Plus in Go notices",
+      "merged": "2026-12-10",
+      "packages": [
+        "app",
+        "schema",
+        "session-ui",
+        "tui"
+      ],
+      "main_files": [
+        "packages/app/src/session/composer/go-limit-tray.tsx",
+        "packages/schema/src/go-refusal.ts",
+        "packages/session-ui/src/timeline/go-access.ts",
+        "packages/session-ui/src/timeline/timeline-row.ts",
+        "packages/session-ui/src/timeline/turn-phase-machine.ts",
+        "packages/tui/src/component/usage.tsx",
+        "packages/tui/src/util/usage-limits.ts"
+      ],
+      "summary": "Adds GoRefusal.planName so Go Plus (product go-plus) names itself as Go Plus / OpenCode Go Plus alongside Go and Go Teams in composer Go limit/access trays, timeline error rows, and TUI Go notices, replacing boolean goTeams flags with goProduct.",
+      "size": "S",
+      "status": "have it",
+      "rune_files": [
+        "apps/desktop/src/session/composer/go_limit.rs",
+        "crates/opencode-kit/src/model/go_refusal.rs",
+        "crates/opencode-kit/src/model/mod.rs",
+        "crates/session-view/src/turn_errors.rs"
+      ],
+      "status_evidence": "Ported in #3273 (e7e4317c78): adds GoProduct::{Go, GoPlus, GoTeams} with from_product, plan_name, and opencode_name in crates/opencode-kit/src/model/go_refusal.rs (re-exported in crates/opencode-kit/src/model/mod.rs); replaces product_teams bool with GoProduct on GoNext and updates decode_next, action_label, next_title_and_body, and tray in apps/desktop/src/session/composer/go_limit.rs; replaces go_teams bool with GoProduct on GoLimitMeta and GoAccessMeta and updates go_limit_meta, go_balance_meta, go_access_meta, go_product_name, go_action_label, go_access_line, and error in crates/session-view/src/turn_errors.rs (timeline detail_assistant_hash already hashes failure.body). TUI and SolidJS/Playwright test hunks are N/A on Rune desktop.",
+      "depends_on": "UP-545",
+      "risks": "none",
+      "workstream": "N/A",
+      "rune_pr": "#3273"
     }
   ],
   "browser_security_review": {
