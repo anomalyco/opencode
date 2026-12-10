@@ -1,0 +1,123 @@
+//! Draft documents: each tab's composer draft as it stands, and the sync of changed ones.
+
+use std::collections::HashMap;
+
+use opencode_kit::servers::TabKey;
+use opencode_runtime::composer_mode::Mode;
+
+use crate::draft_stamp::drafts_stamp;
+use crate::state::digest_str;
+use crate::{RestoreHost, RestoreRoute, doc, draft_doc, parked, undo};
+
+fn encode_shown_draft(host: &dyn RestoreHost, k: &str) -> Option<String> {
+    let r = host.restore();
+    let pending = r.blobs.pending_for(k);
+    if let Some((stash, context, mode)) = host.active_queue_edit_stash(k) {
+        let parts = parked::stash_parts(&stash, &context);
+        draft_doc::encode(&stash.entry.text, mode == Mode::Shell, parts, &r.blobs, pending)
+    } else {
+        let parts = parked::composer_parts(host);
+        draft_doc::encode(&host.composer().text, host.composer_mode() == Mode::Shell, parts, &r.blobs, pending)
+    }
+}
+
+/// Each draft's document under its tab's key (`draft:<id>`, or the session's server and
+/// route): its text, its mode when it is shell, and the rest of it (`draft_doc`), so a draft
+/// comes back as it was left, empty or not. A draft with nothing in it has none.
+pub(super) fn drafts_now(host: &dyn RestoreHost) -> HashMap<String, String> {
+    let r = host.restore();
+    let mut drafts: HashMap<String, (String, Mode)> = r.drafts.iter().map(|(k, t)| (k.clone(), (t.clone(), Mode::Normal))).collect();
+    for k in r.parked.keys().chain(r.blobs_pending()) {
+        drafts.entry(k.clone()).or_insert_with(|| (String::new(), Mode::Normal));
+    }
+    for (k, mode) in host.parked_composer_modes() {
+        drafts.entry(k).or_insert_with(|| (String::new(), Mode::Normal)).1 = mode;
+    }
+    let shown = r.shown.as_deref();
+    let mut out: HashMap<String, String> = drafts.into_iter()
+        .filter(|(k, _)| shown != Some(k.as_str()))
+        .filter_map(|(k, (text, mode))| {
+            let parts = r.parked.get(&k).map(draft_doc::Parts::of);
+            let v = draft_doc::encode(&text, mode == Mode::Shell, parts, &r.blobs, r.blobs.pending_for(&k))?;
+            Some((draft_tab_key(host, &k).encode(), v))
+        })
+        .collect();
+    if let Some(k) = shown && let Some(v) = encode_shown_draft(host, k) {
+        out.insert(draft_tab_key(host, k).encode(), v);
+    }
+    out
+}
+
+/// Every draft's document as it stands, by tab key: what a closed window keeps (`windows::reopen`).
+pub fn draft_documents(host: &dyn RestoreHost) -> HashMap<String, String> { drafts_now(host) }
+
+/// The document draft `key`'s words are kept in (none in a window without an id, which keeps
+/// no drafts): the outbox clears it in the same transaction as the prompt's first row.
+pub fn draft_document_of(host: &dyn RestoreHost, key: &str) -> Option<String> {
+    let id = host.window_id();
+    (!id.is_empty()).then(|| opencode_storage::draft_document(id, &draft_tab_key(host, key).encode()))
+}
+
+/// The tab key draft `key` is kept under: a draft tab's, or its session's on its server.
+pub fn draft_tab_key(host: &dyn RestoreHost, key: &str) -> TabKey {
+    if let Some(tab_key) = host.tab_key_by_id(key) { return tab_key; }
+    if key.starts_with("draft_") { return TabKey::draft(key); }
+    let server = match host.route() {
+        RestoreRoute::Session { server, id } if id == key => server,
+        _ => host.current_server(),
+    };
+    TabKey::session(server, key)
+}
+
+fn clear_persisted_draft(host: &mut dyn RestoreHost, tab: &TabKey) {
+    doc::save_window_draft(host, tab, None);
+    undo::forget_undo(host, tab);
+}
+
+pub(super) fn sync_all_drafts(host: &mut dyn RestoreHost) {
+    let drafts = drafts_now(host);
+    let gone: Vec<String> = host.restore().written.borrow().drafts.keys().filter(|k| !drafts.contains_key(*k)).cloned().collect();
+    for key in gone {
+        host.restore().written.borrow_mut().drafts.remove(&key);
+        if let Some(tab) = TabKey::parse(&key) { clear_persisted_draft(host, &tab); }
+    }
+    for (key, draft) in drafts {
+        let digest = digest_str(&draft);
+        if host.restore().written.borrow().drafts.get(&key) != Some(&digest) {
+            if let Some(tab) = TabKey::parse(&key) { doc::save_window_draft(host, &tab, Some(draft)); }
+            host.restore().written.borrow_mut().drafts.insert(key, digest);
+        }
+    }
+}
+
+pub(super) fn sync_active_draft(host: &mut dyn RestoreHost) {
+    let Some(k) = host.restore().shown.clone() else { return };
+    let tab = draft_tab_key(host, &k);
+    let encoded_key = tab.encode();
+    match encode_shown_draft(host, &k) {
+        Some(draft) => {
+            let digest = digest_str(&draft);
+            if host.restore().written.borrow().drafts.get(&encoded_key) != Some(&digest) {
+                doc::save_window_draft(host, &tab, Some(draft));
+                let r = host.restore();
+                r.written.borrow_mut().drafts.insert(encoded_key, digest);
+                r.drafts_stamp.set(None);
+            }
+        }
+        None if host.restore().written.borrow().drafts.contains_key(&encoded_key) => {
+            let r = host.restore();
+            r.written.borrow_mut().drafts.remove(&encoded_key);
+            r.drafts_stamp.set(None);
+            clear_persisted_draft(host, &tab);
+        }
+        _ => {}
+    }
+}
+
+pub(super) fn sync_all_drafts_stamped(host: &mut dyn RestoreHost, force: bool) {
+    let stamp = drafts_stamp(host);
+    if force || stamp.is_none() || host.restore().drafts_stamp.get() != stamp {
+        sync_all_drafts(host);
+        host.restore().drafts_stamp.set(stamp);
+    }
+}
