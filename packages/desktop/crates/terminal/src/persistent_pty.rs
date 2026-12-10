@@ -119,6 +119,9 @@ pub(crate) fn run_persistent_worker(
         // Asleep in the kernel until the socket has data (or room, while a frame waits to go
         // out), a command or a read of the snapshot wakes it, or a deadline passes.
         match worker.step(&cmd_rx, &mut ws) {
+            // A coalescing burst or elapsed deadline needs an immediate next step; skip the
+            // kernel `poller.modify`/`poller.wait(0)` round-trip when not actually sleeping.
+            Flow::Wait(Some(d)) if d.is_zero() => {}
             Flow::Wait(timeout) => ws.wait(worker.unflushed, timeout),
             Flow::End(status) => break status,
         }
@@ -393,8 +396,11 @@ impl<'a> Worker<'a> {
             Some(std::time::Duration::ZERO)
         } else {
             self.screen.tick_idle(self.shared);
-            let now = Instant::now();
-            [self.screen.deadline(), self.sizing.deadline()].into_iter().flatten().min().map(|at| at.saturating_duration_since(now))
+            [self.screen.deadline(), self.sizing.deadline()]
+                .into_iter()
+                .flatten()
+                .min()
+                .map(|at| at.saturating_duration_since(Instant::now()))
         };
         Flow::Wait(timeout)
     }

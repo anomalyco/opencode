@@ -3,6 +3,8 @@
 
 #![cfg_attr(target_arch = "wasm32", forbid(unsafe_code))]
 
+#[cfg(not(target_arch = "wasm32"))]
+use std::num::NonZeroUsize;
 use std::sync::Arc;
 use std::sync::mpsc::Sender;
 
@@ -56,6 +58,9 @@ pub(crate) struct SocketWait {
 #[cfg(not(target_arch = "wasm32"))]
 impl SocketWait {
     const KEY: usize = 1;
+    /// One registered socket plus the poller's internal notify event: 4 slots suffice and avoid
+    /// allocating a fresh `polling::Events` buffer on every `WatchedSocket::wait` call.
+    const WAIT_EVENTS_CAP: NonZeroUsize = NonZeroUsize::MIN.saturating_add(3);
 
     pub(crate) fn new() -> std::io::Result<SocketWait> {
         Ok(SocketWait { poller: polling::Poller::new()? })
@@ -79,6 +84,7 @@ impl SocketWait {
         Ok(WatchedSocket {
             reg: Registration::Registered(self),
             socket,
+            events: polling::Events::with_capacity(Self::WAIT_EVENTS_CAP),
         })
     }
 }
@@ -96,6 +102,7 @@ enum Registration<'a> {
 pub(crate) struct WatchedSocket<'a> {
     reg: Registration<'a>,
     socket: Socket,
+    events: polling::Events,
 }
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -113,15 +120,15 @@ impl WatchedSocket<'_> {
     }
 
     /// Sleeps until the socket is readable (or writable, with `write`), a notify, or `timeout`.
-    pub(crate) fn wait(&self, write: bool, timeout: Option<std::time::Duration>) {
+    pub(crate) fn wait(&mut self, write: bool, timeout: Option<std::time::Duration>) {
         let Registration::Registered(wait) = self.reg else {
             return;
         };
         if wait.poller.modify(tcp(&self.socket), polling::Event::new(SocketWait::KEY, true, write)).is_err() {
             return;
         }
-        let mut events = polling::Events::new();
-        wait.poller.wait(&mut events, timeout).ok();
+        self.events.clear();
+        wait.poller.wait(&mut self.events, timeout).ok();
     }
 
     fn deregister(&mut self) {
