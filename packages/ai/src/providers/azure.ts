@@ -114,7 +114,8 @@ export const azure = ({
                 : invalid,
           query: queryParams,
           auth: key("x-api-key"),
-          cachePolicy: "none",
+          // Azure's Anthropic endpoint takes no cache markers.
+          capabilities: { cache: false },
         }),
       ],
       image: OpenAIImages.api.with(openai),

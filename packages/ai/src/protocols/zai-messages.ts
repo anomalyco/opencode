@@ -38,7 +38,7 @@ export const api = Api.http({
   path: AnthropicMessages.PATH,
   framing: AnthropicMessages.framing,
   headers: () => ({ "anthropic-version": "2023-06-01" }),
-  cachePolicy: "auto",
+  capabilities: { cache: { explicit: true } },
 })
 
 export * as ZAIMessages from "./zai-messages.js"

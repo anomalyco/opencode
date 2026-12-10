@@ -12,7 +12,6 @@ export {
   RequestEncoding,
   ReasoningEfforts,
   ReasoningEffort,
-  LanguageModelCompatibility,
   LanguageModel,
   LanguageModelSchema,
   CacheTTL,
@@ -24,7 +23,6 @@ export {
   TextPart,
   MediaPart,
   ToolResultValue,
-  ToolOutput,
   ToolCallPart,
   ToolResultPart,
   ReasoningPart,
@@ -90,6 +88,8 @@ export {
 } from "./schema/index.js"
 export type {
   BaseRequest,
+  LanguageModelCompatibility,
+  ModelOptions,
   AIErrorDetails,
   AIErrorKind,
   TimeoutScope,
@@ -101,7 +101,7 @@ export type {
   RequestHttpOptions,
   RequestOptions,
   LanguageModelInput,
-  LanguageModelNativeOptions,
+  NativeOptionsOf,
   LLMRequest,
   MediaPartInput,
   RequestTimeout,
@@ -118,7 +118,6 @@ export { ImageAspectRatio, ImageEvent, ImageModelSchema, ImageResponse } from ".
 export type {
   ImageJob,
   ImageModel,
-  ImageModelOptions,
   ImageOptions,
   ImageRequest,
   ImageRequestInput,
@@ -129,7 +128,6 @@ export { VideoAspectRatio, VideoEvent, VideoModelSchema, VideoResponse } from ".
 export type {
   VideoJob,
   VideoModel,
-  VideoModelOptions,
   VideoOptions,
   VideoRequest,
   VideoRequestInput,
@@ -143,7 +141,6 @@ export {
   DecisionAnswer,
   DecisionJsonPart,
   DecisionMediaPart,
-  DecisionModelCompatibility,
   DecisionModelSchema,
   DecisionPart,
   DecisionQuestion,
@@ -162,7 +159,7 @@ export type {
   DecisionInput,
   DecisionMediaPartInput,
   DecisionModel,
-  DecisionModelOptions,
+  DecisionModelCompatibility,
   DecisionOptions,
   DecisionPartInput,
   DecisionQuestions,
@@ -174,14 +171,13 @@ export { EmbeddingModelSchema, EmbeddingResponse, EmbeddingValue } from "./embed
 export type {
   EmbeddingInputType,
   EmbeddingModel,
-  EmbeddingModelOptions,
   EmbeddingOptions,
   EmbeddingRequest,
   EmbeddingRequestInput,
   EmbeddingValueInput,
 } from "./embedding.js"
 export { SpeechEvent, SpeechModelSchema, SpeechResponse, SpeechTimestamp, SpeechVoice } from "./speech.js"
-export type { SpeechFormat, SpeechModel, SpeechModelOptions, SpeechOptions, SpeechRequest, SpeechRequestInput } from "./speech.js"
+export type { SpeechFormat, SpeechModel, SpeechOptions, SpeechRequest, SpeechRequestInput } from "./speech.js"
 export {
   TranscriptionEvent,
   TranscriptionModelSchema,
@@ -193,17 +189,16 @@ export {
 export type {
   TranscriptionJob,
   TranscriptionModel,
-  TranscriptionModelOptions,
   TranscriptionOptions,
   TranscriptionRequest,
   TranscriptionRequestInput,
   TranscriptionStatus,
 } from "./transcription.js"
-export { Media } from "./media.js"
 export type { Model } from "./model.js"
 export type { CompactionCapability } from "./api.js"
 export type { AuthSource } from "./auth-source.js"
 export { Secret } from "./secret.js"
+export type { ApiKeyInput } from "./secret.js"
 export type { JobOptions, Status as GenerationStatus } from "./generation.js"
 export type {
   ExecutableTool,

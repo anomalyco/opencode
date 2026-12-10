@@ -54,7 +54,7 @@ export const api = Api.http({
   path: AnthropicMessages.PATH,
   framing: Framing.sse,
   headers: () => ({ "anthropic-version": "2023-06-01" }),
-  cachePolicy: "auto",
+  capabilities: { cache: { explicit: true } },
 })
 
 export * as AlibabaMessages from "./alibaba-messages.js"

@@ -1,10 +1,10 @@
-import { Clock, Duration, Effect, Schedule, Schema, Stream } from "effect"
-import { AIError, TimeoutError } from "./schema/errors.js"
-import type { Secret } from "./secret.js"
+import { Clock, Duration, Effect, Option, Schedule, Schema, Stream } from "effect"
+import { AIError, InvalidRequestError, TimeoutError } from "./schema/errors.js"
+import type { ApiKeyInput } from "./secret.js"
 
 /** Options of a job call by ID (`status`, `result`, `cancel`): the call's own API key wins over the provider's. */
 export interface JobOptions {
-  readonly apiKey?: string | Secret
+  readonly apiKey?: ApiKeyInput
 }
 
 /**
@@ -51,8 +51,31 @@ export interface AwaitOptions {
   readonly poll?: Poll
 }
 
-const DEFAULT_POLL_INTERVAL = Duration.seconds(5)
-const DEFAULT_POLL_TIMEOUT = Duration.minutes(10)
+/** `Poll` with its durations parsed and defaults applied. */
+export interface Polling {
+  readonly interval: Duration.Duration
+  readonly timeout: Duration.Duration
+}
+
+const DEFAULT_POLLING: Polling = { interval: Duration.seconds(5), timeout: Duration.minutes(10) }
+
+/** Parses `options.poll` before a job is submitted; a duration that does not parse fails as an invalid request. */
+export const polling = (options?: AwaitOptions): Effect.Effect<Polling, AIError> =>
+  Effect.all({
+    interval: duration("interval", options?.poll?.interval ?? DEFAULT_POLLING.interval),
+    timeout: duration("timeout", options?.poll?.timeout ?? DEFAULT_POLLING.timeout),
+  })
+
+const duration = (name: keyof Poll, input: Duration.Input) =>
+  Option.match(Duration.fromInput(input), {
+    onNone: () =>
+      Effect.fail(
+        new AIError({
+          reason: new InvalidRequestError({ message: `poll.${name} is not a valid duration: ${String(input)}` }),
+        }),
+      ),
+    onSome: Effect.succeed,
+  })
 
 export const ProgressEvent = Schema.Struct({
   type: Schema.tag("generation-progress"),
@@ -67,16 +90,15 @@ const isTerminal = (status: Status) => status.status !== "running"
 /** Poll a started generation until it reaches a terminal status, then fetch the result. Fails with a `Timeout` reason on deadline. */
 export const wait = <Response>(
   started: Started<Response>,
-  options?: AwaitOptions,
+  poll: Polling = DEFAULT_POLLING,
 ): Effect.Effect<Response, AIError> => {
-  const timeout = timeoutOf(options)
   const settled: Effect.Effect<unknown, AIError> = isTerminal(started.status)
     ? Effect.void
-    : started.route.status.pipe(Effect.repeat({ schedule: schedule(options?.poll), until: isTerminal }))
+    : started.route.status.pipe(Effect.repeat({ schedule: Schedule.spaced(poll.interval), until: isTerminal }))
   return settled.pipe(
     // Non-completed terminal states also go through `result` so the route can surface its provider failure body.
     Effect.flatMap(() => started.route.result),
-    Effect.timeoutOrElse({ duration: timeout, orElse: () => timeoutError(started.id, timeout) }),
+    Effect.timeoutOrElse({ duration: poll.timeout, orElse: () => timeoutError(started.id, poll.timeout) }),
   )
 }
 
@@ -89,9 +111,9 @@ export const wait = <Response>(
 export const resultEvents = <Response, A>(
   started: Started<Response>,
   expand: (response: Response) => ReadonlyArray<A>,
-  options?: AwaitOptions,
+  poll: Polling = DEFAULT_POLLING,
 ): Stream.Stream<Observation | A, AIError> => {
-  const timeout = timeoutOf(options)
+  const timeout = poll.timeout
   return Stream.unwrap(
     Clock.currentTimeMillis.pipe(
       Effect.map((start) => {
@@ -101,7 +123,7 @@ export const resultEvents = <Response, A>(
         )
         if (isTerminal(started.status)) return result
         const refresh = within(started.route.status, started.id, timeout, deadline)
-        const spaced = schedule(options?.poll).pipe(
+        const spaced = Schedule.spaced(poll.interval).pipe(
           Schedule.modifyDelay((meta) =>
             Effect.succeed(Duration.min(meta.duration, Duration.millis(Math.max(0, deadline - meta.now)))),
           ),
@@ -118,11 +140,6 @@ export const resultEvents = <Response, A>(
     ),
   )
 }
-
-const timeoutOf = (options: AwaitOptions | undefined) =>
-  Duration.fromInputUnsafe(options?.poll?.timeout ?? DEFAULT_POLL_TIMEOUT)
-
-const schedule = (poll: Poll | undefined) => Schedule.spaced(poll?.interval ?? DEFAULT_POLL_INTERVAL)
 
 /**
  * Run `effect` within the time left until `deadline`. Fails before starting once the deadline has passed: a fast

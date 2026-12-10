@@ -22,7 +22,6 @@ import {
   SystemPart,
   TextPart,
   TimeoutError,
-  ToolOutput,
   ToolResultValue,
   TransportError,
   UnknownProviderError,
@@ -114,28 +113,6 @@ describe("ToolResultValue", () => {
         metadata: { source: "tool" },
       }),
     ).toBe(true)
-  })
-
-  test("fromResultValue encodes text results and falls back to String for non-JSON values", () => {
-    const circular: Record<string, unknown> = {}
-    circular.self = circular
-
-    expect(ToolOutput.fromResultValue({ type: "text", value: "plain" })).toEqual({
-      structured: {},
-      content: [{ type: "text", text: "plain" }],
-    })
-    expect(ToolOutput.fromResultValue({ type: "text", value: { ok: true } })).toEqual({
-      structured: {},
-      content: [{ type: "text", text: '{"ok":true}' }],
-    })
-    expect(ToolOutput.fromResultValue({ type: "text", value: undefined })).toEqual({
-      structured: {},
-      content: [{ type: "text", text: "undefined" }],
-    })
-    expect(ToolOutput.fromResultValue({ type: "text", value: circular })).toEqual({
-      structured: {},
-      content: [{ type: "text", text: "[object Object]" }],
-    })
   })
 })
 

@@ -10,6 +10,7 @@ import {
   NativeOptions,
   Usage,
   type BaseRequest,
+  type NativeOptionsOf,
 } from "./schema/index.js"
 import { AIService } from "./ai-service.js"
 
@@ -56,9 +57,7 @@ export type TranscriptionRequest<Model extends TranscriptionModel = Transcriptio
   typeof TranscriptionRequestSchema.Type,
   "model" | "native"
 > &
-  BaseRequest<Model, TranscriptionModelOptions<Model>>
-
-export type TranscriptionModelOptions<Model> = Model extends TranscriptionModel<infer Options> ? Options : never
+  BaseRequest<Model, NativeOptionsOf<Model>>
 
 /** Input accepted by `Transcription.request` and the calls; a `TranscriptionRequest` is also a valid input. */
 export type TranscriptionRequestInput<Model extends TranscriptionModel = TranscriptionModel> = Omit<
@@ -67,7 +66,7 @@ export type TranscriptionRequestInput<Model extends TranscriptionModel = Transcr
 > & {
   /** An asset or plain data with a detectable type: bytes, an `ArrayBuffer`, a `URL`, or a data, http(s) or base64 string. */
   readonly audio: Media.Input
-  readonly native?: NoInfer<TranscriptionModelOptions<Model>>
+  readonly native?: NoInfer<NativeOptionsOf<Model>>
 }
 
 // ---------------------------------------------------------------------------

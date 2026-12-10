@@ -60,6 +60,8 @@ export type Info = Integration.Info
 export type OAuthAuthorization = {
   readonly url: string
   readonly instructions: string
+  /** A note shown while the user signs in, such as terms that apply. */
+  readonly notice?: string
   readonly expiresAt?: number
 } & (
   | {
@@ -683,6 +685,7 @@ const layer = Layer.effect(
         attemptID: id,
         url: authorization.url,
         instructions: authorization.instructions,
+        ...(authorization.notice ? { notice: authorization.notice } : {}),
         mode: authorization.mode,
         ...(authorization.mode === "auto" && authorization.submit ? { paste: true } : {}),
         time,

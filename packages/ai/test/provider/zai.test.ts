@@ -11,6 +11,7 @@ import { compileRequest } from "../../src/route/client.js"
 import { it } from "../lib/effect.js"
 import { dynamicResponse } from "../lib/http.js"
 import { sseEvents } from "../lib/sse.js"
+import { session, unused } from "../lib/websocket.js"
 
 const tool = ToolDefinition.make({
   name: "lookup",
@@ -337,11 +338,10 @@ it.effect("ZAI Coding Responses uses HTTP with a supplied WebSocket executor", (
         model: ZAICodingPlan.zaiCodingPlan({ apiKey: "fixture" }).model("glm-5.3", { api: "responses" }),
         prompt: "Hello",
       }),
-      {
-        webSocket: { execute: () => Effect.die("Unexpected WebSocket") },
-      },
+      { webSocket: session },
     )
     .pipe(
+      Effect.provideContext(unused("Unexpected WebSocket")),
       Effect.provide(
         dynamicResponse((input) =>
           Effect.sync(() => {

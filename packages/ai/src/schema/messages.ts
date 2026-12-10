@@ -5,7 +5,7 @@ import {
   CacheHint,
   type CachePolicy,
   type LanguageModel,
-  type LanguageModelNativeOptions,
+  type NativeOptionsOf,
   NativeMetadata,
   ReasoningEffort,
   type GenerationOptionsFields,
@@ -69,7 +69,7 @@ const textPartSchema = Schema.Struct({
   cache: Schema.optional(CacheHint),
   native: Schema.optional(NativeMetadata),
 }).annotate({ identifier: "AI.Content.Text" })
-export type TextPart = Schema.Schema.Type<typeof textPartSchema> & DeprecatedNative
+export type TextPart = Schema.Schema.Type<typeof textPartSchema>
 
 export const TextPart: Schema.Codec<TextPart, typeof textPartSchema.Encoded & DeprecatedNative> & {
   readonly make: (text: string, options?: Omit<TextPart, "type" | "text"> & DeprecatedNative) => TextPart
@@ -88,7 +88,7 @@ const mediaPartSchema = Schema.Struct({
   cache: Schema.optional(CacheHint),
   native: Schema.optional(NativeMetadata),
 }).annotate({ identifier: "AI.Content.Media" })
-export type MediaPart = Schema.Schema.Type<typeof mediaPartSchema> & DeprecatedNative
+export type MediaPart = Schema.Schema.Type<typeof mediaPartSchema>
 
 /** A media part as input: `media` may be plain data, with `mediaType` naming its type when the content can't. */
 export type MediaPartInput = Omit<MediaPart, "media"> &
@@ -118,7 +118,7 @@ const toolCallPartSchema = Schema.Struct({
   cache: Schema.optional(CacheHint),
   native: Schema.optional(NativeMetadata),
 }).annotate({ identifier: "AI.Content.ToolCall" })
-export type ToolCallPart = Schema.Schema.Type<typeof toolCallPartSchema> & DeprecatedNative
+export type ToolCallPart = Schema.Schema.Type<typeof toolCallPartSchema>
 
 export const ToolCallPart = withStatics(decodesProviderMetadata(toolCallPartSchema), {
   make: (input: Omit<ToolCallPart, "type"> & DeprecatedNative): ToolCallPart => ({
@@ -137,7 +137,7 @@ const toolResultPartSchema = Schema.Struct({
   cache: Schema.optional(CacheHint),
   native: Schema.optional(NativeMetadata),
 }).annotate({ identifier: "AI.Content.ToolResult" })
-export type ToolResultPart = Schema.Schema.Type<typeof toolResultPartSchema> & DeprecatedNative
+export type ToolResultPart = Schema.Schema.Type<typeof toolResultPartSchema>
 
 export const ToolResultPart = withStatics(decodesProviderMetadata(toolResultPartSchema), {
   make: (
@@ -165,7 +165,7 @@ const reasoningPartSchema = Schema.Struct({
   cache: Schema.optional(CacheHint),
   native: Schema.optional(NativeMetadata),
 }).annotate({ identifier: "AI.Content.Reasoning" })
-export type ReasoningPart = Schema.Schema.Type<typeof reasoningPartSchema> & DeprecatedNative
+export type ReasoningPart = Schema.Schema.Type<typeof reasoningPartSchema>
 
 export const ReasoningPart: Schema.Codec<ReasoningPart, typeof reasoningPartSchema.Encoded & DeprecatedNative> & {
   readonly make: (text: string, options?: Omit<ReasoningPart, "type" | "text"> & DeprecatedNative) => ReasoningPart
@@ -177,30 +177,36 @@ export const ReasoningPart: Schema.Codec<ReasoningPart, typeof reasoningPartSche
   }),
 })
 
-/** A provider-generated context checkpoint, distinct from visible assistant text. */
-type CompactionContent =
-  | { readonly encrypted: string; readonly text?: never }
-  | { readonly text: string | null; readonly encrypted?: never }
-
-const compactionPartSchema = Schema.Struct({
+const compactionFields = {
   type: Schema.Literal("compaction"),
   provider: ProviderID,
   id: Schema.optional(Schema.String),
-  encrypted: Schema.optional(Schema.String),
-  /** Null means the provider failed to produce a summary; prior history must be retained. */
-  text: Schema.optional(Schema.NullOr(Schema.String)),
+}
+
+/** A provider's opaque context checkpoint. */
+export const EncryptedCompactionPart = Schema.Struct({
+  ...compactionFields,
+  encrypted: Schema.String,
+  text: Schema.optionalKey(Schema.Never),
 })
-  .pipe(
-    Schema.refine(
-      (part): part is typeof part & CompactionContent => (part.encrypted !== undefined) !== (part.text !== undefined),
-      { message: "Compaction requires either encrypted content or a summary" },
-    ),
-  )
-  .annotate({ identifier: "AI.Content.Compaction" })
+export type EncryptedCompactionPart = typeof EncryptedCompactionPart.Type
+
+const summaryCompactionPart = Schema.Struct({
+  ...compactionFields,
+  /** Null means the provider failed to produce a summary; prior history must be retained. */
+  text: Schema.NullOr(Schema.String),
+  encrypted: Schema.optionalKey(Schema.Never),
+})
+
+/** A provider-generated context checkpoint, distinct from visible assistant text. */
+const compactionUnion = Schema.Union([EncryptedCompactionPart, summaryCompactionPart])
+// Suspended so tagged unions of parts and events see one `compaction` case instead of two.
+const compactionPartSchema = Schema.suspend(() => compactionUnion).annotate({ identifier: "AI.Content.Compaction" })
 export type CompactionPart = typeof compactionPartSchema.Type
 export const CompactionPart = withStatics(compactionPartSchema, {
-  make: (input: Omit<CompactionPart, "type" | "encrypted" | "text"> & CompactionContent): CompactionPart =>
-    Schema.decodeUnknownSync(compactionPartSchema)({ type: "compaction", ...input }),
+  make: (
+    input: Omit<EncryptedCompactionPart, "type"> | Omit<typeof summaryCompactionPart.Type, "type">,
+  ): CompactionPart => Schema.decodeUnknownSync(compactionPartSchema)({ type: "compaction", ...input }),
 })
 
 /** Reasoning effort changed here, from `previous` to `effort`; `undefined` is the model default. */
@@ -457,7 +463,7 @@ export const ToolChoice: Schema.Codec<ToolChoice> = toolChoiceSchema
  * `{ ...request, messages: [...request.messages, next] }`, or pass the edited object back to `ai.request`.
  */
 export interface LLMRequest<Model extends LanguageModel = LanguageModel>
-  extends BaseRequest<Model, LanguageModelNativeOptions<Model>>,
+  extends BaseRequest<Model, NativeOptionsOf<Model>>,
     GenerationOptionsFields {
   readonly system: ReadonlyArray<SystemPart>
   readonly messages: ReadonlyArray<Message>

@@ -639,7 +639,7 @@ for (const reason of ["shutdown", undefined] as const)
   )
 
 // A decline the step raises on its own, with nothing interrupting it, must settle as the user's stop rather than teardown.
-const declineOneTool = (how: { locationClosed: boolean }) =>
+const failOneTool = (how: { locationClosed: boolean; error: Permission.DeclinedError | Tool.Error }) =>
   Effect.gen(function* () {
     const db = (yield* Database.Service).db
     const llm = yield* TestLLM.Test
@@ -694,7 +694,7 @@ const declineOneTool = (how: { locationClosed: boolean }) =>
           retry: () => Effect.void,
           request: ai.request({ model: model.model, prompt: "Run a tool" }),
           options: {},
-          executeTool: () => Effect.fail(new Permission.DeclinedError()),
+          executeTool: () => Effect.fail(how.error),
         },
         retry: () => Effect.succeed({ retry: false }),
         recoverContinuation: true,
@@ -702,12 +702,38 @@ const declineOneTool = (how: { locationClosed: boolean }) =>
         recoverSignature: Effect.succeed(false),
       })
       .pipe(Effect.exit)
-    return { exit, stops }
+    return { exit, stops, assistantMessageID }
   })
+
+it.live("cuts a failed tool's message to the tool output limits", () =>
+  Effect.gen(function* () {
+    const db = (yield* Database.Service).db
+    const lines = Array.from({ length: 2_400 }, (_, index) => `line ${index + 1}`)
+    const { assistantMessageID } = yield* failOneTool({
+      locationClosed: false,
+      error: new Tool.Error({ message: lines.join("\n") }),
+    })
+    const [message] = yield* SessionHistory.withParts(
+      db,
+      yield* db.select().from(SessionMessageTable).where(eq(SessionMessageTable.id, assistantMessageID)).all(),
+    )
+    expect(message?.data).toMatchObject({
+      content: [
+        {
+          type: "tool",
+          state: {
+            status: "error",
+            error: { message: expect.stringContaining("\nline 2000\n[showing lines 1-2000 of 2400;") },
+          },
+        },
+      ],
+    })
+  }),
+)
 
 it.live("records a decline as the user's stop before interrupting the step", () =>
   Effect.gen(function* () {
-    const { exit, stops } = yield* declineOneTool({ locationClosed: false })
+    const { exit, stops } = yield* failOneTool({ locationClosed: false, error: new Permission.DeclinedError() })
     expect(Exit.hasInterrupts(exit)).toBe(true)
     expect(stops).toEqual(["user"])
   }),
@@ -715,7 +741,7 @@ it.live("records a decline as the user's stop before interrupting the step", () 
 
 it.live("does not record a user stop for a decline caused by a Location shutting down", () =>
   Effect.gen(function* () {
-    const { exit, stops } = yield* declineOneTool({ locationClosed: true })
+    const { exit, stops } = yield* failOneTool({ locationClosed: true, error: new Permission.DeclinedError() })
     expect(Exit.isSuccess(exit)).toBe(true)
     expect(stops).toEqual([])
   }),

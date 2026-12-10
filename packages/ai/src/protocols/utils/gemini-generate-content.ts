@@ -204,7 +204,7 @@ export const mediaPart = (
       : MediaInput.refID(asset, PROVIDER)
   if (fileUri !== undefined) return Effect.succeed({ fileData: { mimeType: asset.mediaType, fileUri } })
   return ProviderShared.requireInlineMedia(route, asset).pipe(
-    Effect.map((media) => ({ inlineData: { mimeType: media.mime, data: media.base64 } })),
+    Effect.map((media) => ({ inlineData: { mimeType: media.mediaType, data: media.base64 } })),
   )
 }
 

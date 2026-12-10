@@ -1,11 +1,12 @@
 import { internal } from "../../src/api-internal.js"
 import { describe, expect, test } from "bun:test"
-import { Effect, Redacted } from "effect"
+import { Effect } from "effect"
 import { HttpClientRequest } from "effect/http"
 import { ai, LanguageModel, Message, ToolCallPart } from "../../src/effect.js"
 import { GoogleVertex } from "../../src/providers/google-vertex.js"
 import { Auth } from "../../src/route/auth.js"
 import { compileRequest } from "../../src/route/client.js"
+import { Secret } from "../../src/secret.js"
 import { it } from "../lib/effect.js"
 import { dynamicResponse, fixedResponse } from "../lib/http.js"
 import { sseEvents } from "../lib/sse.js"
@@ -118,7 +119,7 @@ describe("Google Vertex Interactions", () => {
       }).model("gemini-3.8-flash", { api: "interactions" })
       const model = LanguageModel.update(base, {
         api: base.api.with({
-          auth: Auth.effect(Effect.sync(() => Redacted.make(tokens.shift() ?? "unexpected-token"))).bearer(),
+          auth: Auth.effect(Effect.sync(() => Secret.make(tokens.shift() ?? "unexpected-token"))).bearer(),
         }),
       })
       const headers: string[] = []

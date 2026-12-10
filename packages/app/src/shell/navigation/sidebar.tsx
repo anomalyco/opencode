@@ -266,6 +266,9 @@ export function NavigationSessions(props: {
       onNewSession={props.onNewSession}
       onMarkSectionRead={markSectionRead}
       onPin={pin}
+      onArchive={(key, archived) => void (archived ? archive.archiveSession(key) : archive.restoreSession(key))}
+      onHide={archive.hideSession}
+      onMarkRead={markRead}
       rowActions={(row) => (
         <NavigationRowActionButtons
           row={row}

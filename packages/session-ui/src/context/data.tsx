@@ -14,7 +14,7 @@ import { PreloadMultiFileDiffResult } from "@pierre/diffs/ssr"
 export type SessionSummary = Pick<SessionInfo, "id" | "parentID" | "title" | "time">
 
 type ProviderCatalog = {
-  all: Map<string, { models: Record<string, { name: string }> }>
+  all: Map<string, { models: Record<string, { name: string; speed?: { base: string; id: string } }> }>
   default: {
     [key: string]: string
   }
@@ -86,6 +86,34 @@ export type McpAppSource = {
   version: string
 }
 
+export type SecretRequestPending = {
+  readonly formID: string
+  readonly sessionID: string
+  readonly name: string
+  readonly reason?: string
+  readonly defaultScope: "global" | "project"
+  readonly projectID?: string
+  readonly location?: { readonly directory: string; readonly workspaceID?: string }
+}
+
+export type SecretRequestHost = {
+  readonly pending: (input: { readonly callID?: string; readonly name?: string }) => SecretRequestPending | undefined
+  readonly save: (input: {
+    readonly formID: string
+    readonly sessionID: string
+    readonly name: string
+    readonly value: string
+    readonly scope: "global" | "project"
+    readonly projectID?: string
+    readonly location?: { readonly directory: string; readonly workspaceID?: string }
+  }) => Promise<void>
+  readonly dismiss: (input: {
+    readonly formID: string
+    readonly sessionID: string
+    readonly location?: { readonly directory: string; readonly workspaceID?: string }
+  }) => Promise<void>
+}
+
 export const {
   use: useData,
   provider: DataProvider,
@@ -105,6 +133,7 @@ export const {
     peekMedia?: PeekMediaUrlFn
     toolFile?: ToolFileSource
     mcpApp?: McpAppSource
+    secretRequest?: SecretRequestHost
     onNavigateToSession?: NavigateToSessionFn
     onSessionHref?: SessionHrefFn
     /** Resolved feature flags of the session's location, from the server's experimental flag endpoint. */
@@ -141,6 +170,9 @@ export const {
       peekMedia: props.peekMedia,
       toolFile: props.toolFile,
       mcpApp: props.mcpApp,
+      get secretRequest() {
+        return props.secretRequest
+      },
     }
   },
 })

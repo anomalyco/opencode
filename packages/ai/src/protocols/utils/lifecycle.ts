@@ -5,9 +5,18 @@ export interface State {
   readonly started: boolean
   readonly text: ReadonlySet<string>
   readonly reasoning: ReadonlySet<string>
+  /** The provider flagged the response as a refusal; see `refused`. */
+  readonly refused: boolean
 }
 
-export const initial = (): State => ({ started: false, text: new Set(), reasoning: new Set() })
+export const initial = (): State => ({ started: false, text: new Set(), reasoning: new Set(), refused: false })
+
+/**
+ * Mark the response as a structured refusal, such as OpenAI's `refusal` field; its text stays ordinary text. This is
+ * the one place a refusal decides the finish: `finish` reports the response's `stop` as `content-filter` with raw
+ * `refusal`, so a refused answer never reads as a complete one.
+ */
+export const refused = (state: State): State => ({ ...start(state), refused: true })
 
 export const start = (state: State): State => (state.started ? state : { ...state, started: true })
 
@@ -96,8 +105,12 @@ export const finish = (
   },
 ): State => {
   const closed = closeOpenBlocks(state, events)
-  events.push(StreamEvent.finish(input))
-  return { ...closed, started: false }
+  events.push(
+    StreamEvent.finish(
+      closed.refused && input.reason === "stop" ? { ...input, reason: "content-filter", raw: "refusal" } : input,
+    ),
+  )
+  return { ...closed, started: false, refused: false }
 }
 
 export * as Lifecycle from "./lifecycle.js"

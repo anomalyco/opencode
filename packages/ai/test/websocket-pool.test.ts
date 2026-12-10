@@ -1,0 +1,261 @@
+import { describe, expect, test } from "bun:test"
+import { Effect, Fiber, Queue, Stream } from "effect"
+import { Headers } from "effect/http"
+import { TestClock } from "effect/testing"
+import { ai, AIError, Message, TransportError, WebSocket } from "../src/effect.js"
+import { AI, WebSocket as PromiseWebSocket } from "../src/index.js"
+import { OpenAI } from "../src/providers/openai.js"
+import type { ChannelObservation, WebSocketChannelExchange } from "../src/route/transport/index.js"
+import { WebSocketPool } from "../src/route/transport/websocket-pool.js"
+import { it } from "./lib/effect.js"
+
+const model = OpenAI.openai({ apiKey: "test" }).model("gpt-5.3-codex")
+
+// Answers each frame with `completed:<frame>` and records what each socket sent.
+const sockets = () => {
+  const opened: Array<{ session: string; sent: string[]; closed: number }> = []
+  const connector: WebSocket.Connector = {
+    connect: (session) =>
+      Effect.gen(function* () {
+        const messages = yield* Queue.unbounded<string, AIError>()
+        const socket = { session, sent: [] as string[], closed: 0 }
+        opened.push(socket)
+        return {
+          send: (frame) =>
+            Effect.sync(() => (socket.sent.push(frame), Queue.offerUnsafe(messages, `completed:${frame}`))),
+          receive: Stream.fromQueue(messages),
+          close: Effect.sync(() => socket.closed++).pipe(Effect.andThen(Queue.shutdown(messages))),
+        }
+      }),
+  }
+  return { connector, opened }
+}
+
+const exchange = (
+  id: string,
+  input: { readonly checkpoints?: unknown[]; readonly observe?: () => ChannelObservation } = {},
+): WebSocketChannelExchange => ({
+  connect: { url: "wss://provider.test/responses", headers: Headers.empty, rotateAfterMs: 1_000 },
+  fallback: () => Stream.make(`fallback:${id}`),
+  driver: {
+    create: (checkpoint) =>
+      Effect.sync(() => {
+        input.checkpoints?.push(checkpoint)
+        return { message: id, mode: checkpoint ? "incremental" : "full" }
+      }),
+    observe: (_create, frame) =>
+      Effect.succeed(input.observe?.() ?? { type: "completed", frame, checkpoint: { protocol: "test", value: id } }),
+  },
+})
+
+const run = (pool: WebSocket.Pool, session: string, item: WebSocketChannelExchange, idleTimeout?: number) =>
+  Effect.gen(function* () {
+    const execution = yield* WebSocketPool.executor(pool, { session, idleTimeout }).execute(item)
+    return Array.from(yield* Stream.runCollect(execution.frames.pipe(Stream.onEnd(execution.complete))))
+  }).pipe(Effect.scoped)
+
+const refused: WebSocket.Connector = {
+  connect: () =>
+    Effect.fail(
+      new AIError({
+        reason: new TransportError({
+          message: "refused",
+          transport: "websocket",
+          operation: "request",
+          phase: "connect",
+          delivery: "not-sent",
+        }),
+      }),
+    ),
+}
+
+describe("WebSocket pool", () => {
+  it.effect("reuses one socket per session", () =>
+    Effect.gen(function* () {
+      const fixture = sockets()
+      const events: string[] = []
+      const pool = yield* WebSocket.pool({
+        connector: fixture.connector,
+        onEvent: (event) => Effect.sync(() => events.push(`${event.session}:${event.type}`)),
+      })
+      yield* run(pool, "a", exchange("first"))
+      yield* run(pool, "a", exchange("second"))
+      yield* run(pool, "b", exchange("third"))
+      expect(fixture.opened.map((socket) => [socket.session, socket.sent])).toEqual([
+        ["a", ["first", "second"]],
+        ["b", ["third"]],
+      ])
+      expect(events.filter((event) => event.startsWith("a:"))).toEqual(
+        ["connect", "send", "terminal", "reuse", "send", "terminal"].map((type) => `a:${type}`),
+      )
+    }),
+  )
+
+  it.effect("rotates an aged socket and sends the next call in full", () =>
+    Effect.gen(function* () {
+      const fixture = sockets()
+      const checkpoints: unknown[] = []
+      const pool = yield* WebSocket.pool({ connector: fixture.connector })
+      yield* run(pool, "a", exchange("first", { checkpoints }))
+      yield* TestClock.adjust(999)
+      yield* run(pool, "a", exchange("second", { checkpoints }))
+      yield* TestClock.adjust(1)
+      yield* run(pool, "a", exchange("third", { checkpoints }))
+      expect(fixture.opened.map((socket) => [socket.sent, socket.closed])).toEqual([
+        [["first", "second"], 1],
+        [["third"], 0],
+      ])
+      expect(checkpoints).toEqual([undefined, { protocol: "test", value: "first" }, undefined])
+    }),
+  )
+
+  it.effect("retries a rejected continuation in full on a new socket", () =>
+    Effect.gen(function* () {
+      for (const recovery of ["retry-full", "rotate-and-retry-full"] as const) {
+        const fixture = sockets()
+        const checkpoints: unknown[] = []
+        const pool = yield* WebSocket.pool({ connector: fixture.connector })
+        const error = new AIError({
+          reason: new TransportError({
+            message: "rejected",
+            transport: "websocket",
+            operation: "read",
+            phase: "receive",
+            delivery: "rejected",
+            recovery,
+          }),
+        })
+        yield* run(pool, "a", exchange("first", { checkpoints }))
+        yield* run(
+          pool,
+          "a",
+          exchange("rejected", { checkpoints, observe: () => ({ type: "rejected", recovery, error }) }),
+        ).pipe(Effect.flip)
+        yield* run(pool, "a", exchange("retry", { checkpoints }))
+        expect(checkpoints).toEqual([undefined, { protocol: "test", value: "first" }, undefined])
+        expect(fixture.opened.map((socket) => socket.sent)).toEqual([["first", "rejected"], ["retry"]])
+      }
+    }),
+  )
+
+  it.effect("falls back to HTTP when a socket cannot open", () =>
+    Effect.gen(function* () {
+      const calls = (fallback: WebSocket.Fallback) =>
+        Effect.gen(function* () {
+          let attempts = 0
+          const pool = yield* WebSocket.pool({
+            fallback,
+            connector: { connect: (...args) => Effect.suspend(() => (attempts++, refused.connect(...args))) },
+          })
+          const results = [
+            yield* run(pool, "a", exchange("first")).pipe(Effect.result),
+            yield* run(pool, "a", exchange("second")).pipe(Effect.result),
+          ]
+          return { attempts, results: results.map((result) => (result._tag === "Success" ? result.success : "error")) }
+        }).pipe(Effect.scoped)
+      expect(yield* calls("sticky")).toEqual({ attempts: 1, results: [["fallback:first"], ["fallback:second"]] })
+      expect(yield* calls("request")).toEqual({ attempts: 2, results: [["fallback:first"], ["fallback:second"]] })
+      expect(yield* calls("never")).toEqual({ attempts: 2, results: ["error", "error"] })
+    }),
+  )
+
+  it.effect("times out a call after its idle timeout", () =>
+    Effect.gen(function* () {
+      const pool = yield* WebSocket.pool({
+        connector: {
+          connect: () => Effect.succeed({ send: () => Effect.void, receive: Stream.never, close: Effect.void }),
+        },
+      })
+      const request = ai.request({ model, prompt: "hi", http: { timeout: { chunk: 100 } } })
+      const fiber = yield* run(pool, "a", { ...exchange("first"), request }).pipe(
+        Effect.flip,
+        Effect.forkChild({ startImmediately: true }),
+      )
+      yield* TestClock.adjust(100)
+      const error = yield* Fiber.join(fiber)
+      expect(error.reason._tag === "Transport" && error.reason.code).toBe("idle-timeout")
+      // A call's own idleTimeout wins over the request's.
+      const override = yield* run(pool, "b", { ...exchange("second"), request }, 50).pipe(
+        Effect.flip,
+        Effect.forkChild({ startImmediately: true }),
+      )
+      yield* TestClock.adjust(50)
+      expect((yield* Fiber.join(override)).reason._tag).toBe("Transport")
+    }),
+  )
+
+  it.effect("closes one session, all of them, and everything when its scope closes", () =>
+    Effect.gen(function* () {
+      const fixture = sockets()
+      yield* Effect.gen(function* () {
+        const pool = yield* WebSocket.pool({ connector: fixture.connector })
+        yield* run(pool, "a", exchange("a"))
+        yield* run(pool, "b", exchange("b"))
+        yield* pool.close("a")
+        expect(fixture.opened.map((socket) => socket.closed)).toEqual([1, 0])
+        yield* pool.closeAll
+        expect(fixture.opened.map((socket) => socket.closed)).toEqual([1, 1])
+        yield* run(pool, "a", exchange("again"))
+      }).pipe(Effect.scoped)
+      expect(fixture.opened.map((socket) => socket.closed)).toEqual([1, 1, 1])
+    }),
+  )
+})
+
+describe("WebSocket calls", () => {
+  test("continue a session with previous_response_id and only the new input", async () => {
+    const sent: Array<Record<string, unknown>> = []
+    const connector: PromiseWebSocket.Connector = {
+      connect: () => {
+        const frames: string[] = []
+        let wake = () => {}
+        return {
+          send: (frame) => {
+            sent.push(JSON.parse(frame))
+            const id = `resp_${sent.length}`
+            const item = { type: "message", id: `msg_${sent.length}`, role: "assistant", status: "completed" }
+            const content = [{ type: "output_text", text: `answer ${sent.length}`, annotations: [] }]
+            frames.push(
+              JSON.stringify({ type: "response.created", response: { id } }),
+              JSON.stringify({ type: "response.output_item.done", output_index: 0, item: { ...item, content } }),
+              JSON.stringify({ type: "response.completed", response: { id, status: "completed" } }),
+            )
+            wake()
+          },
+          receive: {
+            async *[Symbol.asyncIterator]() {
+              while (true) {
+                const frame = frames.shift()
+                if (frame !== undefined) yield frame
+                else await new Promise<void>((resolve) => (wake = resolve))
+              }
+            },
+          },
+          close: () => {},
+        }
+      },
+    }
+    const served: unknown[] = []
+    const pool = PromiseWebSocket.pool({
+      connector,
+      onSend: ({ session, request, frame }) => (served.push([session, request?.model.id]), frame),
+    })
+    const client = AI.make({ fetch: () => Promise.reject(new Error("unexpected HTTP")), webSocket: pool })
+    const first = await client.generate({ model, prompt: "hello" }, { webSocket: { session: "chat" } })
+    const messages = [Message.user("hello"), first.message, Message.user("more")]
+    expect(Message.text((await client.generate({ model, messages }, { webSocket: { session: "chat" } })).message)).toBe(
+      "answer 2",
+    )
+    expect(sent.map((frame) => [frame.type, frame.previous_response_id])).toEqual([
+      ["response.create", undefined],
+      ["response.create", "resp_1"],
+    ])
+    expect(sent[1]?.input).toEqual([{ type: "message", role: "user", content: [{ type: "input_text", text: "more" }] }])
+    expect(served).toEqual([
+      ["chat", "gpt-5.3-codex"],
+      ["chat", "gpt-5.3-codex"],
+    ])
+    await pool.closeAll()
+    await client.dispose()
+  })
+})

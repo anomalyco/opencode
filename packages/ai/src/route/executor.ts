@@ -280,7 +280,12 @@ export const make = (client: HttpClient.HttpClient): Interface => {
             http
               .execute(input)
               .pipe(Effect.mapError((cause) => (cause instanceof Error ? cause : new Error(String(cause))))),
-          ).pipe(Effect.mapError((error) => httpError({ error, request, operation: "request" })))
+          ).pipe(
+            // A middleware may fail the call with its own AIError, e.g. a refusal it decided on.
+            Effect.mapError((error) =>
+              error instanceof AIError ? error : httpError({ error, request, operation: "request" }),
+            ),
+          )
       const raw = yield* send.pipe(
         Effect.timeoutOrElse({
           duration: headersLimit,

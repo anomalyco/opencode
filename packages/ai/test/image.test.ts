@@ -90,7 +90,7 @@ describe("Image", () => {
         data: Uint8Array.from([1, 2, 3]),
         mediaType: "image/webp",
       })
-      expect(yield* response.images[0].bytes()).toEqual(Uint8Array.from([1, 2, 3]))
+      expect(yield* ai.bytes(response.images[0])).toEqual(Uint8Array.from([1, 2, 3]))
       expect(response.images[0].info).toEqual({ format: "webp", width: 2048, height: 2048 })
       expect(response.usage).toMatchObject({ inputTokens: 4, outputTokens: 8, totalTokens: 12 })
       expect(response.native).toEqual({
@@ -740,7 +740,7 @@ describe("Image", () => {
       ),
   )
 
-  it.effect("decodes URL images and rejects items with neither data nor a URL", () =>
+  it.effect("decodes URL images, rejects items with neither data nor a URL and reports moderated images", () =>
     Effect.gen(function* () {
       const model = XAI.xai({ apiKey: "test", baseURL: "https://api.xai.test/v1" }).image("future-model", {
         api: "xai-images",
@@ -758,6 +758,29 @@ describe("Image", () => {
         .pipe(Effect.provide(respond([{}])), Effect.flip)
       expect(error.reason._tag).toBe("InvalidProviderOutput")
       expect(error.message).toContain("xAI Images result 0 has neither image data nor a URL")
+      const moderated = yield* ai.image
+        .generate({ model, prompt: "A kite" })
+        .pipe(Effect.provide(respond([{ respect_moderation: false }, { respect_moderation: false }])), Effect.flip)
+      expect(moderated.reason._tag).toBe("ContentPolicy")
+      expect(moderated.message).toContain("xAI Images withheld every image for content moderation")
+      // A partly withheld batch returns the rest and says which ones were withheld.
+      const partial = yield* ai.image
+        .generate({ model, prompt: "A kite" })
+        .pipe(
+          Effect.provide(
+            respond([
+              { url: "https://xai.test/a.png", mime_type: "image/png" },
+              { b64_json: "", respect_moderation: false },
+              { url: "https://xai.test/c.png", mime_type: "image/png", respect_moderation: true },
+              { respect_moderation: false },
+            ]),
+          ),
+        )
+      expect(partial.images.map((image) => image.source)).toEqual([
+        { type: "url", url: "https://xai.test/a.png", mediaType: "image/png" },
+        { type: "url", url: "https://xai.test/c.png", mediaType: "image/png" },
+      ])
+      expect(partial.warnings).toEqual(["Images 2 and 4 of 4 were withheld by xAI moderation"])
     }),
   )
 
@@ -870,7 +893,7 @@ describe("Image", () => {
       })
 
       expect(response.images).toHaveLength(3)
-      expect(yield* Effect.forEach(response.images, (image) => image.bytes())).toEqual([
+      expect(yield* Effect.forEach(response.images, (image) => ai.bytes(image))).toEqual([
         Uint8Array.from([1, 2, 3]),
         Uint8Array.from([4, 5, 6]),
         Uint8Array.from([7, 8, 9]),
@@ -1073,59 +1096,74 @@ describe("Image", () => {
   )
 
   it.effect("reports a Google safety stop as a content policy refusal, with its diagnostics", () =>
-    ai.image
-      .generate({
-        model: Google.google({ apiKey: "test", baseURL: "https://generativelanguage.test/v1beta" }).image(
-          "gemini-3.1-flash-image",
-          { api: "google-images" },
-        ),
-        prompt: "A robot tending a rooftop garden",
-      })
-      .pipe(
-        Effect.flip,
-        Effect.tap((error) =>
-          Effect.sync(() => {
-            expect(error.reason._tag).toBe("ContentPolicy")
-            if (error.reason._tag !== "ContentPolicy") return
-            expect(error.message).toContain("finish reasons: IMAGE_SAFETY")
-            expect(JSON.parse(error.reason.body ?? "")).toEqual({
-              promptFeedback: { blockReason: "SAFETY" },
-              candidates: [
-                {
-                  finishReason: "IMAGE_SAFETY",
-                  finishMessage: "The generated image was blocked by safety filters.",
-                  safetyRatings: [{ category: "HARM_CATEGORY_DANGEROUS_CONTENT", blocked: true }],
-                  content: { parts: [{ text: "blocked", thought: false }] },
-                },
-              ],
-            })
-          }),
-        ),
-        Effect.provide(
-          AI.layer.pipe(
-            Layer.provide(
-              dynamicResponse((input) =>
-                Effect.succeed(
-                  input.respond(
-                    JSON.stringify({
-                      candidates: [
-                        {
-                          content: { parts: [{ text: "blocked", thought: false }] },
-                          finishReason: "IMAGE_SAFETY",
-                          finishMessage: "The generated image was blocked by safety filters.",
-                          safetyRatings: [{ category: "HARM_CATEGORY_DANGEROUS_CONTENT", blocked: true }],
-                        },
-                      ],
-                      promptFeedback: { blockReason: "SAFETY" },
-                    }),
-                    { headers: { "content-type": "application/json" } },
+    Effect.gen(function* () {
+      const generate = (body: object) =>
+        ai.image
+          .generate({
+            model: Google.google({ apiKey: "test", baseURL: "https://generativelanguage.test/v1beta" }).image(
+              "gemini-3.1-flash-image",
+              { api: "google-images" },
+            ),
+            prompt: "A robot tending a rooftop garden",
+          })
+          .pipe(
+            Effect.flip,
+            Effect.provide(
+              AI.layer.pipe(
+                Layer.provide(
+                  dynamicResponse((input) =>
+                    Effect.succeed(
+                      input.respond(JSON.stringify(body), { headers: { "content-type": "application/json" } }),
+                    ),
                   ),
                 ),
               ),
             ),
-          ),
-        ),
-      ),
+          )
+      const error = yield* generate({
+        candidates: [
+          {
+            content: { parts: [{ text: "blocked", thought: false }] },
+            finishReason: "IMAGE_SAFETY",
+            finishMessage: "The generated image was blocked by safety filters.",
+            safetyRatings: [{ category: "HARM_CATEGORY_DANGEROUS_CONTENT", blocked: true }],
+          },
+        ],
+        promptFeedback: { blockReason: "SAFETY" },
+      })
+      expect(error.reason._tag).toBe("ContentPolicy")
+      if (error.reason._tag !== "ContentPolicy") return
+      expect(error.message).toContain("finish reasons: IMAGE_SAFETY")
+      expect(JSON.parse(error.reason.body ?? "")).toEqual({
+        promptFeedback: { blockReason: "SAFETY" },
+        candidates: [
+          {
+            finishReason: "IMAGE_SAFETY",
+            finishMessage: "The generated image was blocked by safety filters.",
+            safetyRatings: [{ category: "HARM_CATEGORY_DANGEROUS_CONTENT", blocked: true }],
+            content: { parts: [{ text: "blocked", thought: false }] },
+          },
+        ],
+      })
+      // A blocked prompt has no candidates at all.
+      const blocked = yield* generate({ promptFeedback: { blockReason: "PROHIBITED_CONTENT" } })
+      expect(blocked.reason._tag).toBe("ContentPolicy")
+      expect(blocked.message).toContain("Google Images blocked the request (PROHIBITED_CONTENT)")
+      const declined = yield* generate({
+        candidates: [
+          {
+            content: {
+              parts: [{ text: "Drafting a refusal", thought: true }, { text: "I can't make that image." }],
+            },
+            finishReason: "STOP",
+          },
+        ],
+      })
+      expect(declined.reason._tag).toBe("InvalidProviderOutput")
+      expect(declined.message).toContain(
+        "Google Images returned no final images (finish reasons: STOP): I can't make that image.",
+      )
+    }),
   )
 
   it.effect("rejects what a route cannot honor before sending anything", () =>

@@ -1134,7 +1134,20 @@ impl State {
         let Some(key) = self.sessions.key(session) else { return };
         let record = &mut self.sessions[key];
         let Some(transcript) = record.transcript.as_mut() else { return };
-        let Some(position) = transcript.items().iter().position(|item| item.id() >= to.as_str()) else { return };
+        // Message IDs do not sort in time order (queued prompts keep their admission ID, automation prompts are
+        // `msg_aut_*`), so find the boundary itself.
+        let Some(position) = transcript.items().iter().position(|item| item.id() == to.as_str()) else {
+            if transcript.items().is_empty() {
+                return;
+            }
+            // The boundary isn't loaded, so where the revert cut is unknown: unanchored, the next head read replaces
+            // what is loaded.
+            (record.anchored, record.cursor, record.cursor_asc) = (Anchor::None, None, false);
+            self.invalidate(crate::reads::Read::Session(session.as_str(), crate::reads::SessionRead::Messages));
+            effects.push(Effect::Messages(session.clone()));
+            self.touch_key(key, Touched::SHAPE);
+            return;
+        };
         transcript.truncate(position);
         if let Anchor::Prefix(n) = &mut record.anchored {
             *n = (*n).min(position);

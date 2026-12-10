@@ -1,5 +1,6 @@
 import { OpenAIChat } from "../protocols/openai-chat.js"
 import { OpenAIEmbeddings } from "../protocols/openai-embeddings.js"
+import { OpenAIImages } from "../protocols/openai-images.js"
 import { Provider } from "../provider.js"
 import type { OpenAINativeOptionsInput } from "./openai-options.js"
 
@@ -17,6 +18,8 @@ export const deepinfra = ({ baseURL, ...settings }: Provider.Settings<OpenAINati
         capabilities: { cache: { affinity: true } },
       }),
       embedding: OpenAIEmbeddings.api,
+      // DeepInfra's edits take each input image in an `image` field; `image[]` fails as missing.
+      image: OpenAIImages.variant({ imageField: "image" }),
     },
   })(settings)
 }

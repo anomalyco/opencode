@@ -93,6 +93,12 @@ const COMPOSER_SUGGESTION_SEARCH_HEIGHT = 28
 
 const COMPOSER_SUGGESTION_CONTEXT_RESERVE = 80
 
+export type ComposerSecretItem = {
+  readonly name: string
+  readonly scope: "global" | "project"
+  readonly projectID?: string
+}
+
 export type ComposerEditorProps = {
   controller: ComposerEditorModel
   disabled?: boolean
@@ -101,6 +107,8 @@ export type ComposerEditorProps = {
   class?: string
   modelControl?: JSX.Element
   modelControlsVisible?: boolean
+  /** The model control sets the variant and speed itself, so their own selects stay out of the composer. */
+  modelControlTunes?: boolean
   attachKeybind?: string[]
   attachShortcut?: string
   alternateKeybind?: string[]
@@ -108,6 +116,12 @@ export type ComposerEditorProps = {
   queueFirstLabel?: string
   exitShellKeybind?: string[]
   suggestionBoundary?: () => HTMLElement | undefined
+  secrets?: readonly ComposerSecretItem[]
+  secretEditor?: JSX.Element
+  secretLabel?: string
+  onAddSecret?: () => void
+  onSecretClick?: (secret: ComposerSecretItem) => void
+  onSecretRemove?: (name: string) => void
 }
 
 export function ComposerEditor(props: ComposerEditorProps) {
@@ -331,12 +345,16 @@ export function ComposerEditor(props: ComposerEditorProps) {
           onScroll={updateScroll}
         >
           <Show when={mode() === "normal"}>
+            <Show when={props.secretEditor}>
+              <div class="px-2 pt-2">{props.secretEditor}</div>
+            </Show>
             <ComposerAttachments
               attachments={props.controller.attachments()}
               uploads={props.controller.uploads()}
               comments={props.controller.comments()}
               files={props.controller.files()}
               activeAttachmentID={activeAttachmentID()}
+              secrets={props.secrets}
               activeCommentID={state.activeContextID}
               removeLabel={i18n.t("ui.promptInput.removeAttachment")}
               onAttachmentClick={props.controller.openAttachment}
@@ -347,6 +365,8 @@ export function ComposerEditor(props: ComposerEditorProps) {
               onCommentClick={(comment) => props.controller.toggleContext(comment.key)}
               onCommentRemove={(comment) => props.controller.removeContext(comment.key)}
               onFileRemove={(file) => props.controller.removeContext(file.key)}
+              onSecretClick={props.onSecretClick}
+              onSecretRemove={props.onSecretRemove}
               quoteComment={props.controller.quoteComment}
               onQuoteFocus={props.controller.focusQuotePrompt}
               onQuoteComment={(quote, comment) => props.controller.commentQuote(quote.key, comment)}
@@ -538,10 +558,12 @@ export function ComposerEditor(props: ComposerEditorProps) {
                 keybind={props.attachKeybind ?? ["Mod", "U"]}
                 attachLabel={i18n.t("ui.promptInput.attachments")}
                 attachShortcut={props.attachShortcut ?? "Mod+U"}
+                secretLabel={props.secretLabel}
                 commandsLabel={i18n.t("ui.promptInput.commands")}
                 contextLabel={i18n.t("ui.promptInput.context")}
                 shellLabel={i18n.t("ui.promptInput.shell")}
                 onAttach={props.controller.attach}
+                onAddSecret={props.onAddSecret}
                 onCommands={props.controller.openCommands}
                 onContext={props.controller.openContext}
                 onShell={props.controller.openShell}
@@ -575,7 +597,7 @@ export function ComposerEditor(props: ComposerEditorProps) {
               </Show>
               <Show when={props.modelControlsVisible ?? true}>
                 {props.modelControl}
-                <Show when={view.variant} keyed>
+                <Show when={!props.modelControlTunes && view.variant} keyed>
                   {(control) => (
                     <Show when={control.options().length > 1}>
                       <ComposerEditorConfiguredSelect
@@ -584,6 +606,19 @@ export function ComposerEditor(props: ComposerEditorProps) {
                         keybind={["Shift", "Mod", "D"]}
                         control={control}
                         class={control.current() === "default" ? "composer-variant-default" : undefined}
+                      />
+                    </Show>
+                  )}
+                </Show>
+                <Show when={!props.modelControlTunes && view.speed} keyed>
+                  {(control) => (
+                    // Hidden at the standard speed, so it adds nothing to the composer until a speed is chosen with
+                    // the speed command.
+                    <Show when={control.options().length > 1 && control.current() !== "standard"}>
+                      <ComposerEditorConfiguredSelect
+                        mobileDrawer
+                        title={i18n.t("ui.promptInput.chooseSpeed")}
+                        control={control}
                       />
                     </Show>
                   )}
@@ -842,6 +877,7 @@ function ComposerAttachments(props: {
   // Files attached without a mention, such as one restored from a prompt another client sent.
   files?: Extract<ComposerComment, { type: "file" }>[]
   activeAttachmentID?: string
+  secrets?: readonly ComposerSecretItem[]
   activeCommentID?: string
   removeLabel: string
   onAttachmentClick?: (attachment: ComposerAttachment, origin: HTMLElement) => void
@@ -852,6 +888,8 @@ function ComposerAttachments(props: {
   onCommentClick?: (comment: ComposerComment) => void
   onCommentRemove?: (comment: ComposerComment) => void
   onFileRemove?: (file: Extract<ComposerComment, { type: "file" }>) => void
+  onSecretClick?: (secret: ComposerSecretItem) => void
+  onSecretRemove?: (name: string) => void
   quoteComment: QuoteCommentController
   onQuoteFocus?: () => void
   onQuoteComment?: (quote: Extract<ComposerComment, { type: "quote" }>, comment: string) => void
@@ -883,7 +921,8 @@ function ComposerAttachments(props: {
         props.attachments.length > 0 ||
         (props.uploads?.length ?? 0) > 0 ||
         (props.comments?.length ?? 0) > 0 ||
-        (props.files?.length ?? 0) > 0
+        (props.files?.length ?? 0) > 0 ||
+        (props.secrets?.length ?? 0) > 0
       }
     >
       <div data-component="composer-attachments" data-slot="composer-attachments" data-focus-scope class="relative">
@@ -922,6 +961,33 @@ function ComposerAttachments(props: {
                 <button
                   type="button"
                   onClick={() => props.onCommentRemove?.(comment)}
+                  class="absolute -top-1 -end-1 size-4 rounded-full bg-v2-icon-icon-muted outline-solid outline-1 outline-v2-icon-icon-contrast flex items-center justify-center hover-reveal group-hover:opacity-100"
+                  aria-label={props.removeLabel}
+                >
+                  <Icon name="close" class="text-v2-icon-icon-contrast" />
+                </button>
+              </div>
+            )}
+          </For>
+          <For each={props.secrets ?? []}>
+            {(secret) => (
+              <div class="relative group shrink-0" data-slot="composer-secret-card">
+                <Tooltip value={i18n.t("ui.secret.card.tooltip")} placement="top">
+                  <AttachmentCard
+                    title={secret.name}
+                    surface="base"
+                    clickable
+                    onClick={() => props.onSecretClick?.(secret)}
+                  >
+                    <Icon name="lock" />
+                    <span data-slot="attachment-card-label">
+                      {secret.scope === "project" ? i18n.t("ui.secret.card.project") : i18n.t("ui.secret.card.global")}
+                    </span>
+                  </AttachmentCard>
+                </Tooltip>
+                <button
+                  type="button"
+                  onClick={() => props.onSecretRemove?.(secret.name)}
                   class="absolute -top-1 -end-1 size-4 rounded-full bg-v2-icon-icon-muted outline-solid outline-1 outline-v2-icon-icon-contrast flex items-center justify-center hover-reveal group-hover:opacity-100"
                   aria-label={props.removeLabel}
                 >
@@ -1128,10 +1194,12 @@ function ComposerEditorAddMenu(props: {
   keybind?: string[]
   attachLabel: string
   attachShortcut?: string
+  secretLabel?: string
   commandsLabel: string
   contextLabel: string
   shellLabel: string
   onAttach: () => void
+  onAddSecret?: () => void
   onCommands: () => void
   onContext: () => void
   onShell: () => void
@@ -1169,6 +1237,11 @@ function ComposerEditorAddMenu(props: {
             <Menu.Item onSelect={props.onAttach} shortcut={props.attachShortcut}>
               {props.attachLabel}
             </Menu.Item>
+            <Show when={props.onAddSecret}>
+              <Menu.Item onSelect={() => props.onAddSecret?.()}>
+                {props.secretLabel}
+              </Menu.Item>
+            </Show>
             <Menu.Separator />
             <Menu.Item onSelect={props.onCommands} shortcut="/">
               {props.commandsLabel}
