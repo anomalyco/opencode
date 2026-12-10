@@ -676,7 +676,7 @@ fn label_str<S: TimelineHost>(s: &S, p: &Pal, session: &str, on: bool, sweep: bo
             b = finishing(was, band, w, run.since, at);
         }
     }
-    base.child(sheen(run, words, UI, lit, b))
+    base.child(sheen(run, words, font, lit, b))
 }
 
 /// Another running label in the Working label's light (Desktop's `TextShimmer`, as a running
@@ -776,11 +776,12 @@ fn sweep(run: Run, words: &str, font: TextStyle, base: El, lit: Color, b: Band) 
 /// The sweep's window over a label laid out at its parent's start.
 fn sheen(run: Run, words: &str, font: TextStyle, lit: Color, b: Band) -> El {
     let w = b.width;
+    let (a, c) = (b.x0 / w, b.x1 / w);
     let delay = run.delay(b.period);
-    let spec = |a: f32, c: f32| LoopSpec { delay, ..LoopSpec::slide(b.period, [a, 0.0], [c, 0.0]).easing(Easing::LINEAR).fps(SHEEN_FPS) };
-    let copy = el().key("lit").absolute(0.0, 0.0).w(w).h_full().looping(spec(-b.x0 / w, -b.x1 / w))
-        .child(text(words.to_owned()).font(font).color(lit).absolute(0.0, 0.0));
-    el().key("sheen").absolute(0.0, 0.0).w(w).h_full().clip_fade_x(b.soft).looping(spec(b.x0 / w, b.x1 / w)).child(copy)
+    let spec = |x0: f32, x1: f32| LoopSpec { delay, ..LoopSpec::slide(b.period, [x0, 0.0], [x1, 0.0]).easing(Easing::LINEAR).fps(SHEEN_FPS) };
+    let copy = el().key("lit").absolute(0.0, 0.0).w(w).h_full().transition(rune::Transition::none()).instant_changes().looping(spec(-a, -c))
+        .child(text(words.to_owned()).key("a").font(font).color(lit).absolute(0.0, 0.0));
+    el().key("sheen").absolute(0.0, 0.0).w(w).h_full().clip_fade_x(b.soft).transition(rune::Transition::none()).instant_changes().looping(spec(a, c)).child(copy)
 }
 
 /// Semantic resting and peak shimmer inks (`p.muted` sweeping to `p.text`), passing WCAG AA in
