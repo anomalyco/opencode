@@ -15,6 +15,13 @@ use crate::settings::{Settings, TerminalMarkShell};
 
 const PERMISSIONS_REFUSAL: &str = "permissions: permission approval policy (permissions.autoApprove, permissions.projects) is strictly user-controlled and cannot be modified by agents.";
 
+/// A settings-patch refusal, outlined so the validation and merge paths keep only a call on each error edge.
+#[cold]
+#[inline(never)]
+fn refused(args: std::fmt::Arguments<'_>) -> String {
+    std::fmt::format(args)
+}
+
 /// The host's MCP tools, listed with the plugins' own (`tools.rune.*` in Code Mode).
 pub fn tools() -> Vec<McpTool> {
     let mut list = Vec::with_capacity(5);
@@ -265,13 +272,13 @@ fn validate_patch_sections(patch: &Map<String, Value>) -> Result<(), String> {
             let valid = TerminalMarkShell::ALL.map(TerminalMarkShell::id);
             for (i, item) in items.iter().enumerate() {
                 let Some(id) = item.as_str() else {
-                    return Err(format!("terminal.marks: {item} isn't a shell id (valid: {}).", valid.join(", ")));
+                    return Err(refused(format_args!("terminal.marks: {item} isn't a shell id (valid: {}).", valid.join(", "))));
                 };
                 if !valid.contains(&id) {
-                    return Err(format!("terminal.marks: {id:?} isn't a supported shell (valid: {}).", valid.join(", ")));
+                    return Err(refused(format_args!("terminal.marks: {id:?} isn't a supported shell (valid: {}).", valid.join(", "))));
                 }
                 if items[..i].iter().any(|prev| prev.as_str() == Some(id)) {
-                    return Err(format!("terminal.marks: duplicate shell {id:?}."));
+                    return Err(refused(format_args!("terminal.marks: duplicate shell {id:?}.")));
                 }
             }
         }
@@ -290,10 +297,10 @@ fn validate_patch_sections(patch: &Map<String, Value>) -> Result<(), String> {
                     if spec == "none"
                         || rune::KeyBindings::parse_alternatives(spec).is_ok_and(|kb| !kb.sequences().is_empty()) => {}
                 Value::String(spec) => {
-                    return Err(format!("keybinds.{id}: {spec:?} isn't a valid keybind (use a chord like \"mod+k\", \"none\" to unbind, or null to reset)."));
+                    return Err(refused(format_args!("keybinds.{id}: {spec:?} isn't a valid keybind (use a chord like \"mod+k\", \"none\" to unbind, or null to reset).")));
                 }
                 _ => {
-                    return Err(format!("keybinds.{id}: expected a keybind string, \"none\", or null."));
+                    return Err(refused(format_args!("keybinds.{id}: expected a keybind string, \"none\", or null.")));
                 }
             }
         }
@@ -326,7 +333,7 @@ fn patch_settings(app: &mut App, patch: &Map<String, Value>, tx: &mut Tx) -> Res
     if !unknown.is_empty() {
         let mut valid: Vec<&str> = allowlist.keys().map(String::as_str).filter(|&k| k != "permissions").collect();
         valid.sort_unstable();
-        return Err(format!("Unknown settings key(s): {}. Writable keys: {}.", unknown.join(", "), valid.join(", ")));
+        return Err(refused(format_args!("Unknown settings key(s): {}. Writable keys: {}.", unknown.join(", "), valid.join(", "))));
     }
 
     // Merge into raw `app.settings.to_json()` so untouched `Option<bool>` (`None`) fields are never
@@ -362,10 +369,10 @@ fn patch_settings(app: &mut App, patch: &Map<String, Value>, tx: &mut Tx) -> Res
         match want {
             Some(want) if after.pointer(path) != Some(want) => {
                 let kept = after.pointer(path).map_or_else(|| "nothing".to_owned(), Value::to_string);
-                return Err(format!("{}: {} isn't a value the app keeps (it keeps {}).", label(path), want, kept));
+                return Err(refused(format_args!("{}: {} isn't a value the app keeps (it keeps {}).", label(path), want, kept)));
             }
             None if after.pointer(path).is_some() => {
-                return Err(format!("{}: could not remove entry.", label(path)));
+                return Err(refused(format_args!("{}: could not remove entry.", label(path))));
             }
             _ => {}
         }
@@ -407,7 +414,7 @@ fn merge(
                 leaves.push((path, None));
             }
             Value::Null => {
-                return Err(format!("{}: null isn't a settings value; set the default instead.", label(&path)));
+                return Err(refused(format_args!("{}: null isn't a settings value; set the default instead.", label(&path))));
             }
             Value::Object(nested) if !nested.is_empty() => {
                 let slot = target.entry(key.clone()).or_insert_with(|| Value::Object(Map::new()));

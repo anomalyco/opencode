@@ -34,6 +34,17 @@ fn installed(fonts: &Path) -> bool {
     FILES.iter().all(|(name, size, _)| std::fs::metadata(dir.join(name)).is_ok_and(|m| m.len() == *size))
 }
 
+/// Lowercase hex of `bytes`, one exact-size allocation instead of a `String` per byte.
+fn hex(bytes: &[u8]) -> String {
+    const DIGITS: &[u8; 16] = b"0123456789abcdef";
+    let mut out = String::with_capacity(bytes.len() * 2);
+    for &b in bytes {
+        out.push(char::from(DIGITS[usize::from(b >> 4)]));
+        out.push(char::from(DIGITS[usize::from(b & 15)]));
+    }
+    out
+}
+
 fn install(fonts: &Path) -> Result<PathBuf, String> {
     let dir = dir(fonts);
     std::fs::create_dir_all(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
@@ -43,7 +54,7 @@ fn install(fonts: &Path) -> Result<PathBuf, String> {
             continue;
         }
         let bytes = fetch(&format!("{BASE_URL}/{name}"))?;
-        let digest: String = Sha256::digest(&bytes).iter().map(|b| format!("{b:02x}")).collect();
+        let digest = hex(&Sha256::digest(&bytes));
         if bytes.len() as u64 != *size || digest != *sha {
             return Err(format!("{name} does not match the pinned font pack"));
         }

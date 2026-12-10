@@ -32,7 +32,7 @@ impl Release {
         let name = root.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
         let base = format!(".{name}.ready-{}", self.sha256);
         if let Some(dir) = self.dir.as_deref()
-            && (dir == base || dir.starts_with(&format!("{base}-")))
+            && dir.strip_prefix(base.as_str()).is_some_and(|rest| rest.is_empty() || rest.starts_with('-'))
             && !dir.contains(['/', '\\', '\0', ':'])
             && !dir.contains("..")
         {

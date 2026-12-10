@@ -1,6 +1,7 @@
 //! The running and staged `.app` bundles: reading their identity, checking the code signature,
 //! unpacking an archive, and swapping a staged bundle in.
 
+use std::fmt;
 use std::io;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -15,6 +16,13 @@ pub struct BundleInfo {
     pub id: String,
     pub version: String,
     pub team: Option<String>,
+}
+
+/// A rejection message, outlined so the verify path keeps only a call on each error edge.
+#[cold]
+#[inline(never)]
+fn rejected(args: fmt::Arguments<'_>) -> String {
+    fmt::format(args)
 }
 
 /// The code requirement every update must satisfy (`codesign --verify -R`): Apple's anchor, the
@@ -48,8 +56,8 @@ fn plist_field(plist: &Path, key: &str) -> Result<String, String> {
 
 fn team_of(app: &Path) -> Option<String> {
     let out = Command::new("/usr/bin/codesign").args(["--display", "--verbose=4"]).arg(app).output().ok()?;
-    let combined = format!("{}\n{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
-    combined.lines().find_map(|line| {
+    let (stdout, stderr) = (String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
+    stdout.lines().chain(stderr.lines()).find_map(|line| {
         let team = line.strip_prefix("TeamIdentifier=")?.trim();
         (team != "not set" && !team.is_empty()).then(|| team.to_owned())
     })
@@ -119,7 +127,7 @@ pub(super) fn find_app_bundle(into: &Path) -> Result<PathBuf, String> {
         .map(|e| e.path())
         .collect();
     if apps.len() != 1 {
-        return Err(format!("expected 1 .app in update archive, found {}", apps.len()));
+        return Err(rejected(format_args!("expected 1 .app in update archive, found {}", apps.len())));
     }
     apps.into_iter()
         .next()
@@ -129,7 +137,7 @@ pub(super) fn find_app_bundle(into: &Path) -> Result<PathBuf, String> {
 pub fn verify_bundle(app: &Path, expected_id: &str, expected_team: Option<&str>, check_gatekeeper: bool) -> Result<(), String> {
     let info = bundle_info(app)?;
     if info.id != expected_id {
-        return Err(format!("update bundle ID {} did not match {expected_id}", info.id));
+        return Err(rejected(format_args!("update bundle ID {} did not match {expected_id}", info.id)));
     }
     let mut codesign = Command::new("/usr/bin/codesign");
     codesign.args(["--verify", "--strict", "--deep"]);
@@ -140,16 +148,16 @@ pub fn verify_bundle(app: &Path, expected_id: &str, expected_team: Option<&str>,
     }
     let cs = codesign.arg(app).output().map_err(|e| format!("failed to run codesign: {e}"))?;
     if !cs.status.success() {
-        return Err(format!("the update's code signature is not Anomaly's notarized Developer ID: {}", String::from_utf8_lossy(&cs.stderr).trim()));
+        return Err(rejected(format_args!("the update's code signature is not Anomaly's notarized Developer ID: {}", String::from_utf8_lossy(&cs.stderr).trim())));
     }
     let Some(expected_team) = expected_team else { return Ok(()) };
     if info.team.as_deref() != Some(expected_team) {
-        return Err(format!("update signing team {:?} did not match {expected_team}", info.team));
+        return Err(rejected(format_args!("update signing team {:?} did not match {expected_team}", info.team)));
     }
     if check_gatekeeper {
         let gk = Command::new("/usr/sbin/spctl").args(["--assess", "--type", "execute"]).arg(app).output().map_err(|e| format!("failed to run spctl: {e}"))?;
         if !gk.status.success() {
-            return Err(format!("Gatekeeper rejected update: {}", String::from_utf8_lossy(&gk.stderr).trim()));
+            return Err(rejected(format_args!("Gatekeeper rejected update: {}", String::from_utf8_lossy(&gk.stderr).trim())));
         }
     }
     Ok(())

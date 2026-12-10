@@ -351,14 +351,12 @@ pub(crate) fn report(plugin_renders: u64, plugin_memo_hits: u64) -> Option<Repor
 
 /// `path:line:col` of a compile-time call site, with `/` separators on every OS.
 fn site_label(loc: &Location<'_>) -> String {
+    use std::fmt::Write as _;
     let mut s = String::with_capacity(loc.file().len() + 12);
     for c in loc.file().chars() {
         s.push(if c == '\\' { '/' } else { c });
     }
-    s.push(':');
-    s.push_str(&loc.line().to_string());
-    s.push(':');
-    s.push_str(&loc.column().to_string());
+    write!(s, ":{}:{}", loc.line(), loc.column()).ok();
     s
 }
 

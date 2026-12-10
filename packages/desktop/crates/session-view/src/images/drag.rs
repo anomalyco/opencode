@@ -89,11 +89,21 @@ pub fn is_own(path: &Path) -> bool {
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) fn write(root: &Path, bytes: &[u8], hint: &str) -> Option<PathBuf> {
     use sha2::{Digest, Sha256};
+    /// Lowercase hex of `bytes`, one exact-size allocation instead of a `String` per byte.
+    fn hex(bytes: &[u8]) -> String {
+        const DIGITS: &[u8; 16] = b"0123456789abcdef";
+        let mut out = String::with_capacity(bytes.len() * 2);
+        for &b in bytes {
+            out.push(char::from(DIGITS[usize::from(b >> 4)]));
+            out.push(char::from(DIGITS[usize::from(b & 15)]));
+        }
+        out
+    }
     if bytes.is_empty() || sniff_image_ext(bytes).is_none() {
         return None;
     }
     let digest = Sha256::digest(bytes);
-    let dir = root.join(digest[..8].iter().map(|b| format!("{b:02x}")).collect::<String>());
+    let dir = root.join(hex(&digest[..8]));
     let path = dir.join(file_name(hint, bytes));
     if std::fs::symlink_metadata(&path).is_ok_and(|m| m.is_file() && m.len() == bytes.len() as u64) {
         return Some(path);

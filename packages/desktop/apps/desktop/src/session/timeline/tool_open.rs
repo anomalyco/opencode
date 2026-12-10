@@ -173,7 +173,7 @@ fn patch_text_anchor(text: &str, path: &str) -> Option<Anchor> {
                 break;
             }
             let named = p.split_once(": ").map(|(_, f)| f.trim());
-            inside = named.is_some_and(|f| f == path || f.ends_with(&format!("/{path}")));
+            inside = named.is_some_and(|f| f == path || f.strip_suffix(path).is_some_and(|head| head.ends_with('/')));
             continue;
         }
         if inside && let Some(t) = l.strip_prefix('+').filter(|t| !t.trim().is_empty()) {

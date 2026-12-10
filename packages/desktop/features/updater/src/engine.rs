@@ -374,12 +374,23 @@ impl Engine {
         if written != expected_size {
             return Err(format!("downloaded {written} bytes, expected {expected_size}"));
         }
-        let digest: String = hasher.finalize().iter().map(|b| format!("{b:02x}")).collect();
+        let digest = hex(&hasher.finalize());
         if digest != expected_sha256 {
             return Err(format!("update {label} SHA-256 mismatch"));
         }
         Ok(())
     }
+}
+
+/// Lowercase hex of `bytes`, one exact-size allocation instead of a `String` per byte.
+fn hex(bytes: &[u8]) -> String {
+    const DIGITS: &[u8; 16] = b"0123456789abcdef";
+    let mut out = String::with_capacity(bytes.len() * 2);
+    for &b in bytes {
+        out.push(char::from(DIGITS[usize::from(b >> 4)]));
+        out.push(char::from(DIGITS[usize::from(b & 15)]));
+    }
+    out
 }
 
 /// The updater's records, in the app's state (Desktop's updater plugin namespace): `ready` (the
