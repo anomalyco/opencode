@@ -21,7 +21,7 @@ use std::time::{Duration, UNIX_EPOCH};
 use browser_extensions::manager::{ExtensionManager, StagedInstall};
 use browser_extensions::manifest::read_manifest;
 use browser_extensions::review::{InstallEffect, InstallEvent, InstallMachine};
-use browser_extensions::sources::PlatformDirs;
+use browser_extensions::sources::{PlatformDirs, cmp_name_icase};
 use browser_extensions::{
     CompatibilityLevel, ExtensionCompatibility, ExtensionSource, InstallFailure, ProfileExtension,
     StoredExtension,
@@ -341,8 +341,14 @@ pub fn cached_ext_list(app: &App, stored: &[StoredExtension]) -> Vec<ProfileExte
     if should_spawn {
         schedule_startup_sync(app, stored.to_vec(), false, false);
     }
-    out.sort_by_key(|e| e.name.to_ascii_lowercase());
+    sort_profiles(&mut out);
     out
+}
+
+/// Sorts Settings › Browser extension rows by ASCII-case-folded name, then by unique extension
+/// id, with zero per-comparison `String` allocations.
+fn sort_profiles(profiles: &mut [ProfileExtension]) {
+    profiles.sort_unstable_by(|a, b| cmp_name_icase(&a.name, &b.name).then_with(|| a.id.cmp(&b.id)));
 }
 
 /// Schedules off-thread SHA-256 verification + manifest/icon description for `stored`.
@@ -410,7 +416,7 @@ fn run_verify_worker(
                 .iter()
                 .filter_map(|rec| mgr.describe(rec, changed_ids.contains(&rec.id), None))
                 .collect();
-            profiles.sort_by_key(|e| e.name.to_ascii_lowercase());
+            sort_profiles(&mut profiles);
 
             let mut inner = lock_cache(&cache);
             let profiles_changed = !had_verified || inner.profiles != profiles || inner.changed_ids != changed_ids;

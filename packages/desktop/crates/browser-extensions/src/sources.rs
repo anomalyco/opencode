@@ -173,8 +173,15 @@ pub fn list_browser_extensions(
             access: extension_access(&manifest),
         });
     }
-    out.sort_by_key(|a| a.name.to_ascii_lowercase());
+    out.sort_unstable_by(|a, b| cmp_name_icase(&a.name, &b.name).then_with(|| a.id.cmp(&b.id)));
     out
+}
+
+/// Orders extension names exactly as comparing their `to_ascii_lowercase()` copies would (ASCII
+/// letters fold, every other byte, non-ASCII UTF-8 included, compares raw), without allocating.
+#[inline]
+pub fn cmp_name_icase(a: &str, b: &str) -> std::cmp::Ordering {
+    a.bytes().map(|c| c.to_ascii_lowercase()).cmp(b.bytes().map(|c| c.to_ascii_lowercase()))
 }
 
 fn locate_profiles(def: &BrowserDef) -> Vec<(String, String, PathBuf)> {

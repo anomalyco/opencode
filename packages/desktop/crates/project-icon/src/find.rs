@@ -97,14 +97,15 @@ pub(crate) fn candidates(root: &Path, name: &str) -> Vec<Cand> {
     let mut stack = vec![(root.to_path_buf(), 0usize)];
     while let Some((dir, depth)) = stack.pop() {
         let Ok(entries) = std::fs::read_dir(&dir) else { continue };
-        let mut entries: Vec<_> = entries.flatten().collect();
-        entries.sort_by_key(|e| e.file_name());
-        for e in entries {
+        // One `file_name()` copy per entry, reused below, instead of two per comparison.
+        let mut entries: Vec<_> = entries.flatten().map(|e| (e.file_name(), e)).collect();
+        // Names in one directory are unique, so the unstable sort keeps the exact order.
+        entries.sort_unstable_by(|a, b| a.0.cmp(&b.0));
+        for (fname, e) in entries {
             visited += 1;
             if visited > 4000 {
                 return out;
             }
-            let fname = e.file_name();
             let n = fname.to_string_lossy();
             if n.starts_with('.') {
                 continue;

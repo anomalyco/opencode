@@ -156,7 +156,8 @@ pub fn group_sites(cookies: &[CookieHost], now_secs: f64) -> Vec<ProfileSite> {
         .into_iter()
         .map(|(site, (count, used))| (site, count, used))
         .collect();
-    out.sort_by(|a, b| b.2.total_cmp(&a.2).then_with(|| a.0.cmp(&b.0)));
+    // Site names are unique map keys, so the comparator is a total order.
+    out.sort_unstable_by(|a, b| b.2.total_cmp(&a.2).then_with(|| a.0.cmp(&b.0)));
     out.into_iter()
         .map(|(site, cookies, _)| ProfileSite { site, cookies })
         .collect()

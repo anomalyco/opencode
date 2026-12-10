@@ -135,7 +135,8 @@ pub fn snippet(body: &str, query: &str, width: usize) -> Option<Snippet> {
             from = at + needle.len();
         }
     }
-    marks.sort_by_key(|r| (r.start, r.end));
+    // Equal `(start, end)` keys are identical ranges, so the unstable sort is exact.
+    marks.sort_unstable_by_key(|r| (r.start, r.end));
     marks.dedup_by(|b, a| {
         if b.start <= a.end {
             a.end = a.end.max(b.end);

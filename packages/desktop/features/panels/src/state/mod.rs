@@ -543,7 +543,8 @@ impl ResolvedRegion {
 /// The panel providers: each running plugin that adds panels, sorted by `(order, plugin)`.
 pub fn all_panels(host: &dyn PanelsHost) -> Vec<PanelRegistration> {
     let mut out = host.panel_providers();
-    out.sort_by_key(|p| (p.order, p.plugin));
+    // One registration per plugin id, so `(order, plugin)` keys are unique.
+    out.sort_unstable_by_key(|p| (p.order, p.plugin));
     out
 }
 

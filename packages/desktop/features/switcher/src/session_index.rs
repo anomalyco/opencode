@@ -91,8 +91,15 @@ pub(crate) fn session_matches(host: &dyn SwitcherHost, q: &str, group: &'static 
             let ranked = if titles { arena.ranked_titles(q, MATCHES, context) } else { arena.ranked_scored(q, MATCHES, context) };
             hits.extend(ranked.into_iter().map(|(score, updated, i)| (score, updated, found[i])));
         }
-        hits.sort_by(|a, b| b.0.cmp(&a.0).then(b.1.cmp(&a.1)));
+        // Score, then newest; the unique session id breaks ties so the O(N) top-K cut is exact.
+        fn cmp(a: &(i32, i64, &SessionInfo), b: &(i32, i64, &SessionInfo)) -> std::cmp::Ordering {
+            b.0.cmp(&a.0).then(b.1.cmp(&a.1)).then_with(|| a.2.id.cmp(&b.2.id))
+        }
+        if limit > 0 && hits.len() > limit {
+            hits.select_nth_unstable_by(limit - 1, cmp);
+        }
         hits.truncate(limit);
+        hits.sort_unstable_by(cmp);
     }
     // Then the sessions only their messages match (full text), in its order; each row shows
     // its line of context.

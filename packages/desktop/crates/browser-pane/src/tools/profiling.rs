@@ -128,8 +128,10 @@ pub fn analyze_cpu(value: &Value, limit: usize) -> Result<Value, String> {
         let line = cf.get("lineNumber").and_then(Value::as_i64).unwrap_or(0).saturating_add(1).max(0) as u64;
         funcs.push((name, url, line, self_ms));
     }
-    funcs.sort_by(|a, b| b.3.total_cmp(&a.3));
-    funcs.truncate(limit.clamp(1, 500));
+    // Slowest first; equal self times order by name, url, then line so the top-K cut is stable.
+    top_k_unstable_by(&mut funcs, limit.clamp(1, 500), |a, b| {
+        b.3.total_cmp(&a.3).then_with(|| a.0.cmp(&b.0)).then_with(|| a.1.cmp(&b.1)).then(a.2.cmp(&b.2))
+    });
     Ok(json!({
         "durationMs": ((end - start) / 1000.0).max(0.0),
         "functions": funcs.into_iter().map(|(name, url, line, self_ms)| {

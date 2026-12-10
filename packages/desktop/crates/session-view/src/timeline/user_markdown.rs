@@ -554,7 +554,8 @@ fn prepare_mentions<S: TimelineHost>(s: &S, id: &str, body: &str, rewrite_sessio
     if session_toks.is_empty() {
         return PreparedMentions { ranges, rewritten: None, tips: Vec::new() };
     }
-    session_toks.sort_by_key(|(r, _)| r.start);
+    // Tokens never overlap, so starts are unique and the unstable sort is exact.
+    session_toks.sort_unstable_by_key(|(r, _)| r.start);
 
     let mut out = String::with_capacity(body.len() + 32);
     let mut tips = Vec::with_capacity(session_toks.len());

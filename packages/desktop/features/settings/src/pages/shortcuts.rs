@@ -294,7 +294,7 @@ pub fn view<H: SettingsHost + 'static>(s: &H, p: &Pal) -> El {
             continue;
         }
         any = true;
-        rows.sort_by(|a, b| rune::text::compare_names(&a.title, &b.title).then_with(|| a.id.cmp(&b.id)));
+        rows.sort_unstable_by(|a, b| rune::text::compare_names(&a.title, &b.title).then_with(|| a.id.cmp(&b.id)));
         let n = rows.len();
         let mut card = col()
             .key(format!("settings-shortcuts-{}", section.title()))
