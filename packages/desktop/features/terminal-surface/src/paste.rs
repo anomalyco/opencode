@@ -66,21 +66,30 @@ pub fn without_last_break(text: &str) -> &str {
 
 /// The paste's lines as the question shows them: control characters as their pictures (`␛`, `␃`).
 fn shown(text: &str) -> (Vec<String>, usize) {
-    let lines: Vec<&str> = without_last_break(text).split('\n').map(|l| l.strip_suffix('\r').unwrap_or(l)).collect();
     let picture = |c: char| match c {
         '\t' => ' ',
         c if (c as u32) < 0x20 => char::from_u32(0x2400 + c as u32).unwrap_or('?'),
         '\u{7f}' => '\u{2421}',
         c => c,
     };
-    let shown = lines.iter().take(SHOWN_LINES).map(|l| {
-        let mut s: String = l.chars().map(picture).take(SHOWN_CHARS).collect();
-        if l.chars().count() > SHOWN_CHARS {
-            s.push('…');
+    let mut shown = Vec::with_capacity(SHOWN_LINES);
+    let mut count = 0usize;
+    for line in without_last_break(text).split('\n') {
+        count += 1;
+        if shown.len() < SHOWN_LINES {
+            let l = line.strip_suffix('\r').unwrap_or(line);
+            let mut chars = l.chars();
+            let mut s = String::with_capacity(l.len().min(SHOWN_CHARS));
+            for c in chars.by_ref().take(SHOWN_CHARS) {
+                s.push(picture(c));
+            }
+            if chars.next().is_some() {
+                s.push('…');
+            }
+            shown.push(s);
         }
-        s
-    });
-    (shown.collect(), lines.len())
+    }
+    (shown, count)
 }
 
 /// Pastes `text` into terminal `tab`, or asks first ([`judge`]).

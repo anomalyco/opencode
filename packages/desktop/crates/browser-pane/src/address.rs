@@ -79,29 +79,37 @@ fn canonical_authority(authority: &str) -> Option<String> {
     if raw_host.is_empty() {
         return None;
     }
-    let host = if raw_host.starts_with('[') {
-        raw_host.to_ascii_lowercase()
+    let port_extra = port.map_or(0, |p| 1 + p.len());
+    let mut out = String::with_capacity(raw_host.len() + port_extra.max(8));
+    if raw_host.starts_with('[') {
+        out.push_str(raw_host);
+        out.make_ascii_lowercase();
     } else {
-        let mut out = Vec::new();
-        for label in raw_host.split(['.', '\u{3002}', '\u{FF0E}', '\u{FF61}']) {
+        for (i, label) in raw_host.split(['.', '\u{3002}', '\u{FF0E}', '\u{FF61}']).enumerate() {
+            if i > 0 {
+                out.push('.');
+            }
             if label.is_ascii() {
-                out.push(label.to_ascii_lowercase());
+                let start = out.len();
+                out.push_str(label);
+                out[start..].make_ascii_lowercase();
             } else {
                 let lowered: String = label.chars().flat_map(char::to_lowercase).collect();
-                let encoded = encode_punycode(&lowered)?;
-                out.push(format!("xn--{encoded}"));
+                out.push_str("xn--");
+                encode_punycode_into(&lowered, &mut out)?;
             }
         }
-        out.join(".")
-    };
-    match port {
-        Some(p) => Some(format!("{host}:{p}")),
-        None => Some(host),
     }
+    if let Some(p) = port {
+        out.push(':');
+        out.push_str(p);
+    }
+    Some(out)
 }
 
-/// RFC 3492 Bootstring / Punycode encoder for a single non-ASCII domain label.
-fn encode_punycode(input: &str) -> Option<String> {
+/// RFC 3492 Bootstring / Punycode encoder for a single non-ASCII domain label, appending directly
+/// into `output`.
+fn encode_punycode_into(input: &str, output: &mut String) -> Option<()> {
     const BASE: u32 = 36;
     const TMIN: u32 = 1;
     const TMAX: u32 = 26;
@@ -111,13 +119,13 @@ fn encode_punycode(input: &str) -> Option<String> {
     const INITIAL_N: u32 = 128;
 
     let chars: Vec<u32> = input.chars().map(u32::from).collect();
-    let mut output = String::new();
+    let start = output.len();
     for &cp in &chars {
         if cp < 128 {
             output.push(char::from(cp as u8));
         }
     }
-    let basic = output.len() as u32;
+    let basic = (output.len() - start) as u32;
     let mut handled = basic;
     if basic > 0 {
         output.push('-');
@@ -170,7 +178,7 @@ fn encode_punycode(input: &str) -> Option<String> {
         delta = delta.checked_add(1)?;
         n = n.checked_add(1)?;
     }
-    Some(output)
+    Some(())
 }
 
 impl BrowserTab {

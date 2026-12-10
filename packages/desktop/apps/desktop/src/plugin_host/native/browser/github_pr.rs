@@ -3,12 +3,12 @@
 //! 5-minute TTL cache with in-flight deduplication and negative caching for private repos, using
 //! `net_trust::agent_config()` off the UI thread.
 
-use std::collections::HashMap;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Mutex, OnceLock};
 use std::time::Duration;
 
 use rune::time::Instant;
+use rustc_hash::FxHashMap;
 use serde_json::Value;
 use url::Url;
 
@@ -98,7 +98,7 @@ enum CacheEffect {
     Updated,
 }
 
-fn step(entries: &mut HashMap<String, PrEntry>, event: CacheEvent) -> CacheEffect {
+fn step(entries: &mut FxHashMap<String, PrEntry>, event: CacheEvent) -> CacheEffect {
     match event {
         CacheEvent::Load { key, now } => match entries.get(&key) {
             Some(PrEntry::Fetching) => CacheEffect::None,
@@ -121,9 +121,9 @@ fn step(entries: &mut HashMap<String, PrEntry>, event: CacheEvent) -> CacheEffec
     }
 }
 
-fn cache() -> &'static Mutex<HashMap<String, PrEntry>> {
-    static CACHE: OnceLock<Mutex<HashMap<String, PrEntry>>> = OnceLock::new();
-    CACHE.get_or_init(|| Mutex::new(HashMap::new()))
+fn cache() -> &'static Mutex<FxHashMap<String, PrEntry>> {
+    static CACHE: OnceLock<Mutex<FxHashMap<String, PrEntry>>> = OnceLock::new();
+    CACHE.get_or_init(|| Mutex::new(FxHashMap::default()))
 }
 
 static GENERATION: AtomicU64 = AtomicU64::new(0);
@@ -165,26 +165,36 @@ pub fn parse_github_pr(url: &str) -> Option<PullRequestRef> {
     if !matches!(parsed.scheme(), "http" | "https") || !parsed.username().is_empty() || parsed.password().is_some() {
         return None;
     }
-    let host = parsed.host_str()?.to_ascii_lowercase();
-    if host != "github.com" && host != "www.github.com" {
+    let host = parsed.host_str()?;
+    if !host.eq_ignore_ascii_case("github.com") && !host.eq_ignore_ascii_case("www.github.com") {
         return None;
     }
-    let segments: Vec<&str> = parsed.path().split('/').filter(|s| !s.is_empty()).collect();
-    if segments.len() < 4 || segments[2] != "pull" {
+    let mut segments = parsed.path().split('/').filter(|s| !s.is_empty());
+    let owner = segments.next()?;
+    let repo = segments.next()?;
+    if segments.next()? != "pull" {
         return None;
     }
-    let owner = segments[0];
-    let repo = segments[1];
-    let owner_lower = owner.to_ascii_lowercase();
-    if !valid_owner(owner) || RESERVED_OWNERS.contains(&owner_lower.as_str()) || !valid_repo(repo) {
+    let num_seg = segments.next()?;
+    if !valid_owner(owner)
+        || RESERVED_OWNERS.iter().any(|r| r.eq_ignore_ascii_case(owner))
+        || !valid_repo(repo)
+    {
         return None;
     }
-    let number = valid_number(segments[3])?;
+    let number = valid_number(num_seg)?;
+    let mut key = String::with_capacity(owner.len() + 1 + repo.len() + 1 + num_seg.len());
+    key.push_str(owner);
+    key.push('/');
+    key.push_str(repo);
+    key.make_ascii_lowercase();
+    key.push('#');
+    key.push_str(num_seg);
     Some(PullRequestRef {
         owner: owner.to_owned(),
         repo: repo.to_owned(),
         number,
-        key: format!("{owner_lower}/{}#{number}", repo.to_ascii_lowercase()),
+        key,
     })
 }
 

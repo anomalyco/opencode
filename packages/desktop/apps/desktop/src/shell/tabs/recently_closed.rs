@@ -5,6 +5,9 @@
 //! tabs on, the snoozed tabs lead it. Each row leads with its
 //! project's avatar, and the field narrows both lists by title.
 
+use std::borrow::Cow;
+
+use opencode_kit::model::SessionInfo;
 use rune::{PopupAnchor, Tx};
 
 use crate::App;
@@ -19,7 +22,12 @@ const LIMIT: usize = 10;
 const WIDTH: f32 = 224.0;
 
 /// Opens the menu at `at`, drawn on every platform for its search field, as Desktop draws it.
+#[inline]
 pub fn open(s: &mut App, at: impl Into<PopupAnchor>, tx: &mut Tx) {
+    open_inner(s, at.into(), tx);
+}
+
+fn open_inner(s: &mut App, at: PopupAnchor, tx: &mut Tx) {
     tx.instant();
     popup::open_searchable(
         s,
@@ -41,10 +49,30 @@ pub fn open(s: &mut App, at: impl Into<PopupAnchor>, tx: &mut Tx) {
     );
 }
 
+fn contains_fold(hay: &str, needle_lower: &str) -> bool {
+    if needle_lower.is_empty() {
+        return true;
+    }
+    if hay.is_ascii() && needle_lower.is_ascii() {
+        let needle = needle_lower.as_bytes();
+        return hay.as_bytes().windows(needle.len()).any(|w| w.eq_ignore_ascii_case(needle));
+    }
+    hay.to_lowercase().contains(needle_lower)
+}
+
 /// The rows whose titles hold `query`, ignoring case.
 fn menu(s: &App, query: &str) -> Menu {
-    let query = query.trim().to_lowercase();
-    let matches = |title: &str| query.is_empty() || tab_title(title).to_lowercase().contains(&query);
+    let trimmed = query.trim();
+    let query: Cow<'_, str> = if trimmed.is_ascii() {
+        if trimmed.bytes().any(|b| b.is_ascii_uppercase()) {
+            Cow::Owned(trimmed.to_ascii_lowercase())
+        } else {
+            Cow::Borrowed(trimmed)
+        }
+    } else {
+        Cow::Owned(trimmed.to_lowercase())
+    };
+    let matches = |title: &str| query.is_empty() || contains_fold(&tab_title(title), &query);
     let row = |key: &str, id: &str, title: &str, dir: &str| Item::new(format!("{key}:{id}"), tab_title(title)).project(dir);
     let entries: Vec<_> = s
         .gestures
@@ -64,8 +92,9 @@ fn menu(s: &App, query: &str) -> Menu {
             row("closed", &e.tab.id, title, dir)
         })
         .collect();
+    let need = LIMIT.saturating_sub(closed.len());
     let active_hidden = crate::servers::registry::is_hidden(s, crate::servers::runtime::active(s));
-    let mut recent: Vec<_> = if active_hidden {
+    let mut recent: Vec<&SessionInfo> = if active_hidden || need == 0 {
         Vec::new()
     } else {
         s.sessions
@@ -76,8 +105,15 @@ fn menu(s: &App, query: &str) -> Menu {
             .collect()
     };
     // Newest first (`compareSessionTime`), using clamped recency (`recent_page.active_ms`).
-    recent.sort_by(|a, b| s.recent_page.active_ms(b).cmp(&s.recent_page.active_ms(a)).then_with(|| a.id.cmp(&b.id)));
-    let recent: Vec<Item> = recent.into_iter().take(LIMIT - closed.len()).map(|i| row("recent", &i.id, &i.title, &i.directory)).collect();
+    let cmp_recent = |a: &&SessionInfo, b: &&SessionInfo| {
+        s.recent_page.active_ms(b).cmp(&s.recent_page.active_ms(a)).then_with(|| a.id.cmp(&b.id))
+    };
+    if recent.len() > need {
+        recent.select_nth_unstable_by(need, cmp_recent);
+        recent.truncate(need);
+    }
+    recent.sort_unstable_by(cmp_recent);
+    let recent: Vec<Item> = recent.into_iter().map(|i| row("recent", &i.id, &i.title, &i.directory)).collect();
     // Experimental › Snooze tabs: the snoozed tabs lead, so one is reachable with no tab left.
     let snoozed: Vec<Item> = crate::tabs::snooze::rows(s, matches);
     let none = closed.is_empty() && recent.is_empty() && snoozed.is_empty();

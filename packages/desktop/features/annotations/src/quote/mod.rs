@@ -356,8 +356,13 @@ fn read_selection(host: &mut dyn QuoteHost, session: Option<&str>, tx: &mut Tx) 
 /// The selection as a quote (Desktop's `quoteText`): lines without trailing spaces, no more than
 /// one blank line in a row, trimmed, and cut at `MAX_LEN` (true when cut).
 pub fn quote_text(selected: &str) -> (String, bool) {
-    let truncated = selected.chars().count() > MAX_LEN;
-    let cut: String = if truncated { selected.chars().take(MAX_LEN).collect() } else { selected.to_owned() };
+    let (cut, truncated) = if selected.len() <= MAX_LEN {
+        (selected, false)
+    } else if let Some((idx, _)) = selected.char_indices().nth(MAX_LEN) {
+        (&selected[..idx], true)
+    } else {
+        (selected, false)
+    };
     let mut out = String::with_capacity(cut.len());
     let mut blanks = 0;
     for (i, line) in cut.split('\n').map(str::trim_end).enumerate() {
@@ -370,7 +375,13 @@ pub fn quote_text(selected: &str) -> (String, bool) {
         }
         out.push_str(line);
     }
-    (out.trim().to_owned(), truncated)
+    let end = out.trim_end().len();
+    out.truncate(end);
+    let lead = out.len() - out.trim_start().len();
+    if lead > 0 {
+        out.drain(..lead);
+    }
+    (out, truncated)
 }
 
 /// Escape: hides the toolbar, and the same selection stays dismissed until it changes.

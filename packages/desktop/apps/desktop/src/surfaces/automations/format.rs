@@ -234,17 +234,12 @@ fn parse_cron_field(raw: &str, min: u32, max: u32, dow: bool) -> Option<Vec<u32>
 }
 
 fn parse_cron_atom(s: &str, dow: bool) -> Option<u32> {
-    if dow {
-        match s.to_ascii_uppercase().as_str() {
-            "SUN" => return Some(0),
-            "MON" => return Some(1),
-            "TUE" => return Some(2),
-            "WED" => return Some(3),
-            "THU" => return Some(4),
-            "FRI" => return Some(5),
-            "SAT" => return Some(6),
-            _ => {}
-        }
+    const DOW_NAMES: [&str; 7] = ["SUN", "MON", "TUE", "WED", "THU", "FRI", "SAT"];
+    if dow
+        && s.len() == 3
+        && let Some(i) = DOW_NAMES.iter().position(|d| d.eq_ignore_ascii_case(s))
+    {
+        return Some(i as u32);
     }
     let n: u32 = s.parse().ok()?;
     if dow && n == 7 { Some(0) } else { Some(n) }
@@ -484,11 +479,27 @@ fn cron_matches_local_instant(cron: &str, instant_ms: i64) -> Option<bool> {
     )
 }
 
+const UTC_ZONES: [&str; 15] = [
+    "UTC",
+    "ETC/UTC",
+    "ETC/UCT",
+    "UCT",
+    "GMT",
+    "ETC/GMT",
+    "ETC/GMT+0",
+    "ETC/GMT-0",
+    "ETC/GMT0",
+    "GMT0",
+    "GMT+0",
+    "GMT-0",
+    "UTC+0",
+    "UTC-0",
+    "Z",
+];
+
 fn is_utc_zone(tz: &str) -> bool {
-    matches!(
-        tz.trim().to_ascii_uppercase().as_str(),
-        "UTC" | "ETC/UTC" | "ETC/UCT" | "UCT" | "GMT" | "ETC/GMT" | "ETC/GMT+0" | "ETC/GMT-0" | "ETC/GMT0" | "GMT0" | "GMT+0" | "GMT-0" | "UTC+0" | "UTC-0" | "Z"
-    )
+    let trimmed = tz.trim();
+    UTC_ZONES.iter().any(|z| z.eq_ignore_ascii_case(trimmed))
 }
 
 fn tz_eq(a: &str, b: &str) -> bool {
@@ -504,8 +515,8 @@ fn fixed_tz_offset(tz: &str) -> Option<i32> {
     if t.starts_with(['+', '-']) {
         return parse_hhmm_offset(t);
     }
-    let upper = t.to_ascii_uppercase();
-    if let Some(rest) = upper.strip_prefix("ETC/GMT") {
+    if t.get(..7).is_some_and(|p| p.eq_ignore_ascii_case("ETC/GMT")) {
+        let rest = &t[7..];
         // IANA Etc/GMT uses POSIX signs: Etc/GMT+5 is UTC-5, Etc/GMT-3 is UTC+3.
         let (sign, digits) = match rest.as_bytes().first()? {
             b'+' => (-1i32, &rest[1..]),
@@ -518,10 +529,10 @@ fn fixed_tz_offset(tz: &str) -> Option<i32> {
         let hours: i32 = digits.parse().ok()?;
         return (hours <= 14).then_some(sign * hours * 3600);
     }
-    if let Some(rest) = upper.strip_prefix("UTC").or_else(|| upper.strip_prefix("GMT"))
-        && rest.starts_with(['+', '-'])
+    if t.get(..3).is_some_and(|p| p.eq_ignore_ascii_case("UTC") || p.eq_ignore_ascii_case("GMT"))
+        && t[3..].starts_with(['+', '-'])
     {
-        return parse_hhmm_offset(rest);
+        return parse_hhmm_offset(&t[3..]);
     }
     None
 }

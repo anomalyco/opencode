@@ -210,17 +210,21 @@ fn lookup_session_title(s: &App, server: &ServerKey, id: &str) -> Option<String>
 }
 
 fn display_session_name(s: &App, sk: &SkippedSession) -> String {
-    let raw = if !sk.title.trim().is_empty() {
+    let mut raw = if !sk.title.trim().is_empty() {
         sk.title.trim().to_owned()
     } else {
         lookup_session_title(s, &sk.server, &sk.id)
             .unwrap_or_else(|| t!("rune.session.untitled").to_owned())
     };
-    if raw.chars().count() <= MAX_TITLE_CHARS {
-        raw
-    } else {
-        let mut out: String = raw.chars().take(MAX_TITLE_CHARS.saturating_sub(1)).collect();
-        out.push('…');
-        out
+    if raw.len() <= MAX_TITLE_CHARS {
+        return raw;
     }
+    let mut it = raw.char_indices();
+    if let Some((cut, _)) = it.nth(MAX_TITLE_CHARS - 1)
+        && it.next().is_some()
+    {
+        raw.truncate(cut);
+        raw.push('…');
+    }
+    raw
 }

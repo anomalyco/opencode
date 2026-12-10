@@ -28,6 +28,10 @@ use crate::surfaces::browser::extensions::{
     invalidate_cache, manager, platform_dirs, run_cleanup_effects, schedule_startup_sync,
 };
 
+fn cmp_ignore_ascii_case(a: &str, b: &str) -> std::cmp::Ordering {
+    a.bytes().map(|c| c.to_ascii_lowercase()).cmp(b.bytes().map(|c| c.to_ascii_lowercase()))
+}
+
 const RESTRICTED: &str =
     "Browser extension management is restricted to user actions in Settings > Browser.";
 
@@ -308,12 +312,9 @@ pub(super) fn service_methods(ctx: &mut HostCtx<'_>, obj: Val) -> JsResult<()> {
                     "options": options,
                 }));
             }
-            out.sort_by(|a, b| {
-                a["name"]
-                    .as_str()
-                    .unwrap_or("")
-                    .to_ascii_lowercase()
-                    .cmp(&b["name"].as_str().unwrap_or("").to_ascii_lowercase())
+            out.sort_unstable_by(|a, b| {
+                cmp_ignore_ascii_case(a["name"].as_str().unwrap_or(""), b["name"].as_str().unwrap_or(""))
+                    .then_with(|| a["id"].as_str().unwrap_or("").cmp(b["id"].as_str().unwrap_or("")))
             });
             Ok(out)
         })?;

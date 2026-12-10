@@ -194,11 +194,16 @@ pub(super) fn parse_connect_authority(target: &str) -> Option<ProxyUrl> {
 
 pub(super) fn parse_proxy_url(raw: &str) -> Option<ProxyUrl> {
     let (scheme_raw, rest) = raw.split_once("://")?;
-    let scheme = scheme_raw.to_ascii_lowercase();
-    let default_port = match scheme.as_str() {
-        "http" | "ws" => 80u16,
-        "https" | "wss" => 443u16,
-        _ => return None,
+    let (scheme, default_port) = if scheme_raw.eq_ignore_ascii_case("http") {
+        ("http", 80u16)
+    } else if scheme_raw.eq_ignore_ascii_case("https") {
+        ("https", 443u16)
+    } else if scheme_raw.eq_ignore_ascii_case("ws") {
+        ("ws", 80u16)
+    } else if scheme_raw.eq_ignore_ascii_case("wss") {
+        ("wss", 443u16)
+    } else {
+        return None;
     };
     let rest_no_frag = rest.split('#').next().unwrap_or(rest);
     let (authority, path_and_query) = match rest_no_frag.find(['/', '?']) {
@@ -242,7 +247,7 @@ pub(super) fn parse_proxy_url(raw: &str) -> Option<ProxyUrl> {
         return None;
     }
     Some(ProxyUrl {
-        scheme,
+        scheme: scheme.to_owned(),
         host,
         host_header: authority.to_owned(),
         port,
@@ -264,6 +269,21 @@ pub(super) fn client_wants_close(req: &ParsedHead) -> bool {
     })
 }
 
+const FIXED_HOP_HEADERS: [&str; 12] = [
+    "connection",
+    "keep-alive",
+    "proxy-authenticate",
+    "proxy-authorization",
+    "proxy-connection",
+    "transfer-encoding",
+    "content-length",
+    "te",
+    "trailer",
+    "upgrade",
+    "expect",
+    "host",
+];
+
 pub(super) fn build_forwarded_head(
     req: &ParsedHead,
     url: &ProxyUrl,
@@ -271,43 +291,37 @@ pub(super) fn build_forwarded_head(
     content_length: u64,
     keep_alive: bool,
 ) -> String {
-    let mut hop_names: Vec<String> = req
+    let custom_hops: Vec<&str> = req
         .headers
         .iter()
         .filter(|(k, _)| k.eq_ignore_ascii_case("connection"))
-        .flat_map(|(_, v)| v.split(',').map(|s| s.trim().to_ascii_lowercase()))
-        .filter(|s| !s.is_empty())
+        .flat_map(|(_, v)| v.split(',').map(str::trim))
+        .filter(|s| !s.is_empty() && !FIXED_HOP_HEADERS.iter().any(|h| s.eq_ignore_ascii_case(h)))
         .collect();
-    hop_names.extend(
-        [
-            "connection",
-            "keep-alive",
-            "proxy-authenticate",
-            "proxy-authorization",
-            "proxy-connection",
-            "transfer-encoding",
-            "content-length",
-            "te",
-            "trailer",
-            "upgrade",
-            "expect",
-            "host",
-        ]
-        .into_iter()
-        .map(str::to_owned),
-    );
-    let mut out = format!("{} {} HTTP/1.1\r\nHost: {}\r\n", req.method, url.path_and_query, url.host_header);
+    let cap = req.method.len()
+        + url.path_and_query.len()
+        + url.host_header.len()
+        + 96
+        + req.headers.iter().map(|(k, v)| k.len() + v.len() + 4).sum::<usize>();
+    let mut out = String::with_capacity(cap);
+    out.push_str(&req.method);
+    out.push(' ');
+    out.push_str(&url.path_and_query);
+    out.push_str(" HTTP/1.1\r\nHost: ");
+    out.push_str(&url.host_header);
+    out.push_str("\r\n");
     if is_ws {
         out.push_str("Connection: Upgrade\r\nUpgrade: websocket\r\n");
     } else {
         out.push_str(if keep_alive { "Connection: keep-alive\r\n" } else { "Connection: close\r\n" });
         if content_length > 0 {
-            out.push_str(&format!("Content-Length: {content_length}\r\n"));
+            std::fmt::Write::write_fmt(&mut out, format_args!("Content-Length: {content_length}\r\n")).ok();
         }
     }
     for (k, v) in &req.headers {
-        let lower = k.to_ascii_lowercase();
-        if hop_names.iter().any(|h| h == &lower) {
+        if FIXED_HOP_HEADERS.iter().any(|h| k.eq_ignore_ascii_case(h))
+            || custom_hops.iter().any(|h| k.eq_ignore_ascii_case(h))
+        {
             continue;
         }
         out.push_str(k);

@@ -109,21 +109,23 @@ pub fn bare(url: &str) -> &str {
 
 /// Extracts `scheme://authority` origin from an `http(s)` URL.
 pub(crate) fn origin_of(url: &str) -> Option<String> {
-    let scheme_len = if url.get(..8).is_some_and(|s| s.eq_ignore_ascii_case("https://")) {
-        8
+    let (scheme, rest) = if url.get(..8).is_some_and(|s| s.eq_ignore_ascii_case("https://")) {
+        ("https://", &url[8..])
     } else if url.get(..7).is_some_and(|s| s.eq_ignore_ascii_case("http://")) {
-        7
+        ("http://", &url[7..])
     } else {
         return None;
     };
-    let scheme = url[..scheme_len].to_ascii_lowercase();
-    let rest = &url[scheme_len..];
     let auth_end = rest.find(['/', '?', '#']).unwrap_or(rest.len());
     let authority = &rest[..auth_end];
     if authority.is_empty() || authority.contains('@') {
         return None;
     }
-    Some(format!("{scheme}{}", authority.to_ascii_lowercase()))
+    let mut out = String::with_capacity(scheme.len() + authority.len());
+    out.push_str(scheme);
+    out.push_str(authority);
+    out[scheme.len()..].make_ascii_lowercase();
+    Some(out)
 }
 
 fn split_authority(authority: &str) -> Option<(String, String)> {
