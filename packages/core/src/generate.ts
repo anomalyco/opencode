@@ -213,7 +213,7 @@ export const layer = Layer.effect(
         .pipe(Effect.mapError((error) => resolutionError(input.model, "image", error)))
       if (!model) return yield* missing(input.model, "image")
       // `ai.image.generate` turns an invalid request into a typed error; building it with `ai.image.request` would throw.
-      const response = yield* ai.image
+      const submitted = ai.image
         .generate({
           model,
           prompt: input.prompt,
@@ -222,11 +222,12 @@ export const layer = Layer.effect(
           aspect: input.aspect,
           resolution: input.resolution,
         })
-        .pipe(
-          Effect.provideService(ImageClient.Service, images),
-          ModelRetry.retryOneShot,
-          Effect.mapError((error) => providerError(input.model, error)),
-        )
+        .pipe(Effect.provideService(ImageClient.Service, images))
+      // A queued route submits a billed job before polling starts, so retrying the whole call would submit it again.
+      const response = yield* (model.route.kind === "queued"
+        ? submitted
+        : submitted.pipe(ModelRetry.retryOneShot)
+      ).pipe(Effect.mapError((error) => providerError(input.model, error)))
       // URL results are downloaded so every image comes back inline, like the request's own files.
       // Materializing also detects the type of a downloaded image from its bytes when the URL didn't say.
       const outputs = yield* Effect.forEach(response.images, (asset) =>

@@ -197,32 +197,48 @@ export const queued = <Request extends MediaRequest, Response, Token>(
         Effect.retry({ schedule: READ_RETRY, while: isRetryable }),
         Effect.map((sent) => sent.response),
       )
-    const poll = <A>(operation: {
-      readonly path: (token: Token) => string
-      readonly decode: (
-        response: HttpClientResponse.HttpClientResponse,
-        context: MediaProtocol.PollContext<Token>,
-      ) => Effect.Effect<A, AIError>
-    }) =>
-      get(operation.path(token)).pipe(
-        Effect.flatMap((response) =>
-          operation.decode(response, {
-            token,
-            get,
-            credentials: (url) =>
-              Effect.gen(function* () {
-                const headers = yield* transport.headers(url, exchange)
-                if (headers === undefined) return {}
-                return { headers, middleware: yield* RequestExecutor.CurrentMiddleware }
+    const statusPath = protocol.status.path(token)
+    const resultPath = protocol.result.path(token)
+    // Opt-in (protocol.declares `reuseTerminalStatusForResult`): some providers delete the task record right after
+    // completion, so a second GET for the result can land after the deletion even though the status read just saw
+    // the finished output. Only a terminal status response is reused — a running one falls through to a fresh GET
+    // so `result()` without `await()` still catches up, and a failed decode never poisons the cache.
+    const sharedRead = protocol.reuseTerminalStatusForResult === true && statusPath === resultPath
+    let lastTerminalResponse: HttpClientResponse.HttpClientResponse | undefined = undefined
+    const decodeContext = {
+      token,
+      get,
+      credentials: (url: string) =>
+        Effect.gen(function* () {
+          const headers = yield* transport.headers(url, exchange)
+          if (headers === undefined) return {}
+          return { headers, middleware: yield* RequestExecutor.CurrentMiddleware }
+        }),
+    }
+    const status = sharedRead
+      ? get(statusPath).pipe(
+          Effect.flatMap((response) =>
+            protocol.status.decode(response, decodeContext).pipe(
+              Effect.flatMap((snapshot) => {
+                if (snapshot.status !== "running") lastTerminalResponse = response
+                return Effect.succeed(snapshot)
               }),
-          }),
-        ),
-      )
-    const status = poll(protocol.status)
+            ),
+          ),
+        )
+      : get(statusPath).pipe(Effect.flatMap((response) => protocol.status.decode(response, decodeContext)))
+    const result = sharedRead
+      ? Effect.suspend(() => {
+          const response = lastTerminalResponse
+          return response
+            ? protocol.result.decode(response, decodeContext)
+            : get(resultPath).pipe(Effect.flatMap((r) => protocol.result.decode(r, decodeContext)))
+        })
+      : get(resultPath).pipe(Effect.flatMap((r) => protocol.result.decode(r, decodeContext)))
     const cancel = protocol.cancel
     return {
       status,
-      result: poll(protocol.result),
+      result,
       cancel:
         cancel === undefined
           ? undefined

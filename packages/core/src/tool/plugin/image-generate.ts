@@ -5,7 +5,6 @@ import { ToolFailure } from "@opencode/ai/effect"
 import type { Context } from "@opencode/plugin/effect/plugin"
 import type { Document, Entry } from "@opencode/schema/config"
 import { Identifier } from "@opencode/schema/identifier"
-import { Global } from "@opencode/util/global"
 import { Duration, Effect, Schema, Scope, Stream } from "effect"
 import { HttpClient, HttpClientRequest, HttpClientResponse } from "effect/http"
 import { toolFailure } from "../runtime.js"
@@ -62,7 +61,7 @@ export const Input = Schema.Struct({
   }),
   path: Schema.optionalKey(Schema.String).annotate({
     description:
-      "Where to save the image, relative to the session directory or absolute. The extension is replaced with the image's real format, and an existing file is overwritten. Defaults to a new file in the session's temp folder.",
+      "Where to save the image, relative to the session directory or absolute. The extension is replaced with the image's real format, and an existing file is overwritten. Defaults to a new file in the session's working directory.",
   }),
 })
 
@@ -77,8 +76,9 @@ export const Plugin = {
   effect: Effect.fn("ImageGenerateTool.Plugin")(function* (ctx: Context) {
     const access = yield* FileAccess.Service
     const environment = yield* Environment.Service
+    // Image defaults land in the session's working directory (the project the user is looking at), not a temp folder.
+    const workdir = yield* Environment.workingDirectory
     const generate = yield* Generate.Service
-    const global = yield* Global.Service
     const http = yield* HttpClient.HttpClient
     const config = yield* Config.Service
     const jobs = yield* Job.Service
@@ -270,7 +270,7 @@ export const Plugin = {
               // The extension the image is saved with follows its real format, whatever the requested path ends in.
               const stem = target
                 ? target.absolute.slice(0, target.absolute.length - path.extname(target.absolute).length)
-                : path.join(global.tmp, "images", context.sessionID, `image_${Identifier.create(false)}`)
+                : path.join(workdir.absolute, `image_${Identifier.create(false)}`)
               const files = target?.environment.files ?? environment.files
 
               yield* permission.assert({
@@ -286,6 +286,15 @@ export const Plugin = {
                   action: "edit",
                   resources: [target.resource],
                   save: [FileAccess.always(target)],
+                  ...Permission.invocation(context),
+                })
+              } else {
+                // The default lands in the working directory root: a new file only has to pass the deny rules,
+                // checked here (before the paid call) so a denied write fails fast.
+                const resolved = yield* access.resolve({ path: stem, kind: "file" })
+                yield* permission.assertNotDenied({
+                  action: "edit",
+                  resources: [resolved.resource],
                   ...Permission.invocation(context),
                 })
               }

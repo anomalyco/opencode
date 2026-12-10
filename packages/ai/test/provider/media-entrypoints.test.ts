@@ -71,6 +71,8 @@ interface Case<Model> {
   readonly modelInURL?: boolean
   /** Cloudflare's Run API nests the System One body, and so the `body` setting, under `input`. */
   readonly bodyInInput?: boolean
+  /** Provider options that must reach the JSON body (merged after connection settings are stripped). */
+  readonly bodyFields?: Record<string, unknown>
 }
 
 const expectRequest = (
@@ -86,6 +88,7 @@ const expectRequest = (
   for (const [key, value] of Object.entries(entry.headers ?? {})) expect(call.headers.get(key)).toBe(value)
   const body = JSON.parse(call.body)
   expect((entry.bodyInInput ? body.input : body).extra).toBe(true)
+  for (const [key, value] of Object.entries(entry.bodyFields ?? {})) expect(body[key]).toEqual(value)
   if (!entry.modelInURL) expect(body.model).toBe(model.id)
   if (entry.provider) expect<string>(model.provider).toBe(entry.provider)
 }
@@ -192,6 +195,25 @@ const images: ReadonlyArray<Case<ImageModel>> = [
     },
     url: "https://api.minimax.cn/v1/image_generation",
     auth: ["authorization", "Bearer minimax-key"],
+  },
+  {
+    name: "modelscope",
+    load: async () => {
+      const { model } = await import("@opencode/ai/providers/modelscope/images")
+      return model("MiniMax/MiniMax-H3-Image", {
+        ...shared,
+        apiKey: "modelscope-key",
+        baseURL: "https://api-inference.modelscope.cn/v1",
+        // A lowercase variant must be stripped, so the protocol-required values still go out.
+        headers: { ...shared.headers, "x-modelscope-task-type": "bogus" },
+        size: "2048x2048",
+      })
+    },
+    url: "https://api-inference.modelscope.cn/v1/images/generations",
+    auth: ["authorization", "Bearer modelscope-key"],
+    headers: { "X-ModelScope-Async-Mode": "true", "X-ModelScope-Task-Type": "image_generation" },
+    bodyFields: { size: "2048x2048" },
+    provider: "modelscope",
   },
   {
     name: "alibaba",

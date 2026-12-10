@@ -19,7 +19,6 @@ import { OpenCodeTools } from "@opencode/core/tool/plugin/opencode"
 import { Document, Event, Info } from "@opencode/schema/config"
 import { ConfigExperimental } from "@opencode/schema/config/experimental"
 import type { ImageRequest, ImageResult } from "@opencode/schema/generate"
-import { Global } from "@opencode/util/global"
 import { Effect, Layer, Schedule, Stream } from "effect"
 import { testEffect } from "./lib/effect"
 import { permissionLayer } from "./lib/permission"
@@ -285,13 +284,12 @@ describe("generate_image", () => {
   it.live("saves with the extension of the image's real format", () =>
     Effect.gen(function* () {
       yield* imageModel("test", "painter")
-      const { run, notice, session, directory } = yield* setup()
-      const global = yield* Global.Service
+      const { run, notice, directory } = yield* setup()
       fixture.result = { images: [{ type: "image", data: JPEG, mime: "image/jpeg" }] }
 
-      // The default path lives in the session temp folder and takes the real extension.
+      // The default path lives in the session's working directory and takes the real extension.
       const result = yield* run({ prompt: "a cat" })
-      expect(path.dirname(result.output.path)).toBe(path.join(global.tmp, "images", session.id))
+      expect(path.dirname(result.output.path)).toBe(directory)
       const saved = `${result.output.path}.jpg`
       expect(yield* notice(result)).toContain(
         `Image request finished. Saved image: ${saved} (test/painter).\nUse the read tool on this path to view the image.`,
@@ -306,7 +304,10 @@ describe("generate_image", () => {
       expect(fixture.assertions.filter((item) => item.action === "edit").map((item) => item.resources)).toEqual([
         ["cat.png"],
       ])
-      expect(fixture.checked.map((item) => [item.action, item.resources])).toEqual([["edit", ["cat.jpg"]]])
+      expect(fixture.checked.map((item) => [item.action, item.resources])).toEqual([
+        ["edit", [expect.stringContaining("image_")]],
+        ["edit", ["cat.jpg"]],
+      ])
 
       // Replacing an existing file under the real extension asks for its own edit approval.
       fixture.assertions.length = 0

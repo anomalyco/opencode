@@ -293,6 +293,11 @@ describe("image and decision generation", () => {
       package: "@opencode/ai/providers/zai/images",
     }),
     Info.make({
+      ...Info.default(Provider.ID.make("modelscope"), ID.make("MiniMax/MiniMax-H3-Image")),
+      type: "image",
+      package: "@opencode/ai/providers/modelscope/images",
+    }),
+    Info.make({
       ...Info.default(Provider.ID.openai, ID.make("gpt-5")),
       package: "@opencode/ai/providers/openai/responses",
     }),
@@ -386,6 +391,8 @@ describe("image and decision generation", () => {
     },
   })
   const requests: { url: string; headers: Record<string, string>; body: unknown }[] = []
+  let msSubmits = 0
+  let msTaskReads = 0
   const http = Layer.succeed(
     HttpClient.HttpClient,
     HttpClient.make((request) =>
@@ -398,6 +405,35 @@ describe("image and decision generation", () => {
             request,
             Response.json({ created: 1, data: [{ url: "https://images.example/fox" }] }),
           )
+        if (request.url === "https://api-inference.modelscope.cn/v1/images/generations") {
+          msSubmits++
+          msTaskReads = 0
+          const task = msSubmits === 1 ? "task-1" : "task-2"
+          return HttpClientResponse.fromWeb(
+            request,
+            Response.json({ task_status: "PENDING", task_id: task, request_id: `req-${msSubmits}` }),
+          )
+        }
+        if (request.url === "https://api-inference.modelscope.cn/v1/tasks/task-1") {
+          // ModelScope deletes the record right after SUCCEED: the first read sees the finished output, the next
+          // one (if the route issues it) answers "task not found".
+          msTaskReads++
+          return HttpClientResponse.fromWeb(
+            request,
+            msTaskReads === 1
+              ? Response.json({
+                  task_status: "SUCCEED",
+                  output_images: ["https://api-inference.modelscope.cn/v1/fixtures/ms-result.png"],
+                })
+              : Response.json(
+                  { errors: { code: 500, message: "image generation task not found" }, task_status: "FAILED" },
+                ),
+          )
+        }
+        if (request.url === "https://api-inference.modelscope.cn/v1/tasks/task-2")
+          return HttpClientResponse.fromWeb(request, Response.json({ message: "queue busy" }, { status: 429 }))
+        if (request.url === "https://api-inference.modelscope.cn/v1/fixtures/ms-result.png")
+          return HttpClientResponse.fromWeb(request, new Response(PNG))
         if (request.url === "https://api.openai.com/v1/images/generations")
           return HttpClientResponse.fromWeb(
             request,
@@ -488,6 +524,49 @@ describe("image and decision generation", () => {
       const generate = yield* Generate.Service
       const result = yield* generate.image({ model: ref("zai", "glm-image"), prompt: "A fox" })
       expect(result.images).toEqual([{ type: "image", data: Buffer.from(PNG).toString("base64"), mime: "image/png" }])
+    }),
+  )
+
+  // ModelScope deletes the record right after SUCCEED: the route must reuse the terminal status response for the
+  // result (no second GET), so the generation succeeds with the image from the first read.
+  mediaIt.effect("reuses the terminal status response when the provider deletes finished tasks", () =>
+    Effect.gen(function* () {
+      requests.length = 0
+      msSubmits = 0
+      const generate = yield* Generate.Service
+      const result = yield* generate.image({ model: ref("modelscope", "MiniMax/MiniMax-H3-Image"), prompt: "A black circle" })
+      expect(result.images).toEqual([{ type: "image", data: Buffer.from(PNG).toString("base64"), mime: "image/png" }])
+      const submits = requests.filter((request) => request.url === "https://api-inference.modelscope.cn/v1/images/generations")
+      expect(submits).toHaveLength(1)
+      const reads = requests.filter((request) => request.url === "https://api-inference.modelscope.cn/v1/tasks/task-1")
+      expect(reads).toHaveLength(1)
+    }),
+  )
+
+  // A queued route submits a billed job before polling starts, so exhausting the poll retries must not resubmit it.
+  mediaIt.effect("does not re-submit a queued image while its poll retries are exhausted", () =>
+    Effect.gen(function* () {
+      requests.length = 0
+      msSubmits = 1 // the POST handler increments to 2, addressing task-2 whose polls always answer 429
+      const generate = yield* Generate.Service
+      // The poll repeats until its 10-minute timeout, and every retry gap sleeps on the controlled clock: race the
+      // generation against a loop that keeps stepping the clock, then count how many times the job was submitted.
+      const outcome = yield* Effect.raceFirst(
+        generate.image({ model: ref("modelscope", "MiniMax/MiniMax-H3-Image"), prompt: "A black circle" }).pipe(
+          Effect.flip,
+          Effect.exit,
+        ),
+        Effect.forever(
+          Effect.gen(function* () {
+            yield* TestClock.adjust("30 seconds")
+            yield* Effect.yieldNow
+          }),
+        ),
+      )
+      expect(Exit.isSuccess(outcome)).toBe(true)
+      if (Exit.isSuccess(outcome)) expect("images" in (outcome.value as object)).toBe(false)
+      const submits = requests.filter((request) => request.url === "https://api-inference.modelscope.cn/v1/images/generations")
+      expect(submits).toHaveLength(1)
     }),
   )
 

@@ -108,9 +108,12 @@ export interface PollContext<Token> {
 /**
  * Submit, then poll. `start` posts the body to the route endpoint; `status`, `result`, and `cancel` are follow-up
  * calls addressed by the token. Paths are relative to the route base URL unless the provider hands back absolute
- * URLs, in which case they are used verbatim. `result` is always its own GET: providers that
+ * URLs, in which case they are used verbatim. `result` is its own GET by default: providers that
  * return the output inside the status body (xAI) point `result.path` at the status path and decode the
  * same document, so `Generation.await` and `Video.resume(...).await()` behave identically everywhere.
+ * Protocols whose provider deletes the task record right after completion set
+ * `reuseTerminalStatusForResult` — the route then feeds the terminal status response to `result.decode`
+ * instead of issuing a second GET that would land after the deletion.
  */
 export interface Queued<Request, Response, Token> {
   readonly kind: "queued"
@@ -118,6 +121,11 @@ export interface Queued<Request, Response, Token> {
   readonly provider: ProviderID
   /** Common request fields this protocol cannot lower; the route rejects them before `start.body.from` runs. */
   readonly unsupported?: ReadonlyArray<keyof Request & string>
+  /**
+   * The provider deletes a finished task's record almost immediately, so the separate result GET would miss it;
+   * the route reuses the terminal status response (same path required) for `result.decode` instead.
+   */
+  readonly reuseTerminalStatusForResult?: boolean
   /** Serializable handle. `Generation.token` carries the encoded form so it can be persisted and resumed elsewhere. */
   readonly token: Schema.Codec<Token, unknown>
   readonly start: {
