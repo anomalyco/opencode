@@ -36,7 +36,8 @@ test("remembers the first startup failure and reports it once no attempt is left
 })
 
 test("reports a startup failure while a descendant keeps stderr open", async () => {
-  // stderr never closes, so the contender counts as finished a drain delay after exit; fake timers run that delay.
+  // Where stderr stays open, the contender counts as finished a drain delay after exit; fake timers run that delay.
+  // Windows closes the pipe once the process exits, so the contender may already be finished.
   jest.useFakeTimers()
   const pool = contenderPool({ ...defaultEnsureTiming, spawnDelay: 0 })
   const failed = spawn(
@@ -57,7 +58,6 @@ test("reports a startup failure while a descendant keeps stderr open", async () 
       failed.child.stderr?.on("data", read)
     }),
   ])
-  expect(contenderFinished(failed)).toBe(false)
   jest.runOnlyPendingTimers()
   expect(contenderFinished(failed)).toBe(true)
   const descendant = Number(failed.stderr().match(/descendant (\d+)/)?.[1])
