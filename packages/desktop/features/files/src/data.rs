@@ -225,7 +225,7 @@ pub fn build_workspace_tree(
     for d in dirs {
         let prefix = format!("{d}/");
         let has_child = files.has_prefix(&prefix)
-            || dirs.iter().any(|other| other.starts_with(&prefix));
+            || opencode_search::path_index::btree_has_prefix(dirs, &prefix);
         if !has_child {
             entries.push((format!("{d}/__placeholder__"), true));
         }

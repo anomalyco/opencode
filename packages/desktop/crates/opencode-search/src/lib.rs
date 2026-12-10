@@ -9,6 +9,7 @@ mod fold;
 pub mod fulltext;
 pub mod fuzzysort;
 pub mod model_search;
+mod packed_paths;
 pub mod path_index;
 pub mod query;
 mod slab;

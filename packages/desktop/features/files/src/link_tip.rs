@@ -40,7 +40,7 @@ pub fn prepare(host: &dyn FilesHost) {
         if sc.dir == dir && sc.home == home && same_files {
             return;
         }
-        let bare = known.map(|f| f.iter().filter(|f| is_bare_word(f)).map(str::to_owned).collect());
+        let bare = known.map(|f| f.direct_children("").filter(|f| is_bare_word(f)).map(str::to_owned).collect());
         let version = sc.version.wrapping_add(1);
         *sc = Scope { dir, home: home.into_owned(), known_files: known.map(Arc::downgrade), bare, version };
     });

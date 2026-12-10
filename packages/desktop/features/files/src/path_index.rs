@@ -12,6 +12,7 @@ use std::collections::{BTreeSet, HashMap, HashSet};
 use std::rc::Rc;
 use std::sync::{Arc, OnceLock};
 
+use opencode_search::path_index::{direct_dir_children, remove_dir_subtree};
 pub use opencode_search::path_index::{LivePaths, PackedPaths, PathIndex};
 use rune::time::Instant;
 use rune::{Tx, Waker};
@@ -169,26 +170,10 @@ fn parent_of(p: &str) -> &str {
     p.rsplit_once('/').map_or("", |(dir, _)| dir)
 }
 
-fn children_differ<'a>(
-    existing: impl Iterator<Item = &'a str>,
-    rel_dir: &str,
-    listed: &BTreeSet<&str>,
-) -> bool {
-    let mut count = 0usize;
-    for p in existing {
-        if parent_of(p) == rel_dir {
-            if !listed.contains(p) {
-                return true;
-            }
-            count += 1;
-        }
-    }
-    count != listed.len()
-}
-
 /// Merges one successfully listed directory's direct children into `(files, dirs, listed)`,
 /// rebuilding `known_files` / mutating `known_dirs` only when their entries actually differ.
-/// Returns `(dirs_changed, files_changed, removed_dirs)`.
+/// Compares direct children in ascending UTF-8 order by seeking past nested subtrees rather than
+/// scanning the full catalog. Returns `(dirs_changed, files_changed, removed_dirs)`.
 fn merge_into_sets(
     known_files: &mut Arc<PackedPaths>,
     known_dirs: &mut Arc<BTreeSet<String>>,
@@ -205,8 +190,8 @@ fn merge_into_sets(
             listed_files.insert(path.as_str());
         }
     }
-    let files_diff = children_differ(known_files.iter(), rel_dir, &listed_files);
-    let dirs_diff = children_differ(known_dirs.iter().map(String::as_str), rel_dir, &listed_dirs);
+    let files_diff = known_files.direct_children(rel_dir).ne(listed_files.iter().copied());
+    let dirs_diff = direct_dir_children(known_dirs, rel_dir).ne(listed_dirs.iter().copied());
     if !files_diff && !dirs_diff {
         return (false, false, Vec::new());
     }
@@ -215,19 +200,14 @@ fn merge_into_sets(
     if dirs_diff {
         let dirs_mut = Arc::make_mut(known_dirs);
         removed_dirs.extend(
-            dirs_mut
-                .iter()
-                .filter(|d| parent_of(d) == rel_dir && !listed_dirs.contains(d.as_str()))
-                .cloned(),
+            direct_dir_children(dirs_mut, rel_dir)
+                .filter(|d| !listed_dirs.contains(d))
+                .map(str::to_owned),
         );
-        let before_dirs = dirs_mut.len();
-        dirs_mut.retain(|d| parent_of(d) != rel_dir || listed_dirs.contains(d.as_str()));
         for dead in &removed_dirs {
-            let prefix = format!("{dead}/");
-            dirs_mut.retain(|d| d != dead && !d.starts_with(&prefix));
-            listed_dirs_set.retain(|d| d != dead && !d.starts_with(&prefix));
+            dirs_changed |= remove_dir_subtree(dirs_mut, dead);
+            remove_dir_subtree(listed_dirs_set, dead);
         }
-        dirs_changed = dirs_mut.len() != before_dirs;
         for path in &listed_dirs {
             if !dirs_mut.contains(*path) {
                 dirs_changed |= dirs_mut.insert((*path).to_owned());
@@ -252,13 +232,12 @@ fn merge_into_sets(
 }
 
 fn prune_removed_from_session(ws: &mut SessionFiles, removed_dirs: &[String]) -> bool {
-    let before = ws.expanded_dirs.len();
+    let mut expanded_changed = false;
     for dead in removed_dirs {
-        let prefix = format!("{dead}/");
-        ws.listed_dirs.retain(|d| d != dead && !d.starts_with(&prefix));
-        ws.expanded_dirs.retain(|d| d != dead && !d.starts_with(&prefix));
+        remove_dir_subtree(&mut ws.listed_dirs, dead);
+        expanded_changed |= remove_dir_subtree(&mut ws.expanded_dirs, dead);
     }
-    ws.expanded_dirs.len() != before
+    expanded_changed
 }
 
 /// RAII guard restoring every sibling session's `known_files`/`known_dirs` `Arc` clones even if
