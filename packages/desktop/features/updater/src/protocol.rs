@@ -4,6 +4,13 @@
 
 use serde_json::Value;
 
+/// Builds an error message out of line, so the happy path keeps only a call on its error edges.
+#[cold]
+#[inline(never)]
+fn fail(args: std::fmt::Arguments<'_>) -> String {
+    std::fmt::format(args)
+}
+
 #[cfg_attr(not(any(target_os = "macos", windows)), allow(dead_code))]
 pub const DEFAULT_SERVICE_URL: &str = "https://anoma.ly/release";
 pub const APP_NAME: &str = "opencode";
@@ -101,28 +108,28 @@ pub fn manifest_url(service_base: &str, channel: &str) -> String {
 /// origin of `manifest_url`, refusing non-HTTPS URLs (except loopback `http://` in debug builds).
 pub fn resolve_target_url(manifest_url: &str, target_url: &str) -> Result<String, String> {
     if !super::feed::allowed_update_url(manifest_url) {
-        return Err(format!("refusing insecure manifest URL: {manifest_url}"));
+        return Err(fail(format_args!("refusing insecure manifest URL: {manifest_url}")));
     }
     if target_url.starts_with("https://") || target_url.starts_with("http://") {
         if !super::feed::allowed_update_url(target_url) {
-            return Err(format!("refusing insecure target URL: {target_url}"));
+            return Err(fail(format_args!("refusing insecure target URL: {target_url}")));
         }
         return Ok(target_url.to_owned());
     }
     if !target_url.starts_with('/') || target_url.starts_with("//") {
-        return Err(format!("unexpected relative target URL: {target_url}"));
+        return Err(fail(format_args!("unexpected relative target URL: {target_url}")));
     }
     let (scheme, rest) = manifest_url
         .split_once("://")
-        .ok_or_else(|| format!("invalid manifest URL: {manifest_url}"))?;
+        .ok_or_else(|| fail(format_args!("invalid manifest URL: {manifest_url}")))?;
     let host = rest
         .split('/')
         .next()
         .filter(|h| !h.is_empty())
-        .ok_or_else(|| format!("missing host in manifest URL: {manifest_url}"))?;
+        .ok_or_else(|| fail(format_args!("missing host in manifest URL: {manifest_url}")))?;
     let resolved = format!("{scheme}://{host}{target_url}");
     if !super::feed::allowed_update_url(&resolved) {
-        return Err(format!("refusing insecure target URL: {resolved}"));
+        return Err(fail(format_args!("refusing insecure target URL: {resolved}")));
     }
     Ok(resolved)
 }
@@ -144,7 +151,7 @@ pub fn parse_manifest(text: &str, manifest_url: &str, target_name: &str) -> Resu
 /// priority order) and recording the SHA-256 of any remaining present candidates in
 /// `Release::alternate_sha256s`.
 pub fn parse_manifest_targets(text: &str, manifest_url: &str, preferred_targets: &[&str]) -> Result<Manifest, String> {
-    let v: Value = serde_json::from_str(text).map_err(|e| format!("malformed manifest JSON: {e}"))?;
+    let v: Value = serde_json::from_str(text).map_err(|e| fail(format_args!("malformed manifest JSON: {e}")))?;
     if v.get("schema").and_then(Value::as_u64) != Some(1) {
         return Err("unsupported manifest schema".into());
     }
@@ -153,7 +160,7 @@ pub fn parse_manifest_targets(text: &str, manifest_url: &str, preferred_targets:
             .and_then(Value::as_str)
             .filter(|s| !s.is_empty())
             .map(str::to_owned)
-            .ok_or_else(|| format!("manifest missing {key}"))
+            .ok_or_else(|| fail(format_args!("manifest missing {key}")))
     };
     let app = str_field(&v, "app")?;
     let artifact = str_field(&v, "artifact")?;
@@ -256,13 +263,13 @@ pub fn decide(
     rollout_bucket: u8,
 ) -> Result<Decision, String> {
     if manifest.app != APP_NAME {
-        return Err(format!("wrong app in manifest: {}", manifest.app));
+        return Err(fail(format_args!("wrong app in manifest: {}", manifest.app)));
     }
     if manifest.artifact != ARTIFACT_NAME {
-        return Err(format!("wrong artifact in manifest: {}", manifest.artifact));
+        return Err(fail(format_args!("wrong artifact in manifest: {}", manifest.artifact)));
     }
     if manifest.channel != expected_channel {
-        return Err(format!("wrong channel in manifest: {}", manifest.channel));
+        return Err(fail(format_args!("wrong channel in manifest: {}", manifest.channel)));
     }
     let Some(target) = &manifest.release.target else {
         return Ok(Decision::NoTarget);

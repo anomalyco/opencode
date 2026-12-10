@@ -145,10 +145,14 @@ pub fn group_sites(cookies: &[CookieHost], now_secs: f64) -> Vec<ProfileSite> {
         } else {
             0.0
         };
-        let entry = sites.entry(site_name.to_owned()).or_insert((0, 0.0));
-        entry.0 = entry.0.saturating_add(1);
-        if used > entry.1 {
-            entry.1 = used;
+        // Look up by the borrowed name first: only a site's first cookie allocates its key.
+        if let Some(entry) = sites.get_mut(site_name) {
+            entry.0 = entry.0.saturating_add(1);
+            if used > entry.1 {
+                entry.1 = used;
+            }
+        } else {
+            sites.insert(site_name.to_owned(), (1, used));
         }
     }
 

@@ -361,7 +361,13 @@ impl CodeDocState {
         }
         let last = self.lines();
         let mut at = start_line.clamp(1, last);
-        let height = |n: u32| self.heights.get(&format!("cl{n}")).unwrap_or(LINE_H);
+        use std::fmt::Write as _;
+        let mut key = String::with_capacity("cl".len() + u32::MAX.ilog10() as usize + 1);
+        let mut height = |n: u32| {
+            key.clear();
+            write!(key, "cl{n}").ok();
+            self.heights.get(&key).unwrap_or(LINE_H)
+        };
         while dy < 0.0 && at > 1 {
             at -= 1;
             dy += height(at);

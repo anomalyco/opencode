@@ -17,6 +17,13 @@ use serde_json::Value;
 
 use super::snapshot::read_capped;
 
+/// Builds an error message out of line, so the happy path keeps only a call on its error edges.
+#[cold]
+#[inline(never)]
+fn fail(args: std::fmt::Arguments<'_>) -> String {
+    std::fmt::format(args)
+}
+
 const MAX_LEGACY_FILES: usize = 256;
 const MAX_LEGACY_FILE_BYTES: usize = 1024 * 1024;
 const MAX_LEGACY_TOTAL_BYTES: usize = 8 * 1024 * 1024;
@@ -40,7 +47,7 @@ pub(super) fn has_legacy_dat_files(dir: &Path) -> Result<bool, String> {
     let entries = match fs::read_dir(dir) {
         Ok(it) => it,
         Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(false),
-        Err(e) => return Err(format!("read_dir {}: {e}", dir.display())),
+        Err(e) => return Err(fail(format_args!("read_dir {}: {e}", dir.display()))),
     };
     for entry in entries.flatten() {
         let Some(name) = entry.file_name().to_str().map(str::to_owned) else { continue };
@@ -182,7 +189,7 @@ impl<'a> OfficialState<'a> {
                      FROM state WHERE name = ?1 AND key = ?2",
                 )
                 .and_then(|mut s| s.query_row((name, key, cap), |r| r.get(0)).optional())
-                .map_err(|e| format!("read state({name}, {key}): {e}"))?;
+                .map_err(|e| fail(format_args!("read state({name}, {key}): {e}")))?;
             if let Some(opt) = hit {
                 // Row existed in SQLite (even if oversized, do NOT fall back to a stale `.dat` file).
                 return Ok(opt);
@@ -199,7 +206,7 @@ impl<'a> OfficialState<'a> {
             let hit: Option<i64> = conn
                 .prepare_cached("SELECT 1 FROM state WHERE name = ?1 AND key = ?2")
                 .and_then(|mut s| s.query_row((name, key), |r| r.get(0)).optional())
-                .map_err(|e| format!("exists state({name}, {key}): {e}"))?;
+                .map_err(|e| fail(format_args!("exists state({name}, {key}): {e}")))?;
             if hit.is_some() {
                 return Ok(true);
             }
@@ -240,12 +247,12 @@ impl<'a> OfficialState<'a> {
                     "SELECT CAST(key AS BLOB), CASE WHEN LENGTH(CAST(value AS BLOB)) <= ?1 THEN value ELSE NULL END \
                      FROM state WHERE name = 'opencode.global.dat'",
                 )
-                .map_err(|e| format!("prepare serverGlobal {base_key}: {e}"))?;
+                .map_err(|e| fail(format_args!("prepare serverGlobal {base_key}: {e}")))?;
             let rows = stmt
                 .query_map([cap], |r| Ok((r.get::<_, Vec<u8>>(0)?, r.get::<_, Option<String>>(1)?)))
-                .map_err(|e| format!("query serverGlobal {base_key}: {e}"))?;
+                .map_err(|e| fail(format_args!("query serverGlobal {base_key}: {e}")))?;
             for item in rows {
-                let (kbytes, val_opt) = item.map_err(|e| format!("read serverGlobal {base_key}: {e}"))?;
+                let (kbytes, val_opt) = item.map_err(|e| fail(format_args!("read serverGlobal {base_key}: {e}")))?;
                 let scope = if kbytes == base_key.as_bytes() {
                     "local".to_owned()
                 } else if let Some(prefix) = kbytes.strip_suffix(suffix_bytes)
@@ -300,7 +307,7 @@ impl<'a> OfficialState<'a> {
                     |r| r.get(0),
                 )
                 .optional()
-                .map_err(|e| format!("query newest window namespace: {e}"))?;
+                .map_err(|e| fail(format_args!("query newest window namespace: {e}")))?;
             if hit.is_some() {
                 return Ok(hit);
             }

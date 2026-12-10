@@ -19,6 +19,13 @@ use rusqlite::{Connection, OpenFlags, params};
 
 use super::page::{MAX_PAGES, MAX_TITLE_LENGTH, MAX_URL_LENGTH, PageVisit, web_page};
 
+/// Builds an error message out of line, so the happy path keeps only a call on its error edges.
+#[cold]
+#[inline(never)]
+fn fail(args: std::fmt::Arguments<'_>) -> String {
+    std::fmt::format(args)
+}
+
 const WINDOWS_EPOCH_MS: i64 = 11_644_473_600_000;
 const MAC_EPOCH_SECONDS: i64 = 978_307_200;
 const MOST_VISITS: i64 = 10_000_000;
@@ -111,12 +118,12 @@ pub fn read_profile_history_in(
         return Err("History database not found".into());
     }
     let clean_db = PathBuf::from(&verified.path);
-    let db_len = fs::metadata(&clean_db).map_err(|e| format!("stat history db: {e}"))?.len();
+    let db_len = fs::metadata(&clean_db).map_err(|e| fail(format_args!("stat history db: {e}")))?.len();
     if db_len == 0 || db_len > MAX_IMPORT_DB_BYTES {
         return Err("History database size out of bounds".into());
     }
     let base = scratch_base.map_or_else(std::env::temp_dir, Path::to_path_buf);
-    fs::create_dir_all(&base).map_err(|e| format!("create scratch base: {e}"))?;
+    fs::create_dir_all(&base).map_err(|e| fail(format_args!("create scratch base: {e}")))?;
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
@@ -125,7 +132,7 @@ pub fn read_profile_history_in(
     sweep_stale_import_dirs(&base);
 
     let scratch = base.join(format!("{SNAP_PREFIX}{}-{}", std::process::id(), random_scratch_suffix()));
-    fs::create_dir_all(&scratch).map_err(|e| format!("create scratch: {e}"))?;
+    fs::create_dir_all(&scratch).map_err(|e| fail(format_args!("create scratch: {e}")))?;
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
@@ -134,7 +141,7 @@ pub fn read_profile_history_in(
     let _guard = ScratchDir(scratch.clone());
 
     let snap = scratch.join("snapshot.sqlite");
-    fs::copy(&clean_db, &snap).map_err(|e| format!("copy history db: {e}"))?;
+    fs::copy(&clean_db, &snap).map_err(|e| fail(format_args!("copy history db: {e}")))?;
     for suffix in ["-wal", "-shm", "-journal"] {
         let mut side = clean_db.as_os_str().to_os_string();
         side.push(suffix);
@@ -151,7 +158,7 @@ pub fn read_profile_history_in(
     }
 
     let flags = OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX;
-    let conn = Connection::open_with_flags(&snap, flags).map_err(|e| format!("open snapshot: {e}"))?;
+    let conn = Connection::open_with_flags(&snap, flags).map_err(|e| fail(format_args!("open snapshot: {e}")))?;
     let _ = conn.set_db_config(DbConfig::SQLITE_DBCONFIG_DEFENSIVE, true);
     let _ = conn.set_limit(Limit::SQLITE_LIMIT_LENGTH, 1 << 20);
     let _ = conn.set_limit(Limit::SQLITE_LIMIT_VDBE_OP, 5_000_000);
@@ -161,7 +168,7 @@ pub fn read_profile_history_in(
     conn.execute_batch(
         "PRAGMA trusted_schema = OFF; PRAGMA query_only = ON; PRAGMA temp_store = MEMORY;",
     )
-    .map_err(|e| format!("harden snapshot: {e}"))?;
+    .map_err(|e| fail(format_args!("harden snapshot: {e}")))?;
 
     let now = SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -295,10 +302,10 @@ fn collect_rows(conn: &Connection, select: &str, now: i64) -> Result<Vec<PageVis
            ELSE 10 END DESC, visited DESC
          LIMIT {MAX_PAGES}"
     );
-    let mut stmt = conn.prepare(&sql).map_err(|e| format!("query snapshot: {e}"))?;
-    let mut rows = stmt.query(params![now, now, now, now]).map_err(|e| format!("exec snapshot: {e}"))?;
+    let mut stmt = conn.prepare(&sql).map_err(|e| fail(format_args!("query snapshot: {e}")))?;
+    let mut rows = stmt.query(params![now, now, now, now]).map_err(|e| fail(format_args!("exec snapshot: {e}")))?;
     let mut out = Vec::new();
-    while let Some(row) = rows.next().map_err(|e| format!("read snapshot row: {e}"))? {
+    while let Some(row) = rows.next().map_err(|e| fail(format_args!("read snapshot row: {e}")))? {
         let url: String = row.get(0).unwrap_or_default();
         if web_page(&url).is_none() {
             continue;

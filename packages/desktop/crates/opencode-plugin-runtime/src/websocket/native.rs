@@ -17,6 +17,13 @@ use tungstenite::{Error as WsError, Message, WebSocket};
 
 use super::{Control, OutboundCmd, WsEvent, WsPhase};
 
+/// Builds an error message out of line, so the happy path keeps only a call on its error edges.
+#[cold]
+#[inline(never)]
+fn fail(args: std::fmt::Arguments<'_>) -> String {
+    std::fmt::format(args)
+}
+
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(15);
 const WRITE_TIMEOUT: Duration = Duration::from_secs(10);
 const CLOSE_HANDSHAKE_WAIT: Duration = Duration::from_millis(250);
@@ -247,27 +254,27 @@ fn dial(
     } else {
         return Err("WebSocket URL must start with ws:// or wss://".into());
     };
-    let mut req = url.into_client_request().map_err(|e| format!("invalid WebSocket URL: {e}"))?;
+    let mut req = url.into_client_request().map_err(|e| fail(format_args!("invalid WebSocket URL: {e}")))?;
     for (k, v) in headers {
         let lower = k.to_ascii_lowercase();
         if RESERVED_HEADERS.contains(&lower.as_str()) {
-            return Err(format!("header {k:?} is reserved by the WebSocket handshake"));
+            return Err(fail(format_args!("header {k:?} is reserved by the WebSocket handshake")));
         }
         if lower == "sec-websocket-protocol" && !protocols.is_empty() {
             return Err("cannot set both Sec-WebSocket-Protocol header and opts.protocols".into());
         }
-        let name = HeaderName::from_bytes(k.as_bytes()).map_err(|e| format!("invalid header name {k:?}: {e}"))?;
-        let value = HeaderValue::from_str(v).map_err(|e| format!("invalid header value for {k:?}: {e}"))?;
+        let name = HeaderName::from_bytes(k.as_bytes()).map_err(|e| fail(format_args!("invalid header name {k:?}: {e}")))?;
+        let value = HeaderValue::from_str(v).map_err(|e| fail(format_args!("invalid header value for {k:?}: {e}")))?;
         req.headers_mut().insert(name, value);
     }
     if !protocols.is_empty() {
         for proto in protocols {
             if !is_http_token(proto) {
-                return Err(format!("invalid WebSocket subprotocol token {proto:?}"));
+                return Err(fail(format_args!("invalid WebSocket subprotocol token {proto:?}")));
             }
         }
         let joined = protocols.join(", ");
-        let value = HeaderValue::from_str(&joined).map_err(|e| format!("invalid protocols header: {e}"))?;
+        let value = HeaderValue::from_str(&joined).map_err(|e| fail(format_args!("invalid protocols header: {e}")))?;
         req.headers_mut().insert("Sec-WebSocket-Protocol", value);
     }
 
@@ -291,7 +298,7 @@ fn dial(
             Err(e) => last_err = e.to_string(),
         }
     }
-    let tcp = connected.ok_or_else(|| format!("WebSocket connect failed: {last_err}"))?;
+    let tcp = connected.ok_or_else(|| fail(format_args!("WebSocket connect failed: {last_err}")))?;
     tcp.set_nodelay(true).ok();
     tcp.set_read_timeout(Some(CONNECT_TIMEOUT)).ok();
     tcp.set_write_timeout(Some(CONNECT_TIMEOUT)).ok();
@@ -301,7 +308,7 @@ fn dial(
         .max_frame_size(Some(MAX_FRAME_BYTES));
     match tungstenite::client_tls_with_config(req, tcp, Some(cfg), tls.then(net_trust::rustls_client_config).flatten().map(tungstenite::Connector::Rustls)) {
         Ok((ws, _)) => Ok(ws),
-        Err(tungstenite::HandshakeError::Failure(e)) => Err(format!("WebSocket handshake failed: {e}")),
+        Err(tungstenite::HandshakeError::Failure(e)) => Err(fail(format_args!("WebSocket handshake failed: {e}"))),
         Err(tungstenite::HandshakeError::Interrupted(_)) => Err("WebSocket handshake interrupted".into()),
     }
 }
@@ -313,10 +320,10 @@ fn resolve_host_port(host: &str, port: u16) -> Result<Vec<SocketAddr>, String> {
     }
     let addrs: Vec<SocketAddr> = (bare, port)
         .to_socket_addrs()
-        .map_err(|e| format!("failed to resolve {host}:{port}: {e}"))?
+        .map_err(|e| fail(format_args!("failed to resolve {host}:{port}: {e}")))?
         .collect();
     if addrs.is_empty() {
-        return Err(format!("no addresses resolved for {host}:{port}"));
+        return Err(fail(format_args!("no addresses resolved for {host}:{port}")));
     }
     Ok(addrs)
 }

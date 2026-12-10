@@ -25,6 +25,13 @@ use rusqlite::{Connection, OpenFlags};
 
 use super::snapshot::{MAX_SEED_DB_BYTES, MAX_SEED_WAL_BYTES, read_stamp};
 
+/// Builds an error message out of line, so the happy path keeps only a call on its error edges.
+#[cold]
+#[inline(never)]
+fn fail(args: std::fmt::Arguments<'_>) -> String {
+    std::fmt::format(args)
+}
+
 const ATTEMPTS: u32 = 3;
 const WAL_HEADER: usize = 32;
 const FRAME_HEADER: usize = 24;
@@ -163,28 +170,28 @@ impl Read for Image {
 fn attempt(db: &Path, wal_file: &Path) -> Result<Connection, String> {
     let before = read_stamp(db, wal_file)?;
     if before.db_len > MAX_SEED_DB_BYTES || before.wal_len > MAX_SEED_WAL_BYTES {
-        return Err(format!("{}: over the size cap ({} B, WAL {} B)", db.display(), before.db_len, before.wal_len));
+        return Err(fail(format_args!("{}: over the size cap ({} B, WAL {} B)", db.display(), before.db_len, before.wal_len)));
     }
     // A rollback journal with content: a writer without a WAL is in the middle of a commit.
     if fs::symlink_metadata(format!("{}-journal", db.display())).is_ok_and(|m| m.len() > 0) {
-        return Err(format!("{}: a rollback journal is beside it", db.display()));
+        return Err(fail(format_args!("{}: a rollback journal is beside it", db.display())));
     }
     let wal = match before.wal_len {
         0 => None,
         len => {
             let mut bytes = Vec::with_capacity(len as usize);
-            File::open(wal_file).and_then(|f| f.take(len).read_to_end(&mut bytes)).map_err(|e| format!("read {}: {e}", wal_file.display()))?;
+            File::open(wal_file).and_then(|f| f.take(len).read_to_end(&mut bytes)).map_err(|e| fail(format_args!("read {}: {e}", wal_file.display())))?;
             committed(bytes)
         }
     };
-    let mut file = File::open(db).map_err(|e| format!("open {}: {e}", db.display()))?;
+    let mut file = File::open(db).map_err(|e| fail(format_args!("open {}: {e}", db.display())))?;
     let page_size = match &wal {
         Some(wal) => wal.page_size,
         None => {
             let mut header = [0u8; 100];
-            file.read_exact(&mut header).map_err(|e| format!("read header {}: {e}", db.display()))?;
+            file.read_exact(&mut header).map_err(|e| fail(format_args!("read header {}: {e}", db.display())))?;
             if &header[..16] != b"SQLite format 3\0" {
-                return Err(format!("{}: not a database", db.display()));
+                return Err(fail(format_args!("{}: not a database", db.display())));
             }
             // 1 stands for 65536.
             match u16::from_be_bytes([header[16], header[17]]) {
@@ -194,27 +201,27 @@ fn attempt(db: &Path, wal_file: &Path) -> Result<Connection, String> {
         }
     };
     if !page_size_ok(page_size) {
-        return Err(format!("{}: page size {page_size}", db.display()));
+        return Err(fail(format_args!("{}: page size {page_size}", db.display())));
     }
     let page_size = page_size as u64;
     let pages = wal.as_ref().map_or(before.db_len / page_size, |w| u64::from(w.pages));
     let len = pages * page_size;
     if len == 0 || len > MAX_SEED_DB_BYTES {
-        return Err(format!("{}: {pages} pages of {page_size} B", db.display()));
+        return Err(fail(format_args!("{}: {pages} pages of {page_size} B", db.display())));
     }
     let mut in_wal: Vec<u32> = wal.as_ref().map(|w| w.at.keys().copied().collect()).unwrap_or_default();
     in_wal.sort_unstable();
     let image = Image { db: file, db_len: before.db_len, wal, in_wal, page_size, len, pos: 0 };
 
-    let mut conn = Connection::open_in_memory_with_flags(OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NO_MUTEX).map_err(|e| format!("open in memory: {e}"))?;
-    conn.deserialize_read_exact("main", image, len as usize, true).map_err(|e| format!("read {}: {e}", db.display()))?;
+    let mut conn = Connection::open_in_memory_with_flags(OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NO_MUTEX).map_err(|e| fail(format_args!("open in memory: {e}")))?;
+    conn.deserialize_read_exact("main", image, len as usize, true).map_err(|e| fail(format_args!("read {}: {e}", db.display())))?;
     if read_stamp(db, wal_file)? != before {
-        return Err(format!("{}: written while it was read", db.display()));
+        return Err(fail(format_args!("{}: written while it was read", db.display())));
     }
     match conn.query_row("PRAGMA integrity_check(1)", [], |r| r.get::<_, String>(0)) {
         Ok(s) if s.eq_ignore_ascii_case("ok") => Ok(conn),
-        Ok(other) => Err(format!("integrity_check failed: {other}")),
-        Err(e) => Err(format!("integrity_check error: {e}")),
+        Ok(other) => Err(fail(format_args!("integrity_check failed: {other}"))),
+        Err(e) => Err(fail(format_args!("integrity_check error: {e}"))),
     }
 }
 

@@ -8,6 +8,13 @@ use std::sync::Arc;
 
 use rune::{Image, Pixels};
 
+/// Builds an error message out of line, so the happy path keeps only a call on its error edges.
+#[cold]
+#[inline(never)]
+fn fail(args: std::fmt::Arguments<'_>) -> String {
+    std::fmt::format(args)
+}
+
 /// Where an image is.
 pub enum Load {
     /// Its bytes are on their way from the worker.
@@ -154,11 +161,11 @@ const MAX_FILE_IMAGE_BYTES: u64 = 32 << 20;
 #[cfg(not(target_arch = "wasm32"))]
 fn read_workspace_file_bounded(root: &str, rel: &str) -> Result<Vec<u8>, String> {
     let (canon_root, target) = crate::watcher::confine_path(root, rel, false)?;
-    let canon = std::fs::canonicalize(&target).map_err(|e| format!("{rel}: {e}"))?;
+    let canon = std::fs::canonicalize(&target).map_err(|e| fail(format_args!("{rel}: {e}")))?;
     if !canon.starts_with(&canon_root) {
         return Err("image path escapes the active workspace".into());
     }
-    let meta = std::fs::metadata(&canon).map_err(|e| format!("{rel}: {e}"))?;
+    let meta = std::fs::metadata(&canon).map_err(|e| fail(format_args!("{rel}: {e}")))?;
     check_image_file(&meta, rel)?;
     read_checked_file(&canon, meta.len())
 }
@@ -169,7 +176,7 @@ fn read_workspace_file_bounded(_root: &str, _rel: &str) -> Result<Vec<u8>, Strin
 }
 
 fn read_file_bounded(path: &std::path::Path) -> Result<Vec<u8>, String> {
-    let meta = std::fs::metadata(path).map_err(|e| format!("{}: {e}", path.display()))?;
+    let meta = std::fs::metadata(path).map_err(|e| fail(format_args!("{}: {e}", path.display())))?;
     check_image_file(&meta, path.display())?;
     read_checked_file(path, meta.len())
 }
@@ -178,10 +185,10 @@ fn read_file_bounded(path: &std::path::Path) -> Result<Vec<u8>, String> {
 /// and one over the size limit; `label` names it in the error.
 fn check_image_file(meta: &std::fs::Metadata, label: impl std::fmt::Display) -> Result<(), String> {
     if !meta.is_file() {
-        return Err(format!("{label}: not a regular file"));
+        return Err(fail(format_args!("{label}: not a regular file")));
     }
     if meta.len() > MAX_FILE_IMAGE_BYTES {
-        return Err(format!("{label}: image exceeds 32 MiB limit"));
+        return Err(fail(format_args!("{label}: image exceeds 32 MiB limit")));
     }
     Ok(())
 }
@@ -190,13 +197,13 @@ fn check_image_file(meta: &std::fs::Metadata, label: impl std::fmt::Display) -> 
 /// the buffer is sized from that check and the read stays bounded if the file grew since.
 fn read_checked_file(path: &std::path::Path, len: u64) -> Result<Vec<u8>, String> {
     use std::io::Read as _;
-    let file = std::fs::File::open(path).map_err(|e| format!("{}: {e}", path.display()))?;
+    let file = std::fs::File::open(path).map_err(|e| fail(format_args!("{}: {e}", path.display())))?;
     let mut bytes = Vec::with_capacity(len.min(MAX_FILE_IMAGE_BYTES) as usize);
     file.take(MAX_FILE_IMAGE_BYTES + 1)
         .read_to_end(&mut bytes)
-        .map_err(|e| format!("{}: {e}", path.display()))?;
+        .map_err(|e| fail(format_args!("{}: {e}", path.display())))?;
     if bytes.len() as u64 > MAX_FILE_IMAGE_BYTES {
-        return Err(format!("{}: image exceeds 32 MiB limit", path.display()));
+        return Err(fail(format_args!("{}: image exceeds 32 MiB limit", path.display())));
     }
     Ok(bytes)
 }
@@ -220,7 +227,7 @@ fn data_url(url: &str) -> Result<Vec<u8>, String> {
     let (meta, payload) = rest.split_once(',').ok_or("a data URL needs a comma")?;
     if meta.rsplit(';').next().is_some_and(|p| p.trim().eq_ignore_ascii_case("base64")) {
         let clean: Vec<u8> = percent_decode(payload).into_iter().filter(|c| !c.is_ascii_whitespace()).collect();
-        return LENIENT.decode(clean).map_err(|e| format!("data URL: {e}"));
+        return LENIENT.decode(clean).map_err(|e| fail(format_args!("data URL: {e}")));
     }
     Ok(percent_decode(payload))
 }
