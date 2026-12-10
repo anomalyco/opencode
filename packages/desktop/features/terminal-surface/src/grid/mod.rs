@@ -3,22 +3,19 @@
 
 mod cell;
 mod edge;
+mod metrics;
+mod paint;
 mod pointer;
 mod quote;
 mod rows;
 
-use std::cell::{Cell, RefCell};
-
-use rune::{
-    Cursor, Cx, El, Family, LineCap, PointerButton, Shape, Span, TextStyle, canvas, col, el, rich,
-    row, spacer, text,
-};
-use rune_knobs::Knobs;
-use rustc_hash::FxHashMap;
+use rune::{Cursor, Cx, El, PointerButton, TextStyle, col, el, row, spacer, text};
 use opencode_ui::palette::Pal;
 use opencode_ui::style::{UI, UI_SMALL};
-use terminal::{CursorShape, TerminalSnapshot};
+use terminal::TerminalSnapshot;
 
+pub use self::metrics::{cell_metrics, cell_metrics_at, cell_tracking, set_custom_font, terminal_font_style};
+use self::paint::{render_cursor, render_marks, render_preedit};
 pub(crate) use self::pointer::poll_edge_scroll;
 pub use self::quote::{QuotePlace, QuoteSource};
 pub use self::rows::{clear_idle_rows, trim_hidden_rows};
@@ -30,7 +27,7 @@ pub(crate) use self::rows::{
 use self::pointer::{ViewportInput, attach_text_drag, attach_viewport_handlers, render_quote_bar, render_scrollbar};
 use self::rows::{build_rows, cell_fg_color};
 use crate::mount::TextDrag;
-use crate::{HoverLink, TERM_FONT, TERM_SIZE, TerminalSurfaceHost, TerminalTab, find, input, links};
+use crate::{HoverLink, TerminalSurfaceHost, TerminalTab, find, links};
 
 /// The terminal's pane, which owns its keys while the screen in it has focus.
 pub const VIEWPORT_KEY: &str = "terminal-viewport";
@@ -51,106 +48,6 @@ pub static TERMINAL_ICON: rune::Icon = rune::Icon {
     view: 16.0,
     body: r#"<path d="M4.5 11.5L7.5 8.5L4.5 5.5M11.5 11.5H8.5" stroke-linecap="round" stroke-linejoin="round" stroke="currentColor" fill="none"/><path d="M1.5 14.25V1.75C1.5 1.61193 1.61193 1.5 1.75 1.5H14.25C14.3881 1.5 14.5 1.61193 14.5 1.75V14.25C14.5 14.3881 14.3881 14.5 14.25 14.5H1.75C1.61193 14.5 1.5 14.3881 1.5 14.25Z" stroke-linecap="round" stroke="currentColor" fill="none"/>"#,
 };
-
-type MetricCache = FxHashMap<(u8, u32, u64), (f32, f32, f32)>;
-
-thread_local! {
-    static METRIC_CACHE: RefCell<MetricCache> = RefCell::new(FxHashMap::default());
-}
-
-thread_local! {
-    /// Settings › Appearance › Terminal Font's installed family, before the default face, as a
-    /// family list; `None` for one of the knob's faces.
-    static CUSTOM: Cell<Option<&'static str>> = const { Cell::new(None) };
-}
-
-/// Puts installed family `name` (empty for none) before the terminal's default face.
-///
-/// Delegates to `opencode_ui::terminal_font::resolve_custom` so built-ins borrow static literals,
-/// installed families canonicalize and deduplicate without a breaking entry cap, and unresolvable
-/// names fall back without leaking memory.
-pub fn set_custom_font(name: &str) {
-    CUSTOM.set(opencode_ui::terminal_font::resolve_custom(
-        name,
-        opencode_ui::terminal_font::ResolveMode::Committed,
-    ));
-}
-
-pub fn terminal_font_style(knobs: &Knobs) -> (u8, TextStyle) {
-    let custom = CUSTOM.get();
-    // A typed family measures apart from the knob's faces.
-    let choice = if custom.is_some() { 200 } else { knobs.get(&TERM_FONT).round() as u8 };
-    let size = knobs.get(&TERM_SIZE).clamp(10.0, 22.0);
-    // ghostty-web's cell: the face's ascent and descent, 18 px at Desktop's 14 px.
-    let lh = (size * 1.3).round();
-    let family = match choice {
-        _ if custom.is_some() => Family::Named(custom.unwrap_or_default()),
-        // By name, so the code font (the mono slot) doesn't change the terminal's.
-        1 => Family::Named("IBM Plex Mono, OpenMono, OpenMono Icons"),
-        2 => Family::SystemMono,
-        3 => Family::Named("OpenMono, OpenMono Icons"),
-        _ => Family::Named("CommitMono, OpenMono, OpenMono Icons"),
-    };
-    let mut st = TextStyle::new(size, 400.0).lh(lh);
-    st.family = family;
-    // Disable ligatures/contextual alternates that could shift cell widths on grid runs.
-    st.features = "'calt' 0, 'liga' 0";
-    (choice, st)
-}
-
-pub fn cell_metrics(choice: u8, style: TextStyle) -> (f32, f32) {
-    cell_metrics_at(choice, style, 1.0)
-}
-
-/// The cell at `scale` device pixels a point, as ghostty-web measures it (`renderer.ts`
-/// `measureFont`): the advance of "M" and the face's ascent plus descent, each rounded to whole
-/// device pixels, so the grid stays integral. At 14 pt on a 1x screen JetBrains Mono's 8.4 pt
-/// advance makes an 8 pt cell, 8.67 at 1.5x.
-pub fn cell_metrics_at(choice: u8, style: TextStyle, scale: f32) -> (f32, f32) {
-    let (cw, ch, _) = measure(choice, style, scale);
-    (cw, ch)
-}
-
-/// The spacing that sets the face's glyphs one cell apart: the cell less the face's advance.
-pub fn cell_tracking(choice: u8, style: TextStyle, scale: f32) -> f32 {
-    let (cw, _, advance) = measure(choice, style, scale);
-    cw - advance
-}
-
-fn measure(choice: u8, style: TextStyle, scale: f32) -> (f32, f32, f32) {
-    // A font switch (Settings › Appearance) can change what a style's family resolves to.
-    // A typed family measures apart from the knob's faces and from another typed family.
-    let family = match style.family {
-        Family::Named(list) => list.as_ptr() as u64,
-        _ => 0,
-    };
-    let scale = if scale > 0.0 { scale } else { 1.0 };
-    let key = (choice, style.size.to_bits() ^ scale.to_bits().rotate_left(16), rune::text::font_epoch() ^ family);
-    METRIC_CACHE.with(|c| {
-        if let Some(&m) = c.borrow().get(&key) {
-            return m;
-        }
-        let style = style.tracking(0.0);
-        let advance = rune::text::advance("MMMMMMMMMM", style) / 10.0;
-        let advance = if advance > 1.0 { advance } else { (style.size * 0.6).max(6.0) };
-        let cw = (advance * scale).round().max(1.0) / scale;
-        // OpenMono's font box (hhea 965 up, 220 down at 1000 UPM, `opencode#64797`), each side
-        // rounded as the canvas reports it; another face keeps its line height.
-        let ch = if choice == 3 {
-            let px = style.size * scale;
-            ((px * 0.965).round() + (px * 0.22).round()).max(1.0) / scale
-        } else {
-            style.line_px().max(style.size.ceil() + 2.0)
-        };
-        let m = (cw, ch, advance);
-        let mut cache = c.borrow_mut();
-        if cache.len() >= 64 {
-            cache.clear();
-        }
-        cache.insert(key, m);
-        m
-    })
-}
 
 /// A terminal's view in its pane (Desktop's `TerminalPanel`): the selected terminal `tab_id` (the
 /// workspace's active one without it) inset 14 by 12, or the notice while the session's terminals
@@ -630,102 +527,6 @@ fn build_scrollbar_island<H: TerminalSurfaceHost + 'static>(
     el().key("terminal-scrollbar-empty").w(SCROLLBAR_W).h(cfg.body_h)
 }
 
-/// Finished commands (the shell's OSC 133 marks): a dot in the margin beside each one's prompt,
-/// the success colour for exit 0 and the danger colour for any other, saying how it ended.
-fn render_marks<'a>(p: &'a Pal, snap: &'a TerminalSnapshot, cell_h: f32) -> impl Iterator<Item = El> + 'a {
-    let dot = 6.0;
-    snap.marks.iter().map(move |&(row, mark)| {
-        let took = took(mark.ms);
-        let (color, said) = match mark.exit {
-            Some(0) => (p.success, opencode_i18n::t!("rune.terminal.mark.ok", duration = took)),
-            Some(code) => (p.danger, opencode_i18n::t!("rune.terminal.mark.failed", code = code.to_string(), duration = took)),
-            None => (p.muted, opencode_i18n::t!("rune.terminal.mark.finished", duration = took)),
-        };
-        el().key(format!("terminal-mark-{row}"))
-            .absolute((PAD_X - dot) / 2.0, PAD_Y + f32::from(row) * cell_h + (cell_h - dot) / 2.0)
-            .size(dot, dot)
-            .radius(dot / 2.0)
-            .fill(color)
-            .role("image")
-            .label(said.clone())
-            .help(said)
-    })
-}
-
-/// A command's run time as the mark says it: `340 ms`, `2.4 s`, `3 min 5 s`.
-fn took(ms: u32) -> String {
-    match ms {
-        0..1_000 => format!("{ms} ms"),
-        1_000..60_000 => format!("{:.1} s", f64::from(ms) / 1_000.0),
-        _ => format!("{} min {} s", ms / 60_000, ms / 1_000 % 60),
-    }
-}
-
-fn render_cursor(
-    p: &Pal,
-    snap: &TerminalSnapshot,
-    cell_w: f32,
-    cell_h: f32,
-    focused: bool,
-    lit: bool,
-) -> El {
-    let x = f32::from(snap.cursor.col) * cell_w;
-    let y = f32::from(snap.cursor.row) * cell_h;
-    let cur_w = if snap.cursor.wide_tail { cell_w * 2.0 } else { cell_w };
-    let color = snap.cursor_color.to_rune();
-
-    let mut shape = Shape::new();
-    if !focused || snap.cursor.shape == CursorShape::HollowBlock {
-        if !focused || lit {
-            let stroke = p.text.alpha(0.75);
-            shape = shape.stroke_with(
-                vec![
-                    [0.5, 0.5],
-                    [cur_w - 0.5, 0.5],
-                    [cur_w - 0.5, cell_h - 0.5],
-                    [0.5, cell_h - 0.5],
-                ],
-                true,
-                1.0,
-                LineCap::Butt,
-                stroke,
-            );
-        }
-    } else if lit {
-        match snap.cursor.shape {
-            CursorShape::Bar => {
-                shape = shape.fill(
-                    vec![[0.0, 0.0], [2.0, 0.0], [2.0, cell_h], [0.0, cell_h]],
-                    color,
-                );
-            }
-            CursorShape::Underline => {
-                let uy = (cell_h - 2.0).max(0.0);
-                shape = shape.fill(
-                    vec![[0.0, uy], [cur_w, uy], [cur_w, cell_h], [0.0, cell_h]],
-                    color,
-                );
-            }
-            CursorShape::Block | CursorShape::HollowBlock => {
-                shape = shape.fill(
-                    vec![[0.0, 0.0], [cur_w, 0.0], [cur_w, cell_h], [0.0, cell_h]],
-                    color.alpha(0.42),
-                );
-            }
-        }
-    }
-
-    canvas(shape)
-        .key("terminal-cursor")
-        // The caret a reader follows is the screen's text selection; this draws it.
-        .a11y_hidden()
-        .absolute(x, y)
-        .size(cur_w, cell_h)
-        .instant_changes()
-        .transition(rune::Transition::none())
-        .inert()
-}
-
 /// The selection's last row and the first selected column on it.
 pub(crate) fn selection_corner(snap: &TerminalSnapshot) -> Option<(u16, u16)> {
     snap.screen_rows
@@ -733,28 +534,4 @@ pub(crate) fn selection_corner(snap: &TerminalSnapshot) -> Option<(u16, u16)> {
         .enumerate()
         .rev()
         .find_map(|(r, row)| row.bg_spans.iter().find(|s| s.selected).map(|s| (s.start_col, r as u16)))
-}
-
-/// The composition over the cells from the cursor on, on the terminal's background so the cells
-/// under it don't show through, underlined as marked text is, with a caret where the input
-/// method puts it.
-fn render_preedit(
-    pre: &input::Preedit,
-    snap: &TerminalSnapshot,
-    x: f32,
-    y: f32,
-    cell_h: f32,
-    style: TextStyle,
-) -> El {
-    let fg = snap.fg.to_rune();
-    let caret = pre.cursor.map(|(start, _)| rune::text::advance(pre.text.get(..start).unwrap_or(&pre.text), style));
-    let mut span = Span::new(0, pre.text.len()).color(fg);
-    span.underline = Some(fg);
-    el().key("terminal-preedit")
-        .absolute(x, y)
-        .h(cell_h)
-        .fill(snap.bg.to_rune())
-        .inert()
-        .child(rich(pre.text.clone(), vec![span]).font(style))
-        .children(caret.map(|cx| el().key("terminal-preedit-caret").absolute(cx, 0.0).size(1.0, cell_h).fill(snap.cursor_color.to_rune())))
 }

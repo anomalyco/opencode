@@ -12,6 +12,9 @@
 //! else) is joined off the UI thread, writes made meanwhile are handed to it, and every window is
 //! woken to take what the packet didn't hold (closed tabs, the other drafts, prompt history).
 
+mod notice;
+mod queued;
+
 use std::collections::BTreeMap;
 use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 use std::time::Duration;
@@ -19,6 +22,10 @@ use std::time::Duration;
 use opencode_storage::{AppStorage, BootPacket, FlushReason, ImportGroup, Lookup, Opening, PluginRecord, Storage, StorageConfig, WindowFrame};
 use rune::Waker;
 use serde_json::Value;
+
+pub use self::notice::{Notice, drafts_replayed, take_notice};
+use self::notice::{BootNoticeEvent, Opened, told};
+use self::queued::{Queued, StorageTask};
 
 /// Where the open is.
 enum Phase {
@@ -62,34 +69,6 @@ enum Effect {
     Presented(Storage),
 }
 
-/// How the database opened, for what the windows are told.
-enum Opened {
-    Saving { drafts_replayed: bool, dropped_drafts: Option<(usize, String)> },
-    /// It couldn't (why): this run keeps its changes in memory.
-    Memory(String),
-    /// Another copy of the app has the profile: this run keeps its changes in memory.
-    InUse,
-    /// It was damaged: moved aside (here) and a new one made.
-    Fresh(std::path::PathBuf),
-}
-
-impl Opened {
-    fn of(report: opencode_storage::BootReport) -> Opened {
-        match (report.error, report.damaged) {
-            (Some(why), _) if why == opencode_storage::IN_USE => Opened::InUse,
-            (Some(why), _) => Opened::Memory(why),
-            (None, Some(kept)) => Opened::Fresh(kept),
-            (None, None) => {
-                #[cfg(not(target_arch = "wasm32"))]
-                let dropped_drafts = (report.import.seeded_dropped_drafts > 0).then(|| (report.import.seeded_dropped_drafts, report.import.seeded_source_dir.as_ref().map_or_else(String::new, |p| p.display().to_string())));
-                #[cfg(target_arch = "wasm32")]
-                let dropped_drafts = None;
-                Opened::Saving { drafts_replayed: !report.created && report.journal_replayed, dropped_drafts }
-            }
-        }
-    }
-}
-
 /// Whether the first frame was presented when the storage was adopted.
 enum Frame { Presented, Pending }
 
@@ -110,122 +89,6 @@ pub const DEV: &str = "rune.dev";
 
 static PHASE: Mutex<Option<Phase>> = Mutex::new(None);
 static READY: Condvar = Condvar::new();
-
-/// What the windows are told about where their state is, once, by the first window to take it.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub enum Notice {
-    /// The database couldn't open (why): this run keeps its changes in memory.
-    Memory(String),
-    /// Another copy of OpenCode has this profile open: this run keeps its changes in memory.
-    InUse,
-    /// Another copy of OpenCode is finishing a save: the windows show the last save until it has.
-    Waiting,
-    /// The saved state was damaged: it's kept at this path, and the app started a new one.
-    Damaged(String),
-    /// Another process holds the file: the windows show its last checkpoint, and nothing is saved.
-    Checkpoint,
-    /// Another process holds the file and won't let it be read: a first-run screen; the saved
-    /// state is untouched, and nothing is saved.
-    FirstRun,
-    /// The file came free and still holds what the windows show, or writes that failed succeed
-    /// again: changes are saved again.
-    Saving,
-    /// Writes to the database fail (`opencode_storage::write_trouble`): what changes stays in memory
-    /// and is written once a write succeeds. `full` when the disk is full, else the failure's words.
-    NotSaving { full: bool, why: String },
-    /// Some Official Desktop drafts could not be migrated (missing chunk/attachment blob).
-    SeedDroppedDrafts { count: usize, official_dir: String },
-}
-
-/// Hand-over of a boot-time storage notice (and whether drafts replayed) to the first window.
-enum BootNotice {
-    /// Before stage B adopts, and the boot packet was not held.
-    Booting,
-    /// The first frame showed a held file's stand-in; its notice has not been taken yet.
-    HeldOwed(Notice),
-    /// The first frame showed a held file's stand-in; its notice was already taken.
-    HeldTold,
-    /// Stage B adopted and owes the first window one notice (never coincides with replayed drafts).
-    Owed(Notice),
-    /// Stage B adopted with no boot notice left; no existing draft journal replayed.
-    Settled,
-    /// Stage B adopted cleanly after replaying an existing draft journal; no boot notice owed.
-    DraftsReplayed,
-}
-
-enum BootNoticeEvent {
-    Held(Notice),
-    Adopted { opened: Opened, held_by_another_copy: bool },
-    Take,
-}
-
-impl BootNotice {
-    fn drafts_replayed(&self) -> bool { matches!(self, Self::DraftsReplayed) }
-
-    fn step(&mut self, event: BootNoticeEvent) -> Option<Notice> {
-        match (std::mem::replace(self, Self::Settled), event) {
-            (Self::Booting, BootNoticeEvent::Held(notice)) => { *self = Self::HeldOwed(notice); None }
-            (Self::Booting, BootNoticeEvent::Adopted { opened, .. }) => {
-                *self = match opened {
-                    Opened::Memory(why) => Self::Owed(Notice::Memory(why)),
-                    Opened::InUse => Self::Owed(Notice::InUse),
-                    Opened::Fresh(kept) => Self::Owed(Notice::Damaged(kept.display().to_string())),
-                    Opened::Saving { dropped_drafts: Some((count, official_dir)), .. } => Self::Owed(Notice::SeedDroppedDrafts { count, official_dir }),
-                    Opened::Saving { drafts_replayed: true, dropped_drafts: None } => Self::DraftsReplayed,
-                    Opened::Saving { drafts_replayed: false, dropped_drafts: None } => Self::Settled,
-                };
-                None
-            }
-            (held @ (Self::HeldOwed(_) | Self::HeldTold), BootNoticeEvent::Adopted { opened, held_by_another_copy }) => {
-                let kept_notice = match held { Self::HeldOwed(n) => Some(n), _ => None };
-                *self = match opened {
-                    // Held for another copy finishing a save ("OpenCode is finishing a save"), and the file
-                    // changed under it: now it says this window won't save.
-                    Opened::Memory(_) if held_by_another_copy => Self::Owed(Notice::InUse),
-                    // The first frame's notice already says nothing is saved.
-                    Opened::Memory(_) => kept_notice.map_or(Self::Settled, Self::Owed),
-                    // In its own words, over a held frame's notice that blames another program.
-                    Opened::InUse => Self::Owed(Notice::InUse),
-                    Opened::Fresh(kept) => Self::Owed(Notice::Damaged(kept.display().to_string())),
-                    Opened::Saving { .. } => Self::Owed(Notice::Saving),
-                };
-                None
-            }
-            (Self::HeldOwed(n), BootNoticeEvent::Take) => { *self = Self::HeldTold; Some(n) }
-            (Self::Owed(n), BootNoticeEvent::Take) => { *self = Self::Settled; Some(n) }
-            (state, _) => { *self = state; None }
-        }
-    }
-}
-
-/// What the windows were last told about ongoing database writes.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum WriteStatus { Saving, Failed, DiskFull }
-
-impl WriteStatus {
-    fn step(&mut self, trouble: Option<opencode_storage::WriteTrouble>) -> Option<Notice> {
-        let next = match &trouble {
-            None => Self::Saving,
-            Some(opencode_storage::WriteTrouble::Failed(_)) => Self::Failed,
-            Some(opencode_storage::WriteTrouble::DiskFull) => Self::DiskFull,
-        };
-        if next == *self { return None; }
-        let was = std::mem::replace(self, next);
-        match trouble {
-            Some(opencode_storage::WriteTrouble::DiskFull) => Some(Notice::NotSaving { full: true, why: String::new() }),
-            Some(opencode_storage::WriteTrouble::Failed(why)) => Some(Notice::NotSaving { full: false, why }),
-            None if was != Self::Saving => Some(Notice::Saving),
-            None => None,
-        }
-    }
-}
-
-/// The boot-time notice hand-over and ongoing write status owed to the windows.
-struct Told { boot: BootNotice, writes: WriteStatus }
-
-static TOLD: Mutex<Told> = Mutex::new(Told { boot: BootNotice::Booting, writes: WriteStatus::Saving });
-
-fn told() -> MutexGuard<'static, Told> { TOLD.lock().unwrap_or_else(std::sync::PoisonError::into_inner) }
 
 /// Each window's waker, woken once the storage is ready.
 static WAKERS: Mutex<Vec<Waker>> = Mutex::new(Vec::new());
@@ -266,50 +129,6 @@ fn step(phase: Phase, event: Event) -> (Phase, Option<Effect>) {
         (Phase::Joining { queued, .. }, Event::Joined(storage, opened)) => (Phase::Ready(storage.clone()), Some(Effect::Adopt(storage, queued, opened, Frame::Presented))),
         (Phase::Early { storage, .. }, Event::Presented) => (Phase::Ready(storage.clone()), Some(Effect::Presented(storage))),
         (phase, _) => (phase, None),
-    }
-}
-
-type QueuedPreview = (String, String, Option<(i64, Arc<[u8]>)>);
-type StorageTask = Box<dyn FnOnce(&Storage) + Send>;
-
-/// Writes made before stage B was in hand, newest last; reads see them.
-#[derive(Default)]
-struct Queued {
-    state: Vec<(String, String, Option<Arc<str>>)>,
-    docs: Vec<(String, Option<String>, u64)>,
-    frames: Vec<(String, WindowFrame)>,
-    forgotten: Vec<String>,
-    previews: Vec<QueuedPreview>,
-    /// Work that needs the storage itself (the outbox's reads and Tier 0 rows), in order.
-    later: Vec<StorageTask>,
-}
-
-impl Queued {
-    fn state(&self, name: &str, key: &str) -> Option<Option<Arc<str>>> {
-        self.state.iter().rev().find(|(n, k, _)| n == name && k == key).map(|(_, _, v)| v.clone())
-    }
-
-    fn current_state(&self, boot: &BootPacket, name: &str, key: &str) -> Option<Arc<str>> {
-        self.state(name, key).unwrap_or_else(|| boot.state(name, key).map(Arc::from))
-    }
-
-    fn doc(&self, key: &str) -> Option<Option<String>> {
-        self.docs.iter().rev().find(|(k, ..)| k == key).map(|(_, v, _)| v.clone())
-    }
-
-    fn frame(&self, boot: &BootPacket, id: &str) -> Option<WindowFrame> {
-        self.frames.iter().rev().find(|(i, _)| i == id).map(|(_, f)| *f).or_else(|| boot.frame(id))
-    }
-
-    fn apply(self, s: &Storage) {
-        for (name, key, value) in self.state {
-            match value { Some(v) => { s.state().set(&name, &key, v); } None => { s.state().delete(&name, &key); } }
-        }
-        for (key, value, rev) in self.docs { s.documents().set_rev(&key, value, rev); }
-        for (id, frame) in self.frames { s.windows().set_frame(&id, frame); }
-        for id in self.forgotten { s.windows().forget(&id); }
-        for (server, session, value) in self.previews { s.previews().set(&server, &session, value); }
-        for f in self.later { f(s); }
     }
 }
 
@@ -364,14 +183,6 @@ fn joined(opening: Opening) {
     send(Event::Joined(storage, Opened::of(report)));
 }
 
-/// What the windows must be told about their state, once: the first window to take it says so.
-/// A run in memory by design (headless, fixtures) has nothing to tell.
-pub fn take_notice() -> Option<Notice> {
-    let mut t = told();
-    // Writes that start or stop failing, told once each way (by the first window to poll).
-    t.boot.step(BootNoticeEvent::Take).or_else(|| t.writes.step(opencode_storage::write_trouble()))
-}
-
 /// This process is the app's one instance: the open may take the database's lock now (the
 /// record's raw read ran beside the claim).
 #[cfg(not(target_arch = "wasm32"))]
@@ -380,9 +191,6 @@ pub fn claimed() {
     let guard = lock();
     if let Some(Phase::Opening { opening } | Phase::Booted { opening, .. }) = &*guard { opening.proceed(); }
 }
-
-/// True when an existing draft journal from the previous run attached and replayed cleanly.
-pub fn drafts_replayed() -> bool { told().boot.drafts_replayed() }
 
 pub(crate) fn wake_all() {
     let wakers = WAKERS.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
