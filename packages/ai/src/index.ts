@@ -312,8 +312,11 @@ const make = (options: ClientOptions = {}) => {
     return iterate(Text.loop(input, { ...options, http: undefined }), options)
   }
 
-  /** Read `events` from `stream` or `loop` to the end and fold them into the final result. */
-  const collect = <Event extends StreamEvent>(events: AsyncIterable<Event>, options?: RunOptions) =>
+  /**
+   * Read `events` from `stream` or `loop` to the end and fold them into the final result. It makes no request of its
+   * own: `events` already carries the middleware of the call that made it.
+   */
+  const collect = <Event extends StreamEvent>(events: AsyncIterable<Event>, options?: Omit<RunOptions, "middleware">) =>
     run(Text.collect(Stream.fromAsyncIterable(events, (error) => error)), options)
 
   function compact(
@@ -400,13 +403,8 @@ const make = (options: ClientOptions = {}) => {
       options?: PromiseOptions<StreamOptions>,
     ) => run(Text.text(input, { ...options, http: undefined }), options),
     /** Run one model call that must answer with `schema`, and return the decoded value. */
-    object: <
-      const Model extends LanguageModel,
-      S extends OutputSchema,
-      Tools extends RequestTools = RequestTools,
-      const Choice extends ToolChoice.Input = ToolChoice.Input,
-    >(
-      input: PromiseRequest<LLMRequestInput<Model, Tools, Choice>> & { readonly schema: S },
+    object: <const Model extends LanguageModel, S extends OutputSchema>(
+      input: PromiseRequest<TextInput<Model>> & { readonly schema: S },
       options?: PromiseOptions<StreamOptions>,
     ): Promise<OutputType<S>> => run(Text.object(input, { ...options, http: undefined }), options),
     stream,
