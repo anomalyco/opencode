@@ -61,6 +61,7 @@ import {
 import { ToolFailure, build } from "./tool.js"
 import type {
   NoExecute,
+  PromiseToolExecute,
   ToolExecuteContext,
   ToolInput,
   ToolInputType,
@@ -557,7 +558,10 @@ const scoped = <Self extends Effect.Effect<unknown, unknown, unknown> | Stream.S
 const fileError = (message: string, cause: unknown) =>
   new AIError({ reason: new InvalidRequestError({ message, cause }) })
 
-/** `tool` from `@opencode/ai/effect`, with an `execute` that returns a value or a Promise and throws to fail. */
+/**
+ * `tool` from `@opencode/ai/effect`, with an `execute` that returns a value or a Promise and throws to fail. The tool
+ * keeps that `execute`; the runtime calls it through an Effect.
+ */
 export const tool = <
   Input extends ToolInput = typeof Schema.Unknown,
   Success extends ToolOutputSchema = typeof Schema.Unknown,
@@ -572,7 +576,7 @@ export const tool = <
   >,
 ) => {
   const execute = config.execute
-  return build(
+  return build<Input, Success, Result, Name, PromiseToolExecute<Input, Success>>(
     config,
     execute &&
       ((input, context) =>
@@ -587,7 +591,58 @@ export const tool = <
 export const ai: Omit<Client, "dispose"> = /* @__PURE__ */ (() => Struct.omit(make(), ["dispose"]))()
 
 export type { FetchMiddleware } from "./fetch-middleware.js"
+export type {
+  PromiseExecutableTool as ExecutableTool,
+  PromiseTool as Tool,
+  PromiseToolOptions as ToolOptions,
+} from "./tool.js"
 export { Media, WebSocket }
 export { Api } from "./promise-api.js"
-export { Provider } from "./provider.js"
-export * from "./public.js"
+export { Provider } from "./promise-provider.js"
+// Schema values a Promise caller has no use for without Effect's `Schema` module are exported as types only.
+export type * from "./public.js"
+export {
+  AIError,
+  AuthenticationError,
+  CompactionPart,
+  ContentBlockID,
+  ContentPolicyError,
+  EffortPart,
+  IncompleteError,
+  InvalidProviderOutputError,
+  InvalidRequestError,
+  isContextOverflow,
+  isRetryable,
+  JobIncompleteError,
+  LanguageModel,
+  MediaEvent,
+  MediaPart,
+  Message,
+  ModelID,
+  ProviderConfigurationError,
+  ProviderID,
+  ProviderInternalError,
+  QuotaExceededError,
+  RateLimitError,
+  RawEvent,
+  ReasoningEfforts,
+  ReasoningPart,
+  ResponseID,
+  Secret,
+  StepStart,
+  StreamEvent,
+  StructuredOutputError,
+  SystemPart,
+  TextPart,
+  TimeoutError,
+  ToolCallID,
+  ToolCallPart,
+  ToolDefinition,
+  ToolEntry,
+  ToolNamespace,
+  ToolResultPart,
+  ToolResultValue,
+  TransportError,
+  UnknownProviderError,
+  UnsupportedOperationError,
+} from "./public.js"

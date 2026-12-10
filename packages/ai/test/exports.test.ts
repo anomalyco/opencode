@@ -1,6 +1,6 @@
 import { internal } from "../src/api-internal.js"
 import { describe, expect, test } from "bun:test"
-import { Effect, Layer } from "effect"
+import { Effect, Layer, Schema } from "effect"
 import { HttpClient } from "effect/http"
 import { ai, AI, AIError, LanguageModel, StreamEvent, Media, RawEvent, WebSocket } from "@opencode/ai/effect"
 import { Api, RequestExecutor } from "@opencode/ai/internal"
@@ -90,10 +90,59 @@ describe("public exports", () => {
     expect(promise.ai.embedding.generate).toBeFunction()
   })
 
+  test("the Promise root exports only the schema values a Promise caller uses", async () => {
+    const promise = await import("@opencode/ai")
+    expect(
+      Object.entries(promise)
+        .filter(([, value]) => Schema.isSchema(value))
+        .map(([name]) => name)
+        .sort(),
+    ).toEqual([
+      "AIError",
+      "AuthenticationError",
+      "CompactionPart",
+      "ContentBlockID",
+      "ContentPolicyError",
+      "EffortPart",
+      "IncompleteError",
+      "InvalidProviderOutputError",
+      "InvalidRequestError",
+      "JobIncompleteError",
+      "MediaEvent",
+      "MediaPart",
+      "Message",
+      "ModelID",
+      "ProviderConfigurationError",
+      "ProviderID",
+      "ProviderInternalError",
+      "QuotaExceededError",
+      "RateLimitError",
+      "RawEvent",
+      "ReasoningPart",
+      "ResponseID",
+      "StepStart",
+      "StreamEvent",
+      "StructuredOutputError",
+      "SystemPart",
+      "TextPart",
+      "TimeoutError",
+      "ToolCallID",
+      "ToolCallPart",
+      "ToolDefinition",
+      "ToolEntry",
+      "ToolNamespace",
+      "ToolResultPart",
+      "ToolResultValue",
+      "TransportError",
+      "UnknownProviderError",
+      "UnsupportedOperationError",
+    ])
+  })
+
   test("both entry points build custom providers and APIs", async () => {
     const promise = await import("@opencode/ai")
     const effect = await import("@opencode/ai/effect")
-    expect(promise.Provider).toBe(Provider)
+    expect(promise.Provider.make).toBe(Provider.make)
     expect(effect.Provider).toBe(Provider)
     expect(Object.keys(promise.Api).filter((name) => name !== "Api")).toEqual(["make"])
     expect(Object.keys(effect.Api).filter((name) => name !== "Api")).toEqual(["make"])
