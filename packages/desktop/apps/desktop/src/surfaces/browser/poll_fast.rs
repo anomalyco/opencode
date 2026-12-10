@@ -582,30 +582,29 @@ pub(super) fn try_fast_visible_pane_tabs(
     Some(out)
 }
 
-/// O(1) dormant fast exit at the top of `plugin_host::native::browser::poll`: returns `true`
-/// when the browser engine is disconnected and quiet, zero tabs/overlays/prompts/devtools/cookie
-/// jobs/extension events/previews exist, and settled visibility & openers stamps match.
-pub(crate) fn is_browser_poll_dormant(app: &App, now: Instant) -> bool {
+/// O(1) quiescent fast exit at the top of `plugin_host::native::browser::poll`: returns `true`
+/// when the browser engine is quiet (disconnected or connected with live tabs), zero pending
+/// queues/overlays/devtools/cookie jobs/extension events/previews exist, settled visibility,
+/// openers, prompt-UI, viewport, focus, and residency stamps match, and `poll_wake` already
+/// covers the earliest pending deadline.
+pub(crate) fn is_browser_poll_quiet(app: &App, now: Instant, now_clock: f64) -> bool {
     let b = Tracked::untracked(&app.workspace_panes.browser);
-    let (quiet, connected, _) = b.host.quiet_snapshot(now);
+    let host = &b.host;
+    let (quiet, connected, ready) = host.quiet_snapshot(now);
     if !quiet
-        || connected
-        || !b.host.tabs().is_empty()
         || !b.devtools.is_empty()
         || !b.cookies.is_idle()
+        || (connected && ready && host.engine_cookies() && b.cookies.has_disk_count_active())
         || b.app_icons.has_landed()
         || !b.preview_bindings.is_empty()
-        || b.host.has_preview_fetches()
+        || host.has_preview_fetches()
         || !matches!(b.overlay.state, super::comment::Overlay::Idle)
         || !b.overlay.describe.is_idle()
         || !b.active_app_reviews.borrow().is_empty()
-        || !b.unseen_tabs.is_empty()
         || !matches!(b.visibility.slide, super::poll::CloseSlide::Idle)
-        || b.visibility.poll_wake.get() != super::poll::BrowserPollWake::Idle
     {
         return false;
     }
-    let host = &b.host;
     if host.has_unsupported_local_previews()
         || host.has_closed_tabs()
         || host.has_popup_opens()
@@ -631,14 +630,6 @@ pub(crate) fn is_browser_poll_dormant(app: &App, now: Instant) -> bool {
     {
         return false;
     }
-    let prompts = app.kernel.slots.untracked(&super::prompts::BROWSER_PROMPTS);
-    if prompts.visible_tab.is_some()
-        || prompts.dialog_target.is_some()
-        || prompts.auth_target.is_some()
-        || prompts.perm_target.is_some()
-    {
-        return false;
-    }
     if app.kernel.slots.untracked(&super::extensions::BROWSER_EXTENSIONS).has_pending_apply()
         || host.extension_notifications_enabled()
             != Some(crate::notifications::extension_notifications_allowed(app))
@@ -653,6 +644,121 @@ pub(crate) fn is_browser_poll_dormant(app: &App, now: Instant) -> bool {
         return false;
     }
     let vis = vis_stamp(app);
-    b.visibility.cache.vis_stamp.get() == Some(vis)
-        && b.visibility.cache.openers_stamp.get() == Some(vis.core)
+    if b.visibility.cache.vis_stamp.get() != Some(vis)
+        || b.visibility.cache.openers_stamp.get() != Some(vis.core)
+    {
+        return false;
+    }
+    let hard_hidden = app.is_browser_hard_hidden();
+    if !b.unseen_tabs.is_empty() {
+        let unseen_quiet = if hard_hidden {
+            b.visibility.cache.unseen_stamp.get() == Some(vis)
+        } else {
+            b.panel_surfaces.borrow().is_empty()
+                && matches!(
+                    &b.visibility.track,
+                    super::poll::PaneTrack::Observed { visible, .. }
+                        if !b.unseen_tabs.iter().any(|&id| host.tab(id).is_none() || visible.contains(&id))
+                )
+        };
+        if !unseen_quiet {
+            return false;
+        }
+    }
+    let filter_wake = host.filter_gate_deadline();
+    if host.tabs().is_empty() {
+        let prompts = app.kernel.slots.untracked(&super::prompts::BROWSER_PROMPTS);
+        return prompts.visible_tab.is_none()
+            && prompts.dialog_target.is_none()
+            && prompts.auth_target.is_none()
+            && prompts.perm_target.is_none()
+            && b.visibility.poll_wake.get().is_settled(now_clock, filter_wake);
+    }
+    is_live_tabs_poll_quiet(app, b, now, now_clock, connected, hard_hidden, filter_wake)
+}
+
+fn is_live_tabs_poll_quiet(
+    app: &App,
+    b: &super::BrowserPane,
+    now: Instant,
+    now_clock: f64,
+    connected: bool,
+    hard_hidden: bool,
+    filter_wake: Option<Instant>,
+) -> bool {
+    let host = &b.host;
+    let super::poll::PaneTrack::Observed { visible, visible_panes, .. } = &b.visibility.track else {
+        return false;
+    };
+    let host_vis = host.visible_tabs();
+    let vps = b.visibility.pane_viewports.get();
+    for &(p, id) in visible_panes {
+        if host_vis.contains(&id)
+            && let Some(vp) = host.tab(id).and_then(browser_pane::BrowserTab::laid_viewport)
+            && vps[super::poll::pane_index(p)] != Some(vp)
+        {
+            return false;
+        }
+    }
+    if visible.iter().any(|&id| host.tab(id).is_some_and(|t| t.residency().is_hibernated())) {
+        return false;
+    }
+    let (side_open, bottom_open) = (app.side_open(), app.bottom_open());
+    let prompt_tab_id = (side_open && !app.narrow()).then(|| app.active_browser_tab_id()).flatten();
+    let prompts = app.kernel.slots.untracked(&super::prompts::BROWSER_PROMPTS);
+    if prompts.visible_tab != prompt_tab_id {
+        return false;
+    }
+    let (dialog_key, auth_key, perm_key) =
+        match prompt_tab_id.and_then(|id| host.tab(id).map(|t| (id, t))) {
+            Some((id, t)) => (
+                t.prompts.dialog.open().map(|d| (id, d.id)),
+                t.prompts.auth.active().map(|c| (id, c.challenge.id)),
+                t.prompts.permission.active().map(|q| (id, q.request.id)),
+            ),
+            None => (None, None, None),
+        };
+    if prompts.dialog_target != dialog_key
+        || prompts.auth_target != auth_key
+        || prompts.perm_target != perm_key
+    {
+        return false;
+    }
+    if !hard_hidden && (side_open || bottom_open) {
+        let focus_id = if side_open { prompt_tab_id } else { app.active_browser_tab_id() };
+        if let (Some(sid), Some(id)) = (app.panel_session_id(), focus_id)
+            && app
+                .kernel
+                .slots
+                .untracked(&crate::panels::SIDE)
+                .sessions
+                .get(sid)
+                .and_then(|st| {
+                    Some(crate::panels::tabs::session_tab_pane(
+                        &st.tab_state.tabs,
+                        st.tab_state.tabs.active.as_deref()?,
+                    ))
+                })
+                .is_some_and(|pane| super::poll::pane_is_open(pane, side_open, bottom_open))
+            && host.tab(id).is_some()
+            && host.focused_tab_id() != Some(id)
+        {
+            return false;
+        }
+    }
+    let (prompts_need_tick, prompts_wake) = host.prompt_tick_or_wake(now);
+    if prompts_need_tick {
+        return false;
+    }
+    let residency_wake = if connected && host.engine_tab_hibernation() {
+        let stamp = residency_wake_stamp(app, connected);
+        match b.visibility.cache.residency_wake.get() {
+            Some((prev, wake)) if prev == stamp && wake.is_none_or(|at| now < at) => wake,
+            _ => return false,
+        }
+    } else {
+        None
+    };
+    let earliest = [prompts_wake, filter_wake, residency_wake].into_iter().flatten().min();
+    b.visibility.poll_wake.get().is_settled(now_clock, earliest)
 }

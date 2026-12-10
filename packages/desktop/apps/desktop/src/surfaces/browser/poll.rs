@@ -160,7 +160,7 @@ pub(super) fn pane_index(pane: SessionPane) -> usize {
     }
 }
 
-fn pane_is_open(pane: SessionPane, side_open: bool, bottom_open: bool) -> bool {
+pub(super) fn pane_is_open(pane: SessionPane, side_open: bool, bottom_open: bool) -> bool {
     match pane {
         SessionPane::Side | SessionPane::Split => side_open,
         SessionPane::Bottom => bottom_open,
@@ -265,28 +265,64 @@ impl CloseSlide {
     }
 }
 
-/// Explicit timer-arming state for browser polling deadlines so each deadline is scheduled once
-/// instead of re-pushing a fresh `tx.wake_after` on every poll.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+/// Explicit timer-arming state for browser polling deadlines in Rune's `tx.clock()` domain so
+/// each deadline is scheduled once via a keyed wake and cannot be consumed before `BrowserPollWake`
+/// treats it as fired.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub enum BrowserPollWake {
     #[default]
     Idle,
-    Armed(Instant),
+    Armed {
+        due_clock: f64,
+        want: Instant,
+    },
+}
+
+/// Effect returned by [`BrowserPollWake::step`] for the caller to apply to `Tx`.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum BrowserPollWakeEffect {
+    None,
+    Arm(f64),
+    Cancel,
 }
 
 impl BrowserPollWake {
-    pub fn step(&mut self, now: Instant, want: Option<Instant>) -> Option<Duration> {
+    pub fn step(
+        &mut self,
+        now: Instant,
+        now_clock: f64,
+        want: Option<Instant>,
+    ) -> BrowserPollWakeEffect {
         match (*self, want) {
-            (_, None) => {
+            (Self::Idle, None) => BrowserPollWakeEffect::None,
+            (Self::Armed { .. }, None) => {
                 *self = Self::Idle;
-                None
+                BrowserPollWakeEffect::Cancel
             }
-            (Self::Armed(prev), Some(at)) if prev > now && prev <= at => None,
+            (Self::Armed { due_clock, want: armed_want }, Some(at))
+                if due_clock > now_clock + 1e-6 && armed_want <= at =>
+            {
+                BrowserPollWakeEffect::None
+            }
             (_, Some(at)) => {
                 let delay = at.saturating_duration_since(now).max(Duration::from_millis(25));
-                *self = Self::Armed(now + delay);
-                Some(delay)
+                let due_clock = now_clock + delay.as_secs_f64();
+                *self = Self::Armed { due_clock, want: at };
+                BrowserPollWakeEffect::Arm(due_clock)
             }
+        }
+    }
+
+    /// True when `step(now, now_clock, want)` would return [`BrowserPollWakeEffect::None`] without
+    /// changing state.
+    #[inline]
+    pub fn is_settled(self, now_clock: f64, want: Option<Instant>) -> bool {
+        match (self, want) {
+            (Self::Idle, None) => true,
+            (Self::Armed { due_clock, want: armed_want }, Some(at)) => {
+                due_clock > now_clock + 1e-6 && armed_want <= at
+            }
+            _ => false,
         }
     }
 }
@@ -412,7 +448,7 @@ impl App {
         visible
     }
 
-    fn is_browser_hard_hidden(&self) -> bool {
+    pub(super) fn is_browser_hard_hidden(&self) -> bool {
         self.window.hidden
             || rune::Tracked::untracked(&self.workspace_panes.browser).visibility.window.is_hidden()
             || self.settings_open()
@@ -535,7 +571,24 @@ impl App {
             }
         }
         self.workspace_panes.browser.host.set_visible_tabs(&effective);
-        let vis = &rune::Tracked::untracked(&self.workspace_panes.browser).visibility;
+        let b = rune::Tracked::untracked(&self.workspace_panes.browser);
+        let host_vis = b.host.visible_tabs();
+        let mut vps = b.visibility.pane_viewports.get();
+        let mut vp_updated = false;
+        for &(p, id) in &current_panes {
+            let slot_idx = pane_index(p);
+            if host_vis.contains(&id)
+                && let Some(vp) = b.host.tab(id).and_then(browser_pane::BrowserTab::laid_viewport)
+                && vps[slot_idx] != Some(vp)
+            {
+                vps[slot_idx] = Some(vp);
+                vp_updated = true;
+            }
+        }
+        if vp_updated {
+            b.visibility.pane_viewports.set(vps);
+        }
+        let vis = &b.visibility;
         let can_stamp = cacheable && embeds_empty && !side_closing && matches!(vis.slide, CloseSlide::Idle);
         vis.cache.vis_stamp.set(can_stamp.then(|| super::poll_fast::vis_stamp(self)));
     }

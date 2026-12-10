@@ -76,6 +76,12 @@ impl CookieJobs {
     pub(crate) fn is_idle(&self) -> bool {
         self.import.is_none() && self.clear.is_none() && self.count.asked.is_none()
     }
+
+    /// Lock-free check for whether an on-disk cookie count is cached or still reading on a worker.
+    #[inline]
+    pub(crate) fn has_disk_count_active(&self) -> bool {
+        self.count.disk_active.load(Ordering::Acquire)
+    }
 }
 
 /// Clear browsing data's engine half (`profile/index.ts:523-540` `clear`): every cookie, HTTP sign-in,

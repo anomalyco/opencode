@@ -12,20 +12,8 @@ use crate::installer::EngineStatus;
 use crate::machine::LiveStage;
 use crate::machine::{EngineCaps, EngineEffect, EngineEvent, EnginePhase, SharedEngine};
 
-fn shared_is_ready(s: &SharedEngine) -> bool {
-    #[cfg(feature = "engine")]
-    if matches!(s.phase, EnginePhase::Connected { stage: LiveStage::Ready, .. }) {
-        return true;
-    }
-    matches!(
-        s.phase,
-        EnginePhase::Disconnected(EngineStatus::Ready)
-            | EnginePhase::Captured { status: EngineStatus::Ready, .. }
-    )
-}
-
 fn shared_status_eq(s: &SharedEngine, other: &EngineStatus) -> bool {
-    match (&s.phase, other) {
+    match (s.phase(), other) {
         (EnginePhase::Disconnected(st) | EnginePhase::Captured { status: st, .. }, o) => st == o,
         #[cfg(feature = "engine")]
         (EnginePhase::Connected { stage: LiveStage::Ready, .. }, EngineStatus::Ready)
@@ -103,9 +91,35 @@ impl BrowserTab {
 }
 
 impl BrowserHost {
-    /// Processes incoming messages from the sidecar; returns `true` only when visible UI metadata changed.
-    /// Whether poll would find nothing to do: no message, no download to connect for, the
-    /// status as last polled. Reads only, so a caller that polls every frame writes nothing.
+    #[inline]
+    fn shared_status_quiet(&self) -> bool {
+        let snap = self.shared_probe.load();
+        if snap.needs_fresh {
+            return false;
+        }
+        if snap.status_seq == self.last_polled_seq.get() {
+            return true;
+        }
+        self.shared_status_quiet_slow()
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn shared_status_quiet_slow(&self) -> bool {
+        let s = self.lock_shared();
+        #[cfg(feature = "engine")]
+        let needs_fresh = s.needs_fresh_spawn();
+        #[cfg(not(feature = "engine"))]
+        let needs_fresh = false;
+        let quiet = !needs_fresh && shared_status_eq(&s, &self.last_polled_status);
+        if quiet {
+            self.last_polled_seq.set(s.status_seq());
+        }
+        quiet
+    }
+
+    /// Whether poll would find nothing to do: no message, no download to connect for, and the
+    /// status as last polled. Lock-free on the common quiet path.
     pub fn quiet(&self) -> bool {
         if !self.held.borrow().is_empty() || !self.pending_opens.is_empty() {
             return false;
@@ -114,15 +128,7 @@ impl BrowserHost {
             self.held.borrow_mut().push_back(msg);
             return false;
         }
-        let shared_quiet = {
-            let s = self.lock_shared();
-            #[cfg(feature = "engine")]
-            let needs_fresh = s.needs_fresh_spawn();
-            #[cfg(not(feature = "engine"))]
-            let needs_fresh = false;
-            !needs_fresh && shared_status_eq(&s, &self.last_polled_status)
-        };
-        shared_quiet
+        self.shared_status_quiet()
             && self
                 .extensions
                 .filter_gate
@@ -130,37 +136,60 @@ impl BrowserHost {
                 .is_none_or(|d| rune::time::Instant::now() < d)
     }
 
-    /// Single-lock poll probe returning `(is_quiet, is_connected, is_ready)` using the caller's `now`.
+    /// Lock-free fast-path poll probe returning `(is_quiet, is_connected, is_ready)` using the
+    /// caller's `now`. Acquires the shared-engine mutex only when `status_seq` moved since the
+    /// last verified quiet/polled status.
     pub fn quiet_snapshot(&self, now: rune::time::Instant) -> (bool, bool, bool) {
         let mut has_mail = !self.held.borrow().is_empty() || !self.pending_opens.is_empty();
         if !has_mail && let Ok(msg) = self.inbox_rx.try_recv() {
             self.held.borrow_mut().push_back(msg);
             has_mail = true;
         }
-        let (needs_fresh, status_same, connected, ready) = {
-            let s = self.lock_shared();
-            #[cfg(feature = "engine")]
-            let needs_fresh = s.needs_fresh_spawn();
-            #[cfg(not(feature = "engine"))]
-            let needs_fresh = false;
-            (needs_fresh, shared_status_eq(&s, &self.last_polled_status), s.is_connected(), shared_is_ready(&s))
-        };
-        let quiet = !has_mail
-            && !needs_fresh
-            && status_same
-            && self.extensions.filter_gate.deadline().is_none_or(|d| now < d);
-        (quiet, connected, ready)
+        let snap = self.shared_probe.load();
+        if has_mail
+            || snap.needs_fresh
+            || self.extensions.filter_gate.deadline().is_some_and(|d| now >= d)
+        {
+            return (false, snap.connected, snap.ready);
+        }
+        if snap.status_seq == self.last_polled_seq.get() {
+            return (true, snap.connected, snap.ready);
+        }
+        self.quiet_snapshot_slow()
     }
 
-    /// Returns `(is_connected, is_ready)` under a single shared-engine lock.
-    pub fn engine_state_flags(&self) -> (bool, bool) {
+    #[cold]
+    #[inline(never)]
+    fn quiet_snapshot_slow(&self) -> (bool, bool, bool) {
         let s = self.lock_shared();
-        (s.is_connected(), shared_is_ready(&s))
+        #[cfg(feature = "engine")]
+        let needs_fresh = s.needs_fresh_spawn();
+        #[cfg(not(feature = "engine"))]
+        let needs_fresh = false;
+        let quiet = !needs_fresh && shared_status_eq(&s, &self.last_polled_status);
+        if quiet {
+            self.last_polled_seq.set(s.status_seq());
+        }
+        (quiet, s.is_connected(), s.is_ready())
     }
 
-    /// Monotonic counter bumped on every shared-engine state machine step.
+    /// Lock-free `(is_connected, is_ready)` probe from the shared engine's atomic status mirror.
+    #[inline]
+    pub fn engine_state_flags(&self) -> (bool, bool) {
+        let snap = self.shared_probe.load();
+        (snap.connected, snap.ready)
+    }
+
+    /// Lock-free monotonic counter bumped on every shared-engine state machine step.
+    #[inline]
     pub fn status_seq(&self) -> u64 {
-        self.lock_shared().status_seq()
+        self.shared_probe.status_seq()
+    }
+
+    /// Advisory deadline for the startup DNR extension filter gate, if currently waiting.
+    #[inline]
+    pub fn filter_gate_deadline(&self) -> Option<rune::time::Instant> {
+        self.extensions.filter_gate.deadline()
     }
 
     /// Re-arms the installed message waker once when bounded downstream work remains pending.
@@ -641,15 +670,17 @@ impl BrowserHost {
         #[cfg(feature = "engine")]
         self.check_for_update_once();
         #[cfg(feature = "engine")]
-        let (needs_fresh, mut connected, mut status) = {
+        let (mut seq, needs_fresh, mut connected, mut status) = {
             let s = self.lock_shared();
-            (s.needs_fresh_spawn(), s.is_connected(), s.status())
+            (s.status_seq(), s.needs_fresh_spawn(), s.is_connected(), s.status())
         };
         #[cfg(not(feature = "engine"))]
-        let (mut connected, mut status) = {
+        let (mut seq, mut connected, mut status) = {
             let s = self.lock_shared();
-            (s.is_connected(), s.status())
+            (s.status_seq(), s.is_connected(), s.status())
         };
+        #[cfg(feature = "engine")]
+        let mut still_needs_fresh = false;
         #[cfg(feature = "engine")]
         if needs_fresh {
             flags.0 |= Self::POLL_HOST_MUTATED;
@@ -660,9 +691,9 @@ impl BrowserHost {
                 let mut s = self.lock_shared();
                 s.step(EngineEvent::Shutdown);
             }
-            (connected, status) = {
+            (seq, still_needs_fresh, connected, status) = {
                 let s = self.lock_shared();
-                (s.is_connected(), s.status())
+                (s.status_seq(), s.needs_fresh_spawn(), s.is_connected(), s.status())
             };
         }
         // An idle engine exited right as a new tab opened (before it could confirm it), or a
@@ -689,10 +720,14 @@ impl BrowserHost {
             reconnected = true;
         }
         if reconnected {
-            (connected, status) = {
-                let s = self.lock_shared();
-                (s.is_connected(), s.status())
-            };
+            let s = self.lock_shared();
+            seq = s.status_seq();
+            #[cfg(feature = "engine")]
+            {
+                still_needs_fresh = s.needs_fresh_spawn();
+            }
+            connected = s.is_connected();
+            status = s.status();
         }
         if matches!(status, EngineStatus::Failed(_) | EngineStatus::Unsupported)
             && (!self.pending_opens.is_empty() || self.tabs.iter().any(|t| t.loading || t.residency.is_waking()))
@@ -709,6 +744,12 @@ impl BrowserHost {
             flags.0 |= Self::POLL_UI_CHANGED;
             flags.0 |= Self::POLL_HOST_MUTATED;
         }
+        #[cfg(feature = "engine")]
+        if !still_needs_fresh {
+            self.last_polled_seq.set(seq);
+        }
+        #[cfg(not(feature = "engine"))]
+        self.last_polled_seq.set(seq);
     }
 
     /// Stops pending/loading spinners and waking residency once the engine is unavailable or

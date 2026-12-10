@@ -23,7 +23,7 @@ use crate::installer::EngineStatus;
 use crate::mach_pipe::MachReceiver;
 #[cfg(feature = "engine")]
 use crate::machine::UpdateCheck;
-use crate::machine::{EngineCaps, EngineEffect, EngineEvent, SharedEngine};
+use crate::machine::{EngineCaps, EngineEffect, EngineEvent, EngineProbe, SharedEngine};
 use crate::protocol::{
     ContextKind, CursorKind, DownloadFile, DownloadSaveRequest, EngineMsg, HostMsg,
     PageContextMenu, PickedElement, PreviewKindTag, PreviewSpec, RemoteProxyConfig,
@@ -203,8 +203,12 @@ pub struct BrowserHost {
     pub(crate) dmabuf_pools: Arc<Mutex<Option<Arc<Mutex<crate::dmabuf::Pools>>>>>,
     /// Shared sidecar connection state (`generation`, `status`, `outbox`, child PID, and early opens).
     pub(crate) shared: Arc<Mutex<SharedEngine>>,
+    /// Lock-free atomic mirror of `SharedEngine`'s hot poll flags and `status_seq`.
+    pub(crate) shared_probe: EngineProbe,
     /// Status last observed by `poll()`, for change detection in `quiet()` and `poll()`.
     pub(crate) last_polled_status: EngineStatus,
+    /// `SharedEngine::status_seq` at which `last_polled_status` was verified equal and not `RetryFresh`.
+    pub(crate) last_polled_seq: std::cell::Cell<u64>,
     #[cfg_attr(not(feature = "engine"), allow(dead_code))]
     pub(crate) inbox_tx: Sender<EngineMsg>,
     inbox_rx: Receiver<EngineMsg>,
@@ -296,6 +300,8 @@ impl BrowserHost {
     pub fn new() -> Self {
         let (inbox_tx, inbox_rx) = mpsc::channel();
         let initial_status = Self::initial_status();
+        let shared_engine = SharedEngine::new(initial_status.clone());
+        let shared_probe = shared_engine.probe();
         Self {
             tabs: Vec::new(),
             focused_tab: None,
@@ -305,8 +311,10 @@ impl BrowserHost {
             surfaces: Arc::new(Mutex::new(HashMap::new())),
             #[cfg(all(feature = "engine", target_os = "linux"))]
             dmabuf_pools: Arc::new(Mutex::new(None)),
-            last_polled_status: initial_status.clone(),
-            shared: Arc::new(Mutex::new(SharedEngine::new(initial_status))),
+            last_polled_status: initial_status,
+            last_polled_seq: std::cell::Cell::new(0),
+            shared: Arc::new(Mutex::new(shared_engine)),
+            shared_probe,
             inbox_tx,
             inbox_rx,
             held: Default::default(),
@@ -558,8 +566,9 @@ impl BrowserHost {
         self.shared.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
+    #[inline]
     pub(crate) fn is_connected(&self) -> bool {
-        self.lock_shared().is_connected()
+        self.shared_probe.load().connected
     }
 
     pub(crate) fn send(&self, msg: HostMsg) {

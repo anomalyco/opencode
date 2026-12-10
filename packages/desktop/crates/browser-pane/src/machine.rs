@@ -3,10 +3,61 @@
 use std::collections::HashMap;
 #[cfg(feature = "engine")]
 use std::path::PathBuf;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::Sender;
 
 use crate::installer::EngineStatus;
 use crate::protocol::HostMsg;
+
+/// Bit flags stored in the low 3 bits of [`EngineProbe`]'s packed `AtomicU64`.
+const PROBE_CONNECTED: u64 = 1 << 0;
+const PROBE_READY: u64 = 1 << 1;
+const PROBE_NEEDS_FRESH: u64 = 1 << 2;
+const PROBE_SEQ_SHIFT: u32 = 3;
+/// 61-bit monotonic `status_seq` mask so `SharedEngine::status_seq()` and `EngineProbe` stay exact.
+const STATUS_SEQ_MASK: u64 = (1u64 << (64 - PROBE_SEQ_SHIFT)) - 1;
+
+/// Lock-free snapshot of [`SharedEngine`]'s hot poll status flags and monotonic transition sequence.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct EngineProbeSnapshot {
+    pub(crate) status_seq: u64,
+    pub(crate) connected: bool,
+    pub(crate) ready: bool,
+    pub(crate) needs_fresh: bool,
+}
+
+/// Packed `AtomicU64` mirror of [`SharedEngine`], updated with `Ordering::Release` under its mutex
+/// on every state transition and read with `Ordering::Acquire` on lock-free poll fast paths.
+#[derive(Clone)]
+pub(crate) struct EngineProbe(Arc<AtomicU64>);
+
+impl EngineProbe {
+    fn new(packed: u64) -> Self {
+        Self(Arc::new(AtomicU64::new(packed)))
+    }
+
+    #[inline]
+    fn store(&self, packed: u64) {
+        self.0.store(packed, Ordering::Release);
+    }
+
+    #[inline]
+    pub(crate) fn load(&self) -> EngineProbeSnapshot {
+        let raw = self.0.load(Ordering::Acquire);
+        EngineProbeSnapshot {
+            status_seq: raw >> PROBE_SEQ_SHIFT,
+            connected: (raw & PROBE_CONNECTED) != 0,
+            ready: (raw & PROBE_READY) != 0,
+            needs_fresh: (raw & PROBE_NEEDS_FRESH) != 0,
+        }
+    }
+
+    #[inline]
+    pub(crate) fn status_seq(&self) -> u64 {
+        self.0.load(Ordering::Acquire) >> PROBE_SEQ_SHIFT
+    }
+}
 
 /// Tabs a connect sent itself, by id: the address and size (width, height in points, scale)
 /// each opened at.
@@ -92,7 +143,8 @@ pub(crate) enum EnginePhase {
 pub(crate) struct SharedEngine {
     pub(crate) generation: u64,
     status_seq: u64,
-    pub(crate) phase: EnginePhase,
+    phase: EnginePhase,
+    probe: EngineProbe,
     /// Whether the host currently holds at least one backing engine tab.
     #[cfg(feature = "engine")]
     pub(crate) has_tabs: bool,
@@ -172,17 +224,79 @@ pub(crate) enum EngineEffect {
     RetryFresh,
 }
 
+fn phase_is_connected(phase: &EnginePhase) -> bool {
+    match phase {
+        EnginePhase::Disconnected(_) => false,
+        #[cfg(feature = "engine")]
+        EnginePhase::RetryFresh | EnginePhase::HungDetached { .. } => false,
+        #[cfg(feature = "engine")]
+        EnginePhase::Connected { .. } => true,
+        EnginePhase::Captured { .. } => true,
+    }
+}
+
+fn phase_is_ready(phase: &EnginePhase) -> bool {
+    #[cfg(feature = "engine")]
+    if matches!(phase, EnginePhase::Connected { stage: LiveStage::Ready, .. }) {
+        return true;
+    }
+    matches!(
+        phase,
+        EnginePhase::Disconnected(EngineStatus::Ready)
+            | EnginePhase::Captured { status: EngineStatus::Ready, .. }
+    )
+}
+
+fn phase_needs_fresh(phase: &EnginePhase) -> bool {
+    #[cfg(feature = "engine")]
+    {
+        matches!(phase, EnginePhase::RetryFresh)
+    }
+    #[cfg(not(feature = "engine"))]
+    {
+        let _ = phase;
+        false
+    }
+}
+
+#[inline]
+fn pack_probe(status_seq: u64, phase: &EnginePhase) -> u64 {
+    let mut bits = (status_seq & STATUS_SEQ_MASK) << PROBE_SEQ_SHIFT;
+    if phase_is_connected(phase) {
+        bits |= PROBE_CONNECTED;
+    }
+    if phase_is_ready(phase) {
+        bits |= PROBE_READY;
+    }
+    if phase_needs_fresh(phase) {
+        bits |= PROBE_NEEDS_FRESH;
+    }
+    bits
+}
+
 impl SharedEngine {
     pub(crate) fn new(initial: EngineStatus) -> Self {
+        let phase = EnginePhase::Disconnected(initial);
+        let packed = pack_probe(0, &phase);
         Self {
             generation: 0,
             status_seq: 0,
-            phase: EnginePhase::Disconnected(initial),
+            phase,
+            probe: EngineProbe::new(packed),
             #[cfg(feature = "engine")]
             has_tabs: false,
             #[cfg(feature = "engine")]
             idle_ready: false,
         }
+    }
+
+    pub(crate) fn probe(&self) -> EngineProbe {
+        self.probe.clone()
+    }
+
+    #[inline]
+    fn publish_probe(&self) {
+        self.probe.store(pack_probe(self.status_seq, &self.phase));
     }
 
     pub(crate) fn status(&self) -> EngineStatus {
@@ -202,17 +316,16 @@ impl SharedEngine {
         }
     }
 
+    pub(crate) fn phase(&self) -> &EnginePhase { &self.phase }
+
     pub(crate) fn status_seq(&self) -> u64 { self.status_seq }
 
     pub(crate) fn is_connected(&self) -> bool {
-        match &self.phase {
-            EnginePhase::Disconnected(_) => false,
-            #[cfg(feature = "engine")]
-            EnginePhase::RetryFresh | EnginePhase::HungDetached { .. } => false,
-            #[cfg(feature = "engine")]
-            EnginePhase::Connected { .. } => true,
-            EnginePhase::Captured { .. } => true,
-        }
+        phase_is_connected(&self.phase)
+    }
+
+    pub(crate) fn is_ready(&self) -> bool {
+        phase_is_ready(&self.phase)
     }
 
     #[cfg(feature = "engine")]
@@ -317,7 +430,13 @@ impl SharedEngine {
     }
 
     pub(crate) fn step(&mut self, event: EngineEvent) -> EngineEffect {
-        self.status_seq = self.status_seq.wrapping_add(1);
+        self.status_seq = self.status_seq.wrapping_add(1) & STATUS_SEQ_MASK;
+        let effect = self.step_inner(event);
+        self.publish_probe();
+        effect
+    }
+
+    fn step_inner(&mut self, event: EngineEvent) -> EngineEffect {
         match event {
             EngineEvent::MockStatus(next) => {
                 // Turning `Connected` into `Disconnected` is safe because `MockStatus` is only
