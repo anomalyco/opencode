@@ -18,6 +18,8 @@ use crate::palette::{Elevate as _, Pal};
 use crate::pickers::PickerHost;
 
 const SPEED_MENU_W: f32 = 320.0;
+/// A level's side padding, in letters of its name, when the levels share their track by length.
+const LEVEL_PAD_CHARS: f32 = 3.0;
 const HINT_TEXT: TextStyle = TextStyle::new(11.0, 500.0).lh(14.0);
 const KBD_TEXT: TextStyle = TextStyle::new(10.0, 600.0).lh(14.0);
 const FOOTNOTE: TextStyle = TextStyle::new(11.0, 440.0).lh(14.0);
@@ -64,8 +66,11 @@ pub(super) fn tune_bar<S: PickerHost>(
             .checked(on)
             .tab_index(-1)
             .preserve_focus_on_press(true)
-            .grow(1.0)
-            .shrink()
+            // Desktop's levels are `flex: 1 1 auto`: "a longer name takes the room a shorter one
+            // doesn't need" (`preset-menu.css`). Rune's grow has no content basis, so each level
+            // takes a share by the length of its name; equal shares cut "Medium" short beside a
+            // speed chip while "Low" and "Max" had room to spare.
+            .grow(label.chars().count() as f32 + LEVEL_PAD_CHARS)
             .min_w(0.0)
             .h(24.0)
             .px(4.0)

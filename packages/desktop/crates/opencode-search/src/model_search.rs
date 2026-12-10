@@ -36,6 +36,13 @@ pub fn normalize(value: &str) -> String {
     out
 }
 
+/// Whether `score` is a match Desktop's own search makes (the query inside a field), rather than
+/// only the query's letters in order. A list that does not rank by score has nowhere to put the
+/// second kind below the first, so it shows them only when the first finds nothing.
+pub fn named(score: i64) -> bool {
+    score >= SCATTERED
+}
+
 /// How well `query` finds an entry with these fields (`name`, provider, id), best first;
 /// `None` when it doesn't. An exact field beats starts-with, starts-with beats contains, and all
 /// three beat letters in order; ties within a tier leave ordering to the caller.

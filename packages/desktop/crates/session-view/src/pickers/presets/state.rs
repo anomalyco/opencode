@@ -328,6 +328,16 @@ fn group_rows<'a>(pk: &Pickers, valid: &[ValidPreset<'a>], rows: Vec<Row<'a>>, c
     out
 }
 
+/// A search's hits, each with whether Desktop's own search finds it (`matchesModelSearch` in
+/// `providers/models/search.ts`: the query inside a name, an id or a provider). Those list alone.
+/// A model that only has the query's letters in order (`opencode_search::model_search`, a slip of
+/// the fingers) lists when nothing else does: this list keeps its providers' order, so it has no
+/// bottom to rank such a model to, and "glm" listed a Gemini among the GLMs.
+fn keep_named<T>(hits: Vec<(T, bool)>) -> Vec<T> {
+    let any_named = hits.iter().any(|(_, named)| *named);
+    hits.into_iter().filter(|(_, named)| *named || !any_named).map(|(hit, _)| hit).collect()
+}
+
 fn renumber_search(entries: Vec<Entry<'_>>) -> Vec<Entry<'_>> {
     let mut slot = 0usize;
     entries
@@ -392,15 +402,17 @@ pub fn entries<'a, S: PickerHost>(s: &'a S) -> Vec<Entry<'a>> {
         let (asked_offer, offer_text) = offer_query(query);
         if let Some(filter) = asked_offer {
             let offers = offers_list(pk, &valid);
-            let hits: Vec<Row<'_>> = offers
-                .into_iter()
-                .filter(|e| filter != OfferFilter::Free || e.offer.free)
-                .filter(|e| {
-                    offer_text.is_empty()
-                        || search::score(&offer_text, &[&e.model.name, &e.model.id, &e.model.group]).is_some()
-                })
-                .map(|e| catalog_row(e.model, e.speed))
-                .collect();
+            let hits: Vec<Row<'_>> = keep_named(
+                offers
+                    .into_iter()
+                    .filter(|e| filter != OfferFilter::Free || e.offer.free)
+                    .filter_map(|e| {
+                        let named = offer_text.is_empty()
+                            || search::named(search::score(&offer_text, &[&e.model.name, &e.model.id, &e.model.group])?);
+                        Some((catalog_row(e.model, e.speed), named))
+                    })
+                    .collect(),
+            );
             let count = hits.len();
             let ordered_models = by_provider(pk, &valid, hits.iter().map(|r| r.model).collect());
             let mut sorted_hits = Vec::with_capacity(hits.len());
@@ -417,20 +429,29 @@ pub fn entries<'a, S: PickerHost>(s: &'a S) -> Vec<Entry<'a>> {
         }
 
         let (asked_speeds, speed_text) = speed_query(query);
-        let hits: Vec<Row<'_>> = by_provider(pk, &valid, listed_models(pk))
-            .into_iter()
-            .filter_map(|model| {
-                let fields = [model.name.as_str(), model.id.as_str(), model.group.as_ref()];
-                if search::score(query, &fields).is_some() {
-                    return Some(catalog_row(model, None));
-                }
-                let sp = asked_speeds.and_then(|ids| speed_for(ids, &pk.speeds_for(&model.key)))?;
-                if !speed_text.is_empty() && search::score(&speed_text, &fields).is_none() {
-                    return None;
-                }
-                Some(catalog_row(model, Some(sp)))
-            })
-            .collect();
+        let hits: Vec<Row<'_>> = keep_named(
+            by_provider(pk, &valid, listed_models(pk))
+                .into_iter()
+                .filter_map(|model| {
+                    let fields = [model.name.as_str(), model.id.as_str(), model.group.as_ref()];
+                    let whole = search::score(query, &fields).map(search::named);
+                    if whole == Some(true) {
+                        return Some((catalog_row(model, None), true));
+                    }
+                    // The model at the speed asked for, when the rest of the query finds it.
+                    let at_speed = asked_speeds
+                        .and_then(|ids| speed_for(ids, &pk.speeds_for(&model.key)))
+                        .and_then(|sp| {
+                            let named = speed_text.is_empty() || search::named(search::score(&speed_text, &fields)?);
+                            Some((catalog_row(model, Some(sp)), named))
+                        });
+                    match at_speed {
+                        Some((row, true)) => Some((row, true)),
+                        other => other.or_else(|| whole.map(|_| (catalog_row(model, None), false))),
+                    }
+                })
+                .collect(),
+        );
         let speed_count = hits.iter().filter(|r| r.preset.speed.is_some()).count();
         let rows = renumber_search(group_rows(pk, &valid, hits, true));
         if let Some(ids) = asked_speeds {

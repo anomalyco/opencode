@@ -2,5 +2,6 @@
 
 pub use session_view::pickers::hover;
 
+mod preset_story;
 mod story;
 

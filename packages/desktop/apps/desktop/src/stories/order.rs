@@ -11,6 +11,7 @@ pub(crate) const ORDER: &[&str] = &[
     "Composer/History",
     "Composer/Pickers",
     "Pickers/Model picker",
+    "Pickers/Model presets",
     "Composer/Mentions",
     "Composer/Subagents capsule, 30 running",
     "Composer/Activity capsule, rapid shells",
