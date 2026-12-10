@@ -582,7 +582,21 @@ test("keeps the OAuth paste prompt layout without new designs", async () => {
   expect(frame.split("Authorize opensend in your browser.").length).toBe(2)
 })
 
-async function renderOAuth(input: { paste?: true; newDesigns: boolean }) {
+test("says who signed in when the new connection has a label of its own", async () => {
+  await using fixture = await renderOAuth({ newDesigns: true, signIn: "alice@acme.test" })
+  await fixture.app.waitForFrame((frame) => frame.includes("Connected opensend as alice@acme.test"))
+})
+
+test("keeps the toast to the integration's name when the connection is only labeled after it", async () => {
+  await using fixture = await renderOAuth({ newDesigns: true, signIn: "opensend" })
+  const frame = await fixture.app.waitForFrame((frame) => frame.includes("Connected opensend"))
+  expect(frame).not.toContain("Connected opensend as")
+})
+
+/** `signIn` completes the sign-in with a connection under that label. */
+async function renderOAuth(input: { paste?: true; newDesigns: boolean; signIn?: string }) {
+  const time = { created: Date.now(), expires: Date.now() + 60_000 }
+  const state = { complete: false }
   const calls = createFetch(async (url, request) => {
     const directory = decodeURIComponent(request.headers.get("x-opencode-directory") ?? process.cwd())
     const location = { directory, project: { id: "proj_test", directory, canonical: directory } }
@@ -594,11 +608,15 @@ async function renderOAuth(input: { paste?: true; newDesigns: boolean }) {
             id: "opensend",
             name: "opensend",
             methods: [{ type: "oauth", id: "mcp", label: "opensend" }],
-            connections: [],
+            connections:
+              state.complete && input.signIn
+                ? [{ type: "credential", id: "cred_new", label: input.signIn, method: "oauth" }]
+                : [],
             metadata: { source: "mcp" },
           },
         ],
       })
+    if (url.pathname === "/api/model" || url.pathname === "/api/provider") return json({ location, data: [] })
     if (request.method === "POST" && url.pathname === "/api/integration/opensend/connect/oauth")
       return json({
         location,
@@ -608,13 +626,16 @@ async function renderOAuth(input: { paste?: true; newDesigns: boolean }) {
           instructions: "Authorize opensend in your browser. This window will close automatically.",
           mode: "auto",
           ...(input.paste ? { paste: true } : {}),
-          time: { created: Date.now(), expires: Date.now() + 60_000 },
+          time,
         },
       })
     if (request.method === "DELETE" && url.pathname === "/api/integration/opensend/connect/oauth/att_test")
       return new Response(null, { status: 204 })
-    if (url.pathname === "/api/integration/opensend/connect/oauth/att_test")
-      return json({ location, data: { status: "pending" } })
+    if (url.pathname === "/api/integration/opensend/connect/oauth/att_test") {
+      if (!input.signIn) return json({ location, data: { status: "pending" } })
+      state.complete = true
+      return json({ location, data: { status: "complete", time } })
+    }
     return undefined
   })
 
@@ -642,6 +663,7 @@ async function renderOAuth(input: { paste?: true; newDesigns: boolean }) {
                       <DialogProvider>
                         <Probe />
                       </DialogProvider>
+                      <Toast />
                     </ThemeProvider>
                   </LocationProvider>
                 </DataProvider>
