@@ -362,8 +362,9 @@ impl Feature<App> for SubagentsFeature {
         );
         builder.schedule(crate::tick::stage::DERIVE_TIMELINE, "subagents.shells", |s, now, tx| {
             let stamp = poll_stamp(s);
+            let prev = s.kernel.slots.untracked(&POLL_STAMP).0.get();
             let sh = s.kernel.slots.untracked(&SHELLS);
-            let quiet = s.kernel.slots.untracked(&POLL_STAMP).0.get() == Some(stamp)
+            let quiet = prev == Some(stamp)
                 && sh.timers_quiet(*s.now_ms, now)
                 && !(sh.is_open() && sh.has_running_work());
             if quiet {
@@ -374,7 +375,9 @@ impl Feature<App> for SubagentsFeature {
                 crate::Route::Session { id, .. } => Some(id.as_str()),
                 _ => None,
             };
+            let same_route = prev.is_some_and(|p| p.route == stamp.route && p.source == stamp.source);
             if shells::sync_capsule(s, active)
+                && same_route
                 && !matches!(s.kernel.slots.untracked(&crate::events::TAIL_CHANGE), crate::events::TailChange::Page)
                 && session_view::TimelineHost::smooth_timeline(s)
             {

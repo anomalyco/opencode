@@ -5,6 +5,7 @@
 //! `activity.rs`; this runs its effects via [`SubagentJob`] requests on the host and timers on
 //! the host clock.
 
+mod capsule;
 pub mod follow;
 pub mod tail;
 pub mod view;
@@ -115,15 +116,6 @@ enum Due {
     FollowWait { id: String, generation: u64, attempt: u64 },
 }
 
-/// Per-window memory of the active session's capsule counts, used both to opt live count changes
-/// into `tx.animated()` and to keep initial `0 -> N` mounts free of internal group sub-wipes.
-#[derive(Default)]
-struct CapsuleTrack {
-    session: Option<String>,
-    counts: (usize, usize, usize),
-    was_visible: bool,
-}
-
 #[derive(Default)]
 pub struct Shells {
     running: Vec<Shell>,
@@ -136,7 +128,7 @@ pub struct Shells {
     /// The work the machine last heard of, so a change is told to it once.
     work: Work,
     timers: Vec<(i64, Due)>,
-    capsule_track: RefCell<CapsuleTrack>,
+    capsule_track: RefCell<capsule::CapsuleTrack>,
     followable: RefCell<FollowableCache>,
     timer_wake: Cell<Option<(i64, f64)>>, clock_wake: Cell<Option<(i64, f64)>>,
 }
@@ -179,14 +171,16 @@ impl Shells {
 
     /// Whether the capsule was already visible for `session` prior to the current commit.
     pub fn capsule_seen(&self, session: &str) -> bool {
-        let t = self.capsule_track.borrow();
-        t.session.as_deref() == Some(session) && t.was_visible
+        self.capsule_track.borrow().seen(session)
     }
 
     /// Whether the activity list or a shell's panel is currently open.
     pub fn is_open(&self) -> bool { self.activity.is_open() }
-    /// True when no shell timer is due and any future timer already has a valid wake armed.
+    /// True when no shell or capsule-hold timer is due and every future deadline has a wake armed.
     pub fn timers_quiet(&self, now_ms: i64, now_clock: f64) -> bool {
+        if !self.capsule_track.borrow().is_quiet(now_clock) {
+            return false;
+        }
         let Some(next) = self.timers.iter().map(|(at, _)| *at).min() else { return true };
         let wait_s = (next - now_ms) as f64 / 1000.0;
         next > now_ms && self.timer_wake.get().is_some_and(|(ms, clk)| clk > now_clock + 1e-6 && clk - now_clock <= wait_s + 0.5 && ms <= next)
@@ -266,6 +260,7 @@ pub fn dispatch(host: &mut dyn SubagentsHost, event: Event) {
 }
 
 fn dispatch_with_work(host: &mut dyn SubagentsHost, event: Event, work: Work) {
+    let was_open = host.shells().activity.is_open();
     let effects = {
         let shells = host.shells_mut();
         shells.work = work.clone();
@@ -277,11 +272,20 @@ fn dispatch_with_work(host: &mut dyn SubagentsHost, event: Event, work: Work) {
     for e in effects {
         run(host, e);
     }
+    // Closing the list from a detail panel (Panel::Shell/Panel::Script -> Panel::Closed)
+    // drops any held count now, instead of leaving the next poll to start a fresh ghost hold.
+    if was_open && !host.shells().activity.is_open() {
+        capsule::release(host);
+    }
 }
 
-/// Opens or shuts the list.
+/// Opens or shuts the list. When the list ends closed (whether explicitly shut or refused because
+/// live work already finished), drops any held count at once so no dead ghost capsule remains.
 pub fn set_open(host: &mut dyn SubagentsHost, open: bool) {
     dispatch(host, Event::Toggled(open));
+    if !host.shells().activity.is_open() {
+        capsule::release(host);
+    }
 }
 
 /// Reads the running shells of `directory`, once per location until the stream reconnects.
@@ -459,6 +463,9 @@ pub fn apply_reply(host: &mut dyn SubagentsHost, reply: SubagentReply) {
             run_follow(host, effects);
         }
         SubagentReply::Stopped { attempt, ok, reconcile } => {
+            if ok {
+                capsule::stop_settled(host);
+            }
             if !ok {
                 host.toast_fail(opencode_i18n::t!("common.requestFailed").to_owned(), String::new());
             }
@@ -472,36 +479,12 @@ pub fn apply_reply(host: &mut dyn SubagentsHost, reply: SubagentReply) {
     }
 }
 
-/// Compares the active session's live capsule counts against the previous tick for this window.
-/// Returns `true` iff the same session's visible capsule counts changed (including `0 <-> N`),
-/// letting the host opt the commit into `tx.animated()` across all SSE/poll/held-shell paths.
+/// Returns `true` iff the displayed capsule counts changed on the **same** active session since
+/// the last report, letting the host opt live count changes into `tx.animated()` without ever
+/// overriding `Commit::Settle` on session switches.
 pub fn sync_capsule(host: &dyn SubagentsHost, active_session: Option<&str>) -> bool {
-    let sh = host.shells();
-    let now_counts = if host.background_activity_enabled() {
-        match active_session {
-            Some(id) if host.active_session_id() == Some(id) => {
-                let w = &sh.work;
-                (w.subagents.len(), w.scripts.len() + usize::from(activity::held_script(&sh.activity, w)), w.shells.len() + usize::from(activity::held(&sh.activity, w)))
-            }
-            Some(id) => crate::counts(host, id),
-            None => (0, 0, 0),
-        }
-    } else {
-        (0, 0, 0)
-    };
-    let mut t = host.shells().capsule_track.borrow_mut();
-    if t.session.as_deref() == active_session {
-        let prev_nonzero = t.counts.0 + t.counts.1 + t.counts.2 > 0;
-        let changed = t.counts != now_counts;
-        t.was_visible = prev_nonzero;
-        t.counts = now_counts;
-        changed
-    } else {
-        t.session = active_session.map(str::to_owned);
-        t.counts = now_counts;
-        t.was_visible = false;
-        false
-    }
+    let active = active_session.map(|id| (id, crate::counts(host, id)));
+    host.shells().capsule_track.borrow_mut().sync(host.server_scope(), active)
 }
 
 /// Fires due timers, tells the machine when the work changed, syncs timeline console followers,
@@ -540,6 +523,20 @@ pub fn poll(host: &mut dyn SubagentsHost, tx: &mut Tx) -> bool {
         let effects = host.shells_mut().follow.sync(&shown);
         run_follow(host, effects);
     }
+    // Settle the capsule's counts after the work and the panel moved: treat a list that
+    // `WorkSynced` just auto-closed on the final item finishing as open for this poll so no ghost
+    // hold lingers under it, and schedule any hold wake directly on `host.clock()`.
+    let (live, panel_open) = {
+        let sh = host.shells();
+        let w = &sh.work;
+        let live = if w.enabled {
+            (w.subagents.len(), w.scripts.len() + usize::from(activity::held_script(&sh.activity, w)), w.shells.len() + usize::from(activity::held(&sh.activity, w)))
+        } else {
+            (0, 0, 0)
+        };
+        (live, before.is_open() || sh.activity.is_open())
+    };
+    changed |= capsule::steady(host, live, panel_open, tx);
     let now_clock = host.clock();
     match host.shells().timers.iter().map(|(at, _)| *at).min() {
         Some(next) => arm_wake(&host.shells().timer_wake, next, now, now_clock, tx),
@@ -645,7 +642,7 @@ fn followed(host: &dyn SubagentsHost) -> Vec<(String, String, bool)> {
         host_id, scope: scope.to_owned(), session: id.to_owned(), version,
         first_id: first_id.map(str::to_owned), len: t.messages.len(), calls: scan(0), last_used: tick,
     });
-    resolve(&cache.entries.last().map_or(&[][..], |e| e.calls.as_slice()))
+    resolve(cache.entries.last().map_or(&[][..], |e| e.calls.as_slice()))
 }
 
 /// Runs the reads and waits of the timeline consoles' followers.
