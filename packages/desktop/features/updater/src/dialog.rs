@@ -4,24 +4,24 @@
 //! headless runs.
 #![cfg_attr(windows, allow(unsafe_code))]
 
+#[cfg(target_os = "linux")]
+use linux as os;
+#[cfg(target_os = "macos")]
+use mac as os;
+#[cfg(windows)]
+use win as os;
+
 /// Alert icon / severity.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Kind {
-    Info,
-    Error,
-}
+pub enum Kind { Info, Error }
 
 /// Shows a single-button native alert box (`OK`). No-op in headless builds or on `wasm32`.
 pub fn alert(kind: Kind, title: &str, message: &str) {
     if rune::is_headless() {
         return;
     }
-    #[cfg(windows)]
-    win::alert(kind, title, message);
-    #[cfg(target_os = "macos")]
-    mac::alert(kind, title, message);
-    #[cfg(target_os = "linux")]
-    linux::alert(kind, title, message);
+    #[cfg(any(windows, target_os = "macos", target_os = "linux"))]
+    os::alert(kind, title, message);
     #[cfg(not(any(windows, target_os = "macos", target_os = "linux")))]
     let _ = (kind, title, message);
 }
@@ -32,23 +32,22 @@ pub fn confirm(title: &str, message: &str, primary: &str, cancel: &str) -> bool 
     if rune::is_headless() {
         return false;
     }
-    #[cfg(windows)]
+    #[cfg(any(windows, target_os = "macos", target_os = "linux"))]
     {
-        win::confirm(title, message, primary, cancel)
-    }
-    #[cfg(target_os = "macos")]
-    {
-        mac::confirm(title, message, primary, cancel)
-    }
-    #[cfg(target_os = "linux")]
-    {
-        linux::confirm(title, message, primary, cancel)
+        os::confirm(title, message, primary, cancel)
     }
     #[cfg(not(any(windows, target_os = "macos", target_os = "linux")))]
     {
         let _ = (title, message, primary, cancel);
         false
     }
+}
+
+/// Runs `bin` with `args` and every standard stream null; `None` when it can't start.
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+fn status(bin: &str, args: &[&str]) -> Option<std::process::ExitStatus> {
+    use std::process::{Command, Stdio};
+    Command::new(bin).args(args).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).status().ok()
 }
 
 #[cfg(windows)]
@@ -69,40 +68,36 @@ mod win {
         s.chars().filter(|&c| c != '\0').collect::<String>().encode_utf16().chain(Some(0)).collect()
     }
 
-    pub(super) fn alert(kind: Kind, title: &str, message: &str) {
-        let title = wide(title);
-        let content = wide(message);
+    /// A cancellable task dialog titled `title` with `content` and `kind`'s icon; it points into both, so they must outlive it.
+    fn config(title: &[u16], content: &[u16], kind: Kind) -> TASKDIALOGCONFIG {
         // SAFETY: a zeroed TASKDIALOGCONFIG is the documented default for every unset field.
         let mut config: TASKDIALOGCONFIG = unsafe { std::mem::zeroed() };
         config.cbSize = std::mem::size_of::<TASKDIALOGCONFIG>() as u32;
         config.dwFlags = TDF_ALLOW_DIALOG_CANCELLATION;
-        config.dwCommonButtons = TDCBF_OK_BUTTON;
         config.pszWindowTitle = title.as_ptr();
         config.Anonymous1.pszMainIcon = match kind {
             Kind::Info => TD_INFORMATION_ICON,
             Kind::Error => TD_ERROR_ICON,
         };
         config.pszContent = content.as_ptr();
+        config
+    }
+
+    pub(super) fn alert(kind: Kind, title: &str, message: &str) {
+        let (title, content) = (wide(title), wide(message));
+        let mut config = config(&title, &content, kind);
+        config.dwCommonButtons = TDCBF_OK_BUTTON;
         // SAFETY: title and content stay alive for the full duration of the modal call.
         unsafe { TaskDialogIndirect(&config, std::ptr::null_mut(), std::ptr::null_mut(), std::ptr::null_mut()) };
     }
 
     pub(super) fn confirm(title: &str, message: &str, primary: &str, cancel: &str) -> bool {
-        let title = wide(title);
-        let content = wide(message);
-        let primary_w = wide(primary);
-        let cancel_w = wide(cancel);
+        let (title, content, primary_w, cancel_w) = (wide(title), wide(message), wide(primary), wide(cancel));
         let buttons = [
             TASKDIALOG_BUTTON { nButtonID: PRIMARY_ID, pszButtonText: primary_w.as_ptr() },
             TASKDIALOG_BUTTON { nButtonID: CANCEL_ID, pszButtonText: cancel_w.as_ptr() },
         ];
-        // SAFETY: a zeroed TASKDIALOGCONFIG is the documented default for every unset field.
-        let mut config: TASKDIALOGCONFIG = unsafe { std::mem::zeroed() };
-        config.cbSize = std::mem::size_of::<TASKDIALOGCONFIG>() as u32;
-        config.dwFlags = TDF_ALLOW_DIALOG_CANCELLATION;
-        config.pszWindowTitle = title.as_ptr();
-        config.Anonymous1.pszMainIcon = TD_INFORMATION_ICON;
-        config.pszContent = content.as_ptr();
+        let mut config = config(&title, &content, Kind::Info);
         config.cButtons = buttons.len() as u32;
         config.pButtons = buttons.as_ptr();
         config.nDefaultButton = PRIMARY_ID;
@@ -119,41 +114,29 @@ mod mac {
 
     use super::Kind;
 
+    const OSASCRIPT: &str = "/usr/bin/osascript";
+
     pub(super) fn alert(kind: Kind, title: &str, message: &str) {
-        let style = match kind {
-            Kind::Info => "informational",
-            Kind::Error => "critical",
-        };
+        let style = match kind { Kind::Info => "informational", Kind::Error => "critical" };
         let script = format!("on run argv\ndisplay alert (item 1 of argv) message (item 2 of argv) as {style}\nend run");
-        Command::new("/usr/bin/osascript")
-            .args(["-e", &script, "--", title, message])
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .status()
-            .ok();
+        super::status(OSASCRIPT, &["-e", &script, "--", title, message]);
     }
 
     pub(super) fn confirm(title: &str, message: &str, primary: &str, cancel: &str) -> bool {
         let script = "on run argv\nset r to display alert (item 1 of argv) message (item 2 of argv) as informational buttons {item 4 of argv, item 3 of argv} default button (item 3 of argv) cancel button (item 4 of argv)\nreturn button returned of r\nend run";
-        let Ok(out) = Command::new("/usr/bin/osascript")
-            .args(["-e", script, "--", title, message, primary, cancel])
-            .stdin(Stdio::null())
-            .stderr(Stdio::null())
-            .output()
-        else {
-            return false;
-        };
-        out.status.success() && String::from_utf8_lossy(&out.stdout).trim() == primary
+        let out = Command::new(OSASCRIPT).args(["-e", script, "--", title, message, primary, cancel]).stdin(Stdio::null()).stderr(Stdio::null()).output();
+        out.is_ok_and(|out| out.status.success() && String::from_utf8_lossy(&out.stdout).trim() == primary)
     }
 }
 
 #[cfg(target_os = "linux")]
 mod linux {
     use std::path::Path;
-    use std::process::{Command, Stdio};
 
-    use super::Kind;
+    use super::{Kind, status};
+
+    const ZENITY: &[&str] = &["/usr/bin/zenity", "/bin/zenity"];
+    const KDIALOG: &[&str] = &["/usr/bin/kdialog", "/bin/kdialog"];
 
     fn system_bin(candidates: &[&'static str]) -> Option<&'static str> {
         candidates.iter().copied().find(|p| Path::new(p).is_file())
@@ -177,59 +160,26 @@ mod linux {
     }
 
     pub(super) fn alert(kind: Kind, title: &str, message: &str) {
-        let flag = match kind {
-            Kind::Info => "--info",
-            Kind::Error => "--error",
+        let (flag, kflag) = match kind {
+            Kind::Info => ("--info", "--msgbox"),
+            Kind::Error => ("--error", "--error"),
         };
-        if let Some(zenity) = system_bin(&["/usr/bin/zenity", "/bin/zenity"])
-            && Command::new(zenity)
-                .args([flag, "--title", title, "--text", message, "--no-markup"])
-                .stdin(Stdio::null())
-                .stdout(Stdio::null())
-                .stderr(Stdio::null())
-                .status()
-                .is_ok()
-        {
+        if let Some(zenity) = system_bin(ZENITY) && status(zenity, &[flag, "--title", title, "--text", message, "--no-markup"]).is_some() {
             return;
         }
-        let Some(kdialog) = system_bin(&["/usr/bin/kdialog", "/bin/kdialog"]) else {
-            return;
-        };
-        let kflag = match kind {
-            Kind::Info => "--msgbox",
-            Kind::Error => "--error",
-        };
-        let safe = escape_qt_html(message);
-        Command::new(kdialog)
-            .args(["--title", title, kflag, &safe])
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .status()
-            .ok();
+        if let Some(kdialog) = system_bin(KDIALOG) {
+            status(kdialog, &["--title", title, kflag, &escape_qt_html(message)]);
+        }
     }
 
     pub(super) fn confirm(title: &str, message: &str, primary: &str, cancel: &str) -> bool {
-        if let Some(zenity) = system_bin(&["/usr/bin/zenity", "/bin/zenity"])
-            && let Ok(st) = Command::new(zenity)
-                .args(["--question", "--title", title, "--text", message, "--no-markup", "--ok-label", primary, "--cancel-label", cancel])
-                .stdin(Stdio::null())
-                .stdout(Stdio::null())
-                .stderr(Stdio::null())
-                .status()
+        if let Some(zenity) = system_bin(ZENITY)
+            && let Some(st) = status(zenity, &["--question", "--title", title, "--text", message, "--no-markup", "--ok-label", primary, "--cancel-label", cancel])
         {
             return st.success();
         }
-        let Some(kdialog) = system_bin(&["/usr/bin/kdialog", "/bin/kdialog"]) else {
-            return false;
-        };
-        let safe = escape_qt_html(message);
-        Command::new(kdialog)
-            .args(["--title", title, "--yesno", &safe, "--yes-label", primary, "--no-label", cancel])
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .status()
-            .is_ok_and(|s| s.success())
+        system_bin(KDIALOG)
+            .and_then(|kdialog| status(kdialog, &["--title", title, "--yesno", &escape_qt_html(message), "--yes-label", primary, "--no-label", cancel]))
+            .is_some_and(|s| s.success())
     }
 }
