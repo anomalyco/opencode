@@ -312,7 +312,7 @@ pub fn build_groups<T>(
     now_ms: i64,
     servers: &[(String, String)],
 ) -> Vec<ViewGroup<T>> {
-    rows.sort_by(|a, b| compare_rows(view, a, b));
+    rows.sort_unstable_by(|a, b| compare_rows(view, a, b));
     match view.group_by {
         GroupBy::None => vec![ViewGroup {
             key: "none:all".into(),
@@ -348,10 +348,10 @@ pub fn build_groups<T>(
                 projects.entry(id).or_insert(label);
             }
             let mut specs: Vec<(String, String)> = projects.into_iter().collect();
-            specs.sort_by(|a, b| match (a.0 == NO_PROJECT, b.0 == NO_PROJECT) {
+            specs.sort_unstable_by(|a, b| match (a.0 == NO_PROJECT, b.0 == NO_PROJECT) {
                 (true, false) => std::cmp::Ordering::Greater,
                 (false, true) => std::cmp::Ordering::Less,
-                _ => rune::text::compare_names(&a.1, &b.1),
+                _ => rune::text::compare_names(&a.1, &b.1).then_with(|| a.0.cmp(&b.0)),
             });
             fixed_groups(view.group_by, false, &specs, rows, |r| {
                 r.project.as_ref().map_or_else(|| NO_PROJECT.to_owned(), |(k, _)| k.clone())

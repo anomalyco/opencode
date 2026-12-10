@@ -142,6 +142,29 @@ pub(super) fn find_slots(app: &App, name: &str) -> Vec<SlotHit> {
     found
 }
 
+fn render_ordered_indexed(
+    app: &App,
+    p: &Pal,
+    found: Vec<SlotHit>,
+    surface_key: impl Fn(&str) -> String,
+    props_hash: u64,
+    build_props: impl Fn() -> Data,
+) -> Vec<(i64, usize, El)> {
+    let mut all = found
+        .into_iter()
+        .enumerate()
+        .filter_map(|(seq, (i, order, id, f))| {
+            let key = surface_key(&id);
+            let built = render_opt_lazy(app, p, i, &key, &f?, props_hash, &build_props)?;
+            Some((order, seq, built))
+        })
+        .collect::<Vec<_>>();
+    if all.len() > 1 {
+        all.sort_unstable_by_key(|(order, seq, _)| (*order, *seq));
+    }
+    all
+}
+
 fn render_ordered_pairs(
     app: &App,
     p: &Pal,
@@ -150,18 +173,10 @@ fn render_ordered_pairs(
     props_hash: u64,
     build_props: impl Fn() -> Data,
 ) -> Vec<(i64, El)> {
-    let mut all = found
+    render_ordered_indexed(app, p, found, surface_key, props_hash, build_props)
         .into_iter()
-        .filter_map(|(i, order, id, f)| {
-            let key = surface_key(&id);
-            let built = render_opt_lazy(app, p, i, &key, &f?, props_hash, &build_props)?;
-            Some((order, built))
-        })
-        .collect::<Vec<_>>();
-    if all.len() > 1 {
-        all.sort_by_key(|(order, _)| *order);
-    }
-    all
+        .map(|(order, _, built)| (order, built))
+        .collect()
 }
 
 fn render_ordered(
@@ -172,9 +187,9 @@ fn render_ordered(
     props_hash: u64,
     build_props: impl Fn() -> Data,
 ) -> Vec<El> {
-    render_ordered_pairs(app, p, found, surface_key, props_hash, build_props)
+    render_ordered_indexed(app, p, found, surface_key, props_hash, build_props)
         .into_iter()
-        .map(|(_, built)| built)
+        .map(|(_, _, built)| built)
         .collect()
 }
 
@@ -360,7 +375,8 @@ pub fn window_overlay_slots(app: &App, p: &Pal) -> Vec<El> {
     let ph = hash_of(&(srv, dir_ref, sid));
     let mut all = found
         .into_iter()
-        .filter_map(|(i, order, id, f)| {
+        .enumerate()
+        .filter_map(|(seq, (i, order, id, f))| {
             let built = render_opt_lazy(app, p, i, &format!("slot:window.overlay:{id}"), &f?, ph, || {
                 map([("server", opt_str(srv)), ("directory", opt_str(dir_ref)), ("sessionId", opt_str(sid))])
             })?;
@@ -371,13 +387,13 @@ pub fn window_overlay_slots(app: &App, p: &Pal) -> Vec<El> {
                 .key(format!("plugin-window-overlay-{plugin_id}-{id}"))
                 .pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
                 .child(built);
-            Some((order, layer))
+            Some((order, seq, layer))
         })
         .collect::<Vec<_>>();
     if all.len() > 1 {
-        all.sort_by_key(|(order, _)| *order);
+        all.sort_unstable_by_key(|(order, seq, _)| (*order, *seq));
     }
-    all.into_iter().map(|(_, built)| built).collect()
+    all.into_iter().map(|(_, _, built)| built).collect()
 }
 
 // ---- Memoized titlebar items & composer pills --------------------------------------------------

@@ -150,7 +150,7 @@ fn focus_stops(view: &ListView, running_at_bottom: bool) -> Vec<FocusStop> {
                 && !sr.more.is_empty()
             {
                 let mut mores = sr.more.clone();
-                mores.sort_by(|a, b| b.depth.cmp(&a.depth));
+                mores.sort_unstable_by(|a, b| b.depth.cmp(&a.depth));
                 for m in mores {
                     out.push(FocusStop {
                         scroll_key: SCROLL_KEY,
@@ -194,7 +194,7 @@ fn focus_stops(view: &ListView, running_at_bottom: bool) -> Vec<FocusStop> {
                 && !sr.more.is_empty()
             {
                 let mut mores = sr.more.clone();
-                mores.sort_by(|a, b| b.depth.cmp(&a.depth));
+                mores.sort_unstable_by(|a, b| b.depth.cmp(&a.depth));
                 for m in mores {
                     let mk = m.element_key();
                     out.push(FocusStop {

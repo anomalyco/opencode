@@ -146,7 +146,7 @@ fn embed_js_plugins(manifest_dir: &std::path::Path, out: &std::path::Path) {
     // known to be this build's.
     let mut hashes = String::from("pub static HASHES: &[(&str, &str)] = &[\n");
     let mut dirs: Vec<_> = std::fs::read_dir(&root).into_iter().flatten().flatten().map(|e| e.path()).collect();
-    dirs.sort();
+    dirs.sort_unstable();
 
     struct PluginBundle {
         id: String,
@@ -164,7 +164,7 @@ fn embed_js_plugins(manifest_dir: &std::path::Path, out: &std::path::Path) {
         let id = dir.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
         let mut files = Vec::new();
         walk(&dir, &dir, &mut files);
-        files.sort();
+        files.sort_unstable();
         // FNV-1a over each file's path and bytes, in order: stable across toolchains, so a record
         // matches as long as this plugin's own files are the same.
         let hash = files.iter().flat_map(|(rel, path)| [rel.as_bytes().to_vec(), vec![0], std::fs::read(path).unwrap_or_default(), vec![0]]).flatten().fold(0xcbf2_9ce4_8422_2325u64, |h, b| (h ^ u64::from(b)).wrapping_mul(0x0100_0000_01b3));
@@ -193,11 +193,11 @@ fn embed_js_plugins(manifest_dir: &std::path::Path, out: &std::path::Path) {
             .flat_map(|src| src.split("ctx.Add").skip(1).filter_map(|rest| rest.split_once('(').map(|(name, _)| name.to_owned())).collect::<Vec<_>>())
             .filter(|name| !name.is_empty() && name.chars().all(char::is_alphanumeric))
             .collect();
-        kinds.sort();
+        kinds.sort_unstable();
         kinds.dedup();
         writeln!(contributions, "    ({id:?}, &{kinds:?}),").ok();
         let mut sigs: Vec<String> = js_sources.iter().flat_map(|src| extract_signals(src)).collect();
-        sigs.sort();
+        sigs.sort_unstable();
         sigs.dedup();
         writeln!(signals, "    ({id:?}, &{sigs:?}),").ok();
         if let Some(langs) = code_languages(&js_sources) {
@@ -340,7 +340,7 @@ fn embed_js_plugins(manifest_dir: &std::path::Path, out: &std::path::Path) {
                 }
             }
         }
-        out.sort();
+        out.sort_unstable();
         out.dedup();
         Some(out)
     }

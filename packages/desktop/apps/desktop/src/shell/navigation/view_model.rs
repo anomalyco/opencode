@@ -417,15 +417,15 @@ pub fn project(input: &ViewInput, settings: &NavigationSettings) -> ListView {
     let pinned_entries = flatten.flatten_roots(pinned_roots);
     let archived_entries = build_entries(archived_list, &cmp_recent);
 
-    let mut drafts_sorted = input.drafts.clone();
-    drafts_sorted.sort_by_key(|d| std::cmp::Reverse(d.updated));
+    let mut drafts_sorted: Vec<&NavDraft> = input.drafts.iter().collect();
+    drafts_sorted.sort_unstable_by_key(|&d| (std::cmp::Reverse(d.updated), std::ptr::from_ref(d).addr()));
     let draft_rows: Vec<DraftRow> = drafts_sorted
         .into_iter()
         .map(|d| DraftRow {
             selected: selected_key == Some(d.key.as_ref()),
             uid: d.uid.to_string(),
             vkey: format!("nav-vdraft-{}", d.id),
-            draft: d,
+            draft: d.clone(),
         })
         .collect();
 

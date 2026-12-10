@@ -47,7 +47,7 @@ pub(super) fn render_row(
             }
             let nesting = nesting_of(layout, under_project);
             let mut mores = sr.more.clone();
-            mores.sort_by(|a, b| b.depth.cmp(&a.depth));
+            mores.sort_unstable_by(|a, b| b.depth.cmp(&a.depth));
             let mut stack = col().w_full().gap(2.0).child(row_el);
             for more in mores {
                 stack = stack.child(render_subagent_more(p, nesting, more));

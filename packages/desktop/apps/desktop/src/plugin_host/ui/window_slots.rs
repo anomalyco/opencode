@@ -290,7 +290,8 @@ fn render_window_slot_inner(
             ctx_refs.map(|(srv, dir_ref, sid)| hash_of(&(srv, dir_ref, sid, is_bottom, dims_key)));
         let mut all = found
             .into_iter()
-            .filter_map(|(i, order, id, f)| {
+            .enumerate()
+            .filter_map(|(seq, (i, order, id, f))| {
                 with_slot_key(name, &id, |key| {
                     let plugin = &plugins.list[i];
                     let hash_ctx = window_slot_hashes_context(
@@ -336,16 +337,16 @@ fn render_window_slot_inner(
                         }
                         props
                     })?;
-                    Some((order, built))
+                    Some((order, seq, built))
                 })
             })
             .collect::<Vec<_>>();
         if all.len() > 1 {
-            all.sort_by_key(|(order, _)| *order);
+            all.sort_unstable_by_key(|(order, seq, _)| (*order, *seq));
         }
         any_visible = !all.is_empty();
         let box_el = if is_bottom { col().w_full() } else { row().h_full() };
-        box_el.key(region_key).children(all.into_iter().map(|(_, el)| el))
+        box_el.key(region_key).children(all.into_iter().map(|(_, _, el)| el))
     });
     (built, inputs_hash, any_visible)
 }

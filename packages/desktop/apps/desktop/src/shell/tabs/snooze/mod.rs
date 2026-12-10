@@ -194,10 +194,18 @@ impl Snoozed {
                 let before = self.away.len();
                 // Opened again by hand: no longer snoozed.
                 self.away.retain(|a| !shown.holds(&a.tab));
-                let (mut due, away): (Vec<Away>, Vec<Away>) = std::mem::take(&mut self.away).into_iter().partition(|a| !on || a.until_ms <= now_ms);
+                let mut due: Vec<(usize, Away)> = Vec::new();
+                let mut away: Vec<Away> = Vec::new();
+                for (seq, item) in std::mem::take(&mut self.away).into_iter().enumerate() {
+                    if !on || item.until_ms <= now_ms {
+                        due.push((seq, item));
+                    } else {
+                        away.push(item);
+                    }
+                }
                 self.away = away;
-                due.sort_by_key(|a| a.until_ms);
-                let mut out: Vec<Effect> = due.into_iter().map(|a| Effect::Back(a, How::Due)).collect();
+                due.sort_unstable_by_key(|(seq, a)| (a.until_ms, *seq));
+                let mut out: Vec<Effect> = due.into_iter().map(|(_, a)| Effect::Back(a, How::Due)).collect();
                 if self.away.len() != before {
                     out.push(Effect::Save);
                 }
@@ -246,7 +254,7 @@ impl Snoozed {
     /// The snoozed tabs, soonest back first.
     pub fn list(&self) -> Vec<&Away> {
         let mut list: Vec<&Away> = self.away.iter().collect();
-        list.sort_by_key(|a| a.until_ms);
+        list.sort_unstable_by_key(|&a| (a.until_ms, std::ptr::from_ref(a).addr()));
         list
     }
 

@@ -202,23 +202,24 @@ fn sanitize_profile_name(raw: &str, fallback: &str) -> String {
 /// Lists installed external browsers with at least one profile holding cookies, ordered by most
 /// recently modified cookie database first (`sources.ts::listSources`).
 pub fn list_sources() -> Vec<BrowserSource> {
-    let mut found: Vec<(u128, BrowserSource)> = Vec::new();
-    for def in definitions() {
-        let mut profiles = locate_profiles(&def);
+    let mut found: Vec<(u128, usize, BrowserSource)> = Vec::new();
+    for (seq, def) in definitions().into_iter().enumerate() {
+        let mut profiles: Vec<(usize, LocatedProfile)> = locate_profiles(&def).into_iter().enumerate().collect();
         if profiles.is_empty() {
             continue;
         }
-        profiles.sort_by_key(|a| Reverse(a.used_ms));
-        let newest = profiles[0].used_ms;
+        profiles.sort_unstable_by_key(|(p_seq, p)| (Reverse(p.used_ms), *p_seq));
+        let newest = profiles[0].1.used_ms;
         found.push((
             newest,
+            seq,
             BrowserSource {
                 id: def.id.to_owned(),
                 name: def.name.to_owned(),
                 engine: def.engine,
                 profiles: profiles
                     .into_iter()
-                    .map(|p| {
+                    .map(|(_, p)| {
                         let name = sanitize_profile_name(&p.name, &p.id);
                         BrowserProfileInfo { id: p.id, name }
                     })
@@ -226,8 +227,8 @@ pub fn list_sources() -> Vec<BrowserSource> {
             },
         ));
     }
-    found.sort_by_key(|a| Reverse(a.0));
-    found.into_iter().map(|(_, s)| s).collect()
+    found.sort_unstable_by_key(|(used, seq, _)| (Reverse(*used), *seq));
+    found.into_iter().map(|(_, _, s)| s).collect()
 }
 
 /// Lists the registrable sites a browser profile has cookies for (without reading or decrypting any
