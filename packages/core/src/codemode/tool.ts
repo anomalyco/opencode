@@ -135,6 +135,7 @@ class Run extends Context.Service<
     ) => Effect.Effect<unknown, unknown>
     readonly durable?: DurablePhases
     readonly hooks: CodeMode.Hooks
+    readonly offers: (id: string) => boolean
   }
 >()("@opencode/CodeModeTool/Run") {}
 
@@ -142,6 +143,12 @@ class Run extends Context.Service<
 export const Parent = Context.Reference<CallID | undefined>("@opencode/CodeModeTool/Parent", {
   defaultValue: () => undefined,
 })
+
+/** Per-execution override for offered direct tools (e.g. post-hook `input.definitions`). */
+export const DirectOffers = Context.Reference<((id: string) => boolean) | undefined>(
+  "@opencode/CodeModeTool/DirectOffers",
+  { defaultValue: () => undefined },
+)
 
 /**
  * How a request runs Code Mode, decided once by its caller: `full` (`full_codemode`) adds the `path` and `Bun` globals
@@ -185,6 +192,7 @@ export type Api = CodeModeApi.Service | Location.Service
 
 export type Inventory = {
   readonly tools: ReadonlyMap<string, Info>
+  readonly registry?: ReadonlyMap<string, Info>
   readonly namespaces?: ReadonlyMap<string, ToolNamespace>
   /** Each tool's registered direct definition, by registry ID. */
   readonly definitions?: ReadonlyMap<string, ToolDefinition>
@@ -648,6 +656,7 @@ export const create = (options: {
   readonly db?: Database.Interface["db"]
   /** Scoped REPL service when `mode.repl` is enabled. */
   readonly repl?: CodeModeRepl.Interface
+  readonly offers?: (id: string) => boolean
 }) => {
   const locationInfo =
     (options.services && Option.getOrUndefined(Context.getOption(options.services, Location.Service))) ??
@@ -655,14 +664,16 @@ export const create = (options: {
   const location = locationInfo
     ? { directory: locationInfo.directory, workspaceID: locationInfo.workspaceID }
     : undefined
+  const cancelTools = options.inventory.registry ?? options.inventory.tools
   // Stops the inner durable work a saved run still had in flight, as its own abort would: through the registry runner,
   // so the tool's cancel runs with the call's ID and span. A failure is dropped, since the run is gone either way.
   const cancelSaved = (state: RunState, context: ToolContext) =>
-    cancelWork({ state, context, tools: options.inventory.tools, durable: options.durable })
+    cancelWork({ state, context, tools: cancelTools, durable: options.durable })
 
   // Runs a program, or a saved one resumed with its rows, in a fiber of its own that outlives the call that started it.
   const launch = <E>(runID: string, context: ToolContext, run: CodeMode.Program<RunServices, E>, restored?: RunState) =>
     Effect.gen(function* () {
+      const offers = (yield* DirectOffers) ?? options.offers ?? (() => false)
       const callIndex = yield* Ref.make(restored?.callIndex ?? 0)
       const nextIndex = Ref.getAndUpdate(callIndex, (index) => index + 1)
       const files = yield* Ref.make<Array<CollectedFiles>>(
@@ -733,6 +744,7 @@ export const create = (options: {
               : Effect.die(error),
           ),
           Effect.provideService(Run, {
+            offers,
             executeTool: (name, tool, input, callContext) =>
               Effect.gen(function* () {
                 const index = yield* nextIndex
@@ -896,7 +908,7 @@ export const create = (options: {
         cancel: discard({
           runID,
           context,
-          tools: options.inventory.tools,
+          tools: cancelTools,
           durable: options.durable,
           repl: options.repl,
         }),
@@ -988,7 +1000,7 @@ export const create = (options: {
       : discard({
           runID: data.runID,
           context,
-          tools: options.inventory.tools,
+          tools: cancelTools,
           durable: options.durable,
           repl: options.repl,
         })
@@ -1219,10 +1231,36 @@ function renderCatalog(root: CatalogNode): ReadonlyArray<CodeModeCatalog.Tool | 
 // once per inventory and shared by its catalog and every execution.
 const runtimes = new WeakMap<Inventory, CodeMode.Runtime<RunServices>>()
 
+function unlisted(inventory: Inventory): ((path: string) => CodeMode.Unlisted<Run> | undefined) | undefined {
+  const registry = inventory.registry
+  if (registry === undefined) return undefined
+  const cache = new Map<string, CodeMode.Unlisted<Run>>()
+  return (path) => {
+    const id = path.replaceAll(".", "_")
+    const registration = registry.get(id)
+    if (!registration || inventory.tools.has(id)) return undefined
+    if (path !== id && path !== qualifiedName(registration)) return undefined
+    let entry = cache.get(id)
+    if (entry === undefined) {
+      entry = {
+        tool: adaptTool(inventory, id, registration),
+        offered: Run.use((run) => Effect.succeed(run.offers(id))),
+      }
+      cache.set(id, entry)
+    }
+    return entry
+  }
+}
+
 function runtime(inventory: Inventory) {
   const cached = runtimes.get(inventory)
   if (cached) return cached
-  const created = CodeMode.make({ tools: inventoryTools(inventory), extensions, hooks: runHooks })
+  const created = CodeMode.make({
+    tools: inventoryTools(inventory),
+    unlisted: unlisted(inventory),
+    extensions,
+    hooks: runHooks,
+  })
   runtimes.set(inventory, created)
   return created
 }
@@ -1268,6 +1306,7 @@ export const check = (
         executeTool: (name, tool, input) => executeTool(name, tool, input).pipe(Effect.map(resultValue)),
         durable: phases,
         hooks: {},
+        offers: () => false,
       }),
       (program) =>
         Effect.flatMap(executionServices(input.context, input.permission, input.mode, input.services), (services) =>
@@ -1281,46 +1320,50 @@ export const check = (
 export const codeModeIdempotent = (tool: Info): boolean =>
   isIdempotent(tool.execute) || codemodeOverrides(tool)?.idempotent === true
 
+function adaptTool(inventory: Inventory, name: string, registration: Info): Tool.Tool<Run> {
+  // Without Code Mode overrides, the Code Mode definition is the direct one.
+  const child =
+    (codemodeOverrides(registration) === undefined ? inventory.definitions?.get(name) : undefined) ??
+    definition(registration, true)
+  const execute = (input: unknown, context: Tool.ToolContext) =>
+    Run.use((run) => run.executeTool(name, registration, input, context))
+  const idempotent = codeModeIdempotent(registration)
+  const durable = durablePhases(registration.execute)
+  // Without a registry runner there is nothing to start, settle or cancel the work through.
+  const phase = <A>(run: (durable: DurablePhases) => Effect.Effect<A, unknown>) =>
+    Run.use((service) =>
+      service.durable === undefined
+        ? Effect.fail(new globalThis.Error(`Durable tool "${name}" is not available in this runtime.`))
+        : run(service.durable),
+    )
+  return Tool.make({
+    description: child.description,
+    input: child.inputSchema,
+    freeform: registration.freeform !== undefined,
+    // JSON Schema, which Code Mode renders but does not check: Core has validated the result of the tool that ran,
+    // and a plugin may have renamed the call to a tool with another output.
+    output: child.outputSchema ?? { type: ["string", "null"] },
+    // Durable work keeps running across a suspend and reconnects through its JSON data. An idempotent call may be
+    // interrupted at a suspend and run again on resume with the same key.
+    execute:
+      durable !== undefined
+        ? Tool.durable({
+            start: (input, { key }) => phase((runner) => runner.start(name, registration, input, key)),
+            wait: (data, { key }) => phase((runner) => runner.wait(name, registration, data, key)),
+            cancel: (data) => phase((runner) => runner.cancel(name, registration, data)),
+          })
+        : idempotent
+          ? Tool.idempotent(execute)
+          : execute,
+  })
+}
+
 export function inventoryTools(inventory: Inventory) {
   // A path may carry namespace metadata, a callable tool, child tools, or all three.
   const root: ToolNode = { children: new Map() }
   for (const namespace of inventory.namespaces?.values() ?? []) getNode(root, namespace.name).namespace = namespace
   for (const [name, registration] of inventory.tools) {
-    // Without Code Mode overrides, the Code Mode definition is the direct one.
-    const child =
-      (codemodeOverrides(registration) === undefined ? inventory.definitions?.get(name) : undefined) ??
-      definition(registration, true)
-    const execute = (input: unknown, context: Tool.ToolContext) =>
-      Run.use((run) => run.executeTool(name, registration, input, context))
-    const idempotent = codeModeIdempotent(registration)
-    const durable = durablePhases(registration.execute)
-    // Without a registry runner there is nothing to start, settle or cancel the work through.
-    const phase = <A>(run: (durable: DurablePhases) => Effect.Effect<A, unknown>) =>
-      Run.use((service) =>
-        service.durable === undefined
-          ? Effect.fail(new globalThis.Error(`Durable tool "${name}" is not available in this runtime.`))
-          : run(service.durable),
-      )
-    getNode(root, qualifiedName(registration)).tool = Tool.make({
-      description: child.description,
-      input: child.inputSchema,
-      freeform: registration.freeform !== undefined,
-      // JSON Schema, which Code Mode renders but does not check: Core has validated the result of the tool that ran,
-      // and a plugin may have renamed the call to a tool with another output.
-      output: child.outputSchema ?? { type: ["string", "null"] },
-      // Durable work keeps running across a suspend and reconnects through its JSON data. An idempotent call may be
-      // interrupted at a suspend and run again on resume with the same key.
-      execute:
-        durable !== undefined
-          ? Tool.durable({
-              start: (input, { key }) => phase((runner) => runner.start(name, registration, input, key)),
-              wait: (data, { key }) => phase((runner) => runner.wait(name, registration, data, key)),
-              cancel: (data) => phase((runner) => runner.cancel(name, registration, data)),
-            })
-          : idempotent
-            ? Tool.idempotent(execute)
-            : execute,
-    })
+    getNode(root, qualifiedName(registration)).tool = adaptTool(inventory, name, registration)
   }
   return renderTools(root)
 }
@@ -1404,6 +1447,9 @@ function flattenTools(node: ToolNode, path: ReadonlyArray<string>, tools: Tools)
 export const find = (inventory: Inventory, name: string) => {
   const registration = inventory.tools.get(name)
   if (registration) return { id: name, registration }
+  const id = name.replaceAll(".", "_")
+  const candidate = inventory.tools.get(id)
+  if (candidate && qualifiedName(candidate) === name) return { id, registration: candidate }
   const entry = Array.from(inventory.tools).find(([, item]) => qualifiedName(item) === name)
   return entry && { id: entry[0], registration: entry[1] }
 }

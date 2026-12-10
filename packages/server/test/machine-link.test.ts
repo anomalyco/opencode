@@ -894,7 +894,7 @@ it.effect(
         type: "hello-refused",
         reason: "protocol-mismatch",
         minProtocol: 3,
-        maxProtocol: 3,
+        maxProtocol: 4,
         recommendedVersion: "0.2.0",
       })
       expect(yield* socket.closed).toEqual(CLOSED)
