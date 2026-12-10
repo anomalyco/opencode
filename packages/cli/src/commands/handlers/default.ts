@@ -9,7 +9,13 @@ import { ServerConnection } from "../../services/server-connection"
 import { Updater } from "../../services/updater"
 import { UpdatePreflight } from "../../services/update-preflight"
 import { Npm } from "@opencode/util/npm"
-import { OPENCODE_ARTIFACT, OPENCODE_CHANNEL, OPENCODE_HIGHLIGHTS, OPENCODE_VERSION } from "../../version"
+import {
+  OPENCODE_ARTIFACT,
+  OPENCODE_CHANNEL,
+  OPENCODE_HIGHLIGHTS,
+  OPENCODE_LOCAL,
+  OPENCODE_VERSION,
+} from "../../version"
 import { Env } from "../../env"
 import { Service } from "@opencode/client/effect/service"
 import { OpenCode } from "@opencode/client/promise"
@@ -157,6 +163,21 @@ export default Runtime.handler(Commands, (input) =>
         prepare: (spec, install = true) => runPromise(install ? npm.add(spec) : npm.resolve(spec)),
       },
       environment: requestedServer === undefined ? Env.session() : undefined,
+      // Nothing is reported for an explicit --server, which may need a password the command cannot carry: the resumed
+      // command starts in a fresh environment, and a password in it would be stored in the terminal's record. A build
+      // run from source does not report either: the terminal would resolve the bare command to an installed release,
+      // whose channel does not have the session.
+      programResume:
+        Env.programResumeToken && requestedServer === undefined && !OPENCODE_LOCAL
+          ? {
+              token: Env.programResumeToken,
+              // The name this build installs as, so the Node build resumes as opencode2-node. The terminal looks it up
+              // on PATH, so it brings back whichever install that name finds there.
+              command: Commands.name,
+              // The directory argument needs no flag: the resume command runs in the directory OpenCode chdir'd to.
+              standalone: input.standalone,
+            }
+          : undefined,
       terminalHandoff: () => preflight.finish(),
       log: (level, message, tags) => {
         const effect =
