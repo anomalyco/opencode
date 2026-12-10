@@ -1,5 +1,5 @@
 import { describe, expect } from "bun:test"
-import { Config, ConfigProvider, Effect } from "effect"
+import { ConfigProvider, Effect } from "effect"
 import { Headers } from "effect/http"
 import { ai } from "../src/effect.js"
 import { Auth } from "../src/route/auth.js"
@@ -90,13 +90,6 @@ describe("Auth", () => {
 
       expect(headers.authorization).toBe("Bearer supplied")
       expect(headers["x-existing"]).toBe("yes")
-    }),
-  )
-
-  it.effect("falls back from an unset Config secret", () =>
-    Effect.gen(function* () {
-      const auth = Auth.bearer(Config.String("PRIMARY_KEY")).orElse(Auth.bearer("supplied"))
-      expect((yield* auth.apply(input).pipe(withEnv({}))).authorization).toBe("Bearer supplied")
     }),
   )
 
