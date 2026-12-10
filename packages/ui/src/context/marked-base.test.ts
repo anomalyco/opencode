@@ -73,3 +73,19 @@ test("keeps code blocks, math, and large messages on the worker path", () => {
   expect(parseSmallMarkdown("$$x + y$$")).toBeUndefined()
   expect(parseSmallMarkdown("a".repeat(1025))).toBeUndefined()
 })
+
+test.each([
+  ["**这是重点。**后面接文字", "<p><strong>这是重点。</strong>后面接文字</p>\n"],
+  ["前面**「重点」**后面", "<p>前面<strong>「重点」</strong>后面</p>\n"],
+  ["*强调。*后面", "<p><em>强调。</em>后面</p>\n"],
+  ["日本語**「強調」**です", "<p>日本語<strong>「強調」</strong>です</p>\n"],
+  ["한국어**'강조'**입니다", "<p>한국어<strong>&#39;강조&#39;</strong>입니다</p>\n"],
+  ["a **bold.**中 b", "<p>a <strong>bold.</strong>中 b</p>\n"],
+  ["`**x。**中`", "<p><code>**x。**中</code></p>\n"],
+  ["**bold.**after", "<p>**bold.**after</p>\n"],
+  ["a ** b ** c", "<p>a ** b ** c</p>\n"],
+  ["**未闭合。后面", "<p>**未闭合。后面</p>\n"],
+])("handles emphasis next to CJK text in %j", (text, html) => {
+  expect(createMarkdownBase().parse(text, { async: false })).toBe(html)
+  expect(parseSmallMarkdown(text) ?? html).toBe(html)
+})
