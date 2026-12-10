@@ -281,6 +281,9 @@ export const LiteLLMPlugin = define({
         // Its requests will fail too, so the list stays as it was rather than showing an empty provider.
         // Chat also fills `{identity:<id>}` in header values with that identity's token.
         const headers = yield* identities.headers(request.headers).pipe(Effect.result)
+        // Signing out of the identity is final until the user signs in again, so its models go too.
+        if (Result.isFailure(resolved) && resolved.failure instanceof Identity.SignInRequiredError)
+          return { connection, value: undefined, poll: true }
         if (Result.isFailure(resolved) || Result.isFailure(headers)) return { connection, value: current, poll: true }
         const credential = resolved.success
         // Config overlays the provider's settings after this plugin, so it also wins for discovery.
@@ -333,6 +336,20 @@ export const LiteLLMPlugin = define({
           yield* discovered.refresh
         }),
       ),
+      Effect.forkScoped({ startImmediately: true }),
+    )
+    // Signing in to or out of the identity the provider names changes which models it can list.
+    yield* ctx.event.subscribe({ types: ["credential.switched"] }).pipe(
+      Stream.filterEffect((event) =>
+        requestAuth().pipe(
+          Effect.map(
+            (request) =>
+              request.identity !== undefined &&
+              String(event.data.integrationID) === Identity.integrationID(request.identity),
+          ),
+        ),
+      ),
+      Stream.runForEach(() => discovered.refresh),
       Effect.forkScoped({ startImmediately: true }),
     )
 

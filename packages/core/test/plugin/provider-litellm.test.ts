@@ -322,6 +322,47 @@ describe("LiteLLMPlugin", () => {
     ),
   )
 
+  it.live("drops discovered models when signing out of the identity and lists them again after signing in", () =>
+    withEnv(unset, () =>
+      Effect.gen(function* () {
+        const litellm = yield* proxy
+        const config = yield* Config.Test
+        const credentials = yield* Credential.Service
+        const issuer = "https://sso.corp.example"
+        yield* config.setEntries([
+          new Document({
+            type: "document",
+            info: decode({
+              experimental: { litellm: true, identities: true },
+              identities: { corp: { type: "oidc", name: "Corp SSO", issuer, client_id: "opencode" } },
+              providers: { litellm: { identity: "corp", settings: { baseURL: litellm.origin } } },
+            }),
+          }),
+        ])
+        const signInCorp = credentials.create({
+          integrationID: Integration.ID.make("identity:corp"),
+          value: Credential.OAuth.make({
+            type: "oauth",
+            methodID: Integration.MethodID.make("oidc"),
+            access: "corp-token",
+            refresh: "corp-refresh",
+            expires: Date.now() + 3_600_000,
+            metadata: { issuer, client_id: "opencode" },
+          }),
+        })
+        const signedIn = yield* signInCorp
+        yield* install()
+        expect(yield* discoveredModel("claude-sonnet")).toBeDefined()
+
+        yield* credentials.remove(signedIn.id)
+        expect(yield* eventually(modelIDs, (ids) => ids.length === 0)).toEqual([])
+
+        yield* signInCorp
+        expect(yield* discoveredModel("claude-sonnet")).toBeDefined()
+      }),
+    ),
+  )
+
   it.effect("keeps configured models over discovered ones", () =>
     withEnv(unset, () =>
       Effect.gen(function* () {
