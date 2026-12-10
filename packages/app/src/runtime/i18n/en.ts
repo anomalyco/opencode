@@ -704,8 +704,8 @@ export const dict = {
   "error.page.action.checkUpdates": "Check for updates",
   "error.page.action.updateTo": "Update to {{version}}",
   "error.page.circular": "[Circular]",
-  "error.page.report.prefix": "Please report this error to the OpenCode team",
-  "error.page.report.discord": "on Discord",
+  "error.page.report.prefix": "Let the OpenCode team know what happened by",
+  "error.page.report.github": "opening an issue on GitHub",
   "error.page.version": "Version: {{version}}",
 
   "error.dev.rootNotFound":

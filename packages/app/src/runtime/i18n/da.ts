@@ -426,7 +426,7 @@ export const dict = {
   "error.page.action.checkUpdates": "Tjek for opdateringer",
   "error.page.action.updateTo": "Opdater til {{version}}",
   "error.page.report.prefix": "Rapporter venligst denne fejl til OpenCode-teamet",
-  "error.page.report.discord": "på Discord",
+  "error.page.report.github": "på GitHub",
   "error.page.version": "Version: {{version}}",
 
   "error.dev.rootNotFound":
