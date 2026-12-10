@@ -163,7 +163,7 @@ pub(super) struct EventRouter {
     /// a targeted `sync_tabs` without rescanning every other attached session.
     pub(super) dirty_sync_sessions: BTreeSet<SessionKey>,
     /// Last logged `BrowserHost::cdp_events_dropped()` counter so ring evictions are recorded once.
-    last_logged_cdp_drops: u64,
+    pub(super) last_logged_cdp_drops: u64,
 }
 
 impl EventRouter {

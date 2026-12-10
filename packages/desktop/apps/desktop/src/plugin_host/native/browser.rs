@@ -609,6 +609,9 @@ pub fn view(a: &mut NodeArgs) -> Result<El, String> {
 #[cfg(not(target_arch = "wasm32"))]
 pub fn poll(app: &mut App, tx: &mut Tx) -> bool {
     let now = Instant::now();
+    if crate::surfaces::browser::poll_fast::is_browser_poll_dormant(app, now) {
+        return false;
+    }
     let (mut changed, connected, ready) = app.poll_browser_at(now);
     changed |= devtools::poll_pending(app, now, connected);
     let (prompts_changed, prompts_wake) = crate::surfaces::browser::prompts::poll(app, tx, now, ready);

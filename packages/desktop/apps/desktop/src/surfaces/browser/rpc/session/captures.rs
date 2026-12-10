@@ -1,17 +1,292 @@
-//! Global idle desktop capture LRU cap across `experimental.browser` v4 sessions (Phase 3b).
+//! Desktop capture stash, global active/rest byte caps, and off-UI disposal across
+//! `experimental.browser` v4 sessions (Phase 3b).
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, VecDeque};
 
 use opencode_kit::servers::ServerKey;
+use rune::time::Instant;
+use rustc_hash::FxHashMap;
 
-use super::SessionAttachment;
+use super::{CapturedFile, SessionAttachment};
+use crate::App;
 
-/// Maximum combined desktop-owned capture bytes across all sessions before oldest idle-session
-/// captures are evicted (16 MiB). Active-family and busy sessions are never evicted.
+/// Maximum combined desktop-owned capture bytes across all sessions (live + preserved) while
+/// active before oldest idle-session captures are evicted (16 MiB). Active-family and busy
+/// sessions are never evicted.
 pub(in super::super) const MAX_GLOBAL_IDLE_CAPTURE_BYTES: usize = 16 * 1024 * 1024;
 
+/// Tighter combined desktop-owned capture ceiling enforced on `Maintenance` and `FullRest`
+/// sweeps across all non-protected live and preserved captures (4 MiB).
+pub(in super::super) const MAX_REST_IDLE_CAPTURE_BYTES: usize = 4 * 1024 * 1024;
+
+/// Maximum number of cold offscreen sessions whose captures are stashed across idle pruning.
+const MAX_PRESERVED_CAPTURE_SESSIONS: usize = 64;
+
+/// Cold stash of desktop-owned captures preserved when an idle offscreen attachment is pruned,
+/// restored into [`SessionAttachment`] on lazy re-attach so `files.list` / `files.get` /
+/// `heap.*` / `trace.analyze` keep working without pinning a `browser-rpc-attach` OS thread.
+pub(in super::super) struct PreservedSessionCaptures {
+    /// `Server::endpoint_key()` `(base, auth_hash)` that owned these captures, preventing
+    /// restore across changed server URLs or credentials on the same `ServerKey`.
+    pub endpoint_key: (String, u64),
+    pub captures: FxHashMap<u64, Vec<CapturedFile>>,
+    pub capture_lru: VecDeque<(u64, String)>,
+    pub last_activity: Instant,
+}
+
+#[inline]
+pub(in super::super) fn offload_files(files: Vec<CapturedFile>) {
+    if !files.is_empty() {
+        opencode_ui::drop_off_ui(files);
+    }
+}
+
+#[inline]
+pub(in super::super) fn offload_map(map: FxHashMap<u64, Vec<CapturedFile>>) {
+    if !map.is_empty() {
+        opencode_ui::drop_off_ui(map);
+    }
+}
+
+#[inline]
+pub(in super::super) fn offload_preserved(entry: PreservedSessionCaptures) {
+    offload_map(entry.captures);
+}
+
+#[inline]
+pub(in super::super) fn offload_all_preserved(
+    map: BTreeMap<(ServerKey, String), PreservedSessionCaptures>,
+) {
+    if !map.is_empty() {
+        opencode_ui::drop_off_ui(map);
+    }
+}
+
+/// Payload bytes stored in `captures` (matching `MAX_GLOBAL_IDLE_CAPTURE_BYTES` accounting).
+pub(in super::super) fn payload_bytes(captures: &FxHashMap<u64, Vec<CapturedFile>>) -> usize {
+    captures
+        .values()
+        .flat_map(|list| list.iter())
+        .fold(0usize, |acc, c| acc.saturating_add(c.bytes.len()))
+}
+
+/// Estimated total heap bytes retained by `captures` for `BrowserRpcState::estimated_bytes()`.
+pub(in super::super) fn captures_estimated_bytes(
+    captures: &FxHashMap<u64, Vec<CapturedFile>>,
+) -> usize {
+    let mut total = 0usize;
+    for list in captures.values() {
+        for c in list {
+            total = total
+                .saturating_add(std::mem::size_of_val(c))
+                .saturating_add(c.id.capacity())
+                .saturating_add(c.name.capacity())
+                .saturating_add(c.mime.capacity())
+                .saturating_add(c.bytes.capacity())
+                .saturating_add(c.resources.capacity().saturating_mul(std::mem::size_of::<String>()))
+                .saturating_add(c.resources.iter().fold(0usize, |a, r| a.saturating_add(r.capacity())));
+        }
+    }
+    total
+}
+
+/// Whether `host_id` is still an open, non-private tab owned by `sid` (hibernated tabs keep
+/// their desktop captures intact so `files.get` / `trace.analyze` still work until tab close or
+/// budget eviction).
+#[inline]
+fn tab_retains_preserved_capture(
+    browser: &crate::surfaces::browser::BrowserPane,
+    sids: &[u64],
+    host_id: u64,
+) -> bool {
+    sids.contains(&host_id)
+        && browser
+            .host
+            .tab(host_id)
+            .is_some_and(|t| !matches!(t.context, browser_pane::ContextKind::Private))
+}
+
+/// Stashes open, non-private tab captures from `att` into `preserved` when `att` is pruned
+/// without a server-handle replacement, offloading any stale/closed captures via
+/// `opencode_ui::drop_off_ui`.
+pub(in super::super) fn stash_preserved(
+    preserved: &mut BTreeMap<(ServerKey, String), PreservedSessionCaptures>,
+    browser: &crate::surfaces::browser::BrowserPane,
+    key: (ServerKey, String),
+    att: &mut SessionAttachment,
+) {
+    let raw_captures = std::mem::take(&mut att.captures);
+    let raw_lru = std::mem::take(&mut att.capture_lru);
+    if raw_captures.is_empty() {
+        if let Some(old) = preserved.remove(&key) {
+            offload_preserved(old);
+        }
+        return;
+    }
+    let Some(sids) = browser.session_tabs.get(&key.1) else {
+        offload_map(raw_captures);
+        if let Some(old) = preserved.remove(&key) {
+            offload_preserved(old);
+        }
+        return;
+    };
+    let mut kept: FxHashMap<u64, Vec<CapturedFile>> = FxHashMap::default();
+    let mut dropped: Vec<CapturedFile> = Vec::new();
+    for (hid, list) in raw_captures {
+        if !list.is_empty() && tab_retains_preserved_capture(browser, sids, hid) {
+            kept.insert(hid, list);
+        } else {
+            dropped.extend(list);
+        }
+    }
+    if kept.is_empty() {
+        offload_files(dropped);
+        if let Some(old) = preserved.remove(&key) {
+            offload_preserved(old);
+        }
+        return;
+    }
+    let mut lru: VecDeque<(u64, String)> = raw_lru
+        .into_iter()
+        .filter(|(hid, _)| kept.contains_key(hid))
+        .collect();
+    if lru.capacity() > lru.len().saturating_mul(2).saturating_add(16) {
+        lru.shrink_to_fit();
+    }
+    if let Some(prev) = preserved.insert(
+        key,
+        PreservedSessionCaptures {
+            endpoint_key: att.server.endpoint_key(),
+            captures: kept,
+            capture_lru: lru,
+            last_activity: att.last_activity,
+        },
+    ) {
+        offload_preserved(prev);
+    }
+    while preserved.len() > MAX_PRESERVED_CAPTURE_SESSIONS {
+        let oldest = preserved
+            .iter()
+            .min_by_key(|(_, e)| e.last_activity)
+            .map(|(k, _)| k.clone());
+        let Some(k) = oldest else { break };
+        if let Some(evicted) = preserved.remove(&k) {
+            offload_preserved(evicted);
+        }
+    }
+    // Enforce the global active capture ceiling across the cold stash itself so repeated
+    // disposals never accumulate unbounded preserved bytes.
+    let mut stash_bytes: usize = preserved
+        .values()
+        .fold(0usize, |acc, e| acc.saturating_add(payload_bytes(&e.captures)));
+    while stash_bytes > MAX_GLOBAL_IDLE_CAPTURE_BYTES {
+        let oldest = preserved
+            .iter()
+            .min_by_key(|(_, e)| e.last_activity)
+            .map(|(k, _)| k.clone());
+        let Some(k) = oldest else { break };
+        let Some(entry) = preserved.get_mut(&k) else { break };
+        let Some(file) = evict_oldest_from_map(&mut entry.captures, &mut entry.capture_lru, None) else {
+            if let Some(empty) = preserved.remove(&k) {
+                offload_preserved(empty);
+            }
+            continue;
+        };
+        stash_bytes = stash_bytes.saturating_sub(file.bytes.len());
+        dropped.push(file);
+        if entry.captures.is_empty() {
+            preserved.remove(&k);
+        }
+    }
+    offload_files(dropped);
+}
+
+/// True if any stashed capture entry references a closed or now-private browser tab.
+pub(in super::super) fn has_stale_preserved(
+    preserved: &BTreeMap<(ServerKey, String), PreservedSessionCaptures>,
+    browser: &crate::surfaces::browser::BrowserPane,
+) -> bool {
+    preserved.iter().any(|(key, entry)| {
+        browser.session_tabs.get(&key.1).is_none_or(|sids| {
+            entry
+                .captures
+                .keys()
+                .any(|&hid| !tab_retains_preserved_capture(browser, sids, hid))
+        })
+    })
+}
+
+/// Drops stashed captures whose owning browser tabs closed or turned private,
+/// offloading their `Vec<u8>` buffers via `opencode_ui::drop_off_ui`.
+pub(in super::super) fn prune_preserved(
+    preserved: &mut BTreeMap<(ServerKey, String), PreservedSessionCaptures>,
+    browser: &crate::surfaces::browser::BrowserPane,
+) {
+    let mut dropped: Vec<CapturedFile> = Vec::new();
+    preserved.retain(|key, entry| {
+        let Some(sids) = browser.session_tabs.get(&key.1) else {
+            for (_, list) in entry.captures.drain() {
+                dropped.extend(list);
+            }
+            return false;
+        };
+        entry.captures.retain(|&hid, list| {
+            if tab_retains_preserved_capture(browser, sids, hid) {
+                true
+            } else {
+                dropped.extend(std::mem::take(list));
+                false
+            }
+        });
+        entry.capture_lru.retain(|(hid, _)| entry.captures.contains_key(hid));
+        !entry.captures.is_empty()
+    });
+    offload_files(dropped);
+}
+
+/// Drops and offloads every stashed capture entry belonging to `server_key` (used when a server
+/// handle's URL or credentials change or the server is removed/signed out).
+pub(in super::super) fn drop_server_from_preserved(
+    preserved: &mut BTreeMap<(ServerKey, String), PreservedSessionCaptures>,
+    server_key: &ServerKey,
+) {
+    let keys: Vec<(ServerKey, String)> = preserved
+        .keys()
+        .filter(|(k, _)| k == server_key)
+        .cloned()
+        .collect();
+    let mut dropped: Vec<CapturedFile> = Vec::new();
+    for key in keys {
+        if let Some(entry) = preserved.remove(&key) {
+            for (_, list) in entry.captures {
+                dropped.extend(list);
+            }
+        }
+    }
+    offload_files(dropped);
+}
+
+/// Drops every stashed capture belonging to closed tab `host_id` and offloads its `Vec<u8>`
+/// buffers via `opencode_ui::drop_off_ui`.
+pub(in super::super) fn drop_tab_from_preserved(
+    preserved: &mut BTreeMap<(ServerKey, String), PreservedSessionCaptures>,
+    host_id: u64,
+) -> bool {
+    let mut dropped: Vec<CapturedFile> = Vec::new();
+    preserved.retain(|_, entry| {
+        if let Some(list) = entry.captures.remove(&host_id) {
+            dropped.extend(list);
+            entry.capture_lru.retain(|(hid, _)| *hid != host_id);
+        }
+        !entry.captures.is_empty()
+    });
+    let removed = !dropped.is_empty();
+    offload_files(dropped);
+    removed
+}
+
 /// Whether `att` holds at least one capture and has no active commands or recordings blocking
-/// idle capture eviction (shared by [`prune_idle_captures`] and `stamp::step4_quiet`).
+/// idle capture eviction (shared by [`prune_captures_to_budget`] and `stamp::step4_quiet`).
 pub(in super::super) fn is_idle_evictable(att: &SessionAttachment) -> bool {
     att.active_commands.is_empty()
         && att.trace_recording.is_none()
@@ -20,46 +295,148 @@ pub(in super::super) fn is_idle_evictable(att: &SessionAttachment) -> bool {
         && att.captures.values().any(|v| !v.is_empty())
 }
 
-/// Enforces [`MAX_GLOBAL_IDLE_CAPTURE_BYTES`] across all sessions by evicting the oldest
-/// captures from idle sessions (sorted by oldest `last_activity`). Never evicts from any
-/// protected session (active routed family or busy session/subtree) or any session with
-/// active commands or recordings.
+/// Enforces [`MAX_GLOBAL_IDLE_CAPTURE_BYTES`] across all live and preserved sessions.
 pub(in super::super) fn prune_idle_captures(
     sessions: &mut BTreeMap<(ServerKey, String), SessionAttachment>,
+    preserved: &mut BTreeMap<(ServerKey, String), PreservedSessionCaptures>,
+    is_protected: impl FnMut(&ServerKey, &str) -> bool,
+) -> bool {
+    prune_captures_to_budget(sessions, preserved, MAX_GLOBAL_IDLE_CAPTURE_BYTES, is_protected)
+}
+
+/// Enforces `budget` across all live (`sessions`) and cold (`preserved`) sessions by evicting the
+/// oldest non-protected captures (cold stashed entries first, then idle live attachments, sorted
+/// by oldest `last_activity`) and offloading dropped `Vec<u8>` buffers via `opencode_ui::drop_off_ui`.
+pub(in super::super) fn prune_captures_to_budget(
+    sessions: &mut BTreeMap<(ServerKey, String), SessionAttachment>,
+    preserved: &mut BTreeMap<(ServerKey, String), PreservedSessionCaptures>,
+    budget: usize,
     mut is_protected: impl FnMut(&ServerKey, &str) -> bool,
-) {
-    let mut total: usize = sessions
+) -> bool {
+    let mut total = sessions
         .values()
-        .flat_map(|att| att.captures.values())
-        .flat_map(|list| list.iter())
-        .map(|c| c.bytes.len())
-        .sum();
-    if total <= MAX_GLOBAL_IDLE_CAPTURE_BYTES {
-        return;
+        .fold(0usize, |acc, att| acc.saturating_add(payload_bytes(&att.captures)))
+        .saturating_add(
+            preserved
+                .values()
+                .fold(0usize, |acc, e| acc.saturating_add(payload_bytes(&e.captures))),
+        );
+    if total <= budget {
+        return false;
     }
 
-    while total > MAX_GLOBAL_IDLE_CAPTURE_BYTES {
-        let victim_key = sessions
+    let mut dropped: Vec<CapturedFile> = Vec::new();
+    while total > budget {
+        // Evict cold offscreen preserved captures first before touching live attached sessions.
+        let cold_victim = preserved
+            .iter()
+            .filter(|((srv, sid), e)| !e.captures.is_empty() && !is_protected(srv, sid))
+            .min_by_key(|(_, e)| e.last_activity)
+            .map(|(k, _)| k.clone());
+        if let Some(key) = cold_victim
+            && let Some(entry) = preserved.get_mut(&key)
+        {
+            if let Some(file) = evict_oldest_from_map(&mut entry.captures, &mut entry.capture_lru, None) {
+                total = total.saturating_sub(file.bytes.len());
+                dropped.push(file);
+                if entry.captures.is_empty() {
+                    preserved.remove(&key);
+                }
+                continue;
+            }
+            preserved.remove(&key);
+            continue;
+        }
+
+        let live_victim = sessions
             .iter()
             .filter(|((srv, sid), att)| is_idle_evictable(att) && !is_protected(srv, sid))
             .min_by_key(|(_, att)| att.last_activity)
             .map(|(k, _)| k.clone());
-        let Some(key) = victim_key else {
-            break;
-        };
-        let Some(att) = sessions.get_mut(&key) else {
-            break;
-        };
-        let Some(evicted) = evict_oldest_capture_except(att, None) else {
-            break;
-        };
+        let Some(key) = live_victim else { break };
+        let Some(att) = sessions.get_mut(&key) else { break };
+        let Some(file) = evict_oldest_capture_except(att, None) else { break };
         if att.captures.is_empty() {
             att.captures.shrink_to_fit();
             att.capture_lru.clear();
             att.capture_lru.shrink_to_fit();
         }
-        total = total.saturating_sub(evicted);
+        total = total.saturating_sub(file.bytes.len());
+        dropped.push(file);
     }
+
+    let pruned = !dropped.is_empty();
+    offload_files(dropped);
+    pruned
+}
+
+/// Trims cold non-protected browser RPC captures (`att.captures` + `preserved_captures`) down to
+/// [`MAX_REST_IDLE_CAPTURE_BYTES`] (`4 MiB`) on `Maintenance` and `FullRest` sweeps, offloading
+/// dropped `Vec<u8>` buffers via `opencode_ui::drop_off_ui`. O(1) no-op when already under budget.
+pub(crate) fn trim_cold_captures(app: &mut App) {
+    let active_server = crate::servers::runtime::active(app).clone();
+    let active_root = app.active_session_id().map(|sid| app.panel_root(sid).to_owned());
+    let needs_trim = {
+        let st = app.kernel.slots.untracked(&super::super::BROWSER_RPC);
+        if st.sessions.is_empty() && st.preserved_captures.is_empty() {
+            return;
+        }
+        let is_protected = |srv: &ServerKey, sid: &str| {
+            if *srv == active_server {
+                active_root.as_deref() == Some(app.panel_root(sid))
+                    || app.session_busy(sid)
+                    || app.subtree_busy(sid)
+            } else {
+                super::super::reconcile::session_running_on(app, srv, sid)
+            }
+        };
+        let total = st
+            .sessions
+            .values()
+            .fold(0usize, |acc, att| acc.saturating_add(payload_bytes(&att.captures)))
+            .saturating_add(
+                st.preserved_captures
+                    .values()
+                    .fold(0usize, |acc, e| acc.saturating_add(payload_bytes(&e.captures))),
+            );
+        total > MAX_REST_IDLE_CAPTURE_BYTES
+            && (st
+                .preserved_captures
+                .iter()
+                .any(|((srv, sid), e)| !e.captures.is_empty() && !is_protected(srv, sid))
+                || st
+                    .sessions
+                    .iter()
+                    .any(|((srv, sid), att)| is_idle_evictable(att) && !is_protected(srv, sid)))
+    };
+    if !needs_trim {
+        return;
+    }
+
+    let (mut sessions, mut preserved) = {
+        let st = app.kernel.slots.get_mut(&super::super::BROWSER_RPC);
+        (
+            std::mem::take(&mut st.sessions),
+            std::mem::take(&mut st.preserved_captures),
+        )
+    };
+    let _ = prune_captures_to_budget(
+        &mut sessions,
+        &mut preserved,
+        MAX_REST_IDLE_CAPTURE_BYTES,
+        |srv, sid| {
+            if *srv == active_server {
+                active_root.as_deref() == Some(app.panel_root(sid))
+                    || app.session_busy(sid)
+                    || app.subtree_busy(sid)
+            } else {
+                super::super::reconcile::session_running_on(app, srv, sid)
+            }
+        },
+    );
+    let st = app.kernel.slots.get_mut(&super::super::BROWSER_RPC);
+    st.sessions = sessions;
+    st.preserved_captures = preserved;
 }
 
 /// Evicts the oldest capture tracked in `att.capture_lru` (falling back to the lowest tab id for
@@ -67,28 +444,35 @@ pub(in super::super) fn prune_idle_captures(
 pub(super) fn evict_oldest_capture_except(
     att: &mut SessionAttachment,
     except: Option<(u64, &str)>,
-) -> Option<usize> {
+) -> Option<CapturedFile> {
+    evict_oldest_from_map(&mut att.captures, &mut att.capture_lru, except)
+}
+
+fn evict_oldest_from_map(
+    captures: &mut FxHashMap<u64, Vec<CapturedFile>>,
+    capture_lru: &mut VecDeque<(u64, String)>,
+    except: Option<(u64, &str)>,
+) -> Option<CapturedFile> {
     let is_kept = |tid: u64, cid: &str| except.is_some_and(|(kt, kid)| kt == tid && kid == cid);
     let mut idx = 0;
-    while idx < att.capture_lru.len() {
-        let (tid, cid) = &att.capture_lru[idx];
+    while idx < capture_lru.len() {
+        let (tid, cid) = &capture_lru[idx];
         if is_kept(*tid, cid) {
             idx += 1;
             continue;
         }
-        let (tid, cid) = att.capture_lru.remove(idx)?;
-        if let Some(list) = att.captures.get_mut(&tid)
+        let (tid, cid) = capture_lru.remove(idx)?;
+        if let Some(list) = captures.get_mut(&tid)
             && let Some(pos) = list.iter().position(|c| c.id == cid)
         {
             let removed = list.remove(pos);
             if list.is_empty() {
-                att.captures.remove(&tid);
+                captures.remove(&tid);
             }
-            return Some(removed.bytes.len());
+            return Some(removed);
         }
     }
-    let fallback = att
-        .captures
+    let fallback = captures
         .iter()
         .filter_map(|(&tid, list)| {
             list.iter()
@@ -97,13 +481,13 @@ pub(super) fn evict_oldest_capture_except(
         })
         .min_by_key(|&(tid, _)| tid);
     if let Some((tid, pos)) = fallback
-        && let Some(list) = att.captures.get_mut(&tid)
+        && let Some(list) = captures.get_mut(&tid)
     {
         let removed = list.remove(pos);
         if list.is_empty() {
-            att.captures.remove(&tid);
+            captures.remove(&tid);
         }
-        return Some(removed.bytes.len());
+        return Some(removed);
     }
     None
 }

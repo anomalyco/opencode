@@ -270,8 +270,10 @@ pub(super) fn reconcile_sessions(app: &mut App, now: Instant) -> bool {
                 .routed_sessions
                 .iter()
                 .any(|k| !open_dirs.contains_key(k) && !open_tab_keys.contains_key(k));
-        let stale_preserved = !st.preserved_wire_tabs.is_empty()
-            && comes_back::has_stale_preserved_wire_tabs(st, browser);
+        let stale_preserved = (!st.preserved_wire_tabs.is_empty()
+            && comes_back::has_stale_preserved_wire_tabs(st, browser))
+            || (!st.preserved_captures.is_empty()
+                && super::session::has_stale_preserved(&st.preserved_captures, browser));
         let mut sessions_changed = false;
         if !screen_changed && !routed_changed && !stale_preserved {
             let mut wanted_count = 0usize;
@@ -325,6 +327,7 @@ pub(super) fn reconcile_sessions(app: &mut App, now: Instant) -> bool {
         st.routed_sessions
             .retain(|k| open_dirs.contains_key(k) || open_tab_keys.contains_key(k));
         comes_back::prune_preserved_wire_tabs(st, browser);
+        super::session::prune_preserved(&mut st.preserved_captures, browser);
         let wanted: BTreeMap<Key, (String, Server)> = open_dirs
             .into_iter()
             .filter(|(k, _)| st.routed_sessions.contains(k))
@@ -342,11 +345,17 @@ pub(super) fn reconcile_sessions(app: &mut App, now: Instant) -> bool {
                 && let Some(mut old) = st.remove_session(&key)
             {
                 comes_back::stash_preserved_wire_tabs(st, browser, key.clone(), &old);
-                if let Some((_, next_srv)) = wanted.get(&key)
-                    && !same_handle(&old.server, next_srv)
-                {
+                let handle_replaced = wanted
+                    .get(&key)
+                    .is_some_and(|(_, next_srv)| !same_handle(&old.server, next_srv));
+                if handle_replaced {
+                    // Never preserve desktop captures across changed server URLs or credentials;
+                    // drop stashed entries for this server and let `dispose_cleanup` offload `old`.
+                    super::session::drop_server_from_preserved(&mut st.preserved_captures, &key.0);
                     st.probe_gen = st.probe_gen.saturating_add(1);
                     st.server_verdicts.remove(&key.0);
+                } else {
+                    super::session::stash_preserved(&mut st.preserved_captures, browser, key.clone(), &mut old);
                 }
                 let _ = old.attach.step(AttachEvent::Dispose, now);
                 disposed.push(old);
@@ -373,6 +382,13 @@ pub(super) fn reconcile_sessions(app: &mut App, now: Instant) -> bool {
                     );
                     if let Some(preserved) = st.preserved_wire_tabs.remove(&key) {
                         att.seed_preserved_wire_tabs(preserved);
+                    }
+                    if let Some(preserved) = st.preserved_captures.remove(&key) {
+                        if preserved.endpoint_key == srv.endpoint_key() {
+                            att.seed_preserved_captures(preserved);
+                        } else {
+                            super::session::offload_preserved(preserved);
+                        }
                     }
                     e.insert(att)
                 }
@@ -444,6 +460,7 @@ pub fn on_server_replaced(app: &mut App, server_key: &ServerKey, old_base: &str)
     let has_state = {
         let st = app.kernel.slots.untracked(&BROWSER_RPC);
         st.sessions.keys().any(|(k, _)| k == server_key)
+            || st.preserved_captures.keys().any(|(k, _)| k == server_key)
             || st.sse_connected.contains_key(server_key)
             || st.server_verdicts.contains_key(server_key)
             || st.mcp_suppressed.contains_key(server_key)
@@ -463,6 +480,7 @@ pub fn on_server_replaced(app: &mut App, server_key: &ServerKey, old_base: &str)
         if st.server_verdicts.remove(server_key).is_some() {
             st.probe_gen = st.probe_gen.saturating_add(1);
         }
+        super::session::drop_server_from_preserved(&mut st.preserved_captures, server_key);
         let drop_keys: Vec<Key> = st.sessions.keys().filter(|(k, _)| k == server_key).cloned().collect();
         for key in drop_keys {
             if let Some(mut old) = st.remove_session(&key) {
@@ -491,6 +509,7 @@ pub fn dispose_all(app: &mut App) {
         let st = app.kernel.slots.get_mut(&BROWSER_RPC);
         st.routed_sessions.clear();
         st.preserved_wire_tabs.clear();
+        super::session::offload_all_preserved(std::mem::take(&mut st.preserved_captures));
         st.on_screen = None;
         st.created_starts.clear();
         st.router.clear();

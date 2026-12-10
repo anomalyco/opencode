@@ -10,7 +10,7 @@ pub use opencode_feature_notifications::{
     Ask, CAP, Choice, Coordinator, Kind, Kinds, Note, NotificationReply, NotificationsHost,
     Notifier, Outcome, PLUGIN_CAP, PluginNotice, Sink, actions, answered, claim_plugin_notice,
     clear_all_extensions, clear_extension, clear_plugin_notifications, extension_notifications_allowed,
-    host, notify_event, on_action, poll, post_extension, post_plugin_os, quitting,
+    has_extension_notifications, host, notify_event, on_action, poll, post_extension, post_plugin_os, quitting,
     seen, take_extension_evicted,
 };
 

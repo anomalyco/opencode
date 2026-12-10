@@ -736,6 +736,7 @@ mod native {
         }
 
         pub(crate) fn purge_browser_tab_state(&mut self, id: u64) {
+            super::rpc::on_tab_closed(self, id);
             self.workspace_panes.browser.proxy_wake_tried.remove(&id);
             self.forget_tab_marks(id);
             self.workspace_panes.browser.active_app_reviews.borrow_mut().remove(&id);

@@ -70,6 +70,14 @@ pub struct CookieJobs {
     count: CookieCount,
 }
 
+impl CookieJobs {
+    /// True when no cookie import, clear, or live engine cookie count request is in flight.
+    #[inline]
+    pub(crate) fn is_idle(&self) -> bool {
+        self.import.is_none() && self.clear.is_none() && self.count.asked.is_none()
+    }
+}
+
 /// Clear browsing data's engine half (`profile/index.ts:523-540` `clear`): every cookie, HTTP sign-in,
 /// site's stored data and the HTTP cache, through `ClearProfileData`.
 /// First the profile's cookies are listed (`listed`), so the engine can check afterwards that none of

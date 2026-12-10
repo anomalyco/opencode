@@ -63,14 +63,17 @@ const IDLE_COLLECT_DELAY: Duration = Duration::from_secs(2);
 /// Minimum interval between consecutive `rune::task::idle()` runs on `opencode-media`.
 #[cfg(not(target_arch = "wasm32"))]
 const IDLE_COLLECT_MIN_GAP: Duration = Duration::from_secs(30);
+/// Idle lifetime after which `opencode-media` exits back to `0` OS threads.
+#[cfg(not(target_arch = "wasm32"))]
+const IDLE_EXIT_DELAY: Duration = Duration::from_secs(30);
 
-/// Explicit idle-heap collection state machine for `opencode-media` (matches #2592's worker pattern).
+/// Explicit idle-heap collection and 30 s retirement state machine for `opencode-media`.
 #[cfg(not(target_arch = "wasm32"))]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum MediaIdle {
-    Clean { last: Option<rune::time::Instant> },
+    Clean { last: Option<rune::time::Instant>, exit_at: rune::time::Instant },
     Dirty { last: Option<rune::time::Instant> },
-    Cooling { last: Option<rune::time::Instant>, deadline: rune::time::Instant },
+    Cooling { last: Option<rune::time::Instant>, collect_at: rune::time::Instant, exit_at: rune::time::Instant },
 }
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -81,37 +84,48 @@ enum MediaIdleEvent {
 
 #[cfg(not(target_arch = "wasm32"))]
 enum MediaIdleStep {
-    WaitGrace(Duration),
+    Wait(Duration),
     CollectIdle,
-    Park,
+    Exit,
 }
 
 #[cfg(not(target_arch = "wasm32"))]
 fn step_media_idle(state: &mut MediaIdle, event: MediaIdleEvent) -> MediaIdleStep {
     match (*state, event) {
         (
-            MediaIdle::Clean { last } | MediaIdle::Dirty { last } | MediaIdle::Cooling { last, .. },
+            MediaIdle::Clean { last, .. } | MediaIdle::Dirty { last } | MediaIdle::Cooling { last, .. },
             MediaIdleEvent::Worked,
         ) => {
             *state = MediaIdle::Dirty { last };
-            MediaIdleStep::Park
+            MediaIdleStep::Wait(Duration::ZERO)
         }
         (MediaIdle::Dirty { last }, MediaIdleEvent::Empty { now, .. }) => {
+            let exit_at = now + IDLE_EXIT_DELAY;
             let quiet = now + IDLE_COLLECT_DELAY;
-            let deadline = last.map_or(quiet, |prev| (prev + IDLE_COLLECT_MIN_GAP).max(quiet));
-            *state = MediaIdle::Cooling { last, deadline };
-            MediaIdleStep::WaitGrace(deadline.saturating_duration_since(now))
+            let collect_at = last.map_or(quiet, |prev| (prev + IDLE_COLLECT_MIN_GAP).max(quiet));
+            if collect_at < exit_at {
+                *state = MediaIdle::Cooling { last, collect_at, exit_at };
+                MediaIdleStep::Wait(collect_at.saturating_duration_since(now))
+            } else {
+                *state = MediaIdle::Clean { last, exit_at };
+                MediaIdleStep::Wait(IDLE_EXIT_DELAY)
+            }
         }
-        (MediaIdle::Cooling { deadline, .. }, MediaIdleEvent::Empty { now, timed_out }) => {
-            match (!timed_out).then(|| deadline.checked_duration_since(now)).flatten().filter(|r| !r.is_zero()) {
-                Some(rem) => MediaIdleStep::WaitGrace(rem),
+        (MediaIdle::Cooling { collect_at, exit_at, .. }, MediaIdleEvent::Empty { now, timed_out }) => {
+            match (!timed_out).then(|| collect_at.checked_duration_since(now)).flatten().filter(|r| !r.is_zero()) {
+                Some(rem) => MediaIdleStep::Wait(rem),
                 None => {
-                    *state = MediaIdle::Clean { last: Some(now) };
+                    *state = MediaIdle::Clean { last: Some(now), exit_at };
                     MediaIdleStep::CollectIdle
                 }
             }
         }
-        (MediaIdle::Clean { .. }, MediaIdleEvent::Empty { .. }) => MediaIdleStep::Park,
+        (MediaIdle::Clean { exit_at, .. }, MediaIdleEvent::Empty { now, timed_out }) => {
+            match (!timed_out).then(|| exit_at.checked_duration_since(now)).flatten().filter(|r| !r.is_zero()) {
+                Some(rem) => MediaIdleStep::Wait(rem),
+                None => MediaIdleStep::Exit,
+            }
+        }
     }
 }
 /// Decoded animation byte threshold above which native animated GIF/WebP/APNG images stream frames
@@ -326,7 +340,12 @@ pub(crate) use super::MediaGarbage;
 
 #[cfg(not(target_arch = "wasm32"))]
 enum QueueState {
-    Open(Vec<String>),
+    /// Worker thread is alive and draining this LIFO stack.
+    Running(Vec<String>),
+    /// Worker retired after `IDLE_EXIT_DELAY` with an empty stack; next `Media::get` observes
+    /// `Idle` under `queue.0` lock, steps `Running -> Ready`, and spawns a fresh worker.
+    Idle,
+    /// `Media` dropped or reconnected; worker exits immediately.
     Closed,
 }
 
@@ -345,7 +364,7 @@ impl Drop for FetcherQueue {
     }
 }
 
-/// Explicit lifecycle state of `Media`'s ref-fetch worker.
+/// Explicit lifecycle state of `Media`'s elastic `0..=1` ref-fetch worker.
 #[derive(Default)]
 enum FetcherState {
     #[default]
@@ -359,6 +378,8 @@ enum FetcherEvent {
     SetFetch(Fetch),
     #[cfg(not(target_arch = "wasm32"))]
     Start(FetcherQueue),
+    #[cfg(not(target_arch = "wasm32"))]
+    WorkerExited,
 }
 
 fn step_fetcher(state: FetcherState, event: FetcherEvent) -> FetcherState {
@@ -367,7 +388,9 @@ fn step_fetcher(state: FetcherState, event: FetcherEvent) -> FetcherState {
         #[cfg(not(target_arch = "wasm32"))]
         (FetcherState::Ready { fetch }, FetcherEvent::Start(queue)) => FetcherState::Running { fetch, queue },
         #[cfg(not(target_arch = "wasm32"))]
-        (state, FetcherEvent::Start(_)) => state,
+        (FetcherState::Running { fetch, .. }, FetcherEvent::WorkerExited) => FetcherState::Ready { fetch },
+        #[cfg(not(target_arch = "wasm32"))]
+        (state, FetcherEvent::Start(_) | FetcherEvent::WorkerExited) => state,
     }
 }
 
@@ -416,24 +439,28 @@ impl Media {
         }
         #[cfg(not(target_arch = "wasm32"))]
         {
-            let q = {
-                let mut f = self.fetcher.borrow_mut();
-                if let FetcherState::Running { queue, .. } = &*f {
-                    queue.0.clone()
-                } else {
-                    let q = Arc::new((Mutex::new(QueueState::Open(Vec::new())), Condvar::new()));
-                    let wake = waker.cloned().unwrap_or_else(|| Arc::new(|| {}));
-                    spawn_fetcher(q.clone(), self.state.clone(), self.landed.clone(), fetch, wake);
-                    *f = step_fetcher(std::mem::take(&mut *f), FetcherEvent::Start(FetcherQueue(q.clone())));
-                    q
+            let mut f = self.fetcher.borrow_mut();
+            if let FetcherState::Running { queue, .. } = &*f {
+                let mut guard = queue.0.0.lock().unwrap_or_else(|e| e.into_inner());
+                if let QueueState::Running(stack) = &mut *guard {
+                    stack.push(hash.to_owned());
+                    drop(guard);
+                    queue.0.1.notify_one();
+                    return Fetched::Loading;
                 }
-            };
-            {
-                let mut guard = q.0.lock().unwrap_or_else(|e| e.into_inner());
-                if let QueueState::Open(stack) = &mut *guard { stack.push(hash.to_owned()); }
+                drop(guard);
+                *f = step_fetcher(std::mem::take(&mut *f), FetcherEvent::WorkerExited);
             }
-            q.1.notify_one();
-            Fetched::Loading
+            let q = Arc::new((Mutex::new(QueueState::Running(vec![hash.to_owned()])), Condvar::new()));
+            let wake = waker.cloned().unwrap_or_else(|| Arc::new(|| {}));
+            if spawn_fetcher(q.clone(), self.state.clone(), self.landed.clone(), fetch, wake) {
+                *f = step_fetcher(std::mem::take(&mut *f), FetcherEvent::Start(FetcherQueue(q)));
+                Fetched::Loading
+            } else {
+                let err = Fetched::Failed("media worker unavailable".into());
+                self.lock_state().insert(hash.to_owned(), err.clone());
+                err
+            }
         }
     }
 
@@ -451,23 +478,37 @@ impl Media {
 }
 
 #[cfg(not(target_arch = "wasm32"))]
+struct MediaExitGuard<'a>(&'a FetchQueue);
+
+#[cfg(not(target_arch = "wasm32"))]
+impl Drop for MediaExitGuard<'_> {
+    fn drop(&mut self) {
+        let mut st = self.0.0.lock().unwrap_or_else(|e| e.into_inner());
+        if matches!(*st, QueueState::Running(_)) {
+            *st = QueueState::Idle;
+        }
+    }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
 fn spawn_fetcher(
     queue: Arc<FetchQueue>,
     state: Arc<Mutex<FxHashMap<String, Fetched>>>,
     landed: Arc<AtomicBool>,
     fetch: Fetch,
     wake: Waker,
-) {
-    if let Err(e) = std::thread::Builder::new().name("opencode-media".into()).spawn(move || {
-        let mut idle = MediaIdle::Clean { last: None };
+) -> bool {
+    std::thread::Builder::new().name("opencode-media".into()).spawn(move || {
+        let _exit_guard = MediaExitGuard(&queue);
+        let mut idle = MediaIdle::Clean { last: None, exit_at: rune::time::now() + IDLE_EXIT_DELAY };
         loop {
             let hash = {
                 let mut st = queue.0.lock().unwrap_or_else(|e| e.into_inner());
                 let mut timed_out = false;
                 loop {
                     let stack = match &mut *st {
-                        QueueState::Open(stack) => stack,
-                        QueueState::Closed => return,
+                        QueueState::Running(stack) => stack,
+                        QueueState::Idle | QueueState::Closed => return,
                     };
                     if let Some(hash) = stack.pop() {
                         if stack.is_empty() && stack.capacity() > 64 {
@@ -489,26 +530,31 @@ fn spawn_fetcher(
                             rune::task::idle();
                             st = queue.0.lock().unwrap_or_else(|e| e.into_inner());
                         }
-                        MediaIdleStep::WaitGrace(rem) => {
+                        MediaIdleStep::Wait(rem) => {
                             let (guard, wait) = queue.1.wait_timeout(st, rem).unwrap_or_else(|e| e.into_inner());
                             st = guard;
                             timed_out = wait.timed_out();
                         }
-                        MediaIdleStep::Park => {
-                            st = queue.1.wait(st).unwrap_or_else(|e| e.into_inner());
+                        MediaIdleStep::Exit => {
+                            *st = QueueState::Idle;
+                            drop(st);
+                            rune::task::idle();
+                            return;
                         }
                     }
                 }
             };
             fetch_into_state(&fetch, hash, &state, &landed, &wake);
         }
-    }) {
-        panic!("spawn media thread: {e}");
-    }
+    }).is_ok()
 }
 
 fn fetch_into_state(fetch: &Fetch, hash: String, state: &Mutex<FxHashMap<String, Fetched>>, landed: &AtomicBool, wake: &Waker) {
-    let result = match fetch(&hash) { Ok(bytes) => Fetched::Ready(bytes.into()), Err(e) => Fetched::Failed(e) };
+    let result = match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| fetch(&hash))) {
+        Ok(Ok(bytes)) => Fetched::Ready(bytes.into()),
+        Ok(Err(e)) => Fetched::Failed(e),
+        Err(_) => Fetched::Failed("image fetch panicked".into()),
+    };
     state.lock().unwrap_or_else(|e| e.into_inner()).insert(hash, result);
     landed.store(true, Ordering::Release);
     wake();

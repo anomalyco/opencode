@@ -36,9 +36,10 @@ use rune::{Tx, Waker, time::Instant};
 use serde_json::Value;
 
 pub use self::comes_back::{on_location_shutdown, person_came};
-pub use self::exec::wake::{is_tab_or_session_busy, on_tab_hibernated};
+pub use self::exec::wake::{is_tab_or_session_busy, on_tab_closed, on_tab_hibernated};
 use self::reconcile::{reconcile_sessions, resolve_server, same_handle, session_running_on};
 pub use self::reconcile::{dispose_all, on_server_replaced};
+pub(crate) use self::session::trim_cold_captures;
 use self::session::SessionAttachment;
 pub use self::tunnel::grant_remote_navigation;
 pub use self::start_gate::hold_start_gate;
@@ -110,6 +111,9 @@ pub struct BrowserRpcState {
     /// Cold stash of `host_id -> tab_<uuid>` wire tab IDs preserved when an offscreen idle
     /// session owning only hibernated tabs is pruned; cleaned on tab/session close.
     preserved_wire_tabs: BTreeMap<(ServerKey, String), BTreeMap<u64, String>>,
+    /// Cold stash of desktop-owned captures preserved across idle pruning so offscreen captures
+    /// never pin a `browser-rpc-attach` OS thread; restored on lazy re-attach and trimmed on rest.
+    preserved_captures: BTreeMap<(ServerKey, String), session::PreservedSessionCaptures>,
     /// Sessions that attach while they stay open: the ones the person routed into on this window,
     /// and the ones that ran in a tab nobody had opened (`comes_back::unopened`).
     routed_sessions: BTreeSet<(ServerKey, String)>,
@@ -153,6 +157,7 @@ impl Default for BrowserRpcState {
         let (worker_tx, worker_rx) = mpsc::channel();
         Self {
             sessions: BTreeMap::new(), preserved_wire_tabs: BTreeMap::new(),
+            preserved_captures: BTreeMap::new(),
             routed_sessions: BTreeSet::new(), on_screen: None,
             created_starts: BTreeSet::new(), start_waiters: Vec::new(), sse_connected: BTreeMap::new(),
             server_verdicts: BTreeMap::new(), probe_gen: 0, mcp_suppressed: BTreeMap::new(),
@@ -331,12 +336,17 @@ pub fn on_session_lifecycle(app: &mut App, server_key: &ServerKey, ty: &str, ses
     if ty == "session.deleted" {
         let has_cold = {
             let st = app.kernel.slots.untracked(&BROWSER_RPC);
-            st.preserved_wire_tabs.contains_key(&key) || st.routed_sessions.contains(&key)
+            st.preserved_wire_tabs.contains_key(&key)
+                || st.preserved_captures.contains_key(&key)
+                || st.routed_sessions.contains(&key)
         };
         if has_cold {
             let st = app.kernel.slots.get_mut(&BROWSER_RPC);
             st.routed_sessions.remove(&key);
             st.preserved_wire_tabs.remove(&key);
+            if let Some(old) = st.preserved_captures.remove(&key) {
+                session::offload_preserved(old);
+            }
         }
     }
     if !app.kernel.slots.untracked(&BROWSER_RPC).sessions.contains_key(&key) {
@@ -356,6 +366,9 @@ pub fn on_session_lifecycle(app: &mut App, server_key: &ServerKey, ty: &str, ses
             let st = app.kernel.slots.get_mut(&BROWSER_RPC);
             st.routed_sessions.remove(&key);
             st.preserved_wire_tabs.remove(&key);
+            if let Some(old) = st.preserved_captures.remove(&key) {
+                session::offload_preserved(old);
+            }
             st.remove_session(&key)
         };
         if let Some(mut att) = removed {
@@ -390,6 +403,9 @@ fn finish_poll_wake(app: &App, st: &BrowserRpcState, now: Instant, earliest: Opt
 
 /// Main per-frame poll wired into `stage::REACT_PANELS` right after `browser.poll`.
 pub fn poll(app: &mut App, tx: &mut Tx) -> bool {
+    if stamp::is_dormant_poll(app) {
+        return false;
+    }
     let started = Instant::now();
     let now = started;
     let mut changed = false;
@@ -437,10 +453,11 @@ pub fn poll(app: &mut App, tx: &mut Tx) -> bool {
         }
     }
     let mut step4_mutated_state = !fetched_commands.is_empty();
-    let (mut sessions, mut holds, mut dirty_sync, mut ref_counter, waker) = {
+    let (mut sessions, mut preserved_captures, mut holds, mut dirty_sync, mut ref_counter, waker) = {
         let st = app.kernel.slots.get_mut(&BROWSER_RPC);
         (
             std::mem::take(&mut st.sessions),
+            std::mem::take(&mut st.preserved_captures),
             std::mem::take(&mut st.holds),
             std::mem::take(&mut st.router.dirty_sync_sessions),
             st.ref_counter,
@@ -539,26 +556,25 @@ pub fn poll(app: &mut App, tx: &mut Tx) -> bool {
         }
     }
 
-    let had_capture_owners = sessions.values().filter(|a| !a.captures.is_empty()).count();
-    if had_capture_owners > 0 {
+    let has_captures = sessions.values().any(|a| !a.captures.is_empty()) || !preserved_captures.is_empty();
+    if has_captures {
         let active_server = crate::servers::runtime::active(app).clone();
         let active_root = app.active_session_id().map(|sid| app.panel_root(sid).to_owned());
-        session::prune_idle_captures(&mut sessions, |srv, sid| {
+        if session::prune_idle_captures(&mut sessions, &mut preserved_captures, |srv, sid| {
             if *srv == active_server {
                 active_root.as_deref() == Some(app.panel_root(sid)) || app.session_busy(sid) || app.subtree_busy(sid)
             } else {
                 session_running_on(app, srv, sid)
             }
-        });
-        if sessions.values().filter(|a| !a.captures.is_empty()).count() < had_capture_owners {
+        }) {
             step4_mutated_state = true;
-            released_pin = true;
         }
     }
     if let Some(w) = holds.sync(app, &mut sessions, now) { min_wake(&mut earliest_wake, w); }
     {
         let st = app.kernel.slots.get_mut(&BROWSER_RPC);
         st.sessions = sessions;
+        st.preserved_captures = preserved_captures;
         st.holds = holds;
         st.ref_counter = ref_counter;
     }
@@ -660,26 +676,18 @@ impl BrowserRpcState {
         Some(old)
     }
 
-    /// Approximate `(captures, diagnostics)` heap bytes retained across all attached sessions.
+    /// Approximate `(captures, diagnostics)` heap bytes retained across all live and preserved sessions.
     pub(crate) fn estimated_bytes(&self) -> (usize, usize) {
         let mut captures = 0usize;
         let mut diagnostics = 0usize;
         for att in self.sessions.values() {
-            for list in att.captures.values() {
-                for c in list {
-                    captures = captures
-                        .saturating_add(std::mem::size_of_val(c))
-                        .saturating_add(c.id.capacity())
-                        .saturating_add(c.name.capacity())
-                        .saturating_add(c.mime.capacity())
-                        .saturating_add(c.bytes.capacity())
-                        .saturating_add(c.resources.capacity().saturating_mul(std::mem::size_of::<String>()))
-                        .saturating_add(c.resources.iter().fold(0usize, |a, r| a.saturating_add(r.capacity())));
-                }
-            }
+            captures = captures.saturating_add(session::captures_estimated_bytes(&att.captures));
             for diag in att.diagnostics.values() {
                 diagnostics = diagnostics.saturating_add(diag.estimated_bytes());
             }
+        }
+        for preserved in self.preserved_captures.values() {
+            captures = captures.saturating_add(session::captures_estimated_bytes(&preserved.captures));
         }
         (captures, diagnostics)
     }

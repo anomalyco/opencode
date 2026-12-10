@@ -222,7 +222,7 @@ impl Drop for McpCall {
 
 pub(super) enum CallSink {
     Direct(Sender<McpCall>),
-    WithServer(Sender<(Server, McpCall)>),
+    WithServer(rune_core::task::Queue<(Server, McpCall)>),
 }
 
 impl CallSink {
@@ -356,8 +356,13 @@ impl Server {
         self.connect_client_mcp_sink(options, CallSink::Direct(calls), waker)
     }
 
-    /// Connects a client MCP WebSocket forwarding `(server, call)` pairs into a shared router channel.
-    pub fn connect_client_mcp_routed(&self, options: ClientMcpOptions, calls: Sender<(Server, McpCall)>, waker: Waker) -> ClientMcp {
+    /// Connects a client MCP WebSocket forwarding `(server, call)` pairs into a shared router queue.
+    pub fn connect_client_mcp_routed(
+        &self,
+        options: ClientMcpOptions,
+        calls: rune_core::task::Queue<(Server, McpCall)>,
+        waker: Waker,
+    ) -> ClientMcp {
         self.connect_client_mcp_sink(options, CallSink::WithServer(calls), waker)
     }
 

@@ -71,6 +71,11 @@ pub struct PendingDescribe {
 }
 
 impl PendingDescribe {
+    #[inline]
+    pub fn is_idle(&self) -> bool {
+        self.resolve.is_none() && self.call.is_none() && self.box_model.is_none()
+    }
+
     pub fn clear(&mut self) {
         self.resolve = None;
         self.call = None;

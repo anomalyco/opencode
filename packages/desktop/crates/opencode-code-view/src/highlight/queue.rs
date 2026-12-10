@@ -133,6 +133,8 @@ pub(super) enum QueueEvent {
     Requeue(StepRequest),
     Cancel { filter: CancelFilter, record_removal: bool },
     PopNext,
+    #[cfg(not(target_arch = "wasm32"))]
+    ResetIdle,
     #[cfg(target_arch = "wasm32")]
     FinishWasmSlice,
 }
@@ -259,6 +261,11 @@ fn step_queue(state: &mut JobQueue, event: QueueEvent) -> QueueEffect {
                 QueueEffect::Job(None)
             }
         },
+        #[cfg(not(target_arch = "wasm32"))]
+        QueueEvent::ResetIdle => {
+            state.phase = WorkerPhase::Idle;
+            QueueEffect::None
+        }
         #[cfg(target_arch = "wasm32")]
         QueueEvent::FinishWasmSlice => {
             if state.jobs.is_empty() {
@@ -338,6 +345,11 @@ pub(super) fn pop_next_job() -> Option<(StepRequest, ActiveGuard)> {
         QueueEffect::Job(job) => job,
         _ => None,
     }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+pub(super) fn reset_worker_idle() {
+    let _ = step_queue(&mut lock_unpoison(queue()), QueueEvent::ResetIdle);
 }
 
 #[cfg(target_arch = "wasm32")]

@@ -228,6 +228,13 @@ pub struct BrowserExtensionsRuntime {
     has_pending_apply: Arc<AtomicBool>,
 }
 
+impl BrowserExtensionsRuntime {
+    #[inline]
+    pub(super) fn has_pending_apply(&self) -> bool {
+        self.has_pending_apply.load(Ordering::Acquire)
+    }
+}
+
 pub static BROWSER_EXTENSIONS: Slot<BrowserExtensionsRuntime> = Slot::new();
 
 /// Resolves the production [`ExtensionManager`] anchored inside the per-user app data directory.

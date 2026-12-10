@@ -99,11 +99,10 @@ pub(super) fn session_summary(st: &BrowserRpcState, rpc_ver: u64) -> SessionSumm
         if let Some(deadline) = att.attach.next_deadline() {
             earliest_deadline = Some(earliest_deadline.map_or(deadline, |cur| cur.min(deadline)));
         }
-        for list in att.captures.values() {
-            for c in list {
-                capture_bytes = capture_bytes.saturating_add(c.bytes.len());
-            }
-        }
+        capture_bytes = capture_bytes.saturating_add(super::session::payload_bytes(&att.captures));
+    }
+    for preserved in st.preserved_captures.values() {
+        capture_bytes = capture_bytes.saturating_add(super::session::payload_bytes(&preserved.captures));
     }
     let summary = SessionSummary {
         has_immediate_work,
@@ -517,17 +516,21 @@ pub(super) fn step4_quiet(
     if summary.captures_over_cap {
         let active_server = crate::servers::runtime::active(app);
         let active_root = app.active_session_id().map(|sid| app.panel_root(sid));
-        let any_evictable = st.sessions.iter().any(|((srv, sid), att)| {
-            if !is_idle_evictable(att) {
-                return false;
-            }
-            let protected = if srv == active_server {
+        let is_protected = |srv: &opencode_kit::servers::ServerKey, sid: &str| {
+            if srv == active_server {
                 active_root == Some(app.panel_root(sid)) || app.session_busy(sid) || app.subtree_busy(sid)
             } else {
                 session_running_on(app, srv, sid)
-            };
-            !protected
-        });
+            }
+        };
+        let any_evictable = st
+            .preserved_captures
+            .iter()
+            .any(|((srv, sid), e)| !e.captures.is_empty() && !is_protected(srv, sid))
+            || st
+                .sessions
+                .iter()
+                .any(|((srv, sid), att)| is_idle_evictable(att) && !is_protected(srv, sid));
         if any_evictable {
             return None;
         }
@@ -567,4 +570,43 @@ pub(super) fn step4_quiet(
         }
     }
     Some(earliest_wake)
+}
+
+/// O(1) dormant fast exit at the top of `browser_rpc::poll`: returns `true` when zero sessions
+/// are attached, worker/CDP queues are empty, no holds/wakes/dirty syncs exist, and reconcile /
+/// probe inputs are unchanged since the last settled poll.
+pub(super) fn is_dormant_poll(app: &mut App) -> bool {
+    {
+        let st = app.kernel.slots.untracked(&BROWSER_RPC);
+        if !st.sessions.is_empty()
+            || !st.holds.is_empty()
+            || !st.start_waiters.is_empty()
+            || !st.router.dirty_sync_sessions.is_empty()
+            || st.held_worker_msg.is_some()
+            || st.wake.get() != super::hold::RpcWake::Idle
+            || st.idle_sweep.get() != super::idle_prune::IdleSweepState::Idle
+        {
+            return false;
+        }
+        let host = &Tracked::untracked(&app.workspace_panes.browser).host;
+        if host.has_cdp_events() || host.cdp_events_dropped() > st.router.last_logged_cdp_drops {
+            return false;
+        }
+    }
+    if let Ok(msg) = app.kernel.slots.untracked(&BROWSER_RPC).worker_rx.try_recv() {
+        app.kernel.slots.get_mut(&BROWSER_RPC).held_worker_msg = Some(msg);
+        return false;
+    }
+    let st = app.kernel.slots.untracked(&BROWSER_RPC);
+    if !app.live() || app.browser_unsupported() {
+        return st.reconcile_stamp.get().is_none();
+    }
+    let Some(prev) = st.reconcile_stamp.get() else {
+        return false;
+    };
+    let cur = reconcile_stamp(app, st);
+    if prev != cur {
+        return false;
+    }
+    st.preserved_captures.is_empty() || !session_summary(st, cur.rpc_ver).captures_over_cap
 }

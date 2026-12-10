@@ -211,6 +211,11 @@ impl Notifier {
     }
 }
 
+/// O(1) read-only check for whether any browser extension toast or eviction awaits delivery.
+pub fn has_extension_notifications() -> bool {
+    COORDINATOR.with_borrow(|c| !c.ext_shown.is_empty() || !c.ext_evicted.is_empty())
+}
+
 /// Takes every browser-extension toast out of the system's list (Settings > Notifications turned
 /// off, or the engine that posted them is gone), answering `(extension id, notification id)` of each.
 /// A closed window's extension toasts go too: no engine is left to hear their clicks.

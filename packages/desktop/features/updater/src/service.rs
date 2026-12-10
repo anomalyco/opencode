@@ -14,16 +14,18 @@
 //!   machine and costs nothing at rest; [`UpdaterService::take_quit`] says the app must quit into
 //!   the update; [`UpdaterService::quitting`] installs a ready update as the app quits.
 //!
-//! One worker thread runs the platform's blocking work and the schedule. It first makes the
-//! platform updater (it reads the install, and on Windows the running exe's signature, so none
-//! of that is on the UI thread), then runs feed reads, downloads, verification, the `ready`
-//! record and the handoff, with the first check [`feed::initial_delay`] after it's up, then every
-//! [`feed::INTERVAL`].
+//! A serial [`rune::task::queue`] runs the platform's blocking work off the UI thread (borrowing a
+//! shared task-pool worker only while active, holding zero idle OS threads at rest), and
+//! [`rune::task::spawn_after`] drives the periodic check schedule. It first makes the platform
+//! updater (reading the install, and on Windows the running exe's signature), then runs feed
+//! reads, downloads, verification, the `ready` record and the handoff, with the first check
+//! [`feed::initial_delay`] after it's up, then every [`feed::INTERVAL`].
 
 use std::cell::OnceCell;
 use std::collections::{HashMap, HashSet};
-use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, TryRecvError};
+use std::ops::ControlFlow;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::mpsc::{Receiver, Sender, TryRecvError};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -69,6 +71,7 @@ pub enum Answer {
 }
 
 enum Job {
+    Init(MakePlatform),
     Check(Attempt),
     Stage(Attempt),
     Install(Attempt),
@@ -136,11 +139,13 @@ pub struct UpdaterService {
     apply_error: Option<String>,
     /// Set once, by `Message::Started`: the machine is past `Starting` and this build updates.
     platform: OnceCell<Arc<dyn Platform>>,
-    jobs: Sender<Job>,
+    jobs: rune::task::Queue<Job>,
     messages: Receiver<Message>,
     /// Bytes downloaded and the total, written by the worker.
     progress: Arc<[AtomicU64; 2]>,
     wakers: Arc<Mutex<Vec<Waker>>>,
+    /// Set on [`Self::quitting`] or drop so scheduled periodic ticks and queued jobs stop cleanly.
+    stopped: Arc<AtomicBool>,
     next: Ticket,
     /// The service's own requests (the schedule's checks, auto-install): nobody takes their answers.
     own: HashSet<Ticket>,
@@ -149,19 +154,40 @@ pub struct UpdaterService {
     quit: bool,
 }
 
+impl Drop for UpdaterService {
+    fn drop(&mut self) {
+        self.stopped.store(true, Ordering::Release);
+    }
+}
+
 impl UpdaterService {
-    /// The service, starting: its worker makes the platform updater with `make` off the UI
+    /// The service, starting: its serial queue makes the platform updater with `make` off the UI
     /// thread, and `waker` hears when it's up. `version` is this build's until then.
     pub fn start(make: MakePlatform, version: &str, channel: String, waker: Option<Waker>) -> Self {
         let state = machine::init();
-        let (jobs, job_rx) = std::sync::mpsc::channel();
         let (msg_tx, messages) = std::sync::mpsc::channel();
         let progress = Arc::new([AtomicU64::new(0), AtomicU64::new(0)]);
         let wakers = Arc::new(Mutex::new(waker.into_iter().collect()));
-        let worker = Worker { messages: msg_tx, wakers: wakers.clone(), progress: progress.clone(), last_wake: Mutex::new(Instant::now()) };
-        std::thread::Builder::new().name("opencode-updater".into()).spawn(move || worker.run(make, job_rx)).ok();
+        let stopped = Arc::new(AtomicBool::new(false));
+        let worker = Worker {
+            messages: msg_tx,
+            wakers: wakers.clone(),
+            progress: progress.clone(),
+            last_wake: Mutex::new(Instant::now()),
+            stopped: stopped.clone(),
+        };
+        let mut platform: Option<Arc<dyn Platform>> = None;
+        let jobs = rune::task::queue("opencode-updater", move |job: Job| {
+            worker.handle(job, &mut platform)
+        });
+        let init_ok = jobs.send(Job::Init(make)).is_ok();
         let snapshot = Snapshot { state: machine::view(&state), progress: None, version: version.to_owned(), channel };
-        UpdaterService { state, snapshot, revision: 0, apply_error: None, platform: OnceCell::new(), jobs, messages, progress, wakers, next: 0, own: HashSet::new(), answers: HashMap::new(), stage_backoff: StageBackoff::Ready, quit: false }
+        let mut service = UpdaterService { state, snapshot, revision: 0, apply_error: None, platform: OnceCell::new(), jobs, messages, progress, wakers, stopped, next: 0, own: HashSet::new(), answers: HashMap::new(), stage_backoff: StageBackoff::Ready, quit: false };
+        if !init_ok {
+            eprintln!("updater: failed to enqueue initialization on task queue");
+            service.dispatch(Event::Unavailable);
+        }
+        service
     }
 
     /// Wakes waker's event loop whenever the worker has news (each window's).
@@ -267,6 +293,7 @@ impl UpdaterService {
     /// ready update not already installing goes in on the way out on a thread of its own
     /// (`super::finish_quit` waits for it before the process exits).
     pub fn quitting(&mut self) {
+        self.stopped.store(true, Ordering::Release);
         if matches!(self.state, State::Ready { ref refresh, .. } if !matches!(refresh, Some(machine::Refresh::Staging { .. })))
             && let Some(platform) = self.platform.get().filter(|p| p.installs_on_quit()).cloned()
         {
@@ -369,79 +396,153 @@ impl UpdaterService {
         }
     }
 
-    fn send(&self, job: Job) {
-        self.jobs.send(job).ok();
+    fn send(&mut self, job: Job) {
+        if let Err(err) = self.jobs.send(job) {
+            let reason = "Updater background queue is unavailable".to_owned();
+            eprintln!("updater: failed to enqueue background job: {reason}");
+            let event = match err.0 {
+                Job::Init(_) => Event::Unavailable,
+                Job::Check(a) => Event::CheckFailed(a, reason),
+                Job::Stage(a) => Event::StageFailed(a, reason),
+                Job::Install(a) => Event::RestartFailed(a, reason),
+                Job::External(a, _) => Event::ExternalFailed(a, reason),
+            };
+            self.dispatch(event);
+        }
     }
 }
 
-/// The worker thread: makes the platform updater, then runs its blocking calls and the check
-/// schedule.
+/// Owned target moved into `rune::task::spawn_after` to fire periodic update checks without
+/// holding a sleeping OS thread between 10-minute intervals.
+struct TickTarget {
+    messages: Sender<Message>,
+    wakers: Arc<Mutex<Vec<Waker>>>,
+    stopped: Arc<AtomicBool>,
+}
+
+impl TickTarget {
+    fn is_stopped(&self) -> bool {
+        self.stopped.load(Ordering::Acquire)
+    }
+
+    fn send_tick(&self) -> bool {
+        if self.messages.send(Message::Tick).is_err() {
+            return false;
+        }
+        if let Ok(wakers) = self.wakers.lock() {
+            wakers.iter().for_each(|w| w());
+        }
+        true
+    }
+}
+
+fn schedule_tick(target: TickTarget, delay: Duration) {
+    if target.is_stopped() {
+        return;
+    }
+    if let Err(err) = rune::task::spawn_after("opencode-updater-tick", delay, move || {
+        if target.is_stopped() || !target.send_tick() {
+            return;
+        }
+        schedule_tick(target, feed::INTERVAL);
+    }) {
+        eprintln!("updater: failed to schedule periodic check: {err}");
+    }
+}
+
+/// Serial queue handler: makes the platform updater on [`Job::Init`], schedules periodic ticks
+/// via [`rune::task::spawn_after`], and runs blocking feed/stage/install calls off the UI thread.
 struct Worker {
     messages: Sender<Message>,
     wakers: Arc<Mutex<Vec<Waker>>>,
     progress: Arc<[AtomicU64; 2]>,
     last_wake: Mutex<Instant>,
+    stopped: Arc<AtomicBool>,
 }
 
 impl Worker {
-    fn run(self, make: MakePlatform, jobs: Receiver<Job>) {
-        let started = Instant::now();
-        let Some(platform) = make() else {
-            eprintln!("updater: none in this build (found in {} µs, off the UI thread)", started.elapsed().as_micros());
-            self.send(Message::Event(Event::Unavailable));
-            return;
-        };
-        let persisted = opencode_platform::storage::read_json(super::engine::NAMESPACE, "ready").and_then(|v| v.as_str().map(str::to_owned)).filter(|v| !v.is_empty());
-        let last_error = platform.take_last_error();
-        eprintln!("updater: up in {} µs, off the UI thread", started.elapsed().as_micros());
-        self.send(Message::Started(platform.clone(), Event::Started { current: platform.version().to_owned(), persisted, external: platform.external() }));
-        if let Some(err) = last_error {
-            self.send(Message::Event(Event::ApplyFailed(err)));
+    fn is_stopped(&self) -> bool {
+        self.stopped.load(Ordering::Acquire)
+    }
+
+    fn handle(&self, job: Job, platform_slot: &mut Option<Arc<dyn Platform>>) -> ControlFlow<()> {
+        if self.is_stopped() {
+            return ControlFlow::Break(());
         }
-        let mut next_check = Instant::now() + feed::initial_delay();
-        loop {
-            match jobs.recv_timeout(next_check.saturating_duration_since(Instant::now())) {
-                Err(RecvTimeoutError::Timeout) => {
-                    self.send(Message::Tick);
-                    next_check = Instant::now() + feed::INTERVAL;
+        match job {
+            Job::Init(make) => {
+                let started = Instant::now();
+                let Some(platform) = make() else {
+                    eprintln!("updater: none in this build (found in {} µs, off the UI thread)", started.elapsed().as_micros());
+                    self.send(Message::Event(Event::Unavailable));
+                    return ControlFlow::Break(());
+                };
+                let persisted = opencode_platform::storage::read_json(super::engine::NAMESPACE, "ready")
+                    .and_then(|v| v.as_str().map(str::to_owned))
+                    .filter(|v| !v.is_empty());
+                let last_error = platform.take_last_error();
+                eprintln!("updater: up in {} µs, off the UI thread", started.elapsed().as_micros());
+                if !self.send(Message::Started(
+                    platform.clone(),
+                    Event::Started { current: platform.version().to_owned(), persisted, external: platform.external() },
+                )) {
+                    return ControlFlow::Break(());
                 }
-                Err(RecvTimeoutError::Disconnected) => return,
-                Ok(Job::Check(a)) => {
-                    let event = match platform.check() {
-                        Ok(target) => Event::CheckSucceeded(a, target),
-                        Err(e) => Event::CheckFailed(a, e),
-                    };
-                    self.send(Message::Event(event));
-                    rune::task::idle();
+                if let Some(err) = last_error && !self.send(Message::Event(Event::ApplyFailed(err))) {
+                    return ControlFlow::Break(());
                 }
-                Ok(Job::Stage(a)) => {
-                    let event = match platform.stage(&|done, total| self.downloaded(done, total)) {
-                        Ok(()) => Event::StageSucceeded(a),
-                        Err(e) => match platform.fallback_download_url() {
-                            Some(url) => Event::StageFallback(a, url, e),
-                            None => Event::StageFailed(a, e),
-                        },
-                    };
-                    self.send(Message::Event(event));
-                    rune::task::idle();
-                }
-                Ok(Job::Install(a)) => {
-                    let event = match platform.install() {
-                        Ok(()) => Event::RestartSucceeded(a),
-                        Err(e) => match platform.fallback_download_url() {
-                            Some(url) => Event::RestartFallback(a, url, e),
-                            None => Event::RestartFailed(a, e),
-                        },
-                    };
-                    self.send(Message::Event(event));
-                }
-                Ok(Job::External(a, url)) => {
-                    let event = match platform.external_install(&url) {
-                        Ok(()) => Event::ExternalSucceeded(a),
-                        Err(e) => Event::ExternalFailed(a, e),
-                    };
-                    self.send(Message::Event(event));
-                }
+                *platform_slot = Some(platform);
+                schedule_tick(
+                    TickTarget {
+                        messages: self.messages.clone(),
+                        wakers: self.wakers.clone(),
+                        stopped: self.stopped.clone(),
+                    },
+                    feed::initial_delay(),
+                );
+                ControlFlow::Continue(())
+            }
+            Job::Check(a) => {
+                let Some(platform) = platform_slot.as_ref() else { return ControlFlow::Break(()) };
+                let event = match platform.check() {
+                    Ok(target) => Event::CheckSucceeded(a, target),
+                    Err(e) => Event::CheckFailed(a, e),
+                };
+                let ok = self.send(Message::Event(event));
+                rune::task::idle();
+                if ok { ControlFlow::Continue(()) } else { ControlFlow::Break(()) }
+            }
+            Job::Stage(a) => {
+                let Some(platform) = platform_slot.as_ref() else { return ControlFlow::Break(()) };
+                let event = match platform.stage(&|done, total| self.downloaded(done, total)) {
+                    Ok(()) => Event::StageSucceeded(a),
+                    Err(e) => match platform.fallback_download_url() {
+                        Some(url) => Event::StageFallback(a, url, e),
+                        None => Event::StageFailed(a, e),
+                    },
+                };
+                let ok = self.send(Message::Event(event));
+                rune::task::idle();
+                if ok { ControlFlow::Continue(()) } else { ControlFlow::Break(()) }
+            }
+            Job::Install(a) => {
+                let Some(platform) = platform_slot.as_ref() else { return ControlFlow::Break(()) };
+                let event = match platform.install() {
+                    Ok(()) => Event::RestartSucceeded(a),
+                    Err(e) => match platform.fallback_download_url() {
+                        Some(url) => Event::RestartFallback(a, url, e),
+                        None => Event::RestartFailed(a, e),
+                    },
+                };
+                if self.send(Message::Event(event)) { ControlFlow::Continue(()) } else { ControlFlow::Break(()) }
+            }
+            Job::External(a, url) => {
+                let Some(platform) = platform_slot.as_ref() else { return ControlFlow::Break(()) };
+                let event = match platform.external_install(&url) {
+                    Ok(()) => Event::ExternalSucceeded(a),
+                    Err(e) => Event::ExternalFailed(a, e),
+                };
+                if self.send(Message::Event(event)) { ControlFlow::Continue(()) } else { ControlFlow::Break(()) }
             }
         }
     }
@@ -464,9 +565,12 @@ impl Worker {
         }
     }
 
-    fn send(&self, message: Message) {
-        self.messages.send(message).ok();
+    fn send(&self, message: Message) -> bool {
+        if self.messages.send(message).is_err() {
+            return false;
+        }
         self.wake();
+        true
     }
 
     fn wake(&self) {

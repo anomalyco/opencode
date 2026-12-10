@@ -3,12 +3,13 @@
 
 use std::collections::HashMap;
 use std::ops::ControlFlow;
-use std::sync::mpsc::{Sender, channel};
+use std::sync::mpsc::Sender;
 use std::sync::{Arc, Mutex, Weak};
 
 use opencode_kit::client::Server;
 use opencode_kit::client_mcp::{ClientMcp, McpCall, McpResult};
 use rune::Waker;
+use rune::task::Queue;
 
 use super::{
     EndpointKey, RoutedCall, RuneMcpHub, SESSION_NOT_OPEN_ERROR, WindowEntry, is_browser_tool,
@@ -19,14 +20,15 @@ use super::{
 /// keyed by [`Server::endpoint_key`] so distinct credentials on the same URL never share state.
 pub(super) type ParentCache = HashMap<(EndpointKey, String), Option<String>>;
 
-/// Explicit lifecycle state machine for the process-wide shared `desktop-rune-mcp-router` service.
-/// Transitions to `Running` only after `rune::task::serve` succeeds, and drops its sender on
-/// `stop` so the router exits once all open `ClientMcp` connections close.
+/// Explicit lifecycle state machine for the process-wide shared `desktop-rune-mcp-router` queue.
+/// Borrows a shared task-pool worker only while routing a `tools/call` (zero idle OS threads at
+/// rest), and drops its queue handle on `stop` so cached parent state frees once all open
+/// `ClientMcp` connections close.
 #[derive(Default)]
 pub(super) enum RouterState {
     #[default]
     Stopped,
-    Running(Sender<(Server, McpCall)>),
+    Running(Queue<(Server, McpCall)>),
 }
 
 impl RouterState {
@@ -34,23 +36,17 @@ impl RouterState {
         *self = Self::Stopped;
     }
 
-    pub(super) fn ensure_running(&mut self, hub: &Arc<RuneMcpHub>) -> Option<Sender<(Server, McpCall)>> {
+    pub(super) fn ensure_running(&mut self, hub: &Arc<RuneMcpHub>) -> Queue<(Server, McpCall)> {
         if let Self::Running(tx) = self {
-            return Some(tx.clone());
+            return tx.clone();
         }
-        let (tx, rx) = channel::<(Server, McpCall)>();
         let weak = Arc::downgrade(hub);
         let parent_cache: Arc<Mutex<ParentCache>> = Arc::new(Mutex::new(HashMap::new()));
-        // One shared thread natively; drained between page events in a browser (`rune::task::serve`).
-        match rune::task::serve("desktop-rune-mcp-router", rx, move |(router_srv, call)| {
+        let tx = rune::task::queue("desktop-rune-mcp-router", move |(router_srv, call)| {
             route(&weak, &router_srv, &parent_cache, call)
-        }) {
-            Ok(()) => {
-                *self = Self::Running(tx.clone());
-                Some(tx)
-            }
-            Err(_) => None,
-        }
+        });
+        *self = Self::Running(tx.clone());
+        tx
     }
 }
 

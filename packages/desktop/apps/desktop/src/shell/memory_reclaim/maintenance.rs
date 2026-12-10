@@ -354,10 +354,13 @@ pub(super) fn run_tail_hooks(
             trim_session_view_tls(s, true);
             let _ = crate::plugin_host::runtime::precompile::evict_unused_ready(s, true);
             #[cfg(not(target_arch = "wasm32"))]
-            if let Ok(mut h) = Tracked::untracked(&s.workspace_panes.browser).history.try_borrow_mut()
-                && let Some(store) = h.as_mut()
             {
-                store.evict_index();
+                if let Ok(mut h) = Tracked::untracked(&s.workspace_panes.browser).history.try_borrow_mut()
+                    && let Some(store) = h.as_mut()
+                {
+                    store.evict_index();
+                }
+                crate::surfaces::browser::rpc::trim_cold_captures(s);
             }
             let scheduler = s.kernel.scheduler.clone();
             if scheduler.rest_names().next().is_some() {
@@ -409,6 +412,7 @@ fn run_quiet_cleanups(s: &mut App) {
         {
             store.evict_index();
         }
+        crate::surfaces::browser::rpc::trim_cold_captures(s);
     }
     #[cfg(feature = "office")]
     if !crate::office::is_open() {

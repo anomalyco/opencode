@@ -78,6 +78,11 @@ impl AppIcons {
         self.done_count.load(Ordering::Acquire)
     }
 
+    /// Non-consuming O(1) check for whether an icon or browser-source listing landed.
+    pub fn has_landed(&self) -> bool {
+        self.landed.0.load(Ordering::Acquire) || self.sources.landed.0.load(Ordering::Acquire)
+    }
+
     /// Whether an icon's read or a listing of the browsers ended since the last call: the poll
     /// reports it as a change, so the page that asked is built again with it.
     pub fn take_landed(&self) -> bool {

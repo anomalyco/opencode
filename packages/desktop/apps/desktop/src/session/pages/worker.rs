@@ -1,6 +1,7 @@
-//! Page-fetch worker lanes: shares one process-wide 3-thread pool (`session-open-1`,
-//! `session-open-2`, `session-prefetch`) across all connected servers, frees the raw JSON tree
-//! before decoding scaled thumbnails, and collects the worker's mimalloc heap before parking.
+//! Page-fetch worker lanes: shares one process-wide elastic pool (`0..=2` `session-open-*`
+//! foreground workers + `0..=1` `session-prefetch-*` background worker, retiring after 30 s idle
+//! back to zero OS threads) across all connected servers, frees the raw JSON tree before decoding
+//! scaled thumbnails, and collects the worker's mimalloc heap before parking.
 
 use std::sync::{Arc, PoisonError, mpsc::Sender};
 use std::time::Duration;
@@ -72,6 +73,7 @@ fn pick_job_tier(q: &super::Queue, foreground: bool, tier: u8, at: Instant) -> O
 mod pool {
     use std::panic::{AssertUnwindSafe, catch_unwind};
     use std::sync::{Condvar, Mutex, OnceLock, PoisonError, Weak};
+    use std::time::Duration;
 
     use rune::time::Instant;
 
@@ -86,12 +88,61 @@ mod pool {
     #[cfg(not(debug_assertions))]
     const WORKER_STACK_BYTES: usize = 1024 * 1024;
 
-    const WORKER_SPECS: [(&str, bool); 3] = [("session-open-1", true), ("session-open-2", true), ("session-prefetch", false)];
+    const MAX_FG_WORKERS: usize = 2;
+    const MAX_BG_WORKERS: usize = 1;
+    /// Idle lifetime after which an unused page-fetch worker retires back to `0` OS threads.
+    const IDLE_EXIT_DELAY: Duration = Duration::from_secs(30);
+
+    /// Explicit state machine governing one elastic worker lane (`0..=max_workers`).
+    #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+    enum WorkerPoolState { #[default] Dormant, Active { live: usize, idle: usize } }
+
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    enum WorkerPoolEvent { Demand(usize), SpawnFailed, Waiting, Awoke, Exited { has_work: bool } }
+
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    enum WorkerPoolEffect { None, Spawn(usize) }
+
+    fn step_lane_pool(state: &mut WorkerPoolState, max: usize, event: WorkerPoolEvent) -> WorkerPoolEffect {
+        use WorkerPoolEvent as E;
+        use WorkerPoolState as S;
+        match (*state, event) {
+            (S::Dormant, E::Demand(n)) if n > 0 => {
+                let spawn = n.min(max);
+                *state = S::Active { live: spawn, idle: 0 };
+                WorkerPoolEffect::Spawn(spawn)
+            }
+            (S::Active { live, idle }, E::Demand(n)) => {
+                let extra = n.saturating_sub(idle).min(max.saturating_sub(live));
+                if extra > 0 { *state = S::Active { live: live + extra, idle }; WorkerPoolEffect::Spawn(extra) } else { WorkerPoolEffect::None }
+            }
+            (S::Active { live, idle }, E::SpawnFailed) if live > 1 => { *state = S::Active { live: live - 1, idle: idle.min(live - 1) }; WorkerPoolEffect::None }
+            (S::Active { .. } | S::Dormant, E::SpawnFailed) => { *state = S::Dormant; WorkerPoolEffect::None }
+            (S::Active { live, idle }, E::Waiting) => { *state = S::Active { live, idle: (idle + 1).min(live) }; WorkerPoolEffect::None }
+            (S::Active { live, idle }, E::Awoke) => { *state = S::Active { live, idle: idle.saturating_sub(1) }; WorkerPoolEffect::None }
+            (S::Active { live, .. }, E::Exited { has_work: true }) if live <= 1 => { *state = S::Active { live: 1, idle: 0 }; WorkerPoolEffect::Spawn(1) }
+            (S::Active { live, .. }, E::Exited { .. }) if live <= 1 => { *state = S::Dormant; WorkerPoolEffect::None }
+            (S::Active { live, idle }, E::Exited { .. }) => { *state = S::Active { live: live - 1, idle: idle.min(live - 1) }; WorkerPoolEffect::None }
+            _ => WorkerPoolEffect::None,
+        }
+    }
 
     struct PoolEntry { id: u64, shared: Weak<Mutex<QueueState>>, io: WorkerIo, in_flight_fg: usize }
 
     #[derive(Default)]
-    struct PoolState { next_id: u64, entries: Vec<PoolEntry>, cursor_fg: usize, cursor_bg: usize, spawned: [bool; 3] }
+    struct PoolState { next_id: u64, entries: Vec<PoolEntry>, cursor_fg: usize, cursor_bg: usize, fg_pool: WorkerPoolState, bg_pool: WorkerPoolState, next_worker_id: u64 }
+
+    impl PoolState {
+        fn lane_mut(&mut self, foreground: bool) -> (&mut WorkerPoolState, usize) {
+            if foreground { (&mut self.fg_pool, MAX_FG_WORKERS) } else { (&mut self.bg_pool, MAX_BG_WORKERS) }
+        }
+
+        fn alloc_worker_id(&mut self) -> u64 {
+            let id = self.next_worker_id;
+            self.next_worker_id = self.next_worker_id.wrapping_add(1);
+            id
+        }
+    }
 
     struct SharedPool { state: Mutex<PoolState>, cv: Condvar }
 
@@ -101,23 +152,69 @@ mod pool {
         SHARED_POOL.get_or_init(|| SharedPool { state: Mutex::new(PoolState::default()), cv: Condvar::new() })
     }
 
-    /// Spawns any worker lane not yet running so a transient OS thread-creation error recovers on
-    /// subsequent server registrations or notifications.
-    fn ensure_workers(state: &mut PoolState) {
-        for (i, &(name, foreground)) in WORKER_SPECS.iter().enumerate() {
-            if state.spawned[i] { continue; }
-            match std::thread::Builder::new().name(name.into()).stack_size(WORKER_STACK_BYTES).spawn(move || worker_loop(foreground)) {
-                Ok(_) => state.spawned[i] = true,
-                Err(e) => eprintln!("opencode-rune: couldn't spawn {name} thread: {e}"),
+    /// Counts queued jobs (ready OR delayed backoff) for `foreground`'s lane across live entries.
+    fn lane_demand(entries: &[PoolEntry], foreground: bool, cap: usize) -> usize {
+        let multi = foreground && entries.len() > 1;
+        let mut total = 0usize;
+        for entry in entries {
+            if multi && entry.in_flight_fg > 0 { continue; }
+            let Some(shared) = entry.shared.upgrade() else { continue };
+            let guard = shared.lock().unwrap_or_else(PoisonError::into_inner);
+            let QueueState::Running(inner) = &*guard else { continue };
+            let count = inner.jobs.iter().filter(|j| (j.lane == Lane::Foreground) == foreground).count();
+            total = total.saturating_add(if multi { count.min(1) } else { count });
+            if total >= cap { return cap; }
+        }
+        total
+    }
+
+    fn reserve_lane_spawns(state: &mut PoolState, foreground: bool, out: &mut Vec<(u64, bool)>) {
+        let cap = if foreground { MAX_FG_WORKERS } else { MAX_BG_WORKERS };
+        let needed = lane_demand(&state.entries, foreground, cap);
+        let (lane, max_workers) = state.lane_mut(foreground);
+        if let WorkerPoolEffect::Spawn(n) = step_lane_pool(lane, max_workers, WorkerPoolEvent::Demand(needed)) {
+            for _ in 0..n {
+                out.push((state.alloc_worker_id(), foreground));
             }
         }
     }
 
-    /// Registers a `Pages` instance with the process-wide shared worker pool.
+    fn launch_workers(spawns: Vec<(u64, bool)>) {
+        let mut schedule_retry = false;
+        for (id, foreground) in spawns {
+            let name = if foreground { format!("session-open-{id}") } else { format!("session-prefetch-{id}") };
+            if let Err(e) = std::thread::Builder::new()
+                .name(name.clone())
+                .stack_size(WORKER_STACK_BYTES)
+                .spawn(move || worker_loop(foreground))
+            {
+                eprintln!("opencode-rune: couldn't spawn {name} thread: {e}");
+                let pool = global();
+                let mut state = pool.state.lock().unwrap_or_else(PoisonError::into_inner);
+                let (lane, max_workers) = state.lane_mut(foreground);
+                let _ = step_lane_pool(lane, max_workers, WorkerPoolEvent::SpawnFailed);
+                let dormant = *lane == WorkerPoolState::Dormant;
+                if dormant && lane_demand(&state.entries, foreground, 1) > 0 {
+                    schedule_retry = true;
+                }
+                pool.cv.notify_all();
+            }
+        }
+        if schedule_retry
+            && let Err(err) = rune::task::spawn_after(
+                "session-pages-retry",
+                Duration::from_millis(250),
+                notify,
+            )
+        {
+            eprintln!("opencode-rune: couldn't schedule session-pages worker retry: {err}");
+        }
+    }
+
+    /// Registers a `Pages` instance with the process-wide shared elastic worker pool (0 idle threads).
     pub(super) fn register(shared: Weak<Mutex<QueueState>>, io: WorkerIo) -> u64 {
         let pool = global();
         let mut state = pool.state.lock().unwrap_or_else(PoisonError::into_inner);
-        ensure_workers(&mut state);
         state.next_id = state.next_id.wrapping_add(1).max(1);
         let id = state.next_id;
         state.entries.push(PoolEntry { id, shared, io, in_flight_fg: 0 });
@@ -129,23 +226,34 @@ mod pool {
     pub(super) fn unregister(id: u64) {
         let Some(pool) = SHARED_POOL.get() else { return };
         let mut removed = Vec::new();
+        let mut spawns = Vec::new();
         {
             let mut state = pool.state.lock().unwrap_or_else(PoisonError::into_inner);
             let mut i = 0;
             while i < state.entries.len() {
                 if state.entries[i].id == id { removed.push(state.entries.swap_remove(i)); } else { i += 1; }
             }
-            if !removed.is_empty() && state.entries.len() == 1 { pool.cv.notify_all(); }
+            if !removed.is_empty() && state.entries.len() == 1 {
+                reserve_lane_spawns(&mut state, true, &mut spawns);
+                pool.cv.notify_all();
+            }
         }
         drop(removed);
+        launch_workers(spawns);
     }
 
-    /// Wakes idle workers after a `Pages` queue mutates (caller must not hold `QueueState`'s lock).
+    /// Wakes idle workers and spawns elastic lane workers up to capacity when queued work exists
+    /// (caller must not hold `QueueState`'s lock).
     pub(super) fn notify() {
         let Some(pool) = SHARED_POOL.get() else { return };
-        let mut state = pool.state.lock().unwrap_or_else(PoisonError::into_inner);
-        if state.spawned != [true; 3] { ensure_workers(&mut state); }
-        pool.cv.notify_all();
+        let mut spawns = Vec::new();
+        {
+            let mut state = pool.state.lock().unwrap_or_else(PoisonError::into_inner);
+            reserve_lane_spawns(&mut state, true, &mut spawns);
+            reserve_lane_spawns(&mut state, false, &mut spawns);
+            pool.cv.notify_all();
+        }
+        launch_workers(spawns);
     }
 
     struct FgFlightGuard { id: u64 }
@@ -161,17 +269,39 @@ mod pool {
         }
     }
 
+    struct WorkerGuard { foreground: bool, armed: bool }
+
+    impl Drop for WorkerGuard {
+        fn drop(&mut self) {
+            if !self.armed { return; }
+            let Some(pool) = SHARED_POOL.get() else { return };
+            let spawn = {
+                let mut state = pool.state.lock().unwrap_or_else(PoisonError::into_inner);
+                let has_work = lane_demand(&state.entries, self.foreground, 1) > 0;
+                let (lane, max_workers) = state.lane_mut(self.foreground);
+                match step_lane_pool(lane, max_workers, WorkerPoolEvent::Exited { has_work }) {
+                    WorkerPoolEffect::Spawn(_) => Some((state.alloc_worker_id(), self.foreground)),
+                    WorkerPoolEffect::None => None,
+                }
+            };
+            if let Some(s) = spawn { launch_workers(vec![s]); }
+        }
+    }
+
     struct Picked { shared: Shared, io: WorkerIo, job: Job, _fg_guard: Option<FgFlightGuard> }
     enum NextWork { Ready(Picked), Delayed(Instant), Empty }
 
-    /// Heap-collection phase of a shared worker before parking on `SharedPool::cv`.
+    /// Heap-collection and 30 s idle-retirement phase of a shared worker before parking.
     #[derive(Clone, Copy, PartialEq, Eq)]
-    enum WorkerPhase { ParkedClean, NeedsCollect }
-    enum WorkerEvent { CompletedJob, Collected }
+    enum WorkerPhase { Clean { exit_at: Instant }, NeedsCollect }
+    enum WorkerEvent { CompletedJob, Collected(Instant) }
 
     impl WorkerPhase {
         fn step(&mut self, event: WorkerEvent) {
-            *self = match event { WorkerEvent::CompletedJob => Self::NeedsCollect, WorkerEvent::Collected => Self::ParkedClean };
+            *self = match event {
+                WorkerEvent::CompletedJob => Self::NeedsCollect,
+                WorkerEvent::Collected(at) => Self::Clean { exit_at: at + IDLE_EXIT_DELAY },
+            };
         }
     }
 
@@ -267,7 +397,8 @@ mod pool {
 
     fn worker_loop(foreground: bool) {
         let pool = global();
-        let mut phase = WorkerPhase::ParkedClean;
+        let mut exit_guard = WorkerGuard { foreground, armed: true };
+        let mut phase = WorkerPhase::Clean { exit_at: now() + IDLE_EXIT_DELAY };
         loop {
             let picked = {
                 let mut state = pool.state.lock().unwrap_or_else(PoisonError::into_inner);
@@ -284,19 +415,39 @@ mod pool {
                         drop(dead);
                         if phase == WorkerPhase::NeedsCollect {
                             crate::collect_thread_heap();
-                            phase.step(WorkerEvent::Collected);
+                            phase.step(WorkerEvent::Collected(now()));
                         }
                         state = pool.state.lock().unwrap_or_else(PoisonError::into_inner);
                         continue;
                     }
-                    state = match wait_until {
+                    // Never retire while a `NextWork::Delayed(wake_at)` backoff retry is pending;
+                    // retire cleanly once `Empty` persists past `IDLE_EXIT_DELAY`.
+                    let wait = match wait_until {
                         Some(wake_at) => {
-                            let wait = wake_at.saturating_duration_since(at);
-                            if wait.is_zero() { continue; }
-                            pool.cv.wait_timeout(state, wait).unwrap_or_else(PoisonError::into_inner).0
+                            let rem = wake_at.saturating_duration_since(at);
+                            if rem.is_zero() { continue; }
+                            rem
                         }
-                        None => pool.cv.wait(state).unwrap_or_else(PoisonError::into_inner),
+                        None => match phase {
+                            WorkerPhase::Clean { exit_at } => match exit_at.checked_duration_since(at) {
+                                Some(rem) if !rem.is_zero() => rem,
+                                _ => {
+                                    let (lane, max_workers) = state.lane_mut(foreground);
+                                    let _ = step_lane_pool(lane, max_workers, WorkerPoolEvent::Exited { has_work: false });
+                                    exit_guard.armed = false;
+                                    drop(state);
+                                    crate::collect_thread_heap();
+                                    return;
+                                }
+                            },
+                            WorkerPhase::NeedsCollect => continue,
+                        },
                     };
+                    let (lane, max_workers) = state.lane_mut(foreground);
+                    let _ = step_lane_pool(lane, max_workers, WorkerPoolEvent::Waiting);
+                    state = pool.cv.wait_timeout(state, wait).unwrap_or_else(PoisonError::into_inner).0;
+                    let (lane, max_workers) = state.lane_mut(foreground);
+                    let _ = step_lane_pool(lane, max_workers, WorkerPoolEvent::Awoke);
                 }
             };
             let (fetch, out, wake, images) = picked.io;

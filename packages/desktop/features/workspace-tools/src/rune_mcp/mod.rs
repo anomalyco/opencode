@@ -406,9 +406,7 @@ impl RuneMcpHub {
             if inner.connections.contains_key(&key) {
                 continue;
             }
-            let Some(call_tx) = inner.router.ensure_running(hub) else {
-                continue;
-            };
+            let call_tx = inner.router.ensure_running(hub);
 
             let suppress = suppress_for(&key.0);
             let mut opts = ClientMcpOptions::new(MCP_NAME, dir, catalog.get(suppress)).with_instructions(MCP_INSTRUCTIONS);

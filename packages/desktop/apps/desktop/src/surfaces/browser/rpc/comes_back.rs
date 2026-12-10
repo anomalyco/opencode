@@ -74,11 +74,11 @@ fn has_active_work(att: &SessionAttachment) -> bool {
 }
 
 /// Whether `att` owns active-engine browser tabs (when attached — stale `host_to_wire` on detached
-/// `Backoff`/`Replaced` entries and hibernated-only tabs do not pin), desktop captures, queued
-/// non-HTML previews, pending outbound command results, or active work.
+/// `Backoff`/`Replaced` entries and hibernated-only tabs do not pin), queued non-HTML previews,
+/// pending outbound command results, or active work. Cold desktop captures are stashed in
+/// `BrowserRpcState::preserved_captures` across idle pruning instead of pinning an OS thread.
 pub(super) fn has_attachment_pin(app: &App, att: &SessionAttachment) -> bool {
     (att.attach.is_attached() && has_active_engine_wire_tab(app, att))
-        || !att.captures.is_empty()
         || att.pending_previews.has_queued()
         || att.has_pending_outbound()
         || has_active_work(att)
@@ -577,7 +577,8 @@ pub(super) fn dispose_keys(app: &mut App, drop_keys: Vec<Key>, grant: GrantOnDis
         for key in drop_keys {
             st.routed_sessions.remove(&key);
             if let Some(mut old) = st.remove_session(&key) {
-                stash_preserved_wire_tabs(st, browser, key, &old);
+                stash_preserved_wire_tabs(st, browser, key.clone(), &old);
+                super::session::stash_preserved(&mut st.preserved_captures, browser, key, &mut old);
                 let blocked = matches!(old.attach.state, AttachState::Blocked { .. });
                 let _ = old.attach.step(AttachEvent::Dispose, now);
                 disposed.push((old, blocked));

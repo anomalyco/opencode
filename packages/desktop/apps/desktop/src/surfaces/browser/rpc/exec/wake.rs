@@ -455,3 +455,30 @@ pub fn on_tab_hibernated(app: &mut App, host_id: u64) {
         }
     }
 }
+
+/// Immediately drops any live or stashed desktop captures owned by closed tab `host_id` to
+/// `0 B` and offloads their `Vec<u8>` buffers via `opencode_ui::drop_off_ui`. Scans
+/// `st.sessions` directly in addition to `preserved_captures` so captures restored before
+/// `sync_tabs` registers `host_to_wire` / `router` are never stranded.
+pub fn on_tab_closed(app: &mut App, host_id: u64) {
+    let has_work = {
+        let st = app.kernel.slots.untracked(&super::super::BROWSER_RPC);
+        st.preserved_captures.values().any(|e| e.captures.contains_key(&host_id))
+            || st.sessions.values().any(|a| a.captures.contains_key(&host_id))
+    };
+    if !has_work {
+        return;
+    }
+    let st = app.kernel.slots.get_mut(&super::super::BROWSER_RPC);
+    let _ = super::super::session::drop_tab_from_preserved(&mut st.preserved_captures, host_id);
+    for att in st.sessions.values_mut() {
+        if let Some(dropped) = att.captures.remove(&host_id) {
+            super::super::session::offload_files(dropped);
+            att.capture_lru.retain(|(h, _)| *h != host_id);
+            if att.captures.is_empty() {
+                att.captures.shrink_to_fit();
+                att.capture_lru.shrink_to_fit();
+            }
+        }
+    }
+}

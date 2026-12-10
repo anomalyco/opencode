@@ -581,3 +581,78 @@ pub(super) fn try_fast_visible_pane_tabs(
     }
     Some(out)
 }
+
+/// O(1) dormant fast exit at the top of `plugin_host::native::browser::poll`: returns `true`
+/// when the browser engine is disconnected and quiet, zero tabs/overlays/prompts/devtools/cookie
+/// jobs/extension events/previews exist, and settled visibility & openers stamps match.
+pub(crate) fn is_browser_poll_dormant(app: &App, now: Instant) -> bool {
+    let b = Tracked::untracked(&app.workspace_panes.browser);
+    let (quiet, connected, _) = b.host.quiet_snapshot(now);
+    if !quiet
+        || connected
+        || !b.host.tabs().is_empty()
+        || !b.devtools.is_empty()
+        || !b.cookies.is_idle()
+        || b.app_icons.has_landed()
+        || !b.preview_bindings.is_empty()
+        || b.host.has_preview_fetches()
+        || !matches!(b.overlay.state, super::comment::Overlay::Idle)
+        || !b.overlay.describe.is_idle()
+        || !b.active_app_reviews.borrow().is_empty()
+        || !b.unseen_tabs.is_empty()
+        || !matches!(b.visibility.slide, super::poll::CloseSlide::Idle)
+        || b.visibility.poll_wake.get() != super::poll::BrowserPollWake::Idle
+    {
+        return false;
+    }
+    let host = &b.host;
+    if host.has_unsupported_local_previews()
+        || host.has_closed_tabs()
+        || host.has_popup_opens()
+        || host.has_app_links()
+        || host.has_download_only_tabs()
+        || host.has_copied_texts()
+        || host.has_copied_images()
+        || host.has_pending_ext_wakes()
+        || host.has_context_menus()
+        || host.has_diagnostics()
+        || host.has_download_save_requests()
+        || host.has_picked()
+        || host.has_extension_events()
+        || host.has_extension_notification_ops()
+        || host.popup_tab_id().is_some()
+        || host.popup_needs_focus()
+        || host.popup_refocus_page()
+    {
+        return false;
+    }
+    if b.site_permissions_version
+        != crate::plugin_host::services::store::store_version("browser", "rune.sitePermissions")
+    {
+        return false;
+    }
+    let prompts = app.kernel.slots.untracked(&super::prompts::BROWSER_PROMPTS);
+    if prompts.visible_tab.is_some()
+        || prompts.dialog_target.is_some()
+        || prompts.auth_target.is_some()
+        || prompts.perm_target.is_some()
+    {
+        return false;
+    }
+    if app.kernel.slots.untracked(&super::extensions::BROWSER_EXTENSIONS).has_pending_apply()
+        || host.extension_notifications_enabled()
+            != Some(crate::notifications::extension_notifications_allowed(app))
+        || crate::notifications::has_extension_notifications()
+    {
+        return false;
+    }
+    if app.kernel.slots.untracked(&crate::panels::SIDE).closing.session().is_some()
+        || !app.kernel.slots.untracked(&crate::plugin_host::native::embeds::EMBEDS).entries.is_empty()
+        || !crate::surfaces::files::pdf::is_empty(app)
+    {
+        return false;
+    }
+    let vis = vis_stamp(app);
+    b.visibility.cache.vis_stamp.get() == Some(vis)
+        && b.visibility.cache.openers_stamp.get() == Some(vis.core)
+}

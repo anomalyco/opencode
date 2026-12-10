@@ -15,8 +15,8 @@
 //!   across both active and parked servers — plus any session with a pending `StartWaiter` gate,
 //! - every session owning an active-engine (live, hidden, frozen, or waking) in-app browser tab
 //!   (`has_active_engine_browser_tab`),
-//! - every session pinned by active-engine wire tabs, captures, previews, outbound results, or
-//!   active RPC work (`has_attachment_pin`), and
+//! - every session pinned by active-engine wire tabs, previews, outbound results, or active RPC
+//!   work (`has_attachment_pin`; cold captures are stashed in `preserved_captures`), and
 //! - the remote tunnel owner (including while suspended/reconnecting) while that remote server
 //!   owns active-engine remote browser tabs.
 //!
