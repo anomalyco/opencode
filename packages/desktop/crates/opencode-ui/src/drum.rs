@@ -290,6 +290,7 @@ impl<'a> Drum<'a> {
             .h(window)
             .frame_motion(Anim::INSTANT)
             .live_offset(reel.smooth_with(reel_anim))
+            .pixel_snap_offset(false)
             .transition(Transition::identity());
         if opencode_i18n::direction() == opencode_i18n::Direction::Rtl {
             strip = strip.ride_trailing();
