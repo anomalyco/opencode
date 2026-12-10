@@ -40,9 +40,7 @@ pub struct ConsoleEntry {
 }
 
 impl ConsoleEntry {
-    fn approx_bytes(&self) -> usize {
-        size_of::<Self>() + self.id.len() + self.text.len() + self.source.as_ref().map_or(0, |(u, _, _)| u.len())
-    }
+    fn approx_bytes(&self) -> usize { size_of::<Self>() + self.id.len() + self.text.len() + self.source.as_ref().map_or(0, |(u, _, _)| u.len()) }
 
     pub fn to_json(&self) -> Value {
         let mut obj = json!({ "id": self.id, "timestampMs": self.timestamp_ms, "level": self.level, "text": self.text, "textTruncated": self.text_truncated });
@@ -66,15 +64,10 @@ const HTTP_METHODS: &[(HttpMethod, &str)] = &[
 
 impl HttpMethod {
     fn from_raw(raw: &str) -> (Self, Option<Box<str>>) {
-        match HTTP_METHODS.iter().find(|(_, s)| *s == raw) {
-            Some((m, _)) => (*m, None),
-            None => (Self::Other, Some(truncate_chars(raw, MAX_METHOD_LEN).into_boxed_str())),
-        }
+        HTTP_METHODS.iter().find(|(_, s)| *s == raw).map_or_else(|| (Self::Other, Some(truncate_chars(raw, MAX_METHOD_LEN).into_boxed_str())), |(m, _)| (*m, None))
     }
 
-    pub fn as_str(self) -> Option<&'static str> {
-        HTTP_METHODS.iter().find(|(m, _)| *m == self).map(|(_, s)| *s)
-    }
+    pub fn as_str(self) -> Option<&'static str> { HTTP_METHODS.iter().find(|(m, _)| *m == self).map(|(_, s)| *s) }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -90,13 +83,9 @@ const RESOURCE_TYPES: &[(ResourceType, &str)] = &[
 ];
 
 impl ResourceType {
-    fn from_raw(raw: &str) -> Self {
-        RESOURCE_TYPES.iter().find(|(_, s)| raw.eq_ignore_ascii_case(s)).map_or(Self::Other, |(t, _)| *t)
-    }
+    fn from_raw(raw: &str) -> Self { RESOURCE_TYPES.iter().find(|(_, s)| raw.eq_ignore_ascii_case(s)).map_or(Self::Other, |(t, _)| *t) }
 
-    pub fn as_str(self) -> &'static str {
-        RESOURCE_TYPES.iter().find(|(t, _)| *t == self).map_or("other", |(_, s)| *s)
-    }
+    pub fn as_str(self) -> &'static str { RESOURCE_TYPES.iter().find(|(t, _)| *t == self).map_or("other", |(_, s)| *s) }
 }
 
 #[derive(Clone, Debug)]
@@ -145,19 +134,13 @@ impl NetworkHop {
     pub fn estimated_bytes(&self) -> usize {
         let sid_len = self.session_id().map_or(0, str::len);
         let cold_bytes = self.cold.as_ref().map_or(0, |c| {
-            size_of::<HopCold>()
-                + c.session_id.as_deref().map_or(0, str::len)
-                + c.post_data.as_deref().map_or(0, str::len)
-                + c.custom_method.as_deref().map_or(0, str::len)
+            size_of::<HopCold>() + [&c.session_id, &c.post_data, &c.custom_method].iter().map(|s| s.as_deref().map_or(0, str::len)).sum::<usize>()
         });
         let phase_bytes = match &self.phase { HopPhase::Failed(f) => size_of::<FailedHop>() + f.failure.len(), _ => 0 };
         // Includes matching `by_native` index entry (`"{session}:{native_id}" -> id`) overhead.
         let index_entry = sid_len + 1 + self.native_id.len() + self.id.len() + size_of::<(String, String)>() + 16;
-        size_of::<Self>()
-            + self.id.len() + self.native_id.len() + index_entry
-            + self.url.len() + self.mime_type.len()
-            + headers_approx_bytes(&self.request_headers) + headers_approx_bytes(&self.response_headers)
-            + cold_bytes + phase_bytes
+        size_of::<Self>() + self.id.len() + self.native_id.len() + index_entry + self.url.len() + self.mime_type.len()
+            + headers_approx_bytes(&self.request_headers) + headers_approx_bytes(&self.response_headers) + cold_bytes + phase_bytes
     }
 
     pub fn summary_json(&self) -> Value {
@@ -181,12 +164,8 @@ impl NetworkHop {
         if starts_with_ascii_icase(m, "text/") { return true; }
         if !starts_with_ascii_icase(m, "application/") { return false; }
         let app = &m["application/".len()..];
-        starts_with_ascii_icase(app, "json")
-            || starts_with_ascii_icase(app, "javascript")
-            || starts_with_ascii_icase(app, "xml")
-            || starts_with_ascii_icase(app, "x-www-form-urlencoded")
-            || contains_ascii_icase(app, "+json")
-            || contains_ascii_icase(app, "+xml")
+        ["json", "javascript", "xml", "x-www-form-urlencoded"].iter().any(|p| starts_with_ascii_icase(app, p))
+            || ["+json", "+xml"].iter().any(|n| contains_ascii_icase(app, n))
     }
 
     /// A hop with no response, or a WebSocket, has no body to read (`diagnostics-machine.ts:308-309`).
@@ -198,10 +177,7 @@ impl NetworkHop {
     }
 }
 
-struct StashedChain {
-    events: Vec<(String, Value)>,
-    bytes: usize,
-}
+struct StashedChain { events: Vec<(String, Value)>, bytes: usize }
 
 /// Bounded console and network diagnostics store for one browser tab.
 #[derive(Default)]
@@ -226,14 +202,10 @@ const MAX_STASHED_CHAINS: usize = 128;
 const MAX_WIRE_QUEUE: usize = 16;
 
 impl TabDiagnostics {
-    pub fn new(scope: u64) -> Self {
-        Self { scope, ..Self::default() }
-    }
+    pub fn new(scope: u64) -> Self { Self { scope, ..Self::default() } }
 
     /// Approximate heap bytes retained by console messages, network requests, and stashed events.
-    pub fn estimated_bytes(&self) -> usize {
-        self.message_bytes.saturating_add(self.request_bytes).saturating_add(self.stashed_bytes)
-    }
+    pub fn estimated_bytes(&self) -> usize { self.message_bytes.saturating_add(self.request_bytes).saturating_add(self.stashed_bytes) }
 
     /// Releases all retained heap buffers while preserving `scope` and monotonic `seq` and folding
     /// evicted entry counts into `dropped_*` (used on Tier 3 hibernation so post-wake IDs never
@@ -263,82 +235,62 @@ impl TabDiagnostics {
         match method {
             "Runtime.consoleAPICalled" => {
                 if stack_is_extension(params.get("stackTrace")) { return; }
-                let level = match params.get("type").and_then(Value::as_str).unwrap_or("log") {
+                let level = match str_at(params, "type").unwrap_or("log") {
                     "error" | "assert" => "error", "warning" => "warning", "debug" => "debug", _ => "info",
                 };
-                let text = params
-                    .get("args")
-                    .and_then(Value::as_array)
-                    .map(Vec::as_slice)
-                    .map_or_else(String::new, format_console_args);
-                let ts = params.get("timestamp").and_then(Value::as_f64).unwrap_or(0.0);
-                self.push_console(level, &text, ts, first_frame_source(params.get("stackTrace")));
+                let text = params.get("args").and_then(Value::as_array).map(Vec::as_slice).map_or_else(String::new, format_console_args);
+                self.push_console(level, &text, f64_at(params, "timestamp").unwrap_or(0.0), first_frame_source(params.get("stackTrace")));
             }
             "Log.entryAdded" => {
                 let Some(entry) = params.get("entry").filter(|e| !entry_is_extension(e)) else { return };
-                let level = match entry.get("level").and_then(Value::as_str).unwrap_or("info") {
+                let level = match str_at(entry, "level").unwrap_or("info") {
                     "verbose" => "debug", "warning" => "warning", "error" => "error", _ => "info",
                 };
-                let text = entry.get("text").and_then(Value::as_str).unwrap_or("");
-                let ts = entry.get("timestamp").and_then(Value::as_f64).unwrap_or(0.0);
-                self.push_console(level, text, ts, frame_source(entry, false));
+                self.push_console(level, str_at(entry, "text").unwrap_or(""), f64_at(entry, "timestamp").unwrap_or(0.0), frame_source(entry, false));
             }
             "Runtime.exceptionThrown" => {
                 let Some(details) = params.get("exceptionDetails").filter(|d| !entry_is_extension(d)) else { return };
-                let text = details.get("exception").and_then(|e| e.get("description")).and_then(Value::as_str)
-                    .or_else(|| details.get("text").and_then(Value::as_str)).unwrap_or("Uncaught exception");
-                let ts = params.get("timestamp").and_then(Value::as_f64).unwrap_or(0.0);
-                self.push_console("error", text, ts, frame_source(details, true));
+                let text = details.get("exception").and_then(|e| str_at(e, "description")).or_else(|| str_at(details, "text")).unwrap_or("Uncaught exception");
+                self.push_console("error", text, f64_at(params, "timestamp").unwrap_or(0.0), frame_source(details, true));
             }
             "Network.requestWillBeSent" => {
-                let Some(req_id) = params.get("requestId").and_then(Value::as_str) else { return };
-                let Some(req) = params.get("request") else { return };
-                let url = req.get("url").and_then(Value::as_str).unwrap_or("");
-                let doc_url = params.get("documentURL").and_then(Value::as_str).unwrap_or("");
-                let init_url = params.get("initiator").and_then(|i| i.get("url")).and_then(Value::as_str);
+                let (Some(req_id), Some(req)) = (str_at(params, "requestId"), params.get("request")) else { return };
+                let url = str_at(req, "url").unwrap_or("");
+                let initiator = params.get("initiator");
                 let ext = extension_origin(url)
-                    || extension_origin(doc_url)
-                    || init_url.is_some_and(extension_origin)
-                    || stack_is_extension(params.get("initiator").and_then(|i| i.get("stack")));
+                    || extension_origin(str_at(params, "documentURL").unwrap_or(""))
+                    || initiator.and_then(|i| str_at(i, "url")).is_some_and(extension_origin)
+                    || stack_is_extension(initiator.and_then(|i| i.get("stack")));
                 // A redirect reuses the request ID: its earlier hop ends there with the redirect's
                 // response (official `transitionChain` `redirected`, reported as completed).
                 if let Some(redirect) = params.get("redirectResponse") {
                     self.mutate_native(params, session_id, |prev| {
                         if let HopPhase::Pending { started } = prev.phase {
-                            let ts = params.get("timestamp").and_then(Value::as_f64).unwrap_or(started);
                             apply_response_meta(prev, redirect);
-                            prev.phase = HopPhase::Completed { duration_ms: elapsed_ms(started, ts) };
+                            prev.phase = HopPhase::Completed { duration_ms: elapsed_ms(started, f64_at(params, "timestamp").unwrap_or(started)) };
                         }
                     });
                 }
                 let (headers, trunc) = redact_headers(req.get("headers"));
-                let post_raw = req.get("postData").and_then(Value::as_str);
+                let post_raw = str_at(req, "postData");
                 let post_trunc = post_raw.is_some_and(|s| s.len() > 20_000);
                 let post_data = post_raw.map(|s| truncate_chars(s, 20_000).into_boxed_str());
-                let (method, custom_method) = HttpMethod::from_raw(req.get("method").and_then(Value::as_str).unwrap_or("GET"));
-                let cold_sid = session_id.map(Box::<str>::from);
-                let cold = (cold_sid.is_some() || post_data.is_some() || custom_method.is_some())
-                    .then(|| Box::new(HopCold { session_id: cold_sid, post_data, custom_method }));
+                let has_post = req.get("hasPostData").and_then(Value::as_bool).unwrap_or(false);
+                let (method, custom_method) = HttpMethod::from_raw(str_at(req, "method").unwrap_or("GET"));
+                let cold = (session_id.is_some() || post_data.is_some() || custom_method.is_some())
+                    .then(|| Box::new(HopCold { session_id: session_id.map(Box::from), post_data, custom_method }));
                 let id = self.next_id();
                 let key = native_key(session_id, req_id);
                 self.by_native.insert(key.clone(), id.clone());
                 let hop = NetworkHop {
-                    id: id.into_boxed_str(),
-                    native_id: Box::from(req_id),
-                    url: truncate_chars(url, 16_384).into_boxed_str(),
-                    mime_type: Box::default(),
-                    request_headers: headers,
-                    response_headers: Box::default(),
-                    phase: HopPhase::Pending { started: params.get("timestamp").and_then(Value::as_f64).unwrap_or(0.0) },
-                    timestamp_ms: params.get("wallTime").and_then(Value::as_f64).unwrap_or(0.0) * 1000.0,
-                    cold,
-                    status_code: None,
-                    method,
-                    resource_type: ResourceType::from_raw(params.get("type").and_then(Value::as_str).unwrap_or("other")),
-                    flags: (u8::from(ext) * FLAG_EXTENSION)
-                        | (u8::from(trunc) * FLAG_HEADERS_TRUNCATED)
-                        | (u8::from(req.get("hasPostData").and_then(Value::as_bool).unwrap_or(false)) * FLAG_HAS_POST_DATA)
-                        | (u8::from(post_trunc) * FLAG_POST_DATA_TRUNCATED),
+                    id: id.into_boxed_str(), native_id: Box::from(req_id), url: truncate_chars(url, 16_384).into_boxed_str(),
+                    mime_type: Box::default(), request_headers: headers, response_headers: Box::default(),
+                    phase: HopPhase::Pending { started: f64_at(params, "timestamp").unwrap_or(0.0) },
+                    timestamp_ms: f64_at(params, "wallTime").unwrap_or(0.0) * 1000.0,
+                    cold, status_code: None, method,
+                    resource_type: ResourceType::from_raw(str_at(params, "type").unwrap_or("other")),
+                    flags: (u8::from(ext) * FLAG_EXTENSION) | (u8::from(trunc) * FLAG_HEADERS_TRUNCATED)
+                        | (u8::from(has_post) * FLAG_HAS_POST_DATA) | (u8::from(post_trunc) * FLAG_POST_DATA_TRUNCATED),
                 };
                 self.request_bytes = self.request_bytes.saturating_add(hop.estimated_bytes());
                 self.requests.push_back(hop);
@@ -346,19 +298,12 @@ impl TabDiagnostics {
                 if let Some(early) = self.stashed.remove(&key) {
                     self.stashed_bytes = self.stashed_bytes.saturating_sub(early.bytes);
                     self.stash_order.retain(|k| *k != key);
-                    if self.stashed.is_empty() && self.stashed.capacity() > 16 {
-                        self.stashed.shrink_to_fit();
-                        self.stash_order.shrink_to_fit();
-                    }
-                    for (method, params) in early.events {
-                        self.ingest_cdp_event(&method, &params, session_id);
-                    }
+                    if self.stashed.is_empty() && self.stashed.capacity() > 16 { self.stashed.shrink_to_fit(); self.stash_order.shrink_to_fit(); }
+                    for (method, params) in early.events { self.ingest_cdp_event(&method, &params, session_id); }
                 }
             }
             "Network.requestWillBeSentExtraInfo" => {
-                if !self.mutate_native(params, session_id, |hop| {
-                    merge_redacted_headers(&mut hop.request_headers, &mut hop.flags, params.get("headers"));
-                }) {
+                if !self.mutate_native(params, session_id, |hop| merge_redacted_headers(&mut hop.request_headers, &mut hop.flags, params.get("headers"))) {
                     self.stash(method, params, session_id);
                 }
             }
@@ -370,29 +315,16 @@ impl TabDiagnostics {
             "Network.responseReceivedExtraInfo" => {
                 if !self.mutate_native(params, session_id, |hop| {
                     merge_redacted_headers(&mut hop.response_headers, &mut hop.flags, params.get("headers"));
-                    if let Some(code) = parse_status_code(params.get("statusCode")) {
-                        hop.status_code = Some(code);
-                    }
+                    hop.status_code = parse_status_code(params.get("statusCode")).or(hop.status_code);
                 }) {
                     self.stash(method, params, session_id);
                 }
             }
-            "Network.loadingFinished" => {
-                let ts = params.get("timestamp").and_then(Value::as_f64).unwrap_or(0.0);
-                self.mutate_native(params, session_id, |hop| {
-                    if let HopPhase::Pending { started } = hop.phase {
-                        hop.phase = HopPhase::Completed { duration_ms: elapsed_ms(started, ts) };
-                    }
-                });
-            }
+            "Network.loadingFinished" => self.finish_native(params, session_id, |duration_ms| HopPhase::Completed { duration_ms }),
             "Network.loadingFailed" => {
-                let ts = params.get("timestamp").and_then(Value::as_f64).unwrap_or(0.0);
-                let err = params.get("errorText").and_then(Value::as_str).unwrap_or("Request failed");
-                self.mutate_native(params, session_id, |hop| {
-                    if let HopPhase::Pending { started } = hop.phase {
-                        let failure = truncate_chars(err, 2_048).into_boxed_str();
-                        hop.phase = HopPhase::Failed(Box::new(FailedHop { duration_ms: elapsed_ms(started, ts), failure }));
-                    }
+                let err = str_at(params, "errorText").unwrap_or("Request failed");
+                self.finish_native(params, session_id, |duration_ms| {
+                    HopPhase::Failed(Box::new(FailedHop { duration_ms, failure: truncate_chars(err, 2_048).into_boxed_str() }))
                 });
             }
             _ => {}
@@ -402,14 +334,12 @@ impl TabDiagnostics {
     /// Holds an `ExtraInfo` that came before its request, bounded by chain count, queue length,
     /// and total approximate byte budget (`MAX_STASHED_BYTES`).
     fn stash(&mut self, method: &str, params: &Value, session_id: Option<&str>) {
-        let Some(req_id) = params.get("requestId").and_then(Value::as_str) else { return };
+        let Some(req_id) = str_at(params, "requestId") else { return };
         let ev_bytes = size_of::<(String, Value)>() + method.len() + approx_json_bytes(params, MAX_STASHED_BYTES);
         if ev_bytes > MAX_STASHED_BYTES { return; }
         let key = native_key(session_id, req_id);
         if let Some(chain) = self.stashed.get_mut(&key) {
-            if chain.events.len() >= MAX_WIRE_QUEUE || chain.bytes.saturating_add(ev_bytes) > MAX_STASHED_BYTES {
-                return;
-            }
+            if chain.events.len() >= MAX_WIRE_QUEUE || chain.bytes.saturating_add(ev_bytes) > MAX_STASHED_BYTES { return; }
             chain.events.push((method.to_owned(), params.clone()));
             chain.bytes = chain.bytes.saturating_add(ev_bytes);
             self.stashed_bytes = self.stashed_bytes.saturating_add(ev_bytes);
@@ -438,36 +368,33 @@ impl TabDiagnostics {
         true
     }
 
+    /// Ends the pending hop for `params.requestId` with the phase `finish` builds from its duration.
+    fn finish_native(&mut self, params: &Value, session_id: Option<&str>, finish: impl FnOnce(f64) -> HopPhase) {
+        let ts = f64_at(params, "timestamp").unwrap_or(0.0);
+        self.mutate_native(params, session_id, |hop| {
+            if let HopPhase::Pending { started } = hop.phase { hop.phase = finish(elapsed_ms(started, ts)); }
+        });
+    }
+
     fn evict_requests(&mut self) {
         let by_native = &mut self.by_native;
         self.dropped_requests += evict_ring(&mut self.requests, &mut self.request_bytes, 1, MAX_RETAINED_REQUESTS, MAX_REQUEST_BYTES, |old| {
             let k = native_key(old.session_id(), &old.native_id);
-            if by_native.get(&k).map(String::as_str) == Some(old.id.as_ref()) {
-                by_native.remove(&k);
-            }
+            if by_native.get(&k).map(String::as_str) == Some(old.id.as_ref()) { by_native.remove(&k); }
             old.estimated_bytes()
         });
         shrink_map(&mut self.by_native);
     }
 
     fn find_native_mut(&mut self, params: &Value, session_id: Option<&str>) -> Option<&mut NetworkHop> {
-        let req_id = params.get("requestId").and_then(Value::as_str)?;
-        let key = native_key(session_id, req_id);
-        let pub_id = self.by_native.get(&key)?.as_str();
+        let pub_id = self.by_native.get(&native_key(session_id, str_at(params, "requestId")?))?.as_str();
         self.requests.iter_mut().rev().find(|h| h.id.as_ref() == pub_id)
     }
 
     fn push_console(&mut self, level: &'static str, raw_text: &str, timestamp_ms: f64, source: Option<(String, u64, u64)>) {
         let text = truncate_chars(raw_text, 2_000);
         let text_truncated = text.len() < raw_text.len();
-        let entry = ConsoleEntry {
-            id: self.next_id(),
-            timestamp_ms,
-            level,
-            text,
-            text_truncated,
-            source,
-        };
+        let entry = ConsoleEntry { id: self.next_id(), timestamp_ms, level, text, text_truncated, source };
         self.message_bytes = self.message_bytes.saturating_add(entry.approx_bytes());
         self.messages.push_back(entry);
         self.dropped_messages += evict_ring(&mut self.messages, &mut self.message_bytes, 1, MAX_RETAINED_MESSAGES, MAX_MESSAGE_BYTES, |old| old.approx_bytes());
@@ -480,9 +407,7 @@ impl TabDiagnostics {
     }
 
     pub fn query_network_list(&self, url_contains: Option<&str>, resource_type: Option<&str>, limit: Option<usize>) -> Value {
-        let matching: Vec<&NetworkHop> = self
-            .requests
-            .iter()
+        let matching: Vec<&NetworkHop> = self.requests.iter()
             .filter(|h| !h.is_extension() && url_contains.is_none_or(|sub| h.url.contains(sub)) && resource_type.is_none_or(|rt| h.resource_type.as_str() == rt))
             .collect();
         paged_json("requests", &matching, limit, self.dropped_requests, NetworkHop::summary_json)
@@ -493,15 +418,9 @@ impl TabDiagnostics {
     }
 
     pub fn format_network_get(
-        hop: &NetworkHop,
-        include_body: bool,
-        include_response_body: bool,
-        max_body_chars: usize,
-        fetched_response: Option<Result<String, &'static str>>,
+        hop: &NetworkHop, include_body: bool, include_response_body: bool, max_body_chars: usize, fetched_response: Option<Result<String, &'static str>>,
     ) -> Value {
-        let headers_json = |h: &HeaderSlice| -> Vec<Value> {
-            h.iter().map(|(k, v)| json!({ "name": &**k, "value": &**v })).collect()
-        };
+        let headers_json = |h: &HeaderSlice| -> Vec<Value> { h.iter().map(|(k, v)| json!({ "name": &**k, "value": &**v })).collect() };
         let unavail = |reason: &str| json!({ "state": "unavailable", "reason": reason });
         let text_body = |data: &str, pre_trunc: bool| {
             let text = truncate_chars(data, max_body_chars);
@@ -546,9 +465,11 @@ impl TabDiagnostics {
 }
 
 #[inline]
-fn parse_status_code(v: Option<&Value>) -> Option<u16> {
-    v.and_then(Value::as_u64).and_then(|n| u16::try_from(n).ok())
-}
+fn parse_status_code(v: Option<&Value>) -> Option<u16> { v.and_then(Value::as_u64).and_then(|n| u16::try_from(n).ok()) }
+
+fn str_at<'a>(v: &'a Value, key: &str) -> Option<&'a str> { v.get(key).and_then(Value::as_str) }
+
+fn f64_at(v: &Value, key: &str) -> Option<f64> { v.get(key).and_then(Value::as_f64) }
 
 /// Redacts sensitive headers (`cookie`, `set-cookie`, `authorization`, `proxy-authorization`) to
 /// `"<redacted>"`, lowercasing names and enforcing size bounds (`diagnostics-machine.ts:496-522`).
@@ -565,35 +486,25 @@ pub fn redact_headers(raw: Option<&Value>) -> (HeaderSlice, bool) {
         let remaining = MAX_HEADERS_TOTAL.saturating_sub(total + name.len());
         if remaining == 0 { truncated = true; break; }
         let value_cap = MAX_HEADER_VALUE.min(remaining);
-        let (val_bound, val_truncated) = if REDACTED_HEADERS.contains(&name.as_str()) {
-            let bound = truncate_chars("<redacted>", value_cap);
-            let tr = bound.len() < "<redacted>".len();
-            (bound, tr)
+        // `(bounded value, source length)`: a bound shorter than its source was truncated.
+        let (val_bound, src_len) = if REDACTED_HEADERS.contains(&name.as_str()) {
+            (truncate_chars("<redacted>", value_cap), "<redacted>".len())
         } else if let Value::String(s) = v {
-            let bound = truncate_chars(s, value_cap);
-            let tr = bound.len() < s.len();
-            (bound, tr)
+            (truncate_chars(s, value_cap), s.len())
         } else {
             let raw_s = v.to_string();
             let raw_len = raw_s.len();
-            let bound = if raw_len <= value_cap { raw_s } else { truncate_chars(&raw_s, value_cap) };
-            let tr = bound.len() < raw_len;
-            (bound, tr)
+            (if raw_len <= value_cap { raw_s } else { truncate_chars(&raw_s, value_cap) }, raw_len)
         };
-        truncated |= val_truncated || name.len() < k.len();
+        truncated |= val_bound.len() < src_len || name.len() < k.len();
         total += name.len() + val_bound.len();
         out.push((name.into_boxed_str(), val_bound.into_boxed_str()));
     }
-    // Stable sort + keep-last matches BTreeMap::insert overwrite order on case-folded duplicates.
+    // Reverse + stable sort + keep-first keeps the last of case-folded duplicates, matching
+    // BTreeMap::insert overwrite order.
+    out.reverse();
     out.sort_by(|a, b| a.0.cmp(&b.0));
-    if out.len() >= 2 {
-        let mut w = 0usize;
-        for r in 1..out.len() {
-            if out[w].0 == out[r].0 { out.swap(w, r); }
-            else { w += 1; if w != r { out.swap(w, r); } }
-        }
-        out.truncate(w + 1);
-    }
+    out.dedup_by(|a, b| a.0 == b.0);
     (out.into_boxed_slice(), truncated)
 }
 
@@ -610,7 +521,7 @@ fn merge_headers(dst: &mut HeaderSlice, extra: HeaderSlice) -> bool {
             (Some(x), Some(y)) => match x.0.cmp(&y.0) {
                 Ordering::Less => a.next(),
                 Ordering::Greater => b.next(),
-                Ordering::Equal => { let _ = b.next(); a.next() }
+                Ordering::Equal => { b.next(); a.next() }
             },
             (Some(_), None) => a.next(),
             (None, Some(_)) => b.next(),
@@ -633,9 +544,8 @@ fn merge_headers(dst: &mut HeaderSlice, extra: HeaderSlice) -> bool {
 fn stack_is_extension(stack: Option<&Value>) -> bool {
     let mut cur = stack;
     while let Some(s) = cur {
-        if s.get("callFrames").and_then(Value::as_array).is_some_and(|frames| {
-            frames.iter().any(|f| f.get("url").and_then(Value::as_str).is_some_and(extension_origin))
-        }) { return true; }
+        let frames = s.get("callFrames").and_then(Value::as_array).map_or(&[][..], Vec::as_slice);
+        if frames.iter().any(|f| str_at(f, "url").is_some_and(extension_origin)) { return true; }
         cur = s.get("parent");
     }
     false
@@ -645,43 +555,36 @@ fn stack_is_extension(stack: Option<&Value>) -> bool {
 fn elapsed_ms(started: f64, ts: f64) -> f64 { ((ts - started) * 1000.0).max(0.0) }
 
 #[inline]
-fn starts_with_ascii_icase(s: &str, prefix: &str) -> bool {
-    s.as_bytes().get(..prefix.len()).is_some_and(|head| head.eq_ignore_ascii_case(prefix.as_bytes()))
-}
+fn starts_with_ascii_icase(s: &str, prefix: &str) -> bool { s.as_bytes().get(..prefix.len()).is_some_and(|head| head.eq_ignore_ascii_case(prefix.as_bytes())) }
 
 #[inline]
 fn contains_ascii_icase(haystack: &str, needle: &str) -> bool {
-    if needle.is_empty() { return true; }
-    haystack.as_bytes().windows(needle.len()).any(|w| w.eq_ignore_ascii_case(needle.as_bytes()))
+    needle.is_empty() || haystack.as_bytes().windows(needle.len()).any(|w| w.eq_ignore_ascii_case(needle.as_bytes()))
 }
 
 fn format_console_args(args: &[Value]) -> String {
     let mut out = String::new();
-    for (i, arg) in args.iter().enumerate() {
+    for (i, a) in args.iter().enumerate() {
         if i > 0 { out.push(' '); }
-        append_console_arg(&mut out, arg);
+        if str_at(a, "type") == Some("string") {
+            out.push_str(str_at(a, "value").unwrap_or(""));
+        } else if let Some(v) = a.get("value") {
+            write!(out, "{v}").ok();
+        } else {
+            out.push_str(a.get("description").or_else(|| a.get("unserializableValue")).or_else(|| a.get("type")).and_then(Value::as_str).unwrap_or(""));
+        }
     }
     out
 }
 
-fn append_console_arg(out: &mut String, a: &Value) {
-    if a.get("type").and_then(Value::as_str) == Some("string") {
-        out.push_str(a.get("value").and_then(Value::as_str).unwrap_or(""));
-    } else if let Some(v) = a.get("value") {
-        let _ = write!(out, "{v}");
-    } else {
-        out.push_str(a.get("description").or_else(|| a.get("unserializableValue")).or_else(|| a.get("type")).and_then(Value::as_str).unwrap_or(""));
-    }
-}
-
 fn entry_is_extension(v: &Value) -> bool {
-    v.get("url").and_then(Value::as_str).is_some_and(extension_origin) || stack_is_extension(v.get("stackTrace"))
+    str_at(v, "url").is_some_and(extension_origin) || stack_is_extension(v.get("stackTrace"))
 }
 
 fn native_key(session_id: Option<&str>, req_id: &str) -> String { format!("{}:{req_id}", session_id.unwrap_or("")) }
 
 fn frame_source(v: &Value, read_col: bool) -> Option<(String, u64, u64)> {
-    let url = v.get("url").and_then(Value::as_str).filter(|u| !u.is_empty())?;
+    let url = str_at(v, "url").filter(|u| !u.is_empty())?;
     let line = v.get("lineNumber").and_then(Value::as_u64).unwrap_or(0) + 1;
     let col = if read_col { v.get("columnNumber").and_then(Value::as_u64).unwrap_or(0) + 1 } else { 1 };
     Some((truncate_chars(url, MAX_TEXT), line, col))
@@ -707,51 +610,41 @@ fn level_rank(level: &str) -> u8 { match level { "debug" => 0, "info" => 1, "war
 struct ByteCounter(usize);
 
 impl std::io::Write for ByteCounter {
-    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
-        self.0 += buf.len();
-        Ok(buf.len())
-    }
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> { self.0 += buf.len(); Ok(buf.len()) }
     fn flush(&mut self) -> std::io::Result<()> { Ok(()) }
 }
 
 fn json_encoded_len(v: &Value) -> usize {
     let mut counter = ByteCounter(0);
-    let _ = serde_json::to_writer(&mut counter, v);
+    serde_json::to_writer(&mut counter, v).ok();
     counter.0
 }
 
+/// The newest `limit` (default 100) items as JSON, oldest first, bounded to `MAX_TEXT` encoded bytes.
 fn paged_json<T>(key: &str, matching: &[&T], limit: Option<usize>, dropped: u64, to_json: impl Fn(&T) -> Value) -> Value {
-    let (items, truncated) = bounded_tail(matching, limit.unwrap_or(100), to_json);
-    json!({ key: items, "truncated": truncated, "dropped": dropped })
-}
-
-fn bounded_tail<T>(items: &[&T], limit: usize, to_json: impl Fn(&T) -> Value) -> (Vec<Value>, bool) {
-    let start = items.len().saturating_sub(limit);
-    let (mut selected, mut size) = (Vec::with_capacity(items.len() - start), 0usize);
-    for item in items[start..].iter().rev() {
+    let start = matching.len().saturating_sub(limit.unwrap_or(100));
+    let (mut items, mut size) = (Vec::with_capacity(matching.len() - start), 0usize);
+    for item in matching[start..].iter().rev() {
         let val = to_json(item);
         let len = json_encoded_len(&val);
         if size + len > MAX_TEXT { break; }
         size += len;
-        selected.push(val);
+        items.push(val);
     }
-    selected.reverse();
-    let truncated = selected.len() < items.len();
-    (selected, truncated)
+    items.reverse();
+    let truncated = items.len() < matching.len();
+    json!({ key: items, "truncated": truncated, "dropped": dropped })
 }
 
-fn shrink_deque<T>(d: &mut VecDeque<T>) {
-    if d.capacity() > 64 && d.len().saturating_mul(4) < d.capacity() { d.shrink_to(d.len().saturating_mul(2)); }
-}
+/// Whether a collection holding `len` of `cap` slots should give back excess capacity.
+fn shrink_due(len: usize, cap: usize) -> bool { cap > 64 && len.saturating_mul(4) < cap }
 
-fn shrink_map<K: Eq + Hash, V>(m: &mut HashMap<K, V>) {
-    if m.capacity() > 64 && m.len().saturating_mul(4) < m.capacity() { m.shrink_to(m.len().saturating_mul(2)); }
-}
+fn shrink_deque<T>(d: &mut VecDeque<T>) { if shrink_due(d.len(), d.capacity()) { d.shrink_to(d.len().saturating_mul(2)); } }
+
+fn shrink_map<K: Eq + Hash, V>(m: &mut HashMap<K, V>) { if shrink_due(m.len(), m.capacity()) { m.shrink_to(m.len().saturating_mul(2)); } }
 
 fn headers_approx_bytes(headers: &HeaderSlice) -> usize {
-    if headers.is_empty() { return 0; }
-    headers.len() * size_of::<(Box<str>, Box<str>)>()
-        + headers.iter().map(|(k, v)| k.len() + v.len()).sum::<usize>()
+    headers.len() * size_of::<(Box<str>, Box<str>)>() + headers.iter().map(|(k, v)| k.len() + v.len()).sum::<usize>()
 }
 
 fn approx_json_bytes(root: &Value, cap: usize) -> usize {
@@ -787,5 +680,5 @@ fn merge_redacted_headers(dst: &mut HeaderSlice, flags: &mut u8, raw: Option<&Va
 fn apply_response_meta(hop: &mut NetworkHop, resp: &Value) {
     merge_redacted_headers(&mut hop.response_headers, &mut hop.flags, resp.get("headers"));
     if hop.status_code.is_none() { hop.status_code = parse_status_code(resp.get("status")); }
-    hop.mime_type = truncate_chars(resp.get("mimeType").and_then(Value::as_str).unwrap_or(""), MAX_MIME_LEN).into_boxed_str();
+    hop.mime_type = truncate_chars(str_at(resp, "mimeType").unwrap_or(""), MAX_MIME_LEN).into_boxed_str();
 }

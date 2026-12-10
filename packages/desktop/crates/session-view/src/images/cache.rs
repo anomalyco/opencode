@@ -77,31 +77,20 @@ enum MediaIdle {
 }
 
 #[cfg(not(target_arch = "wasm32"))]
-enum MediaIdleEvent {
-    Worked,
-    Empty { now: rune::time::Instant, timed_out: bool },
-}
+enum MediaIdleEvent { Worked, Empty { now: rune::time::Instant, timed_out: bool } }
 
 #[cfg(not(target_arch = "wasm32"))]
-enum MediaIdleStep {
-    Wait(Duration),
-    CollectIdle,
-    Exit,
-}
+enum MediaIdleStep { Wait(Duration), CollectIdle, Exit }
 
 #[cfg(not(target_arch = "wasm32"))]
 fn step_media_idle(state: &mut MediaIdle, event: MediaIdleEvent) -> MediaIdleStep {
     match (*state, event) {
-        (
-            MediaIdle::Clean { last, .. } | MediaIdle::Dirty { last } | MediaIdle::Cooling { last, .. },
-            MediaIdleEvent::Worked,
-        ) => {
+        (MediaIdle::Clean { last, .. } | MediaIdle::Dirty { last } | MediaIdle::Cooling { last, .. }, MediaIdleEvent::Worked) => {
             *state = MediaIdle::Dirty { last };
             MediaIdleStep::Wait(Duration::ZERO)
         }
         (MediaIdle::Dirty { last }, MediaIdleEvent::Empty { now, .. }) => {
-            let exit_at = now + IDLE_EXIT_DELAY;
-            let quiet = now + IDLE_COLLECT_DELAY;
+            let (exit_at, quiet) = (now + IDLE_EXIT_DELAY, now + IDLE_COLLECT_DELAY);
             let collect_at = last.map_or(quiet, |prev| (prev + IDLE_COLLECT_MIN_GAP).max(quiet));
             if collect_at < exit_at {
                 *state = MediaIdle::Cooling { last, collect_at, exit_at };
@@ -112,22 +101,20 @@ fn step_media_idle(state: &mut MediaIdle, event: MediaIdleEvent) -> MediaIdleSte
             }
         }
         (MediaIdle::Cooling { collect_at, exit_at, .. }, MediaIdleEvent::Empty { now, timed_out }) => {
-            match (!timed_out).then(|| collect_at.checked_duration_since(now)).flatten().filter(|r| !r.is_zero()) {
-                Some(rem) => MediaIdleStep::Wait(rem),
-                None => {
-                    *state = MediaIdle::Clean { last: Some(now), exit_at };
-                    MediaIdleStep::CollectIdle
-                }
-            }
+            if let Some(rem) = remaining(collect_at, now, timed_out) { return MediaIdleStep::Wait(rem); }
+            *state = MediaIdle::Clean { last: Some(now), exit_at };
+            MediaIdleStep::CollectIdle
         }
-        (MediaIdle::Clean { exit_at, .. }, MediaIdleEvent::Empty { now, timed_out }) => {
-            match (!timed_out).then(|| exit_at.checked_duration_since(now)).flatten().filter(|r| !r.is_zero()) {
-                Some(rem) => MediaIdleStep::Wait(rem),
-                None => MediaIdleStep::Exit,
-            }
-        }
+        (MediaIdle::Clean { exit_at, .. }, MediaIdleEvent::Empty { now, timed_out }) => remaining(exit_at, now, timed_out).map_or(MediaIdleStep::Exit, MediaIdleStep::Wait),
     }
 }
+
+/// Time left until `at`, or `None` once the last wait timed out or `at` has passed.
+#[cfg(not(target_arch = "wasm32"))]
+fn remaining(at: rune::time::Instant, now: rune::time::Instant, timed_out: bool) -> Option<Duration> {
+    (!timed_out).then(|| at.checked_duration_since(now)).flatten().filter(|r| !r.is_zero())
+}
+
 /// Decoded animation byte threshold above which native animated GIF/WebP/APNG images stream frames
 /// on demand (frame 0 + up to 2 resident frames) instead of eagerly decoding every frame up to
 /// Rune's 256 MiB cap. Small animations (`<= 4 MiB`) stay eagerly decoded for smooth playback.
@@ -137,11 +124,9 @@ pub(crate) const STREAM_ANIMATIONS_OVER_BYTES: u64 = 4 << 20;
 /// Per-load decode limits for `session-view` animated images: native streams over 4 MiB; `wasm32`
 /// has no streaming decoder so `u64::MAX` (clamped to 256 MiB) keeps scaled web animations playing.
 #[cfg(not(target_arch = "wasm32"))]
-pub(crate) const ANIM_STREAM_LIMITS: ImageLimits =
-    ImageLimits::new().with_stream_animations_over(STREAM_ANIMATIONS_OVER_BYTES);
+pub(crate) const ANIM_STREAM_LIMITS: ImageLimits = ImageLimits::new().with_stream_animations_over(STREAM_ANIMATIONS_OVER_BYTES);
 #[cfg(target_arch = "wasm32")]
-pub(crate) const ANIM_STREAM_LIMITS: ImageLimits =
-    ImageLimits::new().with_stream_animations_over(u64::MAX);
+pub(crate) const ANIM_STREAM_LIMITS: ImageLimits = ImageLimits::new().with_stream_animations_over(u64::MAX);
 
 /// Maximum pixel count (width × height) for inline timeline animations kept animated via
 /// `load_scaled_with_limits`. Above this (e.g. a 4K animated WebP), thumbnails decode frame 0
@@ -149,9 +134,7 @@ pub(crate) const ANIM_STREAM_LIMITS: ImageLimits =
 const MAX_INLINE_ANIM_PIXELS: u64 = 2_000_000;
 
 /// Current display scale factor for thumbnail sizing, clamped to a safe range.
-pub(crate) fn display_scale() -> f32 {
-    crate::scroller::device_scale().clamp(1.0, 4.0)
-}
+pub(crate) fn display_scale() -> f32 { crate::scroller::device_scale().clamp(1.0, 4.0) }
 
 /// Target device pixel side matching `rune_image::ImageCache::load_scaled`.
 pub(crate) fn target_px(size_pt: f32, scale: f32) -> u32 {
@@ -210,9 +193,7 @@ pub(crate) fn self_byte_refs(image: &Image) -> usize {
 /// `ref_bytes` / `md_bytes`). Falls back to `fallback` while decode is still pending.
 pub(crate) fn live_weight(image: &Image, encoded_bytes: usize, fallback: usize) -> usize {
     let decoded = image.decoded_bytes();
-    if decoded == 0 {
-        return if image.is_ready() { 0 } else { fallback };
-    }
+    if decoded == 0 { return if image.is_ready() { 0 } else { fallback }; }
     if is_streamed_anim(image) { decoded.saturating_sub(encoded_bytes) } else { decoded }
 }
 
@@ -276,13 +257,9 @@ pub(crate) fn decode_thumb(cache: &ImageCache, bytes: Arc<[u8]>, mime: &str, siz
     let is_anim = !is_svg
         && is_animated_bytes(&bytes, mime)
         && size.is_some_and(|[w, h]| u64::from(w) * u64::from(h) <= MAX_INLINE_ANIM_PIXELS);
-    let image = if is_svg {
-        cache.load(bytes)
-    } else if is_anim {
-        cache.load_scaled_with_limits(bytes, max_pt, scale, ANIM_STREAM_LIMITS)
-    } else {
-        cache.load_scaled(bytes, max_pt, scale)
-    };
+    let image = if is_svg { cache.load(bytes) }
+        else if is_anim { cache.load_scaled_with_limits(bytes, max_pt, scale, ANIM_STREAM_LIMITS) }
+        else { cache.load_scaled(bytes, max_pt, scale) };
     (image, max_px, scaled_weight(size, max_px))
 }
 
@@ -318,10 +295,8 @@ impl RefSlot {
     }
 
     pub(crate) fn pixel_weight(&self) -> usize {
-        match self {
-            RefSlot::Held { .. } => 0,
-            RefSlot::Decoded { image, bytes, weight, .. } => live_weight(image, bytes.len(), *weight),
-        }
+        let RefSlot::Decoded { image, bytes, weight, .. } = self else { return 0 };
+        live_weight(image, bytes.len(), *weight)
     }
 
     pub(crate) fn demote(&mut self) -> Option<(usize, Image)> {
@@ -329,10 +304,8 @@ impl RefSlot {
         let freed = live_weight(image, bytes.len(), *weight);
         let sz = (*size).or_else(|| image.size());
         let held = RefSlot::Held { bytes: bytes.clone(), size: sz, last_used: *last_used, last_frame: *last_frame };
-        match std::mem::replace(self, held) {
-            RefSlot::Decoded { image, .. } => Some((freed, image)),
-            RefSlot::Held { .. } => None,
-        }
+        let RefSlot::Decoded { image, .. } = std::mem::replace(self, held) else { return None };
+        Some((freed, image))
     }
 }
 
@@ -403,9 +376,7 @@ pub struct Media {
 }
 
 impl Media {
-    fn lock_state(&self) -> std::sync::MutexGuard<'_, FxHashMap<String, Fetched>> {
-        self.state.lock().unwrap_or_else(|e| e.into_inner())
-    }
+    fn lock_state(&self) -> std::sync::MutexGuard<'_, FxHashMap<String, Fetched>> { self.state.lock().unwrap_or_else(|e| e.into_inner()) }
 
     pub(super) fn set_fetch(&mut self, fetch: Fetch) {
         let mut f = self.fetcher.borrow_mut();
@@ -418,14 +389,11 @@ impl Media {
     pub fn get(&self, hash: &str, waker: Option<&Waker>) -> Fetched {
         let mut state = self.lock_state();
         if let Some(f) = state.get(hash) { return f.clone(); }
-        let fetch = {
-            let f = self.fetcher.borrow();
-            match &*f {
-                FetcherState::Unset => { drop(state); return Fetched::Failed("no server".into()); }
-                FetcherState::Ready { fetch } => fetch.clone(),
-                #[cfg(not(target_arch = "wasm32"))]
-                FetcherState::Running { fetch, .. } => fetch.clone(),
-            }
+        let fetch = match &*self.fetcher.borrow() {
+            FetcherState::Unset => { drop(state); return Fetched::Failed("no server".into()); }
+            FetcherState::Ready { fetch } => fetch.clone(),
+            #[cfg(not(target_arch = "wasm32"))]
+            FetcherState::Running { fetch, .. } => fetch.clone(),
         };
         state.insert(hash.to_owned(), Fetched::Loading);
         drop(state);
@@ -472,7 +440,7 @@ impl Media {
     pub(super) fn prune_orphaned_ready(&self, refs: &FxHashMap<String, RefSlot>, pin: super::budget::Pin<'_>, garbage: &mut MediaGarbage) {
         let mut state = self.lock_state();
         garbage.fetched.extend(state.extract_if(|hash, v| matches!(v, Fetched::Ready(_)) && !pin.matches_ref(hash) && !refs.contains_key(hash)).map(|(_, v)| v));
-        let _ = cap_matching(&mut state, MAX_META_ENTRIES, |v| matches!(v, Fetched::Failed(_)));
+        cap_matching(&mut state, MAX_META_ENTRIES, |v| matches!(v, Fetched::Failed(_)));
         shrink_map(&mut state, 16);
     }
 }
@@ -484,20 +452,12 @@ struct MediaExitGuard<'a>(&'a FetchQueue);
 impl Drop for MediaExitGuard<'_> {
     fn drop(&mut self) {
         let mut st = self.0.0.lock().unwrap_or_else(|e| e.into_inner());
-        if matches!(*st, QueueState::Running(_)) {
-            *st = QueueState::Idle;
-        }
+        if matches!(*st, QueueState::Running(_)) { *st = QueueState::Idle; }
     }
 }
 
 #[cfg(not(target_arch = "wasm32"))]
-fn spawn_fetcher(
-    queue: Arc<FetchQueue>,
-    state: Arc<Mutex<FxHashMap<String, Fetched>>>,
-    landed: Arc<AtomicBool>,
-    fetch: Fetch,
-    wake: Waker,
-) -> bool {
+fn spawn_fetcher(queue: Arc<FetchQueue>, state: Arc<Mutex<FxHashMap<String, Fetched>>>, landed: Arc<AtomicBool>, fetch: Fetch, wake: Waker) -> bool {
     std::thread::Builder::new().name("opencode-media".into()).spawn(move || {
         let _exit_guard = MediaExitGuard(&queue);
         let mut idle = MediaIdle::Clean { last: None, exit_at: rune::time::now() + IDLE_EXIT_DELAY };
@@ -506,21 +466,13 @@ fn spawn_fetcher(
                 let mut st = queue.0.lock().unwrap_or_else(|e| e.into_inner());
                 let mut timed_out = false;
                 loop {
-                    let stack = match &mut *st {
-                        QueueState::Running(stack) => stack,
-                        QueueState::Idle | QueueState::Closed => return,
-                    };
+                    let QueueState::Running(stack) = &mut *st else { return };
                     if let Some(hash) = stack.pop() {
-                        if stack.is_empty() && stack.capacity() > 64 {
-                            stack.shrink_to(16);
-                        }
+                        if stack.is_empty() && stack.capacity() > 64 { stack.shrink_to(16); }
                         let _ = step_media_idle(&mut idle, MediaIdleEvent::Worked);
                         break hash;
                     }
-                    let step = step_media_idle(
-                        &mut idle,
-                        MediaIdleEvent::Empty { now: rune::time::now(), timed_out },
-                    );
+                    let step = step_media_idle(&mut idle, MediaIdleEvent::Empty { now: rune::time::now(), timed_out });
                     timed_out = false;
                     match step {
                         MediaIdleStep::CollectIdle => {
@@ -535,12 +487,7 @@ fn spawn_fetcher(
                             st = guard;
                             timed_out = wait.timed_out();
                         }
-                        MediaIdleStep::Exit => {
-                            *st = QueueState::Idle;
-                            drop(st);
-                            rune::task::idle();
-                            return;
-                        }
+                        MediaIdleStep::Exit => { *st = QueueState::Idle; drop(st); rune::task::idle(); return; }
                     }
                 }
             };
@@ -592,85 +539,57 @@ pub(crate) fn shrink_map<K: Eq + std::hash::Hash, V, S: BuildHasher>(map: &mut H
 /// internal clones shared with `refs` or demoted `Fetched::Ready` slots (which otherwise pinned
 /// promoted composer pastes in `images` forever).
 pub(crate) fn prune_orphan_inline(
-    images: &mut FxHashMap<(usize, usize), super::InlineEntry>,
-    refs: &FxHashMap<String, RefSlot>,
-    media_state: &Mutex<FxHashMap<String, Fetched>>,
-    garbage: &mut MediaGarbage,
+    images: &mut FxHashMap<(usize, usize), super::InlineEntry>, refs: &FxHashMap<String, RefSlot>,
+    media_state: &Mutex<FxHashMap<String, Fetched>>, garbage: &mut MediaGarbage,
 ) {
-    if images.is_empty() {
-        return;
-    }
-    let needs_ref_scan = !refs.is_empty()
-        && images.values().any(|e| {
-            let own = self_byte_refs(&e.prepared.image);
-            let c = Arc::strong_count(&e.prepared.bytes);
-            c > own && c <= own + 3
-        });
+    if images.is_empty() { return; }
+    let needs_ref_scan = !refs.is_empty() && images.values().any(|e| {
+        let (own, c) = (self_byte_refs(&e.prepared.image), Arc::strong_count(&e.prepared.bytes));
+        c > own && c <= own + 3
+    });
     if !needs_ref_scan {
-        garbage.inlines.extend(
-            images.extract_if(|_, e| Arc::strong_count(&e.prepared.bytes) <= self_byte_refs(&e.prepared.image)).map(|(_, e)| e),
-        );
+        garbage.inlines.extend(images.extract_if(|_, e| Arc::strong_count(&e.prepared.bytes) <= self_byte_refs(&e.prepared.image)).map(|(_, e)| e));
         return;
     }
     let state = media_state.lock().unwrap_or_else(|e| e.into_inner());
-    garbage.inlines.extend(
-        images
-            .extract_if(|_, e| {
-                let own = self_byte_refs(&e.prepared.image);
-                let count = Arc::strong_count(&e.prepared.bytes);
-                if count <= own { return true; }
-                let own_id = is_streamed_anim(&e.prepared.image).then(|| e.prepared.image.id());
-                let (mut in_refs, mut ref_streamed) = (0usize, 0usize);
-                for s in refs.values().filter(|s| Arc::ptr_eq(s.bytes(), &e.prepared.bytes)) {
-                    in_refs += 1;
-                    if let RefSlot::Decoded { image, .. } = s && is_streamed_anim(image) && own_id != Some(image.id()) {
-                        ref_streamed += 1;
-                    }
-                }
-                if in_refs == 0 { return false; }
-                let in_ready = state.values().filter(|v| matches!(v, Fetched::Ready(b) if Arc::ptr_eq(b, &e.prepared.bytes))).count();
-                count <= own + in_refs + ref_streamed + in_ready
-            })
-            .map(|(_, e)| e),
-    );
+    garbage.inlines.extend(images.extract_if(|_, e| {
+        let own = self_byte_refs(&e.prepared.image);
+        let count = Arc::strong_count(&e.prepared.bytes);
+        if count <= own { return true; }
+        let own_id = is_streamed_anim(&e.prepared.image).then(|| e.prepared.image.id());
+        let (mut in_refs, mut ref_streamed) = (0usize, 0usize);
+        for s in refs.values().filter(|s| Arc::ptr_eq(s.bytes(), &e.prepared.bytes)) {
+            in_refs += 1;
+            if let RefSlot::Decoded { image, .. } = s && is_streamed_anim(image) && own_id != Some(image.id()) { ref_streamed += 1; }
+        }
+        if in_refs == 0 { return false; }
+        let in_ready = state.values().filter(|v| matches!(v, Fetched::Ready(b) if Arc::ptr_eq(b, &e.prepared.bytes))).count();
+        count <= own + in_refs + ref_streamed + in_ready
+    }).map(|(_, e)| e));
 }
 
 /// Looks up an inline entry whose SHA-256 matches `hash`, removing it on transfer when no
 /// external `Attachment` still owns its bytes so `images` and `refs` do not pin each other.
 pub(crate) fn take_inline_copy(
-    images: &mut FxHashMap<(usize, usize), super::InlineEntry>,
-    shas: &mut FxHashMap<rune::ImageId, String>,
-    hash: &str,
+    images: &mut FxHashMap<(usize, usize), super::InlineEntry>, shas: &mut FxHashMap<rune::ImageId, String>, hash: &str,
 ) -> Option<super::PreparedImage> {
     use sha2::{Digest, Sha256};
     cap_map(shas);
     let key = images.iter().find_map(|(&k, e)| {
-        let digest = shas
-            .entry(e.prepared.image.id())
-            .or_insert_with(|| format!("{:x}", Sha256::digest(&e.prepared.bytes)));
+        let digest = shas.entry(e.prepared.image.id()).or_insert_with(|| format!("{:x}", Sha256::digest(&e.prepared.bytes)));
         (digest == hash).then_some(k)
     })?;
-    match images.entry(key) {
-        Entry::Occupied(occ) => {
-            if Arc::strong_count(&occ.get().prepared.bytes) <= self_byte_refs(&occ.get().prepared.image) {
-                let e = occ.remove();
-                shas.remove(&e.prepared.image.id());
-                Some(e.prepared)
-            } else {
-                Some(occ.get().prepared.clone())
-            }
-        }
-        Entry::Vacant(_) => None,
-    }
+    let Entry::Occupied(occ) = images.entry(key) else { return None };
+    if Arc::strong_count(&occ.get().prepared.bytes) > self_byte_refs(&occ.get().prepared.image) { return Some(occ.get().prepared.clone()); }
+    let e = occ.remove();
+    shas.remove(&e.prepared.image.id());
+    Some(e.prepared)
 }
 
 /// Shrinks `MediaStore`'s auxiliary hash tables back toward `floor`.
 pub(crate) fn shrink_store_tables(
-    images: &mut FxHashMap<(usize, usize), super::InlineEntry>,
-    refs: &mut FxHashMap<String, RefSlot>,
-    ref_sizes: &mut FxHashMap<String, [u32; 2]>,
-    shas: &mut FxHashMap<rune::ImageId, String>,
-    floor: usize,
+    images: &mut FxHashMap<(usize, usize), super::InlineEntry>, refs: &mut FxHashMap<String, RefSlot>,
+    ref_sizes: &mut FxHashMap<String, [u32; 2]>, shas: &mut FxHashMap<rune::ImageId, String>, floor: usize,
 ) {
     shrink_map(images, floor);
     shrink_map(refs, floor);
@@ -678,15 +597,13 @@ pub(crate) fn shrink_store_tables(
     shrink_map(shas, floor);
 }
 
-/// Thumbnail target logical size for a slice of attachments (320 pt for a lone image tile,
-/// matching `thumbnail_size`; 480 pt for multi-image bento grids).
 fn shown_in_slice(files: &[opencode_kit::model::Attachment]) -> usize {
     files.iter().filter(|f| super::shows(std::slice::from_ref(f))).count()
 }
 
-pub(crate) fn slice_max_pt(files: &[opencode_kit::model::Attachment]) -> f32 {
-    if shown_in_slice(files) == 1 { SINGLE_THUMB_MAX_PT } else { THUMB_MAX_PT }
-}
+/// Thumbnail target logical size for a slice of attachments (320 pt for a lone image tile,
+/// matching `thumbnail_size`; 480 pt for multi-image bento grids).
+pub(crate) fn slice_max_pt(files: &[opencode_kit::model::Attachment]) -> f32 { if shown_in_slice(files) == 1 { SINGLE_THUMB_MAX_PT } else { THUMB_MAX_PT } }
 
 /// Thumbnail target logical size across an assistant message's tool parts (320 pt only when the
 /// whole message holds 1 shown image, since sibling tool calls merge into one bento gallery).
@@ -716,8 +633,7 @@ pub(crate) fn evict_pixels(
     images: &mut FxHashMap<(usize, usize), super::InlineEntry>, refs: &mut FxHashMap<String, RefSlot>,
     budget: usize, pin: super::budget::Pin<'_>, cur_frame: Option<u64>, garbage: &mut MediaGarbage,
 ) -> Vec<(String, Arc<[u8]>)> {
-    let mut total = pixel_bytes(images, refs);
-    let mut demoted = Vec::new();
+    let (mut total, mut demoted) = (pixel_bytes(images, refs), Vec::new());
     while total > budget {
         let oldest_inline = images.iter()
             .filter(|(k, e)| !pin.matches_inline(**k) && !is_recent_frame(e.last_frame, cur_frame))
@@ -753,8 +669,7 @@ pub(crate) fn evict_ref_bytes(
     refs: &mut FxHashMap<String, RefSlot>, budget: usize, pin: super::budget::Pin<'_>,
     cur_frame: Option<u64>, garbage: &mut MediaGarbage,
 ) -> Vec<String> {
-    let mut total = ref_bytes(refs);
-    let mut dropped = Vec::new();
+    let (mut total, mut dropped) = (ref_bytes(refs), Vec::new());
     evict_lru_while(
         refs, &mut total, budget,
         |k, s| (!pin.matches_ref(k.as_str()) && !is_recent_frame(s.last_frame(), cur_frame)).then(|| (s.pixel_weight() > 0, s.last_used())),
