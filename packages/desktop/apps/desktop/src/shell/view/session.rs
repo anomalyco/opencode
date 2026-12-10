@@ -92,6 +92,272 @@ pub(super) fn session_chrome_stamp(s: &App, id: &str) -> u64 {
     h.finish()
 }
 
+/// Narrow stamp of descendant subagent `SessionInfo` fields read by `AgentRowsHost::session_info`
+/// and subagent rows (`title`, `agent`, `revert`, `outcome_str`, `busy`, `idle`, `created`,
+/// `updated`) for `shown`. Caches descendant indices per `(sessions_cell_id, lineage, shown)` so
+/// sessions without subagents return `0` in O(1) and unrelated background session metadata ticks
+/// never rebuild `timeline-area` or `timeline-fade`.
+fn subagent_children_stamp(s: &App, shown: &str, lineage: (u64, u64)) -> u64 {
+    use std::hash::{Hash, Hasher};
+    struct CacheEntry {
+        lineage: (u64, u64),
+        shown: String,
+        indices: Vec<usize>,
+    }
+    const CAP: usize = 4;
+    thread_local! {
+        static CACHE: std::cell::RefCell<Vec<CacheEntry>> = const { std::cell::RefCell::new(Vec::new()) };
+    }
+    let sessions = rune::Tracked::untracked(&s.sessions);
+    CACHE.with_borrow_mut(|entries| {
+        let pos = entries.iter().position(|e| e.shown == shown && e.lineage.0 == lineage.0);
+        let idx = match pos {
+            Some(i) if entries[i].lineage == lineage => i,
+            existing => {
+                let mut indices = Vec::new();
+                for (i, info) in sessions.iter().enumerate() {
+                    if info.parent.is_some()
+                        && info.id.as_str() != shown
+                        && (info.parent.as_deref() == Some(shown) || s.descends(&info.id, shown))
+                    {
+                        indices.push(i);
+                    }
+                }
+                indices.shrink_to_fit();
+                if let Some(i) = existing {
+                    entries[i].lineage = lineage;
+                    entries[i].indices = indices;
+                    i
+                } else {
+                    if entries.len() >= CAP {
+                        entries.remove(0);
+                    }
+                    entries.push(CacheEntry { lineage, shown: shown.to_owned(), indices });
+                    entries.len() - 1
+                }
+            }
+        };
+        let kids = &entries[idx].indices;
+        if kids.is_empty() {
+            return 0;
+        }
+        let mut h = std::hash::DefaultHasher::new();
+        kids.len().hash(&mut h);
+        for &i in kids {
+            if let Some(info) = sessions.get(i) {
+                (
+                    info.id.as_str(),
+                    &*info.title,
+                    info.agent.as_str(),
+                    info.revert(),
+                    info.outcome_str(),
+                    info.busy,
+                    info.idle,
+                    info.created,
+                    info.updated,
+                )
+                    .hash(&mut h);
+            }
+        }
+        h.finish()
+    })
+}
+
+/// Narrow stamp of non-descendant sessions referenced directly by `shown`'s transcript or pending
+/// inbox items (`@session:ses_…` mentions, inline `ses_…` chips, fork-copied subagent tool call
+/// `subagent_session()` IDs, and finished-notice child IDs). Incrementally scans only changed
+/// messages via `transcript_changed_from` and returns `0` in O(1) when no cross-session links
+/// exist; caps tracked IDs at 64 and falls back to `sessions_structural_version(s)` on overflow.
+fn transcript_refs_stamp(s: &App, shown: &str) -> u64 {
+    use std::hash::{Hash, Hasher};
+    use opencode_kit::model::{Message, NoticeKind, Part};
+    struct RefCacheEntry {
+        t_cell_id: u64,
+        shown: String,
+        own_ver: u64,
+        msg_len: usize,
+        overflow: bool,
+        ids: Vec<String>,
+    }
+    const CAP: usize = 4;
+    const MAX_IDS: usize = 64;
+    thread_local! {
+        static REF_CACHE: std::cell::RefCell<Vec<RefCacheEntry>> = const { std::cell::RefCell::new(Vec::new()) };
+    }
+    fn push_id(ids: &mut Vec<String>, overflow: &mut bool, shown: &str, sid: &str) {
+        if *overflow || sid.is_empty() || sid == shown || ids.iter().any(|x| x == sid) {
+            return;
+        }
+        if ids.len() >= MAX_IDS {
+            *overflow = true;
+            ids.clear();
+            ids.shrink_to_fit();
+        } else {
+            ids.push(sid.to_owned());
+        }
+    }
+    fn scan_text(ids: &mut Vec<String>, overflow: &mut bool, shown: &str, text: &str) {
+        if *overflow || !text.contains("ses_") {
+            return;
+        }
+        for (_, sid) in opencode_kit::mention::session_tokens(text) {
+            push_id(ids, overflow, shown, sid);
+        }
+        for (_, sid) in opencode_kit::mention::find_session_ids(text) {
+            push_id(ids, overflow, shown, sid);
+        }
+    }
+    fn hash_ref(s: &App, sid: &str, h: &mut std::hash::DefaultHasher) {
+        sid.hash(h);
+        if let Some(i) = s.session_untracked(sid) {
+            (
+                true,
+                &*i.title,
+                i.agent.as_str(),
+                i.revert(),
+                i.archived,
+                i.outcome_str(),
+                (i.busy, i.idle, i.created, i.updated, i.directory.as_str(), i.project.as_str()),
+            )
+                .hash(h);
+        } else {
+            false.hash(h);
+        }
+    }
+    let t_cell_id = rune::Tracked::id(&s.transcripts);
+    let own_ver = s.own_transcript_version(shown);
+    let transcript = rune::Tracked::untracked(&s.transcripts).get(shown);
+    let inbox = rune::Tracked::untracked(&s.inboxes).get(shown);
+    let mut inbox_ids: Vec<&str> = Vec::new();
+    if let Some(ib) = inbox {
+        for item in &ib.items {
+            if item.text.contains("ses_") {
+                for (_, sid) in opencode_kit::mention::session_tokens(&item.text) {
+                    if sid != shown && !inbox_ids.contains(&sid) {
+                        inbox_ids.push(sid);
+                    }
+                }
+                for (_, sid) in opencode_kit::mention::find_session_ids(&item.text) {
+                    if sid != shown && !inbox_ids.contains(&sid) {
+                        inbox_ids.push(sid);
+                    }
+                }
+            }
+        }
+        for notice in ib.waiting_notices() {
+            if let NoticeKind::Finished(f) = &notice.kind
+                && let Some(cid) = f.child.as_deref()
+                && cid != shown
+                && !inbox_ids.contains(&cid)
+            {
+                inbox_ids.push(cid);
+            }
+        }
+    }
+    REF_CACHE.with_borrow_mut(|entries| {
+        let (overflow, ids_ref): (bool, &[String]) = if let Some(t) = transcript {
+            let pos = entries.iter().position(|e| e.shown == shown && e.t_cell_id == t_cell_id);
+            let idx = match pos {
+                Some(i) if entries[i].own_ver == own_ver && entries[i].msg_len == t.messages.len() => i,
+                existing => {
+                    let from = existing
+                        .filter(|&i| t.messages.len() >= entries[i].msg_len)
+                        .and_then(|i| s.transcript_changed_from(shown, entries[i].own_ver))
+                        .unwrap_or(0);
+                    let idx = match existing {
+                        Some(i) => {
+                            if from == 0 {
+                                entries[i].ids.clear();
+                                entries[i].overflow = false;
+                            }
+                            i
+                        }
+                        None => {
+                            if entries.len() >= CAP {
+                                entries.remove(0);
+                            }
+                            entries.push(RefCacheEntry {
+                                t_cell_id,
+                                shown: shown.to_owned(),
+                                own_ver: 0,
+                                msg_len: 0,
+                                overflow: false,
+                                ids: Vec::new(),
+                            });
+                            entries.len() - 1
+                        }
+                    };
+                    let entry = &mut entries[idx];
+                    for msg in &t.messages[from.min(t.messages.len())..] {
+                        if entry.overflow {
+                            break;
+                        }
+                        match msg {
+                            Message::User { text, .. } => scan_text(&mut entry.ids, &mut entry.overflow, shown, text),
+                            Message::Assistant(a) => {
+                                for part in &a.parts {
+                                    match part {
+                                        Part::Text { text } | Part::Reasoning { text, .. } => {
+                                            scan_text(&mut entry.ids, &mut entry.overflow, shown, text);
+                                        }
+                                        Part::Tool(tool) => {
+                                            if let Some(sid) = tool.payload.summary().subagent_session() {
+                                                push_id(&mut entry.ids, &mut entry.overflow, shown, sid);
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                            Message::Note { step, .. } => {
+                                for part in &step.parts {
+                                    if let Part::Tool(tool) = part
+                                        && let Some(sid) = tool.payload.summary().subagent_session()
+                                    {
+                                        push_id(&mut entry.ids, &mut entry.overflow, shown, sid);
+                                    }
+                                }
+                            }
+                            Message::Notice(n) => {
+                                if let NoticeKind::Finished(f) = &n.kind
+                                    && let Some(cid) = f.child.as_deref()
+                                {
+                                    push_id(&mut entry.ids, &mut entry.overflow, shown, cid);
+                                }
+                            }
+                            Message::Compaction(_) => {}
+                        }
+                    }
+                    entry.own_ver = own_ver;
+                    entry.msg_len = t.messages.len();
+                    idx
+                }
+            };
+            (entries[idx].overflow, entries[idx].ids.as_slice())
+        } else {
+            (false, &[])
+        };
+        if overflow {
+            let mut h = std::hash::DefaultHasher::new();
+            (true, crate::session_cost::sessions_structural_version(s)).hash(&mut h);
+            return h.finish();
+        }
+        if ids_ref.is_empty() && inbox_ids.is_empty() {
+            return 0;
+        }
+        let mut h = std::hash::DefaultHasher::new();
+        false.hash(&mut h);
+        for sid in ids_ref {
+            hash_ref(s, sid, &mut h);
+        }
+        for sid in inbox_ids {
+            if !ids_ref.iter().any(|x| x == sid) {
+                hash_ref(s, sid, &mut h);
+            }
+        }
+        h.finish()
+    })
+}
+
 // ---------------------------------------------------------------------------------------------
 // Session
 
@@ -155,7 +421,9 @@ pub(super) fn session_body(s: &App, p: &Pal, id: &str, page_key: &'static str, m
     let capsule_seen = shells.capsule_seen(id);
     let capsule_stamp = shells.capsule_stamp();
     let session_chrome_id = session_chrome_stamp(s, id);
-    let sessions_struct = crate::session_cost::sessions_structural_version(s);
+    let sessions_lineage = crate::session_cost::sessions_lineage_version(s);
+    let children_stamp = displayed.map(|shown| (subagent_children_stamp(s, shown, sessions_lineage), transcript_refs_stamp(s, shown)));
+    let id_children_stamp = (displayed != Some(id)).then(|| subagent_children_stamp(s, id, sessions_lineage));
     let shown_stamp = displayed.map(|shown| s.shown_transcript_stamp(shown));
     let shown_extras = displayed.map(|shown| {
         (
@@ -210,7 +478,7 @@ pub(super) fn session_body(s: &App, p: &Pal, id: &str, page_key: &'static str, m
         (content_w.to_bits(), session_view::style::dock_w().to_bits(), device_scale),
         (hover_none, permanent_cpu, speech_listening, session_view::timeline::projection_wanted()),
         (session_surfaces_ver, session_tip_ver, composer_surfaces_ver, pill_tip_ver),
-        (s.own_transcript_version(id), shown_stamp, shown_extras, shells_follow_ver, capsule_seen, capsule_stamp, sessions_struct),
+        (s.own_transcript_version(id), shown_stamp, shown_extras, shells_follow_ver, capsule_seen, capsule_stamp, (sessions_lineage, children_stamp, id_children_stamp)),
         (session_chrome_id, crate::keymap::overrides::version(), s.narrow(), s.layout.narrow.sm()),
     );
     let composer_hash = composer_dock_hash(s, p, composer_surfaces_ver, pill_tip_ver, Some((id, session_chrome_id)));
@@ -247,7 +515,7 @@ pub(super) fn session_body(s: &App, p: &Pal, id: &str, page_key: &'static str, m
                             (has_pills, pill_lift_bits),
                             (loading, opening_err),
                             session_chrome_id,
-                            sessions_struct,
+                            (sessions_lineage, children_stamp),
                         ),
                     );
                     let lane = session_view::jump::lane(has_pills);

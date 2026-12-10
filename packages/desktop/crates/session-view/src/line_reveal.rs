@@ -109,6 +109,8 @@ const DRAIN: f64 = 0.09;
 const STALL_SNAP_SECS: f64 = 0.25;
 /// Quiet pause after which a held partial Markdown table row releases instead of stranding.
 const TABLE_HOLD_MAX_SECS: f64 = 0.18;
+/// Upper bound on boundary-aligned streaming wakes (strictly below the 100 ms `dt` clamp and `STALL_SNAP_SECS`).
+const MAX_BOUNDARY_WAIT: f64 = 0.08;
 
 /// Target drip cadence: 120 Hz on ProMotion displays, 60 Hz otherwise.
 fn drip_step(hz: Option<f64>) -> f64 {
@@ -219,6 +221,7 @@ impl Drip {
         };
         let dt = if was_behind { (now - self.last_tick).clamp(0.0, 0.1) } else { step_dt };
         self.last_tick = now;
+        let mut streaming_v_target = 0.0f64;
         let target = match self.phase {
             DripPhase::Streaming | DripPhase::HoldingTable { .. } => {
                 if self.cursor < len as f64 {
@@ -233,6 +236,7 @@ impl Drip {
                     } else {
                         (self.arr_rate * (backlog / c_des.max(8.0))).max(backlog / tau).max(18.0)
                     };
+                    streaming_v_target = v_target;
                     let smooth_tau = if v_target > self.rate { 0.065 } else { 0.140 };
                     let alpha = if dt > 0.0 { 1.0 - (-dt / smooth_tau).exp() } else { 0.0 };
                     self.rate += (v_target - self.rate) * alpha;
@@ -243,10 +247,15 @@ impl Drip {
                 self.cursor.floor() as usize
             }
             DripPhase::Draining { started_at, from } => {
-                let done = ((now - started_at) / DRAIN).clamp(0.0, 1.0);
-                let c = from as f64 + (len.saturating_sub(from) as f64) * done;
-                self.cursor = c.max(self.cursor).min(len as f64);
-                if done >= 1.0 { len } else { self.cursor.floor() as usize }
+                if now >= started_at + DRAIN {
+                    self.cursor = len as f64;
+                    len
+                } else {
+                    let done = ((now - started_at) / DRAIN).clamp(0.0, 1.0);
+                    let c = from as f64 + (len.saturating_sub(from) as f64) * done;
+                    self.cursor = c.max(self.cursor).min(len as f64);
+                    self.cursor.floor() as usize
+                }
             }
             DripPhase::SupersededFlush { .. } | DripPhase::Done => {
                 self.cursor = len as f64;
@@ -274,10 +283,23 @@ impl Drip {
             self.phase = if live { DripPhase::Streaming } else { DripPhase::Done };
         }
         let next_wake = match self.phase {
-            DripPhase::Streaming if self.cursor < len as f64 => Some(step_dt),
+            DripPhase::Streaming if self.cursor < len as f64 => {
+                let next_k = next_reveal_offset(text, target, self.shown, quiet_release);
+                let eff_rate = self.rate.max(streaming_v_target).max(18.0);
+                let dt_to_next = ((next_k as f64 - self.cursor).max(0.0) + 0.05) / eff_rate;
+                Some(dt_to_next.clamp(step_dt, MAX_BOUNDARY_WAIT.max(step_dt)))
+            }
             DripPhase::HoldingTable { release_at } => Some((release_at - now).max(0.001)),
-            DripPhase::Draining { started_at, .. } if self.shown < len => {
-                Some(step_dt.min((started_at + DRAIN - now).max(0.0)))
+            DripPhase::Draining { started_at, from } if self.shown < len => {
+                let rem = (started_at + DRAIN - now).max(0.0);
+                let next_k = next_reveal_offset(text, target, self.shown, true);
+                let dt_to_next = if next_k >= len || len <= from {
+                    rem
+                } else {
+                    let frac = (next_k.saturating_sub(from) as f64) / ((len - from) as f64);
+                    (started_at + frac * DRAIN - now).max(0.0)
+                };
+                Some(dt_to_next.max(step_dt).min(rem))
             }
             _ => None,
         };
@@ -669,6 +691,47 @@ pub fn poll_outcome<S: TimelineHost>(s: &mut S, now: f64, tx: &mut Tx) -> PollOu
     outcome
 }
 
+#[inline]
+fn is_word_sep(c: u8) -> bool {
+    matches!(c, b' ' | b'\n' | b'\t' | b'.' | b',' | b'!' | b'?' | b';' | b':' | b')' | b']')
+}
+
+/// Smallest byte offset in `(target + 1)..=text.len()` where `snap_stream_slice_with` advances
+/// past `shown`, allowing sub-word frames to sleep straight to the next revealable boundary.
+fn next_reveal_offset(text: &str, target: usize, shown: usize, allow_partial_table: bool) -> usize {
+    let len = text.len();
+    if target >= len { return len; }
+    let bytes = text.as_bytes();
+    let mut k = target + 1;
+    for _ in 0..4 {
+        while k < len && !text.is_char_boundary(k) { k += 1; }
+        if k >= len { return len; }
+        let mut sep = None;
+        let mut w = k;
+        for _ in 0..16 {
+            if w == 0 { break; }
+            if is_word_sep(bytes[w - 1]) { sep = Some(w); break; }
+            w -= 1;
+        }
+        let mut m = if let Some(j) = sep.filter(|&j| j < k) {
+            let cap = (j + 16).min(len);
+            let mut pos = k;
+            while pos < cap && !bytes[pos].is_ascii_whitespace() && !is_word_sep(bytes[pos - 1]) { pos += 1; }
+            while pos < len && !text.is_char_boundary(pos) { pos += 1; }
+            pos
+        } else { k };
+        if m >= len || snap_stream_slice_with(text, m, allow_partial_table) > shown { return m.min(len); }
+        if !allow_partial_table {
+            let ls = text[..m].rfind('\n').map_or(0, |i| i + 1);
+            if text[ls..m].trim_start().starts_with('|') {
+                m = text[m..].find('\n').map_or(len, |off| m + off);
+            }
+        }
+        k = m.saturating_add(1);
+    }
+    k.min(len)
+}
+
 /// Snaps `n` back to a clean word boundary and strips any dangling bare block marker (`1. `,
 /// `- `, `### `, ``` ``` ```, `| ---`) or incomplete table row so a new block never mounts
 /// half-empty. Inline delimiter closing (`**`, `` ` ``, `[label](url`) is handled by
@@ -680,9 +743,7 @@ fn snap_stream_slice_with(text: &str, n: usize, allow_partial_table: bool) -> us
     if n < text.len() && !bytes.get(n).is_some_and(u8::is_ascii_whitespace) {
         let mut w = n;
         for _ in 0..16 {
-            if w == 0 || matches!(bytes[w - 1], b' ' | b'\n' | b'\t' | b'.' | b',' | b'!' | b'?' | b';' | b':' | b')' | b']') {
-                break;
-            }
+            if w == 0 || is_word_sep(bytes[w - 1]) { break; }
             w -= 1;
         }
         if w > 0 && text.is_char_boundary(w) && (n - w) < 16 { n = w; }
@@ -691,9 +752,7 @@ fn snap_stream_slice_with(text: &str, n: usize, allow_partial_table: bool) -> us
     // until either the row completes or `TABLE_HOLD_MAX_SECS` elapses.
     if !allow_partial_table {
         let cur_ls = text[..n].rfind('\n').map_or(0, |i| i + 1);
-        if text[cur_ls..n].trim_start().starts_with('|') && (n - cur_ls) < 280 {
-            n = cur_ls.saturating_sub(1);
-        }
+        if text[cur_ls..n].trim_start().starts_with('|') && (n - cur_ls) < 280 { n = cur_ls.saturating_sub(1); }
     }
     loop {
         let trimmed = text[..n].trim_end_matches([' ', '\t']);

@@ -12,6 +12,49 @@ pub(super) mod touch;
 // ---------------------------------------------------------------------------------------------
 // Composer and status bar
 
+/// Narrow stamp for untracked `SessionInfo` reads performed by `DockHost` (`dock_parent`,
+/// `dock_session_label`, and `pending_for` family lineage) while permission/question requests
+/// are pending. Returns `0` immediately when no pending requests exist, replacing coarse
+/// `sessions_structural_version` across all loaded sessions.
+fn pending_requests_stamp(s: &App) -> u64 {
+    let pending = rune::Tracked::untracked(&s.pending);
+    let requests = rune::Tracked::untracked(&s.requests);
+    if pending.is_empty() && requests.is_empty() {
+        return 0;
+    }
+    use std::hash::{Hash, Hasher};
+    let mut h = std::hash::DefaultHasher::new();
+    crate::session_cost::sessions_lineage_version(s).hash(&mut h);
+    for p in pending {
+        let sid = p.session();
+        let info = s.session_untracked(sid);
+        (
+            sid,
+            info.and_then(|i| i.parent.as_deref()),
+            info.map(|i| &*i.title),
+            info.map(|i| i.agent.as_str()),
+        )
+            .hash(&mut h);
+    }
+    if !requests.is_empty() {
+        let mut req_sum = 0u64;
+        for (sid, _) in requests {
+            let mut rh = std::hash::DefaultHasher::new();
+            let info = s.session_untracked(sid);
+            (
+                sid.as_str(),
+                info.and_then(|i| i.parent.as_deref()),
+                info.map(|i| &*i.title),
+                info.map(|i| i.agent.as_str()),
+            )
+                .hash(&mut rh);
+            req_sum = req_sum.wrapping_add(rh.finish());
+        }
+        req_sum.hash(&mut h);
+    }
+    h.finish()
+}
+
 /// Precomputed untracked inputs for `composer-dock`, shared with the enclosing `session` page
 /// region so global edge-slot updates (4 Hz `window.bottom` / `window.right`) reuse the whole
 /// session subtree without double-hashing `composer_surfaces_version`.
@@ -53,7 +96,7 @@ pub(super) fn composer_dock_hash(
         crate::speech::listening(s),
         composer_surfaces_ver,
         (pill_tip_ver, crate::plugin_host::services::composer_state::ghost_version(s)),
-        (session_chrome, is_child, crate::go_limit::dock_stamp(s), crate::session_cost::sessions_structural_version(s)),
+        (session_chrome, is_child, crate::go_limit::dock_stamp(s), pending_requests_stamp(s)),
         (rune::Tracked::id(&s.composer), rune::Tracked::version(&s.composer)),
     );
     let mut h = std::hash::DefaultHasher::new();

@@ -53,6 +53,98 @@ pub(crate) struct Sections {
     pub labels: Vec<Option<String>>,
 }
 
+/// Narrow stamp of untracked `SessionInfo` display metadata for open tabs (and optionally pinned
+/// sessions) on the active server, paired with `sessions_lineage_version(s)`. Keeps `titlebar`
+/// and tab-based `sidebar` regions warm across unrelated background session metadata ticks.
+pub(super) fn open_tabs_sessions_stamp(s: &App, include_pins: bool) -> u64 {
+    use std::hash::{Hash, Hasher};
+    let mut h = std::hash::DefaultHasher::new();
+    crate::session_cost::sessions_lineage_version(s).hash(&mut h);
+    let here = crate::servers::runtime::active(s);
+    let hash_session = |sid: &str, h: &mut std::hash::DefaultHasher| {
+        if let Some(i) = s.session_untracked(sid) {
+            (
+                true,
+                &*i.title,
+                i.parent.as_deref(),
+                i.directory.as_str(),
+                i.project.as_str(),
+                i.unread(),
+                i.outcome_str(),
+            )
+                .hash(h);
+        } else {
+            false.hash(h);
+        }
+    };
+    for t in rune::Tracked::untracked(&s.tabs) {
+        if !t.is_draft() && t.server == *here {
+            t.id.hash(&mut h);
+            hash_session(&t.id, &mut h);
+        }
+    }
+    if include_pins {
+        let pins = s.kernel.slots.untracked(&crate::tabs::pins::PINS);
+        for item in &pins.doc.items {
+            match item {
+                crate::tabs::pins::PinItem::Session(r) if r.server == *here => {
+                    r.session_id.hash(&mut h);
+                    hash_session(&r.session_id, &mut h);
+                }
+                crate::tabs::pins::PinItem::Group(g) => {
+                    for r in &g.sessions {
+                        if r.server == *here {
+                            r.session_id.hash(&mut h);
+                            hash_session(&r.session_id, &mut h);
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+    // Requesting child sessions' `project` feeds `auto_accepts(session)` inside `family_requests`,
+    // which controls parent-tab attention marks. Zero-cost when no requests are active.
+    let requests = rune::Tracked::untracked(&s.requests);
+    let pending = rune::Tracked::untracked(&s.pending);
+    if !requests.is_empty() {
+        let mut req_sum = 0u64;
+        for (sid, _) in requests {
+            let mut rh = std::hash::DefaultHasher::new();
+            let proj = s.session_untracked(sid).map(|i| i.project.as_str());
+            (sid.as_str(), proj).hash(&mut rh);
+            req_sum = req_sum.wrapping_add(rh.finish());
+        }
+        req_sum.hash(&mut h);
+    }
+    if !pending.is_empty() {
+        for p in pending {
+            let sid = p.session();
+            let proj = s.session_untracked(sid).map(|i| i.project.as_str());
+            (sid, proj).hash(&mut h);
+        }
+    }
+    h.finish()
+}
+
+/// Strip-wide state hoisted once out of `TabStrip::lazy_tabs` so per-tab builds avoid redundant
+/// slot/route/icon lookups and can memoize per-tab avatars.
+#[derive(Clone, Copy)]
+struct StripCtx<'a> {
+    pal_key: (usize, u64, bool, bool, bool, u16),
+    icons_ver: (project_icon::Finish, u64, u64),
+    scale_bits: u32,
+    active_index: Option<usize>,
+    menu_on: Option<&'a Target>,
+    dragging_idx: Option<usize>,
+    switching: bool,
+    spring: Option<Spring>,
+    routed_session: Option<(&'a opencode_kit::servers::ServerKey, &'a str)>,
+    show_hints: bool,
+    sel_on: bool,
+    sel_mod: bool,
+}
+
 /// The strip keyed `key`, running `orientation`. A horizontal one shares `viewport` points
 /// (its width at the last layout) and keeps `trailing` (the `+` button) after its last tab.
 pub(crate) fn tab_strip(s: &App, p: &Pal, key: &str, orientation: TabOrientation, viewport: Option<f32>, trailing: Option<El>) -> El {
@@ -101,19 +193,27 @@ fn strip(s: &App, p: &Pal, key: &str, orientation: TabOrientation, viewport: Opt
     let tabs: Vec<&crate::tabs::Tab> = indices.iter().filter_map(|&i| s.tabs.get(i)).collect();
     let uids: Vec<String> = tabs.iter().map(|t| t.uid()).collect();
     let nav_ids: std::rc::Rc<Vec<String>> = std::rc::Rc::new(uids.clone());
-    // Each tab is read and built only when the strip shows it (`TabStrip::lazy_tabs`); its menu
-    // or rename keeps it built wherever the strip scrolled.
+    // Keep the enclosing region subscribed to async project-icon loads even when every tab's
+    // per-tab avatar memo hits.
+    let _ = &*s.appearance_state.icons;
+    // `TabSlot::keep` is only consulted when `tabs.len() > BAND_PAST`; skipping `previewed_tab()`
+    // below the band threshold avoids subscribing `titlebar`/`sidebar` to `tab_preview` on hover.
+    let banded = tabs.len() > rune_kit::shell::BAND_PAST;
+    let menus = s.kernel.slots.get(&crate::session_menu::MENUS);
+    let previewed = banded.then(|| s.previewed_tab()).flatten();
     let slots = tabs
         .iter()
         .zip(&uids)
         .map(|(t, uid)| {
-            let target = target(s, t);
-            let menus = s.kernel.slots.get(&crate::session_menu::MENUS);
-            let keep = menus.on.as_ref() == Some(&target) || menus.renames(&target) || s.previewed_tab() == Some(uid.as_str());
+            let keep = banded && {
+                let target = target(s, t);
+                menus.on.as_ref() == Some(&target) || menus.renames(&target) || previewed == Some(uid.as_str())
+            };
             TabSlot { id: uid.as_str().into(), pinned: false, two_line: false, keep }
         })
         .collect();
     let (built_tabs, built_uids) = (tabs.clone(), uids.clone());
+    let active_index = current.as_deref().and_then(|cur| built_uids.iter().position(|u| u == cur));
     let show_hints = crate::tab_hints::shown(s);
     let nav_order = s.nav_order();
     let shortcuts: Vec<Option<usize>> = built_uids
@@ -126,6 +226,28 @@ fn strip(s: &App, p: &Pal, key: &str, orientation: TabOrientation, viewport: Opt
     let sel_on = vertical && super::sidebar::selection::enabled(s);
     let sel_mod = vertical && super::sidebar::selection::mod_held(s);
     let sel_active = vertical && super::sidebar::selection::is_active(s);
+    let routed_session = match &*s.route {
+        Route::Session { id: r, server } => Some((server, s.root_of(r))),
+        _ => None,
+    };
+    let ctx = StripCtx {
+        pal_key: (p.theme, p.generation, p.dark, p.forced, p.readable, opencode_ui::readability::stamp()),
+        icons_ver: (
+            crate::icons::finish(s),
+            rune::Tracked::id(&s.appearance_state.icons),
+            rune::Tracked::version(&s.appearance_state.icons),
+        ),
+        scale_bits: session_view::scroller::device_scale().to_bits(),
+        active_index,
+        menu_on: menus.on.as_ref(),
+        dragging_idx: s.gestures.tab_drag.dragging(),
+        switching: s.switching_layout(),
+        spring: s.switch_spring(),
+        routed_session,
+        show_hints,
+        sel_on,
+        sel_mod,
+    };
     let mut strip = TabStrip::new(key, orientation)
         .words(tab_words())
         .lazy_tabs(slots, move |index| {
@@ -135,6 +257,7 @@ fn strip(s: &App, p: &Pal, key: &str, orientation: TabOrientation, viewport: Opt
             item(
                 s,
                 p,
+                key,
                 built_tabs[index],
                 built_uids[index].clone(),
                 index,
@@ -142,9 +265,7 @@ fn strip(s: &App, p: &Pal, key: &str, orientation: TabOrientation, viewport: Opt
                 hide_avatars || bare.get(index).copied().unwrap_or(false),
                 label,
                 shortcuts[index],
-                show_hints,
-                sel_on,
-                sel_mod,
+                ctx,
             )
         })
         .active(current.as_deref())
@@ -277,6 +398,7 @@ fn attach_tab_label(slot: El, p: &Pal, label: String, muted: bool, has_status: b
 fn item<'a>(
     s: &'a App,
     p: &Pal,
+    strip_key: &str,
     t: &'a crate::tabs::Tab,
     uid: String,
     index: usize,
@@ -284,16 +406,15 @@ fn item<'a>(
     hide_avatar: bool,
     label: Option<String>,
     shortcut: Option<usize>,
-    show_hints: bool,
-    sel_on: bool,
-    sel_mod: bool,
+    ctx: StripCtx<'a>,
 ) -> TabItem<'a, App> {
+    let StripCtx { show_hints, sel_on, sel_mod, switching, spring, .. } = ctx;
     let draft = t.is_draft();
     let face = face(s, t);
     let target = target(s, t);
     let sel_key = format!("tab:{uid}");
     let multi_selected = sel_on && super::sidebar::selection::is_selected(s, &sel_key);
-    let marked = s.kernel.slots.get(&crate::session_menu::MENUS).on.as_ref() == Some(&target) || multi_selected;
+    let marked = ctx.menu_on == Some(&target) || multi_selected;
     // Ordinary strips omit server badges (only previews name the server, `tab-nav.tsx:158-164`);
     // vertical strips like Customize supply an optional faint trailing `label` (`tab-nav.tsx:585`).
     let id = uid.clone();
@@ -301,16 +422,34 @@ fn item<'a>(
     let muted = !draft && crate::session_menu::preferences::muted(&t.server, &t.id) && mark != Some(TabItemStatus::Busy);
     let display_mark = if muted { None } else { mark };
     let mut item = TabItem::new(uid, face.title).status(display_mark).marked(marked);
-    let active_tab = s.current_tab().as_deref() == Some(id.as_str()) && !s.settings_open();
-    item = match (draft, hide_avatar) {
-        (true, _) => match shortcut {
-            Some(n) => item.avatar(draft_avatar(p, active_tab, n, show_hints)),
-            None => item.icon(&DRAFT_PENCIL),
-        },
-        // Its slot stays, empty (`[data-avatar="hidden"]`'s `visibility: hidden`, `tab-nav.css:466`),
-        // unless Mod is held on a `1..=9` tab so its shortcut keycap appears in place.
-        (false, true) if !(show_hints && shortcut.is_some()) => item.avatar(el().size(16.0, 16.0)),
-        (false, _) => item.avatar(crate::icons::tab_badge(s, p, face.project, &project_or_dir(face.project, face.dir), shortcut, show_hints)),
+    let active_tab = ctx.active_index == Some(index);
+    item = if draft && shortcut.is_none() {
+        item.icon(&DRAFT_PENCIL)
+    } else {
+        let show_badge = !draft && (!hide_avatar || (show_hints && shortcut.is_some()));
+        let project_key = show_badge.then_some(face.project).flatten().map(|pr| {
+            (pr.id.as_str(), pr.name.as_str(), pr.directory.as_str(), pr.icon.source(&pr.id), pr.icon.color.as_str())
+        });
+        let fallback_name = (show_badge && face.project.is_none()).then(|| opencode_kit::path::basename(face.dir));
+        let av_ver = (
+            ctx.pal_key,
+            ctx.icons_ver,
+            ctx.scale_bits,
+            (draft, hide_avatar, draft && active_tab, shortcut, show_hints),
+            project_key,
+            fallback_name,
+        );
+        let av = rune::memo(format!("tab-av-{strip_key}-{id}"), av_ver, || match (draft, hide_avatar) {
+            (true, _) => draft_avatar(p, active_tab, shortcut.unwrap_or(1), show_hints),
+            // Its slot stays, empty (`[data-avatar="hidden"]`'s `visibility: hidden`, `tab-nav.css:466`),
+            // unless Mod is held on a `1..=9` tab so its shortcut keycap appears in place.
+            (false, true) if !(show_hints && shortcut.is_some()) => el().size(16.0, 16.0),
+            (false, _) => {
+                let name = face.project.map_or_else(|| opencode_kit::path::basename(face.dir), |pr| pr.name.as_str());
+                crate::icons::tab_badge(s, p, face.project, name, shortcut, show_hints)
+            }
+        });
+        item.avatar(av)
     };
     let editing = if let Some(field) = crate::session_menu_view::field(s, p, &target, UI_MED) {
         item = item.editor(field);
@@ -318,7 +457,7 @@ fn item<'a>(
     } else {
         false
     };
-    let dragging = s.gestures.tab_drag.dragging() == Some(index);
+    let dragging = ctx.dragging_idx == Some(index);
     let label_overlay = (!editing).then_some(label).flatten().map(|lbl| {
         let active_pill = active_tab || dragging;
         let sidebar_w = match *s.gestures.sidebar_drag {
@@ -328,10 +467,8 @@ fn item<'a>(
         let max_w = ((sidebar_w - 16.0).max(0.0) * 0.4).max(32.0);
         (lbl, *p, active_pill, max_w)
     });
-    let switching = s.switching_layout();
-    let spring = s.switch_spring();
     // The routed session's, Settings open over it or not: Interface layout switches there.
-    let active = !draft && matches!(&*s.route, Route::Session { id: r, server } if *server == t.server && s.root_of(r) == t.id);
+    let active = !draft && ctx.routed_session.is_some_and(|(server, root)| *server == t.server && root == t.id);
     let flight = active.then(|| active_flight(&id, s.inbox_on_shelf(&t.server, &t.id)));
     let bell = muted.then(|| super::sidebar::pins::muted_mark(p));
     item.decorate(move |slot, density| {

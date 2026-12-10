@@ -170,6 +170,15 @@ pub(crate) fn recent(s: &App, p: &Pal) -> El {
 /// so only hovering the heading button brightens the label (`recent-sessions.tsx:1201`, `opencode#66265`).
 pub(crate) static HOVERED_HEADER: opencode_kernel::Slot<Option<String>> = opencode_kernel::Slot::new();
 
+/// Explicit hover-header transition: returns `Some(next)` only when `HOVERED_HEADER` changes.
+fn next_hovered_header(cur: Option<&str>, key: &str, inside: bool) -> Option<Option<String>> {
+    match (inside, cur == Some(key)) {
+        (true, false) => Some(Some(key.to_owned())),
+        (false, true) => Some(None),
+        _ => None,
+    }
+}
+
 /// Visible UIDs for Consolidated List in exact top-to-bottom order
 /// (Drafts -> PinnedArea -> Recent groups), shared between `recent_consolidated()` and `App::nav_order()`.
 fn consolidated_uids_from(s: &App, drafts: &[&crate::tabs::Tab], groups: &[ViewGroup<&SessionInfo>]) -> Vec<String> {
@@ -411,12 +420,12 @@ fn group_header(s: &App, p: &Pal, group_key: &str, g: &GroupHeader) -> El {
             .on_hover_change({
                 let key = button_key.clone();
                 move |s: &mut App, inside: bool, tx: &mut Tx| {
-                    tx.instant();
-                    let slot = s.kernel.slots.get_mut(&HOVERED_HEADER);
-                    if inside {
-                        *slot = Some(key.clone());
-                    } else if slot.as_deref() == Some(key.as_str()) {
-                        *slot = None;
+                    let next = next_hovered_header(s.kernel.slots.untracked(&HOVERED_HEADER).as_deref(), &key, inside);
+                    if let Some(next) = next {
+                        *s.kernel.slots.get_mut(&HOVERED_HEADER) = next;
+                        tx.instant();
+                    } else {
+                        tx.live_only();
                     }
                 }
             })
@@ -535,26 +544,59 @@ fn session_row(
     let subtitle = (consolidated && !muted)
         .then(|| recent_view::meta_label(view, recent_status(s, here, id), info.created, s.recent_page.time(info), s.now_minute_ms()))
         .flatten();
-    let row_data = super::rows::RecentTabRow {
-        info,
-        pos,
-        size,
-        shortcut,
-        active: is_selected_session(s, id),
-        marked: s.kernel.slots.get(&crate::session_menu::MENUS).on.as_ref() == Some(&target),
-        muted,
-        raw_mark: status(s, id, false),
-        mark: status(s, id, muted),
-        subtitle,
-        editor: crate::session_menu_view::field(s, p, &target, UI_MED),
-        hide_avatar: hide_avatars,
-        show_hints: crate::tab_hints::shown(s),
-        selection_key: format!("recent:{}", key(here.as_str(), id)),
+    let active = is_selected_session(s, id);
+    let marked = s.kernel.slots.get(&crate::session_menu::MENUS).on.as_ref() == Some(&target);
+    let raw_mark = status(s, id, false);
+    let mark = status(s, id, muted);
+    let editor = crate::session_menu_view::field(s, p, &target, UI_MED);
+    let show_hints = crate::tab_hints::shown(s);
+    let selection_key = format!("recent:{}", key(here.as_str(), id));
+    let build = |editor: Option<El>, subtitle: Option<String>, selection_key: String| {
+        let row_data = super::rows::RecentTabRow {
+            info,
+            pos,
+            size,
+            shortcut,
+            active,
+            marked,
+            muted,
+            raw_mark,
+            mark,
+            subtitle,
+            editor,
+            hide_avatar: hide_avatars,
+            show_hints,
+            selection_key,
+        };
+        let (server, menu_id) = (here.clone(), id.to_owned());
+        super::rows::recent_tab_row(s, p, row_data, move |s: &mut App, press: rune::PointerPress, tx: &mut Tx| {
+            open_menu(s, &server, &menu_id, None, consolidated, press, tx)
+        })
     };
-    let (server, menu_id) = (here.clone(), id.to_owned());
-    super::rows::recent_tab_row(s, p, row_data, move |s: &mut App, press: rune::PointerPress, tx: &mut Tx| {
-        open_menu(s, &server, &menu_id, None, consolidated, press, tx)
-    })
+    if editor.is_some() {
+        return build(editor, subtitle, selection_key);
+    }
+    let _ = &*s.appearance_state.icons;
+    let multi_selected = super::selection::is_selected(s, &selection_key);
+    let project_key = s.project_for_session(info).map(|pr| {
+        (pr.id.as_str(), pr.name.as_str(), pr.directory.as_str(), pr.icon.source(&pr.id), pr.icon.color.as_str())
+    });
+    let row_ver = {
+        use std::hash::{Hash, Hasher};
+        let mut h = std::hash::DefaultHasher::new();
+        (
+            (p.theme, p.generation, p.dark, p.forced, p.readable, opencode_ui::readability::stamp()),
+            opencode_i18n::locale().id(),
+            session_view::scroller::device_scale().to_bits(),
+            (crate::icons::finish(s), rune::Tracked::id(&s.appearance_state.icons), rune::Tracked::version(&s.appearance_state.icons)),
+            (here.as_str(), id, &*info.title, project_key, subtitle.as_deref()),
+            (pos, size, shortcut, active, marked, multi_selected),
+            (muted, raw_mark, mark, hide_avatars, show_hints, consolidated),
+        )
+            .hash(&mut h);
+        h.finish()
+    };
+    rune::memo(format!("t-{id}"), row_ver, || build(None, subtitle, selection_key))
 }
 
 /// Reorderable pinned rows in `Organize::Recent` (`TabStrip` handles drag reorder).

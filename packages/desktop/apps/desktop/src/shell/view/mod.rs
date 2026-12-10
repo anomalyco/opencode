@@ -374,23 +374,30 @@ fn shell(s: &App, cx: &mut Cx<App>) -> El {
     // The titlebar rebuilds only when what it shows changed: the `Tracked` state it reads (the
     // tabs, the route, the sessions behind them, menus, the drag), and what isn't tracked, as
     // inputs: the palette, the chrome, the locale, the zoom and whether a tab can be torn out.
-    let insets = cx.chrome_insets();
     let chrome_now = chrome();
-    let bar_inputs = (
-        (p.theme, p.generation, p.dark),
-        chrome_now,
-        [insets.leading.to_bits(), insets.trailing.to_bits(), insets.height.to_bits(), insets.top.to_bits()],
-        opencode_i18n::locale().id(),
-        s.zoom.to_bits(),
-        *s.sidebar_open,
-        s.can_tear(),
-        crate::tab_hints::shown(s),
-        crate::session_cost::sessions_structural_version(s),
-        crate::plugin_host::titlebar_surfaces_version(s, chrome_now.layout == crate::layout_state::TabLayout::Horizontal),
-        crate::plugin_host::ui::tooltip::slot_version_any(s, &["titlebar:"]),
-    );
-    let band = (chrome().row_h > 0.0)
-        .then(|| rune::region_with("titlebar", bar_inputs, || titlebar::titlebar(s, p, cx).unwrap_or_else(el)))
+    let band = (chrome_now.row_h > 0.0)
+        .then(|| {
+            let insets = cx.chrome_insets();
+            let top = chrome_now.layout == crate::layout_state::TabLayout::Horizontal;
+            let include_pins = top
+                && !chrome_now.narrow
+                && (s.settings.navigation_prototype() || s.settings.new_navigation_enabled());
+            let bar_inputs = (
+                (p.theme, p.generation, p.dark),
+                chrome_now,
+                [insets.leading.to_bits(), insets.trailing.to_bits(), insets.height.to_bits(), insets.top.to_bits()],
+                opencode_i18n::locale().id(),
+                s.zoom.to_bits(),
+                *s.sidebar_open,
+                s.can_tear(),
+                crate::tab_hints::shown(s),
+                (top || chrome_now.narrow || !*s.sidebar_open)
+                    .then(|| tab_strip::open_tabs_sessions_stamp(s, include_pins)),
+                crate::plugin_host::titlebar_surfaces_version(s, top),
+                crate::plugin_host::ui::tooltip::slot_version_any(s, &["titlebar:"]),
+            );
+            rune::region_with("titlebar", bar_inputs, || titlebar::titlebar(s, p, cx).unwrap_or_else(el))
+        })
         .map(|bar| {
             // Settings › Bottom navigation moves a narrow window's row to its foot (`order-last`).
             let band = el().key("titlebar-band").role("banner").h(chrome().row_h).pl(inset_l).pr(inset_r).transition(rune::Transition::none()).child(bar);
