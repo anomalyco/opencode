@@ -1503,7 +1503,7 @@ function formatResult(result: CodeMode.Result, calls: ReadonlyArray<ExecuteCall>
     : [
         result.error.message,
         ...(result.error.suggestions ?? []).filter((hint) => !result.error.message.includes(hint)),
-        ...(result.error.kind === "ToolFailure" ? failedCall(calls) : []),
+        ...(result.error.kind === "ToolFailure" ? failedCall(calls) : completedCalls(calls)),
       ]
         .join("\n")
         .trim()
@@ -1522,14 +1522,30 @@ function formatResult(result: CodeMode.Result, calls: ReadonlyArray<ExecuteCall>
 function failedCall(calls: ReadonlyArray<ExecuteCall>) {
   const failed = calls.filter((call) => call.status === "error")
   if (failed.length !== 1 || calls.length < 2) return []
-  const [call] = failed
-  const input = JSON.stringify(call.input ?? {})
   const completed = calls.filter((call) => call.status === "completed").length
   return [
     "",
-    `Failed call: ${call.tool}(${input.length > 300 ? `${TextBoundary.head(input, 300)}…` : input})`,
+    `Failed call: ${callPreview(failed[0])}`,
     ...(completed > 0 ? [`Other calls completed: ${completed}. A failed script doesn't undo them.`] : []),
   ]
+}
+
+// A script that fails on its own error (a TypeError, a thrown Error, …) after some calls completed: name them, so a
+// rerun of the fixed script doesn't repeat their side effects unknowingly.
+function completedCalls(calls: ReadonlyArray<ExecuteCall>) {
+  const completed = calls.filter((call) => call.status === "completed")
+  if (completed.length === 0) return []
+  return [
+    "",
+    `Calls completed before the failure: ${completed.length}. A failed script doesn't undo them.`,
+    ...completed.slice(0, 20).map((call) => `- ${callPreview(call)}`),
+    ...(completed.length > 20 ? [`- …and ${completed.length - 20} more`] : []),
+  ]
+}
+
+function callPreview(call: ExecuteCall) {
+  const input = JSON.stringify(call.input ?? {})
+  return `${call.tool}(${input.length > 300 ? `${TextBoundary.head(input, 300)}…` : input})`
 }
 
 // Compact JSON: indentation adds tokens on every later step without helping the model. Clients pretty-print it.

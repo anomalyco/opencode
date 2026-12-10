@@ -80,6 +80,20 @@ test("execute takes raw code as freeform text, and Code Mode calls freeform tool
     codeMode.execute({ code: 'await tools.send("first"); await tools.echo({ text: "" })' }, context),
   )
   expect(failed.output.output).toContain('Failed call: echo({"text":""})\nOther calls completed: 1.')
+
+  const thrown = await Effect.runPromise(
+    codeMode.execute(
+      { code: 'await tools.send("first"); await tools.echo({ text: "second" }); undefined.missing' },
+      context,
+    ),
+  )
+  expect(thrown.output.output).toContain("TypeError")
+  expect(thrown.output.output).toContain(
+    'Calls completed before the failure: 2. A failed script doesn\'t undo them.\n- send({"text":"first"})\n- echo({"text":"second"})',
+  )
+
+  const early = await Effect.runPromise(codeMode.execute({ code: 'throw new Error("boom")' }, context))
+  expect(early.output.output).not.toContain("Calls completed")
 })
 
 test("execute rows cap long input strings, and cut them to a preview once a script's rows hold 1M chars", async () => {
