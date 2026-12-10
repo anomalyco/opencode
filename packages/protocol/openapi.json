@@ -21294,6 +21294,9 @@
               "litellm": {
                 "type": "boolean"
               },
+              "portkey": {
+                "type": "boolean"
+              },
               "kong": {
                 "type": "boolean"
               },
