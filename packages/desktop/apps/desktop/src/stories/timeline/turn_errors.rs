@@ -9,8 +9,19 @@ use serde_json::{Value, json};
 use crate::App;
 use crate::stories::{Story, Trigger, emit, replay, sid};
 
-pub const ERROR_VARIANTS: &[(&str, usize)] =
-    &[("Error", 0), ("Provider JSON", 1), ("Free limit", 2), ("Go limit", 3), ("Budget", 4), ("Model budget", 5), ("No reset time", 6)];
+pub const ERROR_VARIANTS: &[(&str, usize)] = &[
+    ("Error", 0),
+    ("Provider JSON", 1),
+    ("Free limit", 2),
+    ("Go limit", 3),
+    ("Budget", 4),
+    ("Model budget", 5),
+    ("No reset time", 6),
+    ("Go ended", 7),
+    ("Go lapsed", 8),
+    ("Go paused", 9),
+    ("Go limit (window)", 10),
+];
 pub const RETRY_VARIANTS: &[(&str, usize)] = &[("Rate limited", 0), ("Gemini", 1), ("Retrying now", 2)];
 pub const NOTICE_VARIANTS: &[(&str, usize)] = &[
     ("All", 0),
@@ -63,15 +74,60 @@ fn error_open(s: &mut App, tx: &mut Play<App>) {
     s.finish_stream();
     tx.after(0.3, |s, tx| {
         prompt(s, "Tidy up the reconnect backoff", tx);
+        let id = sid(s);
+        let dir = s.session(&id).map(|i| i.directory.clone()).filter(|d| !d.is_empty());
+        let v = *s.fixture_run.variant;
+        crate::session::meta::flags::set_fixture(s, dir, "go_notices", v >= 7);
         let resets = "2026-11-01T07:00:00.000Z";
         let body = format!(r#"{{"error":{{"type":"budget_exceeded","message":"Budget reached","metadata":{{"resetsAt":"{resets}"}}}}}}"#);
-        let error = match *s.fixture_run.variant {
+        let go_ended = json!({
+            "error": { "type": "permission_error", "message": "An active OpenCode Go subscription is required." },
+            "metadata": {
+                "workspace": "wrk_go",
+                "reason": "ended",
+                "action": { "kind": "renew", "url": "https://opencode.ai/console/wrk_go/go?comeback=1" },
+            },
+        }).to_string();
+        let go_lapsed = json!({
+            "error": { "type": "permission_error", "message": "An active OpenCode Go subscription is required." },
+            "metadata": {
+                "workspace": "wrk_go",
+                "reason": "lapsed",
+                "product": "go-teams",
+                "action": { "kind": "pay", "url": "https://opencode.ai/console/wrk_go/go?pay=next-month" },
+            },
+        }).to_string();
+        let go_paused = json!({
+            "error": { "type": "permission_error", "message": "An active OpenCode Go subscription is required." },
+            "metadata": {
+                "workspace": "wrk_go",
+                "reason": "paused",
+                "resumesAt": "2027-01-10T00:00:00.000Z",
+                "action": { "kind": "resume", "url": "https://opencode.ai/console/wrk_go/go?resume=1" },
+            },
+        }).to_string();
+        let go_window = json!({
+            "type": "error",
+            "error": { "type": "GoUsageLimitError", "message": "OpenCode Go usage limit reached" },
+            "metadata": {
+                "workspace": "wrk_go",
+                "limitName": "5 hour",
+                "product": "go",
+                "action": { "kind": "extra_usage", "url": "https://opencode.ai/console/wrk_go/go?use_balance=1" },
+                "secondary": { "kind": "upgrade", "url": "https://opencode.ai/console/wrk_go/go?upgrade=1" },
+            },
+        }).to_string();
+        let error = match v {
             0 => json!({ "type": "provider", "message": "Bad Request: The model `claude-opus-9` does not exist or you do not have access to it." }),
             1 => json!({ "type": "provider", "message": r#"{"type":"error","error":{"type":"overloaded_error","message":"Overloaded"}}"# }),
             2 => json!({ "type": "provider.free-limit", "message": "Free limit reached", "retryAfterMs": 4 * 3_600_000 }),
             3 => json!({ "type": "provider.go-limit", "message": "Go limit reached", "retryAfterMs": 3 * 86_400_000 }),
             4 => json!({ "type": "provider.budget-limit", "message": "Budget reached", "response": { "body": body } }),
             5 => json!({ "type": "provider.model-budget-limit", "message": "Budget reached", "response": { "body": body } }),
+            7 => json!({ "type": "provider.go-access", "message": "An active OpenCode Go subscription is required.", "status": 403, "response": { "body": go_ended } }),
+            8 => json!({ "type": "provider.go-access", "message": "An active OpenCode Go subscription is required.", "status": 403, "response": { "body": go_lapsed } }),
+            9 => json!({ "type": "provider.go-access", "message": "An active OpenCode Go subscription is required.", "status": 403, "response": { "body": go_paused } }),
+            10 => json!({ "type": "provider.go-limit", "message": "Go limit reached", "status": 429, "retryAfterMs": 3_600_000, "response": { "body": go_window } }),
             _ => json!({ "type": "provider.free-limit", "message": "Free limit reached" }),
         };
         tx.after(0.4, move |s, tx| fail(s, error.clone(), tx));

@@ -334,6 +334,10 @@ pub trait TimelineHost: Sized + 'static {
     fn load_reply_media(&mut self, _path: &str, _folder: Option<&str>, _lookup: bool, _tx: &mut Tx) -> Option<String> { None }
 
     fn open_link(&mut self, _url: &str, _tx: &mut Tx) {}
+    /// Opens a validated external URL in the user's browser (`platform.openExternal`, `<a target="_blank">`).
+    fn open_external(&mut self, url: &str, tx: &mut Tx) {
+        self.open_link(url, tx);
+    }
     /// A right-click in the timeline on `at`: a message, an image, or an image in a message.
     /// By default an image gets its own items (`images::menu`) and a message nothing.
     fn context_menu(&mut self, at: images::menu::MenuAt, press: rune::PointerPress, tx: &mut Tx) {
@@ -570,6 +574,12 @@ pub trait TimelineHost: Sized + 'static {
     /// The server's `full_codemode` flag (`GET /api/experimental/flag`, `opencode#66509`):
     /// gates script file diffs/counts and enables the flat execute layout.
     fn full_codemode(&self, _session: &str) -> bool {
+        false
+    }
+    /// The server's `go_notices` flag (`GET /api/experimental/flag`, `opencode#68526`):
+    /// turns OpenCode Go refusals with a Console step into status lines and names the Go limit
+    /// window and Go Plus upgrade link.
+    fn go_notices(&self, _session: &str) -> bool {
         false
     }
     /// Settings › Experimental › New Code Mode timeline (`opencode#67515`): flatten Code Mode

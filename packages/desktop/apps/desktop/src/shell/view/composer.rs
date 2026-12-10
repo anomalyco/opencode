@@ -53,7 +53,7 @@ pub(super) fn composer_dock_hash(
         crate::speech::listening(s),
         composer_surfaces_ver,
         (pill_tip_ver, crate::plugin_host::services::composer_state::ghost_version(s)),
-        (session_ver, is_child),
+        (session_ver, is_child, crate::go_limit::dock_stamp(s)),
         (rune::Tracked::id(&s.composer), rune::Tracked::version(&s.composer)),
     );
     let mut h = std::hash::DefaultHasher::new();
@@ -94,11 +94,12 @@ pub(super) fn composer_dock_with(s: &App, p: &Pal, inputs: impl std::hash::Hash)
         // A session whose folder is gone shows its card in the composer's place, and nothing
         // over it (`region.tsx`: `above` hides while `missing()`).
         let missing = crate::location_missing::replaces_composer(s);
-        let queue = match &*s.route {
-            Route::Session { id, .. } => {
-                (!missing).then(|| col().key("queue-room").w_full().items_center().child(crate::queue::panel(s, p, id, s.busy(id))))
-            }
-            _ => None,
+        let (queue, go_tray) = match &*s.route {
+            Route::Session { id, .. } if !missing => (
+                Some(col().key("queue-room").w_full().items_center().child(crate::queue::panel(s, p, id, s.busy(id)))),
+                crate::go_limit::tray(s, p, id),
+            ),
+            _ => (None, None),
         };
         let body = if missing {
             crate::location_missing::panel(s, p)
@@ -114,6 +115,7 @@ pub(super) fn composer_dock_with(s: &App, p: &Pal, inputs: impl std::hash::Hash)
             .px(crate::view::DOCK_SIDE)
             .pb(crate::view::DOCK_SIDE)
             .children(queue)
+            .children(go_tray)
             .child(body)
     })
 }

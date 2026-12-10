@@ -601,6 +601,7 @@ impl App {
                 changed |= crate::rewind::take_back::recall_on_limit(self, &sid, data);
             }
         }
+        changed |= crate::go_limit::on_event(self, ty, &sid, data, &done.deleted, done.selected.is_some());
         if ty.starts_with("session.") && !sid.is_empty() {
             let reloads = &self.kernel.slots.untracked(&STREAM_GAPS).1;
             if matches!(ty, "session.execution.started" | "session.inbox.delivered" | "session.prompted" | "session.user.message")

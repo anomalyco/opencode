@@ -65,7 +65,7 @@ apps/desktop/src/shell/view/home/servers.rs | NotAllowed | 1 | a server row's Ad
 apps/desktop/src/plugin_host/ui/nodes.rs | NotAllowed | 1 | a plugin's disabled switch: packages/ui/src/forms/switch/switch.css:146
 
 # The arrow over what Rune would give the hand: a plain link in official has no cursor of its own
-crates/session-view/src/turn_errors.rs | Default | 1 | a limit notice's Switch model: a plain button, packages/session-ui/src/timeline-next/row.tsx:1536
+crates/session-view/src/turn_errors.rs | Default | 1 | a limit/Go notice's Switch model button or Go next-step/upgrade link: plain button or <a>, packages/session-ui/src/timeline-next/row.tsx:1536,1720 & base.css:84
 crates/session-view/src/timeline/tail.rs | Help | 1 | a retry's countdown and message in the turn's tail, its message line: packages/session-ui/src/components/session-retry.tsx:75 cursor-help
 features/connect/src/welcome.rs | Pointer | 1 | navigable usage link, packages/app/src/providers/connect/chatgpt-welcome.tsx:24; intentional pointer affordance instead of base.css:84's default
 features/settings/src/pages/about/notices.rs | Default | 2 | a notice's name: an ExternalLink outside .settings-about-content, packages/app/src/settings/about/notices/dialog.tsx:34; base.css:84
@@ -75,7 +75,7 @@ features/settings/src/pages/providers.rs | Default | 1 | View all providers: Des
 crates/opencode-ui/src/style.rs | link | 1 | not a text link: the Markdown style's link ink
 crates/session-view/src/timeline/parts.rs | link | 1 | a link in a user message: packages/session-ui/src/components/message-part.css:200 [data-slot=user-message-link] pointer
 crates/session-view/src/tools/plain.rs | link | 1 | a URL in a tool's text: official's linked-text-link is a plain <a>, the arrow (packages/ui/src/styles/base.css:84): link_cursor(Cursor::Default) follows it
-crates/session-view/src/turn_errors.rs | link | 1 | Switch model, with the arrow (see its Default above)
+crates/session-view/src/turn_errors.rs | link | 1 | Switch model or Go next-step/upgrade link, with the arrow (see its Default above)
 features/connect/src/steps/auth.rs | link | 1 | a provider sign-in notice's Learn more ExternalLink: packages/app/src/providers/connect/dialog.tsx:506 (plain <a>, packages/ui/src/styles/base.css:84): link_cursor(Cursor::Default) follows it
 features/connect/src/welcome.rs | link | 1 | the usage link, with a pointer (see its Pointer above)
 features/settings/src/rows.rs | link | 1 | a.settings-link: packages/app/src/settings/settings.css:777 pointer

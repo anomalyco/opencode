@@ -79,6 +79,9 @@ impl session_view::TimelineHost for App {
     fn full_codemode(&self, session: &str) -> bool {
         crate::session::meta::flags::full_codemode(self, session)
     }
+    fn go_notices(&self, session: &str) -> bool {
+        crate::session::meta::flags::go_notices(self, session)
+    }
     fn flatten_code_mode(&self) -> bool {
         self.settings.new_code_mode_timeline()
     }
@@ -122,6 +125,7 @@ impl session_view::TimelineHost for App {
             .is_some_and(|i| i.queued().next().is_some());
         let has_ops = self.kernel.slots.untracked(&crate::queue::QUEUE_OPS).contains_key(id);
         !((has_queued || has_ops) && !crate::queue::rows(self, id).is_empty())
+            && !crate::go_limit::shown_for(self, id)
     }
     fn content_width(&self) -> f32 {
         narrow::content_width(self).unwrap_or_else(|| self.settings.timeline_width.width().content())
@@ -261,6 +265,9 @@ impl session_view::TimelineHost for App {
             settings::FileLinks::FileManager => crate::files::ReplyFileClick::FileManager,
         };
         crate::files::click_reply_link(self, url, click, tx);
+    }
+    fn open_external(&mut self, url: &str, tx: &mut Tx) {
+        crate::open_in::open_external(tx, url);
     }
     fn open_file(&mut self, path: std::path::PathBuf) {
         crate::open_in::reveal_abs(self, path.to_string_lossy().into_owned());

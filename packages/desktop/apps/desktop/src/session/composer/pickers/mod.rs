@@ -64,6 +64,7 @@ impl PickerHost for App {
     }
     fn picker_changed(&mut self, scope: &str) {
         saved::save(self, scope);
+        crate::go_limit::on_model_changed(self, scope);
     }
     fn picker_agent_enabled(&self) -> bool {
         self.settings.show_agent || self.subagent_page().is_some()

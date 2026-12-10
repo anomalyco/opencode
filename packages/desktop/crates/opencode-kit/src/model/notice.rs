@@ -30,7 +30,9 @@ impl StepError {
             kind: s(&v["type"]),
             message: message.to_owned(),
             status: v["status"].as_u64().filter(|n| (100..=599).contains(n)).map(|n| n as u16),
-            retry_after_ms: v["retryAfterMs"].as_i64(),
+            retry_after_ms: v["retryAfterMs"].as_i64().or_else(|| {
+                v["retryAfterMs"].as_f64().filter(|x| x.is_finite() && *x >= 0.0).map(|x| x as i64)
+            }),
             body: v["response"]["body"].as_str().map(str::to_owned),
         })
     }
