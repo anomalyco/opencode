@@ -161,7 +161,7 @@ impl State {
     pub fn loading_older(&self, id: &str) -> bool { matches!(self.histories.get(self.server(), id), Some(History::Loading { slow: true, .. })) }
     /// Whether a page before `id`'s oldest loaded message is still to read.
     pub fn more_above(&self, id: &str) -> bool {
-        matches!(self.histories.get(self.server(), id), Some(History::Idle { .. } | History::Loading { .. } | History::Failed { .. }))
+        self.histories.get(self.server(), id).and_then(History::cursor).is_some()
     }
     /// Whether session `id`'s history state is awaiting a `Before(cursor)` page.
     pub(super) fn awaits_history(&self, id: &str, cursor: &str) -> bool { self.histories.awaits(self.server(), id, cursor) }
@@ -563,6 +563,10 @@ impl crate::App {
         let active_srv = crate::servers::runtime::active(self).clone();
         crate::restore::clear_boot_preview(self, &active_srv, id);
         if cold { self.launch.cold_transcripts.remove(id); }
+        // Seed `History::Expanding` before `land_place` projects rows so `more_above` stays
+        // true across boot preview -> `LATEST` -> `Filling` -> `Idle` without flipping the
+        // `"above"` spacer or row 0's top spacing.
+        self.schedule_history(page, tx);
         // A timeline read up from its end (a place kept from the last run) isn't carried to it.
         if (first || cold) && self.route == crate::Route::here(id.clone()) { session_view::jump::settle(self, tx); }
         // A place coming back whose row this page brought lands in this commit
@@ -585,7 +589,6 @@ impl crate::App {
             self.context_window_landed(&id);
         }
         self.window_read(&page.key.id, &page.stubs, page.history, page.cursor.is_none() || page.stubs.len() < page.asked);
-        self.schedule_history(page, tx);
     }
 
     fn schedule_history(&mut self, page: &Page, tx: &mut rune::Tx) {
