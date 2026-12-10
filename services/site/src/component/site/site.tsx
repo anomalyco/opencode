@@ -109,9 +109,11 @@ const SettingsPanel = import.meta.env.DEV ? lazy(() => import("./settings-panel"
 const DesignMode = import.meta.env.DEV ? lazy(() => import("./design-mode")) : undefined
 const DevicePreview = import.meta.env.DEV ? lazy(() => import("./device-preview")) : undefined
 // The announcement's "banner" style, where it can open: production renders the default settings, so
-// while they keep it off the banner, its scripts and its CSS leave the build.
+// while they keep it off the banner, its scripts and its CSS leave the build. The development server
+// always mounts it: Settings and Design mode switch the style at runtime, and a saved one loads before
+// hydration, so picking it here from the settings would leave it out or break hydration.
 const SiteBanner =
-  siteSettings.homeAnnouncement === "on" && siteSettings.announcementStyle === "banner"
+  import.meta.env.DEV || (siteSettings.homeAnnouncement === "on" && siteSettings.announcementStyle === "banner")
     ? lazy(() => import("./site-banner").then((module) => ({ default: module.SiteBanner })))
     : undefined
 
