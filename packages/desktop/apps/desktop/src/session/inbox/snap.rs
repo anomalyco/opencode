@@ -52,10 +52,7 @@ impl<'a> ProjectResolver<'a> {
         {
             return Some(p);
         }
-        *self
-            .by_key
-            .entry((info.project.as_str(), info.directory.as_str()))
-            .or_insert_with(|| s.project_for_session(info))
+        *self.by_key.entry((info.project.as_str(), info.directory.as_str())).or_insert_with(|| s.project_for_session(info))
     }
 }
 
@@ -137,13 +134,7 @@ pub fn snap(s: &mut App) {
                 let project = resolver.resolve(app, i);
                 let worktree = is_worktree(project, &i.directory);
                 let session = SessionInfo { updated: app.recent_page.active_ms(i), ..i.clone() };
-                let project = project.map(|p| {
-                    Arc::clone(
-                        shared_projects
-                            .entry(std::ptr::from_ref(p).addr())
-                            .or_insert_with(|| Arc::new(p.clone())),
-                    )
-                });
+                let project = project.map(|p| Arc::clone(shared_projects.entry(std::ptr::from_ref(p).addr()).or_insert_with(|| Arc::new(p.clone()))));
                 Row { session, status, since, project, worktree, branch: None }
             })
             .collect()
@@ -154,20 +145,18 @@ pub fn snap(s: &mut App) {
         r.branch = branches.get(&key, &r.session.directory).map(str::to_owned);
     }
     let inbox = &mut *s.sidebar_inbox;
-    let mut pushed = false;
-    match inbox.servers.iter_mut().find(|(k, _)| *k == key) {
+    let pushed = match inbox.servers.iter_mut().find(|(k, _)| *k == key) {
         Some((_, list)) => {
-            if list.len() != rows.len() || list.iter().zip(&rows).any(|(a, b)| !same_face(a, b)) {
-                inbox.redraw = true;
-            }
+            inbox.redraw |= list.len() != rows.len() || list.iter().zip(&rows).any(|(a, b)| !same_face(a, b));
             *list = rows;
+            false
         }
         None => {
             inbox.redraw = true;
             inbox.servers.push((key.clone(), rows));
-            pushed = true;
+            true
         }
-    }
+    };
     if pushed || inbox.servers_order_ver != Some(stamp.servers_ver) {
         let order: Vec<ServerKey> = crate::servers::runtime::listed().into_iter().map(|l| l.key).collect();
         inbox.servers.retain(|(k, _)| order.contains(k));
@@ -197,66 +186,38 @@ impl SidebarInboxState {
     /// Approximate heap bytes retained by multi-server Inbox snapshots, archived session pages,
     /// live request timestamps, cached ordering, and stamp maps (deduplicating shared
     /// `Arc<Project>`, `Rc<[Shown]>`, `ServerKey`, and interned session strings via `seen_bytes`).
-    pub(crate) fn estimated_bytes(
-        &self,
-        seen_bytes: &mut HashSet<usize>,
-        session_bytes: fn(&SessionInfo, &mut HashSet<usize>) -> usize,
-    ) -> usize {
-        let mut total = self
-            .servers
-            .capacity()
-            .saturating_mul(size_of::<(ServerKey, Vec<Row>)>());
+    pub(crate) fn estimated_bytes(&self, seen_bytes: &mut HashSet<usize>, session_bytes: fn(&SessionInfo, &mut HashSet<usize>) -> usize) -> usize {
+        // A map's or vector's slots: `cap` entries of `each` bytes.
+        let slots = |cap: usize, each: usize| cap.saturating_mul(each);
+        let mut total = slots(self.servers.capacity(), size_of::<(ServerKey, Vec<Row>)>());
         for (srv, rows) in &self.servers {
-            total = total
-                .saturating_add(server_key_bytes(srv, seen_bytes))
-                .saturating_add(rows.capacity().saturating_mul(size_of::<Row>()));
+            total = total.saturating_add(server_key_bytes(srv, seen_bytes)).saturating_add(slots(rows.capacity(), size_of::<Row>()));
             for r in rows {
-                total = total
-                    .saturating_add(session_bytes(&r.session, seen_bytes))
-                    .saturating_add(r.branch.as_ref().map_or(0, String::capacity));
+                total = total.saturating_add(session_bytes(&r.session, seen_bytes)).saturating_add(r.branch.as_ref().map_or(0, String::capacity));
                 if let Some(proj) = &r.project
                     && seen_bytes.insert(Arc::as_ptr(proj).addr())
                 {
-                    total = total
-                        .saturating_add(size_of::<Project>())
-                        .saturating_add(project_heap_bytes(proj, seen_bytes));
+                    total = total.saturating_add(size_of::<Project>()).saturating_add(project_heap_bytes(proj, seen_bytes));
                 }
             }
         }
-        total = total.saturating_add(
-            self.archives
-                .capacity()
-                .saturating_mul(size_of::<ServerKey>() + size_of::<Archive>() + 1),
-        );
+        total = total.saturating_add(slots(self.archives.capacity(), size_of::<ServerKey>() + size_of::<Archive>() + 1));
         for (srv, archive) in &self.archives {
-            total = total
-                .saturating_add(server_key_bytes(srv, seen_bytes))
-                .saturating_add(archive.list.capacity().saturating_mul(size_of::<SessionInfo>()));
+            total = total.saturating_add(server_key_bytes(srv, seen_bytes));
+            total = total.saturating_add(slots(archive.list.capacity(), size_of::<SessionInfo>()));
             for s in &archive.list {
                 total = total.saturating_add(session_bytes(s, seen_bytes));
             }
         }
-        total = total.saturating_add(
-            self.asked
-                .capacity()
-                .saturating_mul(size_of::<String>() + size_of::<i64>() + 1),
-        );
-        for k in self.asked.keys() {
-            total = total.saturating_add(k.capacity());
-        }
-        total = total.saturating_add(
-            self.snap_stamps
-                .capacity()
-                .saturating_mul(size_of::<ServerKey>() + size_of::<SnapStamp>() + 1),
-        );
+        total = total.saturating_add(slots(self.asked.capacity(), size_of::<String>() + size_of::<i64>() + 1));
+        total = self.asked.keys().fold(total, |a, k| a.saturating_add(k.capacity()));
+        total = total.saturating_add(slots(self.snap_stamps.capacity(), size_of::<ServerKey>() + size_of::<SnapStamp>() + 1));
         for srv in self.snap_stamps.keys() {
             total = total.saturating_add(server_key_bytes(srv, seen_bytes));
         }
         if let Some((k, ks)) = &self.shown {
-            total = total
-                .saturating_add(k.capacity())
-                .saturating_add(ks.capacity().saturating_mul(size_of::<String>()))
-                .saturating_add(ks.iter().fold(0usize, |a, s| a.saturating_add(s.capacity())));
+            total = total.saturating_add(k.capacity()).saturating_add(slots(ks.capacity(), size_of::<String>()));
+            total = ks.iter().fold(total, |a, s| a.saturating_add(s.capacity()));
         }
         total.saturating_add(self.order.estimated_bytes(seen_bytes))
     }

@@ -86,21 +86,11 @@ pub fn setting_with(p: &Pal, key: &str, title: &str, about: El, control: El, cen
 }
 
 fn setting_row(p: &Pal, key: &str, title: &str, about: Option<El>, control: El, centred: bool) -> El {
-    let copy = col()
-        .grow(1.0)
-        .shrink()
-        .min_w(0.0)
-        .gap(4.0)
-        .child(text(title.to_owned()).key("title").font(ROW_TITLE).color(p.text).wrap())
-        .children(about.map(|a| a.key("about")));
+    let heading = text(title.to_owned()).key("title").font(ROW_TITLE).color(p.text).wrap();
+    let copy = col().grow(1.0).shrink().min_w(0.0).gap(4.0).child(heading).children(about.map(|a| a.key("about")));
     if ROWS_WRAP.get() {
-        return col()
-            .key(format!("setting-{key}"))
-            .w_full()
-            .gap(16.0)
-            .py(20.0)
-            .child(copy.w_full())
-            .child(row().key("control").w_full().justify_end().child(control));
+        let control = row().key("control").w_full().justify_end().child(control);
+        return col().key(format!("setting-{key}")).w_full().gap(16.0).py(20.0).child(copy.w_full()).child(control);
     }
     let r = row().key(format!("setting-{key}")).w_full().gap(16.0).py(20.0);
     // `data-align="start"` is `align-items: flex-start` (`settings.css:819`): the control keeps
@@ -164,11 +154,7 @@ pub(crate) fn ui_direction() -> Direction {
 }
 
 /// Top-end 20×20 dialog close button shared by Settings modal dialogs.
-pub(crate) fn dialog_close_button<H: SettingsHost + 'static>(
-    p: &Pal,
-    key: &'static str,
-    press: impl Fn(&mut H, &mut Tx) + 'static,
-) -> El {
+pub(crate) fn dialog_close_button<H: SettingsHost + 'static>(p: &Pal, key: &'static str, press: impl Fn(&mut H, &mut Tx) + 'static) -> El {
     el().key(key)
         .role("button")
         .label_static(t!("common.close"))
@@ -187,14 +173,13 @@ pub(crate) fn dialog_close_button<H: SettingsHost + 'static>(
 /// Collapsible section trigger with leading filled triangle, title, and count pill
 /// (used by Projects' "Other projects" and Project Extensions' "Shared with all projects").
 pub(crate) fn count_fold_trigger<H: SettingsHost + 'static>(
-    p: &Pal,
-    key: &'static str,
-    title: &'static str,
-    count: usize,
-    open: bool,
-    press: fn(&mut dyn SettingsHost, &mut Tx),
+    p: &Pal, key: &'static str, title: &'static str, count: usize, open: bool, press: fn(&mut dyn SettingsHost, &mut Tx),
 ) -> El {
     const COUNT: TextStyle = TextStyle::new(11.0, 530.0).lh(16.0);
+    let turn = if open { 0.0 } else { -std::f32::consts::FRAC_PI_2 };
+    let triangle = el().size(20.0, 20.0).center().child(icon(&ic::FILL_TRIANGLE_DOWN, 16.0).color(p.icon_muted).rotate(turn).mirror_in_rtl());
+    let pill = row().h(16.0).min_w(16.0).px(4.0).center().radius(3.0).fill(p.layer2).child(text(count.to_string()).font(COUNT).color(p.muted));
+    let name = row().gap(6.0).center_y().child(text(title).font(crate::pages::NAME).color(p.text)).child(pill);
     row()
         .key(key)
         .role("button")
@@ -210,41 +195,13 @@ pub(crate) fn count_fold_trigger<H: SettingsHost + 'static>(
         .focus_default(p)
         .hover(p.layer2)
         .on_press(move |s: &mut H, tx: &mut Tx| press(s, tx))
-        .child(
-            el().size(20.0, 20.0)
-                .center()
-                .child(
-                    icon(&ic::FILL_TRIANGLE_DOWN, 16.0)
-                        .color(p.icon_muted)
-                        .rotate(if open { 0.0 } else { -std::f32::consts::FRAC_PI_2 })
-                        .mirror_in_rtl(),
-                ),
-        )
-        .child(
-            row()
-                .gap(6.0)
-                .center_y()
-                .child(text(title).font(crate::pages::NAME).color(p.text))
-                .child(
-                    row()
-                        .h(16.0)
-                        .min_w(16.0)
-                        .px(4.0)
-                        .center()
-                        .radius(3.0)
-                        .fill(p.layer2)
-                        .child(text(count.to_string()).font(COUNT).color(p.muted)),
-                ),
-        )
+        .child(triangle)
+        .child(name)
 }
 
 /// Square `⋯` ("More options") popup menu trigger button (`size × size`).
 pub(crate) fn dots_menu_button<H: SettingsHost + PopupHost + 'static>(
-    p: &Pal,
-    anchor: String,
-    size: f32,
-    open: bool,
-    on_open: impl Fn(&mut H, &mut Tx) + 'static,
+    p: &Pal, anchor: String, size: f32, open: bool, on_open: impl Fn(&mut H, &mut Tx) + 'static,
 ) -> El {
     row()
         .key(anchor.clone())
@@ -263,13 +220,6 @@ pub(crate) fn dots_menu_button<H: SettingsHost + PopupHost + 'static>(
 }
 
 /// Full-viewport invisible dismiss scrim portaled behind Settings floating popovers.
-pub(crate) fn dismiss_scrim<H: SettingsHost + 'static>(
-    key: &'static str,
-    on_press: impl Fn(&mut H, &mut Tx) + 'static,
-) -> El {
-    el().key(key)
-        .pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
-        .focusable(false)
-        .a11y_hidden()
-        .on_press(on_press)
+pub(crate) fn dismiss_scrim<H: SettingsHost + 'static>(key: &'static str, on_press: impl Fn(&mut H, &mut Tx) + 'static) -> El {
+    el().key(key).pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0)).focusable(false).a11y_hidden().on_press(on_press)
 }

@@ -52,26 +52,9 @@ pub fn split(text: &str) -> Split<'_> {
     Split { properties: None, body: Cow::Owned(body), rest }
 }
 
+/// `s` with each `\r\n` and lone `\r` as `\n`.
 fn normalize_newlines(s: &str) -> Cow<'_, str> {
-    if !s.contains('\r') {
-        return Cow::Borrowed(s);
-    }
-    let bytes = s.as_bytes();
-    let mut out = String::with_capacity(s.len());
-    let mut last = 0;
-    let mut i = 0;
-    while i < bytes.len() {
-        if bytes[i] == b'\r' {
-            out.push_str(&s[last..i]);
-            out.push('\n');
-            i += if bytes.get(i + 1) == Some(&b'\n') { 2 } else { 1 };
-            last = i;
-        } else {
-            i += 1;
-        }
-    }
-    out.push_str(&s[last..]);
-    Cow::Owned(out)
+    if s.contains('\r') { Cow::Owned(s.replace("\r\n", "\n").replace('\r', "\n")) } else { Cow::Borrowed(s) }
 }
 
 /// The frontmatter's YAML and where the text after it starts: `artifact.ts`'s
@@ -203,30 +186,12 @@ pub fn view<H: FilesHost + 'static>(p: &Pal, sid: &str, path: &str, all: &[Prope
     // Capped, so one long key can't crush every value to a sliver.
     let key_w = list.iter().map(|e| rune::text::measure(&e.key, &[], PROP, None).0.ceil()).fold(0.0, f32::max).min(KEY_MAX);
     let rows = list.iter().map(|e| {
-        row()
-            .role("listitem")
-            .w_full()
-            .items_start()
-            .gap(24.0)
-            .child(text(e.key.clone()).font(PROP).color(p.muted).wrap_anywhere().w(key_w).shrink().min_w(0.0))
-            .child(
-                text(e.value.clone())
-                    .font(if e.code { PROP_CODE } else { PROP })
-                    .color(p.text)
-                    .wrap_anywhere()
-                    .grow(1.0)
-                    .shrink()
-                    .min_w(0.0),
-            )
+        let key = text(e.key.clone()).font(PROP).color(p.muted).wrap_anywhere().w(key_w).shrink().min_w(0.0);
+        let value = text(e.value.clone()).font(if e.code { PROP_CODE } else { PROP }).color(p.text).wrap_anywhere().grow(1.0).shrink().min_w(0.0);
+        row().role("listitem").w_full().items_start().gap(24.0).child(key).child(value)
     });
-    let mut out = col().key("artifact-properties").w_full().mb(28.0).child(
-        col()
-            .w_full()
-            .gap(6.0)
-            .role("list")
-            .label(opencode_i18n::t!("plugin.file.view.properties"))
-            .children(rows),
-    );
+    let entries = col().w_full().gap(6.0).role("list").label(opencode_i18n::t!("plugin.file.view.properties")).children(rows);
+    let mut out = col().key("artifact-properties").w_full().mb(28.0).child(entries);
     if cut {
         let (sid, path) = (sid.to_owned(), path.to_owned());
         let words = opencode_i18n::t!("plugin.file.view.properties.showAll", count = all.len());

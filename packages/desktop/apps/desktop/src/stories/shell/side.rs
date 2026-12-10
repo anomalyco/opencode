@@ -5,33 +5,19 @@ use rune::{El, Play};
 
 use crate::App;
 use crate::palette::Pal;
-use crate::panels::tabs::{ClosedSideTab, panel_key, push_closed_tab};
 use crate::panels::SessionPane;
+use crate::panels::tabs::{ClosedSideTab, panel_key, push_closed_tab};
 use crate::stories::{Story, Trigger, replay, stage};
 
-pub const REGION_VARIANTS: &[(&str, usize)] = &[
-    ("Multiple tabs", 0),
-    ("New tab and recently closed", 1),
-    ("Split panes", 2),
-];
+pub const REGION_VARIANTS: &[(&str, usize)] = &[("Multiple tabs", 0), ("New tab and recently closed", 1), ("Split panes", 2)];
 
-pub const BROWSER_VARIANTS: &[(&str, usize)] = &[
-    ("Active tab", 0),
-    ("Multiple tabs", 1),
-    ("Element picker", 2),
-];
+pub const BROWSER_VARIANTS: &[(&str, usize)] = &[("Active tab", 0), ("Multiple tabs", 1), ("Element picker", 2)];
 
-pub const INSTALL_VARIANTS: &[(&str, usize)] = &[
-    ("Download prompt", 0),
-    ("Downloading", 1),
-    ("Download failed", 2),
-    ("No GitHub login", 3),
-    ("Verifying", 4),
-    ("Paused on battery", 5),
-];
+pub const INSTALL_VARIANTS: &[(&str, usize)] =
+    &[("Download prompt", 0), ("Downloading", 1), ("Download failed", 2), ("No GitHub login", 3), ("Verifying", 4), ("Paused on battery", 5)];
 
 pub const INSTALL_KEYS: &[Trigger] = &[
-    replay(setup_install),
+    replay(|s, _| init_install(s)),
     Trigger::key('p', "Step download +19 MB", |s, play| {
         play.animated();
         let total = 128_352_035u64;
@@ -39,15 +25,12 @@ pub const INSTALL_KEYS: &[Trigger] = &[
             EngineStatus::Downloading { downloaded_bytes, .. } => (downloaded_bytes + 19_000_000).min(total),
             _ => 19_000_000,
         };
-        s.workspace_panes.browser.host.set_mock_status(EngineStatus::Downloading {
-            downloaded_bytes: next,
-            total_bytes: Some(total),
-        });
+        s.workspace_panes.browser.host.set_mock_status(EngineStatus::Downloading { downloaded_bytes: next, total_bytes: Some(total) });
     }),
 ];
 
 pub const REGION_KEYS: &[Trigger] = &[
-    replay(setup_region),
+    replay(|s, _| init_region(s)),
     Trigger::key('b', "Toggle side panel", |s, play| {
         play.animated();
         s.toggle_side_region(&mut rune::Tx::default());
@@ -69,7 +52,7 @@ pub const REGION_KEYS: &[Trigger] = &[
 ];
 
 pub const BROWSER_KEYS: &[Trigger] = &[
-    replay(setup_browser),
+    replay(|s, _| init_browser(s)),
     Trigger::key('t', "New browser tab", |s, _| {
         s.open_new_browser_tab("https://github.com/anomalyco/rune");
     }),
@@ -87,19 +70,16 @@ fn reset_side_stage(s: &mut App) {
 }
 
 fn push_closed_settings_tab(s: &mut App, sid: &str) {
-    let now = *s.now_ms;
-    push_closed_tab(
-        &mut s.session_side_mut(sid).closed,
-        ClosedSideTab {
-            key: "browser:99".into(),
-            title: "localhost:5173/settings".into(),
-            icon_name: Some("globe".into()),
-            file: None,
-            detail: Some("localhost:5173".into()),
-            data: Some("http://localhost:5173/settings".into()),
-            closed_ms: now,
-        },
-    );
+    let tab = ClosedSideTab {
+        key: "browser:99".into(),
+        title: "localhost:5173/settings".into(),
+        icon_name: Some("globe".into()),
+        file: None,
+        detail: Some("localhost:5173".into()),
+        data: Some("http://localhost:5173/settings".into()),
+        closed_ms: *s.now_ms,
+    };
+    push_closed_tab(&mut s.session_side_mut(sid).closed, tab);
 }
 
 fn add_mock_browser_tab(s: &mut App, url: &str, title: &str, status: EngineStatus) -> u64 {
@@ -137,14 +117,7 @@ pub fn init_region(s: &mut App) {
     }
 }
 
-pub fn setup_region(s: &mut App, _play: &mut Play<'_, App>) {
-    init_region(s);
-}
-
-pub const CLOSE_LAST_KEYS: &[Trigger] = &[
-    replay(setup_close_last),
-    Trigger::key('c', "Close the last tab", close_last),
-];
+pub const CLOSE_LAST_KEYS: &[Trigger] = &[replay(setup_close_last), Trigger::key('c', "Close the last tab", close_last)];
 
 /// Changes alone in the side panel, which closes 0.8 s on.
 pub fn init_close_last(s: &mut App) {
@@ -180,10 +153,6 @@ pub fn init_browser(s: &mut App) {
     }
 }
 
-pub fn setup_browser(s: &mut App, _play: &mut Play<'_, App>) {
-    init_browser(s);
-}
-
 pub fn init_install(s: &mut App) {
     reset_side_stage(s);
     let status = match *s.fixture_run.variant {
@@ -196,10 +165,6 @@ pub fn init_install(s: &mut App) {
         _ => EngineStatus::Failed(browser_pane::Fault::Stopped { ended: None, stderr: None }.into()),
     };
     add_mock_browser_tab(s, "http://localhost:3000/", "Local Preview", status);
-}
-
-pub fn setup_install(s: &mut App, _play: &mut Play<'_, App>) {
-    init_install(s);
 }
 
 pub fn view_card(s: &App, p: &Pal) -> El {
@@ -222,10 +187,8 @@ fn scene_side_new_tab(s: &mut App) {
     if let Some(sid) = s.active_session_id().map(str::to_owned) {
         push_closed_settings_tab(s, &sid);
     }
-    seed_browser_history(
-        s,
-        r#"{"visits":[{"url":"https://github.com/anomalyco/rune","title":"anomalyco/rune"},{"url":"http://localhost:3000/dashboard","title":"Local Dashboard"}]}"#,
-    );
+    let visits = r#"{"visits":[{"url":"https://github.com/anomalyco/rune","title":"anomalyco/rune"},{"url":"http://localhost:3000/dashboard","title":"Local Dashboard"}]}"#;
+    seed_browser_history(s, visits);
 }
 
 /// Headless verification scene for `opencode#67580`: side panel New tab page with "From this
@@ -251,33 +214,12 @@ fn scene_browser_new_tab_links(s: &mut App) {
     if let Some(sid) = s.active_session_id().map(str::to_owned)
         && let Some(t) = s.transcripts.get_mut(&sid)
     {
-        t.messages.push(Message::Assistant(Assistant {
-            id: "msg_bntl_a1".into(),
-            completed: Some(1).into(),
-            parts: vec![Part::Text {
-                text: [
-                    "Here are the session links:",
-                    "- https://github.com/anomalyco/opencode/pull/67580",
-                    "- https://github.com/anomalyco/opencode/pull/67581",
-                    "- https://github.com/anomalyco/opencode/pull/67542",
-                    "- https://github.com/anomalyco/opencode/pull/67100",
-                    "- [Design doc](https://opncd.ai/s/abc123)",
-                    "- http://0.0.0.0:3000/dashboard",
-                    "- https://pr-42.opencode-preview.vercel.app",
-                ]
-                .join("\n"),
-            }]
-            .into(),
-            ..Default::default()
-        }));
+        let text = "Here are the session links:\n- https://github.com/anomalyco/opencode/pull/67580\n- https://github.com/anomalyco/opencode/pull/67581\n- https://github.com/anomalyco/opencode/pull/67542\n- https://github.com/anomalyco/opencode/pull/67100\n- [Design doc](https://opncd.ai/s/abc123)\n- http://0.0.0.0:3000/dashboard\n- https://pr-42.opencode-preview.vercel.app".to_owned();
+        let parts = vec![Part::Text { text }].into();
+        t.messages.push(Message::Assistant(Assistant { id: "msg_bntl_a1".into(), completed: Some(1).into(), parts, ..Default::default() }));
     }
-    seed_browser_history(
-        s,
-        r#"{"visits":[{"url":"http://localhost:3000/dashboard","title":"Local Dashboard"},{"url":"https://docs.rs/rune","title":"rune - Rust"}]}"#,
-    );
+    let visits = r#"{"visits":[{"url":"http://localhost:3000/dashboard","title":"Local Dashboard"},{"url":"https://docs.rs/rune","title":"rune - Rust"}]}"#;
+    seed_browser_history(s, visits);
 }
 
-rune_register::register!(crate::scenes::SCENE_LIST: crate::scenes::Scene = [
-    ("side-new-tab", scene_side_new_tab),
-    ("browser-new-tab-links", scene_browser_new_tab_links),
-]);
+rune_register::register!(crate::scenes::SCENE_LIST: crate::scenes::Scene = [("side-new-tab", scene_side_new_tab), ("browser-new-tab-links", scene_browser_new_tab_links)]);
