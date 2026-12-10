@@ -74,7 +74,7 @@ export const Plugin = define({
       editor.update(Agent.ID.make("explore"), (item) => {
         item.name = Agent.Name.make("Explore")
         item.description =
-          'Fast agent specialized for exploring codebases. Use this when you need to quickly find files by patterns (eg. "src/components/**/*.tsx"), search code for keywords (eg. "API endpoints"), or answer questions about the codebase (eg. "how do API endpoints work?"). When calling this agent, specify the desired thoroughness level: "quick" for basic searches, "medium" for moderate exploration, or "very thorough" for comprehensive analysis across multiple locations and naming conventions.'
+          'Read-only agent for broad codebase sweeps across many files, directories, or naming conventions when you only need the conclusion, not file contents. It locates code and reports where things are; do not use it for reviewing, auditing, or checking consistency, since it reads excerpts. Specify the thoroughness level: "medium" for moderate exploration, or "very thorough" for exhaustive searches.'
         item.system = PROMPT_EXPLORE
         item.mode = "subagent"
         item.permissions.push(
