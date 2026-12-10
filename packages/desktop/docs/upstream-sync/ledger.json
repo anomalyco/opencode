@@ -5,9 +5,9 @@
   "upstream_head": "9f3a85d5eea6517f4e634681b7b46988021c58d8",
   "upstream_pre_window_base": "3751be8138ebcf33343eb3f3d011b32fc814103c",
   "rune_desktop_repo": "anomalyco/opencode-rune",
-  "rune_desktop_head": "75b19c1833",
-  "post_1114_commit_count": 1768,
-  "post_1114_in_ledger": 548,
+  "rune_desktop_head": "ceca0fe5e1",
+  "post_1114_commit_count": 1769,
+  "post_1114_in_ledger": 549,
   "post_1114_skipped": 1220,
   "post_1114_skipped_breakdown": {
     "test-only": 113,
@@ -18,9 +18,9 @@
     "server-core-ai-codemode-internal": 702
   },
   "pre_1114_carryover_rows": 15,
-  "total_ledger_rows": 569,
+  "total_ledger_rows": 570,
   "status_counts": {
-    "have it": 403,
+    "have it": 404,
     "not applicable": 159,
     "differs on purpose": 1,
     "partly": 2,
@@ -15631,6 +15631,49 @@
       "risks": "none",
       "workstream": "N/A",
       "rune_pr": "#3431"
+    },
+    {
+      "id": "UP-549",
+      "window": "post-1120",
+      "pr": 69590,
+      "sha": "b06f8789c6",
+      "title": "fix(app): align Go limit notice actions and title",
+      "merged": "2026-12-10",
+      "packages": [
+        "app",
+        "session-ui",
+        "ui"
+      ],
+      "main_files": [
+        "packages/app/src/runtime/i18n/en.ts",
+        "packages/app/src/session/composer/go-limit-tray.tsx",
+        "packages/app/src/session/composer/region.tsx",
+        "packages/session-ui/src/timeline-next/row.tsx",
+        "packages/session-ui/src/timeline/go-access.ts",
+        "packages/session-ui/src/timeline/session-timeline-row.tsx",
+        "packages/session-ui/src/timeline/timeline-row.ts",
+        "packages/session-ui/src/timeline/turn-phase-machine.ts",
+        "packages/ui/src/i18n/en.ts"
+      ],
+      "summary": "Aligns OpenCode Go limit notices across the composer tray and timeline: prefixes Go tray titles with OpenCode (including OpenCode Go limit used up.), renders Turn on Use balance before Upgrade to Go Plus on timeline Go limit status lines, avoids dismissing the tray when the session model finishes loading after a history refusal, and recovers fresh (<= 60 s) refused steps from session history once across the app for both the tray and composer prompt recall.",
+      "size": "M",
+      "status": "have it",
+      "rune_files": [
+        "apps/desktop/src/session/composer/go_limit/mod.rs",
+        "apps/desktop/src/session/composer/go_limit/scenes.rs",
+        "apps/desktop/src/session/composer/go_limit/view.rs",
+        "apps/desktop/src/shell/tick_cadence.rs",
+        "crates/opencode-i18n/locales/official/en.json",
+        "crates/opencode-kit/src/model/transcript.rs",
+        "crates/session-view/src/turn_errors.rs",
+        "features/history/src/rewind/mod.rs",
+        "features/history/src/rewind/take_back.rs"
+      ],
+      "status_evidence": "Ported in #3243 (fd0058b852): updates session.goBalance.goTitle to \"OpenCode Go limit used up.\" and adds ui.sessionTurn.goLimit.useBalance in crates/opencode-i18n/locales/official/en.json; decodes both extra_usage (use_balance) and upgrade actions in go_limit_meta and renders multiple middle-dot inline links (Turn on Use balance before Upgrade to Go Plus) via status_line in crates/session-view/src/turn_errors.rs; splits go_limit.rs into apps/desktop/src/session/composer/go_limit/{mod,view,scenes}.rs with OpenCode-prefixed tray titles, window-wide handled refusal deduplication keyed on {session_id}:{assistant_id}:{created_ms}, optional Shown::model_key so post-load model resolution does not dismiss the tray, and stamp-gated go_limit.poll (registered under SKIP_QUIET in apps/desktop/src/shell/tick_cadence.rs) recovering fresh (<= 60 s) history refusals once; updates features/history/src/rewind/{mod,take_back}.rs with {session}:{assistant}:{created} recall deduplication, deferred claim until the refused step is in the transcript, staged context check, and recall_recent_limit; stamps a.completed on live session.step.ended / session.step.failed in crates/opencode-kit/src/model/transcript.rs so live and history keys match. SolidJS unit/e2e tests and non-English i18n hunks are N/A on Rune desktop.",
+      "depends_on": "UP-538",
+      "risks": "none",
+      "workstream": "N/A",
+      "rune_pr": "#3243"
     }
   ],
   "browser_security_review": {
