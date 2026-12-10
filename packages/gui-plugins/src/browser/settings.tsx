@@ -180,13 +180,17 @@ export default function BrowserSettings(props: { target?: string }) {
         <ui.SettingsRow
           id="settings-browser-links"
           title={ctx.t("settings.links.title")}
-          description={ctx.t(preferences.value.links ? "settings.links.description" : "settings.links.offDescription")}
+          description={ctx.t("settings.links.description")}
         >
-          <ui.Switch
+          <ui.Select
+            class={SETTING_COLUMN}
             label={ctx.t("settings.links.title")}
-            hideLabel
-            checked={preferences.value.links}
-            onChange={(links) => preferences.set({ ...preferences.value, links })}
+            options={[
+              { value: "opencode", label: ctx.t("settings.links.opencode") },
+              { value: "system", label: ctx.t("settings.links.system") },
+            ]}
+            value={preferences.value.links ? "opencode" : "system"}
+            onChange={(where) => preferences.set({ ...preferences.value, links: where === "opencode" })}
           />
         </ui.SettingsRow>
       </ui.SettingsSection>
