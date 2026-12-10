@@ -253,6 +253,10 @@ impl Checkout {
         self.keys_untracked()
     }
 
+    pub(crate) fn active_untracked(&self) -> &ServerKey {
+        &self.slot.active
+    }
+
     pub(super) fn keys_untracked(&self) -> Vec<ServerKey> {
         std::iter::once(self.slot.active.clone()).chain(self.slot.parked.iter().map(|(k, ..)| k.clone())).collect()
     }

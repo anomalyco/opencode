@@ -81,6 +81,28 @@ impl ToolPayloadInner {
     }
 }
 
+/// Read-only export-time byte attribution for one [`ToolPayload`] visit.
+///
+/// Separates unique tool-result output string bytes (`content_output` + `meta_output`) from
+/// structural/summary/input/metadata/error overhead, deduplicating shared `Arc<ToolPayloadInner>`
+/// and `Arc<str>` allocations without hashing or inspecting output text.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct ToolPayloadBytes {
+    /// `true` when this `Arc<ToolPayloadInner>` was already visited in `seen`.
+    pub shared: bool,
+    /// Unique heap bytes of `content_output` + `meta_output` (`0` when `shared`).
+    pub output_bytes: usize,
+    /// Unique heap bytes of `ToolPayloadInner` + `ToolSummary` + `input` + `metadata` + `wire_error` (`0` when `shared`).
+    pub other_bytes: usize,
+    /// Logical byte length of `content_output` + `meta_output` on this visit (even when `shared`,
+    /// for unique-vs-total reference diagnostics — never added into heap byte totals).
+    pub total_output_bytes: usize,
+    /// Whether non-empty `content_output` is present on this payload.
+    pub has_content_output: bool,
+    /// Whether non-empty `meta_output` is present on this payload.
+    pub has_meta_output: bool,
+}
+
 /// Shareable (`Arc`-backed) tool payload holding a pre-extracted [`ToolSummary`] alongside compact
 /// raw JSON slices (`"output"` stored once and spliced out of `metadata`). Keeping transcripts
 /// packed as raw slices without retained `Value` trees cuts collapsed heap while keeping every
@@ -271,6 +293,52 @@ impl ToolPayload {
             .saturating_add(i.content_output.as_deref().map_or(0, str::len))
             .saturating_add(i.meta_output.as_deref().map_or(0, str::len))
             .saturating_add(i.wire_error.as_deref().map_or(0, str::len))
+    }
+
+    /// Export-time read-only attribution of this payload's heap bytes, deduplicating shared
+    /// `Arc<ToolPayloadInner>` and `Arc<str>` allocations through `seen` without hashing or
+    /// reading output contents.
+    pub fn attributed_bytes(&self, seen: &mut std::collections::HashSet<usize>) -> ToolPayloadBytes {
+        let i = &self.0;
+        let content_len = i.content_output.as_deref().map_or(0, str::len);
+        let meta_len = i.meta_output.as_deref().map_or(0, str::len);
+        let total_output_bytes = content_len.saturating_add(meta_len);
+        let has_content_output = content_len > 0;
+        let has_meta_output = meta_len > 0;
+        if !seen.insert(Arc::as_ptr(&self.0) as usize) {
+            return ToolPayloadBytes {
+                shared: true,
+                output_bytes: 0,
+                other_bytes: 0,
+                total_output_bytes,
+                has_content_output,
+                has_meta_output,
+            };
+        }
+        let arc_str_bytes = |arc: &Arc<str>, seen: &mut std::collections::HashSet<usize>| {
+            if arc.is_empty() || is_shared_raw_json(arc) {
+                0
+            } else if seen.insert(Arc::as_ptr(arc).cast::<()>() as usize) {
+                arc.len()
+            } else {
+                0
+            }
+        };
+        let input_len = arc_str_bytes(&i.input, seen);
+        let meta_len_raw = arc_str_bytes(&i.metadata, seen);
+        let other_bytes = std::mem::size_of::<ToolPayloadInner>()
+            .saturating_add(i.summary.heap_bytes_dedup(Some(seen)))
+            .saturating_add(input_len)
+            .saturating_add(meta_len_raw)
+            .saturating_add(i.wire_error.as_deref().map_or(0, str::len));
+        ToolPayloadBytes {
+            shared: false,
+            output_bytes: total_output_bytes,
+            other_bytes,
+            total_output_bytes,
+            has_content_output,
+            has_meta_output,
+        }
     }
 
     /// Materializes `input` as a `serde_json::Value` on demand without pinning it in a cache.

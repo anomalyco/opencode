@@ -536,17 +536,24 @@ impl ToolSummary {
 
     /// Full disjoint heap bytes owned by this summary (cold boxes, `ExecuteSummary`, collapsed
     /// inner call slices, boxed strings, and `Vec` capacities), excluding inline `size_of::<Self>()`.
-    pub(crate) fn heap_bytes(&self) -> usize {
+    pub(crate) fn heap_bytes(&self) -> usize { self.heap_bytes_dedup(None) }
+
+    pub(crate) fn heap_bytes_dedup(&self, mut seen: Option<&mut std::collections::HashSet<usize>>) -> usize {
         use std::mem::size_of;
+        use std::sync::Arc;
         use super::input::opt_str_bytes as os;
         let slice_str = |s: &[Box<str>]| s.iter().fold(s.len().saturating_mul(size_of::<Box<str>>()), |a, x| a.saturating_add(x.len()));
         let vec_str = |v: &Vec<Box<str>>| v.iter().fold(v.capacity().saturating_mul(size_of::<Box<str>>()), |a, x| a.saturating_add(x.len()));
         let files_b = |s: &[ToolFileSummary]| s.iter().fold(s.len().saturating_mul(size_of::<ToolFileSummary>()), |a, f| a.saturating_add(f.file.len()));
         let diags_b = |s: &[ToolDiagnosticSummary]| s.iter().fold(s.len().saturating_mul(size_of::<ToolDiagnosticSummary>()), |a, d| a.saturating_add(d.file.len()).saturating_add(d.message.len()));
-        let exec_b = |opt: &Option<Box<ExecuteSummary>>| opt.as_deref().map_or(0, |e| {
+        let exec_b = |opt: &Option<Box<ExecuteSummary>>, seen: &mut Option<&mut std::collections::HashSet<usize>>| opt.as_deref().map_or(0, |e| {
             let collapsed = e.collapsed.as_deref().map_or(0, |list| {
                 list.iter().fold(list.len().saturating_mul(size_of::<super::codemode::CollapsedCallSummary>()), |a, c| {
-                    let norm = if super::codemode::is_shared_raw_json(&c.norm_input) { 0 } else { c.norm_input.len() };
+                    let norm = if c.norm_input.is_empty() || super::codemode::is_shared_raw_json(&c.norm_input) {
+                        0
+                    } else if seen.as_deref_mut().is_none_or(|s| s.insert(Arc::as_ptr(&c.norm_input).cast::<()>() as usize)) {
+                        c.norm_input.len()
+                    } else { 0 };
                     a.saturating_add(c.tool.len()).saturating_add(norm)
                         .saturating_add(c.input_summary.heap_bytes()).saturating_add(os(&c.metadata))
                 })
@@ -566,15 +573,15 @@ impl ToolSummary {
             MetaDetail::Synthetic { source_call_id, .. } => os(source_call_id),
             MetaDetail::Subagent { session_id, .. } => session_id.len(),
             MetaDetail::Skill(s) | MetaDetail::Error(s) => s.len(),
-            MetaDetail::Execute { exec, job_id, .. } => exec_b(exec).saturating_add(os(job_id)),
+            MetaDetail::Execute { exec, job_id, .. } => exec_b(exec, &mut seen).saturating_add(os(job_id)),
             MetaDetail::ExecuteFiles(ef) => size_of::<ExecuteFilesMeta>()
-                .saturating_add(exec_b(&ef.exec)).saturating_add(files_b(&ef.files))
+                .saturating_add(exec_b(&ef.exec, &mut seen)).saturating_add(files_b(&ef.files))
                 .saturating_add(ef.job_id.as_str().map_or(0, str::len)),
             MetaDetail::Overflow(o) => [&o.error, &o.meta_session_id, &o.shell_id, &o.meta_status, &o.meta_name, &o.meta_command, &o.source_call_id]
                 .into_iter().fold(size_of::<MetaFields>(), |a, s| a.saturating_add(os(s)))
                 .saturating_add(o.job_id.as_str().map_or(0, str::len))
                 .saturating_add(diags_b(&o.diagnostics)).saturating_add(slice_str(&o.loaded))
-                .saturating_add(files_b(&o.files)).saturating_add(exec_b(&o.execute)),
+                .saturating_add(files_b(&o.files)).saturating_add(exec_b(&o.execute, &mut seen)),
         };
         self.input.heap_bytes().saturating_add(meta)
     }

@@ -17,7 +17,7 @@ const NEAR_TOP: f32 = 200.0;
 
 mod bridge;
 mod cache_ref;
-mod cold_pack;
+pub(crate) mod cold_pack;
 mod early;
 mod machines;
 mod ready;

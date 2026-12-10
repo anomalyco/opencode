@@ -4,6 +4,10 @@
 //!   turn outside exported frames, where `Script::allocated_bytes_dedup` walks live VMs).
 //! - Emits strictly compile-time `&'static str` keys and non-zero byte counts (no paths, URLs,
 //!   session IDs, or non-byte counts) so callers can compare `sum(app.* + rune.*)` against `heapLive`.
+//! - **Exclusive transcript partition:** `memory.breakdown` keeps `"app.transcripts"` as the single
+//!   parent row (zero child rows added into `memory.breakdown`), while `tool_outputs` populates the
+//!   separate top-level `"diagnostics.toolOutputs"` section with an exact exclusive partition,
+//!   shared-pointer deduplication counts, cold raw logical bytes, and read-only `cold_pack` timing.
 //! - **Off-allocator rows & GPU residency separation:** `native.storage.sqlite` (C `malloc`,
 //!   falling back to SQLite's page-cache ceiling up to `2 MiB` when `alloc-sites` memstatus is
 //!   off) and `app.office.shared_surfaces` (macOS host Mach IOSurface receiver table) live outside
@@ -29,21 +33,32 @@
 //! - Walks active and parked server halves without swapping or bumping `Tracked` cells,
 //!   deduplicating shared `Rc<ServerPeer>`, `Arc`, `Arc<[u8]>`, `rune::ImageId`, and `Rc<Half>` handles.
 
+mod tool_outputs;
+
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 use std::sync::Arc;
 
 use opencode_kit::model::{
-    Assistant, AssistantCold, Attachment, ColdChunk, Compaction, Inbox, InboxItem, Message,
-    ModelRef, Notice, NoticeKind, Part, SessionCold, SessionInfo, TextPhase, ToolPart, Transcript,
+    Attachment, Inbox, InboxItem, ModelRef, Notice, NoticeKind, SessionCold, SessionInfo,
 };
-use rune_psychoscript::Data;
 use rune::Tracked;
+use rune::time::Instant;
+use rune_psychoscript::Data;
 
+pub(super) use self::tool_outputs::ExportDiagnostics;
+use self::tool_outputs::TranscriptAccumulator;
 use crate::App;
 
-/// Collects disjoint, non-zero `("app.*" | "native.*", bytes)` rows for `CaptureExport::with_memory_breakdown`.
-pub(super) fn collect(app: &App) -> Vec<(&'static str, u64)> {
+/// Export-time memory breakdown rows plus separate non-additive diagnostics.
+pub(super) struct BreakdownReport {
+    pub(super) rows: Vec<(&'static str, u64)>,
+    pub(super) diagnostics: ExportDiagnostics,
+}
+
+/// Collects disjoint, non-zero `("app.*" | "native.*", bytes)` rows for `CaptureExport::with_memory_breakdown`
+/// alongside separate privacy-safe tool-output attribution and cold-pack diagnostics.
+pub(super) fn collect(app: &App, now: Instant) -> BreakdownReport {
     let mut out = Vec::with_capacity(45);
     let mut push = |key: &'static str, bytes: usize| {
         if bytes > 0 {
@@ -52,7 +67,7 @@ pub(super) fn collect(app: &App) -> Vec<(&'static str, u64)> {
     };
 
     let mut seen_bytes: HashSet<usize> = HashSet::new();
-    let srv = collect_servers(app, &mut seen_bytes);
+    let srv = collect_servers(app, now, &mut seen_bytes);
     push("app.transcripts", srv.transcripts);
     push("app.pages", srv.pages);
     push("app.sessions", srv.sessions);
@@ -149,7 +164,7 @@ pub(super) fn collect(app: &App) -> Vec<(&'static str, u64)> {
     }
     push("app.tab_preview.popup_host", crate::view::tab_preview::estimated_bytes(app));
 
-    out
+    BreakdownReport { rows: out, diagnostics: srv.diagnostics }
 }
 
 /// Collects the exporting window's per-owner CPU/GPU residency snapshot (`memory.residency`),
@@ -159,7 +174,7 @@ pub(super) fn collect_residency(
     frozen: Option<rune::render::WindowResidency>,
     is_frozen: bool,
 ) -> Option<rune::render::WindowResidency> {
-    super::super::residency::export_snapshot(app, frozen, is_frozen)
+    super::residency::export_snapshot(app, frozen, is_frozen)
 }
 
 struct ServerBreakdown {
@@ -169,9 +184,10 @@ struct ServerBreakdown {
     pickers: usize,
     search: usize,
     inboxes: usize,
+    diagnostics: ExportDiagnostics,
 }
 
-fn collect_servers(app: &App, seen_bytes: &mut HashSet<usize>) -> ServerBreakdown {
+fn collect_servers(app: &App, now: Instant, seen_bytes: &mut HashSet<usize>) -> ServerBreakdown {
     let mut seen_peers: HashSet<usize> = HashSet::new();
     let mut seen_pickers: HashSet<usize> = HashSet::new();
 
@@ -185,41 +201,57 @@ fn collect_servers(app: &App, seen_bytes: &mut HashSet<usize>) -> ServerBreakdow
         .saturating_mul(size_of::<String>() + size_of::<bool>() + 1)
         .saturating_add(cold_flags.keys().fold(0usize, |a, k| a.saturating_add(k.capacity())));
 
-    let mut out = ServerBreakdown {
-        transcripts: transcripts_bytes(Tracked::untracked(&app.transcripts), seen_bytes)
-            .saturating_add(app.transcript_edits.estimated_bytes()),
-        pages: pages_bytes(Tracked::untracked(&app.pages), seen_bytes).saturating_add(cold_flags_bytes),
-        sessions: sessions_vec_bytes(Tracked::untracked(&app.sessions), seen_bytes),
-        pickers: Tracked::untracked(&app.composer_ext.pickers.catalog).estimated_bytes(&mut seen_pickers),
-        search: app.session_search.estimated_bytes(),
-        inboxes: inboxes_bytes(Tracked::untracked(&app.inboxes), seen_bytes),
-    };
+    let inspector = app.cold_pack_inspector();
+    let timing = inspector.timing(now);
+    let mut transcript_acc = TranscriptAccumulator::default();
+    transcript_acc.add_overhead(app.transcript_edits.estimated_bytes());
+    transcript_acc.walk_active_transcripts(
+        Tracked::untracked(&app.transcripts),
+        &inspector,
+        now,
+        seen_bytes,
+    );
+
+    let mut pages =
+        pages_bytes(Tracked::untracked(&app.pages), &mut transcript_acc, seen_bytes)
+            .saturating_add(cold_flags_bytes);
+    let mut sessions = sessions_vec_bytes(Tracked::untracked(&app.sessions), seen_bytes);
+    let mut pickers =
+        Tracked::untracked(&app.composer_ext.pickers.catalog).estimated_bytes(&mut seen_pickers);
+    let mut search = app.session_search.estimated_bytes();
+    let mut inboxes = inboxes_bytes(Tracked::untracked(&app.inboxes), seen_bytes);
 
     app.checkout.for_each_parked(|link, parked_pages, parked_pickers| {
-        out.pages = out.pages.saturating_add(pages_bytes(parked_pages, seen_bytes));
-        out.pickers = out.pickers.saturating_add(parked_pickers.estimated_bytes(&mut seen_pickers));
-        if let Some(id) = link.peer_id()
-            && !seen_peers.insert(id)
-        {
-            return;
+        pickers = pickers.saturating_add(parked_pickers.estimated_bytes(&mut seen_pickers));
+        let peer_unique = link.peer_id().is_none_or(|id| seen_peers.insert(id));
+        if peer_unique {
+            let _ = link.with_home_data(
+                |parked_sessions, parked_transcripts, parked_inboxes, parked_search| {
+                    sessions =
+                        sessions.saturating_add(sessions_slice_bytes(parked_sessions, seen_bytes));
+                    transcript_acc.walk_parked_transcripts(parked_transcripts, seen_bytes);
+                    inboxes = inboxes.saturating_add(inboxes_bytes(parked_inboxes, seen_bytes));
+                    search = search.saturating_add(parked_search.estimated_bytes());
+                },
+            );
         }
-        let _ = link.with_home_data(|parked_sessions, parked_transcripts, parked_inboxes, parked_search| {
-            out.sessions = out.sessions.saturating_add(sessions_slice_bytes(parked_sessions, seen_bytes));
-            out.transcripts = out.transcripts.saturating_add(transcripts_bytes(parked_transcripts, seen_bytes));
-            out.inboxes = out.inboxes.saturating_add(inboxes_bytes(parked_inboxes, seen_bytes));
-            out.search = out.search.saturating_add(parked_search.estimated_bytes());
-        });
+        pages = pages.saturating_add(pages_bytes(parked_pages, &mut transcript_acc, seen_bytes));
     });
 
-    out
+    let (transcripts, diagnostics) = transcript_acc.finish(timing);
+    ServerBreakdown { transcripts, pages, sessions, pickers, search, inboxes, diagnostics }
 }
 
-fn pages_bytes(pages: &crate::session_pages::State, seen_bytes: &mut HashSet<usize>) -> usize {
+fn pages_bytes(
+    pages: &crate::session_pages::State,
+    transcript_acc: &mut TranscriptAccumulator,
+    seen_bytes: &mut HashSet<usize>,
+) -> usize {
     let mut total = pages
         .estimated_bytes()
         .saturating_add(pages.bridge_overhead_bytes());
     for msg in pages.bridge_messages() {
-        total = total.saturating_add(message_heap_bytes(msg, seen_bytes));
+        total = total.saturating_add(transcript_acc.bridge_message_bytes(msg, seen_bytes));
     }
     total
 }
@@ -396,36 +428,6 @@ fn collect_plugins(app: &App, seen_bytes: &mut HashSet<usize>) -> PluginBreakdow
     }
 }
 
-fn transcripts_bytes(map: &HashMap<String, Transcript>, seen_bytes: &mut HashSet<usize>) -> usize {
-    let bucket = size_of::<String>() + size_of::<Transcript>() + 1;
-    let mut total = map.capacity().saturating_mul(bucket);
-    for (k, t) in map {
-        total = total
-            .saturating_add(k.capacity())
-            .saturating_add(t.session.capacity())
-            .saturating_add(t.messages.capacity().saturating_mul(size_of::<Message>()))
-            .saturating_add(t.append_proof_bytes());
-        for msg in &t.messages {
-            total = total.saturating_add(message_heap_bytes(msg, seen_bytes));
-        }
-        let cold = t.cold_chunks();
-        if !cold.is_empty() {
-            total = total.saturating_add(cold.len().saturating_mul(size_of::<ColdChunk>()));
-            for chunk in cold {
-                total = total
-                    .saturating_add(chunk.stored_bytes())
-                    .saturating_add(chunk.first_id().len())
-                    .saturating_add(chunk.last_id().len())
-                    .saturating_add(chunk.min_id().len())
-                    .saturating_add(chunk.max_id().len())
-                    .saturating_add(chunk.user_ids().len().saturating_mul(size_of::<Box<str>>()))
-                    .saturating_add(chunk.user_ids().iter().fold(0usize, |a, u| a.saturating_add(u.len())));
-            }
-        }
-    }
-    total
-}
-
 fn inboxes_bytes(map: &HashMap<String, Inbox>, seen_bytes: &mut HashSet<usize>) -> usize {
     let bucket = size_of::<String>() + size_of::<Inbox>() + 1;
     let mut total = map.capacity().saturating_mul(bucket);
@@ -454,65 +456,6 @@ fn inboxes_bytes(map: &HashMap<String, Inbox>, seen_bytes: &mut HashSet<usize>) 
     total
 }
 
-fn message_heap_bytes(msg: &Message, seen_bytes: &mut HashSet<usize>) -> usize {
-    match msg {
-        Message::User { id, text } => id.capacity().saturating_add(text.capacity()),
-        Message::Assistant(a) => assistant_heap_bytes(a, seen_bytes),
-        Message::Note { id, text, step, .. } => id
-            .capacity()
-            .saturating_add(text.capacity())
-            .saturating_add(size_of::<Assistant>())
-            .saturating_add(assistant_heap_bytes(step, seen_bytes)),
-        Message::Compaction(c) => compaction_heap_bytes(c),
-        Message::Notice(n) => notice_heap_bytes(n, seen_bytes),
-    }
-}
-
-fn assistant_heap_bytes(a: &Assistant, seen_bytes: &mut HashSet<usize>) -> usize {
-    let mut total = a
-        .id
-        .capacity()
-        .saturating_add(a.agent.as_ref().map_or(0, |ag| ag.heap_bytes(seen_bytes)))
-        .saturating_add(a.model.as_ref().map_or(0, |m| model_ref_arc_bytes(m, seen_bytes)))
-        .saturating_add(a.parts.len().saturating_mul(size_of::<Part>() + size_of::<u64>()));
-    if let Some(c) = a.cold.as_deref() {
-        total = total
-            .saturating_add(size_of::<AssistantCold>())
-            .saturating_add(c.error.as_ref().map_or(0, String::capacity))
-            .saturating_add(c.text_phases.capacity().saturating_mul(size_of::<(usize, TextPhase)>()))
-            .saturating_add(c.changed.capacity().saturating_mul(size_of::<String>()));
-        if let Some(f) = &c.failure {
-            total = total
-                .saturating_add(f.kind.capacity())
-                .saturating_add(f.message.capacity())
-                .saturating_add(f.body.as_ref().map_or(0, String::capacity));
-        }
-        if let Some(r) = &c.retry {
-            total = total.saturating_add(r.message.capacity());
-        }
-        for path in &c.changed {
-            total = total.saturating_add(path.capacity());
-        }
-    }
-    for part in &a.parts {
-        total = total.saturating_add(match part {
-            Part::Text { text } | Part::Reasoning { text, .. } => text.capacity(),
-            Part::Tool(tool) => size_of::<ToolPart>()
-                .saturating_add(tool.id.len())
-                .saturating_add(tool.name.heap_bytes(seen_bytes))
-                .saturating_add(tool.files.as_deref().map_or(0, |files| {
-                    files.len().saturating_mul(size_of::<Attachment>()).saturating_add(
-                        files
-                            .iter()
-                            .fold(0usize, |acc, f| acc.saturating_add(attachment_heap_bytes(f, seen_bytes))),
-                    )
-                }))
-                .saturating_add(tool.payload.heap_bytes()),
-        });
-    }
-    total
-}
-
 fn attachment_heap_bytes(att: &Attachment, seen_bytes: &mut HashSet<usize>) -> usize {
     let raw = if !att.bytes.is_empty() && seen_bytes.insert(Arc::as_ptr(&att.bytes).cast::<()>() as usize) {
         att.bytes.len()
@@ -524,12 +467,6 @@ fn attachment_heap_bytes(att: &Attachment, seen_bytes: &mut HashSet<usize>) -> u
         .saturating_add(att.name.capacity())
         .saturating_add(raw)
         .saturating_add(att.media.as_ref().map_or(0, String::capacity))
-}
-
-fn compaction_heap_bytes(c: &Compaction) -> usize {
-    c.id.capacity()
-        .saturating_add(c.summary.capacity())
-        .saturating_add(c.error.as_ref().map_or(0, |(k, m)| k.capacity().saturating_add(m.capacity())))
 }
 
 fn notice_heap_bytes(n: &Notice, seen_bytes: &mut HashSet<usize>) -> usize {

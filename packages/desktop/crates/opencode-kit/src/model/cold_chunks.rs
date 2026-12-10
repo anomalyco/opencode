@@ -137,6 +137,10 @@ impl ColdChunk {
     #[inline] pub fn raw_len(&self) -> usize { self.0.raw_len as usize }
     #[inline] pub fn stored_bytes(&self) -> usize { self.0.payload.len() }
     #[inline] pub fn user_ids(&self) -> &[Box<str>] { &self.0.user_ids }
+    /// Opaque allocation identity (`Arc::as_ptr`) for export-time deduplication of shared chunks.
+    #[inline] pub fn ptr_id(&self) -> usize { Arc::as_ptr(&self.0) as usize }
+    /// Whether this chunk's payload is stored compressed (vs uncompressed raw fallback).
+    #[inline] pub fn is_compressed(&self) -> bool { matches!(self.0.payload, ChunkPayload::Compressed(_)) }
 
     /// Exact ID membership check without decompressing the chunk payload.
     pub fn contains_id(&self, id: &str) -> bool {

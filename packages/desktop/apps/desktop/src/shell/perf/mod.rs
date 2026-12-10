@@ -15,6 +15,7 @@
 // Linux builds with `#[allow(unsafe_code)]` for version- and size-checked `mi_stats_get`.
 #![deny(unsafe_code)]
 
+mod breakdown;
 pub mod export;
 mod panel;
 pub mod process;
