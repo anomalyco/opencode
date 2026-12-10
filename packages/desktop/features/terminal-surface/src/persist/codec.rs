@@ -1,7 +1,6 @@
 //! Persisted terminal workspace models (`StoredPty`, `StoredWorkspace`) and base64url key codec.
 
-use std::collections::{HashMap, HashSet};
-
+use rustc_hash::{FxHashMap, FxHashSet};
 use serde_json::{Value, json};
 use terminal::RestoreState;
 
@@ -120,9 +119,11 @@ impl StoredWorkspace {
     }
 
     fn from_json_with(v: &Value, include_buffer: bool) -> Self {
-        let mut seen = HashSet::new();
-        let mut all = Vec::new();
-        if let Some(arr) = v["all"].as_array() {
+        let arr = v["all"].as_array();
+        let cap = arr.map_or(0, Vec::len);
+        let mut seen = FxHashSet::with_capacity_and_hasher(cap, Default::default());
+        let mut all = Vec::with_capacity(cap);
+        if let Some(arr) = arr {
             for item in arr {
                 if let Some(pty) = StoredPty::from_json_with(item, include_buffer)
                     && seen.insert(pty.id.clone())
@@ -205,7 +206,7 @@ impl RowDigest {
 }
 
 pub(super) fn fill_missing_buffers(tabs: &mut [StoredPty], raw: &Value) {
-    let mut buffers: HashMap<String, String> =
+    let mut buffers: FxHashMap<String, String> =
         StoredWorkspace::from_json(raw).all.into_iter().filter_map(|p| p.buffer.map(|b| (p.id, b))).collect();
     for item in tabs {
         if item.buffer.is_none() {

@@ -2,7 +2,7 @@
 //! (the clipboard, the browser, the file manager, OS default path opening, and the clock).
 
 use std::cell::RefCell;
-use std::collections::{BTreeMap, HashMap};
+use std::collections::BTreeMap;
 use std::rc::Rc;
 
 use opencode_plugin_runtime::bindings::{
@@ -10,6 +10,7 @@ use opencode_plugin_runtime::bindings::{
     services::{app as app_binding, system as sys_binding},
 };
 use opencode_plugin_spec as spec;
+use rustc_hash::FxHashMap;
 
 use super::app_meta;
 use super::{
@@ -222,7 +223,7 @@ pub fn build(ctx: &mut HostCtx<'_>, vmx: &Rc<Vmx>, name: &str, obj: Val) -> JsRe
 
 struct OffsetCache {
     now_min: i64,
-    offsets: HashMap<i64, i32>,
+    offsets: FxHashMap<i64, i32>,
 }
 
 const OFFSET_CACHE_CAP: usize = 1024;
@@ -243,7 +244,7 @@ fn cached_utc_offset(ms: i64, now_ms: i64) -> i32 {
     thread_local! {
         static OFFSET_CACHE: RefCell<OffsetCache> = RefCell::new(OffsetCache {
             now_min: i64::MIN,
-            offsets: HashMap::new(),
+            offsets: FxHashMap::default(),
         });
     }
     let at_min = ms.div_euclid(60_000);

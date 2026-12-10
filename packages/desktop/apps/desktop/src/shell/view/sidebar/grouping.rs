@@ -1,7 +1,9 @@
 //! The Customize sidebar's grouping, ordering and filtering (`shell/titlebar/sidebar-view.ts`):
 //! pure, over rows the view gathers from the open tabs and the server's sessions.
 
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::BTreeMap;
+
+use rustc_hash::{FxHashMap, FxHashSet};
 
 pub use crate::projects::sidebar::{Filters, Grouping, Ordering, Show, Status, groupings};
 
@@ -68,8 +70,8 @@ pub struct Group {
 /// `sidebarView`: the groups `rows` fall in under `state`.
 pub fn view(rows: &[Row], state: &ViewState) -> Vec<Group> {
     let kept = kept_rows(rows, state);
-    let keys: HashSet<&str> = kept.iter().map(|&i| rows[i].key.as_str()).collect();
-    let mut children: HashMap<&str, Vec<usize>> = HashMap::new();
+    let keys: FxHashSet<&str> = kept.iter().map(|&i| rows[i].key.as_str()).collect();
+    let mut children: FxHashMap<&str, Vec<usize>> = FxHashMap::default();
     for &i in &kept {
         if let Some(parent) = rows[i].parent.as_deref().filter(|p| keys.contains(p)) {
             children.entry(parent).or_default().push(i);
@@ -99,7 +101,7 @@ pub fn view(rows: &[Row], state: &ViewState) -> Vec<Group> {
 
 fn kept_rows(rows: &[Row], state: &ViewState) -> Vec<usize> {
     let visible: Vec<usize> = (0..rows.len()).filter(|&i| rows[i].active || is_visible(&rows[i], state)).collect();
-    let by_key: HashMap<&str, usize> = visible.iter().map(|&i| (rows[i].key.as_str(), i)).collect();
+    let by_key: FxHashMap<&str, usize> = visible.iter().map(|&i| (rows[i].key.as_str(), i)).collect();
     let attached = |mut i: usize| {
         let mut seen = 0;
         loop {
@@ -213,6 +215,8 @@ fn project_buckets(rows: &[Row], top: &[usize], prefix: &str, server: Option<&st
 fn leaf(rows: &[Row], b: Bucket, with_children: &dyn Fn(usize) -> Vec<usize>, collapsed: &BTreeMap<String, bool>) -> Group {
     let open = b.rows.iter().filter(|&&i| rows[i].open).count();
     let list: Vec<usize> = b.rows.iter().flat_map(|&i| with_children(i)).collect();
-    let spans_servers = b.kind == Kind::Project && list.iter().map(|&i| rows[i].server.as_str()).collect::<HashSet<_>>().len() > 1;
+    // More than one distinct server: any row whose server differs from the first row's, without
+    // collecting a set.
+    let spans_servers = b.kind == Kind::Project && list.split_first().is_some_and(|(&first, rest)| rest.iter().any(|&i| rows[i].server != rows[first].server));
     Group { collapsed: collapsed.get(&b.key).copied().unwrap_or(false), open, rows: list, spans_servers, children: None, key: b.key, kind: b.kind, id: b.id, server: b.server }
 }

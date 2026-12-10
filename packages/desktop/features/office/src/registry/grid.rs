@@ -283,7 +283,7 @@ fn follow_link(id: u64, cell: Cell, changed: &mut bool) -> Option<UiEffect> {
             return Some(UiEffect::Open(url));
         }
         let (sheet, target) = office_protocol::link_location(link.location.as_deref()?, &name)?;
-        let index = open.sheets.iter().position(|s| s.to_lowercase() == sheet.to_lowercase())?;
+        let index = open.sheets.iter().position(|s| same_sheet_name(s, &sheet))?;
         *changed = true;
         doc.version += 1;
         if index == open.sheet.index {
@@ -296,6 +296,12 @@ fn follow_link(id: u64, cell: Cell, changed: &mut bool) -> Option<UiEffect> {
         engine::send(Request::Layout { doc_id: id, sheet: index }, None);
         None
     })
+}
+
+/// Whether sheet names `a` and `b` match case-insensitively (`to_lowercase` equality). Two
+/// ASCII names compare in place; only a non-ASCII name pays for the Unicode lowercase copies.
+fn same_sheet_name(a: &str, b: &str) -> bool {
+    if a.is_ascii() && b.is_ascii() { a.eq_ignore_ascii_case(b) } else { a.to_lowercase() == b.to_lowercase() }
 }
 
 pub fn link_at<'a>(frame: &'a SheetFrame, layout: &SheetLayout, sheet: &str, cell: Cell) -> Option<&'a HyperlinkRegion> {

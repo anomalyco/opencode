@@ -3,11 +3,10 @@
 //! folder as submenus (Copy branch name, Open in terminal; Copy path, Reveal, Open in), the
 //! session's changes, the server when it isn't this computer's only one, and Edit project.
 
-use std::collections::HashMap;
-
 use opencode_kit::servers::ServerKey;
 use rune::Tx;
 use rune_theme_opencode::icons as ic;
+use rustc_hash::FxHashMap;
 
 use super::location::TRIGGER;
 use crate::App;
@@ -23,7 +22,7 @@ fn branch_key(server: &ServerKey, dir: &str) -> (ServerKey, String) {
 /// dialog for a new worktree the session didn't move into.
 #[derive(Default)]
 pub struct Location {
-    branches: HashMap<(ServerKey, String), Option<String>>,
+    branches: FxHashMap<(ServerKey, String), Option<String>>,
     changes: Changes,
     pub(super) recovery: Option<super::move_recovery::Recovery>,
 }

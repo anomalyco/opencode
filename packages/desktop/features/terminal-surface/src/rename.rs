@@ -8,7 +8,6 @@
 //! save takes an attempt (`machine.ts` `Mutations.renames`), so only the newest answer for a
 //! terminal lands.
 
-use std::collections::HashMap;
 use std::hash::{Hash, Hasher};
 
 use opencode_i18n::t;
@@ -17,6 +16,7 @@ use rune::machine::{Attempt, Effects, Seq};
 use rune::{El, Key, KeyEvent, PointerPress, TextEdit, Tx};
 use opencode_ui::palette::Pal;
 use opencode_ui::style::UI;
+use rustc_hash::FxHashMap;
 
 use crate::{ContextMenuEntry, ContextMenuSpec, TerminalJob, TerminalSurfaceHost, ops, panel_key, persist};
 
@@ -51,7 +51,7 @@ pub enum Edit {
 pub struct Renames {
     seq: Seq,
     edit: Edit,
-    saving: HashMap<String, (Attempt, (String, bool))>,
+    saving: FxHashMap<String, (Attempt, (String, bool))>,
 }
 
 enum Event {

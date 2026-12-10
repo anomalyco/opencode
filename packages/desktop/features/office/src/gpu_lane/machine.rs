@@ -2,8 +2,6 @@
 //!
 //! Zero I/O, zero locks, zero globals, zero `unsafe` code.
 
-use std::collections::HashMap;
-
 use office_protocol::gpu::{
     fence_handle_name, frame_byte_size, is_valid_handle_name, is_valid_session_nonce,
     texture_handle_name,
@@ -17,6 +15,7 @@ use office_protocol::{
     GpuLaneStatus, GpuPixelFormat, GpuPoolSlot, GpuTransportKind, MAX_GPU_POOL_BYTES,
 };
 use rune::compose::DeviceKey;
+use rustc_hash::FxHashMap;
 
 /// In-flight host offer awaiting `Response::GpuLane`.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -69,8 +68,8 @@ pub struct ActiveLane {
     pub nonce: String,
     pub max_slots: u32,
     pub max_pool_bytes: u64,
-    pub slots: HashMap<u32, RegisteredSlot>,
-    pub watermarks: HashMap<u32, SlotWatermark>,
+    pub slots: FxHashMap<u32, RegisteredSlot>,
+    pub watermarks: FxHashMap<u32, SlotWatermark>,
 }
 
 /// Boxed payload for [`GpuLaneState::FallbackBytes`].
@@ -370,8 +369,8 @@ pub(crate) fn step(state: &mut GpuLaneState, event: GpuLaneEvent) -> Vec<GpuLane
                     nonce: p.nonce,
                     max_slots,
                     max_pool_bytes,
-                    slots: HashMap::new(),
-                    watermarks: HashMap::new(),
+                    slots: FxHashMap::default(),
+                    watermarks: FxHashMap::default(),
                 }));
                 Vec::new()
             } else {
@@ -605,8 +604,8 @@ fn validate_slot_registration(
     nonce: &str,
     max_slots: u32,
     max_pool_bytes: u64,
-    slots: &HashMap<u32, RegisteredSlot>,
-    watermarks: &HashMap<u32, SlotWatermark>,
+    slots: &FxHashMap<u32, RegisteredSlot>,
+    watermarks: &FxHashMap<u32, SlotWatermark>,
 ) -> Result<RegisteredSlot, String> {
     if slot.slot_id >= max_slots {
         return Err(format!("slot_id {} exceeds max_slots {max_slots}", slot.slot_id));

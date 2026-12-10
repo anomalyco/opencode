@@ -5,11 +5,10 @@
 //! Switching back to Tabs restores any snapshotted session tabs that closed and closes tabs opened
 //! during List, while always keeping the currently viewed session.
 
-use std::collections::HashSet;
-
 use opencode_kernel::Slot;
 use opencode_kit::servers::ServerKey;
 use rune::Tx;
+use rustc_hash::FxHashSet;
 use serde_json::{Value, json};
 
 use crate::App;
@@ -132,25 +131,22 @@ pub fn sync(s: &mut App, tx: &mut Tx) {
 }
 
 fn restore_tabs(s: &mut App, snap: &ListSnapshot, tx: &mut Tx) {
-    let kept: HashSet<&str> = snap.keys.iter().map(String::as_str).collect();
+    let kept: FxHashSet<&str> = snap.keys.iter().map(String::as_str).collect();
     let current_uid = s.current_tab();
     let current_key = current_uid.as_deref().and_then(|u| s.tab(u)).map(|t| t.key().encode());
-    let mut open: HashSet<String> = s.tabs.iter().map(|t| t.key().encode()).collect();
+    let mut open: FxHashSet<String> = FxHashSet::with_capacity_and_hasher(s.tabs.len() + snap.sessions.len(), Default::default());
+    open.extend(s.tabs.iter().map(|t| t.key().encode()));
 
     for (server, session_id) in &snap.sessions {
         let key = opencode_kit::servers::TabKey::session(server.clone(), session_id.clone()).encode();
         if open.contains(&key) {
             continue;
         }
-        let title = if server == crate::servers::runtime::active(s) {
-            s.session(session_id).map(|i| i.title.to_string()).unwrap_or_default()
+        // One active-server check and one session lookup for both fields.
+        let (title, dir) = if server == crate::servers::runtime::active(s) {
+            s.session(session_id).map(|i| (i.title.to_string(), i.directory.clone())).unwrap_or_default()
         } else {
-            String::new()
-        };
-        let dir = if server == crate::servers::runtime::active(s) {
-            s.session(session_id).map(|i| i.directory.clone()).unwrap_or_default()
-        } else {
-            String::new()
+            (String::new(), String::new())
         };
         s.tabs.push(Tab {
             id: session_id.clone(),

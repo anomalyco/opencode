@@ -11,11 +11,10 @@ mod machine;
 mod model;
 mod view;
 
-use std::collections::HashSet;
-
 use opencode_kernel::{EscapeLayer, Feature, KernelBuilder, OverlayRegistration, Slot};
 use opencode_kit::servers::ServerKey;
 use rune::{El, PointerPress, Tx};
+use rustc_hash::FxHashSet;
 use session_view::palette::Pal;
 
 use crate::App;
@@ -212,7 +211,7 @@ fn poll(s: &mut App, _now: f64, _tx: &mut Tx) -> bool {
         store.last_mode = Some(mode);
         return store.state.step(SidebarSelectionEvent::Clear);
     }
-    let available: HashSet<String> = model::collect_items(s).into_iter().map(|i| i.key).collect();
+    let available: FxHashSet<String> = model::collect_items(s).into_iter().map(|i| i.key).collect();
     let store = s.kernel.slots.get_mut(&SIDEBAR_SELECTION);
     store.last_mode = Some(mode);
     store.state.step(SidebarSelectionEvent::Prune { available: &available })

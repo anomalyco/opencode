@@ -5,7 +5,7 @@
 //! active row when idle) to the clicked row; Cmd/Ctrl+Shift-click adds that range to the
 //! existing selection; Cmd/Ctrl-click toggles one row; pruning drops rows that leave the list.
 
-use std::collections::HashSet;
+use rustc_hash::FxHashSet;
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub(crate) enum SidebarSelectionState {
@@ -29,7 +29,7 @@ pub(crate) enum SidebarSelectionEvent<'a> {
         ordered_keys: &'a [String],
     },
     Prune {
-        available: &'a HashSet<String>,
+        available: &'a FxHashSet<String>,
     },
     Clear,
 }
@@ -59,20 +59,21 @@ impl SidebarSelectionState {
                 let Self::Selected { keys, anchor } = self else {
                     return false;
                 };
-                let next_keys: Vec<String> = keys.iter().filter(|k| available.contains(k.as_str())).cloned().collect();
-                if next_keys.is_empty() {
+                // Count first: the common no-op prune (every key and the anchor still listed)
+                // allocates nothing, and a real prune compacts `keys` in place.
+                let kept = keys.iter().filter(|k| available.contains(k.as_str())).count();
+                if kept == 0 {
                     *self = Self::Idle;
                     return true;
                 }
-                let next_anchor = if available.contains(anchor.as_str()) {
-                    anchor.clone()
-                } else {
-                    next_keys[0].clone()
-                };
-                if next_keys.len() == keys.len() && next_anchor == *anchor {
+                let anchor_kept = available.contains(anchor.as_str());
+                if kept == keys.len() && anchor_kept {
                     return false;
                 }
-                *self = Self::Selected { keys: next_keys, anchor: next_anchor };
+                keys.retain(|k| available.contains(k.as_str()));
+                if !anchor_kept {
+                    anchor.clone_from(&keys[0]);
+                }
                 true
             }
             SidebarSelectionEvent::Toggle { key, ordered_keys } => {
@@ -96,7 +97,7 @@ impl SidebarSelectionState {
                             }
                             return true;
                         }
-                        let mut next_set: HashSet<&str> = keys.iter().map(String::as_str).collect();
+                        let mut next_set: FxHashSet<&str> = keys.iter().map(String::as_str).collect();
                         next_set.insert(key);
                         let next_keys: Vec<String> = ordered_keys
                             .iter()
@@ -127,7 +128,7 @@ impl SidebarSelectionState {
                 let range = &ordered_keys[start..=end];
                 let next_keys: Vec<String> = match self {
                     Self::Selected { keys, .. } if additive => {
-                        let mut combined: HashSet<&str> = keys.iter().map(String::as_str).collect();
+                        let mut combined: FxHashSet<&str> = keys.iter().map(String::as_str).collect();
                         for k in range {
                             combined.insert(k.as_str());
                         }

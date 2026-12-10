@@ -23,6 +23,7 @@ use std::sync::mpsc::{Receiver, SyncSender, TrySendError};
 use rune::time::Instant;
 
 use rune::{ElementInfo, MotionElement, NodeId, Runtime};
+use rustc_hash::{FxHashMap, FxHashSet};
 use serde_json::{Value, json};
 
 use rune::motion_gate::{Recording, check, rule, short};
@@ -77,7 +78,8 @@ struct Sample {
     event: bool,
     load: bool,
     els: Vec<ElementInfo>,
-    index: HashMap<u64, u32>,
+    /// Keyed by an already-mixed SipHash of the path, so Fx skips hashing it a second time.
+    index: FxHashMap<u64, u32>,
     bytes: usize,
 }
 
@@ -105,7 +107,7 @@ impl Sample {
     fn take(els: &[ElementInfo], ms: f64, input: bool, event: bool, load: bool) -> Sample {
         let mut kept = vec![u32::MAX; els.len()];
         let mut out = Vec::new();
-        let mut index = HashMap::new();
+        let mut index = FxHashMap::default();
         let mut bytes = 0;
         for (i, e) in els.iter().enumerate() {
             if area(&e.visible) < 1.0 { continue; }
@@ -143,7 +145,7 @@ pub struct Watch {
     ring: VecDeque<Sample>,
     bytes: usize,
     event_seq: u64,
-    dups: HashSet<String>,
+    dups: FxHashSet<String>,
     flights: flights::Flights,
 }
 
@@ -165,7 +167,7 @@ impl Watch {
         }
         let mut lines = self.flights.step(&self.ring, window, events);
         let Some(latest) = self.ring.back() else { return lines };
-        let dups: HashSet<String> = latest.els.iter().filter(|e| dup(e) && shown(e)).map(|e| short(&e.path)).collect();
+        let dups: FxHashSet<String> = latest.els.iter().filter(|e| dup(e) && shown(e)).map(|e| short(&e.path)).collect();
         self.dups.retain(|d| dups.contains(d));
         let fresh: Vec<String> = dups.into_iter().filter(|d| !self.dups.contains(d)).collect();
         let jumped = self.jumped();
@@ -317,7 +319,8 @@ impl Feed {
 /// The watch thread's half: the paths, the ring and the file.
 pub struct Worker {
     seq: u64,
-    paths: HashMap<NodeId, (String, Option<String>)>,
+    /// Keyed by `NodeId` with the same `IdHasher` as `Feed::sent`.
+    paths: HashMap<NodeId, (String, Option<String>), BuildHasherDefault<IdHasher>>,
     events: Events,
     watch: Watch,
     path: PathBuf,
@@ -336,7 +339,7 @@ enum LogFile {
 
 impl Worker {
     fn new(path: PathBuf) -> Worker {
-        Worker { seq: 0, paths: HashMap::new(), events: Events::default(), watch: Watch::default(), path, file: LogFile::Closed, minute: (0.0, 0) }
+        Worker { seq: 0, paths: HashMap::default(), events: Events::default(), watch: Watch::default(), path, file: LogFile::Closed, minute: (0.0, 0) }
     }
 
     /// Takes one frame and returns the lines it shows. A frame dropped on the way empties the

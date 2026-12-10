@@ -10,12 +10,11 @@
 //! A host takes [`Seen::of`] before it applies what the stream brought and hands it to
 //! [`Arrivals::landed`] after, or names each arrival itself ([`Event::Arrived`]).
 
-use std::collections::HashMap;
-
 use opencode_kit::model::{Message, Transcript};
 use rune::Tx;
 use rune::machine::Effects;
 use rune_knobs::Knobs;
+use rustc_hash::FxHashMap;
 
 /// Where the open session ended before a poll.
 pub struct Seen {
@@ -38,7 +37,7 @@ pub enum Arrivals {
     Idle,
     /// Session `session` shows. `growing`: its prompts growing in, with when each landed on the
     /// app clock. `landing`: how its rows land at the next poll.
-    Tracking { session: String, growing: HashMap<String, f64>, landing: Landing },
+    Tracking { session: String, growing: FxHashMap<String, f64>, landing: Landing },
 }
 
 /// How the tracked session's rows land at the next poll.
@@ -90,7 +89,7 @@ impl Arrivals {
                     }
                     _ => {
                         let landing = if first { Landing::Settling } else { Landing::Moving };
-                        *self = Arrivals::Tracking { session: session.to_owned(), growing: HashMap::new(), landing };
+                        *self = Arrivals::Tracking { session: session.to_owned(), growing: FxHashMap::default(), landing };
                     }
                 }
                 Effects::none()

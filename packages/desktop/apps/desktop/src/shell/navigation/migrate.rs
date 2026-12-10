@@ -2,16 +2,15 @@
 //! `navigation.groups` and `navigation.pins` (`packages/app/src/shell/navigation/migrate.ts`,
 //! `opencode#67795`). Legacy pin folders remain intact so Consolidated still reads them.
 
-use std::collections::{HashMap, HashSet};
-
 use opencode_kit::servers::ServerKey;
+use rustc_hash::{FxHashMap, FxHashSet};
 
 use super::groups::{self, GroupsDoc, NavGroup, nav_key};
 use crate::App;
 use crate::tabs::pins::{self, PinColor, PinItem, PinRef};
 
 fn add_members(doc: &mut GroupsDoc, source: &[NavGroup], members: &[(String, String)]) -> bool {
-    let mut added: HashMap<String, String> = HashMap::new();
+    let mut added: FxHashMap<String, String> = FxHashMap::default();
     for (key, gid) in members.iter().rev() {
         if !doc.membership.contains_key(key) {
             added.insert(key.clone(), gid.clone());
@@ -20,20 +19,21 @@ fn add_members(doc: &mut GroupsDoc, source: &[NavGroup], members: &[(String, Str
     if added.is_empty() {
         return false;
     }
-    let used: HashSet<&str> = added.values().map(String::as_str).collect();
-    let known: HashSet<String> = doc.groups.iter().map(|g| g.id.clone()).collect();
-    for g in source {
-        if used.contains(g.id.as_str()) && !known.contains(&g.id) {
-            doc.groups.push(g.clone());
-        }
-    }
-    let ordered: HashSet<String> = doc.order.iter().cloned().collect();
-    let mut seen_order = HashSet::new();
+    // Borrowed `&str` sets: gather what to append first, then extend, instead of cloning every
+    // existing group id and order key into owned sets.
+    let used: FxHashSet<&str> = added.values().map(String::as_str).collect();
+    let known: FxHashSet<&str> = doc.groups.iter().map(|g| g.id.as_str()).collect();
+    let new_groups: Vec<NavGroup> = source.iter().filter(|g| used.contains(g.id.as_str()) && !known.contains(g.id.as_str())).cloned().collect();
+    doc.groups.extend(new_groups);
+    let ordered: FxHashSet<&str> = doc.order.iter().map(String::as_str).collect();
+    let mut seen_order: FxHashSet<&str> = FxHashSet::default();
+    let mut new_order: Vec<String> = Vec::new();
     for (k, _) in members {
-        if added.contains_key(k) && !ordered.contains(k) && seen_order.insert(k.clone()) {
-            doc.order.push(k.clone());
+        if added.contains_key(k) && !ordered.contains(k.as_str()) && seen_order.insert(k.as_str()) {
+            new_order.push(k.clone());
         }
     }
+    doc.order.extend(new_order);
     for (k, gid) in added {
         doc.membership.insert(k, gid);
     }
@@ -44,7 +44,7 @@ fn add_members(doc: &mut GroupsDoc, source: &[NavGroup], members: &[(String, Str
 pub fn run(s: &mut App) {
     let (tab_sources, tab_members) = {
         let tg = &crate::tabs::groups::state(s).doc;
-        let ids: HashSet<&str> = tg.manual_groups.iter().map(|g| g.id.as_str()).collect();
+        let ids: FxHashSet<&str> = tg.manual_groups.iter().map(|g| g.id.as_str()).collect();
         let sources: Vec<NavGroup> = tg
             .manual_groups
             .iter()
