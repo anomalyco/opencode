@@ -55,10 +55,7 @@ const description = (shell?: string, codeMode = false) =>
     "Rely on automatic truncation unless filtering the output is more useful.",
     // Code Mode has no timeout or background parameter.
     ...(codeMode
-      ? [
-          "Check `truncated` before parsing `output`; when true, read `fullOutputPath` or re-run with a narrower command.",
-          "Commands run until they exit.",
-        ]
+      ? ["Commands run until they exit."]
       : [
           "Commands still running after their timeout move to the background.",
           "Background commands return immediately, and you will be notified when they complete.",
