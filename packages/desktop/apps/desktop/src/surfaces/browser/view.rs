@@ -180,7 +180,8 @@ pub fn surface(s: &App, p: &Pal, tab_id: u64, scale: f32) -> Option<El> {
 fn set_browser_pane_size(app: &mut App, w: f32, h: f32) {
     const CAP: usize = 32;
     thread_local! {
-        static LAST: std::cell::RefCell<Vec<((u64, usize), (u32, u32))>> = const { std::cell::RefCell::new(Vec::new()) };
+        static LAST: std::cell::RefCell<std::collections::VecDeque<((u64, usize), (u32, u32))>> =
+            const { std::cell::RefCell::new(std::collections::VecDeque::new()) };
     }
     let key = {
         let b = rune::Tracked::untracked(&app.workspace_panes.browser);
@@ -200,9 +201,9 @@ fn set_browser_pane_size(app: &mut App, w: f32, h: f32) {
             *v = bits;
         } else {
             if entries.len() >= CAP {
-                entries.remove(0);
+                entries.pop_front();
             }
-            entries.push((key, bits));
+            entries.push_back((key, bits));
         }
     });
 }

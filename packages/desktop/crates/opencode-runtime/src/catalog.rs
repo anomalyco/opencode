@@ -2,7 +2,7 @@
 //! both for every root on attachment; scanning the catalog per root is quadratic.
 
 use std::cell::RefCell;
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::sync::Arc;
 
 use opencode_kit::model::SessionInfo;
@@ -38,7 +38,7 @@ pub struct CostDelta {
 }
 
 #[derive(Default)]
-pub struct Catalog(RefCell<Vec<Snapshot>>);
+pub struct Catalog(RefCell<VecDeque<Snapshot>>);
 
 #[derive(Default)]
 struct Snapshot {
@@ -201,18 +201,20 @@ impl Catalog {
         let cost_key = (epochs.cost.0 == cell_id).then_some(epochs.cost);
         let mut slots = self.0.borrow_mut();
         let is_new = if let Some(pos) = slots.iter().rposition(|s| s.key.0 == cell_id) {
-            if pos + 1 != slots.len() {
-                slots[pos..].rotate_left(1);
+            if pos + 1 != slots.len()
+                && let Some(existing) = slots.remove(pos)
+            {
+                slots.push_back(existing);
             }
             false
         } else {
             if slots.len() >= MAX_SERVERS {
-                slots.remove(0);
+                slots.pop_front();
             }
-            slots.push(Snapshot::default());
+            slots.push_back(Snapshot::default());
             true
         };
-        let snap = slots.last_mut()?;
+        let snap = slots.back_mut()?;
         snap.sync_rows(raw, key, lineage, is_new);
         if with_costs {
             snap.sync_costs(raw, cost_key);

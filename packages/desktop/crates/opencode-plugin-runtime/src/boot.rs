@@ -1,6 +1,8 @@
 //! Explicit state machine for staged plugin host startup (`Boot`, `Folders`, `Doze`) and
 //! manifest platform/channel filtering.
 
+use std::collections::VecDeque;
+
 use opencode_plugin_spec::{Channel, Manifest, Platform};
 
 use crate::sources::Found;
@@ -34,7 +36,7 @@ pub enum Boot {
         /// Where reading the plugin folders stands.
         folders: Folders,
         /// Built-ins this launch's first screen doesn't show, started after its first frame.
-        later: Vec<Found>,
+        later: VecDeque<Found>,
         /// The boot record knows the built-ins' records, and those of `later` that have one
         /// haven't gone to sleep yet (`doze_owed`).
         doze: Doze,
@@ -55,28 +57,63 @@ pub enum BootEffect {
     ReadFolders,
 }
 
+/// Borrowed read-only view over the deferred boot queue ([`Boot::later`]).
+#[derive(Clone, Copy)]
+pub struct LaterRef<'a>(Option<&'a VecDeque<Found>>);
+
+impl<'a> LaterRef<'a> {
+    #[inline]
+    pub fn iter(self) -> std::collections::vec_deque::Iter<'a, Found> {
+        self.0.map_or_else(std::collections::vec_deque::Iter::default, VecDeque::iter)
+    }
+
+    #[inline]
+    pub fn first(self) -> Option<&'a Found> {
+        self.0.and_then(VecDeque::front)
+    }
+
+    #[inline]
+    pub fn len(self) -> usize {
+        self.0.map_or(0, VecDeque::len)
+    }
+
+    #[inline]
+    pub fn is_empty(self) -> bool {
+        self.0.is_none_or(VecDeque::is_empty)
+    }
+}
+
+impl<'a> IntoIterator for LaterRef<'a> {
+    type Item = &'a Found;
+    type IntoIter = std::collections::vec_deque::Iter<'a, Found>;
+
+    fn into_iter(self) -> Self::IntoIter {
+        self.iter()
+    }
+}
+
 impl Boot {
     pub fn is_started(&self) -> bool {
         matches!(self, Self::Started { .. })
     }
 
-    pub fn later(&self) -> &[Found] {
+    pub fn later(&self) -> LaterRef<'_> {
         match self {
-            Self::Unstarted => &[],
-            Self::Started { later, .. } => later,
+            Self::Unstarted => LaterRef(None),
+            Self::Started { later, .. } => LaterRef(Some(later)),
         }
     }
 
     pub fn take_later(&mut self) -> Vec<Found> {
         match self {
             Self::Unstarted => Vec::new(),
-            Self::Started { later, .. } => std::mem::take(later),
+            Self::Started { later, .. } => std::mem::take(later).into(),
         }
     }
 
     pub fn push_later(&mut self, found: Found) {
         if let Self::Started { later, .. } = self {
-            later.push(found);
+            later.push_back(found);
         }
     }
 
@@ -88,21 +125,21 @@ impl Boot {
 
     pub fn set_later(&mut self, keep: Vec<Found>) {
         if let Self::Started { later, .. } = self {
-            *later = keep;
+            *later = keep.into();
         }
     }
 
     pub fn pop_front_later(&mut self) -> Option<Found> {
         match self {
-            Self::Started { later, .. } if !later.is_empty() => Some(later.remove(0)),
-            _ => None,
+            Self::Started { later, .. } => later.pop_front(),
+            Self::Unstarted => None,
         }
     }
 
     pub fn step(&mut self, event: BootEvent) -> Vec<BootEffect> {
         match (self, event) {
             (boot @ Self::Unstarted, BootEvent::Start { later, doze }) => {
-                *boot = Self::Started { folders: Folders::Unread, later, doze };
+                *boot = Self::Started { folders: Folders::Unread, later: later.into(), doze };
                 Vec::new()
             }
             (Self::Started { doze: doze @ Doze::Owed, .. }, BootEvent::Doze) => {

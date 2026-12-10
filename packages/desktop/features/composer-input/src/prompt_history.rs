@@ -4,6 +4,8 @@
 //! ([`PROMPT_HISTORY_DOCUMENT`]; long prompts are chunked there). The first frame doesn't draw it,
 //! so it comes in after ([`PromptHistory::hydrate`]).
 
+use std::collections::VecDeque;
+
 use opencode_platform::storage;
 use rune::{TextEdit, Waker};
 
@@ -79,7 +81,7 @@ impl PromptHistory {
         }
     }
 
-    pub fn entries(&self, shell: bool) -> &[Entry] {
+    pub fn entries(&self, shell: bool) -> &VecDeque<Entry> {
         self.inner.entries(shell)
     }
 

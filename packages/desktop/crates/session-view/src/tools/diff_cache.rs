@@ -12,6 +12,7 @@
 //! fresh per view.
 
 use std::cell::{Cell, RefCell};
+use std::collections::VecDeque;
 use std::collections::hash_map::DefaultHasher;
 use std::hash::{Hash, Hasher};
 use std::ops::Range;
@@ -353,7 +354,8 @@ impl PreparedDiff {
 }
 
 thread_local! {
-    static DIFF_PREP_CACHE: RefCell<Vec<Arc<PreparedDiff>>> = const { RefCell::new(Vec::new()) };
+    static DIFF_PREP_CACHE: RefCell<VecDeque<Arc<PreparedDiff>>> =
+        const { RefCell::new(VecDeque::new()) };
     static DIFF_PREP_REST: Cell<bool> = const { Cell::new(false) };
 }
 
@@ -361,15 +363,15 @@ fn rest_diff_cache() {
     rest_trim(true);
 }
 
-fn trim_to_budget(cache: &mut Vec<Arc<PreparedDiff>>, cap: usize, max_bytes: usize) {
+fn trim_to_budget(cache: &mut VecDeque<Arc<PreparedDiff>>, cap: usize, max_bytes: usize) {
     // Unlink any entry that exceeds `max_bytes` on its own first so an oversized entry never
     // evicts smaller healthy entries before being evicted itself.
     cache.retain(|entry| entry.retained_bytes() <= max_bytes);
     let mut total = cache
         .iter()
         .fold(0usize, |acc, entry| acc.saturating_add(entry.retained_bytes()));
-    while !cache.is_empty() && (cache.len() > cap || total > max_bytes) {
-        let evicted = cache.remove(0);
+    while cache.len() > cap || total > max_bytes {
+        let Some(evicted) = cache.pop_front() else { break };
         total = total.saturating_sub(evicted.retained_bytes());
     }
 }
@@ -393,10 +395,11 @@ pub(super) fn prepare(fd: &FileDiff, lang: Option<&'static str>) -> Arc<Prepared
     DIFF_PREP_CACHE.with_borrow_mut(|cache| {
         if let Some(pos) = cache.iter().position(|entry| entry.key == key) {
             let last = cache.len().saturating_sub(1);
-            if pos != last {
-                let entry = cache.remove(pos);
+            if pos != last
+                && let Some(entry) = cache.remove(pos)
+            {
                 let out = Arc::clone(&entry);
-                cache.push(entry);
+                cache.push_back(entry);
                 return out;
             }
             return Arc::clone(&cache[pos]);
@@ -405,7 +408,7 @@ pub(super) fn prepare(fd: &FileDiff, lang: Option<&'static str>) -> Arc<Prepared
         if prepared.retained_bytes() > DIFF_PREP_MAX_BYTES {
             return prepared;
         }
-        cache.push(Arc::clone(&prepared));
+        cache.push_back(Arc::clone(&prepared));
         trim_to_budget(cache, DIFF_PREP_CAP, DIFF_PREP_MAX_BYTES);
         prepared
     })

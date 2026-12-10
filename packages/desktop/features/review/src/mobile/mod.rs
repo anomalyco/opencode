@@ -5,6 +5,7 @@
 
 mod flat;
 
+use std::collections::VecDeque;
 use std::rc::Rc;
 
 use opencode_code_view::notes::LineNotes;
@@ -38,7 +39,7 @@ fn doc_bytes(d: &DiffDocState) -> usize {
 /// unified diff (`Accordion multiple`).
 #[derive(Default)]
 pub struct NarrowReview {
-    open: Vec<(String, DiffDocState)>,
+    open: VecDeque<(String, DiffDocState)>,
 }
 
 impl NarrowReview {
@@ -47,7 +48,7 @@ impl NarrowReview {
         self.open.iter().map(|(p, _)| p.clone()).collect()
     }
 
-    pub fn open_diffs(&self) -> &[(String, DiffDocState)] {
+    pub fn open_diffs(&self) -> &VecDeque<(String, DiffDocState)> {
         &self.open
     }
 
@@ -106,8 +107,10 @@ impl NarrowReview {
     fn evict_over_budget(&mut self) {
         let mut total = self.retained_bytes();
         let mut evicted = Vec::new();
-        while self.open.len() > 1 && total > NARROW_OPEN_MAX_BYTES {
-            let (p, d) = self.open.remove(0);
+        while self.open.len() > 1
+            && total > NARROW_OPEN_MAX_BYTES
+            && let Some((p, d)) = self.open.pop_front()
+        {
             total = total.saturating_sub(p.len().saturating_add(doc_bytes(&d)));
             evicted.push(d.into_send_drop());
         }
@@ -119,14 +122,15 @@ impl NarrowReview {
 
     /// Opens `path` shut, or shuts it open.
     pub fn toggle(&mut self, files: &[FileDiff], path: &str) {
-        if let Some(pos) = self.open.iter().position(|(p, _)| p == path) {
-            let (_, doc) = self.open.remove(pos);
+        if let Some(pos) = self.open.iter().position(|(p, _)| p == path)
+            && let Some((_, doc)) = self.open.remove(pos)
+        {
             drop_off_ui(doc.into_send_drop());
             self.shrink_slack();
             return;
         }
         if let Some(f) = files.iter().find(|f| f.path() == path) {
-            self.open.push((path.to_owned(), DiffDocState::inline(f.clone())));
+            self.open.push_back((path.to_owned(), DiffDocState::inline(f.clone())));
             self.evict_over_budget();
         }
     }
@@ -157,7 +161,7 @@ impl NarrowReview {
                 continue;
             }
             used = used.saturating_add(actual);
-            self.open.push((m.path.clone(), doc));
+            self.open.push_back((m.path.clone(), doc));
         }
     }
 

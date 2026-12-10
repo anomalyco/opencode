@@ -13,6 +13,7 @@
 //! - Both ↑ and ↓ place the caret at the end, and ↓ past the newest restores the earlier draft.
 //! - Editing recalled text, switching scope/session, or toggling shell mode ends the walk.
 
+use std::collections::VecDeque;
 use std::fmt;
 use std::num::NonZeroU64;
 use std::ops::Range;
@@ -175,25 +176,25 @@ fn try_push_capped(list: &mut Vec<Entry>, used: &mut usize, raw: Entry, max_byte
 /// Newest-first history entries paired with lockstep in-memory full hashes for truncated entries.
 #[derive(Clone, Debug, Default)]
 struct HistoryList {
-    entries: Vec<Entry>,
+    entries: VecDeque<Entry>,
     /// Pre-truncation 64-bit digest for entries truncated during this session (`None` when
     /// untruncated or hydrated from disk). Never serialized.
-    full_hashes: Vec<Option<NonZeroU64>>,
+    full_hashes: VecDeque<Option<NonZeroU64>>,
 }
 
 impl HistoryList {
     fn from_entries(entries: Vec<Entry>) -> Self {
-        let full_hashes = vec![None; entries.len()];
-        Self { entries, full_hashes }
+        let full_hashes = VecDeque::from(vec![None; entries.len()]);
+        Self { entries: entries.into(), full_hashes }
     }
 
     fn is_duplicate_head(&self, entry: &Entry, full_hash: Option<NonZeroU64>) -> bool {
-        self.entries.first() == Some(entry) && self.full_hashes.first().copied().flatten() == full_hash
+        self.entries.front() == Some(entry) && self.full_hashes.front().copied().flatten() == full_hash
     }
 
     fn push_front_trimmed(&mut self, entry: Entry, full_hash: Option<NonZeroU64>, max_bytes: usize) {
-        self.entries.insert(0, entry);
-        self.full_hashes.insert(0, full_hash);
+        self.entries.push_front(entry);
+        self.full_hashes.push_front(full_hash);
         self.entries.truncate(MAX);
         let mut used = 0usize;
         let mut keep = 0usize;
@@ -208,8 +209,9 @@ impl HistoryList {
         self.entries.truncate(keep);
         self.full_hashes.truncate(keep);
         if self.entries.capacity() > self.entries.len().saturating_mul(2).max(16) {
-            self.entries.shrink_to_fit();
-            self.full_hashes.shrink_to_fit();
+            let len = self.entries.len();
+            self.entries.shrink_to(len);
+            self.full_hashes.shrink_to(len);
         }
     }
 
@@ -309,9 +311,9 @@ impl Serialize for EntryWire<'_> {
     }
 }
 
-struct EntrySliceWire<'a>(&'a [Entry]);
+struct EntryDequeWire<'a>(&'a VecDeque<Entry>);
 
-impl Serialize for EntrySliceWire<'_> {
+impl Serialize for EntryDequeWire<'_> {
     fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
         let mut seq = serializer.serialize_seq(Some(self.0.len()))?;
         for entry in self.0 {
@@ -539,12 +541,12 @@ impl<Scope: Clone + PartialEq> PromptHistory<Scope> {
     pub fn to_json_string(&self) -> String {
         #[derive(Serialize)]
         struct Wire<'a> {
-            normal: EntrySliceWire<'a>,
-            shell: EntrySliceWire<'a>,
+            normal: EntryDequeWire<'a>,
+            shell: EntryDequeWire<'a>,
         }
         serde_json::to_string(&Wire {
-            normal: EntrySliceWire(&self.normal.entries),
-            shell: EntrySliceWire(&self.shell.entries),
+            normal: EntryDequeWire(&self.normal.entries),
+            shell: EntryDequeWire(&self.shell.entries),
         })
         .unwrap_or_else(|_| r#"{"normal":[],"shell":[]}"#.to_owned())
     }
@@ -553,7 +555,7 @@ impl<Scope: Clone + PartialEq> PromptHistory<Scope> {
         if shell { &mut self.shell } else { &mut self.normal }
     }
 
-    pub fn entries(&self, shell: bool) -> &[Entry] {
+    pub fn entries(&self, shell: bool) -> &VecDeque<Entry> {
         if shell { &self.shell.entries } else { &self.normal.entries }
     }
 

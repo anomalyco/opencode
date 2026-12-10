@@ -4,7 +4,7 @@
 //! (`session.sync(id, { children: true })`), and `session.usage.updated` keeps each total current
 //! while a step or a subagent runs (`session::events`).
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{HashMap, HashSet, VecDeque};
 
 use opencode_kit::client::Request;
 use opencode_kit::model::SessionInfo;
@@ -14,7 +14,7 @@ use crate::{App, Source};
 /// Per-`Tracked::id(&app.sessions)` counter of ignored mutation deltas so narrow epochs advance
 /// only on relevant writes and conservatively advance on any un-instrumented or cross-window write.
 #[derive(Default)]
-struct BumpCounter(std::cell::RefCell<Vec<(u64, u64, u64)>>);
+struct BumpCounter(std::cell::RefCell<VecDeque<(u64, u64, u64)>>);
 
 impl BumpCounter {
     fn record(&self, id: u64, before: u64, after: u64) {
@@ -26,16 +26,16 @@ impl BumpCounter {
         if let Some(pos) = entries.iter().position(|(cid, _, _)| *cid == id) {
             let (_, last_ver, bumps) = &mut entries[pos];
             if before < *last_ver {
-                entries.swap_remove(pos);
+                entries.swap_remove_back(pos);
             } else {
                 *last_ver = after;
                 *bumps = bumps.wrapping_add(delta);
             }
         } else {
             if entries.len() >= 64 {
-                entries.remove(0);
+                entries.pop_front();
             }
-            entries.push((id, after, delta));
+            entries.push_back((id, after, delta));
         }
     }
 
@@ -44,7 +44,7 @@ impl BumpCounter {
         if let Some(pos) = entries.iter().position(|(cid, _, _)| *cid == id) {
             let (_, last_ver, bumps) = entries[pos];
             if ver < last_ver {
-                entries.swap_remove(pos);
+                entries.swap_remove_back(pos);
                 return (id, ver);
             }
             return (id, ver.wrapping_sub(bumps));

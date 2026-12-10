@@ -32,7 +32,7 @@ struct IdleEntry {
 
 struct OriginBucket {
     last_used: u64,
-    idle: Vec<IdleEntry>,
+    idle: VecDeque<IdleEntry>,
 }
 
 struct PoolInner {
@@ -77,7 +77,7 @@ impl OriginPool {
             let bucket = g.origins.get_mut(origin)?;
             bucket.last_used = tick;
             let mut found = None;
-            while let Some(entry) = bucket.idle.pop() {
+            while let Some(entry) = bucket.idle.pop_back() {
                 if now.saturating_duration_since(entry.idle_since) < IDLE_POOL_SOCKET_TIMEOUT
                     && entry.stream.is_reusable()
                 {
@@ -127,13 +127,15 @@ impl OriginPool {
             }
             let bucket = g.origins.entry(origin.to_owned()).or_insert_with(|| OriginBucket {
                 last_used: tick,
-                idle: Vec::new(),
+                idle: VecDeque::new(),
             });
             bucket.last_used = tick;
-            if bucket.idle.len() >= MAX_FREE_SOCKETS_PER_ORIGIN {
-                evicted.push(bucket.idle.remove(0).stream);
+            if bucket.idle.len() >= MAX_FREE_SOCKETS_PER_ORIGIN
+                && let Some(oldest) = bucket.idle.pop_front()
+            {
+                evicted.push(oldest.stream);
             }
-            bucket.idle.push(IdleEntry { stream, idle_since: Instant::now() });
+            bucket.idle.push_back(IdleEntry { stream, idle_since: Instant::now() });
         }
         for s in evicted {
             s.close_or_reset();
@@ -469,7 +471,7 @@ fn parse_resp_head(raw: Vec<u8>) -> Result<ParsedRespHead, String> {
             let key = k.trim();
             let val = v.trim();
             if key.eq_ignore_ascii_case("transfer-encoding")
-                && val.to_ascii_lowercase().contains("chunked")
+                && val.as_bytes().windows(7).any(|w| w.eq_ignore_ascii_case(b"chunked"))
             {
                 chunked = true;
             } else if key.eq_ignore_ascii_case("content-length")
@@ -478,10 +480,10 @@ fn parse_resp_head(raw: Vec<u8>) -> Result<ParsedRespHead, String> {
             {
                 content_length = Some(n);
             } else if key.eq_ignore_ascii_case("connection") {
-                for tok in val.split(',').map(|t| t.trim().to_ascii_lowercase()) {
-                    if tok == "close" {
+                for tok in val.split(',').map(str::trim) {
+                    if tok.eq_ignore_ascii_case("close") {
                         conn_close = true;
-                    } else if tok == "keep-alive" {
+                    } else if tok.eq_ignore_ascii_case("keep-alive") {
                         conn_keep_alive = true;
                     }
                 }

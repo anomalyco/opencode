@@ -7,6 +7,8 @@
 mod steps;
 pub mod render;
 
+use std::collections::VecDeque;
+
 use super::wordmark::{self, Event, State};
 use super::{FrameLoop, FrameLoopEvent};
 
@@ -125,7 +127,7 @@ pub struct Lodger {
     pub poses: [LetterPose; 8],
     pub pointer: Pointer,
     /// Squash and stretch on landings: when and how hard (`impacts`).
-    pub impacts: Vec<(f64, f64)>,
+    pub impacts: VecDeque<(f64, f64)>,
     pub blink: Blink,
     pub blink_timer: BlinkTimer,
     pub stage: Stage,
@@ -147,7 +149,7 @@ impl Lodger {
             c: Critter::default(),
             poses: [LetterPose::REST; 8],
             pointer: Pointer { x: HOLE[0], y: HOLE[1], inside: false, down_x: HOLE[0], down_y: HOLE[1] },
-            impacts: Vec::with_capacity(8),
+            impacts: VecDeque::with_capacity(8),
             blink: Blink::Open,
             blink_timer: BlinkTimer::Off,
             stage,
@@ -228,10 +230,10 @@ impl Lodger {
     }
 
     fn impact(&mut self, amp: f64) {
-        self.impacts.push((self.now, amp));
+        self.impacts.push_back((self.now, amp));
         let now = self.now;
-        while self.impacts.first().is_some_and(|(at, _)| now - at > 1.0) {
-            self.impacts.remove(0);
+        while self.impacts.front().is_some_and(|(at, _)| now - at > 1.0) {
+            self.impacts.pop_front();
         }
     }
 

@@ -14,7 +14,7 @@
 //! hide/close, and app quit (even mid-stream) flush them immediately without reading live state.
 
 use std::cell::{Cell, RefCell};
-use std::collections::{HashMap, HashSet};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
@@ -76,7 +76,7 @@ pub struct Copies {
     last_shown: RefCell<Option<(ServerKey, String)>>,
     /// Transiently visited sessions whose live transcript settled while rapid tab switching was
     /// debouncing, drained for copy encoding once the route settles or on urgent close/quit.
-    dirty_departed: RefCell<Vec<(ServerKey, String)>>,
+    dirty_departed: RefCell<VecDeque<(ServerKey, String)>>,
     /// Last cooldown/preview wake timestamp armed via `tx.wake_at_key`.
     armed_wake: Cell<Option<f64>>,
     /// Newest `(server, stamp)` queued for background encoding per session (prevents duplicate
@@ -120,9 +120,9 @@ impl Copies {
             return;
         }
         if list.len() >= MAX_DEFERRED_SESSIONS {
-            list.remove(0);
+            list.pop_front();
         }
-        list.push((server, id));
+        list.push_back((server, id));
     }
 
     pub(crate) fn take_dirty_departed(&self) -> Vec<(ServerKey, String)> {
@@ -130,7 +130,7 @@ impl Copies {
         if list.is_empty() {
             return Vec::new();
         }
-        std::mem::take(&mut *list)
+        std::mem::take(&mut *list).into()
     }
 }
 
@@ -547,15 +547,15 @@ fn write_to_storage(
         s.state().load(
             &[INDEX.0],
             Some(Box::new(move || {
-                let mut index: Vec<(String, String)> = store.state().json(INDEX.0, INDEX.1).unwrap_or_default();
-                if index.first().is_some_and(|(s, i)| *s == server && *i == id)
+                let mut index: VecDeque<(String, String)> = store.state().json(INDEX.0, INDEX.1).unwrap_or_default();
+                if index.front().is_some_and(|(s, i)| *s == server && *i == id)
                     && index.len() <= KEEP
-                    && !index[1..].iter().any(|(s, i)| *s == server && *i == id)
+                    && !index.iter().skip(1).any(|(s, i)| *s == server && *i == id)
                 {
                     return;
                 }
                 index.retain(|(s, i)| !(*s == server && *i == id));
-                index.insert(0, (server, id));
+                index.push_front((server, id));
                 let evicted = index.split_off(index.len().min(KEEP));
                 store.state().set_json(INDEX.0, INDEX.1, &index);
                 for (s, i) in evicted {

@@ -31,7 +31,7 @@ use crate::protocol::{AuthChallenge, DialogKind, PageDialog, PermissionKind, Per
 /// Common queue-entry interface shared by [`QueuedPermission`] and [`QueuedAuth`].
 pub trait QueuedPrompt {
     fn primary_id(&self) -> u64;
-    fn extra_ids(&self) -> &[u64];
+    fn extra_ids(&self) -> &VecDeque<u64>;
     fn input(&self) -> InputGuard;
     fn input_mut(&mut self) -> &mut InputGuard;
 
@@ -39,7 +39,7 @@ pub trait QueuedPrompt {
         let extra = self.extra_ids();
         let mut ids = Vec::with_capacity(1 + extra.len());
         ids.push(self.primary_id());
-        ids.extend_from_slice(extra);
+        ids.extend(extra.iter().copied());
         ids
     }
 }
@@ -193,7 +193,7 @@ pub enum PermissionDecision {
 pub struct QueuedPermission {
     pub key: String,
     pub request: PermissionPrompt,
-    pub extra_ids: Vec<u64>,
+    pub extra_ids: VecDeque<u64>,
     pub asked: u32,
     pub agent_driven: bool,
     pub input: InputGuard,
@@ -202,7 +202,7 @@ pub struct QueuedPermission {
 
 impl QueuedPrompt for QueuedPermission {
     fn primary_id(&self) -> u64 { self.request.id }
-    fn extra_ids(&self) -> &[u64] { &self.extra_ids }
+    fn extra_ids(&self) -> &VecDeque<u64> { &self.extra_ids }
     fn input(&self) -> InputGuard { self.input }
     fn input_mut(&mut self) -> &mut InputGuard { &mut self.input }
 }
@@ -263,14 +263,14 @@ impl PermissionGate {
         if let Self::Prompting { queue } = self && let Some(item) = queue.iter_mut().find(|q| q.key == key) {
             // Coalesce duplicate requests without resetting `InputGuard` so a spamming page
             // cannot keep buttons permanently locked or flicker an active prompt.
-            item.extra_ids.push(request.id);
+            item.extra_ids.push_back(request.id);
             item.asked = item.asked.saturating_add(1);
             return None;
         }
         self.push_entry(QueuedPermission {
             key,
             request,
-            extra_ids: Vec::new(),
+            extra_ids: VecDeque::new(),
             asked: 1,
             agent_driven,
             input: InputGuard::arm(now),
@@ -285,8 +285,7 @@ impl PermissionGate {
         for (idx, item) in queue.iter_mut().enumerate() {
             if item.request.id == id {
                 changed = true;
-                if let Some(next_id) = item.extra_ids.first().copied() {
-                    item.extra_ids.remove(0);
+                if let Some(next_id) = item.extra_ids.pop_front() {
                     item.request.id = next_id;
                 } else {
                     remove_idx = Some(idx);
@@ -341,7 +340,7 @@ impl PermissionGate {
 pub struct QueuedAuth {
     pub key: String,
     pub challenge: AuthChallenge,
-    pub extra_ids: Vec<u64>,
+    pub extra_ids: VecDeque<u64>,
     pub attempt: u8,
     pub asked: u32,
     pub input: InputGuard,
@@ -349,7 +348,7 @@ pub struct QueuedAuth {
 
 impl QueuedPrompt for QueuedAuth {
     fn primary_id(&self) -> u64 { self.challenge.id }
-    fn extra_ids(&self) -> &[u64] { &self.extra_ids }
+    fn extra_ids(&self) -> &VecDeque<u64> { &self.extra_ids }
     fn input(&self) -> InputGuard { self.input }
     fn input_mut(&mut self) -> &mut InputGuard { &mut self.input }
 }
@@ -364,14 +363,14 @@ impl AuthGate {
         if let Self::Prompting { queue } = self
             && let Some((idx, item)) = queue.iter_mut().enumerate().find(|(_, a)| a.key == key)
         {
-            item.extra_ids.push(challenge.id);
+            item.extra_ids.push_back(challenge.id);
             item.attempt = item.attempt.max(attempt);
             item.asked = item.asked.saturating_add(1);
             if idx == 0 { item.input = InputGuard::arm(now); }
             return;
         }
         self.push_entry(QueuedAuth {
-            key, challenge, extra_ids: Vec::new(), attempt, asked: 1, input: InputGuard::arm(now),
+            key, challenge, extra_ids: VecDeque::new(), attempt, asked: 1, input: InputGuard::arm(now),
         });
     }
 
