@@ -8,8 +8,7 @@
 //!   or `0`).
 //! - Session-scoped 128-bit CSPRNG bootstrap service name
 //!   (`co.anomaly.opencode.office.<nonce>.e<epoch>`) plus an inline constant-time 128-bit nonce
-//!   match inside each 88-byte `SlotSendMsg` as an epoch/session binding sanity check (not an
-//!   independent secret beyond the service name).
+//!   match inside each 88-byte `SlotSendMsg` as an epoch/session binding sanity check.
 //! - Pixel format (`kCVPixelFormatType_32BGRA`), exact dimension, and byte-budget validation on
 //!   every received `IOSurfaceRef`.
 //! - RAII guards for every Mach send right, Mach receive right, and `IOSurfaceRef` (`CFRelease`).
@@ -29,21 +28,17 @@ use office_protocol::gpu::{
     MACOS_MACH_MSG_ID, frame_byte_size, is_valid_dimensions, mach_service_name,
     parse_session_nonce_bytes,
 };
+use office_protocol::mach::{
+    BGRA_PIXEL_FORMAT, KernReturn, MACH_MSGH_BITS_COMPLEX, MACH_MSG_PORT_DESCRIPTOR,
+    MACH_PORT_DEAD, MachPort, OwnedMachSendPort, SlotSendMsg, mach_msg, mach_msg_destroy,
+    mach_port_deallocate, mach_task_self, send_empty_msg, task_bootstrap_port,
+};
 use rune::native_surface::ColorInfo;
 use rune::native_surface::macos::PixelBuffer;
 
-type MachPort = u32;
-type KernReturn = i32;
-
-const MACH_MSGH_BITS_COMPLEX: u32 = 0x8000_0000;
 const MACH_MSG_TYPE_PORT_SEND: u8 = 17;
-const MACH_MSG_TYPE_COPY_SEND: u8 = 19;
 const MACH_MSG_TYPE_MAKE_SEND: u32 = 20;
-const MACH_MSG_PORT_DESCRIPTOR: u8 = 0;
-const MACH_PORT_DEAD: MachPort = u32::MAX;
 const MACH_PORT_RIGHT_RECEIVE: u32 = 1;
-const MACH_SEND_MSG: i32 = 0x0000_0001;
-const MACH_SEND_TIMEOUT: i32 = 0x0000_0010;
 const MACH_SEND_TIMED_OUT: KernReturn = 0x1000_0004;
 const MACH_RCV_MSG: i32 = 0x0000_0002;
 /// `MACH_RCV_TRAILER_ELEMENTS(MACH_RCV_TRAILER_AUDIT)` (`3 << 24`) with `MACH_MSG_TRAILER_FORMAT_0`.
@@ -52,16 +47,11 @@ const MACH_MSG_TRAILER_FORMAT_0: u32 = 0;
 const MACH_RCV_TIMED_OUT: KernReturn = 0x1000_4003;
 const MACH_RCV_TOO_LARGE: KernReturn = 0x1000_4004;
 const MACH_RCV_INTERRUPTED: KernReturn = 0x1000_4005;
-const TASK_BOOTSTRAP_PORT: i32 = 4;
 /// Simple non-complex wake message sent by `MachReceiver::drop` to unblock `mach_msg`.
 const WAKE_MSG_ID: i32 = 0x4F46_574B;
-/// CoreVideo `kCVPixelFormatType_32BGRA` (`'BGRA'`).
-const BGRA_PIXEL_FORMAT: u32 = 0x4247_5241;
 
 #[allow(unsafe_code)]
 unsafe extern "C" {
-    fn mach_task_self() -> MachPort;
-    fn task_get_special_port(task: MachPort, which: i32, port: *mut MachPort) -> KernReturn;
     fn mach_port_allocate(task: MachPort, right: u32, name: *mut MachPort) -> KernReturn;
     fn mach_port_insert_right(
         task: MachPort,
@@ -69,7 +59,6 @@ unsafe extern "C" {
         poly: MachPort,
         poly_poly: u32,
     ) -> KernReturn;
-    fn mach_port_deallocate(task: MachPort, name: MachPort) -> KernReturn;
     fn mach_port_mod_refs(task: MachPort, name: MachPort, right: u32, delta: i32) -> KernReturn;
     fn bootstrap_register2(
         bp: MachPort,
@@ -77,16 +66,6 @@ unsafe extern "C" {
         sp: MachPort,
         flags: u64,
     ) -> KernReturn;
-    fn mach_msg(
-        msg: *mut MachMsgHeader,
-        option: i32,
-        send_size: u32,
-        rcv_size: u32,
-        rcv_name: MachPort,
-        timeout: u32,
-        notify: MachPort,
-    ) -> KernReturn;
-    fn mach_msg_destroy(msg: *mut MachMsgHeader);
 }
 
 #[allow(unsafe_code)]
@@ -103,49 +82,6 @@ unsafe extern "C" {
 #[link(name = "CoreFoundation", kind = "framework")]
 unsafe extern "C" {
     fn CFRelease(cf: *const c_void);
-}
-
-#[repr(C)]
-#[derive(Copy, Clone, Default)]
-struct MachMsgHeader {
-    msgh_bits: u32,
-    msgh_size: u32,
-    msgh_remote_port: MachPort,
-    msgh_local_port: MachPort,
-    msgh_voucher_port: MachPort,
-    msgh_id: i32,
-}
-
-#[repr(C)]
-#[derive(Copy, Clone, Default)]
-struct MachMsgBody {
-    msgh_descriptor_count: u32,
-}
-
-#[repr(C)]
-#[derive(Copy, Clone, Default)]
-struct MachMsgPortDescriptor {
-    name: MachPort,
-    pad1: u32,
-    pad2: u16,
-    disposition: u8,
-    type_: u8,
-}
-
-/// Wire layout matching `apps/office-engine/src/d3d_lane/iosurface.rs` (88 bytes, zero padding).
-#[repr(C)]
-#[derive(Copy, Clone, Default)]
-struct SlotSendMsg {
-    header: MachMsgHeader,
-    body: MachMsgBody,
-    port_desc: MachMsgPortDescriptor,
-    nonce: [u8; 16],
-    epoch: u64,
-    generation: u64,
-    slot_id: u32,
-    width: u32,
-    height: u32,
-    reserved: u32,
 }
 
 /// XNU `mach_msg_audit_trailer_t` appended immediately after `round_msg(header.msgh_size)`.
@@ -168,38 +104,8 @@ struct SlotRecvMsg {
     _slack: [u8; 32],
 }
 
-const _: () = assert!(size_of::<MachMsgHeader>() == 24);
-const _: () = assert!(size_of::<MachMsgBody>() == 4);
-const _: () = assert!(size_of::<MachMsgPortDescriptor>() == 12);
-const _: () = assert!(size_of::<SlotSendMsg>() == 88);
 const _: () = assert!(size_of::<MachMsgAuditTrailer>() == 52);
 const _: () = assert!(offset_of!(SlotRecvMsg, trailer) == 88);
-
-/// RAII owner for one Mach send right.
-struct OwnedMachSendPort(MachPort);
-
-impl OwnedMachSendPort {
-    fn new(port: MachPort, label: &str) -> Result<Self, String> {
-        if port == 0 || port == MACH_PORT_DEAD {
-            return Err(format!("{label} returned null or dead Mach port"));
-        }
-        Ok(Self(port))
-    }
-
-    fn raw(&self) -> MachPort {
-        self.0
-    }
-}
-
-impl Drop for OwnedMachSendPort {
-    #[allow(unsafe_code)]
-    fn drop(&mut self) {
-        // SAFETY: `self.0` is a validated, uniquely owned Mach send right in this task.
-        unsafe {
-            let _ = mach_port_deallocate(mach_task_self(), self.0);
-        }
-    }
-}
 
 /// RAII owner for a Mach receive right plus its optional matching send right.
 struct OwnedMachReceivePort {
@@ -343,14 +249,7 @@ impl MachReceiver {
         let c_name = CString::new(service_name.as_str())
             .map_err(|e| format!("invalid Mach service name: {e}"))?;
 
-        let mut raw_bp: MachPort = 0;
-        // SAFETY: `mach_task_self()` returns this task's port and `&mut raw_bp` is a writable
-        // aligned `MachPort` out-pointer.
-        let kr = unsafe { task_get_special_port(mach_task_self(), TASK_BOOTSTRAP_PORT, &mut raw_bp) };
-        if kr != 0 {
-            return Err(format!("task_get_special_port failed: {kr}"));
-        }
-        let bp = OwnedMachSendPort::new(raw_bp, "task_get_special_port")?;
+        let bp = task_bootstrap_port()?;
 
         let mut raw_recv: MachPort = 0;
         // SAFETY: `&mut raw_recv` is a writable `MachPort` out-pointer for this task.
@@ -453,42 +352,10 @@ impl MachReceiver {
 }
 
 impl Drop for MachReceiver {
-    #[allow(unsafe_code)]
     fn drop(&mut self) {
         self.stop.store(true, Ordering::Release);
         for _ in 0..8 {
-            let mut wake = MachMsgHeader {
-                msgh_bits: u32::from(MACH_MSG_TYPE_COPY_SEND),
-                msgh_size: size_of::<MachMsgHeader>() as u32,
-                msgh_remote_port: self.recv.raw(),
-                msgh_local_port: 0,
-                msgh_voucher_port: 0,
-                msgh_id: WAKE_MSG_ID,
-            };
-            // SAFETY: `wake` is initialized fresh as a plain non-complex `MachMsgHeader` sent with
-            // `COPY_SEND` to `self.recv`, whose send right remains valid until `self.recv` drops
-            // after join.
-            let kr = unsafe {
-                mach_msg(
-                    &mut wake,
-                    MACH_SEND_MSG | MACH_SEND_TIMEOUT,
-                    wake.msgh_size,
-                    0,
-                    0,
-                    50,
-                    0,
-                )
-            };
-            if kr != 0 {
-                // SAFETY: if `mach_msg` pseudo-received `wake` after copyin (rewriting `COPY_SEND`
-                // to `PORT_SEND` with a `+1` uref on `MACH_SEND_TIMED_OUT` or similar send
-                // failure), `mach_msg_destroy` releases that extra right; if it failed earlier,
-                // `COPY_SEND` leaves `self.recv`'s own rights untouched.
-                unsafe {
-                    mach_msg_destroy(&mut wake);
-                }
-            }
-            if kr != MACH_SEND_TIMED_OUT {
+            if send_empty_msg(self.recv.raw(), WAKE_MSG_ID, 50) != MACH_SEND_TIMED_OUT {
                 break;
             }
             thread::yield_now();
@@ -531,9 +398,8 @@ fn recv_loop(
                 continue;
             }
             if !stop.load(Ordering::Acquire) {
-                let mut guard = table.lock().unwrap_or_else(|e| e.into_inner());
-                guard.failed = Some(format!("mach_msg receive failed: {kr}"));
-                drop(guard);
+                table.lock().unwrap_or_else(|e| e.into_inner()).failed =
+                    Some(format!("mach_msg receive failed: {kr}"));
                 crate::registry::redraw();
             }
             break;
@@ -584,9 +450,8 @@ fn recv_loop(
             continue;
         }
 
-        let port_guard = match OwnedMachSendPort::new(rmsg.msg.port_desc.name, "mach_msg port") {
-            Ok(p) => p,
-            Err(_) => continue,
+        let Ok(port_guard) = OwnedMachSendPort::new(rmsg.msg.port_desc.name, "mach_msg port") else {
+            continue;
         };
         // SAFETY: `port_guard` holds a validated `MACH_MSG_TYPE_PORT_SEND` right from the verified
         // message descriptor; `IOSurfaceLookupFromMachPort` returns an owned `IOSurfaceRef` or null.

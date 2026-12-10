@@ -239,18 +239,16 @@ fn translate_command(
             let Some(clip_rect) = clip_rectangle(*clip)? else {
                 return Ok(());
             };
-            if runs.iter().all(|run| run.fits_inside(clip_rect)) {
+            let paint_runs = |scene: &mut Scene| {
                 for run in &runs {
                     run.paint(scene);
                 }
                 Ok(())
+            };
+            if runs.iter().all(|run| run.fits_inside(clip_rect)) {
+                paint_runs(scene)
             } else {
-                with_clip_layers(scene, &[(Affine::IDENTITY, clip_rect)], |scene| {
-                    for run in &runs {
-                        run.paint(scene);
-                    }
-                    Ok(())
-                })
+                with_clip_layers(scene, &[(Affine::IDENTITY, clip_rect)], paint_runs)
             }
         }
     }
@@ -351,59 +349,35 @@ impl PreparedLine {
                     Some(rail) => ((self.width - rail) / 2.0, rail),
                     None => ((self.width * 0.8).max(0.8), (self.width * 0.6).max(0.5)),
                 };
-                let horizontal = (self.y1 - self.y2).abs() <= (self.x1 - self.x2).abs();
-                let (dx, dy) = if horizontal {
+                let (dx, dy) = if (self.y1 - self.y2).abs() <= (self.x1 - self.x2).abs() {
                     (0.0, offset)
                 } else {
                     (offset, 0.0)
                 };
-                stroke_segment(
-                    scene,
-                    self.x1 - dx,
-                    self.y1 - dy,
-                    self.x2 - dx,
-                    self.y2 - dy,
-                    Stroke::new(f64::from(width)),
-                    self.color,
-                );
-                stroke_segment(
-                    scene,
-                    self.x1 + dx,
-                    self.y1 + dy,
-                    self.x2 + dx,
-                    self.y2 + dy,
-                    Stroke::new(f64::from(width)),
-                    self.color,
-                );
+                for sign in [-1.0_f32, 1.0] {
+                    stroke_segment(
+                        scene,
+                        self.x1 + sign * dx,
+                        self.y1 + sign * dy,
+                        self.x2 + sign * dx,
+                        self.y2 + sign * dy,
+                        Stroke::new(f64::from(width)),
+                        self.color,
+                    );
+                }
             }
             Some(style) if !border_dash(style).is_empty() => {
-                let scale = if style.starts_with("medium") {
-                    self.width / 2.0
-                } else {
-                    self.width
-                };
-                stroke_segment(
-                    scene,
-                    self.x1,
-                    self.y1,
-                    self.x2,
-                    self.y2,
-                    with_dashes(
-                        Stroke::new(f64::from(self.stroke)),
-                        border_dash(style).iter().map(|run| f64::from(run * scale)),
-                    ),
-                    self.color,
+                let scale = if style.starts_with("medium") { self.width / 2.0 } else { self.width };
+                let stroke = with_dashes(
+                    Stroke::new(f64::from(self.stroke)),
+                    border_dash(style).iter().map(|run| f64::from(run * scale)),
                 );
+                stroke_segment(scene, self.x1, self.y1, self.x2, self.y2, stroke, self.color);
             }
-            None | Some("solid") => stroke_segment(
-                scene,
-                self.x1,
-                self.y1,
-                self.x2,
-                self.y2,
-                Stroke::new(f64::from(self.stroke)),
-                self.color,
-            ),
+            None | Some("solid") => {
+                let stroke = Stroke::new(f64::from(self.stroke));
+                stroke_segment(scene, self.x1, self.y1, self.x2, self.y2, stroke, self.color);
+            }
             Some(_) => unreachable!(),
         }
     }
@@ -477,36 +451,19 @@ fn path_coord(value: f64) -> Result<f64, String> {
 }
 
 fn rectangle(x: f32, y: f32, w: f32, h: f32, name: &str) -> Result<Rect, String> {
-    let x = finite(x, name)?;
-    let y = finite(y, name)?;
-    let w = positive_f32(w, name)?;
-    let h = positive_f32(h, name)?;
-    let right = finite(x + w, name)?;
-    let bottom = finite(y + h, name)?;
-    Ok(Rect::new(
-        f64::from(x),
-        f64::from(y),
-        f64::from(right),
-        f64::from(bottom),
-    ))
+    let (x, y) = (finite(x, name)?, finite(y, name)?);
+    let (right, bottom) = (finite(x + positive_f32(w, name)?, name)?, finite(y + positive_f32(h, name)?, name)?);
+    Ok(Rect::new(f64::from(x), f64::from(y), f64::from(right), f64::from(bottom)))
 }
 
 fn clip_rectangle(rect: DisplayRect) -> Result<Option<Rect>, String> {
-    let x = finite(rect.x, "clip x")?;
-    let y = finite(rect.y, "clip y")?;
-    let w = finite(rect.w, "clip width")?;
-    let h = finite(rect.h, "clip height")?;
+    let (x, y) = (finite(rect.x, "clip x")?, finite(rect.y, "clip y")?);
+    let (w, h) = (finite(rect.w, "clip width")?, finite(rect.h, "clip height")?);
     if w <= 0.0 || h <= 0.0 {
         return Ok(None);
     }
-    let right = finite(x + w, "clip right")?;
-    let bottom = finite(y + h, "clip bottom")?;
-    Ok(Some(Rect::new(
-        f64::from(x),
-        f64::from(y),
-        f64::from(right),
-        f64::from(bottom),
-    )))
+    let (right, bottom) = (finite(x + w, "clip right")?, finite(y + h, "clip bottom")?);
+    Ok(Some(Rect::new(f64::from(x), f64::from(y), f64::from(right), f64::from(bottom))))
 }
 
 fn frame_dimension(value: f32, name: &str) -> Result<f64> {

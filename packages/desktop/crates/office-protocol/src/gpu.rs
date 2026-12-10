@@ -39,10 +39,6 @@ pub const MAX_GPU_FRAME_PIXELS: u64 = 4096 * 4096;
 /// Maximum length in bytes of a session-scoped Windows shared NT object name.
 pub const MAX_SHARED_HANDLE_NAME_LEN: usize = 128;
 
-/// Maximum length in bytes (excluding NUL) of a macOS Mach bootstrap service name
-/// (`BOOTSTRAP_MAX_NAME_LEN - 1`).
-pub const MAX_MACH_SERVICE_NAME_LEN: usize = 127;
-
 /// Mach message ID (`'OFF1'`) tagging out-of-band macOS `IOSurface` slot registration messages.
 pub const MACOS_MACH_MSG_ID: i32 = 0x4F46_4631;
 
@@ -284,18 +280,6 @@ pub fn parse_session_nonce_bytes(nonce: &str) -> Option<[u8; 16]> {
 /// port-right transfer to `(nonce, epoch)`. Never serializes a raw Mach port or global surface ID.
 pub fn mach_service_name(nonce: &str, epoch: u64) -> String {
     format!("co.anomaly.opencode.office.{nonce}.e{epoch}")
-}
-
-/// Verifies that `name` is a session-scoped macOS Mach bootstrap service name bound to `nonce`.
-pub fn is_valid_mach_service_name(name: &str, nonce: &str) -> bool {
-    if !is_valid_session_nonce(nonce) || name.len() > MAX_MACH_SERVICE_NAME_LEN {
-        return false;
-    }
-    let prefix = format!("co.anomaly.opencode.office.{nonce}.e");
-    let Some(suffix) = name.strip_prefix(&prefix) else {
-        return false;
-    };
-    !suffix.is_empty() && suffix.bytes().all(|b| b.is_ascii_digit())
 }
 
 /// Session-scoped Windows NT object namespace prefix binding shared handles to `nonce`.

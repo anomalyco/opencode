@@ -324,11 +324,6 @@ pub(crate) fn slot_retire_gen(slot_id: u32) -> u64 {
         .map_or(0, |c| c.load(Ordering::Acquire))
 }
 
-/// Returns a snapshot of the host GPU lane state machine (useful for diagnostics).
-pub fn state_snapshot() -> GpuLaneState {
-    controller().lock().unwrap_or_else(|e| e.into_inner()).state.clone()
-}
-
 /// Returns the presenting window's adapter identifier (Windows DXGI LUID via Rune's safe
 /// `NativeSurface` API, or `AdapterLuid::MACOS_ANY` on macOS where `IOSurface` sharing is
 /// kernel-managed across same-host Metal devices).
@@ -397,14 +392,6 @@ fn dispatch(build: impl FnOnce(&mut Controller) -> GpuLaneEvent) -> bool {
     let initial = {
         let mut guard = controller().lock().unwrap_or_else(|e| e.into_inner());
         let event = build(&mut guard);
-        step_locked(&mut guard, event)
-    };
-    dispatch_effects(initial)
-}
-
-fn dispatch_event(event: GpuLaneEvent) -> bool {
-    let initial = {
-        let mut guard = controller().lock().unwrap_or_else(|e| e.into_inner());
         step_locked(&mut guard, event)
     };
     dispatch_effects(initial)
@@ -555,20 +542,20 @@ fn pack_luid(luid: Option<AdapterLuid>) -> u64 {
 }
 
 pub(crate) fn on_engine_status(status: GpuLaneStatus) -> bool {
-    dispatch_event(GpuLaneEvent::EngineStatus(status))
+    dispatch(|_| GpuLaneEvent::EngineStatus(status))
 }
 
 pub(crate) fn on_slot_registered(slot: GpuPoolSlot) -> bool {
-    dispatch_event(GpuLaneEvent::RegisterSlot(slot))
+    dispatch(|_| GpuLaneEvent::RegisterSlot(slot))
 }
 
 pub(crate) fn on_slot_retired(epoch: u64, slot_id: u32, generation: u64) -> bool {
-    dispatch_event(GpuLaneEvent::RetireSlot { epoch, slot_id, generation })
+    dispatch(|_| GpuLaneEvent::RetireSlot { epoch, slot_id, generation })
 }
 
 #[cfg(any(target_os = "windows", target_os = "macos"))]
 pub(crate) fn report_import_failed(epoch: u64, reason: String) -> bool {
-    dispatch_event(GpuLaneEvent::ImportFailed { epoch, reason })
+    dispatch(|_| GpuLaneEvent::ImportFailed { epoch, reason })
 }
 
 pub(crate) fn on_engine_stopped() -> bool {

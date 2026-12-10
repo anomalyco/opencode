@@ -19,7 +19,12 @@ pub struct HyperlinkRegion {
 /// which lets `tel:` through and adds the link's location as the fragment), then the schemes the
 /// host opens (`externalUrl`: http, https and mailto), normalized as a URL's `href`.
 pub fn link_url(link: &HyperlinkRegion) -> Option<String> {
-    let href = link.external_target.as_deref()?;
+    link_url_parts(link.external_target.as_deref(), link.location.as_deref())
+}
+
+/// Normalizes a hyperlink's external HTTP(S) or `mailto:` target and optional `#location` fragment.
+pub fn link_url_parts(external_target: Option<&str>, location: Option<&str>) -> Option<String> {
+    let href = external_target?;
     let probe: String = href.chars().filter(|c| !matches!(c, '\t' | '\n' | '\r')).collect();
     let probe = probe.trim_start_matches(|c: char| c <= ' ').trim_end_matches(|c: char| c <= ' ');
     let colon = probe.find(':')?;
@@ -44,7 +49,7 @@ pub fn link_url(link: &HyperlinkRegion) -> Option<String> {
             format!("{scheme}://{}{}", host.to_ascii_lowercase(), encode(&tail))
         }
     };
-    if let Some(location) = link.location.as_deref().filter(|_| !url.contains('#')) {
+    if let Some(location) = location.filter(|_| !url.contains('#')) {
         url.push('#');
         url.push_str(&encode(location.trim_start_matches('#')));
     }

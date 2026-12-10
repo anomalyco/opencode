@@ -1,12 +1,10 @@
 //! Isolated macOS `IOSurface`, Metal, and Mach-port IPC helpers for `opencode-office-engine`.
 //!
-//! Every macOS `unsafe` block in `opencode-office-engine` lives in this single private module.
 //! Transfers owned `IOSurface` Mach send rights (`IOSurfaceCreateMachPort`) via `mach_msg` over
 //! the host's session-scoped bootstrap service (`co.anomaly.opencode.office.<nonce>.e<epoch>`);
 //! never uses global guessable `IOSurfaceID`s (`IOSurfaceLookup`).
 
 use std::ffi::{CString, c_char, c_void};
-use std::mem::size_of;
 
 use objc2::rc::autoreleasepool;
 use objc2_core_foundation::{CFDictionary, CFNumber, CFRetained, CFString};
@@ -18,122 +16,25 @@ use objc2_metal::{
     MTLDevice, MTLGPUFamily, MTLPixelFormat, MTLStorageMode, MTLTextureDescriptor, MTLTextureType,
     MTLTextureUsage,
 };
-use office_protocol::gpu::MACOS_MACH_MSG_ID;
+use office_protocol::mach::{
+    BGRA_PIXEL_FORMAT, KernReturn, MachPort, OwnedMachSendPort, SlotSendMsg, task_bootstrap_port,
+};
 use vello::wgpu;
 use vello::wgpu::hal::api::Metal;
 
-type MachPort = u32;
-type KernReturn = i32;
-
-const MACH_MSGH_BITS_COMPLEX: u32 = 0x8000_0000;
-const MACH_MSG_TYPE_COPY_SEND: u8 = 19;
-const MACH_MSG_PORT_DESCRIPTOR: u8 = 0;
-const MACH_PORT_DEAD: MachPort = u32::MAX;
-const MACH_SEND_MSG: i32 = 0x0000_0001;
-const MACH_SEND_TIMEOUT: i32 = 0x0000_0010;
 const MACH_SEND_TIMEOUT_MS: u32 = 1000;
-const TASK_BOOTSTRAP_PORT: i32 = 4;
-/// CoreVideo `kCVPixelFormatType_32BGRA` (`'BGRA'`).
-const BGRA_PIXEL_FORMAT: i32 = 0x4247_5241;
 /// Minimum row alignment in bytes required by Metal for `IOSurface`-backed 2D textures.
 const MIN_METAL_ROW_ALIGN: usize = 16;
 
 #[allow(unsafe_code)]
 unsafe extern "C" {
-    fn mach_task_self() -> MachPort;
-    fn task_get_special_port(task: MachPort, which: i32, port: *mut MachPort) -> KernReturn;
-    fn mach_port_deallocate(task: MachPort, name: MachPort) -> KernReturn;
     fn bootstrap_look_up(bp: MachPort, service_name: *const c_char, sp: *mut MachPort) -> KernReturn;
-    fn mach_msg(
-        msg: *mut MachMsgHeader,
-        option: i32,
-        send_size: u32,
-        rcv_size: u32,
-        rcv_name: MachPort,
-        timeout: u32,
-        notify: MachPort,
-    ) -> KernReturn;
-    fn mach_msg_destroy(msg: *mut MachMsgHeader);
 }
 
 #[allow(unsafe_code)]
 #[link(name = "IOSurface", kind = "framework")]
 unsafe extern "C" {
     fn IOSurfaceCreateMachPort(buffer: *const c_void) -> MachPort;
-}
-
-#[repr(C)]
-#[derive(Copy, Clone, Default)]
-struct MachMsgHeader {
-    msgh_bits: u32,
-    msgh_size: u32,
-    msgh_remote_port: MachPort,
-    msgh_local_port: MachPort,
-    msgh_voucher_port: MachPort,
-    msgh_id: i32,
-}
-
-#[repr(C)]
-#[derive(Copy, Clone, Default)]
-struct MachMsgBody {
-    msgh_descriptor_count: u32,
-}
-
-#[repr(C)]
-#[derive(Copy, Clone, Default)]
-struct MachMsgPortDescriptor {
-    name: MachPort,
-    pad1: u32,
-    pad2: u16,
-    disposition: u8,
-    type_: u8,
-}
-
-/// Wire layout matching `features/office/src/gpu_lane/mac_mach.rs` (88 bytes, zero padding gaps).
-#[repr(C)]
-#[derive(Copy, Clone, Default)]
-struct SlotSendMsg {
-    header: MachMsgHeader,
-    body: MachMsgBody,
-    port_desc: MachMsgPortDescriptor,
-    nonce: [u8; 16],
-    epoch: u64,
-    generation: u64,
-    slot_id: u32,
-    width: u32,
-    height: u32,
-    reserved: u32,
-}
-
-const _: () = assert!(size_of::<MachMsgHeader>() == 24);
-const _: () = assert!(size_of::<MachMsgBody>() == 4);
-const _: () = assert!(size_of::<MachMsgPortDescriptor>() == 12);
-const _: () = assert!(size_of::<SlotSendMsg>() == 88);
-
-/// RAII owner for one Mach send right, guaranteeing `mach_port_deallocate` on every exit path.
-struct OwnedMachSendPort(MachPort);
-
-impl OwnedMachSendPort {
-    fn new(port: MachPort, label: &str) -> Result<Self, String> {
-        if port == 0 || port == MACH_PORT_DEAD {
-            return Err(format!("{label} returned null or dead Mach port"));
-        }
-        Ok(Self(port))
-    }
-
-    fn raw(&self) -> MachPort {
-        self.0
-    }
-}
-
-impl Drop for OwnedMachSendPort {
-    #[allow(unsafe_code)]
-    fn drop(&mut self) {
-        // SAFETY: `self.0` is a validated, uniquely owned Mach send right in this task.
-        unsafe {
-            let _ = mach_port_deallocate(mach_task_self(), self.0);
-        }
-    }
 }
 
 /// Keeps the producer's `IOSurfaceRef` retained inside `wgpu`'s Metal texture drop callback until
@@ -161,14 +62,7 @@ impl MachSender {
     #[allow(unsafe_code)]
     pub(super) fn connect(service_name: &str) -> Result<Self, String> {
         let c_name = CString::new(service_name).map_err(|e| format!("invalid Mach service name: {e}"))?;
-        let mut raw_bp: MachPort = 0;
-        // SAFETY: `mach_task_self()` returns this task's port and `&mut raw_bp` is a writable
-        // aligned `MachPort` out-pointer.
-        let kr = unsafe { task_get_special_port(mach_task_self(), TASK_BOOTSTRAP_PORT, &mut raw_bp) };
-        if kr != 0 {
-            return Err(format!("task_get_special_port failed: {kr}"));
-        }
-        let bp = OwnedMachSendPort::new(raw_bp, "task_get_special_port")?;
+        let bp = task_bootstrap_port()?;
         let mut raw_remote: MachPort = 0;
         // SAFETY: `bp` is this task's live bootstrap port send right, `c_name` is a valid
         // NUL-terminated C string, and `&mut raw_remote` is a writable `MachPort` out-pointer.
@@ -196,55 +90,18 @@ impl MachSender {
         // fresh Mach send right owned by this task (or `0` on failure).
         let raw_surface_port = unsafe { IOSurfaceCreateMachPort(std::ptr::from_ref(surface).cast::<c_void>()) };
         let surface_port = OwnedMachSendPort::new(raw_surface_port, "IOSurfaceCreateMachPort")?;
-        let mut msg = SlotSendMsg {
-            header: MachMsgHeader {
-                msgh_bits: MACH_MSGH_BITS_COMPLEX | u32::from(MACH_MSG_TYPE_COPY_SEND),
-                msgh_size: size_of::<SlotSendMsg>() as u32,
-                msgh_remote_port: self.remote.raw(),
-                msgh_local_port: 0,
-                msgh_voucher_port: 0,
-                msgh_id: MACOS_MACH_MSG_ID,
-            },
-            body: MachMsgBody { msgh_descriptor_count: 1 },
-            port_desc: MachMsgPortDescriptor {
-                name: surface_port.raw(),
-                pad1: 0,
-                pad2: 0,
-                disposition: MACH_MSG_TYPE_COPY_SEND,
-                type_: MACH_MSG_PORT_DESCRIPTOR,
-            },
+        let mut msg = SlotSendMsg::new(
+            self.remote.raw(),
+            surface_port.raw(),
             nonce,
             epoch,
-            generation,
             slot_id,
+            generation,
             width,
             height,
-            reserved: 0,
-        };
-        // SAFETY: `SlotSendMsg` is `#[repr(C)]` starting with `header`, `msgh_size` equals its
-        // exact 88-byte size, and both `remote` and `surface_port` are live send rights copied via
-        // `MACH_MSG_TYPE_COPY_SEND` (leaving our owned send rights intact regardless of outcome).
-        let kr = unsafe {
-            mach_msg(
-                &mut msg.header,
-                MACH_SEND_MSG | MACH_SEND_TIMEOUT,
-                msg.header.msgh_size,
-                0,
-                0,
-                MACH_SEND_TIMEOUT_MS,
-                0,
-            )
-        };
-        if kr != 0 {
-            // SAFETY: if `mach_msg` pseudo-received `msg` after copying out port rights during
-            // send failure, `mach_msg_destroy` releases those extra rights; if it failed earlier,
-            // `MACH_MSG_TYPE_COPY_SEND` rights are left intact for `OwnedMachSendPort::drop`.
-            unsafe {
-                mach_msg_destroy(&mut msg.header);
-            }
-            return Err(format!("mach_msg send IOSurface slot {slot_id} failed: {kr}"));
-        }
-        Ok(())
+        );
+        msg.send(MACH_SEND_TIMEOUT_MS)
+            .map_err(|kr| format!("mach_msg send IOSurface slot {slot_id} failed: {kr}"))
     }
 }
 
@@ -338,7 +195,7 @@ pub(super) fn create_shared_texture(
     let bpe_num = CFNumber::new_i32(4);
     let bpr_num = CFNumber::new_i32(bpr_i32);
     let alloc_num = CFNumber::new_i32(alloc_i32);
-    let fmt_num = CFNumber::new_i32(BGRA_PIXEL_FORMAT);
+    let fmt_num = CFNumber::new_i32(BGRA_PIXEL_FORMAT as i32);
 
     let keys: [&CFString; 6] = [key_w, key_h, key_bpe, key_bpr, key_alloc, key_fmt];
     let values: [&CFNumber; 6] = [&w_num, &h_num, &bpe_num, &bpr_num, &alloc_num, &fmt_num];

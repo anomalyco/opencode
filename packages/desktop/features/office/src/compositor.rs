@@ -20,25 +20,28 @@ const MAX_PIXELS: f64 = 4096.0 * 4096.0;
 #[cfg(target_os = "macos")]
 const MACH_PORT_ARRIVAL_TIMEOUT: std::time::Duration = std::time::Duration::from_millis(500);
 
+/// Explicit macOS Mach-port wait state for pending `IOSurface` slot rights.
+#[cfg(target_os = "macos")]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+enum MachWait {
+    #[default]
+    Idle,
+    Awaiting,
+}
+
 /// Bounded 2-frame follow-up schedule for pumping Metal completion after dropping an evicted macOS
 /// `ImportedSurface` so `PixelBuffer::on_release` returns its credit promptly.
 #[cfg(target_os = "macos")]
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum ReleasePollStep {
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+enum ReleasePoll {
+    #[default]
+    Idle,
     FirstFollowUp,
     FinalFollowUp,
 }
 
-/// Explicit macOS compositor synchronization state for Mach-port arrival and Metal release polling.
 #[cfg(target_os = "macos")]
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-enum MacSyncState {
-    #[default]
-    Idle,
-    AwaitingMachPort,
-    PollingRelease(ReleasePollStep),
-    AwaitingMachPortAndPollingRelease(ReleasePollStep),
-}
+type MacSyncState = (MachWait, ReleasePoll);
 
 #[cfg(target_os = "macos")]
 #[derive(Clone, Copy, Debug)]
@@ -61,46 +64,26 @@ enum MacSyncEffect {
 }
 
 #[cfg(target_os = "macos")]
-fn step_mac_sync(state: &mut MacSyncState, event: MacSyncEvent) -> MacSyncEffect {
-    use MacSyncEffect as Eff;
-    use MacSyncEvent as Ev;
-    use MacSyncState as St;
-    use ReleasePollStep as Step;
-    match (*state, event) {
-        (St::AwaitingMachPort, Ev::LaneInvalidated | Ev::NoMachPortPending) => *state = St::Idle,
-        (St::AwaitingMachPortAndPollingRelease(s), Ev::LaneInvalidated | Ev::NoMachPortPending) => {
-            *state = St::PollingRelease(s);
+fn step_mac_sync((mach, poll): &mut MacSyncState, event: MacSyncEvent) -> MacSyncEffect {
+    match event {
+        MacSyncEvent::LaneInvalidated | MacSyncEvent::NoMachPortPending => *mach = MachWait::Idle,
+        MacSyncEvent::MachPortPending => *mach = MachWait::Awaiting,
+        MacSyncEvent::SurfaceRetired => return MacSyncEffect::PollDevice,
+        MacSyncEvent::FrameWithoutRetirement => {
+            if *poll != ReleasePoll::Idle {
+                return MacSyncEffect::PollDevice;
+            }
         }
-        (St::Idle, Ev::MachPortPending) => *state = St::AwaitingMachPort,
-        (St::PollingRelease(s), Ev::MachPortPending) => *state = St::AwaitingMachPortAndPollingRelease(s),
-        (_, Ev::SurfaceRetired) => return Eff::PollDevice,
-        (St::PollingRelease(_) | St::AwaitingMachPortAndPollingRelease(_), Ev::FrameWithoutRetirement) => {
-            return Eff::PollDevice;
+        MacSyncEvent::MetalReleasesDrained => *poll = ReleasePoll::Idle,
+        MacSyncEvent::MetalReleasePendingAfterRetirement => *poll = ReleasePoll::FirstFollowUp,
+        MacSyncEvent::MetalReleasePendingOnFollowUp => {
+            *poll = match *poll {
+                ReleasePoll::FirstFollowUp => ReleasePoll::FinalFollowUp,
+                ReleasePoll::Idle | ReleasePoll::FinalFollowUp => ReleasePoll::Idle,
+            };
         }
-        (St::PollingRelease(_), Ev::MetalReleasesDrained) => *state = St::Idle,
-        (St::AwaitingMachPortAndPollingRelease(_), Ev::MetalReleasesDrained) => *state = St::AwaitingMachPort,
-        (St::Idle | St::PollingRelease(_), Ev::MetalReleasePendingAfterRetirement) => {
-            *state = St::PollingRelease(Step::FirstFollowUp);
-        }
-        (
-            St::AwaitingMachPort | St::AwaitingMachPortAndPollingRelease(_),
-            Ev::MetalReleasePendingAfterRetirement,
-        ) => {
-            *state = St::AwaitingMachPortAndPollingRelease(Step::FirstFollowUp);
-        }
-        (St::PollingRelease(Step::FirstFollowUp), Ev::MetalReleasePendingOnFollowUp) => {
-            *state = St::PollingRelease(Step::FinalFollowUp);
-        }
-        (St::PollingRelease(Step::FinalFollowUp), Ev::MetalReleasePendingOnFollowUp) => *state = St::Idle,
-        (St::AwaitingMachPortAndPollingRelease(Step::FirstFollowUp), Ev::MetalReleasePendingOnFollowUp) => {
-            *state = St::AwaitingMachPortAndPollingRelease(Step::FinalFollowUp);
-        }
-        (St::AwaitingMachPortAndPollingRelease(Step::FinalFollowUp), Ev::MetalReleasePendingOnFollowUp) => {
-            *state = St::AwaitingMachPort;
-        }
-        _ => {}
     }
-    Eff::None
+    MacSyncEffect::None
 }
 
 #[derive(Default)]
@@ -229,6 +212,37 @@ impl OfficeCompositor {
         drawn
     }
 
+    #[cfg(any(target_os = "windows", target_os = "macos"))]
+    fn fail_gpu_import(&mut self, item: &registry::PendingGpuFrame, reason: String) {
+        let _ = crate::gpu_lane::report_import_failed(item.lease.epoch, reason);
+        item.lease.mark_abandoned();
+        #[cfg(target_os = "windows")]
+        {
+            self.slot_surfaces.clear();
+            self.surfaces_epoch = 0;
+        }
+        registry::retry_after_gpu_fallback(item.doc_id, item.target, item.seq);
+    }
+
+    #[cfg(any(target_os = "windows", target_os = "macos"))]
+    fn check_pending_gpu(&mut self, item: &registry::PendingGpuFrame, max_dim: u32) -> bool {
+        let lease = &item.lease;
+        if !crate::gpu_lane::is_epoch_active(lease.epoch) {
+            lease.mark_abandoned();
+            registry::retry_after_gpu_fallback(item.doc_id, item.target, item.seq);
+            return false;
+        }
+        if lease.width == 0 || lease.height == 0 || lease.width > max_dim || lease.height > max_dim {
+            let reason = format!(
+                "GPU frame {}x{} exceeds device max texture dimension {max_dim}",
+                lease.width, lease.height
+            );
+            self.fail_gpu_import(item, reason);
+            return false;
+        }
+        true
+    }
+
     #[cfg(target_os = "windows")]
     fn prune_retired_slot_surfaces(&mut self) {
         for (slot_idx, seen) in self.slot_retire_seen.iter_mut().enumerate() {
@@ -255,24 +269,10 @@ impl OfficeCompositor {
         }
         pending.sort_unstable_by_key(|item| (item.lease.slot_id, item.lease.release_fence_value));
         for item in pending {
+            if !self.check_pending_gpu(&item, max_dim) {
+                continue;
+            }
             let lease = &item.lease;
-            if !crate::gpu_lane::is_epoch_active(lease.epoch) {
-                lease.mark_abandoned();
-                registry::retry_after_gpu_fallback(item.doc_id, item.target, item.seq);
-                continue;
-            }
-            if lease.width == 0 || lease.height == 0 || lease.width > max_dim || lease.height > max_dim {
-                let reason = format!(
-                    "GPU frame {}x{} exceeds device max texture dimension {max_dim}",
-                    lease.width, lease.height
-                );
-                let _ = crate::gpu_lane::report_import_failed(lease.epoch, reason);
-                lease.mark_abandoned();
-                self.slot_surfaces.clear();
-                self.surfaces_epoch = 0;
-                registry::retry_after_gpu_fallback(item.doc_id, item.target, item.seq);
-                continue;
-            }
             if self.surfaces_epoch != lease.epoch {
                 self.slot_surfaces.clear();
                 self.surfaces_epoch = lease.epoch;
@@ -285,11 +285,7 @@ impl OfficeCompositor {
             )
             .release_fence(lease.release_fence_name.as_str(), lease.release_fence_value);
             if let Err(reason) = surface.push_shared(shared, lease.release_fence_value) {
-                let _ = crate::gpu_lane::report_import_failed(lease.epoch, reason);
-                lease.mark_abandoned();
-                self.slot_surfaces.clear();
-                self.surfaces_epoch = 0;
-                registry::retry_after_gpu_fallback(item.doc_id, item.target, item.seq);
+                self.fail_gpu_import(&item, reason);
                 continue;
             }
             match f.surface_texture(&surface) {
@@ -299,16 +295,8 @@ impl OfficeCompositor {
                     lease.mark_fence_signaled();
                     registry::promote_gpu_frame(item.doc_id, item.target, item.seq, key, imported);
                 }
-                Ok(None) => {
-                    registry::retry_after_gpu_fallback(item.doc_id, item.target, item.seq);
-                }
-                Err(reason) => {
-                    let _ = crate::gpu_lane::report_import_failed(lease.epoch, reason);
-                    lease.mark_abandoned();
-                    self.slot_surfaces.clear();
-                    self.surfaces_epoch = 0;
-                    registry::retry_after_gpu_fallback(item.doc_id, item.target, item.seq);
-                }
+                Ok(None) => registry::retry_after_gpu_fallback(item.doc_id, item.target, item.seq),
+                Err(reason) => self.fail_gpu_import(&item, reason),
             }
         }
     }
@@ -336,6 +324,7 @@ impl OfficeCompositor {
 
     #[cfg(target_os = "macos")]
     fn import_pending_gpu<S>(&mut self, f: &mut Frame<'_, S>, key: DeviceKey, max_dim: u32) {
+        use crate::gpu_lane::mac_mach::{SlotLookup, lookup_slot_surface, wrap_iosurface_for_frame};
         let mut pending = registry::collect_pending_gpu();
         if pending.is_empty() {
             step_mac_sync(&mut self.mac_sync, MacSyncEvent::NoMachPortPending);
@@ -345,88 +334,64 @@ impl OfficeCompositor {
         pending.sort_unstable_by_key(|item| (item.lease.slot_id, item.lease.release_fence_value));
         let now = rune::time::Instant::now();
         for item in pending {
+            if !self.check_pending_gpu(&item, max_dim) {
+                continue;
+            }
             let lease = &item.lease;
-            if !crate::gpu_lane::is_epoch_active(lease.epoch) {
-                lease.mark_abandoned();
-                registry::retry_after_gpu_fallback(item.doc_id, item.target, item.seq);
-                continue;
-            }
-            if lease.width == 0 || lease.height == 0 || lease.width > max_dim || lease.height > max_dim {
-                let reason = format!(
-                    "GPU frame {}x{} exceeds device max texture dimension {max_dim}",
-                    lease.width, lease.height
-                );
-                let _ = crate::gpu_lane::report_import_failed(lease.epoch, reason);
-                lease.mark_abandoned();
-                registry::retry_after_gpu_fallback(item.doc_id, item.target, item.seq);
-                continue;
-            }
-            let owned = match crate::gpu_lane::mac_mach::lookup_slot_surface(
-                lease.epoch,
-                lease.slot_id,
-                lease.generation,
-            ) {
-                crate::gpu_lane::mac_mach::SlotLookup::Ready(surface) => surface,
-                crate::gpu_lane::mac_mach::SlotLookup::Pending => {
+            let owned = match lookup_slot_surface(lease.epoch, lease.slot_id, lease.generation) {
+                SlotLookup::Ready(surface) => surface,
+                SlotLookup::Pending => {
                     if now.saturating_duration_since(lease.created_at) < MACH_PORT_ARRIVAL_TIMEOUT {
                         scan_event = MacSyncEvent::MachPortPending;
                     } else {
-                        let reason = format!(
-                            "timed out waiting for macOS IOSurface Mach port on slot {} gen {}",
-                            lease.slot_id, lease.generation
+                        self.fail_gpu_import(
+                            &item,
+                            format!(
+                                "timed out waiting for macOS IOSurface Mach port on slot {} gen {}",
+                                lease.slot_id, lease.generation
+                            ),
                         );
-                        let _ = crate::gpu_lane::report_import_failed(lease.epoch, reason);
-                        lease.mark_abandoned();
-                        registry::retry_after_gpu_fallback(item.doc_id, item.target, item.seq);
                     }
                     continue;
                 }
-                crate::gpu_lane::mac_mach::SlotLookup::Failed(reason) => {
-                    let _ = crate::gpu_lane::report_import_failed(lease.epoch, reason);
-                    lease.mark_abandoned();
-                    registry::retry_after_gpu_fallback(item.doc_id, item.target, item.seq);
+                SlotLookup::Failed(reason) => {
+                    self.fail_gpu_import(&item, reason);
                     continue;
                 }
-                crate::gpu_lane::mac_mach::SlotLookup::Missing => {
-                    let reason = format!(
-                        "missing macOS IOSurface Mach port for slot {} gen {}",
-                        lease.slot_id, lease.generation
+                SlotLookup::Missing => {
+                    self.fail_gpu_import(
+                        &item,
+                        format!(
+                            "missing macOS IOSurface Mach port for slot {} gen {}",
+                            lease.slot_id, lease.generation
+                        ),
                     );
-                    let _ = crate::gpu_lane::report_import_failed(lease.epoch, reason);
-                    lease.mark_abandoned();
-                    registry::retry_after_gpu_fallback(item.doc_id, item.target, item.seq);
                     continue;
                 }
             };
             if owned.width() != lease.width || owned.height() != lease.height {
-                let reason = format!(
-                    "macOS IOSurface {}x{} did not match frame {}x{}",
-                    owned.width(),
-                    owned.height(),
-                    lease.width,
-                    lease.height
+                self.fail_gpu_import(
+                    &item,
+                    format!(
+                        "macOS IOSurface {}x{} did not match frame {}x{}",
+                        owned.width(),
+                        owned.height(),
+                        lease.width,
+                        lease.height
+                    ),
                 );
-                let _ = crate::gpu_lane::report_import_failed(lease.epoch, reason);
-                lease.mark_abandoned();
-                registry::retry_after_gpu_fallback(item.doc_id, item.target, item.seq);
                 continue;
             }
             let release_lease = std::sync::Arc::clone(lease);
-            let pb = match crate::gpu_lane::mac_mach::wrap_iosurface_for_frame(&owned, move || {
-                release_lease.mark_completed();
-            }) {
+            let pb = match wrap_iosurface_for_frame(&owned, move || release_lease.mark_completed()) {
                 Ok(pb) => pb,
                 Err(reason) => {
-                    let _ = crate::gpu_lane::report_import_failed(lease.epoch, reason);
-                    lease.mark_abandoned();
-                    registry::retry_after_gpu_fallback(item.doc_id, item.target, item.seq);
+                    self.fail_gpu_import(&item, reason);
                     continue;
                 }
             };
             if let Err(reason) = self.scratch_surface.push(pb, lease.release_fence_value) {
-                let _ = crate::gpu_lane::report_import_failed(lease.epoch, reason);
-                lease.mark_abandoned();
-                registry::retry_after_gpu_fallback(item.doc_id, item.target, item.seq);
+                self.fail_gpu_import(&item, reason);
                 continue;
             }
             match f.surface_texture(&self.scratch_surface) {
@@ -445,9 +410,7 @@ impl OfficeCompositor {
                 }
                 Err(reason) => {
                     self.scratch_surface.clear();
-                    let _ = crate::gpu_lane::report_import_failed(lease.epoch, reason);
-                    lease.mark_abandoned();
-                    registry::retry_after_gpu_fallback(item.doc_id, item.target, item.seq);
+                    self.fail_gpu_import(&item, reason);
                 }
             }
         }
@@ -514,7 +477,9 @@ impl OfficeCompositor {
             match &bmp.pixels {
                 BitmapPixels::Rgba(rgba) => {
                     let Some(bytes_per_row) = size[0].checked_mul(4) else { continue };
-                    let Some(expected_len) = (bytes_per_row as usize).checked_mul(size[1] as usize) else { continue };
+                    let Some(expected_len) = (bytes_per_row as usize).checked_mul(size[1] as usize) else {
+                        continue;
+                    };
                     if rgba.len() != expected_len {
                         continue;
                     }
@@ -561,10 +526,7 @@ impl OfficeCompositor {
                     }
                 }
                 #[cfg(any(target_os = "windows", target_os = "macos"))]
-                BitmapPixels::GpuPending(_) => {
-                    // Pending frames are imported above before `prepare_inner`; if one remains it
-                    // is awaiting its Mach port right, was abandoned, or was scheduled for retry.
-                }
+                BitmapPixels::GpuPending(_) => {}
                 #[cfg(any(target_os = "windows", target_os = "macos"))]
                 BitmapPixels::GpuImported { device: imported_key, surface } => {
                     if *imported_key != key {
@@ -609,16 +571,12 @@ impl OfficeCompositor {
         };
         let blit = &mut gpu.blit;
         let format = site.format;
-        let pipeline = match catch(|| Ok(blit.pipeline(device, format) as *const wgpu::RenderPipeline)) {
-            Ok(ptr) => ptr,
-            Err(reason) => {
-                eprintln!("office: page blit failed: {reason}");
-                registry::fail_marks(&[site.mark], &reason);
-                return;
-            }
-        };
+        if let Err(reason) = catch(|| Ok(blit.pipeline(device, format) as *const wgpu::RenderPipeline)) {
+            eprintln!("office: page blit failed: {reason}");
+            registry::fail_marks(&[site.mark], &reason);
+            return;
+        }
         queue.write_buffer(&target.uniform, 0, bytemuck::bytes_of(&uniform));
-        let _ = pipeline;
         pass.set_pipeline(gpu.blit.pipeline(device, format));
         pass.set_bind_group(0, &target.bind, &[]);
         pass.draw(0..4, 0..1);
@@ -627,7 +585,7 @@ impl OfficeCompositor {
     pub fn animating(&self) -> bool {
         #[cfg(target_os = "macos")]
         {
-            !matches!(self.mac_sync, MacSyncState::Idle)
+            self.mac_sync != (MachWait::Idle, ReleasePoll::Idle)
         }
         #[cfg(not(target_os = "macos"))]
         {

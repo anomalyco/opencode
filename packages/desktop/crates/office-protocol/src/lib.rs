@@ -5,11 +5,14 @@
 //! the installed office engine survives across desktop updates unless `PROTOCOL_VERSION` or
 //! `OFFICE_ENGINE_REVISION` changes.
 
-#![forbid(unsafe_code)]
+#![cfg_attr(not(target_os = "macos"), forbid(unsafe_code))]
+#![cfg_attr(target_os = "macos", deny(unsafe_code))]
 
 pub mod cjk;
 pub mod gpu;
 mod links;
+#[cfg(target_os = "macos")]
+pub mod mach;
 
 use std::io::{self, Read, Write};
 
@@ -21,7 +24,7 @@ pub use gpu::{
     GpuLaneOffer, GpuLaneStatus, GpuPixelFormat, GpuPoolSlot, GpuSlotRelease, GpuTransportKind,
     MACOS_GPU_POOL_SLOTS, MAX_GPU_POOL_BYTES, MAX_GPU_POOL_SLOTS,
 };
-pub use links::{HyperlinkRegion, link_location, link_url};
+pub use links::{HyperlinkRegion, link_location, link_url, link_url_parts};
 
 /// Wire protocol version verified in the initial `Hello` handshake.
 pub const PROTOCOL_VERSION: u32 = 1;

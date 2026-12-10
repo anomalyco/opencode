@@ -124,32 +124,17 @@ fn is_stale_background(id: u64, open: &Open, active_doc_id: Option<u64>, now: In
     active_doc_id != Some(id) && now.saturating_duration_since(open.last_painted) >= RECENTLY_PAINTED_GRACE
 }
 
-/// Counts all page bitmaps plus evictable stale-background sheet frames (excluding active /
-/// recently-painted sheet viewports so a single 4K sheet cannot trigger perpetual eviction loops).
-fn total_registry_budget_bytes(r: &Registry, active_doc_id: Option<u64>, now: Instant) -> usize {
+fn total_registry_bytes(
+    r: &Registry,
+    active_doc_id: Option<u64>,
+    now: Instant,
+    page_fn: fn(&Open) -> usize,
+) -> usize {
     r.docs
         .iter()
         .filter_map(|(&id, doc)| match &doc.state {
             State::Open(open) => {
-                let mut bytes = page_bitmap_bytes(open);
-                if is_stale_background(id, open, active_doc_id, now)
-                    && let Some(frame) = &open.sheet.frame
-                {
-                    bytes = bytes.saturating_add(frame.bitmap.retained_bytes());
-                }
-                Some(bytes)
-            }
-            _ => None,
-        })
-        .fold(0usize, usize::saturating_add)
-}
-
-fn total_registry_estimated_bytes(r: &Registry, active_doc_id: Option<u64>, now: Instant) -> usize {
-    r.docs
-        .iter()
-        .filter_map(|(&id, doc)| match &doc.state {
-            State::Open(open) => {
-                let mut bytes = page_estimated_bytes(open);
+                let mut bytes = page_fn(open);
                 if is_stale_background(id, open, active_doc_id, now)
                     && let Some(frame) = &open.sheet.frame
                 {
@@ -181,6 +166,59 @@ fn is_protected(
         return true;
     }
     keep_adjacent && is_adjacent_to_painted(open, page)
+}
+
+fn sorted_open_candidates(
+    open: &Open,
+    mut accept: impl FnMut(usize, &PageSlot) -> bool,
+) -> Vec<usize> {
+    let anchor = open.anchor_page.unwrap_or(0);
+    let mut candidates: Vec<(usize, usize, usize, u64)> = open
+        .bitmaps
+        .iter()
+        .filter(|&(&page, slot)| accept(page, slot))
+        .map(|(&page, slot)| (page, slot_bitmap_bytes(slot), page.abs_diff(anchor), slot.paint_epoch))
+        .collect();
+    candidates.sort_unstable_by_key(|&(page, bytes, dist, epoch)| {
+        (Reverse(dist), epoch, Reverse(bytes), Reverse(page))
+    });
+    candidates.into_iter().map(|(page, _, _, _)| page).collect()
+}
+
+fn sorted_other_doc_candidates(
+    r: &Registry,
+    active_doc_id: Option<u64>,
+    size_fn: fn(&PageSlot) -> usize,
+    require_bitmap: bool,
+) -> Vec<(u64, usize, usize)> {
+    let mut candidates: Vec<(Instant, u64, usize, usize, usize, u64)> = Vec::new();
+    for (&id, doc) in &r.docs {
+        if active_doc_id == Some(id) {
+            continue;
+        }
+        let State::Open(open) = &doc.state else { continue };
+        let anchor = open.anchor_page.unwrap_or(0);
+        for (&page, slot) in &open.bitmaps {
+            if require_bitmap && slot.bitmap.is_none() {
+                continue;
+            }
+            let size = size_fn(slot);
+            if (require_bitmap || size > 0) && !is_protected(open, page, slot, true, false) {
+                candidates.push((
+                    open.last_painted,
+                    id,
+                    page,
+                    size,
+                    page.abs_diff(anchor),
+                    slot.paint_epoch,
+                ));
+            }
+        }
+    }
+    candidates.sort_unstable_by_key(|&(painted, id, page, size, dist, epoch)| {
+        (painted, Reverse(dist), epoch, Reverse(size), id, Reverse(page))
+    });
+    candidates.into_iter().map(|(_, id, page, size, _, _)| (id, page, size)).collect()
 }
 
 fn evict_slot(bitmaps: &mut HashMap<usize, PageSlot>, page: usize) -> usize {
@@ -216,38 +254,35 @@ fn evict_sheet_frame(open: &mut Open) -> usize {
     dropped
 }
 
+fn evict_unprotected_to_cap(open: &mut Open, total: &mut usize, cap: usize) -> usize {
+    if *total <= cap
+        || (open.anchor_page.is_none()
+            && open.bitmaps.values().filter(|s| s.bitmap.is_some()).count() <= 1)
+    {
+        return 0;
+    }
+    let pages = sorted_open_candidates(open, |page, slot| {
+        slot.bitmap.is_some() && !is_protected(open, page, slot, true, true)
+    });
+    let mut freed = 0usize;
+    for page in pages {
+        if *total <= cap {
+            break;
+        }
+        let dropped = evict_slot(&mut open.bitmaps, page);
+        *total = total.saturating_sub(dropped);
+        freed = freed.saturating_add(dropped);
+    }
+    freed
+}
+
 /// Drops farthest off-screen RGBA bitmaps until `open` fits within [`MAX_OPEN_BITMAP_BYTES`].
 /// Never evicts `open.anchor_page`, pages painted in the latest compositor frame, or the single
 /// immediate neighbor on each side of the painted range while scrolling.
 pub(super) fn enforce_budget(open: &mut Open) -> usize {
-    let mut freed = 0usize;
     let mut total = page_bitmap_bytes(open);
-    // Before the compositor paints its first frame, keep a single pre-rendered initial page so an
-    // oversized zoomed first page is not discarded before it can appear on screen.
-    if total > MAX_OPEN_BITMAP_BYTES
-        && !(open.anchor_page.is_none()
-            && open.bitmaps.values().filter(|s| s.bitmap.is_some()).count() <= 1)
-    {
-        let anchor = open.anchor_page.unwrap_or(0);
-        let mut candidates: Vec<(usize, usize, usize, u64)> = open
-            .bitmaps
-            .iter()
-            .filter(|(page, slot)| slot.bitmap.is_some() && !is_protected(open, **page, slot, true, true))
-            .map(|(&page, slot)| (page, slot_bitmap_bytes(slot), page.abs_diff(anchor), slot.paint_epoch))
-            .collect();
-        // Evict farthest from the active page first; prefer dropping speculative unpainted neighbors
-        // before recently painted ones, then larger bitmaps.
-        candidates.sort_unstable_by_key(|&(page, bytes, dist, epoch)| (Reverse(dist), epoch, Reverse(bytes), Reverse(page)));
-
-        for (page, _, _, _) in candidates {
-            if total <= MAX_OPEN_BITMAP_BYTES {
-                break;
-            }
-            let dropped = evict_slot(&mut open.bitmaps, page);
-            total = total.saturating_sub(dropped);
-            freed = freed.saturating_add(dropped);
-        }
-    }
+    #[cfg_attr(not(target_os = "macos"), allow(unused_mut))]
+    let mut freed = evict_unprotected_to_cap(open, &mut total, MAX_OPEN_BITMAP_BYTES);
     #[cfg(target_os = "macos")]
     {
         freed = freed.saturating_add(enforce_mac_gpu_slot_budget(open));
@@ -265,37 +300,14 @@ pub(super) fn enforce_budget(open: &mut Open) -> usize {
 ///    single-page guard, painted pages, and `+/- 1` neighbors).
 pub(super) fn enforce_global_budget(r: &mut Registry, active_doc_id: Option<u64>) -> usize {
     let now = Instant::now();
-    let mut total = total_registry_budget_bytes(r, active_doc_id, now);
+    let mut total = total_registry_bytes(r, active_doc_id, now, page_bitmap_bytes);
     if total <= MAX_TOTAL_BITMAP_BYTES {
         return 0;
     }
     let mut freed = 0usize;
 
     // Pass 1: evict off-page slots (including speculative neighbors) in other open docs first.
-    let mut other_off_page: Vec<(Instant, u64, usize, usize, usize, u64)> = Vec::new();
-    for (&id, doc) in &r.docs {
-        if active_doc_id == Some(id) {
-            continue;
-        }
-        let State::Open(open) = &doc.state else { continue };
-        let anchor = open.anchor_page.unwrap_or(0);
-        for (&page, slot) in &open.bitmaps {
-            if slot.bitmap.is_some() && !is_protected(open, page, slot, true, false) {
-                other_off_page.push((
-                    open.last_painted,
-                    id,
-                    page,
-                    slot_bitmap_bytes(slot),
-                    page.abs_diff(anchor),
-                    slot.paint_epoch,
-                ));
-            }
-        }
-    }
-    other_off_page.sort_unstable_by_key(|&(painted, id, page, bytes, dist, epoch)| {
-        (painted, Reverse(dist), epoch, Reverse(bytes), id, Reverse(page))
-    });
-    for (_, id, page, _, _, _) in other_off_page {
+    for (id, page, _) in sorted_other_doc_candidates(r, active_doc_id, slot_bitmap_bytes, true) {
         if total <= MAX_TOTAL_BITMAP_BYTES {
             break;
         }
@@ -324,22 +336,14 @@ pub(super) fn enforce_global_budget(r: &mut Registry, active_doc_id: Option<u64>
                 (bytes > 0).then_some((open.last_painted, id))
             })
             .collect();
-        stale_docs.sort_unstable_by_key(|&(painted, id)| (painted, id));
+        stale_docs.sort_unstable();
         for (_, id) in stale_docs {
             if total <= MAX_TOTAL_BITMAP_BYTES {
                 break;
             }
             let Some(doc) = r.docs.get_mut(&id) else { continue };
             let State::Open(open) = &mut doc.state else { continue };
-            let anchor = open.anchor_page.unwrap_or(0);
-            let mut pages: Vec<(usize, usize, usize, u64)> = open
-                .bitmaps
-                .iter()
-                .filter(|(_, s)| s.bitmap.is_some())
-                .map(|(&p, s)| (p, slot_bitmap_bytes(s), p.abs_diff(anchor), s.paint_epoch))
-                .collect();
-            pages.sort_unstable_by_key(|&(p, bytes, dist, epoch)| (Reverse(dist), epoch, Reverse(bytes), Reverse(p)));
-            for (page, _, _, _) in pages {
+            for page in sorted_open_candidates(open, |_, s| s.bitmap.is_some()) {
                 if total <= MAX_TOTAL_BITMAP_BYTES {
                     break;
                 }
@@ -356,31 +360,11 @@ pub(super) fn enforce_global_budget(r: &mut Registry, active_doc_id: Option<u64>
     }
 
     // Pass 3: trim unprotected slots on the active doc (keeping pre-first-paint single-page guard).
-    if total > MAX_TOTAL_BITMAP_BYTES
-        && let Some(active_id) = active_doc_id
+    if let Some(active_id) = active_doc_id
         && let Some(doc) = r.docs.get_mut(&active_id)
         && let State::Open(open) = &mut doc.state
-        && !(open.anchor_page.is_none()
-            && open.bitmaps.values().filter(|s| s.bitmap.is_some()).count() <= 1)
     {
-        let anchor = open.anchor_page.unwrap_or(0);
-        let mut candidates: Vec<(usize, usize, usize, u64)> = open
-            .bitmaps
-            .iter()
-            .filter(|(page, slot)| slot.bitmap.is_some() && !is_protected(open, **page, slot, true, true))
-            .map(|(&page, slot)| (page, slot_bitmap_bytes(slot), page.abs_diff(anchor), slot.paint_epoch))
-            .collect();
-        candidates.sort_unstable_by_key(|&(page, bytes, dist, epoch)| {
-            (Reverse(dist), epoch, Reverse(bytes), Reverse(page))
-        });
-        for (page, _, _, _) in candidates {
-            if total <= MAX_TOTAL_BITMAP_BYTES {
-                break;
-            }
-            let dropped = evict_slot(&mut open.bitmaps, page);
-            total = total.saturating_sub(dropped);
-            freed = freed.saturating_add(dropped);
-        }
+        freed = freed.saturating_add(evict_unprotected_to_cap(open, &mut total, MAX_TOTAL_BITMAP_BYTES));
     }
 
     freed
@@ -389,24 +373,7 @@ pub(super) fn enforce_global_budget(r: &mut Registry, active_doc_id: Option<u64>
 /// Evicts off-page slots from other open documents to make room for an incoming prefetch request
 /// within [`MAX_TOTAL_BITMAP_BYTES`].
 fn trim_other_docs_for_room(r: &mut Registry, active_doc_id: u64, need: usize, estimated: &mut usize) {
-    let mut candidates: Vec<(Instant, u64, usize, usize, usize, u64)> = Vec::new();
-    for (&id, doc) in &r.docs {
-        if id == active_doc_id {
-            continue;
-        }
-        let State::Open(open) = &doc.state else { continue };
-        let anchor = open.anchor_page.unwrap_or(0);
-        for (&page, slot) in &open.bitmaps {
-            let est = slot_estimated_bytes(slot);
-            if est > 0 && !is_protected(open, page, slot, true, false) {
-                candidates.push((open.last_painted, id, page, est, page.abs_diff(anchor), slot.paint_epoch));
-            }
-        }
-    }
-    candidates.sort_unstable_by_key(|&(painted, id, page, est, dist, epoch)| {
-        (painted, Reverse(dist), epoch, Reverse(est), id, Reverse(page))
-    });
-    for (_, id, page, est, _, _) in candidates {
+    for (id, page, est) in sorted_other_doc_candidates(r, Some(active_doc_id), slot_estimated_bytes, false) {
         if estimated.saturating_add(need) <= MAX_TOTAL_BITMAP_BYTES {
             break;
         }
@@ -420,32 +387,19 @@ fn trim_other_docs_for_room(r: &mut Registry, active_doc_id: u64, need: usize, e
 }
 
 /// Bounds resident in-place macOS `IOSurface` pages per open document to
-/// `active_max_slots() - 1` (at least 1) by retiring farthest unprotected off-screen pages first
-/// so scrolling past slot `N` returns a credit for page `N + 1`. Never evicts `anchor_page` or
-/// currently painted pages; if more pages than `max_slots` are painted simultaneously, overflow
-/// renders cleanly on the RGBA8 byte lane.
+/// `active_max_slots() - 1` (at least 1) by retiring farthest unprotected off-screen pages first.
 #[cfg(target_os = "macos")]
 fn enforce_mac_gpu_slot_budget(open: &mut Open) -> usize {
     let mut gpu_count = open.bitmaps.values().filter(|s| is_gpu_slot(s)).count();
     let cap = (crate::gpu_lane::active_max_slots() as usize).saturating_sub(1).max(1);
-    if gpu_count <= cap {
+    if gpu_count <= cap || (open.anchor_page.is_none() && gpu_count <= 1) {
         return 0;
     }
-    if open.anchor_page.is_none() && gpu_count <= 1 {
-        return 0;
-    }
-    let anchor = open.anchor_page.unwrap_or(0);
-    let mut candidates: Vec<(usize, usize, usize, u64)> = open
-        .bitmaps
-        .iter()
-        .filter(|(page, slot)| is_gpu_slot(slot) && !is_protected(open, **page, slot, true, false))
-        .map(|(&page, slot)| (page, slot_bitmap_bytes(slot), page.abs_diff(anchor), slot.paint_epoch))
-        .collect();
-    candidates.sort_unstable_by_key(|&(page, bytes, dist, epoch)| {
-        (Reverse(dist), epoch, Reverse(bytes), Reverse(page))
+    let candidates = sorted_open_candidates(open, |page, slot| {
+        is_gpu_slot(slot) && !is_protected(open, page, slot, true, false)
     });
     let mut freed = 0usize;
-    for (page, _, _, _) in candidates {
+    for page in candidates {
         if gpu_count <= cap {
             break;
         }
@@ -456,8 +410,7 @@ fn enforce_mac_gpu_slot_budget(open: &mut Open) -> usize {
 }
 
 /// Evicts unprotected off-page macOS `IOSurface` frames from other open documents when combined
-/// resident GPU pages across tabs exceed `active_max_slots() - 1`, keeping every tab's
-/// `anchor_page` and painted pages instant.
+/// resident GPU pages across tabs exceed `active_max_slots() - 1`.
 #[cfg(target_os = "macos")]
 fn trim_other_docs_mac_gpu_slots(r: &mut Registry, active_doc_id: u64) {
     let cap = (crate::gpu_lane::active_max_slots() as usize).saturating_sub(1).max(1);
@@ -477,15 +430,10 @@ fn trim_other_docs_mac_gpu_slots(r: &mut Registry, active_doc_id: u64) {
             continue;
         }
         let State::Open(open) = &mut doc.state else { continue };
-        let anchor = open.anchor_page.unwrap_or(0);
-        let mut pages: Vec<(usize, usize, u64)> = open
-            .bitmaps
-            .iter()
-            .filter(|(page, slot)| is_gpu_slot(slot) && !is_protected(open, **page, slot, true, false))
-            .map(|(&page, slot)| (page, page.abs_diff(anchor), slot.paint_epoch))
-            .collect();
-        pages.sort_unstable_by_key(|&(page, dist, epoch)| (Reverse(dist), epoch, Reverse(page)));
-        for (page, _, _) in pages {
+        let pages = sorted_open_candidates(open, |page, slot| {
+            is_gpu_slot(slot) && !is_protected(open, page, slot, true, false)
+        });
+        for page in pages {
             if total <= cap {
                 break;
             }
@@ -508,7 +456,9 @@ fn make_room(open: &mut Open, focus: usize, req_dist: usize, need: usize, estima
         })
         .map(|(&page, slot)| (page, slot_estimated_bytes(slot), page.abs_diff(focus), slot.paint_epoch))
         .collect();
-    candidates.sort_unstable_by_key(|&(page, bytes, dist, epoch)| (Reverse(dist), epoch, Reverse(bytes), Reverse(page)));
+    candidates.sort_unstable_by_key(|&(page, bytes, dist, epoch)| {
+        (Reverse(dist), epoch, Reverse(bytes), Reverse(page))
+    });
 
     for (page, est, _, _) in candidates {
         if estimated.saturating_add(need) <= MAX_TOTAL_BITMAP_BYTES {
@@ -531,11 +481,7 @@ fn evict_off_page(open: &mut Open) -> usize {
         .filter(|(page, slot)| slot.bitmap.is_some() && !is_protected(open, **page, slot, true, false))
         .map(|(&page, _)| page)
         .collect();
-    let mut freed = 0usize;
-    for page in evictable {
-        freed = freed.saturating_add(evict_slot(&mut open.bitmaps, page));
-    }
-    freed
+    evictable.into_iter().map(|page| evict_slot(&mut open.bitmaps, page)).fold(0, usize::saturating_add)
 }
 
 /// Records which Office effect marks the compositor is painting this frame, advancing each visible
@@ -581,8 +527,6 @@ pub fn note_painted(marks: &[u32]) {
                     let next_epoch = open.paint_epoch.wrapping_add(1).max(1);
                     open.paint_epoch = next_epoch;
                     open.last_painted = now;
-                    // Anchor strictly from compositor-observed pages (never `pages::near`'s estimate,
-                    // which excludes speaker notes height and can otherwise drift from what is drawn).
                     open.painted_range = Some((slice[0].1, slice[slice.len() - 1].1));
                     open.anchor_page = Some(slice[(slice.len() - 1) / 2].1);
                     for &(_, page) in slice {
@@ -601,6 +545,18 @@ pub fn note_painted(marks: &[u32]) {
     });
 }
 
+fn evict_docs_off_page(r: &mut Registry, min_idle: Option<(Instant, Duration)>) -> usize {
+    let mut freed = 0usize;
+    for doc in r.docs.values_mut() {
+        if let State::Open(open) = &mut doc.state
+            && min_idle.is_none_or(|(now, after)| now.saturating_duration_since(open.last_painted) >= after)
+        {
+            freed = freed.saturating_add(evict_off_page(open));
+        }
+    }
+    freed.saturating_add(enforce_global_budget(r, None))
+}
+
 /// Time-gated background sweep called from [`super::poll`]. Returns total RGBA bytes freed without
 /// triggering redraws.
 pub(super) fn evict_idle_if_due(r: &mut Registry) -> usize {
@@ -611,42 +567,15 @@ pub(super) fn evict_idle_if_due(r: &mut Registry) -> usize {
     };
     match step_sweep(&mut r.idle_sweep, event) {
         SweepEffect::None => 0,
-        SweepEffect::EvictIdle(now) => evict_idle_at(r, now),
+        SweepEffect::EvictIdle(now) => evict_docs_off_page(r, Some((now, IDLE_EVICT_AFTER))),
     }
-}
-
-fn evict_idle_at(r: &mut Registry, now: Instant) -> usize {
-    let mut freed = 0usize;
-    for doc in r.docs.values_mut() {
-        if let State::Open(open) = &mut doc.state
-            && now.saturating_duration_since(open.last_painted) >= IDLE_EVICT_AFTER
-        {
-            freed = freed.saturating_add(evict_off_page(open));
-        }
-    }
-    freed.saturating_add(enforce_global_budget(r, None))
-}
-
-/// Evicts off-page RGBA bitmaps for any open Office document that has not been painted recently,
-/// keeping currently painted pages instant. Returns the total RGBA bytes released.
-pub fn evict_idle() -> usize {
-    let now = Instant::now();
-    REGISTRY.with_borrow_mut(|r| evict_idle_at(r, now))
 }
 
 /// Immediately evicts off-page RGBA bitmaps across every open Office document (for idle / rest
 /// reclaim), trims stale background documents over [`MAX_TOTAL_BITMAP_BYTES`], and keeps currently
 /// painted pages instant. Returns the total RGBA bytes released.
 pub fn on_rest() -> usize {
-    let freed = REGISTRY.with_borrow_mut(|r| {
-        let mut freed = 0usize;
-        for doc in r.docs.values_mut() {
-            if let State::Open(open) = &mut doc.state {
-                freed = freed.saturating_add(evict_off_page(open));
-            }
-        }
-        freed.saturating_add(enforce_global_budget(r, None))
-    });
+    let freed = REGISTRY.with_borrow_mut(|r| evict_docs_off_page(r, None));
     if crate::gpu_lane::is_any_epoch_active() {
         engine::send(Request::TrimGpuPool, None);
     }
@@ -667,7 +596,6 @@ pub fn show_pages(id: u64, from: usize, to: usize) {
             if from >= to {
                 return;
             }
-            // Keep `open.anchor_page` compositor-owned; fall back to `from` only before first paint.
             let focus = open.anchor_page.unwrap_or(from);
 
             let (keep_from, keep_to) = (from.saturating_sub(KEPT_AROUND), to + KEPT_AROUND);
@@ -675,8 +603,10 @@ pub fn show_pages(id: u64, from: usize, to: usize) {
             let paint_epoch = open.paint_epoch;
             let painted_range = open.painted_range;
             open.bitmaps.retain(|&page, slot| {
-                let is_painted = anchor_page == Some(page) || (paint_epoch > 0 && slot.paint_epoch == paint_epoch);
-                let is_adj = painted_range.is_some_and(|(lo, hi)| page.checked_add(1) == Some(lo) || hi.checked_add(1) == Some(page));
+                let is_painted =
+                    anchor_page == Some(page) || (paint_epoch > 0 && slot.paint_epoch == paint_epoch);
+                let is_adj = painted_range
+                    .is_some_and(|(lo, hi)| page.checked_add(1) == Some(lo) || hi.checked_add(1) == Some(page));
                 let keep = (keep_from..keep_to).contains(&page) || slot.failed || is_painted || is_adj;
                 #[cfg(target_os = "macos")]
                 if !keep && is_gpu_slot(slot) {
@@ -687,13 +617,14 @@ pub fn show_pages(id: u64, from: usize, to: usize) {
             enforce_budget(open);
 
             let ratio = if open.page_ratio > 0.0 { open.page_ratio } else { 1.0 };
-            let mut missing: Vec<usize> = (from..to).filter(|page| !open.bitmaps.contains_key(page)).collect();
+            let mut missing: Vec<usize> =
+                (from..to).filter(|page| !open.bitmaps.contains_key(page)).collect();
             missing.sort_unstable_by_key(|&page| (page.abs_diff(focus), page));
             (focus, missing, ratio, doc.width, doc.zoom)
         };
         enforce_global_budget(r, Some(id));
 
-        let mut estimated = total_registry_estimated_bytes(r, Some(id), now);
+        let mut estimated = total_registry_bytes(r, Some(id), now, page_estimated_bytes);
         for page in missing {
             let (pw, ph, need) = {
                 let Some(doc) = r.docs.get(&id) else { return };
@@ -716,8 +647,6 @@ pub fn show_pages(id: u64, from: usize, to: usize) {
             if estimated.saturating_add(need) > MAX_TOTAL_BITMAP_BYTES {
                 make_room(open, focus, page.abs_diff(focus), need, &mut estimated);
             }
-            // Only genuinely painted pages, their immediate +/-1 neighbors, or the single initial
-            // `from` page before first paint bypass the global 32 MiB host-RAM budget.
             let bypass = open.anchor_page == Some(page)
                 || (open.anchor_page.is_none() && page == from)
                 || is_adjacent_to_painted(open, page);
