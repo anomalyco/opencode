@@ -66,12 +66,20 @@ const INPUT_FAILURES = {
   },
 } satisfies Record<InputFailureReason, SessionError.Error>
 
+// Past-tense completion vocabulary plus code fences: a strong signal the step's text is a
+// final answer rather than an announcement of the next action (#55378 preamble shape).
+const COMPLETION_MARKER = /\b(done|finished|completed|wrote|written|created|saved|updated)\b|```/i
+
 /** Immutable fold of the durable facts a step's writer has recorded so far. */
 export interface StepRecord {
   /** The model produced visible output this attempt, which bars transparent retries and overflow recovery. */
   readonly outputStarted: boolean
   /** No non-whitespace text and no tool calls this step. Reasoning alone is not an answer. */
   readonly empty: boolean
+  /** Total characters of text streamed this step (all text blocks combined). */
+  readonly textLength: number
+  /** Text streamed this step contains a completion marker (done/finished/wrote/created or a code fence). */
+  readonly sawCompletionMarker: boolean
   /** Tool calls recorded this step, hosted or local. */
   readonly toolCalls: number
   /** Tool calls that executed successfully (local success or hosted result) this step. */
@@ -137,6 +145,8 @@ export const createStreamEventPublisher = (bus: Pick<Bus.Interface, "publish">, 
   let providerFailed = false
   let outputStarted = false
   let hasText = false
+  let textLength = 0
+  let sawCompletionMarker = false
   let stepFailure: SessionError.Error | undefined
   let stepSettlement: StepRecord["finish"]
 
@@ -474,6 +484,8 @@ export const createStreamEventPublisher = (bus: Pick<Bus.Interface, "publish">, 
         return
       case "text-delta":
         if (event.text.trim()) hasText = true
+        textLength += event.text.length
+        if (!sawCompletionMarker && COMPLETION_MARKER.test(event.text)) sawCompletionMarker = true
         yield* text.append(event.id, event.text, native(event.native))
         return
       case "text-end":
@@ -646,6 +658,8 @@ export const createStreamEventPublisher = (bus: Pick<Bus.Interface, "publish">, 
     record: (): StepRecord => ({
       outputStarted,
       empty: !hasText && tools.size === 0,
+      textLength,
+      sawCompletionMarker,
       toolCalls: tools.size,
       executedToolCalls: [...tools.values()].filter((tool) => tool.settled && tool.succeeded === true).length,
       failedToolCalls: [...tools.values()].filter((tool) => tool.settled && tool.succeeded !== true).length,

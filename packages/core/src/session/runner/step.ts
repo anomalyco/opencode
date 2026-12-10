@@ -468,7 +468,9 @@ export const make = Effect.gen(function* () {
           record.toolCalls === 0 &&
           visibleTokens !== undefined &&
           visibleTokens > 0 &&
-          visibleTokens <= 120
+          visibleTokens <= 120 &&
+          record.textLength <= 300 &&
+          !record.sawCompletionMarker
         if (
           record.finish?.finish === "stop" &&
           visibleTokens !== undefined &&
