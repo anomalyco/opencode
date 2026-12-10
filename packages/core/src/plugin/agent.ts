@@ -74,7 +74,7 @@ export const Plugin = define({
       editor.update(Agent.ID.make("explore"), (item) => {
         item.name = Agent.Name.make("Explore")
         item.description =
-          'Read-only agent for broad codebase sweeps across many files, directories, or naming conventions when you only need the conclusion, not file contents. It locates code and reports where things are; do not use it for reviewing, auditing, or checking consistency, since it reads excerpts. Specify the thoroughness level: "medium" for moderate exploration, or "very thorough" for exhaustive searches.'
+          'Read-only agent for broad codebase sweeps across many files, directories, or naming conventions, to locate code or explain how something works when you only need the findings, not file contents. Do not use it for single lookups, or for reviewing, auditing, or consistency checks where you need to inspect the files yourself. Specify the thoroughness level: "medium" for moderate exploration, or "very thorough" for exhaustive searches.'
         item.system = PROMPT_EXPLORE
         item.mode = "subagent"
         item.permissions.push(
