@@ -1,15 +1,16 @@
-//! Cached multi-server Inbox row snapshots and per-pass project resolution.
+//! Cached multi-server Inbox row snapshots, per-pass project resolution, and heap accounting.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::collections::hash_map::DefaultHasher;
 use std::hash::{Hash, Hasher};
+use std::sync::Arc;
 
 use opencode_kit::model::{Project, SessionInfo};
 use opencode_kit::servers::ServerKey;
 use rune::Tracked;
 use rustc_hash::FxHashMap;
 
-use super::model::{Row, is_worktree};
+use super::model::{Archive, Row, SidebarInboxState, is_worktree};
 use crate::App;
 use crate::layout_state::TabLayout;
 use crate::servers::runtime::{CellVer, CoreServerStamp, cell};
@@ -112,7 +113,8 @@ fn snap_stamp(s: &App, key: &ServerKey) -> SnapStamp {
 }
 
 /// Snapshots this server's Inbox rows before leaving checkout, for multi-server Inbox rendering.
-/// Skips rebuilding when every tracked input for the checked-out server matches the last snapshot.
+/// Skips rebuilding when every tracked input for the checked-out server matches the last snapshot,
+/// and shares one `Arc<Project>` per distinct project across all rows in the snapshot.
 pub fn snap(s: &mut App) {
     if s.tab_layout() != TabLayout::Inbox {
         return;
@@ -125,6 +127,7 @@ pub fn snap(s: &mut App) {
     let mut rows: Vec<Row> = {
         let app: &App = s;
         let mut resolver = ProjectResolver::new(app);
+        let mut shared_projects: HashMap<usize, Arc<Project>> = HashMap::new();
         app.sessions
             .iter()
             .filter(|i| i.parent.is_none())
@@ -134,7 +137,14 @@ pub fn snap(s: &mut App) {
                 let project = resolver.resolve(app, i);
                 let worktree = is_worktree(project, &i.directory);
                 let session = SessionInfo { updated: app.recent_page.active_ms(i), ..i.clone() };
-                Row { session, status, since, project: project.cloned(), worktree, branch: None }
+                let project = project.map(|p| {
+                    Arc::clone(
+                        shared_projects
+                            .entry(std::ptr::from_ref(p).addr())
+                            .or_insert_with(|| Arc::new(p.clone())),
+                    )
+                });
+                Row { session, status, since, project, worktree, branch: None }
             })
             .collect()
     };
@@ -166,4 +176,87 @@ pub fn snap(s: &mut App) {
         inbox.servers_order_ver = Some(stamp.servers_ver);
     }
     inbox.snap_stamps.insert(key, stamp);
+}
+
+/// Approximate heap bytes owned by one [`Project`]'s string and icon buffers.
+pub(crate) fn project_heap_bytes(p: &Project) -> usize {
+    p.id.capacity()
+        .saturating_add(p.name.capacity())
+        .saturating_add(p.directory.capacity())
+        .saturating_add(p.icon.url.capacity())
+        .saturating_add(p.icon.override_url.capacity())
+        .saturating_add(p.icon.color.capacity())
+}
+
+fn server_key_bytes(k: &ServerKey, seen_bytes: &mut HashSet<usize>) -> usize {
+    if seen_bytes.insert(Arc::as_ptr(&k.0).cast::<()>().addr()) { k.0.len() } else { 0 }
+}
+
+impl SidebarInboxState {
+    /// Approximate heap bytes retained by multi-server Inbox snapshots, archived session pages,
+    /// live request timestamps, cached ordering, and stamp maps (deduplicating shared
+    /// `Arc<Project>`, `Rc<[Shown]>`, `ServerKey`, and interned session strings via `seen_bytes`).
+    pub(crate) fn estimated_bytes(
+        &self,
+        seen_bytes: &mut HashSet<usize>,
+        session_bytes: fn(&SessionInfo, &mut HashSet<usize>) -> usize,
+    ) -> usize {
+        let mut total = self
+            .servers
+            .capacity()
+            .saturating_mul(size_of::<(ServerKey, Vec<Row>)>());
+        for (srv, rows) in &self.servers {
+            total = total
+                .saturating_add(server_key_bytes(srv, seen_bytes))
+                .saturating_add(rows.capacity().saturating_mul(size_of::<Row>()));
+            for r in rows {
+                total = total
+                    .saturating_add(session_bytes(&r.session, seen_bytes))
+                    .saturating_add(r.branch.as_ref().map_or(0, String::capacity));
+                if let Some(proj) = &r.project
+                    && seen_bytes.insert(Arc::as_ptr(proj).addr())
+                {
+                    total = total
+                        .saturating_add(size_of::<Project>())
+                        .saturating_add(project_heap_bytes(proj));
+                }
+            }
+        }
+        total = total.saturating_add(
+            self.archives
+                .capacity()
+                .saturating_mul(size_of::<ServerKey>() + size_of::<Archive>() + 1),
+        );
+        for (srv, archive) in &self.archives {
+            total = total
+                .saturating_add(server_key_bytes(srv, seen_bytes))
+                .saturating_add(archive.list.capacity().saturating_mul(size_of::<SessionInfo>()));
+            for s in &archive.list {
+                total = total.saturating_add(session_bytes(s, seen_bytes));
+            }
+        }
+        total = total.saturating_add(
+            self.asked
+                .capacity()
+                .saturating_mul(size_of::<String>() + size_of::<i64>() + 1),
+        );
+        for k in self.asked.keys() {
+            total = total.saturating_add(k.capacity());
+        }
+        total = total.saturating_add(
+            self.snap_stamps
+                .capacity()
+                .saturating_mul(size_of::<ServerKey>() + size_of::<SnapStamp>() + 1),
+        );
+        for srv in self.snap_stamps.keys() {
+            total = total.saturating_add(server_key_bytes(srv, seen_bytes));
+        }
+        if let Some((k, ks)) = &self.shown {
+            total = total
+                .saturating_add(k.capacity())
+                .saturating_add(ks.capacity().saturating_mul(size_of::<String>()))
+                .saturating_add(ks.iter().fold(0usize, |a, s| a.saturating_add(s.capacity())));
+        }
+        total.saturating_add(self.order.estimated_bytes(seen_bytes))
+    }
 }

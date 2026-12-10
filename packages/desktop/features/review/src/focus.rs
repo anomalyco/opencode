@@ -68,18 +68,21 @@ pub fn locate(fd: &FileDiff, anchor: &Anchor) -> Option<Located> {
 
 /// Scrolls Changes to `path` and selects its change; returns `false` when Changes doesn't list it.
 pub fn focus_change(host: &mut dyn ReviewHost, sid: &str, path: &str, anchor: Option<&Anchor>, tx: &mut Tx) -> bool {
-    let Some(sr) = host.review_mut().sessions.get_mut(sid) else { return false };
-    let Some(file) = sr.diffs.file_index(path) else { return false };
-    sr.show(path);
-    sr.tree.reveal(path, tx);
-    let found = anchor.and_then(|a| locate(&sr.diffs.files()[file], a));
-    match found {
-        Some(at) => {
-            tx.instant(); sr.diffs.state.scroll_to_line(file, LineRef::new(at.side, at.top), tx);
-            let (start, end) = (LineRef::new(at.side, at.start), LineRef::new(at.side, at.end));
-            sr.diffs.state.set_selection(Some(LineRange { file, start, end }));
+    {
+        let Some(sr) = host.review_mut().sessions.get_mut(sid) else { return false };
+        let Some(file) = sr.diffs.file_index(path) else { return false };
+        sr.show(path);
+        sr.tree.reveal(path, tx);
+        let found = anchor.and_then(|a| locate(&sr.diffs.files()[file], a));
+        match found {
+            Some(at) => {
+                tx.instant(); sr.diffs.state.scroll_to_line(file, LineRef::new(at.side, at.top), tx);
+                let (start, end) = (LineRef::new(at.side, at.start), LineRef::new(at.side, at.end));
+                sr.diffs.state.set_selection(Some(LineRange { file, start, end }));
+            }
+            None => { tx.instant(); sr.diffs.state.scroll_to_file(file, tx); },
         }
-        None => { tx.instant(); sr.diffs.state.scroll_to_file(file, tx); },
     }
+    crate::engine::request_missing_file_texts(host, sid);
     true
 }

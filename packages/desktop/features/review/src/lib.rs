@@ -32,14 +32,15 @@ use serde_json::Value;
 
 pub use engine::{
     apply_reply, ensure_session, execute_job, note_branch_updated, note_event, open_for_session, poll,
-    prefetch_vcs, refresh, refresh_on_open, request_file_text, set_diff_mode, set_expand_mode, set_mode,
-    set_session_mode, show, sync_narrow_wrap,
+    prefetch_vcs, refresh, refresh_on_open, rehydrate_if_reclaimed, request_file_text,
+    request_missing_file_texts, set_diff_mode, set_expand_mode, set_mode, set_session_mode, show,
+    sync_narrow_wrap,
 };
 pub use focus::{Anchor, Located, focus_change, locate};
 pub use folders::expand_folder;
 pub use opencode_code_view::data::review as data;
 pub use opencode_code_view::data::review::ChangeMode;
-pub use reclaim::SharedSlice;
+pub use reclaim::{ReviewSweepMode, SharedSlice};
 
 /// The review panel's one tab (Desktop's `review:changes`).
 pub const REVIEW_KEY: &str = "review:changes";
@@ -583,6 +584,7 @@ impl ReviewPane {
     /// Removes session `id` and drops its heavy diff buffers off the UI thread.
     pub fn remove_session(&mut self, id: &str) {
         self.waiting.remove(id);
+        if self.asked.as_ref().is_some_and(|(sid, ..)| sid == id) { self.asked = None; }
         if let Some(evicted) = self.sessions.remove(id) { evicted.drop_heavy_off_ui(); }
     }
 

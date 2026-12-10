@@ -19,8 +19,8 @@ use self::keep::{
 };
 use self::maintenance::{
     MaintenanceState, SweepMode, commit_phase, drop_transcripts_off_ui as offload_transcripts,
-    prune_review, reset_on_rest, run_tail_hooks, should_check_review, sweep_media_store,
-    take_periodic_mode, take_rested_due, trim_media_after_tab_close,
+    reset_on_rest, run_tail_hooks, sweep_media_store, take_periodic_mode, take_rested_due,
+    trim_media_after_tab_close,
 };
 #[cfg(not(target_arch = "wasm32"))]
 use self::sweep::{InputActivity, InputEvent, step_input_activity};
@@ -331,6 +331,7 @@ pub(crate) struct SweepSlot {
     phase: MemorySweep,
     user_retain: UserRetainState,
     maintenance: MaintenanceState,
+    closed_review: std::cell::Cell<trim::ClosedReviewState>,
     #[cfg(not(target_arch = "wasm32"))]
     last_input: std::cell::Cell<InputActivity>,
 }
@@ -595,11 +596,13 @@ fn sweep_all(s: &mut App, mode: SweepMode, input_waiting: bool) {
         });
     }
     let (review_gone, files_gone) = stale_slot_keys(s, &acc.kept_ids);
-    let check_review = should_check_review(s, mode);
-    if !full_rest && (acc.removed_any || !review_gone.is_empty() || !files_gone.is_empty() || check_review) {
-        (acc.kept_ids, acc.keep_dirs) = collect_all_kept(s, &keys, !review_gone.is_empty() || check_review);
+    let review_plan = trim::review_sweep_plan(s, mode);
+    if !full_rest && (acc.removed_any || !review_gone.is_empty() || !files_gone.is_empty() || review_plan.check) {
+        (acc.kept_ids, acc.keep_dirs) = collect_all_kept(s, &keys, !review_gone.is_empty() || review_plan.check);
     }
-    if full_rest || !review_gone.is_empty() || check_review { prune_review(s, &review_gone, &acc.kept_ids, &acc.keep_dirs, mode); }
+    if full_rest || !review_gone.is_empty() || review_plan.check {
+        trim::prune_review(s, &review_gone, &acc.kept_ids, &acc.keep_dirs, mode, review_plan);
+    }
     if full_rest || !files_gone.is_empty() {
         s.kernel.slots.get_mut(&files::FILES).retain_reply_links(|id| acc.kept_ids.contains(id));
         for id in &files_gone { forget_files_session_all(s, id); }

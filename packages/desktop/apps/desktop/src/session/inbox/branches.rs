@@ -165,10 +165,54 @@ impl Default for Branches {
     }
 }
 
+fn branch_server_key_bytes(k: &ServerKey, seen: &mut std::collections::HashSet<usize>) -> usize {
+    if seen.insert(Arc::as_ptr(&k.0).cast::<()>().addr()) { k.0.len() } else { 0 }
+}
+
 impl Branches {
     /// Monotonic `(instance_id, version)` bumped whenever a resolved `Branch::Ok(_)` entry changes.
     pub(crate) fn version(&self) -> (u64, u64) {
         (self.id, self.version)
+    }
+
+    /// Approximate heap bytes retained by branch lookup tables, pending queues, and landed results.
+    pub(crate) fn estimated_bytes(&self, seen_bytes: &mut std::collections::HashSet<usize>) -> usize {
+        let mut total = self
+            .by_dir
+            .capacity()
+            .saturating_mul(size_of::<BranchKey>() + size_of::<Branch>() + 1);
+        for ((srv, dir), branch) in &self.by_dir {
+            total = total
+                .saturating_add(branch_server_key_bytes(srv, seen_bytes))
+                .saturating_add(dir.capacity())
+                .saturating_add(match branch {
+                    Branch::Ok(GitHead::Branch(b)) => b.capacity(),
+                    Branch::Retrying { dir, .. } => dir.capacity(),
+                    _ => 0,
+                });
+        }
+        for q in [&self.queue, &self.local_observed] {
+            total = total.saturating_add(q.capacity().saturating_mul(size_of::<(BranchKey, String)>()));
+            for ((srv, norm), raw) in q {
+                total = total
+                    .saturating_add(branch_server_key_bytes(srv, seen_bytes))
+                    .saturating_add(norm.capacity())
+                    .saturating_add(raw.capacity());
+            }
+        }
+        if let Ok(landed) = self.landed.try_lock() {
+            total = total.saturating_add(landed.capacity().saturating_mul(size_of::<BranchResult>()));
+            for (srv, dir, res) in landed.iter() {
+                total = total
+                    .saturating_add(branch_server_key_bytes(srv, seen_bytes))
+                    .saturating_add(dir.capacity())
+                    .saturating_add(match res {
+                        Ok(GitHead::Branch(b)) => b.capacity(),
+                        _ => 0,
+                    });
+            }
+        }
+        total
     }
 
     pub fn get(&self, server: &ServerKey, dir: &str) -> Option<&str> {

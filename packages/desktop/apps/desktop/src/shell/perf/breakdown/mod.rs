@@ -38,7 +38,9 @@
 //! - **Calling VM:** because `start_export` runs synchronously inside `Diagnostics.PerfExportAsync`,
 //!   the calling `perf` plugin window VM is currently borrowed and reports `0` safely via `try_borrow`.
 //! - Walks active and parked server halves without swapping or bumping `Tracked` cells,
-//!   deduplicating shared `Rc<ServerPeer>`, `Arc`, `Arc<[u8]>`, `rune::ImageId`, and `Rc<Half>` handles.
+//!   deduplicating shared `Rc<ServerPeer>`, `Arc`, `Arc<Project>`, `Arc<[u8]>`, `Rc<[Shown]>`,
+//!   `rune::ImageId`, and `Rc<Half>` handles (including `app.projects` across active + parked
+//!   `ServerData::projects` and `app.inbox` across `SidebarInboxState` + per-server `Branches`).
 
 mod tool_outputs;
 
@@ -47,7 +49,7 @@ use std::rc::Rc;
 use std::sync::Arc;
 
 use opencode_kit::model::{
-    Attachment, Inbox, InboxItem, ModelRef, Notice, NoticeKind, SessionCold, SessionInfo,
+    Attachment, Inbox, InboxItem, ModelRef, Notice, NoticeKind, Project, SessionCold, SessionInfo,
 };
 use rune::Tracked;
 use rune::time::Instant;
@@ -66,7 +68,7 @@ pub(super) struct BreakdownReport {
 /// Collects disjoint, non-zero `("app.*" | "native.*", bytes)` rows for `CaptureExport::with_memory_breakdown`
 /// alongside separate privacy-safe tool-output attribution and cold-pack diagnostics.
 pub(super) fn collect(app: &App, now: Instant) -> BreakdownReport {
-    let mut out = Vec::with_capacity(50);
+    let mut out = Vec::with_capacity(54);
     let mut push = |key: &'static str, bytes: usize| {
         if bytes > 0 {
             out.push((key, bytes as u64));
@@ -78,6 +80,14 @@ pub(super) fn collect(app: &App, now: Instant) -> BreakdownReport {
     push("app.transcripts", srv.transcripts);
     push("app.pages", srv.pages);
     push("app.sessions", srv.sessions);
+    push("app.projects", srv.projects);
+    let inbox_bytes = app
+        .sidebar_inbox
+        .state_untracked()
+        .estimated_bytes(&mut seen_bytes, session_heap_bytes)
+        .saturating_add(Tracked::untracked(&app.sidebar_inbox.branches).estimated_bytes(&mut seen_bytes))
+        .saturating_add(srv.parked_branches);
+    push("app.inbox", inbox_bytes);
     push("app.model.interners", opencode_kit::model::interner_table_bytes());
     push("app.model.user_files", opencode_kit::model::user_files_bytes(&mut seen_bytes));
     push("app.kit.stores", opencode_kit::stores_estimated_bytes());
@@ -196,6 +206,8 @@ struct ServerBreakdown {
     transcripts: usize,
     pages: usize,
     sessions: usize,
+    projects: usize,
+    parked_branches: usize,
     pickers: usize,
     search: usize,
     inboxes: usize,
@@ -231,17 +243,21 @@ fn collect_servers(app: &App, now: Instant, seen_bytes: &mut HashSet<usize>) -> 
         pages_bytes(Tracked::untracked(&app.pages), &mut transcript_acc, seen_bytes)
             .saturating_add(cold_flags_bytes);
     let mut sessions = sessions_vec_bytes(Tracked::untracked(&app.sessions), seen_bytes);
+    let mut projects = projects_vec_bytes(Tracked::untracked(&app.projects));
+    let mut parked_branches = 0usize;
     let mut pickers =
         Tracked::untracked(&app.composer_ext.pickers.catalog).estimated_bytes(&mut seen_pickers);
     let mut search = app.session_search.estimated_bytes();
     let mut inboxes = inboxes_bytes(Tracked::untracked(&app.inboxes), seen_bytes);
 
-    app.checkout.for_each_parked(|link, parked_pages, parked_pickers| {
+    app.checkout.for_each_parked(|link, parked_pages, parked_pickers, branches| {
         pickers = pickers.saturating_add(parked_pickers.estimated_bytes(&mut seen_pickers));
+        parked_branches = parked_branches.saturating_add(branches.estimated_bytes(seen_bytes));
         let peer_unique = link.peer_id().is_none_or(|id| seen_peers.insert(id));
         if peer_unique {
             let _ = link.with_home_data(
-                |parked_sessions, parked_transcripts, parked_inboxes, parked_search| {
+                |parked_projects, parked_sessions, parked_transcripts, parked_inboxes, parked_search| {
+                    projects = projects.saturating_add(projects_slice_bytes(parked_projects));
                     sessions =
                         sessions.saturating_add(sessions_slice_bytes(parked_sessions, seen_bytes));
                     transcript_acc.walk_parked_transcripts(parked_transcripts, seen_bytes);
@@ -254,7 +270,7 @@ fn collect_servers(app: &App, now: Instant, seen_bytes: &mut HashSet<usize>) -> 
     });
 
     let (transcripts, diagnostics) = transcript_acc.finish(timing);
-    ServerBreakdown { transcripts, pages, sessions, pickers, search, inboxes, diagnostics }
+    ServerBreakdown { transcripts, pages, sessions, projects, parked_branches, pickers, search, inboxes, diagnostics }
 }
 
 fn pages_bytes(
@@ -545,6 +561,16 @@ fn model_ref_arc_bytes(m: &Arc<ModelRef>, seen_bytes: &mut HashSet<usize>) -> us
     } else {
         0
     }
+}
+
+fn projects_vec_bytes(projects: &Vec<Project>) -> usize {
+    let base = projects.capacity().saturating_mul(size_of::<Project>());
+    projects.iter().fold(base, |acc, p| acc.saturating_add(crate::inbox_model::project_heap_bytes(p)))
+}
+
+fn projects_slice_bytes(projects: &[Project]) -> usize {
+    let base = projects.len().saturating_mul(size_of::<Project>());
+    projects.iter().fold(base, |acc, p| acc.saturating_add(crate::inbox_model::project_heap_bytes(p)))
 }
 
 fn sessions_vec_bytes(sessions: &Vec<SessionInfo>, seen_bytes: &mut HashSet<usize>) -> usize {

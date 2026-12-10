@@ -309,13 +309,13 @@ impl Link {
     /// Shared [`ServerPeer`] pointer identity for deduplicating memory accounting across servers.
     pub(crate) fn peer_id(&self) -> Option<usize> { self.peer.as_ref().map(|p| Rc::as_ptr(p) as usize) }
 
-    /// Reads this server's `sessions`, `transcripts`, `inboxes`, and `session_search` without
-    /// swapping or subscribing when its vault is at home (or local before joining a peer).
+    /// Reads this server's `projects`, `sessions`, `transcripts`, `inboxes`, and `session_search`
+    /// without swapping or subscribing when its vault is at home (or local before joining a peer).
     pub(crate) fn with_home_data<R>(
         &self,
-        f: impl FnOnce(&[SessionInfo], &HashMap<String, Transcript>, &HashMap<String, Inbox>, &crate::switcher::search_index::SessionSearch) -> R,
+        f: impl FnOnce(&[Project], &[SessionInfo], &HashMap<String, Transcript>, &HashMap<String, Inbox>, &crate::switcher::search_index::SessionSearch) -> R,
     ) -> Option<R> {
-        let read = |d: &ServerData| f(Tracked::untracked(&d.sessions), Tracked::untracked(&d.transcripts), Tracked::untracked(&d.inboxes), &d.session_search);
+        let read = |d: &ServerData| f(Tracked::untracked(&d.projects), Tracked::untracked(&d.sessions), Tracked::untracked(&d.transcripts), Tracked::untracked(&d.inboxes), &d.session_search);
         match &self.peer {
             Some(peer) => { let vault = peer.vault.try_borrow().ok()?; (vault.at == At::Home).then(|| read(&vault.data)) }
             None => { let local = self.local.try_borrow().ok()?; Some(read(&local)) }

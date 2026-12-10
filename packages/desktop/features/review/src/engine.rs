@@ -12,7 +12,7 @@ use opencode_kit::client::Server;
 use opencode_kit::wire_error::WireKind;
 use rune::Tx;
 use rune::time::Instant;
-use rune_kit::diff::{DiffMode, Side};
+use rune_kit::diff::{DiffMode, FileStatus, Side};
 use serde_json::Value;
 
 use crate::focus::{Anchor, focus_change};
@@ -567,14 +567,48 @@ fn spawn_file_text_fetch(host: &mut dyn ReviewHost, srv: Server, sid: String, pa
     });
 }
 
-fn request_missing_file_texts(host: &mut dyn ReviewHost, session_id: &str) {
+/// Re-hydrates a reclaimed session (`Load::Loading` with no in-flight diff fetch and not waiting
+/// on server listing) when Review, narrow Changes, or a mounted `ui.diffView` is visible for `sid`.
+pub fn rehydrate_if_reclaimed(host: &mut dyn ReviewHost, sid: &str, tx: &mut Tx) -> bool {
+    let needs = {
+        let r = host.review();
+        !r.diff_fetch.is_pending()
+            && !r.waiting.contains(sid)
+            && r.sessions.get(sid).is_some_and(|sr| matches!(sr.load, Load::Loading { .. }))
+    };
+    if !needs || (host.is_live() && host.session_directory(sid).is_none_or(str::is_empty)) {
+        return false;
+    }
+    ensure_session(host, sid);
+    tx.instant();
+    true
+}
+
+/// When `ExpandMode::Expand` is active and the currently shown file lacks whole-file text
+/// (and has expandable non-deleted, non-binary hunks with hidden/unknown context gaps), fetches it
+/// on demand.
+pub fn request_missing_file_texts(host: &mut dyn ReviewHost, session_id: &str) {
+    if host.review().expand_mode != ExpandMode::Expand {
+        return;
+    }
     let Some(srv) = host.live_server().cloned() else { return };
     let missing = host.review().sessions.get(session_id).and_then(|sr| {
         let files = sr.diffs.files();
         sr.diffs
             .only()
             .map_or(0..files.len(), |f| f..f + 1)
-            .find(|&f| !sr.diffs.can_expand(f))
+            .find(|&f| {
+                let fd = &files[f];
+                !sr.diffs.can_expand(f)
+                    && fd.status != FileStatus::Deleted
+                    && !fd.binary
+                    && !fd.hunks.is_empty()
+                    && (0..=fd.hunks.len()).any(|g| {
+                        let hidden = sr.diffs.hidden(f, g);
+                        hidden.is_some_and(|n| n > 0)
+                            || (hidden.is_none() && fd.status != FileStatus::Added)
+                    })
+            })
             .map(|f| files[f].path().to_owned())
     });
     if let Some(path) = missing {
@@ -700,20 +734,25 @@ fn related_directory(a: &str, b: &str) -> bool {
 }
 
 impl ReviewPane {
-    /// Approximate heap bytes retained by open session diffs and cached review snapshots.
+    /// Approximate heap bytes retained by open session diffs, change trees, file metadata, narrow
+    /// diffs, untracked folder maps, cached review snapshots, and VCS metadata (deduplicating
+    /// shared `Rc`/`Arc` allocations via `seen`).
     pub fn estimated_bytes(&self) -> usize {
         let mut seen = std::collections::HashSet::new();
-        let sessions = self.sessions.values().fold(0usize, |a, sr| {
-            let listed = if !sr.listed.is_empty() && seen.insert(sr.listed.as_ptr() as usize) {
-                sr.listed.iter().fold(sr.listed.capacity().saturating_mul(std::mem::size_of::<String>()), |b, s| b.saturating_add(s.capacity()))
-            } else {
-                0
-            };
-            a.saturating_add(sr.diffs.estimated_bytes_dedup(&mut seen)).saturating_add(listed)
+        let sessions_base = self.sessions.capacity().saturating_mul(
+            std::mem::size_of::<String>() + std::mem::size_of::<SessionReview>() + 1,
+        );
+        let sessions = self.sessions.iter().fold(sessions_base, |a, (sid, sr)| {
+            a.saturating_add(crate::reclaim::session_extra_bytes(sid.capacity(), sr, &mut seen))
         });
-        self.cache.values().fold(sessions, |a, c| {
-            let uniq = if !c.files.is_empty() && seen.insert(std::rc::Rc::as_ptr(&c.files) as usize) { c.bytes } else { 0 };
-            a.saturating_add(uniq)
-        })
+        let cache_base = self.cache.capacity().saturating_mul(
+            std::mem::size_of::<ReviewCacheKey>() + std::mem::size_of::<CachedReview>() + 1,
+        );
+        let cache = self.cache.iter().fold(cache_base, |a, (k, c)| {
+            a.saturating_add(crate::reclaim::cache_entry_bytes(k, c, &mut seen))
+        });
+        sessions
+            .saturating_add(cache)
+            .saturating_add(crate::reclaim::vcs_cache_bytes(&self.vcs_cache))
     }
 }

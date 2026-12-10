@@ -57,25 +57,48 @@ pub(crate) struct DiffSyntaxData {
     last_hl_epoch: u64,
     chunks: ChunkMap<(u32, Side, u32)>,
     pub(crate) attached: Vec<(usize, SharedLines)>,
+    /// Unindexed `Side::New` texts kept for non-active files in single-file `only == Some(_)`
+    /// diffs so switching files attaches revision-exact text lazily without eager dual line tables.
+    pub(crate) deferred: Vec<(usize, Arc<str>)>,
 }
 
 impl DiffSyntaxData {
     pub(crate) fn empty() -> Self {
-        Self { doc: DiffDocGuard::new(), content_id: next_content_id(), has_pending: PendingFlag::default(), last_hl_epoch: 0, chunks: HashMap::new(), attached: Vec::new() }
+        Self { doc: DiffDocGuard::new(), content_id: next_content_id(), has_pending: PendingFlag::default(), last_hl_epoch: 0, chunks: HashMap::new(), attached: Vec::new(), deferred: Vec::new() }
     }
 
     pub(crate) fn attached_src(&self, f: usize) -> Option<&SharedLines> { self.attached.iter().find(|(i, _)| *i == f).map(|(_, s)| s) }
-    pub(crate) fn attached_bytes(&self) -> usize { self.attached.iter().fold(0, |a, (_, s)| a.saturating_add(s.bytes())) }
+    pub(crate) fn source_text(&self, f: usize) -> Option<&Arc<str>> {
+        self.attached_src(f)
+            .map(|s| &s.text)
+            .or_else(|| self.deferred.iter().find(|(i, _)| *i == f).map(|(_, t)| t))
+    }
+    pub(crate) fn attached_bytes(&self) -> usize {
+        let attached = self.attached.iter().fold(0usize, |a, (_, s)| a.saturating_add(s.bytes()));
+        let deferred = self.deferred.iter().fold(0usize, |a, (_, t)| a.saturating_add(t.len()));
+        attached.saturating_add(deferred)
+    }
 
-    pub(crate) fn extract_sources(&mut self, files: &[FileDiff], active: Option<usize>) {
+    /// Extracts shared `Side::New` texts: when `only == Some(idx)` (single-file Review preview),
+    /// builds `SharedLines` (and dual `u32` line-start tables) only for `idx` and retains remaining
+    /// files as unindexed raw `Arc<str>`s in `deferred` within `MAX_FULL_TEXT_BYTES`.
+    pub(crate) fn extract_sources(&mut self, files: &[FileDiff], only: Option<usize>) {
         let mut total = self.attached_bytes();
-        for f in active.into_iter().chain((0..files.len()).filter(|&f| Some(f) != active)) {
+        for f in only.into_iter().chain((0..files.len()).filter(|&f| Some(f) != only)) {
             let Some(text) = files[f].text(Side::New) else { continue };
-            let src = SharedLines::new(Arc::from(text));
-            let bytes = src.bytes();
-            if !self.attached.is_empty() && total.saturating_add(bytes) > MAX_FULL_TEXT_BYTES { continue; }
-            total = total.saturating_add(bytes);
-            self.attached.push((f, src));
+            let shared: Arc<str> = Arc::from(text);
+            if only.is_none() || only == Some(f) {
+                let src = SharedLines::new(shared);
+                let bytes = src.bytes();
+                if !self.attached.is_empty() && total.saturating_add(bytes) > MAX_FULL_TEXT_BYTES { continue; }
+                total = total.saturating_add(bytes);
+                self.attached.push((f, src));
+            } else {
+                let bytes = shared.len();
+                if total.saturating_add(bytes) > MAX_FULL_TEXT_BYTES { continue; }
+                total = total.saturating_add(bytes);
+                self.deferred.push((f, shared));
+            }
         }
     }
 
@@ -152,36 +175,83 @@ impl DiffSyntax {
         d.has_pending.set(any);
     }
 
-    pub(crate) fn touch_attached(&self, file: usize) {
+    pub(crate) fn touch_attached(&self, file: usize) -> bool {
         let att = &mut self.0.borrow_mut().1.attached;
-        if let Some(pos) = att.iter().position(|(f, _)| *f == file) { let item = att.remove(pos); att.push(item); }
+        if let Some(pos) = att.iter().position(|(f, _)| *f == file) {
+            let item = att.remove(pos);
+            att.push(item);
+            true
+        } else {
+            false
+        }
     }
 
-    pub(crate) fn attach(&self, file: usize, text: Arc<str>, active: Option<usize>) -> Option<Vec<(usize, SharedLines)>> {
+    pub(crate) fn take_deferred(&self, file: usize) -> Option<Arc<str>> {
+        let def = &mut self.0.borrow_mut().1.deferred;
+        let pos = def.iter().position(|(f, _)| *f == file)?;
+        let (_, text) = def.remove(pos);
+        if def.is_empty() { def.shrink_to_fit(); }
+        Some(text)
+    }
+
+    pub(crate) fn take_all_deferred(&self) -> Vec<(usize, Arc<str>)> {
+        let def = &mut self.0.borrow_mut().1.deferred;
+        std::mem::take(def)
+    }
+
+    pub(crate) fn attach(&self, file: usize, text: Arc<str>, active: Option<usize>) -> Option<(Vec<(usize, SharedLines)>, Vec<Arc<str>>)> {
         let (src, d) = (SharedLines::new(text), &mut self.0.borrow_mut().1);
         if let Some(act) = active.filter(|&a| a != file)
             && d.attached_src(act).map_or(0, SharedLines::bytes).saturating_add(src.bytes()) > MAX_FULL_TEXT_BYTES
         { return None; }
         let mut evicted = Vec::new();
+        let mut evicted_deferred = Vec::new();
+        if let Some(pos) = d.deferred.iter().position(|(f, _)| *f == file) {
+            evicted_deferred.push(d.deferred.remove(pos).1);
+        }
         if let Some(pos) = d.attached.iter().position(|(f, _)| *f == file) { evicted.push(d.attached.remove(pos)); }
         d.attached.push((file, src));
-        while d.attached_bytes() > MAX_FULL_TEXT_BYTES && d.attached.len() > 1 {
+        while d.attached_bytes() > MAX_FULL_TEXT_BYTES {
+            if let Some(pos) = d.deferred.iter().position(|(f, _)| *f != file && active != Some(*f)) {
+                evicted_deferred.push(d.deferred.remove(pos).1);
+                continue;
+            }
+            if d.attached.len() <= 1 { break; }
             let Some(pos) = d.attached.iter().position(|(f, _)| *f != file && active != Some(*f)) else { break };
             evicted.push(d.attached.remove(pos));
         }
-        Some(evicted)
+        if d.deferred.is_empty() && d.deferred.capacity() > 0 { d.deferred.shrink_to_fit(); }
+        Some((evicted, evicted_deferred))
     }
 
-    pub(crate) fn clear_attached(&self) -> Vec<SharedLines> {
-        let att = &mut self.0.borrow_mut().1.attached;
-        let out = att.drain(..).map(|(_, s)| s).collect();
-        att.shrink_to_fit();
-        out
+    pub(crate) fn clear_attached(&self) -> (Vec<SharedLines>, Vec<Arc<str>>) {
+        let d = &mut self.0.borrow_mut().1;
+        let out = d.attached.drain(..).map(|(_, s)| s).collect();
+        d.attached.shrink_to_fit();
+        let def = d.deferred.drain(..).map(|(_, t)| t).collect();
+        d.deferred.shrink_to_fit();
+        (out, def)
     }
 
-    pub(crate) fn attached_matches(&self, other: &[(usize, SharedLines)]) -> bool {
+    pub(crate) fn attached_matches(&self, other: &DiffSyntaxData, only: Option<usize>) -> bool {
         let d = &self.0.borrow().1;
-        (other.is_empty() || !d.attached.is_empty()) && other.iter().all(|(f, s)| d.attached_src(*f).is_none_or(|c| c.text == s.text))
+        let other_any = !other.attached.is_empty() || !other.deferred.is_empty();
+        let cur_any = !d.attached.is_empty() || !d.deferred.is_empty();
+        if other_any && !cur_any {
+            return false;
+        }
+        let cur_bytes = d.attached_bytes();
+        let check = |f: usize, want: &Arc<str>, want_bytes: usize| -> bool {
+            if only == Some(f) {
+                return d.attached_src(f).is_some_and(|c| c.text == *want);
+            }
+            match d.source_text(f) {
+                Some(cur) => *cur == *want,
+                None => cur_bytes.saturating_add(want_bytes) > MAX_FULL_TEXT_BYTES,
+            }
+        };
+        other.attached.iter().all(|(f, s)| check(*f, &s.text, s.bytes()))
+            && other.deferred.iter().all(|(f, t)| check(*f, t, t.len()))
     }
 
     pub(crate) fn chunk_of(&self, f: usize, side: Side, n: u32) -> Option<Arc<HighlightChunk>> {

@@ -246,6 +246,42 @@ pub struct Kept {
     shown: Cell<Option<ShownInputs>>,
 }
 
+impl Kept {
+    /// Approximate heap bytes retained by cached inbox row ordering and route-independent entries,
+    /// deduplicating shared `Rc<[Shown]>` slices and `ServerKey` arcs via `seen_bytes`.
+    pub(crate) fn estimated_bytes(&self, seen_bytes: &mut std::collections::HashSet<usize>) -> usize {
+        let mut shown_slice_bytes = |rows: &Rc<[Shown]>| -> usize {
+            if rows.is_empty() || !seen_bytes.insert(Rc::as_ptr(rows).cast::<()>().addr()) {
+                return 0;
+            }
+            let base = rows.len().saturating_mul(size_of::<Shown>());
+            rows.iter().fold(base, |acc, r| {
+                let srv = if seen_bytes.insert(std::sync::Arc::as_ptr(&r.server.0).cast::<()>().addr()) {
+                    r.server.0.len()
+                } else {
+                    0
+                };
+                acc.saturating_add(srv)
+                    .saturating_add(r.id.capacity())
+                    .saturating_add(r.directory.capacity())
+                    .saturating_add(r.key.capacity())
+            })
+        };
+        let mut total = 0usize;
+        if let Ok(order) = self.order.try_borrow()
+            && let Some(cached) = order.as_ref()
+        {
+            total = total.saturating_add(shown_slice_bytes(&cached.order.rows));
+        }
+        if let Ok(entries) = self.entries.try_borrow()
+            && let Some(cached) = entries.as_ref()
+        {
+            total = total.saturating_add(shown_slice_bytes(&cached.rows));
+        }
+        total
+    }
+}
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 struct ShownInputs {
     generation: u64,

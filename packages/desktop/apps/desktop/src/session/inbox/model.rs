@@ -67,7 +67,7 @@ pub(super) struct Row {
     pub(super) session: SessionInfo,
     pub(super) status: InboxStatus,
     pub(super) since: Option<i64>,
-    pub(super) project: Option<Project>,
+    pub(super) project: Option<Arc<Project>>,
     pub(super) worktree: bool,
     /// Its folder's branch, once its server's `Branches` read it.
     pub(super) branch: Option<String>,
@@ -81,7 +81,7 @@ impl Row {
             active_ms: self.session.updated,
             status: self.status,
             since: self.since,
-            project: self.project.as_ref(),
+            project: self.project.as_deref(),
             worktree: self.worktree,
             branch: self.branch.as_deref(),
         }
@@ -703,6 +703,7 @@ pub(crate) fn retry_failed_archived(s: &mut App) {
     }
 }
 
+pub(crate) use super::snap::project_heap_bytes;
 pub use super::snap::snap;
 
 /// `runtime::poll`, for a server the window isn't checked out on: branches and archived roots load.

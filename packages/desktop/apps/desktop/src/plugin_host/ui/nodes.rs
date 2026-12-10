@@ -419,6 +419,7 @@ impl FilterTarget {
                     sr.show(path);
                     sr.tree.reveal(path, tx);
                 }
+                crate::review::request_missing_file_texts(app, sid);
             }
         }
     }

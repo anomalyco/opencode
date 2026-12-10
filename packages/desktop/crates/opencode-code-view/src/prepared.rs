@@ -367,7 +367,7 @@ impl PreparedDiffDoc {
             && current.expand_mode() == expand_mode
             && self.hide_file_headers == current.hide_file_headers
             && self.prepared.files() == current.files()
-            && current.syntax.attached_matches(&self.syntax.attached)
+            && current.syntax.attached_matches(&self.syntax, current.only())
     }
 
     pub fn into_state(self) -> DiffDocState {

@@ -34,12 +34,14 @@
 //!    pinning every `media:<hash>` on the active tab, sibling windows' visible tabs, open lightbox
 //!    (`viewing`), composer `AttachQueue`, and offline fixtures (`can_refetch == false`), keeping
 //!    Copy/Save/drag/lightbox 100% instant on every visible tab.
-//! 5. **`review.prune_cache` + `review.trim_maintenance`** — Guard: runs after
+//! 5. **`review.prune_cache` + `review.trim_maintenance`** (in `trim`) — Guard: runs after
 //!    `collect_all_kept(s, &keys, true)` and checks `has_prunable_cache` / `has_prunable_maintenance`
 //!    untracked first so clean windows avoid bumping `REVIEW`. Reclaims stale `cache` snapshots,
-//!    `vcs_cache` entries, orphaned `waiting` keys, cold `full_texts`, and excess heavy diff data
-//!    on inactive sessions (preserving lightweight navigation state for still-open tabs, and
-//!    unconditionally pinning the active session's `full_texts` and cached snapshots).
+//!    `vcs_cache` entries, orphaned `waiting` keys, cold `full_texts`, and heavy diff data on
+//!    inactive sessions — and on the active session too when Review, narrow Changes, and any
+//!    visible `ui.diffView` are closed (immediately on `Maintenance` / `FullRest`, or after a 30 s
+//!    cooling window on `Active` sweeps), preserving `active_path`, `mode`, collapsed `tree`
+//!    folders, and at most one compact `CachedReview <= 512 KiB` for instant reopen.
 //! 6. **`plugin_host` closed message-menu `reads`** (`CachePruneMode::QuietMaintenance`) — drops
 //!    `slot:session.message.menu:` entries from `reads` when more than 256 menu entries exist and
 //!    `!s.popup.is_open()`, preserving `failed` (suppresses failing renderers until reload) and
@@ -169,95 +171,6 @@ pub(super) fn step_maintenance(
             MaintenanceEffect::Run
         }
         _ => MaintenanceEffect::None,
-    }
-}
-
-/// Review-specific visibility (false when only Files or another side tab is open).
-fn review_visible(s: &App) -> bool {
-    s.side_tab_visible(crate::review::REVIEW_KEY)
-        || (s.side_open() && s.is_review_active())
-        || (s.narrow() && s.narrow_view().starts_with("review"))
-}
-
-fn active_session_and_dir(s: &App) -> (Option<String>, Option<String>) {
-    let active_session = match Tracked::untracked(&s.route) {
-        Route::Session { id, .. } => Some(id.clone()),
-        _ => None,
-    };
-    let active_dir = active_session.as_deref().and_then(|sid| {
-        Tracked::untracked(&s.sessions)
-            .iter()
-            .find(|sess| sess.id == sid && !sess.directory.is_empty())
-            .map(|sess| sess.directory.clone())
-            .or_else(|| {
-                Tracked::untracked(&s.tabs)
-                    .iter()
-                    .find(|t| !t.is_draft() && t.id == sid && !t.directory.is_empty())
-                    .map(|t| t.directory.clone())
-            })
-    });
-    (active_session, active_dir)
-}
-
-/// Fast untracked gate for `collect_all_kept` before `prune_review`: runs on `Maintenance` when
-/// `REVIEW` holds any state, or on closed-panel 30 s `Active` sweeps only when prunable inactive
-/// diffs, orphaned `waiting` keys, or excess cached snapshots exist.
-pub(super) fn should_check_review(s: &App, mode: SweepMode) -> bool {
-    let Some(r) = s.kernel.slots.try_untracked(&crate::review::REVIEW) else { return false };
-    match mode {
-        SweepMode::Maintenance => r.has_retained_state(),
-        SweepMode::Active if r.has_retained_state() && !review_visible(s) => {
-            let (sid, dir) = active_session_and_dir(s);
-            r.has_active_closed_prunable(sid.as_deref(), dir.as_deref())
-        }
-        _ => false,
-    }
-}
-
-/// Removes evicted review sessions and runs `review.prune_cache` + `review.trim_maintenance` on
-/// `FullRest`, stale sessions (`!review_gone.is_empty()`), `Maintenance`, or closed-panel 30 s
-/// `Active` sweeps when prunable state exists (checked untracked first so clean windows skip
-/// bumping `REVIEW`).
-pub(super) fn prune_review(
-    s: &mut App,
-    review_gone: &[String],
-    kept_ids: &HashSet<String>,
-    keep_dirs: &HashSet<String>,
-    mode: SweepMode,
-) {
-    let force = mode == SweepMode::FullRest || !review_gone.is_empty();
-    if !force && !s.kernel.slots.try_untracked(&crate::review::REVIEW).is_some_and(crate::review::ReviewPane::has_retained_state) {
-        return;
-    }
-    let review_shown = review_visible(s);
-    let active_closed = mode == SweepMode::Active && !review_shown;
-    if !force && mode != SweepMode::Maintenance && !active_closed {
-        return;
-    }
-    let (active_session, active_dir) = active_session_and_dir(s);
-    let trim_inactive = matches!(mode, SweepMode::Maintenance | SweepMode::FullRest) || active_closed;
-    let shown_refs: HashSet<&str> = kept_ids.iter().map(String::as_str).collect();
-    if !force
-        && !s.kernel.slots.try_untracked(&crate::review::REVIEW).is_some_and(|r| {
-            r.has_prunable_cache(&shown_refs, keep_dirs)
-                || (trim_inactive
-                    && r.has_prunable_maintenance(
-                        &shown_refs,
-                        active_session.as_deref(),
-                        active_dir.as_deref(),
-                        review_shown,
-                    ))
-        })
-    {
-        return;
-    }
-    let review = s.kernel.slots.get_mut(&crate::review::REVIEW);
-    for id in review_gone {
-        review.remove_session(id);
-    }
-    review.prune_cache(&shown_refs, keep_dirs);
-    if trim_inactive {
-        review.trim_maintenance(&shown_refs, active_session.as_deref(), active_dir.as_deref(), review_shown);
     }
 }
 

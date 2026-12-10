@@ -109,6 +109,21 @@ impl App {
         self.side_open() || (self.narrow() && self.narrow_view().starts_with("review"))
     }
 
+    /// Review-specific visibility: true when the built-in Review tab is open in a wide pane,
+    /// narrow Changes (or its More drawer view) is shown, or any currently visible plugin surface
+    /// renders `ui.diffView` over a session `DiffDocument`.
+    pub fn review_surface_visible(&self) -> bool {
+        (!self.narrow() && (self.side_tab_visible(REVIEW_KEY) || (self.side_open() && self.is_review_active())))
+            || (self.narrow()
+                && (self.narrow_view().starts_with("review")
+                    || rune::Tracked::untracked(&self.layout)
+                        .narrow
+                        .more
+                        .drawn_view()
+                        .is_some_and(|v| v.starts_with("review"))))
+            || crate::plugin_host::native::diff::has_visible_diff_view(self)
+    }
+
     pub fn is_review_active(&self) -> bool {
         if !(self.side_open() || self.fixture_run.stage.is_some()) {
             return false;
@@ -198,7 +213,24 @@ impl Feature<App> for ReviewFeature {
         });
         // Precaution: `panels.poll` reconciles side tabs before native panel polls run.
         builder
-            .schedule(crate::tick::stage::REACT_PANELS, "review.poll", |s, _, tx| poll(s, tx))
+            .schedule(crate::tick::stage::REACT_PANELS, "review.poll", |s, _, tx| {
+                let mut changed = poll(s, tx);
+                let has_reclaimed_loading = s.kernel.slots.try_untracked(&REVIEW).is_some_and(|r| {
+                    !r.diff_fetch_pending()
+                        && r.sessions.values().any(|sr| matches!(sr.load, Load::Loading { .. }))
+                });
+                if has_reclaimed_loading {
+                    if s.review_surface_visible()
+                        && let Some(sid) = s.active_session_id().map(str::to_owned)
+                    {
+                        changed |= rehydrate_if_reclaimed(s, &sid, tx);
+                    }
+                    for sid in crate::plugin_host::native::diff::visible_diff_session_ids(s) {
+                        changed |= rehydrate_if_reclaimed(s, &sid, tx);
+                    }
+                }
+                changed
+            })
             .after("panels.poll");
     }
 }

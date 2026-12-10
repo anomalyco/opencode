@@ -299,6 +299,7 @@ fn document(ctx: &mut HostCtx<'_>, vmx: &Rc<Vmx>, sid: &str) -> JsResult<Val> {
                 sr.show(&path);
                 sr.tree.reveal(&path, tx);
             });
+            crate::review::request_missing_file_texts(s, &id);
         })?;
         Ok(Val::UNDEFINED)
     });
@@ -519,6 +520,7 @@ pub fn view(a: &mut NodeArgs) -> Result<El, String> {
                 s.set_review_expand_mode(expand);
                 if let Some(path) = file {
                     with_review_mut(s, &id, |sr| sr.show(&path));
+                    crate::review::request_missing_file_texts(s, &id);
                 }
             }));
         }
@@ -634,6 +636,7 @@ fn step_review_file(app: &mut App, sid: &str, forward: bool, tx: &mut Tx) -> boo
         sr.show(&target);
         sr.tree.reveal(&target, tx);
     });
+    crate::review::request_missing_file_texts(app, sid);
     super::super::bump();
     if matches!(tx.focused(), Some("review-prev-file" | "review-next-file")) {
         tx.focus(if forward { "review-next-file" } else { "review-prev-file" }, false);
@@ -685,3 +688,5 @@ pub fn key(app: &mut App, ev: &KeyEvent, tx: &mut Tx) -> bool {
     }
     app.kernel.slots.get_mut(&crate::review::REVIEW).sessions.get_mut(&sid).is_some_and(|sr| sr.diffs.handle_key(ev, tx, &crate::code_view::DesktopKeys))
 }
+
+pub(crate) use super::{has_visible_diff_view, visible_diff_session_ids};

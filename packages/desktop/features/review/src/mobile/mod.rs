@@ -60,6 +60,13 @@ impl NarrowReview {
         self.open.iter().fold(0usize, |acc, (p, d)| acc.saturating_add(p.len()).saturating_add(doc_bytes(d)))
     }
 
+    pub(crate) fn estimated_bytes_dedup(&self, seen: &mut std::collections::HashSet<usize>) -> usize {
+        self.open.iter().fold(
+            self.open.capacity().saturating_mul(std::mem::size_of::<(String, DiffDocState)>()),
+            |acc, (p, d)| acc.saturating_add(p.capacity()).saturating_add(d.estimated_bytes_dedup(seen)),
+        )
+    }
+
     pub(crate) fn has_full_texts(&self) -> bool {
         self.open.iter().any(|(_, d)| d.full_text_bytes() > 0)
     }
