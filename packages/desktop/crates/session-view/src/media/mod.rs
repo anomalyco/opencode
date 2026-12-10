@@ -292,8 +292,13 @@ impl UiState {
     }
 
     pub fn expand(&self, key: &str) {
-        if self.expanded.borrow_mut().insert(key.to_owned()) {
-            self.version.set(self.version.get().wrapping_add(1));
+        // A repeat click on an expanded gallery allocates no key copy just to find it there.
+        let mut set = self.expanded.borrow_mut();
+        if set.contains(key) {
+            return;
         }
+        set.insert(key.to_owned());
+        drop(set);
+        self.version.set(self.version.get().wrapping_add(1));
     }
 }

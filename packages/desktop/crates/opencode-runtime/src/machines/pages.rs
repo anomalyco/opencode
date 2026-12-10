@@ -9,13 +9,13 @@
 //!   a page that adds nothing stopping the paging instead of looping. Each session has its own,
 //!   keyed by (server, session).
 
-use std::collections::{HashMap, hash_map::Entry};
 use std::sync::Arc;
 use std::time::Duration;
 
 use opencode_kit::servers::Route;
 use rune::machine::{Attempt, Effects, Seq};
 use rune::time::Instant;
+use rustc_hash::FxHashMap;
 
 /// The latest page size fetched on session open.
 pub const LATEST: usize = 12;
@@ -355,16 +355,18 @@ impl Bridge {
     }
 }
 
-/// Every session's history, by (server, session).
+/// Every session's history, by server, then session. Nested so a lookup borrows both ids (the
+/// per-frame `get`/`awaits`/`has_cursor` reads allocate nothing); both keys are ids the app
+/// itself holds, so `FxHashMap` is safe here.
 #[derive(Default)]
 pub struct Histories {
-    map: HashMap<(ServerId, String), History>,
+    map: FxHashMap<ServerId, FxHashMap<String, History>>,
     seq: Seq,
 }
 
 impl Histories {
     pub fn get(&self, server: &str, id: &str) -> Option<&History> {
-        self.map.get(&(server.to_owned(), id.to_owned()))
+        self.map.get(server)?.get(id)
     }
 
     /// Whether session `id` on `server` is actively awaiting a history read for `cursor`.
@@ -377,46 +379,67 @@ impl Histories {
         self.get(server, id).and_then(History::cursor) == Some(cursor)
     }
 
+    /// Steps session `id`'s history; only a history that starts allocates its keys.
     pub fn step(&mut self, server: &str, id: &str, event: HistoryEvent<'_>) -> Effects<HistoryEffect> {
-        match self.map.entry((server.to_owned(), id.to_owned())) {
-            Entry::Occupied(mut e) => {
-                let (next, effects) = History::step(Some(e.get()), &mut self.seq, event);
-                match next {
-                    Some(next) => {
-                        e.insert(next);
-                    }
-                    None => {
-                        e.remove();
+        if let Some(sessions) = self.map.get_mut(server)
+            && let Some(cur) = sessions.get_mut(id)
+        {
+            let (next, effects) = History::step(Some(&*cur), &mut self.seq, event);
+            match next {
+                Some(next) => *cur = next,
+                None => {
+                    sessions.remove(id);
+                    if sessions.is_empty() {
+                        self.map.remove(server);
                     }
                 }
-                effects
             }
-            Entry::Vacant(v) => {
-                let (next, effects) = History::step(None, &mut self.seq, event);
-                if let Some(next) = next {
-                    v.insert(next);
+            return effects;
+        }
+        let (next, effects) = History::step(None, &mut self.seq, event);
+        if let Some(next) = next {
+            match self.map.get_mut(server) {
+                Some(sessions) => {
+                    sessions.insert(id.to_owned(), next);
                 }
-                effects
+                None => {
+                    let mut sessions = FxHashMap::default();
+                    sessions.insert(id.to_owned(), next);
+                    self.map.insert(server.to_owned(), sessions);
+                }
             }
         }
+        effects
     }
 
     /// The sessions whose history waits on a timer, on `server`.
     pub fn timed(&self, server: &str) -> Vec<String> {
         self.map
-            .iter()
-            .filter(|((s, _), h)| s == server && matches!(h, History::Expanding { .. } | History::Filling { .. } | History::Loading { .. }))
-            .map(|((_, id), _)| id.clone())
+            .get(server)
+            .into_iter()
+            .flatten()
+            .filter(|(_, h)| matches!(h, History::Expanding { .. } | History::Filling { .. } | History::Loading { .. }))
+            .map(|(id, _)| id.clone())
             .collect()
     }
 
     /// Retains histories on `server` only for sessions `keep` names (leaves other servers intact).
     pub fn retain(&mut self, server: &str, keep: &dyn Fn(&str) -> bool) {
-        self.map.retain(|(s, id), _| s != server || keep(id));
+        if let Some(sessions) = self.map.get_mut(server) {
+            sessions.retain(|id, _| keep(id));
+            if sessions.is_empty() {
+                self.map.remove(server);
+            }
+        }
     }
 
     pub fn forget(&mut self, server: &str, id: &str) {
-        self.map.remove(&(server.to_owned(), id.to_owned()));
+        if let Some(sessions) = self.map.get_mut(server)
+            && sessions.remove(id).is_some()
+            && sessions.is_empty()
+        {
+            self.map.remove(server);
+        }
     }
 
     /// A new pool reads every history again.

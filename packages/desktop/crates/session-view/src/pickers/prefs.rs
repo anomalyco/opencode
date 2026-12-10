@@ -157,8 +157,11 @@ impl ModelPrefs {
 
     /// Stars or unstars `standard_key`, removing any legacy speed-variant entries that map to it.
     pub fn toggle_favorite_standard(&mut self, standard_key: &str, normalize: impl Fn(&str) -> String) {
-        let had = self.favorites.iter().any(|k| normalize(k) == standard_key);
+        // One pass and one `normalize` per key: whether any key maps to it is whether `retain`
+        // dropped one.
+        let before = self.favorites.len();
         self.favorites.retain(|k| normalize(k) != standard_key);
+        let had = self.favorites.len() != before;
         if !had {
             self.favorites.insert(0, standard_key.to_owned());
         }

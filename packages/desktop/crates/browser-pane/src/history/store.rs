@@ -593,9 +593,21 @@ impl HistoryStore {
             self.shrink_sqlite();
             return;
         }
-        scored.sort_by(|a, b| a.1.total_cmp(&b.1).then_with(|| a.2.cmp(&b.2)));
+        // Partition the lowest `drop_count` in O(n), then sort only those (the index drops them in
+        // this order) instead of sorting every page. The id tie-break makes the order total, so
+        // the cut is deterministic when scores and visit times tie.
+        let cmp = |a: &(i64, f64, i64), b: &(i64, f64, i64)| {
+            a.1.total_cmp(&b.1)
+                .then_with(|| a.2.cmp(&b.2))
+                .then_with(|| a.0.cmp(&b.0))
+        };
         let drop_count = scored.len() - keep;
-        let drop_ids: Vec<i64> = scored.into_iter().take(drop_count).map(|(id, _, _)| id).collect();
+        if drop_count < scored.len() {
+            scored.select_nth_unstable_by(drop_count, cmp);
+            scored.truncate(drop_count);
+        }
+        scored.sort_unstable_by(cmp);
+        let drop_ids: Vec<i64> = scored.into_iter().map(|(id, _, _)| id).collect();
         let committed = if let Ok(tx) = self.conn.transaction() {
             if let Ok(mut stmt) = tx.prepare("DELETE FROM pages WHERE id = ?1") {
                 for id in &drop_ids {

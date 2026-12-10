@@ -360,14 +360,18 @@ impl PageIndex {
             .iter()
             .map(|e| (e.id, e.frequency * recency(e.visited, now_ms), e.visited))
             .collect();
+        // The id tie-break makes the order total, so the cut and the order are deterministic and
+        // the sort needs no stable merge buffer.
         let cmp = |a: &(i64, f64, i64), b: &(i64, f64, i64)| {
-            a.1.total_cmp(&b.1).then_with(|| a.2.cmp(&b.2))
+            a.1.total_cmp(&b.1)
+                .then_with(|| a.2.cmp(&b.2))
+                .then_with(|| a.0.cmp(&b.0))
         };
         if drop_count < scored.len() {
             scored.select_nth_unstable_by(drop_count, cmp);
             scored.truncate(drop_count);
         }
-        scored.sort_by(cmp);
+        scored.sort_unstable_by(cmp);
         scored.into_iter().map(|(id, _, _)| id).collect()
     }
 

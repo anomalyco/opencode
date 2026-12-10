@@ -598,7 +598,9 @@ pub(super) fn view_code_button<S: TimelineHost>(p: &Pal, session: &str, id: &str
 }
 
 const VIEWABLE_KEPT: usize = 4;
-type ViewableEntry = ((u64, String), u64, std::collections::HashSet<String>);
+/// `(source, session)`, transcript version, and the viewable `execute` call ids: frozen
+/// `Box<str>` ids in an `FxHashSet` (call ids come from the app's own server).
+type ViewableEntry = ((u64, String), u64, rustc_hash::FxHashSet<Box<str>>);
 
 thread_local! {
     static VIEWABLE: RefCell<Vec<ViewableEntry>> = const { RefCell::new(Vec::new()) };
@@ -661,8 +663,8 @@ pub(super) fn viewable_cache_bytes() -> usize {
             v.iter().fold(v.capacity().saturating_mul(std::mem::size_of::<ViewableEntry>()), |acc, ((_, sid), _, set)| {
                 let set_bytes = set
                     .capacity()
-                    .saturating_mul(std::mem::size_of::<String>() + 1)
-                    .saturating_add(set.iter().fold(0usize, |a, s| a.saturating_add(s.capacity())));
+                    .saturating_mul(std::mem::size_of::<Box<str>>() + 1)
+                    .saturating_add(set.iter().fold(0usize, |a, s| a.saturating_add(s.len())));
                 acc.saturating_add(sid.capacity()).saturating_add(set_bytes)
             })
         })
@@ -689,10 +691,8 @@ pub(super) fn can_view_code<S: TimelineHost>(s: &S, session: &str, id: &str) -> 
         let pos = cache.iter().position(|((src, sid), _, _)| *src == source && sid == session)?;
         if cache[pos].1 == ver {
             let hit = cache[pos].2.contains(id);
-            if pos + 1 < cache.len() {
-                let entry = cache.remove(pos);
-                cache.push(entry);
-            }
+            // Most recent last: one in-place rotation instead of a `remove` + `push` pair.
+            cache[pos..].rotate_left(1);
             return Some(hit);
         }
         cache.remove(pos);
@@ -701,7 +701,7 @@ pub(super) fn can_view_code<S: TimelineHost>(s: &S, session: &str, id: &str) -> 
         return hit;
     }
     let Some(ids) = s.with_transcript(session, |t| {
-        super::details::assistant_parts(t).filter_map(is_viewable_execute).map(str::to_owned).collect::<std::collections::HashSet<_>>()
+        super::details::assistant_parts(t).filter_map(is_viewable_execute).map(Box::<str>::from).collect::<rustc_hash::FxHashSet<_>>()
     }) else {
         return false;
     };

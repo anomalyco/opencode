@@ -240,7 +240,8 @@ impl DocumentStore<'_> {
     /// The keys stored under `prefix` (what's in memory and what waits on disk).
     pub fn keys(&self, prefix: &str) -> Vec<String> {
         let mut keys: Vec<String> = self.storage.cache().docs.keys().filter(|k| k.starts_with(prefix)).cloned().collect();
-        keys.sort();
+        // Map keys are unique, so an unstable sort gives the same order without its scratch buffer.
+        keys.sort_unstable();
         keys
     }
 

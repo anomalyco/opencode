@@ -106,7 +106,8 @@ pub fn gutter(key: &str) -> f32 {
 /// hands to [`expect_overflow`] next time.
 pub fn overflowing_keys() -> Vec<String> {
     let mut keys: Vec<String> = FITS.with_borrow(|f| f.iter().filter(|(_, fit)| overflowing(**fit)).map(|(key, _)| key.to_string()).collect());
-    keys.sort();
+    // Map keys are unique, so an unstable sort gives the same order without its scratch buffer.
+    keys.sort_unstable();
     keys
 }
 
