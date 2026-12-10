@@ -582,12 +582,17 @@ pub fn run_native() {
     let perf_handle = crate::shell::perf::WindowHandle::new();
     let perf_init = perf_handle.clone();
     let perf_obs = perf_handle.clone();
+    let preview_popup = crate::view::tab_preview::PopupBridge::new();
+    let (preview_init, preview_win, preview_rel) = (preview_popup.clone(), preview_popup.clone(), preview_popup);
     let app = rune_app(AppSpec { families: appearance::launch_families(), ..spec(App::new) })
         .init(move || {
             let mut s = App::new();
             crate::shell::perf::install(&mut s, perf_init);
+            crate::view::tab_preview::install(&mut s, preview_init);
             s
-        });
+        })
+        .on_window(move |win| preview_win.on_window(win))
+        .on_window_released(move |_| preview_rel.on_window_released());
     let handle = app.handle();
     let mut motion_log = motion_log::Log::default();
     let display_hz = std::rc::Rc::new(std::cell::Cell::new(None::<f64>));
@@ -617,7 +622,9 @@ pub fn run_native() {
             if let Some(frame) = telemetry::last_frame() { telemetry::drawn(rt.state.painted_session(), frame); }
             motion_log.frame(rt);
             diag_capture::on_frame_drawn(rt);
+            crate::view::tab_preview::on_frame_drawn(&rt.state);
         })
+        .on_focus(|s, focused, tx| crate::view::tab_preview::on_window_focus(s, focused, tx))
         .on_close(|s, _| {
             plugin_host::on_app_before_quit(Some(s));
             plugin_host::dispose_window(s, opencode_plugin_spec::DisposeReason::Quit);

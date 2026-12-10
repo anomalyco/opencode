@@ -146,6 +146,7 @@ pub(super) fn collect(app: &App) -> Vec<(&'static str, u64)> {
     if let Some(viewer) = app.kernel.slots.try_untracked(&crate::diag_viewer::CAPTURE_VIEWER) {
         push("app.diag.capture_viewer", viewer.estimated_bytes());
     }
+    push("app.tab_preview.popup_host", crate::view::tab_preview::estimated_bytes(app));
 
     out
 }

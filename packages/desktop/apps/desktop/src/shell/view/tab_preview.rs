@@ -8,11 +8,56 @@
 //!
 //! Two machines, as in Desktop: [`Card`] is Kobalte's `HoverCard` on the hovered tab with the
 //! tab's `popoverOpen` (`tab-nav.tsx:182-185, 535-550`), and [`State`] is the preview shared by
-//! every strip (`TabPreviewState`), which hears the card open and close.
+//! every strip (`TabPreviewState`), which hears the card open and close. On native desktop
+//! platforms (`floating`), the open card floats beyond narrow sidebars and window edges via a
+//! passive `rune::popup::PopupHost` surface, degrading cleanly to the same-window anchored card
+//! whenever native popup hosting is unavailable or disabled.
 
+mod card;
+mod floating;
+#[cfg(not(target_arch = "wasm32"))]
+mod host;
+#[cfg(not(target_arch = "wasm32"))]
+mod machine;
+mod scroll;
+
+use std::sync::Arc;
+
+use opencode_kernel::{Feature, KernelBuilder, OverlayRegistration};
 use rune::machine::Attempt;
+use rune_knobs::{Group, Knob};
 
 use super::*;
+use card::{ANCHOR_GAP, W, card_body, resolve_card};
+use scroll::{ScrollGate, ScrollHoldEffect, ScrollHoldEvent, step_scroll_hold};
+
+pub(crate) use floating::{
+    PopupBridge, estimated_bytes, install, on_frame_drawn, on_visibility, on_window_focus,
+    trim_idle, wake_epoch,
+};
+pub(crate) use scroll::{ScrollSurface, watch_scroll};
+
+/// Diagnostic surface policy for the session-tab hover preview card.
+pub const TAB_PREVIEW_SURFACE: Knob = Knob::choice(
+    "Tab preview surface",
+    &["Native popup", "In-window"],
+    0,
+)
+.about("Render the session-tab hover preview card as a native floating popup or inside the window")
+.hints(&[
+    "Float beyond window edges via passive PopupHost with automatic in-window fallback (default)",
+    "Always render inside the parent window overlay",
+]);
+
+/// `rune-knobs` tuning group for the session-tab hover preview card.
+pub const TAB_PREVIEW_KNOBS: Group = Group::new("Tab preview", "window", &[TAB_PREVIEW_SURFACE]);
+
+#[cfg(not(target_arch = "wasm32"))]
+fn wants_native_popup(s: &App) -> bool {
+    !crate::headless()
+        && s.fixture_run.stage.is_none()
+        && rune::Tracked::untracked(&s.diag.knobs).get(&TAB_PREVIEW_SURFACE) < 0.5
+}
 
 /// The hover before a card first shows (`TAB_PREVIEW_OPEN_DELAY_MS`).
 const OPEN_DELAY: f64 = 0.75;
@@ -22,45 +67,33 @@ const SKIP_WINDOW: f64 = 0.5;
 const SCROLL_SETTLE_SECS: f64 = 0.14;
 const PREVIEW_WAKE_KEY: rune::WakeKey = rune::WakeKey::new(0x7461_6270_7265_7673);
 
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub(crate) enum ScrollSurface {
-    TabGroups = 0,
-    Sections = 1,
-    Consolidated = 2,
-    Customize = 3,
-}
-
-#[derive(Default)]
-struct ScrollGate {
-    until: Option<f64>,
-    offsets: [Option<[f32; 2]>; 4],
-    /// Keeps slow scrolls across wide tabs suppressed after native scroll claims the wheel gesture
-    /// until either the pointer physically moves or the settle window finishes.
-    wheel_pointer_still: bool,
-    last_pointer: Option<[f32; 2]>,
-}
-/// The card (`width: 256px; padding: 12px; gap: 4px; border-radius: 6px`).
-const W: f32 = 256.0;
-// The card's `font-variant-numeric: tabular-nums` reaches every line.
-const PROJECT: TextStyle = TextStyle::new(13.0, 440.0).lh(19.5).tracking(-0.04).features("\"tnum\"");
-const TITLE: TextStyle = TextStyle::new(13.0, 530.0).lh(19.5).tracking(-0.04).features("\"tnum\"");
-/// The server's line (`[data-slot="server"]`: 13 at 440 on `--line-height-compact`, 16).
-const SERVER: TextStyle = TextStyle::new(13.0, 440.0).lh(16.0).tracking(-0.04).features("\"tnum\"");
-
 /// `TabPreviewState`: `cold` waits the full open delay; `open` and `warm` (just closed) open the
 /// next preview at once. `instant` marks a preview opened during such a streak (Desktop's card
 /// has no entrance either way, `tab-popover.css:28-45`).
 #[derive(Clone, Debug, PartialEq)]
 pub enum State {
-    Cold { attempt: Attempt },
-    Open { attempt: Attempt, tab: String, anchor: String, instant: bool },
+    Cold {
+        attempt: Attempt,
+    },
+    Open {
+        attempt: Attempt,
+        tab: String,
+        anchor: String,
+        instant: bool,
+    },
     /// Closed a moment ago, until `until` on the app's clock (`warm.start`).
-    Warm { attempt: Attempt, until: f64, instant: bool },
+    Warm {
+        attempt: Attempt,
+        until: f64,
+        instant: bool,
+    },
 }
 
 impl Default for State {
     fn default() -> State {
-        State::Cold { attempt: Attempt(0) }
+        State::Cold {
+            attempt: Attempt(0),
+        }
     }
 }
 
@@ -83,14 +116,31 @@ pub fn step(state: &mut State, event: Event<'_>, now: f64) {
             let attempt = attempt(state);
             let instant = !matches!(state, State::Cold { .. });
             // Another tab's preview takes over at once and closes the one that was up.
-            *state = State::Open { attempt, tab: tab.to_owned(), anchor: anchor.to_owned(), instant };
+            *state = State::Open {
+                attempt,
+                tab: tab.to_owned(),
+                anchor: anchor.to_owned(),
+                instant,
+            };
         }
         Event::Closed(tab) => {
-            let State::Open { attempt, tab: t, instant, .. } = state else { return };
+            let State::Open {
+                attempt,
+                tab: t,
+                instant,
+                ..
+            } = state
+            else {
+                return;
+            };
             if t != tab {
                 return;
             }
-            *state = State::Warm { attempt: Attempt(attempt.0 + 1), until: now + SKIP_WINDOW, instant: *instant };
+            *state = State::Warm {
+                attempt: Attempt(attempt.0 + 1),
+                until: now + SKIP_WINDOW,
+                instant: *instant,
+            };
         }
         Event::WarmExpired { attempt: due } => {
             if let State::Warm { attempt, .. } = state
@@ -104,13 +154,19 @@ pub fn step(state: &mut State, event: Event<'_>, now: f64) {
 
 fn attempt(state: &State) -> Attempt {
     match state {
-        State::Cold { attempt } | State::Open { attempt, .. } | State::Warm { attempt, .. } => *attempt,
+        State::Cold { attempt } | State::Open { attempt, .. } | State::Warm { attempt, .. } => {
+            *attempt
+        }
     }
 }
 
 /// `selectTabPreviewOpenDelay`: Kobalte reads it as the pointer enters a tab.
 fn open_delay(state: &State) -> f64 {
-    if matches!(state, State::Cold { .. }) { OPEN_DELAY } else { 0.0 }
+    if matches!(state, State::Cold { .. }) {
+        OPEN_DELAY
+    } else {
+        0.0
+    }
 }
 
 /// Kobalte's `HoverCard` on the hovered tab, with that tab's `popoverOpen`.
@@ -125,7 +181,11 @@ pub enum Card {
     Resting { tab: String, anchor: String },
     /// The pointer entered `tab`: its card asks to open at `at` (`openWithDelay`), unless the
     /// pointer leaves first (`cancelOpening`).
-    Waiting { tab: String, anchor: String, at: f64 },
+    Waiting {
+        tab: String,
+        anchor: String,
+        at: f64,
+    },
     /// `tab` took the card (`popoverOpen`): it shows while nothing blocks it.
     Asked { tab: String, anchor: String },
 }
@@ -140,47 +200,40 @@ pub struct Preview {
     state: State,
 }
 
-/// Observes scroll-offset movement on a sidebar tab scroller so warm tab previews stay suppressed
-/// through native scroll ownership and trackpad momentum, settling once scroll stops.
-pub(crate) fn watch_scroll(s: &App, surface: ScrollSurface) -> impl Fn(rune::ScrollPos) + 'static {
-    let gate = rune::Tracked::untracked(&s.gestures.tab_preview).scroll.clone();
-    let idx = surface as usize;
-    move |at: rune::ScrollPos| {
-        let mut g = gate.borrow_mut();
-        let moved = g.offsets[idx].is_some_and(|prev| {
-            (prev[0] - at.offset[0]).abs() > 0.01 || (prev[1] - at.offset[1]).abs() > 0.01
-        });
-        g.offsets[idx] = Some(at.offset);
-        if moved
-            && matches!(
-                at.source,
-                rune::ScrollSource::Direct
-                    | rune::ScrollSource::Momentum
-                    | rune::ScrollSource::EdgeReturn
-            )
-        {
-            let (_, _, now) = rune::scroll_watch_state();
-            let next = now + SCROLL_SETTLE_SECS;
-            g.until = Some(g.until.map_or(next, |cur| cur.max(next)));
-        }
+fn resolved_anchor_key(id: &str, raw_anchor: &str, vertical: bool) -> String {
+    // Beside a side tab, its top is the row's as drawn (`right-start` of the 28 tall trigger),
+    // not the top of the slot that reaches half the gap above it.
+    if vertical && raw_anchor == format!("t-{id}") {
+        format!("{raw_anchor}-pill")
+    } else {
+        raw_anchor.to_owned()
     }
 }
 
 impl App {
     /// Records wheel activity over a scrollable tab strip so speculative warm previews defer
-    /// until scroll settles without mutating `Tracked<Preview>`.
-    pub(crate) fn preview_scroll_wheel(&self, tx: &mut Tx) {
+    /// until scroll settles without mutating `Tracked<Preview>` unless an open card closes.
+    pub(crate) fn preview_scroll_wheel(&mut self, tx: &mut Tx) {
         self.clear_hover_prefetch(tx);
-        let settle = tx.clock() + SCROLL_SETTLE_SECS;
-        let wake_at = {
+        let now = tx.clock();
+        let (wake_at, was_open) = {
             let p = rune::Tracked::untracked(&self.gestures.tab_preview);
             let mut g = p.scroll.borrow_mut();
-            let until = g.until.map_or(settle, |cur| cur.max(settle));
-            g.until = Some(until);
-            g.wheel_pointer_still = true;
-            until
+            let deadline = match step_scroll_hold(&mut g.hold, ScrollHoldEvent::Wheel { now }) {
+                ScrollHoldEffect::DeferUntil(d) => d,
+                ScrollHoldEffect::None | ScrollHoldEffect::Expired => now + SCROLL_SETTLE_SECS,
+            };
+            (deadline, matches!(p.state, State::Open { .. }))
         };
-        tx.wake_at_key(PREVIEW_WAKE_KEY, wake_at);
+        if was_open {
+            let shown = self.previewed().is_some();
+            self.settle_preview(now, tx);
+            if shown != self.previewed().is_some() {
+                tx.instant();
+            }
+        } else {
+            tx.wake_at_key(PREVIEW_WAKE_KEY, wake_at);
+        }
     }
 
     /// Notes physical pointer movement on a `TabStrip` so deliberate hover after scroll settles
@@ -188,11 +241,46 @@ impl App {
     pub(crate) fn preview_pointer_moved(&self, at: [f32; 2], tx: &mut Tx) {
         let p = rune::Tracked::untracked(&self.gestures.tab_preview);
         let mut g = p.scroll.borrow_mut();
-        if g.last_pointer.is_some_and(|prev| (prev[0] - at[0]).abs() > 0.5 || (prev[1] - at[1]).abs() > 0.5) {
-            g.wheel_pointer_still = false;
+        if g.last_pointer
+            .is_some_and(|prev| (prev[0] - at[0]).abs() > 0.5 || (prev[1] - at[1]).abs() > 0.5)
+        {
+            let _ = step_scroll_hold(&mut g.hold, ScrollHoldEvent::PointerMoved);
         }
         g.last_pointer = Some(at);
         tx.live_only();
+    }
+
+    /// Dismisses any pending or open tab hover card on pointer press without re-asking until the
+    /// pointer leaves and re-enters a tab.
+    pub(crate) fn preview_pointer_pressed(&mut self, tx: &mut Tx) {
+        let transitioned = {
+            let p = rune::Tracked::untracked(&self.gestures.tab_preview);
+            let mut card = p.card.borrow_mut();
+            match &*card {
+                Card::Waiting { tab, anchor, .. } | Card::Asked { tab, anchor } => {
+                    *card = Card::Resting {
+                        tab: tab.clone(),
+                        anchor: anchor.clone(),
+                    };
+                    true
+                }
+                Card::Away | Card::Resting { .. } => false,
+            }
+        };
+        if !transitioned
+            && !matches!(
+                rune::Tracked::untracked(&self.gestures.tab_preview).state,
+                State::Open { .. }
+            )
+        {
+            return;
+        }
+        let now = tx.clock();
+        let shown = self.previewed().is_some();
+        self.settle_preview(now, tx);
+        if shown != self.previewed().is_some() {
+            tx.instant();
+        }
     }
 
     /// The pointer came onto (`inside`) or left a `TabStrip` tab `id` (anchored at `t-{id}`).
@@ -209,15 +297,9 @@ impl App {
         let scroll_until = {
             let p = rune::Tracked::untracked(&self.gestures.tab_preview);
             let mut g = p.scroll.borrow_mut();
-            let active = g.until.is_some_and(|u| now + 1e-6 < u);
-            if active || (inside && g.wheel_pointer_still) {
-                let next = now + SCROLL_SETTLE_SECS;
-                let until = g.until.map_or(next, |cur| cur.max(next));
-                g.until = Some(until);
-                Some(until)
-            } else {
-                g.until = None;
-                None
+            match step_scroll_hold(&mut g.hold, ScrollHoldEvent::HoverCheck { now, inside }) {
+                ScrollHoldEffect::DeferUntil(until) => Some(until),
+                ScrollHoldEffect::None | ScrollHoldEffect::Expired => None,
             }
         };
         // A draft has no session, so it never takes the card (`!props.session`).
@@ -228,15 +310,32 @@ impl App {
             if !inside {
                 // Leaving the tab cancels its opening, and the pointer off the tab and its card
                 // closes it (`onHoverOutside`, `closeDelay` 0).
-                if matches!(&*card, Card::Waiting { tab, .. } | Card::Asked { tab, .. } | Card::Resting { tab, .. } if tab == id) {
+                if matches!(
+                    &*card,
+                    Card::Waiting { tab, .. } | Card::Asked { tab, .. } | Card::Resting { tab, .. }
+                        if tab == id
+                ) {
                     *card = Card::Away;
                 }
-            } else if !matches!(&*card, Card::Waiting { tab, anchor: a, .. } | Card::Asked { tab, anchor: a } | Card::Resting { tab, anchor: a } if tab == id && a == anchor) {
+            } else if !matches!(
+                &*card,
+                Card::Waiting { tab, anchor: a, .. }
+                    | Card::Asked { tab, anchor: a }
+                    | Card::Resting { tab, anchor: a }
+                    if tab == id && a == anchor
+            ) {
                 *card = if draft {
-                    Card::Resting { tab: id.to_owned(), anchor: anchor.to_owned() }
+                    Card::Resting {
+                        tab: id.to_owned(),
+                        anchor: anchor.to_owned(),
+                    }
                 } else {
                     let at = (now + open_delay(&p.state)).max(scroll_until.unwrap_or(now));
-                    Card::Waiting { tab: id.to_owned(), anchor: anchor.to_owned(), at }
+                    Card::Waiting {
+                        tab: id.to_owned(),
+                        anchor: anchor.to_owned(),
+                        at,
+                    }
                 };
             }
         }
@@ -256,34 +355,81 @@ impl App {
         let p = rune::Tracked::untracked(&self.gestures.tab_preview);
         {
             let mut g = p.scroll.borrow_mut();
-            if g.until.take().is_some() {
+            if matches!(
+                step_scroll_hold(&mut g.hold, ScrollHoldEvent::Clear),
+                ScrollHoldEffect::Expired
+            ) {
                 tx.cancel_wake(PREVIEW_WAKE_KEY);
             }
-            g.wheel_pointer_still = false;
         }
         if matches!(&*p.card.borrow(), Card::Away) && !matches!(p.state, State::Open { .. }) {
+            floating::sync_previewed(self, None, tx);
             return;
         }
         let now = tx.clock();
         let shown = self.previewed().is_some();
-        *rune::Tracked::untracked(&self.gestures.tab_preview).card.borrow_mut() = Card::Away;
+        *rune::Tracked::untracked(&self.gestures.tab_preview)
+            .card
+            .borrow_mut() = Card::Away;
         self.settle_preview(now, tx);
         if shown {
             tx.instant();
         }
     }
 
+    fn rest_preview_tab(&mut self, tab_id: &str, now: f64, tx: &mut Tx) -> bool {
+        let rested = {
+            let p = rune::Tracked::untracked(&self.gestures.tab_preview);
+            let mut card = p.card.borrow_mut();
+            match &*card {
+                Card::Waiting { tab, anchor, .. } | Card::Asked { tab, anchor }
+                    if tab == tab_id =>
+                {
+                    *card = Card::Resting {
+                        tab: tab.clone(),
+                        anchor: anchor.clone(),
+                    };
+                    true
+                }
+                _ => false,
+            }
+        };
+        if !rested {
+            return false;
+        }
+        let shown = self.previewed().is_some();
+        self.settle_preview(now, tx);
+        shown != self.previewed().is_some()
+    }
+
     /// What keeps tab `id`'s card away (`previewBlocked`): a drag or press in the strip or tab
     /// groups, its rename, its menu.
     fn preview_blocked(&self, id: &str) -> bool {
         self.gestures.tab_drag.phase() != rune_kit::shell::TabDragPhase::Idle
-            || !matches!(crate::tabs::groups::state(self).drag, crate::tabs::groups::drag::State::Idle)
+            || !matches!(
+                crate::tabs::groups::state(self).drag,
+                crate::tabs::groups::drag::State::Idle
+            )
             || crate::tabs::sections::state(self).drag.is_gesture()
-            || crate::tabs::sections::state(self).naming.editing().is_some()
+            || crate::tabs::sections::state(self)
+                .naming
+                .editing()
+                .is_some()
             || !crate::tabs::sections::state(self).selection.is_empty()
             || crate::view::sidebar::selection::count(self) > 1
-            || self.kernel.slots.get(&crate::session_menu::MENUS).renaming().is_some_and(|t| self.names(&t, id))
-            || self.kernel.slots.get(&crate::session_menu::MENUS).on.as_ref().is_some_and(|t| self.names(t, id))
+            || self
+                .kernel
+                .slots
+                .get(&crate::session_menu::MENUS)
+                .renaming()
+                .is_some_and(|t| self.names(&t, id))
+            || self
+                .kernel
+                .slots
+                .get(&crate::session_menu::MENUS)
+                .on
+                .as_ref()
+                .is_some_and(|t| self.names(t, id))
     }
 
     /// Whether a menu or rename target is tab `id` (`Tab::uid`).
@@ -304,9 +450,17 @@ impl App {
 
     /// The tab and its row anchor key whose card shows now.
     fn previewed(&self) -> Option<(&str, &str)> {
-        let State::Open { tab, anchor, .. } = &self.gestures.tab_preview.state else { return None };
+        let State::Open { tab, anchor, .. } = &self.gestures.tab_preview.state else {
+            return None;
+        };
         (self.preview_open(tab) && self.tab_layout() != crate::layout_state::TabLayout::Inbox)
             .then_some((tab.as_str(), anchor.as_str()))
+    }
+
+    fn resolved_previewed(&self) -> Option<(&str, String, bool)> {
+        let (id, raw_anchor) = self.previewed()?;
+        let vertical = self.tab_layout().has_sidebar();
+        Some((id, resolved_anchor_key(id, raw_anchor, vertical), vertical))
     }
 
     fn expire_preview(&mut self, now: f64) {
@@ -315,7 +469,11 @@ impl App {
             _ => None,
         };
         if let Some(attempt) = expired {
-            step(&mut self.gestures.tab_preview.state, Event::WarmExpired { attempt }, now);
+            step(
+                &mut self.gestures.tab_preview.state,
+                Event::WarmExpired { attempt },
+                now,
+            );
         }
     }
 
@@ -325,23 +483,27 @@ impl App {
         let (scroll_until, scroll_expired) = {
             let p = rune::Tracked::untracked(&self.gestures.tab_preview);
             let mut g = p.scroll.borrow_mut();
-            match g.until {
-                Some(u) if now + 1e-6 < u => (Some(u), false),
-                Some(_) => {
-                    g.until = None;
-                    (None, true)
-                }
-                None => (None, false),
+            match step_scroll_hold(&mut g.hold, ScrollHoldEvent::Settle { now }) {
+                ScrollHoldEffect::DeferUntil(u) => (Some(u), false),
+                ScrollHoldEffect::Expired => (None, true),
+                ScrollHoldEffect::None => (None, false),
             }
         };
         if let Some(until) = scroll_until {
             let p = rune::Tracked::untracked(&self.gestures.tab_preview);
             let mut card = p.card.borrow_mut();
             if let Card::Asked { tab, anchor } = &*card {
-                *card = Card::Waiting { tab: tab.clone(), anchor: anchor.clone(), at: until };
+                *card = Card::Waiting {
+                    tab: tab.clone(),
+                    anchor: anchor.clone(),
+                    at: until,
+                };
             }
         }
-        let waiting = match &*rune::Tracked::untracked(&self.gestures.tab_preview).card.borrow() {
+        let waiting = match &*rune::Tracked::untracked(&self.gestures.tab_preview)
+            .card
+            .borrow()
+        {
             Card::Waiting { tab, anchor, at } => Some((tab.clone(), anchor.clone(), *at)),
             _ => None,
         };
@@ -358,7 +520,9 @@ impl App {
                 } else {
                     Card::Asked { tab, anchor }
                 };
-                *rune::Tracked::untracked(&self.gestures.tab_preview).card.borrow_mut() = next;
+                *rune::Tracked::untracked(&self.gestures.tab_preview)
+                    .card
+                    .borrow_mut() = next;
             }
         } else if let Some(until) = scroll_until {
             tx.wake_at_key(PREVIEW_WAKE_KEY, until);
@@ -366,103 +530,143 @@ impl App {
             tx.cancel_wake(PREVIEW_WAKE_KEY);
         }
         // Its menu opening closes the tab's card (`if (open) setPopoverOpen(false)`).
-        let asked_menu = match &*rune::Tracked::untracked(&self.gestures.tab_preview).card.borrow() {
+        let asked_menu = match &*rune::Tracked::untracked(&self.gestures.tab_preview)
+            .card
+            .borrow()
+        {
             Card::Asked { tab, anchor }
-                if self.kernel.slots.untracked(&crate::session_menu::MENUS).on.as_ref().is_some_and(|t| self.names(t, tab)) =>
+                if self
+                    .kernel
+                    .slots
+                    .untracked(&crate::session_menu::MENUS)
+                    .on
+                    .as_ref()
+                    .is_some_and(|t| self.names(t, tab)) =>
             {
                 Some((tab.clone(), anchor.clone()))
             }
             _ => None,
         };
         if let Some((tab, anchor)) = asked_menu {
-            *rune::Tracked::untracked(&self.gestures.tab_preview).card.borrow_mut() = Card::Resting { tab, anchor };
+            *rune::Tracked::untracked(&self.gestures.tab_preview)
+                .card
+                .borrow_mut() = Card::Resting { tab, anchor };
         }
-        let asked = match &*rune::Tracked::untracked(&self.gestures.tab_preview).card.borrow() {
+        let asked = match &*rune::Tracked::untracked(&self.gestures.tab_preview)
+            .card
+            .borrow()
+        {
             Card::Asked { tab, anchor } => Some((tab.clone(), anchor.clone())),
             _ => None,
         };
         let open = asked.filter(|(tab, _)| self.preview_open(tab));
         // Every poll comes here: the tracked preview is written only when the card opens or closes.
-        let closed_tab = match (&rune::Tracked::untracked(&self.gestures.tab_preview).state, &open) {
+        let closed_tab = match (
+            &rune::Tracked::untracked(&self.gestures.tab_preview).state,
+            &open,
+        ) {
             (State::Open { tab, .. }, None) => Some(tab.clone()),
             _ => None,
         };
         if let Some(tab) = closed_tab {
-            step(&mut self.gestures.tab_preview.state, Event::Closed(&tab), now);
+            step(
+                &mut self.gestures.tab_preview.state,
+                Event::Closed(&tab),
+                now,
+            );
         } else if let Some((tab, anchor)) = open {
             let same = matches!(
                 &rune::Tracked::untracked(&self.gestures.tab_preview).state,
                 State::Open { tab: shown, anchor: shown_a, .. } if *shown == tab && *shown_a == anchor
             );
             if !same {
-                step(&mut self.gestures.tab_preview.state, Event::Opened { tab: &tab, anchor: &anchor }, now);
+                step(
+                    &mut self.gestures.tab_preview.state,
+                    Event::Opened {
+                        tab: &tab,
+                        anchor: &anchor,
+                    },
+                    now,
+                );
             }
         }
+        let active = self
+            .resolved_previewed()
+            .map(|(tab, anchor, _)| (tab.to_owned(), anchor));
+        floating::sync_previewed(
+            self,
+            active
+                .as_ref()
+                .map(|(tab, anchor)| (tab.as_str(), anchor.as_str())),
+            tx,
+        );
     }
 }
 
-/// `poll`: the warm streak ends, a card's opening comes due, and blocks come and go.
+/// `poll`: the warm streak ends, a card's opening comes due, blocks come and go, and native
+/// `PopupHost` configure/retry/fallback events drain.
 pub(crate) fn poll(s: &mut App, now: f64, tx: &mut Tx) -> bool {
     s.expire_preview(now);
     let shown = s.previewed().map(|(t, a)| (t.to_owned(), a.to_owned()));
     s.settle_preview(now, tx);
-    let changed = s.previewed().map(|(t, a)| (t.to_owned(), a.to_owned())) != shown;
+    let (popup_redraw, rest_tab) = floating::poll(s, now, tx);
+    let rested = rest_tab.is_some_and(|tab| s.rest_preview_tab(&tab, now, tx));
+    let changed =
+        s.previewed().map(|(t, a)| (t.to_owned(), a.to_owned())) != shown || popup_redraw || rested;
     if changed {
         tx.instant();
     }
     changed
 }
 
-/// The card, at the window's root (`tab-popover.tsx`, `tab-popover.css`).
-pub(crate) fn view(s: &App, p: &Pal) -> Option<El> {
-    let (id, anchor) = s.previewed()?;
-    let tab = s.tab(id)?;
-    // Its session, on its own server (`props.session`): none, no card.
-    let face = super::tab_strip::face(s, tab);
-    let title = face.session_title?;
-    let dir = if face.dir.is_empty() { tab.directory.as_str() } else { face.dir };
-    let vertical = s.tab_layout().has_sidebar();
+/// The card, floating natively via passive `PopupHost` when available or anchored at the window's
+/// root on fallback (`tab-popover.tsx`, `tab-popover.css`).
+pub(crate) fn view(s: &App, p: &Arc<Pal>, cx: &mut Cx<App>) -> Option<El> {
+    let Some((id, anchor, vertical, content)) = resolve_card(s) else {
+        floating::stage_none(s);
+        return None;
+    };
+    if floating::try_stage_native(s, &id, &anchor, vertical, &content, p, cx) {
+        return None;
+    }
     let side = if vertical { Side::Right } else { Side::Bottom };
-    let project = project_or_dir(face.project, dir);
-    // Paths break after their separators, not inside a folder's name (`<wbr>`).
-    let detail = breakable(&s.tilde(&tab.server, dir));
-    // The server, only while several are listed in the registry and it isn't the app's own (`servers.tag`, `tab-nav.tsx:202-207`).
-    let server = crate::servers::registry::tag_of(s, &tab.server);
-    let max_w = rune::memo::layout_with("zoom", |r| (r[2] - 24.0).max(0.0)).unwrap_or(W);
-    // Beside a side tab, its top is the row's as drawn (`right-start` of the 28 tall trigger),
-    // not the top of the slot that reaches half the gap above it.
-    let anchor = if vertical && anchor == format!("t-{id}") { format!("{anchor}-pill") } else { anchor.to_owned() };
-    let card = col()
-        .key("tab-preview")
-        .a11y_hidden()
-        .anchored(anchor, side, Align::Start, 6.0)
-        .anchored_round()
-        .w(W)
-        .max_w(max_w)
-        .padding(PAD)
-        .gap(GAP)
-        .radius(6.0)
-        .fill(p.bg_base)
-        .elevate(p.floating)
-        .transition(rune::Transition::none())
-        .motion(Spring::NONE)
-        .child(
-            col().key("header").w_full().gap(GAP)
-                .children((!project.is_empty()).then(|| text(project).key("project-name").font(PROJECT).color(p.muted)))
-                .children((!title.is_empty()).then(|| text(title.to_owned()).key("title").font(TITLE).color(p.text).wrap())),
-        )
-        .children((!detail.is_empty()).then(|| {
-            row().key("row").w_full().min_w(0.0).child(text(detail).key("detail").font(PROJECT).color(p.muted).wrap().grow(1.0).shrink().min_w(0.0))
-        }))
-        .children(server.map(|name| text(name).key("server").font(SERVER).color(p.muted).w_full().truncate()));
-    Some(card)
+    let max_w = cx
+        .layout_with("zoom", |r| (r[2] - 24.0).max(0.0))
+        .unwrap_or(W);
+    Some(
+        card_body(&content, p)
+            .anchored(anchor, side, Align::Start, ANCHOR_GAP)
+            .anchored_round()
+            .w(W)
+            .max_w(max_w)
+            .elevate(p.floating),
+    )
 }
 
-/// The card's padding and the gap between its lines.
-const PAD: f32 = 12.0;
-const GAP: f32 = 4.0;
+pub(crate) struct TabPreviewFeature;
 
-/// `path` with a break allowed after each separator.
-fn breakable(path: &str) -> String {
-    path.chars().flat_map(|c| if c == '/' || c == '\\' { vec![c, '\u{200B}'] } else { vec![c] }).collect()
+impl Feature<App> for TabPreviewFeature {
+    fn id(&self) -> &'static str {
+        "shell.tab_preview"
+    }
+
+    fn register(&self, b: &mut KernelBuilder<App>) {
+        b.register_slot(&floating::TAB_PREVIEW_POPUP);
+        b.add_setup("tab_preview.waker", floating::setup_waker);
+        b.add_visibility("tab_preview.visibility", floating::on_visibility);
+        b.add_rest("tab_preview.rest", |s, _| floating::trim_idle(s));
+        b.add_close("tab_preview.closing", floating::on_close);
+        b.register_overlay(
+            OverlayRegistration::<App>::new("overlay.tab_preview").with_render(
+                crate::overlays::layer::CHROME_POPUP,
+                |s, cx| {
+                    let p = crate::palette::pal(s.dark(cx));
+                    view(s, &p, cx).into_iter().collect()
+                },
+            ),
+        );
+        // Known: reads `narrow()` and `tab_layout()` settled by `layout_state.poll` -> `narrow.poll`.
+        b.schedule(crate::tick::stage::REACT_SHELL, "tab_preview.poll", poll)
+            .after("narrow.poll");
+    }
 }

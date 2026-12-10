@@ -129,6 +129,7 @@ pub fn build() -> Kernel<App> {
     b.with_feature(&crate::mcp::McpFeature);
     b.with_feature(&crate::mentions::MentionsFeature);
     b.with_feature(&crate::narrow::NarrowFeature);
+    b.with_feature(&crate::view::tab_preview::TabPreviewFeature);
     #[cfg(not(target_arch = "wasm32"))]
     b.with_feature(&crate::notifications::NotificationsFeature);
     #[cfg(not(target_arch = "wasm32"))]
@@ -180,13 +181,6 @@ pub fn build() -> Kernel<App> {
             })
             .above("overlay.diagram")
             .with_key(session_view::tools::details_key),
-    );
-    b.register_overlay(
-        OverlayRegistration::<App>::new("overlay.tab_preview")
-            .with_render(crate::overlays::layer::CHROME_POPUP, |s, cx| {
-                let p = &crate::palette::pal(s.dark(cx));
-                crate::view::tab_preview::view(s, p).into_iter().collect()
-            }),
     );
     b.register_overlay(
         OverlayRegistration::<App>::new("overlay.popup")
@@ -620,11 +614,7 @@ fn register_core_systems(b: &mut KernelBuilder<App>) {
     })
     .after("narrow.poll")
     .per_server(crate::inbox_model::poll_branches);
-    // Known: reads `narrow()` and `tab_layout()` settled by `layout_state.poll` -> `narrow.poll`.
-    b.schedule(stage::REACT_SHELL, "tab_preview.poll", |s, now, tx| {
-        crate::view::tab_preview::poll(s, now, tx)
-    })
-    .after("narrow.poll");
+
     b.schedule(stage::REACT_SHELL, "hover_prefetch.poll", crate::session::pages::poll_hover_prefetch);
     b.schedule(stage::REACT_SHELL, "home_hover.poll", crate::view::home::list::poll_home_hover);
     b.schedule(stage::REACT_SHELL, "tab_hints.poll", |s, now, tx| {

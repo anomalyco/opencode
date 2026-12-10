@@ -384,6 +384,7 @@ fn run_quiet_cleanups(s: &mut App) {
     if !crate::office::is_open() {
         let _ = crate::office::on_rest();
     }
+    crate::view::tab_preview::trim_idle(s);
     crate::plugin_host::services::store::rest_parsed_caches();
     let _ = crate::plugin_host::runtime::precompile::evict_unused_ready(s, false);
     let _ = crate::plugin_host::PluginHostFeature::trim_images_maintenance(s);

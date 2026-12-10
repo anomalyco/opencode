@@ -265,6 +265,7 @@ const GROUPS: &[Group] = &[
     crate::icons::GROUP,
     crate::view::sidebar::PEEK_KNOBS,
     crate::view::sidebar::tab_groups::look::SIDE_TABS,
+    crate::view::tab_preview::TAB_PREVIEW_KNOBS,
     crate::panels::PANELS_KNOB_GROUP,
 ];
 
@@ -296,6 +297,7 @@ fn persists_knob(group: &Group, knob: &Knob) -> bool {
     group.name != "Global"
         && knob.name != crate::terminal::TERM_FONT.name
         && knob.name != crate::panels::LAUNCHER_POSE_SCROLL.name
+        && knob.name != crate::view::tab_preview::TAB_PREVIEW_SURFACE.name
         && find_mirror(knob.name).is_none()
 }
 

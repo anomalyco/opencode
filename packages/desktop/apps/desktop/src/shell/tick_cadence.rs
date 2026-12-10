@@ -260,7 +260,8 @@ pub(crate) fn capture_quiet_stamp(s: &App, tx: &Tx) -> QuietStamp {
             Tracked::version(&s.inboxes),
             Tracked::version(&s.pending),
             Tracked::version(&s.requests),
-            Tracked::version(&s.gestures.tab_preview),
+            Tracked::version(&s.gestures.tab_preview)
+                ^ crate::view::tab_preview::wake_epoch(s).rotate_left(19),
         ],
         slots: [
             slot_ver(sl, &crate::switcher::SWITCHER),

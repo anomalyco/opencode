@@ -189,6 +189,7 @@ pub fn app(s: &App, cx: &mut Cx<App>) -> El {
             let changed = crate::panels::sync_main_focus(s);
             s.inbox_focus.note_pointer();
             *crate::shell::navigation::state(s).deferred_focus.borrow_mut() = crate::shell::navigation::DeferredFocus::Idle;
+            s.preview_pointer_pressed(tx);
             if !changed { tx.live_only(); }
         })
         .on_key_up(|s: &mut App, ev, tx| crate::dictation::key_up(s, ev, tx))

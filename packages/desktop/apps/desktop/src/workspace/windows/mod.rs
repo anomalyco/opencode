@@ -588,6 +588,9 @@ impl App {
         // `on_visibility(true)` with no later event; keep raw `p` for `Placement::step` and
         // flush-on-minimize, and gate visibility sync on `!tx.window_visible()`.
         let effective_minimized = p.minimized && !tx.window_visible();
+        if effective_minimized {
+            crate::view::tab_preview::on_visibility(self, false, tx);
+        }
         let (frame, vis_changed) = self.apply_placement(p, effective_minimized);
         if vis_changed && let Some(w) = &self.plugins.waker {
             w();
