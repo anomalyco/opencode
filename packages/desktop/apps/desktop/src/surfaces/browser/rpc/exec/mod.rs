@@ -31,8 +31,12 @@ use self::files::UploadState;
 use self::input::InputState;
 use self::nav::WaitLoadState;
 use self::profile::ProfileState;
-use self::read::{EvalState, InspectState, VerifyFramesState, WaitState};
-use self::snapshot::{FramesState, SnapshotState};
+use self::read::{EvalState, FrameCmdState, WaitState};
+use self::snapshot::{
+    FramesState, ResolvedRef, SnapshotState, cancel_cdp_pending, cmd_tab_id, op_fail,
+    require_str_arg, resolve_agent_tab, resolve_cmd_ref, resolve_guarded_tab,
+    resolve_guarded_wire_tab, resolve_ref_str, resolve_tab_and_guard, resolve_tab_id,
+};
 use self::wake::{WakePolicy, WakePoll, WakeState};
 use super::session::SessionAttachment;
 use crate::App;
@@ -43,8 +47,8 @@ const MAX_WAIT_CMD_TIMEOUT: Duration = Duration::from_secs(31);
 /// Explicit non-blocking execution state of one in-flight `experimental.browser` command.
 enum ExecPhase {
     Wake(WakeState),
-    Inspect(InspectState),
-    VerifyFrames(VerifyFramesState),
+    Inspect(FrameCmdState),
+    VerifyFrames(FrameCmdState),
     WaitLoad(WaitLoadState),
     Frames(FramesState),
     Snapshot(SnapshotState),
@@ -62,8 +66,7 @@ impl ExecPhase {
     pub fn target_host_tab(&self) -> u64 {
         match self {
             Self::Wake(s) => s.host_id,
-            Self::Inspect(s) => s.host_id,
-            Self::VerifyFrames(s) => s.host_id,
+            Self::Inspect(s) | Self::VerifyFrames(s) => s.host_id,
             Self::WaitLoad(s) => s.host_id,
             Self::Frames(s) => s.host_id,
             Self::Snapshot(s) => s.host_id,
@@ -106,16 +109,7 @@ impl ExecPhase {
     ) {
         match self {
             Self::Wake(st) => st.cancel_cleanup(att, app, other_waking),
-            Self::Inspect(st) => {
-                for (req_id, _) in st.pending.drain(..) {
-                    app.workspace_panes.browser.host.cancel_cdp(req_id);
-                }
-            }
-            Self::VerifyFrames(st) => {
-                for (req_id, _) in st.pending.drain(..) {
-                    app.workspace_panes.browser.host.cancel_cdp(req_id);
-                }
-            }
+            Self::Inspect(st) | Self::VerifyFrames(st) => cancel_cdp_pending(app, &mut st.pending),
             Self::WaitLoad(st) => {
                 app.workspace_panes.browser.host.stop(st.host_id);
                 if st.close_on_fail {
@@ -128,11 +122,7 @@ impl ExecPhase {
                     }
                 }
             }
-            Self::Frames(st) => {
-                for (req_id, _) in st.pending.drain(..) {
-                    app.workspace_panes.browser.host.cancel_cdp(req_id);
-                }
-            }
+            Self::Frames(st) => cancel_cdp_pending(app, &mut st.pending),
             Self::Snapshot(st) => st.cancel_cleanup(app),
             Self::Eval(st) => st.cancel_cleanup(app),
             Self::Wait(st) => st.cancel_cleanup(app),
@@ -149,6 +139,15 @@ impl ExecPhase {
 enum StepOutcome {
     Done(Outcome),
     Pending(ExecPhase),
+}
+
+impl StepOutcome {
+    fn from_res(res: Result<Self, Outcome>) -> Self {
+        match res {
+            Ok(step) => step,
+            Err(outcome) => Self::Done(outcome),
+        }
+    }
 }
 
 pub(super) struct ActiveCommand {
@@ -168,12 +167,7 @@ impl ActiveCommand {
         matches!(&self.phase, ExecPhase::Wake(st) if st.host_id == tab_id)
     }
 
-    pub fn cancel_cleanup(
-        &mut self,
-        att: &mut SessionAttachment,
-        app: &mut App,
-        tx: Option<&mut Tx>,
-    ) {
+    pub fn cancel_cleanup(&mut self, att: &mut SessionAttachment, app: &mut App, tx: Option<&mut Tx>) {
         self.phase.cancel_cleanup(att, app, tx, false);
     }
 
@@ -195,19 +189,16 @@ pub(super) fn engine_failure_outcome(app: &App) -> Option<Outcome> {
         return None;
     }
     match app.workspace_panes.browser.host.status() {
-        browser_pane::EngineStatus::Unsupported => Some(Outcome::fail(
-            failure_code::UNSUPPORTED,
-            "Embedded browser engine is unavailable in this build.",
-        )),
+        browser_pane::EngineStatus::Unsupported => {
+            Some(Outcome::fail(failure_code::UNSUPPORTED, "Embedded browser engine is unavailable in this build."))
+        }
         browser_pane::EngineStatus::Failed(why) => match why.fault {
-            browser_pane::Fault::NotPublished => Some(Outcome::fail(
-                failure_code::UNSUPPORTED,
-                "Embedded browser engine is unavailable in this build.",
-            )),
-            browser_pane::Fault::Incompatible { .. } => Some(Outcome::fail(
-                failure_code::UNSUPPORTED,
-                format!("Browser engine unavailable: {}", why.fault),
-            )),
+            browser_pane::Fault::NotPublished => {
+                Some(Outcome::fail(failure_code::UNSUPPORTED, "Embedded browser engine is unavailable in this build."))
+            }
+            browser_pane::Fault::Incompatible { .. } => {
+                Some(Outcome::fail(failure_code::UNSUPPORTED, format!("Browser engine unavailable: {}", why.fault)))
+            }
             _ => Some(Outcome::fail(
                 failure_code::NAVIGATION_FAILED,
                 format!("Browser engine failed to start: {}", why.fault),
@@ -233,21 +224,14 @@ pub(super) fn check_page_guards(app: &App, host_id: u64, action_type: &str) -> R
         return Err(fail);
     }
     let Some(tab) = app.workspace_panes.browser.host.tab(host_id) else {
-        return Err(Outcome::fail(
-            failure_code::OPERATION_FAILED,
-            "Browser tab is unavailable.",
-        ));
+        return Err(op_fail("Browser tab is unavailable."));
     };
     let leaving = matches!(action_type, "navigate" | "back" | "forward" | "stop");
     if !leaving && extension_origin(&tab.url) {
-        return Err(Outcome::fail(
-            failure_code::OPERATION_FAILED,
-            extension_page_refusal(&tab.url),
-        ));
+        return Err(op_fail(extension_page_refusal(&tab.url)));
     }
     if action_type != "dialog" && tab.prompts.dialog.open().is_some() {
-        return Err(Outcome::fail(
-            failure_code::OPERATION_FAILED,
+        return Err(op_fail(
             "[browser.dialog_open] A JavaScript dialog is open in this tab. Inspect or answer it with browser.dialog before continuing.",
         ));
     }
@@ -271,14 +255,9 @@ pub(super) fn verify_authorized_state(
 ) -> Result<(), Outcome> {
     if let Some(want_gen) = expected_gen {
         let Some(wire_id) = cmd.tab_id() else {
-            return Err(Outcome::fail(
-                failure_code::DOCUMENT_CHANGED,
-                "Missing tabID for generation check.",
-            ));
+            return Err(Outcome::fail(failure_code::DOCUMENT_CHANGED, "Missing tabID for generation check."));
         };
-        let host_id = att
-            .resolve_tab(app, wire_id)
-            .map_err(|msg| Outcome::fail(failure_code::OPERATION_FAILED, msg))?;
+        let host_id = att.resolve_tab(app, wire_id).map_err(op_fail)?;
         if att.generation_of(host_id) != want_gen {
             return Err(Outcome::fail(
                 failure_code::DOCUMENT_CHANGED,
@@ -299,6 +278,24 @@ pub(super) fn verify_authorized_state(
         }
     }
     Ok(())
+}
+
+fn record_started_step(
+    att: &mut SessionAttachment,
+    app: &mut App,
+    connection_id: String,
+    request_id: String,
+    is_dialog: bool,
+    now: Instant,
+    step: StepOutcome,
+) {
+    match step {
+        StepOutcome::Done(outcome) => finish_and_reply(att, app, &connection_id, request_id, outcome, now),
+        StepOutcome::Pending(phase) => {
+            let deadline = phase_deadline(&phase, now);
+            att.active_commands.push(ActiveCommand { connection_id, request_id, is_dialog, deadline, phase });
+        }
+    }
 }
 
 /// Starts one fetched `experimental.browser` command for `att`.
@@ -351,56 +348,18 @@ pub(super) fn start_command(
             return;
         }
         let is_dialog = cmd.is_inspect() || cmd.action_type() == Some("tabs.focus");
-        match wake::begin_wake(att, app, hid, cmd, now) {
-            StepOutcome::Done(outcome) => {
-                finish_and_reply(att, app, &connection_id, request_id, outcome, now);
-            }
-            StepOutcome::Pending(phase) => {
-                let deadline = phase_deadline(&phase, now);
-                att.active_commands.push(ActiveCommand {
-                    connection_id,
-                    request_id,
-                    is_dialog,
-                    deadline,
-                    phase,
-                });
-            }
-        }
+        let step = wake::begin_wake(att, app, hid, cmd, now);
+        record_started_step(att, app, connection_id, request_id, is_dialog, now, step);
         return;
     }
     if cmd.is_inspect() {
-        match read::start_inspect(att, app, cmd) {
-            StepOutcome::Done(outcome) => {
-                finish_and_reply(att, app, &connection_id, request_id, outcome, now);
-            }
-            StepOutcome::Pending(phase) => {
-                att.active_commands.push(ActiveCommand {
-                    connection_id,
-                    request_id,
-                    is_dialog: true,
-                    deadline: now + DEFAULT_CMD_TIMEOUT,
-                    phase,
-                });
-            }
-        }
+        let step = read::start_inspect(att, app, cmd);
+        record_started_step(att, app, connection_id, request_id, true, now, step);
         return;
     }
     let is_dialog = cmd.action_type() == Some("dialog");
-    match dispatch_command_after_wake(att, app, cmd, now, waker, tx) {
-        StepOutcome::Done(outcome) => {
-            finish_and_reply(att, app, &connection_id, request_id, outcome, now);
-        }
-        StepOutcome::Pending(phase) => {
-            let deadline = phase_deadline(&phase, now);
-            att.active_commands.push(ActiveCommand {
-                connection_id,
-                request_id,
-                is_dialog,
-                deadline,
-                phase,
-            });
-        }
-    }
+    let step = dispatch_command_after_wake(att, app, cmd, now, waker, tx);
+    record_started_step(att, app, connection_id, request_id, is_dialog, now, step);
 }
 
 fn dispatch_command_after_wake(
@@ -421,11 +380,7 @@ fn dispatch_command_after_wake(
         {
             let pending = read::queue_live_frame_refresh(att, app, host_id);
             if !pending.is_empty() {
-                return StepOutcome::Pending(ExecPhase::VerifyFrames(VerifyFramesState {
-                    host_id,
-                    pending,
-                    cmd,
-                }));
+                return StepOutcome::Pending(ExecPhase::VerifyFrames(FrameCmdState { host_id, pending, cmd }));
             }
         }
     }
@@ -474,6 +429,23 @@ fn dispatch_verified_command(
         })
 }
 
+fn advance_active_phase(
+    cmd: &mut ActiveCommand,
+    changed: &mut bool,
+    now: Instant,
+    step: StepOutcome,
+) -> Option<Outcome> {
+    match step {
+        StepOutcome::Done(outcome) => Some(outcome),
+        StepOutcome::Pending(next_phase) => {
+            cmd.deadline = phase_deadline(&next_phase, now);
+            cmd.phase = next_phase;
+            *changed = true;
+            None
+        }
+    }
+}
+
 /// Advances all in-flight non-blocking commands for `att`. Returns `(changed, earliest_wake)`.
 pub(super) fn poll_commands(
     att: &mut SessionAttachment,
@@ -491,12 +463,7 @@ pub(super) fn poll_commands(
 
     while let Some(mut cmd) = iter.next() {
         let host_id = cmd.phase.target_host_tab();
-        let other_waking = || {
-            still_running
-                .iter()
-                .chain(iter.as_slice())
-                .any(|c| c.is_waking_tab(host_id))
-        };
+        let other_waking = || still_running.iter().chain(iter.as_slice()).any(|c| c.is_waking_tab(host_id));
         if !att.attach.is_request_in_flight(&cmd.connection_id, &cmd.request_id) {
             cmd.cancel_cleanup_with(att, app, Some(tx), other_waking());
             changed = true;
@@ -509,14 +476,12 @@ pub(super) fn poll_commands(
                     browser_pane::prompts::agent_passkey_refusal_message((!site.is_empty()).then_some(site.as_str())),
                 ))
             } else if app.workspace_panes.browser.host.take_agent_file_chooser_blocked(host_id) {
-                Some(Outcome::fail(
-                    failure_code::OPERATION_FAILED,
+                Some(op_fail(
                     "Agent actions cannot open a native file picker. Use browser.files.upload({ tabID, ref, paths }) for a file input.",
                 ))
             } else if let Some(tab) = app.workspace_panes.browser.host.tab(host_id) {
                 if tab.prompts.dialog.open().is_some() {
-                    Some(Outcome::fail(
-                        failure_code::OPERATION_FAILED,
+                    Some(op_fail(
                         "[browser.dialog_interrupted] A JavaScript dialog opened while the action was running. Answer or dismiss it with browser.dialog before continuing.",
                     ))
                 } else {
@@ -528,10 +493,7 @@ pub(super) fn poll_commands(
                     })
                 }
             } else {
-                Some(Outcome::fail(
-                    failure_code::OPERATION_FAILED,
-                    "Browser tab closed while the action was running.",
-                ))
+                Some(op_fail("Browser tab closed while the action was running."))
             }
         } else {
             None
@@ -547,10 +509,7 @@ pub(super) fn poll_commands(
             Some(fail)
         } else if now >= cmd.deadline && !matches!(cmd.phase, ExecPhase::Wake(_) | ExecPhase::Wait(_) | ExecPhase::WaitLoad(_)) {
             cmd.cancel_cleanup_with(att, app, Some(tx), other_waking());
-            Some(Outcome::fail(
-                failure_code::OPERATION_FAILED,
-                "Browser command timed out locally.",
-            ))
+            Some(op_fail("Browser command timed out locally."))
         } else {
             match &mut cmd.phase {
                 ExecPhase::Wake(st) => match wake::step_wake(att, app, st, now) {
@@ -558,28 +517,19 @@ pub(super) fn poll_commands(
                     WakePoll::Failed(outcome) => Some(outcome),
                     WakePoll::Ready => {
                         let wake_cmd = st.cmd.clone();
-                        let inspect = st.inspect;
-                        let step = if inspect {
+                        let step = if st.inspect {
                             read::start_inspect(att, app, wake_cmd)
                         } else {
                             dispatch_command_after_wake(att, app, wake_cmd, now, waker.clone(), tx)
                         };
-                        match step {
-                            StepOutcome::Done(outcome) => Some(outcome),
-                            StepOutcome::Pending(next_phase) => {
-                                cmd.deadline = phase_deadline(&next_phase, now);
-                                cmd.phase = next_phase;
-                                changed = true;
-                                None
-                            }
-                        }
+                        advance_active_phase(&mut cmd, &mut changed, now, step)
                     }
                 },
                 ExecPhase::Inspect(st) => read::step_inspect(att, app, st),
                 ExecPhase::VerifyFrames(st) => {
                     match read::step_live_frame_refresh(att, app, st.host_id, &mut st.pending, None) {
                         Ok(false) => None,
-                        Err(msg) => Some(Outcome::fail(failure_code::OPERATION_FAILED, msg)),
+                        Err(msg) => Some(op_fail(msg)),
                         Ok(true) => {
                             let verified_cmd = st.cmd.clone();
                             if let Err(o) = verify_authorized_state(
@@ -591,22 +541,8 @@ pub(super) fn poll_commands(
                             ) {
                                 Some(o)
                             } else {
-                                match dispatch_verified_command(
-                                    att,
-                                    app,
-                                    &verified_cmd,
-                                    now,
-                                    waker.clone(),
-                                    tx,
-                                ) {
-                                    StepOutcome::Done(outcome) => Some(outcome),
-                                    StepOutcome::Pending(next_phase) => {
-                                        cmd.deadline = phase_deadline(&next_phase, now);
-                                        cmd.phase = next_phase;
-                                        changed = true;
-                                        None
-                                    }
-                                }
+                                let step = dispatch_verified_command(att, app, &verified_cmd, now, waker.clone(), tx);
+                                advance_active_phase(&mut cmd, &mut changed, now, step)
                             }
                         }
                     }
@@ -629,14 +565,8 @@ pub(super) fn poll_commands(
             finish_and_reply(att, app, &cmd.connection_id, cmd.request_id, outcome, now);
             changed = true;
         } else {
-            let wake = cmd
-                .phase
-                .next_wake()
-                .map_or(cmd.deadline, |w| w.min(cmd.deadline));
-            earliest = Some(match earliest {
-                Some(cur) => cur.min(wake),
-                None => wake,
-            });
+            let wake = cmd.phase.next_wake().map_or(cmd.deadline, |w| w.min(cmd.deadline));
+            earliest = Some(earliest.map_or(wake, |cur| cur.min(wake)));
             still_running.push(cmd);
         }
     }
@@ -746,16 +676,11 @@ pub(super) fn send_rpc_cdp_in_frame(
     session_id: Option<String>,
     frame_id: Option<String>,
 ) -> Result<u64, String> {
-    if session_id.is_some() || app.workspace_panes.browser.host.engine_agent_tools() {
-        app.workspace_panes
-            .browser
-            .host
-            .send_typed_cdp_in_frame(host_id, method, params, session_id, frame_id)
+    let host = &mut app.workspace_panes.browser.host;
+    if session_id.is_some() || host.engine_agent_tools() {
+        host.send_typed_cdp_in_frame(host_id, method, params, session_id, frame_id)
     } else {
-        app.workspace_panes
-            .browser
-            .host
-            .send_cdp(host_id, method, params, None)
+        host.send_cdp(host_id, method, params, None)
     }
 }
 

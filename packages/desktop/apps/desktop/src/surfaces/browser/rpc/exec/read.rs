@@ -11,20 +11,18 @@ use serde_json::{Value, json};
 use super::super::frames::EvalTargetError;
 use super::super::session::SessionAttachment;
 use super::target_url::parse_agent_url;
-use super::{ExecPhase, StepOutcome, cdp_err_msg, check_page_guards, send_rpc_cdp, send_rpc_cdp_in_frame};
+use super::{
+    ExecPhase, StepOutcome, cancel_cdp_pending, cdp_err_msg, cmd_tab_id, op_fail, require_str_arg,
+    resolve_guarded_tab, resolve_ref_str, resolve_tab_and_guard, send_rpc_cdp,
+    send_rpc_cdp_in_frame,
+};
 use crate::App;
 
 const WAIT_POLL_INTERVAL: Duration = Duration::from_millis(50); // official waitFor (cdp.ts:95)
 /// Hard cap on serialized JSON returned by `browser.evaluate` (`chromium.ts:1552`).
 const MAX_EVAL_JSON_CHARS: usize = 512_000;
 
-pub(super) struct InspectState {
-    pub host_id: u64,
-    pub pending: Vec<(u64, Option<String>)>,
-    pub cmd: Command,
-}
-
-pub(super) struct VerifyFramesState {
+pub(super) struct FrameCmdState {
     pub host_id: u64,
     pub pending: Vec<(u64, Option<String>)>,
     pub cmd: Command,
@@ -107,17 +105,13 @@ pub(super) fn compute_target(
         resources.dedup();
         return Ok(TargetMeta { resources, key: ty.to_owned() });
     };
-    let host_id = att
-        .resolve_tab(app, wire_id)
-        .map_err(|msg| Outcome::fail(failure_code::OPERATION_FAILED, msg))?;
+    let host_id = att.resolve_tab(app, wire_id).map_err(op_fail)?;
     let Some(tab) = app.workspace_panes.browser.host.tab(host_id) else {
-        return Err(Outcome::fail(failure_code::OPERATION_FAILED, "Browser tab unavailable."));
+        return Err(op_fail("Browser tab unavailable."));
     };
     let generation = att.generation_of(host_id);
     let mut target = if ty == "dialog" {
-        let resources = att
-            .source_urls(app, host_id)
-            .map_err(|e| Outcome::fail(failure_code::OPERATION_FAILED, e))?;
+        let resources = att.source_urls(app, host_id).map_err(op_fail)?;
         let key = match tab.prompts.dialog.open() {
             Some(open) => format!("dialog:{generation}:{}", open.id),
             None => format!("dialog:{generation}:none"),
@@ -134,7 +128,7 @@ pub(super) fn compute_target(
             if let Some(c) = att.captures.get(&host_id).and_then(|l| l.iter().find(|c| c.id == *fid)) {
                 resources.extend(c.resources.iter().cloned());
             } else {
-                resources.extend(att.download_resources(app, host_id, fid).map_err(|e| Outcome::fail(failure_code::OPERATION_FAILED, e))?);
+                resources.extend(att.download_resources(app, host_id, fid).map_err(op_fail)?);
             }
         }
         let key = if fids.len() == 1 { format!("file:{}", fids[0]) } else { format!("files:{}:{}", fids[0], fids[1]) };
@@ -158,62 +152,41 @@ pub(super) fn compute_target(
         };
         TargetMeta { resources: vec![norm.clone()], key: format!("navigate:{norm}") }
     } else if ty == "navigate.path" {
-        let path = cmd
-            .action
-            .get("path")
-            .and_then(Value::as_str)
-            .unwrap_or("")
-            .to_owned();
+        let path = cmd.action.get("path").and_then(Value::as_str).unwrap_or("").to_owned();
         TargetMeta { resources: vec![path.clone()], key: format!("navigate.path:{generation}:{path}") }
     } else if let Some(refs) = super::action_refs(cmd).filter(|r| !r.is_empty() && !super::CAPTURES.contains(&ty)) {
         // A ref names its own frame, which wins over any `frameID` the caller passed (official
         // `chromium.ts:2112-2118`): authorise the frames the refs live in, never the caller's.
-        let tab_refs = att.refs.get(&host_id);
         let mut resources = vec![tab.url.clone()];
         for r in &refs {
             // An unknown ref is stale here, as official `target(ref)` throws (`chromium.ts:2112`).
-            if tab_refs.and_then(|t| t.resolve(r)).is_none() {
-                return Err(Outcome::fail(failure_code::STALE_REF, format!("Element ref {r} is stale or absent. Refresh the snapshot first.")));
-            }
-            let Some(fid) = tab_refs.and_then(|t| t.frame_of(r)) else { continue };
-            let url = att.frames.get(&host_id).filter(|f| !f.frame_cap_exceeded).and_then(|f| f.frame_urls.get(&fid).cloned());
-            let Some(url) = url else {
-                return Err(Outcome::fail(
-                    failure_code::OPERATION_FAILED,
-                    "The ref's frame is no longer tracked. Take a fresh snapshot and retry.",
-                ));
-            };
+            let (_, _, Some(fid)) = resolve_ref_str(att, host_id, r)? else { continue };
+            let url = att
+                .frames
+                .get(&host_id)
+                .filter(|f| !f.frame_cap_exceeded)
+                .and_then(|f| f.frame_urls.get(&fid).cloned())
+                .ok_or_else(|| op_fail("The ref's frame is no longer tracked. Take a fresh snapshot and retry."))?;
             resources.push(url);
         }
         TargetMeta { resources, key: format!("refs:{generation}:{}", refs.join(",")) }
     } else if let Some(fid) = cmd.action.get("frameID").and_then(Value::as_str) {
-        let Some(frames) = att.frames.get(&host_id) else {
-            return Err(Outcome::fail(
-                failure_code::OPERATION_FAILED,
-                "Frame state unavailable for this tab. Call browser.frames({tabID}) and retry.",
-            ));
-        };
+        let frames = att.frames.get(&host_id).ok_or_else(|| {
+            op_fail("Frame state unavailable for this tab. Call browser.frames({tabID}) and retry.")
+        })?;
         if frames.frame_cap_exceeded {
-            return Err(Outcome::fail(
-                failure_code::OPERATION_FAILED,
-                "Tab exceeded tracked frame cap; cannot verify frame authorization safely.",
-            ));
+            return Err(op_fail("Tab exceeded tracked frame cap; cannot verify frame authorization safely."));
         }
-        let Some(frame_url) = frames.frame_urls.get(fid).cloned() else {
-            return Err(Outcome::fail(
-                failure_code::OPERATION_FAILED,
-                "Frame ID was not found in tracked frames. Call browser.frames({tabID}) and retry.",
-            ));
-        };
+        let frame_url = frames.frame_urls.get(fid).cloned().ok_or_else(|| {
+            op_fail("Frame ID was not found in tracked frames. Call browser.frames({tabID}) and retry.")
+        })?;
         let mut resources = vec![frame_url];
         if !tab.url.is_empty() {
             resources.push(tab.url.clone());
         }
         TargetMeta { resources, key: format!("frame:{generation}:{fid}") }
     } else {
-        let resources = att
-            .source_urls(app, host_id)
-            .map_err(|e| Outcome::fail(failure_code::OPERATION_FAILED, e))?;
+        let resources = att.source_urls(app, host_id).map_err(op_fail)?;
         TargetMeta { resources, key: format!("tab:{generation}") }
     };
     target.resources.sort();
@@ -317,12 +290,17 @@ pub(super) fn step_live_frame_refresh(
     }
     *pending = remaining;
     if let Some(msg) = fatal_err {
-        for (req_id, _) in pending.drain(..) {
-            app.workspace_panes.browser.host.cancel_cdp(req_id);
-        }
+        cancel_cdp_pending(app, pending);
         return Err(msg);
     }
     Ok(pending.is_empty())
+}
+
+fn target_outcome(att: &SessionAttachment, app: &App, cmd: &Command) -> Outcome {
+    match compute_target(att, app, cmd) {
+        Ok(target) => Outcome::ok(serde_json::to_value(target).unwrap_or(Value::Null), Vec::new()),
+        Err(err) => err,
+    }
 }
 
 /// Starts `inspect: true`: refreshes live `Page.getFrameTree` on BOTH the top-level target AND
@@ -339,28 +317,21 @@ pub(super) fn start_inspect(att: &mut SessionAttachment, app: &mut App, cmd: Com
     {
         let pending = queue_live_frame_refresh(att, app, host_id);
         if !pending.is_empty() {
-            return StepOutcome::Pending(ExecPhase::Inspect(InspectState { host_id, pending, cmd }));
+            return StepOutcome::Pending(ExecPhase::Inspect(FrameCmdState { host_id, pending, cmd }));
         }
     }
-    match compute_target(att, app, &cmd) {
-        Ok(target) => StepOutcome::Done(Outcome::ok(serde_json::to_value(target).unwrap_or(Value::Null), Vec::new())),
-        Err(err) => StepOutcome::Done(err),
-    }
+    StepOutcome::Done(target_outcome(att, app, &cmd))
 }
 
 pub(super) fn step_inspect(
     att: &mut SessionAttachment,
     app: &mut App,
-    st: &mut InspectState,
+    st: &mut FrameCmdState,
 ) -> Option<Outcome> {
     match step_live_frame_refresh(att, app, st.host_id, &mut st.pending, None) {
-        Ok(false) => return None,
-        Ok(true) => {}
-        Err(msg) => return Some(Outcome::fail(failure_code::OPERATION_FAILED, msg)),
-    }
-    match compute_target(att, app, &st.cmd) {
-        Ok(target) => Some(Outcome::ok(serde_json::to_value(target).unwrap_or(Value::Null), Vec::new())),
-        Err(err) => Some(err),
+        Ok(false) => None,
+        Ok(true) => Some(target_outcome(att, app, &st.cmd)),
+        Err(msg) => Some(op_fail(msg)),
     }
 }
 
@@ -371,16 +342,33 @@ pub(super) fn try_start(
     now: Instant,
 ) -> Option<StepOutcome> {
     match cmd.action_type()? {
-        "evaluate" => Some(start_evaluate(att, app, cmd)),
-        "wait" => Some(start_wait(att, app, cmd, now)),
+        "evaluate" => Some(StepOutcome::from_res(start_evaluate(att, app, cmd))),
+        "wait" => Some(StepOutcome::from_res(start_wait(att, app, cmd, now))),
         _ => None,
     }
 }
 
-fn eval_target_outcome(err: EvalTargetError) -> Outcome {
-    match err {
-        EvalTargetError::DocumentChanged(msg) => Outcome::fail(failure_code::DOCUMENT_CHANGED, msg),
-        EvalTargetError::Failed(msg) => Outcome::fail(failure_code::OPERATION_FAILED, msg),
+fn resolve_frame_eval_target(
+    att: &SessionAttachment,
+    app: &App,
+    host_id: u64,
+    frame_arg: Option<&str>,
+) -> Result<(Option<i64>, Option<String>), Outcome> {
+    let require_pinned = app.workspace_panes.browser.host.engine_agent_tools();
+    match att.frames.get(&host_id).map(|f| f.resolve_eval_target(frame_arg, require_pinned)) {
+        Some(Ok(v)) => Ok(v),
+        Some(Err(EvalTargetError::DocumentChanged(msg))) => {
+            Err(Outcome::fail(failure_code::DOCUMENT_CHANGED, msg))
+        }
+        Some(Err(EvalTargetError::Failed(msg))) => Err(op_fail(msg)),
+        None if require_pinned => Err(Outcome::fail(
+            failure_code::DOCUMENT_CHANGED,
+            "Frame context is not ready yet. Refresh state and retry.",
+        )),
+        None if frame_arg.is_some() => {
+            Err(op_fail("Frame ID was not found in this tab. Call browser.frames({tabID}) first."))
+        }
+        None => Ok((None, None)),
     }
 }
 
@@ -399,9 +387,8 @@ pub(super) fn send_eval_cdp(
         "userGesture": false,
     });
     if app.workspace_panes.browser.host.engine_agent_tools() {
-        let Some(cid) = context_id else {
-            return Err("Refusing unpinned Runtime.evaluate without a verified contextId.".into());
-        };
+        let cid = context_id
+            .ok_or_else(|| "Refusing unpinned Runtime.evaluate without a verified contextId.".to_owned())?;
         params["contextId"] = json!(cid);
         return app
             .workspace_panes
@@ -415,101 +402,51 @@ pub(super) fn send_eval_cdp(
         .send_cdp(host_id, "Runtime.evaluate", params, None)
 }
 
-fn start_evaluate(att: &mut SessionAttachment, app: &mut App, cmd: &Command) -> StepOutcome {
-    let Some(wire_id) = cmd.tab_id() else {
-        return StepOutcome::Done(Outcome::fail(failure_code::OPERATION_FAILED, "Missing tabID."));
-    };
-    let Some(script) = cmd.action.get("script").and_then(Value::as_str) else {
-        return StepOutcome::Done(Outcome::fail(failure_code::OPERATION_FAILED, "Missing script."));
-    };
+fn start_evaluate(att: &mut SessionAttachment, app: &mut App, cmd: &Command) -> Result<StepOutcome, Outcome> {
+    let wire_id = cmd_tab_id(cmd)?;
+    let script = require_str_arg(cmd, "script", "Missing script.")?;
     let ref_arg = cmd.action.get("ref").and_then(Value::as_str);
     let frame_arg = cmd.action.get("frameID").and_then(Value::as_str);
     if ref_arg.is_some() && frame_arg.is_some() {
-        return StepOutcome::Done(Outcome::fail(
-            failure_code::OPERATION_FAILED,
-            "Pass either ref or frameID to browser.evaluate, not both.",
-        ));
+        return Err(op_fail("Pass either ref or frameID to browser.evaluate, not both."));
     }
-    let host_id = match att.resolve_tab(app, wire_id) {
-        Ok(id) => id,
-        Err(msg) => return StepOutcome::Done(Outcome::fail(failure_code::OPERATION_FAILED, msg)),
-    };
-    if let Err(o) = check_page_guards(app, host_id, "evaluate") {
-        return StepOutcome::Done(o);
-    }
+    let host_id = resolve_tab_and_guard(att, app, wire_id, "evaluate")?;
     app.workspace_panes.browser.host.set_agent_driven(host_id, true);
     att.ensure_tab_cdp(app, host_id);
 
-    if let Some(r) = ref_arg {
-        let Some((bid, ref_session)) = att.refs.get(&host_id).and_then(|t| t.resolve(r)) else {
-            return StepOutcome::Done(Outcome::fail(
-                failure_code::STALE_REF,
-                format!("Element ref {r} is stale or absent. Refresh the snapshot first."),
-            ));
-        };
-        let ref_frame = att.refs.get(&host_id).and_then(|t| t.frame_of(r));
-        match send_rpc_cdp_in_frame(
+    let (cdp_session, stage) = if let Some(r) = ref_arg {
+        let (bid, ref_session, ref_frame) = resolve_ref_str(att, host_id, r)?;
+        let cdp_req = send_rpc_cdp_in_frame(
             app,
             host_id,
             "DOM.resolveNode",
             json!({ "backendNodeId": bid }),
             ref_session.clone(),
             ref_frame,
-        ) {
-            Ok(cdp_req) => StepOutcome::Pending(ExecPhase::Eval(EvalState {
-                host_id,
-                script: script.to_owned(),
-                cdp_session: ref_session,
-                stage: EvalStage::ResolveRef { cdp_req },
-            })),
-            Err(e) => StepOutcome::Done(Outcome::fail(failure_code::OPERATION_FAILED, e)),
-        }
+        )
+        .map_err(op_fail)?;
+        (ref_session, EvalStage::ResolveRef { cdp_req })
     } else {
-        let require_pinned = app.workspace_panes.browser.host.engine_agent_tools();
-        let (context_id, cdp_session) = match att
-            .frames
-            .get(&host_id)
-            .map(|f| f.resolve_eval_target(frame_arg, require_pinned))
-        {
-            Some(Ok(v)) => v,
-            Some(Err(err)) => return StepOutcome::Done(eval_target_outcome(err)),
-            None if require_pinned => {
-                return StepOutcome::Done(Outcome::fail(
-                    failure_code::DOCUMENT_CHANGED,
-                    "Frame context is not ready yet. Refresh state and retry.",
-                ));
-            }
-            None if frame_arg.is_some() => {
-                return StepOutcome::Done(Outcome::fail(
-                    failure_code::OPERATION_FAILED,
-                    "Frame ID was not found in this tab. Call browser.frames({tabID}) first.",
-                ));
-            }
-            None => (None, None),
-        };
-        match send_eval_cdp(app, host_id, script, true, context_id, cdp_session.clone()) {
-            Ok(cdp_req) => StepOutcome::Pending(ExecPhase::Eval(EvalState {
-                host_id,
-                script: script.to_owned(),
-                cdp_session,
-                stage: EvalStage::Direct { cdp_req },
-            })),
-            Err(e) => StepOutcome::Done(Outcome::fail(failure_code::OPERATION_FAILED, e)),
-        }
-    }
+        let (context_id, cdp_session) = resolve_frame_eval_target(att, app, host_id, frame_arg)?;
+        let cdp_req = send_eval_cdp(app, host_id, script, true, context_id, cdp_session.clone())
+            .map_err(op_fail)?;
+        (cdp_session, EvalStage::Direct { cdp_req })
+    };
+    Ok(StepOutcome::Pending(ExecPhase::Eval(EvalState {
+        host_id,
+        script: script.to_owned(),
+        cdp_session,
+        stage,
+    })))
 }
 
-fn start_wait(att: &mut SessionAttachment, app: &mut App, cmd: &Command, now: Instant) -> StepOutcome {
-    let Some(wire_id) = cmd.tab_id() else {
-        return StepOutcome::Done(Outcome::fail(failure_code::OPERATION_FAILED, "Missing tabID."));
-    };
-    let host_id = match att.resolve_tab(app, wire_id) {
-        Ok(id) => id,
-        Err(msg) => return StepOutcome::Done(Outcome::fail(failure_code::OPERATION_FAILED, msg)),
-    };
-    if let Err(o) = check_page_guards(app, host_id, "wait") {
-        return StepOutcome::Done(o);
-    }
+fn start_wait(
+    att: &mut SessionAttachment,
+    app: &mut App,
+    cmd: &Command,
+    now: Instant,
+) -> Result<StepOutcome, Outcome> {
+    let (_, host_id) = resolve_guarded_tab(att, app, cmd, "wait")?;
     let condition = cmd
         .action
         .get("condition")
@@ -517,10 +454,7 @@ fn start_wait(att: &mut SessionAttachment, app: &mut App, cmd: &Command, now: In
         .unwrap_or("load")
         .to_owned();
     if !matches!(condition.as_str(), "load" | "delay" | "url" | "text" | "textGone") {
-        return StepOutcome::Done(Outcome::fail(
-            failure_code::OPERATION_FAILED,
-            format!("Unsupported wait condition '{condition}'."),
-        ));
+        return Err(op_fail(format!("Unsupported wait condition '{condition}'.")));
     }
     let timeout_ms = cmd
         .action
@@ -534,46 +468,19 @@ fn start_wait(att: &mut SessionAttachment, app: &mut App, cmd: &Command, now: In
     if matches!(condition.as_str(), "text" | "textGone")
         && text.as_deref().is_none_or(str::is_empty)
     {
-        return StepOutcome::Done(Outcome::fail(
-            failure_code::OPERATION_FAILED,
-            "browser.wait requires non-empty text for condition 'text' or 'textGone'.",
-        ));
+        return Err(op_fail("browser.wait requires non-empty text for condition 'text' or 'textGone'."));
     }
     if condition == "url" && url_pattern.is_none() {
-        return StepOutcome::Done(Outcome::fail(
-            failure_code::OPERATION_FAILED,
-            "A URL wait requires a url pattern.",
-        ));
+        return Err(op_fail("A URL wait requires a url pattern."));
     }
     let (context_id, cdp_session) = if matches!(condition.as_str(), "text" | "textGone") {
-        let require_pinned = app.workspace_panes.browser.host.engine_agent_tools();
-        match att
-            .frames
-            .get(&host_id)
-            .map(|f| f.resolve_eval_target(frame_arg, require_pinned))
-        {
-            Some(Ok(v)) => v,
-            Some(Err(err)) => return StepOutcome::Done(eval_target_outcome(err)),
-            None if require_pinned => {
-                return StepOutcome::Done(Outcome::fail(
-                    failure_code::DOCUMENT_CHANGED,
-                    "Frame context is not ready yet. Refresh state and retry.",
-                ));
-            }
-            None if frame_arg.is_some() => {
-                return StepOutcome::Done(Outcome::fail(
-                    failure_code::OPERATION_FAILED,
-                    "Frame ID was not found in this tab. Call browser.frames({tabID}) first.",
-                ));
-            }
-            None => (None, None),
-        }
+        resolve_frame_eval_target(att, app, host_id, frame_arg)?
     } else {
         (None, None)
     };
     app.workspace_panes.browser.host.set_agent_driven(host_id, true);
     att.ensure_tab_cdp(app, host_id);
-    StepOutcome::Pending(ExecPhase::Wait(WaitState {
+    Ok(StepOutcome::Pending(ExecPhase::Wait(WaitState {
         host_id,
         condition,
         text,
@@ -583,7 +490,7 @@ fn start_wait(att: &mut SessionAttachment, app: &mut App, cmd: &Command, now: In
         deadline: now + Duration::from_millis(timeout_ms),
         next_poll: now,
         cdp_req: None,
-    }))
+    })))
 }
 
 pub(super) fn step_eval(att: &SessionAttachment, app: &mut App, st: &mut EvalState) -> Option<Outcome> {
@@ -594,14 +501,11 @@ pub(super) fn step_eval(att: &SessionAttachment, app: &mut App, st: &mut EvalSta
         }
         EvalStage::ResolveRef { cdp_req } => {
             let resp = app.workspace_panes.browser.host.take_cdp_response(*cdp_req)?;
-            let val = match resp {
-                Ok(v) => v,
-                Err(_) => {
-                    return Some(Outcome::fail(
-                        failure_code::STALE_REF,
-                        "Element ref no longer exists. Refresh the snapshot first.",
-                    ));
-                }
+            let Ok(val) = resp else {
+                return Some(Outcome::fail(
+                    failure_code::STALE_REF,
+                    "Element ref no longer exists. Refresh the snapshot first.",
+                ));
             };
             let Some(oid) = val.get("object").and_then(|o| o.get("objectId")).and_then(Value::as_str) else {
                 return Some(Outcome::fail(
@@ -631,7 +535,7 @@ pub(super) fn step_eval(att: &SessionAttachment, app: &mut App, st: &mut EvalSta
                     st.stage = EvalStage::CallOnRef { object_id: oid.to_owned(), cdp_req: req };
                     None
                 }
-                Err(e) => Some(Outcome::fail(failure_code::OPERATION_FAILED, e)),
+                Err(e) => Some(op_fail(e)),
             }
         }
         EvalStage::CallOnRef { object_id, cdp_req } => {
@@ -657,7 +561,7 @@ fn eval_result_to_outcome(
 ) -> Outcome {
     let val = match resp {
         Ok(v) => v,
-        Err(e) => return Outcome::fail(failure_code::OPERATION_FAILED, cdp_err_msg(&e)),
+        Err(e) => return op_fail(cdp_err_msg(&e)),
     };
     if let Some(ex) = val.get("exceptionDetails") {
         let desc = ex
@@ -677,10 +581,10 @@ fn eval_result_to_outcome(
             "Page JavaScript threw an exception. Check the script and {}; inspect the page before repeating code with side effects.",
             if is_ref { "ref" } else { "frameID" }
         );
-        return Outcome::fail(failure_code::OPERATION_FAILED, super::page_exception(desc, &what, false));
+        return op_fail(super::page_exception(desc, &what, false));
     }
     let Some(tab) = att.wire_tab(app, host_id) else {
-        return Outcome::fail(failure_code::OPERATION_FAILED, "Tab unavailable.");
+        return op_fail("Tab unavailable.");
     };
     let result_val = val
         .get("result")
@@ -689,12 +593,9 @@ fn eval_result_to_outcome(
         .unwrap_or(Value::Null);
     let encoded_len = serde_json::to_string(&result_val).map_or(usize::MAX, |s| s.len());
     if encoded_len > MAX_EVAL_JSON_CHARS {
-        return Outcome::fail(
-            failure_code::OPERATION_FAILED,
-            format!(
-                "browser.evaluate result ({encoded_len} chars) exceeds the {MAX_EVAL_JSON_CHARS} character limit. Return a smaller summary or slice."
-            ),
-        );
+        return op_fail(format!(
+            "browser.evaluate result ({encoded_len} chars) exceeds the {MAX_EVAL_JSON_CHARS} character limit. Return a smaller summary or slice."
+        ));
     }
     Outcome::ok(json!({ "tab": tab, "value": result_val }), Vec::new())
 }
@@ -702,7 +603,7 @@ fn eval_result_to_outcome(
 fn wire_tab_or_fail(att: &SessionAttachment, app: &App, host_id: u64) -> Outcome {
     match att.wire_tab(app, host_id) {
         Some(wire) => Outcome::ok(serde_json::to_value(wire).unwrap_or(Value::Null), Vec::new()),
-        None => Outcome::fail(failure_code::OPERATION_FAILED, "Browser tab closed while waiting."),
+        None => op_fail("Browser tab closed while waiting."),
     }
 }
 
@@ -720,42 +621,33 @@ pub(super) fn step_wait(
         .map(|t| (t.url.clone(), t.loading))
     else {
         st.cancel_cleanup(app);
-        return Some(Outcome::fail(failure_code::OPERATION_FAILED, "Browser tab closed while waiting."));
+        return Some(op_fail("Browser tab closed while waiting."));
     };
     if extension_origin(&tab_url) {
         st.cancel_cleanup(app);
-        return Some(Outcome::fail(
-            failure_code::OPERATION_FAILED,
-            extension_page_refusal(&tab_url),
-        ));
+        return Some(op_fail(extension_page_refusal(&tab_url)));
     }
     if st.condition == "delay" {
-        if now >= st.deadline {
-            return Some(wire_tab_or_fail(att, app, st.host_id));
-        }
-        return None;
+        return (now >= st.deadline).then(|| wire_tab_or_fail(att, app, st.host_id));
     }
     if st.condition == "load" {
         if !tab_loading {
             return Some(wire_tab_or_fail(att, app, st.host_id));
         }
-        if now >= st.deadline {
-            return Some(Outcome::fail(failure_code::CONDITION_UNMET, "Page was still loading."));
-        }
-        return None;
+        return (now >= st.deadline)
+            .then(|| Outcome::fail(failure_code::CONDITION_UNMET, "Page was still loading."));
     }
     if st.condition == "url" {
         let pat = st.url_pattern.as_deref().unwrap_or("");
         if matches_url(&tab_url, pat) {
             return Some(wire_tab_or_fail(att, app, st.host_id));
         }
-        if now >= st.deadline {
-            return Some(Outcome::fail(
+        return (now >= st.deadline).then(|| {
+            Outcome::fail(
                 failure_code::CONDITION_UNMET,
                 format!("URL did not match '{pat}' (current: {tab_url})."),
-            ));
-        }
-        return None;
+            )
+        });
     }
     if now >= st.deadline {
         st.cancel_cleanup(app);
@@ -764,19 +656,16 @@ pub(super) fn step_wait(
             format!("Wait condition '{}' did not hold before timeout.", st.condition),
         ));
     }
+    let next_poll = (now + WAIT_POLL_INTERVAL).min(st.deadline);
     if let Some(req) = st.cdp_req {
         let Some(resp) = app.workspace_panes.browser.host.take_cdp_response(req) else {
-            st.next_poll = (now + WAIT_POLL_INTERVAL).min(st.deadline);
+            st.next_poll = next_poll;
             return None;
         };
         st.cdp_req = None;
-        st.next_poll = (now + WAIT_POLL_INTERVAL).min(st.deadline);
+        st.next_poll = next_poll;
         if let Ok(v) = resp {
-            let present = v
-                .get("result")
-                .and_then(|r| r.get("value"))
-                .and_then(Value::as_bool)
-                .unwrap_or(false);
+            let present = v.get("result").and_then(|r| r.get("value")).and_then(Value::as_bool).unwrap_or(false);
             let met = if st.condition == "text" { present } else { !present };
             if met {
                 return Some(wire_tab_or_fail(att, app, st.host_id));
@@ -786,15 +675,10 @@ pub(super) fn step_wait(
     if now >= st.next_poll {
         let needle = serde_json::to_string(st.text.as_deref().unwrap_or("")).unwrap_or_else(|_| "\"\"".into());
         let expr = format!("document.body?.innerText.includes({needle}) ?? false");
-        match send_eval_cdp(app, st.host_id, &expr, false, st.context_id, st.cdp_session.clone()) {
-            Ok(req) => {
-                st.cdp_req = Some(req);
-                st.next_poll = (now + WAIT_POLL_INTERVAL).min(st.deadline);
-            }
-            Err(_) => {
-                st.next_poll = (now + WAIT_POLL_INTERVAL).min(st.deadline);
-            }
+        if let Ok(req) = send_eval_cdp(app, st.host_id, &expr, false, st.context_id, st.cdp_session.clone()) {
+            st.cdp_req = Some(req);
         }
+        st.next_poll = next_poll;
     }
     None
 }

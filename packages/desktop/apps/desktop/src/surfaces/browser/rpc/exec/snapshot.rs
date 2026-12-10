@@ -1,5 +1,6 @@
 //! Frames, deep accessibility snapshot (with OOPIF `sessionId` propagation + post-capture
-//! generation/target re-check), find, and bounded sensitive-field redaction executors.
+//! generation/target re-check), find, bounded sensitive-field redaction executors, and shared
+//! guarded-tab/ref/CDP-cancel combinators across `rpc/exec/*`.
 
 use std::collections::HashMap;
 
@@ -8,7 +9,7 @@ use browser_pane::tools::frames::parse_frame_tree;
 use browser_pane::tools::snapshot::{
     DEFAULT_MAX_CHARS, PreparedSnapshot, SnapshotOptions, prepare_snapshot,
 };
-use opencode_kit::browser_rpc::{Command, Outcome, TargetMeta, failure_code};
+use opencode_kit::browser_rpc::{Command, Outcome, Tab, TargetMeta, failure_code};
 use serde_json::{Value, json};
 
 use super::super::session::SessionAttachment;
@@ -17,6 +18,116 @@ use super::{ExecPhase, StepOutcome, cdp_err_msg, check_page_guards, send_rpc_cdp
 use crate::App;
 
 const MAX_SNAPSHOT_PROBES: usize = 200;
+
+/// Resolved `(backendDOMNodeId, oopif_cdp_session, frame_id)` tuple for an element ref.
+pub(super) type ResolvedRef = (i64, Option<String>, Option<String>);
+
+pub(super) fn op_fail(msg: impl Into<String>) -> Outcome {
+    Outcome::fail(failure_code::OPERATION_FAILED, msg)
+}
+
+pub(super) fn cancel_cdp_pending(app: &mut App, pending: &mut Vec<(u64, Option<String>)>) {
+    for (req_id, _) in pending.drain(..) {
+        app.workspace_panes.browser.host.cancel_cdp(req_id);
+    }
+}
+
+pub(super) fn cmd_tab_id(cmd: &Command) -> Result<&str, Outcome> {
+    cmd.tab_id().ok_or_else(|| op_fail("Missing tabID."))
+}
+
+pub(super) fn require_str_arg<'a>(cmd: &'a Command, field: &str, missing: &str) -> Result<&'a str, Outcome> {
+    cmd.action.get(field).and_then(Value::as_str).ok_or_else(|| op_fail(missing))
+}
+
+pub(super) fn resolve_tab_id<'a>(
+    att: &SessionAttachment,
+    app: &App,
+    cmd: &'a Command,
+) -> Result<(&'a str, u64), Outcome> {
+    let wire_id = cmd_tab_id(cmd)?;
+    let host_id = att.resolve_tab(app, wire_id).map_err(op_fail)?;
+    Ok((wire_id, host_id))
+}
+
+pub(super) fn resolve_tab_and_guard(
+    att: &SessionAttachment,
+    app: &App,
+    wire_id: &str,
+    action: &str,
+) -> Result<u64, Outcome> {
+    let host_id = att.resolve_tab(app, wire_id).map_err(op_fail)?;
+    check_page_guards(app, host_id, action)?;
+    Ok(host_id)
+}
+
+pub(super) fn resolve_guarded_tab<'a>(
+    att: &SessionAttachment,
+    app: &App,
+    cmd: &'a Command,
+    action: &str,
+) -> Result<(&'a str, u64), Outcome> {
+    let wire_id = cmd_tab_id(cmd)?;
+    let host_id = resolve_tab_and_guard(att, app, wire_id, action)?;
+    Ok((wire_id, host_id))
+}
+
+pub(super) fn resolve_guarded_wire_tab(
+    att: &SessionAttachment,
+    app: &App,
+    cmd: &Command,
+    action: &str,
+) -> Result<(u64, Tab), Outcome> {
+    let (_, host_id) = resolve_guarded_tab(att, app, cmd, action)?;
+    let tab = att.wire_tab(app, host_id).ok_or_else(|| op_fail("Tab unavailable."))?;
+    Ok((host_id, tab))
+}
+
+pub(super) fn resolve_agent_tab(
+    att: &SessionAttachment,
+    app: &App,
+    cmd: &Command,
+    action: &str,
+) -> Result<u64, Outcome> {
+    let (_, host_id) = resolve_guarded_tab(att, app, cmd, action)?;
+    if !app.workspace_panes.browser.host.engine_agent_tools() {
+        return Err(Outcome::fail(
+            failure_code::UNSUPPORTED,
+            "Acting on pages requires an updated browser engine.",
+        ));
+    }
+    Ok(host_id)
+}
+
+pub(super) fn resolve_ref_str(
+    att: &SessionAttachment,
+    host_id: u64,
+    raw_ref: &str,
+) -> Result<ResolvedRef, Outcome> {
+    att.refs
+        .get(&host_id)
+        .and_then(|r| r.resolve(raw_ref).map(|(bid, sid)| (bid, sid, r.frame_of(raw_ref))))
+        .ok_or_else(|| {
+            Outcome::fail(
+                failure_code::STALE_REF,
+                format!("Element ref {raw_ref} is stale or absent. Refresh the snapshot first."),
+            )
+        })
+}
+
+pub(super) fn resolve_cmd_ref(
+    att: &SessionAttachment,
+    host_id: u64,
+    cmd: &Command,
+    field: &str,
+) -> Result<ResolvedRef, Outcome> {
+    let raw_ref = cmd
+        .action
+        .get(field)
+        .and_then(Value::as_str)
+        .ok_or_else(|| op_fail(format!("Missing {field}.")))?;
+    resolve_ref_str(att, host_id, raw_ref)
+}
 
 pub(super) struct FramesState {
     pub host_id: u64,
@@ -39,9 +150,7 @@ impl SnapshotState {
     pub fn cancel_cleanup(&mut self, app: &mut App) {
         match &mut self.stage {
             SnapshotStage::CheckFrame { pending, .. } | SnapshotStage::VerifyPost { pending, .. } => {
-                for (req_id, _) in pending.drain(..) {
-                    app.workspace_panes.browser.host.cancel_cdp(req_id);
-                }
+                cancel_cdp_pending(app, pending);
             }
             SnapshotStage::FetchAx { cdp_req } | SnapshotStage::FetchBoxes { cdp_req, .. } => {
                 app.workspace_panes.browser.host.cancel_cdp(*cdp_req);
@@ -103,37 +212,21 @@ pub(super) fn try_start(
     cmd: &Command,
 ) -> Option<StepOutcome> {
     match cmd.action_type()? {
-        "frames" => Some(start_frames(att, app, cmd)),
-        "snapshot" => Some(start_snapshot(att, app, cmd, false)),
-        "find" => Some(start_snapshot(att, app, cmd, true)),
+        "frames" => Some(StepOutcome::from_res(start_frames(att, app, cmd))),
+        "snapshot" => Some(StepOutcome::from_res(start_snapshot(att, app, cmd, false))),
+        "find" => Some(StepOutcome::from_res(start_snapshot(att, app, cmd, true))),
         _ => None,
     }
 }
 
-fn start_frames(att: &mut SessionAttachment, app: &mut App, cmd: &Command) -> StepOutcome {
-    let Some(wire_id) = cmd.tab_id() else {
-        return StepOutcome::Done(Outcome::fail(failure_code::OPERATION_FAILED, "Missing tabID."));
-    };
-    let host_id = match att.resolve_tab(app, wire_id) {
-        Ok(id) => id,
-        Err(msg) => return StepOutcome::Done(Outcome::fail(failure_code::OPERATION_FAILED, msg)),
-    };
-    if let Err(o) = check_page_guards(app, host_id, "frames") {
-        return StepOutcome::Done(o);
-    }
+fn start_frames(att: &mut SessionAttachment, app: &mut App, cmd: &Command) -> Result<StepOutcome, Outcome> {
+    let (_, host_id) = resolve_guarded_tab(att, app, cmd, "frames")?;
     app.workspace_panes.browser.host.set_agent_driven(host_id, true);
     let pending = queue_live_frame_refresh(att, app, host_id);
     if pending.is_empty() {
-        return StepOutcome::Done(Outcome::fail(
-            failure_code::OPERATION_FAILED,
-            "Failed to query live frame tree on this tab.",
-        ));
+        return Err(op_fail("Failed to query live frame tree on this tab."));
     }
-    StepOutcome::Pending(ExecPhase::Frames(FramesState {
-        host_id,
-        pending,
-        top_tree: None,
-    }))
+    Ok(StepOutcome::Pending(ExecPhase::Frames(FramesState { host_id, pending, top_tree: None })))
 }
 
 fn start_snapshot(
@@ -141,27 +234,20 @@ fn start_snapshot(
     app: &mut App,
     cmd: &Command,
     is_find: bool,
-) -> StepOutcome {
-    let Some(wire_id) = cmd.tab_id() else {
-        return StepOutcome::Done(Outcome::fail(failure_code::OPERATION_FAILED, "Missing tabID."));
-    };
-    let host_id = match att.resolve_tab(app, wire_id) {
-        Ok(id) => id,
-        Err(msg) => return StepOutcome::Done(Outcome::fail(failure_code::OPERATION_FAILED, msg)),
-    };
-    if let Err(o) = check_page_guards(app, host_id, if is_find { "find" } else { "snapshot" }) {
-        return StepOutcome::Done(o);
-    }
+) -> Result<StepOutcome, Outcome> {
+    let (_, host_id) = resolve_guarded_tab(att, app, cmd, if is_find { "find" } else { "snapshot" })?;
     let (root, ref_session, ref_frame) = if let Some(r) = cmd.action.get("ref").and_then(Value::as_str) {
-        match att.refs.get(&host_id).and_then(|t| t.resolve(r).map(|(b, s)| (b, s, t.frame_of(r)))) {
-            Some((bid, sid, rf)) => (Some(bid), sid, rf),
-            None => {
-                return StepOutcome::Done(Outcome::fail(
+        let (bid, sid, rf) = att
+            .refs
+            .get(&host_id)
+            .and_then(|t| t.resolve(r).map(|(b, s)| (b, s, t.frame_of(r))))
+            .ok_or_else(|| {
+                Outcome::fail(
                     failure_code::STALE_REF,
                     format!("Element ref {r} is stale or absent. Refresh the snapshot without ref."),
-                ));
-            }
-        }
+                )
+            })?;
+        (Some(bid), sid, rf)
     } else {
         (None, None, None)
     };
@@ -175,11 +261,7 @@ fn start_snapshot(
     let opts = SnapshotOptions {
         root,
         depth: cmd.action.get("depth").and_then(Value::as_u64).map(|v| v as usize),
-        text: if is_find {
-            cmd.action.get("text").and_then(Value::as_str).map(str::to_owned)
-        } else {
-            None
-        },
+        text: is_find.then(|| cmd.action.get("text").and_then(Value::as_str).map(str::to_owned)).flatten(),
         interactive: cmd.action.get("interactive").and_then(Value::as_bool).unwrap_or(false),
         boxes: cmd.action.get("boxes").and_then(Value::as_bool).unwrap_or(false),
         max_lines: cmd.action.get("maxLines").and_then(Value::as_u64).map(|v| v as usize),
@@ -192,55 +274,37 @@ fn start_snapshot(
     app.workspace_panes.browser.host.set_agent_driven(host_id, true);
     let expected_gen = cmd.generation.unwrap_or_else(|| att.generation_of(host_id));
     let expected_target = cmd.target.clone();
-    if frame_id.is_some() {
+    let (cdp_session, stage) = if frame_id.is_some() {
         let pending = queue_live_frame_refresh(att, app, host_id);
         if pending.is_empty() {
-            return StepOutcome::Done(Outcome::fail(
-                failure_code::OPERATION_FAILED,
-                "Failed to query live frame tree on this tab.",
-            ));
+            return Err(op_fail("Failed to query live frame tree on this tab."));
         }
-        StepOutcome::Pending(ExecPhase::Snapshot(SnapshotState {
-            host_id,
-            frame_id,
-            cdp_session: None,
-            expected_gen,
-            expected_target,
-            cmd: cmd.clone(),
-            opts,
-            stage: SnapshotStage::CheckFrame { pending, top_tree: None },
-        }))
+        (None, SnapshotStage::CheckFrame { pending, top_tree: None })
     } else {
-        match send_rpc_cdp(
-            app,
-            host_id,
-            "Accessibility.getFullAXTree",
-            json!({}),
-            ref_session.clone(),
-        ) {
-            Ok(cdp_req) => StepOutcome::Pending(ExecPhase::Snapshot(SnapshotState {
-                host_id,
-                frame_id: None,
-                cdp_session: ref_session,
-                expected_gen,
-                expected_target,
-                cmd: cmd.clone(),
-                opts,
-                stage: SnapshotStage::FetchAx { cdp_req },
-            })),
-            Err(e) => StepOutcome::Done(Outcome::fail(failure_code::OPERATION_FAILED, e)),
-        }
-    }
+        let cdp_req = send_rpc_cdp(app, host_id, "Accessibility.getFullAXTree", json!({}), ref_session.clone())
+            .map_err(op_fail)?;
+        (ref_session, SnapshotStage::FetchAx { cdp_req })
+    };
+    Ok(StepOutcome::Pending(ExecPhase::Snapshot(SnapshotState {
+        host_id,
+        frame_id,
+        cdp_session,
+        expected_gen,
+        expected_target,
+        cmd: cmd.clone(),
+        opts,
+        stage,
+    })))
 }
 
 pub(super) fn step_frames(att: &mut SessionAttachment, app: &mut App, st: &mut FramesState) -> Option<Outcome> {
     match step_live_frame_refresh(att, app, st.host_id, &mut st.pending, Some(&mut st.top_tree)) {
         Ok(false) => return None,
         Ok(true) => {}
-        Err(msg) => return Some(Outcome::fail(failure_code::OPERATION_FAILED, msg)),
+        Err(msg) => return Some(op_fail(msg)),
     }
     let Some(tab) = att.wire_tab(app, st.host_id) else {
-        return Some(Outcome::fail(failure_code::OPERATION_FAILED, "Tab unavailable."));
+        return Some(op_fail("Tab unavailable."));
     };
     let frames = att
         .frames
@@ -257,6 +321,24 @@ pub(super) fn step_frames(att: &mut SessionAttachment, app: &mut App, st: &mut F
     Some(Outcome::ok(json!({ "tab": tab, "frames": frames }), Vec::new()))
 }
 
+fn snapshot_prev_and_picked<'a>(
+    att: &'a SessionAttachment,
+    st: &SnapshotState,
+    empty: &'a HashMap<i64, String>,
+) -> (HashMap<i64, String>, &'a HashMap<i64, String>) {
+    let prev = att
+        .refs
+        .get(&st.host_id)
+        .map(|r| r.previous_for(st.cdp_session.as_deref(), st.frame_id.as_deref()))
+        .unwrap_or_default();
+    let picked = if st.cdp_session.is_none() && st.frame_id.is_none() {
+        att.refs.get(&st.host_id).map_or(empty, |r| &r.picked)
+    } else {
+        empty
+    };
+    (prev, picked)
+}
+
 pub(super) fn step_snapshot(
     att: &mut SessionAttachment,
     app: &mut App,
@@ -268,7 +350,7 @@ pub(super) fn step_snapshot(
             match step_live_frame_refresh(att, app, st.host_id, pending, Some(top_tree)) {
                 Ok(false) => return None,
                 Ok(true) => {}
-                Err(msg) => return Some(Outcome::fail(failure_code::OPERATION_FAILED, msg)),
+                Err(msg) => return Some(op_fail(msg)),
             }
             if let Err(o) = verify_authorized_state(
                 att,
@@ -287,10 +369,7 @@ pub(super) fn step_snapshot(
                 .get(&st.host_id)
                 .is_some_and(|f| f.extension_frames.contains(want));
             if tree.extension_frame_ids.contains(want) || is_tracked_ext {
-                return Some(Outcome::fail(
-                    failure_code::OPERATION_FAILED,
-                    "Agent browser tools cannot inspect extension frames.",
-                ));
+                return Some(op_fail("Agent browser tools cannot inspect extension frames."));
             }
             let (cap_exceeded, tracked_known, oopif_session) = att
                 .frames
@@ -298,16 +377,10 @@ pub(super) fn step_snapshot(
                 .map(|f| (f.frame_cap_exceeded, f.frame_urls.contains_key(want), f.frame_sessions.get(want).cloned()))
                 .unwrap_or((false, false, None));
             if cap_exceeded {
-                return Some(Outcome::fail(
-                    failure_code::OPERATION_FAILED,
-                    "Tab exceeded tracked frame cap; cannot verify frame authorization safely.",
-                ));
+                return Some(op_fail("Tab exceeded tracked frame cap; cannot verify frame authorization safely."));
             }
             if !tracked_known || (!tree.frames.iter().any(|f| f.id == want) && oopif_session.is_none()) {
-                return Some(Outcome::fail(
-                    failure_code::OPERATION_FAILED,
-                    "Frame ID not found in tracked frames. Call browser.frames({tabID}).",
-                ));
+                return Some(op_fail("Frame ID not found in tracked frames. Call browser.frames({tabID})."));
             }
             st.cdp_session = oopif_session.clone();
             let ax_params = json!({ "frameId": want });
@@ -316,27 +389,18 @@ pub(super) fn step_snapshot(
                     st.stage = SnapshotStage::FetchAx { cdp_req: req };
                     None
                 }
-                Err(e) => Some(Outcome::fail(failure_code::OPERATION_FAILED, e)),
+                Err(e) => Some(op_fail(e)),
             }
         }
         SnapshotStage::FetchAx { cdp_req } => {
             let resp = app.workspace_panes.browser.host.take_cdp_response(*cdp_req)?;
             let val = match resp {
                 Ok(v) => v,
-                Err(e) => return Some(Outcome::fail(failure_code::OPERATION_FAILED, cdp_err_msg(&e))),
+                Err(e) => return Some(op_fail(cdp_err_msg(&e))),
             };
             let nodes = val.get("nodes").and_then(Value::as_array).map(Vec::as_slice).unwrap_or(&[]);
             let empty_map = HashMap::new();
-            let prev = att
-                .refs
-                .get(&st.host_id)
-                .map(|r| r.previous_for(st.cdp_session.as_deref(), st.frame_id.as_deref()))
-                .unwrap_or_default();
-            let picked = if st.cdp_session.is_none() && st.frame_id.is_none() {
-                att.refs.get(&st.host_id).map(|r| &r.picked).unwrap_or(&empty_map)
-            } else {
-                &empty_map
-            };
+            let (prev, picked) = snapshot_prev_and_picked(att, st, &empty_map);
             let prepared = match prepare_snapshot(nodes, st.opts.clone(), &prev, picked) {
                 Ok(p) => p,
                 Err(e) => return Some(Outcome::fail(failure_code::STALE_REF, e)),
@@ -520,7 +584,7 @@ pub(super) fn step_snapshot(
                     return None;
                 }
                 Ok(true) => {}
-                Err(msg) => return Some(Outcome::fail(failure_code::OPERATION_FAILED, msg)),
+                Err(msg) => return Some(op_fail(msg)),
             }
             Some(finish_snapshot(att, app, st, prepared, &readable, &boxes, ref_counter))
         }
@@ -590,16 +654,7 @@ fn finish_snapshot(
     }
     let host_id = st.host_id;
     let empty_map = HashMap::new();
-    let prev = att
-        .refs
-        .get(&host_id)
-        .map(|r| r.previous_for(st.cdp_session.as_deref(), st.frame_id.as_deref()))
-        .unwrap_or_default();
-    let picked = if st.cdp_session.is_none() && st.frame_id.is_none() {
-        att.refs.get(&host_id).map(|r| &r.picked).unwrap_or(&empty_map)
-    } else {
-        &empty_map
-    };
+    let (prev, picked) = snapshot_prev_and_picked(att, st, &empty_map);
     let out = prepared.finish(readable, boxes, &prev, picked, &mut || {
         *ref_counter = ref_counter.saturating_add(1);
         format!("e{ref_counter}")
@@ -609,7 +664,7 @@ fn finish_snapshot(
         .or_default()
         .update_from_snapshot(out.refs, st.cdp_session.clone(), st.frame_id.clone());
     let Some(tab) = att.wire_tab(app, host_id) else {
-        return Outcome::fail(failure_code::OPERATION_FAILED, "Tab unavailable.");
+        return op_fail("Tab unavailable.");
     };
     Outcome::ok(json!({ "tab": tab, "content": out.content, "truncated": out.truncated }), Vec::new())
 }
