@@ -1,4 +1,5 @@
 import type { Block, Projection } from "./markdown-stream"
+import type { MarkdownDialect } from "@opencode/ui/context/marked-base"
 import {
   applyMarkdownWorkerResponse,
   applyProjectionBlocks,
@@ -72,7 +73,7 @@ export type MarkdownWorkerMachineState =
   | (Counters & { readonly status: "failed"; readonly message: string })
 
 export type MarkdownWorkerEvent =
-  | { readonly type: "parse.requested"; readonly text: string }
+  | { readonly type: "parse.requested"; readonly text: string; readonly dialect?: MarkdownDialect }
   | { readonly type: "parse.aborted"; readonly id: number }
   | { readonly type: "project.requested"; readonly key: string; readonly text: string; readonly live: boolean }
   | { readonly type: "project.disposed"; readonly key: string }
@@ -223,7 +224,7 @@ function request(state: MarkdownWorkerMachineState, event: Requested): MarkdownW
 }
 
 function requestMessage(event: Requested, id: number): WorkerRequest {
-  if (event.type === "parse.requested") return { type: "parse", id, text: event.text }
+  if (event.type === "parse.requested") return { type: "parse", id, text: event.text, dialect: event.dialect }
 
   if (event.type === "project.requested")
     return { type: "project", id, key: event.key, text: event.text, live: event.live }

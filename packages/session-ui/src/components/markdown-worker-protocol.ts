@@ -1,4 +1,5 @@
 import type { Block } from "./markdown-stream"
+import type { MarkdownDialect } from "@opencode/ui/context/marked-base"
 
 export type MarkdownToken = [content: string, style: string]
 
@@ -9,7 +10,7 @@ export type MarkdownHTML = string | { html: string; fragments: Map<string, strin
 export type MarkdownWorkerLaneTarget = "project" | "highlight"
 
 export type MarkdownWorkerRequest =
-  | { type: "parse"; id: number; text: string }
+  | { type: "parse"; id: number; text: string; dialect?: MarkdownDialect }
   | { type: "project"; id: number; key: string; text: string; live: boolean }
   | { type: "highlight"; id: number; key: string; text: string; language: string; complete?: boolean }
   | { type: "dispose"; target: MarkdownWorkerLaneTarget; key: string }

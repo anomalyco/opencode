@@ -1,3 +1,5 @@
+import type { MarkdownDialect } from "@opencode/ui/context/marked-base"
+
 export type MarkdownCacheEntry = {
   raw: string
   src?: string
@@ -46,6 +48,7 @@ export type MarkdownCacheEvent =
       readonly key: string
       readonly raw: string
       readonly src: string
+      readonly dialect?: MarkdownDialect
     }
   | { readonly type: "consumer.aborted"; readonly consumerId: number }
   | { readonly type: "parse.succeeded"; readonly jobId: number; readonly entry: MarkdownCacheEntry }
@@ -56,7 +59,13 @@ export type MarkdownCacheRejectReason =
   | { readonly kind: "error"; readonly error: Error }
 
 export type MarkdownCacheEffect =
-  | { readonly type: "start-parse"; readonly jobId: number; readonly raw: string; readonly src: string }
+  | {
+      readonly type: "start-parse"
+      readonly jobId: number
+      readonly raw: string
+      readonly src: string
+      readonly dialect?: MarkdownDialect
+    }
   | { readonly type: "abort-parse"; readonly jobId: number }
   | { readonly type: "store"; readonly key: string; readonly entry: MarkdownCacheEntry }
   | { readonly type: "resolve-consumers"; readonly consumerIds: readonly number[]; readonly entry: MarkdownCacheEntry }
@@ -150,7 +159,7 @@ function render(
       jobKeys: put(jobKeys, jobId, event.key),
       consumerJobs: put(consumerJobs, consumerId, jobId),
     },
-    effects: [{ type: "start-parse", jobId, raw: event.raw, src: event.src }],
+    effects: [{ type: "start-parse", jobId, raw: event.raw, src: event.src, dialect: event.dialect }],
   }
 }
 
