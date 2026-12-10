@@ -1849,8 +1849,21 @@ describe("current session timeline rows", () => {
     expect(refused({ workspace: "wrk_go", reason: "lapsed", action })).toMatchObject({ kind: "go-lapsed" })
     expect(refused({ workspace: "wrk_go", reason: "ended", product: "go-teams", action })).toMatchObject({
       kind: "go-ended",
-      goTeams: true,
+      goProduct: "go-teams",
     })
+    expect(refused({ workspace: "wrk_go", reason: "ended", product: "go-plus", action })).toMatchObject({
+      kind: "go-ended",
+      goProduct: "go-plus",
+    })
+    expect(refused({ workspace: "wrk_go", reason: "ended", product: "go", action })).toEqual(
+      new TimelineRow.Error({
+        userMessageID: "msg_user",
+        text: message,
+        kind: "go-ended",
+        goActionKind: "renew",
+        goActionURL: "https://opencode.ai/console/wrk_go/go?comeback=1",
+      }),
+    )
     expect(
       refused({ workspace: "wrk_go", reason: "paused", resumesAt: "2027-01-10T00:00:00.000Z", action }),
     ).toMatchObject({ kind: "go-paused", resetAt: Date.UTC(2027, 0, 10) })
@@ -1979,7 +1992,7 @@ describe("current session timeline rows", () => {
         product: "go-teams",
         action: { kind: "extra_usage", url: `${page}?use_balance=1` },
       }),
-    ).toMatchObject({ goUseBalance: `${page}?use_balance=1`, goUpgrade: undefined, goTeams: true })
+    ).toMatchObject({ goUseBalance: `${page}?use_balance=1`, goUpgrade: undefined, goProduct: "go-teams" })
     expect(limited({ workspace: "wrk_go", limitName: "monthly", product: "go" })).toMatchObject({
       goUseBalance: undefined,
       goUpgrade: undefined,

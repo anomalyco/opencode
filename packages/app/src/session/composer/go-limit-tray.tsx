@@ -138,8 +138,8 @@ export function SessionGoLimitTray(props: {
 
     if (!refusal) return
 
-    // Go Teams names itself; Go and Go Plus both read as Go. Titles name OpenCode, as the TUI's notices do.
-    const product = refusal.product === "go-teams" ? "Go Teams" : "Go"
+    // Go Plus and Go Teams name themselves. Titles name OpenCode, as the TUI's notices do.
+    const product = GoRefusal.planName(refusal.product)
     const plan = `OpenCode ${product}`
 
     const actions = [refusal.action, refusal.secondary].flatMap((action) =>

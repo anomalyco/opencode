@@ -84,7 +84,7 @@ export namespace TimelineRow {
     goWindow?: "5 hour" | "weekly" | "monthly"
     goUseBalance?: string
     goUpgrade?: string
-    goTeams?: boolean
+    goProduct?: "go-plus" | "go-teams"
     goActionKind?: "renew" | "pay" | "update_payment" | "resume" | "add_balance"
     goActionURL?: string
   }> {}
@@ -192,7 +192,7 @@ export namespace TimelineRow {
       other.goWindow === row.goWindow &&
       other.goUseBalance === row.goUseBalance &&
       other.goUpgrade === row.goUpgrade &&
-      other.goTeams === row.goTeams &&
+      other.goProduct === row.goProduct &&
       other.goActionKind === row.goActionKind &&
       other.goActionURL === row.goActionURL,
     Retry: (row) => (other: TimelineRow) =>
@@ -270,7 +270,7 @@ export type TimelineRowMap = {
     goWindow?: "5 hour" | "weekly" | "monthly"
     goUseBalance?: string
     goUpgrade?: string
-    goTeams?: boolean
+    goProduct?: "go-plus" | "go-teams"
     goActionKind?: "renew" | "pay" | "update_payment" | "resume" | "add_balance"
     goActionURL?: string
   }
