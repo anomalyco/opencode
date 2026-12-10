@@ -1,4 +1,4 @@
-import { expect, test } from "bun:test"
+import { expect, jest, test } from "bun:test"
 import { getEventListeners } from "node:events"
 import { createRoot, createSignal } from "solid-js"
 import { createData, type CreateDataInput } from "../src/solid"
@@ -2152,6 +2152,82 @@ test("ignores activity snapshots from an older connection", async () => {
   } finally {
     reads.forEach((read) => read.resolve(Response.json({ data: {} })))
     setup.dispose()
+  }
+})
+
+test("retries a transient session activity hydration failure", async () => {
+  jest.useFakeTimers()
+  const responses = [
+    Response.json({ data: { ses_child: { type: "running" } } }),
+    Response.json({ code: "service_starting" }, { status: 503 }),
+    Response.json({ data: {} }),
+  ]
+  let requests = 0
+  const setup = activityFixture(() => {
+    requests++
+    return responses.shift()!
+  })
+
+  try {
+    setup.emit({ type: "server.connected", data: {} })
+    await until(() => setup.data.session.status("ses_child") === "running")
+
+    setup.emit({ type: "server.connected", data: {} })
+    await until(() => requests === 2)
+    await turn()
+    jest.advanceTimersToNextTimer()
+    await turn()
+    expect(requests).toBe(3)
+    await until(() => setup.data.session.status("ses_child") === "idle")
+  } finally {
+    setup.dispose()
+    jest.useRealTimers()
+  }
+})
+
+test("does not retry non-transient session activity hydration failures", async () => {
+  jest.useFakeTimers()
+  let requests = 0
+  const setup = activityFixture(() => {
+    requests++
+    return Response.json({ code: "bad_request" }, { status: 400 })
+  })
+
+  try {
+    setup.emit({ type: "server.connected", data: {} })
+    await until(() => requests === 1)
+    await turn()
+    jest.runOnlyPendingTimers()
+    await turn()
+    expect(requests).toBe(1)
+  } finally {
+    setup.dispose()
+    jest.useRealTimers()
+  }
+})
+
+test("cancels a session activity retry when a newer connection supersedes it", async () => {
+  jest.useFakeTimers()
+  const responses = [Response.json({ code: "service_starting" }, { status: 503 }), Response.json({ data: {} })]
+  let requests = 0
+  const setup = activityFixture(() => {
+    requests++
+    return responses.shift()!
+  })
+
+  try {
+    setup.emit({ type: "server.connected", data: {} })
+    await until(() => requests === 1)
+    await turn()
+    setup.emit({ type: "server.connected", data: {} })
+    await until(() => requests === 2)
+    await turn()
+    jest.runOnlyPendingTimers()
+    await turn()
+    expect(requests).toBe(2)
+  } finally {
+    setup.dispose()
+    jest.useRealTimers()
   }
 })
 
