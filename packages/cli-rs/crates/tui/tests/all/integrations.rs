@@ -118,11 +118,6 @@ fn fake(integrations: Value, status: Arc<Mutex<Value>>, mode: &'static str) -> F
             if mode == "paste" {
                 attempt["paste"] = json!(true);
             }
-            if mode == "notice" {
-                attempt["mode"] = json!("auto");
-                attempt["instructions"] = json!("Complete Google sign-in in your browser.");
-                attempt["notice"] = json!("Requests follow Google's Unpaid Services Terms.");
-            }
             (200, list(DIRECTORY, attempt))
         }
         ("POST", path) if path.ends_with("/connect/command") => {
@@ -290,28 +285,6 @@ fn search_matches_integrations_by_id_as_well_as_name() {
     kit.app.type_text("google");
     kit.wait_gone("Acme");
     kit.wait_for_all(&["Gemini API key", "Google AI Ultra plan"]);
-}
-
-#[test]
-fn a_sign_in_notice_shows_under_the_instructions() {
-    let kit = Kit::with(
-        json!([{
-            "id": "google-ai-plan", "name": "Google AI Ultra plan",
-            "methods": [{ "type": "oauth", "id": "google", "label": "Sign in with Google (AI Ultra)" }],
-            "connections": [],
-        }]),
-        "notice",
-    );
-    kit.connect();
-    kit.wait_for("Google AI Ultra plan");
-    kit.app.press("return");
-    let screen = kit.wait_for("Requests follow Google's Unpaid Services Terms.");
-    if std::env::var_os("OPENCODE_PRINT_SCREEN").is_some() {
-        eprintln!("{screen}");
-    }
-    let instructions = screen.find("Complete Google sign-in in your browser.").expect("instructions are shown");
-    let notice = screen.find("Requests follow Google's Unpaid Services Terms.").unwrap();
-    assert!(instructions < notice, "the notice shows after the instructions");
 }
 
 #[test]
@@ -535,6 +508,25 @@ fn removing_the_last_account_disconnects() {
     kit.wait_for("Disconnected OpenCode Console");
     assert!(!kit.tui.dialogs.is_open());
     assert_eq!(kit.writes(), [write("DELETE", "/api/credential/cred_work", Value::Null)]);
+}
+
+#[test]
+fn an_identity_sign_in_offers_no_other_account_and_signs_out_everywhere() {
+    let mut list = integrations();
+    let mut acme = credential("cred_acme", "alice@acme.test", None);
+    acme["experimental"] = json!({ "identity": "Acme SSO" });
+    list[0]["connections"] = json!([acme]);
+    let kit = Kit::with(list, "auto");
+    kit.connect();
+    kit.app.press("return");
+    let shown = kit.wait_for("alice@acme.test");
+    assert!(!shown.contains("Add account") && !shown.contains("rename"), "{shown}");
+    kit.app.press("ctrl+r");
+    kit.app.press("ctrl+d");
+    kit.wait_for("Press ctrl+d again to sign out of Acme SSO");
+    kit.app.press("ctrl+d");
+    kit.wait_for("Signed out of Acme SSO everywhere");
+    assert_eq!(kit.writes(), [write("DELETE", "/api/credential/cred_acme", Value::Null)]);
 }
 
 #[test]

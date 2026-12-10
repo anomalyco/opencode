@@ -138,7 +138,7 @@ Console은 OpenCode의 다른 제공자와 똑같이 동작합니다. **완전�
 | Iceman Free                 | iceman-free                 | `https://opencode.ai/inference/openai/v1/chat/completions`                                  | `@ai-sdk/openai-compatible` |
 | DeepSeek V4.1 Flash Free    | deepseek-v4.1-flash-free    | `https://opencode.ai/inference/openai/v1/chat/completions`                                  | `@ai-sdk/openai-compatible` |
 | Beam Free                   | beam-free                   | `https://opencode.ai/inference/openai/v1/chat/completions`                                  | `@ai-sdk/openai-compatible` |
-| Flint 40B Free              | flint-40b-free              | `https://opencode.ai/inference/openai/v1/chat/completions`                                  | `@ai-sdk/openai-compatible` |
+| Flint 1.1 Free              | flint-v1.1-free             | `https://opencode.ai/inference/openai/v1/chat/completions`                                  | `@ai-sdk/openai-compatible` |
 | Hy4 flash Free              | hy4-flash-free              | `https://opencode.ai/inference/openai/v1/chat/completions`                                  | `@ai-sdk/openai-compatible` |
 | MiMo-V2.6-Flash Free        | mimo-v2.6-flash-free        | `https://opencode.ai/inference/openai/v1/chat/completions`                                  | `@ai-sdk/openai-compatible` |
 | Nemotron 3.5 Lightning Free | nemotron-3.5-lightning-free | `https://opencode.ai/inference/openai/v1/chat/completions`                                  | `@ai-sdk/openai-compatible` |
@@ -301,7 +301,7 @@ Console은 종량제 가격을 사용합니다. 아래는 **1M 토큰당** 가�
 | Iceman Free                         | 무료            | 무료              | 무료               | -            |
 | DeepSeek V4.1 Flash Free            | 무료            | 무료              | 무료               | -            |
 | Beam Free                           | 무료            | 무료              | 무료               | -            |
-| Flint 40B Free                      | 무료            | 무료              | 무료               | -            |
+| Flint 1.1 Free                      | 무료            | 무료              | 무료               | -            |
 | Hy4 flash Free                      | 무료            | 무료              | 무료               | -            |
 | MiMo-V2.6-Flash Free                | 무료            | 무료              | 무료               | -            |
 | Nemotron 3.5 Lightning Free         | 무료            | 무료              | 무료               | -            |
@@ -454,7 +454,7 @@ Console은 종량제 가격을 사용합니다. 아래는 **1M 토큰당** 가�
 - Seaglass Alpha Free는 기간 한정으로 OpenCode에서 무료인 스텔스 모델입니다. 팀은 이 기간을 피드백 수집과 모델 개선에 사용하고 있습니다.
 - Iceman Free는 기간 한정으로 OpenCode에서 무료인 스텔스 모델입니다. 팀은 이 기간을 피드백 수집과 모델 개선에 사용하고 있습니다.
 - Beam Free는 기간 한정으로 OpenCode에서 무료입니다. 제공자는 모델 학습에 데이터를 사용하지 않으며, 안전을 위해 30일 동안 보관합니다. 앙골라, 벨라루스, 캄보디아, 중국(홍콩과 마카오 포함), 쿠바, 콩고 민주 공화국, 적도 기니, 이란, 이라크, 라오스, 리비아, 나이지리아, 북한, 러시아, 시리아, 투르크메니스탄, 우즈베키스탄, 베네수엘라, 우크라이나의 크림반도·도네츠크·루한스크 지역에서는 사용할 수 없습니다.
-- Flint 40B Free는 기간 한정으로 OpenCode에서 무료입니다. 팀은 이 기간을 피드백 수집과 모델 개선에 사용하고 있습니다.
+- Flint 1.1 Free는 기간 한정으로 OpenCode에서 무료입니다. 팀은 이 기간을 피드백 수집과 모델 개선에 사용하고 있습니다.
 - Hy4 flash Free는 기간 한정으로 OpenCode에서 무료입니다. 제공자는 데이터 보존 없음 정책을 따르며 모델 학습에 데이터를 사용하지 않습니다.
 - Jev 1.13 Free는 기간 한정으로 OpenCode에서 사용할 수 있습니다.
 
@@ -506,7 +506,7 @@ OpenCode에서 무료 모델을 숨기려면 `OPENCODE_DISABLE_FREE_MODELS=1`을
 - Tidepool Alpha Free: 무료 기간 동안 수집된 데이터는 보관되며 모델 개선에 사용됩니다.
 - Seaglass Alpha Free: 무료 기간 동안 수집된 데이터는 보관되며 모델 개선에 사용됩니다.
 - Iceman Free: 무료 기간 동안 수집된 데이터는 보관되며 모델 개선에 사용됩니다.
-- Flint 40B Free: 무료 기간 동안 수집된 데이터가 모델 개선에 사용될 수 있습니다. 데이터는 30일 동안 보관됩니다.
+- Flint 1.1 Free: 무료 기간 동안 수집된 데이터가 모델 개선에 사용될 수 있습니다. 데이터는 30일 동안 보관됩니다.
 - Nemotron 3.5 Lightning Free(NVIDIA 무료 엔드포인트): 체험용으로만 사용하세요. 개인 정보나 기밀 데이터를 제출하지 마세요. 사용 기록은 보안 목적과 NVIDIA 제품 및 서비스 개선을 위해 기록됩니다. 개선 목적으로 기록된 세션 데이터는 사용자의 신원이나 영구 식별자와 연결되지 않습니다. 데이터 처리 방식에 대한 자세한 내용은 [개인정보처리방침](https://assets.ngc.nvidia.com/products/api-catalog/legal/NVIDIA%20API%20Trial%20Terms%20of%20Service.pdf)을 참고하세요. 이 엔드포인트를 사용하면 해당 정보의 수집, 기록, 사용과 [NVIDIA API 체험 서비스 약관](https://assets.ngc.nvidia.com/products/api-catalog/legal/NVIDIA%20API%20Trial%20Terms%20of%20Service.pdf)에 동의하는 것입니다.
 - Nemotron 3.5 Super VL Free(NVIDIA 무료 엔드포인트): 체험용으로만 사용하세요. 개인 정보나 기밀 데이터를 제출하지 마세요. 사용 기록은 보안 목적과 NVIDIA 제품 및 서비스 개선을 위해 기록됩니다. 개선 목적으로 기록된 세션 데이터는 사용자의 신원이나 영구 식별자와 연결되지 않습니다. 데이터 처리 방식에 대한 자세한 내용은 [개인정보처리방침](https://assets.ngc.nvidia.com/products/api-catalog/legal/NVIDIA%20API%20Trial%20Terms%20of%20Service.pdf)을 참고하세요. 이 엔드포인트를 사용하면 해당 정보의 수집, 기록, 사용과 [NVIDIA API 체험 서비스 약관](https://assets.ngc.nvidia.com/products/api-catalog/legal/NVIDIA%20API%20Trial%20Terms%20of%20Service.pdf)에 동의하는 것입니다.
 - OpenAI API: 요청은 [OpenAI's Data Policies](https://platform.openai.com/docs/guides/your-data)에 따라 30일 동안 보관됩니다.

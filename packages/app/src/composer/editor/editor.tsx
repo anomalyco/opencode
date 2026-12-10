@@ -107,6 +107,8 @@ export type ComposerEditorProps = {
   class?: string
   modelControl?: JSX.Element
   modelControlsVisible?: boolean
+  /** The model control sets the variant and speed itself, so their own selects stay out of the composer. */
+  modelControlTunes?: boolean
   attachKeybind?: string[]
   attachShortcut?: string
   alternateKeybind?: string[]
@@ -595,7 +597,7 @@ export function ComposerEditor(props: ComposerEditorProps) {
               </Show>
               <Show when={props.modelControlsVisible ?? true}>
                 {props.modelControl}
-                <Show when={view.variant} keyed>
+                <Show when={!props.modelControlTunes && view.variant} keyed>
                   {(control) => (
                     <Show when={control.options().length > 1}>
                       <ComposerEditorConfiguredSelect
@@ -604,6 +606,19 @@ export function ComposerEditor(props: ComposerEditorProps) {
                         keybind={["Shift", "Mod", "D"]}
                         control={control}
                         class={control.current() === "default" ? "composer-variant-default" : undefined}
+                      />
+                    </Show>
+                  )}
+                </Show>
+                <Show when={!props.modelControlTunes && view.speed} keyed>
+                  {(control) => (
+                    // Hidden at the standard speed, so it adds nothing to the composer until a speed is chosen with
+                    // the speed command.
+                    <Show when={control.options().length > 1 && control.current() !== "standard"}>
+                      <ComposerEditorConfiguredSelect
+                        mobileDrawer
+                        title={i18n.t("ui.promptInput.chooseSpeed")}
+                        control={control}
                       />
                     </Show>
                   )}

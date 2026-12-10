@@ -29,6 +29,8 @@ fn main() -> ExitCode {
     if let Some(port) = askpass::port() {
         return ExitCode::from(askpass::run(&port));
     }
+    #[cfg(windows)]
+    commands::upgrade::sweep();
     let raw: Vec<std::ffi::OsString> = std::env::args_os().collect();
     // Bun decodes the arguments the same way, with U+FFFD for bytes that are not UTF-8. Nothing reads the raw
     // arguments again.

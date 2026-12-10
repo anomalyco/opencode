@@ -25,6 +25,7 @@ import { getDirectory, getFilename } from "@opencode/util/path"
 import { setCursorPosition } from "./editor/dom"
 import { blobDataUrl, resolveBlobUrl } from "@/runtime/persistence/drafts"
 import type { ModelSelection } from "@/providers/models/selection"
+import { normalizeVariant } from "@/providers/models/variant"
 import {
   composerSubmitTarget,
   createComposerSubmitState,
@@ -51,6 +52,11 @@ const capturedSecrets = new Map<string, readonly AttachedSecret[]>()
 
 // The model each session was last switched to from this client, by session ID.
 const switched = new Map<string, string>()
+
+/** Clears the cached local switch for a session once the server reports its durable model. */
+export function clearSwitchedModel(sessionID: string) {
+  switched.delete(sessionID)
+}
 
 // The optimistic busy status of each session, by session ID. Module-wide, because a new session's first prompt and
 // the follow-ups sent from its own composer go through different submit machines. A session left out is `server`.
@@ -959,8 +965,11 @@ async function applySelection(
 
     // Skip an unchanged model so a send never waits on that request. An agent switch or a revert can move the
     // model, and cached SSE state may lag this client's earlier switch, which must also match.
-    const model = `${selection.model.providerID}/${selection.model.modelID}/${selection.variant ?? ""}`
-    const saved = current?.model && `${current.model.providerID}/${current.model.id}/${current.model.variant ?? ""}`
+    const model = `${selection.model.providerID}/${selection.model.modelID}/${normalizeVariant(selection.variant) ?? ""}`
+
+    const saved =
+      current?.model &&
+      `${current.model.providerID}/${current.model.id}/${normalizeVariant(current.model.variant) ?? ""}`
 
     if (
       current?.agent === selection.agent &&

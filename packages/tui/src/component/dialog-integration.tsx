@@ -781,7 +781,6 @@ function OAuthAuto(props: {
           title={props.title}
           url={props.attempt.url}
           instructions={props.attempt.instructions}
-          notice={props.attempt.notice}
           message="Waiting for authorization…"
           onCopy={copy}
           onOpen={open}
@@ -803,7 +802,6 @@ function OAuthAuto(props: {
         description={() => (
           <box gap={1}>
             <text fg={theme.text.muted}>{props.attempt.instructions}</text>
-            <Show when={props.attempt.notice}>{(notice) => <text fg={theme.text.muted}>{notice()}</text>}</Show>
             <Link href={props.attempt.url} fg={theme.markdown.link} />
             <text fg={theme.text.muted}>
               Waiting for authorization… Press enter to open the link. If the browser can't reach this machine, paste
@@ -863,7 +861,6 @@ function OAuthCode(props: {
       description={() => (
         <box gap={1}>
           <text fg={theme.text.muted}>{props.attempt.instructions}</text>
-          <Show when={props.attempt.notice}>{(notice) => <text fg={theme.text.muted}>{notice()}</text>}</Show>
           <Link href={props.attempt.url} fg={theme.markdown.link} />
           <Show when={error()}>{(value) => <text fg={theme.text.feedback.error.base}>{value()}</text>}</Show>
         </box>
@@ -876,7 +873,6 @@ function OAuthView(props: {
   title: string
   url?: string
   instructions?: string
-  notice?: string
   message: string
   onCopy?: () => void
   onOpen?: () => void
@@ -920,7 +916,6 @@ function OAuthView(props: {
               <Show when={props.instructions}>
                 {(instructions) => <text fg={theme.text.muted}>{instructions()}</text>}
               </Show>
-              <Show when={props.notice}>{(notice) => <text fg={theme.text.muted}>{notice()}</text>}</Show>
             </box>
           )}
         </Show>

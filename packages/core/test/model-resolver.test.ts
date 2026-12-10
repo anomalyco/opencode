@@ -1904,10 +1904,21 @@ describe("ModelResolver", () => {
     Effect.gen(function* () {
       const settings = { apiKey: "secret", timeout: 12_000, headerTimeout: 3_000, chunkTimeout: 4_000 }
       const providerID = Provider.ID.make("timed")
+      const canonical = Provider.ID.make("console-timed")
       const entries = [
-        model("@opencode/ai/providers/openai/images", { providerID, modelID: "gpt-image-2", settings }),
-        model("@opencode/ai/providers/xai/videos", { providerID, modelID: "grok-imagine-video-1.5", settings }),
-        model("@opencode/ai/providers/google/decisions", { providerID, modelID: "gemini-2.5-flash", settings }),
+        model("@opencode/ai/providers/openai/images", { providerID, canonical, modelID: "gpt-image-2", settings }),
+        model("@opencode/ai/providers/xai/videos", {
+          providerID,
+          canonical,
+          modelID: "grok-imagine-video-1.5",
+          settings,
+        }),
+        model("@opencode/ai/providers/google/decisions", {
+          providerID,
+          canonical,
+          modelID: "gemini-2.5-flash",
+          settings,
+        }),
       ].map((entry, index) =>
         Info.make({
           ...entry,
@@ -1977,6 +1988,7 @@ describe("ModelResolver", () => {
       expect(image?.transport?.http?.timeout).toEqual(expected)
       expect(video?.transport?.http?.timeout).toEqual(expected)
       expect(decision?.transport?.http?.timeout).toEqual(expected)
+      expect([image?.native, video?.native, decision?.native]).toEqual([undefined, undefined, undefined])
     }),
   )
 

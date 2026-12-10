@@ -11,6 +11,8 @@ import { Tooltip } from "@opencode/ui/tooltip"
 import { ComposerEditor } from "./editor/editor"
 import { DialogSelectModel, ModelSelectorDrawer } from "@/providers/models/select-dialog"
 import { DialogSelectModelUnpaid } from "@/providers/models/unpaid"
+import { ModelPresetControl } from "@/providers/models/preset-menu"
+import { useSettings } from "@/settings/model"
 import { formatKeybind, useCommand } from "@/shell/commands/command"
 import { useLanguage } from "@/runtime/i18n/language"
 import { useUsageFormat } from "@/usage/format"
@@ -51,12 +53,21 @@ export function Composer(props: {
   const layout = useSessionLayout()
   const secretScope = () => secretScopeKey(layout.params.id, workspace().directory)
 
+  const settings = useSettings()
+  const mobile = createMediaQuery("(max-width: 767px)")
+
+  // The preset menu (Settings › Experimental) stands in for the model dialog on wider screens, once the catalog has
+  // loaded and for accounts that can choose a model.
+  const presetMenu = () =>
+    settings.general.modelPresets() !== "off" && !mobile() && !props.model.model.loading && props.model.model.paid
+
   const modelName = () => {
     const preview = props.model.model.preview
 
     if (preview) return preview.model
     const selection = props.model.model.selection
-    const model = selection.current()
+    // The speed shows beside the name, so the name is the model's own.
+    const model = selection.standard?.() ?? selection.current()
 
     if (model) return model.name
     const key = selection.key()
@@ -83,6 +94,7 @@ export function Composer(props: {
         readOnly={props.readOnly}
         class={props.class}
         modelControlsVisible={!props.model.model.loading || !!props.model.model.preview}
+        modelControlTunes={presetMenu()}
         attachKeybind={command.keybindParts("file.attach")}
         attachShortcut={command.keybind("file.attach")}
         alternateKeybind={[formatKeybind("mod", language.t), "↵"]}
@@ -128,6 +140,7 @@ export function Composer(props: {
         }
         modelControl={
           <ComposerModelControl
+            presets={presetMenu()}
             loading={props.model.model.loading}
             preview={!!props.model.model.preview}
             paid={props.model.model.paid}
@@ -146,6 +159,7 @@ export function Composer(props: {
 }
 
 function ComposerModelControl(props: {
+  presets: boolean
   loading: boolean
   preview: boolean
   paid: boolean
@@ -258,6 +272,19 @@ function ComposerModelControl(props: {
 
   return (
     <Show when={!props.loading || props.preview}>
+      <Show when={props.presets} fallback={chipControl()}>
+        <ModelPresetControl
+          model={props.model}
+          title={props.title}
+          keybind={props.keybind}
+          onClose={props.onClose}
+        />
+      </Show>
+    </Show>
+  )
+
+  function chipControl() {
+    return (
       <Tooltip
         inactive={mobile()}
         placement="top"
@@ -317,6 +344,6 @@ function ComposerModelControl(props: {
           />
         </Show>
       </Tooltip>
-    </Show>
-  )
+    )
+  }
 }

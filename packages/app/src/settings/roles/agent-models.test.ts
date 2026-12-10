@@ -93,7 +93,7 @@ describe("agent model selection", () => {
         const selection = createAgentModelSelection(
           {
             ready: Object.assign(() => true, { promise: undefined }),
-            list: () => [],
+            listed: () => [],
             find: () => undefined,
             favorite: { list: () => [], toggle() {} },
             setVisibility() {},

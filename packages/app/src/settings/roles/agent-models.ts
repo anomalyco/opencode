@@ -224,7 +224,7 @@ export function createAgentModelsController() {
  * emits a single `PATCH /api/experimental/config` carrying both model and effort level.
  */
 export function createAgentModelSelection(
-  models: Pick<ReturnType<typeof useModels>, "ready" | "list" | "find" | "favorite" | "setVisibility">,
+  models: Pick<ReturnType<typeof useModels>, "ready" | "listed" | "find" | "favorite" | "setVisibility">,
   controller: AgentModelController,
 ): ModelSelection {
   const parsed = () => parseAgentModelRef(controller.current())
@@ -267,7 +267,8 @@ export function createAgentModelSelection(
       list: () => models.favorite.list().flatMap((key) => models.find(key) ?? []),
       toggle: models.favorite.toggle,
     },
-    list: models.list,
+    // Each model once: its other speeds are not models of their own here.
+    list: models.listed,
     cycle() {},
     set: (key) => {
       if (!key) return

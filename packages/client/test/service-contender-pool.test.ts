@@ -1,4 +1,4 @@
-import { afterEach, expect, test } from "bun:test"
+import { afterEach, expect, jest, setSystemTime, test } from "bun:test"
 import {
   contenderFinished,
   contenderPool,
@@ -7,8 +7,11 @@ import {
 } from "../src/service-contender"
 import { defaultEnsureTiming } from "../src/service-timing"
 
+const start = Date.UTC(2026, 0, 1)
 const spawned: ServiceContender[] = []
 afterEach(() => {
+  jest.useRealTimers()
+  setSystemTime()
   spawned.splice(0).forEach((contender) => {
     contender.release()
     contender.child.kill("SIGKILL")
@@ -33,6 +36,8 @@ test("remembers the first startup failure and reports it once no attempt is left
 })
 
 test("reports a startup failure while a descendant keeps stderr open", async () => {
+  // stderr never closes, so the contender counts as finished a drain delay after exit; fake timers run that delay.
+  jest.useFakeTimers()
   const pool = contenderPool({ ...defaultEnsureTiming, spawnDelay: 0 })
   const failed = spawn(
     `const descendant = require("node:child_process").spawn(process.execPath, ["-e", "setTimeout(() => {}, 60_000)"], { stdio: ["ignore", "ignore", "inherit"] })
@@ -41,7 +46,20 @@ test("reports a startup failure while a descendant keeps stderr open", async () 
     process.exit(17)`,
   )
   pool.add(failed)
-  await finished(failed)
+  await Promise.all([
+    new Promise((resolve) => failed.child.once("exit", resolve)),
+    new Promise<void>((resolve) => {
+      const read = () => {
+        if (!failed.stderr().includes("storage initialization denied")) return
+        failed.child.stderr?.off("data", read)
+        resolve()
+      }
+      failed.child.stderr?.on("data", read)
+    }),
+  ])
+  expect(contenderFinished(failed)).toBe(false)
+  jest.runOnlyPendingTimers()
+  expect(contenderFinished(failed)).toBe(true)
   const descendant = Number(failed.stderr().match(/descendant (\d+)/)?.[1])
   try {
     const error = pool.reap()
@@ -101,31 +119,32 @@ test("keeps at most two attempts alive", async () => {
 test("clean exits back off up to the maximum spawn delay", async () => {
   const pool = contenderPool({ ...defaultEnsureTiming, spawnDelay: 200, maxSpawnDelay: 300 })
   const exiting = clean()
+  setSystemTime(start)
   pool.add(exiting)
-  const start = Date.now()
   await finished(exiting)
   expect(pool.reap()).toBeUndefined()
 
-  // The base delay (200 ms) has passed, but the backed-off delay (300 ms) has not, unless a
-  // loaded machine overslept past it.
-  await Bun.sleep(Math.max(0, 250 - (Date.now() - start)))
-  if (Date.now() - start < 290) expect(pool.shouldRecruit(false)).toBe(false)
+  // The base delay (200 ms) has passed, but the backed-off delay (300 ms) has not.
+  setSystemTime(start + 299)
+  expect(pool.shouldRecruit(false)).toBe(false)
   // Doubling would give 400 ms; the cap allows an attempt at 300 ms.
-  await Bun.sleep(Math.max(0, 320 - (Date.now() - start)))
+  setSystemTime(start + 300)
   expect(pool.shouldRecruit(false)).toBe(true)
 })
 
 test("an answering service resets the backoff to the base spawn delay", async () => {
   const pool = contenderPool({ ...defaultEnsureTiming, spawnDelay: 200, maxSpawnDelay: 1_000 })
   const exiting = clean()
+  setSystemTime(start)
   pool.add(exiting)
-  const start = Date.now()
   await finished(exiting)
   expect(pool.reap()).toBeUndefined()
 
   pool.serviceAnswered()
   // Backed off, the next attempt would wait 400 ms; after the reset it waits the base 200 ms.
-  await Bun.sleep(Math.max(0, 250 - (Date.now() - start)))
+  setSystemTime(start + 199)
+  expect(pool.shouldRecruit(false)).toBe(false)
+  setSystemTime(start + 200)
   expect(pool.shouldRecruit(false)).toBe(true)
 })
 
@@ -147,6 +166,8 @@ function clean() {
   return spawn("process.exit(0)")
 }
 
+// The contender marks itself finished from its own "close" listener, which runs before this one.
 async function finished(contender: ServiceContender) {
-  while (!contenderFinished(contender)) await Bun.sleep(5)
+  if (contenderFinished(contender)) return
+  await new Promise((resolve) => contender.child.once("close", resolve))
 }

@@ -199,15 +199,11 @@ const dial = Effect.fnUntraced(function* (url: URL, open: () => Socket.WebSocket
 const turn = Effect.promise(() => new Promise((resolve) => setImmediate(resolve)))
 
 /**
- * Waits for the home to act on what a socket brought it, since nothing it does then is sent back. The bound is only
- * there to end a loop whose test has already failed, and is far more than a loaded machine needs.
+ * Waits for the home to act on what a socket brought it, since nothing it does then is sent back. A condition that
+ * never holds hangs until the test timeout.
  */
 const until = Effect.fnUntraced(function* (condition: Effect.Effect<boolean>) {
-  const deadline = performance.now() + 30_000
-  while (!(yield* condition)) {
-    if (performance.now() > deadline) return yield* Effect.die(new Error("the home never got there"))
-    yield* turn
-  }
+  while (!(yield* condition)) yield* turn
 })
 
 const online = (machines: Machines.Interface) =>
@@ -1093,21 +1089,19 @@ it.effect("on a real socket, returns from a send when the peer has taken it and 
       { startImmediately: true },
     )
     // Waits for `condition`, but fails as soon as it can no longer come true: the sending fiber has finished or either
-    // end of the socket is no longer open. The bound is below the test's timeout, so a wait that never ends says which
-    // one it was and what the socket looked like.
+    // end of the socket is no longer open, saying which one it was and what the socket looked like.
     const waitFor = Effect.fnUntraced(function* (
       step: string,
       condition: () => boolean,
       sending?: { readonly pollUnsafe: () => unknown },
     ) {
-      const deadline = performance.now() + 20_000
       while (!condition()) {
         const ended = sending?.pollUnsafe() !== undefined
         const closed = transport.readyState !== transport.OPEN || client.readyState !== client.OPEN
-        if (ended || closed || performance.now() > deadline)
+        if (ended || closed)
           return yield* Effect.die(
             new Error(
-              `${step}: ${ended ? "the send finished" : closed ? "the socket closed" : "timed out"} first; ` +
+              `${step}: ${ended ? "the send finished" : "the socket closed"} first; ` +
                 `home readyState ${transport.readyState}, client readyState ${client.readyState}, ` +
                 `bufferedAmount ${transport.bufferedAmount}, sends returned for ${sent.bytes} bytes, client received ${received.bytes}`,
             ),
