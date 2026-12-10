@@ -1484,11 +1484,12 @@ checksum = "3d595e54a326bc53c1c197b32d295e14b169e3cfeaa8dc82b529f947fba6bcf5"
 
 [[package]]
 name = "psychoscript"
-version = "0.5.0"
+version = "0.7.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "8e3bc560e33c7c094a78fb5f850dccddd662009322e56aaa28e693b1cd831b67"
+checksum = "e28b762a4c0640cc41287f95308d63a88709e8e6ba9747331a6213901e06f244"
 dependencies = [
  "fixed_decimal",
+ "hashbrown 0.17.1",
  "icu_calendar",
  "icu_collator",
  "icu_datetime",
@@ -1531,9 +1532,9 @@ dependencies = [
 
 [[package]]
 name = "psychoscript-mobile"
-version = "0.4.2"
+version = "0.4.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "ba79b6759cdde0eebe5fbf9da46e876d8076612c56156835e4c0e6c862f8d625"
+checksum = "113a9e00348b7aae303aca693c0786374bea45eef060089dc19b21af6ce696e2"
 dependencies = [
  "libc",
  "psychoscript",
