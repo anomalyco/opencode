@@ -3,11 +3,14 @@
 //! with a switch that shows or hides it in the list, and one per provider for all of its models.
 //! The choices are the prefs' `user` visibility (`models.tsx:116-144`).
 
+use std::any::TypeId;
 use std::collections::HashSet;
+use std::hash::{Hash, Hasher};
 
 use opencode_ui::model_paint::{Event as PaintEvent, PaintTracker};
 use rune::{Align, Color, Cursor, Drag, El, EscapeBand, Key, KeyEvent, Phase, PointerButton, Side, TextEdit, TextStyle, Transition, Tx, col, el, icon, row, text};
 use rune_theme_opencode::icons as ic;
+use rustc_hash::{FxHashSet, FxHasher};
 
 use super::{Model, ModelAction, PickerHost, host, mark, search};
 use crate::focus::FocusExt;
@@ -16,6 +19,11 @@ use crate::popover::{self as pop, MENU, Opt};
 use crate::style::{UI, UI_MED};
 
 const MENU_KEYS: [&str; 2] = ["enable-all", "disable-all"];
+const SECTION_HEADER_H: f32 = 44.0;
+const SECTION_MODELS_TOP_H: f32 = 4.5;
+const SECTION_MODELS_CHROME_H: f32 = 12.5;
+const MANAGE_ROW_H: f32 = 36.0;
+const SECTION_GAP: f32 = 8.0;
 
 /// Open provider options menu (`⋯`) in Manage models.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -215,7 +223,7 @@ impl super::Pickers {
             .filter(|m| !m.is_speed())
             .filter(|m| query.is_empty() || search::score(&query, &[m.group.as_ref(), m.name.as_ref(), m.id()]).is_some())
             .collect();
-        models.sort_by(|a, b| host::provider_rank(a).cmp(&host::provider_rank(b)).then_with(|| super::order::newest_first(a, b)));
+        models.sort_by(|a, b| host::cmp_provider_rank(a, b).then_with(|| super::order::newest_first(a, b)));
         let mut groups: Vec<(String, Vec<&Model>)> = Vec::new();
         for m in models {
             match groups.last_mut() {
@@ -309,7 +317,25 @@ pub fn layer<S: PickerHost>(s: &S, p: &Pal) -> Vec<El> {
             .child(field))
         .child(rune::hairline(p.border).key("manage-models-rule").mx(-8.0));
 
-    let mut body = col().key("manage-models-list").w_full().px(8.0).pb(8.0).gap(8.0);
+    let total_h = if sections.is_empty() {
+        128.0
+    } else {
+        let mut h = 8.0_f32;
+        for (idx, sec) in sections.iter().enumerate() {
+            if idx > 0 {
+                h += SECTION_GAP;
+            }
+            let open = searching || !m.collapsed.contains(&sec.category);
+            h += SECTION_HEADER_H
+                + if open { SECTION_MODELS_CHROME_H + sec.models.len() as f32 * MANAGE_ROW_H } else { 0.0 };
+        }
+        h
+    };
+    let max_vp_h = crate::dialog::DialogSize::Large.height(f32::INFINITY);
+    let window = pop::ViewportWindow::read("manage-models-scroll", "manage-models-list", max_vp_h)
+        .clamped(total_h, max_vp_h);
+
+    let mut body = col().key("manage-models-list").w_full().px(8.0).pb(8.0).gap(SECTION_GAP);
     if sections.is_empty() {
         let mut status = row().key("manage-models-empty").w_full().min_h(120.0).gap(4.0).center()
             .child(text(opencode_i18n::t!("dialog.model.empty")).font(UI).color(p.muted));
@@ -318,7 +344,13 @@ pub fn layer<S: PickerHost>(s: &S, p: &Pal) -> Vec<El> {
         }
         body = body.child(status);
     }
-    for sec in &sections {
+    let active_drag_key = m.paint.active_key();
+    let mut mounted_keys: FxHashSet<&str> = FxHashSet::default();
+    let mut y = 0.0_f32;
+    for (idx, sec) in sections.iter().enumerate() {
+        if idx > 0 {
+            y += SECTION_GAP;
+        }
         let open = searching || !m.collapsed.contains(&sec.category);
         let menu = m.menu.as_ref().filter(|menu| menu.provider == sec.category).map(|menu| {
             // `packages/app/src/providers/models/manage.tsx:34-40`: toggling a section's visibility
@@ -334,10 +366,22 @@ pub fn layer<S: PickerHost>(s: &S, p: &Pal) -> Vec<El> {
             .fill(p.layer1).box_shadow(Pal::ring_in(p.border_muted)).clip_rounded(8.0);
         section = section.child(header::<S>(s, p, sec, open, searching, menu));
         if open {
-            section = section.child(rows::<S>(s, p, &sec.models));
+            let rows_top = y + SECTION_HEADER_H + SECTION_MODELS_TOP_H;
+            section = section.child(rows(
+                s,
+                p,
+                &sec.category,
+                &sec.models,
+                rows_top,
+                window,
+                active_drag_key,
+                &mut mounted_keys,
+            ));
         }
+        y += SECTION_HEADER_H + if open { SECTION_MODELS_CHROME_H + sec.models.len() as f32 * MANAGE_ROW_H } else { 0.0 };
         body = body.child(section);
     }
+    m.paint.retain_keys(|k| mounted_keys.contains(k));
 
     let dialog = col()
         .elevate(p.overlay)
@@ -373,7 +417,8 @@ pub fn layer<S: PickerHost>(s: &S, p: &Pal) -> Vec<El> {
                     .children(s.picker_model_actions().contains(&ModelAction::Connect).then(|| connect::<S>(p))))
                 .child(search_row)
                 // `settings-panel`: no bar, as Desktop hides it (`manage.tsx:134-135`, `settings.css:593-607`).
-                .child(crate::scroller::scroller("manage-models-scroll").hidden(col().w_full().grow(1.0).shrink().min_h(0.0), body)),
+                // `on_scroll_offset` opts out of GPU pose-only scroll so `window_layout_with` wakes on band crossings.
+                .child(crate::scroller::scroller("manage-models-scroll").hidden(col().w_full().grow(1.0).shrink().min_h(0.0).on_scroll_offset(|_| {}), body)),
         );
     let scrim = el().key("manage-models-scrim").absolute(0.0, 0.0).w_full().h_full().fill(p.scrim).transition(Transition::none());
     let modal = col().key("manage-models-modal").absolute(0.0, 0.0).w_full().h_full().px(16.0).py(48.0).center().transition(Transition::none()).child(dialog).raise();
@@ -488,57 +533,101 @@ fn provider_menu<S: PickerHost>(s: &S, p: &Pal, provider: &str, active: Option<u
 }
 
 /// A provider's models (`manage.tsx:74-99`, `manage.css:73-91`): 8 pt sides & bottom inset, a
-/// 0.5 pt top rule, 4 pt gap, then 36 pt rows each flipping its switch.
-fn rows<S: PickerHost>(s: &S, p: &Pal, models: &[&Model]) -> El {
+/// 0.5 pt top rule, 4 pt gap, then 36 pt rows each flipping its switch. Offscreen rows collapse
+/// into exact-height spacers while mounted rows memoize individually and keep `record_rect` live.
+#[allow(clippy::too_many_arguments)]
+fn rows<'a, S: PickerHost>(
+    s: &S,
+    p: &Pal,
+    category: &str,
+    models: &[&'a Model],
+    rows_top: f32,
+    window: pop::ViewportWindow,
+    active_drag_key: Option<&str>,
+    mounted_keys: &mut FxHashSet<&'a str>,
+) -> El {
     let pk = s.pickers();
     let mut list = col().key("rows").w_full().pt(4.0);
-    for m in models {
-        let shown = pk.visible(m);
-        let key = m.key.to_string();
-        let press = key.clone();
-        let layout_key = key.clone();
-        let drag_key = key.clone();
-        let r = row()
-            .key(format!("manage-{key}"))
-            .role("switch")
-            .label(m.name.to_string())
-            .w_full()
-            .h(36.0)
-            .px(8.0)
-            .gap(12.0)
-            .center_y()
-            .radius(6.0)
-            .cursor(Cursor::Pointer)
-            .hover(p.hover)
-            .press(p.pressed)
-            .on_layout_tx(move |s: &mut S, rect, tx: &mut Tx| {
-                if let Some(m) = s.pickers().manage.as_ref() {
-                    m.paint.record_rect(&layout_key, rect);
-                }
-                tx.live_only();
-            })
-            .on_drag(move |s: &mut S, d: &mut Drag, tx: &mut Tx| {
-                manage_paint_drag(s, &drag_key, shown, d, tx);
-            })
-            .on_press(move |s: &mut S, tx: &mut Tx| {
-                tx.instant();
-                if consume_manage_paint_click(s) {
-                    return;
-                }
-                s.pickers_mut().set_shown(vec![press.clone()], !shown);
-            })
-            .child(text(m.name.to_string()).font(UI_MED).color(p.text).grow(1.0).shrink().min_w(0.0).truncate())
-            .child(switch::<S>(p, "switch", shown, move |s: &mut S| {
-                if consume_manage_paint_click(s) {
-                    return;
-                }
-                s.pickers_mut().set_shown(vec![key.clone()], !shown);
-            }));
-        list = list.child(r);
+    let mut skipped: Option<(usize, usize)> = None;
+    let flush_gap = |list: El, skipped: &mut Option<(usize, usize)>| -> El {
+        if let Some((first, count)) = skipped.take() {
+            list.child(
+                el().key(format!("manage-gap-{category}-{first}"))
+                    .w_full()
+                    .h(count as f32 * MANAGE_ROW_H)
+                    .transition(Transition::none()),
+            )
+        } else {
+            list
+        }
+    };
+    for (idx, m) in models.iter().enumerate() {
+        let row_y = rows_top + idx as f32 * MANAGE_ROW_H;
+        if window.contains(row_y, MANAGE_ROW_H) || active_drag_key == Some(m.key.as_ref()) {
+            list = flush_gap(list, &mut skipped);
+            mounted_keys.insert(m.key.as_ref());
+            list = list.child(memo_manage_row::<S>(p, m, pk.visible(m)));
+        } else {
+            match &mut skipped {
+                Some((_, count)) => *count += 1,
+                None => skipped = Some((idx, 1)),
+            }
+        }
     }
+    list = flush_gap(list, &mut skipped);
     col().key("models").w_full().px(8.0).pb(8.0)
         .child(rune::rule(0.5, p.border).key("rows-rule").w_full())
         .child(list)
+}
+
+fn memo_manage_row<S: PickerHost>(p: &Pal, m: &Model, shown: bool) -> El {
+    let mut h = FxHasher::default();
+    (TypeId::of::<S>(), p.theme, p.generation, p.dark, p.forced, p.readable).hash(&mut h);
+    (opencode_i18n::locale().id(), opencode_i18n::direction() as u8, m.key.as_ref(), m.name.as_ref(), shown).hash(&mut h);
+    // `rune::memo` assigns its ID as the root element's key, preserving `manage-*`.
+    rune::memo(format!("manage-{}", m.key), h.finish(), || build_manage_row::<S>(p, m, shown))
+}
+
+fn build_manage_row<S: PickerHost>(p: &Pal, m: &Model, shown: bool) -> El {
+    let key = m.key.to_string();
+    let press = key.clone();
+    let layout_key = key.clone();
+    let drag_key = key.clone();
+    row()
+        .role("switch")
+        .label(m.name.to_string())
+        .w_full()
+        .h(MANAGE_ROW_H)
+        .px(8.0)
+        .gap(12.0)
+        .center_y()
+        .radius(6.0)
+        .cursor(Cursor::Pointer)
+        .hover(p.hover)
+        .press(p.pressed)
+        .on_layout_tx(move |s: &mut S, rect, tx: &mut Tx| {
+            if let Some(m) = s.pickers().manage.as_ref() {
+                m.paint.record_rect(&layout_key, rect);
+            }
+            tx.live_only();
+        })
+        .on_drag(move |s: &mut S, d: &mut Drag, tx: &mut Tx| {
+            manage_paint_drag(s, &drag_key, shown, d, tx);
+        })
+        .on_press(move |s: &mut S, tx: &mut Tx| {
+            tx.instant();
+            if consume_manage_paint_click(s) {
+                return;
+            }
+            s.pickers_mut().set_shown(vec![press.clone()], !shown);
+        })
+        .child(text(m.name.to_string()).font(UI_MED).color(p.text).grow(1.0).shrink().min_w(0.0).truncate())
+        .child(switch::<S>(p, "switch", shown, move |s: &mut S| {
+            if consume_manage_paint_click(s) {
+                return;
+            }
+            s.pickers_mut().set_shown(vec![key.clone()], !shown);
+        }))
 }
 
 fn consume_manage_paint_click<S: PickerHost>(s: &mut S) -> bool {

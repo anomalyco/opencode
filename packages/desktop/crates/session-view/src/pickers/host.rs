@@ -4,7 +4,7 @@
 use opencode_kit::model::{ModelRef, capitalize, effort_label};
 use rune::{El, Key, KeyEvent, TextEdit, Tx};
 
-use super::{ADD_PROJECT_KEY, Choice, Effort, FAVORITES, FREE, Item, Kind, Model, ModelAction, Pickers, RECENT, Selection, hover, menu, search};
+use super::{ADD_PROJECT_KEY, Choice, Effort, FAVORITES, FREE, Item, Kind, Model, ModelAction, PickerItems, Pickers, RECENT, Selection, hover, menu, search};
 use super::order::{collapse_aliases, dedup_aliases, newest_first, same_name};
 use super::hover::ModelHover;
 use crate::composer::ComposerHost;
@@ -157,30 +157,41 @@ pub trait PickerHost: ComposerHost {
         (agent, model)
     }
 
-    fn picker_items_for(&self, kind: Kind) -> Vec<Item> {
+    fn picker_items_for(&self, kind: Kind) -> PickerItems {
         let selection = self.selection();
         let pk = self.pickers();
         match kind {
-            Kind::Model => model_items(pk, &selection.model.key()),
-            Kind::Agent => pk.catalog.agents.iter().map(|a| Item::new(a.clone(), capitalize(a))).collect(),
+            Kind::Model => pk.cached_model_items(
+                &selection.model.provider,
+                &selection.model.id,
+                || model_items(pk, &selection.model.key()),
+            ),
+            Kind::Agent => PickerItems::from_vec(
+                pk.catalog.agents.iter().map(|a| Item::new(a.clone(), capitalize(a))).collect(),
+            ),
             Kind::Effort => {
                 let variants = pk.catalog.models.iter().find(|m| m.id() == selection.model.id && m.provider() == selection.model.provider);
-                std::iter::once(Item::new("default", opencode_i18n::t!("common.default")))
-                    .chain(variants.into_iter().flat_map(|m| &m.variants).map(|v| Item::new(v.clone(), effort_label(v)))).collect()
+                PickerItems::from_vec(
+                    std::iter::once(Item::new("default", opencode_i18n::t!("common.default")))
+                        .chain(variants.into_iter().flat_map(|m| &m.variants).map(|v| Item::new(v.clone(), effort_label(v))))
+                        .collect(),
+                )
             }
-            Kind::Speed => super::presets::ordered_speeds(&pk.speeds_for(&selection.model.key()))
-                .into_iter()
-                .map(|sp| match sp {
-                    None => Item::new("standard", opencode_i18n::t!("composer.speed.standard")),
-                    Some(id) => Item::new(id.clone(), id),
-                })
-                .collect(),
-            Kind::Project => self.picker_projects(),
+            Kind::Speed => PickerItems::from_vec(
+                super::presets::ordered_speeds(&pk.speeds_for(&selection.model.key()))
+                    .into_iter()
+                    .map(|sp| match sp {
+                        None => Item::new("standard", opencode_i18n::t!("composer.speed.standard")),
+                        Some(id) => Item::new(id.clone(), id),
+                    })
+                    .collect(),
+            ),
+            Kind::Project => PickerItems::from_vec(self.picker_projects()),
         }
     }
 
-    fn picker_items(&self) -> Vec<Item> {
-        self.pickers().open().map_or_else(Vec::new, |kind| self.picker_items_for(kind))
+    fn picker_items(&self) -> PickerItems {
+        self.pickers().open().map_or_else(PickerItems::empty, |kind| self.picker_items_for(kind))
     }
 
     /// The effort the model `key` would run with if picked now: "" for its default, or none
@@ -298,9 +309,17 @@ pub trait PickerHost: ComposerHost {
         if opening_agent {
             self.picker_agent_opening(tx);
         }
-        let item_keys: Vec<String> = self.picker_items_for(kind).into_iter().map(|i| i.key).collect();
+        let item_keys: Vec<String> = if menu::MenuKind::from_kind(kind).is_some() {
+            self.picker_items_for(kind).iter().map(|i| i.key.clone()).collect()
+        } else {
+            Vec::new()
+        };
+        let use_presets = self.picker_model_presets();
         let pk = self.pickers_mut();
         let eff = menu::step(&mut pk.menu, menu::Event::Open { kind, gesture, items: &item_keys });
+        if pk.open() != Some(Kind::Model) || use_presets {
+            pk.clear_items_cache();
+        }
         pk.search = TextEdit::new("");
         pk.search.focused = false;
         pk.staged.clear();
@@ -327,6 +346,7 @@ pub trait PickerHost: ComposerHost {
 
     fn close_picker_with(&mut self, reason: menu::CloseReason, tx: &mut Tx) {
         let pk = self.pickers_mut();
+        pk.clear_items_cache();
         let eff = menu::step(&mut pk.menu, menu::Event::Close(reason));
         pk.hover = hover::Hover::fresh();
         pk.header_menu.close();
@@ -613,7 +633,7 @@ fn cmp_fold(a: &str, b: &str) -> std::cmp::Ordering {
     a.to_lowercase().cmp(&b.to_lowercase())
 }
 
-fn cmp_provider_rank(a: &Model, b: &Model) -> std::cmp::Ordering {
+pub(super) fn cmp_provider_rank(a: &Model, b: &Model) -> std::cmp::Ordering {
     let pa = POPULAR.iter().position(|p| *p == a.provider()).unwrap_or(POPULAR.len());
     let pb = POPULAR.iter().position(|p| *p == b.provider()).unwrap_or(POPULAR.len());
     pa.cmp(&pb).then_with(|| if pa == POPULAR.len() { cmp_fold(&a.group, &b.group) } else { std::cmp::Ordering::Equal })
@@ -653,7 +673,7 @@ fn picker_keys<S: PickerHost>(s: &mut S, ev: &KeyEvent, tx: &mut Tx) -> bool {
                         tx.scroll_into_view_in("picker-scroll", format!("option-{key}"));
                         s.pickers_mut().activate(key);
                     } else {
-                        let keys: Vec<String> = items.into_iter().map(|i| i.key).collect();
+                        let keys: Vec<String> = items.iter().map(|i| i.key.clone()).collect();
                         let eff = menu::step(&mut s.pickers_mut().menu, menu::Event::Step { step, items: &keys });
                         s.apply_menu_effect(eff, tx);
                     }
@@ -667,7 +687,7 @@ fn picker_keys<S: PickerHost>(s: &mut S, ev: &KeyEvent, tx: &mut Tx) -> bool {
                 if let Some(key) = s.picker_active() { s.choose_picker_tx(&key, tx); }
             }
             None if matches!(ev.key, Key::Home | Key::End) && ev.mods == Default::default() && open != Kind::Model => {
-                let keys: Vec<String> = s.picker_items().into_iter().map(|i| i.key).collect();
+                let keys: Vec<String> = s.picker_items().iter().map(|i| i.key.clone()).collect();
                 let eff = menu::step(&mut s.pickers_mut().menu, menu::Event::Jump { last: ev.key == Key::End, items: &keys });
                 s.apply_menu_effect(eff, tx);
             }

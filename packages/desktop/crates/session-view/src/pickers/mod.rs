@@ -19,6 +19,7 @@ pub mod go_badge;
 pub mod go_meter;
 mod host;
 pub mod hover;
+mod items_cache;
 pub mod manage;
 pub use opencode_ui::provider_mark as mark;
 pub mod menu;
@@ -48,6 +49,7 @@ pub use flyout::EffortFlyout;
 pub use go_meter::{GoMeterStatus, GoRow, GoUsage, GoWindow, GoWindowKind};
 pub use host::PickerHost;
 pub use hover::ModelHover;
+pub use items_cache::{PickerItems, PickerItemsIntoIter};
 pub use prefs::ModelPrefs;
 pub use presets::store::ModelPresetsStore;
 pub use shared::{
@@ -196,6 +198,8 @@ pub struct PickersState {
     /// Whether the pointer is currently over the composer box (used to reveal the default effort
     /// chip without lighting on prompt keyboard focus, `editor.css:87`).
     pub composer_hovered: bool,
+    /// Memoized model-picker items (`Rc<[Item]>`), cleared on close so zero bytes stay retained.
+    pub(crate) items_cache: items_cache::ModelItemsCache,
 }
 
 /// Per-server [`PickerCatalog`] and window-scoped [`PickersState`], split into two [`Tracked`]

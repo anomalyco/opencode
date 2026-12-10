@@ -13,6 +13,7 @@
 //! or keys, is `p.row_active` ([`lit`]); a group's title is [`group_header`]; a shortcut at a
 //! row's end is [`hint`]. App-wide rows, fields and keycaps should take them from here.
 
+mod list;
 pub mod motion;
 pub mod nav;
 mod slide;
@@ -20,13 +21,13 @@ mod slide;
 use std::ops::Range;
 
 use rune::{Align, Color, El, Side, Span, TextEdit, TextStyle, Transition, Tx, col, el, icon, rich, row, text};
-use rune_kit::ScrollBar as _;
 use rune_knobs::Knobs;
 use rune_theme_opencode::icons as ic;
 
 use crate::palette::{Elevate as _, Pal};
 use crate::style::{UI, UI_MED};
 
+pub use list::{List, ViewportWindow};
 pub use nav::{Highlight, HighlightEvent, Lit, Nav, cycle, nav_step_tx, nav_tx};
 pub use slide::jump as jump_highlight;
 
@@ -366,167 +367,6 @@ pub fn group_header(p: &Pal, look: Look, key: impl Into<String>, label: &str, to
     let key: String = key.into();
     row().key(key).transition(Transition::none()).h(top + HEADER_H).w_full().pl(look.label_x()).pr(look.pad_r).pt(top).pb(2.0)
         .child(text(label.to_owned()).font(HEADER).color(p.faint).shrink().truncate_fade())
-}
-
-/// The rows, with group headers between them, in a scroll that shrinks to the room the popover
-/// has. It counts its own height as rows go in.
-pub struct List {
-    look: Look,
-    key: String,
-    rows: Vec<El>,
-    h: f32,
-    /// Where the lit row starts, for the sliding highlight.
-    lit: Option<f32>,
-    under: Option<El>,
-    /// The model dialog's list ([`List::stuck_headers`]).
-    stuck: Option<Stuck>,
-    /// Above the first row or header: the look's inset, or none under the model dialog's
-    /// search, whose first header starts right under the hairline.
-    top: f32,
-    scroll_watch: Option<std::rc::Rc<dyn Fn(rune::ScrollPos)>>,
-}
-
-/// What [`List::stuck_headers`] paints with.
-struct Stuck {
-    fill: Color,
-    lit: Color,
-    bar: rune_kit::ScrollBarStyle,
-}
-
-impl List {
-    pub fn new(key: &str, look: Look) -> List {
-        List {
-            look,
-            key: key.to_owned(),
-            rows: Vec::new(),
-            h: 2.0 * look.inset,
-            lit: None,
-            under: None,
-            stuck: None,
-            top: look.inset,
-            scroll_watch: None,
-        }
-    }
-
-    /// Observes scroll-offset changes on the list's scroll viewport.
-    pub fn on_scroll_offset(&mut self, f: impl Fn(rune::ScrollPos) + 'static) {
-        self.scroll_watch = Some(std::rc::Rc::new(f));
-    }
-
-    fn push(&mut self, e: El, h: f32) {
-        self.h += h + if self.rows.is_empty() { 0.0 } else { self.look.row_gap };
-        self.rows.push(e);
-    }
-
-    /// A group's title, the look's `head` below the search row's hairline, or that plus the row
-    /// gap below the group above.
-    #[inline]
-    pub fn header(&mut self, p: &Pal, key: impl Into<String>, label: &str) {
-        let content = text(label.to_owned()).font(HEADER).color(p.faint).shrink().truncate();
-        self.custom_header_inner(key.into(), content, HEADER_H);
-    }
-
-    /// A group header with custom content (`content_h` tall below `top`), keeping the same
-    /// sticky band, opacity fade, and gradient shade as [`List::header`].
-    #[inline]
-    pub fn custom_header(&mut self, _p: &Pal, key: impl Into<String>, content: El, content_h: f32) {
-        self.custom_header_inner(key.into(), content, content_h);
-    }
-
-    fn custom_header_inner(&mut self, key: String, content: El, content_h: f32) {
-        let top = if self.rows.is_empty() { (self.look.head - self.top).max(0.0) } else { self.look.head };
-        let e = match &self.stuck {
-            // Across the list's inset so rows scroll under an opaque band, its words where the
-            // model names start (34 in, 6 from the end); the label fades out as the next one
-            // comes up, gone just as it would touch it (`select-dialog.css:121-175`,
-            // `select-dialog.tsx:785-818`).
-            // Until it sticks it fills only behind its label (`background-clip: content-box`), so
-            // sliding up over the stuck one its padding never covers that label as it fades.
-            Some(stuck) => {
-                let inset = self.look.inset;
-                let band = rune::Shadow { inset: true, spread: 1.0e4, color: stuck.fill, ..Default::default() };
-                row().key(key).transition(Transition::none()).h(top + content_h).mx(-inset).pl(inset + self.look.pad_l + SLOT + self.look.gap).pr(inset).pt(top).pb(2.0)
-                    .stuck_shadow(band).sticky_top(0.0).stuck_fade(top + content_h - 2.0 - self.look.head, 16.0)
-                    .child(row().key("label").grow(1.0).shrink().min_w(0.0).h_full().center_y().fill(stuck.fill)
-                        .child(content))
-                    // `::after`: the home page's 16 pt eased fade under the stuck header, faded in by
-                    // how far rows have scrolled beneath it, whole at 16 (`select-dialog.tsx:817`).
-                    .child(rune::el().key("shade").absolute(0.0, top + content_h).w_full().h(16.0)
-                        .linear_gradient(std::f32::consts::PI, crate::style::eased_fade(stuck.fill)).stuck_reveal(16.0))
-            }
-            None => row().key(key).transition(Transition::none()).h(top + content_h).w_full().pl(self.look.label_x()).pr(self.look.pad_r).pt(top).pb(2.0).child(content),
-        };
-        self.push(e, top + content_h);
-    }
-
-    /// The model dialog's list (`select-dialog.css:98-187`): no room above its first header,
-    /// every header sticking for the whole list on `bg-base`, the next sliding over it, the rows
-    /// fading in a 16 point band under the stuck one by how far they've scrolled beneath it and
-    /// over 24 points at the list's bottom, the lit row on the hover overlay in both schemes (`select-dialog.css:221-224`), and
-    /// `MenuScroll`'s thumb.
-    pub fn stuck_headers(mut self, p: &Pal) -> Self {
-        self.h -= self.top;
-        self.top = 0.0;
-        self.stuck = Some(Stuck { fill: p.bg_base, lit: p.hover, bar: rune_kit::ScrollBarStyle::menu_scroll(p.border_muted, p.q.border_strong) });
-        self
-    }
-
-    pub fn row(&mut self, e: El) {
-        let h = self.look.row_h;
-        self.push(e, h);
-    }
-
-    /// An option row made with [`Opt::slides`]; when `lit`, the highlight goes under it.
-    pub fn option(&mut self, e: El, lit: bool) {
-        if lit {
-            let gap = if self.rows.is_empty() { 0.0 } else { self.look.row_gap };
-            self.lit = Some(self.h - self.look.inset + gap);
-        }
-        self.row(e);
-    }
-
-    /// Puts the highlight under the lit row, sliding there from the last one lit under the
-    /// same `query`.
-    pub fn slide(&mut self, k: &Knobs, p: &Pal, query: &str) {
-        let fill = self.stuck.as_ref().map_or(p.row_active, |s| s.lit);
-        self.under = self.lit.map(|y| slide::highlight(k, fill, self.look, y, query));
-    }
-
-    /// Anything else (an empty state), `h` tall.
-    pub fn other(&mut self, e: El, h: f32) {
-        self.push(e, h);
-    }
-
-    /// Its height with every row in, before the scroll caps it.
-    pub fn height(&self) -> f32 {
-        self.h
-    }
-
-    pub fn is_empty(&self) -> bool {
-        self.rows.is_empty()
-    }
-
-    /// The scroll keyed `key`, at most `max_h` tall.
-    pub fn build(self, key: &str, max_h: f32) -> El {
-        let list = col().key(self.key).w_full().padding(self.look.inset).pt(self.top).gap(self.look.row_gap).children(self.under).children(self.rows);
-        // The list's 24 point linear mask at its bottom (`search-list.css`'s `--search-list-edge`);
-        // under a stuck header its gradient fades the rows instead.
-        let fade = if self.stuck.is_some() {
-            rune::ScrollFade::strength(24.0).linear().end_only()
-        } else {
-            rune::ScrollFade::strength(8.0)
-        };
-        let mut viewport = col().w_full().h(self.h.min(max_h)).shrink().min_h(0.0).scroll_fade(fade);
-        if let Some(watch) = self.scroll_watch {
-            viewport = viewport.chain_scroll_offset(move |at| watch(at));
-        }
-        match self.stuck {
-            // The arrow keys keep the lit row clear of the stuck header (`scroll-padding-top: 36px`).
-            // The model list's thumb (its own style), else no bar as the menus' lists here have none.
-            Some(stuck) => crate::scroller::scroller(key).hidden(viewport.scroll_margin(36.0), list).scroll_bar_styled(stuck.bar),
-            None => crate::scroller::scroller(key).hidden(viewport, list),
-        }
-    }
 }
 
 /// `composer-suggestions` inherits the page's 13/24 regular face with normal letter spacing.

@@ -97,6 +97,26 @@ impl PaintTracker {
         self.rects.borrow_mut().insert(key.to_owned(), rect);
     }
 
+    /// Key of the row most recently pressed or entered while drag-painting, if any.
+    pub fn active_key(&self) -> Option<&str> {
+        match &self.state {
+            State::Painting { last, .. } => Some(last.as_str()),
+            State::Idle { .. } => None,
+        }
+    }
+
+    /// Prunes cached row rects whose keys fail `keep` (for example, unmounted offscreen,
+    /// filtered, or collapsed rows) without mutating tracked state so stale rects never overlap
+    /// newly mounted rows during drag-painting.
+    pub fn retain_keys(&self, mut keep: impl FnMut(&str) -> bool) {
+        let mut rects = self.rects.borrow_mut();
+        rects.retain(|k, _| keep(k.as_str()));
+        if rects.len().saturating_mul(4) < rects.capacity() && rects.capacity() > 32 {
+            let target = rects.len().saturating_mul(2);
+            rects.shrink_to(target);
+        }
+    }
+
     /// Finds the model key whose laid-out row contains `pt` (in zoomed view coordinates).
     pub fn hit(&self, pt: [f32; 2]) -> Option<String> {
         let [px, py] = pt;

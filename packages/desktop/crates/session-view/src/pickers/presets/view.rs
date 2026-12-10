@@ -1,9 +1,14 @@
 //! UI for the experimental model preset control and popover menu
 //! (`packages/app/src/providers/models/preset-menu.tsx` and `preset-menu.css`, `opencode#69456`).
 
+use std::any::TypeId;
+use std::hash::{Hash, Hasher};
+use std::ops::Range;
+
 use opencode_kit::model::{Model, effort_label};
 use rune::{Align, Color, El, Side, Span, Spring, TextStyle, Transition, Tx, col, el, icon, rich, row, text};
 use rune_theme_opencode::icons as ic;
+use rustc_hash::FxHasher;
 
 use super::actions::{choose_row, set_view, toggle_favorite_row};
 use super::state::{
@@ -21,6 +26,8 @@ use crate::style::UI;
 
 const MENU_W: f32 = 440.0;
 const LIST_MAX_H: f32 = 344.0;
+const PRESET_ROW_H: f32 = 30.0;
+const PRESET_BANNER_EST_H: f32 = 34.0;
 
 const BUTTON: TextStyle = UI.lh(20.0);
 pub(super) const HEADING: TextStyle = TextStyle::new(11.0, 530.0).lh(14.0).tracking(0.01).features("\"tnum\"");
@@ -350,23 +357,84 @@ fn list_section<S: PickerHost>(
                 .child(text(opencode_i18n::t!("dialog.model.empty")).font(ROW_TEXT).color(p.faint)),
         );
     } else {
+        let mut total_h = 8.0_f32;
         for (idx, entry) in entry_list.iter().enumerate() {
-            let child = match entry {
-                Entry::Heading { label, count } => {
-                    let h = if idx == 0 { 24.0 } else { 30.0 };
-                    row()
-                        .key(heading_key(label))
+            total_h += match entry {
+                Entry::Heading { .. } => if idx == 0 { 24.0 } else { 30.0 },
+                Entry::Row { .. } => PRESET_ROW_H,
+                Entry::Moved | Entry::Found { .. } | Entry::Offered { .. } => PRESET_BANNER_EST_H,
+            };
+        }
+        let window = pop::ViewportWindow::read("model-presets-scroll", "model-presets-list", max_h)
+            .clamped(total_h, max_h);
+        let mut y = 4.0_f32;
+        let mut skipped: Option<(usize, usize)> = None;
+        let flush_gap = |body: El, skipped: &mut Option<(usize, usize)>| -> El {
+            if let Some((first, count)) = skipped.take() {
+                body.child(
+                    el().key(format!("preset-gap-{first}"))
                         .w_full()
-                        .h(h)
-                        .px(10.0)
-                        .pb(4.0)
-                        .gap(8.0)
-                        .items_end()
-                        .justify_between()
-                        .child(text(label.clone()).font(HEADING).color(p.faint).truncate_fade().shrink().min_w(0.0))
-                        .children(count.map(|n| text(n.to_string()).font(HEADING).color(p.icon_faint)))
+                        .h(count as f32 * PRESET_ROW_H)
+                        .transition(Transition::none()),
+                )
+            } else {
+                body
+            }
+        };
+        for (idx, entry) in entry_list.iter().enumerate() {
+            match entry {
+                Entry::Row { row: r, number, host } => {
+                    let is_active = active.is_some_and(|a| a.id == r.id);
+                    let is_cur = same_preset(Some(&r.preset), current);
+                    if is_active || is_cur || window.contains(y, PRESET_ROW_H) {
+                        body = flush_gap(body, &mut skipped);
+                        let offered = if r.preset.speed.is_some() { pk.speeds_for(&r.model.key) } else { Vec::new() };
+                        let offer = row_offer(pk, r.model, r.preset.speed.as_deref());
+                        let show_effort = !r.is_offer_row()
+                            && (matches!(r.kind, RowKind::Preset(_)) || r.preset.variant.is_some() || is_cur);
+                        body = body.child(memo_preset_row::<S>(
+                            p,
+                            pk,
+                            r,
+                            *number,
+                            host.as_deref(),
+                            view,
+                            single,
+                            is_active,
+                            is_cur,
+                            highlight_q,
+                            show_effort,
+                            &offered,
+                            offer.as_ref(),
+                        ));
+                    } else {
+                        match &mut skipped {
+                            Some((_, count)) => *count += 1,
+                            None => skipped = Some((idx, 1)),
+                        }
+                    }
+                    y += PRESET_ROW_H;
+                }
+                Entry::Heading { label, count } => {
+                    body = flush_gap(body, &mut skipped);
+                    let h = if idx == 0 { 24.0 } else { 30.0 };
+                    body = body.child(
+                        row()
+                            .key(heading_key(label))
+                            .w_full()
+                            .h(h)
+                            .px(10.0)
+                            .pb(4.0)
+                            .gap(8.0)
+                            .items_end()
+                            .justify_between()
+                            .child(text(label.clone()).font(HEADING).color(p.faint).truncate_fade().shrink().min_w(0.0))
+                            .children(count.map(|n| text(n.to_string()).font(HEADING).color(p.icon_faint))),
+                    );
+                    y += h;
                 }
                 Entry::Moved => {
+                    body = flush_gap(body, &mut skipped);
                     let note = opencode_i18n::t!("model.presets.speeds.note");
                     let kbd = super::tune::kbd_chip(p, &keys_label(&[alt_label(), "F"]));
                     let dismiss = el()
@@ -384,42 +452,46 @@ fn list_section<S: PickerHost>(
                             tx.instant();
                             s.pickers_mut().presets_store.note_speeds();
                         });
-                    row()
-                        .key("model-presets-moved")
-                        .w_full()
-                        .min_h(30.0)
-                        .mb(4.0)
-                        .pl(10.0)
-                        .pr(4.0)
-                        .py(6.0)
-                        .gap(8.0)
-                        .center_y()
-                        .radius(5.0)
-                        .fill(p.hover)
-                        .child(icon(&BOLT, 16.0).color(p.icon_muted))
-                        // The note wraps in the room between its icon and its close button, as
-                        // Desktop's does (`min-w-0 flex-1` on a wrapping span): on one line it ran
-                        // under its keycap and pushed the close button out of the menu. Its
-                        // sentence ends in the keycap ("… Pick a model, then ⌥F"), so the keycap
-                        // wraps with the words. A language without spaces is one word here, which
-                        // wraps inside itself.
-                        .child(
-                            row()
-                                .key("model-presets-moved-words")
-                                .label_static(note)
-                                .grow(1.0)
-                                .min_w(0.0)
-                                .flex_wrap()
-                                .gaps(0.0, NOTE_WORD_GAP)
-                                .center_y()
-                                .children(note.split_whitespace().map(|word| {
-                                    text(word.to_owned()).font(SMALL).color(p.muted).wrap().shrink().min_w(0.0)
-                                }))
-                                .child(kbd),
-                        )
-                        .child(dismiss)
+                    body = body.child(
+                        row()
+                            .key("model-presets-moved")
+                            .w_full()
+                            .min_h(30.0)
+                            .mb(4.0)
+                            .pl(10.0)
+                            .pr(4.0)
+                            .py(6.0)
+                            .gap(8.0)
+                            .center_y()
+                            .radius(5.0)
+                            .fill(p.hover)
+                            .child(icon(&BOLT, 16.0).color(p.icon_muted))
+                            // The note wraps in the room between its icon and its close button, as
+                            // Desktop's does (`min-w-0 flex-1` on a wrapping span): on one line it ran
+                            // under its keycap and pushed the close button out of the menu. Its
+                            // sentence ends in the keycap ("… Pick a model, then ⌥F"), so the keycap
+                            // wraps with the words. A language without spaces is one word here, which
+                            // wraps inside itself.
+                            .child(
+                                row()
+                                    .key("model-presets-moved-words")
+                                    .label_static(note)
+                                    .grow(1.0)
+                                    .min_w(0.0)
+                                    .flex_wrap()
+                                    .gaps(0.0, NOTE_WORD_GAP)
+                                    .center_y()
+                                    .children(note.split_whitespace().map(|word| {
+                                        text(word.to_owned()).font(SMALL).color(p.muted).wrap().shrink().min_w(0.0)
+                                    }))
+                                    .child(kbd),
+                            )
+                            .child(dismiss),
+                    );
+                    y += PRESET_BANNER_EST_H;
                 }
                 Entry::Found { speed, count } => {
+                    body = flush_gap(body, &mut skipped);
                     let sp_icon = if speed == "flex" || speed == "standby" { &CLOCK } else { &BOLT };
                     let sp_name = speed_name(Some(speed));
                     let msg = if *count > 0 {
@@ -427,9 +499,11 @@ fn list_section<S: PickerHost>(
                     } else {
                         opencode_i18n::t!("model.presets.speeds.none", speed = sp_name)
                     };
-                    note_banner(p, "model-presets-found", sp_icon, msg)
+                    body = body.child(note_banner(p, "model-presets-found", sp_icon, msg));
+                    y += PRESET_BANNER_EST_H;
                 }
                 Entry::Offered { free, count } => {
+                    body = flush_gap(body, &mut skipped);
                     let msg = if *count > 0 {
                         if *free {
                             opencode_i18n::plural!("model.presets.offers.free", *count)
@@ -439,37 +513,16 @@ fn list_section<S: PickerHost>(
                     } else {
                         opencode_i18n::t!("model.presets.offers.none").to_owned()
                     };
-                    note_banner(p, "model-presets-offered", &STAR, msg)
+                    body = body.child(note_banner(p, "model-presets-offered", &STAR, msg));
+                    y += PRESET_BANNER_EST_H;
                 }
-                Entry::Row { row: r, number, host } => {
-                    let is_active = active.is_some_and(|a| a.id == r.id);
-                    let is_cur = same_preset(Some(&r.preset), current);
-                    let offered = pk.speeds_for(&r.model.key);
-                    let offer = row_offer(pk, r.model, r.preset.speed.as_deref());
-                    let show_effort = !r.is_offer_row()
-                        && (matches!(r.kind, RowKind::Preset(_)) || r.preset.variant.is_some() || is_cur);
-                    preset_row::<S>(
-                        p,
-                        pk,
-                        r,
-                        *number,
-                        host.as_deref(),
-                        view,
-                        single,
-                        is_active,
-                        is_cur,
-                        highlight_q,
-                        show_effort,
-                        &offered,
-                        offer.as_ref(),
-                    )
-                }
-            };
-            body = body.child(child);
+            }
         }
+        body = flush_gap(body, &mut skipped);
     }
 
-    let viewport = col().w_full().max_h(max_h).shrink().min_h(0.0);
+    // Opt out of GPU pose-only scroll so `window_layout_with` wakes on band crossings.
+    let viewport = col().w_full().max_h(max_h).shrink().min_h(0.0).on_scroll_offset(|_| {});
     crate::scroller::scroller("model-presets-scroll").hidden(viewport, body)
 }
 
@@ -496,7 +549,7 @@ fn note_banner(p: &Pal, key: &'static str, glyph: &'static rune::Icon, msg: Stri
 }
 
 #[allow(clippy::too_many_arguments)]
-fn preset_row<S: PickerHost>(
+fn memo_preset_row<S: PickerHost>(
     p: &Pal,
     pk: &crate::pickers::Pickers,
     r: &Row<'_>,
@@ -511,6 +564,48 @@ fn preset_row<S: PickerHost>(
     offered: &[Speed],
     offer: Option<&Offer>,
 ) -> El {
+    let mark = name_match_range(&r.model.name, query);
+    let kind_tag = match r.kind {
+        RowKind::Preset(i) => (1u8, i),
+        RowKind::Model => (0u8, 0),
+    };
+    let mut h = FxHasher::default();
+    (TypeId::of::<S>(), p.theme, p.generation, p.dark, p.forced, p.readable).hash(&mut h);
+    (opencode_i18n::locale().id(), opencode_i18n::direction() as u8).hash(&mut h);
+    (r.id.as_str(), kind_tag, r.model.key.as_ref(), r.model.name.as_ref(), pk.catalog.models.family(&r.model.key)).hash(&mut h);
+    (&r.preset, number, host, view as u8, single, is_active, is_cur, show_effort).hash(&mut h);
+    (
+        mark.as_ref().map(|m| (m.start, m.end)),
+        offer.map(|o| (o.free, o.off.to_bits(), o.until.as_deref())),
+        offered.len(),
+    )
+        .hash(&mut h);
+    r.preset.speed.as_deref().map(|sp| bolts_of(sp, offered)).hash(&mut h);
+    for sp in offered {
+        (sp.id.as_str(), sp.faster, sp.factor.map(f64::to_bits)).hash(&mut h);
+    }
+    // `rune::memo` assigns its ID as the root element's key, preserving `model-presets-row-*` lookups.
+    rune::memo(format!("model-presets-row-{}", r.id), h.finish(), || {
+        preset_row::<S>(p, pk, r, number, host, view, single, is_active, is_cur, mark, show_effort, offered, offer)
+    })
+}
+
+#[allow(clippy::too_many_arguments)]
+fn preset_row<S: PickerHost>(
+    p: &Pal,
+    pk: &crate::pickers::Pickers,
+    r: &Row<'_>,
+    number: Option<usize>,
+    host: Option<&str>,
+    view: PresetView,
+    single: bool,
+    is_active: bool,
+    is_cur: bool,
+    mark: Option<Range<usize>>,
+    show_effort: bool,
+    offered: &[Speed],
+    offer: Option<&Offer>,
+) -> El {
     let is_preset = matches!(r.kind, RowKind::Preset(_));
     let key_str = number.map(|n| keys_label(&[mod_label(), &n.to_string()])).unwrap_or_default();
     let key_slot = row()
@@ -519,7 +614,7 @@ fn preset_row<S: PickerHost>(
         .center()
         .child(text(key_str).font(KEY_SLOT).color(p.faint));
 
-    let name_el = matched_name(p, &r.model.name, query);
+    let name_el = matched_name(p, &r.model.name, mark);
     // Beside who serves it, the name keeps its own width and the host takes the room left, so the
     // host shortens first (`preset-menu.css`: the name's `flex-grow: 0`, the host's `flex: 1 1 0`).
     // Not `.grow(0.0)`: Rune's grow is `flex: g 1 0`, whose zero basis left the name no width.
@@ -592,7 +687,6 @@ fn preset_row<S: PickerHost>(
 
     let row_id = r.id.clone();
     let mut line = row()
-        .key(format!("model-presets-row-{}", r.id))
         .role("option")
         .checked(is_cur)
         .w_full()
@@ -621,22 +715,38 @@ fn preset_row<S: PickerHost>(
     line
 }
 
-fn matched_name(p: &Pal, name: &str, query: &str) -> El {
+/// First case-insensitive match of `query` in `name`, using a zero-alloc ASCII byte scan
+/// (matching `dialog::search_match`) before falling back to Unicode lowercasing.
+fn name_match_range(name: &str, query: &str) -> Option<Range<usize>> {
     let q = query.trim();
-    if !q.is_empty() {
-        let lower_name = name.to_lowercase();
-        let lower_q = q.to_lowercase();
-        if let Some(at) = lower_name.find(&lower_q) {
-            let end = at + lower_q.len();
-            if name.is_char_boundary(at) && name.is_char_boundary(end) {
-                return rich(name.to_owned(), vec![Span::new(at, end).weight(530.0)])
-                    .font(ROW_TEXT)
-                    .color(p.text)
-                    .truncate_fade()
-                    .shrink()
-                    .min_w(0.0);
-            }
-        }
+    if q.is_empty() {
+        return None;
+    }
+    if name.is_ascii() && q.is_ascii() {
+        let (hay, needle) = (name.as_bytes(), q.as_bytes());
+        return hay
+            .windows(needle.len())
+            .position(|w| w.eq_ignore_ascii_case(needle))
+            .map(|at| at..at + needle.len());
+    }
+    let lower_name = name.to_lowercase();
+    let lower_q = q.to_lowercase();
+    if lower_name.len() != name.len() {
+        return None;
+    }
+    let at = lower_name.find(&lower_q)?;
+    let end = at + lower_q.len();
+    (end <= name.len() && name.is_char_boundary(at) && name.is_char_boundary(end)).then_some(at..end)
+}
+
+fn matched_name(p: &Pal, name: &str, mark: Option<Range<usize>>) -> El {
+    if let Some(r) = mark {
+        return rich(name.to_owned(), vec![Span::new(r.start, r.end).weight(530.0)])
+            .font(ROW_TEXT)
+            .color(p.text)
+            .truncate_fade()
+            .shrink()
+            .min_w(0.0);
     }
     text(name.to_owned())
         .font(ROW_TEXT)
