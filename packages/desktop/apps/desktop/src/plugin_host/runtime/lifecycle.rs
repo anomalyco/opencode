@@ -264,7 +264,6 @@ fn stop(app: &mut App, i: usize, script: Script, sleeping: bool) {
     script.close_completions();
     drop(script);
     half.adopted_vm.set(None);
-    half.timers.borrow_mut().clear();
     half.in_flight_async.borrow_mut().clear();
     *half.contribs.borrow_mut() = plugin::Contribs::default();
     crate::plugin_host::contrib::bump();
@@ -465,7 +464,6 @@ pub fn poll(
     let entry_epoch = epoch();
     let entry_store_gen = services::store::generation();
     let entry_wake_seq = rune::Tracked::untracked(&app.plugins).wake_seq.load(Ordering::Acquire);
-    let entry_timer_epoch = poll_state::window_timer_epoch();
     if fresh {
         if let Some(slot) = app.kernel.slots.try_untracked(&BADGE_SCOPE_STAMP) { slot.0.set(None); }
         dormant::prune_mismatched_badges(app);
@@ -484,10 +482,6 @@ pub fn poll(
     }
     servers::poll_actions(app, tx);
     let now = *app.clock;
-    if now.is_finite() {
-        rune::Tracked::untracked(&app.plugins).clock_anchor.set(Some((now, rune::time::Instant::now())));
-        app_half::note_clock(now);
-    }
     maybe_mark_metrics(app, now);
     // Set and taken through a cell: a hover or visible-rows entry that asked for nothing writes
     // no host state, so the regions showing plugin surfaces keep (the poll that carries out what
@@ -506,9 +500,8 @@ pub fn poll(
         entry_epoch,
         entry_store_gen,
         entry_wake_seq,
-        entry_timer_epoch,
     };
-    if !changed && !asked && !fresh && poll_state::check_quiescent(app, poll_snap) {
+    if !changed && !asked && !fresh && poll_state::check_quiescent(app, poll_snap, tx) {
         let ui_changed = crate::plugin_host::ui::tooltip::poll(app, tx)
             | crate::plugin_host::services::composer_state::poll_route(app);
         if ui_changed {
@@ -671,9 +664,6 @@ pub fn poll(
         let p = &app.plugins.list[i];
         let Some(script) = p.script() else { continue };
         ran |= spans::record_opt(perf_spans.as_ref(), spans::POLL_PLUGINS_VM, label, || cx::enter(app, || script.poll(now, tx)));
-        if let Some(live_vm) = script.vm_id() {
-            p.half.timers.borrow_mut().prune_for_vm(live_vm, now);
-        }
         changed |= p.half.epoch.get() != before || (!p.half.owns_redraw && ran);
     }
     if services::store::generation() != loop_entry_store_gen {
@@ -697,7 +687,7 @@ pub fn poll(
         app.plugins.synced.set(contrib_ep);
         spans::record_opt(perf_spans.as_ref(), spans::POLL_PLUGINS_MEDIA_REQ, Some("plugin_host.contrib_sync"), || crate::plugin_host::contrib::sync(app));
     }
-    poll_state::settle(app, poll_snap, changed, asked);
+    poll_state::settle(app, poll_snap, changed, asked, tx);
     changed || asked
 }
 

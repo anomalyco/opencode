@@ -396,9 +396,6 @@ pub struct PluginHost {
     pub project_attempt: rune::machine::Attempt,
     /// The poll clock of the last poll.
     clock: Cell<f64>,
-    /// `(clock, Instant)` anchor matching `rune_psychoscript::task::Sched::now()` so timer
-    /// deadlines armed during quiescent spans use real elapsed seconds.
-    pub(crate) clock_anchor: Cell<Option<(f64, rune::time::Instant)>>,
     /// The epoch the registries read off the app's state were last mirrored at.
     synced: Cell<u64>,
     /// Last `services::store::generation()` observed at the end of `lifecycle::poll`.

@@ -5,7 +5,7 @@
 
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
@@ -13,7 +13,7 @@ use opencode_plugin_spec::{DisposeReason, Manifest};
 use rune::Tx;
 use rune_psychoscript::{Compiled, Data, JsFn, LogLevel, Script, Sources};
 
-use super::plugin::{Half, Kind, TimerQuery};
+use super::plugin::{Half, Kind};
 use super::vm;
 use crate::App;
 use crate::plugin_host::{Catalogs, Origin, Tier, console, cx, services};
@@ -57,12 +57,35 @@ pub struct AppHalf {
     compiled: RefCell<Option<(OriginKey, Compiled)>>,
 }
 
-/// Process-wide counter bumped whenever any app-half waker fires, an app half starts/stops, or an
-/// app half arms a JS timer, so every window's quiescent gate observes app-half activity in O(1).
+/// Process-wide counter bumped whenever any app-half waker fires or an app half starts/stops,
+/// so every window's quiescent gate observes app-half activity in O(1).
 static APP_HALF_WAKE_SEQ: AtomicU64 = AtomicU64::new(0);
 
+/// Shared monotonic origin for process-wide app halves (`rune::time::Instant`, `wasm32`-safe)
+/// so every window drives `AppHalf` on one clock domain regardless of each window's `wall_start`.
+static APP_CLOCK_ORIGIN: OnceLock<rune::time::Instant> = OnceLock::new();
+
 #[inline]
-pub(super) fn bump_wake_seq() {
+fn use_shared_clock() -> bool {
+    !crate::headless() || crate::realtime()
+}
+
+/// Process-wide clock seconds for `AppHalf`.
+///
+/// Uses a single shared monotonic origin in live / realtime runs (so multi-window apps with
+/// distinct per-window `wall_start` epochs never fight over `AppHalf`'s scheduler clock) and falls
+/// back to the calling window's virtual `window_now` in non-realtime headless runs.
+#[inline]
+pub(super) fn clock_now(window_now: f64) -> f64 {
+    if use_shared_clock() {
+        APP_CLOCK_ORIGIN.get_or_init(rune::time::now).elapsed().as_secs_f64()
+    } else {
+        window_now
+    }
+}
+
+#[inline]
+fn bump_wake_seq() {
     APP_HALF_WAKE_SEQ.fetch_add(1, Ordering::Release);
 }
 
@@ -118,26 +141,6 @@ thread_local! {
     static MENUBAR_EPOCH: Cell<Option<(usize, u64, u64, u64, bool)>> = const { Cell::new(None) };
     /// `APP_HALF_WAKE_SEQ` snapshot captured at entry to the most recent `app_half::poll`.
     static LAST_POLLED_WAKE_SEQ: Cell<u64> = const { Cell::new(0) };
-    /// Last finite `(clock, Instant)` anchor observed by `app_half::poll` / `lifecycle::poll`
-    /// so app-half timers armed outside `cx::enter` match `Sched::now()` real elapsed time.
-    static LAST_POLLED_CLOCK: Cell<Option<(f64, rune::time::Instant)>> = const { Cell::new(None) };
-}
-
-/// Updates the shared app-half clock anchor whenever a finite poll clock is observed.
-#[inline]
-pub(super) fn note_clock(now: f64) {
-    if now.is_finite() {
-        LAST_POLLED_CLOCK.set(Some((now, rune::time::Instant::now())));
-    }
-}
-
-/// Real elapsed clock matching `Sched::now()` for app-half timer registration outside `cx::enter`.
-#[inline]
-pub(super) fn real_clock_now() -> f64 {
-    match LAST_POLLED_CLOCK.get() {
-        Some((clock, at)) => clock + at.elapsed().as_secs_f64(),
-        None => f64::NAN,
-    }
 }
 
 /// Whether at least one process-wide app half is currently running.
@@ -275,7 +278,6 @@ pub fn stop(id: &str) {
         services::reap(&a.half, None);
         services::notifications::reap_app(id);
         services::store::withdraw_owner(id, Kind::App, None);
-        a.half.timers.borrow_mut().clear();
         bump_wake_seq();
         crate::plugin_host::contrib::bump();
     }
@@ -316,8 +318,12 @@ fn run_before_quit(app: Option<&App>) {
             any |= fire_half_signal(a, app, "App.BeforeQuit", None);
         }
         if any {
-            let now = POLLED.get();
-            let clock = if now.is_finite() { now } else { 0.0 };
+            let clock = if use_shared_clock() {
+                clock_now(0.0)
+            } else {
+                let now = POLLED.get();
+                if now.is_finite() { now } else { 0.0 }
+            };
             let mut tx = Tx::default();
             for _ in 0..8 {
                 let mut progressed = false;
@@ -380,72 +386,71 @@ fn fire_half_signal(a: &AppHalf, app: Option<&App>, name: &str, payload: Option<
     })
 }
 
-/// Earliest armed JS timer wake deadline across all running process-wide app halves.
-pub(super) fn next_timer_at() -> TimerQuery {
+/// Earliest armed JS timer or live deferred-task deadline across all running process-wide app
+/// halves (on the shared [`clock_now`] domain).
+pub(super) fn next_timer_at() -> Option<f64> {
     HALVES.with_borrow(|halves| {
-        let mut earliest = TimerQuery::None;
-        for a in halves {
-            let Some(vm) = a.half.adopted_vm.get().or_else(|| a.script.vm_id()) else {
-                continue;
-            };
-            earliest = earliest.merge(a.half.timers.borrow().next_wake_at(vm));
-        }
-        earliest
+        halves
+            .iter()
+            .filter_map(|a| a.script.next_deadline())
+            .reduce(f64::min)
     })
 }
 
-/// True when process-wide app halves have zero pending events, signals, askpass listeners, timers,
-/// or waker/script-version advances at `now`, and `MENUBAR_EPOCH` already matches the current
-/// `(halves_len, entry_epoch, entry_store_gen, updater_rev, updater_on)` tuple so `lifecycle::poll`
-/// can take its quiescent fast-exit without desyncing app halves or menubar refreshes.
-pub(super) fn is_idle_clean(app: &App, now: f64, entry_epoch: u64, entry_store_gen: u64) -> bool {
+/// Probes process-wide app halves in a single pass at `app_now` (from [`clock_now`]), returning
+/// `(clean, earliest_next_deadline)` on the shared app-half clock domain.
+///
+/// `clean` is true when app halves have zero pending events, signals, askpass listeners, due
+/// timers/deferred tasks, or waker/script-version advances at `app_now`, and `MENUBAR_EPOCH`
+/// already matches `(halves_len, entry_epoch, entry_store_gen, updater_rev, updater_on)`.
+pub(super) fn probe_idle(
+    app: &App,
+    app_now: f64,
+    entry_epoch: u64,
+    entry_store_gen: u64,
+) -> (bool, Option<f64>) {
     let updater_rev = crate::updater::revision_untracked(app);
     let updater_on = crate::updater::shared_enabled();
     HALVES.with_borrow(|halves| {
-        if MENUBAR_EPOCH.get() != Some((halves.len(), entry_epoch, entry_store_gen, updater_rev, updater_on)) {
-            return false;
-        }
         if halves.is_empty() {
-            return true;
+            let menubar_clean = MENUBAR_EPOCH.get()
+                == Some((0, entry_epoch, entry_store_gen, updater_rev, updater_on));
+            return (menubar_clean, None);
         }
-        if APP_HALF_WAKE_SEQ.load(Ordering::Acquire) != LAST_POLLED_WAKE_SEQ.get()
-            || services::askpass::has_listeners()
-        {
-            return false;
-        }
+        let mut clean = MENUBAR_EPOCH.get()
+            == Some((halves.len(), entry_epoch, entry_store_gen, updater_rev, updater_on))
+            && APP_HALF_WAKE_SEQ.load(Ordering::Acquire) == LAST_POLLED_WAKE_SEQ.get()
+            && !services::askpass::has_listeners();
         let cur_closed_seq = services::app_meta::host_window_closed_seq();
         let cur_removed_seq = services::app_meta::workspace_removed_seq();
-        halves.iter().all(|a| {
-            let timer_ok = a
-                .half
-                .adopted_vm
-                .get()
-                .or_else(|| a.script.vm_id())
-                .is_none_or(|vm| match a.half.timers.borrow().next_wake_at(vm) {
-                    TimerQuery::None => true,
-                    TimerQuery::DueAt(t) => now + 1e-6 < t,
-                    TimerQuery::Unknown => false,
-                });
-            a.updater_rev.get() == updater_rev
-                && a.half.host_window_closed_seq.get() == cur_closed_seq
-                && a.half.workspace_removed_seq.get() == cur_removed_seq
-                && !a.half.procs.has_pending()
-                && !a.half.watchers.has_pending()
-                && !a.half.sockets.has_pending()
-                && a.script.version() == a.last_polled_version.get()
-                && timer_ok
-        })
+        let mut earliest: Option<f64> = None;
+        for a in halves {
+            if let Some(t) = a.script.next_deadline() {
+                earliest = Some(earliest.map_or(t, |cur| cur.min(t)));
+                clean &= app_now + 1e-6 < t;
+            }
+            if clean {
+                clean = a.updater_rev.get() == updater_rev
+                    && a.half.host_window_closed_seq.get() == cur_closed_seq
+                    && a.half.workspace_removed_seq.get() == cur_removed_seq
+                    && !a.half.procs.has_pending()
+                    && !a.half.watchers.has_pending()
+                    && !a.half.sockets.has_pending()
+                    && a.script.version() == a.last_polled_version.get();
+            }
+        }
+        (clean, earliest)
     })
 }
 
-/// Polls every app half once per tick.
-pub fn poll(app: &App, now: f64, tx: &mut Tx) -> bool {
-    if POLLED.get() == now {
+/// Polls every app half once per tick on the shared [`clock_now`] domain.
+pub fn poll(app: &App, window_now: f64, tx: &mut Tx) -> bool {
+    let app_now = clock_now(window_now);
+    let entry_wake_seq = APP_HALF_WAKE_SEQ.load(Ordering::Acquire);
+    if POLLED.get() == app_now && entry_wake_seq == LAST_POLLED_WAKE_SEQ.get() {
         return false;
     }
-    POLLED.set(now);
-    note_clock(now);
-    let entry_wake_seq = APP_HALF_WAKE_SEQ.load(Ordering::Acquire);
+    POLLED.set(app_now);
     let updater_rev = crate::updater::revision_untracked(app);
     let any_askpass = services::askpass::has_listeners();
     let cur_closed_seq = services::app_meta::host_window_closed_seq();
@@ -554,10 +559,7 @@ pub fn poll(app: &App, now: f64, tx: &mut Tx) -> bool {
             if (watch_more || ws_more) && let Some(w) = &app.plugins.waker {
                 w();
             }
-            let ran = cx::enter(app, || a.script.poll(now, tx)) || ws_ran;
-            if let Some(live_vm) = a.script.vm_id() {
-                a.half.timers.borrow_mut().prune_for_vm(live_vm, now);
-            }
+            let ran = cx::enter(app, || a.script.poll(app_now, tx)) || ws_ran;
             a.last_polled_version.set(a.script.version());
             changed || before != a.half.epoch.get() || (!a.half.owns_redraw && ran)
         })
