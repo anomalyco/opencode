@@ -2,25 +2,25 @@
   "generated_at": "2026-12-10",
   "upstream_repo": "anomalyco/opencode",
   "upstream_reference_base": "f6e0c2d0833ffe772035f221fed923e1cd5fb408",
-  "upstream_head": "2d50bdddc21a9e106e06a875cad1ee729014276c",
+  "upstream_head": "7cfe71d1c33f861f7819e6d691dc93f15b213f9d",
   "upstream_pre_window_base": "3751be8138ebcf33343eb3f3d011b32fc814103c",
   "rune_desktop_repo": "anomalyco/opencode-rune",
-  "rune_desktop_head": "25e4dd6e30",
-  "post_1114_commit_count": 1744,
-  "post_1114_in_ledger": 536,
-  "post_1114_skipped": 1208,
+  "rune_desktop_head": "09d96f064f",
+  "post_1114_commit_count": 1748,
+  "post_1114_in_ledger": 537,
+  "post_1114_skipped": 1211,
   "post_1114_skipped_breakdown": {
     "test-only": 113,
     "ci-bench-deps": 50,
-    "docs-site-data": 168,
+    "docs-site-data": 171,
     "tui-only": 55,
     "cli-acp-only": 129,
     "server-core-ai-codemode-internal": 693
   },
   "pre_1114_carryover_rows": 15,
-  "total_ledger_rows": 557,
+  "total_ledger_rows": 558,
   "status_counts": {
-    "have it": 396,
+    "have it": 397,
     "not applicable": 154,
     "differs on purpose": 1,
     "partly": 2,
@@ -15186,6 +15186,46 @@
       "depends_on": "none",
       "risks": "none",
       "workstream": "N/A"
+    },
+    {
+      "id": "UP-537",
+      "window": "post-1120",
+      "pr": 69536,
+      "sha": "7eb6677742",
+      "title": "feat(core): show Google's Unpaid Services Terms while signing in to the Google AI Ultra plan",
+      "merged": "2026-12-09",
+      "packages": [
+        "app",
+        "cli",
+        "cli-rs",
+        "client",
+        "core",
+        "plugin",
+        "protocol",
+        "schema"
+      ],
+      "main_files": [
+        "packages/app/src/providers/connect/dialog.tsx",
+        "packages/app/src/providers/connect/dialog.standalone.lab.tsx",
+        "packages/app/src/lab/dialog-runtime.tsx",
+        "packages/client/src/promise/generated/types.ts",
+        "packages/plugin/src/effect/integration.ts",
+        "packages/plugin/src/promise/integration.ts"
+      ],
+      "summary": "Adds optional notice?: string to Integration.Attempt and OAuth authorization responses, sets Google's Unpaid Services Terms notice on the Google AI Ultra plan OAuth provider, prints attempt.notice in the CLI login flow, and renders SignInNotice in the Connect dialog's OAuth code and browser steps as a muted paragraph with its trailing URL turned into an underlined Learn more external link.",
+      "size": "S",
+      "status": "have it",
+      "rune_files": [
+        "apps/desktop/src/dialogs/connect.rs",
+        "crates/opencode-kit/src/integration.rs",
+        "features/connect/src/steps/auth.rs",
+        "scripts/cursor-allow.txt"
+      ],
+      "status_evidence": "Ported in #3113 (09d96f064f): adds Authorization.notice parsing in crates/opencode-kit/src/integration.rs; adds split_notice and auth_notice in features/connect/src/steps/auth.rs to render a provider's sign-in notice as a muted paragraph with its first http(s):// URL turned into an underlined common.learnMore external link (opening via open_url with Cursor::Default matching plain ExternalLink), wired into both code and browser OAuth steps; adds the connect-signin-notice preview scene in apps/desktop/src/dialogs/connect.rs and updates scripts/cursor-allow.txt. Server/core/CLI/schema/protocol/client/plugin/lab hunks are N/A on Rune desktop.",
+      "depends_on": "none",
+      "risks": "none",
+      "workstream": "N/A",
+      "rune_pr": "#3113"
     }
   ],
   "browser_security_review": {
