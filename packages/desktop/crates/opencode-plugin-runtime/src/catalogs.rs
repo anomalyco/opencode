@@ -21,22 +21,31 @@ impl Default for Catalogs {
     }
 }
 
-/// A folder plugin's catalog files by language, and the ones parsed so far (shared with the
-/// hot-reload thread, which prepares them).
+type Catalog = Arc<BTreeMap<String, String>>;
+
+/// A folder plugin's files (shared zero-copy with `Origin::Dir`), and the languages parsed so
+/// far (including `None` for missing languages so repeated lookups never rescan `files`).
 #[derive(Default)]
 pub struct Folder {
-    texts: BTreeMap<String, String>,
-    parsed: Mutex<BTreeMap<String, Arc<BTreeMap<String, String>>>>,
+    files: Arc<[(String, String)]>,
+    parsed: Mutex<BTreeMap<String, Option<Catalog>>>,
 }
 
 impl Catalogs {
     /// The catalogs among a plugin folder's `files`: flat objects of strings.
     pub fn folder(files: &[(String, String)]) -> Catalogs {
-        let texts = files
+        let locale_files: Arc<[(String, String)]> = files
             .iter()
-            .filter_map(|(path, text)| Some((path.strip_prefix("locales/")?.strip_suffix(".json")?.to_owned(), text.clone())))
+            .filter(|(path, _)| path.starts_with("locales/") && path.ends_with(".json"))
+            .cloned()
             .collect();
-        Catalogs::Folder(Arc::new(Folder { texts, parsed: Mutex::default() }))
+        Self::folder_shared(locale_files)
+    }
+
+    /// The catalogs among a plugin folder's `files`, sharing `Origin::Dir`'s backing `Arc`
+    /// without cloning locale JSON buffers.
+    pub fn folder_shared(files: Arc<[(String, String)]>) -> Catalogs {
+        Catalogs::Folder(Arc::new(Folder { files, parsed: Mutex::default() }))
     }
 
     /// Message `key` in language `lang`.
@@ -50,23 +59,40 @@ impl Catalogs {
 
 impl Folder {
     /// Language `lang`'s strings, parsed on first use; None when the plugin has no file for it.
-    fn language(&self, lang: &str) -> Option<Arc<BTreeMap<String, String>>> {
+    fn language(&self, lang: &str) -> Option<Catalog> {
         let cached = self.parsed.lock().unwrap_or_else(|e| e.into_inner()).get(lang).cloned();
         if let Some(found) = cached {
-            return Some(found);
+            return found;
         }
         // `fill/<lang>`: machine translations of what the plugin's own file lacks, under it.
-        let own = self.texts.get(lang).and_then(|t| parse_string_map(t));
-        let fill = self.texts.get(&format!("fill/{lang}")).and_then(|t| parse_string_map(t));
-        if own.is_none() && fill.is_none() {
-            return None;
+        let mut own_text = None;
+        let mut fill_text = None;
+        for (path, text) in self.files.iter() {
+            let Some(rel) = path.strip_prefix("locales/").and_then(|s| s.strip_suffix(".json")) else {
+                continue;
+            };
+            if rel == lang {
+                own_text = Some(text.as_str());
+            } else if rel.strip_prefix("fill/") == Some(lang) {
+                fill_text = Some(text.as_str());
+            }
         }
-        let mut strings = fill.unwrap_or_default();
-        strings.extend(own.unwrap_or_default());
-        let map = Arc::new(strings);
-        let prev = self.parsed.lock().unwrap_or_else(|e| e.into_inner()).insert(lang.to_owned(), map.clone());
+        let own = own_text.and_then(parse_string_map);
+        let fill = fill_text.and_then(parse_string_map);
+        let entry = if own.is_none() && fill.is_none() {
+            None
+        } else {
+            let mut strings = fill.unwrap_or_default();
+            strings.extend(own.unwrap_or_default());
+            Some(Arc::new(strings))
+        };
+        let prev = self
+            .parsed
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .insert(lang.to_owned(), entry.clone());
         drop(prev);
-        Some(map)
+        entry
     }
 }
 

@@ -227,7 +227,7 @@ pub(crate) fn note_goal_settled(
     }
 }
 
-fn collect_file_viewers(app: &App, file_instances: &[&str], plugins: &mut Vec<String>) {
+pub(super) fn collect_file_viewers(app: &App, file_instances: &[&str], plugins: &mut Vec<String>) {
     if file_instances.is_empty() {
         return;
     }

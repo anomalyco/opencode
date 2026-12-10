@@ -5,7 +5,11 @@
 // closes them.
 
 const plugin = require("@opencode/plugin");
-const panel = require("./panel");
+
+let _panel = null;
+function getPanel() {
+    return _panel || (_panel = require("./panel"));
+}
 
 // The links the timeline's chip opens: the turn's user message id after it.
 const LINK = "opencode-sources:";
@@ -64,10 +68,10 @@ module.exports = plugin.defineWindow((ctx) => {
             if (!enabled()) {
                 return null;
             }
-            return panel.render(env, view, props);
+            return getPanel().render(env, view, props);
         },
         label(view, props) {
-            return panel.label(env, view, props);
+            return getPanel().label(env, view, props);
         },
     });
 });

@@ -7,8 +7,16 @@
 const plugin = require("@opencode/plugin");
 const ui = require("@opencode/ui");
 const machine = require("./machine");
-const turn = require("./turn");
-const consolePanel = require("./console");
+
+let _turn = null;
+function getTurn() {
+    return _turn || (_turn = require("./turn"));
+}
+
+let _consolePanel = null;
+function getConsolePanel() {
+    return _consolePanel || (_consolePanel = require("./console"));
+}
 
 // The speed cell steps through the common slow-downs, then back to full speed.
 function nextSpeed(speed) {
@@ -66,7 +74,7 @@ module.exports = plugin.defineWindow((ctx) => {
         refresh: () => changed.Fire(),
     };
     editor.Submitted.Connect((text) => {
-        consolePanel.submit(consoleEnv, text);
+        getConsolePanel().submit(consoleEnv, text);
     });
 
     if (debugBuild) {
@@ -187,7 +195,7 @@ module.exports = plugin.defineWindow((ctx) => {
         icon: "console",
         launcher: false,
         transient: true,
-        render: (v, props) => consolePanel.render(consoleEnv, v, props),
+        render: (v, props) => getConsolePanel().render(consoleEnv, v, props),
     });
 
     // The latest turn of the routed session, read again as its messages change. Paginates
@@ -265,7 +273,7 @@ module.exports = plugin.defineWindow((ctx) => {
         for (let i = newest.length - 1; i >= 0; i--) {
             messages.push(newest[i]);
         }
-        return turn.latest(messages);
+        return getTurn().latest(messages);
     }
 
     // The bar (`bar.tsx`, inline): across the window's foot in the mono face, the close button,

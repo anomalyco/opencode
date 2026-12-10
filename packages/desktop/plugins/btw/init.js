@@ -6,7 +6,11 @@
 
 const plugin = require("@opencode/plugin");
 const machine = require("./machine");
-const panel = require("./panel");
+
+let _panel = null;
+function getPanel() {
+    return _panel || (_panel = require("./panel"));
+}
 
 const INSTRUCTIONS =
     "The user is asking a quick side question about the conversation so far. Answer directly and concisely in markdown from what you already know. Do not call any tools and do not take any actions.";
@@ -236,9 +240,9 @@ module.exports = plugin.defineWindow((ctx) => {
                 delete unread[key];
                 task.defer(refresh);
             }
-            return panel.render(env, view, props);
+            return getPanel().render(env, view, props);
         },
-        label: (view, props) => panel.label(env, view, props),
+        label: (view, props) => getPanel().label(env, view, props),
         onClose: (props) => {
             if (props.instance) {
                 delete env.copied[props.instance];

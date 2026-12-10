@@ -5,14 +5,25 @@
 // them out on a thread of their own and draw their pages as vectors at the display's scale.
 
 const plugin = require("@opencode/plugin");
-const machine = require("./machine");
-const view = require("./view");
+
+let _machine = null;
+function getMachine() {
+    return _machine || (_machine = require("./machine"));
+}
+
+let _view = null;
+function getView() {
+    return _view || (_view = require("./view"));
+}
 
 module.exports = plugin.defineWindow((ctx) => {
     const I18n = ctx.GetService("I18n");
     const Office = ctx.GetService("Office");
     const changed = ctx.CreateSignal();
-    const state = machine.new();
+    let state = null;
+    function getState() {
+        return state || (state = getMachine().new());
+    }
     const services = {
         I18n,
         Office,
@@ -33,7 +44,7 @@ module.exports = plugin.defineWindow((ctx) => {
     }
 
     function dispatch(event) {
-        for (const effect of machine.step(state, event)) {
+        for (const effect of getMachine().step(getState(), event)) {
             run(effect);
         }
         changed.Fire();
@@ -45,15 +56,16 @@ module.exports = plugin.defineWindow((ctx) => {
             title,
             extensions: [kind],
             render(v, props) {
-                const file = state.files[props.path];
+                const current = getState();
+                const file = current.files[props.path];
                 if (!file || file.kind !== kind || file.directory !== props.directory) {
                     // Shown for the first time: read and open it after this render.
                     task.defer(() => {
                         dispatch({ type: "shown", path: props.path, directory: props.directory, kind });
                     });
-                    return view.loading();
+                    return getView().loading();
                 }
-                machine.touch(state, props.path);
+                getMachine().touch(current, props.path);
                 const status = file.status;
                 const version = status.kind === "open" ? Office.Version(status.document) : 0;
                 // The host's sheet: the tab picked, or the sheet a link in it went to.
@@ -62,7 +74,7 @@ module.exports = plugin.defineWindow((ctx) => {
                     `office-${props.path}`,
                     `${status.kind}:${version}:${active}:${changed.Version()}:${I18n.Locale().id}`,
                     () =>
-                        view.stage(services, v, props.path, file, active, (index) => {
+                        getView().stage(services, v, props.path, file, active, (index) => {
                             if (status.kind === "open") {
                                 Office.SetSheet(status.document, index);
                                 changed.Fire();
@@ -78,6 +90,8 @@ module.exports = plugin.defineWindow((ctx) => {
     viewer("presentation", "PowerPoint", "pptx");
 
     ctx.Disposing.Connect(() => {
-        dispatch({ type: "disposed" });
+        if (state != null) {
+            dispatch({ type: "disposed" });
+        }
     });
 });

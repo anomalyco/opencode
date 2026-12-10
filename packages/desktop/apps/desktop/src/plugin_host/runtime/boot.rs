@@ -5,7 +5,7 @@ pub(crate) use opencode_plugin_runtime::boot::{Boot, BootEffect, BootEvent, Doze
 use opencode_plugin_spec::Manifest;
 use rune::{Tx, Waker};
 
-use super::{app_half, dormant, first_screen, hot, plugin, sources};
+use super::{app_half, dormant, event_wakes, first_screen, hot, plugin, sources};
 use crate::App;
 use crate::plugin_host::{
     Half, Hot, Life, LifeEvent, Plugin, Tier, Trust, contrib, drive, process, servers, services, stores, tasks,
@@ -199,24 +199,34 @@ fn start_later(app: &mut App) {
         }
         if app.settings_open() {
             dormant::wake_settings(app);
-        }
-        if let Some(sid) = app.active_session_id().map(str::to_owned) {
-            let root = app.panel_root(&sid).to_owned();
-            let tab_plugins: Vec<String> = app
-                .kernel
-                .slots
-                .get(&crate::panels::SIDE)
-                .sessions
-                .get(&root)
-                .map(|st| {
-                    st.tab_state
-                        .tabs
-                        .all
-                        .iter()
-                        .filter_map(|k| crate::panels::tabs::split_panel_key(k).map(|(p, _)| p.to_owned()))
-                        .collect()
-                })
-                .unwrap_or_default();
+        } else if let Some(sid) = app.active_session_id().map(str::to_owned) {
+            // Wake only plugins owning tabs currently visible on screen (the active narrow-view tab
+            // on narrow windows, or visible side/split/bottom pane tabs on desktop) plus matching
+            // file viewers for visible `file://` tabs; hidden panes stay dormant until opened
+            // (`wake_for_pane` / `wake_shown_pane_plugins`).
+            let mut tab_plugins: Vec<String> = Vec::new();
+            let mut file_instances: Vec<String> = Vec::new();
+            let mut push_tab = |owner: &str, inst: &str| {
+                if !tab_plugins.iter().any(|p| p == owner) {
+                    tab_plugins.push(owner.to_owned());
+                }
+                if owner == "file" {
+                    file_instances.push(inst.to_owned());
+                }
+            };
+            if app.narrow() {
+                if let Some((owner, inst)) = crate::panels::tabs::split_panel_key(app.narrow_view()) {
+                    push_tab(owner, inst);
+                }
+            } else {
+                for (owner, inst) in first_screen::shown_panel_tabs(app, &sid) {
+                    push_tab(owner, inst);
+                }
+            }
+            if !file_instances.is_empty() {
+                let refs: Vec<&str> = file_instances.iter().map(String::as_str).collect();
+                event_wakes::collect_file_viewers(app, &refs, &mut tab_plugins);
+            }
             for id in tab_plugins {
                 adopt_later_id(app, &id);
                 dormant::wake(app, &id, dormant::Why::Use);

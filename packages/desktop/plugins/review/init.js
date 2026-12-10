@@ -5,8 +5,16 @@
 // details read. The changes themselves come from the host's diff engine (`Diff`).
 
 const plugin = require("@opencode/plugin");
-const kinds = require("./kinds");
-const panel = require("./panel");
+
+let _kinds = null;
+function getKinds() {
+    return _kinds || (_kinds = require("./kinds"));
+}
+
+let _panel = null;
+function getPanel() {
+    return _panel || (_panel = require("./panel"));
+}
 
 // The tab's id: its key is `review:changes`, as Desktop's.
 const TAB = "changes";
@@ -54,17 +62,19 @@ module.exports = plugin.defineWindow((ctx) => {
         if (session == null || query === "") {
             return;
         }
-        const doc = panel.doc(env, session.id);
-        for (const path of kinds.sorted(kinds.paths(doc.Files()))) {
+        const p = getPanel();
+        const k = getKinds();
+        const doc = p.doc(env, session.id);
+        for (const path of k.sorted(k.paths(doc.Files()))) {
             if (path.toLowerCase().includes(query)) {
-                panel.focus(env, session.id, path);
+                p.focus(env, session.id, path);
                 return;
             }
         }
     });
 
     function count(sid) {
-        return panel.doc(env, sid).Totals().files;
+        return getPanel().doc(env, sid).Totals().files;
     }
 
     // Opens the review tab, the side region with it, unless the session has no project (`show`).
@@ -94,9 +104,9 @@ module.exports = plugin.defineWindow((ctx) => {
         mobile: { title: I18n.T("mobile.title", { count: 0 }), order: 10, kind: "tab" },
         render(view, props) {
             if (props.placement === "mobile") {
-                return panel.mobile(env, view, props);
+                return getPanel().mobile(env, view, props);
             }
-            return panel.wide(env, view, props);
+            return getPanel().wide(env, view, props);
         },
     });
 
@@ -162,20 +172,21 @@ module.exports = plugin.defineWindow((ctx) => {
             if (args.view != null && args.view !== "unified" && args.view !== "split") {
                 throw new Error(`Invalid diff view '${args.view}'`);
             }
+            const p = getPanel();
             if (mode) {
-                panel.setSource(env, sid, VIEWS[mode]);
+                p.setSource(env, sid, VIEWS[mode]);
             }
             if (args.view) {
-                panel.setStyle(env, args.view);
+                p.setStyle(env, args.view);
             }
-            const doc = panel.doc(env, sid);
+            const doc = p.doc(env, sid);
             let path = null;
             if (typeof args.path === "string" && args.path !== "") {
                 path = Workspace.Relative(args.path, context.directory);
                 if (path == null || `/${path}/`.includes("/../")) {
                     throw new Error(`Path '${args.path}' is outside the session folder '${context.directory}'`);
                 }
-                panel.focus(env, sid, path);
+                p.focus(env, sid, path);
             }
             Layout.OpenPanel(TAB, { sessionId: sid });
             const shown = { git: "uncommitted", branch: "branch", turn: "turn" };
@@ -194,23 +205,23 @@ module.exports = plugin.defineWindow((ctx) => {
     // them, for the Files tree's change letters and the session details.
     Contracts.Provide("review.changes", {
         diffs(sid) {
-            return panel.cached(env, sid).files;
+            return getPanel().cached(env, sid).files;
         },
         ready(sid) {
-            return panel.doc(env, sid).Status() !== "loading";
+            return getPanel().doc(env, sid).Status() !== "loading";
         },
         kinds(sid) {
-            return panel.cachedKinds(env, sid);
+            return getPanel().cachedKinds(env, sid);
         },
         kindsVersion(sid) {
-            return panel.doc(env, sid).Tree().Version();
+            return getPanel().doc(env, sid).Tree().Version();
         },
         active(sid) {
-            return panel.doc(env, sid).Active();
+            return getPanel().doc(env, sid).Active();
         },
         focus(sid, path) {
             show(sid);
-            panel.focus(env, sid, path);
+            getPanel().focus(env, sid, path);
         },
         open(sid) {
             Layout.OpenPanel(TAB, { sessionId: sid });
@@ -220,7 +231,7 @@ module.exports = plugin.defineWindow((ctx) => {
     // `ReviewDetails`: the session folder's uncommitted changes and how their read went.
     Contracts.Provide("review.details", {
         view(sid) {
-            const doc = panel.doc(env, sid);
+            const doc = getPanel().doc(env, sid);
             const status = doc.Status();
             if (status === "ready") {
                 return { status: "ready", rows: doc.Files(), version: doc.Version() };
@@ -228,7 +239,7 @@ module.exports = plugin.defineWindow((ctx) => {
             return { status };
         },
         retry(sid) {
-            panel.doc(env, sid).Retry();
+            getPanel().doc(env, sid).Retry();
         },
     });
 

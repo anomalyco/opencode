@@ -273,7 +273,7 @@ impl Origin {
     pub fn own_catalogs(&self) -> Catalogs {
         match self {
             Origin::Embedded { catalogs, .. } => Catalogs::Table(catalogs),
-            Origin::Dir { files, .. } => Catalogs::folder(files),
+            Origin::Dir { files, .. } => Catalogs::folder_shared(Arc::clone(files)),
         }
     }
 
@@ -449,7 +449,7 @@ fn script_sources_with_psbc<'a>(
         }
     };
     let mut sources = files
-        .filter(|(p, _)| keep_script(p) || p.ends_with(".json"))
+        .filter(|(p, _)| keep_script(p) || (p.ends_with(".json") && !p.starts_with("locales/")))
         .fold(rune_psychoscript::Sources::new(), |s, (p, text)| s.with(p, text))
         .folder(folder)
         .entry(entry);
