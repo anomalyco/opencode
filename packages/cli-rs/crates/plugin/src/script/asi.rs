@@ -4,23 +4,18 @@
 //! would then continue the line before it when that line ends without a semicolon, as `const slot = i` and
 //! `regCommand(...)` become `i(0,ns.regCommand)(...)`. [`guard`] puts `;` before each such statement in a statement
 //! list, where it is an empty statement, in place of the space before the statement when there is one, so lines and
-//! columns stay where they were.
+//! columns stay where they were. It reads a parse without errors: code that does not parse is not repaired.
 
 use std::borrow::Cow;
 use std::collections::HashSet;
 
-use oxc_allocator::{Allocator, Vec as ArenaVec};
-use oxc_ast::ast::{ChainElement, Expression, Statement};
+use oxc_allocator::Vec as ArenaVec;
+use oxc_ast::ast::{ChainElement, Expression, Program, Statement};
 use oxc_ast_visit::{Visit, walk};
-use oxc_span::SourceType;
 
-/// `code`, with `;` before each statement that starts with a call of what it imports. Code that does not parse is
-/// left as it is, for the module system to report.
-pub(crate) fn guard(code: &str) -> Cow<'_, str> {
-    let allocator = Allocator::default();
-    let parsed = oxc_parser::Parser::new(&allocator, code, SourceType::mjs()).parse();
-    let imported: HashSet<&str> = parsed
-        .program
+/// `code`, parsed as `program`, with `;` before each statement that starts with a call of what it imports.
+pub(crate) fn guard<'c>(code: &'c str, program: &Program) -> Cow<'c, str> {
+    let imported: HashSet<&str> = program
         .body
         .iter()
         .filter_map(|statement| match statement {
@@ -30,8 +25,11 @@ pub(crate) fn guard(code: &str) -> Cow<'_, str> {
         .flatten()
         .map(|specifier| specifier.local().name.as_str())
         .collect();
+    if imported.is_empty() {
+        return Cow::Borrowed(code);
+    }
     let mut found = Guard { imported, starts: Vec::new() };
-    found.visit_program(&parsed.program);
+    found.visit_program(program);
     if found.starts.is_empty() {
         return Cow::Borrowed(code);
     }
@@ -70,6 +68,13 @@ impl Guard<'_> {
             Expression::ConditionalExpression(conditional) => self.calls_import(&conditional.test),
             Expression::SequenceExpression(sequence) => {
                 sequence.expressions.first().is_some_and(|first| self.calls_import(first))
+            }
+            Expression::AssignmentExpression(assignment) => {
+                assignment.left.as_member_expression().is_some_and(|member| self.calls_import(member.object()))
+            }
+            Expression::UpdateExpression(update) => {
+                !update.prefix
+                    && update.argument.as_member_expression().is_some_and(|member| self.calls_import(member.object()))
             }
             _ => it.as_member_expression().is_some_and(|member| self.calls_import(member.object())),
         }

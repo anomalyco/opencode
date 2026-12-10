@@ -9,6 +9,7 @@
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
+use super::tests::ECHO_PRELUDE;
 use super::vm::{Activation, Compiled, HostBindings, MEMORY};
 use super::{Sources, bind, idle_memory, read};
 use crate::abi;
@@ -177,7 +178,8 @@ fn measure_startup_memory_and_runaways_g4_to_g6() {
     // G5: idle heap, and what a run of the plugin's modules allocates.
     let allocated = |srcs: &Sources, id: &str| {
         let bindings = bind::bindings(id);
-        let loaded = Compiled::linking(srcs, id, "import \"./init.js\"", bind::PRELUDE, bindings).unwrap();
+        let entry = "import \"opencode:plugin\"\nimport \"./init.js\"";
+        let loaded = Compiled::linking(srcs, id, entry, bind::PRELUDE, bindings).unwrap();
         let bytes = loaded.allocated_bytes();
         format!(
             "{} bytes allocated (heap {}, code {})",
@@ -226,16 +228,6 @@ fn measure_startup_memory_and_runaways_g4_to_g6() {
     println!("G4 compile ~1 MiB ({} bytes): cold {big_cold:?}, warm {big_warm:?}", big_init.len());
 
     // G6: runaway stops (spin, shared DAG, a loop of one large built-in call); a catastrophic regex is refused at load.
-    const MINI_PRELUDE: &str = r#"
-import { done, fail } from "opencode:host"
-const handlers = []
-export function define(setup) { return { setup } }
-export function tasked() { return { handler(fn) { handlers.push(fn) } } }
-export function dispatch(call) {
-  try { done(call[0], handlers[call[1]]()) }
-  catch (e) { fail(call[0], e.name || "Error", e.message || String(e), e.stack || "") }
-}
-"#;
     let runaway_src = r#"
 import { define } from "opencode:plugin"
 export default define((setup) => {
@@ -250,9 +242,9 @@ export default define((setup) => {
 "#;
     let run_srcs = Sources::from_files([("init.js", runaway_src)]);
     let run_compiled =
-        Compiled::new(&run_srcs, "test.runaway", "init.js", MINI_PRELUDE, HostBindings::default()).unwrap();
+        Compiled::new(&run_srcs, "test.runaway", "init.js", ECHO_PRELUDE, HostBindings::default()).unwrap();
     let regex = Sources::from_files([("init.js", "export default () => /(a|a)*b/.test(\"a\".repeat(28))")]);
-    let refused = Compiled::new(&regex, "test.regex", "init.js", MINI_PRELUDE, HostBindings::default()).err();
+    let refused = Compiled::new(&regex, "test.regex", "init.js", ECHO_PRELUDE, HostBindings::default()).err();
     println!("G6 runaway regex: {}", refused.unwrap_or_default());
     for (h, label) in [(0, "spin"), (1, "repeat-512k"), (2, "shared-dag")] {
         let mut act = Activation::start(&run_compiled, Duration::from_millis(100), MEMORY).unwrap();

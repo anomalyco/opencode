@@ -1,54 +1,201 @@
-//! The load-time screen of a plugin's files, before anything parses them.
+//! The load-time screen of a plugin's files.
 //!
-//! A file whose brackets nest more than 256 levels deep is refused: psychoscript-std parses modules on threads with
-//! the default stack and without psychoscript's nesting guard, and the parser recurses once a level.
+//! A file nested more than 256 levels deep is refused before anything parses it ([`bounded`]): psychoscript-std parses
+//! modules on threads with the default stack and without psychoscript's nesting guard, and the parser recurses once a
+//! level. The bound reads the file without parsing it, so it is a safety net for a file written by hand, not a proof.
 //!
 //! psychoscript bounds the loops between a regular expression's matches, not one backtracking match, so a pattern
-//! whose match takes exponential time holds the UI thread past the CPU budget. The screen refuses the shapes that do,
+//! whose match takes exponential time holds the UI thread past the CPU budget. [`screen`] refuses the shapes that do,
 //! in a plugin's regular expression literals and in `RegExp(...)` and `new RegExp(...)` whose pattern is a string
-//! literal:
+//! literal. A repeat here is one whose count varies (`*`, `+`, `?`, `{1,2}`); it repeats a part when it can run
+//! unbounded or 8 or more times.
 //!
-//! - an unbounded repeat inside another, unless each outer turn needs a character the inner repeat cannot match:
-//!   `(a+)+` is refused, `(\w+,)*` is not;
-//! - an unbounded repeat of a choice whose branches can start with the same character: `(a|a)*`, `(a|ab)*`;
-//! - a back-reference inside an unbounded repeat;
-//! - two unbounded repeats next to each other that can match the same character: `.*.*`, `\d+\d+`. `.*foo.*` is not.
+//! - a repeat inside a repeated part, unless each turn needs a character the inner repeat cannot match: `(a+)+` and
+//!   `(a?a)+` are refused, `(\w+,)*` is not;
+//! - a choice in a repeated part whose branches can start with the same character: `(a|a)*`, `(x(?:a|ab))+`;
+//! - a back-reference in a repeated part;
+//! - two unbounded repeats with only empty matches between them, when what the first can end with the second can
+//!   start with: `.*.*`, `(.*)(.*)`, `\d+\d+`. `.*foo.*` and `\d+\.?\d+` are not.
 //!
 //! A pattern built at runtime is not screened, nor is a polynomial one with something between its repeats
 //! (`.*x.*y`): either can hold the UI thread for as long as its match takes.
 
 use oxc_allocator::Allocator;
-use oxc_ast::ast::{Argument, CallExpression, Expression, NewExpression, RegExpLiteral};
+use oxc_ast::ast::{Argument, CallExpression, Expression, NewExpression, Program, RegExpLiteral};
 use oxc_ast_visit::{Visit, walk};
-use oxc_regular_expression::ast::{Alternative, CharacterClassContents, CharacterClassEscapeKind, Disjunction, Term};
+use oxc_regular_expression::ast::{
+    Alternative, CharacterClass, CharacterClassContents, CharacterClassContentsKind, CharacterClassEscapeKind,
+    Disjunction, Quantifier, Term,
+};
 use oxc_regular_expression::{ConstructorParser, LiteralParser, Options};
-use oxc_span::{SourceType, Span};
+use oxc_span::Span;
 
-/// The most levels a file's brackets nest.
+/// The most levels a file nests.
 const FILE_NESTING: usize = 256;
 
 /// The most groups and classes a screened pattern nests: the pattern parser recurses once a level.
 const NESTING: usize = 64;
 
-/// Refuses `code` when it nests too deep, or its first runaway pattern, located in `path`. A file that does not parse
-/// passes: the module system reports its syntax error.
-pub(crate) fn screen(path: &str, code: &str) -> Result<(), String> {
-    if nesting(code) > FILE_NESTING {
-        return Err(format!("{path}: nested more than {FILE_NESTING} levels deep"));
+/// The largest code point.
+const MAX: u32 = 0x10_ffff;
+
+/// Refuses `code`, in `path`, when it may nest deeper than its parsers recurse safely.
+pub(crate) fn bounded(path: &str, code: &str) -> Result<(), String> {
+    match code_nesting(code) > FILE_NESTING {
+        true => Err(format!("{path}: nested more than {FILE_NESTING} levels deep")),
+        false => Ok(()),
     }
-    let allocator = Allocator::default();
-    let parsed = oxc_parser::Parser::new(&allocator, code, SourceType::mjs()).parse();
-    if parsed.fatal_error {
-        return Ok(());
-    }
+}
+
+/// Refuses the first runaway pattern of `program`, parsed from `code` in `path`.
+pub(crate) fn screen(path: &str, code: &str, program: &Program) -> Result<(), String> {
     let mut screen = Screen { code, refused: None };
-    screen.visit_program(&parsed.program);
+    screen.visit_program(program);
     let Some((span, why)) = screen.refused else { return Ok(()) };
     let before = &code[..span.start as usize];
     let line = before.bytes().filter(|&b| b == b'\n').count() + 1;
     let col = before[before.rfind('\n').map_or(0, |at| at + 1)..].encode_utf16().count() + 1;
     let shown = &code[span.start as usize..span.end as usize];
     Err(format!("{path}:{line}:{col}: the regular expression {shown} is refused: {why}"))
+}
+
+/// How deep `code` may nest, read without parsing: its brackets outside strings, templates' text, comments and
+/// regular expressions, and in each line's item the run of what the parsers recurse through without a bracket:
+/// prefix operators, assignments, arrows, conditionals and keywords such as `if` and `typeof`.
+fn code_nesting(code: &str) -> usize {
+    let bytes = code.as_bytes();
+    let (mut at, mut depth, mut run, mut deepest) = (0, 0usize, 0usize, 0usize);
+    // Whether the last token ends a value, after which `/` divides; otherwise it starts a regular expression.
+    let mut value = false;
+    // The depth of each template substitution open, whose `}` resumes its template's text.
+    let mut substitutions = Vec::new();
+    let mut template = false;
+    let next = |at: usize| bytes.get(at + 1).copied().unwrap_or(0);
+    while at < bytes.len() {
+        let byte = bytes[at];
+        if template {
+            match byte {
+                b'\\' => at += 1,
+                b'`' => (template, value) = (false, true),
+                b'$' if next(at) == b'{' => {
+                    at += 1;
+                    depth += 1;
+                    substitutions.push(depth);
+                    (template, value) = (false, false);
+                }
+                _ => {}
+            }
+            at += 1;
+            deepest = deepest.max(depth + run);
+            continue;
+        }
+        match byte {
+            b'\n' => run = 0,
+            b';' | b',' => (run, value) = (0, false),
+            b'{' => (depth, run, value) = (depth + 1, 0, false),
+            b'(' | b'[' => (depth, value) = (depth + 1, false),
+            b'}' if substitutions.last() == Some(&depth) => {
+                substitutions.pop();
+                (depth, template) = (depth - 1, true);
+            }
+            b'}' => (depth, run, value) = (depth.saturating_sub(1), 0, false),
+            b')' | b']' => (depth, value) = (depth.saturating_sub(1), true),
+            b'`' => template = true,
+            b'\'' | b'"' => {
+                at = skip(bytes, at, |b| b == byte);
+                value = true;
+            }
+            b'/' if next(at) == b'/' => at = code[at..].find('\n').map_or(bytes.len(), |end| at + end) - 1,
+            b'/' if next(at) == b'*' => at = code[at + 2..].find("*/").map_or(bytes.len(), |end| at + end + 3) - 1,
+            b'/' if !value => {
+                let mut class = false;
+                at = skip(bytes, at, |b| {
+                    match b {
+                        b'[' => class = true,
+                        b']' => class = false,
+                        b'/' => return !class,
+                        _ => {}
+                    }
+                    false
+                });
+                value = true;
+            }
+            b'!' | b'~' => (run, value) = (run + 1, false),
+            b'+' | b'-' if next(at) == byte => {
+                at += 1;
+                run += usize::from(!value);
+            }
+            b'+' | b'-' => (run, value) = (run + usize::from(!value), false),
+            b'=' if next(at) == b'=' => {
+                while next(at) == b'=' {
+                    at += 1;
+                }
+                value = false;
+            }
+            b'=' => (at, run, value) = (at + usize::from(next(at) == b'>'), run + 1, false),
+            b'?' if matches!(next(at), b'.' | b'?') => (at, value) = (at + 1, false),
+            b'?' => (run, value) = (run + 1, false),
+            byte if word(byte) => {
+                let end = bytes[at..].iter().position(|&b| !word(b)).map_or(bytes.len(), |len| at + len);
+                let nests = matches!(
+                    &bytes[at..end],
+                    b"if" | b"else" | b"typeof" | b"void" | b"delete" | b"await" | b"new" | b"yield"
+                );
+                run += usize::from(nests);
+                value = !nests
+                    && !matches!(
+                        &bytes[at..end],
+                        b"return" | b"case" | b"do" | b"throw" | b"in" | b"of" | b"instanceof"
+                    );
+                at = end - 1;
+            }
+            b' ' | b'\t' | b'\r' => {}
+            _ => value = false,
+        }
+        at += 1;
+        deepest = deepest.max(depth + run);
+    }
+    deepest
+}
+
+/// Whether `byte` is part of a name, a keyword or a number.
+fn word(byte: u8) -> bool {
+    byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'$' | 0x80..=0xff)
+}
+
+/// Past the string or regular expression that starts at `start` to the byte `ends` accepts, unescaped. One that
+/// reaches the end of its line is not one: its first byte is read as code.
+fn skip(bytes: &[u8], start: usize, mut ends: impl FnMut(u8) -> bool) -> usize {
+    let mut at = start + 1;
+    while let Some(&byte) = bytes.get(at) {
+        match byte {
+            b'\\' => at += 1,
+            b'\n' => return start,
+            byte if ends(byte) => return at,
+            _ => {}
+        }
+        at += 1;
+    }
+    start
+}
+
+/// How deep `pattern`'s groups and classes nest, which its parser recurses through. In a class a bracket is a character
+/// but another class's under the `v` flag (`sets`), and an escaped one is a character.
+fn pattern_nesting(pattern: &str, sets: bool) -> usize {
+    let (mut depth, mut deepest, mut classes, mut escaped) = (0usize, 0, 0usize, false);
+    for byte in pattern.bytes() {
+        match byte {
+            _ if escaped => escaped = false,
+            b'\\' => escaped = true,
+            b'[' if classes == 0 || sets => (depth, classes) = (depth + 1, classes + 1),
+            b']' if classes > 0 => (depth, classes) = (depth - 1, classes - 1),
+            b'(' if classes == 0 => depth += 1,
+            b')' if classes == 0 => depth = depth.saturating_sub(1),
+            _ => {}
+        }
+        deepest = deepest.max(depth);
+    }
+    deepest
 }
 
 struct Screen<'s> {
@@ -60,23 +207,28 @@ impl Screen<'_> {
     /// Checks the `RegExp` call or construction `callee(arguments)` when its pattern is a string literal.
     fn construct(&mut self, span: Span, callee: &Expression, arguments: &[Argument]) {
         let literal = |at: usize| match arguments.get(at) {
-            Some(Argument::StringLiteral(text)) => Some(&self.code[text.span.start as usize..text.span.end as usize]),
+            Some(Argument::StringLiteral(text)) => {
+                Some((&self.code[text.span.start as usize..text.span.end as usize], text.value))
+            }
             _ => None,
         };
         if let Expression::Identifier(name) = callee
             && name.name == "RegExp"
-            && let Some(pattern) = literal(0)
+            && let Some((pattern, decoded)) = literal(0)
         {
-            self.check(span, pattern, literal(1), false);
+            let flags = literal(1).map(|(source, _)| source);
+            self.check(span, pattern, decoded.as_str().unwrap_or(pattern), flags, false);
         }
     }
 
-    /// Checks `pattern`, a literal's text between its slashes or a constructor's quoted string.
-    fn check(&mut self, span: Span, pattern: &str, flags: Option<&str>, literal: bool) {
+    /// Checks `pattern`, a literal's text between its slashes or a constructor's quoted string, which reads as
+    /// `decoded`.
+    fn check(&mut self, span: Span, pattern: &str, decoded: &str, flags: Option<&str>, literal: bool) {
         if self.refused.is_some() {
             return;
         }
-        if nesting(pattern) > NESTING {
+        let has = |flag: char| flags.is_some_and(|flags| flags.contains(flag));
+        if pattern_nesting(decoded, has('v')) > NESTING {
             self.refused = Some((span, "it nests more than 64 groups deep"));
             return;
         }
@@ -87,7 +239,7 @@ impl Screen<'_> {
         };
         // An invalid pattern is the program's own error when it runs.
         if let Ok(parsed) = parsed {
-            let walk = Walk { fold: flags.is_some_and(|flags| flags.contains('i')) };
+            let walk = Walk { fold: has('i') };
             self.refused = walk.disjunction(&parsed.body, None).err().map(|why| (span, why));
         }
     }
@@ -97,7 +249,7 @@ impl<'a> Visit<'a> for Screen<'_> {
     fn visit_reg_exp_literal(&mut self, it: &RegExpLiteral<'a>) {
         let raw = &self.code[it.span.start as usize + 1..it.span.end as usize];
         let (pattern, flags) = raw.rsplit_once('/').unwrap_or((raw, ""));
-        self.check(it.span, pattern, Some(flags), true);
+        self.check(it.span, pattern, pattern, Some(flags), true);
     }
 
     fn visit_call_expression(&mut self, it: &CallExpression<'a>) {
@@ -111,25 +263,6 @@ impl<'a> Visit<'a> for Screen<'_> {
     }
 }
 
-/// How deep `text`'s brackets nest, counting each unescaped one, in a string or comment too: at least as deep as it
-/// parses.
-fn nesting(text: &str) -> usize {
-    let (mut depth, mut deepest, mut escaped) = (0usize, 0, false);
-    for byte in text.bytes() {
-        match byte {
-            _ if escaped => escaped = false,
-            b'\\' => escaped = true,
-            b'(' | b'[' | b'{' => {
-                depth += 1;
-                deepest = deepest.max(depth);
-            }
-            b')' | b']' | b'}' => depth = depth.saturating_sub(1),
-            _ => {}
-        }
-    }
-    deepest
-}
-
 type Screened = Result<(), &'static str>;
 
 /// Walks a parsed pattern for the runaway shapes; `fold` is its `i` flag.
@@ -138,44 +271,54 @@ struct Walk {
 }
 
 impl Walk {
-    /// `turn` holds, inside an unbounded repeat, the characters each of its turns must match on the way here.
+    /// `turn` holds, in a repeated part, the characters each turn must match on the way here.
     fn disjunction(&self, it: &Disjunction, turn: Option<&[Chars]>) -> Screened {
+        if turn.is_some() && self.ambiguous(it) {
+            return Err("a repeated choice has branches that can start alike");
+        }
         it.body.iter().try_for_each(|alternative| self.alternative(alternative, turn))
     }
 
     fn alternative(&self, it: &Alternative, turn: Option<&[Chars]>) -> Screened {
-        for pair in it.body.windows(2) {
-            if let [Term::Quantifier(left), Term::Quantifier(right)] = pair
-                && left.max.is_none()
-                && right.max.is_none()
-                && self.edge(&left.body, true).meets(&self.edge(&right.body, false))
-            {
-                return Err("two repeats next to each other can match the same text");
-            }
-        }
+        self.adjacent(&it.body)?;
         let turn: Option<Vec<Chars>> =
             turn.map(|outer| outer.iter().cloned().chain(it.body.iter().filter_map(|term| self.atom(term))).collect());
         it.body.iter().try_for_each(|term| self.term(term, turn.as_deref()))
     }
 
+    /// Refuses two unbounded repeats in `terms` with only empty matches between them, when what the first can end with
+    /// the second can start with.
+    fn adjacent(&self, terms: &[Term]) -> Screened {
+        let mut open: Option<Chars> = None;
+        for term in terms.iter().map(unwrap) {
+            match term {
+                Term::Quantifier(repeat) if repeat.max.is_none() => {
+                    if open.is_some_and(|end| end.meets(&self.edge(&repeat.body, false))) {
+                        return Err("two repeats next to each other can match the same text");
+                    }
+                    open = Some(self.edge(&repeat.body, true));
+                }
+                _ if empty(term) => {}
+                _ => open = None,
+            }
+        }
+        Ok(())
+    }
+
     fn term(&self, it: &Term, turn: Option<&[Chars]>) -> Screened {
         match it {
-            Term::Quantifier(repeat) if repeat.max.is_none() => {
+            Term::Quantifier(repeat) => {
                 let matched = self.chars(&repeat.body);
-                if turn.is_some_and(|turn| turn.iter().all(|needed| needed.meets(&matched))) {
+                if varies(repeat) && turn.is_some_and(|turn| turn.iter().all(|needed| needed.meets(&matched))) {
                     return Err("a repeat inside a repeat can split the same text many ways");
                 }
-                if group(&repeat.body).is_some_and(|choice| self.ambiguous(choice)) {
-                    return Err("a repeated choice has branches that can start alike");
-                }
-                self.term(&repeat.body, Some(&[]))
+                self.term(&repeat.body, if repeats(repeat) { Some(&[]) } else { turn })
             }
-            Term::Quantifier(repeat) => self.term(&repeat.body, turn),
             Term::LookAroundAssertion(look) => self.disjunction(&look.body, turn),
-            _ if let Some(choice) = group(it) => self.disjunction(choice, turn),
             Term::IndexedReference(_) | Term::NamedReference(_) if turn.is_some() => {
                 Err("a back-reference is repeated")
             }
+            _ if let Some(choice) = group(it) => self.disjunction(choice, turn),
             _ => Ok(()),
         }
     }
@@ -231,56 +374,87 @@ impl Walk {
 
     /// The characters a one-character term matches.
     fn atom(&self, it: &Term) -> Option<Chars> {
+        Some(match it {
+            Term::Character(c) => self.range(Chars::default(), c.value, c.value),
+            Term::CharacterClassEscape(escape) => self.escape(escape.kind),
+            Term::CharacterClass(class) => self.class(class),
+            Term::Dot(_) | Term::UnicodePropertyEscape(_) => Chars::any(),
+            _ => return None,
+        })
+    }
+
+    fn class(&self, class: &CharacterClass) -> Chars {
+        // An intersection or a subtraction, a property, a nested class or a set of strings: any character.
+        if !matches!(class.kind, CharacterClassContentsKind::Union) {
+            return Chars::any();
+        }
         let mut chars = Chars::default();
-        match it {
-            Term::Character(c) => self.range(&mut chars, c.value, c.value),
-            Term::CharacterClassEscape(escape) => self.escape(&mut chars, escape.kind),
-            Term::CharacterClass(class) if !class.negative => {
-                for item in &class.body {
-                    match item {
-                        CharacterClassContents::CharacterClassRange(range) => {
-                            self.range(&mut chars, range.min.value, range.max.value)
-                        }
-                        CharacterClassContents::Character(c) => self.range(&mut chars, c.value, c.value),
-                        CharacterClassContents::CharacterClassEscape(escape) => self.escape(&mut chars, escape.kind),
-                        _ => return Some(Chars::any()),
-                    }
+        for item in &class.body {
+            chars = match item {
+                CharacterClassContents::CharacterClassRange(range) => {
+                    self.range(chars, range.min.value, range.max.value)
+                }
+                CharacterClassContents::Character(c) => self.range(chars, c.value, c.value),
+                CharacterClassContents::CharacterClassEscape(escape) => {
+                    chars.add(&self.escape(escape.kind));
+                    chars
+                }
+                _ => return Chars::any(),
+            };
+        }
+        if class.negative { chars.complement() } else { chars }
+    }
+
+    fn escape(&self, kind: CharacterClassEscapeKind) -> Chars {
+        const DIGITS: &[(u32, u32)] = &[(0x30, 0x39)];
+        const WORD: &[(u32, u32)] = &[(0x30, 0x39), (0x41, 0x5a), (0x5f, 0x5f), (0x61, 0x7a)];
+        const SPACE: &[(u32, u32)] = &[
+            (0x09, 0x0d),
+            (0x20, 0x20),
+            (0xa0, 0xa0),
+            (0x1680, 0x1680),
+            (0x2000, 0x200a),
+            (0x2028, 0x2029),
+            (0x202f, 0x202f),
+            (0x205f, 0x205f),
+            (0x3000, 0x3000),
+            (0xfeff, 0xfeff),
+        ];
+        let (ranges, negative) = match kind {
+            CharacterClassEscapeKind::D => (DIGITS, false),
+            CharacterClassEscapeKind::NegativeD => (DIGITS, true),
+            CharacterClassEscapeKind::W => (WORD, false),
+            CharacterClassEscapeKind::NegativeW => (WORD, true),
+            CharacterClassEscapeKind::S => (SPACE, false),
+            CharacterClassEscapeKind::NegativeS => (SPACE, true),
+        };
+        let chars = ranges.iter().fold(Chars::default(), |chars, &(low, high)| self.range(chars, low, high));
+        if negative { chars.complement() } else { chars }
+    }
+
+    /// `chars` with `low..=high`, and under `i` the other case of the ASCII letters in it.
+    fn range(&self, mut chars: Chars, low: u32, high: u32) -> Chars {
+        chars.0.push((low, high));
+        if self.fold {
+            for (from, to, other) in [(0x41, 0x5a, 0x61), (0x61, 0x7a, 0x41)] {
+                let (low, high) = (low.max(from), high.min(to));
+                if low <= high {
+                    chars.0.push((low - from + other, high - from + other));
                 }
             }
-            Term::Dot(_) | Term::CharacterClass(_) | Term::UnicodePropertyEscape(_) => return Some(Chars::any()),
-            _ => return None,
         }
-        Some(chars)
+        chars
     }
+}
 
-    fn escape(&self, chars: &mut Chars, kind: CharacterClassEscapeKind) {
-        let ranges: &[(u32, u32)] = match kind {
-            CharacterClassEscapeKind::D => &[(0x30, 0x39)],
-            CharacterClassEscapeKind::W => &[(0x30, 0x39), (0x41, 0x5a), (0x5f, 0x5f), (0x61, 0x7a)],
-            CharacterClassEscapeKind::S => &[
-                (0x09, 0x0d),
-                (0x20, 0x20),
-                (0xa0, 0xa0),
-                (0x1680, 0x1680),
-                (0x2000, 0x200a),
-                (0x2028, 0x202f),
-                (0x205f, 0x205f),
-                (0x3000, 0x3000),
-                (0xfeff, 0xfeff),
-            ],
-            _ => return chars.any = true,
-        };
-        ranges.iter().for_each(|&(low, high)| self.range(chars, low, high));
-    }
+/// Whether `repeat`'s count varies.
+fn varies(repeat: &Quantifier) -> bool {
+    repeat.max.is_none_or(|max| max > repeat.min)
+}
 
-    /// Adds `low..=high`, and under `i` both cases of any ASCII letter in it.
-    fn range(&self, chars: &mut Chars, low: u32, high: u32) {
-        chars.ranges.push((low, high));
-        let letters = |from: u32, to: u32| low <= to && from <= high;
-        if self.fold && (letters(0x41, 0x5a) || letters(0x61, 0x7a)) {
-            chars.ranges.extend([(0x41, 0x5a), (0x61, 0x7a)]);
-        }
-    }
+/// Whether `repeat` repeats its part: unbounded, or 8 or more times and a varying count.
+fn repeats(repeat: &Quantifier) -> bool {
+    repeat.max.is_none_or(|max| max > repeat.min && max >= 8)
 }
 
 /// The choice a group holds.
@@ -289,6 +463,14 @@ fn group<'t, 'a>(it: &'t Term<'a>) -> Option<&'t Disjunction<'a>> {
         Term::CapturingGroup(group) => Some(&group.body),
         Term::IgnoreGroup(group) => Some(&group.body),
         _ => None,
+    }
+}
+
+/// `it`, out of the groups that hold only it.
+fn unwrap<'t, 'a>(it: &'t Term<'a>) -> &'t Term<'a> {
+    match group(it).map(|choice| choice.body.as_slice()) {
+        Some([branch]) if branch.body.len() == 1 => unwrap(&branch.body[0]),
+        _ => it,
     }
 }
 
@@ -305,27 +487,46 @@ fn nullable(it: &Term) -> bool {
     }
 }
 
-/// A set of characters, as code point ranges or any character.
-#[derive(Clone, Default)]
-struct Chars {
-    any: bool,
-    ranges: Vec<(u32, u32)>,
+/// Whether `it` matches only the empty string.
+fn empty(it: &Term) -> bool {
+    match it {
+        Term::Quantifier(repeat) => repeat.max == Some(0) || empty(&repeat.body),
+        _ if let Some(choice) = group(it) => choice.body.iter().all(|branch| branch.body.iter().all(empty)),
+        Term::BoundaryAssertion(_) | Term::LookAroundAssertion(_) => true,
+        _ => false,
+    }
 }
+
+/// A set of characters, as code point ranges.
+#[derive(Clone, Default)]
+struct Chars(Vec<(u32, u32)>);
 
 impl Chars {
     fn any() -> Self {
-        Self { any: true, ranges: Vec::new() }
+        Self(vec![(0, MAX)])
     }
 
     fn add(&mut self, other: &Chars) {
-        self.any |= other.any;
-        self.ranges.extend_from_slice(&other.ranges);
+        self.0.extend_from_slice(&other.0);
     }
 
     fn meets(&self, other: &Chars) -> bool {
-        let some = |chars: &Chars| chars.any || !chars.ranges.is_empty();
-        (self.any && some(other))
-            || (other.any && some(self))
-            || self.ranges.iter().any(|a| other.ranges.iter().any(|b| a.0 <= b.1 && b.0 <= a.1))
+        self.0.iter().any(|a| other.0.iter().any(|b| a.0 <= b.1 && b.0 <= a.1))
+    }
+
+    /// Every character but these.
+    fn complement(mut self) -> Self {
+        self.0.sort_unstable();
+        let (mut gaps, mut next) = (Vec::new(), 0);
+        for (low, high) in self.0 {
+            if low > next {
+                gaps.push((next, low - 1));
+            }
+            next = next.max(high + 1);
+        }
+        if next <= MAX {
+            gaps.push((next, MAX));
+        }
+        Self(gaps)
     }
 }

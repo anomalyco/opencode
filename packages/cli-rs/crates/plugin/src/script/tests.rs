@@ -16,15 +16,21 @@ use crate::loader::{Configured, Loader};
 use crate::source::Sources;
 use crate::{Host, Registry, Status};
 
-/// Tiny sync prelude for low-level `HostValue` serde and heap-cap tests that inspect raw `Activation` results.
-const ECHO_PRELUDE: &str = r#"
-import { done, fail } from "opencode:host"
+/// Tiny sync prelude for low-level `HostValue` serde, heap-cap and runaway tests that inspect raw `Activation` results:
+/// it takes the host functions as `opencode:plugin` does, and answers each call with its handler's value.
+pub(super) const ECHO_PRELUDE: &str = r#"
+const host = __opencode_host
+host.seal()
 const handlers = []
 export function define(setup) { return { setup } }
-export function tasked() { return { handler(fn) { return handlers.push(fn) - 1 } } }
-export function dispatch(call) {
-  try { done(call[0], handlers[call[1]](call[2])) }
-  catch (e) { fail(call[0], e?.name || "", e?.message || String(e), e?.stack || "") }
+export async function start(entry) {
+  entry.setup({ handler(fn) { return handlers.push(fn) - 1 } })
+  host.ready()
+  for (;;) {
+    const call = await host.next()
+    try { host.done(call[0], handlers[call[1]](call[2])) }
+    catch (e) { host.fail(call[0], e?.name || "", e?.message || String(e), e?.stack || "") }
+  }
 }
 "#;
 
@@ -536,6 +542,19 @@ say("after the refusal")"#,
     assert!(toasts.is_empty(), "{toasts:?}");
 }
 
+#[test]
+fn a_circular_value_or_a_getters_throw_is_caught_where_it_crosses() {
+    let (toasts, failed) = checked(
+        r#"const looped = { get inner() { return { outer: looped } } }
+    const getter = { get x() { throw new RangeError("from a getter") } }
+    for (const value of [looped, getter]) {
+      try { host.storageSet("k", value) } catch (e) { say(e.name + ": " + e.message) }
+    }"#,
+    );
+    assert_eq!(failed, None);
+    assert_eq!(toasts, ["TypeError: a circular value cannot cross to the host", "RangeError: from a getter"]);
+}
+
 // --- Render/setup contracts, console, lazy Changed, and idle memory ---
 
 #[test]
@@ -633,6 +652,8 @@ export default define((setup) => {
   setup.command({ name: "print" }, () => {
     console.log("\x1b]0;title\x07\x1b[2J", 1, null, true)
     console.info("x".repeat(8 * 1024 * 1024))
+    const looped = { get self() { return looped } }
+    console.error(new Error("boom"), looped, new Map([[1, 2]]))
   })
 })
 "#;
@@ -642,12 +663,15 @@ export default define((setup) => {
     assert_eq!(failure(&reg, "test.script.print"), None);
     let printed: Vec<String> =
         logged.lock().unwrap().iter().filter(|line| line.starts_with("plugin test.script.print ")).cloned().collect();
-    let [escaped, cut] = printed.as_slice() else { panic!("{printed:?}") };
+    let [escaped, cut, formatted] = printed.as_slice() else { panic!("{printed:?}") };
+
     assert_eq!(escaped, r"plugin test.script.print printed: \u{1b}]0;title\u{7}\u{1b}[2J 1 null true");
     assert_eq!(
         *cut,
         format!("plugin test.script.print printed: {}... ({} bytes, cut at 4096)", "x".repeat(4096), 8 << 20)
     );
+    // A value is formatted where it is, as psychoscript shows it, without a getter running.
+    assert_eq!(formatted, "plugin test.script.print printed: Error: boom { self: [Getter] } Map(1)");
 }
 
 #[test]
@@ -1167,6 +1191,30 @@ fn no_vm_is_made_without_a_script_plugin() {
 }
 
 #[test]
+fn a_statement_that_starts_with_an_imported_call_stands_alone() {
+    let mut srcs = script_sources(
+        r#"import { define } from "opencode:plugin"
+import { bump, state } from "./state.js"
+let count = 0
+bump()
+state().ready = true
+state().count++
+count = state().count
+export default define((setup) => {
+  setup.command({ name: "show" }, (host) => host.toast({ variant: "info", message: String(state().ready) + count }))
+})
+"#,
+    );
+    let state =
+        "const s = { count: 0, ready: false }\nexport const state = () => s\nexport function bump() { s.count += 1 }\n";
+    srcs.files.insert("state.js".into(), state.as_bytes().to_vec());
+    let h = host();
+    let reg = running(&h, define(&srcs, None).unwrap().0);
+    run_cmd(&h, "show", None);
+    assert_eq!((failure(&reg, "test.script"), said(&h)), (None, vec!["true2".into()]));
+}
+
+#[test]
 fn a_manifest_reads_its_flat_keys() {
     let srcs = Sources::from_files([
         ("plugin.toml", "# a comment\nid = \"example.hello\"\nname = \"Hello\"\ncontract = \"2.0\"\n"),
@@ -1250,6 +1298,15 @@ fn a_runaway_pattern_is_refused_at_load() {
         (r#"/(a+)+$/.test("a".repeat(40) + "!")"#, "/(a+)+$/ is refused: a repeat inside a repeat can"),
         (r#"new RegExp("(\\w)\\1*")"#, "is refused: a back-reference is repeated"),
         (r#"RegExp("(A|a)+", "i")"#, "is refused: a repeated choice"),
+        (r#"/((a|a))*b/"#, "a repeated choice"),
+        (r#"/(x(?:a|a))+$/"#, "a repeated choice"),
+        (r#"/(a?a)+$/"#, "a repeat inside a repeat"),
+        (r#"/(a{1,2})+$/"#, "a repeat inside a repeat"),
+        (r#"/(a+){1,50}$/"#, "a repeat inside a repeat"),
+        (r#"/(.*)(.*)(.*)(.*)b/"#, "two repeats next to each other"),
+        (r#"/.*(?:).*/"#, "two repeats next to each other"),
+        (&*format!("/[)]{}a{}/", "(".repeat(70), ")".repeat(70)), "nests more than 64 groups deep"),
+        (&*format!("new RegExp(\"{}a{}\")", "\\x28".repeat(70), "\\x29".repeat(70)), "nests more than 64 groups deep"),
     ] {
         let err = built(expr).unwrap_or_else(|| panic!("{expr} loaded"));
         assert!(
@@ -1257,7 +1314,19 @@ fn a_runaway_pattern_is_refused_at_load() {
             "{expr}: {err}"
         );
     }
-    for linear in [r#"/(\w+,)*\w+/"#, r#"/.*foo.*/"#, r#"/(a|b)*c/"#, r#"/\d+\.?\d+/"#, r#"new RegExp(pattern)"#] {
+    for linear in [
+        r#"/(\w+,)*\w+/"#,
+        r#"/.*foo.*/"#,
+        r#"/(a|b)*c/"#,
+        r#"/\d+\.?\d+/"#,
+        r#"new RegExp(pattern)"#,
+        r#"/(foo|bar)+/i"#,
+        r#"/a+b+/i"#,
+        r#"/(?:[^"\\]|\\.)*/"#,
+        r#"/^\s*\S+/"#,
+        r#"/([^,]+,)+/"#,
+        r#"/([^/]+\/)+/"#,
+    ] {
         assert_eq!(built(linear), None, "{linear}");
     }
 }
@@ -1428,8 +1497,8 @@ export default define((setup) => {
 fn the_sandbox_holds_a_plugin_to_its_own_files() {
     let h = host();
     let init = r#"
-import { define, KEEP } from "opencode:plugin"
 import { value as mine } from "./mine.js"
+import { define, KEEP } from "opencode:plugin"
 function refused(f) {
   try { f(); return "allowed" } catch (err) { return String(err) }
 }
@@ -1444,6 +1513,9 @@ export default define((setup) => {
       reqAbs: refused(() => require("/etc/passwd")),
       reqFs: refused(() => require("fs")),
       reqHost: refused(() => require("opencode:host")),
+      modValue: typeof __ps_mod_host.value,
+      modLookup: refused(() => __ps_mod_host.lookup("nowhere.js", "opencode:plugin")),
+      modSync: refused(() => __ps_mod.sync("", "opencode:host")),
       frozenHost: refused(() => { host.toast = null }),
       frozenKeep: refused(() => { KEEP.type = "x" }),
       mine,
@@ -1453,21 +1525,35 @@ export default define((setup) => {
 })
 "#;
     let mut srcs = script_sources(init);
-    srcs.files.insert("mine.js".into(), b"export const value = 'own'".to_vec());
+    // A module the entry imports before `opencode:plugin` still runs after it has sealed the host functions.
+    let mine = "export const value = typeof __opencode_host === 'undefined' ? 'own' : 'reached the host'";
+    srcs.files.insert("mine.js".into(), mine.as_bytes().to_vec());
     let reg = running(&h, define(&srcs, None).unwrap().0);
     run_cmd(&h, "probe", None);
     assert_eq!(failure(&reg, "test.script"), None);
     let message = h.toasts.borrow().last().unwrap().message.clone();
     let seen: std::collections::BTreeMap<&str, &str> =
         message.lines().filter_map(|line| line.split_once('=')).collect();
-    for missing in
-        ["eval", "fetch", "setTimeout", "setInterval", "process", "Intl", "Proxy", "Reflect", "hostGlobal", "setProto"]
-    {
+    for missing in [
+        "eval",
+        "fetch",
+        "setTimeout",
+        "setInterval",
+        "process",
+        "Intl",
+        "Proxy",
+        "Reflect",
+        "hostGlobal",
+        "setProto",
+        "modValue",
+    ] {
         assert_eq!(seen[missing], "undefined", "{missing}: {message}");
     }
-    for blocked in ["funcCtor", "reqUp", "reqAbs", "reqFs", "reqHost", "frozenHost", "frozenKeep"] {
+    for blocked in ["funcCtor", "reqUp", "reqAbs", "reqFs", "reqHost", "frozenHost", "frozenKeep", "modSync"] {
         assert_ne!(seen[blocked], "allowed", "{blocked} was allowed: {message}");
     }
+    // Nothing loads after the build: a lookup the build did not answer cannot compile on the UI thread.
+    assert!(seen["modLookup"].contains("cannot load after the plugin is built"), "{message}");
     assert_eq!(seen["mine"], "own");
 
     for bad in ["../escape.js", "./../escape.js", "/etc/passwd", "fs", "opencode:host"] {
@@ -1535,6 +1621,15 @@ export default define((setup) => {
     for (sources, file) in [(script_sources(&deep), "init.js"), (nested, "a.js")] {
         let err = define(&sources, None).err().expect("nesting refused");
         assert_eq!(err, format!("test.script: {file}: nested more than 256 levels deep"));
+    }
+    // A bracket in a string or a comment hides no nesting, nor does a run of prefix operators.
+    for deep in [
+        format!("export const a = {}0{}", "[\"]\", ".repeat(300), "]".repeat(300)),
+        format!("export const a = {}0{}", "[ // ]\n".repeat(300), "]".repeat(300)),
+        format!("export const a = {}0", "!".repeat(300)),
+    ] {
+        let err = define(&script_sources(&deep), None).err().expect("nesting refused");
+        assert_eq!(err, "test.script: init.js: nested more than 256 levels deep");
     }
 }
 

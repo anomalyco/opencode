@@ -189,8 +189,10 @@ and it speaks the contract directly.
 - **No TypeScript:** a `.ts` entry or import is refused ([The files](#the-files)); types are JSDoc comments, checked
   by `tsc` and not compiled ([Types](#types)).
 - **Contract names & copy crossing:** camelCase methods (`setup.command`, `read.storageGet`), schema field names
-  (`on_click`, `session_id`), omitted fields as `undefined`, JSON `null` as `null`. Values cross by copy; functions
-  throw `TypeError`. `console.{log,info,warn,error,debug}` write one escaped line (≤ 4 KiB) to the client log.
+  (`on_click`, `session_id`), omitted fields as `undefined`, JSON `null` as `null`. Values cross by copy; a
+  function, a symbol or a circular value throws `TypeError`, and what a getter throws as the value crosses is thrown
+  as it was. `console.{log,info,warn,error,debug}` write one escaped line (≤ 4 KiB) to the client log, each value
+  shown as psychoscript shows it (`Error: boom`, `Map(1)`).
 
 ### A larger example
 
@@ -286,8 +288,11 @@ export default function shout(_read, fence) {
   runs once, before the modules that import it. Modules may import each other, as ES modules do: one that reads the
   other's binding before it is set fails the activation where it reads it (`ReferenceError: Cannot access 'a' before
   initialization`).
-- **A file nested more than 256 levels deep is refused** before it is parsed, counting its brackets, including those
-  in strings and comments.
+- **A file nested more than 256 levels deep is refused** before it is parsed. The depth is read without parsing: its
+  brackets outside strings, comments and regular expressions, and in each line the run of prefix operators,
+  assignments, arrows, conditionals and `if`s.
+- **Nothing loads after the build:** an `import()` of a module the build did not load fails, and so does
+  psychoscript-std's `__ps_mod_host.lookup` of one. Its `__ps_mod_host.value` is gone.
 - **Only `.js` modules:** an import of a `.ts` file is refused ([The files](#the-files)).
 
 ### Types
@@ -480,7 +485,8 @@ plugin and 256 KiB a value. At most 1,024 effects run in one frame for all plugi
 
 The time limits are `Limits` in `crates/plugin/src/contain/mod.rs`, and `OPENCODE_PLUGIN_LIMITS` overrides them, as
 in `frame=2ms,overrun=250ms`. A script plugin has nothing to take away: its language has no file
-system, network, process or `eval`, and `import` reaches only the plugin's own files and `opencode:plugin`.
+system, network, process or `eval`, and `import` reaches only the plugin's own files and `opencode:plugin`. The host's
+functions reach the plugin only through `opencode:plugin`, which takes them before any of the plugin's modules runs.
 
 ### What stops a script plugin
 
@@ -494,10 +500,13 @@ allocation went past its 32 MiB script heap cap`), and host-side crossing refusa
   ones (`repeat` of 512 KiB) runs past it. The host's outer 100 ms overrun check also counts time spent inside host
   functions ([`script-gates.md`](script-gates.md)).
 - **Regular expressions** in the source, literals and `RegExp(...)` of a string literal, are refused at load in the
-  shapes whose one match can backtrack without end, naming the file, line and column: a repeat inside a repeat
-  unless each outer turn needs a character the inner cannot match (`(a+)+`, not `(\w+,)*`), a repeated choice
-  whose branches can start alike (`(a|a)*`), a repeated back-reference, and two repeats side by side that can match
-  the same text (`.*.*`, not `.*x.*`). A pattern built at runtime is not screened.
+  shapes whose one match can backtrack without end, naming the file, line and column. A repeated part is one under
+  `*`, `+`, `{n,}` or a varying count of 8 or more (`{1,50}`); in it, a varying repeat (`+`, `?`, `{1,2}`) is refused
+  unless each turn needs a character the repeat cannot match (`(a+)+` and `(a?a)+`, not `(\w+,)*` or `([^,]+,)+`), and
+  so are a choice whose branches can start alike (`(a|a)*`, `(x(?:a|ab))+`, not `(?:[^"\\]|\\.)*`) and a
+  back-reference. Two unbounded repeats with only empty matches between them are refused when the first can end with
+  what the second can start with (`.*.*`, `(.*)(.*)`, not `\s*\S+` or `\d+\.?\d+`). Under `i` a letter matches its
+  other case. A pattern built at runtime is not screened.
 - **Crossing & waits:** the host copies a value as it crosses, within the message bounds above, and re-checks it on
   decode; after a refusal every host call throws it again and the run stops at its next wait. Exceeding 256 pending
   waits throws; a 65th concurrent dialog resolves to `undefined` at once. Sources compile off the UI thread.

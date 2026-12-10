@@ -1,9 +1,14 @@
-// opencode:plugin: the plugin API module, the only importer of opencode:host besides the entry.
-import {
+// opencode:plugin: the plugin API module. The entry imports it before the plugin's modules, so it takes the host's
+// functions from the run's global and seals them (`seal`) before any of the plugin's code runs: the plugin reaches them
+// only through what this module exports.
+const host = __opencode_host
+host.seal()
+const {
   clientKeys,
   done,
   fail,
   memoSame,
+  next,
   parkDone,
   parkTry,
   rawChanged,
@@ -17,6 +22,7 @@ import {
   rawSetOwner,
   rawSetup,
   rawSleep,
+  ready,
   regCodeBlock,
   regCommand,
   regLayer,
@@ -30,7 +36,7 @@ import {
   regSurface,
   setCanWait,
   taskEnded,
-} from "opencode:host"
+} = host
 
 export const contract = "2.0"
 export const IMAGE_BOUNDS = "image-bounds"
@@ -146,7 +152,7 @@ function reportTaskError(token, err) {
   reportError(token, err)
 }
 
-export function dispatch(call) {
+function dispatch(call) {
   if (call[1] < 0) {
     const asked = waits.get(call[2])
     waits.delete(call[2])
@@ -257,12 +263,35 @@ export function every(ms, f) {
   })
 }
 
+let started = false
+
+// Runs the plugin's `setup`, then its calls for as long as the activation lives. The entry calls it once, with the
+// entry module and its file.
+export async function start(entry, file) {
+  if (started) throw new TypeError("start runs once, from the entry")
+  started = true
+  const run = entry && typeof entry.setup === "function" ? entry.setup : entry
+  const setupStack = entry && typeof entry.stack === "string" ? entry.stack : ""
+  if (typeof run !== "function") throw new TypeError("plugin entry must export default define((setup) => { ... })")
+  const result = run(tasked())
+  if (result && typeof result.then === "function") {
+    const loc = rawLocate(Function.prototype.toString.call(run))
+    const name = run.name || "<anonymous>"
+    const frame = loc ? "    at " + name + " (" + loc + ")" : ""
+    const fallback = setupStack || "    at " + name + " (" + file + ":1:1)"
+    fail(0, "TypeError", "plugin setup cannot wait", frame ? (setupStack ? frame + "\n" + setupStack : frame) : fallback)
+    throw new TypeError("plugin setup cannot wait")
+  }
+  ready()
+  for (;;) dispatch(await next())
+}
+
 export function define(setup) {
   if (typeof setup !== "function") throw new TypeError("define needs a setup function")
   return Object.freeze({ setup, stack: new Error().stack || "" })
 }
 
-export function tasked() {
+function tasked() {
   setCanWait(false)
   const [setupId, setupOptions] = rawSetup()
   const readObj = Object.freeze({ ...rawRead })

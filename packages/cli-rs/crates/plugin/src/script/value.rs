@@ -3,8 +3,8 @@
 //! - Rust -> script ([`to_host`]): `Option::None` becomes `HostValue::Undefined` and is omitted from objects and maps;
 //!   JSON `null` (`serialize_unit`) stays `HostValue::Null`. Fails as it builds once the value passes what crosses
 //!   into the VM ([`super::vm`]), so a read past it is never built whole. [`to_val`] then makes it in the run.
-//! - Script -> host ([`copy`]): reads the program's value in place and copies it within the crossing bounds, so a
-//!   shared DAG or a sparse array is refused before it is built whole.
+//! - Script -> host ([`Crossing::copy`]): reads the program's value in place and copies it within the crossing bounds,
+//!   so a shared DAG or a sparse array is refused before it is built whole.
 //! - Script -> Rust ([`from_host`]): enforces parts ([`parts_limit`]), text byte, and nesting depth ([`MAX_DEPTH`])
 //!   budgets directly on [`HostValue`], charging skipped/ignored values so nothing bypasses the bounds.
 
@@ -79,83 +79,123 @@ pub(crate) fn from_host<T: DeserializeOwned>(value: &HostValue) -> Result<T, Err
     T::deserialize(HostDeserializer { value, budget: &mut budget, depth: 0 })
 }
 
-/// The budget one host call's arguments cross within: [`to_host`]'s parts and text, nested as deep as a value and the
-/// call's envelope.
-pub(crate) fn crossing() -> Budget {
-    let nodes = parts_limit().saturating_add(super::vm::VALUE_NODES_SLACK);
-    Budget::new(nodes, super::vm::VALUE_STRING_BYTES as u64, super::vm::VALUE_DEPTH)
+/// One host call's arguments as they cross: [`to_host`]'s parts and text, nested as deep as a value and the call's
+/// envelope, and the containers the copy is inside.
+pub(crate) struct Crossing {
+    budget: Budget,
+    path: Vec<u64>,
 }
 
-/// Copies the program's `value` for the host, charging each part as it reads it. Program getters run as the program
-/// reads them; a function or a symbol cannot cross.
-pub(crate) fn copy<'a>(
-    ctx: &mut HostCtx<'a>,
-    value: Val<'a>,
-    budget: &mut Budget,
-    depth: usize,
-) -> Result<HostValue, Error> {
-    budget.charge()?;
-    if value.is_undefined() {
-        return Ok(HostValue::Undefined);
+/// Containers deeper than this are told apart by identity, so a circular value fails as one; the shallow ones of an
+/// ordinary value cost no lookup.
+const TRACKED: usize = 16;
+
+/// Why a value did not cross: a bound or a kind that cannot ([`Error`]), or what a getter threw, as it threw it.
+pub(crate) enum Uncopied<'a> {
+    Refused(Error),
+    Threw(Val<'a>),
+}
+
+impl From<Error> for Uncopied<'_> {
+    fn from(error: Error) -> Self {
+        Self::Refused(error)
     }
-    if value.is_null() {
-        return Ok(HostValue::Null);
+}
+
+pub(crate) fn crossing() -> Crossing {
+    let nodes = parts_limit().saturating_add(super::vm::VALUE_NODES_SLACK);
+    let budget = Budget::new(nodes, super::vm::VALUE_STRING_BYTES as u64, super::vm::VALUE_DEPTH);
+    Crossing { budget, path: Vec::new() }
+}
+
+impl Crossing {
+    /// Copies the program's `value` for the host, charging each part as it reads it. Program getters run as the
+    /// program reads them; a function, a symbol or a circular value cannot cross.
+    pub(crate) fn copy<'a>(
+        &mut self,
+        ctx: &mut HostCtx<'a>,
+        value: Val<'a>,
+        depth: usize,
+    ) -> Result<HostValue, Uncopied<'a>> {
+        self.budget.charge()?;
+        if value.is_undefined() {
+            return Ok(HostValue::Undefined);
+        }
+        if value.is_null() {
+            return Ok(HostValue::Null);
+        }
+        if let Some(b) = value.as_bool() {
+            return Ok(HostValue::Bool(b));
+        }
+        if let Some(n) = value.as_f64() {
+            return Ok(HostValue::Number(n));
+        }
+        if let Some(text) = ctx.text(value) {
+            self.budget.charge_bytes(text.len())?;
+            return Ok(HostValue::String(HostString::from(text.into_owned())));
+        }
+        let kind = ctx.type_of(value);
+        if kind != "object" {
+            return Err(Error::Message(format!("a {kind} cannot cross to the host")).into());
+        }
+        if let Some(bytes) = ctx.bytes(value) {
+            self.budget.charge_bytes(bytes.len())?;
+            return Ok(HostValue::Bytes(bytes.to_vec()));
+        }
+        let next = self.budget.enter(depth)?;
+        let identity = if depth >= TRACKED { ctx.object_id(value) } else { None };
+        if let Some(id) = identity {
+            if self.path.contains(&id) {
+                return Err(Error::Message("a circular value cannot cross to the host".to_owned()).into());
+            }
+            self.path.push(id);
+        }
+        let copied = match ctx.is_array(value) {
+            true => self.items(ctx, value, next)?,
+            false => self.fields(ctx, value, next)?,
+        };
+        if identity.is_some() {
+            self.path.pop();
+        }
+        Ok(copied)
     }
-    if let Some(b) = value.as_bool() {
-        return Ok(HostValue::Bool(b));
-    }
-    if let Some(n) = value.as_f64() {
-        return Ok(HostValue::Number(n));
-    }
-    if let Some(text) = ctx.text(value) {
-        budget.charge_bytes(text.len())?;
-        return Ok(HostValue::String(HostString::from(text.into_owned())));
-    }
-    let kind = ctx.type_of(value);
-    if kind != "object" {
-        return Err(Error::Message(format!("a {kind} cannot cross to the host")));
-    }
-    if let Some(bytes) = ctx.bytes(value) {
-        budget.charge_bytes(bytes.len())?;
-        return Ok(HostValue::Bytes(bytes.to_vec()));
-    }
-    let next = budget.enter(depth)?;
-    if ctx.is_array(value) {
-        let len = ctx.get(value, "length").map_err(|e| failed_read(ctx, e))?.as_f64().unwrap_or(0.0);
-        budget.check_room(len as usize)?;
+
+    fn items<'a>(&mut self, ctx: &mut HostCtx<'a>, array: Val<'a>, depth: usize) -> Result<HostValue, Uncopied<'a>> {
+        let len = ctx.get(array, "length").map_err(Uncopied::Threw)?.as_f64().unwrap_or(0.0);
+        self.budget.check_room(len as usize)?;
         let mut items = Vec::with_capacity(len as usize);
         for at in 0..len as u32 {
-            let item = ctx.get_index(value, at).map_err(|e| failed_read(ctx, e))?;
-            items.push(Some(copy(ctx, item, budget, next)?));
+            let item = ctx.get_index(array, at).map_err(Uncopied::Threw)?;
+            items.push(Some(self.copy(ctx, item, depth)?));
         }
-        return Ok(HostValue::Array(items));
+        Ok(HostValue::Array(items))
     }
-    let (mut fields, mut over) = (Vec::new(), None);
-    let walked =
-        ctx.for_each_own(value, |key, field| match budget.charge().and_then(|()| budget.charge_bytes(key.len())) {
-            Ok(()) => {
-                fields.push((HostString::from(key), field));
-                Ok(())
-            }
-            Err(error) => {
-                over = Some(error);
-                Err(Val::undefined())
+
+    fn fields<'a>(&mut self, ctx: &mut HostCtx<'a>, object: Val<'a>, depth: usize) -> Result<HostValue, Uncopied<'a>> {
+        let (mut fields, mut over) = (Vec::new(), None);
+        let budget = &mut self.budget;
+        let walked = ctx.for_each_own(object, |key, field| {
+            match budget.charge().and_then(|()| budget.charge_bytes(key.len())) {
+                Ok(()) => {
+                    fields.push((HostString::from(key), field));
+                    Ok(())
+                }
+                Err(error) => {
+                    over = Some(error);
+                    Err(Val::undefined())
+                }
             }
         });
-    if let Some(error) = over {
-        return Err(error);
+        if let Some(error) = over {
+            return Err(error.into());
+        }
+        walked.map_err(Uncopied::Threw)?;
+        let mut entries = Vec::with_capacity(fields.len());
+        for (key, field) in fields {
+            entries.push((key, self.copy(ctx, field, depth)?));
+        }
+        Ok(HostValue::Object(entries))
     }
-    walked.map_err(|e| failed_read(ctx, e))?;
-    let mut entries = Vec::with_capacity(fields.len());
-    for (key, field) in fields {
-        entries.push((key, copy(ctx, field, budget, next)?));
-    }
-    Ok(HostValue::Object(entries))
-}
-
-/// What a getter threw while its object crossed.
-fn failed_read<'a>(ctx: &HostCtx<'a>, error: Val<'a>) -> Error {
-    Error::Message(ctx.format_val(error))
 }
 
 /// Makes `value`, as [`to_host`] builds it, in the run.
@@ -475,7 +515,7 @@ impl SerializeStructVariant for ObjectSer<'_> {
 
 // --- Deserializer ---
 
-pub(crate) struct Budget {
+struct Budget {
     left: usize,
     limit: usize,
     bytes: u64,

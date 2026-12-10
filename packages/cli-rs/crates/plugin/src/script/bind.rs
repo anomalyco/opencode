@@ -15,7 +15,7 @@ use std::time::Duration;
 
 use opencode_plugin_abi::interact::{self, Handled};
 use opencode_plugin_abi::{self as abi, v2};
-use psychoscript::{HostError, HostResult, HostString, HostValue};
+use psychoscript::{HostError, HostFunction, HostResult, HostString, HostValue, Val};
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 
@@ -915,44 +915,35 @@ const EFFECTS: &[(&str, EffectFn)] = &[
 // --- console ---
 
 fn console_object(id: &str) -> HostValue {
-    HostValue::Object(
-        ["log", "info", "warn", "error", "debug"]
-            .into_iter()
-            .map(|method| {
-                let id = id.to_owned();
-                let func = vm::direct(move |args| {
-                    log_console(&id, args);
-                    Ok(HostValue::Undefined)
-                });
-                (HostString::from(method), HostValue::from(func))
-            })
-            .collect(),
-    )
+    let method = |name: &str| {
+        let id = id.to_owned();
+        // Each value is formatted where it is, bounded and safe on a circular one, and never crosses whole.
+        let log = HostFunction::direct(move |ctx, args| {
+            let (mut kept, mut total) = (Vec::new(), 0usize);
+            let mut keep = |part: &[u8]| {
+                kept.extend_from_slice(&part[..part.len().min(PRINT - kept.len())]);
+                total += part.len();
+            };
+            for at in 0..args.len() {
+                if at > 0 {
+                    keep(b" ");
+                }
+                let value = args.get(at);
+                if ctx.with_str(value, |text| keep(text.as_bytes())).is_none() {
+                    keep(ctx.format_val(value).as_bytes());
+                }
+            }
+            log_console(&id, &kept, total);
+            Ok(Val::undefined())
+        });
+        (HostString::from(name), HostValue::from(log))
+    };
+    HostValue::Object(["log", "info", "warn", "error", "debug"].into_iter().map(method).collect())
 }
 
-fn log_console(id: &str, args: &[HostValue]) {
-    let (mut kept, mut total) = (Vec::new(), 0usize);
-    let mut keep = |part: &[u8]| {
-        kept.extend_from_slice(&part[..part.len().min(PRINT - kept.len())]);
-        total += part.len();
-    };
-    for (index, value) in args.iter().enumerate() {
-        if index > 0 {
-            keep(b" ");
-        }
-        match value {
-            HostValue::String(text) => keep(text.to_string_lossy().as_bytes()),
-            HostValue::Undefined => keep(b"undefined"),
-            HostValue::Null => keep(b"null"),
-            HostValue::Bool(b) => keep(if *b { b"true" } else { b"false" }),
-            HostValue::Number(n) => keep(n.to_string().as_bytes()),
-            other => {
-                let formatted = other.to_json().map(|j| j.to_string()).unwrap_or_else(|| format!("{other:?}"));
-                keep(formatted.as_bytes());
-            }
-        }
-    }
-    let line: String = String::from_utf8_lossy(&kept)
+/// Logs the `kept` bytes of a `total`-byte line, escaped.
+fn log_console(id: &str, kept: &[u8], total: usize) {
+    let line: String = String::from_utf8_lossy(kept)
         .chars()
         .flat_map(|ch| if ch.is_control() { ch.escape_default().collect::<Vec<_>>() } else { vec![ch] })
         .collect();

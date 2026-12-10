@@ -1,13 +1,15 @@
 //! One confined psychoscript activation on the UI thread, driven as one never-returning run by an inbox pump.
 //!
-//! A plugin's ES modules (`opencode:entry`, `opencode:plugin`, `opencode:host`, and the plugin's files) are lowered
-//! and compiled once by psychoscript-std's module system off the UI thread into a shared [`Compiled`] program. Each
-//! [`Activation`] starts one `'static` run with `Runtime::offload(false)` so every compute stretch runs directly on
-//! the UI thread under `Clock::ThreadCpu` and a reachable-heap cap.
+//! A plugin's ES modules (`opencode:entry`, `opencode:plugin`, and the plugin's files) are lowered and compiled once by
+//! psychoscript-std's module system off the UI thread into a shared [`Compiled`] program. Each [`Activation`] starts
+//! one `'static` run with `Runtime::offload(false)` so every compute stretch runs directly on the UI thread under
+//! `Clock::ThreadCpu` and a reachable-heap cap.
 //!
-//! The host functions are made once per build and reach the activation that runs them through [`RUNNING`]. Each one
-//! but `next` is direct: it reads the program's arguments in place and copies them within the crossing bounds
-//! ([`value::copy`]), so a shared DAG or a sparse array is refused before the host builds it.
+//! The host functions are made once per build and reach the activation that runs them through [`RUNNING`]. Each run
+//! gets them as the global `__opencode_host`, which `opencode:plugin` takes and seals (`seal`) before any module of the
+//! plugin runs, so the plugin reaches them only through the prelude. Each one but `next`, which only the prelude holds,
+//! is direct: it reads the program's arguments in place and copies them within the crossing bounds
+//! ([`value::Crossing`]), so a shared DAG or a sparse array is refused before the host builds it.
 
 use std::cell::RefCell;
 use std::collections::VecDeque;
@@ -17,13 +19,15 @@ use std::sync::{Arc, Mutex, MutexGuard};
 use std::task::{Context, Poll, Waker};
 use std::time::Duration;
 
+use oxc_allocator::Allocator;
+use oxc_span::SourceType;
 use psychoscript::{
     Clock, CompiledModule, Diagnostic, DiagnosticKind, HostCtx, HostFunction, HostResult, HostValue, Interrupted,
     Limits, ProgramOptions, Run, RunOutcome, Runtime, Val,
 };
 use psychoscript_std::modules::{LoadedModule, ModuleError, ModuleLoader, Modules};
 
-use super::{asi, value};
+use super::{asi, regex, value};
 
 /// The heap a script activation may hold, in psychoscript's reachable-bytes size model.
 pub const MEMORY: usize = 32 << 20;
@@ -65,11 +69,14 @@ pub(super) const VALUE_STRING_BYTES: usize = MEMORY;
 pub(super) const VALUE_NODES_SLACK: usize = 16;
 
 const ENTRY_MODULE: &str = "opencode:entry";
-const HOST_MODULE: &str = "opencode:host";
 const PLUGIN_MODULE: &str = "opencode:plugin";
+/// The run's global the prelude takes the host functions from.
+const HOST_GLOBAL: &str = "__opencode_host";
+/// psychoscript-std's module host global, which `seal` keeps only `lookup` and `eval` of.
+const MODULE_HOST_GLOBAL: &str = "__ps_mod_host";
 
-/// The host's half of a plugin: the functions `opencode:host` exports, and the globals every run gets. Both are made
-/// once per build; a function finds its activation through [`RUNNING`].
+/// The host's half of a plugin: the functions the prelude takes, and the globals every run gets. Both are made once per
+/// build; a function finds its activation through [`RUNNING`].
 #[derive(Default)]
 pub(crate) struct HostBindings {
     pub(crate) globals: Vec<(String, HostValue)>,
@@ -108,20 +115,16 @@ impl Compiled {
         for (path, _) in sources.files() {
             if path.ends_with(".js") {
                 let text = sources.text(path)?;
-                super::regex::screen(path, text).map_err(|refused| crate::report::format(id, &refused, []))?;
-                files.push((path.to_owned(), asi::guard(text).into_owned()));
+                files.push((path.to_owned(), screened(path, text).map_err(|why| crate::report::format(id, &why, []))?));
             }
         }
         let modules = Arc::default();
         let host = pump(id, &modules).into_iter().chain(bindings.internal).map(|(k, v)| (k.into(), v)).collect();
-        let loader = Arc::new(PluginLoader {
-            files: Mutex::new(files),
-            prelude: asi::guard(prelude).into_owned(),
-            host: HostValue::Object(host),
-            modules,
-        });
+        let mut globals = bindings.globals;
+        globals.push((HOST_GLOBAL.to_owned(), HostValue::Object(host)));
+        let loader =
+            Arc::new(PluginLoader { open: Mutex::new(Some(Open { files, prelude: prelude.to_owned() })), modules });
         let system = Modules::from_arc(loader.clone());
-        let globals = bindings.globals;
         let runtime = Runtime::make()
             .offload(false)
             .limits(Limits { max_source_bytes: Some(MAX_SOURCE_BYTES), ..Limits::default() })
@@ -131,11 +134,12 @@ impl Compiled {
                 globals.clone()
             });
         let compiled = system
-            .prepare_entry_with(&runtime, &asi::guard(entry), ENTRY_MODULE, false)
+            .prepare_entry_with(&runtime, entry, ENTRY_MODULE, false)
             .map_err(|error| module_error(id, error))
             .and_then(|prepared| prepared.compile(&runtime).map_err(|d| format_diagnostic(id, &d, None)));
-        // Nothing reads a plugin's files after the build: its compiled modules keep the code `rawLocate` searches.
-        lock(&loader.files).clear();
+        // The build loaded every module the plugin has: a load after it (`__ps_mod_host.lookup`, `import()`) would
+        // compile on the UI thread, and is refused. Its compiled modules keep the code `rawLocate` searches.
+        lock(&loader.open).take();
         Ok(Self { id: id.to_owned(), runtime, compiled: compiled? })
     }
 
@@ -146,35 +150,34 @@ impl Compiled {
     }
 }
 
-/// Answers a plugin's imports from the files read for its build: its own `.js` files by their path, `opencode:plugin`
-/// for any of them, and `opencode:host` only for the entry and `opencode:plugin`.
+/// Answers a plugin's imports while it is built: its own `.js` files by their path, and `opencode:plugin`.
 struct PluginLoader {
-    files: Mutex<Vec<(String, String)>>,
-    prelude: String,
-    host: HostValue,
+    open: Mutex<Option<Open>>,
     modules: Arc<Mutex<Vec<CompiledModule>>>,
+}
+
+/// What a build loads from, dropped once it is done.
+struct Open {
+    files: Vec<(String, String)>,
+    prelude: String,
 }
 
 impl ModuleLoader for PluginLoader {
     fn load(&self, referrer: Option<&str>, specifier: &str) -> Result<Option<LoadedModule>, String> {
-        let host = matches!(referrer, None | Some(PLUGIN_MODULE));
+        let open = lock(&self.open);
+        let Some(open) = open.as_ref() else {
+            return Err(format!("{specifier} cannot load after the plugin is built"));
+        };
         if specifier == PLUGIN_MODULE {
-            return Ok(Some(LoadedModule::Source {
-                id: PLUGIN_MODULE.into(),
-                code: self.prelude.clone(),
-                typescript: false,
-            }));
+            let code = open.prelude.clone();
+            return Ok(Some(LoadedModule::Source { id: PLUGIN_MODULE.into(), code, typescript: false }));
         }
-        if specifier == HOST_MODULE && host {
-            return Ok(Some(LoadedModule::Value { id: HOST_MODULE.into(), value: self.host.clone() }));
-        }
-        let from = referrer.filter(|_| !host).map_or("", |at| at.rsplit_once('/').map_or("", |(dir, _)| dir));
+        let from = referrer.and_then(|at| at.rsplit_once('/')).map_or("", |(dir, _)| dir);
         let path = specifier
             .strip_prefix("./")
             .or_else(|| specifier.starts_with("../").then_some(specifier))
             .and_then(|rest| join(from, rest));
-        let files = lock(&self.files);
-        let found = path.and_then(|path| files.iter().find(|(file, _)| *file == path));
+        let found = path.and_then(|path| open.files.iter().find(|(file, _)| *file == path));
         let Some((id, code)) = found else {
             return Err(format!("{specifier} is not one of the plugin's .js files or opencode:plugin"));
         };
@@ -216,40 +219,30 @@ fn module_error(id: &str, error: ModuleError) -> String {
     }
 }
 
-fn entry_source(entry: &str) -> String {
-    let specifier = serde_json::to_string(&format!("./{entry}")).unwrap_or_else(|_| format!("{entry:?}"));
-    let fallback_loc = serde_json::to_string(&format!(" ({entry}:1:1)")).unwrap_or_else(|_| format!("{entry:?}"));
-    format!(
-        r#"import entry from {specifier}
-import {{ fail, next, rawLocate, ready }} from "{HOST_MODULE}"
-import {{ dispatch, tasked }} from "{PLUGIN_MODULE}"
-
-const run = entry && typeof entry.setup === "function" ? entry.setup : entry
-const setupStack = entry && typeof entry.stack === "string" ? entry.stack : ""
-if (typeof run !== "function") {{
-  throw new TypeError("plugin entry must export default define((setup) => {{ ... }})")
-}}
-const result = run(tasked())
-if (result && typeof result.then === "function") {{
-  const loc = rawLocate(Function.prototype.toString.call(run))
-  const name = run.name || "<anonymous>"
-  const frame = loc ? "    at " + name + " (" + loc + ")" : ""
-  const fallback = setupStack || "    at " + name + {fallback_loc}
-  const stack = frame ? (setupStack ? frame + "\n" + setupStack : frame) : fallback
-  fail(0, "TypeError", "plugin setup cannot wait", stack)
-  throw new TypeError("plugin setup cannot wait")
-}}
-ready()
-for (;;) {{
-  dispatch(await next())
-}}
-"#
-    )
+/// Screens a plugin file and guards its statements for the module system, from one parse. A file that does not parse
+/// goes on as it is, for the module system to report.
+fn screened(path: &str, code: &str) -> Result<String, String> {
+    regex::bounded(path, code)?;
+    let allocator = Allocator::default();
+    let parsed = oxc_parser::Parser::new(&allocator, code, SourceType::mjs()).parse();
+    if parsed.fatal_error || parsed.diagnostics.errors().next().is_some() {
+        return Ok(code.to_owned());
+    }
+    regex::screen(path, code, &parsed.program)?;
+    Ok(asi::guard(code, &parsed.program).into_owned())
 }
 
-/// The host functions every build has: the pump (`next`, `ready`, `done`, `fail`) and `rawLocate`, which searches the
-/// plugin's compiled `modules`.
-fn pump(id: &str, modules: &Arc<Mutex<Vec<CompiledModule>>>) -> [(String, HostValue); 5] {
+/// The entry program: it imports `opencode:plugin` first, so the prelude takes the host functions before any module of
+/// the plugin runs, then runs the plugin from `entry`.
+fn entry_source(entry: &str) -> String {
+    let specifier = serde_json::to_string(&format!("./{entry}")).unwrap_or_else(|_| format!("{entry:?}"));
+    let file = serde_json::to_string(entry).unwrap_or_else(|_| format!("{entry:?}"));
+    format!("import {{ start }} from \"{PLUGIN_MODULE}\"\nimport entry from {specifier}\nawait start(entry, {file})\n")
+}
+
+/// The host functions every build has: the pump (`next`, `ready`, `done`, `fail`), `rawLocate`, which searches the
+/// plugin's compiled `modules`, and `seal`.
+fn pump(id: &str, modules: &Arc<Mutex<Vec<CompiledModule>>>) -> [(String, HostValue); 6] {
     let next = HostFunction::new_async(|_, _| Next(RUNNING.with_borrow(Clone::clone))).idempotent();
     let ready = direct(|_| {
         with_running(|shared| shared.ready = true);
@@ -284,24 +277,43 @@ fn pump(id: &str, modules: &Arc<Mutex<Vec<CompiledModule>>>) -> [(String, HostVa
         let snippet = args.first().and_then(HostValue::as_str).unwrap_or("");
         Ok(locate_unique(&lock(&modules), snippet).map_or(HostValue::Undefined, HostValue::from))
     });
-    [("next", next), ("ready", ready), ("done", done), ("fail", fail), ("rawLocate", locate)]
+    [("next", next), ("ready", ready), ("done", done), ("fail", fail), ("rawLocate", locate), ("seal", seal())]
         .map(|(name, f)| (name.to_owned(), HostValue::from(f)))
 }
 
-/// A host function the program calls with its own values: they cross within [`value::crossing`] before `f` reads
+/// Takes the host functions from the plugin once the prelude holds them: their global is cleared, and psychoscript-std's
+/// module host keeps only `lookup` and `eval`, as `value`, for a module no plugin has, copies its argument unbounded.
+/// A run gets its globals again when it resumes, which an activation never does.
+fn seal() -> HostFunction {
+    HostFunction::direct(|ctx, _| {
+        ctx.set_global(HOST_GLOBAL, Val::undefined())?;
+        let modules = ctx.get_global(MODULE_HOST_GLOBAL)?;
+        let kept = ctx.object();
+        for name in ["lookup", "eval"] {
+            let function = ctx.get(modules, name)?;
+            ctx.set(kept, name, function)?;
+        }
+        ctx.freeze(kept);
+        ctx.set_global(MODULE_HOST_GLOBAL, kept)?;
+        Ok(Val::undefined())
+    })
+}
+
+/// A host function the program calls with its own values: they cross within [`value::Crossing`] before `f` reads
 /// them, and its value is made in place. A value past the bounds is refused ([`refuse`]).
 pub(crate) fn direct(f: impl Fn(&[HostValue]) -> HostResult + Send + Sync + 'static) -> HostFunction {
     HostFunction::direct(move |ctx, args| {
         if let Some(reason) = with_running(|shared| shared.refused.clone()).flatten() {
             return Err(ctx.error(&reason));
         }
-        let mut budget = value::crossing();
+        let mut crossing = value::crossing();
         let mut copied = Vec::with_capacity(args.len());
         for at in 0..args.len() {
-            match value::copy(ctx, args.get(at), &mut budget, 0) {
+            match crossing.copy(ctx, args.get(at), 0) {
                 Ok(arg) => copied.push(arg),
-                Err(value::Error::Limit(reason)) => return Err(thrown(ctx, refuse(reason))),
-                Err(value::Error::Message(reason)) => return Err(ctx.type_error(&reason)),
+                Err(value::Uncopied::Refused(value::Error::Limit(reason))) => return Err(thrown(ctx, refuse(reason))),
+                Err(value::Uncopied::Refused(value::Error::Message(reason))) => return Err(ctx.type_error(&reason)),
+                Err(value::Uncopied::Threw(error)) => return Err(error),
             }
         }
         match f(&copied) {
