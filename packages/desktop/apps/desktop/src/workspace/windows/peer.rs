@@ -704,25 +704,24 @@ pub fn in_turn(s: &mut App, f: impl FnOnce(&mut App)) {
 /// `poll`: the stream's new events, applied to the copy once by whichever window polls first,
 /// then what this window hasn't reacted to yet, in strict FIFO order. Returns `(items, has_more)`
 /// so live callers schedule an immediate wake whenever unread items remain after a slice budget.
-pub fn heard(s: &mut App) -> (Vec<Rc<Heard>>, bool) {
+pub fn heard(s: &mut App, deadline: rune::time::Instant, max_react: usize) -> (Vec<Rc<Heard>>, bool) {
     const MAX_RAW: usize = 512;
     const MAX_COALESCED: usize = 64;
-    const MAX_REACT: usize = 64;
-    const SLICE: std::time::Duration = std::time::Duration::from_millis(4);
     let Some(peer) = s.store.peer.clone() else { return (Vec::new(), false) };
     let bounded = !crate::headless() || crate::harness_writes();
+    let max_react = max_react.max(1);
     let token = s.store.token;
     let already_queued = peer.members.borrow().iter().find(|m| m.token == token).map_or(0, |m| m.heard.len());
     let mut more = false;
     let mut fresh: Vec<Incoming> = Vec::new();
-    if !bounded || already_queued < MAX_REACT {
-        let started = rune::time::Instant::now();
+    if !bounded || already_queued < max_react {
+        let max_coalesced = max_react.saturating_sub(already_queued).min(MAX_COALESCED).max(1);
         let mut raw = 0usize;
         loop {
             if bounded
                 && (raw >= MAX_RAW
-                    || fresh.len() >= MAX_COALESCED
-                    || (!fresh.is_empty() && started.elapsed() >= SLICE))
+                    || fresh.len() >= max_coalesced
+                    || (!fresh.is_empty() && rune::time::Instant::now() >= deadline))
             {
                 more = true;
                 break;
@@ -746,7 +745,7 @@ pub fn heard(s: &mut App) -> (Vec<Rc<Heard>>, bool) {
         wake.iter().for_each(|w| w());
     }
     let out = peer.members.borrow_mut().iter_mut().find(|m| m.token == token).map(|m| {
-        if bounded && m.heard.len() > MAX_REACT { more = true; m.heard.drain(..MAX_REACT).collect() }
+        if bounded && m.heard.len() > max_react { more = true; m.heard.drain(..max_react).collect() }
         else { m.heard.drain(..).collect() }
     }).unwrap_or_default();
     (out, more)

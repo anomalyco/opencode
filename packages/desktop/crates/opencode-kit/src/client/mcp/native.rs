@@ -1,9 +1,14 @@
-//! Native client MCP WebSocket worker: dials, polls socket + outbox, and reconnects with backoff.
+//! Native client MCP WebSocket transport: short-lived handshake dials and reconnect timers on
+//! Rune's shared task pool (`rune_core::task::{spawn, spawn_after}`), multiplexing all
+//! `Conn::Open` non-blocking WebSockets onto one lazily-started shared `opencode-mcp-rune`
+//! `polling::Poller` thread that exits cleanly when zero open connections remain.
 
+use std::collections::{HashMap, VecDeque};
 use std::io::ErrorKind;
 use std::net::{SocketAddr, TcpStream, ToSocketAddrs};
-use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Receiver, channel};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
 
 use rune_core::Waker;
@@ -16,23 +21,43 @@ use tungstenite::protocol::frame::coding::CloseCode;
 use tungstenite::stream::MaybeTlsStream;
 use tungstenite::{Message, WebSocket};
 
-use super::protocol::{handle_frame, outbound_message};
-use super::{CONNECT_TIMEOUT, CallSink, ClientMcpOptions, Conn, Outbound, Outbox, Shared, lock, transition};
+use super::protocol::{FrameAction, SendOutcome, handle_frame, outbound_message};
+use super::{
+    CONNECT_TIMEOUT, CallSink, ClientMcpOptions, Conn, Outbound, Outbox, Shared, lock, mark_ready,
+    transition, transition_no_wake,
+};
 use crate::client::Server;
 use crate::client::polled::{PolledSocket, PolledWebSocket, tcp_ref};
 
-/// How long a read waits for the rest of a frame once the socket said it has data.
-const READ_TIMEOUT: Duration = Duration::from_millis(200);
-/// Idle grace period before an `opencode-mcp-*` thread drains its thread-local mimalloc heap.
+type RawWebSocket = WebSocket<MaybeTlsStream<TcpStream>>;
+
+/// Maximum WebSocket frames read per connection per reactor turn before yielding to sibling sockets.
+const MAX_READS_PER_TURN: usize = 64;
+/// Idle grace period before the shared `opencode-mcp-rune` thread drains its thread-local heap.
 const IDLE_COLLECT_DELAY: Duration = Duration::from_secs(2);
-/// Minimum interval between consecutive `rune_core::task::idle()` runs on an `opencode-mcp-*` thread.
+/// Minimum interval between consecutive `rune_core::task::idle()` runs on `opencode-mcp-rune`.
 const IDLE_COLLECT_MIN_GAP: Duration = Duration::from_secs(30);
 /// Floor below which a remaining cooling delay collects immediately so millisecond-resolution
 /// OS wait APIs cannot round a sub-millisecond timeout down to `0` and spin.
 const MIN_WAIT_SLICE: Duration = Duration::from_millis(1);
 
-/// Explicit idle-heap collection state machine for an `opencode-mcp-*` worker thread (matching
-/// Wave 3 `#2592`: `2 s` quiet grace, `30 s` minimum cooldown, zero extra wakeups once `Clean`).
+/// Wake handle stored in [`Outbox`] so outbound replies, tool-list updates, and `ClientMcp::close`
+/// mark a specific connection pending and wake the shared `polling::Poller` without taking locks.
+#[derive(Clone)]
+pub(super) struct ReactorWake {
+    poller: Arc<polling::Poller>,
+    pending: Arc<AtomicBool>,
+}
+
+impl ReactorWake {
+    pub(super) fn notify(&self) {
+        self.pending.store(true, Ordering::Release);
+        self.poller.notify().ok();
+    }
+}
+
+/// Explicit idle-heap collection state machine for the shared `opencode-mcp-rune` reactor thread
+/// (`2 s` quiet grace, `30 s` minimum cooldown, zero extra wakeups once `Clean`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum McpIdle {
     Clean { last: Option<Instant> },
@@ -40,99 +65,636 @@ enum McpIdle {
     Cooling { last: Option<Instant>, deadline: Instant },
 }
 
-enum McpIdleEvent {
-    Worked,
-    Quiet { now: Instant, timed_out: bool },
-}
-
-enum McpIdleStep {
-    Wait(Duration),
-    Collect,
-    Park,
-}
+enum McpIdleEvent { Worked, Quiet { now: Instant } }
+enum McpIdleStep { Wait(Duration), Collect, Park }
 
 fn step_mcp_idle(state: &mut McpIdle, event: McpIdleEvent) -> McpIdleStep {
     match (*state, event) {
-        (
-            McpIdle::Clean { last } | McpIdle::Dirty { last } | McpIdle::Cooling { last, .. },
-            McpIdleEvent::Worked,
-        ) => {
+        (McpIdle::Clean { last } | McpIdle::Dirty { last } | McpIdle::Cooling { last, .. }, McpIdleEvent::Worked) => {
             *state = McpIdle::Dirty { last };
             McpIdleStep::Park
         }
-        (McpIdle::Dirty { last }, McpIdleEvent::Quiet { now, .. }) => {
+        (McpIdle::Dirty { last }, McpIdleEvent::Quiet { now }) => {
             let quiet = now + IDLE_COLLECT_DELAY;
             let deadline = last.map_or(quiet, |prev| (prev + IDLE_COLLECT_MIN_GAP).max(quiet));
             *state = McpIdle::Cooling { last, deadline };
             McpIdleStep::Wait(deadline.saturating_duration_since(now))
         }
-        (McpIdle::Cooling { .. }, McpIdleEvent::Quiet { now, timed_out: true }) => {
-            *state = McpIdle::Clean { last: Some(now) };
-            McpIdleStep::Collect
-        }
-        (McpIdle::Cooling { deadline, .. }, McpIdleEvent::Quiet { now, timed_out: false }) => {
-            match deadline.checked_duration_since(now) {
-                Some(rem) if rem >= MIN_WAIT_SLICE => McpIdleStep::Wait(rem),
-                _ => {
-                    *state = McpIdle::Clean { last: Some(now) };
-                    McpIdleStep::Collect
-                }
+        (McpIdle::Cooling { deadline, .. }, McpIdleEvent::Quiet { now }) => match deadline.checked_duration_since(now) {
+            Some(rem) if rem >= MIN_WAIT_SLICE => McpIdleStep::Wait(rem),
+            _ => {
+                *state = McpIdle::Clean { last: Some(now) };
+                McpIdleStep::Collect
             }
-        }
+        },
         (McpIdle::Clean { .. }, McpIdleEvent::Quiet { .. }) => McpIdleStep::Park,
     }
 }
 
-enum OutboundDrain {
-    Empty,
-    Sent,
-    Closed,
+/// Explicit MCP handshake and flush-gated readiness state for an open native connection.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ReadyState {
+    Handshaking { initialized: bool },
+    FlushingTools { initialized: bool, listed_gen: u64 },
+    Ready { initialized: bool },
 }
 
-/// Waits out `delay` before the next dial; false when the socket was closed meanwhile.
-/// If the thread heap is dirty and `delay` outlasts the grace/cooldown deadline, drains the heap
-/// once with no locks held before sleeping the rest of the backoff.
-fn wait_backoff(shared: &Shared, delay: Duration, unsupported: bool, waker: &Waker, idle: &mut McpIdle) -> bool {
-    if !transition(shared, |_| Some(Conn::Waiting { unsupported }), waker) {
-        return false;
+impl ReadyState {
+    fn initialized(self) -> bool {
+        match self {
+            Self::Handshaking { initialized } | Self::FlushingTools { initialized, .. } | Self::Ready { initialized } => initialized,
+        }
     }
-    let until = rune_core::time::now() + delay;
-    let mut timed_out = false;
-    loop {
-        let now = rune_core::time::now();
-        let Some(rem) = until.checked_duration_since(now) else {
-            return !lock(&shared.state).conn.closed();
-        };
-        if rem.is_zero() {
-            return !lock(&shared.state).conn.closed();
+
+    fn on_initialized(&mut self) {
+        match self {
+            Self::Handshaking { initialized } | Self::FlushingTools { initialized, .. } | Self::Ready { initialized } => *initialized = true,
         }
-        let wait = match step_mcp_idle(idle, McpIdleEvent::Quiet { now, timed_out }) {
-            McpIdleStep::Collect => {
-                timed_out = false;
-                rune_core::task::idle();
-                continue;
-            }
-            McpIdleStep::Wait(grace) => grace.min(rem),
-            McpIdleStep::Park => rem,
-        };
-        let st = lock(&shared.state);
-        if st.conn.closed() {
-            return false;
+    }
+
+    fn on_tools_queued(&mut self, listed_gen: u64) { *self = Self::FlushingTools { initialized: self.initialized(), listed_gen }; }
+    fn on_tools_flushed(&mut self) { *self = Self::Ready { initialized: self.initialized() }; }
+
+    /// Fires once queued outbound bytes flush; returns `Some(listed_gen)` for deferred `mark_ready`.
+    fn on_write_idle(&mut self) -> Option<u64> {
+        let Self::FlushingTools { initialized, listed_gen } = *self else { return None };
+        *self = Self::Ready { initialized };
+        Some(listed_gen)
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum WriteState { Idle, WantWrite }
+
+/// Explicit per-connection OS poller arming state (`polling` uses oneshot interest by default).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ArmedInterest { Disarmed, Readable, ReadWrite }
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ReadBudget { Drained, Continue }
+
+enum ConnExit { HandleClosed, ReceiverDropped, SocketClosed }
+
+struct ConnContext {
+    server: Server,
+    url: String,
+    options: ClientMcpOptions,
+    calls: CallSink,
+    waker: Waker,
+    shared: Arc<Shared>,
+    delay: Duration,
+}
+
+struct PendingAttach {
+    ws: Box<RawWebSocket>,
+    ctx: ConnContext,
+    out: Outbox,
+    out_rx: Receiver<Outbound>,
+    pending: Arc<AtomicBool>,
+}
+
+struct ActiveConn {
+    ws: PolledWebSocket,
+    ctx: ConnContext,
+    out: Outbox,
+    out_rx: Receiver<Outbound>,
+    outbox_pending: Arc<AtomicBool>,
+    in_flight: usize,
+    ready: ReadyState,
+    pending_writes: VecDeque<Message>,
+    write_state: WriteState,
+    armed: ArmedInterest,
+    read_budget: ReadBudget,
+}
+
+/// Explicit lifecycle state of the single process-wide `opencode-mcp-rune` reactor thread.
+/// Lock order is always `REACTOR` -> `Shared::state` (never the reverse), and `Waker` callbacks
+/// are always invoked after dropping `REACTOR`.
+enum ReactorState {
+    Stopped,
+    Running { poller: Arc<polling::Poller>, incoming: VecDeque<PendingAttach> },
+}
+
+static REACTOR: OnceLock<Mutex<ReactorState>> = OnceLock::new();
+
+fn reactor_mutex() -> &'static Mutex<ReactorState> {
+    REACTOR.get_or_init(|| Mutex::new(ReactorState::Stopped))
+}
+
+/// Unwind-safe guard for the shared reactor thread: if `poller.wait` fails or a callback panics,
+/// resets `REACTOR` to `Stopped` and closes or reschedules every active and queued connection.
+struct ReactorGuard {
+    conns: HashMap<usize, ActiveConn>,
+    active: bool,
+}
+
+impl Drop for ReactorGuard {
+    fn drop(&mut self) {
+        if self.active {
+            teardown_reactor_on_error(&mut self.conns);
+            rune_core::task::idle();
         }
-        let (st, res) = shared.cv.wait_timeout(st, wait).unwrap_or_else(|e| e.into_inner());
-        let closed = st.conn.closed();
-        drop(st);
-        if closed {
-            return false;
-        }
-        timed_out = res.timed_out() && wait < rem;
     }
 }
 
 enum ConnectOutcome {
-    Connected(Box<WebSocket<MaybeTlsStream<TcpStream>>>),
+    Connected(Box<RawWebSocket>),
     Unsupported,
     Failed,
+}
+
+/// Starts a native client MCP connection by scheduling its initial handshake dial on Rune's shared
+/// task pool; once connected, the socket joins the single shared `opencode-mcp-rune` poller thread.
+pub(super) fn start(server: Server, options: ClientMcpOptions, calls: CallSink, waker: Waker, shared: Arc<Shared>) {
+    let ctx = ConnContext {
+        url: server.client_mcp_url(&options.directory, &options.name),
+        delay: options.reconnect_min,
+        server,
+        options,
+        calls,
+        waker,
+        shared,
+    };
+    spawn_dial(ctx);
+}
+
+fn spawn_dial(ctx: ConnContext) {
+    if lock(&ctx.shared.state).conn.closed() { return; }
+    let (fallback_shared, fallback_waker) = (ctx.shared.clone(), ctx.waker.clone());
+    if rune_core::task::spawn("opencode-mcp-dial", move || dial_once(ctx)).is_err() {
+        lock(&fallback_shared.state).conn = Conn::Closed;
+        fallback_waker();
+    }
+}
+
+fn schedule_retry(ctx: ConnContext) {
+    let wait = ctx.delay;
+    let next = wait.saturating_mul(2).min(ctx.options.reconnect_max);
+    schedule_backoff(ctx, wait, false, next);
+}
+
+fn schedule_backoff(ctx: ConnContext, wait: Duration, unsupported: bool, next_delay: Duration) {
+    if transition(&ctx.shared, |_| Some(Conn::Waiting { unsupported }), &ctx.waker) {
+        schedule_waiting(ctx, wait, next_delay);
+    }
+}
+
+fn schedule_waiting(mut ctx: ConnContext, wait: Duration, next_delay: Duration) {
+    ctx.delay = next_delay;
+    let (fallback_shared, fallback_waker) = (ctx.shared.clone(), ctx.waker.clone());
+    if rune_core::task::spawn_after("opencode-mcp-dial", wait, move || dial_once(ctx)).is_err() {
+        lock(&fallback_shared.state).conn = Conn::Closed;
+        fallback_waker();
+    }
+}
+
+fn dial_once(ctx: ConnContext) {
+    if !transition(&ctx.shared, |_| Some(Conn::Dialing), &ctx.waker) { return; }
+    let outcome = dial(&ctx.server, &ctx.url);
+    if lock(&ctx.shared.state).conn.closed() {
+        if let ConnectOutcome::Connected(mut ws) = outcome { send_normal_close(&mut ws); }
+        return;
+    }
+    match outcome {
+        ConnectOutcome::Connected(mut ws) => {
+            let tcp = tcp_ref(&ws);
+            tcp.set_read_timeout(None).ok();
+            tcp.set_write_timeout(None).ok();
+            if tcp.set_nonblocking(true).is_err() {
+                send_normal_close(&mut ws);
+                schedule_retry(ctx);
+                return;
+            }
+            attach_to_reactor(ws, ctx);
+        }
+        ConnectOutcome::Unsupported => {
+            let (retry, keep_delay) = (ctx.options.unsupported_retry, ctx.delay);
+            schedule_backoff(ctx, retry, true, keep_delay);
+        }
+        ConnectOutcome::Failed => schedule_retry(ctx),
+    }
+}
+
+/// Transitions `ctx.shared` to `Conn::Open` wired to `poller` without invoking `waker` while
+/// holding `REACTOR`; returns `Err(ws)` when already closed.
+fn prepare_attach(
+    poller: &Arc<polling::Poller>,
+    ws: Box<RawWebSocket>,
+    ctx: ConnContext,
+) -> Result<(PendingAttach, Option<Waker>), Box<RawWebSocket>> {
+    let (tx, out_rx) = channel::<Outbound>();
+    let pending = Arc::new(AtomicBool::new(false));
+    let out = Outbox { tx, wake: ReactorWake { poller: poller.clone(), pending: pending.clone() } };
+    let open = out.clone();
+    let Some(changed) = transition_no_wake(&ctx.shared, move |_| Some(Conn::Open { out: open, ready: None, list_changed: true })) else {
+        return Err(ws);
+    };
+    let wake = changed.then(|| ctx.waker.clone());
+    Ok((PendingAttach { ws, ctx, out, out_rx, pending }, wake))
+}
+
+fn attach_to_reactor(mut ws: Box<RawWebSocket>, ctx: ConnContext) {
+    let mut state = lock(reactor_mutex());
+    match &mut *state {
+        ReactorState::Running { poller, incoming } => match prepare_attach(poller, ws, ctx) {
+            Ok((item, wake)) => {
+                incoming.push_back(item);
+                let notify = poller.clone();
+                drop(state);
+                notify.notify().ok();
+                if let Some(w) = wake { w(); }
+            }
+            Err(mut ws) => { drop(state); send_normal_close(&mut ws); }
+        },
+        ReactorState::Stopped => {
+            if lock(&ctx.shared.state).conn.closed() {
+                drop(state);
+                send_normal_close(&mut ws);
+                return;
+            }
+            let Ok(poller) = polling::Poller::new() else {
+                drop(state);
+                send_normal_close(&mut ws);
+                schedule_retry(ctx);
+                return;
+            };
+            let poller = Arc::new(poller);
+            let (item, wake) = match prepare_attach(&poller, ws, ctx) {
+                Ok(ok) => ok,
+                Err(mut ws) => { drop(state); send_normal_close(&mut ws); return; }
+            };
+            let thread_poller = poller.clone();
+            let spawned = std::thread::Builder::new().name("opencode-mcp-rune".to_owned()).spawn(move || run_reactor(thread_poller));
+            if spawned.is_ok() {
+                let mut incoming = VecDeque::with_capacity(4);
+                incoming.push_back(item);
+                *state = ReactorState::Running { poller, incoming };
+                drop(state);
+                if let Some(w) = wake { w(); }
+            } else {
+                drop(state);
+                let PendingAttach { mut ws, ctx, .. } = item;
+                send_normal_close(&mut ws);
+                schedule_retry(ctx);
+            }
+        }
+    }
+}
+
+fn run_reactor(poller: Arc<polling::Poller>) {
+    let mut guard = ReactorGuard { conns: HashMap::new(), active: true };
+    let mut next_key: usize = 1;
+    let mut events = std::num::NonZeroUsize::new(64).map_or_else(polling::Events::new, polling::Events::with_capacity);
+    let mut idle = McpIdle::Clean { last: None };
+    let mut to_remove: Vec<(usize, ConnExit)> = Vec::new();
+    let mut ready_events: Vec<(usize, bool, bool)> = Vec::new();
+
+    loop {
+        let attached: Vec<PendingAttach> = {
+            let mut state = lock(reactor_mutex());
+            match &mut *state {
+                ReactorState::Running { incoming, .. } if incoming.is_empty() && guard.conns.is_empty() => {
+                    *state = ReactorState::Stopped;
+                    guard.active = false;
+                    drop(state);
+                    rune_core::task::idle();
+                    return;
+                }
+                ReactorState::Running { incoming, .. } => incoming.drain(..).collect(),
+                ReactorState::Stopped => {
+                    guard.active = false;
+                    drop(state);
+                    rune_core::task::idle();
+                    return;
+                }
+            }
+        };
+
+        for pending in attached {
+            let _ = step_mcp_idle(&mut idle, McpIdleEvent::Worked);
+            if lock(&pending.ctx.shared.state).conn.closed() {
+                close_raw_gracefully(*pending.ws);
+                continue;
+            }
+            // `polling` reserves `usize::MAX` as its internal `NOTIFY_KEY`.
+            while next_key == usize::MAX || guard.conns.contains_key(&next_key) {
+                next_key = next_key.wrapping_add(1);
+            }
+            let key = next_key;
+            next_key = next_key.wrapping_add(1);
+            match PolledSocket::add(poller.clone(), *pending.ws, polling::Event::readable(key)) {
+                Ok(ws) => {
+                    guard.conns.insert(key, ActiveConn {
+                        ws,
+                        ctx: pending.ctx,
+                        out: pending.out,
+                        out_rx: pending.out_rx,
+                        outbox_pending: pending.pending,
+                        in_flight: 0,
+                        ready: ReadyState::Handshaking { initialized: false },
+                        pending_writes: VecDeque::new(),
+                        write_state: WriteState::Idle,
+                        armed: ArmedInterest::Readable,
+                        // Probe once immediately so frames piggybacked onto the TLS upgrade record
+                        // are read without waiting for a new OS readable edge.
+                        read_budget: ReadBudget::Continue,
+                    });
+                }
+                Err((ws, _)) => { close_raw_gracefully(ws); schedule_retry(pending.ctx); }
+            }
+        }
+
+        for (key, readable, writable) in ready_events.drain(..) {
+            let Some(conn) = guard.conns.get_mut(&key) else { continue };
+            conn.armed = ArmedInterest::Disarmed;
+            if lock(&conn.ctx.shared.state).conn.closed() {
+                to_remove.push((key, ConnExit::HandleClosed));
+                continue;
+            }
+            if writable && conn.write_state == WriteState::WantWrite {
+                let _ = step_mcp_idle(&mut idle, McpIdleEvent::Worked);
+                if !flush_conn(conn) {
+                    to_remove.push((key, ConnExit::SocketClosed));
+                    continue;
+                }
+                if conn.ws.is_tls() {
+                    // Flushing TLS records may unblock buffered inbound plaintext.
+                    conn.read_budget = ReadBudget::Continue;
+                }
+            }
+            if readable || !writable {
+                conn.read_budget = ReadBudget::Continue;
+            }
+        }
+        remove_closed(&mut guard.conns, &mut to_remove, &mut idle);
+
+        for (&key, conn) in &mut guard.conns {
+            if let Some(exit) = check_outbox(conn, &mut idle) {
+                to_remove.push((key, exit));
+                continue;
+            }
+            if conn.read_budget == ReadBudget::Continue {
+                let (worked, exit) = drive_reads(conn);
+                if worked { let _ = step_mcp_idle(&mut idle, McpIdleEvent::Worked); }
+                if let Some(exit) = exit {
+                    to_remove.push((key, exit));
+                    continue;
+                }
+                // `handle_frame` (`mark_ready`) may enqueue `Outbound::ToolsChanged` while reading.
+                if let Some(exit) = check_outbox(conn, &mut idle) {
+                    to_remove.push((key, exit));
+                }
+            }
+        }
+        remove_closed(&mut guard.conns, &mut to_remove, &mut idle);
+        if guard.conns.is_empty() { continue; }
+
+        for (&key, conn) in &mut guard.conns {
+            let wanted = match conn.write_state {
+                WriteState::Idle => ArmedInterest::Readable,
+                WriteState::WantWrite => ArmedInterest::ReadWrite,
+            };
+            if conn.armed != wanted {
+                let ev = match wanted {
+                    ArmedInterest::Readable => polling::Event::readable(key),
+                    ArmedInterest::ReadWrite => polling::Event::all(key),
+                    ArmedInterest::Disarmed => unreachable!(),
+                };
+                if conn.ws.modify(ev).is_err() {
+                    to_remove.push((key, ConnExit::SocketClosed));
+                } else {
+                    conn.armed = wanted;
+                }
+            }
+        }
+        if !to_remove.is_empty() {
+            remove_closed(&mut guard.conns, &mut to_remove, &mut idle);
+            if guard.conns.is_empty() { continue; }
+        }
+
+        // Always poll so sibling sockets never starve when one socket hits `MAX_READS_PER_TURN`;
+        // use a zero timeout when any socket still has buffered reads to continue immediately.
+        let timeout = if guard.conns.values().any(|c| c.read_budget == ReadBudget::Continue) {
+            Some(Duration::ZERO)
+        } else {
+            match step_mcp_idle(&mut idle, McpIdleEvent::Quiet { now: rune_core::time::now() }) {
+                McpIdleStep::Collect => { rune_core::task::idle(); continue; }
+                McpIdleStep::Wait(rem) => Some(rem),
+                McpIdleStep::Park => None,
+            }
+        };
+
+        events.clear();
+        match poller.wait(&mut events, timeout) {
+            Ok(_) => {
+                for ev in events.iter() { ready_events.push((ev.key, ev.readable, ev.writable)); }
+            }
+            Err(ref e) if e.kind() == ErrorKind::Interrupted => {}
+            Err(_) => return,
+        }
+    }
+}
+
+fn check_outbox(conn: &mut ActiveConn, idle: &mut McpIdle) -> Option<ConnExit> {
+    if !conn.outbox_pending.swap(false, Ordering::AcqRel) { return None; }
+    if lock(&conn.ctx.shared.state).conn.closed() { return Some(ConnExit::HandleClosed); }
+    match drain_outbound(conn) {
+        OutboundDrain::Closed => Some(ConnExit::SocketClosed),
+        OutboundDrain::Sent => { let _ = step_mcp_idle(idle, McpIdleEvent::Worked); None }
+        OutboundDrain::Empty => None,
+    }
+}
+
+fn remove_closed(conns: &mut HashMap<usize, ActiveConn>, to_remove: &mut Vec<(usize, ConnExit)>, idle: &mut McpIdle) {
+    for (key, exit) in to_remove.drain(..) {
+        if let Some(conn) = conns.remove(&key) {
+            let _ = step_mcp_idle(idle, McpIdleEvent::Worked);
+            finish_conn(conn, exit);
+        }
+    }
+}
+
+fn teardown_reactor_on_error(conns: &mut HashMap<usize, ActiveConn>) {
+    let stranded: Vec<PendingAttach> = {
+        let mut state = lock(reactor_mutex());
+        match std::mem::replace(&mut *state, ReactorState::Stopped) {
+            ReactorState::Running { incoming, .. } => incoming.into_iter().collect(),
+            ReactorState::Stopped => Vec::new(),
+        }
+    };
+    for (_, conn) in conns.drain() {
+        let exit = if lock(&conn.ctx.shared.state).conn.closed() { ConnExit::HandleClosed } else { ConnExit::SocketClosed };
+        finish_conn(conn, exit);
+    }
+    for pending in stranded {
+        if lock(&pending.ctx.shared.state).conn.closed() { close_raw_gracefully(*pending.ws); }
+        else { drop(pending.ws); schedule_retry(pending.ctx); }
+    }
+}
+
+fn finish_conn(mut conn: ActiveConn, exit: ConnExit) {
+    conn.ws.delete();
+    match exit {
+        ConnExit::HandleClosed => {
+            lock(&conn.ctx.shared.state).conn = Conn::Closed;
+            close_polled_gracefully(conn.ws);
+        }
+        ConnExit::ReceiverDropped => {
+            lock(&conn.ctx.shared.state).conn = Conn::Closed;
+            close_polled_gracefully(conn.ws);
+            (conn.ctx.waker)();
+        }
+        ConnExit::SocketClosed => {
+            let wait = if conn.ready.initialized() { conn.ctx.options.reconnect_min } else { conn.ctx.delay };
+            let next = wait.saturating_mul(2).min(conn.ctx.options.reconnect_max);
+            if !transition(&conn.ctx.shared, |_| Some(Conn::Waiting { unsupported: false }), &conn.ctx.waker) {
+                close_polled_gracefully(conn.ws);
+                return;
+            }
+            drop((conn.ws, conn.out, conn.out_rx, conn.pending_writes));
+            schedule_waiting(conn.ctx, wait, next);
+        }
+    }
+}
+
+enum OutboundDrain { Empty, Sent, Closed }
+
+fn drain_outbound(conn: &mut ActiveConn) -> OutboundDrain {
+    let mut queued = false;
+    while let Ok(out) = conn.out_rx.try_recv() {
+        let msg = outbound_message(out, &mut conn.in_flight);
+        conn.pending_writes.push_back(Message::Text(msg.to_string().into()));
+        queued = true;
+    }
+    if !queued && conn.write_state == WriteState::Idle { return OutboundDrain::Empty; }
+    if flush_conn(conn) {
+        if queued { OutboundDrain::Sent } else { OutboundDrain::Empty }
+    } else {
+        OutboundDrain::Closed
+    }
+}
+
+fn flush_conn(conn: &mut ActiveConn) -> bool {
+    if !flush_writes(&mut conn.ws, &mut conn.pending_writes, &mut conn.write_state) { return false; }
+    if conn.write_state == WriteState::Idle
+        && let Some(listed_gen) = conn.ready.on_write_idle()
+    {
+        mark_ready(&conn.ctx.shared, listed_gen, &conn.ctx.waker);
+    }
+    true
+}
+
+fn drive_reads(conn: &mut ActiveConn) -> (bool, Option<ConnExit>) {
+    let mut worked = false;
+    for _ in 0..MAX_READS_PER_TURN {
+        if lock(&conn.ctx.shared.state).conn.closed() { return (worked, Some(ConnExit::HandleClosed)); }
+        match conn.ws.read() {
+            Ok(Message::Text(text)) => {
+                worked = true;
+                if let Some(exit) = dispatch_text_frame(conn, text.as_str()) { return (worked, Some(exit)); }
+            }
+            Ok(Message::Binary(bytes)) => {
+                worked = true;
+                if let Ok(text) = std::str::from_utf8(&bytes)
+                    && let Some(exit) = dispatch_text_frame(conn, text)
+                {
+                    return (worked, Some(exit));
+                }
+            }
+            Ok(Message::Ping(_)) => {
+                worked = true;
+                if !flush_conn(conn) { return (worked, Some(ConnExit::SocketClosed)); }
+            }
+            Ok(Message::Pong(_) | Message::Frame(_)) => worked = true,
+            Ok(Message::Close(_)) => return (worked, Some(ConnExit::SocketClosed)),
+            Err(tungstenite::Error::Io(ref err))
+                if matches!(err.kind(), ErrorKind::WouldBlock | ErrorKind::TimedOut | ErrorKind::Interrupted) =>
+            {
+                if conn.ws.tls_wants_write() { conn.write_state = WriteState::WantWrite; }
+                conn.read_budget = ReadBudget::Drained;
+                return (worked, None);
+            }
+            Err(_) => return (worked, Some(ConnExit::SocketClosed)),
+        }
+    }
+    conn.read_budget = ReadBudget::Continue;
+    (worked, None)
+}
+
+fn dispatch_text_frame(conn: &mut ActiveConn, text: &str) -> Option<ConnExit> {
+    let mut write_failed = false;
+    let action = handle_frame(
+        &conn.ctx.server,
+        &mut |m| {
+            let outcome = enqueue_write(&mut conn.ws, &mut conn.pending_writes, &mut conn.write_state, Message::Text(m.to_string().into()));
+            if outcome == SendOutcome::Failed { write_failed = true; }
+            outcome
+        },
+        text,
+        &conn.ctx.options,
+        &conn.ctx.calls,
+        &conn.ctx.waker,
+        &conn.ctx.shared,
+        &conn.out,
+        &mut conn.in_flight,
+    );
+    match action {
+        FrameAction::Initialized => conn.ready.on_initialized(),
+        FrameAction::ToolsQueued(listed_gen) => conn.ready.on_tools_queued(listed_gen),
+        FrameAction::ToolsFlushed => conn.ready.on_tools_flushed(),
+        FrameAction::ReceiverDropped => return Some(ConnExit::ReceiverDropped),
+        FrameAction::Continue => {}
+    }
+    if write_failed {
+        return Some(ConnExit::SocketClosed);
+    }
+    if conn.write_state == WriteState::Idle
+        && let Some(listed_gen) = conn.ready.on_write_idle()
+    {
+        mark_ready(&conn.ctx.shared, listed_gen, &conn.ctx.waker);
+    }
+    None
+}
+
+fn enqueue_write(ws: &mut PolledWebSocket, pending_writes: &mut VecDeque<Message>, write_state: &mut WriteState, msg: Message) -> SendOutcome {
+    pending_writes.push_back(msg);
+    if !flush_writes(ws, pending_writes, write_state) { return SendOutcome::Failed; }
+    match *write_state {
+        WriteState::Idle => SendOutcome::Flushed,
+        WriteState::WantWrite => SendOutcome::Queued,
+    }
+}
+
+fn flush_writes(ws: &mut PolledWebSocket, pending_writes: &mut VecDeque<Message>, write_state: &mut WriteState) -> bool {
+    loop {
+        let before = pending_writes.len();
+        while let Some(msg) = pending_writes.pop_front() {
+            match ws.write(msg) {
+                Ok(()) => {}
+                Err(tungstenite::Error::WriteBufferFull(back)) => { pending_writes.push_front(*back); break; }
+                Err(tungstenite::Error::Io(ref e)) if matches!(e.kind(), ErrorKind::WouldBlock | ErrorKind::Interrupted) => {
+                    *write_state = WriteState::WantWrite;
+                    return true;
+                }
+                Err(_) => return false,
+            }
+        }
+        match ws.flush() {
+            Ok(()) => {
+                if pending_writes.is_empty() {
+                    *write_state = if ws.tls_wants_write() { WriteState::WantWrite } else { WriteState::Idle };
+                    return true;
+                }
+                // `flush()` succeeded yet could not drain a queued frame: fail cleanly rather than spin.
+                if pending_writes.len() == before { return false; }
+            }
+            Err(tungstenite::Error::Io(ref e)) if matches!(e.kind(), ErrorKind::WouldBlock | ErrorKind::Interrupted) => {
+                *write_state = WriteState::WantWrite;
+                return true;
+            }
+            Err(_) => return false,
+        }
+    }
 }
 
 fn dial(server: &Server, url: &str) -> ConnectOutcome {
@@ -184,239 +746,33 @@ fn resolve_ws_addr(url: &str) -> Option<SocketAddr> {
     } else {
         format!("{}:{default_port}", authority.replace("localhost", "127.0.0.1"))
     };
-    if let Ok(a) = host_port.parse() {
-        return Some(a);
-    }
+    if let Ok(a) = host_port.parse() { return Some(a); }
     host_port.to_socket_addrs().ok()?.next()
 }
 
-pub(super) fn run_worker(server: Server, options: ClientMcpOptions, calls: CallSink, waker: Waker, shared: Arc<Shared>) {
-    let url = server.client_mcp_url(&options.directory, &options.name);
-    let mut delay = options.reconnect_min;
-    let mut idle = McpIdle::Clean { last: None };
+fn try_nonblocking_close(ws: &mut RawWebSocket) -> bool {
+    let close_ok = ws.close(Some(CloseFrame { code: CloseCode::Normal, reason: "".into() }));
+    let flush_ok = ws.flush();
+    matches!(close_ok, Err(tungstenite::Error::Io(ref e)) if e.kind() == ErrorKind::WouldBlock)
+        || matches!(flush_ok, Err(tungstenite::Error::Io(ref e)) if e.kind() == ErrorKind::WouldBlock)
+}
 
-    loop {
-        if !transition(&shared, |_| Some(Conn::Dialing), &waker) {
-            return;
-        }
-        let outcome = dial(&server, &url);
-        let _ = step_mcp_idle(&mut idle, McpIdleEvent::Worked);
-
-        let mut ws = match outcome {
-            ConnectOutcome::Connected(ws) => *ws,
-            ConnectOutcome::Unsupported => {
-                if !wait_backoff(&shared, options.unsupported_retry, true, &waker, &mut idle) {
-                    return;
-                }
-                continue;
-            }
-            ConnectOutcome::Failed => {
-                if !wait_backoff(&shared, delay, false, &waker, &mut idle) {
-                    return;
-                }
-                delay = delay.saturating_mul(2).min(options.reconnect_max);
-                continue;
-            }
-        };
-
-        // The worker sleeps on the socket and on this poller's nudge: a reply or notice queued by
-        // the app wakes it, as data arriving does; nothing else does.
-        let Ok(wake) = polling::Poller::new() else {
-            send_normal_close(&mut ws);
-            drop(ws);
-            if !wait_backoff(&shared, delay, false, &waker, &mut idle) {
-                return;
-            }
-            continue;
-        };
-        let wake = Arc::new(wake);
-        let mut ws = match PolledSocket::add(wake.clone(), ws, polling::Event::readable(0)) {
-            Ok(ws) => ws,
-            Err((mut ws, _)) => {
-                send_normal_close(&mut ws);
-                drop(ws);
-                drop(wake);
-                if !wait_backoff(&shared, delay, false, &waker, &mut idle) {
-                    return;
-                }
-                continue;
-            }
-        };
-        let (tx, out_rx) = channel::<Outbound>();
-        let out = Outbox { tx, wake: wake.clone() };
-        let tcp = ws.tcp().try_clone().ok();
-        let open = out.clone();
-        if !transition(&shared, move |_| Some(Conn::Open { tcp, out: open, ready: None, list_changed: true }), &waker) {
-            send_normal_close(ws.deregister_mut());
-            return;
-        }
-
-        let mut initialized = false;
-        let disconnected = serve_socket(&server, &mut ws, &options, &calls, &waker, &shared, &out, &out_rx, &mut initialized, &mut idle);
-        ws.delete();
-        if initialized {
-            delay = options.reconnect_min;
-        }
-
-        let stopping = matches!(disconnected, LoopExit::ReceiverDropped) || !transition(&shared, |_| Some(Conn::Waiting { unsupported: false }), &waker);
-        if stopping {
-            lock(&shared.state).conn = Conn::Closed;
-            send_normal_close(ws.deregister_mut());
-            waker();
-            return;
-        }
-
-        // Release WebSocket/TLS buffers before backoff and mark the heap dirty so idle heap
-        // collection reclaims them if the backoff outlasts the grace/cooldown window.
-        drop(ws);
-        drop(out);
-        drop(out_rx);
-        drop(wake);
-        let _ = step_mcp_idle(&mut idle, McpIdleEvent::Worked);
-        if !wait_backoff(&shared, delay, false, &waker, &mut idle) {
-            return;
-        }
-        delay = delay.saturating_mul(2).min(options.reconnect_max);
+fn close_raw_gracefully(mut ws: RawWebSocket) {
+    if try_nonblocking_close(&mut ws) {
+        drop(rune_core::task::spawn("opencode-mcp-close", move || send_normal_close(&mut ws)));
     }
 }
 
-enum LoopExit {
-    SocketClosed,
-    ReceiverDropped,
-}
-
-#[allow(clippy::too_many_arguments)]
-fn serve_socket(
-    server: &Server,
-    ws: &mut PolledWebSocket,
-    options: &ClientMcpOptions,
-    calls: &CallSink,
-    waker: &Waker,
-    shared: &Shared,
-    out: &Outbox,
-    out_rx: &Receiver<Outbound>,
-    initialized: &mut bool,
-    idle: &mut McpIdle,
-) -> LoopExit {
-    let mut in_flight: usize = 0;
-    ws.tcp().set_write_timeout(Some(CONNECT_TIMEOUT)).ok();
-    ws.tcp().set_read_timeout(Some(READ_TIMEOUT)).ok();
-    let mut events = polling::Events::new();
-
-    loop {
-        if lock(&shared.state).conn.closed() {
-            return LoopExit::SocketClosed;
-        }
-        match drain_outbound(ws, out_rx, &mut in_flight) {
-            OutboundDrain::Closed => return LoopExit::SocketClosed,
-            OutboundDrain::Sent => {
-                let _ = step_mcp_idle(idle, McpIdleEvent::Worked);
-            }
-            OutboundDrain::Empty => {}
-        }
-
-        match ws.read() {
-            Ok(Message::Text(text)) => {
-                let _ = step_mcp_idle(idle, McpIdleEvent::Worked);
-                if !handle_frame(server, &mut |m| send_json(ws, m), text.as_str(), options, calls, waker, shared, out, &mut in_flight, initialized) {
-                    return LoopExit::ReceiverDropped;
-                }
-            }
-            Ok(Message::Binary(bytes)) => {
-                let _ = step_mcp_idle(idle, McpIdleEvent::Worked);
-                if let Ok(text) = std::str::from_utf8(&bytes)
-                    && !handle_frame(server, &mut |m| send_json(ws, m), text, options, calls, waker, shared, out, &mut in_flight, initialized)
-                {
-                    return LoopExit::ReceiverDropped;
-                }
-            }
-            Ok(Message::Ping(_)) => {
-                if ws.flush().is_err() {
-                    return LoopExit::SocketClosed;
-                }
-            }
-            Ok(Message::Pong(_) | Message::Frame(_)) => {}
-            Ok(Message::Close(_)) => return LoopExit::SocketClosed,
-            Err(tungstenite::Error::Io(ref err))
-                if matches!(err.kind(), ErrorKind::WouldBlock | ErrorKind::TimedOut | ErrorKind::Interrupted) =>
-            {
-                if !wait_socket(ws, shared, out, out_rx, &mut in_flight, &mut events, idle) {
-                    return LoopExit::SocketClosed;
-                }
-            }
-            Err(_) => return LoopExit::SocketClosed,
-        }
+fn close_polled_gracefully(mut ws: PolledWebSocket) {
+    if try_nonblocking_close(ws.deregister_mut()) {
+        drop(rune_core::task::spawn("opencode-mcp-close", move || send_normal_close(ws.deregister_mut())));
     }
 }
 
-/// Sleeps until `ws` is readable, flushing any outbound replies pushed via `out.wake.notify()`
-/// without stalling on a `200 ms` read timeout, and draining the thread-local mimalloc heap once
-/// after the `2 s` quiet grace (`30 s` cooldown) with no locks held before parking indefinitely.
-fn wait_socket(
-    ws: &mut PolledWebSocket,
-    shared: &Shared,
-    out: &Outbox,
-    out_rx: &Receiver<Outbound>,
-    in_flight: &mut usize,
-    events: &mut polling::Events,
-    idle: &mut McpIdle,
-) -> bool {
-    loop {
-        if lock(&shared.state).conn.closed() {
-            return false;
-        }
-        match drain_outbound(ws, out_rx, in_flight) {
-            OutboundDrain::Closed => return false,
-            OutboundDrain::Sent => {
-                let _ = step_mcp_idle(idle, McpIdleEvent::Worked);
-            }
-            OutboundDrain::Empty => {}
-        }
-        let timeout = match step_mcp_idle(idle, McpIdleEvent::Quiet { now: rune_core::time::now(), timed_out: false }) {
-            McpIdleStep::Collect => {
-                rune_core::task::idle();
-                continue;
-            }
-            McpIdleStep::Wait(rem) => Some(rem),
-            McpIdleStep::Park => None,
-        };
-        // Everything read: sleep until the socket has data, the app queued a reply, or the grace
-        // deadline fires. `modify` re-arms the one-shot interest; a nudge sent meanwhile is kept.
-        events.clear();
-        if ws.modify(polling::Event::readable(0)).is_err() {
-            return false;
-        }
-        let Ok(ready) = out.wake.wait(events, timeout) else {
-            return false;
-        };
-        if ready > 0 {
-            return true;
-        }
-    }
-}
-
-fn drain_outbound(ws: &mut PolledWebSocket, out_rx: &Receiver<Outbound>, in_flight: &mut usize) -> OutboundDrain {
-    let mut wrote = false;
-    loop {
-        let Ok(out) = out_rx.try_recv() else { break };
-        let msg = outbound_message(out, in_flight);
-        if ws.write(Message::Text(msg.to_string().into())).is_err() {
-            return OutboundDrain::Closed;
-        }
-        wrote = true;
-    }
-    if !wrote {
-        return OutboundDrain::Empty;
-    }
-    if ws.flush().is_ok() { OutboundDrain::Sent } else { OutboundDrain::Closed }
-}
-
-fn send_json(ws: &mut PolledWebSocket, msg: &Value) -> bool {
-    ws.send(Message::Text(msg.to_string().into())).is_ok()
-}
-
-fn send_normal_close(ws: &mut WebSocket<MaybeTlsStream<TcpStream>>) {
-    tcp_ref(ws).set_write_timeout(Some(Duration::from_millis(250))).ok();
+fn send_normal_close(ws: &mut RawWebSocket) {
+    let tcp = tcp_ref(ws);
+    tcp.set_nonblocking(false).ok();
+    tcp.set_write_timeout(Some(Duration::from_millis(250))).ok();
     ws.close(Some(CloseFrame { code: CloseCode::Normal, reason: "".into() })).ok();
     ws.flush().ok();
 }

@@ -9,6 +9,34 @@ use super::{
 };
 use crate::client::Server;
 
+/// Result of sending one JSON-RPC response frame over the active transport.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum SendOutcome {
+    /// Written and flushed to the transport.
+    Flushed,
+    /// Buffered on a non-blocking transport (`WouldBlock`); readiness waits for flush.
+    #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
+    Queued,
+    /// Transport failed.
+    Failed,
+}
+
+/// Explicit lifecycle signal returned by [`handle_frame`] to its transport loop.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum FrameAction {
+    Continue,
+    /// Server sent `notifications/initialized`: reset reconnect backoff.
+    Initialized,
+    /// `tools/list` reply was queued (`WouldBlock`); call `mark_ready` once flushed.
+    #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
+    ToolsQueued(u64),
+    /// `tools/list` reply flushed and `mark_ready` has already run.
+    #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
+    ToolsFlushed,
+    /// App dropped the `CallSink` receiver.
+    ReceiverDropped,
+}
+
 /// What goes on the socket for an answer or a tool-list change; an answer settles a call.
 pub(super) fn outbound_message(out: Outbound, in_flight: &mut usize) -> Value {
     match out {
@@ -20,12 +48,12 @@ pub(super) fn outbound_message(out: Outbound, in_flight: &mut usize) -> Value {
     }
 }
 
-/// One JSON-RPC frame from the server: answers go out through `send` (false when the socket is
-/// gone), a `tools/call` goes to the app. False when the app stopped taking calls.
+/// One JSON-RPC frame from the server: answers go out through `send`, a `tools/call` goes to the
+/// app, and lifecycle transitions are returned explicitly as [`FrameAction`].
 #[allow(clippy::too_many_arguments)]
 pub(super) fn handle_frame(
     server: &Server,
-    send: &mut dyn FnMut(&Value) -> bool,
+    send: &mut dyn FnMut(&Value) -> SendOutcome,
     raw: &str,
     options: &ClientMcpOptions,
     calls: &CallSink,
@@ -33,15 +61,18 @@ pub(super) fn handle_frame(
     shared: &Shared,
     out: &Outbox,
     in_flight: &mut usize,
-    initialized: &mut bool,
-) -> bool {
-    let Ok(msg) = crate::json::from_str::<Value>(raw) else { return true };
-    let Some(method) = msg.as_object().and_then(|o| o.get("method")).and_then(Value::as_str) else { return true };
+) -> FrameAction {
+    let Ok(msg) = crate::json::from_str::<Value>(raw) else { return FrameAction::Continue };
+    let Some(method) = msg.as_object().and_then(|o| o.get("method")).and_then(Value::as_str) else {
+        return FrameAction::Continue;
+    };
     if method == "notifications/initialized" {
         // Match `connectClientMcp`: reset backoff only after the server confirms initialization.
-        *initialized = true;
+        return FrameAction::Initialized;
     }
-    let Some(id) = msg.get("id").filter(|v| v.is_string() || v.is_number()).cloned() else { return true };
+    let Some(id) = msg.get("id").filter(|v| v.is_string() || v.is_number()).cloned() else {
+        return FrameAction::Continue;
+    };
     let params = msg.get("params");
 
     match method {
@@ -62,7 +93,7 @@ pub(super) fn handle_frame(
             if let Some(inst) = &options.instructions {
                 result["instructions"] = Value::String(inst.clone());
             }
-            if send(&json!({ "jsonrpc": "2.0", "id": id, "result": result })) {
+            if send(&json!({ "jsonrpc": "2.0", "id": id, "result": result })) != SendOutcome::Failed {
                 transition(shared, |conn| {
                     if let Conn::Open { list_changed, .. } = conn {
                         *list_changed = supports;
@@ -79,8 +110,13 @@ pub(super) fn handle_frame(
                 let st = lock(&shared.state);
                 (st.tools_gen, st.tools.iter().map(tool_descriptor_json).collect::<Vec<Value>>())
             };
-            if send(&json!({ "jsonrpc": "2.0", "id": id, "result": { "tools": tools_json } })) {
-                mark_ready(shared, listed_gen, waker);
+            match send(&json!({ "jsonrpc": "2.0", "id": id, "result": { "tools": tools_json } })) {
+                SendOutcome::Flushed => {
+                    mark_ready(shared, listed_gen, waker);
+                    return FrameAction::ToolsFlushed;
+                }
+                SendOutcome::Queued => return FrameAction::ToolsQueued(listed_gen),
+                SendOutcome::Failed => {}
             }
         }
         "tools/call" => {
@@ -89,7 +125,7 @@ pub(super) fn handle_frame(
             let Some(name) = tool_name.filter(|_| known) else {
                 let raw_name = params.and_then(|p| p.get("name")).map(display_param_name).unwrap_or_else(|| "undefined".into());
                 send(&json!({ "jsonrpc": "2.0", "id": id, "error": { "code": -32602, "message": format!("Unknown tool: {raw_name}") } }));
-                return true;
+                return FrameAction::Continue;
             };
             let arguments = params.and_then(|p| p.get("arguments")).filter(|v| v.is_object()).cloned().unwrap_or_else(|| json!({}));
             let session_id = params
@@ -105,7 +141,7 @@ pub(super) fn handle_frame(
                 reply: Some((id, out.clone())),
             };
             if !calls.send(server, call) {
-                return false;
+                return FrameAction::ReceiverDropped;
             }
             *in_flight += 1;
             // On wasm32, `rune_core::task::serve` drains channels only when pumped (there is no
@@ -119,7 +155,7 @@ pub(super) fn handle_frame(
             send(&json!({ "jsonrpc": "2.0", "id": id, "error": { "code": -32601, "message": format!("Method not found: {method}") } }));
         }
     }
-    true
+    FrameAction::Continue
 }
 
 fn display_param_name(v: &Value) -> String {

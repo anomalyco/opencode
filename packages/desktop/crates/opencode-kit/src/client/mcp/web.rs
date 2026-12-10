@@ -16,7 +16,7 @@ use serde_json::Value;
 use wasm_bindgen::{JsCast, JsValue, closure::Closure};
 use wasm_bindgen_futures::JsFuture;
 
-use super::{CallSink, ClientMcpOptions, Conn, Outbox, Shared, handle_frame, lock, outbound_message, transition};
+use super::{CallSink, ClientMcpOptions, Conn, FrameAction, Outbox, SendOutcome, Shared, handle_frame, lock, outbound_message, transition};
 use crate::client::{Server, encode_component};
 
 /// WebSocket lifecycle from the page's event listeners (`onopen`, `onclose`, `onerror`).
@@ -193,7 +193,7 @@ async fn run(server: &Server, ws: &web_sys::WebSocket, events: &Rc<RefCell<Event
     let (tx, out_rx) = channel();
     let out_tx = Outbox { tx, bell };
     let out = out_tx.clone();
-    if !transition(shared, move |_| Some(Conn::Open { tcp: None, out, ready: None, list_changed: true }), waker) {
+    if !transition(shared, move |_| Some(Conn::Open { out, ready: None, list_changed: true }), waker) {
         return (false, true);
     }
     let (mut in_flight, mut initialized) = (0usize, false);
@@ -208,9 +208,13 @@ async fn run(server: &Server, ws: &web_sys::WebSocket, events: &Rc<RefCell<Event
         }
         let frames: Vec<String> = events.borrow_mut().frames.drain(..).collect();
         for raw in frames {
-            let mut send = |m: &Value| ws.send_with_str(&m.to_string()).is_ok();
-            if !handle_frame(server, &mut send, &raw, options, calls, waker, shared, &out_tx, &mut in_flight, &mut initialized) {
-                return (initialized, true);
+            let mut send = |m: &Value| {
+                if ws.send_with_str(&m.to_string()).is_ok() { SendOutcome::Flushed } else { SendOutcome::Failed }
+            };
+            match handle_frame(server, &mut send, &raw, options, calls, waker, shared, &out_tx, &mut in_flight) {
+                FrameAction::Initialized => initialized = true,
+                FrameAction::ReceiverDropped => return (initialized, true),
+                FrameAction::Continue | FrameAction::ToolsQueued(_) | FrameAction::ToolsFlushed => {}
             }
         }
         if matches!(events.borrow().state, SocketState::Closed | SocketState::Failed) {
