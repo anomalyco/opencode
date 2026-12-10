@@ -11,27 +11,25 @@
 //! Like the other gates, every CDP message produced inside a `DevToolsMessageObserver` callback is
 //! returned for the ledger's outbox, never sent re-entrantly.
 
-use std::collections::HashMap;
 use std::sync::Mutex;
-use std::sync::atomic::{AtomicI32, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use serde::Deserialize;
-use serde_json::{Value, json};
+use serde_json::Value;
 
-/// Internal CDP message IDs for event answers (swallowed by the passkey-range reply check in
-/// `cdp_ledger.rs`, below `frame_authority::INTERNAL_ID_BASE`).
+use crate::passkeys::{
+    CdpIdAlloc, ExecutionContextMap, is_context_event, js_quote, parse_binding_call, random_token,
+};
+
+/// Internal CDP message IDs for event answers (`1_600_000_000..1_625_000_000`, swallowed by
+/// `cdp_ledger`'s internal reply check).
 const NOTIFICATION_GATE_ID_BASE: i32 = 1_600_000_000;
-/// Toasts a tab keeps track of for their clicks; the oldest is forgotten past it.
 const MAX_TRACKED: usize = 64;
 const MAX_TITLE: usize = 256;
 const MAX_BODY: usize = 1024;
 
-/// The page-side wrapper. `binding` is taken from the page and deleted before any page script
-/// runs; `answer` is the function the engine delivers `click` / `close` through. The permission is
-/// read through the original getter, captured before any page script can replace it.
 pub fn notification_gate_script(binding: &str, answer: &str) -> String {
-    let binding_json = serde_json::to_string(binding).unwrap_or_else(|_| "\"_b\"".to_owned());
-    let answer_json = serde_json::to_string(answer).unwrap_or_else(|_| "\"_a\"".to_owned());
+    let (binding_json, answer_json) = (js_quote(binding, "_b"), js_quote(answer, "_a"));
     format!(
         r#"(() => {{
   const gate = globalThis[{binding_json}]
@@ -111,7 +109,6 @@ struct Call {
     body: String,
 }
 
-/// What the app is asked to do for a page's call.
 pub enum NotificationEffect {
     Show { notif_id: String, origin: String, title: String, body: String },
     Close { notif_id: String },
@@ -119,16 +116,14 @@ pub enum NotificationEffect {
 
 #[derive(Default)]
 struct State {
-    /// `(session_id, execution_context_id)` -> origin.
-    contexts: HashMap<(String, i64), String>,
-    /// Engine notification id -> where its page object lives: `(session_id, context id, page id)`.
+    contexts: ExecutionContextMap,
     shown: Vec<(String, (String, i64, u32))>,
 }
 
 pub struct TabNotificationGate {
     binding: String,
     answer: String,
-    next_msg: AtomicI32,
+    cdp: CdpIdAlloc,
     next_notif: AtomicU64,
     state: Mutex<State>,
 }
@@ -136,129 +131,74 @@ pub struct TabNotificationGate {
 impl TabNotificationGate {
     pub fn new() -> Self {
         Self {
-            binding: crate::passkeys::random_token(),
-            answer: crate::passkeys::random_token(),
-            next_msg: AtomicI32::new(0),
+            binding: random_token(),
+            answer: random_token(),
+            cdp: CdpIdAlloc::new(NOTIFICATION_GATE_ID_BASE, 25_000_000),
             next_notif: AtomicU64::new(0),
             state: Mutex::new(State::default()),
         }
     }
 
-    fn build_cdp(&self, method: &str, params: Value, session_id: Option<&str>) -> String {
-        let id = NOTIFICATION_GATE_ID_BASE + self.next_msg.fetch_add(1, Ordering::Relaxed).rem_euclid(25_000_000);
-        let mut payload = json!({ "id": id, "method": method, "params": params });
-        if let Some(sid) = session_id {
-            payload["sessionId"] = Value::String(sid.to_owned());
-        }
-        payload.to_string()
-    }
-
-    /// Installs the binding and wrapper on the root session (`None`) or a paused OOPIF session.
     pub fn attach_messages(&self, session_id: Option<&str>) -> Vec<String> {
-        vec![
-            self.binding_msg(session_id),
-            self.build_cdp(
-                "Page.addScriptToEvaluateOnNewDocument",
-                json!({ "source": notification_gate_script(&self.binding, &self.answer), "runImmediately": true }),
-                session_id,
-            ),
-        ]
+        self.cdp.attach_pair(&self.binding, notification_gate_script(&self.binding, &self.answer), session_id)
     }
 
-    /// `Runtime.addBinding` for the wrapper's channel, sent again after each `Runtime.disable`.
+    /// `Runtime.addBinding` re-sent after any `Runtime.disable` (V8 drops `globalBindings`).
     pub fn binding_msg(&self, session_id: Option<&str>) -> String {
-        self.build_cdp("Runtime.addBinding", json!({ "name": self.binding }), session_id)
+        self.cdp.add_binding(&self.binding, session_id)
     }
 
-    /// The page's `click` (or `close`, when the person dismissed it or the app could not show it)
-    /// for notification `notif_id`, as a CDP message to send; `None` once its page is gone.
     pub fn event_msg(&self, notif_id: &str, clicked: bool) -> Option<String> {
-        let mut state = self.state.lock().unwrap();
-        let at = state.shown.iter().position(|(id, _)| id == notif_id)?;
-        let (sid, ctx, page_id) = if clicked { state.shown[at].1.clone() } else { state.shown.remove(at).1 };
-        if !state.contexts.contains_key(&(sid.clone(), ctx)) {
-            return None;
-        }
-        drop(state);
-        let answer_json = serde_json::to_string(&self.answer).unwrap_or_else(|_| "\"\"".to_owned());
+        let (sid, ctx, page_id) = {
+            let mut state = self.state.lock().unwrap();
+            let at = state.shown.iter().position(|(id, _)| id == notif_id)?;
+            let target = if clicked { state.shown[at].1.clone() } else { state.shown.remove(at).1 };
+            if !state.contexts.contains(&target.0, target.1) {
+                return None;
+            }
+            target
+        };
         let kind = if clicked { "click" } else { "close" };
-        Some(self.build_cdp(
-            "Runtime.evaluate",
-            json!({ "expression": format!("globalThis[{answer_json}]?.({page_id}, \"{kind}\")"), "contextId": ctx }),
-            Some(sid.as_str()).filter(|s| !s.is_empty()),
-        ))
+        Some(self.cdp.call_global(&self.answer, &format!("{page_id}, \"{kind}\""), ctx, Some(&sid)))
     }
 
-    /// Observes a CDP event. Returns `(consumed, effect)`: `consumed` marks our private binding
-    /// call (never forwarded to the app); `effect` is what the app should show or take down.
-    pub fn observe_event(&self, method: &str, params: &Value, session_id: Option<&str>) -> (bool, Option<NotificationEffect>) {
-        let sid = session_id.unwrap_or("").to_owned();
-        match method {
-            "Target.detachedFromTarget" => {
-                if let Some(detached) = params.get("sessionId").and_then(Value::as_str) {
-                    self.state.lock().unwrap().contexts.retain(|(s, _), _| s != detached);
+    pub fn observe_event(
+        &self,
+        method: &str,
+        params: &Value,
+        session_id: Option<&str>,
+    ) -> (bool, Option<NotificationEffect>) {
+        let sid = session_id.unwrap_or("");
+        if is_context_event(method) {
+            let _ = self.state.lock().unwrap().contexts.on_event(method, params, sid);
+            return (false, None);
+        }
+        let Some(parsed) = parse_binding_call::<Call>(method, params, &self.binding, 4096) else {
+            return (false, None);
+        };
+        let Ok((ctx, _, call)) = parsed else { return (true, None) };
+        if call.id == 0 {
+            return (true, None);
+        }
+        let mut state = self.state.lock().unwrap();
+        let Some(origin) = state.contexts.non_opaque_origin(sid, ctx) else { return (true, None) };
+        let place = (sid.to_owned(), ctx, call.id);
+        match call.op.as_str() {
+            "show" => {
+                let notif_id = (self.next_notif.fetch_add(1, Ordering::Relaxed) + 1).to_string();
+                if state.shown.len() >= MAX_TRACKED {
+                    state.shown.remove(0);
                 }
-                (false, None)
+                state.shown.push((notif_id.clone(), place));
+                let title = call.title.chars().take(MAX_TITLE).collect();
+                let body = call.body.chars().take(MAX_BODY).collect();
+                (true, Some(NotificationEffect::Show { notif_id, origin, title, body }))
             }
-            "Runtime.executionContextCreated" => {
-                let ctx = &params["context"];
-                if ctx["auxData"]["isDefault"].as_bool() == Some(true)
-                    && let Some(id) = ctx["id"].as_i64()
-                {
-                    let origin = ctx["origin"].as_str().unwrap_or("").to_owned();
-                    self.state.lock().unwrap().contexts.insert((sid, id), origin);
-                }
-                (false, None)
+            "close" => {
+                let Some(at) = state.shown.iter().position(|(_, p)| *p == place) else { return (true, None) };
+                (true, Some(NotificationEffect::Close { notif_id: state.shown.remove(at).0 }))
             }
-            "Runtime.executionContextDestroyed" => {
-                if let Some(id) = params["executionContextId"].as_i64() {
-                    self.state.lock().unwrap().contexts.remove(&(sid, id));
-                }
-                (false, None)
-            }
-            "Runtime.executionContextsCleared" => {
-                self.state.lock().unwrap().contexts.retain(|(s, _), _| s != &sid);
-                (false, None)
-            }
-            "Runtime.bindingCalled" => {
-                if params["name"].as_str() != Some(self.binding.as_str()) {
-                    return (false, None);
-                }
-                let payload = params["payload"].as_str().unwrap_or("");
-                let (Some(ctx), Ok(call)) = (params["executionContextId"].as_i64(), serde_json::from_str::<Call>(payload)) else {
-                    return (true, None);
-                };
-                if payload.len() > 4096 || call.id == 0 {
-                    return (true, None);
-                }
-                let mut state = self.state.lock().unwrap();
-                // A call from a context the gate never saw has no origin and shows nothing.
-                let Some(origin) = state.contexts.get(&(sid.clone(), ctx)).cloned().filter(|o| !o.is_empty() && o != "null") else {
-                    return (true, None);
-                };
-                let place = (sid, ctx, call.id);
-                match call.op.as_str() {
-                    "show" => {
-                        let notif_id = (self.next_notif.fetch_add(1, Ordering::Relaxed) + 1).to_string();
-                        if state.shown.len() >= MAX_TRACKED {
-                            state.shown.remove(0);
-                        }
-                        state.shown.push((notif_id.clone(), place));
-                        let title: String = call.title.chars().take(MAX_TITLE).collect();
-                        let body: String = call.body.chars().take(MAX_BODY).collect();
-                        (true, Some(NotificationEffect::Show { notif_id, origin, title, body }))
-                    }
-                    "close" => {
-                        let Some(at) = state.shown.iter().position(|(_, p)| *p == place) else {
-                            return (true, None);
-                        };
-                        let (notif_id, _) = state.shown.remove(at);
-                        (true, Some(NotificationEffect::Close { notif_id }))
-                    }
-                    _ => (true, None),
-                }
-            }
-            _ => (false, None),
+            _ => (true, None),
         }
     }
 }

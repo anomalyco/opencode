@@ -105,11 +105,7 @@ impl ContextEntry {
             self.prefs_ok.store(ok, Ordering::Release);
             self.suspended.store(!ok, Ordering::Release);
             close_connections(&self.ctx);
-            if ok {
-                ProxyApplyResult::Applied(Some(self.ready.clone()))
-            } else {
-                ProxyApplyResult::Failed
-            }
+            if ok { ProxyApplyResult::Applied(Some(self.ready.clone())) } else { ProxyApplyResult::Failed }
         } else {
             self.suspended.store(false, Ordering::Release);
             ProxyApplyResult::Applied(None)
@@ -123,11 +119,21 @@ impl ContextEntry {
     }
 }
 
-// Fail-closed pre-initialization & suspended resource filter attached by `IsolatedContextHandler`
-// while `!ready` so NO non-`about:blank` subresource, worker, beacon, or redirect can leave an
-// isolated context before `on_request_context_initialized` verifies preferences or while suspended.
+fn is_about_blank(url: &str) -> bool {
+    url.trim().eq_ignore_ascii_case("about:blank")
+}
+
+fn deny_all(_: &str) -> bool {
+    false
+}
+
+// Shared fail-closed `CefResourceRequestHandler` enforcing URL load/redirect predicates and
+// unconditionally forbidding external OS protocol execution (`extensions.rs` & `!ready` contexts).
 wrap_resource_request_handler! {
-    struct PreInitBlockResourceHandler;
+    pub struct UrlFilterResourceHandler {
+        allow_load: fn(&str) -> bool,
+        allow_redirect: fn(&str) -> bool,
+    }
 
     impl ResourceRequestHandler {
         fn on_before_resource_load(
@@ -138,11 +144,7 @@ wrap_resource_request_handler! {
             _callback: Option<&mut Callback>,
         ) -> ReturnValue {
             let url = request.map(|r| CefString::from(&r.url()).to_string()).unwrap_or_default();
-            if url.trim().eq_ignore_ascii_case("about:blank") {
-                ReturnValue::CONTINUE
-            } else {
-                ReturnValue::CANCEL
-            }
+            if (self.allow_load)(&url) { ReturnValue::CONTINUE } else { ReturnValue::CANCEL }
         }
 
         fn on_resource_redirect(
@@ -153,7 +155,7 @@ wrap_resource_request_handler! {
             _response: Option<&mut Response>,
             new_url: Option<&mut CefString>,
         ) {
-            if let Some(target) = new_url {
+            if let Some(target) = new_url && !(self.allow_redirect)(&target.to_string()) {
                 *target = CefString::from("");
             }
         }
@@ -198,7 +200,8 @@ wrap_request_context_handler! {
             });
             if applied && let Some(ctx) = request_context.as_deref() {
                 crate::preview::handler::ban_file_scheme(ctx);
-                if let Some(hook) = self.on_initialized.lock().unwrap().take() {
+                let hook = self.on_initialized.lock().unwrap().take();
+                if let Some(hook) = hook {
                     hook(ctx);
                 }
             }
@@ -239,7 +242,7 @@ wrap_request_context_handler! {
             // Cancel every non-`about:blank` request before `on_request_context_initialized`
             // finishes or while a remote context is suspended (`!ready`).
             if !self.ready.load(Ordering::Acquire) {
-                return Some(PreInitBlockResourceHandler::new());
+                return Some(UrlFilterResourceHandler::new(is_about_blank, deny_all));
             }
             self.resource_filter.as_ref().and_then(|hook| {
                 hook(browser, frame, request, is_navigation, is_download, request_initiator, disable_default_handling)

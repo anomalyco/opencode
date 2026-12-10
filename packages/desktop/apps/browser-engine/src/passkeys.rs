@@ -1,4 +1,5 @@
-//! WebAuthn / passkey gate matching official `packages/gui-plugins/src/browser/webauthn-gate.ts`.
+//! WebAuthn / passkey gate matching official `packages/gui-plugins/src/browser/webauthn-gate.ts`,
+//! plus shared internal CDP channel and execution-context tracking for per-tab security gates.
 //!
 //! CEF OSR draws no WebAuthn request UI:
 //! - On macOS and Linux, Chromium's WebAuthn request would hang waiting for a missing UI dialog;
@@ -18,14 +19,16 @@ use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, AtomicI32, AtomicU8, AtomicU64, Ordering};
 
 use serde::Deserialize;
+use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 
 use crate::output::Output;
 use crate::wire::{EngineMsg, TabSnapshot};
 
-/// Internal CDP message ID range owned by `TabPasskeyGate` (above app IDs, below
-/// `frame_authority::INTERNAL_ID_BASE = 1_600_000_000`).
+/// Internal CDP message ID range owned by `TabPasskeyGate` (`1_500_000_000..1_550_000_000`,
+/// disjoint below `TabMediaGate` `1_550M..1_575M`, `TabClipboardGate` `1_575M..1_590M`,
+/// `SW_WAKE_ID_BASE = 1_590M`, and `frame_authority::INTERNAL_ID_BASE = 1_600M`).
 pub const PASSKEY_ID_BASE: i32 = 1_500_000_000;
 
 /// Exact user- and agent-facing refusal message (`webauthn-gate.ts:17-18`).
@@ -34,14 +37,12 @@ pub const PASSKEY_REFUSAL: &str = "Passkeys and security keys are not supported 
 /// Why an agent command did not run: the tab could not refuse passkeys in the browser process.
 pub const PASSKEYS_UNRESTRICTED: &str = "This tab could not turn off passkeys and security keys, so agent browser tools cannot act in it. Open the page in a new tab.";
 
-/// `WebAuthn.enable` for the tab: not sent, sent and unanswered, in effect, or failed.
 const ENABLE_IDLE: u8 = 0;
 const ENABLE_PENDING: u8 = 1;
 const ENABLE_ON: u8 = 2;
 const ENABLE_FAILED: u8 = 3;
 
-/// Where an agent command stands against the tab's browser-process refusal (official
-/// `afterRefusal`, `webauthn-gate.ts:121-127`).
+/// Where an agent command stands against the tab's browser-process refusal (`webauthn-gate.ts:121-127`).
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum AgentGate {
     Go,
@@ -54,9 +55,7 @@ static TOKEN_SEQ: AtomicU64 = AtomicU64::new(1);
 fn fill_os_random(buf: &mut [u8; 16]) -> bool {
     #[cfg(windows)]
     {
-        use windows::Win32::Security::Cryptography::{
-            BCRYPT_USE_SYSTEM_PREFERRED_RNG, BCryptGenRandom,
-        };
+        use windows::Win32::Security::Cryptography::{BCRYPT_USE_SYSTEM_PREFERRED_RNG, BCryptGenRandom};
         // SAFETY: `buf` is a valid writable 16-byte buffer and `BCRYPT_USE_SYSTEM_PREFERRED_RNG`
         // uses the OS CSPRNG without requiring an algorithm handle.
         unsafe { BCryptGenRandom(None, buf, BCRYPT_USE_SYSTEM_PREFERRED_RNG).is_ok() }
@@ -64,9 +63,7 @@ fn fill_os_random(buf: &mut [u8; 16]) -> bool {
     #[cfg(unix)]
     {
         use std::io::Read as _;
-        std::fs::File::open("/dev/urandom")
-            .and_then(|mut f| f.read_exact(buf))
-            .is_ok()
+        std::fs::File::open("/dev/urandom").and_then(|mut f| f.read_exact(buf)).is_ok()
     }
     #[cfg(not(any(windows, unix)))]
     {
@@ -95,11 +92,166 @@ pub fn random_token() -> String {
     out
 }
 
+pub(crate) fn js_quote(s: &str, fallback: &str) -> String {
+    serde_json::to_string(s).unwrap_or_else(|_| format!("\"{fallback}\""))
+}
+
+/// Bounded internal CDP message ID allocator and JSON-RPC builder shared across per-tab gates.
+pub(crate) struct CdpIdAlloc {
+    base: i32,
+    span: i32,
+    next: AtomicI32,
+}
+
+impl CdpIdAlloc {
+    pub(crate) const fn new(base: i32, span: i32) -> Self {
+        Self { base, span, next: AtomicI32::new(0) }
+    }
+
+    pub(crate) fn send_id(&self, method: &str, params: Value, sid: Option<&str>) -> (i32, String) {
+        let id = self.base + self.next.fetch_add(1, Ordering::Relaxed).rem_euclid(self.span);
+        let mut payload = json!({ "id": id, "method": method, "params": params });
+        if let Some(s) = sid.filter(|s| !s.is_empty()) {
+            payload["sessionId"] = Value::String(s.to_owned());
+        }
+        (id, payload.to_string())
+    }
+
+    pub(crate) fn send(&self, method: &str, params: Value, sid: Option<&str>) -> String {
+        self.send_id(method, params, sid).1
+    }
+
+    /// `Runtime.addBinding` — also re-sent after any `Runtime.disable`, because V8's
+    /// `V8RuntimeAgentImpl::disable` clears `globalBindings` on that session (#438).
+    pub(crate) fn add_binding(&self, name: &str, sid: Option<&str>) -> String {
+        self.send("Runtime.addBinding", json!({ "name": name }), sid)
+    }
+
+    pub(crate) fn add_doc_script(&self, source: String, run_now: bool, sid: Option<&str>) -> (i32, String) {
+        self.send_id("Page.addScriptToEvaluateOnNewDocument", json!({ "source": source, "runImmediately": run_now }), sid)
+    }
+
+    pub(crate) fn attach_pair(&self, binding: &str, source: String, sid: Option<&str>) -> Vec<String> {
+        vec![self.add_binding(binding, sid), self.add_doc_script(source, true, sid).1]
+    }
+
+    pub(crate) fn remove_doc_script(&self, identifier: &str, sid: Option<&str>) -> String {
+        self.send("Page.removeScriptToEvaluateOnNewDocument", json!({ "identifier": identifier }), sid)
+    }
+
+    pub(crate) fn eval(&self, expression: String, context_id: i64, sid: Option<&str>) -> String {
+        self.send("Runtime.evaluate", json!({ "expression": expression, "contextId": context_id }), sid)
+    }
+
+    pub(crate) fn call_global(&self, global_fn: &str, args_js: &str, context_id: i64, sid: Option<&str>) -> String {
+        self.eval(format!("globalThis[{}]?.({args_js})", js_quote(global_fn, "")), context_id, sid)
+    }
+}
+
+pub(crate) fn is_context_event(method: &str) -> bool {
+    matches!(
+        method,
+        "Target.detachedFromTarget"
+            | "Runtime.executionContextCreated"
+            | "Runtime.executionContextDestroyed"
+            | "Runtime.executionContextsCleared"
+    )
+}
+
+pub(crate) enum ContextDelta<'a> {
+    Detached(&'a str),
+    Created { id: i64, origin: &'a str },
+    Destroyed(i64),
+    Cleared,
+}
+
+/// Per-tab `(session_id, execution_context_id) -> (origin, V)` table for default V8 worlds.
+#[derive(Default)]
+pub(crate) struct ExecutionContextMap<V = ()>(HashMap<(String, i64), (String, V)>);
+
+impl ExecutionContextMap<()> {
+    pub(crate) fn on_event<'a>(&mut self, method: &str, params: &'a Value, sid: &str) -> Option<ContextDelta<'a>> {
+        self.on_event_with(method, params, sid, |_| ())
+    }
+}
+
+impl<V> ExecutionContextMap<V> {
+    pub(crate) fn on_event_with<'a>(
+        &mut self,
+        method: &str,
+        params: &'a Value,
+        sid: &str,
+        make: impl FnOnce(Option<&str>) -> V,
+    ) -> Option<ContextDelta<'a>> {
+        match method {
+            "Target.detachedFromTarget" => {
+                let d = params.get("sessionId").and_then(Value::as_str)?;
+                self.0.retain(|(s, _), _| s != d);
+                Some(ContextDelta::Detached(d))
+            }
+            "Runtime.executionContextCreated" => {
+                let ctx = &params["context"];
+                if ctx["auxData"]["isDefault"].as_bool() != Some(true) {
+                    return None;
+                }
+                let id = ctx["id"].as_i64()?;
+                let origin = ctx["origin"].as_str().unwrap_or("");
+                self.0.insert((sid.to_owned(), id), (origin.to_owned(), make(ctx["auxData"]["frameId"].as_str())));
+                Some(ContextDelta::Created { id, origin })
+            }
+            "Runtime.executionContextDestroyed" => {
+                let id = params["executionContextId"].as_i64()?;
+                self.0.remove(&(sid.to_owned(), id));
+                Some(ContextDelta::Destroyed(id))
+            }
+            "Runtime.executionContextsCleared" => {
+                self.0.retain(|(s, _), _| s != sid);
+                Some(ContextDelta::Cleared)
+            }
+            _ => None,
+        }
+    }
+
+    pub(crate) fn get(&self, sid: &str, ctx_id: i64) -> Option<&(String, V)> {
+        self.0.get(&(sid.to_owned(), ctx_id))
+    }
+
+    pub(crate) fn contains(&self, sid: &str, ctx_id: i64) -> bool {
+        self.get(sid, ctx_id).is_some()
+    }
+
+    pub(crate) fn non_opaque_origin(&self, sid: &str, ctx_id: i64) -> Option<String> {
+        self.get(sid, ctx_id).map(|(o, _)| o.as_str()).filter(|o| !o.is_empty() && *o != "null").map(str::to_owned)
+    }
+
+    pub(crate) fn iter(&self) -> impl Iterator<Item = (&(String, i64), &str)> {
+        self.0.iter().map(|(k, (o, _))| (k, o.as_str()))
+    }
+}
+
+/// Decodes a private `Runtime.bindingCalled` payload for `binding_name`.
+pub(crate) fn parse_binding_call<T: DeserializeOwned>(
+    method: &str,
+    params: &Value,
+    binding_name: &str,
+    max_bytes: usize,
+) -> Option<Result<(i64, usize, T), ()>> {
+    if method != "Runtime.bindingCalled" || params["name"].as_str() != Some(binding_name) {
+        return None;
+    }
+    let payload = params["payload"].as_str().unwrap_or("");
+    if payload.len() > max_bytes {
+        return Some(Err(()));
+    }
+    let (Some(ctx_id), Ok(val)) = (params["executionContextId"].as_i64(), serde_json::from_str::<T>(payload)) else {
+        return Some(Err(()));
+    };
+    Some(Ok((ctx_id, payload.len(), val)))
+}
+
 /// Builds the page-side fast-path wrapper (`webauthn-gate.ts:38-108`).
 pub fn webauthn_gate_script(report: &str, answer: &str, native: bool) -> String {
-    let report_json = serde_json::to_string(report).unwrap_or_else(|_| "\"_r\"".to_owned());
-    let answer_json = serde_json::to_string(answer).unwrap_or_else(|_| "\"_a\"".to_owned());
-    let refusal_json = serde_json::to_string(PASSKEY_REFUSAL).unwrap_or_else(|_| "\"\"".to_owned());
+    let (report_json, answer_json, refusal_json) = (js_quote(report, "_r"), js_quote(answer, "_a"), js_quote(PASSKEY_REFUSAL, ""));
     let native_js = if native { "true" } else { "false" };
     format!(
         r#"(() => {{
@@ -183,8 +335,7 @@ struct PasskeyAsk {
 #[derive(Default)]
 struct ContextState {
     top_frame: Option<String>,
-    /// Keyed by `(session_id, execution_context_id)` -> `(origin, frame_id)`.
-    contexts: HashMap<(String, i64), (String, Option<String>)>,
+    contexts: ExecutionContextMap<Option<String>>,
 }
 
 /// Per-tab WebAuthn / passkey gate coordinated over internal CDP.
@@ -194,9 +345,8 @@ pub struct TabPasskeyGate {
     enforced: AtomicBool,
     enable_state: AtomicU8,
     enable_msg_id: AtomicI32,
-    /// A native failure stopped the tab's page (once).
     ended: AtomicBool,
-    next_id: AtomicI32,
+    cdp: CdpIdAlloc,
     report: String,
     answer: String,
     state: Mutex<ContextState>,
@@ -212,84 +362,36 @@ impl TabPasskeyGate {
             enable_state: AtomicU8::new(ENABLE_IDLE),
             enable_msg_id: AtomicI32::new(0),
             ended: AtomicBool::new(false),
-            next_id: AtomicI32::new(0),
+            cdp: CdpIdAlloc::new(PASSKEY_ID_BASE, 50_000_000),
             report: random_token(),
             answer: random_token(),
             state: Mutex::new(ContextState::default()),
         }
     }
 
-    pub fn native(&self) -> bool {
-        self.native
-    }
+    pub fn native(&self) -> bool { self.native }
 
-    fn alloc_id(&self) -> i32 {
-        let n = self.next_id.fetch_add(1, Ordering::Relaxed).rem_euclid(50_000_000);
-        PASSKEY_ID_BASE + n
-    }
-
-    fn build_cdp(&self, method: &str, params: Value, session_id: Option<&str>) -> (i32, String) {
-        let id = self.alloc_id();
-        let mut payload = json!({ "id": id, "method": method, "params": params });
-        if let Some(sid) = session_id {
-            payload["sessionId"] = Value::String(sid.to_owned());
-        }
-        (id, payload.to_string())
-    }
-
-    /// CDP messages installing the hidden binding and page-side fast-path wrapper on the root
-    /// session (`None`) or a paused web OOPIF session (`Some(sid)`).
     pub fn attach_messages(&self, session_id: Option<&str>) -> Vec<String> {
-        let add_binding = self.binding_msg(session_id);
-        let (_, add_script) = self.build_cdp(
-            "Page.addScriptToEvaluateOnNewDocument",
-            json!({
-                "source": webauthn_gate_script(&self.report, &self.answer, self.native),
-                "runImmediately": true,
-            }),
-            session_id,
-        );
-        vec![add_binding, add_script]
+        self.cdp.attach_pair(&self.report, webauthn_gate_script(&self.report, &self.answer, self.native), session_id)
     }
 
-    /// `Runtime.addBinding` for the wrapper's report channel on `session_id`. A `Runtime.disable`
-    /// on that session drops it (V8 `V8RuntimeAgentImpl::disable` removes `globalBindings`), so
-    /// the engine sends it again after each `Runtime.disable` it sends.
     pub fn binding_msg(&self, session_id: Option<&str>) -> String {
-        self.build_cdp("Runtime.addBinding", json!({ "name": self.report }), session_id).1
+        self.cdp.add_binding(&self.report, session_id)
     }
 
-    /// Builds `Page.setInterceptFileChooserDialog` (`file-choosers.ts:19`) for root (`None`) or
-    /// an OOPIF session (`Some(sid)`), suppressing HTML file inputs & File System Access pickers
-    /// in Blink while the tab is agent-driven or a preview.
     pub fn file_chooser_intercept_msg(&self, enabled: bool, session_id: Option<&str>) -> String {
-        self.build_cdp(
-            "Page.setInterceptFileChooserDialog",
-            json!({ "enabled": enabled, "cancel": enabled }),
-            session_id,
-        )
-        .1
+        self.cdp.send("Page.setInterceptFileChooserDialog", json!({ "enabled": enabled, "cancel": enabled }), session_id)
     }
 
-    /// Permanently enforces passkey refusal for this tab (idempotent, never undone): returns
-    /// `WebAuthn.enable { enableUI: false }` the first time so every frame in the tab's tree
-    /// (including OOPIFs) fails inside Chromium without touching OS UI. A failed attempt is sent
-    /// again on macOS and Linux; on Windows it is final and the tab's page is stopped
-    /// (`chromium.ts:834-842`).
+    /// Permanently enforces passkey refusal for this tab (`WebAuthn.enable { enableUI: false }`).
+    /// Retries on macOS/Linux if a previous attempt failed; final on Windows (`chromium.ts:834-842`).
     pub fn enforce_messages(&self) -> Vec<String> {
         self.enforced.store(true, Ordering::Release);
         let from = self.enable_state.load(Ordering::Acquire);
         let send = from == ENABLE_IDLE || (from == ENABLE_FAILED && !self.native);
-        if !send
-            || self
-                .enable_state
-                .compare_exchange(from, ENABLE_PENDING, Ordering::AcqRel, Ordering::Acquire)
-                .is_err()
-        {
+        if !send || self.enable_state.compare_exchange(from, ENABLE_PENDING, Ordering::AcqRel, Ordering::Acquire).is_err() {
             return Vec::new();
         }
-        // Debug builds only: `OPENCODE_BROWSER_FAULT_WEBAUTHN_ENABLE=1` makes the command fail
-        // (an unknown method), to prove the failure path; release builds never read it.
         let method = if cfg!(debug_assertions)
             && std::env::var_os("OPENCODE_BROWSER_FAULT_WEBAUTHN_ENABLE").as_deref() == Some(std::ffi::OsStr::new("1"))
         {
@@ -297,14 +399,13 @@ impl TabPasskeyGate {
         } else {
             "WebAuthn.enable"
         };
-        let (id, raw) = self.build_cdp(method, json!({ "enableUI": false }), None);
+        let (id, raw) = self.cdp.send_id(method, json!({ "enableUI": false }), None);
         self.enable_msg_id.store(id, Ordering::Release);
         vec![raw]
     }
 
     /// Handles a reply in `PASSKEY_ID_BASE..INTERNAL_ID_BASE`. Returns `true` when
-    /// `WebAuthn.enable` failed on a native-WebAuthn platform (Windows), where failing open would
-    /// leave the system dialog reachable on an agent tab (`chromium.ts:839`).
+    /// `WebAuthn.enable` failed on Windows (`chromium.ts:839`).
     pub fn on_reply(&self, msg_id: i32, ok: bool) -> bool {
         if self.enable_msg_id.load(Ordering::Acquire) != msg_id {
             return false;
@@ -313,8 +414,6 @@ impl TabPasskeyGate {
         !ok && self.native
     }
 
-    /// An agent command runs only once `WebAuthn.enable` is in effect, waits while it is
-    /// unanswered, and is refused when it failed (official `afterRefusal`, `chromium.ts:1554`).
     pub fn agent_gate(&self) -> AgentGate {
         match self.enable_state.load(Ordering::Acquire) {
             ENABLE_ON => AgentGate::Go,
@@ -323,16 +422,11 @@ impl TabPasskeyGate {
         }
     }
 
-    /// `true` once, when `WebAuthn.enable` failed on Windows: the caller stops the tab's page
-    /// (official `end({ cause: "passkeys-unrestricted" })`, `chromium.ts:839`).
     pub fn take_end(&self) -> bool {
-        self.native
-            && self.enable_state.load(Ordering::Acquire) == ENABLE_FAILED
-            && !self.ended.swap(true, Ordering::AcqRel)
+        self.native && self.enable_state.load(Ordering::Acquire) == ENABLE_FAILED && !self.ended.swap(true, Ordering::AcqRel)
     }
 
-    /// Observes a CDP event. Returns `(queued_cdp_messages, consumed)` where `consumed == true`
-    /// indicates our private `Runtime.bindingCalled` token and MUST NOT be forwarded to the host.
+    /// Observes a CDP event. Returns `(queued_cdp_messages, consumed)`.
     pub fn observe_event(
         &self,
         method: &str,
@@ -341,119 +435,47 @@ impl TabPasskeyGate {
         snap: &Mutex<TabSnapshot>,
         out_tx: &Output,
     ) -> (Vec<String>, bool) {
-        let sid = session_id.unwrap_or("").to_owned();
-        match method {
-            "Page.frameNavigated" => {
-                if sid.is_empty()
-                    && params["frame"]["parentId"].is_null()
-                    && let Some(id) = params["frame"]["id"].as_str()
-                {
-                    self.state.lock().unwrap().top_frame = Some(id.to_owned());
-                }
-                (Vec::new(), false)
+        let sid = session_id.unwrap_or("");
+        if method == "Page.frameNavigated" {
+            if sid.is_empty() && params["frame"]["parentId"].is_null() && let Some(id) = params["frame"]["id"].as_str() {
+                self.state.lock().unwrap().top_frame = Some(id.to_owned());
             }
-            "Target.detachedFromTarget" => {
-                if let Some(detached) = params.get("sessionId").and_then(Value::as_str) {
-                    self.state
-                        .lock()
-                        .unwrap()
-                        .contexts
-                        .retain(|(k_sid, _), _| k_sid != detached);
-                }
-                (Vec::new(), false)
-            }
-            "Runtime.executionContextCreated" => {
-                let ctx = &params["context"];
-                if ctx["auxData"]["isDefault"].as_bool() == Some(true)
-                    && let Some(id) = ctx["id"].as_i64()
-                {
-                    let origin = ctx["origin"].as_str().unwrap_or("").to_owned();
-                    let frame_id = ctx["auxData"]["frameId"].as_str().map(str::to_owned);
-                    self.state
-                        .lock()
-                        .unwrap()
-                        .contexts
-                        .insert((sid, id), (origin, frame_id));
-                }
-                (Vec::new(), false)
-            }
-            "Runtime.executionContextDestroyed" => {
-                if let Some(id) = params["executionContextId"].as_i64() {
-                    self.state.lock().unwrap().contexts.remove(&(sid, id));
-                }
-                (Vec::new(), false)
-            }
-            "Runtime.executionContextsCleared" => {
-                self.state
-                    .lock()
-                    .unwrap()
-                    .contexts
-                    .retain(|(k_sid, _), _| k_sid != &sid);
-                (Vec::new(), false)
-            }
-            "Runtime.bindingCalled" => {
-                if params["name"].as_str() != Some(self.report.as_str()) {
-                    return (Vec::new(), false);
-                }
-                let payload = params["payload"].as_str().unwrap_or("");
-                if payload.len() > 256 {
-                    return (Vec::new(), true);
-                }
-                let Ok(ask) = serde_json::from_str::<PasskeyAsk>(payload) else {
-                    return (Vec::new(), true);
-                };
-                if ask.id == 0 || (ask.kind != "get" && ask.kind != "create") {
-                    return (Vec::new(), true);
-                }
-                let ctx_id = params["executionContextId"].as_i64();
-                let (origin, main_frame) = {
-                    let st = self.state.lock().unwrap();
-                    let entry = ctx_id.and_then(|id| st.contexts.get(&(sid.clone(), id)));
-                    let origin = entry
-                        .map(|(o, _)| o.clone())
-                        .filter(|o| !o.is_empty() && o != "null");
-                    let main_frame = sid.is_empty()
-                        && entry
-                            .and_then(|(_, fid)| fid.as_deref())
-                            .is_some_and(|fid| st.top_frame.as_deref() == Some(fid));
-                    (origin, main_frame)
-                };
-                let allowed = !self.enforced.load(Ordering::Acquire);
-                if !allowed {
-                    // Cross-origin subframes are refused silently (`chromium.ts:813`).
-                    let main_origin = browser_policy::destination_origin(&snap.lock().unwrap().url);
-                    let speaks_for_page = main_frame
-                        || (origin.is_some() && origin == main_origin);
-                    if speaks_for_page {
-                        let _ = out_tx.send(EngineMsg::PasskeyRefused {
-                            tab_id: self.tab_id,
-                            origin,
-                            main_frame,
-                            kind: ask.kind,
-                        });
-                    }
-                }
-                let mut send = Vec::new();
-                if self.native
-                    && let Some(exec_id) = ctx_id
-                {
-                    let answer_json =
-                        serde_json::to_string(&self.answer).unwrap_or_else(|_| "\"\"".to_owned());
-                    let expr = format!(
-                        "EventTarget.prototype.dispatchEvent.call(globalThis, new CustomEvent({answer_json}, {{ detail: [{}, {}] }}))",
-                        ask.id,
-                        if allowed { "true" } else { "false" }
-                    );
-                    let (_, raw) = self.build_cdp(
-                        "Runtime.evaluate",
-                        json!({ "expression": expr, "contextId": exec_id }),
-                        session_id,
-                    );
-                    send.push(raw);
-                }
-                (send, true)
-            }
-            _ => (Vec::new(), false),
+            return (Vec::new(), false);
         }
+        if is_context_event(method) {
+            let _ = self.state.lock().unwrap().contexts.on_event_with(method, params, sid, |fid| fid.map(str::to_owned));
+            return (Vec::new(), false);
+        }
+        let Some(call) = parse_binding_call::<PasskeyAsk>(method, params, &self.report, 256) else {
+            return (Vec::new(), false);
+        };
+        let Ok((ctx_id, _, ask)) = call else { return (Vec::new(), true) };
+        if ask.id == 0 || (ask.kind != "get" && ask.kind != "create") {
+            return (Vec::new(), true);
+        }
+        let (origin, main_frame) = {
+            let st = self.state.lock().unwrap();
+            let origin = st.contexts.non_opaque_origin(sid, ctx_id);
+            let main_frame = sid.is_empty()
+                && st.contexts.get(sid, ctx_id).and_then(|(_, fid)| fid.as_deref()).is_some_and(|fid| st.top_frame.as_deref() == Some(fid));
+            (origin, main_frame)
+        };
+        let allowed = !self.enforced.load(Ordering::Acquire);
+        if !allowed {
+            let main_origin = browser_policy::destination_origin(&snap.lock().unwrap().url);
+            if main_frame || (origin.is_some() && origin == main_origin) {
+                let _ = out_tx.send(EngineMsg::PasskeyRefused { tab_id: self.tab_id, origin, main_frame, kind: ask.kind });
+            }
+        }
+        let mut send = Vec::new();
+        if self.native {
+            let expr = format!(
+                "EventTarget.prototype.dispatchEvent.call(globalThis, new CustomEvent({}, {{ detail: [{}, {allowed}] }}))",
+                js_quote(&self.answer, ""),
+                ask.id,
+            );
+            send.push(self.cdp.eval(expr, ctx_id, session_id));
+        }
+        (send, true)
     }
 }

@@ -12,25 +12,23 @@
 //! Like the passkey gate, every CDP message produced inside a `DevToolsMessageObserver` callback
 //! is returned for the ledger's outbox, never sent re-entrantly.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashSet;
 use std::sync::Mutex;
-use std::sync::atomic::{AtomicI32, Ordering};
 
 use serde::Deserialize;
-use serde_json::{Value, json};
+use serde_json::Value;
 
+use crate::passkeys::{
+    CdpIdAlloc, ContextDelta, ExecutionContextMap, is_context_event, js_quote, parse_binding_call, random_token,
+};
 use crate::wire::PermissionKind;
 
-/// Internal CDP message IDs for gate answers (swallowed by the passkey-range reply check in
-/// `cdp_ledger.rs`, below `frame_authority::INTERNAL_ID_BASE`).
+/// Internal CDP message IDs (`1_550_000_000..1_575_000_000`, disjoint between `TabPasskeyGate`
+/// and `TabClipboardGate`, swallowed by the passkey-range reply check in `cdp_ledger`).
 const MEDIA_GATE_ID_BASE: i32 = 1_550_000_000;
 
-/// The page-side wrapper (`media-gate.ts:31-66`) plus passive audio playback tracking.
-/// `binding` is taken from the page and deleted before any page script runs; `answer` is the
-/// function the engine releases held `getUserMedia` calls through.
 pub fn media_gate_script(binding: &str, answer: &str) -> String {
-    let binding_json = serde_json::to_string(binding).unwrap_or_else(|_| "\"_b\"".to_owned());
-    let answer_json = serde_json::to_string(answer).unwrap_or_else(|_| "\"_a\"".to_owned());
+    let (binding_json, answer_json) = (js_quote(binding, "_b"), js_quote(answer, "_a"));
     format!(
         r#"(() => {{
   const gate = globalThis[{binding_json}]
@@ -251,8 +249,6 @@ enum BindingPayload {
     Ask { id: u32, audio: bool, video: bool },
 }
 
-/// A held `getUserMedia` the pane must decide: who asks, for which devices, and the two CDP
-/// messages that answer it (allow, deny) in the asking execution context.
 pub struct MediaAsk {
     pub origin: Option<String>,
     pub kinds: Vec<PermissionKind>,
@@ -260,235 +256,120 @@ pub struct MediaAsk {
     pub deny_msg: String,
 }
 
-/// Result of observing one CDP event in [`TabMediaGate::observe_event`].
 #[derive(Default)]
 pub struct MediaGateOutcome {
     pub consumed: bool,
     pub ask: Option<MediaAsk>,
-    /// `Some(audible)` whenever combined `snap.audible` (`capture || playback`) transitioned.
     pub snap_audible_changed: Option<bool>,
-    /// `Some(audible)` whenever sound playback (`ExtTab.audible`) transitioned.
     pub playback_audible_changed: Option<bool>,
 }
 
 #[derive(Default)]
 struct ContextState {
-    /// `(session_id, execution_context_id)` -> origin.
-    contexts: HashMap<(String, i64), String>,
-    /// Active camera/microphone capture from CEF `DisplayHandler::on_media_access_change`.
+    contexts: ExecutionContextMap,
     capture: bool,
-    /// `(session_id, execution_context_id)` pairs actively playing audio.
     playback_contexts: HashSet<(String, i64)>,
 }
 
 impl ContextState {
-    fn is_playback_audible(&self) -> bool {
-        !self.playback_contexts.is_empty()
-    }
+    fn is_playback_audible(&self) -> bool { !self.playback_contexts.is_empty() }
+    fn is_snap_audible(&self) -> bool { self.capture || self.is_playback_audible() }
 
-    fn is_snap_audible(&self) -> bool {
-        self.capture || self.is_playback_audible()
+    fn track_audible(&mut self, consumed: bool, f: impl FnOnce(&mut Self)) -> MediaGateOutcome {
+        let (prev_snap, prev_play) = (self.is_snap_audible(), self.is_playback_audible());
+        f(self);
+        let (next_snap, next_play) = (self.is_snap_audible(), self.is_playback_audible());
+        MediaGateOutcome {
+            consumed,
+            ask: None,
+            snap_audible_changed: (next_snap != prev_snap).then_some(next_snap),
+            playback_audible_changed: (next_play != prev_play).then_some(next_play),
+        }
     }
 }
 
 pub struct TabMediaGate {
     binding: String,
     answer: String,
-    next_id: AtomicI32,
+    cdp: CdpIdAlloc,
     state: Mutex<ContextState>,
 }
 
 impl TabMediaGate {
     pub fn new() -> Self {
         Self {
-            binding: crate::passkeys::random_token(),
-            answer: crate::passkeys::random_token(),
-            next_id: AtomicI32::new(0),
+            binding: random_token(),
+            answer: random_token(),
+            cdp: CdpIdAlloc::new(MEDIA_GATE_ID_BASE, 25_000_000),
             state: Mutex::new(ContextState::default()),
         }
     }
 
-    /// Updates active camera/microphone capture state and returns `Some(audible)` when the
-    /// tab's combined `snap.audible` state changed (not forwarded to `ExtTab.audible`).
     pub fn set_capture(&self, active: bool) -> Option<bool> {
         let mut st = self.state.lock().unwrap();
-        let prev = st.is_snap_audible();
-        st.capture = active;
-        let next = st.is_snap_audible();
-        (next != prev).then_some(next)
+        st.track_audible(false, |s| s.capture = active).snap_audible_changed
     }
 
-    /// Clears capture and playback tracking (on main-frame navigation or renderer crash).
-    /// Returns `(was_snap_audible, was_playback_audible)`.
     pub fn reset_audible(&self) -> (bool, bool) {
         let mut st = self.state.lock().unwrap();
-        let was_snap = st.is_snap_audible();
-        let was_playback = st.is_playback_audible();
+        let was = (st.is_snap_audible(), st.is_playback_audible());
         st.capture = false;
         st.playback_contexts.clear();
-        (was_snap, was_playback)
+        was
     }
 
-    fn build_cdp(&self, method: &str, params: Value, session_id: Option<&str>) -> String {
-        let id = MEDIA_GATE_ID_BASE + self.next_id.fetch_add(1, Ordering::Relaxed).rem_euclid(25_000_000);
-        let mut payload = json!({ "id": id, "method": method, "params": params });
-        if let Some(sid) = session_id {
-            payload["sessionId"] = Value::String(sid.to_owned());
-        }
-        payload.to_string()
-    }
-
-    /// Installs the binding and wrapper on the root session (`None`) or a paused OOPIF session.
     pub fn attach_messages(&self, session_id: Option<&str>) -> Vec<String> {
-        vec![
-            self.binding_msg(session_id),
-            self.build_cdp(
-                "Page.addScriptToEvaluateOnNewDocument",
-                json!({ "source": media_gate_script(&self.binding, &self.answer), "runImmediately": true }),
-                session_id,
-            ),
-        ]
+        self.cdp.attach_pair(&self.binding, media_gate_script(&self.binding, &self.answer), session_id)
     }
 
-    /// `Runtime.addBinding` for the wrapper's channel. A `Runtime.disable` on the session drops it
-    /// (as for the passkey gate, #438), so the engine sends it again after each one it sends.
+    /// `Runtime.addBinding` re-sent after any `Runtime.disable` (V8 drops `globalBindings`, #438).
     pub fn binding_msg(&self, session_id: Option<&str>) -> String {
-        self.build_cdp("Runtime.addBinding", json!({ "name": self.binding }), session_id)
+        self.cdp.add_binding(&self.binding, session_id)
     }
 
     fn answer_msg(&self, ask_id: u32, allowed: bool, context_id: i64, session_id: Option<&str>) -> String {
-        let answer_json = serde_json::to_string(&self.answer).unwrap_or_else(|_| "\"\"".to_owned());
-        self.build_cdp(
-            "Runtime.evaluate",
-            json!({ "expression": format!("globalThis[{answer_json}]?.({ask_id}, {allowed})"), "contextId": context_id }),
-            session_id,
-        )
+        self.cdp.call_global(&self.answer, &format!("{ask_id}, {allowed}"), context_id, session_id)
     }
 
-    /// Observes a CDP event. Returns consumed status, any held `getUserMedia` ask, and whether
-    /// `snap.audible` or `ExtTab.audible` transitioned.
     pub fn observe_event(&self, method: &str, params: &Value, session_id: Option<&str>) -> MediaGateOutcome {
-        let sid = session_id.unwrap_or("").to_owned();
-        match method {
-            "Target.detachedFromTarget" => {
-                let mut outcome = MediaGateOutcome::default();
-                if let Some(detached) = params.get("sessionId").and_then(Value::as_str) {
-                    let mut st = self.state.lock().unwrap();
-                    let prev_snap = st.is_snap_audible();
-                    let prev_play = st.is_playback_audible();
-                    st.contexts.retain(|(s, _), _| s != detached);
-                    st.playback_contexts.retain(|(s, _)| s != detached);
-                    let next_snap = st.is_snap_audible();
-                    let next_play = st.is_playback_audible();
-                    outcome.snap_audible_changed = (next_snap != prev_snap).then_some(next_snap);
-                    outcome.playback_audible_changed = (next_play != prev_play).then_some(next_play);
-                }
-                outcome
-            }
-            "Runtime.executionContextCreated" => {
-                let ctx = &params["context"];
-                if ctx["auxData"]["isDefault"].as_bool() == Some(true)
-                    && let Some(id) = ctx["id"].as_i64()
-                {
-                    let origin = ctx["origin"].as_str().unwrap_or("").to_owned();
-                    self.state.lock().unwrap().contexts.insert((sid, id), origin);
-                }
-                MediaGateOutcome::default()
-            }
-            "Runtime.executionContextDestroyed" => {
-                let mut outcome = MediaGateOutcome::default();
-                if let Some(id) = params["executionContextId"].as_i64() {
-                    let mut st = self.state.lock().unwrap();
-                    let prev_snap = st.is_snap_audible();
-                    let prev_play = st.is_playback_audible();
-                    st.contexts.remove(&(sid.clone(), id));
-                    st.playback_contexts.remove(&(sid, id));
-                    let next_snap = st.is_snap_audible();
-                    let next_play = st.is_playback_audible();
-                    outcome.snap_audible_changed = (next_snap != prev_snap).then_some(next_snap);
-                    outcome.playback_audible_changed = (next_play != prev_play).then_some(next_play);
-                }
-                outcome
-            }
-            "Runtime.executionContextsCleared" => {
+        let sid = session_id.unwrap_or("");
+        if is_context_event(method) {
+            let mut st = self.state.lock().unwrap();
+            return st.track_audible(false, |st| match st.contexts.on_event(method, params, sid) {
+                Some(ContextDelta::Detached(d)) => st.playback_contexts.retain(|(s, _)| s != d),
+                Some(ContextDelta::Destroyed(id)) => { st.playback_contexts.remove(&(sid.to_owned(), id)); }
+                Some(ContextDelta::Cleared) => st.playback_contexts.retain(|(s, _)| s != sid),
+                _ => {}
+            });
+        }
+        let Some(call) = parse_binding_call::<BindingPayload>(method, params, &self.binding, 256) else {
+            return MediaGateOutcome::default();
+        };
+        match call {
+            Ok((ctx_id, _, BindingPayload::Playback { playback })) => {
                 let mut st = self.state.lock().unwrap();
-                let prev_snap = st.is_snap_audible();
-                let prev_play = st.is_playback_audible();
-                st.contexts.retain(|(s, _), _| s != &sid);
-                st.playback_contexts.retain(|(s, _)| s != &sid);
-                let next_snap = st.is_snap_audible();
-                let next_play = st.is_playback_audible();
-                MediaGateOutcome {
-                    consumed: false,
-                    ask: None,
-                    snap_audible_changed: (next_snap != prev_snap).then_some(next_snap),
-                    playback_audible_changed: (next_play != prev_play).then_some(next_play),
-                }
+                st.track_audible(true, |st| {
+                    let key = (sid.to_owned(), ctx_id);
+                    if playback { st.playback_contexts.insert(key); } else { st.playback_contexts.remove(&key); }
+                })
             }
-            "Runtime.bindingCalled" => {
-                if params["name"].as_str() != Some(self.binding.as_str()) {
-                    return MediaGateOutcome::default();
-                }
-                let payload = params["payload"].as_str().unwrap_or("");
-                if payload.len() > 256 {
-                    return MediaGateOutcome { consumed: true, ..Default::default() };
-                }
-                let Some(ctx_id) = params["executionContextId"].as_i64() else {
-                    return MediaGateOutcome { consumed: true, ..Default::default() };
+            Ok((ctx_id, _, BindingPayload::Ask { id, audio, video })) if id != 0 && (audio || video) => {
+                let origin = {
+                    let st = self.state.lock().unwrap();
+                    st.contexts.non_opaque_origin(sid, ctx_id)
                 };
-                match serde_json::from_str::<BindingPayload>(payload) {
-                    Ok(BindingPayload::Playback { playback }) => {
-                        let mut st = self.state.lock().unwrap();
-                        let prev_snap = st.is_snap_audible();
-                        let prev_play = st.is_playback_audible();
-                        if playback {
-                            st.playback_contexts.insert((sid, ctx_id));
-                        } else {
-                            st.playback_contexts.remove(&(sid, ctx_id));
-                        }
-                        let next_snap = st.is_snap_audible();
-                        let next_play = st.is_playback_audible();
-                        MediaGateOutcome {
-                            consumed: true,
-                            ask: None,
-                            snap_audible_changed: (next_snap != prev_snap).then_some(next_snap),
-                            playback_audible_changed: (next_play != prev_play).then_some(next_play),
-                        }
-                    }
-                    Ok(BindingPayload::Ask { id, audio, video }) => {
-                        if id == 0 || (!audio && !video) {
-                            return MediaGateOutcome { consumed: true, ..Default::default() };
-                        }
-                        // A call from a context the gate never saw has no origin and is refused.
-                        let origin = self
-                            .state
-                            .lock()
-                            .unwrap()
-                            .contexts
-                            .get(&(sid.clone(), ctx_id))
-                            .cloned()
-                            .filter(|o| !o.is_empty() && o != "null");
-                        let kinds = [(video, PermissionKind::Camera), (audio, PermissionKind::Microphone)]
-                            .into_iter()
-                            .filter_map(|(on, k)| on.then_some(k))
-                            .collect();
-                        let session = session_id.filter(|s| !s.is_empty());
-                        MediaGateOutcome {
-                            consumed: true,
-                            ask: Some(MediaAsk {
-                                origin,
-                                kinds,
-                                allow_msg: self.answer_msg(id, true, ctx_id, session),
-                                deny_msg: self.answer_msg(id, false, ctx_id, session),
-                            }),
-                            snap_audible_changed: None,
-                            playback_audible_changed: None,
-                        }
-                    }
-                    Err(_) => MediaGateOutcome { consumed: true, ..Default::default() },
+                let kinds = [(video, PermissionKind::Camera), (audio, PermissionKind::Microphone)]
+                    .into_iter()
+                    .filter_map(|(on, k)| on.then_some(k))
+                    .collect();
+                let (allow_msg, deny_msg) = (self.answer_msg(id, true, ctx_id, session_id), self.answer_msg(id, false, ctx_id, session_id));
+                MediaGateOutcome {
+                    consumed: true,
+                    ask: Some(MediaAsk { origin, kinds, allow_msg, deny_msg }),
+                    ..Default::default()
                 }
             }
-            _ => MediaGateOutcome::default(),
+            _ => MediaGateOutcome { consumed: true, ..Default::default() },
         }
     }
 }

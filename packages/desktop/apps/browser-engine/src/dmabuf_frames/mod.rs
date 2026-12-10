@@ -33,11 +33,12 @@ pub use cpu_upload::CpuBuffers;
 pub use transport::{Transport, TransportEffect};
 pub use watchdog::{AccelWatchdog, WatchdogEffect};
 
-use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
+use std::os::fd::{AsRawFd, OwnedFd};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::Instant;
 
+use cpu_upload::{DmabufRing, LinearBo, alloc_slots};
 use sync::{AcquireNote, acquire};
 
 use cef::sys::cef_color_type_t;
@@ -48,15 +49,13 @@ use crate::output::{Output, Paint};
 use crate::wire::EngineMsg;
 
 const SLOTS: usize = 3;
-/// Small linear render-target size probed in `Gpu::new` before committing to dmabuf transport.
 const PROBE_SIZE: u32 = 16;
 const ARGB8888: u32 = u32::from_le_bytes(*b"AR24");
 const ABGR8888: u32 = u32::from_le_bytes(*b"AB24");
 const MOD_LINEAR: u64 = 0;
 const MOD_INVALID: u64 = 0x00ff_ffff_ffff_ffff;
 
-/// Ids of the engine's sets of buffers, unique for its life, so a read meant for an old set
-/// frees nothing in a new one.
+/// Ids of the engine's sets of buffers, unique for its life.
 static POOLS: AtomicU64 = AtomicU64::new(1);
 
 /// The engine's EGL context on the app's GPU. GL calls on it happen on CEF's UI thread only.
@@ -81,34 +80,22 @@ impl Gpu {
         let reads_bgra = egl.reads_bgra();
         let argb_modifiers = egl.query_modifiers(ARGB8888);
         let abgr_modifiers = egl.query_modifiers(ABGR8888);
-        let probe = Slot::new(&egl, PROBE_SIZE, PROBE_SIZE);
-        match probe {
-            Ok((slot, probe_layout)) => {
-                slot.destroy(&egl, true);
-                egl.release();
-                trace::log_gpu(
-                    node,
-                    reads_bgra,
-                    PROBE_SIZE,
-                    probe_layout,
-                    argb_modifiers.as_deref(),
-                    abgr_modifiers.as_deref(),
-                );
-                Ok(Arc::new(Self {
-                    egl,
-                    reads_bgra,
-                    argb_modifiers,
-                    abgr_modifiers,
-                    verified_copy: AtomicBool::new(false),
-                    seen_accel_paint: AtomicBool::new(false),
-                    node: node.to_owned(),
-                }))
-            }
-            Err(reason) => {
-                egl.release();
-                Err(reason)
-            }
-        }
+        let probe = Slot::new(&egl, PROBE_SIZE, PROBE_SIZE).map(|(slot, layout)| {
+            slot.destroy(&egl, true);
+            layout
+        });
+        egl.release();
+        let probe_layout = probe?;
+        trace::log_gpu(node, reads_bgra, PROBE_SIZE, probe_layout, argb_modifiers.as_deref(), abgr_modifiers.as_deref());
+        Ok(Arc::new(Self {
+            egl,
+            reads_bgra,
+            argb_modifiers,
+            abgr_modifiers,
+            verified_copy: AtomicBool::new(false),
+            seen_accel_paint: AtomicBool::new(false),
+            node: node.to_owned(),
+        }))
     }
 
     pub(crate) fn note_accelerated_paint(&self) {
@@ -127,9 +114,7 @@ impl Gpu {
             ABGR8888 => self.abgr_modifiers.as_deref(),
             _ => None,
         };
-        let Some(list) = list else {
-            return Ok(());
-        };
+        let Some(list) = list else { return Ok(()) };
         let fmt = trace::format_label(fourcc);
         match list.iter().find(|&&(m, _)| m == modifier) {
             Some(&(_, false)) => Ok(()),
@@ -150,10 +135,7 @@ impl<'a> Source<'a> {
     fn import(gpu: &'a Gpu, info: &AcceleratedPaintInfo, crop: FrameRect) -> Result<(Self, AcquireNote), String> {
         let size = (info.extra.coded_size.width.max(0) as u32, info.extra.coded_size.height.max(0) as u32);
         if info.plane_count != 1 || size.0 == 0 || size.1 == 0 {
-            return Err(format!(
-                "CEF gave {} planes at {}x{} (mod={:#018x})",
-                info.plane_count, size.0, size.1, info.modifier
-            ));
+            return Err(format!("CEF gave {} planes at {}x{} (mod={:#018x})", info.plane_count, size.0, size.1, info.modifier));
         }
         let raw_fmt = cef_color_type_t::from(info.format);
         let fourcc = match raw_fmt {
@@ -168,11 +150,7 @@ impl<'a> Source<'a> {
         let Ok(offset) = u32::try_from(p.offset) else {
             return Err(format!("CEF dmabuf plane offset {} exceeds u32", p.offset));
         };
-        if i32::try_from(size.0).is_err()
-            || i32::try_from(size.1).is_err()
-            || i32::try_from(p.stride).is_err()
-            || i32::try_from(offset).is_err()
-        {
+        if i32::try_from(size.0).is_err() || i32::try_from(size.1).is_err() || i32::try_from(p.stride).is_err() || i32::try_from(offset).is_err() {
             return Err(format!("CEF dmabuf layout exceeds EGLint bounds ({}x{} stride={} off={offset})", size.0, size.1, p.stride));
         }
         if info.modifier == MOD_LINEAR {
@@ -239,33 +217,25 @@ impl<'a> Source<'a> {
         let mut bgr = self.gpu.reads_bgra;
         let mut gl_err = egl::NO_ERROR;
         let read = self.bound(|api| {
-            // SAFETY: `bgra` holds w × h tightly packed 4-byte pixels (GL's default pack alignment is 4).
-            unsafe {
-                while (api.get_error)() != egl::NO_ERROR {}
-                let format = if bgr { egl::BGRA_EXT } else { egl::RGBA };
-                (api.read_pixels)(x as i32, y as i32, w as i32, h as i32, format, egl::UNSIGNED_BYTE, bgra.as_mut_ptr().cast());
-                gl_err = (api.get_error)();
-                // GLES 3 always accepts `RGBA/UNSIGNED_BYTE`, whereas `BGRA_EXT` can still fail
-                // with `GL_INVALID_OPERATION` on an EGLImage attachment even when the extension is
-                // advertised. Retry with `RGBA` before giving up on readback.
-                if bgr && gl_err != egl::NO_ERROR {
-                    bgr = false;
+            let mut try_read = |format: u32| -> u32 {
+                // SAFETY: `bgra` holds w × h tightly packed 4-byte pixels (GL's default pack alignment is 4).
+                unsafe {
                     while (api.get_error)() != egl::NO_ERROR {}
-                    (api.read_pixels)(x as i32, y as i32, w as i32, h as i32, egl::RGBA, egl::UNSIGNED_BYTE, bgra.as_mut_ptr().cast());
-                    gl_err = (api.get_error)();
+                    (api.read_pixels)(x as i32, y as i32, w as i32, h as i32, format, egl::UNSIGNED_BYTE, bgra.as_mut_ptr().cast());
+                    (api.get_error)()
                 }
+            };
+            gl_err = try_read(if bgr { egl::BGRA_EXT } else { egl::RGBA });
+            // Retry with `RGBA` if `BGRA_EXT` fails on an EGLImage attachment.
+            if bgr && gl_err != egl::NO_ERROR {
+                bgr = false;
+                gl_err = try_read(egl::RGBA);
             }
         });
         if !read || gl_err != egl::NO_ERROR {
-            return Err(if !read {
-                "GL couldn't read Chromium's frame".into()
-            } else {
-                format!("GL readPixels failed ({gl_err:#x})")
-            });
+            return Err(if !read { "GL couldn't read Chromium's frame".into() } else { format!("GL readPixels failed ({gl_err:#x})") });
         }
-        // Every engine browser paints over an opaque `BASE_COLOR`, so an all-zero buffer (every
-        // pixel transparent) means readback did not receive Chromium's pixels (e.g. NVIDIA EGL
-        // external-image readback). Reject it so the engine reopens tabs in direct BGRA mode.
+        // Reject all-zero readback (every engine browser paints over opaque `BASE_COLOR`).
         if bgra.iter().all(|&b| b == 0) {
             return Err("GL readback returned an empty frame".into());
         }
@@ -299,80 +269,32 @@ pub struct Pool {
 /// A tab's buffers on the engine's GPU.
 pub struct Buffers {
     gpu: Arc<Gpu>,
-    pool: u64,
-    size: (u32, u32),
-    layout: (u32, u32, u64),
+    ring: DmabufRing,
     slots: Vec<Slot>,
 }
 
-/// What a buffer holds.
-#[derive(Clone, Copy, PartialEq)]
-enum Holds {
-    Free,
-    /// A frame the app hasn't read yet.
-    Unread(u64),
-}
-
 struct Slot {
-    bo: egl::Bo,
-    fd: OwnedFd,
+    raw: LinearBo,
     image: egl::Image,
     texture: u32,
     framebuffer: u32,
-    holds: Holds,
 }
 
 impl Slot {
     /// Allocates one linear `ARGB8888` GBM buffer, exports its dmabuf fd, imports it as an EGL
     /// image, and attaches it to a GLES draw framebuffer (context must be current).
     fn new(egl: &egl::Egl, width: u32, height: u32) -> Result<(Self, (u32, u32, u64)), String> {
-        let api = &egl.api;
-        let bo = egl.linear_bo(width, height, ARGB8888);
-        if bo.is_null() {
-            return Err("GBM couldn't make a linear buffer".into());
-        }
-        // SAFETY: queries and fd export on the live buffer; wrap valid fd immediately so early
-        // returns never leak it.
-        let (raw_fd, stride, offset, modifier, planes) = unsafe {
-            (
-                (api.gbm_bo_get_fd)(bo),
-                (api.gbm_bo_get_stride)(bo),
-                (api.gbm_bo_get_offset)(bo, 0),
-                (api.gbm_bo_get_modifier)(bo),
-                (api.gbm_bo_get_plane_count)(bo),
-            )
-        };
-        let fd = (raw_fd >= 0).then(|| {
-            // SAFETY: `gbm_bo_get_fd` returns a new fd the caller owns.
-            unsafe { OwnedFd::from_raw_fd(raw_fd) }
-        });
-        let Some(fd) = fd.filter(|_| planes == 1) else {
-            // SAFETY: the buffer was made above and nothing else holds it.
-            unsafe { (api.gbm_bo_destroy)(bo) };
-            return Err(format!("GBM's linear buffer isn't one exportable plane (planes={planes})"));
-        };
-        if modifier != MOD_LINEAR {
-            // SAFETY: the buffer was made above and nothing else holds it.
-            unsafe { (api.gbm_bo_destroy)(bo) };
-            return Err(format!("GBM returned non-linear modifier {modifier:#018x} for linear buffer"));
-        }
-        if u64::from(stride) < u64::from(width) * 4 {
-            // SAFETY: the buffer was made above and nothing else holds it.
-            unsafe { (api.gbm_bo_destroy)(bo) };
-            return Err(format!("GBM linear buffer stride {stride} can't hold {width} pixels"));
-        }
-        if i32::try_from(width).is_err()
-            || i32::try_from(height).is_err()
-            || i32::try_from(stride).is_err()
-            || i32::try_from(offset).is_err()
-        {
-            // SAFETY: the buffer was made above and nothing else holds it.
-            unsafe { (api.gbm_bo_destroy)(bo) };
+        let raw = LinearBo::alloc(egl, width, height)?;
+        let (stride, offset) = (raw.stride, raw.offset);
+        if i32::try_from(width).is_err() || i32::try_from(height).is_err() || i32::try_from(stride).is_err() || i32::try_from(offset).is_err() {
+            raw.destroy(egl);
             return Err(format!("GBM linear buffer layout exceeds EGLint bounds ({width}x{height} stride={stride} off={offset})"));
         }
-        let plane = egl::Plane { fd: fd.as_raw_fd(), stride, offset, modifier: MOD_LINEAR };
+        let layout = raw.layout();
+        let plane = egl::Plane { fd: raw.fd.as_raw_fd(), stride, offset, modifier: MOD_LINEAR };
         let image = egl.import(plane, width, height, ARGB8888);
         let egl_err = image.is_null().then(|| egl.last_error());
+        let api = &egl.api;
         let (mut texture, mut framebuffer) = (0, 0);
         // SAFETY: GL calls on the current context over the image made above.
         let complete = !image.is_null()
@@ -390,7 +312,7 @@ impl Slot {
                 (api.bind_texture)(egl::TEXTURE_2D, 0);
                 ok
             };
-        let slot = Slot { bo, fd, image, texture, framebuffer, holds: Holds::Free };
+        let slot = Self { raw, image, texture, framebuffer };
         if !complete {
             slot.destroy(egl, true);
             return Err(match egl_err {
@@ -398,12 +320,11 @@ impl Slot {
                 None => "EGL can't render to a linear buffer".into(),
             });
         }
-        Ok((slot, (stride, offset, MOD_LINEAR)))
+        Ok((slot, layout))
     }
 
     fn destroy(self, egl: &egl::Egl, current: bool) {
-        // SAFETY: the slot's GL objects, image and buffer were made in `new` on this context,
-        // and are freed once here. `self.fd` closes on drop.
+        // SAFETY: the slot's GL objects and image were made in `new` on this context and are freed once here.
         unsafe {
             if current {
                 if self.framebuffer != 0 {
@@ -416,8 +337,8 @@ impl Slot {
             if !self.image.is_null() {
                 (egl.api.destroy_image)(egl.display, self.image);
             }
-            (egl.api.gbm_bo_destroy)(self.bo);
         }
+        self.raw.destroy(egl);
     }
 }
 
@@ -425,43 +346,21 @@ impl Slot {
 unsafe impl Send for Buffers {}
 
 impl Buffers {
-    fn new(gpu: &Arc<Gpu>, (width, height): (u32, u32)) -> Result<Self, String> {
+    fn new(gpu: &Arc<Gpu>, size: (u32, u32)) -> Result<Self, String> {
         let egl = &gpu.egl;
-        let mut buffers = Buffers {
-            gpu: gpu.clone(),
-            pool: POOLS.fetch_add(1, Ordering::Relaxed),
-            size: (width, height),
-            layout: (0, 0, 0),
-            slots: Vec::with_capacity(SLOTS),
-        };
-        for i in 0..SLOTS {
-            let (slot, layout) = Slot::new(egl, width, height)?;
-            if i == 0 {
-                buffers.layout = layout;
-            } else if layout != buffers.layout {
-                slot.destroy(egl, true);
-                return Err(format!(
-                    "GBM linear pool slot {i} layout mismatch: stride={} off={} mod={:#018x} vs stride={} off={} mod={:#018x}",
-                    layout.0, layout.1, layout.2, buffers.layout.0, buffers.layout.1, buffers.layout.2,
-                ));
-            }
-            buffers.slots.push(slot);
-        }
-        trace::log_pool(buffers.pool, buffers.slots.len(), buffers.size, buffers.layout);
-        Ok(buffers)
+        let (ring, slots) = alloc_slots(size, |w, h| Slot::new(egl, w, h), |s| s.destroy(egl, true))?;
+        trace::log_pool(ring.pool, slots.len(), ring.size, ring.layout);
+        Ok(Self { gpu: gpu.clone(), ring, slots })
     }
 
-    /// The set as the app receives it, with copies of the buffers' descriptors.
     fn pool(&self) -> Result<Pool, String> {
-        let fds = self.slots.iter().map(|s| s.fd.try_clone()).collect::<Result<Vec<_>, _>>().map_err(|e| format!("dup dmabuf: {e}"))?;
-        let (stride, offset, modifier) = self.layout;
-        Ok(Pool { id: self.pool, width: self.size.0, height: self.size.1, stride, offset, modifier, fds })
+        self.ring.pool(self.slots.iter().map(|s| &s.raw.fd))
     }
 
     /// Copies `source` into buffer `slot`, finished on the GPU when this returns.
     fn copy(&self, source: &Source, slot: usize) -> Result<(), String> {
         let (sx, sy) = (source.crop.x as i32, source.crop.y as i32);
-        let (w, h) = (self.size.0 as i32, self.size.1 as i32);
+        let (w, h) = (self.ring.size.0 as i32, self.ring.size.1 as i32);
         let target = self.slots[slot].framebuffer;
         let mut gl_err = egl::NO_ERROR;
         let bound = source.bound(|api| {
@@ -474,28 +373,20 @@ impl Buffers {
             }
         });
         if !bound || gl_err != egl::NO_ERROR {
-            return Err(if !bound {
-                "GL couldn't read Chromium's frame".into()
-            } else {
-                format!("GL blitFramebuffer failed ({gl_err:#x})")
-            });
+            return Err(if !bound { "GL couldn't read Chromium's frame".into() } else { format!("GL blitFramebuffer failed ({gl_err:#x})") });
         }
         if !self.gpu.egl.finish() {
             return Err("the GPU couldn't copy Chromium's frame".into());
         }
-        self.verify_copy(slot)?;
-        Ok(())
+        self.verify_copy(slot)
     }
 
-    /// One-time probe on the first copied dmabuf frame: every engine browser paints over opaque
-    /// `BASE_COLOR`, so all-zero sampled pixels (alpha 0 everywhere) mean the GPU blit did not
-    /// receive Chromium's pixels. Once a non-zero pixel is observed (or the driver rejects the
-    /// readback probe), subsequent frames skip the probe with zero readback cost.
+    /// One-time probe on the first copied dmabuf frame verifying non-zero pixels over opaque `BASE_COLOR`.
     fn verify_copy(&self, slot: usize) -> Result<(), String> {
         if self.gpu.verified_copy.load(Ordering::Acquire) {
             return Ok(());
         }
-        let (w, h) = (self.size.0 as i32, self.size.1 as i32);
+        let (w, h) = (self.ring.size.0 as i32, self.ring.size.1 as i32);
         let (rx, by) = ((w - 1).max(0), (h - 1).max(0));
         let points = [(0, 0), (rx, 0), (0, by), (rx, by), (w / 2, h / 2)];
         let api = &self.gpu.egl.api;
@@ -524,19 +415,11 @@ impl Buffers {
             }
             (api.bind_framebuffer)(egl::READ_FRAMEBUFFER, 0);
         }
-        if gl_err != egl::NO_ERROR {
-            self.gpu.verified_copy.store(true, Ordering::Release);
-            return Ok(());
-        }
-        if !any_nonzero {
+        if gl_err == egl::NO_ERROR && !any_nonzero {
             return Err("GL dmabuf copy returned an empty frame".into());
         }
         self.gpu.verified_copy.store(true, Ordering::Release);
         Ok(())
-    }
-
-    fn free_slot(&self) -> Option<usize> {
-        self.slots.iter().position(|s| s.holds == Holds::Free)
     }
 }
 
@@ -552,18 +435,11 @@ impl Drop for Buffers {
 
 /// How a tab's frames reach the app.
 pub enum State {
-    /// No buffers: the next paint makes them (the first paint, and after a resize, a new app
-    /// connection or the tab being hidden).
     Empty,
-    /// Buffers the app has; `owed` when a frame was dropped with every buffer unread.
     Shared { buffers: Buffers, owed: Owed },
-    /// No CPU-upload linear buffers yet (`Transport::BgraDmabuf`).
     CpuEmpty,
-    /// Linear dmabufs written from `OnPaint` BGRA slices (`Transport::BgraDmabuf`).
     CpuShared { buffers: cpu_upload::CpuBuffers, owed: Owed },
-    /// The app can't use the buffers: frames go as BGRA socket paints.
     Readback,
-    /// Producer failure; waiting for tabs to switch transport.
     Failed,
 }
 
@@ -581,9 +457,7 @@ pub enum Event {
     Read { pool: u64, frame_id: u64 },
     Released,
     ReadBack,
-    /// Inbound CEF accelerated frame rejected (e.g. `MOD_INVALID`): outbound GBM is still healthy.
     SourceFailed(String),
-    /// Outbound buffer allocation, copy, or readback failed.
     ProducerFailed(String),
 }
 
@@ -598,12 +472,17 @@ pub enum Effect {
 /// Why frames can't keep using the current dmabuf path.
 #[derive(Debug)]
 pub enum Failure {
-    /// The app couldn't import the engine's linear dmabufs.
     Share(String),
-    /// CEF's inbound accelerated dmabuf couldn't be imported (e.g. `MOD_INVALID`).
     Source(String),
-    /// Outbound linear buffer allocation, copy, mapping, or readback failed.
     Read(String),
+}
+
+fn state_ring(state: &mut State) -> Option<(&mut DmabufRing, &mut Owed)> {
+    match state {
+        State::Shared { buffers, owed } => Some((&mut buffers.ring, owed)),
+        State::CpuShared { buffers, owed } => Some((&mut buffers.ring, owed)),
+        State::Empty | State::CpuEmpty | State::Readback | State::Failed => None,
+    }
 }
 
 pub fn step(state: &mut State, event: Event) -> Vec<Effect> {
@@ -616,44 +495,18 @@ pub fn step(state: &mut State, event: Event) -> Vec<Effect> {
             *state = State::CpuShared { buffers, owed: Owed::Nothing };
             vec![Effect::SendPool(pool)]
         }
-        Event::Copied { slot, frame_id } => match state {
-            State::Shared { buffers, .. } => {
-                buffers.slots[slot].holds = Holds::Unread(frame_id);
-                vec![Effect::SendFrame { pool: buffers.pool, slot, frame_id }]
-            }
-            State::CpuShared { buffers, .. } => {
-                buffers.mark_unread(slot, frame_id);
-                vec![Effect::SendFrame { pool: buffers.pool, slot, frame_id }]
-            }
-            State::Empty | State::CpuEmpty | State::Readback | State::Failed => Vec::new(),
-        },
+        Event::Copied { slot, frame_id } => {
+            state_ring(state).map(|(ring, _)| vec![ring.mark_unread(slot, frame_id)]).unwrap_or_default()
+        }
         Event::Full => {
-            if let State::Shared { owed, .. } | State::CpuShared { owed, .. } = state {
+            if let Some((_, owed)) = state_ring(state) {
                 *owed = Owed::Repaint;
             }
             Vec::new()
         }
-        Event::Read { pool, frame_id } => match state {
-            State::Shared { buffers, owed } if buffers.pool == pool => {
-                for slot in &mut buffers.slots {
-                    if matches!(slot.holds, Holds::Unread(f) if f <= frame_id) {
-                        slot.holds = Holds::Free;
-                    }
-                }
-                if *owed == Owed::Repaint && buffers.free_slot().is_some() {
-                    *owed = Owed::Nothing;
-                    vec![Effect::Repaint]
-                } else { Vec::new() }
-            }
-            State::CpuShared { buffers, owed } if buffers.pool == pool => {
-                buffers.release_through(frame_id);
-                if *owed == Owed::Repaint && buffers.free_slot().is_some() {
-                    *owed = Owed::Nothing;
-                    vec![Effect::Repaint]
-                } else { Vec::new() }
-            }
-            _ => Vec::new(),
-        },
+        Event::Read { pool, frame_id } => {
+            state_ring(state).map(|(ring, owed)| ring.on_read(pool, frame_id, owed)).unwrap_or_default()
+        }
         Event::Released => {
             match state {
                 State::Shared { .. } => *state = State::Empty,
@@ -699,21 +552,15 @@ impl TabFrames {
         }
     }
 
-    pub fn on_resize(&mut self) {
-        step_repaint(&mut self.repaint, RepaintEvent::Resized);
-    }
-
-    pub fn clear_repaint(&mut self) {
-        step_repaint(&mut self.repaint, RepaintEvent::Cleared);
-    }
+    pub fn on_resize(&mut self) { step_repaint(&mut self.repaint, RepaintEvent::Resized); }
+    pub fn clear_repaint(&mut self) { step_repaint(&mut self.repaint, RepaintEvent::Cleared); }
 
     pub fn wake_at(&self, now: std::time::Instant, slot_retry: std::time::Duration) -> Option<std::time::Instant> {
         self.repaint.wake_at(now, slot_retry)
     }
 
     pub fn poll_repaint(&mut self, now: std::time::Instant) -> bool {
-        step_repaint(&mut self.repaint, RepaintEvent::Poll { now, has_free_slot: true })
-            == RepaintEffect::Invalidate
+        step_repaint(&mut self.repaint, RepaintEvent::Poll { now, has_free_slot: true }) == RepaintEffect::Invalidate
     }
 
     pub fn step(&mut self, event: Event) -> Vec<Effect> {
@@ -734,27 +581,17 @@ impl TabFrames {
         let kind = classify(info, coded_w, coded_h);
         let traced = trace::log_frame_if_changed(&mut self.last_trace, info, frame_id, kind);
         if trace_enabled() && kind != PaintFrame::Full {
+            let r = &info.extra.content_rect;
             eprintln!(
-                "browser-frame id={} kind={kind:?} coded={}x{} content=({},{},{}x{}) has_src={} src={}x{}",
-                frame_id,
-                coded_w,
-                coded_h,
-                info.extra.content_rect.x,
-                info.extra.content_rect.y,
-                info.extra.content_rect.width,
-                info.extra.content_rect.height,
-                info.extra.has_source_size,
-                info.extra.source_size.width,
-                info.extra.source_size.height,
+                "browser-frame id={frame_id} kind={kind:?} coded={coded_w}x{coded_h} content=({},{},{}x{}) has_src={} src={}x{}",
+                r.x, r.y, r.width, r.height, info.extra.has_source_size, info.extra.source_size.width, info.extra.source_size.height,
             );
         }
         let (crop, was_fallback) = match kind {
             PaintFrame::Full => (FrameRect { x: 0, y: 0, width: coded_w, height: coded_h }, false),
             PaintFrame::Cropped(rect) => (rect, false),
             PaintFrame::ScaledDrop => {
-                if step_repaint(&mut self.repaint, RepaintEvent::SkippedTransient { now: Instant::now() })
-                    != RepaintEffect::PresentFallback
-                {
+                if step_repaint(&mut self.repaint, RepaintEvent::SkippedTransient { now: Instant::now() }) != RepaintEffect::PresentFallback {
                     return Vec::new();
                 }
                 (FrameRect { x: 0, y: 0, width: coded_w, height: coded_h }, true)
@@ -781,7 +618,7 @@ impl TabFrames {
                 };
             }
             State::Failed | State::CpuEmpty | State::CpuShared { .. } => return Vec::new(),
-            State::Shared { buffers, .. } if buffers.size == out_size => {}
+            State::Shared { buffers, .. } if buffers.ring.size == out_size => {}
             State::Shared { .. } | State::Empty => {
                 // The old buffers go first, so a resize never holds two sets.
                 self.state = State::Empty;
@@ -792,7 +629,7 @@ impl TabFrames {
             }
         }
         let State::Shared { buffers, .. } = &self.state else { return effects };
-        let Some(slot) = buffers.free_slot() else {
+        let Some(slot) = buffers.ring.free_slot() else {
             effects.extend(self.step(Event::Full));
             return effects;
         };
