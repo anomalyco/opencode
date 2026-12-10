@@ -1281,7 +1281,7 @@ describe("CodeModeRepl", () => {
     }).pipe(Effect.scoped),
   )
 
-  it.live("fork overwrite prunes prior refs and warm-empty sessions report isEmpty", () =>
+  it.live("fork overwrite prunes prior refs and a warm session whose cells declared nothing is not empty", () =>
     Effect.gen(function* () {
       const fx = yield* setupFaultDb
       const [src, dst, empty] = [
@@ -1300,7 +1300,7 @@ describe("CodeModeRepl", () => {
       expect(yield* fx.db.select().from(CodeModeReplBlobTable).all().pipe(Effect.orDie)).toHaveLength(1)
 
       yield* fx.prog(empty, "e1", "1 + 1").run()
-      expect(yield* fx.repl.isEmpty(fx.db, empty, "full:plain")).toBe(true)
+      expect(yield* fx.repl.isEmpty(fx.db, empty, "full:plain")).toBe(false)
     }).pipe(Effect.scoped),
   )
 

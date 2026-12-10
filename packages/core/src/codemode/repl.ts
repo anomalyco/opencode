@@ -175,7 +175,7 @@ export interface Interface {
   readonly resume: <R>(input: ResumeInput<R>) => CodeMode.Program<R, CodeMode.SnapshotError>
   /** Cancels and releases an unclaimed sibling program from a resumed multi-cell snapshot. */
   readonly dropResumed: (sessionID: SessionSchema.ID, runID: string, snapshotBytes?: Uint8Array) => Effect.Effect<void>
-  /** Pure read-only check for whether `sessionID` has no live or restorable REPL state for `expectedModeKey`. */
+  /** Pure read-only check for whether `sessionID` has no live interpreter or restorable REPL state for `expectedModeKey`. */
   readonly isEmpty: (db: DB, sessionID: SessionSchema.ID, expectedModeKey: string) => Effect.Effect<boolean>
   /** Drops any live in-memory interpreter for `sessionID` without touching persisted SQLite state. */
   readonly forget: (sessionID: SessionSchema.ID) => void
@@ -979,9 +979,8 @@ export const make = Effect.gen(function* () {
     if (lock !== undefined && (lock.acquiring > 0 || lock.liveEntries.size > 0)) return false
     const cached = warm.get(sessionID)
     if (entryBusy(cached)) return false
-    if (cached?.modeKey === expectedModeKey) {
-      return cached.cellCounter === 0 && !cached.persisted && hasNoUserBindings(cached.session)
-    }
+    // The live interpreter ran every cell since it started, so a cell that declared nothing lost nothing.
+    if (cached?.modeKey === expectedModeKey) return false
     const row = yield* db
       .select({ metadata: CodeModeReplSessionTable.metadata })
       .from(CodeModeReplSessionTable)
