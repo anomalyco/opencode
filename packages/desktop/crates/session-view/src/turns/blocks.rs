@@ -53,7 +53,7 @@ pub(super) fn file_run_foot_is_flush(steps: &[Step], output_after: &std::collect
 
 fn thought_key_and_details(steps: &[Step]) -> Option<(String, bool)> {
     let Some(Step::Thought { msg, index, .. }) = steps.first() else { return None };
-    let has_details = steps.iter().any(|st| matches!(st, Step::Thought { body, .. } if !body.trim().is_empty()));
+    let has_details = steps.iter().any(|st| matches!(st, Step::Thought { body, .. } if !body.is_blank()));
     Some((format!("r-{msg}-{index}"), has_details))
 }
 

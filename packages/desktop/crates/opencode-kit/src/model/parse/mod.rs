@@ -9,7 +9,7 @@ use serde_json::Value;
 
 use super::{
     Assistant, AssistantCold, BrowserGrant, Compaction, Message, ModelRef, OptTimestamp,
-    PackedTokens, Part, Project, Retry, SessionCold, SessionInfo, SessionMetadata, SessionOutcome,
+    PackedTokens, Part, Project, ReasoningText, Retry, SessionCold, SessionInfo, SessionMetadata, SessionOutcome,
     SharedStr, StepError, TextPhase, Tokens, ToolPayload, ToolStatus, i, inbox, intern_agent,
     intern_agent_opt, intern_directory, intern_model_opt, intern_project, model_of, notice,
     parse_attachments, parse_user_attachments, s, set_user_comments, set_user_created,
@@ -73,11 +73,20 @@ fn tool_status(v: &Value) -> ToolStatus {
 fn parse_part(c: &Value) -> Option<Part> {
     Some(match c["type"].as_str()? {
         "text" => Part::Text { text: s(&c["text"]) },
-        "reasoning" => Part::Reasoning {
-            text: s(&c["text"]),
-            started: i(&c["time"]["created"]),
-            completed: OptTimestamp::from_option(c["time"]["completed"].as_i64()),
-        },
+        "reasoning" => {
+            let completed = OptTimestamp::from_option(c["time"]["completed"].as_i64());
+            let raw = c["text"].as_str().unwrap_or("");
+            let text = if completed.is_some() {
+                ReasoningText::settled(raw)
+            } else {
+                ReasoningText::live(raw.to_owned())
+            };
+            Part::Reasoning {
+                text,
+                started: i(&c["time"]["created"]),
+                completed,
+            }
+        }
         "tool" => {
             let name = c["name"].as_str().unwrap_or("");
             let state = &c["state"];
@@ -170,8 +179,10 @@ pub(super) fn assistant_of(
     let completed = m["time"]["completed"].as_i64();
     if completed.is_some() {
         for p in &mut parts {
-            if let Part::Text { text } | Part::Reasoning { text, .. } = p {
-                shrink_string_slack(text);
+            match p {
+                Part::Text { text } => shrink_string_slack(text),
+                Part::Reasoning { text, .. } => text.settle(),
+                Part::Tool(_) => {}
             }
         }
     }

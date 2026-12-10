@@ -39,7 +39,7 @@ const THOUGHT_RUN_GAP: f32 = 12.0;
 /// One thought of a row of thoughts ([`reasoning`]): its words, and whether the model is still
 /// writing it.
 pub struct ThoughtPart<'a> {
-    pub body: &'a str,
+    pub body: &'a opencode_kit::model::ReasoningText,
     pub streaming: bool,
 }
 
@@ -82,7 +82,11 @@ pub(crate) fn thought_height_hint(parts: &[ThoughtPart]) -> f32 {
     // Rough average characters per line at the thought font size inside the timeline column.
     const CHARS_PER_LINE: f32 = 68.0;
     let (mut total, mut non_empty) = (NESTED_GAP, 0usize);
-    for trimmed in parts.iter().map(|p| p.body.trim()).filter(|s| !s.is_empty()) {
+    for part in parts {
+        if part.body.is_blank() { continue; }
+        let cow = part.body.as_cow();
+        let trimmed = cow.trim();
+        if trimmed.is_empty() { continue; }
         if non_empty > 0 { total += THOUGHT_RUN_GAP; }
         non_empty += 1;
         for (pi, para) in trimmed.split("\n\n").map(str::trim).filter(|s| !s.is_empty()).enumerate() {
@@ -113,7 +117,7 @@ pub(crate) fn reasoning_in_row<S: TimelineHost>(s: &S, p: &Pal, key: &str, row_k
     // `open` stays as the press sees it, so a press mid-fold springs it back (never a snap).
     let closing = crate::disclosure::is_shutting(s, key);
     // `hideDetails={props.parts.every((part) => !part.text.trim())}` (`thought.tsx:50`).
-    let has_details = parts.iter().any(|part| !part.body.trim().is_empty());
+    let has_details = parts.iter().any(|part| !part.body.is_blank());
     let open = open && has_details;
     let closing = closing && has_details;
     let thinking_word = opencode_i18n::t!("ui.sessionTurn.status.thinking");
@@ -123,7 +127,7 @@ pub(crate) fn reasoning_in_row<S: TimelineHost>(s: &S, p: &Pal, key: &str, row_k
     // `reasoningHeading`) while shut (`!open`): shown via `heading_row` in `p.muted` beside
     // shimmering "Thinking" while streaming and kept under the same drum key beside "Thought"
     // once settled (hidden when open so the trigger never repeats the bold heading in the body).
-    let raw_heading = parts.iter().rev().find_map(|part| crate::working::reasoning_heading(part.body));
+    let raw_heading = parts.iter().rev().find_map(|part| part.body.heading());
     let heading = (!open).then_some(raw_heading.as_deref()).flatten();
     let settled_secs = (!streaming).then_some(secs).flatten().filter(|&n| n > 0);
     let duration = settled_secs.map(|n| crate::turns::elapsed(n * 1000));
@@ -250,9 +254,10 @@ pub(crate) fn reasoning_body<S: TimelineHost>(
         // in newly arriving tokens, while the whole expanded section fades in at once below.
         let reveal = if part.streaming { fade } else { 0.0 };
         let meta = stream_meta.get(i).copied().unwrap_or_default();
+        let body_cow = part.body.as_cow();
         markdown_styled_wrap_scanned::<S, (&[Range<usize>], rune_kit::Highlight)>(
             p,
-            part.body,
+            body_cow.as_ref(),
             reveal,
             part.streaming,
             style,
@@ -273,7 +278,7 @@ pub(crate) fn reasoning_body<S: TimelineHost>(
     let body = match parts {
         [one] => col().key("thought").w_full().child(md(0, one)),
         _ => col().key("thought").w_full().gap(THOUGHT_RUN_GAP).children(
-            parts.iter().enumerate().filter(|(_, part)| part.streaming || !part.body.trim().is_empty()).map(|(i, part)| col().key(format!("part-{i}")).w_full().child(md(i, part))),
+            parts.iter().enumerate().filter(|(_, part)| part.streaming || !part.body.is_blank()).map(|(i, part)| col().key(format!("part-{i}")).w_full().child(md(i, part))),
         ),
     };
     // The whole expanded thought fades in as one section while its height folds open on the

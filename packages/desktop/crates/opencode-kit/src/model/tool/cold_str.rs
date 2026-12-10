@@ -1,4 +1,4 @@
-//! Compact on-demand zstd/deflate string storage for settled [`super::ToolPayload`] fields.
+//! Compact on-demand zstd/deflate string storage for settled [`super::ToolPayload`] and [`crate::model::ReasoningText`] fields.
 //!
 //! Settled strings (`>= 2048 B`) that shrink below `7/8` of their raw length are compressed once
 //! (`zstd -1` on native via thread-local contexts, `flate2` fast deflate on `wasm32`, matching

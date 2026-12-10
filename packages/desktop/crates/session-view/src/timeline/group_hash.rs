@@ -562,14 +562,16 @@ pub(crate) fn markdown_width<S: TimelineHost>(s: &S, body: &str) -> (f32, bool) 
 
 pub(super) fn steps_have_mermaid_fence(steps: &[Step<'_>]) -> bool {
     steps.iter().any(|st| match st {
-        Step::Thought { body, .. } | Step::Text { body } => has_mermaid_fence(body),
+        Step::Text { body } => has_mermaid_fence(body),
+        Step::Thought { body, .. } => body.may_have_mermaid(),
         _ => false,
     })
 }
 
 pub(super) fn steps_may_have_math(steps: &[Step<'_>]) -> bool {
     steps.iter().any(|st| match st {
-        Step::Thought { body, .. } | Step::Text { body } => rune_kit::math::may_have_math(body),
+        Step::Text { body } => rune_kit::math::may_have_math(body),
+        Step::Thought { body, .. } => body.may_have_math(),
         _ => false,
     })
 }

@@ -26,6 +26,7 @@ mod parse;
 mod pending;
 mod plugin;
 pub mod preview;
+mod reasoning;
 pub(crate) mod secret;
 mod tool;
 pub(crate) mod transcript;
@@ -54,6 +55,7 @@ pub use parse::{MessageStub, MessageStubKind, WireMessagePage, parse_fixture_jso
 pub use pending::{Field, FieldKind, FieldOption, Pending, parse_form, parse_permission};
 pub use secret::{AttachedSecret, EnvSecretScope, EnvSecretSummary, SecretRequestMeta, is_valid_secret_name, normalize_secret_name, parse_attached_secrets, parse_secret_command_name, parse_secret_summaries, parse_secret_summary, set_user_secrets, user_secrets};
 pub use plugin::{PluginFeatures, PluginInfo, PluginSource, PluginState, SkillInfo, parse_plugin, parse_plugins, parse_skill, parse_skills, plugin_labels};
+pub use reasoning::{ReasoningText, reasoning_heading};
 pub use tool::{CODEMODE_LLM_TOOL, CODEMODE_SEARCH_TOOL, CollapsedCallStatus, CollapsedCallSummary, CustomInputSummary, ExecuteGroupFacts, ExecuteScriptCounts, ExecuteSummary, FLATTEN_THRESHOLD, FileChangeStatus, InputScanResult, JobIdField, ToolDiagnosticSummary, ToolFileSummary, ToolPayload, ToolPayloadBytes, ToolSummary, current_tool_name, is_chainable_patch, normalize_codemode_tool_name, one_line_prefix, split_tool_namespace, tool_error_metadata};
 pub use transcript::{TextAppendProof, Transcript, UNSEEN};
 pub use crate::project::{LocationInfo, ProjectMeta, add_project_sandbox, parse_location, parse_managed_worktrees, parse_project, parse_worktrees, project_git, project_meta, project_sandboxes, project_sandboxes_version, set_project_sandboxes};
@@ -403,7 +405,7 @@ impl ToolPart {
 #[derive(Clone, Debug)]
 pub enum Part {
     Text { text: String },
-    Reasoning { text: String, started: i64, completed: OptTimestamp },
+    Reasoning { text: ReasoningText, started: i64, completed: OptTimestamp },
     Tool(Box<ToolPart>),
 }
 
@@ -596,14 +598,18 @@ impl Parts {
         gens.truncate(write);
     }
 
-    /// Trims excess doubling capacity on a settled step's part vectors and streamed text/reasoning
-    /// buffers, and compresses settled `Completed | Error` tool payloads, without bumping
-    /// `part_gen` (logical contents are unchanged).
+    /// Trims excess doubling capacity on a settled step's part vectors and streamed text buffers,
+    /// settles reasoning parts into precomputed/compressed `ColdStr` storage, and compresses
+    /// settled `Completed | Error` tool payloads, without bumping `part_gen` (logical contents
+    /// are unchanged).
     pub(super) fn shrink_settled(&mut self) {
         for part in &mut self.items {
             match part {
-                Part::Text { text } | Part::Reasoning { text, .. } => {
+                Part::Text { text } => {
                     shrink_string_slack(text);
+                }
+                Part::Reasoning { text, .. } => {
+                    text.settle();
                 }
                 Part::Tool(tool)
                     if matches!(tool.status, ToolStatus::Completed | ToolStatus::Error) =>

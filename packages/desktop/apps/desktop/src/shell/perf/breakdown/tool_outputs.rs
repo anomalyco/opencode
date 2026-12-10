@@ -635,9 +635,8 @@ impl TranscriptAccumulator {
         self.add_overhead(assistant_base_bytes(a, seen_bytes));
         for part in &a.parts {
             match part {
-                Part::Text { text } | Part::Reasoning { text, .. } => {
-                    self.add_overhead(text.capacity());
-                }
+                Part::Text { text } => self.add_overhead(text.capacity()),
+                Part::Reasoning { text, .. } => self.add_overhead(text.resident_bytes_dedup(seen_bytes)),
                 Part::Tool(tool) => {
                     self.add_overhead(tool_part_overhead_bytes(tool, seen_bytes));
                     let pb = tool.payload.attributed_bytes(seen_bytes);
@@ -683,7 +682,8 @@ impl TranscriptAccumulator {
         let mut total = assistant_base_bytes(a, seen_bytes);
         for part in &a.parts {
             total = total.saturating_add(match part {
-                Part::Text { text } | Part::Reasoning { text, .. } => text.capacity(),
+                Part::Text { text } => text.capacity(),
+                Part::Reasoning { text, .. } => text.resident_bytes_dedup(seen_bytes),
                 Part::Tool(tool) => {
                     let overhead = tool_part_overhead_bytes(tool, seen_bytes);
                     let pb = tool.payload.attributed_bytes(seen_bytes);

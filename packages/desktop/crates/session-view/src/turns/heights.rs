@@ -262,8 +262,7 @@ fn thought_run_height<S: TimelineHost>(s: &S, msg: &str, index: usize, steps: &[
     let mut body_h = 0.0f32;
     for st in steps.iter().take(16) {
         let Step::Thought { body, .. } = st else { continue };
-        let trimmed = body.trim_start();
-        if trimmed.trim_end().is_empty() {
+        if body.is_blank() {
             continue;
         }
         if non_empty > 0 {
@@ -273,6 +272,8 @@ fn thought_run_height<S: TimelineHost>(s: &S, msg: &str, index: usize, steps: &[
         if rem == 0 || body_h >= PROSE_MAX_H {
             break;
         }
+        let prefix = body.prefix(rem.saturating_add(64));
+        let trimmed = prefix.trim_start();
         let take = trimmed.floor_char_boundary(trimmed.len().min(rem));
         rem -= take;
         body_h += prose_height(&trimmed[..take], take, 110.0, 16.0);

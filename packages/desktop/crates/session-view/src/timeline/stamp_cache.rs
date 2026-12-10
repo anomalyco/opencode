@@ -595,15 +595,24 @@ pub(super) fn turn_tail_ver_hash<S: TimelineHost>(
                 ctx.fade.to_bits().hash(&mut h);
                 let (mut has_math, mut has_mermaid) = (false, false);
                 for (part, &(mi, pi, _)) in lt.parts.iter().zip(&locs) {
-                    let part_gen = match t.messages.get(mi) {
-                        Some(Message::Assistant(a)) => a.part_gen(pi),
-                        _ => None,
-                    };
-                    let proof = t.reasoning_append_proof(mi, pi);
-                    let scan = super::row_height::text_scan(part_gen, proof, part.body, part.streaming);
-                    has_math |= scan.has(super::row_height::FLAG_MATH);
-                    has_mermaid |= scan.has(super::row_height::FLAG_MERMAID);
-                    (scan.hash, part.body.len(), part.streaming).hash(&mut h);
+                    if !part.streaming && part.body.is_settled() {
+                        let m = part.body.may_have_math();
+                        let d = part.body.may_have_mermaid();
+                        has_math |= m;
+                        has_mermaid |= d;
+                        (0u8, part.body.len(), part.body.content_hash(), m, d).hash(&mut h);
+                    } else {
+                        let part_gen = match t.messages.get(mi) {
+                            Some(Message::Assistant(a)) => a.part_gen(pi),
+                            _ => None,
+                        };
+                        let proof = t.reasoning_append_proof(mi, pi);
+                        let cow = part.body.as_cow();
+                        let scan = super::row_height::text_scan(part_gen, proof, cow.as_ref(), part.streaming);
+                        has_math |= scan.has(super::row_height::FLAG_MATH);
+                        has_mermaid |= scan.has(super::row_height::FLAG_MERMAID);
+                        (1u8, scan.hash, part.body.len(), part.streaming).hash(&mut h);
+                    }
                 }
                 super::row_build::hold_math_if(s, has_math);
                 let async_v = (

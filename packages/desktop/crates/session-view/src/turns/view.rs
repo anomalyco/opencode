@@ -207,7 +207,11 @@ pub fn group<S: TimelineHost>(
         let at: std::rc::Rc<[Loc]> = at.into();
         let flatten = s.flatten_code_mode();
         let has_md_media = steps.iter().any(|st| matches!(st, Step::Text { body } if body.contains("![")));
-        let has_diagram = steps.iter().any(|st| matches!(st, Step::Text { body } | Step::Thought { body, .. } if crate::timeline::group_hash::has_mermaid_fence(body)));
+        let has_diagram = steps.iter().any(|st| match st {
+            Step::Text { body } => crate::timeline::group_hash::has_mermaid_fence(body),
+            Step::Thought { body, .. } => body.may_have_mermaid(),
+            _ => false,
+        });
         let media_ver = has_md_media.then(|| (s.media_store().markdown.version(), s.media_store().viewing.as_ref().map(|v| v.id.as_str())));
         let diagram_ver = has_diagram.then(|| s.diagrams().open_id());
         let version = (key, &*keys, flat, flatten, media_ver, diagram_ver);

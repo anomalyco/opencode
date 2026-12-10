@@ -7,7 +7,7 @@
 
 use std::collections::HashMap;
 
-use opencode_kit::model::{Message, Part, Transcript};
+use opencode_kit::model::{Message, Part, ReasoningText, Transcript};
 use serde_json::{Value, json};
 
 /// How long after a step starts its page refresh lands.
@@ -51,16 +51,26 @@ fn stored(log: &[(String, Value)], app: &[Part]) -> Vec<Part> {
         match ty.as_str() {
             "session.text.started" | "session.reasoning.started" => {
                 at.insert(key, parts.len());
-                parts.push(if text { Part::Text { text: String::new() } } else { Part::Reasoning { text: String::new(), started: 0, completed: None.into() } });
+                parts.push(if text { Part::Text { text: String::new() } } else { Part::Reasoning { text: ReasoningText::default(), started: 0, completed: None.into() } });
             }
             "session.text.delta" | "session.reasoning.delta" | "session.text.ended" | "session.reasoning.ended" => {
-                let Some(Part::Text { text: body } | Part::Reasoning { text: body, .. }) = at.get(&key).and_then(|&i| parts.get_mut(i)) else { continue };
-                match d["delta"].as_str() {
-                    Some(delta) => body.push_str(delta),
-                    None => if let Some(full) = d["text"].as_str() { *body = full.to_owned() },
-                }
-                if let (true, Part::Reasoning { completed, .. }) = (ty.ends_with(".ended"), &mut parts[at[&key]]) {
-                    *completed = Some(1000).into();
+                let Some(part) = at.get(&key).and_then(|&i| parts.get_mut(i)) else { continue };
+                match part {
+                    Part::Text { text: body } => match d["delta"].as_str() {
+                        Some(delta) => body.push_str(delta),
+                        None => if let Some(full) = d["text"].as_str() { *body = full.to_owned() },
+                    },
+                    Part::Reasoning { text: body, completed, .. } => {
+                        match d["delta"].as_str() {
+                            Some(delta) => body.push_str(delta),
+                            None => if let Some(full) = d["text"].as_str() { body.replace_live(full.to_owned()) },
+                        }
+                        if ty.ends_with(".ended") {
+                            *completed = Some(1000).into();
+                            body.settle();
+                        }
+                    }
+                    Part::Tool(_) => {}
                 }
             }
             "session.tool.input.started" | "session.tool.called" => {

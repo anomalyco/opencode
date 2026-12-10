@@ -155,7 +155,8 @@ fn assistant_heap_bytes(a: &Assistant) -> usize {
     }
     for part in &a.parts {
         total = total.saturating_add(match part {
-            Part::Text { text } | Part::Reasoning { text, .. } => text.capacity(),
+            Part::Text { text } => text.capacity(),
+            Part::Reasoning { text, .. } => text.retained_bytes(),
             Part::Tool(tool) => tool_part_heap_bytes(tool),
         });
     }

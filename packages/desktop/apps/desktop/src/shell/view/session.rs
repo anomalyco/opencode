@@ -299,8 +299,13 @@ fn transcript_refs_stamp(s: &App, shown: &str) -> u64 {
                             Message::Assistant(a) => {
                                 for part in &a.parts {
                                     match part {
-                                        Part::Text { text } | Part::Reasoning { text, .. } => {
+                                        Part::Text { text } => {
                                             scan_text(&mut entry.ids, &mut entry.overflow, shown, text);
+                                        }
+                                        Part::Reasoning { text, .. } => {
+                                            if text.may_have_session_id() {
+                                                scan_text(&mut entry.ids, &mut entry.overflow, shown, &text.as_cow());
+                                            }
                                         }
                                         Part::Tool(tool) => {
                                             if let Some(sid) = tool.payload.summary().subagent_session() {

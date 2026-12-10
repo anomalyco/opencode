@@ -29,7 +29,7 @@ use super::preview::{
 };
 use super::{
     Assistant, AssistantCold, Compaction, CompactionStatus, Finished, Message, Notice, NoticeKind,
-    OptTimestamp, Outcome, PackedTokens, Part, Parts, Retry, StepError, TextPhase, ToolPart,
+    OptTimestamp, Outcome, PackedTokens, Part, Parts, ReasoningText, Retry, StepError, TextPhase, ToolPart,
     ToolPayload, ToolStatus, Transcript, intern_agent, intern_tool_name,
 };
 
@@ -585,7 +585,12 @@ pub(super) fn write_assistant_core(w: &mut W, a: &Assistant, lossless_cold: bool
 
 pub(super) fn read_assistant_core(r: &mut R<'_>, preview_version: Option<u8>) -> Option<Assistant> {
     let (id, completed) = (r.s()?, OptTimestamp::from_option(r.oi()?));
-    let items = (0..r.n()?).map(|_| read_part_core(r, preview_version)).collect::<Option<Vec<_>>>()?;
+    let mut items = (0..r.n()?).map(|_| read_part_core(r, preview_version)).collect::<Option<Vec<_>>>()?;
+    if completed.is_some() {
+        for p in &mut items {
+            if let Part::Reasoning { text, .. } = p { text.settle(); }
+        }
+    }
     let (parts, text_phases) = if preview_version.is_none() {
         let gens = (0..r.n()?).map(|_| r.u64()).collect::<Option<Vec<_>>>()?;
         if gens.len() != items.len() { return None; }
@@ -630,7 +635,7 @@ pub(super) fn read_assistant_core(r: &mut R<'_>, preview_version: Option<u8>) ->
 fn write_part_core(w: &mut W, p: &Part, lossless_cold: bool) {
     match p {
         Part::Text { text } => { w.push(0); w.s(text); }
-        Part::Reasoning { text, started, completed } => { w.push(1); w.s(text); w.i(*started); w.oi(completed.get()); }
+        Part::Reasoning { text, started, completed } => { w.push(1); w.s(&text.as_cow()); w.i(*started); w.oi(completed.get()); }
         Part::Tool(tool) => {
             let ToolPart { id, name, payload, files, status } = &**tool;
             w.push(2); w.s(id); w.s(name);
@@ -645,7 +650,17 @@ fn write_part_core(w: &mut W, p: &Part, lossless_cold: bool) {
 fn read_part_core(r: &mut R<'_>, preview_version: Option<u8>) -> Option<Part> {
     Some(match r.u8()? {
         0 => Part::Text { text: r.s()? },
-        1 => Part::Reasoning { text: r.s()?, started: r.i()?, completed: OptTimestamp::from_option(r.oi()?) },
+        1 => {
+            let raw = r.str_slice()?;
+            let started = r.i()?;
+            let completed = OptTimestamp::from_option(r.oi()?);
+            let text = if completed.is_some() {
+                ReasoningText::settled(raw)
+            } else {
+                ReasoningText::live(raw.to_owned())
+            };
+            Part::Reasoning { text, started, completed }
+        }
         2 => {
             let id: Box<str> = r.str_slice()?.into();
             let name = intern_tool_name(r.str_slice()?);

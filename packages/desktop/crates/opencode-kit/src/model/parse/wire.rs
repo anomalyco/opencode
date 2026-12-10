@@ -20,7 +20,7 @@ use super::lenient::{
     seq_visitor,
 };
 use crate::model::{
-    Attachment, Message, OptTimestamp, Part, TextPhase, ToolPayload, ToolStatus, i,
+    Attachment, Message, OptTimestamp, Part, ReasoningText, TextPhase, ToolPayload, ToolStatus, i,
     parse_attachment,
 };
 
@@ -159,14 +159,23 @@ map_visitor!('de, PartItem, PartItem(None), |map| {
     }
     match ty.as_deref() {
         Some("text") => Ok(PartItem(Some((Part::Text { text: text.unwrap_or_default() }, phase)))),
-        Some("reasoning") => Ok(PartItem(Some((
-            Part::Reasoning {
-                text: text.unwrap_or_default(),
-                started: i(&time["created"]),
-                completed: OptTimestamp::from_option(time["completed"].as_i64()),
-            },
-            None,
-        )))),
+        Some("reasoning") => {
+            let completed = OptTimestamp::from_option(time["completed"].as_i64());
+            let raw = text.unwrap_or_default();
+            let text = if completed.is_some() {
+                ReasoningText::settled(&raw)
+            } else {
+                ReasoningText::live(raw)
+            };
+            Ok(PartItem(Some((
+                Part::Reasoning {
+                    text,
+                    started: i(&time["created"]),
+                    completed,
+                },
+                None,
+            ))))
+        }
         Some("tool") => {
             let id = id.unwrap_or_default();
             let name = name.unwrap_or_default();

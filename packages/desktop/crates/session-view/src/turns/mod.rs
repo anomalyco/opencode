@@ -28,7 +28,7 @@ pub use heights::press_group;
 pub use labels::{Label, label};
 pub use view::{group, group_disclosure_key};
 
-use opencode_kit::model::{Assistant, Attachment, Notice, Part, ToolFileSummary, ToolPayload, ToolStatus, ToolSummary};
+use opencode_kit::model::{Assistant, Attachment, Notice, Part, ReasoningText, ToolFileSummary, ToolPayload, ToolStatus, ToolSummary};
 
 use crate::activity::{events, rules};
 use crate::detail::{Category, Detail, Placement};
@@ -65,7 +65,7 @@ impl<'a> ToolRef<'a> {
 /// One step inside a group, or on its own row.
 #[derive(Debug)]
 pub enum Step<'a> {
-    Thought { msg: &'a str, index: usize, body: &'a str, took_ms: Option<i64>, started: i64 },
+    Thought { msg: &'a str, index: usize, body: &'a ReasoningText, took_ms: Option<i64>, started: i64 },
     Tool { id: &'a str, name: &'a str, status: &'a ToolStatus, files: &'a [Attachment], payload: &'a ToolPayload },
     /// A synthetic tool call or script error flattened from a Code Mode `execute` part (`opencode#67341`).
     Synthetic(std::rc::Rc<codemode::SyntheticTool>),
@@ -75,7 +75,7 @@ pub enum Step<'a> {
 }
 
 impl<'a> Step<'a> {
-    fn thought(msg: &'a str, index: usize, body: &'a str, started: i64, completed: Option<i64>) -> Self {
+    fn thought(msg: &'a str, index: usize, body: &'a ReasoningText, started: i64, completed: Option<i64>) -> Self {
         let took_ms = completed.filter(|_| started > 0).map(|c| (c - started).max(0));
         Step::Thought { msg, index, body, took_ms, started }
     }
@@ -492,7 +492,7 @@ pub fn fold_with_flags<'a>(
                     // Thinking until the next part arrives, rather than leaving its row for a
                     // moment before that part takes it. Grouped falls through and `take_tail`
                     // peels trailing thoughts into `TurnTail`.
-                    if !grouped && is_last && (completed.is_none() || text.trim().is_empty()) {
+                    if !grouped && is_last && (completed.is_none() || text.is_blank()) {
                         let (mut steps, mut locs, _kept) = acc.take_tail(tail_floor);
                         acc.flush();
                         steps.push(step);
@@ -500,7 +500,7 @@ pub fn fold_with_flags<'a>(
                         acc.out.push(Block::Thought { key: thought_row_key(&steps, &locs, scope), steps, at: locs, live: true });
                         continue;
                     }
-                    if text.trim().is_empty() {
+                    if text.is_blank() {
                         // It still seeds the activity group's key, as it did while it ran, so
                         // the group a call after it opens is the row its Thinking stood on.
                         if grouped && acc.group.is_empty() && acc.key.is_none() {
