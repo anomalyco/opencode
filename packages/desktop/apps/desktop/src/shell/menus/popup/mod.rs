@@ -128,6 +128,10 @@ impl opencode_ui::popup::PopupHost for App {
         Some(crate::icons::badge(self, p, project, &crate::view::project_or_dir(project, dir)))
     }
 
+    fn app_icon(&self, _p: &Pal, id: &str) -> Option<El> {
+        crate::open_in::native_icon_el(self, id)
+    }
+
     fn status_indicator(&self, p: &Pal, indicator: Indicator) -> El {
         crate::servers::indicator::mark_ui(p, indicator)
     }

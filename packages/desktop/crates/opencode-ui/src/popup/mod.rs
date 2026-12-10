@@ -106,6 +106,13 @@ pub trait PopupHost: Sized {
         None
     }
 
+    /// Renders a 16 pt app mark for `id` when `rune_theme_opencode::app_icons::named` has no
+    /// vector icon for it (for example macOS system or asset-catalog apps such as Finder,
+    /// Terminal, TextMate, Warp, and Xcode). Returns `None` to leave a 16x16 placeholder slot.
+    fn app_icon(&self, _p: &Pal, _id: &str) -> Option<El> {
+        None
+    }
+
     /// Renders the 16 pt server health mark for [`Item::status`]. Defaults to Desktop's standard
     /// dot, lock, loader, or warning mark.
     fn status_indicator(&self, p: &Pal, indicator: Indicator) -> El {

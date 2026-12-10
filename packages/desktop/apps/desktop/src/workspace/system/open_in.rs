@@ -92,6 +92,22 @@ impl OpenInHost for App {
     }
 }
 
+/// Renders the native platform icon for app mark `id` at 16 pt when no vector SVG mark exists in
+/// `rune_theme_opencode::app_icons` (for example macOS Finder, Terminal, TextMate, Warp, Xcode).
+pub(crate) fn native_icon_el(s: &App, id: &str) -> Option<El> {
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        let scale = opencode_ui::scroller::device_scale();
+        let img = s.kernel.slots.get(&OPEN_IN).native_icon(id, scale)?;
+        Some(el().size(16.0, 16.0).pixels_fit(img.pixels(), rune::SurfaceFit::Fit).a11y_hidden())
+    }
+    #[cfg(target_arch = "wasm32")]
+    {
+        let _ = (s, id);
+        None
+    }
+}
+
 /// Current selected Open-in app (`(label, icon, busy)`), or `None` on `wasm32`.
 pub(crate) fn current_info(s: &App) -> Option<(&'static str, &'static str, bool)> {
     #[cfg(not(target_arch = "wasm32"))]
@@ -387,10 +403,11 @@ pub fn button(s: &App, p: &Pal, key: &'static str, rel: &str) -> Option<El> {
         let busy = s.kernel.slots.get(&OPEN_IN).busy();
         let chevron_key = format!("{key}-menu");
         let anchor = chevron_key.clone();
-        let mark = match rune_theme_opencode::app_icons::named(icon_of(s.kernel.slots.get(&OPEN_IN).current()), p.dark) {
+        let icon_id = icon_of(s.kernel.slots.get(&OPEN_IN).current());
+        let mark = match rune_theme_opencode::app_icons::named(icon_id, p.dark) {
             _ if busy => Loader::new().size(14.0).build(&kit(p)),
             Some(glyph) => icon(glyph, 16.0),
-            None => el().size(16.0, 16.0),
+            None => native_icon_el(s, icon_id).unwrap_or_else(|| el().size(16.0, 16.0)),
         };
         let main = el()
             .key(format!("{key}-run"))

@@ -200,7 +200,7 @@ fn build<S: PopupHost + 'static>(
                     Some(Glyph::Weak(g)) => o.lead(icon(*g, 14.0).color(crate::palette::token(p.dark, "icon-weak-base").unwrap_or(p.icon_faint))),
                     Some(Glyph::App(id)) => match rune_theme_opencode::app_icons::named(id, p.dark) {
                         Some(g) => o.lead(icon(g, 16.0)),
-                        None => o.lead(el().size(16.0, 16.0)),
+                        None => o.lead(s.and_then(|host| host.app_icon(p, id)).unwrap_or_else(|| el().size(16.0, 16.0))),
                     },
                     Some(Glyph::Slot(g)) => o.lead(row().size(16.0, 16.0).center().child(icon(*g, 16.0).color(p.icon_muted))),
                     Some(Glyph::Status(ind)) => {

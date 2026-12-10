@@ -11,15 +11,16 @@
 #![cfg_attr(not(target_os = "windows"), forbid(unsafe_code))]
 
 pub mod drag;
+mod icons;
 #[cfg(target_os = "windows")]
 pub mod windows;
 
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, OnceLock};
 
-use rune::{DragItem, Latest, Tx, Waker};
+use rune::{DragItem, Image, Latest, Tx, Waker};
 use serde::Serialize;
 use serde_json::{Value, json};
 
@@ -102,10 +103,24 @@ pub fn file_manager_label() -> &'static str {
     opencode_i18n::I18N.text(FILE_MANAGER.0)
 }
 
+/// Result of background installed-app detection: installed `OpenApp::open_with` keys plus any
+/// resolved platform bundle paths (keyed by `OpenApp::icon`, including [`FINDER`]) for native
+/// icon rasterization.
+#[derive(Clone, Debug, Default)]
+pub struct Detected {
+    pub apps: Vec<&'static str>,
+    pub bundle_paths: HashMap<&'static str, PathBuf>,
+}
+
 /// What launches and detects apps. The real one is the platform's; fixtures swap in [`Fixed`].
 pub trait Launcher: Send + Sync + 'static {
     /// The apps among `apps` (by `OpenApp::open_with`) that are installed.
     fn installed(&self, apps: &[&'static str]) -> Vec<&'static str>;
+    /// Detects installed apps and, where available (macOS), their on-disk `.app` bundle paths
+    /// (including [`FINDER`]) in a single pass for native icon rasterization.
+    fn detect_apps(&self, apps: &[&'static str]) -> Detected {
+        Detected { apps: self.installed(apps), bundle_paths: HashMap::new() }
+    }
     /// Opens `path` in the app found by `app`, or in its default app (a folder in the file manager).
     fn open(&self, path: &str, app: Option<&str>) -> Result<(), String>;
     /// Shows `path` selected in the file manager.
@@ -118,7 +133,7 @@ pub trait Launcher: Send + Sync + 'static {
 pub struct Mac;
 
 #[cfg(not(any(target_os = "windows", target_arch = "wasm32")))]
-fn run(cmd: &mut std::process::Command) -> Result<String, String> {
+pub(crate) fn run(cmd: &mut std::process::Command) -> Result<String, String> {
     let out = cmd.output().map_err(|e| e.to_string())?;
     if out.status.success() {
         Ok(String::from_utf8_lossy(&out.stdout).into_owned())
@@ -130,19 +145,18 @@ fn run(cmd: &mut std::process::Command) -> Result<String, String> {
 #[cfg(not(target_os = "windows"))]
 impl Launcher for Mac {
     fn installed(&self, bundles: &[&'static str]) -> Vec<&'static str> {
+        self.detect_apps(bundles).apps
+    }
+
+    fn detect_apps(&self, bundles: &[&'static str]) -> Detected {
         #[cfg(target_os = "macos")]
         {
-            let list = bundles.iter().map(|b| format!("\"{b}\"")).collect::<Vec<_>>().join(",");
-            let script = format!(
-                "ObjC.import('AppKit');[{list}].filter(function(i){{return !$.NSWorkspace.sharedWorkspace.URLForApplicationWithBundleIdentifier(i).isNil()}}).join('\\n')"
-            );
-            let out = run(std::process::Command::new("/usr/bin/osascript").args(["-l", "JavaScript", "-e", &script])).unwrap_or_default();
-            bundles.iter().copied().filter(|b| out.lines().any(|l| l == *b)).collect()
+            icons::detect_macos(bundles)
         }
         #[cfg(not(target_os = "macos"))]
         {
             let _ = bundles;
-            Vec::new()
+            Detected::default()
         }
     }
 
@@ -237,23 +251,26 @@ enum LaunchState {
 /// Pending background results collected without mutating `OpenIn`.
 struct Arrived {
     detect: bool,
-    found: Option<Vec<&'static str>>,
+    found: Option<Detected>,
     done: Option<Result<(), String>>,
 }
 
 /// Per-window external app detector and launcher state.
 pub struct OpenIn {
     launcher: Arc<dyn Launcher>,
-    found: Latest<Vec<&'static str>>,
+    found: Latest<Detected>,
     done: Latest<Result<(), String>>,
+    waker: Option<Waker>,
     installed: Installed,
+    bundle_paths: HashMap<&'static str, PathBuf>,
+    native_icons: RefCell<icons::NativeIconStore>,
     chosen: Option<String>,
     launch: LaunchState,
     dragged: drag::DragTracker,
 }
 
 /// What the first check in this process found, for every window after it.
-static FOUND: Mutex<Option<Vec<&'static str>>> = Mutex::new(None);
+static FOUND: Mutex<Option<Detected>> = Mutex::new(None);
 
 /// Hard ceiling on distinct entries in [`PINNED_ROOTS`]. Past this limit, uncached roots fail
 /// closed (`None`, matching `#294`) rather than falling open to live alias re-resolution.
@@ -344,9 +361,16 @@ fn installed_app_ids(found: &[&'static str]) -> Vec<&'static str> {
 impl OpenIn {
     pub fn with(launcher: Arc<dyn Launcher>) -> Self {
         Self {
-            launcher, found: Latest::default(), done: Latest::default(),
+            launcher,
+            found: Latest::default(),
+            done: Latest::default(),
+            waker: None,
             installed: Installed::Unknown { wanted: Cell::new(false) },
-            chosen: None, launch: LaunchState::Idle, dragged: drag::DragTracker::default(),
+            bundle_paths: HashMap::new(),
+            native_icons: RefCell::new(icons::NativeIconStore::default()),
+            chosen: None,
+            launch: LaunchState::Idle,
+            dragged: drag::DragTracker::default(),
         }
     }
 
@@ -357,7 +381,26 @@ impl OpenIn {
 
     pub fn set_waker(&mut self, waker: Waker) {
         self.found.set_waker(waker.clone());
-        self.done.set_waker(waker);
+        self.done.set_waker(waker.clone());
+        self.waker = Some(waker.clone());
+        self.native_icons.get_mut().set_waker(waker);
+    }
+
+    /// Native OS icon handle for app mark `icon_id` (e.g. macOS Finder, Terminal, TextMate,
+    /// Warp, Xcode), rasterized off-thread via `rune::ImageCache::app_icon_scaled`.
+    pub fn native_icon(&self, icon_id: &str, scale: f32) -> Option<Image> {
+        if let Installed::Unknown { wanted } = &self.installed
+            && !wanted.replace(true)
+            && let Some(w) = &self.waker
+        {
+            w();
+        }
+        let path = self
+            .bundle_paths
+            .get(icon_id)
+            .map(PathBuf::as_path)
+            .or_else(|| icons::default_bundle_path(icon_id))?;
+        self.native_icons.borrow_mut().get_or_load(path, scale, &self.waker)
     }
 
     /// Looks for installed apps in the background, once per process (a later window takes the first
@@ -365,13 +408,14 @@ impl OpenIn {
     pub fn detect(&mut self) {
         let cached = FOUND.lock().unwrap_or_else(|e| e.into_inner()).clone();
         if let Some(found) = cached {
-            self.installed = Installed::Known(installed_app_ids(&found));
+            self.installed = Installed::Known(installed_app_ids(&found.apps));
+            self.bundle_paths = found.bundle_paths;
             return;
         }
         let launcher = self.launcher.clone();
         self.found.request((), move |()| {
             let apps: Vec<&'static str> = APPS.iter().map(|a| a.open_with).collect();
-            launcher.installed(&apps)
+            launcher.detect_apps(&apps)
         });
     }
 
@@ -393,7 +437,8 @@ impl OpenIn {
         }
         if let Some(found) = arrived.found {
             *FOUND.lock().unwrap_or_else(|e| e.into_inner()) = Some(found.clone());
-            self.installed = Installed::Known(installed_app_ids(&found));
+            self.installed = Installed::Known(installed_app_ids(&found.apps));
+            self.bundle_paths = found.bundle_paths;
             changed = true;
         }
         let mut err = None;
