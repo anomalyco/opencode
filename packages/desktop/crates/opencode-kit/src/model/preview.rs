@@ -190,7 +190,8 @@ pub fn encode_prefix_within(messages: &[Message], min_count: usize, grow_limit: 
 pub fn decode(bytes: &[u8]) -> Option<Vec<Message>> { read(bytes, Extras::Restore) }
 
 /// Reads message bodies for an offline index. Unlike restoring a timeline, this never
-/// populates global attachment, path or comment stores for sessions nobody opened.
+/// populates global attachment, path or comment stores for sessions nobody opened and skips
+/// compressing settled tool/reasoning fields that the caller immediately discards.
 pub fn decode_for_search(bytes: &[u8]) -> Option<Vec<Message>> { read(bytes, Extras::Skip) }
 
 fn supported(version: u8) -> bool { (MIN_VERSION..=VERSION).contains(&version) }
@@ -313,8 +314,8 @@ fn read_message(r: &mut R<'_>, version: u8, extras: Extras) -> Option<Message> {
             match extras { Extras::Restore => read_user_extras(r, &id)?, Extras::Skip => skip_extras(r)? }
             Message::User { id, text }
         }
-        1 => Message::Assistant(read_assistant_core(r, Some(version))?),
-        2 => Message::Note { id: r.s()?, text: r.s()?, failed: r.b()?, step: Box::new(read_assistant_core(r, Some(version))?) },
+        1 => Message::Assistant(read_assistant_core(r, Some(version), matches!(extras, Extras::Restore))?),
+        2 => Message::Note { id: r.s()?, text: r.s()?, failed: r.b()?, step: Box::new(read_assistant_core(r, Some(version), matches!(extras, Extras::Restore))?) },
         3 => Message::Compaction(read_compaction(r, false)?),
         4 => Message::Notice(read_notice_core(r, false)?),
         _ => return None,

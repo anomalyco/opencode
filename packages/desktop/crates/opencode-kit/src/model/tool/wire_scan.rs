@@ -1,4 +1,4 @@
-//! Single-pass streaming raw-JSON metadata scanner, `"output"` byte-range splicer, and targeted
+//! Single-pass streaming raw-JSON metadata scanner, dead-member byte-range splicer, and targeted
 //! single-file `patch` reader for [`super::ToolPayload`].
 
 use std::borrow::Cow;
@@ -6,23 +6,47 @@ use std::borrow::Cow;
 use serde::de::{self, DeserializeSeed, Deserializer as _, IgnoredAny, MapAccess, SeqAccess, Visitor};
 use serde_json::{Value, value::RawValue};
 
-use super::calls_scan::ToolCallsScan;
+use super::calls_scan::{ToolCallsScan, ToolCallsScanSeed};
 use super::summary::{
     FileChangeStatus, InputScanResult, JobIdField, MetaSummaryBuilder, ToolDiagnosticSummary,
     ToolFileSummary, is_chainable_patch, summarize_file_entry,
 };
 use super::{ColdStr, PayloadTail, SHELL_MESSAGE, TOOL_ERROR, TOOL_OUTPUT, TOOL_RAN, ToolPayloadInner};
-use crate::model::parse::lenient::{Atom, KeyStr, drain_seq, hash64, lenient_arms, seq_visitor};
+use crate::model::parse::lenient::{Atom, KeyStr, drain_map, drain_seq, hash64, lenient_arms, seq_visitor};
 
-struct FileItemSeed {
-    raw_index: usize,
+/// Built-in file-mutation and script tools whose wire `metadata` may carry unread `"filediff"`,
+/// top-level `"diff"`, and `files[*].{"before", "after"}` blobs. Custom / MCP tools are excluded so
+/// their metadata remains lossless.
+fn splices_file_diff_meta(tool_name: &str) -> bool {
+    matches!(
+        tool_name,
+        "edit" | "multiedit" | "write" | "patch" | "apply_patch" | "notebook_edit" | "execute"
+    )
 }
 
-impl<'de> DeserializeSeed<'de> for FileItemSeed {
+/// Built-in Code Mode execution tools whose wire `metadata.toolCalls[*]` may carry unread
+/// `"output"` and non-flattened `"metadata"` blobs. Custom / MCP tools are excluded.
+fn splices_tool_calls_meta(tool_name: &str) -> bool {
+    matches!(tool_name, "execute" | "codemode")
+}
+
+struct FileItemSeed<'a> {
+    raw_index: usize,
+    raw_src: &'a str,
+    splice_before_after: bool,
+    spliced_members: &'a mut Vec<(usize, usize)>,
+}
+
+impl<'de> DeserializeSeed<'de> for FileItemSeed<'_> {
     type Value = Option<ToolFileSummary>;
     fn deserialize<D: de::Deserializer<'de>>(self, d: D) -> Result<Self::Value, D::Error> {
-        struct V(usize);
-        impl<'de> Visitor<'de> for V {
+        struct V<'a> {
+            raw_index: usize,
+            raw_src: &'a str,
+            splice_before_after: bool,
+            spliced_members: &'a mut Vec<(usize, usize)>,
+        }
+        impl<'de> Visitor<'de> for V<'_> {
             lenient_arms!(Option<ToolFileSummary>, None);
             fn visit_seq<A: SeqAccess<'de>>(self, seq: A) -> Result<Self::Value, A::Error> {
                 drain_seq(seq)?;
@@ -49,28 +73,73 @@ impl<'de> DeserializeSeed<'de> for FileItemSeed {
                                 None => (false, false),
                             });
                         }
+                        "before" | "after" if self.splice_before_after => {
+                            let rv = map.next_value::<&'de RawValue>()?;
+                            if let Some(m) = find_member_range(self.raw_src, rv.get()) {
+                                self.spliced_members.push(m);
+                            }
+                        }
                         _ => { map.next_value::<IgnoredAny>()?; }
                     }
                 }
-                Ok(summarize_file_entry(self.0, file, additions, deletions, status, patch_info))
+                Ok(summarize_file_entry(self.raw_index, file, additions, deletions, status, patch_info))
             }
         }
-        d.deserialize_any(V(self.raw_index))
+        d.deserialize_any(V {
+            raw_index: self.raw_index,
+            raw_src: self.raw_src,
+            splice_before_after: self.splice_before_after,
+            spliced_members: self.spliced_members,
+        })
     }
 }
 
 struct FilesScan(Option<usize>, Box<[ToolFileSummary]>);
-seq_visitor!('de, FilesScan, FilesScan(None, Box::new([])), |seq| {
-    let mut summaries = Vec::new();
-    let mut idx = 0usize;
-    while let Some(sum) = seq.next_element_seed(FileItemSeed { raw_index: idx })? {
-        if let Some(s) = sum {
-            summaries.push(s);
+
+struct FilesScanSeed<'a> {
+    raw_src: &'a str,
+    splice_before_after: bool,
+    spliced_members: &'a mut Vec<(usize, usize)>,
+}
+
+impl<'de> DeserializeSeed<'de> for FilesScanSeed<'_> {
+    type Value = FilesScan;
+    fn deserialize<D: de::Deserializer<'de>>(self, d: D) -> Result<Self::Value, D::Error> {
+        struct V<'a> {
+            raw_src: &'a str,
+            splice_before_after: bool,
+            spliced_members: &'a mut Vec<(usize, usize)>,
         }
-        idx += 1;
+        impl<'de> Visitor<'de> for V<'_> {
+            lenient_arms!(FilesScan, FilesScan(None, Box::new([])));
+            fn visit_map<A: MapAccess<'de>>(self, map: A) -> Result<Self::Value, A::Error> {
+                drain_map(map)?;
+                Ok(FilesScan(None, Box::new([])))
+            }
+            fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<Self::Value, A::Error> {
+                let mut summaries = Vec::new();
+                let mut idx = 0usize;
+                while let Some(sum) = seq.next_element_seed(FileItemSeed {
+                    raw_index: idx,
+                    raw_src: self.raw_src,
+                    splice_before_after: self.splice_before_after,
+                    spliced_members: self.spliced_members,
+                })? {
+                    if let Some(s) = sum {
+                        summaries.push(s);
+                    }
+                    idx += 1;
+                }
+                Ok(FilesScan(Some(idx), summaries.into_boxed_slice()))
+            }
+        }
+        d.deserialize_any(V {
+            raw_src: self.raw_src,
+            splice_before_after: self.splice_before_after,
+            spliced_members: self.spliced_members,
+        })
     }
-    Ok(FilesScan(Some(idx), summaries.into_boxed_slice()))
-});
+}
 
 struct LoadedScan(Option<usize>, Box<[Box<str>]>);
 seq_visitor!('de, LoadedScan, LoadedScan(None, Box::new([])), |seq| {
@@ -106,9 +175,9 @@ fn parse_diagnostics(raw: &str) -> Box<[ToolDiagnosticSummary]> {
     out.into_boxed_slice()
 }
 
-fn find_member_range(src: &str, val_raw: &str) -> Option<(usize, usize)> {
-    let base = src.as_ptr() as usize;
-    let sub = val_raw.as_ptr() as usize;
+pub(super) fn find_member_range(src: &str, val_raw: &str) -> Option<(usize, usize)> {
+    let base = src.as_ptr().addr();
+    let sub = val_raw.as_ptr().addr();
     let val_start = sub.checked_sub(base)?;
     let val_end = val_start.checked_add(val_raw.len())?;
     if src.get(val_start..val_end) != Some(val_raw) {
@@ -150,27 +219,103 @@ fn single_cut_range(src: &str, m_start: usize, m_end: usize) -> (usize, usize) {
     if before > 0 && b[before - 1] == b',' { ((before - 1), m_end) } else { (m_start, m_end) }
 }
 
-fn splice_out_members(src: &str, members: &[(usize, usize)]) -> String {
-    if let &[(m_start, m_end)] = members {
+fn is_comma_gap(gap: &[u8]) -> bool {
+    let mut seen_comma = false;
+    for &b in gap {
+        if b == b',' {
+            if seen_comma {
+                return false;
+            }
+            seen_comma = true;
+        } else if !b.is_ascii_whitespace() {
+            return false;
+        }
+    }
+    seen_comma
+}
+
+fn normalize_empty_obj(out: String) -> String {
+    let trimmed = out.trim();
+    let bytes = trimmed.as_bytes();
+    if bytes.len() >= 2
+        && bytes[0] == b'{'
+        && bytes[bytes.len() - 1] == b'}'
+        && bytes[1..bytes.len() - 1].iter().all(u8::is_ascii_whitespace)
+    {
+        "{}".to_owned()
+    } else {
+        out
+    }
+}
+
+/// Removes all recorded JSON object members from `src` in a single O(N) forward copy.
+///
+/// Adjacent spliced siblings within the same JSON object (separated only by ASCII whitespace and
+/// one comma) are coalesced into a single run before computing comma cuts, guaranteeing valid JSON
+/// across leading, middle, trailing, consecutive, nested, and all-members-spliced cases.
+fn splice_out_members(src: &str, members: &mut [(usize, usize)]) -> String {
+    let b = src.as_bytes();
+    if let &mut [(m_start, m_end)] = members {
+        if m_start >= m_end || m_end > b.len() {
+            return src.to_owned();
+        }
         let (cut_start, cut_end) = single_cut_range(src, m_start, m_end);
         let mut out = String::with_capacity(src.len().saturating_sub(cut_end - cut_start));
         out.push_str(&src[..cut_start]);
         out.push_str(&src[cut_end..]);
-        return out;
+        return normalize_empty_obj(out);
     }
-    let mut buf = src.to_owned();
-    for &(m_start, m_end) in members.iter().rev() {
-        let (cut_start, cut_end) = single_cut_range(&buf, m_start, m_end);
-        buf.replace_range(cut_start..cut_end, "");
+    members.sort_unstable_by(|a, b| a.0.cmp(&b.0).then_with(|| b.1.cmp(&a.1)));
+    let mut cuts: Vec<(usize, usize)> = Vec::with_capacity(members.len());
+    let mut run: Option<(usize, usize)> = None;
+    let mut cut_total = 0usize;
+    for &(m_start, m_end) in &*members {
+        if m_start >= m_end || m_end > b.len() {
+            continue;
+        }
+        match run {
+            Some((r_start, r_end)) => {
+                if m_end <= r_end {
+                    continue;
+                }
+                if m_start < r_end || is_comma_gap(&b[r_end..m_start]) {
+                    run = Some((r_start, m_end));
+                } else {
+                    let (cs, ce) = single_cut_range(src, r_start, r_end);
+                    cut_total = cut_total.saturating_add(ce - cs);
+                    cuts.push((cs, ce));
+                    run = Some((m_start, m_end));
+                }
+            }
+            None => run = Some((m_start, m_end)),
+        }
     }
-    buf
+    if let Some((r_start, r_end)) = run {
+        let (cs, ce) = single_cut_range(src, r_start, r_end);
+        cut_total = cut_total.saturating_add(ce - cs);
+        cuts.push((cs, ce));
+    }
+    let mut out = String::with_capacity(src.len().saturating_sub(cut_total));
+    let mut cursor = 0usize;
+    for (cut_start, cut_end) in cuts {
+        if cut_start > cursor {
+            out.push_str(&src[cursor..cut_start]);
+        }
+        cursor = cursor.max(cut_end);
+    }
+    out.push_str(&src[cursor..]);
+    normalize_empty_obj(out)
 }
 
 /// Scans `metadata_raw` JSON without building a `Value` tree, combining it with a pre-scanned
 /// [`InputScanResult`] and splicing string `"output"` / `"opencode-kit.output"` (or any `"output"`
-/// superseded by `content_output`) out of the retained raw slice so tool output text is stored once.
+/// superseded by `content_output`) plus unread built-in wire bloat (`"filediff"`, top-level `"diff"`,
+/// `files[*].{"before","after"}` on file-mutation/script tools, and `toolCalls[*].{"output","metadata"}`
+/// on Code Mode tools when not needed for flattened synthetic parts) out of the retained raw slice
+/// in one O(N) forward copy. Custom / MCP tool metadata is preserved losslessly.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn scan_metadata_with_input(
+    tool_name: &str,
     input_raw: ColdStr,
     input: InputScanResult,
     metadata_raw: &str,
@@ -182,19 +327,23 @@ pub(crate) fn scan_metadata_with_input(
     compress: bool,
 ) -> ToolPayloadInner {
     let wire_has_content = wire_content_out.is_some();
+    let splice_file_diffs = splices_file_diff_meta(tool_name);
+    let splice_tool_calls = splices_tool_calls_meta(tool_name);
     let mut meta = MetaSummaryBuilder::with_wire(wire_error.clone(), wire_ran);
     let mut scanned_content_out: Option<Box<str>> = None;
     let mut scanned_meta_out: Option<Box<str>> = None;
-    let mut output_members: Vec<(usize, usize)> = Vec::new();
+    let mut spliced_members: Vec<(usize, usize)> = Vec::new();
 
     struct MetaVisitor<'a> {
         raw_src: &'a str,
         wire_has_content: bool,
         keep_meta_out: bool,
+        splice_file_diffs: bool,
+        splice_tool_calls: bool,
         meta: &'a mut MetaSummaryBuilder,
         scanned_content_out: &'a mut Option<Box<str>>,
         scanned_meta_out: &'a mut Option<Box<str>>,
-        output_members: &'a mut Vec<(usize, usize)>,
+        spliced_members: &'a mut Vec<(usize, usize)>,
     }
 
     impl<'de> Visitor<'de> for MetaVisitor<'_> {
@@ -221,13 +370,13 @@ pub(crate) fn scan_metadata_with_input(
                         let rv = map.next_value::<&'de RawValue>()?;
                         if self.wire_has_content {
                             if let Some(m) = find_member_range(self.raw_src, rv.get()) {
-                                self.output_members.push(m);
+                                self.spliced_members.push(m);
                             }
                         } else {
                             let a: Atom<'_> = serde_json::from_str(rv.get()).map_err(de::Error::custom)?;
                             if let Some(s) = a.into_boxed_str() {
                                 if let Some(m) = find_member_range(self.raw_src, rv.get()) {
-                                    self.output_members.push(m);
+                                    self.spliced_members.push(m);
                                 }
                                 *self.scanned_content_out = Some(s);
                             }
@@ -237,25 +386,39 @@ pub(crate) fn scan_metadata_with_input(
                         let rv = map.next_value::<&'de RawValue>()?;
                         if !self.keep_meta_out && (self.wire_has_content || self.scanned_content_out.is_some()) {
                             if let Some(m) = find_member_range(self.raw_src, rv.get()) {
-                                self.output_members.push(m);
+                                self.spliced_members.push(m);
                             }
                         } else {
                             let a: Atom<'_> = serde_json::from_str(rv.get()).map_err(de::Error::custom)?;
                             if let Some(s) = a.into_boxed_str() {
                                 if let Some(m) = find_member_range(self.raw_src, rv.get()) {
-                                    self.output_members.push(m);
+                                    self.spliced_members.push(m);
                                 }
                                 *self.scanned_meta_out = Some(s);
                             }
                         }
                     }
+                    "filediff" | "diff" if self.splice_file_diffs => {
+                        let rv = map.next_value::<&'de RawValue>()?;
+                        if let Some(m) = find_member_range(self.raw_src, rv.get()) {
+                            self.spliced_members.push(m);
+                        }
+                    }
                     "files" => {
-                        let FilesScan(flen, fitems) = map.next_value()?;
+                        let FilesScan(flen, fitems) = map.next_value_seed(FilesScanSeed {
+                            raw_src: self.raw_src,
+                            splice_before_after: self.splice_file_diffs,
+                            spliced_members: self.spliced_members,
+                        })?;
                         self.meta.f.files_len = flen;
                         self.meta.f.files = fitems;
                     }
                     "toolCalls" => {
-                        let ToolCallsScan(exec) = map.next_value()?;
+                        let ToolCallsScan(exec) = map.next_value_seed(ToolCallsScanSeed {
+                            raw_src: self.raw_src,
+                            splice_dead: self.splice_tool_calls,
+                            spliced_members: self.spliced_members,
+                        })?;
                         self.meta.f.execute = exec.map(Box::new);
                     }
                     "loaded" => {
@@ -314,16 +477,18 @@ pub(crate) fn scan_metadata_with_input(
             raw_src: metadata_raw,
             wire_has_content,
             keep_meta_out,
+            splice_file_diffs,
+            splice_tool_calls,
             meta: &mut meta,
             scanned_content_out: &mut scanned_content_out,
             scanned_meta_out: &mut scanned_meta_out,
-            output_members: &mut output_members,
+            spliced_members: &mut spliced_members,
         })
         .and_then(|()| de.end());
 
     let (content_out, mut meta_out) = if parsed.is_err() {
         meta = MetaSummaryBuilder::with_wire(wire_error.clone(), wire_ran);
-        output_members.clear();
+        spliced_members.clear();
         (wire_content_out, preset_meta_out)
     } else {
         (wire_content_out.or(scanned_content_out), scanned_meta_out.or(preset_meta_out))
@@ -333,12 +498,11 @@ pub(crate) fn scan_metadata_with_input(
         meta_out = None;
     }
 
-    let cleaned_meta: Cow<'_, str> =
-        if !output_members.is_empty() && (content_out.is_some() || meta_out.is_some()) {
-            Cow::Owned(splice_out_members(metadata_raw, &output_members))
-        } else {
-            Cow::Borrowed(metadata_raw)
-        };
+    let cleaned_meta: Cow<'_, str> = if !spliced_members.is_empty() {
+        Cow::Owned(splice_out_members(metadata_raw, &mut spliced_members))
+    } else {
+        Cow::Borrowed(metadata_raw)
+    };
 
     let metadata_hash = hash64((
         &*cleaned_meta,
@@ -376,7 +540,8 @@ pub(crate) fn scan_metadata_with_input(
 }
 
 /// Extracts ONLY `metadata.files[target_index].patch` via `RawValue` + `IgnoredAny`, skipping
-/// sibling patches and `filediff` before/after file texts without building a `Value` tree.
+/// sibling patches (and any unspliced `files[*]` / `filediff` fields on non-built-in payloads)
+/// without building a `Value` tree.
 pub(crate) fn extract_file_patch(metadata_raw: &str, target_index: usize) -> Option<String> {
     #[derive(serde::Deserialize)]
     struct Meta<'a> {

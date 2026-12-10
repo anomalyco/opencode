@@ -624,6 +624,9 @@ fn sweep_all(s: &mut App, mode: SweepMode, input_waiting: bool) {
         s.kernel.slots.get(&crate::app::MATH).rest();
     }
     run_tail_hooks(s, mode, &acc.kept_ids, input_waiting);
+    if matches!(mode, SweepMode::FullRest | SweepMode::Maintenance) {
+        opencode_kit::model::release_tls_zstd_contexts();
+    }
 }
 
 fn sweep_current_server(

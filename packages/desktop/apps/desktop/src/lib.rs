@@ -33,13 +33,6 @@ fn commit_pages_on_demand() {
             mi_option_set(40, 1);
         }
     }
-    // Drain long-lived worker thread heaps before they park idle so temporary JSON/HTTP/SQLite/
-    // SSE/diff buffers return to mimalloc arenas and the OS without adding unsafe FFI to library
-    // crates. `rune::task::on_idle` covers every shared task-pool worker (including retiring burst
-    // workers), `rune::task::serve` / `queue` thread (`opencode-fetch`, `opencode-write`,
-    // `bg-drop`, `project-icons`, `desktop-rune-mcp-router`, `files-trace`), and app-owned
-    // worker loops that invoke `rune::task::idle()`.
-    rune::task::on_idle(collect_thread_heap);
     opencode_plugin_runtime::tasks::configure_on_idle(collect_thread_heap);
 }
 
@@ -48,6 +41,15 @@ fn commit_pages_on_demand() {
 /// both of which commit and scavenge OS pages automatically across threads.
 #[cfg(any(target_os = "windows", target_os = "macos"))]
 fn commit_pages_on_demand() {}
+
+/// Per-thread idle cleanup registered with `rune::task::on_idle` on all native targets: drops
+/// idle thread-local libzstd contexts (`~670 KiB+` C `malloc` per thread) across `opencode-fetch`,
+/// shared task-pool workers, and `rune::task::idle()` loops, then collects mimalloc heaps on Linux.
+#[cfg(not(target_arch = "wasm32"))]
+fn on_worker_idle() {
+    opencode_kit::model::release_tls_zstd_contexts();
+    collect_thread_heap();
+}
 
 /// Collects the calling thread's mimalloc heap (`mi_collect(true)`, including full-page
 /// cross-thread frees and retired pages) and purges free arena slices back to the OS on Linux.
@@ -413,6 +415,10 @@ pub fn run_native() {
     // Configure mimalloc on Linux before any `run_native` helper allocates on the main thread so
     // initial small pages commit in 16 KiB steps on demand (no-op on Windows/macOS system heaps).
     commit_pages_on_demand();
+    // Release idle TLS libzstd contexts on all native platforms (and collect Linux mimalloc heaps)
+    // before shared task-pool workers (`opencode-fetch`, `opencode-write`, `bg-drop`, retiring
+    // burst workers) and `rune::task::idle()` loops park idle.
+    rune::task::on_idle(on_worker_idle);
     // Before anything is started: what this process starts doesn't inherit the installer's layer.
     #[cfg(windows)]
     launch::compat_layer::shed();

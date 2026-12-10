@@ -37,6 +37,29 @@ thread_local! {
         const { std::cell::RefCell::new(None) };
 }
 
+/// Drops this thread's cached libzstd compression and decompression contexts (`~670 KiB+` C
+/// `malloc` per thread) so idle UI and background worker threads release them back to the OS;
+/// subsequent `ColdStr` operations recreate them lazily on demand.
+pub fn release_tls_zstd_contexts() {
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        ZSTD_COMPRESSOR
+            .try_with(|cell| {
+                if let Ok(mut slot) = cell.try_borrow_mut() {
+                    *slot = None;
+                }
+            })
+            .ok();
+        ZSTD_DECOMPRESSOR
+            .try_with(|cell| {
+                if let Ok(mut slot) = cell.try_borrow_mut() {
+                    *slot = None;
+                }
+            })
+            .ok();
+    }
+}
+
 #[cfg(not(target_arch = "wasm32"))]
 fn compress_raw(bytes: &[u8]) -> Option<Vec<u8>> {
     ZSTD_COMPRESSOR

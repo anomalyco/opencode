@@ -23,6 +23,7 @@ pub use codemode::{
     normalize_codemode_tool_name, split_tool_namespace,
 };
 pub(crate) use cold_str::ColdStr;
+pub use cold_str::release_tls_zstd_contexts;
 pub use summary::{
     CustomInputSummary, FileChangeStatus, InputScanResult, JobIdField, ToolDiagnosticSummary,
     ToolFileSummary, ToolSummary, is_chainable_patch, one_line_prefix,
@@ -334,6 +335,7 @@ impl ToolPayload {
             ColdStr::from_raw_json_plain(input_raw)
         };
         let inner = wire_scan::scan_metadata_with_input(
+            name,
             input_cold,
             in_scan,
             metadata_raw,
@@ -373,6 +375,7 @@ impl ToolPayload {
             .or_else(|| (call.status == CollapsedCallStatus::Interrupted).then(|| "Tool execution interrupted".to_owned()))
             .map(String::into_boxed_str);
         let inner = wire_scan::scan_metadata_with_input(
+            &call.tool,
             ColdStr::from_arc(Arc::clone(&call.norm_input)),
             call.input_summary.clone(),
             &meta_raw,
@@ -436,7 +439,14 @@ impl ToolPayload {
         slot.map_or(0, ColdStr::raw_len)
     }
 
-    /// Raw stored metadata JSON slice (`"output"` spliced out), decompressing on demand if cold.
+    /// Raw stored metadata JSON slice, decompressing on demand if cold.
+    ///
+    /// `"output"` / `"opencode-kit.output"` are always spliced out into `PayloadTail`. For built-in
+    /// file-mutation/script tools (`edit`, `multiedit`, `write`, `patch`, `apply_patch`,
+    /// `notebook_edit`, `execute`) unread `"filediff"`, top-level `"diff"`, and
+    /// `files[*].{"before", "after"}` are also spliced out; for Code Mode tools (`execute`,
+    /// `codemode`) unread `toolCalls[*]."output"` and non-flattened `toolCalls[*]."metadata"` are
+    /// spliced out. Custom / MCP tool metadata is retained losslessly.
     #[inline]
     pub fn raw_metadata(&self) -> Cow<'_, str> {
         self.0.metadata.as_cow()
@@ -561,6 +571,9 @@ impl ToolPayload {
     }
 
     /// Materializes `metadata` as a `serde_json::Value` on demand without pinning it in a cache.
+    /// Re-attaches `"output"` and `opencode-kit.*` virtual keys; built-in tools' unread wire blobs
+    /// documented on [`Self::raw_metadata`] remain omitted, while custom / MCP tool metadata is
+    /// returned losslessly.
     pub fn metadata(&self) -> Value {
         self.0.materialize_metadata()
     }
@@ -584,6 +597,7 @@ impl ToolPayload {
     #[allow(clippy::too_many_arguments)]
     fn rebuild_metadata(
         &mut self,
+        name: &str,
         meta_raw: &str,
         content_out: Option<Box<str>>,
         meta_out: Option<Box<str>>,
@@ -600,6 +614,7 @@ impl ToolPayload {
             input.ensure_plain();
         }
         let inner = wire_scan::scan_metadata_with_input(
+            name,
             input,
             self.0.summary.input.clone(),
             meta_raw,
@@ -617,7 +632,7 @@ impl ToolPayload {
     pub fn update_metadata(&mut self, f: impl FnOnce(&mut Value)) {
         let mut meta = self.metadata();
         f(&mut meta);
-        self.rebuild_metadata(&json_or_null(&meta), None, None, None, None, true, false);
+        self.rebuild_metadata("", &json_or_null(&meta), None, None, None, None, true, false);
     }
 
     pub(super) fn set_called(&mut self, name: &str, new_input: &Value, now: i64) {
@@ -650,7 +665,7 @@ impl ToolPayload {
     /// existing `input` slice, `InputScanResult`, and `opencode-kit.*` virtual fields while
     /// preserving any streamed `"output"` even if `content_output` was already set.
     /// Never compresses while running so streaming deltas pay zero compression overhead.
-    pub(super) fn replace_metadata(&mut self, new_meta: &Value) {
+    pub(super) fn replace_metadata(&mut self, name: &str, new_meta: &Value) {
         let content_out = self
             .0
             .tail
@@ -658,11 +673,12 @@ impl ToolPayload {
             .map(|c| c.as_cow().into_owned().into_boxed_str());
         let err = self.0.summary.error().map(Box::from);
         let ran = self.0.summary.ran();
-        self.rebuild_metadata(&json_or_null(new_meta), content_out, None, err, ran, true, false);
+        self.rebuild_metadata(name, &json_or_null(new_meta), content_out, None, err, ran, true, false);
     }
 
     pub(super) fn finish_call(
         &mut self,
+        name: &str,
         new_meta: Option<&Value>,
         err: Option<&Value>,
         content: &Value,
@@ -679,7 +695,7 @@ impl ToolPayload {
         });
         let ran = self.0.summary.ran();
         match new_meta {
-            Some(nm) => self.rebuild_metadata(&json_or_null(nm), content_out, None, err_box, ran, false, true),
+            Some(nm) => self.rebuild_metadata(name, &json_or_null(nm), content_out, None, err_box, ran, false, true),
             None => {
                 let prev_meta = self.0.metadata.clone();
                 let prev_meta_cow = prev_meta.as_cow();
@@ -688,7 +704,7 @@ impl ToolPayload {
                     .tail
                     .meta_output()
                     .map(|c| c.as_cow().into_owned().into_boxed_str());
-                self.rebuild_metadata(&prev_meta_cow, content_out, prev_meta_out, err_box, ran, false, true);
+                self.rebuild_metadata(name, &prev_meta_cow, content_out, prev_meta_out, err_box, ran, false, true);
             }
         }
     }

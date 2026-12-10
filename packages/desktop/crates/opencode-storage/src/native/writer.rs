@@ -296,6 +296,7 @@ impl Writer {
                             Ok(Step::Empty) => {
                                 self.search = super::search::State::Ready(super::search::Work::Drained);
                                 self.conn.execute_batch("PRAGMA shrink_memory").ok();
+                                opencode_kit::model::release_tls_zstd_contexts();
                             }
                             Err(e) => self.search = super::search::State::Unavailable(e.to_string()),
                         }
@@ -311,6 +312,7 @@ impl Writer {
                             self.touched.retain(|_, t| now_ms.saturating_sub(*t) < BLOB_GRACE_MS / 2);
                             self.touched.shrink_to_fit();
                             rows::shrink_memory(&self.conn, &self.sqlite_bytes);
+                            opencode_kit::model::release_tls_zstd_contexts();
                             rune_core::task::idle();
                             None
                         }
@@ -522,6 +524,7 @@ impl Writer {
             Cmd::ShrinkMemory => {
                 self.search_cache.clear_entries();
                 rows::shrink_memory(&self.conn, &self.sqlite_bytes);
+                opencode_kit::model::release_tls_zstd_contexts();
             }
             Cmd::State { name, key, value, seq } => self.state_event(WriteBehindEvent::Set { key: (name, key), value: (value, seq) }),
             Cmd::ClearState { name } => {

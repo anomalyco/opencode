@@ -13,7 +13,7 @@ use super::summary::{
     truncate_line,
 };
 use crate::model::parse::lenient::{
-    Atom, KeyStr, drain_seq, hash64, lenient_arms, map_visitor, seq_visitor,
+    Atom, KeyStr, drain_map, drain_seq, hash64, lenient_arms, map_visitor,
 };
 
 const GENERIC_LABELS: [&str; 6] = ["description", "query", "url", "path", "pattern", "name"];
@@ -294,18 +294,74 @@ map_visitor!('de, InnerQuickInput, InnerQuickInput::default(), |map| {
 
 pub(crate) struct ToolCallsScan(pub(crate) Option<ExecuteSummary>);
 
-seq_visitor!('de, ToolCallsScan, ToolCallsScan(None), |seq| {
-    let mut builder = ExecuteSummaryBuilder::new();
-    while seq.next_element_seed(CallItemSeed(&mut builder))?.is_some() {}
-    Ok(ToolCallsScan(Some(builder.finish())))
-});
+pub(crate) struct ToolCallsScanSeed<'a> {
+    pub(crate) raw_src: &'a str,
+    pub(crate) splice_dead: bool,
+    pub(crate) spliced_members: &'a mut Vec<(usize, usize)>,
+}
 
-struct CallItemSeed<'a>(&'a mut ExecuteSummaryBuilder);
+impl<'de> de::DeserializeSeed<'de> for ToolCallsScanSeed<'_> {
+    type Value = ToolCallsScan;
+    fn deserialize<D: Deserializer<'de>>(self, d: D) -> Result<Self::Value, D::Error> {
+        struct V<'a> {
+            raw_src: &'a str,
+            splice_dead: bool,
+            spliced_members: &'a mut Vec<(usize, usize)>,
+        }
+        impl<'de> Visitor<'de> for V<'_> {
+            lenient_arms!(ToolCallsScan, ToolCallsScan(None));
+            fn visit_map<A: MapAccess<'de>>(self, map: A) -> Result<Self::Value, A::Error> {
+                drain_map(map)?;
+                Ok(ToolCallsScan(None))
+            }
+            fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<Self::Value, A::Error> {
+                let mut builder = ExecuteSummaryBuilder::new();
+                // Ranges of kept `toolCalls[*].metadata` entries for `<= FLATTEN_THRESHOLD`
+                // scripts; committed to `spliced_members` only once flattening is disabled so
+                // cold-chunk / preview round-trips still reconstruct `CollapsedCallSummary.metadata`.
+                let mut deferred_meta_ranges: Vec<(usize, usize)> = Vec::new();
+                while seq
+                    .next_element_seed(CallItemSeed {
+                        builder: &mut builder,
+                        raw_src: self.raw_src,
+                        splice_dead: self.splice_dead,
+                        spliced_members: self.spliced_members,
+                        deferred_meta_ranges: &mut deferred_meta_ranges,
+                    })?
+                    .is_some()
+                {}
+                if self.splice_dead && builder.collapsed.is_none() {
+                    self.spliced_members.extend(deferred_meta_ranges);
+                }
+                Ok(ToolCallsScan(Some(builder.finish())))
+            }
+        }
+        d.deserialize_any(V {
+            raw_src: self.raw_src,
+            splice_dead: self.splice_dead,
+            spliced_members: self.spliced_members,
+        })
+    }
+}
+
+struct CallItemSeed<'a> {
+    builder: &'a mut ExecuteSummaryBuilder,
+    raw_src: &'a str,
+    splice_dead: bool,
+    spliced_members: &'a mut Vec<(usize, usize)>,
+    deferred_meta_ranges: &'a mut Vec<(usize, usize)>,
+}
 
 impl<'de> de::DeserializeSeed<'de> for CallItemSeed<'_> {
     type Value = ();
     fn deserialize<D: Deserializer<'de>>(self, d: D) -> Result<(), D::Error> {
-        struct ItemVisitor<'a>(&'a mut ExecuteSummaryBuilder);
+        struct ItemVisitor<'a> {
+            builder: &'a mut ExecuteSummaryBuilder,
+            raw_src: &'a str,
+            splice_dead: bool,
+            spliced_members: &'a mut Vec<(usize, usize)>,
+            deferred_meta_ranges: &'a mut Vec<(usize, usize)>,
+        }
         impl<'de> Visitor<'de> for ItemVisitor<'_> {
             lenient_arms!(bool, false);
             fn visit_seq<A: SeqAccess<'de>>(self, seq: A) -> Result<bool, A::Error> {
@@ -313,11 +369,12 @@ impl<'de> de::DeserializeSeed<'de> for CallItemSeed<'_> {
                 Ok(false)
             }
             fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<bool, A::Error> {
-                let keep_raw = self.0.collapsed.is_some();
+                let keep_raw = self.builder.collapsed.is_some();
                 let mut raw_tool: Option<Cow<'de, str>> = None;
                 let mut raw_status: Option<Cow<'de, str>> = None;
                 let mut input_raw: Option<&'de str> = None;
                 let mut metadata_raw: Option<&'de str> = None;
+                let mut meta_range: Option<(usize, usize)> = None;
                 let mut quick: Option<InnerQuickInput> = None;
 
                 while let Some(k) = map.next_key::<KeyStr<'de>>()? {
@@ -340,8 +397,28 @@ impl<'de> de::DeserializeSeed<'de> for CallItemSeed<'_> {
                         "input" => {
                             quick = Some(map.next_value::<InnerQuickInput>()?);
                         }
-                        "metadata" if keep_raw => {
-                            metadata_raw = Some(map.next_value::<&'de RawValue>()?.get());
+                        "output" if self.splice_dead => {
+                            let rv = map.next_value::<&'de RawValue>()?;
+                            if let Some(m) = super::wire_scan::find_member_range(self.raw_src, rv.get()) {
+                                self.spliced_members.push(m);
+                            }
+                        }
+                        "metadata" => {
+                            let rv = map.next_value::<&'de RawValue>()?;
+                            let raw = rv.get();
+                            let range = self
+                                .splice_dead
+                                .then(|| super::wire_scan::find_member_range(self.raw_src, raw))
+                                .flatten();
+                            if keep_raw {
+                                if let Some(prev) = meta_range.take() {
+                                    self.spliced_members.push(prev);
+                                }
+                                metadata_raw = Some(raw);
+                                meta_range = range;
+                            } else if let Some(m) = range {
+                                self.spliced_members.push(m);
+                            }
                         }
                         _ => {
                             map.next_value::<IgnoredAny>()?;
@@ -349,19 +426,35 @@ impl<'de> de::DeserializeSeed<'de> for CallItemSeed<'_> {
                     }
                 }
                 let valid = raw_tool.is_some() && raw_status.as_deref().and_then(inner_status).is_some();
-                self.0.push_call(
+                self.builder.push_call(
                     raw_tool.as_deref(),
                     raw_status.as_deref(),
                     quick.filter(|_| valid),
                     input_raw,
                     metadata_raw,
                 );
+                if let Some(m) = meta_range {
+                    let meta_used = valid
+                        && self.builder.collapsed.is_some()
+                        && !matches!(raw_tool.as_deref(), Some("Bun" | "fetch" | "search" | "agent" | "llm"))
+                        && metadata_raw.is_some_and(|s| s.trim().starts_with('{'));
+                    if meta_used {
+                        self.deferred_meta_ranges.push(m);
+                    } else {
+                        self.spliced_members.push(m);
+                    }
+                }
                 Ok(true)
             }
         }
-        let builder = self.0;
-        if !d.deserialize_any(ItemVisitor(builder))? {
-            builder.sum.script.total += 1;
+        if !d.deserialize_any(ItemVisitor {
+            builder: &mut *self.builder,
+            raw_src: self.raw_src,
+            splice_dead: self.splice_dead,
+            spliced_members: self.spliced_members,
+            deferred_meta_ranges: self.deferred_meta_ranges,
+        })? {
+            self.builder.sum.script.total += 1;
         }
         Ok(())
     }

@@ -630,7 +630,7 @@ impl Transcript {
                         && tool.status == ToolStatus::Running
                         && d["metadata"].is_object()
                     {
-                        tool.payload.replace_metadata(&d["metadata"]);
+                        tool.payload.replace_metadata(&tool.name, &d["metadata"]);
                         return true;
                     }
                     false
@@ -644,6 +644,7 @@ impl Transcript {
                     if let Part::Tool(tool) = p && &*tool.id == id {
                         tool.status = if ok { ToolStatus::Completed } else { ToolStatus::Error };
                         tool.payload.finish_call(
+                            &tool.name,
                             d["metadata"].is_object().then_some(&d["metadata"]),
                             (!ok).then_some(&d["error"]),
                             &d["content"],
