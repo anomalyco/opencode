@@ -305,7 +305,7 @@ describe("SessionModelTransport", () => {
     )
   })
 
-  test("rotates after the provider rejects the connection generation", async () => {
+  test("falls back to HTTP after the provider rejects the connection generation", async () => {
     const fixture = automatic()
     const rejected: WebSocketChannelExchange = {
       ...exchange("rejected"),
@@ -334,11 +334,68 @@ describe("SessionModelTransport", () => {
       Effect.gen(function* () {
         const transport = yield* SessionModelTransport.Service
         const executor = transport.bind(session)
-        yield* Effect.result(collect(executor, rejected))
-        yield* collect(executor, exchange("retry"))
 
-        expect(fixture.connections).toHaveLength(2)
+        expect(yield* collect(executor, rejected)).toEqual(["fallback:rejected"])
+        expect(yield* collect(executor, exchange("retry"))).toEqual(["fallback:retry"])
+        expect(fixture.connections).toHaveLength(1)
         expect(fixture.connections[0]?.closed).toBe(1)
+      }),
+    )
+  })
+
+  test("does not fall back after a rejected connection has emitted a frame", async () => {
+    const messages = queue<string | Uint8Array, AIError>()
+    let fallbacks = 0
+    const connector: WebSocketConnector = {
+      open: () =>
+        Effect.succeed({
+          sendText: () =>
+            Effect.sync(() => {
+              Queue.offerUnsafe(messages, "first")
+              Queue.offerUnsafe(messages, "second")
+            }),
+          messages: Stream.fromQueue(messages),
+          close: Queue.shutdown(messages).pipe(Effect.asVoid),
+        }),
+    }
+    const rejected: WebSocketChannelExchange = {
+      ...exchange("rejected"),
+      driver: {
+        create: () => Effect.succeed({ message: "rejected", mode: "incremental" }),
+        observe: (_create, frame) =>
+          Effect.succeed(
+            frame === "first"
+              ? { type: "frame", frame }
+              : {
+                  type: "rejected",
+                  recovery: "rotate-and-retry-full",
+                  error: new AIError({
+                    reason: new TransportError({
+                      message: "connection limit",
+                      transport: "websocket",
+                      operation: "read",
+                      phase: "receive",
+                      delivery: "rejected",
+                      recovery: "rotate-and-retry-full",
+                    }),
+                  }),
+                },
+          ),
+      },
+      fallback: () => {
+        fallbacks++
+        return Stream.make("http")
+      },
+    }
+
+    await run(
+      connector,
+      Effect.gen(function* () {
+        const transport = yield* SessionModelTransport.Service
+        const executor = transport.bind(session)
+
+        expect(yield* Effect.result(collect(executor, rejected))).toMatchObject({ _tag: "Failure" })
+        expect(fallbacks).toBe(0)
       }),
     )
   })

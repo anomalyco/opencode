@@ -414,6 +414,7 @@ export const makeLayer = (connector: WebSocketConnector) =>
         yield* metric("send")
 
         let terminal: ChannelObservation | undefined
+        let emitted = false
         const token = {}
         const frames = Stream.fromQueue(active.queue).pipe(
           Stream.timeoutOrElse({
@@ -433,7 +434,10 @@ export const makeLayer = (connector: WebSocketConnector) =>
           Stream.mapEffect((frame) => exchange.driver.observe(create, frame)),
           Stream.tap((observation) =>
             Effect.sync(() => {
-              if (!observationTerminal(observation)) return
+              if (!observationTerminal(observation)) {
+                emitted = true
+                return
+              }
               terminal = observation
               active.delivery = "terminal"
               const staged = observation.type === "completed" ? observation.checkpoint : undefined
@@ -480,21 +484,34 @@ export const makeLayer = (connector: WebSocketConnector) =>
             }),
           ),
           Stream.catch((error) => {
-            if (
-              error.reason._tag !== "Transport" ||
-              error.reason.code !== "1009" ||
-              error.reason.delivery !== "rejected"
-            )
-              return Stream.fail(error)
+            if (error.reason._tag !== "Transport" || error.reason.delivery !== "rejected") return Stream.fail(error)
+            // rotate-and-retry-full is the connection-limit first-frame timeout: no response frame arrived, so
+            // sending the full request over HTTP is safe and avoids another socket that hits the same limit.
+            const fallbackReason =
+              error.reason.code === "1009"
+                ? {
+                    reason: "message_too_large",
+                    message: "session websocket request too large; using http",
+                    phase: "close",
+                  }
+                : error.reason.recovery === "rotate-and-retry-full" && !emitted
+                  ? {
+                      reason: "connection_limit",
+                      message: "session websocket connection limit reached; using http",
+                      phase: "receive",
+                    }
+                  : undefined
+            if (!fallbackReason) return Stream.fail(error)
             owner.httpFallback = true
             return Stream.unwrap(
-              Effect.logWarning("session websocket request too large; using http", {
+              Effect.logWarning(fallbackReason.message, {
                 sessionTransport: "websocket",
-                phase: "close",
+                phase: fallbackReason.phase,
                 delivery: "rejected",
                 code: error.reason.code,
+                recovery: error.reason.recovery,
               }).pipe(
-                Effect.andThen(metric("fallback", { reason: "message_too_large" })),
+                Effect.andThen(metric("fallback", { reason: fallbackReason.reason })),
                 Effect.as(exchange.fallback()),
               ),
             )
