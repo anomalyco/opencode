@@ -94,10 +94,7 @@ const StructuredOutput = Schema.Struct({
     description:
       "Why the command ended without an exit code, when the reason is known: the machine's worker restarted or lost the process, or the local process daemon stopped",
   }),
-  truncated: Schema.Boolean.annotate({
-    description:
-      "True when output was truncated and saved to fullOutputPath; false otherwise. Check before parsing output.",
-  }),
+  truncated: Schema.Boolean,
   fullOutputPath: Schema.optionalKey(Schema.String).annotate({
     description: "File with the full output, when output was truncated or the command is running in the background",
   }),

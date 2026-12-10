@@ -1156,9 +1156,6 @@ describe("ShellTool", () => {
           expect(pinned[0]!.line).not.toContain("Background commands return immediately")
           expect(pinned[0]!.line).toContain("A result without shellID is final")
           expect(pinned[0]!.line).toContain("truncated: boolean")
-          expect(pinned[0]!.line).toContain(
-            "True when output was truncated and saved to fullOutputPath; false otherwise.",
-          )
           expect(pinned[0]!.line).toContain("there are no separate stdout or stderr fields")
         }),
       )
