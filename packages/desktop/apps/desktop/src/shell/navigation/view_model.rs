@@ -267,22 +267,26 @@ pub fn project(input: &ViewInput, settings: &NavigationSettings) -> ListView {
         let Some(kids) = children.get(&cur) else { return };
         let mut all = kids.clone();
         all.sort_by(cmp_recent);
+        let parent = &input.sessions[cur];
+        let expanded = input.expanded_subagents.contains(parent.key.as_str());
         let filtered: Vec<usize> = all.iter().copied().filter(|&c| listed_below(c)).collect();
-        let kept = cap_children(&filtered, |c| must_show[c]);
+        let collapsed_kept = cap_children(&filtered, |c| must_show[c]);
+        let kept = if expanded { &all } else { &collapsed_kept };
         let before_kids = out.len();
-        for child in &kept {
+        for child in kept {
             flatten_node(*child, depth + 1, Some(pos), input, children, must_show, listed_below, cmp_recent, out);
         }
-        if kept.len() < all.len() && out.len() > before_kids {
-            let parent = &input.sessions[cur];
-            if let Some(last) = out.last_mut() {
-                last.more.push(SubagentMore {
-                    parent_server: parent.server.clone(),
-                    parent_id: parent.id.clone(),
-                    count: all.len(),
-                    depth: depth + 1,
-                });
-            }
+        if collapsed_kept.len() < all.len()
+            && out.len() > before_kids
+            && let Some(last) = out.last_mut()
+        {
+            last.more.push(SubagentMore {
+                parent_key: parent.key.clone(),
+                parent_uid: parent.uid.clone(),
+                count: all.len(),
+                depth: depth + 1,
+                expanded,
+            });
         }
     }
 
@@ -587,6 +591,17 @@ fn finish(
                                 }
                                 keep[p] = true;
                                 cur = entries[p].parent_pos;
+                            }
+                        }
+                    }
+                    if !input.expanded_subagents.is_empty() {
+                        for (pos, e) in entries.iter().enumerate() {
+                            if !keep[pos]
+                                && let Some(ppos) = e.parent_pos
+                                && keep[ppos]
+                                && input.expanded_subagents.contains(input.sessions[entries[ppos].idx].key.as_str())
+                            {
+                                keep[pos] = true;
                             }
                         }
                     }

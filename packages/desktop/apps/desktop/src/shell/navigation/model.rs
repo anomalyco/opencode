@@ -84,6 +84,7 @@ pub struct ViewInput {
     pub projects: Rc<[NavProject]>,
     pub collapsed: HashSet<String>,
     pub expanded: HashMap<String, usize>,
+    pub expanded_subagents: HashSet<String>,
 }
 
 impl ViewInput {
@@ -99,6 +100,7 @@ impl ViewInput {
             && self.servers == other.servers
             && self.collapsed == other.collapsed
             && self.expanded == other.expanded
+            && self.expanded_subagents == other.expanded_subagents
             && self.groups == other.groups
             && self.sessions.iter().zip(&other.sessions).all(|(a, b)| Rc::ptr_eq(a, b))
     }
@@ -140,17 +142,25 @@ pub enum HiddenMark {
 }
 
 /// Most subagents a parent shows directly in the list (`SUBAGENT_LIMIT`, `opencode#68891`).
-/// Ones that need you or are selected still show past the limit; `View all` opens the parent.
+/// Ones that need you or are selected still show past the limit; `View all` expands every child
+/// inline (and toggles back via `Show less`).
 pub const SUBAGENT_LIMIT: usize = 3;
 
-/// A `View all N` link rendered below the last kept subagent of a parent with more than
-/// `SUBAGENT_LIMIT` children (`SessionRow.more`, `opencode#68891`).
+/// A `View all N` / `Show less` toggle rendered below the last shown subagent of a parent whose
+/// children would otherwise be capped or filtered (`SessionRow.more`, `opencode#68891`).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct SubagentMore {
-    pub parent_server: ServerKey,
-    pub parent_id: String,
+    pub parent_key: String,
+    pub parent_uid: String,
     pub count: usize,
     pub depth: usize,
+    pub expanded: bool,
+}
+
+impl SubagentMore {
+    pub fn element_key(&self) -> String {
+        format!("nav-sub-more-{}-{}", self.parent_uid, self.depth)
+    }
 }
 
 #[derive(Clone, Debug)]

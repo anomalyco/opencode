@@ -199,9 +199,15 @@ fn guide_for(nesting: Nesting, depth: usize) -> f32 {
 fn render_subagent_more(p: &Pal, nesting: Nesting, more: SubagentMore) -> El {
     let start = indent_at(nesting, more.depth) + if nesting == Nesting::Compact { 32.0 } else { 8.0 };
     let guide_x = guide_for(nesting, more.depth);
-    let label = t!("navigation.subagents.viewAll", count = more.count);
-    let (srv, id) = (more.parent_server, more.parent_id);
-    el().key(format!("nav-sub-more-{}-{}", id, more.depth))
+    let label = if more.expanded {
+        t!("ui.common.showLess").to_owned()
+    } else {
+        t!("navigation.subagents.viewAll", count = more.count)
+    };
+    let btn_key = more.element_key();
+    let wrap_key = format!("nav-sub-more-wrap-{}-{}", more.parent_uid, more.depth);
+    let parent_key = more.parent_key;
+    el().key(wrap_key)
         .w_full()
         .child(
             el().key("guide")
@@ -211,8 +217,10 @@ fn render_subagent_more(p: &Pal, nesting: Nesting, more: SubagentMore) -> El {
         )
         .child(
             row()
+                .key(btn_key)
                 .role("button")
                 .label(label.clone())
+                .expanded(more.expanded)
                 .w_full()
                 .h(28.0)
                 .pl(start)
@@ -222,8 +230,11 @@ fn render_subagent_more(p: &Pal, nesting: Nesting, more: SubagentMore) -> El {
                 .hover(p.hover)
                 .focus_inset(p)
                 .on_press(move |s: &mut App, tx: &mut Tx| {
-                    use crate::session_menu::SessionMenuHost as _;
-                    s.open_session(&srv, &id, tx);
+                    tx.instant();
+                    let expanded = &mut super::state_mut(s).expanded_subagents;
+                    if !expanded.remove(&parent_key) {
+                        expanded.insert(parent_key.clone());
+                    }
                 })
                 .child(text(label).font(UI_MED).color(p.faint).truncate()),
         )

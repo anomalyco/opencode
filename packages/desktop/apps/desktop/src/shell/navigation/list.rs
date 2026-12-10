@@ -17,7 +17,7 @@ use rune_theme_opencode::icons as ic;
 use super::groups;
 use super::row::{render_row, render_section_rows};
 use super::view_model::{
-    HiddenMark, ListView, Section, SectionHeading, SectionKind, StatusBucket,
+    HiddenMark, ListView, Row, Section, SectionHeading, SectionKind, StatusBucket,
 };
 use super::{DeferredFocus, customize};
 use crate::view::{INSTANT, UI, UI_MED, UI_SMALL};
@@ -78,7 +78,17 @@ fn lines_version(view: &ListView, lines: &[NavLine]) -> u64 {
                 0u8.hash(&mut h);
                 view.sections[sec as usize].collapsed.hash(&mut h);
             }
-            NavLine::Row { .. } => 1u8.hash(&mut h),
+            NavLine::Row { sec, row, .. } => {
+                1u8.hash(&mut h);
+                if let Row::Session(sr) = &view.sections[sec as usize].rows[row as usize] {
+                    sr.more.len().hash(&mut h);
+                    for m in &sr.more {
+                        m.expanded.hash(&mut h);
+                        m.count.hash(&mut h);
+                        m.depth.hash(&mut h);
+                    }
+                }
+            }
             NavLine::More { .. } => 2u8.hash(&mut h),
         }
         line_vkey(view, line).hash(&mut h);
@@ -136,6 +146,20 @@ fn focus_stops(view: &ListView, running_at_bottom: bool) -> Vec<FocusStop> {
                 elem_key: r.element_key(),
                 is_row: true,
             });
+            if let Row::Session(sr) = r
+                && !sr.more.is_empty()
+            {
+                let mut mores = sr.more.clone();
+                mores.sort_by(|a, b| b.depth.cmp(&a.depth));
+                for m in mores {
+                    out.push(FocusStop {
+                        scroll_key: SCROLL_KEY,
+                        vkey: r.vkey().to_owned(),
+                        elem_key: m.element_key(),
+                        is_row: false,
+                    });
+                }
+            }
         }
         if sec.more > 0 {
             out.push(FocusStop {
@@ -166,6 +190,21 @@ fn focus_stops(view: &ListView, running_at_bottom: bool) -> Vec<FocusStop> {
                 elem_key: ek,
                 is_row: true,
             });
+            if let Row::Session(sr) = r
+                && !sr.more.is_empty()
+            {
+                let mut mores = sr.more.clone();
+                mores.sort_by(|a, b| b.depth.cmp(&a.depth));
+                for m in mores {
+                    let mk = m.element_key();
+                    out.push(FocusStop {
+                        scroll_key: SHELF_SCROLL_KEY,
+                        vkey: mk.clone(),
+                        elem_key: mk,
+                        is_row: false,
+                    });
+                }
+            }
         }
     }
     out
