@@ -156,9 +156,11 @@ fn inside(r: Rect, [x, y]: [f32; 2]) -> bool {
 /// The zone under `at` for tab `key` (`hit` in `pane-drag.tsx`).
 fn hit(z: &Zones, at: [f32; 2], key: &str) -> Option<DropTarget> {
     if let Some((pane, bounds, tabs)) = z.strips.iter().find(|(_, r, _)| inside(*r, at)) {
-        let tabs: Vec<&(String, Rect)> = tabs.iter().filter(|(k, _)| k != key).collect();
-        let next = tabs.iter().find(|(_, r)| at[0] < r[0] + r[2] / 2.0);
-        let anchor = next.or(tabs.last()).map(|(_, r)| *r);
+        // A cloneable filter instead of a collected Vec: no allocation per pointer move, and the
+        // walk to the last tab only runs when no tab lies after the pointer.
+        let mut others = tabs.iter().filter(|(k, _)| k != key);
+        let next = others.clone().find(|(_, r)| at[0] < r[0] + r[2] / 2.0);
+        let anchor = next.or_else(|| others.next_back()).map(|(_, r)| *r);
         let rect = match anchor {
             Some(a) => {
                 let edge = if next.is_some() { a[0] } else { a[0] + a[2] };

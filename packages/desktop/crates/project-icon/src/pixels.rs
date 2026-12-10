@@ -22,10 +22,11 @@ impl Buf {
     }
 
     pub(crate) fn from_rgba8(img: &RgbaImage) -> Buf {
-        let table: Vec<f32> = (0..256).map(|i| lin(i as f32 / 255.0)).collect();
+        // A stack LUT indexed by `u8`: no heap allocation, and the index is always in bounds.
+        let table: [f32; 256] = std::array::from_fn(|i| lin(i as f32 / 255.0));
         let px = img.pixels().map(|p| {
             let a = p[3] as f32 / 255.0;
-            [table[p[0] as usize] * a, table[p[1] as usize] * a, table[p[2] as usize] * a, a]
+            [table[usize::from(p[0])] * a, table[usize::from(p[1])] * a, table[usize::from(p[2])] * a, a]
         });
         Buf { w: img.width(), h: img.height(), px: px.collect() }
     }

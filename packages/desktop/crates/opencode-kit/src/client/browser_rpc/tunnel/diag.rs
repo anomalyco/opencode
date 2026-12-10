@@ -191,15 +191,23 @@ pub fn prewarm_backoff(attempt: u32) -> Duration {
 /// Clips and sanitizes a short diagnostic token to printable ASCII without control characters.
 pub fn sanitize_token(raw: &str, max_len: usize) -> String {
     let mut out = String::with_capacity(raw.len().min(max_len));
-    for ch in raw.chars() {
+    // Only ASCII bytes survive and no byte of a multi-byte UTF-8 sequence is ASCII, so a byte scan
+    // keeps exactly the chars a `char` scan would, without decoding.
+    for b in raw.bytes() {
         if out.len() >= max_len {
             break;
         }
-        if ch.is_ascii_graphic() || ch == ' ' {
-            out.push(ch);
+        if b.is_ascii_graphic() || b == b' ' {
+            out.push(char::from(b));
         }
     }
-    out.trim().to_owned()
+    // `out` holds only ASCII graphic bytes and `' '`, so `' '` is the only whitespace `trim` would
+    // drop: trim in place instead of copying into a second `String`.
+    let end = out.trim_end_matches(' ').len();
+    out.truncate(end);
+    let lead = out.len() - out.trim_start_matches(' ').len();
+    out.drain(..lead);
+    out
 }
 
 /// `hay.to_ascii_lowercase().contains(needle)` for a lowercase ASCII `needle`, without copying the

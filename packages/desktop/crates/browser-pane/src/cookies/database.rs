@@ -308,7 +308,8 @@ pub fn sweep_snapshots(scratch: &SnapshotScratch) {
     let ours = format!("{PREFIX}{pid}-");
     let mut claims: Vec<(PathBuf, String)> = Vec::new();
     for entry in entries.flatten() {
-        let Some(name) = entry.file_name().to_str().map(str::to_owned) else { continue };
+        let file_name = entry.file_name();
+        let Some(name) = file_name.to_str() else { continue };
         let Some(rest) = name.strip_prefix(PREFIX) else { continue };
         let Ok(ft) = entry.file_type() else { continue };
         if ft.is_symlink() {

@@ -92,7 +92,7 @@ impl PreparedSnapshot {
                     };
                     g[rank].push(idx);
                 }
-                g.into_iter().flatten().collect()
+                g.concat()
             };
 
             for idx in candidates {

@@ -77,9 +77,10 @@ pub fn attachment_mention_labels(
 /// matches `@{query}` (`activeMentionRange`, `interaction.ts`, `opencode#68157`).
 pub fn active_mention_range(edit: &TextEdit, query: &str) -> Option<Range<usize>> {
     let caret = edit.focus.min(edit.text.len());
-    let needle = format!("@{query}");
-    let start = caret.checked_sub(needle.len())?;
-    (edit.text.get(start..caret) == Some(needle.as_str())).then_some(start..caret)
+    // `@` is one byte, so `@{query}` ends at `caret` only when it starts `query.len() + 1` bytes
+    // before it; compare in place instead of formatting a needle on every keystroke.
+    let start = caret.checked_sub(query.len() + 1)?;
+    (edit.text.get(start..caret)?.strip_prefix('@') == Some(query)).then_some(start..caret)
 }
 
 /// Inserts an inline `@<label>` pill for attachment `attachment_id` at `replace_range` (or the

@@ -137,7 +137,11 @@ fn invalid_json_err(err: serde_json::Error) -> WireError {
 /// `server.heartbeat` return `Ok(None)`.
 fn parse_payload(payload: &str) -> Result<Option<Incoming>, WireError> {
     let mut v = crate::json::from_str::<Value>(payload).map_err(invalid_json_err)?;
-    let ty = v["type"].as_str().unwrap_or("").to_owned();
+    // Move the owned `type` out of the parsed value instead of copying it; `get_mut` (not
+    // `IndexMut`) keeps a non-object payload a quiet `Ok(None)` rather than a panic.
+    let Some(Value::String(ty)) = v.get_mut("type").map(Value::take) else {
+        return Ok(None);
+    };
     if ty.is_empty() || ty == "server.heartbeat" {
         return Ok(None);
     }

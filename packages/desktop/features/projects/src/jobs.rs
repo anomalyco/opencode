@@ -70,12 +70,12 @@ pub fn execute_remote(srv: &Server, request: RemoteRequest) -> ProjectsReply {
         RemoteRequest::Locate { attempt } => {
             // `bootstrapGlobal`: the home is inferred from the server's location or its project's.
             let v = srv.get("/api/location").ok();
-            let location = v.as_ref().and_then(|v| field_text(v, &["directory"]));
+            let location = v.as_ref().and_then(|v| field_text(v, "directory")).map(str::to_owned);
             let home = v.as_ref().and_then(|v| {
-                [location.clone(), field_text(&v["project"], &["directory"])]
+                [location.as_deref(), field_text(&v["project"], "directory")]
                     .into_iter()
                     .flatten()
-                    .map(|d| remote_picker::infer_home(&d))
+                    .map(remote_picker::infer_home)
                     .find(|h| !h.is_empty())
             });
             ProjectsReply::RemoteLocated { attempt, home, location }
@@ -105,6 +105,7 @@ pub fn apply_reply(host: &mut dyn ProjectsHost, reply: ProjectsReply, tx: &mut T
     }
 }
 
-fn field_text(v: &Value, keys: &[&str]) -> Option<String> {
-    keys.iter().find_map(|k| v[*k].as_str().filter(|t| !t.is_empty()).map(str::to_owned))
+/// The non-empty string at `v[key]`, borrowed from `v`.
+fn field_text<'a>(v: &'a Value, key: &str) -> Option<&'a str> {
+    v[key].as_str().filter(|t| !t.is_empty())
 }

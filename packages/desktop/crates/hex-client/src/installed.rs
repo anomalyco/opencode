@@ -9,11 +9,11 @@ use std::path::Path;
 use std::path::PathBuf;
 
 #[cfg(any(target_os = "linux", windows))]
-fn directory(key: &str, default: PathBuf) -> PathBuf {
+fn directory(key: &str, default: impl FnOnce() -> PathBuf) -> PathBuf {
     env::var_os(key)
         .filter(|v| !v.is_empty())
         .map(PathBuf::from)
-        .unwrap_or(default)
+        .unwrap_or_else(default)
 }
 
 #[cfg(unix)]
@@ -51,7 +51,7 @@ pub fn installed() -> bool {
 pub fn installed() -> bool {
     let roaming = directory(
         "APPDATA",
-        env::home_dir().unwrap_or_default().join("AppData/Roaming"),
+        || env::home_dir().unwrap_or_default().join("AppData/Roaming"),
     );
     roaming.join("hex/current-version").is_file()
         || roaming.join("voice-control/current-version").is_file()
@@ -76,9 +76,9 @@ pub fn installed() -> bool {
 pub fn installed() -> bool {
     use std::os::unix::fs::FileTypeExt;
     let home = env::home_dir().unwrap_or_default();
-    let data = directory("XDG_DATA_HOME", home.join(".local/share"));
-    let support = directory("HEX_APPLICATION_SUPPORT_DIR", data.join("hex"));
-    let bin = directory("HEX_INSTALL_DIR", home.join(".local/bin"));
+    let data = directory("XDG_DATA_HOME", || home.join(".local/share"));
+    let support = directory("HEX_APPLICATION_SUPPORT_DIR", || data.join("hex"));
+    let bin = directory("HEX_INSTALL_DIR", || home.join(".local/bin"));
     executable(Path::new("/usr/bin/hex"))
         || Path::new("/usr/share/applications/anomaly.hex.desktop").is_file()
         || data.join("applications/anomaly.hex.desktop").is_file()

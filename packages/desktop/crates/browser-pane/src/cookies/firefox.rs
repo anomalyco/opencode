@@ -174,12 +174,10 @@ where
         let mut distinct = conn.prepare(
             "SELECT DISTINCT host FROM moz_cookies WHERE originAttributes = '' AND typeof(host) = 'text'",
         )?;
-        let hosts: Vec<String> = distinct
+        let mut hosts: Vec<String> = distinct
             .query_map([], |row| row.get::<_, String>(0))?
-            .collect::<Result<Vec<_>, _>>()?
-            .into_iter()
-            .filter(|h| pred(h))
-            .collect();
+            .collect::<Result<Vec<_>, _>>()?;
+        hosts.retain(|h| pred(h));
 
         let mut all = Vec::new();
         // One SQL buffer for every chunk: `{columns} AND host IN (?, ?, …)`.

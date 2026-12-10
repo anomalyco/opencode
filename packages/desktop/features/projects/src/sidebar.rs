@@ -262,7 +262,7 @@ impl Recent {
             .into_iter()
             .flatten()
             .filter_map(Value::as_str)
-            .filter(|k| split_recent_key(k).is_some_and(|(_, id)| !id.is_empty()) && seen.insert((*k).to_owned()))
+            .filter(|k| split_recent_key(k).is_some_and(|(_, id)| !id.is_empty()) && seen.insert(*k))
             .map(str::to_owned)
             .collect();
     }

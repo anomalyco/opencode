@@ -137,11 +137,10 @@ fn location(message: &str) -> Option<(String, u32)> {
         .char_indices()
         .rfind(|&(_, c)| c.is_whitespace() || matches!(c, '[' | '"' | '@' | '('))
         .map_or(0, |(i, c)| i + c.len_utf8());
-    let digits: String = message[at + suffix_len..]
-        .chars()
-        .take_while(char::is_ascii_digit)
-        .collect();
-    Some((message[start..at + suffix_len - 1].to_owned(), digits.parse().ok()?))
+    // Parse the line number from a borrowed slice of the message, not a collected `String`.
+    let tail = &message[at + suffix_len..];
+    let digits = tail.bytes().take_while(u8::is_ascii_digit).count();
+    Some((message[start..at + suffix_len - 1].to_owned(), tail[..digits].parse().ok()?))
 }
 
 /// Every line as `ConsoleLine` records, oldest first. `resolve_dir` returns a plugin's folder on
