@@ -15,7 +15,8 @@ use rune_perf_monitor::ui::{
     ProcessMetrics, StageBreakdown, VerdictKind, WindowMetrics, compute_frame_ceil,
 };
 use rune_perf_monitor::{
-    CacheCounts, Capture, FrameSample, Quantile, StageGroup, StageTimes, WindowSnapshot,
+    CacheCounts, Capture, FrameSample, LatencyHistogram, Quantile, StageGroup, StageTimes,
+    WindowSnapshot,
 };
 
 pub use rune_perf_monitor::Activity as PerfActivity;
@@ -152,6 +153,13 @@ fn set_opt_str(ctx: &mut HostCtx<'_>, o: Val, key: &str, v: Option<&str>) {
 }
 
 #[inline]
+fn set_opt_val(ctx: &mut HostCtx<'_>, o: Val, key: &str, v: Option<Val>) {
+    if let Some(val) = v {
+        ctx.obj_set_str(o, key, val);
+    }
+}
+
+#[inline]
 fn set_opt_bin(ctx: &mut HostCtx<'_>, o: Val, key: &str, bin: Option<BinMetrics>) {
     if let Some(b) = bin {
         let v = ctx.new_object(2);
@@ -281,10 +289,14 @@ fn latency_obj(ctx: &mut HostCtx<'_>, l: &LatencyMetrics) -> Val {
     lat
 }
 
+fn set_seq(ctx: &mut HostCtx<'_>, o: Val, seq: u64) {
+    let mut buf = [0u8; 20];
+    let s = ctx.new_str(fmt_u64_stack(seq, &mut buf));
+    ctx.obj_set_str(o, "seq", s);
+}
+
 fn point_fields(ctx: &mut HostCtx<'_>, o: Val, pt: &FramePoint) {
-    let mut seq_buf = [0u8; 20];
-    let seq = ctx.new_str(fmt_u64_stack(pt.seq, &mut seq_buf));
-    ctx.obj_set_str(o, "seq", seq);
+    set_seq(ctx, o, pt.seq);
     ctx.obj_set_str(o, "atMs", Val::num(pt.at_ms));
     set_opt_num(ctx, o, "workMs", pt.work_ms);
     set_opt_num(ctx, o, "inputToFrameMs", pt.input_to_frame_ms);
@@ -292,13 +304,17 @@ fn point_fields(ctx: &mut HostCtx<'_>, o: Val, pt: &FramePoint) {
     set_opt_bin(ctx, o, "rollingP995", pt.rolling_p995);
 }
 
+fn frame_point_obj(ctx: &mut HostCtx<'_>, pt: &FramePoint) -> Val {
+    let o = ctx.new_object(6);
+    point_fields(ctx, o, pt);
+    o
+}
+
 fn detail_obj(ctx: &mut HostCtx<'_>, d: &FrameDetail) -> Val {
     let o = ctx.new_object(7);
     point_fields(ctx, o, &d.point);
-    if let Some(st) = d.stages.as_ref() {
-        let v = stages_obj(ctx, st, true, None);
-        ctx.obj_set_str(o, "stages", v);
-    }
+    let stages = d.stages.as_ref().map(|st| stages_obj(ctx, st, true, None));
+    set_opt_val(ctx, o, "stages", stages);
     o
 }
 
@@ -308,14 +324,10 @@ fn frame_summary_obj(
     raw_largest_stage: Option<&'static str>,
 ) -> Val {
     let o = ctx.new_object(3);
-    let mut seq_buf = [0u8; 20];
-    let seq = ctx.new_str(fmt_u64_stack(d.point.seq, &mut seq_buf));
-    ctx.obj_set_str(o, "seq", seq);
+    set_seq(ctx, o, d.point.seq);
     set_opt_num(ctx, o, "workMs", d.point.work_ms);
-    if let Some(st) = d.stages.as_ref() {
-        let v = stages_obj(ctx, st, false, raw_largest_stage);
-        ctx.obj_set_str(o, "stages", v);
-    }
+    let stages = d.stages.as_ref().map(|st| stages_obj(ctx, st, false, raw_largest_stage));
+    set_opt_val(ctx, o, "stages", stages);
     o
 }
 
@@ -350,8 +362,28 @@ const ALL_GROUPS: [(StageGroup, &str); 8] = [
 ];
 
 #[inline]
-fn dur_ms(d: std::time::Duration) -> f64 {
+pub(super) fn dur_ms(d: std::time::Duration) -> f64 {
     d.as_secs_f64() * 1_000.0
+}
+
+pub(super) fn latency_from_hist(
+    hist: &LatencyHistogram,
+    minimum_samples: u16,
+    verdict: VerdictKind,
+) -> LatencyMetrics {
+    LatencyMetrics {
+        count: hist.len(),
+        minimum_samples,
+        budget_ms: dur_ms(hist.budget()),
+        breaches: hist.breaches(),
+        verdict,
+        p50: hist.quantile(Quantile::P50).map(BinMetrics::from),
+        p95: hist.quantile(Quantile::P95).map(BinMetrics::from),
+        p99: hist.quantile(Quantile::P99).map(BinMetrics::from),
+        p995: hist.quantile(Quantile::P995).map(BinMetrics::from),
+        mean_ms: hist.mean().map(dur_ms),
+        max_ms: hist.max().map(dur_ms),
+    }
 }
 
 fn raw_group_map_val(ctx: &mut HostCtx<'_>, times: &StageTimes) -> Val {
@@ -390,9 +422,7 @@ fn raw_stages_obj(ctx: &mut HostCtx<'_>, times: &StageTimes) -> Val {
 }
 
 fn raw_point_fields(ctx: &mut HostCtx<'_>, o: Val, s: &FrameSample, origin: Instant) {
-    let mut seq_buf = [0u8; 20];
-    let seq = ctx.new_str(fmt_u64_stack(s.seq, &mut seq_buf));
-    ctx.obj_set_str(o, "seq", seq);
+    set_seq(ctx, o, s.seq);
     ctx.obj_set_str(o, "atMs", Val::num(dur_ms(s.at.saturating_duration_since(origin))));
     set_opt_num(ctx, o, "workMs", s.work.map(dur_ms));
     set_opt_num(ctx, o, "inputToFrameMs", s.input_to_frame.map(dur_ms));
@@ -406,21 +436,61 @@ fn raw_point_fields(ctx: &mut HostCtx<'_>, o: Val, s: &FrameSample, origin: Inst
 fn raw_frame_point_obj(ctx: &mut HostCtx<'_>, s: &FrameSample, origin: Instant) -> Val {
     let o = ctx.new_object(8);
     raw_point_fields(ctx, o, s, origin);
-    if let Some(times) = s.stages.as_ref() {
-        let grp = raw_group_map_val(ctx, times);
-        ctx.obj_set_str(o, "groupMs", grp);
-    }
+    let grp = s.stages.as_ref().map(|t| raw_group_map_val(ctx, t));
+    set_opt_val(ctx, o, "groupMs", grp);
     o
 }
 
 fn raw_detail_obj(ctx: &mut HostCtx<'_>, s: &FrameSample, origin: Instant) -> Val {
     let o = ctx.new_object(8);
     raw_point_fields(ctx, o, s, origin);
-    if let Some(times) = s.stages.as_ref() {
-        let st = raw_stages_obj(ctx, times);
-        ctx.obj_set_str(o, "stages", st);
-    }
+    let st = s.stages.as_ref().map(|t| raw_stages_obj(ctx, t));
+    set_opt_val(ctx, o, "stages", st);
     o
+}
+
+fn begin_window_obj(
+    ctx: &mut HostCtx<'_>,
+    cap: usize,
+    revision: u64,
+    observed: bool,
+    capture: Capture,
+    activity: PerfActivity,
+    latency: &LatencyMetrics,
+) -> Val {
+    let (act, lat, cap_s) = (
+        activity_obj(ctx, activity),
+        latency_obj(ctx, latency),
+        ctx.new_str(capture_str(capture)),
+    );
+    let win = ctx.new_object(cap);
+    ctx.obj_set_str(win, "revision", Val::num(revision as f64));
+    ctx.obj_set_str(win, "observed", Val::bool(observed));
+    ctx.obj_set_str(win, "capture", cap_s);
+    ctx.obj_set_str(win, "activity", act);
+    ctx.obj_set_str(win, "latency", lat);
+    win
+}
+
+#[allow(clippy::too_many_arguments)]
+fn finish_window_obj(
+    ctx: &mut HostCtx<'_>,
+    win: Val,
+    worst: Option<Val>,
+    held_peak: Option<Val>,
+    mean_stages: Option<Val>,
+    eligible_stage_frames: usize,
+    dominant_breach_stage: Option<FrameStage>,
+    caches: CacheMetrics,
+) -> Val {
+    set_opt_val(ctx, win, "worst", worst);
+    set_opt_val(ctx, win, "heldPeak", held_peak);
+    set_opt_val(ctx, win, "meanStages", mean_stages);
+    ctx.obj_set_str(win, "eligibleStageFrames", Val::num(eligible_stage_frames as f64));
+    set_opt_str(ctx, win, "dominantBreachStage", dominant_breach_stage.map(stage_name));
+    let caches_v = caches_obj(ctx, caches);
+    ctx.obj_set_str(win, "caches", caches_v);
+    win
 }
 
 fn live_window_js(
@@ -431,69 +501,28 @@ fn live_window_js(
     observed: bool,
     minimum_samples: u16,
 ) -> Val {
-    let hist = live.latency();
-    let latency = LatencyMetrics {
-        count: hist.len(),
-        minimum_samples,
-        budget_ms: dur_ms(hist.budget()),
-        breaches: hist.breaches(),
-        verdict: VerdictKind::from(live.verdict()),
-        p50: hist.quantile(Quantile::P50).map(BinMetrics::from),
-        p95: hist.quantile(Quantile::P95).map(BinMetrics::from),
-        p99: hist.quantile(Quantile::P99).map(BinMetrics::from),
-        p995: hist.quantile(Quantile::P995).map(BinMetrics::from),
-        mean_ms: hist.mean().map(dur_ms),
-        max_ms: hist.max().map(dur_ms),
-    };
+    let latency = latency_from_hist(live.latency(), minimum_samples, VerdictKind::from(live.verdict()));
     let cs = live.cache_summary();
     let caches = CacheMetrics { memo: cs.memo, paint: cs.paint, app: live.app_cache(0) };
     let frame_vals: Vec<Val> = live.frames().map(|s| raw_frame_point_obj(ctx, s, origin)).collect();
     let breach_vals: Vec<Val> =
         live.recent_breaches().map(|s| raw_detail_obj(ctx, s, origin)).collect();
-    let (frames_arr, breaches_arr) =
-        (ctx.new_array_from(&frame_vals), ctx.new_array_from(&breach_vals));
-    let (act, lat, caches_v) = (
-        activity_obj(ctx, live.activity()),
-        latency_obj(ctx, &latency),
-        caches_obj(ctx, caches),
-    );
-    let (win, cap_s) = (ctx.new_object(13), ctx.new_str(capture_str(live.capture())));
-    ctx.obj_set_str(win, "revision", Val::num(revision as f64));
-    ctx.obj_set_str(win, "observed", Val::bool(observed));
-    ctx.obj_set_str(win, "capture", cap_s);
-    ctx.obj_set_str(win, "activity", act);
-    ctx.obj_set_str(win, "latency", lat);
+    let (frames_arr, breaches_arr) = (ctx.new_array_from(&frame_vals), ctx.new_array_from(&breach_vals));
+    let win = begin_window_obj(ctx, 13, revision, observed, live.capture(), live.activity(), &latency);
     ctx.obj_set_str(win, "frames", frames_arr);
     ctx.obj_set_str(win, "recentBreaches", breaches_arr);
-    if let Some(d) = live.worst() {
-        let v = raw_detail_obj(ctx, d, origin);
-        ctx.obj_set_str(win, "worst", v);
-    }
-    if let Some(d) = live.held_peak() {
-        let v = raw_detail_obj(ctx, d, origin);
-        ctx.obj_set_str(win, "heldPeak", v);
-    }
-    if let Some(times) = live.mean_stages() {
-        let v = raw_stages_obj(ctx, &times);
-        ctx.obj_set_str(win, "meanStages", v);
-    }
-    ctx.obj_set_str(win, "eligibleStageFrames", Val::num(live.eligible_stage_frames() as f64));
-    set_opt_str(ctx, win, "dominantBreachStage", live.dominant_breach_stage().map(stage_name));
-    ctx.obj_set_str(win, "caches", caches_v);
-    win
+    let worst = live.worst().map(|d| raw_detail_obj(ctx, d, origin));
+    let held_peak = live.held_peak().map(|d| raw_detail_obj(ctx, d, origin));
+    let mean_stages = live.mean_stages().map(|t| raw_stages_obj(ctx, &t));
+    finish_window_obj(
+        ctx, win, worst, held_peak, mean_stages,
+        live.eligible_stage_frames(), live.dominant_breach_stage(), caches,
+    )
 }
 
 fn fallback_window_js(ctx: &mut HostCtx<'_>, snap: &PerfSnapshot) -> Val {
     let w = &*snap.window;
-    let frame_vals: Vec<Val> = w
-        .frames
-        .iter()
-        .map(|pt| {
-            let o = ctx.new_object(6);
-            point_fields(ctx, o, pt);
-            o
-        })
-        .collect();
+    let frame_vals: Vec<Val> = w.frames.iter().map(|pt| frame_point_obj(ctx, pt)).collect();
     let budget = w.latency.budget_ms;
     let mut breach_pts: Vec<&FramePoint> = w
         .frames
@@ -503,46 +532,39 @@ fn fallback_window_js(ctx: &mut HostCtx<'_>, snap: &PerfSnapshot) -> Val {
         .take(MAX_RECENT_BREACHES)
         .collect();
     breach_pts.reverse();
-    let breach_vals: Vec<Val> = breach_pts
-        .into_iter()
-        .map(|pt| {
-            let o = ctx.new_object(6);
-            point_fields(ctx, o, pt);
-            o
-        })
-        .collect();
-
-    let (act, lat, caches) = (
-        activity_obj(ctx, w.activity),
-        latency_obj(ctx, &w.latency),
-        caches_obj(ctx, w.caches),
-    );
-    let (frames_arr, breaches_arr) =
-        (ctx.new_array_from(&frame_vals), ctx.new_array_from(&breach_vals));
-    let (win, cap_s) = (ctx.new_object(13), ctx.new_str(capture_str(w.capture)));
-    ctx.obj_set_str(win, "revision", Val::num(w.revision as f64));
-    ctx.obj_set_str(win, "observed", Val::bool(snap.window.observed));
-    ctx.obj_set_str(win, "capture", cap_s);
-    ctx.obj_set_str(win, "activity", act);
-    ctx.obj_set_str(win, "latency", lat);
+    let breach_vals: Vec<Val> = breach_pts.into_iter().map(|pt| frame_point_obj(ctx, pt)).collect();
+    let (frames_arr, breaches_arr) = (ctx.new_array_from(&frame_vals), ctx.new_array_from(&breach_vals));
+    let win = begin_window_obj(ctx, 13, w.revision, snap.window.observed, w.capture, w.activity, &w.latency);
     ctx.obj_set_str(win, "frames", frames_arr);
     ctx.obj_set_str(win, "recentBreaches", breaches_arr);
-    if let Some(d) = w.worst.as_ref() {
-        let v = detail_obj(ctx, d);
-        ctx.obj_set_str(win, "worst", v);
-    }
-    if let Some(d) = w.held_peak.as_ref() {
-        let v = detail_obj(ctx, d);
-        ctx.obj_set_str(win, "heldPeak", v);
-    }
-    if let Some(st) = w.mean_stages.as_ref() {
-        let v = stages_obj(ctx, st, true, None);
-        ctx.obj_set_str(win, "meanStages", v);
-    }
-    ctx.obj_set_str(win, "eligibleStageFrames", Val::num(w.eligible_stage_frames as f64));
-    set_opt_str(ctx, win, "dominantBreachStage", w.dominant_breach_stage.map(stage_name));
-    ctx.obj_set_str(win, "caches", caches);
-    win
+    let worst = w.worst.as_ref().map(|d| detail_obj(ctx, d));
+    let held_peak = w.held_peak.as_ref().map(|d| detail_obj(ctx, d));
+    let mean_stages = w.mean_stages.as_ref().map(|st| stages_obj(ctx, st, true, None));
+    finish_window_obj(
+        ctx, win, worst, held_peak, mean_stages,
+        w.eligible_stage_frames, w.dominant_breach_stage, w.caches,
+    )
+}
+
+fn build_root_js(
+    ctx: &mut HostCtx<'_>,
+    win: Val,
+    p: &ProcessMetrics,
+    payload_key: &str,
+    payload: Option<Val>,
+) -> Val {
+    let proc_obj = ctx.new_object(6);
+    let status_s = ctx.new_str(p.status.as_str());
+    ctx.obj_set_str(proc_obj, "revision", Val::num(p.revision as f64));
+    ctx.obj_set_str(proc_obj, "status", status_s);
+    set_opt_val(ctx, proc_obj, payload_key, payload);
+    set_opt_num(ctx, proc_obj, "rssBytesPerSecond", p.rss_slope_bytes_per_sec);
+    set_opt_i64(ctx, proc_obj, "lastRestRssDropBytes", rest_drop_i64(p));
+    set_opt_num(ctx, proc_obj, "lastRestReclaimAtMs", p.last_rest_reclaim_at_ms);
+    let root = ctx.new_object(2);
+    ctx.obj_set_str(root, "window", win);
+    ctx.obj_set_str(root, "process", proc_obj);
+    root
 }
 
 /// Serializes an immutable [`PerfSnapshot`] directly into a Psychoscript JS object (`contract.json` 1.16).
@@ -554,14 +576,7 @@ pub fn to_js_val(ctx: &mut HostCtx<'_>, snap: &PerfSnapshot) -> Val {
     let w = &*snap.window;
     let win = crate::plugin_host::cx::with_app(|app| {
         super::with_live_snapshot(app, |live, origin| {
-            live_window_js(
-                ctx,
-                live,
-                origin,
-                w.revision,
-                snap.window.observed,
-                w.latency.minimum_samples,
-            )
+            live_window_js(ctx, live, origin, w.revision, snap.window.observed, w.latency.minimum_samples)
         })
     })
     .flatten()
@@ -579,43 +594,17 @@ pub fn to_js_val(ctx: &mut HostCtx<'_>, snap: &PerfSnapshot) -> Val {
         })
         .collect();
     let mem_arr = ctx.new_array_from(&mem_vals);
-    let proc_obj = ctx.new_object(6);
-    let status_s = ctx.new_str(p.status.as_str());
-    ctx.obj_set_str(proc_obj, "revision", Val::num(p.revision as f64));
-    ctx.obj_set_str(proc_obj, "status", status_s);
-    ctx.obj_set_str(proc_obj, "samples", mem_arr);
-    set_opt_num(ctx, proc_obj, "rssBytesPerSecond", p.rss_slope_bytes_per_sec);
-    set_opt_i64(ctx, proc_obj, "lastRestRssDropBytes", rest_drop_i64(p));
-    set_opt_num(ctx, proc_obj, "lastRestReclaimAtMs", p.last_rest_reclaim_at_ms);
-
-    let root = ctx.new_object(2);
-    ctx.obj_set_str(root, "window", win);
-    ctx.obj_set_str(root, "process", proc_obj);
-    root
+    build_root_js(ctx, win, p, "samples", Some(mem_arr))
 }
 
 /// Serializes a compact scalar `PerfSummary` omitting `frames[]`, `recentBreaches[]`,
 /// `exclusiveMs`, and `process.samples[]` (`contract.json` 1.19).
 pub fn to_summary_js_val(ctx: &mut HostCtx<'_>, snap: &PerfSnapshot) -> Val {
     let w = &*snap.window;
-    let act = activity_obj(ctx, w.activity);
-    let lat = latency_obj(ctx, &w.latency);
-    let caches = caches_obj(ctx, w.caches);
     let ceil_ms = w.ceil_ms.unwrap_or_else(|| {
-        compute_frame_ceil(
-            &w.frames,
-            w.latency.budget_ms as f32,
-            w.latency.p995.map(|b| b.lower_ms as f32),
-        )
+        compute_frame_ceil(&w.frames, w.latency.budget_ms as f32, w.latency.p995.map(|b| b.lower_ms as f32))
     });
-
-    let win = ctx.new_object(15);
-    let cap_s = ctx.new_str(capture_str(w.capture));
-    ctx.obj_set_str(win, "revision", Val::num(w.revision as f64));
-    ctx.obj_set_str(win, "observed", Val::bool(snap.window.observed));
-    ctx.obj_set_str(win, "capture", cap_s);
-    ctx.obj_set_str(win, "activity", act);
-    ctx.obj_set_str(win, "latency", lat);
+    let win = begin_window_obj(ctx, 15, w.revision, snap.window.observed, w.capture, w.activity, &w.latency);
     ctx.obj_set_str(win, "ceilMs", Val::num(f64::from(ceil_ms)));
     ctx.obj_set_str(win, "hasFrames", Val::bool(w.has_frames()));
     set_opt_num(ctx, win, "meanAllocBytes", w.mean_alloc_bytes);
@@ -626,53 +615,25 @@ pub fn to_summary_js_val(ctx: &mut HostCtx<'_>, snap: &PerfSnapshot) -> Val {
     let (worst_stage, peak_stage, mean_stage) = crate::plugin_host::cx::with_app(|app| {
         super::with_live_snapshot(app, |live, _| {
             let sample_stage = |sample: Option<&FrameSample>| {
-                sample
-                    .and_then(|s| s.stages.as_ref())
-                    .and_then(StageTimes::largest_non_pacing_stage)
-                    .map(stage_name)
+                sample.and_then(|s| s.stages.as_ref()).and_then(StageTimes::largest_non_pacing_stage).map(stage_name)
             };
             (
                 sample_stage(live.worst()),
                 sample_stage(live.held_peak()),
-                live.mean_stages()
-                    .and_then(|t| t.largest_non_pacing_stage())
-                    .map(stage_name),
+                live.mean_stages().and_then(|t| t.largest_non_pacing_stage()).map(stage_name),
             )
         })
     })
     .flatten()
     .unwrap_or((None, None, None));
-    if let Some(d) = w.worst.as_ref() {
-        let v = frame_summary_obj(ctx, d, worst_stage);
-        ctx.obj_set_str(win, "worst", v);
-    }
-    if let Some(d) = w.held_peak.as_ref() {
-        let v = frame_summary_obj(ctx, d, peak_stage);
-        ctx.obj_set_str(win, "heldPeak", v);
-    }
-    if let Some(st) = w.mean_stages.as_ref() {
-        let v = stages_obj(ctx, st, false, mean_stage);
-        ctx.obj_set_str(win, "meanStages", v);
-    }
-    ctx.obj_set_str(win, "eligibleStageFrames", Val::num(w.eligible_stage_frames as f64));
-    set_opt_str(ctx, win, "dominantBreachStage", w.dominant_breach_stage.map(stage_name));
-    ctx.obj_set_str(win, "caches", caches);
-
+    let worst = w.worst.as_ref().map(|d| frame_summary_obj(ctx, d, worst_stage));
+    let held_peak = w.held_peak.as_ref().map(|d| frame_summary_obj(ctx, d, peak_stage));
+    let mean_stages = w.mean_stages.as_ref().map(|st| stages_obj(ctx, st, false, mean_stage));
+    let win = finish_window_obj(
+        ctx, win, worst, held_peak, mean_stages,
+        w.eligible_stage_frames, w.dominant_breach_stage, w.caches,
+    );
     let p = &*snap.process;
-    let proc_obj = ctx.new_object(6);
-    let status_s = ctx.new_str(p.status.as_str());
-    ctx.obj_set_str(proc_obj, "revision", Val::num(p.revision as f64));
-    ctx.obj_set_str(proc_obj, "status", status_s);
-    if let Some(m) = p.samples.last() {
-        let v = mem_point_obj(ctx, m, snap.process.latest_allocator);
-        ctx.obj_set_str(proc_obj, "latest", v);
-    }
-    set_opt_num(ctx, proc_obj, "rssBytesPerSecond", p.rss_slope_bytes_per_sec);
-    set_opt_i64(ctx, proc_obj, "lastRestRssDropBytes", rest_drop_i64(p));
-    set_opt_num(ctx, proc_obj, "lastRestReclaimAtMs", p.last_rest_reclaim_at_ms);
-
-    let root = ctx.new_object(2);
-    ctx.obj_set_str(root, "window", win);
-    ctx.obj_set_str(root, "process", proc_obj);
-    root
+    let latest = p.samples.last().map(|m| mem_point_obj(ctx, m, snap.process.latest_allocator));
+    build_root_js(ctx, win, p, "latest", latest)
 }

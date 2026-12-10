@@ -61,20 +61,10 @@ pub(crate) mod stage {
 
     /// All desktop scheduler stages in execution order.
     pub const ALL: &[Stage] = &[
-        INGEST_HYDRATE,
-        INGEST_SERVERS,
-        INGEST_LOCAL,
-        INGEST_DISPATCH,
-        INGEST_SESSION_PRE,
-        INGEST_PAGES,
-        INGEST_STREAM,
-        DERIVE_TIMELINE,
-        DERIVE_SEARCH,
-        DERIVE_COMPOSER,
-        REACT_PANELS,
-        REACT_STATUS,
-        REACT_SHELL,
-        PERSIST_FLUSH,
+        INGEST_HYDRATE, INGEST_SERVERS, INGEST_LOCAL, INGEST_DISPATCH,
+        INGEST_SESSION_PRE, INGEST_PAGES, INGEST_STREAM,
+        DERIVE_TIMELINE, DERIVE_SEARCH, DERIVE_COMPOSER,
+        REACT_PANELS, REACT_STATUS, REACT_SHELL, PERSIST_FLUSH,
     ];
 }
 
@@ -129,25 +119,17 @@ impl DockFaceSnap {
         match current {
             Some(id) => {
                 self.state = DockFacePresence::Shown;
-                if self.buf != id {
-                    self.buf.clear();
-                    self.buf.push_str(id);
-                }
+                if self.buf != id { self.buf.clear(); self.buf.push_str(id); }
             }
             None => {
                 self.state = DockFacePresence::Empty;
-                if self.buf.capacity() > 0 {
-                    self.buf = String::new();
-                }
+                if self.buf.capacity() > 0 { self.buf = String::new(); }
             }
         }
     }
 
     fn take_changed(&mut self, current: Option<&str>) -> bool {
-        let asked = match self.state {
-            DockFacePresence::Shown => Some(self.buf.as_str()),
-            DockFacePresence::Empty => None,
-        };
+        let asked = (self.state == DockFacePresence::Shown).then_some(self.buf.as_str());
         self.state = DockFacePresence::Empty;
         current != asked
     }
@@ -178,54 +160,53 @@ pub(crate) fn is_resize_dragging(s: &App) -> bool {
 }
 
 #[inline]
-fn can_throttle(s: &App) -> bool {
-    s.live() && !headless() && s.fixture_run.stage.is_none()
-}
-
+fn can_throttle(s: &App) -> bool { s.live() && !headless() && s.fixture_run.stage.is_none() }
 #[inline]
-fn ensure_tick_frame(s: &mut App) -> &TickFrame {
-    s.kernel.slots.get_or_default_untracked(&TICK_FRAME)
-}
+fn ensure_tick_frame(s: &mut App) -> &TickFrame { s.kernel.slots.get_or_default_untracked(&TICK_FRAME) }
 
-/// Decides whether parked background server halves (`poll.bg_servers`) should swap in and poll
-/// on this tick via [`BgServerCadence`], enforcing `100 ms` (10 Hz) even during active foreground
-/// streaming/scrolling while flushing immediately on drag release or after an idle gap.
-pub(crate) fn should_poll_bg_servers(s: &mut App, now: f64, tx: &mut Tx) -> bool {
-    let (dragging, throttle) = (is_resize_dragging(s), can_throttle(s));
-    let tf = ensure_tick_frame(s);
+fn step_bg_cadence(tf: &TickFrame, event: BgServerEvent, tx: &mut Tx) -> bool {
     let mut state = tf.bg_srv_cadence.get();
-    let event = BgServerEvent::Poll { now, throttle, dragging };
     let (should_poll, wake) = step_bg_server_cadence(&mut state, event);
     tf.bg_srv_cadence.set(state);
     apply_wake(tx, BG_SRV_WAKE_KEY, wake);
     should_poll
 }
 
+/// Decides whether parked background server halves (`poll.bg_servers`) should swap in and poll
+/// on this tick via [`BgServerCadence`], enforcing `100 ms` (10 Hz) even during active foreground
+/// streaming/scrolling while flushing immediately on drag release or after an idle gap.
+pub(crate) fn should_poll_bg_servers(s: &mut App, now: f64, tx: &mut Tx) -> bool {
+    let event = BgServerEvent::Poll { now, throttle: can_throttle(s), dragging: is_resize_dragging(s) };
+    step_bg_cadence(ensure_tick_frame(s), event, tx)
+}
+
 /// Resets [`BgServerCadence`] and cancels any pending `BG_SRV_WAKE_KEY` when zero parked servers remain.
 pub(crate) fn cancel_bg_servers_wake(s: &mut App, tx: &mut Tx) {
-    let Some(tf) = s.kernel.slots.try_untracked(&TICK_FRAME) else { return };
-    let mut state = tf.bg_srv_cadence.get();
-    let (_, wake) = step_bg_server_cadence(&mut state, BgServerEvent::Empty);
-    tf.bg_srv_cadence.set(state);
-    apply_wake(tx, BG_SRV_WAKE_KEY, wake);
+    if let Some(tf) = s.kernel.slots.try_untracked(&TICK_FRAME) {
+        step_bg_cadence(tf, BgServerEvent::Empty, tx);
+    }
+}
+
+fn step_cadence(s: &mut App, event: PollCadenceEvent, tx: &mut Tx) -> PollCadenceDecision {
+    let tf = ensure_tick_frame(s);
+    let mut state = tf.cadence.get();
+    let decision = step_poll_cadence(&mut state, event);
+    tf.cadence.set(state);
+    apply_wake(tx, CADENCE_WAKE_KEY, decision.wake);
+    decision
 }
 
 fn select_poll_cadence(s: &mut App, now: f64, tx: &mut Tx) -> (PollCadenceDecision, QuietStamp) {
     let stamp = capture_quiet_stamp(s, tx);
-    let activity = capture_idle_activity(s);
     let input = PollCadenceInput {
         now,
         throttle: can_throttle(s),
         dragging: is_resize_dragging(s),
         input_active: tx.input_waiting() || tx.is_app_dragging(),
-        activity,
+        activity: capture_idle_activity(s),
         stamp,
     };
-    let tf = ensure_tick_frame(s);
-    let mut state = tf.cadence.get();
-    let mut decision = step_poll_cadence(&mut state, PollCadenceEvent::Begin(input));
-    tf.cadence.set(state);
-    apply_wake(tx, CADENCE_WAKE_KEY, decision.wake);
+    let mut decision = step_cadence(s, PollCadenceEvent::Begin(input), tx);
     if decision.mode == PollMode::Quiet && !files_has_pending_work(s) {
         decision.skip_mask |= SKIP_FILES_QUIET;
     }
@@ -242,21 +223,7 @@ fn finish_poll_cadence(
 ) {
     let post_stamp = capture_quiet_stamp(s, tx);
     let post_active_mask = capture_idle_activity(s).active_gate_mask();
-    let tf = ensure_tick_frame(s);
-    let mut state = tf.cadence.get();
-    let decision = step_poll_cadence(
-        &mut state,
-        PollCadenceEvent::Finished {
-            now,
-            mode,
-            skipped_mask,
-            pre_stamp,
-            post_stamp,
-            post_active_mask,
-        },
-    );
-    tf.cadence.set(state);
-    apply_wake(tx, CADENCE_WAKE_KEY, decision.wake);
+    step_cadence(s, PollCadenceEvent::Finished { now, mode, skipped_mask, pre_stamp, post_stamp, post_active_mask }, tx);
 }
 
 fn take_skip_plan(s: &mut App, scheduler: &LifecycleScheduler<App>) -> SkipPlan {
@@ -316,11 +283,9 @@ enum SpanCursor {
 
 impl SpanCursor {
     #[inline]
-    fn last_active(self) -> Instant {
-        match self {
-            Self::Fresh(at) | Self::Stale(at) => at,
-        }
-    }
+    fn last_active(self) -> Instant { match self { Self::Fresh(at) | Self::Stale(at) => at } }
+    #[inline]
+    fn refresh(self) -> Instant { match self { Self::Fresh(at) => at, Self::Stale(_) => rune::time::now() } }
 }
 
 /// Explicit per-poll state machine for coalescing consecutive same-bucket host sub-spans.
@@ -372,17 +337,13 @@ struct SpanBatch<'a> {
 
 impl<'a> SpanBatch<'a> {
     #[inline]
-    fn new(spans: &'a HostSpanHandle) -> Self {
-        Self { spans, phase: SpanPhase::Unprobed, top: TopSystem::Empty }
-    }
+    fn new(spans: &'a HostSpanHandle) -> Self { Self { spans, phase: SpanPhase::Unprobed, top: TopSystem::Empty } }
 
     /// Marks the open span cursor stale when a system is skipped (`SameFrame` / `Drag`) so the
     /// next runnable system samples a fresh `rune::time::now()` before executing.
     #[inline]
     fn note_skipped(&mut self) {
-        if let SpanPhase::Open { cursor, .. } = &mut self.phase
-            && let SpanCursor::Fresh(at) = *cursor
-        {
+        if let SpanPhase::Open { cursor, .. } = &mut self.phase && let SpanCursor::Fresh(at) = *cursor {
             *cursor = SpanCursor::Stale(at);
         }
     }
@@ -410,14 +371,9 @@ impl<'a> SpanBatch<'a> {
         if let SpanPhase::Open { id, cursor, .. } = &mut self.phase
             && *id == span_id
         {
-            return Some(match *cursor {
-                SpanCursor::Fresh(at) => at,
-                SpanCursor::Stale(_) => {
-                    let fresh = rune::time::now();
-                    *cursor = SpanCursor::Fresh(fresh);
-                    fresh
-                }
-            });
+            let at = cursor.refresh();
+            *cursor = SpanCursor::Fresh(at);
+            return Some(at);
         }
         match std::mem::replace(&mut self.phase, SpanPhase::Inactive) {
             SpanPhase::Inactive => None,
@@ -428,19 +384,13 @@ impl<'a> SpanBatch<'a> {
                 }
                 let start = rune::time::now();
                 let token = self.spans.enter_span_at(span_id, start)?;
-                if was_unprobed {
-                    self.spans.note_poll_pass();
-                }
+                if was_unprobed { self.spans.note_poll_pass(); }
                 self.phase = SpanPhase::Open { id: span_id, token, cursor: SpanCursor::Fresh(start) };
                 Some(start)
             }
             SpanPhase::Open { token, cursor, .. } => {
-                let exit_at = cursor.last_active();
-                self.spans.exit_span_at(token, exit_at);
-                let enter_at = match cursor {
-                    SpanCursor::Fresh(at) => at,
-                    SpanCursor::Stale(_) => rune::time::now(),
-                };
+                self.spans.exit_span_at(token, cursor.last_active());
+                let enter_at = cursor.refresh();
                 let next_token = self.spans.enter_span_at(span_id, enter_at)?;
                 self.phase = SpanPhase::Open { id: span_id, token: next_token, cursor: SpanCursor::Fresh(enter_at) };
                 Some(enter_at)
@@ -450,14 +400,10 @@ impl<'a> SpanBatch<'a> {
 
     #[inline]
     fn run_regular<R>(&mut self, span_id: HostSpanId, name: &'static str, run: impl FnOnce() -> R) -> R {
-        let Some(start) = self.ensure_open(span_id) else {
-            return run();
-        };
+        let Some(start) = self.ensure_open(span_id) else { return run() };
         let out = run();
         let end = rune::time::now();
-        if let SpanPhase::Open { cursor, .. } = &mut self.phase {
-            *cursor = SpanCursor::Fresh(end);
-        }
+        if let SpanPhase::Open { cursor, .. } = &mut self.phase { *cursor = SpanCursor::Fresh(end); }
         self.top.record(name, end.saturating_duration_since(start));
         out
     }
@@ -494,11 +440,7 @@ impl<'a> SpanBatch<'a> {
     }
 }
 
-impl Drop for SpanBatch<'_> {
-    fn drop(&mut self) {
-        self.finish();
-    }
-}
+impl Drop for SpanBatch<'_> { fn drop(&mut self) { self.finish(); } }
 
 fn run_poll_tail(s: &mut App, tx: &mut Tx, app_changed: bool) -> bool {
     crate::shell::memory_reclaim::poll(s, tx, app_changed);
@@ -564,11 +506,8 @@ pub(crate) fn poll_stream(s: &mut App, now: f64, tx: &mut Tx) -> bool {
     }
     // The next playback event is due by the clock: the window frames then too (not only when the
     // playback thread's wake arrives, which may be a frame later), as a timer asks.
-    if let Some(&(at, _, _)) = s.fixture_run.playback.front() {
-        tx.wake_at(at);
-    }
-    changed |= stop::poll(s, now, tx);
-    changed
+    if let Some(&(at, _, _)) = s.fixture_run.playback.front() { tx.wake_at(at); }
+    changed | stop::poll(s, now, tx)
 }
 
 /// Arms queue/start timers and runs `submit::poll` right after rewind/fork/jump polls.
@@ -655,41 +594,37 @@ pub(crate) fn poll(s: &mut App, now: f64, tx: &mut Tx) -> bool {
     if *s.kernel.slots.untracked(&NOW_MINUTE) != Some(min) {
         *s.kernel.slots.get_mut(&NOW_MINUTE) = Some(min);
     }
-    let second_ticked = {
+    let next_sec = match {
         let clock = s.kernel.slots.untracked(&NOW_SECOND);
-        match step_second_clock(clock.state, clock.observed_sec.get(), sec) {
-            SecondClockTransition::Noop => false,
-            SecondClockTransition::Publish { sec } => {
-                let slot = s.kernel.slots.get_mut(&NOW_SECOND);
-                slot.state = SecondClockState::Active { sec };
-                slot.observed_sec.set(None);
-                true
-            }
-            SecondClockTransition::SettleIdle => {
-                let slot = s.kernel.slots.get_mut(&NOW_SECOND);
-                slot.state = SecondClockState::Idle;
-                slot.observed_sec.set(None);
-                false
-            }
-        }
+        step_second_clock(clock.state, clock.observed_sec.get(), sec)
+    } {
+        SecondClockTransition::Noop => None,
+        SecondClockTransition::Publish { sec } => Some((SecondClockState::Active { sec }, true)),
+        SecondClockTransition::SettleIdle => Some((SecondClockState::Idle, false)),
+    };
+    let second_ticked = if let Some((state, published)) = next_sec {
+        let slot = s.kernel.slots.get_mut(&NOW_SECOND);
+        slot.state = state;
+        slot.observed_sec.set(None);
+        published
+    } else {
+        false
     };
     demo::poll(s);
     // The morph loop is for watching: the composer it lands on doesn't take the keys.
-    if s.fixture_run.stage.is_some_and(|st| st.watch()) {
-        s.composer.focused = false;
-    }
+    if s.fixture_run.stage.is_some_and(|st| st.watch()) { s.composer.focused = false; }
     let (decision, pre_stamp) = select_poll_cadence(s, now, tx);
     let skip_mask = decision.skip_mask;
     let scheduler = s.kernel.scheduler.clone();
-    let perf_spans = crate::shell::perf::active_span_handle(s);
-    let (app_changed, perf_changed) = if let Some(ref spans) = perf_spans {
+    fn is_skipped(plan: Option<&SkipPlan>, idx: usize, mask: u16) -> bool {
+        plan.and_then(|sp| sp.flags.get(idx)).is_some_and(|&f| (f & mask) != 0)
+    }
+    let skip_plan = (skip_mask != 0).then(|| take_skip_plan(s, &scheduler));
+    let (app_changed, perf_changed) = if let Some(ref spans) = crate::shell::perf::active_span_handle(s) {
         let span_plan = take_span_plan(s, &scheduler);
-        let skip_plan = (skip_mask != 0).then(|| take_skip_plan(s, &scheduler));
         let mut batch = SpanBatch::new(spans);
         let app_changed = scheduler.run_all_indexed(s, now, tx, &mut |idx, s, now, tx, run| {
-            if let Some(ref sp) = skip_plan
-                && sp.flags.get(idx).is_some_and(|&f| (f & skip_mask) != 0)
-            {
+            if is_skipped(skip_plan.as_ref(), idx, skip_mask) {
                 batch.note_skipped();
                 return false;
             }
@@ -698,31 +633,24 @@ pub(crate) fn poll(s: &mut App, now: f64, tx: &mut Tx) -> bool {
                 None => run(s, now, tx),
             }
         });
-        if let Some(sp) = skip_plan {
-            ensure_tick_frame(s).skip_plan.set(Some(sp));
-        }
         let perf_changed = batch.run_tail(crate::shell::perf::spans::POLL_PERSIST_TAIL, || {
             run_poll_tail(s, tx, app_changed)
         });
-        if spans.is_enabled() {
-            ensure_tick_frame(s).span_plan.set(Some(span_plan));
-        }
+        if spans.is_enabled() { ensure_tick_frame(s).span_plan.set(Some(span_plan)); }
         (app_changed, perf_changed)
     } else {
         // Release cached span metadata immediately when no perf monitor is active.
         drop(ensure_tick_frame(s).span_plan.take());
-        let app_changed = if skip_mask != 0 {
-            let skip_plan = take_skip_plan(s, &scheduler);
-            let changed = scheduler.run_all_indexed(s, now, tx, &mut |idx, s, now, tx, run| {
-                skip_plan.flags.get(idx).is_none_or(|&f| (f & skip_mask) == 0) && run(s, now, tx)
-            });
-            ensure_tick_frame(s).skip_plan.set(Some(skip_plan));
-            changed
+        let app_changed = if skip_plan.is_some() {
+            scheduler.run_all_indexed(s, now, tx, &mut |idx, s, now, tx, run| {
+                !is_skipped(skip_plan.as_ref(), idx, skip_mask) && run(s, now, tx)
+            })
         } else {
             scheduler.run_all(s, now, tx)
         };
         (app_changed, run_poll_tail(s, tx, app_changed))
     };
+    if let Some(sp) = skip_plan { ensure_tick_frame(s).skip_plan.set(Some(sp)); }
     finish_poll_cadence(s, now, decision.mode, skip_mask, pre_stamp, tx);
     if app_changed || second_ticked {
         return true;
@@ -747,19 +675,13 @@ pub(crate) fn setup(s: &mut App, waker: Waker) {
     rune::marks::mark("plugins.started");
     let scheduler = s.kernel.scheduler.clone();
     scheduler.run_setup(s, waker);
-    if !s.fixture_run.playback.is_empty() {
-        s.wake_at_playback();
-    }
+    if !s.fixture_run.playback.is_empty() { s.wake_at_playback(); }
     launch::setup(s);
 }
 
 fn hide_snapshot_due(s: &mut App, now: f64) -> bool {
     let tf = ensure_tick_frame(s);
-    if tf
-        .last_hide_save_at
-        .get()
-        .is_some_and(|prev| now >= prev && now - prev < HIDE_SNAPSHOT_COOLDOWN_SECS)
-    {
+    if tf.last_hide_save_at.get().is_some_and(|prev| now >= prev && now - prev < HIDE_SNAPSHOT_COOLDOWN_SECS) {
         return false;
     }
     tf.last_hide_save_at.set(Some(now));

@@ -179,18 +179,10 @@ pub use session_view::{
     subagent_card as agent_rows_view, themes, turns,
 };
 
-mod compaction {
-    pub use session_view::compaction::*;
-}
-mod copied {
-    pub use session_view::copied::*;
-}
-mod turn_errors {
-    pub use session_view::turn_errors::*;
-}
-mod working {
-    pub use session_view::working::*;
-}
+mod compaction { pub use session_view::compaction::*; }
+mod copied { pub use session_view::copied::*; }
+mod turn_errors { pub use session_view::turn_errors::*; }
+mod working { pub use session_view::working::*; }
 
 #[allow(unused_imports)]
 pub(crate) use opencode_platform::{askpass, telemetry, wall, wall_ms, web_fetch};
@@ -259,65 +251,41 @@ pub(crate) fn init_features() {
 
 /// The app's fonts (`packages/app/src/index.css`, `opencode#64797`): Inter (variable) for UI,
 /// and OpenMono Regular (weights below 600), Bold (600 and up), Italic, and Nerd Fonts icons for
-/// both code and the terminal, plus optional CommitMono cuts.
-#[cfg(all(not(target_arch = "wasm32"), not(bundle_assets)))]
-const FONTS: &[&[u8]] = &[
-    include_bytes!("../assets/fonts/InterVariable.ttf"),
-    include_bytes!("../assets/fonts/OpenMono-Regular.ttf"),
-    include_bytes!("../assets/fonts/OpenMono-Bold.ttf"),
-    include_bytes!("../assets/fonts/OpenMono-Italic.ttf"),
-    include_bytes!("../assets/fonts/OpenMono-Icons.ttf"),
-    include_bytes!("../assets/fonts/CommitMono-400-Regular.otf"),
-    include_bytes!("../assets/fonts/CommitMono-700-Regular.otf"),
-    include_bytes!("../assets/fonts/CommitMono-400-Italic.otf"),
-    include_bytes!("../assets/fonts/CommitMono-700-Italic.otf"),
-];
-/// A packaged macOS app's fonts are files in its bundle (`bundle`), mapped so the system does not
-/// read them before the exe's first run. A font whose file is missing is left out.
-#[cfg(bundle_assets)]
-const FONT_FILES: &[&str] = &[
-    "InterVariable.ttf",
-    "OpenMono-Regular.ttf",
-    "OpenMono-Bold.ttf",
-    "OpenMono-Italic.ttf",
-    "OpenMono-Icons.ttf",
-    "CommitMono-400-Regular.otf",
-    "CommitMono-700-Regular.otf",
-    "CommitMono-400-Italic.otf",
-    "CommitMono-700-Italic.otf",
-];
+/// both code and the terminal, plus optional CommitMono cuts. Packaged macOS builds map them from
+/// the bundle (`bundle_assets`); browsers embed only the default faces and fetch `LATE_FONTS` /
+/// `TERMINAL_FONTS` on demand (`scripts/web.ps1`).
+macro_rules! define_fonts {
+    (eager: [$($e:literal),+], italic: [$($i:literal),+], terminal: [$($t:literal),+], commit: [$($c:literal),+]) => {
+        #[cfg(all(not(target_arch = "wasm32"), not(bundle_assets)))]
+        const FONTS: &[&[u8]] = &[
+            $(include_bytes!(concat!("../assets/fonts/", $e)),)+
+            $(include_bytes!(concat!("../assets/fonts/", $i)),)+
+            $(include_bytes!(concat!("../assets/fonts/", $t)),)+
+            $(include_bytes!(concat!("../assets/fonts/", $c)),)+
+        ];
+        #[cfg(bundle_assets)]
+        const FONT_FILES: &[&str] = &[$($e,)+ $($i,)+ $($t,)+ $($c,)+];
+        #[cfg(target_arch = "wasm32")]
+        const FONTS: &[&[u8]] = &[$(include_bytes!(concat!("../assets/fonts/", $e)),)+];
+        #[cfg(target_arch = "wasm32")]
+        pub(crate) const LATE_FONTS: &[&str] = &[$(concat!("fonts/", $i),)+ $(concat!("fonts/", $c),)+];
+        #[cfg(target_arch = "wasm32")]
+        pub(crate) const TERMINAL_FONTS: &[&str] = &[$(concat!("fonts/", $t),)+];
+    };
+}
+define_fonts!(
+    eager: ["InterVariable.ttf", "OpenMono-Regular.ttf", "OpenMono-Bold.ttf"],
+    italic: ["OpenMono-Italic.ttf"],
+    terminal: ["OpenMono-Icons.ttf"],
+    commit: ["CommitMono-400-Regular.otf", "CommitMono-700-Regular.otf", "CommitMono-400-Italic.otf", "CommitMono-700-Italic.otf"]
+);
 #[cfg(bundle_assets)]
 pub(crate) fn fonts() -> &'static [&'static [u8]] {
     static MAPPED: std::sync::OnceLock<Vec<&'static [u8]>> = std::sync::OnceLock::new();
     MAPPED.get_or_init(|| FONT_FILES.iter().filter_map(|file| crate::bundle::map(&format!("fonts/{file}"))).collect())
 }
 #[cfg(not(bundle_assets))]
-pub(crate) fn fonts() -> &'static [&'static [u8]] {
-    FONTS
-}
-/// In a browser, only the fonts the default appearance draws in: the page fetches OpenMono's italic
-/// and Commit Mono once its first frame is up (`LATE_FONTS`), and OpenMono's Nerd Fonts icons
-/// (`OpenMono-Icons.ttf`) when a terminal first attaches (`TERMINAL_FONTS`).
-#[cfg(target_arch = "wasm32")]
-const FONTS: &[&[u8]] = &[
-    include_bytes!("../assets/fonts/InterVariable.ttf"),
-    include_bytes!("../assets/fonts/OpenMono-Regular.ttf"),
-    include_bytes!("../assets/fonts/OpenMono-Bold.ttf"),
-];
-/// The fonts a browser fetches after its first frame, which the web build serves from `fonts/`
-/// beside the page (`scripts/web.ps1`).
-#[cfg(target_arch = "wasm32")]
-pub(crate) const LATE_FONTS: &[&str] = &[
-    "fonts/OpenMono-Italic.ttf",
-    "fonts/CommitMono-400-Regular.otf",
-    "fonts/CommitMono-700-Regular.otf",
-    "fonts/CommitMono-400-Italic.otf",
-    "fonts/CommitMono-700-Italic.otf",
-];
-/// The terminal's Nerd Fonts icon face, which a page fetches when its first terminal attaches
-/// (`terminal::fetch_terminal_font`).
-#[cfg(target_arch = "wasm32")]
-pub(crate) const TERMINAL_FONTS: &[&str] = &["fonts/OpenMono-Icons.ttf"];
+pub(crate) fn fonts() -> &'static [&'static [u8]] { FONTS }
 
 /// The app's spec: `init` makes its state (`App::new`, or `App::empty`).
 pub(crate) fn spec(init: fn() -> App) -> AppSpec<App> {
@@ -652,96 +620,42 @@ pub mod web_api {
     use crate::{App, Route};
 
     pub const LATE_FONTS: &[&str] = crate::LATE_FONTS;
-
-    pub fn arg(name: &str) -> Option<String> {
-        crate::arg(name)
-    }
-
-    pub fn init_features() {
-        crate::init_features();
-    }
-
-    pub fn new_app() -> App {
-        App::new()
-    }
-
     #[cfg(feature = "web-preview")]
     pub const PREVIEW_STORY: &str = crate::stories::COMPOSER_STORY_PATH;
 
+    pub fn arg(name: &str) -> Option<String> { crate::arg(name) }
+    pub fn init_features() { crate::init_features(); }
+    pub fn new_app() -> App { App::new() }
     #[cfg(feature = "web-preview")]
-    pub fn new_preview_app() -> App {
-        App::new_preview()
-    }
+    pub fn new_preview_app() -> App { App::new_preview() }
+    pub fn launch_families() -> (&'static str, &'static str) { crate::appearance::launch_families() }
+    pub fn spec(init: fn() -> App) -> AppSpec<App> { crate::spec(init) }
+    pub fn rune_app(spec: AppSpec<App>) -> rune::App<App> { crate::rune_app(spec) }
+    pub fn poll(s: &mut App, now: f64, tx: &mut Tx) -> bool { crate::poll(s, now, tx) }
+    pub fn storage_start() { crate::storage::start(); }
+    pub fn storage_presented() { crate::storage::presented(); }
+    pub fn storage_flush(reason: opencode_storage::FlushReason, wait: bool) { crate::storage::flush(reason, wait); }
+    pub fn launch_defer() { crate::launch::defer(); }
+    pub fn launch_start_first_reads() { crate::launch::start_first_reads(); }
+    pub fn launch_inbox_waker(handle: AppHandle<App>) -> Waker { crate::launch::inbox_waker(handle) }
+    pub fn launch_ready(s: &mut App, tx: &mut Tx) -> bool { crate::launch::ready(s, tx) }
+    pub fn view_scale(s: &App) -> f32 { crate::windows::view_scale(s) }
+    pub fn set_window_scale(s: &mut App, scale: f32) { s.window.scale = scale; }
+    pub fn set_inbox_wake(s: &mut App, wake: Waker) { s.launch.inbox_wake = Some(wake); }
+    pub fn terminal_flush() { crate::terminal::persist::flush(); }
+    pub fn nav_index(s: &App) -> usize { s.nav.index() }
+    pub fn navigate(s: &mut App, forward: bool, tx: &mut Tx) -> bool { s.navigate(forward, tx) }
+    pub fn settings_open(s: &App) -> bool { s.settings_open() }
 
-    pub fn launch_families() -> (&'static str, &'static str) {
-        crate::appearance::launch_families()
-    }
-
-    pub fn spec(init: fn() -> App) -> AppSpec<App> {
-        crate::spec(init)
-    }
-
-    pub fn rune_app(spec: AppSpec<App>) -> rune::App<App> {
-        crate::rune_app(spec)
-    }
-
-    pub fn attach_perf(
-        app: rune::App<App>,
-        init: impl FnOnce() -> App + 'static,
-    ) -> rune::App<App> {
+    pub fn attach_perf(app: rune::App<App>, init: impl FnOnce() -> App + 'static) -> rune::App<App> {
         let perf = crate::shell::perf::WindowHandle::new();
-        let perf_init = perf.clone();
-        let perf_obs = perf.clone();
+        let (perf_init, perf_obs) = (perf.clone(), perf.clone());
         app.init(move || {
             let mut s = init();
             crate::shell::perf::install(&mut s, perf_init);
             s
         })
         .on_frame_observation_when(perf.gate(), move |ev| perf_obs.observe(ev))
-    }
-
-    pub fn poll(s: &mut App, now: f64, tx: &mut Tx) -> bool {
-        crate::poll(s, now, tx)
-    }
-
-    pub fn storage_start() {
-        crate::storage::start();
-    }
-
-    pub fn storage_presented() {
-        crate::storage::presented();
-    }
-
-    pub fn storage_flush(reason: opencode_storage::FlushReason, wait: bool) {
-        crate::storage::flush(reason, wait);
-    }
-
-    pub fn launch_defer() {
-        crate::launch::defer();
-    }
-
-    pub fn launch_start_first_reads() {
-        crate::launch::start_first_reads();
-    }
-
-    pub fn launch_inbox_waker(handle: AppHandle<App>) -> Waker {
-        crate::launch::inbox_waker(handle)
-    }
-
-    pub fn launch_ready(s: &mut App, tx: &mut Tx) -> bool {
-        crate::launch::ready(s, tx)
-    }
-
-    pub fn view_scale(s: &App) -> f32 {
-        crate::windows::view_scale(s)
-    }
-
-    pub fn set_window_scale(s: &mut App, scale: f32) {
-        s.window.scale = scale;
-    }
-
-    pub fn set_inbox_wake(s: &mut App, wake: Waker) {
-        s.launch.inbox_wake = Some(wake);
     }
 
     pub fn dismiss_touch_keyboard(s: &mut App) -> bool {
@@ -751,26 +665,10 @@ pub mod web_api {
         changed
     }
 
-    pub fn terminal_flush() {
-        crate::terminal::persist::flush();
-    }
-
-    pub fn nav_index(s: &App) -> usize {
-        s.nav.index()
-    }
-
-    pub fn navigate(s: &mut App, forward: bool, tx: &mut Tx) -> bool {
-        s.navigate(forward, tx)
-    }
-
     pub fn active_session_id(s: &App) -> Option<&str> {
         match &*s.route {
             Route::Session { id, .. } => Some(id.as_str()),
             _ => None,
         }
-    }
-
-    pub fn settings_open(s: &App) -> bool {
-        s.settings_open()
     }
 }

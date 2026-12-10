@@ -70,6 +70,13 @@ impl ActiveTarget {
             Self::Inspect { .. } => None,
         }
     }
+
+    const fn busy_kind(&self, fence: CaptureFence) -> BusyKind {
+        match self {
+            Self::Save { .. } => BusyKind::SaveCapturing { fence },
+            Self::Inspect { .. } => BusyKind::InspectCapturing,
+        }
+    }
 }
 
 /// Explicit toast handle for busy-pulse reminders while the native Save dialog is open.
@@ -162,38 +169,16 @@ impl Phase {
     pub(super) const fn live_inspect_status(&self) -> LiveInspectStatus {
         match self {
             Self::Idle | Self::Closed => LiveInspectStatus::Idle,
-            Self::StartingCapture {
-                destination: CaptureDestination::Inspect { .. },
-                ..
+            Self::StartingCapture { destination: CaptureDestination::Inspect { .. }, .. } => {
+                LiveInspectStatus::Capturing
             }
-            | Self::Capturing {
-                target: ActiveTarget::Inspect { .. },
-                ..
-            }
-            | Self::StartingEncode {
-                target: ActiveTarget::Inspect { .. },
-                ..
-            }
-            | Self::Encoding {
-                target: ActiveTarget::Inspect { .. },
-                ..
-            } => LiveInspectStatus::Capturing,
-            Self::StartingCapture {
-                destination: CaptureDestination::Save,
-                ..
-            }
-            | Self::Capturing {
-                target: ActiveTarget::Save { .. },
-                ..
-            }
-            | Self::StartingEncode {
-                target: ActiveTarget::Save { .. },
-                ..
-            }
-            | Self::Encoding {
-                target: ActiveTarget::Save { .. },
-                ..
-            }
+            Self::Capturing { target, .. }
+            | Self::StartingEncode { target, .. }
+            | Self::Encoding { target, .. } => match target {
+                ActiveTarget::Inspect { .. } => LiveInspectStatus::Capturing,
+                ActiveTarget::Save { .. } => LiveInspectStatus::SaveBusy,
+            },
+            Self::StartingCapture { destination: CaptureDestination::Save, .. }
             | Self::Picking { .. }
             | Self::StartingWrite { .. }
             | Self::Writing { .. } => LiveInspectStatus::SaveBusy,
@@ -210,6 +195,34 @@ impl Phase {
         matches!(self, Self::Capturing { fence, .. } if *fence == expected)
     }
 
+    const fn busy_kind(&self) -> Option<BusyKind> {
+        match self {
+            Self::Capturing { fence, target }
+            | Self::StartingEncode { fence, target }
+            | Self::Encoding { fence, target, .. } => Some(target.busy_kind(*fence)),
+            Self::Picking { fence, .. } => Some(BusyKind::Picking { fence: *fence }),
+            Self::Writing { fence, .. } => Some(BusyKind::Writing { fence: *fence }),
+            Self::Idle | Self::StartingCapture { .. } | Self::StartingWrite { .. } | Self::Closed => {
+                None
+            }
+        }
+    }
+
+    fn replace_waiting_toast(&mut self, expected: CaptureFence, toast_id: u64) -> Option<Option<u64>> {
+        let slot = match self {
+            Self::Capturing { fence, target: ActiveTarget::Save { waiting_toast } }
+            | Self::Encoding { fence, target: ActiveTarget::Save { waiting_toast }, .. }
+            | Self::Writing { fence, waiting_toast, .. }
+                if *fence == expected =>
+            {
+                waiting_toast
+            }
+            _ => return None,
+        };
+        let prev = std::mem::replace(slot, toast_id);
+        Some((prev != toast_id).then_some(prev))
+    }
+
     const fn active_toast(&self) -> Option<u64> {
         match self {
             Self::Capturing { target, .. }
@@ -217,10 +230,9 @@ impl Phase {
             | Self::Encoding { target, .. } => target.waiting_toast(),
             Self::Picking { picking_toast, .. } => picking_toast.id(),
             Self::Writing { waiting_toast, .. } => Some(*waiting_toast),
-            Self::Idle
-            | Self::StartingCapture { .. }
-            | Self::StartingWrite { .. }
-            | Self::Closed => None,
+            Self::Idle | Self::StartingCapture { .. } | Self::StartingWrite { .. } | Self::Closed => {
+                None
+            }
         }
     }
 }
@@ -360,15 +372,36 @@ pub(super) enum Effect {
     },
 }
 
+const fn dismiss_opt(id: Option<u64>) -> Effect {
+    match id {
+        Some(id) => Effect::DismissToast(id),
+        None => Effect::None,
+    }
+}
+
+fn fail_to_idle(
+    phase: &mut Phase,
+    origin: FailOrigin,
+    dismiss_toast: Option<u64>,
+    detail: FailDetail,
+) -> Effect {
+    *phase = Phase::Idle;
+    Effect::Fail { origin, dismiss_toast, detail }
+}
+
+fn fail_target(phase: &mut Phase, target: &ActiveTarget, detail: FailDetail) -> Effect {
+    fail_to_idle(phase, target.origin(), target.waiting_toast(), detail)
+}
+
 pub(super) fn step(state: &mut CaptureMachine, event: Event) -> Effect {
     match (std::mem::take(&mut state.phase), event) {
         (Phase::Closed, ev) => {
             state.phase = Phase::Closed;
             match ev {
-                Event::SaveCaptureArmed { waiting_toast, .. }
-                | Event::WriteStarted { waiting_toast, .. } => Effect::DismissToast(waiting_toast),
-                Event::WaitingToastUpdated { toast_id, .. }
-                | Event::PickingToastUpdated { toast_id, .. } => Effect::DismissToast(toast_id),
+                Event::SaveCaptureArmed { waiting_toast: id, .. }
+                | Event::WriteStarted { waiting_toast: id, .. }
+                | Event::WaitingToastUpdated { toast_id: id, .. }
+                | Event::PickingToastUpdated { toast_id: id, .. } => Effect::DismissToast(id),
                 _ => Effect::None,
             }
         }
@@ -381,163 +414,48 @@ pub(super) fn step(state: &mut CaptureMachine, event: Event) -> Effect {
             state.phase = Phase::StartingCapture { fence, destination };
             effect
         }
-        (Phase::Capturing { fence, target }, Event::Request { .. }) => {
-            let busy = match &target {
-                ActiveTarget::Save { .. } => BusyKind::SaveCapturing { fence },
-                ActiveTarget::Inspect { .. } => BusyKind::InspectCapturing,
-            };
-            state.phase = Phase::Capturing { fence, target };
-            Effect::PulseBusy(busy)
-        }
-        (Phase::StartingEncode { fence, target }, Event::Request { .. }) => {
-            let busy = match &target {
-                ActiveTarget::Save { .. } => BusyKind::SaveCapturing { fence },
-                ActiveTarget::Inspect { .. } => BusyKind::InspectCapturing,
-            };
-            state.phase = Phase::StartingEncode { fence, target };
-            Effect::PulseBusy(busy)
-        }
-        (Phase::Encoding { fence, target, rx }, Event::Request { .. }) => {
-            let busy = match &target {
-                ActiveTarget::Save { .. } => BusyKind::SaveCapturing { fence },
-                ActiveTarget::Inspect { .. } => BusyKind::InspectCapturing,
-            };
-            state.phase = Phase::Encoding { fence, target, rx };
-            Effect::PulseBusy(busy)
-        }
-        (phase @ Phase::Picking { fence, .. }, Event::Request { .. }) => {
+        (phase, Event::Request { .. }) => {
+            let effect = phase.busy_kind().map_or(Effect::None, Effect::PulseBusy);
             state.phase = phase;
-            Effect::PulseBusy(BusyKind::Picking { fence })
-        }
-        (phase @ Phase::Writing { fence, .. }, Event::Request { .. }) => {
-            state.phase = phase;
-            Effect::PulseBusy(BusyKind::Writing { fence })
+            effect
         }
         (
-            Phase::StartingCapture {
-                fence,
-                destination: CaptureDestination::Save,
-            },
-            Event::SaveCaptureArmed {
-                fence: f,
-                waiting_toast,
-            },
+            Phase::StartingCapture { fence, destination: CaptureDestination::Save },
+            Event::SaveCaptureArmed { fence: f, waiting_toast },
         ) if f == fence => {
-            state.phase = Phase::Capturing {
-                fence,
-                target: ActiveTarget::Save { waiting_toast },
-            };
+            state.phase = Phase::Capturing { fence, target: ActiveTarget::Save { waiting_toast } };
             Effect::ArmFramePrepare { fence }
         }
-        (phase, Event::SaveCaptureArmed { waiting_toast, .. }) => {
-            state.phase = phase;
-            Effect::DismissToast(waiting_toast)
-        }
         (
-            Phase::StartingCapture {
-                fence,
-                destination: CaptureDestination::Inspect { return_focus },
-            },
+            Phase::StartingCapture { fence, destination: CaptureDestination::Inspect { return_focus } },
             Event::InspectCaptureArmed { fence: f },
         ) if f == fence => {
-            state.phase = Phase::Capturing {
-                fence,
-                target: ActiveTarget::Inspect { return_focus },
-            };
+            state.phase = Phase::Capturing { fence, target: ActiveTarget::Inspect { return_focus } };
             Effect::ArmFramePrepare { fence }
         }
-        (
-            Phase::Capturing {
-                fence,
-                target: ActiveTarget::Save { waiting_toast },
-            },
-            Event::WaitingToastUpdated { fence: f, toast_id },
-        ) if f == fence => {
-            let stale = (waiting_toast != toast_id).then_some(waiting_toast);
-            state.phase = Phase::Capturing {
-                fence,
-                target: ActiveTarget::Save {
-                    waiting_toast: toast_id,
-                },
+        (mut phase, Event::WaitingToastUpdated { fence, toast_id }) => {
+            let effect = match phase.replace_waiting_toast(fence, toast_id) {
+                Some(stale) => dismiss_opt(stale),
+                None => Effect::DismissToast(toast_id),
             };
-            stale.map_or(Effect::None, Effect::DismissToast)
-        }
-        (
-            Phase::Encoding {
-                fence,
-                target: ActiveTarget::Save { waiting_toast },
-                rx,
-            },
-            Event::WaitingToastUpdated { fence: f, toast_id },
-        ) if f == fence => {
-            let stale = (waiting_toast != toast_id).then_some(waiting_toast);
-            state.phase = Phase::Encoding {
-                fence,
-                target: ActiveTarget::Save {
-                    waiting_toast: toast_id,
-                },
-                rx,
-            };
-            stale.map_or(Effect::None, Effect::DismissToast)
-        }
-        (
-            Phase::Writing {
-                fence,
-                waiting_toast,
-                rx,
-            },
-            Event::WaitingToastUpdated { fence: f, toast_id },
-        ) if f == fence => {
-            let stale = (waiting_toast != toast_id).then_some(waiting_toast);
-            state.phase = Phase::Writing {
-                fence,
-                waiting_toast: toast_id,
-                rx,
-            };
-            stale.map_or(Effect::None, Effect::DismissToast)
-        }
-        (phase, Event::WaitingToastUpdated { toast_id, .. }) => {
             state.phase = phase;
-            Effect::DismissToast(toast_id)
+            effect
         }
         (
-            Phase::Picking {
-                fence,
-                frozen,
-                picking_toast,
-            },
+            Phase::Picking { fence, frozen, picking_toast },
             Event::PickingToastUpdated { fence: f, toast_id },
         ) if f == fence => {
             let stale = picking_toast.id().filter(|&prev| prev != toast_id);
-            state.phase = Phase::Picking {
-                fence,
-                frozen,
-                picking_toast: PickingToast::Shown(toast_id),
-            };
-            stale.map_or(Effect::None, Effect::DismissToast)
+            state.phase = Phase::Picking { fence, frozen, picking_toast: PickingToast::Shown(toast_id) };
+            dismiss_opt(stale)
         }
-        (phase, Event::PickingToastUpdated { toast_id, .. }) => {
-            state.phase = phase;
-            Effect::DismissToast(toast_id)
-        }
-        (Phase::Capturing { fence, target }, Event::Prepared { fence: f, result })
-            if f == fence =>
-        {
+        (Phase::Capturing { fence, target }, Event::Prepared { fence: f, result }) if f == fence => {
             match result {
                 Ok(prepared) => {
                     state.phase = Phase::StartingEncode { fence, target };
                     Effect::BeginEncode { fence, prepared }
                 }
-                Err(why) => {
-                    let origin = target.origin();
-                    let dismiss_toast = target.waiting_toast();
-                    state.phase = Phase::Idle;
-                    Effect::Fail {
-                        origin,
-                        dismiss_toast,
-                        detail: FailDetail::Plain(why),
-                    }
-                }
+                Err(why) => fail_target(&mut state.phase, &target, FailDetail::Plain(why)),
             }
         }
         (Phase::StartingEncode { fence, target }, Event::EncodeStarted { fence: f, rx })
@@ -549,14 +467,7 @@ pub(super) fn step(state: &mut CaptureMachine, event: Event) -> Effect {
         (Phase::StartingEncode { fence, target }, Event::EncodeSpawnFailed { fence: f, why })
             if f == fence =>
         {
-            let origin = target.origin();
-            let dismiss_toast = target.waiting_toast();
-            state.phase = Phase::Idle;
-            Effect::Fail {
-                origin,
-                dismiss_toast,
-                detail: FailDetail::Plain(why),
-            }
+            fail_target(&mut state.phase, &target, FailDetail::Plain(why))
         }
         (Phase::Encoding { fence, target, .. }, Event::EncodeFinished(outcome))
             if outcome.fence == fence =>
@@ -564,179 +475,81 @@ pub(super) fn step(state: &mut CaptureMachine, event: Event) -> Effect {
             match outcome.result {
                 Ok(frozen) => match target {
                     ActiveTarget::Save { waiting_toast } => {
-                        state.phase = Phase::Picking {
-                            fence,
-                            frozen,
-                            picking_toast: PickingToast::None,
-                        };
-                        Effect::OpenSaveDialog {
-                            fence,
-                            waiting_toast,
-                        }
+                        state.phase = Phase::Picking { fence, frozen, picking_toast: PickingToast::None };
+                        Effect::OpenSaveDialog { fence, waiting_toast }
                     }
                     ActiveTarget::Inspect { return_focus } => {
                         state.phase = Phase::Idle;
-                        Effect::OpenViewer {
-                            frozen,
-                            return_focus,
-                        }
+                        Effect::OpenViewer { frozen, return_focus }
                     }
                 },
-                Err(why) => {
-                    let origin = target.origin();
-                    let dismiss_toast = target.waiting_toast();
-                    state.phase = Phase::Idle;
-                    Effect::Fail {
-                        origin,
-                        dismiss_toast,
-                        detail: FailDetail::Plain(why),
-                    }
-                }
+                Err(why) => fail_target(&mut state.phase, &target, FailDetail::Plain(why)),
             }
         }
         (Phase::Encoding { fence, target, .. }, Event::EncodeChannelClosed { fence: f })
             if f == fence =>
         {
-            let origin = target.origin();
-            let dismiss_toast = target.waiting_toast();
-            state.phase = Phase::Idle;
-            Effect::Fail {
-                origin,
-                dismiss_toast,
-                detail: FailDetail::WorkerStopped,
-            }
+            fail_target(&mut state.phase, &target, FailDetail::WorkerStopped)
         }
-        (
-            Phase::Picking {
-                fence,
-                frozen,
-                picking_toast,
-            },
-            Event::DialogPicked { fence: f, dest },
-        ) if f == fence => {
+        (Phase::Picking { fence, frozen, picking_toast }, Event::DialogPicked { fence: f, dest })
+            if f == fence =>
+        {
             state.phase = Phase::StartingWrite { fence };
-            Effect::BeginWrite {
-                fence,
-                dest,
-                frozen,
-                dismiss_toast: picking_toast.id(),
-            }
+            Effect::BeginWrite { fence, dest, frozen, dismiss_toast: picking_toast.id() }
         }
-        (
-            Phase::Picking {
-                fence,
-                picking_toast,
-                ..
-            },
-            Event::DialogCancelled { fence: f },
-        ) if f == fence => {
+        (Phase::Picking { fence, picking_toast, .. }, Event::DialogCancelled { fence: f })
+            if f == fence =>
+        {
             state.phase = Phase::Idle;
-            picking_toast
-                .id()
-                .map_or(Effect::None, Effect::DismissToast)
+            dismiss_opt(picking_toast.id())
         }
-        (
-            Phase::Picking {
-                fence,
-                picking_toast,
-                ..
-            },
-            Event::DialogFailed { fence: f, why },
-        ) if f == fence => {
-            state.phase = Phase::Idle;
-            Effect::Fail {
-                origin: FailOrigin::Save,
-                dismiss_toast: picking_toast.id(),
-                detail: FailDetail::Plain(why),
-            }
+        (Phase::Picking { fence, picking_toast, .. }, Event::DialogFailed { fence: f, why })
+            if f == fence =>
+        {
+            fail_to_idle(&mut state.phase, FailOrigin::Save, picking_toast.id(), FailDetail::Plain(why))
         }
-        (
-            Phase::StartingWrite { fence },
-            Event::WriteStarted {
-                fence: f,
-                waiting_toast,
-                rx,
-            },
-        ) if f == fence => {
-            state.phase = Phase::Writing {
-                fence,
-                waiting_toast,
-                rx,
-            };
+        (Phase::StartingWrite { fence }, Event::WriteStarted { fence: f, waiting_toast, rx })
+            if f == fence =>
+        {
+            state.phase = Phase::Writing { fence, waiting_toast, rx };
             Effect::None
-        }
-        (phase, Event::WriteStarted { waiting_toast, .. }) => {
-            state.phase = phase;
-            Effect::DismissToast(waiting_toast)
         }
         (Phase::StartingWrite { fence }, Event::WriteSpawnFailed { fence: f, why })
             if f == fence =>
         {
-            state.phase = Phase::Idle;
-            Effect::Fail {
-                origin: FailOrigin::Save,
-                dismiss_toast: None,
-                detail: FailDetail::Plain(why),
-            }
+            fail_to_idle(&mut state.phase, FailOrigin::Save, None, FailDetail::Plain(why))
         }
-        (
-            Phase::Writing {
-                fence,
-                waiting_toast,
-                ..
-            },
-            Event::WriteFinished(outcome),
-        ) if outcome.fence == fence => {
+        (Phase::Writing { fence, waiting_toast, .. }, Event::WriteFinished(outcome))
+            if outcome.fence == fence =>
+        {
             state.phase = Phase::Idle;
-            Effect::WriteComplete {
-                waiting_toast,
-                result: outcome.result,
-            }
+            Effect::WriteComplete { waiting_toast, result: outcome.result }
         }
-        (
-            Phase::Writing {
-                fence,
-                waiting_toast,
-                ..
-            },
-            Event::WriteChannelClosed { fence: f },
-        ) if f == fence => {
+        (Phase::Writing { fence, waiting_toast, .. }, Event::WriteChannelClosed { fence: f })
+            if f == fence =>
+        {
             state.phase = Phase::Idle;
-            Effect::WriteComplete {
-                waiting_toast,
-                result: Err(WriteFailure::WorkerStopped),
-            }
+            Effect::WriteComplete { waiting_toast, result: Err(WriteFailure::WorkerStopped) }
         }
-        (
-            Phase::StartingCapture {
-                destination: CaptureDestination::Inspect { .. },
-                ..
-            }
-            | Phase::Capturing {
-                target: ActiveTarget::Inspect { .. },
-                ..
-            }
-            | Phase::StartingEncode {
-                target: ActiveTarget::Inspect { .. },
-                ..
-            }
-            | Phase::Encoding {
-                target: ActiveTarget::Inspect { .. },
-                ..
-            },
-            Event::CancelInspect,
-        ) => {
+        (phase, Event::CancelInspect) if phase.has_active_inspect() => {
             state.bump_attempt();
             state.phase = Phase::Idle;
-            Effect::AbortCapture {
-                dismiss_toast: None,
-            }
+            Effect::AbortCapture { dismiss_toast: None }
         }
         (phase, Event::Close) => {
             let dismiss_toast = phase.active_toast();
             state.bump_window_gen();
             state.phase = Phase::Closed;
             Effect::AbortCapture { dismiss_toast }
+        }
+        (
+            phase,
+            Event::SaveCaptureArmed { waiting_toast: id, .. }
+            | Event::WriteStarted { waiting_toast: id, .. }
+            | Event::PickingToastUpdated { toast_id: id, .. },
+        ) => {
+            state.phase = phase;
+            Effect::DismissToast(id)
         }
         (phase, _) => {
             state.phase = phase;

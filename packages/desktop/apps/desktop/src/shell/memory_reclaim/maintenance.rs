@@ -140,13 +140,11 @@ pub(super) fn step_maintenance(
             *state = MaintenanceState::Rested;
             MaintenanceEffect::None
         }
-        (MaintenanceState::Rested, MaintenanceEvent::Activity { now })
-        | (MaintenanceState::Rested, MaintenanceEvent::PeriodicSweep { now, .. }) => {
+        (
+            MaintenanceState::Rested,
+            MaintenanceEvent::Activity { now } | MaintenanceEvent::PeriodicSweep { now, .. },
+        ) => {
             *state = MaintenanceState::Armed { due: now + MAINTENANCE_INTERVAL_SECS };
-            MaintenanceEffect::None
-        }
-        (MaintenanceState::Rested, MaintenanceEvent::RestedPoll { .. })
-        | (MaintenanceState::Armed { .. } | MaintenanceState::Deferred, MaintenanceEvent::Activity { .. }) => {
             MaintenanceEffect::None
         }
         (
@@ -163,10 +161,6 @@ pub(super) fn step_maintenance(
             }
         }
         (
-            MaintenanceState::Armed { .. },
-            MaintenanceEvent::PeriodicSweep { .. } | MaintenanceEvent::RestedPoll { .. },
-        ) => MaintenanceEffect::None,
-        (
             MaintenanceState::Deferred,
             MaintenanceEvent::PeriodicSweep { now, input_waiting: false }
             | MaintenanceEvent::RestedPoll { now, input_waiting: false },
@@ -174,11 +168,7 @@ pub(super) fn step_maintenance(
             *state = MaintenanceState::Armed { due: now + MAINTENANCE_INTERVAL_SECS };
             MaintenanceEffect::Run
         }
-        (
-            MaintenanceState::Deferred,
-            MaintenanceEvent::PeriodicSweep { input_waiting: true, .. }
-            | MaintenanceEvent::RestedPoll { input_waiting: true, .. },
-        ) => MaintenanceEffect::None,
+        _ => MaintenanceEffect::None,
     }
 }
 
@@ -274,6 +264,19 @@ pub(super) fn reset_on_rest(s: &mut App) {
     }
 }
 
+fn step_maintenance_slot(
+    s: &mut App,
+    prev: MaintenanceState,
+    event: MaintenanceEvent,
+) -> MaintenanceEffect {
+    let mut next = prev;
+    let eff = step_maintenance(&mut next, event);
+    if next != prev {
+        s.kernel.slots.get_or_default(&super::SWEEP).maintenance = next;
+    }
+    eff
+}
+
 /// Advances the per-window maintenance machine on a periodic 30-second sweep and returns the
 /// resulting [`SweepMode`] without dirtying `SWEEP` when the state does not change.
 pub(super) fn take_periodic_mode(s: &mut App, now: f64, input_waiting: bool) -> SweepMode {
@@ -282,12 +285,7 @@ pub(super) fn take_periodic_mode(s: &mut App, now: f64, input_waiting: bool) -> 
         .slots
         .try_untracked(&super::SWEEP)
         .map_or(MaintenanceState::Rested, |sl| sl.maintenance);
-    let mut next = prev;
-    let eff = step_maintenance(&mut next, MaintenanceEvent::PeriodicSweep { now, input_waiting });
-    if next != prev {
-        s.kernel.slots.get_or_default(&super::SWEEP).maintenance = next;
-    }
-    match eff {
+    match step_maintenance_slot(s, prev, MaintenanceEvent::PeriodicSweep { now, input_waiting }) {
         MaintenanceEffect::Run => SweepMode::Maintenance,
         MaintenanceEffect::None => SweepMode::Active,
     }
@@ -305,16 +303,9 @@ pub(super) fn take_rested_due(s: &mut App, now: f64, tx: &rune::Tx) -> bool {
         MaintenanceState::Armed { due } => now + 1e-6 >= due,
         MaintenanceState::Deferred => true,
     };
-    if !due_now {
-        return false;
-    }
-    let input_waiting = tx.input_waiting();
-    let mut next = prev;
-    let eff = step_maintenance(&mut next, MaintenanceEvent::RestedPoll { now, input_waiting });
-    if next != prev {
-        s.kernel.slots.get_or_default(&super::SWEEP).maintenance = next;
-    }
-    eff == MaintenanceEffect::Run
+    due_now
+        && step_maintenance_slot(s, prev, MaintenanceEvent::RestedPoll { now, input_waiting: tx.input_waiting() })
+            == MaintenanceEffect::Run
 }
 
 /// Runs post-server rest/maintenance/active hooks: browser history index eviction, inactive Office
@@ -445,7 +436,12 @@ mod win_optimize {
                 *state = State::Deferred;
                 OptimizeEffect::None
             }
-            (State::Idle, Event::Maintenance { now, input_waiting: false }) => {
+            (State::Idle, Event::Maintenance { now, input_waiting: false })
+            | (
+                State::Deferred,
+                Event::ActiveSweep { now, input_waiting: false }
+                | Event::Maintenance { now, input_waiting: false },
+            ) => {
                 *state = State::Armed { due: now + COOLDOWN };
                 OptimizeEffect::Optimize
             }
@@ -462,27 +458,16 @@ mod win_optimize {
                     OptimizeEffect::Optimize
                 }
             }
-            (State::Armed { .. }, Event::ActiveSweep { .. } | Event::Maintenance { .. }) => {
-                OptimizeEffect::None
-            }
-            (
-                State::Deferred,
-                Event::ActiveSweep { now, input_waiting: false }
-                | Event::Maintenance { now, input_waiting: false },
-            ) => {
-                *state = State::Armed { due: now + COOLDOWN };
-                OptimizeEffect::Optimize
-            }
-            (
-                State::Deferred,
-                Event::ActiveSweep { input_waiting: true, .. }
-                | Event::Maintenance { input_waiting: true, .. },
-            ) => OptimizeEffect::None,
+            _ => OptimizeEffect::None,
         }
     }
 
     thread_local! {
         static GATE: Cell<State> = const { Cell::new(State::Idle) };
+    }
+
+    fn step_gate(ev: Event) -> OptimizeEffect {
+        GATE.with(|c| { let mut s = c.get(); let eff = step(&mut s, ev); c.set(s); eff })
     }
 
     pub(super) fn on_sweep(maintenance: bool, input_waiting: bool) {
@@ -492,23 +477,13 @@ mod win_optimize {
         } else {
             Event::ActiveSweep { now, input_waiting }
         };
-        let effect = GATE.with(|c| {
-            let mut s = c.get();
-            let effect = step(&mut s, ev);
-            c.set(s);
-            effect
-        });
-        if effect == OptimizeEffect::Optimize {
+        if step_gate(ev) == OptimizeEffect::Optimize {
             crate::optimize_windows_heaps_bg();
         }
     }
 
     pub(super) fn on_full_rest() {
-        GATE.with(|c| {
-            let mut s = c.get();
-            let _ = step(&mut s, Event::FullRest);
-            c.set(s);
-        });
+        let _ = step_gate(Event::FullRest);
     }
 }
 
@@ -606,26 +581,30 @@ fn record_attachments(
     }
 }
 
+fn collect_parts_media(
+    parts: &opencode_kit::model::Parts,
+    ref_hashes: &mut HashSet<String>,
+    inline_keys: &mut Option<&mut HashSet<(usize, usize)>>,
+) {
+    for p in parts {
+        if let opencode_kit::model::Part::Tool(tool) = p {
+            record_attachments(tool.files(), ref_hashes, inline_keys);
+        }
+    }
+}
+
 fn collect_transcript_media(
     t: &opencode_kit::model::Transcript,
     ref_hashes: &mut HashSet<String>,
     mut inline_keys: Option<&mut HashSet<(usize, usize)>>,
 ) {
-    use opencode_kit::model::{Message, Part, has_user_files, user_files};
+    use opencode_kit::model::{Message, has_user_files, user_files};
     let check_user_files = has_user_files();
     for msg in &t.messages {
         match msg {
             Message::User { id, .. } if check_user_files => record_attachments(&user_files(id), ref_hashes, &mut inline_keys),
-            Message::Assistant(a) => {
-                for p in &a.parts {
-                    if let Part::Tool(tool) = p { record_attachments(tool.files(), ref_hashes, &mut inline_keys); }
-                }
-            }
-            Message::Note { step, .. } => {
-                for p in &step.parts {
-                    if let Part::Tool(tool) = p { record_attachments(tool.files(), ref_hashes, &mut inline_keys); }
-                }
-            }
+            Message::Assistant(a) => collect_parts_media(&a.parts, ref_hashes, &mut inline_keys),
+            Message::Note { step, .. } => collect_parts_media(&step.parts, ref_hashes, &mut inline_keys),
             _ => {}
         }
     }

@@ -23,26 +23,15 @@ impl App {
     }
 }
 
-/// Expands `StateSlots` accessors (`get`, `untracked`, `get_mut`, `touch`) inside `impl *Host for App`.
+/// Expands `StateSlots` accessors (`get`, optional `untracked`, `get_mut`, optional `touch`) inside `impl *Host for App`.
 macro_rules! impl_app_slot_methods {
-    () => {};
-    ($slot:path => get: $get:ident, untracked: $untracked:ident, mut: $get_mut:ident, touch: $touch:ident -> $ty:ty $(; $($rest:tt)*)?) => {
-        fn $get(&self) -> &$ty { self.kernel.slots.get(&$slot) }
-        fn $untracked(&self) -> &$ty { self.kernel.slots.untracked(&$slot) }
-        fn $get_mut(&mut self) -> &mut $ty { self.kernel.slots.get_mut(&$slot) }
-        fn $touch(&self) { self.kernel.slots.touch(&$slot); }
-        $($crate::kernel::impl_app_slot_methods!($($rest)*);)?
-    };
-    ($slot:path => get: $get:ident, untracked: $untracked:ident, mut: $get_mut:ident -> $ty:ty $(; $($rest:tt)*)?) => {
-        fn $get(&self) -> &$ty { self.kernel.slots.get(&$slot) }
-        fn $untracked(&self) -> &$ty { self.kernel.slots.untracked(&$slot) }
-        fn $get_mut(&mut self) -> &mut $ty { self.kernel.slots.get_mut(&$slot) }
-        $($crate::kernel::impl_app_slot_methods!($($rest)*);)?
-    };
-    ($slot:path => get: $get:ident, mut: $get_mut:ident -> $ty:ty $(; $($rest:tt)*)?) => {
-        fn $get(&self) -> &$ty { self.kernel.slots.get(&$slot) }
-        fn $get_mut(&mut self) -> &mut $ty { self.kernel.slots.get_mut(&$slot) }
-        $($crate::kernel::impl_app_slot_methods!($($rest)*);)?
+    ($($slot:path => get: $get:ident $(, untracked: $untracked:ident)?, mut: $get_mut:ident $(, touch: $touch:ident)? -> $ty:ty);+ $(;)?) => {
+        $(
+            fn $get(&self) -> &$ty { self.kernel.slots.get(&$slot) }
+            $(fn $untracked(&self) -> &$ty { self.kernel.slots.untracked(&$slot) })?
+            fn $get_mut(&mut self) -> &mut $ty { self.kernel.slots.get_mut(&$slot) }
+            $(fn $touch(&self) { self.kernel.slots.touch(&$slot); })?
+        )+
     };
 }
 pub(crate) use impl_app_slot_methods;
@@ -73,21 +62,15 @@ pub(crate) use impl_app_spawn_reply_job;
 
 /// Expands 1:1 trait-method delegations to inherent `App::$name(self, ...)` methods.
 macro_rules! forward_app_methods {
+    (@fn ($($sig:tt)*) ($call:expr) -> $ret:ty) => { fn $($sig)* -> $ret { $call } };
+    (@fn ($($sig:tt)*) ($call:expr)) => { fn $($sig)* { $call; } };
     () => {};
-    (fn $name:ident(&self $(, $arg:ident: $ty:ty)* $(,)?) -> $ret:ty; $($rest:tt)*) => {
-        fn $name(&self $(, $arg: $ty)*) -> $ret { crate::App::$name(self $(, $arg)*) }
+    (fn $name:ident(&self $(, $arg:ident: $ty:ty)* $(,)?) $(-> $ret:ty)?; $($rest:tt)*) => {
+        $crate::kernel::forward_app_methods!(@fn ($name(&self $(, $arg: $ty)*)) (crate::App::$name(self $(, $arg)*)) $(-> $ret)?);
         $crate::kernel::forward_app_methods!($($rest)*);
     };
-    (fn $name:ident(&self $(, $arg:ident: $ty:ty)* $(,)?); $($rest:tt)*) => {
-        fn $name(&self $(, $arg: $ty)*) { crate::App::$name(self $(, $arg)*); }
-        $crate::kernel::forward_app_methods!($($rest)*);
-    };
-    (fn $name:ident(&mut self $(, $arg:ident: $ty:ty)* $(,)?) -> $ret:ty; $($rest:tt)*) => {
-        fn $name(&mut self $(, $arg: $ty)*) -> $ret { crate::App::$name(self $(, $arg)*) }
-        $crate::kernel::forward_app_methods!($($rest)*);
-    };
-    (fn $name:ident(&mut self $(, $arg:ident: $ty:ty)* $(,)?); $($rest:tt)*) => {
-        fn $name(&mut self $(, $arg: $ty)*) { crate::App::$name(self $(, $arg)*); }
+    (fn $name:ident(&mut self $(, $arg:ident: $ty:ty)* $(,)?) $(-> $ret:ty)?; $($rest:tt)*) => {
+        $crate::kernel::forward_app_methods!(@fn ($name(&mut self $(, $arg: $ty)*)) (crate::App::$name(self $(, $arg)*)) $(-> $ret)?);
         $crate::kernel::forward_app_methods!($($rest)*);
     };
 }
@@ -96,20 +79,12 @@ pub(crate) use forward_app_methods;
 /// Expands trait methods delegating to `$mod::$target(self, args...)`.
 macro_rules! forward_self_to {
     ($($seg:ident)::+ =>) => {};
-    ($($seg:ident)::+ => fn $name:ident(&self $(, $arg:ident: $ty:ty)* $(,)?) -> $ret:ty = $target:ident; $($rest:tt)*) => {
-        fn $name(&self $(, $arg: $ty)*) -> $ret { $($seg)::+::$target(self $(, $arg)*) }
+    ($($seg:ident)::+ => fn $name:ident(&self $(, $arg:ident: $ty:ty)* $(,)?) $(-> $ret:ty)? = $target:ident; $($rest:tt)*) => {
+        $crate::kernel::forward_app_methods!(@fn ($name(&self $(, $arg: $ty)*)) ($($seg)::+::$target(self $(, $arg)*)) $(-> $ret)?);
         $crate::kernel::forward_self_to!($($seg)::+ => $($rest)*);
     };
-    ($($seg:ident)::+ => fn $name:ident(&self $(, $arg:ident: $ty:ty)* $(,)?) = $target:ident; $($rest:tt)*) => {
-        fn $name(&self $(, $arg: $ty)*) { $($seg)::+::$target(self $(, $arg)*); }
-        $crate::kernel::forward_self_to!($($seg)::+ => $($rest)*);
-    };
-    ($($seg:ident)::+ => fn $name:ident(&mut self $(, $arg:ident: $ty:ty)* $(,)?) -> $ret:ty = $target:ident; $($rest:tt)*) => {
-        fn $name(&mut self $(, $arg: $ty)*) -> $ret { $($seg)::+::$target(self $(, $arg)*) }
-        $crate::kernel::forward_self_to!($($seg)::+ => $($rest)*);
-    };
-    ($($seg:ident)::+ => fn $name:ident(&mut self $(, $arg:ident: $ty:ty)* $(,)?) = $target:ident; $($rest:tt)*) => {
-        fn $name(&mut self $(, $arg: $ty)*) { $($seg)::+::$target(self $(, $arg)*); }
+    ($($seg:ident)::+ => fn $name:ident(&mut self $(, $arg:ident: $ty:ty)* $(,)?) $(-> $ret:ty)? = $target:ident; $($rest:tt)*) => {
+        $crate::kernel::forward_app_methods!(@fn ($name(&mut self $(, $arg: $ty)*)) ($($seg)::+::$target(self $(, $arg)*)) $(-> $ret)?);
         $crate::kernel::forward_self_to!($($seg)::+ => $($rest)*);
     };
 }
@@ -118,20 +93,12 @@ pub(crate) use forward_self_to;
 /// Expands trait methods delegating to stateless `$mod::$target(args...)` functions.
 macro_rules! forward_stateless_to {
     ($($seg:ident)::+ =>) => {};
-    ($($seg:ident)::+ => fn $name:ident(&self $(, $arg:ident: $ty:ty)* $(,)?) -> $ret:ty = $target:ident; $($rest:tt)*) => {
-        fn $name(&self $(, $arg: $ty)*) -> $ret { $($seg)::+::$target($($arg),*) }
+    ($($seg:ident)::+ => fn $name:ident(&self $(, $arg:ident: $ty:ty)* $(,)?) $(-> $ret:ty)? = $target:ident; $($rest:tt)*) => {
+        $crate::kernel::forward_app_methods!(@fn ($name(&self $(, $arg: $ty)*)) ($($seg)::+::$target($($arg),*)) $(-> $ret)?);
         $crate::kernel::forward_stateless_to!($($seg)::+ => $($rest)*);
     };
-    ($($seg:ident)::+ => fn $name:ident(&self $(, $arg:ident: $ty:ty)* $(,)?) = $target:ident; $($rest:tt)*) => {
-        fn $name(&self $(, $arg: $ty)*) { $($seg)::+::$target($($arg),*); }
-        $crate::kernel::forward_stateless_to!($($seg)::+ => $($rest)*);
-    };
-    ($($seg:ident)::+ => fn $name:ident(&mut self $(, $arg:ident: $ty:ty)* $(,)?) -> $ret:ty = $target:ident; $($rest:tt)*) => {
-        fn $name(&mut self $(, $arg: $ty)*) -> $ret { $($seg)::+::$target($($arg),*) }
-        $crate::kernel::forward_stateless_to!($($seg)::+ => $($rest)*);
-    };
-    ($($seg:ident)::+ => fn $name:ident(&mut self $(, $arg:ident: $ty:ty)* $(,)?) = $target:ident; $($rest:tt)*) => {
-        fn $name(&mut self $(, $arg: $ty)*) { $($seg)::+::$target($($arg),*); }
+    ($($seg:ident)::+ => fn $name:ident(&mut self $(, $arg:ident: $ty:ty)* $(,)?) $(-> $ret:ty)? = $target:ident; $($rest:tt)*) => {
+        $crate::kernel::forward_app_methods!(@fn ($name(&mut self $(, $arg: $ty)*)) ($($seg)::+::$target($($arg),*)) $(-> $ret)?);
         $crate::kernel::forward_stateless_to!($($seg)::+ => $($rest)*);
     };
 }
@@ -309,54 +276,55 @@ pub fn build() -> Kernel<App> {
     b.with_feature(&crate::shell::navigation::NewNavigationFeature);
     b.with_feature(&crate::plugin_host::PluginHostFeature);
     use crate::overlays::{escape_band, layer};
+    macro_rules! pal_overlay {
+        ($id:expr, $layer:expr, |$s:ident, $p:ident, $cx:ident| $body:expr) => {
+            OverlayRegistration::<App>::new($id).with_render($layer, |$s, $cx| {
+                let $p = crate::palette::pal($s.dark($cx));
+                $body
+            })
+        };
+        ($id:expr, $layer:expr, |$s:ident, $p:ident| $body:expr) => {
+            OverlayRegistration::<App>::new($id).with_render($layer, |$s, cx| {
+                let $p = crate::palette::pal($s.dark(cx));
+                $body
+            })
+        };
+    }
+    b.register_overlay(pal_overlay!("overlay.pickers", layer::SURFACE_POPOVER, |s, p| session_view::pickers::view::layer(s, &p)).above("narrow.sheet"));
     b.register_overlay(
-        OverlayRegistration::<App>::new("overlay.pickers")
-            .with_render(layer::SURFACE_POPOVER, |s, cx| session_view::pickers::view::layer(s, &crate::palette::pal(s.dark(cx))))
-            .above("narrow.sheet"),
-    );
-    b.register_overlay(
-        OverlayRegistration::<App>::new("overlay.diagram")
-            .with_render(layer::MEDIA_LIGHTBOX, |s, cx| crate::diagram::view(s, &crate::palette::pal(s.dark(cx)), cx))
+        pal_overlay!("overlay.diagram", layer::MEDIA_LIGHTBOX, |s, p, cx| crate::diagram::view(s, &p, cx))
             .above("overlay.attachments.viewer")
             .with_key(crate::diagram::key)
             .after_key("overlay.tool_details"),
     );
     b.register_overlay(
-        OverlayRegistration::<App>::new("overlay.tool_details")
-            .with_render(layer::MEDIA_LIGHTBOX, |s, cx| session_view::tools::details_overlay(s, &crate::palette::pal(s.dark(cx)), cx))
+        pal_overlay!("overlay.tool_details", layer::MEDIA_LIGHTBOX, |s, p, cx| session_view::tools::details_overlay(s, &p, cx))
             .above("overlay.diagram")
             .with_key(session_view::tools::details_key),
     );
+    // Visually below `plugin.popover` (PLUGIN_TOP), runs first in `key_band::POPUP` so an
+    // open context/dropdown menu takes Escape and navigation keys before every other overlay.
     b.register_overlay(
-        OverlayRegistration::<App>::new("overlay.popup")
-            .with_render(layer::CHROME_POPUP, |s, cx| crate::popup::view(s, &crate::palette::pal(s.dark(cx))))
+        pal_overlay!("overlay.popup", layer::CHROME_POPUP, |s, p| crate::popup::view(s, &p))
             .above("overlay.tab_preview")
-            // Visually below `plugin.popover` (PLUGIN_TOP), runs first in `key_band::POPUP` so an
-            // open context/dropdown menu takes Escape and navigation keys before every other overlay.
             .with_key(crate::popup::key),
     );
-    b.register_overlay(OverlayRegistration::<App>::new("overlay.status_toast").with_render(
-        layer::TOAST,
-        |s, cx| crate::status_toast::view(s, &crate::palette::pal(s.dark(cx))).into_iter().collect(),
-    ));
+    b.register_overlay(pal_overlay!("overlay.status_toast", layer::TOAST, |s, p| crate::status_toast::view(s, &p).into_iter().collect()));
     // `KeySequenceHint` (`key-sequence.tsx`): the chord in progress, at the window's foot.
     b.register_overlay(
-        OverlayRegistration::<App>::new("overlay.key_sequence")
-            .with_render(layer::TOAST, |s, cx| crate::key_sequence::view(s, &crate::palette::pal(s.dark(cx))).into_iter().collect())
+        pal_overlay!("overlay.key_sequence", layer::TOAST, |s, p| crate::key_sequence::view(s, &p).into_iter().collect())
             .above("overlay.status_toast"),
     );
+    // Visually above `connect`/`mcp` in ELEVATED_DIALOG, kept after `mcp` in MODAL keys
+    // to preserve existing key order (mutually exclusive in practice; swallows all keys while open).
     b.register_overlay(
-        OverlayRegistration::<App>::new(crate::view::move_recovery::OVERLAY_ID)
-            .with_render(layer::ELEVATED_DIALOG, |s, cx| crate::view::move_recovery::view(s, &crate::palette::pal(s.dark(cx)), cx))
+        pal_overlay!(crate::view::move_recovery::OVERLAY_ID, layer::ELEVATED_DIALOG, |s, p, cx| crate::view::move_recovery::view(s, &p, cx))
             .with_key(crate::view::move_recovery::key)
-            // Visually above `connect`/`mcp` in ELEVATED_DIALOG, kept after `mcp` in MODAL keys
-            // to preserve existing key order (mutually exclusive in practice; swallows all keys while open).
             .after_key(crate::mcp::OVERLAY_ID)
             .with_dismiss(crate::view::move_recovery::keep),
     );
     b.register_overlay(
-        OverlayRegistration::<App>::new(crate::servers::dialog::OVERLAY_ID)
-            .with_render(layer::ELEVATED_DIALOG, |s, cx| crate::servers::dialog::view(s, &crate::palette::pal(s.dark(cx)), cx))
+        pal_overlay!(crate::servers::dialog::OVERLAY_ID, layer::ELEVATED_DIALOG, |s, p, cx| crate::servers::dialog::view(s, &p, cx))
             .above("plugin.dialog")
             .with_dismiss(crate::servers::dialog::close),
     );
@@ -378,44 +346,26 @@ pub fn build() -> Kernel<App> {
         |s, _, tx| s.queue_peek(crate::layout_state::PeekEvent::Escape, tx),
     ));
     crate::commands::register_shell_commands(&mut b);
-    b.register_slot(&crate::layout_state::PEEK)
-        .register_slot(&crate::layout_state::PEEK_INPUT)
-        .register_slot(&crate::app::VIEW_RUNS)
-        .register_slot(&crate::app::DISPLAY_HZ)
-        .register_slot(&crate::app::OUTPUT_ERRORS)
-        .register_slot(&crate::app::CODE_WRAP)
-        .register_slot(&crate::app::MATH)
-        .register_slot(&crate::app::FRAMED)
-        .register_slot(&crate::app::FIXTURE_SENDS)
-        .register_slot(&crate::app::AGENT_HOVER)
-        .register_slot(&crate::open_story::OPEN_DEMO)
-        .register_slot(&crate::session_catalog::CATALOG)
-        .register_slot(&crate::session::meta::flags::FLAGS)
-        .register_slot(&crate::session::composer::secrets::COMPOSER_SECRETS)
-        .register_slot(&crate::shell::view::sidebar::SIDEBAR_LIVE)
-        .register_slot(&crate::shell::view::sidebar::recent::HOVERED_HEADER)
-        .register_slot(&crate::events::TAIL_CHANGE)
-        .register_slot(&crate::events::STREAM_GAPS)
-        .register_slot(&crate::speech::SPEECH)
-        .register_slot(&crate::crash_notice::CRASH_NOTICE)
-        .register_slot(&crate::deep_links::LOOKUPS)
-        .register_slot(&crate::diag_capture::DIAG_CAPTURE)
-        .register_slot(&crate::export_logs::EXPORT_LOGS)
-        .register_slot(&crate::key_sequence::SEQUENCE)
-        .register_slot(&crate::servers::dialog::DIALOG)
-        .register_slot(&crate::shell::memory_reclaim::SWEEP)
-        .register_slot(&crate::shell::tab_hibernate::HIBERNATE)
-        .register_slot(&crate::servers::health::HEALTH_WAKE)
-        .register_slot(&crate::plugin_host::native::embeds::EMBEDS)
-        .register_slot(&crate::plugin_host::aux_windows::AUX_MANAGER)
-        .register_slot(&crate::plugin_host::aux_windows::AUX_HOST)
-        .register_slot(&crate::popup::FALLBACK_SEQ)
-        .register_slot(&crate::tick::NOW_MINUTE)
-        .register_slot(&crate::tick::NOW_SECOND)
-        .register_slot(&crate::session::pages::HOVER_PREFETCH)
-        .register_slot(&crate::view::home::list::HOME_HOVER)
-        .register_slot(&crate::plugin_host::WINDOW_SLOT_REGIONS)
-        .register_slot(&crate::knobs::SAVED_KNOBS);
+    macro_rules! reg_slots { ($($s:path),+ $(,)?) => { $(b.register_slot(&$s);)+ }; }
+    reg_slots!(
+        crate::layout_state::PEEK, crate::layout_state::PEEK_INPUT,
+        crate::app::VIEW_RUNS, crate::app::DISPLAY_HZ, crate::app::OUTPUT_ERRORS,
+        crate::app::CODE_WRAP, crate::app::MATH, crate::app::FRAMED,
+        crate::app::FIXTURE_SENDS, crate::app::AGENT_HOVER,
+        crate::open_story::OPEN_DEMO, crate::session_catalog::CATALOG,
+        crate::session::meta::flags::FLAGS, crate::session::composer::secrets::COMPOSER_SECRETS,
+        crate::shell::view::sidebar::SIDEBAR_LIVE, crate::shell::view::sidebar::recent::HOVERED_HEADER,
+        crate::events::TAIL_CHANGE, crate::events::STREAM_GAPS,
+        crate::speech::SPEECH, crate::crash_notice::CRASH_NOTICE, crate::deep_links::LOOKUPS,
+        crate::diag_capture::DIAG_CAPTURE, crate::export_logs::EXPORT_LOGS,
+        crate::key_sequence::SEQUENCE, crate::servers::dialog::DIALOG,
+        crate::shell::memory_reclaim::SWEEP, crate::shell::tab_hibernate::HIBERNATE,
+        crate::servers::health::HEALTH_WAKE, crate::plugin_host::native::embeds::EMBEDS,
+        crate::plugin_host::aux_windows::AUX_MANAGER, crate::plugin_host::aux_windows::AUX_HOST,
+        crate::popup::FALLBACK_SEQ, crate::tick::NOW_MINUTE, crate::tick::NOW_SECOND,
+        crate::session::pages::HOVER_PREFETCH, crate::view::home::list::HOME_HOVER,
+        crate::plugin_host::WINDOW_SLOT_REGIONS, crate::knobs::SAVED_KNOBS,
+    );
     #[cfg(feature = "stories")]
     b.register_slot(&crate::stories::prototypes::status_activity::LAB);
     let kernel = b.build();
@@ -663,28 +613,15 @@ fn register_core_systems(b: &mut KernelBuilder<App>) {
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 struct WorkingLivenessStamp {
-    running: (u64, u64),
-    inboxes: (u64, u64),
-    pending: (u64, u64),
-    sessions: (u64, u64),
-    stops: (u64, u64),
-    starts: (u64, u64),
-    unsent: (u64, u64),
-    source: (u64, u64),
+    cells: [(u64, u64); 8],
     transcripts_cell: u64,
     checkout: u64,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 struct WorkingActiveStamp {
-    route: u64,
-    settings: u64,
-    ends: u64,
+    other: [u64; 7],
     working: u64,
-    reduced_motion: u64,
-    language: u64,
-    knobs: u64,
-    shells: u64,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -699,36 +636,30 @@ struct WorkingStampCell(std::cell::Cell<Option<WorkingStamp>>);
 
 static WORKING_STAMP: opencode_kernel::Slot<WorkingStampCell> = opencode_kernel::Slot::new();
 
-enum WorkingSyncMode {
-    Idle,
-    ActiveOnly,
-    Full,
-}
+enum WorkingSyncMode { Idle, ActiveOnly, Full }
+
+#[inline]
+fn cell_tv<T>(t: &rune::Tracked<T>) -> (u64, u64) { (rune::Tracked::id(t), rune::Tracked::version(t)) }
 
 fn working_stamp(s: &App) -> WorkingStamp {
     use rune::Tracked;
     WorkingStamp {
         liveness: WorkingLivenessStamp {
-            running: (Tracked::id(&s.running), Tracked::version(&s.running)),
-            inboxes: (Tracked::id(&s.inboxes), Tracked::version(&s.inboxes)),
-            pending: (Tracked::id(&s.pending), Tracked::version(&s.pending)),
-            sessions: (Tracked::id(&s.sessions), Tracked::version(&s.sessions)),
-            stops: (Tracked::id(&s.stops), Tracked::version(&s.stops)),
-            starts: (Tracked::id(&s.queue.starts), Tracked::version(&s.queue.starts)),
-            unsent: (Tracked::id(&s.unsent), Tracked::version(&s.unsent)),
-            source: (Tracked::id(&s.source), Tracked::version(&s.source)),
+            cells: [
+                cell_tv(&s.running), cell_tv(&s.inboxes), cell_tv(&s.pending), cell_tv(&s.sessions),
+                cell_tv(&s.stops), cell_tv(&s.queue.starts), cell_tv(&s.unsent), cell_tv(&s.source),
+            ],
             transcripts_cell: Tracked::id(&s.transcripts),
             checkout: s.checkout.version(),
         },
         active: WorkingActiveStamp {
-            route: Tracked::version(&s.route),
-            settings: Tracked::version(&s.settings),
-            ends: Tracked::version(&s.timeline_fx.ends),
+            other: [
+                Tracked::version(&s.route), Tracked::version(&s.settings),
+                Tracked::version(&s.timeline_fx.ends), Tracked::version(&s.appearance_state.reduced_motion),
+                Tracked::version(&s.appearance_state.language), Tracked::version(&s.diag.knobs),
+                s.kernel.slots.version(&crate::subagents::SHELLS),
+            ],
             working: Tracked::version(&s.timeline_fx.working),
-            reduced_motion: Tracked::version(&s.appearance_state.reduced_motion),
-            language: Tracked::version(&s.appearance_state.language),
-            knobs: Tracked::version(&s.diag.knobs),
-            shells: s.kernel.slots.version(&crate::subagents::SHELLS),
         },
         transcripts_ver: Tracked::version(&s.transcripts),
     }

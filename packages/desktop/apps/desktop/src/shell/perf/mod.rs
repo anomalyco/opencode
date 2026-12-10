@@ -281,6 +281,34 @@ impl WindowPerf {
         }
     }
 
+    fn flush_pending_cancel(&self, tx: &mut Tx) {
+        if self.wake_slot.replace(WakeSlot::Synced) == WakeSlot::CancelPending {
+            tx.cancel_wake(PERF_WAKE_KEY);
+            tx.cancel_wake(PERF_POLL_WAKE_KEY);
+        }
+    }
+
+    pub(super) fn clear_frozen(&mut self) {
+        self.frozen_allocator = None;
+        self.frozen_residency = None;
+    }
+
+    fn fill_frozen(
+        &mut self,
+        alloc: impl FnOnce() -> Option<AllocatorStats>,
+        residency_snap: Option<WindowResidency>,
+    ) {
+        if self.frozen_allocator.is_none() { self.frozen_allocator = alloc(); }
+        if self.frozen_residency.is_none() { self.frozen_residency = residency_snap; }
+    }
+
+    pub(super) fn reset_live_caches(&mut self, clear_spans: bool) {
+        self.cache_baseline = CacheBaseline::Unset;
+        self.self_draw_filter.set(SelfDrawFilter::Normal);
+        self.cached_residency.borrow_mut().clear();
+        if clear_spans { self.cached_spans.borrow_mut().clear(); }
+    }
+
     fn sync_plugin_live(&self, force: bool) {
         if let Ok(slot) = self.plugin_live.try_borrow()
             && let Some(live) = slot.as_ref()
@@ -333,22 +361,14 @@ impl WindowPerf {
         residency_snap: Option<WindowResidency>,
         tx: &mut Tx,
     ) {
-        if self.mode == PanelMode::Seeded || !self.state.is_visible() {
-            return;
-        }
+        if self.mode == PanelMode::Seeded || !self.state.is_visible() { return; }
         process::ingest_outside_lock();
         let outcome = process::with_feed(|shared| {
             // If an armed trigger auto-froze before `poll()`, retain frozen process history,
             // allocator stats, and residency before `set_visible(false)` drops the final lease.
             if self.state.is_frozen() {
-                if self.frozen_allocator.is_none() {
-                    self.frozen_allocator = shared.latest_allocator_for_history();
-                }
-                if self.frozen_residency.is_none() {
-                    self.frozen_residency = residency_snap;
-                }
-                let pre = self.state.poll_with_clock(&mut shared.feed, now, clock, false);
-                if pre.cancel_wake {
+                self.fill_frozen(|| shared.latest_allocator_for_history(), residency_snap);
+                if self.state.poll_with_clock(&mut shared.feed, now, clock, false).cancel_wake {
                     self.wake_slot.set(WakeSlot::CancelPending);
                 }
             }
@@ -358,13 +378,8 @@ impl WindowPerf {
             shared.sync_lease_state();
             out
         });
-        if !self.state.is_frozen() {
-            self.frozen_allocator = None;
-            self.frozen_residency = None;
-        }
-        self.cached_residency.borrow_mut().clear();
-        self.cache_baseline = CacheBaseline::Unset;
-        self.self_draw_filter.set(SelfDrawFilter::Normal);
+        if !self.state.is_frozen() { self.clear_frozen(); }
+        self.reset_live_caches(false);
         self.reset_poll_clock(Some(tx));
         let _ = self.apply_outcome(outcome, tx);
         self.cancel_wake_now(Some(tx));
@@ -379,31 +394,21 @@ impl WindowPerf {
         residency_snap: Option<WindowResidency>,
         tx: &mut Tx,
     ) {
-        if self.mode == PanelMode::Seeded {
-            return;
-        }
+        if self.mode == PanelMode::Seeded { return; }
         self.mode = PanelMode::Closed;
         self.pause_capture(now, clock, residency_snap, tx);
         self.state.observer().set_waker(None);
-        if !self.state.is_frozen() {
-            self.frozen_allocator = None;
-            self.frozen_residency = None;
-        }
+        if !self.state.is_frozen() { self.clear_frozen(); }
         self.cancel_wake_now(Some(tx));
     }
 
     /// Unconditionally releases leases, retained history, export ring, and span scratch on
     /// OS window teardown.
     fn close_capture(&mut self, tx: Option<&mut Tx>) {
-        if self.mode == PanelMode::Seeded {
-            return;
-        }
+        if self.mode == PanelMode::Seeded { return; }
         self.mode = PanelMode::Closed;
-        self.cache_baseline = CacheBaseline::Unset;
-        self.self_draw_filter.set(SelfDrawFilter::Normal);
         self.reset_poll_clock(None);
-        self.frozen_allocator = None;
-        self.frozen_residency = None;
+        self.clear_frozen();
         self.state.observer().set_waker(None);
         process::with_feed(|shared| {
             self.state.close();
@@ -412,8 +417,7 @@ impl WindowPerf {
             shared.sync_lease_state();
         });
         *self.plugin_live.borrow_mut() = None;
-        self.cached_spans.borrow_mut().clear();
-        self.cached_residency.borrow_mut().clear();
+        self.reset_live_caches(true);
         self.cancel_wake_now(tx);
     }
 
@@ -440,26 +444,27 @@ pub fn install(app: &mut App, handle: WindowHandle) {
     }
 }
 
+#[inline]
+fn perf_slot(app: &App) -> Option<&WindowPerf> { app.kernel.slots.try_untracked(&PERF) }
+
+#[inline]
+fn plugin_cache_counts(app: &App) -> (u64, u64) { (app.plugins.hits.get(), app.plugins.renders.get()) }
+
 /// Returns a cloned [`HostSpanHandle`] strictly when this window's `FrameGate` is enabled.
 ///
 /// Closed fast path: `try_untracked` + 1 relaxed atomic load, zero borrows, zero clock reads,
 /// zero allocations, and zero `Tracked` touches.
 #[inline]
 pub fn active_span_handle(app: &App) -> Option<HostSpanHandle> {
-    let slot = app.kernel.slots.try_untracked(&PERF)?;
+    let slot = perf_slot(app)?;
     slot.spans.is_enabled().then(|| slot.spans.clone())
 }
 
 /// Returns the edge currently displaying the native panel, or `None` while closed / on a fixture stage.
 #[inline]
 pub fn active_edge(app: &App) -> Option<SlotEdge> {
-    if app.fixture_run.stage.is_some() {
-        return None;
-    }
-    let slot = app.kernel.slots.try_untracked(&PERF)?;
-    if !slot.state.is_visible() {
-        return None;
-    }
+    if app.fixture_run.stage.is_some() { return None; }
+    let slot = perf_slot(app).filter(|s| s.state.is_visible())?;
     Some(if slot.state.layout().is_bottom() { SlotEdge::Bottom } else { SlotEdge::Right })
 }
 
@@ -467,40 +472,31 @@ pub fn active_edge(app: &App) -> Option<SlotEdge> {
 /// `CommitKind::Retained` splice can serve this tick (returns `None` if a root-overlay toast
 /// was pushed or the region is not yet mounted).
 pub(crate) fn try_mounted_region(app: &App, edge: SlotEdge) -> Option<&RetainedRegion> {
-    let slot = app.kernel.slots.try_untracked(&PERF)?;
-    if slot.needs_root_rebuild.replace(false) {
-        return None;
-    }
-    let region = match edge {
-        SlotEdge::Bottom => &slot.bottom_region,
-        SlotEdge::Right => &slot.right_region,
-    };
+    let slot = perf_slot(app)?;
+    if slot.needs_root_rebuild.replace(false) { return None; }
+    let region = match edge { SlotEdge::Bottom => &slot.bottom_region, SlotEdge::Right => &slot.right_region };
     region.is_mounted().then_some(region)
 }
 
 /// Clears and returns whether a prior poll queued a root-overlay toast while closed.
 pub(crate) fn take_needs_root_rebuild(app: &App) -> bool {
-    app.kernel.slots.try_untracked(&PERF).is_some_and(|s| s.needs_root_rebuild.replace(false))
+    perf_slot(app).is_some_and(|s| s.needs_root_rebuild.replace(false))
 }
 
 /// Samples the window's residency handle only when already frozen without a captured snapshot.
 fn pending_frozen_residency(app: &App) -> Option<WindowResidency> {
-    let need = app
-        .kernel
-        .slots
-        .try_untracked(&PERF)
-        .is_some_and(|s| s.state.is_frozen() && s.frozen_residency.is_none());
-    need.then(|| residency::window_snapshot(app)).flatten()
+    perf_slot(app)
+        .is_some_and(|s| s.state.is_frozen() && s.frozen_residency.is_none())
+        .then(|| residency::window_snapshot(app))
+        .flatten()
 }
 
 /// Hides the native panel for `app`'s window while preserving any frozen capture trace.
 fn hide_panel(app: &mut App, tx: &mut Tx) {
-    let needs_hide = app.kernel.slots.try_untracked(&PERF).is_some_and(|s| {
+    let needs_hide = perf_slot(app).is_some_and(|s| {
         s.mode != PanelMode::Seeded && (s.mode != PanelMode::Closed || s.state.is_visible())
     });
-    if !needs_hide {
-        return;
-    }
+    if !needs_hide { return; }
     let (now, clock, res_snap) = (rune::time::now(), *app.clock, pending_frozen_residency(app));
     if let Some(slot) = app.kernel.slots.try_get_mut(&PERF) {
         slot.hide_capture(now, clock, res_snap, tx);
@@ -510,18 +506,14 @@ fn hide_panel(app: &mut App, tx: &mut Tx) {
 
 /// Built-in `perf.toggle` (`Ctrl/Cmd+Shift+F3`) command handler. Isolated to `app`'s window.
 pub fn toggle(app: &mut App, tx: &mut Tx) {
-    let mode = app.kernel.slots.try_untracked(&PERF).map_or(PanelMode::Closed, |s| s.mode);
-    match mode {
+    match perf_slot(app).map_or(PanelMode::Closed, |s| s.mode) {
         PanelMode::Seeded => return,
-        PanelMode::Open => {
-            hide_panel(app, tx);
-            return;
-        }
+        PanelMode::Open => { hide_panel(app, tx); return; }
         PanelMode::Closed => {}
     }
     let (now, clock, waker) = (rune::time::now(), *app.clock, (*app.waker).clone());
-    let (on_fixture, hits, renders) =
-        (app.fixture_run.stage.is_some(), app.plugins.hits.get(), app.plugins.renders.get());
+    let on_fixture = app.fixture_run.stage.is_some();
+    let (hits, renders) = plugin_cache_counts(app);
     let layout = panel::load_saved_layout();
     let slot = app.kernel.slots.get_or_default(&PERF);
     slot.mode = PanelMode::Open;
@@ -538,25 +530,15 @@ pub fn toggle(app: &mut App, tx: &mut Tx) {
 /// automatically when the window becomes visible again. Zero `Tracked` touches while closed.
 pub fn on_visibility(app: &mut App, shown: bool, tx: &mut Tx) {
     let on_fixture = app.fixture_run.stage.is_some();
-    let action_needed = app.kernel.slots.try_untracked(&PERF).is_some_and(|slot| {
-        if slot.mode == PanelMode::Seeded {
-            return false;
-        }
-        if !shown {
-            slot.state.is_visible()
-        } else {
-            slot.mode == PanelMode::Open && !on_fixture && !slot.state.is_visible()
-        }
+    let action_needed = perf_slot(app).is_some_and(|slot| {
+        slot.mode != PanelMode::Seeded
+            && if !shown { slot.state.is_visible() } else { slot.mode == PanelMode::Open && !on_fixture && !slot.state.is_visible() }
     });
-    if !action_needed {
-        return;
-    }
+    if !action_needed { return; }
     let (now, clock, waker) = (rune::time::now(), *app.clock, (*app.waker).clone());
-    let (hits, renders) = (app.plugins.hits.get(), app.plugins.renders.get());
+    let (hits, renders) = plugin_cache_counts(app);
     let res_snap = (!shown).then(|| pending_frozen_residency(app)).flatten();
-    let Some(slot) = app.kernel.slots.try_get_mut(&PERF) else {
-        return;
-    };
+    let Some(slot) = app.kernel.slots.try_get_mut(&PERF) else { return };
     if !shown {
         slot.pause_capture(now, clock, res_snap, tx);
     } else {
@@ -568,42 +550,23 @@ pub fn on_visibility(app: &mut App, shown: bool, tx: &mut Tx) {
 /// Immediately closes the monitor, releases any `SamplingLease`, drops the export frame ring and
 /// idle span scratch, and disables `FrameGate` on window teardown. Zero `Tracked` touches if idle.
 pub fn on_close(app: &mut App) {
-    let skip = app
-        .kernel
-        .slots
-        .try_untracked(&PERF)
-        .is_none_or(|s| s.mode == PanelMode::Seeded || s.is_idle_closed());
-    if skip {
-        return;
-    }
-    if let Some(slot) = app.kernel.slots.try_get_mut(&PERF) {
-        slot.close_capture(None);
-    }
+    if perf_slot(app).is_none_or(|s| s.mode == PanelMode::Seeded || s.is_idle_closed()) { return; }
+    if let Some(slot) = app.kernel.slots.try_get_mut(&PERF) { slot.close_capture(None); }
 }
 
 /// Forwards real lifecycle rest (`App::on_rest`) and brackets an asynchronous post-rest OS memory
 /// read strictly when this window owns an active lease. Never requests a frame or touches `Tracked`
 /// while closed.
 pub fn on_rest(app: &mut App, tx: &mut Tx) {
-    let active = app
-        .kernel
-        .slots
-        .try_untracked(&PERF)
-        .is_some_and(|s| s.mode != PanelMode::Seeded && s.state.is_visible());
-    if !active {
-        if let Some(slot) = app.kernel.slots.try_untracked(&PERF) {
+    if perf_slot(app).is_none_or(|s| s.mode == PanelMode::Seeded || !s.state.is_visible()) {
+        if let Some(slot) = perf_slot(app) {
             slot.reset_poll_clock(Some(tx));
-            if slot.wake_slot.replace(WakeSlot::Synced) == WakeSlot::CancelPending {
-                tx.cancel_wake(PERF_WAKE_KEY);
-                tx.cancel_wake(PERF_POLL_WAKE_KEY);
-            }
+            slot.flush_pending_cancel(tx);
         }
         return;
     }
     let now = rune::time::now();
-    let Some(slot) = app.kernel.slots.try_get_mut(&PERF) else {
-        return;
-    };
+    let Some(slot) = app.kernel.slots.try_get_mut(&PERF) else { return };
     let has_lease = slot.state.has_active_lease();
     slot.state.on_rest(now, Some(tx));
     slot.self_draw_filter.set(SelfDrawFilter::Normal);
@@ -615,33 +578,25 @@ pub fn on_rest(app: &mut App, tx: &mut Tx) {
 /// Applies a validated `Diagnostics.PerfControl` command (or native panel control action) to
 /// `app`'s window monitor only, forwarding any `wake_at` / `cancel_wake` onto `tx`.
 pub fn apply_control(app: &mut App, control: Control, tx: &mut Tx) {
-    if app.kernel.slots.try_untracked(&PERF).is_some_and(|s| s.mode == PanelMode::Seeded) {
-        return;
-    }
+    if perf_slot(app).is_some_and(|s| s.mode == PanelMode::Seeded) { return; }
     let (now, clock, waker) = (rune::time::now(), *app.clock, (*app.waker).clone());
-    let (hits, renders) = (app.plugins.hits.get(), app.plugins.renders.get());
-    let res_snap = matches!(control, Control::Freeze)
-        .then(|| residency::window_snapshot(app))
-        .flatten();
+    let (hits, renders) = plugin_cache_counts(app);
+    let res_snap = matches!(control, Control::Freeze).then(|| residency::window_snapshot(app)).flatten();
     let slot = app.kernel.slots.get_or_default(&PERF);
     let visible = slot.state.is_visible();
-    if visible && matches!(control, Control::Arm) {
-        slot.state.observer().set_waker(waker);
-    }
+    if visible && matches!(control, Control::Arm) { slot.state.observer().set_waker(waker); }
     let was_frozen = slot.state.is_frozen();
     slot.self_draw_filter.set(SelfDrawFilter::Normal);
     slot.reset_poll_clock(Some(tx));
-    if visible && !was_frozen && matches!(control, Control::Freeze) {
-        slot.flush_cache_delta(hits, renders);
-    }
+    if visible && !was_frozen && matches!(control, Control::Freeze) { slot.flush_cache_delta(hits, renders); }
     if visible { process::ingest_outside_lock(); }
+    let unfreeze = matches!(control, Control::Clear | Control::Resume | Control::Arm);
     let outcome = process::with_feed(|shared| {
         if visible && !was_frozen && matches!(control, Control::Freeze) {
             slot.frozen_allocator = shared.latest_allocator_for_history();
             slot.frozen_residency = res_snap;
-        } else if matches!(control, Control::Resume | Control::Arm | Control::Clear) {
-            slot.frozen_allocator = None;
-            slot.frozen_residency = None;
+        } else if unfreeze {
+            slot.clear_frozen();
         }
         slot.state.control(control, now, &shared.feed);
         let out = if visible {
@@ -654,20 +609,14 @@ pub fn apply_control(app: &mut App, control: Control, tx: &mut Tx) {
         shared.sync_lease_state();
         out
     });
-    if matches!(control, Control::Clear | Control::Resume | Control::Arm) {
+    if unfreeze {
         slot.cache_baseline = CacheBaseline::Synced { hits, renders };
-    }
-    if matches!(control, Control::Clear | Control::Resume | Control::Arm) {
         slot.cached_residency.borrow_mut().clear();
     }
-    if matches!(control, Control::Clear) {
-        slot.cached_spans.borrow_mut().clear();
-    }
+    if matches!(control, Control::Clear) { slot.cached_spans.borrow_mut().clear(); }
     let changed = slot.apply_outcome(outcome, tx);
     slot.sync_plugin_live(matches!(control, Control::Clear));
-    if changed {
-        tx.instant();
-    }
+    if changed { tx.instant(); }
 }
 
 /// Per-window poll called from `tick::poll`.
@@ -676,58 +625,39 @@ pub fn apply_control(app: &mut App, control: Control, tx: &mut Tx) {
 /// reads, zero allocations, and zero `Tracked` mutations.
 pub fn poll(app: &mut App, app_changed: bool, tx: &mut Tx) -> bool {
     let (mode, state_visible, export_ready) = {
-        let Some(slot) = app.kernel.slots.try_untracked(&PERF) else {
-            return false;
-        };
+        let Some(slot) = perf_slot(app) else { return false };
         let export_ready = slot.native_export.has_result();
         if slot.mode == PanelMode::Closed && !slot.state.is_visible() && !export_ready {
-            if slot.wake_slot.replace(WakeSlot::Synced) == WakeSlot::CancelPending {
-                tx.cancel_wake(PERF_WAKE_KEY);
-                tx.cancel_wake(PERF_POLL_WAKE_KEY);
-            }
+            slot.flush_pending_cancel(tx);
             return false;
         }
         (slot.mode, slot.state.is_visible(), export_ready)
     };
 
     let mut toast_changed = false;
-    if export_ready
-        && let Some(res) = app.kernel.slots.try_untracked(&PERF).and_then(|s| s.native_export.take())
-    {
+    if export_ready && let Some(res) = perf_slot(app).and_then(|s| s.native_export.take()) {
         export::show_export_toast(app, res);
-        if let Some(slot) = app.kernel.slots.try_untracked(&PERF) {
-            slot.needs_root_rebuild.set(true);
-        }
+        if let Some(slot) = perf_slot(app) { slot.needs_root_rebuild.set(true); }
         toast_changed = true;
     }
-    if mode == PanelMode::Seeded {
-        return toast_changed;
-    }
+    if mode == PanelMode::Seeded { return toast_changed; }
 
     let displayed = mode == PanelMode::Open
         && app.fixture_run.stage.is_none()
         && crate::plugin_host::services::app_meta::window_visible(app);
     if !displayed && !state_visible {
-        if let Some(slot) = app.kernel.slots.try_untracked(&PERF)
-            && slot.wake_slot.replace(WakeSlot::Synced) == WakeSlot::CancelPending
-        {
-            tx.cancel_wake(PERF_WAKE_KEY);
-            tx.cancel_wake(PERF_POLL_WAKE_KEY);
-        }
+        if let Some(slot) = perf_slot(app) { slot.flush_pending_cancel(tx); }
         return toast_changed;
     }
 
-    let (clock, hits, renders) = (*app.clock, app.plugins.hits.get(), app.plugins.renders.get());
-    let deferred_cache_dirty = if displayed && state_visible {
-        app.kernel.slots.try_untracked(&PERF).and_then(|slot| {
+    let (clock, (hits, renders)) = (*app.clock, plugin_cache_counts(app));
+    let deferred_cache_dirty = (displayed && state_visible).then(|| {
+        perf_slot(app).and_then(|slot| {
             panel::try_defer_live_poll(slot, clock, app_changed, tx).then(|| {
-                !slot.state.is_frozen()
-                    && slot.cache_baseline != CacheBaseline::Synced { hits, renders }
+                !slot.state.is_frozen() && slot.cache_baseline != CacheBaseline::Synced { hits, renders }
             })
         })
-    } else {
-        None
-    };
+    }).flatten();
     if let Some(cache_dirty) = deferred_cache_dirty {
         if cache_dirty && let Some(slot) = app.kernel.slots.try_get_mut(&PERF) {
             slot.flush_cache_delta(hits, renders);
@@ -746,10 +676,7 @@ pub fn poll(app: &mut App, app_changed: bool, tx: &mut Tx) -> bool {
     process::ingest_outside_lock();
     slot.flush_cache_delta(hits, renders);
     let outcome = process::with_feed(|shared| {
-        if slot.state.is_frozen() {
-            if slot.frozen_allocator.is_none() { slot.frozen_allocator = shared.latest_allocator_for_history(); }
-            if slot.frozen_residency.is_none() { slot.frozen_residency = res_snap; }
-        }
+        if slot.state.is_frozen() { slot.fill_frozen(|| shared.latest_allocator_for_history(), res_snap); }
         let out = slot.state.poll_with_clock(&mut shared.feed, now, clock, app_changed);
         if slot.state.is_frozen() && slot.frozen_allocator.is_none() {
             slot.frozen_allocator = shared.latest_allocator_for_history();
@@ -778,9 +705,6 @@ fn with_live_snapshot<R>(
     app: &App,
     f: impl FnOnce(&rune_perf_monitor::WindowSnapshot<'_>, Instant) -> R,
 ) -> Option<R> {
-    let slot = app.kernel.slots.try_untracked(&PERF)?;
-    if slot.mode == PanelMode::Seeded {
-        return None;
-    }
+    let slot = perf_slot(app).filter(|s| s.mode != PanelMode::Seeded)?;
     slot.state.with_window_snapshot(rune::time::now(), f)
 }

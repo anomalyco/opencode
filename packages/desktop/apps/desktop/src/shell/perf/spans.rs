@@ -8,25 +8,6 @@ use rune_perf_monitor::{HostSpanHandle, HostSpanId, HostSpanTable, HostSpanToken
 
 use crate::plugin_host::Tier;
 
-/// Allowlisted host sub-span names registered on every window's `WindowMonitor` (`<= 16`).
-pub const HOST_SPAN_NAMES: &[&str] = &[
-    "poll.servers_runtime",
-    "poll.bg_servers",
-    "poll.stream",
-    "poll.pages_jobs",
-    "poll.ingest_other",
-    "poll.derive_timeline",
-    "poll.derive_search",
-    "poll.plugins.events",
-    "poll.plugins.vm",
-    "poll.plugins.media_req",
-    "poll.panels_native",
-    "poll.react_shell",
-    "poll.persist_tail",
-    "view.plugin_surface",
-    "input.on_key",
-];
-
 const fn span_id(index: u8) -> HostSpanId {
     match HostSpanId::new(index) {
         Some(id) => id,
@@ -34,21 +15,31 @@ const fn span_id(index: u8) -> HostSpanId {
     }
 }
 
-pub const POLL_SERVERS_RUNTIME: HostSpanId = span_id(0);
-pub const POLL_BG_SERVERS: HostSpanId = span_id(1);
-pub const POLL_STREAM: HostSpanId = span_id(2);
-pub const POLL_PAGES_JOBS: HostSpanId = span_id(3);
-pub const POLL_INGEST_OTHER: HostSpanId = span_id(4);
-pub const POLL_DERIVE_TIMELINE: HostSpanId = span_id(5);
-pub const POLL_DERIVE_SEARCH: HostSpanId = span_id(6);
-pub const POLL_PLUGINS_EVENTS: HostSpanId = span_id(7);
-pub const POLL_PLUGINS_VM: HostSpanId = span_id(8);
-pub const POLL_PLUGINS_MEDIA_REQ: HostSpanId = span_id(9);
-pub const POLL_PANELS_NATIVE: HostSpanId = span_id(10);
-pub const POLL_REACT_SHELL: HostSpanId = span_id(11);
-pub const POLL_PERSIST_TAIL: HostSpanId = span_id(12);
-pub const VIEW_PLUGIN_SURFACE: HostSpanId = span_id(13);
-pub const INPUT_ON_KEY: HostSpanId = span_id(14);
+macro_rules! define_host_spans {
+    ($($ident:ident = $name:literal => $idx:expr),+ $(,)?) => {
+        /// Allowlisted host sub-span names registered on every window's `WindowMonitor` (`<= 16`).
+        pub const HOST_SPAN_NAMES: &[&str] = &[$($name,)+];
+        $(pub const $ident: HostSpanId = span_id($idx);)+
+    };
+}
+
+define_host_spans!(
+    POLL_SERVERS_RUNTIME = "poll.servers_runtime" => 0,
+    POLL_BG_SERVERS = "poll.bg_servers" => 1,
+    POLL_STREAM = "poll.stream" => 2,
+    POLL_PAGES_JOBS = "poll.pages_jobs" => 3,
+    POLL_INGEST_OTHER = "poll.ingest_other" => 4,
+    POLL_DERIVE_TIMELINE = "poll.derive_timeline" => 5,
+    POLL_DERIVE_SEARCH = "poll.derive_search" => 6,
+    POLL_PLUGINS_EVENTS = "poll.plugins.events" => 7,
+    POLL_PLUGINS_VM = "poll.plugins.vm" => 8,
+    POLL_PLUGINS_MEDIA_REQ = "poll.plugins.media_req" => 9,
+    POLL_PANELS_NATIVE = "poll.panels_native" => 10,
+    POLL_REACT_SHELL = "poll.react_shell" => 11,
+    POLL_PERSIST_TAIL = "poll.persist_tail" => 12,
+    VIEW_PLUGIN_SURFACE = "view.plugin_surface" => 13,
+    INPUT_ON_KEY = "input.on_key" => 14,
+);
 
 /// Returns the validated static [`HostSpanTable`] for `WindowMonitor::with_host_span_table`.
 pub fn table() -> HostSpanTable {

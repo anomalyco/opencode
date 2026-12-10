@@ -4,8 +4,9 @@
 use std::collections::{HashMap, HashSet};
 use std::sync::mpsc::{Receiver, Sender};
 
+use opencode_kernel::Slot;
 use opencode_kit::client::{DEFAULT_SERVER, Incoming, Request, Server, Write};
-use opencode_kit::model::{Inbox, Pending, Project, SessionInfo, Transcript};
+use opencode_kit::model::{Inbox, Message, Pending, Project, SessionInfo, Transcript};
 use opencode_kit::servers::ServerKey;
 use rune::{KeyEvent, TextEdit, Tracked, Tx, Waker};
 
@@ -38,34 +39,29 @@ pub enum Source {
 /// Kernel state slot for background tool-output save error notifications.
 #[derive(Default)]
 pub(crate) struct OutputErrors(pub(crate) Option<(Sender<String>, Receiver<String>)>);
-
-pub(crate) static OUTPUT_ERRORS: opencode_kernel::Slot<OutputErrors> = opencode_kernel::Slot::new();
-
 /// Kernel state slot counting how many times the root view has run (read by `SwitcherHost::view_runs`).
 #[derive(Default)]
 pub(crate) struct ViewRuns(pub(crate) std::cell::Cell<u64>);
-
-pub(crate) static VIEW_RUNS: opencode_kernel::Slot<ViewRuns> = opencode_kernel::Slot::new();
-
 /// Last reported display refresh rate in Hz (`FrameEncoded::refresh_hz`), read by
 /// `TimelineHost::display_hz` to pace streaming text bursts with the display cadence.
 #[derive(Default)]
 pub(crate) struct DisplayHz(pub(crate) std::cell::Cell<Option<f64>>);
 
-pub(crate) static DISPLAY_HZ: opencode_kernel::Slot<DisplayHz> = opencode_kernel::Slot::new();
-
+pub(crate) static OUTPUT_ERRORS: Slot<OutputErrors> = Slot::new();
+pub(crate) static VIEW_RUNS: Slot<ViewRuns> = Slot::new();
+pub(crate) static DISPLAY_HZ: Slot<DisplayHz> = Slot::new();
 /// Per-code-block soft-wrap overrides keyed by `"{row_key}:{block_index}"` (the timeline's Wrap button).
-pub(crate) static CODE_WRAP: opencode_kernel::Slot<std::collections::HashMap<String, bool>> = opencode_kernel::Slot::new();
+pub(crate) static CODE_WRAP: Slot<HashMap<String, bool>> = Slot::new();
 /// This window's display math: its wake when an equation finishes, and its say in when cached
 /// bitmaps go (`rune_kit::math::Client`).
-pub(crate) static MATH: opencode_kernel::Slot<rune_kit::math::Client> = opencode_kernel::Slot::new();
+pub(crate) static MATH: Slot<rune_kit::math::Client> = Slot::new();
 /// Whether AppKit is saving the main window frame yet (`rune_mac::remember_frame`).
 #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
-pub(crate) static FRAMED: opencode_kernel::Slot<bool> = opencode_kernel::Slot::new();
+pub(crate) static FRAMED: Slot<bool> = Slot::new();
 /// Monotonic fixture send counter for synthetic reply/prompt IDs.
-pub(crate) static FIXTURE_SENDS: opencode_kernel::Slot<u32> = opencode_kernel::Slot::new();
+pub(crate) static FIXTURE_SENDS: Slot<u32> = Slot::new();
 /// The subagent call whose row is under the pointer, its chevron slid in (`subagent_card`).
-pub(crate) static AGENT_HOVER: opencode_kernel::Slot<Option<String>> = opencode_kernel::Slot::new();
+pub(crate) static AGENT_HOVER: Slot<Option<String>> = Slot::new();
 
 #[derive(Default)]
 pub struct App {
@@ -178,9 +174,7 @@ pub(crate) fn arg(name: &str) -> Option<String> {
     a.iter().position(|x| x == name).and_then(|i| a.get(i + 1).cloned())
 }
 
-pub(crate) fn flag(name: &str) -> bool {
-    rune::extra_args().iter().any(|x| x == name)
-}
+pub(crate) fn flag(name: &str) -> bool { rune::extra_args().iter().any(|x| x == name) }
 
 /// A run that renders without a person at it (snapshots, trees, scripts, videos). It can read a
 /// live server but never sends to it or writes the saved tabs, zoom, session and drafts, so a
@@ -190,20 +184,14 @@ pub(crate) use rune::is_headless as headless;
 /// `--harness-writes`, honoured only when `RUNE_DIRS_ROOT` moves every folder this app writes:
 /// a headless run (the parity harness's `--realtime` probes) sends, stops and saves as a window
 /// does, into its own root and to the server it was given.
-pub(crate) fn harness_writes() -> bool {
-    flag("--harness-writes") && dirs::rooted()
-}
+pub(crate) fn harness_writes() -> bool { flag("--harness-writes") && dirs::rooted() }
 
 /// `--realtime`: a headless run on the wall clock, the harness's stand-in for a window. Rune takes
 /// the flag for itself, so it is not among `rune::extra_args` and [`flag`] never sees it.
-pub(crate) fn realtime() -> bool {
-    std::env::args().any(|a| a == "--realtime")
-}
+pub(crate) fn realtime() -> bool { std::env::args().any(|a| a == "--realtime") }
 
 /// A person, or the harness standing in for one, is at this run: it may write.
-pub(crate) fn attended() -> bool {
-    !headless() || harness_writes()
-}
+pub(crate) fn attended() -> bool { !headless() || harness_writes() }
 
 /// On a touch screen (`touch_controls()`), only a direct tap inside a text field or a hardware key
 /// (`tx.by_keys()`) puts focus in the composer; opening a session or tab, leaving Settings or a
@@ -211,6 +199,10 @@ pub(crate) fn attended() -> bool {
 pub(crate) fn auto_focus_composer(tx: &Tx) -> bool {
     !session_view::style::touch_controls() || tx.by_keys()
 }
+
+fn clamp_zoom(z: f32) -> f32 { z.clamp(shortcuts::ZOOM_MIN, shortcuts::ZOOM_MAX) }
+
+fn inbox_active(i: &Inbox) -> bool { i.steering().next().is_some() || i.compaction.is_some() }
 
 /// As in Desktop: the server's image for a project or its letter, never a file found in its
 /// folder (a repo may hold another app's icon, `~/code` every app's).
@@ -221,25 +213,11 @@ fn desktop_icons() -> project_icon::Icons {
 }
 
 impl App {
-    pub fn toggle_expanded(&mut self, key: &str) -> bool {
-        session_view::disclosure::toggle_expanded(self, key)
-    }
-
-    pub fn shutting(&self, key: &str) -> bool {
-        session_view::disclosure::is_shutting(self, key)
-    }
-
-    pub fn mark_copied(&mut self, key: impl Into<String>, tx: &mut Tx) {
-        session_view::copied::mark_copied(self, key, tx);
-    }
-
-    pub fn copied(&self, key: &str) -> bool {
-        session_view::copied::is_copied(self, key)
-    }
-
-    pub(crate) fn view_runs(&self) -> u64 {
-        self.kernel.slots.try_untracked(&VIEW_RUNS).map_or(0, |r| r.0.get())
-    }
+    pub fn toggle_expanded(&mut self, key: &str) -> bool { session_view::disclosure::toggle_expanded(self, key) }
+    pub fn shutting(&self, key: &str) -> bool { session_view::disclosure::is_shutting(self, key) }
+    pub fn mark_copied(&mut self, key: impl Into<String>, tx: &mut Tx) { session_view::copied::mark_copied(self, key, tx); }
+    pub fn copied(&self, key: &str) -> bool { session_view::copied::is_copied(self, key) }
+    pub(crate) fn view_runs(&self) -> u64 { self.kernel.slots.try_untracked(&VIEW_RUNS).map_or(0, |r| r.0.get()) }
 
     pub(crate) fn bump_view_runs(&self) {
         if let Some(r) = self.kernel.slots.try_untracked(&VIEW_RUNS) {
@@ -256,7 +234,7 @@ impl App {
             home: home.into(),
             sidebar_open: (!flag("--sidebar-closed")).into(),
             sidebar_w: view::SIDEBAR_W.into(),
-            zoom: arg("--zoom").and_then(|z| z.parse::<f32>().ok()).map_or(1.0, |z| z.clamp(shortcuts::ZOOM_MIN, shortcuts::ZOOM_MAX)).into(),
+            zoom: arg("--zoom").and_then(|z| z.parse::<f32>().ok()).map_or(1.0, clamp_zoom).into(),
             composer: TextEdit::new("").into(),
             search: TextEdit::new("").into(),
             appearance_state: AppearanceState {
@@ -304,9 +282,33 @@ impl App {
         app.load_fixture(&src);
         // The demo plays on Kit's own zoom; a fixture run never saves it.
         if demo::requested() && arg("--zoom").is_none() && !headless() && let Some(z) = tabs::load_zoom() {
-            *app.zoom = z.clamp(shortcuts::ZOOM_MIN, shortcuts::ZOOM_MAX);
+            *app.zoom = clamp_zoom(z);
         }
         app
+    }
+
+    fn finish_bootstrap(&mut self, allow_knob_args: bool) {
+        appearance::apply_args(self);
+        if let Some(layout) = arg("--tab-layout") {
+            self.settings.tab_layout = layout_state::TabLayout::parse(Some(&layout));
+            *self.layout = layout_state::Shell::at_rest(self.settings.effective_tab_layout());
+        }
+        self.apply_appearance();
+        knobs::pull_settings(self);
+        if let Some(name) = arg("--preset") {
+            knobs::apply_preset(self, &name);
+        }
+        if allow_knob_args {
+            // `--knob <name>=<value>` (repeatable): a run starts with that knob set, by its key or its
+            // panel name and a choice's label or a number, as a capture needs an experiment on.
+            let all = rune::extra_args();
+            for pair in all.iter().zip(all.iter().skip(1)).filter(|(k, _)| *k == "--knob").map(|(_, v)| v) {
+                knobs::apply_arg(self, pair);
+            }
+        }
+        knobs::mark_synced(self);
+        session_view::scroller::set_device_scale(windows::view_scale(self));
+        rune::marks::mark("state.restored");
     }
 
     pub(crate) fn new() -> App {
@@ -323,19 +325,7 @@ impl App {
         *app.window = windows::Window::unsaved();
         app.load_fixture(FIXTURE);
         crate::stories::scenes::streaming_scene(&mut app);
-        appearance::apply_args(&mut app);
-        if let Some(layout) = arg("--tab-layout") {
-            app.settings.tab_layout = layout_state::TabLayout::parse(Some(&layout));
-            *app.layout = layout_state::Shell::at_rest(app.settings.effective_tab_layout());
-        }
-        app.apply_appearance();
-        knobs::pull_settings(&mut app);
-        if let Some(name) = arg("--preset") {
-            knobs::apply_preset(&mut app, &name);
-        }
-        knobs::mark_synced(&app);
-        session_view::scroller::set_device_scale(windows::view_scale(&app));
-        rune::marks::mark("state.restored");
+        app.finish_bootstrap(false);
         app
     }
 
@@ -346,25 +336,7 @@ impl App {
         if app.persists() {
             knobs::restore(&mut app);
         }
-        appearance::apply_args(&mut app);
-        if let Some(layout) = arg("--tab-layout") {
-            app.settings.tab_layout = layout_state::TabLayout::parse(Some(&layout));
-            *app.layout = layout_state::Shell::at_rest(app.settings.effective_tab_layout());
-        }
-        app.apply_appearance();
-        knobs::pull_settings(&mut app);
-        if let Some(name) = arg("--preset") {
-            knobs::apply_preset(&mut app, &name);
-        }
-        // `--knob <name>=<value>` (repeatable): a run starts with that knob set, by its key or its
-        // panel name and a choice's label or a number, as a capture needs an experiment on.
-        let all = rune::extra_args();
-        for pair in all.iter().zip(all.iter().skip(1)).filter(|(k, _)| *k == "--knob").map(|(_, v)| v) {
-            knobs::apply_arg(&mut app, pair);
-        }
-        knobs::mark_synced(&app);
-        session_view::scroller::set_device_scale(windows::view_scale(&app));
-        rune::marks::mark("state.restored");
+        app.finish_bootstrap(true);
         app
     }
 
@@ -380,9 +352,11 @@ impl App {
         for (id, messages) in transcripts {
             self.transcripts.insert(id.clone(), Transcript::new(id, messages));
         }
-        let ids: Vec<String> = v["tabs"].as_array().into_iter().flatten().filter_map(|x| x.as_str().map(str::to_owned)).collect();
-        *self.tabs = ids.iter().map(|id| Tab::session(id.clone(), "", "")).collect();
-        *self.running = v["running"].as_array().into_iter().flatten().filter_map(|x| x.as_str().map(str::to_owned)).collect();
+        fn str_list(arr: &serde_json::Value) -> impl Iterator<Item = String> + '_ {
+            arr.as_array().into_iter().flatten().filter_map(|x| x.as_str().map(str::to_owned))
+        }
+        *self.tabs = str_list(&v["tabs"]).map(|id| Tab::session(id, "", "")).collect();
+        *self.running = str_list(&v["running"]).collect();
         for r in v["requests"].as_array().into_iter().flatten() {
             if let (Some(s), Some(id)) = (r["sessionID"].as_str(), r["id"].as_str()) {
                 self.requests.insert((s.to_owned(), id.to_owned()));
@@ -401,9 +375,7 @@ impl App {
         *self.source = Source::Fixture;
         self.init_used_projects(None);
         self.sort_projects();
-        if arg("--directory").is_none()
-            && let Some(p) = self.projects.first()
-        {
+        if arg("--directory").is_none() && let Some(p) = self.projects.first() {
             *self.default_dir = p.directory.clone();
         }
     }
@@ -427,11 +399,7 @@ impl App {
         // The window starts on the app's own server; its tabs' other servers join as they're listed.
         let server = servers::runtime::bind(self, server);
         let is_settings = self.window.is_settings();
-        let doc = if is_settings {
-            Default::default()
-        } else {
-            telemetry::startup("launch.window_doc", || restore::read_window(self))
-        };
+        let doc = if is_settings { Default::default() } else { telemetry::startup("launch.window_doc", || restore::read_window(self)) };
         if !is_settings {
             let saved_tabs = doc.tabs.as_ref().map(|list| list.iter().map(|t| Tab::from_doc(t, doc.info(&t.key()))).collect());
             self.kernel.slots.get_mut(&restore::RESTORE).unread_tabs = doc.unread_tabs.clone();
@@ -452,7 +420,7 @@ impl App {
             self.init_used_projects(Some(tabs::load_projects(&server.base).unwrap_or_default()));
         }
         if let Some(z) = tabs::load_zoom() {
-            *self.zoom = z.clamp(shortcuts::ZOOM_MIN, shortcuts::ZOOM_MAX);
+            *self.zoom = clamp_zoom(z);
         }
         *self.settings = settings::load();
         crate::background_notice::sync_keep_running(self.settings.keep_service_running);
@@ -545,7 +513,6 @@ impl App {
         // A key chord in progress, or one this key starts, takes the key before any shortcut.
         crate::key_sequence::field_key(self, ev, tx) || self.shortcut_inner(ev, tx, true)
     }
-
     pub(crate) fn shortcut_without_dictation(&mut self, ev: &KeyEvent, tx: &mut Tx) -> bool {
         self.shortcut_inner(ev, tx, false)
     }
@@ -571,14 +538,9 @@ impl App {
         shortcuts::run(self, ev, tx)
     }
 
-    pub fn live(&self) -> bool {
-        matches!(*self.source, Source::Live { .. })
-    }
-
+    pub fn live(&self) -> bool { matches!(*self.source, Source::Live { .. }) }
     /// Saves tabs, zoom, the open session and drafts: live, with a person at it.
-    pub fn persists(&self) -> bool {
-        self.live() && attended()
-    }
+    pub fn persists(&self) -> bool { self.live() && attended() }
 
     /// Asks the server for one session's info (live only).
     pub fn fetch_info(&self, id: &str) {
@@ -600,9 +562,7 @@ impl App {
     /// `App::on_active_trim`: bounded periodic sweep on Rune's 30 s sustained active drawing
     /// schedule (`RestEffect::TrimUnused`, zero idle wakeups). Returns `false` (no redraw).
     #[cfg(not(target_arch = "wasm32"))]
-    pub(crate) fn active_trim(s: &mut App, tx: &mut rune::Tx) -> bool {
-        crate::shell::memory_reclaim::active_trim(s, tx)
-    }
+    pub(crate) fn active_trim(s: &mut App, tx: &mut rune::Tx) -> bool { crate::shell::memory_reclaim::active_trim(s, tx) }
 
     /// `id` and its loaded parents, up to 32 steps.
     pub(crate) fn ancestors<'a>(&'a self, id: &'a str) -> impl Iterator<Item = &'a str> {
@@ -615,10 +575,7 @@ impl App {
         self.ancestors(id).take(32).last().filter(|cur| self.session_untracked(cur).is_none()).map(str::to_owned)
     }
 
-    pub fn session(&self, id: &str) -> Option<&SessionInfo> {
-        let _ = &*self.sessions;
-        self.session_untracked(id)
-    }
+    pub fn session(&self, id: &str) -> Option<&SessionInfo> { let _ = &*self.sessions; self.session_untracked(id) }
 
     pub fn session_untracked(&self, id: &str) -> Option<&SessionInfo> {
         let sessions = Tracked::untracked(&self.sessions);
@@ -628,16 +585,18 @@ impl App {
         sessions.iter().find(|s| s.id == id)
     }
 
-    pub fn project(&self, id: &str) -> Option<&Project> {
-        self.projects.iter().find(|p| p.id == id)
-    }
+    pub fn project(&self, id: &str) -> Option<&Project> { self.projects.iter().find(|p| p.id == id) }
 
     /// Whether `id`'s inbox has steered prompts or a pending compaction waiting to run.
     /// Parked `Delivery::Queue` items sit in the queue tray without keeping the session or
     /// timeline busy (`packages/app/src/session/composer/adapter.ts:38`,
     /// `packages/app/src/session/timeline/controller.tsx:217`).
-    pub(crate) fn inbox_busy(&self, id: &str) -> bool {
-        self.inboxes.get(id).is_some_and(|i| i.steering().next().is_some() || i.compaction.is_some())
+    pub(crate) fn inbox_busy(&self, id: &str) -> bool { self.inboxes.get(id).is_some_and(inbox_active) }
+
+    fn active_unsynced(&self) -> bool { !self.live() || !self.stops.active_sync.synced() }
+
+    fn last_settled_for(&self, id: &str) -> Option<&Message> {
+        Tracked::untracked(&self.transcripts).get(id).and_then(|t| self.last_settled_message(t))
     }
 
     /// Whether `id`'s own server execution is active (`packages/client/src/solid/data.ts`,
@@ -645,29 +604,18 @@ impl App {
     /// child sub-agents so completed historical turns never re-enter live step mode when a new
     /// prompt or steer is queued.
     pub fn session_executing(&self, id: &str) -> bool {
-        if self.stops.pending(id) || self.stops.has(id) {
-            return false;
-        }
-        if self.running.contains(id) {
-            return true;
-        }
-        if !self.live() || !self.stops.active_sync.synced() {
-            return rune::Tracked::untracked(&self.transcripts)
-                .get(id)
-                .is_some_and(|t| {
-                    matches!(
-                        self.last_settled_message(t),
-                        Some(opencode_kit::model::Message::Assistant(a))
-                            if (a.completed.is_none() && !a.has_error()) || a.retry().is_some()
-                    )
-                });
-        }
-        false
+        if self.stops.pending(id) || self.stops.has(id) { return false; }
+        self.running.contains(id)
+            || (self.active_unsynced()
+                && matches!(
+                    self.last_settled_for(id),
+                    Some(Message::Assistant(a)) if (a.completed.is_none() && !a.has_error()) || a.retry().is_some()
+                ))
     }
 
-    fn last_settled_message<'a>(&self, t: &'a Transcript) -> Option<&'a opencode_kit::model::Message> {
+    fn last_settled_message<'a>(&self, t: &'a Transcript) -> Option<&'a Message> {
         t.messages.iter().rev().find(|m| {
-            !matches!(m, opencode_kit::model::Message::Notice(_))
+            !matches!(m, Message::Notice(_))
                 && !matches!(
                     self.unsent.state(m.id()),
                     Some(send_failed::State::Waiting | send_failed::State::Unconfirmed | send_failed::State::Failed),
@@ -678,8 +626,11 @@ impl App {
     /// Whether `t` ends in an unanswered user prompt or an assistant step that has neither
     /// completed nor errored.
     pub(crate) fn transcript_unsettled(&self, t: &Transcript) -> bool {
-        matches!(self.last_settled_message(t), Some(opencode_kit::model::Message::User { .. }))
-            || matches!(self.last_settled_message(t), Some(opencode_kit::model::Message::Assistant(a)) if a.completed.is_none() && !a.has_error())
+        match self.last_settled_message(t) {
+            Some(Message::User { .. }) => true,
+            Some(Message::Assistant(a)) => a.completed.is_none() && !a.has_error(),
+            _ => false,
+        }
     }
 
     /// Whether session `id` itself is busy: running on the server, waiting on queued/steered
@@ -687,22 +638,15 @@ impl App {
     /// `/api/session/active` has synced on a cold open/reconnect (or in fixture mode) — holding
     /// an unsettled turn in its transcript.
     pub fn session_busy(&self, id: &str) -> bool {
-        if self.stops.pending(id) {
-            return false;
-        }
-        if self.running.contains(id) || self.inbox_busy(id) || self.queue.starts.has(id) {
-            return true;
-        }
-        if self.stops.has(id) {
-            return false;
-        }
-        let transcript = rune::Tracked::untracked(&self.transcripts).get(id);
-        if !self.live() || !self.stops.active_sync.synced() {
-            return transcript.is_some_and(|t| self.transcript_unsettled(t));
+        if self.stops.pending(id) { return false; }
+        if self.running.contains(id) || self.inbox_busy(id) || self.queue.starts.has(id) { return true; }
+        if self.stops.has(id) { return false; }
+        if self.active_unsynced() {
+            return Tracked::untracked(&self.transcripts).get(id).is_some_and(|t| self.transcript_unsettled(t));
         }
         // Keep optimistic busy for a freshly submitted prompt before `session.execution.started`
         // arrives, while never treating an idle server session's uncompleted assistant turn as busy.
-        transcript.is_some_and(|t| matches!(self.last_settled_message(t), Some(opencode_kit::model::Message::User { .. })))
+        matches!(self.last_settled_for(id), Some(Message::User { .. }))
     }
 
     /// Whether `id` or any descendant sub-agent is busy (running, waiting on inbox/compaction
@@ -710,39 +654,22 @@ impl App {
     /// or approval-waiting sub-agent never drops to idle/Copy (`session-request-tree.ts`,
     /// `project-avatar-state.ts:98-114`).
     pub fn subtree_busy(&self, id: &str) -> bool {
-        if self.session_busy(id) {
-            return true;
-        }
-        if self.stops.pending(id) {
-            return false;
-        }
-        if !self.running.is_empty() && self.running.iter().any(|x| x != id && self.descends(x, id)) {
-            return true;
-        }
-        if !self.inboxes.is_empty()
-            && self.inboxes.iter().any(|(x, inbox)| {
-                x != id && (inbox.steering().next().is_some() || inbox.compaction.is_some()) && self.descends(x, id)
-            })
+        if self.session_busy(id) { return true; }
+        if self.stops.pending(id) { return false; }
+        if self.running.iter().any(|x| x != id && self.descends(x, id))
+            || self.inboxes.iter().any(|(x, inbox)| x != id && inbox_active(inbox) && self.descends(x, id))
         {
             return true;
         }
-        if !self.pending.iter().any(|p| matches!(p, Pending::Permission { .. })) {
-            return false;
-        }
-        let root = self.root_of(id);
-        self.pending.iter().any(|p| matches!(p, Pending::Permission { .. }) && self.root_of(p.session()) == root)
+        let is_perm = |p: &Pending| matches!(p, Pending::Permission { .. });
+        self.pending.iter().any(is_perm) && { let root = self.root_of(id); self.pending.iter().any(|p| is_perm(p) && self.root_of(p.session()) == root) }
     }
 
     /// The composer's own session, as Desktop's session status (`sessionBusy` for `id`, plus
     /// unsettled-turn fallback while `/api/session/active` has not yet synced). Detached
     /// background helpers keep the activity chip busy, not this session's Send button.
-    pub fn busy(&self, id: &str) -> bool {
-        self.session_busy(id)
-    }
-
-    pub(crate) fn route_busy(&self) -> bool {
-        matches!(&*self.route, Route::Session { id, .. } if self.busy(id))
-    }
+    pub fn busy(&self, id: &str) -> bool { self.session_busy(id) }
+    pub(crate) fn route_busy(&self) -> bool { matches!(&*self.route, Route::Session { id, .. } if self.busy(id)) }
 
     /// Records the window's latest reported display refresh rate (`FrameEncoded::refresh_hz`)
     /// without invalidating tracked view regions.
@@ -772,9 +699,7 @@ impl App {
             }
         };
         let dir = start_location::resolve(self, here);
-        if home && dir.is_none() {
-            return;
-        }
+        if home && dir.is_none() { return; }
         self.close_settings();
         self.close_picker(false);
         self.close_project_switcher(false);
@@ -786,9 +711,7 @@ impl App {
         }
         *self.opening = None;
         self.open_draft_tab();
-        if self.fixture_run.stage.is_none() && auto_focus_composer(tx) {
-            self.composer.focused = true;
-        }
+        if self.fixture_run.stage.is_none() && auto_focus_composer(tx) { self.composer.focused = true; }
         tx.settle();
     }
 }

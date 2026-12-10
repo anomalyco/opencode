@@ -145,6 +145,16 @@ impl CaptureDrawerState {
             }
         }
     }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    fn is_picking_seq(&self, expected: u64) -> bool {
+        matches!(self, Self::Picking { seq, .. } if *seq == expected)
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    fn is_loading_seq(&self, expected: u64) -> bool {
+        matches!(self, Self::Loading { seq, .. } if *seq == expected)
+    }
 }
 
 /// Inputs driving the `.runecap` viewer drawer state machine.
@@ -247,6 +257,61 @@ fn alloc_seq(next_seq: &mut u64) -> u64 {
     *next_seq
 }
 
+fn kept_return_focus(state: &mut CaptureDrawerState, fallback: Option<String>) -> (bool, Option<String>) {
+    let was_visible = state.is_modal_visible();
+    let focus = if was_visible { state.take_return_focus() } else { fallback };
+    (was_visible, focus)
+}
+
+fn push_open_redraw(effects: &mut Vec<Effect>, was_visible: bool, return_focus: Option<String>) {
+    if !was_visible {
+        effects.push(Effect::OverlayOpened { return_focus });
+    }
+    effects.push(Effect::Redraw);
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn begin_loading(
+    next_seq: &mut u64,
+    state: &mut CaptureDrawerState,
+    was_visible: bool,
+    return_focus: Option<String>,
+    source_label: String,
+    source: LoadSource,
+) -> Vec<Effect> {
+    let seq = alloc_seq(next_seq);
+    *state = CaptureDrawerState::Loading {
+        seq,
+        return_focus: return_focus.clone(),
+        source_label: source_label.clone(),
+        rx: None,
+    };
+    let mut effects = vec![Effect::CancelWorker { min_seq: seq }];
+    if !was_visible {
+        effects.push(Effect::OverlayOpened { return_focus });
+    }
+    effects.push(Effect::SpawnLoad { seq, source, source_label });
+    effects.push(Effect::Redraw);
+    effects
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn fail_loading(state: &mut CaptureDrawerState, seq: u64, err: LoadError) -> Vec<Effect> {
+    if !state.is_loading_seq(seq) {
+        return Vec::new();
+    }
+    let CaptureDrawerState::Loading { return_focus, source_label, .. } = std::mem::take(state)
+    else {
+        return Vec::new();
+    };
+    *state = CaptureDrawerState::Failed {
+        return_focus,
+        source_label,
+        message: err.format_message(),
+    };
+    vec![Effect::Redraw]
+}
+
 /// Pure transition function for the offline `.runecap` viewer drawer.
 pub(super) fn step(
     #[cfg(not(target_arch = "wasm32"))] next_seq: &mut u64,
@@ -314,70 +379,31 @@ pub(super) fn step(
             effects
         }
         #[cfg(not(target_arch = "wasm32"))]
-        Event::PickerPicked {
-            seq,
-            path,
-            source_label,
-        } => {
-            let matches_seq =
-                matches!(state, CaptureDrawerState::Picking { seq: cur, .. } if *cur == seq);
-            if !matches_seq {
+        Event::PickerPicked { seq, path, source_label } => {
+            if !state.is_picking_seq(seq) {
                 return Vec::new();
             }
             let was_visible = state.is_modal_visible();
             let return_focus = state.take_return_focus();
-            let load_seq = alloc_seq(next_seq);
-            *state = CaptureDrawerState::Loading {
-                seq: load_seq,
-                return_focus: return_focus.clone(),
-                source_label: source_label.clone(),
-                rx: None,
-            };
-            let mut effects = vec![Effect::CancelWorker { min_seq: load_seq }];
-            if !was_visible {
-                effects.push(Effect::OverlayOpened { return_focus });
-            }
-            effects.push(Effect::SpawnLoad {
-                seq: load_seq,
-                source: LoadSource::Path(path),
-                source_label,
-            });
-            effects.push(Effect::Redraw);
-            effects
+            begin_loading(next_seq, state, was_visible, return_focus, source_label, LoadSource::Path(path))
         }
         #[cfg(not(target_arch = "wasm32"))]
         Event::PickerCancelled { seq } => {
-            let matches_seq =
-                matches!(state, CaptureDrawerState::Picking { seq: cur, .. } if *cur == seq);
-            if !matches_seq {
+            if !state.is_picking_seq(seq) {
                 return Vec::new();
             }
-            let CaptureDrawerState::Picking {
-                return_focus,
-                previous,
-                ..
-            } = std::mem::take(state)
+            let CaptureDrawerState::Picking { return_focus, previous, .. } = std::mem::take(state)
             else {
                 return Vec::new();
             };
             *state = match previous {
                 Some(prev) => match *prev {
-                    OpenContent::Open {
-                        source_label,
-                        viewer,
-                    } => CaptureDrawerState::Open {
-                        return_focus,
-                        source_label,
-                        viewer,
-                    },
-                    OpenContent::Failed {
-                        source_label,
-                        message,
-                    } => CaptureDrawerState::Failed {
-                        return_focus,
-                        source_label,
-                        message,
-                    },
+                    OpenContent::Open { source_label, viewer } => {
+                        CaptureDrawerState::Open { return_focus, source_label, viewer }
+                    }
+                    OpenContent::Failed { source_label, message } => {
+                        CaptureDrawerState::Failed { return_focus, source_label, message }
+                    }
                 },
                 None => CaptureDrawerState::Closed,
             };
@@ -385,9 +411,7 @@ pub(super) fn step(
         }
         #[cfg(not(target_arch = "wasm32"))]
         Event::PickerFailed { seq, message } => {
-            let matches_seq =
-                matches!(state, CaptureDrawerState::Picking { seq: cur, .. } if *cur == seq);
-            if !matches_seq {
+            if !state.is_picking_seq(seq) {
                 return Vec::new();
             }
             let was_visible = state.is_modal_visible();
@@ -398,127 +422,53 @@ pub(super) fn step(
                 message,
             };
             let mut effects = Vec::new();
-            if !was_visible {
-                effects.push(Effect::OverlayOpened { return_focus });
-            }
-            effects.push(Effect::Redraw);
+            push_open_redraw(&mut effects, was_visible, return_focus);
             effects
         }
         #[cfg(not(target_arch = "wasm32"))]
-        Event::OpenPath {
-            path,
-            source_label,
-            return_focus,
-        } => {
-            let was_visible = state.is_modal_visible();
-            let kept_focus = if was_visible {
-                state.take_return_focus()
-            } else {
-                return_focus
-            };
-            let load_seq = alloc_seq(next_seq);
-            *state = CaptureDrawerState::Loading {
-                seq: load_seq,
-                return_focus: kept_focus.clone(),
-                source_label: source_label.clone(),
-                rx: None,
-            };
-            let mut effects = vec![Effect::CancelWorker { min_seq: load_seq }];
-            if !was_visible {
-                effects.push(Effect::OverlayOpened {
-                    return_focus: kept_focus,
-                });
-            }
-            effects.push(Effect::SpawnLoad {
-                seq: load_seq,
-                source: LoadSource::Path(path),
-                source_label,
-            });
-            effects.push(Effect::Redraw);
-            effects
+        Event::OpenPath { path, source_label, return_focus } => {
+            let (was_visible, kept_focus) = kept_return_focus(state, return_focus);
+            begin_loading(next_seq, state, was_visible, kept_focus, source_label, LoadSource::Path(path))
         }
-        Event::OpenBytes {
-            bytes,
-            source_label,
-            return_focus,
-        } => {
-            let was_visible = state.is_modal_visible();
-            let kept_focus = if was_visible {
-                state.take_return_focus()
-            } else {
-                return_focus
-            };
-            let mut effects = Vec::new();
+        Event::OpenBytes { bytes, source_label, return_focus } => {
+            let (was_visible, kept_focus) = kept_return_focus(state, return_focus);
             #[cfg(not(target_arch = "wasm32"))]
             {
-                let load_seq = alloc_seq(next_seq);
-                effects.push(Effect::CancelWorker { min_seq: load_seq });
                 if bytes.len() > MAX_DECODE_BYTES {
+                    let load_seq = alloc_seq(next_seq);
                     *state = CaptureDrawerState::Failed {
                         return_focus: kept_focus.clone(),
                         source_label,
                         message: LoadError::TooLarge.format_message(),
                     };
-                    if !was_visible {
-                        effects.push(Effect::OverlayOpened {
-                            return_focus: kept_focus,
-                        });
-                    }
-                    effects.push(Effect::Redraw);
+                    let mut effects = vec![Effect::CancelWorker { min_seq: load_seq }];
+                    push_open_redraw(&mut effects, was_visible, kept_focus);
                     return effects;
                 }
-                *state = CaptureDrawerState::Loading {
-                    seq: load_seq,
-                    return_focus: kept_focus.clone(),
-                    source_label: source_label.clone(),
-                    rx: None,
-                };
-                if !was_visible {
-                    effects.push(Effect::OverlayOpened {
-                        return_focus: kept_focus,
-                    });
-                }
-                effects.push(Effect::SpawnLoad {
-                    seq: load_seq,
-                    source: LoadSource::Bytes(bytes),
-                    source_label,
-                });
-                effects.push(Effect::Redraw);
+                begin_loading(next_seq, state, was_visible, kept_focus, source_label, LoadSource::Bytes(bytes))
             }
             #[cfg(target_arch = "wasm32")]
             {
-                match decode_bytes(bytes, &source_label) {
-                    Ok(viewer) => {
-                        *state = CaptureDrawerState::Open {
-                            return_focus: kept_focus.clone(),
-                            source_label,
-                            viewer,
-                        };
-                    }
-                    Err(err) => {
-                        *state = CaptureDrawerState::Failed {
-                            return_focus: kept_focus.clone(),
-                            source_label,
-                            message: err.format_message(),
-                        };
-                    }
-                }
-                if !was_visible {
-                    effects.push(Effect::OverlayOpened {
-                        return_focus: kept_focus,
-                    });
-                }
-                effects.push(Effect::Redraw);
+                *state = match decode_bytes(bytes, &source_label) {
+                    Ok(viewer) => CaptureDrawerState::Open {
+                        return_focus: kept_focus.clone(),
+                        source_label,
+                        viewer,
+                    },
+                    Err(err) => CaptureDrawerState::Failed {
+                        return_focus: kept_focus.clone(),
+                        source_label,
+                        message: err.format_message(),
+                    },
+                };
+                let mut effects = Vec::new();
+                push_open_redraw(&mut effects, was_visible, kept_focus);
+                effects
             }
-            effects
         }
         #[cfg(not(target_arch = "wasm32"))]
         Event::LoadStarted { seq, rx } => {
-            if let CaptureDrawerState::Loading {
-                seq: cur,
-                rx: slot_rx,
-                ..
-            } = state
+            if let CaptureDrawerState::Loading { seq: cur, rx: slot_rx, .. } = state
                 && *cur == seq
             {
                 *slot_rx = Some(rx);
@@ -527,8 +477,7 @@ pub(super) fn step(
         }
         #[cfg(not(target_arch = "wasm32"))]
         Event::LoadFinished(outcome) => {
-            let matches_seq = matches!(state, CaptureDrawerState::Loading { seq: cur, .. } if *cur == outcome.seq);
-            if !matches_seq {
+            if !state.is_loading_seq(outcome.seq) {
                 return Vec::new();
             }
             let return_focus = state.take_return_focus();
@@ -547,48 +496,10 @@ pub(super) fn step(
             vec![Effect::Redraw]
         }
         #[cfg(not(target_arch = "wasm32"))]
-        Event::LoadChannelClosed { seq } => {
-            let matches_seq =
-                matches!(state, CaptureDrawerState::Loading { seq: cur, .. } if *cur == seq);
-            if !matches_seq {
-                return Vec::new();
-            }
-            let CaptureDrawerState::Loading {
-                return_focus,
-                source_label,
-                ..
-            } = std::mem::take(state)
-            else {
-                return Vec::new();
-            };
-            *state = CaptureDrawerState::Failed {
-                return_focus,
-                source_label,
-                message: LoadError::WorkerStopped.format_message(),
-            };
-            vec![Effect::Redraw]
-        }
+        Event::LoadChannelClosed { seq } => fail_loading(state, seq, LoadError::WorkerStopped),
         #[cfg(not(target_arch = "wasm32"))]
         Event::LoadSpawnFailed { seq, message } => {
-            let matches_seq =
-                matches!(state, CaptureDrawerState::Loading { seq: cur, .. } if *cur == seq);
-            if !matches_seq {
-                return Vec::new();
-            }
-            let CaptureDrawerState::Loading {
-                return_focus,
-                source_label,
-                ..
-            } = std::mem::take(state)
-            else {
-                return Vec::new();
-            };
-            *state = CaptureDrawerState::Failed {
-                return_focus,
-                source_label,
-                message: LoadError::Spawn(message).format_message(),
-            };
-            vec![Effect::Redraw]
+            fail_loading(state, seq, LoadError::Spawn(message))
         }
         Event::Close => {
             let was_visible = state.is_modal_visible();
