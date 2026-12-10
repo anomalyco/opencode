@@ -1271,7 +1271,7 @@ impl Scripts {
     pub(crate) fn end_when_idle(&self) {
         let Some(host) = self.host.upgrade() else { return };
         if self.child.borrow().is_none() || self.busy() {
-            return;
+            return self.cancel(self.idle_end.take());
         }
         let this = self.this.clone();
         let timer = host.app().set_timeout(IDLE, move |_| {
@@ -1322,6 +1322,8 @@ impl Scripts {
     /// waits in the host's overflow, in order, until the JS host reads; past the overflow's bound it is refused. A JS
     /// host that reads nothing is ended by the progress rule ([`child`]), once.
     fn send(&self, message: Down, waiting: Option<Waiting>) {
+        // Work for the JS host: an end scheduled for its idle time waits for the next.
+        self.cancel(self.idle_end.take());
         let seq = message.seq();
         if let (Some(seq), Some(waiting)) = (seq, waiting) {
             self.waiting.borrow_mut().insert(seq, waiting);
@@ -2037,6 +2039,7 @@ impl Scripts {
         loaded.effects.borrow_mut().take();
         let seq = self.next();
         self.send(Down::Deactivate { seq, id: loaded.id.clone(), activation: loaded.seq }, None);
+        self.end_when_idle();
     }
 
     /// What `seq` waited for, now answered.
@@ -2055,6 +2058,7 @@ impl Scripts {
         (load.state, load.registered) = (state, false);
         drop(loads);
         self.reconcile();
+        self.end_when_idle();
     }
 
     /// Whether a reload of the registrations of the activation that `loaded` set up, now `js`, is taken at `now`: only
@@ -2104,6 +2108,7 @@ impl Scripts {
     /// of ends, every plugin on it fails.
     fn ended(self: &Rc<Self>, why: String, blame: Blame) {
         drop(self.child.borrow_mut().take());
+        self.cancel(self.idle_end.take());
         // Its generation is over: an end scheduled for it ends nothing more ([`Scripts::shut`]).
         self.generation.set(self.generation.get() + 1);
         *self.overflow.borrow_mut() = Default::default();
@@ -2392,6 +2397,7 @@ impl Scripts {
             hold.owners.drain(..).filter_map(|owner| owner.timer).chain(opening).collect()
         };
         self.cancel(timers);
+        self.end_when_idle();
     }
 
     /// Whether the key put back now goes past command `entry` (`<plugin>\0<name>`), which declined it before, or
@@ -2527,6 +2533,7 @@ impl Scripts {
             *self.replayed.borrow_mut() = Past::default();
             self.hold.borrow_mut().replaying = false;
         }
+        self.end_when_idle();
     }
 
     /// Whether the input waits for a plugin's dialog surface on top to show its first tree: one that just opened, whose
@@ -2604,6 +2611,7 @@ impl InputHold for Scripts {
 
 impl Drop for Scripts {
     fn drop(&mut self) {
+        self.cancel(self.idle_end.take());
         if let Some(host) = self.host.upgrade() {
             for handler in [self._handler.get(), self._walked.get()].into_iter().flatten() {
                 host.app().remove_handler(handler);
@@ -3112,14 +3120,19 @@ mod tests {
         let scripts = Scripts::new(Config::new("bun".into()), &dynamic);
         silent(&scripts, &dynamic);
         scripts.end_when_idle();
-        // A load sent within the grace is work, which keeps it.
+        // A load within the grace is work: it keeps the JS host, and cancels the wait from before it.
         scripts.waiting.borrow_mut().insert(1, Waiting::Load("t".into()));
         host.app.advance(IDLE);
         assert!(scripts.pid().is_some(), "it ended while a load waited");
         scripts.waiting.borrow_mut().clear();
         scripts.end_when_idle();
+        scripts.waiting.borrow_mut().insert(1, Waiting::Load("t".into()));
+        scripts.end_when_idle();
+        scripts.waiting.borrow_mut().clear();
+        host.app.advance(IDLE);
+        scripts.end_when_idle();
         host.app.advance(IDLE - Duration::from_millis(1));
-        assert!(scripts.pid().is_some(), "it ended before its grace");
+        assert!(scripts.pid().is_some(), "it ended before its grace, or on the wait from before the load");
         host.app.advance(Duration::from_millis(1));
         assert_eq!((scripts.pid(), scripts.ends.borrow().len()), (None, 0), "it kept running, or ended as a crash");
     }

@@ -75,13 +75,24 @@ fn wait(app: &App, delay: Duration) {
         if RELEASING.swap(true, Ordering::AcqRel) {
             return;
         }
-        cx.app().runtime().spawn_blocking(|| {
+        // The worker owns the flag: a runtime that shuts down drops the task unrun, and that frees it too.
+        let releasing = Releasing;
+        cx.app().runtime().spawn_blocking(move || {
+            let _releasing = releasing;
             if opencode_util::memory::free().is_none_or(|free| free >= FREE) {
                 opencode_util::memory::release();
             }
-            RELEASING.store(false, Ordering::Release);
         });
     });
+}
+
+/// Clears [`RELEASING`] as it drops.
+struct Releasing;
+
+impl Drop for Releasing {
+    fn drop(&mut self) {
+        RELEASING.store(false, Ordering::Release);
+    }
 }
 
 /// How many times a release was due on this thread, whether or not enough was free to run it.
