@@ -24,16 +24,16 @@
 //!    `!crate::switcher::is_search_open(s)` plus `search_index::rest`'s own `IDLE` (`10 s`) gate,
 //!    protecting active sibling windows sharing a `ServerPeer`. Reclaims parked servers that
 //!    `switcher.poll` never visits; large (`>= 512`-row) indexes drop off the UI thread.
-//! 4. **`composer_ext.attach.store` (`rest()` on parked servers; `trim_pixels_maintenance()` on
-//!    the active server)** — `MediaStore` is separate from unsubmitted composer attachments
+//! 4. **`composer_ext.attach.store` (`rest()` on parked servers; `trim_maintenance()` on the
+//!    active server)** — `MediaStore` is separate from unsubmitted composer attachments
 //!    (`AttachQueue` in `composer_ext.attach.state`), which are never touched. On parked servers
 //!    (`!is_initial`), `rest()` invokes `rest_pixels()` to drop decoded CPU pixels while keeping
 //!    encoded bytes warm (`REST_REF_BYTES_BUDGET`). On the active server (`is_initial`),
-//!    `trim_pixels_maintenance(pinned)` dehydrates only cold decoded pixels (`RefSlot::Decoded ->
-//!    RefSlot::Held`, cold `InlineEntry`s, and cold markdown pixels) down to rest pixel budgets
-//!    while pinning `viewing`, visible composer attachments, and current-frame tiles; encoded
-//!    `ref_bytes` and `md_bytes` stay intact and mounted rows retain strong `Pixels`/`Image`
-//!    handles, so Copy/Save/drag/lightbox and visible tiles never regress or flicker.
+//!    `trim_maintenance(pinned, &active_refs)` dehydrates cold decoded pixels down to rest pixel
+//!    budgets AND evicts off-tab encoded `ref_bytes` down to `REST_REF_BYTES_BUDGET` while
+//!    pinning every `media:<hash>` on the active tab, sibling windows' visible tabs, open lightbox
+//!    (`viewing`), composer `AttachQueue`, and offline fixtures (`can_refetch == false`), keeping
+//!    Copy/Save/drag/lightbox 100% instant on every visible tab.
 //! 5. **`review.prune_cache` + `review.trim_maintenance`** — Guard: runs after
 //!    `collect_all_kept(s, &keys, true)` and checks `has_prunable_cache` / `has_prunable_maintenance`
 //!    untracked first so clean windows avoid bumping `REVIEW`. Reclaims stale `cache` snapshots,
@@ -62,10 +62,9 @@
 //!     sweeps) when `!input_waiting`.
 //!
 //! Intentionally kept strictly `full_rest`-only:
-//! - Active-server `composer_ext.attach.store.rest()` encoded-byte eviction (`is_initial`):
-//!   spinner redraws bump `MediaStore::frame` past static memoized timeline rows' `last_frame`, so
-//!   evicting `ref_bytes`/`md_bytes` below active ceilings stays `full_rest`-only (pixels-only
-//!   dehydration runs via `trim_pixels_maintenance` while keeping all encoded bytes intact).
+//! - Active-server `MdStore` encoded-byte eviction (`md_bytes`): spinner redraws bump `frame`
+//!   past static memoized rows' `last_frame`, so `md_bytes` stays `full_rest`-only (while
+//!   `MediaStore` `ref_bytes` evicts off-tab entries safely via explicit visible-tab hash pins).
 //! - Open-document `office::on_rest()`: strips adjacent `+/- 1` scroll-prefetch neighbor pages on
 //!   actively scrolled documents.
 //! - Unpinned `plugins.shared.images.rest()`: full rest drops source-keyed images down to `16 MiB`
@@ -232,7 +231,7 @@ pub(super) fn prune_review(
     }
     let review = s.kernel.slots.get_mut(&crate::review::REVIEW);
     for id in review_gone {
-        review.sessions.remove(id);
+        review.remove_session(id);
     }
     review.prune_cache(&shown_refs, keep_dirs);
     if trim_inactive {
@@ -539,7 +538,7 @@ fn trim_session_view_tls(s: &App, full_rest: bool) {
 pub(super) fn trim_media_after_tab_close(s: &mut App, was_shown: bool, dropped_any: bool) {
     if was_shown && matches!(&*s.route, Route::Home) {
         if Tracked::untracked(&s.composer_ext.attach.store).viewing.is_some() {
-            s.composer_ext.attach.store.viewing = None;
+            s.composer_ext.attach.store.clear_viewing();
         }
         s.composer_ext.attach.store.rest();
     } else if dropped_any || was_shown {
@@ -547,15 +546,176 @@ pub(super) fn trim_media_after_tab_close(s: &mut App, was_shown: bool, dropped_a
     }
 }
 
+fn strip_shared_tool_files(
+    parts: &mut opencode_kit::model::Parts,
+    bg_files: &mut Vec<opencode_kit::model::Attachment>,
+) {
+    use opencode_kit::model::Part;
+    parts.update_each(|_, part| {
+        let Part::Tool(tool) = part else { return false };
+        if tool.files().is_empty() { return false; }
+        // Drop shared (`strong_count > 1`) clones synchronously (refcount decrement only, 0 B freed)
+        // so `prune_orphan_inline` sees `strong_count <= own` and offloads the `InlineEntry`
+        // (pixels + final `Arc<[u8]>`). Sole-owner (`strong_count == 1`) blobs move to `bg-drop`.
+        for f in tool.files() {
+            if f.media.is_none() && !f.bytes.is_empty() && std::sync::Arc::strong_count(&f.bytes) == 1 {
+                bg_files.push(f.clone());
+            }
+        }
+        tool.set_files(Vec::new());
+        true
+    });
+}
+
+/// Clears cold chunks via `PackEvent::Clear` (unregistering `LIVE_COLD_USERS` before
+/// `retain_global_user_messages` runs), drops shared tool-part `Arc` clones so `prune_orphan_inline`
+/// immediately reclaims closed-tab inline pixels, and offloads heavy `Transcript` + sole-owner
+/// attachment buffers onto the shared `bg-drop` worker.
+pub(super) fn drop_transcripts_off_ui(mut transcripts: Vec<opencode_kit::model::Transcript>) {
+    let mut bg_files = Vec::new();
+    for t in &mut transcripts {
+        t.clear_cold();
+        for msg in &mut t.messages {
+            match msg {
+                opencode_kit::model::Message::Assistant(a) => strip_shared_tool_files(&mut a.parts, &mut bg_files),
+                opencode_kit::model::Message::Note { step, .. } => strip_shared_tool_files(&mut step.parts, &mut bg_files),
+                _ => {}
+            }
+        }
+    }
+    transcripts.retain(|t| !t.messages.is_empty());
+    if !transcripts.is_empty() || !bg_files.is_empty() {
+        opencode_ui::drop_off_ui((transcripts, bg_files));
+    }
+}
+
+fn record_attachments(
+    files: &[opencode_kit::model::Attachment],
+    ref_hashes: &mut HashSet<String>,
+    inline_keys: &mut Option<&mut HashSet<(usize, usize)>>,
+) {
+    for f in files {
+        if let Some(hash) = &f.media {
+            ref_hashes.insert(hash.clone());
+        } else if !f.bytes.is_empty()
+            && let Some(keys) = inline_keys.as_mut()
+        {
+            keys.insert((f.bytes.as_ptr() as usize, f.bytes.len()));
+        }
+    }
+}
+
+fn collect_transcript_media(
+    t: &opencode_kit::model::Transcript,
+    ref_hashes: &mut HashSet<String>,
+    mut inline_keys: Option<&mut HashSet<(usize, usize)>>,
+) {
+    use opencode_kit::model::{Message, Part, has_user_files, user_files};
+    let check_user_files = has_user_files();
+    for msg in &t.messages {
+        match msg {
+            Message::User { id, .. } if check_user_files => record_attachments(&user_files(id), ref_hashes, &mut inline_keys),
+            Message::Assistant(a) => {
+                for p in &a.parts {
+                    if let Part::Tool(tool) = p { record_attachments(tool.files(), ref_hashes, &mut inline_keys); }
+                }
+            }
+            Message::Note { step, .. } => {
+                for p in &step.parts {
+                    if let Part::Tool(tool) = p { record_attachments(tool.files(), ref_hashes, &mut inline_keys); }
+                }
+            }
+            _ => {}
+        }
+    }
+    if check_user_files {
+        for chunk in t.cold.chunks() {
+            for uid in chunk.user_ids() {
+                record_attachments(&user_files(uid.as_ref()), ref_hashes, &mut inline_keys);
+            }
+        }
+    }
+}
+
+fn collect_inbox_media(
+    inbox: &opencode_kit::model::Inbox,
+    ref_hashes: &mut HashSet<String>,
+    mut inline_keys: Option<&mut HashSet<(usize, usize)>>,
+) {
+    for item in &inbox.items {
+        record_attachments(&item.files, ref_hashes, &mut inline_keys);
+    }
+}
+
+/// Immediate cleanup when switching tabs: closes any open lightbox, drains parked peer pixels,
+/// and dehydrates departing-tab pixels down to `TAB_SWITCH_PIXEL_BUDGET` while pinning the
+/// incoming tab's warm images, inbox items, and composer queue attachments. Skips the O(N)
+/// transcript walk whenever the store is already under budget and has no `Fetched::Ready` blobs.
+pub(super) fn on_tab_switched(s: &mut App, incoming_session: Option<&str>) {
+    if Tracked::untracked(&s.composer_ext.attach.store).viewing.is_some() {
+        s.composer_ext.attach.store.clear_viewing();
+    }
+    let store = Tracked::untracked(&s.composer_ext.attach.store);
+    let pinned = &Tracked::untracked(s.composer_ext.attach.queue_tracked()).files;
+    if let Some(sid) = incoming_session && store.needs_tab_switch_pins() {
+        let mut ref_hashes = HashSet::new();
+        let mut inline_keys = HashSet::new();
+        if let Some(t) = Tracked::untracked(&s.transcripts).get(sid) {
+            collect_transcript_media(t, &mut ref_hashes, Some(&mut inline_keys));
+        }
+        if let Some(inbox) = Tracked::untracked(&s.inboxes).get(sid) {
+            collect_inbox_media(inbox, &mut ref_hashes, Some(&mut inline_keys));
+        }
+        store.trim_on_tab_switch(
+            pinned,
+            (!ref_hashes.is_empty()).then_some(&ref_hashes),
+            (!inline_keys.is_empty()).then_some(&inline_keys),
+        );
+        return;
+    }
+    store.trim_on_tab_switch(pinned, None, None);
+}
+
+fn collect_visible_ref_hashes(s: &App, other_shown: &[String]) -> HashSet<String> {
+    let mut out = HashSet::new();
+    let active_server = crate::servers::runtime::active(s);
+    let transcripts = Tracked::untracked(&s.transcripts);
+    let inboxes = Tracked::untracked(&s.inboxes);
+    let mut add = |sid: &str| {
+        if let Some(t) = transcripts.get(sid) { collect_transcript_media(t, &mut out, None); }
+        if let Some(inbox) = inboxes.get(sid) { collect_inbox_media(inbox, &mut out, None); }
+    };
+    if let Route::Session { server, id } = Tracked::untracked(&s.route) && server == active_server {
+        add(id);
+    }
+    if let Some(o) = Tracked::untracked(&s.opening) {
+        add(&o.id);
+        if let Route::Session { server, id } = &o.from && server == active_server {
+            add(id);
+        }
+    }
+    for sid in other_shown {
+        add(sid);
+    }
+    out
+}
+
 /// Applies the appropriate `MediaStore` trim policy for one server during `sweep_current_server`.
-pub(super) fn sweep_media_store(s: &mut App, mode: SweepMode, is_initial: bool, has_surface: bool) {
+pub(super) fn sweep_media_store(
+    s: &mut App,
+    mode: SweepMode,
+    is_initial: bool,
+    has_surface: bool,
+    other_shown: &[String],
+) {
     if !has_surface {
         s.composer_ext.attach.store.rest_pixels();
     } else if mode == SweepMode::FullRest || (mode == SweepMode::Maintenance && !is_initial) {
         s.composer_ext.attach.store.rest();
     } else if mode == SweepMode::Maintenance {
+        let active_refs = collect_visible_ref_hashes(s, other_shown);
         let pinned = &Tracked::untracked(s.composer_ext.attach.queue_tracked()).files;
-        s.composer_ext.attach.store.trim_pixels_maintenance(pinned);
+        s.composer_ext.attach.store.trim_maintenance(pinned, &active_refs);
     } else {
         s.composer_ext.attach.store.trim_active();
     }

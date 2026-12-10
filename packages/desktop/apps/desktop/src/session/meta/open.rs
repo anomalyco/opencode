@@ -336,15 +336,18 @@ impl App {
             // Read scrolled up, it comes back where it was read; otherwise on its end.
             self.timeline_fx.ends.reopen(id);
         }
-        if *self.route != Route::here(id.to_owned()) {
-            crate::shell::memory_reclaim::on_tab_switched(self);
-        }
+        let route_changed = *self.route != Route::here(id.to_owned());
         *self.route = Route::here(id.to_owned());
         self.pages.set_active(Some(id));
         crate::narrow::follow_route(self, tx);
         crate::session_state::opened(self, id, tx);
         // Its own draft is in the composer on the first frame.
         let _ = self.show_draft();
+        // Run after `show_draft()` so the incoming tab's composer queue is pinned; skip on
+        // `KeepMotion` (first-message send from a draft whose echo is still being inserted).
+        if route_changed && commit == OpenCommit::Settle {
+            crate::shell::memory_reclaim::on_tab_switched(self, Some(id));
+        }
         // Use `page_tab::root_of` so a restored subagent route keeps its held root tab before its
         // `SessionInfo` lands from `Request::Lookup`, rather than spawning a tab for the child id.
         let root = crate::launch::saved::page_tab::root_of(self, id).to_owned();

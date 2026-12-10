@@ -616,6 +616,11 @@ impl ReviewPane {
         if let Some(entry) = self.cache.get_mut(key) { self.cache_seq += 1; entry.seq = self.cache_seq; }
     }
 
+    /// Removes session `id` and drops its heavy diff buffers off the UI thread.
+    pub fn remove_session(&mut self, id: &str) {
+        if let Some(evicted) = self.sessions.remove(id) { evicted.drop_heavy_off_ui(); }
+    }
+
     pub(crate) fn evict_inactive_sessions(&mut self, keep: &str, active: Option<&str>) {
         loop {
             let asked_id = self.asked.as_ref().map(|(sid, ..)| sid.as_str());

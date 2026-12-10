@@ -37,6 +37,10 @@ pub(super) const PREPARE_PIXEL_BUDGET: usize = 6 << 20;
 /// Maximum decoded CPU pixel bytes kept in `MediaStore` (inline + `media:` refs combined).
 /// Current-frame images are always protected by `evict_pixels`, so visible tiles never flicker.
 pub const PIXEL_BUDGET: usize = 12 << 20;
+/// Tight warm decoded pixel ceiling kept across tab switches (`on_tab_switch`): dehydrates
+/// departing-tab tiles (`RefSlot::Decoded -> RefSlot::Held`) while keeping compressed `ref_bytes`
+/// intact for fast switch-back and leaving destination-tab pixels pinned.
+pub const TAB_SWITCH_PIXEL_BUDGET: usize = 4 << 20;
 /// Tighter decoded pixel budget kept on idle rest and active-server quiet maintenance
 /// (keeps 1–2 recent 2× thumbnails warm while demoting older/background tiles to `RefSlot::Held`).
 pub const REST_PIXEL_BUDGET: usize = 4 << 20;
@@ -339,18 +343,21 @@ impl RefSlot {
         }
     }
 
-    pub(crate) fn demote(&mut self) -> usize {
-        match self {
-            RefSlot::Held { .. } => 0,
-            RefSlot::Decoded { image, bytes, size, weight, last_used, last_frame, .. } => {
-                let freed = live_weight(image, bytes.len(), *weight);
-                let sz = (*size).or_else(|| image.size());
-                *self = RefSlot::Held { bytes: bytes.clone(), size: sz, last_used: *last_used, last_frame: *last_frame };
-                freed
-            }
+    pub(crate) fn demote(&mut self) -> Option<(usize, Image)> {
+        let RefSlot::Decoded { image, bytes, size, weight, last_used, last_frame, .. } = self else {
+            return None;
+        };
+        let freed = live_weight(image, bytes.len(), *weight);
+        let sz = (*size).or_else(|| image.size());
+        let held = RefSlot::Held { bytes: bytes.clone(), size: sz, last_used: *last_used, last_frame: *last_frame };
+        match std::mem::replace(self, held) {
+            RefSlot::Decoded { image, .. } => Some((freed, image)),
+            RefSlot::Held { .. } => None,
         }
     }
 }
+
+pub(crate) use super::MediaGarbage;
 
 #[cfg(not(target_arch = "wasm32"))]
 enum QueueState {
@@ -468,14 +475,20 @@ impl Media {
         }
     }
 
+    pub(super) fn has_ready(&self) -> bool {
+        self.state.lock().unwrap_or_else(|e| e.into_inner()).values().any(|v| matches!(v, Fetched::Ready(_)))
+    }
+
     /// Drops fetched-but-unconsumed `Fetched::Ready` bytes that never entered `refs` (for example
     /// when a row scrolled away or a tab switched before the HTTP fetch completed), bounds stale
     /// `Fetched::Failed` entries to `MAX_META_ENTRIES`, and shrinks excess bucket capacity.
-    pub(super) fn prune_orphaned_ready(&self, refs: &HashMap<String, RefSlot>, pin: super::budget::Pin<'_>) {
+    pub(super) fn prune_orphaned_ready(&self, refs: &HashMap<String, RefSlot>, pin: super::budget::Pin<'_>, garbage: &mut MediaGarbage) {
         let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
-        state.retain(|hash, v| {
-            !matches!(v, Fetched::Ready(_)) || pin.matches_ref(hash) || refs.contains_key(hash)
-        });
+        garbage.fetched.extend(
+            state
+                .extract_if(|hash, v| matches!(v, Fetched::Ready(_)) && !pin.matches_ref(hash) && !refs.contains_key(hash))
+                .map(|(_, v)| v),
+        );
         let failed = state.values().filter(|v| matches!(v, Fetched::Failed(_))).count();
         if failed > MAX_META_ENTRIES {
             state.retain(|_, v| !matches!(v, Fetched::Failed(_)));
@@ -579,6 +592,7 @@ pub(crate) fn prune_orphan_inline(
     images: &mut HashMap<(usize, usize), super::InlineEntry>,
     refs: &HashMap<String, RefSlot>,
     media_state: &Mutex<HashMap<String, Fetched>>,
+    garbage: &mut MediaGarbage,
 ) {
     if images.is_empty() {
         return;
@@ -590,30 +604,32 @@ pub(crate) fn prune_orphan_inline(
             c > own && c <= own + 3
         });
     if !needs_ref_scan {
-        images.retain(|_, e| Arc::strong_count(&e.prepared.bytes) > self_byte_refs(&e.prepared.image));
+        garbage.inlines.extend(
+            images.extract_if(|_, e| Arc::strong_count(&e.prepared.bytes) <= self_byte_refs(&e.prepared.image)).map(|(_, e)| e),
+        );
         return;
     }
     let state = media_state.lock().unwrap_or_else(|e| e.into_inner());
-    images.retain(|_, e| {
-        let own = self_byte_refs(&e.prepared.image);
-        let count = Arc::strong_count(&e.prepared.bytes);
-        if count <= own {
-            return false;
-        }
-        let own_id = is_streamed_anim(&e.prepared.image).then(|| e.prepared.image.id());
-        let (mut in_refs, mut ref_streamed) = (0usize, 0usize);
-        for s in refs.values().filter(|s| Arc::ptr_eq(s.bytes(), &e.prepared.bytes)) {
-            in_refs += 1;
-            if let RefSlot::Decoded { image, .. } = s && is_streamed_anim(image) && own_id != Some(image.id()) {
-                ref_streamed += 1;
-            }
-        }
-        if in_refs == 0 {
-            return true;
-        }
-        let in_ready = state.values().filter(|v| matches!(v, Fetched::Ready(b) if Arc::ptr_eq(b, &e.prepared.bytes))).count();
-        count > own + in_refs + ref_streamed + in_ready
-    });
+    garbage.inlines.extend(
+        images
+            .extract_if(|_, e| {
+                let own = self_byte_refs(&e.prepared.image);
+                let count = Arc::strong_count(&e.prepared.bytes);
+                if count <= own { return true; }
+                let own_id = is_streamed_anim(&e.prepared.image).then(|| e.prepared.image.id());
+                let (mut in_refs, mut ref_streamed) = (0usize, 0usize);
+                for s in refs.values().filter(|s| Arc::ptr_eq(s.bytes(), &e.prepared.bytes)) {
+                    in_refs += 1;
+                    if let RefSlot::Decoded { image, .. } = s && is_streamed_anim(image) && own_id != Some(image.id()) {
+                        ref_streamed += 1;
+                    }
+                }
+                if in_refs == 0 { return false; }
+                let in_ready = state.values().filter(|v| matches!(v, Fetched::Ready(b) if Arc::ptr_eq(b, &e.prepared.bytes))).count();
+                count <= own + in_refs + ref_streamed + in_ready
+            })
+            .map(|(_, e)| e),
+    );
 }
 
 /// Looks up an inline entry whose SHA-256 matches `hash`, removing it on transfer when no
@@ -708,6 +724,7 @@ pub(crate) fn evict_pixels(
     budget: usize,
     pin: super::budget::Pin<'_>,
     cur_frame: Option<u64>,
+    garbage: &mut MediaGarbage,
 ) -> Vec<(String, Arc<[u8]>)> {
     let mut total = pixel_bytes(images, refs);
     if total <= budget {
@@ -729,16 +746,21 @@ pub(crate) fn evict_pixels(
             (Some((k, _)), None) => {
                 if let Some(removed) = images.remove(&k) {
                     total = total.saturating_sub(removed.weight());
+                    garbage.inlines.push(removed);
                 }
             }
             (Some((k, ti)), Some((_, tr))) if ti <= tr => {
                 if let Some(removed) = images.remove(&k) {
                     total = total.saturating_sub(removed.weight());
+                    garbage.inlines.push(removed);
                 }
             }
             (_, Some((hash, _))) => {
-                if let Some(slot) = refs.get_mut(&hash) {
-                    total = total.saturating_sub(slot.demote());
+                if let Some(slot) = refs.get_mut(&hash)
+                    && let Some((freed, image)) = slot.demote()
+                {
+                    total = total.saturating_sub(freed);
+                    garbage.images.push(image);
                     demoted.push((hash, slot.bytes().clone()));
                 }
             }
@@ -753,23 +775,23 @@ pub(crate) fn evict_pixels(
 pub(crate) fn evict_ref_bytes(
     refs: &mut HashMap<String, RefSlot>,
     budget: usize,
-    pin: Option<&str>,
+    pin: super::budget::Pin<'_>,
     cur_frame: Option<u64>,
+    garbage: &mut MediaGarbage,
 ) -> Vec<String> {
     let mut total = ref_bytes(refs);
-    if total <= budget {
-        return Vec::new();
-    }
+    if total <= budget { return Vec::new(); }
     let mut dropped = Vec::new();
     while total > budget {
         let oldest = refs
             .iter()
-            .filter(|(k, s)| pin != Some(k.as_str()) && !is_recent_frame(s.last_frame(), cur_frame))
+            .filter(|(k, s)| !pin.matches_ref(k.as_str()) && !is_recent_frame(s.last_frame(), cur_frame))
             .min_by_key(|(_, s)| (s.pixel_weight() > 0, s.last_used()))
             .map(|(k, _)| k.clone());
         let Some(hash) = oldest else { break };
         if let Some(slot) = refs.remove(&hash) {
             total = total.saturating_sub(slot.bytes().len());
+            garbage.refs.push(slot);
             dropped.push(hash);
         }
     }

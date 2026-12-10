@@ -304,27 +304,7 @@ fn reuse_line_ids(
     (out.into(), prefix, suffix)
 }
 
-/// Sends a large old buffer to a single background drop thread (`rune::task::serve`), so the UI
-/// thread neither frees proportional-size state nor calls `CreateThread` during a swap.
-pub fn drop_off_ui<T: Send + 'static>(value: T) {
-    drop_boxed_off_ui(Box::new(value));
-}
-
-fn drop_boxed_off_ui(value: Box<dyn Send>) {
-    static DROP_TX: OnceLock<Option<std::sync::mpsc::Sender<Box<dyn Send>>>> = OnceLock::new();
-    let tx = DROP_TX.get_or_init(|| {
-        let (tx, rx) = std::sync::mpsc::channel::<Box<dyn Send>>();
-        rune::task::serve("bg-drop", rx, |boxed| {
-            drop(boxed);
-            std::ops::ControlFlow::Continue(())
-        })
-        .ok()?;
-        Some(tx)
-    });
-    if let Some(tx) = tx {
-        drop(tx.send(value));
-    }
-}
+pub use opencode_ui::drop_off_ui;
 
 /// Gives bands whose lines were 100% replaced or newly inserted a fresh `"cbn{lid}"` key so
 /// `VirtualList`'s overscan budget mounts only the visible screen plus half a viewport on the

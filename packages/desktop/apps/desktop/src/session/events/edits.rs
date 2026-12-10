@@ -304,16 +304,16 @@ impl TranscriptEdits {
         &mut self,
         map: &mut rune::Tracked<HashMap<String, Transcript>>,
         id: &str,
-    ) {
+    ) -> Option<Transcript> {
         let (cell, before) = (rune::Tracked::id(map), rune::Tracked::version(map));
         let rows = &mut **map;
         self.sync_before_write(cell, before);
-        let removed = rows.remove(id).is_some();
+        let removed = rows.remove(id);
         self.sessions.remove(id);
         if let Ok(mut cache) = self.stamp_cache.try_borrow_mut() {
             cache.forget_child(id);
         }
-        if removed {
+        if removed.is_some() {
             // Keep `base_epoch` untouched so every other open/loaded session retains warm caches;
             // rotate only `absent_epoch` for removed sessions (and if `id` ever reopens,
             // `edit_or_insert` assigns a brand-new `next_epoch()`), while recording `id` in
@@ -322,6 +322,7 @@ impl TranscriptEdits {
             self.keys_epoch = next_epoch();
             self.record_map_edit(id);
         }
+        removed
     }
 
     /// Records that the preceding accounted write mutated `id` starting at message `at` with the

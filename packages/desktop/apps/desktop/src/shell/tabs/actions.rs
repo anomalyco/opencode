@@ -381,8 +381,8 @@ impl App {
         let Some(tab) = self.tab(key).cloned() else { return self.open_mode(key, mode, tx) };
         crate::tabs::strip_motion::cancel_user_close(self, &tab.uid());
         let changing = self.current_tab().as_deref() != Some(tab.uid().as_str());
-        if changing && (tab.is_draft() || tab.server != *crate::servers::runtime::active(self)) {
-            crate::shell::memory_reclaim::on_tab_switched(self);
+        if changing && tab.server != *crate::servers::runtime::active(self) {
+            crate::shell::memory_reclaim::on_tab_switched(self, None);
         }
         // The window works against the tab's server from here on (`servers::runtime`).
         crate::servers::runtime::switch(self, &tab.server);
@@ -396,6 +396,9 @@ impl App {
         self.pages.set_active(None);
         crate::session::meta::open::cancel_pending_side_effects(self, tx);
         let _ = self.show_draft();
+        if changing {
+            crate::shell::memory_reclaim::on_tab_switched(self, None);
+        }
         if !crate::auto_focus_composer(tx) {
             if rune::Tracked::untracked(&self.composer).focused { self.composer.focused = false; }
         } else if self.fixture_run.stage.is_none() {

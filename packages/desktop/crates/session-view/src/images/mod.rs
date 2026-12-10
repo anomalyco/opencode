@@ -10,7 +10,7 @@ pub mod menu;
 pub mod viewer;
 
 use std::cell::RefCell;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
@@ -24,16 +24,15 @@ use crate::focus::FocusExt;
 use crate::palette::Pal;
 
 use budget::{
-    GLOBAL_PIXEL_BUDGET, GLOBAL_REF_BYTES_BUDGET, GLOBAL_REST_REF_BYTES_BUDGET,
-    PARKED_PIXEL_BUDGET, PeerScope, Pin, Residency, ResidencyEffect, ResidencyEvent, StoreSlot,
-    ViewingPin, step_residency,
+    GLOBAL_PIXEL_BUDGET, GLOBAL_REF_BYTES_BUDGET, PARKED_PIXEL_BUDGET, PeerScope, Pin, Residency,
+    ResidencyEffect, ResidencyEvent, StoreSlot, ViewingPin, step_residency,
 };
 pub use budget::{MediaBytes, total_bytes};
 pub use cache::Media;
 use cache::{
-    PIXEL_BUDGET, REF_BYTES_BUDGET, REST_REF_BYTES_BUDGET, RefSlot, SINGLE_THUMB_MAX_PT,
-    THUMB_MAX_PT, assistant_max_pt, cap_map, dimensions, display_scale, load_full, load_thumb,
-    scaled_weight, slice_max_pt, target_px,
+    PIXEL_BUDGET, REF_BYTES_BUDGET, RefSlot, SINGLE_THUMB_MAX_PT, THUMB_MAX_PT, assistant_max_pt,
+    cap_map, dimensions, display_scale, load_full, load_thumb, scaled_weight, slice_max_pt,
+    target_px,
 };
 pub use drag::{Dragged, draggable};
 pub use viewer::{Strip, Viewing, opens, poll, shown, view_image, viewer};
@@ -89,6 +88,25 @@ impl InlineEntry {
     pub(super) fn weight(&self) -> usize {
         self.prepared.weight()
     }
+}
+
+/// Evicted decoded pixel handles and encoded blobs batched for off-UI-thread deallocation.
+#[derive(Default)]
+pub(crate) struct MediaGarbage {
+    pub(crate) images: Vec<Image>,
+    pub(crate) inlines: Vec<InlineEntry>,
+    pub(crate) refs: Vec<RefSlot>,
+    pub(crate) fetched: Vec<Fetched>,
+}
+
+impl MediaGarbage {
+    pub(crate) fn is_empty(&self) -> bool {
+        self.images.is_empty() && self.inlines.is_empty() && self.refs.is_empty() && self.fetched.is_empty()
+    }
+}
+
+pub(super) fn drop_media_garbage(garbage: MediaGarbage) {
+    if !garbage.is_empty() { opencode_ui::drop_off_ui(garbage); }
 }
 
 /// Header dimensions are available before decode; the same handle crosses from prefetch to view.
@@ -231,9 +249,21 @@ impl MediaStore {
         if step_residency(&mut r, ResidencyEvent::Park) == ResidencyEffect::ParkTrim {
             self.slot.residency.set(r);
             self.markdown.set_residency(r);
-            self.viewing = None;
+            self.clear_viewing();
             self.trim_parked();
         }
+    }
+
+    /// Closes any open lightbox, dropping its full-resolution image off the UI thread.
+    pub fn clear_viewing(&mut self) {
+        if let Some(viewing) = self.viewing.take() {
+            opencode_ui::drop_off_ui(viewing);
+        }
+    }
+
+    /// Whether `trim_on_tab_switch` can evict local pixels/`ref_bytes` or prune `Fetched::Ready`.
+    pub fn needs_tab_switch_pins(&self) -> bool {
+        self.slot.needs_tab_switch_pins(&self.media)
     }
 
     fn trim_parked(&self) {
@@ -313,62 +343,40 @@ impl MediaStore {
         inline.into_iter().chain(refs).collect()
     }
 
-    fn viewing_pin(&self) -> ViewingPin<'_> {
-        match self.viewing.as_ref().map(|v| &v.dragged) {
-            Some(Dragged::File(f)) => match f.media.as_deref() {
-                Some(hash) => ViewingPin::Ref(hash),
-                None if !f.bytes.is_empty() => ViewingPin::Inline((f.bytes.as_ptr() as usize, f.bytes.len())),
-                None => ViewingPin::None,
-            },
-            Some(Dragged::Markdown { directory, src }) => {
-                ViewingPin::Markdown { directory: directory.as_deref(), src: src.as_str() }
-            }
-            None => ViewingPin::None,
-        }
-    }
+    fn viewing_pin(&self) -> ViewingPin<'_> { ViewingPin::from_viewing(self.viewing.as_ref()) }
 
     /// Enforces active-session LRU budgets (or parked warm floor for parked background servers).
-    pub fn trim_active(&self) {
-        self.slot.trim_active(&self.media, self.viewing_pin());
-    }
+    pub fn trim_active(&self) { self.slot.trim_active(&self.media, self.viewing_pin()); }
 
-    /// Trims decoded pixels + offscreen refetchable encoded bytes down to rest budgets (keeping
-    /// recent-frame tiles, mounted memoized rows, inline/`data:`, offline fixtures, and open lightbox pinned).
+    /// Trims decoded pixels + offscreen refetchable encoded bytes down to rest budgets.
     pub fn rest(&self) {
         if self.slot.residency.get() == Residency::Parked { self.rest_pixels(); return; }
         self.slot.trim_rest(&self.media, self.viewing_pin());
     }
 
-    /// Closes any open lightbox on tab switch, prunes orphaned inline entries + parked peer pixels,
-    /// and enforces active ceilings without evicting the incoming tab's warm thumbnails.
+    /// Closes any open lightbox and dehydrates departing-tab pixels down to `TAB_SWITCH_PIXEL_BUDGET`.
     pub fn on_tab_switch(&mut self) {
-        self.viewing = None;
-        self.slot.trim_on_tab_switch(&self.media);
+        self.clear_viewing();
+        self.trim_on_tab_switch(&[], None, None);
     }
 
-    /// Pixels-only dehydration for active-server quiet maintenance (pins lightbox, `pinned`, and active frame).
-    pub fn trim_pixels_maintenance(&self, pinned: &[Attachment]) {
-        self.slot.trim_pixels_maintenance(&self.media, self.viewing_pin(), pinned);
+    /// Dehydrates departing-tab pixels on tab switch while pinning `pinned` + incoming tab entries.
+    pub fn trim_on_tab_switch(&self, pinned: &[Attachment], ref_hashes: Option<&HashSet<String>>, inline_keys: Option<&HashSet<(usize, usize)>>) {
+        let pin = if pinned.is_empty() && ref_hashes.is_none() && inline_keys.is_none() {
+            Pin::None
+        } else {
+            Pin::Set { inline: None, ref_hash: None, attachments: pinned, ref_hashes, inline_keys }
+        };
+        self.slot.trim_on_tab_switch(&self.media, pin);
     }
 
-    /// Drops all decoded CPU pixels across inline attachments, `media:` refs, and markdown
-    /// pictures, keeping encoded bytes within rest budget so re-opening decodes without refetching.
-    pub fn rest_pixels(&self) {
-        self.slot.images.borrow_mut().clear();
-        self.slot.shas.borrow_mut().clear();
-        let mut refs = self.slot.refs.borrow_mut();
-        let mut state = self.media.state.lock().unwrap_or_else(|e| e.into_inner());
-        for (hash, slot) in refs.iter_mut() {
-            if slot.demote() > 0 {
-                state.insert(hash.clone(), Fetched::Ready(slot.bytes().clone()));
-            }
-        }
-        drop((state, refs));
-        self.slot.evict_local_and_global_ref_bytes(REST_REF_BYTES_BUDGET, GLOBAL_REST_REF_BYTES_BUDGET, None, false);
-        self.media.prune_orphaned_ready(&self.slot.refs.borrow(), Pin::None);
-        self.markdown.rest();
-        self.slot.shrink_tables(0);
+    /// Quiet 5-minute maintenance: dehydrates cold pixels and evicts off-tab `ref_bytes`.
+    pub fn trim_maintenance(&self, pinned: &[Attachment], active_ref_hashes: &HashSet<String>) {
+        self.slot.trim_maintenance(&self.media, self.viewing_pin(), pinned, active_ref_hashes);
     }
+
+    /// Drops all decoded CPU pixels across inline, `media:` refs, and markdown pictures.
+    pub fn rest_pixels(&self) { self.slot.rest_pixels(&self.media); }
 
     pub fn adopt(&self, prepared: &[PreparedImage]) {
         if prepared.is_empty() {
@@ -471,7 +479,7 @@ impl MediaStore {
             let finish_ref = |img: Image, size, bytes, max_px, weight| {
                 self.adopt_ref(hash, img.clone(), size, bytes, max_px, weight, now);
                 self.evict_pixels(PIXEL_BUDGET, Pin::Ref(hash));
-                self.evict_ref_bytes(REF_BYTES_BUDGET, Some(hash), true);
+                self.evict_ref_bytes(REF_BYTES_BUDGET, Pin::Ref(hash), true);
                 Some(img)
             };
             if let Some(p) = self.inline_copy(hash) {
@@ -547,11 +555,15 @@ impl MediaStore {
     }
 
     fn evict_pixels(&self, budget: usize, pin: Pin<'_>) {
-        self.slot.evict_local_and_global_pixels(budget, GLOBAL_PIXEL_BUDGET, pin, true, PeerScope::ParkedThenActive);
+        let mut garbage = MediaGarbage::default();
+        self.slot.evict_local_and_global_pixels(budget, GLOBAL_PIXEL_BUDGET, pin, true, PeerScope::ParkedThenActive, &mut garbage);
+        drop_media_garbage(garbage);
     }
 
-    fn evict_ref_bytes(&self, local_budget: usize, pin: Option<&str>, protect_frame: bool) {
-        self.slot.evict_local_and_global_ref_bytes(local_budget, GLOBAL_REF_BYTES_BUDGET, pin, protect_frame);
+    fn evict_ref_bytes(&self, local_budget: usize, pin: Pin<'_>, protect_frame: bool) {
+        let mut garbage = MediaGarbage::default();
+        self.slot.evict_local_and_global_ref_bytes(local_budget, GLOBAL_REF_BYTES_BUDGET, pin, protect_frame, &mut garbage);
+        drop_media_garbage(garbage);
     }
 
     fn inline_copy(&self, hash: &str) -> Option<PreparedImage> {

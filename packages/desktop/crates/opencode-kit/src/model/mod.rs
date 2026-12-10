@@ -32,7 +32,7 @@ pub(crate) mod transcript;
 pub mod turn;
 
 pub use assistant::{Assistant, AssistantCold};
-pub use attachment::{Attachment, base64_decode, has_user_files, media_hash, parse_attachment, parse_user_attachments, prompt_extras_generation, retain_user_files_grace, set_user_files, user_files, user_files_bytes};
+pub use attachment::{Attachment, base64_decode, has_user_files, media_hash, parse_attachment, parse_user_attachments, prompt_extras_generation, retain_user_files_grace, retain_user_files_grace_detached, set_user_files, user_files, user_files_bytes};
 pub use automation::{AutomationAction, AutomationInfo, AutomationOutcome, AutomationStatus, AutomationTarget, AutomationTime, AutomationTrigger, parse_automation, parse_automations};
 pub use background_result::{BackgroundResult, BackgroundResultKind, parse_background_result};
 pub use catalog::{AttachmentInput, FREE_GROUP_KEY, FreeSplit, Model, ModelGroup, ModelPromotion, ModelSpeed, split_free_models};
@@ -514,19 +514,17 @@ fn user_created_store() -> &'static Mutex<HashMap<String, i64>> {
     USER_CREATED_STORE.get_or_init(Default::default)
 }
 
-/// What the stores beside `Message::User` keep by message id (its files, creation times, mentions,
-/// path attachments, comments), kept only for the messages `keep` names: an app that lets go of a
-/// transcript calls it, so those go too. A message parsed again fills them again.
-pub fn retain_user_messages(keep: &dyn Fn(&str) -> bool) {
+/// Like [`retain_user_messages`], returning evicted `USER_FILES` attachment slices so callers can
+/// drop multi-MiB inline blobs off the UI thread.
+pub fn retain_user_messages_detached(keep: &dyn Fn(&str) -> bool) -> Vec<Arc<[Attachment]>> {
     let keep_live = |id: &str| keep(id) || cold_chunks::is_live_user_id(id);
-    let mut dropped = attachment::retain_user_files(&keep_live);
+    let evicted = attachment::retain_user_files_detached(&keep_live);
+    let mut dropped = !evicted.is_empty();
     {
         let mut created = user_created_store().lock().unwrap_or_else(PoisonError::into_inner);
         let before = created.len();
         created.retain(|id, _| keep_live(id));
-        if created.capacity() > created.len().saturating_mul(2).saturating_add(64) {
-            created.shrink_to_fit();
-        }
+        if created.capacity() > created.len().saturating_mul(2).saturating_add(64) { created.shrink_to_fit(); }
         dropped |= created.len() != before;
     }
     crate::mention::retain_user_messages(&keep_live);
@@ -534,11 +532,13 @@ pub fn retain_user_messages(keep: &dyn Fn(&str) -> bool) {
     secret::retain_user_secrets(&keep_live);
     dropped |= inbox::retain_inbox_payloads(&keep_live);
     prune_interners();
-    if dropped {
-        // What was let go of a projection may have read: it projects again.
-        extras_changed();
-    }
+    if dropped { extras_changed(); }
+    evicted
 }
+
+/// What the stores beside `Message::User` keep by message id (its files, creation times, mentions,
+/// path attachments, comments), kept only for the messages `keep` names.
+pub fn retain_user_messages(keep: &dyn Fn(&str) -> bool) { drop(retain_user_messages_detached(keep)); }
 
 /// When user message `id` was sent (ms), once known: a reply's duration runs from it.
 pub fn user_created(id: &str) -> Option<i64> {

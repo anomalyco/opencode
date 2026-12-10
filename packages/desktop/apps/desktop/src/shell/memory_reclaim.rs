@@ -17,8 +17,9 @@ use self::keep::{
     stale_slot_keys, step_user_retain,
 };
 use self::maintenance::{
-    MaintenanceState, SweepMode, commit_phase, prune_review, reset_on_rest, run_tail_hooks,
-    sweep_media_store, take_periodic_mode, take_rested_due, trim_media_after_tab_close,
+    MaintenanceState, SweepMode, commit_phase, drop_transcripts_off_ui as offload_transcripts,
+    prune_review, reset_on_rest, run_tail_hooks, sweep_media_store, take_periodic_mode,
+    take_rested_due, trim_media_after_tab_close,
 };
 #[cfg(all(not(target_arch = "wasm32"), not(any(target_os = "windows", target_os = "macos"))))]
 use self::sweep::{FAST_DROP_DELAY_SECS, PeriodicPurgeEvent, PeriodicPurgeGate, step_periodic_purge};
@@ -568,10 +569,14 @@ pub(crate) fn rest_all(s: &mut App, _: &mut rune::Tx) -> bool {
     false
 }
 
-/// Immediate cleanup when switching to another tab: closes any open full-resolution lightbox,
-/// prunes orphaned inline images and parked peer pixels, and enforces tightened active ceilings.
-pub(crate) fn on_tab_switched(s: &mut App) {
-    s.composer_ext.attach.store.on_tab_switch();
+/// Immediate cleanup when switching to another tab: closes any open lightbox, drains parked peer
+/// pixels, and dehydrates departing-tab pixels while pinning the incoming tab's warm images.
+pub(crate) fn on_tab_switched(s: &mut App, incoming_session: Option<&str>) {
+    maintenance::on_tab_switched(s, incoming_session);
+}
+
+pub(crate) fn drop_transcripts_off_ui(transcripts: Vec<opencode_kit::model::Transcript>) {
+    offload_transcripts(transcripts);
 }
 
 /// Immediate cleanup when closing a session tab: unloads its transcript, page cache, review diffs,
@@ -582,6 +587,7 @@ pub(crate) fn on_tab_closed(s: &mut App, server: &ServerKey, id: &str, was_shown
     let other_unreported = windows::any_other_window_unreported(&s.window.id);
     let mut dropped_ids = Vec::new();
     if crate::servers::runtime::with_server(s, server, |s| {
+        let mut dropped_transcripts = Vec::new();
         let active_server = crate::servers::runtime::active(s).clone();
         let other_shown = windows::other_windows_shown(&s.window.id, &active_server);
         let held_opening = s.opening.as_ref().and_then(|o| match &o.from {
@@ -605,13 +611,16 @@ pub(crate) fn on_tab_closed(s: &mut App, server: &ServerKey, id: &str, was_shown
                 crate::restore::clear_boot_preview(s, &active_server, &sid);
                 if !other_unreported {
                     s.pages.forget(&sid);
-                    s.transcript_edits.remove(&mut s.transcripts, &sid);
+                    if let Some(t) = s.transcript_edits.remove(&mut s.transcripts, &sid) { dropped_transcripts.push(t); }
                     s.context_windows.forget(active_server.as_str(), &sid);
                     if Tracked::untracked(&s.launch).cold_transcripts.contains_key(&sid) { s.launch.cold_transcripts.remove(&sid); }
                 }
                 dropped_ids.push(sid);
             }
         }
+        // Release closed-tab cold chunks and shared tool-part inline `Arc`s before
+        // `trim_media_after_tab_close` so `prune_orphan_inline` reclaims closed inline pixels now.
+        offload_transcripts(dropped_transcripts);
         trim_media_after_tab_close(s, was_shown, !dropped_ids.is_empty());
     }).is_none()
         && !s.tabs.iter().any(|t| !t.is_draft() && t.server == *server && t.id == id)
@@ -627,10 +636,10 @@ pub(crate) fn on_tab_closed(s: &mut App, server: &ServerKey, id: &str, was_shown
         if open_elsewhere {
             continue;
         }
-        s.kernel.slots.get_mut(&crate::review::REVIEW).sessions.remove(sid);
+        s.kernel.slots.get_mut(&crate::review::REVIEW).remove_session(sid);
         {
             let f = s.kernel.slots.get_mut(&files::FILES);
-            f.sessions.remove(sid);
+            f.remove_session(sid);
             f.reads.forget_session(sid);
             files::watch::forget_session(s, sid);
         }
@@ -690,7 +699,7 @@ fn sweep_all(s: &mut App, mode: SweepMode, input_waiting: bool) {
         s.kernel.slots.get_mut(&files::FILES).retain_reply_links(|id| acc.kept_ids.contains(id));
         for id in &files_gone {
             let f = s.kernel.slots.get_mut(&files::FILES);
-            f.sessions.remove(id);
+            f.remove_session(id);
             f.reads.forget_session(id);
             files::watch::forget_session(s, id);
         }
@@ -757,11 +766,10 @@ fn sweep_current_server(
         (any_tab_here, route_here, draft_route_here, gone)
     };
     acc.removed_any |= !gone.is_empty();
-    for id in &gone {
-        s.transcript_edits.remove(&mut s.transcripts, id);
-    }
+    let dropped_transcripts: Vec<_> = gone.iter().filter_map(|id| s.transcript_edits.remove(&mut s.transcripts, id)).collect();
+    offload_transcripts(dropped_transcripts);
     if acc.rest_search { s.rest_session_search(); }
-    sweep_media_store(s, mode, is_initial, any_tab_here || route_here || draft_route_here);
+    sweep_media_store(s, mode, is_initial, any_tab_here || route_here || draft_route_here, &other_shown);
 }
 
 /// Bounds glibc's per-thread C-library arenas at startup on Linux/glibc before worker threads

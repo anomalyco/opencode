@@ -124,6 +124,37 @@ impl FilesPane {
                     || !ws.evicted_docs.is_empty()
             })
     }
+
+    /// Removes session `id` and offloads its heavy document, preview, image, PDF, and catalog
+    /// buffers off the UI thread via `bg-drop`.
+    pub fn remove_session(&mut self, id: &str) {
+        let Some(mut sess) = self.sessions.remove(id) else { return };
+        for (_, mut doc) in sess.docs.drain() {
+            doc.release_buffers_off_ui();
+        }
+        for (_, img) in sess.images.drain() {
+            img.drop_pixels_off_ui();
+        }
+        for table in sess.tables.values() {
+            sess.table_find.forget(table);
+        }
+        for page in sess.html.values() {
+            sess.html_find.forget(page);
+        }
+        let tables = std::mem::take(&mut sess.tables);
+        let html = std::mem::take(&mut sess.html);
+        let pdfs = std::mem::take(&mut sess.pdfs);
+        let known_files = std::mem::replace(&mut sess.known_files, crate::path_index::PackedPaths::empty_arc());
+        let known_dirs = std::mem::replace(&mut sess.known_dirs, crate::path_index::empty_path_set());
+        if !tables.is_empty()
+            || !html.is_empty()
+            || !pdfs.is_empty()
+            || !known_files.is_empty()
+            || !known_dirs.is_empty()
+        {
+            opencode_code_view::drop_off_ui((tables, html, pdfs, known_files, known_dirs));
+        }
+    }
 }
 
 impl SessionFiles {

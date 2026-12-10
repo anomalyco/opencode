@@ -204,22 +204,54 @@ pub fn user_files_bytes(seen_bytes: &mut std::collections::HashSet<usize>) -> us
     total
 }
 
-/// Keeps only the user messages `keep` says are still held (`model::retain_user_messages`).
-pub(crate) fn retain_user_files(keep: &dyn Fn(&str) -> bool) -> bool {
+/// Keeps only the user messages `keep` says are still held (`model::retain_user_messages`),
+/// returning evicted attachment slices so callers can drop multi-MiB blobs outside the lock and
+/// off the UI thread.
+pub(crate) fn retain_user_files_detached(keep: &dyn Fn(&str) -> bool) -> Vec<Arc<[Attachment]>> {
     let mut store = user_file_store().lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-    let before = store.len();
-    store.retain(|id, entry| {
-        if keep(id) {
-            entry.phase = OrphanPhase::Live;
-            true
-        } else {
-            false
-        }
-    });
+    let evicted: Vec<Arc<[Attachment]>> = store
+        .extract_if(|id, entry| {
+            if keep(id) {
+                entry.phase = OrphanPhase::Live;
+                false
+            } else {
+                true
+            }
+        })
+        .map(|(_, entry)| entry.files)
+        .collect();
     if store.capacity() > store.len().saturating_mul(2).saturating_add(64) {
         store.shrink_to_fit();
     }
-    store.len() != before
+    evicted
+}
+
+/// Like [`retain_user_files_grace`], returning evicted attachment slices for off-UI-thread drops.
+pub fn retain_user_files_grace_detached(keep: &dyn Fn(&str) -> bool) -> (bool, Vec<Arc<[Attachment]>>) {
+    let mut store = user_file_store().lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    if store.is_empty() {
+        return (false, Vec::new());
+    }
+    let mut has_graced = false;
+    let evicted: Vec<Arc<[Attachment]>> = store
+        .extract_if(|id, entry| {
+            let keep_entry = step_orphan(&mut entry.phase, keep(id) || super::cold_chunks::is_live_user_id(id));
+            if keep_entry && entry.phase == OrphanPhase::GraceOnce {
+                has_graced = true;
+            }
+            !keep_entry
+        })
+        .map(|(_, entry)| entry.files)
+        .collect();
+    if store.capacity() > store.len().saturating_mul(2).saturating_add(64) {
+        store.shrink_to_fit();
+    }
+    let dropped = !evicted.is_empty();
+    drop(store);
+    if dropped {
+        extras_changed();
+    }
+    (has_graced, evicted)
 }
 
 /// Two-sweep grace retention for `USER_FILES` on active periodic sweeps: an unreferenced entry
@@ -227,28 +259,7 @@ pub(crate) fn retain_user_files(keep: &dyn Fn(&str) -> bool) -> bool {
 /// on a later grace sweep (callers enforce the inter-sweep delay). Returns `true` when at least
 /// one entry remains in `GraceOnce` awaiting confirmation.
 pub fn retain_user_files_grace(keep: &dyn Fn(&str) -> bool) -> bool {
-    let mut store = user_file_store().lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-    if store.is_empty() {
-        return false;
-    }
-    let before = store.len();
-    let mut has_graced = false;
-    store.retain(|id, entry| {
-        let keep_entry = step_orphan(&mut entry.phase, keep(id) || super::cold_chunks::is_live_user_id(id));
-        if keep_entry && entry.phase == OrphanPhase::GraceOnce {
-            has_graced = true;
-        }
-        keep_entry
-    });
-    if store.capacity() > store.len().saturating_mul(2).saturating_add(64) {
-        store.shrink_to_fit();
-    }
-    let dropped = store.len() != before;
-    drop(store);
-    if dropped {
-        extras_changed();
-    }
-    has_graced
+    retain_user_files_grace_detached(keep).0
 }
 
 /// Moves whenever a prompt's files, comments or path attachments change: what a prompt's row

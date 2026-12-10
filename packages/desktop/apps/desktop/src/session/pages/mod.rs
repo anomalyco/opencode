@@ -87,12 +87,18 @@ impl State {
     pub fn rest(&mut self, keep: &dyn Fn(&str) -> bool) {
         self.sync.retain(keep);
         let server = self.server().to_owned();
+        let mut dropped = Vec::new();
         if let Some(pool) = &self.pool && let QueueState::Running(q) = &mut *pool.shared.lock().unwrap_or_else(PoisonError::into_inner) {
-            q.ready.retain(|e| keep(&e.page().key.id)); q.taken_pending.retain(|w| w.strong_count() > 0); q.bridge_users.retain(|id, _| keep(id));
+            let mut i = 0;
+            while i < q.ready.len() {
+                if keep(&q.ready[i].page().key.id) { i += 1; } else if let Some(e) = q.ready.remove(i) && e.is_loaded() { dropped.push(e); }
+            }
+            q.taken_pending.retain(|w| w.strong_count() > 0); q.bridge_users.retain(|id, _| keep(id));
         }
+        let dropped_bridges: Vec<_> = self.bridges.extract_if(|id, _| !keep(id)).map(|(_, h)| h).collect();
+        if !dropped.is_empty() || !dropped_bridges.is_empty() { opencode_ui::drop_off_ui((dropped, dropped_bridges)); }
         self.histories.retain(&server, keep);
         self.gaps.retain(|id, _| keep(id));
-        self.bridges.retain(|id, _| keep(id));
         self.cursor_recovered.retain(|id| keep(id));
         self.revert_replace.retain(|id, _| keep(id));
         self.cold_pack.retain(keep);
@@ -102,12 +108,18 @@ impl State {
     pub fn forget(&mut self, id: &str) {
         self.sync.forget(id);
         let server = self.server().to_owned();
+        let mut dropped = Vec::new();
         if let Some(pool) = &self.pool && let QueueState::Running(q) = &mut *pool.shared.lock().unwrap_or_else(PoisonError::into_inner) {
-            q.ready.retain(|e| e.page().key.id != id); q.bridge_users.remove(id);
+            let mut i = 0;
+            while i < q.ready.len() {
+                if q.ready[i].page().key.id != id { i += 1; } else if let Some(e) = q.ready.remove(i) && e.is_loaded() { dropped.push(e); }
+            }
+            q.bridge_users.remove(id);
         }
+        let dropped_bridge = self.bridges.remove(id);
+        if !dropped.is_empty() || dropped_bridge.is_some() { opencode_ui::drop_off_ui((dropped, dropped_bridge)); }
         self.histories.forget(&server, id);
         self.gaps.remove(id);
-        self.bridges.remove(id);
         self.cursor_recovered.remove(id);
         self.revert_replace.remove(id);
         self.cold_pack.forget(id);

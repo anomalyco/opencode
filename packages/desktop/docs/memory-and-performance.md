@@ -75,10 +75,10 @@ Packing, sharing & collection rules:
 ## `MediaStore`, `MdStore` & animated media
 
 - **Maintenance vs active/rest budgets:**
-  - Quiet maintenance runs pixels-only (`trim_pixels_maintenance`, preserving `ref_bytes`/`md_bytes` for Copy/Save/drag/lightbox).
-  - `trim_active` and `trim_on_tab_switch` still enforce active byte budgets, and `full_rest` evicts remaining cold bytes.
+  - Quiet maintenance runs `trim_maintenance`, dehydrating cold pixels down to `REST_PIXEL_BUDGET` (`4 MiB`) and evicting off-tab `ref_bytes` down to `REST_REF_BYTES_BUDGET` (`4 MiB`) with `protect_frame = true` while pinning hot transcript refs, cold-packed user message IDs (`ColdChunk::user_ids`), sibling windows' visible tabs, `opening`, `viewing_pin`, active `inboxes`, composer `AttachQueue`, and offline fixtures (`can_refetch == false`) so Copy/Save/drag/lightbox stay instant (`md_bytes` stays `full_rest`-only; cold-packed off-viewport tool attachments refetch on unpack when `can_refetch == true`).
+  - `trim_active` enforces active byte budgets, `on_tab_switch` dehydrates departing-tab pixels down to `TAB_SWITCH_PIXEL_BUDGET` (`4 MiB` local / `8 MiB` global), and evicted pixel/blob batches drop off the UI thread via the shared `bg-drop` worker (`opencode_ui::drop_off_ui`).
 - **Tab-switch & pin invariants:**
-  - Never squeeze the incoming tab in `on_tab_switch()` (`protect_frame = true`, `PeerScope::ParkedOnly`); trim after `pages.forget`/`transcript_edits.remove` on tab close.
+  - Never squeeze the incoming tab in `on_tab_switch()` (run after `show_draft()` on same-server switches so the incoming tab's composer queue, transcript, and inbox are pinned with `protect_frame = false` and `PeerScope::ParkedOnly`, skipping the pin walk when under budget with no `Fetched::Ready` entries, and skipping on `OpenCommit::KeepMotion` draft sends); on tab close, clear cold chunks + shared tool-part `Arc` clones and offload transcripts before `trim_media_after_tab_close`, and offload review/files sessions, evicted pages/bridges, and detached `USER_FILES` blobs via `bg-drop`.
   - Guarantee `>= 1` prepared image on 2×/3× DPI, preserve `last_frame` on `RefSlot::Held`, use `enum ViewingPin`, and pin composer `AttachQueue` hashes in `prune_orphaned_ready`.
 - **`MdStore` & animated streaming:**
   - Bump `MdStore::version` on `rest()` demotions/drops, `trim_rest()` drops, cancelled in-flight decodes, and `Slot::Failed` clears so `.link_favicon_key` never pins stale globes.

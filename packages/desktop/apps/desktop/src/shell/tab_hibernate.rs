@@ -377,7 +377,7 @@ fn run_all_servers(s: &mut App, active_tab: Option<&SessionKey>, recent: &[Sessi
         });
         if touch_review {
             let review = s.kernel.slots.get_mut(&crate::review::REVIEW);
-            for id in &drop_non_tab { review.sessions.remove(*id); }
+            for id in &drop_non_tab { review.remove_session(*id); }
             review.prune_cache(&keep_refs, &dirs);
         }
         if Tracked::untracked(&s.turn_diffs).has_any(&|id| drop_global.contains(id)) {
@@ -485,13 +485,17 @@ fn eval_current_server(
         for sid in &evict_subagents {
             backfill_subagent_model(s, sid);
         }
+        let mut dropped_transcripts = Vec::new();
         for sid in &evict {
             s.pages.forget(sid);
-            s.transcript_edits.remove(&mut s.transcripts, sid);
+            if let Some(t) = s.transcript_edits.remove(&mut s.transcripts, sid) {
+                dropped_transcripts.push(t);
+            }
             if Tracked::untracked(&s.context_windows).contains(server.as_str(), sid) {
                 s.context_windows.forget(server.as_str(), sid);
             }
         }
+        crate::shell::memory_reclaim::drop_transcripts_off_ui(dropped_transcripts);
     }
     warm_ids.extend(active_ids);
     warm_ids.extend(busy_ids);
