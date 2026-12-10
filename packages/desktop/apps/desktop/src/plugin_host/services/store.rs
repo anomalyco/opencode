@@ -4,6 +4,8 @@
 use std::cell::{Cell, RefCell};
 use std::collections::hash_map::Entry;
 use std::rc::{Rc, Weak};
+use std::sync::Arc;
+use std::thread::LocalKey;
 
 use opencode_plugin_runtime::bindings::{
     Encoded, HostHandle,
@@ -22,16 +24,19 @@ use crate::plugin_host::cx::{self, Dep};
 use crate::plugin_host::plugin::Kind;
 use crate::plugin_host::{console, vm::Vmx};
 
+/// Version counters by plugin then key.
+type Versions = FxHashMap<String, FxHashMap<String, u64>>;
+
 thread_local! {
     /// Each store value's version, by plugin then key: what memos and `Changed` follow. A session
     /// value's write also moves its store's (the bare name's), which `Version` and `Changed` read.
-    static VERSIONS: RefCell<FxHashMap<String, FxHashMap<String, u64>>> = RefCell::default();
+    static VERSIONS: RefCell<Versions> = RefCell::default();
     /// Ephemeral process-memory store values (`Store.Memory`), keyed by `(plugin, name)`: survives
     /// plugin hot reload, never touches SQLite, and resets on app restart.
     static MEMORY: RefCell<FxHashMap<(String, String), Data>> = RefCell::default();
     /// Dedicated version counters for `Store.Memory`, isolated from persistent `VERSIONS`.
-    static MEMORY_VERSIONS: RefCell<FxHashMap<String, FxHashMap<String, u64>>> = RefCell::default();
-    /// Monotonic counter bumped on `store_changed` / `memory_changed` so watched-signal stamps
+    static MEMORY_VERSIONS: RefCell<Versions> = RefCell::default();
+    /// Monotonic counter bumped on every `Store` / `Store.Memory` write so watched-signal stamps
     /// and menubar checks notice store writes without bumping global `plugin_host::epoch()`.
     static GENERATION: Cell<u64> = const { Cell::new(0) };
     /// Live per-store parsed JSON caches cleared and shrunk when the window rests.
@@ -67,11 +72,7 @@ impl ParsedCache {
     fn insert(&mut self, key: Rc<str>, version: u64, data: Data) {
         if self.map.len() >= MAX_PARSED_ENTRIES
             && !self.map.contains_key(&key)
-            && let Some(oldest) = self
-                .map
-                .iter()
-                .min_by_key(|(_, e)| e.last_used)
-                .map(|(k, _)| Rc::clone(k))
+            && let Some(oldest) = self.map.iter().min_by_key(|(_, e)| e.last_used).map(|(k, _)| Rc::clone(k))
         {
             self.map.remove(&oldest);
         }
@@ -81,11 +82,6 @@ impl ParsedCache {
             self.map.shrink_to(MAX_PARSED_ENTRIES);
         }
     }
-
-    fn clear(&mut self) {
-        self.map.clear();
-        self.map.shrink_to_fit();
-    }
 }
 
 /// Clears and shrinks all live per-store parsed JSON caches on this UI thread.
@@ -94,7 +90,8 @@ pub(crate) fn rest_parsed_caches() {
         list.retain(|weak| {
             let Some(rc) = weak.upgrade() else { return false };
             if let Ok(mut cache) = rc.try_borrow_mut() {
-                cache.clear();
+                cache.map.clear();
+                cache.map.shrink_to_fit();
             }
             true
         });
@@ -107,12 +104,9 @@ pub(crate) fn rest_parsed_caches() {
 }
 
 fn register_parsed_cache(cache: &Rc<RefCell<ParsedCache>>) {
-    PARSED_REST_REGISTERED.with(|done| {
-        if !done.get() {
-            done.set(true);
-            rune::register_thread_rest_hook(rest_parsed_caches);
-        }
-    });
+    if !PARSED_REST_REGISTERED.replace(true) {
+        rune::register_thread_rest_hook(rest_parsed_caches);
+    }
     PARSED_CACHES.with_borrow_mut(|list| {
         list.retain(|w| w.strong_count() > 0);
         list.push(Rc::downgrade(cache));
@@ -126,7 +120,7 @@ pub fn generation() -> u64 {
 
 pub fn build(ctx: &mut HostCtx<'_>, vmx: &Rc<Vmx>, name: &str, obj: Val) -> JsResult<()> {
     match name {
-        "Store" => store(ctx, vmx, obj),
+        "Store" => store_binding::register(ctx, obj, spec_half(vmx.half.kind), Rc::new(StoreHost(vmx.clone()))),
         "Contracts" => contracts(ctx, vmx, obj),
         _ => {
             struct ConsoleHost {
@@ -173,68 +167,58 @@ pub fn build(ctx: &mut HostCtx<'_>, vmx: &Rc<Vmx>, name: &str, obj: Val) -> JsRe
                             console::eval(app, &plugin_id, &source)
                         })
                     })?;
-                    let rec = match result {
-                        Ok(value) => spec::ConsoleEvalResult { ok: true, value: Some(value), error: None },
-                        Err(e) => spec::ConsoleEvalResult { ok: false, value: None, error: Some(e) },
+                    let (ok, value, error) = match result {
+                        Ok(value) => (true, Some(value), None),
+                        Err(e) => (false, None, Some(e)),
                     };
-                    Ok(rec.into())
+                    Ok(spec::ConsoleEvalResult { ok, value, error }.into())
                 }
             }
-            console_binding::register(
-                ctx,
-                obj,
-                spec_half(vmx.half.kind),
-                Rc::new(ConsoleHost { own: vmx.half.id.clone() }),
-            )
+            let host = Rc::new(ConsoleHost { own: vmx.half.id.clone() });
+            console_binding::register(ctx, obj, spec_half(vmx.half.kind), host)
         }
     }
 }
 
+/// The version of `key` of `plugin` in `versions`.
+fn version_in(versions: &'static LocalKey<RefCell<Versions>>, plugin: &str, key: &str) -> u64 {
+    versions.with_borrow(|v| v.get(plugin).and_then(|keys| keys.get(key)).copied().unwrap_or(0))
+}
+
+/// Bumps each of `names` of `plugin` in `versions`, then the shared `GENERATION`.
+fn bump_versions(versions: &'static LocalKey<RefCell<Versions>>, plugin: &str, names: &[&str]) {
+    versions.with_borrow_mut(|v| {
+        let keys = match v.get_mut(plugin) {
+            Some(keys) => keys,
+            None => v.entry(plugin.to_owned()).or_default(),
+        };
+        for &k in names {
+            if let Some(n) = keys.get_mut(k) {
+                *n += 1;
+            } else {
+                keys.insert(k.to_owned(), 1);
+            }
+        }
+    });
+    GENERATION.set(GENERATION.get().wrapping_add(1));
+}
+
 /// The version of store `key` of `plugin`.
 pub fn store_version(plugin: &str, key: &str) -> u64 {
-    VERSIONS.with_borrow(|v| v.get(plugin).and_then(|keys| keys.get(key)).copied().unwrap_or(0))
+    version_in(&VERSIONS, plugin, key)
 }
 
 /// Notes that store `key` of `plugin` changed (for a session's value, its store too).
 pub fn store_changed(plugin: &str, key: &str) {
-    VERSIONS.with_borrow_mut(|v| {
-        let keys = match v.get_mut(plugin) {
-            Some(keys) => keys,
-            None => v.entry(plugin.to_owned()).or_default(),
-        };
-        let mut up = |k: &str| match keys.get_mut(k) {
-            Some(n) => *n += 1,
-            None => {
-                keys.insert(k.to_owned(), 1);
-            }
-        };
-        up(key);
-        if let Some((name, _)) = key.split_once('@') {
-            up(name);
-        }
-    });
-    GENERATION.set(GENERATION.get().wrapping_add(1));
+    match key.split_once('@') {
+        Some((name, _)) => bump_versions(&VERSIONS, plugin, &[key, name]),
+        None => bump_versions(&VERSIONS, plugin, &[key]),
+    }
 }
 
 /// The version of ephemeral `Store.Memory` `name` for `plugin`.
 pub fn memory_version(plugin: &str, name: &str) -> u64 {
-    MEMORY_VERSIONS.with_borrow(|v| v.get(plugin).and_then(|keys| keys.get(name)).copied().unwrap_or(0))
-}
-
-fn memory_changed(plugin: &str, name: &str) {
-    MEMORY_VERSIONS.with_borrow_mut(|v| {
-        let keys = match v.get_mut(plugin) {
-            Some(keys) => keys,
-            None => v.entry(plugin.to_owned()).or_default(),
-        };
-        match keys.get_mut(name) {
-            Some(n) => *n += 1,
-            None => {
-                keys.insert(name.to_owned(), 1);
-            }
-        }
-    });
-    GENERATION.set(GENERATION.get().wrapping_add(1));
+    version_in(&MEMORY_VERSIONS, plugin, name)
 }
 
 /// Reads the current value of an ephemeral `Store.Memory` entry for `watch.rs` signal payloads.
@@ -245,12 +229,7 @@ pub(super) fn memory_value(plugin: &str, name: &str) -> Option<Data> {
 struct StoreHost(Rc<Vmx>);
 
 impl store_binding::Service for StoreHost {
-    fn value(
-        &self,
-        ctx: &mut HostCtx<'_>,
-        name: String,
-        default: Val,
-    ) -> JsResult<HostHandle<spec::StoreValue>> {
+    fn value(&self, ctx: &mut HostCtx<'_>, name: String, default: Val) -> JsResult<HostHandle<spec::StoreValue>> {
         value(ctx, &self.0, name, default, false).map(HostHandle::new)
     }
 
@@ -263,18 +242,9 @@ impl store_binding::Service for StoreHost {
         value(ctx, &self.0, name, default, true).map(HostHandle::new)
     }
 
-    fn memory(
-        &self,
-        ctx: &mut HostCtx<'_>,
-        name: String,
-        initial: Val,
-    ) -> JsResult<HostHandle<spec::StoreValue>> {
-        memory_store(ctx, &self.0, name, initial).map(HostHandle::new)
+    fn memory(&self, ctx: &mut HostCtx<'_>, name: String, init: Val) -> JsResult<HostHandle<spec::StoreValue>> {
+        memory_store(ctx, &self.0, name, init).map(HostHandle::new)
     }
-}
-
-fn store(ctx: &mut HostCtx<'_>, vmx: &Rc<Vmx>, obj: Val) -> JsResult<()> {
-    store_binding::register(ctx, obj, spec_half(vmx.half.kind), Rc::new(StoreHost(vmx.clone())))
 }
 
 fn memory_store(ctx: &mut HostCtx<'_>, vmx: &Rc<Vmx>, name: String, initial: Val) -> JsResult<Val> {
@@ -285,55 +255,53 @@ fn memory_store(ctx: &mut HostCtx<'_>, vmx: &Rc<Vmx>, name: String, initial: Val
     let (p, n, def) = (plugin.clone(), name.clone(), default.clone());
     method(ctx, o, "Get", move |ctx, _| {
         cx::read(Dep::MemoryStore(p.clone(), n.clone()));
-        let val = MEMORY
-            .with_borrow(|m| m.get(&(p.to_string(), n.to_string())).cloned())
-            .unwrap_or_else(|| def.clone());
+        let val = memory_value(&p, &n).unwrap_or_else(|| def.clone());
         Ok(data_to_val(ctx, &val))
     });
     let (p, n, def) = (plugin.clone(), name.clone(), default);
     method(ctx, o, "Set", move |ctx, args| {
         let data = arg_data(ctx, args, 0)?;
         let changed = MEMORY.with_borrow_mut(|m| {
-            let entry_key = (p.to_string(), n.to_string());
-            match m.entry(entry_key) {
-                Entry::Occupied(mut e) => {
-                    if e.get() == &data {
-                        return false;
-                    }
-                    e.insert(data);
-                    true
-                }
-                Entry::Vacant(v) => {
-                    if def == data {
-                        return false;
-                    }
-                    v.insert(data);
-                    true
-                }
+            // An absent value reads as the default, so only a different one is a change.
+            let entry = m.entry((p.to_string(), n.to_string()));
+            let changed = match &entry {
+                Entry::Occupied(e) => *e.get() != data,
+                Entry::Vacant(_) => def != data,
+            };
+            if changed {
+                entry.insert_entry(data);
             }
+            changed
         });
         if changed {
-            memory_changed(&p, &n);
+            bump_versions(&MEMORY_VERSIONS, &p, &[&*n]);
         }
         Ok(Val::UNDEFINED)
     });
+    finish_value(ctx, vmx, o, (plugin, name), Dep::MemoryStore, memory_version, "MemoryStore")
+}
+
+/// Adds `Version` (read through `dep`) and the `<signal>.<name>.Changed` signal to value `o`.
+fn finish_value(
+    ctx: &mut HostCtx<'_>,
+    vmx: &Rc<Vmx>,
+    o: Val,
+    (plugin, name): (Rc<str>, Rc<str>),
+    dep: fn(Rc<str>, Rc<str>) -> Dep,
+    version: fn(&str, &str) -> u64,
+    signal: &str,
+) -> JsResult<Val> {
     let (p, n) = (plugin, name.clone());
     method(ctx, o, "Version", move |_, _| {
-        cx::read(Dep::MemoryStore(p.clone(), n.clone()));
-        Ok(Val::num(memory_version(&p, &n) as f64))
+        cx::read(dep(p.clone(), n.clone()));
+        Ok(Val::num(version(&p, &n) as f64))
     });
-    let sig = make_signal(ctx, vmx, &format!("MemoryStore.{name}.Changed"))?;
+    let sig = make_signal(ctx, vmx, &format!("{signal}.{name}.Changed"))?;
     ctx.obj_set(o, store_val_keys::KEY_CHANGED, sig);
     Ok(o)
 }
 
-fn value(
-    ctx: &mut HostCtx<'_>,
-    vmx: &Rc<Vmx>,
-    name: String,
-    default: Val,
-    per_session: bool,
-) -> JsResult<Val> {
+fn value(ctx: &mut HostCtx<'_>, vmx: &Rc<Vmx>, name: String, default: Val, per_session: bool) -> JsResult<Val> {
     use crate::plugin_host::stores;
     let plugin = vmx.half.id.clone();
     let default = Data::from_val(ctx, default);
@@ -399,28 +367,19 @@ fn value(
         }
     };
     if per_session {
-        let r = read;
         method(ctx, o, "Get", move |ctx, args| {
             let session = arg_str(ctx, args, 0)?;
-            r(ctx, &session)
+            read(ctx, &session)
         });
-        let w = write;
         method(ctx, o, "Set", move |ctx, args| {
             let session = arg_str(ctx, args, 0)?;
-            w(ctx, &session, arg_val(args, 1))
+            write(ctx, &session, arg_val(args, 1))
         });
     } else {
         method(ctx, o, "Get", move |ctx, _| read(ctx, ""));
         method(ctx, o, "Set", move |ctx, args| write(ctx, "", arg_val(args, 0)));
     }
-    let (p, n) = (plugin, name.clone());
-    method(ctx, o, "Version", move |_, _| {
-        cx::read(Dep::Store(p.clone(), n.clone()));
-        Ok(Val::num(store_version(&p, &n) as f64))
-    });
-    let sig = make_signal(ctx, vmx, &format!("Store.{name}.Changed"))?;
-    ctx.obj_set(o, store_val_keys::KEY_CHANGED, sig);
-    Ok(o)
+    finish_value(ctx, vmx, o, (plugin, name), Dep::Store, store_version, "Store")
 }
 
 /// Where session `session`'s values live (`SessionStateKey`): its server's scope (`local` for
@@ -456,13 +415,7 @@ fn session_scope(app: &crate::App, session: &str) -> (String, bool) {
 }
 
 /// A session value under its scoped key or, for an older save, its bare session id.
-pub(crate) fn session_text(
-    plugin: &str,
-    ns: &str,
-    name: &str,
-    session: &str,
-    key: &str,
-) -> Option<std::sync::Arc<str>> {
+pub(crate) fn session_text(plugin: &str, ns: &str, name: &str, session: &str, key: &str) -> Option<Arc<str>> {
     use crate::plugin_host::stores;
     stores::text(plugin, ns, key).or_else(|| {
         let legacy = stores::key(name, session);
@@ -495,25 +448,26 @@ pub fn owns_contract_from_vm(owner: &str, kind: Kind, vm: u64) -> bool {
 }
 
 fn invoke_contract_in_vm(vm_id: u64, f: &JsFn, args: &[Data]) -> Result<Data, String> {
-    if let Some(res) = cx::with_app(|app| {
+    let in_window = cx::with_app(|app| {
         app.plugins.list.iter().find_map(|p| {
             let script = p.script()?;
-            (script.vm_id() == Some(vm_id))
-                .then(|| script.eval_fn(f, args).map_err(|e| e.message))
+            (script.vm_id() == Some(vm_id)).then(|| script.eval_fn(f, args).map_err(|e| e.message))
         })
-    })
-    .flatten()
-    {
-        return res;
-    }
-    let found = crate::plugin_host::runtime::app_half::each(|a| {
-        (a.script.vm_id() == Some(vm_id))
-            .then(|| a.script.eval_fn(f, args).map_err(|e| e.message))
     });
-    if let Some(res) = found.into_iter().next() {
-        return res;
-    }
-    Err("contract provider VM is no longer running".to_owned())
+    in_window
+        .flatten()
+        .or_else(|| {
+            let found = crate::plugin_host::runtime::app_half::each(|a| {
+                (a.script.vm_id() == Some(vm_id)).then(|| a.script.eval_fn(f, args).map_err(|e| e.message))
+            });
+            found.into_iter().next()
+        })
+        .unwrap_or_else(|| Err("contract provider VM is no longer running".to_owned()))
+}
+
+/// Pins built-in `Contracts` method `key` so its override can call through to it.
+fn pin_base(ctx: &mut HostCtx<'_>, obj: Val, key: Key, missing: &'static str) -> JsResult<JsFn> {
+    ctx.obj_get(obj, key).and_then(|v| JsFn::pin(ctx, v)).ok_or_else(|| JsError::runtime(missing))
 }
 
 fn contracts(ctx: &mut HostCtx<'_>, vmx: &Rc<Vmx>, obj: Val) -> JsResult<()> {
@@ -539,10 +493,7 @@ fn contracts(ctx: &mut HostCtx<'_>, vmx: &Rc<Vmx>, obj: Val) -> JsResult<()> {
     // Reserve `"browser"` for the host-provided narrow contract (`UP-095-3P-CONTRACT`, official
     // `packages/plugin/src/gui/browser.ts`): third-party plugins cannot squat it and each consumer
     // gets isolated per-VM `ExperimentalBrowserTab` handles.
-    let base_provide = ctx
-        .obj_get(obj, contracts_binding::KEY_PROVIDE)
-        .and_then(|v| JsFn::pin(ctx, v))
-        .ok_or_else(|| JsError::runtime("Contracts.Provide missing"))?;
+    let base_provide = pin_base(ctx, obj, contracts_binding::KEY_PROVIDE, "Contracts.Provide missing")?;
     let is_builtin_browser = vmx.half.is_builtin("browser");
     method(ctx, obj, contracts_binding::KEY_PROVIDE.as_str(), move |ctx, args| {
         let id = arg_str(ctx, args, 0)?;
@@ -552,15 +503,10 @@ fn contracts(ctx: &mut HostCtx<'_>, vmx: &Rc<Vmx>, obj: Val) -> JsResult<()> {
             ));
         }
         let target = base_provide.val(ctx);
-        let id_val = arg_val(args, 0);
-        let val = arg_val(args, 1);
-        call_fn_val(ctx, target, args.this(), &[id_val, val])
+        call_fn_val(ctx, target, args.this(), &[arg_val(args, 0), arg_val(args, 1)])
     });
 
-    let base_use = ctx
-        .obj_get(obj, contracts_binding::KEY_USE)
-        .and_then(|v| JsFn::pin(ctx, v))
-        .ok_or_else(|| JsError::runtime("Contracts.Use missing"))?;
+    let base_use = pin_base(ctx, obj, contracts_binding::KEY_USE, "Contracts.Use missing")?;
     let v_use = vmx.clone();
     method(ctx, obj, contracts_binding::KEY_USE.as_str(), move |ctx, args| {
         let id = arg_str(ctx, args, 0)?;
@@ -571,14 +517,10 @@ fn contracts(ctx: &mut HostCtx<'_>, vmx: &Rc<Vmx>, obj: Val) -> JsResult<()> {
             });
         }
         let target = base_use.val(ctx);
-        let id_val = arg_val(args, 0);
-        call_fn_val(ctx, target, args.this(), &[id_val])
+        call_fn_val(ctx, target, args.this(), &[arg_val(args, 0)])
     });
 
-    let base_summary = ctx
-        .obj_get(obj, contracts_binding::KEY_SUMMARY)
-        .and_then(|v| JsFn::pin(ctx, v))
-        .ok_or_else(|| JsError::runtime("Contracts.Summary missing"))?;
+    let base_summary = pin_base(ctx, obj, contracts_binding::KEY_SUMMARY, "Contracts.Summary missing")?;
     method(ctx, obj, contracts_binding::KEY_SUMMARY.as_str(), move |ctx, args| {
         const KEY_BROWSER: Key = Key::new("browser");
         let target = base_summary.val(ctx);

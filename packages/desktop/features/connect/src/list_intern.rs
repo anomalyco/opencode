@@ -24,6 +24,8 @@ use serde_json::Value;
 
 use crate::picker_reads::PickerList;
 
+type JsonResult = serde_json::Result<()>;
+
 /// Process-wide monotonic non-zero content identity allocator so two distinct payloads (across
 /// locations, servers, or `PickerReads` resets) never collide on `content_id`.
 static NEXT_CONTENT_ID: AtomicU64 = AtomicU64::new(1);
@@ -179,6 +181,19 @@ impl<'a> ObjWriter<'a> {
         serde_json::to_writer(&mut *self.out, val)
     }
 
+    fn opt_str(&mut self, key: &str, val: Option<&str>) -> JsonResult {
+        val.map_or(Ok(()), |v| self.str(key, v))
+    }
+
+    fn opt_value(&mut self, key: &str, val: Option<&Value>) -> JsonResult {
+        val.map_or(Ok(()), |v| self.value(key, v))
+    }
+
+    /// Writes `key` followed by a nested object filled by `f`.
+    fn obj(&mut self, key: &str, f: impl FnOnce(&mut ObjWriter<'_>) -> JsonResult) -> JsonResult {
+        self.field(key, |buf| write_obj(buf, f))
+    }
+
     fn field(&mut self, key: &str, f: impl FnOnce(&mut Vec<u8>) -> serde_json::Result<()>) -> serde_json::Result<()> {
         self.key(key);
         f(self.out)
@@ -217,6 +232,27 @@ impl<'a> ArrWriter<'a> {
     }
 }
 
+/// Writes one JSON object filled by `f` into `out`.
+fn write_obj(out: &mut Vec<u8>, f: impl FnOnce(&mut ObjWriter<'_>) -> JsonResult) -> JsonResult {
+    let mut m = ObjWriter::start(out);
+    f(&mut m)?;
+    m.finish();
+    Ok(())
+}
+
+/// Writes one JSON array filled by `f` into `out`.
+fn write_arr(out: &mut Vec<u8>, f: impl FnOnce(&mut ArrWriter<'_>) -> JsonResult) -> JsonResult {
+    let mut a = ArrWriter::start(out);
+    f(&mut a)?;
+    a.finish();
+    Ok(())
+}
+
+/// Non-empty string value of `v`, if any.
+fn non_empty(v: &Value) -> Option<&str> {
+    v.as_str().filter(|s| !s.is_empty())
+}
+
 fn encode_payload(list: PickerList, raw: &Value) -> Vec<u8> {
     if list == PickerList::Integrations {
         return Vec::new();
@@ -251,28 +287,19 @@ fn write_slim_config(raw: &Value, out: &mut Vec<u8>) -> serde_json::Result<()> {
         if model.is_none() && !has_plugin {
             continue;
         }
-        let write_kept = |buf: &mut Vec<u8>| -> serde_json::Result<()> {
-            let mut kept = ObjWriter::start(buf);
-            if let Some(model) = model {
-                kept.value("model", model)?;
-            }
-            for key in PLUGIN_KEYS {
-                if let Some(val) = obj.get(key)
-                    && !val.is_null()
-                {
-                    kept.value(key, val)?;
-                }
-            }
-            kept.finish();
-            Ok(())
+        let write_kept = |buf: &mut Vec<u8>| {
+            write_obj(buf, |kept| {
+                kept.opt_value("model", model)?;
+                let plugin = |k: &&str| obj.get(*k).filter(|v| !v.is_null());
+                PLUGIN_KEYS.iter().try_for_each(|k| kept.opt_value(k, plugin(k)))
+            })
         };
         if is_doc {
             arr.item(|buf| {
-                let mut doc = ObjWriter::start(buf);
-                doc.str("type", "document")?;
-                doc.field("info", write_kept)?;
-                doc.finish();
-                Ok(())
+                write_obj(buf, |doc| {
+                    doc.str("type", "document")?;
+                    doc.field("info", write_kept)
+                })
             })?;
         } else {
             arr.item(write_kept)?;
@@ -291,16 +318,11 @@ fn write_slim_providers(raw: &Value, out: &mut Vec<u8>) -> serde_json::Result<()
     for p in items {
         let Some(id) = p["id"].as_str() else { continue };
         arr.item(|buf| {
-            let mut m = ObjWriter::start(buf);
-            m.str("id", id)?;
-            if let Some(name) = p["name"].as_str().filter(|s| !s.is_empty()) {
-                m.str("name", name)?;
-            }
-            if let Some(integ) = p["integrationID"].as_str().filter(|s| !s.is_empty()) {
-                m.str("integrationID", integ)?;
-            }
-            m.finish();
-            Ok(())
+            write_obj(buf, |m| {
+                m.str("id", id)?;
+                m.opt_str("name", non_empty(&p["name"]))?;
+                m.opt_str("integrationID", non_empty(&p["integrationID"]))
+            })
         })?;
     }
     arr.finish();
@@ -321,38 +343,31 @@ fn write_slim_agents(raw: &Value, out: &mut Vec<u8>) -> serde_json::Result<()> {
         let name = id.is_none().then(|| a["name"].as_str()).flatten();
         let native = a["native"].as_bool();
         let model = &a["model"];
-        let model_id = model["id"].as_str().filter(|s| !s.is_empty());
+        let model_id = non_empty(&model["id"]);
         if id.is_none() && name.is_none() && native != Some(false) {
             continue;
         }
         arr.item(|buf| {
-            let mut m = ObjWriter::start(buf);
-            if let Some(id) = id {
-                m.str("id", id)?;
-            } else if let Some(name) = name {
-                m.str("name", name)?;
-            }
-            if let Some(native) = native {
-                m.bool("native", native);
-            }
-            if (id.is_some() || name.is_some())
-                && let Some(mid) = model_id
-            {
-                m.field("model", |mbuf| {
-                    let mut mm = ObjWriter::start(mbuf);
-                    mm.str("id", mid)?;
-                    if let Some(pid) = model["providerID"].as_str().filter(|s| !s.is_empty()) {
-                        mm.str("providerID", pid)?;
-                    }
-                    if let Some(var) = model["variant"].as_str().filter(|s| !s.is_empty()) {
-                        mm.str("variant", var)?;
-                    }
-                    mm.finish();
-                    Ok(())
-                })?;
-            }
-            m.finish();
-            Ok(())
+            write_obj(buf, |m| {
+                if let Some(id) = id {
+                    m.str("id", id)?;
+                } else {
+                    m.opt_str("name", name)?;
+                }
+                if let Some(native) = native {
+                    m.bool("native", native);
+                }
+                if (id.is_some() || name.is_some())
+                    && let Some(mid) = model_id
+                {
+                    m.obj("model", |mm| {
+                        mm.str("id", mid)?;
+                        mm.opt_str("providerID", non_empty(&model["providerID"]))?;
+                        mm.opt_str("variant", non_empty(&model["variant"]))
+                    })?;
+                }
+                Ok(())
+            })
         })?;
     }
     arr.finish();
@@ -377,86 +392,51 @@ fn write_slim_models(raw: &Value, out: &mut Vec<u8>) -> serde_json::Result<()> {
                 continue;
             }
             arr.item(|buf| {
-                let mut m = ObjWriter::start(buf);
-                m.str("id", id)?;
-                write_provider(&mut m, v)?;
-                if !enabled {
-                    m.bool("enabled", false);
-                }
-                if deprecated {
-                    m.str("status", "deprecated")?;
-                }
-                if let Some(ctx) = context {
-                    m.field("limit", |lbuf| {
-                        let mut lm = ObjWriter::start(lbuf);
-                        lm.u64("context", ctx)?;
-                        lm.finish();
-                        Ok(())
-                    })?;
-                }
-                if has_cost {
-                    m.field("cost", |cbuf| write_slim_cost(cost, cbuf))?;
-                }
-                m.finish();
-                Ok(())
+                write_obj(buf, |m| {
+                    m.str("id", id)?;
+                    write_provider(m, v)?;
+                    if !enabled {
+                        m.bool("enabled", false);
+                    }
+                    if deprecated {
+                        m.str("status", "deprecated")?;
+                    }
+                    write_limit_cost(m, context, has_cost.then_some(cost))
+                })
             })?;
             continue;
         }
         arr.item(|buf| {
-            let mut m = ObjWriter::start(buf);
-            if let Some(id) = v["id"].as_str() {
-                m.str("id", id)?;
-            }
-            write_provider(&mut m, v)?;
-            if let Some(name) = v["name"].as_str().filter(|s| !s.is_empty()) {
-                m.str("name", name)?;
-            }
-            if let Some(family) = v["family"].as_str().filter(|s| !s.is_empty()) {
-                m.str("family", family)?;
-            }
-            let released = &v["time"]["released"];
-            if released.as_f64().is_some_and(|r| r != 0.0) {
-                m.field("time", |tbuf| {
-                    let mut tm = ObjWriter::start(tbuf);
-                    tm.value("released", released)?;
-                    tm.finish();
-                    Ok(())
-                })?;
-            }
-            if let Some(ctx) = context {
-                m.field("limit", |lbuf| {
-                    let mut lm = ObjWriter::start(lbuf);
-                    lm.u64("context", ctx)?;
-                    lm.finish();
-                    Ok(())
-                })?;
-            }
-            if has_cost {
-                m.field("cost", |cbuf| write_slim_cost(cost, cbuf))?;
-            }
-            write_slim_capabilities(&mut m, &v["capabilities"])?;
-            if let Some(vars) = v["variants"].as_array() {
-                let mut ids = vars
-                    .iter()
-                    .filter_map(|x| x["id"].as_str().or_else(|| x.as_str()))
-                    .peekable();
-                if ids.peek().is_some() {
-                    m.field("variants", |vbuf| {
-                        let mut va = ArrWriter::start(vbuf);
-                        for s in ids {
-                            va.str(s)?;
-                        }
-                        va.finish();
-                        Ok(())
-                    })?;
+            write_obj(buf, |m| {
+                m.opt_str("id", v["id"].as_str())?;
+                write_provider(m, v)?;
+                m.opt_str("name", non_empty(&v["name"]))?;
+                m.opt_str("family", non_empty(&v["family"]))?;
+                let released = &v["time"]["released"];
+                if released.as_f64().is_some_and(|r| r != 0.0) {
+                    m.obj("time", |tm| tm.value("released", released))?;
                 }
-            }
-            m.finish();
-            Ok(())
+                write_limit_cost(m, context, has_cost.then_some(cost))?;
+                write_slim_capabilities(m, &v["capabilities"])?;
+                let Some(vars) = v["variants"].as_array() else { return Ok(()) };
+                let mut ids = vars.iter().filter_map(|x| x["id"].as_str().or_else(|| x.as_str())).peekable();
+                if ids.peek().is_none() {
+                    return Ok(());
+                }
+                m.field("variants", |vbuf| write_arr(vbuf, |va| ids.try_for_each(|s| va.str(s))))
+            })
         })?;
     }
     arr.finish();
     Ok(())
+}
+
+/// Writes `limit.context` and the slimmed `cost` when present.
+fn write_limit_cost(m: &mut ObjWriter<'_>, context: Option<u64>, cost: Option<&Value>) -> JsonResult {
+    if let Some(ctx) = context {
+        m.obj("limit", |lm| lm.u64("context", ctx))?;
+    }
+    cost.map_or(Ok(()), |cost| m.field("cost", |cbuf| write_slim_cost(cost, cbuf)))
 }
 
 fn write_provider(m: &mut ObjWriter<'_>, v: &Value) -> serde_json::Result<()> {
@@ -470,52 +450,34 @@ fn write_provider(m: &mut ObjWriter<'_>, v: &Value) -> serde_json::Result<()> {
 
 fn write_slim_cost(cost: &Value, out: &mut Vec<u8>) -> serde_json::Result<()> {
     match cost {
-        Value::Array(items) => {
-            let mut arr = ArrWriter::start(out);
-            for item in items {
-                arr.item(|buf| write_slim_cost_entry(item, buf))?;
-            }
-            arr.finish();
-            Ok(())
-        }
+        Value::Array(items) => write_arr(out, |arr| {
+            items.iter().try_for_each(|item| arr.item(|buf| write_slim_cost_entry(item, buf)))
+        }),
         Value::Object(_) => write_slim_cost_entry(cost, out),
         _ => Ok(()),
     }
 }
 
 fn write_slim_cost_entry(c: &Value, out: &mut Vec<u8>) -> serde_json::Result<()> {
-    let mut m = ObjWriter::start(out);
-    if let Some(obj) = c.as_object() {
+    write_obj(out, |m| {
+        let Some(obj) = c.as_object() else { return Ok(()) };
         // Consumers only test key presence (`c.get("tier").is_none()`), never the tier value.
         if obj.contains_key("tier") {
             m.bool("tier", true);
         }
-        if let Some(v) = obj.get("input").filter(|v| v.is_number()) {
-            m.value("input", v)?;
+        m.opt_value("input", obj.get("input").filter(|v| v.is_number()))?;
+        m.opt_value("output", obj.get("output").filter(|v| v.is_number()))?;
+        let Some(cache) = obj.get("cache").and_then(Value::as_object) else { return Ok(()) };
+        let read = cache.get("read").filter(|v| v.is_number());
+        let write = cache.get("write").filter(|v| v.is_number());
+        if read.is_none() && write.is_none() {
+            return Ok(());
         }
-        if let Some(v) = obj.get("output").filter(|v| v.is_number()) {
-            m.value("output", v)?;
-        }
-        if let Some(cache) = obj.get("cache").and_then(Value::as_object) {
-            let read = cache.get("read").filter(|v| v.is_number());
-            let write = cache.get("write").filter(|v| v.is_number());
-            if read.is_some() || write.is_some() {
-                m.field("cache", |cbuf| {
-                    let mut cm = ObjWriter::start(cbuf);
-                    if let Some(r) = read {
-                        cm.value("read", r)?;
-                    }
-                    if let Some(w) = write {
-                        cm.value("write", w)?;
-                    }
-                    cm.finish();
-                    Ok(())
-                })?;
-            }
-        }
-    }
-    m.finish();
-    Ok(())
+        m.obj("cache", |cm| {
+            cm.opt_value("read", read)?;
+            cm.opt_value("write", write)
+        })
+    })
 }
 
 fn write_slim_capabilities(m: &mut ObjWriter<'_>, caps: &Value) -> serde_json::Result<()> {
@@ -528,34 +490,24 @@ fn write_slim_capabilities(m: &mut ObjWriter<'_>, caps: &Value) -> serde_json::R
             |list| list.iter().any(|v| v == kind),
         )
     };
-    let mut mask = 0u8;
-    for (bit, &kind) in INPUT_KINDS.iter().enumerate() {
-        if has(kind) {
-            mask |= 1 << bit;
-        }
-    }
+    let present = INPUT_KINDS.iter().enumerate().filter(|&(_, &kind)| has(kind));
+    let mask = present.fold(0u8, |acc, (bit, _)| acc | (1 << bit));
     if !tools && mask == 0 {
         return Ok(());
     }
-    m.field("capabilities", |buf| {
-        let mut cm = ObjWriter::start(buf);
+    m.obj("capabilities", |cm| {
         if tools {
             cm.bool("tools", true);
         }
-        if mask != 0 {
-            cm.field("input", |ibuf| {
-                let mut ia = ArrWriter::start(ibuf);
-                for (bit, &kind) in INPUT_KINDS.iter().enumerate() {
-                    if (mask & (1 << bit)) != 0 {
-                        ia.str(kind)?;
-                    }
-                }
-                ia.finish();
-                Ok(())
-            })?;
+        if mask == 0 {
+            return Ok(());
         }
-        cm.finish();
-        Ok(())
+        cm.field("input", |ibuf| {
+            write_arr(ibuf, |ia| {
+                let mut kinds = INPUT_KINDS.iter().enumerate().filter(|&(bit, _)| (mask & (1 << bit)) != 0);
+                kinds.try_for_each(|(_, &kind)| ia.str(kind))
+            })
+        })
     })
 }
 

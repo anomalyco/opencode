@@ -8,7 +8,7 @@ use std::path::PathBuf;
 use std::rc::Rc;
 
 use opencode_plugin_runtime::bindings::{Encoded, services::video as binding};
-use opencode_plugin_runtime::video::{ScrubEvent, VideoIntent, VideoSource, VideoStatus};
+use opencode_plugin_runtime::video::{ScrubEvent, VideoIntent, VideoSource, VideoStatus, Videos};
 use opencode_plugin_spec as spec;
 use rune::{Color, Drag, El, Icon, Phase, SurfaceFit, TextStyle, Transition, Tx, el, icon, row, text};
 use rune_psychoscript::NodeArgs;
@@ -52,6 +52,16 @@ struct VideoHost {
     vmx: Rc<Vmx>,
 }
 
+impl VideoHost {
+    /// Runs `f` on the shared `Videos` registry with this plugin's id under `what`.
+    fn edit(&self, what: &str, f: impl FnOnce(&mut Videos, &str)) -> JsResult<()> {
+        with_app(what, |app| {
+            f(&mut app.plugins.shared.videos.borrow_mut(), &self.vmx.half.id);
+            Ok(())
+        })
+    }
+}
+
 impl binding::Service for VideoHost {
     fn open(
         &self,
@@ -61,15 +71,9 @@ impl binding::Service for VideoHost {
     ) -> JsResult<Option<spec::VideoId>> {
         let mut intent = VideoIntent::default();
         if let Some(opts) = opts {
-            if let Some(v) = opts.playing {
-                intent.playing = v;
-            }
-            if let Some(v) = opts.muted {
-                intent.muted = v;
-            }
-            if let Some(v) = opts.r#loop {
-                intent.looping = v;
-            }
+            intent.playing = opts.playing.unwrap_or(intent.playing);
+            intent.muted = opts.muted.unwrap_or(intent.muted);
+            intent.looping = opts.r#loop.unwrap_or(intent.looping);
             if let Some(v) = opts.volume.filter(|v| v.is_finite()) {
                 intent.volume = (v as f32).clamp(0.0, 1.0);
             }
@@ -77,75 +81,33 @@ impl binding::Service for VideoHost {
         let vm_id = Some(self.vmx.vm.get());
         with_app("Video.Open", |app| {
             let source = resolve_video_source(app, &self.vmx.half.id, &src);
-            let id = app
-                .plugins
-                .shared
-                .videos
-                .borrow_mut()
-                .open(&self.vmx.half.id, vm_id, source, intent);
+            let id = app.plugins.shared.videos.borrow_mut().open(&self.vmx.half.id, vm_id, source, intent);
             Ok(id.map(spec::VideoId))
         })
     }
 
     fn play(&self, _ctx: &mut HostCtx<'_>, video: spec::VideoId) -> JsResult<()> {
-        with_app("Video.Play", |app| {
-            app.plugins.shared.videos.borrow_mut().play(&self.vmx.half.id, video.0);
-            Ok(())
-        })
+        self.edit("Video.Play", |v, p| v.play(p, video.0))
     }
 
     fn pause(&self, _ctx: &mut HostCtx<'_>, video: spec::VideoId) -> JsResult<()> {
-        with_app("Video.Pause", |app| {
-            app.plugins.shared.videos.borrow_mut().pause(&self.vmx.half.id, video.0);
-            Ok(())
-        })
+        self.edit("Video.Pause", |v, p| v.pause(p, video.0))
     }
 
     fn seek(&self, _ctx: &mut HostCtx<'_>, video: spec::VideoId, seconds: f64) -> JsResult<()> {
-        with_app("Video.Seek", |app| {
-            app.plugins.shared.videos.borrow_mut().seek(&self.vmx.half.id, video.0, seconds);
-            Ok(())
-        })
+        self.edit("Video.Seek", |v, p| v.seek(p, video.0, seconds))
     }
 
-    fn set_muted(
-        &self,
-        _ctx: &mut HostCtx<'_>,
-        video: spec::VideoId,
-        muted: bool,
-    ) -> JsResult<()> {
-        with_app("Video.SetMuted", |app| {
-            app.plugins.shared.videos.borrow_mut().set_muted(&self.vmx.half.id, video.0, muted);
-            Ok(())
-        })
+    fn set_muted(&self, _ctx: &mut HostCtx<'_>, video: spec::VideoId, on: bool) -> JsResult<()> {
+        self.edit("Video.SetMuted", |v, p| v.set_muted(p, video.0, on))
     }
 
-    fn set_volume(
-        &self,
-        _ctx: &mut HostCtx<'_>,
-        video: spec::VideoId,
-        volume: f64,
-    ) -> JsResult<()> {
-        with_app("Video.SetVolume", |app| {
-            app.plugins
-                .shared
-                .videos
-                .borrow_mut()
-                .set_volume(&self.vmx.half.id, video.0, volume as f32);
-            Ok(())
-        })
+    fn set_volume(&self, _ctx: &mut HostCtx<'_>, video: spec::VideoId, vol: f64) -> JsResult<()> {
+        self.edit("Video.SetVolume", |v, p| v.set_volume(p, video.0, vol as f32))
     }
 
-    fn set_loop(
-        &self,
-        _ctx: &mut HostCtx<'_>,
-        video: spec::VideoId,
-        looping: bool,
-    ) -> JsResult<()> {
-        with_app("Video.SetLoop", |app| {
-            app.plugins.shared.videos.borrow_mut().set_loop(&self.vmx.half.id, video.0, looping);
-            Ok(())
-        })
+    fn set_loop(&self, _ctx: &mut HostCtx<'_>, video: spec::VideoId, on: bool) -> JsResult<()> {
+        self.edit("Video.SetLoop", |v, p| v.set_loop(p, video.0, on))
     }
 
     fn state(
@@ -197,10 +159,7 @@ impl binding::Service for VideoHost {
     }
 
     fn release(&self, _ctx: &mut HostCtx<'_>, video: spec::VideoId) -> JsResult<()> {
-        with_app("Video.Release", |app| {
-            app.plugins.shared.videos.borrow_mut().release(&self.vmx.half.id, video.0);
-            Ok(())
-        })
+        self.edit("Video.Release", |v, p| v.release(p, video.0))
     }
 }
 
@@ -342,10 +301,7 @@ pub fn resolve_video_source(app: &App, plugin: &str, src: &str) -> VideoSource {
 }
 
 fn opt_bool(a: &NodeArgs, name: &str) -> Option<bool> {
-    match a.get(name) {
-        Some(rune_psychoscript::Prop::Bool(b)) => Some(*b),
-        _ => None,
-    }
+    if let Some(rune_psychoscript::Prop::Bool(b)) = a.get(name) { Some(*b) } else { None }
 }
 
 /// `ui.video(props)`: renders a native hardware-accelerated video player bound to either a
@@ -360,6 +316,7 @@ pub fn video_node(a: &mut NodeArgs) -> Result<El, String> {
             .iter()
             .find(|p| p.half.id == plugin)
             .and_then(|p| p.script().and_then(|s| s.vm_id()));
+        let videos = &app.plugins.shared.videos;
 
         let playing = opt_bool(a, "playing");
         let muted = opt_bool(a, "muted");
@@ -377,29 +334,17 @@ pub fn video_node(a: &mut NodeArgs) -> Result<El, String> {
         let id = match (a.number("video"), a.string("src").map(str::to_owned)) {
             (Some(handle), _) => {
                 let id = handle as u32;
-                app.plugins
-                    .shared
-                    .videos
-                    .borrow_mut()
-                    .sync_props(&plugin, id, playing, muted, looping, volume);
+                videos.borrow_mut().sync_props(&plugin, id, playing, muted, looping, volume);
                 Some(id)
             }
             (None, Some(src)) => {
                 cx::read(Dep::Video(plugin.clone(), src.clone()));
                 let mut defaults = VideoIntent::inline_defaults();
-                if let Some(p) = playing {
-                    defaults.playing = p;
-                }
-                if let Some(m) = muted {
-                    defaults.muted = m;
-                }
-                if let Some(l) = looping {
-                    defaults.looping = l;
-                }
-                if let Some(v) = volume {
-                    defaults.volume = v;
-                }
-                let opened = app.plugins.shared.videos.borrow_mut().open_inline(
+                defaults.playing = playing.unwrap_or(defaults.playing);
+                defaults.muted = muted.unwrap_or(defaults.muted);
+                defaults.looping = looping.unwrap_or(defaults.looping);
+                defaults.volume = volume.unwrap_or(defaults.volume);
+                let opened = videos.borrow_mut().open_inline(
                     &plugin,
                     vm,
                     &src,
@@ -407,11 +352,7 @@ pub fn video_node(a: &mut NodeArgs) -> Result<El, String> {
                     defaults,
                 );
                 if let Some(id) = opened {
-                    app.plugins
-                        .shared
-                        .videos
-                        .borrow_mut()
-                        .sync_props(&plugin, id, playing, muted, looping, volume);
+                    videos.borrow_mut().sync_props(&plugin, id, playing, muted, looping, volume);
                 }
                 opened
             }
@@ -431,13 +372,13 @@ pub fn video_node(a: &mut NodeArgs) -> Result<El, String> {
         };
 
         cx::read(Dep::VideoHandle(plugin.clone(), id));
-        app.plugins.shared.videos.borrow_mut().set_controls_active(&plugin, id, controls);
+        videos.borrow_mut().set_controls_active(&plugin, id, controls);
         if controls {
             cx::read(Dep::VideoControls(plugin.clone(), id));
         }
         let (player, info, failed) = {
-            let videos = app.plugins.shared.videos.borrow();
-            (videos.player(&plugin, id), videos.info(&plugin, id), videos.is_failed(&plugin, id))
+            let v = videos.borrow();
+            (v.player(&plugin, id), v.info(&plugin, id), v.is_failed(&plugin, id))
         };
 
         let video_ready = player.is_some()
@@ -483,9 +424,31 @@ pub fn video_node(a: &mut NodeArgs) -> Result<El, String> {
 
 fn format_time(seconds: f64) -> String {
     let total = if seconds.is_finite() && seconds > 0.0 { seconds.floor() as u64 } else { 0 };
-    let mins = total / 60;
-    let secs = total % 60;
-    format!("{mins}:{secs:02}")
+    format!("{}:{:02}", total / 60, total % 60)
+}
+
+/// 26 px round overlay button that runs `toggle` on the plugin's video `id` when pressed.
+fn control_button(
+    key: &'static str,
+    label: &'static str,
+    glyph: &'static Icon,
+    plugin: &Rc<str>,
+    id: u32,
+    toggle: fn(&mut Videos, &str, u32),
+) -> El {
+    let plugin = plugin.clone();
+    el().key(key)
+        .role("button")
+        .label(label)
+        .size(26.0, 26.0)
+        .radius(4.0)
+        .hover(Color::WHITE.alpha(0.16))
+        .center()
+        .child(icon(glyph, 16.0).color(Color::WHITE))
+        .on_press(move |app: &mut App, tx: &mut Tx| {
+            tx.instant();
+            toggle(&mut app.plugins.shared.videos.borrow_mut(), &plugin, id);
+        })
 }
 
 fn controls_bar(plugin: &Rc<str>, id: u32, info: &opencode_plugin_runtime::video::VideoInfo) -> El {
@@ -494,35 +457,12 @@ fn controls_bar(plugin: &Rc<str>, id: u32, info: &opencode_plugin_runtime::video
     let duration = info.duration;
     let frac = if duration > 0.0 { (info.time / duration).clamp(0.0, 1.0) as f32 } else { 0.0 };
 
-    let play_plugin = plugin.clone();
-    let play_btn = el()
-        .key("plugin-video-play")
-        .role("button")
-        .label(if playing { "Pause" } else { "Play" })
-        .size(26.0, 26.0)
-        .radius(4.0)
-        .hover(Color::WHITE.alpha(0.16))
-        .center()
-        .child(icon(if playing { &PAUSE_ICON } else { &PLAY_ICON }, 16.0).color(Color::WHITE))
-        .on_press(move |app: &mut App, tx: &mut Tx| {
-            tx.instant();
-            app.plugins.shared.videos.borrow_mut().toggle_play(&play_plugin, id);
-        });
-
-    let mute_plugin = plugin.clone();
-    let mute_btn = el()
-        .key("plugin-video-mute")
-        .role("button")
-        .label(if muted { "Unmute" } else { "Mute" })
-        .size(26.0, 26.0)
-        .radius(4.0)
-        .hover(Color::WHITE.alpha(0.16))
-        .center()
-        .child(icon(if muted { &MUTED_ICON } else { &SOUND_ICON }, 16.0).color(Color::WHITE))
-        .on_press(move |app: &mut App, tx: &mut Tx| {
-            tx.instant();
-            app.plugins.shared.videos.borrow_mut().toggle_muted(&mute_plugin, id);
-        });
+    let (play_label, play_icon) = if playing { ("Pause", &PAUSE_ICON) } else { ("Play", &PLAY_ICON) };
+    let play_btn =
+        control_button("plugin-video-play", play_label, play_icon, plugin, id, Videos::toggle_play);
+    let (mute_label, mute_icon) = if muted { ("Unmute", &MUTED_ICON) } else { ("Mute", &SOUND_ICON) };
+    let mute_btn =
+        control_button("plugin-video-mute", mute_label, mute_icon, plugin, id, Videos::toggle_muted);
 
     let scrub_plugin = plugin.clone();
     let scrub_track = el()
@@ -544,13 +484,8 @@ fn controls_bar(plugin: &Rc<str>, id: u32, info: &opencode_plugin_runtime::video
         )
         .drag_threshold(0.0)
         .on_drag(move |app: &mut App, d: &mut Drag, tx: &mut Tx| {
-            let live_duration = app
-                .plugins
-                .shared
-                .videos
-                .borrow()
-                .info(&scrub_plugin, id)
-                .map_or(0.0, |i| i.duration);
+            let live_duration =
+                app.plugins.shared.videos.borrow().info(&scrub_plugin, id).map_or(0.0, |i| i.duration);
             if !live_duration.is_finite() || live_duration <= 0.0 || d.w <= 0.0 {
                 tx.live_only();
                 return;
