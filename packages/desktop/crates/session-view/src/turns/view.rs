@@ -246,20 +246,32 @@ pub fn group<S: TimelineHost>(
         let rail = crate::style::nested_rail(&p, rail_top, rail_bottom, crate::disclosure::collapse_group::<S>(key.to_owned()));
         let rail = if open { rail } else { rail.inert() };
         let list = col().key("steps").w_full().pt(top_gap).pb(pb).pl(14.0).transition(rune::Transition::none()).child(rail).child(list);
-        // While rising open at the pinned end, anchor the step list to the row's moving bottom so
-        // items stay stationary in place while the rising header and clip uncover them from the
-        // bottom up.
-        let list = if rising_tail { list.ride_bottom(f32::NEG_INFINITY) } else { list };
-        // Shutting, the steps stay laid out below a row that is only the header, and the row's
-        // clip folds them away as its height springs down to it. The box keeps the steps' path
-        // the same either way, so they never remount on a press.
-        let held = col().key("steps-box").w_full().transition(rune::Transition::none());
-        let held = if rising_tail {
-            held.clip_fade_linear(0.0, s.knobs().get(&crate::disclosure::FOLD_FEATHER), 0.0, 0.0)
+        // While rising open at the pinned end (or reversing shut from a partial rise), anchor
+        // the step list to the row's moving bottom so items stay stationary while the header and
+        // top feather uncover or re-cover them.
+        const TAIL_SHUT_MASK_H: f32 = 4096.0;
+        let list = if rising_tail {
+            let list = list.ride_bottom(f32::NEG_INFINITY);
+            if open { list } else { list.pin(Some(0.0), None, Some(0.0), Some(TAIL_SHUT_MASK_H)) }
         } else {
-            held
+            list
         };
-        c = c.child(if open { held } else { held.h(0.0) }.child(list));
+        // Shutting, the steps stay laid out below a row that is only the header, and the row's
+        // clip folds them away as its height springs down to it. Keeping `steps-box -> tail-clip ->
+        // steps` constant across every phase avoids remounting virtual rows on mid-rise reversals.
+        let feather = s.knobs().get(&crate::disclosure::FOLD_FEATHER);
+        let clip = col().key("tail-clip").w_full().transition(rune::Transition::none());
+        let clip = match (open, rising_tail) {
+            (true, true) => clip.clip_fade_linear(0.0, feather, 0.0, 0.0),
+            (true, false) | (false, false) => clip,
+            (false, true) => clip
+                .pin(Some(0.0), Some(0.0), Some(0.0), None)
+                .h(TAIL_SHUT_MASK_H)
+                .clip_fade_linear(0.0, feather, 0.0, 0.0),
+        };
+        let held = col().key("steps-box").w_full().transition(rune::Transition::none());
+        let held = if open { held } else { held.h(0.0) };
+        c = c.child(held.child(clip.child(list)));
     }
     c
 }

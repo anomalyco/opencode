@@ -304,10 +304,12 @@ impl RowSpec {
             // it feathers nothing and its cards and trailing Output rows are never faded or
             // clipped by a child's fold (#1362). While closed (such as when mounting at the live
             // tail), it keeps a proportional 10 pt feather instead of a 0 pt razor cut.
-            let rising_tall = s.expanded().opening_tail_skip(&self.disclosure()).is_some_and(|skip| skip > 0);
+            let disc_state = s.expanded().get(&self.disclosure());
+            let rising_tall = matches!(disc_state, Some(crate::disclosure::Disclosure::OpeningTail { skip, .. }) if skip > 0);
+            let shutting_tail = matches!(disc_state, Some(crate::disclosure::Disclosure::Shutting { skip, .. }) if skip > 0);
             let fold_edge = k.get(&crate::disclosure::FOLD_FEATHER);
             let (row, feather) = match self.fold_edge_state(s, body_open) {
-                FoldEdge::Closing => (row.clip_soft(0.0), fold_edge),
+                FoldEdge::Closing => (row.clip_soft(0.0), if shutting_tail { 0.0 } else { fold_edge }),
                 FoldEdge::Open => (row, 0.0),
                 FoldEdge::Closed => (row, COMPACT_FEATHER.min(fold_edge)),
             };

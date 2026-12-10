@@ -32,10 +32,8 @@ pub const FOLD_MOTION: Knob = Knob::choice("Timeline disclosures", &["0.20 s spr
     .about("Spring for opening and closing timeline blocks")
     .hints(&["Smooth 0.20 s height spring", "Instant snap (no fold)"]);
 
-/// How far closing a fold may sweep the transcript at the timeline's pinned end before it snaps
-/// shut instead: ordinary visible groups (~1 viewport tall, including open shell consoles inside
-/// them) fold shut smoothly on the spring, while multi-screen groups of forty+ tools snap cleanly
-/// instead of pulling >1,000 pt down in a fifth of a second (#1795, #1809).
+/// Max pinned-end collapse travel before non-sticky folds snap shut (#1795, #1809). Sticky-header
+/// folds cut offscreen height above the stuck header via `keep_on_screen` and always spring shut.
 pub const FOLD_TRAVEL_CAP: Knob = Knob::new("End sweep cap", 200.0, 2000.0, 1000.0).step(40.0)
     .about("Max pinned-end collapse travel before snapping shut");
 
@@ -46,18 +44,14 @@ pub const GROUP: Group = Group::new("Tool groups", "tool-groups", &[FOLD_SPEED, 
 pub enum Disclosure {
     /// `status: "open"`, touched.
     Open,
-    /// A tall tool group rising open at the timeline's pinned end: only its trailing rows
-    /// (`items[skip..]`, roughly one viewport tall) mount while the row rises smoothly to the top
-    /// with the bottom pinned in place. At `until` on the app clock it settles to
-    /// [`Disclosure::Open`] and prepends the earlier rows offscreen above the sticky header with
-    /// zero movement on screen.
+    /// Staged tall-group open at the pinned end: mounts `items[skip..]` while rising, then
+    /// settles to [`Disclosure::Open`] and prepends earlier rows offscreen above the sticky header.
     OpeningTail { until: f64, skip: usize },
     /// `status: "closed"`, touched: shut where its default shows it open.
     Shut,
-    /// A fold springing shut: what it showed stays mounted under the row's clip until `until`
-    /// on the app clock, then it follows its default: shut, or open where the reader shut a
-    /// disclosure that shows open untouched.
-    Shutting { until: f64, default_open: bool },
+    /// Springing shut under the row's clip until `until` (preserving any staged `skip` on mid-rise
+    /// reversal), then following `default_open`.
+    Shutting { until: f64, default_open: bool, skip: usize },
 }
 
 impl Disclosure {
@@ -144,7 +138,11 @@ impl Disclosures {
                 Effects::none()
             }
             Event::Fold { until, default_open } => {
-                self.0.insert(key.to_owned(), Disclosure::Shutting { until, default_open });
+                let skip = match self.0.get(key) {
+                    Some(Disclosure::OpeningTail { skip, .. } | Disclosure::Shutting { skip, .. }) => *skip,
+                    _ => 0,
+                };
+                self.0.insert(key.to_owned(), Disclosure::Shutting { until, default_open, skip });
                 Effects::one(Effect::WakeAt(until))
             }
             Event::Tick { now } => {
@@ -170,7 +168,7 @@ impl Disclosures {
                     .0
                     .iter()
                     .filter_map(|(k, d)| match d {
-                        Disclosure::Shutting { until, default_open } if *until <= now + 1e-9 => Some((k.clone(), *default_open)),
+                        Disclosure::Shutting { until, default_open, .. } if *until <= now + 1e-9 => Some((k.clone(), *default_open)),
                         _ => None,
                     })
                     .collect();
@@ -226,10 +224,11 @@ impl Disclosures {
         self.get(key).is_some_and(Disclosure::is_open)
     }
 
-    /// Leading row count withheld while `key` is rising its trailing page at the pinned end.
+    /// Leading row count withheld while `key` is rising (or reversing shut from) its trailing page.
     pub fn opening_tail_skip(&self, key: &str) -> Option<usize> {
         match self.get(key) {
             Some(Disclosure::OpeningTail { skip, .. }) => Some(skip),
+            Some(Disclosure::Shutting { skip, .. }) if skip > 0 => Some(skip),
             _ => None,
         }
     }
@@ -240,13 +239,14 @@ impl Disclosures {
         self.0.is_empty()
     }
 
-    /// Single-pass order-independent stamp of all touched disclosures (including `OpeningTail::skip`).
+    /// Single-pass order-independent stamp of all touched disclosures (including staged `skip`).
     pub(crate) fn all_stamp(&self) -> u64 {
         if self.0.is_empty() { return 0; }
         use std::hash::{DefaultHasher, Hash, Hasher};
         let sum = self.0.iter().fold(0u64, |acc, (k, d)| {
             let mut h = DefaultHasher::new();
-            (k, std::mem::discriminant(d), match d { Disclosure::OpeningTail { skip, .. } => *skip, _ => 0 }).hash(&mut h);
+            let skip = match d { Disclosure::OpeningTail { skip, .. } | Disclosure::Shutting { skip, .. } => *skip, _ => 0 };
+            (k, std::mem::discriminant(d), skip).hash(&mut h);
             acc.wrapping_add(h.finish())
         });
         let mut h = DefaultHasher::new(); (self.0.len(), sum).hash(&mut h); h.finish()
@@ -477,15 +477,19 @@ pub fn springing<S: TimelineHost>(s: &S) -> bool {
 /// row's drawn rect (`recall::Marks`, written by `drawn_rect_into`), which answers in a press
 /// handler where `rune::memo::layout_with` is always `None`.
 fn travel<S: TimelineHost>(s: &S, row: &str, hint: f32) -> f32 {
-    if s.expanded().opening_tail_skip(row).is_some_and(|skip| skip > 0) {
-        return hint;
-    }
     let drawn = s.active_session_id().and_then(|id| s.ends().recall.marks(id).height(row));
     match drawn {
         // Less the 28 pt header the row keeps while shut (`turns::group`, `compaction`).
         Some(h) => (h - 28.0).max(0.0),
         None => hint,
     }
+}
+
+/// Whether `header` targets a sticky header child inside `row` (`c-*/trigger`, `cm-*/bar`,
+/// `r-*/head`, `tail-*/lane`) that Rune's `fold_hidden_above` + `give_way` can hold on close.
+#[inline]
+fn sticky_header(row: &str, header: &str) -> bool {
+    header != row && header.contains('/')
 }
 
 /// Whether closing an open fold `row` at the timeline's pinned end would sweep rows above it by
@@ -548,11 +552,10 @@ pub fn set_in_row<S: TimelineHost>(key: String, default_open: bool, row: String,
     move |s: &mut S, tx: &mut Tx| {
         let open = is_open(s, &key, default_open);
         let opening = !open;
-        if springing(s) && !(open && sweeps_end(s, &row, hint)) {
+        let held = sticky_header(&row, &hold);
+        if springing(s) && !(open && !held && sweeps_end(s, &row, hint)) {
             fold_to(s, &key, opening, default_open);
-            // Keep following the end while pinned (`anchorTo: "end"`,
-            // `packages/app/src/session/timeline/virtualizer.tsx:401-403`).
-            anchor(s, tx, opening, &row, &hold);
+            anchor_fold(s, tx, opening, &row, &hold, held);
         } else {
             tx.instant();
             shut_or_open(s, &key, opening, default_open);
@@ -576,9 +579,10 @@ pub fn collapse_in_row<S: TimelineHost>(key: String, default_open: bool, row: St
         if !is_open(s, &key, default_open) || is_shutting(s, &key) {
             return;
         }
-        if springing(s) && !sweeps_end(s, &row, hint) {
+        let held = sticky_header(&row, &hold);
+        if springing(s) && (held || !sweeps_end(s, &row, hint)) {
             fold_to(s, &key, false, default_open);
-            anchor(s, tx, false, &hold, &hold);
+            anchor_fold(s, tx, false, &row, &hold, held);
         } else {
             tx.instant();
             shut_or_open(s, &key, false, default_open);
@@ -621,16 +625,23 @@ pub fn set_instant<S: TimelineHost>(key: String, default_open: bool, hold: Strin
 }
 
 /// Steps the open session's follow state with a disclosure opening or shutting, `row` the
-/// opened row and `header` the pressed one, and makes the hold it asks for: none at the
-/// timeline's end, where the end holds; scrolled up, the row or header (`follow::step`).
-pub fn anchor<S: TimelineHost>(s: &mut S, tx: &mut Tx, opening: bool, row: &str, header: &str) {
-    // Disclosure is a no-op in Following (follow::step). Taking the mutable Tracked
-    // Ends anyway invalidates every region that read the scroll position.
-    if s.active_session_id().is_some_and(|id| s.ends().at_end(id)) { return; }
+/// opened row and `header` the pressed one: at the end, nothing while opening and `header` when
+/// `hold_at_end` asks Rune's `fold_hidden_above` + `give_way` to cut offscreen height above a
+/// stuck header; scrolled up, `follow::step`.
+fn anchor_fold<S: TimelineHost>(s: &mut S, tx: &mut Tx, opening: bool, row: &str, header: &str, hold_at_end: bool) {
+    // Disclosure is a no-op in Following (follow::step). Avoid mutating Tracked<Ends> at the end.
+    if s.active_session_id().is_some_and(|id| s.ends().at_end(id)) {
+        if !opening && hold_at_end { tx.keep_on_screen(header.to_owned()); }
+        return;
+    }
     let id = s.active_session_id().map(str::to_owned);
     if let Some(crate::follow::Effect::Keep(key)) = s.ends_mut().step(id.as_deref(), crate::follow::Event::Disclosure { opening, row, header }) {
         tx.keep_on_screen(key);
     }
+}
+
+pub fn anchor<S: TimelineHost>(s: &mut S, tx: &mut Tx, opening: bool, row: &str, header: &str) {
+    anchor_fold(s, tx, opening, row, header, false);
 }
 
 /// [`anchor`] for a disclosure that must hold its row's top even at the timeline's end: a long
@@ -687,20 +698,16 @@ pub fn flip_fold<S: TimelineHost>(s: &mut S, key: &str) -> bool {
     fold_to(s, key, opening, false)
 }
 
-/// Flips `key` as one of its presses does: on the fold's spring, unless reduced motion or
-/// `Timeline disclosures` says Instant, or closing it at the timeline's pinned end would sweep
-/// more than `End sweep cap` (that snaps cleanly instead, so the transcript never rides its
-/// whole height in a fifth of a second). `header`, the pressed trigger, holds as [`anchor`]
-/// says: scrolled up, opening holds `row` and closing holds `header`; at the pinned end,
-/// opening stays pinned and smoothly follows the bottom (`anchorTo: "end"`,
-/// `packages/app/src/session/timeline/virtualizer.tsx:401-403`). `hint`: fallback body height
-/// estimate when the open row has not been measured, for the pinned-end collapse sweep check.
-/// Returns whether `key` is now open.
+/// Flips `key` on the fold's spring unless reduced motion / Instant is set, or closing a
+/// non-sticky fold at the pinned end exceeds `End sweep cap`. Sticky-header folds hold `header`
+/// so Rune cuts offscreen height above the stuck header and glides only what shows shut.
 pub fn press_fold<S: TimelineHost>(s: &mut S, tx: &mut Tx, key: &str, row: &str, header: &str, hint: f32) -> bool {
     let open = s.expanded().contains(key);
-    if springing(s) && !(open && sweeps_end(s, row, hint)) {
+    let staged_tail = open && s.expanded().opening_tail_skip(key).is_some_and(|skip| skip > 0);
+    let held = !staged_tail && sticky_header(row, header);
+    if springing(s) && !(open && !held && !staged_tail && sweeps_end(s, row, hint)) {
         let opening = flip_fold(s, key);
-        anchor(s, tx, opening, row, header);
+        anchor_fold(s, tx, opening, row, header, held);
         opening
     } else {
         tx.instant();
@@ -710,12 +717,9 @@ pub fn press_fold<S: TimelineHost>(s: &mut S, tx: &mut Tx, key: &str, row: &str,
     }
 }
 
-/// Opens or shuts tool group `key` (`turns::group`), the row folding on its own spring and the
-/// timeline holding as [`anchor`] says: scrolled up, the group's row keeps its top and the steps
-/// push the rows below down; at its end, the end stays pinned and the header rises smoothly up as
-/// the steps open (`anchorTo: "end"`, `packages/app/src/session/timeline/virtualizer.tsx:401-403`).
-/// One pressed half under the top edge keeps its row's top there, and the header, sticky once
-/// open, stops at the edge with its steps under it (p277).
+/// Opens or shuts tool group `key` (`turns::group`) on the fold spring: scrolled up, holds the
+/// row/header; at the pinned end, opens from the bottom and cuts offscreen height above the stuck
+/// header on close so only what shows glides shut (p277).
 pub fn toggle_group<S: TimelineHost>(key: String) -> impl Fn(&mut S, &mut Tx) + 'static {
     toggle_group_with(key, 0.0)
 }
@@ -734,11 +738,11 @@ pub fn toggle_group_with<S: TimelineHost>(key: String, hint: f32) -> impl Fn(&mu
 pub fn toggle_group_rows<S: TimelineHost>(key: String, hint: f32, rows: usize) -> impl Fn(&mut S, &mut Tx) + 'static {
     move |s: &mut S, tx: &mut Tx| {
         let open = s.expanded().contains(&key);
-        if springing(s) && !open && let Some(skip) = pinned_tail_skip(s, rows) {
+        let tail_skip = if is_shutting(s, &key) { s.expanded().opening_tail_skip(&key) } else { pinned_tail_skip(s, rows) };
+        if springing(s) && !open && let Some(skip) = tail_skip {
             let until = s.clock() + open_tail_secs(s.knobs());
             let _ = s.expanded_mut().step(&key, Event::OpenTail { until, skip });
-            // Land the sticky header's opaque `bg_base` fill immediately so steps rising under it
-            // never bleed through if it sticks on the first frame.
+            // Land the sticky header's opaque `bg_base` fill immediately so rising steps never bleed.
             tx.color_motion(Spring::NONE);
             return;
         }
