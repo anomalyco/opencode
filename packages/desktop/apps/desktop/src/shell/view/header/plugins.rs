@@ -68,9 +68,8 @@ struct ContextUsage {
     show_cost: bool,
 }
 
-/// Whether the native header trigger should render for bundled (or `--plugin-dir` dev) plugin `id`.
-///
-/// Returns `false` when the plugin is disabled, unavailable (`--no-plugins` or unbooted storybook
+/// Whether the native header trigger should render for bundled (or `--plugin-dir` dev) plugin `id`:
+/// returns `false` when the plugin is disabled, unavailable (`--no-plugins` or unbooted storybook
 /// stage), overridden by a non-dev user/override plugin (`Tier::Override | Tier::User`), errored
 /// or untrusted, or when the plugin itself registered a live/recorded `session.header` JS slot.
 fn native_enabled(s: &App, id: &str) -> bool {
@@ -81,15 +80,10 @@ fn native_enabled(s: &App, id: &str) -> bool {
     if let Some(p) = plugins.list.iter().find(|p| p.manifest.id == id) {
         let eligible_tier = matches!(p.tier, Tier::Bundled | Tier::Dev);
         let active_life = p.life.listed() || matches!(p.life, Life::Loading);
-        return eligible_tier
-            && active_life
-            && !p
-                .half
-                .contribs
-                .borrow()
-                .slots
-                .iter()
-                .any(|sl| sl.spec.at == SlotName::SessionHeader);
+        let has_header_slot = || {
+            p.half.contribs.borrow().slots.iter().any(|sl| sl.spec.at == SlotName::SessionHeader)
+        };
+        return eligible_tier && active_life && !has_header_slot();
     }
     plugins.plugin_available(id)
 }
@@ -111,9 +105,7 @@ fn plugin_message(
             return msg;
         }
     }
-    sources::builtin_message(plugin_id, lang, key)
-        .map(Cow::Borrowed)
-        .unwrap_or(Cow::Borrowed(fallback))
+    Cow::Borrowed(sources::builtin_message(plugin_id, lang, key).unwrap_or(fallback))
 }
 
 /// Zero-allocation, untracked-on-`s.plugins` memo version covering everything the native
@@ -145,15 +137,11 @@ pub(crate) fn version(s: &App) -> u64 {
     )
         .hash(&mut h);
     if details_on {
-        let mut found_bind = false;
-        for (_, p) in plugins.listed() {
+        let found_bind = plugins.listed().any(|(_, p)| {
             let c = p.half.contribs.borrow();
-            if let Some(cmd) = c.commands.iter().find(|c| c.key == "details.toggle") {
-                cmd.spec.bind.as_deref().hash(&mut h);
-                found_bind = true;
-                break;
-            }
-        }
+            let cmd = c.commands.iter().find(|c| c.key == "details.toggle");
+            cmd.inspect(|cmd| cmd.spec.bind.as_deref().hash(&mut h)).is_some()
+        });
         found_bind.hash(&mut h);
     }
     h.finish()
@@ -180,25 +168,10 @@ pub(super) fn header_actions(
 
     let plugin_els =
         crate::plugin_host::slot_with_orders(s, p, "session.header", &info.id, true, compact);
-    if plugin_els.is_empty() {
-        let mut out =
-            Vec::with_capacity(usize::from(ctx_el.is_some()) + usize::from(det_el.is_some()));
-        if let Some(el) = ctx_el {
-            out.push(el);
-        }
-        if let Some(el) = det_el {
-            out.push(el);
-        }
-        return out;
-    }
-
+    // Stable sort: with no plugin slots this keeps `context` (10) before `details` (20).
     let mut ordered: Vec<(i64, El)> = Vec::with_capacity(plugin_els.len() + 2);
-    if let Some(el) = ctx_el {
-        ordered.push((CONTEXT_ORDER, el));
-    }
-    if let Some(el) = det_el {
-        ordered.push((DETAILS_ORDER, el));
-    }
+    ordered.extend(ctx_el.map(|el| (CONTEXT_ORDER, el)));
+    ordered.extend(det_el.map(|el| (DETAILS_ORDER, el)));
     ordered.extend(plugin_els);
     ordered.sort_by_key(|(order, _)| *order);
     ordered.into_iter().map(|(_, el)| el).collect()
@@ -221,15 +194,14 @@ pub(crate) struct ContextSnapshot {
 /// Computes [`ContextSnapshot`] without subscribing to raw `Tracked<Vec<SessionInfo>>`.
 /// Unrelated background `session.usage.updated` ticks leave `stamp` invariant.
 pub(crate) fn context_snapshot(s: &App, sid: &str, t: Option<&Transcript>) -> ContextSnapshot {
+    let empty =
+        |stamp| ContextSnapshot { stamp, usage: None, spacing: UsageSpacing::Dot, open: false };
     if !native_enabled(s, "context") {
-        return ContextSnapshot { stamp: 0, usage: None, spacing: UsageSpacing::Dot, open: false };
+        return empty(0);
     }
-    let Some(info) = s.session_untracked(sid) else {
-        return ContextSnapshot { stamp: 1, usage: None, spacing: UsageSpacing::Dot, open: false };
+    let Some(info) = s.session_untracked(sid).filter(|info| !info.id.is_empty()) else {
+        return empty(1);
     };
-    if info.id.is_empty() {
-        return ContextSnapshot { stamp: 1, usage: None, spacing: UsageSpacing::Dot, open: false };
-    }
     let usage = context_usage(s, info, t);
     let raw_spacing = rune::Tracked::untracked(&s.diag.knobs)
         .get(&session_view::knobs::USAGE_SPACING)
@@ -338,13 +310,8 @@ fn context_button(
         return None;
     }
 
-    let (usage, spacing, popover_open) = match precomputed {
-        Some(snap) => (snap.usage?, snap.spacing, snap.open),
-        None => {
-            let snap = context_snapshot(s, sid, t);
-            (snap.usage?, snap.spacing, snap.open)
-        }
-    };
+    let snap = precomputed.unwrap_or_else(|| context_snapshot(s, sid, t));
+    let (usage, spacing, popover_open) = (snap.usage?, snap.spacing, snap.open);
     let lang = opencode_i18n::locale().id();
     let open = compact && popover_open;
     let region_key = scoped(scope, "session-header-context");
@@ -441,49 +408,24 @@ fn context_button(
         if usage.show_cost {
             let cost_val = (usage.cost * 100.0).round();
             let cost_key = scoped(scope, &format!("header-cost-{sid}"));
-            match spacing {
+            let font = if spacing == UsageSpacing::Pill { pill_font } else { metric_font };
+            let cost = odometer_end(cost_key, cost_text, cost_val, font, faint_digit);
+            btn = match spacing {
                 UsageSpacing::Dot => {
-                    btn = btn
-                        .child(
-                            el().w(6.0)
-                                .center()
-                                .child(
-                                    text("\u{00b7}")
-                                        .font(TextStyle::new(13.0, 440.0).lh(20.0).tracking(-0.04))
-                                        .color(p.faint),
-                                ),
-                        )
-                        .child(odometer_end(cost_key, cost_text, cost_val, metric_font, faint_digit));
+                    let dot_font = TextStyle::new(13.0, 440.0).lh(20.0).tracking(-0.04);
+                    let dot = text("\u{00b7}").font(dot_font).color(p.faint);
+                    btn.child(el().w(6.0).center().child(dot)).child(cost)
                 }
-                UsageSpacing::Airy => {
-                    btn = btn.child(
-                        odometer_end(cost_key, cost_text, cost_val, metric_font, faint_digit).ml(10.0),
-                    );
-                }
-                UsageSpacing::Wide => {
-                    btn = btn.child(
-                        odometer_end(cost_key, cost_text, cost_val, metric_font, faint_digit).ml(12.0),
-                    );
-                }
+                UsageSpacing::Airy => btn.child(cost.ml(10.0)),
+                UsageSpacing::Wide => btn.child(cost.ml(12.0)),
                 UsageSpacing::Hairline => {
-                    btn = btn
-                        .child(el().w(1.0).h(12.0).mx(8.0).fill(p.border))
-                        .child(odometer_end(cost_key, cost_text, cost_val, metric_font, faint_digit));
+                    btn.child(el().w(1.0).h(12.0).mx(8.0).fill(p.border)).child(cost)
                 }
                 UsageSpacing::Pill => {
-                    btn = btn.child(
-                        row()
-                            .h(18.0)
-                            .px(6.0)
-                            .ml(8.0)
-                            .radius(5.0)
-                            .fill(p.layer2)
-                            .border(0.5, p.border_muted)
-                            .center_y()
-                            .child(odometer_end(cost_key, cost_text, cost_val, pill_font, faint_digit)),
-                    );
+                    let pill = row().h(18.0).px(6.0).ml(8.0).radius(5.0).fill(p.layer2);
+                    btn.child(pill.border(0.5, p.border_muted).center_y().child(cost))
                 }
-            }
+            };
         }
 
         row().key(region_key).center_y().child(btn)

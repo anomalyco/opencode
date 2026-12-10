@@ -1,12 +1,9 @@
 //! The part of ureq's API the app and its crates use, over a page's `fetch` or synchronous
-//! `XMLHttpRequest`: the same request code runs natively and in a browser. A file that makes
-//! requests names it `ureq` on the web (`#[cfg(target_arch = "wasm32")] use ureq_web as ureq;`).
-//! The app makes its requests from `rune_core::task` work, where they're a `fetch` the work waits
-//! on without holding the page.
-//!
-//! Task-work `fetch` requests honor global timeouts via `AbortController`; the synchronous
-//! `XMLHttpRequest` fallback outside task work has no time limit, and the whole body arrives
-//! before the call returns.
+//! `XMLHttpRequest`, so the same request code runs natively and in a browser (a file names it
+//! `ureq` on the web: `#[cfg(target_arch = "wasm32")] use ureq_web as ureq;`). The app requests
+//! from `rune_core::task` work: a `fetch` the work waits on without holding the page, honoring
+//! global timeouts via `AbortController`. The synchronous `XMLHttpRequest` fallback outside task
+//! work has no time limit, and the whole body arrives before the call returns.
 
 #![cfg(target_arch = "wasm32")]
 #![forbid(unsafe_code)]
@@ -62,27 +59,22 @@ pub struct Config {
     timeout: Option<Duration>,
 }
 
+/// ureq's per-method `Agent` shorthands (`agent.get(url)`, ...).
+macro_rules! methods {
+    ($($name:ident($method:literal) -> $body:ident),* $(,)?) => {
+        $(pub fn $name(&self, url: impl AsRef<str>) -> RequestBuilder<$body> {
+            self.request($method, url)
+        })*
+    };
+}
+
 impl Agent {
     pub fn config_builder() -> Config {
         Config { status_errors: true, timeout: None }
     }
-    pub fn get(&self, url: impl AsRef<str>) -> RequestBuilder<WithoutBody> {
-        self.request("GET", url)
-    }
-    pub fn head(&self, url: impl AsRef<str>) -> RequestBuilder<WithoutBody> {
-        self.request("HEAD", url)
-    }
-    pub fn delete(&self, url: impl AsRef<str>) -> RequestBuilder<WithoutBody> {
-        self.request("DELETE", url)
-    }
-    pub fn post(&self, url: impl AsRef<str>) -> RequestBuilder<WithBody> {
-        self.request("POST", url)
-    }
-    pub fn put(&self, url: impl AsRef<str>) -> RequestBuilder<WithBody> {
-        self.request("PUT", url)
-    }
-    pub fn patch(&self, url: impl AsRef<str>) -> RequestBuilder<WithBody> {
-        self.request("PATCH", url)
+    methods! {
+        get("GET") -> WithoutBody, head("HEAD") -> WithoutBody, delete("DELETE") -> WithoutBody,
+        post("POST") -> WithBody, put("PUT") -> WithBody, patch("PATCH") -> WithBody,
     }
     /// Sends a request built with `http`'s builder, as `ureq::Agent::run` does.
     pub fn run<B: AsSendBody>(&self, request: http::Request<B>) -> Result<Response, Error> {
@@ -97,36 +89,29 @@ impl Agent {
     }
 }
 
+/// ureq `Config` setters a page has no say in, accepted and ignored.
+macro_rules! ignored_settings {
+    ($($name:ident($ty:ty)),* $(,)?) => {
+        $(pub fn $name(self, _: $ty) -> Self {
+            self
+        })*
+    };
+}
+
 impl Config {
     pub fn timeout_global(mut self, timeout: Option<Duration>) -> Self {
         self.timeout = timeout;
-        self
-    }
-    pub fn timeout_connect(self, _: Option<Duration>) -> Self {
-        self
-    }
-    pub fn timeout_per_read(self, _: Option<Duration>) -> Self {
         self
     }
     pub fn http_status_as_error(mut self, on: bool) -> Self {
         self.status_errors = on;
         self
     }
-    /// HTTPS enforcement is left to the browser on `wasm32`.
-    pub fn https_only(self, _: bool) -> Self {
-        self
-    }
-    /// A page's requests follow redirects whatever they ask (a cross-origin one fails CORS).
-    pub fn max_redirects(self, _: u32) -> Self {
-        self
-    }
-    /// The browser chooses the page's proxy.
-    pub fn proxy(self, _: Option<Proxy>) -> Self {
-        self
-    }
-    /// The browser keeps its own connections.
-    pub fn max_idle_age(self, _: Duration) -> Self {
-        self
+    // Settings the browser owns: connect/read timeouts, HTTPS enforcement, redirects (a page
+    // follows them whatever it asks; a cross-origin one fails CORS), proxy, and connections.
+    ignored_settings! {
+        timeout_connect(Option<Duration>), timeout_per_read(Option<Duration>), https_only(bool),
+        max_redirects(u32), proxy(Option<Proxy>), max_idle_age(Duration)
     }
     pub fn build(self) -> Self {
         self
@@ -223,46 +208,31 @@ pub trait AsSendBody {
     fn into_bytes(self) -> std::io::Result<Vec<u8>>;
 }
 
+/// `AsSendBody` for in-memory bodies: `$v` is the body, `$bytes` its bytes.
 impl AsSendBody for () {
     fn into_bytes(self) -> std::io::Result<Vec<u8>> {
         Ok(Vec::new())
     }
 }
 
-impl AsSendBody for String {
-    fn into_bytes(self) -> std::io::Result<Vec<u8>> {
-        Ok(self.into_bytes())
-    }
+macro_rules! send_body {
+    ($([$($generics:tt)*] $ty:ty => |$v:ident| $bytes:expr;)*) => {
+        $(impl<$($generics)*> AsSendBody for $ty {
+            fn into_bytes(self) -> std::io::Result<Vec<u8>> {
+                let $v = self;
+                Ok($bytes)
+            }
+        })*
+    };
 }
 
-impl AsSendBody for Vec<u8> {
-    fn into_bytes(self) -> std::io::Result<Vec<u8>> {
-        Ok(self)
-    }
-}
-
-impl AsSendBody for &str {
-    fn into_bytes(self) -> std::io::Result<Vec<u8>> {
-        Ok(self.as_bytes().to_vec())
-    }
-}
-
-impl AsSendBody for &[u8] {
-    fn into_bytes(self) -> std::io::Result<Vec<u8>> {
-        Ok(self.to_vec())
-    }
-}
-
-impl<const N: usize> AsSendBody for &[u8; N] {
-    fn into_bytes(self) -> std::io::Result<Vec<u8>> {
-        Ok(self.to_vec())
-    }
-}
-
-impl AsSendBody for &Vec<u8> {
-    fn into_bytes(self) -> std::io::Result<Vec<u8>> {
-        Ok(self.clone())
-    }
+send_body! {
+    [] String => |body| body.into_bytes();
+    [] Vec<u8> => |body| body;
+    [] &str => |body| body.as_bytes().to_vec();
+    [] &[u8] => |body| body.to_vec();
+    [const N: usize] &[u8; N] => |body| body.to_vec();
+    [] &Vec<u8> => |body| body.clone();
 }
 
 impl AsSendBody for SendBody<'_> {
@@ -341,21 +311,17 @@ impl BodyConfig<'_> {
         self.body.read_to_vec()
     }
     fn check(&self) -> Result<(), Error> {
-        if self.body.0.len() as u64 > self.limit {
-            return Err(Error::BodyExceedsLimit(self.limit));
-        }
-        Ok(())
+        let within = self.body.0.len() as u64 <= self.limit;
+        within.then_some(()).ok_or(Error::BodyExceedsLimit(self.limit))
     }
 }
 
 const CONN_FAILED: &str = "connection failed: the browser couldn't reach the server";
 
 /// Makes an HTTP request, returning the status code, lowercased response headers, and body bytes,
-/// or why the browser couldn't ask (no server there, or its CORS rules refuse this page's origin).
-///
-/// From task work (`rune_core::task`, on its fibers) it's a `fetch` the work waits on while the page
-/// goes on drawing and taking input. Anywhere else it's a synchronous `XMLHttpRequest`, which
-/// holds the page until the answer comes: the app makes its requests from task work.
+/// or why the browser couldn't ask (no server there, or CORS refuses this page's origin). From task
+/// work (`rune_core::task` fibers) it's a `fetch` the work waits on while the page draws and takes
+/// input; anywhere else a synchronous `XMLHttpRequest` holds the page until the answer comes.
 pub fn request_with_headers(method: &str, url: &str, headers: &[(&str, &str)], body: Option<&[u8]>) -> Result<(u16, Vec<(String, String)>, Vec<u8>), String> {
     request_with_timeout(method, url, headers, body, None).map_err(|e| match e {
         Error::Io(msg) => msg,
@@ -386,9 +352,8 @@ fn request_with_timeout(method: &str, url: &str, headers: &[(&str, &str)], body:
 
 /// A GET [`start_get`] began, for the next GET of `url` with `auth` from task work to take up.
 /// `entry` is `{ promise, done }`: the promise resolves to `{ status, headers, body }` once the
-/// whole answer is in, and `done` holds that same answer from then on, so a read that comes after
-/// takes it without waiting at all (the page's first reads, asked before the module loaded, are
-/// usually in before its first frame).
+/// whole answer is in, and `done` then holds it, so a later read takes it without waiting (the
+/// page's first reads, asked before the module loaded, are usually in before its first frame).
 struct Started {
     url: String,
     /// Its `Authorization`, empty for none.
@@ -408,19 +373,14 @@ thread_local! {
     static STARTED: RefCell<Vec<Started>> = const { RefCell::new(Vec::new()) };
 }
 
-/// How long a started GET waits to be taken up before it's dropped, so a later read never gets
-/// an old answer.
+/// How long a started GET waits to be taken up before it's dropped, so no read gets old answers.
 const STARTED_KEEP: Duration = Duration::from_secs(10);
 
-/// Starts a GET of `url` now, with the headers the request that wants it will send: the browser
-/// makes it while the page does other work (loads, draws its first frame, or waits on another
-/// request), and the next GET of `url` from task work takes its answer instead of asking again.
-/// Several started at once are answered at once, where task work asks one after another. Not
-/// again while one for `url` is waiting to be taken up.
-///
-/// The page may have asked before the module loaded (`window.opencodeStarted`, a `Map` of URL to
-/// `{ auth, promise, done }`, as [`Started`]): the first call takes all of those over, from then
-/// on as if started here.
+/// Starts a GET of `url` now with the headers its request will send: the browser makes it while
+/// the page does other work, and the next GET of `url` from task work takes its answer instead of
+/// asking again (several started at once are answered at once). Not again while one for `url`
+/// waits to be taken up. The first call also takes over what the page asked before the module
+/// loaded (`window.opencodeStarted`, a `Map` of URL to `{ auth, promise, done }`, as [`Started`]).
 pub fn start_get(url: &str, headers: &[(&str, &str)]) {
     let Some(window) = web_sys::window() else { return };
     let auth = authorization(headers).to_owned();
@@ -457,8 +417,7 @@ fn authorization<'a>(headers: &[(&str, &'a str)]) -> &'a str {
     headers.iter().find(|(k, _)| k.eq_ignore_ascii_case("authorization")).map_or("", |(_, v)| *v)
 }
 
-/// Drops the GETs [`start_get`] began that nothing took up: what they'd answer is no longer
-/// wanted (the first of them failed, say).
+/// Drops the GETs [`start_get`] began that nothing took up (no longer wanted: one failed, say).
 pub fn forget_started() {
     STARTED.with_borrow_mut(Vec::clear);
 }
@@ -510,16 +469,18 @@ fn build(method: &str, url: &str, headers: &[(&str, &str)], body: Option<&[u8]>,
     web_sys::Request::new_with_str_and_init(url, &init)
 }
 
-/// Clears the timeout timer on settlement or drop before freeing the JS callback closure.
+/// Clears a timeout timer on settlement or drop, before freeing any JS callback closure it holds.
 struct TimeoutGuard {
     window: web_sys::Window,
-    handle: i32,
-    _callback: Closure<dyn FnMut()>,
+    handle: Option<i32>,
+    _callback: Option<Closure<dyn FnMut()>>,
 }
 
 impl Drop for TimeoutGuard {
     fn drop(&mut self) {
-        self.window.clear_timeout_with_handle(self.handle);
+        if let Some(handle) = self.handle {
+            self.window.clear_timeout_with_handle(handle);
+        }
     }
 }
 
@@ -532,7 +493,7 @@ fn arm_timeout(window: &web_sys::Window, abort: &web_sys::AbortController, limit
     let handle = window
         .set_timeout_with_callback_and_timeout_and_arguments_0(callback.as_ref().unchecked_ref(), ms)
         .ok()?;
-    Some(TimeoutGuard { window: window.clone(), handle, _callback: callback })
+    Some(TimeoutGuard { window: window.clone(), handle: Some(handle), _callback: Some(callback) })
 }
 
 /// Races a pre-started GET promise against `timeout`, clearing the timer on settlement.
@@ -551,18 +512,7 @@ fn wait_started(promise: &js_sys::Promise, window: &web_sys::Window, timeout: Op
             .set_timeout_with_callback_and_timeout_and_arguments_1(&resolve, ms, &JsValue::from_str(SENTINEL))
             .ok();
     });
-    struct ClearTimer {
-        window: web_sys::Window,
-        handle: Option<i32>,
-    }
-    impl Drop for ClearTimer {
-        fn drop(&mut self) {
-            if let Some(h) = self.handle {
-                self.window.clear_timeout_with_handle(h);
-            }
-        }
-    }
-    let _clear = ClearTimer { window: window.clone(), handle };
+    let _clear = TimeoutGuard { window: window.clone(), handle, _callback: None };
     let raced = js_sys::Promise::race(&js_sys::Array::of2(promise, &timer));
     match rune_core::task::wait(&raced)? {
         Ok(v) if v.as_string().as_deref() == Some(SENTINEL) => Some(Err(Error::Timeout(Timeout))),
@@ -571,8 +521,7 @@ fn wait_started(promise: &js_sys::Promise, window: &web_sys::Window, timeout: Op
     }
 }
 
-/// The request as a `fetch` the task work waits on, or a started GET's answer already in;
-/// `None` outside task work otherwise.
+/// A `fetch` task work waits on, or a started GET's answer already in; `None` outside task work.
 fn fetch(method: &str, url: &str, headers: &[(&str, &str)], body: Option<&[u8]>, timeout: Option<Duration>) -> Option<Result<(u16, Vec<(String, String)>, Vec<u8>), Error>> {
     let can_wait = rune_core::task::can_wait();
     if let Some(entry) = (method == "GET" && body.is_none()).then(|| take_started(url, headers, can_wait)).flatten() {
@@ -586,8 +535,7 @@ fn fetch(method: &str, url: &str, headers: &[(&str, &str)], body: Option<&[u8]>,
         };
         return Some(waited.map(|done| answer(&done)));
     }
-    // Outside task work nothing can wait for a fetch: it would go out, and the XMLHttpRequest
-    // after it too.
+    // Outside task work nothing can wait: the fetch, and the XMLHttpRequest after it, would go out.
     if !can_wait {
         return None;
     }
@@ -595,9 +543,8 @@ fn fetch(method: &str, url: &str, headers: &[(&str, &str)], body: Option<&[u8]>,
         return Some(Err(Error::Timeout(Timeout)));
     }
     let window = web_sys::window()?;
-    let abort = match web_sys::AbortController::new() {
-        Ok(a) => a,
-        Err(_) => return Some(Err(Error::Io(CONN_FAILED.to_owned()))),
+    let Ok(abort) = web_sys::AbortController::new() else {
+        return Some(Err(Error::Io(CONN_FAILED.to_owned())));
     };
     let promise = match build(method, url, headers, body, Some(&abort.signal())) {
         Ok(request) => window.fetch_with_request(&request),
@@ -618,8 +565,7 @@ fn fetch(method: &str, url: &str, headers: &[(&str, &str)], body: Option<&[u8]>,
 fn send(method: &str, url: &str, headers: &[(&str, &str)], body: Option<&[u8]>) -> Result<web_sys::XmlHttpRequest, JsValue> {
     let xhr = web_sys::XmlHttpRequest::new()?;
     xhr.open_with_async(method, url, false)?;
-    // A synchronous request on a page can't ask for bytes; this charset hands each byte back as
-    // one character.
+    // A synchronous page request can't ask for bytes; this charset hands each byte back as a char.
     xhr.override_mime_type("text/plain; charset=x-user-defined")?;
     for (name, value) in headers {
         xhr.set_request_header(name, value)?;
