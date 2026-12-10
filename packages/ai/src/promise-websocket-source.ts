@@ -26,7 +26,8 @@ export type Settings = Omit<WebSocketPool.Settings, Hook | "connector"> & {
 export interface Pool {
   readonly close: (session: string) => Promise<void>
   readonly closeAll: () => Promise<void>
-  readonly [poolKey]: WebSocketPool.Pool
+  /** The pool behind it, opaque so the Promise API names no Effect types. */
+  readonly [poolKey]: unknown
 }
 
 export const poolKey = Symbol.for("@opencode/ai/WebSocket.pool")
@@ -50,7 +51,8 @@ export const makePool = (settings: Settings = {}): Pool => {
 }
 
 export const source = (value: Pool | Connector): WebSocketPool.Source =>
-  poolKey in value ? value[poolKey] : connector(value)
+  // Only `makePool` sets `poolKey`, to its `WebSocketPool.Pool`.
+  poolKey in value ? (value[poolKey] as WebSocketPool.Pool) : connector(value)
 
 const lift = <I, A>(hook: ((input: I) => A | Promise<A>) | undefined) =>
   hook && ((input: I) => Effect.promise(async () => hook(input)))
