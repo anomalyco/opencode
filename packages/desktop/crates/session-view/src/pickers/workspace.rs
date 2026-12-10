@@ -7,6 +7,7 @@ use std::collections::HashSet;
 use opencode_ui::focus::FocusExt as _;
 use rune::{Align, El, EscapeBand, Key, KeyEvent, Side, Transition, Tx, col, el, icon, row, text};
 use rune_theme_opencode::icons as ic;
+use rustc_hash::FxHashMap;
 
 use super::go_meter::{self, GoUsage};
 use super::{Item, PickerHost, Pickers};
@@ -135,7 +136,7 @@ pub(super) fn dispatch_header_menu<S: PickerHost>(s: &mut S, event: HeaderMenuEv
 /// active account first (`picker-header.tsx:74-76`).
 fn sorted_accounts(accounts: &[WorkspaceAccount]) -> Vec<WorkspaceAccount> {
     let mut out = accounts.to_vec();
-    out.sort_by(|a, b| {
+    out.sort_unstable_by(|a, b| {
         rune::text::compare_names(&a.label, &b.label).then_with(|| a.id.cmp(&b.id))
     });
     out
@@ -429,12 +430,15 @@ fn activate_lit_menu_item<S: PickerHost>(s: &mut S, tx: &mut Tx) -> bool {
 pub(super) fn apply_workspace_grouping(pk: &Pickers, items: Vec<Item>) -> Vec<Item> {
     let Some(group) = console_provider_group(pk) else { return items };
     let mut order: Vec<String> = Vec::new();
-    let mut by_group: std::collections::HashMap<String, Vec<Item>> = std::collections::HashMap::new();
+    let mut by_group: FxHashMap<String, Vec<Item>> = FxHashMap::default();
     for it in items {
-        if !by_group.contains_key(&it.group) {
-            order.push(it.group.clone());
+        if let Some(bucket) = by_group.get_mut(&it.group) {
+            bucket.push(it);
+        } else {
+            let key = it.group.clone();
+            order.push(key.clone());
+            by_group.insert(key, vec![it]);
         }
-        by_group.entry(it.group.clone()).or_default().push(it);
     }
     let mut out = Vec::new();
     let mut inserted_managed = false;
@@ -444,9 +448,14 @@ pub(super) fn apply_workspace_grouping(pk: &Pickers, items: Vec<Item>) -> Vec<It
                 continue;
             }
             inserted_managed = true;
-            let mut managed_groups: Vec<String> = order.iter().filter(|k| group.provider_ids.contains(*k)).cloned().collect();
-            managed_groups.sort_by_key(|k| workspace_provider_rank(k));
-            for (idx, mg) in managed_groups.into_iter().enumerate() {
+            let mut managed_groups: Vec<(usize, String)> = order
+                .iter()
+                .enumerate()
+                .filter(|(_, k)| group.provider_ids.contains(*k))
+                .map(|(i, k)| (i, k.clone()))
+                .collect();
+            managed_groups.sort_unstable_by_key(|(i, k)| (workspace_provider_rank(k), *i));
+            for (idx, (_, mg)) in managed_groups.into_iter().enumerate() {
                 let role = if idx == 0 { WorkspaceRole::Lead } else { WorkspaceRole::Sub };
                 if let Some(mut rows) = by_group.remove(&mg) {
                     for row in &mut rows {

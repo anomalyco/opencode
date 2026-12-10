@@ -13,10 +13,10 @@
 //!
 //! Every frame's elements are walked for it, so a run that times the launch leaves it off.
 
-use std::collections::HashMap;
 use std::sync::Mutex;
 
 use rune::time::Instant;
+use rustc_hash::{FxHashMap, FxHashSet};
 
 use crate::App;
 
@@ -28,7 +28,7 @@ const NAMED: usize = 24;
 #[derive(Default)]
 struct Shifts {
     /// Each window's last frame: every visible element's rect, by its path.
-    prev: HashMap<String, HashMap<String, [f32; 4]>>,
+    prev: FxHashMap<String, FxHashMap<String, [f32; 4]>>,
     frames: u32,
     elements: u32,
     roots: u32,
@@ -56,10 +56,10 @@ pub fn drawn(rt: &rune::Runtime<App>, since_main_ms: u128) {
     let elements = rt.elements();
     // On screen: some of it is left by its ancestors' clips (a row scrolled out of its list isn't).
     let seen = |e: &rune::ElementInfo| e.opacity > 0.0 && !e.exiting && e.visible[2] > 0.0 && e.visible[3] > 0.0;
-    let now: HashMap<String, [f32; 4]> = elements.iter().filter(|e| seen(e)).map(|e| (e.path.clone(), e.rect)).collect();
-    let draws: std::collections::HashSet<&str> =
+    let now: FxHashMap<String, [f32; 4]> = elements.iter().filter(|e| seen(e)).map(|e| (e.path.clone(), e.rect)).collect();
+    let draws: FxHashSet<&str> =
         elements.iter().filter(|e| e.text.is_some() || e.fill.a > 0.0 || !matches!(e.role, "" | "group")).map(|e| e.path.as_str()).collect();
-    let parents: HashMap<&str, &str> = elements.iter().filter_map(|e| Some((e.path.as_str(), elements.get(e.parent?)?.path.as_str()))).collect();
+    let parents: FxHashMap<&str, &str> = elements.iter().filter_map(|e| Some((e.path.as_str(), elements.get(e.parent?)?.path.as_str()))).collect();
     let mut guard = SHIFTS.lock().unwrap_or_else(|e| e.into_inner());
     let all = guard.get_or_insert_with(Shifts::default);
     let window = rt.state.window.id.to_string();
@@ -87,7 +87,7 @@ pub fn drawn(rt: &rune::Runtime<App>, since_main_ms: u128) {
             all.last = Some(Instant::now());
             eprintln!("launch-shift {since_main_ms} ms after main, window {window}: {} elements moved, {} of them on their own, {seen} of those seen", shifted.len(), roots.len());
             let mut lines: Vec<String> = roots.iter().map(|(path, old, new)| format!("{path} {old:?} -> {new:?}{}", if seen_root(path) { "" } else { " (draws nothing)" })).collect();
-            lines.sort();
+            lines.sort_unstable();
             for line in lines.iter().take(8) {
                 eprintln!("  {line}");
             }

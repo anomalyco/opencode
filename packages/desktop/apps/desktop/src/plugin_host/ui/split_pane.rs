@@ -5,7 +5,6 @@
 //! clamped cleanly to `[minSize, maxSize]`.
 
 use std::cell::{Cell, RefCell};
-use std::collections::HashMap;
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::rc::Rc;
 
@@ -15,6 +14,7 @@ use rune_kit::headless::split_drag::{
     SplitDragState, SplitKeyAxis, SplitKeyConfig, SplitKeyOutcome,
 };
 use rune_psychoscript::{Data, NodeArgs};
+use rustc_hash::FxHashMap;
 
 use crate::App;
 use crate::palette::{Pal, pal};
@@ -117,9 +117,9 @@ pub(crate) struct SplitPaneRuntime {
     /// Bumped only when a drag ends after an external mid-drag controlled `size` change so
     /// `dep_version` invalidates the cached surface even when `sizes` had no entry.
     sync_gen: Cell<u64>,
-    sizes: RefCell<HashMap<String, StoredSize>>,
-    extents: RefCell<HashMap<String, f32>>,
-    live: RefCell<HashMap<String, SplitLive>>,
+    sizes: RefCell<FxHashMap<String, StoredSize>>,
+    extents: RefCell<FxHashMap<String, f32>>,
+    live: RefCell<FxHashMap<String, SplitLive>>,
 }
 
 impl SplitPaneRuntime {

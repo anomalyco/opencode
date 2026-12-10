@@ -8,7 +8,6 @@
 //! to, so a run finishing while it stays open is reported too.
 
 use std::cell::RefCell;
-use std::collections::HashMap;
 use std::time::Duration;
 
 use opencode_kernel::Slot;
@@ -17,6 +16,7 @@ use opencode_kit::model::SessionInfo;
 use opencode_kit::servers::ServerKey;
 use opencode_kit::wire_error::{WireError, WireKind};
 use rune::Tx;
+use rustc_hash::FxHashMap;
 
 use crate::{App, Route, Source};
 
@@ -161,7 +161,7 @@ impl Report {
 thread_local! {
     /// Per server and root session, shared by every window (they all run on the UI thread), so a
     /// failed report retries whichever window is looking.
-    static REPORTS: RefCell<HashMap<(ServerKey, String), Report>> = RefCell::new(HashMap::new());
+    static REPORTS: RefCell<FxHashMap<(ServerKey, String), Report>> = RefCell::new(FxHashMap::default());
 }
 
 fn dispatch(s: &mut App, root: &str, event: Event) {

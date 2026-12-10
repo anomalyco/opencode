@@ -17,6 +17,7 @@ use std::collections::HashMap;
 use std::hash::{DefaultHasher, Hash, Hasher};
 
 use opencode_kit::model::{Assistant, Message, Part, Transcript};
+use rustc_hash::FxHashMap;
 use serde_json::Value;
 
 use crate::App;
@@ -454,7 +455,7 @@ pub(super) struct ChildStampCache {
     /// `(keys_epoch, sessions_stamp)` matches.
     family: Vec<FamilyEntry>,
     /// Bounded LRU of incremental per-child semantic summaries keyed by child session ID.
-    per_child: HashMap<String, ChildSummary>,
+    per_child: FxHashMap<String, ChildSummary>,
     /// Bounded LRU whole-call memo keyed by `shown`, valid while
     /// `(transcripts_stamp, sessions_stamp, running_stamp)` matches.
     last: Vec<LastStampMemo>,

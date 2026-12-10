@@ -16,6 +16,8 @@ use std::hash::{Hash, Hasher};
 mod controls;
 
 use rune::{Drag, Phase, Player, PlayerState, Tx};
+#[cfg(not(target_arch = "wasm32"))]
+use rustc_hash::FxHashMap;
 pub use opencode_ui::video_overlay::{Effect, Event, Overlay, step};
 pub use controls::stage;
 
@@ -33,14 +35,22 @@ pub fn is_open_web_video(path: &str) -> bool {
         })
 }
 
+fn lowercase_ext(path: &str) -> String {
+    let ext = opencode_kit::path::basename(path).rsplit('.').next().unwrap_or("");
+    if ext.bytes().any(|b| b.is_ascii_uppercase()) {
+        ext.to_ascii_lowercase()
+    } else {
+        ext.to_owned()
+    }
+}
+
 /// Builds the `/api/fs/read/...` path and lowercase file extension for downloading remote media
 /// via `Authorization` HTTP headers (never `auth_token` query parameters).
 pub fn remote_read_request(directory: &str, path: &str) -> (String, String) {
     use opencode_search::query::{encode_fs_path, percent_encode};
     // A machine's file streams over the server's machine route, wherever the server is.
     if let Some(p) = opencode_kit::machine_path::parse(path) {
-        let ext = opencode_kit::path::basename(p.path).rsplit('.').next().unwrap_or("").to_ascii_lowercase();
-        return (opencode_kit::client::machine_file_route(path), ext);
+        return (opencode_kit::client::machine_file_route(path), lowercase_ext(p.path));
     }
     // Outside-workspace absolute paths are read with their own parent folder as the Location
     // (`packages/app/src/workspaces/files/model.tsx:169-175`, `features/files/src/data.rs:97-102`).
@@ -58,8 +68,7 @@ pub fn remote_read_request(directory: &str, path: &str) -> (String, String) {
         encode_fs_path(&normalized),
         percent_encode(directory)
     );
-    let ext = opencode_kit::path::basename(rel).rsplit('.').next().unwrap_or("").to_ascii_lowercase();
-    (req, ext)
+    (req, lowercase_ext(rel))
 }
 
 /// Workspace movie source shared by the file viewer and chat; never fetch the entire file, never
@@ -159,7 +168,7 @@ fn step_auth_video(
 pub(crate) struct AuthVideoDownloads {
     tx: std::sync::mpsc::Sender<AuthVideoDone>,
     rx: std::sync::mpsc::Receiver<AuthVideoDone>,
-    states: std::collections::HashMap<(String, String), AuthVideoState>,
+    states: FxHashMap<(String, String), AuthVideoState>,
     next: u64,
 }
 
@@ -167,7 +176,7 @@ pub(crate) struct AuthVideoDownloads {
 impl Default for AuthVideoDownloads {
     fn default() -> Self {
         let (tx, rx) = std::sync::mpsc::channel();
-        Self { tx, rx, states: std::collections::HashMap::new(), next: 0 }
+        Self { tx, rx, states: FxHashMap::default(), next: 0 }
     }
 }
 

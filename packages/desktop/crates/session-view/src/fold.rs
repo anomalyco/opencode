@@ -8,6 +8,7 @@
 
 use rune::{Color, El, Tx, col, el, icon, row, text};
 use rune_theme_opencode::icons as ic;
+use rustc_hash::FxHashMap;
 
 use crate::TimelineHost;
 use crate::focus::FocusExt;
@@ -189,7 +190,7 @@ impl FoldMask {
 
 #[derive(Debug, Default)]
 pub(crate) struct FoldMaskStore {
-    entries: std::collections::HashMap<String, FoldMask>,
+    entries: FxHashMap<String, FoldMask>,
     next_seq: u64,
 }
 

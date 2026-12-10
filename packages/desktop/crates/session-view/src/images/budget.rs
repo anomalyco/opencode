@@ -612,7 +612,7 @@ fn metric_excess(metric: Metric, caller_id: u64, caller_used: usize, global_budg
 fn trim_metric_peers(metric: Metric, caller_id: u64, mut excess: usize, garbage: &mut MediaGarbage) -> usize {
     let Some(mut stores) = live_peers() else { return excess };
     stores.retain(|s| s.id != caller_id && metric.eligible(s));
-    stores.sort_by_key(|s| s.sort_key());
+    stores.sort_unstable_by_key(|s| (s.sort_key(), s.id));
     for peer in stores {
         if excess == 0 { break; }
         let cur = metric.measure(&peer);
@@ -646,7 +646,7 @@ pub(super) fn markdown_excess(
 pub(super) fn trim_peer_markdown(caller_md_id: u64, mut px_excess: usize, mut byte_excess: usize, pixel_scope: PeerScope) -> (usize, usize) {
     let Some(mut stores) = live_peers() else { return (px_excess, byte_excess) };
     stores.retain(|s| s.markdown.id() != caller_md_id && (s.is_parked() || (pixel_scope == PeerScope::ParkedThenActive && px_excess > 0)));
-    stores.sort_by_key(|s| s.sort_key());
+    stores.sort_unstable_by_key(|s| (s.sort_key(), s.id));
     for peer in stores {
         if px_excess == 0 && byte_excess == 0 { break; }
         let peer_px = if peer.is_parked() || pixel_scope == PeerScope::ParkedThenActive { px_excess } else { 0 };

@@ -9,11 +9,12 @@
 //! of its own: an agent nobody picked a model for comes back to its own model, the config's, a
 //! recent one or the first, as they are then.
 
-use std::collections::HashMap;
+use std::collections::hash_map::Entry;
 use std::sync::Arc;
 
 use opencode_kit::model::ModelRef;
 use rune::Tracked;
+use rustc_hash::FxHashMap;
 use serde_json::{Map, Value, json};
 
 use super::{Effort, Pickers, normalized_variant, same_model};
@@ -88,12 +89,21 @@ enum ReconcileAction {
 /// starts a new one even when it revisits the same model and effort, so a send can release the
 /// edit it carried and leave a later pick, or the same pick again, alone.
 #[derive(Default)]
-pub struct Selections(HashMap<String, SelectionEntry>);
+pub struct Selections(FxHashMap<String, SelectionEntry>);
 
 impl Selections {
     pub fn insert(&mut self, scope: String, pick: Selection) {
-        let ignored = self.0.get(&scope).and_then(|prev| prev.awaiting.clone().or_else(|| prev.ignored.clone()));
-        self.0.insert(scope, SelectionEntry { pick: Arc::new(pick), awaiting: None, ignored });
+        let pick = Arc::new(pick);
+        match self.0.entry(scope) {
+            Entry::Occupied(mut slot) => {
+                let prev = slot.get_mut();
+                let ignored = prev.awaiting.take().or_else(|| prev.ignored.take());
+                *prev = SelectionEntry { pick, awaiting: None, ignored };
+            }
+            Entry::Vacant(slot) => {
+                slot.insert(SelectionEntry { pick, awaiting: None, ignored: None });
+            }
+        }
     }
 
     pub fn get(&self, scope: &str) -> Option<&Selection> {
