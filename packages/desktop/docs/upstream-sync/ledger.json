@@ -5,9 +5,9 @@
   "upstream_head": "9f3a85d5eea6517f4e634681b7b46988021c58d8",
   "upstream_pre_window_base": "3751be8138ebcf33343eb3f3d011b32fc814103c",
   "rune_desktop_repo": "anomalyco/opencode-rune",
-  "rune_desktop_head": "6a441f4641",
-  "post_1114_commit_count": 1762,
-  "post_1114_in_ledger": 542,
+  "rune_desktop_head": "5c059fe3d1",
+  "post_1114_commit_count": 1763,
+  "post_1114_in_ledger": 543,
   "post_1114_skipped": 1220,
   "post_1114_skipped_breakdown": {
     "test-only": 113,
@@ -18,10 +18,10 @@
     "server-core-ai-codemode-internal": 702
   },
   "pre_1114_carryover_rows": 15,
-  "total_ledger_rows": 563,
+  "total_ledger_rows": 564,
   "status_counts": {
     "have it": 399,
-    "not applicable": 157,
+    "not applicable": 158,
     "differs on purpose": 1,
     "partly": 2,
     "missing": 4
@@ -15412,6 +15412,41 @@
       "status": "not applicable",
       "rune_files": [],
       "status_evidence": "[verified-hunks] Firefox CSS/DOM retained-display-list repaint workaround only: wraps Kobalte.Overlay and [data-dialog-layer] in one position: fixed [data-dialog-portal] container and removes per-layer z-index/fixed positioning in packages/ui/src/context/dialog.tsx:197-235, switches [data-component=\"dialog-overlay\"] and [data-dialog-layer] > [data-component=\"dialog-v2\"] to position: absolute in packages/ui/src/overlays/dialog/dialog.css:3-12, and adds a Playwright CSS/backdrop-dismiss assertion in packages/app/component-tests/dialog-popups.spec.ts:51-62. Rune desktop has no DOM, Kobalte portals, or CSS position: fixed sibling dialog/scrim layers (zero matches for data-dialog-portal, data-dialog-layer, data-dialog-backdrop, dialog-overlay, or dialog-v2 across apps/, crates/, features/, plugins/): desktop overlay stacking layers are declared in apps/desktop/src/shell/overlays.rs:35-74 and rendered natively in apps/desktop/src/shell/view/mod.rs:170-171 via OverlayDispatcher::render_all (crates/opencode-kernel/src/overlay/dispatcher.rs:517-530) and portal::host_layers (crates/opencode-ui/src/portal.rs:29-43); modal dialogs and scrims render as native Rune elements in crates/opencode-ui/src/widgets.rs:123-156 with transitions in crates/opencode-ui/src/dialog.rs:70-77, and narrow sheets render via crates/opencode-ui/src/sheet.rs:20-60. In the wasm32 web target (apps/web/src/lib.rs:1-16, apps/web/src/web.rs:1-22), all app dialogs render inside Rune's canvas; the sole HTML role=\"dialog\" shell card (#stay in apps/web/index.html:40,70-74,314-346) has no backdrop sibling (#status is removed at line 315 before #stay shows, and #notice only shows after #stay is removed). Independently verified against dev 6a441f4641.",
+      "depends_on": "none",
+      "risks": "none",
+      "workstream": "N/A"
+    },
+    {
+      "id": "UP-543",
+      "window": "post-1120",
+      "pr": 69096,
+      "sha": "e160cfd448",
+      "title": "feat(core): add Portkey provider",
+      "merged": "2026-12-10",
+      "packages": [
+        "cli-rs",
+        "client",
+        "core",
+        "protocol",
+        "schema"
+      ],
+      "main_files": [
+        "packages/core/src/plugin/provider/portkey.ts",
+        "packages/core/src/plugin/provider/configured.ts",
+        "packages/core/src/plugin/provider.ts",
+        "packages/schema/src/config/flag.ts",
+        "packages/protocol/openapi.json",
+        "packages/client/src/promise/generated/types.ts",
+        "packages/cli-rs/crates/api-types/src/types.rs",
+        "packages/cli-rs/crates/local/src/generated/flags.rs",
+        "packages/cli-rs/crates/plugin/src/script/opencode-plugin.d.ts",
+        "services/site/src/docs/content/providers.mdx"
+      ],
+      "summary": "Adds the server-side Portkey provider plugin with API key, environment variable, optional self-hosted gateway URL form field, and identity auth plus Model Catalog discovery enriched from models.dev behind the experimental portkey server flag, regenerating OpenAPI / TypeScript / cli-rs flag types and provider docs.",
+      "size": "M",
+      "status": "not applicable",
+      "rune_files": [],
+      "status_evidence": "Server-side Portkey provider plugin (packages/core/src/plugin/provider/{portkey.ts,configured.ts}, packages/core/src/plugin/provider.ts, and packages/core/test/plugin/provider-portkey.test.ts), experimental portkey server flag (packages/schema/src/config/flag.ts; not a UI flag), provider docs (services/site/src/docs/content/providers.mdx), and 1-line generated ConfigEntry.experimental.portkey flag types in packages/client/src/promise/generated/types.ts, packages/protocol/openapi.json, and packages/cli-rs/crates/{api-types/src/types.rs,local/src/generated/flags.rs,plugin/src/script/opencode-plugin.d.ts} only; zero watched desktop or UI packages touched. Rune desktop stores GET /api/experimental/flag responses dynamically in a BTreeMap<String, bool> (apps/desktop/src/session/meta/flags.rs) with zero references to portkey across apps/, crates/, or features/, and renders /api/integration auth methods (key, env, optional Form fields, OAuth, command) and /api/provider models dynamically from the server (crates/opencode-kit/src/integration.rs, features/connect/src/{catalog.rs,steps/auth.rs,steps/form.rs}) with no client-side portkey gate.",
       "depends_on": "none",
       "risks": "none",
       "workstream": "N/A"
