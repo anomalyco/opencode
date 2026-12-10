@@ -4,6 +4,7 @@
 
 - **Forward compatibility.** Providers ship new models, options, and values constantly. Accept unknown pass-through values (`Known | (string & {})` for string options); use closed literals only when OpenCode branches on the value.
 - **Tolerate unknowns.** Unknown provider events, statuses, and enum values must not fail a request; ignore them or pass them through. Fail only on errors in the provider's documented shape, malformed known types, or a missing terminal event.
+  - **Exception:** some response literals are strict on purpose: `MessagePhase` (`"commentary" | "final_answer"`) in `src/protocols/open-responses.ts` and `src/protocols/utils/responses-compaction.ts`, and Gemini's response content `role` (`"user" | "model"`) in `src/protocols/gemini.ts`. Do not loosen a decoder marked `Intentionally strict` without asking the owner.
 - **One canonical model.** The Schema classes in `src/schema/` are the data model. Do not add a parallel shape or a second construction path.
 - **Independent of Session.** Auth, permissions, plugins, and orchestration belong in Core. `ai.stream`/`ai.generate` run exactly one model call.
 - **Reuse protocols.** Providers reuse a protocol module's `api` (with `api.with(...)` for what one host changes) instead of cloning it.

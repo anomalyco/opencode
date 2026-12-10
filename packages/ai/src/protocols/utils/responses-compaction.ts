@@ -58,6 +58,7 @@ const MessageFields = {
   type: Schema.Literal("message"),
   id: Schema.optional(Schema.String),
   status: Schema.optional(Schema.String),
+  // Intentionally strict: do not loosen without asking the owner.
   phase: Schema.optional(OpenResponses.MessagePhase),
 }
 const Response = Schema.Struct({

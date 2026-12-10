@@ -111,6 +111,7 @@ type GeminiContent = {
 }
 
 const GeminiResponseContent = Schema.Struct({
+  // Intentionally strict: do not loosen without asking the owner.
   role: optionalNull(Schema.Literals(["user", "model"])),
   parts: optionalNull(Schema.Array(Schema.Unknown)),
 })
