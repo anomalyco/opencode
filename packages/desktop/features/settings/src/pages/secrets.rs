@@ -8,7 +8,7 @@ use opencode_kit::model::{EnvSecretScope, EnvSecretSummary};
 use opencode_kit::servers::ServerKey;
 use opencode_ui::palette::{Pal, kit};
 use opencode_ui::popup::PopupHost;
-use opencode_ui::secret_bar::{self, BarState, ProjectOption};
+use opencode_ui::secret_bar::{self, BarState, ProjectOption, ValidatedSecret};
 use opencode_ui::widgets;
 use rune::{El, TextStyle, Tx, col, icon, row, text};
 use rune_kit::ButtonVariant;
@@ -104,12 +104,24 @@ fn format_date(ms: u64) -> String {
     format!("{year:04}-{m:02}-{d:02}")
 }
 
+/// Runs `request` against Settings' selected server.
+fn spawn(host: &mut dyn SettingsHost, request: impl FnOnce(ServerKey) -> SettingsRequest) {
+    let server = host.settings_pages().server.key.clone();
+    host.spawn_job(SettingsJob::ForServer { server: server.clone(), request: request(server) });
+}
+
+/// Repaints at once, and tells whether a reply for `server` came after the page moved on.
+fn stale(host: &dyn SettingsHost, server: &ServerKey, tx: &mut Tx) -> bool {
+    tx.instant();
+    host.settings_pages().secrets.server != *server
+}
+
 /// Fetches the selected server's secret metadata list (`GET /api/experimental/secret`).
 pub fn load(host: &mut dyn SettingsHost) {
     let server = host.settings_pages().server.key.clone();
     let st = &mut host.settings_pages_mut().secrets;
     if st.server != server {
-        st.server = server.clone();
+        st.server = server;
         st.items.clear();
         st.removing = None;
         st.close_editor();
@@ -117,10 +129,7 @@ pub fn load(host: &mut dyn SettingsHost) {
     } else if st.items.is_empty() {
         st.loading = true;
     }
-    host.spawn_job(SettingsJob::ForServer {
-        server: server.clone(),
-        request: SettingsRequest::LoadSecrets { server },
-    });
+    spawn(host, |server| SettingsRequest::LoadSecrets { server });
 }
 
 /// Refreshes the list when the server emits `env_secret.updated` while Secrets is open.
@@ -150,8 +159,7 @@ pub(crate) fn apply_loaded(
     result: Result<Vec<EnvSecretSummary>, String>,
     tx: &mut Tx,
 ) {
-    tx.instant();
-    if host.settings_pages().secrets.server != server {
+    if stale(host, &server, tx) {
         return;
     }
     let st = &mut host.settings_pages_mut().secrets;
@@ -170,8 +178,7 @@ pub(crate) fn apply_saved(
     result: Result<(), String>,
     tx: &mut Tx,
 ) {
-    tx.instant();
-    if host.settings_pages().secrets.server != server {
+    if stale(host, &server, tx) {
         return;
     }
     match result {
@@ -202,8 +209,7 @@ pub(crate) fn apply_removed(
     result: Result<(), String>,
     tx: &mut Tx,
 ) {
-    tx.instant();
-    if host.settings_pages().secrets.server != server {
+    if stale(host, &server, tx) {
         return;
     }
     let st = &mut host.settings_pages_mut().secrets;
@@ -239,31 +245,10 @@ fn open_rotate(host: &mut dyn SettingsHost, item: EnvSecretSummary, tx: &mut Tx)
 fn submit_editor(host: &mut dyn SettingsHost, tx: &mut Tx) {
     tx.instant();
     let options = project_options(host);
-    let validated = {
-        let Some(ed) = &mut host.settings_pages_mut().secrets.editor else { return };
-        if ed.busy {
-            return;
-        }
-        match ed.validate(&options) {
-            Ok(v) => {
-                ed.busy = true;
-                v
-            }
-            Err(_) => return,
-        }
-    };
-    let server = host.settings_pages().server.key.clone();
-    host.spawn_job(SettingsJob::ForServer {
-        server: server.clone(),
-        request: SettingsRequest::SaveSecret {
-            server,
-            rotate: validated.rotate,
-            name: validated.name,
-            value: validated.value,
-            scope: validated.scope,
-            project_id: validated.project_id,
-        },
-    });
+    let Some(ed) = host.settings_pages_mut().secrets.editor.as_mut().filter(|ed| !ed.busy) else { return };
+    let Ok(ValidatedSecret { name, value, scope, project_id, rotate }) = ed.validate(&options) else { return };
+    ed.busy = true;
+    spawn(host, |server| SettingsRequest::SaveSecret { server, rotate, name, value, scope, project_id });
 }
 
 fn cancel_editor(host: &mut dyn SettingsHost, tx: &mut Tx) {
@@ -274,28 +259,12 @@ fn cancel_editor(host: &mut dyn SettingsHost, tx: &mut Tx) {
 fn remove_secret(host: &mut dyn SettingsHost, item: EnvSecretSummary, tx: &mut Tx) {
     tx.instant();
     let key = row_key(&item);
-    let server = host.settings_pages().server.key.clone();
     host.settings_pages_mut().secrets.removing = Some(key.clone());
-    host.spawn_job(SettingsJob::ForServer {
-        server: server.clone(),
-        request: SettingsRequest::RemoveSecret {
-            server,
-            key,
-            name: item.name,
-            scope: item.scope,
-            project_id: item.project_id,
-        },
-    });
+    let EnvSecretSummary { name, scope, project_id, .. } = item;
+    spawn(host, |server| SettingsRequest::RemoveSecret { server, key, name, scope, project_id });
 }
 
-
-fn render_rows<H: SettingsHost + 'static>(
-    s: &H,
-    p: &Pal,
-    key: &str,
-    items: &[&EnvSecretSummary],
-    options: &[ProjectOption],
-) -> El {
+fn render_rows<H: SettingsHost + 'static>(s: &H, p: &Pal, key: &str, items: &[&EnvSecretSummary], options: &[ProjectOption]) -> El {
     let removing = s.settings_pages().secrets.removing.as_deref();
     let rows: Vec<El> = items
         .iter()
@@ -305,56 +274,24 @@ fn render_rows<H: SettingsHost + 'static>(
                 EnvSecretScope::Global => t!("settings.secrets.scope.global").to_owned(),
                 EnvSecretScope::Project => project_label(options, item.project_id.as_deref()),
             };
-            let title = row()
-                .w_full()
-                .center_y()
-                .gap(8.0)
-                .child(text(item.name.clone()).font(SECRET_NAME).color(p.text).truncate())
-                .child(widgets::badge(p, badge_label));
+            let title = row().w_full().center_y().gap(8.0).child(text(item.name.clone()).font(SECRET_NAME).color(p.text).truncate()).child(widgets::badge(p, badge_label));
             let desc = row()
                 .center_y()
                 .gap(6.0)
                 .child(text("••••••••").font(SECRET_MASK).color(p.muted))
                 .child(text("·").font(SECRET_META).color(p.muted))
-                .child(
-                    text(t!("settings.secrets.updatedAt", date = format_date(item.time_updated)))
-                        .font(SECRET_META)
-                        .color(p.muted),
-                );
+                .child(text(t!("settings.secrets.updatedAt", date = format_date(item.time_updated))).font(SECRET_META).color(p.muted));
             let copy = col().grow(1.0).shrink().min_w(0.0).gap(4.0).child(title).child(desc);
-            let item_rotate = (*item).clone();
-            let item_delete = (*item).clone();
+            let (item_rotate, item_delete) = ((*item).clone(), (*item).clone());
             let deleting = removing == Some(rk.as_str());
-            let controls = row()
-                .center_y()
-                .gap(6.0)
-                .child(ghost_button::<H>(
-                    p,
-                    &format!("secret-rotate-{rk}"),
-                    t!("settings.secrets.action.rotate"),
-                    None,
-                    true,
-                    true,
-                    move |host, tx| open_rotate(host, item_rotate.clone(), tx),
-                ))
-                .child(ghost_button::<H>(
-                    p,
-                    &format!("secret-delete-{rk}"),
-                    t!("common.delete"),
-                    None,
-                    true,
-                    !deleting,
-                    move |host, tx| remove_secret(host, item_delete.clone(), tx),
-                ));
-            row()
-                .key(format!("setting-secret-{rk}"))
-                .w_full()
-                .py(16.0)
-                .gap(16.0)
-                .center_y()
-                .justify_between()
-                .child(copy)
-                .child(controls)
+            let rotate = ghost_button::<H>(p, &format!("secret-rotate-{rk}"), t!("settings.secrets.action.rotate"), None, true, true, move |host, tx| {
+                open_rotate(host, item_rotate.clone(), tx)
+            });
+            let delete = ghost_button::<H>(p, &format!("secret-delete-{rk}"), t!("common.delete"), None, true, !deleting, move |host, tx| {
+                remove_secret(host, item_delete.clone(), tx)
+            });
+            let controls = row().center_y().gap(6.0).child(rotate).child(delete);
+            row().key(format!("setting-secret-{rk}")).w_full().py(16.0).gap(16.0).center_y().justify_between().child(copy).child(controls)
         })
         .collect();
     crate::list(p, key, rows)
@@ -376,12 +313,7 @@ pub fn view<H: SettingsHost + PopupHost + 'static>(s: &H, p: &Pal) -> El {
         .gap(8.0)
         .children(super::servers::switcher(s, p))
         .child(add_btn("settings-secrets-add"));
-    let header = header_with(
-        p,
-        t!("settings.secrets.title"),
-        t!("settings.secrets.description"),
-        Some(actions),
-    );
+    let header = header_with(p, t!("settings.secrets.title"), t!("settings.secrets.description"), Some(actions));
 
     let mut body = col().key("settings-secrets").w_full().gap(24.0);
     if let Some(editor) = &st.editor {
@@ -411,16 +343,9 @@ pub fn view<H: SettingsHost + PopupHost + 'static>(s: &H, p: &Pal) -> El {
             .justify_between()
             .radius(8.0)
             .box_shadow(Pal::ring_in(p.border_muted))
-            .child(
-                row()
-                    .grow(1.0)
-                    .shrink()
-                    .min_w(0.0)
-                    .center_y()
-                    .gap(10.0)
-                    .child(icon(&ic::LOCK, 14.0).color(p.icon_muted))
-                    .child(text(t!("settings.secrets.empty.description")).font(EMPTY_TEXT).color(p.muted).wrap()),
-            )
+            .child(row().grow(1.0).shrink().min_w(0.0).center_y().gap(10.0).child(icon(&ic::LOCK, 14.0).color(p.icon_muted)).child(
+                text(t!("settings.secrets.empty.description")).font(EMPTY_TEXT).color(p.muted).wrap(),
+            ))
             .child(add_btn("settings-secrets-empty-add"));
         body = body.child(empty);
     } else if !st.loading && !st.items.is_empty() {
@@ -429,14 +354,8 @@ pub fn view<H: SettingsHost + PopupHost + 'static>(s: &H, p: &Pal) -> El {
             ("settings-secrets-project", "settings-secrets-project-list", t!("settings.secrets.section.project"), &project),
         ] {
             if !items.is_empty() {
-                body = body.child(
-                    col()
-                        .key(key)
-                        .w_full()
-                        .gap(8.0)
-                        .child(text(title).font(SECTION_HEAD).color(p.muted))
-                        .child(render_rows(s, p, list_key, items, &options)),
-                );
+                let section = col().key(key).w_full().gap(8.0).child(text(title).font(SECTION_HEAD).color(p.muted));
+                body = body.child(section.child(render_rows(s, p, list_key, items, &options)));
             }
         }
     }
