@@ -13,7 +13,7 @@
 //! deferred, so tab close (after transcript eviction), cross-server tab switches, window
 //! hide/close, and app quit (even mid-stream) flush them immediately without reading live state.
 
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
@@ -40,6 +40,8 @@ const MAX_DEFERRED_SESSIONS: usize = 8;
 const MAX_DEFERRED_BYTES: usize = 4 << 20;
 /// The copies, most recently written first (`[server, session]` pairs).
 const INDEX: (&str, &str) = ("rune.copies", "index");
+/// Replaceable keyed wake for deferred copy cooldowns and preview route settle (`"rst_copy"`).
+const COPIES_WAKE_KEY: rune::WakeKey = rune::WakeKey::new(0x7273_745f_636f_7079);
 
 type PayloadSig = (usize, u64);
 type ArrivedCopy = (String, String, Vec<Message>, Option<PayloadSig>);
@@ -69,10 +71,13 @@ pub struct Copies {
     /// Pre-encoded `v7` payloads held back from SQLite by [`COPY_COOLDOWN_SECS`], keyed by session
     /// ID. Flushing requires no live transcript lookup.
     deferred: HashMap<String, DeferredCopy>,
-    /// Previously shown `(server, session_id)` route, used to flush a session's buffered copy
-    /// immediately on tab switch away, tab close, cross-server switch, or route to Home/Draft.
-    last_shown: Option<(ServerKey, String)>,
-    /// Last cooldown wake timestamp armed via `tx.wake_at`, avoiding duplicate wakes per poll.
+    /// Previously shown `(server, session_id)` route (`RefCell` so route tracking avoids
+    /// bumping the `RESTORE` slot), used to flush buffered copies on tab/server switches.
+    last_shown: RefCell<Option<(ServerKey, String)>>,
+    /// Transiently visited sessions whose live transcript settled while rapid tab switching was
+    /// debouncing, drained for copy encoding once the route settles or on urgent close/quit.
+    dirty_departed: RefCell<Vec<(ServerKey, String)>>,
+    /// Last cooldown/preview wake timestamp armed via `tx.wake_at_key`.
     armed_wake: Cell<Option<f64>>,
     /// Newest `(server, stamp)` queued for background encoding per session (prevents duplicate
     /// spawns, drops stale worker output superseded by a newer stamp or sync write, and lets
@@ -97,12 +102,35 @@ impl Copies {
         !self.pending.is_empty()
     }
 
+    pub(crate) fn has_deferred(&self) -> bool {
+        !self.deferred.is_empty()
+    }
+
     pub(crate) fn pending_iter(&self) -> impl Iterator<Item = (&str, &ServerKey)> {
         self.pending.iter().map(|(id, (srv, _))| (id.as_str(), srv))
     }
 
     pub(crate) fn deferred_stamp(&self, server: &ServerKey, id: &str) -> Option<u64> {
         self.deferred.get(id).filter(|d| d.server == *server).map(|d| d.stamp)
+    }
+
+    pub(crate) fn note_dirty_departed(&self, server: ServerKey, id: String) {
+        let mut list = self.dirty_departed.borrow_mut();
+        if list.iter().any(|(s, i)| *s == server && *i == id) {
+            return;
+        }
+        if list.len() >= MAX_DEFERRED_SESSIONS {
+            list.remove(0);
+        }
+        list.push((server, id));
+    }
+
+    pub(crate) fn take_dirty_departed(&self) -> Vec<(ServerKey, String)> {
+        let mut list = self.dirty_departed.borrow_mut();
+        if list.is_empty() {
+            return Vec::new();
+        }
+        std::mem::take(&mut *list)
     }
 }
 
@@ -164,9 +192,13 @@ pub fn ask_copy(host: &mut dyn RestoreHost, server: &ServerKey, id: &str) {
 /// Arms at most one future wake for the earliest buffered cooldown deadline (`until > now`).
 /// Keeps idle wakeup count at zero once all deferred copies have flushed.
 fn arm_cooldown_wake(host: &dyn RestoreHost, tx: &mut Tx) {
-    let copies = &host.restore().copies;
-    if copies.deferred.is_empty() {
-        copies.armed_wake.set(None);
+    let r = host.restore();
+    let copies = &r.copies;
+    let preview_due = r.preview_debounce.get().due();
+    if !copies.has_deferred() && preview_due.is_none() {
+        if copies.armed_wake.replace(None).is_some() {
+            tx.cancel_wake(COPIES_WAKE_KEY);
+        }
         return;
     }
     let now = host.clock();
@@ -174,20 +206,23 @@ fn arm_cooldown_wake(host: &dyn RestoreHost, tx: &mut Tx) {
         .deferred
         .values()
         .map(|d| d.until)
+        .chain(preview_due)
         .filter(|&until| until.is_finite() && until > now + 1e-9)
         .reduce(f64::min);
     let Some(at) = next else {
-        copies.armed_wake.set(None);
+        if copies.armed_wake.replace(None).is_some() {
+            tx.cancel_wake(COPIES_WAKE_KEY);
+        }
         return;
     };
     if let Some(prev) = copies.armed_wake.get()
-        && prev > now + 1e-9
-        && prev <= at + 1e-9
+        && prev > now + COOLDOWN_EPS
+        && (prev - at).abs() <= 1e-9
     {
         return;
     }
     copies.armed_wake.set(Some(at));
-    tx.wake_at(at);
+    tx.wake_at_key(COPIES_WAKE_KEY, at);
 }
 
 /// The shown session without its transcript asks for its copy; copies that arrived go into
@@ -235,15 +270,16 @@ pub fn poll_copies(host: &mut dyn RestoreHost, tx: &mut Tx) -> bool {
 
 /// Updates the last-shown `(server, session)` route and returns the previous one when the window
 /// just switched away from a session (tab switch, tab close, cross-server switch, or Home/Draft).
-/// Avoids touching `restore_mut` when the route has not changed.
+/// Uses `RefCell` so route tracking never bumps the `RESTORE` tracked slot.
 pub(crate) fn track_shown(
-    host: &mut dyn RestoreHost,
+    host: &dyn RestoreHost,
     current: Option<&(ServerKey, String)>,
 ) -> Option<(ServerKey, String)> {
-    if host.restore().copies.last_shown.as_ref() == current {
+    let mut slot = host.restore().copies.last_shown.borrow_mut();
+    if slot.as_ref() == current {
         return None;
     }
-    std::mem::replace(&mut host.restore_mut().copies.last_shown, current.cloned())
+    std::mem::replace(&mut *slot, current.cloned())
 }
 
 /// Whether session `id` on `server` needs encoding for `stamp`.
@@ -381,6 +417,7 @@ pub(crate) fn store_or_defer(
         .restore()
         .copies
         .last_shown
+        .borrow()
         .as_ref()
         .is_some_and(|(s, i)| s == server && i == id);
     let cooldown_deadline = if !force && is_shown && clock.is_finite() {

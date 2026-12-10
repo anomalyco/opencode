@@ -105,7 +105,7 @@ Packing, sharing & collection rules:
   - Idle-prune only text-only offscreen attachments with `GrantOnDispose::PreserveServerHeld` (never clearing another desktop's `Held` grant) and preserve `CdpEventBarrier` ordering.
   - Pair every `net_trust::agent_config*()` with `net_trust::build_agent()` / `connector_for()` so default native TLS clients share one `Arc<rustls::ClientConfig>` (enforced by `scripts/guardrails/net-trust.mjs`; explicit exceptions are browser requests using browser trust and the updater's compiled-in roots retry fallback in `features/updater/src/engine.rs`).
 - **`terminal-surface` (`features/terminal-surface`):**
-  - Keep the active workspace plus 4 MRU background workspaces (`MAX_MOUNTED_BG_WORKSPACES`) mounted, idle-detach older hidden server-backed PTYs after `300 s` (`IDLE_DETACH_SECS`), and keep `persist::CACHE` hash-only (`BatchRow::Keep`).
+  - Keep the active workspace plus 4 MRU background workspaces (`MAX_MOUNTED_BG_WORKSPACES`) mounted, idle-detach older hidden server-backed PTYs after `90 s` (`IDLE_DETACH_SECS`), and keep `persist::CACHE` hash-only (`BatchRow::Keep`).
 - **`ReviewPane` (`features/review`):**
   - On maintenance/rest (and closed-panel `!review_visible` 30 s active sweeps with `MAINTENANCE_SESSIONS_CLOSED_CAP = 0`), drop inactive heavy diffs off the UI thread (`bg-drop`) while pinning active `full_texts`, 1 `CachedReview` snapshot, and pending fetches, sharing `Arc<[ReviewFileMeta]>` / `Arc<[String]>` (`SharedSlice`), and preserving open-tab navigation state (`active_path`, tree expansion, narrow open files).
 - **Office (`crates/office-preview` / `features/office`):**

@@ -10,8 +10,12 @@ const ui = require("@opencode/ui");
 const SERVICE_PATHS = Object.freeze({ mcp: "/api/mcp", plugins: "/api/plugin", skills: "/api/skill" });
 let _lists = null;
 let _mcp = null;
+let _machine = null;
 function getMcp() {
     return _mcp || (_mcp = require("./mcp.js"));
+}
+function getMachine() {
+    return _machine || (_machine = require("./machine.js"));
 }
 
 // What the app's session header keeps at its end for its popovers to hang from (Desktop's
@@ -66,8 +70,86 @@ module.exports = plugin.defineWindow((ctx) => {
     const changed = ctx.CreateSignal();
     const editor = ctx.CreateEditor();
     const state = { opens: 0, parsed: {}, dirOrder: [], actions: {} };
+    let routeState = null;
+    let routeTimer = null;
+    let disposed = false;
+
     function redraw() {
-        changed.Fire();
+        if (!disposed) {
+            changed.Fire();
+        }
+    }
+
+    function cancelRouteTimer() {
+        if (routeTimer != null) {
+            task.cancel(routeTimer);
+            routeTimer = null;
+        }
+    }
+
+    ctx.Disposing.Connect(() => {
+        disposed = true;
+        cancelRouteTimer();
+    });
+
+    function isSurfaceOpen() {
+        return (
+            Popover.IsOpen("main") ||
+            Popover.IsOpen("list") ||
+            Layout.PanelState("main") === "visible" ||
+            Layout.Narrow()
+        );
+    }
+
+    function isRouteSettled() {
+        return routeState === null || routeState.pace.kind !== "debouncing";
+    }
+
+    function clearRouteIfActive() {
+        if (
+            routeState !== null &&
+            (routeState.pace.kind !== "idle" ||
+                routeState.server !== null ||
+                routeState.target !== null ||
+                routeState.shown !== null)
+        ) {
+            dispatchRoute({ type: "route.clear" });
+        }
+    }
+
+    function dispatchRoute(event) {
+        if (disposed) {
+            return;
+        }
+        const m = getMachine();
+        if (routeState === null) {
+            routeState = m.routeInitial();
+        }
+        const [nextState, effects] = m.route(routeState, event);
+        routeState = nextState;
+        for (const effect of effects) {
+            if (effect.type === "schedule-route") {
+                cancelRouteTimer();
+                const token = effect.token;
+                routeTimer = task.delay(effect.delay, () => {
+                    routeTimer = null;
+                    if (!isSurfaceOpen()) {
+                        clearRouteIfActive();
+                        return;
+                    }
+                    dispatchRoute({ type: "route.due", token });
+                });
+            } else if (effect.type === "cancel-route") {
+                cancelRouteTimer();
+            } else if (effect.type === "redraw") {
+                redraw();
+            }
+        }
+    }
+
+    function resolveDirectory(directory) {
+        dispatchRoute({ type: "route.seen", server: Servers.Current() || "", directory });
+        return routeState != null && routeState.shown != null ? routeState.shown : directory;
     }
     let env = null;
     const mcpEnv = {
@@ -83,6 +165,7 @@ module.exports = plugin.defineWindow((ctx) => {
         servers: (json) => getLists().servers(json),
         // Every location's `/api/mcp`, keeping what the lists show until it reads again.
         invalidate: () => getLists().invalidate(env, "mcp", null),
+        isRouteSettled,
         redraw,
     };
     env = {
@@ -97,6 +180,7 @@ module.exports = plugin.defineWindow((ctx) => {
         Toast,
         state,
         mcp: mcpEnv,
+        isRouteSettled,
         redraw,
     };
 
@@ -160,6 +244,7 @@ module.exports = plugin.defineWindow((ctx) => {
     // Each open reads the lists afresh, and a copied path's mark goes with the popover.
     function toggle() {
         if (!Popover.IsOpen("main")) {
+            clearRouteIfActive();
             state.opens += 1;
             for (const [key, action] of Object.entries(state.actions)) {
                 if (action.status === "copied") {
@@ -167,6 +252,8 @@ module.exports = plugin.defineWindow((ctx) => {
                 }
             }
             redraw();
+        } else {
+            clearRouteIfActive();
         }
         Popover.Toggle({
             id: "main",
@@ -221,12 +308,14 @@ module.exports = plugin.defineWindow((ctx) => {
         render: (_view, _props) => {
             const session = Sessions.Routed();
             if (session == null) {
+                clearRouteIfActive();
                 return null;
             }
+            const directory = resolveDirectory(session.directory);
             const lists = getLists();
             const rows = [];
             for (const service of lists.all()) {
-                const [load] = lists.read(env, service, session.directory);
+                const [load] = lists.read(env, service, directory);
                 const [failed, count] = lists.summary(load);
                 rows.push(
                     ui.flyoutRow({
@@ -267,10 +356,14 @@ module.exports = plugin.defineWindow((ctx) => {
             const session = Sessions.Routed();
             const data = props.data;
             if (session == null || data == null) {
+                if (session == null) {
+                    clearRouteIfActive();
+                }
                 return null;
             }
+            const directory = resolveDirectory(session.directory);
             const service = data.service;
-            return ui.col(FLYOUT, [getLists().pane(env, view, service, session.directory)]);
+            return ui.col(FLYOUT, [getLists().pane(env, view, service, directory)]);
         },
     });
 
@@ -331,14 +424,16 @@ module.exports = plugin.defineWindow((ctx) => {
         render: (view, props) => {
             const session = Sessions.Get(props.sessionId);
             if (session == null || !ofProject(session)) {
+                clearRouteIfActive();
                 return null;
             }
             const lists = getLists();
             const dark = Theme.IsDark();
             const nested = props.drawer;
             if (nested && typeof nested.service === "string") {
+                const directory = resolveDirectory(session.directory);
                 // `max-width: 639px`: an MCP row stands 44 tall (the window is 2 wider than the pane).
-                return lists.drawer(env, view, nested.service, session.directory, props.width + 2 < 640, dark);
+                return lists.drawer(env, view, nested.service, directory, props.width + 2 < 640, dark);
             }
             const rows = [];
             for (const service of lists.all()) {
@@ -359,6 +454,7 @@ module.exports = plugin.defineWindow((ctx) => {
                             hover: "surface-hover",
                             hoverTransition: "instant",
                             onPress: () => {
+                                clearRouteIfActive();
                                 state.opens += 1;
                                 redraw();
                                 Layout.OpenDrawerView(I18n.T(service), { service });

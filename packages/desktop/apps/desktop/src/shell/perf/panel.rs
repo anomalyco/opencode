@@ -350,31 +350,38 @@ fn render_edge_inner(
     let vw = if vw.is_finite() && vw > 0.0 { vw } else { 1280.0 };
     let vh = if vh.is_finite() && vh > 0.0 { vh } else { 760.0 };
 
+    let effective = layout.effective_for_viewport(vw, vh);
+    let compact = effective.is_compact();
     let snap = slot.state.snapshot();
     let (win_rev, proc_rev, heap_live) = snap.as_ref().map_or((0, 0, None), |s| {
         (s.window.revision, s.process.revision, s.process.latest().and_then(|m| m.heap_live_bytes))
     });
     let pub_rev = slot.state.pub_rev();
-    let cached_res = (slot.mode != PanelMode::Seeded)
-        .then(|| {
-            slot.cached_residency.borrow_mut().refresh(
-                pub_rev,
-                app,
-                slot.frozen_residency,
-                slot.state.is_frozen(),
-            )
-        })
-        .flatten();
-    let gauges = residency::memory_gauges(slot.current_allocator(), heap_live, cached_res);
+    // Compact tape layouts (`BottomTape` / `RightTape` / forced compact) never render
+    // `attribution.gauges`, `attribution.spans`, or `stage_mode`; skip residency refresh and
+    // exclude them from `region_with` inputs so unrelated gauge/stage churn never busts tape chrome.
+    let gauges = (!compact).then(|| {
+        let cached_res = (slot.mode != PanelMode::Seeded)
+            .then(|| {
+                slot.cached_residency.borrow_mut().refresh(
+                    pub_rev,
+                    app,
+                    slot.frozen_residency,
+                    slot.state.is_frozen(),
+                )
+            })
+            .flatten();
+        residency::memory_gauges(slot.current_allocator(), heap_live, cached_res)
+    });
+    let gauges_slice = gauges.as_ref().map_or(&[][..], residency::MemoryGauges::as_slice);
+    let gauges_dig = gauges.as_ref().map_or(0, residency::MemoryGauges::digest);
     // Show cached host sub-spans strictly in expanded `RightFull`:
     // - `BottomTape` / `RightTape` (incl. auto-collapsed) never display host spans.
     // - Upstream `layout_full.rs:132` hides `BottomFull`'s 3-column `Cache` footer whenever
     //   `!ctx.attribution.spans.is_empty()`, so `BottomFull` passes `&[]` to keep `Cache` visible.
     // - `RightFull` (`layout_full.rs:304`) keeps its `Cache` footer alongside up to 4 spans.
     // - `CopySummary` still exports full live `recent_host_spans()` regardless of active layout.
-    let show_live_spans = slot.mode != PanelMode::Seeded
-        && layout == PerfLayout::RightFull
-        && !layout.is_forced_compact(vw, vh);
+    let show_live_spans = slot.mode != PanelMode::Seeded && effective == PerfLayout::RightFull;
     if show_live_spans {
         slot.cached_spans.borrow_mut().refresh(pub_rev, &slot.state);
     }
@@ -399,20 +406,21 @@ fn render_edge_inner(
     let live_inspect: Option<(u8, bool)> = None;
     let rtl = opencode_i18n::direction() == opencode_i18n::Direction::Rtl;
     let locale_id = opencode_i18n::locale().id();
+    let stage_mode = (!compact).then(|| slot.state.stage_mode());
     let inputs = (
         layout,
-        slot.state.stage_mode(),
+        stage_mode,
         (pub_rev, win_rev, proc_rev),
         (export_busy, live_inspect),
         (p.theme, p.generation, p.dark),
         (rtl, locale_id),
         (vw.to_bits(), vh.to_bits()),
-        (gauges.digest(), span_dig),
+        (gauges_dig, span_dig),
         close_hint.as_ref(),
     );
-    let theme = perf_theme(p);
     rune::region_with(region_key, inputs, || {
-        let attr = PerfAttribution { spans: spans_slice, gauges: gauges.as_slice() };
+        let theme = perf_theme(p);
+        let attr = PerfAttribution { spans: spans_slice, gauges: gauges_slice };
         #[cfg(not(target_arch = "wasm32"))]
         if let Some((status, seeded)) = live_inspect {
             return live_inspect::render_edge_with_inspect(

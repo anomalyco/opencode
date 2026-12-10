@@ -28,7 +28,7 @@ pub const MAX_MOUNTED_BG_WORKSPACES: usize = 4;
 
 /// Seconds a cold background workspace (beyond [`MAX_MOUNTED_BG_WORKSPACES`]) must remain hidden
 /// before its server-backed [`TabBackend::PersistentPty`] tabs detach locally.
-pub const IDLE_DETACH_SECS: f64 = 300.0;
+pub const IDLE_DETACH_SECS: f64 = 90.0;
 
 /// Upper bound waiting for an async metadata save (`persist::queue_terminal_save`) before
 /// detaching anyway when storage is slow or unavailable.

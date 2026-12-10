@@ -594,6 +594,7 @@ function mcpDot(env, view, item, directory) {
     if (failure == null) {
         return dot(item.status, null);
     }
+    const stale = env.isRouteSettled != null && !env.isRouteSettled();
     return ui.box(
         {
             key: `details-dot-${item.name}`,
@@ -605,9 +606,11 @@ function mcpDot(env, view, item, directory) {
             h: 16,
             m: -5,
             center: true,
-            onPress: () => {
-                mcp.dispatch(env.mcp, directory, { type: "error.opened", name: item.name, error: failure });
-            },
+            onPress: stale
+                ? null
+                : () => {
+                      mcp.dispatch(env.mcp, directory, { type: "error.opened", name: item.name, error: failure });
+                  },
         },
         [dot(item.status, null)]
     );
@@ -651,9 +654,14 @@ function signInButton(env, item, busy, pending, onPress) {
 function mcpRow(env, view, item, directory, key, mt, compact) {
     const state = mcp.state(env.mcp, directory);
     const [busy, pending] = machine.mcpRow(state, item.name, item.status);
+    const stale = env.isRouteSettled != null && !env.isRouteSettled();
+    const blocked = pending || stale;
     const disabled = item.status === "disabled";
     const failure = item.status === "failed" ? item.error : null;
     function change(enabled) {
+        if (env.isRouteSettled != null && !env.isRouteSettled()) {
+            return;
+        }
         mcp.dispatch(env.mcp, directory, {
             type: "toggle.requested",
             name: item.name,
@@ -662,6 +670,9 @@ function mcpRow(env, view, item, directory, key, mt, compact) {
         });
     }
     const follow = () => {
+        if (env.isRouteSettled != null && !env.isRouteSettled()) {
+            return;
+        }
         if (failure) {
             mcp.dispatch(env.mcp, directory, { type: "error.opened", name: item.name, error: failure });
             return;
@@ -669,17 +680,17 @@ function mcpRow(env, view, item, directory, key, mt, compact) {
         change(item.status === "needs_auth" || disabled);
     };
     // Below 640 points every MCP row stands 44 tall, 8 in above and below.
-    const props = { key, mt, hover: pending ? null : "surface-hover", onPress: follow };
+    const props = { key, mt, hover: blocked ? null : "surface-hover", onPress: blocked ? null : follow };
     const trailing =
         item.status === "needs_auth" && item.integrationID
-            ? signInButton(env, item, busy, pending, follow)
+            ? signInButton(env, item, busy, blocked, follow)
             : // `ui.switch` keeps a settings row's 4 around it; here the 16 switch sits 6 from the
               // row's top, bottom and end (`.session-mcp-row`).
-              ui.box({ m: -4, opacity: pending ? 0.5 : null }, [
+              ui.box({ m: -4, opacity: blocked ? 0.5 : null }, [
                   ui.switch({
                       key: `details-switch-${item.name}`,
                       checked: !disabled,
-                      disabled: pending,
+                      disabled: blocked,
                       onChange: (event) => {
                           change(event.checked === true);
                       },
@@ -716,6 +727,9 @@ function itemRow(env, view, service, item, directory, placement, first) {
             mt,
             // A skill opens its SKILL.md in a side tab; the popover closes as it does.
             onPress: () => {
+                if (env.isRouteSettled != null && !env.isRouteSettled()) {
+                    return;
+                }
                 if (item.path) {
                     env.Links.Open({ href: item.path });
                 }
@@ -733,6 +747,7 @@ function itemRow(env, view, service, item, directory, placement, first) {
 // the flyout's edges as the list is (the drawer's card already insets it).
 function footer(env, view, service, empty, directory, placement) {
     const minH = 28;
+    const stale = env.isRouteSettled != null && !env.isRouteSettled();
     const rows = [ui.col(RULE, [ui.box(RULE_LINE)])];
     if (empty || service === "skills") {
         const key = `${service}:setup`;
@@ -746,7 +761,7 @@ function footer(env, view, service, empty, directory, placement) {
                 () => {
                     configAction(env, service, directory, true);
                 },
-                state != null && state.status === "opening"
+                stale || (state != null && state.status === "opening")
             )
         );
     }
@@ -763,7 +778,7 @@ function footer(env, view, service, empty, directory, placement) {
         () => {
             configAction(env, service, directory, false);
         },
-        config != null && config.status === "opening"
+        stale || (config != null && config.status === "opening")
     );
     rows.push(
         isLocal

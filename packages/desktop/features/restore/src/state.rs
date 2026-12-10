@@ -203,6 +203,175 @@ pub fn parse_inbox_server_cutoffs(v: &Value) -> Option<BTreeMap<String, i64>> {
     Some(map)
 }
 
+/// Trailing quiet delay before route-switch-driven draft reconciliation runs `drafts_stamp`
+/// and `sync_all_drafts` during rapid tab switching (`Alt+Down`).
+pub(crate) const ROUTE_DRAFT_SETTLE_SECS: f64 = 0.25;
+/// Maximum delay from the first route switch before reconciling drafts under continuous repeats.
+pub(crate) const ROUTE_DRAFT_MAX_WAIT_SECS: f64 = 0.50;
+/// Trailing quiet delay before `poll_preview(false)` encodes a newly-routed tab's boot preview
+/// and queues background offline-copy encoding during rapid tab switching.
+pub(crate) const PREVIEW_ROUTE_SETTLE_SECS: f64 = 0.25;
+
+/// Explicit trailing debounce state machine coalescing route-switch-driven draft reconciliation
+/// while keeping same-route typing, attachment, and quote edits immediate (`0 ms`).
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub(crate) enum RouteDraftDebounce {
+    #[default]
+    Clean,
+    Pending {
+        seen_route: u64,
+        seen_composer: (u64, u64, u64, u64),
+        first_dirty: f64,
+        due: f64,
+        wake_armed: f64,
+    },
+}
+
+pub(crate) enum RouteDraftDebounceEvent {
+    RouteDirty { route: u64, composer: (u64, u64, u64, u64), now: f64 },
+    Flushed,
+}
+
+pub(crate) enum RouteDraftDebounceEffect {
+    Skip,
+    WakeAt(f64),
+    FlushNow,
+}
+
+impl RouteDraftDebounce {
+    pub(crate) fn is_pending(self) -> bool {
+        matches!(self, Self::Pending { .. })
+    }
+
+    pub(crate) fn reset(cell: &Cell<Self>) {
+        let mut d = cell.get();
+        let _ = d.step(RouteDraftDebounceEvent::Flushed);
+        cell.set(d);
+    }
+
+    pub(crate) fn step(&mut self, event: RouteDraftDebounceEvent) -> RouteDraftDebounceEffect {
+        match (*self, event) {
+            (_, RouteDraftDebounceEvent::Flushed) => {
+                *self = Self::Clean;
+                RouteDraftDebounceEffect::Skip
+            }
+            (_, RouteDraftDebounceEvent::RouteDirty { now, .. }) if !now.is_finite() => {
+                *self = Self::Clean;
+                RouteDraftDebounceEffect::FlushNow
+            }
+            (Self::Clean, RouteDraftDebounceEvent::RouteDirty { route, composer, now }) => {
+                let due = now + ROUTE_DRAFT_SETTLE_SECS;
+                *self = Self::Pending {
+                    seen_route: route,
+                    seen_composer: composer,
+                    first_dirty: now,
+                    due,
+                    wake_armed: due,
+                };
+                RouteDraftDebounceEffect::WakeAt(due)
+            }
+            (
+                Self::Pending { seen_route, seen_composer, first_dirty, due, wake_armed },
+                RouteDraftDebounceEvent::RouteDirty { route, composer, now },
+            ) => {
+                if route == seen_route && composer != seen_composer {
+                    *self = Self::Clean;
+                    return RouteDraftDebounceEffect::FlushNow;
+                }
+                let origin = first_dirty.min(now);
+                let next_due = if route == seen_route && now >= first_dirty {
+                    due
+                } else {
+                    (now + ROUTE_DRAFT_SETTLE_SECS).min(origin + ROUTE_DRAFT_MAX_WAIT_SECS)
+                };
+                if now + 1e-6 >= next_due {
+                    *self = Self::Clean;
+                    RouteDraftDebounceEffect::FlushNow
+                } else if wake_armed > now + 1e-6 && wake_armed <= next_due + 1e-6 {
+                    *self = Self::Pending {
+                        seen_route: route,
+                        seen_composer: composer,
+                        first_dirty: origin,
+                        due: next_due,
+                        wake_armed,
+                    };
+                    RouteDraftDebounceEffect::Skip
+                } else {
+                    *self = Self::Pending {
+                        seen_route: route,
+                        seen_composer: composer,
+                        first_dirty: origin,
+                        due: next_due,
+                        wake_armed: next_due,
+                    };
+                    RouteDraftDebounceEffect::WakeAt(next_due)
+                }
+            }
+        }
+    }
+}
+
+/// Explicit trailing debounce state machine for non-urgent `poll_preview(false)` route changes.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub(crate) enum PreviewRouteDebounce {
+    #[default]
+    Unseen,
+    Settled { route_ver: u64 },
+    Waiting { route_ver: u64, due: f64 },
+}
+
+pub(crate) enum PreviewDebounceEvent {
+    Poll { route_ver: Option<u64>, now: f64, force: bool },
+}
+
+pub(crate) enum PreviewDebounceEffect {
+    Run { flush_departed_live: bool },
+    DeferIncoming { flush_departed_live: bool },
+}
+
+impl PreviewRouteDebounce {
+    pub(crate) fn due(self) -> Option<f64> {
+        match self {
+            Self::Waiting { due, .. } => Some(due),
+            Self::Unseen | Self::Settled { .. } => None,
+        }
+    }
+
+    pub(crate) fn step(&mut self, event: PreviewDebounceEvent) -> PreviewDebounceEffect {
+        let PreviewDebounceEvent::Poll { route_ver, now, force } = event;
+        let Some(cur) = route_ver else {
+            *self = Self::Unseen;
+            return PreviewDebounceEffect::Run { flush_departed_live: true };
+        };
+        if force || !now.is_finite() {
+            *self = Self::Settled { route_ver: cur };
+            return PreviewDebounceEffect::Run { flush_departed_live: true };
+        }
+        match *self {
+            Self::Unseen => {
+                *self = Self::Settled { route_ver: cur };
+                PreviewDebounceEffect::Run { flush_departed_live: true }
+            }
+            Self::Settled { route_ver: prev } if prev == cur => {
+                PreviewDebounceEffect::Run { flush_departed_live: false }
+            }
+            Self::Settled { .. } => {
+                *self = Self::Waiting { route_ver: cur, due: now + PREVIEW_ROUTE_SETTLE_SECS };
+                PreviewDebounceEffect::DeferIncoming { flush_departed_live: true }
+            }
+            Self::Waiting { route_ver: prev, .. } if prev != cur => {
+                *self = Self::Waiting { route_ver: cur, due: now + PREVIEW_ROUTE_SETTLE_SECS };
+                PreviewDebounceEffect::DeferIncoming { flush_departed_live: false }
+            }
+            Self::Waiting { due, .. } if now + 1e-4 >= due => {
+                *self = Self::Settled { route_ver: cur };
+                PreviewDebounceEffect::Run { flush_departed_live: false }
+            }
+            Self::Waiting { .. } => PreviewDebounceEffect::DeferIncoming { flush_departed_live: false },
+        }
+    }
+}
+
 /// Trailing quiet delay before live `restore.persist` serializes and diffs dirty state.
 pub(crate) const PERSIST_SETTLE_SECS: f64 = 1.0;
 /// Maximum delay from the first unpersisted change during continuous drag, typing, or streaming.
@@ -346,6 +515,13 @@ pub struct Restore {
     pub(crate) versions: Cell<Option<RestoreVersions>>,
     /// Debounce phase for per-frame scheduled `restore.persist` ticks (`Cell`: zero slot bumps).
     pub(crate) debounce: Cell<PersistDebounce>,
+    /// Debounce phase coalescing route-driven draft stamps during rapid tab switching (`Cell`).
+    pub(crate) route_draft_debounce: Cell<RouteDraftDebounce>,
+    /// Last observed `route` version in `flush_drafts_immediate` (`Cell`), independent of
+    /// `versions` so same-route edits stay immediate even while `PersistDebounce` lags 1–2 s.
+    pub(crate) last_seen_route: Cell<Option<u64>>,
+    /// Debounce phase coalescing non-urgent preview/copy encoding on rapid tab switches (`Cell`).
+    pub(crate) preview_debounce: Cell<PreviewRouteDebounce>,
     /// Last `route` version forwarded to `set_active_exit_session` immediately on route switch.
     pub(crate) exit_route_ver: Cell<Option<u64>>,
     /// Last `(restore, tabs, route, checkout, hydrated)` tuple checked by immediate draft journaling.
@@ -399,6 +575,9 @@ impl Restore {
     pub fn invalidate_cached_stamps(&self) {
         self.versions.set(None);
         self.debounce.set(PersistDebounce::Clean);
+        self.route_draft_debounce.set(RouteDraftDebounce::Clean);
+        self.last_seen_route.set(None);
+        self.preview_debounce.set(PreviewRouteDebounce::Unseen);
         self.exit_route_ver.set(None);
         self.full_drafts_ver.set(None);
         self.hot_side_hash.set(None);

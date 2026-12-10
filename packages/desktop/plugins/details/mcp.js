@@ -32,6 +32,13 @@ mcp.state = function (env, directory) {
 
 // Steps `directory`'s MCP machine with `event` and runs what it asks for.
 mcp.dispatch = function (env, directory, event) {
+    if (
+        (event.type === "toggle.requested" || event.type === "error.opened") &&
+        env.isRouteSettled != null &&
+        !env.isRouteSettled()
+    ) {
+        return;
+    }
     const [state, effects] = machine.mcp(mcp.state(env, directory), event);
     env.states[directory] = state;
     for (const effect of effects) {
