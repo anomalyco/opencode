@@ -66,16 +66,7 @@ pub struct CustomDiffStore {
 /// Kernel-registered slot owning all plugin-created custom diff documents.
 pub(crate) static CUSTOM_DIFFS: Slot<CustomDiffStore> = Slot::new();
 
-fn estimate_file_diff_bytes(f: &FileDiff) -> usize {
-    let mut total = f.path().len() + 128;
-    for h in &f.hunks {
-        total += h.section.len() + 64;
-        for l in &h.lines {
-            total += l.text.len() + 32;
-        }
-    }
-    total
-}
+fn estimate_file_diff_bytes(f: &FileDiff) -> usize { crate::code_view::diff::state::files_bytes(std::slice::from_ref(f)) }
 
 fn remove_signal(app: &App, plugin: &str, id: u64) {
     let Some(half) = app.plugins.half(plugin) else { return };
@@ -230,7 +221,7 @@ pub fn version(app: &App, id: u64) -> u64 {
             e.diffs.mode() == DiffMode::Split,
             e.diffs.expand_mode() == ExpandMode::Expand,
             e.diffs.only(),
-            e.diffs.sticky(),
+            e.diffs.sticky_file(),
             e.active_path.as_deref(),
         )
             .hash(&mut h);
@@ -256,7 +247,7 @@ pub fn watched_stamp(app: &App) -> u64 {
             e.diffs.mode() == DiffMode::Split,
             e.diffs.expand_mode() == ExpandMode::Expand,
             e.diffs.only(),
-            e.diffs.sticky(),
+            e.diffs.sticky_file(),
             e.active_path.as_deref(),
         )
             .hash(&mut h);

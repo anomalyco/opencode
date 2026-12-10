@@ -9,18 +9,11 @@ use std::rc::Rc;
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Arc, OnceLock, RwLock};
 
-use crate::diff::find::DiffFind;
-use crate::diff::full_texts::FullTextCache;
-use crate::diff::state::{
-    DiffDocState, DiffRow, FileUi, GapSpan, SharedFileDiffs, SharedSoleSides, empty_shared_files,
-    empty_shared_sole_sides,
-};
+use crate::diff::highlight::DiffSyntaxData;
+use crate::diff::state::{DiffDocState, ExpandMode, SharedFileDiffs};
 use crate::file::state::Slab;
-use crate::highlight::{
-    DiffDocGuard, FilePrewarm, PendingFlag, SessionLease, next_content_id, next_doc_id,
-    prewarm_file_chunks,
-};
-use crate::{CHUNK_LINES, ChunkMap, ExpandMode, HighlightChunk, RowHeights, SourceLines, lang_for_path};
+use crate::highlight::{FilePrewarm, SessionLease, next_content_id, next_doc_id, prewarm_file_chunks};
+use crate::{CHUNK_LINES, HighlightChunk, SourceLines, lang_for_path};
 
 pub const BAND_LINES: u32 = 18;
 const MAX_INTERNED_BANDS: usize = 65_536;
@@ -372,41 +365,17 @@ pub fn into_send_files(files: SharedFileDiffs) -> Option<Vec<rune_kit::diff::Fil
     Rc::try_unwrap(files).ok().filter(|v| !v.is_empty())
 }
 
-/// A [`DiffDocState`] built off the UI thread (`Send`), ready to install in O(1).
+/// Worker-prepared (`Send + 'static`) [`DiffDocState`] backed by [`rune_kit::diff::PreparedDiff`].
 pub struct PreparedDiffDoc {
-    files: Vec<rune_kit::diff::FileDiff>,
-    sole_sides: Vec<Option<rune_kit::diff::Side>>,
-    full_texts: FullTextCache,
-    ui: Vec<FileUi>,
-    mode: rune_kit::diff::DiffMode,
-    expand_mode: ExpandMode,
-    wrap: bool,
-    hide_file_headers: bool,
-    only: Option<usize>,
-    syntax_doc: DiffDocGuard,
-    content_id: u64,
-    has_pending: PendingFlag,
-    last_hl_epoch: u64,
-    chunks: ChunkMap<(u32, rune_kit::diff::Side, u32)>,
-    side_lines: Vec<Vec<[Box<[u32]>; 2]>>,
-    gaps: Vec<Vec<GapSpan>>,
-    digits: Vec<u32>,
-    columns: u32,
-    rows: Vec<DiffRow>,
-    file_rows: Vec<u32>,
-    hunk_rows: Vec<u32>,
-    rev: u64,
-    keys_rev: u64,
-    visible: usize,
-    find: DiffFind,
+    pub(crate) prepared: rune_kit::diff::PreparedDiff,
+    pub(crate) expand_mode: ExpandMode,
+    pub(crate) hide_file_headers: bool,
+    pub(crate) syntax: DiffSyntaxData,
+    pub(crate) find_query: Option<String>,
 }
 
 impl PreparedDiffDoc {
-    fn files_match(&self, files: &[rune_kit::diff::FileDiff], sole_sides: &[Option<rune_kit::diff::Side>]) -> bool {
-        self.sole_sides.as_slice() == sole_sides && self.files.as_slice() == files
-    }
-
-    /// Whether `self` carries the same diff files, sole sides, full texts, and view modes as
+    /// Whether `self` carries the same diff files, attached full texts, and view modes as
     /// `current`, so an unchanged live refresh can skip swapping state and bumping `stamp`.
     pub fn matches_state(
         &self,
@@ -414,58 +383,11 @@ impl PreparedDiffDoc {
         diff_mode: rune_kit::diff::DiffMode,
         expand_mode: ExpandMode,
     ) -> bool {
-        current.mode == diff_mode
-            && current.expand_mode == expand_mode
-            && self.only == current.only
-            && self.files_match(&current.files, &current.sole_sides)
-            && self.full_texts.matches(&current.full_texts)
-    }
-
-    fn from_state_with_files(
-        s: DiffDocState,
-        files: Vec<rune_kit::diff::FileDiff>,
-        sole_sides: Vec<Option<rune_kit::diff::Side>>,
-    ) -> Self {
-        Self {
-            files,
-            sole_sides,
-            full_texts: s.full_texts,
-            ui: s.ui,
-            mode: s.mode,
-            expand_mode: s.expand_mode,
-            wrap: s.wrap,
-            hide_file_headers: s.hide_file_headers,
-            only: s.only,
-            syntax_doc: s.syntax_doc,
-            content_id: s.content_id,
-            has_pending: s.has_pending,
-            last_hl_epoch: s.last_hl_epoch.get(),
-            chunks: s.chunks.into_inner(),
-            side_lines: s.side_lines,
-            gaps: s.gaps,
-            digits: s.digits,
-            columns: s.columns,
-            rows: s.rows,
-            file_rows: s.file_rows,
-            hunk_rows: s.hunk_rows,
-            rev: s.rev,
-            keys_rev: s.keys_rev,
-            visible: s.visible,
-            find: s.find,
-        }
-    }
-
-    pub(crate) fn from_state(mut s: DiffDocState) -> Self {
-        let raw = std::mem::replace(&mut s.files, empty_shared_files());
-        let files = Rc::unwrap_or_clone(raw);
-        let sole_sides = std::mem::replace(&mut s.sole_sides, empty_shared_sole_sides()).to_vec();
-        Self::from_state_with_files(s, files, sole_sides)
-    }
-
-    pub(crate) fn from_state_drop(mut s: DiffDocState) -> impl Send + 'static {
-        let raw = std::mem::replace(&mut s.files, empty_shared_files());
-        let files = into_send_files(raw).unwrap_or_default();
-        Self::from_state_with_files(s, files, Vec::new())
+        current.mode() == diff_mode
+            && current.expand_mode() == expand_mode
+            && self.hide_file_headers == current.hide_file_headers
+            && self.prepared.files() == current.files()
+            && current.syntax.attached_matches(&self.syntax.attached)
     }
 
     pub fn into_state(self) -> DiffDocState {
@@ -473,58 +395,19 @@ impl PreparedDiffDoc {
     }
 
     /// Converts into a live [`DiffDocState`], reusing an already-resident shared `Rc<Vec<FileDiff>>`
-    /// when `shared` matches `self.files` bit-for-bit (dropping the duplicate `Vec<FileDiff>`
+    /// when `shared` matches `self.prepared.files()` bit-for-bit (dropping any discarded files
     /// off the UI thread).
-    pub fn into_state_reusing(
-        self,
-        shared: Option<(&SharedFileDiffs, &SharedSoleSides)>,
-    ) -> DiffDocState {
-        let (files, sole_sides) = if let Some((cf, cs)) = shared
-            && self.files_match(cf, cs)
-        {
-            if !self.files.is_empty() {
-                drop_off_ui(self.files);
-            }
-            (Rc::clone(cf), Rc::clone(cs))
-        } else if self.files.is_empty() {
-            (empty_shared_files(), empty_shared_sole_sides())
-        } else {
-            (Rc::new(self.files), Rc::from(self.sole_sides))
-        };
-        DiffDocState {
-            files,
-            sole_sides,
-            full_texts: self.full_texts,
-            ui: self.ui,
-            mode: self.mode,
-            expand_mode: self.expand_mode,
-            wrap: self.wrap,
-            hide_file_headers: self.hide_file_headers,
-            only: self.only,
-            lines: rune_kit::line_selection::LineSelection::default(),
-            copy_side: rune_kit::diff::Side::New,
-            syntax_doc: self.syntax_doc,
-            content_id: self.content_id,
-            has_pending: self.has_pending,
-            last_hl_epoch: std::cell::Cell::new(self.last_hl_epoch),
-            chunks: std::cell::RefCell::new(self.chunks),
-            side_lines: self.side_lines,
-            gaps: self.gaps,
-            digits: self.digits,
-            columns: self.columns,
-            rows: self.rows,
-            file_rows: self.file_rows,
-            hunk_rows: self.hunk_rows,
-            rev: self.rev,
-            keys_rev: self.keys_rev,
-            visible_rows: 0..0,
-            view_w: std::cell::Cell::new(0.0), scroll: Default::default(),
-            heights: RowHeights::default(),
-            visible: self.visible,
-            reported: None,
-            nav: None,
-            cursor: None,
-            find: self.find,
+    pub fn into_state_reusing(self, shared: Option<&SharedFileDiffs>) -> DiffDocState {
+        let (state, discarded) = self.prepared.into_state_reusing(shared);
+        if let Some(old) = discarded {
+            drop_off_ui(old);
         }
+        DiffDocState::from_parts(
+            state,
+            self.expand_mode,
+            self.hide_file_headers,
+            self.syntax,
+            self.find_query,
+        )
     }
 }

@@ -75,11 +75,11 @@ pub fn focus_change(host: &mut dyn ReviewHost, sid: &str, path: &str, anchor: Op
     let found = anchor.and_then(|a| locate(&sr.diffs.files()[file], a));
     match found {
         Some(at) => {
-            sr.diffs.scroll_to_line(file, LineRef::new(at.side, at.top), tx);
+            tx.instant(); sr.diffs.state.scroll_to_line(file, LineRef::new(at.side, at.top), tx);
             let (start, end) = (LineRef::new(at.side, at.start), LineRef::new(at.side, at.end));
-            sr.diffs.set_selection(Some(LineRange { file, start, end }));
+            sr.diffs.state.set_selection(Some(LineRange { file, start, end }));
         }
-        None => sr.diffs.scroll_to_file(file, tx),
+        None => { tx.instant(); sr.diffs.state.scroll_to_file(file, tx); },
     }
     true
 }

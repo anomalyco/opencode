@@ -5,7 +5,7 @@ use opencode_code_view::data::review::{
     FetchedDiffs, FetchedVcs, ReviewFetchSpec, collapsed_folders, fetch_live_diff_only, fetch_live_file_text,
     fetch_live_vcs, load_fixture_diffs,
 };
-use opencode_code_view::{ExpandMode, FoldEvent};
+use opencode_code_view::ExpandMode;
 use opencode_kit::client::Server;
 use opencode_kit::wire_error::WireKind;
 use rune::Tx;
@@ -656,16 +656,17 @@ pub fn set_diff_mode(host: &mut dyn ReviewHost, mode: DiffMode) {
 /// Steps the unchanged-context expand mode across every session, requesting full file text when
 /// unfolding if needed.
 pub fn set_expand_mode(host: &mut dyn ReviewHost, mode: ExpandMode) {
-    let (next, event) = host.review().expand_mode.step(mode);
-    let Some(event) = event else { return };
-    host.review_mut().expand_mode = next;
-    if event == FoldEvent::Unfold
+    if host.review().expand_mode == mode {
+        return;
+    }
+    host.review_mut().expand_mode = mode;
+    if mode == ExpandMode::Expand
         && let Some(sid) = host.active_session_id().map(str::to_owned)
     {
         request_missing_file_texts(host, &sid);
     }
     for sr in host.review_mut().sessions.values_mut() {
-        sr.diffs.set_expand_mode(next);
+        sr.diffs.set_expand_mode(mode);
         sr.stamp += 1;
     }
 }
@@ -681,7 +682,7 @@ fn request_missing_file_texts(host: &mut dyn ReviewHost, session_id: &str) {
             .map_or_else(|| (0..sr.diffs.files().len()).collect::<Vec<_>>(), |f| vec![f]);
         shown
             .into_iter()
-            .find(|&f| !sr.diffs.has_full_text(f))
+            .find(|&f| !sr.diffs.can_expand(f))
             .map(|f| sr.diffs.files()[f].path().to_owned())
     };
     if let Some(path) = missing {

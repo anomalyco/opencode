@@ -19,7 +19,7 @@ use std::rc::Rc;
 use std::time::Duration;
 
 use opencode_code_view::data::review::{FetchedDiffs, FetchedVcs, PreparedReview, ReviewFileMeta, build_change_tree, collapsed_folders};
-use opencode_code_view::diff::state::{SharedFileDiffs, SharedSoleSides};
+use opencode_code_view::SharedFileDiffs;
 use opencode_code_view::prepared::{drop_off_ui, into_send_files};
 use opencode_code_view::{DiffDocState, ExpandMode};
 use opencode_kit::client::Server;
@@ -194,7 +194,7 @@ impl SessionReview {
 
     pub(crate) fn drop_heavy_off_ui(self) {
         if !self.diffs.files().is_empty() || !self.meta.is_empty() {
-            drop_off_ui((self.diffs.into_send_drop(), self.meta, self.listed, self.tree, self.folders, self.narrow.into_prepared()));
+            drop_off_ui((self.diffs.into_send_drop(), self.meta, self.listed, self.tree, self.folders, self.narrow.into_send_drop()));
         }
     }
 
@@ -208,7 +208,7 @@ impl SessionReview {
         let old_diffs = std::mem::take(&mut self.diffs);
         let old_narrow = std::mem::take(&mut self.narrow);
         if !old_diffs.files().is_empty() || !old_meta.is_empty() {
-            drop_off_ui((old_diffs.into_send_drop(), old_meta, old_listed, old_tree, old_folders, old_narrow.into_prepared()));
+            drop_off_ui((old_diffs.into_send_drop(), old_meta, old_listed, old_tree, old_folders, old_narrow.into_send_drop()));
         }
         self.root_count = 0;
         self.active_path = None;
@@ -238,7 +238,7 @@ impl SessionReview {
             let load_focus = self.load.landed(mode, revision, no_git);
             let focus = self.pending_focus.take().or(load_focus);
             let cache = (within_budget && !skip_unchanged_cache).then(|| CachedReview {
-                files: self.diffs.shared_files(), sole_sides: self.diffs.shared_sole_sides(),
+                files: self.diffs.shared_files(),
                 meta: std::mem::take(&mut prepared.meta), listed: std::mem::take(&mut prepared.listed),
                 folders: std::mem::take(&mut prepared.folders),
                 count: prepared.count, bytes, no_git, branch_current, branch_default, seq: 0,
@@ -250,12 +250,10 @@ impl SessionReview {
         self.branch_default = branch_default.clone();
         let reopen: Vec<String> = prepared.folders.iter().filter(|p| self.tree.is_expanded(p)).cloned().collect();
         self.generation += 1;
-        let mut next_diffs = prepared.diffs.into_state_reusing(existing_cache.map(|c| (&c.files, &c.sole_sides)));
-        next_diffs.carry_scroll_from(&self.diffs);
+        let mut next_diffs = prepared.diffs.into_state_reusing(existing_cache.map(|c| &c.files));
         next_diffs.carry_find_from(&self.diffs);
         next_diffs.set_mode(diff_mode);
         next_diffs.set_expand_mode(expand_mode);
-        next_diffs.keep_keys_rev(&self.diffs);
         let bytes = if lines_ok { diff_bytes(next_diffs.files()) } else { usize::MAX };
         let within_budget = lines_ok && bytes <= REVIEW_CACHE_MAX_BYTES;
         let folders_list = if within_budget { prepared.folders.clone() } else { Vec::new() };
@@ -274,12 +272,12 @@ impl SessionReview {
         self.active_path = prepared.active_path;
         self.stamp += 1;
         let cache = within_budget.then(|| CachedReview {
-            files: self.diffs.shared_files(), sole_sides: self.diffs.shared_sole_sides(),
+            files: self.diffs.shared_files(),
             meta: self.meta.clone(), listed: self.listed.clone(), folders: folders_list,
             count: prepared.count, bytes, no_git, branch_current, branch_default, seq: 0,
         });
         if !old_diffs.files().is_empty() || !old_meta.is_empty() {
-            drop_off_ui((old_diffs.into_send_drop(), old_meta, old_listed, old_tree, old_folders, old_narrow.into_prepared()));
+            drop_off_ui((old_diffs.into_send_drop(), old_meta, old_listed, old_tree, old_folders, old_narrow.into_send_drop()));
         }
         let load_focus = self.load.landed(mode, revision, no_git);
         let focus = self.pending_focus.take().or(load_focus);
@@ -337,7 +335,7 @@ impl SessionReview {
             .or_else(|| cached.branch_default.clone());
         self.root_count = cached.count;
         self.folders = cached.folders.iter().map(|p| (p.clone(), folders::Listing::default())).collect();
-        self.land_shared(Rc::clone(&cached.files), Some(Rc::clone(&cached.sole_sides)), cached.meta.clone(), cached.listed.clone(), diff_mode, expand_mode, wrap);
+        self.land_shared(Rc::clone(&cached.files), cached.meta.clone(), cached.listed.clone(), diff_mode, expand_mode, wrap);
         let no_git = vcs.map_or(cached.no_git, |v| v.lacks_provider && cached.count == 0);
         // Revision 0 marks the hydrated state ready to paint immediately while keeping it older
         // than `ReviewPane.revision` (>= 1) so `ensure_session` still refreshes in the background.
@@ -348,11 +346,11 @@ impl SessionReview {
     /// its file while it still changed, else shows the server's first (Desktop's `activeFile`).
     pub(crate) fn land(&mut self, mut files: Vec<FileDiff>, meta: Vec<ReviewFileMeta>, listed: Vec<String>, diff_mode: DiffMode, expand_mode: ExpandMode, wrap: bool) {
         files.shrink_to_fit();
-        self.land_shared(Rc::new(files), None, meta, listed, diff_mode, expand_mode, wrap);
+        self.land_shared(Rc::new(files), meta, listed, diff_mode, expand_mode, wrap);
     }
 
     #[allow(clippy::too_many_arguments)]
-    fn land_shared(&mut self, files: SharedFileDiffs, sole_sides: Option<SharedSoleSides>, meta: Vec<ReviewFileMeta>, listed: Vec<String>, diff_mode: DiffMode, expand_mode: ExpandMode, wrap: bool) {
+    fn land_shared(&mut self, files: SharedFileDiffs, meta: Vec<ReviewFileMeta>, listed: Vec<String>, diff_mode: DiffMode, expand_mode: ExpandMode, wrap: bool) {
         let prev = self.active_path.take();
         let old_meta = std::mem::replace(&mut self.meta, meta);
         let next_tree = build_change_tree(&self.meta, &collapsed_folders(&self.tree));
@@ -360,13 +358,13 @@ impl SessionReview {
         self.add_folder_nodes();
         self.diffs.set_mode(diff_mode);
         let next_narrow = mobile::NarrowReview::from_paths(&self.narrow.open_paths(), &files);
-        self.diffs.set_shared_files(files, sole_sides);
+        self.diffs.set_shared_files(files);
         let old_narrow = std::mem::replace(&mut self.narrow, next_narrow);
         self.narrow.set_wrap(wrap);
         self.diffs.set_expand_mode(expand_mode);
         let old_listed = std::mem::replace(&mut self.listed, listed);
         if !old_meta.is_empty() || !old_listed.is_empty() || !old_narrow.open_diffs().is_empty() {
-            drop_off_ui((old_meta, old_listed, old_tree, old_narrow.into_prepared()));
+            drop_off_ui((old_meta, old_listed, old_tree, old_narrow.into_send_drop()));
         }
         let next = prev
             .filter(|p| self.tree.get(p).is_some_and(|n| !n.dir))
@@ -496,7 +494,6 @@ pub(crate) struct AppliedPrepared {
 #[derive(Clone)]
 pub struct CachedReview {
     pub files: SharedFileDiffs,
-    pub sole_sides: SharedSoleSides,
     pub meta: Vec<ReviewFileMeta>,
     pub listed: Vec<String>,
     pub folders: Vec<String>,
@@ -531,15 +528,7 @@ fn meta_lines(meta: &[ReviewFileMeta]) -> usize {
     meta.iter().fold(0usize, |acc, m| acc.saturating_add(m.additions as usize).saturating_add(m.deletions as usize))
 }
 
-pub(crate) fn diff_bytes(files: &[FileDiff]) -> usize {
-    files.iter().fold(0usize, |acc, f| {
-        let h = f.hunks.iter().fold(0usize, |a, hk| {
-            let base = a.saturating_add(std::mem::size_of_val(hk)).saturating_add(hk.section.len());
-            hk.lines.iter().fold(base, |b, l| b.saturating_add(std::mem::size_of_val(l)).saturating_add(l.text.len()))
-        });
-        acc.saturating_add(std::mem::size_of_val(f)).saturating_add(h).saturating_add(f.old_path.as_ref().map_or(0, String::len)).saturating_add(f.new_path.as_ref().map_or(0, String::len)).saturating_add(f.source_bytes())
-    })
-}
+pub(crate) fn diff_bytes(files: &[FileDiff]) -> usize { opencode_code_view::diff::state::files_bytes(files) }
 
 pub struct ReviewPane {
     pub sessions: HashMap<String, SessionReview>,

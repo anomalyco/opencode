@@ -253,7 +253,7 @@ pub fn diff_doc_selection(diffs: &DiffDocState) -> Option<Range> {
 /// Applies `range` to a [`DiffDocState`]'s selection for file `path`.
 pub fn set_diff_doc_selection(diffs: &mut DiffDocState, path: &str, range: Option<Range>) {
     let Some(file) = diffs.file_index(path) else { return };
-    diffs.set_selection(range.map(|r| super::diff_selection(file, r)));
+    diffs.state.set_selection(range.map(|r| super::diff_selection(file, r)));
 }
 
 /// Formats up to two preview lines (`previewSelectedLines`) from a [`DiffDocState`] for `path`.
@@ -268,5 +268,5 @@ pub fn diff_doc_preview(diffs: &DiffDocState, path: &str, range: Range) -> Optio
 /// Scrolls a Review viewer [`DiffDocState`] to the start of `range` in `path`.
 pub fn scroll_diff_doc(diffs: &mut DiffDocState, path: &str, range: Range, tx: &mut Tx) {
     let Some(f) = diffs.file_index(path) else { return };
-    diffs.scroll_to_line(f, rune_kit::diff::LineRef::new(range.side.unwrap_or(Side::New), range.ordered().0), tx);
+    tx.instant(); diffs.state.scroll_to_line(f, rune_kit::diff::LineRef::new(range.side.unwrap_or(Side::New), range.ordered().0), tx);
 }

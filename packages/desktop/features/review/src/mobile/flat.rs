@@ -37,7 +37,7 @@ enum NarrowMode {
 
 impl NarrowMode {
     fn for_session(wrap_lines: bool, sr: &SessionReview) -> Self {
-        if wrap_lines && sr.narrow.open_diffs().iter().all(|(_, d)| d.wraps()) {
+        if wrap_lines && sr.narrow.open_diffs().iter().all(|(_, d)| d.wrap()) {
             Self::FlatVirtual
         } else {
             Self::UnwrappedAccordion
@@ -534,7 +534,7 @@ fn unwrapped_diff<H: ReviewHost + 'static>(
             viewer = viewer.notes(notes);
         }
         let view = viewer.build(s, p);
-        if d.wraps() { view } else { view.h(d.rows_height()) }
+        if d.wrap() { view } else { view.h(d.rows_height()) }
     });
     unwrapped_diff_container(p, last, body)
 }

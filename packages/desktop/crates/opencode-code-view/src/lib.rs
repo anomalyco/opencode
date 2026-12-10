@@ -11,7 +11,6 @@ pub mod data;
 pub mod diff;
 pub mod file;
 pub mod find_bar;
-pub mod fold;
 pub mod highlight;
 pub mod notes;
 pub mod prepared;
@@ -26,13 +25,12 @@ use rune::{Color, KeyEvent, Keybind, Span, TextStyle, Tx};
 use rune_kit::syntax::{Paint, Syntax, SyntaxTheme};
 use opencode_ui::palette::{Pal, kit};
 
-pub use diff::{DiffDocState, DiffFind, DiffViewer, PreparedDiffDoc, default_file_header};
+pub use diff::{DiffDocState, DiffFind, DiffViewer, ExpandMode, PreparedDiffDoc, SharedFileDiffs, default_file_header};
 pub use file::{
     CodeDocState, CodeViewer, Content, ContentEffect, ContentEvent, DocFind, DocFindEvent,
     FileLineSelection,
 };
 pub use find_bar::{FindBar, find_bar, over};
-pub use fold::{ExpandMode, Fold, FoldEffect, FoldEvent, GapFacts, Reveal};
 #[cfg(target_arch = "wasm32")]
 pub use highlight::step_wasm_slice;
 pub use highlight::{
@@ -164,7 +162,7 @@ pub fn scroll_gutter(bar: &rune_kit::ScrollBarStyle, viewport: &str, rows: &str)
 /// Replaces raw `memo::layout_with` height/width reads so continuous `El::live_width` /
 /// `El::live_height` pane drags stay `Tx::live_only()` on every pixel except the exact crossing
 /// pixel where vertical scrollbar overflow (`pad_r`) or unwrapped horizontal overflow (`sticky_x`)
-/// flips. `live_view_w` drives unwrapped diff header/gap/note widths in place at 1 px.
+/// flips.
 #[derive(Clone)]
 pub(crate) struct ScrollMetrics {
     view_w: std::cell::Cell<f32>,
@@ -175,7 +173,6 @@ pub(crate) struct ScrollMetrics {
     pad_r: std::cell::Cell<f32>,
     built_v_over: std::cell::Cell<bool>,
     built_h_over: std::cell::Cell<bool>,
-    pub(crate) live_view_w: rune::Live<f32>,
 }
 
 impl Default for ScrollMetrics {
@@ -189,25 +186,11 @@ impl Default for ScrollMetrics {
             pad_r: std::cell::Cell::new(0.0),
             built_v_over: std::cell::Cell::new(false),
             built_h_over: std::cell::Cell::new(true),
-            live_view_w: rune::Live::new(0.0),
         }
     }
 }
 
 impl ScrollMetrics {
-    #[inline]
-    pub(crate) fn view_w(&self) -> f32 {
-        self.view_w.get()
-    }
-
-    #[inline]
-    pub(crate) fn seed_view_w(&self, w: f32) {
-        if w.is_finite() && w > 0.0 {
-            self.view_w.set(w);
-            self.live_view_w.snap(w);
-        }
-    }
-
     #[inline]
     pub(crate) fn needs_seed(&self) -> bool {
         self.view_h.get() <= 0.0
@@ -228,9 +211,6 @@ impl ScrollMetrics {
             let vw = if vw.is_finite() && vw > 0.0 { vw } else { 0.0 };
             self.view_w.set(vw);
             self.view_h.set(vh);
-            if vw > 0.0 {
-                self.live_view_w.snap(vw);
-            }
         }
         if let Some([_, _, rw, rh]) = rune::memo::layout_with(rows, |r| r) {
             if rw.is_finite() && rw > 0.0 {
@@ -271,9 +251,6 @@ impl ScrollMetrics {
         let prev_vw = self.view_w.get();
         self.view_w.set(w);
         self.view_h.set(h);
-        if w > 0.0 {
-            self.live_view_w.snap(w);
-        }
         // Parent `scroll` reports `on_layout_tx` before child `rows` in pre-order traversal. When
         // shrinking a fitted `w_full()` list, clamp stale `rows_w` to `w.max(content_w)` until
         // `rows`'s own `on_layout_tx` fires in the same frame so shrinking never false-flips.

@@ -1,14 +1,10 @@
-//! Virtualized diff viewer, state, navigation, and in-diff search.
+//! Virtualized diff viewer, state, and in-diff search backed by [`rune_kit::diff`].
 
-pub mod chrome;
 pub mod find;
-pub(crate) mod full_texts;
-mod highlight;
-pub mod nav;
+pub(crate) mod highlight;
 pub mod state;
 pub mod view;
 
-pub use chrome::default_file_header;
 pub use find::DiffFind;
-pub use state::{DiffDocState, PreparedDiffDoc};
-pub use view::DiffViewer;
+pub use state::{DiffDocState, ExpandMode, PreparedDiffDoc, SharedFileDiffs};
+pub use view::{DiffViewer, default_file_header};

@@ -77,7 +77,7 @@ impl NarrowReview {
         let mut dropped = Vec::new();
         for (_, doc) in &mut self.open {
             if !doc.files().is_empty() || doc.full_text_bytes() > 0 {
-                dropped.push(std::mem::take(doc).into_prepared());
+                dropped.push(std::mem::take(doc).into_send_drop());
             }
         }
         if dropped.is_empty() {
@@ -109,7 +109,7 @@ impl NarrowReview {
         while self.open.len() > 1 && total > NARROW_OPEN_MAX_BYTES {
             let (p, d) = self.open.remove(0);
             total = total.saturating_sub(p.len().saturating_add(doc_bytes(&d)));
-            evicted.push(d.into_prepared());
+            evicted.push(d.into_send_drop());
         }
         if !evicted.is_empty() {
             drop_off_ui(evicted);
@@ -121,7 +121,7 @@ impl NarrowReview {
     pub fn toggle(&mut self, files: &[FileDiff], path: &str) {
         if let Some(pos) = self.open.iter().position(|(p, _)| p == path) {
             let (_, doc) = self.open.remove(pos);
-            drop_off_ui(doc.into_prepared());
+            drop_off_ui(doc.into_send_drop());
             self.shrink_slack();
             return;
         }
@@ -136,7 +136,7 @@ impl NarrowReview {
     pub fn toggle_all(&mut self, files: &[FileDiff], meta: &[ReviewFileMeta]) {
         if !self.open.is_empty() {
             let prev = std::mem::take(&mut self.open);
-            drop_off_ui(prev.into_iter().map(|(_, d)| d.into_prepared()).collect::<Vec<_>>());
+            drop_off_ui(prev.into_iter().map(|(_, d)| d.into_send_drop()).collect::<Vec<_>>());
             return;
         }
         let mut listed: Vec<_> = meta.iter().filter(|m| m.additions + m.deletions > 0).collect();
@@ -153,7 +153,7 @@ impl NarrowReview {
             let doc = DiffDocState::inline(f.clone());
             let actual = m.path.len().saturating_add(doc_bytes(&doc));
             if !self.open.is_empty() && used.saturating_add(actual) > NARROW_OPEN_MAX_BYTES {
-                drop_off_ui(doc.into_prepared());
+                drop_off_ui(doc.into_send_drop());
                 continue;
             }
             used = used.saturating_add(actual);
@@ -195,8 +195,8 @@ impl NarrowReview {
         out
     }
 
-    pub fn into_prepared(self) -> Vec<(String, PreparedDiffDoc)> {
-        self.open.into_iter().map(|(p, d)| (p, d.into_prepared())).collect()
+    pub fn into_send_drop(self) -> impl Send + 'static {
+        self.open.into_iter().map(|(p, d)| (p, d.into_send_drop())).collect::<Vec<_>>()
     }
 
     /// Settings › Wrap lines: whether `set_wrap(wrap)` would change an open diff.

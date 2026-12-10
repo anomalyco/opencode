@@ -506,7 +506,7 @@ pub fn version(app: &App, session: &str) -> DiffVersion {
         sr.map_or(0, |sr| sr.diffs.rev()),
         review.diff_mode == DiffMode::Split,
         review.expand_mode == ExpandMode::Expand,
-        sr.and_then(|sr| sr.diffs.sticky()),
+        sr.and_then(|sr| sr.diffs.sticky_file()),
         find,
     )
 }

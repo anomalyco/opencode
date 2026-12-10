@@ -242,26 +242,3 @@ pub fn diff_range(sel: rune_kit::diff::LineRange) -> LineRange {
     let end_side = (sel.end.side != sel.start.side).then_some(sel.end.side);
     LineRange { start: sel.start.line, end: sel.end.line, side: Some(sel.start.side), end_side }
 }
-
-/// Tells `notes` what a gesture did to the selection: a change, and with `ended` its end (with
-/// the line a press on the one selected line's number left, when it did that).
-pub(crate) fn hand_off<S>(
-    notes: &dyn LineNotes<S>,
-    s: &mut S,
-    path: &str,
-    before: Option<rune_kit::diff::LineRange>,
-    after: Option<rune_kit::diff::LineRange>,
-    ended: Option<Option<rune_kit::diff::LineRange>>,
-    tx: &mut Tx,
-) {
-    let after_range = after.map(diff_range);
-    if let Some(Some(line)) = ended {
-        return notes.handoff(s, path, Handoff::Unselected(diff_range(line)), tx);
-    }
-    if before.map(diff_range) != after_range {
-        notes.handoff(s, path, Handoff::Selected(after_range), tx);
-    }
-    if ended.is_some() {
-        notes.handoff(s, path, Handoff::Ended(after_range), tx);
-    }
-}
