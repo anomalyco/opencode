@@ -4,15 +4,15 @@
 //! again.
 
 use opencode_kit::integration::{McpServer, McpStatus};
-use rune::{Color, Cx, El, Key, KeyEvent, Spring, TextStyle, Transition, Tx, col, el, icon, row, spacer, text};
-use rune_kit::{ButtonVariant, Switch};
-use rune_theme_opencode::icons as ic;
-use opencode_ui::dialog::DialogSize;
+use opencode_ui::dialog::{self as dlg, DialogSize};
 use opencode_ui::palette::{Pal, kit};
 use opencode_ui::scroller::{Bar, scroller};
-use opencode_ui::style::{UI, field};
+use opencode_ui::style::UI;
+use rune::{Color, Cx, El, Key, KeyEvent, TextStyle, Transition, Tx, col, row, spacer, text};
+use rune_kit::{ButtonVariant, Switch};
+use rune_theme_opencode::icons as ic;
 
-use crate::ui::{self, BODY, DIALOG_CLOSE, LABEL, TITLE, button, status_dot};
+use crate::ui::{self, BODY, LABEL, TITLE, button, status_dot};
 use crate::{Detail, Dialog, McpHost};
 
 const ERROR: TextStyle = TextStyle::new(12.0, 440.0).mono().lh(18.0);
@@ -87,13 +87,19 @@ pub fn dialog<H: McpHost + 'static>(s: &H, p: &Pal, win: [f32; 2], hover_none: b
         // `max-width: 639px`: each row stands at least 44 tall, 8 in above and below (`search-list.css:291-297`).
         _ => list(s, p, open, win[0] < 640.0 || hover_none),
     };
-    let (card, top) = build_dialog_card(p, win, body);
-    let card = card.modal_tx(true, |s: &mut H, tx| { crate::close_dialog(s, tx); tx.animated(); });
-    ui::modal("mcp", p, card, Some(top))
+    let size = DialogSize::Large;
+    let card = dlg::compact_list_surface(p, "mcp-dialog", opencode_i18n::t!("dialog.mcp.title"))
+        .w(size.width(win[0]))
+        .max_h(size.height(win[1]))
+        .child(body)
+        .modal_tx(true, |s: &mut H, tx| { crate::close_dialog(s, tx); tx.animated(); });
+    ui::modal("mcp", p, card, Some(size.top(win[1])))
 }
 
 fn list<H: McpHost + 'static>(s: &H, p: &Pal, open: &Dialog, tall: bool) -> El {
-    let search_input = search_input_shell(&open.search, p)
+    let placeholder = opencode_i18n::t!("dialog.mcp.search.placeholder");
+    let search_input = dlg::compact_search_field_colored(&open.search, p, "mcp-search", placeholder, p.faint)
+        .label_static(placeholder)
         .on_edit_opt(|s: &mut H| s.mcp_mut().search_mut())
         .on_input_change(|s: &mut H, tx: &mut Tx| crate::clear_active(s, tx))
         .on_input_key(|s: &mut H, ev, tx| crate::key(s, ev, tx));
@@ -154,8 +160,8 @@ pub fn trailing<H: McpHost + 'static>(s: &H, p: &Pal, dir: &str, m: &McpServer) 
 
 fn detail<H: McpHost + 'static>(s: &H, p: &Pal, dir: &str, name: &str, error: &str, copied: bool) -> El {
     let busy = crate::detail_busy(s, dir, name);
-    let back = back_button_shell(p).on_press(|s: &mut H, tx: &mut Tx| crate::close_detail_from_ui(s, tx));
-    let close = close_button_shell(p).on_press(|s: &mut H, tx: &mut Tx| { crate::close_dialog(s, tx); tx.animated(); });
+    let back = dlg::dialog_back_button(p, "mcp-back").on_press(|s: &mut H, tx: &mut Tx| crate::close_detail_from_ui(s, tx));
+    let close = dlg::dialog_close_button(p, "mcp-close").mt(-2.0).mr(-2.0).on_press(|s: &mut H, tx: &mut Tx| { crate::close_dialog(s, tx); tx.animated(); });
     let details = opencode_i18n::t!("dialog.mcp.error.details", name = name, error = error);
     let (d1, n1, d2, n2) = (dir.to_owned(), name.to_owned(), dir.to_owned(), name.to_owned());
     let error_text = error.to_owned();
@@ -185,45 +191,8 @@ struct DetailButtons {
     retry_btn: El,
 }
 
-/// `<Dialog size="large" fit>` (`providers/connect/mcp-dialog.tsx`).
-fn build_dialog_card(p: &Pal, win: [f32; 2], body: El) -> (El, f32) {
-    let size = DialogSize::Large;
-    let card = opencode_ui::widgets::dialog_card(p, opencode_ui::widgets::DialogKind::List)
-        .key("mcp-dialog")
-        .role("dialog")
-        .label_static(opencode_i18n::t!("dialog.mcp.title"))
-        .w(size.width(win[0]))
-        .max_h(size.height(win[1]))
-        .clip_soft(0.0)
-        .motion(Spring::NONE)
-        .child(body);
-    (card, size.top(win[1]))
-}
-
-fn search_input_shell(edit: &rune::TextEdit, p: &Pal) -> El {
-    field(edit, UI)
-        .key("mcp-search")
-        .single_line()
-        .grow(1.0)
-        .shrink()
-        .min_w(0.0)
-        .color(p.text)
-        .placeholder(opencode_i18n::t!("dialog.mcp.search.placeholder"), p.faint)
-        .caret(p.text, p.selection)
-        .selection_style(p.field_selection)
-        .label_static(opencode_i18n::t!("dialog.mcp.search.placeholder"))
-}
-
 fn build_list_frame(p: &Pal, search_input: El, scroll: El) -> El {
-    let search_field = row()
-        .key("mcp-search-field")
-        .w_full()
-        .h(28.0)
-        .pr(6.0)
-        .gap(6.0)
-        .center_y()
-        .child(el().pl(6.0).child(icon(&ic::MAGNIFYING_GLASS, 16.0).color(p.icon_muted)))
-        .child(search_input);
+    let search_field = dlg::compact_search_row("mcp-search-field", dlg::COMPACT_SEARCH_ROW, dlg::compact_search_icon(p), search_input, None).w_full();
     // `.command-palette-compact` (`commands/dialog.css:145-158`): 6 above, 6 to the 1 pt
     // `scaleY(0.5)` hairline, 2 below.
     let search = col()
@@ -239,15 +208,13 @@ fn build_list_frame(p: &Pal, search_input: El, scroll: El) -> El {
 }
 
 fn build_list_results(p: &Pal, total_servers: usize, rows: Vec<El>) -> El {
-    // `search-list.tsx:335-380`, `search-list.css:105-108, 180-189`: when empty,
-    // `[data-slot="search-list-results"]` is hidden so its padding never sits below
-    // `[data-slot="search-list-empty"]` (`min-height: 120px`); populated rows use
-    // `.command-palette-compact` (`commands/dialog.css:184-190`: `padding: 0 6px 6px`, `gap: 2px`).
+    // `search-list.tsx:335-380`, `search-list.css:105-108, 180-189`: empty hides results padding;
+    // populated rows use `.command-palette-compact` (`padding: 0 6px 6px`, `gap: 2px`).
     if rows.is_empty() {
         let words = if total_servers > 0 { opencode_i18n::t!("dialog.mcp.search.empty") } else { opencode_i18n::t!("dialog.mcp.empty") };
-        return row().key("mcp-empty").w_full().min_h(120.0).center().child(text(words).font(UI).color(p.muted));
+        return row().key("mcp-empty").w_full().min_h(dlg::COMPACT_EMPTY_H).center().child(text(words).font(UI).color(p.muted));
     }
-    col().key("mcp-results").w_full().px(6.0).pb(6.0).gap(2.0).children(rows)
+    dlg::compact_results_col("mcp-results").children(rows)
 }
 
 fn server_row_shell(p: &Pal, m: &McpServer, active: bool, tall: bool, trailing: El) -> El {
@@ -288,32 +255,6 @@ fn action_shell(p: &Pal, key: &str, label: &str, a11y: &str, busy: bool) -> El {
         .radius(4.0)
         .child(text(label.to_owned()).font(ACTION).color(p.muted));
     if busy { e.opacity(0.5) } else { e.hover(p.hover).press(p.pressed) }
-}
-
-fn back_button_shell(p: &Pal) -> El {
-    el().key("mcp-back")
-        .role("button")
-        .label_static(opencode_i18n::t!("common.goBack"))
-        .size(20.0, 20.0)
-        .radius(4.0)
-        .center()
-        .hover(p.hover)
-        .press(p.pressed)
-        .child(icon(&ic::ARROW_LEFT, 14.0).mirror_in_rtl().color(p.icon_muted))
-}
-
-fn close_button_shell(p: &Pal) -> El {
-    el().key("mcp-close")
-        .role("button")
-        .label_static(opencode_i18n::t!("common.close"))
-        .size(20.0, 20.0)
-        .mt(-2.0)
-        .mr(-2.0)
-        .radius(4.0)
-        .center()
-        .hover(p.hover)
-        .press(p.pressed)
-        .child(icon(&DIALOG_CLOSE, 16.0).color(p.icon_muted))
 }
 
 fn build_detail_layout<H: 'static>(p: &Pal, name: &str, error: &str, buttons: DetailButtons) -> El {

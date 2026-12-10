@@ -4,23 +4,21 @@
 //! puts it. The list is the search dialog's (`search-list.css` `.search-dialog`): a bare search
 //! under a compact header, a hairline across.
 
-use rune::{Color, Cx, El, Key, KeyEvent, Spring, TextStyle, Transition, Tx, col, el, icon, row, spacer, text};
-use rune_kit::TextInput;
-use rune_theme_opencode::icons as ic;
-use opencode_ui::dialog::DialogSize;
+use opencode_ui::dialog::{self as ui_dialog, DialogSize};
 use opencode_ui::focus::FocusExt;
 use opencode_ui::palette::{Pal, kit};
+use rune::{Color, Cx, El, Key, KeyEvent, TextStyle, Transition, Tx, col, el, icon, row, spacer, text};
+use rune_kit::TextInput;
+use rune_theme_opencode::icons as ic;
 
 use crate::catalog;
 use crate::dialog::{self, BackTarget, Event, Frame};
-use crate::ui::{self, BODY, BODY_MED, DIALOG_CLOSE, Fit};
+use crate::ui::{self, BODY, BODY_MED, Fit};
 use crate::{AuthHost, ConnectHost, Open};
 
 /// The search dialog's title and description (`#64882`): 13 on a 20 line.
 const TITLE: TextStyle = TextStyle::new(13.0, 440.0).lh(20.0).tracking(-0.04);
 const DESCRIPTION: TextStyle = TextStyle::new(13.0, 440.0).lh(20.0).tracking(-0.04);
-/// The list's group labels: 12 on 18 at 440, tracking 0.05, faint.
-const GROUP: TextStyle = TextStyle::new(12.0, 440.0).lh(18.0).tracking(0.05);
 
 /// The integrations the list offers, in the TUI's groups: connected first (popular order, then
 /// alphabetical), then the remaining popular ones in their order, then the rest by name. MCP
@@ -209,42 +207,24 @@ pub fn dialog<H: ConnectHost + 'static>(s: &H, p: &Pal, win: [f32; 2]) -> Vec<El
     let frame = dialog::frame(&open.dialog);
     let authorizing = open.dialog.provider.as_ref().and_then(|p| p.step.connect()).is_some_and(crate::machine::authorizing);
     let label = title(s);
+    let surface = ui_dialog::compact_list_surface(p, "connect-dialog", label.clone());
     let surface = if frame == Frame::Models {
         let id = open.dialog.provider.as_ref().map(|pr| pr.id.clone()).unwrap_or_default();
         let pname = step_name(s, &id);
-        let body = crate::steps::models::view(s, open, p, &id, &pname, remote_label(s, p, &id));
-        opencode_ui::widgets::dialog_card(p, opencode_ui::widgets::DialogKind::List)
-            .key("connect-dialog")
-            .role("dialog")
-            .label(label)
-            .clip_soft(0.0)
-            .motion(Spring::NONE)
-            .child(body)
-            .modal_tx(true, move |s: &mut H, tx| close_on_backdrop(s, authorizing, tx))
+        surface.child(crate::steps::models::view(s, open, p, &id, &pname, remote_label(s, p, &id)))
     } else {
         let head = header(s, open, p, frame);
         let content = match frame {
             Frame::Picker => picker(s, open, p),
-            _ => build_focus_host(label.clone(), crate::steps::body(s, p, frame)),
+            _ => build_focus_host(label, crate::steps::body(s, p, frame)),
         };
-        build_dialog_surface(p, label, head, content)
-            // A stray press beside it mustn't drop a sign-in the user is finishing in the browser.
-            .modal_tx(true, move |s: &mut H, tx| close_on_backdrop(s, authorizing, tx))
-    };
+        surface.child(head).child(content)
+    }
+    // A stray press beside it mustn't drop a sign-in the user is finishing in the browser.
+    .modal_tx(true, move |s: &mut H, tx| close_on_backdrop(s, authorizing, tx));
     // `<Dialog size="large" fit>` (`providers/connect/dialog.tsx`, `#64882`): every step fits its
     // content within the large height, and the top edge stays put.
     ui::sized_modal("connect", p, DialogSize::Large, Fit::Content, win, surface)
-}
-
-fn build_dialog_surface(p: &Pal, label: String, head: El, content: El) -> El {
-    opencode_ui::widgets::dialog_card(p, opencode_ui::widgets::DialogKind::List)
-        .key("connect-dialog")
-        .role("dialog")
-        .label(label)
-        .clip_soft(0.0)
-        .motion(Spring::NONE)
-        .child(head)
-        .child(content)
 }
 
 fn build_focus_host(label: String, body: El) -> El {
@@ -262,19 +242,7 @@ fn build_focus_host(label: String, body: El) -> El {
 }
 
 fn close_button<H: ConnectHost + 'static>(p: &Pal) -> El {
-    close_button_shell(p).on_press(|s: &mut H, tx: &mut Tx| { crate::close(s, tx); tx.animated(); })
-}
-
-fn close_button_shell(p: &Pal) -> El {
-    el().key("connect-close")
-        .role("button")
-        .label_static(opencode_i18n::t!("common.close"))
-        .size(20.0, 20.0)
-        .radius(4.0)
-        .center()
-        .hover(p.hover)
-        .press(p.pressed)
-        .child(icon(&DIALOG_CLOSE, 16.0).color(p.icon_muted))
+    ui_dialog::dialog_close_button(p, "connect-close").on_press(|s: &mut H, tx: &mut Tx| { crate::close(s, tx); tx.animated(); })
 }
 
 fn crumb<H: ConnectHost + 'static>(content: El, key: &'static str, name: String, target: Option<BackTarget>) -> El {
@@ -319,46 +287,26 @@ fn header<H: ConnectHost + 'static>(s: &H, open: &Open, p: &Pal, frame: Frame) -
     }
 }
 
-fn build_picker_header(p: &Pal, close: El) -> El {
+fn build_header_row(lead: El, remote: Option<El>, close: El) -> El {
     // `.search-dialog` (`#64882`): 14 pt above, 16 at the sides, 8 below.
-    row()
-        .key("connect-header")
-        .w_full()
-        .pt(14.0)
-        .px(16.0)
-        .pb(8.0)
-        .child(
-            col()
-                .grow(1.0)
-                .shrink()
-                .gap(2.0)
-                .child(text(opencode_i18n::t!("dialog.provider.title")).font(TITLE).color(p.text))
-                .child(text(opencode_i18n::t!("dialog.provider.description")).font(DESCRIPTION).color(p.muted)),
-        )
-        .child(close.mr(-2.0))
+    row().key("connect-header").w_full().pt(14.0).px(16.0).pb(8.0).child(lead).children(remote).child(close.mr(-2.0))
+}
+
+fn build_picker_header(p: &Pal, close: El) -> El {
+    let copy = col().grow(1.0).shrink().gap(2.0)
+        .child(text(opencode_i18n::t!("dialog.provider.title")).font(TITLE).color(p.text))
+        .child(text(opencode_i18n::t!("dialog.provider.description")).font(DESCRIPTION).color(p.muted));
+    build_header_row(copy, None, close)
 }
 
 fn build_provider_header(p: &Pal, root_crumb: El, provider_crumb: El, remote: Option<El>, close: El) -> El {
     let nav = row()
-        .role("navigation")
-        .label_static(opencode_i18n::t!("provider.connect.breadcrumb.label"))
-        .grow(1.0)
-        .shrink()
-        .min_w(0.0)
-        .gap(4.0)
-        .center_y()
+        .role("navigation").label_static(opencode_i18n::t!("provider.connect.breadcrumb.label"))
+        .grow(1.0).shrink().min_w(0.0).gap(4.0).center_y()
         .child(root_crumb)
         .child(icon(&ic::CHEVRON_RIGHT, 16.0).mirror_in_rtl().color(p.icon_muted))
         .child(provider_crumb);
-    row()
-        .key("connect-header")
-        .w_full()
-        .pt(14.0)
-        .px(16.0)
-        .pb(8.0)
-        .child(nav)
-        .children(remote)
-        .child(close.mr(-2.0))
+    build_header_row(nav, remote, close)
 }
 
 /// The searchable list (`ProviderPicker`).
@@ -395,7 +343,7 @@ fn build_group_section(p: &Pal, title: &'static str, rows: Vec<El>) -> El {
         .key(format!("connect-group-{title}"))
         .w_full()
         .gap(2.0)
-        .child(el().px(8.0).pt(10.0).pb(2.0).child(text(title).font(GROUP).color(p.faint)))
+        .child(el().px(8.0).pt(10.0).pb(2.0).child(text(title).font(ui_dialog::COMPACT_SECTION_STYLE).color(p.faint)))
         .children(rows)
 }
 

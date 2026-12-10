@@ -11,14 +11,14 @@ use std::time::Duration;
 use opencode_kit::client::Server;
 use opencode_kit::model::Message;
 use opencode_search::query::{cycle, percent_encode};
+use opencode_ui::dialog as dlg;
 use opencode_ui::widgets::{DialogSize, button, dialog_window};
-use rune::{Color, Cx, El, Key, KeyEvent, LocalTime, Span, Spring, TextEdit, TextStyle, Transition, Tx, col, el, icon, row, text};
+use rune::{Cx, El, Key, KeyEvent, LocalTime, TextEdit, Tx, text};
 use rune_kit::ButtonVariant;
 use rune_theme_opencode::icons as ic;
 use serde_json::Value;
-use session_view::palette::{Elevate as _, Pal, kit};
-use session_view::scroller::{Bar, scroller};
-use session_view::style::{INSTANT, UI, field};
+use session_view::palette::{Pal, kit};
+use session_view::style::UI;
 
 use crate::message_nav::MessageNavHost;
 use machine::{Effect, Event, State};
@@ -470,17 +470,6 @@ fn on_retry(host: &mut dyn MessageNavHost, tx: &mut Tx) {
 
 // --- Display helpers ---
 
-/// The first match of the query in `s`, in the accent colour (`SearchHighlight`).
-fn highlighted(s: &str, q: &str, style: TextStyle, color: Color, accent: Color) -> El {
-    let t = text(s.to_owned()).font(style).color(color).truncate_fade();
-    let lower = s.to_lowercase();
-    let needle = q.trim().to_lowercase();
-    match lower.find(&needle) {
-        Some(at) if !needle.is_empty() && lower.len() == s.len() => t.spans(vec![Span::new(at, at + needle.len()).color(accent)]),
-        _ => t,
-    }
-}
-
 /// `getRelativeTime` (`shell/time.ts`): "Just now", "5m ago", "3h ago", "2d ago", then the local
 /// date ("Nov 3", with its year when not this year's).
 fn relative_time(now: i64, then: i64) -> String {
@@ -505,112 +494,23 @@ fn relative_time(now: i64, then: i64) -> String {
     opencode_i18n::date::format(style, session_view::turn_errors::moment(at))
 }
 
-/// The search block (`.command-palette-compact [data-slot="search-list-search"]`,
-/// `shell/commands/dialog.css:145-158`): 6 above the 28-tall field, 6 to its 1 pt `::after`
-/// hairline, 2 under it.
-const HEAD_H: f32 = 6.0 + 28.0 + 6.0 + 1.0 + 2.0;
-/// `fork-dialog-section` (`shell/search-list.css:249-263`): 10 above and 2 below its 18-tall line.
-const SECTION_H: f32 = 10.0 + 18.0 + 2.0;
-/// A row (`.fork-dialog [data-slot="search-list-row"]`, 32 tall), and the 2 between rows.
-const ROW_H: f32 = 32.0;
-const ROW_GAP: f32 = 2.0;
-/// `fork-dialog-section`'s words: 12 at 440 on an 18 line, `text-faint`.
-const SECTION: TextStyle = TextStyle::new(12.0, 440.0).lh(18.0).tracking(0.05);
-/// `.fork-dialog .search-list-trailing`: 11, tabular.
-const TIME: TextStyle = TextStyle::new(11.0, 440.0).lh(16.0).tracking(0.05).features("'tnum' 1");
-const EMPTY_H: f32 = 120.0;
-
-fn search_input_shell(host: &dyn MessageNavHost, p: &Pal) -> El {
-    field(&host.jump().search, UI)
-        .key("jump-input")
-        .label_static(opencode_i18n::t!("dialog.jump.title"))
-        .spellcheck(host.spellcheck())
-        .single_line()
-        .grow(1.0)
-        .shrink()
-        .min_w(0.0)
-        .color(p.text)
-        .placeholder(opencode_i18n::t!("common.search.placeholder"), p.text.alpha(p.text.a * 0.5))
-        .caret(p.text, p.selection)
-        .selection_style(p.field_selection)
-}
-
-fn clear_button_shell(p: &Pal) -> El {
-    el().key("jump-clear")
-        .role("button")
-        .label_static(opencode_i18n::t!("common.clear"))
-        .size(20.0, 20.0)
-        .radius(4.0)
-        .center()
-        .hover(p.hover)
-        .hover_motion(INSTANT, INSTANT)
-        .child(icon(&ic::CLOSE, 16.0).color(p.icon_muted))
-}
-
 fn row_shell(p: &Pal, r: &Row, query: &str, is_active: bool, now_ms: i64) -> El {
     let at = r.prompt.created;
     let time = (at > 0).then(|| {
         let full = opencode_i18n::date::format(opencode_i18n::date::Style::MonthDayYearTime, session_view::turn_errors::moment(LocalTime::at(at)));
-        text(relative_time(now_ms, at)).key("time").font(TIME).color(p.muted).help(full)
+        text(relative_time(now_ms, at)).key("time").font(dlg::COMPACT_TIME_STYLE).color(p.muted).help(full)
     });
-    let line = highlighted(&r.snippet, query, UI, p.text, p.accent).key("text").grow(1.0).shrink().min_w(0.0);
-    row()
-        .key(format!("jump-row-{}", r.prompt.id))
-        .role("option")
-        .label(r.snippet.clone())
-        .w_full()
-        .h(ROW_H)
-        .pl(8.0)
-        .pr(6.0)
-        .gap(12.0)
-        .center_y()
-        .radius(6.0)
-        .fill(if is_active { p.hover } else { Color::TRANSPARENT })
-        .transition(Transition::none())
-        .motion(Spring::NONE)
-        .child(line)
-        .children(time)
-}
-
-fn dialog_shell(p: &Pal, w: f32, scroll_h: f32, search: El, note: &'static str, retry: Option<El>, scroll: El) -> El {
-    col()
-        .key("jump-dialog")
-        .role("dialog")
-        .label_static(opencode_i18n::t!("dialog.jump.title"))
-        .w(w)
-        .h(HEAD_H + SECTION_H + scroll_h)
-        .radius(12.0)
-        .fill(p.bg_base)
-        .elevate(p.overlay)
-        .clip_soft(0.0)
-        .transition(Transition::none())
-        .motion(Spring::NONE)
-        .child(col().key("jump-search").w_full().pt(6.0).px(6.0).child(search))
-        .child(rune::hairline(p.border).key("jump-divider").w_full().mt(6.0).mb(2.0))
-        .child(
-            row()
-                .key("jump-desc")
-                .w_full()
-                .h(SECTION_H)
-                .px(14.0)
-                .pt(10.0)
-                .pb(2.0)
-                .gap(8.0)
-                .center_y()
-                .child(text(note).font(SECTION).color(p.faint).truncate().grow(1.0).shrink().min_w(0.0))
-                .children(retry),
-        )
-        .child(scroll)
+    let line = dlg::highlight_match(&r.snippet, query, UI, p.text, p.accent).key("text").grow(1.0).shrink().min_w(0.0);
+    dlg::compact_option_row(p, format!("jump-row-{}", r.prompt.id), r.snippet.clone(), is_active, 12.0).child(line).children(time)
 }
 
 /// Desktop's `JumpToMessage` (`jump-to-message.tsx`) in `<Dialog size="large" fit>`, as Fork from
 /// message draws it: large, as tall as its rows up to the size's height.
 pub fn view<H: MessageNavHost + 'static>(s: &H, p: &Pal, cx: &Cx<H>) -> [El; 2] {
     let host: &dyn MessageNavHost = s;
-    let [win_w, win_h] = dialog_window(cx, host.zoom());
+    let win = dialog_window(cx, host.zoom());
     let size = DialogSize::Large;
-    let w = size.width(win_w);
-    let max_h = size.height(win_h);
+    let (w, max_h) = (size.width(win[0]), size.height(win[1]));
     let list_rows = rows(host);
     let any = !prompts(host).is_empty();
     let opening = host.jump().machine.opening();
@@ -620,28 +520,20 @@ pub fn view<H: MessageNavHost + 'static>(s: &H, p: &Pal, cx: &Cx<H>) -> [El; 2] 
     let typed = !host.jump().search.text.is_empty();
     let now_ms = host.now_ms();
 
-    let search_input = search_input_shell(host, p)
+    let search_input = dlg::compact_search_field(&host.jump().search, p, "jump-input", opencode_i18n::t!("common.search.placeholder"))
+        .label_static(opencode_i18n::t!("dialog.jump.title"))
+        .spellcheck(host.spellcheck())
         .on_edit(|s: &mut H| &mut s.jump_mut().search)
         .on_input_change(|s: &mut H, tx: &mut Tx| on_query_change(s, tx))
         .on_input_key(|s: &mut H, ev, tx| key_or_shortcut(s, ev, tx));
-    let clear = (typed && !opening).then(|| clear_button_shell(p).on_press(|s: &mut H, tx: &mut Tx| clear_search(s, tx)));
-    let search = row()
-        .key("jump-field")
-        .h(28.0)
-        .pl(8.0)
-        .pr(6.0)
-        .gap(8.0)
-        .center_y()
-        .child(icon(&ic::MAGNIFYING_GLASS, 16.0).color(p.icon_muted))
-        .child(search_input)
-        .children(clear);
+    let clear = (typed && !opening).then(|| dlg::compact_clear_button(p, "jump-clear", &ic::CLOSE).on_press(|s: &mut H, tx: &mut Tx| clear_search(s, tx)));
+    let search = dlg::compact_search_row("jump-field", dlg::COMPACT_SEARCH_ROW_WIDE, dlg::compact_search_icon(p), search_input, clear);
 
     let (list, content_h) = if list_rows.is_empty() {
         let empty = status.unwrap_or(if any { opencode_i18n::t!("dialog.jump.noMatches") } else { opencode_i18n::t!("dialog.jump.empty") });
-        let el = col().key("jump-results").w_full().child(col().key("jump-empty").w_full().h(EMPTY_H).center().child(text(empty).font(UI).color(p.muted)));
-        (el, EMPTY_H)
+        (dlg::compact_empty_results(p, "jump-results", "jump-empty", empty), dlg::COMPACT_EMPTY_H)
     } else {
-        let mut el = col().key("jump-results").w_full().px(6.0).pb(6.0).gap(ROW_GAP);
+        let mut el = dlg::compact_results_col("jump-results");
         for r in &list_rows {
             let is_active = active == Some(r.prompt.id.as_str());
             let (pick, hover_id) = (r.prompt.id.clone(), r.prompt.id.clone());
@@ -650,9 +542,9 @@ pub fn view<H: MessageNavHost + 'static>(s: &H, p: &Pal, cx: &Cx<H>) -> [El; 2] 
                 .on_press(move |s: &mut H, tx: &mut Tx| choose(s, &pick, tx));
             el = el.child(item);
         }
-        (el, list_rows.len() as f32 * (ROW_H + ROW_GAP) - ROW_GAP + 6.0)
+        (el, dlg::compact_rows_height(list_rows.len()))
     };
-    let scroll_h = content_h.min(max_h - HEAD_H - SECTION_H).max(0.0);
+    let scroll_h = content_h.min(max_h - dlg::COMPACT_HEAD_H - dlg::COMPACT_SECTION_H).max(0.0);
 
     // The description, or the machine's note once there are rows to keep it beside; Retry after
     // a history that didn't load.
@@ -666,8 +558,11 @@ pub fn view<H: MessageNavHost + 'static>(s: &H, p: &Pal, cx: &Cx<H>) -> [El; 2] 
             .build(&kit(p))
             .key("jump-retry")
     });
-    let scroll = scroller("jump-scroll").bar(Bar::MenuScroll).build::<H>(p, col().role("listbox").w_full().h(scroll_h), list);
-    let dialog = dialog_shell(p, w, scroll_h, search, note, retry, scroll).modal(true, |s: &mut H| close(s, true));
-    let scrim = el().key("jump-scrim").absolute(0.0, 0.0).w_full().h_full().fill(p.scrim).transition(Transition::none());
-    [scrim, dialog.absolute((win_w - w) / 2.0, size.top(win_h)).raise()]
+    let scroll = dlg::compact_listbox_scroll::<H>("jump-scroll", p, scroll_h, list);
+    let section = dlg::compact_section_bar(p, "jump-desc", note, retry);
+    let card = dlg::CompactCard { dialog: "jump-dialog", label: opencode_i18n::t!("dialog.jump.title"), search: "jump-search", divider: "jump-divider" };
+    let dialog = dlg::compact_dialog_card(p, card, [w, dlg::COMPACT_HEAD_H + dlg::COMPACT_SECTION_H + scroll_h], search, Some(section), scroll)
+        .modal(true, |s: &mut H| close(s, true));
+    let [scrim, card] = dlg::compact_modal_layer("jump-scrim", p, size, win, dialog);
+    [scrim, card.raise()]
 }

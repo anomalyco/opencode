@@ -1,5 +1,7 @@
 //! Desktop's four dialog sizes (`overlays/dialog/dialog.css`, `dialog.tsx`; anomalyco/opencode
-//! #63432, #64206, #64882, #66339). Every dialog takes one; none sets its own width or height (`scripts/dialog-size.sh`).
+//! #63432, #64206, #64882, #66339) and the shared `.command-palette-compact` search-list chrome
+//! (`shell/commands/dialog.css:145-234`, `ui/forms/search-list/search-list.css`). Every dialog
+//! takes a [`DialogSize`]; none sets its own width or height (`scripts/dialog-size.sh`).
 //!
 //! - `Normal`: 480 wide, 368 tall, for confirmations, sign-ins and small forms.
 //! - `Tall`: 480 × 600, for a short form that reveals a list under a choice (`dialog.css:163-180`).
@@ -9,6 +11,14 @@
 //! Each clamps to the window. A dialog that fits its content grows up to its size's height; a
 //! tall or larger one, or an anchored normal one, keeps its top edge where the full height would
 //! put it, so only its bottom edge moves as the content changes.
+
+use rune::{Color, El, Icon, Span, Spring, TextEdit, TextStyle, Transition, col, el, icon, row, text};
+use rune_theme_opencode::icons as ic;
+
+use crate::palette::{Elevate as _, Pal};
+use crate::scroller::{Bar, scroller};
+use crate::style::{INSTANT, UI, field};
+use crate::widgets::{DIALOG_CLOSE, DialogKind, dialog_card};
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum DialogSize {
@@ -57,14 +67,158 @@ impl DialogSize {
 
 /// Dialog presence: a small centred scale with its scrim. Rune reduces this to a short
 /// opacity fade when Reduce Motion is enabled (no travel or scale).
-pub fn transition() -> rune::Transition {
-    rune::Transition::scale(0.96).springs(rune::SpringPair::new(rune::Spring::new(0.2, 0.0), rune::Spring::new(0.15, 0.0)))
+pub fn transition() -> Transition {
+    Transition::scale(0.96).springs(rune::SpringPair::new(Spring::new(0.2, 0.0), Spring::new(0.15, 0.0)))
 }
 
 /// The backdrop uses the card's timing without scaling the window-sized scrim.
-pub fn scrim_transition() -> rune::Transition {
-    rune::Transition::opacity().springs(transition().springs)
+pub fn scrim_transition() -> Transition {
+    Transition::opacity().springs(transition().springs)
 }
 
 /// Shared dialog heading: the calibrated medium Inter face.
-pub const TITLE: rune::TextStyle = rune::TextStyle::new(15.0, 530.0).lh(20.0).tracking(-0.13);
+pub const TITLE: TextStyle = TextStyle::new(15.0, 530.0).lh(20.0).tracking(-0.13);
+
+/// Shared `.command-palette-compact` search-list layout metrics and typography.
+pub const COMPACT_HEAD_H: f32 = 6.0 + 28.0 + 6.0 + 1.0 + 2.0;
+pub const COMPACT_SECTION_H: f32 = 10.0 + 18.0 + 2.0;
+pub const COMPACT_ROW_H: f32 = 32.0;
+pub const COMPACT_ROW_GAP: f32 = 2.0;
+pub const COMPACT_EMPTY_H: f32 = 120.0;
+pub const COMPACT_SECTION_STYLE: TextStyle = TextStyle::new(12.0, 440.0).lh(18.0).tracking(0.05);
+pub const COMPACT_TIME_STYLE: TextStyle = TextStyle::new(11.0, 440.0).lh(16.0).tracking(0.05).features("'tnum' 1");
+
+/// Height, horizontal insets, and gap for [`compact_search_row`].
+#[derive(Clone, Copy)]
+pub struct SearchRowMetrics { pub h: f32, pub pl: f32, pub pr: f32, pub gap: f32 }
+
+pub const COMPACT_SEARCH_ROW: SearchRowMetrics = SearchRowMetrics { h: 28.0, pl: 6.0, pr: 6.0, gap: 6.0 };
+pub const COMPACT_SEARCH_ROW_WIDE: SearchRowMetrics = SearchRowMetrics { h: 28.0, pl: 8.0, pr: 6.0, gap: 8.0 };
+
+/// Element keys and accessibility label for [`compact_dialog_card`].
+#[derive(Clone, Copy)]
+pub struct CompactCard { pub dialog: &'static str, pub label: &'static str, pub search: &'static str, pub divider: &'static str }
+
+/// First case-insensitive match of `q` in `s`, as an accent-coloured [`Span`].
+pub fn first_match_span(s: &str, q: &str, accent: Color) -> Option<Span> {
+    let (lower, needle) = (s.to_lowercase(), q.trim().to_lowercase());
+    match lower.find(&needle) {
+        Some(at) if !needle.is_empty() && lower.len() == s.len() => Some(Span::new(at, at + needle.len()).color(accent)),
+        _ => None,
+    }
+}
+
+/// Renders `s` with fade truncation and the first case-insensitive match of `q` in `accent` (`SearchHighlight`).
+pub fn highlight_match(s: &str, q: &str, style: TextStyle, color: Color, accent: Color) -> El {
+    let t = text(s.to_owned()).font(style).color(color).truncate_fade();
+    match first_match_span(s, q, accent) { Some(span) => t.spans(vec![span]), None => t }
+}
+
+/// Renders `s` truncated with ellipsis and the first locale-folded match of `q` in `accent`.
+pub fn highlight_folded(s: &str, q: &str, style: TextStyle, color: Color, accent: Color) -> El {
+    let t = text(s.to_owned()).font(style).color(color).truncate();
+    let fold = rune_kit::search::Fold::for_language(opencode_i18n::locale().tag());
+    match fold.find(s, q.trim()).first() { Some(r) => t.spans(vec![Span::new(r.start, r.end).color(accent)]), None => t }
+}
+
+/// Muted 16 pt magnifying-glass glyph for compact search headers.
+pub fn compact_search_icon(p: &Pal) -> El { icon(&ic::MAGNIFYING_GLASS, 16.0).color(p.icon_muted) }
+
+/// Single-line transparent search input (`text-input-v2` base) with explicit placeholder ink.
+pub fn compact_search_field_colored(edit: &TextEdit, p: &Pal, key: &'static str, placeholder: &'static str, placeholder_ink: Color) -> El {
+    field(edit, UI)
+        .key(key).single_line().grow(1.0).shrink().min_w(0.0).color(p.text)
+        .placeholder(placeholder, placeholder_ink).caret(p.text, p.selection).selection_style(p.field_selection)
+}
+
+/// Single-line transparent search input using `.command-palette-compact`'s half-strength base ink.
+pub fn compact_search_field(edit: &TextEdit, p: &Pal, key: &'static str, placeholder: &'static str) -> El {
+    compact_search_field_colored(edit, p, key, placeholder, p.text.alpha(p.text.a * 0.5))
+}
+
+/// Compact search row: leading icon or back button, single-line input, and optional trailing clear button.
+pub fn compact_search_row(key: &'static str, m: SearchRowMetrics, leading: El, input: El, trailing: Option<El>) -> El {
+    row().key(key).h(m.h).pl(m.pl).pr(m.pr).gap(m.gap).center_y().child(leading).child(input).children(trailing)
+}
+
+/// 20×20 compact icon button (`4 pt` corners, centered glyph, hover overlay).
+pub fn compact_icon_button(p: &Pal, key: &'static str, label: &'static str, glyph: El) -> El {
+    el().key(key).role("button").label_static(label).size(20.0, 20.0).radius(4.0).center().hover(p.hover).child(glyph)
+}
+
+/// Compact search-input clear button (`common.clear`, instant hover transition).
+pub fn compact_clear_button(p: &Pal, key: &'static str, glyph: &'static Icon) -> El {
+    compact_icon_button(p, key, opencode_i18n::t!("common.clear"), icon(glyph, 16.0).color(p.icon_muted)).hover_motion(INSTANT, INSTANT)
+}
+
+/// Shared 20×20 dialog close button (`common.close`, `DIALOG_CLOSE` glyph).
+pub fn dialog_close_button(p: &Pal, key: &'static str) -> El {
+    compact_icon_button(p, key, opencode_i18n::t!("common.close"), icon(&DIALOG_CLOSE, 16.0).color(p.icon_muted)).press(p.pressed)
+}
+
+/// Shared 20×20 dialog back button (`common.goBack`, mirrored 14 pt `ARROW_LEFT` glyph).
+pub fn dialog_back_button(p: &Pal, key: &'static str) -> El {
+    compact_icon_button(p, key, opencode_i18n::t!("common.goBack"), icon(&ic::ARROW_LEFT, 14.0).mirror_in_rtl().color(p.icon_muted)).press(p.pressed)
+}
+
+/// Compact list group heading (`30 pt` tall, `8 pt` horizontal padding, `10 pt` above / `2 pt` below).
+pub fn compact_group_heading(p: &Pal, key: &'static str, title: &'static str) -> El {
+    row().key(key).h(COMPACT_SECTION_H).px(8.0).pt(10.0).pb(2.0).center_y().child(text(title).font(COMPACT_SECTION_STYLE).color(p.faint))
+}
+
+/// Compact section/description bar (`30 pt` tall, `14 pt` horizontal padding, optional trailing control).
+pub fn compact_section_bar(p: &Pal, key: &'static str, note: &'static str, trailing: Option<El>) -> El {
+    row().key(key).w_full().h(COMPACT_SECTION_H).px(14.0).pt(10.0).pb(2.0).gap(8.0).center_y()
+        .child(text(note).font(COMPACT_SECTION_STYLE).color(p.faint).truncate().grow(1.0).shrink().min_w(0.0))
+        .children(trailing)
+}
+
+/// Centered `120 pt` empty-state block (`search-list-empty`).
+pub fn compact_empty_box(p: &Pal, key: &'static str, message: Option<&'static str>) -> El {
+    col().key(key).w_full().h(COMPACT_EMPTY_H).center().children(message.map(|msg| text(msg).font(UI).color(p.muted)))
+}
+
+/// Empty-state results wrapper (`results_key` holding `empty_key`).
+pub fn compact_empty_results(p: &Pal, results_key: &'static str, empty_key: &'static str, message: &'static str) -> El {
+    col().key(results_key).w_full().child(compact_empty_box(p, empty_key, Some(message)))
+}
+
+/// Standard `.command-palette-compact` results column (`6 pt` horizontal/bottom padding, `2 pt` gap).
+pub fn compact_results_col(key: &'static str) -> El { col().key(key).w_full().px(6.0).pb(6.0).gap(COMPACT_ROW_GAP) }
+
+/// Content height of `count` uniform `COMPACT_ROW_H` rows inside [`compact_results_col`].
+pub fn compact_rows_height(count: usize) -> f32 { count as f32 * (COMPACT_ROW_H + COMPACT_ROW_GAP) - COMPACT_ROW_GAP + 6.0 }
+
+/// Compact search-list option row (`32 pt` tall, `8/6 pt` horizontal padding, `6 pt` corners).
+pub fn compact_option_row(p: &Pal, key: String, label: String, active: bool, gap: f32) -> El {
+    row().key(key).role("option").label(label).w_full().h(COMPACT_ROW_H).pl(8.0).pr(6.0).gap(gap).center_y().radius(6.0)
+        .fill(if active { p.hover } else { Color::TRANSPARENT }).transition(Transition::none()).motion(Spring::NONE)
+}
+
+/// `Bar::MenuScroll` listbox scroller (`role="listbox"`, `scroll_h` tall).
+pub fn compact_listbox_scroll<S: 'static>(key: &'static str, p: &Pal, scroll_h: f32, list: El) -> El {
+    scroller(key).bar(Bar::MenuScroll).build::<S>(p, col().role("listbox").w_full().h(scroll_h), list)
+}
+
+/// `.command-palette-compact` dialog card (`12 pt` rounded `p.bg_base` surface with `p.overlay`
+/// elevation, search wrapper, `::after` hairline, optional section bar, and scrollable body).
+pub fn compact_dialog_card(p: &Pal, card: CompactCard, size: [f32; 2], search: El, section: Option<El>, scroll: El) -> El {
+    col().key(card.dialog).role("dialog").label_static(card.label).w(size[0]).h(size[1]).radius(12.0)
+        .fill(p.bg_base).elevate(p.overlay).clip_soft(0.0).transition(Transition::none()).motion(Spring::NONE)
+        .child(col().key(card.search).w_full().pt(6.0).px(6.0).child(search))
+        .child(rune::hairline(p.border).key(card.divider).w_full().mt(6.0).mb(2.0))
+        .children(section)
+        .child(scroll)
+}
+
+/// List-surface dialog card (`DialogKind::List`, `clip_soft(0.0)`), ready for sizing and children.
+pub fn compact_list_surface(p: &Pal, key: &'static str, label: impl Into<String>) -> El {
+    dialog_card(p, DialogKind::List).key(key).label(label).clip_soft(0.0)
+}
+
+/// Instant full-window scrim plus `dialog` positioned horizontally centred at `size.top(win[1])`.
+pub fn compact_modal_layer(scrim_key: &'static str, p: &Pal, size: DialogSize, win: [f32; 2], dialog: El) -> [El; 2] {
+    let [win_w, win_h] = win;
+    let scrim = el().key(scrim_key).absolute(0.0, 0.0).w_full().h_full().fill(p.scrim).transition(Transition::none());
+    [scrim, dialog.absolute((win_w - size.width(win_w)) / 2.0, size.top(win_h))]
+}

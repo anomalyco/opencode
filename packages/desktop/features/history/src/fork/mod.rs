@@ -15,13 +15,13 @@ use opencode_kit::mention;
 use opencode_kit::model::{Message, OptTimestamp, SessionInfo, SessionOutcome, SharedStr, Transcript};
 use opencode_kit::wire_error::WireError;
 use opencode_search::query::cycle;
+use opencode_ui::dialog as dlg;
 use opencode_ui::widgets::{DialogSize, dialog_window};
 use rune::machine::Attempt;
-use rune::{Color, Cx, El, Key, KeyEvent, LocalTime, Spring, TextEdit, Transition, Tx, col, el, icon, row, text};
+use rune::{Cx, El, Key, KeyEvent, LocalTime, TextEdit, Tx, row, text};
 use rune_theme_opencode::icons as ic;
-use session_view::palette::{Elevate as _, Pal};
-use session_view::scroller::{Bar, scroller};
-use session_view::style::{INSTANT, UI, field};
+use session_view::palette::Pal;
+use session_view::style::UI;
 
 use crate::rewind::{SavedDraft, draft_from_message_with};
 use machine::{Boundary, Effect, Event, Surface, Target};
@@ -618,105 +618,17 @@ fn on_row_press(host: &mut dyn ForkHost, sid: &str, key: &str, tx: &mut Tx) {
     fork_target(host, sid, target_from_key(key), tx);
 }
 
-/// The search block (`.command-palette-compact [data-slot="search-list-search"]`,
-/// `shell/commands/dialog.css:145-158`): 6 above the 28-tall field, 6 to its 1 pt `::after`
-/// hairline, 2 under it.
-const HEAD_H: f32 = 6.0 + 28.0 + 6.0 + 1.0 + 2.0;
-/// `fork-dialog-section` (`shell/search-list.css:249-263`): 10 above and 2 below its 18-tall line.
-const SECTION_H: f32 = 10.0 + 18.0 + 2.0;
-/// A row (`.fork-dialog [data-slot="search-list-row"]`, 32 tall), and the 2 between rows.
-const ROW_H: f32 = 32.0;
-const ROW_GAP: f32 = 2.0;
-/// `fork-dialog-section`'s words: 12 at 440 on an 18 line, `text-faint`.
-const SECTION: rune::TextStyle = rune::TextStyle::new(12.0, 440.0).lh(18.0).tracking(0.05);
-/// `.fork-dialog .search-list-trailing`: 11, tabular.
-const TIME: rune::TextStyle = rune::TextStyle::new(11.0, 440.0).lh(16.0).tracking(0.05).features("'tnum' 1");
-/// `search-list-empty`.
-const EMPTY_H: f32 = 120.0;
-
-fn search_input_shell(host: &dyn ForkHost, p: &Pal) -> El {
-    field(&host.fork().search, UI)
-        .key("fork-input")
-        .spellcheck(host.spellcheck())
-        .single_line()
-        .grow(1.0)
-        .shrink()
-        .min_w(0.0)
-        .color(p.text)
-        .placeholder(opencode_i18n::t!("common.search.placeholder"), p.text.alpha(p.text.a * 0.5))
-        .caret(p.text, p.selection)
-        .selection_style(p.field_selection)
-}
-
-fn clear_button_shell(p: &Pal) -> El {
-    el().key("fork-clear")
-        .role("button")
-        .label_static(opencode_i18n::t!("common.clear"))
-        .size(20.0, 20.0)
-        .radius(4.0)
-        .center()
-        .hover(p.hover)
-        .hover_motion(INSTANT, INSTANT)
-        .child(icon(&ic::CIRCLE_XMARK, 16.0).color(p.icon_muted))
-}
-
 fn row_shell(p: &Pal, item: &ForkableMessage, is_active: bool, is_pending: bool, slow: bool) -> El {
     let trailing = if is_pending {
         // Past `SLOW` the wait says what it waits for (Desktop's loader says nothing).
         let words = slow.then(|| text(opencode_i18n::t!("rune.fork.slow")).key("slow").font(UI).color(p.muted));
         Some(row().key("pending").gap(6.0).center_y().children(words).child(rune_kit::Loader::new().size(12.0).build(&opencode_ui::palette::kit(p))))
     } else {
-        (!item.time.is_empty()).then(|| text(item.time.clone()).key("time").font(TIME).color(p.muted))
+        (!item.time.is_empty()).then(|| text(item.time.clone()).key("time").font(dlg::COMPACT_TIME_STYLE).color(p.muted))
     };
-    // `search-list-row`: 8 in, 12 between the text and the time, 6 pt corners, the hover
-    // overlay while lit; the text 13 at 440 in `text-base`, the time in `text-muted`.
-    row()
-        .key(format!("fork-row-{}", item.id))
-        .role("option")
-        .label(item.text.clone())
-        .w_full()
-        .h(ROW_H)
-        .pl(8.0)
-        .pr(6.0)
-        .gap(12.0)
-        .center_y()
-        .radius(6.0)
-        .fill(if is_active { p.hover } else { Color::TRANSPARENT })
-        .transition(Transition::none())
-        .motion(Spring::NONE)
+    dlg::compact_option_row(p, format!("fork-row-{}", item.id), item.text.clone(), is_active, 12.0)
         .child(text(item.text.clone()).key("text").font(UI).color(p.text).truncate().grow(1.0).shrink().min_w(0.0))
         .children(trailing)
-}
-
-fn dialog_shell(p: &Pal, w: f32, scroll_h: f32, search: El, scroll: El) -> El {
-    col()
-        .key("fork-dialog")
-        .role("dialog")
-        .label_static(opencode_i18n::t!("command.session.fork"))
-        .w(w)
-        .h(HEAD_H + SECTION_H + scroll_h)
-        .radius(12.0)
-        .fill(p.bg_base)
-        .elevate(p.overlay)
-        .clip_soft(0.0)
-        .transition(Transition::none())
-        .motion(Spring::NONE)
-        .child(col().key("fork-search").w_full().pt(6.0).px(6.0).child(search))
-        // `::after`: a 1 pt rule drawn at half its height (`scaleY(0.5)`) across the dialog, 6
-        // under the field and 2 above the section (`commands/dialog.css:152-158`).
-        .child(rune::hairline(p.border).key("fork-divider").w_full().mt(6.0).mb(2.0))
-        .child(
-            row()
-                .key("fork-desc")
-                .w_full()
-                .h(SECTION_H)
-                .px(14.0)
-                .pt(10.0)
-                .pb(2.0)
-                .center_y()
-                .child(text(opencode_i18n::t!("dialog.fork.description")).font(SECTION).color(p.faint)),
-        )
-        .child(scroll)
 }
 
 /// Desktop's `DialogFork` (`fork-dialog.tsx`, `search-list.css:243-289`) in
@@ -724,10 +636,9 @@ fn dialog_shell(p: &Pal, w: f32, scroll_h: f32, search: El, scroll: El) -> El {
 /// as tall as its rows up to the size's height, growing down from its top edge.
 pub fn view<H: ForkHost + 'static>(s: &H, p: &Pal, cx: &Cx<H>) -> [El; 2] {
     let host: &dyn ForkHost = s;
-    let [win_w, win_h] = dialog_window(cx, host.zoom());
+    let win = dialog_window(cx, host.zoom());
     let size = DialogSize::Large;
-    let w = size.width(win_w);
-    let max_h = size.height(win_h);
+    let (w, max_h) = (size.width(win[0]), size.height(win[1]));
     let all = options(host);
     let list_items = filtered(host);
     let (active, slow) = match &host.fork().modal {
@@ -740,36 +651,24 @@ pub fn view<H: ForkHost + 'static>(s: &H, p: &Pal, cx: &Cx<H>) -> [El; 2] {
     let session = host.active_session_id().unwrap_or_default().to_owned();
     let typed = !host.fork().search.text.is_empty();
 
-    // `text-input-v2` (base) in the fork dialog: 28 tall and transparent, the glyph 8 in and 8
-    // from the text, the placeholder in `text-base` at half strength, and the clear button
-    // (`circle-xmark`) once something is typed.
-    let search_input = search_input_shell(host, p)
+    let search_input = dlg::compact_search_field(&host.fork().search, p, "fork-input", opencode_i18n::t!("common.search.placeholder"))
+        .spellcheck(host.spellcheck())
         .on_edit(|s: &mut H| &mut s.fork_mut().search)
         .on_input_change(|s: &mut H, tx: &mut Tx| on_query_change(s, tx))
         .on_input_key(|s: &mut H, ev, tx| key_or_shortcut(s, ev, tx));
-    let clear = typed.then(|| clear_button_shell(p).on_press(|s: &mut H, tx: &mut Tx| clear_search(s, tx)));
-    let search = row()
-        .key("fork-field")
-        .h(28.0)
-        .pl(8.0)
-        .pr(if typed { 2.0 } else { 6.0 })
-        .gap(8.0)
-        .center_y()
-        .child(icon(&ic::MAGNIFYING_GLASS, 16.0).color(p.icon_muted))
-        .child(search_input)
-        .children(clear);
+    let clear = typed.then(|| dlg::compact_clear_button(p, "fork-clear", &ic::CIRCLE_XMARK).on_press(|s: &mut H, tx: &mut Tx| clear_search(s, tx)));
+    let search_metrics = dlg::SearchRowMetrics { pr: if typed { 2.0 } else { 6.0 }, ..dlg::COMPACT_SEARCH_ROW_WIDE };
+    let search = dlg::compact_search_row("fork-field", search_metrics, dlg::compact_search_icon(p), search_input, clear);
 
-    // `search-list-results` in the compact dialog: 6 in at the sides and foot, rows 2 apart.
     let (list, content_h) = if list_items.is_empty() {
         let empty = if all.is_empty() { opencode_i18n::t!("dialog.fork.empty") } else { opencode_i18n::t!("dialog.fork.search.empty") };
-        let el = col().key("fork-results").w_full().child(col().key("fork-empty").w_full().h(EMPTY_H).center().child(text(empty).font(UI).color(p.muted)));
-        (el, EMPTY_H)
+        (dlg::compact_empty_results(p, "fork-results", "fork-empty", empty), dlg::COMPACT_EMPTY_H)
     } else {
         // While a fork runs the rows hold still, and its row shows a loader for its time
         // (`fork-dialog.tsx:164-189`, `Loader class="size-3"`).
         let pending = host.fork().pending();
         let pending_key = pending.as_ref().map(target_key);
-        let mut el = col().key("fork-results").w_full().px(6.0).pb(6.0).gap(ROW_GAP);
+        let mut el = dlg::compact_results_col("fork-results");
         for item in &list_items {
             let is_active = active == Some(&item.id);
             let is_pending = pending_key == Some(item.id.as_str());
@@ -779,12 +678,14 @@ pub fn view<H: ForkHost + 'static>(s: &H, p: &Pal, cx: &Cx<H>) -> [El; 2] {
                 .on_press(move |s: &mut H, tx: &mut Tx| on_row_press(s, &sid, &mid, tx));
             el = el.child(r);
         }
-        (el, list_items.len() as f32 * (ROW_H + ROW_GAP) - ROW_GAP + 6.0)
+        (el, dlg::compact_rows_height(list_items.len()))
     };
-    let scroll_h = content_h.min(max_h - HEAD_H - SECTION_H).max(0.0);
-    // A `MenuScroll` with the app's `.search-list-scroll` (`fork-dialog.tsx:152`): no edge fades.
-    let scroll = scroller("fork-scroll").bar(Bar::MenuScroll).build::<H>(p, col().role("listbox").w_full().h(scroll_h), list);
-    let dialog = dialog_shell(p, w, scroll_h, search, scroll).modal(true, |s: &mut H| close(s, true));
-    let scrim = el().key("fork-scrim").absolute(0.0, 0.0).w_full().h_full().fill(p.scrim).transition(Transition::none());
-    [scrim, dialog.absolute((win_w - w) / 2.0, size.top(win_h)).raise()]
+    let scroll_h = content_h.min(max_h - dlg::COMPACT_HEAD_H - dlg::COMPACT_SECTION_H).max(0.0);
+    let scroll = dlg::compact_listbox_scroll::<H>("fork-scroll", p, scroll_h, list);
+    let section = dlg::compact_section_bar(p, "fork-desc", opencode_i18n::t!("dialog.fork.description"), None);
+    let card = dlg::CompactCard { dialog: "fork-dialog", label: opencode_i18n::t!("command.session.fork"), search: "fork-search", divider: "fork-divider" };
+    let dialog = dlg::compact_dialog_card(p, card, [w, dlg::COMPACT_HEAD_H + dlg::COMPACT_SECTION_H + scroll_h], search, Some(section), scroll)
+        .modal(true, |s: &mut H| close(s, true));
+    let [scrim, card] = dlg::compact_modal_layer("fork-scrim", p, size, win, dialog);
+    [scrim, card.raise()]
 }
