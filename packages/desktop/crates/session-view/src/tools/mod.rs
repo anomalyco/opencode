@@ -42,7 +42,7 @@ use crate::style::{HOVER_FADE, INSTANT, TOOL_CODE, UI, arrow, readable};
 pub(crate) use console::script_console;
 pub use console::{console_open, follow as shell_follow};
 pub use details::{is_open as details_open, on_key as details_key, overlay as details_overlay};
-pub use files::{draws_card as file_draws_card, group as file_group, is_file_tool, shut_files, shut_group};
+pub use files::{draws_card as file_draws_card, group as file_group, is_file_tool, shut_files};
 pub use execute::script_output_text;
 
 /// Approximate UI-thread heap bytes retained in tool-view TLS caches
@@ -216,13 +216,8 @@ pub fn sub_key(id: &str, part: impl std::fmt::Display) -> String {
 }
 
 /// Whether call `c` shows a body below its 28 pt trigger line (so its visual foot sits at its
-/// box's bottom rather than 6 pt inside the trigger).
-pub fn shows_body<S: TimelineHost>(s: &S, cx: Ctx, c: &Call) -> bool {
-    shows_body_with(s, cx, c, false)
-}
-
-/// Like [`shows_body`], with `after_changes` indicating whether a flat `execute` call's Output
-/// row moved after its script file changes (`opencode#66509`).
+/// box's bottom rather than 6 pt inside the trigger), with `after_changes` indicating whether a
+/// flat `execute` call's Output row moved after its script file changes (`opencode#66509`).
 pub fn shows_body_with<S: TimelineHost>(s: &S, cx: Ctx, c: &Call, after_changes: bool) -> bool {
     let is_shell_msg = c.summary().shell_message;
     let cx = if is_shell_msg { Ctx { live: true, ..cx } } else { cx };

@@ -4,7 +4,11 @@
 
 use rune::{Anim, Color, Curve, Easing, El, Key, KeyEvent, Spring, TextEdit, TextStyle, Tx, col, row, text};
 
-use super::classic::{CustomInputSpec, OptionContent, QUESTION, attach_option_content, build_custom_input, details_scroll, dock_fade, mark, max_dock_h};
+use super::classic::{
+    CustomInputSpec, OptionContent, QUESTION, attach_option_content, build_custom_input,
+    details_scroll, dock_fade, mark, max_dock_h, options_scroll, press_option, prompt_text,
+    set_modality, wrap_body_card,
+};
 use super::composer_fold;
 use super::*;
 use crate::dock::{Variant, button, flat};
@@ -48,8 +52,7 @@ pub fn face<S: DockHost>(s: &S, p: &Pal) -> Option<Vec<El>> {
     let question = if has_md {
         readable(p, col().key("q-text").w_full().child(crate::timeline::parts::markdown_view::<S>(p, text_of, 1.0, false)))
     } else {
-        let q = text(text_of.to_owned()).key("q-text").font(QUESTION).color(p.text).wrap_anywhere();
-        readable(p, if minimized { q.max_lines(2) } else { q })
+        prompt_text(p, text_of, minimized.then_some(2))
     };
     let checked = (!minimized).then(|| s.dock().state.for_form(&f.id).and_then(|a| a.checked)).flatten();
     let prob = (checked == Some(tab)).then(|| problem(s, &f, tab)).flatten().map(|err| {
@@ -65,80 +68,41 @@ pub fn face<S: DockHost>(s: &S, p: &Pal) -> Option<Vec<El>> {
 
     let first_has_desc = list.first().is_some_and(|(_, _, desc)| !desc.is_empty());
     let options = (!minimized && n > 0).then(|| {
-        let mut answers = col()
-            .key(format!("q-options-{tab}"))
-            .w_full()
-            .gap(1.0)
-            .role("listbox")
-            .label(text_of.to_owned())
-            .focusable(live)
-            .no_focus_ring()
-            .on_key(|s: &mut S, ev, tx| key(s, ev, tx));
+        let mut answers = col().key(format!("q-options-{tab}")).w_full().gap(1.0).role("listbox")
+            .label(text_of.to_owned()).focusable(live).no_focus_ring().on_key(|s: &mut S, ev, tx| key(s, ev, tx));
         for (i, (value, label, desc)) in list.iter().enumerate() {
             let picked = picks.contains(value);
             let prev_picked = i > 0 && picks.contains(&list[i - 1].0);
             let next_picked = i + 1 < n && picks.contains(&list[i + 1].0);
             // Hovered header steps back unpicked active highlight (`question-answer-composer.css:403-412`, `opencode#68559`).
             let is_active = active == Some(i) && !(header_tint && !picked);
-            let base = option_row(p, picked, is_active, prev_picked, next_picked, desc.is_empty())
-                .key(format!("q-opt-{i}"))
-                .role("option")
-                .label(label.clone());
-            let row_el = attach_option_content(base, p, OptionContent { multi, idx: i, label, desc, picked, instant: reduced, unpicked: Some(p.layer1), gap: 2.0 });
+            let base = option_row(p, picked, is_active, prev_picked, next_picked, desc.is_empty());
+            let row_el = attach_option_content(base, p, OptionContent { role: "option", multi, idx: i, label, desc, picked, instant: reduced, unpicked: Some(p.layer1), gap: 2.0 });
             let row_el = if live {
                 // Listbox `q-options-{tab}` is the single Tab stop (`session-question-dock-classic.tsx:81`); single-choice clicks advance (`opencode#68047`).
-                row_el
-                    .focusable(false)
+                row_el.focusable(false)
                     .on_hover_change(move |s: &mut S, inside: bool, _tx: &mut Tx| {
-                        if inside
-                            && let Some(f) = asking(s)
-                            && !editing(s, &f, place(s, &f).0)
-                        {
+                        if inside && let Some(f) = asking(s) && !editing(s, &f, place(s, &f).0) {
                             step(&mut dock(s, &f).state, Event::Highlight { option: i, modality: InputModality::Pointer });
                         }
                     })
-                    .on_press(move |s: &mut S, tx: &mut Tx| {
-                        let Some(f) = asking(s) else { return };
-                        s.dock().note_interacted(&f.id);
-                        let (tab, _) = place(s, &f);
-                        select(s, &f, tab, i);
-                        let d = dock(s, &f);
-                        d.focus = i;
-                        step(&mut d.state, Event::Highlight { option: i, modality: InputModality::from_visible(tx.focus_visible()) });
-                        if !f.multi(tab) {
-                            next(s, &f, tx);
-                        }
-                    })
+                    .on_press(move |s: &mut S, tx: &mut Tx| press_option(s, i, true, tx))
             } else {
                 row_el.disabled(true).focusable(false)
             };
             answers = answers.child(row_el);
         }
         // Negative inline margins reach 6 pt from card edges (`question-answer-composer.css:93-105`).
-        crate::scroller::scroller(format!("q-scroll-{}-{tab}", f.id))
-            .hidden(col().shrink().min_h(0.0).ml(-10.0).mr(-6.0).transition(dock_fade(s)), answers)
+        options_scroll(s, &f.id, tab, col().shrink().min_h(0.0).ml(-10.0).mr(-6.0), answers)
     });
 
     // `question-body` (`question-answer-composer.css:21`, `packages/session-ui/src/components/question-prompt.css:23`).
-    let body = col()
-        .key("question")
-        .w_full()
-        .pt(if minimized { 12.0 } else { 10.0 })
-        .pb(if minimized { 12.0 } else { 6.0 })
-        .pl(16.0)
-        .pr(12.0)
-        .gap(if minimized { 0.0 } else if first_has_desc { 4.0 } else { 2.0 })
-        .radius(crate::composer::RADIUS)
-        .fill(p.bg_base)
-        .transition(dock_fade(s))
-        .child(header)
-        .children(options)
-        .elevate(p.raised);
-    let body = match max {
-        Some(m) if !minimized => body.max_h((m - FOOTER_H).max(0.0)),
-        Some(m) => body.max_h(m),
-        None => body,
-    };
+    let body = wrap_body_card(
+        s, p, header, options, None,
+        [if minimized { 12.0 } else { 10.0 }, 12.0, if minimized { 12.0 } else { 6.0 }, 16.0],
+        if minimized { 0.0 } else if first_has_desc { 4.0 } else { 2.0 },
+        max.map(|m| if minimized { m } else { (m - FOOTER_H).max(0.0) }),
+    );
     if minimized {
         return Some(vec![body]);
     }
@@ -229,23 +193,13 @@ pub fn face<S: DockHost>(s: &S, p: &Pal) -> Option<Vec<El>> {
     };
 
     let actions_el = row().key("q-actions").child(advance_btn);
+    let base_footer = row().key("question-footer").w_full().mt(8.0).transition(dock_fade(s));
     let mut footer = if allow_custom {
-        row()
-            .key("question-footer")
-            .w_full()
-            .mt(8.0)
-            .padding(8.0)
-            .gap(4.0)
-            .items_end()
-            .radius(crate::composer::RADIUS)
-            .fill(if p.dark { p.layer1 } else { p.bg_base })
-            .elevate(p.raised)
-            .transition(dock_fade(s))
-            .children(custom_mark)
-            .child(input_wrap)
-            .child(actions_el)
+        base_footer.padding(8.0).gap(4.0).items_end().radius(crate::composer::RADIUS)
+            .fill(if p.dark { p.layer1 } else { p.bg_base }).elevate(p.raised)
+            .children(custom_mark).child(input_wrap).child(actions_el)
     } else {
-        row().key("question-footer").w_full().mt(8.0).justify_end().transition(dock_fade(s)).child(actions_el)
+        base_footer.justify_end().child(actions_el)
     };
     if live && allow_custom {
         footer = footer.preserve_focus_on_press(true).press_on_down().on_press(|s: &mut S, tx: &mut Tx| {
@@ -411,7 +365,7 @@ fn highlight_option<S: DockHost>(s: &mut S, f: &Form, tab: usize, i: usize, inst
 
 fn jump_to_field<S: DockHost>(s: &mut S, f: &Form, tab: usize, tx: &mut Tx) {
     activate_kept_draft(s, f, tab);
-    step(&mut dock(s, f).state, Event::Modality(InputModality::Keyboard));
+    set_modality(s, f, InputModality::Keyboard);
     focus_field_end(s, f, tab);
     tx.focus("q-input", false);
 }
@@ -421,11 +375,11 @@ fn leave_composer_field<S: DockHost>(s: &mut S, f: &Form, tab: usize, tx: &mut T
     blur_typing(s, f, tab);
     let n = rows(&f.fields[tab]).len();
     if n == 0 {
-        step(&mut dock(s, f).state, Event::Modality(InputModality::Keyboard));
+        set_modality(s, f, InputModality::Keyboard);
         tx.focus("q-dismiss", true);
     } else {
         let rest = land_composer_resting(s, f, tab, n);
-        step(&mut dock(s, f).state, Event::Modality(InputModality::Keyboard));
+        set_modality(s, f, InputModality::Keyboard);
         reveal_option(&f.id, tab, rest, tx);
     }
 }

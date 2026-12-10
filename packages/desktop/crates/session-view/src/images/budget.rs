@@ -94,16 +94,9 @@ pub(super) struct TrimOutcome {
 
 impl TrimOutcome {
     pub(super) fn merge(self, other: Self) -> Self {
-        Self {
-            dropped: self.dropped || other.dropped,
-            cancelled_decode: self.cancelled_decode || other.cancelled_decode,
-            cleared_failed: self.cleared_failed || other.cleared_failed,
-        }
+        Self { dropped: self.dropped || other.dropped, cancelled_decode: self.cancelled_decode || other.cancelled_decode, cleared_failed: self.cleared_failed || other.cleared_failed }
     }
-
-    pub(super) fn should_bump(self, bump_dropped: bool) -> bool {
-        self.cancelled_decode || self.cleared_failed || (self.dropped && bump_dropped)
-    }
+    pub(super) fn should_bump(self, bump_dropped: bool) -> bool { self.cancelled_decode || self.cleared_failed || (self.dropped && bump_dropped) }
 }
 
 /// Whether a store is currently checked out for a visible view (`Active`) or swapped behind
@@ -133,16 +126,9 @@ enum ResidencyEffect {
 }
 
 fn step_residency(state: &mut Residency, event: ResidencyEvent) -> ResidencyEffect {
-    match (*state, event) {
-        (Residency::Parked, ResidencyEvent::BeginFrame) => {
-            *state = Residency::Active;
-            ResidencyEffect::None
-        }
-        (Residency::Active, ResidencyEvent::BeginFrame) => ResidencyEffect::None,
-        (Residency::Active | Residency::Parked, ResidencyEvent::Park) => {
-            *state = Residency::Parked;
-            ResidencyEffect::ParkTrim
-        }
+    match event {
+        ResidencyEvent::BeginFrame => { *state = Residency::Active; ResidencyEffect::None }
+        ResidencyEvent::Park => { *state = Residency::Parked; ResidencyEffect::ParkTrim }
     }
 }
 
@@ -222,11 +208,12 @@ impl<'a> ViewingPin<'a> {
     }
 
     fn set(self, attachments: &'a [Attachment], ref_hashes: Option<&'a HashSet<String>>) -> Pin<'a> {
-        match self {
-            Self::Inline(k) => Pin::Set { inline: Some(k), ref_hash: None, attachments, ref_hashes, inline_keys: None },
-            Self::Ref(r) => Pin::Set { inline: None, ref_hash: Some(r), attachments, ref_hashes, inline_keys: None },
-            Self::None | Self::Markdown { .. } => Pin::Set { inline: None, ref_hash: None, attachments, ref_hashes, inline_keys: None },
-        }
+        let (inline, ref_hash) = match self {
+            Self::Inline(k) => (Some(k), None),
+            Self::Ref(r) => (None, Some(r)),
+            Self::None | Self::Markdown { .. } => (None, None),
+        };
+        Pin::Set { inline, ref_hash, attachments, ref_hashes, inline_keys: None }
     }
 }
 
@@ -356,61 +343,49 @@ impl StoreSlot {
         after
     }
 
-    fn evict_local_and_global(
-        &self, local_budget: usize, garbage: &mut MediaGarbage,
-        mut trim_self: impl FnMut(usize, &mut MediaGarbage) -> usize,
-        excess_of: impl FnOnce(usize) -> usize,
-        trim_peers_by: impl FnOnce(usize, bool, &mut MediaGarbage) -> usize,
-    ) {
+    fn evict_metric(&self, metric: Metric, local_budget: usize, global_budget: usize, pin: Pin<'_>, protect_frame: bool, garbage: &mut MediaGarbage) {
+        if matches!(metric, Metric::RefBytes) && !self.can_refetch.get() { return; }
+        let cur_frame = protect_frame.then(|| self.clock.protect_frame()).flatten();
+        let trim_self = |limit: usize, g: &mut MediaGarbage| match metric {
+            Metric::Pixels(_) => self.run_local_pixels(limit, pin, cur_frame, g),
+            Metric::RefBytes => self.run_local_ref_bytes(limit, pin, cur_frame, g),
+        };
         let self_used = trim_self(local_budget, garbage);
-        let excess = excess_of(self_used);
+        let excess = metric_excess(metric, self.id, self_used, global_budget);
         if excess == 0 { return; }
         if self.is_parked() {
             // Parked caller yields its own warm bytes FIRST (never evicts an incoming server or Active peer).
             let after = trim_self(self_used.saturating_sub(excess), garbage);
             let rem = excess.saturating_sub(self_used.saturating_sub(after));
-            if rem > 0 { let _ = trim_peers_by(rem, true, garbage); }
+            if rem > 0 { let _ = trim_metric_peers(metric.parked_only(), self.id, rem, garbage); }
             return;
         }
-        let rem = trim_peers_by(excess, false, garbage);
+        let rem = trim_metric_peers(metric, self.id, excess, garbage);
         if rem > 0 { let _ = trim_self(self_used.saturating_sub(rem), garbage); }
     }
 
     pub(super) fn evict_local_and_global_pixels(&self, local_budget: usize, global_budget: usize, pin: Pin<'_>, protect_frame: bool, peer_scope: PeerScope, garbage: &mut MediaGarbage) {
-        let cur_frame = protect_frame.then(|| self.clock.protect_frame()).flatten();
-        self.evict_local_and_global(
-            local_budget, garbage,
-            |limit, g| self.run_local_pixels(limit, pin, cur_frame, g),
-            |used| total_pixels_excess(self.id, used, global_budget, peer_scope),
-            |rem, parked, g| trim_peer_pixels(self.id, rem, if parked { PeerScope::ParkedOnly } else { peer_scope }, g),
-        );
+        self.evict_metric(Metric::Pixels(peer_scope), local_budget, global_budget, pin, protect_frame, garbage);
     }
 
     pub(super) fn evict_local_and_global_ref_bytes(&self, local_budget: usize, global_budget: usize, pin: Pin<'_>, protect_frame: bool, garbage: &mut MediaGarbage) {
-        if !self.can_refetch.get() { return; }
-        let cur_frame = protect_frame.then(|| self.clock.protect_frame()).flatten();
-        // Encoded ref bytes never evict Active peers, so sum only `self` + refetchable `Parked` peers.
-        self.evict_local_and_global(
-            local_budget, garbage,
-            |limit, g| self.run_local_ref_bytes(limit, pin, cur_frame, g),
-            |used| total_ref_bytes_excess(self.id, used, global_budget),
-            |rem, _, g| trim_peer_ref_bytes(self.id, rem, g),
-        );
+        self.evict_metric(Metric::RefBytes, local_budget, global_budget, pin, protect_frame, garbage);
     }
 
     #[allow(clippy::too_many_arguments)]
     fn trim_with_budgets(
-        &self, media: &cache::Media, pin: Pin<'_>, md_pin: Option<(Option<&str>, &str)>,
-        px: (usize, usize), refs: (usize, usize), md: Option<(usize, usize, usize)>,
+        &self, media: &cache::Media, pins: (Pin<'_>, Pin<'_>), md_pin: Option<(Option<&str>, &str)>,
+        px: (usize, usize), refs: (usize, usize), md: MdTrim,
         protect_frame: bool, scope: PeerScope, floor: usize, mut garbage: MediaGarbage,
     ) {
         cache::prune_orphan_inline(&mut self.images.borrow_mut(), &self.refs.borrow(), &media.state, &mut garbage);
-        self.evict_local_and_global_pixels(px.0, px.1, pin, protect_frame, scope, &mut garbage);
-        self.evict_local_and_global_ref_bytes(refs.0, refs.1, pin, protect_frame, &mut garbage);
-        media.prune_orphaned_ready(&self.refs.borrow(), pin, &mut garbage);
+        self.evict_local_and_global_pixels(px.0, px.1, pins.0, protect_frame, scope, &mut garbage);
+        self.evict_local_and_global_ref_bytes(refs.0, refs.1, pins.1, protect_frame, &mut garbage);
+        media.prune_orphaned_ready(&self.refs.borrow(), pins.1, &mut garbage);
         match md {
-            Some((mp, mb, gp)) => self.markdown.trim(mp, mb, gp, md_pin, scope),
-            None => self.markdown.trim_rest(md_pin),
+            MdTrim::Active(mp, mb, gp) => self.markdown.trim(mp, mb, gp, md_pin, scope),
+            MdTrim::Rest => self.markdown.trim_rest(md_pin),
+            MdTrim::Pixels(mp, gp) => self.markdown.trim_pixels(mp, gp, md_pin, protect_frame, scope),
         }
         self.shrink_tables(floor);
         drop_media_garbage(garbage);
@@ -418,20 +393,22 @@ impl StoreSlot {
 
     pub(super) fn trim_active(&self, media: &cache::Media, viewing: ViewingPin<'_>) {
         if self.is_parked() { self.trim_parked(media); return; }
+        let p = viewing.pin();
         self.trim_with_budgets(
-            media, viewing.pin(), viewing.md(),
+            media, (p, p), viewing.md(),
             (cache::PIXEL_BUDGET, GLOBAL_PIXEL_BUDGET), (cache::REF_BYTES_BUDGET, GLOBAL_REF_BYTES_BUDGET),
-            Some((MD_PIXEL_BUDGET, MD_BYTES_BUDGET, GLOBAL_MD_PIXEL_BUDGET)),
+            MdTrim::Active(MD_PIXEL_BUDGET, MD_BYTES_BUDGET, GLOBAL_MD_PIXEL_BUDGET),
             true, PeerScope::ParkedThenActive, 16, MediaGarbage::default(),
         );
     }
 
     pub(super) fn trim_rest(&self, media: &cache::Media, viewing: ViewingPin<'_>) {
         // Rest ceilings apply only to `self` and `Parked` peers — never trim an `Active` peer.
+        let p = viewing.pin();
         self.trim_with_budgets(
-            media, viewing.pin(), viewing.md(),
+            media, (p, p), viewing.md(),
             (cache::REST_PIXEL_BUDGET, GLOBAL_REST_PIXEL_BUDGET), (cache::REST_REF_BYTES_BUDGET, GLOBAL_REST_REF_BYTES_BUDGET),
-            None, true, PeerScope::ParkedOnly, 0, MediaGarbage::default(),
+            MdTrim::Rest, true, PeerScope::ParkedOnly, 0, MediaGarbage::default(),
         );
     }
 
@@ -440,11 +417,11 @@ impl StoreSlot {
         if self.is_parked() { return false; }
         let px = self.pixel_bytes();
         if px > cache::TAB_SWITCH_PIXEL_BUDGET
-            || (px > 0 && total_pixels_excess(self.id, px, GLOBAL_TAB_SWITCH_PIXEL_BUDGET, PeerScope::ParkedOnly) > 0)
+            || (px > 0 && metric_excess(Metric::Pixels(PeerScope::ParkedOnly), self.id, px, GLOBAL_TAB_SWITCH_PIXEL_BUDGET) > 0)
         { return true; }
         if self.can_refetch.get() {
             let rb = self.ref_bytes();
-            if rb > cache::REF_BYTES_BUDGET || total_ref_bytes_excess(self.id, rb, GLOBAL_REF_BYTES_BUDGET) > 0 { return true; }
+            if rb > cache::REF_BYTES_BUDGET || metric_excess(Metric::RefBytes, self.id, rb, GLOBAL_REF_BYTES_BUDGET) > 0 { return true; }
         }
         media.has_ready()
     }
@@ -455,11 +432,11 @@ impl StoreSlot {
     pub(super) fn trim_on_tab_switch(&self, media: &cache::Media, pin: Pin<'_>) {
         if self.is_parked() { self.trim_parked(media); return; }
         let mut garbage = MediaGarbage::default();
-        let _ = trim_peer_pixels(self.id, usize::MAX, PeerScope::ParkedOnly, &mut garbage);
+        let _ = trim_metric_peers(Metric::Pixels(PeerScope::ParkedOnly), self.id, usize::MAX, &mut garbage);
         self.trim_with_budgets(
-            media, pin, None,
+            media, (pin, pin), None,
             (cache::TAB_SWITCH_PIXEL_BUDGET, GLOBAL_TAB_SWITCH_PIXEL_BUDGET), (cache::REF_BYTES_BUDGET, GLOBAL_REF_BYTES_BUDGET),
-            Some((MD_PIXEL_BUDGET, MD_BYTES_BUDGET, GLOBAL_MD_PIXEL_BUDGET)),
+            MdTrim::Active(MD_PIXEL_BUDGET, MD_BYTES_BUDGET, GLOBAL_MD_PIXEL_BUDGET),
             false, PeerScope::ParkedOnly, 16, garbage,
         );
     }
@@ -468,27 +445,19 @@ impl StoreSlot {
     /// evicts off-tab encoded `ref_bytes` down to `REST_REF_BYTES_BUDGET` while pinning every
     /// visible tab's `active_ref_hashes`, open lightbox, composer queue, and offline fixtures.
     pub(super) fn trim_maintenance(
-        &self,
-        media: &cache::Media,
-        viewing: ViewingPin<'_>,
-        pinned: &[Attachment],
-        active_ref_hashes: &HashSet<String>,
+        &self, media: &cache::Media, viewing: ViewingPin<'_>, pinned: &[Attachment], active_ref_hashes: &HashSet<String>,
     ) {
         let (px_budget, md_budget, ref_budget) = if self.is_parked() {
             (PARKED_PIXEL_BUDGET, MD_PARKED_PIXEL_BUDGET, PARKED_REF_BYTES_BUDGET)
         } else {
             (cache::REST_PIXEL_BUDGET, MD_REST_PIXEL_BUDGET, cache::REST_REF_BYTES_BUDGET)
         };
-        let px_pin = viewing.with_attachments(pinned);
-        let ref_pin = viewing.with_attachments_and_refs(pinned, active_ref_hashes);
-        let mut garbage = MediaGarbage::default();
-        cache::prune_orphan_inline(&mut self.images.borrow_mut(), &self.refs.borrow(), &media.state, &mut garbage);
-        self.evict_local_and_global_pixels(px_budget, GLOBAL_REST_PIXEL_BUDGET, px_pin, true, PeerScope::ParkedOnly, &mut garbage);
-        self.evict_local_and_global_ref_bytes(ref_budget, GLOBAL_REST_REF_BYTES_BUDGET, ref_pin, true, &mut garbage);
-        media.prune_orphaned_ready(&self.refs.borrow(), ref_pin, &mut garbage);
-        self.markdown.trim_pixels(md_budget, GLOBAL_MD_REST_PIXEL_BUDGET, viewing.md(), true, PeerScope::ParkedOnly);
-        self.shrink_tables(16);
-        drop_media_garbage(garbage);
+        self.trim_with_budgets(
+            media, (viewing.with_attachments(pinned), viewing.with_attachments_and_refs(pinned, active_ref_hashes)), viewing.md(),
+            (px_budget, GLOBAL_REST_PIXEL_BUDGET), (ref_budget, GLOBAL_REST_REF_BYTES_BUDGET),
+            MdTrim::Pixels(md_budget, GLOBAL_MD_REST_PIXEL_BUDGET),
+            true, PeerScope::ParkedOnly, 16, MediaGarbage::default(),
+        );
     }
 
     pub(super) fn rest_pixels(&self, media: &cache::Media) {
@@ -513,9 +482,9 @@ impl StoreSlot {
 
     pub(super) fn trim_parked(&self, media: &cache::Media) {
         self.trim_with_budgets(
-            media, Pin::None, None,
+            media, (Pin::None, Pin::None), None,
             (PARKED_PIXEL_BUDGET, GLOBAL_PIXEL_BUDGET), (PARKED_REF_BYTES_BUDGET, GLOBAL_REF_BYTES_BUDGET),
-            Some((MD_PARKED_PIXEL_BUDGET, MD_PARKED_BYTES_BUDGET, GLOBAL_MD_PIXEL_BUDGET)),
+            MdTrim::Active(MD_PARKED_PIXEL_BUDGET, MD_PARKED_BYTES_BUDGET, GLOBAL_MD_PIXEL_BUDGET),
             false, PeerScope::ParkedOnly, 0, MediaGarbage::default(),
         );
     }
@@ -587,107 +556,78 @@ fn register(slot: &Rc<StoreSlot>) {
 /// Snapshot of live registered stores, returning `None` when `<= 1` store is live (zero alloc fast path).
 fn live_peers() -> Option<Vec<Rc<StoreSlot>>> {
     REGISTRY.with(|reg| {
-        let Ok(mut list) = reg.try_borrow_mut() else {
-            return None;
-        };
-        if list.len() <= 1 {
-            return None;
-        }
+        let Ok(mut list) = reg.try_borrow_mut() else { return None };
+        if list.len() <= 1 { return None; }
         let mut live = Vec::with_capacity(list.len());
-        list.retain(|w| match w.upgrade() {
-            Some(rc) => {
-                live.push(rc);
-                true
-            }
-            None => false,
-        });
+        list.retain(|w| w.upgrade().is_some_and(|rc| { live.push(rc); true }));
         (live.len() > 1).then_some(live)
     })
 }
 
-fn peer_excess(
-    caller_id: u64,
-    caller_used: usize,
-    global_budget: usize,
-    eligible: impl Fn(&StoreSlot) -> bool,
-    measure: impl Fn(&StoreSlot) -> usize,
-) -> usize {
-    let Some(stores) = live_peers() else { return 0 };
-    let mut total = caller_used;
-    for s in &stores {
-        if s.id != caller_id && eligible(s) {
-            total = total.saturating_add(measure(s));
+#[derive(Clone, Copy)]
+enum MdTrim {
+    Active(usize, usize, usize),
+    Rest,
+    Pixels(usize, usize),
+}
+
+#[derive(Clone, Copy)]
+enum Metric {
+    Pixels(PeerScope),
+    RefBytes,
+}
+
+impl Metric {
+    fn parked_only(self) -> Self {
+        match self { Self::Pixels(_) => Self::Pixels(PeerScope::ParkedOnly), Self::RefBytes => Self::RefBytes }
+    }
+    fn eligible(self, s: &StoreSlot) -> bool {
+        match self {
+            Self::Pixels(scope) => scope == PeerScope::ParkedThenActive || s.is_parked(),
+            Self::RefBytes => s.is_parked() && s.can_refetch.get(),
         }
     }
+    fn measure(self, s: &StoreSlot) -> usize {
+        match self { Self::Pixels(_) => s.pixel_bytes(), Self::RefBytes => s.ref_bytes() }
+    }
+    fn evict_peer(self, peer: &StoreSlot, target: usize, garbage: &mut MediaGarbage) -> usize {
+        match self { Self::Pixels(_) => peer.evict_peer_pixels(target, garbage), Self::RefBytes => peer.evict_peer_ref_bytes(target, garbage) }
+    }
+}
+
+fn metric_excess(metric: Metric, caller_id: u64, caller_used: usize, global_budget: usize) -> usize {
+    let Some(stores) = live_peers() else { return 0 };
+    let total = stores.iter().filter(|s| s.id != caller_id && metric.eligible(s)).fold(caller_used, |a, s| a.saturating_add(metric.measure(s)));
     total.saturating_sub(global_budget)
 }
 
-fn trim_peers(
-    caller_id: u64,
-    mut excess: usize,
-    eligible: impl Fn(&StoreSlot) -> bool,
-    measure: impl Fn(&StoreSlot) -> usize,
-    mut evict_to: impl FnMut(&StoreSlot, usize) -> usize,
-) -> usize {
+fn trim_metric_peers(metric: Metric, caller_id: u64, mut excess: usize, garbage: &mut MediaGarbage) -> usize {
     let Some(mut stores) = live_peers() else { return excess };
-    stores.retain(|s| s.id != caller_id && eligible(s));
+    stores.retain(|s| s.id != caller_id && metric.eligible(s));
     stores.sort_by_key(|s| s.sort_key());
     for peer in stores {
-        if excess == 0 {
-            break;
-        }
-        let cur = measure(&peer);
-        if cur > 0 {
-            excess = excess.saturating_sub(evict_to(&peer, cur.saturating_sub(excess)));
-        }
+        if excess == 0 { break; }
+        let cur = metric.measure(&peer);
+        if cur > 0 { excess = excess.saturating_sub(metric.evict_peer(&peer, cur.saturating_sub(excess), garbage)); }
     }
     excess
-}
-
-fn total_pixels_excess(caller_id: u64, caller_pixels: usize, global_budget: usize, scope: PeerScope) -> usize {
-    peer_excess(caller_id, caller_pixels, global_budget, |s| scope == PeerScope::ParkedThenActive || s.is_parked(), StoreSlot::pixel_bytes)
-}
-
-fn trim_peer_pixels(caller_id: u64, excess: usize, scope: PeerScope, garbage: &mut MediaGarbage) -> usize {
-    trim_peers(caller_id, excess, |s| scope == PeerScope::ParkedThenActive || s.is_parked(), StoreSlot::pixel_bytes, |p, target| p.evict_peer_pixels(target, garbage))
-}
-
-fn total_ref_bytes_excess(caller_id: u64, caller_bytes: usize, global_budget: usize) -> usize {
-    peer_excess(caller_id, caller_bytes, global_budget, |s| s.is_parked() && s.can_refetch.get(), StoreSlot::ref_bytes)
-}
-
-fn trim_peer_ref_bytes(caller_id: u64, excess: usize, garbage: &mut MediaGarbage) -> usize {
-    trim_peers(caller_id, excess, |s| s.is_parked() && s.can_refetch.get(), StoreSlot::ref_bytes, |p, target| p.evict_peer_ref_bytes(target, garbage))
 }
 
 /// Computes `(pixel_excess, bytes_excess)` across eligible `MdStore` peers: `total_bytes` sums
 /// only `self` + `Parked` peers (never `Active` peers, whose encoded bytes are never evicted), and
 /// `total_px` includes `Active` peers only when `pixel_scope == PeerScope::ParkedThenActive`.
 pub(super) fn markdown_excess(
-    caller_md_id: u64,
-    caller_pixels: usize,
-    caller_bytes: usize,
-    global_pixel_budget: usize,
-    global_bytes_budget: usize,
-    pixel_scope: PeerScope,
+    caller_md_id: u64, caller_pixels: usize, caller_bytes: usize,
+    global_pixel_budget: usize, global_bytes_budget: usize, pixel_scope: PeerScope,
 ) -> (usize, usize) {
-    let Some(stores) = live_peers() else {
-        return (0, 0);
-    };
+    let Some(stores) = live_peers() else { return (0, 0) };
     let (mut total_px, mut total_bytes) = (caller_pixels, caller_bytes);
     for s in &stores {
-        if s.markdown.id() == caller_md_id {
-            continue;
-        }
         let parked = s.is_parked();
-        if !parked && pixel_scope == PeerScope::ParkedOnly {
-            continue;
-        }
+        if s.markdown.id() == caller_md_id || (!parked && pixel_scope == PeerScope::ParkedOnly) { continue; }
         let (p, b) = s.markdown.drain_and_measure();
         total_px = total_px.saturating_add(p);
-        if parked {
-            total_bytes = total_bytes.saturating_add(b);
-        }
+        if parked { total_bytes = total_bytes.saturating_add(b); }
     }
     (total_px.saturating_sub(global_pixel_budget), total_bytes.saturating_sub(global_bytes_budget))
 }
@@ -695,26 +635,15 @@ pub(super) fn markdown_excess(
 /// Trims peer stores' markdown caches: encoded bytes ONLY from `Parked` peers, decoded pixels from
 /// `Parked` peers and (only when `pixel_scope == PeerScope::ParkedThenActive`) `Active` peers'
 /// non-recent-frame entries. Returns remaining `(pixel_excess, bytes_excess)`.
-pub(super) fn trim_peer_markdown(
-    caller_md_id: u64,
-    mut px_excess: usize,
-    mut byte_excess: usize,
-    pixel_scope: PeerScope,
-) -> (usize, usize) {
-    let Some(mut stores) = live_peers() else {
-        return (px_excess, byte_excess);
-    };
+pub(super) fn trim_peer_markdown(caller_md_id: u64, mut px_excess: usize, mut byte_excess: usize, pixel_scope: PeerScope) -> (usize, usize) {
+    let Some(mut stores) = live_peers() else { return (px_excess, byte_excess) };
     stores.retain(|s| s.markdown.id() != caller_md_id && (s.is_parked() || (pixel_scope == PeerScope::ParkedThenActive && px_excess > 0)));
     stores.sort_by_key(|s| s.sort_key());
     for peer in stores {
-        if px_excess == 0 && byte_excess == 0 {
-            break;
-        }
+        if px_excess == 0 && byte_excess == 0 { break; }
         let peer_px = if peer.is_parked() || pixel_scope == PeerScope::ParkedThenActive { px_excess } else { 0 };
         let peer_bytes = if peer.is_parked() { byte_excess } else { 0 };
-        if peer_px == 0 && peer_bytes == 0 {
-            continue;
-        }
+        if peer_px == 0 && peer_bytes == 0 { continue; }
         let (freed_px, freed_bytes) = peer.markdown.evict_as_peer(peer_px, peer_bytes);
         px_excess = px_excess.saturating_sub(freed_px);
         byte_excess = byte_excess.saturating_sub(freed_bytes);

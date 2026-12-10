@@ -157,15 +157,6 @@ pub fn ordered_speeds(speeds: &[Speed]) -> Vec<Option<String>> {
     out
 }
 
-/// The speed after `current`, wrapping from the fastest back to the slowest.
-pub fn cycle_model_speed(current: Option<&str>, speeds: &[Speed]) -> Option<String> {
-    let order = ordered_speeds(speeds);
-    if order.is_empty() {
-        return None;
-    }
-    let idx = order.iter().position(|s| s.as_deref() == current).map_or(0, |i| i + 1);
-    order[idx % order.len()].clone()
-}
 
 /// A model's offer: free for good (OpenCode's free models), or a promotion listed for it.
 pub fn offer_of(free: bool, promotion: Option<&ModelPromotion>) -> Option<Offer> {

@@ -17,8 +17,8 @@ use rune_kit::{Highlight, Markdown};
 use crate::TimelineHost;
 use crate::palette::Pal;
 use crate::style::{
-    CODE, CodeWrap, MarkdownLinkOpts, USER_MD, bubble_font, bubble_headings, configure_markdown,
-    user_markdown_style,
+    CODE, CodeWrap, MarkdownExtras, MarkdownLinkOpts, USER_MD, bubble_font, bubble_headings,
+    configure_markdown, user_markdown_style,
 };
 use crate::user_parts::{recorded_mentions, session_link, short_session_id};
 
@@ -282,12 +282,6 @@ pub fn visual_height(src: &str, width: f32) -> f32 {
     visual_height_capped(src, width, false, f32::INFINITY)
 }
 
-/// Visual line count of Markdown `src` at `width` in units of [`bubble_font`]'s line height.
-pub fn visual_lines(src: &str, width: f32) -> usize {
-    let lh = bubble_font(true).line_px().max(1.0);
-    (visual_height(src, width) / lh).round() as usize
-}
-
 #[inline]
 fn count_byte(b: &[u8], from: usize, to: usize, ch: u8) -> usize {
     b[from..to].iter().take_while(|&&c| c == ch).count()
@@ -452,34 +446,14 @@ fn scan_link(b: &[u8], start: usize, to: usize) -> Option<usize> {
 fn scan_inline_protected(b: &[u8], from: usize, to: usize, out: &mut Vec<Range<usize>>) {
     let mut i = from;
     while i < to {
-        match b[i] {
-            b'\\' if i + 1 < to && b[i + 1].is_ascii_punctuation() => i += 2,
-            b'`' => {
-                if let Some(end) = scan_code_span(b, i, to) {
-                    out.push(i..end);
-                    i = end;
-                } else {
-                    i += count_byte(b, i, to, b'`');
-                }
-            }
-            b'<' => {
-                if let Some(end) = scan_autolink(b, i, to) {
-                    out.push(i..end);
-                    i = end;
-                } else {
-                    i += 1;
-                }
-            }
-            b'[' => {
-                if let Some(end) = scan_link(b, i, to) {
-                    out.push(i..end);
-                    i = end;
-                } else {
-                    i += 1;
-                }
-            }
-            _ => i += 1,
-        }
+        let (found, fallback) = match b[i] {
+            b'\\' if i + 1 < to && b[i + 1].is_ascii_punctuation() => { i += 2; continue; }
+            b'`' => (scan_code_span(b, i, to), count_byte(b, i, to, b'`')),
+            b'<' => (scan_autolink(b, i, to), 1),
+            b'[' => (scan_link(b, i, to), 1),
+            _ => { i += 1; continue; }
+        };
+        if let Some(end) = found { out.push(i..end); i = end; } else { i += fallback; }
     }
 }
 
@@ -488,10 +462,10 @@ fn scan_inline_protected(b: &[u8], from: usize, to: usize, out: &mut Vec<Range<u
 /// and `<scheme:…>` / `<user@host>` angle-bracket autolinks.
 fn protected_spans(src: &str) -> Vec<Range<usize>> {
     let b = src.as_bytes();
-    let mut out = Vec::new();
-    let mut fence: Option<(u8, usize, usize)> = None;
-    let mut para_start: Option<usize> = None;
-    let mut line_start = 0usize;
+    let (mut out, mut fence, mut para_start, mut line_start) = (Vec::new(), None::<(u8, usize, usize)>, None::<usize>, 0usize);
+    let flush_para = |ps: &mut Option<usize>, end: usize, out: &mut Vec<Range<usize>>| {
+        if let Some(start) = ps.take() { scan_inline_protected(b, start, end, out); }
+    };
     for line in src.split_inclusive('\n') {
         let at = line_start;
         line_start += line.len();
@@ -507,39 +481,27 @@ fn protected_spans(src: &str) -> Vec<Range<usize>> {
             }
             continue;
         }
-        let ticks = run(b'`');
-        let tildes = run(b'~');
+        let (ticks, tildes) = (run(b'`'), run(b'~'));
         if indent < 4 && ((ticks >= 3 && !trimmed[ticks..].contains('`')) || tildes >= 3) {
-            if let Some(ps) = para_start.take() {
-                scan_inline_protected(b, ps, at, &mut out);
-            }
-            let (ch, n) = if ticks >= 3 { (b'`', ticks) } else { (b'~', tildes) };
-            fence = Some((ch, n, at));
+            flush_para(&mut para_start, at, &mut out);
+            fence = Some(if ticks >= 3 { (b'`', ticks, at) } else { (b'~', tildes, at) });
             continue;
         }
         if trimmed.trim().is_empty() {
-            if let Some(ps) = para_start.take() {
-                scan_inline_protected(b, ps, at, &mut out);
-            }
+            flush_para(&mut para_start, at, &mut out);
             continue;
         }
         // ATX headings (1..=6 `#` followed by whitespace or EOL) close at their line break, so
         // unclosed backticks inside one never span into the following paragraph.
         let hashes = run(b'#');
         if indent < 4 && (1..=6).contains(&hashes) && bytes.get(hashes).is_none_or(|&c| matches!(c, b' ' | b'\t' | b'\r' | b'\n')) {
-            if let Some(ps) = para_start.take() {
-                scan_inline_protected(b, ps, at, &mut out);
-            }
+            flush_para(&mut para_start, at, &mut out);
             scan_inline_protected(b, at, line_start, &mut out);
             continue;
         }
         para_start.get_or_insert(at);
     }
-    if let Some((_, _, start)) = fence {
-        out.push(start..src.len());
-    } else if let Some(ps) = para_start {
-        scan_inline_protected(b, ps, src.len(), &mut out);
-    }
+    if let Some((_, _, start)) = fence { out.push(start..src.len()); } else { flush_para(&mut para_start, src.len(), &mut out); }
     out
 }
 
@@ -722,14 +684,7 @@ pub fn view<S: TimelineHost>(
     let md = configure_markdown::<S, _>(
         p,
         Markdown::new(md_src).dialect(DIALECT).copy_source(!rewritten),
-        style,
-        highlights,
-        copied,
-        tips,
-        has_session_refs,
-        code_links,
-        code_wrap,
-        link_opts,
+        MarkdownExtras { style, highlights, copied, tips, has_session_refs, code_links, code_wrap, link_opts },
     );
     let media = crate::images::markdown::MdMedia {
         message: Some(Rc::from(id)),

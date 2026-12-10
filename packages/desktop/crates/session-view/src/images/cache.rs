@@ -37,7 +37,7 @@ pub(super) const PREPARE_PIXEL_BUDGET: usize = 6 << 20;
 /// Maximum decoded CPU pixel bytes kept in `MediaStore` (inline + `media:` refs combined).
 /// Current-frame images are always protected by `evict_pixels`, so visible tiles never flicker.
 pub const PIXEL_BUDGET: usize = 12 << 20;
-/// Tight warm decoded pixel ceiling kept across tab switches (`on_tab_switch`): dehydrates
+/// Tight warm decoded pixel ceiling kept across tab switches (`trim_on_tab_switch`): dehydrates
 /// departing-tab tiles (`RefSlot::Decoded -> RefSlot::Held`) while keeping compressed `ref_bytes`
 /// intact for fast switch-back and leaving destination-tab pixels pinned.
 pub const TAB_SWITCH_PIXEL_BUDGET: usize = 4 << 20;
@@ -161,16 +161,10 @@ pub(crate) fn scaled_weight(size: Option<[u32; 2]>, max_px: u32) -> usize {
         let side = max_px.min(512) as usize;
         return (side * side * 16 / 3).max(64 * 1024);
     };
-    let longest = w.max(h);
-    let (nw, nh) = if max_px == 0 || longest <= max_px {
-        (w as usize, h as usize)
-    } else if w >= h {
-        let nh = ((f64::from(h) * f64::from(max_px)) / f64::from(w)).round().clamp(1.0, f64::from(max_px)) as usize;
-        (max_px as usize, nh)
-    } else {
-        let nw = ((f64::from(w) * f64::from(max_px)) / f64::from(h)).round().clamp(1.0, f64::from(max_px)) as usize;
-        (nw, max_px as usize)
-    };
+    let scale_dim = |small: u32, big: u32| ((f64::from(small) * f64::from(max_px)) / f64::from(big)).round().clamp(1.0, f64::from(max_px)) as usize;
+    let (nw, nh) = if max_px == 0 || w.max(h) <= max_px { (w as usize, h as usize) }
+        else if w >= h { (max_px as usize, scale_dim(h, w)) }
+        else { (scale_dim(w, h), max_px as usize) };
     (nw.saturating_mul(nh).saturating_mul(16) / 3).max(4096)
 }
 
@@ -208,18 +202,12 @@ pub(crate) fn live_weight(image: &Image, encoded_bytes: usize, fallback: usize) 
 
 /// Content-sniffed SVG / SVGZ check (handles extensionless URLs like shields.io badges).
 pub(crate) fn is_svg_bytes(bytes: &[u8]) -> bool {
-    if bytes.len() >= 2 && bytes[0] == 0x1f && bytes[1] == 0x8b {
-        return true;
-    }
+    if bytes.starts_with(&[0x1f, 0x8b]) { return true; }
     let rest = bytes.strip_prefix(&[0xef, 0xbb, 0xbf]).unwrap_or(bytes);
-    let trimmed = match rest.iter().position(|b| !b.is_ascii_whitespace()) {
-        Some(i) => &rest[i..],
-        None => return false,
-    };
+    let Some(i) = rest.iter().position(|b| !b.is_ascii_whitespace()) else { return false };
+    let trimmed = &rest[i..];
     trimmed.starts_with(b"<")
-        && (trimmed.get(..4).is_some_and(|s| s.eq_ignore_ascii_case(b"<svg"))
-            || trimmed.get(..5).is_some_and(|s| s.eq_ignore_ascii_case(b"<?xml"))
-            || trimmed.get(..9).is_some_and(|s| s.eq_ignore_ascii_case(b"<!doctype")))
+        && [b"<svg".as_slice(), b"<?xml", b"<!doctype"].iter().any(|p| trimmed.get(..p.len()).is_some_and(|s| s.eq_ignore_ascii_case(p)))
 }
 
 /// Sniffs whether `bytes` is an animated PNG (APNG `acTL` chunk before `IDAT`), animated WebP
@@ -234,12 +222,10 @@ fn is_animated_bytes(bytes: &[u8], mime: &str) -> bool {
         let mut at = 8usize;
         while at + 12 <= bytes.len() {
             let len = u32::from_be_bytes([bytes[at], bytes[at + 1], bytes[at + 2], bytes[at + 3]]) as usize;
-            let kind = &bytes[at + 4..at + 8];
-            if kind == b"acTL" {
-                return true;
-            }
-            if kind == b"IDAT" || kind == b"IEND" {
-                return false;
+            match &bytes[at + 4..at + 8] {
+                b"acTL" => return true,
+                b"IDAT" | b"IEND" => return false,
+                _ => {}
             }
             let Some(next) = at.checked_add(12).and_then(|n| n.checked_add(len)) else { break };
             at = next;
@@ -248,11 +234,8 @@ fn is_animated_bytes(bytes: &[u8], mime: &str) -> bool {
     }
     // WebP: check RFC 9649 VP8X animation flag directly; fall back to `ANIM` chunk scan otherwise.
     if bytes.len() >= 20 && &bytes[0..4] == b"RIFF" && &bytes[8..12] == b"WEBP" {
-        if bytes.len() >= 21 && &bytes[12..16] == b"VP8X" {
-            return (bytes[20] & 0x02) != 0;
-        }
-        let head = &bytes[12..bytes.len().min(64)];
-        return head.windows(4).any(|w| w == b"ANIM");
+        return if bytes.len() >= 21 && &bytes[12..16] == b"VP8X" { (bytes[20] & 0x02) != 0 }
+            else { bytes[12..bytes.len().min(64)].windows(4).any(|w| w == b"ANIM") };
     }
     false
 }
@@ -395,30 +378,29 @@ pub struct Media {
 }
 
 impl Media {
+    fn lock_state(&self) -> std::sync::MutexGuard<'_, HashMap<String, Fetched>> {
+        self.state.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
     pub(super) fn set_fetch(&mut self, fetch: Fetch) {
         let mut f = self.fetcher.borrow_mut();
         *f = step_fetcher(std::mem::take(&mut *f), FetcherEvent::SetFetch(fetch));
         // Clear any in-flight `Loading` markers whose old worker was retired on reconnect so the
         // next ask re-queues them against the new fetch callback instead of stalling forever.
-        self.state
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .retain(|_, v| !matches!(v, Fetched::Loading));
+        self.lock_state().retain(|_, v| !matches!(v, Fetched::Loading));
     }
 
     pub fn get(&self, hash: &str, waker: Option<&Waker>) -> Fetched {
-        let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
-        if let Some(f) = state.get(hash) {
-            return f.clone();
-        }
-        let fetch = match &*self.fetcher.borrow() {
-            FetcherState::Unset => {
-                drop(state);
-                return Fetched::Failed("no server".into());
+        let mut state = self.lock_state();
+        if let Some(f) = state.get(hash) { return f.clone(); }
+        let fetch = {
+            let f = self.fetcher.borrow();
+            match &*f {
+                FetcherState::Unset => { drop(state); return Fetched::Failed("no server".into()); }
+                FetcherState::Ready { fetch } => fetch.clone(),
+                #[cfg(not(target_arch = "wasm32"))]
+                FetcherState::Running { fetch, .. } => fetch.clone(),
             }
-            FetcherState::Ready { fetch } => fetch.clone(),
-            #[cfg(not(target_arch = "wasm32"))]
-            FetcherState::Running { fetch, .. } => fetch.clone(),
         };
         state.insert(hash.to_owned(), Fetched::Loading);
         drop(state);
@@ -427,10 +409,7 @@ impl Media {
         {
             let (state, landed, hash) = (self.state.clone(), self.landed.clone(), hash.to_owned());
             let wake = waker.cloned().unwrap_or_else(|| Arc::new(|| {}));
-            rune::task::spawn("opencode-media", move || {
-                fetch_into_state(&fetch, hash, &state, &landed, &wake);
-            })
-            .ok();
+            rune::task::spawn("opencode-media", move || fetch_into_state(&fetch, hash, &state, &landed, &wake)).ok();
             Fetched::Loading
         }
         #[cfg(not(target_arch = "wasm32"))]
@@ -447,28 +426,23 @@ impl Media {
                     q
                 }
             };
-            if let QueueState::Open(stack) = &mut *q.0.lock().unwrap_or_else(|e| e.into_inner()) {
-                stack.push(hash.to_owned());
+            {
+                let mut guard = q.0.lock().unwrap_or_else(|e| e.into_inner());
+                if let QueueState::Open(stack) = &mut *guard { stack.push(hash.to_owned()); }
             }
             q.1.notify_one();
             Fetched::Loading
         }
     }
 
-    pub(super) fn has_ready(&self) -> bool {
-        self.state.lock().unwrap_or_else(|e| e.into_inner()).values().any(|v| matches!(v, Fetched::Ready(_)))
-    }
+    pub(super) fn has_ready(&self) -> bool { self.lock_state().values().any(|v| matches!(v, Fetched::Ready(_))) }
 
     /// Drops fetched-but-unconsumed `Fetched::Ready` bytes that never entered `refs` (for example
     /// when a row scrolled away or a tab switched before the HTTP fetch completed), bounds stale
     /// `Fetched::Failed` entries to `MAX_META_ENTRIES`, and shrinks excess bucket capacity.
     pub(super) fn prune_orphaned_ready(&self, refs: &HashMap<String, RefSlot>, pin: super::budget::Pin<'_>, garbage: &mut MediaGarbage) {
-        let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
-        garbage.fetched.extend(
-            state
-                .extract_if(|hash, v| matches!(v, Fetched::Ready(_)) && !pin.matches_ref(hash) && !refs.contains_key(hash))
-                .map(|(_, v)| v),
-        );
+        let mut state = self.lock_state();
+        garbage.fetched.extend(state.extract_if(|hash, v| matches!(v, Fetched::Ready(_)) && !pin.matches_ref(hash) && !refs.contains_key(hash)).map(|(_, v)| v));
         let _ = cap_matching(&mut state, MAX_META_ENTRIES, |v| matches!(v, Fetched::Failed(_)));
         shrink_map(&mut state, 16);
     }
@@ -531,17 +505,8 @@ fn spawn_fetcher(
     }
 }
 
-fn fetch_into_state(
-    fetch: &Fetch,
-    hash: String,
-    state: &Mutex<HashMap<String, Fetched>>,
-    landed: &AtomicBool,
-    wake: &Waker,
-) {
-    let result = match fetch(&hash) {
-        Ok(bytes) => Fetched::Ready(bytes.into()),
-        Err(e) => Fetched::Failed(e),
-    };
+fn fetch_into_state(fetch: &Fetch, hash: String, state: &Mutex<HashMap<String, Fetched>>, landed: &AtomicBool, wake: &Waker) {
+    let result = match fetch(&hash) { Ok(bytes) => Fetched::Ready(bytes.into()), Err(e) => Fetched::Failed(e) };
     state.lock().unwrap_or_else(|e| e.into_inner()).insert(hash, result);
     landed.store(true, Ordering::Release);
     wake();
@@ -673,13 +638,7 @@ pub(crate) fn slice_max_pt(files: &[opencode_kit::model::Attachment]) -> f32 {
 /// Thumbnail target logical size across an assistant message's tool parts (320 pt only when the
 /// whole message holds 1 shown image, since sibling tool calls merge into one bento gallery).
 pub(crate) fn assistant_max_pt(parts: &[opencode_kit::model::Part]) -> f32 {
-    let count: usize = parts
-        .iter()
-        .filter_map(|p| match p {
-            opencode_kit::model::Part::Tool(t) => Some(shown_in_slice(t.files())),
-            _ => None,
-        })
-        .sum();
+    let count: usize = parts.iter().filter_map(|p| match p { opencode_kit::model::Part::Tool(t) => Some(shown_in_slice(t.files())), _ => None }).sum();
     if count == 1 { SINGLE_THUMB_MAX_PT } else { THUMB_MAX_PT }
 }
 

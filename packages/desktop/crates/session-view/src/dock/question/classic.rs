@@ -48,7 +48,47 @@ pub(super) fn details_scroll(tab: usize, max: Option<f32>, outer: El, inner: El)
     }
 }
 
+pub(super) fn prompt_text(p: &Pal, prompt: &str, max_lines: Option<usize>) -> El {
+    let q = text(prompt.to_owned()).key("q-text").font(QUESTION).color(p.text).wrap_anywhere();
+    readable(p, match max_lines { Some(n) => q.max_lines(n), None => q })
+}
+
+pub(super) fn options_scroll<S: DockHost>(s: &S, form_id: &str, tab: usize, outer: El, answers: El) -> El {
+    crate::scroller::scroller(format!("q-scroll-{form_id}-{tab}")).hidden(outer.transition(dock_fade(s)), answers)
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(super) fn wrap_body_card<S: DockHost>(
+    s: &S, p: &Pal, header: El, options: Option<El>, extra: Option<El>, pad: [f32; 4], gap: f32, max_h: Option<f32>,
+) -> El {
+    let body = col()
+        .key("question").w_full().pt(pad[0]).pr(pad[1]).pb(pad[2]).pl(pad[3]).gap(gap)
+        .radius(crate::composer::RADIUS).fill(p.bg_base).transition(dock_fade(s))
+        .child(header).children(options).children(extra).elevate(p.raised);
+    match max_h { Some(m) => body.max_h(m), None => body }
+}
+
+pub(super) fn set_modality<S: DockHost>(s: &mut S, f: &Form, m: InputModality) {
+    step(&mut dock(s, f).state, Event::Modality(m));
+}
+
+pub(super) fn press_option<S: DockHost>(s: &mut S, i: usize, composer_mode: bool, tx: &mut Tx) {
+    let Some(f) = asking(s) else { return };
+    s.dock().note_interacted(&f.id);
+    let (tab, _) = place(s, &f);
+    select(s, &f, tab, i);
+    let d = dock(s, &f);
+    d.focus = i;
+    let modality = InputModality::from_visible(tx.focus_visible());
+    let ev = if composer_mode { Event::Highlight { option: i, modality } } else { Event::Modality(modality) };
+    step(&mut d.state, ev);
+    if composer_mode && !f.multi(tab) {
+        next(s, &f, tx);
+    }
+}
+
 pub(super) struct OptionContent<'a> {
+    pub role: &'static str,
     pub multi: bool,
     pub idx: usize,
     pub label: &'a str,
@@ -61,13 +101,13 @@ pub(super) struct OptionContent<'a> {
 
 pub(super) fn attach_option_content(base: El, p: &Pal, opt: OptionContent<'_>) -> El {
     let main = col()
-        .key("main")
-        .grow(1.0)
-        .shrink()
-        .gap(opt.gap)
+        .key("main").grow(1.0).shrink().gap(opt.gap)
         .child(text(opt.label.to_owned()).key("label").dir(rune::Direction::Auto).font(LABEL).color(p.text).wrap_anywhere())
         .children((!opt.desc.is_empty()).then(|| text(opt.desc.to_owned()).key("description").dir(rune::Direction::Auto).font(DESC).color(p.muted).wrap_anywhere()));
-    base.checked(opt.picked)
+    base.key(format!("q-opt-{}", opt.idx))
+        .role(opt.role)
+        .label(opt.label.to_owned())
+        .checked(opt.picked)
         .no_focus_ring()
         .child(mark(p, opt.multi, opt.picked, opt.instant, opt.unpicked))
         .child(main)
@@ -153,36 +193,23 @@ pub fn face<S: DockHost>(s: &S, p: &Pal) -> Option<Vec<El>> {
         .child(text(title).key("q-title").font(HEAD).color(p.muted).wrap_anywhere().shrink())
         .child(spacer())
         .child(row().key("q-header-actions").gap(8.0).center_y().children((total > 1).then(|| progress(s, p, &f, tab, live))).child(chevron::<S>(p, minimized, live)));
-    let q_txt = text(field_prompt(field).to_owned()).key("q-text").font(QUESTION).color(p.text).wrap_anywhere();
     let hint = if multi { opencode_i18n::t!("ui.question.classic.multiHint") } else { opencode_i18n::t!("ui.question.singleHint") };
     let text_and_hint = col()
         .w_full()
         .gap(8.0)
-        .child(readable(p, if minimized { q_txt.max_lines(3) } else { q_txt }))
+        .child(prompt_text(p, field_prompt(field), minimized.then_some(3)))
         .children((!minimized).then(|| text(hint).key("q-hint").font(HINT).color(p.faint).wrap()));
     let header = col().key("q-header").w_full().gap(4.0).child(top).child(details_scroll(tab, max, col().w_full().shrink().min_h(0.0), text_and_hint));
 
     let options = (!minimized).then(|| {
+        let role = if multi { "checkbox" } else { "radio" };
         let mut answers = col().key(format!("q-options-{tab}")).w_full().gap(6.0).role(if multi { "group" } else { "radiogroup" }).on_key(|s: &mut S, ev, tx| super::key(s, ev, tx));
         for (i, (value, label, desc)) in list.iter().enumerate() {
             let picked = picks.contains(value);
-            let base = card(p, picked, ring && focus == i, instant)
-                .key(format!("q-opt-{i}"))
-                .role(if multi { "checkbox" } else { "radio" })
-                .label(label.clone())
-                .items_start()
-                .padding(10.0);
-            let item = attach_option_content(base, p, OptionContent { multi, idx: i, label, desc, picked, instant, unpicked: None, gap: 4.0 });
+            let base = card(p, picked, ring && focus == i, instant).items_start().padding(10.0);
+            let item = attach_option_content(base, p, OptionContent { role, multi, idx: i, label, desc, picked, instant, unpicked: None, gap: 4.0 });
             let item = if live {
-                item.on_press(move |s: &mut S, tx: &mut Tx| {
-                    let Some(f) = asking(s) else { return };
-                    s.dock().note_interacted(&f.id);
-                    let (tab, _) = place(s, &f);
-                    select(s, &f, tab, i);
-                    let d = dock(s, &f);
-                    d.focus = i;
-                    step(&mut d.state, Event::Modality(InputModality::from_visible(tx.focus_visible())));
-                })
+                item.on_press(move |s: &mut S, tx: &mut Tx| press_option(s, i, false, tx))
             } else {
                 item.disabled(true).focusable(false)
             };
@@ -191,28 +218,13 @@ pub fn face<S: DockHost>(s: &S, p: &Pal) -> Option<Vec<El>> {
         if has_custom(field) {
             answers = answers.child(custom(s, p, &f, tab, multi, editing, ring && focus >= list.len()));
         }
-        crate::scroller::scroller(format!("q-scroll-{}-{tab}", f.id))
-            .hidden(col().w_full().shrink().min_h(0.0).mx(-4.0).my(-4.0).transition(dock_fade(s)), answers.padding(4.0))
+        options_scroll(s, &f.id, tab, col().w_full().shrink().min_h(0.0).mx(-4.0).my(-4.0), answers.padding(4.0))
     });
 
-    let body = col()
-        .key("question")
-        .w_full()
-        .pt(10.0)
-        .px(16.0)
-        .pb(12.0)
-        .gap(12.0)
-        .radius(crate::composer::RADIUS)
-        .fill(p.bg_base)
-        .transition(dock_fade(s))
-        .child(header)
-        .children(options)
-        .children(minimized.then(|| el().key("q-folded").w_full().h(0.0)))
-        .elevate(p.raised);
-    let body = match max {
-        Some(m) => body.max_h((m - (TRAY_H - TUCK)).max(0.0)),
-        None => body,
-    };
+    let body = wrap_body_card(
+        s, p, header, options, minimized.then(|| el().key("q-folded").w_full().h(0.0)),
+        [10.0, 16.0, 12.0, 16.0], 12.0, max.map(|m| (m - (TRAY_H - TUCK)).max(0.0)),
+    );
 
     let last = f.last(tab);
     let advance_w = [opencode_i18n::t!("ui.common.next"), opencode_i18n::t!("ui.common.submit")]
@@ -232,22 +244,11 @@ pub fn face<S: DockHost>(s: &S, p: &Pal) -> Option<Vec<El>> {
         .justify_center();
 
     let footer = row()
-        .key("question-footer")
-        .w_full()
-        .mt(-TUCK)
-        .pt(16.0)
-        .pb(8.0)
-        .px(8.0)
+        .key("question-footer").w_full().mt(-TUCK).pt(16.0).pb(8.0).px(8.0)
         .corners([0.0, 0.0, crate::composer::RADIUS, crate::composer::RADIUS])
-        .fill(p.layer1)
-        .border_sides([0.5, 0.5, 0.5, 0.5], p.border)
-        .border_layout()
-        .paint_order(-1)
-        .center_y()
-        .transition(dock_fade(s))
-        .child(dismiss_btn)
-        .child(spacer())
-        .child(row().key("q-actions").gap(8.0).children(back_btn).child(next_btn));
+        .fill(p.layer1).border_sides([0.5, 0.5, 0.5, 0.5], p.border).border_layout().paint_order(-1)
+        .center_y().transition(dock_fade(s))
+        .child(dismiss_btn).child(spacer()).child(row().key("q-actions").gap(8.0).children(back_btn).child(next_btn));
     Some(vec![body, footer])
 }
 
@@ -385,31 +386,21 @@ fn custom<S: DockHost>(s: &S, p: &Pal, f: &Form, tab: usize, multi: bool, editin
         mark_el.cursor(rune::Cursor::Pointer).on_press(|s: &mut S, _: &mut Tx| {
             if let Some(f) = asking(s) {
                 toggle_custom(s, &f, place(s, &f).0);
-                step(&mut dock(s, &f).state, Event::Modality(InputModality::Pointer));
+                set_modality(s, &f, InputModality::Pointer);
             }
         })
     } else {
         mark_el.disabled(true).focusable(false)
     };
     let row_card = card(p, on, ring, keyboard)
-        .key("q-custom")
-        .role(role)
-        .label(custom_label())
-        .checked(on)
-        .no_focus_ring()
-        .min_h(40.0)
-        .px(10.0)
-        .pt(6.0)
-        .pb(6.0)
-        .items_start()
-        .child(mark_el)
-        .child(input)
-        .children((i < 9).then(|| shortcut(p, i + 1, on, keyboard)));
+        .key("q-custom").role(role).label(custom_label()).checked(on).no_focus_ring()
+        .min_h(40.0).px(10.0).pt(6.0).pb(6.0).items_start()
+        .child(mark_el).child(input).children((i < 9).then(|| shortcut(p, i + 1, on, keyboard)));
     if live {
         row_card.on_press(|s: &mut S, _: &mut Tx| {
             if let Some(f) = asking(s) {
                 start_typing(s, &f, place(s, &f).0);
-                step(&mut dock(s, &f).state, Event::Modality(InputModality::Pointer));
+                set_modality(s, &f, InputModality::Pointer);
             }
         })
     } else {

@@ -47,15 +47,11 @@ pub const CHIP_H: f32 = 32.0;
 pub fn chip_height() -> f32 { if crate::style::hover_none() { 44.0 } else { CHIP_H } }
 
 /// The room the pills take over the composer: their lane while any shows.
-pub fn lane(pills: bool) -> f32 {
-    if pills { chip_height() + GAP } else { 0.0 }
-}
+pub fn lane(pills: bool) -> f32 { if pills { chip_height() + GAP } else { 0.0 } }
 
 /// The timeline's fade over the composer (p248): transparent at the composer's top edge, under
 /// the pills' `lane`, and whole the "Composer fade" knob above them, linear in between.
-pub fn fade<S: TimelineHost>(s: &S, lane: f32) -> f32 {
-    lane + s.knobs().get(&crate::knobs::COMPOSER_FADE)
-}
+pub fn fade<S: TimelineHost>(s: &S, lane: f32) -> f32 { lane + s.knobs().get(&crate::knobs::COMPOSER_FADE) }
 
 /// Where each session's timeline stands against its end.
 #[derive(Default)]
@@ -214,32 +210,21 @@ impl Ends {
     }
 
     /// Non-subscribing read of [`Self::far`] for per-frame polls (`line_reveal`).
-    pub(crate) fn is_far_untracked(&self, id: &str) -> bool {
-        self.far_sessions.borrow().contains(id)
-    }
+    pub(crate) fn is_far_untracked(&self, id: &str) -> bool { self.far_sessions.borrow().contains(id) }
 
     /// Updates `far` while `id` is already detached without taking `&mut self`, avoiding a write
     /// bump on the outer `Tracked<Ends>`. Returns `None` only when `at_end` must also flip.
     pub fn try_set_far_detached(&self, id: &str, far: bool) -> Option<bool> {
-        if self.due(id) {
-            return Some(false);
-        }
-        if self.at_end(id) {
-            return (!far).then_some(false);
-        }
+        if self.due(id) { return Some(false); }
+        if self.at_end(id) { return (!far).then_some(false); }
         Some(self.sync_far(id, far))
     }
 
     /// Whether session `id`'s timeline follows its end, where what lands shows.
-    pub fn at_end(&self, id: &str) -> bool {
-        self.follow.get(id).is_none_or(Follow::following)
-    }
+    pub fn at_end(&self, id: &str) -> bool { self.follow.get(id).is_none_or(Follow::following) }
 
     /// A timeline that mounts afresh starts on its end.
-    pub fn forget(&mut self, id: &str) {
-        self.reset_follow(id);
-        self.recall.forget(id);
-    }
+    pub fn forget(&mut self, id: &str) { self.reset_follow(id); self.recall.forget(id); }
 
     fn reset_follow(&mut self, id: &str) {
         self.follow.remove(id);
@@ -301,33 +286,23 @@ impl Ends {
     }
 
     /// Whether session `id`'s place is coming back, waiting for its row (`returning`).
-    pub fn due(&self, id: &str) -> bool {
-        self.due_row(id).is_some()
-    }
-
+    pub fn due(&self, id: &str) -> bool { self.due_row(id).is_some() }
     /// The row session `id`'s coming place waits for.
-    pub fn due_row(&self, id: &str) -> Option<&str> {
-        self.returning.due().filter(|(due, _)| *due == id).map(|(_, row)| row)
-    }
+    pub fn due_row(&self, id: &str) -> Option<&str> { self.returning.due().filter(|(due, _)| *due == id).map(|(_, row)| row) }
 
     /// A poll at `now` found session `id`'s row missing: true while its place waits on (read the
     /// page above, and poll again soon), false once it's given up and the timeline follows its end.
     pub fn wait(&mut self, id: &str, now: f64) -> bool {
         match returning::step(&mut self.returning, returning::Event::Missing { session: id, now }) {
             Some(returning::Effect::ReadOn) => true,
-            Some(returning::Effect::GiveUp) => {
-                self.forget(id);
-                false
-            }
+            Some(returning::Effect::GiveUp) => { self.forget(id); false }
             _ => false,
         }
     }
 
     /// A page came for session `id` without its place's row: the place waits again from the next
     /// poll, as pages read on up to it.
-    pub fn progress(&mut self, id: &str) {
-        returning::step(&mut self.returning, returning::Event::Page { session: id });
-    }
+    pub fn progress(&mut self, id: &str) { returning::step(&mut self.returning, returning::Event::Page { session: id }); }
 
     /// Session `id` is opened again. Read scrolled up, it comes back to its place once its
     /// transcript has the place's row ([`Ends::land`]), with Jump to latest as it was; otherwise
@@ -379,13 +354,8 @@ impl Ends {
         follow::step(now.clone(), event).0 != now
     }
 
-    pub fn set_far(&mut self, id: &str, far: bool) {
-        self.step(Some(id), Event::Far(far));
-    }
-
-    pub fn set_at_end(&mut self, id: &str, at: bool) {
-        self.step(Some(id), Event::AtEnd(at));
-    }
+    pub fn set_far(&mut self, id: &str, far: bool) { self.step(Some(id), Event::Far(far)); }
+    pub fn set_at_end(&mut self, id: &str, at: bool) { self.step(Some(id), Event::AtEnd(at)); }
 }
 
 /// `Tx::settle` for a change that lands what's moving, which also carries every stick-to-bottom
@@ -577,35 +547,17 @@ pub fn over_scroll<S: TimelineHost>(s: &S, p: &Pal, id: &str, scroll_fade: El, p
     let shown = s.ends().far(id);
     // Timeline knobs: 0.15 s in, 0.11 s out, rising 4 pt as it shows (`translate-y-1`).
     let (enter, leave) = (crate::knobs::jump(s.knobs(), true), crate::knobs::jump(s.knobs(), false));
-    let look = {
-        let mut looks = s.ends().looks.borrow_mut();
-        if let Some(existing) = looks.get(id) {
-            existing.clone()
-        } else {
-            let created = Look::new(shown, rise(s));
-            looks.insert(id.to_owned(), created.clone());
-            created
-        }
-    };
+    let init_rise = rise(s);
+    let look = s.ends().looks.borrow_mut().entry(id.to_owned()).or_insert_with(|| Look::new(shown, init_rise)).clone();
     let reduced = s.reduced_motion();
     show_look(s, id, shown);
-    let target = format!("scroll-{id}");
-    let session = id.to_owned();
+    let (target, session) = (format!("scroll-{id}"), id.to_owned());
     let style = styles::JumpStyle::from_knob(s.knobs().get(&JUMP_STYLE));
     let executing = s.is_session_executing(id);
-    let rim_attached = matches!(styles::placement(style), styles::Placement::ComposerRim { .. })
-        && s.composer_rim_card();
-    let mut button = styles::face_styled(
-        p,
-        style,
-        s.knobs(),
-        executing,
-        reduced,
-        shown,
-        rim_attached,
-    )
-    .live_opacity(look.fade.smooth_with(enter).rest_with(leave))
-    .live_offset(look.rise_out.smooth_with(leave))
+    let rim_attached = matches!(styles::placement(style), styles::Placement::ComposerRim { .. }) && s.composer_rim_card();
+    let mut button = styles::face_styled(p, style, s.knobs(), executing, reduced, shown, rim_attached)
+        .live_opacity(look.fade.smooth_with(enter).rest_with(leave))
+        .live_offset(look.rise_out.smooth_with(leave))
     .on_press(move |s: &mut S, tx: &mut Tx| {
         // Hidden, or fading out, it does nothing (`inert`, `virtualizer.tsx:1171`).
         if !s.ends().far(&session) {
@@ -626,14 +578,8 @@ pub fn over_scroll<S: TimelineHost>(s: &S, p: &Pal, id: &str, scroll_fade: El, p
     });
     // Hidden, it leaves the Tab order, accessibility tree and hit testing (`inert`), so clicks
     // pass through to the timeline while fading out; [`far`] rebuilds when `shown` flips back.
-    if !shown {
-        button = button.inert();
-    }
-    let button = el()
-        .key("jump-rise")
-        .shrink_by(0.0)
-        .live_offset(look.rise_in.smooth_with(enter))
-        .child(button);
+    if !shown { button = button.inert(); }
+    let button = el().key("jump-rise").shrink_by(0.0).live_offset(look.rise_in.smooth_with(enter)).child(button);
     let pill_count = pills.len();
     let has_pills = pill_count > 0;
     let align = s.lane_align();
@@ -680,17 +626,9 @@ pub fn over_scroll<S: TimelineHost>(s: &S, p: &Pal, id: &str, scroll_fade: El, p
                 let centre_crowded = crowd.is_some_and(|(lane_w, pills_w, btn_w)| {
                     align == Align::Center || 2.0 * (pills_w + GAP) + btn_w > lane_w
                 });
-                let effective_lift = if !want_centre || centre_crowded {
-                    lift.max(clear_lift)
-                } else {
-                    lift
-                };
-                let centred = row()
-                    .key("jump-centre")
-                    .pin(Some(0.0), None, Some(0.0), Some(styles::LIFT_DEFAULT))
-                    .center()
-                    .live_offset(look.centre_lift.smooth_with(opencode_ui::roll::SLIDE))
-                    .child(button);
+                let effective_lift = if !want_centre || centre_crowded { lift.max(clear_lift) } else { lift };
+                let centred = row().key("jump-centre").pin(Some(0.0), None, Some(0.0), Some(styles::LIFT_DEFAULT))
+                    .center().live_offset(look.centre_lift.smooth_with(opencode_ui::roll::SLIDE)).child(button);
                 (activity, Some(centred), GAP, Some(styles::LIFT_DEFAULT - effective_lift))
             }
         }
@@ -700,31 +638,13 @@ pub fn over_scroll<S: TimelineHost>(s: &S, p: &Pal, id: &str, scroll_fade: El, p
                 // Clip strictly along the composer's top rim (`bottom: 0`) so enter/exit vertical
                 // rise tucks cleanly behind the bezel while preserving upward shadow headroom.
                 let pad_x = 8.0_f32.min(end_inset);
-                let clipped = el()
-                    .key("jump-tab-clip")
-                    .pt(12.0)
-                    .px(pad_x)
-                    .mr((end_inset - pad_x).max(0.0))
-                    .clip_soft(0.0)
-                    .child(button);
-                (clipped, 0.0)
+                (el().key("jump-tab-clip").pt(12.0).px(pad_x).mr((end_inset - pad_x).max(0.0)).clip_soft(0.0).child(button), 0.0)
             } else {
                 (el().key("jump-tab-slot").mr(end_inset).child(button), styles::TAB_DETACHED_LIFT)
             };
-            let dock_tab = row()
-                .key("jump-dock-tab")
-                .pin(Some(0.0), None, Some(0.0), Some(tab_bottom))
-                .px(DOCK_SIDE)
-                .justify_center()
-                .items_end()
-                .child(
-                    row()
-                        .w_full()
-                        .max_w(crate::style::dock_w())
-                        .items_end()
-                        .child(spacer())
-                        .child(tab_slot),
-                );
+            let dock_tab = row().key("jump-dock-tab").pin(Some(0.0), None, Some(0.0), Some(tab_bottom))
+                .px(DOCK_SIDE).justify_center().items_end()
+                .child(row().w_full().max_w(crate::style::dock_w()).items_end().child(spacer()).child(tab_slot));
             (activity, Some(dock_tab), pills_y, None)
         }
     };

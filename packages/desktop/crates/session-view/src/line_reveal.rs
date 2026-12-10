@@ -140,7 +140,7 @@ fn initial_stream_seed(text: &str) -> usize {
     while i < bytes.len() && !text.is_char_boundary(i) {
         i += 1;
     }
-    snap_stream_slice(text, i)
+    snap_stream_slice_with(text, i, false)
 }
 
 impl Drip {
@@ -319,17 +319,12 @@ impl Hold {
     }
 
     fn unmark_seen(seen: &mut SeenMap, session: &str, message: &str, part: usize) {
-        if let Some(msgs) = seen.get_mut(session) {
-            if let Some(parts) = msgs.get_mut(message) {
-                parts.remove(&part);
-                if parts.is_empty() {
-                    msgs.remove(message);
-                }
-            }
-            if msgs.is_empty() {
-                seen.remove(session);
-            }
+        let Some(msgs) = seen.get_mut(session) else { return };
+        if let Some(parts) = msgs.get_mut(message) {
+            parts.remove(&part);
+            if parts.is_empty() { msgs.remove(message); }
         }
+        if msgs.is_empty() { seen.remove(session); }
     }
 
     /// Retires all active drips, marking them seen so unwatched text snaps cleanly on return
@@ -403,43 +398,41 @@ pub fn poll<S: TimelineHost>(s: &mut S, now: f64, tx: &mut Tx) -> bool {
     poll_outcome(s, now, tx).changed()
 }
 
+fn reset_unwatched<S: TimelineHost>(s: &mut S, clear_only: bool) -> PollOutcome {
+    let retired = {
+        let hold = s.line_hold();
+        hold.wake.set(WakeState::Disarmed);
+        *hold.poll.borrow_mut() = Poll::Unwatched;
+        hold.pending.borrow_mut().clear();
+        if clear_only {
+            let mut drip = hold.drip.borrow_mut();
+            let had = !drip.is_empty();
+            if had { drip.clear(); }
+            had
+        } else {
+            hold.retire_drips()
+        }
+    };
+    if retired { let _ = s.line_hold_mut(); }
+    PollOutcome { retired, tail_stepped: false }
+}
+
+fn drip_mut<'a>(drip: &'a mut DripMap, sid: &str, msg: &str, part: usize) -> Option<&'a mut Drip> {
+    drip.get_mut(sid)?.get_mut(msg)?.get_mut(&part)
+}
+
 /// Advances Adaptive Drip and reports whether unwatched drips retired or the watched tail stepped.
 pub fn poll_outcome<S: TimelineHost>(s: &mut S, now: f64, tx: &mut Tx) -> PollOutcome {
     if !crate::experiments::drip(s.knobs()) {
-        let retired = {
-            let hold = s.line_hold();
-            hold.wake.set(WakeState::Disarmed);
-            let had_drip = !hold.drip.borrow().is_empty();
-            *hold.poll.borrow_mut() = Poll::Unwatched;
-            hold.pending.borrow_mut().clear();
-            if had_drip {
-                hold.drip.borrow_mut().clear();
-            }
-            had_drip
-        };
-        if retired {
-            let _ = s.line_hold_mut();
-        }
-        return PollOutcome { retired, tail_stepped: false };
+        return reset_unwatched(s, true);
     }
-    let watched = tx.window_visible() && s.is_timeline_visible();
-    let watched_sid = watched
+    let watched_sid = (tx.window_visible() && s.is_timeline_visible())
         .then(|| s.active_session_id())
         .flatten()
         .filter(|sid| !s.ends().is_far_untracked(sid))
         .map(str::to_owned);
     let Some(sid_owned) = watched_sid else {
-        let retired = {
-            let hold = s.line_hold();
-            hold.wake.set(WakeState::Disarmed);
-            *hold.poll.borrow_mut() = Poll::Unwatched;
-            hold.pending.borrow_mut().clear();
-            hold.retire_drips()
-        };
-        if retired {
-            let _ = s.line_hold_mut();
-        }
-        return PollOutcome { retired, tail_stepped: false };
+        return reset_unwatched(s, false);
     };
     let sid = sid_owned.as_str();
     let stopped = s.is_session_stopped(sid);
@@ -581,40 +574,28 @@ pub fn poll_outcome<S: TimelineHost>(s: &mut S, now: f64, tx: &mut Tx) -> PollOu
                 let Some(opencode_kit::model::Message::Assistant(a)) = t.messages.get(mi) else { continue };
                 let Some(opencode_kit::model::Part::Text { text }) = a.parts.get(i) else { continue };
                 if text.trim().is_empty() {
-                    if let Some(d) = drip.get_mut(sid).and_then(|sm| sm.get_mut(&a.id)).and_then(|p| p.get_mut(&i))
-                        && d.last_len > 0
-                    {
+                    if let Some(d) = drip_mut(&mut drip, sid, &a.id, i) && d.last_len > 0 {
                         Hold::unmark_seen(&mut seen, sid, &a.id, i);
                         let _ = d.step(DripEvent { text: "", live: false, superseded: false, instant: true, now, step_dt });
                         tail_stepped = true;
                     }
                     continue;
                 }
-                let superseded = a.parts[i + 1..].iter().any(part_has_content)
-                    || last_content_mi.is_some_and(|last_mi| mi < last_mi);
+                let superseded = a.parts[i + 1..].iter().any(part_has_content) || last_content_mi.is_some_and(|last_mi| mi < last_mi);
                 let existing = drip.get(sid).and_then(|sm| sm.get(&a.id)).is_some_and(|p| p.contains_key(&i));
                 let part_live = live && !superseded && a.completed.is_none() && last_idle.is_none_or(|idle_mi| mi > idle_mi);
                 if !part_live && !existing {
                     Hold::mark_seen(&mut seen, &mut seen_order, sid, &a.id, i);
                     continue;
                 }
-                let (d, created_behind) = if let Some(d) = drip.get_mut(sid).and_then(|sm| sm.get_mut(&a.id)).and_then(|p| p.get_mut(&i)) {
+                let (d, created_behind) = if let Some(d) = drip_mut(&mut drip, sid, &a.id, i) {
                     (d, false)
                 } else {
                     // Entering a session, completed assistant steps, and non-trailing parts start
                     // at full length so only bytes arriving while viewing this session animate.
-                    let already_seen = prior_len.is_none()
-                        || a.completed.is_some()
-                        || superseded
-                        || Hold::has_seen(&seen, sid, &a.id, i);
-                    let sess_map = match drip.get_mut(sid) {
-                        Some(m) => m,
-                        None => drip.entry(sid.to_owned()).or_default(),
-                    };
-                    let msg_map = match sess_map.get_mut(&a.id) {
-                        Some(m) => m,
-                        None => sess_map.entry(a.id.clone()).or_default(),
-                    };
+                    let already_seen = prior_len.is_none() || a.completed.is_some() || superseded || Hold::has_seen(&seen, sid, &a.id, i);
+                    let sess_map = match drip.get_mut(sid) { Some(m) => m, None => drip.entry(sid.to_owned()).or_default() };
+                    let msg_map = match sess_map.get_mut(&a.id) { Some(m) => m, None => sess_map.entry(a.id.clone()).or_default() };
                     let d = msg_map.entry(i).or_insert_with(|| Drip::new(text, part_live, already_seen, instant, now));
                     let behind = d.shown < text.len();
                     (d, behind)
@@ -692,31 +673,19 @@ pub fn poll_outcome<S: TimelineHost>(s: &mut S, now: f64, tx: &mut Tx) -> PollOu
 /// `- `, `### `, ``` ``` ```, `| ---`) or incomplete table row so a new block never mounts
 /// half-empty. Inline delimiter closing (`**`, `` ` ``, `[label](url`) is handled by
 /// `rune-kit::markdown::stream`.
-fn snap_stream_slice(text: &str, n: usize) -> usize {
-    snap_stream_slice_with(text, n, false)
-}
-
 fn snap_stream_slice_with(text: &str, n: usize, allow_partial_table: bool) -> usize {
     let mut n = n.min(text.len());
-    while n > 0 && !text.is_char_boundary(n) {
-        n -= 1;
-    }
+    while n > 0 && !text.is_char_boundary(n) { n -= 1; }
     let bytes = text.as_bytes();
     if n < text.len() && !bytes.get(n).is_some_and(u8::is_ascii_whitespace) {
         let mut w = n;
         for _ in 0..16 {
-            if w == 0 {
-                break;
-            }
-            let c = bytes[w - 1];
-            if c == b' ' || b"\n\t.,!?;:)]".contains(&c) {
+            if w == 0 || matches!(bytes[w - 1], b' ' | b'\n' | b'\t' | b'.' | b',' | b'!' | b'?' | b';' | b':' | b')' | b']') {
                 break;
             }
             w -= 1;
         }
-        if w > 0 && text.is_char_boundary(w) && (n - w) < 16 {
-            n = w;
-        }
+        if w > 0 && text.is_char_boundary(w) && (n - w) < 16 { n = w; }
     }
     // Hold back an incomplete trailing Markdown table row (`| ...` without its closing `\n`)
     // until either the row completes or `TABLE_HOLD_MAX_SECS` elapses.
@@ -728,28 +697,18 @@ fn snap_stream_slice_with(text: &str, n: usize, allow_partial_table: bool) -> us
     }
     loop {
         let trimmed = text[..n].trim_end_matches([' ', '\t']);
-        if trimmed.is_empty() {
-            return 0;
-        }
+        if trimmed.is_empty() { return 0; }
         let ls = trimmed.rfind('\n').map_or(0, |i| i + 1);
         let last = trimmed[ls..].trim();
-        if is_bare_block_prefix(last) {
-            if ls == 0 {
-                return 0;
-            }
+        let drop_line = is_bare_block_prefix(last) || (!allow_partial_table && last.starts_with('|') && last.len() < 280 && (ls == 0 || {
+            let before = trimmed[..ls - 1].trim_end_matches([' ', '\t']);
+            let prev_ls = before.rfind('\n').map_or(0, |i| i + 1);
+            !before[prev_ls..].trim().starts_with('|')
+        }));
+        if drop_line {
+            if ls == 0 { return 0; }
             n = ls.saturating_sub(1);
             continue;
-        }
-        if !allow_partial_table && last.starts_with('|') && last.len() < 280 {
-            if ls == 0 {
-                return 0;
-            }
-            let before = trimmed[..ls.saturating_sub(1)].trim_end_matches([' ', '\t']);
-            let prev_ls = before.rfind('\n').map_or(0, |i| i + 1);
-            if !before[prev_ls..].trim().starts_with('|') {
-                n = ls.saturating_sub(1);
-                continue;
-            }
         }
         break;
     }
@@ -757,27 +716,13 @@ fn snap_stream_slice_with(text: &str, n: usize, allow_partial_table: bool) -> us
 }
 
 fn is_bare_block_prefix(line: &str) -> bool {
-    if line.is_empty() {
-        return true;
-    }
-    if line.bytes().all(|b| b == b'#')
+    let stem = line.strip_suffix(['.', ')']).unwrap_or(line);
+    line.is_empty()
+        || line.bytes().all(|b| b == b'#')
         || line.bytes().all(|b| b == b'`')
         || line.bytes().all(|b| b == b'~')
-    {
-        return true;
-    }
-    if matches!(line, "-" | "*" | "+" | ">" | "|" | "---" | "***" | "___") {
-        return true;
-    }
-    let stem = line.strip_suffix('.').or_else(|| line.strip_suffix(')')).unwrap_or(line);
-    if !stem.is_empty() && stem.len() <= 4 && stem.bytes().all(|b| b.is_ascii_digit()) {
-        return true;
-    }
-    if line.starts_with('|') && line.bytes().all(|b| matches!(b, b'|' | b'-' | b':' | b' ')) {
-        return true;
-    }
-    if (line.starts_with("```") || line.starts_with("~~~")) && !line.contains(' ') {
-        return true;
-    }
-    false
+        || matches!(line, "-" | "*" | "+" | ">" | "|" | "---" | "***" | "___")
+        || (!stem.is_empty() && stem.len() <= 4 && stem.bytes().all(|b| b.is_ascii_digit()))
+        || (line.starts_with('|') && line.bytes().all(|b| matches!(b, b'|' | b'-' | b':' | b' ')))
+        || ((line.starts_with("```") || line.starts_with("~~~")) && !line.contains(' '))
 }

@@ -114,58 +114,30 @@ pub fn grouped_view<S: TimelineHost>(
     let animate = s.smooth_timeline() && !s.reduced_motion();
     let id_key = key.strip_prefix("c-").unwrap_or(key);
     let items: Vec<&Event> = events.iter().filter(|e| e.title.is_some()).collect();
-    let mut words = row().key("words").gap(6.0).center_y().shrink().min_w(0.0).transition(rune::Transition::none());
-    let mut label = Vec::new();
-    for (k, b) in buckets.iter().enumerate() {
-        let detail = opencode_i18n::plural!("ui.timeline.event.shells", b.count);
-        let verb = events::verb_word(b.verb);
-        label.push(format!("{verb} {detail}"));
+    let (phrases, fail, label) = bucket_phrases(&buckets, failed, events.len());
+    let mut words = row().key("words").gap(6.0).center_y().shrink().min_w(0.0).transition(Transition::none());
+    for (k, (b, (verb, detail))) in buckets.iter().zip(phrases).enumerate() {
         // A bucket whose every shell failed takes the cross, so "Ran 2 shells" never ticks.
         let all_failed = events.iter().filter(|e| e.kind == events::Kind::Shell && e.verb == b.verb).all(|e| e.failed);
         let m = if all_failed { Mark::Failed } else { Mark::of_verb(b.verb) };
         let odo_key = format!("odo-ev-{session}-{id_key}-b{k}");
-        let mut bucket = row()
-            .key(format!("bucket-{k}"))
-            .gap(6.0)
-            .center_y()
-            .shrink()
-            .min_w(0.0);
-        if k > 0 {
-            bucket = bucket.child(text("\u{00b7}").key("sep").font(UI).color(p.muted));
-        }
-        bucket = bucket.child(
-            row()
-                .key("body")
-                .gap(5.0)
-                .center_y()
-                .shrink()
-                .min_w(0.0)
-                .child(mark_with(p, m, verb, animate))
-                .child(counted_detail(odo_key, &detail, b.count, p.text, animate)),
-        );
-        words = words.child(bucket);
+        let mut bucket = row().key(format!("bucket-{k}")).gap(6.0).center_y().shrink().min_w(0.0);
+        if k > 0 { bucket = bucket.child(text("\u{00b7}").key("sep").font(UI).color(p.muted)); }
+        let body = row().key("body").gap(5.0).center_y().shrink().min_w(0.0)
+            .child(mark_with(p, m, verb, animate))
+            .child(counted_detail(odo_key, &detail, b.count, p.text, animate));
+        words = words.child(bucket.child(body));
     }
     // Failures keep their count in words, in the danger colour; where every one failed it says
     // so without counting them again.
-    if failed > 0 {
-        let all = failed == events.len();
-        let words_failed = failed_words(failed, all);
-        label.push(words_failed.clone());
+    if let Some((words_failed, all)) = fail {
         let count_el = if all {
             let el = text(words_failed).key("count").font(UI).color(p.danger);
-            if animate {
-                el.transition_motion(Spring::new(WORD_IN, 0.0), Spring::new(GLYPH_OUT, 0.0))
-            } else {
-                el.transition(Transition::none())
-            }
+            if animate { el.transition_motion(Spring::new(WORD_IN, 0.0), Spring::new(GLYPH_OUT, 0.0)) } else { el.transition(Transition::none()) }
         } else {
             counted_detail(format!("odo-ev-{session}-{id_key}-failed"), &words_failed, failed, p.danger, animate)
         };
-        let failed_row = row()
-            .key("failed")
-            .gap(5.0)
-            .ml(4.0)
-            .center_y()
+        let failed_row = row().key("failed").gap(5.0).ml(4.0).center_y()
             .child(mark_with(p, Mark::Failed, opencode_i18n::t!("ui.toolErrorCard.failed"), animate))
             .child(count_el);
         words = words.child(failed_row);
@@ -174,55 +146,52 @@ pub fn grouped_view<S: TimelineHost>(
     // cleanly inside the timeline column when narrow (avoiding `self_start()` min-content overflow).
     // One outer `animate_layout` layer propagates `RowLayout::Horizontal`, `SLIDE`, and `quiet_row`
     // mount suppression down the trigger subtree without replay on mount or virtual recycling.
-    let mut trigger = row().key("trigger").h(28.0).gap(4.0).center_y().shrink().min_w(0.0).transition(rune::Transition::none()).child(words);
-    if animate {
-        trigger = trigger.animate_layout().animated_changes().motion(SLIDE);
-    }
-    if items.is_empty() {
-        trigger = trigger.role("group").label(label.join(" · "));
+    let mut trigger = row().key("trigger").h(28.0).gap(4.0).center_y().shrink().min_w(0.0).transition(Transition::none()).child(words);
+    if animate { trigger = trigger.animate_layout().animated_changes().motion(SLIDE); }
+    trigger = if items.is_empty() {
+        trigger.role("group").label(label)
     } else {
-        let a = el().key("arrow").w(16.0).h(24.0).ml(2.0).center().transition(rune::Transition::none()).child(arrow(p, open));
-        trigger = hoverable(p, trigger)
-            .role("button")
-            .label(label.join(" · "))
-            .expanded(open)
-            .on_press(press)
-            .child(if open || crate::style::hover_none() { a } else { a.group_opacity(0.0, 1.0) });
-    }
+        let a = el().key("arrow").w(16.0).h(24.0).ml(2.0).center().transition(Transition::none()).child(arrow(p, open));
+        hoverable(p, trigger).role("button").label(label).expanded(open).on_press(press)
+            .child(if open || crate::style::hover_none() { a } else { a.group_opacity(0.0, 1.0) })
+    };
     // The trigger is the row's own `trigger`, which a fold holds in place (`disclosure::toggle_group`).
     let c = col().w_full().min_w(0.0).child(row().w_full().min_w(0.0).child(trigger));
-    append_event_items(s, p, key, open, c, items, collapse, |k, e| item(s, p, session, k, e))
+    append_event_items(s, p, key, open, c, items, collapse, |k, e| item(p, k, e))
 }
 
-fn failed_words(failed: usize, all: bool) -> String {
-    if all {
-        opencode_i18n::t!("ui.timeline.event.allFailed").to_owned()
-    } else {
-        opencode_i18n::t!("ui.timeline.event.failed", count = failed)
+fn bucket_phrases(buckets: &[events::Bucket], failed: usize, total: usize) -> (Vec<(&'static str, String)>, Option<(String, bool)>, String) {
+    let mut parts = Vec::with_capacity(buckets.len());
+    let mut label = Vec::with_capacity(buckets.len() + usize::from(failed > 0));
+    for b in buckets {
+        let (verb, detail) = (events::verb_word(b.verb), opencode_i18n::plural!("ui.timeline.event.shells", b.count));
+        label.push(format!("{verb} {detail}"));
+        parts.push((verb, detail));
     }
+    let fail = (failed > 0).then(|| {
+        let all = failed == total;
+        let words = if all { opencode_i18n::t!("ui.timeline.event.allFailed").to_owned() } else { opencode_i18n::t!("ui.timeline.event.failed", count = failed) };
+        label.push(words.clone());
+        (words, all)
+    });
+    (parts, fail, label.join(" · "))
+}
+
+fn shell_command_line(p: &Pal, command: &str, font: rune::TextStyle) -> El {
+    let line = text(crate::tools::plain::one_line(command)).key("title").dir(rune::Direction::Ltr).font(font).color(p.text).truncate_fade();
+    crate::style::align_baseline(readable(p, line).shrink().min_w(0.0), UI, font)
 }
 
 #[allow(clippy::too_many_arguments)]
 fn append_event_items<'a, S: TimelineHost>(
-    s: &S,
-    p: &Pal,
-    key: &str,
-    open: bool,
-    c: El,
-    items: Vec<&'a Event>,
-    collapse: impl Fn(&mut S, &mut Tx) + 'static,
-    mut render_item: impl FnMut(usize, &'a Event) -> El,
+    s: &S, p: &Pal, key: &str, open: bool, c: El, items: Vec<&'a Event>,
+    collapse: impl Fn(&mut S, &mut Tx) + 'static, mut render_item: impl FnMut(usize, &'a Event) -> El,
 ) -> El {
     // Shutting, the list stays mounted under the row's clip while its height falls; its wrapper
     // is there open and shut alike, so the list never remounts on the way out.
     let shutting = crate::disclosure::is_shutting(s, key);
-    if items.is_empty() || (!open && !shutting) {
-        return c;
-    }
-    let mut list = col().key("items").w_full().gap(ROW_GAP);
-    for (k, e) in items.into_iter().enumerate() {
-        list = list.child(render_item(k, e));
-    }
+    if items.is_empty() || (!open && !shutting) { return c; }
+    let list = items.into_iter().enumerate().fold(col().key("items").w_full().gap(ROW_GAP), |l, (k, e)| l.child(render_item(k, e)));
     let body = crate::disclosure::reveal(s.knobs(), crate::style::nested_collapsible(p, ROW_GAP, list, collapse));
     c.child(crate::disclosure::body_slot(body, shutting))
 }
@@ -230,16 +199,15 @@ fn append_event_items<'a, S: TimelineHost>(
 /// One shell an events row lists (`TimelineEventItem`): "Shell", its command on one line as a
 /// Shell call's row shows it, and a cross when it failed. A command over several lines keeps
 /// all of them in its tooltip and accessible name.
-fn item<S: TimelineHost>(_s: &S, p: &Pal, _session: &str, k: usize, e: &Event) -> El {
+fn item(p: &Pal, k: usize, e: &Event) -> El {
     let shell = opencode_i18n::t!("ui.tool.shell");
     let command = e.title.clone().unwrap_or_default();
     let failed = opencode_i18n::t!("ui.toolErrorCard.failed");
     let said = if e.failed { format!("{shell} {command}, {failed}") } else { format!("{shell} {command}") };
-    let code_font = TOOL_CODE;
-    let line = text(crate::tools::plain::one_line(&command)).key("title").dir(rune::Direction::Ltr).font(code_font).color(p.text).truncate_fade();
+    let line = shell_command_line(p, &command, TOOL_CODE);
     row().key(format!("item-{k}")).h(28.0).w_full().gap(6.0).center_y().shrink().min_w(0.0).role("group").label(said).help(command)
         .child(text(shell).key("name").font(UI).color(p.muted))
-        .child(crate::style::align_baseline(readable(p, line).shrink().min_w(0.0), UI, code_font))
+        .child(line)
         .children(crate::tools::codemode::repeat_badge(p, e.count))
         .children(e.failed.then(|| mark(p, Mark::Failed, failed)))
 }
@@ -412,92 +380,45 @@ fn view_tiles<S: TimelineHost>(
     }
     let _ = session;
     let opts = TileOpts::from_knobs(s.knobs(), 0, s.reduced_motion());
-    if let [e] = events
-        && e.kind == events::Kind::Shell
-        && let Some(command) = &e.title
-    {
+    if let [e] = events && e.kind == events::Kind::Shell && let Some(command) = &e.title {
         let (st, word) = shell_tile_state(s, p, e);
-        let slot_el = tiles::slot(p, opts, TileKind::Shell, st);
-        let shell = opencode_i18n::t!("ui.tool.shell");
-        let verb = events::verb_word(e.verb);
-        let said = match word {
-            Some(w) => format!("{verb} {shell} {command}, {}", w.text()),
-            None => format!("{verb} {shell} {command}"),
-        };
-        let line = text(crate::tools::plain::one_line(command))
-            .key("title")
-            .dir(rune::Direction::Ltr)
-            .font(tiles::CODE_LINE)
-            .color(p.text)
-            .truncate_fade();
-        let left = row()
-            .key("left")
-            .gap(6.0)
-            .center_y()
-            .shrink()
-            .min_w(0.0)
-            .child(crate::style::align_baseline(readable(p, line).shrink().min_w(0.0), UI, tiles::CODE_LINE))
+        let (shell, verb) = (opencode_i18n::t!("ui.tool.shell"), events::verb_word(e.verb));
+        let said = match word { Some(w) => format!("{verb} {shell} {command}, {}", w.text()), None => format!("{verb} {shell} {command}") };
+        let left = row().key("left").gap(6.0).center_y().shrink().min_w(0.0)
+            .child(shell_command_line(p, command, tiles::CODE_LINE))
             .children(crate::tools::codemode::repeat_badge(p, e.count));
-        let right = tiles::right_meta(p, word, None, None);
         return col().w_full().child(
-            tiles::row_line("trigger", slot_el, left, right)
-                .role("group")
-                .label(said)
-                .help(command.clone()),
+            tiles::row_line("trigger", tiles::slot(p, opts, TileKind::Shell, st), left, tiles::right_meta(p, word, None, None))
+                .role("group").label(said).help(command.clone()),
         );
     }
-    let st = if failed > 0 {
-        TileState::Failed
-    } else if events.iter().any(|e| is_shell_running(s, e)) {
-        TileState::Running
-    } else if buckets.iter().all(|b| b.verb == Verb::Started) {
-        TileState::Idle
-    } else {
-        TileState::Done
-    };
+    let st = if failed > 0 { TileState::Failed }
+        else if events.iter().any(|e| is_shell_running(s, e)) { TileState::Running }
+        else if buckets.iter().all(|b| b.verb == Verb::Started) { TileState::Idle }
+        else { TileState::Done };
     let slot_el = tiles::slot(p, opts, TileKind::Shell, st);
     let items: Vec<&Event> = events.iter().filter(|e| e.title.is_some()).collect();
-    let mut words = row().key("words").gap(6.0).center_y().shrink().min_w(0.0).transition(rune::Transition::none());
-    let mut label = Vec::new();
-    for (k, b) in buckets.iter().enumerate() {
-        if k > 0 {
-            words = words.child(text("·").key(format!("sep-{k}")).font(UI).color(p.faint));
-        }
-        let detail = opencode_i18n::plural!("ui.timeline.event.shells", b.count);
-        let verb = events::verb_word(b.verb);
-        label.push(format!("{verb} {detail}"));
+    let (phrases, fail, label) = bucket_phrases(&buckets, failed, events.len());
+    let mut words = row().key("words").gap(6.0).center_y().shrink().min_w(0.0).transition(Transition::none());
+    for (k, (verb, detail)) in phrases.into_iter().enumerate() {
+        if k > 0 { words = words.child(text("·").key(format!("sep-{k}")).font(UI).color(p.faint)); }
         words = words.child(
-            row()
-                .key(format!("bucket-{k}"))
-                .gap(4.0)
-                .center_y()
-                .shrink()
-                .min_w(0.0)
+            row().key(format!("bucket-{k}")).gap(4.0).center_y().shrink().min_w(0.0)
                 .child(text(verb).key("verb").font(UI).color(p.muted))
                 .child(text(detail).key("detail").font(UI.features("'tnum' 1")).color(p.text).shrink().min_w(0.0).truncate_fade()),
         );
     }
-    let fail_word = (failed > 0).then(|| {
-        let words_failed = failed_words(failed, failed == events.len());
-        label.push(words_failed.clone());
-        words_failed
-    });
     let mut left = row().key("left").gap(tiles::TILE_GAP).center_y().shrink().min_w(0.0).child(words);
-    if let Some(fw) = fail_word {
-        left = left.child(text(fw).key("failed").font(UI.features("'tnum' 1")).color(p.danger).transition(rune::Transition::none()));
+    if let Some((fw, _)) = fail {
+        left = left.child(text(fw).key("failed").font(UI.features("'tnum' 1")).color(p.danger).transition(Transition::none()));
     }
     let trigger = if items.is_empty() {
-        tiles::row_line("trigger", slot_el, left, None).role("group").label(label.join(" · "))
+        tiles::row_line("trigger", slot_el, left, None).role("group").label(label)
     } else {
         let left = left.child(super::script_notice::disclosure_arrow(p, open, 24.0));
-        tiles::hoverable_row_line(p, "trigger", slot_el, left, None)
-            .role("button")
-            .label(label.join(" · "))
-            .expanded(open)
-            .on_press(press)
+        tiles::hoverable_row_line(p, "trigger", slot_el, left, None).role("button").label(label).expanded(open).on_press(press)
     };
-    let c = col().w_full().child(trigger);
-    append_event_items(s, p, key, open, c, items, collapse, |k, e| item_tile(p, k, e))
+    append_event_items(s, p, key, open, col().w_full().child(trigger), items, collapse, |k, e| item_tile(p, k, e))
 }
 
 fn item_tile(p: &Pal, k: usize, e: &Event) -> El {
@@ -510,28 +431,11 @@ fn item_tile(p: &Pal, k: usize, e: &Event) -> El {
     } else {
         None
     };
-    let said = match word {
-        Some((w, _)) => format!("{shell} {command}, {w}"),
-        None => format!("{shell} {command}"),
-    };
-    let line = text(crate::tools::plain::one_line(&command))
-        .key("title")
-        .dir(rune::Direction::Ltr)
-        .font(tiles::CODE_LINE)
-        .color(p.text)
-        .truncate_fade();
-    let mut r = row()
-        .key(format!("item-{k}"))
-        .h(tiles::ROW_H)
-        .w_full()
-        .gap(6.0)
-        .center_y()
-        .shrink()
-        .min_w(0.0)
-        .role("group")
-        .label(said)
-        .help(command)
-        .child(crate::style::align_baseline(readable(p, line).shrink().min_w(0.0), UI, tiles::CODE_LINE))
+    let said = match word { Some((w, _)) => format!("{shell} {command}, {w}"), None => format!("{shell} {command}") };
+    let line = shell_command_line(p, &command, tiles::CODE_LINE);
+    let mut r = row().key(format!("item-{k}")).h(tiles::ROW_H).w_full().gap(6.0).center_y().shrink().min_w(0.0)
+        .role("group").label(said).help(command)
+        .child(line)
         .children(crate::tools::codemode::repeat_badge(p, e.count));
     if let Some((w, ink)) = word {
         r = r.child(el().grow(1.0)).child(text(w).key("status").font(UI).color(ink));
@@ -610,34 +514,23 @@ fn subagent_tile<S: TimelineHost>(
             || run.ms.is_some()
             || run.result.is_some()
             || !run.steps.is_empty();
-        let stage = if waiting {
-            SubagentStage::Waiting
-        } else if failed {
-            SubagentStage::Failed
-        } else if running {
-            if e.verb == Verb::Updated { SubagentStage::RunningUpdated } else { SubagentStage::Running }
-        } else if e.verb == Verb::Stopped {
-            SubagentStage::Stopped
-        } else if e.verb == Verb::Updated {
-            SubagentStage::Updated
-        } else if settled {
-            SubagentStage::Done
-        } else {
-            SubagentStage::Started
+        let stage = match (waiting, failed, running, e.verb, settled) {
+            (true, ..) => SubagentStage::Waiting,
+            (_, true, ..) => SubagentStage::Failed,
+            (_, _, true, Verb::Updated, _) => SubagentStage::RunningUpdated,
+            (_, _, true, ..) => SubagentStage::Running,
+            (_, _, _, Verb::Stopped, _) => SubagentStage::Stopped,
+            (_, _, _, Verb::Updated, _) => SubagentStage::Updated,
+            (_, _, _, _, true) => SubagentStage::Done,
+            _ => SubagentStage::Started,
         };
         (stage, run.ms.filter(|&ms| ms >= 0).map(|ms| (ms, running || waiting)))
     } else {
-        let stage = if e.failed {
-            SubagentStage::Failed
-        } else if e.verb == Verb::Stopped {
-            SubagentStage::Stopped
-        } else if e.verb == Verb::Updated {
-            SubagentStage::Updated
-        } else {
-            SubagentStage::Done
-        };
-        let time = resolved
-            .as_deref()
+        let stage = if e.failed { SubagentStage::Failed }
+            else if e.verb == Verb::Stopped { SubagentStage::Stopped }
+            else if e.verb == Verb::Updated { SubagentStage::Updated }
+            else { SubagentStage::Done };
+        let time = resolved.as_deref()
             .map(|c| s.subagent_run(session, "", Some(c), &opencode_kit::model::ToolStatus::Completed))
             .filter(|run| run.state != crate::subagent_card::State::Running)
             .and_then(|run| run.ms)
@@ -649,20 +542,12 @@ fn subagent_tile<S: TimelineHost>(
     let pres = tiles::present_subagent(p, stage, opts.status, events::subagent_status(e));
     let shown_title = crate::tools::plain::one_line(&title);
     let (title_el, rhs_agent) = if !shown_title.is_empty() {
-        (
-            text(shown_title).key("title").dir(rune::Direction::Auto).font(UI).color(p.text).truncate_fade().shrink().min_w(0.0),
-            (!name.is_empty()).then_some(name.as_str()),
-        )
+        (subagent_title_el(shown_title, p.text), (!name.is_empty()).then_some(name.as_str()))
     } else {
         let fallback = if !name.is_empty() { name.clone() } else { opencode_i18n::t!("ui.tool.agent.default").to_owned() };
         (text(fallback).key("title").font(UI).color(p.muted).truncate_fade().shrink().min_w(0.0), None)
     };
-    let left = row()
-        .key("left")
-        .gap(6.0)
-        .center_y()
-        .shrink()
-        .min_w(0.0)
+    let left = row().key("left").gap(6.0).center_y().shrink().min_w(0.0)
         .children(pres.inline_verb.map(|v| text(v).key("verb").font(UI).color(p.muted)))
         .child(title_el)
         .children(crate::tools::codemode::repeat_badge(p, e.count));
@@ -672,40 +557,36 @@ fn subagent_tile<S: TimelineHost>(
         }
         _ => None,
     };
-    let time = raw_time.map(|(ms, running)| TimeSpec {
-        key: odo_key.as_deref(),
-        ms,
-        running,
-        mode: opts.timer,
-        reduced_motion: opts.reduced_motion,
-    });
+    let time = raw_time.map(|(ms, running)| TimeSpec { key: odo_key.as_deref(), ms, running, mode: opts.timer, reduced_motion: opts.reduced_motion });
     let right = tiles::right_meta(p, pres.right_word, rhs_agent, time);
     let slot_el = tiles::slot(p, opts, TileKind::Subagent, pres.tile_state);
-    let said = [pres.a11y_word, name.as_str(), title.as_str()]
-        .iter()
-        .filter(|w| !w.is_empty())
-        .copied()
-        .collect::<Vec<_>>()
-        .join(" ");
-    let Some(child) = resolved.filter(|_| s.can_open_subagent()) else {
-        let line = tiles::row_line("subagent-tile", slot_el, left, right)
-            .label(said)
-            .role("group")
-            .hover_group()
-            .hover_motion(INSTANT, INSTANT);
-        return col().w_full().child(line);
+    let said = subagent_said(pres.a11y_word, &name, &title);
+    let line = match resolved.filter(|_| s.can_open_subagent()) {
+        Some(child) => tiles::hoverable_row_line(p, "subagent-tile", slot_el, left, right)
+            .label(said).role("link").on_press(open_subagent_press::<S>(session, child, title, e.agent.as_deref())),
+        None => tiles::row_line("subagent-tile", slot_el, left, right)
+            .label(said).role("group").hover_group().hover_motion(INSTANT, INSTANT),
     };
-    let (parent, agent) = (session.to_owned(), e.agent.clone().unwrap_or_default());
-    let line = tiles::hoverable_row_line(p, "subagent-tile", slot_el, left, right)
-        .label(said)
-        .role("link")
-        .on_press(move |s: &mut S, tx: &mut Tx| {
-            if crate::plain_click(tx) {
-                tx.instant();
-                s.open_subagent(&parent, &child, &title, &agent, tx);
-            }
-        });
     col().w_full().child(line)
+}
+
+fn subagent_said(status: &str, name: &str, title: &str) -> String {
+    [status, name, title].into_iter().filter(|w| !w.is_empty()).collect::<Vec<_>>().join(" ")
+}
+
+fn subagent_title_el(shown: String, color: Color) -> El {
+    text(shown).key("title").dir(rune::Direction::Auto).font(UI).color(color).truncate_fade().shrink().min_w(0.0)
+}
+
+fn open_subagent_press<S: TimelineHost>(parent: &str, child: String, title: String, agent: Option<&str>) -> impl Fn(&mut S, &mut Tx) + 'static {
+    let (parent, agent) = (parent.to_owned(), agent.unwrap_or_default().to_owned());
+    move |s: &mut S, tx: &mut Tx| {
+        // A click with a modifier opens nothing (`event-row.tsx`).
+        if crate::plain_click(tx) {
+            tx.instant();
+            s.open_subagent(&parent, &child, &title, &agent, tx);
+        }
+    }
 }
 
 fn subagent_classic<S: TimelineHost>(s: &S, p: &Pal, session: &str, e: &Event) -> El {
@@ -716,38 +597,21 @@ fn subagent_classic<S: TimelineHost>(s: &S, p: &Pal, session: &str, e: &Event) -
     let ink = state_ink(p, m);
     let title = e.title.clone().unwrap_or_default();
     let child = s.resolve_subagent(session, e.session.as_deref(), &title).map(str::to_owned).filter(|_| s.can_open_subagent());
-    let said = [status, name.as_str(), title.as_str()].iter().filter(|w| !w.is_empty()).copied().collect::<Vec<_>>().join(" ");
+    let said = subagent_said(status, &name, &title);
     let word = text(status).key(m.word_key()).font(UI_MED).color(ink);
-    let word = if animate {
-        word.transition_motion(Spring::new(WORD_IN, 0.0), Spring::new(GLYPH_OUT, 0.0))
-    } else {
-        word.transition(Transition::none())
-    };
-    let badge = row()
-        .key("status")
-        .gap(6.0)
-        .center_y()
-        .child(el().key("bar").size(3.0, 10.0).radius(1.5).fill(ink))
-        .child(word);
+    let word = if animate { word.transition_motion(Spring::new(WORD_IN, 0.0), Spring::new(GLYPH_OUT, 0.0)) } else { word.transition(Transition::none()) };
+    let badge = row().key("status").gap(6.0).center_y().child(el().key("bar").size(3.0, 10.0).radius(1.5).fill(ink)).child(word);
     let shown_title = crate::tools::plain::one_line(&title);
-    let mut line = row().key("subagent").h(28.0).gap(8.0).center_y().shrink().min_w(0.0).transition(rune::Transition::none()).label(said);
-    if animate {
-        line = line.animate_layout().animated_changes().motion(SLIDE);
-    }
+    let mut line = row().key("subagent").h(28.0).gap(8.0).center_y().shrink().min_w(0.0).transition(Transition::none()).label(said);
+    if animate { line = line.animate_layout().animated_changes().motion(SLIDE); }
     let line = line
         .child(badge)
         .children((!name.is_empty()).then(|| text(name.clone()).key("subagent-agent").font(UI).color(p.muted)))
-        .children((!shown_title.is_empty()).then(|| text(shown_title).key("title").dir(rune::Direction::Auto).font(UI).color(p.text).truncate_fade().shrink().min_w(0.0)))
+        .children((!shown_title.is_empty()).then(|| subagent_title_el(shown_title, p.text)))
         .children(crate::tools::codemode::repeat_badge(p, e.count));
-    let Some(child) = child else { return row().w_full().child(line.role("group")) };
-    let (parent, agent) = (session.to_owned(), e.agent.clone().unwrap_or_default());
-    let line = line.role("link").radius(4.0).focus_default(p)
-        .on_press(move |s: &mut S, tx: &mut Tx| {
-            // A click with a modifier opens nothing (`event-row.tsx`).
-            if crate::plain_click(tx) {
-                tx.instant();
-                s.open_subagent(&parent, &child, &title, &agent, tx);
-            }
-        });
+    let line = match child {
+        Some(child) => line.role("link").radius(4.0).focus_default(p).on_press(open_subagent_press::<S>(session, child, title, e.agent.as_deref())),
+        None => line.role("group"),
+    };
     row().w_full().child(line)
 }

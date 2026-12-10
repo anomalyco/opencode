@@ -145,11 +145,6 @@ impl Hover {
     }
 }
 
-/// Whether `p` is inside the triangle from `apex` to the flyout's corners nearest it.
-pub fn in_triangle(apex: Point, flyout: Rect, p: Point) -> bool {
-    machine::inside(p, apex, Some(flyout))
-}
-
 /// What the pointer at `at` is over, as Desktop's `relatedTarget` and `event.target` say: the
 /// flyout, a model row (`[data-slot="search-list-row"]`) rather than a header or the list's
 /// padding, or anything else. `then` hears it after the handler.

@@ -218,20 +218,37 @@ fn disclosure_arrow_slot(p: &Pal, open: bool, expandable: bool, h: f32) -> El {
     if expandable { a } else { a.inert().a11y_hidden() }
 }
 
-#[allow(clippy::too_many_arguments)]
+#[derive(Clone, Copy)]
+struct ScriptCtx<'a> {
+    session: &'a str,
+    notice_id: &'a str,
+    job_id: &'a str,
+    outcome: Outcome,
+    notice_body: Option<&'a str>,
+}
+
+enum NoticeStyle {
+    Tiled(TileOpts),
+    Classic,
+}
+
+fn command_line(p: &Pal, c: String, expandable: bool, base_font: rune::TextStyle) -> El {
+    let code_font = tiles::CODE_LINE;
+    let line = text(c).key("command").dir(rune::Direction::Ltr).font(code_font).color(p.text).truncate_fade();
+    let line = if expandable { line.shrink().min_w(0.0) } else { readable(p, line).shrink().min_w(0.0) };
+    align_baseline(line, base_font, code_font)
+}
+
 fn disclosure_body<S: TimelineHost>(
     s: &S,
     p: &Pal,
-    session: &str,
-    notice_id: &str,
-    job_id: &str,
-    outcome: Outcome,
-    notice_body: Option<&str>,
+    ctx: ScriptCtx<'_>,
     key: String,
     fold_row: String,
     hold: String,
     shutting: bool,
 ) -> El {
+    let ScriptCtx { session, notice_id, job_id, outcome, notice_body } = ctx;
     let is_err = outcome == Outcome::Error;
     let from_notice = notice_body.and_then(|b| clean_text(b, job_id)).map(|t| (t.into_owned(), is_err));
     let need_result = from_notice.is_none();
@@ -269,53 +286,64 @@ fn disclosure_body<S: TimelineHost>(
     crate::disclosure::body_slot(body, shutting)
 }
 
-/// Tiled finished background Code Mode script notice (`Timeline icon tiles` ON).
-#[allow(clippy::too_many_arguments)]
-pub(crate) fn tile<S: TimelineHost>(
-    s: &S,
-    p: &Pal,
-    opts: TileOpts,
-    session: &str,
-    row_key: &str,
-    n: &Notice,
-    id: &str,
-    outcome: Outcome,
-    notice_body: Option<&str>,
-) -> El {
-    let pres = tiles::present_script(p, outcome, opts.status);
-    let full_label = outcome_label(outcome);
-    let sum = script_summary(s, session, id);
-    let expandable = sum.has_code || has_clean_text(notice_body, id) || sum.has_call_result;
-    let key = format!("ev-{}", n.id);
+fn render_notice<S: TimelineHost>(s: &S, p: &Pal, style: NoticeStyle, row_key: &str, ctx: ScriptCtx<'_>) -> El {
+    let full_label = outcome_label(ctx.outcome);
+    let sum = script_summary(s, ctx.session, ctx.job_id);
+    let expandable = sum.has_code || has_clean_text(ctx.notice_body, ctx.job_id) || sum.has_call_result;
+    let key = format!("ev-{}", ctx.notice_id);
     let open = s.expanded().contains(&key);
     let shutting = crate::disclosure::is_shutting(s, &key);
     let words = sum.first_line.as_ref().map_or_else(|| full_label.clone(), |c| format!("{full_label} {c}"));
-    let title_el = if let Some(c) = sum.first_line {
-        let code_font = tiles::CODE_LINE;
-        let line = text(c).key("command").dir(rune::Direction::Ltr).font(code_font).color(p.text).truncate_fade();
-        let line = if expandable { line.shrink().min_w(0.0) } else { readable(p, line).shrink().min_w(0.0) };
-        align_baseline(line, UI, code_font)
-    } else {
-        let fallback = if pres.inline_verb.is_some() || pres.right_word.is_some() {
-            opencode_i18n::t!("ui.timeline.script.title").to_owned()
-        } else {
-            full_label
-        };
-        text(fallback).key("label").font(UI).color(p.muted).truncate_fade().shrink().min_w(0.0)
+    let (base_trigger, wrap_row) = match style {
+        NoticeStyle::Tiled(opts) => {
+            let pres = tiles::present_script(p, ctx.outcome, opts.status);
+            let title_el = if let Some(c) = sum.first_line {
+                command_line(p, c, expandable, UI)
+            } else {
+                let fallback = if pres.inline_verb.is_some() || pres.right_word.is_some() {
+                    opencode_i18n::t!("ui.timeline.script.title").to_owned()
+                } else {
+                    full_label
+                };
+                text(fallback).key("label").font(UI).color(p.muted).truncate_fade().shrink().min_w(0.0)
+            };
+            let left = row()
+                .key("left")
+                .gap(6.0)
+                .center_y()
+                .shrink()
+                .min_w(0.0)
+                .children(pres.inline_verb.map(|v| text(v).key("verb").font(UI).color(p.muted)))
+                .child(title_el)
+                .child(disclosure_arrow_slot(p, open && expandable, expandable, 24.0));
+            let slot_el = tiles::slot(p, opts, TileKind::Script, pres.tile_state);
+            let right = tiles::right_meta(p, pres.right_word, None, None);
+            (tiles::hoverable_row_line(p, "trigger", slot_el, left, right), false)
+        }
+        NoticeStyle::Classic => {
+            let (m, ink) = match ctx.outcome {
+                Outcome::Error => (Mark::Failed, p.danger),
+                Outcome::Cancelled => (Mark::Stopped, p.cancelled),
+                Outcome::Completed => (Mark::Completed, p.v2.text_code_accent),
+            };
+            // The label keeps its width; a long command gives way, cut by its fade.
+            let mut kids = vec![text(full_label).key("label").font(UI_MED).color(ink)];
+            if let Some(c) = sum.first_line {
+                kids.push(command_line(p, c, expandable, UI_MED));
+            }
+            kids.push(disclosure_arrow_slot(p, open && expandable, expandable, 16.0));
+            // Symmetric `-4 pt` vertical overhang gives a `24 pt` hover pill while preserving the
+            // `16 pt` classic notice layout height measured by `rhythm.rs`.
+            let trigger = event_row::hoverable(
+                p,
+                row().key("trigger").gap(8.0).center_y().min_h(16.0).shrink().min_w(0.0).my(-4.0).py(4.0).transition(Transition::none()),
+            )
+            .child(event_row::mark(p, m, &words))
+            .children(kids);
+            (trigger, true)
+        }
     };
-    let left = row()
-        .key("left")
-        .gap(6.0)
-        .center_y()
-        .shrink()
-        .min_w(0.0)
-        .children(pres.inline_verb.map(|v| text(v).key("verb").font(UI).color(p.muted)))
-        .child(title_el)
-        .child(disclosure_arrow_slot(p, open && expandable, expandable, 24.0));
-    let slot_el = tiles::slot(p, opts, TileKind::Script, pres.tile_state);
-    let right = tiles::right_meta(p, pres.right_word, None, None);
     let body_shown = open || shutting;
-    let base_trigger = tiles::hoverable_row_line(p, "trigger", slot_el, left, right);
     let (trigger, open_args) = if expandable {
         let fold_row = row_key.to_owned();
         let hold = format!("{row_key}/trigger");
@@ -332,103 +360,32 @@ pub(crate) fn tile<S: TimelineHost>(
         (trigger, args)
     } else {
         let args = body_shown.then(|| (key, row_key.to_owned(), format!("{row_key}/trigger")));
-        let trigger = base_trigger
-            .hover(rune::Color::TRANSPARENT)
-            .disabled(true)
-            .focusable(false)
-            .role("status")
-            .label(words);
+        let trigger = base_trigger.hover(rune::Color::TRANSPARENT).disabled(true).focusable(false).role("status").label(words);
         (trigger, args)
     };
-    let c = col().w_full().min_w(0.0).child(trigger);
+    // Classic bounds `trigger` inside a full-width row rather than `self_start()` directly in
+    // `col()` so its `truncate_fade()` leaf shrinks cleanly inside the timeline column.
+    let head = if wrap_row { row().w_full().min_w(0.0).child(trigger) } else { trigger };
+    let c = col().w_full().min_w(0.0).child(head);
     let Some((key, fold_row, hold)) = open_args else {
         return c;
     };
-    c.child(disclosure_body(s, p, session, &n.id, id, outcome, notice_body, key, fold_row, hold, shutting))
+    c.child(disclosure_body(s, p, ctx, key, fold_row, hold, shutting))
+}
+
+/// Tiled finished background Code Mode script notice (`Timeline icon tiles` ON).
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn tile<S: TimelineHost>(
+    s: &S, p: &Pal, opts: TileOpts, session: &str, row_key: &str, n: &Notice, id: &str, outcome: Outcome, notice_body: Option<&str>,
+) -> El {
+    render_notice(s, p, NoticeStyle::Tiled(opts), row_key, ScriptCtx { session, notice_id: &n.id, job_id: id, outcome, notice_body })
 }
 
 /// Classic bare-mark finished background Code Mode script notice (`Timeline icon tiles` OFF, or
 /// nested inside an expanded `ContextGroup`).
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn classic<S: TimelineHost>(
-    s: &S,
-    p: &Pal,
-    session: &str,
-    row_key: &str,
-    n: &Notice,
-    id: &str,
-    outcome: Outcome,
-    notice_body: Option<&str>,
+    s: &S, p: &Pal, session: &str, row_key: &str, n: &Notice, id: &str, outcome: Outcome, notice_body: Option<&str>,
 ) -> El {
-    let (m, ink) = match outcome {
-        Outcome::Error => (Mark::Failed, p.danger),
-        Outcome::Cancelled => (Mark::Stopped, p.cancelled),
-        Outcome::Completed => (Mark::Completed, p.v2.text_code_accent),
-    };
-    let label = outcome_label(outcome);
-    let sum = script_summary(s, session, id);
-    let expandable = sum.has_code || has_clean_text(notice_body, id) || sum.has_call_result;
-    let key = format!("ev-{}", n.id);
-    let open = s.expanded().contains(&key);
-    let shutting = crate::disclosure::is_shutting(s, &key);
-    let words = sum.first_line.as_ref().map_or_else(|| label.clone(), |c| format!("{label} {c}"));
-    // The label keeps its width; a long command gives way, cut by its fade.
-    let mut kids = vec![text(label).key("label").font(UI_MED).color(ink)];
-    if let Some(c) = sum.first_line {
-        let code_font = tiles::CODE_LINE;
-        let c = text(c).key("command").dir(rune::Direction::Ltr).font(code_font).color(p.text).truncate_fade();
-        let c = if expandable { c.shrink().min_w(0.0) } else { readable(p, c).shrink().min_w(0.0) };
-        kids.push(align_baseline(c, UI_MED, code_font));
-    }
-    kids.push(disclosure_arrow_slot(p, open && expandable, expandable, 16.0));
-    let mark_el = event_row::mark(p, m, &words);
-    let body_shown = open || shutting;
-    // Symmetric `-4 pt` vertical overhang gives a `24 pt` hover pill while preserving the `16 pt`
-    // classic notice layout height measured by `rhythm.rs`.
-    let base_trigger = event_row::hoverable(
-        p,
-        row()
-            .key("trigger")
-            .gap(8.0)
-            .center_y()
-            .min_h(16.0)
-            .shrink()
-            .min_w(0.0)
-            .my(-4.0)
-            .py(4.0)
-            .transition(Transition::none()),
-    );
-    let (trigger, open_args) = if expandable {
-        let fold_row = row_key.to_owned();
-        let hold = format!("{row_key}/trigger");
-        let (press_key, press_row, press_hold, args) = if body_shown {
-            (key.clone(), fold_row.clone(), hold.clone(), Some((key, fold_row, hold)))
-        } else {
-            (key, fold_row, hold, None)
-        };
-        let trigger = base_trigger
-            .role("button")
-            .label(words)
-            .expanded(open)
-            .on_press(crate::disclosure::set_in_row::<S>(press_key, false, press_row, press_hold, 0.0));
-        (trigger, args)
-    } else {
-        let args = body_shown.then(|| (key, row_key.to_owned(), format!("{row_key}/trigger")));
-        let trigger = base_trigger
-            .hover(rune::Color::TRANSPARENT)
-            .disabled(true)
-            .focusable(false)
-            .role("status")
-            .label(words);
-        (trigger, args)
-    };
-    let trigger = trigger.child(mark_el).children(kids);
-    // Bound `trigger` inside a full-width row rather than `self_start()` directly in `col()`:
-    // a non-stretched row inside a column sizes to its unwrapped `truncate_fade()` leaf's full
-    // min-content width instead of shrinking, overflowing past the timeline column.
-    let c = col().w_full().min_w(0.0).child(row().w_full().min_w(0.0).child(trigger));
-    let Some((key, fold_row, hold)) = open_args else {
-        return c;
-    };
-    c.child(disclosure_body(s, p, session, &n.id, id, outcome, notice_body, key, fold_row, hold, shutting))
+    render_notice(s, p, NoticeStyle::Classic, row_key, ScriptCtx { session, notice_id: &n.id, job_id: id, outcome, notice_body })
 }

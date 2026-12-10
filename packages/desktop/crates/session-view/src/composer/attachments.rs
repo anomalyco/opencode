@@ -329,25 +329,12 @@ pub fn chips<S: ComposerHost>(s: &S, p: &Pal) -> Option<El> {
         let id = identity(f);
         let att_key = opencode_kit::prompt::inline_attachment_key(f);
         let active = active_att.as_deref() == Some(att_key.as_str());
-        let dimmed = active_att.is_some() && !active;
         let store = s.media_store();
         let (w, body) = match store.image_sized(f, 160.0).filter(|img| img.error().is_none()) {
             Some(img) => {
-                let mut thumb = el()
-                    .key("attachment-thumb")
-                    .size(THUMB.0, THUMB.1)
-                    .radius(6.0)
-                    .fill(p.layer2)
-                    .pixels_fit(img.pixels(), SurfaceFit::Fill);
+                let mut thumb = el().key("attachment-thumb").size(THUMB.0, THUMB.1).radius(6.0).fill(p.layer2).pixels_fit(img.pixels(), SurfaceFit::Fill);
                 if !active {
-                    thumb = thumb.child(
-                        el()
-                            .key("thumb-ring")
-                            .absolute(0.0, 0.0)
-                            .size(THUMB.0, THUMB.1)
-                            .radius(6.0)
-                            .box_shadow(Pal::ring_in(p.border)),
-                    );
+                    thumb = thumb.child(el().key("thumb-ring").absolute(0.0, 0.0).size(THUMB.0, THUMB.1).radius(6.0).box_shadow(Pal::ring_in(p.border)));
                 }
                 let inner = if alt_held {
                     with_alt_mention::<S>(thumb, true, &att_key)
@@ -357,27 +344,21 @@ pub fn chips<S: ComposerHost>(s: &S, p: &Pal) -> Option<El> {
                 };
                 (THUMB.0, thumb_flight(att_epoch, &id).child(inner))
             }
-            None if f.is_image() && store.fetched(f) == Some(Fetched::Loading) => {
-                (THUMB.0, thumb_flight(att_epoch, &id))
-            }
-            None => {
-                let c = card(p, &f.name, type_label(&f.name)).help(f.name.clone()).help_above();
-                (160.0, with_alt_mention::<S>(c, alt_held, &att_key))
-            }
+            None if f.is_image() && store.fetched(f) == Some(Fetched::Loading) => (THUMB.0, thumb_flight(att_epoch, &id)),
+            None => (160.0, with_alt_mention::<S>(card(p, &f.name, type_label(&f.name)).help(f.name.clone()).help_above(), alt_held, &att_key)),
         };
         let gone = id.clone();
         let remove = remove_button(p, &f.name, w, move |s: &mut S| s.composer_remove_attachment(&gone));
-        r = r.child(attachment_chip(format!("chip-{id}"), active, dimmed, chip_fade, focus_ring, body, remove));
+        r = r.child(attachment_chip(format!("chip-{id}"), active, active_att.is_some() && !active, chip_fade, focus_ring, body, remove));
     }
     for f in paths {
         let gone = f.path.clone();
         let att_key = opencode_kit::prompt::path_attachment_key(&f.path);
         let active = active_att.as_deref() == Some(att_key.as_str());
-        let dimmed = active_att.is_some() && !active;
         let remove = remove_button(p, &f.name, 160.0, move |s: &mut S| s.composer_remove_path_attachment(&gone));
         // Official wraps composer file cards in `<Tooltip value={file.path} placement="top">` (`editor.tsx:848`).
         let body = with_alt_mention::<S>(path_card(p, f).help(f.path.clone()).help_above(), alt_held, &att_key);
-        r = r.child(attachment_chip(format!("path-{}", f.path), active, dimmed, chip_fade, focus_ring, body, remove));
+        r = r.child(attachment_chip(format!("path-{}", f.path), active, active_att.is_some() && !active, chip_fade, focus_ring, body, remove));
     }
     // An upload's card and its cancel (`editor.tsx:880-899`).
     for (id, name, percent) in uploading {
@@ -509,12 +490,7 @@ fn card_frame(p: &Pal, fill: rune::Color, title: &str, subtitle: El) -> El {
 }
 
 fn card_icon_subtitle(p: &Pal, glyph: &'static rune::Icon, label: String) -> El {
-    row()
-        .key("subtitle")
-        .w_full()
-        .min_h(16.0)
-        .gap(4.0)
-        .center_y()
+    row().key("subtitle").w_full().min_h(16.0).gap(4.0).center_y()
         .child(icon(glyph, 12.0).color(p.muted))
         .child(text(label).font(CARD_SUBTITLE).color(p.muted).truncate_fade().shrink().min_w(0.0))
 }

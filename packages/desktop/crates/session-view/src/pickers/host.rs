@@ -36,46 +36,32 @@ pub trait PickerHost: ComposerHost {
     /// Where picks are kept: the open session's id, a new session's draft's own id, or "draft".
     fn picker_scope(&self) -> String;
     /// A new session, which starts with what the toolbar shows.
-    fn picker_draft(&self) -> bool {
-        false
-    }
+    fn picker_draft(&self) -> bool { false }
     /// What the server last said the open session runs with (either part may be empty).
     fn picker_running(&self) -> Option<Selection>;
     /// Whether the open session has a staged revert (`packages/app/src/composer/submit.ts`
     /// `applySelection`: committing a revert can move the session's model, so it must be re-applied).
-    fn picker_reverted(&self) -> bool {
-        false
-    }
+    fn picker_reverted(&self) -> bool { false }
     /// The model when neither the session nor its agent names one.
-    fn picker_fallback_model(&self) -> Option<ModelRef> {
-        None
-    }
+    fn picker_fallback_model(&self) -> Option<ModelRef> { None }
     /// On a subagent's page: its session id and what it runs with. A reply to it always names
     /// its agent and model, so it carries on as itself.
-    fn picker_subagent(&self) -> Option<(String, Selection)> {
-        None
-    }
+    fn picker_subagent(&self) -> Option<(String, Selection)> { None }
     /// The picks kept for `scope` changed: a host that keeps them across a relaunch writes
     /// them (`selection-machine.ts` `persist.write`).
     fn picker_changed(&mut self, _scope: &str) {}
     /// Whether switching agents is enabled by host settings (`general.showCustomAgents`).
-    fn picker_agent_enabled(&self) -> bool {
-        true
-    }
+    fn picker_agent_enabled(&self) -> bool { true }
     /// Whether the toolbar shows the agent's picker (`packages/app/src/composer/model.ts`
     /// `agentOptions`, `packages/app/src/composer/editor/editor.tsx`): shown whenever agent
     /// switching is enabled and selectable agents are present (including `Build`), on a subagent
     /// page, or while the agent menu is already open.
     fn picker_show_agent(&self) -> bool {
         self.picker_subagent().is_some()
-            || (self.picker_agent_enabled()
-                && (!self.pickers().catalog.agents.is_empty()
-                    || self.pickers().open() == Some(Kind::Agent)))
+            || (self.picker_agent_enabled() && (!self.pickers().catalog.agents.is_empty() || self.pickers().open() == Some(Kind::Agent)))
     }
     /// A key the model search field doesn't use, for the host's own shortcuts.
-    fn picker_search_key(&mut self, _ev: &KeyEvent, _tx: &mut Tx) -> bool {
-        false
-    }
+    fn picker_search_key(&mut self, _ev: &KeyEvent, _tx: &mut Tx) -> bool { false }
 
     /// Lets a live host refresh a partial list or notify plugins without delaying the dialog or its input.
     fn picker_model_opening(&mut self, _tx: &mut Tx) {}
@@ -84,37 +70,21 @@ pub trait PickerHost: ComposerHost {
 
     /// The buttons beside the model search, in order: Manage models opens here; a host that can
     /// connect a provider puts Connect first.
-    fn picker_model_actions(&self) -> Vec<ModelAction> {
-        vec![ModelAction::Manage]
-    }
+    fn picker_model_actions(&self) -> Vec<ModelAction> { vec![ModelAction::Manage] }
     /// Connect was pressed; the list has closed.
     fn picker_model_action(&mut self, _action: ModelAction, _tx: &mut Tx) {}
     /// Opens the unpaid free-model dialog (`DialogSelectModelUnpaid`, `#64927`) when no paid
     /// provider is connected; returns `true` when the host handled the open.
-    fn picker_open_unpaid(&mut self, _tx: &mut Tx) -> bool {
-        false
-    }
+    fn picker_open_unpaid(&mut self, _tx: &mut Tx) -> bool { false }
     /// Whether the experimental model preset menu stands in for the model dialog (`opencode#69456`).
-    fn picker_model_presets(&self) -> bool {
-        false
-    }
-
+    fn picker_model_presets(&self) -> bool { false }
     /// A provider's mark beside its name in the narrow window's model drawer.
-    fn picker_provider_mark(&self, _p: &Pal, _provider: &str) -> Option<El> {
-        None
-    }
-
+    fn picker_provider_mark(&self, _p: &Pal, _provider: &str) -> Option<El> { None }
     /// The project picker's rows (a host without one lists none).
-    fn picker_projects(&self) -> Vec<Item> {
-        Vec::new()
-    }
-    fn picker_project_current(&self) -> String {
-        String::new()
-    }
+    fn picker_projects(&self) -> Vec<Item> { Vec::new() }
+    fn picker_project_current(&self) -> String { String::new() }
     fn picker_choose_project(&mut self, _key: &str, _tx: &mut Tx) {}
-    fn picker_project_lead(&self, _p: &Pal, _key: &str, _label: &str) -> Option<El> {
-        None
-    }
+    fn picker_project_lead(&self, _p: &Pal, _key: &str, _label: &str) -> Option<El> { None }
 
     /// What the session runs with now: the agent and model the server last said, or for a new
     /// session the first agent with its configured model. A model the server did not name
@@ -297,9 +267,7 @@ pub trait PickerHost: ComposerHost {
             }
             menu::Effect::Focus { key, ring, scroll_option } => {
                 self.composer_edit_mut().focused = false;
-                if let Some(opt) = scroll_option {
-                    tx.scroll_into_view_in("picker-scroll", format!("option-{opt}"));
-                }
+                if let Some(opt) = scroll_option { tx.scroll_into_view_in("picker-scroll", format!("option-{opt}")); }
                 tx.focus(key, ring);
             }
             menu::Effect::ReturnTrigger { key, ring } => {
@@ -310,12 +278,8 @@ pub trait PickerHost: ComposerHost {
                     tx.return_focus(key, ring);
                 }
             }
-            menu::Effect::FocusComposer => {
-                self.composer_edit_mut().focused = true;
-            }
-            menu::Effect::LeaveFocus => {
-                self.composer_edit_mut().focused = false;
-            }
+            menu::Effect::FocusComposer => self.composer_edit_mut().focused = true,
+            menu::Effect::LeaveFocus => self.composer_edit_mut().focused = false,
         }
     }
 
@@ -357,9 +321,7 @@ pub trait PickerHost: ComposerHost {
         }
     }
 
-    fn open_picker(&mut self, kind: Kind) {
-        self.open_picker_with(kind, menu::Gesture::Keyboard(menu::EntryFocus::First), &mut Tx::default());
-    }
+    fn open_picker(&mut self, kind: Kind) { self.open_picker_with(kind, menu::Gesture::Keyboard(menu::EntryFocus::First), &mut Tx::default()); }
 
     fn close_picker_with(&mut self, reason: menu::CloseReason, tx: &mut Tx) {
         let pk = self.pickers_mut();
@@ -373,8 +335,7 @@ pub trait PickerHost: ComposerHost {
     }
 
     fn close_picker(&mut self, restore: bool) {
-        let reason = if restore { menu::CloseReason::Escape } else { menu::CloseReason::Replaced };
-        self.close_picker_with(reason, &mut Tx::default());
+        self.close_picker_with(if restore { menu::CloseReason::Escape } else { menu::CloseReason::Replaced }, &mut Tx::default());
     }
 
     fn hover_picker_option(&mut self, key: String, tx: &mut Tx) {
@@ -491,9 +452,7 @@ pub trait PickerHost: ComposerHost {
         self.picker_changed(&session);
     }
 
-    fn choose_picker(&mut self, key: &str) {
-        self.choose_picker_tx(key, &mut Tx::default());
-    }
+    fn choose_picker(&mut self, key: &str) { self.choose_picker_tx(key, &mut Tx::default()); }
 
     fn choose_picker_tx(&mut self, key: &str, tx: &mut Tx) {
         let Some(kind) = self.pickers().open() else { return };
@@ -615,28 +574,19 @@ fn model_items(pk: &Pickers, current: &str) -> Vec<Item> {
     let managed = pk.console_provider_ids();
     let first_managed = split.groups.iter().position(|g| managed.contains(&g.category));
 
-    let mut out: Vec<Item> = Vec::new();
-    for m in &favorites {
-        out.push(item(m, FAVORITES, opencode_i18n::t!("dialog.model.favorites"), true));
-    }
-    for m in &recent {
-        out.push(item(m, RECENT, opencode_i18n::t!("dialog.model.recent"), true));
-    }
+    let mut out: Vec<Item> = favorites.iter().map(|m| item(m, FAVORITES, opencode_i18n::t!("dialog.model.favorites"), true))
+        .chain(recent.iter().map(|m| item(m, RECENT, opencode_i18n::t!("dialog.model.recent"), true)))
+        .collect();
     let mut push_group = |g: &opencode_kit::model::ModelGroup<'_>| {
         out.extend(g.items.iter().map(|m| item(m, &m.provider, &m.group, false)));
     };
     for (idx, group) in split.groups.iter().enumerate() {
-        if !managed.contains(&group.category) {
-            push_group(group);
-        } else if Some(idx) == first_managed {
-            split.groups.iter().filter(|g| managed.contains(&g.category)).for_each(&mut push_group);
-        }
+        if !managed.contains(&group.category) { push_group(group); }
+        else if Some(idx) == first_managed { split.groups.iter().filter(|g| managed.contains(&g.category)).for_each(&mut push_group); }
     }
     if let Some(free) = split.free {
         let heading = opencode_i18n::t!("dialog.model.group.free");
-        for m in free.items {
-            out.push(item(m, FREE, heading, false));
-        }
+        out.extend(free.items.into_iter().map(|m| item(m, FREE, heading, false)));
     }
     super::workspace::apply_workspace_grouping(pk, out)
 }
@@ -685,9 +635,10 @@ fn picker_keys<S: PickerHost>(s: &mut S, ev: &KeyEvent, tx: &mut Tx) -> bool {
                     }
                 }
             }
-            Some(Nav::Choose) => {
-                if s.pickers().search.preedit().is_none() && let Some(key) = s.picker_active() { s.choose_picker_tx(&key, tx); }
+            Some(Nav::Choose) if s.pickers().search.preedit().is_none() => {
+                if let Some(key) = s.picker_active() { s.choose_picker_tx(&key, tx); }
             }
+            Some(Nav::Choose) => {}
             None if is_space && open != Kind::Model => {
                 if let Some(key) = s.picker_active() { s.choose_picker_tx(&key, tx); }
             }

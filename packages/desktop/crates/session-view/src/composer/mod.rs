@@ -18,7 +18,7 @@ use rune_theme_opencode::icons as ic;
 use crate::TimelineHost;
 use crate::focus::FocusExt;
 use crate::palette::{Elevate as _, Pal};
-use crate::style::{DOCK_SIDE, UI};
+use crate::style::DOCK_SIDE;
 use crate::user_parts::composer_pill_style;
 
 /// The editor's height cap, its padding included (Desktop's `max-h-[180px]`).
@@ -125,24 +125,14 @@ pub fn stop_glyph_swap() -> Transition {
 
 /// Whether `ev` is one of `prompt.stop`'s keys (Esc and Ctrl+G unless Settings changed them),
 /// which stop a running session in the composer.
-pub fn is_stop_shortcut(ev: &KeyEvent) -> bool {
-    crate::keymap::Bind::Stop.matches(ev)
-}
+pub fn is_stop_shortcut(ev: &KeyEvent) -> bool { crate::keymap::Bind::Stop.matches(ev) }
 
 /// `is_stop_shortcut`, following keyboard layout and physical-key fallback on non-Latin layouts
 /// (`packages/app/src/shell/commands/keymap.ts`, `opencode#66179`).
-pub fn is_stop_shortcut_tx(ev: &KeyEvent, tx: &Tx) -> bool {
-    crate::keymap::Bind::Stop.matches_tx(ev, tx)
-}
+pub fn is_stop_shortcut_tx(ev: &KeyEvent, tx: &Tx) -> bool { crate::keymap::Bind::Stop.matches_tx(ev, tx) }
 
-/// Ghost toolbar button shared by Desktop's agent/model/effort pickers (`button-v2` 13/20,
-/// `packages/ui/src/actions/button/button.css:17-18`, so `truncate_fade` keeps descenders clear).
-pub fn ghost(p: &Pal, key: &str, label: &str, chevron: bool, color: Color) -> El {
-    ghost_with(p, key, text(label.to_owned()).font(UI.lh(20.0)).color(color).truncate_fade(), chevron, false)
-}
-
-/// [`ghost`] around any label: `button-v2` ghost-muted at size normal (`button.css:41-44,
-/// 247-283`), 28 tall with 6 pt corners and 11 in from its start.
+/// Ghost toolbar button around any label: `button-v2` ghost-muted at size normal
+/// (`button.css:41-44, 247-283`), 28 tall with 6 pt corners and 11 in from its start.
 pub fn ghost_with(p: &Pal, key: &str, label: El, chevron: bool, open: bool) -> El {
     ghost_caret(p, key, label, if chevron { crate::knobs::Caret::Always } else { crate::knobs::Caret::Never }, open)
 }
@@ -216,55 +206,34 @@ pub struct ComposerState {
 }
 
 impl ComposerState {
-    pub fn files(&self, session: &str) -> &[Attachment] {
-        self.files.get(session).map_or(&[], Vec::as_slice)
-    }
-
-    pub fn paths(&self, session: &str) -> &[PathAttachment] {
-        self.paths.get(session).map_or(&[], Vec::as_slice)
-    }
-
-    pub fn uploading(&self, session: &str) -> &[String] {
-        self.uploading.get(session).map_or(&[], Vec::as_slice)
-    }
+    pub fn files(&self, session: &str) -> &[Attachment] { self.files.get(session).map_or(&[], Vec::as_slice) }
+    pub fn paths(&self, session: &str) -> &[PathAttachment] { self.paths.get(session).map_or(&[], Vec::as_slice) }
+    pub fn uploading(&self, session: &str) -> &[String] { self.uploading.get(session).map_or(&[], Vec::as_slice) }
 
     pub fn add_file(&mut self, session: &str, a: Attachment) {
         attachments::push_unique(self.files.entry(session.to_owned()).or_default(), a);
     }
 
     pub fn remove_file(&mut self, session: &str, id: &str) {
-        if let Some(list) = self.files.get_mut(session) {
-            list.retain(|f| crate::images::identity(f) != id);
-        }
+        if let Some(list) = self.files.get_mut(session) { list.retain(|f| crate::images::identity(f) != id); }
     }
 
     pub fn add_path(&mut self, session: &str, p: PathAttachment) {
         let list = self.paths.entry(session.to_owned()).or_default();
-        if !list.iter().any(|x| x.path == p.path) {
-            list.push(p);
-        }
+        if !list.iter().any(|x| x.path == p.path) { list.push(p); }
     }
 
     pub fn remove_path(&mut self, session: &str, path: &str) {
-        if let Some(list) = self.paths.get_mut(session) {
-            list.retain(|f| f.path != path);
-        }
+        if let Some(list) = self.paths.get_mut(session) { list.retain(|f| f.path != path); }
     }
 
     pub fn take(&mut self, session: &str) -> (Vec<Attachment>, Vec<PathAttachment>) {
-        (
-            self.files.remove(session).unwrap_or_default(),
-            self.paths.remove(session).unwrap_or_default(),
-        )
+        (self.files.remove(session).unwrap_or_default(), self.paths.remove(session).unwrap_or_default())
     }
 
     pub fn restore(&mut self, session: &str, files: Vec<Attachment>, paths: Vec<PathAttachment>) {
-        for a in files {
-            self.add_file(session, a);
-        }
-        for p in paths {
-            self.add_path(session, p);
-        }
+        for a in files { self.add_file(session, a); }
+        for p in paths { self.add_path(session, p); }
     }
 }
 
@@ -324,75 +293,40 @@ pub trait ComposerHost: TimelineHost {
 
     /// The key of the suggestion row the composer's popover highlights (`@`, `/`), which the
     /// prompt names as its active descendant while focus stays in it.
-    fn composer_active_option(&self) -> Option<String> {
-        None
-    }
-    fn composer_placeholder(&self) -> String {
-        opencode_i18n::t!("ui.promptInput.placeholder.normal", slash = "/", at = "@")
-    }
+    fn composer_active_option(&self) -> Option<String> { None }
+    fn composer_placeholder(&self) -> String { opencode_i18n::t!("ui.promptInput.placeholder.normal", slash = "/", at = "@") }
     /// Optional inline plugin ghost text `(text, kind)` (`"suggestion" | "hint" | "status"`),
     /// hidden while IME composing and rendered without shifting composer layout height.
-    fn composer_ghost_text(&self) -> Option<(&str, &str)> {
-        None
-    }
-    fn composer_shell_mode(&self) -> bool {
-        false
-    }
+    fn composer_ghost_text(&self) -> Option<(&str, &str)> { None }
+    fn composer_shell_mode(&self) -> bool { false }
     /// The host renders the touch actions below the window, independently of the editor.
     fn composer_docked_actions(&self) -> bool { false }
     /// The app's spell checking setting (Desktop's `spellcheck`): the prompt marks misspelled
     /// words while it is on, outside shell mode (`editor.tsx:318`).
-    fn composer_spellcheck(&self) -> bool {
-        false
-    }
-    fn composer_dictating(&self) -> bool {
-        false
-    }
+    fn composer_spellcheck(&self) -> bool { false }
+    fn composer_dictating(&self) -> bool { false }
     /// The composer sits on docks above it (`data-dock-border-underlay`, a session's): a 0.5 pt
     /// ring of the page's colour under its elevation masks the tray edges it overlaps.
-    fn composer_border_underlay(&self) -> bool {
-        false
-    }
+    fn composer_border_underlay(&self) -> bool { false }
     /// A queued prompt is open in the composer for an edit: Return confirms it, never stops.
-    fn composer_editing(&self) -> bool {
-        false
-    }
-    fn composer_face(&self, _p: &Pal) -> Option<Vec<El>> {
-        None
-    }
-    fn composer_face_transition(&self) -> Transition {
-        Transition::none()
-    }
+    fn composer_editing(&self) -> bool { false }
+    fn composer_face(&self, _p: &Pal) -> Option<Vec<El>> { None }
+    fn composer_face_transition(&self) -> Transition { Transition::none() }
     /// Whether the face draws its own surfaces (the Classic question's raised body over its
     /// footer tray), so the composer's card steps back while it shows.
-    fn composer_face_bare(&self) -> bool {
-        false
-    }
+    fn composer_face_bare(&self) -> bool { false }
     fn composer_toolbar_items(&self, p: &Pal, _scope: &str, _queues: bool) -> Vec<El> {
-        vec![
-            attach_button::<Self>(p),
-            spacer().key("room").h(28.0).min_w(0.0),
-        ]
+        vec![attach_button::<Self>(p), spacer().key("room").h(28.0).min_w(0.0)]
     }
-    fn composer_below_toolbar(&self, _p: &Pal) -> Option<El> {
-        None
-    }
+    fn composer_below_toolbar(&self, _p: &Pal) -> Option<El> { None }
     /// The height the composer holds while previews of other sizes replace its draft (Desktop's
     /// history list keeps the height it opened over, `editor.tsx:249`).
-    fn composer_held_height(&self) -> Option<f32> {
-        None
-    }
-    fn composer_on_change(&mut self, tx: &mut Tx) {
-        tx.follow_edge();
-    }
+    fn composer_held_height(&self) -> Option<f32> { None }
+    fn composer_on_change(&mut self, tx: &mut Tx) { tx.follow_edge(); }
     fn composer_set_hovered(&mut self, _hovered: bool) {}
-    fn composer_on_key(&mut self, _ev: &KeyEvent, _tx: &mut Tx) -> bool {
-        false
-    }
+    fn composer_on_key(&mut self, _ev: &KeyEvent, _tx: &mut Tx) -> bool { false }
     /// Right-click on an inline mention pill inside the composer (`El::on_pill_secondary`).
-    fn composer_on_pill_secondary(&mut self, _id: &str, _press: rune::PointerPress, _tx: &mut Tx) -> bool {
-        false
-    }
+    fn composer_on_pill_secondary(&mut self, _id: &str, _press: rune::PointerPress, _tx: &mut Tx) -> bool { false }
 }
 
 /// Whether the composer holds something to send: words (whitespace doesn't count), or files,

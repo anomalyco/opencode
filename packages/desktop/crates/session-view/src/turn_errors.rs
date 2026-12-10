@@ -5,7 +5,7 @@
 //! An error is a warning mark and its message, or for a spent allowance or budget one muted
 //! line saying when it comes back, with Switch model for a budget. While the server waits to try
 //! a step again, the turn's tail says what failed and counts down to the next attempt in place
-//! (`timeline::tail`, from [`retry_copy`]).
+//! (`timeline::tail`, from [`retry_copy_for`]).
 
 use opencode_kit::model::{
     Assistant, GoActionKind, GoReason, GoWindow, Notice, NoticeKind, Retry, StepError, capitalize,
@@ -109,6 +109,12 @@ pub fn budget_time(t: LocalTime) -> String {
     opencode_i18n::date::format(opencode_i18n::date::Style::MonthDayTimeZone, moment(t))
 }
 
+fn reset_time(at: i64, now: i64) -> String {
+    let (t, today) = (LocalTime::at(at), LocalTime::at(now));
+    let same_day = (t.year, t.month, t.day) == (today.year, today.month, today.day) && at - now < 86_400_000;
+    if same_day { short_time(t) } else { date_time(t) }
+}
+
 /// What a limit's row says, at `now` (epoch ms), with its action for a budget.
 pub fn limit_copy(kind: Limit, at: Option<i64>, now: i64) -> (String, Option<&'static str>) {
     use opencode_i18n::t;
@@ -117,9 +123,7 @@ pub fn limit_copy(kind: Limit, at: Option<i64>, now: i64) -> (String, Option<&'s
             let go = kind == Limit::Go;
             let title = if go { t!("ui.sessionTurn.goLimit.title") } else { t!("ui.sessionTurn.freeLimit.title") };
             let Some(at) = at else { return (title.to_owned(), None) };
-            let (t, today) = (LocalTime::at(at), LocalTime::at(now));
-            let same_day = (t.year, t.month, t.day) == (today.year, today.month, today.day) && at - now < 86_400_000;
-            let time = if same_day { short_time(t) } else { date_time(t) };
+            let time = reset_time(at, now);
             (if go { t!("ui.sessionTurn.goLimit.lineReset", time = time) } else { t!("ui.sessionTurn.freeLimit.lineReset", time = time) }, None)
         }
         Limit::Budget => (
@@ -359,19 +363,12 @@ pub fn error<S: TimelineHost>(s: &S, p: &Pal, session: &str, a: &Assistant) -> E
                     let product = go_product_name(meta.go_teams);
                     let window = go_window_label(window);
                     match at {
-                        Some(at) => {
-                            let now = s.now_minute_ms();
-                            let (t, today) = (LocalTime::at(at), LocalTime::at(now));
-                            let same_day = (t.year, t.month, t.day) == (today.year, today.month, today.day)
-                                && at - now < 86_400_000;
-                            let time = if same_day { short_time(t) } else { date_time(t) };
-                            opencode_i18n::t!(
-                                "ui.sessionTurn.goLimit.lineWindowReset",
-                                window = window,
-                                time = time,
-                                product = product
-                            )
-                        }
+                        Some(at) => opencode_i18n::t!(
+                            "ui.sessionTurn.goLimit.lineWindowReset",
+                            window = window,
+                            time = reset_time(at, s.now_minute_ms()),
+                            product = product
+                        ),
                         None => opencode_i18n::t!(
                             "ui.sessionTurn.goLimit.titleWindow",
                             window = window,
@@ -422,12 +419,7 @@ fn retry_copy_secs(r: &Retry, secs: i64) -> (String, String) {
     (message, info)
 }
 
-/// The Retry row's lines: what failed, and the attempt with its countdown at `now`.
-pub fn retry_copy(r: &Retry, now: i64) -> (String, String) {
-    retry_copy_secs(r, countdown(r, now))
-}
-
-/// [`retry_copy`] driven by `Working::retry_shown` and an untracked millisecond fallback so
+/// Retry lines driven by `Working::retry_shown` and an untracked millisecond fallback so
 /// countdowns tick on exact `.5s` rounding boundaries without subscribing regions to 60 Hz `now_ms`.
 pub fn retry_copy_for<S: TimelineHost>(s: &S, r: &Retry) -> (String, String) {
     let secs = s

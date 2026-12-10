@@ -431,16 +431,6 @@ impl Pickers {
             })
     }
 
-    /// Reads `limit.context`, input pricing, and paid flags from a list of models, keyed by
-    /// `provider` or `providerID`, updating the active models slice copy-on-write.
-    pub fn load_limits(&mut self, models: &Value) {
-        let cat = &mut *self.catalog;
-        let mut arc = cat.take_models_arc();
-        Arc::make_mut(&mut arc).accumulate_limits(models);
-        cat.set_models_arc(arc);
-        cat.cache.active_models = 0;
-    }
-
     /// Lights the row `key` (Desktop's `list.setActive`).
     pub fn activate(&mut self, key: String) {
         self.active.set(key);
