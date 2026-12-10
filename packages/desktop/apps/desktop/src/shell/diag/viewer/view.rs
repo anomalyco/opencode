@@ -1,0 +1,219 @@
+//! Modal drawer UI hosting [`rune::rewind::capture::viewer::CaptureViewer`] inside Desktop's
+//! standard `DialogSize::XLarge` preset (`opencode_ui::widgets::sized_modal`).
+
+use opencode_i18n::t;
+use opencode_ui::dialog::TITLE;
+use opencode_ui::focus::FocusExt;
+use opencode_ui::palette::{Elevate as _, Pal, kit};
+#[cfg(not(target_arch = "wasm32"))]
+use opencode_ui::widgets::status_row;
+use opencode_ui::widgets::{
+    BODY, DIALOG_CLOSE, DialogSize, Fit, button, dialog_window, sized_modal,
+};
+use rune::{Cx, El, TextStyle, Tx, col, el, icon, row, spacer, text};
+use rune_kit::ButtonVariant;
+use rune_theme_opencode::icons as ic;
+
+use super::machine::CaptureDrawerState;
+#[cfg(not(target_arch = "wasm32"))]
+use super::machine::OpenContent;
+use super::{CAPTURE_VIEWER, viewer_lens};
+use crate::App;
+
+const MONO_LABEL: TextStyle = TextStyle::new(12.0, 440.0).mono().lh(18.0);
+
+/// Renders the offline `.runecap` viewer modal when open, loading, or showing a load failure.
+pub(super) fn layer(s: &App, p: &Pal, cx: &Cx<App>) -> Vec<El> {
+    let slot = s.kernel.slots.get(&CAPTURE_VIEWER);
+    let (source_label, body) = match &slot.state {
+        CaptureDrawerState::Closed => return Vec::new(),
+        #[cfg(not(target_arch = "wasm32"))]
+        CaptureDrawerState::Picking { previous: None, .. } => return Vec::new(),
+        #[cfg(not(target_arch = "wasm32"))]
+        CaptureDrawerState::Picking {
+            previous: Some(prev),
+            ..
+        } => match prev.as_ref() {
+            OpenContent::Open {
+                source_label,
+                viewer,
+            } => (source_label.as_str(), viewer_body(viewer)),
+            OpenContent::Failed {
+                source_label,
+                message,
+            } => (source_label.as_str(), failed_body(p, source_label, message)),
+        },
+        #[cfg(not(target_arch = "wasm32"))]
+        CaptureDrawerState::Loading { source_label, .. } => {
+            (source_label.as_str(), loading_body(p, source_label))
+        }
+        CaptureDrawerState::Open {
+            source_label,
+            viewer,
+            ..
+        } => (source_label.as_str(), viewer_body(viewer)),
+        CaptureDrawerState::Failed {
+            source_label,
+            message,
+            ..
+        } => (source_label.as_str(), failed_body(p, source_label, message)),
+    };
+
+    let card = col()
+        .key("diag-viewer-card")
+        .role("dialog")
+        .label_static(t!("rune.diagViewer.title"))
+        .w_full()
+        .h_full()
+        .radius(12.0)
+        .fill(p.bg_base)
+        .border(0.5, p.border_muted)
+        .elevate(p.overlay)
+        .clip_rounded(12.0)
+        .modal_tx(true, |s: &mut App, tx: &mut Tx| super::close(s, tx))
+        .child(header(p, source_label))
+        .child(body);
+
+    #[cfg(not(target_arch = "wasm32"))]
+    let card = card
+        .on_drop_files(super::on_drop_files)
+        .accepts_drag(super::is_single_external_runecap_for);
+
+    sized_modal(
+        "diag-capture-viewer",
+        p,
+        DialogSize::XLarge,
+        Fit::Fixed,
+        dialog_window(cx, *s.zoom),
+        card,
+    )
+}
+
+fn header(p: &Pal, source_label: &str) -> El {
+    let mut bar = row()
+        .key("diag-viewer-header")
+        .w_full()
+        .h(44.0)
+        .px(16.0)
+        .gap(10.0)
+        .center_y()
+        .border_sides([0.0, 0.0, 0.5, 0.0], p.border_muted)
+        .child(text(t!("rune.diagViewer.title")).font(TITLE).color(p.text));
+    if !source_label.is_empty() {
+        bar = bar.child(
+            text(source_label.to_owned())
+                .font(MONO_LABEL)
+                .color(p.muted)
+                .shrink()
+                .min_w(0.0)
+                .truncate(),
+        );
+    }
+    bar = bar.child(spacer());
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        let k = &kit(p);
+        let open_btn = button(t!("rune.diagViewer.openAnother"), ButtonVariant::Ghost)
+            .on_press(|s: &mut App, tx: &mut Tx| super::open_picker(s, tx))
+            .build(k)
+            .key("diag-viewer-open");
+        bar = bar.child(open_btn);
+    }
+    let close_btn = el()
+        .key("diag-viewer-close")
+        .role("button")
+        .label_static(t!("common.close"))
+        .size(28.0, 28.0)
+        .center()
+        .radius(6.0)
+        .hover(p.hover)
+        .focus_inset(p)
+        .on_press(|s: &mut App, tx: &mut Tx| super::close(s, tx))
+        .child(icon(&DIALOG_CLOSE, 14.0).color(p.icon_muted));
+    bar.child(close_btn)
+}
+
+fn viewer_body(viewer: &rune::rewind::capture::viewer::CaptureViewer) -> El {
+    col()
+        .key("diag-viewer-body")
+        .grow(1.0)
+        .w_full()
+        .min_h(0.0)
+        .clip_soft(0.0)
+        .child(viewer.view::<App>(viewer_lens))
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn loading_body(p: &Pal, source_label: &str) -> El {
+    let mut body = col()
+        .key("diag-viewer-loading-body")
+        .grow(1.0)
+        .w_full()
+        .min_h(0.0)
+        .center()
+        .gap(8.0)
+        .px(24.0)
+        .child(status_row(
+            p,
+            "diag-viewer-loading",
+            t!("rune.diagViewer.loading"),
+        ));
+    if !source_label.is_empty() {
+        body = body.child(
+            text(source_label.to_owned())
+                .font(MONO_LABEL)
+                .color(p.muted)
+                .truncate(),
+        );
+    }
+    body
+}
+
+fn failed_body(p: &Pal, source_label: &str, message: &str) -> El {
+    let k = &kit(p);
+    let mut actions = row()
+        .key("diag-viewer-failed-actions")
+        .pt(8.0)
+        .gap(8.0)
+        .center_y();
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        actions = actions.child(
+            button(t!("rune.diagViewer.openAnother"), ButtonVariant::Submit)
+                .on_press(|s: &mut App, tx: &mut Tx| super::open_picker(s, tx))
+                .build(k)
+                .key("diag-viewer-retry-open"),
+        );
+    }
+    actions = actions.child(
+        button(t!("common.close"), ButtonVariant::Ghost)
+            .on_press(|s: &mut App, tx: &mut Tx| super::close(s, tx))
+            .build(k)
+            .key("diag-viewer-failed-close"),
+    );
+
+    let mut body = col()
+        .key("diag-viewer-failed-body")
+        .grow(1.0)
+        .w_full()
+        .min_h(0.0)
+        .center()
+        .gap(8.0)
+        .px(24.0)
+        .child(icon(&ic::WARNING, 24.0).color(p.danger))
+        .child(
+            text(t!("rune.diagViewer.failedTitle"))
+                .font(TITLE)
+                .color(p.text),
+        );
+    if !source_label.is_empty() {
+        body = body.child(
+            text(source_label.to_owned())
+                .font(MONO_LABEL)
+                .color(p.muted)
+                .truncate(),
+        );
+    }
+    body.child(text(message.to_owned()).font(BODY).color(p.muted).wrap())
+        .child(actions)
+}

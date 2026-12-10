@@ -364,6 +364,10 @@ impl OpenIn {
         }
     }
 
+    pub fn is_dragged_path(&self, path: &Path) -> bool {
+        self.dragged.is_active(path)
+    }
+
     pub fn take_dragged_rel(&self, path: &Path) -> Option<String> {
         self.dragged.take(path)
     }

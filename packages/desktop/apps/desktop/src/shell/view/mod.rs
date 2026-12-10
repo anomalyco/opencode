@@ -456,11 +456,18 @@ fn shell(s: &App, cx: &mut Cx<App>) -> El {
     // full-width `titlebar-band` and `drag-inset` pinned on `window-body` stay visible above both
     // `window-main` and `plugin-window-right` (keeping native caption buttons on the true top-right
     // edge without reserving dead space mid-window).
-    let mut root = row()
+    let root = row()
         .key("window")
         .role("window")
         .w_full()
-        .h_full()
+        .h_full();
+    // Catch a single external `.runecap` dropped over sibling chrome or the composer dock (which
+    // rejects external files in favor of `page`/`window`), keeping mixed/multiple drops untouched.
+    #[cfg(not(target_arch = "wasm32"))]
+    let root = root
+        .on_drop_files(crate::dropzone::drop)
+        .accepts_drag(crate::diag_viewer::is_single_external_runecap_for);
+    let mut root = root
         // The hover peek's zones only listen for the pointer, which reaches them under anything:
         // under the sidebar and the page, a right-click lands on the row under the pointer
         // rather than on them, and its menu opens.

@@ -143,6 +143,9 @@ pub(super) fn collect(app: &App) -> Vec<(&'static str, u64)> {
     if let Some(prompts) = app.kernel.slots.try_untracked(&crate::prompt_history::PROMPTS) {
         push("app.prompts.history", prompt_history_bytes(prompts));
     }
+    if let Some(viewer) = app.kernel.slots.try_untracked(&crate::diag_viewer::CAPTURE_VIEWER) {
+        push("app.diag.capture_viewer", viewer.estimated_bytes());
+    }
 
     out
 }

@@ -389,7 +389,7 @@ pub(crate) fn rune_app(spec: AppSpec<App>) -> rune::App<App> {
             }),
     );
     #[cfg(not(target_arch = "wasm32"))]
-    let app = app.on_active_trim(App::active_trim);
+    let app = app.on_open_files(diag_viewer::on_open_files).on_active_trim(App::active_trim);
     app
 }
 

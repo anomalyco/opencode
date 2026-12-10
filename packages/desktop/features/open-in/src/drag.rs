@@ -14,6 +14,17 @@ impl DragTracker {
         *self.0.borrow_mut() = Some((crate::pin_key(physical), rel.to_owned(), Instant::now()));
     }
 
+    pub fn is_active(&self, path: &Path) -> bool {
+        let Ok(borrow) = self.0.try_borrow() else {
+            return false;
+        };
+        let Some((dragged, _, at)) = borrow.as_ref() else {
+            return false;
+        };
+        at.elapsed() <= Duration::from_secs(30)
+            && *dragged == crate::pin_key(&path.to_string_lossy())
+    }
+
     pub fn take(&self, path: &Path) -> Option<String> {
         let (dragged, rel, at) = self.0.borrow_mut().take()?;
         if at.elapsed() > Duration::from_secs(30) {
