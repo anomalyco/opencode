@@ -45,36 +45,31 @@ export interface TextOperations {
   readonly generate: GenerateMethod
 }
 
-/** Options the `AI` service's text operations take. `webSocket` is the channel executor that carries the call. */
+/**
+ * Options of a text call. `webSocket: { session }` sends the call over that session's socket, from the
+ * `WebSocket.Service` in context, for APIs that offer WebSocket; others use HTTP.
+ */
 export interface StreamOptions {
+  readonly http?: HttpMiddleware
+  readonly webSocket?: WebSocketPool.Options
+}
+
+/** `StreamOptions` with `webSocket` resolved to the executor that carries the call. */
+export interface ExecuteOptions {
   readonly http?: HttpMiddleware
   readonly webSocket?: WebSocketChannelExecutor
 }
 
-/**
- * Options of a text call. `webSocket: { session }` sends the call over that session's socket, from the
- * `WebSocket.Service` in context, for APIs that offer WebSocket; others use HTTP. A channel executor passes through.
- */
-export interface CallOptions extends Omit<StreamOptions, "webSocket"> {
-  readonly webSocket?: WebSocketPool.Options | WebSocketChannelExecutor
-}
-
-export interface TriggerCompactCallOptions extends CallOptions {
-  readonly mechanism: "trigger"
-}
-
-/** The executor for a call's `webSocket`; `{ session }` needs a `WebSocket.Service` in context. */
-export const webSocketExecutor = (
-  webSocket: CallOptions["webSocket"],
-): Effect.Effect<WebSocketChannelExecutor | undefined, AIError> => {
-  if (webSocket === undefined || "execute" in webSocket) return Effect.succeed(webSocket)
+const executeOptions = (options: StreamOptions | undefined): Effect.Effect<ExecuteOptions, AIError> => {
+  const webSocket = options?.webSocket
+  if (webSocket === undefined) return Effect.succeed({ http: options?.http })
   return Effect.serviceOption(WebSocketPool.Service).pipe(
     Effect.flatMap((source) =>
       Option.isNone(source)
         ? ProviderShared.invalidRequest(
             "webSocket: { session } needs a WebSocket pool: AI.make({ webSocket: true }), or WebSocket.layer() in Effect",
           )
-        : Effect.succeed(WebSocketPool.executor(source.value, webSocket)),
+        : Effect.succeed({ http: options?.http, webSocket: WebSocketPool.executor(source.value, webSocket) }),
     ),
   )
 }
@@ -96,7 +91,7 @@ export type CompactOperation = (
 export type TriggerCompactOperation = (
   request: LLMRequest,
   executor: RequestExecutor.Interface,
-  options: TriggerCompactOptions,
+  options: ExecuteOptions,
 ) => Effect.Effect<CompactionCheckpointResponse, AIError>
 
 /** Protocol capabilities, not deployment/model eligibility. */
@@ -258,7 +253,7 @@ export const prepareTransport = <Body>(
   api: Api.Http<string, CompactionOperations | undefined, Body>,
   body: Body,
   request: LLMRequest,
-  options?: StreamOptions,
+  options?: ExecuteOptions,
 ) =>
   api.transport.prepare({
     body,
@@ -276,7 +271,7 @@ export const streamPrepared = (
   prepared: unknown,
   request: LLMRequest,
   runtime: TransportRuntime,
-  options?: StreamOptions,
+  options?: ExecuteOptions,
 ): Stream.Stream<StreamEvent, AIError> => {
   const protocol = api.protocol
   const route = label(request.model)
@@ -391,7 +386,7 @@ const restoreClasses = (request: LLMRequest): LLMRequest => ({
 })
 
 /** Prepares a request for its model's transport: options merged, policies applied, body built. */
-export const compile = Effect.fn("LLM.compile")(function* (request: LLMRequest, options?: StreamOptions) {
+export const compile = Effect.fn("LLM.compile")(function* (request: LLMRequest, options?: ExecuteOptions) {
   const references = request.messages.flatMap((message) =>
     message.content.flatMap((part) => {
       if (part.type === "media") {
@@ -448,8 +443,9 @@ export const compileRequest = Effect.fn("LLM.compileRequest")(function* (request
 const streamRequestWith = (runtime: TransportRuntime) => (request: LLMRequest, options?: StreamOptions) =>
   Stream.unwrap(
     Effect.gen(function* () {
-      const compiled = yield* compile(request, options)
-      const stream = streamPrepared(compiled.api, compiled.prepared, compiled.request, runtime, options)
+      const resolved = yield* executeOptions(options)
+      const compiled = yield* compile(request, resolved)
+      const stream = streamPrepared(compiled.api, compiled.prepared, compiled.request, runtime, resolved)
       const cost = compiled.request.model.cost
       return cost === undefined ? stream : stream.pipe(Stream.map((event) => priced(event, cost, compiled.body)))
     }),
@@ -490,7 +486,11 @@ export const textOperations = (executor: RequestExecutor.Interface): TextOperati
       const trigger = operations?.trigger
       if (options?.mechanism === "trigger" && trigger)
         return requireBaseURL(request).pipe(
-          Effect.flatMap((resolved) => trigger(prepareRequest(resolved), executor, options)),
+          Effect.flatMap((resolved) =>
+            executeOptions(options).pipe(
+              Effect.flatMap((resolvedOptions) => trigger(prepareRequest(resolved), executor, resolvedOptions)),
+            ),
+          ),
         )
       const endpoint = operations?.endpoint
       if ((options?.mechanism === undefined || options.mechanism === "endpoint") && endpoint)
