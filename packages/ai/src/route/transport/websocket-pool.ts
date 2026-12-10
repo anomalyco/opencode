@@ -52,6 +52,8 @@ export interface Settings<Time = Duration.Input> {
   /** How long a socket serves before it is replaced; defaults to the provider's (55 minutes). */
   readonly rotateAfter?: Time
   readonly fallback?: Fallback
+  /** How long a session's socket may stay unused between calls before it closes; off by default. */
+  readonly closeIdleAfter?: Time
   readonly onEvent?: (event: Event) => Effect.Effect<void>
   /** Its result selects the socket, so changed headers open a new one. */
   readonly onHandshake?: (input: Handshake & Served) => Effect.Effect<Handshake>
@@ -113,6 +115,7 @@ interface State {
   httpFallback: boolean
   streamFailures: number
   socket?: Connection
+  idle?: Fiber.Fiber<void>
 }
 
 export const executor = (source: Source, options: Options): WebSocketChannelExecutor =>
@@ -240,6 +243,32 @@ export const make = Effect.fn("WebSocketPool.make")(function* (settings: Setting
       }),
     )
   })
+
+  // Runs with the session's lock held, as the call that last used the socket ends, so the next call cancels it first.
+  const closeWhenIdle = (owner: State) =>
+    Effect.suspend(() => {
+      const socket = owner.socket
+      if (settings.closeIdleAfter === undefined || !socket) return Effect.void
+      return Effect.sleep(settings.closeIdleAfter).pipe(
+        Effect.andThen(
+          owner.lock.withPermits(1)(
+            Effect.suspend(() =>
+              owner.socket === socket && !socket.active ? retire(owner, socket) : Effect.void,
+            ).pipe(Effect.uninterruptible),
+          ),
+        ),
+        Effect.updateContext((context: Context.Context<never>) => Context.omit(Tracer.ParentSpan)(context)),
+        // Started at once so the wait counts from the end of the call, not from when the fiber first runs.
+        Effect.forkIn(scope, { startImmediately: true }),
+        Effect.map((fiber) => void (owner.idle = fiber)),
+      )
+    })
+  const cancelIdle = (owner: State) =>
+    Effect.suspend(() => {
+      const idle = owner.idle
+      owner.idle = undefined
+      return idle ? Fiber.interrupt(idle) : Effect.void
+    })
 
   const fallback = (exchange: WebSocketChannelExchange) => ({ frames: exchange.fallback(), complete: Effect.void })
 
@@ -480,7 +509,12 @@ export const make = Effect.fn("WebSocketPool.make")(function* (settings: Setting
             return execution?.http
           },
           frames: Stream.unwrap(
-            Effect.acquireRelease(owner.lock.take(1), () => owner.lock.release(1), { interruptible: true }).pipe(
+            Effect.acquireRelease(
+              owner.lock.take(1),
+              () => closeWhenIdle(owner).pipe(Effect.andThen(owner.lock.release(1))),
+              { interruptible: true },
+            ).pipe(
+              Effect.andThen(cancelIdle(owner)),
               Effect.andThen(start(owner, exchange, idleLimit)),
               Effect.tap((started) => Effect.sync(() => (execution = started))),
               Effect.map((started) => started.frames),
@@ -498,7 +532,7 @@ export const make = Effect.fn("WebSocketPool.make")(function* (settings: Setting
       (owner) => {
         states.delete(owner.session)
         owner.closed = true
-        return owner.socket ? retire(owner, owner.socket) : Effect.void
+        return cancelIdle(owner).pipe(Effect.andThen(owner.socket ? retire(owner, owner.socket) : Effect.void))
       },
       { discard: true },
     )

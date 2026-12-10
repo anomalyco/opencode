@@ -268,6 +268,45 @@ describe("WebSocket pool lifecycle", () => {
       expect(yield* run(pool, exchange("first"))).toEqual(["http:first"])
     }),
   )
+
+  it.effect("closeIdleAfter closes a socket left unused between calls, and the next call reconnects", () =>
+    Effect.gen(function* () {
+      const fixture = sockets()
+      const events: string[] = []
+      const pool = yield* WebSocket.pool({
+        connector: fixture.connector,
+        closeIdleAfter: "1 minute",
+        onEvent: (event) => Effect.sync(() => void events.push(event.type)),
+      })
+      const first = yield* started(pool, exchange("first"), fixture.stats)
+      // A running call is never idle.
+      yield* TestClock.adjust("2 minutes")
+      yield* fixture.reply("done")
+      expect(yield* Fiber.join(first)).toEqual(Exit.succeed(["done"]))
+
+      // Each call restarts the wait.
+      yield* TestClock.adjust("59 seconds")
+      const second = yield* started(pool, exchange("second"), fixture.stats)
+      yield* fixture.reply("done")
+      yield* Fiber.join(second)
+      yield* TestClock.adjust("59 seconds")
+      expect(yield* leaks(fixture.stats)).toEqual({ open: 1, readers: 1 })
+
+      yield* TestClock.adjust("1 second")
+      expect(yield* leaks(fixture.stats)).toEqual({ open: 0, readers: 0 })
+
+      const third = yield* started(pool, exchange("third"), fixture.stats)
+      yield* fixture.reply("done")
+      expect(yield* Fiber.join(third)).toEqual(Exit.succeed(["done"]))
+      expect(fixture.stats.opened).toBe(2)
+      expect(events).toEqual([
+        ...["connect", "send", "terminal"],
+        ...["reuse", "send", "terminal"],
+        "close",
+        ...["connect", "send", "terminal"],
+      ])
+    }),
+  )
 })
 
 // A local server that starts a response to every frame, then never finishes it.

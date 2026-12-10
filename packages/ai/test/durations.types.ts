@@ -50,15 +50,17 @@ void model.api.with({ options: { http: { timeout: Duration.seconds(30) } } })
 void OpenAI.openai({ apiKey: "test", http: { timeout: Duration.seconds(30) } })
 
 // WebSocket pools and sessions.
-void WebSocket.pool({ connectTimeout: "15 seconds", rotateAfter: Duration.minutes(55) })
+void WebSocket.pool({ connectTimeout: "15 seconds", rotateAfter: Duration.minutes(55), closeIdleAfter: "10 minutes" })
 void WebSocket.layer({ connectTimeout: 15_000 })
 void ai.generate({ model, prompt: "Hello" }, { webSocket: { session: "s", idleTimeout: Duration.minutes(30) } })
-void PromiseWebSocket.pool({ connectTimeout: 15_000, rotateAfter: 3_300_000 })
+void PromiseWebSocket.pool({ connectTimeout: 15_000, rotateAfter: 3_300_000, closeIdleAfter: 600_000 })
 void PromiseAPI.ai.generate({ model, prompt: "Hello" }, { webSocket: { session: "s", idleTimeout: 1_800_000 } })
 // @ts-expect-error The Promise API takes WebSocket pool times in milliseconds.
 void PromiseWebSocket.pool({ connectTimeout: "15 seconds" })
 // @ts-expect-error The Promise API takes WebSocket pool times in milliseconds.
 void PromiseWebSocket.pool({ rotateAfter: Duration.minutes(55) })
+// @ts-expect-error The Promise API takes WebSocket pool times in milliseconds.
+void PromiseWebSocket.pool({ closeIdleAfter: "10 minutes" })
 void PromiseAPI.ai.generate(
   { model, prompt: "Hello" },
   // @ts-expect-error The Promise API takes a WebSocket session's idle timeout in milliseconds.
