@@ -1,4 +1,4 @@
-import { Config, Effect, Redacted, Struct } from "effect"
+import { Effect, Struct } from "effect"
 import { Api } from "./api.js"
 import { internal, view } from "./api-internal.js"
 import { DecisionModelCompatibility } from "./decision.js"
@@ -6,7 +6,7 @@ import { custom, sourceOf, type AuthSource } from "./auth-source.js"
 import type { Model } from "./model.js"
 import type { ProviderPackage } from "./provider-package.js"
 import { Auth } from "./route/auth.js"
-import { Secret } from "./secret.js"
+import { Secret, type ApiKeyInput } from "./secret.js"
 import { isRecord } from "./utils/record.js"
 import {
   AIError,
@@ -162,16 +162,14 @@ export type Shown<A extends Apis> = { readonly [K in keyof A]: ShownOf<A[K]> }
 
 type ShownOf<T> = T extends ReadonlyArray<unknown> ? { readonly [I in keyof T]: Api.Public<T[I]> } : Api.Public<T>
 
-/** `false` sends no credential: a keyless host. */
-export type ApiKey = string | Redacted.Redacted<string> | Config.Config<string | Redacted.Redacted<string>> | false
-
 /**
  * What any provider takes: the connection settings, plus the provider options `Options` declares, which every request
  * sends. Other provider options go in `native`. Headers and body go on every request; `baseURL` replaces
  * every API's.
  */
 export type Settings<Options = {}> = Declared<Options> & {
-  readonly apiKey?: ApiKey
+  /** `false` sends no credential: a keyless host. */
+  readonly apiKey?: ApiKeyInput | false
   readonly baseURL?: string
   readonly headers?: Readonly<Record<string, string>>
   readonly body?: Readonly<Record<string, unknown>>
@@ -286,8 +284,6 @@ const credential = <A extends Apis>(input: Input<A>, settings: Settings & Provid
     if (auth === undefined || !Auth.isApiKey(auth)) return sourceOf(auth)
     if (settings.apiKey === false) return NONE
     if (key !== undefined) return key
-    // A key from Effect `Config` is read when a request is sent, like the environment.
-    if (Config.isConfig(settings.apiKey)) return custom(Auth.fromAuthentication(auth, settings.apiKey))
     const vars = env.get(auth.env) ?? sourceOf(auth)
     env.set(auth.env, vars)
     return vars
@@ -297,10 +293,10 @@ const credential = <A extends Apis>(input: Input<A>, settings: Settings & Provid
 const NONE: AuthSource = { type: "none" }
 
 // An empty key reads the environment instead, as no key does.
-const keySource = (apiKey: Settings["apiKey"]): AuthSource | undefined => {
-  const value = typeof apiKey === "string" ? apiKey : Redacted.isRedacted(apiKey) ? Redacted.value(apiKey) : ""
-  return value === "" ? undefined : { type: "key", key: Secret.make(value) }
-}
+const keySource = (apiKey: Settings["apiKey"]): AuthSource | undefined =>
+  apiKey === undefined || apiKey === false || Secret.value(apiKey) === ""
+    ? undefined
+    : { type: "key", key: typeof apiKey === "string" ? Secret.make(apiKey) : apiKey }
 
 // Generated data, so it is trusted as a definition without decoding.
 const bundled = (catalog: Catalog, modelID: string): Definition | undefined => {

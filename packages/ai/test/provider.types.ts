@@ -1,4 +1,3 @@
-import { Config } from "effect"
 import { ChatCompletions } from "../src/apis.js"
 import { Auth } from "../src/route/auth.js"
 import { DecisionModelCompatibility, type DecisionModel } from "../src/decision.js"
@@ -16,8 +15,7 @@ import * as GoogleVertex from "../src/providers/google-vertex.js"
 import * as OpenAI from "../src/providers/openai.js"
 import * as TypeSafeAI from "../src/providers/typesafe-ai.js"
 import type { LanguageModel } from "../src/schema/index.js"
-
-const configApiKey = Config.Redacted("OPENAI_API_KEY")
+import { Secret } from "../src/secret.js"
 
 const local = Provider.make({
   id: "local",
@@ -28,13 +26,13 @@ const local = Provider.make({
 
 const chat: LanguageModel = local().model("m")
 local({ apiKey: "key" }).model("m", { api: "chat-completions" })
-local({ apiKey: configApiKey, headers: { "x-source": "test" }, native: { temperature: 1 } }).model("m")
+local({ apiKey: Secret.make("key"), headers: { "x-source": "test" }, native: { temperature: 1 } }).model("m")
 local({ apiKey: false }).model("m")
 
 // @ts-expect-error the provider serves no API of that name.
 local().model("m", { api: "responses" })
 
-// @ts-expect-error apiKey only accepts string, Redacted<string>, Config<string | Redacted<string>>, or false.
+// @ts-expect-error apiKey only accepts a string, a Secret, or false.
 local({ apiKey: true })
 
 const image: ImageModel = OpenAI.openai().image("gpt-image-2", { api: "openai-images" })

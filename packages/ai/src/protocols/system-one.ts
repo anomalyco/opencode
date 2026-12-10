@@ -169,7 +169,7 @@ const placeMedia = Effect.fnUntraced(function* (request: DecisionRequest, mediaI
     assets: Object.fromEntries(
       inline.map((item, index) => [
         reference(index),
-        { type: "image", format: item.mime.slice("image/".length), data_base64: item.base64 },
+        { type: "image", format: item.mediaType.slice("image/".length), data_base64: item.base64 },
       ]),
     ),
   }
@@ -199,7 +199,7 @@ const stateItem = (
       if (asset.kind === "image") return { type: "image_url", image_url: { url: inline.dataUrl } }
       if (asset.kind === "video") return { type: "video_url", video_url: { url: inline.dataUrl } }
       if (asset.kind === "audio") {
-        const format = inline.mime.slice("audio/".length).toLowerCase()
+        const format = inline.mediaType.slice("audio/".length).toLowerCase()
         return { type: "input_audio", input_audio: { data: inline.base64, format: audioFormats[format] ?? format } }
       }
       return {

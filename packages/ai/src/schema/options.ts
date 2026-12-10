@@ -3,7 +3,7 @@ import { ModelID, ProviderID } from "./ids.js"
 import type { Api } from "../api.js"
 import { internal, view } from "../api-internal.js"
 import { sourceOf, type AuthSource } from "../auth-source.js"
-import type { Secret } from "../secret.js"
+import type { ApiKeyInput } from "../secret.js"
 import { isModel, type Model } from "../model.js"
 import { isRecord } from "../utils/record.js"
 
@@ -120,7 +120,7 @@ export interface BaseRequest<Model, Options = NativeOptions> {
   readonly native?: Options
   readonly http?: RequestHttpOptions
   /** This call's API key, sent the way the model's API sends one; it wins over the provider's credential. */
-  readonly apiKey?: string | Secret
+  readonly apiKey?: ApiKeyInput
 }
 
 export const timeoutConfig = (timeout: RequestTimeout | undefined): TimeoutConfig =>

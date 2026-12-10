@@ -477,13 +477,13 @@ describe("ai.video / transient read failures", () => {
 // Media streaming
 // ---------------------------------------------------------------------------
 
-describe("Media.Asset.stream", () => {
+describe("ai.chunks", () => {
   it.effect("streams a URL asset's bytes from the network with its download headers", () =>
     Effect.gen(function* () {
       const calls: Array<Call> = []
       const asset = Media.url("https://vidgen.x.ai/out.mp4", { mediaType: "video/mp4", headers: { "x-key": "k" } })
-      const chunks = yield* asset
-        .stream()
+      const chunks = yield* ai
+        .chunks(asset)
         .pipe(
           Stream.runCollect,
           Effect.provide(
@@ -499,9 +499,7 @@ describe("Media.Asset.stream", () => {
 
   it.effect("streams inline bytes without a request", () =>
     Effect.gen(function* () {
-      const chunks = yield* Media.bytes(new Uint8Array([4, 5]), "video/mp4")
-        .stream()
-        .pipe(Stream.runCollect)
+      const chunks = yield* ai.chunks(Media.bytes(new Uint8Array([4, 5]), "video/mp4")).pipe(Stream.runCollect)
       expect(chunks).toEqual([new Uint8Array([4, 5])])
     }).pipe(Effect.provide(dynamicResponse(() => Effect.die("inline bytes reached the network")))),
   )

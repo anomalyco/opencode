@@ -53,7 +53,7 @@ export interface ToolExecuteContext {
 
 export type ToolExecute<Input extends ToolInput, Success extends ToolOutputSchema> = (
   input: ToolInputType<Input>,
-  context?: ToolExecuteContext,
+  context: ToolExecuteContext,
 ) => Effect.Effect<ToolOutputValue<Success>, ToolFailure>
 
 export interface ToolModelOutputInput<Input, Output> {
@@ -186,7 +186,7 @@ export type NoExecute = { readonly [noExecute]: never }
 /** @internal Builds a tool for both clients from its options and an Effect `execute`. */
 export function build<Input extends ToolInput, Success extends ToolOutputSchema, Result, Name extends string>(
   config: ToolOptions<Input, Success, (...args: never) => Result, Name>,
-  execute: ((input: ToolInputType<Input>, context?: ToolExecuteContext) => unknown) | undefined,
+  execute: ((input: ToolInputType<Input>, context: ToolExecuteContext) => unknown) | undefined,
 ): 0 extends 1 & Result // `any`
   ? ExecutableTool<Input, Success, Name>
   : [Result, NoExecute] extends [NoExecute, Result]
@@ -196,7 +196,7 @@ export function build(
   config: Omit<ToolOptions<ToolInput, ToolOutputSchema, unknown>, "output"> & {
     readonly output?: ToolOutputSchema | JsonSchema.JsonSchema
   },
-  execute: ((input: unknown, context?: ToolExecuteContext) => any) | undefined, // each overload types `execute`
+  execute: ((input: unknown, context: ToolExecuteContext) => any) | undefined, // each overload types `execute`
 ): Tool {
   const result: Tool = {
     name: config.name,

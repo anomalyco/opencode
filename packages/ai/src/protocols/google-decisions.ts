@@ -2,6 +2,7 @@ import { Effect, Schema } from "effect"
 import { Api } from "../api.js"
 import { DecisionResponse, type DecisionPart, type DecisionRequest } from "../decision.js"
 import type { Media } from "../media.js"
+import { assetState } from "../media-state.js"
 import { DecisionRoute } from "../route/decision.js"
 import { MediaProtocol } from "../route/media-protocol.js"
 import {
@@ -127,7 +128,11 @@ const mediaPart = (request: DecisionRequest, asset: Media.Asset, resolution: str
   const inline = asset.inline()
   if (inline) return Effect.succeed({ ...block, data: inline.base64 })
   // Google fetches URLs itself, so one that needs our download credentials can't be forwarded.
-  if (asset.source.type === "url" && /^https:\/\//i.test(asset.source.url) && asset.headers === undefined)
+  if (
+    asset.source.type === "url" &&
+    /^https:\/\//i.test(asset.source.url) &&
+    assetState.get(asset)?.headers === undefined
+  )
     return Effect.succeed({ ...block, uri: asset.source.url })
   const file = MediaInput.refID(asset, ProviderID.make("google"))
   if (file !== undefined) return Effect.succeed({ ...block, uri: file })
