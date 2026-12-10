@@ -148,14 +148,39 @@ pub fn load_layout(id: &str) -> Option<rune::LayoutSeed> {
     Some(rune::LayoutSeed { viewport: [w, h], scale, zoom, rects })
 }
 
+/// The `rune.layout` row [`load_layout`] reads, written straight from the seed: no `Value` tree,
+/// no cloned keys. `rects` keeps the seed's order (unique keys, sorted by Rune). Numbers go out
+/// widened to `f64`, as a `Value` holds them, so the row's text is what it was.
+#[derive(serde::Serialize)]
+struct LayoutRow<'a> {
+    view: [f64; 4],
+    #[serde(serialize_with = "rects_map")]
+    rects: &'a [(String, Option<[f32; 4]>)],
+}
+
+fn rects_map<S: serde::Serializer>(
+    rects: &&[(String, Option<[f32; 4]>)],
+    s: S,
+) -> Result<S::Ok, S::Error> {
+    s.collect_map(
+        rects
+            .iter()
+            .map(|(key, rect)| (key, rect.map(|r| r.map(f64::from)))),
+    )
+}
+
 /// Rune hands them over as the window rests, closes or quits, when they changed.
 pub fn save_layout(id: &str, seed: &rune::LayoutSeed) {
     if id.is_empty() {
         return;
     }
-    let rects: serde_json::Map<String, Value> = seed.rects.iter().map(|(key, rect)| (key.clone(), rect.map_or(Value::Null, |r| serde_json::json!(r)))).collect();
-    let value = serde_json::json!({ "view": [seed.viewport[0], seed.viewport[1], seed.scale, seed.zoom], "rects": rects });
-    crate::storage::set_json(&opencode_storage::window_namespace(id), LAYOUT, &value);
+    let row = LayoutRow {
+        view: [seed.viewport[0], seed.viewport[1], seed.scale, seed.zoom].map(f64::from),
+        rects: &seed.rects,
+    };
+    if let Ok(text) = serde_json::to_string(&row) {
+        crate::storage::set(&opencode_storage::window_namespace(id), LAYOUT, text);
+    }
 }
 
 /// Written behind, as the window settles after a move and as it closes.

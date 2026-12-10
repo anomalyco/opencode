@@ -4,7 +4,7 @@
 //! eviction, `App::on_rest` hook trimming, and export-time `memory.breakdown` byte accounting.
 
 use std::cell::{Cell, RefCell};
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::mem::size_of;
 use std::num::NonZeroU64;
 use std::ops::Range;
@@ -12,6 +12,7 @@ use std::rc::{Rc, Weak};
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use rune::Live;
+use rustc_hash::FxHashSet;
 
 use super::index::{DocPlan, HeadingEntry, VirtualDoc, build_plan};
 use crate::frontmatter::{self, Property};
@@ -316,7 +317,7 @@ impl HeightTable {
     }
 }
 
-pub(super) type FoundCache = RefCell<Option<(u64, Rc<HashSet<String>>)>>;
+pub(super) type FoundCache = RefCell<Option<(u64, Rc<FxHashSet<String>>)>>;
 
 /// Saturating sum of byte counts.
 fn sat_sum(bytes: impl Iterator<Item = usize>) -> usize {
@@ -373,9 +374,9 @@ impl VirtualSlot {
     pub(super) fn resolve_found(
         &self,
         paths: Option<&crate::code_paths::CodePaths>,
-    ) -> Rc<HashSet<String>> {
+    ) -> Rc<FxHashSet<String>> {
         let Some(cp) = paths else {
-            return Rc::new(HashSet::new());
+            return Rc::new(FxHashSet::default());
         };
         let cached = self
             .found
@@ -385,7 +386,7 @@ impl VirtualSlot {
         if let Some(existing) = cached {
             return existing;
         }
-        let built: Rc<HashSet<String>> = Rc::new(cp.found().map(str::to_owned).collect());
+        let built: Rc<FxHashSet<String>> = Rc::new(cp.found().map(str::to_owned).collect());
         *self.found.borrow_mut() = Some((cp.rev, Rc::clone(&built)));
         built
     }

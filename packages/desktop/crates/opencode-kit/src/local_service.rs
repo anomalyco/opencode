@@ -191,10 +191,7 @@ fn discover_with_service(default: &Server, explicit_env_url: bool, svc: Option<L
 /// that fails them is looked for again the long way ([`discover_local_server`]).
 #[cfg(not(target_arch = "wasm32"))]
 pub fn registered(default: &Server) -> Option<Server> {
-    // Public standalone discovery API; opencode-kit has no app config.rs layer.
-    #[allow(clippy::disallowed_methods)]
-    let explicit_env_url = std::env::var("OPENCODE_SERVER_URL").ok().is_some_and(|v| !v.trim().is_empty());
-    if explicit_env_url {
+    if explicit_env_url() {
         return None;
     }
     read_local_service().map(|svc| candidate_for_service(&svc, default.media_refs))
@@ -219,10 +216,23 @@ pub fn discover_local_reach(default: &Server, registered_up: Option<bool>) -> (S
     }
     #[cfg(not(target_arch = "wasm32"))]
     {
-        // Public standalone discovery API; opencode-kit has no app config.rs layer.
-        #[allow(clippy::disallowed_methods)]
-        let explicit_env_url = std::env::var("OPENCODE_SERVER_URL").ok().is_some_and(|v| !v.trim().is_empty());
-        discover_with_service(default, explicit_env_url, read_local_service(), registered_up)
+        discover_with_service(
+            default,
+            explicit_env_url(),
+            read_local_service(),
+            registered_up,
+        )
     }
+}
+
+/// Whether a non-empty `OPENCODE_SERVER_URL` names the server, read once at launch: every launch
+/// and health discovery pass asks. A value that isn't Unicode names none (as `env::var` read it).
+#[cfg(not(target_arch = "wasm32"))]
+fn explicit_env_url() -> bool {
+    static EXPLICIT: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *EXPLICIT.get_or_init(|| {
+        std::env::var_os("OPENCODE_SERVER_URL")
+            .is_some_and(|v| v.to_str().is_some_and(|v| !v.trim().is_empty()))
+    })
 }
 

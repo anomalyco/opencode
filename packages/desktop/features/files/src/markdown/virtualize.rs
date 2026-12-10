@@ -7,7 +7,6 @@
 //! reading-anchor restoration.
 
 use std::borrow::Cow;
-use std::collections::HashSet;
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::ops::Range;
 use std::rc::Rc;
@@ -16,6 +15,7 @@ use opencode_ui::palette::{Elevate as _, Pal};
 use opencode_ui::style::markdown_mark;
 use rune::{El, GrowthSpec, ScrollAnchor, TextSelection, Tx, col, el, memo};
 use rune_kit::markdown::{Block, Inline, parse};
+use rustc_hash::FxHashSet;
 
 use super::blocks::unpad_inline;
 use super::cache::{self, AnchorEffect, PreparedDoc, SavedScroll, VirtualSlot};
@@ -33,8 +33,8 @@ const BLOCK_EDGE_VP: f32 = 0.25;
 struct SharedRowCtx {
     sid: String,
     path: String,
-    base: Rc<String>,
-    found: Rc<HashSet<String>>,
+    base: Rc<str>,
+    found: Rc<FxHashSet<String>>,
     pal: Pal,
     env_stamp: u64,
     style_stamp: u64,
@@ -123,7 +123,7 @@ pub(super) fn build_body<H: FilesHost + 'static>(
     let style_stamp = compute_style_stamp(p, env_stamp);
     let height_gen = heights.borrow().generation();
 
-    let base = Rc::new(opencode_kit::path::parent(path).to_owned());
+    let base: Rc<str> = Rc::from(opencode_kit::path::parent(path));
     let found = slot.resolve_found(paths);
     let ctx = Rc::new(SharedRowCtx {
         sid: sid.to_owned(),

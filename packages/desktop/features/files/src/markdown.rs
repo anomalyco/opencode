@@ -8,7 +8,6 @@ mod index;
 mod virtualize;
 
 use std::cell::Cell;
-use std::collections::HashSet;
 use std::mem::size_of;
 use std::num::NonZeroU64;
 use std::ops::Range;
@@ -20,6 +19,7 @@ use opencode_ui::style::{markdown_mark, markdown_style};
 use rune::{Direction, El, Icon, Tx, col, memo};
 use rune_kit::Markdown;
 use rune_kit::markdown::Case;
+use rustc_hash::FxHashSet;
 use serde_json::Value;
 
 pub use cache::{has_trimmable_cache, rest_trim_cache};
@@ -326,8 +326,8 @@ pub(super) fn build_markdown_slice<H: FilesHost + 'static>(
     p: &Pal,
     sid: &str,
     path: &str,
-    base: &Rc<String>,
-    found: &Rc<HashSet<String>>,
+    base: &Rc<str>,
+    found: &Rc<FxHashSet<String>>,
     src: &str,
     opts: MdSliceOpts<(Vec<Range<usize>>, rune_kit::Highlight)>,
 ) -> El {
@@ -345,13 +345,13 @@ pub(super) fn build_markdown_slice<H: FilesHost + 'static>(
             crate::links::open_link(s, &sid_link, Some(&path_link), url, tx);
         })
         .link_help_key((
-            base.as_str(),
+            &**base,
             crate::link_tip::version(),
             opencode_i18n::locale().id(),
         ))
         .link_help({
             let base = Rc::clone(base);
-            move |url| crate::link_tip::tip(url, base.as_str())
+            move |url| crate::link_tip::tip(url, &base)
         })
         .code_link(p.v2.text_code_path, {
             let found = Rc::clone(found);
@@ -417,8 +417,8 @@ pub fn rendered<H: FilesHost + 'static>(
                 ),
                 || {
                     let split = crate::frontmatter::split(doc.text());
-                    let base = Rc::new(opencode_kit::path::parent(path).to_owned());
-                    let found: Rc<HashSet<String>> = Rc::new(
+                    let base: Rc<str> = Rc::from(opencode_kit::path::parent(path));
+                    let found: Rc<FxHashSet<String>> = Rc::new(
                         paths
                             .map(|c| c.found().map(str::to_owned).collect())
                             .unwrap_or_default(),

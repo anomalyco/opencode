@@ -161,26 +161,24 @@ impl NoteComment {
 
     /// Durable `metadata.comments` entry (omits process-local `live_*` fields).
     pub fn json(&self) -> Value {
-        let mut v = serde_json::json!({
-            "type": "note",
-            "origin": self.origin,
-            "label": self.label,
-            "subject": self.subject,
-            "comment": self.comment.trim(),
-        });
-        if let Some(t) = &self.title {
-            v["title"] = t.clone().into();
+        // One sized map in the wire's key order (`preserve_order`), no `json!` tree or lookups.
+        let mut m = serde_json::Map::with_capacity(9);
+        m.insert("type".into(), "note".into());
+        m.insert("origin".into(), self.origin.as_str().into());
+        m.insert("label".into(), self.label.as_str().into());
+        m.insert("subject".into(), self.subject.as_str().into());
+        m.insert("comment".into(), self.comment.trim().into());
+        for (key, v) in [
+            ("title", &self.title),
+            ("subtitle", &self.subtitle),
+            ("icon", &self.icon),
+            ("href", &self.href),
+        ] {
+            if let Some(v) = v {
+                m.insert(key.into(), v.as_str().into());
+            }
         }
-        if let Some(s) = &self.subtitle {
-            v["subtitle"] = s.clone().into();
-        }
-        if let Some(i) = &self.icon {
-            v["icon"] = i.clone().into();
-        }
-        if let Some(h) = &self.href {
-            v["href"] = h.clone().into();
-        }
-        v
+        Value::Object(m)
     }
 
     pub fn parse(v: &Value) -> Option<NoteComment> {
@@ -256,18 +254,29 @@ impl FileComment {
 
     /// Its `metadata.comments` entry, as Desktop's `request.ts` builds it (no `type`).
     pub fn json(&self) -> Value {
-        let mut v = serde_json::json!({ "path": self.path });
+        // One sized map in the wire's key order (`preserve_order`), no `json!` tree or lookups.
+        let mut m = serde_json::Map::with_capacity(5);
+        m.insert("path".into(), self.path.as_str().into());
         if let Some((a, b)) = self.lines {
-            v["selection"] = serde_json::json!({ "startLine": a, "endLine": b, "startChar": 0, "endChar": 0 });
+            let mut sel = serde_json::Map::with_capacity(4);
+            sel.insert("startLine".into(), a.into());
+            sel.insert("endLine".into(), b.into());
+            sel.insert("startChar".into(), 0u32.into());
+            sel.insert("endChar".into(), 0u32.into());
+            m.insert("selection".into(), Value::Object(sel));
         }
-        v["comment"] = self.comment.trim().into();
+        m.insert("comment".into(), self.comment.trim().into());
         if let Some(p) = &self.preview {
-            v["preview"] = p.clone().into();
+            m.insert("preview".into(), p.as_str().into());
         }
         if let Some(o) = self.origin {
-            v["origin"] = (if o == CommentOrigin::Review { "review" } else { "file" }).into();
+            let origin = match o {
+                CommentOrigin::Review => "review",
+                CommentOrigin::File => "file",
+            };
+            m.insert("origin".into(), origin.into());
         }
-        v
+        Value::Object(m)
     }
 
     pub fn parse(v: &Value) -> Option<FileComment> {
@@ -407,14 +416,17 @@ impl Quote {
 
     /// Its `metadata.comments` entry: the comment travels only when the user wrote one.
     pub fn json(&self) -> Value {
-        let mut v = serde_json::json!({ "type": "quote", "text": self.text });
+        // One sized map in the wire's key order (`preserve_order`), no `json!` tree or lookups.
+        let mut m = serde_json::Map::with_capacity(4);
+        m.insert("type".into(), "quote".into());
+        m.insert("text".into(), self.text.as_str().into());
         if let Some(c) = self.comment() {
-            v["comment"] = c.into();
+            m.insert("comment".into(), c.into());
         }
         if let Some(source) = &self.source {
-            v["source"] = source.clone();
+            m.insert("source".into(), source.clone());
         }
-        v
+        Value::Object(m)
     }
 
     pub fn parse(v: &Value) -> Option<Quote> {

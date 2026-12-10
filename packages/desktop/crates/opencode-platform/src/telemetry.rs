@@ -55,12 +55,10 @@ fn on() -> bool {
     otlp_lite::on()
 }
 
+/// `OPENCODE_RUNE_OTEL`, read once at launch: every recorded span asks (`on`).
 pub fn enabled() -> bool {
-    match std::env::var_os("OPENCODE_RUNE_OTEL").and_then(|v| v.into_string().ok()).as_deref() {
-        Some("0") => false,
-        Some("1") => true,
-        _ => true,
-    }
+    static ENABLED: OnceLock<bool> = OnceLock::new();
+    *ENABLED.get_or_init(|| std::env::var_os("OPENCODE_RUNE_OTEL").is_none_or(|v| v != "0"))
 }
 
 /// Correlate a lost reply with server admission without recording prompt text or raw URLs.

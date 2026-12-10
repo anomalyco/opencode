@@ -2,7 +2,7 @@
 //! `spd-say`/`espeak-ng`) and Linux audio clip playback (`pw-play`, `paplay`, `ffplay`, `aplay`).
 
 #[cfg(target_os = "windows")]
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -59,16 +59,23 @@ pub(super) fn list_os_voices() -> Vec<VoiceInfo> {
     voices
 }
 
+/// Windows PowerShell under `%SystemRoot%`, resolved once for every voice list and TTS call.
+#[cfg(target_os = "windows")]
+fn powershell_exe() -> &'static Path {
+    static EXE: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
+    EXE.get_or_init(|| {
+        std::env::var_os("SystemRoot")
+            .map_or_else(|| PathBuf::from(r"C:\Windows"), PathBuf::from)
+            .join(r"System32\WindowsPowerShell\v1.0\powershell.exe")
+    })
+}
+
 /// Lists installed OS text-to-speech voices on Windows via `System.Speech`.
 #[cfg(target_os = "windows")]
 pub(super) fn list_os_voices() -> Vec<VoiceInfo> {
     use std::os::windows::process::CommandExt as _;
     const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-    let sys_root = std::env::var_os("SystemRoot")
-        .map(PathBuf::from)
-        .unwrap_or_else(|| PathBuf::from(r"C:\Windows"));
-    let exe = sys_root.join(r"System32\WindowsPowerShell\v1.0\powershell.exe");
-    let mut cmd = std::process::Command::new(exe);
+    let mut cmd = std::process::Command::new(powershell_exe());
     cmd.creation_flags(CREATE_NO_WINDOW);
     cmd.args([
         "-NoProfile",
@@ -306,11 +313,7 @@ pub(super) fn run_os_tts(text: &str, voice: Option<&str>, rate: Option<f64>, can
 
 #[cfg(target_os = "windows")]
 pub(super) fn run_os_tts(text: &str, voice: Option<&str>, rate: Option<f64>, cancel: &ProcCancel) -> bool {
-    let sys_root = std::env::var_os("SystemRoot")
-        .map(PathBuf::from)
-        .unwrap_or_else(|| PathBuf::from(r"C:\Windows"));
-    let exe = sys_root.join(r"System32\WindowsPowerShell\v1.0\powershell.exe");
-    let mut cmd = std::process::Command::new(exe);
+    let mut cmd = std::process::Command::new(powershell_exe());
     cmd.args([
         "-NoProfile",
         "-NonInteractive",

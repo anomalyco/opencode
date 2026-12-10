@@ -381,7 +381,26 @@ fn side_bounds(file: &FileDiff, full: Option<&SharedLines>, side: Side) -> Optio
 }
 
 fn build_source(file: &FileDiff, full: Option<&SharedLines>, side: Side, base: u32, end: u32) -> Arc<String> {
-    let mut buf = String::new();
+    // A capacity hint, so a large range doesn't regrow by doubling (too small only regrows; the
+    // worker copies the buffer to `Arc<str>`). The range times the attached text's (else the
+    // hunks') mean line length, never more than every byte its lines can come from plus their
+    // `\n`s (one long minified line skews the mean; gap lines without a text are only `\n`),
+    // nor `MAX_FULL_TEXT_BYTES`.
+    let (hunk_bytes, hunk_lines) = file
+        .hunks
+        .iter()
+        .flat_map(|h| &h.lines)
+        .fold((0usize, 0usize), |(b, c), l| {
+            (b.saturating_add(l.text.len()), c + 1)
+        });
+    let full_bytes = full.map_or(0, |s| s.text.len());
+    let (bytes, count) = full.map_or((hunk_bytes, hunk_lines), |s| (full_bytes, s.len() as usize));
+    let lines = (end as usize)
+        .saturating_sub(base as usize)
+        .saturating_add(1);
+    let mean = lines.saturating_mul(bytes / count.max(1) + 1);
+    let bound = hunk_bytes.saturating_add(full_bytes).saturating_add(lines);
+    let mut buf = String::with_capacity(mean.min(bound).min(MAX_FULL_TEXT_BYTES));
     for m in base..=end {
         if m > base { buf.push('\n'); }
         if let Some(line) = file_side_line(file, full, side, m) { buf.push_str(line); }
