@@ -203,7 +203,7 @@ describe("KongPlugin", () => {
           {
             type: "key",
             label: "Kong API key",
-            form: [expect.objectContaining({ key: "baseURL", required: true })],
+            form: [expect.objectContaining({ key: "baseURL", required: true, format: "uri" })],
           },
           { type: "env", names: ["KONG_API_KEY"] },
         ])
@@ -318,10 +318,13 @@ describe("KongPlugin", () => {
         })
         yield* install({ config: true })
 
-        // Config lists the models before the first discovery ends; models.dev's values join them after it.
         const pinned = yield* eventually(
           models.get(providerID, Model.ID.make("gpt-test")),
           (model) => model?.limit.context === 400_000,
+        )
+        yield* eventually(
+          Effect.sync(() => kong.state.requests.length),
+          (count) => count > 0,
         )
         expect(kong.state.requests.at(-1)?.headers.get("authorization")).toBe("Bearer company-token")
         expect(kong.state.requests.at(-1)?.headers.get("x-team")).toBe("payments")
@@ -411,6 +414,30 @@ describe("KongPlugin", () => {
         expect(kong.state.requests[0]?.headers.get("x-team")).toBe("payments")
         // Chat sends the configured key as a bearer token, which goes in the apikey header too.
         expect((yield* chatRequest({ authorization: "Bearer config-key" })).get("apikey")).toBe("config-key")
+      }),
+    ),
+  )
+
+  it.effect("serves configured models with Kong's package before the first discovery ends", () =>
+    withEnv(unset, () =>
+      Effect.gen(function* () {
+        const providers = yield* Provider.Service
+        const models = yield* Model.Service
+        // Nothing listens there, so discovery keeps retrying and, under the test clock, never finishes.
+        yield* configure({
+          kong: { settings: { baseURL: "http://127.0.0.1:9/openai" }, models: { "gpt-test": {} } },
+        })
+        yield* install({ config: true })
+
+        const provider = yield* eventually(
+          providers.get(providerID),
+          (item) => item?.package !== undefined && item.package !== "",
+        )
+        expect(provider).toMatchObject({
+          package: "@opencode/ai/providers/openai-compatible",
+          settings: { baseURL: "http://127.0.0.1:9/openai" },
+        })
+        expect(yield* models.get(providerID, Model.ID.make("gpt-test"))).toMatchObject({ name: "GPT Test" })
       }),
     ),
   )

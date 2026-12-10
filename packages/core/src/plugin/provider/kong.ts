@@ -69,7 +69,7 @@ const baseURLField = Form.StringField.make({
   title: "Kong route URL",
   description: "The route's URL without /chat/completions",
   placeholder: "e.g. https://kong.example.com/openai",
-  pattern: "^https?://\\S+$",
+  format: "uri",
   required: true,
 })
 
@@ -255,16 +255,18 @@ export const KongPlugin = define({
 
     yield* ctx.provider.transform((editor) => {
       const state = discovered.current
-      if (!state) return
-      const ids = new Map([...state.discovered.map((id) => [id, id] as const), ...configured.models])
-      if (ids.size === 0) return
+      // Configured models need Kong's package before the first discovery ends, which takes a while for a route that
+      // can't be reached, so the URL from config or the environment stands in until then.
+      const baseURL = state?.baseURL ?? resolveBaseURL(configured.settings?.baseURL ?? process.env[baseURLEnv])
+      const ids = new Map([...(state?.discovered ?? []).map((id) => [id, id] as const), ...configured.models])
+      if (!baseURL || ids.size === 0) return
       editor.update(providerID, (provider) => {
         provider.name = "Kong AI Gateway"
         provider.integrationID = integrationID
         provider.package = modelPackage
         // The gateway answered with its models, so it works without a stored key too, as a route without key-auth does.
-        if (state.discovered.length > 0) provider.activation = "enabled"
-        provider.settings = { ...provider.settings, baseURL: state.baseURL, provider: providerID }
+        if (state && state.discovered.length > 0) provider.activation = "enabled"
+        provider.settings = { ...provider.settings, baseURL, provider: providerID }
       })
       for (const [id, target] of ids) {
         const known = lookup(editor, target)
