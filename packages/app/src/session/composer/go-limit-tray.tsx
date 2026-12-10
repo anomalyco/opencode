@@ -23,6 +23,21 @@ const decodeGoLimitBody = Schema.decodeUnknownOption(
   ),
 )
 
+// Checks whether the raw refusal metadata included an `action` or `secondary` field (even one with a future kind
+// unknown to this client), so an owner isn't shown "An owner or admin can..." when Console actually offered a step.
+const decodeRawActions = Schema.decodeUnknownOption(
+  Schema.fromJsonString(
+    Schema.Struct({
+      metadata: Schema.Struct({ action: Schema.optional(Schema.Unknown), secondary: Schema.optional(Schema.Unknown) }),
+    }),
+  ),
+)
+
+function hasRawAction(body: string | undefined) {
+  const meta = Option.getOrUndefined(decodeRawActions(body))?.metadata
+  return meta?.action !== undefined || meta?.secondary !== undefined
+}
+
 type GoLimit = {
   name?: string
   reset?: string
@@ -59,7 +74,10 @@ function goLimit(locale: string, event: SessionStepFailed): GoLimit {
 
   return {
     name: metadata?.limitName,
-    reset: formatLimitReset(locale, event.created, event.data.error.retryAfterMs),
+    reset:
+      event.data.error.type === "provider.go-limit"
+        ? formatLimitReset(locale, event.created, event.data.error.retryAfterMs)
+        : undefined,
     // The Go page is where the workspace turns on Extra Usage to keep going on its balance.
     link: workspace ? `https://opencode.ai/console/${encodeURIComponent(workspace)}/go` : "https://opencode.ai/console",
   }
@@ -93,8 +111,11 @@ export function SessionGoLimitTray(props: {
       action ? [{ label: language.t(actionKeys[action.kind], { product }), url: action.url }] : [],
     )
 
+    const rawAction = hasRawAction(event.data.error.response?.body)
+
     if (event.data.error.status === 402) {
-      if (refusal.source === undefined || (actions.length === 0 && refusal.workspace === undefined)) return
+      if (refusal.source === undefined || (actions.length === 0 && (refusal.workspace === undefined || rawAction)))
+        return
 
       const empty = refusal.source === "go_balance" ? language.t("session.goBalance.empty") : undefined
       const admin = actions.length === 0 ? language.t("session.goBalance.ownerOrAdmin") : undefined
@@ -118,7 +139,8 @@ export function SessionGoLimitTray(props: {
 
       if (actions.length > 0) return { title, actions }
 
-      if (refusal.workspace !== undefined) return { title, body: language.t("session.goLimit.ownerOrAdmin"), actions }
+      if (refusal.workspace !== undefined && !rawAction)
+        return { title, body: language.t("session.goLimit.ownerOrAdmin"), actions }
 
       return
     }
@@ -132,20 +154,26 @@ export function SessionGoLimitTray(props: {
         actions,
       }
 
-    if (refusal.reason === "lapsed")
+    if (refusal.reason === "lapsed") {
+      const primary = refusal.action ?? refusal.secondary
+      const body =
+        primary?.kind === "pay"
+          ? language.t("session.goAccess.lapsedPay")
+          : primary?.kind === "update_payment"
+            ? language.t("session.goAccess.lapsedUpdatePayment")
+            : undefined
+
       return {
         title: language.t("session.goAccess.lapsed", { product }),
-        body: language.t(
-          refusal.action?.kind === "pay" ? "session.goAccess.lapsedPay" : "session.goAccess.lapsedUpdatePayment",
-        ),
+        body,
         actions,
       }
+    }
 
     if (refusal.reason === "paused")
       return refusal.resumesAt === undefined
         ? {
             title: language.t("session.goAccess.pausedUndated", { product }),
-            body: language.t("session.goAccess.pausedBody"),
             actions,
           }
         : {
@@ -191,11 +219,9 @@ export function SessionGoLimitTray(props: {
     }),
   )
 
-  const title = () => {
-    const notice = limit()?.next
-
-    if (notice) return notice.title
-    const name = limit()?.name
+  const title = (current: GoLimit) => {
+    if (current.next) return current.next.title
+    const name = current.name
 
     return name ? language.t("session.goLimit.titleNamed", { name }) : language.t("session.goLimit.title")
   }
@@ -227,12 +253,15 @@ export function SessionGoLimitTray(props: {
             classList={{ truncate: !current.next, "min-w-[min(100%,18rem)]": !!current.next }}
           >
             <span class="font-[530] text-v2-text-text-base" classList={{ block: !!current.next }}>
-              {title()}
+              {title(current)}
             </span>
             <Show when={current.reset}>{(time) => <> {language.t("session.goLimit.reset", { time: time() })}</>}</Show>
             <Show when={current.next?.body}>{(body) => <> {body()}</>}</Show>
           </div>
-          <div class="ms-auto flex shrink-0 items-center gap-1">
+          <div
+            class="ms-auto flex items-center gap-1"
+            classList={{ "shrink-0": !current.next, "max-w-full flex-wrap justify-end": !!current.next }}
+          >
             <Show when={current.next}>
               {(notice) => (
                 <For each={notice().actions}>

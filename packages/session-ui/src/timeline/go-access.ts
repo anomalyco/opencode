@@ -13,17 +13,19 @@ export function goAccess(message: Pick<SessionMessageAssistant, "error">) {
   if (message.error?.type !== "provider.go-access") return {}
   const refusal = GoRefusal.decode(message.error.response?.body)
 
-  if (!refusal?.action) return {}
+  if (!refusal) return {}
+
+  // The decoder keeps only an HTTPS link to OpenCode Console; a usage limit's steps belong to the limit line.
+  const action = [refusal.action, refusal.secondary].find(
+    (item): item is { kind: "renew" | "pay" | "update_payment" | "resume"; url: string } =>
+      item?.kind === "renew" || item?.kind === "pay" || item?.kind === "update_payment" || item?.kind === "resume",
+  )
+
+  if (!action) return {}
 
   // Only Go Teams is named, so a Go or Go Plus row reads as before.
   const goTeams = refusal.product === "go-teams" ? true : undefined
-  const kind = refusal.action.kind
-
-  // The decoder keeps only an HTTPS link to OpenCode Console; a usage limit's steps belong to the limit line.
-  const step =
-    kind === "renew" || kind === "pay" || kind === "update_payment" || kind === "resume"
-      ? { goActionKind: kind, goActionURL: refusal.action.url }
-      : {}
+  const step = { goActionKind: action.kind, goActionURL: action.url }
 
   if (refusal.reason === "ended") return { kind: "go-ended" as const, goTeams, ...step }
 
@@ -85,7 +87,8 @@ export function goAccessLine(row: Pick<TurnErrorInfo, "kind" | "resetAt" | "goTe
 
   if (row.kind !== "go-paused") return undefined
 
-  if (row.resetAt === undefined) return i18n.t("ui.sessionTurn.goAccess.pausedUndated", { product })
+  if (row.resetAt === undefined || !Number.isFinite(row.resetAt))
+    return i18n.t("ui.sessionTurn.goAccess.pausedUndated", { product })
 
   return i18n.t("ui.sessionTurn.goAccess.paused", {
     product,
