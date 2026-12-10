@@ -21,18 +21,20 @@ opencode-desktop --live --plugin-dir ./plugins --plugin-hot
 
 ## 2. Fast Rust dev loop
 
-Skip Vello, BetterOffice, ~6 MB of Office font packs (`office`), and the standalone storybook modules under `apps/desktop/src/stories/{composer,shell,timeline}/` (`stories`) via `--no-default-features --features knobs`, skip DWARF/PDB emission (`--profile dev-fast`), and keep JS plugin hot reload on (default builds keep `default = ["knobs", "office", "stories"]`):
+Skip Vello, BetterOffice, ~6 MB of Office font packs (`office`), and the standalone storybook modules under `apps/desktop/src/stories/{composer,shell,timeline}/` (`stories`) via `--no-default-features --features knobs`, set `debug = 0` on workspace crates (`--profile dev-fast`; Windows MSVC still emits a PDB for std/CRT), and keep JS plugin hot reload on (default builds keep `default = ["knobs", "office", "stories"]`):
 
 ```sh
 # macOS / Linux
 scripts/dev-fast.sh
 scripts/dev-fast.sh --server http://127.0.0.1:4096
+OPENCODE_DEV_SCCACHE=1 scripts/dev-fast.sh         # cross-worktree sccache remap (/w)
 OPENCODE_DEV_OFFICE=1 scripts/dev-fast.sh          # opt back into Word/Excel/PPT previews
 ```
 
 ```powershell
 # Windows (pwsh)
 pwsh scripts/dev-fast.ps1
+pwsh scripts/dev-fast.ps1 -Sccache                 # cross-worktree sccache remap (/w)
 pwsh scripts/dev-fast.ps1 --server http://127.0.0.1:4096
 pwsh scripts/dev-fast.ps1 -Office                  # opt back into Word/Excel/PPT previews
 ```
@@ -54,7 +56,7 @@ All profiles defined in the root `Cargo.toml`:
 
 ## 4. Shared build caching, fast linkers, and disk cleanup
 
-Configure these in your **user** `~/.cargo/config.toml` or environment — do **not** edit the repo's `.cargo/config.toml` (it pins `git-fetch-with-cli`, Windows `+crt-static`, WASM `getrandom_backend="wasm_js"` + `+simd128`, and `LIBSQLITE3_FLAGS`).
+Configure `sccache` and non-Windows linker overrides in your **user** `~/.cargo/config.toml` or environment - do **not** clobber the repo's `.cargo/config.toml` (it pins `git-fetch-with-cli`, Windows `+crt-static` + bundled `rust-lld`, WASM `getrandom_backend="wasm_js"` + `+simd128`, and `LIBSQLITE3_FLAGS`).
 
 ### Shared `sccache` (Windows / macOS / Linux)
 
@@ -77,7 +79,7 @@ Point each machine at one shared cache backend:
 sccache --show-stats
 ```
 
-External crates never build incrementally, so `sccache` shares the full dependency graph even during incremental dev builds. For cold CI or shared-cache pre-warm runs, set `CARGO_INCREMENTAL=0` so workspace crates populate the cache too.
+External crates never build incrementally, so `sccache` shares the full dependency graph even during incremental dev builds. With `sccache >= 0.21`, setting `SCCACHE_ALLOW_INCREMENTAL=cache` (as a user env var alongside `SCCACHE_DIR` / `SCCACHE_CACHE_SIZE`) also caches eligible incremental outputs across fresh worktrees without disabling incremental builds globally. If you pass per-invocation `SCCACHE_BASEDIRS=<worktree-root>`, always keep `SCCACHE_BASEDIRS_VERBATIM_ENV_DEPS=CARGO_MANIFEST_DIR,CARGO_MANIFEST_PATH` so live plugin discovery stays bound to the active checkout.
 
 ### Fast linkers
 
@@ -85,11 +87,11 @@ Add the matching target block to **`~/.cargo/config.toml`**:
 
 | OS | Linker | Install | `~/.cargo/config.toml` |
 | --- | --- | --- | --- |
-| **Windows** | `lld-link` | `winget install LLVM.LLVM` (or VS LLVM component) | `[target.x86_64-pc-windows-msvc]`<br>`linker = "lld-link"` |
-| **Linux** | `lld` or `wild` | `sudo apt install lld clang` or `cargo install --locked wild-linker` | `[target.x86_64-unknown-linux-gnu]`<br>`linker = "clang"`<br>`rustflags = ["-C", "link-arg=-fuse-ld=lld"]` |
-| **macOS** | `ld_prime` (default) / `lld` | Built into Xcode 15+ (`brew install lld` optional) | Default is fast; optional `rustflags = ["-C", "link-arg=-fuse-ld=lld"]` |
+| **Windows** | `rust-lld` | Bundled with Rust (zero install; enabled by default in `.cargo/config.toml`) | Already configured in repo `.cargo/config.toml` |
+| **Linux** | `lld` or `wild` | `sudo apt install lld clang` or `cargo install --locked wild-linker` | `[target.'cfg(target_os = "linux")']`<br>`rustflags = ["-C", "link-arg=-fuse-ld=lld"]` |
+| **macOS** | `ld_prime` (default) / `lld` | Built into Xcode 15+ (`brew install lld` optional) | Default is fast; optional `[target.'cfg(target_os = "macos")']`<br>`rustflags = ["-C", "link-arg=-fuse-ld=lld"]` |
 
-For `wild` on Linux, swap the flag to `rustflags = ["-C", "link-arg=--ld-path=wild"]`. On Windows, **never** set a global `RUSTFLAGS` env var — it overrides `.cargo/config.toml`'s `+crt-static` flags; `linker = "lld-link"` preserves them.
+For `wild` on Linux, swap the flag to `rustflags = ["-C", "link-arg=--ld-path=wild"]`. On Windows, **never** set a global `RUSTFLAGS` env var — it overrides `.cargo/config.toml`'s `+crt-static` flags (use `-Sccache` / `OPENCODE_DEV_SCCACHE=1` with `scripts/dev-fast`, which passes `--remap-path-prefix` via a target-triple `--config` array that concatenates with `[target.'cfg(...)']`).
 
 ### Reclaim `target/` disk space
 

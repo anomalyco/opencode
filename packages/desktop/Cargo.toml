@@ -187,11 +187,17 @@ inherits = "release"
 lto = false
 codegen-units = 16
 
-# Fastest edit-compile-run loop for local dev: skips DWARF/PDB emission and maximizes parallel codegen.
+# Fastest edit-compile-run loop for local dev: sets debug = 0 on workspace crates (note Windows
+# MSVC still emits a PDB for std/CRT), maximizes parallel
+# codegen, and dials `rune` from opt-level 3 down to 2 (keeping -O3 on the small frame-hot leaf
+# crates) so cold builds and Rune pin bumps link much faster without sacrificing interactive FPS.
 [profile.dev-fast]
 inherits = "dev"
 debug = 0
 codegen-units = 64
+
+[profile.dev-fast.package.rune]
+opt-level = 2
 
 # Near-release runtime speed at a fraction of fat-LTO's ~10 GB RAM and 25-60 min build time.
 [profile.release-thin]

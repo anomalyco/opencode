@@ -9,6 +9,15 @@ git-fetch-with-cli = true
 [target.'cfg(all(windows, target_env = "msvc"))']
 rustflags = ["-C", "target-feature=+crt-static", "-C", "link-arg=/NODEFAULTLIB:libucrt.lib", "-C", "link-arg=/DEFAULTLIB:ucrt.lib"]
 
+# Windows: use rustc's bundled rust-lld instead of link.exe (zero extra installs, matches
+# anomalyco/rune). Kept in target-triple tables (not the cfg table above) so release.ps1's
+# CARGO_TARGET_<TRIPLE>_RUSTFLAGS never clobbers the hybrid static-CRT flags above.
+[target.x86_64-pc-windows-msvc]
+linker = "rust-lld"
+
+[target.aarch64-pc-windows-msvc]
+linker = "rust-lld"
+
 # Linux: the app's exe is linked through apps/desktop/scripts/link-order-linux.sh, which lays the
 # functions a launch runs first and together (apps/desktop/pgo/startup-order-linux.txt, falling
 # back to startup-order.txt), so a launch whose exe is not in memory reads few pages of it. Every other link
