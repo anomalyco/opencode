@@ -31,6 +31,7 @@ describe("CodeModeNameHints.explain", () => {
 
   test("falls back to the globalThis hint in a REPL cell, and to none outside it", async () => {
     expect(await hint("return picks", { repl: true })).toStartWith("\nIf an earlier call set globalThis.picks")
+    expect(await hint("return `${picks}`", { repl: true })).toStartWith("\nIf an earlier call set globalThis.picks")
     expect(await hint("return picks")).toBe("")
   })
 

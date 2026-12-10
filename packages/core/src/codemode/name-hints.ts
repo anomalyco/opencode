@@ -67,8 +67,16 @@ function hintFor(
     return "`inputs` only holds the `// @input:` blocks written in this same call's code, and this call has none."
   if (MISSING.has(name))
     return `\`${name}\` is a Node or browser global this runtime doesn't have; reach the system through \`tools\` (for example \`tools.shell\`).`
+  // Only shell-style names: a lowercase one is more likely a JavaScript typo or a REPL `globalThis` read.
   const location = error.location
-  if (location && program.code.split("\n")[location.line - 1]?.slice(0, location.column - 1).endsWith("${"))
+  if (
+    location &&
+    /^[A-Z_][A-Z0-9_]*$/.test(name) &&
+    program.code
+      .split("\n")
+      [location.line - 1]?.slice(0, location.column - 1)
+      .endsWith("${")
+  )
     return `\`\${${name}}\` in a template literal is JavaScript, so \`${name}\` is read as a variable. For a shell variable write \`\\\${${name}}\`, or put the command in an input block.`
   // Assignments to the REPL's `globalThis` object never become bare variables, unlike in JavaScript.
   if (program.repl)
