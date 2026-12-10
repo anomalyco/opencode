@@ -306,11 +306,14 @@ pub fn chips<S: ComposerHost>(s: &S, p: &Pal) -> Option<El> {
     let paths = s.composer_path_attachments();
     let uploading = s.composer_uploading();
     if quotes.is_empty() && secrets.is_empty() && files.is_empty() && paths.is_empty() && uploading.is_empty() {
+        FADE_LEFT.with(|o| o.set(0.0));
+        FADE_RIGHT.with(|o| o.set(0.0));
         return None;
     }
     let active_att = s.composer_active_attachment();
     let alt_held = s.composer_alt_held();
     let att_epoch = s.working_state().fades.launches();
+    let chip_fade = opencode_ui::popover::motion::slide(s.knobs());
     let focus_ring = rune::Shadow { spread: 2.0, color: p.v2.border_focus, ..rune::Shadow::default() };
     // Chips come and go as the composer's height is already animating; their own exit must not
     // fade in place for 180 ms under Reduce Motion and overlap the row that takes their place.
@@ -364,7 +367,7 @@ pub fn chips<S: ComposerHost>(s: &S, p: &Pal) -> Option<El> {
         };
         let gone = id.clone();
         let remove = remove_button(p, &f.name, w, move |s: &mut S| s.composer_remove_attachment(&gone));
-        r = r.child(attachment_chip(format!("chip-{id}"), active, dimmed, focus_ring, body, remove));
+        r = r.child(attachment_chip(format!("chip-{id}"), active, dimmed, chip_fade, focus_ring, body, remove));
     }
     for f in paths {
         let gone = f.path.clone();
@@ -374,7 +377,7 @@ pub fn chips<S: ComposerHost>(s: &S, p: &Pal) -> Option<El> {
         let remove = remove_button(p, &f.name, 160.0, move |s: &mut S| s.composer_remove_path_attachment(&gone));
         // Official wraps composer file cards in `<Tooltip value={file.path} placement="top">` (`editor.tsx:848`).
         let body = with_alt_mention::<S>(path_card(p, f).help(f.path.clone()).help_above(), alt_held, &att_key);
-        r = r.child(attachment_chip(format!("path-{}", f.path), active, dimmed, focus_ring, body, remove));
+        r = r.child(attachment_chip(format!("path-{}", f.path), active, dimmed, chip_fade, focus_ring, body, remove));
     }
     // An upload's card and its cancel (`editor.tsx:880-899`).
     for (id, name, percent) in uploading {
@@ -469,18 +472,25 @@ fn with_alt_mention<S: super::ComposerHost>(el: El, alt_held: bool, att_key: &st
     })
 }
 
-fn attachment_chip(key: String, active: bool, dimmed: bool, focus_ring: rune::Shadow, body: El, remove: El) -> El {
+fn attachment_chip(
+    key: String,
+    active: bool,
+    dimmed: bool,
+    chip_fade: rune::Spring,
+    focus_ring: rune::Shadow,
+    body: El,
+    remove: El,
+) -> El {
     let mut chip = el()
         .key(key)
         .self_start()
         .radius(6.0)
+        .opacity(if dimmed { 0.55 } else { 1.0 })
+        .opacity_motion(chip_fade)
         .hover_group_focus()
         .hover_motion(crate::style::INSTANT, crate::style::INSTANT);
     if active {
         chip = chip.box_shadow(focus_ring);
-    }
-    if dimmed {
-        chip = chip.opacity(0.55);
     }
     chip.child(body).child(remove)
 }

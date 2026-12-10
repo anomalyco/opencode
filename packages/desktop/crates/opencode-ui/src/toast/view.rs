@@ -101,7 +101,15 @@ pub fn view<S: ToastHost>(s: &S, p: &Pal) -> Option<El> {
             tx.motion_curve(MOVE);
         }
     });
-    Some(if narrow { stack.pin(Some(16.0), None, None, Some(bottom)).raise() } else { stack.pin(None, None, Some(32.0), Some(bottom)).raise() })
+    let rtl = opencode_i18n::direction() == opencode_i18n::Direction::Rtl;
+    let pinned = if narrow {
+        stack.pin(Some(16.0), None, None, Some(bottom))
+    } else if rtl {
+        stack.pin(Some(32.0), None, None, Some(bottom))
+    } else {
+        stack.pin(None, None, Some(32.0), Some(bottom))
+    };
+    Some(pinned.unmirrored().raise())
 }
 
 fn rect_identity(r: [f32; 4]) -> [f32; 4] {
@@ -307,8 +315,11 @@ fn extra_button<S: ToastHost>(p: &Pal, id: u64, i: usize, button: &ToastButton<S
         .focus_inset(p)
         .hover_motion(INSTANT, INSTANT)
         .on_press(move |s: &mut S, tx: &mut Tx| {
-            tx.instant();
+            let was = s.toast().stack.stack();
             s.on_custom_action(id, action.clone(), tx);
+            if s.toast().stack.stack() != was {
+                tx.motion_curve(MOVE);
+            }
         })
         .child(text(label).font(TITLE).color(p.text))
 }

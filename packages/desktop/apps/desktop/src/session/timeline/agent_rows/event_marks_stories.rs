@@ -27,6 +27,7 @@ pub const VARIANTS: &[(&str, usize)] = &[
     ("Running stack", 6),
     ("Lifecycle & rhythm", 7),
     ("Script expand", 8),
+    ("Script completes", 9),
 ];
 pub const KEYS: &[Trigger] = &[
     replay(open),
@@ -462,22 +463,65 @@ fn script_expand(s: &mut App, parent: &str) -> (Vec<Part>, Vec<NoticeKind>) {
     (parts, notices)
 }
 
-fn open(s: &mut App, _tx: &mut Play<App>) {
+fn script_completes() -> (Vec<Part>, Vec<NoticeKind>) {
+    let placeholder = "Script cm_complete_01 is still running; its result will arrive in this session.";
+    let parts = vec![
+        tool(
+            50,
+            "execute",
+            ToolStatus::Completed,
+            json!({ "description": "Verify workspace bundle sizes and tree-shake report", "background": true }),
+            json!({ "jobID": "cm_complete_01", "output": placeholder }),
+        ),
+    ];
+    let notices = vec![job("cm_complete_01", Outcome::Completed)];
+    (parts, notices)
+}
+
+fn open(s: &mut App, tx: &mut Play<App>) {
     setup_open(s);
+    if *s.fixture_run.variant == 9 {
+        tx.after(1.2, |s, tx| {
+            tx.animated();
+            let parent = sid(s);
+            if let Some(t) = s.transcripts.get_mut(&parent) {
+                for m in &mut t.messages {
+                    if let Message::Notice(Notice { id, kind }) = m
+                        && id == "msg_story_mark_notice_00"
+                    {
+                        *kind = job_with(
+                            "cm_complete_01",
+                            Outcome::Completed,
+                            "{\"bundleKb\":412,\"treeShaken\":true,\"warnings\":0}",
+                        );
+                    }
+                }
+            }
+        });
+        tx.after(1.75, |s, tx| {
+            session_view::disclosure::set_in_row::<App>(
+                "ev-msg_story_mark_notice_00".into(),
+                false,
+                "ev-msg_story_mark_notice_00".into(),
+                "ev-msg_story_mark_notice_00/trigger".into(),
+                0.0,
+            )(s, tx);
+        });
+    }
 }
 
 fn setup_open(s: &mut App) {
     s.finish_stream();
     let parent = sid(s);
     let variant = *s.fixture_run.variant;
-    let tiled = matches!(variant, 5..=8);
+    let tiled = matches!(variant, 5..=9);
     s.settings.timeline_tiles = tiled.then_some(true);
     s.pending.clear();
     s.running.clear();
     s.kernel.slots.get_mut(&crate::subagents::SHELLS).set_running(Vec::new());
     // The Scripts and tiled variants give each report its own row; the others keep Compact's places.
     let mut detail = session_view::detail::Detail::default();
-    if matches!(variant, 3 | 5 | 6 | 7 | 8) {
+    if matches!(variant, 3 | 5 | 6 | 7 | 8 | 9) {
         detail.set(session_view::detail::Category::Notices, session_view::detail::Activity { placement: session_view::detail::Placement::Separate, expanded: false });
     }
     if tiled {
@@ -511,11 +555,12 @@ fn setup_open(s: &mut App) {
         5 => icon_tiles(s, &parent),
         6 => running_stack(s, &parent),
         8 => script_expand(s, &parent),
+        9 => script_completes(),
         _ => notices(),
     };
     let answer = Assistant { id: "msg_story_marks".into(), completed: Some(*s.now_ms).into(), parts: parts.into(), ..Default::default() };
     let Some(t) = s.transcripts.get_mut(&parent) else { return };
-    if variant == 8 {
+    if matches!(variant, 8 | 9) {
         t.messages = vec![
             Message::User { id: "msg_story_expand_u".into(), text: "Run checks and collect the manifest and diff in the background.".into() },
             Message::Assistant(answer),

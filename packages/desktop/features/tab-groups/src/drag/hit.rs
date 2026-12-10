@@ -155,7 +155,7 @@ fn hit_freeform_tab(tab_key: &str, src_manual: Option<&str>, geometry: &Geometry
     if rows.is_empty() {
         return Hit::empty(None);
     }
-    let outdent = x < geometry.list_left + 12.0;
+    let outdent = geometry.is_outdent(x);
     let src_center = rows
         .iter()
         .find(|r| matches!(r, StripRow::Tab { tab_key: k, .. } if k == tab_key))

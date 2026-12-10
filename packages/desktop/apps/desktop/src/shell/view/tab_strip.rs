@@ -23,8 +23,8 @@ pub(crate) fn active_flight(id: &str, on_shelf: bool) -> String {
 
 /// How an Inbox card enters and leaves the list or the Working shelf (`view::inbox`): it shrinks
 /// out of one and grows into the other, each where it stands, as its row closes and opens.
-pub(crate) fn place_change() -> rune::Transition {
-    rune::Transition::scale(0.9)
+pub(crate) fn place_change(reduced_motion: bool) -> rune::Transition {
+    if reduced_motion { rune::Transition::none() } else { rune::Transition::scale(0.9) }
 }
 
 /// A draft tab's pencil, drawn inline in `DraftTabItem` (not the catalog's `edit`).

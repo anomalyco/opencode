@@ -84,10 +84,23 @@ impl StripRow {
 pub struct Geometry {
     pub list_left: f32,
     pub list_top: f32,
+    pub list_width: f32,
+    pub rtl: bool,
     pub freeform: bool,
     pub next_color: Option<Color>,
     pub blocks: Vec<Block>,
     pub rows: Vec<StripRow>,
+}
+
+impl Geometry {
+    /// True when pointer `x` enters the outer 12 pt inline-start gutter (right edge in RTL).
+    pub(super) fn is_outdent(&self, x: f32) -> bool {
+        if self.rtl && self.list_width > 0.0 {
+            x > self.list_left + self.list_width - 12.0
+        } else {
+            x < self.list_left + 12.0
+        }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -385,7 +398,7 @@ fn start_or_update(
 }
 
 fn combine_locked(armed_key: &str, geometry: &Geometry, x: f32, content_y: f32) -> bool {
-    if !geometry.freeform || x < geometry.list_left + 12.0 {
+    if !geometry.freeform || geometry.is_outdent(x) {
         return false;
     }
     geometry.rows.iter().any(|r| match r {

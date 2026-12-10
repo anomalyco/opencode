@@ -62,7 +62,7 @@ pub(crate) fn inbox(s: &App, p: &Pal, inset: (f32, f32)) -> El {
             move |_: &App, i| keys[i].key(&key_order, &key_drafts, &epoch).into(),
             move |s: &App, i| {
                 let row = el().w_full().pt(space_above(&built, i)).pb(space_below(&built, i)).child(built[i].build(s, &pal, &built_order, &built_drafts, &built_epoch));
-                if matches!(built[i], Line::Card { .. }) { row.transition(super::tab_strip::place_change()) } else { row }
+                if matches!(built[i], Line::Card { .. }) { row.transition(super::tab_strip::place_change(*s.appearance_state.reduced_motion)) } else { row }
             },
         )
         .virtual_rows_version(version)
@@ -398,7 +398,7 @@ fn working(s: &App, p: &Pal, order: &Order, inset: (f32, f32)) -> El {
             .w_full()
             .gap(2.0)
             .growth(rune::GrowthSpec::default())
-            .children(shown.into_iter().filter_map(|at| s.inbox_entry_of(&order.rows[at].server, &order.rows[at].id)).map(|e| card(s, p, &e, true, Group::Working, "").transition(super::tab_strip::place_change())));
+            .children(shown.into_iter().filter_map(|at| s.inbox_entry_of(&order.rows[at].server, &order.rows[at].id)).map(|e| card(s, p, &e, true, Group::Working, "").transition(super::tab_strip::place_change(*s.appearance_state.reduced_motion))));
         shelf = shelf.child(scroller(p, "inbox-working-rows", rows));
     }
     shelf

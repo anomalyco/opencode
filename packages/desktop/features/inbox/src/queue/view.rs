@@ -11,7 +11,7 @@ use opencode_ui::keycap::{self, Size as KeycapSize, Tone as KeycapTone};
 use opencode_ui::keymap::Bind;
 use rune::{El, Icon, Key, KeyEvent, Tx, col, el, icon, row, text};
 use rune_theme_opencode::icons as ic;
-use opencode_ui::odometer::odometer;
+use opencode_ui::odometer::odometer_reduced;
 use opencode_ui::palette::Pal;
 use opencode_ui::style::{UI, UI_MED};
 
@@ -287,12 +287,13 @@ pub fn panel<H: QueueHost + 'static>(host: &H, p: &Pal, session: &str, busy: boo
         .pt(6.0)
         .pb(if n > 4 { TUCK } else { TUCK + 6.0 });
     if n > 3 {
-        tray = tray.child(row().key("queue-count").px(6.0).pt(4.0).pb(1.0).child(odometer(
+        tray = tray.child(row().key("queue-count").px(6.0).pt(4.0).pb(1.0).child(odometer_reduced(
             format!("queue-count-{session}"),
             opencode_i18n::plural!("session.queue.count", n).to_uppercase(),
             n as f64,
             LABEL,
             p.muted,
+            host.reduced_motion(),
         )));
     }
     let list = if n > 4 {

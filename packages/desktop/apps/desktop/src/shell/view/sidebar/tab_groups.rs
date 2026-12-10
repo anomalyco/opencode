@@ -11,10 +11,11 @@ use crate::tabs::groups::{self as tg, Color as Hue, Group, Kind, Mode, RenameEve
 use opencode_i18n::t;
 
 pub(crate) mod look;
+pub(crate) mod preview;
 use look::{color_label, tint};
 
-const CHIP: TextStyle = TextStyle::new(12.0, 500.0).lh(16.0).tracking(-0.04);
-const COUNT: TextStyle = TextStyle::new(11.0, 400.0).lh(16.0);
+pub(super) const CHIP: TextStyle = TextStyle::new(12.0, 500.0).lh(16.0).tracking(-0.04);
+pub(super) const COUNT: TextStyle = TextStyle::new(11.0, 400.0).lh(16.0);
 const MENU_TRIGGER: &str = "tab-groups-menu";
 /// The list's edge feather and scroll padding (`titlebar.css`: `--vertical-tabs-fade-*`, `scroll-padding-block: 16px`).
 const FADE: f32 = 16.0;
@@ -157,6 +158,9 @@ pub(super) fn list(s: &App, p: &Pal) -> El {
                     s.preview_scroll_wheel(tx);
                     false
                 })
+                .on_pointer_move_local(|s: &mut App, p: rune::PointerEvent, tx: &mut Tx| {
+                    s.preview_pointer_moved([p.window_x, p.window_y], tx);
+                })
                 .on_scroll_offset(crate::view::tab_preview::watch_scroll(s, crate::view::tab_preview::ScrollSurface::TabGroups));
             session_view::scroller::scroller("tab-groups-scroll").build::<App>(p, viewport, sections)
         }
@@ -216,6 +220,14 @@ fn section(s: &App, p: &Pal, g: &Group, first: bool, nav_order: &[String], show_
     }
     let drag_st = &tg::state(s).drag;
     if let Some(dy) = drag_st.dragging_group(&key) {
+        if preview::has_overlay_box(s) {
+            return c
+                .opacity(0.0)
+                .opacity_motion(Spring::NONE)
+                .offset(0.0, 0.0)
+                .offset_motion(rune::Anim::INSTANT)
+                .motion_intent(rune::MotionIntent::CUT);
+        }
         return c.raise().opacity(0.9).offset(0.0, dy).offset_motion(rune::Anim::INSTANT);
     }
     let shift = drag_st.group_shift(&key);
@@ -457,6 +469,9 @@ fn tab_row(s: &App, p: &Pal, g: &Group, t: &crate::tabs::Tab, tab_index: usize, 
             tx.instant();
             s.begin_rename(&dbl_target);
         })
+        .on_pointer_move_local(|s: &mut App, p: rune::PointerEvent, tx: &mut Tx| {
+            s.preview_pointer_moved([p.window_x, p.window_y], tx);
+        })
         .on_hover_change(move |s: &mut App, inside, tx: &mut Tx| {
             s.hover_prefetch(&hover_uid, inside, tx);
             s.preview_hover_at(&hover_uid, &hover_anchor, inside, tx);
@@ -473,12 +488,22 @@ fn tab_row(s: &App, p: &Pal, g: &Group, t: &crate::tabs::Tab, tab_index: usize, 
         slot = slot.fill(c.bg).box_shadow(Pal::ring_in(c.rail));
     }
     if let Some((dy, lane)) = dragging {
-        let dx = match lane {
-            Some(drag::LaneShift::In) => 16.0,
-            Some(drag::LaneShift::Out) => -16.0,
-            None => 0.0,
-        };
-        slot = slot.raise().opacity(0.92).offset(dx, dy).offset_motion(rune::Anim::INSTANT);
+        if preview::has_overlay_box(s) {
+            slot = slot
+                .opacity(0.0)
+                .opacity_motion(Spring::NONE)
+                .offset(0.0, 0.0)
+                .offset_motion(rune::Anim::INSTANT)
+                .motion_intent(rune::MotionIntent::CUT);
+        } else {
+            let rtl = opencode_i18n::direction() == opencode_i18n::Direction::Rtl;
+            let dx = match lane {
+                Some(drag::LaneShift::In) => if rtl { -16.0 } else { 16.0 },
+                Some(drag::LaneShift::Out) => if rtl { 16.0 } else { -16.0 },
+                None => 0.0,
+            };
+            slot = slot.raise().opacity(0.92).offset(dx, dy).offset_motion(rune::Anim::INSTANT);
+        }
     } else {
         let shift = drag_st.tab_shift(&tkey);
         if shift != 0.0 {
@@ -681,6 +706,8 @@ fn measure_geometry(s: &App) -> Option<drag::Geometry> {
     Some(drag::Geometry {
         list_left: list_rect[0],
         list_top: top,
+        list_width: list_rect[2],
+        rtl: opencode_i18n::direction() == opencode_i18n::Direction::Rtl,
         freeform: tg::effective_mode(s) == Mode::None,
         next_color: Some(next_color),
         blocks,

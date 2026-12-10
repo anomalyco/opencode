@@ -90,6 +90,10 @@ impl Feature<App> for TabGroupsFeature {
         builder.register_slot(&LAYOUT);
         builder.register_slot(&HISTORY);
         builder.schedule(crate::tick::stage::REACT_SHELL, "tab-groups.poll", |s, now, tx| poll(s, now, tx));
+        builder.register_overlay(opencode_kernel::OverlayRegistration::<App>::new("sidebar.tab_groups").with_render(
+            crate::overlays::layer::SURFACE_POPOVER,
+            crate::view::sidebar::tab_groups::preview::overlay,
+        ));
     }
 }
 
@@ -340,16 +344,11 @@ pub fn remember_auto(s: &mut App) -> bool {
     }
     let stamp = auto_stamp(s);
     let active = crate::servers::runtime::active(s);
-    if s.kernel
-        .slots
-        .untracked(&LAYOUT)
-        .seen_auto
-        .borrow()
-        .as_ref()
-        .is_some_and(|(seen, seen_active)| *seen == stamp && seen_active == active)
-    {
+    let seen = s.kernel.slots.untracked(&LAYOUT).seen_auto.borrow();
+    if seen.as_ref().is_some_and(|(st, act)| *st == stamp && act == active) {
         return false;
     }
+    drop(seen);
     if !has_unremembered_auto_group(s) {
         store_auto_stamp(s, stamp);
         return false;
@@ -396,12 +395,45 @@ fn canonicalize_now(s: &mut App) {
     }
 }
 
-fn poll(s: &mut App, now: f64, tx: &mut Tx) -> bool {
-    // When experimental tab groups is disabled, never reorder tabs, prune saved state, or dirty frames.
-    if !s.settings.tab_groups() {
-        return false;
+fn prune_rects(s: &App, keys: &[String]) {
+    let mut rects = s.kernel.slots.untracked(&LAYOUT).rects.borrow_mut();
+    if !on(s) {
+        if !rects.is_empty() { rects.clear(); rects.shrink_to_fit(); }
+        return;
     }
+    let gs = groups(s, &metas(s));
+    rects.retain(|k, _| {
+        k == "list"
+            || k.strip_prefix("tab:").is_some_and(|tk| keys.iter().any(|x| x == tk))
+            || k.strip_prefix("section:").or_else(|| k.strip_prefix("header:"))
+                .is_some_and(|gk| gs.as_ref().is_some_and(|list| list.iter().any(|g| g.key == gk)))
+    });
+    let len = rects.len();
+    if rects.capacity() > (len * 4).max(32) { rects.shrink_to((len * 2).max(16)); }
+}
+
+fn poll(s: &mut App, now: f64, tx: &mut Tx) -> bool {
     let mut changed = false;
+    if !on(s) {
+        prune_rects(s, &[]);
+        cancel_tab_tear(s);
+        let (has_drag, has_rename) = {
+            let u = s.kernel.slots.untracked(&TAB_GROUPS);
+            (!matches!(u.drag, drag::State::Idle), !matches!(u.rename, Rename::Idle))
+        };
+        if has_drag {
+            state_mut(s).drag = drag::State::Idle;
+            changed = true;
+        }
+        if has_rename {
+            rename_step(s, RenameEvent::Done, tx);
+            changed = true;
+        }
+        // When disabled, never reorder tabs, prune saved state, or dirty steady-state frames.
+        if !s.settings.tab_groups() {
+            return changed;
+        }
+    }
 
     // 220 ms combine-tabs dwell timer.
     if let Some(due) = s.kernel.slots.untracked(&TAB_GROUPS).drag.dwell_due() {
@@ -436,6 +468,7 @@ fn poll(s: &mut App, now: f64, tx: &mut Tx) -> bool {
                 canonicalize_now(s);
             }
         }
+        prune_rects(s, &keys);
         let after_tabs_ver = rune::Tracked::version(&s.tabs);
         s.kernel.slots.untracked(&LAYOUT).seen_tabs_ver.set(Some(after_tabs_ver));
     }
@@ -450,12 +483,7 @@ fn poll(s: &mut App, now: f64, tx: &mut Tx) -> bool {
         changed = true;
     }
 
-    let cur_ver = (
-        rune::Tracked::version(&s.route),
-        rune::Tracked::version(&s.tabs),
-        rune::Tracked::version(&s.sessions),
-        s.checkout.version(),
-    );
+    let cur_ver = (rune::Tracked::version(&s.route), rune::Tracked::version(&s.tabs), rune::Tracked::version(&s.sessions), s.checkout.version());
     if s.kernel.slots.untracked(&LAYOUT).seen_current_ver.get() != Some(cur_ver) {
         let current = s.current_tab();
         if s.kernel.slots.untracked(&TAB_GROUPS).seen_current != current {
@@ -666,17 +694,8 @@ pub fn handle_tab_tear(s: &mut App, uid: &str, tab_index: usize, d: &rune::Drag,
             if !now_tearing && was_tearing {
                 s.kernel.slots.untracked(&LAYOUT).tearing.set(false);
             }
-            s.tear_move(
-                TabTearMove {
-                    id: uid.to_owned(),
-                    index: tab_index,
-                    torn: now_tearing,
-                    grab: [16.0, 14.0],
-                    window_point: d.window_point(),
-                    screen_point: d.screen_point(),
-                },
-                tx,
-            );
+            let mv = TabTearMove { id: uid.to_owned(), index: tab_index, torn: now_tearing, grab: [16.0, 14.0], window_point: d.window_point(), screen_point: d.screen_point() };
+            s.tear_move(mv, tx);
             true
         }
         rune::Phase::Up if was_tearing => {
@@ -684,16 +703,8 @@ pub fn handle_tab_tear(s: &mut App, uid: &str, tab_index: usize, d: &rune::Drag,
             if d.cancelled() {
                 s.tear_back();
             } else {
-                s.tear_release(
-                    TabTearOut {
-                        id: uid.to_owned(),
-                        index: tab_index,
-                        offset: [d.dx, d.dy],
-                        window_point: Some(d.window_point()),
-                        screen_point: d.screen_point(),
-                    },
-                    tx,
-                );
+                let out = TabTearOut { id: uid.to_owned(), index: tab_index, offset: [d.dx, d.dy], window_point: Some(d.window_point()), screen_point: d.screen_point() };
+                s.tear_release(out, tx);
             }
             true
         }
@@ -759,11 +770,7 @@ pub fn tab_menu(s: &App, uid: &str) -> Vec<crate::session_menu::Line> {
     if assigned.is_some() {
         menu = menu.separator().item(Item::new("tab-group:out", opencode_i18n::t!("tabs.groups.removeFromGroup")));
     }
-    vec![Line::Sub {
-        id: "tab-group:add".into(),
-        title: opencode_i18n::t!("tabs.groups.addToGroup").into(),
-        menu,
-    }]
+    vec![Line::Sub { id: "tab-group:add".into(), title: opencode_i18n::t!("tabs.groups.addToGroup").into(), menu }]
 }
 
 pub fn run_tab_menu(s: &mut App, uid: &str, id: &str) -> bool {

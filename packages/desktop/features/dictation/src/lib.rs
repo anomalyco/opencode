@@ -30,7 +30,7 @@ mod watch;
 
 use std::cell::{Cell, OnceCell};
 use std::path::PathBuf;
-use std::sync::{Arc, Mutex, mpsc};
+use std::sync::{Arc, Mutex, OnceLock, mpsc};
 
 pub use hex_client::{Fix, Heard, Presence, Problem};
 use hex_client::Cmd;
@@ -115,6 +115,8 @@ pub struct Dictation {
     pub(crate) phase: Phase,
     /// What Hex's threads heard, tagged with their recording.
     heard: Arc<Mutex<Vec<(Attempt, Heard)>>>,
+    /// Shared window waker slot so a pre-frame-0 recording adopts the waker once ready.
+    waker: Arc<OnceLock<Waker>>,
     pub(crate) seq: Seq,
     /// Seconds the fake takes to start.
     pub(crate) prepare: f64,
@@ -131,6 +133,7 @@ impl Default for Dictation {
             watching: Cell::new(false),
             phase: Phase::Idle,
             heard: Arc::default(),
+            waker: Arc::default(),
             seq: Seq::default(),
             prepare: 0.0,
             stall,
@@ -148,6 +151,7 @@ impl Dictation {
             watching: Cell::new(false),
             phase: Phase::Idle,
             heard: Arc::default(),
+            waker: Arc::default(),
             seq: Seq::default(),
             prepare: 0.0,
             stall,
@@ -292,16 +296,25 @@ fn run(host: &mut dyn DictationHost, event: Event, tx: Option<&mut Tx>) -> (bool
     let (took, effect) = step(host.dictation_mut(), event);
     match effect {
         Some(Effect::Start(attempt)) => {
-            let wake = host.dictation_waker();
+            if host.dictation().waker.get().is_none()
+                && let Some(wake) = host.dictation_waker()
+            {
+                let _ = host.dictation().waker.set(wake);
+            }
             let d = host.dictation_mut();
             if let Some(Backend::Hex { file, support }) = d.backend.get() {
                 let (cmd, rx) = mpsc::channel();
-                let (file, support, heard) = (file.clone(), support.clone(), d.heard.clone());
-                let wakes = wake.is_some();
+                let (file, support, heard, waker) = (
+                    file.clone(),
+                    support.clone(),
+                    d.heard.clone(),
+                    d.waker.clone(),
+                );
+                let wakes = waker.get().is_some();
                 std::thread::spawn(move || {
                     hex_client::dictate(&file, &support, SOURCE, &rx, &mut |h| {
                         heard.lock().unwrap_or_else(|e| e.into_inner()).push((attempt, h));
-                        if let Some(wake) = &wake {
+                        if let Some(wake) = waker.get() {
                             wake();
                         }
                     });
@@ -436,6 +449,16 @@ pub fn poll(host: &mut dyn DictationHost, now: f64, tx: &mut Tx) -> bool {
     if host.dictation().rec().is_none() {
         return presence_changed;
     }
+    if host.dictation().rec().is_some_and(Rec::needs_waker) {
+        if host.dictation().waker.get().is_none()
+            && let Some(wake) = host.dictation_waker()
+        {
+            let _ = host.dictation().waker.set(wake);
+        }
+        if host.dictation().waker.get().is_some() {
+            step(host.dictation_mut(), Event::WakerReady);
+        }
+    }
     let (attempt, since, fake, starting, prepare, wakes, words_due, gives_up, mut heard) = {
         let d = host.dictation();
         let Some(rec) = d.rec() else { return presence_changed };
@@ -496,8 +519,8 @@ pub fn poll(host: &mut dyn DictationHost, now: f64, tx: &mut Tx) -> bool {
         submitted |= did_submit;
     }
     for h in heard {
-        let (_, did_submit) = run(host, Event::Heard { attempt, heard: h, now }, Some(tx));
-        phase_changed = true;
+        let (took, did_submit) = run(host, Event::Heard { attempt, heard: h, now }, Some(tx));
+        phase_changed |= took;
         submitted |= did_submit;
     }
     if let Phase::Failed { until: Some(t), .. } = host.dictation().phase {

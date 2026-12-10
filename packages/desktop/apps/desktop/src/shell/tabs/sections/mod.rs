@@ -260,8 +260,26 @@ fn save(s: &App) {
     }
 }
 
+fn prune_live_rects(s: &App) {
+    let mut rects = s.kernel.slots.untracked(&LIVE).rects.borrow_mut();
+    if rects.is_empty() {
+        return;
+    }
+    let sections = &s.kernel.slots.untracked(&SECTIONS).doc.sections;
+    rects.retain(|k, _| {
+        k == "content"
+            || k.strip_prefix("row:").is_some_and(|u| s.tabs.iter().any(|t| t.uid() == u))
+            || k.strip_prefix("head:").is_some_and(|id| sections.iter().any(|sec| sec.id == id))
+    });
+    let len = rects.len();
+    if rects.capacity() > (len * 4).max(32) {
+        rects.shrink_to((len * 2).max(16));
+    }
+}
+
 pub(crate) fn update(s: &mut App, f: impl FnOnce(&mut Doc)) {
     f(&mut state_mut(s).doc);
+    prune_live_rects(s);
     save(s);
 }
 
@@ -291,6 +309,13 @@ fn poll(s: &mut App, now: f64, tx: &mut Tx) -> bool {
     let active = on(s);
     let mut changed = false;
     if !active {
+        {
+            let mut rects = s.kernel.slots.untracked(&LIVE).rects.borrow_mut();
+            if !rects.is_empty() {
+                rects.clear();
+                rects.shrink_to_fit();
+            }
+        }
         let (has_sel, has_naming, has_drag) = {
             let u = s.kernel.slots.untracked(&SECTIONS);
             (!u.selection.is_empty(), u.naming.editing().is_some(), !u.drag.is_idle())
@@ -337,6 +362,7 @@ fn poll(s: &mut App, now: f64, tx: &mut Tx) -> bool {
             st.seen = uids;
             changed = true;
         }
+        prune_live_rects(s);
         s.kernel.slots.untracked(&SECTIONS).seen_tabs_ver.set(Some(tabs_ver));
     }
     if active && let Some(focused) = s.kernel.slots.untracked(&SECTIONS).naming.focused() {

@@ -35,7 +35,10 @@ pub(super) const GLIDE: Spring = Spring::new(0.26, 0.0);
 
 /// A fold opening or shutting: pops out of layout immediately on collapse so sibling blocks glide
 /// on `GLIDE` without a held phantom box.
-pub(super) fn fold() -> rune::Transition {
+pub(super) fn fold(reduced_motion: bool) -> rune::Transition {
+    if reduced_motion {
+        return rune::Transition::none();
+    }
     let mut t = rune::Transition::reveal(rune::Edge::Top).springs(rune::SpringPair::new(GLIDE, Spring::new(0.22, 0.0)));
     let wipe = Some(rune::Reveal { edge: rune::Edge::Top, feather: 10.0 });
     (t.insertion.reveal, t.removal.reveal) = (wipe, wipe);
@@ -137,7 +140,7 @@ pub(super) fn list(s: &App, p: &Pal, lead: Option<El>) -> El {
                         .w_full()
                         .children(rows)
                         .motion(GLIDE)
-                        .transition(if created { rune::Transition::none() } else { fold() });
+                        .transition(if created { rune::Transition::none() } else { fold(*s.appearance_state.reduced_motion) });
                     if !use_pill_head {
                         group = group.pt(REACH);
                     }
@@ -248,6 +251,9 @@ pub(super) fn list(s: &App, p: &Pal, lead: Option<El>) -> El {
         .on_wheel(|s: &mut App, _, tx: &mut Tx| {
             s.preview_scroll_wheel(tx);
             false
+        })
+        .on_pointer_move_local(|s: &mut App, p: rune::PointerEvent, tx: &mut Tx| {
+            s.preview_pointer_moved([p.window_x, p.window_y], tx);
         })
         .on_scroll_offset(move |at| scroll_pos.set(at))
         .chain_scroll_offset(crate::view::tab_preview::watch_scroll(s, crate::view::tab_preview::ScrollSurface::Sections));

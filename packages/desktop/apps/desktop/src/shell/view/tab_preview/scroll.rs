@@ -29,7 +29,6 @@ pub(super) enum ScrollHold {
         deadline: f64,
         latch: WheelLatch,
     },
-    LatchedStill,
 }
 
 pub(super) enum ScrollHoldEvent {
@@ -54,7 +53,6 @@ pub(super) fn step_scroll_hold(state: &mut ScrollHold, event: ScrollHoldEvent) -
             let (deadline, latch) = match *state {
                 ScrollHold::Open => (next, WheelLatch::Free),
                 ScrollHold::Until { deadline, latch } => (deadline.max(next), latch),
-                ScrollHold::LatchedStill => (next, WheelLatch::StillPointer),
             };
             *state = ScrollHold::Until { deadline, latch };
             ScrollHoldEffect::DeferUntil(deadline)
@@ -63,7 +61,7 @@ pub(super) fn step_scroll_hold(state: &mut ScrollHold, event: ScrollHoldEvent) -
             let next = now + SCROLL_SETTLE_SECS;
             let deadline = match *state {
                 ScrollHold::Until { deadline, .. } => deadline.max(next),
-                ScrollHold::Open | ScrollHold::LatchedStill => next,
+                ScrollHold::Open => next,
             };
             *state = ScrollHold::Until {
                 deadline,
@@ -79,9 +77,7 @@ pub(super) fn step_scroll_hold(state: &mut ScrollHold, event: ScrollHoldEvent) -
                         latch: WheelLatch::Free,
                     };
                 }
-                ScrollHold::LatchedStill | ScrollHold::Open => {
-                    *state = ScrollHold::Open;
-                }
+                ScrollHold::Open => {}
             }
             ScrollHoldEffect::None
         }
@@ -99,29 +95,14 @@ pub(super) fn step_scroll_hold(state: &mut ScrollHold, event: ScrollHoldEvent) -
                 ScrollHold::Until {
                     latch: WheelLatch::StillPointer,
                     ..
-                }
-                | ScrollHold::LatchedStill
-                    if inside =>
-                {
+                } if inside => {
                     *state = ScrollHold::Until {
                         deadline: next,
                         latch: WheelLatch::StillPointer,
                     };
                     ScrollHoldEffect::DeferUntil(next)
                 }
-                ScrollHold::Until {
-                    latch: WheelLatch::StillPointer,
-                    ..
-                }
-                | ScrollHold::LatchedStill => {
-                    *state = ScrollHold::LatchedStill;
-                    ScrollHoldEffect::None
-                }
-                ScrollHold::Until {
-                    latch: WheelLatch::Free,
-                    ..
-                }
-                | ScrollHold::Open => {
+                ScrollHold::Until { .. } | ScrollHold::Open => {
                     *state = ScrollHold::Open;
                     ScrollHoldEffect::None
                 }
@@ -131,14 +112,11 @@ pub(super) fn step_scroll_hold(state: &mut ScrollHold, event: ScrollHoldEvent) -
             ScrollHold::Until { deadline, .. } if now + 1e-6 < deadline => {
                 ScrollHoldEffect::DeferUntil(deadline)
             }
-            ScrollHold::Until { latch, .. } => {
-                *state = match latch {
-                    WheelLatch::Free => ScrollHold::Open,
-                    WheelLatch::StillPointer => ScrollHold::LatchedStill,
-                };
+            ScrollHold::Until { .. } => {
+                *state = ScrollHold::Open;
                 ScrollHoldEffect::Expired
             }
-            ScrollHold::Open | ScrollHold::LatchedStill => ScrollHoldEffect::None,
+            ScrollHold::Open => ScrollHoldEffect::None,
         },
         ScrollHoldEvent::Clear => {
             let had_deadline = matches!(*state, ScrollHold::Until { .. });

@@ -36,6 +36,7 @@ const VARIANTS: &[(&str, usize)] = &[
     ("Fold above prompt", 3),
     ("Fold above live subagents", 4),
     ("Stuck header above prompt", 5),
+    ("Disclosure reverse", 6),
 ];
 
 const SHORT_REASONING_TEXT: &str = "\
@@ -350,6 +351,48 @@ fn setup_stuck_above_prompt(s: &mut App, id: &str) {
     }
 }
 
+const REVERSE_GROUP_KEY: &str = "c-msg_zzthink_rev-0";
+
+fn setup_disclosure_reverse(s: &mut App, id: &str) {
+    s.running.remove(CHILD_ID);
+    s.timeline_fx.expanded.clear();
+    if let Some(t) = s.transcripts.get_mut(id) {
+        t.messages.clear();
+        t.messages.push(Message::User {
+            id: USER_ID.into(),
+            text: "Audit every disclosure spring reversal across a tall tool group and trailing thought.".into(),
+        });
+        let mut parts: Vec<Part> = (0..18)
+            .map(|i| {
+                let id_str = format!("call_rev_{i:02}");
+                Part::tool(
+                    id_str,
+                    "read",
+                    ToolStatus::Completed,
+                    vec![],
+                    opencode_kit::model::ToolPayload::new(
+                        "read",
+                        json!({ "path": format!("crates/session-view/src/part_{i:02}.rs") }),
+                        serde_json::Value::Null,
+                    ),
+                )
+            })
+            .collect();
+        parts.push(Part::Reasoning {
+            text: REASONING_TEXT.into(),
+            started: 1_000,
+            completed: None.into(),
+        });
+        t.messages.push(Message::Assistant(Assistant {
+            id: "msg_zzthink_rev".into(),
+            completed: None.into(),
+            parts: parts.into(),
+            ..Default::default()
+        }));
+    }
+    s.running.insert(id.to_owned());
+}
+
 fn setup(s: &mut App) {
     s.finish_stream();
     let id = sid(s);
@@ -368,6 +411,10 @@ fn setup(s: &mut App) {
         }
         5 => {
             setup_stuck_above_prompt(s, &id);
+            return;
+        }
+        6 => {
+            setup_disclosure_reverse(s, &id);
             return;
         }
         _ => {}
@@ -403,6 +450,7 @@ fn toggle(s: &mut App, tx: &mut Tx) {
     match *s.fixture_run.variant {
         2 => crate::disclosure::toggle_group_rows(SILENT_GROUP_KEY.into(), 120.0, 2)(s, tx),
         3 => crate::disclosure::toggle_group_rows(GROUP_ROW_KEY.into(), 64.0, 2)(s, tx),
+        6 => crate::disclosure::toggle_group_rows(REVERSE_GROUP_KEY.into(), 504.0, 18)(s, tx),
         5 => crate::disclosure::set_in_row::<App>(
             PROMPT_THOUGHT_KEY.into(),
             default_open,
@@ -483,6 +531,27 @@ fn open(s: &mut App, tx: &mut Play<App>) {
                 tx.scroll_to_y(scroll_id.clone(), 220.0);
             });
             tx.after(0.45, |s, tx| toggle(s, tx));
+        }
+        6 => {
+            let toggle_group = |s: &mut App, tx: &mut Tx| {
+                crate::disclosure::toggle_group_rows(REVERSE_GROUP_KEY.into(), 504.0, 18)(s, tx);
+            };
+            let toggle_thought = |s: &mut App, tx: &mut Tx| {
+                let default_open = s.timeline_detail().expanded(session_view::detail::Category::Thinking);
+                crate::disclosure::set_in_row::<App>(
+                    "r-msg_zzthink_rev-0".into(),
+                    default_open,
+                    ROW_KEY.into(),
+                    HOLD_KEY.into(),
+                    420.0,
+                )(s, tx);
+            };
+            tx.after(0.35, move |s, tx| toggle_group(s, tx));
+            tx.after(0.44, move |s, tx| toggle_group(s, tx));
+            tx.after(0.56, move |s, tx| toggle_group(s, tx));
+            tx.after(1.30, move |s, tx| toggle_thought(s, tx));
+            tx.after(1.39, move |s, tx| toggle_thought(s, tx));
+            tx.after(1.51, move |s, tx| toggle_thought(s, tx));
         }
         _ => {
             tx.after(1.0, |s, tx| toggle(s, tx));

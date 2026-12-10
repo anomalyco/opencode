@@ -62,7 +62,11 @@ impl Rec {
     }
 
     pub(crate) fn wakes(&self) -> bool {
-        matches!(self.backend, RecBackend::Hex { wakes: true, .. })
+        matches!(self.backend, RecBackend::Fake | RecBackend::Hex { wakes: true, .. })
+    }
+
+    pub(crate) fn needs_waker(&self) -> bool {
+        matches!(self.backend, RecBackend::Hex { wakes: false, .. })
     }
 
     pub(crate) fn cmd(&self) -> Option<&Sender<Cmd>> {
@@ -92,6 +96,8 @@ pub(crate) enum Event {
     Escape,
     /// The Hex worker thread for `attempt` started, with its command channel and waker flag.
     ThreadStarted { attempt: Attempt, cmd: Sender<Cmd>, wakes: bool },
+    /// The window waker became available after frame 0 and was adopted for the active Hex thread.
+    WakerReady,
     /// A frame tick at `now`: marks slow starts and times out stalled finishes when no new
     /// events arrived (`heard_empty`).
     Tick { now: f64, heard_empty: bool },
@@ -202,6 +208,20 @@ pub(crate) fn step(d: &mut Dictation, event: Event) -> (bool, Option<Effect>) {
             d.phase = phase;
             (matched, None)
         }
+        (mut phase, Event::WakerReady) => {
+            let adopted = match &mut phase {
+                Phase::Starting { rec, .. } | Phase::Listening { rec, .. } | Phase::Finishing { rec, .. } => match &mut rec.backend {
+                    RecBackend::Hex { wakes, .. } if !*wakes => {
+                        *wakes = true;
+                        true
+                    }
+                    _ => false,
+                },
+                _ => false,
+            };
+            d.phase = phase;
+            (adopted, None)
+        }
         (Phase::Starting { rec, slow: false, hold }, Event::Tick { now, .. }) if now - rec.since >= PREPARING_AFTER => {
             d.phase = Phase::Starting { rec, slow: true, hold };
             (true, None)
@@ -267,7 +287,10 @@ fn hear(d: &mut Dictation, phase: Phase, h: Heard, now: f64) -> (bool, Option<Ef
             let until = problem.fix.is_none().then_some(now + ERROR_TIMEOUT);
             Phase::Failed { problem, until }
         }
-        (phase, _) => phase,
+        (phase, _) => {
+            d.phase = phase;
+            return (false, None);
+        }
     };
     (true, None)
 }

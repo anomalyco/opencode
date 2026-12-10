@@ -89,6 +89,47 @@ fn toast_start(s: &mut App, tx: &mut Play<App>) {
     s.finish_stream();
     crate::status_toast::dismiss(s);
     tx.instant();
+    if *s.fixture_run.variant == 3 {
+        tx.after(0.25, |s, tx| {
+            tx.animated();
+            crate::status_toast::show(
+                s,
+                crate::status_toast::Entry::new("Export saved", Some("Ready to share".into()), true),
+                None,
+            );
+            let buttons = crate::status_toast::plugin_buttons(vec![
+                crate::status_toast::PluginButton {
+                    label: "Apply".into(),
+                    secondary: false,
+                    plugin: "story.plugin".into(),
+                    run: None,
+                    url: None,
+                },
+                crate::status_toast::PluginButton {
+                    label: "Dismiss".into(),
+                    secondary: true,
+                    plugin: "story.plugin".into(),
+                    run: None,
+                    url: None,
+                },
+            ]);
+            crate::status_toast::show(
+                s,
+                crate::status_toast::Entry {
+                    buttons,
+                    ..crate::status_toast::Entry::new(
+                        "Workspace checks finished",
+                        Some("2 actions ready from build-watch.".into()),
+                        true,
+                    )
+                },
+                None,
+            );
+        });
+        tx.after(0.80, |_, tx| tx.focus("toast-action-1", true));
+        tx.after(1.00, |_, tx| tx.press(rune::Key::Enter));
+        return;
+    }
     if *s.fixture_run.variant == 2 {
         tx.after(0.5, |s, tx| {
             tx.animated();
@@ -113,5 +154,10 @@ fn toast_start(s: &mut App, tx: &mut Play<App>) {
 
 rune_register::register!(crate::stories::STORY_LIST: Story = [
     Story::session("Popover/Menus", KEYS).knobs(&[motion::GROUP]).variants(VARIANTS),
-    Story::session("Components/Toast", TOAST_KEYS).variants(&[("Single", 0), ("Expiry stack", 1), ("Long warning", 2)]),
+    Story::session("Components/Toast", TOAST_KEYS).variants(&[
+        ("Single", 0),
+        ("Expiry stack", 1),
+        ("Long warning", 2),
+        ("Plugin buttons", 3),
+    ]),
 ]);

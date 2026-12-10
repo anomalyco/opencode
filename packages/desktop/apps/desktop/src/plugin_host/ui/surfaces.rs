@@ -81,6 +81,7 @@ pub(super) fn render_opt_lazy(
         impl Drop for Restore { fn drop(&mut self) { FAILED.set(self.0); RENDER_DEPTH.set(self.1); } }
         let restore = Restore(FAILED.replace(false), RENDER_DEPTH.replace(RENDER_DEPTH.get() + 1));
         script.set_reduced_motion(reduced_motion);
+        opencode_ui::odometer::set_reduced_motion(reduced_motion);
         let props = build_props();
         let before = script.metrics().renders;
         let props_for_bench = crate::flag("--plugin-bench").then(|| props.clone());

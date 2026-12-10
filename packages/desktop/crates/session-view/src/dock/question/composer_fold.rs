@@ -278,7 +278,7 @@ fn open_fold_button<S: DockHost>(p: &Pal, live: bool, shown: bool) -> El {
         .center()
         .opacity(if shown { 1.0 } else { 0.0 })
         .opacity_motion(tint_ease())
-        .child(icon(&ic::CHEVRON_DOWN, 16.0).color(p.icon_muted));
+        .child(icon(&ic::CHEVRON_DOWN, 16.0).key("chevron").color(p.icon_muted).rotate(0.0).rotate_motion(FOLD));
     if !live {
         return btn.disabled(true).focusable(false);
     }
@@ -300,7 +300,11 @@ fn open_fold_button<S: DockHost>(p: &Pal, live: bool, shown: bool) -> El {
 
 /// Folded restore button beside Dismiss (`session-question-dock-classic.tsx:1019-1035`).
 fn restore_button<S: DockHost>(p: &Pal, live: bool) -> El {
-    let b = header_icon_btn(p, "q-minimize", opencode_i18n::t!("session.question.restore"), icon(&ic::CHEVRON_DOWN, 16.0).color(p.icon_muted).rotate(PI), live).expanded(false);
+    let glyph = icon(&ic::CHEVRON_DOWN, 16.0).key("chevron").color(p.icon_muted).rotate(PI).rotate_motion(FOLD);
+    let b = header_icon_btn(p, "q-minimize", opencode_i18n::t!("session.question.restore"), glyph, live)
+        .expanded(false)
+        .opacity(if live { 1.0 } else { 0.5 })
+        .opacity_motion(tint_ease());
     if !live {
         return b;
     }
@@ -318,15 +322,33 @@ pub(super) fn header<S: DockHost>(s: &S, p: &Pal, f: &Form, tab: usize, details:
     let fold_focused = s.dock().state.for_form(&f.id).is_some_and(|a| a.fold == FoldPhase::Open { fold_key_focused: true });
 
     let mut actions = row().key("q-header-actions").mr(-3.0).gap(8.0).center_y().hit();
-    if minimized {
-        actions = actions.children((total > 1).then(|| progress(s, p, f, tab, live))).child(restore_button::<S>(p, live)).child(dismiss_button::<S>(p, live, false));
-    } else if total > 1 {
-        let mut fold_overlay = row().key("q-fold-overlay").absolute(0.0, 0.0).w_full().h_full().justify_end().center_y().child(open_fold_button::<S>(p, live, fold_focused));
-        if fold_focused {
-            fold_overlay = fold_overlay.raise();
-        }
-        let swap = el().key("q-fold-swap").min_h(24.0).child(fold_overlay).child(progress(s, p, f, tab, live).opacity(if fold_focused { 0.0 } else { 1.0 }));
+    if total > 1 {
+        let dashes = progress(s, p, f, tab, live)
+            .opacity(if !minimized && fold_focused { 0.0 } else { 1.0 })
+            .opacity_motion(tint_ease());
+        // Keep `q-fold-swap/q-fold-overlay/q-minimize/chevron` at the same hierarchical `NodePath`
+        // across expanded and minimized states so `0.0 <-> PI` rotates smoothly on `FOLD`.
+        let swap = if minimized {
+            let fold_overlay = row().key("q-fold-overlay").center_y().child(restore_button::<S>(p, live));
+            row().key("q-fold-swap").gap(8.0).center_y().child(dashes).child(fold_overlay)
+        } else {
+            let mut fold_overlay = row()
+                .key("q-fold-overlay")
+                .pin(None, Some(0.0), Some(0.0), Some(0.0))
+                .center_y()
+                .child(open_fold_button::<S>(p, live, fold_focused));
+            if fold_focused {
+                fold_overlay = fold_overlay.raise();
+            }
+            // Progress sits after the hidden fold button so dashes catch all pointer hovers/clicks;
+            // keyboard focus on `q-minimize` raises the chevron and hides the dashes.
+            row().key("q-fold-swap").min_h(24.0).center_y().child(fold_overlay).child(dashes)
+        };
         actions = actions.child(swap).child(dismiss_button::<S>(p, live, false));
+    } else if minimized {
+        actions = actions
+            .child(restore_button::<S>(p, live))
+            .child(dismiss_button::<S>(p, live, false));
     } else {
         actions = actions.child(open_fold_button::<S>(p, live, tint || fold_focused)).child(dismiss_button::<S>(p, live, true));
     }

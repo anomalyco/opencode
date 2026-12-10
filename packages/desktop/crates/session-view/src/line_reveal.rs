@@ -63,12 +63,12 @@ enum Poll {
 enum DripPhase {
     #[default]
     Streaming,
+    /// Caught up to an incomplete trailing Markdown table row until `\n` arrives or `release_at`.
+    HoldingTable { release_at: f64 },
     /// Superseded mid-turn by later content: commits full length for one frame with `paced` active
     /// so `.reveal(fade)` fades the flushed tail, then retires to [`Self::Done`] on the next wake.
-    /// `at` is the flush frame's timestamp, so a same-tick follow-up poll (`dt == 0.0`) cannot
-    /// retire the drip before `commit()` renders the faded tail.
     SupersededFlush { at: f64 },
-    /// Turn ended with buffered bytes still unreleased; drains linearly over [`DRAIN`].
+    /// Turn ended (or hitched past `STALL_SNAP_SECS`) with buffered bytes; drains over [`DRAIN`].
     Draining { started_at: f64, from: usize },
     /// Fully caught up after the turn ended or a superseded flush retired.
     Done,
@@ -105,8 +105,10 @@ struct Drip {
 
 /// How long a reply's remaining buffer drains once its turn ends: 90 ms, linearly.
 const DRAIN: f64 = 0.09;
-/// Main-thread freeze threshold above which unreleased bytes snap instead of burst-catching up.
+/// Main-thread freeze threshold above which buffered bytes enter [`DripPhase::Draining`].
 const STALL_SNAP_SECS: f64 = 0.25;
+/// Quiet pause after which a held partial Markdown table row releases instead of stranding.
+const TABLE_HOLD_MAX_SECS: f64 = 0.18;
 
 /// Target drip cadence: 120 Hz on ProMotion displays, 60 Hz otherwise.
 fn drip_step(hz: Option<f64>) -> f64 {
@@ -168,26 +170,24 @@ impl Drip {
     fn step(&mut self, ev: DripEvent<'_>) -> DripEffects {
         let DripEvent { text, live, superseded, instant, now, step_dt } = ev;
         let len = text.len();
-        let was_behind = self.cursor < self.last_len as f64
+        let was_behind = (matches!(self.phase, DripPhase::Streaming) && self.cursor < self.last_len as f64)
             || (matches!(self.phase, DripPhase::Draining { .. }) && self.shown < self.last_len);
         let stalled = was_behind && (now - self.last_tick) > STALL_SNAP_SECS;
-        if instant || len < self.last_len || stalled {
+        if instant || len < self.last_len {
             let shown_changed = self.shown != len;
             self.snap_to_end(len, now);
             self.phase = if live { DripPhase::Streaming } else { DripPhase::Done };
             return DripEffects { shown_changed, next_wake: None };
         }
-        if superseded && !instant {
+        if superseded {
             let shown_changed = self.shown < len;
             let hold_flush = matches!(self.phase, DripPhase::SupersededFlush { at } if now <= at);
             self.snap_to_end(len, now);
             if shown_changed {
-                // Commit the flushed tail for one frame, then retire on the next wake.
                 self.phase = DripPhase::SupersededFlush { at: now };
                 return DripEffects { shown_changed, next_wake: Some(step_dt) };
             }
             if hold_flush {
-                // A same-tick follow-up poll before `commit()` rendered: keep the flush alive.
                 return DripEffects { shown_changed, next_wake: Some(step_dt) };
             }
             self.phase = DripPhase::Done;
@@ -203,23 +203,29 @@ impl Drip {
             self.last_arrival = now;
             self.last_len = len;
         }
-        self.phase = match (self.phase, live) {
-            (_, true) => DripPhase::Streaming,
-            (DripPhase::Streaming, false) if self.shown < len => DripPhase::Draining { started_at: now, from: self.shown },
-            (DripPhase::Draining { started_at, from }, false) if self.shown < len => DripPhase::Draining { started_at, from },
-            _ => DripPhase::Done,
+        self.phase = if stalled && self.shown < len {
+            DripPhase::Draining { started_at: now, from: self.shown }
+        } else {
+            match (self.phase, live) {
+                (DripPhase::Draining { started_at, from }, _) if self.shown < len => {
+                    DripPhase::Draining { started_at, from }
+                }
+                (_, true) => DripPhase::Streaming,
+                (DripPhase::Streaming | DripPhase::HoldingTable { .. }, false) if self.shown < len => {
+                    DripPhase::Draining { started_at: now, from: self.shown }
+                }
+                _ => DripPhase::Done,
+            }
         };
-        // A caught-up drip arms zero wakes while idle; pace its next arrival by one display frame
-        // (`step_dt`) rather than the idle pause since `last_tick`.
         let dt = if was_behind { (now - self.last_tick).clamp(0.0, 0.1) } else { step_dt };
         self.last_tick = now;
         let target = match self.phase {
-            DripPhase::Streaming => {
-                if now - self.last_arrival > self.ema_batch_dt * 1.25 && dt > 0.0 {
-                    self.arr_rate = (self.arr_rate * (-dt / 0.45).exp()).max(24.0);
-                }
-                let backlog = (len as f64 - self.cursor).max(0.0);
-                if backlog > 0.0 {
+            DripPhase::Streaming | DripPhase::HoldingTable { .. } => {
+                if self.cursor < len as f64 {
+                    if now - self.last_arrival > self.ema_batch_dt * 1.25 && dt > 0.0 {
+                        self.arr_rate = (self.arr_rate * (-dt / 0.45).exp()).max(24.0);
+                    }
+                    let backlog = len as f64 - self.cursor;
                     let tau = (self.ema_batch_dt * 1.45).clamp(0.075, 0.260);
                     let c_des = self.arr_rate * (self.ema_batch_dt * 0.65).clamp(0.025, 0.140);
                     let v_target = if backlog >= c_des {
@@ -247,19 +253,29 @@ impl Drip {
                 len
             }
         };
-        let snapped = if target >= len && matches!(self.phase, DripPhase::Draining { .. } | DripPhase::Done) {
-            self.phase = DripPhase::Done;
+        let quiet_release = target >= len && now - self.last_arrival >= TABLE_HOLD_MAX_SECS;
+        let draining = matches!(self.phase, DripPhase::Draining { .. });
+        let snapped = if target >= len && (draining || matches!(self.phase, DripPhase::Done)) {
+            self.phase = if live { DripPhase::Streaming } else { DripPhase::Done };
             len
         } else {
-            snap_stream_slice(text, target).max(self.shown.min(len))
+            snap_stream_slice_with(text, target, quiet_release || draining).max(self.shown.min(len))
         };
+        if matches!(self.phase, DripPhase::Streaming)
+            && target >= len
+            && !quiet_release
+            && snapped < snap_stream_slice_with(text, len, true)
+        {
+            self.phase = DripPhase::HoldingTable { release_at: self.last_arrival + TABLE_HOLD_MAX_SECS };
+        }
         let shown_changed = snapped != self.shown;
         self.shown = snapped;
-        if self.shown >= len && !live {
-            self.phase = DripPhase::Done;
+        if self.shown >= len {
+            self.phase = if live { DripPhase::Streaming } else { DripPhase::Done };
         }
         let next_wake = match self.phase {
             DripPhase::Streaming if self.cursor < len as f64 => Some(step_dt),
+            DripPhase::HoldingTable { release_at } => Some((release_at - now).max(0.001)),
             DripPhase::Draining { started_at, .. } if self.shown < len => {
                 Some(step_dt.min((started_at + DRAIN - now).max(0.0)))
             }
@@ -426,10 +442,9 @@ pub fn poll_outcome<S: TimelineHost>(s: &mut S, now: f64, tx: &mut Tx) -> PollOu
         return PollOutcome { retired, tail_stepped: false };
     };
     let sid = sid_owned.as_str();
-    let live = s.is_session_live(sid);
-    let reduced = s.reduced_motion();
     let stopped = s.is_session_stopped(sid);
-    let instant = reduced || (!live && stopped);
+    let live = !stopped && s.is_session_live(sid);
+    let instant = s.reduced_motion() || stopped;
     let version = s.transcript_version(sid);
     let (prior_len, prior, steady_skip) = {
         let hold = s.line_hold();
@@ -678,6 +693,10 @@ pub fn poll_outcome<S: TimelineHost>(s: &mut S, now: f64, tx: &mut Tx) -> PollOu
 /// half-empty. Inline delimiter closing (`**`, `` ` ``, `[label](url`) is handled by
 /// `rune-kit::markdown::stream`.
 fn snap_stream_slice(text: &str, n: usize) -> usize {
+    snap_stream_slice_with(text, n, false)
+}
+
+fn snap_stream_slice_with(text: &str, n: usize, allow_partial_table: bool) -> usize {
     let mut n = n.min(text.len());
     while n > 0 && !text.is_char_boundary(n) {
         n -= 1;
@@ -700,11 +719,12 @@ fn snap_stream_slice(text: &str, n: usize) -> usize {
         }
     }
     // Hold back an incomplete trailing Markdown table row (`| ...` without its closing `\n`)
-    // so columns never snap mid-row before the cells finish.
-    let cur_ls = text[..n].rfind('\n').map_or(0, |i| i + 1);
-    let cur_line = text[cur_ls..n].trim_start();
-    if cur_line.starts_with('|') && (n - cur_ls) < 280 {
-        n = cur_ls.saturating_sub(1);
+    // until either the row completes or `TABLE_HOLD_MAX_SECS` elapses.
+    if !allow_partial_table {
+        let cur_ls = text[..n].rfind('\n').map_or(0, |i| i + 1);
+        if text[cur_ls..n].trim_start().starts_with('|') && (n - cur_ls) < 280 {
+            n = cur_ls.saturating_sub(1);
+        }
     }
     loop {
         let trimmed = text[..n].trim_end_matches([' ', '\t']);
@@ -720,14 +740,13 @@ fn snap_stream_slice(text: &str, n: usize) -> usize {
             n = ls.saturating_sub(1);
             continue;
         }
-        if last.starts_with('|') && last.len() < 280 {
+        if !allow_partial_table && last.starts_with('|') && last.len() < 280 {
             if ls == 0 {
                 return 0;
             }
             let before = trimmed[..ls.saturating_sub(1)].trim_end_matches([' ', '\t']);
             let prev_ls = before.rfind('\n').map_or(0, |i| i + 1);
-            let prev = before[prev_ls..].trim();
-            if !prev.starts_with('|') {
+            if !before[prev_ls..].trim().starts_with('|') {
                 n = ls.saturating_sub(1);
                 continue;
             }

@@ -211,6 +211,13 @@ pub(super) fn disclosure_arrow(p: &Pal, open: bool, h: f32) -> El {
     if open || hover_none() { a } else { a.group_opacity(0.0, 1.0) }
 }
 
+fn disclosure_arrow_slot(p: &Pal, open: bool, expandable: bool, h: f32) -> El {
+    let a = disclosure_arrow(p, open, h)
+        .opacity(if expandable { 1.0 } else { 0.0 })
+        .opacity_motion(opencode_ui::roll::SLIDE);
+    if expandable { a } else { a.inert().a11y_hidden() }
+}
+
 #[allow(clippy::too_many_arguments)]
 fn disclosure_body<S: TimelineHost>(
     s: &S,
@@ -280,8 +287,8 @@ pub(crate) fn tile<S: TimelineHost>(
     let sum = script_summary(s, session, id);
     let expandable = sum.has_code || has_clean_text(notice_body, id) || sum.has_call_result;
     let key = format!("ev-{}", n.id);
-    let open = expandable && s.expanded().contains(&key);
-    let shutting = expandable && crate::disclosure::is_shutting(s, &key);
+    let open = s.expanded().contains(&key);
+    let shutting = crate::disclosure::is_shutting(s, &key);
     let words = sum.first_line.as_ref().map_or_else(|| full_label.clone(), |c| format!("{full_label} {c}"));
     let title_el = if let Some(c) = sum.first_line {
         let code_font = tiles::CODE_LINE;
@@ -296,33 +303,47 @@ pub(crate) fn tile<S: TimelineHost>(
         };
         text(fallback).key("label").font(UI).color(p.muted).truncate_fade().shrink().min_w(0.0)
     };
-    let mut left = row()
+    let left = row()
         .key("left")
         .gap(6.0)
         .center_y()
         .shrink()
         .min_w(0.0)
         .children(pres.inline_verb.map(|v| text(v).key("verb").font(UI).color(p.muted)))
-        .child(title_el);
-    if expandable {
-        left = left.child(disclosure_arrow(p, open, 24.0));
-    }
+        .child(title_el)
+        .child(disclosure_arrow_slot(p, open && expandable, expandable, 24.0));
     let slot_el = tiles::slot(p, opts, TileKind::Script, pres.tile_state);
     let right = tiles::right_meta(p, pres.right_word, None, None);
-    if !expandable {
-        return tiles::row_line("notice-tile", slot_el, left, right).role("status").label(words);
-    }
-    let fold_row = row_key.to_owned();
-    let hold = format!("{row_key}/trigger");
-    let trigger = tiles::hoverable_row_line(p, "trigger", slot_el, left, right)
-        .role("button")
-        .label(words)
-        .expanded(open)
-        .on_press(crate::disclosure::set_in_row::<S>(key.clone(), false, fold_row.clone(), hold.clone(), 0.0));
+    let body_shown = open || shutting;
+    let base_trigger = tiles::hoverable_row_line(p, "trigger", slot_el, left, right);
+    let (trigger, open_args) = if expandable {
+        let fold_row = row_key.to_owned();
+        let hold = format!("{row_key}/trigger");
+        let (press_key, press_row, press_hold, args) = if body_shown {
+            (key.clone(), fold_row.clone(), hold.clone(), Some((key, fold_row, hold)))
+        } else {
+            (key, fold_row, hold, None)
+        };
+        let trigger = base_trigger
+            .role("button")
+            .label(words)
+            .expanded(open)
+            .on_press(crate::disclosure::set_in_row::<S>(press_key, false, press_row, press_hold, 0.0));
+        (trigger, args)
+    } else {
+        let args = body_shown.then(|| (key, row_key.to_owned(), format!("{row_key}/trigger")));
+        let trigger = base_trigger
+            .hover(rune::Color::TRANSPARENT)
+            .disabled(true)
+            .focusable(false)
+            .role("status")
+            .label(words);
+        (trigger, args)
+    };
     let c = col().w_full().min_w(0.0).child(trigger);
-    if !open && !shutting {
+    let Some((key, fold_row, hold)) = open_args else {
         return c;
-    }
+    };
     c.child(disclosure_body(s, p, session, &n.id, id, outcome, notice_body, key, fold_row, hold, shutting))
 }
 
@@ -339,16 +360,17 @@ pub(crate) fn classic<S: TimelineHost>(
     outcome: Outcome,
     notice_body: Option<&str>,
 ) -> El {
-    let (label, m, ink) = match outcome {
-        Outcome::Error => (outcome_label(outcome), Mark::Failed, p.danger),
-        Outcome::Cancelled => (outcome_label(outcome), Mark::Stopped, p.cancelled),
-        Outcome::Completed => (outcome_label(outcome), Mark::Completed, p.v2.text_code_accent),
+    let (m, ink) = match outcome {
+        Outcome::Error => (Mark::Failed, p.danger),
+        Outcome::Cancelled => (Mark::Stopped, p.cancelled),
+        Outcome::Completed => (Mark::Completed, p.v2.text_code_accent),
     };
+    let label = outcome_label(outcome);
     let sum = script_summary(s, session, id);
     let expandable = sum.has_code || has_clean_text(notice_body, id) || sum.has_call_result;
     let key = format!("ev-{}", n.id);
-    let open = expandable && s.expanded().contains(&key);
-    let shutting = expandable && crate::disclosure::is_shutting(s, &key);
+    let open = s.expanded().contains(&key);
+    let shutting = crate::disclosure::is_shutting(s, &key);
     let words = sum.first_line.as_ref().map_or_else(|| label.clone(), |c| format!("{label} {c}"));
     // The label keeps its width; a long command gives way, cut by its fade.
     let mut kids = vec![text(label).key("label").font(UI_MED).color(ink)];
@@ -358,26 +380,12 @@ pub(crate) fn classic<S: TimelineHost>(
         let c = if expandable { c.shrink().min_w(0.0) } else { readable(p, c).shrink().min_w(0.0) };
         kids.push(align_baseline(c, UI_MED, code_font));
     }
-    if !expandable {
-        return row()
-            .key("notice")
-            .w_full()
-            .min_w(0.0)
-            .gap(8.0)
-            .center_y()
-            .min_h(16.0)
-            .transition(Transition::none())
-            .role("status")
-            .label(words.clone())
-            .child(event_row::mark(p, m, &words))
-            .children(kids);
-    }
-    kids.push(disclosure_arrow(p, open, 16.0));
-    let fold_row = row_key.to_owned();
-    let hold = format!("{row_key}/trigger");
+    kids.push(disclosure_arrow_slot(p, open && expandable, expandable, 16.0));
+    let mark_el = event_row::mark(p, m, &words);
+    let body_shown = open || shutting;
     // Symmetric `-4 pt` vertical overhang gives a `24 pt` hover pill while preserving the `16 pt`
     // classic notice layout height measured by `rhythm.rs`.
-    let trigger = event_row::hoverable(
+    let base_trigger = event_row::hoverable(
         p,
         row()
             .key("trigger")
@@ -389,19 +397,38 @@ pub(crate) fn classic<S: TimelineHost>(
             .my(-4.0)
             .py(4.0)
             .transition(Transition::none()),
-    )
-    .role("button")
-    .label(words.clone())
-    .expanded(open)
-    .on_press(crate::disclosure::set_in_row::<S>(key.clone(), false, fold_row.clone(), hold.clone(), 0.0))
-    .child(event_row::mark(p, m, &words))
-    .children(kids);
+    );
+    let (trigger, open_args) = if expandable {
+        let fold_row = row_key.to_owned();
+        let hold = format!("{row_key}/trigger");
+        let (press_key, press_row, press_hold, args) = if body_shown {
+            (key.clone(), fold_row.clone(), hold.clone(), Some((key, fold_row, hold)))
+        } else {
+            (key, fold_row, hold, None)
+        };
+        let trigger = base_trigger
+            .role("button")
+            .label(words)
+            .expanded(open)
+            .on_press(crate::disclosure::set_in_row::<S>(press_key, false, press_row, press_hold, 0.0));
+        (trigger, args)
+    } else {
+        let args = body_shown.then(|| (key, row_key.to_owned(), format!("{row_key}/trigger")));
+        let trigger = base_trigger
+            .hover(rune::Color::TRANSPARENT)
+            .disabled(true)
+            .focusable(false)
+            .role("status")
+            .label(words);
+        (trigger, args)
+    };
+    let trigger = trigger.child(mark_el).children(kids);
     // Bound `trigger` inside a full-width row rather than `self_start()` directly in `col()`:
     // a non-stretched row inside a column sizes to its unwrapped `truncate_fade()` leaf's full
     // min-content width instead of shrinking, overflowing past the timeline column.
     let c = col().w_full().min_w(0.0).child(row().w_full().min_w(0.0).child(trigger));
-    if !open && !shutting {
+    let Some((key, fold_row, hold)) = open_args else {
         return c;
-    }
+    };
     c.child(disclosure_body(s, p, session, &n.id, id, outcome, notice_body, key, fold_row, hold, shutting))
 }

@@ -242,7 +242,7 @@ impl App {
         let p = rune::Tracked::untracked(&self.gestures.tab_preview);
         let mut g = p.scroll.borrow_mut();
         if g.last_pointer
-            .is_some_and(|prev| (prev[0] - at[0]).abs() > 0.5 || (prev[1] - at[1]).abs() > 0.5)
+            .is_none_or(|prev| (prev[0] - at[0]).abs() > 0.5 || (prev[1] - at[1]).abs() > 0.5)
         {
             let _ = step_scroll_hold(&mut g.hold, ScrollHoldEvent::PointerMoved);
         }

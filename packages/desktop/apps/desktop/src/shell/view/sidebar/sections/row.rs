@@ -267,6 +267,9 @@ pub(super) fn tab_row(s: &App, p: &Pal, t: &crate::tabs::Tab, index: usize, nav_
                 tx.instant();
                 s.begin_rename(&target);
             })
+            .on_pointer_move_local(|s: &mut App, p: rune::PointerEvent, tx: &mut Tx| {
+                s.preview_pointer_moved([p.window_x, p.window_y], tx);
+            })
             .on_hover_change(move |s: &mut App, inside, tx: &mut Tx| {
                 s.hover_prefetch(&hover_uid, inside, tx);
                 s.preview_hover_at(&hover_uid, &hover_anchor, inside, tx);

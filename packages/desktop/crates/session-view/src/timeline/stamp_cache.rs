@@ -56,10 +56,11 @@ pub(super) struct TableKnobs {
     fade: TableFade,
     columns: TableColumns,
     user_markdown: bool,
+    reduced_motion: bool,
 }
 
 impl TableKnobs {
-    fn read(k: &rune_knobs::Knobs) -> Self {
+    fn read(k: &rune_knobs::Knobs, reduced_motion: bool) -> Self {
         let look = match k.get(&crate::knobs::TABLE_SURFACE).round() as usize {
             0 => TableLook::Flat,
             2 => TableLook::TonalTray,
@@ -82,7 +83,7 @@ impl TableKnobs {
             _ => TableColumns::Proportional,
         };
         let user_markdown = k.get(&crate::knobs::USER_MARKDOWN) > 0.5;
-        Self { look, width, hug, fade, columns, user_markdown }
+        Self { look, width, hug, fade, columns, user_markdown, reduced_motion }
     }
 
     #[inline]
@@ -95,6 +96,7 @@ impl TableKnobs {
             self.columns,
         );
         opencode_ui::readability::set_user_markdown(self.user_markdown);
+        opencode_ui::odometer::set_reduced_motion(self.reduced_motion);
     }
 }
 
@@ -176,7 +178,7 @@ impl TimelineRowCtx {
         let tile_knobs = if tiles { crate::activity::tiles::knobs_stamp(k) } else { 0 };
         let turn_flags = [script_diffs, flatten_cm, wrap_code, reduced_motion, smooth_timeline, tiles];
         let experiments_ver = crate::experiments::version_key(k);
-        let table_knobs = TableKnobs::read(k);
+        let table_knobs = TableKnobs::read(k, reduced_motion);
         let fold_user = s.fold_user_messages();
         let assistive = s.assistive();
         let springing = crate::disclosure::springing(s);

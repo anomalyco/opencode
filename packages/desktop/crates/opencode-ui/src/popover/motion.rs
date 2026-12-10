@@ -30,6 +30,12 @@ pub const GROUP: Group = Group::new("Popover", "popover", &[OPEN, CLOSE, DURATIO
         Preset { name: "Slide", values: &[("Popover open", 3.0), ("Popover close", 1.0), ("Popover duration", 0.2)] },
     ]);
 
+/// Highlight slide spring (`SLIDE` knob, default `0.10 s` critical).
+pub fn slide(k: &Knobs) -> Spring {
+    let secs = k.get(&SLIDE);
+    if secs <= 0.0 { Spring::NONE } else { Spring::new(secs, 0.0) }
+}
+
 /// Whether a popover plays an entrance.
 pub fn opens(k: &Knobs) -> bool {
     k.get(&OPEN) as usize != 0
