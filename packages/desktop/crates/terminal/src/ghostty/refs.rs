@@ -83,14 +83,12 @@ pub(crate) enum SelectionFormat {
 #[derive(Clone, Copy)]
 pub(crate) enum TerminalFormat {
     VtFull,
-    PlainTrimmed,
 }
 
 impl TerminalFormat {
     fn to_options(self) -> GhosttyFormatterTerminalOptions {
         match self {
             Self::VtFull => GhosttyFormatterTerminalOptions::vt_full(),
-            Self::PlainTrimmed => GhosttyFormatterTerminalOptions::plain_trimmed(),
         }
     }
 }

@@ -100,37 +100,7 @@ fn close_shell_if_open(s: &mut App, tx: &mut Play<App>, m: &str) {
     }
 }
 
-fn add_read(s: &mut App, tx: &mut Play<App>) {
-    let m = ensure_running(s, tx);
-    close_thinking_if_open(s, tx, &m);
-    close_shell_if_open(s, tx, &m);
-    let seq = {
-        let st = s.kernel.slots.get_mut(&LAB);
-        st.tool_seq += 1;
-        st.tool_seq
-    };
-    let tool = json!({ "assistantMessageID": m, "id": format!("call_sa_{seq}"), "name": "read", "input": { "filePath": format!("src/file_{seq}.rs") }, "output": "ok", "title": format!("file_{seq}.rs") });
-    emit(s, tx, "session.tool.input.started", tool.clone());
-    emit(s, tx, "session.tool.called", tool.clone());
-    emit(s, tx, "session.tool.success", tool);
-}
-
-fn add_search(s: &mut App, tx: &mut Play<App>) {
-    let m = ensure_running(s, tx);
-    close_thinking_if_open(s, tx, &m);
-    close_shell_if_open(s, tx, &m);
-    let seq = {
-        let st = s.kernel.slots.get_mut(&LAB);
-        st.tool_seq += 1;
-        st.tool_seq
-    };
-    let tool = json!({ "assistantMessageID": m, "id": format!("call_sa_{seq}"), "name": "grep", "input": { "pattern": format!("sym_{seq}") }, "output": "3 matches", "title": format!("sym_{seq}") });
-    emit(s, tx, "session.tool.input.started", tool.clone());
-    emit(s, tx, "session.tool.called", tool.clone());
-    emit(s, tx, "session.tool.success", tool);
-}
-
-fn add_command(s: &mut App, tx: &mut Play<App>) {
+fn emit_tool_step(s: &mut App, tx: &mut Play<App>, finish: bool, build: impl FnOnce(&str, &str, usize) -> Value) {
     let m = ensure_running(s, tx);
     close_thinking_if_open(s, tx, &m);
     close_shell_if_open(s, tx, &m);
@@ -140,25 +110,41 @@ fn add_command(s: &mut App, tx: &mut Play<App>) {
         st.tool_seq
     };
     let cid = format!("call_sa_{seq}");
-    s.kernel.slots.get_mut(&LAB).shell_open = Some(cid.clone());
-    let tool = json!({ "assistantMessageID": m, "id": cid, "name": "bash", "input": { "command": format!("cargo test --case {seq}") }, "title": "cargo test" });
+    if !finish {
+        s.kernel.slots.get_mut(&LAB).shell_open = Some(cid.clone());
+    }
+    let tool = build(&m, &cid, seq);
     emit(s, tx, "session.tool.input.started", tool.clone());
-    emit(s, tx, "session.tool.called", tool);
+    if finish {
+        emit(s, tx, "session.tool.called", tool.clone());
+        emit(s, tx, "session.tool.success", tool);
+    } else {
+        emit(s, tx, "session.tool.called", tool);
+    }
+}
+
+fn add_read(s: &mut App, tx: &mut Play<App>) {
+    emit_tool_step(s, tx, true, |m, cid, seq| {
+        json!({ "assistantMessageID": m, "id": cid, "name": "read", "input": { "filePath": format!("src/file_{seq}.rs") }, "output": "ok", "title": format!("file_{seq}.rs") })
+    });
+}
+
+fn add_search(s: &mut App, tx: &mut Play<App>) {
+    emit_tool_step(s, tx, true, |m, cid, seq| {
+        json!({ "assistantMessageID": m, "id": cid, "name": "grep", "input": { "pattern": format!("sym_{seq}") }, "output": "3 matches", "title": format!("sym_{seq}") })
+    });
+}
+
+fn add_command(s: &mut App, tx: &mut Play<App>) {
+    emit_tool_step(s, tx, false, |m, cid, seq| {
+        json!({ "assistantMessageID": m, "id": cid, "name": "bash", "input": { "command": format!("cargo test --case {seq}") }, "title": "cargo test" })
+    });
 }
 
 fn add_edit(s: &mut App, tx: &mut Play<App>) {
-    let m = ensure_running(s, tx);
-    close_thinking_if_open(s, tx, &m);
-    close_shell_if_open(s, tx, &m);
-    let seq = {
-        let st = s.kernel.slots.get_mut(&LAB);
-        st.tool_seq += 1;
-        st.tool_seq
-    };
-    let tool = json!({ "assistantMessageID": m, "id": format!("call_sa_{seq}"), "name": "edit", "input": { "filePath": format!("src/mod_{seq}.rs") }, "output": "updated", "title": format!("mod_{seq}.rs") });
-    emit(s, tx, "session.tool.input.started", tool.clone());
-    emit(s, tx, "session.tool.called", tool.clone());
-    emit(s, tx, "session.tool.success", tool);
+    emit_tool_step(s, tx, true, |m, cid, seq| {
+        json!({ "assistantMessageID": m, "id": cid, "name": "edit", "input": { "filePath": format!("src/mod_{seq}.rs") }, "output": "updated", "title": format!("mod_{seq}.rs") })
+    });
 }
 
 fn toggle_thinking(s: &mut App, tx: &mut Play<App>) {

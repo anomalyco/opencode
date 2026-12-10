@@ -156,11 +156,6 @@ impl TerminalRow {
             .unwrap_or_default()
     }
 
-    /// Resolves `cell`'s UTF-8 text using `scratch` when stored as an inline `char`.
-    pub fn cell_str<'a>(&'a self, cell: &RenderedCell, scratch: &'a mut [u8; 4]) -> &'a str {
-        cell.grapheme.as_str_in(&self.text, scratch)
-    }
-
     /// Appends `cell`'s UTF-8 text (or `' '` when empty) directly to `out`.
     pub fn push_cell_text(&self, cell: &RenderedCell, out: &mut String) {
         if cell.grapheme.is_empty() {
@@ -261,14 +256,6 @@ impl TerminalSnapshot {
 
     pub fn line_text(&self, row: usize) -> &str {
         self.screen_rows.get(row).map_or("", |r| r.trimmed_text())
-    }
-
-    pub fn viewport_text(&self) -> String {
-        let mut lines: Vec<&str> = self.screen_rows.iter().map(|r| r.trimmed_text()).collect();
-        while lines.last().is_some_and(|l| l.is_empty()) {
-            lines.pop();
-        }
-        lines.join("\n")
     }
 
     /// Approximate heap bytes retained by this published snapshot and its extracted screen rows.

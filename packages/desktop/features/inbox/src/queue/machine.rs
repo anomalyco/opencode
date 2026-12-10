@@ -116,6 +116,18 @@ impl Operation {
             _ => &[],
         }
     }
+
+    fn remap(&mut self, moved: &[(String, String)]) {
+        let map = |id: &mut String| {
+            if let Some((_, next)) = moved.iter().find(|(o, _)| o == id) { id.clone_from(next); }
+        };
+        match self {
+            Operation::Steer { id } | Operation::Remove { id } | Operation::Requeue { id } | Operation::Delete { id } | Operation::Undo { id, .. } => map(id),
+            Operation::First { id, after } => { map(id); after.iter_mut().for_each(map); }
+            Operation::Edit(e) => { map(&mut e.original); e.moved.iter_mut().for_each(|(o, _)| map(o)); }
+            Operation::Reorder { .. } => {}
+        }
+    }
 }
 
 /// The change in flight, with its attempt and when it times out.
@@ -134,6 +146,42 @@ pub enum State {
     Mutating { active: Active, pending: Vec<Operation> },
     /// `active` leaves the composer free ([`Operation::concurrent`]).
     EditingWhileMutating { edit: Edit, active: Active, pending: Vec<Operation> },
+}
+
+impl State {
+    fn into_parts(self) -> (Option<Edit>, Option<(Active, Vec<Operation>)>) {
+        match self {
+            Self::Idle => (None, None),
+            Self::Editing { edit } => (Some(edit), None),
+            Self::Mutating { active, pending } => (None, Some((active, pending))),
+            Self::EditingWhileMutating { edit, active, pending } => (Some(edit), Some((active, pending))),
+        }
+    }
+
+    fn from_parts(edit: Option<Edit>, mutation: Option<(Active, Vec<Operation>)>) -> Self {
+        match (edit, mutation) {
+            (None, None) => Self::Idle,
+            (Some(edit), None) => Self::Editing { edit },
+            (None, Some((active, pending))) => Self::Mutating { active, pending },
+            (Some(edit), Some((active, pending))) => Self::EditingWhileMutating { edit, active, pending },
+        }
+    }
+
+    fn parts(&self) -> (Option<&Edit>, Option<(&Active, &[Operation])>) {
+        match self {
+            Self::Idle => (None, None),
+            Self::Editing { edit } => (Some(edit), None),
+            Self::Mutating { active, pending } => (None, Some((active, pending))),
+            Self::EditingWhileMutating { edit, active, pending } => (Some(edit), Some((active, pending))),
+        }
+    }
+
+    fn mutation_mut(&mut self) -> Option<(&mut Active, &mut Vec<Operation>)> {
+        match self {
+            Self::Mutating { active, pending } | Self::EditingWhileMutating { active, pending, .. } => Some((active, pending)),
+            _ => None,
+        }
+    }
 }
 
 /// How far a timed-out change got (`QueueMutationStage`): `Committed`, a step it can't take back
@@ -248,26 +296,15 @@ impl Effect {
 
 impl Queue {
     /// Whether a change runs: the strip's actions wait.
-    pub fn busy(&self) -> bool {
-        self.active().is_some()
-    }
+    pub fn busy(&self) -> bool { self.active().is_some() }
 
     /// The prompt of an undo whose cancel failed, which the server may still have cancelled.
-    pub fn doubted(&self) -> Option<&str> {
-        self.doubt.as_ref().map(|d| d.id.as_str())
-    }
+    pub fn doubted(&self) -> Option<&str> { self.doubt.as_ref().map(|d| d.id.as_str()) }
 
     /// The row open in the composer.
-    pub fn editing(&self) -> Option<&str> {
-        self.edit().map(|e| e.id.as_str())
-    }
+    pub fn editing(&self) -> Option<&str> { self.edit().map(|e| e.id.as_str()) }
 
-    pub fn edit(&self) -> Option<&Edit> {
-        match &self.state {
-            State::Editing { edit } | State::EditingWhileMutating { edit, .. } => Some(edit),
-            _ => None,
-        }
-    }
+    pub fn edit(&self) -> Option<&Edit> { self.state.parts().0 }
 
     fn edit_mut(&mut self) -> Option<&mut Edit> {
         match &mut self.state {
@@ -282,21 +319,12 @@ impl Queue {
     }
 
     /// Whether `id` has a change running or waiting, which its menu's actions wait for.
-    pub fn acting(&self, id: &str) -> bool {
-        self.operations().any(|o| o.id() == id)
-    }
+    pub fn acting(&self, id: &str) -> bool { self.operations().any(|o| o.id() == id) }
 
-    fn active(&self) -> Option<&Active> {
-        match &self.state {
-            State::Mutating { active, .. } | State::EditingWhileMutating { active, .. } => Some(active),
-            _ => None,
-        }
-    }
+    fn active(&self) -> Option<&Active> { self.state.parts().1.map(|(a, _)| a) }
 
     /// The change in flight, which `Incoming` results must match.
-    pub fn running(&self) -> Option<(Attempt, &Operation)> {
-        self.active().map(|a| (a.attempt, &a.operation))
-    }
+    pub fn running(&self) -> Option<(Attempt, &Operation)> { self.active().map(|a| (a.attempt, &a.operation)) }
 
     /// When the next timer is due: a change's bound or a gone row's expiry.
     pub fn due(&self) -> Option<f64> {
@@ -304,10 +332,7 @@ impl Queue {
     }
 
     fn operations(&self) -> impl Iterator<Item = &Operation> {
-        let (active, pending) = match &self.state {
-            State::Mutating { active, pending } | State::EditingWhileMutating { active, pending, .. } => (Some(&active.operation), pending.as_slice()),
-            _ => (None, &[][..]),
-        };
+        let (active, pending) = self.state.parts().1.map_or((None, &[][..]), |(a, p)| (Some(&a.operation), p));
         active.into_iter().chain(pending)
     }
 
@@ -402,57 +427,43 @@ impl Queue {
                 effects
             }
             Event::EditStart { id, reverted, draft, loaded } => self.start_edit(id, reverted, draft, loaded, rows),
-            Event::EditPark { draft } => match self.edit_mut() {
-                Some(edit) => {
-                    edit.draft = draft;
-                    Effects::one(Effect::Park(edit.stash.clone()))
-                }
-                None => Effects::none(),
-            },
-            Event::EditResume { stash } => match self.edit_mut() {
-                Some(edit) => {
-                    edit.stash = stash;
-                    Effects::one(Effect::Resume(edit.draft.clone()))
-                }
-                None => Effects::none(),
-            },
-            Event::EditCancel => match self.close_edit() {
-                Some(edit) => Effects::one(Effect::restore(edit, true, None)),
-                None => Effects::none(),
-            },
-            Event::Leave => match self.close_edit() {
-                Some(edit) => Effects::one(Effect::restore(edit, false, None)),
-                None => Effects::none(),
-            },
+            Event::EditPark { draft } => self.edit_mut().map_or_else(Effects::none, |edit| {
+                edit.draft = draft;
+                Effects::one(Effect::Park(edit.stash.clone()))
+            }),
+            Event::EditResume { stash } => self.edit_mut().map_or_else(Effects::none, |edit| {
+                edit.stash = stash;
+                Effects::one(Effect::Resume(edit.draft.clone()))
+            }),
+            e @ (Event::EditCancel | Event::Leave) => {
+                let focus = matches!(e, Event::EditCancel);
+                self.close_edit().map_or_else(Effects::none, |edit| Effects::one(Effect::restore(edit, focus, None)))
+            }
             Event::EditConfirm { delivery, reverted, prompt, admission, ids, now } => self.confirm(Confirm { delivery, reverted, prompt, admission, ids }, rows, base_rows, now),
             Event::ReorderRequested { ids, reverted, rows: current, now } => self.reorder(ids, reverted, current, base_rows, now),
             Event::FirstRequested { id, after, reverted, force, now } => self.first(id, after, reverted, force, rows, base_rows, now),
             Event::SteerFirstRequested { now } => self.steer_first(rows, base_rows, now),
             Event::Requested { operation, now } => self.request(operation, rows, base_rows, now),
             Event::UndoRequested { id, text, files, shell, now } => {
-                if !matches!(self.state, State::Idle) || !rows.iter().any(|r| r.id == id && !r.pending) {
+                if !matches!(self.state, State::Idle) || !row_ready(rows, &id) {
                     return Effects::none();
                 }
-                if shell {
-                    return Effects::one(Effect::UndoShell);
-                }
+                if shell { return Effects::one(Effect::UndoShell); }
                 self.enqueue(Operation::Undo { id, text, files }, base_rows, now)
             }
             Event::Moved { attempt, moved } => {
-                if let Some(Operation::Edit(e)) = self.current_mut(attempt) {
-                    if let Some((_, n)) = moved.iter().find(|(o, _)| *o == e.original) {
-                        e.moved_id.clone_from(n);
+                match self.current_mut(attempt) {
+                    Some(Operation::Edit(e)) => {
+                        if let Some((_, n)) = moved.iter().find(|(o, _)| *o == e.original) { e.moved_id.clone_from(n); }
+                        e.moved = moved;
                     }
-                    e.moved = moved;
-                } else if let Some(Operation::Reorder { moved: m, .. }) = self.current_mut(attempt) {
-                    *m = moved;
+                    Some(Operation::Reorder { moved: m, .. }) => *m = moved,
+                    _ => {}
                 }
                 Effects::none()
             }
             Event::Admitted { attempt } => {
-                if let Some(Operation::Edit(e)) = self.current_mut(attempt) {
-                    e.admitted = true;
-                }
+                if let Some(Operation::Edit(e)) = self.current_mut(attempt) { e.admitted = true; }
                 Effects::none()
             }
             Event::Succeeded { attempt, now } => self.succeeded(attempt, base_rows, now),
@@ -464,9 +475,7 @@ impl Queue {
                 // A change past its bound ends as it got: one whose irreversible step is in
                 // flight waits for that, a finished one succeeds, and anything else fails.
                 if stage == Stage::Committed {
-                    if let State::Mutating { active, .. } | State::EditingWhileMutating { active, .. } = &mut self.state {
-                        active.due = None;
-                    }
+                    if let Some((active, _)) = self.state.mutation_mut() { active.due = None; }
                     return Effects::none();
                 }
                 let mut effects = Effects::one(Effect::Abort { attempt });
@@ -481,10 +490,7 @@ impl Queue {
     }
 
     fn current_mut(&mut self, attempt: Attempt) -> Option<&mut Operation> {
-        match &mut self.state {
-            State::Mutating { active, .. } | State::EditingWhileMutating { active, .. } if active.attempt == attempt => Some(&mut active.operation),
-            _ => None,
-        }
+        self.state.mutation_mut().filter(|(a, _)| a.attempt == attempt).map(|(a, _)| &mut a.operation)
     }
 
     fn synced(&mut self, ids: &[String], show: Option<&str>) -> Effects<Effect> {
@@ -523,47 +529,35 @@ impl Queue {
     fn start_edit(&mut self, id: String, reverted: bool, draft: Draft, loaded: Draft, rows: &[Row]) -> Effects<Effect> {
         // Other rows stay editable while an edit, steer or removal runs; the row it's changing
         // ignores clicks and shows pending until the server catches up.
-        if self.active().is_some_and(|a| !a.operation.concurrent()) || !rows.iter().any(|r| r.id == id && !r.pending) { return Effects::none(); }
+        if self.active().is_some_and(|a| !a.operation.concurrent()) || !row_ready(rows, &id) { return Effects::none(); }
         // Re-admitting a queued prompt commits a staged revert, dropping prompts after its boundary.
         if reverted { return Effects::one(Effect::Reverted); }
         if self.editing() == Some(id.as_str()) { return Effects::none(); }
         let stash = self.edit().map_or(draft, |e| e.stash.clone());
         let edit = Edit { id, loaded: loaded.clone(), draft: loaded.clone(), stash };
-        self.state = match std::mem::take(&mut self.state) {
-            State::Idle | State::Editing { .. } => State::Editing { edit },
-            State::Mutating { active, pending } | State::EditingWhileMutating { active, pending, .. } => State::EditingWhileMutating { edit, active, pending },
-        };
+        let (_, mutation) = std::mem::take(&mut self.state).into_parts();
+        self.state = State::from_parts(Some(edit), mutation);
         Effects::one(Effect::Load(loaded))
     }
 
     fn close_edit(&mut self) -> Option<Edit> {
-        let (edit, next) = match std::mem::take(&mut self.state) {
-            State::Editing { edit } => (edit, State::Idle),
-            State::EditingWhileMutating { edit, active, pending } => (edit, State::Mutating { active, pending }),
-            other => { self.state = other; return None; }
-        };
-        self.state = next;
-        Some(edit)
+        let (edit, mutation) = std::mem::take(&mut self.state).into_parts();
+        self.state = State::from_parts(None, mutation);
+        edit
     }
 
     fn confirm(&mut self, c: Confirm, rows: &[Row], base_rows: &[Row], now: f64) -> Effects<Effect> {
         let Confirm { delivery, reverted, prompt, admission, ids } = c;
         let Some(edit) = self.edit().cloned() else { return Effects::none() };
-        if reverted {
-            return Effects::one(Effect::Reverted);
-        }
+        if reverted { return Effects::one(Effect::Reverted); }
         self.close_edit();
         // The composer returns to the draft it held before the edit and the strip shows the
         // edited prompt as pending; a failure hands the edit back.
         let mut effects = Effects::one(Effect::restore(edit.clone(), true, None));
-        if prompt.is_empty() {
-            return effects;
-        }
+        if prompt.is_empty() { return effects; }
         fn pills(e: &Entry) -> Vec<(&str, &str)> { e.pills.iter().filter(|(_, id)| id.starts_with("attachment:")).filter_map(|(r, id)| Some((id.as_str(), e.text.get(r.clone())?))).collect() }
         let pristine = prompt.entry.text.trim() == edit.loaded.entry.text.trim() && prompt.files == edit.loaded.files && prompt.paths == edit.loaded.paths && pills(&prompt.entry) == pills(&edit.loaded.entry);
-        if pristine && delivery == Delivery::Queue {
-            return effects;
-        }
+        if pristine && delivery == Delivery::Queue { return effects; }
         // An unchanged prompt steers in place instead of being replaced.
         if pristine {
             effects.extend(self.enqueue(Operation::Steer { id: edit.id }, base_rows, now));
@@ -586,38 +580,25 @@ impl Queue {
     }
 
     fn reorder(&mut self, ids: Vec<String>, reverted: bool, current: Vec<Row>, base_rows: &[Row], now: f64) -> Effects<Effect> {
-        if !matches!(self.state, State::Idle | State::Editing { .. }) {
-            return Effects::none();
-        }
-        if reverted {
-            return Effects::one(Effect::Reverted);
-        }
+        if self.busy() { return Effects::none(); }
+        if reverted { return Effects::one(Effect::Reverted); }
         let rows: Vec<Row> = ids.iter().filter_map(|id| current.iter().find(|r| r.id == *id).cloned()).collect();
-        if rows.is_empty() {
-            return Effects::none();
-        }
+        if rows.is_empty() { return Effects::none(); }
         self.enqueue(Operation::Reorder { kind: ReorderKind::Exact(ids), rows, moved: Vec::new() }, base_rows, now)
     }
 
     fn first(&mut self, id: String, after: Vec<String>, reverted: bool, force: bool, rows: &[Row], base_rows: &[Row], now: f64) -> Effects<Effect> {
-        if reverted {
-            return Effects::one(Effect::Reverted);
-        }
+        if reverted { return Effects::one(Effect::Reverted); }
         if !force {
             let Some(pos) = rows.iter().position(|r| r.id == id) else { return Effects::none() };
-            let target = after_index(rows, &id, &after);
-            if pos == target {
-                return Effects::none();
-            }
+            if pos == after_index(rows, &id, &after) { return Effects::none(); }
         }
         self.enqueue(Operation::First { id, after }, base_rows, now)
     }
 
     fn steer_first(&mut self, rows: &[Row], base_rows: &[Row], now: f64) -> Effects<Effect> {
         // Only steer the first row when idle so a second Mod+Enter never skips a busy first row (`#63111`).
-        if !matches!(self.state, State::Idle) {
-            return Effects::none();
-        }
+        if !matches!(self.state, State::Idle) { return Effects::none(); }
         match rows.first().filter(|r| !r.pending) {
             Some(first) => self.request(Operation::Steer { id: first.id.clone() }, rows, base_rows, now),
             None => Effects::none(),
@@ -628,7 +609,7 @@ impl Queue {
         // Pending steers (Requeue, Delete) have no row in the strip; a row already changing
         // ignores another press.
         let strip = matches!(operation, Operation::Steer { .. } | Operation::Remove { .. });
-        if (strip && (!rows.iter().any(|r| r.id == operation.id() && !r.pending) || self.gone.iter().any(|(g, _)| g == operation.id()))) || self.acting(operation.id()) {
+        if (strip && (!row_ready(rows, operation.id()) || self.gone.iter().any(|(g, _)| g == operation.id()))) || self.acting(operation.id()) {
             return Effects::none();
         }
         let mut effects = Effects::none();
@@ -642,13 +623,11 @@ impl Queue {
     }
 
     fn enqueue(&mut self, operation: Operation, base_rows: &[Row], now: f64) -> Effects<Effect> {
-        match &mut self.state {
-            State::Mutating { pending, .. } | State::EditingWhileMutating { pending, .. } => {
-                pending.push(operation);
-                Effects::none()
-            }
-            State::Idle | State::Editing { .. } => self.start(operation, Vec::new(), base_rows, now),
+        if let Some((_, pending)) = self.state.mutation_mut() {
+            pending.push(operation);
+            return Effects::none();
         }
+        self.start(operation, Vec::new(), base_rows, now)
     }
 
     /// `operation` runs, with `pending` waiting behind it.
@@ -663,17 +642,14 @@ impl Queue {
         let mut effects = Effects::none();
         // A non-concurrent change (reorder, queue-first, undo) can replace the row being edited,
         // so any open edit closes first and restores its draft (`queue-machine.ts:701-751`).
-        self.state = match std::mem::take(&mut self.state) {
-            State::Editing { edit } | State::EditingWhileMutating { edit, .. } if concurrent => {
-                State::EditingWhileMutating { edit, active, pending }
-            }
-            State::Editing { edit } | State::EditingWhileMutating { edit, .. } => {
-                let keep = Some(edit.loaded.clone());
-                effects.push(Effect::restore(edit, true, keep));
-                State::Mutating { active, pending }
-            }
-            State::Idle | State::Mutating { .. } => State::Mutating { active, pending },
-        };
+        let (edit, _) = std::mem::take(&mut self.state).into_parts();
+        let kept_edit = edit.and_then(|edit| {
+            if concurrent { return Some(edit); }
+            let keep = Some(edit.loaded.clone());
+            effects.push(Effect::restore(edit, true, keep));
+            None
+        });
+        self.state = State::from_parts(kept_edit, Some((active, pending)));
         effects.push(Effect::Run { attempt, operation });
         effects
     }
@@ -682,8 +658,7 @@ impl Queue {
         let Some(active) = self.active().filter(|a| a.attempt == attempt).cloned() else { return Effects::none() };
         let confirmed: Vec<String> = match &active.operation {
             Operation::Steer { id } | Operation::Remove { id } | Operation::Undo { id, .. } => vec![id.clone()],
-            Operation::Edit(e) => e.moved.iter().map(|(o, _)| o.clone()).collect(),
-            Operation::Reorder { moved, .. } => moved.iter().map(|(o, _)| o.clone()).collect(),
+            Operation::Edit(_) | Operation::Reorder { .. } => active.operation.moved().iter().map(|(o, _)| o.clone()).collect(),
             Operation::Requeue { id } => { self.gone.retain(|(g, _)| g != id); Vec::new() }
             Operation::Delete { .. } | Operation::First { .. } => Vec::new(),
         };
@@ -727,47 +702,22 @@ impl Queue {
     /// The next waiting change starts. Prompts the finished one re-admitted carry over to their
     /// new ids, so a change asked for meanwhile never targets an id the rewrite cancelled.
     fn advance(&mut self, moved: &[(String, String)], base_rows: &[Row], now: f64) -> Effects<Effect> {
-        let remap = |id: &mut String| {
-            if let Some((_, next)) = moved.iter().find(|(o, _)| o == id) {
-                id.clone_from(next);
-            }
-        };
-        let (edit, pending) = match std::mem::take(&mut self.state) {
-            State::Mutating { pending, .. } => (None, pending),
-            State::EditingWhileMutating { edit, pending, .. } => (Some(edit), pending),
-            other => {
-                self.state = other;
-                return Effects::none();
-            }
-        };
+        let (edit, mutation) = std::mem::take(&mut self.state).into_parts();
+        self.state = State::from_parts(edit, None);
+        let Some((_, pending)) = mutation else { return Effects::none() };
         let mut rest = pending.into_iter().map(|mut op| {
-            match &mut op {
-                Operation::Steer { id } | Operation::Remove { id } | Operation::Requeue { id } | Operation::Delete { id } | Operation::Undo { id, .. } => remap(id),
-                Operation::First { id, after } => {
-                    remap(id);
-                    for a in after {
-                        remap(a);
-                    }
-                }
-                Operation::Edit(e) => {
-                    remap(&mut e.original);
-                    for (old, _) in &mut e.moved {
-                        remap(old);
-                    }
-                }
-                Operation::Reorder { .. } => {}
-            }
+            op.remap(moved);
             op
         });
-        self.state = match &edit {
-            Some(edit) => State::Editing { edit: edit.clone() },
-            None => State::Idle,
-        };
         match rest.next() {
             None => Effects::none(),
             Some(next) => self.start(next, rest.collect(), base_rows, now),
         }
     }
+}
+
+fn row_ready(rows: &[Row], id: &str) -> bool {
+    rows.iter().any(|r| r.id == id && !r.pending)
 }
 
 /// Target index for moving `id` ahead of queued prompts, immediately after any still-queued `after` IDs.

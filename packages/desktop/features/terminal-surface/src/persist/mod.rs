@@ -15,7 +15,7 @@ use serde_json::Value;
 use terminal::{SessionPersistHandle, TerminalConfig, TerminalSession};
 
 pub use self::codec::{StoredPty, StoredWorkspace, number_from_title};
-use self::codec::{row_dir, row_key};
+use self::codec::{RowDigest, WorkspaceMeta, fill_missing_buffers, resolve_active, row_dir, row_key};
 use crate::{
     HoverLink, TabBackend, TabSession, TerminalSurfaceHost, TerminalTab, TerminalWorkspace, calls, mount, ops,
     workspace_key,
@@ -60,64 +60,9 @@ struct PendingWorkspaceCapture {
     tabs: Vec<PendingTabCapture>,
 }
 
-/// `(id, title, title_number, custom_title)` — lightweight metadata fingerprint without VT buffers.
-type TabMeta = (String, String, usize, bool);
-
-#[derive(Clone, PartialEq, Eq)]
-struct WorkspaceMeta {
-    active: Option<String>,
-    tabs: Vec<TabMeta>,
-}
-
-impl WorkspaceMeta {
-    fn from_iter<'a>(active: Option<&str>, tabs: impl Iterator<Item = (&'a str, &'a str, usize, bool)>) -> Self {
-        let tabs: Vec<TabMeta> = tabs.map(|(id, t, n, c)| (id.to_owned(), t.to_owned(), n, c)).collect();
-        let active = active
-            .filter(|id| tabs.iter().any(|t| t.0 == *id))
-            .map(str::to_owned)
-            .or_else(|| tabs.first().map(|t| t.0.clone()));
-        Self { active, tabs }
-    }
-
-    fn from_stored(sw: &StoredWorkspace) -> Self {
-        Self::from_iter(sw.active.as_deref(), sw.all.iter().map(|t| (t.id.as_str(), t.title.as_str(), t.title_number, t.custom_title)))
-    }
-
-    fn from_pending(ws: &PendingWorkspaceCapture) -> Self {
-        Self::from_iter(ws.active.as_deref(), ws.tabs.iter().map(|t| (t.id.as_str(), t.title.as_str(), t.title_number, t.custom_title)))
-    }
-
-    /// True when tab IDs, order, and active selection match (only tab titles/flags changed).
-    fn is_title_only_diff(&self, other: &Self) -> bool {
-        self.active == other.active && self.tabs.len() == other.tabs.len() && self.tabs.iter().zip(&other.tabs).all(|(a, b)| a.0 == b.0)
-    }
-
-    fn estimated_bytes(&self) -> usize {
-        let tabs: usize = self
-            .tabs
-            .iter()
-            .map(|(id, title, _, _)| id.capacity().saturating_add(title.capacity()))
-            .fold(0, usize::saturating_add);
-        std::mem::size_of::<Self>()
-            .saturating_add(self.active.as_ref().map_or(0, String::capacity))
-            .saturating_add(self.tabs.capacity().saturating_mul(std::mem::size_of::<TabMeta>()))
-            .saturating_add(tabs)
-    }
-}
-
-/// Hash-only change-detection digest (`u64` hash + byte len) replacing full retained JSON strings.
-#[derive(Clone, Copy, PartialEq, Eq)]
-struct RowDigest {
-    hash: u64,
-    len: usize,
-}
-
-impl RowDigest {
-    fn of(json: &str) -> Self {
-        use std::hash::{DefaultHasher, Hasher};
-        let mut h = DefaultHasher::new();
-        h.write(json.as_bytes());
-        Self { hash: h.finish(), len: json.len() }
+impl PendingWorkspaceCapture {
+    fn meta(&self) -> WorkspaceMeta {
+        WorkspaceMeta::from_iter(self.active.as_deref(), self.tabs.iter().map(|t| (t.id.as_str(), t.title.as_str(), t.title_number, t.custom_title)))
     }
 }
 
@@ -186,15 +131,9 @@ fn patch_tab(mut p: StoredPty, t: &PendingTabCapture) -> StoredPty {
 fn hydrate_unhydrated_buffers(reader: Option<StorageRowReader>, key: &str, sw: &StoredWorkspace) -> StoredWorkspace {
     let mut merged = sw.clone();
     if merged.all.iter().any(|p| p.buffer.is_none())
-        && let Some(mut prev) = read_prev_tabs(reader, key)
+        && let Some(raw) = reader.and_then(|r| r(NAMESPACE, key))
     {
-        for item in &mut merged.all {
-            if item.buffer.is_none()
-                && let Some(old) = prev.remove(&item.id)
-            {
-                item.buffer = old.buffer;
-            }
-        }
+        fill_missing_buffers(&mut merged.all, &raw);
     }
     merged
 }
@@ -252,12 +191,7 @@ fn materialize_workspace(
                 .map(|p| String::from_utf8_lossy(&p.buffer).into_owned()),
         });
     }
-    let active = ws
-        .active
-        .as_ref()
-        .filter(|id| all.iter().any(|p| &p.id == *id))
-        .cloned()
-        .or_else(|| all.first().map(|p| p.id.clone()));
+    let active = resolve_active(ws.active.as_deref(), all.iter().map(|p| p.id.as_str()));
     Some((StoredWorkspace { active, all }, had_timeout))
 }
 
@@ -319,7 +253,7 @@ impl Snapshot {
             for pending in &self.live {
                 let key = row_key(&self.server, &pending.directory);
                 if deleted.contains(&key) { continue; }
-                let meta = WorkspaceMeta::from_pending(pending);
+                let meta = pending.meta();
                 let all_detached = pending.tabs.iter().all(|t| t.handle.is_none());
                 if let Some(c) = prev.and_then(|s| s.rows.get(&key)) {
                     if c.meta == meta
@@ -341,13 +275,16 @@ impl Snapshot {
             }
         });
 
+        let encode_row = |meta, sw: &StoredWorkspace, incomplete| {
+            let json = sw.to_json().to_string();
+            let digest = RowDigest::of(&json);
+            (CachedRow { meta, digest, incomplete }, json)
+        };
         let mut updated: BTreeMap<String, Option<(CachedRow, String)>> = stale
             .into_iter()
             .map(|(k, meta, sw)| {
-                let merged = hydrate_unhydrated_buffers(self.reader, &k, sw);
-                let json = merged.to_json().to_string();
-                let digest = RowDigest::of(&json);
-                (k, Some((CachedRow { meta, digest, incomplete: false }, json)))
+                let row = encode_row(meta, &hydrate_unhydrated_buffers(self.reader, &k, sw), false);
+                (k, Some(row))
             })
             .collect();
         let mut preserved = Vec::new();
@@ -357,11 +294,7 @@ impl Snapshot {
                 continue;
             };
             let incomplete = had_timeout || (patch_only && was_incomplete);
-            let row = (!sw.all.is_empty()).then(|| {
-                let json = sw.to_json().to_string();
-                let digest = RowDigest::of(&json);
-                (CachedRow { meta: WorkspaceMeta::from_stored(&sw), digest, incomplete }, json)
-            });
+            let row = (!sw.all.is_empty()).then(|| encode_row(WorkspaceMeta::from_stored(&sw), &sw, incomplete));
             updated.insert(key, row);
         }
 
@@ -423,30 +356,123 @@ const TITLE_SAVE_DELAY: Duration = Duration::from_secs(60);
 const TITLE_SAVE_COOLDOWN: Duration = Duration::from_secs(300);
 
 #[derive(Clone, Copy, PartialEq, Eq)]
-enum SaveUrgency {
-    Normal,
-    Title,
-}
+enum SaveUrgency { Normal, Title }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct Armed { urgency: SaveUrgency, generation: u64 }
+
+/// Explicit persistence scheduler state machine (replaces `timer`/`in_flight`/`flush_requested`).
 #[derive(Clone, Copy, Default, PartialEq, Eq)]
-enum SaveTimer {
+enum SavePhase {
     #[default]
     Idle,
-    Armed { urgency: SaveUrgency, generation: u64 },
+    Armed(Armed),
+    Flushing,
+    Writing { full: bool, upgrade: bool, next: Option<Armed> },
 }
+
+enum SaveEvent {
+    Queued { urgency: SaveUrgency, now: rune::time::Instant },
+    SpawnFailed(u64),
+    Begin { expected: Option<u64>, has_snapshots: bool },
+    CheckUpgrade,
+    Finish { wrote_any: bool, now: rune::time::Instant },
+    Flush { has_snapshots: bool },
+    #[cfg(not(target_arch = "wasm32"))]
+    FlushSpawnFailed,
+}
+
+enum SaveEffect { None, SpawnTimer(Duration, u64), Write(bool), Upgrade, SpawnFlush }
 
 struct PendingSaves {
     snapshots: Vec<Snapshot>,
-    timer: SaveTimer,
+    phase: SavePhase,
     next_gen: u64,
     last_write: Option<rune::time::Instant>,
-    in_flight: bool,
-    flush_requested: bool,
 }
 
 impl PendingSaves {
-    const fn new() -> Self {
-        Self { snapshots: Vec::new(), timer: SaveTimer::Idle, next_gen: 0, last_write: None, in_flight: false, flush_requested: false }
+    const fn new() -> Self { Self { snapshots: Vec::new(), phase: SavePhase::Idle, next_gen: 0, last_write: None } }
+
+    fn step(&mut self, event: SaveEvent) -> SaveEffect {
+        match event {
+            SaveEvent::Queued { urgency, now } => {
+                let cur = match self.phase {
+                    SavePhase::Idle => None,
+                    SavePhase::Armed(a) => Some(a),
+                    SavePhase::Writing { next, .. } => next,
+                    SavePhase::Flushing => return SaveEffect::None,
+                };
+                let delay = match (cur, urgency) {
+                    (Some(Armed { urgency: SaveUrgency::Normal, .. }), _)
+                    | (Some(Armed { urgency: SaveUrgency::Title, .. }), SaveUrgency::Title) => return SaveEffect::None,
+                    (_, SaveUrgency::Normal) => SAVE_DELAY,
+                    (None, SaveUrgency::Title) => self
+                        .last_write
+                        .map_or(TITLE_SAVE_DELAY, |at| (at + TITLE_SAVE_COOLDOWN).saturating_duration_since(now).max(TITLE_SAVE_DELAY)),
+                };
+                self.next_gen = self.next_gen.wrapping_add(1);
+                let armed = Armed { urgency, generation: self.next_gen };
+                match &mut self.phase {
+                    SavePhase::Writing { next, .. } => *next = Some(armed),
+                    phase => *phase = SavePhase::Armed(armed),
+                }
+                SaveEffect::SpawnTimer(delay, armed.generation)
+            }
+            SaveEvent::SpawnFailed(g) => {
+                match &mut self.phase {
+                    SavePhase::Armed(a) if a.generation == g => self.phase = SavePhase::Idle,
+                    SavePhase::Writing { next, .. } if next.is_some_and(|a| a.generation == g) => *next = None,
+                    _ => {}
+                }
+                SaveEffect::None
+            }
+            SaveEvent::Begin { expected, has_snapshots } => {
+                if let Some(want) = expected
+                    && !matches!(self.phase, SavePhase::Armed(a) if a.generation == want)
+                {
+                    return SaveEffect::None;
+                }
+                if !has_snapshots {
+                    self.phase = SavePhase::Idle;
+                    return SaveEffect::None;
+                }
+                let full = expected.is_none();
+                self.phase = SavePhase::Writing { full, upgrade: false, next: None };
+                SaveEffect::Write(full)
+            }
+            SaveEvent::CheckUpgrade => match &mut self.phase {
+                SavePhase::Writing { full: false, upgrade, .. } if *upgrade => {
+                    *upgrade = false;
+                    SaveEffect::Upgrade
+                }
+                _ => SaveEffect::None,
+            },
+            SaveEvent::Finish { wrote_any, now } => {
+                if wrote_any { self.last_write = Some(now); }
+                self.phase = match self.phase {
+                    SavePhase::Writing { next: Some(a), .. } => SavePhase::Armed(a),
+                    _ => SavePhase::Idle,
+                };
+                SaveEffect::None
+            }
+            SaveEvent::Flush { has_snapshots } => match self.phase {
+                SavePhase::Idle if !has_snapshots => SaveEffect::None,
+                SavePhase::Writing { full, .. } => {
+                    self.phase = SavePhase::Writing { full, upgrade: !full, next: None };
+                    SaveEffect::SpawnFlush
+                }
+                SavePhase::Idle | SavePhase::Armed(_) | SavePhase::Flushing => {
+                    self.phase = SavePhase::Flushing;
+                    SaveEffect::SpawnFlush
+                }
+            },
+            #[cfg(not(target_arch = "wasm32"))]
+            SaveEvent::FlushSpawnFailed => {
+                if self.phase == SavePhase::Flushing { self.phase = SavePhase::Idle; }
+                SaveEffect::None
+            }
+        }
     }
 }
 
@@ -461,39 +487,26 @@ fn pending() -> std::sync::MutexGuard<'static, PendingSaves> {
 }
 
 fn save(mut snapshot: Snapshot, urgency: SaveUrgency) {
-    let mut p = pending();
-    let mut merged_urgency = urgency;
-    p.snapshots.retain(|s| {
-        if s.server == snapshot.server {
-            if s.urgency == SaveUrgency::Normal { merged_urgency = SaveUrgency::Normal; }
-            false
-        } else {
-            true
-        }
-    });
-    snapshot.urgency = merged_urgency;
-    p.snapshots.push(snapshot);
-    let delay = match (p.timer, merged_urgency) {
-        (SaveTimer::Armed { urgency: SaveUrgency::Normal, .. }, _) => return,
-        (SaveTimer::Armed { urgency: SaveUrgency::Title, .. }, SaveUrgency::Title) => return,
-        (_, SaveUrgency::Normal) => SAVE_DELAY,
-        (SaveTimer::Idle, SaveUrgency::Title) => {
-            let now = rune::time::Instant::now();
-            p.last_write
-                .map(|at| (at + TITLE_SAVE_COOLDOWN).saturating_duration_since(now).max(TITLE_SAVE_DELAY))
-                .unwrap_or(TITLE_SAVE_DELAY)
-        }
-    };
-    p.next_gen = p.next_gen.wrapping_add(1);
-    let generation = p.next_gen;
-    p.timer = SaveTimer::Armed { urgency: merged_urgency, generation };
-    drop(p);
-    // No task thread: the next save tries again, and a flush writes it.
-    if rune::task::spawn_after("terminal-saves", delay, move || write_pending(Some(generation))).is_err() {
+    let effect = {
         let mut p = pending();
-        if matches!(p.timer, SaveTimer::Armed { generation: cur, .. } if cur == generation) {
-            p.timer = SaveTimer::Idle;
-        }
+        let mut merged_urgency = urgency;
+        p.snapshots.retain(|s| {
+            if s.server == snapshot.server {
+                if s.urgency == SaveUrgency::Normal { merged_urgency = SaveUrgency::Normal; }
+                false
+            } else {
+                true
+            }
+        });
+        snapshot.urgency = merged_urgency;
+        p.snapshots.push(snapshot);
+        p.step(SaveEvent::Queued { urgency: merged_urgency, now: rune::time::Instant::now() })
+    };
+    if let SaveEffect::SpawnTimer(delay, g) = effect
+        // No task thread: the next save tries again, and a flush writes it.
+        && rune::task::spawn_after("terminal-saves", delay, move || write_pending(Some(g))).is_err()
+    {
+        pending().step(SaveEvent::SpawnFailed(g));
     }
 }
 
@@ -501,42 +514,32 @@ fn write_pending(expected: Option<u64>) {
     let _writing = WRITING.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
     let (waiting, full_capture) = {
         let mut p = pending();
-        if let Some(want) = expected
-            && !matches!(p.timer, SaveTimer::Armed { generation, .. } if generation == want)
-        {
-            return;
-        }
-        p.timer = SaveTimer::Idle;
-        let full = expected.is_none() || p.flush_requested;
-        if full { p.flush_requested = false; }
-        let waiting = std::mem::take(&mut p.snapshots);
-        if waiting.is_empty() { return; }
-        p.in_flight = true;
-        (waiting, full)
+        let has_snapshots = !p.snapshots.is_empty();
+        let SaveEffect::Write(full) = p.step(SaveEvent::Begin { expected, has_snapshots }) else { return };
+        (std::mem::take(&mut p.snapshots), full)
     };
     let mut wrote_any = false;
     for snap in &waiting { wrote_any |= snap.write(full_capture); }
     // If `flush()` entered during a partial timer save, upgrade non-superseded snapshots before releasing `WRITING`.
-    if !full_capture && std::mem::replace(&mut pending().flush_requested, false) {
+    let upgrade = matches!(pending().step(SaveEvent::CheckUpgrade), SaveEffect::Upgrade);
+    if upgrade {
         for snap in &waiting {
-            if !pending().snapshots.iter().any(|s| s.server == snap.server) {
-                wrote_any |= snap.write(true);
-            }
+            let superseded = pending().snapshots.iter().any(|s| s.server == snap.server);
+            if !superseded { wrote_any |= snap.write(true); }
         }
     }
-    let mut p = pending();
-    p.in_flight = false;
-    if wrote_any { p.last_write = Some(rune::time::Instant::now()); }
+    pending().step(SaveEvent::Finish { wrote_any, now: rune::time::Instant::now() });
 }
 
 /// A window closes or the app quits: the saves waiting (or currently in flight) land in storage
 /// with full VT scrollback capture (up to a second), before the storage's own flush.
 pub fn flush() {
-    {
+    let should_flush = {
         let mut p = pending();
-        if p.snapshots.is_empty() && !p.in_flight { return; }
-        (p.flush_requested, p.timer) = (true, SaveTimer::Idle);
-    }
+        let has_snapshots = !p.snapshots.is_empty();
+        matches!(p.step(SaveEvent::Flush { has_snapshots }), SaveEffect::SpawnFlush)
+    };
+    if !should_flush { return; }
     #[cfg(target_arch = "wasm32")]
     write_pending(None);
     #[cfg(not(target_arch = "wasm32"))]
@@ -544,6 +547,8 @@ pub fn flush() {
         let (done, wait) = std::sync::mpsc::sync_channel(1);
         if rune::task::spawn("terminal-saves", move || { write_pending(None); done.send(()).ok(); }).is_ok() {
             wait.recv_timeout(Duration::from_secs(1)).ok();
+        } else {
+            pending().step(SaveEvent::FlushSpawnFailed);
         }
     }
 }
@@ -562,9 +567,7 @@ pub enum Saved {
 /// Asks for the saved terminal workspaces of `server_base`: their rows load on the storage
 /// thread after the first frame, and come in when a dock first needs one. Nothing is read here.
 pub fn load_persisted_terminals(host: &mut dyn TerminalSurfaceHost, server_base: &str) {
-    if !host.persists() {
-        return;
-    }
+    if !host.persists() { return; }
     host.terminal_mut().saved = Saved::Waiting { server: server_base.to_owned() };
     host.load_storage_namespace(NAMESPACE);
 }
@@ -605,23 +608,12 @@ fn take_stored_terminals(host: &mut dyn TerminalSurfaceHost) {
 
 /// Returns `true` when `ws_key` has unsaved metadata relative to `CACHE` on a persisting host.
 pub(crate) fn workspace_needs_save(host: &dyn TerminalSurfaceHost, ws_key: &str) -> bool {
-    if !host.persists() || host.terminal_storage_writer().is_none() {
-        return false;
-    }
+    if !host.persists() || host.terminal_storage_writer().is_none() { return false; }
     let Some(server) = host.live_server() else { return false };
-    let Some((srv, dir)) = ws_key.split_once('\0') else { return false };
-    if srv != server.base {
-        return false;
-    }
-    let Some(ws) = host.terminal().workspaces.get(ws_key) else { return false };
-    if ws.tabs.is_empty() {
-        return false;
-    }
+    let Some((srv, dir)) = ws_key.split_once('\0').filter(|(s, _)| *s == server.base) else { return false };
+    let Some(ws) = host.terminal().workspaces.get(ws_key).filter(|w| !w.tabs.is_empty()) else { return false };
     let key = row_key(srv, dir);
-    let meta = WorkspaceMeta::from_iter(
-        ws.active.as_deref(),
-        ws.tabs.iter().map(|t| (t.id.as_str(), t.title.as_str(), t.title_number, t.custom_title)),
-    );
+    let meta = WorkspaceMeta::from_iter(ws.active.as_deref(), ws.tabs.iter().map(|t| (t.id.as_str(), t.title.as_str(), t.title_number, t.custom_title)));
     let Ok(guard) = CACHE.try_lock() else { return true };
     let cached = guard.as_ref().and_then(|m| m.get(srv)).and_then(|sc| sc.rows.get(&key));
     !cached.is_some_and(|row| row.meta == meta && !row.incomplete)
@@ -629,29 +621,17 @@ pub(crate) fn workspace_needs_save(host: &dyn TerminalSurfaceHost, ws_key: &str)
 
 /// Hands what the window's terminals hold for its server to the saver thread, which captures
 /// the open ones (their 2,000-row buffers) and writes their rows a second later.
-pub fn queue_terminal_save(host: &mut dyn TerminalSurfaceHost) {
-    queue_terminal_save_with(host, SaveUrgency::Normal);
-}
+pub fn queue_terminal_save(host: &mut dyn TerminalSurfaceHost) { queue_terminal_save_with(host, SaveUrgency::Normal); }
 
 /// Passive OSC title updates coalesce over a longer cooldown so animated terminal titles never
 /// rewrite every open workspace's 2,000-row VT buffers every second.
-pub fn queue_terminal_title_save(host: &mut dyn TerminalSurfaceHost) {
-    queue_terminal_save_with(host, SaveUrgency::Title);
-}
+pub fn queue_terminal_title_save(host: &mut dyn TerminalSurfaceHost) { queue_terminal_save_with(host, SaveUrgency::Title); }
 
 fn queue_terminal_save_with(host: &mut dyn TerminalSurfaceHost, urgency: SaveUrgency) {
-    if !host.persists() {
-        return;
-    }
+    if !host.persists() { return; }
     take_stored_terminals(host);
-    let Some(server) = host.live_server() else {
-        return;
-    };
-    let Some(writer) = host.terminal_storage_writer() else {
-        return;
-    };
-    let reader = host.terminal_storage_reader();
-    let server_base = server.base.clone();
+    let (Some(server), Some(writer)) = (host.live_server(), host.terminal_storage_writer()) else { return };
+    let (reader, server_base) = (host.terminal_storage_reader(), server.base.clone());
     let prefix = format!("{server_base}\0");
     let pane = host.terminal();
     let unhydrated = pane
@@ -659,12 +639,9 @@ fn queue_terminal_save_with(host: &mut dyn TerminalSurfaceHost, urgency: SaveUrg
         .iter()
         .filter_map(|(k, sw)| Some((k.strip_prefix(&prefix)?.to_owned(), sw.clone())).filter(|(_, sw)| !sw.all.is_empty()))
         .collect();
-    let mut live = Vec::new();
-    let mut empty = Vec::new();
+    let (mut live, mut empty) = (Vec::new(), Vec::new());
     for (k, ws) in &pane.workspaces {
-        let Some(dir) = k.strip_prefix(&prefix) else {
-            continue;
-        };
+        let Some(dir) = k.strip_prefix(&prefix) else { continue };
         if ws.tabs.is_empty() {
             empty.push(dir.to_owned());
             continue;
@@ -676,12 +653,8 @@ fn queue_terminal_save_with(host: &mut dyn TerminalSurfaceHost, urgency: SaveUrg
                 .tabs
                 .iter()
                 .map(|t| PendingTabCapture {
-                    id: t.id.clone(),
-                    title: t.title.clone(),
-                    title_number: t.title_number,
-                    custom_title: t.custom_title,
-                    detached_size: t.session.detached_grid_size(),
-                    handle: t.session.persist_handle(),
+                    id: t.id.clone(), title: t.title.clone(), title_number: t.title_number, custom_title: t.custom_title,
+                    detached_size: t.session.detached_grid_size(), handle: t.session.persist_handle(),
                 })
                 .collect(),
         });
@@ -694,35 +667,17 @@ fn queue_terminal_save_with(host: &mut dyn TerminalSurfaceHost, urgency: SaveUrg
 /// terminals in the order this window last kept them (others the server has join at the
 /// end, as in Desktop's strip); elsewhere, the stored recordings.
 pub fn ensure_terminal_workspace_hydrated(host: &mut dyn TerminalSurfaceHost, ws_key: &str) -> bool {
-    if host.terminal().workspaces.contains_key(ws_key) {
-        return false;
-    }
+    if host.terminal().workspaces.contains_key(ws_key) { return false; }
     take_stored_terminals(host);
-    if ops::live_terminals(host).is_some() {
-        return hydrate_from_server(host, ws_key);
-    }
-    let Some(mut stored) = host.terminal_mut().stored.remove(ws_key) else {
-        return false;
-    };
-    if stored.all.is_empty() {
-        return false;
-    }
+    if ops::live_terminals(host).is_some() { return hydrate_from_server(host, ws_key); }
+    let Some(mut stored) = host.terminal_mut().stored.remove(ws_key).filter(|s| !s.all.is_empty()) else { return false };
     // Offline/recording restore: fetch persisted VT buffers lazily from storage only for this workspace.
     if host.persists()
         && stored.all.iter().any(|p| p.buffer.is_none())
         && let Some((server, dir)) = ws_key.split_once('\0')
         && let Some(raw) = host.read_json(NAMESPACE, &row_key(server, dir))
     {
-        let mut buffers: HashMap<String, String> = StoredWorkspace::from_json(&raw)
-            .all
-            .into_iter()
-            .filter_map(|p| p.buffer.map(|b| (p.id, b)))
-            .collect();
-        for item in &mut stored.all {
-            if item.buffer.is_none() {
-                item.buffer = buffers.remove(&item.id);
-            }
-        }
+        fill_missing_buffers(&mut stored.all, &raw);
     }
 
     let theme = host.terminal_theme(ops::terminal_dark(host));
@@ -734,47 +689,22 @@ pub fn ensure_terminal_workspace_hydrated(host: &mut dyn TerminalSurfaceHost, ws
         .all
         .into_iter()
         .filter_map(|item| {
-            let cfg = TerminalConfig {
-                cols: item.cols.unwrap_or(80),
-                rows: item.rows.unwrap_or(24),
-                theme: theme.clone(),
-                ..TerminalConfig::default()
-            };
-            let (session, handle) =
-                TerminalSession::spawn_stream(cfg, Some(item.to_restore_state()), waker.clone()).ok()?;
+            let cfg = TerminalConfig { cols: item.cols.unwrap_or(80), rows: item.rows.unwrap_or(24), theme: theme.clone(), ..TerminalConfig::default() };
+            let (session, handle) = TerminalSession::spawn_stream(cfg, Some(item.to_restore_state()), waker.clone()).ok()?;
             Some(TerminalTab {
-                id: item.id,
-                title: item.title,
-                title_number: item.title_number,
-                custom_title: item.custom_title,
-                session: TabSession::attached(session),
-                backend: TabBackend::Stream(handle),
-                scroll_px_accum: 0.0,
-                drag: mount::TextDrag::Idle,
-                edge_scroll: None,
-                mount: mount::Mount::Live { connection: 0 },
-                fit: Cell::new(mount::Fit::Unmeasured),
-                preedit: None,
-                cwd: directory.clone(),
-                find: None,
-                focused: Cell::new(false),
-                hover: HoverLink::None,
-                quote_source: Cell::new(None),
-                retained: crate::retained::TabRetained::default(),
+                id: item.id, title: item.title, title_number: item.title_number, custom_title: item.custom_title,
+                session: TabSession::attached(session), backend: TabBackend::Stream(handle),
+                scroll_px_accum: 0.0, drag: mount::TextDrag::Idle, edge_scroll: None,
+                mount: mount::Mount::Live { connection: 0 }, fit: Cell::new(mount::Fit::Unmeasured),
+                preedit: None, cwd: directory.clone(), find: None, focused: Cell::new(false),
+                hover: HoverLink::None, quote_source: Cell::new(None), retained: crate::retained::TabRetained::default(),
             })
         })
         .collect();
 
-    if tabs.is_empty() {
-        return false;
-    }
-    let active = stored
-        .active
-        .filter(|id| tabs.iter().any(|t| &t.id == id))
-        .or_else(|| tabs.first().map(|t| t.id.clone()));
-    host.terminal_mut()
-        .workspaces
-        .insert(ws_key.to_owned(), TerminalWorkspace { directory, active, tabs, ..TerminalWorkspace::default() });
+    if tabs.is_empty() { return false; }
+    let active = resolve_active(stored.active.as_deref(), tabs.iter().map(|t| t.id.as_str()));
+    host.terminal_mut().workspaces.insert(ws_key.to_owned(), TerminalWorkspace { directory, active, tabs, ..TerminalWorkspace::default() });
     true
 }
 

@@ -152,10 +152,6 @@ impl App {
         self.open_settings_page(page, tx);
     }
 
-    pub fn show_settings_page(&mut self, page: pages::Page) {
-        pages::show_page(self, page);
-    }
-
     pub fn open_settings_page(&mut self, page: pages::Page, tx: &mut Tx) {
         pages::open_page(self, page, tx);
     }

@@ -80,7 +80,8 @@ impl Grid {
 
 /// How a step of the worker ended.
 enum Flow {
-    Continue,
+    /// Sleep up to this duration for socket, command, or deadline wake.
+    Wait(Option<std::time::Duration>),
     /// The worker ends with this status (`None`: a shutdown, nothing to say).
     End(Option<SessionStatus>),
 }
@@ -102,43 +103,32 @@ pub(crate) fn run_persistent_worker(
         Ok(start) => start,
         Err(status) => return finish(&shared, &waker, status),
     };
-    let Some((mut screen, mut grid)) = restore(&config, &snapshot, &shared, &waker) else { return };
-    let mut conn = Connection::new();
-    let mut sizing = Sizing::Unmeasured;
+    let Some(mut worker) = Worker::new(&config, &snapshot, &shared, &waker, &id) else { return };
     let ws = match connect(&url) {
         Ok(socket) => socket,
         // Setting the socket up failed (`socket.errored`).
-        Err(_) => return errored(&mut conn, &shared, &waker),
+        Err(_) => return worker.errored(),
     };
     // A keystroke is a few bytes: send it now, not after the last one's ACK (Nagle).
     tcp(&ws).set_nodelay(true).ok();
     let Ok(mut ws) = wait.watch(ws) else {
         return finish(&shared, &waker, failed(Failure::Failed));
     };
-    shared.set_status(SessionStatus::Connected);
-    waker();
-
-    // A terminal on a Windows server is a pseudoconsole (opencode-pty asks for win32 input).
-    let console = opencode_kit::path::windows(&snapshot.info.cwd);
-    let mut worker = Worker { conn: &mut conn, sizing: &mut sizing, grid: &mut grid, screen: &mut screen, shared: &shared, waker: &waker, id: &id, console, unflushed: false };
+    finish(&shared, &waker, SessionStatus::Connected);
     let end = loop {
-        let (flow, more) = worker.step(&cmd_rx, &mut ws);
-        if let Flow::End(status) = flow {
-            break status;
-        }
         // Asleep in the kernel until the socket has data (or room, while a frame waits to go
         // out), a command or a read of the snapshot wakes it, or a deadline passes.
-        let timeout = if more { Some(std::time::Duration::ZERO) } else { worker.next_deadline() };
-        ws.wait(worker.unflushed, timeout);
+        match worker.step(&cmd_rx, &mut ws) {
+            Flow::Wait(timeout) => ws.wait(worker.unflushed, timeout),
+            Flow::End(status) => break status,
+        }
     };
     match end {
         Some(status) => {
             drop(ws);
             finish(&shared, &waker, status);
         }
-        None => {
-            ws.close_blocking();
-        }
+        None => ws.close_blocking(),
     }
 }
 
@@ -180,31 +170,6 @@ fn replays_all(snapshot: &PersistentPtySnapshot) -> bool {
     snapshot.info.head == 0
 }
 
-/// The emulator with the snapshot's checkpoint on it (unless the whole output replays), at the
-/// server's size, published; `None` when the emulator can't start.
-fn restore(config: &TerminalConfig, snapshot: &PersistentPtySnapshot, shared: &SharedState, waker: &Waker) -> Option<(Screen, Grid)> {
-    let core = build_core(config, None).ok()?;
-    let mut screen = Screen::new(core, false);
-    let mut grid = Grid { cell_px: (config.cell_w_px.max(1), config.cell_h_px.max(1)), size: (config.cols.max(1), config.rows.max(1)) };
-    grid.resize(&mut screen.core, snapshot.info.size);
-    screen.core.feed(DEFAULT_CURSOR);
-    if !replays_all(snapshot) {
-        screen.core.feed(&snapshot.checkpoint);
-    }
-    let _ = screen.core.take_pty_writes();
-    screen.changed(shared, waker);
-    Some((screen, grid))
-}
-
-/// The socket couldn't be set up (`socket.errored`): the connection says how that ends.
-fn errored(conn: &mut Connection, shared: &SharedState, waker: &Waker) {
-    for effect in conn.step(Event::SocketErrored) {
-        if let Effect::Fail(failure) = effect {
-            return finish(shared, waker, failed(failure));
-        }
-    }
-}
-
 /// The socket a worker reads and writes: tungstenite's natively, the page's in a browser
 /// (`persistent_pty_web.rs`). A read with nothing waiting is `WouldBlock`.
 trait Link {
@@ -227,10 +192,10 @@ impl Link for WatchedSocket<'_> {
 }
 
 struct Worker<'a> {
-    conn: &'a mut Connection,
-    sizing: &'a mut Sizing,
-    grid: &'a mut Grid,
-    screen: &'a mut Screen,
+    conn: Connection,
+    sizing: Sizing,
+    grid: Grid,
+    screen: Screen,
     shared: &'a SharedState,
     waker: &'a Waker,
     id: &'a str,
@@ -240,23 +205,52 @@ struct Worker<'a> {
     unflushed: bool,
 }
 
-impl Worker<'_> {
-    /// How long the worker may sleep: until its next publish or size is due.
-    fn next_deadline(&self) -> Option<std::time::Duration> {
-        let now = Instant::now();
-        [self.screen.deadline(), self.sizing.deadline()].into_iter().flatten().min().map(|at| at.saturating_duration_since(now))
+impl<'a> Worker<'a> {
+    /// Restores the emulator with the snapshot's checkpoint (unless the whole output replays) at
+    /// the server's size, published and ready to attach a socket; `None` when the emulator can't start.
+    fn new(config: &TerminalConfig, snapshot: &PersistentPtySnapshot, shared: &'a SharedState, waker: &'a Waker, id: &'a str) -> Option<Self> {
+        let core = build_core(config, None).ok()?;
+        let mut screen = Screen::new(core, false);
+        let mut grid = Grid { cell_px: (config.cell_w_px.max(1), config.cell_h_px.max(1)), size: (config.cols.max(1), config.rows.max(1)) };
+        grid.resize(&mut screen.core, snapshot.info.size);
+        screen.core.feed(DEFAULT_CURSOR);
+        if !replays_all(snapshot) {
+            screen.core.feed(&snapshot.checkpoint);
+        }
+        let _ = screen.core.take_pty_writes();
+        screen.changed(shared, waker);
+        Some(Self {
+            conn: Connection::new(),
+            sizing: Sizing::Unmeasured,
+            grid,
+            screen,
+            shared,
+            waker,
+            id,
+            // A terminal on a Windows server is a pseudoconsole (opencode-pty asks for win32 input).
+            console: opencode_kit::path::windows(&snapshot.info.cwd),
+            unflushed: false,
+        })
     }
 
-    /// Takes every command, then the socket's output up to the coalescing budget; `more` says
-    /// the socket still had output when the budget ran out.
-    fn step(&mut self, cmd_rx: &Receiver<WorkerCmd>, ws: &mut impl Link) -> (Flow, bool) {
+    /// The socket couldn't be set up (`socket.errored`): the connection says how that ends.
+    fn errored(&mut self) {
+        for effect in self.conn.step(Event::SocketErrored) {
+            if let Effect::Fail(failure) = effect {
+                return finish(self.shared, self.waker, failed(failure));
+            }
+        }
+    }
+
+    /// Takes every command, then the socket's output up to the coalescing budget.
+    fn step(&mut self, cmd_rx: &Receiver<WorkerCmd>, ws: &mut impl Link) -> Flow {
         let mut dirty = false;
         let mut events = Vec::new();
         let mut show = Vec::new();
         let now = Instant::now();
         loop {
             match cmd_rx.try_recv() {
-                Ok(WorkerCmd::Shutdown) | Err(TryRecvError::Disconnected) => return (Flow::End(None), false),
+                Ok(WorkerCmd::Shutdown) | Err(TryRecvError::Disconnected) => return Flow::End(None),
                 Ok(WorkerCmd::Resize { cols, rows, cell_w_px, cell_h_px }) => {
                     self.grid.cell_px = (cell_w_px.max(1), cell_h_px.max(1));
                     let size = self.grid.size;
@@ -273,9 +267,9 @@ impl Worker<'_> {
                 Ok(WorkerCmd::Break) if self.console => events.push(Event::Input(CTRL_BREAK.to_vec())),
                 Ok(WorkerCmd::Show(reply)) => show.push(reply),
                 Ok(cmd) => {
-                    let (mut input, mut resized) = (Vec::new(), None);
-                    if !apply_worker_cmd(cmd, self.screen, self.shared, &mut input, &mut resized, &mut dirty) {
-                        return (Flow::End(None), false);
+                    let mut input = Vec::new();
+                    if !apply_worker_cmd(cmd, &mut self.screen, self.shared, &mut input, &mut dirty) {
+                        return Flow::End(None);
                     }
                     if !input.is_empty() {
                         events.push(Event::Input(input));
@@ -288,7 +282,7 @@ impl Worker<'_> {
         for event in events {
             let effects = self.conn.step(event);
             if let Some(flow) = self.carry_out(effects, ws) {
-                return (flow, false);
+                return flow;
             }
         }
 
@@ -341,12 +335,12 @@ impl Worker<'_> {
             let effects = self.conn.step(event);
             dirty = true;
             if let Some(flow) = self.carry_out(effects, ws) {
-                return (flow, false);
+                return flow;
             }
-            if let (true, Connection::Exited { code }) = (ended, &*self.conn) {
+            if let (true, Connection::Exited { code }) = (ended, &self.conn) {
                 let code = *code;
                 self.screen.last(self.shared, self.waker);
-                return (Flow::End(Some(SessionStatus::Exited { code })), false);
+                return Flow::End(Some(SessionStatus::Exited { code }));
             }
         }
 
@@ -354,7 +348,7 @@ impl Worker<'_> {
             self.unflushed = match ws.flush() {
                 Ok(()) => false,
                 Err(tungstenite::Error::Io(e)) if e.kind() == ErrorKind::WouldBlock => true,
-                Err(_) => return (Flow::End(Some(failed(Failure::Disconnected))), false),
+                Err(_) => return Flow::End(Some(failed(Failure::Disconnected))),
             };
         }
 
@@ -366,10 +360,14 @@ impl Worker<'_> {
         for reply in show {
             self.screen.show(self.shared, self.waker, reply);
         }
-        if !more {
+        let timeout = if more {
+            Some(std::time::Duration::ZERO)
+        } else {
             self.screen.tick_idle(self.shared);
-        }
-        (Flow::Continue, more)
+            let now = Instant::now();
+            [self.screen.deadline(), self.sizing.deadline()].into_iter().flatten().min().map(|at| at.saturating_duration_since(now))
+        };
+        Flow::Wait(timeout)
     }
 
     /// Carries out the connection's effects; returns how a failure ends the worker.

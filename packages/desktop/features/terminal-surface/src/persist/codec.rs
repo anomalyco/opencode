@@ -1,6 +1,6 @@
 //! Persisted terminal workspace models (`StoredPty`, `StoredWorkspace`) and base64url key codec.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 use serde_json::{Value, json};
 use terminal::RestoreState;
@@ -131,11 +131,7 @@ impl StoredWorkspace {
                 }
             }
         }
-        let active = v["active"]
-            .as_str()
-            .filter(|id| seen.contains(*id))
-            .map(str::to_owned)
-            .or_else(|| all.first().map(|p| p.id.clone()));
+        let active = resolve_active(v["active"].as_str(), all.iter().map(|p| p.id.as_str()));
         Self { active, all }
     }
 
@@ -145,6 +141,76 @@ impl StoredWorkspace {
             .saturating_add(self.active.as_ref().map_or(0, String::capacity))
             .saturating_add(self.all.capacity().saturating_mul(std::mem::size_of::<StoredPty>()))
             .saturating_add(tab_heap)
+    }
+}
+
+/// `(id, title, title_number, custom_title)` — lightweight metadata fingerprint without VT buffers.
+pub(super) type TabMeta = (String, String, usize, bool);
+
+#[derive(Clone, PartialEq, Eq)]
+pub(super) struct WorkspaceMeta {
+    active: Option<String>,
+    tabs: Vec<TabMeta>,
+}
+
+pub(super) fn resolve_active<'a>(active: Option<&str>, mut ids: impl Iterator<Item = &'a str>) -> Option<String> {
+    let first = ids.next()?;
+    let chosen = active.filter(|&want| want == first || ids.any(|id| id == want)).unwrap_or(first);
+    Some(chosen.to_owned())
+}
+
+impl WorkspaceMeta {
+    pub(super) fn from_iter<'a>(active: Option<&str>, tabs: impl Iterator<Item = (&'a str, &'a str, usize, bool)>) -> Self {
+        let tabs: Vec<TabMeta> = tabs.map(|(id, t, n, c)| (id.to_owned(), t.to_owned(), n, c)).collect();
+        let active = resolve_active(active, tabs.iter().map(|t| t.0.as_str()));
+        Self { active, tabs }
+    }
+
+    pub(super) fn from_stored(sw: &StoredWorkspace) -> Self {
+        Self::from_iter(sw.active.as_deref(), sw.all.iter().map(|t| (t.id.as_str(), t.title.as_str(), t.title_number, t.custom_title)))
+    }
+
+    /// True when tab IDs, order, and active selection match (only tab titles/flags changed).
+    pub(super) fn is_title_only_diff(&self, other: &Self) -> bool {
+        self.active == other.active && self.tabs.len() == other.tabs.len() && self.tabs.iter().zip(&other.tabs).all(|(a, b)| a.0 == b.0)
+    }
+
+    pub(super) fn estimated_bytes(&self) -> usize {
+        let tabs: usize = self
+            .tabs
+            .iter()
+            .map(|(id, title, _, _)| id.capacity().saturating_add(title.capacity()))
+            .fold(0, usize::saturating_add);
+        std::mem::size_of::<Self>()
+            .saturating_add(self.active.as_ref().map_or(0, String::capacity))
+            .saturating_add(self.tabs.capacity().saturating_mul(std::mem::size_of::<TabMeta>()))
+            .saturating_add(tabs)
+    }
+}
+
+/// Hash-only change-detection digest (`u64` hash + byte len) replacing full retained JSON strings.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) struct RowDigest {
+    hash: u64,
+    len: usize,
+}
+
+impl RowDigest {
+    pub(super) fn of(json: &str) -> Self {
+        use std::hash::{DefaultHasher, Hasher};
+        let mut h = DefaultHasher::new();
+        h.write(json.as_bytes());
+        Self { hash: h.finish(), len: json.len() }
+    }
+}
+
+pub(super) fn fill_missing_buffers(tabs: &mut [StoredPty], raw: &Value) {
+    let mut buffers: HashMap<String, String> =
+        StoredWorkspace::from_json(raw).all.into_iter().filter_map(|p| p.buffer.map(|b| (p.id, b))).collect();
+    for item in tabs {
+        if item.buffer.is_none() {
+            item.buffer = buffers.remove(&item.id);
+        }
     }
 }
 

@@ -259,31 +259,6 @@ pub(crate) fn evict_expired_rows(pane: &TerminalPane, now: Instant, delay: Durat
     })
 }
 
-/// Drops cached `GRID_ROWS` for every tab owned by `pane` where `is_visible(tab_id, panel_key)`
-/// returns `false`, preserving visible tabs and tabs belonging to other windows.
-pub(crate) fn trim_hidden_rows_for_pane(
-    pane: &TerminalPane,
-    is_visible: impl Fn(&str, &str) -> bool,
-    now: Instant,
-    narrow_grace: Duration,
-) -> usize {
-    GRID_ROWS.with_borrow_mut(|cache| {
-        let before = cache.len();
-        cache.retain(|tab_id, entry| {
-            if !pane_owns_tab(pane, tab_id) {
-                return true;
-            }
-            is_visible(tab_id.as_str(), entry.panel_key.as_str())
-                || matches!(entry.vis, TabVis::Shown { at, narrow: true } if now < at + narrow_grace)
-        });
-        let dropped = before.saturating_sub(cache.len());
-        if dropped > 0 {
-            shrink_outer(cache);
-        }
-        dropped
-    })
-}
-
 /// Approximate heap bytes retained by thread-local `GRID_ROWS` caches on the UI thread.
 pub(crate) fn estimated_bytes() -> usize {
     GRID_ROWS.with_borrow(|cache| {

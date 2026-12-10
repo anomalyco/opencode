@@ -25,9 +25,7 @@ use crate::inbox::{Inbox, SocketWait};
 use crate::persistent_pty::run_persistent_worker;
 use crate::publish::{self, Handoff, Publish};
 use crate::theme::TerminalTheme;
-use crate::types::{
-    GridPoint, KeyInput, MouseInput, ScrollOp, SelectionOp, TerminalSnapshot, VtEvent,
-};
+use crate::types::{KeyInput, MouseInput, ScrollOp, SelectionOp, TerminalSnapshot, VtEvent};
 
 /// Matches official OpenCode's `persistedScrollbackRows` (`packages/gui-plugins/src/terminal/terminal.tsx`).
 pub const MAX_PERSIST_SCROLLBACK: usize = 2_000;
@@ -166,8 +164,6 @@ impl SharedState {
 #[derive(Clone)]
 pub struct StreamHandle {
     inbox: Inbox,
-    written: Arc<Mutex<Vec<u8>>>,
-    resizes: Arc<Mutex<Vec<(u16, u16)>>>,
 }
 
 impl StreamHandle {
@@ -177,14 +173,6 @@ impl StreamHandle {
 
     pub fn exit(&self, code: Option<u32>) {
         self.inbox.send(WorkerCmd::Exit(code));
-    }
-
-    pub fn take_written(&self) -> Vec<u8> {
-        std::mem::take(&mut *self.written.lock())
-    }
-
-    pub fn take_resizes(&self) -> Vec<(u16, u16)> {
-        std::mem::take(&mut *self.resizes.lock())
     }
 }
 
@@ -220,30 +208,17 @@ impl TerminalSession {
     ) -> Result<(Self, StreamHandle), String> {
         let (tx, rx) = mpsc::channel();
         let inbox = Inbox::channel(tx);
-        let written = Arc::new(Mutex::new(Vec::new()));
-        let resizes = Arc::new(Mutex::new(Vec::new()));
 
         let (init_snap, init_revealed, init_cursor) = bootstrap_initial(&config, restore.as_ref())?;
         let shared = Arc::new(SharedState::new(init_snap, SessionStatus::Connected, init_cursor, init_revealed));
 
         let worker_shared = shared.clone();
-        let worker_written = written.clone();
-        let worker_resizes = resizes.clone();
         std::thread::Builder::new()
             .name("terminal-stream".into())
-            .spawn(move || {
-                run_stream_worker(config, restore, rx, worker_shared, worker_written, worker_resizes, waker);
-            })
+            .spawn(move || run_stream_worker(config, restore, rx, worker_shared, waker))
             .map_err(|e| format!("failed to spawn terminal worker: {e}"))?;
 
-        Ok((
-            Self { shared, inbox: inbox.clone() },
-            StreamHandle {
-                inbox,
-                written,
-                resizes,
-            },
-        ))
+        Ok((Self { shared, inbox: inbox.clone() }, StreamHandle { inbox }))
     }
 
     /// Attaches to an OpenCode session terminal (`persistent_pty.rs`): restores its screen from
@@ -381,11 +356,15 @@ impl TerminalSession {
         self.inbox.send(WorkerCmd::FindStep(older));
     }
 
+    fn ask_worker<T>(&self, cmd: impl FnOnce(Sender<T>) -> WorkerCmd) -> Option<T> {
+        let (tx, rx) = mpsc::channel();
+        self.inbox.send(cmd(tx)).then_some(())?;
+        rx.recv_timeout(SHOW_WAIT).ok()
+    }
+
     /// The OSC 8 link of a viewport cell, asked of the worker (a click's wait: microseconds).
     pub fn hyperlink_at(&self, col: u16, row: u16) -> Option<String> {
-        let (tx, rx) = mpsc::channel();
-        self.inbox.send(WorkerCmd::LinkAt { col, row, reply: tx }).then_some(())?;
-        rx.recv_timeout(SHOW_WAIT).ok().flatten()
+        self.ask_worker(|reply| WorkerCmd::LinkAt { col, row, reply }).flatten()
     }
 
     /// Drops the scrollback in this window's view, keeping the screen (ED 3).
@@ -395,23 +374,7 @@ impl TerminalSession {
 
     /// The selection as HTML, its colours inline.
     pub fn selected_html(&self) -> Option<String> {
-        let (tx, rx) = mpsc::channel();
-        self.inbox.send(WorkerCmd::SelectionHtml(tx)).then_some(())?;
-        rx.recv_timeout(SHOW_WAIT).ok().flatten()
-    }
-
-    pub fn select_range_viewport(&self, start: (u16, u16), end: (u16, u16), rectangular: bool) {
-        self.select(SelectionOp::Range {
-            start: GridPoint::Viewport {
-                col: start.0,
-                row: start.1,
-            },
-            end: GridPoint::Viewport {
-                col: end.0,
-                row: end.1,
-            },
-            rectangular,
-        });
+        self.ask_worker(WorkerCmd::SelectionHtml).flatten()
     }
 
     pub fn set_theme(&self, theme: TerminalTheme) {
@@ -419,13 +382,7 @@ impl TerminalSession {
     }
 
     pub fn persist_handle(&self) -> SessionPersistHandle {
-        SessionPersistHandle {
-            inbox: self.inbox.clone(),
-        }
-    }
-
-    pub fn persist_snapshot(&self, timeout: Duration) -> Option<PersistedTerminal> {
-        self.persist_handle().capture(timeout)
+        SessionPersistHandle { inbox: self.inbox.clone() }
     }
 }
 
@@ -621,13 +578,12 @@ fn find_frame_end(bytes: &[u8], end: &[u8]) -> Option<usize> {
 }
 
 /// Applies a command that changes the emulator; `false` ends the worker. Encoded input goes to
-/// `out_bytes`, a resize to `resized`; `dirty` says the screen changed.
+/// `out_bytes`; `dirty` says the screen changed.
 pub(crate) fn apply_worker_cmd(
     cmd: WorkerCmd,
     screen: &mut Screen,
     shared: &SharedState,
     out_bytes: &mut Vec<u8>,
-    resized: &mut Option<(u16, u16)>,
     dirty: &mut bool,
 ) -> bool {
     let core = &mut screen.core;
@@ -642,7 +598,6 @@ pub(crate) fn apply_worker_cmd(
         }
         WorkerCmd::Resize { cols, rows, cell_w_px, cell_h_px } => {
             core.resize(cols, rows, cell_w_px, cell_h_px);
-            *resized = Some((cols.max(1), rows.max(1)));
             *dirty = true;
         }
         WorkerCmd::Select(op) => {
@@ -712,8 +667,6 @@ fn run_stream_worker(
     restore: Option<RestoreState>,
     rx: Receiver<WorkerCmd>,
     shared: Arc<SharedState>,
-    written: Arc<Mutex<Vec<u8>>>,
-    resizes: Arc<Mutex<Vec<(u16, u16)>>>,
     waker: Waker,
 ) {
     let Ok(core) = build_core(&config, restore.as_ref()) else {
@@ -721,6 +674,7 @@ fn run_stream_worker(
     };
     let mut screen = Screen::new(core, true);
     let mut more = false;
+    let mut sink = Vec::new();
 
     loop {
         // Asleep until a command, output, frame hold, or idle scrollback compression step.
@@ -738,13 +692,12 @@ fn run_stream_worker(
         };
 
         let mut dirty = false;
-        let mut out_bytes = Vec::new();
-        let mut resized = None;
         let mut show = None;
         let burst = Instant::now();
         let mut fed = 0usize;
         let mut next = first;
         more = false;
+        sink.clear();
         while let Some(cmd) = next.take() {
             if let WorkerCmd::Output(chunk) = &cmd {
                 fed += chunk.len();
@@ -754,11 +707,11 @@ fn run_stream_worker(
                 WorkerCmd::Output(chunk) => {
                     shared.cursor.fetch_add(chunk.len() as i64, Ordering::AcqRel);
                     screen.feed(&chunk, &shared, &waker);
-                    out_bytes.extend_from_slice(&screen.core.take_pty_writes());
+                    let _ = screen.core.take_pty_writes();
                     dirty = true;
                 }
                 cmd => {
-                    if !apply_worker_cmd(cmd, &mut screen, &shared, &mut out_bytes, &mut resized, &mut dirty) {
+                    if !apply_worker_cmd(cmd, &mut screen, &shared, &mut sink, &mut dirty) {
                         return;
                     }
                 }
@@ -772,13 +725,6 @@ fn run_stream_worker(
                 Err(TryRecvError::Empty) => None,
                 Err(TryRecvError::Disconnected) => return,
             };
-        }
-
-        if let Some(sz) = resized {
-            resizes.lock().push(sz);
-        }
-        if !out_bytes.is_empty() {
-            written.lock().extend_from_slice(&out_bytes);
         }
         if dirty {
             screen.changed(&shared, &waker);

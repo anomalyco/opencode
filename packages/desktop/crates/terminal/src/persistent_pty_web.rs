@@ -22,7 +22,7 @@ use tungstenite::protocol::frame::coding::CloseCode;
 use wasm_bindgen::JsCast;
 use wasm_bindgen::closure::Closure;
 
-use super::{Connection, Failure, Flow, Link, Sizing, Worker, errored, failed, fetch, finish, restore};
+use super::{Failure, Flow, Link, Worker, failed, fetch, finish};
 use crate::inbox::SocketWait;
 use crate::pty::{SessionStatus, SharedState, TerminalConfig, WorkerCmd};
 
@@ -61,30 +61,23 @@ pub(crate) fn start(
             Ok(start) => start,
             Err(status) => return finish(&shared, &waker, status),
         };
-        let Some((mut screen, mut grid)) = restore(&config, &snapshot, &shared, &waker) else { return };
-        let mut conn = Connection::new();
-        let mut sizing = Sizing::Unmeasured;
-        let Some(mut socket) = PageSocket::open(&url, wait.clone()) else { return errored(&mut conn, &shared, &waker) };
-        while !socket.state.borrow().open {
-            if socket.state.borrow().closed {
-                return errored(&mut conn, &shared, &waker);
+        let Some(mut worker) = Worker::new(&config, &snapshot, &shared, &waker, &id) else { return };
+        let Some(mut socket) = PageSocket::open(&url, wait.clone()) else { return worker.errored() };
+        loop {
+            match socket.phase() {
+                PageWsPhase::Open | PageWsPhase::ClosedAfterOpen => break,
+                PageWsPhase::ClosedBeforeOpen => return worker.errored(),
+                PageWsPhase::Connecting => wait.wait(None).await,
             }
-            wait.wait(None).await;
         }
-        shared.set_status(SessionStatus::Connected);
-        waker();
-
-        let console = opencode_kit::path::windows(&snapshot.info.cwd);
-        let mut worker = Worker { conn: &mut conn, sizing: &mut sizing, grid: &mut grid, screen: &mut screen, shared: &shared, waker: &waker, id: &id, console, unflushed: false };
+        finish(&shared, &waker, SessionStatus::Connected);
         let end = loop {
-            let (flow, more) = worker.step(&cmd_rx, &mut socket);
-            if let Flow::End(status) = flow {
-                break status;
-            }
             // Until the socket has data, a command or a read of the snapshot wakes the task, or
             // a deadline passes; output left over from the last budget, at once.
-            let timeout = if more { Some(std::time::Duration::ZERO) } else { worker.next_deadline() };
-            wait.wait(timeout).await;
+            match worker.step(&cmd_rx, &mut socket) {
+                Flow::Wait(timeout) => wait.wait(timeout).await,
+                Flow::End(status) => break status,
+            }
         };
         socket.close();
         if let Some(status) = end {
@@ -93,11 +86,44 @@ pub(crate) fn start(
     });
 }
 
+/// Explicit browser `WebSocket` lifecycle machine (replaces `open`/`closed` booleans).
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+enum PageWsPhase {
+    #[default]
+    Connecting,
+    Open,
+    ClosedBeforeOpen,
+    ClosedAfterOpen,
+}
+
+#[derive(Clone, Copy)]
+enum PageWsEvent {
+    Opened,
+    Closed,
+}
+
+impl PageWsPhase {
+    /// Transitions on a socket lifecycle callback; returns `true` when a close frame should be queued.
+    fn step(&mut self, event: PageWsEvent) -> bool {
+        let (next, emit_close) = match (*self, event) {
+            (Self::Connecting, PageWsEvent::Opened) => (Self::Open, false),
+            (Self::Connecting, PageWsEvent::Closed) => (Self::ClosedBeforeOpen, true),
+            (Self::Open, PageWsEvent::Closed) => (Self::ClosedAfterOpen, true),
+            (same, _) => (same, false),
+        };
+        *self = next;
+        emit_close
+    }
+
+    fn is_closed(self) -> bool {
+        matches!(self, Self::ClosedBeforeOpen | Self::ClosedAfterOpen)
+    }
+}
+
 /// What the socket's listeners have handed the task.
 #[derive(Default)]
 struct State {
-    open: bool,
-    closed: bool,
+    phase: PageWsPhase,
     messages: VecDeque<Message>,
 }
 
@@ -121,7 +147,9 @@ impl PageSocket {
             })
         };
         let listeners = [
-            listener(|s, _| s.open = true),
+            listener(|s, _| {
+                s.phase.step(PageWsEvent::Opened);
+            }),
             listener(|s, event| {
                 let Some(m) = event.dyn_ref::<web_sys::MessageEvent>() else { return };
                 let data = m.data();
@@ -134,10 +162,9 @@ impl PageSocket {
             // A close after an error says the rest (a dropped connection closes with 1006).
             listener(|_, _| {}),
             listener(|s, event| {
-                if s.closed {
+                if !s.phase.step(PageWsEvent::Closed) {
                     return;
                 }
-                s.closed = true;
                 let frame = event.dyn_ref::<web_sys::CloseEvent>().map(|c| CloseFrame { code: CloseCode::from(c.code()), reason: c.reason().into() });
                 s.messages.push_back(Message::Close(frame));
             }),
@@ -147,6 +174,10 @@ impl PageSocket {
         ws.set_onerror(Some(listeners[2].as_ref().unchecked_ref()));
         ws.set_onclose(Some(listeners[3].as_ref().unchecked_ref()));
         Some(PageSocket { ws, state, _listeners: listeners })
+    }
+
+    fn phase(&self) -> PageWsPhase {
+        self.state.borrow().phase
     }
 
     fn close(&self) {
@@ -163,7 +194,7 @@ impl Link for PageSocket {
         let mut state = self.state.borrow_mut();
         match state.messages.pop_front() {
             Some(message) => Ok(message),
-            None if state.closed => Err(tungstenite::Error::AlreadyClosed),
+            None if state.phase.is_closed() => Err(tungstenite::Error::AlreadyClosed),
             None => Err(tungstenite::Error::Io(ErrorKind::WouldBlock.into())),
         }
     }

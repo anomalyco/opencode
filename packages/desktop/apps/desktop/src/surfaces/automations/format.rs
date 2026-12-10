@@ -82,15 +82,6 @@ pub fn trigger_label(row: &AutomationInfo) -> String {
     }
 }
 
-/// The raw cron text of a cron trigger whose label is a description of it, for the inspector to
-/// show beside the description. One with no description is already its own label.
-pub fn described_cron(row: &AutomationInfo) -> Option<&str> {
-    match &row.trigger {
-        AutomationTrigger::Cron { cron, .. } if describe_cron(cron).is_some() => Some(cron.as_str()),
-        _ => None,
-    }
-}
-
 /// The exact Unix-millisecond instant of a one-time `At` trigger, when known from `next_due_at`,
 /// an explicit offset in `at` (`Z` or `±HH:MM`), or a fixed-offset `row.tz` (such as `UTC`).
 pub fn at_trigger_instant(row: &AutomationInfo) -> Option<i64> {
@@ -628,21 +619,6 @@ pub fn relative_time(at_ms: i64, now_ms: i64) -> String {
         .unwrap_or_else(|| date::relative(days, Unit::Day))
 }
 
-/// How long until `at` in the list's chip: "5m", "2h", "3d", at least 1 (format.ts:shortDuration).
-/// Official writes it with `Intl.NumberFormat`'s narrow units; the sidebar's elapsed times are
-/// the same narrow forms, translated.
-pub fn short_duration(at_ms: i64, now_ms: i64) -> String {
-    let minutes = (((at_ms - now_ms) as f64 / 60_000.0).round() as i64).max(1);
-    let count = |per: f64| ((minutes as f64 / per).round() as u64).max(1);
-    if minutes < 60 {
-        return opencode_i18n::plural!("sidebar.inbox.elapsed.minutes", count(1.0));
-    }
-    if minutes < 1440 {
-        return opencode_i18n::plural!("sidebar.inbox.elapsed.hours", count(60.0));
-    }
-    opencode_i18n::plural!("sidebar.inbox.elapsed.days", count(1440.0))
-}
-
 /// Status string for the inspector subtitle (format.ts:statusLabel).
 pub fn status_label(row: &AutomationInfo) -> &'static str {
     match (row.status, row.last_outcome) {
@@ -651,51 +627,6 @@ pub fn status_label(row: &AutomationInfo) -> &'static str {
         (AutomationStatus::Active, _) => t!("automations.status.active"),
         (AutomationStatus::Paused, _) => t!("automations.status.paused"),
         (AutomationStatus::Done, _) => t!("automations.status.done"),
-    }
-}
-
-/// What a run that didn't simply fire says beside its time; a run that fired says nothing.
-pub fn outcome_note(outcome: Option<AutomationOutcome>) -> Option<&'static str> {
-    match outcome? {
-        AutomationOutcome::Fired => None,
-        AutomationOutcome::Late => Some(t!("rune.automations.outcome.late")),
-        AutomationOutcome::Skipped => Some(t!("rune.automations.outcome.skipped")),
-        AutomationOutcome::Disabled => Some(t!("rune.automations.outcome.disabled")),
-        AutomationOutcome::Failed => Some(t!("automations.note.failed")),
-        AutomationOutcome::Expired => Some(t!("automations.status.expired")),
-    }
-}
-
-/// The session a run woke, from the first line of its output.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Delivery<'a> {
-    Prompted(&'a str),
-    Subagent(&'a str),
-}
-
-impl<'a> Delivery<'a> {
-    pub fn session(self) -> &'a str {
-        match self {
-            Self::Prompted(id) | Self::Subagent(id) => id,
-        }
-    }
-}
-
-/// A run's output as the session it woke and what it logged after: the server writes
-/// `Prompted <session>` or `Started subagent <session>` as the first line
-/// (packages/core/src/automation.ts:217 `deliverySummary`). Output that starts any other way is
-/// all log.
-pub fn split_output(output: &str) -> (Option<Delivery<'_>>, &str) {
-    let (first, rest) = output.split_once('\n').unwrap_or((output, ""));
-    let session = |id: &'_ str| id.starts_with("ses_") && !id.contains(char::is_whitespace);
-    let delivery = first
-        .strip_prefix("Started subagent ")
-        .filter(|id| session(id))
-        .map(Delivery::Subagent)
-        .or_else(|| first.strip_prefix("Prompted ").filter(|id| session(id)).map(Delivery::Prompted));
-    match delivery {
-        Some(delivery) => (Some(delivery), rest),
-        None => (None, output),
     }
 }
 

@@ -20,18 +20,12 @@ static HANDLES: Mutex<Vec<AppHandle<App>>> = Mutex::new(Vec::new());
 
 /// `item` with `bind`'s first chord as its key equivalent, none while the command is unbound.
 pub fn keyed(item: MenuItem<App>, bind: Bind) -> MenuItem<App> {
-    match bind.shortcut() {
-        Some(keys) => item.key_equivalent(keys),
-        None => item,
-    }
+    if let Some(keys) = bind.shortcut() { item.key_equivalent(keys) } else { item }
 }
 
 /// `keyed` for a built-in plugin's command.
 fn keyed_plugin(item: MenuItem<App>, bind: crate::keymap::PluginBind) -> MenuItem<App> {
-    match bind.shortcut() {
-        Some(keys) => item.key_equivalent(keys),
-        None => item,
-    }
+    if let Some(keys) = bind.shortcut() { item.key_equivalent(keys) } else { item }
 }
 
 /// `keyed`, but showing Desktop's accelerator `chord` while the command still answers to it
@@ -48,10 +42,12 @@ fn keyed_as(item: MenuItem<App>, bind: Bind, chord: &str) -> MenuItem<App> {
 
 /// `item` with Desktop's fixed accelerator `keys`, for an action no command binds.
 fn fixed(item: MenuItem<App>, keys: &str) -> MenuItem<App> {
-    match keys.parse() {
-        Ok(keys) => item.key_equivalent(keys),
-        Err(_) => item,
-    }
+    if let Ok(keys) = keys.parse() { item.key_equivalent(keys) } else { item }
+}
+
+fn act_item(menu: Option<&'static str>, id: &'static str, label: &'static str, act: Act) -> MenuItem<App> {
+    let item = MenuItem::with_action(label, move |s: &mut App, tx: &mut Tx| run(s, act, tx)).id(id);
+    if let Some(m) = menu { item.menu(m) } else { item }
 }
 
 fn items_in(app: Option<&App>) -> Vec<MenuItem<App>> {
@@ -96,14 +92,14 @@ fn app(
         .into_iter()
         .map(|e| build_plugin_native_item(e, all_plugins))
         .chain([
-            keyed(MenuItem::new(t!("desktop.menu.settings"), |s: &mut App, tx: &mut Tx| run(s, Act::Settings, tx)).id("App/Settings"), Bind::Settings).keys_first(),
-            MenuItem::new(t!("desktop.menu.reloadWebview"), |s: &mut App, tx: &mut Tx| run(s, Act::Reload, tx)).id("App/ReloadWebview"),
+            keyed(act_item(None, "App/Settings", t!("desktop.menu.settings"), Act::Settings), Bind::Settings).keys_first(),
+            act_item(None, "App/ReloadWebview", t!("desktop.menu.reloadWebview"), Act::Reload),
             MenuItem::new(t!("desktop.menu.restart"), |_: &mut App, tx: &mut Tx| {
                 crate::background_notice::mark_relaunch();
                 tx.relaunch();
             })
             .id("App/Restart"),
-            MenuItem::new(t!("desktop.menu.exportLogs"), |s: &mut App, tx: &mut Tx| run(s, Act::ExportLogs, tx)).id("App/ExportLogs"),
+            act_item(None, "App/ExportLogs", t!("desktop.menu.exportLogs"), Act::ExportLogs),
         ])
         .chain(after_builtin.into_iter().map(|e| build_plugin_native_item(e, all_plugins)))
         .collect()
@@ -205,63 +201,61 @@ fn native_submenu_title(menu: &str) -> Option<&'static str> {
 /// Close Tab is Safari's: ⌘W goes to the window first (a focused panel's tab closes), and comes
 /// ahead of the Window menu's Close, so it never closes the last window.
 fn file() -> Vec<MenuItem<App>> {
+    let m = Some("File");
     vec![
-        keyed_as(MenuItem::new(t!("desktop.menu.newSession"), |s: &mut App, tx: &mut Tx| run(s, Act::NewSession, tx)).id("File/NewSession").menu("File"), Bind::TabNew, "mod+n").keys_first(),
-        fixed(MenuItem::new(t!("desktop.menu.newWindow"), |s: &mut App, tx: &mut Tx| run(s, Act::NewWindow, tx)).id("File/NewWindow").menu("File"), "mod+shift+n"),
+        keyed_as(act_item(m, "File/NewSession", t!("desktop.menu.newSession"), Act::NewSession), Bind::TabNew, "mod+n").keys_first(),
+        fixed(act_item(m, "File/NewWindow", t!("desktop.menu.newWindow"), Act::NewWindow), "mod+shift+n"),
         MenuItem::separator().menu("File"),
-        keyed(MenuItem::new(t!("command.tab.close"), |s: &mut App, tx: &mut Tx| run(s, Act::CloseTab, tx)).id("File/CloseTab").menu("File"), Bind::TabClose).keys_first(),
-        fixed(MenuItem::new(t!("desktop.menu.closeWindow"), |s: &mut App, tx: &mut Tx| run(s, Act::CloseWindow, tx)).id("File/CloseWindow").menu("File"), "mod+shift+w"),
+        keyed(act_item(m, "File/CloseTab", t!("command.tab.close"), Act::CloseTab), Bind::TabClose).keys_first(),
+        fixed(act_item(m, "File/CloseWindow", t!("desktop.menu.closeWindow"), Act::CloseWindow), "mod+shift+w"),
         // AppKit's Close All, behind Close Window while Option is held, as official Desktop's File menu has it.
-        fixed(MenuItem::new(t!("rune.menu.file.closeAll"), |s: &mut App, tx: &mut Tx| run(s, Act::CloseAll, tx)).id("File/CloseAll").menu("File").alternate(), "mod+alt+shift+w"),
+        fixed(act_item(m, "File/CloseAll", t!("rune.menu.file.closeAll"), Act::CloseAll).alternate(), "mod+alt+shift+w"),
     ]
 }
 
 /// Delete, between the standard Paste and Select All; it sends the focused field Delete.
 fn edit() -> Vec<MenuItem<App>> {
-    vec![MenuItem::new(t!("desktop.menu.delete"), |s: &mut App, tx: &mut Tx| run(s, Act::Edit(EditKey::Delete), tx)).id("Edit/Delete").menu("Edit").after("paste:")]
+    vec![act_item(Some("Edit"), "Edit/Delete", t!("desktop.menu.delete"), Act::Edit(EditKey::Delete)).after("paste:")]
 }
 
 /// Reload and Toggle Full Screen take the keys Electron's roles give them; Developer Tools are
 /// Rune's knobs (`Bind::Knobs`).
 fn view() -> Vec<MenuItem<App>> {
+    let m = Some("View");
     vec![
-        keyed(MenuItem::new(t!("desktop.menu.toggleSidebar"), |s: &mut App, tx: &mut Tx| run(s, Act::ToggleSidebar, tx)).id("View/ToggleSidebar").menu("View"), Bind::Sidebar).keys_first(),
-        keyed_plugin(MenuItem::new(t!("desktop.menu.toggleTerminal"), |s: &mut App, tx: &mut Tx| run(s, Act::ToggleTerminal, tx)).id("View/ToggleTerminal").menu("View"), crate::keymap::TERMINAL_TOGGLE).keys_first(),
+        keyed(act_item(m, "View/ToggleSidebar", t!("desktop.menu.toggleSidebar"), Act::ToggleSidebar), Bind::Sidebar).keys_first(),
+        keyed_plugin(act_item(m, "View/ToggleTerminal", t!("desktop.menu.toggleTerminal"), Act::ToggleTerminal), crate::keymap::TERMINAL_TOGGLE).keys_first(),
         MenuItem::separator().menu("View"),
-        fixed(MenuItem::new(t!("desktop.menu.reload"), |s: &mut App, tx: &mut Tx| run(s, Act::Reload, tx)).id("View/Reload").menu("View"), "mod+r").keys_first(),
-        keyed(MenuItem::new(t!("desktop.menu.toggleDeveloperTools"), |s: &mut App, tx: &mut Tx| run(s, Act::DevTools, tx)).id("View/ToggleDeveloperTools").menu("View"), Bind::Knobs).keys_first(),
+        fixed(act_item(m, "View/Reload", t!("desktop.menu.reload"), Act::Reload), "mod+r").keys_first(),
+        keyed(act_item(m, "View/ToggleDeveloperTools", t!("desktop.menu.toggleDeveloperTools"), Act::DevTools), Bind::Knobs).keys_first(),
         MenuItem::separator().menu("View"),
-        fixed(MenuItem::new(t!("desktop.menu.actualSize"), |s: &mut App, tx: &mut Tx| run(s, Act::ActualSize, tx)).id("View/ActualSize").menu("View"), "mod+0").keys_first(),
-        fixed(MenuItem::new(t!("desktop.menu.zoomIn"), |s: &mut App, tx: &mut Tx| run(s, Act::ZoomIn, tx)).id("View/ZoomIn").menu("View"), "mod+=").keys_first(),
-        fixed(MenuItem::new(t!("desktop.menu.zoomOut"), |s: &mut App, tx: &mut Tx| run(s, Act::ZoomOut, tx)).id("View/ZoomOut").menu("View"), "mod+-").keys_first(),
+        fixed(act_item(m, "View/ActualSize", t!("desktop.menu.actualSize"), Act::ActualSize), "mod+0").keys_first(),
+        fixed(act_item(m, "View/ZoomIn", t!("desktop.menu.zoomIn"), Act::ZoomIn), "mod+=").keys_first(),
+        fixed(act_item(m, "View/ZoomOut", t!("desktop.menu.zoomOut"), Act::ZoomOut), "mod+-").keys_first(),
         MenuItem::separator().menu("View"),
-        fixed(MenuItem::new(t!("desktop.menu.toggleFullScreen"), |s: &mut App, tx: &mut Tx| run(s, Act::FullScreen, tx)).id("View/ToggleFullScreen").menu("View"), "ctrl+mod+f").keys_first(),
+        fixed(act_item(m, "View/ToggleFullScreen", t!("desktop.menu.toggleFullScreen"), Act::FullScreen), "ctrl+mod+f").keys_first(),
     ]
 }
 
 /// After Back and Forward (`history::menu_items`).
 fn go() -> Vec<MenuItem<App>> {
+    let m = Some("Go");
     vec![
         MenuItem::separator().menu("Go"),
-        keyed(MenuItem::new(t!("desktop.menu.previousSession"), |s: &mut App, tx: &mut Tx| run(s, Act::PreviousSession, tx)).id("Go/PreviousSession").menu("Go"), Bind::SessionPrev).keys_first(),
-        keyed(MenuItem::new(t!("desktop.menu.nextSession"), |s: &mut App, tx: &mut Tx| run(s, Act::NextSession, tx)).id("Go/NextSession").menu("Go"), Bind::SessionNext).keys_first(),
+        keyed(act_item(m, "Go/PreviousSession", t!("desktop.menu.previousSession"), Act::PreviousSession), Bind::SessionPrev).keys_first(),
+        keyed(act_item(m, "Go/NextSession", t!("desktop.menu.nextSession"), Act::NextSession), Bind::SessionNext).keys_first(),
     ]
 }
 
 fn help() -> Vec<MenuItem<App>> {
+    let m = Some("Help");
     vec![
-        MenuItem::new(t!("desktop.menu.documentation"), |s: &mut App, tx: &mut Tx| run(s, Act::Open("https://opencode.ai/docs"), tx)).id("Help/Documentation").menu("Help"),
-        MenuItem::new(t!("desktop.menu.supportForum"), |s: &mut App, tx: &mut Tx| run(s, Act::Open("https://discord.com/invite/opencode"), tx)).id("Help/SupportForum").menu("Help"),
-        MenuItem::new(t!("desktop.menu.exportLogs"), |s: &mut App, tx: &mut Tx| run(s, Act::ExportLogs, tx)).id("Help/ExportLogs").menu("Help"),
+        act_item(m, "Help/Documentation", t!("desktop.menu.documentation"), Act::Open("https://opencode.ai/docs")),
+        act_item(m, "Help/SupportForum", t!("desktop.menu.supportForum"), Act::Open("https://discord.com/invite/opencode")),
+        act_item(m, "Help/ExportLogs", t!("desktop.menu.exportLogs"), Act::ExportLogs),
         MenuItem::separator().menu("Help"),
-        MenuItem::new(t!("desktop.menu.shareFeedback"), |s: &mut App, tx: &mut Tx| {
-            run(s, Act::Open("https://github.com/anomalyco/opencode/issues/new?template=feature_request.yml"), tx)
-        })
-        .id("Help/ShareFeedback")
-        .menu("Help"),
-        MenuItem::new(t!("desktop.menu.reportBug"), |s: &mut App, tx: &mut Tx| run(s, Act::Open("https://github.com/anomalyco/opencode/issues/new?template=bug_report.yml"), tx))
-            .id("Help/ReportBug")
-            .menu("Help"),
+        act_item(m, "Help/ShareFeedback", t!("desktop.menu.shareFeedback"), Act::Open("https://github.com/anomalyco/opencode/issues/new?template=feature_request.yml")),
+        act_item(m, "Help/ReportBug", t!("desktop.menu.reportBug"), Act::Open("https://github.com/anomalyco/opencode/issues/new?template=bug_report.yml")),
     ]
 }
 

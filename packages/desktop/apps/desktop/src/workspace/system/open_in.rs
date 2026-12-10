@@ -315,11 +315,6 @@ impl App {
         #[cfg(target_arch = "wasm32")]
         let _ = (app, path);
     }
-
-    #[cfg(not(target_arch = "wasm32"))]
-    pub fn poll_open_in(&mut self) -> bool {
-        poll(self)
-    }
 }
 
 /// Desktop's `OpenInAppMenuItemsV2`: "Open in" over each app with its mark (the current one

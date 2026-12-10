@@ -135,37 +135,6 @@ pub(crate) fn poll_hidden_grid_trim(host: &mut dyn TerminalSurfaceHost, tx: &mut
 }
 
 impl TerminalPane {
-    /// Drops cached `GRID_ROWS` for every tab where `is_visible(tab_id)` returns `false`,
-    /// keeping active visible terminal tabs 100% warm. Returns the number of evicted tabs.
-    pub fn trim_hidden(&mut self, is_visible: impl Fn(&str) -> bool) -> usize {
-        drop(self.grid_trim.step(GridTrimEvent::Cleared));
-        grid::trim_hidden_rows(is_visible)
-    }
-
-    /// Rest/idle hook: drops cached `GRID_ROWS` for all hidden tabs, keeping only the active tab
-    /// of the most recently used workspace warm (or clearing all when no workspace is open).
-    pub fn clear_idle(&mut self) -> usize {
-        let keep = self.lru_order.last().and_then(|wk| {
-            let ws = self.workspaces.get(wk)?;
-            ws.active.as_deref().or_else(|| ws.tabs.first().map(|t| t.id.as_str()))
-        });
-        drop(self.grid_trim.step(GridTrimEvent::Cleared));
-        grid::clear_idle_rows(keep)
-    }
-
-    /// Host-aware rest hook: drops cached `GRID_ROWS` for every tab owned by this window that is
-    /// not currently visible in a side/split/bottom/narrow pane, preserving other windows' tabs.
-    pub fn trim_hidden_for_host(host: &mut dyn TerminalSurfaceHost) -> usize {
-        drop(host.terminal_mut().grid_trim.step(GridTrimEvent::Cleared));
-        let active_ws = active_workspace(host);
-        grid::trim_hidden_rows_for_pane(
-            host.terminal(),
-            |tab_id, pkey| is_tab_visible(host, active_ws, tab_id, pkey),
-            Instant::now(),
-            HIDDEN_GRID_TRIM_DELAY,
-        )
-    }
-
     /// Approximate total heap bytes retained across live terminal sessions, unhydrated `stored`
     /// workspace metadata, `persist::CACHE`, and thread-local `GRID_ROWS` caches.
     pub fn estimated_bytes(&self) -> usize {

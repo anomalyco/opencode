@@ -152,8 +152,4 @@ impl VtCore {
         }
         self.serialize_vt()
     }
-
-    pub fn format_plain(&self) -> String {
-        String::from_utf8_lossy(&self.term.format(TerminalFormat::PlainTrimmed)).into_owned()
-    }
 }

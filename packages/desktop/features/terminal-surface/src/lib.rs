@@ -571,10 +571,6 @@ pub trait TerminalSurfaceHost: opencode_kernel::AppEnv + opencode_kernel::AppFee
     fn speech_terminal_key(&mut self, ws_key: &str, tab_id: &str) {
         let _ = (ws_key, tab_id);
     }
-    /// Optional direct assistive speech announcement hook.
-    fn speech_announce(&mut self, text: String) {
-        let _ = text;
-    }
 
     /// Whether a registered plugin command claims `ev` before the terminal processes it.
     fn plugin_takes_chord(&self, ev: &KeyEvent, tx: &Tx) -> bool {

@@ -25,7 +25,7 @@ pub use self::rows::{clear_idle_rows, trim_hidden_rows};
 pub(crate) use self::rows::{
     estimated_bytes as grid_rows_estimated_bytes, evict_expired_rows, evict_tab_rows,
     evict_tab_rows_if_hidden, has_cached_rows, is_tab_active_in_grid, is_tab_narrow_shown,
-    mark_tab_narrow_shown, scan_hidden_rows, trim_hidden_rows_for_pane,
+    mark_tab_narrow_shown, scan_hidden_rows,
 };
 use self::pointer::{ViewportInput, attach_text_drag, attach_viewport_handlers, render_quote_bar, render_scrollbar};
 use self::rows::{build_rows, cell_fg_color};

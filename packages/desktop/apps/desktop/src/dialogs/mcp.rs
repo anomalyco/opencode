@@ -102,21 +102,6 @@ impl App {
     pub fn toggle_mcp_dialog(&mut self, tx: &mut Tx) {
         toggle_dialog(self, tx);
     }
-
-    /// Opens the dialog on `dir`; `server` opens it straight on that server's error.
-    pub fn open_mcp_dialog(&mut self, dir: String, server: Option<&str>, tx: &mut Tx) {
-        open_dialog(self, dir, server, tx);
-    }
-
-    pub fn close_mcp_dialog(&mut self, tx: &mut Tx) {
-        close_dialog(self, tx);
-    }
-
-    /// Connects (`enabled`) or disconnects a server, or starts its sign-in when it needs one
-    /// (`mcp.tsx` `toggle`). One toggle per server at a time; a connecting server takes none.
-    pub fn toggle_mcp(&mut self, dir: &str, name: &str, enabled: bool) {
-        toggle_server(self, dir, name, enabled);
-    }
 }
 
 /// Kernel feature registration for the MCPs and browser OAuth sign-in dialogs.
