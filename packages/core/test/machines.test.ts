@@ -1390,7 +1390,7 @@ it.effect("closes a link it made when its receiver was removed while linking", (
   }),
 )
 
-it.effect("records no forward whose receiver was removed while it was granted", () =>
+it.effect("keeps the forward record when its receiver was removed while it was granted", () =>
   Effect.gen(function* () {
     const tmp = yield* tmpdirScoped()
     yield* Effect.scoped(
@@ -1412,10 +1412,15 @@ it.effect("records no forward whose receiver was removed while it was granted", 
         // The listen was granted, then the receiver went away before the forward was recorded.
         yield* machines.remove(pro.id)
         answer(listener.replies, forward)
-        expect(yield* Fiber.join(forwarding).pipe(Effect.flip)).toBeInstanceOf(Machines.NotFound)
+        const error = yield* Fiber.join(forwarding).pipe(Effect.flip)
+        expect(error).toBeInstanceOf(Machines.ForwardUnknown)
+        const cleanupID = (error as Machines.ForwardUnknown).forwardID
         const revoked = listener.sent.flatMap((message) => (message.type === "peer-revoke" ? [message.token] : []))
         expect(revoked).toContain(allow.token)
         expect(listener.sent.map((message) => message.type)).toContain("peer-close")
+        // The unconfirmed record is kept for a retry, and only force forgets it.
+        expect(yield* machines.unforward(cleanupID).pipe(Effect.flip)).toBeInstanceOf(Machine.Unknown)
+        expect(yield* machines.unforward(cleanupID, { force: true })).toBe(true)
       }),
     ).pipe(Effect.provide(tempLayers(tmp.path), { local: true }))
   }),

@@ -858,10 +858,15 @@ const layer = Layer.effect(
                 ),
                 { concurrency: "unbounded" },
               )
-              if (revoked.some(Result.isFailure)) {
+              const failure = revoked.find(Result.isFailure)
+              if (failure) {
+                // Cleanup is unconfirmed: keep the record and report its id, as every other uncertain path does,
+                // so the caller can retry `unforward` or check the workers and use `force`.
                 yield* kv.set(forwardKey(id), { ...record, pending: false })
-                yield* Effect.logWarning(`Forward cleanup is unconfirmed; use ${cleanupHint(id)}.`)
-              } else yield* kv.remove(forwardKey(id))
+                yield* endPair(shared, shared.id)
+                return yield* new ForwardUnknown({ machine: failure.failure.machine, forwardID: id })
+              }
+              yield* kv.remove(forwardKey(id))
               yield* endPair(shared, shared.id)
               return yield* changed(shared)
             }
