@@ -226,6 +226,8 @@ impl<'a> DepDeduper<'a> {
         })
     }
 
+    /// `#[track_caller]` so opt-in [`super::dep_stamps`] attributes each dep to this call's caller.
+    #[track_caller]
     #[inline]
     pub(crate) fn hash_dep(
         &mut self,
@@ -270,6 +272,7 @@ impl<'a> DepDeduper<'a> {
     }
 
     /// Flushes deferred `Dep::SideWidth` and `Dep::Sidebar` reads after all `RefCell` borrows drop.
+    #[track_caller]
     pub(crate) fn flush_deferred(
         &self,
         app: &App,

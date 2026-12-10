@@ -134,6 +134,7 @@ pub(super) fn render_opt_lazy(
         memo_key.push_str(surface);
         rune::memo::memo_with_hash(memo_key, version, run_miss)
     };
+    super::dep_stamps::lookup(matches!(outcome, Miss::Hit));
     if matches!(outcome, Miss::LoggedError | Miss::Errored) && (chrome || settings_page) {
         half.failed.borrow_mut().insert(surface.to_owned());
         if chrome { half.empty.borrow_mut().remove(surface); }
@@ -167,7 +168,16 @@ pub(super) fn render_opt_lazy(
 /// Hashes `dep` without registering `Tracked` reads on `app.plugins`, `app.composer`, or `UPDATER`.
 /// All other deps run through `services::dep_version`, preserving region `Tracked` subscriptions
 /// and accounting for every non-`Tracked` dep (`Console`, `Office`, `Perf`, `Contract`, `Browser`).
+/// Opt-in [`super::dep_stamps`] measures it per caller (`#[track_caller]`).
+#[track_caller]
+#[inline]
 pub(crate) fn hash_dep_scoped(app: &App, plugins: &crate::plugin_host::PluginHost, dep: &cx::Dep, h: &mut impl Hasher) {
+    let _probe = super::dep_stamps::probe(dep);
+    hash_dep_unprobed(app, plugins, dep, h);
+}
+
+/// [`hash_dep_scoped`]'s hashing, unchanged, without the measurement probe.
+fn hash_dep_unprobed(app: &App, plugins: &crate::plugin_host::PluginHost, dep: &cx::Dep, h: &mut impl Hasher) {
     match dep {
         cx::Dep::Resource(plugin, path) => plugins.half(plugin).and_then(|half| half.resources.borrow().get(path).map(|r| r.ticket.generation())).hash(h),
         cx::Dep::Editor(plugin, index) => {
@@ -201,12 +211,15 @@ pub(crate) fn hash_dep_scoped(app: &App, plugins: &crate::plugin_host::PluginHos
 }
 
 /// Computes a surface/callback dep stamp without subscribing callers to `Tracked<PluginHost>`.
+/// Opt-in [`super::dep_stamps`] measures each dep per caller (`#[track_caller]`).
+#[track_caller]
 pub(crate) fn stamp_surface_deps(app: &App, plugins: &crate::plugin_host::PluginHost, deps: &[cx::Dep]) -> u64 {
     let mut h = std::hash::DefaultHasher::new();
     for dep in deps {
+        let _probe = super::dep_stamps::probe(dep);
         match dep {
             cx::Dep::TimelineActive => services::timeline::active_message(app).hash(&mut h),
-            _ => hash_dep_scoped(app, plugins, dep, &mut h),
+            _ => hash_dep_unprobed(app, plugins, dep, &mut h),
         }
     }
     h.finish()

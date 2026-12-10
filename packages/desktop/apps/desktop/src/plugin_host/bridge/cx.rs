@@ -370,6 +370,7 @@ pub(crate) struct Answer {
 /// built every frame enters no VM.
 pub fn answer(app: &App, asked: (Option<u64>, u64, u64), key: String, ask: impl FnOnce() -> rune_psychoscript::Data) -> rune_psychoscript::Data {
     let hit = app.plugins.command_answers.borrow().get(&key).filter(|a| a.asked == asked && stamp(app, &a.reads) == a.read).map(|a| a.value.clone());
+    crate::plugin_host::ui::dep_stamps::lookup(hit.is_some());
     if let Some(value) = hit {
         return value;
     }
@@ -379,10 +380,13 @@ pub fn answer(app: &App, asked: (Option<u64>, u64, u64), key: String, ask: impl 
     value
 }
 
-/// A hash of what `deps` read now: equal while none of them changed.
+/// A hash of what `deps` read now: equal while none of them changed. Opt-in
+/// `ui::dep_stamps` measures each dep per caller (`#[track_caller]`).
+#[track_caller]
 pub fn stamp(app: &App, deps: &[Dep]) -> u64 {
     let mut h = std::hash::DefaultHasher::new();
     for dep in deps {
+        let _probe = crate::plugin_host::ui::dep_stamps::probe(dep);
         crate::plugin_host::services::dep_version(app, dep).hash(&mut h);
     }
     h.finish()

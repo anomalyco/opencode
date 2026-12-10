@@ -213,6 +213,8 @@ fn build_meta(app: &App, slot: &WindowPerf) -> ExportMeta {
 struct ExportBundle {
     capture: CaptureExport,
     diagnostics: breakdown::ExportDiagnostics,
+    /// Opt-in plugin dep-stamp aggregates (`"pluginDepStamps"`); `None` unless the collector is on.
+    dep_stamps: Option<crate::plugin_host::ui::dep_stamps::Report>,
 }
 
 fn write_bundle_json(bundle: &ExportBundle, out: &mut impl std::io::Write) -> std::io::Result<()> {
@@ -232,6 +234,10 @@ fn write_bundle_json(bundle: &ExportBundle, out: &mut impl std::io::Write) -> st
         out.write_all(&buf[..prefix_end])?;
         out.write_all(b",\n  \"diagnostics\": ")?;
         bundle.diagnostics.write_json(out)?;
+        if let Some(dep_stamps) = &bundle.dep_stamps {
+            out.write_all(b",\n  \"pluginDepStamps\": ")?;
+            dep_stamps.write_json(out)?;
+        }
         out.write_all(b"\n}\n")
     } else {
         out.write_all(&buf)
@@ -279,7 +285,9 @@ fn prepare_capture(app: &App) -> Result<(ExportResetGuard, String, ExportBundle)
         Some(res) => capture.with_residency(res),
         None => capture,
     };
-    Ok((guard, stem, ExportBundle { capture, diagnostics: report.diagnostics }))
+    let (memo_hits, renders) = super::plugin_cache_counts(app);
+    let dep_stamps = crate::plugin_host::ui::dep_stamps::report(renders, memo_hits);
+    Ok((guard, stem, ExportBundle { capture, diagnostics: report.diagnostics, dep_stamps }))
 }
 
 /// Starts a per-window JSON trace export for the native `PerfPanel` button (`PerfAction::ExportTrace`).

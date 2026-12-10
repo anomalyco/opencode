@@ -2,6 +2,7 @@
 
 mod code_field;
 pub(crate) mod code_node;
+pub(crate) mod dep_stamps;
 pub(crate) mod dnd;
 pub(crate) mod editors;
 pub(crate) mod inspector;

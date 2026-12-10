@@ -398,6 +398,7 @@ pub fn window_overlay_slots(app: &App, p: &Pal) -> Vec<El> {
 
 // ---- Memoized titlebar items & composer pills --------------------------------------------------
 
+#[track_caller]
 fn view_stamp(app: &App, half: &Half, script: &Script, extra: u64, deps: &[cx::Dep]) -> u64 {
     let plugins = rune::Tracked::untracked(&app.plugins);
     hash_of(&(half.surface_version(Some(script)), epoch(), extra, stamp_surface_deps(app, plugins, deps)))
@@ -471,6 +472,7 @@ fn titlebar_pills(app: &App, p: &Pal, vertical: bool) -> Vec<El> {
                 .iter()
                 .find(|(k, e)| *k == key && e.vm == vm && e.version == view_stamp(app, &pl.half, script, 0, &e.deps))
                 .map(|(_, e)| (e.value.clone(), e.deps.iter().any(|d| matches!(d, cx::Dep::Popover(..)))));
+            super::dep_stamps::lookup(hit.is_some());
             let (view, reads_popover) = match hit {
                 Some(v) => v,
                 None => {
@@ -543,13 +545,14 @@ pub(super) fn cached_composer_pill(
     let plugins = rune::Tracked::untracked(&app.plugins);
     let vm = script.vm_id();
     let dir_h = hash_of(&directory);
-    if let Some((ver, val)) = plugins
+    let hit = plugins
         .pill_answers
         .borrow()
         .iter()
         .find(|((k, sid), e)| *k == key && sid == session && e.vm == vm && e.version == view_stamp(app, &pl.half, script, dir_h, &e.deps))
-        .map(|(_, e)| (e.version, e.value.clone()))
-    {
+        .map(|(_, e)| (e.version, e.value.clone()));
+    super::dep_stamps::lookup(hit.is_some());
+    if let Some((ver, val)) = hit {
         return val.map(|v| (ver, v));
     }
     let show = get_show()?;
