@@ -82,6 +82,31 @@ use crate::shell::tick_cadence::{
     step_poll_cadence, system_skip_flags,
 };
 
+thread_local! {
+    static CURRENT_POLL_MODE: Cell<PollMode> = const { Cell::new(PollMode::Full) };
+}
+
+/// True during a `PollMode::Full` tick or outside `tick::poll`.
+#[inline]
+pub(crate) fn is_full_poll_mode() -> bool {
+    CURRENT_POLL_MODE.get() == PollMode::Full
+}
+
+struct PollModeGuard(PollMode);
+
+impl PollModeGuard {
+    #[inline]
+    fn enter(mode: PollMode) -> Self {
+        Self(CURRENT_POLL_MODE.replace(mode))
+    }
+}
+
+impl Drop for PollModeGuard {
+    fn drop(&mut self) {
+        CURRENT_POLL_MODE.set(self.0);
+    }
+}
+
 /// Precomputed per-system deferral bitmasks (`2 B` per system) keyed by resolved `schedule_id`.
 struct SkipPlan {
     schedule_id: u64,
@@ -673,6 +698,7 @@ pub(crate) fn poll(s: &mut App, now: f64, tx: &mut Tx) -> bool {
     // The morph loop is for watching: the composer it lands on doesn't take the keys.
     if s.fixture_run.stage.is_some_and(|st| st.watch()) { s.composer.focused = false; }
     let (decision, pre_stamp, pre_slash) = select_poll_cadence(s, now, tx);
+    let poll_mode_guard = PollModeGuard::enter(decision.mode);
     let skip_mask = decision.skip_mask;
     let scheduler = s.kernel.scheduler.clone();
     fn is_skipped(plan: Option<&SkipPlan>, idx: usize, mask: u16) -> bool {
@@ -708,6 +734,7 @@ pub(crate) fn poll(s: &mut App, now: f64, tx: &mut Tx) -> bool {
         (app_changed, run_poll_tail(s, tx, app_changed))
     };
     if let Some(sp) = skip_plan { ensure_tick_frame(s).skip_plan.set(Some(sp)); }
+    drop(poll_mode_guard);
     finish_poll_cadence(s, now, decision.mode, skip_mask, pre_stamp, pre_slash, tx);
     if app_changed || second_ticked {
         return true;

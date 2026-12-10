@@ -2,19 +2,125 @@
 //! `?1004` focus reports, theme updates, visual bell timeout, phase-locked cursor blink,
 //! and isolated `RetainedRegion` splice routing (`C5-Term`).
 
-use std::cell::Cell;
-use std::sync::atomic::Ordering;
+use std::cell::{Cell, RefCell};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Arc, Weak};
 
 use opencode_kit::client::Server;
-use rune::{RegionToken, Tx};
+use rune::{RegionToken, Tx, WakeKey};
 use terminal::{SessionStatus, TerminalConfig, TerminalSession, VtEvent};
 
 use crate::retained::{self, ImeSyncEvent, ImeSyncState};
 use crate::{
-    BellEffect, BellEvent, BlinkEffect, CursorBlink, FocusClaimEffect, FocusClaimEvent,
+    Bell, BellEffect, BellEvent, BlinkEffect, CursorBlink, FocusClaimEffect, FocusClaimEvent,
     PaintedTheme, TabBackend, TerminalSurfaceHost, TerminalTab, grid, idle_detach, mount, ops,
     persist, side_ops,
 };
+
+/// Allocates unique even [`WakeKey`]s in the `0x0100_...` range (disjoint from static ASCII
+/// `WakeKey` literals in `0x42..=0x74`, with LSB `0` disjoint from `cold_pack`'s odd `| 1` keys)
+/// so multi-window and Storybook instances never collide.
+static NEXT_WAKE_KEY: AtomicU64 = AtomicU64::new(0x0100_5445_524D_0000);
+
+#[inline]
+fn alloc_wake_key() -> WakeKey {
+    WakeKey::new(NEXT_WAKE_KEY.fetch_add(2, Ordering::Relaxed))
+}
+
+/// Explicit keyed wake state machine for terminal visual bell and cursor blink deadlines.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+enum TerminalWakeState {
+    #[default]
+    Idle,
+    Armed {
+        key: WakeKey,
+        due_clock: f64,
+    },
+}
+
+#[derive(Clone, Copy, Debug)]
+enum TerminalWakeEvent {
+    Sync { now_clock: f64, want_due: Option<f64> },
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum TerminalWakeEffect {
+    None,
+    Arm { key: WakeKey, due_clock: f64 },
+    Cancel(WakeKey),
+}
+
+impl TerminalWakeState {
+    fn step(&mut self, event: TerminalWakeEvent) -> TerminalWakeEffect {
+        let TerminalWakeEvent::Sync { now_clock, want_due } = event;
+        match (*self, want_due) {
+            (Self::Idle, None) => TerminalWakeEffect::None,
+            (Self::Armed { key, .. }, None) => {
+                *self = Self::Idle;
+                TerminalWakeEffect::Cancel(key)
+            }
+            (Self::Armed { due_clock: armed, .. }, Some(due_clock))
+                if now_clock < armed && (armed - due_clock).abs() <= 1e-3 =>
+            {
+                TerminalWakeEffect::None
+            }
+            (Self::Armed { key, .. }, Some(due_clock)) => {
+                *self = Self::Armed { key, due_clock };
+                TerminalWakeEffect::Arm { key, due_clock }
+            }
+            (Self::Idle, Some(due_clock)) => {
+                let key = alloc_wake_key();
+                *self = Self::Armed { key, due_clock };
+                TerminalWakeEffect::Arm { key, due_clock }
+            }
+        }
+    }
+}
+
+thread_local! {
+    static TERMINAL_WAKES: RefCell<Vec<(Weak<AtomicBool>, TerminalWakeState)>> =
+        const { RefCell::new(Vec::new()) };
+}
+
+fn sync_terminal_wake(
+    dirty_flag: &Arc<AtomicBool>,
+    host_now: f64,
+    want_host_due: Option<f64>,
+    tx: &mut Tx,
+) {
+    let now_clock = tx.clock();
+    let want_due = want_host_due.filter(|d| d.is_finite()).map(|at| {
+        let clock_at = if host_now.to_bits() == now_clock.to_bits() {
+            at
+        } else {
+            now_clock + (at - host_now)
+        };
+        if clock_at > now_clock { clock_at } else { now_clock + 0.001 }
+    });
+    let ptr = Arc::as_ptr(dirty_flag);
+    let effect = TERMINAL_WAKES.with(|cell| {
+        let mut entries = cell.borrow_mut();
+        entries.retain(|(weak, _)| weak.strong_count() > 0);
+        if entries.capacity() > 16 && entries.len() <= 4 {
+            entries.shrink_to(8);
+        }
+        if let Some((_, state)) = entries.iter_mut().find(|(w, _)| std::ptr::eq(w.as_ptr(), ptr)) {
+            state.step(TerminalWakeEvent::Sync { now_clock, want_due })
+        } else if want_due.is_some() {
+            let mut state = TerminalWakeState::Idle;
+            let effect = state.step(TerminalWakeEvent::Sync { now_clock, want_due });
+            entries.push((Arc::downgrade(dirty_flag), state));
+            effect
+        } else {
+            TerminalWakeEffect::None
+        }
+    });
+    match effect {
+        TerminalWakeEffect::None => {}
+        TerminalWakeEffect::Arm { key, due_clock } => tx.wake_at_key(key, due_clock),
+        TerminalWakeEffect::Cancel(key) => tx.cancel_wake(key),
+    }
+}
 
 fn is_tab_shown(host: &dyn TerminalSurfaceHost, tab_id: &str) -> bool {
     idle_detach::with_panel_key(tab_id, |k| host.side_tab_visible(k))
@@ -204,17 +310,13 @@ fn try_route_retained_updates(
     tx: &mut Tx,
     now: f64,
     blink_flipped: bool,
+    side_focus: Option<&(String, String)>,
 ) -> bool {
     let pane = host.terminal_untracked();
     if pane.a11y_active.get() {
         return false;
     }
     let story = host.is_story_stage();
-    let side_focus = if story || host.is_window_blurred() {
-        None
-    } else {
-        side_ops::terminal_focus(host)
-    };
     let mut commits: Vec<PendingTabCommit<'_>> = Vec::new();
 
     for (wk, ws) in &pane.workspaces {
@@ -222,7 +324,7 @@ fn try_route_retained_updates(
         for tab in &ws.tabs {
             let cur_gen = tab.session.generation();
             let gen_changed = cur_gen != tab.retained.last_gen.get();
-            let tab_focused = tab_is_focused(host, wk, ws, tab, side_focus.as_ref());
+            let tab_focused = tab_is_focused(host, wk, ws, tab, side_focus);
             if !gen_changed && !(blink_flipped && tab_focused) {
                 continue;
             }
@@ -427,26 +529,29 @@ pub fn poll_terminal(host: &mut dyn TerminalSurfaceHost, tx: &mut Tx) -> bool {
         }
         if bell {
             needs_root_rebuild = true;
-            for effect in host.terminal_mut().bell.step(BellEvent::Rang { now }) {
-                match effect {
-                    BellEffect::Wake(after) => tx.wake_after(after),
-                    BellEffect::Expired => needs_root_rebuild = true,
-                }
-            }
+            drop(host.terminal_mut().bell.step(BellEvent::Rang { now }));
         }
     }
 
     needs_root_rebuild |= sync_terminal_mounts(host);
 
+    // Sample `side_ops::terminal_focus` once per poll pass and reuse it across `?1004` focus
+    // reporting, cursor blink, and `try_route_retained_updates`.
+    let has_workspaces = !host.terminal_untracked().workspaces.is_empty();
+    let terminal_focus = if has_workspaces && !host.is_window_blurred() {
+        side_ops::terminal_focus(host)
+    } else {
+        None
+    };
+
     // Focus reports (`?1004`): the program hears its terminal gain and lose the keyboard, the
     // window's included (vim's FocusGained reloads a file the agent changed).
     let mut focus_gained = false;
     let mut focus_lost = false;
-    if !host.terminal_untracked().workspaces.is_empty() {
-        let focus = if host.is_window_blurred() { None } else { side_ops::terminal_focus(host) };
+    if has_workspaces {
         for (wk, ws) in &host.terminal_untracked().workspaces {
             for tab in &ws.tabs {
-                let has = focus.as_ref().is_some_and(|(fw, fid)| fw == wk && *fid == tab.id);
+                let has = terminal_focus.as_ref().is_some_and(|(fw, fid)| fw == wk && *fid == tab.id);
                 if tab.focused.replace(has) != has {
                     focus_gained |= has;
                     focus_lost |= !has;
@@ -471,9 +576,8 @@ pub fn poll_terminal(host: &mut dyn TerminalSurfaceHost, tx: &mut Tx) -> bool {
 
     if host.terminal_untracked().bell.expired(now) {
         for effect in host.terminal_mut().bell.step(BellEvent::Tick { now }) {
-            match effect {
-                BellEffect::Wake(after) => tx.wake_after(after),
-                BellEffect::Expired => needs_root_rebuild = true,
+            if matches!(effect, BellEffect::Expired) {
+                needs_root_rebuild = true;
             }
         }
     }
@@ -491,16 +595,13 @@ pub fn poll_terminal(host: &mut dyn TerminalSurfaceHost, tx: &mut Tx) -> bool {
         }
     }
 
+    let side_focus = if host.is_story_stage() { None } else { terminal_focus.as_ref() };
     let mut blink_flipped = false;
-    if !host.terminal_untracked().workspaces.is_empty() {
-        let side_focus = if host.is_story_stage() || host.is_window_blurred() {
-            None
-        } else {
-            side_ops::terminal_focus(host)
-        };
+    let mut blink_due = None;
+    if has_workspaces {
         let blinks = host.terminal_untracked().workspaces.iter().any(|(wk, ws)| {
             ws.tabs.iter().any(|tab| {
-                if !tab_is_focused(host, wk, ws, tab, side_focus.as_ref()) {
+                if !tab_is_focused(host, wk, ws, tab, side_focus) {
                     return false;
                 }
                 let c = tab.session.peek().cursor;
@@ -512,16 +613,39 @@ pub fn poll_terminal(host: &mut dyn TerminalSurfaceHost, tx: &mut Tx) -> bool {
             let blink = host.terminal_untracked().blink_state();
             if blink.flips_at(now) {
                 for effect in host.terminal_untracked().step_blink_untracked(now) {
-                    match effect {
-                        BlinkEffect::Redraw => blink_flipped = true,
-                        BlinkEffect::Wake(after) => tx.wake_after(after),
+                    if matches!(effect, BlinkEffect::Redraw) {
+                        blink_flipped = true;
                     }
                 }
-            } else if !blink.is_resting(now) {
-                tx.wake_after(blink.next_edge(now));
+            }
+            let blink = host.terminal_untracked().blink_state();
+            if !blink.is_resting(now) {
+                let dt = (now - blink.epoch()).max(0.0);
+                blink_due = Some(blink.epoch() + ((dt * 2.0).floor() + 1.0) * 0.5);
             }
         }
     }
+
+    let bell_due = match host.terminal_untracked().bell {
+        Bell::Quiet => None,
+        Bell::Ringing { until } => {
+            let story = host.is_story_stage();
+            let any_visible = host.terminal_untracked().workspaces.values().any(|ws| {
+                let active_id = ws_active_id(ws);
+                ws.tabs.iter().any(|tab| {
+                    tab.retained.both_mounted()
+                        || is_tab_shown(host, &tab.id)
+                        || (story && active_id == Some(tab.id.as_str()))
+                })
+            });
+            any_visible.then_some(until + 0.005)
+        }
+    };
+    let want_due = match (bell_due, blink_due) {
+        (Some(a), Some(b)) => Some(a.min(b)),
+        (a, b) => a.or(b),
+    };
+    sync_terminal_wake(&host.terminal_untracked().dirty_flag, now, want_due, tx);
 
     crate::memory::poll_hidden_grid_trim(host, tx);
     needs_root_rebuild |= idle_detach::poll_idle_detach(host, tx);
@@ -530,7 +654,7 @@ pub fn poll_terminal(host: &mut dyn TerminalSurfaceHost, tx: &mut Tx) -> bool {
         return true;
     }
     if pty_dirty || blink_flipped {
-        return !try_route_retained_updates(host, tx, now, blink_flipped);
+        return !try_route_retained_updates(host, tx, now, blink_flipped, side_focus);
     }
     false
 }

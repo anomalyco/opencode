@@ -506,14 +506,29 @@ pub fn poll(host: &mut dyn RuneMcpHost, tx: &mut Tx) -> bool {
     poll_calls_only(host, tx)
 }
 
-/// Drains incoming routed MCP calls and expires timed-out plugin calls without re-running `sync_window`.
-pub fn poll_calls_only(host: &mut dyn RuneMcpHost, tx: &mut Tx) -> bool {
+/// Non-blocking pop of one queued incoming routed MCP call, if any.
+pub fn try_recv_call(host: &dyn RuneMcpHost) -> Option<RoutedCall> {
+    host.rune_mcp().rx.try_recv().ok()
+}
+
+/// Executes an already-popped routed MCP call (`first`), drains any remaining queued calls, and
+/// expires timed-out plugin calls without re-running `sync_window`.
+pub fn finish_poll_calls(host: &mut dyn RuneMcpHost, first: Option<RoutedCall>, tx: &mut Tx) -> bool {
     let mut changed = false;
-    while let Ok(routed) = host.rune_mcp().rx.try_recv() {
+    if let Some(routed) = first {
         tools::execute(host, &routed.target_session, routed.call, tx);
         changed = true;
+        while let Ok(routed) = host.rune_mcp().rx.try_recv() {
+            tools::execute(host, &routed.target_session, routed.call, tx);
+        }
     }
     changed | host.expire_plugin_calls(tx)
+}
+
+/// Drains incoming routed MCP calls and expires timed-out plugin calls without re-running `sync_window`.
+pub fn poll_calls_only(host: &mut dyn RuneMcpHost, tx: &mut Tx) -> bool {
+    let first = try_recv_call(host);
+    finish_poll_calls(host, first, tx)
 }
 
 fn take_windows(windows: &mut FxHashMap<(u64, EndpointKey), WindowEntry>, mut pred: impl FnMut(u64, &WindowEntry) -> bool) -> Vec<WindowEntry> {

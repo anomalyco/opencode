@@ -297,25 +297,49 @@ fn is_deferring_route_sync(s: &App) -> bool {
     }
 }
 
+fn run_sync_window(s: &App) {
+    opencode_feature_workspace_tools::rune_mcp::sync_window(s);
+    // Capture post-sync inputs strictly before executing any incoming MCP tool call so
+    // `sync_window`'s own normalizations are cached while any state mutation triggered by an
+    // executed MCP tool call (`dormant::wake_owners`, `NewDraft`, `OpenDraft`, `RunCommand`)
+    // misses next poll.
+    let after = sync_inputs(s);
+    if let Some(cell) = s.kernel.slots.try_untracked(&RUNE_MCP_STAMP) {
+        cell.0.set(Some(after));
+    }
+}
+
 /// Syncs MCP folder attachments and drains incoming routed calls. During `RapidRepeat` tab
 /// switching, `sync_window` defers while `PENDING_SIDE_EFFECTS` is armed; recovery relies on
 /// `tabs.navigation` (`INGEST_HYDRATE`) disarming `PENDING_SIDE_EFFECTS` on settle/cancel and the
 /// still-stale `RUNE_MCP_STAMP` route version re-triggering `sync_window` in `REACT_PANELS`.
+/// During `PollMode::{Quiet, Drag, SameFrame}` without a route or tab-strip change, `sync_window`
+/// defers to the next `PollMode::Full` tick (at most `QUIET_FULL_INTERVAL_SECS` /
+/// `DRAG_BG_INTERVAL_SECS`), while routed MCP calls always execute immediately (`0 ms` latency)
+/// and flush any deferred window sync before execution.
 pub fn poll(s: &mut App, tx: &mut Tx) -> bool {
+    let mut deferred_sync = false;
     if !is_deferring_route_sync(s) {
         let inputs = sync_inputs(s);
-        if !s.kernel.slots.try_untracked(&RUNE_MCP_STAMP).is_some_and(|c| c.0.get() == Some(inputs)) {
-            opencode_feature_workspace_tools::rune_mcp::sync_window(s);
-            // Capture post-sync inputs strictly before `poll_calls_only` so `sync_window`'s own
-            // normalizations are cached while any state mutation triggered by an executed MCP tool
-            // call (`dormant::wake_owners`, `NewDraft`, `OpenDraft`, `RunCommand`) misses next poll.
-            let after = sync_inputs(s);
-            if let Some(cell) = s.kernel.slots.try_untracked(&RUNE_MCP_STAMP) {
-                cell.0.set(Some(after));
+        let prev = s.kernel.slots.try_untracked(&RUNE_MCP_STAMP).and_then(|c| c.0.get());
+        if prev != Some(inputs) {
+            let routing_changed = prev.is_none_or(|p| p.route != inputs.route || p.tabs != inputs.tabs);
+            if routing_changed || crate::tick::is_full_poll_mode() {
+                run_sync_window(s);
+            } else {
+                deferred_sync = true;
             }
         }
     }
-    opencode_feature_workspace_tools::rune_mcp::poll_calls_only(s, tx)
+    if deferred_sync {
+        let first = opencode_feature_workspace_tools::rune_mcp::try_recv_call(s);
+        if first.is_some() {
+            run_sync_window(s);
+        }
+        opencode_feature_workspace_tools::rune_mcp::finish_poll_calls(s, first, tx)
+    } else {
+        opencode_feature_workspace_tools::rune_mcp::poll_calls_only(s, tx)
+    }
 }
 
 impl App {

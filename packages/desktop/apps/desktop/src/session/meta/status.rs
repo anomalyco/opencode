@@ -41,9 +41,9 @@ fn apply_effects(s: &mut App, effects: Vec<ReadEffect>, mut tx: Option<&mut Tx>)
                     r.send(Request::Pending { session, directory, epoch }).ok();
                 }
             }
-            ReadEffect::WakeAfter(delay) => {
+            ReadEffect::SyncWake { now, at } => {
                 if let Some(tx) = tx.as_deref_mut() {
-                    tx.wake_after(delay);
+                    rune::Tracked::untracked(&s.request_reads).sync_wake(now, at, tx);
                 }
             }
         }
@@ -282,6 +282,7 @@ pub(crate) fn parked_readiness(
 /// Starts the reads the shown tabs and the Inbox's working roots are due. True on a change.
 pub fn poll(s: &mut App, now: f64, tx: &mut Tx) -> bool {
     if !matches!(*s.source, Source::Live { requests: Some(_), .. }) {
+        rune::Tracked::untracked(&s.request_reads).sync_wake(now, None, tx);
         return false;
     }
     let layout = s.tab_layout();
@@ -392,7 +393,11 @@ pub fn poll(s: &mut App, now: f64, tx: &mut Tx) -> bool {
         if !keys.is_empty() || s.request_reads.has_timers() {
             let effects = s.request_reads.step(ReadEvent::SyncTabs { keys, now });
             apply_effects(s, effects, Some(tx));
+        } else {
+            rune::Tracked::untracked(&s.request_reads).sync_wake(now, None, tx);
         }
+    } else {
+        rune::Tracked::untracked(&s.request_reads).sync_wake(now, None, tx);
     }
     let rr = rune::Tracked::untracked(&s.request_reads);
     let final_settled = active_tab_settled(s, active_open.as_deref());

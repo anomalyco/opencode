@@ -2,8 +2,9 @@
 //! this connection has read, the response-gated background pacer, and retry backoff.
 
 use std::collections::hash_map::Entry;
-use std::time::Duration;
+use std::sync::atomic::{AtomicU64, Ordering};
 
+use rune::{Tx, WakeKey};
 use rustc_hash::FxHashMap;
 
 /// Response-gated spacing between background pending reads (`25 ms` after an answer, `500 ms`
@@ -61,9 +62,63 @@ pub(super) enum ReadEvent {
     Reset,
 }
 
+/// Allocates unique even [`WakeKey`]s in the `0x0200_...` range (disjoint from static ASCII
+/// `WakeKey` literals in `0x42..=0x74`, with LSB `0` disjoint from `cold_pack`'s odd `| 1` keys)
+/// so per-server `Half`s and Storybook instances never collide.
+static NEXT_WAKE_KEY: AtomicU64 = AtomicU64::new(0x0200_5354_4154_0000);
+
+/// Explicit keyed wake state machine for pending-request retry backoff and pacer timers.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+enum ReadWakeState {
+    #[default]
+    Idle,
+    Armed {
+        key: WakeKey,
+        due_clock: f64,
+    },
+}
+
+#[derive(Clone, Copy, Debug)]
+enum ReadWakeEvent {
+    Sync { now_clock: f64, want_due: Option<f64> },
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum ReadWakeEffect {
+    None,
+    Arm { key: WakeKey, due_clock: f64 },
+    Cancel(WakeKey),
+}
+
+impl ReadWakeState {
+    fn step(&mut self, ReadWakeEvent::Sync { now_clock, want_due }: ReadWakeEvent) -> ReadWakeEffect {
+        match (*self, want_due) {
+            (Self::Idle, None) => ReadWakeEffect::None,
+            (Self::Armed { key, .. }, None) => {
+                *self = Self::Idle;
+                ReadWakeEffect::Cancel(key)
+            }
+            (Self::Armed { due_clock: armed, .. }, Some(due_clock))
+                if now_clock < armed && (armed - due_clock).abs() <= 1e-3 =>
+            {
+                ReadWakeEffect::None
+            }
+            (Self::Armed { key, .. }, Some(due_clock)) => {
+                *self = Self::Armed { key, due_clock };
+                ReadWakeEffect::Arm { key, due_clock }
+            }
+            (Self::Idle, Some(due_clock)) => {
+                let key = WakeKey::new(NEXT_WAKE_KEY.fetch_add(2, Ordering::Relaxed));
+                *self = Self::Armed { key, due_clock };
+                ReadWakeEffect::Arm { key, due_clock }
+            }
+        }
+    }
+}
+
 pub(super) enum ReadEffect {
     Fetch { session: String, directory: Option<String>, epoch: u64 },
-    WakeAfter(Duration),
+    SyncWake { now: f64, at: Option<f64> },
 }
 
 /// Which sessions' pending requests this connection has read (`sync.run`'s done keys), the
@@ -84,6 +139,8 @@ pub struct RequestReads {
     sse_seen: FxHashMap<String, u64>,
     /// Per-window short-circuit stamp for [`super::poll`] so multi-window `App` instances never alias.
     pub(super) poll_stamp: std::cell::Cell<Option<StatusPollStamp>>,
+    /// Per-instance keyed wake state so server `Half`s and Storybook instances never collide.
+    wake: std::cell::Cell<ReadWakeState>,
 }
 
 impl RequestReads {
@@ -114,14 +171,14 @@ impl RequestReads {
                 && self.sessions.values().any(|s| matches!(s, SessionRead::Queued { .. })))
     }
 
-    /// Earliest pending retry backoff or pacer pause deadline (`None` when no timers are armed).
-    pub(crate) fn next_timer_due(&self) -> Option<f64> {
+    fn earliest_timer(&self, due_cutoff: Option<f64>) -> Option<f64> {
         let mut earliest: Option<f64> = None;
         let mut has_queued = false;
         for s in self.sessions.values() {
             match *s {
-                SessionRead::Retry { at, .. } => earliest = Some(earliest.map_or(at, |e| e.min(at))),
                 SessionRead::Queued { .. } => has_queued = true,
+                SessionRead::Retry { at, .. } if due_cutoff.is_some_and(|now| at <= now + 1e-9) => has_queued = true,
+                SessionRead::Retry { at, .. } => earliest = Some(earliest.map_or(at, |e| e.min(at))),
                 SessionRead::InFlight { .. } | SessionRead::Read => {}
             }
         }
@@ -129,6 +186,31 @@ impl RequestReads {
             earliest = Some(earliest.map_or(until, |e| e.min(until)));
         }
         earliest
+    }
+
+    /// Earliest pending retry backoff or pacer pause deadline (`None` when no timers are armed).
+    pub(crate) fn next_timer_due(&self) -> Option<f64> { self.earliest_timer(None) }
+
+    fn next_wake_due(&self, now: f64) -> Option<f64> { self.earliest_timer(Some(now)) }
+
+    pub(super) fn sync_wake(&self, app_now: f64, want_at: Option<f64>, tx: &mut Tx) {
+        let now_clock = tx.clock();
+        let want_due = want_at.filter(|d| d.is_finite()).map(|at| {
+            let clock_at = if app_now.to_bits() == now_clock.to_bits() {
+                at
+            } else {
+                now_clock + (at - app_now)
+            };
+            if clock_at > now_clock { clock_at } else { now_clock + 0.01 }
+        });
+        let mut state = self.wake.get();
+        let effect = state.step(ReadWakeEvent::Sync { now_clock, want_due });
+        self.wake.set(state);
+        match effect {
+            ReadWakeEffect::None => {}
+            ReadWakeEffect::Arm { key, due_clock } => tx.wake_at_key(key, due_clock),
+            ReadWakeEffect::Cancel(key) => tx.cancel_wake(key),
+        }
     }
 
     /// Stamps an SSE `permission.asked` / `form.created` arrival after every already-dispatched
@@ -259,22 +341,7 @@ impl RequestReads {
                         self.pacer = BgPacer::Idle;
                     }
                 }
-                let mut next: Option<f64> = None;
-                let mut has_queued = false;
-                for state in self.sessions.values() {
-                    match *state {
-                        SessionRead::Queued { .. } => has_queued = true,
-                        SessionRead::Retry { at, .. } if at <= now + 1e-9 => has_queued = true,
-                        SessionRead::Retry { at, .. } => next = Some(next.map_or(at, |m| m.min(at))),
-                        SessionRead::InFlight { .. } | SessionRead::Read => {}
-                    }
-                }
-                if has_queued && let BgPacer::Pause { until } = self.pacer {
-                    next = Some(next.map_or(until, |m| m.min(until)));
-                }
-                if let Some(at) = next {
-                    effects.push(ReadEffect::WakeAfter(Duration::from_secs_f64((at - now).max(0.01))));
-                }
+                effects.push(ReadEffect::SyncWake { now, at: self.next_wake_due(now) });
                 effects
             }
             ReadEvent::Settled { session, directory, epoch, failed, now } => {
@@ -291,13 +358,11 @@ impl RequestReads {
                     },
                     Entry::Vacant(_) => 0,
                 };
-                let mut effects = Vec::new();
                 let next = if !failed {
                     SessionRead::Read
                 } else {
                     let next_attempts = attempts.saturating_add(1);
                     let delay = (RETRY_BASE * f64::from(1u32 << next_attempts.saturating_sub(1).min(5))).min(RETRY_MAX);
-                    effects.push(ReadEffect::WakeAfter(Duration::from_secs_f64(delay)));
                     SessionRead::Retry { at: now + delay, attempts: next_attempts }
                 };
                 let pacer_matches = matches!(&self.pacer, BgPacer::InFlight(k) if k == entry.key());
@@ -312,11 +377,8 @@ impl RequestReads {
                 if pacer_matches {
                     let step_delay = if failed { BG_DRAIN_BACKOFF } else { BG_STEP };
                     self.pacer = BgPacer::Pause { until: now + step_delay };
-                    if self.sessions.values().any(|s| matches!(s, SessionRead::Queued { .. } | SessionRead::Retry { .. })) {
-                        effects.push(ReadEffect::WakeAfter(Duration::from_secs_f64(step_delay)));
-                    }
                 }
-                effects
+                vec![ReadEffect::SyncWake { now, at: self.next_wake_due(now) }]
             }
             ReadEvent::Reset => {
                 self.sessions.clear();
