@@ -39,6 +39,7 @@ pub use focus::{Anchor, Located, focus_change, locate};
 pub use folders::expand_folder;
 pub use opencode_code_view::data::review as data;
 pub use opencode_code_view::data::review::ChangeMode;
+pub use reclaim::SharedSlice;
 
 /// The review panel's one tab (Desktop's `review:changes`).
 pub const REVIEW_KEY: &str = "review:changes";
@@ -95,12 +96,12 @@ impl Load {
 pub struct SessionReview {
     pub mode: ChangeMode,
     pub diffs: DiffDocState,
-    pub meta: Vec<ReviewFileMeta>,
+    pub meta: SharedSlice<ReviewFileMeta>,
     pub root_count: usize,
     pub(crate) generation: u64,
     pub(crate) folders: HashMap<String, folders::Listing>,
     /// The changed files as the server listed them, newest change first.
-    pub listed: Vec<String>,
+    pub listed: SharedSlice<String>,
     pub tree: TreeModel<FileNode<ReviewFileMeta>>,
     /// The file the preview shows: the one picked, else the server's first.
     pub active_path: Option<String>,
@@ -122,8 +123,8 @@ pub struct SessionReview {
 impl Default for SessionReview {
     fn default() -> Self {
         Self {
-            mode: ChangeMode::Git, diffs: DiffDocState::default(), meta: Vec::new(),
-            root_count: 0, generation: 0, folders: HashMap::new(), listed: Vec::new(),
+            mode: ChangeMode::Git, diffs: DiffDocState::default(), meta: SharedSlice::default(),
+            root_count: 0, generation: 0, folders: HashMap::new(), listed: SharedSlice::default(),
             tree: TreeModel::new().key("review-tree"), active_path: None,
             highlighted_filter_path: None, load: Load::Loading { focus: None },
             pending_focus: None, branch_current: None, branch_default: None,
@@ -219,7 +220,7 @@ impl SessionReview {
             let focus = self.pending_focus.take().or(load_focus);
             let cache = (within_budget && !skip_unchanged_cache).then(|| CachedReview {
                 files: self.diffs.shared_files(),
-                meta: std::mem::take(&mut prepared.meta), listed: std::mem::take(&mut prepared.listed),
+                meta: self.meta.clone(), listed: self.listed.clone(),
                 folders: std::mem::take(&mut prepared.folders),
                 count: prepared.count, bytes, no_git, branch_current, branch_default, seq: 0,
             });
@@ -242,8 +243,8 @@ impl SessionReview {
             prepared.folders.into_iter().map(|p| (p, folders::Listing::default())).collect(),
         );
         self.root_count = prepared.count;
-        let old_meta = std::mem::replace(&mut self.meta, prepared.meta);
-        let old_listed = std::mem::replace(&mut self.listed, prepared.listed);
+        let old_meta = std::mem::replace(&mut self.meta, SharedSlice::from(prepared.meta));
+        let old_listed = std::mem::replace(&mut self.listed, SharedSlice::from(prepared.listed));
         let old_tree = std::mem::replace(&mut self.tree, prepared.tree);
         let old_diffs = std::mem::replace(&mut self.diffs, next_diffs);
         let mut next_narrow = mobile::NarrowReview::from_prepared(prepared.narrow);
@@ -284,8 +285,8 @@ impl SessionReview {
             && self.root_count == prepared.count
             && self.active_path == prepared.active_path
             && !self.narrow.wraps_otherwise(view.2)
-            && self.meta == prepared.meta
-            && self.listed == prepared.listed
+            && self.meta.as_ref() == prepared.meta.as_slice()
+            && self.listed.as_ref() == prepared.listed.as_slice()
             && self.folders.len() == prepared.folders.len()
             && prepared.folders.iter().all(|p| {
                 matches!(self.folders.get(p), Some(folders::Listing::Unopened))
@@ -322,13 +323,13 @@ impl SessionReview {
 
     /// Takes a new list of changes: the tree keeps the folders the user closed, the preview keeps
     /// its file while it still changed, else shows the server's first (Desktop's `activeFile`).
-    pub(crate) fn land(&mut self, mut files: Vec<FileDiff>, meta: Vec<ReviewFileMeta>, listed: Vec<String>, diff_mode: DiffMode, expand_mode: ExpandMode, wrap: bool) {
+    pub(crate) fn land(&mut self, mut files: Vec<FileDiff>, meta: impl Into<SharedSlice<ReviewFileMeta>>, listed: Vec<String>, diff_mode: DiffMode, expand_mode: ExpandMode, wrap: bool) {
         files.shrink_to_fit();
-        self.land_shared(Rc::new(files), meta, listed, diff_mode, expand_mode, wrap);
+        self.land_shared(Rc::new(files), meta.into(), SharedSlice::from(listed), diff_mode, expand_mode, wrap);
     }
 
     #[allow(clippy::too_many_arguments)]
-    fn land_shared(&mut self, files: SharedFileDiffs, meta: Vec<ReviewFileMeta>, listed: Vec<String>, diff_mode: DiffMode, expand_mode: ExpandMode, wrap: bool) {
+    fn land_shared(&mut self, files: SharedFileDiffs, meta: SharedSlice<ReviewFileMeta>, listed: SharedSlice<String>, diff_mode: DiffMode, expand_mode: ExpandMode, wrap: bool) {
         let prev = self.active_path.take();
         let old_meta = std::mem::replace(&mut self.meta, meta);
         let next_tree = build_change_tree(&self.meta, &collapsed_folders(&self.tree));
@@ -475,8 +476,8 @@ pub(crate) struct AppliedPrepared {
 #[derive(Clone)]
 pub struct CachedReview {
     pub files: SharedFileDiffs,
-    pub meta: Vec<ReviewFileMeta>,
-    pub listed: Vec<String>,
+    pub meta: SharedSlice<ReviewFileMeta>,
+    pub listed: SharedSlice<String>,
     pub folders: Vec<String>,
     pub count: usize,
     pub bytes: usize,
@@ -581,6 +582,7 @@ impl ReviewPane {
 
     /// Removes session `id` and drops its heavy diff buffers off the UI thread.
     pub fn remove_session(&mut self, id: &str) {
+        self.waiting.remove(id);
         if let Some(evicted) = self.sessions.remove(id) { evicted.drop_heavy_off_ui(); }
     }
 

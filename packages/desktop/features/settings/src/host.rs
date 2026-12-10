@@ -353,7 +353,7 @@ pub trait SettingsHost: opencode_kernel::AppEnv + opencode_kernel::AppFeedback +
     fn sync_catalogs(&mut self, dir: Option<&str>) {
         let _ = dir;
     }
-    fn integrations(&self, dir: Option<&str>) -> Option<&[Integration]> {
+    fn integrations(&self, dir: Option<&str>) -> Option<&[std::sync::Arc<Integration>]> {
         let _ = dir;
         None
     }

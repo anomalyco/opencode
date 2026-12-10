@@ -259,7 +259,7 @@ impl App {
     }
 
     /// The integrations at `dir` (the server's default when none), once read.
-    pub(crate) fn integrations(&self, dir: Option<&str>) -> Option<&[Integration]> {
+    pub(crate) fn integrations(&self, dir: Option<&str>) -> Option<&[std::sync::Arc<Integration>]> {
         integrations(self, dir)
     }
 

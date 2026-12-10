@@ -9,9 +9,9 @@
 //! trees avoids keeping tens of thousands of pointer-heavy DOM allocations resident after parsing.
 //! `Providers`, `Models`, and `Agents` are additionally slimmed in fixed key order to the exact
 //! field subset read by `crates/session-view/src/pickers/mod.rs` (`parse_providers_parts`,
-//! `parse_model_list`, `accumulate_limits`, `parse_agents_parts`). `Config` is serialized verbatim
-//! (`preserve_order` key order intact) so `app_meta::update_from_config` sees arbitrary plugin
-//! options in their original order. `Integrations` is never projected onto `Pickers` (it is parsed
+//! `parse_model_list`, `accumulate_limits`, `parse_agents_parts`). `Config` keeps only `model`
+//! (for `parse_config_value`) and `plugin_options`/`pluginOptions`/`plugin`/`plugins` (with
+//! `preserve_order` key order intact for `app_meta::update_from_config`). `Integrations` is never projected onto `Pickers` (it is parsed
 //! directly into `Catalogs`), so it stores only a `content_id` marker with zero retained bytes.
 
 use std::collections::HashMap;
@@ -149,10 +149,53 @@ fn encode_payload(list: PickerList, raw: &Value) -> Vec<u8> {
         PickerList::Agents => {
             serde_json::to_vec(&slim_agents(raw)).unwrap_or_else(|_| b"[]".to_vec())
         }
-        // Preserve `serde_json` `preserve_order` key insertion order for `App.PluginOptions()`.
-        PickerList::Config => serde_json::to_vec(raw).unwrap_or_else(|_| b"[]".to_vec()),
+        // Keep only `model` + plugin option keys (preserving `preserve_order` inside plugin options).
+        PickerList::Config => {
+            serde_json::to_vec(&slim_config(raw)).unwrap_or_else(|_| b"[]".to_vec())
+        }
         PickerList::Integrations => Vec::new(),
     }
+}
+
+/// Keeps only the fields read by `parse_config_value` (`type == "document"` -> `info.model`) and
+/// `app_meta::update_from_config` (`plugin_options`, `pluginOptions`, `plugin`, `plugins`),
+/// preserving key insertion order inside plugin option values (`serde_json` `preserve_order`).
+fn slim_config(raw: &Value) -> Value {
+    let Some(items) = raw.as_array() else {
+        return raw.clone();
+    };
+    let mut out = Vec::with_capacity(items.len());
+    for entry in items {
+        let is_doc = entry["type"].as_str() == Some("document");
+        let src = if is_doc { &entry["info"] } else { entry };
+        let Some(obj) = src.as_object() else { continue };
+        let mut kept = Map::new();
+        if is_doc
+            && let Some(model) = obj.get("model")
+            && !model.is_null()
+        {
+            kept.insert("model".to_owned(), model.clone());
+        }
+        for key in ["plugin_options", "pluginOptions", "plugin", "plugins"] {
+            if let Some(val) = obj.get(key)
+                && !val.is_null()
+            {
+                kept.insert(key.to_owned(), val.clone());
+            }
+        }
+        if kept.is_empty() {
+            continue;
+        }
+        if is_doc {
+            let mut doc = Map::with_capacity(2);
+            doc.insert("type".to_owned(), Value::String("document".to_owned()));
+            doc.insert("info".to_owned(), Value::Object(kept));
+            out.push(Value::Object(doc));
+        } else {
+            out.push(Value::Object(kept));
+        }
+    }
+    Value::Array(out)
 }
 
 /// Keeps only `id`, `name`, and `integrationID` in fixed key order

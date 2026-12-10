@@ -359,7 +359,7 @@ impl Pages {
     pub(crate) fn fixture(ready: impl IntoIterator<Item = Arc<Page>>) -> (Self, Sender<PageResult>) {
         let (send, results) = channel();
         let mut q = Queue::default();
-        q.ready.extend(ready.into_iter().map(ready::ReadyEntry::Loaded));
+        q.ready.extend(ready.into_iter().map(|page| ready::ReadyEntry::Loaded { page, loaded_at: Instant::now() }));
         (Self { shared: Arc::new(Mutex::new(QueueState::Running(Box::new(q)))), pool: worker::PoolHandle::none(), results, wake: None, server: String::new(), early: None, io: None }, send)
     }
     pub fn live(server: Server, wake: Waker, early: Option<Early>, images: Arc<rune::ImageCache>) -> Self {
@@ -414,7 +414,7 @@ impl Pages {
         let epoch = q.epoch;
         q.active.iter().any(|(e, k, c, exp)| *e == epoch && k.id == id && c.is_none() && *exp)
             || q.jobs.iter().any(|j| j.key.id == id && j.cursor.is_none() && j.explicit_open())
-            || q.ready.iter().any(|e| matches!(e, ready::ReadyEntry::Loaded(p) if p.epoch == epoch && p.key.id == id && p.explicit_open))
+            || q.ready.iter().any(|e| matches!(e, ready::ReadyEntry::Loaded { page: p, .. } if p.epoch == epoch && p.key.id == id && p.explicit_open))
     }
 
     /// How long the open lane has gone without an answer from the server, if it has.

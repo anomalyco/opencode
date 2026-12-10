@@ -35,6 +35,19 @@ pub(crate) struct IndexCache {
     sessions: HashMap<(String, String), HashMap<(String, String), u64>>,
 }
 
+impl IndexCache {
+    /// Releases in-memory body hashes when the writer enters idle collection or receives
+    /// `Cmd::ShrinkMemory`, keeping `tuned` intact so subsequent batches skip pragma checks.
+    pub(crate) fn clear_entries(&mut self) {
+        if self.singles.capacity() > 0 {
+            self.singles = HashMap::new();
+        }
+        if self.sessions.capacity() > 0 {
+            self.sessions = HashMap::new();
+        }
+    }
+}
+
 enum CacheUpdate {
     Single(String, Option<u64>),
     Session((String, String), HashMap<(String, String), u64>),

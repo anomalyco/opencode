@@ -4,19 +4,25 @@
 //! metadata stub needed for `open_page` freshness checks and `schedule_history`.
 
 use std::collections::VecDeque;
-use std::sync::{Arc, Weak};
+use std::sync::{Arc, PoisonError, Weak};
+use std::time::Duration;
 
 use opencode_kit::model::Message;
+use rune::time::Instant;
 
 use super::{Key, Page};
 
-/// Maximum metadata stubs (including `Loaded` + `Adopted`) retained so warm tab switches across
-/// many open tabs preserve `(epoch, key, explicit_open, cursor, stubs)` freshness without duplicating data.
+/// Maximum metadata stubs (including `Loaded` + `Adopted`) retained on active servers so warm tab
+/// switches preserve `(epoch, key, explicit_open, cursor, stubs)` freshness without duplicating data.
 pub(super) const META_ENTRIES: usize = 32;
+/// Tighter metadata-stub cap enforced on parked servers during memory reclamation sweeps.
+const PARKED_META_ENTRIES: usize = 4;
+/// Age after which unopened speculative `ReadyEntry::Loaded` pages are evicted on `SweepMode::Active`.
+const SPECULATIVE_TTL: Duration = Duration::from_secs(60);
 
 pub(super) enum ReadyEntry {
-    /// Full prefetched newest page not yet adopted into `App::transcripts`.
-    Loaded(Arc<Page>),
+    /// Full prefetched newest page not yet adopted into `App::transcripts`, with arrival time.
+    Loaded { page: Arc<Page>, loaded_at: Instant },
     /// Metadata-only stub after `messages` and `images` moved into `App::transcripts`.
     Adopted(Arc<Page>),
 }
@@ -24,17 +30,17 @@ pub(super) enum ReadyEntry {
 impl ReadyEntry {
     pub(super) fn page(&self) -> &Arc<Page> {
         match self {
-            Self::Loaded(p) | Self::Adopted(p) => p,
+            Self::Loaded { page, .. } | Self::Adopted(page) => page,
         }
     }
 
     pub(super) fn is_loaded(&self) -> bool {
-        matches!(self, Self::Loaded(_))
+        matches!(self, Self::Loaded { .. })
     }
 
     pub(super) fn loaded_bytes(&self) -> usize {
         match self {
-            Self::Loaded(p) => p.bytes,
+            Self::Loaded { page, .. } => page.bytes,
             Self::Adopted(_) => 0,
         }
     }
@@ -91,7 +97,7 @@ pub(super) fn insert_loaded(
         return;
     }
     ready.retain(|e| e.page().key.id != page.key.id);
-    ready.push_back(ReadyEntry::Loaded(page));
+    ready.push_back(ReadyEntry::Loaded { page, loaded_at: Instant::now() });
     loop {
         let (mut count, mut bytes) = (0usize, 0usize);
         for e in ready.iter() {
@@ -106,16 +112,16 @@ pub(super) fn insert_loaded(
         let Some(pos) = ready.iter().position(ReadyEntry::is_loaded) else { break };
         ready.remove(pos);
     }
-    trim_meta(ready);
+    trim_meta(ready, META_ENTRIES);
 }
 
-fn trim_meta(ready: &mut VecDeque<ReadyEntry>) {
-    while ready.len() > META_ENTRIES {
-        if let Some(pos) = ready.iter().position(|e| !e.is_loaded()) {
-            ready.remove(pos);
-        } else {
-            ready.pop_front();
-        }
+/// Caps metadata-only `ReadyEntry::Adopted` stubs at `cap`, never evicting `ReadyEntry::Loaded` bodies.
+fn trim_meta(ready: &mut VecDeque<ReadyEntry>, cap: usize) {
+    let mut adopted = ready.iter().filter(|e| !e.is_loaded()).count();
+    while adopted > cap {
+        let Some(pos) = ready.iter().position(|e| !e.is_loaded()) else { break };
+        ready.remove(pos);
+        adopted -= 1;
     }
 }
 
@@ -126,7 +132,7 @@ pub(super) fn adopt_arc(ready: &mut VecDeque<ReadyEntry>, page: &Arc<Page>) {
     if page.history {
         return;
     }
-    if let Some(entry) = ready.iter_mut().find(|e| matches!(e, ReadyEntry::Loaded(s) if Arc::ptr_eq(s, page))) {
+    if let Some(entry) = ready.iter_mut().find(|e| matches!(e, ReadyEntry::Loaded { page: s, .. } if Arc::ptr_eq(s, page))) {
         *entry = ReadyEntry::Adopted(meta_stub(page));
         return;
     }
@@ -141,7 +147,7 @@ pub(super) fn adopt_arc(ready: &mut VecDeque<ReadyEntry>, page: &Arc<Page>) {
         return;
     }
     ready.push_back(ReadyEntry::Adopted(meta_stub(page)));
-    trim_meta(ready);
+    trim_meta(ready, META_ENTRIES);
 }
 
 /// Takes a `Loaded` page out for `open_page`, demoting its cache slot to `Adopted` in place.
@@ -159,7 +165,7 @@ pub(super) fn take_for_open(
         return OpenCache::Miss;
     };
     match entry {
-        ReadyEntry::Loaded(page) => {
+        ReadyEntry::Loaded { page, .. } => {
             taken_pending.retain(|w| w.strong_count() > 0);
             if Arc::strong_count(&page) > 1 {
                 taken_pending.push(Arc::downgrade(&page));
@@ -206,14 +212,14 @@ pub(super) fn peek(ready: &mut VecDeque<ReadyEntry>, id: &str) -> Option<Arc<Pag
 /// Only matches current-epoch `Loaded` entries so after `tab_hibernate` clears a transcript or a
 /// stream blip bumps `epoch`, hover/WARM prefetch can re-warm it.
 pub(super) fn has_key(ready: &VecDeque<ReadyEntry>, key: &Key, epoch: u64) -> bool {
-    ready.iter().any(|e| matches!(e, ReadyEntry::Loaded(p) if p.epoch == epoch && p.key == *key))
+    ready.iter().any(|e| matches!(e, ReadyEntry::Loaded { page: p, .. } if p.epoch == epoch && p.key == *key))
 }
 
 pub(super) fn user_message_ids(ready: &VecDeque<ReadyEntry>) -> Vec<String> {
     ready
         .iter()
         .filter_map(|e| match e {
-            ReadyEntry::Loaded(p) => Some(p),
+            ReadyEntry::Loaded { page: p, .. } => Some(p),
             ReadyEntry::Adopted(_) => None,
         })
         .flat_map(|p| p.messages.iter())
@@ -225,6 +231,54 @@ pub(super) fn user_message_ids(ready: &VecDeque<ReadyEntry>) -> Vec<String> {
 }
 
 impl super::State {
+    /// Rests pages to `keep`, additionally capping parked servers' `Adopted` stubs to `PARKED_META_ENTRIES`.
+    pub fn rest_with(&mut self, keep: &dyn Fn(&str) -> bool, parked: bool) {
+        self.rest(keep);
+        if !parked {
+            return;
+        }
+        if let Some(pool) = &self.pool
+            && let super::QueueState::Running(q) = &mut *pool.shared.lock().unwrap_or_else(PoisonError::into_inner)
+        {
+            trim_meta(&mut q.ready, PARKED_META_ENTRIES);
+        }
+    }
+
+    /// Active-sweep reclamation (immutable `&self` so callers read `Tracked::untracked(&s.pages)`
+    /// without bumping reactive versions): evicts unopened speculative `ReadyEntry::Loaded` entries
+    /// older than `SPECULATIVE_TTL` (60 s) outside `keep`, trims parked servers' `Adopted` stubs to
+    /// `PARKED_META_ENTRIES` (`4`), and offloads dropped loaded pages via `drop_off_ui`.
+    pub fn trim_active(&self, keep: &dyn Fn(&str) -> bool, parked: bool) {
+        let Some(pool) = &self.pool else { return };
+        let mut dropped = Vec::new();
+        if let super::QueueState::Running(q) = &mut *pool.shared.lock().unwrap_or_else(PoisonError::into_inner) {
+            let now = Instant::now();
+            let mut i = 0;
+            while i < q.ready.len() {
+                let evict = matches!(
+                    &q.ready[i],
+                    ReadyEntry::Loaded { page, loaded_at }
+                        if !page.explicit_open
+                            && !keep(&page.key.id)
+                            && now.saturating_duration_since(*loaded_at) >= SPECULATIVE_TTL
+                );
+                if evict {
+                    if let Some(e) = q.ready.remove(i) {
+                        dropped.push(e);
+                    }
+                } else {
+                    i += 1;
+                }
+            }
+            if parked {
+                trim_meta(&mut q.ready, PARKED_META_ENTRIES);
+            }
+        }
+        if !dropped.is_empty() {
+            opencode_ui::drop_off_ui(dropped);
+        }
+    }
+
     /// Non-blocking sum of un-adopted prefetched page bytes in `Pages::ready` (`0` if contended).
     pub(crate) fn estimated_bytes(&self) -> usize {
         let Some(pool) = &self.pool else {

@@ -704,7 +704,11 @@ impl ReviewPane {
     pub fn estimated_bytes(&self) -> usize {
         let mut seen = std::collections::HashSet::new();
         let sessions = self.sessions.values().fold(0usize, |a, sr| {
-            let listed = sr.listed.iter().fold(sr.listed.capacity().saturating_mul(std::mem::size_of::<String>()), |b, s| b.saturating_add(s.capacity()));
+            let listed = if !sr.listed.is_empty() && seen.insert(sr.listed.as_ptr() as usize) {
+                sr.listed.iter().fold(sr.listed.capacity().saturating_mul(std::mem::size_of::<String>()), |b, s| b.saturating_add(s.capacity()))
+            } else {
+                0
+            };
             a.saturating_add(sr.diffs.estimated_bytes_dedup(&mut seen)).saturating_add(listed)
         });
         self.cache.values().fold(sessions, |a, c| {

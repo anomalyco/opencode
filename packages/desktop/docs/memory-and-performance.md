@@ -76,7 +76,7 @@ Packing, sharing & collection rules:
 
 - **Maintenance vs active/rest budgets:**
   - Quiet maintenance runs `trim_maintenance`, dehydrating cold pixels down to `REST_PIXEL_BUDGET` (`4 MiB`) and evicting off-tab `ref_bytes` down to `REST_REF_BYTES_BUDGET` (`4 MiB`) with `protect_frame = true` while pinning hot transcript refs, cold-packed user message IDs (`ColdChunk::user_ids`), sibling windows' visible tabs, `opening`, `viewing_pin`, active `inboxes`, composer `AttachQueue`, and offline fixtures (`can_refetch == false`) so Copy/Save/drag/lightbox stay instant (`md_bytes` stays `full_rest`-only; cold-packed off-viewport tool attachments refetch on unpack when `can_refetch == true`).
-  - `trim_active` enforces active byte budgets, `on_tab_switch` dehydrates departing-tab pixels down to `TAB_SWITCH_PIXEL_BUDGET` (`4 MiB` local / `8 MiB` global), and evicted pixel/blob batches drop off the UI thread via the shared `bg-drop` worker (`opencode_ui::drop_off_ui`).
+  - `trim_active` enforces active byte budgets (keeping `REF_BYTES_BUDGET` / `GLOBAL_REF_BYTES_BUDGET` at `24 MiB` on arrival and `PARKED_REF_BYTES_BUDGET` at `1 MiB`), 30 s `SweepMode::Active` follows with refs-only `trim_active_ref_bytes` when refetchable `ref_bytes` exceed `4 MiB` (active) / `1 MiB` (parked) with explicit visible-tab pins and `protect_frame = true`, `on_tab_switch` dehydrates departing-tab pixels down to `TAB_SWITCH_PIXEL_BUDGET` (`4 MiB` local / `8 MiB` global), and evicted pixel/blob batches drop off the UI thread via the shared `bg-drop` worker (`opencode_ui::drop_off_ui`).
 - **Tab-switch & pin invariants:**
   - Never squeeze the incoming tab in `on_tab_switch()` (run after `show_draft()` on same-server switches so the incoming tab's composer queue, transcript, and inbox are pinned with `protect_frame = false` and `PeerScope::ParkedOnly`, skipping the pin walk when under budget with no `Fetched::Ready` entries, and skipping on `OpenCommit::KeepMotion` draft sends); on tab close, clear cold chunks + shared tool-part `Arc` clones and offload transcripts before `trim_media_after_tab_close`, and offload review/files sessions, evicted pages/bridges, and detached `USER_FILES` blobs via `bg-drop`.
   - Guarantee `>= 1` prepared image on 2×/3× DPI, preserve `last_frame` on `RefSlot::Held`, use `enum ViewingPin`, and pin composer `AttachQueue` hashes in `prune_orphaned_ready`.
@@ -107,14 +107,14 @@ Packing, sharing & collection rules:
 - **`terminal-surface` (`features/terminal-surface`):**
   - Keep the active workspace plus 4 MRU background workspaces (`MAX_MOUNTED_BG_WORKSPACES`) mounted, idle-detach older hidden server-backed PTYs after `300 s` (`IDLE_DETACH_SECS`), and keep `persist::CACHE` hash-only (`BatchRow::Keep`).
 - **`ReviewPane` (`features/review`):**
-  - On maintenance/rest, drop heavy diffs off the UI thread (`bg-drop`) while pinning active `full_texts`, snapshots, and pending fetches, and preserving open-tab navigation state (`active_path`, tree expansion, narrow open files).
+  - On maintenance/rest (and closed-panel `!review_visible` 30 s active sweeps with `MAINTENANCE_SESSIONS_CLOSED_CAP = 0`), drop inactive heavy diffs off the UI thread (`bg-drop`) while pinning active `full_texts`, 1 `CachedReview` snapshot, and pending fetches, sharing `Arc<[ReviewFileMeta]>` / `Arc<[String]>` (`SharedSlice`), and preserving open-tab navigation state (`active_path`, tree expansion, narrow open files).
 - **Office (`crates/office-preview` / `features/office`):**
   - `crates/office-preview`: lazy `16 MiB` decoded-RGBA media LRU (`DECODED_IMAGE_CACHE_BYTES`) and process-wide `WeakBlob` shared fonts.
   - `features/office`: `32 MiB` global host bitmap cap (`MAX_TOTAL_BITMAP_BYTES`) and `Doc::bytes` retained for sidecar crash recovery.
   - Only quiet maintenance gates on `!office::is_open()` (`apps/desktop/src/shell/memory_reclaim/maintenance.rs`); the registered `office.rest` callback (`apps/desktop/src/surfaces/office.rs`) runs unconditionally on full rest so open documents release off-page bitmaps.
 - **`opencode-storage` (`crates/opencode-storage`):**
-  - Set SQLite `CACHE_SIZE_KIB = -512` + idle `PRAGMA shrink_memory`.
-  - In `crates/opencode-storage/src/cache.rs`, `trim_cold` evicts **only clean, unguarded documents**, skipping dirty or `DocGuard`-pinned documents and preserving the `JustLoaded` one-pass grace window.
+  - Set SQLite `CACHE_SIZE_KIB = -512` + idle `PRAGMA shrink_memory`; clear FTS5 writer `IndexCache` hash maps only on writer `IdleHeapStep::Collect` and `Cmd::ShrinkMemory` (never per-batch `Outcome::Empty`).
+  - In `crates/opencode-storage/src/cache.rs`, `trim_cold` evicts **only clean, unguarded documents**, skipping dirty or `DocGuard`-pinned documents and preserving the `JustLoaded` one-pass grace window (runs on full rest, 5-minute maintenance, and once on `SweepMode::Active` after `60 s` uptime).
 - **Quiet polls & timers (`apps/desktop/src/shell/tick_cadence.rs`):**
   - Gate per-frame systems (`working.sync`, `panels.poll`, `browser.poll`, `browser_rpc.poll`) on narrow structural stamps — never hash coarse `self.transcripts`/`self.sessions` per streaming token.
   - Gate background polls via `PollCadence`, `SettingsGate`, and `BgServerCadence` without starving `App::on_rest` or delaying interactive pickers, `browser_rpc`, `rune_mcp`, `egg`, or `message_nav`.

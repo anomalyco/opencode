@@ -47,7 +47,14 @@ pub fn parse_session(p: &Value) -> SessionInfo {
 }
 
 pub fn parse_sessions(v: &Value) -> Vec<SessionInfo> {
-    v["data"].as_array().or_else(|| v.as_array()).into_iter().flatten().map(parse_session).collect()
+    let Some(arr) = v["data"].as_array().or_else(|| v.as_array()) else {
+        return Vec::new();
+    };
+    let mut out = Vec::with_capacity(arr.len());
+    for item in arr {
+        out.push(parse_session(item));
+    }
+    out
 }
 
 pub(super) fn tool_status_str(s: &str) -> ToolStatus {

@@ -4,7 +4,7 @@
 //! composer's pickers take too.
 
 use std::collections::HashMap;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, OnceLock, PoisonError, Weak};
 use std::time::Duration;
 
 use opencode_kit::client::Server;
@@ -122,19 +122,66 @@ fn dedup_arc<T: PartialEq>(servers: &HashMap<ServerKey, ServerSlots<T>>, list: V
     Arc::from(list)
 }
 
+/// Process-wide weak intern table deduplicating identical `Arc<Integration>` items across all
+/// connected servers and windows (unconnected built-in integrations are stored once instead of N×).
+static GLOBAL_INTEGRATIONS: OnceLock<Mutex<HashMap<String, Vec<Weak<Integration>>>>> = OnceLock::new();
+
+fn global_integrations() -> &'static Mutex<HashMap<String, Vec<Weak<Integration>>>> {
+    GLOBAL_INTEGRATIONS.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+fn intern_integrations(list: Vec<Integration>) -> Vec<Arc<Integration>> {
+    if list.is_empty() {
+        return Vec::new();
+    }
+    let mut table = global_integrations().lock().unwrap_or_else(PoisonError::into_inner);
+    let mut inserted_any = false;
+    let mut out = Vec::with_capacity(list.len());
+    for item in list {
+        if let Some(bucket) = table.get_mut(&item.id) {
+            let mut found = None;
+            bucket.retain(|w| match w.upgrade() {
+                Some(entry) => {
+                    if found.is_none() && *entry == item {
+                        found = Some(entry);
+                    }
+                    true
+                }
+                None => false,
+            });
+            if let Some(hit) = found {
+                out.push(hit);
+                continue;
+            }
+        }
+        let key = item.id.clone();
+        let entry = Arc::new(item);
+        table.entry(key).or_default().push(Arc::downgrade(&entry));
+        inserted_any = true;
+        out.push(entry);
+    }
+    if inserted_any {
+        table.retain(|_, bucket| {
+            bucket.retain(|w| w.strong_count() > 0);
+            !bucket.is_empty()
+        });
+    }
+    out
+}
+
 fn slots_bytes<T>(
     servers: &HashMap<ServerKey, ServerSlots<T>>,
     seen: &mut std::collections::HashSet<usize>,
-    item_bytes: impl Fn(&T) -> usize,
+    mut item_bytes: impl FnMut(&T, &mut std::collections::HashSet<usize>) -> usize,
 ) -> usize {
     let mut total = 0usize;
     for slots in servers.values() {
         for (k, e) in &slots.entries {
             total = total.saturating_add(k.capacity());
-            if seen.insert(Arc::as_ptr(&e.list).cast::<()>() as usize) {
+            if !e.list.is_empty() && seen.insert(Arc::as_ptr(&e.list).cast::<()>() as usize) {
                 total = total.saturating_add(e.list.len().saturating_mul(std::mem::size_of::<T>()));
                 for item in e.list.iter() {
-                    total = total.saturating_add(item_bytes(item));
+                    total = total.saturating_add(item_bytes(item, seen));
                 }
             }
         }
@@ -160,14 +207,14 @@ fn store_shared<T: PartialEq>(
 
 #[derive(Default)]
 pub struct Catalogs {
-    integrations: HashMap<ServerKey, ServerSlots<Integration>>,
+    integrations: HashMap<ServerKey, ServerSlots<Arc<Integration>>>,
     providers: HashMap<ServerKey, ServerSlots<ProviderInfo>>,
 }
 
 impl Catalogs {
     /// The integrations at `(server, dir)` (falling back to `server`'s own default slot `""`
     /// when `dir` is not yet cached, never another server's).
-    pub fn integrations(&self, server: &ServerKey, dir: Option<&str>) -> Option<&[Integration]> {
+    pub fn integrations(&self, server: &ServerKey, dir: Option<&str>) -> Option<&[Arc<Integration>]> {
         self.integrations.get(server)?.get(dir)
     }
 
@@ -177,7 +224,7 @@ impl Catalogs {
     }
 
     pub fn integration_of(&self, server: &ServerKey, dir: Option<&str>, id: &str) -> Option<&Integration> {
-        self.integrations(server, dir)?.iter().find(|i| i.id == id)
+        self.integrations(server, dir)?.iter().find(|i| i.id == id).map(Arc::as_ref)
     }
 
     /// The providers `server` runs at `dir` (falling back to `server`'s own default slot `""`
@@ -188,13 +235,13 @@ impl Catalogs {
 
     /// Puts a scene's integrations and providers in `server`'s default slot, as a sync would.
     pub fn seed(&mut self, server: &ServerKey, integrations: Vec<Integration>, providers: Vec<ProviderInfo>) {
-        let _ = store_shared(&mut self.integrations, server, None, None, integrations);
+        let _ = store_shared(&mut self.integrations, server, None, None, intern_integrations(integrations));
         let _ = store_shared(&mut self.providers, server, None, None, providers);
     }
 
     /// Stores `list` under `dir` (or `""` when `None`) and optional canonical alias `canon`,
-    /// sharing one `Arc<[Integration]>` with zero cloning and deduplicating across servers.
-    /// Returns any directory keys evicted to satisfy `MAX_LOCATIONS`.
+    /// interning individual `Arc<Integration>` items across servers/windows and deduplicating
+    /// identical slices. Returns any directory keys evicted to satisfy `MAX_LOCATIONS`.
     pub(crate) fn store_integrations(
         &mut self,
         server: &ServerKey,
@@ -202,7 +249,7 @@ impl Catalogs {
         canon: Option<&str>,
         list: Vec<Integration>,
     ) -> Vec<String> {
-        store_shared(&mut self.integrations, server, dir, canon, list)
+        store_shared(&mut self.integrations, server, dir, canon, intern_integrations(list))
     }
 
     /// Stores `list` under `dir` (or `""` when `None`) and optional canonical alias `canon`,
@@ -219,13 +266,16 @@ impl Catalogs {
     }
 
     /// Approximate heap bytes across cached integrations and providers, deduplicating shared
-    /// `Arc<[T]>` slices across aliases and servers.
+    /// `Arc<[T]>` slices and shared `Arc<Integration>` items across aliases and servers.
     pub fn estimated_bytes(&self) -> usize {
         let mut seen = std::collections::HashSet::new();
-        let integrations = slots_bytes(&self.integrations, &mut seen, |item| {
-            let mut n = item
-                .id
-                .capacity()
+        let integrations = slots_bytes(&self.integrations, &mut seen, |arc, seen| {
+            if !seen.insert(Arc::as_ptr(arc).cast::<()>() as usize) {
+                return 0;
+            }
+            let item = arc.as_ref();
+            let mut n = std::mem::size_of::<Integration>()
+                .saturating_add(item.id.capacity())
                 .saturating_add(item.name.capacity())
                 .saturating_add(item.source.as_ref().map_or(0, String::capacity));
             for m in &item.methods {
@@ -245,7 +295,7 @@ impl Catalogs {
             }
             n
         });
-        let providers = slots_bytes(&self.providers, &mut seen, |p| {
+        let providers = slots_bytes(&self.providers, &mut seen, |p, _| {
             p.id.capacity()
                 .saturating_add(p.name.capacity())
                 .saturating_add(p.integration.as_ref().map_or(0, String::capacity))
@@ -319,7 +369,7 @@ pub fn parse_providers(v: &Value) -> Vec<ProviderInfo> {
 }
 
 /// The integrations at `dir` (the active server's default when none), once read.
-pub fn integrations<'a>(host: &'a dyn ConnectHost, dir: Option<&str>) -> Option<&'a [Integration]> {
+pub fn integrations<'a>(host: &'a dyn ConnectHost, dir: Option<&str>) -> Option<&'a [Arc<Integration>]> {
     let server = host.server_key();
     host.catalogs().integrations(&server, dir)
 }

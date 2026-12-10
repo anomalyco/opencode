@@ -4,7 +4,9 @@
 //! offloading excess heavy diff buffers off the UI thread.
 
 use std::collections::HashSet;
+use std::ops::Deref;
 use std::rc::Rc;
+use std::sync::Arc;
 
 use opencode_code_view::DiffDocState;
 use opencode_code_view::prepared::drop_off_ui;
@@ -14,12 +16,58 @@ use crate::{
     SessionReview, dir_key, folders::Listing,
 };
 
+/// Shared immutable `Arc<[T]>` slice shared between `SessionReview` and `CachedReview` without
+/// deep cloning while staying `Send + 'static` for `drop_off_ui`.
+#[derive(Debug, PartialEq, Eq)]
+pub struct SharedSlice<T>(Arc<[T]>);
+
+impl<T> Clone for SharedSlice<T> {
+    fn clone(&self) -> Self { Self(Arc::clone(&self.0)) }
+}
+
+impl<T> Default for SharedSlice<T> {
+    fn default() -> Self { Self(Arc::from([])) }
+}
+
+impl<T> Deref for SharedSlice<T> {
+    type Target = [T];
+    fn deref(&self) -> &[T] { &self.0 }
+}
+
+impl<T> AsRef<[T]> for SharedSlice<T> {
+    fn as_ref(&self) -> &[T] { &self.0 }
+}
+
+impl<T> From<Vec<T>> for SharedSlice<T> {
+    fn from(v: Vec<T>) -> Self { Self(Arc::from(v)) }
+}
+
+impl<T: Clone> Extend<T> for SharedSlice<T> {
+    fn extend<I: IntoIterator<Item = T>>(&mut self, iter: I) {
+        let mut v = self.0.to_vec();
+        v.extend(iter);
+        self.0 = Arc::from(v);
+    }
+}
+
+impl<'a, T> IntoIterator for &'a SharedSlice<T> {
+    type Item = &'a T;
+    type IntoIter = std::slice::Iter<'a, T>;
+    fn into_iter(self) -> Self::IntoIter { self.0.iter() }
+}
+
+impl<T> SharedSlice<T> {
+    /// Allocation length for heap accounting compatibility with slice/vec callers.
+    pub fn capacity(&self) -> usize { self.0.len() }
+}
+
 /// Maximum resident heavy `SessionReview` diff trees kept across quiet maintenance when Review is
 /// visible (active session + 1 most recently used inactive session).
 const MAINTENANCE_SESSIONS_SHOWN_CAP: usize = 2;
 /// Maximum resident heavy `SessionReview` diff trees kept across quiet maintenance when Review is
-/// closed (active session, or 1 most recent session on Home/Draft).
-const MAINTENANCE_SESSIONS_CLOSED_CAP: usize = 1;
+/// closed (0 inactive heavy sessions; active session stays pinned while `CachedReview` keeps 1
+/// snapshot warm for instant reopen).
+const MAINTENANCE_SESSIONS_CLOSED_CAP: usize = 0;
 /// Maximum `CachedReview` snapshots kept across quiet maintenance when Review is visible.
 const MAINTENANCE_CACHE_SHOWN_CAP: usize = 2;
 /// Maximum `CachedReview` snapshots kept across quiet maintenance when Review is closed.
@@ -56,6 +104,36 @@ impl SessionReview {
 }
 
 impl ReviewPane {
+    /// Fast O(1) check whether any sessions, diff snapshots, VCS cache, or `waiting` entries exist.
+    pub fn has_retained_state(&self) -> bool {
+        !self.sessions.is_empty()
+            || !self.cache.is_empty()
+            || !self.vcs_cache.is_empty()
+            || !self.waiting.is_empty()
+    }
+
+    /// Cheap single-window pre-check for closed-panel 30 s `SweepMode::Active` sweeps so clean
+    /// windows (e.g. 1 pinned active session + 1 active snapshot) skip cross-server `collect_all_kept`.
+    pub fn has_active_closed_prunable(
+        &self,
+        active_session: Option<&str>,
+        active_dir: Option<&str>,
+    ) -> bool {
+        let inactive_heavy_or_full = self.sessions.iter().any(|(id, sr)| {
+            !self.is_session_pinned(id, active_session)
+                && (sr.has_heavy_diffs() || sr.has_full_texts())
+        });
+        let orphaned_waiting = self.waiting.iter().any(|sid| !self.sessions.contains_key(sid));
+        let extra_cache = self.cache.len() > MAINTENANCE_CACHE_CLOSED_CAP && {
+            let active_dir_key = active_dir.filter(|d| !d.is_empty()).map(dir_key);
+            let active_ptr = self.active_files_ptr(active_session);
+            self.cache.iter().any(|(k, v)| {
+                !Self::is_active_cache_entry(k, v, active_session, active_dir_key.as_deref(), active_ptr)
+            })
+        };
+        inactive_heavy_or_full || orphaned_waiting || extra_cache
+    }
+
     fn maintenance_caps(review_shown: bool) -> (usize, usize) {
         if review_shown {
             (MAINTENANCE_SESSIONS_SHOWN_CAP, MAINTENANCE_CACHE_SHOWN_CAP)

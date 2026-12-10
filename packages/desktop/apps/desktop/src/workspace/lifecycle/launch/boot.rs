@@ -756,11 +756,14 @@ pub(super) fn connect(s: &mut App, tx: &mut Tx) {
     // and the next ones have drawn it (`launch::saved_write`).
     s.launch.saved_write = super::SavedWrite::Owed { at: *s.clock + super::SAVED_WRITE_AFTER.as_secs_f64() };
     tx.wake_after(super::SAVED_WRITE_AFTER);
-    // Small newest pages, on the speculative lane after foreground startup work is queued.
-    let mut recent: Vec<_> = s.sessions.iter().filter(|s| s.parent.is_none()).collect();
-    recent.sort_by_key(|s| std::cmp::Reverse(s.updated));
-    for session in recent.into_iter().take(session_pages::WARM) {
-        s.prefetch_page(&session.id);
+    // Small newest pages, on the speculative lane after foreground startup work is queued
+    // (strictly for the window's foreground/desired server so parked servers do not prefetch).
+    if crate::servers::runtime::desired(s) == active_srv {
+        let mut recent: Vec<_> = s.sessions.iter().filter(|s| s.parent.is_none()).collect();
+        recent.sort_by_key(|s| std::cmp::Reverse(s.updated));
+        for session in recent.into_iter().take(session_pages::WARM) {
+            s.prefetch_page(&session.id);
+        }
     }
     // Deterministic headless snapshots have no wall-clock event loop to await the worker, so
     // they read the open session inline. A `--realtime` probe stands in for a window and has

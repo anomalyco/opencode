@@ -147,7 +147,7 @@ impl SettingsHost for App {
         fn set_terminal_font(&mut self, index: usize, custom_name: &str, tx: &mut Tx);
         fn set_reduce_motion(&mut self, mode: ReduceMotion);
         fn set_text_renderer(&mut self, renderer: TextRenderer);
-        fn integrations(&self, dir: Option<&str>) -> Option<&[Integration]>;
+        fn integrations(&self, dir: Option<&str>) -> Option<&[std::sync::Arc<Integration>]>;
         fn open_connect(&mut self, provider: Option<&str>, from_settings: bool, tx: &mut Tx);
         fn sync_mcp(&mut self, dir: &str);
         fn mcp_servers(&self, dir: &str) -> Option<&[McpServer]>;

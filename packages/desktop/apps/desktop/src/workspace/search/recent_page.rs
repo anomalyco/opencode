@@ -186,8 +186,11 @@ const MAX_FAMILY_DEPTH: usize = 32;
 /// Minimum `sessions` vector capacity retained before `shrink_to` reclaims peak list spikes.
 const MIN_SHRINK_CAPACITY: usize = 256;
 
+/// Slack above `floor` that triggers `shrink_to` to reclaim excess `sessions` capacity.
+const SHRINK_TRIGGER_SLACK: usize = 64;
+
 /// Extra slots left by `shrink_to` so subsequent live pushes do not immediately reallocate.
-const SHRINK_HEADROOM: usize = 64;
+const SHRINK_HEADROOM: usize = 16;
 
 /// Marks the full transitive ancestor chain of every protected index in `protected`.
 /// Stopping at an already-marked parent is cycle-safe and strictly `O(N)` because the outer loop
@@ -244,7 +247,7 @@ impl App {
         }
         self.prune_stale_sessions(&here, incoming_len, &verify, &mut list);
         let floor = list.len().max(MIN_SHRINK_CAPACITY);
-        if list.capacity() >= floor.saturating_mul(2) {
+        if list.capacity() > floor.saturating_add(SHRINK_TRIGGER_SLACK) {
             list.shrink_to(floor.saturating_add(SHRINK_HEADROOM));
         }
         *self.sessions = list;

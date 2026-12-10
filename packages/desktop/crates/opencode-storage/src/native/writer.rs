@@ -304,6 +304,7 @@ impl Writer {
                     let now = Instant::now();
                     let idle_due = match step_idle_heap(&mut idle_heap, IdleHeapEvent::Idle { now }) {
                         IdleHeapStep::Collect => {
+                            self.search_cache.clear_entries();
                             rows::shrink_memory(&self.conn, &self.sqlite_bytes);
                             rune_core::task::idle();
                             None
@@ -513,7 +514,10 @@ impl Writer {
     fn handle(&mut self, cmd: Cmd) -> bool {
         match cmd {
             Cmd::CommitSoon => return true,
-            Cmd::ShrinkMemory => rows::shrink_memory(&self.conn, &self.sqlite_bytes),
+            Cmd::ShrinkMemory => {
+                self.search_cache.clear_entries();
+                rows::shrink_memory(&self.conn, &self.sqlite_bytes);
+            }
             Cmd::State { name, key, value } => self.state_event(WriteBehindEvent::Set { key: (name, key), value }),
             Cmd::ClearState { name } => {
                 let n = name.clone();
