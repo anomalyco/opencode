@@ -150,12 +150,16 @@ pub struct BrowserRpcState {
     live_tabs_cache: std::cell::Cell<Option<((u64, u64), (u64, u32))>>,
     holds_quiet_cache: std::cell::Cell<Option<(stamp::HoldsQuietStamp, Option<Instant>)>>,
     holds_busy_cache: std::cell::Cell<Option<stamp::HoldsBusyCache>>,
+    /// Narrow `Tracked` cell bumped only when UI-visible RPC ownership or suppression changes,
+    /// isolating UI readers from internal poll/command/CDP/timer ticks on `BROWSER_RPC`.
+    ui_tracked: rune::Tracked<()>,
+    ui_digest: std::cell::Cell<u64>,
 }
 
 impl Default for BrowserRpcState {
     fn default() -> Self {
         let (worker_tx, worker_rx) = mpsc::channel();
-        Self {
+        let st = Self {
             sessions: BTreeMap::new(), preserved_wire_tabs: BTreeMap::new(),
             preserved_captures: BTreeMap::new(),
             routed_sessions: BTreeSet::new(), on_screen: None,
@@ -169,7 +173,11 @@ impl Default for BrowserRpcState {
             reconcile_stamp: Default::default(), tabs_sync_stamp: Default::default(),
             session_summary: Default::default(), live_tabs_cache: Default::default(),
             holds_quiet_cache: Default::default(), holds_busy_cache: Default::default(),
-        }
+            ui_tracked: rune::Tracked::new(()),
+            ui_digest: std::cell::Cell::new(0),
+        };
+        st.ui_digest.set(suppression::ui_visible_digest(&st));
+        st
     }
 }
 
@@ -180,7 +188,8 @@ pub fn is_mcp_browser_suppressed(app: &App, server_key: &ServerKey, session_id: 
     if !app.live() {
         return false;
     }
-    let st = app.kernel.slots.get(&BROWSER_RPC);
+    let st = app.kernel.slots.untracked(&BROWSER_RPC);
+    let _ = &*st.ui_tracked;
     match session_id {
         Some(sid) => session_suppressed(app, st, server_key, sid),
         None => server_suppressed(st, server_key),
@@ -190,10 +199,9 @@ pub fn is_mcp_browser_suppressed(app: &App, server_key: &ServerKey, session_id: 
 /// Returns the owning `ServerKey` of any session tracked in `BROWSER_RPC` (including background
 /// remote-server sessions not currently active in the window).
 pub fn server_for_session(app: &App, session_id: &str) -> Option<ServerKey> {
-    app.kernel
-        .slots
-        .get(&BROWSER_RPC)
-        .sessions
+    let st = app.kernel.slots.untracked(&BROWSER_RPC);
+    let _ = &*st.ui_tracked;
+    st.sessions
         .keys()
         .find(|(_, sid)| sid == session_id)
         .map(|(k, _)| k.clone())
@@ -321,7 +329,11 @@ pub fn on_control_event(app: &mut App, server_key: &ServerKey, data: &Value) {
             }
         }
     }
-    apply_batch_effects(app, pending_effects, None);
+    if !pending_effects.is_empty() {
+        apply_batch_effects(app, pending_effects, None);
+    } else {
+        app.kernel.slots.untracked(&BROWSER_RPC).sync_ui_tracked();
+    }
 }
 
 /// Called when `session.created`, `session.moved`, or `session.deleted` arrives over SSE.
@@ -358,10 +370,12 @@ pub fn on_session_lifecycle(app: &mut App, server_key: &ServerKey, ty: &str, ses
         let Some(att) = st.sessions.get_mut(&key) else { return };
         att.attach.step(event, now)
     };
-    if !effs.is_empty() {
+    let had_effects = !effs.is_empty();
+    if had_effects {
         apply_batch_effects(app, vec![(key.clone(), effs)], None);
     }
-    if ty == "session.deleted" {
+    let deleted = ty == "session.deleted";
+    if deleted {
         let removed = {
             let st = app.kernel.slots.get_mut(&BROWSER_RPC);
             st.routed_sessions.remove(&key);
@@ -374,6 +388,9 @@ pub fn on_session_lifecycle(app: &mut App, server_key: &ServerKey, ty: &str, ses
         if let Some(mut att) = removed {
             att.dispose_cleanup(app);
         }
+    }
+    if !had_effects || deleted {
+        app.kernel.slots.untracked(&BROWSER_RPC).sync_ui_tracked();
     }
 }
 
@@ -448,6 +465,9 @@ pub fn poll(app: &mut App, tx: &mut Tx) -> bool {
     if fetched_commands.is_empty() {
         let st = app.kernel.slots.untracked(&BROWSER_RPC);
         if let Some(earliest) = stamp::step4_quiet(app, st, now, pre.rpc_ver, tabs_stamp) {
+            if changed {
+                st.sync_ui_tracked();
+            }
             finish_poll_wake(app, st, now, earliest, needs_rearm_wake, tx);
             return changed;
         }
@@ -585,6 +605,7 @@ pub fn poll(app: &mut App, tx: &mut Tx) -> bool {
         changed |= reconcile_sessions(app, now);
     }
     let st = app.kernel.slots.untracked(&BROWSER_RPC);
+    st.sync_ui_tracked();
     finish_poll_wake(app, st, now, earliest_wake, needs_rearm_wake, tx);
     changed
 }
@@ -598,7 +619,7 @@ fn apply_batch_effects(
         return;
     }
     let (worker_tx, waker) = {
-        let st = app.kernel.slots.get(&BROWSER_RPC);
+        let st = app.kernel.slots.untracked(&BROWSER_RPC);
         (st.worker_tx.clone(), app.workspace_panes.browser.host.message_waker().or_else(|| st.waker.clone()))
     };
     let mut sessions = std::mem::take(&mut app.kernel.slots.get_mut(&BROWSER_RPC).sessions);
@@ -668,6 +689,15 @@ pub(super) fn live_server_clone(app: &App) -> Option<Server> {
 }
 
 impl BrowserRpcState {
+    /// Bumps `ui_tracked` only when UI-visible RPC ownership or suppression state actually changed.
+    pub(super) fn sync_ui_tracked(&self) {
+        let next = suppression::ui_visible_digest(self);
+        if self.ui_digest.get() != next {
+            self.ui_digest.set(next);
+            rune::Tracked::touch(&self.ui_tracked);
+        }
+    }
+
     /// Removes a session attachment and immediately unregisters all of its tab, trace, and
     /// connection subscriptions from `EventRouter`.
     fn remove_session(&mut self, key: &router::SessionKey) -> Option<SessionAttachment> {

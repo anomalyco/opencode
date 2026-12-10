@@ -118,7 +118,11 @@ pub fn hold_start_gate(app: &mut App, session_id: &str, directory: &str, release
             hold = !att.attach.prompt_gate_settled();
         }
     }
-    apply_batch_effects(app, pending_effects, None);
+    if !pending_effects.is_empty() {
+        apply_batch_effects(app, pending_effects, None);
+    } else {
+        app.kernel.slots.untracked(&BROWSER_RPC).sync_ui_tracked();
+    }
     if hold {
         let st = app.kernel.slots.get_mut(&BROWSER_RPC);
         let still_waiting = st

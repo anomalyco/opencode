@@ -7,9 +7,10 @@ use std::sync::{Arc, Mutex};
 
 use opencode_kit::client::Server;
 use opencode_kit::client_mcp::{McpCall, McpTool};
-use opencode_kit::model::SessionInfo;
+use opencode_kit::model::{Pending, SessionInfo};
 use opencode_kit::servers::ServerKey;
 use rune::{Tx, Waker};
+use rustc_hash::FxHashSet;
 
 use crate::{App, Route, Source};
 
@@ -176,6 +177,58 @@ impl RuneMcpHost for App {
                 busy,
             }
         })
+    }
+
+    fn collect_tabs(&self) -> Vec<McpTab<'_>> {
+        let tabs = rune::Tracked::untracked(&self.tabs);
+        if tabs.is_empty() {
+            return Vec::new();
+        }
+        let active = crate::servers::runtime::active(self);
+        let busy_live = background_busy_ready(self);
+        let busy_roots: FxHashSet<&str> = if busy_live {
+            let running = rune::Tracked::untracked(&self.running);
+            let inboxes = rune::Tracked::untracked(&self.inboxes);
+            let pending = rune::Tracked::untracked(&self.pending);
+            if running.is_empty() && inboxes.is_empty() && pending.is_empty() {
+                FxHashSet::default()
+            } else {
+                let mut roots = FxHashSet::default();
+                for id in running {
+                    roots.insert(App::root_of(self, id));
+                }
+                for (id, inbox) in inboxes {
+                    if !inbox.items.is_empty() || inbox.compaction.is_some() {
+                        roots.insert(App::root_of(self, id));
+                    }
+                }
+                for p in pending {
+                    if matches!(p, Pending::Permission { .. }) {
+                        roots.insert(App::root_of(self, p.session()));
+                    }
+                }
+                roots
+            }
+        } else {
+            FxHashSet::default()
+        };
+        let mut out = Vec::with_capacity(tabs.len());
+        for t in tabs {
+            let busy = if t.is_draft() {
+                false
+            } else if t.server == *active {
+                busy_live && busy_roots.contains(t.id.as_str())
+            } else {
+                self.checkout.snap_busy(&t.server, &t.id)
+            };
+            out.push(McpTab {
+                id: t.id.as_str(),
+                directory: t.directory.as_str(),
+                server: &t.server,
+                busy,
+            });
+        }
+        out
     }
 
     fn sessions(&self) -> &[SessionInfo] {

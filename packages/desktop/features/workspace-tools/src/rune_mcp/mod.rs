@@ -147,6 +147,10 @@ pub trait RuneMcpHost: opencode_kernel::AppEnv {
     fn draft_dir(&self) -> &str;
     fn tab_count(&self) -> usize;
     fn tab_at(&self, index: usize) -> Option<McpTab<'_>>;
+    /// Collects all open tabs in one pass so hosts can precompute busy roots once (`O(R + I + P + T)`).
+    fn collect_tabs(&self) -> Vec<McpTab<'_>> {
+        (0..self.tab_count()).filter_map(|i| self.tab_at(i)).collect()
+    }
     fn sessions(&self) -> &[SessionInfo];
     fn session(&self, id: &str) -> Option<&SessionInfo>;
     fn sessions_version(&self) -> (u64, u64);
@@ -545,45 +549,100 @@ fn mcp_active(host: &dyn RuneMcpHost) -> Option<&Server> {
     allow_send.then_some(server)
 }
 
-fn collect_tabs(host: &dyn RuneMcpHost) -> Vec<McpTab<'_>> {
-    let tab_count = host.tab_count();
-    let mut tabs = Vec::with_capacity(tab_count);
-    for i in 0..tab_count {
-        if let Some(t) = host.tab_at(i) {
-            tabs.push(t);
+/// Stack-allocated order-independent deduplicated `u64` digest builder (spills to `FxHashSet` > 16).
+struct DigestSet { inline: [u64; 16], len: usize, spill: Option<FxHashSet<u64>> }
+
+impl DigestSet {
+    const fn new() -> Self { Self { inline: [0; 16], len: 0, spill: None } }
+    fn insert(&mut self, v: u64) {
+        if let Some(set) = &mut self.spill { set.insert(v); return; }
+        if self.inline[..self.len].contains(&v) { return; }
+        if self.len < self.inline.len() { self.inline[self.len] = v; self.len += 1; return; }
+        let mut set = FxHashSet::default();
+        set.reserve(32);
+        set.extend(self.inline.iter().copied());
+        set.insert(v);
+        self.spill = Some(set);
+    }
+    fn digest(&self) -> (u64, u64, usize) {
+        match &self.spill {
+            Some(set) => { let (x, s) = fold_digest(set.iter().copied()); (x, s, set.len()) }
+            None => { let (x, s) = fold_digest(self.inline[..self.len].iter().copied()); (x, s, self.len) }
         }
     }
-    tabs
 }
 
+#[inline]
+fn fold_digest(it: impl Iterator<Item = u64>) -> (u64, u64) {
+    it.fold((0u64, 0u64), |(x, s), v| (x ^ v, s.wrapping_add(v)))
+}
+
+#[inline]
+fn hash_val<T: Hash>(v: T) -> u64 { let mut h = DefaultHasher::new(); v.hash(&mut h); h.finish() }
+
+fn hash_clean_folder_key(raw: &str) -> Option<u64> {
+    let d = path::trim(raw.trim());
+    if d.is_empty() { return None; }
+    if !path::windows(d) { return Some(hash_val(d.as_bytes())); }
+    if d.is_ascii() && d.len() <= 256 {
+        let mut buf = [0u8; 256];
+        for (dst, &b) in buf.iter_mut().zip(d.as_bytes()) {
+            *dst = if b == b'\\' { b'/' } else { b.to_ascii_lowercase() };
+        }
+        return Some(hash_val(&buf[..d.len()]));
+    }
+    Some(hash_val(folder_key(d).as_bytes()))
+}
+
+/// Hashes effective routed state (`active_folders`, `parked_busy`, `open_roots`, `keep_servers`,
+/// and `routed_exact`/`routed_root`) instead of raw per-tab `t.busy`, so a background tab in an
+/// already-attached folder starting/finishing never triggers `Publish::Update`. Folders are hashed
+/// by normalized `folder_key` (so Windows casing/separator variants keep the existing display path
+/// on the shared `ClientMcp` connection, matching `reconcile_locked`'s normalized key dedup).
 fn routing_stamp(host: &dyn RuneMcpHost, server: &Server, tabs: &[McpTab<'_>]) -> u64 {
-    let mut h = DefaultHasher::new();
     let active = host.active_server();
-    (server.endpoint_key(), server.is_local(), active, tools::generation()).hash(&mut h);
-    let route = host.route();
-    route.hash(&mut h);
-    match route {
-        McpRoute::Draft(_) => host.draft_dir().hash(&mut h),
+    let (mut active_folders, mut parked_busy, mut open_roots, mut keep_servers) =
+        (DigestSet::new(), DigestSet::new(), DigestSet::new(), DigestSet::new());
+    keep_servers.insert(hash_val(active));
+    let routed = match host.route() {
         McpRoute::Session { server: route_srv, id: sid } if route_srv == active => {
-            (host.session(sid).map(|i| i.directory.as_str()), host.root_of(sid)).hash(&mut h);
+            if let Some(fk) = host.session(sid).and_then(|i| hash_clean_folder_key(&i.directory)) {
+                active_folders.insert(fk);
+            }
+            let root = host.root_of(sid);
+            open_roots.insert(hash_val(sid));
+            open_roots.insert(hash_val(root));
+            Some((sid, root))
         }
-        McpRoute::Session { .. } | McpRoute::Home => {}
-    }
-    tabs.len().hash(&mut h);
+        McpRoute::Draft(_) => {
+            if let Some(fk) = hash_clean_folder_key(host.draft_dir()) { active_folders.insert(fk); }
+            None
+        }
+        McpRoute::Session { .. } | McpRoute::Home => None,
+    };
     for t in tabs {
-        (t.id, t.directory, t.server, t.busy).hash(&mut h);
-        if t.server == active && t.busy {
-            host.session(t.id).map(|i| i.directory.as_str()).hash(&mut h);
+        keep_servers.insert(hash_val(t.server));
+        if t.server == active {
+            open_roots.insert(hash_val(t.id));
+            if t.busy {
+                let dir = host.session(t.id).map_or(t.directory, |i| i.directory.as_str());
+                if let Some(fk) = hash_clean_folder_key(dir) { active_folders.insert(fk); }
+            }
+        } else if t.busy && let Some(fk) = hash_clean_folder_key(t.directory) {
+            parked_busy.insert(hash_val((t.server, fk)));
         }
     }
-    h.finish()
+    hash_val((
+        server.endpoint_key(), server.is_local(), active, tools::generation(), routed,
+        active_folders.digest(), parked_busy.digest(), open_roots.digest(), keep_servers.digest(),
+    ))
 }
 
 pub fn sync_window(host: &dyn RuneMcpHost) {
     let active_srv = mcp_active(host);
     let (tabs, next) = match active_srv {
         Some(server) => {
-            let tabs = collect_tabs(host);
+            let tabs = host.collect_tabs();
             let next = Some((routing_stamp(host, server, &tabs), host.sessions_version()));
             (tabs, next)
         }

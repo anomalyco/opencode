@@ -550,6 +550,8 @@ pub fn person_came(app: &mut App, session_id: &str) {
     if !effects.is_empty() {
         let batch = vec![(key.clone(), effects)];
         apply_batch_effects(app, batch, None);
+    } else {
+        st.sync_ui_tracked();
     }
 }
 

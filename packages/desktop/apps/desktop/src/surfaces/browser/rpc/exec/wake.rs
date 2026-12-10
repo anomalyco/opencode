@@ -402,7 +402,7 @@ pub fn is_tab_or_session_busy(app: &App, tab_id: u64) -> bool {
     {
         return true;
     }
-    let st = app.kernel.slots.get(&super::super::BROWSER_RPC);
+    let st = app.kernel.slots.untracked(&super::super::BROWSER_RPC);
     if st.active_trace_host == Some(tab_id) {
         return true;
     }

@@ -372,7 +372,7 @@ fn start_trace(
     now: Instant,
 ) -> Result<StepOutcome, Outcome> {
     let host_id = resolve_profile_tab(att, app, cmd, "trace.start", true)?;
-    if let Some(owner) = app.kernel.slots.get(&super::super::BROWSER_RPC).active_trace_host {
+    if let Some(owner) = app.kernel.slots.untracked(&super::super::BROWSER_RPC).active_trace_host {
         let msg = if owner == host_id {
             "A performance trace is already active in this tab. Use browser.trace.stop({tabID}) to finish it before starting another."
         } else {

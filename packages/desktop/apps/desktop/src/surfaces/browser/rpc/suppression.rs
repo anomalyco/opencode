@@ -34,6 +34,35 @@ pub(super) fn session_suppressed(
     false
 }
 
+/// Order-deterministic digest of every `BrowserRpcState` field read by UI-facing helpers
+/// (`server_for_session` and `is_mcp_browser_suppressed`), so `ui_tracked` bumps only when
+/// UI-visible session ownership or suppression state actually changes.
+pub(super) fn ui_visible_digest(st: &BrowserRpcState) -> u64 {
+    use std::hash::{DefaultHasher, Hash, Hasher};
+    let mut h = DefaultHasher::new();
+    st.sessions.len().hash(&mut h);
+    for ((k, sid), att) in &st.sessions {
+        k.hash(&mut h);
+        sid.hash(&mut h);
+        att.attach.suppresses_local_mcp().hash(&mut h);
+        let server_class: u8 = match att.attach.state {
+            AttachState::Attached { .. }
+            | AttachState::Blocked {
+                reason: BlockReason::Replaced | BlockReason::Missing,
+            } => 2,
+            AttachState::Unsupported | AttachState::Unavailable => 1,
+            _ => 0,
+        };
+        server_class.hash(&mut h);
+    }
+    st.server_verdicts.len().hash(&mut h);
+    for (k, (_, _, v)) in &st.server_verdicts {
+        k.hash(&mut h);
+        matches!(v, ServerRpcVerdict::LegacyAllowed).hash(&mut h);
+    }
+    h.finish()
+}
+
 /// Fail-closed server-level suppression fallback used only for unscoped callers (`session_id == None`).
 pub(super) fn server_suppressed(st: &BrowserRpcState, server_key: &ServerKey) -> bool {
     let mut any_proven_legacy = false;
@@ -110,6 +139,7 @@ pub(super) fn maybe_start_capability_probe(app: &mut App) {
         let generation = st.probe_gen;
         st.server_verdicts
             .insert(active_server.clone(), (server.clone(), generation, ServerRpcVerdict::Probing));
+        st.sync_ui_tracked();
         (st.worker_tx.clone(), st.waker.clone(), generation)
     };
     let location = LocationRef::new(probe_dir, None);
@@ -189,6 +219,7 @@ pub(super) fn sync_mcp_suppression(app: &mut App) {
                     })
             });
         if verdict_updates.is_empty() && suppressed_same {
+            st.sync_ui_tracked();
             return;
         }
         let (suppressed_updates, next_suppressed) = if suppressed_same {
@@ -234,6 +265,7 @@ pub(super) fn sync_mcp_suppression(app: &mut App) {
     if let Some(current) = next_suppressed {
         st.mcp_suppressed = current;
     }
+    st.sync_ui_tracked();
     for (srv, sessions) in suppressed_updates {
         crate::rune_mcp::set_browser_rpc_attached_sessions(window_id, &srv, sessions);
     }

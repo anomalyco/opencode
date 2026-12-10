@@ -127,6 +127,54 @@ impl BrowserTab {
         self.has_engine_tab = false;
         self.fail_refusal(reason);
     }
+
+    /// Reclaims excess heap capacity on an already-hibernated tab while preserving its UI
+    /// metadata, downloads, and prompt state. Never modifies live/hidden/frozen tabs.
+    pub fn compact_hibernated(&mut self) {
+        if !self.residency.is_hibernated() {
+            return;
+        }
+        match &mut self.find {
+            crate::find::FindState::Closed { query }
+            | crate::find::FindState::Editing { query }
+            | crate::find::FindState::Searching { query }
+            | crate::find::FindState::Found { query, .. } => {
+                if query.capacity() > query.len() {
+                    query.shrink_to_fit();
+                }
+            }
+        }
+        self.prompts.visit_permissions.shrink_to_fit();
+        self.prompts.auth_attempts.shrink_to_fit();
+        self.prompts.auth_dismissed.shrink_to_fit();
+        if self.url.capacity() > self.url.len() {
+            self.url.shrink_to_fit();
+        }
+        if self.title.capacity() > self.title.len() {
+            self.title.shrink_to_fit();
+        }
+        if let Some(fav) = &mut self.favicon
+            && fav.capacity() > fav.len()
+        {
+            fav.shrink_to_fit();
+        }
+        if let Some(err) = &mut self.load_error
+            && err.capacity() > err.len()
+        {
+            err.shrink_to_fit();
+        }
+        if let Some(refusal) = &mut self.refusal
+            && refusal.capacity() > refusal.len()
+        {
+            refusal.shrink_to_fit();
+        }
+        if self.files.capacity() > self.files.len() {
+            self.files.shrink_to_fit();
+        }
+        if self.file_roots.capacity() > self.file_roots.len() {
+            self.file_roots.shrink_to_fit();
+        }
+    }
 }
 
 /// A tab's downloads at most (the engine's `downloads::MAX_TAB_FILES`).

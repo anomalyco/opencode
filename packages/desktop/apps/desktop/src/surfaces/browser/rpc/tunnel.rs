@@ -69,7 +69,7 @@ pub fn grant_remote_navigation(app: &App, sid: Option<&str>, url: &str) {
         return;
     }
     let Some(target) = parse_http_url_target(url) else { return };
-    let st = app.kernel.slots.get(&BROWSER_RPC);
+    let st = app.kernel.slots.untracked(&BROWSER_RPC);
     if let Some(active) = st.tunnels.tunnels.get(&server_key) {
         active.proxy.grant_private_target(target, Vec::new());
     }
