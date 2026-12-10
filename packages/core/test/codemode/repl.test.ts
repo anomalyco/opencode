@@ -861,6 +861,47 @@ describe("CodeModeRepl", () => {
     }).pipe(Effect.scoped),
   )
 
+  it.live("points a bare read of a globalThis property at globalThis", () =>
+    Effect.gen(function* () {
+      const setup = yield* setupDb
+      const sid = Session.ID.make("ses_gt_bare")
+      yield* setup.insertSession(sid)
+      const rt = CodeMode.make({})
+      const run = (runID: string, code: string) =>
+        setup.repl
+          .program({
+            db: setup.db,
+            sessionID: sid,
+            messageID: undefined,
+            runID,
+            runtime: rt,
+            extensions: [],
+            modeKey: "full:plain",
+            code,
+            bindings: undefined,
+          })
+          .run()
+
+      try {
+        yield* run("r1", "globalThis.picks = [1, 2]")
+        expect(yield* run("r2", "picks.length")).toMatchObject({
+          ok: false,
+          error: {
+            message:
+              "ReferenceError: Unknown identifier 'picks'. If an earlier call set globalThis.picks, read it as globalThis.picks: only top-level declarations become variables in this REPL.\n    at <program>:1:1",
+          },
+        })
+        expect(yield* run("r3", "globalThis.picks.length")).toMatchObject({ ok: true, value: 2 })
+        expect(yield* run("r4", "null.x")).toMatchObject({
+          ok: false,
+          error: { message: expect.not.stringContaining("globalThis") },
+        })
+      } finally {
+        setup.repl.forget(sid)
+      }
+    }).pipe(Effect.scoped),
+  )
+
   it.live("persists globalThis values and closures across suspend and resume", () =>
     Effect.gen(function* () {
       const setup = yield* setupDb

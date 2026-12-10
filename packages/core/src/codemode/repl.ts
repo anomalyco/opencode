@@ -243,6 +243,19 @@ function maxLastCell(bindings: ReadonlyArray<CodeMode.SessionBinding>): number {
   return max
 }
 
+// Assignments to the seeded `globalThis` object never become bare variables, unlike in JavaScript, so a script that
+// sets `globalThis.x` and later reads `x` fails. The hint names the fix.
+function explainUnknownIdentifier(error: CodeMode.Diagnostic): CodeMode.Diagnostic {
+  const name = /^ReferenceError: Unknown identifier '([^']+)'\./.exec(error.message)?.[1]
+  if (name === undefined) return error
+  const at = error.message.indexOf("\n    at ")
+  const text = at === -1 ? error.message : error.message.slice(0, at)
+  return {
+    ...error,
+    message: `${text} If an earlier call set globalThis.${name}, read it as globalThis.${name}: only top-level declarations become variables in this REPL.${at === -1 ? "" : error.message.slice(at)}`,
+  }
+}
+
 const cancelProgram = (program: CodeMode.Program<never, CodeMode.SnapshotError>) =>
   Effect.gen(function* () {
     const fiber = yield* Effect.forkDetach(program.run().pipe(Effect.ignoreCause), { startImmediately: true })
@@ -1067,8 +1080,11 @@ export const make = Effect.gen(function* () {
     readonly prepare: (lock: SessionLock, startEpoch: number) => Effect.Effect<ActiveCell<R>, CodeMode.SnapshotError>
   }): CodeMode.Program<R, CodeMode.SnapshotError> => {
     const started = Deferred.makeUnsafe<ActiveCell<R>, CodeMode.SuspendError>()
-    const formatOutcome = (raw: CodeMode.Outcome): CodeMode.Outcome =>
-      raw.ok === false && input.onParseError !== undefined ? { ...raw, error: input.onParseError(raw.error) } : raw
+    const formatOutcome = (raw: CodeMode.Outcome): CodeMode.Outcome => {
+      if (raw.ok !== false) return raw
+      const error = explainUnknownIdentifier(raw.error)
+      return { ...raw, error: input.onParseError === undefined ? error : input.onParseError(error) }
+    }
     let finishedOutcome: CodeMode.Outcome | undefined
     const currentOutcome = () => finishedOutcome
 
