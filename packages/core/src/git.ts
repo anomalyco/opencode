@@ -1589,6 +1589,7 @@ function resolvePath(cwd: string, value: string) {
   const trimmed = value.replace(/[\r\n]+$/, "")
   if (!trimmed) return cwd
   const normalized = FSUtil.windowsPath(trimmed)
-  if (path.isAbsolute(normalized)) return path.normalize(normalized)
+  // Git for Windows reports mapped network drives as UNC paths; keep the caller's drive letter.
+  if (path.isAbsolute(normalized)) return FSUtil.keepMappedDrive(cwd, path.normalize(normalized))
   return path.resolve(cwd, normalized)
 }

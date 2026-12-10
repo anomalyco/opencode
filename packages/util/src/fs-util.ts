@@ -83,9 +83,7 @@ export namespace FSUtil {
         const resolved = path.resolve(windowsPath(input))
         // Sandboxes deny reads outside granted paths; canonicalize what we can see.
         return yield* fs.realPath(resolved).pipe(
-          Effect.map((real) =>
-            process.platform === "win32" && real.toLowerCase() === resolved.toLowerCase() ? resolved : real,
-          ),
+          Effect.map((real) => keepMappedDrive(resolved, real)),
           Effect.catchIf(
             (error) => error.reason._tag === "NotFound" || isAccessDenied(error),
             () => Effect.succeed(resolved),
@@ -231,9 +229,34 @@ export namespace FSUtil {
     if (process.platform !== "win32") return p
     const resolved = path.resolve(windowsPath(p))
     try {
-      return realpathSync.native(resolved)
+      return keepMappedDrive(resolved, realpathSync.native(resolved))
     } catch {
       return resolved
+    }
+  }
+
+  export function isUncPath(p: string) {
+    return p.startsWith("\\\\") || p.startsWith("//")
+  }
+
+  // A mapped drive (W: -> \\server\share) realpaths to UNC; map back only paths under that drive's own share,
+  // so symlinks to other UNC targets still resolve to their real location.
+  export function keepMappedDrive(resolved: string, real: string): string {
+    if (process.platform !== "win32" || !/^[A-Za-z]:/.test(resolved) || !isUncPath(real)) return real
+    const drive = resolved.slice(0, 2)
+    const share = mappedDriveTarget(drive)
+    if (!share || !real.toLowerCase().startsWith(share.toLowerCase())) return real
+    const rest = real.slice(share.length)
+    if (rest && !/^[\\/]/.test(rest)) return real
+    return drive + (rest || "\\")
+  }
+
+  function mappedDriveTarget(drive: string) {
+    try {
+      const target = realpathSync.native(drive + "\\").replace(/[\\/]+$/, "")
+      return isUncPath(target) ? target : undefined
+    } catch {
+      return undefined
     }
   }
 
