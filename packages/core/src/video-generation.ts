@@ -2,13 +2,17 @@ export * as VideoGeneration from "./video-generation.js"
 
 import { randomUUID } from "node:crypto"
 import path from "node:path"
+import type { VideoStatus } from "@opencode/ai/effect"
 import { and, eq, sql } from "drizzle-orm"
 import {
+  Generate as GenerateSchema,
   type VideoCompleted,
   type VideoError,
   VideoErrorReason,
+  VideoFile,
   VideoID,
   type VideoJob,
+  VideoProgress,
   type VideoRunning,
 } from "@opencode/schema/generate"
 import { Model } from "@opencode/schema/model"
@@ -17,6 +21,7 @@ import { LayerNode } from "@opencode/util/effect/layer-node"
 import { Global } from "@opencode/util/global"
 import { Clock, Context, Duration, Effect, Fiber, FiberMap, Layer, Option, Queue, Schedule, Schema } from "effect"
 import { BlobStore } from "./blob-store.js"
+import { Bus } from "./bus.js"
 import { Database } from "./database/database.js"
 import { Generate } from "./generate.js"
 import { KV } from "./kv.js"
@@ -92,11 +97,13 @@ const Job = Schema.Union([
     remote: Schema.String,
     sessionID: Schema.optionalKey(SessionSchema.ID),
     name: Schema.optionalKey(Schema.String),
+    ...VideoProgress.fields,
     ...fields,
   }),
   Schema.Struct({
     status: Schema.Literal("completed"),
     blobs: Schema.Array(BlobStore.ID),
+    files: Schema.optionalKey(Schema.Array(VideoFile)),
     finished: Schema.Finite,
     ...fields,
   }),
@@ -111,12 +118,27 @@ const Job = Schema.Union([
 type Job = typeof Job.Type
 type Running = Extract<Job, { status: "running" }>
 type Outcome =
-  | { readonly status: "completed"; readonly blobs: readonly BlobStore.ID[] }
+  | {
+      readonly status: "completed"
+      readonly blobs: readonly BlobStore.ID[]
+      readonly files: readonly (typeof VideoFile.Type)[]
+    }
   | { readonly status: "error"; readonly reason: VideoErrorReason; readonly error: string }
 
 const decode = Schema.decodeUnknownOption(Job)
 const encode = Schema.encodeSync(Job)
 const decodeID = Schema.decodeUnknownOption(VideoID)
+
+const progress = (status: Extract<VideoStatus, { status: "running" }>): VideoProgress => ({
+  progress: status.progress,
+  window: status.window,
+  totalWindows: status.totalWindows,
+  renderedSeconds: status.renderedSeconds,
+  etaSeconds: status.etaSeconds,
+  previewUrls: status.previewUrls,
+})
+
+const PROGRESS_KEYS = ["progress", "window", "totalWindows", "renderedSeconds", "etaSeconds", "previewUrls"] as const
 
 /**
  * Each job is a record in kv under `video:<id>`, written once the provider accepted it, so a restart resumes polling.
@@ -130,6 +152,7 @@ const layer = Layer.effect(
     const locations = yield* LocationServiceMap.Service
     const blobs = yield* BlobStore.Service
     const kv = yield* KV.Service
+    const bus = yield* Bus.Service
     const db = (yield* Database.Service).db
     const scope = yield* Effect.scope
     const owner = randomUUID()
@@ -212,7 +235,15 @@ const layer = Layer.effect(
           Effect.forEach(written, (blob) => blobs.remove(blob).pipe(Effect.ignore), { discard: true }),
         ),
       )
-      return written
+      return {
+        blobs: written,
+        files: videos.map((video) => ({
+          mime: video.mime,
+          durationSeconds: video.durationSeconds,
+          width: video.width,
+          height: video.height,
+        })),
+      }
     })
 
     // A status read that fails is tried again at the next check: the provider may be briefly unavailable.
@@ -233,7 +264,21 @@ const layer = Layer.effect(
           ),
         ),
       )
-      if (status.status === "running") return
+      if (status.status === "running") {
+        const update = progress(status)
+        const changed = PROGRESS_KEYS.some((key) => {
+          const previous = job[key]
+          const next = update[key] ?? previous
+          return key === "previewUrls"
+            ? JSON.stringify(previous ?? []) !== JSON.stringify(next ?? [])
+            : previous !== next
+        })
+        if (!changed) return
+        const merged = { ...job, ...update }
+        yield* kv.set(PREFIX + id, encode(merged))
+        yield* bus.publish(GenerateSchema.Event.VideoProgressUpdated, { id, ...update }).pipe(Effect.asVoid)
+        return
+      }
       if (status.status === "failed")
         return yield* finish(id, job, { status: "error", reason: "failed", error: status.error.message })
       if (status.status !== "completed")
@@ -248,7 +293,7 @@ const layer = Layer.effect(
           schedule: Schedule.exponential("1 second"),
           while: (error) => error._tag === "Generate.ProviderRequestError" && RETRYABLE.has(error.reason),
         }),
-        Effect.map((written): Outcome => ({ status: "completed", blobs: written })),
+        Effect.map((written): Outcome => ({ status: "completed", ...written })),
         Effect.catch((error) => Effect.succeed<Outcome>({ status: "error", reason: "failed", error: error.message })),
       )
       yield* finish(id, job, outcome)
@@ -283,14 +328,14 @@ const layer = Layer.effect(
       const missing = new NotFoundError({ id, message: `Video not found: ${id}` })
       const job = yield* load(id)
       if (!job || expired(job, yield* Clock.currentTimeMillis)) return yield* missing
-      if (job.status === "running") return { id, status: "running" } satisfies VideoJob
+      if (job.status === "running") return { id, status: "running", ...progress(job) } satisfies VideoJob
       if (job.status === "error")
         return { id, status: "error", reason: job.reason, error: job.error } satisfies VideoJob
       // A deleted blob is dropped.
       const found = yield* Effect.forEach(job.blobs, (blob) => blobs.get(blob).pipe(Effect.option))
       const infos = found.flatMap(Option.toArray)
       if (infos.length === 0) return yield* missing
-      return { id, status: "completed", blobs: infos } satisfies VideoJob
+      return { id, status: "completed", blobs: infos, files: job.files } satisfies VideoJob
     })
 
     // Reads the record, so it works whichever server polls the job.
@@ -374,5 +419,5 @@ export const unsupportedLayer = Layer.succeed(
 export const node: LayerNode.Provider<Service, never, typeof Node.tags.values.global> = makeGlobalNode({
   service: Service,
   layer,
-  deps: [BlobStore.node, Database.node, Global.node, KV.node, LocationServiceMap.node],
+  deps: [BlobStore.node, Bus.node, Database.node, Global.node, KV.node, LocationServiceMap.node],
 })

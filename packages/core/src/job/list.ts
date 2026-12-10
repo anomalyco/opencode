@@ -18,12 +18,15 @@ export type Live = {
   readonly recovery?: Recovery
 }
 
+const decodeMetadata = Schema.decodeUnknownOption(Schema.Record(Schema.String, Schema.Json))
+
 function toItem(input: {
   readonly id: string
   readonly status: Job.Status
   readonly title?: string | null
   readonly started: number
   readonly completed?: number
+  readonly metadata?: Record<string, unknown>
   readonly recovery: Recovery
 }): Job.Info {
   const title = input.title ?? undefined
@@ -31,6 +34,8 @@ function toItem(input: {
     started: input.started,
     ...(input.completed !== undefined ? { completed: input.completed } : {}),
   }
+  const decoded = input.metadata === undefined ? undefined : decodeMetadata(input.metadata)
+  const metadata = decoded?._tag === "Some" ? { metadata: decoded.value } : {}
   const recovery = input.recovery
   if (recovery.kind === "codemode")
     return {
@@ -39,6 +44,7 @@ function toItem(input: {
       sessionID: recovery.sessionID,
       status: input.status,
       time,
+      ...metadata,
       ...(title !== undefined ? { title } : {}),
     }
   if (recovery.kind === "shell") {
@@ -49,6 +55,7 @@ function toItem(input: {
       status: input.status,
       ...(title !== undefined ? { title } : {}),
       time,
+      ...metadata,
       shellID: recovery.shellID,
       command: recovery.command,
     }
@@ -61,6 +68,7 @@ function toItem(input: {
       status: input.status,
       ...(title !== undefined ? { title } : {}),
       time,
+      ...metadata,
       childSessionID: recovery.childSessionID,
       agent: recovery.agent,
       description: recovery.description,
@@ -74,6 +82,7 @@ function toItem(input: {
       status: input.status,
       ...(title !== undefined ? { title } : {}),
       time,
+      ...metadata,
       path: recovery.path,
     }
   return {
@@ -83,6 +92,7 @@ function toItem(input: {
     status: input.status,
     ...(title !== undefined ? { title } : {}),
     time,
+    ...metadata,
     path: recovery.path,
     model: recovery.model,
   }
@@ -96,6 +106,7 @@ export function item(info: Info, recovery: Recovery): Job.Info {
     title: info.title,
     started: info.started_at,
     completed: info.completed_at,
+    metadata: info.metadata,
     recovery,
   })
 }
@@ -136,6 +147,7 @@ export function read<Entry extends Live>(
           title: sameGeneration && live.info.title !== undefined ? live.info.title : row.title,
           started: row.time_created,
           completed,
+          metadata: sameGeneration ? live.info.metadata : undefined,
           recovery: recovery.value,
         }),
       )
@@ -151,6 +163,7 @@ export function read<Entry extends Live>(
           title: live.info.title,
           started: live.info.started_at,
           completed: live.info.completed_at,
+          metadata: live.info.metadata,
           recovery: live.recovery,
         }),
       )

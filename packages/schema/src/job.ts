@@ -29,6 +29,9 @@ const Base = {
   status: Status,
   title: optional(Schema.String),
   time: Time,
+  metadata: optional(Schema.Record(Schema.String, Schema.Json)).annotate({
+    description: "Tool-specific live state, such as video render progress and preview URLs",
+  }),
 }
 
 export interface Shell extends Schema.Schema.Type<typeof Shell> {}

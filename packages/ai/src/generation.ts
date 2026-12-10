@@ -16,6 +16,13 @@ export type Status<Error = AIError> =
       readonly status: "running"
       /** Normalized 0..1 when the provider reports progress. */
       readonly progress?: number
+      /** Provider-defined render window, when a result is produced in segments. */
+      readonly window?: number
+      readonly totalWindows?: number
+      readonly renderedSeconds?: number
+      readonly etaSeconds?: number
+      /** Progressive previews safe to play while the final result is still rendering. */
+      readonly previewUrls?: readonly string[]
     }
   | { readonly status: "completed" }
   | { readonly status: "failed"; readonly error: Error }
@@ -87,6 +94,11 @@ export const ProgressEvent = Schema.Struct({
   type: Schema.tag("generation-progress"),
   id: Schema.String,
   progress: Schema.optional(Schema.Number),
+  window: Schema.optional(Schema.Number),
+  totalWindows: Schema.optional(Schema.Number),
+  renderedSeconds: Schema.optional(Schema.Number),
+  etaSeconds: Schema.optional(Schema.Number),
+  previewUrls: Schema.optional(Schema.Array(Schema.String)),
 }).annotate({ identifier: "Generation.Event.Progress" })
 
 export type Observation = Schema.Schema.Type<typeof ProgressEvent>
@@ -138,7 +150,16 @@ export const resultEvents = <Response, A>(
           Stream.takeUntil(isTerminal),
           Stream.filter((status) => status.status === "running"),
           Stream.map(
-            (status): Observation => ({ type: "generation-progress", id: started.id, progress: status.progress }),
+            (status): Observation => ({
+              type: "generation-progress",
+              id: started.id,
+              progress: status.progress,
+              window: status.window,
+              totalWindows: status.totalWindows,
+              renderedSeconds: status.renderedSeconds,
+              etaSeconds: status.etaSeconds,
+              previewUrls: status.previewUrls,
+            }),
           ),
           Stream.concat(result),
         )

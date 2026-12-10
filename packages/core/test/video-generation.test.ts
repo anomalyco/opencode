@@ -7,12 +7,13 @@ import { Database } from "@opencode/core/database/database"
 import { AppNodeBuilder } from "@opencode/core/effect/app-node-builder"
 import { Watcher } from "@opencode/core/filesystem/watcher"
 import { Generate } from "@opencode/core/generate"
+import { Bus } from "@opencode/core/bus"
 import { BlobStore } from "@opencode/core/blob-store"
 import { KV } from "@opencode/core/kv"
 import { VideoGeneration } from "@opencode/core/video-generation"
 import { LocationServiceMap } from "@opencode/core/location-service-map"
 import { SessionSchema } from "@opencode/core/session/schema"
-import { VideoID, type VideoJob } from "@opencode/schema/generate"
+import { Generate as GenerateSchema, VideoID, type VideoJob } from "@opencode/schema/generate"
 import { Model } from "@opencode/schema/model"
 import { Provider } from "@opencode/schema/provider"
 import { makeLocationNode } from "@opencode/util/effect/app-node"
@@ -41,7 +42,7 @@ type State = ReturnType<typeof provider>
 
 const app = (dir: string, state: State) =>
   AppNodeBuilder.build(
-    LayerNode.group([VideoGeneration.node, BlobStore.node, Database.node, KV.node, LocationServiceMap.node]),
+    LayerNode.group([VideoGeneration.node, BlobStore.node, Bus.node, Database.node, KV.node, LocationServiceMap.node]),
     [
       Global.node.replace(Global.layerWith({ data: path.join(dir, "data"), config: path.join(dir, "config") })),
       Database.node.replace(Database.configured({ path: "opencode.db" })),
@@ -137,6 +138,63 @@ it.effect("keeps video jobs across restarts and forgets them a day after they fi
         app(dir, state).pipe(Layer.provide(Layer.succeed(VideoGeneration.PollInterval, Duration.minutes(30)))),
       ),
     )
+  }),
+)
+
+it.effect("persists and publishes live render progress and final media metadata", () =>
+  Effect.gen(function* () {
+    const dir = (yield* tmpdirScoped("opencode-generation-")).path
+    const state = provider()
+    yield* Effect.gen(function* () {
+      const generations = yield* VideoGeneration.Service
+      const bus = yield* Bus.Service
+      const events = yield* bus
+        .subscribe(GenerateSchema.Event.VideoProgressUpdated)
+        .pipe(Stream.take(1), Stream.runCollect, Effect.forkChild({ startImmediately: true }))
+      const started = yield* generations.start({ model, prompt: "windows" })
+      state.status.set("remote_1", {
+        status: "running",
+        progress: 0.43,
+        window: 2,
+        totalWindows: 5,
+        renderedSeconds: 13,
+        etaSeconds: 82,
+        previewUrls: ["https://video.test/window-1.mp4"],
+      })
+      const rendering = yield* eventually(
+        VideoGeneration.Service.pipe(
+          Effect.tap(() => TestClock.adjust("5 seconds")),
+          Effect.flatMap((service) => service.get(started.id)),
+        ),
+        (job) => job.status === "running" && job.window === 2,
+      )
+      expect(rendering).toEqual({
+        id: started.id,
+        status: "running",
+        progress: 0.43,
+        window: 2,
+        totalWindows: 5,
+        renderedSeconds: 13,
+        etaSeconds: 82,
+        previewUrls: ["https://video.test/window-1.mp4"],
+      })
+      expect([...(yield* Fiber.join(events))].map((event) => event.data)).toEqual([
+        {
+          id: started.id,
+          progress: 0.43,
+          window: 2,
+          totalWindows: 5,
+          renderedSeconds: 13,
+          etaSeconds: 82,
+          previewUrls: ["https://video.test/window-1.mp4"],
+        },
+      ])
+      state.status.set("remote_1", { status: "completed" })
+      expect(yield* settled(started.id)).toMatchObject({
+        status: "completed",
+        files: [{ mime: "video/mp4" }, { mime: "video/mp4" }],
+      })
+    }).pipe(Effect.provide(app(dir, state)))
   }),
 )
 

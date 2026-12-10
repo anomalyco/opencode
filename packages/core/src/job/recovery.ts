@@ -22,6 +22,8 @@ const Video = Schema.Struct({
   kind: Schema.Literal("video"),
   sessionID: SessionSchema.ID,
   path: Schema.String,
+  model: Schema.optionalKey(Schema.String),
+  durationSeconds: Schema.optionalKey(Schema.Finite),
 })
 const subagent = {
   kind: Schema.Literal("subagent"),

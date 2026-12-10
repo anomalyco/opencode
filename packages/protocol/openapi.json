@@ -11366,6 +11366,7 @@
                     "shell.exited",
                     "shell.deleted",
                     "experimental.job.updated",
+                    "experimental.video.progress",
                     "form.created",
                     "form.replied",
                     "form.cancelled",
@@ -11481,6 +11482,7 @@
                           "shell.exited",
                           "shell.deleted",
                           "experimental.job.updated",
+                          "experimental.video.progress",
                           "form.created",
                           "form.replied",
                           "form.cancelled",
@@ -24478,6 +24480,12 @@
               "$ref": "#/components/schemas/Blob.Info"
             },
             "description": "The finished videos, usually one. Read each with GET /api/experimental/blob/:blobID/content"
+          },
+          "files": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Generate.VideoFile"
+            }
           }
         },
         "required": ["id", "status", "blobs"],
@@ -24507,6 +24515,25 @@
         "type": "string",
         "enum": ["failed", "cancelled", "expired", "unknown"],
         "description": "failed: the provider failed the job. cancelled: the provider cancelled it. expired: the provider expired it. unknown: the provider gave no result in time"
+      },
+      "Generate.VideoFile": {
+        "type": "object",
+        "properties": {
+          "mime": {
+            "type": "string"
+          },
+          "durationSeconds": {
+            "type": "number"
+          },
+          "width": {
+            "type": "number"
+          },
+          "height": {
+            "type": "number"
+          }
+        },
+        "required": ["mime"],
+        "additionalProperties": false
       },
       "Generate.VideoID": {
         "type": "string",
@@ -24584,6 +24611,27 @@
           "status": {
             "type": "string",
             "enum": ["running"]
+          },
+          "progress": {
+            "type": "number"
+          },
+          "window": {
+            "type": "number"
+          },
+          "totalWindows": {
+            "type": "number"
+          },
+          "renderedSeconds": {
+            "type": "number"
+          },
+          "etaSeconds": {
+            "type": "number"
+          },
+          "previewUrls": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
           }
         },
         "required": ["id", "status"],
@@ -25436,6 +25484,9 @@
           },
           "time": {
             "$ref": "#/components/schemas/Job.Time"
+          },
+          "metadata": {
+            "type": "object"
           }
         },
         "required": ["kind", "id", "sessionID", "status", "time"],
@@ -25462,6 +25513,9 @@
           },
           "time": {
             "$ref": "#/components/schemas/Job.Time"
+          },
+          "metadata": {
+            "type": "object"
           },
           "path": {
             "type": "string"
@@ -25518,6 +25572,9 @@
           "time": {
             "$ref": "#/components/schemas/Job.Time"
           },
+          "metadata": {
+            "type": "object"
+          },
           "shellID": {
             "type": "string"
           },
@@ -25553,6 +25610,9 @@
           },
           "time": {
             "$ref": "#/components/schemas/Job.Time"
+          },
+          "metadata": {
+            "type": "object"
           },
           "childSessionID": {
             "$ref": "#/components/schemas/Session.ID"
@@ -25602,6 +25662,9 @@
           },
           "time": {
             "$ref": "#/components/schemas/Job.Time"
+          },
+          "metadata": {
+            "type": "object"
           },
           "path": {
             "type": "string"
@@ -32078,6 +32141,9 @@
             "$ref": "#/components/schemas/experimental.job.updated"
           },
           {
+            "$ref": "#/components/schemas/experimental.video.progress"
+          },
+          {
             "$ref": "#/components/schemas/form.created"
           },
           {
@@ -33164,6 +33230,60 @@
               }
             },
             "required": ["space", "key", "value", "revision"],
+            "additionalProperties": false
+          }
+        },
+        "required": ["id", "created", "type", "data"],
+        "additionalProperties": false
+      },
+      "experimental.video.progress": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "$ref": "#/components/schemas/Event.ID"
+          },
+          "created": {
+            "type": "number"
+          },
+          "metadata": {
+            "type": "object"
+          },
+          "type": {
+            "type": "string",
+            "enum": ["experimental.video.progress"]
+          },
+          "location": {
+            "$ref": "#/components/schemas/Location.Ref"
+          },
+          "data": {
+            "type": "object",
+            "properties": {
+              "id": {
+                "$ref": "#/components/schemas/Generate.VideoID"
+              },
+              "progress": {
+                "type": "number"
+              },
+              "window": {
+                "type": "number"
+              },
+              "totalWindows": {
+                "type": "number"
+              },
+              "renderedSeconds": {
+                "type": "number"
+              },
+              "etaSeconds": {
+                "type": "number"
+              },
+              "previewUrls": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                }
+              }
+            },
+            "required": ["id"],
             "additionalProperties": false
           }
         },

@@ -213,6 +213,41 @@ describe("ai.video.status / result / cancel", () => {
     }),
   )
 
+  it.effect("parses optional segment render progress and accepts completed status", () =>
+    Effect.gen(function* () {
+      const running = yield* ai.video.status(model, "req_1").pipe(
+        Effect.provide(
+          layer((input) =>
+            Effect.succeed(
+              json(input, {
+                status: "pending",
+                progress: 43.5,
+                window: 2,
+                total_windows: 5,
+                rendered_s: 13,
+                eta_s: 82,
+                preview_urls: ["https://video.test/window-1.mp4", "https://video.test/window-2.mp4"],
+              }),
+            ),
+          ),
+        ),
+      )
+      expect(running).toEqual({
+        status: "running",
+        progress: 0.435,
+        window: 2,
+        totalWindows: 5,
+        renderedSeconds: 13,
+        etaSeconds: 82,
+        previewUrls: ["https://video.test/window-1.mp4", "https://video.test/window-2.mp4"],
+      })
+      const completed = yield* ai.video
+        .status(model, "req_1")
+        .pipe(Effect.provide(layer((input) => Effect.succeed(json(input, { status: "completed", video: done.video })))))
+      expect(completed).toEqual({ status: "completed" })
+    }),
+  )
+
   it.effect("encodes the job ID into the request path", () =>
     Effect.gen(function* () {
       const calls: Array<Call> = []

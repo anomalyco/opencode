@@ -4,7 +4,7 @@ import path from "path"
 import { Media, ToolFailure, VideoAspectRatio } from "@opencode/ai/effect"
 import type { Context } from "@opencode/plugin/effect/plugin"
 import type { Document, Entry } from "@opencode/schema/config"
-import type { VideoID } from "@opencode/schema/generate"
+import { Generate as GenerateSchema, type VideoID } from "@opencode/schema/generate"
 import { Global } from "@opencode/util/global"
 import { Effect, Schema, Scope, Stream } from "effect"
 import { toolFailure } from "../runtime.js"
@@ -13,6 +13,7 @@ import { ConfigEntryObserver } from "../../config/plugin/entry-observer.js"
 import { Environment } from "../../environment/index.js"
 import { FileAccess } from "../../file-access.js"
 import { BlobStore } from "../../blob-store.js"
+import { Bus } from "../../bus.js"
 import { Job } from "../../job.js"
 import { Model } from "../../model.js"
 import { Permission } from "../../permission.js"
@@ -113,6 +114,8 @@ export const track = Effect.fnUntraced(function* (input: {
   readonly sessionID: SessionSchema.ID
   readonly videoID: VideoID
   readonly path: string
+  readonly model?: string
+  readonly durationSeconds?: number
   readonly title?: string
   readonly authorization?: TrackAuthorization
 }) {
@@ -164,6 +167,21 @@ export const track = Effect.fnUntraced(function* (input: {
         return saved
       }),
     )
+    const mimeTypes = job.files?.map((file) => file.mime) ?? job.blobs.map((blob) => blob.mime)
+    const completionMeta = cleanMetadata({
+      paths: files,
+      mimeTypes,
+      model: input.model,
+      durationSeconds: job.files?.[0]?.durationSeconds,
+      width: job.files?.[0]?.width,
+      height: job.files?.[0]?.height,
+      attachments: files.map((file, index) => ({
+        type: "video",
+        path: file,
+        mimeType: mimeTypes[index] ?? "video/mp4",
+      })),
+    })
+    yield* input.jobs.updateMetadata(input.videoID, completionMeta)
     return files.length === 1
       ? `Video request finished. Saved video: ${files[0]}.`
       : `Video request finished. Saved ${files.length} videos: ${files.join(", ")}.`
@@ -176,11 +194,18 @@ export const track = Effect.fnUntraced(function* (input: {
     notificationID: input.notificationID,
     type: name,
     title: input.title ?? input.path,
-    metadata: { sessionID: input.sessionID, path: input.path },
+    metadata: cleanMetadata({
+      sessionID: input.sessionID,
+      path: input.path,
+      model: input.model,
+      durationSeconds: input.durationSeconds,
+    }),
     recovery: {
       kind: "video",
       sessionID: input.sessionID,
       path: input.path,
+      model: input.model,
+      durationSeconds: input.durationSeconds,
       videoID: input.videoID,
       ...(auth
         ? {
@@ -216,7 +241,14 @@ export const track = Effect.fnUntraced(function* (input: {
               ? (info.error ?? `Video request failed for ${input.path}.`)
               : `Video request for ${input.path} was cancelled.`,
       }),
-      metadata: { source: name, jobID: input.videoID, state: info.status, path: input.path },
+      metadata: cleanMetadata({
+        ...info.metadata,
+        source: name,
+        jobID: input.videoID,
+        state: info.status,
+        path: input.path,
+        model: input.model,
+      }),
     })
     yield* input.jobs.completeBackground(input.notificationID)
   }).pipe(Effect.forkIn(input.scope, { startImmediately: true }))
@@ -231,11 +263,20 @@ export const Plugin = {
     const blobs = yield* BlobStore.Service
     const global = yield* Global.Service
     const jobs = yield* Job.Service
+    const bus = yield* Bus.Service
     const scope = yield* Scope.Scope
     const sessions = yield* Session.Service
     const models = yield* Model.Service
     const permission = yield* Permission.Service
     const config = yield* Config.Service
+
+    yield* bus.subscribe(GenerateSchema.Event.VideoProgressUpdated).pipe(
+      Stream.runForEach((event) => {
+        const { id, ...metadata } = event.data
+        return jobs.updateMetadata(id, cleanMetadata(metadata)).pipe(Effect.asVoid)
+      }),
+      Effect.forkScoped({ startImmediately: true }),
+    )
 
     const resolveModel = Effect.fn("VideoGenerateTool.resolveModel")(function* (
       input: string | undefined,
@@ -336,7 +377,7 @@ export const Plugin = {
         if (!enabled || videoGenerate(loaded.entries) === false) return
         editor.add({
           name,
-          options: { codemode: true },
+          options: { codemode: { pinned: true } },
           description,
           input: Input,
           output: Output,
@@ -416,6 +457,8 @@ export const Plugin = {
                 sessionID: context.sessionID,
                 videoID: id,
                 path: file,
+                model: ref,
+                durationSeconds: input.duration,
                 title: input.prompt,
                 ...(target && sibling && base
                   ? {
@@ -437,7 +480,7 @@ export const Plugin = {
                   "DO NOT sleep, poll, check whether the file exists, or request the same video again while it runs.",
                   "Work on other tasks, or briefly tell the user what you started and end your response.",
                 ].join("\n"),
-                metadata: { path: file, model: ref, jobID: id },
+                metadata: cleanMetadata({ path: file, model: ref, jobID: id, durationSeconds: input.duration }),
               }
             }).pipe(Effect.mapError(toolFailure("Unable to generate video"))),
         })
@@ -511,4 +554,8 @@ function configuredModel(entries: readonly Entry[]) {
 function urlType(url: string) {
   const extension = /\.([a-z0-9]+)(?:[?#]|$)/i.exec(url)?.[1]?.toLowerCase()
   return extension === undefined ? undefined : URL_TYPES[extension]
+}
+
+function cleanMetadata(record: Record<string, unknown>): Record<string, unknown> {
+  return Object.fromEntries(Object.entries(record).filter(([, value]) => value !== undefined))
 }
