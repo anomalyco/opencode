@@ -291,6 +291,11 @@ fn lazy_patch_entry<'a>(c: Call<'a>, f: &'a opencode_kit::model::ToolFileSummary
     })
 }
 
+/// Raw `(path, additions, deletions, chainable)` entries for conservative card height estimation.
+pub(super) fn raw_entries<'a>(c: &Call<'a>) -> impl Iterator<Item = (&'a str, u64, u64, bool)> {
+    entries(c).into_iter().map(|e| (e.path, e.additions, e.deletions, e.source.can_chain()))
+}
+
 /// The changes call `c` made: its `metadata.files` (from [`opencode_kit::model::ToolFileSummary`]
 /// when available so collapsed file rows never materialize `c.payload.metadata()`), else the edit
 /// or write its input describes (caching edit line counts by `input_hash` so pending/running rows

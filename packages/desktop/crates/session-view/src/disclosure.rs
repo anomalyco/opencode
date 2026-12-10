@@ -443,18 +443,44 @@ pub fn sweeps_end<S: TimelineHost>(s: &S, row: &str, hint: f32) -> bool {
     sweep > cap
 }
 
-/// Leading planned-row count to withhold while a tall group rises open at the timeline's pinned
-/// end (`anchorTo: "end"`, `packages/app/src/session/timeline/virtualizer.tsx:401-403`). Keeping
-/// only roughly one viewport of trailing rows mounted lets the group rise smoothly up from the
-/// pinned bottom without sweeping thousands of points through the viewport; once the rise lands
-/// with the header stuck at the top, the withheld rows prepend offscreen above it.
-fn pinned_tail_skip<S: TimelineHost>(s: &S, rows: usize) -> Option<usize> {
-    const ROW_MIN_H: f32 = 32.0;
-    const STICK_BUFFER: f32 = 64.0;
+/// The height a planned row is taken at when a caller knows only the row count: a 28 pt trigger
+/// plus its 4 pt gap (`turns::ROW_MIN_H`).
+const TAIL_ROW_H: f32 = 32.0;
+
+/// Drawn viewport height of the active session when it is pinned to the timeline's end.
+fn pinned_end_viewport<S: TimelineHost>(s: &S) -> Option<f32> {
     let id = s.active_session_id().filter(|id| s.ends().at_end(id))?;
-    let vh = s.ends().recall.marks(id).viewport_height()?;
-    let keep = ((vh + STICK_BUFFER) / ROW_MIN_H).ceil().max(1.0) as usize;
-    rows.checked_sub(keep).filter(|&skip| skip > 0)
+    s.ends().recall.marks(id).viewport_height().filter(|&vh| vh > 0.0)
+}
+
+/// Leading planned-row count to withhold while a tall group of `rows` items rises open at the
+/// timeline's pinned end (`anchorTo: "end"`, `packages/app/src/session/timeline/virtualizer.tsx:401-403`).
+///
+/// Walks `row_h(i)` backwards from the last row (`rows - 1`) and stops once the trailing rows
+/// cover `vh + STICK_BUFFER`, keeping only that viewportful mounted during the 0.20 s rise so tall
+/// Code Mode blocks, consoles, and open diffs never sweep thousands of points through the screen.
+/// Estimates lean low so the kept tail always reaches the top rather than landing short and
+/// jumping when earlier rows prepend on `SettleTail`, and at least the final row always stays
+/// mounted (`skip <= rows - 1`) however tall it draws.
+pub(crate) fn tail_skip_by(vh: f32, rows: usize, mut row_h: impl FnMut(usize) -> f32) -> Option<usize> {
+    /// Room kept below the viewport so the last row lands with its header pinned at the top.
+    const STICK_BUFFER: f32 = 64.0;
+    if !vh.is_finite() || vh <= 0.0 || rows <= 1 {
+        return None;
+    }
+    let mut kept_h = 0.0;
+    let mut kept = 0usize;
+    for i in (0..rows).rev() {
+        let h = row_h(i);
+        kept_h += if h.is_finite() && h > 0.0 { h } else { TAIL_ROW_H };
+        kept += 1;
+        if kept_h >= vh + STICK_BUFFER {
+            break;
+        }
+    }
+    // Always keep at least the last row mounted, however tall it draws.
+    let skip = rows.saturating_sub(kept.max(1));
+    (skip > 0).then_some(skip)
 }
 
 /// A press handler that opens or shuts `key` on the fold's spring (`Timeline disclosures`),
@@ -665,21 +691,39 @@ pub fn toggle_group_with<S: TimelineHost>(key: String, hint: f32) -> impl Fn(&mu
     }
 }
 
+/// Opens or shuts a virtualized tool group on the fold spring, evaluating `tail_skip(s, vh)`
+/// lazily inside the press only when opening a closed, non-shutting group at the pinned end.
+pub(crate) fn press_group_lazy<S: TimelineHost>(
+    s: &mut S,
+    tx: &mut Tx,
+    key: &str,
+    hint: f32,
+    tail_skip: impl FnOnce(&S, f32) -> Option<usize>,
+) {
+    let open = s.expanded().contains(key);
+    if springing(s) && !open {
+        let skip = if is_shutting(s, key) {
+            s.expanded().opening_tail_skip(key)
+        } else {
+            pinned_end_viewport(s).and_then(|vh| tail_skip(s, vh))
+        };
+        if let Some(skip) = skip.filter(|&n| n > 0) {
+            let until = s.clock() + open_tail_secs(s.knobs());
+            let _ = s.expanded_mut().step(key, Event::OpenTail { until, skip });
+            // Land the sticky header's opaque `bg_base` fill immediately so rising steps never bleed.
+            tx.color_motion(Spring::NONE);
+            return;
+        }
+    }
+    press_fold(s, tx, key, key, &format!("{key}/trigger"), hint);
+}
+
 /// [`toggle_group_with`] for a virtualized tool group of `rows` planned items: opening at the
 /// pinned end rises only the last viewportful of items smoothly from the pinned bottom, then
 /// settles the earlier items offscreen above the sticky header with zero movement on screen.
 pub fn toggle_group_rows<S: TimelineHost>(key: String, hint: f32, rows: usize) -> impl Fn(&mut S, &mut Tx) + 'static {
     move |s: &mut S, tx: &mut Tx| {
-        let open = s.expanded().contains(&key);
-        let tail_skip = if is_shutting(s, &key) { s.expanded().opening_tail_skip(&key) } else { pinned_tail_skip(s, rows) };
-        if springing(s) && !open && let Some(skip) = tail_skip {
-            let until = s.clock() + open_tail_secs(s.knobs());
-            let _ = s.expanded_mut().step(&key, Event::OpenTail { until, skip });
-            // Land the sticky header's opaque `bg_base` fill immediately so rising steps never bleed.
-            tx.color_motion(Spring::NONE);
-            return;
-        }
-        press_fold(s, tx, &key, &key, &format!("{key}/trigger"), hint);
+        press_group_lazy(s, tx, &key, hint, |_, vh| tail_skip_by(vh, rows, |_| TAIL_ROW_H));
     }
 }
 

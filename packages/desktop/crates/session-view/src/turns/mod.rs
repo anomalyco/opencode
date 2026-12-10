@@ -16,12 +16,14 @@
 //! and while the turn runs the thoughts it ends on read as Thinking until something else shows.
 
 mod blocks;
+mod heights;
 mod labels;
 pub mod codemode;
 mod view;
 
 pub use blocks::{block_row, calls, calls_row, events as events_row, file_run_head_is_card, subagent as subagent_row, thought_row, thoughts};
 pub use codemode::{output_after_from_script, script_output_for_blocks, script_output_for_steps, script_placement_locs};
+pub use heights::press_group;
 pub use labels::{Label, label};
 pub use view::{group, group_disclosure_key};
 

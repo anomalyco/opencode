@@ -20,11 +20,17 @@ pub const KEYS: &[Trigger] = &[
 pub const GROUP: &str = "c-call_fold_00";
 const TOOLS: usize = 40;
 const LIVE_TOOLS: usize = 50;
+/// The tall group's first tool id, and so its row key (`turns::fold`).
+const TALL_GROUP: &str = "c-call_tall_00";
+/// A group as long as Kit's capture (64 rows), most a flat Code Mode `execute` drawing its
+/// nested calls and output under the trigger.
+const TALL_TOOLS: usize = 64;
 
 const GROUP_VARIANTS: &[(&str, usize)] = &[
     ("Settled (40 tools)", 0),
     ("In progress (50 actions)", 1),
     ("Interactive (50 in progress)", 2),
+    ("Tall Code Mode (64 actions)", 3),
 ];
 
 /// Ends session `session` with a prompt, a turn that used [`TOOLS`] tools, and its answer.
@@ -47,6 +53,46 @@ pub fn add_long_group(s: &mut App, session: &str) {
     t.messages.push(Message::Assistant(Assistant { id: "msg_zzfold1".into(), completed: Some(1).into(), parts: parts.into(), ..Default::default() }));
     let answer = vec![Part::Text { text: "Read it all again: the watchdog and the backoff hold up.".into() }];
     t.messages.push(Message::Assistant(Assistant { id: "msg_zzfold2".into(), completed: Some(2).into(), parts: answer.into(), ..Default::default() }));
+}
+
+/// One row of the tall group, keyed `call_tall_{k:02}`: every eighth a compact read, the rest a
+/// flat Code Mode `execute` with six nested calls and a dozen output lines.
+fn tall_tool_part(k: usize) -> Part {
+    let id = format!("call_tall_{k:02}");
+    if k % 8 == 7 {
+        let input = serde_json::json!({ "path": format!("src/module_{k:02}.rs") });
+        return Part::tool(id, "read", ToolStatus::Completed, vec![], ToolPayload::new("read", input, serde_json::Value::Null));
+    }
+    let calls: Vec<serde_json::Value> = (0..6)
+        .map(|n| serde_json::json!({ "tool": "read", "status": "completed", "input": { "path": format!("src/step_{k:02}_{n}.rs") } }))
+        .collect();
+    let output = (0..12).map(|n| format!("read src/step_{k:02}_{n}.rs")).collect::<Vec<_>>().join("\n");
+    let input = serde_json::json!({ "code": format!("for (let n = 0; n < 6; n++) await tools.read({{ path: \"src/step_{k:02}.rs\" }});") });
+    let metadata = serde_json::json!({ "toolCalls": calls, "output": output });
+    Part::tool(id, "execute", ToolStatus::Completed, vec![], ToolPayload::new("execute", input, metadata))
+}
+
+/// Ends `session` with a long history, then the turn whose [`TALL_TOOLS`] rows are mostly flat
+/// Code Mode `execute` blocks, as in Kit's capture (Hex annotation `1796882700705`): a group of
+/// 64 rows that used to open with a 1-2 frame slam to the top.
+fn add_tall_group(s: &mut App, session: &str) {
+    let dir = s.session(session).map(|i| i.directory.clone()).filter(|d| !d.is_empty());
+    crate::session::meta::flags::set_fixture(s, dir, "full_codemode", true);
+    let Some(t) = s.transcripts.get_mut(session) else { return };
+    for n in 0..8 {
+        t.messages.push(Message::User { id: format!("msg_zztallu{n}"), text: format!("Keep going through the reconnect work, pass {n}.") });
+        t.messages.push(Message::Assistant(Assistant {
+            id: format!("msg_zztalla{n}"),
+            completed: Some(n as i64 + 1).into(),
+            parts: vec![Part::Text { text: "The watchdog and the backoff hold up; moving on to the next file.".into() }].into(),
+            ..Default::default()
+        }));
+    }
+    let parts: Vec<Part> = (0..TALL_TOOLS).map(tall_tool_part).collect();
+    t.messages.push(Message::User { id: "msg_zztall0".into(), text: "Now scan and read the rest in one pass.".into() });
+    t.messages.push(Message::Assistant(Assistant { id: "msg_zztall1".into(), completed: Some(9).into(), parts: parts.into(), ..Default::default() }));
+    let answer = vec![Part::Text { text: "Read them all: nothing else points at the reconnect bug.".into() }];
+    t.messages.push(Message::Assistant(Assistant { id: "msg_zztall2".into(), completed: Some(10).into(), parts: answer.into(), ..Default::default() }));
 }
 
 fn live_tool_part(k: usize, status: ToolStatus) -> Part {
@@ -104,6 +150,11 @@ fn open(s: &mut App, tx: &mut Play<App>) {
             tx.after(3.9, |s, tx| flip(s, tx));
         }
         2 => add_live_long_group(s, &id),
+        3 => {
+            add_tall_group(s, &id);
+            tx.after(0.8, |s, tx| flip(s, tx));
+            tx.after(2.2, |s, tx| flip(s, tx));
+        }
         _ => {
             add_long_group(s, &id);
             tx.after(0.6, |s, tx| flip(s, tx));
@@ -113,16 +164,24 @@ fn open(s: &mut App, tx: &mut Play<App>) {
     }
 }
 
-/// Opens or shuts the group, as a press on its header does.
+/// Opens or shuts the group, as a press on its header does. The tall variant calls
+/// [`session_view::turns::press_group`] directly so the story exercises the real lazy backward
+/// row-height estimator on the session's transcript.
 fn flip(s: &mut App, tx: &mut Tx) {
+    if *s.fixture_run.variant == 3 {
+        let id = sid(s);
+        crate::turns::press_group(s, tx, &id, TALL_GROUP);
+        return;
+    }
     let count = if *s.fixture_run.variant >= 1 { LIVE_TOOLS } else { TOOLS };
     crate::disclosure::toggle_group_rows(GROUP.into(), count as f32 * 32.0, count)(s, tx);
 }
 
 /// Scrolls the open group's twentieth step to the middle of the timeline, under its stuck header.
 fn scroll(s: &mut App, tx: &mut Tx) {
-    if s.timeline_fx.expanded.contains(GROUP) {
-        tx.scroll_key_to("tool-call_fold_20", 160.0);
+    let (group, step) = if *s.fixture_run.variant == 3 { (TALL_GROUP, "tool-call_tall_20") } else { (GROUP, "tool-call_fold_20") };
+    if s.timeline_fx.expanded.contains(group) {
+        tx.scroll_key_to(step, 160.0);
     }
 }
 

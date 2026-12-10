@@ -451,7 +451,7 @@ fn message_hash(m: &Message, trailing_from: Option<usize>) -> u64 {
     h.finish()
 }
 
-pub(super) fn steps_from_locs<'a>(
+pub(crate) fn steps_from_locs<'a>(
     locs: &[turns::Loc],
     messages: &'a [Message],
     script_diffs: bool,
@@ -704,7 +704,7 @@ pub(super) fn subagent_row_stamp<S: TimelineHost>(s: &S, session: &str, step: &S
     }
 }
 
-pub(super) fn extra_after_for<'a>(steps: &'a [Step<'a>], after: bool) -> std::collections::HashSet<&'a str> {
+pub(crate) fn extra_after_for<'a>(steps: &'a [Step<'a>], after: bool) -> std::collections::HashSet<&'a str> {
     steps
         .last()
         .and_then(Step::tool_ref)

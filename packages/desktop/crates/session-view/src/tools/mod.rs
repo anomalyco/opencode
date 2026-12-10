@@ -39,11 +39,13 @@ use crate::focus::FocusExt;
 use crate::palette::Pal;
 use crate::style::{HOVER_FADE, INSTANT, TOOL_CODE, UI, arrow, readable};
 
-pub(crate) use console::script_console;
+pub(crate) use console::{MAX_H as CONSOLE_MAX_H, current_output, script_console};
 pub use console::{console_open, follow as shell_follow};
 pub use details::{is_open as details_open, on_key as details_key, overlay as details_overlay};
 pub use files::{draws_card as file_draws_card, group as file_group, is_file_tool, shut_files};
+pub(crate) use execute::{flat_output_prefix, has_error as execute_has_error, shown_calls};
 pub use execute::script_output_text;
+pub(crate) use log::INLINE as LOG_INLINE;
 
 /// Approximate UI-thread heap bytes retained in tool-view TLS caches
 /// (`FLAT_CALLS_CACHE` + `OPEN_DIFFS` + `DIFF_PREP_CACHE` + `EDIT_COUNTS`/`CHAINED_COUNTS` +
@@ -473,7 +475,7 @@ pub fn trigger<S: TimelineHost>(s: &S, p: &Pal, cx: Ctx, c: &Call, d: Display, t
     action_line(row().key("line").w_full().h(28.0).gap(2.0).center_y(), button, actions)
 }
 
-fn as_flat_execute<'a>(c: &'a Call<'a>) -> Call<'a> {
+pub(crate) fn as_flat_execute<'a>(c: &'a Call<'a>) -> Call<'a> {
     if c.is_stopped() { Call { status: &ToolStatus::Completed, ..*c } } else { *c }
 }
 

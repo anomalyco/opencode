@@ -9,7 +9,7 @@ use super::blocks::{
     has_open_thought, thought_foot, thoughts_in_row,
 };
 use super::labels::{activity_words, used_words};
-use super::{Loc, Step, call, file_like, file_tool, grouped_read, label, named_skill, script_change, source_call_id};
+use super::{Loc, Step, call, file_like, file_tool, grouped_read, label, named_skill, source_call_id};
 use crate::TimelineHost;
 use crate::activity::{event_row, events, label as activity};
 use crate::focus::FocusExt;
@@ -112,15 +112,19 @@ pub fn group<S: TimelineHost>(
         // The arrow fades in under the pointer (`collapsible.css:26-29`).
         .hover_motion(HOVER_FADE, HOVER_FADE)
         .on_press({
-            let (hint, rows) = group_size_hint(steps);
-            crate::disclosure::toggle_group_rows::<S>(key.to_owned(), hint, rows)
+            let press_key = key.to_owned();
+            let press_session = session.to_owned();
+            move |s: &mut S, tx: &mut rune::Tx| {
+                super::heights::press_group(s, tx, &press_session, &press_key);
+            }
         });
     if live && s.smooth_timeline() {
         trigger = trigger.animate_layout().animated_changes().motion(opencode_ui::roll::SLIDE);
     }
     // A card of files or an expanded thought in the group holds headers that stick under this one
     // (Desktop's `--sticky-accordion-top`, `message-part.css:1330-1332`, `opencode#65246`).
-    let files = steps.iter().any(|st| file_tool(st) || matches!(st, Step::Change { file, .. } if file.is_card()));
+    let files = (open || shutting)
+        && steps.iter().any(|st| file_tool(st) || matches!(st, Step::Change { file, .. } if file.is_card()));
     let open_thought = (open || shutting) && has_open_thought(s, steps);
     if open || shutting {
         trigger = trigger.fill(p.bg_base).sticky_top(crate::style::sticky_top());
@@ -278,7 +282,7 @@ pub fn group<S: TimelineHost>(
 
 /// A step that is work running on, in an opened group: a background shell reporting back
 /// (`ContextGroup`'s `WorkRun`). Subagents never join a group.
-fn is_work(st: &Step) -> bool {
+pub(super) fn is_work(st: &Step) -> bool {
     matches!(st, Step::Notice(n) if events::notice_event(n).is_some())
 }
 
@@ -318,29 +322,9 @@ fn next_run(steps: &[Step], i: usize) -> usize {
     }
 }
 
-/// Conservative lower bound on an open group's body height and planned row count, computed
-/// without allocating by walking the same runs as [`plan`].
-fn group_size_hint(steps: &[Step]) -> (f32, usize) {
-    let mut h = 0.0;
-    let mut rows = 0;
-    let mut i = 0;
-    while i < steps.len() {
-        let n = next_run(steps, i);
-        rows += 1;
-        if file_like(&steps[i]) {
-            let changes = steps[i..i + n].iter().filter(|st| script_change(st)).count();
-            h += (changes + usize::from(changes < n)) as f32 * ROW_MIN_H;
-        } else {
-            h += ROW_MIN_H;
-        }
-        i += n;
-    }
-    (h, rows)
-}
-
 /// An open group's rows: each the step at its first index and how many steps it draws (plain
 /// reads, file edits, named skills and work running on in a row share one).
-fn plan(steps: &[Step]) -> Vec<(usize, usize)> {
+pub(super) fn plan(steps: &[Step]) -> Vec<(usize, usize)> {
     let mut out = Vec::new();
     let mut i = 0;
     while i < steps.len() {
@@ -373,7 +357,7 @@ fn item_key(steps: &[Step], at: &[Loc], i: usize) -> String {
 }
 
 /// A run of work's key: its first report's.
-fn work_key(st: &Step) -> String {
+pub(super) fn work_key(st: &Step) -> String {
     match st {
         Step::Notice(n) => format!("work-{}", n.id),
         _ => String::from("work-"),
@@ -381,7 +365,7 @@ fn work_key(st: &Step) -> String {
 }
 
 /// Events in a run of work (`ContextGroup`'s `items`): shells reporting back, in order.
-fn run_events(steps: &[Step]) -> Vec<events::Event> {
+pub(super) fn run_events(steps: &[Step]) -> Vec<events::Event> {
     steps.iter().filter_map(activity::step_event).collect()
 }
 

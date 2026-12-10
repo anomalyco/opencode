@@ -57,6 +57,21 @@ pub fn script_output_text(c: &Call) -> String {
     script_output_cow(c).into_owned()
 }
 
+/// Bounded prefix of `c`'s cleaned flat-execute output (empty on error or `"undefined"`),
+/// avoiding scanning multi-MB outputs when estimating staged group open heights.
+pub(crate) fn flat_output_prefix<'a>(c: &Call<'a>, max_bytes: usize) -> std::borrow::Cow<'a, str> {
+    if has_error(c) {
+        return std::borrow::Cow::Borrowed("");
+    }
+    let trimmed = output(c).trim_start();
+    let slice = &trimmed[..trimmed.floor_char_boundary(trimmed.len().min(max_bytes))];
+    let cleaned = clean_script_output_cow(slice);
+    if cleaned == "undefined" && trimmed.len() > slice.len() {
+        return std::borrow::Cow::Borrowed("undefined…");
+    }
+    cleaned
+}
+
 /// Whether a flat `execute` block under `full_codemode` renders rows below its title line.
 pub(super) fn shows_flat_body(c: &Call, after_changes: bool) -> bool {
     let any_calls = c.summary().execute().is_some_and(|e| e.has_any_tool_str);
