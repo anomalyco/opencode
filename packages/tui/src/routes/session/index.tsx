@@ -319,6 +319,7 @@ export function Session(props: {
   const dimensions = useTerminalDimensions()
   const thinkingMode = createMemo<ThinkingMode>(() => config.session?.thinking ?? "hide")
   const showScrollbar = createMemo(() => config.session?.scrollbar ?? false)
+  const showTimestamps = createMemo(() => config.session?.timestamps ?? false)
   const markdownMode = createMemo(() => config.session?.markdown ?? "rendered")
   const diffWrapMode = createMemo(() => config.diffs?.wrap ?? "word")
   const groupExploration = createMemo(() => config.session?.grouping !== "none")
@@ -1563,6 +1564,20 @@ export function Session(props: {
       },
     },
     {
+      title: showTimestamps() ? "Hide timestamps" : "Show timestamps",
+      id: "session.toggle.timestamps",
+      group: "Session",
+      slash: { name: "timestamps", aliases: ["toggle-timestamps"] },
+      run: () => {
+        void configState
+          .update((draft) => {
+            draft.session = { ...draft.session, timestamps: !showTimestamps() }
+          })
+          .catch(toast.error)
+        dialog.clear()
+      },
+    },
+    {
       title: groupExploration() ? "Show tool calls individually" : "Group related tool calls",
       id: "session.toggle.exploration_grouping",
       group: "Session",
@@ -2693,6 +2708,11 @@ function AssistantFooter(props: { message: SessionMessageAssistant }) {
           <Show when={config.data.session.tps && tokensPerSecond()}>
             {(value) => <span style={{ fg: theme.text.muted }}> · {value().toFixed(1)} tok/s</span>}
           </Show>
+          <Show when={config.data.session.timestamps && props.message.time.completed}>
+            {(completed) => (
+              <span style={{ fg: theme.text.muted }}> · done {Locale.todayTimeOrDateTime(completed())}</span>
+            )}
+          </Show>
           <Show when={interrupted()}>
             <span style={{ fg: theme.text.muted }}> · interrupted</span>
           </Show>
@@ -3046,6 +3066,7 @@ function ShellMessage(props: { message: Extract<SessionMessageInfo, { type: "she
 
 function UserMessage(props: { message: SessionMessageUser }) {
   const ctx = use()
+  const config = useConfig()
   const newDesigns = useNewDesigns()
   const richMedia = useRichMedia()
   const data = useData()
@@ -3130,6 +3151,9 @@ function UserMessage(props: { message: SessionMessageUser }) {
           }
           flexShrink={0}
         >
+          <Show when={config.data.session.timestamps}>
+            <text fg={theme.text.muted}>{Locale.todayTimeOrDateTime(props.message.time.created)}</text>
+          </Show>
           <FindText
             part={{ messageID: props.message.id, partID: "message", text: props.message.text }}
             fg={theme.text.base}
