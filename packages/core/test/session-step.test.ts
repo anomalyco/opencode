@@ -133,7 +133,12 @@ for (const fixture of [
       expect(executions).toBe(fixture.toolChoice === "none" ? 0 : 1)
       if (Exit.isSuccess(result))
         expect(result.value).toEqual(
-          SessionStep.Outcome.Completed({ needsContinuation: fixture.toolChoice !== "none" }),
+          SessionStep.Outcome.Completed({
+            needsContinuation: fixture.toolChoice !== "none",
+            toolCalls: 1,
+            executedToolCalls: fixture.toolChoice === "none" ? 0 : 1,
+            failedToolCalls: fixture.toolChoice === "none" ? 1 : 0,
+          }),
         )
       expect(yield* llm.requests()).toHaveLength(1)
       expect(captures).toBe(2)
@@ -862,3 +867,175 @@ for (const finish of ["stop", "content-filter"] as const) {
       }),
   )
 }
+
+// #55378: a stop the provider spent tokens on but that carries no text and no tool call
+// must surface as Empty so the runner can retry once instead of settling silently.
+for (const fixture of [
+  {
+    name: "reasoning-only stop",
+    events: [
+      StreamEvent.reasoningStart({ id: "reasoning" }),
+      StreamEvent.reasoningDelta({ id: "reasoning", text: "thinking out loud" }),
+      StreamEvent.reasoningEnd({ id: "reasoning" }),
+    ],
+    // Reported usage with a small visible remainder also matches the preamble shape:
+    // the runner nudges once and accepts a repeat rather than erroring.
+    preamble: true,
+  },
+  {
+    name: "whitespace-only stop",
+    events: [
+      StreamEvent.textStart({ id: "blank" }),
+      StreamEvent.textDelta({ id: "blank", text: "  \n " }),
+      StreamEvent.textEnd({ id: "blank" }),
+    ],
+    preamble: true,
+  },
+  {
+    name: "short text-only stop after tools",
+    events: [
+      StreamEvent.textStart({ id: "preamble" }),
+      StreamEvent.textDelta({ id: "preamble", text: "Now diffing the JS content." }),
+      StreamEvent.textEnd({ id: "preamble" }),
+    ],
+    preamble: true,
+  },
+] as const) {
+  it.effect(`classifies a ${fixture.name} with reported usage as Empty`, () =>
+    Effect.gen(function* () {
+      const db = (yield* Database.Service).db
+      const llm = yield* TestLLM.Test
+      const sessionID = Session.ID.create()
+      const assistantMessageID = SessionMessage.ID.create()
+      const steps = yield* SessionStep.make.pipe(
+        Effect.provide(
+          Layer.mock(Snapshot.Service)({
+            capture: () => Effect.succeed(undefined),
+            files: () => Effect.succeed([]),
+          }),
+        ),
+      )
+      yield* db
+        .insert(ProjectTable)
+        .values({ id: Project.ID.global, worktree: AbsolutePath.make("/project"), sandboxes: [] })
+        .run()
+      yield* db
+        .insert(SessionTable)
+        .values({ id: sessionID, project_id: Project.ID.global, slug: "step", directory: "/project", version: "test" })
+        .run()
+      const model = SessionRunnerModel.resolved(
+        LanguageModel.make({
+          id: "test-model",
+          provider: "test",
+          api: ChatCompletions.with({ baseURL: "https://api.openai.com/v1", metadataKey: "openai" }),
+        }),
+        {
+          capabilities: { tools: true, input: ["text"], output: ["text"] },
+          limit: { context: 100_000, output: 1_000 },
+          cost: [],
+        },
+      )
+      yield* llm.push(
+        TestLLM.complete(
+          {
+            reason: "stop",
+            usage: { inputTokens: 10, outputTokens: 60, nonCachedInputTokens: 10, reasoningTokens: 40 },
+          },
+          ...fixture.events,
+        ),
+      )
+      const result = yield* steps
+        .attempt({
+          isLocationClosed: () => false,
+          sessionID,
+          assistantMessageID,
+          agent: Agent.defaultID,
+          model,
+          prepared: {
+            retry: () => Effect.void,
+            request: ai.request({ model: model.model, prompt: "Run one tool" }),
+            options: {},
+            executeTool: () => Effect.die("no tools expected"),
+          },
+          retry: () => Effect.succeed({ retry: false }),
+          recoverContinuation: true,
+          recoverOverflow: Effect.succeed(false),
+          recoverSignature: Effect.succeed(false),
+        })
+        .pipe(Effect.exit)
+      expect(Exit.isSuccess(result)).toBe(true)
+      if (Exit.isSuccess(result))
+        expect(result.value).toEqual(
+          SessionStep.Outcome.Empty({
+            toolCalls: 0,
+            executedToolCalls: 0,
+            failedToolCalls: 0,
+            visibleTokens: fixture.preamble ? 20 : 20,
+            preamble: fixture.preamble,
+          }),
+        )
+    }),
+  )
+}
+
+it.effect("completes a stop with no reported usage even when it carries no text", () =>
+  Effect.gen(function* () {
+    const db = (yield* Database.Service).db
+    const llm = yield* TestLLM.Test
+    const sessionID = Session.ID.create()
+    const assistantMessageID = SessionMessage.ID.create()
+    const steps = yield* SessionStep.make.pipe(
+      Effect.provide(
+        Layer.mock(Snapshot.Service)({
+          capture: () => Effect.succeed(undefined),
+          files: () => Effect.succeed([]),
+        }),
+      ),
+    )
+    yield* db
+      .insert(ProjectTable)
+      .values({ id: Project.ID.global, worktree: AbsolutePath.make("/project"), sandboxes: [] })
+      .run()
+    yield* db
+      .insert(SessionTable)
+      .values({ id: sessionID, project_id: Project.ID.global, slug: "step", directory: "/project", version: "test" })
+      .run()
+    const model = SessionRunnerModel.resolved(
+      LanguageModel.make({
+        id: "test-model",
+        provider: "test",
+        api: ChatCompletions.with({ baseURL: "https://api.openai.com/v1", metadataKey: "openai" }),
+      }),
+      {
+        capabilities: { tools: true, input: ["text"], output: ["text"] },
+        limit: { context: 100_000, output: 1_000 },
+        cost: [],
+      },
+    )
+    yield* llm.push(TestLLM.complete({ reason: "stop" }))
+    const result = yield* steps
+      .attempt({
+        isLocationClosed: () => false,
+        sessionID,
+        assistantMessageID,
+        agent: Agent.defaultID,
+        model,
+        prepared: {
+          retry: () => Effect.void,
+          request: ai.request({ model: model.model, prompt: "Hello" }),
+          options: {},
+          executeTool: () => Effect.die("no tools expected"),
+        },
+        retry: () => Effect.succeed({ retry: false }),
+        recoverContinuation: true,
+        recoverOverflow: Effect.succeed(false),
+        recoverSignature: Effect.succeed(false),
+      })
+      .pipe(Effect.exit)
+    expect(Exit.isSuccess(result)).toBe(true)
+    if (Exit.isSuccess(result))
+      expect(result.value).toEqual(
+        SessionStep.Outcome.Completed({ needsContinuation: false, toolCalls: 0, executedToolCalls: 0, failedToolCalls: 0 }),
+      )
+  }),
+)

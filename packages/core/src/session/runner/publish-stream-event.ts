@@ -70,6 +70,14 @@ const INPUT_FAILURES = {
 export interface StepRecord {
   /** The model produced visible output this attempt, which bars transparent retries and overflow recovery. */
   readonly outputStarted: boolean
+  /** No non-whitespace text and no tool calls this step. Reasoning alone is not an answer. */
+  readonly empty: boolean
+  /** Tool calls recorded this step, hosted or local. */
+  readonly toolCalls: number
+  /** Tool calls that executed successfully (local success or hosted result) this step. */
+  readonly executedToolCalls: number
+  /** Tool calls settled with an error (including malformed input) this step. */
+  readonly failedToolCalls: number
   readonly providerFailed: boolean
   /** The step's recorded assistant failure, if any. */
   readonly failure?: SessionError.Error
@@ -110,6 +118,7 @@ export const createStreamEventPublisher = (bus: Pick<Bus.Interface, "publish">, 
     readonly name: string
     called: boolean
     settled: boolean
+    succeeded?: boolean
     providerExecuted: boolean
     progress?: Tool.Metadata
     input?: InputExcerpt
@@ -127,6 +136,7 @@ export const createStreamEventPublisher = (bus: Pick<Bus.Interface, "publish">, 
   let stepStarted = false
   let providerFailed = false
   let outputStarted = false
+  let hasText = false
   let stepFailure: SessionError.Error | undefined
   let stepSettlement: StepRecord["finish"]
 
@@ -463,6 +473,7 @@ export const createStreamEventPublisher = (bus: Pick<Bus.Interface, "publish">, 
         LiveText.set(assistantMessageID, "")
         return
       case "text-delta":
+        if (event.text.trim()) hasText = true
         yield* text.append(event.id, event.text, native(event.native))
         return
       case "text-end":
@@ -539,6 +550,7 @@ export const createStreamEventPublisher = (bus: Pick<Bus.Interface, "publish">, 
           return yield* Effect.die(new Error(`Duplicate tool result: ${event.id}`))
         }
         tool.settled = true
+        tool.succeeded = event.result.type !== "error"
         LiveToolMetadata.clear(assistantMessageID, event.id)
         const executed = event.providerExecuted === true || tool.providerExecuted
         if (event.result.type === "error") {
@@ -603,6 +615,7 @@ export const createStreamEventPublisher = (bus: Pick<Bus.Interface, "publish">, 
       return yield* Effect.die(new Error(`Tool execution name changed for ${id}: ${tool.name} -> ${name}`))
     if (tool.settled) return yield* Effect.die(new Error(`Duplicate tool execution: ${id}`))
     tool.settled = true
+    tool.succeeded = true
     LiveToolMetadata.clear(assistantMessageID, id)
     const content = result.content
     if (!isReadonlyArrayNonEmpty(content)) return yield* Effect.die(new Error(`Tool execution has no content: ${id}`))
@@ -632,6 +645,10 @@ export const createStreamEventPublisher = (bus: Pick<Bus.Interface, "publish">, 
     /** Immutable snapshot of everything recorded for this step so far. */
     record: (): StepRecord => ({
       outputStarted,
+      empty: !hasText && tools.size === 0,
+      toolCalls: tools.size,
+      executedToolCalls: [...tools.values()].filter((tool) => tool.settled && tool.succeeded === true).length,
+      failedToolCalls: [...tools.values()].filter((tool) => tool.settled && tool.succeeded !== true).length,
       providerFailed,
       failure: stepFailure,
       finish: stepSettlement,

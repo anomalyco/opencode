@@ -49,6 +49,12 @@ const MAX_MEDIA_RECOVERIES = 4
 const CONTINUE_AFTER_OUTPUT_LIMIT =
   "Your last response hit the output token limit (stop reason: length). Do not apologize, recap, or repeat yourself. Break the remaining work into smaller pieces."
 
+const CONTINUE_AFTER_EMPTY_RESPONSE =
+  "Your last response contained no answer or tool calls. Continue the task with the next action or a final answer."
+
+const CONTINUE_AFTER_PREAMBLE =
+  "Your last response described the next action but made no tool call. Make the tool call, or give your final answer."
+
 type DrainInput = Parameters<Interface["drain"]>[0]
 
 const layer = Layer.effect(
@@ -93,6 +99,9 @@ const layer = Layer.effect(
       // The step allowance. `at` carries it for a handoff: a mid-turn reset to step 1 always runs
       // that step, which records the next position, before the next handoff can happen.
       let step = at._tag === "Continue" ? at.step : 1
+      // Persists across runStep invocations within this drain: whether any earlier step
+      // of this turn successfully executed a tool. Gates the empty-stop recovery (#55378).
+      let turnExecutedTool = at._tag === "Continue"
       let entering = true
       if (at._tag === "Fresh" && !at.forced) {
         const pending = yield* SessionInbox.boundary(db, sessionID, reach(at, entering, promotable))
@@ -239,9 +248,10 @@ const layer = Layer.effect(
       while (true) {
         const next = yield* advanceToStep()
         if (next._tag !== "Ready") return next
-        const continuing = yield* runStep(next.context, step, input.interruption, input.stopReason)
+        const executed = yield* runStep(next.context, step, input.interruption, input.stopReason, turnExecutedTool)
+        turnExecutedTool = executed.turnExecutedTool
         step++
-        at = continuing ? { _tag: "Continue", step } : { _tag: "BetweenTurns" }
+        at = executed.continuing ? { _tag: "Continue", step } : { _tag: "BetweenTurns" }
         entering = false
       }
     })
@@ -277,6 +287,7 @@ const layer = Layer.effect(
       step: number,
       interruption: DrainInput["interruption"],
       stopReason: DrainInput["stopReason"],
+      turnExecutedTool: boolean,
     ) {
       const sessionID = first.session.id
       let assistantMessageID = SessionMessage.ID.create()
@@ -286,6 +297,13 @@ const layer = Layer.effect(
       let mediaRecoveries = MAX_MEDIA_RECOVERIES
       let recoverSignature = true
       let recoverContinuation = true
+      let recoverEmpty = true
+      let preambleNudged = false
+      // The empty-stop recovery only applies mid-turn: a reasoning-only first step is a
+      // legitimate answer, but the same stop right after a tool result means the model
+      // dropped the turn (#55378). `turnExecutedTool` arrives from the drain, which owns
+      // the state across steps; this invocation's outcomes update the local copy.
+      let turnHadToolCalls = turnExecutedTool
       let retryAttempt: number | undefined
       while (true) {
         // Reuse boundary preparation once; retries refresh context without delivering more input.
@@ -403,12 +421,60 @@ const layer = Layer.effect(
         retryAttempt = undefined
         const completed = yield* SessionStep.Outcome.$match(outcome, {
           Completed: Effect.fnUntraced(function* (outcome) {
+            recoverEmpty = true
+            preambleNudged = false
+            // Only a successfully executed tool makes a following empty stop a dropped
+            // turn. A step that ended in a tool error (e.g. malformed input recovery)
+            // legitimately ends the turn with an empty stop: the error was the answer.
+            // A step mixing success and failure also clears: its error is pending recovery.
+            if (outcome.failedToolCalls > 0) turnHadToolCalls = false
+            else if (outcome.executedToolCalls > 0) turnHadToolCalls = true
             // The Session is about to go idle, which leaves the background summary time to finish.
             if (!outcome.needsContinuation)
               yield* compaction.precompute(
                 store.context(sessionID).pipe(Effect.map((messages) => ({ ...loaded, messages }))),
               )
             return outcome.needsContinuation
+          }),
+          Empty: Effect.fnUntraced(function* (outcome) {
+            const hadToolsBefore = turnHadToolCalls
+            if (outcome.failedToolCalls > 0) turnHadToolCalls = false
+            else if (outcome.executedToolCalls > 0) turnHadToolCalls = true
+            // A text-only stop that announces the next action gets one nudge and is then
+            // accepted as the answer; a stop with nothing at all gets one bounded retry
+            // and then a visible error instead of a silent idle/succeeded (#55378).
+            // Both only apply mid-turn: on the first step of a turn a reasoning-only or
+            // short text reply is a legitimate final answer. Queued input also yields:
+            // the drain promotes it next, so nudging would only displace it.
+            if (!hadToolsBefore || (yield* SessionInbox.has(db, sessionID, "input"))) {
+              yield* compaction.precompute(
+                store.context(sessionID).pipe(Effect.map((messages) => ({ ...loaded, messages }))),
+              )
+              return false
+            }
+            if (outcome.preamble) {
+              if (preambleNudged) {
+                yield* compaction.precompute(
+                  store.context(sessionID).pipe(Effect.map((messages) => ({ ...loaded, messages }))),
+                )
+                return false
+              }
+              preambleNudged = true
+              recoverEmpty = false
+              yield* bus.publish(SessionEvent.Synthetic, { sessionID, text: CONTINUE_AFTER_PREAMBLE })
+              assistantMessageID = SessionMessage.ID.create()
+              return undefined
+            }
+            if (!recoverEmpty)
+              return yield* new StepFailedError({
+                error: {
+                  type: "empty-response",
+                  message: "The model returned no answer or tool calls after one retry",
+                },
+              })
+            recoverEmpty = false
+            yield* bus.publish(SessionEvent.Synthetic, { sessionID, text: CONTINUE_AFTER_EMPTY_RESPONSE })
+            assistantMessageID = SessionMessage.ID.create()
           }),
           Retry: Effect.fnUntraced(function* (outcome) {
             retryAttempt = outcome.decision.attempt
@@ -473,7 +539,7 @@ const layer = Layer.effect(
             recoverContinuation = false
           }),
         })
-        if (completed !== undefined) return completed
+        if (completed !== undefined) return { continuing: completed, turnExecutedTool: turnHadToolCalls }
       }
     })
 

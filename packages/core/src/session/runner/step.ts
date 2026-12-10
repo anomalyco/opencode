@@ -5,6 +5,7 @@ import {
   AIError,
   ContentPolicyError,
   InvalidProviderOutputError,
+  Usage,
   type LLMRequest,
   type ToolCall,
 } from "@opencode/ai/effect"
@@ -29,7 +30,19 @@ import { createStreamEventPublisher } from "./publish-stream-event.js"
 import { SessionRunnerRetry } from "./retry.js"
 
 export type Outcome = Data.TaggedEnum<{
-  Completed: { readonly needsContinuation: boolean }
+  Completed: {
+    readonly needsContinuation: boolean
+    readonly toolCalls: number
+    readonly executedToolCalls: number
+    readonly failedToolCalls: number
+  }
+  Empty: {
+    readonly toolCalls: number
+    readonly executedToolCalls: number
+    readonly failedToolCalls: number
+    readonly visibleTokens?: number
+    readonly preamble: boolean
+  }
   Retry: {
     readonly error: SessionError.Error
     readonly decision: SessionRunnerRetry.Decision
@@ -426,7 +439,13 @@ export const make = Effect.gen(function* () {
 
         if (Exit.isFailure(stream)) return yield* Effect.failCause(stream.cause)
         if (tools.declines.length > 0) {
-          if (input.isLocationClosed()) return Outcome.Completed({ needsContinuation: true })
+          if (input.isLocationClosed())
+            return Outcome.Completed({
+              needsContinuation: true,
+              toolCalls: record.toolCalls,
+              executedToolCalls: record.executedToolCalls,
+              failedToolCalls: record.failedToolCalls,
+            })
           // A decline is the user stopping the turn, not a shutdown: it must release the claim, not resume on restart.
           if (input.stopReason) yield* input.stopReason("user")
           return yield* Effect.interrupt
@@ -436,8 +455,41 @@ export const make = Effect.gen(function* () {
         if (record.failure) return yield* new StepFailedError({ error: record.failure })
         const needsContinuation =
           !endsTurn && input.prepared.request.toolChoice?.type !== "none" && record.needsContinuation
+        if (record.finish?.finish === "length" && !record.empty) return Outcome.OutputLimit({ needsContinuation })
+        // A stop with no answer and no tool call is not a completion: the runner retries it
+        // once, then surfaces an error instead of settling as idle/succeeded (#55378). A short
+        // text-only stop is a suspected announcement of the next action rather than an answer;
+        // the runner nudges once and always accepts a repeat, so it never errors. Both shapes
+        // require reported usage: a stop with no usage record carries no evidence the provider
+        // spent tokens on an answer it then dropped.
+        const visibleTokens = record.finish?.usage ? Usage.visibleOutputTokens(record.finish.usage) : undefined
+        const preamble =
+          record.finish?.finish === "stop" &&
+          record.toolCalls === 0 &&
+          visibleTokens !== undefined &&
+          visibleTokens > 0 &&
+          visibleTokens <= 120
+        if (
+          record.finish?.finish === "stop" &&
+          visibleTokens !== undefined &&
+          !endsTurn &&
+          input.prepared.request.toolChoice?.type !== "none" &&
+          (record.empty || preamble)
+        )
+          return Outcome.Empty({
+            toolCalls: record.toolCalls,
+            executedToolCalls: record.executedToolCalls,
+            failedToolCalls: record.failedToolCalls,
+            visibleTokens,
+            preamble,
+          })
         if (record.finish?.finish === "length") return Outcome.OutputLimit({ needsContinuation })
-        return Outcome.Completed({ needsContinuation })
+        return Outcome.Completed({
+          needsContinuation,
+          toolCalls: record.toolCalls,
+          executedToolCalls: record.executedToolCalls,
+          failedToolCalls: record.failedToolCalls,
+        })
       }),
     )
   }, Effect.scoped)
