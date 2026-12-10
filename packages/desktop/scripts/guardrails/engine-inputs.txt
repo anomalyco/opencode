@@ -1,7 +1,6 @@
 # Written by scripts/guardrails/engine-revision.mjs --write: the engine's inputs at this ENGINE_REVISION.
 # Inputs: apps/browser-engine, crates/browser-policy, crates/browser-extensions/src/icon.rs, crates/browser-extensions/src/integrity.rs, crates/browser-extensions/src/manifest.rs, crates/browser-pane/src/device.rs
-# same-revision: fix(browser-engine): remove duplicate AttachGateEffect/AttachGateEvent/ShimState imports in extensions/cdp/mod.rs so ENGINE_REVISION 45 compiles
-revision 45
+revision 46
 0a006ceedcb72b86a2aa4d7497ff9a21fddfd428 apps/browser-engine/Cargo.lock
 931b2a947cc75a343a0577a9e903596a6c147ee0 apps/browser-engine/Cargo.toml
 528bfc2bc7bfcd5183505505f91f9750e57e325b apps/browser-engine/build.rs
@@ -78,10 +77,10 @@ de2d5320939b9f267d63f2443b0605c7d8661e98 apps/browser-engine/src/handlers/reques
 f0fbf32cc33baa0d950e67cd4649f45cfa39aa69 apps/browser-engine/src/input_fps.rs
 6d25cbb05c56bcf17c6a5bdce027a8255c5f1796 apps/browser-engine/src/input_guard.rs
 aaeec3a2055407c8b4472144b0d18e4ea1b1c04d apps/browser-engine/src/keys.rs
-6f94e3e284ad84c3cf25385056c9e1cb62474ec1 apps/browser-engine/src/lib.rs
+1576cb152ab3bc81bfb62a0d5559b35de3fda272 apps/browser-engine/src/lib.rs
 99a6b07022d45b9b051e189615b6feaee706bd5d apps/browser-engine/src/linux_gpu.rs
 293e408f815d73eeb5225e3a25acf96863af2312 apps/browser-engine/src/linux_sandbox.rs
-52fab419cb461a5a3665d8840d3400b978c07645 apps/browser-engine/src/mac_app.rs
+9e878c917baeaa0709aa705107c3935077adb783 apps/browser-engine/src/mac_app.rs
 86080b512eaa717b63abc2b20da58ab07d992db9 apps/browser-engine/src/mach_tx.rs
 fe6d276a9baad3d6e67bcf0f6676df8ee265f100 apps/browser-engine/src/main.rs
 3e63e234ec83ee4afe1500fe078005acc179a621 apps/browser-engine/src/media_gate.rs

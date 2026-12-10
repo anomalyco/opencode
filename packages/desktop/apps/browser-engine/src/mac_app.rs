@@ -214,8 +214,33 @@ pub fn is_developer_id_signed() -> bool {
     }
 }
 
-pub fn pump_run_loop(seconds: f64) {
-    unsafe {
-        CFRunLoopRunInMode(kCFRunLoopDefaultMode, seconds, 1);
+/// `CFRunLoopRunResult` values (`CoreFoundation/CFRunLoop.h`).
+const K_CF_RUN_LOOP_RUN_TIMED_OUT: i32 = 3;
+const K_CF_RUN_LOOP_RUN_HANDLED_SOURCE: i32 = 4;
+
+/// Drains currently ready macOS `CFRunLoop` sources and timers in `kCFRunLoopDefaultMode`
+/// without blocking (`seconds = 0.0`), bounded to `max_drain` iterations so a hot run-loop
+/// source cannot starve `cef::do_message_loop_work()` or incoming host IPC.
+///
+/// Because `CFRunLoopRunInMode(..., 0.0, 1)` returns `kCFRunLoopRunTimedOut` after firing ready
+/// `CFRunLoopTimer` callbacks without re-entering `source0` dispatch on the same pass, this
+/// performs one follow-up non-blocking pass after a `TimedOut` result to catch any `source0`
+/// signaled by a timer callback.
+///
+/// Returns `true` if draining hit `max_drain` before the run loop went quiet.
+pub(crate) fn drain_run_loop(max_drain: usize) -> bool {
+    let mut checked_timer_chain = false;
+    for _ in 0..max_drain {
+        // SAFETY: `kCFRunLoopDefaultMode` is a valid CoreFoundation mode constant and this runs
+        // on the main thread after `ensure_ns_application()`.
+        let result = unsafe { CFRunLoopRunInMode(kCFRunLoopDefaultMode, 0.0, 1) };
+        if result == K_CF_RUN_LOOP_RUN_HANDLED_SOURCE {
+            checked_timer_chain = false;
+        } else if result == K_CF_RUN_LOOP_RUN_TIMED_OUT && !checked_timer_chain {
+            checked_timer_chain = true;
+        } else {
+            return false;
+        }
     }
+    true
 }

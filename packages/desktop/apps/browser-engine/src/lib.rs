@@ -74,27 +74,28 @@ use crate::wire::HostMsg;
 const RECONNECT_GRACE: Duration = Duration::from_secs(15);
 /// How long the engine stays up with no tab open, so a page opened again soon starts at once.
 const EMPTY_GRACE: Duration = Duration::from_secs(60);
-/// The longest the loop sleeps between CEF's work calls while it's idle, in case a scheduling
-/// call is missed.
+/// Maximum queued host events or macOS `CFRunLoop` iterations drained per main-loop turn so no
+/// single hot producer can starve CEF work or incoming IPC.
+const MAX_DRAIN: usize = 64;
+/// Fallback safety cap during `PumpState::Burst` (~62.5 Hz floor; `Event::Pump`-announced work
+/// drives 60-120+ fps immediately). Chromium doesn't announce all of a new page's work
+/// (cefclient pumps every 33 ms for that reason, always), and with only the 1 s cap a new tab's
+/// first frame came 1.3-2.4 s after it opened instead of ~0.4 s.
+const BURST_PUMP_DELAY: Duration = Duration::from_millis(16);
+/// How long `PumpState::Burst` stays active after host, extension, or (on macOS) navigation
+/// activity before relaxing to the idle safety cap.
 #[cfg(not(target_os = "macos"))]
-const MAX_PUMP_DELAY: Duration = Duration::from_secs(1);
-/// ...and for `BUSY_FOR` after the app asks for something: Chromium doesn't announce all of a new
-/// page's work (cefclient pumps every 33 ms for that reason, always), and with only the 1 s cap
-/// a new tab's first frame came 1.3-2.4 s after it opened instead of ~0.4 s.
+const BURST_FOR: Duration = Duration::from_secs(3);
+#[cfg(target_os = "macos")]
+const BURST_FOR: Duration = Duration::from_secs(2);
+/// Steady safety fallback cap while at least one tab is awake (10 Hz on macOS vs 1 Hz on
+/// Windows/Linux); `Event::Pump`-announced work still wakes immediately at 60-120+ fps.
 #[cfg(not(target_os = "macos"))]
-const BUSY_PUMP_DELAY: Duration = Duration::from_millis(16);
-#[cfg(not(target_os = "macos"))]
-const BUSY_FOR: Duration = Duration::from_secs(3);
-/// macOS pumps the AppKit run loop every 4 ms while a tab is awake, relaxing to 50 ms when idle
-/// (0 tabs or all tabs hidden) to avoid 250 Hz idle wakeups.
+const AWAKE_IDLE_PUMP_DELAY: Duration = Duration::from_secs(1);
 #[cfg(target_os = "macos")]
-const MAX_PUMP_DELAY: Duration = Duration::from_millis(4);
-#[cfg(target_os = "macos")]
-const IDLE_PUMP_DELAY: Duration = Duration::from_millis(50);
-#[cfg(target_os = "macos")]
-const BUSY_PUMP_DELAY: Duration = MAX_PUMP_DELAY;
-#[cfg(target_os = "macos")]
-const BUSY_FOR: Duration = Duration::ZERO;
+const AWAKE_IDLE_PUMP_DELAY: Duration = Duration::from_millis(100);
+/// Safety fallback cap when zero tabs are awake (0 tabs or all tabs hidden).
+const DORMANT_PUMP_DELAY: Duration = Duration::from_secs(1);
 /// Poll cadence while a Windows tab waits for the host's release fence to free a texture slot.
 const FRAME_RETRY: Duration = Duration::from_millis(2);
 
@@ -121,6 +122,99 @@ pub enum Event {
     /// Linux: a tab's frames can't come the way they do.
     #[cfg(target_os = "linux")]
     FramesFailed(dmabuf_frames::Failure),
+}
+
+/// Explicit state machine governing the sidecar's safety fallback pump cadence.
+///
+/// Direct `Event::Pump(delay_ms)` callbacks from CEF's `on_schedule_message_pump_work` and
+/// incoming host commands wake `rx.recv_timeout` immediately (`Event::Pump`-announced work drives
+/// 60-120+ fps); this machine bounds only the maximum sleep interval between fallback turns.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum PumpState {
+    /// Zero awake tabs (0 tabs or all tabs hidden): 1 Hz safety cap.
+    Dormant,
+    /// At least one awake tab with no recent burst (100 ms on macOS, 1 s on Windows/Linux).
+    AwakeIdle,
+    /// Active interaction, startup, navigation, or extension burst until `until` (16 ms cap).
+    Burst { until: Instant },
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum PumpEvent {
+    /// Host command, extension activity, or (on macOS) navigation occurred at `now`.
+    Activity(Instant),
+    /// Main loop turn evaluating whether a burst expired or awake-tab presence changed.
+    Tick { now: Instant, has_awake: bool },
+}
+
+impl PumpState {
+    /// Starts in `Burst` so initial CEF startup and first-tab paint settle quickly before
+    /// relaxing to `AwakeIdle` or `Dormant`.
+    fn new(now: Instant) -> Self {
+        Self::Burst {
+            until: now + BURST_FOR,
+        }
+    }
+
+    /// Safety fallback pump cap for the current state.
+    fn cap(self) -> Duration {
+        match self {
+            Self::Dormant => DORMANT_PUMP_DELAY,
+            Self::AwakeIdle => AWAKE_IDLE_PUMP_DELAY,
+            Self::Burst { .. } => BURST_PUMP_DELAY,
+        }
+    }
+
+    /// Whether the state is actively within its burst window at `now`.
+    #[cfg(windows)]
+    fn is_burst(self, now: Instant) -> bool {
+        matches!(self, Self::Burst { until } if now < until)
+    }
+}
+
+/// Pure transition function for [`PumpState`].
+fn step_pump_cadence(state: &mut PumpState, event: PumpEvent) {
+    match (*state, event) {
+        (PumpState::Burst { until }, PumpEvent::Activity(now)) => {
+            *state = PumpState::Burst {
+                until: until.max(now + BURST_FOR),
+            };
+        }
+        (PumpState::Dormant | PumpState::AwakeIdle, PumpEvent::Activity(now)) => {
+            *state = PumpState::Burst {
+                until: now + BURST_FOR,
+            };
+        }
+        (PumpState::Burst { until }, PumpEvent::Tick { now, .. }) if now < until => {}
+        (
+            PumpState::Burst { .. } | PumpState::Dormant,
+            PumpEvent::Tick {
+                has_awake: true, ..
+            },
+        ) => {
+            *state = PumpState::AwakeIdle;
+        }
+        (
+            PumpState::Burst { .. } | PumpState::AwakeIdle,
+            PumpEvent::Tick {
+                has_awake: false, ..
+            },
+        ) => {
+            *state = PumpState::Dormant;
+        }
+        (
+            PumpState::AwakeIdle,
+            PumpEvent::Tick {
+                has_awake: true, ..
+            },
+        )
+        | (
+            PumpState::Dormant,
+            PumpEvent::Tick {
+                has_awake: false, ..
+            },
+        ) => {}
+    }
 }
 
 /// Whether something the engine waits for is there, and since when it isn't.
@@ -452,8 +546,7 @@ pub fn run_browser(
     let (mut client, mut tabs) = (Presence::AbsentSince(start), Presence::AbsentSince(start));
     let mut pump_at = Some(start);
     let mut last_pump = start;
-    // Until when the app's last request keeps CEF's work calls close together.
-    let mut busy_until = start + BUSY_FOR;
+    let mut pump_state = PumpState::new(start);
 
     // One event: false when the engine should stop.
     macro_rules! dispatch {
@@ -482,7 +575,7 @@ pub fn run_browser(
                 }
                 Event::Host(msg) => {
                     let now = Instant::now();
-                    busy_until = now + BUSY_FOR;
+                    step_pump_cadence(&mut pump_state, PumpEvent::Activity(now));
                     if matches!(
                         msg.as_ref(),
                         HostMsg::Wheel { .. }
@@ -509,8 +602,9 @@ pub fn run_browser(
                 }
                 Event::ExtensionsVerified(startup) => {
                     step("extensions_verified");
-                    busy_until = Instant::now() + BUSY_FOR;
-                    pump_at = Some(Instant::now());
+                    let now = Instant::now();
+                    step_pump_cadence(&mut pump_state, PumpEvent::Activity(now));
+                    pump_at = Some(now);
                     manager.on_extensions_verified(startup);
                     true
                 }
@@ -519,6 +613,8 @@ pub fn run_browser(
                     true
                 }
                 Event::WebNav(sig) => {
+                    #[cfg(target_os = "macos")]
+                    step_pump_cadence(&mut pump_state, PumpEvent::Activity(Instant::now()));
                     manager.on_web_navigation(sig);
                     true
                 }
@@ -529,7 +625,7 @@ pub fn run_browser(
     'run: loop {
         // What already waits goes before CEF's work, so the app's first messages (Hello, the tab
         // it opens) don't queue behind it; at most a turn's worth, so CEF's work keeps its turn.
-        for _ in 0..64 {
+        for _ in 0..MAX_DRAIN {
             match rx.try_recv() {
                 Ok(event) => {
                     if !dispatch!(event) {
@@ -541,21 +637,24 @@ pub fn run_browser(
             }
         }
         if manager.poll_extensions() {
-            busy_until = Instant::now() + BUSY_FOR;
-            pump_at = Some(Instant::now());
+            let now = Instant::now();
+            step_pump_cadence(&mut pump_state, PumpEvent::Activity(now));
+            pump_at = Some(now);
         }
         let now = Instant::now();
-        #[cfg(target_os = "macos")]
-        let max_pump = if !manager.has_awake_tabs() {
-            IDLE_PUMP_DELAY
-        } else {
-            MAX_PUMP_DELAY
-        };
-        #[cfg(not(target_os = "macos"))]
-        let max_pump = MAX_PUMP_DELAY;
-        let cap = if now < busy_until { BUSY_PUMP_DELAY } else { max_pump };
-        if pump_at.is_some_and(|at| at <= now) || now.saturating_duration_since(last_pump) >= cap {
-            pump_at = None;
+        step_pump_cadence(
+            &mut pump_state,
+            PumpEvent::Tick {
+                now,
+                has_awake: manager.has_awake_tabs(),
+            },
+        );
+        let cap = pump_state.cap();
+        let pump_due = pump_at.is_some_and(|at| at <= now);
+        if pump_due || now.saturating_duration_since(last_pump) >= cap {
+            if pump_due {
+                pump_at = None;
+            }
             last_pump = now;
             #[cfg(not(windows))]
             cef::do_message_loop_work();
@@ -581,7 +680,7 @@ pub fn run_browser(
             manager.release_passkey_held();
         }
         #[cfg(target_os = "macos")]
-        mac_app::pump_run_loop(0.004);
+        let run_loop_hit_cap = mac_app::drain_run_loop(MAX_DRAIN);
         manager.poll_frames();
 
         let connected = client_writer.lock().unwrap().is_some();
@@ -592,18 +691,39 @@ pub fn run_browser(
             break;
         }
         let frame_wake = manager.next_frame_wake(now, FRAME_RETRY);
-        let wake = [Some(pump_at.unwrap_or(now + cap)), quit_at, frame_wake]
-            .into_iter()
-            .flatten()
-            .min()
-            .unwrap_or(now + max_pump);
+        #[cfg(target_os = "macos")]
+        let wake = {
+            let mut cap_at = last_pump + cap;
+            if run_loop_hit_cap {
+                cap_at = cap_at.min(now + BURST_PUMP_DELAY);
+            }
+            let pump_wake = pump_at.map_or(cap_at, |at| at.min(cap_at));
+            [Some(pump_wake), quit_at, frame_wake]
+                .into_iter()
+                .flatten()
+                .min()
+                .unwrap_or(cap_at)
+        };
+        #[cfg(not(target_os = "macos"))]
+        let wake = {
+            let fallback = now + cap;
+            [Some(pump_at.unwrap_or(fallback)), quit_at, frame_wake]
+                .into_iter()
+                .flatten()
+                .min()
+                .unwrap_or(fallback)
+        };
         #[cfg(windows)]
         high_res_timer.sync(
-            now < busy_until
+            pump_state.is_burst(now)
                 || frame_wake.is_some_and(|at| at.saturating_duration_since(now) < Duration::from_millis(50))
                 || pump_at.is_some_and(|at| at.saturating_duration_since(now) < Duration::from_millis(50)),
         );
-        let event = match rx.recv_timeout(wake.saturating_duration_since(now)) {
+        #[cfg(target_os = "macos")]
+        let wait = wake.saturating_duration_since(Instant::now());
+        #[cfg(not(target_os = "macos"))]
+        let wait = wake.saturating_duration_since(now);
+        let event = match rx.recv_timeout(wait) {
             Ok(event) => event,
             Err(RecvTimeoutError::Timeout) => {
                 if pump_at.is_none() {
