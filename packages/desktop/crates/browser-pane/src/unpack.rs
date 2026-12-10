@@ -48,19 +48,29 @@ pub(crate) fn tar_zst(archive: &mut dyn Read, dest: &Path, unpacked: &mut dyn Fn
 /// Harness builds only (`faults` feature): injects disk-full and OOM unpack faults for UI verification.
 #[cfg(feature = "faults")]
 mod fault {
-    use std::sync::atomic::{AtomicU64, Ordering};
+    use std::sync::OnceLock;
+    use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
     static WRITES: AtomicU64 = AtomicU64::new(0);
-    static MEMORY: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+    static MEMORY: AtomicBool = AtomicBool::new(false);
+    static NO_MEMORY: OnceLock<bool> = OnceLock::new();
+    static DISK_FULL: OnceLock<Option<u64>> = OnceLock::new();
 
     pub(super) fn memory() -> Result<(), super::UnpackError> {
-        let on = std::env::var_os("OPENCODE_BROWSER_FAULT_NO_MEMORY").is_some_and(|v| v == "1");
+        let on = *NO_MEMORY.get_or_init(|| {
+            std::env::var_os("OPENCODE_BROWSER_FAULT_NO_MEMORY").is_some_and(|v| v == "1")
+        });
         if on && !MEMORY.swap(true, Ordering::Relaxed) { Err(super::UnpackError::Memory) } else { Ok(()) }
     }
 
     pub(super) fn write() -> std::io::Result<()> {
-        let fail_at = std::env::var_os("OPENCODE_BROWSER_FAULT_DISK_FULL").and_then(|n| n.to_str()?.parse::<u64>().ok());
-        if fail_at != Some(WRITES.fetch_add(1, Ordering::Relaxed) + 1) {
+        let fail_at = *DISK_FULL.get_or_init(|| {
+            std::env::var_os("OPENCODE_BROWSER_FAULT_DISK_FULL").and_then(|n| n.to_str()?.parse::<u64>().ok())
+        });
+        let Some(fail_at) = fail_at else {
+            return Ok(());
+        };
+        if fail_at != WRITES.fetch_add(1, Ordering::Relaxed) + 1 {
             return Ok(());
         }
         #[cfg(windows)]
@@ -310,7 +320,14 @@ pub(crate) fn grant_sandbox_rx(dir: &Path) -> std::io::Result<()> {
         }
         if is_dir {
             for entry in std::fs::read_dir(&cur)? {
-                stack.push((entry?.path(), depth + 1));
+                let entry = entry?;
+                if entry.file_type()?.is_symlink() {
+                    return Err(std::io::Error::new(
+                        std::io::ErrorKind::PermissionDenied,
+                        format!("refusing to set sandbox ACL on reparse point {}", entry.path().display()),
+                    ));
+                }
+                stack.push((entry.path(), depth + 1));
             }
         }
     }

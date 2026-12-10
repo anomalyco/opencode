@@ -9,11 +9,14 @@ use super::BrowserHost;
 
 #[cfg(target_os = "linux")]
 fn host_is_wayland() -> bool {
-    if std::env::var_os("WINIT_UNIX_BACKEND").is_some_and(|v| v.eq_ignore_ascii_case("x11")) {
-        return false;
-    }
-    std::env::var_os("WAYLAND_DISPLAY").is_some_and(|v| !v.is_empty())
-        || std::env::var_os("WAYLAND_SOCKET").is_some_and(|v| !v.is_empty())
+    static IS_WAYLAND: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *IS_WAYLAND.get_or_init(|| {
+        if std::env::var_os("WINIT_UNIX_BACKEND").is_some_and(|v| v.eq_ignore_ascii_case("x11")) {
+            return false;
+        }
+        std::env::var_os("WAYLAND_DISPLAY").is_some_and(|v| !v.is_empty())
+            || std::env::var_os("WAYLAND_SOCKET").is_some_and(|v| !v.is_empty())
+    })
 }
 
 /// Result of forwarding a keyboard event to a browser tab.

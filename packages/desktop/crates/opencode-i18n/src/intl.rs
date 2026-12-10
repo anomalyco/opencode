@@ -26,18 +26,39 @@ pub fn fraction_digits(n: f64, min_fraction: u8, max_fraction: u8) -> String {
     let shortest = n.abs().to_string();
     let (whole, fraction) = shortest.split_once('.').unwrap_or((&shortest, ""));
     let keep = fraction.len().min(max_fraction as usize);
-    let mut digits: Vec<u8> = whole.bytes().chain(fraction.bytes().take(keep)).map(|b| b - b'0').collect();
+    let digit_len = whole.len() + keep;
+    let mut stack = [0u8; 32];
+    let mut heap = Vec::new();
+    let buf: &mut [u8] = if digit_len < stack.len() {
+        &mut stack[..=digit_len]
+    } else {
+        heap.resize(digit_len + 1, 0);
+        heap.as_mut_slice()
+    };
+    buf[1..1 + whole.len()].copy_from_slice(whole.as_bytes());
+    buf[1 + whole.len()..].copy_from_slice(&fraction.as_bytes()[..keep]);
+    let mut start = 1;
     if fraction.as_bytes().get(keep).is_some_and(|&b| b >= b'5') {
-        let carry = digits.iter_mut().rev().try_for_each(|d| {
-            *d = (*d + 1) % 10;
-            if *d == 0 { Ok(()) } else { Err(()) }
-        });
-        if carry.is_ok() {
-            digits.insert(0, 1);
+        let mut carry = true;
+        for d in buf[1..].iter_mut().rev() {
+            if *d == b'9' {
+                *d = b'0';
+            } else {
+                *d += 1;
+                carry = false;
+                break;
+            }
+        }
+        if carry {
+            buf[0] = b'1';
+            start = 0;
         }
     }
-    let point = digits.len() - keep;
-    let text: String = digits.iter().map(|d| char::from(b'0' + d)).collect();
+    let rounded = &buf[start..];
+    let point = rounded.len() - keep;
+    let Ok(text) = std::str::from_utf8(rounded) else {
+        return n.to_string();
+    };
     let (whole, fraction) = text.split_at(point);
     let trimmed = fraction.trim_end_matches('0');
     let fraction = format!("{trimmed:0<width$}", width = (min_fraction as usize).max(trimmed.len()));
@@ -50,27 +71,58 @@ pub fn fraction_digits(n: f64, min_fraction: u8, max_fraction: u8) -> String {
 }
 
 /// `items` as `Intl.ListFormat(locale, { style: "long", type: "conjunction" })` joins them.
+#[inline]
 pub fn list<S: AsRef<str>>(items: &[S]) -> String {
-    let Some((last, rest)) = items.split_last() else { return String::new() };
-    let last = last.as_ref();
-    let Some((first, middle)) = rest.split_first() else { return last.to_owned() };
-    let lower = last.to_lowercase();
+    list_inner(items.len(), &|i: usize| items[i].as_ref())
+}
+
+fn starts_with_i_sound(last: &str) -> bool {
+    let mut chars = last.chars().take(3).flat_map(char::to_lowercase);
+    match chars.next() {
+        Some('i') => true,
+        Some('h') => matches!(chars.next(), Some('i')) && !matches!(chars.next(), Some('a' | 'e')),
+        _ => false,
+    }
+}
+
+fn list_inner<'a>(len: usize, at: &dyn Fn(usize) -> &'a str) -> String {
+    match len {
+        0 => return String::new(),
+        1 => return at(0).to_owned(),
+        _ => {}
+    }
+    let first = at(0);
+    let last = at(len - 1);
     let hebrew = last.chars().next().is_some_and(|c| ('\u{5d0}'..='\u{5ea}').contains(&c));
-    let i_sound = lower.starts_with('i') || (lower.starts_with("hi") && !lower[2..].starts_with(['a', 'e']));
+    let i_sound = starts_with_i_sound(last);
     let (pair, end) = match () {
         _ if hebrew => (t!("intl.list.pair.hebrew"), t!("intl.list.end.hebrew")),
         _ if i_sound => (t!("intl.list.pair.i"), t!("intl.list.end.i")),
         _ => (t!("intl.list.pair"), t!("intl.list.end")),
     };
-    let mut out = first.as_ref().to_owned();
-    if middle.is_empty() {
-        return out + pair + last;
+    if len == 2 {
+        let mut out = String::with_capacity(first.len() + pair.len() + last.len());
+        out.push_str(first);
+        out.push_str(pair);
+        out.push_str(last);
+        return out;
     }
-    for (at, item) in middle.iter().enumerate() {
-        out.push_str(if at == 0 { t!("intl.list.start") } else { t!("intl.list.middle") });
-        out.push_str(item.as_ref());
+    let start_sep = t!("intl.list.start");
+    let mid_sep = t!("intl.list.middle");
+    let middle_count = len - 2;
+    let mut cap = first.len() + start_sep.len() + mid_sep.len() * (middle_count - 1) + end.len() + last.len();
+    for i in 1..len - 1 {
+        cap += at(i).len();
     }
-    out + end + last
+    let mut out = String::with_capacity(cap);
+    out.push_str(first);
+    for i in 1..len - 1 {
+        out.push_str(if i == 1 { start_sep } else { mid_sep });
+        out.push_str(at(i));
+    }
+    out.push_str(end);
+    out.push_str(last);
+    out
 }
 
 /// `n`'s CLDR category in the current locale, as `Intl.PluralRules(locale).select(n)`.

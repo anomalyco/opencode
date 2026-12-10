@@ -62,6 +62,23 @@ pub(crate) const ERROR_TIMEOUT: f64 = 5.0;
 const FAKE_SLOW_START: f64 = 1.2;
 pub const FAKE_WORDS: &str = "keep the retry budget as it is and add a test for the reconnect";
 
+fn fake_stall() -> bool {
+    static STALL: OnceLock<bool> = OnceLock::new();
+    *STALL.get_or_init(|| std::env::var_os("SEER_FAKE_STALL").is_some())
+}
+
+fn fake_words() -> &'static str {
+    static WORDS: OnceLock<Option<Box<str>>> = OnceLock::new();
+    WORDS
+        .get_or_init(|| {
+            std::env::var_os("SEER_FAKE_WORDS")
+                .and_then(|v| v.into_string().ok())
+                .map(String::into_boxed_str)
+        })
+        .as_deref()
+        .unwrap_or(FAKE_WORDS)
+}
+
 /// Which submit shortcut ended a dictation recording.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum SubmitKind {
@@ -126,7 +143,7 @@ pub struct Dictation {
 
 impl Default for Dictation {
     fn default() -> Self {
-        let stall = std::env::var_os("SEER_FAKE_STALL").is_some();
+        let stall = fake_stall();
         Dictation {
             backend: OnceCell::new(),
             presence: None,
@@ -144,7 +161,7 @@ impl Default for Dictation {
 impl Dictation {
     fn with(backend: Backend) -> Dictation {
         let presence = matches!(backend, Backend::Fake).then_some(Presence::Running);
-        let stall = std::env::var_os("SEER_FAKE_STALL").is_some();
+        let stall = fake_stall();
         Dictation {
             backend: OnceCell::from(backend),
             presence,
@@ -488,10 +505,7 @@ pub fn poll(host: &mut dyn DictationHost, now: f64, tx: &mut Tx) -> bool {
         heard.push(Heard::Ready);
     }
     if words_due.is_some_and(|t| now >= t) {
-        let words = std::env::var_os("SEER_FAKE_WORDS")
-            .and_then(|v| v.into_string().ok())
-            .unwrap_or_else(|| FAKE_WORDS.into());
-        heard.push(Heard::Words(words));
+        heard.push(Heard::Words(fake_words().to_owned()));
     }
     // On time for the slow-start line and the fake's next step; a Hex thread that can't wake
     // the window (a press before its first frame) is looked at again soon.

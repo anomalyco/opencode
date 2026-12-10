@@ -300,9 +300,23 @@ impl BrowserHost {
 
     /// Renders the open anchored extension popup's OSR surface (`[25..800]×[25..600]`) with
     /// pointer, wheel, and keyboard forwarding (Escape dismisses the popup).
+    #[inline]
     pub fn popup_surface_el<S: 'static>(
         &self,
         key: impl Into<String>,
+        scale: f32,
+        view_zoom: f32,
+        access: fn(&mut S) -> &mut BrowserHost,
+    ) -> Option<El> {
+        if !matches!(self.extensions.popup, PopupState::Open { .. }) {
+            return None;
+        }
+        self.popup_surface_el_inner(key.into(), scale, view_zoom, access)
+    }
+
+    fn popup_surface_el_inner<S: 'static>(
+        &self,
+        key: String,
         scale: f32,
         view_zoom: f32,
         access: fn(&mut S) -> &mut BrowserHost,
@@ -313,7 +327,7 @@ impl BrowserHost {
         let (tab_id, w_pt, h_pt) = self.popup_layout_size()?;
         let z = view_zoom.max(0.01);
         let node = el()
-            .key(key.into())
+            .key(key)
             .w(w_pt)
             .h(h_pt)
             .focusable(true)

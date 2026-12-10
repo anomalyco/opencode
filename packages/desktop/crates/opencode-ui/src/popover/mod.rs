@@ -417,14 +417,20 @@ impl List {
 
     /// A group's title, the look's `head` below the search row's hairline, or that plus the row
     /// gap below the group above.
+    #[inline]
     pub fn header(&mut self, p: &Pal, key: impl Into<String>, label: &str) {
         let content = text(label.to_owned()).font(HEADER).color(p.faint).shrink().truncate();
-        self.custom_header(p, key, content, HEADER_H);
+        self.custom_header_inner(key.into(), content, HEADER_H);
     }
 
     /// A group header with custom content (`content_h` tall below `top`), keeping the same
     /// sticky band, opacity fade, and gradient shade as [`List::header`].
+    #[inline]
     pub fn custom_header(&mut self, _p: &Pal, key: impl Into<String>, content: El, content_h: f32) {
+        self.custom_header_inner(key.into(), content, content_h);
+    }
+
+    fn custom_header_inner(&mut self, key: String, content: El, content_h: f32) {
         let top = if self.rows.is_empty() { (self.look.head - self.top).max(0.0) } else { self.look.head };
         let e = match &self.stuck {
             // Across the list's inset so rows scroll under an opaque band, its words where the

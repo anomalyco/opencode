@@ -10,7 +10,7 @@
 
 use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Condvar, Mutex, PoisonError};
+use std::sync::{Arc, Condvar, Mutex, OnceLock, PoisonError};
 use std::time::Duration;
 
 use rune_core::time::Instant;
@@ -293,10 +293,12 @@ impl TransportController {
         on_reset_pools: Arc<dyn Fn() + Send + Sync + 'static>,
     ) {
         let server_advertised = capabilities.iter().any(|c| c == STREAM_CAPABILITY);
-        #[allow(clippy::disallowed_methods)]
-        let forced_legacy = std::env::var("OPENCODE_BROWSER_TUNNEL_TRANSPORT")
-            .ok()
-            .is_some_and(|v| v.trim().eq_ignore_ascii_case("legacy"));
+        static FORCED_LEGACY: OnceLock<bool> = OnceLock::new();
+        let forced_legacy = *FORCED_LEGACY.get_or_init(|| {
+            std::env::var_os("OPENCODE_BROWSER_TUNNEL_TRANSPORT")
+                .and_then(|v| v.into_string().ok())
+                .is_some_and(|v| v.trim().eq_ignore_ascii_case("legacy"))
+        });
         if matches!(
             self.step(TransportEvent::Activate { server_advertised, forced_legacy }),
             TransportEffect::SpawnPrewarm

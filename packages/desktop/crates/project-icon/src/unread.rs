@@ -41,9 +41,13 @@ fn color(c: Color) -> [u32; 4] { [c.r, c.g, c.b, c.a].map(f32::to_bits) }
 impl Icons {
     /// Desktop's session badge (`project-avatar.css`, `[data-unread]`). Letter tiles of the
     /// same colour share their notched face, independent of the letter. Logos keep their art.
+    #[inline]
     pub fn unread_face<'a>(&self, pal: &Palette, project: impl Into<Project<'a>>) -> El {
+        self.unread_face_inner(pal, project.into())
+    }
+
+    fn unread_face_inner(&self, pal: &Palette, p: Project<'_>) -> El {
         const PT: f32 = 16.0;
-        let p = project.into();
         let size = (PT * self.scale()).round().clamp(1.0, 256.0) as u32;
         let variant = chosen_color(p.color).unwrap_or(8);
         let chosen = (variant < 8).then_some(variant);

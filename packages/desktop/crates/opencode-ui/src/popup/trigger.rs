@@ -58,9 +58,23 @@ pub fn step(state: &mut Press, event: Event<'_>) -> Effect {
 
 /// `el` as the menu button anchoring menus at `anchor` (its key): `open` builds and opens the
 /// menu ([`super::open`]), as its `on_press` did.
+#[inline]
 pub fn menu_button<S: PopupHost + 'static>(el: El, anchor: impl Into<String>, open: impl Fn(&mut S, &mut Tx) + 'static) -> El {
-    let anchor: String = anchor.into();
-    let (pressed, clicked) = (anchor.clone(), anchor);
+    menu_button_inner(el, anchor.into(), open)
+}
+
+fn menu_button_inner<S: PopupHost + 'static>(el: El, anchor: String, open: impl Fn(&mut S, &mut Tx) + 'static) -> El {
+    let pressed = anchor.clone();
+    menu_button_drag::<S>(el, pressed).on_press(move |s: &mut S, tx: &mut Tx| {
+        if !tx.by_keys() && s.popup().open_at(&anchor) {
+            super::dismiss(s, tx);
+        } else {
+            open(s, tx);
+        }
+    })
+}
+
+fn menu_button_drag<S: PopupHost + 'static>(el: El, pressed: String) -> El {
     let el = if super::PRESS_ON_DOWN { el.press_on_down() } else { el };
     el.on_drag(move |s: &mut S, d: &mut Drag, tx: &mut Tx| {
         let event = match d.phase {
@@ -90,13 +104,6 @@ pub fn menu_button<S: PopupHost + 'static>(el: El, anchor: impl Into<String>, op
             Effect::Nothing => tx.live_only(),
         }
     })
-    .on_press(move |s: &mut S, tx: &mut Tx| {
-        if !tx.by_keys() && s.popup().open_at(&clicked) {
-            super::dismiss(s, tx);
-        } else {
-            open(s, tx);
-        }
-    })
 }
 
 /// [`menu_button`] as a builder step: `.menu_button(key, open)` where a trigger had `.on_press(open)`.
@@ -105,7 +112,8 @@ pub trait MenuButton {
 }
 
 impl MenuButton for El {
+    #[inline]
     fn menu_button<S: PopupHost + 'static>(self, anchor: impl Into<String>, open: impl Fn(&mut S, &mut Tx) + 'static) -> El {
-        menu_button(self, anchor, open)
+        menu_button_inner(self, anchor.into(), open)
     }
 }

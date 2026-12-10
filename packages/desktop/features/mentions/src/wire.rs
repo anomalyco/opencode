@@ -57,11 +57,13 @@ pub fn inside_trimmed<'a, S>(text: &str, pills: &'a [(Range<usize>, S)]) -> (usi
 /// The prompt for `text` (trimmed) and its pills (byte range, id). Session pills become
 /// `@session:<id>`, moving the mentions after them; offsets count UTF-16 units. File paths
 /// resolve against `directory`.
+#[inline]
 pub fn wire<S: AsRef<str>>(text: &str, pills: &[(Range<usize>, S)], directory: &str, skill_name: impl Fn(&str) -> String) -> Wire {
     wire_with(text, pills, directory, skill_name, |_| false)
 }
 
 /// Like [`wire`], resolving `attachment:<key>` pills whose mime is `image/*` via `is_image`.
+#[inline]
 pub fn wire_with<S: AsRef<str>>(
     text: &str,
     pills: &[(Range<usize>, S)],
@@ -72,6 +74,7 @@ pub fn wire_with<S: AsRef<str>>(
     wire_resolved(text, pills, directory, skill_name, |id| is_image(id).then_some(MentionKind::Image))
 }
 
+#[inline]
 fn wire_resolved<S: AsRef<str>>(
     text: &str,
     pills: &[(Range<usize>, S)],
@@ -79,15 +82,25 @@ fn wire_resolved<S: AsRef<str>>(
     skill_name: impl Fn(&str) -> String,
     resolve_attachment: impl Fn(&str) -> Option<MentionKind>,
 ) -> Wire {
+    let (lead, end, inside) = inside_trimmed(text, pills);
+    let mut flat: Vec<(usize, &Range<usize>, &str)> = inside.enumerate().map(|(i, (r, s))| (i, r, s.as_ref())).collect();
+    wire_resolved_inner(text, lead..end, &mut flat, directory, &skill_name, &resolve_attachment)
+}
+
+fn wire_resolved_inner(
+    text: &str,
+    span: Range<usize>,
+    pills: &mut [(usize, &Range<usize>, &str)],
+    directory: &str,
+    skill_name: &dyn Fn(&str) -> String,
+    resolve_attachment: &dyn Fn(&str) -> Option<MentionKind>,
+) -> Wire {
     let trimmed = text.trim();
-    let (lead, end, pills) = inside_trimmed(text, pills);
-    let mut pills: Vec<_> = pills.collect();
-    pills.sort_by_key(|(r, _)| r.start);
+    pills.sort_unstable_by_key(|&(idx, r, _)| (r.start, idx));
     let mut out = Wire { display: trimmed.to_owned(), ..Default::default() };
     let utf16 = |s: &str| s.encode_utf16().count();
-    let mut at = lead;
-    for (range, id) in pills {
-        let id = id.as_ref();
+    let mut at = span.start;
+    for &(_, range, id) in &*pills {
         if range.start < at {
             continue;
         }
@@ -147,7 +160,7 @@ fn wire_resolved<S: AsRef<str>>(
         }
         at = range.end;
     }
-    out.text.push_str(&text[at..end]);
+    out.text.push_str(&text[at..span.end]);
     out
 }
 

@@ -10,7 +10,7 @@
 use std::collections::HashMap;
 use std::os::fd::OwnedFd;
 use std::sync::mpsc::Sender;
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 
 use rune::native_surface::linux::{DRM_FORMAT_ARGB8888, Dmabuf, DmabufBuffer, DmabufPlane, import_target};
 
@@ -42,7 +42,10 @@ fn step(state: &mut Import, event: ImportEvent) -> bool {
 }
 
 fn dmabuf_disabled_by_env() -> bool {
-    std::env::var_os("OPENCODE_BROWSER_DISABLE_DMABUF").is_some_and(|value| value == "1")
+    static DISABLED: OnceLock<bool> = OnceLock::new();
+    *DISABLED.get_or_init(|| {
+        std::env::var_os("OPENCODE_BROWSER_DISABLE_DMABUF").is_some_and(|value| value == "1")
+    })
 }
 
 /// The render node an engine started now copies its frames on, when this app imports dmabufs:
