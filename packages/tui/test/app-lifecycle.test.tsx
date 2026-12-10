@@ -2946,6 +2946,32 @@ test("an ended Go Teams subscription names Go Teams for its owner", async () => 
   expect(frame).toContain("OpenCode Go Teams has ended")
 })
 
+test("an ended Go Plus subscription names Go Plus", async () => {
+  const frame = await goNoticeFrame(
+    {
+      ...goEnded,
+      body: {
+        error: goEnded.body.error,
+        metadata: { workspace: "wrk_go", reason: "ended", product: "go-plus", action: { kind: "renew", url: goPage } },
+      },
+    },
+    { until: "Renew Go Plus:" },
+  )
+  expect(frame).toContain("OpenCode Go Plus has ended")
+})
+
+test("an ended Go subscription without a step, as a Go Teams member or service key gets, stays an error", async () => {
+  const frame = await goNoticeFrame(
+    {
+      ...goEnded,
+      body: { error: goEnded.body.error, metadata: { workspace: "wrk_go", reason: "ended", product: "go-teams" } },
+    },
+    { until: "Error:" },
+  )
+  expect(frame).toContain("Error: An active OpenCode Go subscription")
+  expect(frame).not.toContain("Renew Go")
+})
+
 test("a paused Go subscription says the day it resumes", async () => {
   const frame = await goNoticeFrame(
     {

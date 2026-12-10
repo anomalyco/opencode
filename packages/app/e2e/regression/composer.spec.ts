@@ -776,13 +776,20 @@ for (const width of [1440, 1024]) {
             metadata: {
               workspace: "wrk_go",
               reason: "lapsed",
+              product: "go-plus",
               action: { kind: "pay", url: `${goPage}?pay=next-month` },
             },
           }),
         },
       }),
     ])
-    await unclipped("OpenCode Go is waiting for its renewal. It comes back as soon as next month is paid.")
+    // Go Plus names itself.
+    await unclipped("OpenCode Go Plus is waiting for its renewal. It comes back as soon as next month is paid.")
+    await expect(
+      page
+        .getByRole("status")
+        .filter({ hasText: /^OpenCode Go Plus is waiting for its renewal. · Pay for next month$/ }),
+    ).toBeVisible()
     await expect(tray.getByRole("button", { name: "Pay for next month", exact: true })).toBeVisible()
 
     await view.push([

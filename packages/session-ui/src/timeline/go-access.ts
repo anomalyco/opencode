@@ -27,15 +27,14 @@ export function goAccess(message: Pick<SessionMessageAssistant, "error">) {
 
   if (!action) return {}
 
-  // Only Go Teams is named, so a Go or Go Plus row reads as before.
-  const goTeams = refusal.product === "go-teams" ? true : undefined
+  const goProduct = goPlan(refusal.product)
   const step = { goActionKind: action.kind, goActionURL: action.url }
 
-  if (refusal.reason === "ended") return { kind: "go-ended" as const, goTeams, ...step }
+  if (refusal.reason === "ended") return { kind: "go-ended" as const, goProduct, ...step }
 
-  if (refusal.reason === "lapsed") return { kind: "go-lapsed" as const, goTeams, ...step }
+  if (refusal.reason === "lapsed") return { kind: "go-lapsed" as const, goProduct, ...step }
 
-  if (refusal.reason === "paused") return { kind: "go-paused" as const, resetAt: refusal.resumesAt, goTeams, ...step }
+  if (refusal.reason === "paused") return { kind: "go-paused" as const, resetAt: refusal.resumesAt, goProduct, ...step }
 
   return {}
 }
@@ -43,7 +42,7 @@ export function goAccess(message: Pick<SessionMessageAssistant, "error">) {
 // A Go usage limit's window and the steps OpenCode Console offered: Use balance, and on the Go plan, Go Plus.
 function goLimit(
   body: string | undefined,
-): Pick<TurnErrorInfo, "goWindow" | "goUseBalance" | "goUpgrade" | "goTeams"> {
+): Pick<TurnErrorInfo, "goWindow" | "goUseBalance" | "goUpgrade" | "goProduct"> {
   const refusal = GoRefusal.decode(body)
   const name = refusal?.limitName
   const goWindow = name === "5 hour" || name === "weekly" || name === "monthly" ? name : undefined
@@ -53,7 +52,7 @@ function goLimit(
     goWindow,
     goUseBalance: actions.find((action) => action?.kind === "extra_usage")?.url,
     goUpgrade: actions.find((action) => action?.kind === "upgrade")?.url,
-    goTeams: refusal?.product === "go-teams" ? true : undefined,
+    goProduct: goPlan(refusal?.product),
   }
 }
 
@@ -88,9 +87,23 @@ function rawAction(body: string | undefined) {
   return metadata?.action !== undefined || metadata?.secondary !== undefined
 }
 
-/** The plan a Go row names: OpenCode Go Teams, or OpenCode Go for Go and Go Plus. */
-export function goProductName(row: Pick<TurnErrorInfo, "goTeams">) {
-  return row.goTeams ? "OpenCode Go Teams" : "OpenCode Go"
+// The plan OpenCode Console names in its refusal when it isn't Go itself, so its line can name it.
+function goPlan(product: string | undefined): TurnErrorInfo["goProduct"] {
+  return product === "go-plus" || product === "go-teams" ? product : undefined
+}
+
+/** The plan a Go row names: OpenCode Go, Go Plus or Go Teams. */
+export function goProductName(row: Pick<TurnErrorInfo, "goProduct">) {
+  return `OpenCode ${goShortName(row)}`
+}
+
+// The plan as a step names it, such as "Renew Go Plus".
+function goShortName(row: Pick<TurnErrorInfo, "goProduct">) {
+  if (row.goProduct === "go-teams") return "Go Teams"
+
+  if (row.goProduct === "go-plus") return "Go Plus"
+
+  return "Go"
 }
 
 /** The name of the Go window a usage limit row names, such as "5-hour", or undefined. */
@@ -104,9 +117,9 @@ export function goWindowLabel(row: Pick<TurnErrorInfo, "goWindow">, i18n: UiI18n
   return undefined
 }
 
-/** The label of the step a Go access row links, naming Go Teams like the composer's tray. */
-export function goActionLabel(row: Pick<TurnErrorInfo, "goActionKind" | "goTeams">, i18n: UiI18n) {
-  const product = row.goTeams ? "Go Teams" : "Go"
+/** The label of the step a Go access row links, naming Go Plus or Go Teams like the composer's tray. */
+export function goActionLabel(row: Pick<TurnErrorInfo, "goActionKind" | "goProduct">, i18n: UiI18n) {
+  const product = goShortName(row)
 
   if (row.goActionKind === "renew") return i18n.t("ui.sessionTurn.goAction.renew", { product })
 
@@ -122,7 +135,10 @@ export function goActionLabel(row: Pick<TurnErrorInfo, "goActionKind" | "goTeams
 }
 
 /** The status line an error row with a `goAccess` kind shows, or undefined for any other row. */
-export function goAccessLine(row: Pick<TurnErrorInfo, "kind" | "resetAt" | "goTeams" | "goActionKind">, i18n: UiI18n) {
+export function goAccessLine(
+  row: Pick<TurnErrorInfo, "kind" | "resetAt" | "goProduct" | "goActionKind">,
+  i18n: UiI18n,
+) {
   const product = goProductName(row)
 
   if (row.kind === "go-balance" || row.kind === "balance") {

@@ -102,9 +102,11 @@ export function goWindowName(limitName: string | undefined) {
   return limitName === "5 hour" ? "5-hour" : limitName
 }
 
-/** The plan a Go refusal names: Go Teams, or Go for Go and Go Plus. */
+/** The plan a Go refusal names: Go, Go Plus or Go Teams. */
 export function goPlan(product: string | undefined) {
-  return product === "go-teams" ? "Go Teams" : "Go"
+  if (product === "go-teams") return "Go Teams"
+  if (product === "go-plus") return "Go Plus"
+  return "Go"
 }
 
 /** The label for a next step OpenCode Console offers on a Go refusal, naming `plan` where it renews or resumes. */

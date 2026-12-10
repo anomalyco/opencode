@@ -19,8 +19,8 @@ export type TurnErrorInfo = {
   readonly goWindow?: "5 hour" | "weekly" | "monthly"
   readonly goUseBalance?: string
   readonly goUpgrade?: string
-  /** With a Go kind: the refusing plan is Go Teams, which the line names. */
-  readonly goTeams?: boolean
+  /** With a Go kind: the refusing plan when it is Go Plus or Go Teams, which the line names. */
+  readonly goProduct?: "go-plus" | "go-teams"
   /** With a Go access kind: the step OpenCode Console offered, kept so the line links it after a reload. */
   readonly goActionKind?: "renew" | "pay" | "update_payment" | "resume" | "add_balance"
   readonly goActionURL?: string
@@ -117,7 +117,7 @@ export function sameTurnPhase(a: TurnPhase, b: TurnPhase) {
       a.error.goWindow === b.error.goWindow &&
       a.error.goUseBalance === b.error.goUseBalance &&
       a.error.goUpgrade === b.error.goUpgrade &&
-      a.error.goTeams === b.error.goTeams &&
+      a.error.goProduct === b.error.goProduct &&
       a.error.goActionKind === b.error.goActionKind &&
       a.error.goActionURL === b.error.goActionURL
     )
