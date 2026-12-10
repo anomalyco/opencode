@@ -44,82 +44,46 @@ fn setup(s: &mut App) {
     let opus = |spent| model("claude-opus-5", "Claude Opus 5", spent);
     let sonnet = |spent| model("claude-sonnet-5", "Claude Sonnet 5", spent);
     let anthropic = |spent: f64| {
-        json!({
-            "id": "anthropic",
-            "limit": 150.0,
-            "spent": spent,
-            "scope": "each",
-            "coverage": "models",
-            "vendors": ["Anthropic"],
-            "models": [opus(None), sonnet(None)],
-            "resetsAt": resets_at,
-        })
+        json!({ "id": "anthropic", "limit": 150.0, "spent": spent, "scope": "each", "coverage": "models", "vendors": ["Anthropic"],
+            "models": [opus(None), sonnet(None)], "resetsAt": resets_at })
     };
-    let pool = |spent: f64| {
-        json!({
-            "id": "pool",
-            "limit": 1000.0,
-            "spent": spent,
-            "coverage": "all",
-            "shared": true,
-            "resetsAt": resets_at,
-        })
-    };
-    let per_model = json!({
-        "id": "each",
-        "limit": 20.0,
-        "spent": 20.0,
-        "scope": "each",
-        "per": "model",
-        "coverage": "models",
-        "picked": true,
-        "models": [opus(Some(20.0)), sonnet(Some(4.5))],
-        "resetsAt": resets_at,
-    });
+    let pool = |spent: f64| json!({ "id": "pool", "limit": 1000.0, "spent": spent, "coverage": "all", "shared": true, "resetsAt": resets_at });
+    let per_model = json!({ "id": "each", "limit": 20.0, "spent": 20.0, "scope": "each", "per": "model", "coverage": "models", "picked": true,
+        "models": [opus(Some(20.0)), sonnet(Some(4.5))], "resetsAt": resets_at });
     let now = *s.now_ms;
     let meter = |percent: f64, hours: i64| json!({ "percent": percent, "limited": false, "resetsAt": now + hours * HOUR });
     let info = |budgets: Vec<Value>, go: bool| {
-        let mut obj = json!({
-            "workspace": {
-                "name": "Acme",
-                "usageURL": "https://opencode.ai/wrk_1/activity/overview",
-            },
-            "budgets": budgets,
-        });
+        let mut obj = json!({ "workspace": { "name": "Acme", "usageURL": "https://opencode.ai/wrk_1/activity/overview" }, "budgets": budgets });
         if go {
-            obj["go"] = json!({
-                "rolling": meter(42.0, 3),
-                "weekly": meter(18.0, 100),
-                "monthly": meter(7.0, 500),
-            });
+            obj["go"] = json!({ "rolling": meter(42.0, 3), "weekly": meter(18.0, 100), "monthly": meter(7.0, 500) });
         }
         obj
     };
-    let current = json!({
-        "provider": "opencode",
-        "model": "claude-opus-5",
-        "name": "Claude Opus 5",
-    });
+    let current = json!({ "provider": "opencode", "model": "claude-opus-5", "name": "Claude Opus 5" });
 
     let variant = *s.fixture_run.variant;
+    // A loaded dialog: its budgets (with Go's meters when `go`), the model in use when `model`, and whether credits ran out.
+    let ready = |budgets: Vec<Value>, go: bool, model: bool, credits: bool| {
+        let mut data = json!({ "key": variant, "load": "ready", "info": info(budgets, go), "credits": credits });
+        if model {
+            data["model"] = current.clone();
+        }
+        data
+    };
     let data = match variant {
-        1 => json!({ "key": variant, "load": "ready", "info": info(vec![per_model], false), "model": current, "credits": false }),
-        2 => json!({ "key": variant, "load": "ready", "info": info(vec![anthropic(150.42), pool(394.57)], false), "model": current, "credits": false }),
-        3 => json!({ "key": variant, "load": "ready", "info": info(vec![anthropic(80.0), pool(1000.12)], false), "credits": false }),
-        4 => json!({ "key": variant, "load": "ready", "info": info(vec![anthropic(80.0), pool(394.57)], false), "credits": true }),
-        5 => json!({ "key": variant, "load": "ready", "info": info(Vec::new(), false), "credits": false }),
+        1 => ready(vec![per_model], false, true, false),
+        2 => ready(vec![anthropic(150.42), pool(394.57)], false, true, false),
+        3 => ready(vec![anthropic(80.0), pool(1000.12)], false, false, false),
+        4 => ready(vec![anthropic(80.0), pool(394.57)], false, false, true),
+        5 => ready(Vec::new(), false, false, false),
         6 => json!({ "key": variant, "load": "signed-out", "credits": false }),
-        _ => json!({ "key": variant, "load": "ready", "info": info(vec![anthropic(123.14), pool(394.57)], true), "credits": false }),
+        _ => ready(vec![anthropic(123.14), pool(394.57)], true, false, false),
     };
 
     if s.fixture_run.stage.is_some() {
         crate::plugin_host::boot_builtin(s, "usage");
     }
-    s.plugins.dialog = Some(OpenDialog {
-        plugin: "usage".into(),
-        id: "main".into(),
-        data: services::json_to_data(&data),
-    });
+    s.plugins.dialog = Some(OpenDialog { plugin: "usage".into(), id: "main".into(), data: services::json_to_data(&data) });
 }
 
 /// The dialog alone, centred on the stage.
@@ -134,6 +98,4 @@ rune_register::register!(crate::stories::STORY_LIST: Story = [
 
 // `--scene usage`: the Default dialog over the app, to see it in a short window, where its
 // content scrolls.
-rune_register::register!(crate::scenes::SCENE_LIST: crate::scenes::Scene = [
-    ("usage", setup),
-]);
+rune_register::register!(crate::scenes::SCENE_LIST: crate::scenes::Scene = [("usage", setup)]);

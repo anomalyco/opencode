@@ -18,20 +18,19 @@ const VARIANTS: &[(&str, usize)] = &[("Streaming", 0), ("Retry, steer waiting", 
 
 /// The reported state: a finished parent with six detached helpers still working.
 pub fn background(s: &mut App) {
+    let parent = clear_helpers(s);
+    for k in 0..6 {
+        add_helper(s, &parent, k);
+    }
+}
+
+/// The fixture's open session, finished, with no helpers; returns its id.
+fn clear_helpers(s: &mut App) -> String {
     crate::stories::scenes::open_scene(s);
     s.finish_stream();
     s.running.clear();
-    let parent = sid(s);
-    let from = s.session(&parent).cloned().unwrap_or_default();
     s.sessions.retain(|i| !i.id.starts_with("ses_stop_background_"));
-    for k in 0..6 {
-        let id = format!("ses_stop_background_{k}");
-        s.sessions.push(opencode_kit::model::SessionInfo {
-            id: id.as_str().into(), parent: opencode_kit::model::intern_parent(&parent), title: format!("Background helper {}", k + 1).into_boxed_str(),
-            agent: opencode_kit::model::intern_agent_opt("general"), ..from.clone()
-        });
-        s.running.insert(id);
-    }
+    sid(s)
 }
 
 const BG_VARIANTS: &[(&str, usize)] = &[("Six helpers", 0), ("Transitions", 1)];
@@ -56,11 +55,7 @@ fn bg_open(s: &mut App, tx: &mut Play<App>) {
         background(s);
         return;
     }
-    crate::stories::scenes::open_scene(s);
-    s.finish_stream();
-    s.running.clear();
-    s.sessions.retain(|i| !i.id.starts_with("ses_stop_background_"));
-    let parent = sid(s);
+    let parent = clear_helpers(s);
     add_helper(s, &parent, 0);
     let p1 = parent.clone();
     tx.after(0.8, move |s, tx| { tx.animated(); add_helper(s, &p1, 1); });

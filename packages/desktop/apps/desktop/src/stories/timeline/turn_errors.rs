@@ -10,30 +10,13 @@ use crate::App;
 use crate::stories::{Story, Trigger, emit, replay, sid};
 
 pub const ERROR_VARIANTS: &[(&str, usize)] = &[
-    ("Error", 0),
-    ("Provider JSON", 1),
-    ("Free limit", 2),
-    ("Go limit", 3),
-    ("Budget", 4),
-    ("Model budget", 5),
-    ("No reset time", 6),
-    ("Go ended", 7),
-    ("Go lapsed", 8),
-    ("Go paused", 9),
-    ("Go limit (window)", 10),
+    ("Error", 0), ("Provider JSON", 1), ("Free limit", 2), ("Go limit", 3), ("Budget", 4), ("Model budget", 5),
+    ("No reset time", 6), ("Go ended", 7), ("Go lapsed", 8), ("Go paused", 9), ("Go limit (window)", 10),
 ];
 pub const RETRY_VARIANTS: &[(&str, usize)] = &[("Rate limited", 0), ("Gemini", 1), ("Retrying now", 2)];
 pub const NOTICE_VARIANTS: &[(&str, usize)] = &[
-    ("All", 0),
-    ("Agent", 1),
-    ("Model", 2),
-    ("Variant", 3),
-    ("Moved", 4),
-    ("Instructions", 5),
-    ("Restart", 6),
-    ("Background", 7),
-    ("Silent wakes", 8),
-    ("Silent wakes (open)", 9),
+    ("All", 0), ("Agent", 1), ("Model", 2), ("Variant", 3), ("Moved", 4),
+    ("Instructions", 5), ("Restart", 6), ("Background", 7), ("Silent wakes", 8), ("Silent wakes (open)", 9),
 ];
 
 const SILENT_GROUP_KEY: &str = "c-msg_storywake_n1";
@@ -112,8 +95,7 @@ fn retry_open(s: &mut App, tx: &mut Play<App>) {
     });
 }
 
-fn notice(s: &mut App, n: usize, ty: &str, data: Value, tx: &mut Tx) {
-    let mut data = data;
+fn notice(s: &mut App, n: usize, ty: &str, mut data: Value, tx: &mut Tx) {
     data["eventID"] = format!("evt_storynotice{n}").into();
     emit(s, ty, data, tx);
 }
@@ -210,11 +192,9 @@ fn silent_wakes(s: &mut App, open: bool) {
             json!({ "exit": 0, "output": "canary healthy: error_rate=0.02% p99=41ms\n" }),
         ),
     );
+    let idle = |k: &str| Message::Notice(Notice { id: format!("msg_storywake_i{k}"), kind: NoticeKind::Idle });
     let mut msgs = vec![
-        Message::User {
-            id: "msg_storywake_u".into(),
-            text: "Watch the canary rollout and only interrupt if an error rate check trips.".into(),
-        },
+        Message::User { id: "msg_storywake_u".into(), text: "Watch the canary rollout and only interrupt if an error rate check trips.".into() },
         Message::Assistant(Assistant {
             id: "msg_storywake_a0".into(),
             completed: Some(2_400).into(),
@@ -232,48 +212,19 @@ fn silent_wakes(s: &mut App, open: bool) {
             .into(),
             ..Default::default()
         }),
-        Message::Notice(Notice { id: "msg_storywake_i0".into(), kind: NoticeKind::Idle }),
+        idle("0"),
     ];
+    let discard = "**Discarding irrelevant communication channels**\n\n";
     let wakes = [
-        (
-            "1",
-            3_000,
-            "Channel update: rollout status heartbeat (0 alerts)",
-            "**Ignoring Irrelevant Input**\n\nRoutine zero-alert heartbeat on the watched channel; ending turn silently.",
-        ),
-        (
-            "2",
-            5_000,
-            "Channel update: unrelated docs deploy finished",
-            "**Discarding irrelevant communication channels**\n\nDocs deploy does not touch the production canary; nothing to report.",
-        ),
-        (
-            "3",
-            7_000,
-            "Channel update: nightly cache trim completed",
-            "**Discarding irrelevant communication channels**\n\nScheduled cache trim notice with no error rate change; staying silent.",
-        ),
+        ("1", 3_000, "Channel update: rollout status heartbeat (0 alerts)", "**Ignoring Irrelevant Input**\n\nRoutine zero-alert heartbeat on the watched channel; ending turn silently.".to_owned()),
+        ("2", 5_000, "Channel update: unrelated docs deploy finished", format!("{discard}Docs deploy does not touch the production canary; nothing to report.")),
+        ("3", 7_000, "Channel update: nightly cache trim completed", format!("{discard}Scheduled cache trim notice with no error rate change; staying silent.")),
     ];
     for (k, t0, note, thought) in wakes {
-        msgs.push(Message::Notice(Notice {
-            id: format!("msg_storywake_n{k}"),
-            kind: NoticeKind::Text(note.into()),
-        }));
-        msgs.push(Message::Assistant(Assistant {
-            id: format!("msg_storywake_a{k}"),
-            completed: Some(t0 + 800).into(),
-            parts: vec![Part::Reasoning {
-                text: thought.into(),
-                started: t0,
-                completed: Some(t0 + 700).into(),
-            }]
-            .into(),
-            ..Default::default()
-        }));
-        msgs.push(Message::Notice(Notice {
-            id: format!("msg_storywake_i{k}"),
-            kind: NoticeKind::Idle,
-        }));
+        msgs.push(Message::Notice(Notice { id: format!("msg_storywake_n{k}"), kind: NoticeKind::Text(note.into()) }));
+        let parts = vec![Part::Reasoning { text: thought.into(), started: t0, completed: Some(t0 + 700).into() }];
+        msgs.push(Message::Assistant(Assistant { id: format!("msg_storywake_a{k}"), completed: Some(t0 + 800).into(), parts: parts.into(), ..Default::default() }));
+        msgs.push(idle(k));
     }
     t.messages = msgs;
 }

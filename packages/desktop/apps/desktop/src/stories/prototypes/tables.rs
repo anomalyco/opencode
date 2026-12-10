@@ -11,57 +11,30 @@ use crate::App;
 use crate::stories::{Trigger, replay, sid};
 
 const VARIANTS: &[(&str, usize)] = &[
-    ("No Outer Stroke · Ledger (4×6)", 0),
-    ("Old Tray · Ledger (4×6)", 1),
-    ("Flat #2567 · Ledger (4×6)", 2),
-    ("Hug narrow (2×4)", 3),
-    ("Units & pills (5×4)", 4),
-    ("Wide scroll / fade (8×6)", 5),
-    ("Ultra-wide (11×3)", 6),
-    ("All scenarios", 7),
+    ("No Outer Stroke · Ledger (4×6)", 0), ("Old Tray · Ledger (4×6)", 1), ("Flat #2567 · Ledger (4×6)", 2), ("Hug narrow (2×4)", 3),
+    ("Units & pills (5×4)", 4), ("Wide scroll / fade (8×6)", 5), ("Ultra-wide (11×3)", 6), ("All scenarios", 7),
 ];
 
 const KEYS: &[Trigger] = &[
     replay(open),
-    Trigger {
-        key: '1',
-        label: "No Outer Stroke (v2)",
-        run: |_, _| readability::set_table_look(TableLook::ConsoleV2),
-    },
-    Trigger {
-        key: '2',
-        label: "Old Tray (Electron)",
-        run: |_, _| readability::set_table_look(TableLook::LegacyTray),
-    },
-    Trigger {
-        key: '3',
-        label: "Flat (#2567)",
-        run: |_, _| readability::set_table_look(TableLook::Flat),
-    },
-    Trigger {
-        key: 't',
-        label: "Cycle table look",
-        run: |_, _| {
-            let next = match readability::table_look() {
-                TableLook::ConsoleV2 => TableLook::TonalTray,
-                TableLook::TonalTray => TableLook::Hairline,
-                TableLook::Hairline => TableLook::Flat,
-                TableLook::Flat => TableLook::LegacyTray,
-                TableLook::LegacyTray => TableLook::ConsoleV2,
-            };
-            readability::set_table_look(next);
-        },
-    },
-    Trigger {
-        key: 'm',
-        label: "Light / Dark",
-        run: |s, _| {
-            s.settings.scheme = match s.settings.scheme {
-                crate::settings::Scheme::Light => crate::settings::Scheme::Dark,
-                _ => crate::settings::Scheme::Light,
-            };
-        },
-    },
+    Trigger::key('1', "No Outer Stroke (v2)", |_, _| readability::set_table_look(TableLook::ConsoleV2)),
+    Trigger::key('2', "Old Tray (Electron)", |_, _| readability::set_table_look(TableLook::LegacyTray)),
+    Trigger::key('3', "Flat (#2567)", |_, _| readability::set_table_look(TableLook::Flat)),
+    Trigger::key('t', "Cycle table look", |_, _| {
+        readability::set_table_look(match readability::table_look() {
+            TableLook::ConsoleV2 => TableLook::TonalTray,
+            TableLook::TonalTray => TableLook::Hairline,
+            TableLook::Hairline => TableLook::Flat,
+            TableLook::Flat => TableLook::LegacyTray,
+            TableLook::LegacyTray => TableLook::ConsoleV2,
+        });
+    }),
+    Trigger::key('m', "Light / Dark", |s, _| {
+        s.settings.scheme = match s.settings.scheme {
+            crate::settings::Scheme::Light => crate::settings::Scheme::Dark,
+            _ => crate::settings::Scheme::Light,
+        };
+    }),
 ];
 
 const LEDGER_PROMPT: &str = "Verify exact rendered MCP instruction tokens from the session state.";
@@ -128,22 +101,31 @@ const ULTRA_BODY: &str = "\
 
 212 of 257 heavy frames had zero plugin calls — pure Rust view rebuilds.";
 
-fn push_turn(s: &mut App, id: &str, tag: &str, prompt: &str, body: &str) {
-    let user = format!("msg_zzzz_tbl_u_{tag}");
+/// The scenarios: each turn's id tag, prompt and reply.
+static TURNS: [(&str, &str, &str); 5] = [
+    ("ledger", LEDGER_PROMPT, LEDGER_BODY),
+    ("narrow", NARROW_PROMPT, NARROW_BODY),
+    ("units", UNITS_PROMPT, UNITS_BODY),
+    ("wide", WIDE_PROMPT, WIDE_BODY),
+    ("ultra", ULTRA_PROMPT, ULTRA_BODY),
+];
+
+fn push_turn(s: &mut App, id: &str, (tag, prompt, body): (&str, &str, &str)) {
     let reply = format!("msg_zzzz_tbl_a_{tag}");
-    s.apply_event("session.user.created", &json!({ "sessionID": id, "userMessageID": user, "text": prompt }));
-    s.apply_event("session.execution.started", &json!({ "sessionID": id, "assistantMessageID": reply }));
-    s.apply_event("session.step.started", &json!({
-        "sessionID": id,
-        "assistantMessageID": reply,
-        "agent": "build",
-        "model": { "id": "claude-opus-5-5", "providerID": "anthropic" },
-    }));
-    s.apply_event("session.text.started", &json!({ "sessionID": id, "assistantMessageID": reply, "ordinal": 0 }));
-    s.apply_event("session.text.delta", &json!({ "sessionID": id, "assistantMessageID": reply, "ordinal": 0, "delta": body }));
-    s.apply_event("session.text.ended", &json!({ "sessionID": id, "assistantMessageID": reply, "ordinal": 0 }));
-    s.apply_event("session.step.succeeded", &json!({ "sessionID": id, "assistantMessageID": reply }));
-    s.apply_event("session.execution.succeeded", &json!({ "sessionID": id, "assistantMessageID": reply }));
+    s.apply_event("session.user.created", &json!({ "sessionID": id, "userMessageID": format!("msg_zzzz_tbl_u_{tag}"), "text": prompt }));
+    for (ty, mut data) in [
+        ("session.execution.started", json!({})),
+        ("session.step.started", json!({ "agent": "build", "model": { "id": "claude-opus-5-5", "providerID": "anthropic" } })),
+        ("session.text.started", json!({ "ordinal": 0 })),
+        ("session.text.delta", json!({ "ordinal": 0, "delta": body })),
+        ("session.text.ended", json!({ "ordinal": 0 })),
+        ("session.step.succeeded", json!({})),
+        ("session.execution.succeeded", json!({})),
+    ] {
+        data["sessionID"] = id.into();
+        data["assistantMessageID"] = reply.as_str().into();
+        s.apply_event(ty, &data);
+    }
 }
 
 fn setup(s: &mut App) {
@@ -159,19 +141,13 @@ fn setup(s: &mut App) {
     });
 
     let id = sid(s);
-    match v {
-        0..=2 => push_turn(s, &id, "ledger", LEDGER_PROMPT, LEDGER_BODY),
-        3 => push_turn(s, &id, "narrow", NARROW_PROMPT, NARROW_BODY),
-        4 => push_turn(s, &id, "units", UNITS_PROMPT, UNITS_BODY),
-        5 => push_turn(s, &id, "wide", WIDE_PROMPT, WIDE_BODY),
-        6 => push_turn(s, &id, "ultra", ULTRA_PROMPT, ULTRA_BODY),
-        _ => {
-            push_turn(s, &id, "ledger", LEDGER_PROMPT, LEDGER_BODY);
-            push_turn(s, &id, "narrow", NARROW_PROMPT, NARROW_BODY);
-            push_turn(s, &id, "units", UNITS_PROMPT, UNITS_BODY);
-            push_turn(s, &id, "wide", WIDE_PROMPT, WIDE_BODY);
-            push_turn(s, &id, "ultra", ULTRA_PROMPT, ULTRA_BODY);
-        }
+    let turns = match v {
+        0..=2 => &TURNS[..1],
+        3..=6 => &TURNS[v - 2..v - 1],
+        _ => &TURNS[..],
+    };
+    for &turn in turns {
+        push_turn(s, &id, turn);
     }
 }
 

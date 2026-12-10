@@ -8,6 +8,7 @@ use rune::Play;
 
 use crate::App;
 use crate::popover::motion;
+use crate::status_toast::{self, Entry, PluginButton};
 use crate::stories::{Story, Trigger, replay, sid};
 
 const VARIANTS: &[(&str, usize)] = &[("+ menu", 0), ("⋯ menu", 1), ("Subagents list", 2), ("Todo list", 3), ("Right-click an image", 4)];
@@ -80,76 +81,43 @@ fn start(s: &mut App, tx: &mut Play<App>) {
 
 const TOAST_KEYS: &[Trigger] = &[
     replay(toast_start),
-    Trigger { key: 's', label: "Say something", run: |s, _| crate::status_toast::say(s, "Copied the session link", "") },
-    Trigger { key: 'f', label: "Fail", run: |s, _| crate::status_toast::fail(s, "Couldn't stop the session", "The server didn't answer in 5 s") },
-    Trigger { key: 'd', label: "Dismiss", run: |s, _| { crate::status_toast::dismiss(s); } },
+    Trigger { key: 's', label: "Say something", run: |s, _| status_toast::say(s, "Copied the session link", "") },
+    Trigger { key: 'f', label: "Fail", run: |s, _| status_toast::fail(s, "Couldn't stop the session", "The server didn't answer in 5 s") },
+    Trigger { key: 'd', label: "Dismiss", run: |s, _| { status_toast::dismiss(s); } },
 ];
+
+/// A story plugin's toast button.
+fn button(label: &str, secondary: bool) -> PluginButton {
+    PluginButton { label: label.into(), secondary, plugin: "story.plugin".into(), run: None, url: None }
+}
 
 fn toast_start(s: &mut App, tx: &mut Play<App>) {
     s.finish_stream();
-    crate::status_toast::dismiss(s);
+    status_toast::dismiss(s);
     tx.instant();
-    if *s.fixture_run.variant == 3 {
-        tx.after(0.25, |s, tx| {
+    match *s.fixture_run.variant {
+        3 => {
+            tx.after(0.25, |s, tx| {
+                tx.animated();
+                status_toast::show(s, Entry::new("Export saved", Some("Ready to share".into()), true), None);
+                let buttons = status_toast::plugin_buttons(vec![button("Apply", false), button("Dismiss", true)]);
+                let entry = Entry::new("Workspace checks finished", Some("2 actions ready from build-watch.".into()), true);
+                status_toast::show(s, Entry { buttons, ..entry }, None);
+            });
+            tx.after(0.80, |_, tx| tx.focus("toast-action-1", true));
+            tx.after(1.00, |_, tx| tx.press(rune::Key::Enter));
+        }
+        2 => tx.after(0.5, |s, tx| {
             tx.animated();
-            crate::status_toast::show(
-                s,
-                crate::status_toast::Entry::new("Export saved", Some("Ready to share".into()), true),
-                None,
-            );
-            let buttons = crate::status_toast::plugin_buttons(vec![
-                crate::status_toast::PluginButton {
-                    label: "Apply".into(),
-                    secondary: false,
-                    plugin: "story.plugin".into(),
-                    run: None,
-                    url: None,
-                },
-                crate::status_toast::PluginButton {
-                    label: "Dismiss".into(),
-                    secondary: true,
-                    plugin: "story.plugin".into(),
-                    run: None,
-                    url: None,
-                },
-            ]);
-            crate::status_toast::show(
-                s,
-                crate::status_toast::Entry {
-                    buttons,
-                    ..crate::status_toast::Entry::new(
-                        "Workspace checks finished",
-                        Some("2 actions ready from build-watch.".into()),
-                        true,
-                    )
-                },
-                None,
-            );
-        });
-        tx.after(0.80, |_, tx| tx.focus("toast-action-1", true));
-        tx.after(1.00, |_, tx| tx.press(rune::Key::Enter));
-        return;
+            let warning = "This HTML file is outside this session's workspace and cannot open in the browser pane.";
+            status_toast::show(s, Entry::new(warning, None, true), None);
+        }),
+        1 => {
+            tx.after(0.5, |s, _| { status_toast::show(s, Entry::new("Export saved", Some("Ready to share".into()), false), Some(3.0)); });
+            tx.after(1.0, |s, _| { status_toast::show(s, Entry::new("Link copied", None, false), Some(1.0)); });
+        }
+        _ => tx.after(0.5, |s, _| status_toast::succeed(s, "Copied", "~/code/lumen")),
     }
-    if *s.fixture_run.variant == 2 {
-        tx.after(0.5, |s, tx| {
-            tx.animated();
-            crate::status_toast::show(s, crate::status_toast::Entry::new(
-                "This HTML file is outside this session's workspace and cannot open in the browser pane.",
-                None, true,
-            ), None);
-        });
-        return;
-    }
-    if *s.fixture_run.variant == 1 {
-        tx.after(0.5, |s, _| {
-            crate::status_toast::show(s, crate::status_toast::Entry::new("Export saved", Some("Ready to share".into()), false), Some(3.0));
-        });
-        tx.after(1.0, |s, _| {
-            crate::status_toast::show(s, crate::status_toast::Entry::new("Link copied", None, false), Some(1.0));
-        });
-        return;
-    }
-    tx.after(0.5, |s, _| crate::status_toast::succeed(s, "Copied", "~/code/lumen"));
 }
 
 rune_register::register!(crate::stories::STORY_LIST: Story = [

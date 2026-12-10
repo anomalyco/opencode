@@ -6,27 +6,22 @@ use rune::{El, Play, Tx, col, row};
 
 use crate::palette::Pal;
 use crate::pickers::Kind;
+use crate::project_switcher::PROJECT_SWITCHER;
 use crate::stories::{Story, Trigger, replay, stage};
 use crate::{App, Route, view};
 
 pub const OPEN_VARIANTS: &[(&str, usize)] = &[("Draft picker", 0), ("Opened session", 1)];
 
+const ORBIT: &str = "/Users/demo/code/orbit";
+
 pub const OPEN_KEYS: &[Trigger] = &[
     replay(open_story),
-    Trigger {
-        key: 'o',
-        label: "Open orbit folder",
-        run: |s, tx| s.open_project_dir("/Users/demo/code/orbit", true, tx),
-    },
-    Trigger {
-        key: 'p',
-        label: "Toggle draft picker",
-        run: |s, tx| {
-            s.open_draft_tab();
-            s.open_picker(Kind::Project);
-            tx.instant();
-        },
-    },
+    Trigger::key('o', "Open orbit folder", |s, tx| s.open_project_dir(ORBIT, true, tx)),
+    Trigger::key('p', "Toggle draft picker", |s, tx| {
+        s.open_draft_tab();
+        s.open_picker(Kind::Project);
+        tx.instant();
+    }),
 ];
 
 pub const SWITCHER_VARIANTS: &[(&str, usize)] =
@@ -34,26 +29,27 @@ pub const SWITCHER_VARIANTS: &[(&str, usize)] =
 
 pub const SWITCHER_KEYS: &[Trigger] = &[
     replay(switcher_story),
-    Trigger { key: 's', label: "Toggle ⇧⌘O switcher", run: |s, tx| s.toggle_project_switcher(tx) },
-    Trigger {
-        key: 'w',
-        label: "Drill into lumen worktrees",
-        run: |s, tx| {
-            if !s.kernel.slots.get(&crate::project_switcher::PROJECT_SWITCHER).is_open() {
-                s.open_project_switcher();
-            }
-            if let Some(id) = s.projects.iter().find(|p| p.name == "lumen").map(|p| p.id.clone()) {
-                s.drill_project_worktrees(&id, tx);
-            }
-        },
-    },
+    Trigger::key('s', "Toggle ⇧⌘O switcher", |s, tx| s.toggle_project_switcher(tx)),
+    Trigger::key('w', "Drill into lumen worktrees", |s, tx| {
+        if !s.kernel.slots.get(&PROJECT_SWITCHER).is_open() {
+            s.open_project_switcher();
+        }
+        if let Some(id) = project_id(s, "lumen") {
+            s.drill_project_worktrees(&id, tx);
+        }
+    }),
 ];
+
+/// The id of the fixture's project called `name`.
+fn project_id(s: &App, name: &str) -> Option<String> {
+    s.projects.iter().find(|p| p.name == name).map(|p| p.id.clone())
+}
 
 fn open_story(s: &mut App, _: &mut Play<App>) {
     s.finish_stream();
     s.close_project_switcher(false);
     if s.fixture_run.variant == 1 {
-        s.open_project_dir("/Users/demo/code/orbit", true, &mut Tx::default());
+        s.open_project_dir(ORBIT, true, &mut Tx::default());
     } else {
         s.open_draft_tab();
         s.open_picker(Kind::Project);
@@ -66,34 +62,30 @@ fn switcher_story(s: &mut App, _: &mut Play<App>) {
     s.close_project_switcher(false);
     s.project_state.home_menu_open = false;
     s.clear_home_project(&mut Tx::default());
+    let unfocus = |s: &mut App| s.kernel.slots.get_mut(&PROJECT_SWITCHER).search.focused = false;
     match *s.fixture_run.variant {
         1 => {
             s.open_project_switcher();
-            s.kernel.slots.get_mut(&crate::project_switcher::PROJECT_SWITCHER).search.focused = false;
-            if let Some(id) = s.projects.iter().find(|p| p.name == "lumen").map(|p| p.id.clone()) {
+            unfocus(s);
+            if let Some(id) = project_id(s, "lumen") {
                 s.drill_project_worktrees(&id, &mut Tx::default());
-                s.kernel.slots.get_mut(&crate::project_switcher::PROJECT_SWITCHER).search.focused = false;
+                unfocus(s);
             }
         }
-        2 => {
+        // Home filtered to harbor, with the project menu open on the compact one.
+        v @ (2 | 3) => {
             *s.route = Route::Home;
-            if let Some(id) = s.projects.iter().find(|p| p.name == "harbor").map(|p| p.id.clone()) {
+            if let Some(id) = project_id(s, "harbor") {
                 s.toggle_home_project(&id, &mut Tx::default());
             }
-            s.project_state.home_menu_open = true;
-        }
-        3 => {
-            *s.route = Route::Home;
-            if let Some(id) = s.projects.iter().find(|p| p.name == "harbor").map(|p| p.id.clone()) {
-                s.toggle_home_project(&id, &mut Tx::default());
-            }
+            s.project_state.home_menu_open = v == 2;
         }
         _ => {
-            if let Some(id) = s.projects.iter().find(|p| p.name == "kiln").map(|p| p.id.clone()) {
+            if let Some(id) = project_id(s, "kiln") {
                 s.hide_project(&id, &mut Tx::default());
             }
             s.open_project_switcher();
-            s.kernel.slots.get_mut(&crate::project_switcher::PROJECT_SWITCHER).search.focused = false;
+            unfocus(s);
         }
     }
 }
