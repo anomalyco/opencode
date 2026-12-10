@@ -1,25 +1,25 @@
 /** @jsxImportSource @opentui/solid */
+import { ManualClock } from "@opentui/core/testing"
 import { testRender, useKeyboard, useRenderer } from "@opentui/solid"
 import { expect, test } from "bun:test"
-import { holdTypedInput, markTyped } from "../../src/util/typing-hold"
-
-const ms = 40
+import { holdTypedInput, markTyped, TYPING_HOLD_MS } from "../../src/util/typing-hold"
 
 async function mount(typed: boolean) {
   const keys: string[] = []
   function Prompt() {
     const renderer = useRenderer()
     if (typed) markTyped(renderer)
-    holdTypedInput(renderer, ms)
+    holdTypedInput(renderer)
     useKeyboard((event) => keys.push(event.name))
     return <text>prompt</text>
   }
-  const setup = await testRender(() => <Prompt />, { width: 40, height: 5, kittyKeyboard: true })
-  return { keys, setup }
+  const clock = new ManualClock()
+  const setup = await testRender(() => <Prompt />, { width: 40, height: 5, kittyKeyboard: true, clock })
+  return { keys, setup, clock }
 }
 
 test("a prompt that appears while the user types ignores their keys until the keyboard is quiet", async () => {
-  const { keys, setup } = await mount(true)
+  const { keys, setup, clock } = await mount(true)
   try {
     setup.mockInput.pressKey("l")
     setup.mockInput.pressEnter()
@@ -28,12 +28,12 @@ test("a prompt that appears while the user types ignores their keys until the ke
     setup.mockInput.pressKey("p", { ctrl: true })
     expect(keys).toEqual(["p"])
     // Each held key starts the quiet period again.
-    await Bun.sleep(ms / 2)
+    clock.advance(TYPING_HOLD_MS - 1)
     setup.mockInput.pressKey("o")
-    await Bun.sleep(ms / 2)
+    clock.advance(TYPING_HOLD_MS - 1)
     setup.mockInput.pressEnter()
     expect(keys).toEqual(["p"])
-    await Bun.sleep(ms * 2)
+    clock.advance(TYPING_HOLD_MS)
     setup.mockInput.pressEnter()
     expect(keys).toEqual(["p", "return"])
   } finally {
