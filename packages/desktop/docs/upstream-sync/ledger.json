@@ -5,9 +5,9 @@
   "upstream_head": "9f3a85d5eea6517f4e634681b7b46988021c58d8",
   "upstream_pre_window_base": "3751be8138ebcf33343eb3f3d011b32fc814103c",
   "rune_desktop_repo": "anomalyco/opencode-rune",
-  "rune_desktop_head": "5c059fe3d1",
-  "post_1114_commit_count": 1763,
-  "post_1114_in_ledger": 543,
+  "rune_desktop_head": "d2ee7ca049",
+  "post_1114_commit_count": 1764,
+  "post_1114_in_ledger": 544,
   "post_1114_skipped": 1220,
   "post_1114_skipped_breakdown": {
     "test-only": 113,
@@ -18,10 +18,10 @@
     "server-core-ai-codemode-internal": 702
   },
   "pre_1114_carryover_rows": 15,
-  "total_ledger_rows": 564,
+  "total_ledger_rows": 565,
   "status_counts": {
     "have it": 399,
-    "not applicable": 158,
+    "not applicable": 159,
     "differs on purpose": 1,
     "partly": 2,
     "missing": 4
@@ -15447,6 +15447,42 @@
       "status": "not applicable",
       "rune_files": [],
       "status_evidence": "Server-side Portkey provider plugin (packages/core/src/plugin/provider/{portkey.ts,configured.ts}, packages/core/src/plugin/provider.ts, and packages/core/test/plugin/provider-portkey.test.ts), experimental portkey server flag (packages/schema/src/config/flag.ts; not a UI flag), provider docs (services/site/src/docs/content/providers.mdx), and 1-line generated ConfigEntry.experimental.portkey flag types in packages/client/src/promise/generated/types.ts, packages/protocol/openapi.json, and packages/cli-rs/crates/{api-types/src/types.rs,local/src/generated/flags.rs,plugin/src/script/opencode-plugin.d.ts} only; zero watched desktop or UI packages touched. Rune desktop stores GET /api/experimental/flag responses dynamically in a BTreeMap<String, bool> (apps/desktop/src/session/meta/flags.rs) with zero references to portkey across apps/, crates/, or features/, and renders /api/integration auth methods (key, env, optional Form fields, OAuth, command) and /api/provider models dynamically from the server (crates/opencode-kit/src/integration.rs, features/connect/src/{catalog.rs,steps/auth.rs,steps/form.rs}) with no client-side portkey gate.",
+      "depends_on": "none",
+      "risks": "none",
+      "workstream": "N/A"
+    },
+    {
+      "id": "UP-544",
+      "window": "post-1120",
+      "pr": 69097,
+      "sha": "3e3c22bd3a",
+      "title": "feat(core): add Kong AI Gateway provider",
+      "merged": "2026-12-10",
+      "packages": [
+        "cli-rs",
+        "client",
+        "core",
+        "protocol",
+        "schema"
+      ],
+      "main_files": [
+        "packages/core/src/plugin/provider/kong.ts",
+        "packages/core/src/plugin/provider/configured.ts",
+        "packages/core/src/plugin/provider/openrouter.ts",
+        "packages/core/src/plugin/provider.ts",
+        "packages/schema/src/config/flag.ts",
+        "packages/protocol/openapi.json",
+        "packages/client/src/promise/generated/types.ts",
+        "packages/cli-rs/crates/api-types/src/types.rs",
+        "packages/cli-rs/crates/local/src/generated/flags.rs",
+        "packages/cli-rs/crates/plugin/src/script/opencode-plugin.d.ts",
+        "services/site/src/docs/content/providers.mdx"
+      ],
+      "summary": "Adds the server-side Kong AI Gateway provider plugin with API key (sent via the apikey header), required route URL form field when not preset in config or KONG_BASE_URL, environment variable, and identity auth plus GET /models discovery enriched from models.dev behind the experimental kong server flag, regenerating OpenAPI / TypeScript / cli-rs flag types and provider docs.",
+      "size": "M",
+      "status": "not applicable",
+      "rune_files": [],
+      "status_evidence": "Server-side Kong AI Gateway provider plugin (packages/core/src/plugin/provider/{kong.ts,configured.ts,openrouter.ts}, packages/core/src/plugin/provider.ts, and packages/core/test/plugin/provider-kong.test.ts), experimental kong server flag (packages/schema/src/config/flag.ts; not a UI flag), provider docs (services/site/src/docs/content/providers.mdx), and 1-line generated ConfigEntry.experimental.kong flag types in packages/client/src/promise/generated/types.ts, packages/protocol/openapi.json, and packages/cli-rs/crates/{api-types/src/types.rs,local/src/generated/flags.rs,plugin/src/script/opencode-plugin.d.ts} only; zero watched desktop or UI packages touched. Rune desktop stores GET /api/experimental/flag responses dynamically in a BTreeMap<String, bool> (apps/desktop/src/session/meta/flags.rs) with zero references to kong across Rust sources in apps/, crates/, or features/, and renders /api/integration auth methods (key, env, Form fields, OAuth, command) and /api/provider models dynamically from the server (crates/opencode-kit/src/integration.rs, features/connect/src/{catalog.rs,steps/auth.rs,steps/form.rs}) with no client-side kong gate.",
       "depends_on": "none",
       "risks": "none",
       "workstream": "N/A"
