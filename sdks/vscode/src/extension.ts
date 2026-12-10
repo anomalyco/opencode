@@ -82,7 +82,11 @@ export function activate(context: vscode.ExtensionContext) {
     if (!selection.isEmpty) {
       // Convert to 1-based line numbers
       const startLine = selection.start.line + 1
-      const endLine = selection.end.line + 1
+      // A selection ending at the start of a line doesn't include that line.
+      const endLine =
+        selection.end.character === 0 && selection.end.line > selection.start.line
+          ? selection.end.line
+          : selection.end.line + 1
 
       if (startLine === endLine) {
         // Single line selection

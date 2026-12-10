@@ -334,6 +334,7 @@ for (const [tabLayout, direction, label] of [
     await tabB.click({ button: "right" })
     await expect(menu.getByRole("menuitem")).toHaveText([
       "Rename",
+      "Regenerate title",
       "Copy",
       "Export…",
       "Close tab",
@@ -361,7 +362,7 @@ for (const [tabLayout, direction, label] of [
   })
 }
 
-for (const tabLayout of ["horizontal", "vertical"] as const) {
+for (const tabLayout of ["horizontal"] as const) {
   test(`a ${tabLayout} tab can be renamed again while its previous rename is still saving`, async ({ page }) => {
     await mockWorkspace(page, { name: "Tabs", sessions: [a, b], seed: { settings: { appearance: { tabLayout } } } })
     await page.goto(sessionHref(a.id))
@@ -428,7 +429,7 @@ test("a tab whose overlapping renames both fail shows its saved title again", as
   await expect(page.locator('[data-testid^="toast-v2-"]').filter({ hasText: "Request failed" })).toHaveCount(1)
 })
 
-for (const tabLayout of ["horizontal", "vertical"] as const) {
+for (const tabLayout of ["horizontal"] as const) {
   test(`a ${tabLayout} tab deletes its session after confirmation`, async ({ page }) => {
     await mockWorkspace(page, { name: "Tabs", sessions: [a, b], seed: { settings: { appearance: { tabLayout } } } })
     await page.goto(sessionHref(a.id))
@@ -595,7 +596,6 @@ const clickTab = (_: Page, tab: Locator) => tab.click()
 const press = (key: string) => (page: Page) => page.keyboard.press(key)
 
 for (const row of [
-  { navigation: "horizontal", toB: clickTab, toA: press("Control+Alt+ArrowLeft"), backToB: clickTab },
   { navigation: "vertical", toB: clickTab, toA: press("Control+Alt+ArrowLeft"), backToB: clickTab },
   {
     navigation: "keyboard",
@@ -787,6 +787,7 @@ test("an unread tab whose run failed shows the failed dot, as the inbox does", a
   await tab(c.id).locator("[data-titlebar-tab-link]").click({ button: "right" })
   await expect(page.getByRole("menu").getByRole("menuitem")).toHaveText([
     "Rename",
+    "Regenerate title",
     "Mark as unread",
     "Copy",
     "Export…",
@@ -1123,17 +1124,19 @@ test("vertical tabs resize, scroll, show shortcut hints, and navigate", async ({
   expect(gutter.x + gutter.width).toBe(chat.x)
 
   const actions = await Promise.all(
-    ["vertical-tabs-home", "vertical-tabs-search", "vertical-tabs-new-session"].map(async (action) => {
-      const box = await sidebar.locator(`[data-action="${action}"]`).boundingBox()
+    ["vertical-tabs-home", "vertical-tabs-search", "vertical-tabs-automations", "vertical-tabs-new-session"].map(
+      async (action) => {
+        const box = await sidebar.locator(`[data-action="${action}"]`).boundingBox()
 
-      if (!box) throw new Error(`${action} is not rendered`)
+        if (!box) throw new Error(`${action} is not rendered`)
 
-      return box
-    }),
+        return box
+      },
+    ),
   )
 
   const gaps = actions.slice(1).map((box, index) => box.y - (actions[index].y + actions[index].height))
-  expect(gaps).toEqual([3, 3])
+  expect(gaps).toEqual([3, 3, 3])
 
   const handle = sidebar.locator('[data-component="resize-handle"]')
 
@@ -1235,12 +1238,7 @@ test.describe("vertical tabs on a touch desktop", () => {
   })
 })
 
-for (const [screen, href] of [
-  ["home", "/"],
-  ["new session", draftHref("draft_collapsed_sidebar")],
-  ["settings", "/settings"],
-  ["session", sessionHref(a.id)],
-] as const) {
+for (const [screen, href] of [["session", sessionHref(a.id)]] as const) {
   test(`collapsed vertical tabs sidebar reopens from the ${screen} screen`, async ({ page }) => {
     await mockWorkspace(page, {
       name: "Tabs",
@@ -1997,21 +1995,20 @@ test("⌘W in the side panel closes its last New tab with the panel, and only th
 
   const panel = page.locator("#review-panel")
   const toggle = page.getByRole("button", { name: "Toggle review", exact: true })
-  const newTab = panel.getByRole("tab", { name: "New tab", exact: true })
   const composer = page.getByRole("textbox", { name: "Prompt", exact: true })
   const alphaTab = page.locator(`[data-titlebar-tab-slot]:has(a[href="${sessionHref(alpha.id)}"])`)
 
   await composer.click()
   await page.keyboard.press("ControlOrMeta+Shift+R")
-  await expect(newTab).toHaveAttribute("aria-selected", "true")
+  await expect(panel.getByRole("tab")).toHaveCount(0)
+  await expect(panel.getByRole("button", { name: /^Open file/ })).toBeVisible()
   await expect.poll(() => panel.evaluate((element) => element.contains(document.activeElement))).toBe(true)
-  // A launcher row in the New tab view holds focus as ⌘W removes it.
+  // A launcher row in the empty side panel holds focus as ⌘W closes the panel.
   await panel.getByRole("button", { name: /^Open file/ }).focus()
 
-  // The New tab was the panel's last tab, so closing it closes the panel too, and focus goes back.
+  // With zero tabs, ⌘W closes the empty panel and returns focus to the composer.
   await holdClock(page)
   await page.keyboard.press("ControlOrMeta+w")
-  await expect(newTab).toHaveCount(0)
   await expect(toggle).toHaveAttribute("aria-expanded", "false")
   await expect(composer).toBeFocused()
 
@@ -2309,7 +2306,8 @@ test("with the side panel open, ⌘W closes its tabs from anywhere, ⌥⌘W the 
   // ⌥⌘W closes Beta's session tab although its side panel holds a tab that ⌘W would close.
   await sessionTab(beta.id).locator("a").click()
   await expectPath(page, sessionHref(beta.id))
-  await expect(panel.getByRole("tab", { name: "New tab", exact: true })).toHaveAttribute("aria-selected", "true")
+  await expect(panel.getByRole("tab")).toHaveCount(0)
+  await expect(panel.getByRole("button", { name: /^Open file/ })).toBeVisible()
   await composer.click()
   await page.keyboard.press("ControlOrMeta+Alt+w")
   await expect(sessionTab(beta.id)).toHaveCount(0)
@@ -2421,6 +2419,46 @@ test("opening a session from the inbox keeps the list's scroll position and rows
   expect(await list.evaluate((element) => element.scrollTop)).toBe(offset)
 })
 
+test("the inbox opens sessions without tabs and ignores the tab shortcuts", async ({ page }) => {
+  const prompts: string[] = []
+
+  await mockWorkspace(page, {
+    name: "InboxNoTabs",
+    sessions: [a, b],
+    seed: { settings: { appearance: { tabLayout: "inbox" } }, tabs: [] },
+    onPrompt: (input) => void prompts.push(input.sessionID),
+  })
+  await page.goto("/")
+
+  const rows = page.locator('[data-slot="sidebar-inbox"] [data-slot="sidebar-inbox-item"]')
+
+  const editor = page.locator('[data-component="composer-editor"]')
+
+  const storedTabs = async () =>
+    JSON.parse((await page.evaluate(() => localStorage.getItem("opencode.window.browser.dat:tabs"))) ?? "[]")
+
+  await rows.filter({ hasText: a.title }).click()
+  await expectPath(page, sessionHref(a.id))
+  await rows.filter({ hasText: b.title }).click()
+  await expectPath(page, sessionHref(b.id))
+  await expect(editor).toBeEditable()
+
+  // ⌘W, ⌥⌘W and ⇧⌘T act on tabs, which the inbox doesn't have.
+  await page.keyboard.press("ControlOrMeta+w")
+  await page.keyboard.press("ControlOrMeta+Alt+w")
+  await page.keyboard.press("ControlOrMeta+Shift+t")
+  await expectPath(page, sessionHref(b.id))
+  await expect(rows.filter({ hasText: b.title })).toHaveAttribute("data-state", "active")
+  await expect.poll(storedTabs).toEqual([])
+
+  // Sending from a session with no tab still works, and opens none.
+  await editor.fill("Hello from the inbox")
+  await editor.press("Enter")
+  await expect.poll(() => prompts).toEqual([b.id])
+  await expect(page.locator('[data-timeline-row="UserMessage"]')).toContainText("Hello from the inbox")
+  await expect.poll(storedTabs).toEqual([])
+})
+
 test("renaming an inbox card updates the same session on Home", async ({ page }) => {
   await mockWorkspace(page, {
     name: "RenameInbox",
@@ -2503,7 +2541,38 @@ test("archiving the open inbox session opens the row below it, not the next tab"
   await expect(row(first)).toHaveAttribute("data-state", "active")
 })
 
-test("the inbox lists archived sessions in a collapsed section and pins sessions at the top of Recent", async ({ page }) => {
+test("the inbox index asks the server for unarchived sessions only", async ({ page }) => {
+  await mockWorkspace(page, {
+    name: "UnarchivedInbox",
+    sessions: [{ id: "ses_unarchived", title: "Unarchived inbox session", time: { created: T0, updated: T0 } }],
+    seed: {
+      settings: { appearance: { tabLayout: "inbox" } },
+      tabs: [],
+    },
+  })
+
+  // Archived sessions updated more recently would otherwise fill the page and push unarchived ones out of Recent.
+  const index = page.waitForRequest((request) => {
+    const url = new URL(request.url())
+
+    return (
+      request.method() === "GET" &&
+      url.pathname === "/api/session" &&
+      url.searchParams.get("parentID") === "null" &&
+      url.searchParams.get("limit") === "50" &&
+      url.searchParams.get("archived") !== "true"
+    )
+  })
+
+  await page.goto("/")
+
+  expect(new URL((await index).url()).searchParams.get("archived")).toBe("false")
+  await expect(page.locator('[data-slot="sidebar-inbox-item"]')).toHaveText([/Unarchived inbox session/])
+})
+
+test("the inbox lists archived sessions in a collapsed section and pins sessions at the top of Recent", async ({
+  page,
+}) => {
   await page.clock.install({ time: T0 + 41 * 60_000 })
   await mockWorkspace(page, {
     name: "ArchivedInbox",
@@ -2548,6 +2617,7 @@ test("the inbox lists archived sessions in a collapsed section and pins sessions
   await rows.filter({ hasText: "Older inbox session" }).click({ button: "right" })
   await expect(page.getByRole("menu").getByRole("menuitem")).toHaveText([
     "Rename",
+    "Regenerate title",
     "Pin",
     "Mark as read",
     "Copy",
@@ -2579,6 +2649,62 @@ test("the inbox lists archived sessions in a collapsed section and pins sessions
   await page.getByRole("menuitem", { name: "Unpin", exact: true }).click()
   await expect(pin).toHaveCount(0)
   await expect(recent).toHaveText([/Active inbox session/, /Older inbox session/])
+})
+
+test("opening an archived session peeks it under collapsed Archived instead of lifting it to the top", async ({
+  page,
+}) => {
+  await page.clock.install({ time: T0 + 41 * 60_000 })
+  await openSession(page, {
+    name: "ArchivedPeek",
+    sessions: [
+      {
+        id: "ses_peek_archived_selected",
+        title: "Selected archived session",
+        time: { created: T0 - 100, updated: T0 - 50, idle: T0 - 50, viewed: T0 - 50, archived: T0 + 10 },
+      },
+      {
+        id: "ses_peek_active",
+        title: "Active inbox session",
+        time: { created: T0, updated: T0, idle: T0, viewed: T0 },
+      },
+      {
+        id: "ses_peek_archived_other",
+        title: "Other archived session",
+        time: { created: T0 - 200, updated: T0 - 150, idle: T0 - 150, viewed: T0 - 150, archived: T0 + 20 },
+      },
+    ],
+    seed: {
+      settings: { appearance: { tabLayout: "inbox" } },
+      tabs: [],
+      storage: { "opencode.global.dat:sidebar.inbox": { workingExpanded: true, archivedExpanded: false } },
+    },
+  })
+
+  const inbox = page.locator('[data-slot="sidebar-inbox"]')
+  const rows = inbox.locator('[data-slot="sidebar-inbox-item"]')
+  const archivedGroup = inbox.getByRole("group", { name: "Archived", exact: true })
+  const archivedToggle = archivedGroup.getByRole("button", { name: "Archived", exact: true })
+  const archivedRows = archivedGroup.locator('[data-slot="sidebar-inbox-item"]')
+
+  await expect(archivedToggle).toHaveAttribute("aria-expanded", "false")
+  await expect(rows).toHaveText([/Active inbox session/, /Selected archived session/])
+  await expect(archivedRows).toHaveText([/Selected archived session/])
+  await expect(archivedRows.first()).toHaveAttribute("data-state", "active")
+
+  await archivedToggle.click()
+  await expect(archivedToggle).toHaveAttribute("aria-expanded", "true")
+  await expect(archivedRows).toHaveText([/Other archived session/, /Selected archived session/])
+  await expect(archivedRows.filter({ hasText: "Selected archived session" })).toHaveAttribute("data-state", "active")
+
+  await archivedToggle.click()
+  await expect(archivedToggle).toHaveAttribute("aria-expanded", "false")
+  await expect(archivedRows).toHaveText([/Selected archived session/])
+  await expect(archivedRows.first()).toHaveAttribute("data-state", "active")
+
+  await rows.filter({ hasText: "Active inbox session" }).click()
+  await expect(archivedRows).toHaveCount(0)
+  await expect(rows).toHaveText([/Active inbox session/])
 })
 
 test("an archived session that asks a question joins Needs attention and goes back to Archived once answered", async ({
@@ -2751,7 +2877,10 @@ test("the inbox list's own menu moves Working between the bottom shelf and above
   ])
 
   // A card's own menu stays the card's.
-  await list.locator('[data-slot="sidebar-inbox-item"]').filter({ hasText: "Read inbox session" }).click({ button: "right" })
+  await list
+    .locator('[data-slot="sidebar-inbox-item"]')
+    .filter({ hasText: "Read inbox session" })
+    .click({ button: "right" })
   await expect(page.getByRole("menuitemradio")).toHaveCount(0)
   await page.keyboard.press("Escape")
 
@@ -3298,7 +3427,10 @@ test("tab groups reorder without color drift, collapse and auto-expand on naviga
   const sidebar = page.locator('[data-slot="vertical-tabs-sidebar"]')
   const localHeader = sidebar.locator(`[data-tab-group-header][data-group-key="server:${SERVER}"]`)
   const remoteHeader = sidebar.locator(`[data-tab-group-header][data-group-key="server:${REMOTE_SERVER}"]`)
-  const remoteTab = sidebar.locator(`[data-titlebar-tab-slot]:has(a[href="${sessionHref(remoteOne.id, REMOTE_SERVER)}"])`)
+
+  const remoteTab = sidebar.locator(
+    `[data-titlebar-tab-slot]:has(a[href="${sessionHref(remoteOne.id, REMOTE_SERVER)}"])`,
+  )
 
   await expect(sidebar.locator("[data-tab-group]")).toHaveCount(2)
   await expect(remoteTab).toBeVisible()

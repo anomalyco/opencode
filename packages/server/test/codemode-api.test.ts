@@ -15,6 +15,7 @@ import { Context, Effect, Layer, Schema } from "effect"
 import { HttpEffect, HttpRouter, HttpServer } from "effect/http"
 import { tmpdir } from "../../core/test/fixture/tmpdir"
 import { it } from "../../core/test/lib/effect"
+import { noToolCalls } from "../../core/test/lib/tool"
 import { createRoutes } from "../src/routes"
 
 it.live("sends Code Mode opencode:// requests to the server's own router with the server's credential", () =>
@@ -55,13 +56,13 @@ it.live("sends Code Mode opencode:// requests to the server's own router with th
       const api = Context.make(CodeModeApi.Service, Context.get(app, CodeModeApi.Service)).pipe(
         Context.add(Location.Service, yield* Location.Service),
       )
-      return yield* CodeModeTool.create(
-        { tools: new Map() },
-        () => Effect.die("The program calls no tools."),
+      return yield* CodeModeTool.create({
+        inventory: { tools: new Map() },
+        mode: CodeModeTool.plain,
+        executeTool: () => Effect.die("The program calls no tools."),
         permission,
-        undefined,
         api,
-      ).execute(
+      }).execute(
         {
           code: `const info = await (await fetch("opencode:///api/info")).json()
             const location = await (await fetch("opencode:///api/location")).json()
@@ -78,6 +79,7 @@ it.live("sends Code Mode opencode:// requests to the server's own router with th
           messageID: SessionMessage.ID.create(),
           id: Tool.CallID.make("call_opencode_api"),
           progress: () => Effect.void,
+          tool: noToolCalls,
         },
       )
     }).pipe(Effect.provide(locations.get(Location.Ref.make({ directory: AbsolutePath.make(directory) }))))

@@ -59,12 +59,9 @@ fn setup(setup: &mut abi::Setup) -> Result<(), String> {
 
 fn open() -> Harness {
     mail(|mail| *mail = Mail::default());
-    let deps = Deps {
-        route: Route::Home,
-        builtins: vec![abi::Plugin { id: ID, setup }.into()],
-        ..support::deps(Arc::new(support::empty()))
-    };
+    let deps = Deps { route: Route::Home, builtins: vec![], ..support::deps(Arc::new(support::empty())) };
     let harness = support::mount(60, 20, deps);
+    opencode_tui::plugins::host::add(&harness.tui, abi::Plugin { id: ID, setup }.into());
     frame(&harness);
     harness
 }

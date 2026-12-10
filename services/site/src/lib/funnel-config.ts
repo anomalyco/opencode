@@ -28,6 +28,8 @@ const stores: Record<string, string> = {
   "open-vsx.org": "ide",
   "plugins.jetbrains.com": "ide",
 }
+// Anomaly's other apps in the App Store, by their listing's id, so they don't count as OpenCode's mobile app.
+const storeApps: Record<string, string> = { "6836837368": "hex" }
 
 /** The config `start` of `/console/funnel/v1.js` takes for this site's and the docs' pages. */
 export function funnelConfig() {
@@ -72,7 +74,8 @@ export function localeOf(path: string) {
 
 /**
  * A download link's target and details: the update API's desktop and CLI builds (`desktop`, `cli`) with their file,
- * channel and whether they're for the visitor's system, and the app stores and editor marketplaces (`mobile`, `ide`).
+ * channel and whether they're for the visitor's system, and the app stores and editor marketplaces (`mobile`, `ide`), except
+ * Anomaly's other apps' App Store listings, by app (`hex`).
  */
 export function downloadOf(link: URL) {
   const build = /^\/update\/api\/([a-z0-9-]+)\/(desktop|cli)\/opencode\/([A-Za-z0-9_.-]+)$/.exec(link.pathname)
@@ -82,6 +85,8 @@ export function downloadOf(link: URL) {
       target: build[2],
       properties: { file: build[3], channel: build[1], os_match: systemOf(build[3]) === systemOf(visitorSystem()) },
     }
+  const app = link.hostname === "apps.apple.com" ? storeApps[/\/id(\d+)$/.exec(link.pathname)?.[1] ?? ""] : undefined
+  if (app) return { target: app, properties: { file: link.hostname } }
   const store = stores[link.hostname]
   if (store) return { target: store, properties: { file: link.hostname } }
 }

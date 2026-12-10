@@ -1,5 +1,6 @@
 import { describe, expect } from "bun:test"
 import { CodeModeCatalog } from "@opencode/core/codemode/catalog"
+import { CodeModeAgents } from "@opencode/core/codemode/agents"
 import { CodeModeInstructions } from "@opencode/core/codemode/instructions"
 import { AppNodeBuilder } from "@opencode/core/effect/app-node-builder"
 import { Location } from "@opencode/core/location"
@@ -34,7 +35,7 @@ describe("CodeModeInstructions", () => {
       // The empty notice never explained Code Mode, so the first tools restate the whole catalog.
       const added = yield* readUpdate(CodeModeInstructions.make({ tools: [echo] }), initialized)
       expect(added.text).toContain("This catalog supersedes the previous Code Mode tool catalog.")
-      expect(added.text).toContain(echo.signature)
+      expect(added.text).toContain("- notes (1 tool, none shown)")
 
       expect(yield* readUpdate(CodeModeInstructions.make({ tools: [] }), { values: added.values })).toMatchObject({
         text:
@@ -48,15 +49,16 @@ describe("CodeModeInstructions", () => {
     Effect.gen(function* () {
       const initialized = yield* readInitial(CodeModeInstructions.make({ tools: [echo] }))
       expect(initialized.text).toContain(
-        "The tools listed below cannot be called directly: they only work as JavaScript inside the `execute` tool.",
+        "The tools listed below, and `search`, cannot be called directly: they only work as JavaScript inside the `execute` tool.",
       )
-      expect(initialized.text).toContain("The catalog is complete.")
+      expect(initialized.text).toContain("The catalog is partial.")
       expect(initialized.text).toContain("## Code Mode tools (call only inside `execute`)")
-      expect(initialized.text).toContain(`  - ${echo.signature} // Echo text`)
+      expect(initialized.text).toContain("- notes (1 tool, none shown)")
+      expect(initialized.text).not.toContain(echo.signature)
 
       const added = yield* readUpdate(CodeModeInstructions.make({ tools: [echo, lookup] }), initialized)
       expect(added.text).toBe(
-        `The Code Mode tool catalog has changed.\n\nNew tools are available:\n- orders (1 tool)\n  - ${lookup.signature} // Look up an order`,
+        "The Code Mode tool catalog has changed.\n\nNew tools are available:\n- orders (1 tool, none shown)",
       )
 
       const removed = yield* readUpdate(CodeModeInstructions.make({ tools: [echo] }), { values: added.values })
@@ -68,6 +70,35 @@ describe("CodeModeInstructions", () => {
       expect(yield* readUpdate(CodeModeInstructions.make(), initialized)).toMatchObject({
         text: "The `execute` tool is no longer available. Permitted tools are now available as direct tool calls.",
       })
+    }),
+  )
+
+  it.effect("reports an existing tool's listing once it becomes pinned", () =>
+    Effect.gen(function* () {
+      const initialized = yield* readInitial(CodeModeInstructions.make({ tools: [echo] }))
+      expect(initialized.text).toContain("- notes (1 tool, none shown)")
+
+      const pinned = yield* readUpdate(CodeModeInstructions.make({ tools: [{ ...echo, pinned: true }] }), initialized)
+      expect(pinned.text).toBe(
+        "The Code Mode tool catalog has changed.\n\n" +
+          "Changed tool listings supersede the previously listed ones:\n" +
+          `  - ${echo.signature} // ${echo.description}`,
+      )
+    }),
+  )
+
+  it.effect("says agent() is gone when the guide drops to llm() only", () =>
+    Effect.gen(function* () {
+      const guide = (enabled: boolean, spawn: boolean) => CodeModeAgents.instructions(enabled, spawn)
+      const full = yield* readInitial(guide(true, true))
+      const dropped = yield* readUpdate(guide(true, false), full)
+      expect(dropped.text).toStartWith(
+        "agent() and agent.start() are no longer available in Code Mode scripts; llm() still is.\n\n## llm() in Code Mode",
+      )
+
+      // Coming back from no guide at all, there was no agent() to take away.
+      const removed = yield* readUpdate(guide(false, true), full)
+      expect((yield* readUpdate(guide(true, false), removed)).text).toStartWith("## llm() in Code Mode")
     }),
   )
 
@@ -115,7 +146,7 @@ describe("CodeModeInstructions", () => {
         }),
       )
 
-      expect(initialized.text).toContain("- tools (2 tools) // Project utilities")
+      expect(initialized.text).toContain("- tools (2 tools, none shown) // Project utilities")
       expect(reordered.changed).toBe(false)
       expect(reordered.text).toBe("")
     }).pipe(Effect.provide(layer))

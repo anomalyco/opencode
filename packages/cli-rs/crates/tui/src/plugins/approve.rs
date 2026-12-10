@@ -55,13 +55,13 @@ fn question(target: &str, artifact: &Artifact, unsaved: Option<&str>) -> String 
         unsaved.map(|reason| format!("\nYour answer lasts until opencode exits: {reason}.")).unwrap_or_default();
     // The real path as a user would type it: Windows' canonical form starts `\\?\` (`\\?\C:\`, `\\?\UNC\`).
     let path = opencode_util::path::strip_verbatim(&artifact.path.to_string_lossy()).into_owned();
-    #[cfg(luau)]
-    if opencode_plugin::luau::approves(artifact) {
+    #[cfg(script)]
+    if opencode_plugin::script::approves(artifact) {
         return format!(
-            "This project wants to run a Luau plugin inside opencode:\n\n{target}\nPlugin directory: {path}\
+            "This project wants to run a script plugin inside opencode:\n\n{target}\nPlugin directory: {path}\
              \nSHA-256 of its files: {}…\n\nIt has no direct access to your files, but it acts through opencode with \
              your permissions. Approve it only if you trust this project.{saved}",
-            opencode_plugin::luau::tree_of(artifact).short(),
+            opencode_plugin::script::tree_of(artifact).short(),
         );
     }
     format!(
@@ -105,12 +105,15 @@ mod tests {
         }
     }
 
-    #[cfg(luau)]
+    #[cfg(script)]
     #[test]
-    fn a_luau_plugin_is_asked_about_as_one() {
+    fn a_script_plugin_is_asked_about_as_one() {
         let tree = Artifact { target: "/p".into(), path: "/p".into(), sha256: "ab".repeat(32) };
-        let text = question("/p", &opencode_plugin::luau::artifact(tree.clone()), None);
-        assert!(text.contains("run a Luau plugin") && text.contains(&format!("files: {}…", "ab".repeat(8))), "{text}");
+        let text = question("/p", &opencode_plugin::script::artifact(tree.clone()), None);
+        assert!(
+            text.contains("run a script plugin") && text.contains(&format!("files: {}…", "ab".repeat(8))),
+            "{text}"
+        );
         assert!(question("/p", &tree, None).contains("TypeScript code in opencode's JS host"));
     }
 }

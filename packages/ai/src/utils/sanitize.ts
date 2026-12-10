@@ -1,5 +1,6 @@
 import { Schema } from "effect"
 import { Media } from "../media.js"
+import { Secret } from "../secret.js"
 import { isRecord } from "./record.js"
 
 /**
@@ -7,6 +8,7 @@ import { isRecord } from "./record.js"
  * subtrees are returned by reference so requests with large histories are not copied.
  */
 export const sanitizeSurrogates = <T>(value: T): T => {
+  // A generic `T` doesn't narrow on `typeof`, so each branch returns the kind it was given as `T`.
   if (typeof value === "string") return (value.isWellFormed() ? value : value.toWellFormed()) as T
   if (Array.isArray(value)) {
     const items = value.map(sanitizeSurrogates)
@@ -16,8 +18,10 @@ export const sanitizeSurrogates = <T>(value: T): T => {
         : items
     ) as T
   }
-  // Media assets carry binary or base64 payloads and a lazy byte cache; flattening them into a record would drop both.
-  if (value instanceof Uint8Array || value instanceof Error || value instanceof Media.Asset) return value
+  // Media assets carry binary or base64 payloads and a lazy byte cache, and a secret hides its value; flattening either
+  // into a record would drop them.
+  if (value instanceof Uint8Array || value instanceof Error || value instanceof Media.Asset || value instanceof Secret)
+    return value
   if (!isRecord(value)) return value
   const entries = Object.entries(value)
   const sanitized = entries.map(([key, entry]) => [sanitizeSurrogates(key), sanitizeSurrogates(entry)] as const)

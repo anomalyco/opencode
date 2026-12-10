@@ -307,7 +307,7 @@ impl World {
             "/api/session" => (200, json!({ "data": [], "cursor": {} })),
             "/api/session/ses_c" => (200, json!({ "data": session })),
             "/api/session/ses_c/message" => (200, json!({ "data": messages(), "cursor": {} })),
-            "/api/session/ses_c/permission" | "/api/session/ses_c/inbox" => (200, json!({ "data": [] })),
+            "/api/session/ses_c/inbox" => (200, json!({ "data": [] })),
             _ => support::not_found(),
         });
         let deps = Deps {

@@ -71,8 +71,7 @@ async function hg(directory: string, ...args: string[]) {
 }
 
 async function commitAll(directory: string, message: string) {
-  await hg(directory, "addremove", "-q")
-  await hg(directory, "commit", "-q", "-m", message, "-u", "test")
+  await hg(directory, "commit", "-A", "-q", "-m", message, "-u", "test")
 }
 
 it.live("Mercurial rejects unsupported review modes and bases without requiring hg", () =>
@@ -214,30 +213,27 @@ describeHg("Vcs mercurial", () => {
     ),
   )
 
-  it.live(
-    "diffs a named branch against the default branch",
-    () =>
-      withHg((directory) =>
-        Effect.gen(function* () {
-          yield* Effect.promise(async () => {
-            await fs.writeFile(path.join(directory, "file.txt"), "one\n")
-            await commitAll(directory, "initial")
-          })
-          const vcs = yield* Vcs.Service
-          expect(yield* vcs.diff("branch")).toEqual([])
+  it.live("diffs a named branch against the default branch", () =>
+    withHg((directory) =>
+      Effect.gen(function* () {
+        yield* Effect.promise(async () => {
+          await fs.writeFile(path.join(directory, "file.txt"), "one\n")
+          await commitAll(directory, "initial")
+        })
+        const vcs = yield* Vcs.Service
+        expect(yield* vcs.diff("branch")).toEqual([])
 
-          yield* Effect.promise(async () => {
-            await hg(directory, "branch", "-q", "feature")
-            await fs.writeFile(path.join(directory, "file.txt"), "one\ntwo\n")
-            await commitAll(directory, "feature change")
-          })
-          const diff = yield* vcs.diff("branch")
-          expect(diff.map((item) => ({ file: item.file, status: item.status }))).toEqual([
-            { file: "file.txt", status: "modified" },
-          ])
-          expect(diff[0].patch).toContain("+two")
-        }),
-      ),
-    15_000,
+        yield* Effect.promise(async () => {
+          await hg(directory, "branch", "-q", "feature")
+          await fs.writeFile(path.join(directory, "file.txt"), "one\ntwo\n")
+          await commitAll(directory, "feature change")
+        })
+        const diff = yield* vcs.diff("branch")
+        expect(diff.map((item) => ({ file: item.file, status: item.status }))).toEqual([
+          { file: "file.txt", status: "modified" },
+        ])
+        expect(diff[0].patch).toContain("+two")
+      }),
+    ),
   )
 })

@@ -366,6 +366,39 @@ fn down_moves_through_a_multiline_prompt_when_history_is_unbound() {
 }
 
 #[test]
+fn popping_a_stashed_shell_draft_restores_shell_mode() {
+    let setup = Setup::new(session_route());
+    setup.ready();
+    setup.app.type_text("!echo pen");
+    setup.wait_for("Shell");
+    setup.tui.keymap.dispatch("prompt.stash", None);
+    setup.wait_gone("echo pen");
+    setup.wait_gone("Shell");
+    assert_eq!(setup.textarea().text(), "");
+
+    setup.tui.keymap.dispatch("prompt.stash.pop", None);
+    setup.wait_for("Shell");
+    assert_eq!(setup.textarea().text(), "echo pen");
+}
+
+#[test]
+fn selecting_a_stashed_shell_draft_from_the_stash_list_restores_shell_mode() {
+    let setup = Setup::new(session_route());
+    setup.ready();
+    setup.app.type_text("!echo pen");
+    setup.wait_for("Shell");
+    setup.tui.keymap.dispatch("prompt.stash", None);
+    setup.wait_gone("echo pen");
+    setup.wait_gone("Shell");
+
+    setup.tui.keymap.dispatch("prompt.stash.list", None);
+    setup.wait_for("echo pen");
+    setup.app.press("return");
+    setup.wait_for("Shell");
+    assert_eq!(setup.textarea().text(), "echo pen");
+}
+
+#[test]
 fn down_past_the_newest_entry_restores_the_draft_text_and_shell_mode() {
     let setup = Setup::new(session_route());
     setup.ready();
@@ -475,6 +508,17 @@ fn escape_twice_interrupts_a_running_session() {
     setup.ready();
     setup.tui.data.set_status(&SessionID("ses_a".into()), opencode_store::SessionStatus::Running);
     setup.wait_for("esc interrupt");
+    setup.app.press("escape");
+    setup.wait_for("esc again to interrupt");
+    setup.tui.data.set_status(&SessionID("ses_a".into()), opencode_store::SessionStatus::Idle);
+    setup.wait_gone("esc again to interrupt");
+    setup.tui.data.set_status(&SessionID("ses_a".into()), opencode_store::SessionStatus::Running);
+    setup.wait_for("esc interrupt");
+
+    setup.app.press("escape");
+    setup.wait_for("esc again to interrupt");
+    setup.tui.keymap.dispatch("prompt.clear", None);
+    assert!(setup.app.text().contains("esc interrupt"), "{}", setup.app.text());
     setup.app.press("escape");
     setup.wait_for("esc again to interrupt");
     assert!(setup.requests("POST", "/interrupt").is_empty());
@@ -675,7 +719,6 @@ fn interrupt_undo_harness(
         ("GET", "/api/session/active") => (200, json!({ "data": { "ses_interrupt_undo": { "type": "running" } } })),
         ("GET", p) if p == format!("/api/session/{id}") => (200, json!({ "data": session })),
         ("GET", p) if p == format!("/api/session/{id}/inbox") => (200, json!({ "data": pending })),
-        ("GET", p) if p == format!("/api/session/{id}/permission") => (200, json!({ "data": [] })),
         ("GET", p) if p == format!("/api/session/{id}/message") => (200, json!({ "data": [reply, ask], "cursor": {} })),
         ("POST", p) if p == format!("/api/session/{id}/interrupt") => (200, json!({ "interrupted": interrupted })),
         ("POST", p) if p == format!("/api/experimental/session/{id}/wait") => (204, Value::Null),

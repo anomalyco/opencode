@@ -2,10 +2,12 @@ import { useLocation, useNavigate } from "@solidjs/router"
 import { batch, createEffect, createMemo, createSignal, on, onCleanup, untrack } from "solid-js"
 import { createSimpleContext } from "@opencode/ui/context"
 import { useLayout, type LayoutRoute } from "@/shell/state/layout"
-import { useTabs } from "@/shell/tabs/tabs"
+import { tabHref, tabMatchesRoute, useTabs } from "@/shell/tabs/tabs"
 import { useProjectNavigation } from "@/shell/project-navigation"
 import { useServers } from "@/runtime/server/registry"
 import { useCommand } from "@/shell/commands/command"
+import { usePlatform } from "@/runtime/platform/platform"
+import { flushPersisted } from "@/runtime/persistence/persist"
 import { createSettingsPages } from "@/runtime/plugin/settings-pages"
 import { useSettingsServers } from "./servers/inventory"
 import {
@@ -50,6 +52,7 @@ export const { use: useSettingsSurface, provider: SettingsSurfaceProvider } = cr
     const navigate = useNavigate()
     const layout = useLayout()
     const command = useCommand()
+    const platform = usePlatform()
     const servers = useSettingsServers()
     const registry = useServers()
     const tabs = useTabs()
@@ -124,12 +127,28 @@ export const { use: useSettingsSurface, provider: SettingsSurfaceProvider } = cr
       const current = view()
 
       if (current.type === "root") {
-        command.trigger("common.goBack")
+        if (!platform.settingsWindow) leave()
 
         return
       }
 
       show({ type: "root", tab: "projects", server: current.server })
+    }
+
+    const close = () => {
+      if (open() && !platform.settingsWindow) leave()
+    }
+
+    // Going back to a session or draft whose tab was closed in Settings would open that tab again.
+    const leave = () => {
+      const route = source()
+
+      const tab = tabs.restoreTab(route)
+
+      if ((route.type !== "session" && route.type !== "draft") || (tab && tabMatchesRoute(tab, route)))
+        return command.trigger("common.goBack")
+
+      navigate(tab ? tabHref(tab) : "/", { replace: true })
     }
 
     const stop = () => {
@@ -289,8 +308,24 @@ export const { use: useSettingsSurface, provider: SettingsSurfaceProvider } = cr
         show({ ...view(), subtab, target: undefined })
       },
       back,
-      close() {
-        if (open()) command.trigger("common.goBack")
+      close,
+      canPopOut: () => !platform.settingsWindow && !!platform.openSettingsWindow,
+      async popOut(target?: SettingsView) {
+        if (platform.settingsWindow || !platform.openSettingsWindow) return false
+        const current = target ?? (open() ? view() : { type: "root", tab: "general" })
+
+        // Preserve the server shown on per-server pages when moving Settings into its own window.
+        const resolved =
+          current.type === "root" && !current.server && server()
+            ? { ...current, server: server()!.key }
+            : current
+
+        flushPersisted()
+        const opened = await platform.openSettingsWindow(settingsViewUrl(resolved))
+
+        if (opened && open()) close()
+
+        return opened
       },
     }
   },

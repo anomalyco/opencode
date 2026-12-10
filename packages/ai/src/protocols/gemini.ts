@@ -1,32 +1,27 @@
 import { Effect, Option, Schema, Stream } from "effect"
 import { Tool } from "@opencode/schema/tool"
-import { Route } from "../route/client.js"
-import { Auth } from "../route/auth.js"
-import { Endpoint } from "../route/endpoint.js"
+import { Api } from "../api.js"
+import type { EndpointInput } from "../route/endpoint.js"
 import { Protocol } from "../route/protocol.js"
-import {
-  HttpTransport,
-  type Transport,
-  type TransportExecution,
-  type TransportPrepareInput,
-} from "../route/transport/index.js"
+import { HttpTransport } from "../route/transport/http.js"
+import type { Transport, TransportExecution, TransportPrepareInput } from "../route/transport/index.js"
 import {
   AIError,
   InvalidProviderOutputError,
-  LLMEvent,
+  StreamEvent,
   Usage,
   type FinishReason,
   type LLMRequest,
   type MediaPart,
-  type ProviderMetadata,
-  type ProviderOptions,
+  type NativeMetadata,
+  type NativeOptions,
   type TextPart,
   type ToolCallPart,
   type ToolDefinition,
 } from "../schema/index.js"
 import { classifyProviderFailure } from "../provider-error.js"
 import { Media } from "../media.js"
-import { JsonObject, knownString, lenient, optionalArray, optionalNull, ProviderShared } from "./shared.js"
+import { JsonObject, knownString, lenient, optionalNull, ProviderShared } from "./shared.js"
 import { GeminiGenerateContent } from "./utils/gemini-generate-content.js"
 import { Lifecycle } from "./utils/lifecycle.js"
 
@@ -50,17 +45,16 @@ const omitsFunctionCallIds = (modelID: string) => {
 }
 
 /** Caller-facing provider options; unknown keys are accepted and ignored. */
-export type OptionsInput = ProviderOptions & typeof Options.Encoded
-export type ProviderOptionsInput = OptionsInput
+export type OptionsInput = NativeOptions & typeof Options.Encoded
+export type NativeOptionsInput = OptionsInput
 
 // =============================================================================
-// Request Body Schema
+// Request Body
 // =============================================================================
 // Gemini is known to send explicit `null` for optional streaming fields
 // (usage counts, flags, whole subtrees), so every response-side optional uses
-// `optionalNull` instead of bare `Schema.optional`. The same part/content
-// schemas lower the outbound request body; encoding drops `undefined` keys,
-// so the shared schemas stay safe there.
+// `optionalNull` instead of bare `Schema.optional`. The same part types
+// shape the outbound request body.
 const GeminiTextPart = Schema.Struct({
   text: Schema.String,
   thought: optionalNull(Schema.Boolean),
@@ -110,45 +104,18 @@ const GeminiContentPart = Schema.Union([
 ])
 const decodeGeminiContentPart = Schema.decodeUnknownOption(GeminiContentPart)
 
-const GeminiContent = Schema.Struct({
-  role: optionalNull(Schema.Literals(["user", "model"])),
-  parts: optionalNull(Schema.Array(GeminiContentPart)),
-})
-type GeminiContent = Schema.Schema.Type<typeof GeminiContent>
+type GeminiContentPart = typeof GeminiContentPart.Type
+type GeminiContent = {
+  readonly role?: "user" | "model" | null
+  readonly parts?: ReadonlyArray<GeminiContentPart> | null
+}
 
 const GeminiResponseContent = Schema.Struct({
   role: optionalNull(Schema.Literals(["user", "model"])),
   parts: optionalNull(Schema.Array(Schema.Unknown)),
 })
 
-const GeminiSystemInstruction = Schema.Struct({
-  parts: Schema.Array(Schema.Struct({ text: Schema.String })),
-})
-
-const GeminiFunctionDeclaration = Schema.Struct({
-  name: Schema.String,
-  description: Schema.String,
-  parametersJsonSchema: JsonObject,
-})
-
-const GeminiTool = Schema.Struct({
-  functionDeclarations: Schema.Array(GeminiFunctionDeclaration),
-})
-
-const GeminiToolConfig = Schema.Struct({
-  functionCallingConfig: Schema.Struct({
-    mode: Schema.Literals(["AUTO", "NONE", "ANY"]),
-    allowedFunctionNames: optionalArray(Schema.String),
-  }),
-})
-
 const GeminiThinkingLevel = knownString<"minimal" | "low" | "medium" | "high">()
-const GeminiThinkingConfig = Schema.Struct({
-  thinkingBudget: Schema.optional(Schema.Number),
-  includeThoughts: Schema.optional(Schema.Boolean),
-  thinkingLevel: Schema.optional(GeminiThinkingLevel),
-})
-
 // =============================================================================
 // Provider Options
 // =============================================================================
@@ -167,32 +134,43 @@ const Options = Schema.Struct({
 })
 const decodeOptions = ProviderShared.validateWith(Schema.decodeUnknownEffect(Options))
 
-const GeminiGenerationConfig = Schema.Struct({
-  maxOutputTokens: Schema.optional(Schema.Number),
-  temperature: Schema.optional(Schema.Number),
-  topP: Schema.optional(Schema.Number),
-  topK: Schema.optional(Schema.Number),
-  frequencyPenalty: Schema.optional(Schema.Number),
-  presencePenalty: Schema.optional(Schema.Number),
-  seed: Schema.optional(Schema.Number),
-  stopSequences: optionalArray(Schema.String),
-  thinkingConfig: Schema.optional(GeminiThinkingConfig),
-})
-
-const GeminiBodyFields = {
-  cachedContent: Schema.optional(Schema.String),
-  contents: Schema.Array(GeminiContent),
-  labels: Schema.optional(Schema.Record(Schema.String, Schema.String)),
-  safetySettings: optionalArray(GeminiGenerateContent.SafetySetting),
-  serviceTier: Schema.optional(Schema.String),
-  systemInstruction: Schema.optional(GeminiSystemInstruction),
-  tools: optionalArray(GeminiTool),
-  toolConfig: Schema.optional(GeminiToolConfig),
-  generationConfig: Schema.optional(GeminiGenerationConfig),
-  continuationToken: Schema.optional(Schema.String),
+export type GeminiBody = {
+  readonly cachedContent?: string
+  readonly contents: ReadonlyArray<GeminiContent>
+  readonly labels?: Readonly<Record<string, string>>
+  readonly safetySettings?: ReadonlyArray<typeof GeminiGenerateContent.SafetySetting.Type>
+  readonly serviceTier?: string
+  readonly systemInstruction?: { readonly parts: ReadonlyArray<{ readonly text: string }> }
+  readonly tools?: ReadonlyArray<{
+    readonly functionDeclarations: ReadonlyArray<{
+      readonly name: string
+      readonly description: string
+      readonly parametersJsonSchema: JsonObject
+    }>
+  }>
+  readonly toolConfig?: {
+    readonly functionCallingConfig: {
+      readonly mode: "AUTO" | "NONE" | "ANY"
+      readonly allowedFunctionNames?: ReadonlyArray<string>
+    }
+  }
+  readonly generationConfig?: {
+    readonly maxOutputTokens?: number
+    readonly temperature?: number
+    readonly topP?: number
+    readonly topK?: number
+    readonly frequencyPenalty?: number
+    readonly presencePenalty?: number
+    readonly seed?: number
+    readonly stopSequences?: ReadonlyArray<string>
+    readonly thinkingConfig?: {
+      readonly thinkingBudget?: number
+      readonly includeThoughts?: boolean
+      readonly thinkingLevel?: typeof GeminiThinkingLevel.Type
+    }
+  }
+  readonly continuationToken?: string
 }
-const GeminiBody = Schema.Struct(GeminiBodyFields)
-export type GeminiBody = Schema.Schema.Type<typeof GeminiBody>
 
 const GeminiUsage = Schema.Struct({
   cachedContentTokenCount: optionalNull(Schema.Number),
@@ -239,7 +217,7 @@ type GeminiEvent = Schema.Schema.Type<typeof GeminiEvent>
 
 interface ParserState {
   readonly route: string
-  readonly providerMetadataKey: string
+  readonly metadataKey: string
   readonly finishReason?: string
   readonly hasToolCalls: boolean
   readonly promptFeedback?: GeminiPromptFeedback
@@ -267,7 +245,7 @@ const lowerTool = (tool: ToolDefinition) => ({
 })
 
 const lowerToolConfig = (toolChoice: NonNullable<LLMRequest["toolChoice"]>) =>
-  ProviderShared.matchToolChoice("Gemini", toolChoice, {
+  ProviderShared.matchToolChoice(toolChoice, {
     auto: () => ({ functionCallingConfig: { mode: "AUTO" as const } }),
     none: () => ({ functionCallingConfig: { mode: "NONE" as const } }),
     required: () => ({ functionCallingConfig: { mode: "ANY" as const } }),
@@ -279,24 +257,24 @@ const lowerContentPart = Effect.fnUntraced(function* (part: TextPart | MediaPart
   return yield* GeminiGenerateContent.mediaPart("Gemini", part.media)
 })
 
-const providerMetadata = (key: string, metadata: Record<string, unknown>): ProviderMetadata => ({ [key]: metadata })
+const nativeMetadata = (key: string, metadata: Record<string, unknown>): NativeMetadata => ({ [key]: metadata })
 
 const signatureMetadata = (key: string, signature: string | undefined) =>
-  signature ? providerMetadata(key, { thoughtSignature: signature }) : undefined
+  signature ? nativeMetadata(key, { thoughtSignature: signature }) : undefined
 
-const thoughtSignature = (metadata: ProviderMetadata | undefined, key: string) => {
+const thoughtSignature = (metadata: NativeMetadata | undefined, key: string) => {
   const value = metadata?.[key]
   return typeof value?.thoughtSignature === "string" ? value.thoughtSignature : undefined
 }
 
 const lowerToolCall = (part: ToolCallPart, omitIds: boolean, metadataKey: string) => ({
   functionCall: { ...(omitIds ? {} : { id: part.id }), name: part.name, args: part.input },
-  thoughtSignature: thoughtSignature(part.providerMetadata, metadataKey),
+  thoughtSignature: thoughtSignature(part.native, metadataKey),
 })
 
 const lowerMessages = Effect.fnUntraced(function* (request: LLMRequest) {
   const contents: GeminiContent[] = []
-  const metadataKey = request.model.route.providerMetadataKey ?? request.model.provider
+  const metadataKey = request.model.api.metadataKey ?? request.model.provider
   const omitCallIds = omitsFunctionCallIds(request.model.id)
   const legacyToolMedia = routesLegacyToolMedia(request.model.id)
   let pendingMedia: Array<GeminiInlineDataPart | typeof GeminiFileDataPart.Type> | undefined
@@ -320,7 +298,7 @@ const lowerMessages = Effect.fnUntraced(function* (request: LLMRequest) {
     }
 
     if (message.role === "user") {
-      const parts: Array<Schema.Schema.Type<typeof GeminiContentPart>> = []
+      const parts: Array<GeminiContentPart> = []
       for (const part of message.content) {
         parts.push(yield* lowerContentPart(part))
       }
@@ -329,7 +307,7 @@ const lowerMessages = Effect.fnUntraced(function* (request: LLMRequest) {
     }
 
     if (message.role === "assistant") {
-      const parts: Array<Schema.Schema.Type<typeof GeminiContentPart>> = []
+      const parts: Array<GeminiContentPart> = []
       // Parallel Gemini 3 calls may carry one signature on the first call; unsigned sibling calls are valid.
       let hasSignedToolCall = false
       for (const part of message.content) {
@@ -341,20 +319,20 @@ const lowerMessages = Effect.fnUntraced(function* (request: LLMRequest) {
             "media",
           ])
         if (part.type === "text") {
-          parts.push({ text: part.text, thoughtSignature: thoughtSignature(part.providerMetadata, metadataKey) })
+          parts.push({ text: part.text, thoughtSignature: thoughtSignature(part.native, metadataKey) })
           continue
         }
         // Generated images replay as model-role inline data so multi-turn image editing keeps the prior output.
         if (part.type === "media") {
           const lowered = yield* lowerContentPart(part)
-          parts.push({ ...lowered, thoughtSignature: thoughtSignature(part.providerMetadata, metadataKey) })
+          parts.push({ ...lowered, thoughtSignature: thoughtSignature(part.native, metadataKey) })
           continue
         }
         if (part.type === "reasoning") {
           parts.push({
             text: part.text,
             thought: true,
-            thoughtSignature: thoughtSignature(part.providerMetadata, metadataKey),
+            thoughtSignature: thoughtSignature(part.native, metadataKey),
           })
           continue
         }
@@ -373,7 +351,7 @@ const lowerMessages = Effect.fnUntraced(function* (request: LLMRequest) {
       continue
     }
 
-    const parts: Array<Schema.Schema.Type<typeof GeminiContentPart>> = []
+    const parts: Array<GeminiContentPart> = []
     for (const part of message.content) {
       if (part.result.type !== "content") {
         parts.push({
@@ -422,10 +400,12 @@ const lowerMessages = Effect.fnUntraced(function* (request: LLMRequest) {
   return contents
 })
 
-const fromRequest = Effect.fn("Gemini.fromRequest")(function* (request: LLMRequest) {
+const fromRequest = Effect.fn("Gemini.fromRequest")(function* (
+  request: LLMRequest,
+): Effect.fn.Return<GeminiBody, AIError> {
   const definitions = ProviderShared.flattenTools(request.tools)
   const hasTools = definitions.length > 0
-  const options = yield* decodeOptions(request.providerOptions ?? {})
+  const options = yield* decodeOptions(request.native ?? {})
   const generationConfig = {
     maxOutputTokens: request.maxTokens,
     temperature: request.temperature,
@@ -467,7 +447,7 @@ const fromRequest = Effect.fn("Gemini.fromRequest")(function* (request: LLMReque
           },
         ]
       : undefined,
-    toolConfig: hasTools && request.toolChoice ? yield* lowerToolConfig(request.toolChoice) : undefined,
+    toolConfig: hasTools && request.toolChoice ? lowerToolConfig(request.toolChoice) : undefined,
     generationConfig: Object.values(generationConfig).some((value) => value !== undefined)
       ? generationConfig
       : undefined,
@@ -509,8 +489,8 @@ const mapUsage = (
     cacheReadInputTokens: cached,
     reasoningTokens: thoughts,
     totalTokens: ProviderShared.totalTokens(promptTokens, outputTokens, usage.totalTokenCount ?? undefined),
-    cost: usage.cost,
-    providerMetadata: providerMetadata(metadataKey, metadata),
+    cost: usage.cost == null ? undefined : ProviderShared.charged(usage.cost),
+    native: nativeMetadata(metadataKey, metadata),
   })
 }
 
@@ -564,7 +544,7 @@ const mapFinishReason = (finishReason: string | undefined, hasToolCalls: boolean
   return "unknown"
 }
 
-const finish = (state: ParserState): ReadonlyArray<LLMEvent> => {
+const finish = (state: ParserState): ReadonlyArray<StreamEvent> => {
   // `?? undefined` normalizes an explicit `null` blockReason back to absent so
   // the "nothing to finish" check below keeps its meaning.
   const promptBlockReason =
@@ -572,36 +552,33 @@ const finish = (state: ParserState): ReadonlyArray<LLMEvent> => {
   const finishReason = state.finishReason ?? promptBlockReason
   if (finishReason === undefined && state.usage === undefined && state.continuedUsage === undefined) return []
 
-  const events: LLMEvent[] = []
+  const events: StreamEvent[] = []
   let lifecycle = state.lifecycle
   if (state.reasoningId !== undefined)
     lifecycle = Lifecycle.reasoningEnd(
       lifecycle,
       events,
       state.reasoningId,
-      signatureMetadata(state.providerMetadataKey, state.reasoningSignature),
+      signatureMetadata(state.metadataKey, state.reasoningSignature),
     )
   if (state.textId !== undefined)
     lifecycle = Lifecycle.textEnd(
       lifecycle,
       events,
       state.textId,
-      signatureMetadata(state.providerMetadataKey, state.textSignature),
+      signatureMetadata(state.metadataKey, state.textSignature),
     )
   Lifecycle.finish(lifecycle, events, {
-    reason: {
-      normalized:
-        promptBlockReason === undefined ? mapFinishReason(finishReason, state.hasToolCalls) : "content-filter",
-      raw: finishReason,
-    },
+    reason: promptBlockReason === undefined ? mapFinishReason(finishReason, state.hasToolCalls) : "content-filter",
+    raw: finishReason,
     usage:
       state.continuedUsage === undefined
-        ? mapUsage(state.usage, state.providerMetadataKey)
-        : mapContinuedUsage([...state.continuedUsage, state.usage ?? {}], state.providerMetadataKey),
-    providerMetadata:
+        ? mapUsage(state.usage, state.metadataKey)
+        : mapContinuedUsage([...state.continuedUsage, state.usage ?? {}], state.metadataKey),
+    native:
       state.promptFeedback === undefined
         ? undefined
-        : providerMetadata(state.providerMetadataKey, { promptFeedback: state.promptFeedback }),
+        : nativeMetadata(state.metadataKey, { promptFeedback: state.promptFeedback }),
   })
   return events
 }
@@ -652,7 +629,7 @@ const step = (state: ParserState, event: GeminiEvent | NextRequest) => {
     )
   if (!candidate?.content) return Effect.succeed([nextState, []] as const)
 
-  const events: LLMEvent[] = []
+  const events: StreamEvent[] = []
   let hasToolCalls = nextState.hasToolCalls
   let lifecycle = nextState.lifecycle
   let reasoningSignature = nextState.reasoningSignature
@@ -663,7 +640,7 @@ const step = (state: ParserState, event: GeminiEvent | NextRequest) => {
   let nextTextId = nextState.nextTextId
   // Supplier ids must be tracked across chunks of the same response, not just within one event's parts.
   const seenCallIds = new Set(nextState.seenCallIds)
-  const signed = (signature: string | undefined) => signatureMetadata(state.providerMetadataKey, signature)
+  const signed = (signature: string | undefined) => signatureMetadata(state.metadataKey, signature)
   const endReasoning = () => {
     if (reasoningId === undefined) return
     lifecycle = Lifecycle.reasoningEnd(lifecycle, events, reasoningId, signed(reasoningSignature))
@@ -699,11 +676,11 @@ const step = (state: ParserState, event: GeminiEvent | NextRequest) => {
     else if (signature !== undefined && "text" in part) textSignature = signature
     // Image-capable Gemini models return generated images as inline data parts; surface them as first-class output.
     if ("inlineData" in part) {
-      lifecycle = Lifecycle.stepStart(lifecycle, events)
+      lifecycle = Lifecycle.start(lifecycle)
       events.push(
-        LLMEvent.media({
+        StreamEvent.media({
           media: Media.base64(part.inlineData.data, part.inlineData.mimeType),
-          providerMetadata: signed(signature),
+          native: signed(signature),
         }),
       )
       continue
@@ -740,13 +717,13 @@ const step = (state: ParserState, event: GeminiEvent | NextRequest) => {
       const id = supplied !== undefined && !duplicate ? supplied : `tool_${crypto.randomUUID().replaceAll("-", "")}`
       endReasoning()
       endText()
-      lifecycle = Lifecycle.stepStart(lifecycle, events)
+      lifecycle = Lifecycle.start(lifecycle)
       events.push(
-        LLMEvent.toolCall({
+        StreamEvent.toolCall({
           id,
           name: part.functionCall.name,
           input,
-          providerMetadata: signed(signature),
+          native: signed(signature),
         }),
       )
       hasToolCalls = true
@@ -804,7 +781,7 @@ export const transport: Transport<GeminiBody, Prepared, unknown> = {
   prepare: (input) => sse.prepare(input).pipe(Effect.map((http) => ({ http, input }))),
   execute: (prepared, request, runtime) =>
     Effect.gen(function* () {
-      const route = request.model.route.id
+      const route = request.model.api.name
       const label = `${request.model.provider}/${route}`
       // Frames are parsed once here, so errors recover each frame's raw text for their body.
       const raw = new WeakMap<object, string>()
@@ -866,13 +843,12 @@ export const transport: Transport<GeminiBody, Prepared, unknown> = {
 // Protocol And Gemini Route
 // =============================================================================
 /**
- * The Gemini protocol — request body construction, body schema, and the
+ * The Gemini protocol — request body construction and the
  * streaming-event state machine shared by Google AI Studio and Vertex Gemini.
  */
 export const protocol = Protocol.make({
   id: ADAPTER,
   body: {
-    schema: GeminiBody,
     from: fromRequest,
   },
   // Gemini's schema rules are this API's default, including for tuned endpoints whose IDs do not name Gemini.
@@ -880,8 +856,8 @@ export const protocol = Protocol.make({
   stream: {
     event: Schema.Union([Schema.instanceOf(NextRequest), GeminiEvent]),
     initial: (request): ParserState => ({
-      route: `${request.model.provider}/${request.model.route.id}`,
-      providerMetadataKey: request.model.route.providerMetadataKey ?? request.model.provider,
+      route: `${request.model.provider}/${request.model.api.name}`,
+      metadataKey: request.model.api.metadataKey ?? request.model.provider,
       hasToolCalls: false,
       lifecycle: Lifecycle.initial(),
       nextReasoningId: 0,
@@ -892,17 +868,10 @@ export const protocol = Protocol.make({
   },
 })
 
-export const route = Route.make({
-  id: ADAPTER,
-  provider: "google",
-  providerMetadataKey: "google",
-  protocol,
-  // Gemini's path embeds the model id and pins SSE framing at the URL level.
-  endpoint: Endpoint.path(({ request }) => `/models/${request.model.id}:streamGenerateContent?alt=sse`, {
-    baseURL: DEFAULT_BASE_URL,
-  }),
-  auth: Auth.none,
-  transport,
-})
+// Gemini's path embeds the model id and pins SSE framing at the URL level.
+const path = ({ request }: EndpointInput<GeminiBody>) => `/models/${request.model.id}:streamGenerateContent?alt=sse`
+
+/** The Gemini API, which any host binds with its own base URL and auth. */
+export const api = Api.http({ name: "generate-content", kind: "language", protocol, path, transport })
 
 export * as Gemini from "./gemini.js"

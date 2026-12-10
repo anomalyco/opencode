@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test"
-import { DialogModel } from "../../src/component/dialog-model"
+import { DialogModel, openAfterSignIn } from "../../src/component/dialog-model"
 import { model, renderLocal } from "../fixture/local"
 import { directory, json } from "../fixture/tui-client"
 
@@ -121,7 +121,15 @@ test("checks the connection in the session location instead of the launch direct
           data: [
             { id: "opencode", name: "OpenCode", activation: "auto", package: "opencode" },
             ...(inSession
-              ? [{ id: "deepseek", name: "DeepSeek", integrationID: "deepseek", activation: "enabled", package: "deepseek" }]
+              ? [
+                  {
+                    id: "deepseek",
+                    name: "DeepSeek",
+                    integrationID: "deepseek",
+                    activation: "enabled",
+                    package: "deepseek",
+                  },
+                ]
               : []),
           ],
         })
@@ -193,3 +201,16 @@ const freeCost = {
   output: 0,
   cache: { read: 0, write: 0 },
 }
+
+test("selects Gemini 4 Hydrogen at high right after a Google AI plan sign-in", async () => {
+  await using setup = await renderLocal({
+    models: [
+      { ...model("gemini-4-neon", ["low", "high"]), providerID: "google-ai-plan" },
+      { ...model("gemini-4-hydrogen", ["low", "high"]), providerID: "google-ai-plan" },
+    ],
+  })
+  openAfterSignIn(setup.local, setup.dialog, "google-ai-plan")
+  expect(setup.local.model.current()).toEqual({ providerID: "google-ai-plan", modelID: "gemini-4-hydrogen" })
+  expect(setup.local.model.variant.current()).toBe("high")
+  expect(setup.dialog.stack).toHaveLength(0)
+})

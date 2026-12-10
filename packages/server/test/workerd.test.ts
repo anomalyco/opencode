@@ -1,5 +1,5 @@
 import { expect } from "bun:test"
-import { Cause, Effect, Exit, Layer, Sink, Stream } from "effect"
+import { Clock, Context, Deferred, Effect, Layer, Option, Result, Schema, Sink, Stream } from "effect"
 import { ChildProcessSpawner } from "effect/process"
 import { TestClock } from "effect/testing"
 import { AppNodeBuilder } from "@opencode/core/effect/app-node-builder"
@@ -7,7 +7,15 @@ import { Environment, makeFiles, makeMemoryDriver } from "@opencode/core/environ
 import { FileSystem } from "@opencode/core/filesystem"
 import { Database } from "@opencode/core/database/database"
 import { Location } from "@opencode/core/location"
+import { LocationServiceMap } from "@opencode/core/location-service-map"
+import { Image } from "@opencode/core/image"
 import { Identity } from "@opencode/core/machine/identity"
+import { Machine } from "@opencode/core/machine/index"
+import { Iroh } from "@opencode/core/machine/iroh"
+import { Join } from "@opencode/core/machine/join"
+import { Link } from "@opencode/core/machine/link"
+import { Machines } from "@opencode/core/machine/machines"
+import { Noise } from "@opencode/core/machine/noise"
 import { Project } from "@opencode/core/project"
 import { Pty } from "@opencode/core/pty"
 import { ProjectTable } from "@opencode/core/project/sql"
@@ -18,11 +26,16 @@ import { Workspace } from "@opencode/core/workspace"
 import { Worktree } from "@opencode/core/worktree"
 import { LayerNode } from "@opencode/util/effect/layer-node"
 import { WorkspaceDriver } from "@opencode/core/workspace/driver"
+import { bytesToBase64 } from "@opencode/util/base64"
+import { PluginUpdate } from "@opencode/core/plugin/update"
 import { Npm } from "@opencode/util/npm"
 import { makeDurableObjectStorage } from "../../core/test/fixture/durable-object-storage"
 import { location } from "../../core/test/fixture/location"
+import { trackSleeps } from "../../core/test/lib/clock"
 import { it } from "../../core/test/lib/effect"
+import { ServerFetch } from "../src/fetch"
 import { ServerWorkerd } from "../src/workerd"
+import type { WorkerdMachineLink } from "../src/workerd-machine-link"
 
 // Covers the profile's replacement graph composing and the database booting
 // through the injected Durable Object storage.
@@ -52,6 +65,49 @@ it.live("boots the workerd profile over durable object storage", () =>
 
     // alarm() runs cleanly as a no-op when no workspaces are pending suspension.
     yield* Effect.promise(() => handler.alarm())
+  }),
+)
+
+it.live("answers 503 for filesystem and pty routes on a bare workerd location", () =>
+  Effect.gen(function* () {
+    const handler = yield* ServerWorkerd.create({
+      storage: makeDurableObjectStorage(),
+      password: "secret",
+      app: { version: "workerd-test" },
+      config: { content: "{}" },
+    })
+    const authorization = `Basic ${btoa("opencode:secret")}`
+    const request = (method: string, path: string, body?: string, contentType = "application/json") =>
+      Effect.promise(() =>
+        handler(
+          new Request(`http://opencode.local${path}`, {
+            method,
+            headers: { authorization, ...(body === undefined ? {} : { "content-type": contentType }) },
+            body,
+          }),
+        ),
+      )
+    const expectUnavailable = (service: string, method: string, path: string, body?: string, contentType?: string) =>
+      Effect.gen(function* () {
+        const response = yield* request(method, path, body, contentType)
+        expect(response.status).toBe(503)
+        expect(yield* Effect.promise(() => response.json())).toMatchObject({
+          _tag: "ServiceUnavailableError",
+          service,
+        })
+      })
+
+    yield* expectUnavailable("filesystem", "GET", "/api/fs/list?location[directory]=/")
+    yield* expectUnavailable("filesystem", "GET", "/api/fs/read/a.txt?location[directory]=/")
+    yield* expectUnavailable("filesystem", "GET", "/api/fs/find?location[directory]=/&query=a")
+    yield* expectUnavailable(
+      "filesystem",
+      "POST",
+      "/api/experimental/fs/write?location[directory]=/&path=/out.txt",
+      "unavailable",
+      "application/octet-stream",
+    )
+    yield* expectUnavailable("pty", "POST", "/api/pty?location[directory]=/", "{}")
   }),
 )
 
@@ -137,6 +193,8 @@ it.effect("closes workerd workspace connections immediately and suspends idle wo
     const result = yield* Workspace.Service.use((workspace) => workspace.suspendIdle()).pipe(Effect.provide(layer))
     expect(result).toEqual([workspaceID])
     expect(suspended).toEqual([workspaceID])
+    // Once no pending idle deadlines remain, the DO alarm is cleared via deleteAlarm().
+    expect(yield* Effect.promise(() => storage.getAlarm())).toBeNull()
   }),
 )
 
@@ -206,39 +264,30 @@ it.effect(
         }),
       ).pipe(Effect.provide(workspaceLayer))
 
-      // Bare workerd location (no workspace) dies cleanly without touching node:fs across read, list, write, and find.
+      // Bare workerd location (no workspace) reports a typed unavailable error without touching node:fs
+      // across read, list, write, and find.
       const bareLayer = AppNodeBuilder.build(FileSystem.node, [
         ...ServerWorkerd.replacements({ storage }),
         Location.node.replace(
           Layer.succeed(Location.Service, Location.Service.of(location({ directory: AbsolutePath.make("/") }))),
         ),
       ])
-      const expectDefectContaining = (effect: Effect.Effect<unknown, unknown, FileSystem.Service>, expected: string) =>
+      const expectUnavailable = (effect: Effect.Effect<unknown, unknown, FileSystem.Service>) =>
         effect.pipe(
           Effect.provide(bareLayer),
-          Effect.exit,
-          Effect.map((exit) => {
-            expect(Exit.isFailure(exit) && Cause.hasDies(exit.cause)).toBe(true)
-            if (Exit.isFailure(exit)) expect(Cause.pretty(exit.cause)).toContain(expected)
+          Effect.flip,
+          Effect.map((error) => {
+            expect(error).toMatchObject({
+              _tag: "FileSystem.UnavailableError",
+              message: expect.stringContaining("no execution plane"),
+            })
           }),
         )
 
-      yield* expectDefectContaining(
-        FileSystem.Service.use((fs) => fs.list()),
-        "no execution plane",
-      )
-      yield* expectDefectContaining(
-        FileSystem.Service.use((fs) => fs.read({ path: RelativePath.make("a.txt") })),
-        "no execution plane",
-      )
-      yield* expectDefectContaining(
-        FileSystem.Service.use((fs) => fs.write({ path: "a.txt", data: new Uint8Array([1]) })),
-        "no execution plane",
-      )
-      yield* expectDefectContaining(
-        FileSystem.Service.use((fs) => fs.find({ query: "a" })),
-        "Search is not available",
-      )
+      yield* expectUnavailable(FileSystem.Service.use((fs) => fs.list()))
+      yield* expectUnavailable(FileSystem.Service.use((fs) => fs.read({ path: RelativePath.make("a.txt") })))
+      yield* expectUnavailable(FileSystem.Service.use((fs) => fs.write({ path: "a.txt", data: new Uint8Array([1]) })))
+      yield* expectUnavailable(FileSystem.Service.use((fs) => fs.find({ query: "a" })))
     }),
 )
 
@@ -283,17 +332,318 @@ it.effect("degrades Snapshot, Vcs, and Worktree cleanly on workerd through Envir
   }),
 )
 
-it.effect("wires Pty.unsupportedLayer in ServerWorkerd.replacements", () =>
+it.effect("gates Pty on EnvironmentHost in ServerWorkerd.replacements", () =>
   Effect.gen(function* () {
     const pty = yield* Pty.Service
     const id = Pty.ID.make("pty_workerd")
     expect(yield* pty.list()).toEqual([])
     expect(yield* pty.get(id).pipe(Effect.flip)).toEqual(new Pty.NotFoundError({ ptyID: id }))
-    const created = yield* pty.create({}).pipe(Effect.exit)
-    expect(Exit.isFailure(created) && Cause.hasDies(created.cause)).toBe(true)
-    if (Exit.isFailure(created))
-      expect(Cause.pretty(created.cause)).toContain("Pty.create is not supported in this runtime")
+    expect(yield* pty.create({}).pipe(Effect.flip)).toMatchObject({
+      _tag: "Pty.UnavailableError",
+      message: "PTY sessions are not available in this runtime",
+    })
   }).pipe(
-    Effect.provide(AppNodeBuilder.build(Pty.node, ServerWorkerd.replacements({ storage: makeDurableObjectStorage() }))),
+    Effect.provide(
+      AppNodeBuilder.build(Pty.node, [
+        ...ServerWorkerd.replacements({ storage: makeDurableObjectStorage() }),
+        Location.node.replace(
+          Layer.succeed(Location.Service, Location.Service.of(location({ directory: AbsolutePath.make("/") }))),
+        ),
+      ]),
+    ),
   ),
+)
+
+it.effect("replaces Image.Service when ServerWorkerd options.image is supplied", () =>
+  Effect.gen(function* () {
+    const input = new Uint8Array([1, 2, 3, 4])
+    const resized = new Uint8Array([9, 8])
+    const seen: ServerWorkerd.ImageResizerInput[] = []
+    const storage = makeDurableObjectStorage()
+    const layer = AppNodeBuilder.build(
+      Image.node,
+      ServerWorkerd.replacements({
+        storage,
+        image: async (request) => {
+          seen.push(request)
+          return { bytes: resized, mime: "image/jpeg" }
+        },
+      }),
+    )
+
+    const result = yield* Image.Service.use((image) =>
+      Effect.gen(function* () {
+        yield* image.transform((editor) => editor.configure({ maxWidth: 1_024 }))
+        return yield* image.normalize("photo.png", {
+          uri: "file:///photo.png",
+          content: bytesToBase64(input),
+          encoding: "base64",
+          mime: "image/png",
+        })
+      }),
+    ).pipe(Effect.provide(layer))
+
+    expect(seen).toHaveLength(1)
+    expect(seen[0]?.bytes).toEqual(input)
+    expect(seen[0]?.mime).toBe("image/png")
+    expect(seen[0]?.limits.maxWidth).toBe(1_024)
+    expect(result.mime).toBe("image/jpeg")
+    expect(result.content).toBe(bytesToBase64(resized))
+
+    // Omitting options.image leaves Image.node untouched.
+    const withoutImage = ServerWorkerd.replacements({ storage })
+    expect(withoutImage.length).toBe(
+      ServerWorkerd.replacements({ storage, image: ({ bytes, mime }) => ({ bytes, mime }) }).length - 1,
+    )
+  }),
+)
+
+it.effect("leaves zero pending idle timers after booting ServerWorkerd", () =>
+  Effect.gen(function* () {
+    const sleeps = yield* trackSleeps
+    yield* Effect.gen(function* () {
+      const handler = yield* ServerWorkerd.create({
+        storage: makeDurableObjectStorage(),
+        password: "secret",
+        app: { version: "workerd-test" },
+        config: { content: "{}" },
+      })
+      const response = yield* Effect.promise(() =>
+        handler(
+          new Request("http://opencode.local/api/info", {
+            headers: { authorization: `Basic ${btoa("opencode:secret")}` },
+          }),
+        ),
+      )
+      expect(response.status).toBe(200)
+      yield* Effect.yieldNow
+      expect(sleeps.pending()).toBe(0)
+      expect(sleeps.total()).toBe(0)
+
+      yield* TestClock.adjust("24 hours")
+      expect(sleeps.pending()).toBe(0)
+      expect(sleeps.total()).toBe(0)
+    }).pipe(Effect.provideService(Clock.Clock, sleeps.clock))
+  }),
+)
+
+it.effect("skips the 24-hour PluginUpdate interval loop when Npm is unsupported", () =>
+  Effect.gen(function* () {
+    const sleeps = yield* trackSleeps
+    const layer = AppNodeBuilder.build(
+      PluginUpdate.node,
+      ServerWorkerd.replacements({ storage: makeDurableObjectStorage() }),
+    )
+    yield* Effect.gen(function* () {
+      const updates = yield* PluginUpdate.Service
+      expect(yield* updates.check("some-plugin")).toBe(false)
+      yield* Effect.yieldNow
+      expect(sleeps.pending()).toBe(0)
+      yield* TestClock.adjust(PluginUpdate.interval)
+      expect(sleeps.pending()).toBe(0)
+      expect(sleeps.total()).toBe(0)
+    }).pipe(Effect.provide(layer), Effect.provideService(Clock.Clock, sleeps.clock))
+  }),
+)
+
+it.effect(
+  "waking ServerWorkerd with a hibernated machine socket skips configLocation and leaves zero pending timers",
+  () =>
+    Effect.gen(function* () {
+      const storage = makeDurableObjectStorage()
+      const seedLayer = AppNodeBuilder.build(
+        LayerNode.group([Database.node, Machines.node, Identity.node]),
+        ServerWorkerd.replacements({ storage }),
+      )
+      const id = yield* Machines.Service.use((machines) =>
+        Effect.gen(function* () {
+          const id = yield* machines.add("gpu")
+          const invite = yield* machines.invite(id, { reach: [] })
+          const decoded = Option.getOrThrow(Join.decode(invite))
+          yield* machines.join({ secret: decoded.secret, key: new Uint8Array(32).fill(7) })
+          return id
+        }),
+      ).pipe(Effect.provide(seedLayer))
+
+      const transport = Result.getOrThrow(
+        Result.flatMap(
+          Noise.restoreTransport({
+            send: { key: new Uint8Array(32).fill(1), nonce: 4n },
+            receive: { key: new Uint8Array(32).fill(2), nonce: 4n },
+          }),
+          (restored) => restored.snapshot(),
+        ),
+      )
+      const attachment = {
+        v: 1,
+        ...Schema.encodeSync(Link.Resumable)({
+          machine: id,
+          hello: {
+            type: "hello",
+            protocol: 3,
+            os: "linux",
+            arch: "x64",
+            home: "/home/worker",
+            instance: Machine.Instance.make("wake-1"),
+            processes: [],
+          },
+          transport,
+        }),
+      }
+      const makeSocket = () => {
+        const closed = Deferred.makeUnsafe<number>()
+        const held = { attachment: structuredClone(attachment) as unknown }
+        const socket: WorkerdMachineLink.HibernatableSocket = {
+          readyState: 1,
+          send: () => {},
+          close: (code) => {
+            Deferred.doneUnsafe(closed, Effect.succeed(code))
+          },
+          serializeAttachment: (value) => {
+            held.attachment = structuredClone(value)
+          },
+          deserializeAttachment: () => structuredClone(held.attachment),
+        }
+        return { socket, closed: Deferred.await(closed) }
+      }
+
+      const noIroh = { offline: false, load: async () => undefined, watch: () => {} }
+      const sleeps = yield* trackSleeps
+      const onSocket = makeSocket()
+      const onState: WorkerdMachineLink.State = {
+        acceptWebSocket: () => {},
+        getWebSockets: () => [onSocket.socket],
+      }
+
+      // Wake with machines enabled: machine resumes online without booting configLocation or arming any timers.
+      yield* Effect.gen(function* () {
+        const options: ServerWorkerd.Options = {
+          storage,
+          state: onState,
+          app: { version: "workerd-test" },
+          config: { content: JSON.stringify({ experimental: { machines: true } }) },
+        }
+        const context = yield* ServerFetch.build(ServerWorkerd.routes(options))
+        yield* ServerWorkerd.serve(context, options)
+        yield* Effect.yieldNow
+
+        const machines = Context.get(context, Machines.Service)
+        const locations = Context.get(context, LocationServiceMap.Service)
+        expect(yield* machines.list()).toEqual([
+          { id, status: expect.objectContaining({ type: "online", os: "linux" }) },
+        ])
+        expect(yield* locations.keys).toEqual([])
+        expect(sleeps.pending()).toBe(0)
+        expect(sleeps.total()).toBe(0)
+
+        yield* TestClock.adjust("24 hours")
+        expect(sleeps.pending()).toBe(0)
+        expect(sleeps.total()).toBe(0)
+      }).pipe(Effect.provideService(Clock.Clock, sleeps.clock), Effect.provideService(Iroh.Testing, noIroh))
+
+      // Wake with machines disabled: closes the hibernated socket with 1008 while still booting zero Locations/timers.
+      const offSleeps = yield* trackSleeps
+      const offSocket = makeSocket()
+      const offState: WorkerdMachineLink.State = {
+        acceptWebSocket: () => {},
+        getWebSockets: () => [offSocket.socket],
+      }
+      yield* Effect.gen(function* () {
+        const options: ServerWorkerd.Options = {
+          storage,
+          state: offState,
+          app: { version: "workerd-test" },
+          config: { content: JSON.stringify({ experimental: { machines: false } }) },
+        }
+        const context = yield* ServerFetch.build(ServerWorkerd.routes(options))
+        yield* ServerWorkerd.serve(context, options)
+        expect(yield* offSocket.closed).toBe(1008)
+
+        const machines = Context.get(context, Machines.Service)
+        const locations = Context.get(context, LocationServiceMap.Service)
+        expect(yield* machines.list()).toEqual([{ id, status: { type: "offline" } }])
+        expect(yield* locations.keys).toEqual([])
+        expect(offSleeps.pending()).toBe(0)
+        expect(offSleeps.total()).toBe(0)
+      }).pipe(Effect.provideService(Clock.Clock, offSleeps.clock), Effect.provideService(Iroh.Testing, noIroh))
+
+      // Wake with {env:...} substitution in inline config: evaluated at layer build time, not route construction time.
+      const envKey = "OPENCODE_WORKERD_MACHINES_TEST"
+      const withEnv = (value: string) =>
+        Effect.acquireRelease(
+          Effect.sync(() => {
+            const previous = process.env[envKey]
+            process.env[envKey] = value
+            return previous
+          }),
+          (previous) =>
+            Effect.sync(() => {
+              if (previous === undefined) delete process.env[envKey]
+              else process.env[envKey] = previous
+            }),
+        )
+
+      const envOnSleeps = yield* trackSleeps
+      const envOnSocket = makeSocket()
+      const envOnOptions: ServerWorkerd.Options = {
+        storage,
+        state: {
+          acceptWebSocket: () => {},
+          getWebSockets: () => [envOnSocket.socket],
+        },
+        app: { version: "workerd-test" },
+        config: { content: `{ "experimental": { "machines": {env:${envKey}} } }` },
+      }
+      // Build routes before setting process.env to prove MachinesFlag.inline evaluates inside Layer.effect.
+      const envOnRoutes = ServerWorkerd.routes(envOnOptions)
+      yield* Effect.gen(function* () {
+        yield* withEnv("true")
+        const context = yield* ServerFetch.build(envOnRoutes)
+        yield* ServerWorkerd.serve(context, envOnOptions)
+        yield* Effect.yieldNow
+
+        const machines = Context.get(context, Machines.Service)
+        const locations = Context.get(context, LocationServiceMap.Service)
+        expect(yield* machines.list()).toEqual([
+          { id, status: expect.objectContaining({ type: "online", os: "linux" }) },
+        ])
+        expect(yield* locations.keys).toEqual([])
+        expect(envOnSleeps.pending()).toBe(0)
+        expect(envOnSleeps.total()).toBe(0)
+      }).pipe(
+        Effect.scoped,
+        Effect.provideService(Clock.Clock, envOnSleeps.clock),
+        Effect.provideService(Iroh.Testing, noIroh),
+      )
+
+      const envOffSleeps = yield* trackSleeps
+      const envOffSocket = makeSocket()
+      const envOffOptions: ServerWorkerd.Options = {
+        storage,
+        state: {
+          acceptWebSocket: () => {},
+          getWebSockets: () => [envOffSocket.socket],
+        },
+        app: { version: "workerd-test" },
+        config: { content: `{ "experimental": { "machines": {env:${envKey}} } }` },
+      }
+      const envOffRoutes = ServerWorkerd.routes(envOffOptions)
+      yield* Effect.gen(function* () {
+        yield* withEnv("false")
+        const context = yield* ServerFetch.build(envOffRoutes)
+        yield* ServerWorkerd.serve(context, envOffOptions)
+        expect(yield* envOffSocket.closed).toBe(1008)
+
+        const machines = Context.get(context, Machines.Service)
+        const locations = Context.get(context, LocationServiceMap.Service)
+        expect(yield* machines.list()).toEqual([{ id, status: { type: "offline" } }])
+        expect(yield* locations.keys).toEqual([])
+        expect(envOffSleeps.pending()).toBe(0)
+        expect(envOffSleeps.total()).toBe(0)
+      }).pipe(
+        Effect.scoped,
+        Effect.provideService(Clock.Clock, envOffSleeps.clock),
+        Effect.provideService(Iroh.Testing, noIroh),
+      )
+    }),
 )

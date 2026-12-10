@@ -69,7 +69,7 @@ async fn execute(
     server: &Connected,
     json: bool,
     exit: &Rc<Cell<u8>>,
-    signal: watch::Receiver<bool>,
+    mut signal: watch::Receiver<bool>,
 ) -> Result<(), Failure> {
     if args.fork && !args.continue_ && args.session.is_none() {
         return Err("--fork requires --continue or --session".into());
@@ -77,7 +77,7 @@ async fn execute(
     if args.worktree.is_some() && (args.continue_ || args.session.is_some()) {
         return Err("--worktree starts a new session and cannot be combined with --continue or --session".into());
     }
-    let root = opencode_local::paths::start_directory()?;
+    let root = opencode_local::paths::current_dir()?;
     let directory = root.to_string_lossy().into_owned();
     let argument = Some(args.message.join(" ")).filter(|message| !message.is_empty());
     // With a message argument, stdin is extra context: a shell pipe is read in full, but the open, silent
@@ -85,15 +85,21 @@ async fn execute(
     let piped = if std::io::stdin().is_terminal() {
         None
     } else if argument.is_some() {
-        read_stdin_if_ready(PIPED_INPUT_GRACE)?
+        read_stdin_async(&mut signal, || read_stdin_if_ready(PIPED_INPUT_GRACE)).await?
     } else {
-        Some(read_stdin()?)
+        read_stdin_async(&mut signal, || read_stdin().map(Some)).await?
     };
+    if *signal.borrow() {
+        return Ok(());
+    }
     let message = merge_input(argument, piped).unwrap_or_default();
     if message.trim_matches(opencode_api::js::is_whitespace).is_empty() {
         return Err("You must provide a message".into());
     }
     let files = args.file.iter().map(|file| files::prepare(file, &root)).collect::<Result<Vec<_>, _>>()?;
+    if *signal.borrow() {
+        return Ok(());
+    }
 
     let client = &server.client;
     let explicit = target::parse_model(args.model.as_deref())?;
@@ -159,6 +165,33 @@ async fn execute(
     .map_err(failed)
 }
 
+async fn read_stdin_async(
+    signal: &mut watch::Receiver<bool>,
+    read: impl FnOnce() -> std::io::Result<Option<String>> + Send + 'static,
+) -> std::io::Result<Option<String>> {
+    if *signal.borrow() {
+        return Ok(None);
+    }
+    let (tx, rx) = tokio::sync::oneshot::channel();
+    // Plain OS thread rather than Tokio's blocking pool so runtime drop never stalls on an open stdin.
+    std::thread::Builder::new().name("opencode-stdin".into()).spawn(move || {
+        let _ = tx.send(read());
+    })?;
+    let aborted = async {
+        if signal.wait_for(|aborted| *aborted).await.is_err() {
+            std::future::pending::<()>().await;
+        }
+    };
+    tokio::select! {
+        biased;
+        _ = aborted => Ok(None),
+        result = rx => match result {
+            Ok(result) if !*signal.borrow() => result,
+            _ => Ok(None),
+        },
+    }
+}
+
 fn read_stdin() -> std::io::Result<String> {
     let mut bytes = Vec::new();
     std::io::stdin().read_to_end(&mut bytes)?;
@@ -173,12 +206,20 @@ fn read_stdin_if_ready(grace: std::time::Duration) -> std::io::Result<Option<Str
     {
         use rustix::event::{PollFd, PollFlags, Timespec, poll};
         use rustix::fs::{FileType, fstat};
+        use rustix::io::Errno;
         let stdin = std::io::stdin();
         let kind = FileType::from_raw_mode(fstat(&stdin)?.st_mode);
         if !matches!(kind, FileType::Fifo | FileType::RegularFile) {
-            let timeout = Timespec { tv_sec: grace.as_secs() as _, tv_nsec: grace.subsec_nanos() as _ };
-            if poll(&mut [PollFd::new(&stdin, PollFlags::IN)], Some(&timeout))? == 0 {
-                return Ok(None);
+            let deadline = std::time::Instant::now() + grace;
+            loop {
+                let remaining = deadline.saturating_duration_since(std::time::Instant::now());
+                let timeout = Timespec { tv_sec: remaining.as_secs() as _, tv_nsec: remaining.subsec_nanos() as _ };
+                match poll(&mut [PollFd::new(&stdin, PollFlags::IN)], Some(&timeout)) {
+                    Ok(0) => return Ok(None),
+                    Ok(_) => break,
+                    Err(Errno::INTR) => continue,
+                    Err(error) => return Err(error.into()),
+                }
             }
         }
     }
@@ -222,4 +263,33 @@ fn report(json: bool, exit: &Cell<u8>, message: &str, session: Option<&str>) {
         return;
     }
     ui::error(message);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn read_stdin_async_cancels_when_aborted() {
+        let (abort, mut signal) = watch::channel(false);
+        let (started_tx, started_rx) = tokio::sync::oneshot::channel();
+        let (release_tx, release_rx) = std::sync::mpsc::channel::<()>();
+        let reader = read_stdin_async(&mut signal, move || {
+            let _ = started_tx.send(());
+            let _ = release_rx.recv();
+            Ok(Some("late".into()))
+        });
+        let (result, _) = tokio::join!(reader, async {
+            let _ = started_rx.await;
+            abort.send_replace(true);
+        });
+        assert_eq!(result.unwrap(), None);
+        drop(release_tx);
+
+        // An already-aborted signal returns without invoking the reader.
+        assert_eq!(read_stdin_async(&mut signal, || panic!("should not read")).await.unwrap(), None);
+
+        let (_keep, mut active) = watch::channel(false);
+        assert_eq!(read_stdin_async(&mut active, || Ok(Some("piped".into()))).await.unwrap().as_deref(), Some("piped"));
+    }
 }

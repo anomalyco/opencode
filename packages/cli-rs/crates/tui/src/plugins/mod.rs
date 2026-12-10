@@ -19,4 +19,4 @@ pub mod stats;
 
 mod keep;
 
-pub(crate) use keep::{hidden, kept};
+pub(crate) use keep::{hidden, kept, recent};

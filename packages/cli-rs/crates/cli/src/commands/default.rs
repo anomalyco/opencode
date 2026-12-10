@@ -17,7 +17,7 @@ use crate::help;
 use crate::output::Exit;
 
 pub fn run(context: &Context, args: &RootArgs) -> error::Result<()> {
-    // Unlike `run` and `mini`, TS changes directory only for an explicit one and ignores `PWD`.
+    // TS changes directory only for an explicit one.
     let directory = match &args.directory {
         // `opencode login` reads as a mistyped command more often than a directory, so answer with help, not ENOENT.
         Some(directory) if !std::path::Path::new(directory).is_dir() => return not_a_directory(directory),
@@ -92,11 +92,14 @@ pub fn run(context: &Context, args: &RootArgs) -> error::Result<()> {
         prompt: args.prompt.clone(),
         new_session_id: session.as_ref().and_then(|(id, found)| (!found).then(|| id.clone())),
         local,
+        standalone: context.server.standalone,
+        cwd: directory.to_str().map(str::to_owned),
         managed: matches!(connection.source, Source::Service { .. }),
         server_executable: connection.executable(),
         auto: args.permissions.auto(),
         environment: local.then(opencode_store::environment::session_environment),
         no_plugins: args.no_plugins,
+        flags: std::env::var("OPENCODE_FLAGS").ok(),
         ..Args::default()
     };
     let plugins = External { config_dir: paths.config.clone(), cwd: directory.clone() };
@@ -117,6 +120,7 @@ pub fn run(context: &Context, args: &RootArgs) -> error::Result<()> {
         args: tui_args,
         keep: Box::new(connection),
         plugins: Some(plugins),
+        resume_token: context.resume_token.clone(),
     })?;
     Ok(())
 }

@@ -1,35 +1,29 @@
 export * as SessionCwdInstructions from "./cwd-instructions.js"
 
 import { makeLocationNode } from "@opencode/util/effect/app-node"
-import { FSUtil } from "@opencode/util/fs-util"
+import { containsDirectory } from "@opencode/util/path"
 import { eq } from "drizzle-orm"
-import { Context, Effect, Layer, Option, Result, Schema } from "effect"
+import { Context, Effect, Layer, Option, Schema } from "effect"
 import { Database } from "../database/database.js"
-import { Environments } from "../environment/environments.js"
+import { Environments } from "../environments.js"
 import { Environment } from "../environment/index.js"
 import { InstructionDiscovery } from "../instruction-discovery.js"
 import { Instructions } from "../instructions/index.js"
 import { Location } from "../location.js"
 import { SessionCwd } from "./cwd.js"
+import { SessionInstructions } from "./instructions.js"
 import type { SessionSchema } from "./schema.js"
 import { InstructionStateTable } from "./sql.js"
 
-// Guidance belongs in context; a file this large is not guidance, so it is skipped instead of crowding out history.
-const MAX_BYTES = 512 * 1024
-
 const key = Instructions.Key.make("core/cwd-instructions")
-
-type Outcome =
-  | { readonly _tag: "Found"; readonly file: InstructionDiscovery.File }
-  /** No such file, or not a file this reads. */
-  | { readonly _tag: "Absent" }
-  /** A read that failed for now, such as a machine that is offline. */
-  | { readonly _tag: "Unavailable" }
+const Value = Schema.Union([InstructionDiscovery.File, Schema.Array(InstructionDiscovery.File)])
+type Value = typeof Value.Type
 
 export interface Interface {
   /**
-   * Loads the working directory's own instruction file: AGENTS.md, or the CLAUDE.md that stands in
-   * for it. Skips when project discovery is off or when InstructionDiscovery already covers the directory.
+   * Loads the working directory's own instruction file(s): AGENTS.md, or the CLAUDE.md that stands in
+   * for it. On non-local locations, walks ancestors up to `location.project.directory`. Skips when
+   * project discovery is off or when local InstructionDiscovery already covers the directory.
    */
   readonly load: (
     cwd: SessionCwd.Resolved | undefined,
@@ -39,20 +33,19 @@ export interface Interface {
 
 export class Service extends Context.Service<Service, Interface>()("@opencode/SessionCwdInstructions") {}
 
-const source = (read: Effect.Effect<InstructionDiscovery.File | Instructions.Unavailable | Instructions.Removed>) =>
-  Instructions.make<InstructionDiscovery.File>({
+const render = (value: Value) => InstructionDiscovery.render(Array.isArray(value) ? value : [value])
+
+const source = (read: Effect.Effect<Value | Instructions.Unavailable | Instructions.Removed>) =>
+  Instructions.make<Value>({
     key,
-    codec: Schema.toCodecJson(InstructionDiscovery.File),
+    codec: Schema.toCodecJson(Value),
     read,
     render: {
-      initial: (file) => `Instructions from: ${file.path}\n${file.content}`,
-      changed: (_previous, file) => `Instructions from: ${file.path}\n${file.content}`,
+      initial: render,
+      changed: (_previous, current) => render(current),
       removed: () => "The previous working directory instructions no longer apply.",
     },
   })
-
-const absent: Outcome = { _tag: "Absent" }
-const unavailable: Outcome = { _tag: "Unavailable" }
 
 const layer = Layer.effect(
   Service,
@@ -76,48 +69,34 @@ const layer = Layer.effect(
         )
     }
 
-    const coveredByDiscovery = (cwd: SessionCwd.Resolved) => {
-      if (cwd.environment.id !== environment.id) return false
-      if (cwd.absolute === location.directory) return true
-      // InstructionDiscovery walks up from location.directory to location.project.directory,
-      // so any local ancestor along that chain is already loaded.
-      return (
-        FSUtil.contains(location.project.directory, cwd.absolute) && FSUtil.contains(cwd.absolute, location.directory)
-      )
-    }
-
-    const candidate = (cwd: SessionCwd.Resolved, name: string): Effect.Effect<Outcome> =>
-      Effect.gen(function* () {
-        const target = cwd.environment.path.join(cwd.absolute, name)
-        // One bounded read follows symlinks and rejects oversized targets before decoding.
-        const file = yield* Effect.result(cwd.environment.files.read(target, { offset: 0, length: MAX_BYTES + 1 }))
-        if (Result.isFailure(file)) return file.failure._tag === "Environment.Failed" ? unavailable : absent
-        if (file.success.info.size > MAX_BYTES || file.success.bytes.byteLength > MAX_BYTES) return absent
-        return {
-          _tag: "Found",
-          file: new InstructionDiscovery.File({
-            path: SessionCwd.format(cwd, target, environment.id),
-            content: new TextDecoder().decode(file.success.bytes),
-          }),
-        }
-      })
+    const coveredByDiscovery = (cwd: SessionCwd.Resolved) =>
+      environment.local &&
+      cwd.environment.id === environment.id &&
+      (cwd.absolute === location.directory ||
+        (containsDirectory(location.project.directory, cwd.absolute) &&
+          containsDirectory(cwd.absolute, location.directory)))
 
     const read = (cwd: SessionCwd.Resolved, sessionID: SessionSchema.ID | undefined) =>
       Effect.gen(function* () {
-        const candidates = yield* Effect.forEach(
-          InstructionDiscovery.filenames(discovery),
-          (name) => candidate(cwd, name),
-          { concurrency: "unbounded" },
-        )
-        // Candidates stay in priority order (AGENTS.md before CLAUDE.md). On a transient error,
-        // preserve previously loaded instructions via `unavailable`, but return `removed` when
-        // nothing was loaded yet so an offline or removed machine never blocks the first step.
-        for (const outcome of candidates) {
-          if (outcome._tag === "Found") return outcome.file
-          if (outcome._tag === "Unavailable")
-            return (yield* hasStoredInstructions(sessionID)) ? Instructions.unavailable : Instructions.removed
-        }
-        return Instructions.removed
+        const stop =
+          !environment.local &&
+          cwd.environment.id === environment.id &&
+          containsDirectory(location.project.directory, cwd.absolute)
+            ? location.project.directory
+            : cwd.absolute
+        const discovered = yield* SessionInstructions.discoverUp({
+          environment: cwd.environment,
+          start: cwd.absolute,
+          stop,
+          names: InstructionDiscovery.filenames(discovery),
+          formatPath: (target) => SessionCwd.format(cwd, target, environment.id),
+        })
+        // On a transient error, preserve previously loaded instructions via `unavailable`; when nothing
+        // was loaded yet, keep any successfully read ancestor files or return `removed` so an offline
+        // or flaky environment never blocks the first step.
+        if (discovered.unavailable && (yield* hasStoredInstructions(sessionID))) return Instructions.unavailable
+        if (discovered.files.length === 0) return Instructions.removed
+        return discovered.files.length === 1 ? discovered.files[0] : discovered.files
       })
 
     return Service.of({
@@ -125,15 +104,17 @@ const layer = Layer.effect(
         cwd: SessionCwd.Resolved | undefined,
         sessionID?: SessionSchema.ID,
       ) {
-        if (!cwd || !discovery.project || coveredByDiscovery(cwd)) return source(Effect.succeed(Instructions.removed))
+        const effective = cwd ?? (environment.local ? undefined : { absolute: location.directory, environment })
+        if (!effective || !discovery.project || coveredByDiscovery(effective) || !effective.environment.available)
+          return source(Effect.succeed(Instructions.removed))
         // Do not wake a cold or lazy sandbox just to probe for AGENTS.md before the model calls a tool.
-        if (!(yield* environments.ready(cwd.environment.id)))
+        if ((yield* environments.availability(effective.environment.id))._tag !== "Ready")
           return source(
             hasStoredInstructions(sessionID).pipe(
               Effect.map((stored) => (stored ? Instructions.unavailable : Instructions.removed)),
             ),
           )
-        return source(read(cwd, sessionID))
+        return source(read(effective, sessionID))
       }),
     })
   }),

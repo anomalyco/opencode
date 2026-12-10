@@ -3,7 +3,6 @@ export * as InstructionDiscovery from "./instruction-discovery.js"
 import { Context, Effect, Layer, Schema, Types } from "effect"
 import { makeLocationNode } from "@opencode/util/effect/app-node"
 import { createPatch } from "diff"
-import { basename, dirname, join } from "path"
 import { Bus } from "./bus.js"
 import { Instructions } from "./instructions/index.js"
 import { State } from "./state.js"
@@ -130,12 +129,7 @@ export function filenames(discovery: Pick<Interface, "claude">) {
   return discovery.claude ? ["AGENTS.md", "CLAUDE.md"] : ["AGENTS.md"]
 }
 
-/** Drops each CLAUDE.md whose directory also has an AGENTS.md among `found`. */
-export function preferAgents(found: readonly string[]) {
-  return found.filter((file) => basename(file) !== "CLAUDE.md" || !found.includes(join(dirname(file), "AGENTS.md")))
-}
-
-function render(files: ReadonlyArray<File>) {
+export function render(files: ReadonlyArray<File>) {
   return files.map((file) => `Instructions from: ${file.path}\n${file.content}`).join("\n\n")
 }
 

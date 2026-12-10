@@ -99,7 +99,7 @@
    {"input":{},"omit":[],"expected":""}
   ],
   "executeCalls": [
-   {"input":[{"tool":"read","status":"completed","input":{"path":"a b\n c"}},{"tool":"x","status":"weird"},"bad",{"tool":"glob","status":"running"}],"expected":["read [path=a b c]","glob"]},
+   {"input":[{"tool":"read","status":"completed","input":{"path":"a b\n c"}},{"tool":"x","status":"weird"},"bad",{"tool":"glob","status":"running"},{"tool":"shell","status":"interrupted","input":{"command":"rg foo"}}],"expected":["read [path=a b c]","glob","shell [command=rg foo]"]},
    {"input":"not an array","expected":[]}
   ],
   "webSearchProviderLabel": [

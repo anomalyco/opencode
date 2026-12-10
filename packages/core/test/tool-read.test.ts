@@ -22,6 +22,8 @@ import { location } from "./fixture/location"
 import { withTempDir } from "./fixture/tmpdir"
 import { Tool } from "@opencode/core/tool"
 import { ReadTool } from "@opencode/core/tool/plugin/read"
+import { unsupportedParts } from "@opencode/core/session/model-request"
+import { Message, ToolResultPart } from "@opencode/ai/effect"
 import { makeLocationNode } from "@opencode/util/effect/app-node"
 import { SessionInstructions } from "@opencode/core/session/instructions"
 import { Environment } from "@opencode/core/environment/index"
@@ -89,9 +91,11 @@ const environment = Layer.succeed(
   Environment.Service.of({
     id: Environment.localID,
     local: true,
+    available: true,
     path,
     files,
     spawner: Environment.makeMemoryDriver().spawner,
+    spawnToFile: Environment.execSpawnToFile(Environment.makeMemoryDriver().spawner, path),
   }),
 )
 const seed = (file: string, content: string | Uint8Array = "x\n") =>
@@ -235,7 +239,7 @@ describe("ReadTool", () => {
         signature: expect.not.stringContaining("lineCount"),
       })
       expect(inCodeMode.codeModeCatalog?.tools[0]?.description).toBe(
-        "Read a file or directory: text, images, and PDFs. An image or PDF is attached to the execute result even if the program doesn't return it. A call returns one page, at most 2000 lines or 50 KB, and `next` is where the following page starts.",
+        "Read a file or directory: text, images, and PDFs. An image or PDF is attached to the execute result even if the program doesn't return it. A call returns one page, at most 2000 lines or 50 KB, and `next` is where the following page starts. Use `Bun.file` to read files without these limits.",
       )
       const demoted = yield* registry.snapshot(undefined, { tools: { direct: new Set(["read"]) } })
       expect(demoted.definitions.map((tool) => tool.name)).toEqual(["read", "execute"])
@@ -627,6 +631,56 @@ describe("ReadTool", () => {
           { type: "text", text: "PDF read successfully" },
           { type: "file", uri: `data:application/pdf;base64,${pdf}`, mime: "application/pdf", name: "document.pdf" },
         ],
+      })
+    }),
+  )
+
+  it.effect("returns audio as native media that only reaches models accepting audio", () =>
+    Effect.gen(function* () {
+      readBytes = Buffer.from("\0\0\0\x18ftypM4A \0\0\0\0M4A isom", "latin1")
+      const registry = yield* Tool.Service
+      const result = yield* executeTool(registry, {
+        sessionID,
+        ...toolIdentity,
+        call: { type: "tool-call", id: "call-audio", name: "read", input: { path: "clip.m4a" } },
+      })
+      const file = {
+        type: "file",
+        uri: `data:audio/mp4;base64,${Buffer.from(readBytes).toString("base64")}`,
+        mime: "audio/mp4",
+        name: "clip.m4a",
+      }
+      expect(result).toMatchObject({
+        status: "completed",
+        content: [{ type: "text", text: "Audio read successfully" }, file],
+      })
+      if (result.status !== "completed") return
+
+      const sent = (input: string[]) =>
+        unsupportedParts(
+          [
+            Message.tool(
+              ToolResultPart.make({
+                id: "call-audio",
+                name: "read",
+                result: { type: "content", value: result.content },
+              }),
+            ),
+          ],
+          { tools: true, input, output: ["text"] },
+        )[0]?.content[0]
+      expect(sent(["text", "audio"])).toMatchObject({ result: { value: [{ type: "text" }, file] } })
+      // The same refusal an unsupported PDF gets.
+      expect(sent(["text", "image", "pdf"])).toMatchObject({
+        result: {
+          value: [
+            { type: "text", text: "Audio read successfully" },
+            {
+              type: "text",
+              text: 'ERROR: Cannot read "clip.m4a" (this model does not support audio input). Inform the user.',
+            },
+          ],
+        },
       })
     }),
   )
@@ -1052,7 +1106,13 @@ describe("ReadTool", () => {
         },
       ])
       expect(assertions).toMatchObject([{ sessionID, action: "read", resources: ["src"], save: ["*"] }])
-      expect(readPaths()).toEqual([AbsolutePath.make(path.join(process.cwd(), "src"))])
+      expect(readPaths().toSorted()).toEqual(
+        [
+          AbsolutePath.make(path.join(process.cwd(), "src")),
+          AbsolutePath.make(path.join(process.cwd(), "src", "AGENTS.md")),
+          AbsolutePath.make(path.join(process.cwd(), "src", "CLAUDE.md")),
+        ].toSorted(),
+      )
     }),
   )
 
@@ -1081,7 +1141,13 @@ describe("ReadTool", () => {
           text: "Read directory src, entries 1-1\nindex.ts\n[Output truncated. Continue reading with offset: 2]",
         },
       ])
-      expect(readPaths()).toEqual([AbsolutePath.make(path.join(process.cwd(), "src"))])
+      expect(readPaths().toSorted()).toEqual(
+        [
+          AbsolutePath.make(path.join(process.cwd(), "src")),
+          AbsolutePath.make(path.join(process.cwd(), "src", "AGENTS.md")),
+          AbsolutePath.make(path.join(process.cwd(), "src", "CLAUDE.md")),
+        ].toSorted(),
+      )
     }),
   )
 

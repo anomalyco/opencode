@@ -295,6 +295,40 @@ it.effect("repairs nested Code Mode calls against the Code Mode input schema", (
   }),
 )
 
+it.effect("repairs a top-level call to a Code Mode tool against its Code Mode input schema", () =>
+  Effect.gen(function* () {
+    const plugins = yield* Plugin.Service
+    const registry = yield* Tool.Service
+    const executed: unknown[] = []
+    yield* plugins.activate([{ ...ToolInputRepairPlugin.Plugin, revision: "1" }])
+    yield* registry.transform((draft) =>
+      draft.add({
+        name: "inspect",
+        description: "Inspect",
+        input: Schema.Struct({ count: Schema.Int }),
+        options: {
+          codemode: {
+            input: Schema.Struct({ count: Schema.Int, detail: Schema.optionalKey(Schema.Boolean) }),
+          },
+        },
+        execute: (input) => Effect.sync(() => executed.push(input)).pipe(Effect.as({ content: "ok" })),
+      }),
+    )
+
+    const snapshot = yield* registry.snapshot()
+    yield* snapshot.execute({
+      ...identity,
+      call: {
+        type: "tool-call",
+        id: "call-top-level-codemode-repair",
+        name: "inspect",
+        input: { count: "3", detail: "true", extra: true },
+      },
+    })
+    expect(executed).toEqual([{ count: 3, detail: true }])
+  }),
+)
+
 it.effect("keeps undeclared keys when a required key is missing so the error shows them", () =>
   Effect.gen(function* () {
     const plugins = yield* Plugin.Service

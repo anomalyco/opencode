@@ -167,8 +167,8 @@ async fn answers_the_first_session_after_a_cold_location_activates_its_plugins()
     assert_eq!(
         model["options"],
         json!([
-            { "value": "test/second-model", "name": "Test Provider / Second Model" },
             { "value": "test/test-model", "name": "Test Provider / Test Model" },
+            { "value": "test/second-model", "name": "Test Provider / Second Model" },
         ])
     );
     assert_eq!(current_value(&selected, "model"), "test/second-model");

@@ -1,5 +1,5 @@
 import { expect } from "bun:test"
-import { RequestExecutor } from "@opencode/ai/route"
+import { AIHttpClient } from "@opencode/core/effect/app-node-platform"
 import { Credential } from "@opencode/core/credential"
 import { Integration } from "@opencode/core/integration"
 import { Model } from "@opencode/core/model"
@@ -112,7 +112,6 @@ const mockIntegration = (
       key: unused,
       external: unused,
       activate: unused,
-      update: unused,
       remove: unused,
       status: unused,
     },
@@ -143,7 +142,7 @@ const start = (
             modelsDev,
             mockModels(models),
             mockIntegration((id) => connections[id] ?? [], resolveCredential),
-            RequestExecutor.layer.pipe(
+            Layer.effect(AIHttpClient, Effect.service(HttpClient.HttpClient)).pipe(
               Layer.provide(
                 Layer.succeed(
                   HttpClient.HttpClient,
@@ -254,7 +253,10 @@ it.effect("lists voice models with availability and default without resolving cr
                 modelsDev,
                 mockModels(),
                 mockIntegration((id) => connections[id] ?? []),
-                Layer.mock(RequestExecutor.Service, {}),
+                Layer.succeed(
+                  AIHttpClient,
+                  HttpClient.make(() => Effect.die("Unexpected HTTP request")),
+                ),
               ),
             ),
           ),
@@ -373,7 +375,10 @@ it.effect("offers hosted GPT-Live only while its config leaves it on, at the URL
                 modelsDev,
                 mockModels(models),
                 mockIntegration((id) => (id === "opencode" ? opencode.opencode : [])),
-                Layer.mock(RequestExecutor.Service, {}),
+                Layer.succeed(
+                  AIHttpClient,
+                  HttpClient.make(() => Effect.die("Unexpected HTTP request")),
+                ),
               ),
             ),
           ),
