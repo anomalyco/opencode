@@ -276,7 +276,8 @@ describe("SessionModelRequest.unsupportedParts", () => {
     const jpeg = Buffer.from([0xff, 0xd8, 0xff, 0xe0, 0x00, 0x10]).toString("base64")
     const gif = Buffer.from("GIF89a").toString("base64")
     const pdf = Buffer.from("%PDF-1.7").toString("base64")
-    const accepts = capabilities(["text", "image"])
+    // Lists PNG, JPEG and WebP, as models.dev does for xAI's chat models.
+    const accepts = capabilities(["text", "image", "image/jpeg", "image/png", "image/webp"])
 
     const messages = [
       Message.user([
@@ -308,9 +309,9 @@ describe("SessionModelRequest.unsupportedParts", () => {
     const bmpMsg = [
       Message.user({ type: "media", media: Media.base64(bmp.toString("base64"), "image/bmp"), filename: "ok.bmp" }),
     ]
-    expect(unsupportedParts(bmpMsg, capabilities(["text", "image/bmp"]))[0]).toBe(bmpMsg[0])
+    expect(unsupportedParts(bmpMsg, capabilities(["text", "image", "image/bmp"]))[0]).toBe(bmpMsg[0])
 
-    const result = unsupportedParts(messages, accepts, "xai")
+    const result = unsupportedParts(messages, accepts)
     expect(result[0]?.content).toMatchObject([
       { type: "media", filename: "photo.png", media: { mediaType: "image/jpeg" } },
       TextPart.make('ERROR: Cannot read "anim.png" (this model does not support image/gif input). Inform the user.'),
