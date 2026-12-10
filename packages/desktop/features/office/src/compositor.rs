@@ -6,10 +6,9 @@
 //! texels so channel order, transfer curve, rounded-corner clipping, and partial alpha match
 //! identically across lanes.
 
-use std::collections::HashMap;
-
 use rune::compose::{DeviceKey, Frame};
 use rune::render::{Instance, KIND_EFFECT};
+use rustc_hash::FxHashMap;
 
 use super::registry::{self, BitmapPixels};
 
@@ -96,7 +95,7 @@ pub struct OfficeCompositor {
     #[cfg(target_os = "windows")]
     surfaces_epoch: u64,
     #[cfg(target_os = "windows")]
-    slot_surfaces: HashMap<u32, rune::NativeSurface>,
+    slot_surfaces: FxHashMap<u32, rune::NativeSurface>,
     #[cfg(target_os = "windows")]
     slot_retire_seen: [u64; office_protocol::MAX_GPU_POOL_SLOTS as usize],
     /// Single scratch `NativeSurface` used transiently to import macOS `IOSurface` `PixelBuffer`s
@@ -111,7 +110,7 @@ pub struct OfficeCompositor {
 struct Gpu {
     key: DeviceKey,
     blit: Blit,
-    targets: HashMap<u32, Target>,
+    targets: FxHashMap<u32, Target>,
 }
 
 enum TargetBacking {
@@ -131,7 +130,7 @@ struct Target {
 
 struct Blit {
     layout: wgpu::BindGroupLayout,
-    pipelines: HashMap<wgpu::TextureFormat, wgpu::RenderPipeline>,
+    pipelines: FxHashMap<wgpu::TextureFormat, wgpu::RenderPipeline>,
     shader: wgpu::ShaderModule,
     pipeline_layout: wgpu::PipelineLayout,
     sampler: wgpu::Sampler,
@@ -615,7 +614,7 @@ fn catch<T>(f: impl FnOnce() -> Result<T, String>) -> Result<T, String> {
 impl Gpu {
     fn new(device: &wgpu::Device, key: DeviceKey) -> Result<Gpu, String> {
         let blit = catch(|| Ok(Blit::new(device)))?;
-        Ok(Gpu { key, blit, targets: HashMap::new() })
+        Ok(Gpu { key, blit, targets: FxHashMap::default() })
     }
 }
 
@@ -700,7 +699,7 @@ impl Blit {
             min_filter: wgpu::FilterMode::Linear,
             ..Default::default()
         });
-        Blit { layout, pipelines: HashMap::new(), shader, pipeline_layout, sampler }
+        Blit { layout, pipelines: FxHashMap::default(), shader, pipeline_layout, sampler }
     }
 
     fn pipeline(&mut self, device: &wgpu::Device, format: wgpu::TextureFormat) -> &wgpu::RenderPipeline {

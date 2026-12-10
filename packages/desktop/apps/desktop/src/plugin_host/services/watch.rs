@@ -9,6 +9,7 @@ use std::hash::{Hash, Hasher};
 use std::sync::Arc;
 
 use rune_psychoscript::Data;
+use rustc_hash::{FxHashMap, FxHashSet};
 
 use super::session::Stamp;
 use super::store::{contract_generation, store_version};
@@ -460,8 +461,8 @@ pub fn sync_editor_watches(app: &App, p: &crate::plugin_host::Plugin, index: usi
 
 /// Running sessions and their ancestors (up to 32 levels), precomputed once per bulk
 /// `Sessions.Changed` sweep so each catalog session checks a set instead of walking parents.
-pub(super) fn running_ancestors(app: &App) -> std::collections::HashSet<&str> {
-    let mut out = std::collections::HashSet::new();
+pub(super) fn running_ancestors(app: &App) -> FxHashSet<&str> {
+    let mut out = FxHashSet::default();
     for r in app.running.iter() {
         for cur in std::iter::successors(Some(r.as_str()), |cur| app.session(cur)?.parent.as_deref()).take(32) {
             out.insert(cur);
@@ -528,13 +529,11 @@ fn ensure_sweep<'s, 'a>(
             return slot;
         }
     }
-    let running: std::collections::HashSet<&'a str> = running_ancestors(app);
-    let proj_by_id: std::collections::HashMap<&'a str, &'a opencode_kit::model::Project> =
+    let running: FxHashSet<&'a str> = running_ancestors(app);
+    let proj_by_id: FxHashMap<&'a str, &'a opencode_kit::model::Project> =
         app.projects.iter().map(|p| (p.id.as_str(), p)).collect();
-    let mut dir_cache: std::collections::HashMap<(&'a str, &'a str), Option<&'a str>> =
-        std::collections::HashMap::new();
-    let mut req_flags: std::collections::HashMap<&'a str, (bool, bool)> =
-        std::collections::HashMap::new();
+    let mut dir_cache: FxHashMap<(&'a str, &'a str), Option<&'a str>> = FxHashMap::default();
+    let mut req_flags: FxHashMap<&'a str, (bool, bool)> = FxHashMap::default();
     if !app.requests.is_empty() {
         let sent = app.kernel.slots.get(&crate::permission::PERMISSION_SENT);
         for (sid, req_id) in app.requests.iter() {
@@ -559,7 +558,7 @@ fn ensure_sweep<'s, 'a>(
     }
     let transcripts = rune::Tracked::untracked(&app.transcripts);
     let compute = |s: &'a opencode_kit::model::SessionInfo,
-                   dir_cache: &mut std::collections::HashMap<(&'a str, &'a str), Option<&'a str>>| {
+                   dir_cache: &mut FxHashMap<(&'a str, &'a str), Option<&'a str>>| {
         let id = s.id.as_str();
         let busy = running.contains(id);
         let t = transcripts.get(id);
@@ -594,7 +593,7 @@ fn ensure_sweep<'s, 'a>(
     } else {
         slot.rows.clear();
         slot.rows.reserve(app.sessions.len());
-        let mut seen_ids = std::collections::HashSet::with_capacity(app.sessions.len());
+        let mut seen_ids = FxHashSet::with_capacity_and_hasher(app.sessions.len(), Default::default());
         let mut unique = true;
         for s in app.sessions.iter() {
             unique &= seen_ids.insert(s.id.as_str());

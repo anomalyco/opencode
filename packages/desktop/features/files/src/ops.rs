@@ -186,9 +186,16 @@ pub fn ensure_workspace_files(host: &mut dyn FilesHost, session_id: &str) {
         ws.expanded_dirs.insert("src".into());
         ws.expanded_dirs.insert("src/net".into());
         for (path, text) in contents {
-            if !ws.docs.contains_key(&path) {
-                insert_derived_previews(ws, &path, &text);
-                ws.docs.insert(path.clone(), wrap.doc(&path, &text));
+            if let std::collections::hash_map::Entry::Vacant(v) = ws.docs.entry(path) {
+                let path = v.key();
+                if let Some(table) = delimited::Table::parse(path, &text) {
+                    ws.tables.insert(path.to_owned(), table.into());
+                }
+                if let Some(page) = html::Page::parse(path, &text) {
+                    ws.html.insert(path.to_owned(), page);
+                }
+                let doc = wrap.doc(path, &text);
+                v.insert(doc);
             }
         }
         ws.tree_load.step(TreeLoadEvent::Loaded);
@@ -371,8 +378,12 @@ pub fn ensure_file_loaded(host: &mut dyn FilesHost, session_id: &str, path: &str
         let wrap = pane.wrap;
         let ws = pane.sessions.entry(session_id.to_owned()).or_default();
         ws.evicted_docs.remove(path);
-        if !ws.docs.get(path).is_some_and(is_doc_loaded) {
-            ws.docs.insert(path.to_owned(), wrap.doc(path, ""));
+        match ws.docs.get_mut(path) {
+            Some(doc) if is_doc_loaded(doc) => {}
+            Some(doc) => *doc = wrap.doc(path, ""),
+            None => {
+                ws.docs.insert(path.to_owned(), wrap.doc(path, ""));
+            }
         }
     }
     read_file(host, session_id, path, false);
@@ -579,7 +590,7 @@ pub(crate) fn prune_closed_tabs(host: &mut dyn FilesHost, sid: &str, keep_path: 
     {
         return;
     }
-    let open_paths: std::collections::HashSet<String> = open_file_tab_paths(host, sid).into_iter().collect();
+    let open_paths: rustc_hash::FxHashSet<String> = open_file_tab_paths(host, sid).into_iter().collect();
     let stale: Vec<String> = {
         let Some(ws) = host.files().sessions.get(sid) else { return };
         ws.tab_opened

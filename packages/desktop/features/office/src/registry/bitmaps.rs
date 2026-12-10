@@ -8,13 +8,14 @@
 //! bitmaps once a document stops painting or when `App::on_rest` runs.
 
 use std::cmp::Reverse;
-use std::collections::HashMap;
+use std::collections::hash_map::Entry;
 #[cfg(target_os = "macos")]
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use office_protocol::Request;
 use rune::time::Instant;
+use rustc_hash::FxHashMap;
 
 use super::{KEPT_AROUND, MAX_PAGE_DIM, MAX_PAGE_PIXELS, Open, PageSlot, REGISTRY, Registry, State, Target};
 use crate::engine;
@@ -221,8 +222,9 @@ fn sorted_other_doc_candidates(
     candidates.into_iter().map(|(_, id, page, size, _, _)| (id, page, size)).collect()
 }
 
-fn evict_slot(bitmaps: &mut HashMap<usize, PageSlot>, page: usize) -> usize {
-    let Some(slot) = bitmaps.get_mut(&page) else { return 0 };
+fn evict_slot(bitmaps: &mut FxHashMap<usize, PageSlot>, page: usize) -> usize {
+    let Entry::Occupied(mut e) = bitmaps.entry(page) else { return 0 };
+    let slot = e.get_mut();
     #[cfg(target_os = "macos")]
     let was_gpu = is_gpu_slot(slot);
     let freed = slot_bitmap_bytes(slot);
@@ -231,7 +233,7 @@ fn evict_slot(bitmaps: &mut HashMap<usize, PageSlot>, page: usize) -> usize {
         slot.bitmap = None;
         slot.asked_size = None;
     } else {
-        bitmaps.remove(&page);
+        e.remove();
     }
     #[cfg(target_os = "macos")]
     if was_gpu {

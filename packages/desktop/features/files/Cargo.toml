@@ -18,6 +18,7 @@ opencode-ui = { path = "../../crates/opencode-ui" }
 rune.workspace = true
 rune-kit = { workspace = true, features = ["markdown", "mermaid"] }
 rune-theme-opencode.workspace = true
+rustc-hash.workspace = true
 scraper = { version = "0.24", default-features = false }
 serde_json.workspace = true
 

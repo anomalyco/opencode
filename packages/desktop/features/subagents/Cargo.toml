@@ -14,6 +14,7 @@ rune.workspace = true
 rune-kit.workspace = true
 rune-knobs.workspace = true
 rune-theme-opencode.workspace = true
+rustc-hash.workspace = true
 serde_json.workspace = true
 session-view = { path = "../../crates/session-view" }
 

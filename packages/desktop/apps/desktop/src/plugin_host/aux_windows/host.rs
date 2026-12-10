@@ -3,12 +3,12 @@
 //! any field to `struct App` (all per-window state lives in `opencode_kernel::Slot`).
 
 use std::cell::RefCell;
-use std::collections::HashMap;
 use std::rc::Rc;
 
 #[cfg(not(target_arch = "wasm32"))]
 use rune::{AppSpec, Cx, WindowHandle, WindowSpec, col, el};
 use rune::{AppHandle, El, Tx};
+use rustc_hash::FxHashMap;
 
 #[cfg(not(target_arch = "wasm32"))]
 use super::machine::AuxWindowEvent;
@@ -42,12 +42,12 @@ pub static AUX_HOST: opencode_kernel::Slot<AuxHostSlot> = opencode_kernel::Slot:
 
 thread_local! {
     /// UI-thread mailbox of freshly rendered `El` subtrees keyed by process-wide unique `mailbox_key`.
-    static MAILBOX: RefCell<HashMap<u64, El>> = RefCell::new(HashMap::new());
+    static MAILBOX: RefCell<FxHashMap<u64, El>> = RefCell::new(FxHashMap::default());
     /// Active `(parent_app, optional_aux_waker)` while rendering an auxiliary window's JS `render`.
     static AUX_RENDER_CTX: RefCell<Option<(AppHandle<App>, Option<rune::Waker>)>> = const { RefCell::new(None) };
     /// UI-thread fallback queue for any `cx::Request`s raised outside the native event router.
-    static PENDING_FORWARD: RefCell<HashMap<u64, Vec<(Rc<str>, crate::plugin_host::cx::Request)>>> =
-        RefCell::new(HashMap::new());
+    static PENDING_FORWARD: RefCell<FxHashMap<u64, Vec<(Rc<str>, crate::plugin_host::cx::Request)>>> =
+        RefCell::new(FxHashMap::default());
 }
 
 /// Stores a freshly rendered `El` subtree for auxiliary window `mailbox_key`.

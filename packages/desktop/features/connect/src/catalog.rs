@@ -3,7 +3,6 @@
 //! server's default one under `""`. A sync reads them again with the model list, which the
 //! composer's pickers take too.
 
-use std::collections::HashMap;
 use std::sync::{Arc, Mutex, OnceLock, PoisonError, Weak};
 use std::time::Duration;
 
@@ -12,6 +11,7 @@ use opencode_kit::integration::{Integration, location_query};
 use opencode_kit::path::{same as same_path, trim as trim_path};
 use opencode_kit::servers::ServerKey;
 use rune::Tx;
+use rustc_hash::{FxHashMap, FxHashSet};
 use serde_json::Value;
 
 use crate::picker_reads::MAX_LOCATIONS;
@@ -33,12 +33,12 @@ struct SlotEntry<T> {
 
 struct ServerSlots<T> {
     rev: u64,
-    entries: HashMap<String, SlotEntry<T>>,
+    entries: FxHashMap<String, SlotEntry<T>>,
 }
 
 impl<T> Default for ServerSlots<T> {
     fn default() -> Self {
-        Self { rev: 0, entries: HashMap::new() }
+        Self { rev: 0, entries: FxHashMap::default() }
     }
 }
 
@@ -87,22 +87,26 @@ impl<T> ServerSlots<T> {
         let alias = alias.filter(|c| !c.is_empty() && *c != primary);
         let mut evicted = Vec::new();
         if let Some(canon) = alias {
-            if !self.entries.contains_key(canon) {
+            if let Some(slot) = self.entries.get_mut(canon) {
+                *slot = SlotEntry { list: Arc::clone(&shared), rev };
+            } else {
                 self.evict_if_full(primary, Some(canon), &mut evicted);
+                self.entries.insert(canon.to_owned(), SlotEntry { list: Arc::clone(&shared), rev });
             }
-            self.entries.insert(canon.to_owned(), SlotEntry { list: Arc::clone(&shared), rev });
         }
-        if !self.entries.contains_key(primary) {
+        if let Some(slot) = self.entries.get_mut(primary) {
+            *slot = SlotEntry { list: shared, rev };
+        } else {
             self.evict_if_full(primary, alias, &mut evicted);
+            self.entries.insert(primary.to_owned(), SlotEntry { list: shared, rev });
         }
-        self.entries.insert(primary.to_owned(), SlotEntry { list: shared, rev });
         evicted
     }
 }
 
 /// Reuses an existing `Arc<[T]>` across all servers and locations when the parsed slice matches
 /// exactly, skipping duplicate `Arc` pointers so shared slots are compared only once.
-fn dedup_arc<T: PartialEq>(servers: &HashMap<ServerKey, ServerSlots<T>>, list: Vec<T>) -> Arc<[T]> {
+fn dedup_arc<T: PartialEq>(servers: &FxHashMap<ServerKey, ServerSlots<T>>, list: Vec<T>) -> Arc<[T]> {
     let slice = list.as_slice();
     let mut seen: Vec<&Arc<[T]>> = Vec::new();
     for slots in servers.values() {
@@ -124,10 +128,10 @@ fn dedup_arc<T: PartialEq>(servers: &HashMap<ServerKey, ServerSlots<T>>, list: V
 
 /// Process-wide weak intern table deduplicating identical `Arc<Integration>` items across all
 /// connected servers and windows (unconnected built-in integrations are stored once instead of N×).
-static GLOBAL_INTEGRATIONS: OnceLock<Mutex<HashMap<String, Vec<Weak<Integration>>>>> = OnceLock::new();
+static GLOBAL_INTEGRATIONS: OnceLock<Mutex<FxHashMap<String, Vec<Weak<Integration>>>>> = OnceLock::new();
 
-fn global_integrations() -> &'static Mutex<HashMap<String, Vec<Weak<Integration>>>> {
-    GLOBAL_INTEGRATIONS.get_or_init(|| Mutex::new(HashMap::new()))
+fn global_integrations() -> &'static Mutex<FxHashMap<String, Vec<Weak<Integration>>>> {
+    GLOBAL_INTEGRATIONS.get_or_init(|| Mutex::new(FxHashMap::default()))
 }
 
 fn intern_integrations(list: Vec<Integration>) -> Vec<Arc<Integration>> {
@@ -170,9 +174,9 @@ fn intern_integrations(list: Vec<Integration>) -> Vec<Arc<Integration>> {
 }
 
 fn slots_bytes<T>(
-    servers: &HashMap<ServerKey, ServerSlots<T>>,
-    seen: &mut std::collections::HashSet<usize>,
-    mut item_bytes: impl FnMut(&T, &mut std::collections::HashSet<usize>) -> usize,
+    servers: &FxHashMap<ServerKey, ServerSlots<T>>,
+    seen: &mut FxHashSet<usize>,
+    mut item_bytes: impl FnMut(&T, &mut FxHashSet<usize>) -> usize,
 ) -> usize {
     let mut total = 0usize;
     for slots in servers.values() {
@@ -190,7 +194,7 @@ fn slots_bytes<T>(
 }
 
 fn store_shared<T: PartialEq>(
-    servers: &mut HashMap<ServerKey, ServerSlots<T>>,
+    servers: &mut FxHashMap<ServerKey, ServerSlots<T>>,
     server: &ServerKey,
     dir: Option<&str>,
     canon: Option<&str>,
@@ -207,8 +211,8 @@ fn store_shared<T: PartialEq>(
 
 #[derive(Default)]
 pub struct Catalogs {
-    integrations: HashMap<ServerKey, ServerSlots<Arc<Integration>>>,
-    providers: HashMap<ServerKey, ServerSlots<ProviderInfo>>,
+    integrations: FxHashMap<ServerKey, ServerSlots<Arc<Integration>>>,
+    providers: FxHashMap<ServerKey, ServerSlots<ProviderInfo>>,
 }
 
 impl Catalogs {
@@ -268,7 +272,7 @@ impl Catalogs {
     /// Approximate heap bytes across cached integrations and providers, deduplicating shared
     /// `Arc<[T]>` slices and shared `Arc<Integration>` items across aliases and servers.
     pub fn estimated_bytes(&self) -> usize {
-        let mut seen = std::collections::HashSet::new();
+        let mut seen = FxHashSet::default();
         let integrations = slots_bytes(&self.integrations, &mut seen, |arc, seen| {
             if !seen.insert(Arc::as_ptr(arc).cast::<()>() as usize) {
                 return 0;

@@ -208,9 +208,9 @@ pub(super) struct Place {
 }
 
 /// Each picked tab's neighbours in its run (loose tabs, or an open section's rows), by tab index.
-pub(super) fn joins(s: &App, entries: &[sec::Entry]) -> std::collections::HashMap<usize, (bool, bool)> {
+pub(super) fn joins(s: &App, entries: &[sec::Entry]) -> rustc_hash::FxHashMap<usize, (bool, bool)> {
     let st = sec::state(s);
-    let mut out = std::collections::HashMap::new();
+    let mut out = rustc_hash::FxHashMap::default();
     if shape(s) == Shape::Pills || st.drag.is_active() || st.selection.len() < 2 {
         return out;
     }

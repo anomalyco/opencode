@@ -6,6 +6,7 @@ use std::collections::{HashMap, VecDeque};
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use opencode_kit::model::Transcript;
+use rustc_hash::FxHashMap;
 use rune::time::Instant;
 use serde_json::Value;
 
@@ -132,13 +133,13 @@ pub(crate) struct TranscriptEdits {
     unaccounted: Cell<(u64, u64, u64, u64)>,
     map_covered_from: u64,
     last_write_ver: u64,
-    sessions: HashMap<String, SessionEditLog>,
+    sessions: FxHashMap<String, SessionEditLog>,
     map_ring: VecDeque<MapEditSpan>,
     pub(super) stamp_cache: RefCell<ChildStampCache>,
     /// Monotonic counter bumped whenever any accounted write unpacks cold transcript chunks.
     unpack_seq: u64,
     /// Pending per-session unpack timestamps drained by `cold_pack::Driver` into unpack grace.
-    unpacked_at: HashMap<String, Instant>,
+    unpacked_at: FxHashMap<String, Instant>,
 }
 
 impl TranscriptEdits {
@@ -258,14 +259,19 @@ impl TranscriptEdits {
         let (cell, before) = (rune::Tracked::id(map), rune::Tracked::version(map));
         let rows = &mut **map;
         self.sync_before_write(cell, before);
-        let first = !rows.contains_key(id);
-        if first {
-            // A newly inserted or reopened session gets its own non-reusable epoch with
-            // `prev_base: None` so prior versions from before a tab close never match.
-            self.keys_epoch = next_epoch();
-            self.sessions.insert(id.to_owned(), SessionEditLog::new(None));
-        }
-        let t = rows.entry(id.to_owned()).or_insert_with(|| Transcript::new(id.to_owned(), Vec::new()));
+        let (first, t) = match rows.get_mut(id) {
+            Some(t) => (false, t),
+            None => {
+                // A newly inserted or reopened session gets its own non-reusable epoch with
+                // `prev_base: None` so prior versions from before a tab close never match.
+                self.keys_epoch = next_epoch();
+                self.sessions.insert(id.to_owned(), SessionEditLog::new(None));
+                (
+                    true,
+                    rows.entry(id.to_owned()).or_insert_with(|| Transcript::new(id.to_owned(), Vec::new())),
+                )
+            }
+        };
         let cold_before = t.cold_chunks().len();
         let (dirty, out) = f(t, first);
         if t.cold_chunks().len() < cold_before {
@@ -446,7 +452,7 @@ impl TranscriptEdits {
     }
 
     /// Drains pending per-session unpack timestamps into `cold_pack::Driver`.
-    pub(crate) fn take_unpacked(&mut self) -> HashMap<String, Instant> {
+    pub(crate) fn take_unpacked(&mut self) -> FxHashMap<String, Instant> {
         std::mem::take(&mut self.unpacked_at)
     }
 }

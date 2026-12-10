@@ -8,6 +8,7 @@ publish = false
 
 [dependencies]
 rune.workspace = true
+rustc-hash.workspace = true
 serde_json.workspace = true
 
 [lints]

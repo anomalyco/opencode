@@ -33,9 +33,11 @@ pub(crate) use self::inspect::{
 };
 
 use std::collections::HashMap;
+use std::collections::hash_map::Entry;
 use std::time::Duration;
 
 use opencode_kit::model::Transcript;
+use rustc_hash::FxHashMap;
 use rune::time::Instant;
 use rune::{Tracked, WakeKey};
 
@@ -202,7 +204,7 @@ impl Fingerprint {
 pub(super) struct Driver {
     phase: DriverPhase,
     wake_slot: WakeSlot,
-    idle: HashMap<String, TabIdle>,
+    idle: FxHashMap<String, TabIdle>,
     last_fp: Option<Fingerprint>,
 }
 
@@ -223,8 +225,14 @@ impl Driver {
     }
 
     fn note_unpacked(&mut self, id: String, at: Instant, is_active: bool) {
-        let prev = self.idle.get(&id).copied();
-        self.idle.insert(id, TabIdle::note_unpacked(prev, at, is_active));
+        match self.idle.entry(id) {
+            Entry::Occupied(mut e) => {
+                *e.get_mut() = TabIdle::note_unpacked(Some(*e.get()), at, is_active);
+            }
+            Entry::Vacant(v) => {
+                v.insert(TabIdle::note_unpacked(None, at, is_active));
+            }
+        }
     }
 
     fn sync_idle(
@@ -236,20 +244,30 @@ impl Driver {
     ) {
         self.idle.retain(|id, _| transcripts.contains_key(id));
         for id in transcripts.keys() {
-            let prev = self.idle.get(id).copied();
-            let grace = prev.and_then(TabIdle::grace_until).filter(|&g| now < g);
-            if active == Some(id.as_str()) {
-                let idle_since = match prev {
-                    Some(TabIdle::Active { idle_since, .. }) if !active_busy => idle_since,
-                    _ => now,
+            let is_active = active == Some(id.as_str());
+            if let Some(slot) = self.idle.get_mut(id) {
+                let prev = *slot;
+                let grace = prev.grace_until().filter(|&g| now < g);
+                *slot = if is_active {
+                    let idle_since = match prev {
+                        TabIdle::Active { idle_since, .. } if !active_busy => idle_since,
+                        _ => now,
+                    };
+                    TabIdle::Active { idle_since, grace_until: grace }
+                } else {
+                    let since = match prev {
+                        TabIdle::Cooling { since, .. } => since,
+                        _ => now,
+                    };
+                    TabIdle::Cooling { since, grace_until: grace }
                 };
-                self.idle.insert(id.clone(), TabIdle::Active { idle_since, grace_until: grace });
             } else {
-                let since = match prev {
-                    Some(TabIdle::Cooling { since, .. }) => since,
-                    _ => now,
+                let next = if is_active {
+                    TabIdle::Active { idle_since: now, grace_until: None }
+                } else {
+                    TabIdle::Cooling { since: now, grace_until: None }
                 };
-                self.idle.insert(id.clone(), TabIdle::Cooling { since, grace_until: grace });
+                self.idle.insert(id.clone(), next);
             }
         }
     }

@@ -2,9 +2,9 @@
 //! so the floating subagent capsule never rescans full 2,000+ message transcripts per frame.
 
 use std::cell::{Cell, RefCell};
-use std::collections::HashMap;
 
 use opencode_kit::model::{Message, Part};
+use rustc_hash::FxHashMap;
 
 use crate::{Running, SubagentsHost, ancestors, descends, jobs};
 
@@ -21,7 +21,7 @@ struct CachedSubagentCall {
 
 type ScopeKey = ((u64, u64, u64), String, String);
 
-fn evict_oldest<V>(map: &mut HashMap<ScopeKey, V>, key: &ScopeKey, last_used: impl Fn(&V) -> u64) {
+fn evict_oldest<V>(map: &mut FxHashMap<ScopeKey, V>, key: &ScopeKey, last_used: impl Fn(&V) -> u64) {
     if !map.contains_key(key)
         && map.len() >= CALL_CACHE_KEPT
         && let Some(oldest) = map.iter().min_by_key(|(_, v)| last_used(v)).map(|(k, _)| k.clone())
@@ -40,13 +40,13 @@ struct ScanEntry<T> {
 
 /// Bounded 8-entry LRU incremental transcript suffix scanner keyed by `(host, server, session)`.
 pub(crate) struct TranscriptScanCache<T> {
-    map: HashMap<ScopeKey, ScanEntry<T>>,
+    map: FxHashMap<ScopeKey, ScanEntry<T>>,
     tick: u64,
 }
 
 impl<T: Clone> TranscriptScanCache<T> {
     pub(crate) fn new() -> Self {
-        Self { map: HashMap::new(), tick: 0 }
+        Self { map: FxHashMap::default(), tick: 0 }
     }
 
     pub(crate) fn scan(
@@ -112,7 +112,7 @@ struct RunningCacheEntry {
 
 thread_local! {
     static SUBAGENT_CALLS: RefCell<TranscriptScanCache<CachedSubagentCall>> = RefCell::new(TranscriptScanCache::new());
-    static RUNNING_CACHE: RefCell<HashMap<ScopeKey, RunningCacheEntry>> = RefCell::new(HashMap::new());
+    static RUNNING_CACHE: RefCell<FxHashMap<ScopeKey, RunningCacheEntry>> = RefCell::new(FxHashMap::default());
     static SUBAGENT_LRU_TICK: Cell<u64> = const { Cell::new(0) };
 }
 

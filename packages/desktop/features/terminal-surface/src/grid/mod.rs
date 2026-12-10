@@ -8,13 +8,13 @@ mod quote;
 mod rows;
 
 use std::cell::{Cell, RefCell};
-use std::collections::HashMap;
 
 use rune::{
     Cursor, Cx, El, Family, LineCap, PointerButton, Shape, Span, TextStyle, canvas, col, el, rich,
     row, spacer, text,
 };
 use rune_knobs::Knobs;
+use rustc_hash::FxHashMap;
 use opencode_ui::palette::Pal;
 use opencode_ui::style::{UI, UI_SMALL};
 use terminal::{CursorShape, TerminalSnapshot};
@@ -52,10 +52,10 @@ pub static TERMINAL_ICON: rune::Icon = rune::Icon {
     body: r#"<path d="M4.5 11.5L7.5 8.5L4.5 5.5M11.5 11.5H8.5" stroke-linecap="round" stroke-linejoin="round" stroke="currentColor" fill="none"/><path d="M1.5 14.25V1.75C1.5 1.61193 1.61193 1.5 1.75 1.5H14.25C14.3881 1.5 14.5 1.61193 14.5 1.75V14.25C14.5 14.3881 14.3881 14.5 14.25 14.5H1.75C1.61193 14.5 1.5 14.3881 1.5 14.25Z" stroke-linecap="round" stroke="currentColor" fill="none"/>"#,
 };
 
-type MetricCache = HashMap<(u8, u32, u64), (f32, f32, f32)>;
+type MetricCache = FxHashMap<(u8, u32, u64), (f32, f32, f32)>;
 
 thread_local! {
-    static METRIC_CACHE: RefCell<MetricCache> = RefCell::new(HashMap::new());
+    static METRIC_CACHE: RefCell<MetricCache> = RefCell::new(FxHashMap::default());
 }
 
 thread_local! {

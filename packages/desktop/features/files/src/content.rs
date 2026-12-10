@@ -5,7 +5,7 @@
 //! session is off screen isn't read when it changes, only marked stale (`Outdated`), and reads
 //! when its session shows.
 
-use std::collections::HashMap;
+use std::collections::hash_map::Entry;
 use std::sync::Arc;
 use std::sync::mpsc::{Receiver, Sender, channel};
 
@@ -13,6 +13,7 @@ use opencode_code_view::prepared::{Prepared, Prior};
 use opencode_kit::client::Server;
 use rune::Waker;
 use rune::time::Instant;
+use rustc_hash::FxHashMap;
 
 use super::data::{FilePayload, fetch_live_file_payload};
 use super::{delimited, html};
@@ -159,7 +160,7 @@ pub(crate) struct Landed {
 
 /// Every file's reads in this window.
 pub struct Reads {
-    states: HashMap<(String, String), Read>,
+    states: FxHashMap<(String, String), Read>,
     next: u64,
     sender: Sender<Landed>,
     landed: Receiver<Landed>,
@@ -169,7 +170,7 @@ pub struct Reads {
 impl Default for Reads {
     fn default() -> Self {
         let (sender, landed) = channel();
-        Self { states: HashMap::new(), next: 0, sender, landed, waker: None }
+        Self { states: FxHashMap::default(), next: 0, sender, landed, waker: None }
     }
 }
 
@@ -180,14 +181,27 @@ impl Reads {
 
     fn step(&mut self, sid: &str, path: &str, event: ReadEvent) -> ReadEffect {
         let key = (sid.to_owned(), path.to_owned());
-        let (state, effect) = step(self.states.get(&key).copied(), event, self.next + 1);
+        let entry = self.states.entry(key);
+        let cur = match &entry {
+            Entry::Occupied(e) => Some(*e.get()),
+            Entry::Vacant(_) => None,
+        };
+        let (state, effect) = step(cur, event, self.next + 1);
         if matches!(effect, ReadEffect::Start { .. } | ReadEffect::ShowThenStart { .. }) {
             self.next += 1;
         }
-        match state {
-            Some(s) => self.states.insert(key, s),
-            None => self.states.remove(&key),
-        };
+        match (entry, state) {
+            (Entry::Occupied(mut e), Some(s)) => {
+                e.insert(s);
+            }
+            (Entry::Vacant(v), Some(s)) => {
+                v.insert(s);
+            }
+            (Entry::Occupied(e), None) => {
+                e.remove();
+            }
+            (Entry::Vacant(_), None) => {}
+        }
         effect
     }
 

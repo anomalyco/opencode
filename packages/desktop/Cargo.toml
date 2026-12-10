@@ -92,6 +92,7 @@ rune-register = { git = "https://github.com/anomalyco/rune", rev = "1cd22b169dc4
 rune-psychoscript = { git = "https://github.com/anomalyco/rune", rev = "1cd22b169dc4d4dd980b0d1a0d15fe671372f740" }
 base64 = "0.22"
 polling = "3.11"
+rustc-hash = "2"
 # Objects keep their keys in the order they arrive, as JavaScript's do: a tool's arguments list as
 # Desktop lists them.
 serde_json = { version = "1", features = ["preserve_order", "raw_value"] }

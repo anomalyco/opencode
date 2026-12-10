@@ -232,8 +232,11 @@ pub fn restore(s: &mut App) {
 /// A press on a group's header: it collapses, or opens again.
 pub fn toggle(s: &mut App, key: &str) {
     let collapsed = &mut s.kernel.slots.get_mut(&AUTO_GROUPS).collapsed;
-    let next = !collapsed.get(key).copied().unwrap_or(false);
-    collapsed.insert(key.to_owned(), next);
+    if let Some(v) = collapsed.get_mut(key) {
+        *v = !*v;
+    } else {
+        collapsed.insert(key.to_owned(), true);
+    }
     if s.persists() {
         crate::windows::store::save(&s.window, ROW, &json!({ "collapsed": s.kernel.slots.get(&AUTO_GROUPS).collapsed }));
     }

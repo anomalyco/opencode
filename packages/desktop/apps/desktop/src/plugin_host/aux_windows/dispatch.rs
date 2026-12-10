@@ -9,11 +9,11 @@
 //! main-window renders.
 
 use std::cell::RefCell;
-use std::collections::HashMap;
 use std::rc::Rc;
 
 use rune::{AppHandle, Tx};
 use rune_psychoscript::{EventRouter, RoutedEvent, Script};
+use rustc_hash::FxHashMap;
 
 use crate::App;
 use crate::plugin_host::{cx, requests};
@@ -33,10 +33,10 @@ struct DeferredEvent {
 
 thread_local! {
     /// Active auxiliary-window targets keyed by unique `mailbox_key` (event tag).
-    static TARGETS: RefCell<HashMap<u64, AuxTarget>> = RefCell::new(HashMap::new());
+    static TARGETS: RefCell<FxHashMap<u64, AuxTarget>> = RefCell::new(FxHashMap::default());
     /// UI-thread queue of deferred `RoutedEvent`s waiting to execute on the parent `App`,
     /// keyed by `mailbox_key` so multiple parent windows and reopens never collide.
-    static DISPATCH_QUEUE: RefCell<HashMap<u64, Vec<DeferredEvent>>> = RefCell::new(HashMap::new());
+    static DISPATCH_QUEUE: RefCell<FxHashMap<u64, Vec<DeferredEvent>>> = RefCell::new(FxHashMap::default());
     /// Shared process-wide `EventRouter` handle reused across all scripts with auxiliary windows.
     static ROUTER: EventRouter = Rc::new(route_event);
 }

@@ -4,7 +4,7 @@
 //! `Automations`, `New session` and the bottom selection bar), rubber-bands past the list ends,
 //! and glides smoothly on `GLIDE` into its final landing slot before handing off to the in-list row.
 
-use std::collections::HashMap;
+use rustc_hash::FxHashMap;
 
 use super::*;
 use crate::tabs::sections::drag::{DragState, Settling};
@@ -215,7 +215,7 @@ fn section_card(
     show_hints: bool,
     style: model::SectionStyle,
     lifted: bool,
-    joins: Option<&HashMap<usize, (bool, bool)>>,
+    joins: Option<&FxHashMap<usize, (bool, bool)>>,
 ) -> Option<El> {
     let section = sec::state(s).doc.get(id)?;
     let shown = sec::shown(s);

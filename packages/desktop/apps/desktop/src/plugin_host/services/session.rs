@@ -288,8 +288,8 @@ pub(super) fn session_version_with(
 pub(super) fn resolve_project_id_fast<'a>(
     app: &'a App,
     info: &'a opencode_kit::model::SessionInfo,
-    proj_by_id: &std::collections::HashMap<&'a str, &'a opencode_kit::model::Project>,
-    dir_cache: &mut std::collections::HashMap<(&'a str, &'a str), Option<&'a str>>,
+    proj_by_id: &rustc_hash::FxHashMap<&'a str, &'a opencode_kit::model::Project>,
+    dir_cache: &mut rustc_hash::FxHashMap<(&'a str, &'a str), Option<&'a str>>,
 ) -> Option<&'a str> {
     if !info.project.is_empty()
         && let Some(&p) = proj_by_id.get(info.project.as_str())
@@ -297,12 +297,9 @@ pub(super) fn resolve_project_id_fast<'a>(
     {
         return Some(p.id.as_str());
     }
-    if let Some(&cached) = dir_cache.get(&(info.project.as_str(), info.directory.as_str())) {
-        return cached;
-    }
-    let resolved = session_project_id(app, info);
-    dir_cache.insert((info.project.as_str(), info.directory.as_str()), resolved);
-    resolved
+    *dir_cache
+        .entry((info.project.as_str(), info.directory.as_str()))
+        .or_insert_with(|| session_project_id(app, info))
 }
 
 /// What moves when session `id`'s newest messages or its inbox do, and not as Rune reads older

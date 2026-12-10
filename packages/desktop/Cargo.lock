@@ -3200,6 +3200,7 @@ dependencies = [
  "rune-psychoscript",
  "rune-register",
  "rune-theme-opencode",
+ "rustc-hash 2.1.3",
  "serde",
  "serde_json",
  "session-view",
@@ -3281,6 +3282,7 @@ dependencies = [
  "rune",
  "rune-kit",
  "rune-theme-opencode",
+ "rustc-hash 2.1.3",
  "serde_json",
 ]
 
@@ -3329,6 +3331,7 @@ dependencies = [
  "rune",
  "rune-kit",
  "rune-theme-opencode",
+ "rustc-hash 2.1.3",
  "scraper",
  "serde_json",
 ]
@@ -3457,6 +3460,7 @@ dependencies = [
  "opencode-ui",
  "rune",
  "rune-theme-opencode",
+ "rustc-hash 2.1.3",
  "serde",
  "serde_json",
  "sha2",
@@ -3591,6 +3595,7 @@ dependencies = [
  "rune-kit",
  "rune-knobs",
  "rune-theme-opencode",
+ "rustc-hash 2.1.3",
  "serde_json",
  "session-view",
 ]
@@ -3614,6 +3619,7 @@ name = "opencode-feature-tab-groups"
 version = "0.0.1"
 dependencies = [
  "rune",
+ "rustc-hash 2.1.3",
  "serde_json",
 ]
 
@@ -3630,6 +3636,7 @@ dependencies = [
  "rune-kit",
  "rune-knobs",
  "rune-theme-opencode",
+ "rustc-hash 2.1.3",
  "serde_json",
  "terminal",
 ]

@@ -93,6 +93,7 @@ rune = { workspace = true, features = ["avif"] }
 rune-kit = { workspace = true, features = ["markdown", "mermaid", "math"] }
 rune-perf-monitor.workspace = true
 rune-theme-opencode.workspace = true
+rustc-hash.workspace = true
 serde_json.workspace = true
 serde = { version = "1", features = ["derive"] }
 sha2 = "0.10"

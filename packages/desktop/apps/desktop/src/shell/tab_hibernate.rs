@@ -23,10 +23,12 @@
 
 #![forbid(unsafe_code)]
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashSet;
+use std::collections::hash_map::Entry;
 
 use opencode_kit::servers::ServerKey;
 use rune::Tracked;
+use rustc_hash::{FxHashMap, FxHashSet};
 
 use crate::{App, Route, Source, windows};
 
@@ -181,7 +183,7 @@ pub(crate) struct TabHibernate {
     /// Open non-draft session tabs in most-recently-visited order (index 0 = newest).
     recent_tabs: Vec<SessionKey>,
     /// Warmth strictly for currently resident tracked sessions.
-    warmth: HashMap<SessionKey, TabWarmth>,
+    warmth: FxHashMap<SessionKey, TabWarmth>,
 }
 
 pub(crate) static HIBERNATE: opencode_kernel::Slot<TabHibernate> = opencode_kernel::Slot::new();
@@ -240,7 +242,7 @@ pub(crate) fn poll(s: &mut App, now: f64, tx: &mut rune::Tx) -> bool {
 }
 
 fn update_recent_tabs(s: &mut App, recent: &mut Vec<SessionKey>) -> Option<SessionKey> {
-    let open: HashSet<SessionKey> = Tracked::untracked(&s.tabs)
+    let open: FxHashSet<SessionKey> = Tracked::untracked(&s.tabs)
         .iter()
         .filter(|t| !t.is_draft())
         .map(|t| (t.server.clone(), t.id.clone()))
@@ -293,7 +295,7 @@ pub(crate) fn ordered_tabs(s: &App, server: &ServerKey) -> Vec<String> {
     out
 }
 
-fn warm_mru_tabs(s: &App, active_tab: Option<&SessionKey>, recent: &[SessionKey]) -> HashSet<SessionKey> {
+fn warm_mru_tabs(s: &App, active_tab: Option<&SessionKey>, recent: &[SessionKey]) -> FxHashSet<SessionKey> {
     let tabs = Tracked::untracked(&s.tabs);
     recent.iter()
         .filter(|k| active_tab != Some(*k) && tabs.iter().any(|t| !t.is_draft() && t.server == k.0 && t.id == k.1))
@@ -309,7 +311,7 @@ fn active_opening_from(s: &App) -> Option<SessionKey> {
     }
 }
 
-fn scan_active_only(s: &mut App, active_tab: Option<&SessionKey>, recent: &[SessionKey], warmth: &mut HashMap<SessionKey, TabWarmth>, now: f64) -> Option<f64> {
+fn scan_active_only(s: &mut App, active_tab: Option<&SessionKey>, recent: &[SessionKey], warmth: &mut FxHashMap<SessionKey, TabWarmth>, now: f64) -> Option<f64> {
     let warm_mru = warm_mru_tabs(s, active_tab, recent);
     let active_key = crate::servers::runtime::active(s).clone();
     let other_unreported = windows::any_other_window_unreported(&Tracked::untracked(&s.window).id);
@@ -330,16 +332,16 @@ fn scan_active_only(s: &mut App, active_tab: Option<&SessionKey>, recent: &[Sess
     earliest
 }
 
-fn run_all_servers(s: &mut App, active_tab: Option<&SessionKey>, recent: &[SessionKey], warmth: &mut HashMap<SessionKey, TabWarmth>, now: f64, apply_evict: bool) -> Option<f64> {
+fn run_all_servers(s: &mut App, active_tab: Option<&SessionKey>, recent: &[SessionKey], warmth: &mut FxHashMap<SessionKey, TabWarmth>, now: f64, apply_evict: bool) -> Option<f64> {
     let keys = s.checkout.keys();
-    let key_set: HashSet<&ServerKey> = keys.iter().collect();
+    let key_set: FxHashSet<&ServerKey> = keys.iter().collect();
     warmth.retain(|(srv, _), _| key_set.contains(srv));
     let warm_mru = warm_mru_tabs(s, active_tab, recent);
     let other_unreported = windows::any_other_window_unreported(&Tracked::untracked(&s.window).id);
     // Capture before swapping halves: a cross-server tab open holds `opening.from` on the active half.
     let opening_from = active_opening_from(s);
     let (mut earliest, mut evicted, mut keep_review, mut warm, mut dirs) =
-        (None, HashSet::new(), HashSet::new(), HashSet::new(), HashSet::new());
+        (None, FxHashSet::default(), FxHashSet::default(), FxHashSet::default(), HashSet::new());
 
     for key in &keys {
         let _ = crate::servers::runtime::with_server_no_snap(s, key, |s| {
@@ -360,9 +362,9 @@ fn run_all_servers(s: &mut App, active_tab: Option<&SessionKey>, recent: &[Sessi
     }
     if !apply_evict || evicted.is_empty() { return earliest; }
 
-    let drop_global: HashSet<String> = evicted.into_iter().filter(|id| !warm.contains(id)).collect();
+    let drop_global: FxHashSet<String> = evicted.into_iter().filter(|id| !warm.contains(id)).collect();
     if !drop_global.is_empty() {
-        let open_tab_ids: HashSet<String> = Tracked::untracked(&s.tabs).iter()
+        let open_tab_ids: FxHashSet<String> = Tracked::untracked(&s.tabs).iter()
             .filter(|t| !t.is_draft()).map(|t| t.id.clone()).collect();
         // Preserve `SessionReview` lightweight UI state on still-open tabs and on evicted
         // subagents whose ancestor root tab is still open (matching `memory_reclaim`); only drop
@@ -399,18 +401,18 @@ fn run_all_servers(s: &mut App, active_tab: Option<&SessionKey>, recent: &[Sessi
 struct ServerReport {
     earliest_due: Option<f64>,
     evict: Vec<String>,
-    keep_review_ids: HashSet<String>,
-    warm_ids: HashSet<String>,
+    keep_review_ids: FxHashSet<String>,
+    warm_ids: FxHashSet<String>,
     warm_dirs: HashSet<String>,
 }
 
 #[allow(clippy::too_many_arguments)]
 fn eval_current_server(
     s: &mut App, server: &ServerKey, opening_from: Option<&SessionKey>, other_unreported: bool,
-    warm_mru: &HashSet<SessionKey>, warmth: &mut HashMap<SessionKey, TabWarmth>, now: f64, apply_evict: bool,
+    warm_mru: &FxHashSet<SessionKey>, warmth: &mut FxHashMap<SessionKey, TabWarmth>, now: f64, apply_evict: bool,
 ) -> ServerReport {
     let resident: Vec<String> = Tracked::untracked(&s.transcripts).keys().cloned().collect();
-    let resident_set: HashSet<&str> = resident.iter().map(String::as_str).collect();
+    let resident_set: FxHashSet<&str> = resident.iter().map(String::as_str).collect();
     warmth.retain(|(srv, sid), _| srv != server || resident_set.contains(sid.as_str()));
 
     let reloadable = !other_unreported
@@ -418,12 +420,12 @@ fn eval_current_server(
         && Tracked::untracked(&s.pages).has_pool()
         && !crate::reconnect::down(s);
     let (active_ids, busy_ids, aux_busy) = collect_protected(s, server, opening_from, &resident);
-    let open_tabs: HashSet<String> = Tracked::untracked(&s.tabs).iter()
+    let open_tabs: FxHashSet<String> = Tracked::untracked(&s.tabs).iter()
         .filter(|t| !t.is_draft() && t.server == *server).map(|t| t.id.clone()).collect();
-    let mru_here: HashSet<&str> = warm_mru.iter().filter(|(srv, _)| srv == server).map(|(_, id)| id.as_str()).collect();
+    let mru_here: FxHashSet<&str> = warm_mru.iter().filter(|(srv, _)| srv == server).map(|(_, id)| id.as_str()).collect();
 
     let (mut earliest_due, mut evict, mut evict_subagents, mut keep_review_ids, mut warm_ids) =
-        (None, Vec::new(), Vec::new(), HashSet::new(), HashSet::new());
+        (None, Vec::new(), Vec::new(), FxHashSet::default(), FxHashSet::default());
     for sid in &resident {
         let key = (server.clone(), sid.clone());
         let is_tab = open_tabs.contains(sid);
@@ -459,9 +461,21 @@ fn eval_current_server(
         } else {
             WarmthInput::Idle(CoolKind::BackgroundTab)
         };
-        match step_warmth(warmth.get(&key).copied(), input, now) {
+        let entry = warmth.entry(key);
+        let prev = match &entry {
+            Entry::Occupied(e) => Some(*e.get()),
+            Entry::Vacant(_) => None,
+        };
+        match step_warmth(prev, input, now) {
             WarmthOutcome::Keep { state, due } => {
-                warmth.insert(key, state);
+                match entry {
+                    Entry::Occupied(mut e) => {
+                        e.insert(state);
+                    }
+                    Entry::Vacant(v) => {
+                        v.insert(state);
+                    }
+                }
                 warm_ids.insert(sid.clone());
                 earliest_due = min_due(earliest_due, due);
             }
@@ -474,9 +488,19 @@ fn eval_current_server(
                             keep_review_ids.insert(sid.clone());
                         }
                     }
-                    warmth.remove(&key);
+                    if let Entry::Occupied(e) = entry {
+                        e.remove();
+                    }
                 } else {
-                    warmth.insert(key, TabWarmth::Cooling { idle_since, kind });
+                    let next = TabWarmth::Cooling { idle_since, kind };
+                    match entry {
+                        Entry::Occupied(mut e) => {
+                            e.insert(next);
+                        }
+                        Entry::Vacant(v) => {
+                            v.insert(next);
+                        }
+                    }
                 }
             }
         }
@@ -501,7 +525,7 @@ fn eval_current_server(
     warm_ids.extend(busy_ids);
     warm_ids.extend(mru_here.into_iter().map(str::to_owned));
     let warm_dirs = if apply_evict {
-        let mut seen_raw: HashSet<&str> = HashSet::new();
+        let mut seen_raw: FxHashSet<&str> = FxHashSet::default();
         Tracked::untracked(&s.sessions).iter()
             .filter(|sess| warm_ids.contains(sess.id.as_str()) && seen_raw.insert(sess.directory.as_str()))
             .map(|sess| crate::review::dir_key(&sess.directory))
@@ -512,9 +536,9 @@ fn eval_current_server(
 
 /// Collects `(active, busy, aux_busy)` with full ancestor chains. Entries in `active`/`busy` alone
 /// are tracked directly by `Fingerprint`; entries added via `mark_aux` arm a bounded 60 s re-check.
-fn collect_protected(s: &App, server: &ServerKey, opening_from: Option<&SessionKey>, resident: &[String]) -> (HashSet<String>, HashSet<String>, HashSet<String>) {
-    let (mut active, mut busy, mut aux) = (HashSet::new(), HashSet::new(), HashSet::new());
-    let chain = |set: &mut HashSet<String>, id: &str| set.extend(s.ancestors(id).map(str::to_owned));
+fn collect_protected(s: &App, server: &ServerKey, opening_from: Option<&SessionKey>, resident: &[String]) -> (FxHashSet<String>, FxHashSet<String>, FxHashSet<String>) {
+    let (mut active, mut busy, mut aux) = (FxHashSet::default(), FxHashSet::default(), FxHashSet::default());
+    let chain = |set: &mut FxHashSet<String>, id: &str| set.extend(s.ancestors(id).map(str::to_owned));
 
     if let Route::Session { server: srv, id } = Tracked::untracked(&s.route) && srv == server { chain(&mut active, id); }
     if let Some((srv, id)) = opening_from && srv == server { chain(&mut active, id); }

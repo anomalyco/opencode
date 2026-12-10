@@ -8,9 +8,10 @@
 
 use std::borrow::Borrow;
 use std::cell::{Cell, RefCell};
-use std::collections::HashMap;
+use std::collections::hash_map::Entry;
 use std::hash::{Hash, Hasher};
 
+use rustc_hash::FxHashMap;
 use serde_json::Value;
 use session_view::turn_diff::{State as View, TurnDiffFile};
 
@@ -123,7 +124,7 @@ fn retire_diffs(evicted: Vec<Box<[TurnDiffFile]>>, bytes: usize) {
     drop(evicted);
 }
 
-fn maybe_shrink_states(states: &mut HashMap<Key, State>) {
+fn maybe_shrink_states(states: &mut FxHashMap<Key, State>) {
     if states.is_empty() || states.capacity() > states.len().saturating_mul(4).max(STATES_SHRINK_FLOOR) {
         states.shrink_to_fit();
     }
@@ -132,7 +133,7 @@ fn maybe_shrink_states(states: &mut HashMap<Key, State>) {
 /// By session and first prompt.
 #[derive(Default)]
 pub struct TurnDiffs {
-    states: HashMap<Key, State>,
+    states: FxHashMap<Key, State>,
     seq: Cell<u64>,
     /// Incremented by `poll_turn_diffs` only when at least one `view()` ran since the previous
     /// poll, so idle ticks and async completions never age out still-mounted rows.
@@ -338,16 +339,22 @@ impl App {
         let wanted = std::mem::take(&mut *self.turn_diffs.wanted.borrow_mut());
         let mut changed = false;
         for key in wanted {
-            if self.turn_diffs.states.contains_key(&key) {
+            let Entry::Vacant(v) = self.turn_diffs.states.entry(key) else {
                 continue;
-            }
+            };
             if !matches!(*self.source, crate::Source::Live { .. }) {
+                let key = v.into_key();
                 self.turn_diffs.insert_failed(key);
                 changed = true;
                 continue;
             }
-            self.turn_diffs.states.insert(key.clone(), State::Loading);
-            let path = format!("/api/session/{}/diff?from={}", crate::switcher::encode(&key.0), crate::switcher::encode(&key.1));
+            let path = format!(
+                "/api/session/{}/diff?from={}",
+                crate::switcher::encode(&v.key().0),
+                crate::switcher::encode(&v.key().1),
+            );
+            let key = v.key().clone();
+            v.insert(State::Loading);
             self.job(move |server| {
                 let loaded = match server.get_within(&path, std::time::Duration::from_secs(30)) {
                     Ok(mut v) => v

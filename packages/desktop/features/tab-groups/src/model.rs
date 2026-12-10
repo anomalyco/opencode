@@ -1,8 +1,9 @@
 //! Side tab groups saved state and computed sections
 //! (`packages/app/src/shell/titlebar/tab-groups.ts`, #64407).
 
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet};
 
+use rustc_hash::FxHashMap;
 use serde_json::{Map, Value, json};
 
 /// Automatic grouping mode (`TAB_GROUP_MODES`).
@@ -282,11 +283,11 @@ fn stable_colors<'a>(
     seeds: impl IntoIterator<Item = &'a str>,
     prefix: &str,
     remembered: &BTreeMap<String, Color>,
-) -> HashMap<&'a str, Color> {
+) -> FxHashMap<&'a str, Color> {
     let unique: BTreeSet<&'a str> = seeds.into_iter().collect();
     let mut key_buf = String::with_capacity(prefix.len() + 24);
     let mut used_mask = 0u8;
-    let mut out = HashMap::with_capacity(unique.len());
+    let mut out = FxHashMap::with_capacity_and_hasher(unique.len(), Default::default());
     for &seed in &unique {
         key_buf.clear();
         key_buf.push_str(prefix);
@@ -303,12 +304,11 @@ fn stable_colors<'a>(
             out.insert(seed, Color::Gray);
             continue;
         }
-        if out.contains_key(seed) {
-            continue;
-        }
-        let picked = hash_color_mask(seed, used_mask);
-        used_mask |= color_bit(picked);
-        out.insert(seed, picked);
+        out.entry(seed).or_insert_with(|| {
+            let picked = hash_color_mask(seed, used_mask);
+            used_mask |= color_bit(picked);
+            picked
+        });
     }
     out
 }
@@ -357,7 +357,7 @@ fn apply_saved_order(mut groups: Vec<Group>, order: &[String]) -> Vec<Group> {
     if order.len() <= 16 {
         groups.sort_by_key(|g| order.iter().rposition(|k| k == &g.key).unwrap_or(usize::MAX));
     } else {
-        let rank: HashMap<&str, usize> = order.iter().enumerate().map(|(i, k)| (k.as_str(), i)).collect();
+        let rank: FxHashMap<&str, usize> = order.iter().enumerate().map(|(i, k)| (k.as_str(), i)).collect();
         groups.sort_by_key(|g| rank.get(g.key.as_str()).copied().unwrap_or(usize::MAX));
     }
     groups
@@ -373,7 +373,7 @@ pub fn canonical_order(keys: &[String], assignments: &BTreeMap<String, String>) 
     if assignments.is_empty() {
         return keys.to_vec();
     }
-    let mut by_group: HashMap<&str, Vec<&str>> = HashMap::new();
+    let mut by_group: FxHashMap<&str, Vec<&str>> = FxHashMap::default();
     for k in keys {
         if let Some(g) = assignments.get(k) {
             by_group.entry(g.as_str()).or_default().push(k.as_str());

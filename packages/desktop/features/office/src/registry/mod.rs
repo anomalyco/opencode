@@ -3,10 +3,10 @@
 //! and sheet bitmaps, and the effect-slot marks the compositor uploads them by.
 
 use std::cell::RefCell;
-use std::collections::HashMap;
 use std::sync::Arc;
 
 use office_protocol::{Kind, PageInfo, Request, Response, SheetLayout};
+use rustc_hash::FxHashMap;
 
 use super::engine::{self, EngineEvent, EngineStatus};
 use super::sheet::select::{Cell, Selection};
@@ -38,9 +38,9 @@ thread_local! {
 
 #[derive(Default)]
 pub(super) struct Registry {
-    pub(super) docs: HashMap<u64, Doc>,
-    pub(super) marks: HashMap<u32, (u64, Target)>,
-    by_target: HashMap<(u64, Target), u32>,
+    pub(super) docs: FxHashMap<u64, Doc>,
+    pub(super) marks: FxHashMap<u32, (u64, Target)>,
+    by_target: FxHashMap<(u64, Target), u32>,
     next_doc: u64,
     next_mark: u32,
     idle_sweep: bitmaps::IdleSweep,
@@ -138,7 +138,7 @@ pub(super) enum State {
 
 pub(super) struct Open {
     pub(super) pages: Vec<PageInfo>,
-    pub(super) bitmaps: HashMap<usize, PageSlot>,
+    pub(super) bitmaps: FxHashMap<usize, PageSlot>,
     pub(super) page_ticket: u64,
     /// Active page anchored strictly by the latest compositor paint frame; exempt from host-RAM eviction.
     pub(super) anchor_page: Option<usize>,
@@ -160,7 +160,7 @@ impl Open {
     fn new(pages: Vec<PageInfo>, sheets: Vec<String>) -> Self {
         Self {
             pages,
-            bitmaps: HashMap::new(),
+            bitmaps: FxHashMap::default(),
             page_ticket: 0,
             anchor_page: None,
             painted_range: None,

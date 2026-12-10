@@ -2,9 +2,11 @@
 //! embedded web surfaces (`Embeds` service and `ui.embed`).
 
 use std::cell::{Cell, RefCell};
-use std::collections::{BTreeMap, HashMap};
+use std::collections::BTreeMap;
 use std::hash::{Hash, Hasher};
 use std::rc::Rc;
+
+use rustc_hash::FxHashMap;
 
 use base64::Engine as _;
 use opencode_plugin_spec as spec;
@@ -657,14 +659,14 @@ pub struct PluginEmbeds {
     pub next_id: u64,
     pub next_css_id: Cell<u64>,
     pub entries: BTreeMap<String, EmbedEntry>,
-    pub tab_to_embed: HashMap<u64, String>,
-    pub pending_cdp: HashMap<u64, PendingEmbedCdp>,
+    pub tab_to_embed: FxHashMap<u64, String>,
+    pub pending_cdp: FxHashMap<u64, PendingEmbedCdp>,
     pub inbound_messages: Vec<InboundEmbedMessage>,
     /// Active `Embeds.Message` listener counts per `(plugin_id, vm_id)` (zero when disconnected).
-    pub message_listeners: RefCell<HashMap<(Rc<str>, u64), usize>>,
+    pub message_listeners: RefCell<FxHashMap<(Rc<str>, u64), usize>>,
     /// Embed `tab_id`s rendered by each plugin surface (`"{plugin}:{surface}" -> tab_ids`),
     /// updated only when the render script executes (not on memo hits).
-    pub surface_embeds: RefCell<HashMap<(Rc<str>, String), Vec<u64>>>,
+    pub surface_embeds: RefCell<FxHashMap<(Rc<str>, String), Vec<u64>>>,
     /// Embed tab that most recently received a click in this window (for IME without clobbering
     /// `BrowserHost::focused_tab`).
     pub focused_embed_tab: Option<u64>,

@@ -1,9 +1,10 @@
 //! Selectable sidebar row inventory and selection summary projection
 //! (`packages/app/src/shell/titlebar/sidebar-selection.tsx`, `opencode#69476`).
 
-use std::collections::{HashMap, HashSet};
+use std::collections::hash_map::Entry;
 
 use opencode_kit::servers::ServerKey;
+use rustc_hash::{FxHashMap, FxHashSet};
 
 use crate::App;
 use crate::session_menu::SessionMenuHost as _;
@@ -147,7 +148,7 @@ pub(crate) fn collect_items(s: &App) -> Vec<SelectableItem> {
     let surface = s.nav_surface();
     let current_tab = if s.settings_open() { None } else { s.current_tab() };
     let mut out = Vec::new();
-    let mut seen: HashSet<String> = HashSet::new();
+    let mut seen: FxHashSet<String> = FxHashSet::default();
     let mut push = |item: SelectableItem| {
         if seen.insert(item.key.clone()) {
             out.push(item);
@@ -305,13 +306,13 @@ pub(crate) fn summarize(s: &App, selected_keys: &[String], items: &[SelectableIt
     if selected_keys.is_empty() {
         return SelectionSummary::default();
     }
-    let by_key: HashMap<&str, &SelectableItem> = items.iter().map(|i| (i.key.as_str(), i)).collect();
+    let by_key: FxHashMap<&str, &SelectableItem> = items.iter().map(|i| (i.key.as_str(), i)).collect();
     let here = crate::servers::runtime::active(s);
 
     let mut sessions: Vec<SelectedSessionTarget> = Vec::new();
-    let mut session_idx: HashMap<(ServerKey, String), usize> = HashMap::new();
+    let mut session_idx: FxHashMap<(ServerKey, String), usize> = FxHashMap::default();
     let mut tabs: Vec<String> = Vec::new();
-    let mut seen_tabs: HashSet<String> = HashSet::new();
+    let mut seen_tabs: FxHashSet<String> = FxHashSet::default();
     let mut hide_items: Vec<HideAction> = Vec::new();
     let mut standalone_tab_count: usize = 0;
 
@@ -334,20 +335,23 @@ pub(crate) fn summarize(s: &App, selected_keys: &[String], items: &[SelectableIt
             continue;
         };
         let sid_key = (server.clone(), session_id.clone());
-        if let Some(&idx) = session_idx.get(&sid_key) {
-            sessions[idx].items.push(item.clone());
-            continue;
+        match session_idx.entry(sid_key) {
+            Entry::Occupied(e) => {
+                sessions[*e.get()].items.push(item.clone());
+            }
+            Entry::Vacant(v) => {
+                let live_archived = lookup_session(s, here, server, session_id).is_some_and(|i| i.archived.is_some());
+                let archived = item.archived.unwrap_or(live_archived);
+                let idx = sessions.len();
+                v.insert(idx);
+                sessions.push(SelectedSessionTarget {
+                    server: server.clone(),
+                    session_id: session_id.clone(),
+                    archived,
+                    items: vec![item.clone()],
+                });
+            }
         }
-        let live_archived = lookup_session(s, here, server, session_id).is_some_and(|i| i.archived.is_some());
-        let archived = item.archived.unwrap_or(live_archived);
-        let idx = sessions.len();
-        session_idx.insert(sid_key, idx);
-        sessions.push(SelectedSessionTarget {
-            server: server.clone(),
-            session_id: session_id.clone(),
-            archived,
-            items: vec![item.clone()],
-        });
     }
 
     let archive_targets: Vec<SelectedSessionTarget> = sessions

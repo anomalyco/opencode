@@ -3,8 +3,9 @@
 //! dwell combine and horizontal tear-out handoff), immediate canonical ordering, and inline rename.
 
 use std::cell::{Cell, RefCell};
-use std::collections::HashMap;
 use std::time::Duration;
+
+use rustc_hash::FxHashMap;
 
 pub use opencode_feature_tab_groups::model::{self, Color, Doc, Group, Kind, ManualGroup, Meta, Mode};
 pub use opencode_feature_tab_groups::{Rename, RenameEffect, RenameEvent, TabGroupsState, drag};
@@ -64,7 +65,7 @@ struct AutoStamp {
 /// so layout callbacks never dirty or trigger view rebuilds (`ours.md` §3.2).
 #[derive(Default)]
 pub struct GroupLayout {
-    pub rects: RefCell<HashMap<String, [f32; 4]>>,
+    pub rects: RefCell<FxHashMap<String, [f32; 4]>>,
     pub tearing: Cell<bool>,
     seen_tabs_ver: Cell<Option<u64>>,
     seen_current_ver: Cell<Option<(u64, u64, u64, u64)>>,
@@ -351,7 +352,7 @@ pub fn remember_auto(s: &mut App) -> bool {
 }
 
 pub fn reorder(s: &mut App, keys: &[String]) {
-    let rank: HashMap<&str, usize> = keys.iter().enumerate().map(|(i, k)| (k.as_str(), i)).collect();
+    let rank: FxHashMap<&str, usize> = keys.iter().enumerate().map(|(i, k)| (k.as_str(), i)).collect();
     let mut tabs: Vec<Tab> = s.tabs.to_vec();
     tabs.sort_by_key(|t| rank.get(tab_key(t).as_str()).copied().unwrap_or(usize::MAX));
     if tabs != *s.tabs {
@@ -466,8 +467,11 @@ fn expand_current(s: &mut App, current: Option<&str>) {
 pub fn toggle_collapsed(s: &mut App, key: &str) {
     history::clear_redo(s);
     update(s, |d| {
-        let next = !d.collapsed.get(key).copied().unwrap_or(false);
-        d.collapsed.insert(key.to_owned(), next);
+        if let Some(v) = d.collapsed.get_mut(key) {
+            *v = !*v;
+        } else {
+            d.collapsed.insert(key.to_owned(), true);
+        }
         history::prune_manual_meta(d);
     });
 }

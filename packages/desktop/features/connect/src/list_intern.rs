@@ -14,12 +14,12 @@
 //! `preserve_order` key order intact for `app_meta::update_from_config`). `Integrations` is never projected onto `Pickers` (it is parsed
 //! directly into `Catalogs`), so it stores only a `content_id` marker with zero retained bytes.
 
-use std::collections::HashMap;
 use std::collections::hash_map::DefaultHasher;
 use std::hash::{Hash, Hasher};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock, PoisonError, Weak};
 
+use rustc_hash::FxHashMap;
 use serde_json::{Map, Value};
 
 use crate::picker_reads::PickerList;
@@ -39,10 +39,10 @@ struct InternedBytes {
     content_id: u64,
 }
 
-static GLOBAL_INTERN: OnceLock<Mutex<HashMap<u64, Vec<Weak<InternedBytes>>>>> = OnceLock::new();
+static GLOBAL_INTERN: OnceLock<Mutex<FxHashMap<u64, Vec<Weak<InternedBytes>>>>> = OnceLock::new();
 
-fn global_intern() -> &'static Mutex<HashMap<u64, Vec<Weak<InternedBytes>>>> {
-    GLOBAL_INTERN.get_or_init(|| Mutex::new(HashMap::new()))
+fn global_intern() -> &'static Mutex<FxHashMap<u64, Vec<Weak<InternedBytes>>>> {
+    GLOBAL_INTERN.get_or_init(|| Mutex::new(FxHashMap::default()))
 }
 
 fn kind_tag(list: PickerList) -> u8 {
