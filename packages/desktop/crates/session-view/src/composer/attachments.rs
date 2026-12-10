@@ -3,7 +3,7 @@
 use std::path::Path;
 
 use opencode_kit::model::{Attachment, Message, Transcript};
-use rune::{ClipboardContent, El, Live, ScrollPos, SurfaceFit, Tx, col, el, icon, row, text};
+use rune::{ClipboardContent, El, Live, ScrollPos, SurfaceFit, Transition, Tx, col, el, icon, row, text};
 use rune_theme_opencode::icons as ic;
 
 use super::ComposerHost;
@@ -121,7 +121,7 @@ impl FallbackText {
             }
         }
         edit.mark_edited();
-        tx.instant();
+        tx.animated();
         s.composer_on_change(tx);
     }
 }
@@ -205,7 +205,7 @@ pub fn paste<S: ComposerHost>(s: &mut S, content: &ClipboardContent, tx: &mut Tx
         tx.read_clipboard_format(raw_fmt, move |s: &mut S, data, tx| {
             if let Some(bytes) = data.filter(|b| valid_image_bytes(mime, b)) {
                 if attach_pasted_image(s, mime, ext, bytes) {
-                    tx.instant();
+                    tx.animated();
                     tx.follow_edge();
                 }
             } else if let Some(fb) = fallback {
@@ -312,7 +312,16 @@ pub fn chips<S: ComposerHost>(s: &S, p: &Pal) -> Option<El> {
     let alt_held = s.composer_alt_held();
     let att_epoch = s.working_state().fades.launches();
     let focus_ring = rune::Shadow { spread: 2.0, color: p.v2.border_focus, ..rune::Shadow::default() };
-    let mut r = row().key("attachments-strip").px(8.0).pt(8.0).pb(4.0).gap(8.0).children(quotes);
+    // Chips come and go as the composer's height is already animating; their own exit must not
+    // fade in place for 180 ms under Reduce Motion and overlap the row that takes their place.
+    let mut r = row()
+        .key("attachments-strip")
+        .px(8.0)
+        .pt(8.0)
+        .pb(4.0)
+        .gap(8.0)
+        .child_exit(Transition::none())
+        .children(quotes);
     for f in files {
         let id = identity(f);
         let att_key = opencode_kit::prompt::inline_attachment_key(f);
@@ -450,6 +459,9 @@ pub fn chips<S: ComposerHost>(s: &S, p: &Pal) -> Option<El> {
         .child(r);
     Some(
         el().key("attachments")
+            .transition(Transition::none())
+            // The first chip mounts whole on frame 0, with no 180 ms fade under Reduce Motion.
+            .instant_entrances()
             .w_full()
             // The fades keep to the composer's rounded top corners.
             .clip_corners([10.0, 10.0, 0.0, 0.0])
@@ -485,7 +497,6 @@ pub fn remove_button<S: 'static>(
         .outline(1.0, 0.0, p.icon_contrast)
         .group_opacity(if crate::style::hover_none() { 1.0 } else { 0.0 }, 1.0)
         .on_press(move |s: &mut S, tx: &mut Tx| {
-            tx.instant();
             tx.follow_edge();
             on(s);
         })

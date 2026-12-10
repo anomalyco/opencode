@@ -59,19 +59,19 @@ pub fn dismiss_error(_: &mut App) -> bool {
 }
 
 #[cfg(target_arch = "wasm32")]
-pub(crate) fn submit_mode(_: &mut App, _: crate::send::SubmitMode) -> bool {
+pub(crate) fn submit_mode(_: &mut App, _: crate::send::SubmitMode, _: &mut rune::Tx) -> bool {
     false
 }
 
 #[cfg(not(target_arch = "wasm32"))]
-pub(crate) fn submit_mode(s: &mut App, mode: crate::send::SubmitMode) -> bool {
+pub(crate) fn submit_mode(s: &mut App, mode: crate::send::SubmitMode, tx: &mut Tx) -> bool {
     let kind = match mode {
         crate::send::SubmitMode::Default => SubmitKind::Default,
         crate::send::SubmitMode::Alternate => SubmitKind::Alternate,
         crate::send::SubmitMode::QueueFirst => SubmitKind::QueueFirst,
         crate::send::SubmitMode::InPlace => SubmitKind::InPlace,
     };
-    submit(s, kind)
+    submit(s, kind, tx)
 }
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -147,7 +147,7 @@ impl Feature<App> for DictationFeature {
                 |s| s.kernel.slots.get(&DICTATION).error().is_some(),
                 |s, _, tx| {
                     if dismiss_error(s) {
-                        tx.instant();
+                        tx.follow_edge();
                     }
                 },
             )

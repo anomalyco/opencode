@@ -128,7 +128,7 @@ fn paste(s: &mut App, content: &ClipboardContent, draft: Option<String>, require
         return;
     }
     if attachments::paste_immediate(s, content) {
-        tx.instant();
+        tx.animated();
         tx.follow_edge();
         return;
     }
@@ -187,7 +187,7 @@ fn read_named_image(
         }
         if let Some(bytes) = data.filter(|b| attachments::valid_image_bytes(mime, b)) {
             if attachments::attach_pasted_image(s, mime, ext, bytes) {
-                tx.instant();
+                tx.animated();
                 tx.follow_edge();
             }
             return;
@@ -204,7 +204,6 @@ fn read_named_image(
 }
 
 fn edited(s: &mut App, tx: &mut Tx) {
-    tx.instant();
     s.composer.mark_edited();
     s.composer_on_change(tx);
 }

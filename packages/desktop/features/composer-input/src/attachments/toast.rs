@@ -19,6 +19,9 @@ const PERCENT: TextStyle = TextStyle::new(13.0, 440.0).lh(20.0).tracking(-0.04).
 fn on_cancel_upload(host: &mut dyn AttachmentsHost, id: &str, tx: &mut Tx) {
     tx.motion(Spring::new(0.25, 0.0));
     crate::attachments::cancel_upload(host, id);
+    // The last upload going keeps the composer's edge here in the toast, not in the composer:
+    // carry any pinned timeline rows down with it.
+    tx.follow_edge();
 }
 
 fn cancel_button_shell(p: &Pal, name: &str) -> El {

@@ -31,7 +31,6 @@ impl App {
         let Some((start, end)) = lines else {
             return crate::status_toast::say(self, opencode_i18n::t!("toast.context.noLineSelection.title"), opencode_i18n::t!("toast.context.noLineSelection.description"));
         };
-        tx.instant();
         let file = ContextFile { path, start, end };
         // One card per file and range (`contextItemKey`).
         if !self.composer_ext.attach.context.contains(&file) {

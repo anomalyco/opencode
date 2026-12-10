@@ -108,14 +108,17 @@ pub(super) fn pick<S: ComposerHost>(s: &mut S, id: &str, _ctx: &FieldMenuContext
             let e = s.composer_edit_mut();
             e.undo();
             e.mark_edited();
-            tx.instant();
+            // A menu pick is the only way in, so without this the growth lands as an
+            // unprompted snap. A suggestion menu opening or closing still overrides with
+            // tx.instant(), the same order PASTE_PLAIN_ID relies on.
+            tx.animated();
             s.composer_on_change(tx);
         }
         REDO_ID => {
             let e = s.composer_edit_mut();
             e.redo();
             e.mark_edited();
-            tx.instant();
+            tx.animated();
             s.composer_on_change(tx);
         }
         #[cfg(not(target_arch = "wasm32"))]
@@ -128,7 +131,7 @@ pub(super) fn pick<S: ComposerHost>(s: &mut S, id: &str, _ctx: &FieldMenuContext
                     let e = s.composer_edit_mut();
                     e.paste(content.text());
                     e.mark_edited();
-                    tx.instant();
+                    tx.animated();
                     s.composer_on_change(tx);
                 }
             });
