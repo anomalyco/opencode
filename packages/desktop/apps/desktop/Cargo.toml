@@ -34,6 +34,8 @@ alloc-sites = ["procwatch/alloc-sites", "rune/alloc-sites"]
 frame-profile = ["rune/frame-profile"]
 # The ⌥⇧⌘K tuning layer.
 knobs = ["rune-knobs/panel"]
+# Opt-in zero-backend browser playground preview (`apps/web` `--features playground`).
+web-preview = ["knobs"]
 
 [dependencies]
 base64.workspace = true

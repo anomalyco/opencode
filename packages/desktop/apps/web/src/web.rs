@@ -21,6 +21,95 @@ extern "C" {
     fn watch_keyboard_dismiss(on_dismiss: &js_sys::Function);
 }
 
+#[cfg(feature = "playground")]
+mod preview {
+    use std::cell::Cell;
+
+    use opencode_desktop::web_api;
+
+    /// Validated initial preview target for the opt-in static browser playground.
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    pub(crate) enum Target {
+        /// Default built-in live streaming session fixture (`/`, `?scene=streaming`, or any
+        /// unknown selector so shared/stale links stay safely in preview).
+        StreamingSession,
+        /// Interactive storybook opened once on `Composer/Composer` (`?story=Composer/Composer`).
+        ComposerStory,
+    }
+
+    /// Explicit one-shot launch state machine for opening the requested interactive story once
+    /// after the fixture world mounts.
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    pub(crate) enum LaunchState {
+        PendingStory,
+        Active,
+    }
+
+    pub(crate) enum LaunchEvent {
+        Ready,
+    }
+
+    pub(crate) enum LaunchEffect {
+        None,
+        OpenPlayground,
+    }
+
+    pub(crate) fn step(state: &mut LaunchState, event: LaunchEvent) -> LaunchEffect {
+        match (*state, event) {
+            (LaunchState::PendingStory, LaunchEvent::Ready) => {
+                *state = LaunchState::Active;
+                LaunchEffect::OpenPlayground
+            }
+            (LaunchState::Active, LaunchEvent::Ready) => LaunchEffect::None,
+        }
+    }
+
+    thread_local! {
+        static STATE: Cell<LaunchState> = const { Cell::new(LaunchState::Active) };
+    }
+
+    pub(crate) fn parse_target() -> Target {
+        let Some(search) = web_sys::window().and_then(|w| w.location().search().ok()) else {
+            return Target::StreamingSession;
+        };
+        let Ok(params) = web_sys::UrlSearchParams::new_with_str(&search) else {
+            return Target::StreamingSession;
+        };
+        match params.get("story") {
+            Some(story) if story == web_api::PREVIEW_STORY => Target::ComposerStory,
+            _ => Target::StreamingSession,
+        }
+    }
+
+    pub(crate) fn init(target: Target) {
+        STATE.set(match target {
+            Target::ComposerStory => LaunchState::PendingStory,
+            Target::StreamingSession => LaunchState::Active,
+        });
+    }
+
+    pub(crate) fn on_ready(tx: &mut rune::Tx) -> bool {
+        let mut state = STATE.get();
+        let effect = step(&mut state, LaunchEvent::Ready);
+        STATE.set(state);
+        match effect {
+            LaunchEffect::OpenPlayground => {
+                tx.open_playground();
+                true
+            }
+            LaunchEffect::None => false,
+        }
+    }
+}
+
+/// Build-mode marker inspected by `scripts/web-page.mjs` so `-SkipCargo` and `-NoBuild`
+/// cannot pair a default production wasm with a playground HTML shell or vice versa.
+#[cfg(feature = "playground")]
+#[wasm_bindgen]
+pub fn playground_mode() -> bool {
+    true
+}
+
 /// The page calls this once the module is in, with the server's password if it has one. A JSPI
 /// export, so the app's background work runs on fibers that wait on the network without holding
 /// the page (`rune::task`). The password lives only in the kit's memory, which sends it as the
@@ -37,41 +126,87 @@ pub fn start(password: Option<String>) {
     // The page's arguments first: the storage and the app's spec read them.
     let args = page_args();
     rune::tooling::Args::parse_from(args.clone());
-    if let Some(password) = password.filter(|p| !p.is_empty()) {
-        let server = web_api::arg("--server").unwrap_or_else(|| opencode_kit::client::DEFAULT_SERVER.to_owned());
-        opencode_kit::local_service::remember_page_password(&server, &password);
-    }
-    // The app's state: the browser's storage, as the database is natively.
-    web_api::init_features();
-    web_api::storage_start();
-    // Start the reads before the first view. If they are already in, setup can connect here.
-    web_api::launch_defer();
-    web_api::launch_start_first_reads();
-    let app_spec = rune::AppSpec { families: web_api::launch_families(), poll: Some(poll), ..web_api::spec(web_api::new_app) };
-    let app = web_api::LATE_FONTS.iter().fold(web_api::rune_app(app_spec).args(args), |app, url| app.font_url_later(url));
-    let handle = app.handle();
-    let wake = web_api::launch_inbox_waker(handle.clone());
-    let i18n_wake = wake.clone();
-    opencode_i18n::on_loaded(move || i18n_wake());
-    browser_history::listen(handle.clone());
-    sync_keyboard_dismiss(handle.clone());
-    if !cpu_only {
-        sync_permanent_cpu_canvas(handle.clone());
-    }
-    flush_on_pagehide();
-    web_api::attach_perf(app, move || {
-        let mut s = web_api::new_app();
-        if let Some(dpr) = web_sys::window().map(|w| w.device_pixel_ratio() as f32).filter(|&v| v > 0.0) {
-            web_api::set_window_scale(&mut s, dpr);
-            opencode_ui::scroller::set_device_scale(web_api::view_scale(&s));
+    #[cfg(feature = "playground")]
+    {
+        let _ = password;
+        preview::init(preview::parse_target());
+        web_api::init_features();
+        // Zero-backend preview: leave storage strictly in-memory (no localStorage/IndexedDB open,
+        // no live discovery, no first reads, no pagehide flush).
+        let app_spec = rune::AppSpec {
+            families: web_api::launch_families(),
+            poll: Some(poll),
+            ..web_api::spec(web_api::new_preview_app)
+        };
+        let app = web_api::LATE_FONTS
+            .iter()
+            .fold(web_api::rune_app(app_spec).args(args), |app, url| app.font_url_later(url));
+        let handle = app.handle();
+        let wake = web_api::launch_inbox_waker(handle.clone());
+        let i18n_wake = wake.clone();
+        opencode_i18n::on_loaded(move || i18n_wake());
+        browser_history::listen(handle.clone());
+        sync_keyboard_dismiss(handle.clone());
+        if !cpu_only {
+            sync_permanent_cpu_canvas(handle.clone());
         }
-        web_api::set_inbox_wake(&mut s, wake);
-        s
-    }).on_ready(move |_| {
-        web_api::storage_presented();
-        handle.update_if(web_api::launch_ready);
-    })
-    .run();
+        web_api::attach_perf(app, move || {
+            let mut s = web_api::new_preview_app();
+            if let Some(dpr) = web_sys::window().map(|w| w.device_pixel_ratio() as f32).filter(|&v| v > 0.0) {
+                web_api::set_window_scale(&mut s, dpr);
+                opencode_ui::scroller::set_device_scale(web_api::view_scale(&s));
+            }
+            web_api::set_inbox_wake(&mut s, wake);
+            s
+        })
+        .on_ready(move |_| {
+            handle.update_if(|s, tx| {
+                let ready = web_api::launch_ready(s, tx);
+                let opened = preview::on_ready(tx);
+                ready || opened
+            });
+        })
+        .run();
+    }
+    #[cfg(not(feature = "playground"))]
+    {
+        if let Some(password) = password.filter(|p| !p.is_empty()) {
+            let server = web_api::arg("--server").unwrap_or_else(|| opencode_kit::client::DEFAULT_SERVER.to_owned());
+            opencode_kit::local_service::remember_page_password(&server, &password);
+        }
+        // The app's state: the browser's storage, as the database is natively.
+        web_api::init_features();
+        web_api::storage_start();
+        // Start the reads before the first view. If they are already in, setup can connect here.
+        web_api::launch_defer();
+        web_api::launch_start_first_reads();
+        let app_spec = rune::AppSpec { families: web_api::launch_families(), poll: Some(poll), ..web_api::spec(web_api::new_app) };
+        let app = web_api::LATE_FONTS.iter().fold(web_api::rune_app(app_spec).args(args), |app, url| app.font_url_later(url));
+        let handle = app.handle();
+        let wake = web_api::launch_inbox_waker(handle.clone());
+        let i18n_wake = wake.clone();
+        opencode_i18n::on_loaded(move || i18n_wake());
+        browser_history::listen(handle.clone());
+        sync_keyboard_dismiss(handle.clone());
+        if !cpu_only {
+            sync_permanent_cpu_canvas(handle.clone());
+        }
+        flush_on_pagehide();
+        web_api::attach_perf(app, move || {
+            let mut s = web_api::new_app();
+            if let Some(dpr) = web_sys::window().map(|w| w.device_pixel_ratio() as f32).filter(|&v| v > 0.0) {
+                web_api::set_window_scale(&mut s, dpr);
+                opencode_ui::scroller::set_device_scale(web_api::view_scale(&s));
+            }
+            web_api::set_inbox_wake(&mut s, wake);
+            s
+        })
+        .on_ready(move |_| {
+            web_api::storage_presented();
+            handle.update_if(web_api::launch_ready);
+        })
+        .run();
+    }
 }
 
 /// The app's poll, then the browser's history catching up with where it went.
@@ -119,6 +254,7 @@ fn sync_permanent_cpu_canvas(handle: rune::AppHandle<App>) {
 /// Closing or reloading a browser tab never runs winit's `on_close`: land any queued terminal
 /// snapshot and write-behind state rows synchronously on `pagehide` so nothing in the 1 s / 250 ms
 /// buffers is lost.
+#[cfg(not(feature = "playground"))]
 fn flush_on_pagehide() {
     let Some(window) = web_sys::window() else { return };
     let on_hide = Closure::<dyn FnMut()>::new(|| {
@@ -141,6 +277,7 @@ fn page_args() -> Vec<String> {
         let pair = js_sys::Array::from(&entry);
         let (Some(key), value) = (pair.get(0).as_string(), pair.get(1).as_string().unwrap_or_default()) else { continue };
         match key.as_str() {
+            "server" | "session" | "directory" if cfg!(feature = "playground") => {}
             "server" | "session" | "directory" | "language" | "tab-layout" | "preset" | "ui-font" | "code-font" | "font-smoothing" => {
                 if !value.is_empty() {
                     out.push(format!("--{key}"));

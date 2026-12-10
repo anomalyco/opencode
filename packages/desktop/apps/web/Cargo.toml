@@ -13,6 +13,10 @@ crate-type = ["cdylib", "rlib"]
 test = false
 doctest = false
 
+[features]
+# Opt-in zero-backend static WebGPU playground preview (embedded fixture + interactive story).
+playground = ["opencode-desktop/web-preview"]
+
 [target.'cfg(target_arch = "wasm32")'.dependencies]
 js-sys = "0.3"
 opencode-desktop = { path = "../desktop", default-features = false }

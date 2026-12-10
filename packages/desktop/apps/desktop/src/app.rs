@@ -314,6 +314,31 @@ impl App {
         Self::new_window(if harness_writes() { windows::first_saved() } else { windows::Window::unsaved() })
     }
 
+    /// Initializes an unsaved built-in fixture world on the live `streaming` scene for the
+    /// opt-in zero-backend browser playground (`opencode-web --features playground`).
+    #[cfg(all(target_arch = "wasm32", feature = "web-preview"))]
+    pub(crate) fn new_preview() -> App {
+        rune::marks::mark("state.load");
+        let mut app = Self::empty();
+        *app.window = windows::Window::unsaved();
+        app.load_fixture(FIXTURE);
+        crate::stories::scenes::streaming_scene(&mut app);
+        appearance::apply_args(&mut app);
+        if let Some(layout) = arg("--tab-layout") {
+            app.settings.tab_layout = layout_state::TabLayout::parse(Some(&layout));
+            *app.layout = layout_state::Shell::at_rest(app.settings.effective_tab_layout());
+        }
+        app.apply_appearance();
+        knobs::pull_settings(&mut app);
+        if let Some(name) = arg("--preset") {
+            knobs::apply_preset(&mut app, &name);
+        }
+        knobs::mark_synced(&app);
+        session_view::scroller::set_device_scale(windows::view_scale(&app));
+        rune::marks::mark("state.restored");
+        app
+    }
+
     /// `new`, for window `window`: its own tabs and page.
     pub(crate) fn new_window(window: windows::Window) -> App {
         rune::marks::mark("state.load");

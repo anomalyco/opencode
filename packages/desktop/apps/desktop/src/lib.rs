@@ -658,6 +658,14 @@ pub mod web_api {
         App::new()
     }
 
+    #[cfg(feature = "web-preview")]
+    pub const PREVIEW_STORY: &str = crate::stories::COMPOSER_STORY_PATH;
+
+    #[cfg(feature = "web-preview")]
+    pub fn new_preview_app() -> App {
+        App::new_preview()
+    }
+
     pub fn launch_families() -> (&'static str, &'static str) {
         crate::appearance::launch_families()
     }

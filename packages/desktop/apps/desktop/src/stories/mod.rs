@@ -11,6 +11,7 @@ pub mod demo;
 pub mod demo_script;
 pub mod fixture_ids;
 pub mod open;
+#[cfg(not(all(target_arch = "wasm32", feature = "web-preview")))]
 mod order;
 pub mod scenes;
 #[cfg(feature = "stories")]
@@ -28,7 +29,9 @@ use std::sync::{Arc, OnceLock};
 use opencode_kit::model::{Attachment, Delivery, InboxItem, Message};
 use rune::{Cx, El, Play, Playground, Step, TextEdit, Tx, col};
 use rune_knobs::Group;
-use rune_register::{collect, register, slice};
+#[cfg(not(all(target_arch = "wasm32", feature = "web-preview")))]
+use rune_register::collect;
+use rune_register::{register, slice};
 use serde_json::{Value, json};
 
 use crate::knobs::*;
@@ -137,10 +140,15 @@ const IMAGE_KEYS: &[Trigger] = &[
     Trigger { key: 'e', label: "Escape", run: |_, tx| tx.press(rune::Key::Escape) },
 ];
 
+/// Shared descriptor for the interactive Composer story (also included in the opt-in wasm preview).
+pub(crate) const COMPOSER_STORY_PATH: &str = "Composer/Composer";
+const COMPOSER_STORY: Story =
+    Story::composer(COMPOSER_STORY_PATH, COMPOSER_KEYS).knobs(COMPOSER_KNOBS).variants(COMPOSER_VARIANTS);
+
 slice!(pub STORY_LIST: Story);
 
 register!(STORY_LIST: Story = [
-    Story::composer("Composer/Composer", COMPOSER_KEYS).knobs(COMPOSER_KNOBS).variants(COMPOSER_VARIANTS),
+    Story { path: "Composer/Composer", ..COMPOSER_STORY },
     Story::session("Composer/Queue dock", QUEUE_KEYS).knobs(ROW_KNOBS),
     Story { path: "Header/Session header", scene: |s| stage(s, header_view), knobs: &[], keys: HEADER_KEYS, variants: &[] },
     Story::session("Timeline/Remote prompt", ARRIVAL_KEYS),
@@ -158,10 +166,20 @@ register!(STORY_LIST: Story = [
 /// Every story, in the storybook's order.
 pub fn stories() -> &'static [Story] {
     static ALL: OnceLock<Vec<Story>> = OnceLock::new();
-    ALL.get_or_init(|| ordered(collect(&STORY_LIST), order::ORDER, |st| st.path))
+    ALL.get_or_init(|| {
+        #[cfg(all(target_arch = "wasm32", feature = "web-preview"))]
+        {
+            vec![COMPOSER_STORY]
+        }
+        #[cfg(not(all(target_arch = "wasm32", feature = "web-preview")))]
+        {
+            ordered(collect(&STORY_LIST), order::ORDER, |st| st.path)
+        }
+    })
 }
 
 /// `items` with those named in `order` first, in that order; the rest keep their place after them.
+#[cfg(not(all(target_arch = "wasm32", feature = "web-preview")))]
 pub(crate) fn ordered<T>(mut items: Vec<T>, order: &[&str], name: impl Fn(&T) -> &str) -> Vec<T> {
     items.sort_by_key(|i| order.iter().position(|n| *n == name(i)).unwrap_or(usize::MAX));
     items
@@ -196,8 +214,9 @@ const ARRIVED: &str = "msg_zzzzstory0000";
 /// The window's storybook: each story a scene, its triggers, knobs and variants.
 pub fn playground() -> Playground<App> {
     let mut pg = Playground::<App>::new()
-        // The audit's headless release captures open stories too (`--playground`).
-        .enabled(cfg!(debug_assertions) || crate::headless())
+        // The audit's headless release captures open stories too (`--playground`); the opt-in
+        // static browser playground (`web-preview`) enables the storybook in release wasm builds.
+        .enabled(cfg!(debug_assertions) || crate::headless() || cfg!(all(target_arch = "wasm32", feature = "web-preview")))
         .scenes(|name| name.contains('/'))
         .fresh(fresh)
         .keep(keep)
@@ -229,11 +248,16 @@ pub fn playground() -> Playground<App> {
     pg
 }
 
+/// Whether storybook folds and column widths read/write persistent storage.
+/// Disabled in headless runs and in the opt-in static browser playground (`web-preview`).
+fn persist_storybook() -> bool {
+    !crate::headless() && !cfg!(all(target_arch = "wasm32", feature = "web-preview"))
+}
+
 /// The groups folded in the list, kept in the app's database (`rune.dev` `storybook`, in the
-/// boot packet). Headless runs and tests neither read nor write them, so a capture's
-/// list never depends on what was folded at the desk.
+/// boot packet). Headless runs and browser previews neither read nor write them.
 fn load_folds() -> Vec<String> {
-    if crate::headless() {
+    if !persist_storybook() {
         return Vec::new();
     }
     crate::storage::json(crate::storage::DEV, "storybook").and_then(|mut v| serde_json::from_value(v["folded"].take()).ok()).unwrap_or_default()
@@ -242,19 +266,19 @@ fn load_folds() -> Vec<String> {
 /// The story list's and side column's widths, beside the folds (Rune keeps them in a file of its
 /// own unless the app does). Zero leaves Rune's defaults.
 fn load_widths() -> (f32, f32) {
-    let v = if crate::headless() { None } else { crate::storage::json(crate::storage::DEV, "storybook.widths") };
+    let v = if persist_storybook() { crate::storage::json(crate::storage::DEV, "storybook.widths") } else { None };
     let w = |k: &str| v.as_ref().and_then(|v| v[k].as_f64()).map_or(0.0, |w| w as f32);
     (w("list"), w("side"))
 }
 
 fn save_widths(list: f32, side: f32) {
-    if !crate::headless() {
+    if persist_storybook() {
         crate::storage::set_json(crate::storage::DEV, "storybook.widths", &json!({ "list": list, "side": side }));
     }
 }
 
 fn save_folds(folded: &[String]) {
-    if !crate::headless() {
+    if persist_storybook() {
         crate::storage::set_json(crate::storage::DEV, "storybook", &json!({ "folded": folded }));
     }
 }

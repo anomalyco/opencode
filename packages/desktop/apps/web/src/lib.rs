@@ -11,3 +11,5 @@ mod web;
 
 #[cfg(target_arch = "wasm32")]
 pub use web::start;
+#[cfg(all(target_arch = "wasm32", feature = "playground"))]
+pub use web::playground_mode;

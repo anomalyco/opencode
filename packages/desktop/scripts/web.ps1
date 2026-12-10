@@ -16,6 +16,8 @@
 
 .EXAMPLE
   pwsh scripts/web.ps1                      # release build, serve on 8790
+  pwsh scripts/web.ps1 -Playground          # opt-in zero-backend WebGPU playground (target/web-playground on 8791)
+  pwsh scripts/web.ps1 -Playground -Check   # cargo check the playground feature for wasm32 + web-clock
   pwsh scripts/web.ps1 -Dev -Port 8791      # quicker build, bigger and slower page
   pwsh scripts/web.ps1 -NoServe             # build only (CI)
   pwsh scripts/web.ps1 -NoBuild             # serve the last build
@@ -26,6 +28,7 @@
 #>
 param(
   [int]$Port = 8790,
+  [switch]$Playground,
   [switch]$Dev,
   [switch]$NoBuild,
   [switch]$SkipCargo,
@@ -38,7 +41,8 @@ param(
 )
 $ErrorActionPreference = 'Stop'
 $root = Split-Path $PSScriptRoot -Parent
-if (-not $Out) { $Out = Join-Path $root 'target/web' }
+if ($Playground -and -not $PSBoundParameters.ContainsKey('Port')) { $Port = 8791 }
+if (-not $Out) { $Out = Join-Path $root ($(if ($Playground) { 'target/web-playground' } else { 'target/web' })) }
 $buildProfile = if ($Dev) { 'debug' } else { 'release' }
 
 if (-not $NoBuild) {
@@ -53,7 +57,9 @@ if (-not $NoBuild) {
   if ($Check) {
     Push-Location $root
     try {
-      & $runCargo @wrap check -p opencode-web --lib --target wasm32-unknown-unknown
+      $checkArgs = @('check', '-p', 'opencode-web', '--lib', '--target', 'wasm32-unknown-unknown')
+      if ($Playground) { $checkArgs += @('--features', 'playground') }
+      & $runCargo @wrap @checkArgs
       if ($LASTEXITCODE) { exit $LASTEXITCODE }
       # std::time::Instant panics in a browser; clippy can't ban it natively, where rune's is std's.
       & bun (Join-Path $PSScriptRoot 'web-clock.ts')
@@ -71,6 +77,7 @@ if (-not $NoBuild) {
   if (-not $js) { throw 'scripts/web.ps1 needs Bun or Node.js 18 or newer on PATH for its build steps (scripts/web-*.mjs); neither is there.' }
   Write-Host "Build steps run with $js"
   $cargoArgs = @('build', '-p', 'opencode-web', '--lib', '--target', 'wasm32-unknown-unknown')
+  if ($Playground) { $cargoArgs += @('--features', 'playground') }
   if (-not $Dev) {
     # Small rather than fast to build: one codegen unit, size-optimised, thin LTO, no symbols.
     $cargoArgs += '--release'
@@ -130,7 +137,9 @@ if (-not $NoBuild) {
   # What a phone's Home Screen reads: the web app manifest and the app's icons (`apps/web/pwa`).
   Copy-Item -Recurse (Join-Path $root 'apps/web/pwa/*') $next
   # The page (with the module's size, the build's id and its English messages) and its service worker.
-  & $js (Join-Path $PSScriptRoot 'web-page.mjs') $next
+  $pageArgs = @($next)
+  if ($Playground) { $pageArgs += '--playground' }
+  & $js (Join-Path $PSScriptRoot 'web-page.mjs') @pageArgs
   if ($LASTEXITCODE) { throw "web-page failed ($LASTEXITCODE)" }
   Remove-Item -Recurse -Force $Out -ErrorAction SilentlyContinue
   Move-Item $next $Out
@@ -139,7 +148,22 @@ if (-not $NoBuild) {
 }
 
 if (-not $NoServe) {
-  if (-not (Test-Path (Join-Path $Out 'index.html'))) { throw "Nothing built in $Out yet: run without -NoBuild first." }
-  Write-Host "Serving $Out on http://127.0.0.1:$Port/ (Ctrl+C stops it)"
+  $indexPath = Join-Path $Out 'index.html'
+  if (-not (Test-Path $indexPath)) { throw "Nothing built in $Out yet: run without -NoBuild first." }
+  $indexHtml = Get-Content -Raw $indexPath
+  if ($indexHtml -match '<script id="page" type="application/json">(.*?)</script>') {
+    $pageMeta = $Matches[1] | ConvertFrom-Json
+    $stagedPlayground = [bool]($pageMeta.PSObject.Properties['playground'] -and $pageMeta.playground -eq $true)
+    if ($stagedPlayground -ne [bool]$Playground) {
+      $want = if ($Playground) { 'playground' } else { 'production' }
+      $have = if ($stagedPlayground) { 'playground' } else { 'production' }
+      throw "Staged folder $Out was built in $have mode, not $want mode; re-run without -NoBuild or pick the matching folder."
+    }
+  }
+  if ($Playground) {
+    Write-Host "Serving playground $Out on http://127.0.0.1:$Port/ (?scene=streaming | ?story=Composer/Composer; Ctrl+C stops it)"
+  } else {
+    Write-Host "Serving $Out on http://127.0.0.1:$Port/ (Ctrl+C stops it)"
+  }
   & bun (Join-Path $PSScriptRoot 'web-serve.ts') $Out $Port
 }

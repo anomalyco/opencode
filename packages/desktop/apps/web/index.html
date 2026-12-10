@@ -112,6 +112,7 @@
     return { status: response.status, headers: [...response.headers], body };
   };
   const PAGE = JSON.parse(document.querySelector('#page').textContent);
+  const isPlayground = PAGE.playground === true;
   let messages = PAGE.en ?? {};
   const say = (key, vars = {}) => (messages[key] ?? PAGE.en?.[key] ?? key).replace(/\{\{(\w+)\}\}/g, (_, name) => vars[name] ?? '');
   const status = document.querySelector('#status');
@@ -124,10 +125,12 @@
     const known = id => typeof id === 'string' && (id === 'en' || tags.some(([k]) => k === id));
     const arg = params.get('language');
     if (known(arg)) return arg;
-    try {
-      const saved = JSON.parse(localStorage.getItem('opencode.global.dat:language') ?? 'null')?.locale;
-      if (known(saved)) return saved;
-    } catch {}
+    if (!isPlayground) {
+      try {
+        const saved = JSON.parse(localStorage.getItem('opencode.global.dat:language') ?? 'null')?.locale;
+        if (known(saved)) return saved;
+      } catch {}
+    }
     for (const wanted of navigator.languages ?? [navigator.language]) {
       const w = wanted.toLowerCase();
       const exact = tags.find(([, tag]) => tag.toLowerCase() === w);
@@ -286,13 +289,15 @@
   const unstarted = (stage, words) => fetch('diag', { method: 'POST', headers: { 'content-type': 'application/json' }, keepalive: true,
     body: JSON.stringify({ stage, source: String(words ?? '').slice(0, 300), ua: navigator.userAgent, standalone: matchMedia('(display-mode: standalone)').matches || navigator.standalone === true }) }).catch(() => {});
   async function boot() {
-    stage('signedin', signIn);
+    stage(isPlayground ? 'playground' : 'signedin', isPlayground ? 'preview' : signIn);
     let drawn = false;
     document.addEventListener('runepresent', () => { drawn = true; }, { once: true });
-    setTimeout(() => { if (!drawn) unstarted('no-frame-45s', status.textContent); }, 45000);
-    // Only a head start: the app reads for itself when this can't. It goes out before the page's
-    // messages are in, as the module did: a language other than English fetches its catalog first.
-    try { startFirstReads(); } catch {}
+    if (!isPlayground) {
+      setTimeout(() => { if (!drawn) unstarted('no-frame-45s', status.textContent); }, 45000);
+      // Only a head start: the app reads for itself when this can't. It goes out before the page's
+      // messages are in, as the module did: a language other than English fetches its catalog first.
+      try { startFirstReads(); } catch {}
+    }
     await messagesReady;
     status.textContent = say('rune.web.loading');
     try {
@@ -305,9 +310,15 @@
       // "Loading" stays until the first frame is on screen. Then the page offers to stay signed
       // in, once, if this open came with a password; then the preview notice, until its OK is
       // pressed once (the connect form says the same each time it shows).
-      const offer = signIn === 'offer' && !readJson(DECLINED_KEY, []).includes(server) ? { server, password } : null;
+      const offer = !isPlayground && signIn === 'offer' && !readJson(DECLINED_KEY, []).includes(server) ? { server, password } : null;
       document.addEventListener('runepresent', () => {
         status.remove();
+        if (isPlayground) {
+          document.querySelector('#connect')?.remove();
+          document.querySelector('#stay')?.remove();
+          document.querySelector('#notice')?.remove();
+          return;
+        }
         const notice = () => {
           const box = document.querySelector('#notice');
           try { if (localStorage.getItem(NOTICE_KEY)) { box.remove(); return; } } catch {}
@@ -334,11 +345,11 @@
           notice();
         };
       }, { once: true });
-      app.start(password ?? undefined);
+      app.start(isPlayground ? undefined : (password ?? undefined));
       password = null;
     } catch (error) {
       status.textContent = error instanceof Error ? error.message : String(error);
-      unstarted('start-error', status.textContent);
+      if (!isPlayground) unstarted('start-error', status.textContent);
       stage('error', status.textContent);
       console.error(error);
     }
@@ -465,7 +476,7 @@
   // How this open signed in: 'offer' (with a password typed or in the address: the page offers to
   // keep it), 'kept' (with the one kept on the device) or 'none'.
   let signIn = 'none';
-  let server = params.get('server') ?? remembered();
+  let server = isPlayground ? null : (params.get('server') ?? remembered());
   // Settings › Server › Sign out (the app calls it): the kept password goes, and the page asks again.
   window.opencodeSignOut = async () => {
     if (server) await forget(server);
@@ -557,7 +568,8 @@
     signIn = kept && result.pw === kept ? 'kept' : result.pw ? 'offer' : 'none';
     connect(at, result.answer === 'ok');
   }
-  if (server) open(server);
+  if (isPlayground) boot();
+  else if (server) open(server);
   else ask(null, null, 'no server');
 </script>
 </html>

@@ -4,17 +4,29 @@
 //   the user's language as the app does and fetches that locale's `i18n/<id>.json` (the module
 //   reads the same file a moment later);
 // - the worker gets the build's id and the files the first frame needs.
-// Usage: node (or bun) scripts/web-page.mjs <built folder>
+// Usage: node (or bun) scripts/web-page.mjs <built folder> [--playground]
 import { createHash } from "node:crypto"
 import { existsSync, readdirSync, readFileSync, writeFileSync } from "node:fs"
 import { join, relative, sep } from "node:path"
 import { fileURLToPath } from "node:url"
 
 const out = process.argv[2]
-if (!out) throw new Error("usage: node scripts/web-page.mjs <built folder>")
+const playground = process.argv.includes("--playground")
+if (!out) throw new Error("usage: node scripts/web-page.mjs <built folder> [--playground]")
 const root = fileURLToPath(new URL("..", import.meta.url))
 const locales = join(root, "crates", "opencode-i18n", "locales")
 const SHARED = ["common.connect", "common.ok"]
+
+// Verify the packaged wasm bindings match the requested mode so -SkipCargo cannot mix
+// a production opencode_web.wasm with a playground HTML shell or vice versa.
+const appJs = readFileSync(join(out, "app.js"), "utf8")
+const hasPlaygroundExport = /\bexport\s+function\s+playground_mode\s*\(/.test(appJs)
+if (playground && !hasPlaygroundExport) {
+  throw new Error("built wasm does not include the `playground` feature; rebuild with -Playground (without -SkipCargo)")
+}
+if (!playground && hasPlaygroundExport) {
+  throw new Error("built wasm includes the `playground` feature; rebuild default opencode-web without -Playground (without -SkipCargo)")
+}
 
 const wasm = readFileSync(join(out, "app_bg.wasm"))
 const build = createHash("sha256").update(wasm).digest("hex").slice(0, 12)
@@ -28,6 +40,7 @@ for (const layer of JSON.parse(readFileSync(join(locales, "locales.json"), "utf8
 const manifest = JSON.parse(readFileSync(join(locales, "locales.json"), "utf8"))
 const page = {
   build,
+  ...(playground ? { playground: true } : {}),
   shared: SHARED,
   locales: manifest.locales.map((l) => (l.rtl ? [l.id, l.tag, 1] : [l.id, l.tag])),
   en: english,

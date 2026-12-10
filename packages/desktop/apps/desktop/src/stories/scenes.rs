@@ -32,6 +32,7 @@ pub(crate) type Scene = (&'static str, fn(&mut App));
 
 /// The app's scenes in the order `--list-scenes` shows them. One not named here goes after these, by
 /// module path.
+#[cfg(not(all(target_arch = "wasm32", feature = "web-preview")))]
 const ORDER: &[&str] = &[
     "home",
     "no-server",
@@ -62,8 +63,24 @@ const ORDER: &[&str] = &[
     "demo",
 ];
 
+/// Opens the built-in fixture session and queues its live streaming turn for playback.
+pub(crate) fn streaming_scene(s: &mut App) {
+    open_scene(s);
+    // Playback starts on the first poll.
+    if let Some(id) = s.fixture_run.fixture["open"].as_str().map(str::to_owned) {
+        s.start_stream_if_due(&id);
+    }
+}
+
 pub(crate) fn all() -> Vec<Scene> {
-    crate::stories::ordered(rune_register::collect(&SCENE_LIST), ORDER, |s| s.0)
+    #[cfg(all(target_arch = "wasm32", feature = "web-preview"))]
+    {
+        vec![("streaming", streaming_scene)]
+    }
+    #[cfg(not(all(target_arch = "wasm32", feature = "web-preview")))]
+    {
+        crate::stories::ordered(rune_register::collect(&SCENE_LIST), ORDER, |s| s.0)
+    }
 }
 
 rune_register::slice!(pub(crate) SCENE_LIST: Scene);
@@ -74,13 +91,7 @@ rune_register::register!(SCENE_LIST: Scene = [
         open_scene(s);
         s.finish_stream();
     }),
-    ("streaming", |s| {
-        open_scene(s);
-        // Playback starts on the first poll.
-        if let Some(id) = s.fixture_run.fixture["open"].as_str().map(str::to_owned) {
-            s.start_stream_if_due(&id);
-        }
-    }),
+    ("streaming", streaming_scene),
     // The open session's turn still running, so Enter steers and ⌘⏎ queues.
     ("busy", busy_scene),
     // New Navigation with the open session's turn running: its row's radar and the Running shelf.
