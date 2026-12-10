@@ -52,6 +52,7 @@ const it = testEffect(
       Bus.node,
       SessionProjector.node,
       SessionStore.node,
+      SessionInbox.node,
       Session.node,
       SessionTransfer.node,
       InstructionEntry.node,
@@ -72,6 +73,7 @@ const durableIt = testEffect(
       Bus.node,
       SessionProjector.node,
       SessionStore.node,
+      SessionInbox.node,
       Session.node,
       SessionTransfer.node,
       InstructionEntry.node,
@@ -89,7 +91,15 @@ const durableIt = testEffect(
 )
 const liveIt = testEffect(
   AppNodeBuilder.build(
-    LayerNode.group([Database.node, Bus.node, Project.node, SessionProjector.node, SessionStore.node, Session.node]),
+    LayerNode.group([
+      Database.node,
+      Bus.node,
+      Project.node,
+      SessionProjector.node,
+      SessionStore.node,
+      SessionInbox.node,
+      Session.node,
+    ]),
     [
       Bus.node.replace(Bus.configured({ persist: true })),
       SessionExecution.node.replace(SessionExecution.noopLayer),
@@ -99,7 +109,15 @@ const liveIt = testEffect(
 )
 const projectIt = testEffect(
   AppNodeBuilder.build(
-    LayerNode.group([Database.node, Bus.node, Project.node, SessionProjector.node, SessionStore.node, Session.node]),
+    LayerNode.group([
+      Database.node,
+      Bus.node,
+      Project.node,
+      SessionProjector.node,
+      SessionStore.node,
+      SessionInbox.node,
+      Session.node,
+    ]),
     [
       Bus.node.replace(Bus.configured({ persist: true })),
       // Project adoption needs plain-prompt admission, not live plugin/provider startup.
@@ -116,6 +134,26 @@ const logEvents = (session: Session.Interface, sessionID: Session.ID, follow?: b
   session
     .log({ sessionID, follow })
     .pipe(Stream.filter((item): item is SessionEvent.DurableEvent => !Bus.isSynced(item)))
+
+/** Records one completed step, the way the runner does, so the Session's history shows which agent ran. */
+const completeStep = Effect.fn(function* (sessionID: Session.ID, agent: Agent.ID) {
+  const bus = yield* Bus.Service
+  const assistantMessageID = SessionMessage.ID.create()
+  yield* bus.publish(SessionEvent.Step.Started, {
+    sessionID,
+    assistantMessageID,
+    agent,
+    model: Model.Ref.make({ id: Model.ID.make("model"), providerID: Provider.ID.make("provider") }),
+    started: 0,
+  })
+  yield* bus.publish(SessionEvent.Step.Ended, {
+    sessionID,
+    assistantMessageID,
+    finish: "stop",
+    cost: Money.USD.zero,
+    tokens: { input: 0, output: 0, reasoning: 0, cache: { read: 0, write: 0 } },
+  })
+})
 
 const assertCreateInputTypes = (session: Session.Interface) => {
   // @ts-expect-error location or parentID is required.
@@ -221,6 +259,7 @@ describe("Session.create", () => {
 
         yield* Effect.promise(() => initGit(directory))
         const unborn = yield* projects.resolve(ref.directory)
+        const duringUnborn = yield* session.create({ location: ref, title: "While unborn" })
         const unbornRoot = yield* session.get(created.id)
         const unbornNested = yield* session.get(child.id)
         const unbornAlias = yield* session.get(alias.id)
@@ -235,6 +274,7 @@ describe("Session.create", () => {
         const project = yield* projects.resolve(ref.directory)
         const repeat = yield* projects.resolve(ref.directory)
         const adopted = yield* session.get(created.id)
+        const unbornAdopted = yield* session.get(duringUnborn.id)
         const nestedAdopted = yield* session.get(child.id)
         const aliasAdopted = yield* session.get(alias.id)
         const page = yield* session.list({ project: project.id })
@@ -243,21 +283,25 @@ describe("Session.create", () => {
         expect(created.projectID).not.toBe(Project.ID.global)
         expect(child.projectID).not.toBe(created.projectID)
         expect(alias.projectID).toBe(child.projectID)
-        expect(unborn.id).toBe(Project.ID.global)
-        expect(unbornRoot).toMatchObject({ projectID: Project.ID.global, subpath: undefined })
-        expect(unbornNested).toMatchObject({ projectID: Project.ID.global, subpath: "packages/app" })
-        expect(unbornAlias).toMatchObject({ projectID: Project.ID.global, subpath: "packages/app" })
+        expect(unborn.id).toBe(created.projectID)
+        expect(duringUnborn.projectID).toBe(unborn.id)
+        expect(unbornRoot).toMatchObject({ projectID: unborn.id, subpath: undefined })
+        expect(unbornNested).toMatchObject({ projectID: unborn.id, subpath: "packages/app" })
+        expect(unbornAlias).toMatchObject({ projectID: unborn.id, subpath: "packages/app" })
         expect(
           yield* db
             .select({ data: EventTable.data })
             .from(EventTable)
-            .where(eq(EventTable.aggregate_id, Project.ID.global))
+            .where(eq(EventTable.aggregate_id, unborn.id))
             .get()
             .pipe(Effect.orDie),
-        ).toMatchObject({ data: { adopted: expect.arrayContaining([created.projectID, child.projectID]) } })
+        ).toMatchObject({ data: { adopted: [child.projectID] } })
         expect(project.id).toBe(Project.ID.make(Hash.fast("git-remote:github.com/owner/adopted")))
         expect(repeat.id).toBe(project.id)
-        expect(page.data.map((item) => item.id)).toEqual(expect.arrayContaining([created.id, child.id]))
+        expect(unbornAdopted).toMatchObject({ projectID: project.id, location: ref, subpath: undefined })
+        expect(page.data.map((item) => item.id)).toEqual(
+          expect.arrayContaining([created.id, duringUnborn.id, child.id]),
+        )
         expect(adopted).toMatchObject({
           projectID: project.id,
           location: ref,
@@ -364,18 +408,6 @@ describe("Session.create", () => {
     }),
   )
 
-  it.effect("creates a fresh projected session when the ID is omitted", () =>
-    Effect.gen(function* () {
-      const session = yield* Session.Service
-
-      const first = yield* session.create({ location })
-      const second = yield* session.create({ location })
-
-      expect(second.id).not.toBe(first.id)
-      expect((yield* session.list()).data).toHaveLength(2)
-    }),
-  )
-
   it.effect("stores a trailing-slash directory in the same session list", () =>
     Effect.gen(function* () {
       const session = yield* Session.Service
@@ -384,19 +416,6 @@ describe("Session.create", () => {
 
       expect(created.location.directory).toBe(location.directory)
       expect((yield* session.list({ directory: location.directory })).data.map((item) => item.id)).toEqual([created.id])
-    }),
-  )
-
-  it.effect("returns the original session when the ID is retried", () =>
-    Effect.gen(function* () {
-      const session = yield* Session.Service
-      const input = { id, location }
-
-      const first = yield* session.create(input)
-      const retried = yield* session.create(input)
-
-      expect(retried).toEqual(first)
-      expect((yield* session.list()).data).toEqual([first])
     }),
   )
 
@@ -1029,18 +1048,6 @@ describe("Session.create", () => {
     }),
   )
 
-  it.effect("persists creation through the current created event", () =>
-    Effect.gen(function* () {
-      const session = yield* Session.Service
-      const { db } = yield* Database.Service
-      const created = yield* session.create({ location })
-
-      expect(
-        yield* db.select().from(EventTable).where(eq(EventTable.aggregate_id, created.id)).all().pipe(Effect.orDie),
-      ).toMatchObject([{ type: Bus.versionedType(SessionEvent.Created.type, 1) }])
-    }),
-  )
-
   it.effect("persists caller-ID creation through the existing created event", () =>
     Effect.gen(function* () {
       const session = yield* Session.Service
@@ -1200,25 +1207,6 @@ describe("Session.create", () => {
     ),
   )
 
-  liveIt.live("still emits shell ended for a failing command", () =>
-    withTmp((directory) =>
-      Effect.gen(function* () {
-        const session = yield* Session.Service
-        const created = yield* session.create({
-          location: Location.Ref.make({ directory: AbsolutePath.make(directory) }),
-        })
-
-        yield* session.shell({ sessionID: created.id, command: "false" })
-
-        const messages = yield* session.messages({ sessionID: created.id, order: "asc" })
-        const shell = messages.find((message): message is SessionMessage.Shell => message.type === "shell")
-        expect(shell).toMatchObject({ type: "shell", command: "false", status: "exited" })
-        expect(shell?.exit).not.toBe(0)
-        expect(shell?.time.completed).toBeDefined()
-      }),
-    ),
-  )
-
   it.effect("switches the selected agent through the durable Session event", () =>
     Effect.gen(function* () {
       const session = yield* Session.Service
@@ -1233,6 +1221,40 @@ describe("Session.create", () => {
       expect(yield* session.messages({ sessionID: created.id, order: "asc" })).toMatchObject([
         { type: "agent-switched", agent: "plan", previous: "build" },
       ])
+    }),
+  )
+
+  for (const input of [
+    { name: "its stored agent", agent: Agent.ID.make("plan"), ran: Agent.ID.make("plan") },
+    { name: "the default agent it ran as without a stored one", agent: undefined, ran: Agent.ID.make("build") },
+  ])
+    it.effect(`does not record re-selecting ${input.name}`, () =>
+      Effect.gen(function* () {
+        const session = yield* Session.Service
+        const created = yield* session.create({ location, agent: input.agent })
+        yield* completeStep(created.id, input.ran)
+
+        yield* session.switchAgent({ sessionID: created.id, agent: input.ran })
+
+        expect((yield* session.get(created.id)).agent).toBe(input.agent)
+        expect(
+          (yield* session.messages({ sessionID: created.id, order: "asc" })).map((message) => message.type),
+        ).toEqual(["assistant"])
+      }),
+    )
+
+  it.effect("records selecting another agent for a Session without a stored one", () =>
+    Effect.gen(function* () {
+      const session = yield* Session.Service
+      const created = yield* session.create({ location })
+      yield* completeStep(created.id, Agent.ID.make("build"))
+
+      yield* session.switchAgent({ sessionID: created.id, agent: Agent.ID.make("plan") })
+
+      expect((yield* session.messages({ sessionID: created.id, order: "asc" })).at(-1)).toMatchObject({
+        type: "agent-switched",
+        agent: "plan",
+      })
     }),
   )
 

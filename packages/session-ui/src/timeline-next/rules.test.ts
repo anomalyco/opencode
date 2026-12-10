@@ -2,19 +2,30 @@ import { describe, expect, test } from "bun:test"
 import type { SessionMessageAssistantTool, SessionMessageInfo } from "@opencode/client/promise"
 import { timelinePresets, type TimelineDetail } from "../timeline/detail"
 import { toolEvent } from "./events"
-import {
-  contentGroup,
-  contentOpens,
-  contentShows,
-  echoesUserShell,
-  noticePlacement,
-  thoughtOpens,
-  toolFailed,
-  toolStopped,
-} from "./rules"
+import { placeContent, placeNotice } from "../timeline/place"
+import { factsOf, toolStopped } from "../timeline/facts"
+import { echoesUserShell, thoughtOpens } from "./rules"
 import { timelineStatus } from "./status"
 
 const preset = (id: string) => timelinePresets.find((item) => item.id === id)!.value
+
+type Content = Parameters<typeof placeContent>[0]
+
+const contentGroup = (detail: TimelineDetail, content: Content, commentary: ReadonlySet<Content>) => {
+  const group = placeContent(content, detail, "next", commentary.has(content)).group
+
+  return group === "part" ? undefined : group
+}
+
+const contentOpens = (detail: TimelineDetail, content: Content) => placeContent(content, detail, "next").opens
+
+const contentShows = (detail: TimelineDetail, content: Content) =>
+  placeContent(content, detail, "next").placement !== "hidden"
+
+const noticePlacement = (detail: TimelineDetail, message: SessionMessageInfo) => placeNotice(message, detail, "next")
+
+const toolFailed = (tool: SessionMessageAssistantTool) =>
+  factsOf([tool]).some((fact) => fact.kind === "call" && fact.failed)
 
 const custom = (overrides: Partial<TimelineDetail>): TimelineDetail => ({ ...preset("compact"), ...overrides })
 
@@ -57,6 +68,49 @@ describe("starting work that runs on follows its own setting", () => {
 
     expect(timelineStatus({ content })).toBe("working")
     expect(timelineStatus({ content, blocked: "approval" })).toBe("waitingApproval")
+  })
+
+  test("an execute script running a shell command reports waitingShell", () => {
+    const runningShell: SessionMessageAssistantTool = {
+      ...tool("execute"),
+      state: {
+        status: "running",
+        input: { code: 'await tools.shell({ command: "bun test" })' },
+        metadata: {
+          toolCalls: [
+            { tool: "read", status: "completed", input: { path: "a.ts" } },
+            { tool: "shell", status: "running", input: { command: "bun test" } },
+          ],
+        },
+      },
+    }
+
+    const finishedShell: SessionMessageAssistantTool = {
+      ...tool("execute"),
+      state: {
+        status: "running",
+        input: { code: 'await tools.shell({ command: "bun test" })' },
+        metadata: {
+          toolCalls: [
+            { tool: "shell", status: "completed", input: { command: "bun test" } },
+            { tool: "read", status: "running", input: { path: "b.ts" } },
+          ],
+        },
+      },
+    }
+
+    const streamingExec: SessionMessageAssistantTool = {
+      ...tool("execute"),
+      state: { status: "streaming", input: '{"code":"await tools.shell(' },
+    }
+
+    const completedRead = tool("read", { path: "c.ts" })
+
+    expect(timelineStatus({ content: [runningShell] })).toBe("waitingShell")
+    expect(timelineStatus({ content: [runningShell, completedRead] })).toBe("waitingShell")
+    expect(timelineStatus({ content: [runningShell], blocked: "approval" })).toBe("waitingApproval")
+    expect(timelineStatus({ content: [finishedShell] })).toBe("working")
+    expect(timelineStatus({ content: [streamingExec] })).toBe("working")
   })
 
   test("a failed subagent launch says Started; a stored foreground result says Ran", () => {

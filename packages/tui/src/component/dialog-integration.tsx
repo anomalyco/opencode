@@ -49,16 +49,18 @@ import {
 const INTEGRATION_PRIORITY: Record<string, number> = {
   opencode: 0,
   "opencode-go": 1,
-  openai: 2,
-  "github-copilot": 3,
+  "google-ai-plan": 2,
+  openai: 3,
   anthropic: 4,
-  google: 5,
+  "claude-agent": 5,
+  "github-copilot": 6,
+  google: 7,
 }
 
 type ConnectMethod = Exclude<IntegrationInfo["methods"][number], { type: "env" }>
 type IntegrationAttempt = IntegrationOauthConnectOutput["data"]
 type CommandAttempt = IntegrationCommandConnectOutput["data"]
-type OnIntegrationConnected = (providerID?: string) => void
+type OnIntegrationConnected = (integrationID?: string) => void
 const CANCELLED = Symbol("cancelled")
 const CUSTOM = Symbol("custom")
 const OPEN = Symbol("open")
@@ -66,13 +68,16 @@ const SUBMIT = Symbol("submit")
 // Device-flow codes such as "R283-GOUEO"; when present they are copied instead of the URL.
 const OAUTH_CODE = /[A-Z0-9]{4}-[A-Z0-9]{4,5}/
 
+// OpenCode Go connects through OpenCode, so it's only listed for people who already saved a Go key.
 export function integrationOptions(list: IntegrationInfo[]) {
-  return list.toSorted(
-    (a, b) =>
-      (INTEGRATION_PRIORITY[a.id] ?? 99) - (INTEGRATION_PRIORITY[b.id] ?? 99) ||
-      a.name.localeCompare(b.name) ||
-      a.id.localeCompare(b.id),
-  )
+  return list
+    .filter((integration) => integration.id !== "opencode-go" || credentialConnections(integration).length > 0)
+    .toSorted(
+      (a, b) =>
+        (INTEGRATION_PRIORITY[a.id] ?? 99) - (INTEGRATION_PRIORITY[b.id] ?? 99) ||
+        a.name.localeCompare(b.name) ||
+        a.id.localeCompare(b.id),
+    )
 }
 
 export function connectMethods(integration: IntegrationInfo): ConnectMethod[] {
@@ -135,6 +140,8 @@ export function DialogIntegration(
       return {
         title: integration.name,
         value: integration.id,
+        // Matches the ID too, so "google" finds the Google integration that shows as "Gemini API key".
+        searchText: integration.id,
         description: methods.length === 0 ? "Environment only" : undefined,
         footer: status ? "Sign in required →" : connectionSummary(integration) || undefined,
         footerColor: status ? theme.text.feedback.warning.base : undefined,
@@ -185,10 +192,19 @@ function manageConnections(
     const shortcuts = Keymap.useShortcuts()
     const newDesigns = useNewDesigns()
     const [deleting, setDeleting] = createSignal<string>()
-    const [selected, setSelected] = createSignal(methods.length ? "add" : credentialConnections(integration)[0]?.id)
     const current = createMemo(() =>
       data.location.integration.list(location)?.find((item) => item.id === integration.id),
     )
+    // An identity has one sign-in: once it is signed in, another account would only sign in again, and its label
+    // belongs to everything that uses the identity.
+    const identity = (id: string | undefined) =>
+      credentialConnections(current() ?? integration).find((connection) => connection.id === id)?.experimental?.identity
+    const adding = createMemo(
+      () =>
+        methods.length > 0 &&
+        !credentialConnections(current() ?? integration).some((connection) => connection.experimental?.identity),
+    )
+    const [selected, setSelected] = createSignal(adding() ? "add" : credentialConnections(integration)[0]?.id)
 
     return (
       <DialogSelect
@@ -201,7 +217,7 @@ function manageConnections(
           setDeleting(undefined)
         }}
         options={[
-          ...(methods.length
+          ...(adding()
             ? [
                 {
                   title: "Add account",
@@ -215,8 +231,11 @@ function manageConnections(
             .map((connection) => {
               const confirming = deleting() === connection.id
               return {
+                // A shared identity's sign-in belongs to every provider and MCP server that uses it.
                 title: confirming
-                  ? `Press ${shortcuts.get("dialog.integration.delete")} again to confirm`
+                  ? connection.experimental?.identity
+                    ? `Press ${shortcuts.get("dialog.integration.delete")} again to sign out of ${connection.experimental.identity}`
+                    : `Press ${shortcuts.get("dialog.integration.delete")} again to confirm`
                   : connection.label,
                 value: connection.id,
                 footer: connection.status ? "Sign in required →" : undefined,
@@ -238,8 +257,8 @@ function manageConnections(
           {
             command: "dialog.integration.rename",
             title: "rename",
-            hidden: selected() === "add",
-            disabled: (option) => !option || option.value === "add",
+            hidden: selected() === "add" || identity(selected()) !== undefined,
+            disabled: (option) => !option || option.value === "add" || identity(option.value) !== undefined,
             onTrigger: (option) => {
               dialog.replace(() => (
                 <DialogPrompt
@@ -268,12 +287,16 @@ function manageConnections(
             onTrigger: (option) => {
               if (deleting() !== option.value) return setDeleting(option.value)
               const final = credentialConnections(current() ?? integration).length === 1
+              const signedOut = identity(option.value)
               void client.api.credential
                 .remove({ credentialID: option.value })
                 .then(() => {
                   setDeleting(undefined)
                   if (!final) return
-                  toast.show({ variant: "success", message: `Disconnected ${integration.name}` })
+                  toast.show({
+                    variant: "success",
+                    message: signedOut ? `Signed out of ${signedOut} everywhere` : `Disconnected ${integration.name}`,
+                  })
                   dialog.clear()
                 })
                 .catch((error) => {
@@ -1167,12 +1190,15 @@ function textAnswer(
               resolve(value)
             }}
             description={() => (
-              <box gap={1}>
-                <Show when={field.description}>
-                  {(description) => <text fg={theme.text.muted}>{description()}</text>}
-                </Show>
-                <Show when={error()}>{(value) => <text fg={theme.text.feedback.error.base}>{value()}</text>}</Show>
-              </box>
+              // An empty box would still take a row in the prompt's gap, so render nothing without content.
+              <Show when={field.description || error()}>
+                <box gap={1}>
+                  <Show when={field.description}>
+                    {(description) => <text fg={theme.text.muted}>{description()}</text>}
+                  </Show>
+                  <Show when={error()}>{(value) => <text fg={theme.text.feedback.error.base}>{value()}</text>}</Show>
+                </box>
+              </Show>
             )}
           />
         )
@@ -1307,22 +1333,18 @@ async function connected(
   ])
   toast.show({ variant: "success", message: `Connected ${integration.name}` })
   if (onConnected) {
-    onConnected(providerID(data, location, integration.id))
+    // One integration can serve several providers, such as OpenCode's workspace models and OpenCode Go, so the
+    // model picker that follows lists all of them rather than the first.
+    onConnected(
+      (data.location.provider.list(location) ?? []).some(
+        (provider) => provider.integrationID === integration.id || provider.id === integration.id,
+      )
+        ? integration.id
+        : undefined,
+    )
     return
   }
   dialog.clear()
-}
-
-function providerID(data: ReturnType<typeof useData>, location: LocationRef, integrationID: string) {
-  const models = data.location.model.list(location) ?? []
-  const matches = (data.location.provider.list(location) ?? []).filter(
-    (provider) => provider.integrationID === integrationID || provider.id === integrationID,
-  )
-  return (
-    matches.find((provider) =>
-      models.some((model) => model.providerID === provider.id && model.status !== "deprecated"),
-    )?.id ?? matches[0]?.id
-  )
 }
 
 function locationQuery(location: LocationRef) {

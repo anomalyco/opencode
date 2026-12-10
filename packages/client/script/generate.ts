@@ -3,15 +3,19 @@ import { compile, emitEffectImported, emitEffectShape, emitPromise, write } from
 import {
   ClientApi,
   clientNamespace,
+  deprecatedClientPaths,
   effectOmitEndpoints,
   groupNames,
   promiseOmitEndpoints,
 } from "@opencode/protocol/client"
 import { Agent } from "@opencode/schema/agent"
 import { Artifact } from "@opencode/schema/artifact"
+import { Automation } from "@opencode/schema/automation"
+import { BlobStore } from "@opencode/schema/blob-store"
 import { Command } from "@opencode/schema/command"
 import { Config } from "@opencode/schema/config"
 import { Credential } from "@opencode/schema/credential"
+import { EnvSecret } from "@opencode/schema/env-secret"
 import { Event } from "@opencode/schema/event"
 import { EventLog } from "@opencode/schema/event-log"
 import { FileDiff } from "@opencode/schema/file-diff"
@@ -35,12 +39,13 @@ import { AgentAttachment, FileAttachment, Prompt, PromptMention } from "@opencod
 import { PromptInput } from "@opencode/schema/prompt-input"
 import { Provider } from "@opencode/schema/provider"
 import { Pty } from "@opencode/schema/pty"
+import { Push } from "@opencode/schema/push"
 import { PtyTicket } from "@opencode/schema/pty-ticket"
 import { Question } from "@opencode/schema/question"
 import { Reference } from "@opencode/schema/reference"
 import { AbsolutePath, RelativePath } from "@opencode/schema/schema"
-import { Schedule } from "@opencode/schema/schedule"
 import { Session } from "@opencode/schema/session"
+import { SessionContextUsage } from "@opencode/schema/session-context-usage"
 import { SessionMessage } from "@opencode/schema/session-message"
 import { SessionInbox } from "@opencode/schema/session-inbox"
 import { Shell } from "@opencode/schema/shell"
@@ -57,20 +62,23 @@ const promiseContract = compile(ClientApi, {
   groupNames,
   omitEndpoints: promiseOmitEndpoints,
   namespace: clientNamespace,
-  aliases: true,
+  aliases: deprecatedClientPaths,
 })
 const effectContract = compile(ClientApi, {
   groupNames,
   omitEndpoints: effectOmitEndpoints,
   namespace: clientNamespace,
-  aliases: true,
+  aliases: deprecatedClientPaths,
 })
 const effectTypeReferences = [
   ...namespaceTypes("Agent", "@opencode/schema/agent", Agent),
   ...namespaceTypes("Artifact", "@opencode/schema/artifact", Artifact),
+  ...namespaceTypes("BlobStore", "@opencode/schema/blob-store", BlobStore),
+  ...namespaceTypes("Automation", "@opencode/schema/automation", Automation),
   ...namespaceTypes("Command", "@opencode/schema/command", Command),
   ...namespaceTypes("Config", "@opencode/schema/config", Config),
   ...namespaceTypes("Credential", "@opencode/schema/credential", Credential),
+  ...namespaceTypes("EnvSecret", "@opencode/schema/env-secret", EnvSecret),
   ...namespaceTypes("Event", "@opencode/schema/event", Event),
   ...namespaceTypes("EventLog", "@opencode/schema/event-log", EventLog),
   ...namespaceTypes("FileDiff", "@opencode/schema/file-diff", FileDiff),
@@ -94,11 +102,12 @@ const effectTypeReferences = [
   ...namespaceTypes("PromptInput", "@opencode/schema/prompt-input", PromptInput),
   ...namespaceTypes("Provider", "@opencode/schema/provider", Provider),
   ...namespaceTypes("Pty", "@opencode/schema/pty", Pty),
+  ...namespaceTypes("Push", "@opencode/schema/push", Push),
   ...namespaceTypes("PtyTicket", "@opencode/schema/pty-ticket", PtyTicket),
   ...namespaceTypes("Question", "@opencode/schema/question", Question),
   ...namespaceTypes("Reference", "@opencode/schema/reference", Reference),
-  ...namespaceTypes("Schedule", "@opencode/schema/schedule", Schedule),
   ...namespaceTypes("Session", "@opencode/schema/session", Session),
+  ...namespaceTypes("SessionContextUsage", "@opencode/schema/session-context-usage", SessionContextUsage),
   ...namespaceTypes("SessionMessage", "@opencode/schema/session-message", SessionMessage),
   ...namespaceTypes("SessionInbox", "@opencode/schema/session-inbox", SessionInbox),
   ...namespaceTypes("Shell", "@opencode/schema/shell", Shell),

@@ -1,7 +1,7 @@
 import { TextAttributes, type ScrollBoxRenderable } from "@opentui/core"
 import { useTerminalDimensions } from "@opentui/solid"
 import { isShellNotFoundError, type LocationRef, type ShellInfo } from "@opencode/client"
-import { createEffect, createMemo, createSignal, onCleanup, Show, untrack } from "solid-js"
+import { createContext, createEffect, createMemo, createSignal, onCleanup, Show, untrack, useContext } from "solid-js"
 import stripAnsi from "strip-ansi"
 import { TextBoundary } from "@opencode/util/text-boundary"
 import { useNewDesigns } from "../config"
@@ -14,7 +14,10 @@ import { useToast } from "../ui/toast"
 
 const PAGE_BYTES = 64 * 1024
 
+export const ShellOutputPollInterval = createContext(1_000)
+
 export function DialogShellOutput(props: { shell: ShellInfo; location: LocationRef }) {
+  const pollInterval = useContext(ShellOutputPollInterval)
   const client = useClient()
   const dialog = useDialog()
   const theme = useTheme().surface("dialog")
@@ -79,7 +82,7 @@ export function DialogShellOutput(props: { shell: ShellInfo; location: LocationR
         .then((more) => {
           // Poll only while the viewer is open, including after exit so the final
           // file flush is observed. Never overlap reads or reload earlier pages.
-          if (!disposed && !missing) timer = setTimeout(poll, more ? 0 : 1_000)
+          if (!disposed && !missing) timer = setTimeout(poll, more ? 0 : pollInterval)
         })
     }
     poll()

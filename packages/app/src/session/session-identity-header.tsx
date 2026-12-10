@@ -23,15 +23,17 @@ import {
 } from "solid-js"
 import { createStore } from "solid-js/store"
 import { PluginSlot } from "@/runtime/plugin/render"
-import { containsDirectory, getFilename } from "@opencode/util/path"
+import { containsDirectory, getFilename, sameDirectory } from "@opencode/util/path"
 import { useServer } from "@/runtime/server/current"
 import { ServerConnection, useServers } from "@/runtime/server/registry"
 import { ServerLabel } from "@/servers/registry/label"
 import { fileManagerApp } from "@/home/projects/file-manager"
+import { useProjectBrowser } from "@/home/projects/browse"
 import { useLanguage } from "@/runtime/i18n/language"
 import { usePlatform } from "@/runtime/platform/platform"
 import { errorMessage } from "@/shell/layout/helpers"
 import { useLayout, type LocalProject } from "@/shell/state/layout"
+import { useProjectNavigation } from "@/shell/project-navigation"
 import { tabKey, useTabs } from "@/shell/tabs/tabs"
 import { useSettingsSurface } from "@/settings/surface"
 import { pathKey } from "@/workspaces/path-key"
@@ -47,7 +49,7 @@ import "./session-identity-header.css"
 
 const SessionHeaderCollapse = createContext<() => number>(() => 0)
 
-export function SessionTitleHeader(props: ParentProps) {
+export function SessionTitleHeader(props: ParentProps<{ separateFade?: boolean }>) {
   return (
     <>
       {/* The bottom inset reserves room for the fade without covering rows stuck below the bar. */}
@@ -57,12 +59,20 @@ export function SessionTitleHeader(props: ParentProps) {
           <div class="min-w-0 flex-1">{props.children}</div>
         </div>
       </div>
-      {/* Stuck timeline headers stack above this fade, so it only fades content scrolling under the bar. */}
-      <div
-        aria-hidden="true"
-        class="session-header-fade pointer-events-none sticky z-[5] -mt-4 h-4 w-full bg-[linear-gradient(to_bottom,var(--v2-background-bg-base),transparent)]"
-      />
+      <Show when={!props.separateFade}>
+        <SessionHeaderFade />
+      </Show>
     </>
+  )
+}
+
+export function SessionHeaderFade() {
+  // Stuck timeline headers stack above this fade, so it only fades content scrolling under the bar.
+  return (
+    <div
+      aria-hidden="true"
+      class="session-header-fade pointer-events-none sticky z-[5] -mt-4 h-4 w-full bg-[linear-gradient(to_bottom,var(--v2-background-bg-base),transparent)]"
+    />
   )
 }
 
@@ -112,30 +122,44 @@ export function SessionLocation(props: {
   const platform = usePlatform()
   const layout = useLayout()
   const settingsSurface = useSettingsSurface()
+  const projectNavigation = useProjectNavigation()
+  const browse = useProjectBrowser()
   const navigate = useNavigate()
   const collapse = useContext(SessionHeaderCollapse)
   const [store, setStore] = createStore({ open: false })
 
-  const projectName = createMemo(() => displayName(props.project ?? { worktree: props.directory ?? "" }))
+  const project = createMemo(() =>
+    props.project?.id === "global" && props.directory && !sameDirectory(props.project.worktree, props.directory)
+      ? undefined
+      : props.project,
+  )
+
+  const projectName = createMemo(() =>
+    displayName(project() ?? { worktree: props.directory ?? props.project?.worktree ?? "" }),
+  )
 
   const worktree = createMemo(() => {
+    const current = project()
     const directory = props.directory
 
-    if (!props.project || !directory) return
-    const root = workspaceDirectories(props.project).find((item) => containsDirectory(item, directory))
+    if (!current || !directory) return
+    const root = workspaceDirectories(current).find((item) => containsDirectory(item, directory))
 
     return root ? getFilename(root) : undefined
   })
 
-  const git = () => !!props.project?.vcs
+  const git = () => !!project()?.vcs
 
   const label = createMemo(() => [projectName(), worktree()].filter(Boolean).join(" / "))
 
   const branch = () =>
     props.directory ? server.ctx.data.location.vcs.info({ directory: props.directory })?.branch.current : undefined
 
-  const baseBranch = () =>
-    props.project ? server.ctx.data.location.vcs.info({ directory: props.project.worktree })?.branch.current : undefined
+  const baseBranch = () => {
+    const current = project()
+
+    return current ? server.ctx.data.location.vcs.info({ directory: current.worktree })?.branch.current : undefined
+  }
 
   // Revealing a path only makes sense on the machine the app runs on.
   const canReveal = () =>
@@ -147,8 +171,10 @@ export function SessionLocation(props: {
     if (!open || !props.directory || !git()) return
     void server.ctx.data.location.vcs.sync({ directory: props.directory }).catch(() => undefined)
 
-    if (props.project && props.project.worktree !== props.directory)
-      void server.ctx.data.location.vcs.sync({ directory: props.project.worktree }).catch(() => undefined)
+    const current = project()
+
+    if (current && current.worktree !== props.directory)
+      void server.ctx.data.location.vcs.sync({ directory: current.worktree }).catch(() => undefined)
   }
 
   const copyText = async (text: string) => {
@@ -182,19 +208,22 @@ export function SessionLocation(props: {
   }
 
   const openProject = () => {
-    const project = props.project
+    const current = project()
 
-    if (!project) return
-    server.ctx.projects.touch(project.worktree)
-    layout.home.setSelection({ server: server.key, directory: project.worktree })
+    if (!current) return
+
+    if (projectNavigation()) return browse({ server: server.key, directory: current.worktree })
+
+    server.ctx.projects.touch(current.worktree)
+    layout.home.setSelection({ server: server.key, directory: current.worktree })
     navigate("/")
   }
 
   const openProjectSettings = () => {
-    const project = props.project
+    const current = project()
 
-    if (!project) return
-    settingsSurface.openProject({ server: ServerConnection.key(server.conn), project: project.worktree })
+    if (!current) return
+    settingsSurface.openProject({ server: ServerConnection.key(server.conn), project: current.worktree })
   }
 
   const workspace = () => (
@@ -216,15 +245,17 @@ export function SessionLocation(props: {
           <Menu.Trigger
             data-slot="session-location-trigger"
             aria-label={label()}
-            class="relative flex h-7 min-w-0 max-w-full shrink items-center gap-2 overflow-hidden rounded-[6px] px-1.5 text-start text-[13px] font-normal leading-[var(--line-height-compact)] tracking-[-0.04px] text-v2-text-text-muted transition-colors hover:bg-v2-overlay-simple-overlay-hover hover:text-v2-text-text-base focus-visible:bg-v2-overlay-simple-overlay-hover focus-visible:text-v2-text-text-base focus-visible:outline-none data-[expanded]:bg-v2-overlay-simple-overlay-hover data-[expanded]:text-v2-text-text-base"
+            class="relative flex h-7 min-w-0 max-w-full shrink items-center gap-2 overflow-hidden rounded-[6px] px-1.5 text-start text-[13px] font-normal leading-[var(--line-height-compact)] tracking-[-0.04px] text-v2-text-text-muted transition-[background-color,color] hover:bg-v2-overlay-simple-overlay-hover hover:text-v2-text-text-base data-[expanded]:bg-v2-overlay-simple-overlay-hover data-[expanded]:text-v2-text-text-base"
           >
             <ProjectAvatar
               class="shrink-0"
               aria-hidden="true"
               fallback={projectName()}
-              src={getProjectAvatarSource(props.project?.id, props.project?.icon)}
-              variant={getProjectAvatarVariant(props.project?.icon?.color)}
-              generated={getProjectAvatarGenerated(props.project)}
+              src={getProjectAvatarSource(project()?.id, project()?.icon)}
+              variant={getProjectAvatarVariant(project()?.icon?.color)}
+              generated={getProjectAvatarGenerated(
+                project() ?? (props.directory ? { worktree: props.directory } : undefined),
+              )}
             />
             <bdi dir="auto" data-slot="session-location-project" class="session-location-label min-w-0 truncate">
               {projectName()}
@@ -251,14 +282,16 @@ export function SessionLocation(props: {
             class="w-[320px] max-w-[calc(100vw-16px)]"
             aria-label={projectName()}
           >
-            <Menu.Item class="min-w-0" disabled={!props.project} onSelect={openProject}>
+            <Menu.Item class="min-w-0" disabled={!project()} onSelect={openProject}>
               <ProjectAvatar
                 class="shrink-0"
                 aria-hidden="true"
                 fallback={projectName()}
-                src={getProjectAvatarSource(props.project?.id, props.project?.icon)}
-                variant={getProjectAvatarVariant(props.project?.icon?.color)}
-                generated={getProjectAvatarGenerated(props.project)}
+                src={getProjectAvatarSource(project()?.id, project()?.icon)}
+                variant={getProjectAvatarVariant(project()?.icon?.color)}
+                generated={getProjectAvatarGenerated(
+                  project() ?? (props.directory ? { worktree: props.directory } : undefined),
+                )}
               />
               <bdi dir="auto" class="min-w-0 truncate font-[530]">
                 {projectName()}
@@ -323,7 +356,7 @@ export function SessionLocation(props: {
                     <Menu.Portal>
                       <Menu.SubContent class="w-max min-w-[172px] max-w-[calc(100vw-32px)]" aria-label={name()}>
                         <Menu.Item onSelect={() => void copyText(name())}>
-                          <Icon name="outline-copy" class="text-v2-icon-icon-muted" />
+                          <Icon name="copy" class="text-v2-icon-icon-muted" />
                           {language.t("session.location.copyBranch")}
                         </Menu.Item>
                         <Show when={props.context}>
@@ -394,7 +427,7 @@ export function SessionLocation(props: {
                   <Menu.Portal>
                     <Menu.SubContent class="w-max max-w-[calc(100vw-32px)]" aria-label={directory()}>
                       <Menu.Item onSelect={() => void copyText(directory())}>
-                        <Icon name="outline-copy" class="text-v2-icon-icon-muted" />
+                        <Icon name="copy" class="text-v2-icon-icon-muted" />
                         {language.t("session.location.copyPath")}
                       </Menu.Item>
                       <Show when={canReveal()}>
@@ -427,7 +460,7 @@ export function SessionLocation(props: {
               )}
             </Show>
             <Menu.Separator />
-            <Menu.Item disabled={!props.project} onSelect={openProjectSettings}>
+            <Menu.Item disabled={!project()} onSelect={openProjectSettings}>
               <Icon name="settings-gear" class="text-v2-icon-icon-muted" />
               {language.t("project.settings.title")}
             </Menu.Item>
@@ -500,7 +533,7 @@ export function SessionAncestorTrail(props: {
                 data-slot={ancestor.direct ? "session-title-parent" : "session-title-ancestor"}
                 data-session-id={ancestor.id}
                 title={ancestor.title}
-                class="h-7 max-w-[min(200px,40vw)] shrink-0 truncate rounded-[6px] px-1.5 text-[13px] font-[530] leading-4 tracking-[-0.04px] text-v2-text-text-faint transition-colors hover:bg-v2-overlay-simple-overlay-hover hover:text-v2-text-text-muted focus-visible:bg-v2-overlay-simple-overlay-hover focus-visible:text-v2-text-text-muted focus-visible:outline-none"
+                class="h-7 max-w-[min(200px,40vw)] shrink-0 truncate rounded-[6px] px-1.5 text-[13px] font-[530] leading-4 tracking-[-0.04px] text-v2-text-text-faint transition-[background-color,color] hover:bg-v2-overlay-simple-overlay-hover hover:text-v2-text-text-muted"
                 onClick={() => open(props.sessionID, ancestor.id)}
               >
                 <bdi dir="auto">{ancestor.title}</bdi>
@@ -585,7 +618,11 @@ export function SessionIdentityHeader(props: { sessionID: string; session?: Sess
   })
 
   const directory = createMemo(
-    () => props.session?.location.directory ?? pending()?.draft.directory ?? info()?.directory,
+    () =>
+      props.session?.location.directory ??
+      pending()?.view().directory ??
+      pending()?.draft.directory ??
+      info()?.directory,
   )
 
   const title = createMemo(() =>

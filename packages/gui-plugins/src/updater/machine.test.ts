@@ -36,6 +36,8 @@ async function setup(input?: {
   install?: () => Promise<void>
   external?: boolean
   open?: () => Promise<void>
+  /** Whether the updater checks on its own; on unless set. */
+  automatic?: boolean
 }) {
   const calls: string[] = []
   const seen: UpdaterState[] = []
@@ -45,6 +47,7 @@ async function setup(input?: {
 
   const dependencies: Dependencies = {
     currentVersion: input?.currentVersion ?? "1.0.0",
+    automaticChecks: () => input?.automatic ?? true,
     platform: {
       checkForUpdate: Effect.suspend(() => {
         calls.push("check")
@@ -282,6 +285,16 @@ describe("updater", () => {
   })
 
   // Check for Updates reports what this resolves to, so a staged update must come back as ready, not silently.
+  test("with automatic checks off, launch checks nothing and a requested check still stages the update", async () => {
+    const updater = await setup({ automatic: false, ready: { version: "2.0.0" } })
+
+    expect(await updater.start()).toEqual({ status: "idle" })
+    expect(updater.calls).toEqual([])
+
+    expect(await updater.check()).toEqual({ status: "ready", version: "2.0.0" })
+    expect(updater.calls).toEqual(["check", "download:full"])
+  })
+
   test("a manual check while an update is staged resolves to the staged version", async () => {
     const app = await setup({ checks: ["2.0.0"] })
     await app.start()

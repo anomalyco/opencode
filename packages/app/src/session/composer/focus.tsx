@@ -38,7 +38,7 @@ export function ComposerFocusProvider(props: ParentProps<{ sessionID: string }>)
   return <ComposerFocusContext.Provider value={focus}>{props.children}</ComposerFocusContext.Provider>
 }
 
-// Outside the session route (stories), a session composer focuses itself as it does when a session opens.
+// Outside the session route (pages), a session composer focuses itself as it does when a session opens.
 export function useComposerFocus(sessionID: string) {
   const routed = useContext(ComposerFocusContext)
 
@@ -62,12 +62,17 @@ function createComposerFocus() {
   let timer: ReturnType<typeof setTimeout> | undefined
   let preparing: ComposerSurface | undefined
   let real: ComposerSurface | undefined
+  // What held focus when the session opened, such as a control a tab shortcut was pressed in. Like the tab link, it
+  // passes focus on.
+  let opener: Element | null = null
 
   const dispatch = (event: ComposerFocusEvent) => {
     const previous = untrack(state)
     const result = transitionComposerFocus(previous, event)
 
     if (result.state === previous) return
+
+    if (event.type === "target.changed") opener = document.activeElement
     setState(result.state)
     result.effects.forEach(run)
   }
@@ -116,7 +121,7 @@ function createComposerFocus() {
     if (active && element.contains(active)) return "focused"
 
     // A control chosen while the session was loading owns focus now.
-    if (active && active !== document.body && !isTitlebarTabLink(active)) return "claimed"
+    if (active && active !== document.body && active !== opener && !isTitlebarTabLink(active)) return "claimed"
     element.focus({ preventScroll: true })
     setCursorPosition(element, effect.cursor)
 

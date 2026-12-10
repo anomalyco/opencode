@@ -6,6 +6,7 @@ import { Bus } from "@opencode/core/bus"
 import { AppNodeBuilder } from "@opencode/core/effect/app-node-builder"
 import { Location } from "@opencode/core/location"
 import { LocationServiceMap } from "@opencode/core/location-service-map"
+import { Plugin } from "@opencode/core/plugin"
 import { AbsolutePath } from "@opencode/core/schema"
 import { Session } from "@opencode/core/session"
 import { SessionEvent } from "@opencode/core/session/event"
@@ -69,7 +70,12 @@ const setup = Effect.gen(function* () {
   const session = yield* Session.Service
   const created = yield* session.create({ location: Location.Ref.make({ directory: AbsolutePath.make(tmp.path) }) })
   const locations = yield* LocationServiceMap.Service
-  const shell = yield* Shell.Service.pipe(Effect.provide(locations.get(created.location)))
+  // Session.shell waits for plugin activation before spawning. Settle the cold activation here, under the test
+  // timeout, so the 5-second waits below cover only the shell itself.
+  const shell = yield* Plugin.awaitActivation.pipe(
+    Effect.andThen(Shell.Service),
+    Effect.provide(locations.get(created.location)),
+  )
   const control = yield* ExecutionControl
   const execution = yield* SessionExecution.Service
   return { tmp, session, created, shell, control, execution }
@@ -284,7 +290,7 @@ describe("Session.shell", () => {
         expect(completion.payload.text).toContain("user output")
         expect(completion.payload.text).toContain("user error")
         if (exit === 0) expect(completion.payload.text).not.toContain("Exit code")
-        if (exit !== 0) expect(completion.payload.text).toContain(`\n\nExit code: ${exit}\n</shell>`)
+        if (exit !== 0) expect(completion.payload.text).toContain(`\n\nExit code: ${exit}\n</background-result>`)
         expect(fixture.control.wakes).toEqual([])
       }),
     )
@@ -370,15 +376,16 @@ describe("Session.shell", () => {
     }),
   )
 
-  it.live("admits a spawn failure without waking the model before failing the caller", () =>
+  it.live("admits a spawn failure without waking the model before failing the caller with a typed error", () =>
     Effect.gen(function* () {
       const fixture = yield* setup
       // Keep the Location initialized, but invalidate the real child's working directory.
       yield* Effect.promise(() => fs.rm(fixture.tmp.path, { recursive: true, force: true }))
       const command = "echo should-not-start"
-      const exit = yield* fixture.session.shell({ sessionID: fixture.created.id, command }).pipe(Effect.exit)
+      const error = yield* fixture.session.shell({ sessionID: fixture.created.id, command }).pipe(Effect.flip)
 
-      expect(Exit.isFailure(exit)).toBe(true)
+      // A failure, not a defect, so the server answers with a declared status instead of an undeclared 500.
+      expect(error).toMatchObject({ _tag: "Session.ShellStartError", sessionID: fixture.created.id })
       expect(yield* fixture.session.messages({ sessionID: fixture.created.id })).toEqual([])
       const inbox = yield* fixture.session.inbox(fixture.created.id)
       expect(inbox).toHaveLength(1)

@@ -1,4 +1,6 @@
-import { Effect, Schema, Stream } from "effect"
+import { internal } from "../../api-internal.js"
+import { resolve } from "../../route/credential.js"
+import { Effect, Schema } from "effect"
 import {
   AIError,
   InvalidProviderOutputError,
@@ -10,13 +12,15 @@ import {
   type TextPart,
   mergeJsonRecords,
 } from "../../schema/index.js"
-import type { CompactOperation } from "../../route/client.js"
+import { endpoint, type CompactOperation } from "../../route/client.js"
 import { stripEffortUpdates } from "../../effort-updates.js"
+import { foldToolUpdates } from "../../tool-updates.js"
 import { Endpoint } from "../../route/endpoint.js"
 import { RequestExecutor } from "../../route/executor.js"
-import { HttpTransport } from "../../route/transport/index.js"
+import { HttpTransport } from "../../route/transport/http.js"
 import { OpenResponses } from "../open-responses.js"
-import { JsonObject, optionalNull, ProviderShared } from "../shared.js"
+import { JsonObject, optionalArray, optionalNull, ProviderShared } from "../shared.js"
+import { OpenResponsesOptions } from "./open-responses-options.js"
 import { Media } from "../../media.js"
 
 // /compact has a smaller wire contract than /responses; keep the request controls it accepts.
@@ -28,8 +32,8 @@ const Body = Schema.Struct({
   service_tier: optionalNull(Schema.String),
   reasoning: Schema.optional(JsonObject),
   text: Schema.optional(JsonObject),
-  include: OpenResponses.coreFields.include,
-  parallel_tool_calls: OpenResponses.coreFields.parallel_tool_calls,
+  include: optionalArray(OpenResponsesOptions.ResponseIncludableSchema),
+  parallel_tool_calls: Schema.optional(Schema.Boolean),
   tools: Schema.optional(Schema.Array(JsonObject)),
   prompt_cache_key: optionalNull(Schema.String),
   prompt_cache_retention: optionalNull(Schema.String),
@@ -75,6 +79,8 @@ const Response = Schema.Struct({
         role: Schema.Literal("assistant"),
         content: Schema.Array(Text).check(Schema.isMinLength(1)),
       }),
+      // The system prompt sent as a developer message, echoed back; the next request leads with its own.
+      Schema.Struct({ ...MessageFields, role: Schema.Literal("developer"), content: Schema.Unknown }),
     ]),
   ),
   usage: Schema.optional(Schema.StructWithRest(OpenResponses.OpenResponsesUsage, [JsonObject])),
@@ -85,11 +91,16 @@ export const make = (
   lowerTools: (request: LLMRequest) => Effect.Effect<ReadonlyArray<Record<string, unknown>>, AIError>,
 ): CompactOperation =>
   Effect.fn("ResponsesCompaction.execute")(function* (request, executor, options) {
-    const route = request.model.route
-    // The standalone compaction endpoint rejects histories containing configuration updates.
-    const native = yield* OpenResponses.lowerConversation(stripEffortUpdates(request), adapter)
+    const api = internal(request.model.api)
+    // The standalone compaction endpoint rejects effort updates (`configuration_update`). Every tool goes in
+    // top-level `tools`: after compacting a history whose tools were only in `additional_tools`, small models lost
+    // track of them more often.
+    const folded = foldToolUpdates(stripEffortUpdates(request))
+    // The system prompt leads `input` as a developer message, as every step's request does, so `/compact` reads the
+    // prefix those requests cached.
+    const native = yield* OpenResponses.lowerConversation(folded, adapter)
     const generation = OpenResponses.lowerGeneration(request)
-    const tools = request.tools.length === 0 ? undefined : yield* lowerTools(request)
+    const tools = folded.tools.length === 0 ? undefined : yield* lowerTools(folded)
     const body = yield* ProviderShared.validateWith(Schema.decodeUnknownEffect(Body))(
       mergeJsonRecords(
         {
@@ -105,7 +116,7 @@ export const make = (
         request.http?.body,
       ),
     )
-    const url = Endpoint.render(route.endpoint, { request, body: native })
+    const url = yield* Endpoint.render(endpoint(api), { request, body: native })
     url.pathname = `${url.pathname.replace(/\/$/, "")}/compact`
     const parts = yield* HttpTransport.jsonRequestParts({
       request: {
@@ -114,29 +125,24 @@ export const make = (
       },
       body,
       endpoint: Endpoint.path(url.toString()),
-      auth: route.auth,
+      auth: resolve(api.auth, request.model.auth, request.apiKey),
       encodeBody: Schema.encodeSync(Schema.fromJsonString(Body)),
     })
-    const response = yield* RequestExecutor.withTls(executor.execute, request.http?.tls)(
-      ProviderShared.jsonPost({
-        url: parts.url,
-        body: parts.bodyText,
-        headers: parts.headers,
-        encoding: request.http?.encoding,
-      }),
-      RequestExecutor.withFetch(request.fetch, options?.http),
-    )
-    const text = yield* RequestExecutor.responseStream(response).pipe(
-      Stream.decodeText(),
-      Stream.runFold(
-        () => "",
-        (text, chunk) => text + chunk,
-      ),
-    )
+    const post = yield* ProviderShared.jsonPostEffect({
+      url: parts.url,
+      body: parts.bodyText,
+      headers: parts.headers,
+      encoding: request.http?.encoding,
+    })
+    const response = yield* RequestExecutor.withTimeout(
+      RequestExecutor.withTls(executor.execute, request.http?.tls),
+      request.http?.timeout,
+    )(post, RequestExecutor.withFetch(request.http?.fetch, options?.http))
+    const text = yield* RequestExecutor.responseText(response)
     const invalid = (message: string, cause?: unknown) =>
       new AIError({
         reason: new InvalidProviderOutputError({
-          route: route.id,
+          route: api.name,
           message,
           body: text,
           cause,
@@ -149,12 +155,16 @@ export const make = (
     if (!result.output.some((item) => item.type === "compaction"))
       return yield* invalid("Compaction response did not contain a checkpoint")
     return new CompactionResponse({
-      replacement: result.output.map((item) => toMessage(item, request.model)),
+      replacement: result.output
+        .filter((item): item is Output => item.type !== "message" || item.role !== "developer")
+        .map((item) => toMessage(item, request.model)),
       usage: OpenResponses.mapUsage(result.usage, OpenResponses.metadataKey(request.model)),
     })
   })
 
-function toMessage(item: (typeof Response.Type.output)[number], model: LLMRequest["model"]): Message {
+type Output = Exclude<(typeof Response.Type.output)[number], { readonly role: "developer" }>
+
+function toMessage(item: Output, model: LLMRequest["model"]): Message {
   if (item.type === "compaction")
     return Message.assistant(
       CompactionPart.make({ provider: model.provider, id: item.id ?? undefined, encrypted: item.encrypted_content }),
@@ -167,27 +177,27 @@ function toMessage(item: (typeof Response.Type.output)[number], model: LLMReques
       summary.map((part) => ({
         type: "reasoning" as const,
         text: part.text,
-        providerMetadata: { [key]: { itemId: item.id, reasoningEncryptedContent: item.encrypted_content } },
+        native: { [key]: { itemId: item.id, reasoningEncryptedContent: item.encrypted_content } },
       })),
     )
   }
 
   return Message.make({
     role: item.role,
-    providerMetadata: { [key]: { itemId: item.id, type: item.type, status: item.status, phase: item.phase } },
+    native: { [key]: { itemId: item.id, type: item.type, status: item.status, phase: item.phase } },
     content: item.content.map((part): TextPart | MediaPart => {
       if (part.type === "input_text" || part.type === "output_text") return { type: "text", text: part.text }
       if (part.type === "input_image")
         return {
           type: "media",
           media: replayMedia(part.image_url, "image/*"),
-          providerMetadata: part.detail === undefined ? undefined : { [key]: { detail: part.detail } },
+          native: part.detail === undefined ? undefined : { [key]: { detail: part.detail } },
         }
       return {
         type: "media",
         media: replayMedia(part.file_url === undefined ? part.file_data : part.file_url, "application/octet-stream"),
         filename: part.filename,
-        providerMetadata: part.detail === undefined ? undefined : { [key]: { detail: part.detail } },
+        native: part.detail === undefined ? undefined : { [key]: { detail: part.detail } },
       }
     }),
   })
