@@ -146,6 +146,16 @@ export const settings: Setting[] = [
     keywords: ["tokens per second", "throughput"],
   },
   {
+    title: "Timestamps",
+    category: "Session",
+    path: ["session", "timestamps"],
+    description: "Whether messages show when they were sent or finished",
+    default: false,
+    values: [false, true],
+    labels: ["off", "on"],
+    keywords: ["time", "clock", "sent", "finished", "completed"],
+  },
+  {
     title: "New session location",
     category: "Session",
     path: ["session", "new_location"],
