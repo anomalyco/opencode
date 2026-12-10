@@ -208,27 +208,14 @@ impl Mode {
 pub fn step(mode: &mut Mode, event: Event) -> Step {
     match event {
         Event::LineSelected(None) | Event::SelectionEnded(None) => clear(mode),
-        Event::LineSelected(Some(r)) => {
-            // The view reports every highlight it applies, the mode's own included.
-            if mode.selected().is_some_and(|s| s.same(r)) {
-                return stay();
-            }
-            match std::mem::take(mode) {
-                editing @ Mode::Editing { .. } => {
-                    *mode = editing;
-                    restore(mode, Some(r))
-                }
-                Mode::Drafting { draft, .. } => enter(mode, Mode::Drafting { range: r, draft }),
-                _ => enter(mode, Mode::Selecting { range: r }),
-            }
-        }
-        Event::SelectionEnded(Some(r)) => {
-            if matches!(mode, Mode::Editing { .. }) {
-                return restore(mode, Some(r));
-            }
-            open_draft(mode, r)
-        }
-        Event::DraftOpened(r) => open_draft(mode, r),
+        // The view reports every highlight it applies, the mode's own included.
+        Event::LineSelected(Some(r)) if mode.selected().is_some_and(|s| s.same(r)) => stay(),
+        Event::LineSelected(Some(r)) | Event::SelectionEnded(Some(r)) if matches!(mode, Mode::Editing { .. }) => restore(mode, Some(r)),
+        Event::LineSelected(Some(r)) => match std::mem::take(mode) {
+            Mode::Drafting { draft, .. } => enter(mode, Mode::Drafting { range: r, draft }),
+            _ => enter(mode, Mode::Selecting { range: r }),
+        },
+        Event::SelectionEnded(Some(r)) | Event::DraftOpened(r) => open_draft(mode, r),
         Event::DraftCancelled => {
             let Mode::Drafting { range, draft } = &*mode else { return stay() };
             let discarded = draft.discards().map(|comment| Effect::Discarded { comment, selection: *range, edit: None });
@@ -253,39 +240,16 @@ pub fn step(mode: &mut Mode, event: Event) -> Step {
             Mode::Selecting { .. } => enter(mode, Mode::Selecting { range: r }),
             _ => stay(),
         },
-        Event::CommentToggled { id, range } => {
-            if mode.holds_text() {
-                return stay();
-            }
-            if matches!(mode, Mode::Viewing { id: i, .. } if *i == id) {
-                return enter(mode, Mode::Idle);
-            }
-            enter(mode, Mode::Viewing { id, range })
-        }
-        Event::CommentFocused { id, range } => {
-            if mode.holds_text() {
-                return stay();
-            }
-            if matches!(mode, Mode::Viewing { id: i, range: r } if *i == id && r.same(range)) {
-                return stay();
-            }
-            enter(mode, Mode::Viewing { id, range })
-        }
+        Event::CommentToggled { .. } | Event::CommentFocused { .. } | Event::EditOpened { .. } if mode.holds_text() => stay(),
+        Event::CommentToggled { id, .. } if matches!(mode, Mode::Viewing { id: i, .. } if *i == id) => enter(mode, Mode::Idle),
+        Event::CommentFocused { id, range } if matches!(mode, Mode::Viewing { id: i, range: r } if *i == id && r.same(range)) => stay(),
+        Event::CommentToggled { id, range } | Event::CommentFocused { id, range } => enter(mode, Mode::Viewing { id, range }),
         Event::CommentDeleted { id } => {
-            let effect = Effect::Delete { id: id.clone() };
-            if mode.opened(&id) {
-                let mut s = enter(mode, Mode::Idle);
-                s.effects.push(effect);
-                return s;
-            }
-            Step { effects: Effects::one(effect), changed: false }
+            let mut s = if mode.opened(&id) { enter(mode, Mode::Idle) } else { stay() };
+            s.effects.push(Effect::Delete { id });
+            s
         }
-        Event::EditOpened { id, range, text } => {
-            if mode.holds_text() {
-                return stay();
-            }
-            enter(mode, Mode::Editing { id, range, draft: Draft::new(&text) })
-        }
+        Event::EditOpened { id, range, text } => enter(mode, Mode::Editing { id, range, draft: Draft::new(&text) }),
         Event::EditCancelled => {
             let Mode::Editing { id, range, draft } = &*mode else { return stay() };
             let discarded = draft.discards().map(|comment| Effect::Discarded { comment, selection: *range, edit: Some(id.clone()) });
@@ -305,17 +269,9 @@ pub fn step(mode: &mut Mode, event: Event) -> Step {
             s
         }
         // A passive mode and a reset end without moving the view's selection.
-        Event::PassiveCleared => {
-            if !matches!(mode, Mode::Selecting { .. } | Mode::Viewing { .. }) {
-                return stay();
-            }
-            *mode = Mode::Idle;
-            Step { effects: Effects::none(), changed: true }
-        }
-        Event::Reset => {
-            if mode.is_idle() {
-                return stay();
-            }
+        Event::PassiveCleared if !matches!(mode, Mode::Selecting { .. } | Mode::Viewing { .. }) => stay(),
+        Event::Reset if mode.is_idle() => stay(),
+        Event::PassiveCleared | Event::Reset => {
             *mode = Mode::Idle;
             Step { effects: Effects::none(), changed: true }
         }
@@ -341,12 +297,9 @@ fn open_draft(mode: &mut Mode, r: Range) -> Step {
     match mode {
         Mode::Editing { .. } => stay(),
         Mode::Drafting { range, .. } if range.same(r) => stay(),
-        Mode::Drafting { .. } => {
-            if let Mode::Drafting { draft, .. } = std::mem::take(mode) {
-                enter(mode, Mode::Drafting { range: r, draft })
-            } else {
-                stay()
-            }
+        Mode::Drafting { range, .. } => {
+            *range = r;
+            Step { effects: Effects::one(Effect::Sync(Some(r))), changed: true }
         }
         _ => enter(mode, Mode::Drafting { range: r, draft: Draft::new("") }),
     }

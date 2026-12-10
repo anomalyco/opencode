@@ -69,8 +69,7 @@ pub fn target(name: &str, status: &ToolStatus, input: &Value, metadata: &Value, 
         }
         "write" => Some(Target::File { path: relative(&path_of(input)?, directory)?, lines: None }),
         "edit" | "multiedit" => {
-            let raw = path_of(input)?;
-            let path = relative(&raw, directory)?;
+            let path = relative(&path_of(input)?, directory)?;
             let anchor = metadata_anchor(metadata, &path, directory).or_else(|| edit_anchor(input));
             Some(Target::Change { path, anchor })
         }
@@ -93,63 +92,40 @@ pub(crate) fn relative(path: &str, directory: &str) -> Option<String> {
         || path.starts_with(char::is_whitespace)
         || path.ends_with(char::is_whitespace)
         || browser_policy::is_raw_unc_href(path)
-        || path.chars().any(|c| {
-            let n = c as u32;
-            c.is_control()
-                || matches!(
-                    n,
-                    0x7f..=0x9f | 0x061c | 0x200b..=0x200f | 0x202a..=0x202e | 0x2060 | 0x2066..=0x2069 | 0xfeff
-                )
-        })
+        || path.chars().any(|c| c.is_control() || matches!(c as u32, 0x7f..=0x9f | 0x061c | 0x200b..=0x200f | 0x202a..=0x202e | 0x2060 | 0x2066..=0x2069 | 0xfeff))
     {
         return None;
     }
-    let raw_rel = if opencode_kit::path::is_absolute(path) {
-        opencode_kit::path::strip_dir(path, directory)?
-    } else {
-        path
-    };
+    let raw_rel = if opencode_kit::path::is_absolute(path) { opencode_kit::path::strip_dir(path, directory)? } else { path };
     // Normalise separators and strip leading `./` / `.\` repeatedly BEFORE checking for drive
     // letters, `:`, absolute/UNC forms, or `..` so `./C:/...`, `.\D:\...`, `.\C:foo`, `./a:ads`
     // can never sneak past the relative-path check.
     let fwd = raw_rel.replace('\\', "/");
-    let mut s = fwd.as_str();
-    while let Some(rest) = s.strip_prefix("./") {
-        s = rest;
-    }
+    let s = fwd.trim_start_matches("./");
+    // Every segment is named, never `.`, `..`, a trailing dot or space, or a device name.
+    let bad_seg = |seg: &str| {
+        matches!(seg, "" | "." | "..")
+            || seg.ends_with(['.', ' '])
+            || browser_policy::is_windows_device_name(seg.split('.').next().unwrap_or(seg).trim_end())
+    };
     if s.is_empty()
         || s.starts_with('/')
         || s.contains(':')
         || opencode_kit::path::is_absolute(s)
         || browser_policy::is_raw_unc_href(s)
         || browser_policy::is_unc_or_device_path_for(s, true)
+        || s.split('/').any(bad_seg)
     {
         return None;
     }
-    for seg in s.split('/') {
-        if seg.is_empty()
-            || seg == "."
-            || seg == ".."
-            || seg.ends_with(['.', ' '])
-        {
-            return None;
-        }
-        let stem = seg.split('.').next().unwrap_or(seg).trim_end();
-        if browser_policy::is_windows_device_name(stem) {
-            return None;
-        }
-    }
     let rel = crate::review::data::normalize_path(s);
-    if rel.is_empty() || rel.starts_with('/') || rel.contains(':') || rel.split('/').any(|p| p == "..") {
-        return None;
-    }
-    Some(rel)
+    let bad = rel.is_empty() || rel.starts_with('/') || rel.contains(':') || rel.split('/').any(|p| p == "..");
+    (!bad).then_some(rel)
 }
 
 /// The first changed line of the step's own diff (`metadata.files[].patch`) for `path`.
 fn metadata_anchor(metadata: &Value, path: &str, directory: &str) -> Option<Anchor> {
-    let files = metadata["files"].as_array()?;
-    let entry = files.iter().find(|f| {
+    let entry = metadata["files"].as_array()?.iter().find(|f| {
         let p = f["file"].as_str().or(f["filePath"].as_str()).or(f["relativePath"].as_str()).unwrap_or("");
         relative(p, directory).as_deref() == Some(path)
     })?;
@@ -176,9 +152,7 @@ fn edit_anchor(input: &Value) -> Option<Anchor> {
         let seen: Vec<&str> = b.lines().collect();
         a.lines().find(|l| !l.trim().is_empty() && !seen.contains(l)).map(str::to_owned)
     };
-    fresh(new, old)
-        .map(|text| Anchor { side: Side::New, text, near: None })
-        .or_else(|| fresh(old, new).map(|text| Anchor { side: Side::Old, text, near: None }))
+    fresh(new, old).map(|text| Anchor { side: Side::New, text, near: None }).or_else(|| fresh(old, new).map(|text| Anchor { side: Side::Old, text, near: None }))
 }
 
 /// The files an `apply_patch` patch text adds or updates, in order.
@@ -202,22 +176,15 @@ fn patch_text_anchor(text: &str, path: &str) -> Option<Anchor> {
             inside = named.is_some_and(|f| f == path || f.ends_with(&format!("/{path}")));
             continue;
         }
-        if !inside {
-            continue;
-        }
-        if let Some(t) = l.strip_prefix('+').filter(|t| !t.trim().is_empty()) {
+        if inside && let Some(t) = l.strip_prefix('+').filter(|t| !t.trim().is_empty()) {
             added = Some(t.to_owned());
             break;
         }
-        if removed.is_none()
-            && let Some(t) = l.strip_prefix('-').filter(|t| !t.trim().is_empty())
-        {
+        if inside && removed.is_none() && let Some(t) = l.strip_prefix('-').filter(|t| !t.trim().is_empty()) {
             removed = Some(t.to_owned());
         }
     }
-    added
-        .map(|text| Anchor { side: Side::New, text, near: None })
-        .or_else(|| removed.map(|text| Anchor { side: Side::Old, text, near: None }))
+    added.map(|text| Anchor { side: Side::New, text, near: None }).or_else(|| removed.map(|text| Anchor { side: Side::Old, text, near: None }))
 }
 
 /// The step's "open in sidebar" button, beside its row while hovered, when the step has somewhere
@@ -230,11 +197,8 @@ pub fn action(s: &App, p: &Pal, session: &str, call: &session_view::tools::Call)
     }
     let directory = s.session_untracked(session).map(|i| i.directory.as_str()).unwrap_or("");
     let sum = call.summary();
-    let raw = sum
-        .input
-        .raw_file_or_path()
-        .map(std::borrow::Cow::Borrowed)
-        .or_else(|| call.payload.input()["file"].as_str().map(|f| std::borrow::Cow::Owned(f.to_owned())))?;
+    let raw = sum.input.raw_file_or_path().map(std::borrow::Cow::Borrowed);
+    let raw = raw.or_else(|| call.payload.input()["file"].as_str().map(|f| std::borrow::Cow::Owned(f.to_owned())))?;
     let path = relative(&raw, directory)?;
     let offset = sum.input.offset().and_then(|n| u64::try_from(n).ok()).map(|n| u32::try_from(n.max(1)).unwrap_or(u32::MAX));
     let limit = sum.input.limit().and_then(|n| u64::try_from(n).ok());
@@ -358,30 +322,23 @@ impl App {
         crate::review::focus_change(self, sid, path, anchor, tx)
     }
 
-    /// Esc while a step's view shows: puts the side region back. True when it did.
     /// A tool step's view is open in the side region (the escape stack's `ToolStep` layer).
     pub(crate) fn tool_view_open(&self) -> bool {
         self.workspace_panes.tool_open.as_ref().is_some_and(|o| self.showing(o))
     }
 
+    /// Esc while a step's view shows: puts the side region back. True when it did.
     pub fn dismiss_tool_step(&mut self, tx: &mut Tx) -> bool {
-        let Some(o) = self.workspace_panes.tool_open.take() else { return false };
-        if !self.showing(&o) {
-            return false;
-        }
+        let Some(o) = self.workspace_panes.tool_open.take().filter(|o| self.showing(o)) else { return false };
         tx.keep_on_screen(format!("tool-{}", o.step));
-        match o.before {
-            // Back to the tab it showed: a tab switch, at once (`select_side_tab`).
-            Some(tab) => {
-                self.select_side_tab(&tab, tx);
-                self.kernel.slots.get_mut(&crate::panels::SIDE).focus.blur();
-            }
-            // Shut, as the region's toggle does: on `SIDE_SPRING`.
-            None => {
-                self.session_side_mut(&o.session).visibility.step(false);
-                self.kernel.slots.get_mut(&crate::panels::SIDE).focus.blur();
-            }
+        // Back to the tab it showed: a tab switch, at once (`select_side_tab`); or shut, as the
+        // region's toggle does: on `SIDE_SPRING`.
+        if let Some(tab) = o.before {
+            self.select_side_tab(&tab, tx);
+        } else {
+            self.session_side_mut(&o.session).visibility.step(false);
         }
+        self.kernel.slots.get_mut(&crate::panels::SIDE).focus.blur();
         true
     }
 }
