@@ -6,13 +6,13 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::time::Duration;
 
 use opencode_local::cli_config::{Grouping, Info, Session, Verbosity};
+use opencode_store::{MAX_MESSAGES, PAGE_SIZE};
 use opencode_tui::{Deps, Route};
 use opentui::widget::Widget;
 use serde_json::{Value, json};
 
-/// Serves the same messages for every session, newest page first, `limit` at a time, with a cursor that
-/// counts the messages older than the page; `older` counts the reads of an older page. While `failing` is set, every
-/// message read fails.
+/// Serves the same messages for every session as v2.4.6 does (`support::message_page`); `older` counts the reads from
+/// a cursor. While `failing` is set, every message read fails.
 fn fake(messages: Vec<Value>, older: Arc<AtomicUsize>, failing: Arc<AtomicBool>) -> Fake {
     Fake::new(move |seen| {
         let path = seen.path.as_str();
@@ -22,8 +22,6 @@ fn fake(messages: Vec<Value>, older: Arc<AtomicUsize>, failing: Arc<AtomicBool>)
             "GET" if path == "/api/session" => (200, json!({ "data": [], "cursor": {} })),
             "GET" if path == session => (200, json!({ "data": info(id) })),
             "GET" if path == format!("{session}/message") => {
-                let limit = seen.param("limit");
-                let limit: usize = if limit.is_empty() { 20 } else { limit.parse().unwrap() };
                 let cursor = seen.param("cursor");
                 if !cursor.is_empty() {
                     older.fetch_add(1, Ordering::SeqCst);
@@ -31,13 +29,8 @@ fn fake(messages: Vec<Value>, older: Arc<AtomicUsize>, failing: Arc<AtomicBool>)
                 if failing.load(Ordering::SeqCst) {
                     return (500, json!({ "_tag": "UnknownError", "message": "the read failed", "ref": "err_1" }));
                 }
-                let end = if cursor.is_empty() { messages.len() } else { cursor.parse().unwrap() };
-                let start = end.saturating_sub(limit);
-                let page: Vec<_> = messages[start..end].iter().rev().cloned().collect();
-                let next = (start > 0).then(|| start.to_string());
-                (200, json!({ "data": page, "cursor": { "next": next } }))
+                (200, support::message_page(&messages, &seen.param("limit"), &seen.param("order"), &cursor))
             }
-            "GET" if path == format!("{session}/permission") => (200, json!({ "data": [] })),
             _ => support::not_found(),
         }
     })
@@ -227,10 +220,10 @@ fn page_up_backfills_then_last_returns_to_the_tail() {
 #[test]
 fn first_loads_the_history_and_jump_to_latest_returns() {
     let h = open(turns(30), Info::default());
-    // `session.first` (ctrl+g) loads every older page at once and shows the first message on top.
+    // `session.first` (ctrl+g) reads the first page, from no cursor, and shows the first message on top.
     h.press("ctrl+g");
     let screen = h.wait_for("┃  Question 1\n");
-    assert_eq!(h.older.load(Ordering::SeqCst), 1, "one request for every page");
+    assert_eq!(h.older.load(Ordering::SeqCst), 0, "one request, of the first page");
     assert_eq!(Nav::row(&screen, "Question 1"), Some(TOP + 2), "{screen}");
     assert!(screen.contains("Jump to latest ↓"), "{screen}");
 
@@ -238,8 +231,8 @@ fn first_loads_the_history_and_jump_to_latest_returns() {
     let (x, y) = position(&screen, "Jump to latest");
     h.app.click(x as u16 + 2, y as u16);
     h.app.advance(Duration::from_millis(1));
-    let screen = h.wait_for("Answer 30 three.");
-    assert!(!screen.contains("Jump to latest"), "{screen}");
+    h.wait_for("Answer 30 three.");
+    h.wait_gone("Jump to latest");
 }
 
 #[test]
@@ -281,6 +274,46 @@ fn first_mounts_the_head_and_newer_rows_mount_on_the_way_down() {
     // `ensureAllRows` mounted every row first).
     let screen = settle(&h, h.dispatch("session.message.next"));
     assert_eq!(thumb(&screen), head_thumb, "{screen}");
+}
+
+/// At Low verbosity a run of reads folds into one row, so the first page can be shorter than the view: `Home` takes
+/// newer pages until the view fills, without a scroll, and stops reading at [`MAX_MESSAGES`].
+#[test]
+fn first_fills_a_view_the_folded_first_page_leaves_short() {
+    let first = |reads: u64| {
+        let mut messages = vec![user("msg_000a", 1, "Question 0")];
+        messages.extend((0..reads).map(|at| {
+            let message = assistant(&format!("msg_000b{at:03}"), 2 + at, json!([read(&format!("call_0_{at}"), "a")]));
+            support::merge(message, json!({ "finish": "tool-calls" }))
+        }));
+        // The newest page starts at a prompt, so no older page reads for a cut turn. A third newer page is there.
+        messages.extend(turns(30));
+        let h = open_until(messages, Info::default(), "Answer 30 three.", 25);
+        let screen = h.press("ctrl+g");
+        assert!(screen.contains("┃  Question 0\n"), "{screen}");
+        (h.older.load(Ordering::SeqCst), h.tui.data.read(|state| state.messages(&"ses_n".into()).len()), screen)
+    };
+    let (reads, _, screen) = first(150);
+    assert!(screen.contains("Answer 1 one."), "{screen}");
+    assert_eq!(reads, 2, "two newer pages fill the view");
+    let (reads, loaded, screen) = first(600);
+    assert!(!screen.contains("Question 1"), "{screen}");
+    assert_eq!((reads, loaded), (6, 420), "the reads stop at the window's cap");
+}
+
+/// A Timeline jump to the prompt that ends its page holds the window while newer pages fill the view below the prompt.
+#[test]
+fn a_jump_to_the_end_of_a_page_fills_the_view_below_it() {
+    let messages = [turns(150), vec![user("msg_999a", 9_000_000, "Last prompt")]].concat();
+    let h = open_until(messages, Info::default(), "Last prompt", 25);
+    h.dispatch("session.timeline");
+    h.wait_for("Search timeline");
+    h.app.type_text("Question 51");
+    h.press("return");
+    h.wait_for("Search actions");
+    h.press("escape");
+    let screen = h.wait_for("Answer 51 one.");
+    assert_eq!(Nav::row(&screen, "Question 51"), Some(TOP + 1), "{screen}");
 }
 
 #[test]
@@ -616,6 +649,43 @@ fn paging_end_to_end_moves_a_page_at_a_time_over_a_bounded_window() {
     assert!(widest < height / 2.0, "{widest} rows mounted at once, of about {height}");
 }
 
+/// `Home` reads the first page alone, and paging to the end and back holds a bounded window of the server's messages,
+/// in order and each once; while it stops short of the tail a live row stays out of it, and `End` follows the tail.
+#[test]
+fn the_history_window_pages_home_to_end_and_back_bounded() {
+    let messages = turns(300);
+    let ids: Vec<&str> = messages.iter().map(|message| message["id"].as_str().unwrap()).collect();
+    let h = open(messages.clone(), Info::default());
+    let id = opencode_api::generated::SessionID::from("ses_n");
+    let check = || {
+        let (loaded, detached) = h.tui.data.read(|state| {
+            let loaded: Vec<String> = state.messages(&id).iter().map(|message| message.id().to_owned()).collect();
+            (loaded, state.has_newer_messages(&id))
+        });
+        assert!(loaded.len() <= MAX_MESSAGES + PAGE_SIZE as usize, "{} loaded", loaded.len());
+        let at = ids.iter().position(|id| *id == loaded[0]).unwrap();
+        assert_eq!(ids[at..at + loaded.len()], loaded, "the window is a run of the server's messages");
+        detached
+    };
+    h.press("ctrl+g");
+    h.wait_for("┃  Question 1\n");
+    assert!(check(), "Home stops short of the tail");
+    h.deliver(1, "Question live");
+    assert!(check() && !h.idle().contains("Question live"));
+    for (key, edge) in [("pagedown", "Answer 300 three."), ("pageup", "┃  Question 1\n")] {
+        let mut steps = 0;
+        while !h.press(key).contains(edge) {
+            check();
+            steps += 1;
+            assert!(steps < 5000, "{key} never reached {edge:?}");
+        }
+    }
+    assert!(check(), "paging up from the tail left it behind");
+    h.press("end");
+    h.wait_for("Answer 300 three.");
+    assert!(h.app.wait_until(WAIT, || !check()), "End follows the tail again");
+}
+
 #[test]
 fn a_streaming_reply_keeps_the_readers_rows_and_is_followed_at_the_bottom() {
     let mut messages = turns(LONG);
@@ -659,11 +729,12 @@ fn a_streaming_reply_keeps_the_readers_rows_and_is_followed_at_the_bottom() {
 #[test]
 fn jumps_land_on_their_target_wherever_the_window_is() {
     let h = open(turns(LONG), Info::default());
-    // From the head, the last user message (a jump by ID) aligns with the top.
+    // From the head, the last user message (a jump by ID) aligns with the top, once the newest page is read again.
     h.press("ctrl+g");
     h.wait_for("┃  Question 1\n");
-    let screen = settle(&h, h.press("alt+end"));
-    assert_eq!(top_question(&screen), Some(LONG), "{screen}");
+    h.press("alt+end");
+    let aligned = h.app.wait_until(WAIT, || top_question(&h.app.text()) == Some(LONG));
+    assert!(aligned, "{}", h.app.text());
     // From the tail, Home shows the head again.
     h.press("end");
     h.wait_for("Answer 120 three.");
@@ -909,8 +980,12 @@ fn freed_rows_go_back_to_the_system_once_the_reader_stops() {
     let start = runs();
     page_to_end(&h, "pagedown");
     assert_eq!(runs(), start, "a release while the rows drop");
-    h.app.advance(Duration::from_secs(2));
-    assert_eq!(runs(), start + 1, "no release once the drops stopped");
+    h.app.advance(Duration::from_millis(1500));
+    h.press("x");
+    h.app.advance(Duration::from_millis(1500));
+    assert_eq!(runs(), start, "a release within 2 s of a key");
+    h.app.advance(Duration::from_millis(500));
+    assert_eq!(runs(), start + 1, "no release once the drops and keys stopped");
     page_to_end(&h, "pageup");
     h.app.advance(Duration::from_secs(2));
     assert_eq!(runs(), start + 1, "a second release within 30 s of the first");

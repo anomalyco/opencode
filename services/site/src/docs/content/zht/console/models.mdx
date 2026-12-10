@@ -76,7 +76,6 @@ API 金鑰，即可在 OpenCode 或其他編碼 agent 中使用它們。
 | Claude Sonnet 5.5 | claude-sonnet-5-5 | `https://opencode.ai/inference/anthropic/v1/messages` | `@ai-sdk/anthropic` |
 | Claude Sonnet 5 | claude-sonnet-5 | `https://opencode.ai/inference/anthropic/v1/messages` | `@ai-sdk/anthropic` |
 | Claude Sonnet 4.6 | claude-sonnet-4-6 | `https://opencode.ai/inference/anthropic/v1/messages` | `@ai-sdk/anthropic` |
-| Claude Sonnet 4.5 | claude-sonnet-4-5 | `https://opencode.ai/inference/anthropic/v1/messages` | `@ai-sdk/anthropic` |
 | Claude Haiku 5.5 | claude-haiku-5-5 | `https://opencode.ai/inference/anthropic/v1/messages` | `@ai-sdk/anthropic` |
 | Claude Haiku 4.5 | claude-haiku-4-5 | `https://opencode.ai/inference/anthropic/v1/messages` | `@ai-sdk/anthropic` |
 | Gemini 4 Neon | gemini-4-neon | `https://opencode.ai/inference/google/v1beta/models/gemini-4-neon` | `@ai-sdk/google` |
@@ -134,13 +133,12 @@ API 金鑰，即可在 OpenCode 或其他編碼 agent 中使用它們。
 | Qwen3 Embedding 8B | qwen3-embedding-8b | `https://opencode.ai/inference/openai/v1/embeddings` | `@ai-sdk/openai-compatible` |
 | BGE M3 | bge-m3 | `https://opencode.ai/inference/openai/v1/embeddings` | `@ai-sdk/openai-compatible` |
 | Big Pickle | big-pickle | `https://opencode.ai/inference/openai/v1/chat/completions` | `@ai-sdk/openai-compatible` |
-| Tinsel Alpha Free   | tinsel-alpha-free   | `https://opencode.ai/inference/openai/v1/responses`        | `@ai-sdk/openai`            |
 | Tidepool Alpha Free | tidepool-alpha-free | `https://opencode.ai/inference/openai/v1/chat/completions` | `@ai-sdk/openai-compatible` |
 | Seaglass Alpha Free | seaglass-alpha-free | `https://opencode.ai/inference/openai/v1/chat/completions` | `@ai-sdk/openai-compatible` |
 | Iceman Free | iceman-free | `https://opencode.ai/inference/openai/v1/chat/completions` | `@ai-sdk/openai-compatible` |
 | DeepSeek V4.1 Flash Free | deepseek-v4.1-flash-free | `https://opencode.ai/inference/openai/v1/chat/completions` | `@ai-sdk/openai-compatible` |
 | Beam Free | beam-free | `https://opencode.ai/inference/openai/v1/chat/completions` | `@ai-sdk/openai-compatible` |
-| Flint 40B Free | flint-40b-free | `https://opencode.ai/inference/openai/v1/chat/completions` | `@ai-sdk/openai-compatible` |
+| Flint 1.1 Free | flint-v1.1-free | `https://opencode.ai/inference/openai/v1/chat/completions` | `@ai-sdk/openai-compatible` |
 | Hy4 flash Free | hy4-flash-free | `https://opencode.ai/inference/openai/v1/chat/completions` | `@ai-sdk/openai-compatible` |
 | MiMo-V2.6-Flash Free | mimo-v2.6-flash-free | `https://opencode.ai/inference/openai/v1/chat/completions` | `@ai-sdk/openai-compatible` |
 | Nemotron 3.5 Lightning Free | nemotron-3.5-lightning-free | `https://opencode.ai/inference/openai/v1/chat/completions` | `@ai-sdk/openai-compatible` |
@@ -300,13 +298,12 @@ curl https://opencode.ai/inference/openai/v1/embeddings \
 | 模型 | 輸入 | 輸出 | 快取讀取 | 快取寫入 |
 | --- | --- | --- | --- | --- |
 | Big Pickle | 免費 | 免費 | 免費 | - |
-| Tinsel Alpha Free   | 免費 | 免費 | 免費 | - |
 | Tidepool Alpha Free | 免費 | 免費 | 免費 | - |
 | Seaglass Alpha Free | 免費 | 免費 | 免費 | - |
 | Iceman Free | 免費 | 免費 | 免費 | - |
 | DeepSeek V4.1 Flash Free | 免費 | 免費 | 免費 | - |
 | Beam Free | 免費 | 免費 | 免費 | - |
-| Flint 40B Free | 免費 | 免費 | 免費 | - |
+| Flint 1.1 Free | 免費 | 免費 | 免費 | - |
 | Hy4 flash Free | 免費 | 免費 | 免費 | - |
 | MiMo-V2.6-Flash Free | 免費 | 免費 | 免費 | - |
 | Nemotron 3.5 Lightning Free | 免費 | 免費 | 免費 | - |
@@ -346,8 +343,6 @@ curl https://opencode.ai/inference/openai/v1/embeddings \
 | Claude Sonnet 5.5 | $2.00 | $10.00 | $0.10 | $2.50 |
 | Claude Sonnet 5 | $2.00 | $10.00 | $0.20 | $2.50 |
 | Claude Sonnet 4.6 | $3.00 | $15.00 | $0.30 | $3.75 |
-| Claude Sonnet 4.5 (≤ 200K tokens) | $3.00 | $15.00 | $0.30 | $3.75 |
-| Claude Sonnet 4.5 (> 200K tokens) | $6.00 | $22.50 | $0.60 | $7.50 |
 | Claude Haiku 5.5 (≤ 100K tokens) | $0.10 | $0.50 | $0.01 | $0.125 |
 | Claude Haiku 5.5 (> 100K tokens) | $0.50 | $2.50 | $0.05 | $0.625 |
 | Claude Haiku 4.5 | $1.00 | $5.00 | $0.10 | $1.25 |
@@ -457,12 +452,11 @@ curl https://opencode.ai/inference/openai/v1/embeddings \
 - Nemotron 3.5 Lightning Free 在 OpenCode 上限時提供。團隊正利用這段時間收集意見回饋並改進模型。
 - Nemotron 3.5 Super VL Free 在 OpenCode 上限時提供。團隊正利用這段時間收集意見回饋並改進模型。
 - Big Pickle 是隱藏模型，在 OpenCode 上限時免費。團隊正利用這段時間收集意見回饋並改進模型。
-- Tinsel Alpha Free 是隱藏模型，在 OpenCode 上限時免費。團隊正利用這段時間收集意見回饋並改進模型。僅在部分地區提供。
 - Tidepool Alpha Free 是隱藏模型，在 OpenCode 上限時免費。團隊正利用這段時間收集意見回饋並改進模型。
 - Seaglass Alpha Free 是隱藏模型，在 OpenCode 上限時免費。團隊正利用這段時間收集意見回饋並改進模型。
 - Iceman Free 是隱藏模型，在 OpenCode 上限時免費。團隊正利用這段時間收集意見回饋並改進模型。
 - Beam Free 在 OpenCode 上限時免費。其供應商不會將你的資料用於模型訓練，並基於安全理由保留 30 天。安哥拉、白俄羅斯、柬埔寨、中國（包括香港與澳門）、古巴、剛果民主共和國、赤道幾內亞、伊朗、伊拉克、寮國、利比亞、奈及利亞、北韓、俄羅斯、敘利亞、土庫曼、烏茲別克、委內瑞拉，以及烏克蘭的克里米亞、頓內茨克與盧甘斯克地區無法使用。
-- Flint 40B Free 在 OpenCode 上限時免費。團隊正利用這段時間收集意見回饋並改進模型。
+- Flint 1.1 Free 在 OpenCode 上限時免費。團隊正利用這段時間收集意見回饋並改進模型。
 - Hy4 flash Free 在 OpenCode 上限時免費。其供應商遵循零保留政策，不會將你的資料用於模型訓練。
 - Jev 1.13 Free 在 OpenCode 上限時提供。
 
@@ -479,6 +473,7 @@ curl https://opencode.ai/inference/openai/v1/embeddings \
 
 | 模型 | 棄用日期 |
 | --- | --- |
+| Claude Sonnet 4.5 | 2026 年 12 月 7 日 |
 | Kimi K2.7 Code | 2026 年 12 月 1 日 |
 | LongCat-2.0 | 2026 年 11 月 22 日 |
 | GLM 5.2 | 2026 年 11 月 19 日 |
@@ -510,11 +505,10 @@ curl https://opencode.ai/inference/openai/v1/embeddings \
 我們所有的模型都託管在美國與歐盟。我們的供應商遵循零保留政策，不會將你的資料用於模型訓練，但下列例外：
 
 - Big Pickle：在免費期間，收集的資料可能用於改進模型。
-- Tinsel Alpha Free：資料不會用於模型訓練。資料保留 30 天。
 - Tidepool Alpha Free：在免費期間，收集的資料會保留並用於改進模型。
 - Seaglass Alpha Free：在免費期間，收集的資料會保留並用於改進模型。
 - Iceman Free：在免費期間，收集的資料會保留並用於改進模型。
-- Flint 40B Free：在免費期間，收集的資料可能用於改進模型。資料會保留 30 天。
+- Flint 1.1 Free：在免費期間，收集的資料可能用於改進模型。資料會保留 30 天。
 - Nemotron 3.5 Lightning Free（NVIDIA 免費端點）：僅供試用，請勿提交個人或機密資料。你的使用會基於安全目的與改進 NVIDIA 產品及服務而記錄。用於改進的記錄工作階段資料不會與你的身分或任何持續識別碼連結。關於我們資料處理方式的更多資訊，請參閱我們的[隱私權政策](https://assets.ngc.nvidia.com/products/api-catalog/legal/NVIDIA%20API%20Trial%20Terms%20of%20Service.pdf)。與此端點互動，即表示你同意我們收集、記錄與使用此類資訊，以及 [NVIDIA API 試用服務條款](https://assets.ngc.nvidia.com/products/api-catalog/legal/NVIDIA%20API%20Trial%20Terms%20of%20Service.pdf)。
 - Nemotron 3.5 Super VL Free（NVIDIA 免費端點）：僅供試用，請勿提交個人或機密資料。你的使用會基於安全目的與改進 NVIDIA 產品及服務而記錄。用於改進的記錄工作階段資料不會與你的身分或任何持續識別碼連結。關於我們資料處理方式的更多資訊，請參閱我們的[隱私權政策](https://assets.ngc.nvidia.com/products/api-catalog/legal/NVIDIA%20API%20Trial%20Terms%20of%20Service.pdf)。與此端點互動，即表示你同意我們收集、記錄與使用此類資訊，以及 [NVIDIA API 試用服務條款](https://assets.ngc.nvidia.com/products/api-catalog/legal/NVIDIA%20API%20Trial%20Terms%20of%20Service.pdf)。
 - OpenAI API：請求會依 [OpenAI's Data Policies](https://platform.openai.com/docs/guides/your-data) 保留 30 天。

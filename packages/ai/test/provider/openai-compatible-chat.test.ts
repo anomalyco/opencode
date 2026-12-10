@@ -161,7 +161,7 @@ describe("OpenAI-compatible Chat route", () => {
     }),
   )
 
-  it.effect("places cache breakpoints only when compatibility declares the format", () =>
+  it.effect("places cache breakpoints only when the model declares cache markers", () =>
     Effect.gen(function* () {
       const prepare = (cacheFormat: "anthropic" | "alibaba" | undefined) =>
         compileRequest(
@@ -170,7 +170,16 @@ describe("OpenAI-compatible Chat route", () => {
               id: "claude-sonnet-5",
               provider: "custom",
               api: OpenAICompatibleChat.api.with({ baseURL: "https://api.custom.test/v1" }),
-              compatibility: cacheFormat === undefined ? undefined : { cacheFormat },
+              capabilities:
+                cacheFormat === undefined
+                  ? undefined
+                  : {
+                      cache: {
+                        explicit: {
+                          targets: cacheFormat === "alibaba" ? ["system", "messages"] : ["tools", "system", "messages"],
+                        },
+                      },
+                    },
             }),
             system: "You are concise.",
             prompt: "Say hello.",

@@ -14,15 +14,29 @@ export const GROUP_BYS = ["none", "status", "project", "server"] as const
 
 export type GroupBy = (typeof GROUP_BYS)[number]
 
+/** Group by choices to offer: Server only once there are two servers to group by. */
+export const groupBysFor = (servers: number) =>
+  servers > 1 ? [...GROUP_BYS] : GROUP_BYS.filter((value) => value !== "server")
+
+/** The grouping the list uses. Server with one server reads as None, and the saved choice returns with a second server. */
+export const effectiveGroupBy = (groupBy: GroupBy, servers: number): GroupBy =>
+  groupBy === "server" && servers < 2 ? "none" : groupBy
+
 /** Compact is the one-line `TabNavItem`; Detailed renders `DEFAULT_ROW_LAYOUT`; Custom renders `rowLayout`. */
 export const ROW_DETAILS = ["compact", "detailed", "custom"] as const
 
 export type RowDetails = (typeof ROW_DETAILS)[number]
 
-/** How much of the list, or of each headed group, shows before Show more. Sessions that need you always show. */
-export const SHOW_COUNTS = ["5", "10", "30", "week", "all"] as const
+/**
+ * How far back the list, or each headed group, reaches before Show more: the last 24 hours, 7 or 30 days, everything,
+ * or `showDays` days. The open session, sessions that need you and running ones always show.
+ */
+export const SHOW_WINDOWS = ["day", "week", "month", "all", "custom"] as const
 
-export type ShowCount = (typeof SHOW_COUNTS)[number]
+export type ShowWindow = (typeof SHOW_WINDOWS)[number]
+
+/** The days a Custom window can reach back, and its value before you set one. */
+export const SHOW_DAYS = { min: 1, max: 365, default: 14 } as const
 
 /** Inline row buttons, always rendered in this order. */
 export const ROW_ACTIONS = ["markRead", "hideUntilReply", "pin", "archive"] as const
@@ -36,16 +50,7 @@ export const AUTO_ARCHIVES = ["never", "7", "30"] as const
 export type AutoArchive = (typeof AUTO_ARCHIVES)[number]
 
 /** What a Detailed or Custom row can show. Title is required; status is always a mark in the time slot, not an item. */
-export const ROW_ITEMS = [
-  "projectIcon",
-  "title",
-  "time",
-  "projectName",
-  "branch",
-  "worktree",
-  "server",
-  "subagents",
-] as const
+export const ROW_ITEMS = ["title", "time", "projectName", "branch", "worktree", "server", "subagents"] as const
 
 export type RowItem = (typeof ROW_ITEMS)[number]
 
@@ -53,31 +58,37 @@ export const LANES = ["line1", "line2", "line3", "hidden"] as const
 
 export type Lane = (typeof LANES)[number]
 
-/** Items that can show as an icon alone or as an icon and a name. Below 200 px they always show as icons. */
-export const FORM_ITEMS = ["branch", "worktree", "server"] as const
+/**
+ * Items with a choice of form. Branch, worktree and server show as an icon alone or as an icon and a name, and below
+ * 200 px always as icons. The project name shows as its avatar, the avatar and name, or the name only.
+ */
+export const FORM_ITEMS = ["branch", "worktree", "server", "projectName"] as const
 
 export type FormItem = (typeof FORM_ITEMS)[number]
 
-export const ITEM_FORMS = ["icon", "name"] as const
+export const ITEM_FORMS = ["icon", "name", "text"] as const
+
+/** The forms the project name offers: its avatar alone, with the name ("name"), or the name alone ("text"). */
+export const PROJECT_FORMS = ["icon", "name", "text"] as const
 
 export type ItemForm = (typeof ITEM_FORMS)[number]
 
 export type RowLayout = {
   line1: RowItem[]
   line2: RowItem[]
-  /** Empty by default; only a Custom layout puts items here. */
+  /** The server's line by default. */
   line3: RowItem[]
   hidden: RowItem[]
   forms: Record<FormItem, ItemForm>
 }
 
-/** Detailed rows: the Inbox card's two lines. */
+/** Detailed rows: title and time, then project, worktree and branch, then the server on a line of its own. */
 export const DEFAULT_ROW_LAYOUT: RowLayout = {
-  line1: ["projectIcon", "title", "time"],
-  line2: ["projectName", "worktree", "branch", "server"],
-  line3: [],
+  line1: ["title", "time"],
+  line2: ["projectName", "worktree", "branch"],
+  line3: ["server"],
   hidden: ["subagents"],
-  forms: { branch: "name", worktree: "icon", server: "name" },
+  forms: { branch: "name", worktree: "icon", server: "name", projectName: "name" },
 }
 
 /** A Custom layout before you change it: Detailed's lines, with the branch as an icon whose name is its tooltip. */
@@ -98,7 +109,9 @@ export type NavigationSettings = {
   rowDetails: RowDetails
   /** The Custom layout; absent until the layout editor saves one. */
   rowLayout?: RowLayout
-  show: ShowCount
+  show: ShowWindow
+  /** The Custom window, in days. */
+  showDays: number
   /** In `ROW_ACTIONS` order. The settings accessor normalizes stored values. */
   rowActions: RowAction[]
   /** On: children nest under their parent. Off: children are hidden and the root carries their requests. */
@@ -119,6 +132,7 @@ export const DEFAULT_NAVIGATION: NavigationSettings = {
   groupBy: "none",
   rowDetails: "compact",
   show: "week",
+  showDays: SHOW_DAYS.default,
   rowActions: ["archive"],
   subagents: false,
   archived: false,
@@ -160,6 +174,8 @@ export type NavSession = {
   /** The worktree directory when it differs from the project's root. */
   worktree: string | undefined
   branch?: string
+  /** A git checkout with no branch, at a commit (detached HEAD). */
+  detached?: boolean
   /** The session that started this one (a subagent), by id on the same server. */
   parentID: string | undefined
   created: number
@@ -295,12 +311,15 @@ export type Section = {
   collapsed: boolean
   /** The rows to render. A collapsed section still renders its selected row. */
   rows: Row[]
-  /** Every row the section holds, before collapse and limit. */
-  total: number
   /** Rows held back by the limit; show "Show more" when above zero. */
   more: number
   /** What a collapsed section hides: a request outranks unread. */
-  hiddenMark: "attention" | "unread" | undefined
+  hiddenMark: "attention" | "unread" | "working" | undefined
+  /** Every session the section holds, shown or not, by read state: its header menu marks them all read or unread. */
+  unread: NavigationKey[]
+  read: NavigationKey[]
+  /** Running sessions the section holds; a collapsed Running tray says how many. */
+  running: number
 }
 
 export type ListView = {

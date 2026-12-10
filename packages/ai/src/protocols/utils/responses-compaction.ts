@@ -116,7 +116,7 @@ export const make = (
         request.http?.body,
       ),
     )
-    const url = Endpoint.render(endpoint(api), { request, body: native })
+    const url = yield* Endpoint.render(endpoint(api), { request, body: native })
     url.pathname = `${url.pathname.replace(/\/$/, "")}/compact`
     const parts = yield* HttpTransport.jsonRequestParts({
       request: {

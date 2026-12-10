@@ -8,6 +8,8 @@ import { Persist, persisted } from "@/runtime/persistence/storage"
 import { ServerConnection, useServers } from "@/runtime/server/registry"
 import { useGlobal } from "@/runtime/server/runtime"
 import { useSettings } from "@/settings/model"
+import { useSettingsSurface } from "@/settings/surface"
+import { createProjectSessionActions } from "@/shell/tabs/project-sessions"
 import { useTabs } from "@/shell/tabs/tabs"
 import type { InboxEntry } from "@/shell/titlebar/inbox-model"
 import { usePins } from "@/shell/titlebar/pinned-area"
@@ -18,8 +20,9 @@ import type { NavigationGroupsStore } from "./groups"
 import { NavigationList } from "./list"
 import { NavigationViewMenu } from "./view-menu"
 import { NavigationRowActionButtons, toggleRowAction } from "./row-actions"
+import { layoutLines, shownLayout } from "./row-layout"
 import { createNavigationSource } from "./source"
-import { moreStep, navigationView } from "./view"
+import { navigationView } from "./view"
 
 const SessionsViewSchema = Persistence.struct({
   collapsed: Persistence.record(Schema.Boolean),
@@ -94,8 +97,17 @@ export function NavigationSessions(props: {
   const language = useLanguage()
   const tabs = useTabs()
   const pins = usePins()
+  const global = useGlobal()
+  const settingsSurface = useSettingsSurface()
+  const projectActions = createProjectSessionActions()
   const source = props.navigation.source
   const entryOf = props.navigation.entryOf
+
+  const projectOf = (server: ServerConnection.Key, projectID: string) =>
+    global
+      .serverCtx(server)
+      ?.projects.list()
+      .find((project) => project.id === projectID)
 
   const [state, setState] = persisted(Persist.window("navigation.sessions"), SessionsViewSchema, {
     collapsed: {},
@@ -120,6 +132,23 @@ export function NavigationSessions(props: {
       settings.navigation.get(),
     ),
   )
+
+  // Git info is not stored on the session, so load it for every rendered row while the row layout shows a branch.
+  createEffect(() => {
+    const layout = shownLayout(settings.navigation.get())
+
+    if (!layout || !layoutLines(layout).some((line) => line.includes("branch"))) return
+
+    source.inbox.loadBranches(
+      view().sections.flatMap((section) =>
+        section.rows.flatMap((row) => {
+          const entry = row.kind === "session" ? entryOf(row.session.key) : undefined
+
+          return entry ? [entry] : []
+        }),
+      ),
+    )
+  })
 
   const refOf = (key: NavigationKey) => {
     const item = source.sessions().find((session) => session.key === key)
@@ -183,6 +212,22 @@ export function NavigationSessions(props: {
     )
   }
 
+  const markSectionRead = (keys: NavigationKey[], read: boolean) => {
+    const entries = keys.flatMap((key) => entryOf(key) ?? [])
+
+    entries.forEach((entry) => {
+      if (read) return source.inbox.markViewed(entry)
+
+      entry.ctx.notification.session.markUnread(entry.session.id)
+    })
+    props.navigation.announce(
+      language.plural(
+        read ? "navigation.announce.markedAllRead" : "navigation.announce.markedAllUnread",
+        entries.length,
+      ),
+    )
+  }
+
   const newGroup = (key: NavigationKey) => {
     const existing = props.groups.groups()
 
@@ -216,10 +261,14 @@ export function NavigationSessions(props: {
         const section = view().sections.find((item) => item.id === id)
 
         if (!section) return
-        setState("expanded", id, (state.expanded[id] ?? 0) + moreStep(settings.navigation.get().show))
+        setState("expanded", id, (state.expanded[id] ?? 0) + 1)
       }}
       onNewSession={props.onNewSession}
+      onMarkSectionRead={markSectionRead}
       onPin={pin}
+      onArchive={(key, archived) => void (archived ? archive.archiveSession(key) : archive.restoreSession(key))}
+      onHide={archive.hideSession}
+      onMarkRead={markRead}
       rowActions={(row) => (
         <NavigationRowActionButtons
           row={row}
@@ -254,6 +303,16 @@ export function NavigationSessions(props: {
       onRenameGroup={(id, name) => props.groups.rename(id, name)}
       onRecolorGroup={(id, color) => props.groups.recolor(id, color)}
       onUngroup={(id) => props.groups.ungroup(id)}
+      onEditProject={(server, projectID) => {
+        const project = projectOf(server, projectID)
+
+        if (project) settingsSurface.openProject({ server, project: project.worktree })
+      }}
+      onCloseProject={(server, projectID) => {
+        const project = projectOf(server, projectID)
+
+        if (project) projectActions.closeProject(server, project)
+      }}
       onAssignGroup={(key, group) => props.groups.assign(key, group)}
       onNewGroup={newGroup}
       onRename={(key, title) => {

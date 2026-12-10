@@ -12,6 +12,8 @@ import {
 import type { Model } from "@opencode/schema/model"
 import { getFilename } from "@opencode/util/path"
 import { Option, Schema } from "effect"
+import { extension } from "mime-types"
+import path from "path"
 import { fileURLToPath } from "url"
 import { Mime } from "../../mime.js"
 import { SessionMessage } from "../message.js"
@@ -64,13 +66,13 @@ const directoryAttachment = (file: FileAttachment): TextPart => ({
     .join("\n")}`,
 })
 
+/** Where a pasted attachment's stored file is, by attachment; see {@link SessionBlob.attachmentPaths}. */
+export type AttachmentPaths = ReadonlyMap<FileAttachment, string>
+
 const isMediaAttachment = (file: FileAttachment) =>
   imageMimes.has(file.mime) || file.mime === "application/pdf" || Mime.audioVideo.has(file.mime)
 
 const mediaLabel = (file: FileAttachment, labelAllInline: boolean) => {
-  const location = attachmentLocation(file)
-  if (location !== undefined) return `Attached file: ${location}`
-
   if (file.source.type !== "inline") return undefined
   const mention = file.mention?.text
   const mentionName = mention?.startsWith("@") ? mention.slice(1) : undefined
@@ -88,35 +90,77 @@ const mediaLabel = (file: FileAttachment, labelAllInline: boolean) => {
   return undefined
 }
 
-const attachmentContent = (file: FileAttachment, labelAllInline = false): Array<TextPart | MediaPart> => {
+const fileExtension = (file: FileAttachment) => {
+  const fromName = file.name ? path.extname(file.name) : ""
+  if (/^\.[A-Za-z0-9]{1,8}$/.test(fromName)) return fromName
+  const fromMime = extension(file.mime)
+  return fromMime ? `.${fromMime}` : undefined
+}
+
+/**
+ * Names the stored file, which is read-only and has no extension. Says nothing about the media being visible: a model
+ * without image or PDF input gets an error in its place. A copy of a read-only file is read-only too, hence the last step.
+ */
+const storedFile = (file: FileAttachment, savedPath: string, viewable: boolean) => {
+  const ext = fileExtension(file)
+  const label = [
+    viewable ? "The attached file" : "File",
+    file.name ? `"${file.name}"` : undefined,
+    file.mention?.text ? `(${file.mention.text})` : undefined,
+  ]
+    .filter((part): part is string => part !== undefined)
+    .join(" ")
+  const copyHint = ext ? `copy it to a path ending in ${ext}` : "copy it"
+  return TextPart.make(
+    [
+      `${label} ${viewable ? "is also" : "is"} saved, read-only, at "${savedPath}" (${file.mime}).`,
+      viewable ? undefined : "Read it with your file tools when you need its contents.",
+      `To edit or move it, ${copyHint} and make the copy writable.`,
+    ]
+      .filter((line): line is string => line !== undefined)
+      .join(" "),
+  )
+}
+
+const attachmentContent = (
+  file: FileAttachment,
+  labelAllInline = false,
+  paths?: AttachmentPaths,
+): Array<TextPart | MediaPart> => {
   if (file.mime === "text/plain") return [textAttachment(file)]
   if (file.mime === "application/x-directory") return [directoryAttachment(file)]
+  const saved = paths?.get(file)
   if (isMediaAttachment(file)) {
+    const location = attachmentLocation(file)
+    if (location !== undefined) return [TextPart.make(`Attached file: ${location}`), media(file)]
+    if (saved !== undefined) return [storedFile(file, saved, true), media(file)]
     const label = mediaLabel(file, labelAllInline)
     return [...(label === undefined ? [] : [TextPart.make(label)]), media(file)]
   }
+  // A type the model can't take as media is still a file its tools can open.
+  if (saved !== undefined) return [storedFile(file, saved, false)]
   return []
 }
 
-const userAttachmentContent = (files: readonly FileAttachment[]) => {
+const userAttachmentContent = (files: readonly FileAttachment[], paths?: AttachmentPaths) => {
   const labelAllInline = files.some(
     (file) => isMediaAttachment(file) && file.source.type === "inline" && file.mention?.text.startsWith("@"),
   )
   const eligible = files.filter(
     (file) => isMediaAttachment(file) && file.source.type === "inline" && file.mention?.text,
   )
-  if (eligible.length < 2) return files.flatMap((file) => attachmentContent(file, labelAllInline))
+  if (eligible.length < 2) return files.flatMap((file) => attachmentContent(file, labelAllInline, paths))
 
   const seen = new Map<string, Set<string>>()
   return files.flatMap((file) => {
     if (!isMediaAttachment(file) || file.source.type !== "inline" || !file.mention?.text)
-      return attachmentContent(file, labelAllInline)
+      return attachmentContent(file, labelAllInline, paths)
     const metadata = JSON.stringify([file.mime, file.name ?? null, file.description ?? null, file.mention.text])
     const payloads = seen.get(metadata) ?? new Set<string>()
     if (payloads.has(file.data)) return []
     payloads.add(file.data)
     seen.set(metadata, payloads)
-    return attachmentContent(file, labelAllInline)
+    return attachmentContent(file, labelAllInline, paths)
   })
 }
 
@@ -271,7 +315,12 @@ const modelSwitched = (message: SessionMessage.ModelSelected, model: Model.Ref):
   return [Message.effort({ effort: to.effort, previous: from.effort })]
 }
 
-function toLLMMessage(message: SessionMessage.Info, model: Model.Ref, metadataKey: string): Message[] {
+function toLLMMessage(
+  message: SessionMessage.Info,
+  model: Model.Ref,
+  metadataKey: string,
+  paths?: AttachmentPaths,
+): Message[] {
   switch (message.type) {
     case "agent-switched":
     case "idle":
@@ -290,7 +339,7 @@ function toLLMMessage(message: SessionMessage.Info, model: Model.Ref, metadataKe
       const content = [
         ...(message.skills ?? []).flatMap((skill) => (skill.text === undefined ? [] : [TextPart.make(skill.text)])),
         ...(message.text === "" ? [] : [TextPart.make(message.text)]),
-        ...userAttachmentContent(message.files ?? []),
+        ...userAttachmentContent(message.files ?? [], paths),
       ]
       if (content.length === 0) return []
       return [
@@ -365,4 +414,5 @@ export const toLLMMessages = (
   messages: readonly SessionMessage.Info[],
   model: Model.Ref,
   metadataKey: string = model.providerID,
-) => messages.flatMap((message) => toLLMMessage(message, model, metadataKey))
+  paths?: AttachmentPaths,
+) => messages.flatMap((message) => toLLMMessage(message, model, metadataKey, paths))

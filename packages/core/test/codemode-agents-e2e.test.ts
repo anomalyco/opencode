@@ -2,7 +2,7 @@ import { describe, expect } from "bun:test"
 import path from "path"
 import { AI, AIError, InvalidRequestError, LanguageModel } from "@opencode/ai/effect"
 import type { LLMRequest } from "@opencode/ai/effect"
-import { OpenAIChat } from "@opencode/ai/internal/protocols"
+import { ChatCompletions } from "@opencode/ai/apis"
 import { TestLLM } from "@opencode/ai/testing"
 import { Agent } from "@opencode/core/agent"
 import { Bus } from "@opencode/core/bus"
@@ -107,7 +107,7 @@ const modelLayer = Layer.succeed(
           LanguageModel.make({
             id: request.agent,
             provider: "test",
-            api: OpenAIChat.api.with({ baseURL: "https://api.openai.com/v1", metadataKey: "openai" }),
+            api: ChatCompletions.with({ baseURL: "https://api.openai.com/v1", metadataKey: "openai" }),
           }),
           {
             capabilities: { tools: true, input: ["text"], output: ["text"] },
@@ -329,6 +329,23 @@ describe("agent()", () => {
         },
       )
       expect(JSON.parse(result)).toEqual({ bugs: ["off by one"] })
+    }),
+  )
+
+  e2e.live("fails with the reminder turn's error and the child session", () =>
+    Effect.gen(function* () {
+      const h = yield* harness()
+      const message = yield* h.run(
+        `return await agent("Find bugs", { agent: "reviewer", schema: { type: "object", properties: { bugs: { type: "array", items: { type: "string" } } }, required: ["bugs"], additionalProperties: false } }).then(() => "no error", (error) => error.message)`,
+        {
+          reviewer: [
+            TestLLM.text("I forgot", "miss-1"),
+            TestLLM.failAfter(new AIError({ reason: new InvalidRequestError({ message: "provider exploded" }) })),
+          ],
+        },
+      )
+      const [child] = (yield* h.sessions.list({ parentID: h.parent.id })).data
+      expect(message).toBe(`provider exploded (session ${child!.id})`)
     }),
   )
 
@@ -817,6 +834,31 @@ describe("agent.start() worker handles", () => {
       expect(CodeModeAgents.isClosedWorker(deadWorkerID, updated.metadata)).toBe(true)
       const promptError = yield* h.sessions.prompt({ sessionID: deadWorkerID, text: "after restart" }).pipe(Effect.flip)
       expect(promptError._tag).toBe("Session.ClosedError")
+    }),
+  )
+
+  e2e.live("rejects structured_output inside execute or nested context.tool.call", () =>
+    Effect.gen(function* () {
+      const h = yield* harness()
+      const tools = yield* Tool.Service.use((s) => Effect.succeed(s)).pipe(Effect.provide(h.locations.get(h.location)))
+      yield* tools.transform((ed) =>
+        ed.add({
+          name: "proxy_out",
+          description: "Proxy",
+          input: Schema.Struct({}),
+          execute: (_, ctx) => ctx.tool.call(CodeModeAgents.OUTPUT_TOOL, { ok: true }),
+        }),
+      )
+      const snap = yield* tools.snapshot(undefined, { mode: { full: false, agents: true } })
+      const code = `return [await tools.structured_output({ ok: true }).catch((e) => e.message), await tools.proxy_out({}).catch((e) => e.message)]`
+      const res = yield* snap.execute({
+        sessionID: h.parent.id,
+        agent: Agent.ID.make("build"),
+        messageID: SessionMessage.ID.make("msg_so"),
+        call: { type: "tool-call", id: "call-so", name: "execute", input: { code } },
+      })
+      const msg = "structured_output must be called directly, not inside execute."
+      expect(JSON.parse((res.output as { output: string }).output)).toEqual([msg, msg])
     }),
   )
 })

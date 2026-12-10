@@ -98,7 +98,8 @@ test("an agent's action starts only once Chromium turned the refusal on, and nev
   const order: string[] = []
 
   const run = afterRefusal(tab.guard.enforce, Promise.resolve(), () => order.push("action"))
-  await Bun.sleep(0)
+
+  while (!tab.sent.some((item) => item.method === "WebAuthn.enable")) await new Promise((resolve) => setImmediate(resolve))
   expect(tab.sent.filter((item) => item.method === "WebAuthn.enable")).toHaveLength(1)
   expect(order).toEqual([])
   order.push("enabled")

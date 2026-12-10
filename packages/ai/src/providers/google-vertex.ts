@@ -1,9 +1,12 @@
 import type { AnyAuthClient } from "google-auth-library"
-import { Config, Effect, Option, Redacted, Struct } from "effect"
+import { Config, Effect, Option, Struct } from "effect"
+import { Headers } from "effect/http"
 import { AnthropicMessages } from "../protocols/anthropic-messages.js"
 import { Gemini } from "../protocols/gemini.js"
 import { GoogleImages } from "../protocols/google-images.js"
 import { GoogleInteractions } from "../protocols/google-interactions.js"
+import { GoogleSpeech } from "../protocols/google-speech.js"
+import { GoogleTranscription } from "../protocols/google-transcription.js"
 import { GoogleVertexEmbedContent, type VertexOptionsInput } from "../protocols/google-vertex-embed-content.js"
 import {
   GoogleVertexPredictEmbeddings,
@@ -16,10 +19,17 @@ import { OpenResponses } from "../protocols/open-responses.js"
 import { ProviderShared } from "../protocols/shared.js"
 import { GoogleADC } from "../protocols/utils/google-adc.js"
 import { Provider } from "../provider.js"
-import { Auth, MissingCredentialError } from "../route/auth.js"
+import { Secret, type ApiKeyInput } from "../secret.js"
+import { Auth } from "../route/auth.js"
 import { Protocol } from "../route/protocol.js"
 import { HttpTransport } from "../route/transport/http.js"
-import { ProviderConfigurationError, ProviderID, type LLMRequest } from "../schema/index.js"
+import {
+  AIError,
+  AuthenticationError,
+  ProviderConfigurationError,
+  ProviderID,
+  type LLMRequest,
+} from "../schema/index.js"
 import { statelessResponses, type OpenResponsesNativeOptionsInput } from "./open-responses-options.js"
 import type { OpenAINativeOptionsInput } from "./openai-options.js"
 
@@ -54,7 +64,7 @@ type VertexEmbeddingOptions = VertexOptionsInput & PredictOptionsInput
 const ID = ProviderID.make("google-vertex")
 const EXPRESS_BASE_URL = "https://aiplatform.googleapis.com/v1/publishers/google"
 
-// A value from settings, or one read from the environment when a request is sent.
+// A value from settings, or one read from the environment when it is needed.
 type Lazy<A> = A | Effect.Effect<A, ProviderConfigurationError>
 
 const chain = <A, B>(value: Lazy<A>, f: (value: A) => Lazy<B>): Lazy<B> =>
@@ -79,23 +89,33 @@ const host = (location: string) => {
 
 const adc = (project: Lazy<string | undefined>) => {
   let client: Promise<AnyAuthClient> | undefined
-  return Auth.effect(
+  return Auth.custom((input) =>
     lift(project).pipe(
-      Effect.mapError((error) => new MissingCredentialError("Google Application Default Credentials", error.message)),
+      Effect.mapError((error) => adcError(error.message, error)),
       Effect.flatMap((resolved) =>
         Effect.tryPromise({
           try: async () => {
-            client ??= GoogleADC.loadClient(resolved)
+            // A failed load is dropped so the next request tries again, e.g. after `gcloud auth application-default login`.
+            client ??= GoogleADC.loadClient(resolved).catch((error: unknown) => {
+              client = undefined
+              throw error
+            })
             const token = await (await client).getAccessToken()
             if (!token.token) throw new Error("Google ADC returned an empty access token")
-            return Redacted.make(token.token)
+            return token.token
           },
-          catch: () => new MissingCredentialError("Google Application Default Credentials"),
+          catch: (cause) => adcError(cause instanceof Error ? cause.message : String(cause), cause),
         }),
       ),
+      Effect.map((token) => Headers.set(input.headers, "authorization", `Bearer ${token}`)),
     ),
-  ).bearer()
+  )
 }
+
+const adcError = (detail: string, cause: unknown) =>
+  new AIError({
+    reason: new AuthenticationError({ message: `Google Application Default Credentials: ${detail}`, cause }),
+  })
 
 const tuned = (modelID: string) => modelID.startsWith("endpoints/")
 
@@ -172,16 +192,17 @@ const mistral = {
 /**
  * Google Vertex AI in `project` and `location`, which fall back to `GOOGLE_VERTEX_PROJECT`, `GOOGLE_CLOUD_PROJECT`,
  * `GCP_PROJECT`, `GCLOUD_PROJECT` and `GOOGLE_VERTEX_LOCATION`, `GOOGLE_CLOUD_LOCATION`, `VERTEX_LOCATION`, then
- * `global`. Gemini, Interactions, images and embeddings also take an Express Mode `apiKey`, or
+ * `global`. Gemini, Interactions, images, speech, transcription and embeddings also take an Express Mode `apiKey`, or
  * `GOOGLE_VERTEX_API_KEY` when neither credentials nor a project or location are configured; every other API uses an
- * `accessToken` or Application Default Credentials. The environment is read when a request is sent.
+ * `accessToken` or Application Default Credentials. The project, location and Express Mode key's presence are read when a
+ * model is made; credentials when a request is sent.
  */
 export const googleVertex = (
   input: Provider.Settings<GeminiNativeOptionsInput> &
     Location &
-    // Gemini, Interactions, images and embeddings take project credentials or an Express Mode API key.
+    // Gemini, Interactions, images, speech, transcription and embeddings take project credentials or an Express Mode API key.
     (| { readonly accessToken?: string; readonly apiKey?: never }
-      | { readonly accessToken?: never; readonly apiKey?: string }
+      | { readonly accessToken?: never; readonly apiKey?: ApiKeyInput }
     ) = {},
 ) => {
   const { accessToken, apiKey, baseURL, location, project, ...settings } = input
@@ -202,7 +223,7 @@ export const googleVertex = (
     accessToken !== undefined
       ? undefined
       : apiKey !== undefined
-        ? apiKey
+        ? Secret.value(apiKey)
         : project !== undefined || location !== undefined
           ? undefined
           : env(["GOOGLE_VERTEX_API_KEY"])
@@ -216,7 +237,15 @@ export const googleVertex = (
   const auth = Effect.isEffect(key)
     ? Auth.custom((request) =>
         key.pipe(
-          Effect.orElseSucceed(() => undefined),
+          Effect.mapError(
+            (error) =>
+              new AIError({
+                reason: new AuthenticationError({
+                  message: `Failed to resolve auth config: ${error.message}`,
+                  cause: error,
+                }),
+              }),
+          ),
           Effect.flatMap((resolved) =>
             Auth.toEffect(resolved === undefined ? oauth : Auth.header("x-goog-api-key", resolved))(request),
           ),
@@ -293,6 +322,8 @@ export const googleVertex = (
         }),
       ],
       image: GoogleImages.api.with({ baseURL: publisher, auth }),
+      speech: GoogleSpeech.api.with({ baseURL: publisher, auth }),
+      transcription: GoogleTranscription.api.with({ baseURL: publisher, auth }),
       embedding: [
         // `gemini-embedding-001` takes one text per `:predict` request.
         GoogleVertexPredictEmbeddings.api.with<VertexEmbeddingOptions>({

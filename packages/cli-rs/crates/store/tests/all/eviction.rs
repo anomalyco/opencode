@@ -107,7 +107,7 @@ async fn evicts_a_whole_family_while_preserving_metadata_and_attention() {
         }
         assert_eq!(state.family(&id("ses_parent")), [id("ses_parent"), id("ses_child"), id("ses_grandchild")]);
         assert_eq!(state.status(&id("ses_child")), SessionStatus::Running);
-        assert_eq!(state.permissions(&id("ses_child")).unwrap()[0].id.0, "per_test");
+        assert_eq!(state.permissions(&id("ses_child"))[0].id.0, "per_test");
     });
     assert_eq!(messages(&data, "ses_other").len(), 2);
 
@@ -119,13 +119,33 @@ async fn evicts_a_whole_family_while_preserving_metadata_and_attention() {
             "data": { "sessionID": "ses_parent", "agent": "build" },
         }),
     );
-    assert_eq!(data.read(|state| state.messages(&id("ses_parent"))[0].tag().to_owned()), "agent-switched");
+    // An evicted session adds no rows until it is read again.
+    assert!(messages(&data, "ses_parent").is_empty());
     data.message_sync(&id("ses_parent")).await.unwrap();
     assert_eq!(messages(&data, "ses_parent"), ["msg_page"]);
     data.message_sync(&id("ses_grandchild")).await.unwrap();
     data.pending_sync(&id("ses_grandchild")).await.unwrap();
     assert_eq!(messages(&data, "ses_grandchild").len(), 2);
     assert!(messages(&data, "ses_child").is_empty());
+}
+
+#[tokio::test(flavor = "local")]
+async fn a_subagent_nobody_opened_holds_no_transcript() {
+    let data = fixture(None);
+    for (session, parent) in [("ses_new", None), ("ses_sub", Some("ses_new"))] {
+        let created = json!({ "sessionID": session, "parentID": parent, "projectID": "project", "slug": "s",
+            "location": { "directory": "/project" }, "version": "2" });
+        let note = json!({ "sessionID": session, "text": "note" });
+        for (seq, (kind, body)) in [("session.created", created), ("session.synthetic", note)].into_iter().enumerate() {
+            let durable = json!({ "aggregateID": session, "seq": seq, "version": 1 });
+            let id = if seq == 0 { format!("evt_{session}") } else { "evt_note".into() };
+            emit(&data, json!({ "id": id, "created": seq, "type": kind, "durable": durable, "data": body }));
+        }
+    }
+    assert_eq!(messages(&data, "ses_new"), ["msg_note"]);
+    assert!(messages(&data, "ses_sub").is_empty());
+    data.message_sync(&id("ses_sub")).await.unwrap();
+    assert_eq!(messages(&data, "ses_sub"), ["msg_page"]);
 }
 
 #[tokio::test(flavor = "local")]

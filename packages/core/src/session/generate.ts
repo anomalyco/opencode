@@ -101,6 +101,7 @@ export const generate = Effect.fn("SessionGenerate.generate")(function* (input: 
             tools: selection.tools,
             initial: history.initial,
             messages: history.messages,
+            attachmentPaths: yield* context.attachmentPaths(history.messages),
           })
           const req = yield* context.request.generate({
             session: selection.session,

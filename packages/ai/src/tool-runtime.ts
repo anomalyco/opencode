@@ -1,28 +1,28 @@
 import { Effect, Schema } from "effect"
 import {
+  AIError,
+  InvalidProviderOutputError,
   StreamEvent,
   type ToolCallPart,
   ToolFailure,
-  ToolOutput,
   ToolResultValue,
-  type ToolOutput as ToolOutputType,
   type ToolResultValue as ToolResultValueType,
 } from "./schema/index.js"
 import { compiled, project, type Tool } from "./tool.js"
 
 const isToolResultValue = Schema.is(ToolResultValue)
 
-export interface ToolSettlement {
+export interface DispatchResult {
   readonly result: ToolResultValueType
-  readonly output?: ToolOutputType
-}
-
-export interface DispatchResult extends ToolSettlement {
   readonly events: ReadonlyArray<StreamEvent>
 }
 
-/** Execute one canonical tool call without owning provider IO or continuation. */
-export const dispatch = (tools: ReadonlyArray<Tool>, call: ToolCallPart): Effect.Effect<DispatchResult> => {
+/**
+ * Execute one canonical tool call without owning provider IO or continuation. The model gets back an error result for
+ * a call it got wrong or a `ToolFailure`; a value that breaks the tool's own `output` schema is a bug in the tool, so
+ * it fails with an `AIError` instead.
+ */
+export const dispatch = (tools: ReadonlyArray<Tool>, call: ToolCallPart): Effect.Effect<DispatchResult, AIError> => {
   const name = call.namespace === undefined ? call.name : `${call.namespace}.${call.name}`
   const tool = tools.find((item) => item.name === name)
   if (!tool)
@@ -35,7 +35,7 @@ export const dispatch = (tools: ReadonlyArray<Tool>, call: ToolCallPart): Effect
   if (!tool.execute)
     return Effect.succeed(result(call, { type: "error", value: `Tool has no execute handler: ${name}` }))
 
-  return decodeAndExecute(tool, call).pipe(
+  return decodeAndExecute(tool, tool.execute, call).pipe(
     Effect.map((value) => result(call, value)),
     Effect.catchTag("Tool.Error", (failure) => Effect.succeed(result(call, { type: "error", value: failure.message }))),
   )
@@ -60,12 +60,12 @@ export const runTools = (tools: ReadonlyArray<Tool>, calls: ReadonlyArray<Pendin
     { concurrency: "unbounded" },
   )
 
-const decodeAndExecute = (tool: Tool, call: ToolCallPart): Effect.Effect<ToolSettlement, ToolFailure> => {
+const decodeAndExecute = (tool: Tool, execute: NonNullable<Tool["execute"]>, call: ToolCallPart) => {
   const codecs = compiled(tool)
   return codecs.decode(call.input).pipe(
     Effect.mapError((error) => new ToolFailure({ message: `Invalid tool input: ${error.message}` })),
     Effect.flatMap((decoded) =>
-      tool.execute!(decoded, {
+      execute(decoded, {
         id: call.id,
         name: call.name,
         namespace: call.namespace,
@@ -74,40 +74,33 @@ const decodeAndExecute = (tool: Tool, call: ToolCallPart): Effect.Effect<ToolSet
           codecs.encode(value).pipe(
             Effect.mapError(
               (error) =>
-                new ToolFailure({
-                  message: `Tool returned an invalid value for its output schema: ${error.message}`,
+                new AIError({
+                  reason: new InvalidProviderOutputError({
+                    message: `Tool ${tool.name} returned a value that doesn't match its output schema: ${error.message}`,
+                  }),
                 }),
             ),
           ),
         ),
-        Effect.map((encoded) => {
-          if (codecs.legacyResult && isToolResultValue(encoded))
-            return { result: encoded, output: ToolOutput.fromResultValue(encoded) }
-          const output = project(tool, decoded, call.id, encoded)
-          const result = ToolOutput.toResultValue(output)
-          return result.type === "error" ? { result } : { result, output }
-        }),
+        Effect.map((encoded) =>
+          codecs.legacyResult && isToolResultValue(encoded) ? encoded : project(tool, decoded, call.id, encoded),
+        ),
       ),
     ),
   )
 }
 
-const result = (call: ToolCallPart, value: ToolResultValueType | ToolSettlement): DispatchResult => {
-  const settlement = isToolResultValue(value) ? { result: value } : value
-  return {
-    result: settlement.result,
-    output: settlement.output,
-    events: [
-      StreamEvent.toolResult({
-        id: call.id,
-        name: call.name,
-        namespace: call.namespace,
-        result: settlement.result,
-        output: settlement.output,
-        native: call.native,
-      }),
-    ],
-  }
-}
+const result = (call: ToolCallPart, value: ToolResultValueType): DispatchResult => ({
+  result: value,
+  events: [
+    StreamEvent.toolResult({
+      id: call.id,
+      name: call.name,
+      namespace: call.namespace,
+      result: value,
+      native: call.native,
+    }),
+  ],
+})
 
 export const ToolRuntime = { dispatch } as const

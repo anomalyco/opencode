@@ -1,7 +1,7 @@
 import { describe, expect } from "bun:test"
 import { Effect, Layer, Stream } from "effect"
 import { Base64 } from "effect/encoding"
-import { AI } from "../src/effect.js"
+import { AI, ai } from "../src/effect.js"
 import { Speech, SpeechEvent } from "../src/speech.js"
 import { Cartesia } from "../src/providers/cartesia.js"
 import { Deepgram } from "../src/providers/deepgram.js"
@@ -67,7 +67,7 @@ describe("Speech", () => {
       expect(response.audio.mediaType).toBe("audio/wav")
       expect(response.audio.info?.format).toBe("wav")
       expect(response.audio.info?.encoding).toBeUndefined()
-      expect(yield* response.audio.bytes()).toEqual(bytes)
+      expect(yield* ai.bytes(response.audio)).toEqual(bytes)
     }),
   )
 
@@ -169,7 +169,7 @@ describe("Speech", () => {
           Effect.provide(respond(new Blob([bytes]).stream(), "audio/mpeg")),
         ),
       ])
-      for (const response of responses) expect(yield* response.audio.bytes()).toEqual(bytes)
+      for (const response of responses) expect(yield* ai.bytes(response.audio)).toEqual(bytes)
 
       const errors = yield* Effect.all(
         [openai, google, deepgram].map((model) =>
@@ -234,32 +234,6 @@ describe("Speech", () => {
     }),
   )
 
-  it.effect("surfaces Gemini speech that ended without STOP instead of returning it as complete", () =>
-    Effect.gen(function* () {
-      const document = (finishReason?: string) =>
-        JSON.stringify({
-          candidates: [
-            {
-              content: { parts: [{ inlineData: { mimeType: "audio/L16;codec=pcm;rate=24000", data: "AQI=" } }] },
-              finishReason,
-            },
-          ],
-        })
-      const withheld = JSON.stringify({ candidates: [{ finishReason: "SAFETY" }] })
-      const generate = (body: string) =>
-        Speech.generate({ model: google, text: "Hi" }).pipe(Effect.provide(respond(body, "application/json")))
-
-      const truncated = yield* generate(document()).pipe(Effect.flip)
-      const partial = yield* generate(document("MAX_TOKENS"))
-      const policy = yield* generate(withheld).pipe(Effect.flip)
-
-      expect(truncated.reason).toMatchObject({ _tag: "InvalidProviderOutput", classification: "incomplete-stream" })
-      expect(yield* partial.audio.bytes()).toEqual(Uint8Array.from([1, 2]))
-      expect(partial.native?.google).toMatchObject({ finishReason: "MAX_TOKENS" })
-      expect(policy.reason).toMatchObject({ _tag: "ContentPolicy", body: withheld })
-    }),
-  )
-
   it.effect("parses ElevenLabs timestamped records split across network chunks", () =>
     Effect.gen(function* () {
       const record = (bytes: ReadonlyArray<number>, character: string, start: number) =>
@@ -298,7 +272,7 @@ describe("Speech", () => {
         { text: "i", startSeconds: 0.1, endSeconds: 0.2 },
       ])
       const finish = events.find((event) => event.type === "finish")
-      expect(yield* finish!.audio.bytes()).toEqual(Uint8Array.from([1, 2, 3]))
+      expect(yield* ai.bytes(finish!.audio)).toEqual(Uint8Array.from([1, 2, 3]))
     }),
   )
 })

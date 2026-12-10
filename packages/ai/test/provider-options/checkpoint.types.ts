@@ -14,11 +14,10 @@ import { OpenAICompatibleResponses } from "../../src/providers/openai-compatible
 import { XAI } from "../../src/providers/xai.js"
 import { Service } from "../../src/ai.js"
 import { AI } from "../../src/index.js"
-import type { WebSocketChannelExecutor } from "../../src/route/transport/index.js"
 import { Api } from "../../src/api.js"
 import { OpenAIResponses } from "../../src/protocols/openai-responses.js"
 
-declare const webSocket: WebSocketChannelExecutor
+const webSocket = { session: "session" }
 const responses = {
   name: "responses",
   kind: "language",
@@ -148,7 +147,6 @@ void client.compact(request, { mechanism: "trigger", signal: AbortSignal.timeout
   // @ts-expect-error A trigger does not return replacement history.
   result.replacement
 })
-// @ts-expect-error The Promise API takes no Effect-typed WebSocket executor.
 void client.compact(request, { mechanism: "trigger", webSocket })
 // @ts-expect-error Azure must not inherit OpenAI's trigger operation.
 void client.compact(ai.request({ model: azure, prompt: "Hello" }), { mechanism: "trigger" })

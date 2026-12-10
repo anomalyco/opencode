@@ -1,5 +1,6 @@
 import { Effect, Stream } from "effect"
 import {
+  polling,
   resultEvents,
   wait,
   type AwaitOptions,
@@ -74,14 +75,20 @@ export const operations = <Req extends ModelRequest, Event, Response>(
     generate: (request, options) => {
       const route = routeFor(request.model, request.apiKey)
       if (route.kind !== "queued") return route.generate(request, execute)
-      return start(request).pipe(Effect.flatMap((started) => wait(started, options)))
+      return polling(options).pipe(
+        Effect.flatMap((poll) => start(request).pipe(Effect.flatMap((started) => wait(started, poll)))),
+      )
     },
     stream: (request, options) => {
       const route = routeFor(request.model, request.apiKey)
       if (route.kind === "stream") return route.stream(request, execute)
       if (route.kind === "queued")
         return Stream.unwrap(
-          start(request).pipe(Effect.map((started) => resultEvents(started, input.responseEvents, options))),
+          polling(options).pipe(
+            Effect.flatMap((poll) =>
+              start(request).pipe(Effect.map((started) => resultEvents(started, input.responseEvents, poll))),
+            ),
+          ),
         )
       return Stream.fromIterableEffect(Effect.map(route.generate(request, execute), input.responseEvents))
     },

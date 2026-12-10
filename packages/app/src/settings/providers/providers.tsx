@@ -16,7 +16,7 @@ import { CONSOLE_INTEGRATION } from "@/providers/connect/dialog-machine"
 import { DialogConnectProvider, useProviderConnectController } from "@/providers/connect/dialog"
 import { ProviderModelIcon } from "@/providers/models/provider-group"
 import { SettingsList } from "@/settings/list"
-import { activeProviderAccount, providerAccounts, type ProviderAccount } from "./accounts"
+import { activeProviderAccount, identityAccount, providerAccounts, type ProviderAccount } from "./accounts"
 import { AccountNameInput } from "./account-name"
 import { SettingsGoUsage } from "./go-usage"
 import { useProviderAccountActions } from "./account-actions"
@@ -337,12 +337,19 @@ export const SettingsProviders: Component<{
     void dialog.push(() => (
       <DialogConfirmProviderRemoval
         title={language.t("settings.providers.account.remove.title", { account: account.label })}
-        description={language.t(
-          providerAccounts(integration(provider)).length === 1
-            ? "settings.providers.account.remove.finalDescription"
-            : "settings.providers.account.remove.description",
-          { provider: providerName },
-        )}
+        description={
+          // An identity's sign-in is shared, so removing it signs out everything that uses the identity.
+          account.experimental?.identity
+            ? language.t("settings.providers.account.remove.identityDescription", {
+                identity: account.experimental.identity,
+              })
+            : language.t(
+                providerAccounts(integration(provider)).length === 1
+                  ? "settings.providers.account.remove.finalDescription"
+                  : "settings.providers.account.remove.description",
+                { provider: providerName },
+              )
+        }
         action={language.t("dialog.provider.accounts.remove")}
         // The account list can change while the dialog is open, so whether this is the last one is read on confirm.
         onConfirm={() =>
@@ -429,11 +436,14 @@ export const SettingsProviders: Component<{
                   </For>
                 </Menu.RadioGroup>
               </Menu.Group>
-              <Menu.Separator />
-              <Menu.Item disabled={accountView().busy} onSelect={() => connect(menuProps.provider.id)}>
-                <Icon name="plus" class="shrink-0" />
-                {language.t("settings.providers.account.add")}
-              </Menu.Item>
+              {/* An identity has one sign-in, so there is no other account to add. */}
+              <Show when={!identityAccount(accounts())}>
+                <Menu.Separator />
+                <Menu.Item disabled={accountView().busy} onSelect={() => connect(menuProps.provider.id)}>
+                  <Icon name="plus" class="shrink-0" />
+                  {language.t("settings.providers.account.add")}
+                </Menu.Item>
+              </Show>
             </Menu.Content>
           </Menu.Portal>
         </Menu>
@@ -448,15 +458,18 @@ export const SettingsProviders: Component<{
           />
           <Menu.Portal>
             <Menu.Content onCloseAutoFocus={(event) => accountView().renaming && event.preventDefault()}>
-              <Menu.Item
-                onSelect={() => {
-                  const account = active()
+              {/* An identity's sign-in is shared, and its label with it. */}
+              <Show when={!active()?.experimental?.identity}>
+                <Menu.Item
+                  onSelect={() => {
+                    const account = active()
 
-                  if (account) dispatch({ type: "account.rename.started", credentialID: account.id })
-                }}
-              >
-                {language.t("common.rename")}
-              </Menu.Item>
+                    if (account) dispatch({ type: "account.rename.started", credentialID: account.id })
+                  }}
+                >
+                  {language.t("common.rename")}
+                </Menu.Item>
+              </Show>
               <Menu.Item
                 onSelect={() => {
                   const account = active()

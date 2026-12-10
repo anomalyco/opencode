@@ -1,4 +1,3 @@
-import type { Config, Redacted } from "effect"
 import { AnthropicMessages } from "../protocols/anthropic-messages.js"
 import { CloudflareRunDecisions } from "../protocols/cloudflare-run-decisions.js"
 import { OpenAIChat } from "../protocols/openai-chat.js"
@@ -6,6 +5,7 @@ import { OpenAIResponses } from "../protocols/openai-responses.js"
 import type { ProviderPackage } from "../provider-package.js"
 import { Provider } from "../provider.js"
 import { Auth } from "../route/auth.js"
+import type { ApiKeyInput } from "../secret.js"
 import { encodeJson } from "../utils/json.js"
 import { statelessResponses } from "./open-responses-options.js"
 import type { OpenAINativeOptionsInput } from "./openai-options.js"
@@ -35,7 +35,7 @@ export const cloudflareAIGateway = ({
   ...settings
 }: Provider.Settings<OpenAINativeOptionsInput> &
   AtLeastOne<{ readonly accountId: string; readonly baseURL: string }> & {
-    readonly gatewayApiKey?: string | Redacted.Redacted | Config.Config<string | Redacted.Redacted>
+    readonly gatewayApiKey?: ApiKeyInput
     readonly gatewayId?: string
     readonly metadata?: unknown
     readonly cacheTtl?: number
@@ -66,7 +66,10 @@ export const cloudflareAIGateway = ({
     auth: Provider.apiKey(CloudflareShared.gatewayAuthEnvVars),
     apis: {
       language: [
-        OpenAIChat.api.with<OpenAINativeOptionsInput>({ options: { http: { headers: gatewayHeader } } }),
+        OpenAIChat.api.with<OpenAINativeOptionsInput>({
+          options: { http: { headers: gatewayHeader } },
+          compatibility: CloudflareShared.gatewayCompatibility,
+        }),
         OpenAIResponses.api
           .with<OpenAINativeOptionsInput>({ options: statelessResponses })
           .with(

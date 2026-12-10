@@ -1,11 +1,12 @@
 import { internal } from "../../src/api-internal.js"
 import { describe, expect, test } from "bun:test"
-import { Effect, Redacted } from "effect"
+import { Effect } from "effect"
 import { HttpClientRequest } from "effect/http"
 import { ai, LanguageModel, Message, ToolCallPart } from "../../src/effect.js"
 import { GoogleVertex } from "../../src/providers/google-vertex.js"
 import { Auth } from "../../src/route/auth.js"
 import { compileRequest } from "../../src/route/client.js"
+import { Secret } from "../../src/secret.js"
 import { it } from "../lib/effect.js"
 import { dynamicResponse, fixedResponse } from "../lib/http.js"
 import { sseEvents } from "../lib/sse.js"
@@ -118,7 +119,7 @@ describe("Google Vertex Interactions", () => {
       }).model("gemini-3.8-flash", { api: "interactions" })
       const model = LanguageModel.update(base, {
         api: base.api.with({
-          auth: Auth.effect(Effect.sync(() => Redacted.make(tokens.shift() ?? "unexpected-token"))).bearer(),
+          auth: Auth.effect(Effect.sync(() => Secret.make(tokens.shift() ?? "unexpected-token"))).bearer(),
         }),
       })
       const headers: string[] = []
@@ -152,29 +153,28 @@ describe("Google Vertex Interactions", () => {
   })
 
   it.effect("rejects conflicting credentials", () =>
-    Effect.gen(function* () {
+    Effect.sync(() => {
       const models = [
+        () =>
+          // @ts-expect-error Exercise invalid credentials from untyped callers.
+          GoogleVertex.googleVertex({ apiKey: "key", accessToken: "token" }).model("gemini-3.8-flash", {
+            api: "interactions",
+          }),
         // @ts-expect-error Exercise invalid credentials from untyped callers.
-        GoogleVertex.googleVertex({ apiKey: "key", accessToken: "token" }).model("gemini-3.8-flash", {
-          api: "interactions",
-        }),
-        // @ts-expect-error Exercise invalid credentials from untyped callers.
-        GoogleVertex.model("gemini-3.8-flash", { apiKey: "key", accessToken: "token" }),
+        () => GoogleVertex.model("gemini-3.8-flash", { apiKey: "key", accessToken: "token" }),
       ]
-      for (const model of models) {
-        const error = yield* compileRequest(ai.request({ model, prompt: "Hi" })).pipe(Effect.flip)
-        expect(error.message).toContain("Google Vertex apiKey cannot be combined with accessToken or auth")
-      }
+      for (const model of models)
+        expect(model).toThrow("Google Vertex apiKey cannot be combined with accessToken or auth")
     }),
   )
 
   it.effect("requires a project unless a custom base URL or API key is provided", () =>
-    Effect.gen(function* () {
-      const model = GoogleVertex.googleVertex({ project: "", accessToken: "token" }).model("gemini-3.8-flash", {
-        api: "interactions",
-      })
-      const error = yield* compileRequest(ai.request({ model, prompt: "Hi" })).pipe(Effect.flip)
-      expect(error.message).toContain("Google Vertex requires a project when baseURL is not configured")
+    Effect.sync(() => {
+      expect(() =>
+        GoogleVertex.googleVertex({ project: "", accessToken: "token" }).model("gemini-3.8-flash", {
+          api: "interactions",
+        }),
+      ).toThrow("Google Vertex requires a project when baseURL is not configured")
     }),
   )
 

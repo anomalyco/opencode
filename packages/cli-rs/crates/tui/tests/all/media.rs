@@ -88,14 +88,14 @@ fn item(rng: &mut Rng, id: usize) -> (MediaItem, Value) {
         id: format!("i{id}"),
         kind: kind(rng),
         mime: (*rng.pick(MIMES)).to_owned(),
-        uri: (*rng.pick(URIS)).to_owned(),
+        uri: (*rng.pick(URIS)).into(),
         name: pick(rng, NAMES),
         path: (rng.below(4) == 0).then(|| (*rng.pick(&["/home/me/v.mp4", "C:\\v\\w.MOV", "/tmp/x.png"])).to_owned()),
         source: (rng.below(3) == 0).then(|| (*rng.pick(URIS)).to_owned()),
         location: None,
     };
     let value = json!({
-        "id": item.id, "kind": kind_name(item.kind), "mime": item.mime, "uri": item.uri,
+        "id": item.id, "kind": kind_name(item.kind), "mime": item.mime, "uri": &*item.uri,
         "name": item.name, "path": item.path, "source": item.source,
     });
     let value = Value::Object(value.as_object().unwrap().clone().into_iter().filter(|(_, v)| !v.is_null()).collect());
@@ -223,7 +223,7 @@ fn collected_media_matches_typescript() {
         let actual: Vec<Value> = media::message_media(&info, Some(&location), index % 2 == 0)
             .iter()
             .map(|item| {
-                json!({ "id": item.id, "kind": kind_name(item.kind), "mime": item.mime, "uri": item.uri, "name": item.name, "source": item.source })
+                json!({ "id": item.id, "kind": kind_name(item.kind), "mime": item.mime, "uri": &*item.uri, "name": item.name, "source": item.source })
             })
             .collect();
         assert_eq!(Value::Array(actual), expected, "{message}");
@@ -352,7 +352,7 @@ fn reply_media_matches_typescript() {
         };
         let actual: Vec<Value> = media::reply_media(&message, &location, &mentioned)
             .iter()
-            .map(|item| json!({ "id": item.id, "mime": item.mime, "uri": item.uri, "name": item.name }))
+            .map(|item| json!({ "id": item.id, "mime": item.mime, "uri": &*item.uri, "name": item.name }))
             .collect();
         assert_eq!(Value::Array(actual), expected, "{}", case["messages"][0]);
     }
@@ -575,7 +575,7 @@ fn posters_follow_a_tile_moved_without_a_scroll_or_resize() {
         id: "v".into(),
         kind: MediaKind::Video,
         mime: "video/mp4".into(),
-        uri: format!("data:video/mp4;base64,{}", fixture("video-only.mp4")),
+        uri: format!("data:video/mp4;base64,{}", fixture("video-only.mp4")).into(),
         name: Some("v.mp4".into()),
         path: None,
         source: None,
@@ -680,6 +680,8 @@ enum Step {
     Resize(u16),
     Viewer(bool),
     Wait(u64),
+    /// Rests the pointer on a tile on screen, which plays it.
+    Hover,
 }
 
 struct Posters;
@@ -693,18 +695,23 @@ impl Model for Posters {
                 0 => Step::Resize(20 + rng.below(40) as u16),
                 1 => Step::Viewer(rng.below(2) == 0),
                 2 => Step::Wait(rng.below(3000) as u64),
+                3 => Step::Hover,
                 _ => Step::Scroll(rng.below(2) == 0),
             })
             .collect()
     }
 
     fn run(&self, steps: &[Step]) -> Option<Failure> {
-        let video = fixture("video-only.mp4");
-        let tools = (0..8)
-            .map(|index| tool(&format!("call_{index}"), vec![file(&format!("v{index}.mp4"), "video/mp4", &video)]));
+        let video = base64::engine::general_purpose::STANDARD.decode(fixture("video-only.mp4")).unwrap();
+        // Bytes after the end make each its own file, with a still of its own.
+        let clip =
+            |index: usize| base64::engine::general_purpose::STANDARD.encode([&video[..], &vec![0; index]].concat());
+        let tools = (0..8).map(|index| {
+            tool(&format!("call_{index}"), vec![file(&format!("v{index}.mp4"), "video/mp4", &clip(index))])
+        });
         let (h, _home) = open(100, 30, user("msg_1", 1000, "Record"), tools.collect(), rich());
         h.wait_for("screenshot");
-        let fail = |site, step, detail: String| Some(Failure { property: "posters", site, step, detail });
+        let fail = |site, step, detail: String| Some(Failure { property: "stills", site, step, detail });
         for (index, step) in steps.iter().enumerate() {
             match step {
                 Step::Scroll(down) => h.app.scroll(50, 10, *down),
@@ -714,41 +721,49 @@ impl Model for Posters {
                 }
                 Step::Viewer(false) => opencode_tui::media::viewer::close(&h.tui),
                 Step::Wait(ms) => h.app.advance(Duration::from_millis(*ms)),
+                Step::Hover => {
+                    let (x, y) = support::at(&h.app.text(), "▶").unwrap_or((99, 29));
+                    h.app.hover(x + 3, y.saturating_sub(1));
+                    h.app.advance(Duration::from_millis(400));
+                    // A tile that became active plays once its file is found.
+                    let media = &h.tui.media;
+                    h.wait("the tile did not play", || media.active().is_none() || media.tile_decoders() > 0);
+                }
             }
             h.app.render();
-            // Four rank, and up to four more that dropped out keep theirs for the grace period.
-            let open = h.tui.media.poster_players();
-            if open > 8 {
-                return fail("cap", index, format!("{open} players"));
+            // One reads a still, and one more may play.
+            let open = h.tui.media.tile_decoders();
+            if open > 2 {
+                return fail("cap", index, format!("{open} decoders"));
             }
         }
-        h.app.advance(Duration::from_secs(3));
-        h.app.render();
-        let open = h.tui.media.poster_players();
-        if open > 4 {
-            return fail("settled", steps.len(), format!("{open} players once the grace passed"));
-        }
-        // Under the viewer, tiles keep their players only for the grace period.
-        opencode_tui::media::viewer::open(&h.tui, vec![media_item()], 0, Default::default());
-        h.app.render();
-        h.app.advance(Duration::from_secs(3));
-        h.app.render();
-        let open = h.tui.media.poster_players();
-        (open > 0).then(|| Failure {
-            property: "posters",
-            site: "viewer",
+        // Once nothing plays, every tile near the screen gets its still, one at a time, and then no decoder is left.
+        opencode_tui::media::viewer::close(&h.tui);
+        h.app.hover(99, 29);
+        let media = &h.tui.media;
+        let settled = || (media.tile_decoders(), media.stills_shown(), media.posters_shown());
+        let done = h.app.wait_until(support::WAIT, || {
+            h.app.advance(Duration::from_millis(50));
+            h.app.render();
+            let (open, shown, near) = settled();
+            open == 0 && shown == near
+        });
+        let (open, shown, near) = settled();
+        (!done).then(|| Failure {
+            property: "stills",
+            site: "settled",
             step: steps.len(),
-            detail: format!("{open} players"),
+            detail: format!("{open} decoders, {shown} stills for {near} tiles"),
         })
     }
 }
 
-fn media_item() -> MediaItem {
+pub(crate) fn media_item() -> MediaItem {
     MediaItem {
         id: "x".into(),
         kind: MediaKind::Image,
         mime: "image/png".into(),
-        uri: format!("data:image/png;base64,{}", fixture("image.png")),
+        uri: format!("data:image/png;base64,{}", fixture("image.png")).into(),
         name: Some("x.png".into()),
         path: None,
         source: None,
@@ -756,10 +771,10 @@ fn media_item() -> MediaItem {
     }
 }
 
-/// At most four tiles rank for a poster player and four more keep theirs for the grace period, whatever the scrolling,
-/// resizing and viewer; once it passes four at most are left, and under the viewer none.
+/// Whatever the scrolling, resizing and viewer, the inline tiles open at most two decoders at once, and once nothing
+/// plays and nothing new is near the screen, none; every tile near the screen then shows its still.
 #[test]
-fn at_most_four_posters_whatever_the_scroll_and_the_viewer() {
+fn tile_decoders_stay_bounded_whatever_the_scroll_and_the_viewer() {
     model::check(&Posters, 4, 12);
 }
 
@@ -786,6 +801,25 @@ fn a_tile_opens_the_viewer_over_the_session_media() {
     h.app.click(x, y);
     let screen = h.wait_for("2 of 3");
     assert!(screen.contains("clip.mp4"), "{screen}");
+    // Keys that would leave the session or change its panes do nothing behind the viewer, and shift and an arrow seek
+    // the video.
+    let (sidebar, mode) = (h.tui.frame.sidebar_shown(), h.tui.keymap.mode());
+    ["n", "t", "b", "down", "up"].into_iter().for_each(|key| h.leader(key));
+    h.app.press("shift+right");
+    h.app.render();
+    assert!(matches!(&*h.tui.route(), Route::Session { .. }) && h.app.text().contains("2 of 3"), "{}", h.app.text());
+    assert_eq!((h.tui.frame.sidebar_shown(), h.tui.keymap.mode()), (sidebar, mode));
+    // An arrow moves off the video and keeps the cards; a narrower terminal replaces them with narrower ones, and
+    // frees them.
+    let marker = std::rc::Rc::new(());
+    support::mark_at(&h.app, "▶", 2, &marker);
+    h.app.press("right");
+    h.wait_for("3 of 3");
+    assert!(std::rc::Rc::strong_count(&marker) > 1, "the card was built again");
+    h.app.resize(40, 40);
+    h.wait("the old cards stayed", || std::rc::Rc::strong_count(&marker) == 1);
+    h.app.press("escape");
+    h.wait("Escape closes the viewer", || !h.tui.media.viewer_open());
 }
 
 /// A finished reply's text shows the server videos it names, once a listing finds them, and `<leader>i` opens the
@@ -1161,28 +1195,104 @@ fn open(width: u16, height: u16, first: Value, tools: Vec<Value>, info: Info) ->
         "time": { "created": 2000, "completed": 3000 }, "content": tools, "finish": "stop",
         "tokens": { "input": 1, "output": 1, "reasoning": 0, "cache": { "read": 0, "write": 0 } }, "cost": 0,
     });
-    let messages = [first, reply];
-    let fake = Fake::new(move |seen| {
-        let path = format!("/api/session/{ID}");
-        match (seen.method.as_str(), seen.path.as_str()) {
-            ("GET", "/api/session") => (200, json!({ "data": [], "cursor": {} })),
-            ("GET", p) if p == path => (200, json!({ "data": support::session(ID, "Media") })),
-            ("GET", p) if p == format!("{path}/message") => {
-                (200, json!({ "data": messages.iter().rev().cloned().collect::<Vec<_>>(), "cursor": {} }))
-            }
-            _ => support::base(seen, "/work"),
-        }
+    let messages = json!([reply, first]);
+    let (h, home, _) = mount(width, height, info, move |seen| {
+        seen.path.ends_with("/message").then(|| json!({ "data": messages, "cursor": {} }))
     });
-    let home = opencode_util::temp::tempdir().unwrap();
+    (h, home)
+}
+
+/// The session `ID`, under `info`, whose messages `read` answers, and the requests it got.
+fn mount(
+    width: u16,
+    height: u16,
+    info: Info,
+    read: impl Fn(&support::Seen) -> Option<Value> + Send + Sync + 'static,
+) -> (Harness, TempDir, support::Log) {
+    let fake = Fake::new(move |seen| match seen.path.as_str() {
+        "/api/session" => (200, json!({ "data": [], "cursor": {} })),
+        path if path == format!("/api/session/{ID}") => (200, json!({ "data": support::session(ID, "Media") })),
+        path if path.starts_with(&format!("/api/session/{ID}/")) => {
+            read(seen).map_or_else(|| support::base(seen, "/work"), |data| (200, data))
+        }
+        _ => support::base(seen, "/work"),
+    });
+    let (home, log) = (opencode_util::temp::tempdir().unwrap(), fake.log());
     let deps = Deps {
         config: support::config(Info { animations: Some(false), ..info }),
         route: Route::Session { id: opencode_api::generated::SessionID(ID.into()) },
         roots: support::roots(support::paths(home.path()), "test"),
         ..support::deps(Arc::new(fake))
     };
-    (support::mount(width, height, deps), home)
+    (support::mount(width, height, deps), home, log)
 }
 
 fn rich() -> Info {
     support::decode(r#"{ "experimental": { "rich_media": true }, "session": { "verbosity": "high" } }"#)
+}
+
+/// `<leader>i` with no media loaded opens on the newest page with some and adds older pages around the current item,
+/// whose picture still shows when it lands after they moved it. An unloaded image holds a hash rather than its bytes,
+/// and its message is read once.
+#[test]
+fn the_viewer_adds_unloaded_pages_without_their_bytes() {
+    let picture = |id: &str, name: &str, data: &str| {
+        let mut prompt = user(id, 1000, name);
+        prompt["files"] = json!([{ "data": data, "mime": "image/png", "name": name, "source": { "type": "inline" } }]);
+        prompt
+    };
+    let old = picture("msg_1", "old.png", &fixture("image.png"));
+    let new = picture(
+        "msg_2",
+        "new.png",
+        "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8DwHwAFBQIAX8jx0gAAAABJRU5ErkJggg==",
+    );
+    // The newest image's message is read only once the older page has moved it.
+    let (release, gate) = std::sync::mpsc::channel::<()>();
+    let gate = std::sync::Mutex::new(gate);
+    let (h, _home, log) = mount(100, 40, rich(), move |seen| match (seen.path.rsplit('/').next(), &seen.query) {
+        (Some("message"), query) if query.contains("cursor=c2") => Some(json!({ "data": [old], "cursor": {} })),
+        (Some("message"), query) if query.contains("cursor=c1") => {
+            Some(json!({ "data": [new], "cursor": { "next": "c2" } }))
+        }
+        (Some("message"), _) => Some(json!({ "data": [user("msg_3", 1000, "Hi")], "cursor": { "next": "c1" } })),
+        (Some("msg_1"), _) => Some(json!({ "data": old })),
+        (Some("msg_2"), _) => gate.lock().unwrap().recv().ok().map(|()| json!({ "data": new })),
+        _ => None,
+    });
+    h.wait_for("Hi");
+    h.dispatch("session.media.view");
+    h.wait_for("2 of 2");
+    release.send(()).unwrap();
+    h.app.press("i");
+    h.wait_for("1×1");
+    let gallery = opencode_tui::media::gallery(&h.tui, &opencode_api::generated::SessionID(ID.into()));
+    assert!(gallery.iter().all(|item| item.uri.starts_with("lazy:ses_media:")), "{gallery:?}");
+    h.app.press("left");
+    h.wait_for("1 of 2");
+    let reads = |id: &str| log.lock().unwrap().iter().filter(|seen| seen.path.ends_with(id)).count();
+    assert!(h.app.wait_until(support::WAIT, || reads("/msg_1") == 1 && reads("/msg_2") == 1));
+}
+
+/// `<leader>i` stays on while pages no scan has read may hold media, and goes off once one finds none, as for a whole
+/// session without.
+#[test]
+fn media_view_waits_for_unloaded_pages() {
+    for more in [false, true] {
+        let (h, _home, _) = mount(100, 40, rich(), move |seen| {
+            let (older, next) = (seen.query.contains("cursor="), more.then_some("older"));
+            let data = if older { json!([]) } else { json!([user("msg_1", 1000, "Hi")]) };
+            seen.path
+                .ends_with("/message")
+                .then(|| json!({ "data": data, "cursor": { "next": next.filter(|_| !older) } }))
+        });
+        h.wait_for("Hi");
+        let has_media = || opencode_tui::media::has_media(&h.tui, &opencode_api::generated::SessionID(ID.into()));
+        assert_eq!(has_media(), more);
+        if more {
+            h.dispatch("session.media.view");
+            h.wait_for("No media in this session");
+            assert!(!has_media());
+        }
+    }
 }

@@ -134,6 +134,8 @@ struct Inbox {
     ordered: usize,
     bytes: usize,
     trees: usize,
+    /// The wire bytes of the unread trees, which hold the reader past twice [`Limits::inbox`] ([`Inbox::full`]).
+    tree_bytes: usize,
     /// The unread messages of each plugin's own: every one that names it ([`owner`]), such as its effects, its watches
     /// and the start of its code that ran for an answer. The end of that code names no plugin; with the start counted,
     /// the plugin's own are still most of a flood of its effects and their answers.
@@ -142,6 +144,14 @@ struct Inbox {
     sizes: std::collections::HashMap<String, usize>,
     /// A `Gone` was queued: nothing more is.
     ended: bool,
+}
+
+impl Inbox {
+    /// Whether a tree of `bytes` waits for the UI thread to take the trees before it: past [`Limits::trees`] of them,
+    /// or past twice [`Limits::inbox`] of their bytes. One tree always goes.
+    fn full(&self, limits: &Limits, bytes: usize) -> bool {
+        self.trees >= limits.trees || (self.trees > 0 && self.tree_bytes + bytes > 2 * limits.inbox)
+    }
 }
 
 struct Shared {
@@ -325,7 +335,7 @@ impl Child {
         self.shared.pending.store(false, Ordering::Release);
         let mut inbox = lock(&self.shared.inbox);
         let events: Vec<Event> = inbox.events.drain(..).collect();
-        (inbox.ordered, inbox.bytes, inbox.trees) = (0, 0, 0);
+        (inbox.ordered, inbox.bytes, inbox.trees, inbox.tree_bytes) = (0, 0, 0, 0);
         inbox.effects.clear();
         inbox.sizes.clear();
         drop(inbox);
@@ -535,6 +545,7 @@ fn deliver(shared: &Shared, event: Event, bytes: usize) -> bool {
     let event = match &event {
         Event::Tree(_) => {
             inbox.trees += 1;
+            inbox.tree_bytes += bytes;
             event
         }
         Event::Up(up) if inbox.ordered + 1 > shared.limits.ordered || inbox.bytes + bytes > shared.limits.inbox => {
@@ -687,9 +698,9 @@ fn read(shared: &Shared, reader: channel::Reader) {
             // Backpressure: past the bound of unread trees the child blocks on its own pipe. Until the host takes them,
             // what the child sent after them waits unread: the time is not the child's silence.
             let mut inbox = lock(&shared.inbox);
-            let held = inbox.trees >= shared.limits.trees;
+            let held = inbox.full(&shared.limits, len);
             shared.held.store(held, Ordering::Release);
-            while inbox.trees >= shared.limits.trees && !shared.closed.load(Ordering::Acquire) {
+            while inbox.full(&shared.limits, len) && !shared.closed.load(Ordering::Acquire) {
                 inbox = shared.room.wait(inbox).unwrap_or_else(|poisoned| poisoned.into_inner());
             }
             drop(inbox);

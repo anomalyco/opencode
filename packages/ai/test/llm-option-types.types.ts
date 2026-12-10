@@ -5,7 +5,7 @@ import {
   Message,
   type Finish,
   LanguageModel,
-  type LanguageModelNativeOptions,
+  type NativeOptionsOf,
   type NativeOptions,
   type RequestOptions,
 } from "../src/effect.js"
@@ -88,6 +88,19 @@ const loopedObject = ai.loop({ model, prompt: "Hello", tools: [], schema: Schema
 type LoopObjectValue = Assert<
   Equal<
     Extract<StreamEvent<typeof loopedObject>, { readonly type: "finish" }>,
+    Finish & { readonly object: { readonly answer: string } }
+  >
+>
+const untilObject = ai.loop({
+  model,
+  prompt: "Hello",
+  tools: [],
+  schema: Schema.Struct({ answer: Schema.String }),
+  until: () => true,
+})
+type UntilObjectValue = Assert<
+  Equal<
+    Extract<StreamEvent<typeof untilObject>, { readonly type: "finish" }>,
     Finish & { readonly object?: { readonly answer: string } }
   >
 >
@@ -95,8 +108,8 @@ type LoopObjectValue = Assert<
 declare const generic: LanguageModel
 ai.request({ model: generic, prompt: "Hello", native: { arbitrary: { option: true } } })
 
-const options: LanguageModelNativeOptions<typeof model> = { mode: "fast" }
-void (options satisfies LanguageModelNativeOptions<typeof model>)
+const options: NativeOptionsOf<typeof model> = { mode: "fast" }
+void (options satisfies NativeOptionsOf<typeof model>)
 void (true satisfies GenerateRequirements)
 void (true satisfies StreamClientRequirements)
 void (true satisfies InputGenerateRequirements)
@@ -108,6 +121,22 @@ void (true satisfies StructuredOutputMessage)
 void (true satisfies GenerateDynamicObjectValue)
 void (true satisfies StreamObjectValue)
 void (true satisfies LoopObjectValue)
+void (true satisfies UntilObjectValue)
+declare const loopOptions: { readonly until?: (state: { readonly steps: ReadonlyArray<unknown> }) => boolean }
+const optionalUntil = ai.loop({
+  model,
+  prompt: "Hello",
+  tools: [],
+  schema: Schema.Struct({ answer: Schema.String }),
+  ...loopOptions,
+})
+type OptionalUntilValue = Assert<
+  Equal<
+    Extract<StreamEvent<typeof optionalUntil>, { readonly type: "finish" }>,
+    Finish & { readonly object?: { readonly answer: string } }
+  >
+>
+void (true satisfies OptionalUntilValue)
 
 void PromiseAPI.ai
   .generate({ model, prompt: "Hello", schema: Schema.Struct({ answer: Schema.String }) })

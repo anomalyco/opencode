@@ -83,6 +83,8 @@ export const ImageResult = Schema.Struct({
   cost: Money.USD.pipe(optional),
   tokens: Usage.pipe(optional),
   native: Native.pipe(optional),
+  /** What the caller should know about the result, such as images the provider withheld from a batch. */
+  warnings: Schema.Array(Schema.String).pipe(optional),
 }).annotate({ identifier: "Generate.ImageResult" })
 
 // ---------------------------------------------------------------------------

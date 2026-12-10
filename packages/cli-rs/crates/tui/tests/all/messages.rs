@@ -30,7 +30,6 @@ fn fake(session: Value, messages: Vec<Value>, inbox: Vec<Value>) -> Fake {
                 }
             }
             ("GET", p) if p == format!("{path}/inbox") => (200, json!({ "data": inbox })),
-            ("GET", p) if p == format!("{path}/permission") => (200, json!({ "data": [] })),
             ("DELETE", p) if p == format!("{path}/revert") => (204, Value::Null),
             // A subagent's session, which a completion opens; one the server lacks would close again.
             ("GET", "/api/session/ses_child") => (
@@ -280,6 +279,22 @@ fn the_revert_banner_counts_reverted_prompts_and_a_click_clears_it() {
     );
 }
 
+#[test]
+fn a_staged_revert_at_a_queued_prompt_keeps_the_reply_delivered_before_it() {
+    // msg_3 was queued during the first turn, so it keeps an ID older than msg_4, the reply delivered ahead of it.
+    let messages = vec![
+        user("msg_1", 1000, "First prompt"),
+        assistant("msg_2", 2000, json!([{ "type": "text", "text": "Ran a command" }])),
+        assistant("msg_4", 4000, json!([{ "type": "text", "text": "First answer" }])),
+        user("msg_3", 4500, "Queued prompt"),
+        assistant("msg_5", 5000, json!([{ "type": "text", "text": "Queued answer" }])),
+    ];
+    let h = open(30, session(json!({ "revert": { "messageID": "msg_3" } })), messages, Vec::new(), Info::default());
+    let screen = h.wait_for("┃  1 message reverted");
+    assert!(screen.contains("First answer"), "{screen}");
+    assert!(!screen.contains("Queued prompt"), "{screen}");
+    assert!(!screen.contains("Queued answer"), "{screen}");
+}
 #[test]
 fn a_theme_switch_restyles_these_rows_in_place() {
     let png = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8DwHwAFBQIAX8jx0gAAAABJRU5ErkJggg==";

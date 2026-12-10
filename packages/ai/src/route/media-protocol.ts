@@ -1,6 +1,6 @@
 import { Clock, Duration, Effect, Schema, type Stream } from "effect"
 import { HttpClientResponse } from "effect/http"
-import type { Reason, Status } from "../generation.js"
+import type { Status } from "../generation.js"
 import { Media } from "../media.js"
 import type { AuthInput } from "./auth.js"
 import { RequestExecutor } from "./executor.js"
@@ -11,6 +11,7 @@ import {
   type HttpContext,
   InvalidProviderOutputError,
   InvalidRequestError,
+  JobIncompleteError,
   ProviderID,
   ProviderInternalError,
   RateLimitError,
@@ -77,6 +78,10 @@ export interface Inline<Request, Response> {
     ) => Effect.Effect<Response, AIError>
   }
 }
+
+/** The `native` namespace a model's API emits and reads. */
+export const metadataKey = (model: { readonly provider: string; readonly api: { readonly metadataKey?: string } }) =>
+  model.api.metadataKey ?? model.provider
 
 export const inline = <Request, Response>(
   route: Identity,
@@ -206,35 +211,46 @@ export const identity = (input: { readonly id: string; readonly name: string; re
 
   /**
    * Read a text body while retaining the original payload and HTTP context on every downstream error. `invalid` is a
-   * malformed provider document; `ended` is a generation that ended in `error` without output (reason `failed`
-   * carries the provider's classification, defaulting to `ProviderInternal`; `cancelled`/`expired` mean the result
-   * will never exist); `pending` is a `result()` read before the generation finished, which is caller misuse;
-   * `contentPolicy` is a moderated result.
+   * malformed provider document; `failed` is a generation the provider failed, with its classification defaulting to
+   * `ProviderInternal`; `contentPolicy` is a moderated result. `status` maps the provider's job state, and
+   * `unfinished` is what `result()` fails with for a job that has not completed.
    */
   const text = Effect.fn("MediaProtocol.text")(function* (response: HttpClientResponse.HttpClientResponse) {
     const http = RequestExecutor.responseHttp(response)
     const body = yield* RequestExecutor.responseText(response)
+    const invalid = (message: string, cause?: unknown) =>
+      new AIError({ reason: new InvalidProviderOutputError({ route: input.id, message, body, http, cause }) })
     return {
       body,
       http,
-      invalid: (message: string, cause?: unknown) =>
-        new AIError({ reason: new InvalidProviderOutputError({ route: input.id, message, body, http, cause }) }),
-      ended: (reason: Reason, message: string, failure: Failure = "ProviderInternal") =>
-        new AIError({
-          reason:
-            reason === "failed"
-              ? new FAILURES[failure]({ message, body, http })
-              : new InvalidRequestError({ message, body, http }),
-        }),
-      pending: (id: string) =>
-        new AIError({
-          reason: new InvalidRequestError({
-            message: `${input.name} generation ${id} has not finished; await it before reading the result`,
+      invalid,
+      failed: (message: string, failure: Failure = "ProviderInternal") =>
+        new AIError({ reason: new FAILURES[failure]({ message, body, http }) }),
+      contentPolicy: (message: string) => new AIError({ reason: new ContentPolicyError({ message, body, http }) }),
+      // An unknown state fails rather than reading as running, which would poll until the deadline.
+      status: (table: Readonly<Record<string, State>>, raw: string, failed: () => AIError) => {
+        if (!Object.hasOwn(table, raw))
+          return Effect.fail(invalid(`${input.name} reported an unknown job status: ${JSON.stringify(raw)}`))
+        const state = table[raw]
+        return Effect.succeed<Status>(state === "failed" ? { status: "failed", error: failed() } : { status: state })
+      },
+      unfinished: (status: Exclude<Status, { readonly status: "completed" }>, id: string, detail?: string) => {
+        if (status.status === "failed") return status.error
+        const ended = {
+          running: "has not finished; await it before reading the result",
+          cancelled: "was cancelled",
+          expired: "expired",
+        }[status.status]
+        return new AIError({
+          reason: new JobIncompleteError({
+            message: `${input.name} generation ${id} ${ended}${detail === undefined ? "" : `: ${detail}`}`,
+            state: status.status,
+            jobId: id,
             body,
             http,
           }),
-        }),
-      contentPolicy: (message: string) => new AIError({ reason: new ContentPolicyError({ message, body, http }) }),
+        })
+      },
     }
   })
 
@@ -291,19 +307,8 @@ export const identity = (input: { readonly id: string; readonly name: string; re
 
 export type Identity = ReturnType<typeof identity>
 
-/** A provider status in package terms: still running, completed, or the reason it ended in `error`. */
-export type State = "running" | "completed" | Reason
-
-/** Map a provider status string through the protocol's table; unknown values keep the generation running. */
-export const state = (table: Readonly<Record<string, State>>, raw: string): State =>
-  Object.hasOwn(table, raw) ? table[raw] : "running"
-
-/** The status for a provider status string. */
-export const status = (table: Readonly<Record<string, State>>, raw: string): Status => {
-  const mapped = state(table, raw)
-  if (mapped === "running" || mapped === "completed") return { status: mapped }
-  return { status: "error", reason: mapped }
-}
+/** A provider job state in package terms. */
+export type State = Status["status"]
 
 /** Map a provider error code through the protocol's table; missing or unmapped codes are `ProviderInternal`. */
 export const failure = (table: Readonly<Record<string, Failure>>, code: string | number | undefined): Failure =>

@@ -146,10 +146,10 @@ describe("ai.video.start / OpenRouter", () => {
 })
 
 describe("ai.video.status / result / cancel / OpenRouter", () => {
-  it.effect("maps OpenRouter statuses, keeping unknown ones running", () =>
+  it.effect("maps OpenRouter statuses", () =>
     Effect.gen(function* () {
       const statuses = yield* Effect.forEach(
-        ["pending", "in_progress", "completed", "failed", "cancelled", "expired", "warming_up"],
+        ["pending", "in_progress", "completed", "failed", "cancelled", "expired"],
         (status) =>
           ai.video
             .status(model, id)
@@ -159,10 +159,9 @@ describe("ai.video.status / result / cancel / OpenRouter", () => {
         { status: "running" },
         { status: "running" },
         { status: "completed" },
-        { status: "error", reason: "failed" },
-        { status: "error", reason: "cancelled" },
-        { status: "error", reason: "expired" },
-        { status: "running" },
+        expect.objectContaining({ status: "failed" }),
+        { status: "cancelled" },
+        { status: "expired" },
       ])
     }),
   )
@@ -172,7 +171,7 @@ describe("ai.video.status / result / cancel / OpenRouter", () => {
       const calls: Array<Call> = []
       const response = yield* Effect.gen(function* () {
         const result = yield* ai.video.result(model, id)
-        expect(yield* result.videos[0].bytes()).toEqual(Uint8Array.from([1, 2, 3]))
+        expect(yield* ai.bytes(result.videos[0])).toEqual(Uint8Array.from([1, 2, 3]))
         return result
       }).pipe(
         Effect.provide(
@@ -218,11 +217,11 @@ describe("ai.video.status / result / cancel / OpenRouter", () => {
       yield* Effect.gen(function* () {
         // Read inside the scope; downloaded after it ends, as a caller storing the result later would.
         const own = yield* ai.video.result(model, id).pipe(RequestExecutor.withMiddleware(hook))
-        yield* own.videos[0].stream().pipe(Stream.runDrain)
+        yield* ai.chunks(own.videos[0]).pipe(Stream.runDrain)
         // Downloaded inside the scope, but the URL isn't the provider's.
         yield* Effect.gen(function* () {
           const other = yield* ai.video.result(model, "other")
-          yield* other.videos[0].stream().pipe(Stream.runDrain)
+          yield* ai.chunks(other.videos[0]).pipe(Stream.runDrain)
         }).pipe(RequestExecutor.withMiddleware(hook))
       }).pipe(Effect.provide(layer((input) => Effect.succeed(respond(input)))))
       expect(hooked).toEqual([
@@ -250,7 +249,7 @@ describe("ai.video.status / result / cancel / OpenRouter", () => {
   it.effect("fails a result read before the job finishes", () =>
     Effect.gen(function* () {
       const error = yield* ai.video.result(model, id).pipe(Effect.flip)
-      expect(error.reason._tag).toBe("InvalidRequest")
+      expect(error.reason._tag).toBe("JobIncomplete")
       expect(error.message).toContain("has not finished")
     }).pipe(Effect.provide(layer((input) => Effect.succeed(json(input, { id, status: "in_progress" }))))),
   )
@@ -268,13 +267,13 @@ describe("ai.video.status / result / cancel / OpenRouter", () => {
     },
     {
       body: { status: "expired", error: "Job exceeded maximum time to live" },
-      tag: "InvalidRequest",
-      message: "OpenRouter Video job gen-vid-1-abc expired: Job exceeded maximum time to live",
+      tag: "JobIncomplete",
+      message: "OpenRouter Video generation gen-vid-1-abc expired: Job exceeded maximum time to live",
     },
     {
       body: { status: "cancelled", error: "Job was cancelled" },
-      tag: "InvalidRequest",
-      message: "OpenRouter Video job gen-vid-1-abc cancelled: Job was cancelled",
+      tag: "JobIncomplete",
+      message: "OpenRouter Video generation gen-vid-1-abc was cancelled: Job was cancelled",
     },
   ]) {
     it.effect(`fails the result of a job that ${terminal.body.status} with "${terminal.body.error}"`, () =>

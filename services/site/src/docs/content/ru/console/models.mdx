@@ -76,7 +76,6 @@ Console. Полный набор см. в разделе [Базовые URL](/c
 | Claude Sonnet 5.5           | claude-sonnet-5-5           | `https://opencode.ai/inference/anthropic/v1/messages`                                       | `@ai-sdk/anthropic`         |
 | Claude Sonnet 5             | claude-sonnet-5             | `https://opencode.ai/inference/anthropic/v1/messages`                                       | `@ai-sdk/anthropic`         |
 | Claude Sonnet 4.6           | claude-sonnet-4-6           | `https://opencode.ai/inference/anthropic/v1/messages`                                       | `@ai-sdk/anthropic`         |
-| Claude Sonnet 4.5           | claude-sonnet-4-5           | `https://opencode.ai/inference/anthropic/v1/messages`                                       | `@ai-sdk/anthropic`         |
 | Claude Haiku 5.5            | claude-haiku-5-5            | `https://opencode.ai/inference/anthropic/v1/messages`                                       | `@ai-sdk/anthropic`         |
 | Claude Haiku 4.5            | claude-haiku-4-5            | `https://opencode.ai/inference/anthropic/v1/messages`                                       | `@ai-sdk/anthropic`         |
 | Gemini 4 Neon               | gemini-4-neon               | `https://opencode.ai/inference/google/v1beta/models/gemini-4-neon`                          | `@ai-sdk/google`            |
@@ -134,13 +133,12 @@ Console. Полный набор см. в разделе [Базовые URL](/c
 | Qwen3 Embedding 8B          | qwen3-embedding-8b          | `https://opencode.ai/inference/openai/v1/embeddings`                                        | `@ai-sdk/openai-compatible` |
 | BGE M3                      | bge-m3                      | `https://opencode.ai/inference/openai/v1/embeddings`                                        | `@ai-sdk/openai-compatible` |
 | Big Pickle                  | big-pickle                  | `https://opencode.ai/inference/openai/v1/chat/completions`                                  | `@ai-sdk/openai-compatible` |
-| Tinsel Alpha Free           | tinsel-alpha-free           | `https://opencode.ai/inference/openai/v1/responses`                                         | `@ai-sdk/openai`            |
 | Tidepool Alpha Free         | tidepool-alpha-free         | `https://opencode.ai/inference/openai/v1/chat/completions`                                  | `@ai-sdk/openai-compatible` |
 | Seaglass Alpha Free         | seaglass-alpha-free         | `https://opencode.ai/inference/openai/v1/chat/completions`                                  | `@ai-sdk/openai-compatible` |
 | Iceman Free                 | iceman-free                 | `https://opencode.ai/inference/openai/v1/chat/completions`                                  | `@ai-sdk/openai-compatible` |
 | DeepSeek V4.1 Flash Free    | deepseek-v4.1-flash-free    | `https://opencode.ai/inference/openai/v1/chat/completions`                                  | `@ai-sdk/openai-compatible` |
 | Beam Free                   | beam-free                   | `https://opencode.ai/inference/openai/v1/chat/completions`                                  | `@ai-sdk/openai-compatible` |
-| Flint 40B Free              | flint-40b-free              | `https://opencode.ai/inference/openai/v1/chat/completions`                                  | `@ai-sdk/openai-compatible` |
+| Flint 1.1 Free              | flint-v1.1-free             | `https://opencode.ai/inference/openai/v1/chat/completions`                                  | `@ai-sdk/openai-compatible` |
 | Hy4 flash Free              | hy4-flash-free              | `https://opencode.ai/inference/openai/v1/chat/completions`                                  | `@ai-sdk/openai-compatible` |
 | MiMo-V2.6-Flash Free        | mimo-v2.6-flash-free        | `https://opencode.ai/inference/openai/v1/chat/completions`                                  | `@ai-sdk/openai-compatible` |
 | Nemotron 3.5 Lightning Free | nemotron-3.5-lightning-free | `https://opencode.ai/inference/openai/v1/chat/completions`                                  | `@ai-sdk/openai-compatible` |
@@ -297,13 +295,12 @@ Console использует оплату по факту. Ниже цены **�
 | Модель                              | Вход            | Выход             | Чтение кэша        | Запись кэша  |
 | ----------------------------------- | --------------- | ----------------- | ------------------ | ------------ |
 | Big Pickle                          | Бесплатно       | Бесплатно         | Бесплатно          | -            |
-| Tinsel Alpha Free                   | Бесплатно       | Бесплатно         | Бесплатно          | -            |
 | Tidepool Alpha Free                 | Бесплатно       | Бесплатно         | Бесплатно          | -            |
 | Seaglass Alpha Free                 | Бесплатно       | Бесплатно         | Бесплатно          | -            |
 | Iceman Free                         | Бесплатно       | Бесплатно         | Бесплатно          | -            |
 | DeepSeek V4.1 Flash Free            | Бесплатно       | Бесплатно         | Бесплатно          | -            |
 | Beam Free                           | Бесплатно       | Бесплатно         | Бесплатно          | -            |
-| Flint 40B Free                      | Бесплатно       | Бесплатно         | Бесплатно          | -            |
+| Flint 1.1 Free                      | Бесплатно       | Бесплатно         | Бесплатно          | -            |
 | Hy4 flash Free                      | Бесплатно       | Бесплатно         | Бесплатно          | -            |
 | MiMo-V2.6-Flash Free                | Бесплатно       | Бесплатно         | Бесплатно          | -            |
 | Nemotron 3.5 Lightning Free         | Бесплатно       | Бесплатно         | Бесплатно          | -            |
@@ -343,8 +340,6 @@ Console использует оплату по факту. Ниже цены **�
 | Claude Sonnet 5.5                   | $2.00           | $10.00            | $0.10              | $2.50        |
 | Claude Sonnet 5                     | $2.00           | $10.00            | $0.20              | $2.50        |
 | Claude Sonnet 4.6                   | $3.00           | $15.00            | $0.30              | $3.75        |
-| Claude Sonnet 4.5 (≤ 200K tokens)   | $3.00           | $15.00            | $0.30              | $3.75        |
-| Claude Sonnet 4.5 (> 200K tokens)   | $6.00           | $22.50            | $0.60              | $7.50        |
 | Claude Haiku 5.5 (≤ 100K tokens)    | $0.10           | $0.50             | $0.01              | $0.125       |
 | Claude Haiku 5.5 (> 100K tokens)    | $0.50           | $2.50             | $0.05              | $0.625       |
 | Claude Haiku 4.5                    | $1.00           | $5.00             | $0.10              | $1.25        |
@@ -454,12 +449,11 @@ Console использует оплату по факту. Ниже цены **�
 - Nemotron 3.5 Lightning Free доступна в OpenCode ограниченное время. Команда использует это время для сбора отзывов и улучшения модели.
 - Nemotron 3.5 Super VL Free доступна в OpenCode ограниченное время. Команда использует это время для сбора отзывов и улучшения модели.
 - Big Pickle — скрытая модель, бесплатная в OpenCode ограниченное время. Команда использует это время для сбора отзывов и улучшения модели.
-- Tinsel Alpha Free — скрытая модель, бесплатная в OpenCode ограниченное время. Команда использует это время для сбора отзывов и улучшения модели. Доступна только в некоторых регионах.
 - Tidepool Alpha Free — скрытая модель, бесплатная в OpenCode ограниченное время. Команда использует это время для сбора отзывов и улучшения модели.
 - Seaglass Alpha Free — скрытая модель, бесплатная в OpenCode ограниченное время. Команда использует это время для сбора отзывов и улучшения модели.
 - Iceman Free — скрытая модель, бесплатная в OpenCode ограниченное время. Команда использует это время для сбора отзывов и улучшения модели.
 - Beam Free бесплатна в OpenCode ограниченное время. Её провайдер не использует ваши данные для обучения модели и хранит их 30 дней по соображениям безопасности. Недоступна в Анголе, Беларуси, Камбодже, Китае (включая Гонконг и Макао), на Кубе, в Демократической Республике Конго, Экваториальной Гвинее, Иране, Ираке, Лаосе, Ливии, Нигерии, Северной Корее, России, Сирии, Туркменистане, Узбекистане, Венесуэле, а также в Крымском, Донецком и Луганском регионах Украины.
-- Flint 40B Free бесплатна в OpenCode ограниченное время. Команда использует это время для сбора отзывов и улучшения модели.
+- Flint 1.1 Free бесплатна в OpenCode ограниченное время. Команда использует это время для сбора отзывов и улучшения модели.
 - Hy4 flash Free бесплатна в OpenCode ограниченное время. Её провайдер придерживается политики нулевого хранения и не использует ваши данные для обучения модели.
 - Jev 1.13 Free доступна в OpenCode ограниченное время.
 
@@ -476,6 +470,7 @@ Console использует оплату по факту. Ниже цены **�
 
 | Модель                  | Устарела с        |
 | ----------------------- | ----------------- |
+| Claude Sonnet 4.5       | 7 декабря 2026 г. |
 | Kimi K2.7 Code          | 1 декабря 2026 г. |
 | LongCat-2.0             | 22 ноября 2026 г. |
 | GLM 5.2                 | 19 ноября 2026 г. |
@@ -507,11 +502,10 @@ Console использует оплату по факту. Ниже цены **�
 Все наши модели размещены в США и ЕС. Наши провайдеры придерживаются политики нулевого хранения и не используют ваши данные для обучения моделей, за следующими исключениями:
 
 - Big Pickle: в течение бесплатного периода собранные данные могут использоваться для улучшения модели.
-- Tinsel Alpha Free: Данные не используются для обучения моделей. Данные хранятся 30 дней.
 - Tidepool Alpha Free: в течение бесплатного периода собранные данные сохраняются и используются для улучшения модели.
 - Seaglass Alpha Free: в течение бесплатного периода собранные данные сохраняются и используются для улучшения модели.
 - Iceman Free: в течение бесплатного периода собранные данные сохраняются и используются для улучшения модели.
-- Flint 40B Free: в течение бесплатного периода собранные данные могут использоваться для улучшения модели. Данные хранятся 30 дней.
+- Flint 1.1 Free: в течение бесплатного периода собранные данные могут использоваться для улучшения модели. Данные хранятся 30 дней.
 - Nemotron 3.5 Lightning Free (бесплатные эндпоинты NVIDIA): только пробное использование — не отправляйте личные или конфиденциальные данные. Ваше использование журналируется в целях безопасности и для улучшения продуктов и сервисов NVIDIA. Журналируемые данные сессий для улучшения не связываются с вашей личностью или каким-либо постоянным идентификатором. Подробнее о наших практиках обработки данных см. в [Политике конфиденциальности](https://assets.ngc.nvidia.com/products/api-catalog/legal/NVIDIA%20API%20Trial%20Terms%20of%20Service.pdf). Взаимодействуя с этим эндпоинтом, вы соглашаетесь на сбор, запись и использование такой информации в соответствии с [NVIDIA API Trial Terms of Service](https://assets.ngc.nvidia.com/products/api-catalog/legal/NVIDIA%20API%20Trial%20Terms%20of%20Service.pdf).
 - Nemotron 3.5 Super VL Free (бесплатные эндпоинты NVIDIA): только пробное использование — не отправляйте личные или конфиденциальные данные. Ваше использование журналируется в целях безопасности и для улучшения продуктов и сервисов NVIDIA. Журналируемые данные сессий для улучшения не связываются с вашей личностью или каким-либо постоянным идентификатором. Подробнее о наших практиках обработки данных см. в [Политике конфиденциальности](https://assets.ngc.nvidia.com/products/api-catalog/legal/NVIDIA%20API%20Trial%20Terms%20of%20Service.pdf). Взаимодействуя с этим эндпоинтом, вы соглашаетесь на сбор, запись и использование такой информации в соответствии с [NVIDIA API Trial Terms of Service](https://assets.ngc.nvidia.com/products/api-catalog/legal/NVIDIA%20API%20Trial%20Terms%20of%20Service.pdf).
 - OpenAI APIs: запросы хранятся 30 дней в соответствии с [OpenAI's Data Policies](https://platform.openai.com/docs/guides/your-data).

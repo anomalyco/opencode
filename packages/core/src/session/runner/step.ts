@@ -9,7 +9,7 @@ import {
   type ToolCall,
 } from "@opencode/ai/effect"
 import type { Agent } from "@opencode/schema/agent"
-import { Cause, Clock, Data, Deferred, Effect, Exit, Fiber, Option, Stream } from "effect"
+import { Cause, Clock, Context, Data, Deferred, Effect, Exit, Fiber, Option, Stream } from "effect"
 import { SessionError } from "@opencode/schema/session-error"
 import { Bus } from "../../bus.js"
 import { Permission } from "../../permission.js"
@@ -37,6 +37,7 @@ export type Outcome = Data.TaggedEnum<{
   }
   RecoverFull: {}
   Compacted: {}
+  TrimMedia: {}
   RequireSignature: {}
   OutputLimit: { readonly needsContinuation: boolean }
 }>
@@ -67,6 +68,8 @@ interface Input {
   readonly endsTurnTool?: string
   /** The runner owns compaction policy; the attempt invokes it only before durable output. */
   readonly recoverOverflow: Effect.Effect<boolean>
+  /** Tightens learned media bounds after a media-limit or payload-too-large rejection before durable output. */
+  readonly recoverMedia?: (failure: AIError, request: LLMRequest) => Effect.Effect<boolean>
   /** Records that the route rejects empty thinking signatures, so the retry drops unsigned thinking. */
   readonly recoverSignature: Effect.Effect<boolean>
 }
@@ -146,6 +149,7 @@ export const make = Effect.gen(function* () {
     // Read to the end, not just the finish event, so the next request can reuse this response.
     // The span covers only the provider stream, so model time separates from tools, which run in this consumer.
     const providerStream = llm.stream(input.prepared.request, input.prepared.options).pipe(
+      Stream.provideContext(input.prepared.context ?? Context.empty()),
       Stream.withSpan("LLM.stream", { attributes: modelAttributes }),
       Stream.runForEach((event) =>
         Effect.gen(function* () {
@@ -166,8 +170,23 @@ export const make = Effect.gen(function* () {
                   if (input.endsTurnTool !== undefined && event.name === input.endsTurnTool) endsTurn = true
                   return publisher.toolExecution(event.id, event.name, outcome)
                 }),
+                // A failed tool's message reaches the model like its output does, so it gets the same limits.
                 Effect.catchTag("Tool.Error", (error) =>
-                  publisher.failTool(event.id, toSessionError(error), error.metadata).pipe(Effect.asVoid),
+                  toolOutput.truncate({ content: [{ type: "text", text: error.message }] }).pipe(
+                    Effect.flatMap((bounded) =>
+                      publisher.failTool(
+                        event.id,
+                        {
+                          ...toSessionError(error),
+                          message: bounded.content
+                            .flatMap((item) => (item.type === "text" ? [item.text] : []))
+                            .join("\n"),
+                        },
+                        error.metadata,
+                      ),
+                    ),
+                    Effect.asVoid,
+                  ),
                 ),
               ),
             ).pipe(Effect.forkScoped),
@@ -240,12 +259,29 @@ export const make = Effect.gen(function* () {
         if (
           !recorded.outputStarted &&
           streamFailure instanceof AIError &&
-          streamFailure.details.kind === "context-overflow" &&
+          (streamFailure.details.kind === "media-limit" || streamFailure.details.kind === "payload-too-large") &&
+          input.recoverMedia !== undefined &&
+          (yield* restore(input.recoverMedia(streamFailure, input.prepared.request)))
+        ) {
+          yield* Effect.logWarning("provider rejected request media; trimming older media and retrying", {
+            sessionID: input.sessionID,
+            model: input.model.ref,
+            kind: streamFailure.details.kind,
+            message: streamFailure.message,
+          })
+          return Outcome.TrimMedia()
+        }
+
+        if (
+          !recorded.outputStarted &&
+          streamFailure instanceof AIError &&
+          (streamFailure.details.kind === "context-overflow" || streamFailure.details.kind === "payload-too-large") &&
           (yield* restore(input.recoverOverflow))
         ) {
           yield* Effect.logWarning("provider rejected the request as too long; compacting", {
             sessionID: input.sessionID,
             model: input.model.ref,
+            kind: streamFailure.details.kind,
             message: streamFailure?.message,
           })
           return Outcome.Compacted()
@@ -309,7 +345,11 @@ export const make = Effect.gen(function* () {
         )
           return Outcome.RecoverFull()
         const retry =
-          llmFailure && llmError && llmFailure.details.kind !== "context-overflow"
+          llmFailure &&
+          llmError &&
+          llmFailure.details.kind !== "context-overflow" &&
+          llmFailure.details.kind !== "payload-too-large" &&
+          llmFailure.details.kind !== "media-limit"
             ? yield* restore(
                 input.retry(
                   llmFailure,

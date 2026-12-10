@@ -1,4 +1,4 @@
-//! History and the stash keep videos as files, never as bytes (`persistablePrompt`, `prunePromptMedia` of
+//! History and the stash keep images and videos as files, never as bytes (`persistablePrompt`, `prunePromptMedia` of
 //! `packages/tui/src/prompt/history.tsx`). Everything here touches the disk; run it on a worker.
 
 use std::fs;
@@ -8,7 +8,7 @@ use std::path::{Path, PathBuf};
 use opencode_local::jsonl::server_file;
 use serde_json::Value;
 
-/// `promptMediaDirectory`: where history and the stash keep the videos they were given as bytes.
+/// `promptMediaDirectory`: where history and the stash keep the images and videos they were given as bytes.
 pub fn prompt_media_directory(state: &Path) -> PathBuf {
     state.join("prompt-media")
 }
@@ -18,11 +18,12 @@ pub fn prompt_server(url: &url::Url) -> String {
     url.origin().ascii_serialization()
 }
 
-/// `persistablePrompt`: history and the stash never keep a video's bytes. A video keeps its local file as a
+/// `persistablePrompt`: history and the stash never keep an image's or a video's bytes. One keeps its local file as a
 /// `file://` uri, and one without a file gets one under `state` now. A server's own file keeps the server it came
-/// from, `server` unless it was recalled from another. Writes the videos' files; run it off the UI thread.
+/// from, `server` unless it was recalled from another. Writes the media files; run it off the UI thread.
 pub fn persistable(prompt: &Value, state: &Path, server: &str) -> Value {
     let mut prompt = prompt.clone();
+    let directory = prompt_media_directory(state);
     let Some(files) = prompt.get_mut("files").and_then(Value::as_array_mut) else { return prompt };
     for file in files.iter_mut() {
         if server_file(file) == Some(true) {
@@ -32,11 +33,13 @@ pub fn persistable(prompt: &Value, state: &Path, server: &str) -> Value {
             continue;
         }
         let Some(uri) = file.get("uri").and_then(Value::as_str) else { continue };
-        let Some((mime, base64)) = video_data(uri) else { continue };
+        let Some((mime, base64)) = media_data(uri) else { continue };
+        // A kept file pruned since the bytes were read back is written again from them.
+        let gone = |path: &str| Path::new(path).parent() == Some(directory.as_path()) && !Path::new(path).exists();
         let local = match file.get("path") {
-            Some(Value::String(path)) => Some(path.clone()),
-            Some(path) if !path.is_null() => continue,
-            _ => write_video(&prompt_media_directory(state), base64, mime),
+            Some(Value::String(path)) if !gone(path) => Some(path.clone()),
+            Some(Value::String(_) | Value::Null) | None => write_media(&directory, base64, mime),
+            Some(_) => continue,
         };
         let Some(local) = local.filter(|local| !local.is_empty()) else { continue };
         let Ok(url) = url::Url::from_file_path(&local) else { continue };
@@ -46,22 +49,32 @@ pub fn persistable(prompt: &Value, state: &Path, server: &str) -> Value {
     prompt
 }
 
-/// The type and base64 of a `data:video/...;base64,` URI.
-fn video_data(uri: &str) -> Option<(&str, &str)> {
-    let rest = uri.strip_prefix("data:video/")?;
+/// The type and base64 of a `data:video/...;base64,` or `data:image/...;base64,` URI.
+fn media_data(uri: &str) -> Option<(&str, &str)> {
+    let rest = uri.strip_prefix("data:video/").or_else(|| uri.strip_prefix("data:image/"))?;
     let end = rest.find([';', ','])?;
     let payload = rest[end..].strip_prefix(";base64,")?;
     Some((&uri["data:".len().."data:video/".len() + end], payload))
 }
 
-/// `keptVideoExtension`: the extension a kept video's file is named with, from which its type is read back.
+/// `keptVideoExtension`: the extension a kept image's or video's file is named with, from which its type is read back.
 pub fn kept_video_extension(mime: &str) -> String {
     let mime = mime.to_lowercase();
-    let known = [(".m4v", "video/x-m4v"), (".mov", "video/quicktime"), (".mp4", "video/mp4")];
+    let known = [
+        (".avif", "image/avif"),
+        (".gif", "image/gif"),
+        (".jpeg", "image/jpeg"),
+        (".m4v", "video/x-m4v"),
+        (".mov", "video/quicktime"),
+        (".mp4", "video/mp4"),
+        (".png", "image/png"),
+        (".svg", "image/svg+xml"),
+        (".webp", "image/webp"),
+    ];
     match known.iter().find(|(_, known)| *known == mime) {
         Some((extension, _)) => (*extension).to_owned(),
         None => {
-            let kind = mime.strip_prefix("video/").unwrap_or(&mime);
+            let kind = mime.split_once('/').map_or(mime.as_str(), |(_, kind)| kind);
             format!(
                 ".{}",
                 kind.chars().filter(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '+' | '-')).collect::<String>()
@@ -70,12 +83,13 @@ pub fn kept_video_extension(mime: &str) -> String {
     }
 }
 
-/// Named for its content and written once; a video that cannot be written keeps its bytes rather than being dropped.
-fn write_video(directory: &Path, base64: &str, mime: &str) -> Option<String> {
+/// Named for its content and written once; a file that cannot be written keeps its bytes rather than being dropped.
+fn write_media(directory: &Path, base64: &str, mime: &str) -> Option<String> {
     use base64::Engine;
     let bytes = base64::engine::general_purpose::STANDARD.decode(base64.trim()).ok()?;
     let file = directory.join(format!("{}{}", opencode_util::hash::sha256_hex(&bytes), kept_video_extension(mime)));
     if file.exists() {
+        touch(&file);
         return Some(file.to_string_lossy().into_owned());
     }
     let temporary = directory.join(format!("{}.{}.tmp", file.file_name()?.to_string_lossy(), opencode_local::id::v4()));
@@ -89,10 +103,26 @@ fn write_video(directory: &Path, base64: &str, mime: &str) -> Option<String> {
     Some(file.to_string_lossy().into_owned())
 }
 
+/// `keepPromptMedia`: restarts the grace window of each kept file `prompt` names, for a prompt put back in the
+/// composer: the entry it came from may have been the last to name them.
+pub fn keep(prompt: &Value, state: &Path) {
+    let directory = prompt_media_directory(state);
+    let files = prompt["files"].as_array().map(Vec::as_slice).unwrap_or_default();
+    for path in files.iter().filter_map(|file| file["path"].as_str()).map(Path::new) {
+        if path.parent() == Some(directory.as_path()) {
+            touch(path);
+        }
+    }
+}
+
+fn touch(path: &Path) {
+    let _ = fs::File::options().write(true).open(path).and_then(|file| file.set_modified(std::time::SystemTime::now()));
+}
+
 /// Long enough for a draft in another window to reach history or the stash. Reusing a kept video restarts it.
 const PROMPT_MEDIA_GRACE: std::time::Duration = std::time::Duration::from_secs(24 * 60 * 60);
 
-/// `prunePromptMedia`: deletes the kept videos no history or stash entry names. A file is named for its content, so
+/// `prunePromptMedia`: deletes the kept media no history or stash entry names. A file is named for its content, so
 /// its name in either file's text is a reference. A file written within the grace window may belong to another
 /// window's draft and stays, and nothing is deleted when either file cannot be read.
 pub fn prune_prompt_media(state: &Path, now: std::time::SystemTime) {
@@ -153,8 +183,10 @@ pub fn sendable(entry: &Value, local: bool, server: Option<&str>) -> (Value, Vec
 /// files that cannot be read within the attachment limit are left out.
 pub fn read_kept(prompt: &Value) -> Vec<(usize, String, String)> {
     use base64::Engine;
-    let files = prompt["files"].as_array().cloned().unwrap_or_default();
-    files
+    prompt["files"]
+        .as_array()
+        .map(Vec::as_slice)
+        .unwrap_or_default()
         .iter()
         .enumerate()
         .filter_map(|(index, file)| {
@@ -165,11 +197,52 @@ pub fn read_kept(prompt: &Value) -> Vec<(usize, String, String)> {
             let bytes = fs::read(path).ok().filter(|bytes| bytes.len() as u64 == info.len())?;
             let extension =
                 Path::new(path).extension().map(|ext| ext.to_string_lossy().to_lowercase()).unwrap_or_default();
-            // The file's type when it is a video's, else a video type named for its extension.
+            // The file's type when it is an image's or a video's, else a video type named for its extension.
             let typed = opencode_util::mime::mime_type(path);
-            let mime = if typed.starts_with("video/") { typed.to_owned() } else { format!("video/{extension}") };
+            let media = typed.starts_with("video/") || typed.starts_with("image/");
+            let mime = if media { typed.to_owned() } else { format!("video/{extension}") };
             let data = base64::engine::general_purpose::STANDARD.encode(bytes);
             Some((index, uri.to_owned(), format!("data:{mime};base64,{data}")))
         })
         .collect()
+}
+
+/// Puts what [`read_kept`] read into `prompt`, in each file that still has the uri it was read for; whether any.
+pub fn put_kept(prompt: &mut Value, read: Vec<(usize, String, String)>) -> bool {
+    let mut changed = false;
+    for (index, uri, data) in read {
+        let file = prompt.get_mut("files").and_then(Value::as_array_mut).and_then(|files| files.get_mut(index));
+        if let Some(file) = file.filter(|file| file["uri"].as_str() == Some(uri.as_str())) {
+            file["uri"] = Value::String(data);
+            changed = true;
+        }
+    }
+    changed
+}
+
+#[cfg(test)]
+mod tests {
+    use serde_json::json;
+
+    /// A pasted image goes to history as its file and reads back; once pruned, a submit leaves it out by name.
+    #[test]
+    fn a_kept_image_reads_back_until_its_file_is_gone() {
+        let state = opencode_util::temp::tempdir().unwrap();
+        let prompt =
+            json!({"text": "x", "pasted": [], "files": [{"uri": "data:image/png;base64,iVBO", "name": "a.png"}]});
+        let kept = super::persistable(&prompt, state.path(), "");
+        assert!(kept["files"][0]["uri"].as_str().unwrap().starts_with("file:"));
+        assert_eq!(super::read_kept(&kept)[0].2, "data:image/png;base64,iVBO");
+        std::fs::remove_file(kept["files"][0]["path"].as_str().unwrap()).unwrap();
+        assert!(super::read_kept(&kept).is_empty());
+        assert_eq!(super::sendable(&kept, true, None).1, ["a.png"]);
+    }
+
+    /// A read that lands after its prompt left the composer finds no file to put its bytes in.
+    #[test]
+    fn a_kept_read_after_its_prompt_left_changes_nothing() {
+        let mut cleared = json!({ "text": "", "files": [] });
+        let read = vec![(0, "file:///s/a.png".to_owned(), "data:image/png;base64,iVBO".to_owned())];
+        assert!(!super::put_kept(&mut cleared, read));
+    }
 }

@@ -10,6 +10,8 @@ import {
   QuotaExceededError,
   RateLimitError,
   TimeoutError,
+  isContextOverflow,
+  isRetryable,
   TransportError,
   UnknownProviderError,
   UnsupportedOperationError,
@@ -56,13 +58,13 @@ describe("provider error classification", () => {
     ).toMatchObject({ _tag: "InvalidRequest", classification: "context-overflow" })
   })
 
-  test("classifies Anthropic request_too_large as recoverable overflow", () => {
+  test("classifies Anthropic request_too_large as payload-too-large", () => {
     expect(
       classifyProviderFailure({
         message: '{"error":{"type":"request_too_large","message":"Request exceeds the maximum size"}}',
         status: 400,
       }),
-    ).toMatchObject({ _tag: "InvalidRequest", classification: "context-overflow" })
+    ).toMatchObject({ _tag: "InvalidRequest", classification: "payload-too-large" })
     expect(isContextOverflowMessage("413 status code (no body)")).toBe(true)
   })
 
@@ -75,6 +77,113 @@ describe("provider error classification", () => {
     expect(failures).toEqual(
       failures.map(() => expect.objectContaining({ _tag: "InvalidRequest", classification: "payload-too-large" })),
     )
+  })
+
+  test("classifies HTTP 400 request byte limits and oversized 413 TPM requests as payload-too-large", () => {
+    const byteFailures = [
+      classifyProviderFailure({
+        message: "Upstream request failed: [invalid_request_error] decoded body exceeds 50331648 bytes",
+        status: 400,
+      }),
+      classifyProviderFailure({
+        message: "The message size (30037042 bytes) exceeds 30.000MB limit.",
+        status: 400,
+      }),
+      classifyProviderFailure({
+        message: "request body too large, must be less than 20MB",
+        status: 400,
+      }),
+      classifyProviderFailure({
+        message: "Request size exceeds the limit of 20MB",
+        status: 400,
+      }),
+      classifyProviderFailure({
+        message: "Request bodies must be at most 64 MiB. Please reduce the length of the messages or attachments.",
+        rawBody: JSON.stringify({
+          error: {
+            type: "invalid_request_error",
+            code: "context_length_exceeded",
+            message: "Request bodies must be at most 64 MiB. Please reduce the length of the messages or attachments.",
+          },
+        }),
+        status: 413,
+      }),
+      classifyProviderFailure({ message: "Request exceeds the maximum size", status: 400 }),
+    ]
+    expect(byteFailures).toEqual(
+      byteFailures.map(() => expect.objectContaining({ _tag: "InvalidRequest", classification: "payload-too-large" })),
+    )
+
+    // Single-request Groq 413 TPM ("Requested > Limit") cannot succeed by waiting; keep as payload-too-large so compaction recovers.
+    expect(
+      classifyProviderFailure({
+        message:
+          "Request too large for model `qwen/qwen3.8-27b` on input tokens per minute (ITPM): Limit 7000, Requested 7362, please reduce your message size and try again.",
+        status: 413,
+      }),
+    ).toMatchObject({ _tag: "InvalidRequest", classification: "payload-too-large" })
+  })
+
+  test("classifies Copilot's 408 user_request_timeout as payload-too-large but keeps plain 408s retryable", () => {
+    const message = "Timed out reading request body. Try again, or use a smaller request size."
+    const rawBody = JSON.stringify({ error: { message, code: "user_request_timeout" } })
+    const failures = [
+      classifyProviderFailure({ message, rawBody, status: 408 }),
+      classifyProviderFailure({
+        message: "Request Timeout",
+        rawBody: JSON.stringify({ error: { message: "Request Timeout", code: "user_request_timeout" } }),
+        status: 408,
+      }),
+      classifyProviderFailure({ message, status: 408 }),
+    ]
+    expect(failures).toEqual(
+      failures.map(() => expect.objectContaining({ _tag: "InvalidRequest", classification: "payload-too-large" })),
+    )
+    expect(classifyProviderFailure({ message: "Request Timeout", status: 408 })).toBeInstanceOf(ProviderInternalError)
+  })
+
+  test("classifies media count limit rejections without matching single-file or generation limits", () => {
+    const mediaFailures = [
+      "Invalid data for image - reason too many images in request (max 32)",
+      "Too many images in request: 35 > 30",
+      "Upstream request failed: [invalid_request_error] request contains 52 images, exceeding the maximum of 50 allowed per request",
+      "Total number of images exceeds the maximum allowed of 20.",
+      "At most 8 image(s) may be provided in one prompt.",
+      "Upstream request failed: [invalid_parameter] Image count exceeds limit: 101 (max: 100)",
+      "Exceeded maximum number of images (50) allowed in the request.",
+      "Upstream request failed: [invalid_request_error] .messages[24]: Too many images: max 600 images per request, got 601",
+      "The request failed because the number of the input image (54) exceeds the limit (50).",
+      "Upstream request failed: [bad_request] This turn adds 111 images; this model takes at most 4 new images per turn.",
+      "Upstream request failed: [invalid_request_error] Too many PDFs in request: 6 > 3",
+      "Upstream request failed: [too_many_videos] A request may include one video, earlier messages included.",
+      "Too much media: 0 document pages + 102 images > 100",
+      "too many images and documents: 104 + 1 > 100",
+      "too much media",
+    ]
+    for (const message of mediaFailures) {
+      expect(classifyProviderFailure({ message, status: 400 })).toMatchObject({
+        _tag: "InvalidRequest",
+        classification: "media-limit",
+      })
+    }
+
+    const nonMediaCount = [
+      "PDF has 501 pages, which exceeds the 100-page limit.",
+      "Image total pixels exceeds maximum allowed size (5242880px), actual: 5529600px",
+      "The image you provided requires 47628 patches after processing, exceeding the limit of 30000.",
+      "messages.12.content.1.image.source.base64: image exceeds 10 MB maximum",
+      "Image exceeds the maximum image size of 5MB",
+      "image exceeds the maximum allowed image dimensions of 8000x8000 pixels",
+      "The number of image tokens (9000) exceeds the maximum allowed",
+      "too many PDF pages: max 100",
+      "You've reached your image generation limit.",
+      "You have reached your daily limit of 10 images.",
+      "Model supports at most 8192 output tokens",
+    ]
+    for (const message of nonMediaCount) {
+      const reason = classifyProviderFailure({ message, status: 400 })
+      expect(reason._tag === "InvalidRequest" ? reason.classification : undefined).not.toBe("media-limit")
+    }
   })
 
   test("does not classify rate limits as context overflow", () => {
@@ -831,6 +940,7 @@ describe("AIError details", () => {
   const everyReason = [
     new InvalidRequestError({ message, classification: "context-overflow" }),
     new InvalidRequestError({ message, classification: "payload-too-large" }),
+    new InvalidRequestError({ message, classification: "media-limit" }),
     new InvalidRequestError({ message, classification: "invalid-reasoning" }),
     new InvalidRequestError({ message }),
     new UnsupportedOperationError({ message, operation: "compact" }),
@@ -842,6 +952,7 @@ describe("AIError details", () => {
     new TransportError({ message, transport: "http", operation: "request", code: "Timeout" }),
     new TransportError({ message, transport: "websocket", operation: "read" }),
     new InvalidProviderOutputError({ message }),
+    new InvalidProviderOutputError({ message, classification: "incomplete-stream" }),
     new UnknownProviderError({ message }),
     new TimeoutError({ message, timeoutMs: 1000 }),
   ].map((reason) => new AIError({ reason }))
@@ -850,6 +961,7 @@ describe("AIError details", () => {
     expect(everyReason.map((error) => error.details.kind)).toEqual([
       "context-overflow",
       "payload-too-large",
+      "media-limit",
       "invalid-reasoning",
       "invalid-request",
       "unsupported",
@@ -860,18 +972,49 @@ describe("AIError details", () => {
       "provider",
       "timeout",
       "network",
+      "invalid-output",
       "provider",
       "provider",
       "timeout",
     ])
   })
 
-  test("context-overflow, payload-too-large and invalid-reasoning are exactly the classified invalid requests", () => {
+  test("provider kinds split by retryability, timeouts name their scope, and the guards read any value", () => {
+    const transportTimeout = (timeout?: "headers" | "chunk" | "total") =>
+      new TransportError({ message, transport: "http", operation: "read", code: "Timeout", timeout })
+    const cases = [
+      [new ProviderInternalError({ message }), { kind: "provider" }, true],
+      [new UnknownProviderError({ message }), { kind: "provider" }, true],
+      [new InvalidProviderOutputError({ message, classification: "incomplete-stream" }), { kind: "provider" }, true],
+      [
+        new InvalidProviderOutputError({ message, route: "openai-chat" }),
+        { kind: "invalid-output", route: "openai-chat" },
+        false,
+      ],
+      [transportTimeout("headers"), { kind: "timeout", scope: "headers" }, true],
+      [transportTimeout("chunk"), { kind: "timeout", scope: "chunk" }, true],
+      [transportTimeout("total"), { kind: "timeout", scope: "total" }, true],
+      [transportTimeout(), { kind: "timeout" }, true],
+      [new TimeoutError({ message, timeoutMs: 1000 }), { kind: "timeout", scope: "poll", timeoutMs: 1000 }, false],
+    ] as const
+    for (const [reason, details, retryable] of cases) {
+      const error = new AIError({ reason })
+      expect(error.details).toMatchObject(details)
+      expect([error.isRetryable, isRetryable(error)]).toEqual([retryable, retryable])
+    }
+    const overflow = new AIError({ reason: new InvalidRequestError({ message, classification: "context-overflow" }) })
+    expect([overflow.isContextOverflow, isContextOverflow(overflow)]).toEqual([true, true])
+    expect(everyReason.filter(isContextOverflow)).toEqual([everyReason[0]])
+    expect([isRetryable(new Error("retry")), isContextOverflow("context-overflow")]).toEqual([false, false])
+  })
+
+  test("context-overflow, payload-too-large, media-limit and invalid-reasoning are exactly the classified invalid requests", () => {
     const classified = (error: AIError, classification: string) =>
       error.reason._tag === "InvalidRequest" && error.reason.classification === classification
     for (const error of everyReason) {
       expect(error.details.kind === "context-overflow").toBe(classified(error, "context-overflow"))
       expect(error.details.kind === "payload-too-large").toBe(classified(error, "payload-too-large"))
+      expect(error.details.kind === "media-limit").toBe(classified(error, "media-limit"))
       expect(error.details.kind === "invalid-reasoning").toBe(classified(error, "invalid-reasoning"))
     }
   })

@@ -8,14 +8,17 @@ import { useLanguage } from "@/runtime/i18n/language"
 import { useSettings } from "@/settings/model"
 import {
   DEFAULT_CUSTOM_LAYOUT,
+  effectiveGroupBy,
   GROUP_BYS,
+  groupBysFor,
   ROW_DETAILS,
-  SHOW_COUNTS,
+  SHOW_WINDOWS,
   type GroupBy,
   type RowDetails,
-  type ShowCount,
+  type ShowWindow,
 } from "./model"
 import { NavigationLayoutDialog } from "./layout-editor"
+import { useNavigationServerCount } from "./source"
 
 const TOGGLES = ["subagents", "archived", "runningAtBottom"] as const
 
@@ -31,13 +34,20 @@ export function NavigationViewMenu(): JSX.Element {
 
   const dialog = useDialog()
 
+  const servers = useNavigationServerCount()
+
   const navigation = () => settings.navigation.get()
+
+  const groupBy = () => effectiveGroupBy(navigation().groupBy, servers())
 
   const groupByLabel = (value: GroupBy) => language.t(`navigation.setting.groupBy.${value}`)
 
   const rowDetailsLabel = (value: RowDetails) => language.t(`navigation.setting.rowDetails.${value}`)
 
-  const showLabel = (value: ShowCount) => language.t(`navigation.setting.show.${value}`)
+  const showLabel = (value: ShowWindow) =>
+    value === "custom"
+      ? language.t("navigation.setting.show.days", { count: navigation().showDays })
+      : language.t(`navigation.setting.show.${value}`)
 
   // Custom takes effect when the dialog's Done saves a layout, so cancelling keeps the previous Row details.
   const editLayout = () =>
@@ -65,7 +75,7 @@ export function NavigationViewMenu(): JSX.Element {
             <Menu.Sub gutter={4} overflowPadding={16} overlap>
               <Menu.SubTrigger
                 data-action="navigation-view-groupBy"
-                shortcut={groupByLabel(navigation().groupBy)}
+                shortcut={groupByLabel(groupBy())}
                 class="[&_[data-slot=menu-v2-item-chevron]]:text-v2-icon-icon-muted"
               >
                 <span>{language.t("navigation.setting.groupBy.title")}</span>
@@ -73,14 +83,14 @@ export function NavigationViewMenu(): JSX.Element {
               <Menu.Portal>
                 <Menu.SubContent class="min-w-[160px]">
                   <Menu.RadioGroup
-                    value={navigation().groupBy}
+                    value={groupBy()}
                     onChange={(value) => {
                       const groupBy = GROUP_BYS.find((item) => item === value)
 
                       if (groupBy) settings.navigation.set({ groupBy })
                     }}
                   >
-                    <For each={GROUP_BYS}>
+                    <For each={groupBysFor(servers())}>
                       {(value) => (
                         <Menu.RadioItem closeOnSelect={false} value={value}>
                           {groupByLabel(value)}
@@ -141,12 +151,12 @@ export function NavigationViewMenu(): JSX.Element {
                   <Menu.RadioGroup
                     value={navigation().show}
                     onChange={(value) => {
-                      const show = SHOW_COUNTS.find((item) => item === value)
+                      const show = SHOW_WINDOWS.find((item) => item === value)
 
                       if (show) settings.navigation.set({ show })
                     }}
                   >
-                    <For each={SHOW_COUNTS}>
+                    <For each={SHOW_WINDOWS}>
                       {(value) => (
                         <Menu.RadioItem closeOnSelect={false} value={value}>
                           {showLabel(value)}

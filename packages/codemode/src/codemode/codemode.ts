@@ -1,5 +1,5 @@
 import { Effect, Schema } from "effect"
-import { diagnostic } from "./diagnostic.js"
+import { Diagnostic, diagnostic, DiagnosticKind } from "./diagnostic.js"
 import type { Extension } from "./extension.js"
 import { scanProgram, scanTools } from "./scan.js"
 import { type Services, type ToolDescription, ToolRuntime } from "./tool-runtime.js"
@@ -20,7 +20,7 @@ import {
 
 export const SuspendError: typeof Language.SuspendError = Language.SuspendError
 export type SuspendError = Language.SuspendError
-export { formatLocation, fromBytes, scanProgram, scanTools, SnapshotError, toBytes }
+export { Diagnostic, DiagnosticKind, formatLocation, fromBytes, scanProgram, scanTools, SnapshotError, toBytes }
 export type { Snapshot, SnapshotHeader }
 
 /** A program parsed and compiled by `compile`, which `execute` and `program` run as they would its source. */
@@ -44,6 +44,7 @@ export type {
   ToolCall,
   ToolDescription,
   ToolInvocation,
+  Unlisted,
 } from "./tool-runtime.js"
 /** Signature-construction helpers for host-owned catalog instructions. */
 export { searchSignature, toolExpression } from "./tool-runtime.js"
@@ -96,6 +97,8 @@ export type SessionStore = Language.SessionStore
 export type SessionBinding = Language.SessionBinding
 export type SessionBindingKind = Language.SessionBindingKind
 export type UnloadResult = Language.UnloadResult
+export type TrimOptions = Language.TrimOptions
+export type TrimResult = Language.TrimResult
 
 /** Options for `runtime.experimental.session`. */
 export type SessionOptions = ProgramOptions & {
@@ -130,32 +133,51 @@ export type Session<R = never> = {
   ) => Program<R, SnapshotError>
   readonly suspend: (options?: SuspendOptions) => Effect.Effect<Suspended, SuspendError>
   readonly unload: (names?: ReadonlyArray<string>) => Effect.Effect<UnloadResult, SuspendError>
+  readonly trim: (options?: TrimOptions) => Effect.Effect<TrimResult, SuspendError>
   readonly save: (options?: SuspendOptions) => Effect.Effect<Snapshot, SuspendError>
   readonly bindings: () => ReadonlyArray<SessionBinding>
 }
 
+type UnlistedResolver = (path: string) => ToolRuntime.Unlisted<any> | undefined
+type UnlistedServices<U> = [U] extends [never]
+  ? never
+  : U extends (path: string) => ToolRuntime.Unlisted<infer R> | undefined
+    ? [unknown] extends [R]
+      ? never
+      : R
+    : never
+
 /** Configuration shared by `CodeMode.make` and `CodeMode.execute`. */
-export type Options<Provided extends Record<string, unknown> = {}, Extensions extends ReadonlyArray<Extension> = []> = {
+export type Options<
+  Provided extends Record<string, unknown> = {},
+  Extensions extends ReadonlyArray<Extension> = [],
+  Unlisted extends UnlistedResolver = UnlistedResolver,
+> = {
   /** Explicit tools exposed to the program as `tools`. */
   tools?: Provided & Tools<Services<Provided>>
+  /** Resolves tools outside the visible tree by canonical dotted path. */
+  readonly unlisted?: Unlisted | undefined
   /** Hooks around every tool and extension call the program makes; see `Hooks`. */
-  hooks?: ToolRuntime.Hooks<Environment<Provided, Extensions>>
+  hooks?: ToolRuntime.Hooks<Environment<Provided, Extensions, Unlisted>>
   /** Host functions and values exposed as globals, also importable by Node module name; see `Extension.make`. */
   extensions?: Extensions
   /** Resource limits enforced on each execution. Time counts active time only, across every resume of a run. */
   limits?: ExecutionLimits
 }
 
-/** The Effect environment an execution needs: what the tools and the extensions' Effect globals require. */
-export type Environment<Provided extends Record<string, unknown>, Extensions extends ReadonlyArray<Extension>> =
-  | Services<Provided>
-  | Extension.Services<Extensions[number]>
+/** The Effect environment an execution needs: what the tools, unlisted resolver, and extensions' Effect globals require. */
+export type Environment<
+  Provided extends Record<string, unknown>,
+  Extensions extends ReadonlyArray<Extension>,
+  Unlisted extends UnlistedResolver = UnlistedResolver,
+> = Services<Provided> | Extension.Services<Extensions[number]> | UnlistedServices<Unlisted>
 
 /** Options for one CodeMode execution. */
 export type ExecuteOptions<
   Provided extends Record<string, unknown> = {},
   Extensions extends ReadonlyArray<Extension> = [],
-> = Options<Provided, Extensions> & {
+  Unlisted extends UnlistedResolver = UnlistedResolver,
+> = Options<Provided, Extensions, Unlisted> & {
   /** Source for one program in the supported JavaScript subset. */
   code: string
   /** Read-only JSON values bound in the program's outer global scope (shadowable by top-level declarations). */
@@ -168,31 +190,6 @@ export type DataValue = Schema.Json
 /** Schema for a host tool input containing CodeMode source. */
 export const Input = Schema.Struct({ code: Schema.String })
 export type Input = typeof Input.Type
-
-export const DiagnosticKind = Schema.Literals([
-  "ParseError",
-  "UnsupportedSyntax",
-  "UnknownTool",
-  "InvalidToolInput",
-  "InvalidToolOutput",
-  "InvalidDataValue",
-  "ToolCallLimitExceeded",
-  "TimeoutExceeded",
-  "ToolFailure",
-  "ExecutionFailure",
-  "Truncated",
-])
-/** Stable categories produced by program, schema, tool, limit, and truncation diagnostics. */
-export type DiagnosticKind = typeof DiagnosticKind.Type
-
-export const Diagnostic = Schema.Struct({
-  kind: DiagnosticKind,
-  message: Schema.String,
-  location: Schema.optionalKey(Schema.Struct({ line: Schema.Number, column: Schema.Number })),
-  suggestions: Schema.optionalKey(Schema.Array(Schema.String)),
-})
-/** A normalized program diagnostic safe to return across an agent tool boundary. */
-export type Diagnostic = typeof Diagnostic.Type
 
 const ToolCallSchema = Schema.Struct({ name: Schema.String })
 export const Success = Schema.Struct({
@@ -252,10 +249,7 @@ export type Runtime<R = never> = {
   readonly resume: (state: Snapshot | Uint8Array, options?: RunOptions) => Program<R, SnapshotError>
   /** Experimental APIs that may change without compatibility guarantees. */
   readonly experimental: {
-    readonly session: (
-      bindings?: Readonly<Record<string, DataValue>>,
-      options?: SessionOptions,
-    ) => Session<R>
+    readonly session: (bindings?: Readonly<Record<string, DataValue>>, options?: SessionOptions) => Session<R>
     readonly restore: (
       state: Snapshot | Uint8Array,
       options?: RestoreSessionOptions,
@@ -299,20 +293,23 @@ const validateLimit = (name: string, value: number | undefined, minimum: number)
 export const execute = <
   const Provided extends Record<string, unknown>,
   const Extensions extends ReadonlyArray<Extension> = [],
+  Unlisted extends UnlistedResolver = UnlistedResolver,
 >(
-  options: ExecuteOptions<Provided, Extensions>,
-): Effect.Effect<Result, never, Environment<Provided, Extensions>> =>
+  options: ExecuteOptions<Provided, Extensions, Unlisted>,
+): Effect.Effect<Result, never, Environment<Provided, Extensions, Unlisted>> =>
   make(options).execute(options.code, options.bindings)
 
 /** Creates an Effect-native runtime over explicit, schema-described tools and extensions. */
 export function make<
   const Provided extends Record<string, unknown> = {},
   const Extensions extends ReadonlyArray<Extension> = [],
->(options: Options<Provided, Extensions> = {}): Runtime<Environment<Provided, Extensions>> {
-  type R = Environment<Provided, Extensions>
+  Unlisted extends UnlistedResolver = UnlistedResolver,
+>(options: Options<Provided, Extensions, Unlisted> = {}): Runtime<Environment<Provided, Extensions, Unlisted>> {
+  type R = Environment<Provided, Extensions, Unlisted>
   const prepared = ToolRuntime.prepare<R>((options.tools ?? {}) as Tools<Services<Provided>>)
   const limits = resolveExecutionLimits(options.limits)
   const hooks = options.hooks ?? {}
+  const unlisted = options.unlisted as ((path: string) => ToolRuntime.Unlisted<R> | undefined) | undefined
   const extensions: ReadonlyArray<Extension> = options.extensions ?? []
   const bound = new Set([...globalNames, "tools", "search"])
   for (const extension of extensions) {
@@ -341,16 +338,16 @@ export function make<
       globals: (run) => {
         createdRun = run
         return {
-        ...ToolRuntime.globals(prepared, hooks, run, limits.maxToolCalls),
-        ...Object.fromEntries(
-          picked.flatMap((extension) =>
-            Object.entries(extension.globals).map(([name, value]) => [
-              name,
-              extensionValue(extension, name, value, hooks, run),
-            ]),
+          ...ToolRuntime.globals(prepared, hooks, run, limits.maxToolCalls, unlisted),
+          ...Object.fromEntries(
+            picked.flatMap((extension) =>
+              Object.entries(extension.globals).map(([name, value]) => [
+                name,
+                extensionValue(extension, name, value, hooks, run),
+              ]),
+            ),
           ),
-        ),
-      }
+        }
       },
       // A later extension's module name wins over an earlier one's.
       modules: Object.assign({}, ...picked.map((extension) => extension.modules ?? {})),
@@ -449,15 +446,15 @@ const extensionValue = <R>(
   hooks: ToolRuntime.Hooks<R>,
   run: Run,
 ): unknown => {
-  if (value instanceof Host.Fn || value instanceof Host.DurableFn || value instanceof Host.Namespace) {
+  if (
+    value instanceof Host.Fn ||
+    value instanceof Host.DurableFn ||
+    value instanceof Host.Namespace ||
+    typeof value === "function"
+  ) {
     const observing = observeHooks(extension, label, hooks, run)
     const made = lowered(value) as Host.Fn<unknown> | Host.DurableFn<unknown> | Host.Namespace<unknown>
     return observing === undefined ? made : Host.observe(made, observing)
-  }
-  if (typeof value === "function") {
-    const plain = extensionPlain(value)
-    const observing = observeHooks(extension, label, hooks, run)
-    return observing === undefined ? plain : Host.observe(plain, observing)
   }
   if (typeof value !== "object" || value === null) return value
   const prototype = Object.getPrototypeOf(value)
@@ -630,6 +627,7 @@ const reportedSession = <R>(session: Language.Session<R>, sessionRun?: Run): Ses
   },
   suspend: (options) => Effect.map(session.suspend(options), cloneSuspended),
   unload: (names) => session.unload(names),
+  trim: (options) => session.trim(options),
   save: (options) => session.save(options),
   bindings: () => session.bindings(),
 })

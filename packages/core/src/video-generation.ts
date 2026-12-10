@@ -47,6 +47,8 @@ const PREFIX = "video:"
  */
 const LEADER = "video-leader"
 const TTL = Duration.minutes(1)
+/** Download failures worth another try; a refused or invalid request fails the same way again. */
+const RETRYABLE = new Set<Generate.ProviderRequestError["reason"]>(["provider", "overloaded", "rate_limit"])
 
 const WINDOWS_DRIVE_OR_UNC = /^(?:[A-Za-z]:[\\/]|\\\\|\/\/)/
 
@@ -232,12 +234,20 @@ const layer = Layer.effect(
         ),
       )
       if (status.status === "running") return
-      if (status.status === "error") {
-        const reason = status.reason ?? "failed"
-        return yield* finish(id, job, { status: "error", reason, error: `The provider reported the job as ${reason}` })
-      }
+      if (status.status === "failed")
+        return yield* finish(id, job, { status: "error", reason: "failed", error: status.error.message })
+      if (status.status !== "completed")
+        return yield* finish(id, job, {
+          status: "error",
+          reason: status.status,
+          error: `The provider reported the job as ${status.status}`,
+        })
       const outcome = yield* download(job).pipe(
-        Effect.retry({ times: 2, schedule: Schedule.exponential("1 second") }),
+        Effect.retry({
+          times: 2,
+          schedule: Schedule.exponential("1 second"),
+          while: (error) => error._tag === "Generate.ProviderRequestError" && RETRYABLE.has(error.reason),
+        }),
         Effect.map((written): Outcome => ({ status: "completed", blobs: written })),
         Effect.catch((error) => Effect.succeed<Outcome>({ status: "error", reason: "failed", error: error.message })),
       )

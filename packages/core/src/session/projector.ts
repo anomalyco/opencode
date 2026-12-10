@@ -251,7 +251,7 @@ const projectFork = Effect.fn("SessionProjector.projectFork")(function* (
           time_created: row.time_created,
           time_updated: row.time_updated,
           // Split parents' envelopes carry no content, so only unsplit parents' inline media moves here.
-          data: media ? yield* SessionBlob.externalizeRow(db, row.data) : row.data,
+          data: media ? yield* SessionBlob.externalizeRow(row.data) : row.data,
         }
         // A fork owns neither the original session's subagents nor its background jobs, and a summary
         // references the first message it kept, which the fork copied under a new ID.
@@ -307,7 +307,7 @@ const projectFork = Effect.fn("SessionProjector.projectFork")(function* (
       const partValues: Array<typeof SessionPartTable.$inferInsert> = yield* Effect.forEach(storedParts, (part) =>
         Effect.gen(function* () {
           const data = media ? SessionBlob.split(part.data) : undefined
-          if (data?.moved) yield* SessionBlob.save(db, data.blobs)
+          if (data?.moved) yield* SessionBlob.save(data.blobs)
           return {
             message_id: idMap.get(part.message_id)!,
             session_id: event.data.sessionID,
@@ -338,8 +338,20 @@ const projectFork = Effect.fn("SessionProjector.projectFork")(function* (
   }
   if (copiedSeq !== undefined) yield* Bus.reserveSequence(db, event.data.sessionID, copiedSeq)
   yield* repl.fork(db, event.data.parentID, event.data.sessionID, copiedSeq)
-  if (event.data.instructions)
-    yield* InstructionState.initialize(db, event.data.sessionID, event.durable.seq, event.data.instructions)
+  if (event.data.instructions) {
+    // The parent's state through the copied history keeps the fork's prompt identical to the parent's, so it reuses the
+    // parent's prompt cache. Before the parent's last compaction that state is gone; the newest values then supersede
+    // every copied notice instead.
+    const epoch = copiedSeq === undefined ? undefined : yield* InstructionState.at(db, event.data.parentID, copiedSeq)
+    yield* epoch
+      ? InstructionState.initialize(db, event.data.sessionID, epoch.epochStart, epoch.initial, epoch)
+      : InstructionState.initialize(
+          db,
+          event.data.sessionID,
+          Math.max(event.durable.seq, (copiedSeq ?? -1) + 1),
+          event.data.instructions,
+        )
+  }
 })
 
 /**
@@ -549,7 +561,7 @@ function messageWrites(db: DatabaseService, event: MessageEvent): Writes {
         .pipe(Effect.orDie)
   })
   const updateMessage = Effect.fnUntraced(function* (message: SessionMessage.Info) {
-    const stored = yield* SessionBlob.externalize(db, message)
+    const stored = yield* SessionBlob.externalize(message)
     const { id: _, type, ...data } = encodeStored(stored)
     const parts = message.type === "assistant" && "content" in data ? yield* partRows(message.id) : []
     const updated = yield* db
@@ -712,7 +724,7 @@ function partRowWrites(db: DatabaseService, event: MessageEvent): Writes {
       return Effect.gen(function* () {
         const owner = yield* prepareAssistantParts(messageID, true)
         if (!owner) return
-        const data = SessionHistory.encodePart(yield* SessionBlob.externalizePart(db, part))
+        const data = SessionHistory.encodePart(yield* SessionBlob.externalizePart(part))
         const next = yield* db
           .select({ ordinal: sql<number>`coalesce(max(${SessionPartTable.ordinal}) + 1, 0)` })
           .from(SessionPartTable)
@@ -758,7 +770,7 @@ function partRowWrites(db: DatabaseService, event: MessageEvent): Writes {
         const updated = produce(current, recipe)
         if (updated === current) return
         // `externalizePart` returns the same part when it moved nothing, so streaming updates skip the ref tables.
-        const stored = yield* SessionBlob.externalizePart(db, updated)
+        const stored = yield* SessionBlob.externalizePart(updated)
         const data = SessionHistory.encodePart(stored)
         yield* db
           .update(SessionPartTable)
@@ -774,7 +786,7 @@ function partRowWrites(db: DatabaseService, event: MessageEvent): Writes {
         const owner = yield* prepareAssistantParts(messageID, false)
         if (!owner) return
         yield* db.delete(SessionPartTable).where(eq(SessionPartTable.message_id, messageID)).run().pipe(Effect.orDie)
-        const stored = yield* Effect.forEach(parts, (part) => SessionBlob.externalizePart(db, part))
+        const stored = yield* Effect.forEach(parts, (part) => SessionBlob.externalizePart(part))
         const partRows = stored.map((part, ordinal) =>
           partRow(event.data.sessionID, messageID, ordinal, SessionHistory.encodePart(part), event.created),
         )
@@ -797,7 +809,7 @@ const insertMessage = Effect.fnUntraced(function* (
   event: SessionEvent.DurableEvent,
   message: SessionMessage.Info | SessionStored.User,
 ) {
-  const stored = yield* SessionBlob.externalize(db, message)
+  const stored = yield* SessionBlob.externalize(message)
   const { id: _, type, ...data } = encodeStored(stored)
   const timeCreated = DateTime.toEpochMillis(message.time.created)
   // Assistant content goes to session_part rows; the message row keeps an empty envelope.

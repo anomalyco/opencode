@@ -24,13 +24,13 @@ struct Inner {
     /// Keep claims mounted only while the sidebar is visible.
     slots: RefCell<Vec<SlotMount>>,
     open: Cell<bool>,
-    /// `session.sidebar` as last seen; quiet, a change of it closes what the toggle opened.
+    /// `session.sidebar` as last seen; a change of it closes what the toggle opened.
     configured: Cell<Option<SidebarSetting>>,
     /// The width the panel was last given.
     width: Cell<u16>,
     /// Floated by a click on the footer's indicator: an overlay at any width, which no layout state records.
     floating: Cell<bool>,
-    /// The floating panel's slide in or out (`drawer-slide`).
+    /// The floating panel's slide in or out.
     slider: Rc<crate::frame::slide::Slider>,
     placed: Cell<Place>,
     /// Whether a plugin panel of this session showed at the last layout.
@@ -38,7 +38,7 @@ struct Inner {
     /// The terminal of this session shown at the last layout.
     terminal: RefCell<Option<String>>,
     layers: RefCell<Vec<Disposer>>,
-    /// The toggle's layer and its title, which says what it will do under `quiet-chrome`.
+    /// The toggle's layer and its title, which says what it will do.
     toggle: RefCell<Option<(&'static str, Disposer)>>,
     this: Weak<Inner>,
 }
@@ -104,8 +104,7 @@ pub fn mount(tui: &Tui, row: &View, session: &SessionID) -> Sidebar {
         toggle: RefCell::default(),
         this: this.clone(),
     });
-    // A click on the scrim, outside the panel, closes the floating sidebar; quiet, any sidebar shown over the
-    // transcript, however it opened, as its bar or key would.
+    // A click on the scrim, outside the panel, closes any sidebar shown over the transcript, as its bar or key would.
     let weak = Rc::downgrade(&inner);
     let owner = tui.weak();
     inner.overlay.on_mouse(move |_, event| {
@@ -115,7 +114,7 @@ pub fn mount(tui: &Tui, row: &View, session: &SessionID) -> Sidebar {
         }
         if inner.floating.get() {
             inner.close_float(&tui);
-        } else if quiet(&tui) && inner.placed.get() == Place::Overlay {
+        } else if inner.placed.get() == Place::Overlay {
             inner.set_shown(&tui, false);
             if let Some(textarea) = tui.textarea.borrow().as_ref() {
                 tui.app.focus(textarea);
@@ -124,12 +123,11 @@ pub fn mount(tui: &Tui, row: &View, session: &SessionID) -> Sidebar {
     });
     let weak = Rc::downgrade(&inner);
     let owner = tui.weak();
-    let size = Cell::new((app.size(), 0));
+    let size = Cell::new((app.size(), 0.0));
     row.on_resize(move |cx, rect| {
         let (Some(inner), Some(tui)) = (weak.upgrade(), owner.upgrade()) else { return };
-        // Quiet, hiding the tabs widens the row without a resize, and `auto` reads the room the row has.
-        let row = if quiet(&tui) { rect.width as u16 } else { 0 };
-        let next = (cx.app().size(), row);
+        // Hiding the tabs widens the row without a resize, and `auto` reads the room the row has.
+        let next = (cx.app().size(), rect.width);
         if size.replace(next) == next {
             return;
         }
@@ -145,9 +143,9 @@ pub fn mount(tui: &Tui, row: &View, session: &SessionID) -> Sidebar {
     });
     crate::frame::sidebar_mounted(tui, session, relay);
     let settings = tui.settings.subscribe(bind!(inner, |inner, tui| {
-        // Quiet, the setting is the user's latest word over a toggle before it (`frame::follow_sidebar_setting`).
+        // The setting is the user's latest word over a toggle before it (`frame::follow_sidebar_setting`).
         let configured = crate::frame::configured_sidebar(tui);
-        if inner.configured.replace(configured) != configured && quiet(tui) {
+        if inner.configured.replace(configured) != configured {
             inner.open.set(false);
         }
         inner.layout(tui)
@@ -280,7 +278,7 @@ impl Inner {
         }
         crate::frame::sidebar_placed(tui, &self.session, place != Place::Hidden, place == Place::Docked);
         let before = self.placed.replace(place);
-        if self.toggle.borrow().as_ref().is_some_and(|(title, _)| *title != toggle_title(tui, place)) {
+        if self.toggle.borrow().as_ref().is_some_and(|(title, _)| *title != toggle_title(place)) {
             // The command that ran may be in the layer this replaces.
             let weak = self.this.clone();
             tui.app.defer(bind!(tui.weak(), |tui, _| if let Some(inner) = weak.upgrade() {
@@ -384,14 +382,8 @@ impl Inner {
         self.floating.set(false);
         let visible = !shown;
         let value = if visible { "hide" } else { "auto" };
-        // Quiet, showing and hiding is layout, kept beside the tabs' widths, not a config edit.
-        if quiet(tui) {
-            crate::frame::save_layout(tui, crate::frame::SIDEBAR_LAYOUT, json!(value), None);
-        } else {
-            crate::dialogs::settings::update(tui, move |draft| {
-                crate::dialogs::settings::set_path(draft, &["session", "sidebar"], json!(value));
-            });
-        }
+        // Showing and hiding is layout, kept beside the tabs' widths, not a config edit.
+        crate::frame::save_layout(tui, crate::frame::SIDEBAR_LAYOUT, json!(value), None);
         self.open.set(!visible);
         if !visible && tui.panels.current().is_some_and(|panel| panel.session == self.session.0) {
             tui.panels.close(tui);
@@ -405,28 +397,17 @@ impl Inner {
 }
 
 fn setting(tui: &Tui) -> SidebarSetting {
-    let stored =
-        quiet(tui).then(|| crate::frame::layout_value(tui, crate::frame::SIDEBAR_LAYOUT)).and_then(|value| match value
-            .as_str()
-        {
-            Some("hide") => Some(SidebarSetting::Hide),
-            Some("auto") => Some(SidebarSetting::Auto),
-            _ => None,
-        });
+    let stored = match crate::frame::layout_value(tui, crate::frame::SIDEBAR_LAYOUT).as_str() {
+        Some("hide") => Some(SidebarSetting::Hide),
+        Some("auto") => Some(SidebarSetting::Auto),
+        _ => None,
+    };
     stored.or_else(|| crate::frame::configured_sidebar(tui)).unwrap_or(SidebarSetting::Auto)
 }
 
-fn quiet(tui: &Tui) -> bool {
-    tui.settings.experiment("quiet-chrome")
-}
-
-/// What the toggle says in the palette: quiet, what it will do.
-fn toggle_title(tui: &Tui, place: Place) -> &'static str {
-    match (quiet(tui), place) {
-        (false, _) => "Toggle sidebar",
-        (true, Place::Hidden) => "Show sidebar",
-        (true, _) => "Hide sidebar",
-    }
+/// What the toggle says in the palette: what it will do.
+fn toggle_title(place: Place) -> &'static str {
+    if place == Place::Hidden { "Show sidebar" } else { "Hide sidebar" }
 }
 
 /// Registers `session.sidebar.toggle`, titled for where the sidebar is, in place of the last.
@@ -435,17 +416,19 @@ fn install_toggle(tui: &Tui, inner: &Rc<Inner>) {
     let owner = tui.weak();
     let toggle = move |input: Option<&str>, _: Option<&opentui::input::KeyEvent>| {
         let (Some(inner), Some(tui)) = (weak.upgrade(), owner.upgrade()) else { return };
-        // The footer's indicator floats it (quiet chrome); the key docks or hides it.
-        match input == Some("float") && quiet(&tui) {
+        // The footer's indicator floats it; the key docks or hides it.
+        match input == Some("float") {
             true => inner.float(&tui),
             false => inner.toggle(&tui),
         }
         tui.dialogs.clear();
     };
-    let title = toggle_title(tui, inner.placed.get());
+    let title = toggle_title(inner.placed.get());
+    // Not while the media viewer covers the sidebar.
     let layer = KeymapLayer::global(vec![
         TuiCommand::new("session.sidebar.toggle", toggle).title(title).group("Session").palette().bind(Bind::Default),
-    ]);
+    ])
+    .enabled(Condition::when(bind!(tui, |tui| !tui.media.viewer_open())));
     match tui.keymap.layer(layer) {
         Ok(disposer) => *inner.toggle.borrow_mut() = Some((title, disposer)),
         Err(error) => log::error!("sidebar keymap layer: {error}"),
