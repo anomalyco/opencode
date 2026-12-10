@@ -205,11 +205,3 @@ function netscapeRow(line: string): (ImportedCookie | undefined)[] {
     },
   ]
 }
-
-/**
- * Chromium's own user agent for this version: without the app's and Electron's product tokens, which sign-in pages
- * such as Google's refuse as an embedded browser.
- */
-export function browserUserAgent(agent: string) {
-  return agent.replace(/ (?!(?:AppleWebKit|Chrome|Safari|Mobile|Version)\/)[^\s()/]+\/\S+/g, "")
-}
