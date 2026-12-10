@@ -20,6 +20,7 @@ import { deltaChunk, finishChunk } from "./lib/openai-chunks.js"
 import { sseEvents, sseRaw } from "./lib/sse.js"
 import { it } from "./lib/effect.js"
 import { generateResponse } from "./lib/response.js"
+import { session, through } from "./lib/websocket.js"
 
 const request = HttpClientRequest.post("https://provider.test/v1/chat?api_key=secret&key=secret&debug=1").pipe(
   HttpClientRequest.setHeaders(Headers.fromInput({ authorization: "Bearer secret", "x-safe": "visible" })),
@@ -878,7 +879,7 @@ describe("WebSocket channel execution", () => {
       expect(observed).toEqual({ url: "wss://provider.test/responses", options: { headers } })
       const event = new CloseEvent("close", { code: 1011, reason: "upstream trace: req_close" })
       socket.dispatchEvent(event)
-      const error = yield* connection.messages.pipe(Stream.runDrain, Effect.flip)
+      const error = yield* connection.receive.pipe(Stream.runDrain, Effect.flip)
 
       expect(error.reason).toMatchObject({ _tag: "Transport", code: "1011", phase: "close" })
       expect(error.message).toBe("WebSocket closed with code 1011")
@@ -914,7 +915,7 @@ describe("WebSocket channel execution", () => {
 
       socket.readyState = globalThis.WebSocket.OPEN
       const connection = yield* open
-      const sent = yield* connection.sendText("create").pipe(Effect.flip)
+      const sent = yield* connection.send("create").pipe(Effect.flip)
       expect(sent.reason.cause).toBe(cause)
       expect(sent.message).toBe(cause.message)
       yield* connection.close
@@ -930,15 +931,14 @@ describe("WebSocket channel execution", () => {
         status: 101,
         headers: { upgrade: "websocket" },
       })
-      const executor = WebSocketTransport.makeDirect({
-        open: () =>
-          Effect.succeed({
-            http,
-            sendText: () => Effect.void,
-            messages: Stream.make(frame),
-            close: Effect.void,
-          }),
-      })
+      const executor = WebSocketTransport.makeDirect(() =>
+        Effect.succeed({
+          http,
+          send: () => Effect.void,
+          receive: Stream.make(frame),
+          close: Effect.void,
+        }),
+      )
       const execution = yield* executor.execute({
         connect: { url: "wss://provider.test/responses", headers: Headers.empty },
         fallback: () => Stream.empty,
@@ -970,26 +970,25 @@ describe("WebSocket channel execution", () => {
   it.effect("retains diagnostic fields when annotating transport delivery", () =>
     Effect.gen(function* () {
       const cause = new Error("connection closed")
-      const executor = WebSocketTransport.makeDirect({
-        open: () =>
-          Effect.succeed({
-            sendText: () => Effect.void,
-            messages: Stream.fail(
-              new AIError({
-                reason: new TransportError({
-                  message: "Socket closed",
-                  transport: "websocket",
-                  operation: "read",
-                  phase: "close",
-                  recovery: "retry-full",
-                  body: "server close detail",
-                  cause,
-                }),
+      const executor = WebSocketTransport.makeDirect(() =>
+        Effect.succeed({
+          send: () => Effect.void,
+          receive: Stream.fail(
+            new AIError({
+              reason: new TransportError({
+                message: "Socket closed",
+                transport: "websocket",
+                operation: "read",
+                phase: "close",
+                recovery: "retry-full",
+                body: "server close detail",
+                cause,
               }),
-            ),
-            close: Effect.void,
-          }),
-      })
+            }),
+          ),
+          close: Effect.void,
+        }),
+      )
       const execution = yield* executor.execute({
         connect: { url: "wss://provider.test/responses", headers: Headers.empty },
         fallback: () => Stream.empty,
@@ -1013,14 +1012,13 @@ describe("WebSocket channel execution", () => {
       const sent = yield* Ref.make("")
       const closed = yield* Ref.make(false)
       const observed = yield* Ref.make(0)
-      const webSocket = WebSocketTransport.makeDirect({
-        open: () =>
-          Effect.succeed({
-            sendText: (message) => Ref.set(sent, message),
-            messages: Stream.make("one", "done", "late"),
-            close: Ref.set(closed, true),
-          }),
-      })
+      const webSocket = WebSocketTransport.makeDirect(() =>
+        Effect.succeed({
+          send: (message) => Ref.set(sent, message),
+          receive: Stream.make("one", "done", "late"),
+          close: Ref.set(closed, true),
+        }),
+      )
       const received = yield* Effect.scoped(
         Effect.gen(function* () {
           const execution = yield* webSocket.execute({
@@ -1064,7 +1062,7 @@ describe("WebSocket channel execution", () => {
       })
       socket.readyState = globalThis.WebSocket.CLOSED
 
-      const error = yield* connection.sendText("create").pipe(Effect.flip)
+      const error = yield* connection.send("create").pipe(Effect.flip)
 
       expect(error.reason).toMatchObject({ _tag: "Transport", phase: "send", delivery: "not-sent" })
       expect(socket.sends).toBe(0)
@@ -1091,20 +1089,30 @@ describe("WebSocket channel execution", () => {
           }),
       })
 
-      const response = yield* generateResponse(request, {
-        webSocket: executor(Stream.fromArray(frames)),
-      }).pipe(Effect.provide(fixedResponse("")))
+      const response = yield* generateResponse(request, { webSocket: session }).pipe(
+        Effect.provideContext(through(executor(Stream.fromArray(frames)))),
+        Effect.provide(fixedResponse("")),
+      )
       expect(response.text).toBe("Hi")
       expect(yield* Ref.get(commits)).toBe(1)
 
       yield* ai
-        .generate(request, { webSocket: executor(Stream.make("not-json")) })
-        .pipe(Effect.provide(fixedResponse("")), Effect.flip)
+        .generate(request, { webSocket: session })
+        .pipe(
+          Effect.provideContext(through(executor(Stream.make("not-json")))),
+          Effect.provide(fixedResponse("")),
+          Effect.flip,
+        )
       expect(yield* Ref.get(commits)).toBe(1)
 
       yield* ai
-        .stream(request, { webSocket: executor(Stream.fromArray(frames)) })
-        .pipe(Stream.take(1), Stream.runDrain, Effect.provide(fixedResponse("")))
+        .stream(request, { webSocket: session })
+        .pipe(
+          Stream.take(1),
+          Stream.runDrain,
+          Effect.provideContext(through(executor(Stream.fromArray(frames)))),
+          Effect.provide(fixedResponse("")),
+        )
       expect(yield* Ref.get(commits)).toBe(1)
     }),
   )
@@ -1125,8 +1133,13 @@ describe("WebSocket channel execution", () => {
           }),
       }
       const fiber = yield* ai
-        .stream(request, { webSocket: executor })
-        .pipe(Stream.runDrain, Effect.provide(fixedResponse("")), Effect.forkChild({ startImmediately: true }))
+        .stream(request, { webSocket: session })
+        .pipe(
+          Stream.runDrain,
+          Effect.provideContext(through(executor)),
+          Effect.provide(fixedResponse("")),
+          Effect.forkChild({ startImmediately: true }),
+        )
 
       yield* Deferred.await(started)
       yield* Fiber.interrupt(fiber)

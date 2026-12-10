@@ -9,7 +9,7 @@ import {
   type ToolCall,
 } from "@opencode/ai/effect"
 import type { Agent } from "@opencode/schema/agent"
-import { Cause, Clock, Data, Deferred, Effect, Exit, Fiber, Option, Stream } from "effect"
+import { Cause, Clock, Context, Data, Deferred, Effect, Exit, Fiber, Option, Stream } from "effect"
 import { SessionError } from "@opencode/schema/session-error"
 import { Bus } from "../../bus.js"
 import { Permission } from "../../permission.js"
@@ -149,6 +149,7 @@ export const make = Effect.gen(function* () {
     // Read to the end, not just the finish event, so the next request can reuse this response.
     // The span covers only the provider stream, so model time separates from tools, which run in this consumer.
     const providerStream = llm.stream(input.prepared.request, input.prepared.options).pipe(
+      Stream.provideContext(input.prepared.context ?? Context.empty()),
       Stream.withSpan("LLM.stream", { attributes: modelAttributes }),
       Stream.runForEach((event) =>
         Effect.gen(function* () {
@@ -169,8 +170,23 @@ export const make = Effect.gen(function* () {
                   if (input.endsTurnTool !== undefined && event.name === input.endsTurnTool) endsTurn = true
                   return publisher.toolExecution(event.id, event.name, outcome)
                 }),
+                // A failed tool's message reaches the model like its output does, so it gets the same limits.
                 Effect.catchTag("Tool.Error", (error) =>
-                  publisher.failTool(event.id, toSessionError(error), error.metadata).pipe(Effect.asVoid),
+                  toolOutput.truncate({ content: [{ type: "text", text: error.message }] }).pipe(
+                    Effect.flatMap((bounded) =>
+                      publisher.failTool(
+                        event.id,
+                        {
+                          ...toSessionError(error),
+                          message: bounded.content
+                            .flatMap((item) => (item.type === "text" ? [item.text] : []))
+                            .join("\n"),
+                        },
+                        error.metadata,
+                      ),
+                    ),
+                    Effect.asVoid,
+                  ),
                 ),
               ),
             ).pipe(Effect.forkScoped),

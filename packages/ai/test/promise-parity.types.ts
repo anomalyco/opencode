@@ -1,10 +1,11 @@
 import type { Effect, Stream } from "effect"
+import type * as PromiseModule from "../src/index.js"
 import type { Client, Poll, RunOptions } from "../src/index.js"
+import type * as EffectModule from "../src/effect.js"
 import type { ai } from "../src/effect.js"
 
 // The Promise `ai` mirrors the Effect `ai`: same namespaces, methods, arguments and results. The only allowed differences
-// are `RunOptions` (`signal`, `middleware`) in place of the Effect-typed `http` middleware and `webSocket` executor on
-// the options bag, polling in milliseconds instead of `Duration`, Promise for Effect and AsyncIterable for Stream (in
+// are `RunOptions` (`signal`, `middleware`) in place of the Effect-typed `http` middleware, polling in milliseconds instead of `Duration`, Promise for Effect and AsyncIterable for Stream (in
 // results and arguments).
 
 type Equal<A, B> = [A, B] extends [B, A] ? true : false
@@ -12,7 +13,9 @@ type Assert<T extends Record<string, true>> = T
 
 type PromiseAI = Omit<Client, "dispose">
 type EffectAI = typeof ai
-type Helpers = "bytes" | "base64" | "dataUrl" | "chunks" | "materialize" | "file" | "write"
+// Effect values with no Promise counterpart: Promise tools throw instead of failing with `ToolFailure`, and `ai.loop`
+// runs their tools itself.
+type EffectOnly = "ToolFailure" | "ToolRuntime"
 type Namespaces = "image" | "decision" | "embedding" | "video" | "speech" | "transcription"
 
 type Signatures<F> = F extends {
@@ -38,8 +41,8 @@ type Options<P> = P extends readonly [unknown, ...infer Rest]
     ? Keyed<WithoutRunOptions<Polled<NonNullable<O>>>>
     : Keyed<{}>
 type Keyed<T> = [keyof T, T]
-// The Promise side swaps the Effect-typed `http` middleware for `RunOptions.middleware` and drops `webSocket`.
-type WithoutRunOptions<T> = T extends object ? Omit<T, keyof RunOptions | "http" | "webSocket"> : T
+// The Promise side swaps the Effect-typed `http` middleware for `RunOptions.middleware`.
+type WithoutRunOptions<T> = T extends object ? Omit<T, keyof RunOptions | "http"> : T
 // The Promise side polls in milliseconds.
 type Polled<T> = "poll" extends keyof T ? Omit<T, "poll"> & { readonly poll?: Poll } : T
 
@@ -72,8 +75,11 @@ type Same<A, B> = [Exclude<A, B> | Exclude<B, A>] extends [never]
   : { readonly drift: Exclude<A, B> | Exclude<B, A> }
 
 export type Checks = [
-  Assert<{ keys: Same<Exclude<keyof PromiseAI, Helpers>, keyof EffectAI> }>,
-  Assert<Drift<Omit<PromiseAI, Helpers | Namespaces>, Omit<EffectAI, Namespaces>>>,
+  Assert<{ exports: Same<keyof typeof PromiseModule, Exclude<keyof typeof EffectModule, EffectOnly>> }>,
+  Assert<{ media: Same<keyof typeof PromiseModule.Media, keyof typeof EffectModule.Media> }>,
+  Assert<{ api: Same<keyof typeof PromiseModule.Api, keyof typeof EffectModule.Api> }>,
+  Assert<{ keys: Same<keyof PromiseAI, keyof EffectAI> }>,
+  Assert<Drift<Omit<PromiseAI, Namespaces>, Omit<EffectAI, Namespaces>>>,
   Assert<Drift<PromiseAI["image"], EffectAI["image"]>>,
   Assert<Drift<PromiseAI["decision"], EffectAI["decision"]>>,
   Assert<Drift<PromiseAI["embedding"], EffectAI["embedding"]>>,

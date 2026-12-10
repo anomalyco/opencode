@@ -6,8 +6,8 @@ import type { ToolCallPart } from "./schema/messages.js"
 import {
   ToolDefinition,
   ToolEntry,
-  ToolOutput,
   type Freeform,
+  type ToolResultValue,
   type ToolDefinitionInput,
   type ToolEntryInput,
 } from "./schema/tools.js"
@@ -18,16 +18,16 @@ import { isRecord } from "./utils/record.js"
  * encoding services are allowed. Tools should be self-contained — anything
  * beyond pure data conversion belongs in the handler closure.
  */
-export type ToolSchema<T> = Schema.Codec<T, any, never, never>
+export type ToolSchema<T> = Schema.Codec<T, unknown, never, never>
 
 /**
  * A tool's `input`: an Effect Schema or a [Standard Schema](https://standardschema.dev) (Zod, Valibot, ArkType, ...)
  * decodes and types it; a raw JSON Schema leaves it `unknown`.
  */
-export type ToolInput = ToolSchema<any> | StandardSchemaV1 | JsonSchema.JsonSchema
+export type ToolInput = ToolSchema<unknown> | StandardSchemaV1 | JsonSchema.JsonSchema
 
 /** A tool's `output` schema next to a typed `input`: an Effect Schema or a Standard Schema. */
-export type ToolOutputSchema = ToolSchema<any> | StandardSchemaV1
+export type ToolOutputSchema = ToolSchema<unknown> | StandardSchemaV1
 
 /** The value `execute` receives for a tool `input`. */
 export type ToolInputType<Input extends ToolInput> =
@@ -39,7 +39,7 @@ export type ToolOutputValue<Output extends ToolOutputSchema> =
 
 /** The encoded or validated `output` value the model and `toModelOutput` see. */
 export type ToolOutputEncoded<Output extends ToolOutputSchema> =
-  Output extends ToolSchema<any>
+  Output extends ToolSchema<unknown>
     ? Output["Encoded"]
     : Output extends StandardSchemaV1
       ? StandardSchemaV1.InferOutput<Output>
@@ -53,7 +53,7 @@ export interface ToolExecuteContext {
 
 export type ToolExecute<Input extends ToolInput, Success extends ToolOutputSchema> = (
   input: ToolInputType<Input>,
-  context?: ToolExecuteContext,
+  context: ToolExecuteContext,
 ) => Effect.Effect<ToolOutputValue<Success>, ToolFailure>
 
 export interface ToolModelOutputInput<Input, Output> {
@@ -106,7 +106,7 @@ export type FreeformOption<Input extends ToolInput> =
  * once per tool object and cached outside it.
  */
 export interface Tool<
-  Input extends ToolInput = any,
+  Input extends ToolInput = any, // so a `Tool[]` holds tools of any schemas; `execute` is contravariant in its input
   Success extends ToolOutputSchema = any,
   Name extends string = string,
 > {
@@ -128,7 +128,7 @@ export interface ToolChangesInput {
 
 /** A tool with an `execute` handler, which `ai.loop` and `ToolRuntime.dispatch` can run. */
 export type ExecutableTool<
-  Input extends ToolInput = any,
+  Input extends ToolInput = any, // as in `Tool`
   Success extends ToolOutputSchema = any,
   Name extends string = string,
 > = Tool<Input, Success, Name> & {
@@ -186,7 +186,7 @@ export type NoExecute = { readonly [noExecute]: never }
 /** @internal Builds a tool for both clients from its options and an Effect `execute`. */
 export function build<Input extends ToolInput, Success extends ToolOutputSchema, Result, Name extends string>(
   config: ToolOptions<Input, Success, (...args: never) => Result, Name>,
-  execute: ((input: ToolInputType<Input>, context?: ToolExecuteContext) => unknown) | undefined,
+  execute: ((input: ToolInputType<Input>, context: ToolExecuteContext) => unknown) | undefined,
 ): 0 extends 1 & Result // `any`
   ? ExecutableTool<Input, Success, Name>
   : [Result, NoExecute] extends [NoExecute, Result]
@@ -196,7 +196,7 @@ export function build(
   config: Omit<ToolOptions<ToolInput, ToolOutputSchema, unknown>, "output"> & {
     readonly output?: ToolOutputSchema | JsonSchema.JsonSchema
   },
-  execute: ((input: any, context?: ToolExecuteContext) => any) | undefined,
+  execute: ((input: unknown, context: ToolExecuteContext) => any) | undefined, // each overload types `execute`
 ): Tool {
   const result: Tool = {
     name: config.name,
@@ -242,12 +242,14 @@ export const toEntry = (item: Tool | ToolEntryInput) =>
 export const toDefinitions = (tools: ReadonlyArray<Tool>): ReadonlyArray<ToolDefinition> =>
   tools.map((item) => compiled(item).definition)
 
-/** @internal The `ToolOutput` for a tool's encoded result: `toModelOutput`'s content, or a string result as text. */
-export const project = (tool: Tool, input: unknown, id: ToolCallPart["id"], output: unknown): ToolOutput =>
-  ToolOutput.make(
-    output,
-    tool.toModelOutput?.({ id, input, output }) ?? (typeof output === "string" ? [{ type: "text", text: output }] : []),
-  )
+/** @internal The result for a tool's encoded output: `toModelOutput`'s content, a string result as text, or JSON. */
+export const project = (tool: Tool, input: unknown, id: ToolCallPart["id"], output: unknown): ToolResultValue => {
+  const content: ReadonlyArray<Content> =
+    tool.toModelOutput?.({ id, input, output }) ?? (typeof output === "string" ? [{ type: "text", text: output }] : [])
+  if (content.length === 0) return { type: "json", value: output }
+  if (content.length === 1 && content[0]?.type === "text") return { type: "text", value: content[0].text }
+  return { type: "content", value: content }
+}
 
 const compile = (tool: Tool): CompiledTool => {
   const input: ToolInput = tool.input

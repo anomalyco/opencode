@@ -1,10 +1,10 @@
 import { describe, expect } from "bun:test"
-import { Effect, Fiber, Layer, Stream } from "effect"
+import { Duration, Effect, Fiber, Layer, Queue, Stream } from "effect"
 import * as TestClock from "effect/testing/TestClock"
 import { AI, AIError, Media, ai } from "../src/effect.js"
 import { XAI } from "../src/providers/xai.js"
 import { it } from "./lib/effect.js"
-import { dynamicResponse, json, observe, settle, type Call, type HandlerInput } from "./lib/http.js"
+import { dynamicResponse, json, observe, settle, watchSleeps, type Call, type HandlerInput } from "./lib/http.js"
 
 const layer = (handler: Parameters<typeof dynamicResponse>[0]) =>
   AI.layer.pipe(Layer.provideMerge(dynamicResponse(handler)))
@@ -436,7 +436,7 @@ describe("ai.video / transient read failures", () => {
   it.effect("waits for a 429 retry-after before reading the status again", () =>
     Effect.gen(function* () {
       const calls: Array<Call> = []
-      const fiber = yield* Effect.forkChild(
+      const watched = yield* watchSleeps(
         ai.video.status(model, "req_1").pipe(
           Effect.provide(
             layer((input) =>
@@ -447,13 +447,13 @@ describe("ai.video / transient read failures", () => {
             ),
           ),
         ),
-        { startImmediately: true },
       )
-      yield* TestClock.withLive(Effect.sleep("1 millis"))
+      // The request's own timeout sleeps too; wait for the retry-after one.
+      yield* Queue.take(watched.sleeps).pipe(Effect.repeat({ until: (slept) => Duration.toSeconds(slept) === 10 }))
       yield* TestClock.adjust("9 seconds")
       expect(calls).toHaveLength(1)
       yield* TestClock.adjust("1 second")
-      expect(yield* Fiber.join(fiber)).toEqual({ status: "completed" })
+      expect(yield* Fiber.join(watched.fiber)).toEqual({ status: "completed" })
       expect(calls).toHaveLength(2)
     }),
   )
@@ -477,13 +477,13 @@ describe("ai.video / transient read failures", () => {
 // Media streaming
 // ---------------------------------------------------------------------------
 
-describe("Media.Asset.stream", () => {
+describe("ai.chunks", () => {
   it.effect("streams a URL asset's bytes from the network with its download headers", () =>
     Effect.gen(function* () {
       const calls: Array<Call> = []
       const asset = Media.url("https://vidgen.x.ai/out.mp4", { mediaType: "video/mp4", headers: { "x-key": "k" } })
-      const chunks = yield* asset
-        .stream()
+      const chunks = yield* ai
+        .chunks(asset)
         .pipe(
           Stream.runCollect,
           Effect.provide(
@@ -499,9 +499,7 @@ describe("Media.Asset.stream", () => {
 
   it.effect("streams inline bytes without a request", () =>
     Effect.gen(function* () {
-      const chunks = yield* Media.bytes(new Uint8Array([4, 5]), "video/mp4")
-        .stream()
-        .pipe(Stream.runCollect)
+      const chunks = yield* ai.chunks(Media.bytes(new Uint8Array([4, 5]), "video/mp4")).pipe(Stream.runCollect)
       expect(chunks).toEqual([new Uint8Array([4, 5])])
     }).pipe(Effect.provide(dynamicResponse(() => Effect.die("inline bytes reached the network")))),
   )

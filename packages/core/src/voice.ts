@@ -1,6 +1,6 @@
 export * as Voice from "./voice.js"
 
-import { type AIError } from "@opencode/ai/effect"
+import { Secret, type AIError } from "@opencode/ai/effect"
 import {
   Realtime,
   type RealtimeEngine,
@@ -10,7 +10,7 @@ import {
   type RealtimeTransportType,
 } from "@opencode/ai/experimental"
 import { makeLocationNode } from "@opencode/util/effect/app-node"
-import { Context, Effect, Layer, Redacted, Schema } from "effect"
+import { Context, Effect, Layer, Schema } from "effect"
 import { HttpClient } from "effect/http"
 import { Credential } from "./credential.js"
 import { AIHttpClient, aiHttpClient } from "./effect/app-node-platform.js"
@@ -178,12 +178,12 @@ const openCodeLive = { provider: "opencode" } as const
  */
 const sessionAccess = (provider: string, credential: Credential.Value, model: Model.Info | undefined) => {
   if (provider !== openCodeLive.provider)
-    return credential.type === "key" ? { apiKey: Redacted.make(credential.key) } : undefined
+    return credential.type === "key" ? { apiKey: Secret.make(credential.key) } : undefined
   const baseURL = model?.settings?.baseURL
   if (credential.type === "external" || typeof baseURL !== "string") return undefined
   const orgID = credential.metadata?.orgID
   return {
-    apiKey: Redacted.make(credential.type === "oauth" ? credential.access : credential.key),
+    apiKey: Secret.make(credential.type === "oauth" ? credential.access : credential.key),
     baseURL,
     ...(typeof orgID === "string" ? { headers: { "x-opencode-org-id": orgID } } : {}),
   }

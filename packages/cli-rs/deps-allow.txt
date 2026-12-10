@@ -9,6 +9,7 @@
 # Adding a line needs a maintainer's approval. A crate that leaves the graph
 # leaves this file in the same commit.
 
+adler2
 aho-corasick
 allocator-api2
 atomic-waker
@@ -28,6 +29,7 @@ const-oid
 core_maths
 cow-utils
 cpufeatures
+crc32fast build
 crypto-common
 data-encoding
 digest
@@ -36,8 +38,10 @@ either
 equivalent
 errno
 fastrand
+filetime build
 find-msvc-tools
 fixed_decimal
+flate2
 foldhash
 form_urlencoded
 futures-channel
@@ -90,6 +94,7 @@ linux-raw-sys
 litemap
 log
 memchr
+miniz_oxide
 mio
 nonmax
 num-bigint
@@ -147,6 +152,7 @@ serde_json build
 sha1
 shlex
 signal-hook-registry
+simd-adler32
 siphasher
 slab
 smallvec
@@ -159,6 +165,7 @@ subtle
 syn
 sync_wrapper
 synstructure
+tar
 textwrap
 thiserror build
 thiserror-impl proc-macro

@@ -77,6 +77,7 @@ const STATUS = {
   succeeded: "completed",
   failed: "failed",
   cancelled: "cancelled",
+  expired: "expired",
 } as const satisfies Record<string, MediaProtocol.State>
 
 // ---------------------------------------------------------------------------

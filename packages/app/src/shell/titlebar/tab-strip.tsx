@@ -1,5 +1,4 @@
 import {
-  createComputed,
   createEffect,
   createMemo,
   createSignal,
@@ -20,10 +19,10 @@ import { Accessibility, AutoScroller, Feedback, PointerActivationConstraints } f
 import { RestrictToHorizontalAxis, RestrictToVerticalAxis } from "@dnd-kit/abstract/modifiers"
 import { RestrictToElement } from "@dnd-kit/dom/modifiers"
 import { arrayMove } from "@/runtime/array-move"
-import { tabHref, tabKey, type SessionTab, type Tab } from "@/shell/tabs/tabs"
-import { ServerConnection } from "@/runtime/server/registry"
+import { tabHref, type SessionTab, type Tab } from "@/shell/tabs/tabs"
 import { DraftTabItem, TabNavItem, type TabCloseActions } from "@/shell/titlebar/tab-nav"
-import { useGlobal, useServerCtx, type ServerCtx } from "@/runtime/server/runtime"
+import { isSidebarSelectionModifier, useSidebarSelection, type SidebarSelectableHandlers } from "./sidebar-selection"
+import { useGlobal, type ServerCtx } from "@/runtime/server/runtime"
 import { useLanguage } from "@/runtime/i18n/language"
 import { useCommand } from "@/shell/commands/command"
 import { useTabs } from "@/shell/tabs/tabs"
@@ -39,14 +38,8 @@ import { sessionMayHoldRequests, sessionTreeIDs } from "@/session/requests/sessi
 import { sessionTitle } from "@/session/title"
 import { errorMessage } from "@/shell/layout/helpers"
 import { notifySessionTabsRemoved } from "./session-events"
-import {
-  INITIAL_SESSION_TAB_LOADS_STATE,
-  selectSessionTabView,
-  transitionSessionTabLoads,
-  type SessionTabLoadsEffect,
-  type SessionTabLoadsEvent,
-  type SessionTabView,
-} from "./tab-load-machine"
+import type { SessionTabView } from "./tab-load-machine"
+import { createTabStripModel } from "./tab-strip-model"
 import { setSidebarUnread } from "@/shell/sidebar-peek"
 import { createSideFocus } from "@/runtime/plugin/closed-tabs"
 import { createEventListener } from "@solid-primitives/event-listener"
@@ -64,15 +57,6 @@ const IS_MAC = typeof navigator !== "undefined" && /(Mac|iPod|iPhone|iPad)/.test
 export const previousSessionCommand = { id: "session.previous", keybind: "alt+arrowup" }
 
 export const nextSessionCommand = { id: "session.next", keybind: "alt+arrowdown" }
-
-// A row the For loop still renders for a tab just removed from the strip.
-const hiddenTabView: SessionTabView = {
-  phase: "loading",
-  visible: false,
-  session: undefined,
-  fallbackTitle: "none",
-  fallbackDirectory: undefined,
-}
 
 function SessionTabSlot(
   props: TabCloseActions & {
@@ -102,6 +86,7 @@ function SessionTabSlot(
     combineColor?: string
     combineOrder?: "before" | "after"
     contextMenuExtra?: () => JSX.Element
+    selection?: SidebarSelectableHandlers
     onDelete: () => void
     onNavigate: (element: HTMLDivElement) => void
   },
@@ -177,6 +162,7 @@ function SessionTabSlot(
         dragging={props.customDrag ? !!props.dragSource : sortable.isDragSource()}
         orientation={props.orientation}
         contextMenuExtra={props.contextMenuExtra}
+        selection={props.selection}
       />
       {props.footer}
     </div>
@@ -296,6 +282,7 @@ function SessionTabEntry(
         combineColor={props.combineColor}
         combineOrder={props.combineOrder}
         contextMenuExtra={props.contextMenuExtra}
+        selection={{ key: `tab:${props.id}`, tab: () => props.tab }}
         onDelete={() => dialog.show(() => <DeleteDialog />)}
         onNavigate={props.onNavigate}
         onClose={props.onClose}
@@ -318,13 +305,20 @@ function createSessionTabTracker(input: {
   index: () => number
   active: () => boolean
   muted: () => boolean
-  currentTab: () => Tab | undefined
+  serverBlocked: () => boolean
   view: () => SessionTabView
 }) {
   const global = useGlobal()
   const tabs = useTabs()
-  const ctx = () => global.serverCtx(input.tab.server)
-  const session = () => input.view().session
+  const ctx = createMemo(() => global.serverCtx(input.tab.server))
+  const session = createMemo(() => input.view().session)
+  const hasPersistedTitle = createMemo(() => !!tabs.info[input.key]?.title)
+
+  const syncable = createMemo(() => {
+    const phase = input.view().phase
+
+    return phase !== "preparing" && phase !== "missing" && (!!session() || hasPersistedTitle())
+  })
 
   const status = useSessionTabAvatarState(
     () => input.tab.server,
@@ -334,35 +328,17 @@ function createSessionTabTracker(input: {
 
   createEffect(() => {
     const server = ctx()
-    const id = input.tab.sessionId
-    const phase = input.view().phase
 
     if (
-      phase === "preparing" ||
-      phase === "missing" ||
+      !syncable() ||
       !server ||
       input.active() ||
-      (!session() && !tabs.info[input.key]?.title) ||
-      server.sdk.connection.status() !== "connected"
+      server.sdk.connection.status() !== "connected" ||
+      input.serverBlocked()
     )
       return
 
-    const current = input.currentTab()
-
-    if (current?.type === "session" && current.server === input.tab.server && current.sessionId !== id) {
-      const active = server.data.session.get(current.sessionId)
-
-      if (
-        !active ||
-        server.data.location.agent.list(active.location) === undefined ||
-        server.data.location.provider.list(active.location) === undefined ||
-        server.data.location.model.list(active.location) === undefined ||
-        server.data.location.skill.list(active.location) === undefined
-      )
-        return
-    }
-
-    const timer = window.setTimeout(() => syncInactiveSession(server, id), 300 + input.index() * 50)
+    const timer = window.setTimeout(() => syncInactiveSession(server, input.tab.sessionId), 300 + untrack(input.index) * 50)
 
     onCleanup(() => window.clearTimeout(timer))
   })
@@ -372,11 +348,12 @@ function createSessionTabTracker(input: {
 
     if (!value) return
     const server = ctx()
-    tabs.rememberSessionInfo(
-      input.tab,
-      value,
-      server?.data.session.message.list(value.id).some((message) => message.type === "user") ?? false,
-    )
+
+    const prompted =
+      tabs.info[input.key]?.prompted === true ||
+      (server?.data.session.message.list(value.id).some((message) => message.type === "user") ?? false)
+
+    tabs.rememberSessionInfo(input.tab, value, prompted)
 
     if (!server) return
     createTabComposerState(tabs, input.tab, server.sdk.scope, {
@@ -633,6 +610,7 @@ function DraftTabSlot(
         dragging={props.customDrag ? !!props.dragSource : sortable.isDragSource()}
         orientation={props.orientation}
         contextMenuExtra={props.contextMenuExtra}
+        selection={{ key: `tab:${props.id}`, tab: () => props.tab }}
       />
       {props.footer}
     </div>
@@ -712,16 +690,18 @@ export function TitlebarTabStrip(props: {
   const sections = () => props.sections
   const customDrag = () => (vertical() ? props.customVerticalDrag : undefined)
 
-  const displayTabs = createMemo(
-    () =>
-      sections()?.flatMap((section) => section.tabs) ??
-      (props.hidden ? props.tabs.filter((tab) => !props.hidden?.(tab)) : props.tabs),
-  )
+  const model = createTabStripModel({
+    tabs: () => props.tabs,
+    sections,
+    hidden: () => props.hidden,
+    vertical,
+    currentTab: () => props.currentTab,
+    serverCtx: (server) => global.serverCtx(server),
+    pendingSession: (key) => appTabs.pendingSessionByKey(key),
+    persistedInfo: (key) => appTabs.info[key],
+  })
 
-  const sectionOf = createMemo(
-    () => new Map(sections()?.flatMap((section) => section.tabs.map((tab) => [tabKey(tab), section.key] as const))),
-  )
-
+  const sidebarSelection = useSidebarSelection()
   let listRef!: HTMLDivElement
   let scrollRef!: HTMLDivElement
   // Each vertical edge feathers by as much as there is left to scroll past it, so it appears and leaves without a jump.
@@ -739,141 +719,11 @@ export function TitlebarTabStrip(props: {
   onMount(() => {
     if (vertical()) createResizeObserver([scrollRef, listRef], measureFade)
   })
-  const [tabLoads, setTabLoads] = createSignal(INITIAL_SESSION_TAB_LOADS_STATE)
-  const loadTimers = new Map<number, ReturnType<typeof setTimeout>>()
-
-  const dispatchTabLoads = (event: SessionTabLoadsEvent) =>
-    untrack(() => {
-      const previous = tabLoads()
-      const next = transitionSessionTabLoads(previous, event)
-
-      if (next.state !== previous) setTabLoads(next.state)
-      next.effects.forEach(runTabLoadEffect)
-    })
-
-  function runTabLoadEffect(effect: SessionTabLoadsEffect) {
-    if (effect.type === "load.clear") {
-      clearTimeout(loadTimers.get(effect.attempt))
-      loadTimers.delete(effect.attempt)
-
-      return
-    }
-
-    const ctx = global.serverCtx(effect.server)
-    const connected = () => global.serverCtx(effect.server)?.sdk.connection.status() === "connected"
-
-    loadTimers.set(
-      effect.attempt,
-      setTimeout(
-        () =>
-          dispatchTabLoads({
-            type: "load.timed-out",
-            key: effect.key,
-            attempt: effect.attempt,
-            connected: connected(),
-          }),
-        effect.timeoutMs,
-      ),
-    )
-
-    const settle = () => {
-      const current = global.serverCtx(effect.server)
-
-      dispatchTabLoads({
-        type: "load.settled",
-        key: effect.key,
-        attempt: effect.attempt,
-        cached: !!current?.data.session.get(effect.sessionID),
-        missing: !!current?.data.session.missing(effect.sessionID),
-        connected: connected(),
-      })
-    }
-
-    void (ctx?.data.session.sync(effect.sessionID) ?? Promise.resolve()).then(settle, settle)
-  }
-
-  // Runs before the visible order below reads it, so a session tab counts as visible in the same pass it appears.
-  createComputed(() => {
-    const tabs = props.tabs.flatMap((tab) => {
-      if (tab.type !== "session") return []
-      const ctx = global.serverCtx(tab.server)
-      const key = tabKey(tab)
-
-      return [
-        {
-          key,
-          server: tab.server,
-          sessionID: tab.sessionId,
-          active: props.currentTab === tab,
-          pending: !!appTabs.pendingSession(tab.server, tab.sessionId),
-          cached: !!ctx?.data.session.get(tab.sessionId),
-          missing: !!ctx?.data.session.missing(tab.sessionId),
-          persistedTitle: !!appTabs.info[key]?.title,
-          serverReady: !!ctx,
-          connected: ctx?.sdk.connection.status() === "connected",
-        },
-      ]
-    })
-
-    dispatchTabLoads({ type: "sync", tabs })
-  })
-
-  onCleanup(() => dispatchTabLoads({ type: "disposed" }))
-
-  const views = createMemo(() => {
-    const state = tabLoads()
-
-    return new Map(
-      props.tabs.flatMap((tab) => {
-        if (tab.type !== "session") return []
-        const ctx = global.serverCtx(tab.server)
-        const key = tabKey(tab)
-
-        return [
-          [
-            key,
-            selectSessionTabView(state, key, {
-              active: props.currentTab === tab,
-              pending: appTabs.pendingSession(tab.server, tab.sessionId),
-              session: ctx?.data.session.get(tab.sessionId),
-              missing: !!ctx?.data.session.missing(tab.sessionId),
-              persisted: appTabs.info[key],
-              serverReady: !!ctx,
-            }),
-          ] as const,
-        ]
-      }),
-    )
-  })
-
-  const visibleTabs = createMemo(() =>
-    displayTabs().filter((tab) => tab.type === "draft" || !!views().get(tabKey(tab))?.visible),
-  )
-
-  const visibleTabIds = () => visibleTabs().map(tabKey)
-
-  // A section's divider shows only when a row renders on each side of it, not beside tabs still loading.
-  const dividedSections = createMemo(() => {
-    const visible = new Set(visibleTabIds())
-
-    const rendered = (section: TabStripSection) =>
-      (vertical() && !!section.header) || section.tabs.some((tab) => visible.has(tabKey(tab)))
-
-    return new Set(
-      (sections() ?? []).flatMap((section, index, list) =>
-        section.separator && rendered(section) && list.slice(0, index).some(rendered) ? [section.key] : [],
-      ),
-    )
-  })
-
-  // Every session tab this strip owns, shown or hidden in a collapsed group, keeps its status and background load.
-  const ownedSessionTabs = createMemo(() =>
-    props.tabs.filter((tab): tab is SessionTab => tab.type === "session" && !props.hidden?.(tab)),
-  )
 
   const trackers = createMemo(
-    mapArray(ownedSessionTabs, (tab, index) => {
-      const key = tabKey(tab)
+    mapArray(model.ownedSessionTabs, (tab, index) => {
+      const key = untrack(() => model.keyOf(tab))
+      const view = createMemo(() => model.view(key))
 
       return [
         key,
@@ -881,10 +731,10 @@ export function TitlebarTabStrip(props: {
           tab,
           key,
           index,
-          active: () => props.currentTab === tab,
+          active: () => model.isCurrentTab(tab),
           muted: () => (vertical() ? !!props.tabMuted?.(tab) : false),
-          currentTab: () => props.currentTab,
-          view: () => views().get(key) ?? hiddenTabView,
+          serverBlocked: () => model.isServerBlocked(tab.server),
+          view,
         }),
       ] as const
     }),
@@ -901,10 +751,10 @@ export function TitlebarTabStrip(props: {
   // Tells the closed sidebar's toggle whether any row here shows its unread dot, which the current tab never does.
   createEffect(() => {
     if (!vertical()) return
-    const current = props.currentTab ? tabKey(props.currentTab) : undefined
+    const current = props.currentTab ? model.keyOf(props.currentTab) : undefined
 
     setSidebarUnread(
-      props.tabs.some((tab) => tab !== props.currentTab && unread(tabKey(tab))) ||
+      trackers().some(([key, tracker]) => key !== current && tracker.unread()) ||
         leadingKeys().some((key) => key !== current && !!leading()?.unread(key)),
     )
     onCleanup(() => setSidebarUnread(false))
@@ -914,8 +764,8 @@ export function TitlebarTabStrip(props: {
   const tabRefs = new Map<string, () => HTMLDivElement | undefined>()
 
   const hints = createSessionRowNavigation({
-    keys: () => [...leadingKeys(), ...visibleTabIds()],
-    current: () => (props.currentTab ? tabKey(props.currentTab) : undefined),
+    keys: () => [...leadingKeys(), ...model.visibleTabIds()],
+    current: () => (props.currentTab ? model.keyOf(props.currentTab) : undefined),
     unread: (key) => unread(key) || (leadingKeys().includes(key) && !!leading()?.unread(key)),
     navigate: (key, reveal) => {
       if (leadingKeys().includes(key)) {
@@ -924,7 +774,7 @@ export function TitlebarTabStrip(props: {
         return
       }
 
-      const tab = props.tabs.find((item) => tabKey(item) === key)
+      const tab = model.tabByKey(key)
 
       if (tab) props.onNavigate(tab, reveal ? tabRefs.get(key)?.() : undefined)
     },
@@ -938,20 +788,37 @@ export function TitlebarTabStrip(props: {
   }
 
   function renderTab(tab: Tab, section?: TabStripSection) {
-    const id = tabKey(tab)
+    const id = model.keyOf(tab)
 
     const group = section ? `tab:${section.key}` : undefined
     const menuExtra = props.tabContextMenu ? () => props.tabContextMenu!(tab) : undefined
     let ref!: HTMLDivElement
-    const visibleIndex = () => visibleTabs().findIndex((item) => tabKey(item) === id)
+    const visibleIndex = createMemo(() => model.visiblePositions().get(id) ?? -1)
 
-    const others = () => visibleTabs().filter((item) => tabKey(item) !== id)
+    const hasOthers = createMemo(() => {
+      const count = model.visibleTabs().length
 
-    const after = () => visibleTabs().slice(visibleIndex() + 1)
+      return visibleIndex() >= 0 ? count > 1 : count > 0
+    })
 
-    const closeOthers = () => props.onCloseTabs(others(), tab)
+    const hasAfter = createMemo(() => {
+      const index = visibleIndex()
 
-    const closeAfter = () => props.onCloseTabs(after(), tab)
+      return index >= 0 && index + 1 < model.visibleTabs().length
+    })
+
+    const closeOthers = () =>
+      props.onCloseTabs(
+        model.visibleTabs().filter((item) => model.keyOf(item) !== id),
+        tab,
+      )
+
+    const closeAfter = () => {
+      const index = visibleIndex()
+
+      if (index < 0) return
+      props.onCloseTabs(model.visibleTabs().slice(index + 1), tab)
+    }
 
     const element = () => ref
     tabRefs.set(id, element)
@@ -959,15 +826,15 @@ export function TitlebarTabStrip(props: {
       if (tabRefs.get(id) === element) tabRefs.delete(id)
     })
 
-    const serverCtx = useServerCtx(() => {
-      if (tab.type !== "session") return
-
-      return global.servers.list().find((item) => ServerConnection.key(item) === tab.server)
-    })
+    const serverCtx = createMemo(() => (tab.type === "session" ? global.serverCtx(tab.server) : undefined))
 
     const footer = createMemo(() => (vertical() ? props.tabFooter?.(tab) : undefined))
 
     const label = () => (vertical() ? props.tabLabel?.(tab) : undefined)
+    const active = () => model.isCurrentTab(tab)
+    const shortcutNumber = createMemo(() => shortcut(visibleIndex()))
+    const view = createMemo(() => model.view(id))
+    const status = createMemo(() => trackerByKey().get(id))
 
     if (tab.type === "session") {
       return (
@@ -979,13 +846,13 @@ export function TitlebarTabStrip(props: {
           footer={footer()}
           label={label()}
           hideAvatar={section?.hideAvatars}
-          active={props.currentTab === tab}
+          active={active()}
           highlightActive={props.highlightActive}
           orientation={vertical() ? "vertical" : "horizontal"}
           serverCtx={serverCtx()}
-          view={views().get(id) ?? hiddenTabView}
-          status={trackerByKey().get(id)}
-          shortcut={shortcut(visibleIndex())}
+          view={view()}
+          status={status()}
+          shortcut={shortcutNumber()}
           muted={vertical() ? props.tabMuted?.(tab) : undefined}
           menuItems={vertical() && props.tabMenu ? () => props.tabMenu?.(tab) : undefined}
           customDrag={!!customDrag()}
@@ -1000,8 +867,8 @@ export function TitlebarTabStrip(props: {
             props.onNavigate(tab, element)
           }}
           onClose={() => props.onClose(tab)}
-          onCloseOthers={others().length ? closeOthers : undefined}
-          onCloseAfter={after().length ? closeAfter : undefined}
+          onCloseOthers={hasOthers() ? closeOthers : undefined}
+          onCloseAfter={hasAfter() ? closeAfter : undefined}
         />
       )
     }
@@ -1014,10 +881,10 @@ export function TitlebarTabStrip(props: {
         group={group}
         footer={footer()}
         label={label()}
-        active={props.currentTab === tab && props.highlightActive !== false}
+        active={active() && props.highlightActive !== false}
         orientation={vertical() ? "vertical" : "horizontal"}
         title={language.t("session.tab.session")}
-        shortcut={shortcut(visibleIndex())}
+        shortcut={shortcutNumber()}
         customDrag={!!customDrag()}
         dragSource={customDrag()?.isDraggingTab(id)}
         offsetY={customDrag()?.tabTransformY(id)}
@@ -1030,8 +897,8 @@ export function TitlebarTabStrip(props: {
           props.onNavigate(tab, element)
         }}
         onClose={() => props.onClose(tab)}
-        onCloseOthers={others().length ? closeOthers : undefined}
-        onCloseAfter={after().length ? closeAfter : undefined}
+        onCloseOthers={hasOthers() ? closeOthers : undefined}
+        onCloseAfter={hasAfter() ? closeAfter : undefined}
       />
     )
   }
@@ -1046,10 +913,11 @@ export function TitlebarTabStrip(props: {
       classList={{ "flex-row items-center": !vertical(), "flex-col items-stretch": vertical() }}
       ref={listRef}
       onPointerDown={(event) => {
+        if (sidebarSelection && isSidebarSelectionModifier(event)) return
         customDrag()?.onPointerDown(event, listRef, scrollRef)
       }}
     >
-      <Show when={sections()} fallback={<For each={displayTabs()}>{(tab) => renderTab(tab)}</For>}>
+      <Show when={sections()} fallback={<For each={model.displayTabs()}>{(tab) => renderTab(tab)}</For>}>
         {(list) => (
           <Key each={list()} by={(section) => section.key}>
             {(section) => (
@@ -1057,7 +925,7 @@ export function TitlebarTabStrip(props: {
                 when={section().groupMeta && !section().groupMeta?.ungrouped ? section().groupMeta : undefined}
                 fallback={
                   <>
-                    <Show when={dividedSections().has(section().key)}>
+                    <Show when={model.dividedSections().has(section().key)}>
                       <div
                         role="separator"
                         aria-hidden="true"
@@ -1164,10 +1032,11 @@ export function TitlebarTabStrip(props: {
                     ? [new PointerActivationConstraints.Distance({ value: 8 })]
                     : [new PointerActivationConstraints.Distance({ value: 4 })],
                 preventActivation: (event) =>
-                  event.target instanceof Element &&
-                  !!event.target.closest(
-                    '[data-slot="tab-close"], [data-group-menu-trigger], [contenteditable="true"], [contenteditable="plaintext-only"]',
-                  ),
+                  (vertical() && !!sidebarSelection && isSidebarSelectionModifier(event)) ||
+                  (event.target instanceof Element &&
+                    !!event.target.closest(
+                      '[data-slot="tab-close"], [data-group-menu-trigger], [contenteditable="true"], [contenteditable="plaintext-only"]',
+                    )),
               }),
             ]}
             modifiers={[
@@ -1183,7 +1052,7 @@ export function TitlebarTabStrip(props: {
               const source = event.operation.source
 
               if (!source) return
-              const tab = props.tabs.find((item) => tabKey(item) === source.id.toString())
+              const tab = model.tabByKey(source.id.toString())
 
               if (!tab) return
 
@@ -1192,7 +1061,7 @@ export function TitlebarTabStrip(props: {
               props.onNavigate(tab, tabEl ?? undefined)
             }}
             onDragEnd={(event) => {
-              const current = visibleTabIds()
+              const current = model.visibleTabIds()
               const source = event.operation.source
 
               if (event.canceled || !isSortable(source)) return
@@ -1203,8 +1072,9 @@ export function TitlebarTabStrip(props: {
               const next = arrayMove(current, initialIndex, index)
 
               // Sections are contiguous, so a move within one keeps every position's section.
-              if (sections() && next.some((key, i) => sectionOf().get(key) !== sectionOf().get(current[i]))) return
-              props.onReorder(mergeVisibleTabOrder(props.tabs.map(tabKey), current, next))
+              if (sections() && next.some((key, i) => model.sectionOf().get(key) !== model.sectionOf().get(current[i])))
+                return
+              props.onReorder(mergeVisibleTabOrder(props.tabs.map(model.keyOf), current, next))
             }}
           >
             {renderList()}

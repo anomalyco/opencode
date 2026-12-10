@@ -1,3 +1,5 @@
+import fs from "node:fs/promises"
+import path from "node:path"
 import { describe, expect } from "bun:test"
 import { DateTime, Effect, Fiber, Layer, Option, Schema, Stream } from "effect"
 import { TestClock } from "effect/testing"
@@ -35,7 +37,8 @@ import { Shell } from "@opencode/schema/shell"
 import {
   InstructionStateTable,
   BlobRefTable,
-  BlobTable,
+  LegacyBlobRefTable,
+  LegacyBlobTable,
   SessionInboxTable,
   SessionMessageTable,
   SessionPartTable,
@@ -44,17 +47,35 @@ import {
 import { testEffect } from "./lib/effect"
 import { makeDurableObjectStorage } from "./fixture/durable-object-storage"
 import { Snapshot } from "@opencode/core/snapshot"
+import { BlobStore } from "@opencode/core/blob-store"
+import { BlobV2Table } from "@opencode/core/blob-store/sql"
+import { refRows } from "./fixture/blob-refs"
+import type { FileAttachment } from "@opencode/schema/prompt"
 
 const it = testEffect(
   AppNodeBuilder.build(
-    LayerNode.group([Database.node, Bus.node, SessionProjector.node, SessionInbox.node, SessionStore.node]),
+    LayerNode.group([
+      Database.node,
+      Bus.node,
+      SessionProjector.node,
+      SessionInbox.node,
+      SessionStore.node,
+      BlobStore.node,
+    ]),
     [Bus.node.replace(Bus.configured({ persist: true }))],
   ),
 )
 // Durable Object SQLite, which rejects statements that bind more than 100 parameters.
 const durableIt = testEffect(
   AppNodeBuilder.build(
-    LayerNode.group([Database.node, Bus.node, SessionProjector.node, SessionInbox.node, SessionStore.node]),
+    LayerNode.group([
+      Database.node,
+      Bus.node,
+      SessionProjector.node,
+      SessionInbox.node,
+      SessionStore.node,
+      BlobStore.node,
+    ]),
     [
       Bus.node.replace(Bus.configured({ persist: true })),
       Database.node.replace(
@@ -1413,20 +1434,26 @@ describe("SessionProjector", () => {
 
       const rawBytes = Buffer.from("externalized-media-payload")
       const base64 = rawBytes.toString("base64")
-      const hash = "a".repeat(64)
+      const hash = BlobStore.Hash.make("a".repeat(64))
       const uri = `media:${hash}`
       // Only media:<hash> is a ref; a plain path that looks like a media URL is left alone.
       const pathUri = `/api/media/${hash}`
 
+      const blobs = yield* BlobStore.Service
+      yield* Effect.promise(async () => {
+        await fs.mkdir(path.dirname(blobs.path(hash)), { recursive: true })
+        await fs.writeFile(blobs.path(hash), rawBytes)
+      })
       yield* db
-        .insert(BlobTable)
+        .insert(BlobV2Table)
         .values({
+          id: BlobStore.ID.create(),
+          session_id: sessionID,
           hash,
           mime: "application/pdf",
           bytes: rawBytes.byteLength,
-          width: null,
-          height: null,
-          data: rawBytes,
+          time_created: 0,
+          time_updated: 0,
         })
         .run()
         .pipe(Effect.orDie)
@@ -1746,7 +1773,7 @@ describe("SessionProjector", () => {
         .get()
         .pipe(Effect.orDie)
       expect(row?.payload).toEqual({ text: "inline", files: [attachment("shot.png")] })
-      expect(yield* db.select().from(BlobTable).all().pipe(Effect.orDie)).toEqual([])
+      expect(yield* db.select().from(BlobV2Table).all().pipe(Effect.orDie)).toEqual([])
       expect(yield* db.select().from(BlobRefTable).all().pipe(Effect.orDie)).toEqual([])
     }),
   )
@@ -1757,7 +1784,7 @@ describe("SessionProjector", () => {
       const bus = yield* Bus.Service
       const inbox = yield* SessionInbox.Service
       const store = yield* SessionStore.Service
-      const hash = SessionBlob.hashBytes(png)
+      const hash = BlobStore.Bytes.of(png).hash
       const uri = SessionStored.ref(hash)
       const id = SessionMessage.ID.make("msg_media_user")
       const files = [attachment("shot.png"), attachment("copy.png")]
@@ -1822,25 +1849,20 @@ describe("SessionProjector", () => {
         ],
       })
 
+      // One row for the session's copy of these bytes, shared by the prompt, its message and the tool result.
       expect(
         yield* db
           .select({
-            hash: BlobTable.hash,
-            mime: BlobTable.mime,
-            bytes: BlobTable.bytes,
+            session: BlobV2Table.session_id,
+            hash: BlobV2Table.hash,
+            mime: BlobV2Table.mime,
+            bytes: BlobV2Table.bytes,
           })
-          .from(BlobTable)
+          .from(BlobV2Table)
           .all()
           .pipe(Effect.orDie),
-      ).toEqual([{ hash, mime: "image/png", bytes: png.byteLength }])
-      expect(
-        yield* db
-          .select({ message: BlobRefTable.message_id, hash: BlobRefTable.hash, seq: BlobRefTable.seq })
-          .from(BlobRefTable)
-          .orderBy(asc(BlobRefTable.seq))
-          .all()
-          .pipe(Effect.orDie),
-      ).toEqual([
+      ).toEqual([{ session: sessionID, hash, mime: "image/png", bytes: png.byteLength }])
+      expect((yield* refRows).map((ref) => ({ message: ref.message, hash: ref.hash, seq: ref.seq }))).toEqual([
         { message: assistantMessageID, hash, seq: 0 },
         { message: id, hash, seq: delivered.durable?.seq },
       ])
@@ -1858,11 +1880,162 @@ describe("SessionProjector", () => {
         item: { type: "user", payload: { text: "later", files: [attachment("shot.png")] }, delivery: "queue" },
       })
       expect(yield* db.select().from(BlobRefTable).all().pipe(Effect.orDie)).toHaveLength(1)
-      expect(yield* db.select().from(BlobTable).all().pipe(Effect.orDie)).toHaveLength(1)
+      expect(yield* db.select().from(BlobV2Table).all().pipe(Effect.orDie)).toHaveLength(1)
 
       yield* inbox.cancel({ id, sessionID })
       expect(yield* db.select().from(BlobRefTable).all().pipe(Effect.orDie)).toEqual([])
-      expect(yield* db.select().from(BlobTable).all().pipe(Effect.orDie)).toEqual([])
+      expect(yield* db.select().from(BlobV2Table).all().pipe(Effect.orDie)).toEqual([])
+    }).pipe(Effect.provide(mediaBlob)),
+  )
+
+  it.effect(
+    "never takes over or removes a blob no ref links to, such as a video with the same bytes, nor deletes one a message shows",
+    () =>
+      Effect.gen(function* () {
+        const db = yield* seedSession()
+        const inbox = yield* SessionInbox.Service
+        const blobs = yield* BlobStore.Service
+        const video = BlobStore.ID.create()
+        yield* db
+          .insert(BlobV2Table)
+          .values({
+            id: video,
+            session_id: sessionID,
+            hash: BlobStore.Bytes.of(png).hash,
+            mime: "image/png",
+            bytes: png.byteLength,
+            time_created: 0,
+            time_updated: 0,
+          })
+          .run()
+          .pipe(Effect.orDie)
+        const id = SessionMessage.ID.make("msg_media_beside_video")
+        yield* inbox.admit({
+          id,
+          sessionID,
+          item: { type: "user", payload: { text: "same bytes", files: [attachment("shot.png")] }, delivery: "queue" },
+        })
+        const linked = yield* db.select({ id: BlobRefTable.blob_id }).from(BlobRefTable).all().pipe(Effect.orDie)
+        expect(linked).toHaveLength(1)
+        expect(linked[0]!.id).not.toBe(video)
+        // Deleting it through the blob API would leave the message naming bytes nothing keeps.
+        expect((yield* blobs.remove(linked[0]!.id).pipe(Effect.flip))._tag).toBe("BlobStore.InUseError")
+        expect(yield* db.select().from(BlobRefTable).all().pipe(Effect.orDie)).toHaveLength(1)
+
+        yield* inbox.cancel({ id, sessionID })
+        expect(yield* db.select({ id: BlobV2Table.id }).from(BlobV2Table).all().pipe(Effect.orDie)).toEqual([
+          { id: video },
+        ])
+        expect(yield* Effect.promise(() => fs.stat(blobs.path(BlobStore.Bytes.of(png).hash)).then(() => true))).toBe(
+          true,
+        )
+      }).pipe(Effect.provide(mediaBlob)),
+  )
+
+  it.effect("keeps reading, forking and releasing pre-blob-store media left in the legacy SQLite tables", () =>
+    Effect.gen(function* () {
+      const db = yield* seedSession()
+      const bus = yield* Bus.Service
+      const store = yield* SessionStore.Service
+      const hash = BlobStore.Bytes.of(png).hash
+      const legacyID = SessionMessage.ID.make("msg_legacy_media")
+      yield* db
+        .insert(LegacyBlobTable)
+        .values({ hash, mime: "image/png", bytes: png.byteLength, width: 3, height: 2, data: png, time_created: 1 })
+        .run()
+        .pipe(Effect.orDie)
+      yield* db
+        .insert(SessionMessageTable)
+        .values({
+          id: legacyID,
+          session_id: sessionID,
+          type: "user",
+          seq: 1,
+          time_created: 1,
+          data: {
+            text: "old paste",
+            files: [{ uri: SessionStored.ref(hash), mime: "image/png", source: { type: "inline" }, name: "old.png" }],
+            time: { created: 1 },
+          },
+        })
+        .run()
+        .pipe(Effect.orDie)
+      yield* db
+        .insert(LegacyBlobRefTable)
+        .values({ session_id: sessionID, message_id: legacyID, hash, seq: 1 })
+        .run()
+        .pipe(Effect.orDie)
+
+      // Hydrated read, ref-preserving read, and direct media read all serve the legacy row.
+      const hydrated = yield* store.messages({ sessionID, order: "asc" })
+      expect(hydrated[0]?.type === "user" && hydrated[0].files?.[0]).toMatchObject({
+        data: png.toString("base64"),
+        name: "old.png",
+      })
+      const withRefs = yield* store.messagesWithRefs({ sessionID, order: "asc" })
+      expect(withRefs[0]?.type === "user" && withRefs[0].files?.[0]).toMatchObject({
+        uri: SessionStored.ref(hash),
+        bytes: png.byteLength,
+        width: 3,
+        height: 2,
+      })
+      expect((yield* SessionBlob.read(db, hash))?.data.equals(png)).toBe(true)
+
+      // Forking preserves a legacy ref for the child, so deleting the parent keeps the bytes until the child goes too.
+      const childID = Session.ID.make("ses_legacy_fork")
+      yield* bus.publish(SessionEvent.Forked, {
+        sessionID: childID,
+        parentID: sessionID,
+        boundary: { type: "through", messageID: legacyID },
+      })
+      yield* bus.publish(SessionEvent.Deleted, { sessionID })
+      expect((yield* SessionBlob.read(db, hash))?.data.equals(png)).toBe(true)
+
+      yield* bus.publish(SessionEvent.Deleted, { sessionID: childID })
+      expect(yield* SessionBlob.read(db, hash)).toBeUndefined()
+      expect(yield* db.select().from(LegacyBlobTable).all().pipe(Effect.orDie)).toHaveLength(0)
+      expect(yield* db.select().from(LegacyBlobRefTable).all().pipe(Effect.orDie)).toHaveLength(0)
+    }).pipe(Effect.provide(mediaBlob)),
+  )
+
+  it.effect("names the stored, read-only file of each pasted attachment read back from the blob store", () =>
+    Effect.gen(function* () {
+      yield* seedSession()
+      const bus = yield* Bus.Service
+      const inbox = yield* SessionInbox.Service
+      const store = yield* SessionStore.Service
+      const blobs = yield* BlobStore.Service
+      const id = SessionMessage.ID.make("msg_media_path")
+      yield* inbox.admit({
+        id,
+        sessionID,
+        item: {
+          type: "user",
+          payload: {
+            text: "look",
+            files: [attachment("shot.png"), attachment("notes.txt", Buffer.from("t"), "text/plain")],
+          },
+          delivery: "steer",
+        },
+      })
+      yield* bus.publish(SessionEvent.InboxDelivered, { sessionID, inboxID: id })
+      const message = (yield* store.message(id))!.message
+      const paths = SessionBlob.attachmentPaths(blobs, [message])
+      const [image, text] = (message.type === "user" ? message.files : undefined) as FileAttachment[]
+      const stored = blobs.path(BlobStore.Bytes.of(png).hash)
+      expect(paths.get(image!)).toBe(stored)
+      expect(paths.has(text!)).toBe(false)
+      expect((yield* Effect.promise(() => fs.stat(stored))).mode & 0o222).toBe(0)
+      // Pre-flag inline attachments that were never stored as blob refs are skipped without re-hashing their bytes.
+      const other = Buffer.from("never stored as ref")
+      const fresh = SessionMessage.User.make({
+        id,
+        type: "user",
+        text: "look",
+        files: [attachment("other.bin", other, "application/octet-stream")],
+        time: { created },
+      })
+      expect(SessionBlob.attachmentPaths(blobs, [fresh]).size).toBe(0)
     }).pipe(Effect.provide(mediaBlob)),
   )
 
@@ -1881,20 +2054,16 @@ describe("SessionProjector", () => {
       const reverted = SessionMessage.ID.make("msg_media_reverted")
       const shared = SessionMessage.ID.make("msg_media_shared")
       yield* deliver(kept, [attachment("shot.png")])
-      yield* deliver(reverted, [attachment("notes.txt", text, "text/plain")])
+      yield* deliver(reverted, [attachment("notes.bin", text, "application/octet-stream")])
       yield* deliver(shared, [attachment("again.png")])
       expect(yield* db.select().from(BlobRefTable).all().pipe(Effect.orDie)).toHaveLength(3)
 
       yield* bus.publish(SessionEvent.RevertEvent.Committed, { sessionID, to: reverted })
-      expect(
-        yield* db
-          .select({ message: BlobRefTable.message_id, hash: BlobRefTable.hash })
-          .from(BlobRefTable)
-          .all()
-          .pipe(Effect.orDie),
-      ).toEqual([{ message: kept, hash: SessionBlob.hashBytes(png) }])
-      expect(yield* db.select({ hash: BlobTable.hash }).from(BlobTable).all().pipe(Effect.orDie)).toEqual([
-        { hash: SessionBlob.hashBytes(png) },
+      expect((yield* refRows).map((ref) => ({ message: ref.message, hash: ref.hash }))).toEqual([
+        { message: kept, hash: BlobStore.Bytes.of(png).hash },
+      ])
+      expect(yield* db.select({ hash: BlobV2Table.hash }).from(BlobV2Table).all().pipe(Effect.orDie)).toEqual([
+        { hash: BlobStore.Bytes.of(png).hash },
       ])
     }).pipe(Effect.provide(mediaBlob)),
   )
@@ -1925,11 +2094,11 @@ describe("SessionProjector", () => {
       expect(
         yield* db.select({ session: BlobRefTable.session_id }).from(BlobRefTable).all().pipe(Effect.orDie),
       ).toEqual([{ session: childID }])
-      expect(yield* db.select().from(BlobTable).all().pipe(Effect.orDie)).toHaveLength(1)
+      expect(yield* db.select().from(BlobV2Table).all().pipe(Effect.orDie)).toHaveLength(1)
 
       yield* bus.publish(SessionEvent.Deleted, { sessionID: childID })
       expect(yield* db.select().from(BlobRefTable).all().pipe(Effect.orDie)).toEqual([])
-      expect(yield* db.select().from(BlobTable).all().pipe(Effect.orDie)).toEqual([])
+      expect(yield* db.select().from(BlobV2Table).all().pipe(Effect.orDie)).toEqual([])
     }).pipe(Effect.provide(mediaBlob)),
   )
 
@@ -1972,10 +2141,10 @@ describe("SessionProjector", () => {
       expect(
         yield* db.select({ session: BlobRefTable.session_id }).from(BlobRefTable).all().pipe(Effect.orDie),
       ).toEqual([{ session: childID }])
-      expect(yield* db.select().from(BlobTable).all().pipe(Effect.orDie)).toHaveLength(1)
+      expect(yield* db.select().from(BlobV2Table).all().pipe(Effect.orDie)).toHaveLength(1)
 
       yield* bus.publish(SessionEvent.Deleted, { sessionID: childID })
-      expect(yield* db.select().from(BlobTable).all().pipe(Effect.orDie)).toEqual([])
+      expect(yield* db.select().from(BlobV2Table).all().pipe(Effect.orDie)).toEqual([])
     }).pipe(Effect.provide(mediaBlob)),
   )
 
@@ -2001,11 +2170,11 @@ describe("SessionProjector", () => {
         executed: true,
       })
       expect(yield* db.select().from(BlobRefTable).all().pipe(Effect.orDie)).toHaveLength(1)
-      expect(yield* db.select().from(BlobTable).all().pipe(Effect.orDie)).toHaveLength(1)
+      expect(yield* db.select().from(BlobV2Table).all().pipe(Effect.orDie)).toHaveLength(1)
 
       yield* bus.publish(SessionEvent.MessageContentUpdated, { sessionID, messageID: assistantMessageID, content: [] })
       expect(yield* db.select().from(BlobRefTable).all().pipe(Effect.orDie)).toEqual([])
-      expect(yield* db.select().from(BlobTable).all().pipe(Effect.orDie)).toEqual([])
+      expect(yield* db.select().from(BlobV2Table).all().pipe(Effect.orDie)).toEqual([])
     }).pipe(Effect.provide(mediaBlob)),
   )
 
@@ -2248,7 +2417,7 @@ describe("SessionProjector", () => {
 
   it.effect("splits inline media out of a session_part tool row for offline blob backfills", () =>
     Effect.sync(() => {
-      const hash = SessionBlob.hashBytes(png)
+      const hash = BlobStore.Bytes.of(png).hash
       const split = SessionBlob.split({
         type: "tool",
         id: "call_shot",
@@ -2261,8 +2430,7 @@ describe("SessionProjector", () => {
         },
       })
       expect(split.moved).toBe(true)
-      expect(split.hashes).toEqual(new Set([hash]))
-      expect(split.blobs).toEqual([{ hash, mime: "image/png", bytes: png.byteLength, data: png }])
+      expect(split.blobs.map((blob) => blob.hash)).toEqual([hash])
       expect(split.data).toMatchObject({
         type: "tool",
         state: {
@@ -2471,7 +2639,7 @@ describe("SessionProjector", () => {
         boundary: { type: "through", messageID: boundary },
       })
 
-      const hash = SessionBlob.hashBytes(png)
+      const hash = BlobStore.Bytes.of(png).hash
       const uri = SessionStored.ref(hash)
       const childRows = yield* messageRows(db, childID)
       const childFull = yield* SessionHistory.withParts(db, childRows)
@@ -2489,15 +2657,12 @@ describe("SessionProjector", () => {
           .all()
           .pipe(Effect.orDie),
       ).toEqual(parentParts)
-      expect(yield* db.select({ hash: BlobTable.hash }).from(BlobTable).all().pipe(Effect.orDie)).toEqual([{ hash }])
-      expect(
-        yield* db
-          .select({ session: BlobRefTable.session_id, message: BlobRefTable.message_id, hash: BlobRefTable.hash })
-          .from(BlobRefTable)
-          .orderBy(asc(BlobRefTable.seq))
-          .all()
-          .pipe(Effect.orDie),
-      ).toEqual(childRows.map((row) => ({ session: childID, message: row.id, hash })))
+      expect(yield* db.select({ hash: BlobV2Table.hash }).from(BlobV2Table).all().pipe(Effect.orDie)).toEqual([
+        { hash },
+      ])
+      expect((yield* refRows).map((ref) => ({ session: ref.session, message: ref.message, hash: ref.hash }))).toEqual(
+        childRows.map((row) => ({ session: childID, message: row.id, hash })),
+      )
 
       // The child owns its blob, so it reads the same with the parent gone.
       yield* bus.publish(SessionEvent.Deleted, { sessionID })
@@ -2527,7 +2692,7 @@ describe("SessionProjector", () => {
       expect((yield* SessionHistory.withParts(db, childRows)).map((row) => row.data)).toEqual(
         (yield* SessionHistory.withParts(db, parentRows)).map((row) => row.data),
       )
-      expect(yield* db.select().from(BlobTable).all().pipe(Effect.orDie)).toEqual([])
+      expect(yield* db.select().from(BlobV2Table).all().pipe(Effect.orDie)).toEqual([])
       expect(yield* db.select().from(BlobRefTable).all().pipe(Effect.orDie)).toEqual([])
       expect(withoutIDs(yield* store.messages({ sessionID: childID, order: "asc" }))).toEqual(
         withoutIDs(yield* store.messages({ sessionID, order: "asc" })),
@@ -2623,13 +2788,9 @@ describe("SessionProjector", () => {
 
       const childRows = yield* messageRows(db, childID)
       expect(JSON.stringify(yield* SessionHistory.withParts(db, childRows))).not.toContain(png.toString("base64"))
-      expect(
-        yield* db
-          .select({ session: BlobRefTable.session_id, message: BlobRefTable.message_id, hash: BlobRefTable.hash })
-          .from(BlobRefTable)
-          .all()
-          .pipe(Effect.orDie),
-      ).toEqual([{ session: childID, message: childRows[0]!.id, hash: SessionBlob.hashBytes(png) }])
+      expect((yield* refRows).map((ref) => ({ session: ref.session, message: ref.message, hash: ref.hash }))).toEqual([
+        { session: childID, message: childRows[0]!.id, hash: BlobStore.Bytes.of(png).hash },
+      ])
       yield* bus.publish(SessionEvent.Deleted, { sessionID })
       expect(withoutIDs(yield* store.messages({ sessionID: childID, order: "asc" }))).toEqual(withoutIDs(parent))
     }).pipe(Effect.provideService(SessionBlob.ForkMedia, true)),
@@ -2657,12 +2818,12 @@ describe("SessionProjector", () => {
         executed: true,
       })
       expect(yield* db.select().from(SessionPartTable).all().pipe(Effect.orDie)).toHaveLength(1)
-      expect(yield* db.select().from(BlobTable).all().pipe(Effect.orDie)).toHaveLength(1)
+      expect(yield* db.select().from(BlobV2Table).all().pipe(Effect.orDie)).toHaveLength(1)
 
       yield* bus.publish(SessionEvent.RevertEvent.Committed, { sessionID, to: assistantMessageID })
       expect(yield* db.select().from(SessionPartTable).all().pipe(Effect.orDie)).toEqual([])
       expect(yield* db.select().from(BlobRefTable).all().pipe(Effect.orDie)).toEqual([])
-      expect(yield* db.select().from(BlobTable).all().pipe(Effect.orDie)).toEqual([])
+      expect(yield* db.select().from(BlobV2Table).all().pipe(Effect.orDie)).toEqual([])
     }).pipe(Effect.provide(mediaBlobPartRows)),
   )
 
@@ -2672,7 +2833,7 @@ describe("SessionProjector", () => {
       const bus = yield* Bus.Service
       const store = yield* SessionStore.Service
       const messageID = SessionMessage.ID.make("msg_legacy_media_rewritten")
-      const hash = SessionBlob.hashBytes(png)
+      const hash = BlobStore.Bytes.of(png).hash
       yield* db
         .insert(SessionMessageTable)
         .values(hybridRow(messageID, [inlineShot], { created, completed: created }))
@@ -2697,14 +2858,12 @@ describe("SessionProjector", () => {
         { data: { type: "text", text: "rewritten" } },
         { data: { type: "tool", state: { content: [{ type: "file", uri: SessionStored.ref(hash) }] } } },
       ])
-      expect(yield* db.select({ hash: BlobTable.hash }).from(BlobTable).all().pipe(Effect.orDie)).toEqual([{ hash }])
-      expect(
-        yield* db
-          .select({ message: BlobRefTable.message_id, hash: BlobRefTable.hash })
-          .from(BlobRefTable)
-          .all()
-          .pipe(Effect.orDie),
-      ).toEqual([{ message: messageID, hash }])
+      expect(yield* db.select({ hash: BlobV2Table.hash }).from(BlobV2Table).all().pipe(Effect.orDie)).toEqual([
+        { hash },
+      ])
+      expect((yield* refRows).map((ref) => ({ message: ref.message, hash: ref.hash }))).toEqual([
+        { message: messageID, hash },
+      ])
       expect((yield* store.message(messageID))?.message).toMatchObject({
         content: [
           { type: "text", text: "rewritten" },

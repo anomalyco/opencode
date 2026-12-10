@@ -37,6 +37,7 @@ import { Bus } from "../bus.js"
 import { Environment } from "../environment/index.js"
 import { Flag } from "../flag.js"
 import { Form } from "../form.js"
+import { Identity } from "../identity.js"
 import { Integration } from "../integration.js"
 import { KV } from "../kv.js"
 import { KeyedMutex } from "../effect/keyed-mutex.js"
@@ -115,12 +116,19 @@ type ServerEntry = {
   readonly connection: McpConnection.Connection
   // The connection's tool list tagged for this server, rebuilt only when the connection lists again.
   tagged?: { readonly source: ReadonlyArray<McpClient.Tool>; readonly tools: ReadonlyArray<Tool> }
-  // Set when a remote server is registered as an OAuth integration; the credential lives in the global store.
+  // Set when a remote server is registered as an OAuth integration; the credential lives in the global store, under
+  // the identity's own integration for a server that uses one (see credentialsOf).
   integrationID?: Integration.ID
+  // The identity whose token this server is sent instead of its own OAuth, while the identities flag is on.
+  readonly identity?: string
   // The credential that authenticated this connection (null for anonymous, undefined before first selection).
   credentialID?: string | null
   registration?: State.Registration
 }
+
+// Where a server's credentials live: its identity's for a server that uses one, otherwise its own integration's.
+const credentialsOf = (entry: ServerEntry) =>
+  entry.identity ? Identity.integrationID(entry.identity) : entry.integrationID
 
 // Only a remote server whose config parsed can sign in.
 const remoteTarget = (entry: ServerEntry) =>
@@ -432,12 +440,13 @@ export const layer = (options?: Options) =>
           ? undefined
           : Schedule.min([Schedule.exponential(options.reopen), Schedule.spaced("30 seconds")]).pipe(Schedule.jittered)
       const environment = yield* Environment.Service
-      const skills = yield* Flag.enabled("mcp_skills")
       const apps = yield* Flag.enabled("mcp_apps")
       const bus = yield* Bus.Service
       const forms = yield* Form.Service
       const integration = yield* Integration.Service
       const credentials = yield* Credential.Service
+      const identities = yield* Identity.Service
+      const flags = yield* Flag.Service
       const fetch = yield* FetchHttpClient.Fetch
       const pool = yield* McpPool.Service
       const kv = yield* KV.Service
@@ -578,7 +587,12 @@ export const layer = (options?: Options) =>
       // rather than in committed config. Servers that connect anonymously simply never use the method.
       const register = Effect.fnUntraced(function* (name: ServerName, entry: ServerEntry) {
         const target = remoteTarget(entry)
-        if (!target || target.config.oauth === false) return
+        if (!target) return
+        const identity = entry.identity ? yield* identities.get(entry.identity) : undefined
+        // A server that uses an identity signs in only through it: an `oidc` identity's shared sign-in, or none for a
+        // command identity, which needs no sign-in.
+        if (entry.identity && identity?.type !== "oidc") return
+        if (!entry.identity && target.config.oauth === false) return
         // Key identity on name + url, not url alone: two configs for the same url under different names are
         // distinct logical servers that may hold different accounts, so they must not share a credential row.
         const suffix =
@@ -601,18 +615,22 @@ export const layer = (options?: Options) =>
               ref.name = name
               ref.metadata = { source: "mcp" }
             })
-            editor.method.update({
-              integrationID,
-              method: { id: methodID, type: "oauth", label: name },
-              authorize: () =>
-                Effect.gen(function* () {
-                  const { McpOAuth } = yield* Effect.promise(() => import("./oauth.js"))
-                  return yield* McpOAuth.authorize({ name, target, integrationID, methodID }).pipe(
-                    Effect.provideService(Credential.Service, credentials),
-                    Effect.provideService(FetchHttpClient.Fetch, fetch),
-                  )
-                }),
-            })
+            editor.method.update(
+              entry.identity && identity?.type === "oidc"
+                ? Identity.signIn({ integrationID, id: entry.identity, identity, fetch })
+                : {
+                    integrationID,
+                    method: { id: methodID, type: "oauth", label: name },
+                    authorize: () =>
+                      Effect.gen(function* () {
+                        const { McpOAuth } = yield* Effect.promise(() => import("./oauth.js"))
+                        return yield* McpOAuth.authorize({ name, target, integrationID, methodID }).pipe(
+                          Effect.provideService(Credential.Service, credentials),
+                          Effect.provideService(FetchHttpClient.Fetch, fetch),
+                        )
+                      }),
+                  },
+            )
           })
           .pipe(Scope.provide(scope))
       })
@@ -644,8 +662,9 @@ export const layer = (options?: Options) =>
       // pass the result along, so anything keyed on it and the provider it builds agree on the account. If another
       // process switched accounts, drop the previous account's retained tools at the source.
       const selectCredential = Effect.fnUntraced(function* (name: ServerName, entry: ServerEntry, clear = true) {
-        if (entry.config.type !== "remote" || !entry.integrationID) return undefined
-        const rows = yield* credentials.list(entry.integrationID)
+        const owner = credentialsOf(entry)
+        if (entry.config.type !== "remote" || !owner) return undefined
+        const rows = yield* credentials.list(owner)
         const credential = rows.at(-1)
         const selected = credential?.id ?? null
         const previous = entry.credentialID
@@ -661,8 +680,10 @@ export const layer = (options?: Options) =>
         credential: Credential.Info | undefined,
       ) {
         const target = remoteTarget(entry)
-        if (!target || !entry.integrationID) return undefined
+        if (!target || (!entry.integrationID && !entry.identity)) return undefined
         const { McpOAuth } = yield* Effect.promise(() => import("./oauth.js"))
+        if (entry.identity)
+          return yield* McpOAuth.identityProvider({ server: name, identity: entry.identity, identities })
         return yield* McpOAuth.connectProvider({ server: name, target, credential }).pipe(
           Effect.provideService(Credential.Service, credentials),
           Effect.provideService(FetchHttpClient.Fetch, fetch),
@@ -707,14 +728,15 @@ export const layer = (options?: Options) =>
         return [key(cwd), key()]
       })
 
+      // A server that uses an identity keeps no listing across restarts: another account (or none) could load it.
       const readSaved = Effect.fnUntraced(function* (name: ServerName, entry: ServerEntry) {
-        if (entry.config.disabled) return undefined
+        if (entry.config.disabled || entry.identity) return undefined
         const credential = yield* selectCredential(name, entry, false)
         for (const key of yield* savedKeys(entry, credential?.id)) {
           const saved = Option.getOrUndefined(McpResilience.decodeSaved(yield* kv.get(key)))
           if (!saved) continue
           // Saved skills are checked with the SDK's skill schema, so the SDK loads only when there are some to use.
-          if (!skills || saved.skills.length === 0)
+          if (saved.skills.length === 0)
             return { tools: saved.tools, instructions: saved.instructions, skills: [] }
           const { McpClient } = yield* Effect.promise(() => import("./client.js"))
           return { tools: saved.tools, instructions: saved.instructions, skills: McpClient.decodeSkills(saved.skills) }
@@ -731,7 +753,7 @@ export const layer = (options?: Options) =>
       // connection's tools under another connection's key.
       const save = Effect.fnUntraced(function* (entry: ServerEntry) {
         const tools = entry.connection.tools
-        if (!tools) return
+        if (!tools || entry.identity) return
         const value = McpResilience.encodeSaved({
           updated: yield* Clock.currentTimeMillis,
           tools,
@@ -874,10 +896,17 @@ export const layer = (options?: Options) =>
           }),
       }
 
+      // The identity a server signs in with: the one it names while the identities flag is on.
+      const identityOf = (config: Mcp.ServerConfig | undefined) =>
+        config?.type === "remote" && config.identity && flags.current().identities.enabled ? config.identity : undefined
+
       const makeEntry = (name: ServerName, config: Mcp.ServerConfig, started: number): ServerEntry => {
+        const identity = identityOf(config)
         // Remote servers share unless they opt out. Local servers run on this Location's execution plane, so
-        // only Locations on the host share them, and only when they opt in.
+        // only Locations on the host share them, and only when they opt in. A server that uses an identity is never
+        // shared: the same identity name can stand for another account elsewhere.
         const pooled =
+          identity === undefined &&
           config.protocol !== "legacy" &&
           (config.type === "remote" ? config.pool !== false : config.pool === true && environment.local === true)
         const base: Omit<McpConnection.Input, "endpointLoads" | "shared" | "spec"> = {
@@ -1005,6 +1034,7 @@ export const layer = (options?: Options) =>
         const entry: ServerEntry = {
           config,
           target,
+          identity,
           phase: { _tag: "Starting", started, settled: Latch.makeUnsafe() },
           startup: Latch.makeUnsafe(),
           connection: Result.isFailure(target)
@@ -1014,7 +1044,7 @@ export const layer = (options?: Options) =>
                 target: target.success,
                 directory: location.directory,
                 clientInfo: options?.clientInfo,
-                skills,
+                skills: true,
                 apps,
               }),
         }
@@ -1236,7 +1266,8 @@ export const layer = (options?: Options) =>
 
         for (const [name, entry] of entries) {
           const updated = servers.get(name)
-          if (isDeepStrictEqual(entry.config, updated)) continue
+          // Turning the identities flag on or off changes how a server signs in without changing its config.
+          if (isDeepStrictEqual(entry.config, updated) && entry.identity === identityOf(updated)) continue
           yield* (updated ? replaceServer(name, updated) : removeServer(name, entry)).pipe(locks.withLock(name))
         }
         for (const [name, updated] of servers) {
@@ -1244,21 +1275,29 @@ export const layer = (options?: Options) =>
         }
       })
 
+      fork(
+        flags.changes().pipe(
+          Stream.filter((changed) => changed.has("identities") && booted),
+          Stream.runForEach(() => reconcileLock.withPermit(reconcile())),
+        ),
+      )
+
       // Bring a server online (or back to needs_auth) when its integration's credential changes, so an
       // OAuth login takes effect without a restart. Only fires for the integrations we registered.
+      // Every server that uses one identity follows its sign-in.
       const reconnect = (integrationID: Integration.ID) =>
-        Effect.gen(function* () {
-          const match = Array.from(entries).find(([, entry]) => entry.integrationID === integrationID)
-          if (!match) return
-          const name = match[0]
-          yield* Effect.gen(function* () {
-            // add() or remove() may have replaced or deleted the entry while we waited for the lock.
-            const entry = entries.get(name)
-            if (!entry || entry.integrationID !== integrationID) return
-            if (McpLifecycle.disabled(entry.phase)) return
-            yield* switchCredential(name, entry)
-          }).pipe(locks.withLock(name))
-        })
+        Effect.forEach(
+          Array.from(entries).flatMap(([name, entry]) => (credentialsOf(entry) === integrationID ? [name] : [])),
+          (name) =>
+            Effect.gen(function* () {
+              // add() or remove() may have replaced or deleted the entry while we waited for the lock.
+              const entry = entries.get(name)
+              if (!entry || credentialsOf(entry) !== integrationID) return
+              if (McpLifecycle.disabled(entry.phase)) return
+              yield* switchCredential(name, entry)
+            }).pipe(locks.withLock(name)),
+          { discard: true },
+        )
       fork(
         bus
           .subscribe(Credential.Event.Switched)
@@ -1494,7 +1533,6 @@ export const layer = (options?: Options) =>
           })
         }),
         skills: Effect.fn("MCP.skills")(function* () {
-          if (!skills) return []
           return Array.from(entries).flatMap(([server, entry]) =>
             (entry.connection.skills ?? McpLifecycle.retained(entry.phase)?.skills ?? []).map(
               (skill): Skill => ({ server, entry: skill }),
@@ -1589,6 +1627,7 @@ export function configured(options?: Options) {
       Form.node,
       Integration.node,
       Credential.node,
+      Identity.node,
       Flag.node,
       KV.node,
       httpFetch,
