@@ -9,13 +9,14 @@
 //! - `revoke_tab(tab_id)` immediately purges queued tasks for closed/revoked tabs, and
 //!   `std::panic::catch_unwind` isolation ensures a panic never kills a worker or leaks a permit.
 
-use std::collections::{HashMap, VecDeque};
+use std::collections::VecDeque;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Condvar, Mutex, OnceLock, PoisonError};
 use std::time::Duration;
 
 use opencode_kit::client::PreviewAbort;
 use rune::time::Instant;
+use rustc_hash::FxHashMap;
 
 const FETCH_WORKERS: usize = 8;
 const FETCH_QUEUE_CAP: usize = 64;
@@ -186,9 +187,10 @@ struct FetchTask {
 #[derive(Default)]
 struct PoolState {
     queue: VecDeque<FetchTask>,
-    active_by_tab: HashMap<u64, usize>,
-    active_by_server: HashMap<String, usize>,
-    queued_by_tab: HashMap<u64, usize>,
+    // Tab ids and server ids are trusted internal keys: Fx hashing, no SipHash per task.
+    active_by_tab: FxHashMap<u64, usize>,
+    active_by_server: FxHashMap<String, usize>,
+    queued_by_tab: FxHashMap<u64, usize>,
     workers: WorkerPoolState,
     next_worker_id: u64,
 }
@@ -196,7 +198,7 @@ struct PoolState {
 type SharedPool = Arc<(Mutex<PoolState>, Condvar)>;
 
 impl PoolState {
-    fn dec_tab(map: &mut HashMap<u64, usize>, key: u64) {
+    fn dec_tab(map: &mut FxHashMap<u64, usize>, key: u64) {
         if let Some(v) = map.get_mut(&key) {
             if *v <= 1 {
                 map.remove(&key);
@@ -206,7 +208,7 @@ impl PoolState {
         }
     }
 
-    fn dec_server(map: &mut HashMap<String, usize>, key: &str) {
+    fn dec_server(map: &mut FxHashMap<String, usize>, key: &str) {
         if let Some(v) = map.get_mut(key) {
             if *v <= 1 {
                 map.remove(key);
@@ -263,14 +265,19 @@ impl PoolState {
         let task = self.queue.remove(idx)?;
         Self::dec_tab(&mut self.queued_by_tab, task.tab_id);
         *self.active_by_tab.entry(task.tab_id).or_default() += 1;
-        *self.active_by_server.entry(task.server_id.clone()).or_default() += 1;
+        // Borrowed lookup first: clone the server id only for its first active task.
+        if let Some(n) = self.active_by_server.get_mut(task.server_id.as_str()) {
+            *n += 1;
+        } else {
+            self.active_by_server.insert(task.server_id.clone(), 1);
+        }
         Some(task)
     }
 }
 
 fn run_cancels(cancels: Vec<Box<dyn FnOnce() + Send + 'static>>) {
     for cb in cancels {
-        let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(cb));
+        std::panic::catch_unwind(std::panic::AssertUnwindSafe(cb)).ok();
     }
 }
 

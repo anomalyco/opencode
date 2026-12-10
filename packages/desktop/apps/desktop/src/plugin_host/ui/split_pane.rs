@@ -282,7 +282,7 @@ pub(crate) fn node(a: &mut NodeArgs) -> Result<El, String> {
     let user_key = a.string("key").map(str::to_owned).unwrap_or_else(next_unkeyed_suffix);
     let plugin: Rc<str> = cx::rendering().unwrap_or_else(|| Rc::from("plugin"));
     let surface = super::tooltip::current_surface();
-    let full_key = format!("{plugin}:{surface}:{user_key}");
+    let full_key = [&*plugin, ":", surface.as_str(), ":", user_key.as_str()].concat();
 
     let mut children = std::mem::take(&mut a.children).into_iter();
     let first = children.next().unwrap_or_else(el);

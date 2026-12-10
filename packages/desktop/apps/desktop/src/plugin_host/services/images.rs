@@ -301,8 +301,13 @@ fn load_workspace_image(app: &App, plugin: &str, path: &str, max_size: Option<u3
         return None;
     }
     let root = super::workspace::resolve_local_workspace_root().ok()?;
-    let norm_path = trimmed.replace('\\', "/");
-    let key = format!("ws:{root}:{norm_path}");
+    // One exact-size buffer: `ws:{root}:{path}` with `\` normalized to `/` in place (same byte
+    // length), instead of a `replace` string plus a `format!` string.
+    let mut key = String::with_capacity(4 + root.len() + trimmed.len());
+    key.push_str("ws:");
+    key.push_str(&root);
+    key.push(':');
+    key.extend(trimmed.chars().map(|c| if c == '\\' { '/' } else { c }));
     let rel = trimmed.to_owned();
     let id = app.plugins.shared.images.borrow_mut().load_scaled(plugin, key, max_size, move || {
         Some(Source::WorkspaceFile { root, path: rel })

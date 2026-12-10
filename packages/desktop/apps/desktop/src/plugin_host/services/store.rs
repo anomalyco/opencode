@@ -296,7 +296,7 @@ fn finish_value(
         cx::read(dep(p.clone(), n.clone()));
         Ok(Val::num(version(&p, &n) as f64))
     });
-    let sig = make_signal(ctx, vmx, &format!("{signal}.{name}.Changed"))?;
+    let sig = make_signal(ctx, vmx, &[signal, ".", &*name, ".Changed"].concat())?;
     ctx.obj_set(o, store_val_keys::KEY_CHANGED, sig);
     Ok(o)
 }

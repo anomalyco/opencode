@@ -65,16 +65,18 @@ pub fn trigger_label(row: &AutomationInfo) -> String {
             t!("automations.trigger.every", interval = interval)
         }
         AutomationTrigger::Cron { cron, .. } => {
-            let (base, kind) = match describe_cron(cron) {
+            let (mut base, kind) = match describe_cron(cron) {
                 Some(desc) => (desc.label, desc.zone_kind),
                 None => (cron.clone(), CronZoneKind::Clock),
             };
             let tz = row.tz.trim();
             if !tz.is_empty() && cron_zone_differs(row, cron, kind) {
-                format!("{base} {tz}")
-            } else {
-                base
+                // Append in place: reuses `base`'s buffer instead of a second `format!` string.
+                base.reserve_exact(1 + tz.len());
+                base.push(' ');
+                base.push_str(tz);
             }
+            base
         }
         AutomationTrigger::Event { server, event, .. } => {
             t!("automations.trigger.event", event = event, server = server)
@@ -250,11 +252,13 @@ fn wall_clock(at: &str, row: &AutomationInfo) -> String {
         return format_date(instant);
     }
     if let Some(m) = parse_iso_wall_clock(at) {
-        let base = date::format(Style::DateTime, m);
+        let mut base = date::format(Style::DateTime, m);
         let tz = row.tz.trim();
         let ref_ms = reference_ms(row);
         if !tz.is_empty() && zone_differs_from_local(tz, ref_ms) {
-            return format!("{base} {tz}");
+            base.reserve_exact(1 + tz.len());
+            base.push(' ');
+            base.push_str(tz);
         }
         return base;
     }
@@ -380,7 +384,7 @@ pub fn instant_zone_tooltip(at_ms: i64, tz: &str) -> (String, Option<String>) {
 
     if tz.is_empty() {
         let primary = match local_name {
-            Some(name) => format!("{name} ({offset})"),
+            Some(name) => [name, " (", offset.as_str(), ")"].concat(),
             None => offset,
         };
         return (primary, None);
@@ -394,16 +398,16 @@ pub fn instant_zone_tooltip(at_ms: i64, tz: &str) -> (String, Option<String>) {
         let primary = if is_utc_zone(tz) && local.offset == 0 {
             tz.to_owned()
         } else {
-            format!("{tz} ({offset})")
+            [tz, " (", offset.as_str(), ")"].concat()
         };
         return (primary, None);
     }
 
     let local_row = match local_name {
-        Some(name) => format!("Local · {name} ({offset})"),
-        None => format!("Local ({offset})"),
+        Some(name) => ["Local · ", name, " (", offset.as_str(), ")"].concat(),
+        None => ["Local (", offset.as_str(), ")"].concat(),
     };
-    (local_row, Some(format!("Automation · {tz}")))
+    (local_row, Some(["Automation · ", tz].concat()))
 }
 
 fn reference_ms(row: &AutomationInfo) -> i64 {

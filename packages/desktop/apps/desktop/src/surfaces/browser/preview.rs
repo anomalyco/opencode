@@ -597,10 +597,10 @@ fn dispatch_preview_fetch(
                 };
                 let encoded = encode_rel_path(&decoded_rel);
                 let query = opencode_kit::integration::location_query(Some(&root));
-                (format!("/api/fs/read/{encoded}{query}"), MAX_PREVIEW_FILE_BYTES, false, decoded_rel, false, false)
+                (["/api/fs/read/", encoded.as_str(), query.as_str()].concat(), MAX_PREVIEW_FILE_BYTES, false, decoded_rel, false, false)
             }
             (PreviewKindTag::Artifact, Some(PreviewSpec::Artifact { artifact_id, path: entry_path })) => {
-                let expected_prefix = format!("/api/experimental/artifacts/{artifact_id}/view/");
+                let expected_prefix = ["/api/experimental/artifacts/", artifact_id.as_str(), "/view/"].concat();
                 let Some(tail) = is_valid_artifact_id(&artifact_id)
                     .then(|| req.path.strip_prefix(&expected_prefix))
                     .flatten()
@@ -620,7 +620,7 @@ fn dispatch_preview_fetch(
                 // Match official `packages/gui-plugins/src/browser/artifact-preview.ts:14-16`.
                 let query = opencode_kit::integration::location_query(bound.directory.as_deref());
                 (
-                    format!("{expected_prefix}{rebuilt_tail}{query}"),
+                    [expected_prefix.as_str(), rebuilt_tail.as_str(), query.as_str()].concat(),
                     MAX_ARTIFACT_BYTES,
                     true,
                     rebuilt_tail.clone(),
@@ -660,7 +660,7 @@ fn dispatch_preview_fetch(
                         return false;
                     }
                     if is_artifact_entry && head.status == 404 {
-                        let _ = err_tx.send((tab_id, bound.generation, "browser.artifact.missing".into()));
+                        err_tx.send((tab_id, bound.generation, "browser.artifact.missing".into())).ok();
                         if let Some(w) = &waker { w(); }
                     }
                     let over_cap = head.content_length.is_some_and(|n| n > max_bytes);

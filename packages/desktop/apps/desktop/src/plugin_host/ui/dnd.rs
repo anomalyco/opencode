@@ -3,11 +3,11 @@
 //! drop-indicator / live-offset ghost overlay.
 
 use std::cell::RefCell;
-use std::collections::HashMap;
 use std::rc::{Rc, Weak};
 
 use rune::{Drag, El, Icon, Key, KeyEvent, Live, Phase, TextStyle, Tx, col, el, icon as rune_icon, row, text};
 use rune_psychoscript::{Data, NodeArgs, Press};
+use rustc_hash::FxHashMap;
 use session_view::palette::Elevate as _;
 
 use crate::App;
@@ -288,7 +288,8 @@ pub(crate) struct DragRuntime {
     visual_gen: u64,
     ghost_offset: Live<[f32; 2]>,
     active_end: RefCell<Option<Press>>,
-    zones: RefCell<HashMap<String, ZoneEntry>>,
+    // Zone keys are host-built `{plugin}:{surface}:{key}` strings: trusted internal keys, Fx hashed.
+    zones: RefCell<FxHashMap<String, ZoneEntry>>,
 }
 
 impl Default for DragRuntime {
@@ -298,7 +299,7 @@ impl Default for DragRuntime {
             visual_gen: 0,
             ghost_offset: Live::new([0.0, 0.0]),
             active_end: RefCell::new(None),
-            zones: RefCell::new(HashMap::new()),
+            zones: RefCell::new(FxHashMap::default()),
         }
     }
 }
@@ -463,13 +464,13 @@ pub(crate) fn drop_zone(a: &mut NodeArgs) -> Result<El, String> {
                 *seq = n.wrapping_add(1);
                 format!("drop-zone-{n}")
             });
-            let fkey = format!("{plugin}:{surf}:{ukey}");
+            let fkey = [&*plugin, ":", surf.as_str(), ":", ukey.as_str()].concat();
             keys.push(fkey.clone());
             (surf.clone(), ukey, fkey)
         }
         None => {
             let ukey = raw_key.unwrap_or_else(|| "drop-zone".to_owned());
-            let fkey = format!("{plugin}::{ukey}");
+            let fkey = [&*plugin, "::", ukey.as_str()].concat();
             (String::new(), ukey, fkey)
         }
     });

@@ -7,12 +7,12 @@
 //! recovers from overlay memo misses by rebuilding only the owning surface.
 
 use std::cell::{Cell, RefCell};
-use std::collections::{HashMap, HashSet};
 use std::hash::{Hash, Hasher};
 use std::rc::Rc;
 
 use rune::{Align, El, Side, Spring, Tracked, Transition, Tx, col, el};
 use rune_psychoscript::NodeArgs;
+use rustc_hash::{FxHashMap, FxHashSet};
 use session_view::palette::Elevate as _;
 
 use crate::App;
@@ -184,9 +184,10 @@ struct PendingTooltip {
 #[derive(Default)]
 pub(crate) struct TooltipRuntime {
     state: TooltipState,
-    pending: RefCell<HashMap<String, PendingTooltip>>,
+    // Anchor keys are host-built (`plugin-tip-{plugin}-...`): trusted internal keys, Fx hashed.
+    pending: RefCell<FxHashMap<String, PendingTooltip>>,
     deferred: RefCell<Vec<TooltipEvent>>,
-    dismissed_forced: RefCell<HashSet<String>>,
+    dismissed_forced: RefCell<FxHashSet<String>>,
     redraw_for_pending: Cell<bool>,
     deposit_seq: Cell<u64>,
     last_route_ver: Cell<u64>,
@@ -224,11 +225,12 @@ fn current_surface_and_anchor(plugin: &str, user_key: Option<&str>) -> (String, 
                     n.to_string()
                 }
             };
-            (surface.clone(), format!("plugin-tip-{plugin}-{surface}-{suffix}"))
+            let anchor = ["plugin-tip-", plugin, "-", surface.as_str(), "-", suffix.as_str()].concat();
+            (surface.clone(), anchor)
         }
         None => {
             let suffix = user_key.unwrap_or("0");
-            (String::new(), format!("plugin-tip-{plugin}-{suffix}"))
+            (String::new(), ["plugin-tip-", plugin, "-", suffix].concat())
         }
     })
 }

@@ -199,7 +199,7 @@ fn handle_connection(
         RangeOutcome::Full => {
             write_pdf_headers(&mut stream, "200 OK", total, None);
             if !is_head {
-                let _ = stream.write_all(&bytes);
+                stream.write_all(&bytes).ok();
             }
         }
         RangeOutcome::Partial(start, end) => {
@@ -207,7 +207,7 @@ fn handle_connection(
             let cr = format!("bytes {start}-{end}/{total}");
             write_pdf_headers(&mut stream, "206 Partial Content", slice.len(), Some(&cr));
             if !is_head {
-                let _ = stream.write_all(slice);
+                stream.write_all(slice).ok();
             }
         }
         RangeOutcome::Unsatisfiable => {
@@ -215,7 +215,7 @@ fn handle_connection(
             write_status(&mut stream, "416 Range Not Satisfiable", Some(&cr));
         }
     }
-    let _ = stream.flush();
+    stream.flush().ok();
 }
 
 fn lookup_entry(

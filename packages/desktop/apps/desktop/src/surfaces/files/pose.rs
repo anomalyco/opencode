@@ -33,9 +33,11 @@ pub(super) fn html_pose_layer_id(
             6 => "bottom",
             _ => return None,
         };
-        if crate::plugin_host::ui::tooltip::current_surface()
-            != format!("panel:main:{sid}:{pane_name}")
-        {
+        // Matches `panel:main:{sid}:{pane_name}` piecewise instead of `format!`-ing the expected
+        // key on every Files render.
+        let surface = crate::plugin_host::ui::tooltip::current_surface();
+        let pane = surface.strip_prefix("panel:main:").and_then(|r| r.strip_prefix(sid)).and_then(|r| r.strip_prefix(':'));
+        if pane != Some(pane_name) {
             return None;
         }
     }

@@ -37,7 +37,6 @@ pub mod websocket;
 pub mod workspace;
 mod workspace_fs;
 
-use std::collections::HashMap;
 use std::hash::{Hash, Hasher};
 use std::rc::Rc;
 
@@ -49,6 +48,7 @@ pub use opencode_plugin_runtime::js::{
     arg_str_vec, arg_u64, arg_val, async_method, bytes_of, call_fn_val, data_to_val, json_to_data,
     json_to_val, make_bytes, map, method, record, snapshot, val_to_data,
 };
+use rustc_hash::FxHashMap;
 
 use super::cx::{self, Dep};
 use super::plugin::{Half, Kind};
@@ -64,9 +64,10 @@ pub(crate) use watch::{CachedSessionSweep, SessionInputs};
 
 pub use opencode_plugin_runtime::contribs::Held;
 
-/// Per-VM cache of built host service objects, stored in `Session` user data.
+/// Per-VM cache of built host service objects, stored in `Session` user data. Keyed by host
+/// service names only (an unknown name errors before insert), so Fx hashing is safe here.
 #[derive(Default)]
-struct ServiceCache(HashMap<String, JsObj>);
+struct ServiceCache(FxHashMap<String, JsObj>);
 
 /// Lets go of what a half's VMs other than `keep_vm` started or hold: processes, display locks
 /// and prompt endpoints (the half turned off, failed or reloaded).
@@ -217,7 +218,7 @@ pub fn lazy_signals(
     let svc = service.to_owned();
     let make = ctx.new_local_fn("lazy_signal", move |ctx, args| {
         let key = arg_str(ctx, args, 0).map_err(|e| e.to_val(ctx))?;
-        let full = format!("{svc}.{key}");
+        let full = [svc.as_str(), ".", key.as_str()].concat();
         let s = make_signal(ctx, &v, &full).map_err(|e| e.to_val(ctx))?;
         // What it follows now is its first value: a change from here on fires it.
         cx::with_app(|app| watch::baseline(app, &v.half, &full));

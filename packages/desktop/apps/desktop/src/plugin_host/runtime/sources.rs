@@ -100,7 +100,7 @@ mod disk {
                     if svc.bytes().next().is_some_and(|b| b.is_ascii_uppercase())
                         && sig.bytes().next().is_some_and(|b| b.is_ascii_uppercase())
                     {
-                        out.push(format!("{svc}.{sig}"));
+                        out.push([svc, ".", sig].concat());
                     }
                 }
                 rest = &rest[pos + marker.len()..];

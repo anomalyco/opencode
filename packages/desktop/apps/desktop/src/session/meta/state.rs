@@ -8,7 +8,7 @@
 //! session whose messages are on screen is never replaced by a panel: offline, signed out or on
 //! an unsupported server it stays readable, and the header says which ([`status`]).
 
-use std::collections::HashMap;
+use rustc_hash::FxHashMap;
 
 use rune::machine::Effects;
 use rune::{El, Tx};
@@ -83,25 +83,55 @@ pub enum View {
     NotFound,
 }
 
-/// Every open session's resolution, by (server, session).
+/// Every open session's resolution, by server then session. Nested (not a `(server, session)`
+/// tuple key) so `get` and `forget` look up by borrowed `&str` without allocating, and a
+/// server's sessions are one map probe away. Server and session ids are trusted internal keys.
 #[derive(Default)]
-pub struct States(HashMap<(ServerId, String), Resolution>);
+pub struct States(FxHashMap<ServerId, FxHashMap<String, Resolution>>);
 
 impl States {
-    pub fn get(&self, server: &str, id: &str) -> Option<Resolution> { self.0.get(&(server.to_owned(), id.to_owned())).copied() }
+    pub fn get(&self, server: &str, id: &str) -> Option<Resolution> { self.0.get(server)?.get(id).copied() }
 
     fn apply(&mut self, server: &str, id: &str, event: ResolutionEvent) -> Effects<ResolutionEffect> {
-        let key = (server.to_owned(), id.to_owned());
-        let (next, effects) = Resolution::step(self.0.get(&key).copied(), event);
+        let (next, effects) = Resolution::step(self.get(server, id), event);
         match next {
-            Some(next) => self.0.insert(key, next),
-            None => self.0.remove(&key),
-        };
+            Some(next) => self.set(server, id, next),
+            None => self.forget(server, id),
+        }
         effects
     }
 
+    /// Stores `next`, allocating owned keys only for a server or session seen the first time.
+    fn set(&mut self, server: &str, id: &str, next: Resolution) {
+        let Some(ids) = self.0.get_mut(server) else {
+            self.0.entry(server.to_owned()).or_default().insert(id.to_owned(), next);
+            return;
+        };
+        if let Some(r) = ids.get_mut(id) {
+            *r = next;
+        } else {
+            ids.insert(id.to_owned(), next);
+        }
+    }
+
     /// A tab that closes forgets its session's resolution.
-    pub fn forget(&mut self, server: &str, id: &str) { self.0.remove(&(server.to_owned(), id.to_owned())); }
+    pub fn forget(&mut self, server: &str, id: &str) {
+        let Some(ids) = self.0.get_mut(server) else { return };
+        ids.remove(id);
+        if ids.is_empty() {
+            self.0.remove(server);
+        }
+    }
+
+    /// Ids of `server`'s sessions still resolving or unreachable.
+    fn retrying(&self, server: &str) -> impl Iterator<Item = &String> {
+        self.0
+            .get(server)
+            .into_iter()
+            .flatten()
+            .filter(|(_, r)| matches!(r, Resolution::Resolving { .. } | Resolution::Unreachable))
+            .map(|(id, _)| id)
+    }
 
     /// Non-swapping O(1) tri-state readiness probe for parked servers (`session_state::poll`).
     pub(crate) fn parked_readiness(
@@ -113,8 +143,7 @@ impl States {
     ) -> crate::tick::ParkedReadiness {
         use crate::tick::ParkedReadiness;
         let mut out = ParkedReadiness::Idle;
-        for ((k, id), r) in &self.0 {
-            if k != server { continue; }
+        for (id, r) in self.0.get(server).into_iter().flatten() {
             let next = match *r {
                 Resolution::Resolving { since } => {
                     if has_session(id) { return ParkedReadiness::ReadyNow; }
@@ -176,14 +205,7 @@ pub fn missing(s: &mut App, id: &str, tx: &mut Tx) -> bool {
 /// The server came back: what didn't resolve tries again.
 pub fn reconnected(s: &mut App, tx: &mut Tx) {
     let (server, now) = (server(s), *s.clock);
-    let ids: Vec<String> = s
-        .services
-        .session_states
-        .0
-        .iter()
-        .filter(|((k, _), r)| *k == server && matches!(r, Resolution::Resolving { .. } | Resolution::Unreachable))
-        .map(|((_, id), _)| id.clone())
-        .collect();
+    let ids: Vec<String> = s.services.session_states.retrying(&server).cloned().collect();
     for id in ids {
         let effects = s.services.session_states.apply(&server, &id, ResolutionEvent::Reconnected { now });
         run(s, effects, tx);
@@ -195,11 +217,11 @@ pub fn reconnected(s: &mut App, tx: &mut Tx) {
 /// be reached.
 pub fn poll(s: &mut App, tx: &mut Tx) -> bool {
     let key = crate::servers::runtime::active(s).as_str();
-    if !s.services.session_states.0.iter().any(|((k, _), r)| k == key && matches!(r, Resolution::Resolving { .. } | Resolution::Unreachable)) {
+    if s.services.session_states.retrying(key).next().is_none() {
         return false;
     }
     let (server, now) = (server(s), *s.clock);
-    let resolving: Vec<String> = s.services.session_states.0.iter().filter(|((k, _), r)| *k == server && matches!(r, Resolution::Resolving { .. } | Resolution::Unreachable)).map(|((_, id), _)| id.clone()).collect();
+    let resolving: Vec<String> = s.services.session_states.retrying(&server).cloned().collect();
     let mut changed = false;
     for id in resolving {
         let event = if s.session(&id).is_some() { ResolutionEvent::Known } else { ResolutionEvent::Tick { now } };
