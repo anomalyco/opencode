@@ -651,6 +651,20 @@ fn sweep_current_server(
             s.pages.rest_with(&keep_id, !is_initial);
             s.context_windows.retain(active_server.as_str(), &keep_id);
         } else { Tracked::untracked(&s.pages).trim_active(&keep_id, !is_initial); }
+        if !is_initial {
+            let mut keep_dirs: Vec<&str> = Vec::new();
+            for t in tabs {
+                if t.server == active_server && !t.directory.is_empty() && !keep_dirs.contains(&t.directory.as_str()) {
+                    keep_dirs.push(t.directory.as_str());
+                }
+            }
+            keep.push_kept_dirs(&mut keep_dirs);
+            let default_dir = Tracked::untracked(&s.default_dir).as_str();
+            if !default_dir.is_empty() && !keep_dirs.contains(&default_dir) {
+                keep_dirs.push(default_dir);
+            }
+            let _ = s.jobs.server.picker_reads.trim_parked(&keep_dirs);
+        }
         (any_tab_here, route_here, draft_route_here, gone)
     };
     acc.removed_any |= !gone.is_empty();

@@ -20,14 +20,21 @@
 //!   `Script::allocated_bytes_dedup().total()` (full VM capacity, unlike `Script::memory()`'s logical
 //!   JS quota meter), with shared `BootImage`/`Arc<ProtoMeta>` bytes attributed to the first visited
 //!   VM (`vm_window` then `vm_app`), so `vm_window + vm_app` is the exact deduplicated VM total.
+//!   `app.plugins.host_tables` reports `Script::host_retained_bytes_dedup()` using the same
+//!   deduplication set (minus `app.plugins.completions` so the rows stay disjoint);
+//!   `app.plugins.boot_image` is emitted only when `vm_window == 0 && vm_app == 0` (when no live VM
+//!   counted `protos_shared`); and `app.plugins.key_pool` reports the disjoint process-wide `Key`
+//!   intern pool.
 //! - **Frozen captures:** `app.*` and `native.*` entries are sampled live at export time even when
 //!   exporting a frozen capture, whereas `rune.*` procwatch gauges retain their freeze-time values.
 //! - **Scope mix:** `app.media.*`, `app.session_view.tls`, `app.session_view.timeline_tls`, `app.storage.cache`,
-//!   `native.storage.sqlite`, `app.plugins.vm_app`, `app.model.interners`, `app.model.user_files`, `app.kit.stores`,
-//!   `app.i18n`, `app.ui.themes`, and `PickerReads`'s `GLOBAL_INTERN` pool are process-wide (or UI-thread-wide); `app.terminal` combines window-owned
-//!   terminal workspaces with process-wide `persist::CACHE` and UI-thread-wide `GRID_ROWS`; the
-//!   remaining `app.*` keys reflect the exporting window (including its active and parked server
-//!   halves in `App::checkout`).
+//!   `native.storage.sqlite`, `app.net_trust`, `app.plugins.vm_app`, `app.plugins.boot_image`,
+//!   `app.plugins.key_pool`, `app.model.interners`, `app.model.user_files`, `app.kit.stores`,
+//!   `app.i18n`, `app.ui.themes`, and `PickerReads`'s `GLOBAL_INTERN` pool are process-wide (or
+//!   UI-thread-wide); `app.plugins.host_tables` combines window and process-wide app-half scripts;
+//!   `app.terminal` combines window-owned terminal workspaces with process-wide `persist::CACHE` and
+//!   UI-thread-wide `GRID_ROWS`; the remaining `app.*` keys reflect the exporting window (including
+//!   its active and parked server halves in `App::checkout`).
 //! - **Calling VM:** because `start_export` runs synchronously inside `Diagnostics.PerfExportAsync`,
 //!   the calling `perf` plugin window VM is currently borrowed and reports `0` safely via `try_borrow`.
 //! - Walks active and parked server halves without swapping or bumping `Tracked` cells,
@@ -59,7 +66,7 @@ pub(super) struct BreakdownReport {
 /// Collects disjoint, non-zero `("app.*" | "native.*", bytes)` rows for `CaptureExport::with_memory_breakdown`
 /// alongside separate privacy-safe tool-output attribution and cold-pack diagnostics.
 pub(super) fn collect(app: &App, now: Instant) -> BreakdownReport {
-    let mut out = Vec::with_capacity(45);
+    let mut out = Vec::with_capacity(49);
     let mut push = |key: &'static str, bytes: usize| {
         if bytes > 0 {
             out.push((key, bytes as u64));
@@ -74,6 +81,7 @@ pub(super) fn collect(app: &App, now: Instant) -> BreakdownReport {
     push("app.model.interners", opencode_kit::model::interner_table_bytes());
     push("app.model.user_files", opencode_kit::model::user_files_bytes(&mut seen_bytes));
     push("app.kit.stores", opencode_kit::stores_estimated_bytes());
+    push("app.net_trust", net_trust::estimated_bytes());
     push("app.servers.search", srv.search);
     push("app.servers.inboxes", srv.inboxes);
     let picker_catalogs = srv.pickers;
@@ -89,6 +97,9 @@ pub(super) fn collect(app: &App, now: Instant) -> BreakdownReport {
     let plugins = collect_plugins(app, &mut seen_bytes);
     push("app.plugins.vm_window", plugins.vm_window);
     push("app.plugins.vm_app", plugins.vm_app);
+    push("app.plugins.host_tables", plugins.host_tables);
+    push("app.plugins.boot_image", plugins.boot_image);
+    push("app.plugins.key_pool", plugins.key_pool);
     push("app.plugins.resources", plugins.resources);
     push("app.plugins.host_caches", plugins.host_caches);
     push("app.plugins.images", plugins.images);
@@ -259,6 +270,9 @@ fn pages_bytes(
 struct PluginBreakdown {
     vm_window: usize,
     vm_app: usize,
+    host_tables: usize,
+    boot_image: usize,
+    key_pool: usize,
     resources: usize,
     host_caches: usize,
     images: usize,
@@ -315,13 +329,17 @@ fn collect_plugins(app: &App, seen_bytes: &mut HashSet<usize>) -> PluginBreakdow
     };
 
     // One shared dedup set across all window and app VMs so shared `BootImage`, `Arc<ProtoMeta>`,
-    // compiled modules, and runtime host globals are counted once instead of multiplied per VM.
+    // compiled modules, runtime host globals, and script host tables are counted once.
     let mut seen_vm_shared: HashSet<usize> = HashSet::new();
+    let mut host_tables = 0usize;
 
     for plugin in &plugins.list {
         if let Some(script) = plugin.script() {
             vm_window = vm_window.saturating_add(script.allocated_bytes_dedup(&mut seen_vm_shared).total());
-            completions = completions.saturating_add(script.completion_usage().bytes);
+            let comp = script.completion_usage().bytes;
+            host_tables = host_tables
+                .saturating_add(script.host_retained_bytes_dedup(&mut seen_vm_shared).saturating_sub(comp));
+            completions = completions.saturating_add(comp);
         }
         add_half(&plugin.half);
     }
@@ -329,10 +347,20 @@ fn collect_plugins(app: &App, seen_bytes: &mut HashSet<usize>) -> PluginBreakdow
     let mut vm_app = 0usize;
     let _ = crate::plugin_host::runtime::app_half::each(|half| {
         vm_app = vm_app.saturating_add(half.script.allocated_bytes_dedup(&mut seen_vm_shared).total());
-        completions = completions.saturating_add(half.script.completion_usage().bytes);
+        let comp = half.script.completion_usage().bytes;
+        host_tables = host_tables
+            .saturating_add(half.script.host_retained_bytes_dedup(&mut seen_vm_shared).saturating_sub(comp));
+        completions = completions.saturating_add(comp);
         add_half(&half.half);
         None::<()>
     });
+
+    let boot_image = if vm_window == 0 && vm_app == 0 && host_tables == 0 {
+        rune_psychoscript::boot_image_retained_bytes()
+    } else {
+        0
+    };
+    let key_pool = rune_psychoscript::key_pool_retained_bytes();
 
     if let Ok(listed) = plugins.panel_listed.try_borrow() {
         host_caches = host_caches.saturating_add(
@@ -420,6 +448,9 @@ fn collect_plugins(app: &App, seen_bytes: &mut HashSet<usize>) -> PluginBreakdow
     PluginBreakdown {
         vm_window,
         vm_app,
+        host_tables,
+        boot_image,
+        key_pool,
         resources,
         host_caches,
         images: plugin_images,

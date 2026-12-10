@@ -79,6 +79,16 @@ impl<'a> ServerKeep<'a> {
         ))
     }
 
+    pub(super) fn push_kept_dirs(&self, out: &mut Vec<&'a str>) {
+        if self.shown.is_empty() && self.starts.is_empty() { return; }
+        for sess in self.sessions {
+            let d = sess.directory.as_str();
+            if !d.is_empty() && self.is_session_kept(sess) && !out.contains(&d) {
+                out.push(d);
+            }
+        }
+    }
+
     pub(super) fn extend_all(&self, kept_ids: &mut HashSet<String>, mut keep_dirs: Option<&mut HashSet<String>>) {
         if self.shown.is_empty() && self.starts.is_empty() { return; }
         for &id in &self.shown {

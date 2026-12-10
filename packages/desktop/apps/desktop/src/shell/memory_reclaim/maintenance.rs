@@ -366,6 +366,8 @@ pub(super) fn run_tail_hooks(
         }
         SweepMode::Maintenance => {
             trim_session_view_tls(s, false);
+            rune_kit::markdown::trim_unused();
+            rune_kit::syntax::trim_unused();
             run_quiet_cleanups(s);
             let _ = crate::plugin_host::PluginHostFeature::prune_caches_maintenance(
                 s,
@@ -376,6 +378,8 @@ pub(super) fn run_tail_hooks(
             win_optimize::on_sweep(true, input_waiting);
         }
         SweepMode::Active => {
+            rune_kit::markdown::trim_unused();
+            rune_kit::syntax::trim_unused();
             storage_cold_trim::on_active_sweep(*s.clock);
             let _ = crate::plugin_host::PluginHostFeature::trim_source_images_active(s);
             let _ = crate::plugin_host::PluginHostFeature::prune_caches(
