@@ -1,3 +1,4 @@
+import type { SessionMessageAssistant } from "@opencode/client/promise"
 import { expect, test, type Locator, type Page } from "@playwright/test"
 import { NO_PROVIDER, SERVER, T0, expectPath, holdRoute, pageMessagesFrom, provider, sessionHref } from "../utils/app"
 import { mockWorkspace, openDraft, openSession } from "../utils/workspace"
@@ -553,6 +554,74 @@ test("a Go refusal's timeline line keeps Console's step after a reload", async (
 
   await step.click()
   await expect(await popup).toHaveURL(`${goPage}?comeback=1`)
+})
+
+test("an empty balance behind Go's Use balance reads as a line with Console's step, not an error", async ({
+  page,
+  context,
+}) => {
+  await page.clock.setFixedTime(T0)
+  await context.route("https://opencode.ai/**", (route) => route.fulfill({ body: "Go" }))
+  const model = { id: "glm-5-go", providerID: "opencode-go" }
+  const billing = "https://opencode.ai/console/wrk_go/billing?credits=1"
+  const message = "Your OpenCode Go limit is used up. Use balance is on, but your balance is empty."
+
+  const refused = (
+    id: string,
+    metadata: { workspace: string; source: string; action?: { kind: string; url: string } },
+  ): SessionMessageAssistant => ({
+    id,
+    type: "assistant",
+    agent: "build",
+    model,
+    content: [],
+    finish: "error",
+    error: {
+      type: "provider.quota",
+      message,
+      status: 402,
+      response: {
+        body: JSON.stringify({ type: "error", error: { type: "CreditsError", message }, metadata }),
+      },
+    },
+    time: { created: T0 + 1, completed: T0 + 2 },
+  })
+
+  await openSession(page, {
+    name: "GoBalance",
+    sessions: [{ id: "ses_go_balance", agent: "build", model }],
+    pageMessages: () => ({
+      items: [
+        { id: "msg_go_balance_user", type: "user" as const, text: "Refactor the parser", time: { created: T0 } },
+        refused("msg_go_balance_owner", {
+          workspace: "wrk_go",
+          source: "go_balance",
+          action: { kind: "add_balance", url: billing },
+        }),
+        { id: "msg_go_balance_user_2", type: "user" as const, text: "Try again", time: { created: T0 + 3 } },
+        {
+          ...refused("msg_go_balance_member", { workspace: "wrk_go", source: "go_balance" }),
+          time: { created: T0 + 4, completed: T0 + 5 },
+        },
+      ],
+    }),
+  })
+
+  // The owner's line links Console's step; without one, the line says who can take it.
+  const lines = page.locator('[data-timeline-row="Error"]').getByRole("status")
+  const step = lines.first().getByRole("link", { name: "Add balance", exact: true })
+
+  await expect(lines).toHaveText([
+    "OpenCode Go limit used up. Your balance has run out. · Add balance",
+    "OpenCode Go limit used up. Your balance has run out. An owner or admin can add balance.",
+  ])
+  await expect(step).toHaveAttribute("href", billing)
+  await expect(page.getByText(message)).toHaveCount(0)
+
+  const popup = page.waitForEvent("popup")
+
+  await step.click()
+  await expect(await popup).toHaveURL(billing)
 })
 
 for (const width of [1440, 1024]) {

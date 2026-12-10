@@ -117,6 +117,11 @@ const source = {
   "ui.sessionTurn.goAccess.lapsed": "{{product}} is waiting for its renewal.",
   "ui.sessionTurn.goAccess.paused": "{{product}} is paused until {{date}}.",
   "ui.sessionTurn.goAccess.pausedUndated": "{{product}} is paused.",
+  "ui.sessionTurn.goAction.addBalance": "Add balance",
+  "ui.sessionTurn.goBalance.goTitle": "OpenCode Go limit used up.",
+  "ui.sessionTurn.goBalance.empty": "Your balance has run out.",
+  "ui.sessionTurn.goBalance.title": "Your balance is empty.",
+  "ui.sessionTurn.goBalance.ownerOrAdmin": "An owner or admin can add balance.",
   "ui.sessionTurn.error.freeUsageExceeded": "Free usage exceeded",
   "ui.sessionTurn.error.addCredits": "Add credits",
 
