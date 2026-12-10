@@ -3,7 +3,6 @@
 
 pub use opencode_feature_workspace_tools::home_search::*;
 
-use opencode_kit::client::Server;
 use opencode_kit::model::{Project, SessionInfo};
 use opencode_kit::servers::ServerKey;
 use rune::{El, Key, KeyEvent, Play, TextEdit, Tx, col};
@@ -16,28 +15,17 @@ use crate::{App, Route, Source};
 pub(crate) static HOME_SEARCH: opencode_kernel::Slot<HomeSearch> = opencode_kernel::Slot::new();
 
 impl HomeSearchHost for App {
-    fn home_search(&self) -> &HomeSearch {
-        self.kernel.slots.get(&HOME_SEARCH)
-    }
-
-    fn home_search_mut(&mut self) -> &mut HomeSearch {
-        self.kernel.slots.get_mut(&HOME_SEARCH)
-    }
-
-    fn search_input(&self) -> &TextEdit {
-        &self.search
-    }
-
-    fn search_input_mut(&mut self) -> &mut TextEdit {
-        &mut self.search
-    }
-
-    fn is_home(&self) -> bool {
-        *self.route == Route::Home
-    }
-
-    fn settings_open(&self) -> bool {
-        App::settings_open(self)
+    crate::kernel::impl_app_slot_methods!(HOME_SEARCH => get: home_search, mut: home_search_mut -> HomeSearch);
+    crate::kernel::impl_app_field_methods!(search => get: search_input, mut: search_input_mut -> TextEdit);
+    crate::kernel::delegate_app_host_methods!(
+        is_home, settings_open, live_server_cloned,
+        session, push_session, project_for_session, prefetch_session,
+    );
+    crate::kernel::forward_app_methods! {
+        fn home_selected(&self) -> Option<&Project>;
+        fn search_session(&self, id: &str) -> Option<&SessionInfo>;
+        fn session_search_building(&self) -> bool;
+        fn open_find_at(&mut self, query: &str, message: &str, tx: &mut Tx);
     }
 
     fn search_inline(&self) -> bool {
@@ -46,13 +34,6 @@ impl HomeSearchHost for App {
 
     fn search_archived(&self) -> bool {
         self.settings.new_navigation_enabled() && self.settings.new_navigation.archived
-    }
-
-    fn live_server(&self) -> Option<Server> {
-        match &*self.source {
-            Source::Live { server, .. } => Some(server.clone()),
-            Source::Fixture => None,
-        }
     }
 
     fn home_server(&self) -> ServerKey {
@@ -70,26 +51,6 @@ impl HomeSearchHost for App {
         let connected = matches!(*self.source, Source::Live { .. })
             && self.kernel.slots.get(&crate::projects::HOME_STATE).servers.iter().any(|v| v.key == key && v.healthy());
         (scope, connected)
-    }
-
-    fn home_selected(&self) -> Option<&Project> {
-        App::home_selected(self)
-    }
-
-    fn session(&self, id: &str) -> Option<&SessionInfo> {
-        App::session(self, id)
-    }
-
-    fn push_session(&mut self, session: SessionInfo) {
-        self.sessions.push(session);
-    }
-
-    fn search_session(&self, id: &str) -> Option<&SessionInfo> {
-        App::search_session(self, id)
-    }
-
-    fn project_for_session(&self, session: &SessionInfo) -> Option<&Project> {
-        App::project_for_session(self, session)
     }
 
     fn session_in_project(&self, session: &SessionInfo, project: &Project) -> bool {
@@ -125,10 +86,6 @@ impl HomeSearchHost for App {
         self.find_sessions(scope, query, limit)
     }
 
-    fn session_search_building(&self) -> bool {
-        App::session_search_building(self)
-    }
-
     fn fulltext_home_rows(&self) -> &[crate::fulltext::Row] {
         self.fulltext_rows(crate::fulltext::Surface::Home)
     }
@@ -138,16 +95,8 @@ impl HomeSearchHost for App {
         self.project_state.home_menu_open = false;
     }
 
-    fn prefetch_session(&self, id: &str) {
-        App::prefetch_session(self, id);
-    }
-
     fn open_session(&mut self, id: &str, tx: &mut Tx) {
         self.open(id, tx);
-    }
-
-    fn open_find_at(&mut self, query: &str, message: &str, tx: &mut Tx) {
-        App::open_find_at(self, query, message, tx);
     }
 
     fn handle_fallback_key(&mut self, ev: &KeyEvent, tx: &mut Tx) -> bool {

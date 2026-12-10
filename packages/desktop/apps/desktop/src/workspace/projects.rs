@@ -3,15 +3,11 @@
 pub use opencode_feature_projects::*;
 
 use opencode_kernel::{CommandEntry, EscapeLayer, Feature, KernelBuilder, OverlayRegistration, Slot};
-use opencode_kit::client::{Request, Server, Write};
+use opencode_kit::client::{Request, Server};
 use opencode_kit::model::{LocationInfo, Project, SessionInfo, Transcript};
 use opencode_kit::servers::{Route as KitRoute, ServerKey};
 use opencode_servers::ServerConn;
-use opencode_servers::health::Health;
-use opencode_kit::wire_error::WireError;
-use rune::{El, FileDialogOptions, Tx};
-use serde_json::Value;
-use session_view::palette::Pal;
+use rune::{FileDialogOptions, Tx};
 
 use crate::pickers::PickerHost as _;
 use crate::{App, Route, Source};
@@ -20,69 +16,35 @@ pub(crate) static REMOTE_PICKER: Slot<remote_picker::Picker> = Slot::new();
 pub(crate) static HOME_STATE: Slot<home::Home> = Slot::new();
 
 impl ProjectsHost for App {
-    fn project_state(&self) -> &ProjectsState {
-        &self.project_state
+    crate::kernel::impl_app_field_methods!(project_state => get: project_state, mut: project_state_mut -> ProjectsState);
+    crate::kernel::impl_app_slot_methods! {
+        HOME_STATE => get: home_state, mut: home_state_mut -> home::Home;
+        REMOTE_PICKER => get: remote_picker, mut: remote_picker_mut -> remote_picker::Picker;
     }
-
-    fn project_state_mut(&mut self) -> &mut ProjectsState {
-        &mut self.project_state
+    crate::kernel::delegate_app_host_methods!(
+        projects, projects_mut, project, list_worktrees,
+        sessions, sessions_mut_opt, session, session_active_ms,
+        is_home_route, settings_open, project_navigation,
+        active_server, live_server_ref, server_health,
+        can_write, is_stage, switch_server, write_server,
+        storage_read_write_json, toast_fail, toast_say,
+        format_wire_error_said, project_badge,
+    );
+    crate::kernel::forward_app_methods! {
+        fn has_worktree_at(&self, project: &Project, dir: &str) -> bool;
+        fn sort_projects(&mut self);
+        fn select_tab(&mut self, uid: &str, tx: &mut Tx);
+        fn set_draft_dir(&mut self, dir: String);
+        fn close_settings(&mut self);
     }
-
-    fn home_state(&self) -> &home::Home {
-        self.kernel.slots.get(&HOME_STATE)
-    }
-
-    fn home_state_mut(&mut self) -> &mut home::Home {
-        self.kernel.slots.get_mut(&HOME_STATE)
-    }
-
-    fn remote_picker(&self) -> &remote_picker::Picker {
-        self.kernel.slots.get(&REMOTE_PICKER)
-    }
-
-    fn remote_picker_mut(&mut self) -> &mut remote_picker::Picker {
-        self.kernel.slots.get_mut(&REMOTE_PICKER)
-    }
-
-    fn projects(&self) -> &[Project] {
-        &self.projects
-    }
-
-    fn projects_mut(&mut self) -> &mut Vec<Project> {
-        &mut self.projects
-    }
-
-    fn project(&self, id: &str) -> Option<&Project> {
-        App::project(self, id)
-    }
-
-    fn has_worktree_at(&self, project: &Project, dir: &str) -> bool {
-        App::has_worktree_at(self, project, dir)
-    }
-
-    fn list_worktrees(&mut self, project_id: &str) {
-        App::list_worktrees(self, project_id);
-    }
-
-    fn sort_projects(&mut self) {
-        App::sort_projects(self);
-    }
-
-    fn sessions(&self) -> &[SessionInfo] {
-        &self.sessions
-    }
-
-    fn sessions_mut(&mut self) -> Option<&mut Vec<SessionInfo>> {
-        Some(&mut self.sessions)
-    }
-
-    fn session(&self, id: &str) -> Option<&SessionInfo> {
-        App::session(self, id)
-    }
-
-    fn session_active_ms(&self, session: &SessionInfo) -> i64 {
-        self.recent_page.active_ms(session)
-    }
+    crate::kernel::forward_self_to!(crate::status_toast =>
+        fn toast_waiting(&mut self, message: &str) -> u64 = waiting;
+        fn toast_dismiss(&mut self, id: u64) = dismiss_id;
+    );
+    crate::kernel::forward_stateless_to!(crate::servers::registry =>
+        fn server_label(&self, conn: &ServerConn) -> String = label;
+        fn server_client(&self, conn: &ServerConn) -> Option<Server> = server_for;
+    );
 
     fn ensure_transcript(&mut self, session_id: &str) {
         self.transcripts
@@ -108,10 +70,6 @@ impl ProjectsHost for App {
         self.restore_project_tab().map(crate::tabs::Tab::uid)
     }
 
-    fn select_tab(&mut self, uid: &str, tx: &mut Tx) {
-        App::select_tab(self, uid, tx);
-    }
-
     fn home_dir(&self) -> &str {
         &self.home
     }
@@ -124,42 +82,11 @@ impl ProjectsHost for App {
         *self.default_dir = dir;
     }
 
-    fn set_draft_dir(&mut self, dir: String) {
-        App::set_draft_dir(self, dir);
-    }
-
     fn current_route(&self) -> KitRoute {
         match &*self.route {
             Route::Home | Route::Automations => KitRoute::Home,
             Route::Draft(id) => KitRoute::Draft(id.clone()),
             Route::Session { server, id } => KitRoute::Session { server: server.clone(), session_id: id.clone() },
-        }
-    }
-
-    fn is_home_route(&self) -> bool {
-        *self.route == Route::Home
-    }
-
-    fn settings_open(&self) -> bool {
-        App::settings_open(self)
-    }
-
-    fn close_settings(&mut self) {
-        App::close_settings(self);
-    }
-
-    fn project_navigation(&self) -> bool {
-        App::project_navigation(self)
-    }
-
-    fn active_server(&self) -> ServerKey {
-        crate::servers::runtime::active(self).clone()
-    }
-
-    fn live_server(&self) -> Option<&Server> {
-        match &*self.source {
-            Source::Live { server, .. } => Some(server),
-            Source::Fixture => None,
         }
     }
 
@@ -178,20 +105,8 @@ impl ProjectsHost for App {
         crate::servers::runtime::listed().iter().any(|l| l.key == *key)
     }
 
-    fn server_health(&self, key: &ServerKey) -> Option<Health> {
-        crate::servers::health::get(key)
-    }
-
-    fn server_label(&self, conn: &ServerConn) -> String {
-        crate::servers::registry::label(conn)
-    }
-
     fn server_label_of(&self, key: &ServerKey) -> String {
         crate::servers::registry::label_of(self, key)
-    }
-
-    fn server_client(&self, conn: &ServerConn) -> Option<Server> {
-        crate::servers::registry::server_for(conn)
     }
 
     fn is_server_connected(&self, key: &ServerKey) -> bool {
@@ -247,28 +162,12 @@ impl ProjectsHost for App {
         h.finish()
     }
 
-    fn can_write(&self) -> bool {
-        App::can_write(self)
-    }
-
     fn is_offline(&self) -> bool {
         crate::launch::offline(self)
     }
 
-    fn is_stage(&self) -> bool {
-        self.fixture_run.stage.is_some()
-    }
-
-    fn switch_server(&mut self, key: &ServerKey) {
-        crate::servers::runtime::switch(self, key);
-    }
-
     fn with_server(&mut self, server: &ServerKey, f: &mut dyn FnMut(&mut dyn ProjectsHost)) -> bool {
         crate::servers::runtime::with_server(self, server, |s| f(s)).is_some()
-    }
-
-    fn write_server(&mut self, write: Write) -> bool {
-        App::write(self, write)
     }
 
     fn request_projects(&self) {
@@ -288,36 +187,8 @@ impl ProjectsHost for App {
         crate::attended()
     }
 
-    fn storage_read_json(&self, namespace: &str, key: &str) -> Option<Value> {
-        crate::storage::json(namespace, key)
-    }
-
-    fn storage_write_json(&mut self, namespace: &str, key: &str, value: &Value) {
-        crate::storage::set_json(namespace, key, value);
-    }
-
     fn set_status(&mut self, status: String) {
         *self.diag.status = status;
-    }
-
-    fn toast_fail(&mut self, title: &str, description: &str) {
-        crate::status_toast::fail(self, title, description);
-    }
-
-    fn toast_say(&mut self, title: &str, description: &str) {
-        crate::status_toast::say(self, title, description);
-    }
-
-    fn toast_waiting(&mut self, message: &str) -> u64 {
-        crate::status_toast::waiting(self, message)
-    }
-
-    fn toast_dismiss(&mut self, id: u64) {
-        crate::status_toast::dismiss_id(self, id);
-    }
-
-    fn format_wire_error(&self, what: &str, error: &WireError) -> String {
-        crate::errors::said(self, what, error)
     }
 
     fn before_open_project_dialog(&mut self) -> bool {
@@ -386,10 +257,6 @@ impl ProjectsHost for App {
 
     fn open_session_now(&mut self, id: &str, tx: &mut Tx) {
         self.open_now(id, tx);
-    }
-
-    fn project_badge(&self, p: &Pal, project: Option<&Project>, name: &str) -> El {
-        crate::icons::badge(self, p, project, name)
     }
 
     fn spawn_job(&mut self, job: ProjectsJob) {

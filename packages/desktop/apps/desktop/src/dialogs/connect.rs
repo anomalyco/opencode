@@ -6,7 +6,6 @@ use opencode_kernel::{CommandEntry, Feature, KernelBuilder, OverlayRegistration,
 use opencode_kit::integration::Integration;
 use rune::Tx;
 use serde_json::Value;
-use session_view::pickers::Model;
 
 use crate::App;
 use crate::jobs::Apply;
@@ -21,21 +20,12 @@ pub(crate) fn catalogs_estimated_bytes(app: &App) -> usize {
 }
 
 impl ConnectHost for App {
-    fn connect(&self) -> &Connect {
-        self.kernel.slots.get(&CONNECT)
+    crate::kernel::impl_app_slot_methods! {
+        CONNECT => get: connect, mut: connect_mut -> Connect;
+        CATALOGS => get: catalogs, mut: catalogs_mut -> Catalogs;
     }
-
-    fn connect_mut(&mut self) -> &mut Connect {
-        self.kernel.slots.get_mut(&CONNECT)
-    }
-
-    fn catalogs(&self) -> &Catalogs {
-        self.kernel.slots.get(&CATALOGS)
-    }
-
-    fn catalogs_mut(&mut self) -> &mut Catalogs {
-        self.kernel.slots.get_mut(&CATALOGS)
-    }
+    crate::kernel::impl_app_field_methods!(jobs.server.picker_reads => get: picker_reads, mut: picker_reads_mut -> crate::connect::PickerReads);
+    crate::kernel::delegate_app_host_methods!(window_id, can_write, models);
 
     fn server_key(&self) -> opencode_kit::servers::ServerKey {
         crate::servers::runtime::active(self).clone()
@@ -101,14 +91,6 @@ impl ConnectHost for App {
         }
     }
 
-    fn window_id(&self) -> &str {
-        &self.window.id
-    }
-
-    fn can_write(&self) -> bool {
-        App::can_write(self)
-    }
-
     fn chatgpt_welcome_seen(&self) -> bool {
         self.settings.chatgpt_welcome_seen
     }
@@ -150,10 +132,6 @@ impl ConnectHost for App {
         let draft = self.session(&scope).is_none();
         self.composer_ext.pickers.pick(scope.clone(), selection, draft);
         crate::pickers::saved::save(self, &scope);
-    }
-
-    fn models(&self) -> &[Model] {
-        &self.composer_ext.pickers.catalog.models
     }
 
     fn load_providers(&mut self, list: &Value) {
@@ -221,14 +199,6 @@ impl ConnectHost for App {
         let draft = self.session(&scope).is_none();
         self.composer_ext.pickers.pick(scope.clone(), selection, draft);
         crate::pickers::saved::save(self, &scope);
-    }
-
-    fn picker_reads(&self) -> &crate::connect::PickerReads {
-        &self.jobs.server.picker_reads
-    }
-
-    fn picker_reads_mut(&mut self) -> &mut crate::connect::PickerReads {
-        &mut self.jobs.server.picker_reads
     }
 
     fn before_dialog_open(&mut self) {

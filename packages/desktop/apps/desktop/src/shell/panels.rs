@@ -12,7 +12,6 @@ use std::rc::Rc;
 use opencode_kernel::{CommandEntry, Feature, KernelBuilder, Slot};
 use opencode_ui::keymap::{Bind, Chord};
 use rune::{Drag, El, Ime, KeyEvent, Tx};
-use rune_knobs::Knobs;
 use session_view::palette::Pal;
 
 use crate::{App, Route};
@@ -34,13 +33,41 @@ thread_local! {
 }
 
 impl PanelsHost for App {
-    fn side(&self) -> &SideState {
-        self.kernel.slots.get(&SIDE)
+    crate::kernel::impl_app_slot_methods!(SIDE => get: side, mut: side_mut -> SideState);
+    crate::kernel::delegate_app_host_methods!(
+        settings_open, narrow, stage_active,
+        knobs, composer_focused, set_composer_focused,
+    );
+    crate::kernel::forward_app_methods! {
+        fn sidebar_shown_w(&self) -> f32;
+        fn place_narrow(&mut self, session_id: &str, key: &str, was: (Visibility, bool)) -> bool;
+        fn browser_tab_external_url(&self, id: u64) -> Option<String>;
+        fn open_browser_tab_externally(&mut self, id: u64, tx: &mut Tx);
     }
-
-    fn side_mut(&mut self) -> &mut SideState {
-        self.kernel.slots.get_mut(&SIDE)
-    }
+    crate::kernel::forward_self_to!(crate::keymap =>
+        fn command_chord(&self, id: &str) -> Option<Chord> = command_chord;
+        fn command_strokes(&self, id: &str) -> Vec<Chord> = command_strokes;
+    );
+    crate::kernel::forward_self_to!(crate::plugin_host::panels =>
+        fn panel_providers(&self) -> Vec<PanelRegistration> = providers;
+        fn panel_list(&self, ctx: &PanelSessionCtx<'_>) -> Vec<PanelTabDesc> = list;
+        fn panel_render(&self, p: &Pal, ctx: &PanelViewCtx<'_>) -> El = render;
+        fn panel_is_wide(&self, plugin: &str) -> bool = wide;
+        fn panel_launchers(&self, ctx: &PanelSessionCtx<'_>) -> Vec<PanelLauncherDesc> = launchers;
+        fn open_panel_entry(&mut self, plugin: &str, id: &str, pane: SessionPane, tx: &mut Tx) = open_entry;
+        fn hover_panel_entry(&mut self, plugin: &str, id: &str, tx: &mut Tx) = hover_entry;
+        fn panel_focused(&mut self, plugin: &str, session: &str, tab: &str, restored: bool) = focused;
+        fn panel_closed(&mut self, plugin: &str, session: &str, tab: &str, tx: &mut Tx) = closed;
+        fn panel_closed_info(&self, plugin: &str, session: &str, tab: &PanelTabDesc) -> ClosedTabInfo = closed_info;
+        fn panel_restore(&mut self, plugin: &str, session: &str, tab: &str, data: Option<&str>, tx: &mut Tx) -> bool = restore;
+        fn panel_tab_lead(&self, p: &Pal, plugin: &str, tab: &PanelTabDesc, selected: bool) -> Option<El> = tab_lead;
+        fn panel_tab_lead_stamp(&self, p: &Pal, plugin: &str, tab: &PanelTabDesc, selected: bool) -> Option<u64> = tab_lead_stamp;
+        fn panel_home_pane(&self, plugin: &str) -> Option<SessionPane> = home_pane;
+    );
+    crate::kernel::forward_self_to!(crate::plugin_host::native =>
+        fn handle_panel_ime(&mut self, ime: &Ime) -> bool = on_ime;
+        fn handle_panel_key(&mut self, ev: &KeyEvent, tx: &mut Tx) -> bool = on_key;
+    );
 
     fn session_directory(&self, sid: &str) -> Option<&str> {
         self.session_untracked(sid).map(|s| s.directory.as_str())
@@ -59,22 +86,6 @@ impl PanelsHost for App {
 
     fn session_has_header(&self, sid: &str) -> bool {
         crate::session_state::view(self, sid) == crate::session_state::View::Session
-    }
-
-    fn settings_open(&self) -> bool {
-        App::settings_open(self)
-    }
-
-    fn narrow(&self) -> bool {
-        App::narrow(self)
-    }
-
-    fn stage_active(&self) -> bool {
-        self.fixture_run.stage.is_some()
-    }
-
-    fn sidebar_shown_w(&self) -> f32 {
-        App::sidebar_shown_w(self)
     }
 
     fn sidebar_resizing(&self) -> bool {
@@ -117,20 +128,8 @@ impl PanelsHost for App {
         PanelChrome { top: c.top(), foot: c.foot(), stamp: h.finish() }
     }
 
-    fn knobs(&self) -> &Knobs {
-        &self.diag.knobs
-    }
-
-    fn composer_focused(&self) -> bool {
-        self.composer.focused
-    }
-
     fn composer_focused_untracked(&self) -> bool {
         rune::Tracked::untracked(&self.composer).focused
-    }
-
-    fn set_composer_focused(&mut self, focused: bool) {
-        self.composer.focused = focused;
     }
 
     fn popup_holds_focus(&self) -> bool {
@@ -143,14 +142,6 @@ impl PanelsHost for App {
 
     fn blur_panel_fields(&mut self) {
         crate::plugin_host::blur_fields(self);
-    }
-
-    fn command_chord(&self, id: &str) -> Option<Chord> {
-        crate::keymap::command_chord(self, id)
-    }
-
-    fn command_strokes(&self, id: &str) -> Vec<Chord> {
-        crate::keymap::command_strokes(self, id)
     }
 
     fn resolve_closed_icon(&self, key: &str, name: Option<&str>) -> rune::IconSource {
@@ -266,31 +257,8 @@ impl PanelsHost for App {
         h.finish()
     }
 
-    fn panel_providers(&self) -> Vec<PanelRegistration> { crate::plugin_host::panels::providers(self) }
-    fn panel_list(&self, ctx: &PanelSessionCtx<'_>) -> Vec<PanelTabDesc> { crate::plugin_host::panels::list(self, ctx) }
-    fn panel_render(&self, p: &Pal, ctx: &PanelViewCtx<'_>) -> El { crate::plugin_host::panels::render(self, p, ctx) }
-    fn panel_is_wide(&self, plugin: &str) -> bool { crate::plugin_host::panels::wide(self, plugin) }
-    fn panel_launchers(&self, ctx: &PanelSessionCtx<'_>) -> Vec<PanelLauncherDesc> { crate::plugin_host::panels::launchers(self, ctx) }
-    fn open_panel_entry(&mut self, plugin: &str, id: &str, pane: SessionPane, tx: &mut Tx) { crate::plugin_host::panels::open_entry(self, plugin, id, pane, tx); }
-    fn ensure_panel_plugin(&mut self, plugin: &str) { crate::plugin_host::ensure_plugin_running(self, plugin); }
-    fn hover_panel_entry(&mut self, plugin: &str, id: &str, tx: &mut Tx) { crate::plugin_host::panels::hover_entry(self, plugin, id, tx); }
-    fn panel_focused(&mut self, plugin: &str, session: &str, tab: &str, restored: bool) { crate::plugin_host::panels::focused(self, plugin, session, tab, restored); }
-    fn panel_closed(&mut self, plugin: &str, session: &str, tab: &str, tx: &mut Tx) { crate::plugin_host::panels::closed(self, plugin, session, tab, tx); }
-
-    fn panel_closed_info(&self, plugin: &str, session: &str, tab: &PanelTabDesc) -> ClosedTabInfo {
-        crate::plugin_host::panels::closed_info(self, plugin, session, tab)
-    }
-
-    fn panel_restore(&mut self, plugin: &str, session: &str, tab: &str, data: Option<&str>, tx: &mut Tx) -> bool {
-        crate::plugin_host::panels::restore(self, plugin, session, tab, data, tx)
-    }
-
-    fn panel_tab_lead(&self, p: &Pal, plugin: &str, tab: &PanelTabDesc, selected: bool) -> Option<El> {
-        crate::plugin_host::panels::tab_lead(self, p, plugin, tab, selected)
-    }
-
-    fn panel_tab_lead_stamp(&self, p: &Pal, plugin: &str, tab: &PanelTabDesc, selected: bool) -> Option<u64> {
-        crate::plugin_host::panels::tab_lead_stamp(self, p, plugin, tab, selected)
+    fn ensure_panel_plugin(&mut self, plugin: &str) {
+        crate::plugin_host::ensure_plugin_running(self, plugin);
     }
 
     fn panel_tab_extra_w(&self, plugin: &str, tab: &PanelTabDesc) -> f32 {
@@ -304,10 +272,6 @@ impl PanelsHost for App {
         0.0
     }
 
-    fn panel_home_pane(&self, plugin: &str) -> Option<SessionPane> {
-        crate::plugin_host::panels::home_pane(self, plugin)
-    }
-
     fn wake_panel_launchers(&mut self) -> bool {
         crate::plugin_host::dormant::wake_launchers(self)
     }
@@ -316,20 +280,8 @@ impl PanelsHost for App {
         crate::plugin_host::dormant::wake_for_pane(self, session_id, bottom);
     }
 
-    fn handle_panel_ime(&mut self, ime: &Ime) -> bool {
-        crate::plugin_host::native::on_ime(self, ime)
-    }
-
     fn handle_panel_command_key(&mut self, ev: &KeyEvent, tx: &mut Tx) -> bool {
         crate::plugin_host::commands::panel_key(self, ev, tx)
-    }
-
-    fn handle_panel_key(&mut self, ev: &KeyEvent, tx: &mut Tx) -> bool {
-        crate::plugin_host::native::on_key(self, ev, tx)
-    }
-
-    fn place_narrow(&mut self, session_id: &str, key: &str, was: (Visibility, bool)) -> bool {
-        App::place_narrow(self, session_id, key, was)
     }
 
     fn on_side_tab_selected(&mut self, key: &str) {
@@ -356,14 +308,6 @@ impl PanelsHost for App {
 
     fn on_side_visibility_changed(&mut self) {
         self.sync_visible_browser_tabs();
-    }
-
-    fn browser_tab_external_url(&self, id: u64) -> Option<String> {
-        App::browser_tab_external_url(self, id)
-    }
-
-    fn open_browser_tab_externally(&mut self, id: u64, tx: &mut Tx) {
-        App::open_browser_tab_externally(self, id, tx);
     }
 }
 

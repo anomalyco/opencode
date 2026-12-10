@@ -10,11 +10,9 @@ use opencode_kernel::{Feature, KernelBuilder, OverlayRegistration, Slot};
 use opencode_kit::client::Server;
 use opencode_kit::persistent_pty::PersistentPtyInfo;
 use rune::{Drag, KeyEvent, PointerPress, Tx, Waker};
-use rune_knobs::Knobs;
 use serde_json::Value;
 use terminal::{RestoreState, TerminalConfig, TerminalTheme};
 
-use crate::jobs::Apply;
 use crate::panels::{DockPlacement, SessionPane};
 use crate::{App, Source};
 
@@ -68,17 +66,18 @@ pub(crate) fn invalidate_terminal_shell(s: &App, base: Option<&str>) {
 }
 
 impl TerminalSurfaceHost for App {
-    fn terminal(&self) -> &TerminalPane {
-        self.kernel.slots.get(&TERMINAL)
+    crate::kernel::impl_app_slot_methods!(TERMINAL => get: terminal, untracked: terminal_untracked, mut: terminal_mut -> TerminalPane);
+    crate::kernel::delegate_app_host_methods!(
+        session_directory, draft_directory, is_story_stage, live_server_ref,
+        is_composer_focused, narrow_width, knobs, read_write_json,
+        is_side_focused, close_side_tab,
+    );
+    crate::kernel::forward_app_methods! {
+        fn side_tab_visible(&self, key: &str) -> bool;
+        fn hide_side_tab(&mut self, key: &str, tx: &mut Tx);
+        fn side_tab_gesture(&mut self, key: &str, title: &str, draggable: bool, shown: bool, drag: &Drag, tx: &mut Tx);
     }
-
-    fn terminal_untracked(&self) -> &TerminalPane {
-        self.kernel.slots.untracked(&TERMINAL)
-    }
-
-    fn terminal_mut(&mut self) -> &mut TerminalPane {
-        self.kernel.slots.get_mut(&TERMINAL)
-    }
+    crate::kernel::impl_app_spawn_reply_job!(TerminalJob, execute_job, apply_reply);
 
     fn terminal_palette(
         &self,
@@ -112,18 +111,6 @@ impl TerminalSurfaceHost for App {
         crate::palette::pal(dark)
     }
 
-    fn session_directory(&self, sid: &str) -> Option<&str> {
-        self.session(sid).map(|s| s.directory.as_str())
-    }
-
-    fn draft_directory(&self) -> &str {
-        self.draft_dir()
-    }
-
-    fn is_story_stage(&self) -> bool {
-        self.fixture_run.stage.is_some()
-    }
-
     fn poll_story_variant(&mut self) -> bool {
         if self.fixture_run.stage.is_some()
             && self.kernel.slots.get(&TERMINAL).story.needs_rebuild(*self.fixture_run.variant)
@@ -132,13 +119,6 @@ impl TerminalSurfaceHost for App {
             return true;
         }
         false
-    }
-
-    fn live_server(&self) -> Option<&Server> {
-        match &*self.source {
-            Source::Live { server, .. } => Some(server),
-            Source::Fixture => None,
-        }
     }
 
     fn allows_terminal_input(&self) -> bool {
@@ -150,18 +130,6 @@ impl TerminalSurfaceHost for App {
 
     fn is_window_blurred(&self) -> bool {
         self.plugins.window_blurred.get()
-    }
-
-    fn is_composer_focused(&self) -> bool {
-        self.composer.focused
-    }
-
-    fn narrow_width(&self) -> f32 {
-        self.layout.narrow.width()
-    }
-
-    fn knobs(&self) -> &Knobs {
-        &self.diag.knobs
     }
 
     fn terminal_font(&self) -> (usize, &str) {
@@ -193,14 +161,6 @@ impl TerminalSurfaceHost for App {
         for url in crate::TERMINAL_FONTS {
             rune::web::font_url_now(url);
         }
-    }
-
-    fn read_json(&self, ns: &str, key: &str) -> Option<Value> {
-        crate::storage::json(ns, key)
-    }
-
-    fn write_json(&self, ns: &str, key: &str, value: &Value) {
-        crate::storage::set_json(ns, key, value);
     }
 
     fn load_storage_namespace(&self, ns: &str) {
@@ -289,18 +249,10 @@ impl TerminalSurfaceHost for App {
         crate::plugin_host::commands::takes_chord(self, ev, tx)
     }
 
-    fn is_side_focused(&self) -> bool {
-        self.kernel.slots.get(&crate::panels::SIDE).focus.is_focused()
-    }
-
     fn focused_pane_shown_tab(&self) -> Option<String> {
         let pane = self.kernel.slots.get(&crate::panels::SIDE).active_pane_focus;
         let visible = if pane == SessionPane::Bottom { self.bottom_open() } else { self.side_open() };
         visible.then(|| self.pane_shown_tab(pane)).flatten()
-    }
-
-    fn side_tab_visible(&self, key: &str) -> bool {
-        App::side_tab_visible(self, key)
     }
 
     fn session_has_terminal_tabs(&self, sid: &str) -> bool {
@@ -344,24 +296,6 @@ impl TerminalSurfaceHost for App {
         App::show_pane_tab(self, tx, |s| s.show_side_tab(sid, key, pane));
     }
 
-    fn hide_side_tab(&mut self, key: &str, tx: &mut Tx) {
-        App::hide_side_tab(self, key, tx);
-    }
-
-    fn close_side_tab(&mut self, key: &str, tx: &mut Tx) {
-        App::close_side_tab(self, key, tx);
-    }
-
-    fn side_tab_gesture(&mut self, key: &str, title: &str, draggable: bool, shown: bool, drag: &Drag, tx: &mut Tx) {
-        App::side_tab_gesture(self, key, title, draggable, shown, drag, tx);
-    }
-
-    fn spawn_job(&mut self, job: TerminalJob) {
-        self.job(move |srv| {
-            let reply = execute_job(srv, job);
-            Box::new(move |s: &mut App, tx: &mut Tx| apply_reply(s, reply, tx)) as Apply
-        });
-    }
 }
 
 impl App {

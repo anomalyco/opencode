@@ -14,7 +14,7 @@ use opencode_kit::servers::{ServerKey, TabKey};
 use opencode_storage::{FlushReason, Lookup, Storage};
 use opencode_runtime::composer_mode::Mode;
 use opencode_ui::scroller::Place;
-use rune::{TextEdit, Tx};
+use rune::Tx;
 use serde_json::{Map, Value};
 
 use crate::{App, Route};
@@ -47,9 +47,43 @@ fn from_restore_route(route: RestoreRoute) -> Route {
 }
 
 impl RestoreHost for App {
-    fn restore(&self) -> &Restore { self.kernel.slots.get(&RESTORE) }
-
-    fn restore_mut(&mut self) -> &mut Restore { self.kernel.slots.get_mut(&RESTORE) }
+    crate::kernel::impl_app_slot_methods! {
+        RESTORE => get: restore, mut: restore_mut -> Restore;
+        KEPT_PLACES => get: kept_places, mut: kept_places_mut -> places::Kept;
+    }
+    crate::kernel::delegate_app_host_methods!(
+        window_id, stage_active, composer, settings_open, active_server,
+        transcript, toast_fail, toast_succeed,
+    );
+    crate::kernel::forward_app_methods! {
+        fn park_queue_edit(&mut self, session: &str);
+        fn resume_queue_edit(&mut self, session: &str);
+        fn leave_queue_edits(&mut self);
+        fn active_queue_edit_stash(&self, session: &str) -> Option<(opencode_runtime::SavedDraft, Vec<ContextFile>, Mode)>;
+        fn suggest_drop(&mut self);
+        fn read_toward_place(&mut self, id: &str, tx: &mut Tx);
+        fn load_persisted_terminals(&mut self, server: &str);
+    }
+    crate::kernel::forward_stateless_to!(crate::storage =>
+        fn storage_is_ready(&self) -> bool = is_ready;
+        fn storage_json(&self, namespace: &str, key: &str) -> Option<Value> = json;
+        fn storage_set_json(&mut self, namespace: &str, key: &str, value: &Value) = set_json;
+        fn storage_delete(&mut self, namespace: &str, key: &str) = delete;
+        fn storage_update_json(&mut self, namespace: &str, key: &str, edit: &mut dyn FnMut(&mut Map<String, Value>)) = update;
+        fn storage_window_rows(&self, window_id: &str) -> BTreeMap<String, Arc<str>> = window_rows;
+        fn storage_doc(&self, key: &str) -> Lookup = doc;
+        fn storage_set_doc(&mut self, key: &str, value: Option<String>) = set_doc;
+        fn storage_doc_keys(&self, prefix: &str) -> Vec<String> = doc_keys;
+        fn storage_load_docs(&mut self, keys: &[&str], done: Box<dyn FnOnce() + Send>) = load_docs;
+        fn storage_boot_preview(&self, server: &str, session: &str) -> Option<(i64, Vec<u8>)> = boot_preview;
+        fn storage_set_preview(&mut self, server: &str, session: &str, value: Option<(i64, Arc<[u8]>)>) = set_preview;
+        fn storage_flush(&mut self, reason: FlushReason, wait: bool) = flush;
+    );
+    crate::kernel::forward_stateless_to!(crate::launch::last_exit =>
+        fn take_skip_restore(&mut self, session_id: &str) -> bool = take_skip_restore;
+        fn note_restoring_session(&mut self, session_id: &str) = note_restoring_session;
+        fn set_active_exit_session(&mut self, session_id: Option<&str>) = set_active_session;
+    );
 
     fn restore_versions(&self) -> Option<RestoreVersions> {
         let slots = &self.kernel.slots;
@@ -75,17 +109,6 @@ impl RestoreHost for App {
             launch: rune::Tracked::version(&self.launch),
             hydrated: slots.untracked(&RESTORE).hydrated(),
         })
-    }
-
-    fn kept_places(&self) -> &places::Kept { self.kernel.slots.get(&KEPT_PLACES) }
-    fn kept_places_mut(&mut self) -> &mut places::Kept { self.kernel.slots.get_mut(&KEPT_PLACES) }
-
-    fn window_id(&self) -> &str {
-        &self.window.id
-    }
-
-    fn stage_active(&self) -> bool {
-        self.fixture_run.stage.is_some()
     }
 
     fn run_background(&self, job: Box<dyn FnOnce() + Send>) {
@@ -173,14 +196,6 @@ impl RestoreHost for App {
 
     fn closed_tabs_stamp(&self) -> u64 { rune::Tracked::version(&self.gestures.closed) }
 
-    fn composer(&self) -> &TextEdit {
-        &self.composer
-    }
-
-    fn composer_mut(&mut self) -> &mut TextEdit {
-        &mut self.composer
-    }
-
     fn composer_version(&self) -> u64 {
         rune::Tracked::version(&self.composer)
     }
@@ -261,13 +276,6 @@ impl RestoreHost for App {
 
     fn take_quotes(&mut self) -> Vec<PromptComment> { self.kernel.slots.get_mut(&crate::quote::QUOTE).take() }
     fn push_quote(&mut self, comment: PromptComment) { self.kernel.slots.get_mut(&crate::quote::QUOTE).push(comment); }
-    fn park_queue_edit(&mut self, session: &str) { App::park_queue_edit(self, session); }
-    fn resume_queue_edit(&mut self, session: &str) { App::resume_queue_edit(self, session); }
-    fn leave_queue_edits(&mut self) { App::leave_queue_edits(self); }
-    fn active_queue_edit_stash(&self, session: &str) -> Option<(opencode_runtime::SavedDraft, Vec<ContextFile>, Mode)> {
-        App::active_queue_edit_stash(self, session)
-    }
-    fn suggest_drop(&mut self) { App::suggest_drop(self); }
 
     fn last_project(&self) -> Option<(&ServerKey, &str)> {
         self.kernel.slots.get(&crate::projects::HOME_STATE).last_project.as_ref().map(|(s, d)| (s, d.as_str()))
@@ -325,10 +333,6 @@ impl RestoreHost for App {
     fn sidebar_recent_json(&self) -> Value { self.project_state.recent.to_json() }
     fn sidebar_recent_pins_stamp(&self) -> u64 { self.project_state.state_version() }
 
-    fn settings_open(&self) -> bool {
-        App::settings_open(self)
-    }
-
     fn settings_page_id(&self) -> &str {
         self.kernel.slots.get(&crate::settings::SETTINGS_PAGES).page.id()
     }
@@ -343,10 +347,6 @@ impl RestoreHost for App {
         crate::plugin_host::dormant::wake_settings(self);
         let page = std::mem::take(&mut self.kernel.slots.get_mut(&crate::settings::SETTINGS_PAGES).page);
         self.open_settings_page(page, tx);
-    }
-
-    fn active_server(&self) -> ServerKey {
-        crate::servers::runtime::active(self).clone()
     }
 
     fn current_server(&self) -> ServerKey {
@@ -383,10 +383,6 @@ impl RestoreHost for App {
 
     fn session_updated(&self, id: &str) -> Option<i64> {
         self.session(id).map(|s| s.updated)
-    }
-
-    fn transcript(&self, id: &str) -> Option<&Transcript> {
-        self.transcripts.get(id)
     }
 
     fn transcript_version(&self, id: &str) -> Option<u64> {
@@ -463,10 +459,6 @@ impl RestoreHost for App {
         session_view::jump::settle(self, tx);
     }
 
-    fn read_toward_place(&mut self, id: &str, tx: &mut Tx) {
-        App::read_toward_place(self, id, tx);
-    }
-
     fn has_pages_gap(&self, id: &str) -> bool {
         self.pages.gap(id)
     }
@@ -502,69 +494,13 @@ impl RestoreHost for App {
         Some((self.kernel.slots.version(&crate::panels::SIDE), bumps, ok))
     }
 
-    fn load_persisted_terminals(&mut self, server: &str) {
-        App::load_persisted_terminals(self, server);
-    }
-
     fn flush_persisted_terminals(&mut self) {
         self.queue_terminal_save();
         crate::terminal::persist::flush();
     }
 
-    fn storage_is_ready(&self) -> bool {
-        crate::storage::is_ready()
-    }
-
-    fn storage_json(&self, namespace: &str, key: &str) -> Option<Value> {
-        crate::storage::json(namespace, key)
-    }
-
-    fn storage_set_json(&mut self, namespace: &str, key: &str, value: &Value) {
-        crate::storage::set_json(namespace, key, value);
-    }
-
-    fn storage_delete(&mut self, namespace: &str, key: &str) {
-        crate::storage::delete(namespace, key);
-    }
-
-    fn storage_update_json(&mut self, namespace: &str, key: &str, edit: &mut dyn FnMut(&mut Map<String, Value>)) {
-        crate::storage::update(namespace, key, edit);
-    }
-
-    fn storage_window_rows(&self, window_id: &str) -> BTreeMap<String, Arc<str>> {
-        crate::storage::window_rows(window_id)
-    }
-
-    fn storage_doc(&self, key: &str) -> Lookup {
-        crate::storage::doc(key)
-    }
-
-    fn storage_set_doc(&mut self, key: &str, value: Option<String>) {
-        crate::storage::set_doc(key, value);
-    }
-
-    fn storage_doc_keys(&self, prefix: &str) -> Vec<String> {
-        crate::storage::doc_keys(prefix)
-    }
-
-    fn storage_load_docs(&mut self, keys: &[&str], done: Box<dyn FnOnce() + Send>) {
-        crate::storage::load_docs(keys, done);
-    }
-
-    fn storage_boot_preview(&self, server: &str, session: &str) -> Option<(i64, Vec<u8>)> {
-        crate::storage::boot_preview(server, session)
-    }
-
-    fn storage_set_preview(&mut self, server: &str, session: &str, value: Option<(i64, Arc<[u8]>)>) {
-        crate::storage::set_preview(server, session, value);
-    }
-
     fn with_storage(&self, op: Box<dyn FnOnce(&Storage) + Send>) {
         crate::storage::with_storage(move |s| op(s));
-    }
-
-    fn storage_flush(&mut self, reason: FlushReason, wait: bool) {
-        crate::storage::flush(reason, wait);
     }
 
     fn take_storage_notice(&mut self) -> Option<StorageNotice> {
@@ -580,18 +516,6 @@ impl RestoreHost for App {
             Notice::NotSaving { full, why } => StorageNotice::NotSaving { full, why },
             Notice::SeedDroppedDrafts { count, official_dir } => StorageNotice::SeedDroppedDrafts { count, official_dir },
         })
-    }
-
-    fn take_skip_restore(&mut self, session_id: &str) -> bool {
-        crate::launch::last_exit::take_skip_restore(session_id)
-    }
-
-    fn note_restoring_session(&mut self, session_id: &str) {
-        crate::launch::last_exit::note_restoring_session(session_id);
-    }
-
-    fn set_active_exit_session(&mut self, session_id: Option<&str>) {
-        crate::launch::last_exit::set_active_session(session_id);
     }
 
     fn note_skipped_restore(&mut self, server: ServerKey, session_id: String, title: String) {
@@ -626,14 +550,6 @@ impl RestoreHost for App {
     fn after_quit(&mut self) {
         self.window_quitting();
         crate::windows::quit_saved(&self.window.id);
-    }
-
-    fn toast_fail(&mut self, title: &str, description: &str) {
-        crate::status_toast::fail(self, title, description);
-    }
-
-    fn toast_succeed(&mut self, title: &str, description: &str) {
-        crate::status_toast::succeed(self, title, description);
     }
 }
 

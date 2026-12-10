@@ -5,7 +5,6 @@ pub use opencode_feature_switcher::*;
 use std::hash::{DefaultHasher, Hash, Hasher};
 
 use opencode_kernel::{CommandEntry, Feature, KernelBuilder, OverlayRegistration, Slot};
-use opencode_kit::client::Server;
 use opencode_kit::model::{Project, SessionInfo};
 use opencode_kit::servers::ServerKey;
 use rune::{El, KeyEvent, Tx, Waker};
@@ -33,44 +32,21 @@ pub(crate) fn is_search_open(s: &App) -> bool {
 }
 
 impl SwitcherHost for App {
-    fn switcher(&self) -> &Switcher {
-        self.kernel.slots.get(&SWITCHER)
-    }
-
-    fn switcher_mut(&mut self) -> &mut Switcher {
-        self.kernel.slots.get_mut(&SWITCHER)
-    }
-
-    fn session_search(&self) -> &SessionSearch {
-        &self.session_search
-    }
-
-    fn session_search_mut(&mut self) -> &mut SessionSearch {
-        &mut self.session_search
-    }
-
-    fn sessions(&self) -> &[SessionInfo] {
-        &self.sessions
-    }
-
-    fn session(&self, id: &str) -> Option<&SessionInfo> {
-        App::session(self, id)
-    }
-
-    fn session_active_ms(&self, session: &SessionInfo) -> i64 {
-        self.recent_page.active_ms(session)
-    }
-
-    fn push_session(&mut self, session: SessionInfo) {
-        self.sessions.push(session);
-    }
-
-    fn project(&self, id: &str) -> Option<&Project> {
-        App::project(self, id)
-    }
-
-    fn project_for_session(&self, session: &SessionInfo) -> Option<&Project> {
-        App::project_for_session(self, session)
+    crate::kernel::impl_app_slot_methods!(SWITCHER => get: switcher, mut: switcher_mut -> Switcher);
+    crate::kernel::impl_app_field_methods!(session_search => get: session_search, mut: session_search_mut -> SessionSearch);
+    crate::kernel::delegate_app_host_methods!(
+        sessions, session, session_active_ms, push_session,
+        project, project_for_session, is_home, settings_open, is_stage,
+        narrow_width, live_server_cloned, active_server, switch_server,
+        prefetch_session, handle_shortcut,
+    );
+    crate::kernel::forward_app_methods! {
+        fn view_runs(&self) -> u64;
+        fn unarchive_session_locally(&mut self, id: &str);
+        fn run_command(&mut self, id: &'static str, tx: &mut Tx);
+        fn ensure_workspace_files(&mut self, session_id: &str);
+        fn open_workspace_file(&mut self, path: &str, preview: bool, line: Option<u32>, tx: &mut Tx);
+        fn open_inbox_session(&mut self, id: &str, tx: &mut Tx);
     }
 
     fn listed_projects(&self) -> (Vec<&Project>, Vec<&Project>) {
@@ -89,10 +65,6 @@ impl SwitcherHost for App {
         (rune::Tracked::id(&self.projects), rune::Tracked::version(&self.projects))
     }
 
-    fn is_home(&self) -> bool {
-        *self.route == Route::Home
-    }
-
     fn is_session_open(&self, id: &str) -> bool {
         *self.route == Route::here(id.to_owned())
     }
@@ -104,39 +76,12 @@ impl SwitcherHost for App {
         }
     }
 
-    fn settings_open(&self) -> bool {
-        App::settings_open(self)
-    }
-
-    fn is_stage(&self) -> bool {
-        self.fixture_run.stage.is_some()
-    }
-
     fn home_search_active(&self) -> bool {
         matches!(*self.route, Route::Home) && (self.search.focused || !self.search.text.is_empty())
     }
 
-    fn view_runs(&self) -> u64 {
-        App::view_runs(self)
-    }
-
     fn peer_waker(&self) -> Option<Waker> {
         crate::windows::peer::waker(self)
-    }
-
-    fn narrow_width(&self) -> f32 {
-        self.layout.narrow.width()
-    }
-
-    fn live_server(&self) -> Option<Server> {
-        match &*self.source {
-            Source::Live { server, .. } => Some(server.clone()),
-            Source::Fixture => None,
-        }
-    }
-
-    fn active_server(&self) -> ServerKey {
-        crate::servers::runtime::active(self).clone()
     }
 
     fn server_label(&self, key: &ServerKey) -> String {
@@ -177,16 +122,8 @@ impl SwitcherHost for App {
         out
     }
 
-    fn switch_server(&mut self, server: &ServerKey) {
-        crate::servers::runtime::switch(self, server);
-    }
-
     fn unarchive_session(&mut self, id: String) -> bool {
         self.write(opencode_kit::client::Write::Unarchive(id))
-    }
-
-    fn unarchive_session_locally(&mut self, id: &str) {
-        App::unarchive_session_locally(self, id);
     }
 
     fn unarchive_row(&mut self, server: &ServerKey, id: &str) -> bool {
@@ -220,10 +157,6 @@ impl SwitcherHost for App {
             .collect()
     }
 
-    fn run_command(&mut self, id: &'static str, tx: &mut Tx) {
-        App::run_command(self, id, tx);
-    }
-
     fn palette_settings(&self, query: &str) -> Vec<PaletteSetting> {
         crate::settings::search::palette(self, query, usize::MAX)
             .into_iter()
@@ -255,14 +188,6 @@ impl SwitcherHost for App {
             .filter_map(|p| p.as_str().map(str::to_owned))
             .collect();
         Some((extra, self.fixture_run.fixture["find_ms"].as_f64()))
-    }
-
-    fn ensure_workspace_files(&mut self, session_id: &str) {
-        App::ensure_workspace_files(self, session_id);
-    }
-
-    fn open_workspace_file(&mut self, path: &str, preview: bool, line: Option<u32>, tx: &mut Tx) {
-        App::open_workspace_file(self, path, preview, line, tx);
     }
 
     fn palette_fulltext_rows(&self) -> Vec<FullTextRow> {
@@ -301,10 +226,6 @@ impl SwitcherHost for App {
         self.composer.focused = restore_composer && self.has_composer();
     }
 
-    fn prefetch_session(&self, id: &str) {
-        App::prefetch_session(self, id);
-    }
-
     fn open_session(&mut self, id: &str, find: Option<(&str, &str)>, tx: &mut Tx) {
         self.open(id, tx);
         // The palette is gone: show the chosen shell, not the previous transcript,
@@ -317,10 +238,6 @@ impl SwitcherHost for App {
         }
     }
 
-    fn open_inbox_session(&mut self, id: &str, tx: &mut Tx) {
-        App::open_inbox_session(self, id, tx);
-    }
-
     fn open_project(&mut self, server: &ServerKey, directory: &str, tx: &mut Tx) {
         crate::servers::runtime::switch(self, server);
         if let Some(id) = self.project_at(directory).map(|p| p.id.clone()) {
@@ -329,10 +246,6 @@ impl SwitcherHost for App {
         }
         crate::projects::ProjectsHost::open_draft_in(self, server, directory, tx);
         ProjectSwitcherHost::auto_focus_composer(self, tx);
-    }
-
-    fn handle_shortcut(&mut self, ev: &KeyEvent, tx: &mut Tx) -> bool {
-        self.shortcut(ev, tx)
     }
 
     fn is_session_hidden(&self, server: &ServerKey, id: &str) -> bool {

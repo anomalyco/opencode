@@ -3,8 +3,8 @@
 pub use opencode_feature_session_menu::*;
 
 use opencode_kernel::{CommandEntry, Feature, KernelBuilder, OverlayRegistration, Slot};
-use opencode_kit::client::{Server, Write};
-use opencode_kit::model::{SessionInfo, Transcript};
+use opencode_kit::client::Write;
+use opencode_kit::model::SessionInfo;
 use opencode_kit::servers::ServerKey;
 use opencode_kit::wire_error::WireError;
 use opencode_ui::popup::{Menu, PopupAnchor};
@@ -13,7 +13,7 @@ use serde_json::Value;
 use session_view::palette::Pal;
 
 use crate::keymap::Bind;
-use crate::{App, Route, Source};
+use crate::{App, Route};
 
 /// A right-click on `e` opens `t`'s menu (specialized to [`App`]).
 pub fn on(e: El, t: Target) -> El {
@@ -33,29 +33,21 @@ pub fn on_dialog(e: El, t: Target) -> El {
 pub(crate) static MENUS: Slot<Menus> = Slot::new();
 
 impl SessionMenuHost for App {
-    fn menus(&self) -> &Menus {
-        self.kernel.slots.get(&MENUS)
-    }
-
-    fn menus_mut(&mut self) -> &mut Menus {
-        self.kernel.slots.get_mut(&MENUS)
-    }
-
-    fn sessions(&self) -> &[SessionInfo] {
-        &self.sessions
-    }
-
-    fn sessions_mut(&mut self) -> Option<&mut Vec<SessionInfo>> {
-        Some(&mut self.sessions)
+    crate::kernel::impl_app_slot_methods!(MENUS => get: menus, mut: menus_mut -> Menus);
+    crate::kernel::delegate_app_host_methods!(
+        sessions, sessions_mut_opt, transcript, project_navigation,
+        stage_active, active_server, live_server_ref, write_server,
+        format_wire_error_said, toast_fail, toast_say, toast_succeed,
+        storage_read_write_json,
+    );
+    crate::kernel::forward_app_methods! {
+        fn save_tabs(&mut self);
+        fn record_inbox_shown(&mut self);
     }
 
     fn session(&self, id: &str) -> Option<&SessionInfo> {
         App::session(self, id)
             .or_else(|| self.kernel.slots.get(&crate::home_search::HOME_SEARCH).project_sessions.session(id))
-    }
-
-    fn transcript(&self, id: &str) -> Option<&Transcript> {
-        self.transcripts.get(id)
     }
 
     fn root_of<'a>(&'a self, id: &'a str) -> &'a str {
@@ -89,10 +81,6 @@ impl SessionMenuHost for App {
         self.tab_layout().has_sidebar()
     }
 
-    fn project_navigation(&self) -> bool {
-        App::project_navigation(self)
-    }
-
     fn navigation_prototype(&self) -> bool {
         self.settings.navigation_prototype()
     }
@@ -101,23 +89,8 @@ impl SessionMenuHost for App {
         self.kernel.slots.get(&crate::panels::SIDE).focus.is_focused()
     }
 
-    fn stage_active(&self) -> bool {
-        self.fixture_run.stage.is_some()
-    }
-
-    fn active_server(&self) -> ServerKey {
-        crate::servers::runtime::active(self).clone()
-    }
-
     fn storage_boot_readable(&self) -> bool {
         crate::storage::is_ready() || crate::storage::boot_packet().is_some()
-    }
-
-    fn live_server(&self) -> Option<&Server> {
-        match &*self.source {
-            Source::Live { server, .. } => Some(server),
-            Source::Fixture => None,
-        }
     }
 
     fn checkout_known(&self, server: &ServerKey, id: &str) -> bool {
@@ -149,10 +122,6 @@ impl SessionMenuHost for App {
         crate::servers::runtime::with_server(self, server, |s| f(s)).is_some()
     }
 
-    fn write_server(&mut self, write: Write) -> bool {
-        App::write(self, write)
-    }
-
     fn write_server_quiet(&mut self, write: Write) -> Offered {
         use crate::session::inbox::send::Unsent;
         match App::write_quiet(self, write) {
@@ -170,28 +139,12 @@ impl SessionMenuHost for App {
         crate::servers::runtime::label(server)
     }
 
-    fn format_wire_error(&self, what: &str, error: &WireError) -> String {
-        crate::errors::said(self, what, error)
-    }
-
     fn open_popup(&mut self, menu: Menu, anchor: PopupAnchor, tx: &mut Tx, on_pick: MenuPick) {
         crate::popup::open(self, menu, anchor, tx, move |s: &mut App, picked, tx| on_pick(s, picked, tx));
     }
 
     fn popup_surface(&self, p: &Pal, menu: &Menu, active: Option<usize>) -> El {
         crate::popup::surface(p, menu, active)
-    }
-
-    fn toast_fail(&mut self, title: &str, description: &str) {
-        crate::status_toast::fail(self, title, description);
-    }
-
-    fn toast_say(&mut self, title: &str, description: &str) {
-        crate::status_toast::say(self, title, description);
-    }
-
-    fn toast_succeed(&mut self, title: &str, description: &str) {
-        crate::status_toast::succeed(self, title, description);
     }
 
     fn toast_wire_error(&mut self, error: WireError) {
@@ -210,14 +163,6 @@ impl SessionMenuHost for App {
         crate::storage::is_ready()
     }
 
-    fn storage_read_json(&self, namespace: &str, key: &str) -> Option<Value> {
-        crate::storage::json(namespace, key)
-    }
-
-    fn storage_write_json(&mut self, namespace: &str, key: &str, value: &Value) {
-        crate::storage::set_json(namespace, key, value);
-    }
-
     fn touch_peers(&mut self) {
         crate::windows::peer::touch(self);
     }
@@ -225,10 +170,6 @@ impl SessionMenuHost for App {
     fn on_rename_focus_taken(&mut self) {
         self.composer.focused = false;
         self.search.focused = false;
-    }
-
-    fn save_tabs(&mut self) {
-        App::save_tabs(self);
     }
 
     fn refresh_session(&mut self, id: &str) {
@@ -323,10 +264,6 @@ impl SessionMenuHost for App {
 
     fn unarchive_session(&mut self, server: &ServerKey, id: &str) {
         crate::servers::runtime::with_server(self, server, |s| App::unarchive_session(s, id));
-    }
-
-    fn record_inbox_shown(&mut self) {
-        App::record_inbox_shown(self);
     }
 
     fn on_sessions_hidden(&mut self, server: &ServerKey, ids: &[String]) {
