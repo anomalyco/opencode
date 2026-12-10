@@ -68,6 +68,42 @@ fn same_face(a: &Row, b: &Row) -> bool {
         && a.worktree == b.worktree
 }
 
+fn same_project(a: Option<&Project>, b: Option<&Project>) -> bool {
+    match (a, b) {
+        (None, None) => true,
+        (Some(a), Some(b)) => {
+            let Project { id, name, directory, active: _, icon } = a;
+            *id == b.id && *name == b.name && *directory == b.directory && *icon == b.icon
+        }
+        _ => false,
+    }
+}
+
+/// Non-face fields read by inbox rendering, ordering, cutoff filtering, and session opening;
+/// checked only after [`same_face`] holds so unchanged background polls skip mutating `Tracked`.
+fn same_row_details(a: &Row, b: &Row) -> bool {
+    a.session.directory == b.session.directory
+        && a.session.created == b.session.created
+        && a.session.busy == b.session.busy
+        && a.session.idle == b.session.idle
+        && same_project(a.project.as_deref(), b.project.as_deref())
+}
+
+/// True when `servers` contains only keys present in `order` and already follows `order`'s sequence.
+fn servers_match_order(servers: &[(ServerKey, Vec<Row>)], order: &[ServerKey]) -> bool {
+    let mut prev = 0usize;
+    for (k, _) in servers {
+        let Some(pos) = order.iter().position(|o| o == k) else {
+            return false;
+        };
+        if pos < prev {
+            return false;
+        }
+        prev = pos;
+    }
+    true
+}
+
 fn hash_asked(asked: &HashMap<String, i64>) -> u64 {
     if asked.is_empty() {
         return 0;
@@ -118,7 +154,7 @@ pub fn snap(s: &mut App) {
     }
     let key = crate::servers::runtime::active(s).clone();
     let stamp = snap_stamp(s, &key);
-    if s.sidebar_inbox.state_untracked().snap_stamps.get(&key) == Some(&stamp) {
+    if s.sidebar_inbox.state_untracked().snap_stamps.borrow().get(&key) == Some(&stamp) {
         return;
     }
     let mut rows: Vec<Row> = {
@@ -139,32 +175,72 @@ pub fn snap(s: &mut App) {
             })
             .collect()
     };
-    let branches = &mut s.sidebar_inbox.branches;
-    branches.observe(&key, rows.iter().map(|r| r.session.directory.clone()));
-    for r in &mut rows {
-        r.branch = branches.get(&key, &r.session.directory).map(str::to_owned);
-    }
-    let inbox = &mut *s.sidebar_inbox;
-    let pushed = match inbox.servers.iter_mut().find(|(k, _)| *k == key) {
-        Some((_, list)) => {
-            inbox.redraw |= list.len() != rows.len() || list.iter().zip(&rows).any(|(a, b)| !same_face(a, b));
-            *list = rows;
-            false
-        }
-        None => {
-            inbox.redraw = true;
-            inbox.servers.push((key.clone(), rows));
-            true
-        }
+    // Probe `branches` untracked so steady-state polls with no new directories never bump `Tracked`.
+    let to_observe: Vec<String> = {
+        let branches = Tracked::untracked(&s.sidebar_inbox.branches);
+        rows.iter()
+            .filter(|r| branches.needs_observe(&key, &r.session.directory))
+            .map(|r| r.session.directory.clone())
+            .collect()
     };
-    if pushed || inbox.servers_order_ver != Some(stamp.servers_ver) {
-        let order: Vec<ServerKey> = crate::servers::runtime::listed().into_iter().map(|l| l.key).collect();
-        inbox.servers.retain(|(k, _)| order.contains(k));
-        inbox.servers.sort_unstable_by_key(|(k, _)| order.iter().position(|o| o == k));
-        inbox.snap_stamps.retain(|k, _| order.contains(k));
-        inbox.servers_order_ver = Some(stamp.servers_ver);
+    if !to_observe.is_empty() {
+        s.sidebar_inbox.branches.observe(&key, to_observe);
     }
-    inbox.snap_stamps.insert(key, stamp);
+    {
+        let branches = Tracked::untracked(&s.sidebar_inbox.branches);
+        for r in &mut rows {
+            r.branch = branches.get(&key, &r.session.directory).map(str::to_owned);
+        }
+    }
+    let (existing_idx, rows_changed, needs_reorder) = {
+        let inbox = s.sidebar_inbox.state_untracked();
+        let (existing_idx, rows_changed) = match inbox.servers.iter().position(|(k, _)| *k == key) {
+            Some(pos) => {
+                let list = &inbox.servers[pos].1;
+                let changed = list.len() != rows.len()
+                    || list.iter().zip(&rows).any(|(a, b)| !same_face(a, b) || !same_row_details(a, b));
+                (Some(pos), changed)
+            }
+            None => (None, true),
+        };
+        let needs_reorder = existing_idx.is_none() || inbox.servers_order_ver.get() != Some(stamp.servers_ver);
+        (existing_idx, rows_changed, needs_reorder)
+    };
+    let reorder = if needs_reorder {
+        let order: Vec<ServerKey> = crate::servers::runtime::listed().into_iter().map(|l| l.key).collect();
+        let order_changed = existing_idx.is_none()
+            || !servers_match_order(&s.sidebar_inbox.state_untracked().servers, &order);
+        Some((order, order_changed))
+    } else {
+        None
+    };
+    // Mutate `SidebarInboxState` via `DerefMut` only when visible rows or server ordering actually
+    // changed; no-op background polls record their stamp untracked without invalidating `sidebar-contents`.
+    let order_changed = reorder.as_ref().is_some_and(|(_, changed)| *changed);
+    if rows_changed || order_changed {
+        let inbox = &mut *s.sidebar_inbox;
+        inbox.redraw = true;
+        match existing_idx {
+            Some(pos) => {
+                if rows_changed {
+                    inbox.servers[pos].1 = rows;
+                }
+            }
+            None => {
+                inbox.servers.push((key.clone(), rows));
+            }
+        }
+        if let Some((order, true)) = &reorder {
+            inbox.servers.retain(|(k, _)| order.contains(k));
+            inbox.servers.sort_unstable_by_key(|(k, _)| order.iter().position(|o| o == k));
+        }
+    }
+    let inbox = s.sidebar_inbox.state_untracked();
+    if let Some((order, _)) = reorder {
+        inbox.snap_stamps.borrow_mut().retain(|k, _| order.contains(k));
+        inbox.servers_order_ver.set(Some(stamp.servers_ver));
+    }
+    inbox.snap_stamps.borrow_mut().insert(key, stamp);
 }
 
 /// Approximate heap bytes owned by one [`Project`]'s string and icon buffers
@@ -211,10 +287,12 @@ impl SidebarInboxState {
         }
         total = total.saturating_add(slots(self.asked.capacity(), size_of::<String>() + size_of::<i64>() + 1));
         total = self.asked.keys().fold(total, |a, k| a.saturating_add(k.capacity()));
-        total = total.saturating_add(slots(self.snap_stamps.capacity(), size_of::<ServerKey>() + size_of::<SnapStamp>() + 1));
-        for srv in self.snap_stamps.keys() {
+        let snap_stamps = self.snap_stamps.borrow();
+        total = total.saturating_add(slots(snap_stamps.capacity(), size_of::<ServerKey>() + size_of::<SnapStamp>() + 1));
+        for srv in snap_stamps.keys() {
             total = total.saturating_add(server_key_bytes(srv, seen_bytes));
         }
+        drop(snap_stamps);
         if let Some((k, ks)) = &self.shown {
             total = total.saturating_add(k.capacity()).saturating_add(slots(ks.capacity(), size_of::<String>()));
             total = ks.iter().fold(total, |a, s| a.saturating_add(s.capacity()));

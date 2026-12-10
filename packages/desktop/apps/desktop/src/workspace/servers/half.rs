@@ -219,7 +219,7 @@ impl Half {
         let parked_fp = cells.map(|c| crate::session_pages::cold_pack::ParkedFingerprint {
             active_server_ver: s.checkout.version(),
             running_ver: c.running.1,
-            sessions_ver: crate::session_cost::sessions_structural_version_for(s, c.sessions.0, c.sessions.1),
+            sessions_ver: c.sessions_structural(s),
             transcripts_len: c.transcripts_len,
             unpack_seq: c.unpack_seq,
             turn_or_tool_settled_seq: c.turn_or_tool_settled_seq,

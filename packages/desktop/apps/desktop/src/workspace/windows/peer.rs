@@ -28,155 +28,23 @@ use std::sync::mpsc::Receiver;
 use std::sync::{Arc, Mutex};
 
 use opencode_kit::client::{EventHub, Incoming, try_coalesce_delta};
-use opencode_kit::model::{Inbox, Pending, Project, SessionInfo, Transcript};
+#[cfg(not(target_arch = "wasm32"))]
+use opencode_kit::model::Pending;
+use opencode_kit::model::{Inbox, Project, SessionInfo, Transcript};
 use rune::Tracked;
+
+mod vault;
+
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) use vault::browser_rpc_ver;
+pub(crate) use vault::ParkedVaultCells;
+pub use vault::ServerData;
+#[cfg(not(target_arch = "wasm32"))]
+use vault::{BrowserRpcTuple, next_browser_rpc_ver};
+use vault::{At, Vault};
 
 use crate::events::Heard;
 use crate::{App, Source};
-
-/// One server's session data. Its fields are whole `Tracked` cells, traded with the window's
-/// as they are, so a cell keeps its id and version from window to window: a region or cache
-/// keyed on a version holds across turns until some window writes the cell.
-#[derive(Default)]
-pub struct ServerData {
-    recent_page: Tracked<crate::recent_page::Page>,
-    recent_reload: crate::recent_page::Reload,
-    projects: Tracked<Vec<Project>>,
-    sessions: Tracked<Vec<SessionInfo>>,
-    transcripts: Tracked<HashMap<String, Transcript>>,
-    transcript_edits: crate::events::TranscriptEdits,
-    running: Tracked<HashSet<String>>,
-    stops: Tracked<crate::stop::Stops>,
-    requests: Tracked<HashSet<(String, String)>>,
-    pending: Tracked<Vec<Pending>>,
-    inboxes: Tracked<HashMap<String, Inbox>>,
-    /// The prompts on their way to the server, from any of its windows (`send_failed`).
-    unsent: Tracked<crate::send_failed::Log>,
-    /// The index the palette and Home search the sessions in: one for all the server's windows.
-    session_search: crate::switcher::search_index::SessionSearch,
-}
-
-/// Trades every field of `ServerData` with `App`'s disjoint fields in place. Exhaustive
-/// destructuring keeps [`ServerData::swap`] and [`swap_local`] in sync at compile time.
-macro_rules! swap_with_app {
-    ($data:expr, $app:expr) => {{
-        let ServerData {
-            recent_page, recent_reload, projects, sessions, transcripts, transcript_edits,
-            running, stops, requests, pending, inboxes, unsent, session_search,
-        } = $data;
-        std::mem::swap(recent_page, &mut $app.recent_page);
-        std::mem::swap(recent_reload, &mut $app.recent_reload);
-        std::mem::swap(projects, &mut $app.projects);
-        std::mem::swap(sessions, &mut $app.sessions);
-        std::mem::swap(transcripts, &mut $app.transcripts);
-        std::mem::swap(transcript_edits, &mut $app.transcript_edits);
-        std::mem::swap(running, &mut $app.running);
-        std::mem::swap(stops, &mut $app.stops);
-        std::mem::swap(requests, &mut $app.requests);
-        std::mem::swap(pending, &mut $app.pending);
-        std::mem::swap(inboxes, &mut $app.inboxes);
-        std::mem::swap(unsent, &mut $app.unsent);
-        std::mem::swap(session_search, &mut $app.session_search);
-    }};
-}
-
-#[cfg(not(target_arch = "wasm32"))]
-type BrowserRpcTuple = [(u64, u64); 6];
-
-impl ServerData {
-    #[cfg(not(target_arch = "wasm32"))]
-    #[inline]
-    fn browser_rpc_tuple(&self) -> BrowserRpcTuple {
-        [
-            (Tracked::id(&self.sessions), Tracked::version(&self.sessions)), (Tracked::id(&self.running), Tracked::version(&self.running)),
-            (Tracked::id(&self.stops), Tracked::version(&self.stops)), (Tracked::id(&self.inboxes), Tracked::version(&self.inboxes)),
-            (Tracked::id(&self.pending), Tracked::version(&self.pending)), (Tracked::id(&self.requests), Tracked::version(&self.requests)),
-        ]
-    }
-
-    /// Trades places with the window's fields: no copies, no allocations, no writes.
-    fn swap(&mut self, s: &mut App) { swap_with_app!(self, s); }
-
-    /// Bumps all 10 whole `Tracked` cells in `self` on a permanent switch away from a server,
-    /// preserving `transcript_edits`'s epoch across the pure-reactivity touch on `transcripts`.
-    fn touch_tracked(&mut self) {
-        let ServerData {
-            recent_page, recent_reload: _, projects, sessions, transcripts, transcript_edits,
-            running, stops, requests, pending, inboxes, unsent, session_search: _,
-        } = self;
-        Tracked::touch(recent_page);
-        Tracked::touch(projects);
-        Tracked::touch(sessions);
-        let (cell, before) = (Tracked::id(transcripts), Tracked::version(transcripts));
-        Tracked::touch(transcripts);
-        transcript_edits.note_reactive_touch(cell, before, Tracked::version(transcripts));
-        Tracked::touch(running);
-        Tracked::touch(stops);
-        Tracked::touch(requests);
-        Tracked::touch(pending);
-        Tracked::touch(inboxes);
-        Tracked::touch(unsent);
-    }
-
-    /// The window's fields, which it no longer holds.
-    fn take(s: &mut App) -> ServerData {
-        let mut data = ServerData::default();
-        data.swap(s);
-        data
-    }
-
-    /// A window joins with what it read: what this copy lacks goes in (sessions and transcripts
-    /// no other window loaded, its projects while none are listed).
-    fn absorb(&mut self, mut from: ServerData) {
-        if self.sessions.is_empty() {
-            *self.recent_page = std::mem::take(&mut *from.recent_page);
-            self.recent_reload = from.recent_reload;
-        }
-        if self.projects.is_empty() { *self.projects = std::mem::take(&mut *from.projects); }
-        for info in from.sessions.drain(..) {
-            if !self.sessions.iter().any(|x| x.id == info.id) { self.sessions.push(info); }
-        }
-        for (id, transcript) in std::mem::take(&mut *from.transcripts) { self.transcripts.entry(id).or_insert(transcript); }
-        self.running.extend(std::mem::take(&mut *from.running));
-        self.stops.active_sync.absorb(std::mem::take(&mut from.stops.active_sync));
-        self.requests.extend(std::mem::take(&mut *from.requests));
-        for p in std::mem::take(&mut *from.pending) {
-            if !self.pending.iter().any(|x| x.id() == p.id()) { self.pending.push(p); }
-        }
-        for (id, inbox) in std::mem::take(&mut *from.inboxes) { self.inboxes.entry(id).or_insert(inbox); }
-        self.unsent.absorb(std::mem::take(&mut *from.unsent));
-    }
-
-    fn user_message_ids(&self) -> Vec<String> {
-        self.transcripts.values().flat_map(|t| t.user_message_ids().into_iter().map(str::to_owned))
-            .chain(self.inboxes.values().flat_map(|i| i.items.iter().map(|it| it.id.clone()))).collect()
-    }
-}
-
-/// The peer's half of the copy's trade with the window whose turn it is. A turn trades `data`
-/// with the window's fields in place, so no cell is made or dropped for it.
-struct Vault {
-    /// [`At::Home`]: the copy. [`At::Out`]: the window's own empty cells, which go back into its
-    /// fields when its turn ends.
-    data: ServerData,
-    at: At,
-    #[cfg(not(target_arch = "wasm32"))] rpc_tuple: BrowserRpcTuple,
-    #[cfg(not(target_arch = "wasm32"))] rpc_ver: u64,
-}
-
-#[cfg(not(target_arch = "wasm32"))]
-impl Vault {
-    #[inline]
-    fn sync_browser_rpc(&mut self) -> u64 {
-        let tuple = self.data.browser_rpc_tuple();
-        if tuple != self.rpc_tuple { self.rpc_tuple = tuple; self.rpc_ver = next_browser_rpc_ver(); }
-        self.rpc_ver
-    }
-}
-
-/// Where the copy is.
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum At { Home, Out { token: u64 } }
 
 /// Whether a window has drawn the copy as it is.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -243,20 +111,6 @@ impl ServerPeer {
     }
 }
 
-/// Non-swapping O(1) snapshot of parked `ServerData` cell versions and cold-pack counters.
-#[derive(Clone, Copy)]
-pub(crate) struct ParkedVaultCells {
-    pub(crate) sessions: (u64, u64), pub(crate) projects: (u64, u64), pub(crate) recent_page: (u64, u64),
-    pub(crate) running: (u64, u64), pub(crate) stops: (u64, u64), pub(crate) requests: (u64, u64),
-    pub(crate) pending: (u64, u64), pub(crate) inboxes: (u64, u64), pub(crate) synced: bool,
-    pub(crate) transcripts_len: usize, pub(crate) unpack_seq: u64, pub(crate) turn_or_tool_settled_seq: u64,
-}
-
-impl ParkedVaultCells {
-    /// Non-cost structural `(id, version)` of parked `sessions`; `self.sessions` stays raw for lineage callers.
-    #[inline] pub(crate) fn sessions_structural(&self, s: &App) -> (u64, u64) { crate::session_cost::sessions_structural_version_for(s, self.sessions.0, self.sessions.1) }
-}
-
 /// Whether a window's turn changed the copy from what only it heard.
 #[derive(Clone, Copy, Default, PartialEq, Eq)]
 enum Edit { #[default] Clean, Dirty }
@@ -288,16 +142,23 @@ impl Link {
     /// User message ids in transcripts held locally before joining a peer (plus inbox items).
     pub(crate) fn local_user_message_ids(&self) -> Vec<String> { self.local.borrow().user_message_ids() }
 
-    /// Version stamp of this server's `projects`, `sessions`, and `recent_page` cells, whether
-    /// held in a shared [`ServerPeer`] vault or stashed locally before joining.
+    /// Version stamp of this server's `projects`, non-cost structural `sessions`, and `recent_page`
+    /// cells, whether held in a shared [`ServerPeer`] vault or stashed locally before joining.
     pub(crate) fn home_data_stamp(&self) -> u64 {
         use std::hash::{Hash, Hasher};
         self.with_vault_data(|d| {
             let mut h = std::collections::hash_map::DefaultHasher::new();
-            (Tracked::id(&d.projects), Tracked::version(&d.projects), Tracked::id(&d.sessions),
-             Tracked::version(&d.sessions), Tracked::id(&d.recent_page), Tracked::version(&d.recent_page)).hash(&mut h);
+            (
+                Tracked::id(&d.projects),
+                Tracked::version(&d.projects),
+                crate::session_cost::sessions_structural_version_cell(Tracked::id(&d.sessions), Tracked::version(&d.sessions)),
+                Tracked::id(&d.recent_page),
+                Tracked::version(&d.recent_page),
+            )
+                .hash(&mut h);
             h.finish()
-        }).unwrap_or(0)
+        })
+        .unwrap_or(0)
     }
 
     /// Untracked activity stamp for parked-server hibernation (omits `transcripts` version so
@@ -366,14 +227,7 @@ impl Link {
 
     /// Reads this parked server's tracked cell versions and cold-pack counters without swapping.
     pub(crate) fn parked_vault_cells(&self) -> Option<ParkedVaultCells> {
-        #[inline] fn cv<T>(t: &Tracked<T>) -> (u64, u64) { (Tracked::id(t), Tracked::version(t)) }
-        self.with_vault_data(|d| ParkedVaultCells {
-            sessions: cv(&d.sessions), projects: cv(&d.projects), recent_page: cv(&d.recent_page),
-            running: cv(&d.running), stops: cv(&d.stops), requests: cv(&d.requests),
-            pending: cv(&d.pending), inboxes: cv(&d.inboxes),
-            synced: Tracked::untracked(&d.stops).active_sync.synced(), transcripts_len: Tracked::untracked(&d.transcripts).len(),
-            unpack_seq: d.transcript_edits.unpack_seq(), turn_or_tool_settled_seq: d.transcript_edits.turn_or_tool_settled_seq(),
-        })
+        self.with_vault_data(ParkedVaultCells::from_data)
     }
 
     /// `Tracked::id` of this server's `sessions` cell without swapping or subscribing.
@@ -464,20 +318,13 @@ impl Link {
 
 thread_local! {
     static TOKENS: Cell<u64> = const { Cell::new(0) };
-    #[cfg(not(target_arch = "wasm32"))]
-    static BROWSER_RPC_VER: Cell<u64> = const { Cell::new(1) };
 }
 
-fn next_token() -> u64 { TOKENS.with(|t| { t.set(t.get() + 1); t.get() }) }
-
-#[cfg(not(target_arch = "wasm32"))]
-#[inline]
-pub(crate) fn browser_rpc_ver() -> u64 { BROWSER_RPC_VER.with(Cell::get) }
-
-#[cfg(not(target_arch = "wasm32"))]
-#[inline]
-fn next_browser_rpc_ver() -> u64 {
-    BROWSER_RPC_VER.with(|v| { let n = v.get().wrapping_add(1).max(1); v.set(n); n })
+fn next_token() -> u64 {
+    TOKENS.with(|t| {
+        t.set(t.get() + 1);
+        t.get()
+    })
 }
 
 #[inline]
@@ -512,9 +359,11 @@ fn finish_dirty(s: &mut App, peer: &ServerPeer, token: u64) {
 /// always run in balanced pairs around `Half::swap` while no peer vault is checked out.
 fn swap_local(s: &mut App) {
     let link = Tracked::untracked(&s.store);
-    if link.peer.is_some() { return; }
+    if link.peer.is_some() {
+        return;
+    }
     let mut local = link.local.borrow_mut();
-    swap_with_app!(&mut *local, s);
+    vault::swap_with_app!(&mut *local, s);
     #[cfg(not(target_arch = "wasm32"))]
     link.sync_local_rpc(&local);
 }
