@@ -14,6 +14,8 @@
 #![forbid(unsafe_code)]
 
 pub mod actions;
+mod events;
+mod extensions;
 pub mod host;
 pub mod plugin;
 
@@ -22,9 +24,13 @@ use std::sync::Mutex;
 
 use opencode_kit::servers::ServerKey;
 use rune::{Tx, Waker};
-use serde_json::Value;
 
 pub use actions::{Ask, Choice, Outcome};
+pub use events::notify_event;
+pub use extensions::{
+    EXT_CAP, clear_all_extensions, clear_extension, extension_notifications_allowed,
+    has_extension_notifications, post_extension, strip_bidi, take_extension_evicted,
+};
 pub use host::{NotificationReply, NotificationsHost};
 pub use plugin::{PLUGIN_CAP, PluginNotice, claim_plugin_notice, clear_plugin_notifications, post_plugin_os};
 pub use opencode_runtime::{NotifyKind, NotifyKind as Kind, NotifyKinds, NotifyKinds as Kinds};
@@ -135,12 +141,6 @@ pub struct Coordinator {
     pub(crate) plugin_seq: u64,
 }
 
-/// Browser-extension toasts the app keeps in the system's list at once, across all extensions.
-/// Official sets none (`extension-api/notifications.ts`: one Electron `Notification` each, the OS
-/// keeps them); here they share the app's list with permission and question toasts, so they get a
-/// quarter of `CAP`: room for a few extensions to have a couple each.
-pub const EXT_CAP: usize = 10;
-
 thread_local! {
     static COORDINATOR: std::cell::RefCell<Coordinator> = std::cell::RefCell::default();
 }
@@ -211,74 +211,6 @@ impl Notifier {
     }
 }
 
-/// O(1) read-only check for whether any browser extension toast or eviction awaits delivery.
-pub fn has_extension_notifications() -> bool {
-    COORDINATOR.with_borrow(|c| !c.ext_shown.is_empty() || !c.ext_evicted.is_empty())
-}
-
-/// Takes every browser-extension toast out of the system's list (Settings > Notifications turned
-/// off, or the engine that posted them is gone), answering `(extension id, notification id)` of each.
-/// A closed window's extension toasts go too: no engine is left to hear their clicks.
-pub fn clear_all_extensions(host: &mut dyn NotificationsHost) -> Vec<(String, String)> {
-    if COORDINATOR.with_borrow(|c| c.ext_shown.is_empty()) {
-        return Vec::new();
-    }
-    let window = host.window_id().to_owned();
-    let gone: Vec<String> = COORDINATOR.with_borrow(|c| {
-        c.ext_shown
-            .iter()
-            .map(|(.., owner)| owner)
-            .filter(|owner| **owner != window && !host.window_exists(owner))
-            .cloned()
-            .collect()
-    });
-    let SinkState::Ready(sink) = &mut host.notifier_mut().state else {
-        return Vec::new();
-    };
-    COORDINATOR.with_borrow_mut(|c| {
-        let mut cleared = Vec::new();
-        c.ext_shown.retain(|(os_id, ext, notif, owner)| {
-            if *owner != window && !gone.contains(owner) {
-                return true;
-            }
-            sink.remove(os_id);
-            if *owner == window {
-                cleared.push((ext.clone(), notif.clone()));
-            }
-            false
-        });
-        cleared
-    })
-}
-
-/// The extension toasts the cap pushed out that this window's engine posted, to tell it they
-/// closed (`notifications.onClosed`, and out of its `getAll`). A gone window's are dropped.
-pub fn take_extension_evicted(host: &dyn NotificationsHost) -> Vec<(String, String)> {
-    if COORDINATOR.with_borrow(|c| c.ext_evicted.is_empty()) {
-        return Vec::new();
-    }
-    let window = host.window_id();
-    COORDINATOR.with_borrow_mut(|c| {
-        let mut mine = Vec::new();
-        c.ext_evicted.retain(|(owner, ext, notif)| {
-            if owner == window {
-                mine.push((ext.clone(), notif.clone()));
-                return false;
-            }
-            host.window_exists(owner)
-        });
-        mine
-    })
-}
-
-/// Text an extension supplies, without the bidi controls that could reorder it to pass for the
-/// app's or another extension's words (`U+061C`, `U+200E`/`F`, `U+202A`-`U+202E`, `U+2066`-`U+2069`).
-pub fn strip_bidi(text: &str) -> String {
-    text.chars()
-        .filter(|c| !matches!(c, '\u{061C}' | '\u{200E}' | '\u{200F}' | '\u{202A}'..='\u{202E}' | '\u{2066}'..='\u{2069}'))
-        .collect()
-}
-
 /// Request `id` was answered (here, in another window, from its toast, or the server settled
 /// it): its notification goes, as the dock's does.
 pub fn answered(host: &mut dyn NotificationsHost, id: &str) {
@@ -312,161 +244,6 @@ pub fn quitting(host: &mut dyn NotificationsHost) {
             sink.remove(&id);
         }
     });
-}
-
-/// Whether Settings > Notifications has at least one notification kind enabled AND the OS sink can post.
-pub fn extension_notifications_allowed(host: &dyn NotificationsHost) -> bool {
-    let prefs = host.notification_prefs();
-    host.notifier().shows() && (prefs.agent || prefs.permissions || prefs.questions || prefs.errors)
-}
-
-/// Posts a browser-extension OS notification through the app's native notification sink
-/// (`extension-api/notifications.ts:24-50`), respecting Settings > Notifications and the
-/// extensions' own cap (`EXT_CAP`, apart from OpenCode's toasts; the oldest extension toast goes,
-/// for its window to report closed: [`take_extension_evicted`]). Answers whether it was shown.
-pub fn post_extension(
-    host: &mut dyn NotificationsHost,
-    os_id: &str,
-    title: &str,
-    body: &str,
-    ext_id: &str,
-    notif_id: &str,
-) -> bool {
-    if !extension_notifications_allowed(host) {
-        return false;
-    }
-    let window = host.window_id().to_owned();
-    let SinkState::Ready(sink) = &mut host.notifier_mut().state else {
-        return false;
-    };
-    let info = [
-        ("kind", "extension"),
-        ("ext_id", ext_id),
-        ("ext_notif_id", notif_id),
-        ("window", window.as_str()),
-    ];
-    let (title, body) = (strip_bidi(title), strip_bidi(body));
-    COORDINATOR.with_borrow_mut(|c| {
-        c.ext_shown.retain(|(id, ..)| id != os_id);
-        while c.ext_shown.len() >= EXT_CAP
-            && let Some((oldest, ext, notif, owner)) = c.ext_shown.pop_front()
-        {
-            sink.remove(&oldest);
-            c.ext_evicted.push((owner, ext, notif));
-        }
-        let posted = sink.post_raw(os_id, &title, &body, &info);
-        if posted {
-            c.ext_shown.push_back((os_id.to_owned(), ext_id.to_owned(), notif_id.to_owned(), window.clone()));
-        }
-        posted
-    })
-}
-
-/// Removes a browser-extension OS notification posted under `os_id`.
-pub fn clear_extension(host: &mut dyn NotificationsHost, os_id: &str) {
-    host.notifier_mut().take_out(os_id);
-}
-
-/// What `ty` posts, if anything: the kind, its title, the session a click opens and the body.
-fn decide(host: &dyn NotificationsHost, ty: &str, data: &Value, sid: &str, running_child: bool) -> Option<(Kind, &'static str, String, String)> {
-    // A muted session, or one under a muted root, posts nothing (`notification.tsx`'s `muted`).
-    if host.is_session_silenced(sid) {
-        return None;
-    }
-    let prefs = host.notification_prefs();
-    match ty {
-        "session.execution.succeeded" if prefs.agent => {
-            if running_child || !host.is_root_session(sid) {
-                return None;
-            }
-            let title = host.tab_title(sid)?;
-            Some((Kind::Agent, Kind::Agent.title(), sid.to_owned(), if title.is_empty() { sid.to_owned() } else { title }))
-        }
-        "session.execution.failed" if prefs.errors => {
-            if !host.is_root_session(sid) {
-                return None;
-            }
-            let title = host.tab_title(sid)?;
-            let body = if title.is_empty() {
-                opencode_i18n::t!("notification.session.error.fallbackDescription").to_owned()
-            } else {
-                title
-            };
-            Some((Kind::Error, Kind::Error.title(), sid.to_owned(), body))
-        }
-        "permission.asked" | "form.created" => {
-            let (kind, title, asker) = request(ty, data, sid)?;
-            // `notification.tsx:430-433` (`opencode#67687`): `metadata.required === true` notifies even under auto-approve.
-            let required = data["metadata"]["required"].as_bool() == Some(true);
-            if host.is_session_silenced(&asker) || !prefs.get(kind) || (ty == "permission.asked" && !required && host.auto_accepts_permission(&asker)) {
-                return None;
-            }
-            // The asking session's own tab, else its root's: a subagent's request waits there.
-            let target = if host.tab_title(&asker).is_some() {
-                asker.clone()
-            } else {
-                host.root_session_id(&asker).to_owned()
-            };
-            host.tab_title(&target)?;
-            let body = host.session_title(&asker).filter(|t| !t.is_empty()).unwrap_or(asker);
-            Some((kind, title, target, body))
-        }
-        _ => None,
-    }
-}
-
-/// A request's kind, title and asking session (Desktop's `handleRequest`): a permission, or a
-/// form that is a question, an MCP server's elicitation or a web search provider's permission.
-fn request(ty: &str, data: &Value, sid: &str) -> Option<(Kind, &'static str, String)> {
-    let form = if data["form"].is_object() { &data["form"] } else { data };
-    let session = form["sessionID"].as_str().or(data["sessionID"].as_str()).unwrap_or(sid).to_owned();
-    if ty == "permission.asked" {
-        return Some((Kind::Permission, Kind::Permission.title(), session));
-    }
-    match form["metadata"]["kind"].as_str()? {
-        "question" => Some((Kind::Question, Kind::Question.title(), session)),
-        "mcp-elicitation" => Some((Kind::Question, opencode_i18n::t!("notification.elicitation.title"), session)),
-        "websearch.provider" => Some((Kind::Permission, Kind::Permission.title(), session)),
-        _ => None,
-    }
-}
-
-/// Posts the notification event `(ty, data)` for session `sid` calls for, if any: each window with
-/// the session's tab decides, and the first to decide posts it, once for the event.
-///
-/// `claim` receives whether this window decided to post and returns `true` when this window won
-/// the per-event claim across windows (e.g. `StreamEvent::take(&e.notice, want)`).
-pub fn notify_event(host: &mut dyn NotificationsHost, ty: &str, data: &Value, sid: &str, running_child: bool, claim: &mut dyn FnMut(bool) -> bool) -> bool {
-    if !host.notifier().shows() {
-        return false;
-    }
-    let decided = decide(host, ty, data, sid, running_child);
-    if !claim(decided.is_some()) {
-        return false;
-    }
-    let Some((kind, title, session, body)) = decided else {
-        return false;
-    };
-    if matches!(ty, "permission.asked" | "form.created") {
-        let id = if data["form"].is_object() { &data["form"]["id"] } else { &data["id"] };
-        let id = id.as_str().unwrap_or("");
-        let server = host.active_server_key().as_str().to_owned();
-        if id.is_empty() || !COORDINATOR.with_borrow_mut(|c| c.claim(&server, id)) {
-            return false;
-        }
-    }
-    // A request's toast says what it asks and carries its answers; a run's is per session.
-    let (id, body, ask) = match actions::ask(ty, data) {
-        Some(ask) => (format!("req-{}", ask.request()), actions::body(&body, &ask), Some(ask)),
-        None => (format!("run-{session}"), body, None),
-    };
-    // The click opens the session on its own server (`openNotificationSession`).
-    let server = host.active_server_key().as_str().to_owned();
-    let window = host.window_id().to_owned();
-    let focused = host.is_window_focused();
-    let note = Note { id, kind, title, body, session, ask, window };
-    host.notifier_mut().post(note, &server, focused);
-    true
 }
 
 /// Answers an actionable toast click (`permission` decision or `question` reply) against `host`.
