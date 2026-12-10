@@ -3,7 +3,7 @@ export * as WebSocketPool from "./websocket-pool.js"
 import { Cause, Clock, Context, Duration, Effect, Fiber, Option, Queue, Scope, Semaphore, Stream, Tracer } from "effect"
 import { Headers } from "effect/http"
 import { Socket } from "effect/socket"
-import { AIError, AIErrorReason, TransportError, decodeTimeout, timeoutConfig } from "../../schema/index.js"
+import { AIError, withContext, decodeTimeout, timeoutConfig } from "../../schema/index.js"
 import type { LLMRequest } from "../../schema/index.js"
 import type {
   ChannelCheckpoint,
@@ -144,7 +144,7 @@ export const make = Effect.fn("WebSocketPool.make")(function* (settings: Setting
     if (error)
       yield* Effect.logDebug("session websocket poisoned", {
         sessionTransport: "websocket",
-        code: error.reason._tag === "Transport" ? error.reason.code : error.reason._tag,
+        code: error.reason._tag === "Network" ? error.reason.code : error.reason._tag,
         active: active !== undefined,
       })
     if (active)
@@ -218,7 +218,7 @@ export const make = Effect.fn("WebSocketPool.make")(function* (settings: Setting
           }),
           Effect.catch((error) => {
             if (socket.closing) return Effect.void
-            const transport = error.reason._tag === "Transport" ? error.reason : undefined
+            const transport = error.reason._tag === "Network" ? error.reason : undefined
             return retire(
               owner,
               socket,
@@ -319,7 +319,7 @@ export const make = Effect.fn("WebSocketPool.make")(function* (settings: Setting
       owner.socket ??
       (yield* open(owner, handshake, affinity).pipe(
         Effect.catch((error) => {
-          if (error.reason._tag === "Transport" && error.reason.code === "owner-closed") return Effect.fail(error)
+          if (error.reason._tag === "Network" && error.reason.code === "owner-closed") return Effect.fail(error)
           if (fallbackMode === "never") return Effect.fail(annotate(error, { phase: "connect", delivery: "not-sent" }))
           // A sticky session stays on HTTP after any connect failure: a network that refuses the upgrade would
           // otherwise charge every step for a failed connect.
@@ -328,7 +328,7 @@ export const make = Effect.fn("WebSocketPool.make")(function* (settings: Setting
             sessionTransport: "websocket",
             phase: "connect",
             delivery: "not-sent",
-            code: error.reason._tag === "Transport" ? error.reason.code : error.reason._tag,
+            code: error.reason._tag === "Network" ? error.reason.code : error.reason._tag,
           }).pipe(
             Effect.andThen(emit(owner, "connect-failure")),
             Effect.andThen(emit(owner, "fallback")),
@@ -404,14 +404,9 @@ export const make = Effect.fn("WebSocketPool.make")(function* (settings: Setting
     )
     if (sent._tag === "Failure") {
       const failure = new AIError({
-        reason: AIErrorReason.make({
-          ...sent.failure.reason,
-          message: sent.failure.message,
-          cause: sent.failure.reason.cause,
-          http: sent.failure.reason.http ?? socket.channel.http,
-        }),
+        reason: withContext(sent.failure.reason, { http: sent.failure.reason.http ?? socket.channel.http }),
       })
-      const notSent = failure.reason._tag === "Transport" && failure.reason.delivery === "not-sent"
+      const notSent = failure.reason._tag === "Network" && failure.reason.delivery === "not-sent"
       yield* retire(owner, socket)
       if (notSent && fallbackMode === "never") return yield* failure
       if (notSent) {
@@ -463,7 +458,7 @@ export const make = Effect.fn("WebSocketPool.make")(function* (settings: Setting
       Stream.catch((error) => {
         if (
           fallbackMode === "never" ||
-          error.reason._tag !== "Transport" ||
+          error.reason._tag !== "Network" ||
           error.reason.code !== "1009" ||
           error.reason.delivery !== "rejected"
         )
@@ -564,18 +559,18 @@ const fromConstructor = (constructor: Option.Option<Socket.WebSocketConstructor[
 
 const transportError = (
   message: string,
-  input: Pick<TransportError, "operation" | "url" | "code" | "phase" | "delivery">,
-) => new AIError({ reason: new TransportError({ message, transport: "websocket", ...input }) })
+  input: Pick<AIError.Network, "operation" | "url" | "code" | "phase" | "delivery">,
+) => new AIError({ reason: new AIError.Network({ message, transport: "websocket", ...input }) })
 
-const readError = (message: string, code: string, url: string, delivery?: TransportError["delivery"]) =>
+const readError = (message: string, code: string, url: string, delivery?: AIError.Network["delivery"]) =>
   transportError(message, { url, operation: "read", code, phase: "receive", delivery })
 
 const ownerClosed = (message: string, phase: "connect" | "queue") =>
   transportError(message, { operation: "request", code: "owner-closed", phase, delivery: "not-sent" })
 
-const annotate = (error: AIError, input: Pick<TransportError, "phase" | "delivery">) =>
-  error.reason._tag !== "Transport"
+const annotate = (error: AIError, input: Pick<AIError.Network, "phase" | "delivery">) =>
+  error.reason._tag !== "Network"
     ? error
     : new AIError({
-        reason: new TransportError({ ...error.reason, message: error.message, cause: error.reason.cause, ...input }),
+        reason: new AIError.Network({ ...error.reason, message: error.message, cause: error.reason.cause, ...input }),
       })

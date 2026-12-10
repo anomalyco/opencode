@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test"
 import { Effect, Schema, Stream } from "effect"
-import { ai, LanguageModel, StreamEvent, ProviderInternalError, tool, Message } from "../src/effect.js"
+import { ai, LanguageModel, StreamEvent, tool, Message } from "../src/effect.js"
 import { AI, AIError } from "../src/index.js"
 import { OpenAIChat } from "../src/protocols/openai-chat.js"
 import { OpenAI } from "../src/providers/openai.js"
@@ -11,7 +11,7 @@ import { sseEvents } from "./lib/sse.js"
 
 const model = LanguageModel.make({ id: "fictional-model", provider: "fixture", api: OpenAIChat.api })
 const it = testEffect(TestLLM.testLayer())
-const overloaded = new AIError({ reason: new ProviderInternalError({ message: "Overloaded" }) })
+const overloaded = new AIError({ reason: new AIError.Provider({ problem: "internal", message: "Overloaded" }) })
 
 const textThenFail = TestLLM.failAfter(
   overloaded,
@@ -66,7 +66,7 @@ describe("AIError.partial", () => {
         })
         .pipe(Effect.flip)
 
-      expect(error.details).toMatchObject({ kind: "incomplete", finish: { reason: "length" } })
+      expect(error.reason).toMatchObject({ _tag: "Incomplete", finish: { reason: "length" } })
       expect(error.partial?.text).toBe("Thinking about the answer")
     }),
   )
@@ -105,7 +105,7 @@ describe("AIError.partial", () => {
 
 test("AIError encodes and decodes its partial", () => {
   const error = new AIError({
-    reason: new ProviderInternalError({ message: "Overloaded" }),
+    reason: new AIError.Provider({ problem: "internal", message: "Overloaded" }),
     partial: { text: "Partial answer", refusal: "No." },
   })
   const json = Schema.encodeSync(Schema.toCodecJson(AIError))(error)

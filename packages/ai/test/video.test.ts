@@ -117,7 +117,7 @@ describe("ai.video.start / xAI", () => {
           references: [Media.url("https://example.test/motion.mp4", { mediaType: "video/mp4" })],
         })
         .pipe(Effect.flip)
-      expect(error.reason._tag).toBe("UnsupportedOperation")
+      expect(error.reason._tag).toBe("Unsupported")
       expect(error.message).toContain("reference video")
     }).pipe(Effect.provide(layer(() => Effect.die("an unsupported reference reached the network")))),
   )
@@ -176,7 +176,7 @@ describe("ai.video.start / xAI", () => {
           Effect.flip,
           Effect.provide(layer((input) => observe(calls, input).pipe(Effect.map(() => failure(input, 503))))),
         )
-      expect(error.reason._tag).toBe("ProviderInternal")
+      expect(error.reason._tag).toBe("Provider")
       expect(calls.map((call) => call.method)).toEqual(["POST"])
     }),
   )
@@ -277,12 +277,12 @@ describe("ai.video.status / result / cancel", () => {
     },
     {
       body: { status: "failed", error: { code: "service_unavailable", message: "Overloaded." } },
-      tag: "ProviderInternal",
+      tag: "Provider",
       message: "xAI Video generation failed (service_unavailable): Overloaded.",
     },
     {
       body: { status: "failed", error: { code: "constructor", message: "Future code." } },
-      tag: "ProviderInternal",
+      tag: "Provider",
       message: "xAI Video generation failed (constructor): Future code.",
     },
     { body: { status: "expired" }, tag: "JobIncomplete", message: "xAI Video generation req_1 expired" },
@@ -321,14 +321,14 @@ describe("ai.video.status / result / cancel", () => {
             layer((input) => Effect.succeed(json(input, { status: "done", video: { respect_moderation: false } }))),
           ),
         )
-      expect(withheld.reason._tag).toBe("ContentPolicy")
+      expect(withheld.reason._tag).toBe("ContentFilter")
     }),
   )
 
   it.effect("fails cancel as unsupported without sending a request, since xAI has no cancel endpoint", () =>
     Effect.gen(function* () {
       const error = yield* ai.video.cancel(model, "req_1").pipe(Effect.flip)
-      expect(error.reason._tag).toBe("UnsupportedOperation")
+      expect(error.reason._tag).toBe("Unsupported")
       expect(error.message).toContain("cancel")
     }).pipe(Effect.provide(layer(() => Effect.die("cancel reached the network")))),
   )

@@ -1,7 +1,7 @@
 import { Config, Effect, Option } from "effect"
 import { Headers } from "effect/http"
 import { Auth, type AuthInput } from "../../route/auth.js"
-import { AIError, AuthenticationError } from "../../schema/index.js"
+import { AIError } from "../../schema/index.js"
 import { ProviderShared } from "../shared.js"
 
 /**
@@ -47,7 +47,7 @@ export const defaultChain = (options: DefaultChainOptions): Effect.Effect<Creden
     },
     catch: (error) =>
       new AIError({
-        reason: new AuthenticationError({
+        reason: new AIError.Authentication({
           message: `AWS default credential chain failed: ${ProviderShared.errorText(error)}`,
           cause: error,
         }),
@@ -168,7 +168,7 @@ export const auth = (input: ResolveAuthInput, options: ResolveAuthOptions = {}) 
         error instanceof AIError
           ? error
           : new AIError({
-              reason: new AuthenticationError({
+              reason: new AIError.Authentication({
                 message: `Failed to resolve auth config: ${error.message}`,
                 cause: error,
               }),

@@ -95,9 +95,9 @@ testEffect(fixedResponse("")).effect(
       })
       expect(ai.canCompact(request)).toBe(false)
       const error = yield* ai.compact(request as unknown as Parameters<typeof ai.compact>[0]).pipe(Effect.flip)
-      expect(error.reason._tag).toBe("UnsupportedOperation")
+      expect(error.reason._tag).toBe("Unsupported")
       expect(error.message).toContain("does not support explicit compaction")
-      if (error.reason._tag === "UnsupportedOperation") {
+      if (error.reason._tag === "Unsupported") {
         expect(error.reason.operation).toBe("compact")
         expect(error.reason.provider).toBe("anthropic")
         expect(error.reason.route).toBe("messages")

@@ -292,24 +292,24 @@ describe("schema on ai.stream and ai.loop", () => {
         {
           finish: { reason: "length" },
           events: [call({})],
-          details: { kind: "incomplete", finish: { reason: "length" } },
+          reason: { _tag: "Incomplete", finish: { reason: "length" } },
         },
         {
           finish: { reason: "content-filter", raw: "SAFETY" },
           events: [],
-          details: { kind: "incomplete", finish: { reason: "content-filter", raw: "SAFETY" } },
+          reason: { _tag: "Incomplete", finish: { reason: "content-filter", raw: "SAFETY" } },
         },
-        { finish: { reason: "stop" }, events: [], details: { kind: "structured-output", problem: "missing" } },
+        { finish: { reason: "stop" }, events: [], reason: { _tag: "StructuredOutput", problem: "missing" } },
         {
           finish: { reason: "tool-calls" },
           events: [call({ city: 1 })],
-          details: { kind: "structured-output", problem: "decode" },
+          reason: { _tag: "StructuredOutput", problem: "decode" },
         },
       ] as const
       for (const item of cases) {
         yield* client.push(TestLLM.complete(item.finish, ...item.events))
         const error = yield* ai.object({ model, prompt: "Pick a city.", schema: City }).pipe(Effect.flip)
-        expect(error.details).toMatchObject(item.details)
+        expect(error.reason).toMatchObject(item.reason)
         expect(error.isRetryable).toBe(false)
       }
     }),
@@ -412,7 +412,7 @@ describe("schema on ai.stream and ai.loop", () => {
       for (const finish of finishes) {
         yield* client.push(TestLLM.complete(finish, ...text("Hel")))
         const error = yield* ai.text({ model, prompt: "Say hello." }).pipe(Effect.flip)
-        expect(error.details).toEqual({ kind: "incomplete", finish, partial: error.partial })
+        expect(error.reason).toMatchObject({ _tag: "Incomplete", finish })
         expect(error.partial?.text).toBe("Hel")
         expect(error.isRetryable).toBe(false)
         if (finish.raw === "refusal") expect(error.message).toBe("The model refused")

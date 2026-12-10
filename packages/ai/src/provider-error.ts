@@ -1,17 +1,6 @@
 import { Option, Schema, SchemaGetter } from "effect"
-import {
-  AuthenticationError,
-  ContentPolicyError,
-  InvalidRequestError,
-  AIError,
-  ProviderInternalError,
-  QuotaExceededError,
-  RateLimitError,
-  UnknownProviderError,
-  type HttpContext,
-  type HttpRateLimitDetails,
-} from "./schema/errors.js"
-import { awsErrorType, providerCodes } from "./utils/provider-codes.js"
+import { AIError, type HttpContext, type HttpRateLimitDetails } from "./schema/errors.js"
+import { awsErrorType, providerCodes, reportedCode } from "./utils/provider-codes.js"
 
 const patterns = [
   /prompt is too long/i,
@@ -237,12 +226,18 @@ export interface ProviderFailure {
 
 // Classification records affirmative evidence about a failure. Deterministic
 // failures need positive identification (a 4xx status, quota/auth/policy
-// signals); anything unrecognized stays UnknownProvider, which the session
+// signals); anything unrecognized stays an `unknown` Provider failure, which the session
 // retry policy treats as retry-eligible because transient failures arrive in
 // unpredictable shapes while deterministic rejections almost always carry a
 // status or known code.
 export function classifyProviderFailure(input: ProviderFailure): AIError["reason"] {
-  const details = { message: input.message, body: input.rawBody, http: input.http, cause: input.cause }
+  const details = {
+    message: input.message,
+    body: input.rawBody,
+    http: input.http,
+    cause: input.cause,
+    code: reportedCode(input.rawBody, input.http),
+  }
   const body = input.rawBody ?? ""
   const codes = [
     ...providerCodes(input.data),
@@ -262,7 +257,7 @@ export function classifyProviderFailure(input: ProviderFailure): AIError["reason
     !codes.includes("throttlingexception") &&
     (codes.some((code) => MEDIA_LIMIT_CODES.has(code)) || isMediaLimit(text))
   )
-    return new InvalidRequestError({ ...details, classification: "media-limit" })
+    return new AIError.MediaLimit(details)
   // Check explicit byte-size failures before context-overflow so gateways that wrap a body cap in
   // context_length_exceeded (e.g. Console's 64 MiB 413) or request_too_large (Anthropic's 32 MB 413)
   // trim inline media before falling back to compaction. Bare 413 stays below so Workers AI token 413s
@@ -272,7 +267,7 @@ export function classifyProviderFailure(input: ProviderFailure): AIError["reason
     !codes.includes("throttlingexception") &&
     (codes.includes("request_too_large") || codes.includes("user_request_timeout") || isPayloadTooLarge(text))
   )
-    return new InvalidRequestError({ ...details, classification: "payload-too-large" })
+    return new AIError.PayloadTooLarge(details)
   if (
     clientScoped &&
     (codes.includes("context_length_exceeded") ||
@@ -281,25 +276,25 @@ export function classifyProviderFailure(input: ProviderFailure): AIError["reason
       // "too many tokens processed". Text matching stays on for 4xx and mid-stream errors without a status.
       (input.status !== 429 && !codes.includes("throttlingexception") && isContextOverflowMessage(text)))
   )
-    return new InvalidRequestError({ ...details, classification: "context-overflow" })
-  if (input.status === 413) return new InvalidRequestError({ ...details, classification: "payload-too-large" })
+    return new AIError.ContextOverflow(details)
+  if (input.status === 413) return new AIError.PayloadTooLarge(details)
   if (clientScoped && input.status !== 429 && THINKING_SIGNATURE_TEXT.test(input.message))
-    return new InvalidRequestError({ ...details, classification: "invalid-reasoning" })
+    return new AIError.InvalidReasoning(details)
   if (codes.some((code) => CONTENT_POLICY_CODES.has(code)) || (clientScoped && CONTENT_POLICY_TEXT.test(input.message)))
-    return new ContentPolicyError(details)
+    return new AIError.ContentFilter(details)
   if (
     input.status === 402 ||
     codes.some((code) => QUOTA_CODES.has(code)) ||
     (input.status === 429 && QUOTA_TEXT.test(text))
   )
-    return new QuotaExceededError({ ...details, retryAfterMs: input.retryAfterMs })
+    return new AIError.QuotaExceeded({ ...details, retryAfterMs: input.retryAfterMs })
   if (
     input.status === 401 ||
     input.status === 403 ||
     codes.some((code) => AUTH_CODES.has(code)) ||
     (input.status === 400 && AUTH_TEXT.test(text))
   )
-    return new AuthenticationError(details)
+    return new AIError.Authentication(details)
   if (
     input.status === 429 ||
     codes.some(
@@ -307,7 +302,7 @@ export function classifyProviderFailure(input: ProviderFailure): AIError["reason
     ) ||
     RATE_LIMIT_TEXT.test(text)
   )
-    return new RateLimitError({
+    return new AIError.RateLimit({
       ...details,
       retryAfterMs: input.retryAfterMs,
       rateLimit: input.rateLimit,
@@ -323,12 +318,10 @@ export function classifyProviderFailure(input: ProviderFailure): AIError["reason
       ((!codes.some((code) => INVALID_REQUEST_CODES.has(code)) && SERVER_ERROR_TEXT.test(text)) ||
         codes.some((code) => SERVER_CODES.has(code) || code.includes("exhausted") || code.includes("unavailable"))))
   )
-    return new ProviderInternalError({
-      ...details,
-      retryAfterMs: input.retryAfterMs,
-    })
-  if (codes.some((code) => INVALID_REQUEST_CODES.has(code))) return new InvalidRequestError(details)
+    return new AIError.Provider({ ...details, problem: "internal", retryAfterMs: input.retryAfterMs })
+  if (codes.some((code) => INVALID_REQUEST_CODES.has(code))) return new AIError.InvalidRequest(details)
   // Any remaining 4xx is a deterministic rejection of this request.
-  if (input.status !== undefined && input.status >= 400 && input.status < 500) return new InvalidRequestError(details)
-  return new UnknownProviderError(details)
+  if (input.status !== undefined && input.status >= 400 && input.status < 500)
+    return new AIError.InvalidRequest(details)
+  return new AIError.Provider({ ...details, problem: "unknown" })
 }

@@ -2,7 +2,7 @@ import { describe, expect, test } from "bun:test"
 import { Deferred, Effect, Exit, Fiber, Queue, Scope, Stream } from "effect"
 import { Headers } from "effect/http"
 import { TestClock } from "effect/testing"
-import { AIError, TransportError, WebSocket } from "../src/effect.js"
+import { AIError, WebSocket } from "../src/effect.js"
 import { AI, WebSocket as PromiseWebSocket, type StreamEvent } from "../src/index.js"
 import { OpenAI } from "../src/providers/openai.js"
 import type { WebSocketChannelExchange } from "../src/route/transport/index.js"
@@ -44,7 +44,7 @@ const sockets = (options: { readonly stubborn?: boolean } = {}) => {
         open[index]!,
         Exit.fail(
           new AIError({
-            reason: new TransportError({
+            reason: new AIError.Network({
               message: code,
               transport: "websocket",
               operation: "read",
@@ -227,7 +227,7 @@ describe("WebSocket pool lifecycle", () => {
               send: () =>
                 Effect.fail(
                   new AIError({
-                    reason: new TransportError({
+                    reason: new AIError.Network({
                       message: "not open",
                       transport: "websocket",
                       operation: "write",
@@ -253,7 +253,7 @@ describe("WebSocket pool lifecycle", () => {
           connect: () =>
             Effect.fail(
               new AIError({
-                reason: new TransportError({
+                reason: new AIError.Network({
                   message: "refused",
                   transport: "websocket",
                   operation: "request",

@@ -601,7 +601,7 @@ describe("OpenAI-compatible Chat route", () => {
         )
 
       expect(error).toMatchObject({
-        reason: { _tag: "InvalidProviderOutput", classification: "incomplete-stream" },
+        reason: { _tag: "Provider", problem: "incomplete-stream" },
         message: "OpenAI Chat stream ended without finish_reason",
       })
     }),
@@ -640,7 +640,7 @@ describe("OpenAI-compatible Chat route", () => {
         .pipe(Effect.provide(fixedResponse(sseEvents(deltaChunk({}, "network_error")))), Effect.flip)
 
       expect(error).toMatchObject({
-        reason: { _tag: "ProviderInternal" },
+        reason: { _tag: "Provider" },
         message: "Provider reported a network error (finish_reason: network_error)",
       })
       expect(decodeJson(error.reason.body ?? "")).toMatchObject({
@@ -652,7 +652,7 @@ describe("OpenAI-compatible Chat route", () => {
         .generate(request)
         .pipe(Effect.provide(fixedResponse(sseEvents(deltaChunk({}, "error")))), Effect.flip)
       expect(generic).toMatchObject({
-        reason: { _tag: "UnknownProvider" },
+        reason: { _tag: "Provider" },
         message: "Provider reported an error (finish_reason: error)",
       })
 
@@ -678,7 +678,7 @@ describe("OpenAI-compatible Chat route", () => {
         Effect.flip,
       )
 
-      expect(error).toMatchObject({ reason: { _tag: "ProviderInternal" }, message: "Provider disconnected" })
+      expect(error).toMatchObject({ reason: { _tag: "Provider" }, message: "Provider disconnected" })
       expect(decodeJson(error.reason.body ?? "")).toMatchObject({
         id: "chatcmpl_error",
         error: { code: 502, message: "Provider disconnected", details: { upstream: "vendor" } },
@@ -871,8 +871,8 @@ describe("OpenAI-compatible Chat route", () => {
         )
 
       expect(error.message).toContain("OpenAI Chat received content after the finish reason")
-      expect(error.reason._tag).toBe("InvalidProviderOutput")
-      if (error.reason._tag !== "InvalidProviderOutput") return
+      expect(error.reason._tag).toBe("InvalidOutput")
+      if (error.reason._tag !== "InvalidOutput") return
       expect(decodeJson(error.reason.body ?? "")).toMatchObject({
         choices: [{ delta: { tool_calls: [{ id: "call_1" }] } }],
       })

@@ -26,7 +26,6 @@ import { RequestExecutor } from "./route/executor.js"
 import { WebSocketPool } from "./route/transport/websocket-pool.js"
 import {
   AIError,
-  InvalidRequestError,
   LanguageModel,
   type TextResponse,
   type BaseRequest,
@@ -556,7 +555,7 @@ const scoped = <Self extends Effect.Effect<unknown, unknown, unknown> | Stream.S
 ) => (middleware === undefined ? self : withMiddleware(fromFetch(middleware))(self))
 
 const fileError = (message: string, cause: unknown) =>
-  new AIError({ reason: new InvalidRequestError({ message, cause }) })
+  new AIError({ reason: new AIError.InvalidRequest({ message, cause }) })
 
 /**
  * `tool` from `@opencode/ai/effect`, with an `execute` that returns a value or a Promise and throws to fail. The tool
@@ -603,27 +602,17 @@ export { Provider } from "./promise-provider.js"
 export type * from "./public.js"
 export {
   AIError,
-  AuthenticationError,
   CompactionPart,
   ContentBlockID,
-  ContentPolicyError,
   EffortPart,
-  IncompleteError,
-  InvalidProviderOutputError,
-  InvalidRequestError,
   isContextOverflow,
   isRetryable,
-  JobIncompleteError,
   LanguageModel,
   MediaEvent,
   MediaPart,
   Message,
   ModelID,
-  ProviderConfigurationError,
   ProviderID,
-  ProviderInternalError,
-  QuotaExceededError,
-  RateLimitError,
   RawEvent,
   ReasoningEfforts,
   ReasoningPart,
@@ -631,10 +620,8 @@ export {
   Secret,
   StepStart,
   StreamEvent,
-  StructuredOutputError,
   SystemPart,
   TextPart,
-  TimeoutError,
   ToolCallID,
   ToolCallPart,
   ToolDefinition,
@@ -642,7 +629,4 @@ export {
   ToolNamespace,
   ToolResultPart,
   ToolResultValue,
-  TransportError,
-  UnknownProviderError,
-  UnsupportedOperationError,
 } from "./public.js"

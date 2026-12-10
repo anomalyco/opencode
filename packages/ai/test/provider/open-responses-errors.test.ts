@@ -59,16 +59,16 @@ it.effect("extracts error details from every shape and falls back to the raw fra
       [
         { type: "error", code: "server_shutting_down", message: "Shutting down" },
         "server_shutting_down: Shutting down",
-        "UnknownProvider",
+        "Provider",
       ],
-      [{ type: "error", error: "Gateway failed" }, "Gateway failed", "UnknownProvider"],
-      [{ type: "error", error: { code: 429, message: "slow down" } }, "429: slow down", "UnknownProvider"],
+      [{ type: "error", error: "Gateway failed" }, "Gateway failed", "Provider"],
+      [{ type: "error", error: { code: 429, message: "slow down" } }, "429: slow down", "Provider"],
       [{ type: "error", error: { message: "slow down" }, status: 429 }, "slow down", "RateLimit"],
-      [{ type: "error", code: 500, message: ["not", "a", "string"] }, "500", "UnknownProvider"],
+      [{ type: "error", code: 500, message: ["not", "a", "string"] }, "500", "Provider"],
       [
         { type: "response.failed", response: { id: "resp_failed", error: "Gateway failed" } },
         "Gateway failed",
-        "UnknownProvider",
+        "Provider",
       ],
     ]
     for (const [frame, message, tag] of cases) {
@@ -85,10 +85,10 @@ it.effect("extracts error details from every shape and falls back to the raw fra
       const event = yield* OpenResponses.decodeChannelEvent(JSON.stringify(frame))
       const error = OpenResponses.providerFailure(event, "fallback", JSON.stringify(frame))
       expect(error.message).toBe(JSON.stringify(frame))
-      expect(error.reason._tag).toBe("UnknownProvider")
+      expect(error.reason._tag).toBe("Provider")
     }
     expect(OpenResponses.providerFailure({ type: "error" }, "fallback", "{}").message).toBe("fallback")
-    expect(OpenResponses.providerFailure({ type: "error" }, "fallback", "{}").reason._tag).toBe("ProviderInternal")
+    expect(OpenResponses.providerFailure({ type: "error" }, "fallback", "{}").reason._tag).toBe("Provider")
   }),
 )
 
@@ -107,7 +107,7 @@ for (const model of [
         const error = yield* ai
           .generate(ai.request({ model, prompt: "Hello" }), options)
           .pipe(Effect.provideContext(through(webSocket)), Effect.provide(fixedResponse(sseEvents(raw))), Effect.flip)
-        expect(error.reason._tag).toBe("UnknownProvider")
+        expect(error.reason._tag).toBe("Provider")
         expect(error.message).toBe("Gateway rejected the request")
         expect(error.reason.body).toBe(raw)
       }
@@ -136,7 +136,7 @@ it.effect("retains classification and original error bodies through Meta and gen
       const error = yield* ai
         .generate(ai.request({ model, prompt: "Hello" }))
         .pipe(Effect.provide(fixedResponse(sseEvents(raw.replaceAll("\n", "\ndata: ")))), Effect.flip)
-      expect(error.reason._tag).toBe("ProviderInternal")
+      expect(error.reason._tag).toBe("Provider")
       expect(error.message).toBe("server_shutting_down: Server is shutting down. Please retry your request.")
       expect(error.reason.body).toBe(raw)
       expect(error.reason.http?.status).toBe(200)

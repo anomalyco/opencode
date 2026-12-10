@@ -3,16 +3,10 @@ import type { Tool } from "@opencode/schema/tool"
 import { Media } from "../../media.js"
 import { Framing } from "../../route/framing.js"
 import type { MediaProtocol } from "../../route/media-protocol.js"
-import {
-  AIError,
-  IncompleteError,
-  ContentPolicyError,
-  ProviderID,
-  Usage,
-  type NativeMetadata,
-} from "../../schema/index.js"
+import { AIError, ProviderID, Usage, type NativeMetadata } from "../../schema/index.js"
 import { knownString, lenient, ProviderShared } from "../shared.js"
 import { MediaInput } from "./media-input.js"
+import { reportedCode } from "../../utils/provider-codes.js"
 
 const PROVIDER = ProviderID.make("google")
 
@@ -97,11 +91,12 @@ export const blocked = (name: string, chunk: Chunk, frame: string) => {
   const feedback = chunk.promptFeedback
   if (feedback?.blockReason === undefined) return undefined
   return new AIError({
-    reason: new ContentPolicyError({
+    reason: new AIError.ContentFilter({
       message: `${name} blocked the request (${feedback.blockReason})${
         feedback.blockReasonMessage === undefined ? "" : `: ${feedback.blockReasonMessage}`
       }`,
       body: frame,
+      code: reportedCode(frame, undefined),
     }),
   })
 }
@@ -132,11 +127,15 @@ export const stopped = (name: string, chunk: Chunk, frame: string, partial: stri
   const finishReason = chunk.candidates?.[0]?.finishReason
   if (contentFiltered(finishReason))
     return new AIError({
-      reason: new ContentPolicyError({ message: `${name} withheld its output (${finishReason})`, body: frame }),
+      reason: new AIError.ContentFilter({
+        message: `${name} withheld its output (${finishReason})`,
+        body: frame,
+        code: reportedCode(frame, undefined),
+      }),
     })
   if (finishReason === "MAX_TOKENS")
     return new AIError({
-      reason: new IncompleteError({
+      reason: new AIError.Incomplete({
         message: `${name} stopped at its output token limit (${finishReason})`,
         body: frame,
         finish: { reason: "length", raw: finishReason },

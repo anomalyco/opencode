@@ -2,7 +2,7 @@ export * as WebSocketSource from "./promise-websocket-source.js"
 
 import { Effect, Scope, Stream } from "effect"
 import { WebSocketPool } from "./route/transport/websocket-pool.js"
-import { AIError, TransportError } from "./schema/index.js"
+import { AIError } from "./schema/index.js"
 
 /** One open socket. `receive` ends or throws when the socket closes. */
 export interface Channel {
@@ -68,7 +68,7 @@ const connector = (value: Connector): WebSocketPool.Connector => ({
         cause instanceof AIError
           ? cause
           : new AIError({
-              reason: new TransportError({
+              reason: new AIError.Network({
                 message: cause instanceof Error ? cause.message : `WebSocket ${phase} failed`,
                 cause,
                 transport: "websocket",

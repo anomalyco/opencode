@@ -12,9 +12,6 @@ import {
   type TriggerCompactOptions,
 } from "./route/client.js"
 import {
-  InvalidRequestError,
-  IncompleteError,
-  StructuredOutputError,
   mergeGeneration,
   AIError,
   StreamEvent,
@@ -487,7 +484,7 @@ const decodeObject = (output: Tool, response: TextResponse) => {
   const answered = { ...response, message: answerAsText(response.message) }
   const unreadable = (problem: "missing" | "decode", message: string, cause?: unknown) =>
     new AIError({
-      reason: new StructuredOutputError({ message, problem, cause }),
+      reason: new AIError.StructuredOutput({ message, problem, cause }),
       partial: ResponseFold.partialOf(answered.message),
     })
   // A cut-off, filtered or refused answer arrives with truncated or no input, so a decode error would hide why.
@@ -517,7 +514,7 @@ const incompleteAnswer = (response: TextResponse) => {
     error: `The provider stopped with an error${finish.raw ? ` (${finish.raw})` : ""}`,
     unknown: `The model stopped without saying why${finish.raw ? ` (${finish.raw})` : ""}`,
   }[finish.reason]
-  return new AIError({ reason: new IncompleteError({ message, finish }), partial })
+  return new AIError({ reason: new AIError.Incomplete({ message, finish }), partial })
 }
 
 /** Normalize text request input into a plain `LLMRequest`, with `prompt` turned into the one user message. */
@@ -530,7 +527,9 @@ export const request = <
 ): LLMRequest<Model> => {
   if ((input.prompt === undefined) === (input.messages === undefined))
     throw new AIError({
-      reason: new InvalidRequestError({ message: "Pass exactly one of `prompt` or `messages`, not both or neither" }),
+      reason: new AIError.InvalidRequest({
+        message: "Pass exactly one of `prompt` or `messages`, not both or neither",
+      }),
     })
   return {
     model: input.model,
@@ -553,7 +552,7 @@ const toolChoice = (input: ToolChoice.Input): ToolChoice => {
   if (typeof input !== "string") return input
   if (input === "auto" || input === "none" || input === "required") return { type: input }
   throw new AIError({
-    reason: new InvalidRequestError({
+    reason: new AIError.InvalidRequest({
       message: `Unknown tool choice mode "${input}"; force a tool with { type: "tool", name: "${input}" }`,
     }),
   })

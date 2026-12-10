@@ -509,7 +509,7 @@ describe("OpenRouter", () => {
         Effect.flip,
       )
 
-      expect(error.reason).toMatchObject({ _tag: "ProviderInternal" })
+      expect(error.reason).toMatchObject({ _tag: "Provider" })
       expect(error.message).toContain("Provider disconnected")
     }),
   )

@@ -3,9 +3,6 @@ import { Effect, Option, Predicate, Schema, SchemaGetter, SchemaTransformation }
 import { Headers, HttpClientRequest } from "effect/http"
 import { Media } from "../media.js"
 import {
-  InvalidProviderOutputError,
-  InvalidRequestError,
-  UnsupportedOperationError,
   AIError,
   AssistantMessage,
   type LLMRequest,
@@ -25,6 +22,7 @@ import {
 import { Json, decodeJson, encodeJson } from "../utils/json.js"
 import { isRecord } from "../utils/record.js"
 import { flattenTools, foldTools, toolsUpdate, withdrawnTools } from "../tool-updates.js"
+import { reportedCode } from "../utils/provider-codes.js"
 export { Json, decodeJson, encodeJson, isRecord }
 export { flattenTools }
 
@@ -245,7 +243,7 @@ export const fitThinkingBudget = (budget: number, maxTokens: number | undefined,
 
 export const eventError = (route: string, message: string, body?: string, cause?: unknown) =>
   new AIError({
-    reason: new InvalidProviderOutputError({ route, message, body, cause }),
+    reason: new AIError.InvalidOutput({ route, message, body, cause, code: reportedCode(body, undefined) }),
   })
 
 export const parseJson = (route: string, input: string, message: string) =>
@@ -376,7 +374,7 @@ export const errorText = (error: unknown) => {
  */
 export const invalidRequest = (message: string, cause?: unknown) =>
   new AIError({
-    reason: new InvalidRequestError({ message, cause }),
+    reason: new AIError.InvalidRequest({ message, cause }),
   })
 
 /**
@@ -393,7 +391,7 @@ export const unsupportedOperation = (input: {
   readonly cause?: unknown
 }) =>
   new AIError({
-    reason: new UnsupportedOperationError({
+    reason: new AIError.Unsupported({
       operation: input.operation,
       message: input.message,
       provider: input.provider,

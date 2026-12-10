@@ -7,7 +7,7 @@ import { BedrockAuth, type Credentials } from "../protocols/utils/bedrock-auth.j
 import { claudeVersion } from "../protocols/utils/claude-model.js"
 import { readNow } from "../api-internal.js"
 import { Provider } from "../provider.js"
-import { ProviderConfigurationError, ProviderID, mergeRequestOptions, type RequestOptions } from "../schema/index.js"
+import { ProviderID, mergeRequestOptions, type RequestOptions, AIError } from "../schema/index.js"
 import { statelessResponses } from "./open-responses-options.js"
 import { openAIDefaultOptions, type OpenAINativeOptionsInput } from "./openai-options.js"
 
@@ -68,7 +68,11 @@ export const amazonBedrock = (
   const host = (name: string, url: (region: string) => string) =>
     Effect.gen(function* () {
       const fail = (message: string) =>
-        Effect.fail(new ProviderConfigurationError({ provider: ProviderID.make("amazon-bedrock"), message }))
+        Effect.fail(
+          new AIError({
+            reason: new AIError.ProviderConfiguration({ provider: ProviderID.make("amazon-bedrock"), message }),
+          }),
+        )
       if (mode === "sigv4" && apiKey !== undefined) return yield* fail(`${name} SigV4 auth does not accept apiKey`)
       // Only an omitted key needs the environment's token.
       if (

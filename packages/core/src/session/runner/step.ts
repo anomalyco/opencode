@@ -1,13 +1,6 @@
 export * as SessionStep from "./step.js"
 
-import {
-  AI,
-  AIError,
-  ContentPolicyError,
-  InvalidProviderOutputError,
-  type LLMRequest,
-  type ToolCall,
-} from "@opencode/ai/effect"
+import { AI, AIError, type LLMRequest, type ToolCall } from "@opencode/ai/effect"
 import type { Agent } from "@opencode/schema/agent"
 import { Cause, Clock, Context, Data, Deferred, Effect, Exit, Fiber, Option, Stream } from "effect"
 import { SessionError } from "@opencode/schema/session-error"
@@ -22,7 +15,7 @@ import { SessionEvent } from "../event.js"
 import { SessionMessage } from "../message.js"
 import { SessionModelRequest } from "../model-request.js"
 import { SessionSchema } from "../schema.js"
-import { toSessionError } from "../to-session-error.js"
+import { legacyNames, toSessionError } from "../to-session-error.js"
 import { SessionUsage } from "../usage.js"
 import { SessionRunnerModel } from "./model.js"
 import { createStreamEventPublisher } from "./publish-stream-event.js"
@@ -259,14 +252,14 @@ export const make = Effect.gen(function* () {
         if (
           !recorded.outputStarted &&
           streamFailure instanceof AIError &&
-          (streamFailure.details.kind === "media-limit" || streamFailure.details.kind === "payload-too-large") &&
+          (streamFailure.reason._tag === "MediaLimit" || streamFailure.reason._tag === "PayloadTooLarge") &&
           input.recoverMedia !== undefined &&
           (yield* restore(input.recoverMedia(streamFailure, input.prepared.request)))
         ) {
           yield* Effect.logWarning("provider rejected request media; trimming older media and retrying", {
             sessionID: input.sessionID,
             model: input.model.ref,
-            kind: streamFailure.details.kind,
+            kind: legacyNames(streamFailure.reason).kind,
             message: streamFailure.message,
           })
           return Outcome.TrimMedia()
@@ -275,13 +268,13 @@ export const make = Effect.gen(function* () {
         if (
           !recorded.outputStarted &&
           streamFailure instanceof AIError &&
-          (streamFailure.details.kind === "context-overflow" || streamFailure.details.kind === "payload-too-large") &&
+          (streamFailure.reason._tag === "ContextOverflow" || streamFailure.reason._tag === "PayloadTooLarge") &&
           (yield* restore(input.recoverOverflow))
         ) {
           yield* Effect.logWarning("provider rejected the request as too long; compacting", {
             sessionID: input.sessionID,
             model: input.model.ref,
-            kind: streamFailure.details.kind,
+            kind: legacyNames(streamFailure.reason).kind,
             message: streamFailure?.message,
           })
           return Outcome.Compacted()
@@ -290,7 +283,7 @@ export const make = Effect.gen(function* () {
         if (
           !recorded.outputStarted &&
           streamFailure instanceof AIError &&
-          streamFailure.details.kind === "invalid-reasoning" &&
+          streamFailure.reason._tag === "InvalidReasoning" &&
           sendsEmptySignature(input.prepared.request, metadataKey) &&
           (yield* restore(input.recoverSignature))
         ) {
@@ -306,14 +299,14 @@ export const make = Effect.gen(function* () {
         const unknownFinish =
           Exit.isSuccess(stream) && recorded.finish?.finish === "unknown"
             ? new AIError({
-                reason: new InvalidProviderOutputError({
+                reason: new AIError.Provider({
                   message: "The provider response ended with an unknown finish reason.",
-                  classification: "incomplete-stream",
+                  problem: "incomplete-stream",
                 }),
               })
             : undefined
         const contentFilterFailure = contentFiltered
-          ? new AIError({ reason: new ContentPolicyError({ message: contentFiltered.message }) })
+          ? new AIError({ reason: new AIError.ContentFilter({ message: contentFiltered.message }) })
           : undefined
         const llmFailure =
           (streamFailure instanceof AIError ? streamFailure : undefined) ?? unknownFinish ?? contentFilterFailure
@@ -335,11 +328,11 @@ export const make = Effect.gen(function* () {
           ...(tokens?.cacheWriteInputTokens === undefined
             ? {}
             : { "gen_ai.usage.cache_creation.input_tokens": tokens.cacheWriteInputTokens }),
-          ...(llmFailure === undefined ? {} : { "error.type": llmFailure.reason._tag }),
+          ...(llmFailure === undefined ? {} : { "error.type": legacyNames(llmFailure.reason).tag }),
         })
         if (
           input.recoverContinuation &&
-          llmFailure?.reason._tag === "Transport" &&
+          llmFailure?.reason._tag === "Network" &&
           (llmFailure.reason.recovery === "retry-full" || llmFailure.reason.recovery === "rotate-and-retry-full") &&
           !recorded.outputStarted
         )
@@ -347,9 +340,9 @@ export const make = Effect.gen(function* () {
         const retry =
           llmFailure &&
           llmError &&
-          llmFailure.details.kind !== "context-overflow" &&
-          llmFailure.details.kind !== "payload-too-large" &&
-          llmFailure.details.kind !== "media-limit"
+          llmFailure.reason._tag !== "ContextOverflow" &&
+          llmFailure.reason._tag !== "PayloadTooLarge" &&
+          llmFailure.reason._tag !== "MediaLimit"
             ? yield* restore(
                 input.retry(
                   llmFailure,
@@ -457,8 +450,8 @@ const sendsEmptySignature = (request: LLMRequest, key: string) =>
   )
 
 const isInterruptedStream = (failure: AIError) => {
-  if (failure.reason._tag === "InvalidProviderOutput") return failure.reason.classification === "incomplete-stream"
-  if (failure.reason._tag === "Transport") return failure.reason.operation === "read"
+  if (failure.reason._tag === "Provider") return failure.reason.problem === "incomplete-stream"
+  if (failure.reason._tag === "Network" || failure.reason._tag === "Timeout") return failure.reason.operation === "read"
   return false
 }
 

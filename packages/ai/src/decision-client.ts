@@ -14,7 +14,7 @@ import type {
 import { MediaIO } from "./media-io.js"
 import { inlineRouteOf } from "./media-model.js"
 import { RequestExecutor } from "./route/executor.js"
-import { AIError, decodeTimeouts, InvalidProviderOutputError, mergeTransport, type Timeouts } from "./schema/index.js"
+import { AIError, decodeTimeouts, mergeTransport, type Timeouts } from "./schema/index.js"
 
 export type Execute = RequestExecutor.Interface["execute"]
 
@@ -37,7 +37,7 @@ export const make = (execute: Execute, http: Context.Context<RequestExecutor.Htt
     if (answersMatch(request.questions, response.answers))
       return response as DecisionResponseFor<typeof request.questions>
     return yield* new AIError({
-      reason: new InvalidProviderOutputError({
+      reason: new AIError.InvalidOutput({
         route: route.id,
         message: "Decision answers do not match the requested questions",
         cause: response.answers,

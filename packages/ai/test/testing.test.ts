@@ -11,7 +11,6 @@ import {
   type LLMRequest,
   Message,
   ProviderID,
-  RateLimitError,
 } from "../src/effect.js"
 import { OpenAI } from "../src/providers/openai.js"
 import { XAI } from "../src/providers/xai.js"
@@ -334,7 +333,7 @@ describe("TestLLM first-class client", () => {
       expect(yield* Stream.runCollect(llm.stream(request))).toEqual(events)
       expect(yield* Stream.runCollect(llm.stream(request))).toEqual([])
 
-      const failure = new AIError({ reason: new RateLimitError({ message: "Try later" }) })
+      const failure = new AIError({ reason: new AIError.RateLimit({ message: "Try later" }) })
       const observed: StreamEvent[] = []
       yield* llm.serve(() => TestLLM.failAfter(failure, ...events))
       expect(

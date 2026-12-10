@@ -1,11 +1,11 @@
 import { describe, expect } from "bun:test"
 import { Effect, Fiber, Ref, Stream } from "effect"
 import * as TestClock from "effect/testing/TestClock"
-import { AIError, InvalidProviderOutputError } from "../src/effect.js"
+import { AIError } from "../src/effect.js"
 import { polling, resultEvents, wait, type Route, type Status } from "../src/generation.js"
 import { it } from "./lib/effect.js"
 
-const jobFailed = new AIError({ reason: new InvalidProviderOutputError({ message: "Generation ended failed" }) })
+const jobFailed = new AIError({ reason: new AIError.InvalidOutput({ message: "Generation ended failed" }) })
 
 /** In-memory generation route whose status advances through `statuses` on every poll. */
 const scriptedRoute = (statuses: ReadonlyArray<Status["status"]>, result: string) =>
@@ -25,7 +25,7 @@ const scriptedRoute = (statuses: ReadonlyArray<Status["status"]>, result: string
         if (current.status === "completed") return result
         if (current.status === "failed") return yield* current.error
         return yield* new AIError({
-          reason: new InvalidProviderOutputError({ message: `Generation ended ${current.status}` }),
+          reason: new AIError.InvalidOutput({ message: `Generation ended ${current.status}` }),
         })
       }),
     }
@@ -83,7 +83,8 @@ describe("generation polling", () => {
       yield* TestClock.adjust("1 milli")
       const subMilliError = yield* Fiber.join(subMilliFiber)
 
-      expect(subMilliError.reason).toMatchObject({ _tag: "Timeout", timeoutMs: 1 })
+      expect(subMilliError.reason).toMatchObject({ _tag: "Timeout", scope: "poll", timeoutMs: 1 })
+      expect(subMilliError.isRetryable).toBe(false)
     }),
   )
 
@@ -136,7 +137,7 @@ describe("generation polling", () => {
       yield* TestClock.adjust("2 seconds")
       const error = yield* Fiber.join(fiber)
 
-      expect(error.reason._tag).toBe("InvalidProviderOutput")
+      expect(error.reason._tag).toBe("InvalidOutput")
       expect(error.message).toContain("Generation ended failed")
     }),
   )

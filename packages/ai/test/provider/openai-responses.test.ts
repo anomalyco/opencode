@@ -14,7 +14,6 @@ import {
   ToolDefinition,
   ToolNamespace,
   ToolResultPart,
-  TransportError,
   Usage,
 } from "../../src/effect.js"
 import { Auth } from "../../src/route/auth.js"
@@ -57,7 +56,7 @@ const baseChannelObserve = (_create: ChannelCreate, frame: string): Effect.Effec
     return Effect.succeed({
       type: "provider-failure",
       error: new AIError({
-        reason: new TransportError({
+        reason: new AIError.Network({
           message: "provider rejected request",
           body: frame,
           cause: new Error("provider cause"),
@@ -546,7 +545,7 @@ describe("OpenAI Responses route", () => {
           ),
       )
 
-      expect(errors.map((error) => error.reason._tag)).toEqual(["InvalidProviderOutput", "InvalidProviderOutput"])
+      expect(errors.map((error) => error.reason._tag)).toEqual(["InvalidOutput", "InvalidOutput"])
       expect(errors[0]?.message).toContain("before response.created")
       expect(errors[1]?.message).toContain("response ID changed")
     }),
@@ -1021,13 +1020,13 @@ describe("OpenAI Responses route", () => {
       expect(missing).toMatchObject({
         type: "rejected",
         recovery: "retry-full",
-        error: { reason: { _tag: "Transport", delivery: "rejected", recovery: "retry-full" } },
+        error: { reason: { _tag: "Network", delivery: "rejected", recovery: "retry-full" } },
       })
       expect(limit).toMatchObject({
         type: "rejected",
         recovery: "rotate-and-retry-full",
         error: {
-          reason: { _tag: "Transport", delivery: "rejected", recovery: "rotate-and-retry-full" },
+          reason: { _tag: "Network", delivery: "rejected", recovery: "rotate-and-retry-full" },
         },
       })
       for (const observation of [missing, limit]) {
@@ -1090,7 +1089,7 @@ describe("OpenAI Responses route", () => {
       })
       expect(yield* second.observe(yield* second.create(saved), overflow)).toMatchObject({
         type: "provider-failure",
-        error: { reason: { _tag: "InvalidRequest", classification: "context-overflow" } },
+        error: { reason: { _tag: "ContextOverflow" } },
       })
 
       // A retryable failure stays one: the runner retries it, and the transport has already dropped the
@@ -1101,7 +1100,7 @@ describe("OpenAI Responses route", () => {
       })
       expect(yield* second.observe(yield* second.create(saved), internal)).toMatchObject({
         type: "provider-failure",
-        error: { reason: { _tag: "ProviderInternal" } },
+        error: { reason: { _tag: "Provider" } },
       })
     }),
   )
@@ -1513,19 +1512,14 @@ describe("OpenAI Responses route", () => {
           ),
       )
 
-      expect(errors.map((error) => error.reason._tag)).toEqual([
-        "ProviderInternal",
-        "RateLimit",
-        "ProviderInternal",
-        "UnknownProvider",
-      ])
+      expect(errors.map((error) => error.reason._tag)).toEqual(["Provider", "RateLimit", "Provider", "Provider"])
     }),
   )
 
   it.effect("marks post-send WebSocket failures with delivery state", () =>
     Effect.gen(function* () {
       const failure = new AIError({
-        reason: new TransportError({
+        reason: new AIError.Network({
           message: "socket closed",
           transport: "websocket",
           operation: "read",
@@ -1558,8 +1552,8 @@ describe("OpenAI Responses route", () => {
       )
 
       expect(errors.map((error) => error.reason)).toEqual([
-        expect.objectContaining({ _tag: "Transport", phase: "close", delivery: "ambiguous" }),
-        expect.objectContaining({ _tag: "Transport", phase: "close", delivery: "accepted" }),
+        expect.objectContaining({ _tag: "Network", phase: "close", delivery: "ambiguous" }),
+        expect.objectContaining({ _tag: "Network", phase: "close", delivery: "accepted" }),
       ])
     }),
   )
@@ -1573,7 +1567,7 @@ describe("OpenAI Responses route", () => {
       ).pipe(Effect.flip)
 
       expect(error.message).toContain("closed before opening")
-      expect(error.reason).toMatchObject({ _tag: "Transport", phase: "connect", delivery: "not-sent" })
+      expect(error.reason).toMatchObject({ _tag: "Network", phase: "connect", delivery: "not-sent" })
     }),
   )
 
@@ -1591,7 +1585,7 @@ describe("OpenAI Responses route", () => {
       ).pipe(Effect.flip)
 
       expect(error.reason).toMatchObject({
-        _tag: "Transport",
+        _tag: "Network",
         code: "ENOTFOUND",
         phase: "connect",
         delivery: "not-sent",
@@ -2543,7 +2537,7 @@ describe("OpenAI Responses route", () => {
       ]
       for (const event of events) {
         const error = yield* ai.generate(request).pipe(Effect.provide(fixedResponse(sseEvents(event))), Effect.flip)
-        expect(error.reason._tag).toBe("InvalidProviderOutput")
+        expect(error.reason._tag).toBe("InvalidOutput")
       }
     }),
   )
@@ -2898,7 +2892,7 @@ describe("OpenAI Responses route", () => {
           Effect.flip,
         )
 
-      expect(error.reason._tag).toBe("InvalidProviderOutput")
+      expect(error.reason._tag).toBe("InvalidOutput")
       expect(error.message).toContain("response.output_text.delta is missing item_id")
     }),
   )
@@ -2919,7 +2913,7 @@ describe("OpenAI Responses route", () => {
           Effect.flip,
         )
 
-      expect(error.reason._tag).toBe("InvalidProviderOutput")
+      expect(error.reason._tag).toBe("InvalidOutput")
       expect(error.message).toContain("response.output_text.delta is missing item_id")
     }),
   )
@@ -2996,7 +2990,7 @@ describe("OpenAI Responses route", () => {
           Effect.flip,
         )
 
-        expect(error.reason._tag).toBe("InvalidProviderOutput")
+        expect(error.reason._tag).toBe("InvalidOutput")
         expect(error.message).toContain(`${event.type} is missing item_id`)
       }
     }),
@@ -3017,7 +3011,7 @@ describe("OpenAI Responses route", () => {
             Effect.provide(fixedResponse(sseEvents(event, { type: "response.completed", response: { id: "resp_1" } }))),
             Effect.flip,
           )
-        expect(error.reason._tag).toBe("InvalidProviderOutput")
+        expect(error.reason._tag).toBe("InvalidOutput")
         expect(error.message).toContain(`${event.type} is missing item_id`)
       }
     }),
@@ -3406,7 +3400,7 @@ describe("OpenAI Responses route", () => {
           Effect.flip,
         )
 
-      expect(error.reason._tag).toBe("InvalidProviderOutput")
+      expect(error.reason._tag).toBe("InvalidOutput")
       expect(error.message).toContain("started reasoning before the previous item ended")
     }),
   )
@@ -5063,7 +5057,7 @@ describe("OpenAI Responses route", () => {
         Effect.flip,
       )
 
-      expect(error.reason._tag).toBe("InvalidProviderOutput")
+      expect(error.reason._tag).toBe("InvalidOutput")
       expect(error.message).toContain("invalid image base64")
     }),
   )
@@ -5245,7 +5239,7 @@ describe("OpenAI Responses route", () => {
         .generate(request)
         .pipe(Effect.provide(fixedResponse(sseEvents({ type: "error", code: "internal_error" }))), Effect.flip)
 
-      expect(error).toMatchObject({ reason: { _tag: "ProviderInternal" }, message: "internal_error" })
+      expect(error).toMatchObject({ reason: { _tag: "Provider" }, message: "internal_error" })
     }),
   )
 
@@ -5258,7 +5252,7 @@ describe("OpenAI Responses route", () => {
           Effect.flip,
         )
 
-      expect(error).toMatchObject({ reason: { _tag: "ProviderInternal" }, message: "internal_error" })
+      expect(error).toMatchObject({ reason: { _tag: "Provider" }, message: "internal_error" })
     }),
   )
 
@@ -5284,7 +5278,7 @@ describe("OpenAI Responses route", () => {
       )
 
       expect(error).toMatchObject({
-        reason: { _tag: "ProviderInternal" },
+        reason: { _tag: "Provider" },
         message: "server_error: Upstream model unavailable",
       })
     }),
@@ -5366,7 +5360,7 @@ describe("OpenAI Responses route", () => {
       )
 
       expect(error).toMatchObject({
-        reason: { _tag: "InvalidRequest", classification: "context-overflow" },
+        reason: { _tag: "ContextOverflow" },
         message: "context_length_exceeded: prompt too long",
       })
     }),
@@ -5393,7 +5387,7 @@ describe("OpenAI Responses route", () => {
       )
 
       expect(error).toMatchObject({
-        reason: { _tag: "InvalidRequest", classification: "context-overflow" },
+        reason: { _tag: "ContextOverflow" },
         message: "context_length_exceeded: prompt too long",
       })
     }),
@@ -5416,7 +5410,7 @@ describe("OpenAI Responses route", () => {
         Effect.flip,
       )
 
-      expect(error).toMatchObject({ reason: { _tag: "UnknownProvider" }, message: "Something went wrong" })
+      expect(error).toMatchObject({ reason: { _tag: "Provider" }, message: "Something went wrong" })
     }),
   )
 
@@ -5426,7 +5420,7 @@ describe("OpenAI Responses route", () => {
         .generate(request)
         .pipe(Effect.provide(fixedResponse(sseEvents({ type: "error", error: null }))), Effect.flip)
 
-      expect(error.reason).toMatchObject({ _tag: "UnknownProvider" })
+      expect(error.reason).toMatchObject({ _tag: "Provider" })
       expect(error.message).toContain('"error":null')
       expect(error.reason.body).toBe(error.message)
     }),
@@ -5438,7 +5432,7 @@ describe("OpenAI Responses route", () => {
         .generate(request)
         .pipe(Effect.provide(fixedResponse(sseEvents({ type: "error", sequence_number: 2 }))), Effect.flip)
 
-      expect(error.reason).toMatchObject({ _tag: "ProviderInternal" })
+      expect(error.reason).toMatchObject({ _tag: "Provider" })
       expect(error.message).toContain('"type":"error"')
       expect(error.reason.body).toBe(error.message)
     }),
@@ -5453,7 +5447,7 @@ describe("OpenAI Responses route", () => {
           Effect.flip,
         )
 
-      expect(error.reason).toMatchObject({ _tag: "UnknownProvider" })
+      expect(error.reason).toMatchObject({ _tag: "Provider" })
       expect(error.message).toContain('"resp_failed_3"')
       expect(error.reason.body).toBe(error.message)
     }),

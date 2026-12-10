@@ -1,6 +1,6 @@
 import { describe, expect } from "bun:test"
 import path from "path"
-import { AI, AIError, InvalidRequestError, LanguageModel } from "@opencode/ai/effect"
+import { AI, AIError, LanguageModel } from "@opencode/ai/effect"
 import type { LLMRequest } from "@opencode/ai/effect"
 import { ChatCompletions } from "@opencode/ai/apis"
 import { TestLLM } from "@opencode/ai/testing"
@@ -340,7 +340,7 @@ describe("agent()", () => {
         {
           reviewer: [
             TestLLM.text("I forgot", "miss-1"),
-            TestLLM.failAfter(new AIError({ reason: new InvalidRequestError({ message: "provider exploded" }) })),
+            TestLLM.failAfter(new AIError({ reason: new AIError.InvalidRequest({ message: "provider exploded" }) })),
           ],
         },
       )
@@ -399,7 +399,7 @@ describe("agent()", () => {
           reviewer: [
             TestLLM.text("I forgot", "miss-1"),
             TestLLM.text("Still forgot", "miss-2"),
-            TestLLM.failAfter(new AIError({ reason: new InvalidRequestError({ message: "provider exploded" }) })),
+            TestLLM.failAfter(new AIError({ reason: new AIError.InvalidRequest({ message: "provider exploded" }) })),
             TestLLM.text("should not run", "extra"),
           ],
         },
@@ -417,7 +417,7 @@ describe("agent()", () => {
       const h = yield* harness()
       const result = yield* h.run(`return await agent("Say hi", { agent: "reviewer", retries: 1 })`, {
         reviewer: [
-          TestLLM.failAfter(new AIError({ reason: new InvalidRequestError({ message: "provider exploded" }) })),
+          TestLLM.failAfter(new AIError({ reason: new AIError.InvalidRequest({ message: "provider exploded" }) })),
           TestLLM.text("hi", "child-retry"),
         ],
       })
@@ -525,7 +525,7 @@ describe("llm()", () => {
           build: [
             TestLLM.failAfter(
               new AIError({
-                reason: new InvalidRequestError({ message: "Only tool_choice: auto is supported by this gateway" }),
+                reason: new AIError.InvalidRequest({ message: "Only tool_choice: auto is supported by this gateway" }),
               }),
             ),
             TestLLM.toolCall("call-auto", "respond", { ok: true }),

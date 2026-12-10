@@ -3,7 +3,7 @@ import { Base64 } from "effect/encoding"
 import { Api } from "../api.js"
 import { EmbeddingResponse, type EmbeddingRequest } from "../embedding.js"
 import { MediaProtocol } from "../route/media-protocol.js"
-import { AIError, UnsupportedOperationError, Usage, mergeJsonRecords, type OpenString } from "../schema/index.js"
+import { AIError, Usage, mergeJsonRecords, type OpenString } from "../schema/index.js"
 
 const ID = "openai-embeddings"
 const NAME = "OpenAI Embeddings"
@@ -39,7 +39,7 @@ const fromRequest = Effect.fn("OpenAIEmbeddings.fromRequest")(function* (request
   const input = request.values.filter((value) => typeof value === "string")
   if (input.length !== request.values.length)
     return yield* new AIError({
-      reason: new UnsupportedOperationError({
+      reason: new AIError.Unsupported({
         operation: "embedding.media",
         provider: request.model.provider,
         route: request.model.api.name,

@@ -2,7 +2,7 @@ import { internal } from "../src/api-internal.js"
 import { describe, expect } from "bun:test"
 import { ConfigProvider, Effect, Layer, Stream } from "effect"
 import { Api } from "../src/api.js"
-import { AI, ai, AIError, LanguageModel, ProviderConfigurationError, UnsupportedOperationError } from "../src/effect.js"
+import { AI, ai, AIError, LanguageModel } from "../src/effect.js"
 import { OpenAIChat } from "../src/protocols/openai-chat.js"
 import { OpenAIImages } from "../src/protocols/openai-images.js"
 import { OpenAIResponses } from "../src/protocols/openai-responses.js"
@@ -89,7 +89,7 @@ describe("Provider.make", () => {
         }
       })()
       expect(error).toBeInstanceOf(AIError)
-      expect((error as AIError).reason).toBeInstanceOf(UnsupportedOperationError)
+      expect((error as AIError).reason).toBeInstanceOf(AIError.Unsupported)
       expect((error as AIError).message).toBe("local serves no language API named openai-images")
     }),
   )
@@ -199,7 +199,8 @@ describe("cloud providers", () => {
       const error = thrown(() =>
         AmazonBedrock.amazonBedrock({ apiKey: "k", auth: "sigv4" }).model("m", { api: "responses" }),
       )
-      expect(error).toBeInstanceOf(ProviderConfigurationError)
+      expect(error).toBeInstanceOf(AIError)
+      expect(error).toMatchObject({ reason: { _tag: "ProviderConfiguration", provider: "amazon-bedrock" } })
       expect(error).toMatchObject({ message: "Amazon Bedrock Mantle SigV4 auth does not accept apiKey" })
     }),
   )

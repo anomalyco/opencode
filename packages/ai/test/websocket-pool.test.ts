@@ -2,7 +2,7 @@ import { describe, expect, test } from "bun:test"
 import { Duration, Effect, Fiber, Queue, Stream } from "effect"
 import { Headers } from "effect/http"
 import { TestClock } from "effect/testing"
-import { ai, AIError, Message, TransportError, WebSocket } from "../src/effect.js"
+import { ai, AIError, Message, WebSocket } from "../src/effect.js"
 import { AI, WebSocket as PromiseWebSocket } from "../src/index.js"
 import { OpenAI } from "../src/providers/openai.js"
 import type { ChannelObservation, WebSocketChannelExchange } from "../src/route/transport/index.js"
@@ -58,7 +58,7 @@ const refused: WebSocket.Connector = {
   connect: () =>
     Effect.fail(
       new AIError({
-        reason: new TransportError({
+        reason: new AIError.Network({
           message: "refused",
           transport: "websocket",
           operation: "request",
@@ -116,7 +116,7 @@ describe("WebSocket pool", () => {
         const checkpoints: unknown[] = []
         const pool = yield* WebSocket.pool({ connector: fixture.connector })
         const error = new AIError({
-          reason: new TransportError({
+          reason: new AIError.Network({
             message: "rejected",
             transport: "websocket",
             operation: "read",
@@ -173,14 +173,14 @@ describe("WebSocket pool", () => {
       )
       yield* TestClock.adjust(100)
       const error = yield* Fiber.join(fiber)
-      expect(error.reason._tag === "Transport" && error.reason.code).toBe("idle-timeout")
+      expect(error.reason._tag === "Network" && error.reason.code).toBe("idle-timeout")
       // A call's own idleTimeout wins over the request's.
       const override = yield* run(pool, "b", { ...exchange("second"), request }, 50).pipe(
         Effect.flip,
         Effect.forkChild({ startImmediately: true }),
       )
       yield* TestClock.adjust(50)
-      expect((yield* Fiber.join(override)).reason._tag).toBe("Transport")
+      expect((yield* Fiber.join(override)).reason._tag).toBe("Network")
     }),
   )
 
@@ -211,7 +211,7 @@ describe("WebSocket pool", () => {
         Effect.forkChild({ startImmediately: true }),
       )
       yield* TestClock.adjust("2 seconds")
-      expect((yield* Fiber.join(connect)).reason).toMatchObject({ _tag: "Transport", code: "connect-timeout" })
+      expect((yield* Fiber.join(connect)).reason).toMatchObject({ _tag: "Network", code: "connect-timeout" })
 
       const silent = yield* WebSocket.pool({
         connector: {
@@ -225,7 +225,7 @@ describe("WebSocket pool", () => {
       yield* TestClock.adjust("2999 millis")
       expect(idle.pollUnsafe()).toBeUndefined()
       yield* TestClock.adjust("1 millis")
-      expect((yield* Fiber.join(idle)).reason).toMatchObject({ _tag: "Transport", code: "idle-timeout" })
+      expect((yield* Fiber.join(idle)).reason).toMatchObject({ _tag: "Network", code: "idle-timeout" })
     }),
   )
 

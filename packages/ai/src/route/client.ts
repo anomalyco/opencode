@@ -20,7 +20,6 @@ import {
   AIError,
   CompactionResponse,
   CompactionCheckpointResponse,
-  AIErrorReason,
   type TextResponse,
   ResponseFold,
   LanguageModel,
@@ -28,13 +27,12 @@ import {
   StreamEvent,
   type Cost,
   Usage,
-  InvalidProviderOutputError,
-  InvalidRequestError,
   ToolEntry,
   type LLMRequest,
   mergeGeneration,
   mergeNativeOptions,
   mergeTransport,
+  withContext,
   withPartial,
 } from "../schema/index.js"
 
@@ -191,10 +189,9 @@ const resolveRequestOptions = (request: LLMRequest): LLMRequest => {
 
 const incompleteStreamError = (route: string) =>
   new AIError({
-    reason: new InvalidProviderOutputError({
+    reason: new AIError.Provider({
       message: "The provider response ended unexpectedly.",
-      classification: "incomplete-stream",
-      route,
+      problem: "incomplete-stream",
     }),
   })
 
@@ -236,7 +233,7 @@ const requireBaseURL = (request: LLMRequest): Effect.Effect<LLMRequest, AIError>
   request.model.api.baseURL !== undefined
     ? Effect.succeed(request)
     : Effect.fail(
-        new AIError({ reason: new InvalidRequestError({ message: `${label(request.model)} needs a baseURL` }) }),
+        new AIError({ reason: new AIError.InvalidRequest({ message: `${label(request.model)} needs a baseURL` }) }),
       )
 
 /** Where a model whose base URL is read sends its requests. */
@@ -282,10 +279,7 @@ export const streamPrepared = (
           (frame: unknown, event: unknown = frame) =>
           (error: AIError) =>
             new AIError({
-              reason: AIErrorReason.make({
-                ...error.reason,
-                message: error.reason.message,
-                cause: error.reason.cause,
+              reason: withContext(error.reason, {
                 body:
                   error.reason.body !== undefined && error.reason.body !== ProviderShared.encodeJson(event)
                     ? error.reason.body
@@ -338,12 +332,7 @@ export const streamPrepared = (
             error.reason.http !== undefined || execution.http === undefined
               ? error
               : new AIError({
-                  reason: AIErrorReason.make({
-                    ...error.reason,
-                    message: error.reason.message,
-                    cause: error.reason.cause,
-                    http: execution.http,
-                  }),
+                  reason: withContext(error.reason, { http: execution.http }),
                 }),
           ),
         )

@@ -2,7 +2,6 @@ import { resolve } from "../../route/credential.js"
 import { Effect, Schema } from "effect"
 import {
   AIError,
-  InvalidProviderOutputError,
   CompactionPart,
   CompactionResponse,
   type LLMRequest,
@@ -21,6 +20,7 @@ import { OpenResponses } from "../open-responses.js"
 import { JsonObject, optionalArray, optionalNull, ProviderShared } from "../shared.js"
 import { OpenResponsesOptions } from "./open-responses-options.js"
 import { Media } from "../../media.js"
+import { reportedCode } from "../../utils/provider-codes.js"
 
 // /compact has a smaller wire contract than /responses; keep the request controls it accepts.
 const Body = Schema.Struct({
@@ -140,12 +140,13 @@ export const make = (
     const text = yield* RequestExecutor.responseText(response)
     const invalid = (message: string, cause?: unknown) =>
       new AIError({
-        reason: new InvalidProviderOutputError({
+        reason: new AIError.InvalidOutput({
           route: api.name,
           message,
           body: text,
           cause,
           http: RequestExecutor.responseHttp(response),
+          code: reportedCode(text, RequestExecutor.responseHttp(response)),
         }),
       })
     const result = yield* Schema.decodeUnknownEffect(Schema.fromJsonString(Response))(text).pipe(
