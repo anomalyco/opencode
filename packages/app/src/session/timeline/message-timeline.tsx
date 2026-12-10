@@ -143,7 +143,7 @@ function MountedTimeline(props: MessageTimelineProps & { next: boolean; flattenC
       if (content?.type === "text" && content.text.trim()) {
         const preload = new AbortController()
         onCleanup(() => abort(preload))
-        void preloadMarkdown(content.text, tail.group.ref.partID, preload.signal).catch(() => undefined)
+        void preloadMarkdown(content.text, tail.group.ref.partID, preload.signal, "cjk-strong").catch(() => undefined)
       }
     }
   }
@@ -291,7 +291,7 @@ function MessageTimelineView(
       return (
         content?.type === "text" &&
         content.text.length <= 1024 &&
-        !!getReadyMarkdown({ raw: content.text, src: content.text }, `${row.group.ref.partID}:0:full`)
+        !!getReadyMarkdown({ raw: content.text, src: content.text }, `${row.group.ref.partID}:0:full`, "cjk-strong")
       )
     },
     setRevealMessage: props.setRevealMessage,
