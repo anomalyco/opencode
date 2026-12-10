@@ -636,7 +636,7 @@ for (const width of [1440, 1024]) {
       ).toBe(true)
     }
 
-    await unclipped("Go has ended. Your sessions and settings are unchanged.")
+    await unclipped("OpenCode Go has ended. Your sessions and settings are unchanged.")
     await expect(
       page
         .getByRole("status")
@@ -670,13 +670,19 @@ for (const width of [1440, 1024]) {
       }),
     ])
 
-    await unclipped(/Go 5-hour limit reached\. It resets at .+?\./)
+    await unclipped(/^OpenCode Go 5-hour limit reached\. It resets at .+?\./)
     await expect(tray.getByRole("button", { name: "Turn on Use balance", exact: true })).toBeVisible()
 
     const line = page
       .getByRole("status")
       .filter({ hasText: /^You've reached your OpenCode Go 5-hour limit\. It resets at / })
 
+    // The line offers the same steps as the tray, in the same order.
+    await expect(line.getByRole("link")).toHaveText(["Turn on Use balance", "Upgrade to Go Plus"])
+    await expect(line.getByRole("link", { name: "Turn on Use balance", exact: true })).toHaveAttribute(
+      "href",
+      `${goPage}?use_balance=1`,
+    )
     await expect(line.getByRole("link", { name: "Upgrade to Go Plus", exact: true })).toHaveAttribute(
       "href",
       `${goPage}?upgrade=1`,
@@ -702,7 +708,7 @@ for (const width of [1440, 1024]) {
         },
       }),
     ])
-    await unclipped("Go is waiting for its renewal. It comes back as soon as next month is paid.")
+    await unclipped("OpenCode Go is waiting for its renewal. It comes back as soon as next month is paid.")
     await expect(tray.getByRole("button", { name: "Pay for next month", exact: true })).toBeVisible()
 
     await view.push([
@@ -720,7 +726,7 @@ for (const width of [1440, 1024]) {
         },
       }),
     ])
-    await unclipped(/Go monthly limit reached\. It resets at .+?\. An owner or admin can turn on Use balance\./)
+    await unclipped(/^OpenCode Go monthly limit reached\. It resets at .+?\. An owner or admin can turn on Use balance\./)
     await expect(tray.getByRole("button", { name: "Turn on Use balance", exact: true })).toHaveCount(0)
 
     const billing = "https://opencode.ai/console/wrk_go/billing?credits=1"
@@ -739,7 +745,7 @@ for (const width of [1440, 1024]) {
         },
       }),
     ])
-    await unclipped("Go limit used up. Your balance has run out.")
+    await unclipped("OpenCode Go limit used up. Your balance has run out.")
     const topUp = page.waitForEvent("popup")
     await tray.getByRole("button", { name: "Add balance", exact: true }).click()
     await expect(await topUp).toHaveURL(billing)

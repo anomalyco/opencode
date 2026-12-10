@@ -1197,7 +1197,7 @@ export const dict = {
   "session.goAction.extraUsage": "Activer Use balance",
   "session.goAction.upgrade": "Passer à Go Plus",
   "session.goAction.addBalance": "Ajouter du solde",
-  "session.goBalance.goTitle": "Limite Go épuisée.",
+  "session.goBalance.goTitle": "Limite OpenCode Go épuisée.",
   "session.goBalance.title": "Votre solde est vide.",
   "session.goBalance.empty": "Votre solde est épuisé.",
   "session.goBalance.ownerOrAdmin": "Un propriétaire ou un administrateur peut ajouter du solde.",

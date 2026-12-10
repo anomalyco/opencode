@@ -277,6 +277,7 @@ export const dict = {
   "ui.sessionTurn.goLimit.window.weekly": "mingguan",
   "ui.sessionTurn.goLimit.window.monthly": "bulanan",
   "ui.sessionTurn.goLimit.upgrade": "Naik taraf kepada Go Plus",
+  "ui.sessionTurn.goLimit.useBalance": "Hidupkan Use balance",
   "ui.sessionTurn.goAction.renew": "Perbaharui {{product}}",
   "ui.sessionTurn.goAction.pay": "Bayar untuk bulan depan",
   "ui.sessionTurn.goAction.updatePayment": "Kemas kini kaedah pembayaran",

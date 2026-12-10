@@ -1159,7 +1159,7 @@ export const dict = {
   "session.goAction.extraUsage": "Use balance を有効にする",
   "session.goAction.upgrade": "Go Plus にアップグレード",
   "session.goAction.addBalance": "残高を追加",
-  "session.goBalance.goTitle": "Go の利用上限に達しました。",
+  "session.goBalance.goTitle": "OpenCode Go の利用上限に達しました。",
   "session.goBalance.title": "残高がありません。",
   "session.goBalance.empty": "残高がなくなりました。",
   "session.goBalance.ownerOrAdmin": "所有者または管理者が残高を追加できます。",

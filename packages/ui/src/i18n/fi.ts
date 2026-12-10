@@ -276,6 +276,7 @@ export const dict = {
   "ui.sessionTurn.goLimit.window.weekly": "viikoittainen",
   "ui.sessionTurn.goLimit.window.monthly": "kuukausittainen",
   "ui.sessionTurn.goLimit.upgrade": "Päivitä Go Plusiin",
+  "ui.sessionTurn.goLimit.useBalance": "Ota Use balance käyttöön",
   "ui.sessionTurn.goAction.renew": "Uusi {{product}}",
   "ui.sessionTurn.goAction.pay": "Maksa seuraava kuukausi",
   "ui.sessionTurn.goAction.updatePayment": "Päivitä maksutapa",

@@ -280,6 +280,7 @@ export const dict = {
   "ui.sessionTurn.goLimit.window.weekly": "साप्ताहिक",
   "ui.sessionTurn.goLimit.window.monthly": "मासिक",
   "ui.sessionTurn.goLimit.upgrade": "Go Plus में अपग्रेड करें",
+  "ui.sessionTurn.goLimit.useBalance": "Use balance चालू करें",
   "ui.sessionTurn.goAction.renew": "{{product}} का नवीनीकरण करें",
   "ui.sessionTurn.goAction.pay": "अगले महीने का भुगतान करें",
   "ui.sessionTurn.goAction.updatePayment": "भुगतान का तरीका अपडेट करें",

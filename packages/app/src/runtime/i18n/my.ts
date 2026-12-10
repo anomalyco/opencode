@@ -1157,7 +1157,7 @@ export const dict = {
   "session.goAction.extraUsage": "Use balance ကို ဖွင့်ရန်",
   "session.goAction.upgrade": "Go Plus သို့ အဆင့်မြှင့်ရန်",
   "session.goAction.addBalance": "လက်ကျန်ငွေ ထည့်ရန်",
-  "session.goBalance.goTitle": "Go ကန့်သတ်ချက် ကုန်သွားပါပြီ။",
+  "session.goBalance.goTitle": "OpenCode Go ကန့်သတ်ချက် ကုန်သွားပါပြီ။",
   "session.goBalance.title": "သင်၏ လက်ကျန်ငွေ မရှိပါ။",
   "session.goBalance.empty": "သင့်လက်ကျန်ငွေ ကုန်သွားပါပြီ။",
   "session.goBalance.ownerOrAdmin": "ပိုင်ရှင် သို့မဟုတ် အက်ဒမင်က လက်ကျန်ငွေ ထည့်နိုင်သည်။",

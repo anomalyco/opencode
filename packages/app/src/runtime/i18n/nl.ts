@@ -1163,7 +1163,7 @@ export const dict = {
   "session.goAction.extraUsage": "Use balance inschakelen",
   "session.goAction.upgrade": "Upgraden naar Go Plus",
   "session.goAction.addBalance": "Tegoed toevoegen",
-  "session.goBalance.goTitle": "Go-limiet opgebruikt.",
+  "session.goBalance.goTitle": "OpenCode Go-limiet opgebruikt.",
   "session.goBalance.title": "Je tegoed is leeg.",
   "session.goBalance.empty": "Je tegoed is op.",
   "session.goBalance.ownerOrAdmin": "Een eigenaar of beheerder kan tegoed toevoegen.",

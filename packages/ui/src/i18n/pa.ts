@@ -282,6 +282,7 @@ export const dict = {
   "ui.sessionTurn.goLimit.window.weekly": "ہفتہ وار",
   "ui.sessionTurn.goLimit.window.monthly": "مہینے وار",
   "ui.sessionTurn.goLimit.upgrade": "Go Plus تے اپ گریڈ کرو",
+  "ui.sessionTurn.goLimit.useBalance": "Use balance چالو کرو",
   "ui.sessionTurn.goAction.renew": "{{product}} نوں تجدید کرو",
   "ui.sessionTurn.goAction.pay": "اگلے مہینے دی ادائیگی کرو",
   "ui.sessionTurn.goAction.updatePayment": "ادائیگی دا طریقہ اپ ڈیٹ کرو",

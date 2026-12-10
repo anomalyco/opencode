@@ -277,6 +277,7 @@ export const dict = {
   "ui.sessionTurn.goLimit.window.weekly": "အပတ်စဉ်",
   "ui.sessionTurn.goLimit.window.monthly": "လစဉ်",
   "ui.sessionTurn.goLimit.upgrade": "Go Plus သို့ အဆင့်မြှင့်ရန်",
+  "ui.sessionTurn.goLimit.useBalance": "Use balance ကို ဖွင့်ရန်",
   "ui.sessionTurn.goAction.renew": "{{product}} သက်တမ်းတိုးရန်",
   "ui.sessionTurn.goAction.pay": "နောက်လအတွက် ငွေပေးချေရန်",
   "ui.sessionTurn.goAction.updatePayment": "ငွေပေးချေမှုနည်းလမ်း အပ်ဒိတ်လုပ်ရန်",

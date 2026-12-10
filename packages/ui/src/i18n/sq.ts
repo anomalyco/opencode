@@ -275,6 +275,7 @@ export const dict = {
   "ui.sessionTurn.goLimit.window.weekly": "javor",
   "ui.sessionTurn.goLimit.window.monthly": "mujor",
   "ui.sessionTurn.goLimit.upgrade": "Përmirëso në Go Plus",
+  "ui.sessionTurn.goLimit.useBalance": "Aktivizo Use balance",
   "ui.sessionTurn.goAction.renew": "Rinovo {{product}}",
   "ui.sessionTurn.goAction.pay": "Paguaj muajin e ardhshëm",
   "ui.sessionTurn.goAction.updatePayment": "Përditëso mënyrën e pagesës",

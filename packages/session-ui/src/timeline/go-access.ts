@@ -36,14 +36,21 @@ export function goAccess(message: Pick<SessionMessageAssistant, "error">) {
   return {}
 }
 
-// A Go usage limit's window and, on the Go plan, the Go Plus upgrade OpenCode Console offered.
-function goLimit(body: string | undefined): Pick<TurnErrorInfo, "goWindow" | "goUpgrade" | "goTeams"> {
+// A Go usage limit's window and the steps OpenCode Console offered: Use balance, and on the Go plan, Go Plus.
+function goLimit(
+  body: string | undefined,
+): Pick<TurnErrorInfo, "goWindow" | "goUseBalance" | "goUpgrade" | "goTeams"> {
   const refusal = GoRefusal.decode(body)
   const name = refusal?.limitName
   const goWindow = name === "5 hour" || name === "weekly" || name === "monthly" ? name : undefined
-  const upgrade = [refusal?.action, refusal?.secondary].find((action) => action?.kind === "upgrade")?.url
+  const actions = [refusal?.action, refusal?.secondary]
 
-  return { goWindow, goUpgrade: upgrade, goTeams: refusal?.product === "go-teams" ? true : undefined }
+  return {
+    goWindow,
+    goUseBalance: actions.find((action) => action?.kind === "extra_usage")?.url,
+    goUpgrade: actions.find((action) => action?.kind === "upgrade")?.url,
+    goTeams: refusal?.product === "go-teams" ? true : undefined,
+  }
 }
 
 /** The plan a Go row names: OpenCode Go Teams, or OpenCode Go for Go and Go Plus. */

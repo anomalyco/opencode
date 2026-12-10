@@ -1169,7 +1169,7 @@ export const dict = {
   "session.goAction.extraUsage": "Įjungti Use balance",
   "session.goAction.upgrade": "Naujovinti į Go Plus",
   "session.goAction.addBalance": "Papildyti balansą",
-  "session.goBalance.goTitle": "Go limitas išnaudotas.",
+  "session.goBalance.goTitle": "OpenCode Go limitas išnaudotas.",
   "session.goBalance.title": "Jūsų balansas tuščias.",
   "session.goBalance.empty": "Jūsų balansas baigėsi.",
   "session.goBalance.ownerOrAdmin": "Savininkas arba administratorius gali papildyti balansą.",

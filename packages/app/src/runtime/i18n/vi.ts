@@ -1153,7 +1153,7 @@ export const dict = {
   "session.goAction.extraUsage": "Bật Use balance",
   "session.goAction.upgrade": "Nâng cấp lên Go Plus",
   "session.goAction.addBalance": "Nạp số dư",
-  "session.goBalance.goTitle": "Đã dùng hết giới hạn Go.",
+  "session.goBalance.goTitle": "Đã dùng hết giới hạn OpenCode Go.",
   "session.goBalance.title": "Số dư của bạn đã hết.",
   "session.goBalance.empty": "Số dư của bạn đã hết.",
   "session.goBalance.ownerOrAdmin": "Chủ sở hữu hoặc quản trị viên có thể nạp số dư.",
