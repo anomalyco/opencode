@@ -133,6 +133,10 @@ const executor = (seen: Array<string>, requested?: (url: string) => void) =>
   )
 
 describe("AI promise client", () => {
+  test("the default client has no dispose to kill its shared runtime", () => {
+    expect("dispose" in ai).toBe(false)
+  })
+
   test("generates text, images, and streams over one managed runtime, and queues images", async () => {
     const seen: Array<string> = []
     const ai = AI.make({ fetch: executor(seen) })
