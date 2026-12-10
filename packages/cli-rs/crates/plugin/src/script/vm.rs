@@ -20,6 +20,7 @@ use std::task::{Context, Poll, Waker};
 use std::time::Duration;
 
 use oxc_allocator::Allocator;
+use oxc_parser::ParseOptions;
 use oxc_span::SourceType;
 use psychoscript::{
     Clock, CompiledModule, Diagnostic, DiagnosticKind, HostCtx, HostFunction, HostResult, HostValue, Interrupted,
@@ -219,12 +220,13 @@ fn module_error(id: &str, error: ModuleError) -> String {
     }
 }
 
-/// Screens a plugin file and guards its statements for the module system, from one parse. A file that does not parse
-/// goes on as it is, for the module system to report.
+/// Screens a plugin file and guards its statements for the module system, from one parse with psychoscript-std's
+/// options. A file that does not parse goes on as it is, for the module system to report.
 fn screened(path: &str, code: &str) -> Result<String, String> {
     regex::bounded(path, code)?;
     let allocator = Allocator::default();
-    let parsed = oxc_parser::Parser::new(&allocator, code, SourceType::mjs()).parse();
+    let options = ParseOptions { allow_return_outside_function: true, ..ParseOptions::default() };
+    let parsed = oxc_parser::Parser::new(&allocator, code, SourceType::mjs()).with_options(options).parse();
     if parsed.fatal_error || parsed.diagnostics.errors().next().is_some() {
         return Ok(code.to_owned());
     }

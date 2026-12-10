@@ -920,20 +920,28 @@ fn console_object(id: &str) -> HostValue {
         // Each value is formatted where it is, bounded and safe on a circular one, and never crosses whole.
         let log = HostFunction::direct(move |ctx, args| {
             let (mut kept, mut total) = (Vec::new(), 0usize);
+            // Whether the line is full.
             let mut keep = |part: &[u8]| {
                 kept.extend_from_slice(&part[..part.len().min(PRINT - kept.len())]);
                 total += part.len();
+                kept.len() >= PRINT
             };
-            for at in 0..args.len() {
+            // A string is borrowed where it is; once the line is full, the rest is not read.
+            let mut full = false;
+            let unread = (0..args.len()).any(|at| {
+                if full {
+                    return true;
+                }
                 if at > 0 {
                     keep(b" ");
                 }
                 let value = args.get(at);
-                if ctx.with_str(value, |text| keep(text.as_bytes())).is_none() {
-                    keep(ctx.format_val(value).as_bytes());
-                }
-            }
-            log_console(&id, &kept, total);
+                full = ctx
+                    .with_str(value, |text| keep(text.as_bytes()))
+                    .unwrap_or_else(|| keep(ctx.format_val(value).as_bytes()));
+                false
+            });
+            log_console(&id, &kept, total, unread);
             Ok(Val::undefined())
         });
         (HostString::from(name), HostValue::from(log))
@@ -941,12 +949,16 @@ fn console_object(id: &str) -> HostValue {
     HostValue::Object(["log", "info", "warn", "error", "debug"].into_iter().map(method).collect())
 }
 
-/// Logs the `kept` bytes of a `total`-byte line, escaped.
-fn log_console(id: &str, kept: &[u8], total: usize) {
+/// Logs the `kept` bytes of a `total`-byte line, escaped, or of a longer one when values are `unread`.
+fn log_console(id: &str, kept: &[u8], total: usize, unread: bool) {
     let line: String = String::from_utf8_lossy(kept)
         .chars()
         .flat_map(|ch| if ch.is_control() { ch.escape_default().collect::<Vec<_>>() } else { vec![ch] })
         .collect();
+    if unread {
+        log::info!("plugin {id} printed: {line}... (more than {total} bytes, cut at {PRINT})");
+        return;
+    }
     if total > PRINT {
         log::info!("plugin {id} printed: {line}... ({total} bytes, cut at {PRINT})");
         return;

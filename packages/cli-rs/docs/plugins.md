@@ -501,7 +501,7 @@ allocation went past its 32 MiB script heap cap`), and host-side crossing refusa
   functions ([`script-gates.md`](script-gates.md)).
 - **Regular expressions** in the source, literals and `RegExp(...)` of a string literal, are refused at load in the
   shapes whose one match can backtrack without end, naming the file, line and column. A repeated part is one under
-  `*`, `+`, `{n,}` or a varying count of 8 or more (`{1,50}`); in it, a varying repeat (`+`, `?`, `{1,2}`) is refused
+  `*`, `+`, `{n,}` or a count of 8 or more (`{50}`, `{1,50}`); in it, a varying repeat (`+`, `?`, `{1,2}`) is refused
   unless each turn needs a character the repeat cannot match (`(a+)+` and `(a?a)+`, not `(\w+,)*` or `([^,]+,)+`), and
   so are a choice whose branches can start alike (`(a|a)*`, `(x(?:a|ab))+`, not `(?:[^"\\]|\\.)*`) and a
   back-reference. Two unbounded repeats with only empty matches between them are refused when the first can end with

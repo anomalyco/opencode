@@ -654,6 +654,7 @@ export default define((setup) => {
     console.info("x".repeat(8 * 1024 * 1024))
     const looped = { get self() { return looped } }
     console.error(new Error("boom"), looped, new Map([[1, 2]]))
+    console.debug(...new Array(100_000).fill("abc"))
   })
 })
 "#;
@@ -663,7 +664,9 @@ export default define((setup) => {
     assert_eq!(failure(&reg, "test.script.print"), None);
     let printed: Vec<String> =
         logged.lock().unwrap().iter().filter(|line| line.starts_with("plugin test.script.print ")).cloned().collect();
-    let [escaped, cut, formatted] = printed.as_slice() else { panic!("{printed:?}") };
+    let [escaped, cut, formatted, many] = printed.as_slice() else { panic!("{printed:?}") };
+    // Values past a full line are not read.
+    assert!(many.ends_with("... (more than 4099 bytes, cut at 4096)"), "{many}");
 
     assert_eq!(escaped, r"plugin test.script.print printed: \u{1b}]0;title\u{7}\u{1b}[2J 1 null true");
     assert_eq!(
@@ -1305,6 +1308,22 @@ fn a_runaway_pattern_is_refused_at_load() {
         (r#"/(a+){1,50}$/"#, "a repeat inside a repeat"),
         (r#"/(.*)(.*)(.*)(.*)b/"#, "two repeats next to each other"),
         (r#"/.*(?:).*/"#, "two repeats next to each other"),
+        (r#"/(a+){50}$/"#, "a repeat inside a repeat"),
+        (r#"/(a|aa){30}$/"#, "a repeated choice"),
+        (
+            r#"/(a+)+$/
+return"#,
+            "a repeat inside a repeat",
+        ),
+        (r#"RegExp("(A|a)+", "\x69")"#, "a repeated choice"),
+        (
+            &*format!("new RegExp(\"{}a{}\", \"\\x76\")", "[".repeat(70), "]".repeat(70)),
+            "nests more than 64 groups deep",
+        ),
+        (
+            &*format!("new RegExp(\"\\uD800{}a{}\")", "\\x28".repeat(70), "\\x29".repeat(70)),
+            "nests more than 64 groups deep",
+        ),
         (&*format!("/[)]{}a{}/", "(".repeat(70), ")".repeat(70)), "nests more than 64 groups deep"),
         (&*format!("new RegExp(\"{}a{}\")", "\\x28".repeat(70), "\\x29".repeat(70)), "nests more than 64 groups deep"),
     ] {
@@ -1627,6 +1646,7 @@ export default define((setup) => {
         format!("export const a = {}0{}", "[\"]\", ".repeat(300), "]".repeat(300)),
         format!("export const a = {}0{}", "[ // ]\n".repeat(300), "]".repeat(300)),
         format!("export const a = {}0", "!".repeat(300)),
+        format!("/**/ a({}0{}) / 2", "[".repeat(300), "]".repeat(300)),
     ] {
         let err = define(&script_sources(&deep), None).err().expect("nesting refused");
         assert_eq!(err, "test.script: init.js: nested more than 256 levels deep");

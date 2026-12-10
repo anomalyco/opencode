@@ -7,8 +7,8 @@
 //! psychoscript bounds the loops between a regular expression's matches, not one backtracking match, so a pattern
 //! whose match takes exponential time holds the UI thread past the CPU budget. [`screen`] refuses the shapes that do,
 //! in a plugin's regular expression literals and in `RegExp(...)` and `new RegExp(...)` whose pattern is a string
-//! literal. A repeat here is one whose count varies (`*`, `+`, `?`, `{1,2}`); it repeats a part when it can run
-//! unbounded or 8 or more times.
+//! literal. A repeat here is one whose count varies (`*`, `+`, `?`, `{1,2}`); a part is repeated when it can run
+//! unbounded or 8 or more times (`{50}`, `{1,50}`).
 //!
 //! - a repeat inside a repeated part, unless each turn needs a character the inner repeat cannot match: `(a+)+` and
 //!   `(a?a)+` are refused, `(\w+,)*` is not;
@@ -70,6 +70,9 @@ fn code_nesting(code: &str) -> usize {
     // The depth of each template substitution open, whose `}` resumes its template's text.
     let mut substitutions = Vec::new();
     let mut template = false;
+    // Whether each open `(` holds a statement's condition (`if (..)`), after whose `)` a `/` starts a regular
+    // expression, and whether the last token is a keyword that takes one.
+    let (mut parens, mut condition) = (Vec::new(), false);
     let next = |at: usize| bytes.get(at + 1).copied().unwrap_or(0);
     while at < bytes.len() {
         let byte = bytes[at];
@@ -89,24 +92,33 @@ fn code_nesting(code: &str) -> usize {
             deepest = deepest.max(depth + run);
             continue;
         }
+        let keyword = std::mem::take(&mut condition);
         match byte {
-            b'\n' => run = 0,
+            b'\n' => (run, condition) = (0, keyword),
             b';' | b',' => (run, value) = (0, false),
             b'{' => (depth, run, value) = (depth + 1, 0, false),
-            b'(' | b'[' => (depth, value) = (depth + 1, false),
+            b'(' => {
+                parens.push(keyword);
+                (depth, value) = (depth + 1, false);
+            }
+            b'[' => (depth, value) = (depth + 1, false),
             b'}' if substitutions.last() == Some(&depth) => {
                 substitutions.pop();
                 (depth, template) = (depth - 1, true);
             }
             b'}' => (depth, run, value) = (depth.saturating_sub(1), 0, false),
-            b')' | b']' => (depth, value) = (depth.saturating_sub(1), true),
+            b')' => (depth, value) = (depth.saturating_sub(1), !parens.pop().unwrap_or(false)),
+            b']' => (depth, value) = (depth.saturating_sub(1), true),
             b'`' => template = true,
             b'\'' | b'"' => {
                 at = skip(bytes, at, |b| b == byte);
                 value = true;
             }
-            b'/' if next(at) == b'/' => at = code[at..].find('\n').map_or(bytes.len(), |end| at + end) - 1,
-            b'/' if next(at) == b'*' => at = code[at + 2..].find("*/").map_or(bytes.len(), |end| at + end + 3) - 1,
+            b'/' if next(at) == b'/' => {
+                at = code[at..].find('\n').map_or(bytes.len(), |end| at + end) - 1;
+                condition = keyword;
+            }
+            b'/' if next(at) == b'*' => at = code[at + 2..].find("*/").map_or(bytes.len() - 1, |end| at + end + 3),
             b'/' if !value => {
                 let mut class = false;
                 at = skip(bytes, at, |b| {
@@ -142,6 +154,7 @@ fn code_nesting(code: &str) -> usize {
                     b"if" | b"else" | b"typeof" | b"void" | b"delete" | b"await" | b"new" | b"yield"
                 );
                 run += usize::from(nests);
+                condition = matches!(&bytes[at..end], b"if" | b"while" | b"for" | b"with" | b"catch");
                 value = !nests
                     && !matches!(
                         &bytes[at..end],
@@ -149,7 +162,7 @@ fn code_nesting(code: &str) -> usize {
                     );
                 at = end - 1;
             }
-            b' ' | b'\t' | b'\r' => {}
+            b' ' | b'\t' | b'\r' => condition = keyword,
             _ => value = false,
         }
         at += 1;
@@ -181,9 +194,9 @@ fn skip(bytes: &[u8], start: usize, mut ends: impl FnMut(u8) -> bool) -> usize {
 
 /// How deep `pattern`'s groups and classes nest, which its parser recurses through. In a class a bracket is a character
 /// but another class's under the `v` flag (`sets`), and an escaped one is a character.
-fn pattern_nesting(pattern: &str, sets: bool) -> usize {
+fn pattern_nesting(pattern: &[u8], sets: bool) -> usize {
     let (mut depth, mut deepest, mut classes, mut escaped) = (0usize, 0, 0usize, false);
-    for byte in pattern.bytes() {
+    for &byte in pattern {
         match byte {
             _ if escaped => escaped = false,
             b'\\' => escaped = true,
@@ -208,7 +221,7 @@ impl Screen<'_> {
     fn construct(&mut self, span: Span, callee: &Expression, arguments: &[Argument]) {
         let literal = |at: usize| match arguments.get(at) {
             Some(Argument::StringLiteral(text)) => {
-                Some((&self.code[text.span.start as usize..text.span.end as usize], text.value))
+                Some((&self.code[text.span.start as usize..text.span.end as usize], text.value.as_bytes()))
             }
             _ => None,
         };
@@ -216,30 +229,30 @@ impl Screen<'_> {
             && name.name == "RegExp"
             && let Some((pattern, decoded)) = literal(0)
         {
-            let flags = literal(1).map(|(source, _)| source);
-            self.check(span, pattern, decoded.as_str().unwrap_or(pattern), flags, false);
+            self.check(span, (pattern, decoded), literal(1), false);
         }
     }
 
-    /// Checks `pattern`, a literal's text between its slashes or a constructor's quoted string, which reads as
-    /// `decoded`.
-    fn check(&mut self, span: Span, pattern: &str, decoded: &str, flags: Option<&str>, literal: bool) {
+    /// Checks `pattern`, a literal's text between its slashes or a constructor's quoted string, with `flags`, each
+    /// beside the bytes it reads as.
+    fn check(&mut self, span: Span, pattern: (&str, &[u8]), flags: Option<(&str, &[u8])>, literal: bool) {
         if self.refused.is_some() {
             return;
         }
-        let has = |flag: char| flags.is_some_and(|flags| flags.contains(flag));
-        if pattern_nesting(decoded, has('v')) > NESTING {
+        let has = |flag: u8| flags.is_some_and(|(_, decoded)| decoded.contains(&flag));
+        if pattern_nesting(pattern.1, has(b'v')) > NESTING {
             self.refused = Some((span, "it nests more than 64 groups deep"));
             return;
         }
         let allocator = Allocator::default();
+        let (pattern, flags) = (pattern.0, flags.map(|(source, _)| source));
         let parsed = match literal {
             true => LiteralParser::new(&allocator, pattern, flags, Options::default()).parse(),
             false => ConstructorParser::new(&allocator, pattern, flags, Options::default()).parse(),
         };
         // An invalid pattern is the program's own error when it runs.
         if let Ok(parsed) = parsed {
-            let walk = Walk { fold: has('i') };
+            let walk = Walk { fold: has(b'i') };
             self.refused = walk.disjunction(&parsed.body, None).err().map(|why| (span, why));
         }
     }
@@ -249,7 +262,7 @@ impl<'a> Visit<'a> for Screen<'_> {
     fn visit_reg_exp_literal(&mut self, it: &RegExpLiteral<'a>) {
         let raw = &self.code[it.span.start as usize + 1..it.span.end as usize];
         let (pattern, flags) = raw.rsplit_once('/').unwrap_or((raw, ""));
-        self.check(it.span, pattern, pattern, Some(flags), true);
+        self.check(it.span, (pattern, pattern.as_bytes()), Some((flags, flags.as_bytes())), true);
     }
 
     fn visit_call_expression(&mut self, it: &CallExpression<'a>) {
@@ -452,9 +465,9 @@ fn varies(repeat: &Quantifier) -> bool {
     repeat.max.is_none_or(|max| max > repeat.min)
 }
 
-/// Whether `repeat` repeats its part: unbounded, or 8 or more times and a varying count.
+/// Whether `repeat` repeats its part: unbounded, or up to 8 or more times.
 fn repeats(repeat: &Quantifier) -> bool {
-    repeat.max.is_none_or(|max| max > repeat.min && max >= 8)
+    repeat.max.is_none_or(|max| max >= 8)
 }
 
 /// The choice a group holds.
@@ -528,5 +541,15 @@ impl Chars {
             gaps.push((next, MAX));
         }
         Self(gaps)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn a_comment_or_a_condition_ends_before_a_regular_expression() {
+        let nesting = super::code_nesting;
+        assert_eq!(nesting("if (a) /(((/.test(b)"), nesting("if (a) b.test(c)"));
+        assert_eq!(nesting("/**/ a([[0]]) / 2"), nesting("a([[0]]) / 2"));
     }
 }
