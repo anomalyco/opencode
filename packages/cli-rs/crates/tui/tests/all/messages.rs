@@ -515,23 +515,35 @@ fn a_long_running_shell_call_shows_the_background_hint() {
             "msg_2",
             2000,
             json!([{
+                "type": "tool", "id": "call_0", "name": "execute",
+                "state": { "status": "running", "input": { "code": "return 1" }, "metadata": {} },
+                "time": { "created": 2000, "ran": 2000 },
+            }, {
                 "type": "tool", "id": "call_1", "name": "bash",
                 "state": { "status": "running", "input": { "command": "make" }, "metadata": {} },
+                "time": { "created": 2000, "ran": 2000 },
+            }, {
+                "type": "tool", "id": "call_2", "name": "execute",
+                "state": { "status": "running", "input": { "code": "return 2" }, "metadata": { "background": true } },
                 "time": { "created": 2000, "ran": 2000 },
             }]),
         ),
     ];
-    let h = open(20, session(json!({})), messages, Vec::new(), Info::default());
+    let h = open(30, session(json!({})), messages, Vec::new(), Info::default());
     let screen = h.wait_for("to move running work to the background");
     assert!(screen.contains("   Press ctrl+b to move running work to the background"), "{screen}");
-    h.apply(
-        "session.tool.success",
-        1,
-        json!({
-            "sessionID": ID, "assistantMessageID": "msg_2", "id": "call_1",
-            "executed": true, "content": [{ "type": "text", "text": "done" }],
-        }),
-    );
+    // A script running as a job can move too; one that isn't a job can't.
+    for id in ["call_1", "call_2"] {
+        assert!(h.app.text().contains("to move running work to the background"));
+        h.apply(
+            "session.tool.success",
+            1,
+            json!({
+                "sessionID": ID, "assistantMessageID": "msg_2", "id": id,
+                "executed": true, "content": [{ "type": "text", "text": "done" }],
+            }),
+        );
+    }
     assert!(h.app.wait_until(WAIT, || { !h.app.text().contains("background") }));
 }
 
