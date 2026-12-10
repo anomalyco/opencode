@@ -6,6 +6,7 @@ import type { SessionHooks } from "@opencode/plugin/effect/session"
 import { Effect, Predicate, Schema } from "effect"
 import { Agent } from "../../agent.js"
 import { Config } from "../../config.js"
+import { Flag } from "../../flag.js"
 import { Job } from "../../job.js"
 import { Model } from "../../model.js"
 import { Permission } from "../../permission.js"
@@ -48,6 +49,9 @@ export const Output = Schema.Struct({
   status: Schema.Literal("running"),
   output: Schema.String,
 })
+const SUBAGENT_GUIDANCE =
+  "Do targeted file, symbol, and keyword lookups yourself rather than spawning a subagent — each child starts cold and re-derives context. Reserve subagents for explicit user requests, independent parallel work, or broad multi-subsystem fan-out where you only need the summary. When in doubt, do it inline."
+
 export const description = [
   "Spawns an agent in a child session to work on the specified task.",
   'Subagents always run in the background: the call returns immediately with a sessionID, and you receive a `<background-result kind="subagent">` message each time the child goes idle, including after later work.',
@@ -63,6 +67,7 @@ export const Plugin = {
     const jobs = yield* Job.Service
     const agents = yield* Agent.Service
     const config = yield* Config.Service
+    const flags = yield* Flag.Service
     const permission = yield* Permission.Service
     const models = yield* Model.Service
     const subagents = yield* SubagentJob.Service
@@ -74,7 +79,9 @@ export const Plugin = {
         editor.add({
           name,
           options: { codemode: false },
-          description,
+          description: flags.current().codemode_subagent_guidance.enabled
+            ? `${description}\n${SUBAGENT_GUIDANCE}`
+            : description,
           input: Input,
           output: Output,
           execute: (input, context) =>

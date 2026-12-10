@@ -182,6 +182,7 @@ const layer = Layer.effect(
         opencodeApi,
         agentsFlag,
         codeModeSearch,
+        rgGuidance,
         agentsImplementation,
       ] = yield* Effect.all(
         [
@@ -192,6 +193,7 @@ const layer = Layer.effect(
           flags.enabled("opencode_api"),
           flags.enabled("codemode_agents"),
           flags.enabled("codemode_search"),
+          flags.enabled("codemode_rg_guidance"),
           agentRunner.current,
         ],
         { concurrency: "unbounded" },
@@ -205,6 +207,7 @@ const layer = Layer.effect(
         full,
         agents: codeModeAgents,
         ...(full && replFlag ? { repl: true, ...(session.parentID !== undefined ? { subagent: true } : {}) } : {}),
+        ...(full && rgGuidance ? { rgGuidance: true } : {}),
       }
       const tools = yield* registry.snapshot(policy, {
         mode,

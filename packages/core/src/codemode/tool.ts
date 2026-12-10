@@ -159,6 +159,7 @@ export type Mode = {
   readonly agents: boolean
   readonly repl?: boolean
   readonly subagent?: boolean
+  readonly rgGuidance?: boolean
 }
 
 export const plain: Mode = { full: false, agents: false }
@@ -227,7 +228,7 @@ const executionServices = (
 
 // Invariant model-facing guidance; the changing tool catalog is delivered through Instructions. With `full_codemode`,
 // the runtime also has Bun's file APIs.
-const description = (full: boolean, repl: boolean) =>
+const description = (full: boolean, repl: boolean, rgGuidance: boolean) =>
   [
     full
       ? "Run JavaScript in a confined Code Mode runtime to work with files and data, script tool calls and HTTP requests, and compose results."
@@ -239,6 +240,11 @@ const description = (full: boolean, repl: boolean) =>
     full
       ? "`fetch` does HTTP; `Bun.file`, `Bun.write` and `Bun.Glob` replace Node's `fs`. No imports or timers (no `setTimeout` or sleep). All other external access is via `tools`."
       : "`fetch` does HTTP. No imports, direct filesystem access or timers (no `setTimeout` or sleep). All other external access is via `tools`.",
+    ...(full && rgGuidance
+      ? [
+          'Search code inline with ripgrep via `tools.shell`: e.g. `await tools.shell({ command: \'rg -n "symbol" src/\' })` for contents and `await tools.shell({ command: \'rg --files -g "*.ts"\' })` for file names (`rg` respects `.gitignore`).',
+        ]
+      : []),
     'Inside `execute`, call only tools listed in the Code Mode catalog instructions or returned by `search`, via `tools` with their exact paths and signatures; ignore tools shown outside that catalog, which this runtime lacks. Don\'t infer or normalize names; keep bracket notation like `tools.<namespace>["tool-name"](input)`.',
     "Prefer an explicit `return`; if omitted, the final top-level expression becomes the result.",
     "Await every call whose completion matters; pending calls are interrupted when the script ends. Do as much as you can in one script: independent calls together with `Promise.allSettled`, dependent steps in order.",
@@ -1055,7 +1061,11 @@ export const create = (options: {
 
   const created = {
     name: "execute",
-    description: description(options.mode.full, options.mode.full && options.mode.repl === true),
+    description: description(
+      options.mode.full,
+      options.mode.full && options.mode.repl === true,
+      options.mode.full && options.mode.rgGuidance === true,
+    ),
     input: options.mode.full ? FullInput : CodeMode.Input,
     freeform: { type: "text", field: "code" },
     output: ExecuteOutput,

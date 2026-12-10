@@ -12,6 +12,8 @@ pub const FLAGS: &[&str] = &[
     "codemode_repl",
     "codemode_agents",
     "codemode_search",
+    "codemode_rg_guidance",
+    "codemode_subagent_guidance",
     "machines",
     "home_memory",
     "project_overlay",
@@ -35,6 +37,8 @@ pub const OPT_IN_ONLY: &[&str] = &[
     "env_secrets",
     "model_speeds",
     "codemode_search",
+    "codemode_rg_guidance",
+    "codemode_subagent_guidance",
 ];
 
 /// Flags that stay off outside local and dev builds, whatever turns them on.

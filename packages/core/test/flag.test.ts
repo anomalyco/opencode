@@ -40,6 +40,8 @@ const every = (
   env_secrets: { enabled: false, source: "default" },
   model_speeds: { enabled: false, source: "default" },
   codemode_search: { enabled: false, source: "default" },
+  codemode_rg_guidance: { enabled: false, source: "default" },
+  codemode_subagent_guidance: { enabled: false, source: "default" },
   opencode_api: local,
 })
 
@@ -55,7 +57,14 @@ describe("Flag.resolve", () => {
     )
   })
 
-  test.each(["todo", "env_secrets", "model_speeds", "codemode_search"] as const)(
+  test.each([
+    "todo",
+    "env_secrets",
+    "model_speeds",
+    "codemode_search",
+    "codemode_rg_guidance",
+    "codemode_subagent_guidance",
+  ] as const)(
     "%s is opt-in only: on only when named in OPENCODE_FLAGS or experimental.%s",
     (key) => {
       expect(Flag.resolve({ entries: [], channel: "dev", overrides: "all" })[key]).toEqual({
