@@ -10,8 +10,9 @@ use rune_perf_monitor::ui::{
     ProcessMetrics, StageBreakdown, StageMode, VerdictKind, WindowMetrics, compute_frame_ceil,
 };
 use rune_perf_monitor::{
-    Activity, CacheCounts, Capture, LatencyHistogram, MemorySample, ProcessHistory, Quantile,
-    Readiness, Usage,
+    Activity, CacheCounts, Capture, FastPathsReport, LatencyHistogram, MemorySample,
+    ProcessHistory, Quantile, Readiness, RemountBlockerCounts, RemountFastPathsReport,
+    UploadFastPathsReport, UploadRejectCounts, Usage,
 };
 
 use crate::stories::scenes::open_scene;
@@ -23,10 +24,12 @@ use super::snapshot::latency_from_hist;
 use super::{PERF, PanelMode, process};
 use crate::shell::tick_cadence::PerfPollClock;
 
-/// Installs a deterministic frozen [`PanelSnapshot`] and layout (used strictly by `--snap` scenes).
+/// Installs a deterministic frozen [`PanelSnapshot`], optional [`FastPathsReport`], and layout
+/// (used strictly by `--snap` scenes).
 fn install_seeded(
     app: &mut App,
     snap: PanelSnapshot,
+    fast_paths: Option<FastPathsReport>,
     layout: PerfLayout,
     stage_mode: StageMode,
 ) {
@@ -37,7 +40,8 @@ fn install_seeded(
     slot.state.set_layout(layout);
     slot.state.set_stage_mode(stage_mode);
     process::with_feed(|shared| {
-        slot.state.install_seeded(Rc::new(snap));
+        slot.state
+            .install_seeded_with_fast_paths(Rc::new(snap), fast_paths);
         slot.state.set_export_recording(false);
         shared.sync_lease_state();
     });
@@ -69,6 +73,84 @@ enum Preset {
     RuntimeSpike,
     /// Calm Rest baseline with -34 MB rest reclaim drop.
     Rest,
+}
+
+/// Seeded `fastPaths` aggregate for the full-layout fast-path strip and `CopySummary`.
+#[derive(Clone, Copy)]
+enum FastPathsSeed {
+    /// No observed sample: `fastPaths` omitted and the strip hidden.
+    Absent,
+    /// GPU window: `LayoutBoundary` remount admission plus `write_instances` prefix diffing.
+    Gpu,
+    /// No-GPU window: remount counters only; `upload` omitted, never a zero object.
+    CpuOnly,
+}
+
+/// 1,184 bounded of 1,327 classified remounts (89.2%) across 260 observed frames.
+fn seeded_remount() -> RemountFastPathsReport {
+    RemountFastPathsReport {
+        observed_samples: 260,
+        interval_resets: 0,
+        bounded: 1_184,
+        blockers: RemountBlockerCounts {
+            multi_or_items: 46,
+            sizing_or_epoch: 21,
+            scrollport: 9,
+            boundary_style: 14,
+            interior_hazard: 32,
+            cross_boundary: 18,
+            post_check: 3,
+        },
+    }
+}
+
+/// `write_calls` = `prefix_hits + prefix_fallbacks + no_candidate_calls + patched_calls`
+/// (2,318 + 74 + 412 + 156); `reject_reasons` sum to `prefix_fallbacks`; 128 B instances.
+fn seeded_upload() -> UploadFastPathsReport {
+    UploadFastPathsReport {
+        observed_samples: 260,
+        interval_resets: 0,
+        write_calls: 2_960,
+        prefix_hits: 2_318,
+        prefix_fallbacks: 74,
+        no_candidate_calls: 412,
+        patched_calls: 156,
+        skipped_prefix_instances: 912_640,
+        skipped_prefix_bytes: 116_817_920,
+        scanned_instances: 286_410,
+        scanned_bytes: 36_660_480,
+        compared_instances: 241_208,
+        proof_compared_instances: 18_544,
+        uploaded_spans: 3_912,
+        uploaded_instances: 52_736,
+        uploaded_bytes: 6_750_208,
+        reject_reasons: UploadRejectCounts {
+            no_shadow_baseline: 12,
+            stream_or_paint_mismatch: 31,
+            device_or_buffer_changed: 0,
+            atlas_epoch_changed: 17,
+            image_epoch_changed: 6,
+            surface_or_env_changed: 4,
+            layer_or_effect_active: 3,
+            guard_mismatch: 1,
+        },
+    }
+}
+
+impl FastPathsSeed {
+    fn report(self) -> Option<FastPathsReport> {
+        match self {
+            Self::Absent => None,
+            Self::Gpu => Some(FastPathsReport {
+                remount: seeded_remount(),
+                upload: Some(seeded_upload()),
+            }),
+            Self::CpuOnly => Some(FastPathsReport {
+                remount: seeded_remount(),
+                upload: None,
+            }),
+        }
+    }
 }
 
 fn stages_from_groups(
@@ -355,10 +437,21 @@ fn perf_scene(
     stage_mode: StageMode,
     setup: impl FnOnce(&mut App),
 ) {
+    perf_scene_with(s, preset, FastPathsSeed::Absent, layout, stage_mode, setup);
+}
+
+fn perf_scene_with(
+    s: &mut App,
+    preset: Preset,
+    fast_paths: FastPathsSeed,
+    layout: PerfLayout,
+    stage_mode: StageMode,
+    setup: impl FnOnce(&mut App),
+) {
     open_scene(s);
     s.finish_stream();
     setup(s);
-    install_seeded(s, build_seeded(preset), layout, stage_mode);
+    install_seeded(s, build_seeded(preset), fast_paths.report(), layout, stage_mode);
 }
 
 rune_register::register!(crate::scenes::SCENE_LIST: crate::scenes::Scene = [
@@ -383,4 +476,8 @@ rune_register::register!(crate::scenes::SCENE_LIST: crate::scenes::Scene = [
     })),
     // 7. Calm rest reference scene (-34 MB reclaim drop).
     ("perf-global-bottom-full-rest", |s| perf_scene(s, Preset::Rest, PerfLayout::BottomFull, StageMode::Avg, |_| {})),
+    // 8. Full-height 340 pt right Full with the GPU fast-path strip (remount + upload).
+    ("perf-global-right-full-fast-paths", |s| perf_scene_with(s, Preset::Breach, FastPathsSeed::Gpu, PerfLayout::RightFull, StageMode::Avg, |_| {})),
+    // 9. No-GPU right Full: remount readout only, `upload` omitted rather than zeroed.
+    ("perf-global-right-full-no-gpu", |s| perf_scene_with(s, Preset::Rest, FastPathsSeed::CpuOnly, PerfLayout::RightFull, StageMode::Avg, |_| {})),
 ]);

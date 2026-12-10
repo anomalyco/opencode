@@ -10,9 +10,11 @@
 //!   `pose_chrome_quad_writes`, `pose_chrome_bytes_written`), plus exact per-reason rejections.
 
 use std::cell::Cell;
+use std::fmt::{self, Write as _};
 use std::io::{self, Write};
 
 use rune::present::{PoseRejectReason, PoseTelemetry};
+use rune_perf_monitor::ui::format_bytes_gauge;
 
 use crate::App;
 
@@ -95,6 +97,40 @@ pub(crate) fn on_frame_drawn(rt: &rune::Runtime<App>) {
         && (active || slot.pose_telemetry.had_executor.get())
     {
         slot.pose_telemetry.observe_runtime(rt);
+    }
+}
+
+fn write_summary(out: &mut String, tel: &PoseTelemetry) -> fmt::Result {
+    write!(
+        out,
+        "\nposeScroll: wheelFrames {} poseOnlyFrames {} chromeFrames {} rejected {} payload {}",
+        tel.wheel_frames_total,
+        tel.pose_only_frames,
+        tel.pose_chrome_frames,
+        tel.rejected_total,
+        format_bytes_gauge(tel.total_pose_payload_bytes()),
+    )?;
+    let mut sep = " |";
+    for reason in ALL_REJECT_REASONS {
+        let count = tel.rejection_count(reason);
+        if count > 0 {
+            write!(out, "{sep} {}={count}", reason.as_str())?;
+            sep = ",";
+        }
+    }
+    Ok(())
+}
+
+/// Appends a compact `poseScroll:` line to `CopySummary` output when this window evaluated a
+/// wheel frame or recorded a `PoseOnly` admission or rejection; omitted otherwise.
+pub(super) fn append_summary(out: &mut String, tel: Option<&PoseTelemetry>) {
+    let Some(tel) =
+        tel.filter(|t| t.wheel_frames_total > 0 || t.pose_only_frames > 0 || t.rejected_total > 0)
+    else {
+        return;
+    };
+    if write_summary(out, tel).is_err() {
+        // Writing to `String` is infallible; ignore unreachable fmt error.
     }
 }
 

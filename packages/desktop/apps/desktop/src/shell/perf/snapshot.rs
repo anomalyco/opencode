@@ -15,8 +15,8 @@ use rune_perf_monitor::ui::{
     ProcessMetrics, StageBreakdown, VerdictKind, WindowMetrics, compute_frame_ceil,
 };
 use rune_perf_monitor::{
-    CacheCounts, Capture, FrameSample, LatencyHistogram, Quantile, StageGroup, StageTimes,
-    WindowSnapshot,
+    CacheCounts, Capture, FastPathsReport, FrameSample, LatencyHistogram, Quantile, StageGroup,
+    StageTimes, WindowSnapshot,
 };
 
 pub use rune_perf_monitor::Activity as PerfActivity;
@@ -30,6 +30,10 @@ const MAX_RECENT_BREACHES: usize = 16;
 pub struct PerfWindow {
     pub observed: bool,
     pub pose_telemetry: rune::present::PoseTelemetry,
+    /// Published fast-path interval aggregate (`fastPaths` in `rune.perf.v1`) on the panel's
+    /// publication cadence: the live interval while capturing, the pinned interval while frozen,
+    /// and `None` before any observed sample, after `Clear`, or on an empty snapshot. Boxed cold.
+    pub fast_paths: Option<Box<FastPathsReport>>,
     panel: Rc<PanelSnapshot>,
 }
 
@@ -68,15 +72,22 @@ pub struct PerfSnapshot {
 
 impl PerfSnapshot {
     /// Wraps an upstream [`PanelSnapshot`] with observation state, `PoseOnly` scroll telemetry,
-    /// and optional latest allocator stats.
+    /// the published [`FastPathsReport`], and optional latest allocator stats.
     pub fn from_panel(
         panel: Rc<PanelSnapshot>,
         observed: bool,
         pose_telemetry: rune::present::PoseTelemetry,
+        fast_paths: Option<FastPathsReport>,
         latest_allocator: Option<AllocatorStats>,
     ) -> Self {
+        let fast_paths = fast_paths.map(Box::new);
         Self {
-            window: PerfWindow { observed, pose_telemetry, panel: Rc::clone(&panel) },
+            window: PerfWindow {
+                observed,
+                pose_telemetry,
+                fast_paths,
+                panel: Rc::clone(&panel),
+            },
             process: PerfProcess { panel, latest_allocator },
         }
     }
@@ -89,6 +100,7 @@ impl PerfSnapshot {
             Rc::new(PanelSnapshot::default()),
             false,
             rune::present::PoseTelemetry::default(),
+            None,
             None,
         )
     }

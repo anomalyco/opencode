@@ -17,9 +17,9 @@ use rune_perf_monitor::ui::{
 #[path = "live_inspect.rs"]
 mod live_inspect;
 
-use super::residency;
 use super::snapshot::PerfSnapshot;
 use super::{PERF, PanelMode, SlotEdge, apply_control, export, hide_panel};
+use super::{fast_paths, pose, residency};
 use crate::App;
 #[cfg(not(target_arch = "wasm32"))]
 use crate::diag_capture::LiveInspectStatus;
@@ -210,7 +210,16 @@ pub fn snapshot_for_window(app: &App) -> Rc<PerfSnapshot> {
         } else {
             slot.pose_telemetry.snapshot(slot.state.is_frozen())
         };
-        return Rc::new(PerfSnapshot::from_panel(panel, observed, pose, slot.current_allocator()));
+        // `PerfPanelState::fast_paths` is published together with `panel` (and synchronously by
+        // `control`), so it stays live, frozen-pinned, or cleared in lockstep with the snapshot.
+        let fast_paths = slot.state.fast_paths();
+        return Rc::new(PerfSnapshot::from_panel(
+            panel,
+            observed,
+            pose,
+            fast_paths,
+            slot.current_allocator(),
+        ));
     }
     Rc::new(PerfSnapshot::empty())
 }
@@ -496,6 +505,10 @@ fn handle_action(app: &mut App, action: PerfAction, tx: &mut Tx) {
                 let attr = PerfAttribution { spans: &spans, gauges: gauges.as_slice() };
                 let mut text = format_summary_text(Some(PANEL_TITLE), &snap, attr);
                 residency::append_summary(&mut text, res);
+                fast_paths::append_summary(&mut text, slot.state.fast_paths().as_ref());
+                let pose_tel = (slot.mode != PanelMode::Seeded)
+                    .then(|| slot.pose_telemetry.snapshot(slot.state.is_frozen()));
+                pose::append_summary(&mut text, pose_tel.as_ref());
                 Some(text)
             });
             if let Some(text) = copied {

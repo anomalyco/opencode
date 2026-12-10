@@ -17,6 +17,7 @@
 
 mod breakdown;
 pub mod export;
+mod fast_paths;
 mod panel;
 mod pose;
 pub mod process;
