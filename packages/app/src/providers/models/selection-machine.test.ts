@@ -4,6 +4,7 @@ import {
   createModelSelectionState,
   editSelection,
   selectChosenModel,
+  selectFallbackModel,
   selectPreview,
   selectSession,
   selectVariant,
@@ -355,7 +356,11 @@ describe("model selection machine", () => {
   })
 
   test("an external variant-only switch releases a stale override while preserving per-agent memory", () => {
-    const low: ModelChoice = { providerID: "provider-a", modelID: "model-one", variant: { type: "named", value: "low" } }
+    const low: ModelChoice = {
+      providerID: "provider-a",
+      modelID: "model-one",
+      variant: { type: "named", value: "low" },
+    }
     const planChoice: ModelChoice = { providerID: "provider-b", modelID: "model-two", variant: DEFAULT_VARIANT }
 
     const remoteHigh: DurableSelection = {
@@ -392,7 +397,11 @@ describe("model selection machine", () => {
   })
 
   test("an external switch clears an active commit wait and stays idempotent for duplicate echoes", () => {
-    const one: ModelChoice = { providerID: "provider-a", modelID: "model-one", variant: { type: "named", value: "low" } }
+    const one: ModelChoice = {
+      providerID: "provider-a",
+      modelID: "model-one",
+      variant: { type: "named", value: "low" },
+    }
 
     const oneTarget: CommitTarget = {
       agent: "build",
@@ -454,7 +463,11 @@ describe("model selection machine", () => {
 
   test("a delayed echo of a superseded commit does not clear a newer awaiting-ack commit", () => {
     const second: ModelChoice = { providerID: "provider-a", modelID: "model-two", variant: DEFAULT_VARIANT }
-    const third: ModelChoice = { providerID: "provider-b", modelID: "model-three", variant: { type: "named", value: "high" } }
+    const third: ModelChoice = {
+      providerID: "provider-b",
+      modelID: "model-three",
+      variant: { type: "named", value: "high" },
+    }
 
     const secondTarget: CommitTarget = {
       agent: "build",
@@ -518,8 +531,16 @@ describe("model selection machine", () => {
 
   test("a remote switch received while hydrating strips stale persisted overrides while keeping per-agent memory", () => {
     const stale: ModelChoice = { providerID: "provider-a", modelID: "model-one", variant: DEFAULT_VARIANT }
-    const planChoice: ModelChoice = { providerID: "provider-b", modelID: "model-two", variant: { type: "named", value: "low" } }
-    const newer: ModelChoice = { providerID: "provider-b", modelID: "model-two", variant: { type: "named", value: "high" } }
+    const planChoice: ModelChoice = {
+      providerID: "provider-b",
+      modelID: "model-two",
+      variant: { type: "named", value: "low" },
+    }
+    const newer: ModelChoice = {
+      providerID: "provider-b",
+      modelID: "model-two",
+      variant: { type: "named", value: "high" },
+    }
 
     const remote: DurableSelection = {
       agent: "build",
@@ -564,5 +585,24 @@ describe("model selection machine", () => {
       { type: "persist.write", sessionID: "ses_plain", selection: undefined },
       { type: "persist.write", sessionID: "ses_choices", selection: { choices: { plan: planChoice } } },
     ])
+  })
+})
+
+describe("selectFallbackModel", () => {
+  const openrouter = { providerID: "openrouter", modelID: "shared" }
+  const visibleModel = { providerID: "anthropic", modelID: "shared" }
+
+  test("skips models hidden from the picker", () => {
+    const hidden = new Set([openrouter])
+
+    expect(selectFallbackModel([openrouter, visibleModel], (model) => !hidden.has(model))).toBe(visibleModel)
+  })
+
+  test("keeps the first available model when every model is hidden", () => {
+    expect(selectFallbackModel([openrouter, visibleModel], () => false)).toBe(openrouter)
+  })
+
+  test("returns nothing without candidates", () => {
+    expect(selectFallbackModel([], () => true)).toBeUndefined()
   })
 })

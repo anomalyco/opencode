@@ -292,6 +292,11 @@ export function selectChosenModel(
     return { providerID: durable.model.providerID, modelID: durable.model.id }
 }
 
+/** The automatic model when nothing names one: the first model shown in the picker, else the first available. */
+export function selectFallbackModel<T extends ModelRef>(candidates: readonly T[], visible: (model: T) => boolean) {
+  return candidates.find(visible) ?? candidates[0]
+}
+
 /** The variant the selection asks for, when its model is still available. */
 export function selectVariant(
   local: Selection | undefined,
