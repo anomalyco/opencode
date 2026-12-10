@@ -12,6 +12,8 @@ import {
 import type { Model } from "@opencode/schema/model"
 import { getFilename } from "@opencode/util/path"
 import { Option, Schema } from "effect"
+import { extension } from "mime-types"
+import path from "path"
 import { fileURLToPath } from "url"
 import { Mime } from "../../mime.js"
 import { SessionMessage } from "../message.js"
@@ -70,18 +72,7 @@ export type AttachmentPaths = ReadonlyMap<FileAttachment, string>
 const isMediaAttachment = (file: FileAttachment) =>
   imageMimes.has(file.mime) || file.mime === "application/pdf" || Mime.audioVideo.has(file.mime)
 
-const extensions: Record<string, string> = {
-  "image/png": ".png",
-  "image/jpeg": ".jpg",
-  "image/gif": ".gif",
-  "image/webp": ".webp",
-  "application/pdf": ".pdf",
-}
-
 const mediaLabel = (file: FileAttachment, labelAllInline: boolean) => {
-  const location = attachmentLocation(file)
-  if (location !== undefined) return `Attached file: ${location}`
-
   if (file.source.type !== "inline") return undefined
   const mention = file.mention?.text
   const mentionName = mention?.startsWith("@") ? mention.slice(1) : undefined
@@ -99,28 +90,34 @@ const mediaLabel = (file: FileAttachment, labelAllInline: boolean) => {
   return undefined
 }
 
+const fileExtension = (file: FileAttachment) => {
+  const fromName = file.name ? path.extname(file.name) : ""
+  if (/^\.[A-Za-z0-9]{1,8}$/.test(fromName)) return fromName
+  const fromMime = extension(file.mime)
+  return fromMime ? `.${fromMime}` : undefined
+}
+
 /**
  * Names the stored file, which is read-only and has no extension. Says nothing about the media being visible: a model
  * without image or PDF input gets an error in its place. A copy of a read-only file is read-only too, hence the last step.
  */
-const storedFile = (file: FileAttachment, path: string, viewable: boolean) => {
-  const extension = /\.[A-Za-z0-9]{1,8}$/.exec(file.name ?? "")?.[0] ?? extensions[file.mime]
-  const mention = file.mention?.text
-  const name =
-    file.name !== undefined && mention !== undefined
-      ? ` "${file.name}" (${mention})`
-      : file.name !== undefined
-        ? ` "${file.name}"`
-        : mention !== undefined
-          ? ` (${mention})`
-          : ""
+const storedFile = (file: FileAttachment, savedPath: string, viewable: boolean) => {
+  const ext = fileExtension(file)
+  const label = [
+    viewable ? "The attached file" : "File",
+    file.name ? `"${file.name}"` : undefined,
+    file.mention?.text ? `(${file.mention.text})` : undefined,
+  ]
+    .filter((part): part is string => part !== undefined)
+    .join(" ")
+  const copyHint = ext ? `copy it to a path ending in ${ext}` : "copy it"
   return TextPart.make(
     [
-      `${viewable ? "The attached file" : "File"}${name} ${viewable ? "is also" : "is"} saved, read-only, at "${path}" (${file.mime}).`,
+      `${label} ${viewable ? "is also" : "is"} saved, read-only, at "${savedPath}" (${file.mime}).`,
       viewable ? undefined : "Read it with your file tools when you need its contents.",
-      `To edit or move it, copy it${extension === undefined ? "" : ` to a path ending in ${extension}`} and make the copy writable.`,
+      `To edit or move it, ${copyHint} and make the copy writable.`,
     ]
-      .filter((line) => line !== undefined)
+      .filter((line): line is string => line !== undefined)
       .join(" "),
   )
 }

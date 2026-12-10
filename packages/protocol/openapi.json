@@ -13531,7 +13531,7 @@
             }
           }
         },
-        "description": "Delete a blob and its bytes. A blob a message or pending prompt still shows answers 409; it goes when the session no longer shows it. Experimental: may change without compatibility guarantees.",
+        "description": "Delete a blob and its bytes. Returns 409 if it is still referenced by a session. Experimental: may change without compatibility guarantees.",
         "summary": "Delete blob"
       }
     },

@@ -39,21 +39,14 @@ import { SessionMessage } from "./message.js"
 import { SessionRecentText } from "./recent-text.js"
 import { toLLMMessages } from "./runner/to-llm-message.js"
 import type { SessionSchema } from "./schema.js"
-import { BlobV2Table } from "../blob-store/sql.js"
-import { BlobStore } from "../blob-store.js"
-import {
-  InstructionBlobTable,
-  InstructionStateTable,
-  LegacyBlobTable,
-  SessionMessageTable,
-  SessionTable,
-} from "./sql.js"
+import type { BlobStore } from "../blob-store.js"
+import { SessionBlob } from "./blob.js"
+import { InstructionBlobTable, InstructionStateTable, SessionMessageTable, SessionTable } from "./sql.js"
 import { SessionStored } from "./stored.js"
 import { SessionSystemPrompt } from "./system-prompt.js"
 
 type Db = Database.Interface["db"]
 type RawDraft = Omit<SCU.RawPart, "index" | "offsetTokens">
-type BlobMeta = { bytes: number; width: number | null; height: number | null; mime: string }
 type Slice = SCU.PromptPart & { wire: string; category: SCU.BucketID; ref: SCU.ItemRef }
 type ResolvedPrompt = { source: SCU.PromptSource; system: Slice[]; tools: SCU.PromptPart[] }
 type WireExtra = { gid?: string; dir?: "in" | "out"; isCm?: boolean; media?: { bytes: number; dim?: SCU.MediaDim } }
@@ -289,43 +282,7 @@ const loadToolBlobMeta = Effect.fnUntraced(function* (db: Db, msgs: readonly Ses
       if (p.type === "tool" && (p.state.status === "completed" || p.state.status === "error"))
         for (const c of p.state.content ?? []) if (isToolFileRef(c)) hashes.add(SessionStored.refHash(c.uri))
   }
-  const meta = new Map<string, BlobMeta>()
-  const cols = {
-    hash: BlobV2Table.hash,
-    bytes: BlobV2Table.bytes,
-    width: BlobV2Table.width,
-    height: BlobV2Table.height,
-    mime: BlobV2Table.mime,
-  }
-  for (const batch of DatabaseBatch.batches([...hashes], 1)) {
-    const rows = yield* db
-      .select(cols)
-      .from(BlobV2Table)
-      .where(inArray(BlobV2Table.hash, batch))
-      .all()
-      .pipe(Effect.orDie)
-    for (const { hash, ...rest } of rows) meta.set(hash, rest)
-  }
-  if (meta.size < hashes.size) {
-    const missing = [...hashes].filter((hash) => !meta.has(hash))
-    const legacyCols = {
-      hash: LegacyBlobTable.hash,
-      bytes: LegacyBlobTable.bytes,
-      width: LegacyBlobTable.width,
-      height: LegacyBlobTable.height,
-      mime: LegacyBlobTable.mime,
-    }
-    for (const batch of DatabaseBatch.batches(missing, 1)) {
-      const rows = yield* db
-        .select(legacyCols)
-        .from(LegacyBlobTable)
-        .where(inArray(LegacyBlobTable.hash, batch))
-        .all()
-        .pipe(Effect.orDie)
-      for (const { hash, ...rest } of rows) meta.set(hash, rest)
-    }
-  }
-  return meta as ReadonlyMap<string, BlobMeta>
+  return yield* SessionBlob.loadMeta(db, hashes, { referencedOnly: false })
 })
 
 const hydrateRecentText = Effect.fnUntraced(function* (
@@ -383,7 +340,7 @@ const makePut =
 function projectMessages(
   entries: ReadonlyArray<{ seq: number; message: SessionMessage.MediaInfo }>,
   targetModel: Model.Ref,
-  toolBlobs: ReadonlyMap<string, BlobMeta>,
+  toolBlobs: ReadonlyMap<string, SessionBlob.Meta>,
   paths: GlobalPaths,
 ): EpochItem[] {
   const items: EpochItem[] = []

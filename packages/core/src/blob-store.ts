@@ -32,7 +32,7 @@ export class InvalidCursorError extends Schema.TaggedError<InvalidCursorError>()
   message: Schema.String,
 }) {}
 
-/** A message or pending prompt still shows this blob, so it can't be deleted on its own. */
+/** A session message or pending prompt still references this blob, so it cannot be deleted directly. */
 export class InUseError extends Schema.TaggedError<InUseError>()("BlobStore.InUseError", {
   id: Schema.String,
   message: Schema.String,
@@ -258,7 +258,7 @@ const layer = Layer.effect(
               .limit(1)
               .get()
             if (shown !== undefined)
-              return yield* new InUseError({ id, message: `Blob ${id} is still shown in a session` })
+              return yield* new InUseError({ id, message: `Blob ${id} is still referenced by a session` })
             const removed = yield* tx
               .delete(BlobV2Table)
               .where(eq(BlobV2Table.id, id))
@@ -356,8 +356,10 @@ const layer = Layer.effect(
           yield* handle.writeAll(bytes.data).pipe(Effect.mapError(unavailable))
           yield* handle.sync.pipe(Effect.mapError(unavailable))
         }),
-      ).pipe(Effect.onError(() => unlink(part)))
-      yield* publish(part, hash).pipe(Effect.mapError(unavailable))
+      ).pipe(
+        Effect.andThen(publish(part, hash).pipe(Effect.mapError(unavailable))),
+        Effect.onError(() => unlink(part)),
+      )
     })
 
     // Session media delete their rows inside larger transactions that may still roll back, so they hand the hashes

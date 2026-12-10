@@ -186,8 +186,8 @@ export const InstructionStateTable = sqliteTable("instruction_state", {
 })
 
 /**
- * The session media store before `blob_v2`, kept only so older builds opened on this database still run: they
- * release refs from it on session delete, revert and inbox cancel whatever their flags say. Emptied by the upgrade.
+ * The session media store before `blob_v2`. Kept so older builds still run cleanly and pre-blob-store dev rows stay
+ * readable and releasable through `SessionBlob`'s fallback without migrating them at startup.
  */
 export const LegacyBlobTable = sqliteTable("blob", {
   hash: text().primaryKey(),

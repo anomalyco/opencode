@@ -340,7 +340,7 @@ export const projectAdmitted = Effect.fn("SessionInbox.projectAdmitted")(functio
   if (message !== undefined) return yield* Effect.die(new LifecycleConflict({ id: request.id }))
   const payload =
     request.item.type === "user"
-      ? encodeStoredUser(yield* SessionBlob.externalizePayload(db, request.item.payload))
+      ? encodeStoredUser(yield* SessionBlob.externalizePayload(request.item.payload))
       : request.item.type === "synthetic"
         ? encodeSynthetic(request.item.payload)
         : request.item.type === "compaction"

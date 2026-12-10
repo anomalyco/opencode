@@ -46,7 +46,7 @@ Returns: `{ data: Blob.Info }`
 
 ## DELETE /api/experimental/blob/{blobID} (experimental)
 
-Delete a blob and its bytes. A blob a message or pending prompt still shows answers 409; it goes when the session no longer shows it.
+Delete a blob and its bytes. Returns 409 if it is still referenced by a session.
 
 Parameters:
 - `blobID: string` A stored blob, such as a generated video or an uploaded image

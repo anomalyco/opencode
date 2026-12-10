@@ -194,10 +194,7 @@ const load = Effect.fnUntraced(function* (db: DatabaseService, hashes: ReadonlyS
         .where(inArray(LegacyBlobTable.hash, batch))
         .all()
         .pipe(Effect.orDie)) {
-        const hash = BlobStore.Hash.make(row.hash)
-        const data = Buffer.from(row.data).toString("base64")
-        remember(hash, data)
-        blobs.set(hash, data)
+        blobs.set(BlobStore.Hash.make(row.hash), Buffer.from(row.data).toString("base64"))
       }
   }
   return blobs
@@ -229,6 +226,7 @@ export const hydrateInbox = Effect.fnUntraced(function* (db: DatabaseService, ro
 
 /** What a client that fetches bytes itself learns about a blob. */
 export interface Meta {
+  readonly mime: string
   readonly bytes: number
   readonly width: number | null
   readonly height: number | null
@@ -259,18 +257,24 @@ const legacyReferenced = exists(
   sql`(select 1 from ${LegacyBlobRefTable} where ${LegacyBlobRefTable.hash} = ${LegacyBlobTable.hash})`,
 )
 
-const loadMeta = Effect.fnUntraced(function* (db: DatabaseService, hashes: ReadonlySet<BlobStore.Hash>) {
+export const loadMeta = Effect.fnUntraced(function* (
+  db: DatabaseService,
+  hashes: ReadonlySet<BlobStore.Hash>,
+  options?: { readonly referencedOnly?: boolean },
+) {
+  const referencedOnly = options?.referencedOnly ?? true
   const meta = new Map<string, Meta>()
   for (const batch of DatabaseBatch.batches([...hashes], 1)) {
     const found = yield* db
       .select({
         hash: BlobV2Table.hash,
+        mime: BlobV2Table.mime,
         bytes: BlobV2Table.bytes,
         width: BlobV2Table.width,
         height: BlobV2Table.height,
       })
       .from(BlobV2Table)
-      .where(and(inArray(BlobV2Table.hash, batch), referenced))
+      .where(referencedOnly ? and(inArray(BlobV2Table.hash, batch), referenced) : inArray(BlobV2Table.hash, batch))
       .all()
       .pipe(Effect.orDie)
     for (const { hash, ...rest } of found) meta.set(hash, rest)
@@ -281,18 +285,23 @@ const loadMeta = Effect.fnUntraced(function* (db: DatabaseService, hashes: Reado
       const found = yield* db
         .select({
           hash: LegacyBlobTable.hash,
+          mime: LegacyBlobTable.mime,
           bytes: LegacyBlobTable.bytes,
           width: LegacyBlobTable.width,
           height: LegacyBlobTable.height,
         })
         .from(LegacyBlobTable)
-        .where(and(inArray(LegacyBlobTable.hash, batch), legacyReferenced))
+        .where(
+          referencedOnly
+            ? and(inArray(LegacyBlobTable.hash, batch), legacyReferenced)
+            : inArray(LegacyBlobTable.hash, batch),
+        )
         .all()
         .pipe(Effect.orDie)
       for (const { hash, ...rest } of found) meta.set(hash, rest)
     }
   }
-  return meta
+  return meta as ReadonlyMap<string, Meta>
 })
 
 const keepFile =
@@ -447,7 +456,7 @@ export const stage = Effect.fnUntraced(function* (file: FileAttachment) {
 /** {@link externalize} for a user message or pending inbox user payload. */
 export const externalizePayload = Effect.fnUntraced(function* <
   T extends { readonly files?: ReadonlyArray<SessionStored.File> },
->(db: DatabaseService, input: T): Effect.fn.Return<T> {
+>(input: T): Effect.fn.Return<T> {
   if (input.files === undefined || !(yield* enabled)) return input
   const pending: Pending = new Map()
   const files = input.files.map((file) => fileRef(pending, file))
@@ -460,11 +469,8 @@ export const externalizePayload = Effect.fnUntraced(function* <
  * With `experimental.media_blob` on, moves inline user files and tool `data:` files into the blob store and returns the
  * message to store with refs in their place. Existing refs pass through.
  */
-export const externalize = Effect.fnUntraced(function* (
-  db: DatabaseService,
-  message: SessionMessage.Info | SessionStored.User,
-) {
-  if (message.type === "user") return yield* externalizePayload(db, message)
+export const externalize = Effect.fnUntraced(function* (message: SessionMessage.Info | SessionStored.User) {
+  if (message.type === "user") return yield* externalizePayload(message)
   if (message.type !== "assistant" || !(yield* enabled)) return message
   const pending: Pending = new Map()
   const content = message.content.map((part) => toolPartRefs(pending, part))
@@ -474,7 +480,7 @@ export const externalize = Effect.fnUntraced(function* (
 })
 
 /** {@link externalize} for one assistant part. Returns the same part when nothing moved. */
-export const externalizePart = Effect.fnUntraced(function* (db: DatabaseService, part: AssistantPart) {
+export const externalizePart = Effect.fnUntraced(function* (part: AssistantPart) {
   if (!(yield* enabled)) return part
   const pending: Pending = new Map()
   const stored = toolPartRefs(pending, part)
@@ -513,7 +519,7 @@ export function split<T extends MessageRow["data"] | InboxRow["payload"] | Part>
  * {@link split} for a message row copied into another session by a fork: saves the moved blobs and returns the row
  * to store. Callers check {@link ForkMedia} and record the copy's refs.
  */
-export const externalizeRow = Effect.fnUntraced(function* (db: DatabaseService, data: MessageRow["data"]) {
+export const externalizeRow = Effect.fnUntraced(function* (data: MessageRow["data"]) {
   const result = split(data)
   if (!result.moved) return data
   yield* save(result.blobs)
@@ -741,7 +747,7 @@ export function noteStored(stored: MessageRow["data"], message: SessionMessage.I
   if (message.type !== "user" || !("files" in stored)) return
   for (const [index, file] of (stored.files ?? []).entries()) {
     const decoded = message.files?.[index]
-    if (decoded && "data" in decoded && isFileRef(file)) storedHashes.set(decoded, SessionStored.refHash(file.uri))
+    if (decoded && isFileRef(file)) storedHashes.set(decoded, SessionStored.refHash(file.uri))
   }
 }
 
@@ -754,7 +760,7 @@ export function attachmentPaths(store: BlobStore.Interface, messages: ReadonlyAr
   for (const message of messages) {
     if (message.type !== "user") continue
     for (const file of message.files ?? []) {
-      if (!("data" in file) || file.source.type !== "inline" || keptInline.has(file.mime)) continue
+      if (file.source.type !== "inline" || keptInline.has(file.mime)) continue
       const hash =
         storedHashes.get(file) ?? hashes.get(file.data) ?? BlobStore.Bytes.of(Buffer.from(file.data, "base64")).hash
       if (existsSync(store.path(hash))) paths.set(file, store.path(hash))
