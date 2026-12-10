@@ -16,6 +16,10 @@ export function datetime(input: number): string {
   return `${localTime} · ${localDate}`
 }
 
+export function todayTimeOrDateTime(input: number): string {
+  return new Date(input).toDateString() === new Date().toDateString() ? time(input) : datetime(input)
+}
+
 export function number(num: number): string {
   // 999950+ would round to "1000.0K"
   if (num >= 999950) {
