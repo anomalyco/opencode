@@ -229,6 +229,14 @@ struct BgraFrame {
     bgra: Vec<u8>,
 }
 
+#[cfg(target_os = "linux")]
+type DmabufSink = Option<(
+    std::sync::Arc<std::sync::Mutex<crate::dmabuf_frames::TabFrames>>,
+    crate::handlers::Failures,
+)>;
+#[cfg(not(target_os = "linux"))]
+struct DmabufSink;
+
 /// Lazily retained software `OnPaint` backing buffers for compositing `PET_POPUP` over `PET_VIEW`.
 /// Holds zero heap buffers while no popup is open.
 #[derive(Default)]
@@ -238,9 +246,26 @@ pub(crate) struct CpuPopupState {
     view: Option<BgraFrame>,
     popup: Option<BgraFrame>,
     composited: bool,
+    #[cfg(target_os = "linux")]
+    dmabuf: DmabufSink,
 }
 
 impl CpuPopupState {
+    /// Linux: attaches the tab's linear dmabuf ring so `OnPaint` uploads directly without base64.
+    #[cfg(target_os = "linux")]
+    pub(crate) fn with_dmabuf(frames: &FrameRing, failures: crate::handlers::Failures) -> Self {
+        Self {
+            dmabuf: frames.as_ref().map(|ring| (ring.clone(), failures)),
+            ..Self::default()
+        }
+    }
+
+    fn dmabuf_sink(&self) -> DmabufSink {
+        #[cfg(target_os = "linux")]
+        { self.dmabuf.clone() }
+        #[cfg(not(target_os = "linux"))]
+        { DmabufSink }
+    }
     fn set_shown(&mut self, show: bool) -> Option<BgraFrame> {
         if show {
             self.shown = true;
@@ -273,13 +298,8 @@ impl CpuPopupState {
         }
     }
 
+    /// Stores and composites a `PET_VIEW` frame while a popup is open (`self.shown == true`).
     fn paint_view(&mut self, width: u32, height: u32, bgra: &[u8], scale: f32) -> Vec<u8> {
-        if !self.shown {
-            self.view = None;
-            self.popup = None;
-            self.composited = false;
-            return bgra.to_vec();
-        }
         self.view = Some(BgraFrame { width, height, bgra: bgra.to_vec() });
         if let Some(frame) = self.composite(scale) {
             frame.bgra
@@ -401,16 +421,19 @@ pub(crate) fn on_popup_show(
         return;
     }
     #[cfg(not(windows))]
-    let _ = (frames, browser);
-    if let Some(clean) = cpu_popup.lock().unwrap().set_shown(show)
+    let _ = frames;
+    let (clean, sink) = {
+        let mut state = cpu_popup.lock().unwrap();
+        let clean = state.set_shown(show);
+        let sink = clean.as_ref().map(|_| state.dmabuf_sink());
+        (clean, sink)
+    };
+    if let (Some(clean), Some(sink)) = (clean, sink)
         && awake
     {
-        out_tx.paint(tab_id, Paint {
-            frame_id: next_id(frame_seq),
-            width: clean.width,
-            height: clean.height,
-            bgra: clean.bgra,
-        });
+        emit_cpu_owned(tab_id, browser, next_id(frame_seq), clean, sink, out_tx);
+    } else {
+        let _ = browser;
     }
 }
 
@@ -437,16 +460,19 @@ pub(crate) fn on_popup_size(
         return;
     }
     #[cfg(not(windows))]
-    let _ = (frames, browser);
-    if let Some(frame) = cpu_popup.lock().unwrap().set_rect(parsed, scale)
+    let _ = frames;
+    let (frame, sink) = {
+        let mut state = cpu_popup.lock().unwrap();
+        let frame = state.set_rect(parsed, scale);
+        let sink = frame.as_ref().map(|_| state.dmabuf_sink());
+        (frame, sink)
+    };
+    if let (Some(frame), Some(sink)) = (frame, sink)
         && awake
     {
-        out_tx.paint(tab_id, Paint {
-            frame_id: next_id(frame_seq),
-            width: frame.width,
-            height: frame.height,
-            bgra: frame.bgra,
-        });
+        emit_cpu_owned(tab_id, browser, next_id(frame_seq), frame, sink, out_tx);
+    } else {
+        let _ = browser;
     }
 }
 
@@ -489,6 +515,48 @@ pub(crate) fn on_d3d_popup_paint(
     emit_d3d_outcome(tab_id, browser, outcome, out_tx);
 }
 
+#[cfg(target_os = "linux")]
+#[allow(clippy::too_many_arguments)]
+fn try_push_linux_dmabuf(
+    tab_id: u64,
+    browser: Option<&mut Browser>,
+    frame_id: u64,
+    width: u32,
+    height: u32,
+    bgra: &[u8],
+    sink: DmabufSink,
+    out_tx: &Output,
+) -> bool {
+    let Some((ring, failures)) = sink else {
+        return false;
+    };
+    let Some(effects) = ring.lock().unwrap().paint_cpu(width, height, bgra, frame_id) else {
+        return false;
+    };
+    let host = browser.and_then(|b| b.host());
+    crate::dmabuf_frames::run(effects, tab_id, out_tx, host.as_ref(), &move |f| {
+        let _ = failures.send(crate::Event::FramesFailed(f));
+    });
+    true
+}
+
+fn emit_cpu_owned(
+    tab_id: u64,
+    browser: Option<&mut Browser>,
+    frame_id: u64,
+    frame: BgraFrame,
+    sink: DmabufSink,
+    out_tx: &Output,
+) {
+    #[cfg(target_os = "linux")]
+    if try_push_linux_dmabuf(tab_id, browser, frame_id, frame.width, frame.height, &frame.bgra, sink, out_tx) {
+        return;
+    }
+    #[cfg(not(target_os = "linux"))]
+    let _ = (browser, sink);
+    out_tx.paint(tab_id, Paint { frame_id, width: frame.width, height: frame.height, bgra: frame.bgra });
+}
+
 /// Handles `RenderHandler::on_paint` for both `PET_VIEW` and `PET_POPUP` software BGRA frames.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn on_cpu_paint(
@@ -504,20 +572,45 @@ pub(crate) fn on_cpu_paint(
     out_tx: &Output,
 ) {
     if type_ == PaintElementType::VIEW {
-        let bgra = cpu_popup.lock().unwrap().paint_view(width, height, slice, scale);
-        out_tx.paint(tab_id, Paint { frame_id: next_id(frame_seq), width, height, bgra });
+        let (composited, sink) = {
+            let mut state = cpu_popup.lock().unwrap();
+            let sink = state.dmabuf_sink();
+            let composited = if !state.shown {
+                state.view = None;
+                state.popup = None;
+                state.composited = false;
+                None
+            } else {
+                Some(state.paint_view(width, height, slice, scale))
+            };
+            (composited, sink)
+        };
+        let frame_id = next_id(frame_seq);
+        if let Some(bgra) = composited {
+            emit_cpu_owned(tab_id, browser, frame_id, BgraFrame { width, height, bgra }, sink, out_tx);
+            return;
+        }
+        #[cfg(target_os = "linux")]
+        if try_push_linux_dmabuf(tab_id, browser, frame_id, width, height, slice, sink, out_tx) {
+            return;
+        }
+        #[cfg(not(target_os = "linux"))]
+        let _ = (browser, sink);
+        out_tx.paint(tab_id, Paint { frame_id, width, height, bgra: slice.to_vec() });
     } else if type_ == PaintElementType::POPUP {
-        match cpu_popup.lock().unwrap().paint_popup(width, height, slice, scale) {
-            CpuPopupPaint::Ignore => {}
-            CpuPopupPaint::NeedsView => invalidate_view(browser),
-            CpuPopupPaint::Frame(frame) => {
-                out_tx.paint(tab_id, Paint {
-                    frame_id: next_id(frame_seq),
-                    width: frame.width,
-                    height: frame.height,
-                    bgra: frame.bgra,
-                });
+        let (result, sink) = {
+            let mut state = cpu_popup.lock().unwrap();
+            let result = state.paint_popup(width, height, slice, scale);
+            let sink = matches!(result, CpuPopupPaint::Frame(_)).then(|| state.dmabuf_sink());
+            (result, sink)
+        };
+        match (result, sink) {
+            (CpuPopupPaint::Ignore, _) => { let _ = browser; }
+            (CpuPopupPaint::NeedsView, _) => invalidate_view(browser),
+            (CpuPopupPaint::Frame(frame), Some(sink)) => {
+                emit_cpu_owned(tab_id, browser, next_id(frame_seq), frame, sink, out_tx);
             }
+            (CpuPopupPaint::Frame(_), None) => unreachable!(),
         }
     }
 }

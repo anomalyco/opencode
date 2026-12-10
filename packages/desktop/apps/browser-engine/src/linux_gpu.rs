@@ -113,8 +113,8 @@ fn x_answers() -> bool {
     }
 }
 
-/// Chooses the platform; returns the render node to copy frames on, when the app imports
-/// dmabufs (`--dmabuf-device`) and an X server answers.
+/// Chooses the platform; returns the render node for linear dmabuf transport whenever the app
+/// imports dmabufs (`--dmabuf-device`) and a display backend (X11 or Wayland) answers.
 pub fn plan(node: Option<String>) -> Option<String> {
     let forced = std::env::var("OPENCODE_BROWSER_OZONE_PLATFORM").ok();
     let x = x_answers();
@@ -138,7 +138,7 @@ pub fn plan(node: Option<String>) -> Option<String> {
     if dmabuf_disabled() {
         return None;
     }
-    let chosen = node.filter(|_| matches!(ozone, Ozone::X11));
+    let chosen = node.filter(|_| matches!(ozone, Ozone::X11 | Ozone::Wayland));
     if let Some(ref render_node) = chosen {
         drop(RENDER_NODE.set(render_node.clone()));
     }
@@ -169,17 +169,22 @@ pub fn uses_host_clipboard() -> bool {
 /// The transport the engine starts with, from its EGL context's start.
 pub fn transport(gpu: Option<Result<Arc<Gpu>, String>>) -> Transport {
     let ozone = ozone();
-    match gpu {
-        Some(Ok(gpu)) => {
-            eprintln!("browser engine: ozone={ozone:?} transport=dmabuf ({})", gpu.node);
+    let fps = crate::input_fps::pane_fps();
+    match (ozone, gpu) {
+        (Ozone::X11, Some(Ok(gpu))) => {
+            eprintln!("browser engine: ozone={ozone:?} transport=dmabuf fps={fps} ({})", gpu.node);
             Transport::Dmabuf(gpu)
         }
-        Some(Err(reason)) => {
-            eprintln!("browser engine: ozone={ozone:?} transport=bgra ({reason})");
+        (Ozone::Wayland, Some(Ok(gpu))) => {
+            eprintln!("browser engine: ozone={ozone:?} transport=bgra-dmabuf fps={fps} ({})", gpu.node);
+            Transport::BgraDmabuf(gpu)
+        }
+        (_, Some(Err(reason))) => {
+            eprintln!("browser engine: ozone={ozone:?} transport=bgra fps={fps} ({reason})");
             Transport::Bgra
         }
-        None => {
-            eprintln!("browser engine: ozone={ozone:?} transport=bgra");
+        (_, None) | (Ozone::Headless, Some(Ok(_))) => {
+            eprintln!("browser engine: ozone={ozone:?} transport=bgra fps={fps}");
             Transport::Bgra
         }
     }

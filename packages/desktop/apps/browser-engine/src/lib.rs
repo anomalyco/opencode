@@ -25,6 +25,8 @@ mod keys;
 mod linux_gpu;
 #[cfg(target_os = "macos")]
 mod mac_app;
+#[cfg(target_os = "macos")]
+mod mach_tx;
 mod agent;
 mod cdp_ledger;
 mod cef_runtime;
@@ -715,22 +717,51 @@ fn read_messages(
 #[cfg(windows)]
 #[allow(unsafe_code)]
 fn end_children_with_engine() {
+    use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
+    use std::sync::OnceLock;
+    use windows::Win32::Foundation::HANDLE;
     use windows::Win32::System::JobObjects::{
-        AssignProcessToJobObject, CreateJobObjectW, JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE, JOBOBJECT_EXTENDED_LIMIT_INFORMATION,
-        JobObjectExtendedLimitInformation, SetInformationJobObject,
+        AssignProcessToJobObject, CreateJobObjectW, JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
+        JOBOBJECT_EXTENDED_LIMIT_INFORMATION, JobObjectExtendedLimitInformation,
+        SetInformationJobObject,
     };
     use windows::Win32::System::Threading::GetCurrentProcess;
-    // SAFETY: plain Win32 calls on a job this process owns; the handle is kept open on purpose
-    // (closing it is what ends the job's processes), so it's never closed here.
-    unsafe {
-        let Ok(job) = CreateJobObjectW(None, windows::core::PCWSTR::null()) else { return };
+
+    // A static `OnceLock` never drops, keeping the assigned job handle open until process exit
+    // (closing it after assignment would terminate the engine); if configuration or assignment
+    // fails, the local `OwnedHandle` drops and closes the unused handle once.
+    static JOB: OnceLock<Option<OwnedHandle>> = OnceLock::new();
+    let _ = JOB.get_or_init(|| {
+        // SAFETY: null security attributes and null name create a new anonymous job object
+        // owned exclusively by this process.
+        let raw = unsafe { CreateJobObjectW(None, windows::core::PCWSTR::null()) }.ok()?;
+        if raw.is_invalid() || raw.0.is_null() {
+            return None;
+        }
+        // SAFETY: `CreateJobObjectW` returned a non-null, non-invalid kernel handle with sole
+        // ownership transferred into `OwnedHandle`.
+        let job = unsafe { OwnedHandle::from_raw_handle(raw.0) };
+        let handle = HANDLE(job.as_raw_handle());
         let mut limits = JOBOBJECT_EXTENDED_LIMIT_INFORMATION::default();
         limits.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
-        let set = SetInformationJobObject(job, JobObjectExtendedLimitInformation, (&raw const limits).cast(), size_of::<JOBOBJECT_EXTENDED_LIMIT_INFORMATION>() as u32);
-        if set.is_ok() {
-            let _ = AssignProcessToJobObject(job, GetCurrentProcess());
+        // SAFETY: `handle` is a live job object handle owned by `job` and `limits` is valid for
+        // `size_of::<JOBOBJECT_EXTENDED_LIMIT_INFORMATION>()` bytes.
+        let set = unsafe {
+            SetInformationJobObject(
+                handle,
+                JobObjectExtendedLimitInformation,
+                (&raw const limits).cast(),
+                size_of::<JOBOBJECT_EXTENDED_LIMIT_INFORMATION>() as u32,
+            )
+        };
+        if set.is_err() {
+            return None;
         }
-    }
+        // SAFETY: `handle` is the configured job object and `GetCurrentProcess()` returns the
+        // pseudo-handle for this process.
+        let assigned = unsafe { AssignProcessToJobObject(handle, GetCurrentProcess()) };
+        assigned.is_ok().then_some(job)
+    });
 }
 
 #[cfg(target_os = "linux")]

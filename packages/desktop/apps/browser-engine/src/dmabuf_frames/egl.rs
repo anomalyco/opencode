@@ -44,6 +44,7 @@ pub const UNSIGNED_BYTE: u32 = 0x1401;
 pub const NO_ERROR: u32 = 0;
 
 const GBM_BO_USE_RENDERING: u32 = 1 << 2;
+pub const GBM_BO_TRANSFER_WRITE: u32 = 1 << 1;
 
 struct Lib(*mut c_void);
 
@@ -64,6 +65,9 @@ impl Lib {
 
 type QueryDmaBufModifiersFn =
     unsafe extern "C" fn(Display, i32, i32, *mut u64, *mut u32, *mut i32) -> u32;
+type GbmBoMapFn =
+    unsafe extern "C" fn(Bo, u32, u32, u32, u32, u32, *mut u32, *mut *mut c_void) -> *mut c_void;
+type GbmBoUnmapFn = unsafe extern "C" fn(Bo, *mut c_void);
 
 macro_rules! api {
     ($($field:ident: $name:literal => fn($($arg:ty),*) $(-> $ret:ty)?;)*) => {
@@ -71,6 +75,8 @@ macro_rules! api {
         pub struct Api {
             _libs: [Lib; 3],
             query_dmabuf_modifiers: Option<QueryDmaBufModifiersFn>,
+            gbm_bo_map: Option<GbmBoMapFn>,
+            gbm_bo_unmap: Option<GbmBoUnmapFn>,
             $(pub $field: unsafe extern "C" fn($($arg),*) $(-> $ret)?,)*
         }
 
@@ -96,11 +102,21 @@ macro_rules! api {
                     // SAFETY: `eglQueryDmaBufModifiersEXT` has the `EGL_EXT_image_dma_buf_import_modifiers` signature.
                     unsafe { std::mem::transmute::<*mut c_void, QueryDmaBufModifiersFn>(p) }
                 });
+                let gbm_bo_map = find("gbm_bo_map").ok().map(|p| {
+                    // SAFETY: `gbm_bo_map` has GBM's stable C transfer-mapping signature.
+                    unsafe { std::mem::transmute::<*mut c_void, GbmBoMapFn>(p) }
+                });
+                let gbm_bo_unmap = find("gbm_bo_unmap").ok().map(|p| {
+                    // SAFETY: `gbm_bo_unmap` has GBM's stable C unmap signature.
+                    unsafe { std::mem::transmute::<*mut c_void, GbmBoUnmapFn>(p) }
+                });
                 Ok(Self {
                     // SAFETY: each symbol has the signature its field declares (EGL 1.4, GLES 3.0,
                     // EGL_KHR_image_base, EGL_KHR_fence_sync, GL_OES_EGL_image, GBM).
                     $($field: unsafe { std::mem::transmute::<*mut c_void, unsafe extern "C" fn($($arg),*) $(-> $ret)?>(find($name)?) },)*
                     query_dmabuf_modifiers,
+                    gbm_bo_map,
+                    gbm_bo_unmap,
                     _libs: libs,
                 })
             }
@@ -236,6 +252,36 @@ impl Egl {
         let linear = 0u64;
         // SAFETY: the GBM device is live; one modifier.
         unsafe { (self.api.gbm_bo_create_with_modifiers2)(self.gbm, width, height, fourcc, &linear, 1, GBM_BO_USE_RENDERING) }
+    }
+
+    /// Whether `libgbm` exported both `gbm_bo_map` and `gbm_bo_unmap`.
+    pub fn can_bo_map(&self) -> bool {
+        self.api.gbm_bo_map.is_some() && self.api.gbm_bo_unmap.is_some()
+    }
+
+    /// Maps `(0, 0, width, height)` of a live GBM BO for CPU transfer; null on failure.
+    pub fn bo_map(
+        &self,
+        bo: Bo,
+        width: u32,
+        height: u32,
+        flags: u32,
+        stride: &mut u32,
+        map_data: &mut *mut c_void,
+    ) -> *mut c_void {
+        let Some(map) = self.api.gbm_bo_map else {
+            return std::ptr::null_mut();
+        };
+        // SAFETY: caller passes a live BO created on this GBM device and valid out pointers.
+        unsafe { map(bo, 0, 0, width, height, flags, stride, map_data) }
+    }
+
+    /// Unmaps a GBM BO transfer mapping obtained from `bo_map`.
+    pub fn bo_unmap(&self, bo: Bo, map_data: *mut c_void) {
+        if let Some(unmap) = self.api.gbm_bo_unmap {
+            // SAFETY: `map_data` came from a matching successful `bo_map` call on `bo`.
+            unsafe { unmap(bo, map_data) };
+        }
     }
 
     /// Waits until the GPU has run everything submitted so far. False if it failed or took over

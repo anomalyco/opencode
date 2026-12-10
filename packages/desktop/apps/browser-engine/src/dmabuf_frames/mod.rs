@@ -17,15 +17,20 @@
 //! driver) start directly in `Transport::Bgra` without opening shared-texture tabs.
 //!
 //! When the app rejects imported dmabufs (`HostMsg::DmabufFailed`), frames are read back from
-//! CEF's buffer to BGRA paints (`State::Readback`), keeping live tabs open. If a producer
-//! allocation, copy, or readback fails (or readback produces an all-zero transparent buffer),
-//! tabs reopen without shared textures (`Transport::Bgra`) so CEF paints BGRA directly.
+//! CEF's buffer to BGRA paints (`State::Readback`), keeping live tabs open. If CEF's inbound
+//! accelerated frame cannot be imported (e.g. `DRM_FORMAT_MOD_INVALID`), `Event::SourceFailed`
+//! reopens tabs in `Transport::BgraDmabuf` so `OnPaint` BGRA uploads into linear dmabufs. If
+//! outbound allocation, mapping, copy, or readback fails, the engine drops to `Transport::Bgra`.
 
+mod cpu_upload;
 mod egl;
 mod sync;
 mod trace;
+mod transport;
 mod watchdog;
 
+pub use cpu_upload::CpuBuffers;
+pub use transport::{Transport, TransportEffect};
 pub use watchdog::{AccelWatchdog, WatchdogEffect};
 
 use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
@@ -180,7 +185,7 @@ impl<'a> Source<'a> {
             }
         }
         // Reject implicit modifiers so cross-API Vulkan -> EGL import never guesses tiling
-        // from BO metadata (#1681, #2640); `ProducerFailed` reopens tabs in direct CEF BGRA.
+        // from BO metadata (#1681, #2640); `Event::SourceFailed` reopens tabs in `BgraDmabuf`.
         if info.modifier == MOD_INVALID {
             return Err(format!("CEF gave implicit dmabuf modifier {MOD_INVALID:#018x} for {} ({}x{} stride={} off={offset})", trace::format_label(fourcc), size.0, size.1, p.stride));
         }
@@ -552,10 +557,13 @@ pub enum State {
     Empty,
     /// Buffers the app has; `owed` when a frame was dropped with every buffer unread.
     Shared { buffers: Buffers, owed: Owed },
-    /// The app can't use the buffers: frames are read back to BGRA paints.
+    /// No CPU-upload linear buffers yet (`Transport::BgraDmabuf`).
+    CpuEmpty,
+    /// Linear dmabufs written from `OnPaint` BGRA slices (`Transport::BgraDmabuf`).
+    CpuShared { buffers: cpu_upload::CpuBuffers, owed: Owed },
+    /// The app can't use the buffers: frames go as BGRA socket paints.
     Readback,
-    /// Producer allocation, copy, or readback failed; waiting for tabs to reopen without shared
-    /// textures.
+    /// Producer failure; waiting for tabs to switch transport.
     Failed,
 }
 
@@ -566,18 +574,16 @@ pub enum Owed {
 }
 
 pub enum Event {
-    /// New buffers for the tab's size, and their pool for the app.
     Made(Buffers, Pool),
+    CpuMade(cpu_upload::CpuBuffers, Pool),
     Copied { slot: usize, frame_id: u64 },
-    /// A frame came with every buffer unread.
     Full,
-    /// The app has read `frame_id`, and every earlier frame, of pool `pool`.
     Read { pool: u64, frame_id: u64 },
-    /// The tab was hidden, or a new app connected: the buffers go.
     Released,
-    /// The app rejected imported dmabufs: read frames back from now on.
     ReadBack,
-    /// The engine couldn't allocate, copy, or read frames: reopen tabs without shared textures.
+    /// Inbound CEF accelerated frame rejected (e.g. `MOD_INVALID`): outbound GBM is still healthy.
+    SourceFailed(String),
+    /// Outbound buffer allocation, copy, or readback failed.
     ProducerFailed(String),
 }
 
@@ -589,12 +595,14 @@ pub enum Effect {
     Failed(Failure),
 }
 
-/// Why frames can't come as dmabufs.
+/// Why frames can't keep using the current dmabuf path.
 #[derive(Debug)]
 pub enum Failure {
-    /// The app couldn't import the engine's dmabufs: try reading frames back first.
+    /// The app couldn't import the engine's linear dmabufs.
     Share(String),
-    /// The engine couldn't allocate, copy, or read frames: reopen tabs without shared textures.
+    /// CEF's inbound accelerated dmabuf couldn't be imported (e.g. `MOD_INVALID`).
+    Source(String),
+    /// Outbound linear buffer allocation, copy, mapping, or readback failed.
     Read(String),
 }
 
@@ -604,22 +612,29 @@ pub fn step(state: &mut State, event: Event) -> Vec<Effect> {
             *state = State::Shared { buffers, owed: Owed::Nothing };
             vec![Effect::SendPool(pool)]
         }
+        Event::CpuMade(buffers, pool) => {
+            *state = State::CpuShared { buffers, owed: Owed::Nothing };
+            vec![Effect::SendPool(pool)]
+        }
         Event::Copied { slot, frame_id } => match state {
             State::Shared { buffers, .. } => {
                 buffers.slots[slot].holds = Holds::Unread(frame_id);
                 vec![Effect::SendFrame { pool: buffers.pool, slot, frame_id }]
             }
-            State::Empty | State::Readback | State::Failed => Vec::new(),
+            State::CpuShared { buffers, .. } => {
+                buffers.mark_unread(slot, frame_id);
+                vec![Effect::SendFrame { pool: buffers.pool, slot, frame_id }]
+            }
+            State::Empty | State::CpuEmpty | State::Readback | State::Failed => Vec::new(),
         },
         Event::Full => {
-            if let State::Shared { owed, .. } = state {
+            if let State::Shared { owed, .. } | State::CpuShared { owed, .. } = state {
                 *owed = Owed::Repaint;
             }
             Vec::new()
         }
         Event::Read { pool, frame_id } => match state {
             State::Shared { buffers, owed } if buffers.pool == pool => {
-                // The app shows only the newest frame, so a read of a frame frees every earlier one.
                 for slot in &mut buffers.slots {
                     if matches!(slot.holds, Holds::Unread(f) if f <= frame_id) {
                         slot.holds = Holds::Free;
@@ -628,32 +643,41 @@ pub fn step(state: &mut State, event: Event) -> Vec<Effect> {
                 if *owed == Owed::Repaint && buffers.free_slot().is_some() {
                     *owed = Owed::Nothing;
                     vec![Effect::Repaint]
-                } else {
-                    Vec::new()
-                }
+                } else { Vec::new() }
+            }
+            State::CpuShared { buffers, owed } if buffers.pool == pool => {
+                buffers.release_through(frame_id);
+                if *owed == Owed::Repaint && buffers.free_slot().is_some() {
+                    *owed = Owed::Nothing;
+                    vec![Effect::Repaint]
+                } else { Vec::new() }
             }
             _ => Vec::new(),
         },
         Event::Released => {
-            if let State::Shared { .. } = state {
-                *state = State::Empty;
+            match state {
+                State::Shared { .. } => *state = State::Empty,
+                State::CpuShared { .. } => *state = State::CpuEmpty,
+                _ => {}
             }
             Vec::new()
         }
         Event::ReadBack => match state {
-            State::Empty | State::Shared { .. } => {
+            State::Empty | State::Shared { .. } | State::CpuEmpty | State::CpuShared { .. } => {
                 *state = State::Readback;
                 vec![Effect::Repaint]
             }
             State::Readback | State::Failed => Vec::new(),
         },
-        Event::ProducerFailed(reason) => match state {
-            State::Failed => Vec::new(),
-            State::Empty | State::Shared { .. } | State::Readback => {
-                *state = State::Failed;
-                vec![Effect::Failed(Failure::Read(reason))]
-            }
-        },
+        Event::SourceFailed(reason) if !matches!(state, State::Failed) => {
+            *state = State::Failed;
+            vec![Effect::Failed(Failure::Source(reason))]
+        }
+        Event::ProducerFailed(reason) if !matches!(state, State::Failed) => {
+            *state = State::Failed;
+            vec![Effect::Failed(Failure::Read(reason))]
+        }
+        Event::SourceFailed(_) | Event::ProducerFailed(_) => Vec::new(),
     }
 }
 
@@ -693,7 +717,7 @@ impl TabFrames {
     }
 
     pub fn step(&mut self, event: Event) -> Vec<Effect> {
-        if matches!(event, Event::Released | Event::ReadBack | Event::ProducerFailed(_)) {
+        if matches!(event, Event::Released | Event::ReadBack | Event::SourceFailed(_) | Event::ProducerFailed(_)) {
             step_repaint(&mut self.repaint, RepaintEvent::Cleared);
         }
         step(&mut self.state, event)
@@ -702,7 +726,7 @@ impl TabFrames {
     /// CEF painted frame `frame_id` (its buffer valid during this call only).
     pub fn paint(&mut self, info: &AcceleratedPaintInfo, frame_id: u64) -> Vec<Effect> {
         self.gpu.note_accelerated_paint();
-        if matches!(self.state, State::Failed) {
+        if matches!(self.state, State::Failed | State::CpuEmpty | State::CpuShared { .. }) {
             return Vec::new();
         }
         let coded_w = info.extra.coded_size.width.max(0) as u32;
@@ -739,7 +763,7 @@ impl TabFrames {
         let gpu = self.gpu.clone();
         let (source, sync) = match Source::import(&gpu, info, crop) {
             Ok(imported) => imported,
-            Err(e) => return self.step(Event::ProducerFailed(e)),
+            Err(e) => return self.step(Event::SourceFailed(e)),
         };
         trace::log_acquire(frame_id, sync, traced);
         let out_size = (source.crop.width, source.crop.height);
@@ -756,7 +780,7 @@ impl TabFrames {
                     Err(e) => self.step(Event::ProducerFailed(e)),
                 };
             }
-            State::Failed => return Vec::new(),
+            State::Failed | State::CpuEmpty | State::CpuShared { .. } => return Vec::new(),
             State::Shared { buffers, .. } if buffers.size == out_size => {}
             State::Shared { .. } | State::Empty => {
                 // The old buffers go first, so a resize never holds two sets.
@@ -812,59 +836,6 @@ pub fn run(effects: Vec<Effect>, tab_id: u64, out: &Output, host: Option<&Browse
                 }
             }
             Effect::Failed(failure) => failed(failure),
-        }
-    }
-}
-
-/// How the engine's frames reach the app. It starts with dmabufs when the app asked for them
-/// and the engine's EGL context came up. When the app can't use them, frames are read back to
-/// BGRA paints; when Chromium's own frames can't be read, tabs are opened again without shared
-/// textures, painting BGRA on the CPU path. Both last for the engine's life.
-pub enum Transport {
-    Dmabuf(Arc<Gpu>),
-    Readback(Arc<Gpu>),
-    Bgra,
-}
-
-pub enum TransportEffect {
-    /// Every tab reads its frames back from now on.
-    ReadBackTabs,
-    /// Open every tab again without shared textures.
-    ReopenTabs,
-}
-
-impl Transport {
-    pub fn step(&mut self, failure: Failure) -> Option<TransportEffect> {
-        let (next, effect) = match (&*self, failure) {
-            (Transport::Dmabuf(gpu), Failure::Share(reason)) => {
-                eprintln!("browser engine: transport=readback ({reason})");
-                (Transport::Readback(gpu.clone()), TransportEffect::ReadBackTabs)
-            }
-            (Transport::Dmabuf(_) | Transport::Readback(_), Failure::Read(reason)) => {
-                eprintln!("browser engine: transport=bgra ({reason})");
-                (Transport::Bgra, TransportEffect::ReopenTabs)
-            }
-            (Transport::Readback(_), Failure::Share(_)) | (Transport::Bgra, _) => return None,
-        };
-        *self = next;
-        Some(effect)
-    }
-
-    /// Whether any `OnAcceleratedPaint` callback has arrived on this transport (always true once
-    /// in direct BGRA mode).
-    pub fn seen_accelerated_paint(&self) -> bool {
-        match self {
-            Transport::Dmabuf(gpu) | Transport::Readback(gpu) => gpu.seen_accelerated_paint(),
-            Transport::Bgra => true,
-        }
-    }
-
-    /// A new tab's frames: None when it paints without shared textures.
-    pub fn frames(&self) -> Option<TabFrames> {
-        match self {
-            Transport::Dmabuf(gpu) => Some(TabFrames::new(gpu.clone(), false)),
-            Transport::Readback(gpu) => Some(TabFrames::new(gpu.clone(), true)),
-            Transport::Bgra => None,
         }
     }
 }

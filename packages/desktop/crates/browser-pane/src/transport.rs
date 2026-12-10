@@ -943,29 +943,30 @@ pub(crate) fn wire_stream(stream: UnixStream, mach_service: Option<String>, link
             {
                 *link.dmabuf_pools.lock().unwrap_or_else(PoisonError::into_inner) = Some(pools.clone());
             }
-            let mut line = String::new();
             #[cfg(not(target_os = "linux"))]
-            let mut raw_buf: Vec<u8> = Vec::new();
+            let (mut line, mut raw_buf, mut last_large_at) =
+                (String::new(), Vec::<u8>::new(), Option::<std::time::Instant>::None);
             loop {
-                let shrink_line = line.len() <= 64 * 1024 && line.capacity() > 256 * 1024;
-                line.clear();
-                if shrink_line {
-                    line.shrink_to(64 * 1024);
-                }
+                #[cfg(target_os = "linux")]
+                let (line_bytes, line_at) = {
+                    let Ok((bytes, at)) = reader.read_line_bytes() else { break };
+                    if bytes.is_empty() || !link.current() { break; }
+                    (bytes, at)
+                };
                 #[cfg(not(target_os = "linux"))]
-                {
-                    let shrink_raw = raw_buf.len() <= 64 * 1024 && raw_buf.capacity() > 256 * 1024;
-                    raw_buf.clear();
-                    if shrink_raw {
-                        raw_buf.shrink_to(64 * 1024);
+                let line_bytes: &[u8] = {
+                    const SHRINK_IDLE: std::time::Duration = std::time::Duration::from_secs(5);
+                    if line.len() > 64 * 1024 || raw_buf.len() > 64 * 1024 {
+                        last_large_at = Some(std::time::Instant::now());
                     }
-                }
-                #[cfg(target_os = "linux")]
-                let Ok((1.., line_at)) = reader.read_line(&mut line) else { break };
-                #[cfg(target_os = "linux")]
-                if !link.current() { break; }
-                #[cfg(not(target_os = "linux"))]
-                {
+                    let idle = last_large_at.is_none_or(|t| t.elapsed() >= SHRINK_IDLE);
+                    line.clear();
+                    raw_buf.clear();
+                    if idle {
+                        if line.capacity() > 256 * 1024 { line.shrink_to(64 * 1024); }
+                        if raw_buf.capacity() > 256 * 1024 { raw_buf.shrink_to(64 * 1024); }
+                        last_large_at = None;
+                    }
                     match read_bounded_wire_line(&mut reader, &mut raw_buf, &mut line) {
                         BoundedLine::Line => {
                             if !link.current() { break; }
@@ -976,22 +977,33 @@ pub(crate) fn wire_stream(stream: UnixStream, mach_service: Option<String>, link
                         }
                         BoundedLine::Eof => break,
                     }
-                }
-                // The sidecar writes the type tag first. Borrow the large base64 field directly
-                // from the reusable line buffer. Other layouts still go through the wire enum.
-                if line.starts_with("{\"type\":\"cpu_frame\",")
-                    && let Ok(paint) = serde_json::from_str::<WirePaint>(&line)
-                {
-                    answers.heard(&link);
-                    #[cfg(target_os = "linux")]
-                    {
-                        frames.step(crate::dmabuf::Frames::Bgra);
-                        pools.lock().unwrap_or_else(PoisonError::into_inner).forget(paint.tab_id);
+                    line.as_bytes()
+                };
+                // Fast-path canonical `cpu_frame` lines directly from the receive buffer without
+                // a full-frame UTF-8 or JSON-escape scan; other field orders fall back to serde.
+                if line_bytes.starts_with(b"{\"type\":\"cpu_frame\",") {
+                    if let Some(paint) = parse_cpu_frame_bytes(line_bytes) {
+                        answers.heard(&link);
+                        #[cfg(target_os = "linux")]
+                        {
+                            frames.step(crate::dmabuf::Frames::Bgra);
+                            pools.lock().unwrap_or_else(PoisonError::into_inner).forget(paint.tab_id);
+                        }
+                        paint.push(&link.surfaces);
+                        continue;
                     }
-                    paint.push(&link.surfaces);
-                    continue;
+                    if let Ok(paint) = serde_json::from_slice::<WirePaint>(line_bytes) {
+                        answers.heard(&link);
+                        #[cfg(target_os = "linux")]
+                        {
+                            frames.step(crate::dmabuf::Frames::Bgra);
+                            pools.lock().unwrap_or_else(PoisonError::into_inner).forget(paint.tab_id);
+                        }
+                        paint.push(&link.surfaces);
+                        continue;
+                    }
                 }
-                let Ok(msg) = serde_json::from_str::<EngineMsg>(&line) else { continue };
+                let Ok(msg) = serde_json::from_slice::<EngineMsg>(line_bytes) else { continue };
                 answers.heard(&link);
                 // Straight to the tab's surface, which wakes the app itself.
                 if let EngineMsg::SharedFrame { tab_id, frame_id, width, height, texture, release_fence } = msg {
@@ -1077,7 +1089,15 @@ struct WirePaint<'a> {
     bgra_b64: &'a str,
 }
 
-impl WirePaint<'_> {
+struct WirePaintBytes<'a> {
+    tab_id: u64,
+    frame_id: u64,
+    width: u32,
+    height: u32,
+    bgra_b64: &'a [u8],
+}
+
+impl WirePaintBytes<'_> {
     fn push(self, surfaces: &Surfaces) {
         let surface = surfaces.lock().unwrap_or_else(PoisonError::into_inner).get(&self.tab_id).cloned();
         if let Some(surface) = surface && let Some(bytes) = decode_frame(self.width, self.height, self.bgra_b64) {
@@ -1085,6 +1105,52 @@ impl WirePaint<'_> {
             paint_event(PaintEvent::Frame);
         }
     }
+}
+
+impl WirePaint<'_> {
+    fn push(self, surfaces: &Surfaces) {
+        WirePaintBytes {
+            tab_id: self.tab_id,
+            frame_id: self.frame_id,
+            width: self.width,
+            height: self.height,
+            bgra_b64: self.bgra_b64.as_bytes(),
+        }
+        .push(surfaces);
+    }
+}
+
+fn take_ascii_u64(input: &[u8]) -> Option<(u64, &[u8])> {
+    let digits = input.iter().take_while(|b| b.is_ascii_digit()).count();
+    if digits == 0 {
+        return None;
+    }
+    let val = std::str::from_utf8(&input[..digits]).ok()?.parse::<u64>().ok()?;
+    Some((val, &input[digits..]))
+}
+
+/// Parses the canonical `serde_json` layout emitted by `opencode-browser-engine` for `CpuFrame`
+/// without scanning the multi-megabyte base64 payload for escapes (`base64::decode` validates it).
+fn parse_cpu_frame_bytes(line: &[u8]) -> Option<WirePaintBytes<'_>> {
+    let trimmed = line.strip_suffix(b"\n").unwrap_or(line);
+    let trimmed = trimmed.strip_suffix(b"\r").unwrap_or(trimmed);
+    let rest = trimmed.strip_prefix(b"{\"type\":\"cpu_frame\",\"tab_id\":")?;
+    let (tab_id, rest) = take_ascii_u64(rest)?;
+    let rest = rest.strip_prefix(b",\"frame_id\":")?;
+    let (frame_id, rest) = take_ascii_u64(rest)?;
+    let rest = rest.strip_prefix(b",\"width\":")?;
+    let (width, rest) = take_ascii_u64(rest)?;
+    let rest = rest.strip_prefix(b",\"height\":")?;
+    let (height, rest) = take_ascii_u64(rest)?;
+    let rest = rest.strip_prefix(b",\"bgra_b64\":\"")?;
+    let bgra_b64 = rest.strip_suffix(b"\"}")?;
+    let width = u32::try_from(width).ok()?;
+    let height = u32::try_from(height).ok()?;
+    let raw_len = (width as usize).checked_mul(height as usize)?.checked_mul(4)?;
+    if raw_len == 0 || base64::encoded_len(raw_len, true)? != bgra_b64.len() {
+        return None;
+    }
+    Some(WirePaintBytes { tab_id, frame_id, width, height, bgra_b64 })
 }
 
 pub(crate) enum PaintEvent { Navigate, Frame }
@@ -1117,7 +1183,7 @@ pub(crate) fn paint_event(event: PaintEvent) {
 }
 
 /// `on_paint` sends one tightly packed, top-down BGRA plane with standard padded base64.
-fn decode_frame(width: u32, height: u32, encoded: &str) -> Option<Vec<u8>> {
+fn decode_frame(width: u32, height: u32, encoded: &[u8]) -> Option<Vec<u8>> {
     let len = (width as usize).checked_mul(height as usize)?.checked_mul(4)?;
     if len == 0 || base64::encoded_len(len, true)? != encoded.len() {
         return None;

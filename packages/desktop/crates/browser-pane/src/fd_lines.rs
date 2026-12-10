@@ -9,6 +9,7 @@
 use std::collections::VecDeque;
 use std::io;
 use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
+use std::time::{Duration, Instant};
 
 use crate::transport::UnixStream;
 
@@ -16,6 +17,13 @@ use crate::transport::UnixStream;
 const READ: usize = 256 * 1024;
 /// Descriptors one read takes at most (a pool sends three).
 const MAX_FDS: usize = 16;
+/// Line size considered large for deferred buffer reclamation.
+const LARGE_LINE_BYTES: usize = 64 * 1024;
+/// Wait before shrinking a large read buffer so steady-state `CpuFrame` streaming avoids
+/// per-frame `mmap`/`munmap` and page-fault churn when small control messages interleave.
+const SHRINK_IDLE: Duration = Duration::from_secs(5);
+/// Inline `cmsg` storage covering `MAX_FDS` (`CMSG_SPACE(64)` is 80 B on 64-bit Linux).
+const STACK_CTRL_WORDS: usize = 16;
 
 pub(crate) struct FdLines {
     stream: UnixStream,
@@ -27,33 +35,48 @@ pub(crate) struct FdLines {
     base: u64,
     /// Each read's descriptors, with the stream range it covered.
     fds: VecDeque<(std::ops::Range<u64>, Vec<OwnedFd>)>,
+    /// When the last line exceeding `LARGE_LINE_BYTES` was delivered.
+    last_large_at: Option<Instant>,
 }
 
 impl FdLines {
     pub(crate) fn new(stream: UnixStream) -> Self {
-        Self { stream, buf: Vec::new(), start: 0, scanned: 0, base: 0, fds: VecDeque::new() }
+        Self {
+            stream,
+            buf: Vec::new(),
+            start: 0,
+            scanned: 0,
+            base: 0,
+            fds: VecDeque::new(),
+            last_large_at: None,
+        }
     }
 
-    /// Appends the next line, with its newline, to `line`, as `BufRead::read_line` does (0 at the
-    /// end), and returns its length and stream offset.
-    pub(crate) fn read_line(&mut self, line: &mut String) -> io::Result<(usize, u64)> {
-        loop {
+    /// Borrows the next line (including its trailing `\n`, or empty at EOF) directly from the
+    /// internal receive buffer without copying or re-validating UTF-8, along with its stream
+    /// offset for [`Self::take_fds`].
+    pub(crate) fn read_line_bytes(&mut self) -> io::Result<(&[u8], u64)> {
+        let end = loop {
             if let Some(i) = memchr::memchr(b'\n', &self.buf[self.scanned..]) {
-                let end = self.scanned + i + 1;
-                return self.take(line, end);
+                break self.scanned + i + 1;
             }
             self.scanned = self.buf.len();
             if self.start > 0 {
-                self.buf.drain(..self.start);
+                if self.start == self.buf.len() {
+                    self.buf.clear();
+                    self.maybe_shrink();
+                } else {
+                    self.buf.drain(..self.start);
+                }
                 self.base += self.start as u64;
                 self.scanned -= self.start;
                 self.start = 0;
             }
             if self.recv()? == 0 {
-                let end = self.buf.len();
-                return self.take(line, end);
+                break self.buf.len();
             }
-        }
+        };
+        Ok(self.take_bytes(end))
     }
 
     /// The descriptors sent with the pool line at stream offset `at`.
@@ -64,18 +87,28 @@ impl FdLines {
         }
     }
 
-    fn take(&mut self, line: &mut String, end: usize) -> io::Result<(usize, u64)> {
+    fn maybe_shrink(&mut self) {
+        if self.buf.capacity() > READ * 2
+            && self.last_large_at.is_none_or(|t| t.elapsed() >= SHRINK_IDLE)
+        {
+            self.buf.shrink_to(READ);
+            self.last_large_at = None;
+        }
+    }
+
+    fn take_bytes(&mut self, end: usize) -> (&[u8], u64) {
         let at = self.base + self.start as u64;
         // Reads that ended before this line are past: their unclaimed descriptors close.
         while self.fds.front().is_some_and(|(range, _)| range.end <= at) {
             self.fds.pop_front();
         }
-        let bytes = &self.buf[self.start..end];
-        line.push_str(std::str::from_utf8(bytes).map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))?);
-        let n = end - self.start;
+        let start = self.start;
+        if end - start > LARGE_LINE_BYTES {
+            self.last_large_at = Some(Instant::now());
+        }
         self.start = end;
         self.scanned = end;
-        Ok((n, at))
+        (&self.buf[start..end], at)
     }
 
     fn recv(&mut self) -> io::Result<usize> {
@@ -85,18 +118,24 @@ impl FdLines {
         let spare = self.buf.capacity() - len;
         // SAFETY: `len` is within the allocation; the spare capacity starts there.
         let mut iov = libc::iovec { iov_base: unsafe { self.buf.as_mut_ptr().add(len) }.cast(), iov_len: spare };
-        // SAFETY: CMSG_SPACE is a pure size computation. The buffer is u64s, so its headers are
-        // aligned as `cmsghdr` needs.
+        // SAFETY: CMSG_SPACE is a pure size computation. `u64` alignment satisfies `cmsghdr`.
         let space = unsafe { libc::CMSG_SPACE((MAX_FDS * size_of::<i32>()) as u32) } as usize;
-        let mut control = vec![0u64; space.div_ceil(8)];
+        let mut stack_ctrl = [0u64; STACK_CTRL_WORDS];
+        let mut heap_ctrl = Vec::new();
+        let ctrl_ptr = if space <= size_of_val(&stack_ctrl) {
+            stack_ctrl.as_mut_ptr().cast()
+        } else {
+            heap_ctrl.resize(space.div_ceil(8), 0u64);
+            heap_ctrl.as_mut_ptr().cast()
+        };
         // SAFETY: an all-zero msghdr is valid; its pointers are set to buffers that outlive the call.
         let mut msg: libc::msghdr = unsafe { std::mem::zeroed() };
         msg.msg_iov = &mut iov;
         msg.msg_iovlen = 1;
-        msg.msg_control = control.as_mut_ptr().cast();
+        msg.msg_control = ctrl_ptr;
         msg.msg_controllen = space as _;
         let n = loop {
-            // SAFETY: the iovec points at the buffer's spare capacity, the control at `control`.
+            // SAFETY: the iovec points at the buffer's spare capacity, the control at `ctrl_ptr`.
             let n = unsafe { libc::recvmsg(self.stream.as_raw_fd(), &mut msg, libc::MSG_CMSG_CLOEXEC) };
             if n >= 0 {
                 break n as usize;

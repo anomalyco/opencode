@@ -646,7 +646,8 @@ impl EngineManager {
             #[cfg(target_os = "linux")]
             HostMsg::FrameRead { tab_id, pool, frame_id } => {
                 if let Some(ring) = self.tabs.get(&tab_id).and_then(|t| t.frames.as_ref()) {
-                    self.run_frames(tab_id, ring.lock().unwrap().step(crate::dmabuf_frames::Event::Read { pool, frame_id }));
+                    let effects = ring.lock().unwrap().step(crate::dmabuf_frames::Event::Read { pool, frame_id });
+                    self.run_frames(tab_id, effects);
                 }
             }
             #[cfg(target_os = "linux")]
@@ -1134,19 +1135,7 @@ impl EngineManager {
             document: 0,
             audible: false,
         }));
-        #[cfg(windows)]
-        let frames: FrameRing = self
-            .gpu
-            .clone()
-            .map(|gpu| Arc::new(Mutex::new(crate::d3d_frames::TabFrames::new(gpu, tab_id))));
-        #[cfg(target_os = "linux")]
-        let frames: FrameRing = self.transport.frames().map(|f| Arc::new(Mutex::new(f)));
-        #[cfg(target_os = "macos")]
-        let frames: FrameRing = Arc::new(Mutex::new(crate::frame_crop::RepaintNeed::Idle));
-        #[cfg(any(windows, target_os = "linux"))]
-        let shared_texture = frames.is_some();
-        #[cfg(target_os = "macos")]
-        let shared_texture = true;
+        let (frames, shared_texture, cpu_popup) = self.new_tab_frame_state(tab_id);
         let awake = Arc::new(AtomicBool::new(true));
         let render = TabRenderHandler::new(
             tab_id,
@@ -1156,7 +1145,7 @@ impl EngineManager {
             Arc::new(AtomicU64::new(0)),
             awake.clone(),
             frames.clone(),
-            Arc::new(Mutex::new(crate::popup_paint::CpuPopupState::default())),
+            Arc::new(Mutex::new(cpu_popup)),
             #[cfg(target_os = "linux")]
             self.events.clone(),
             #[cfg(not(target_os = "linux"))]

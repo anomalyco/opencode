@@ -11,6 +11,41 @@ use super::EngineManager;
 use crate::frame_crop::ScreenInfoEvent;
 
 impl EngineManager {
+    /// Builds the per-tab frame ring, CEF `shared_texture_enabled` flag, and CPU popup state for
+    /// a newly created browser tab.
+    pub(super) fn new_tab_frame_state(
+        &self,
+        tab_id: u64,
+    ) -> (crate::handlers::FrameRing, bool, crate::popup_paint::CpuPopupState) {
+        use std::sync::{Arc, Mutex};
+        #[cfg(not(windows))]
+        let _ = tab_id;
+        #[cfg(windows)]
+        let frames: crate::handlers::FrameRing = self
+            .gpu
+            .clone()
+            .map(|gpu| Arc::new(Mutex::new(crate::d3d_frames::TabFrames::new(gpu, tab_id))));
+        #[cfg(target_os = "linux")]
+        let frames: crate::handlers::FrameRing = self.transport.frames().map(|f| Arc::new(Mutex::new(f)));
+        #[cfg(target_os = "macos")]
+        let frames: crate::handlers::FrameRing = Arc::new(Mutex::new(crate::frame_crop::RepaintNeed::Idle));
+        #[cfg(windows)]
+        let shared_texture = frames.is_some();
+        #[cfg(target_os = "linux")]
+        let shared_texture = self.transport.uses_shared_texture();
+        #[cfg(target_os = "macos")]
+        let shared_texture = true;
+        #[cfg(target_os = "linux")]
+        let cpu_popup = if shared_texture {
+            Default::default()
+        } else {
+            crate::popup_paint::CpuPopupState::with_dmabuf(&frames, self.events.clone())
+        };
+        #[cfg(not(target_os = "linux"))]
+        let cpu_popup = crate::popup_paint::CpuPopupState::default();
+        (frames, shared_texture, cpu_popup)
+    }
+
     /// Applies a viewport resize to `tab_id`, avoiding duplicate `notify_screen_info_changed()`
     /// roundtrips on constant-DPI drags while scheduling a trailing screen-info sync once settled.
     pub(super) fn handle_resize_tab(&mut self, tab_id: u64, width_pt: f32, height_pt: f32, scale: f32) {
@@ -118,12 +153,13 @@ impl EngineManager {
         }
         #[cfg(target_os = "linux")]
         {
-            let has_visible_accel_tab = self.tabs.values().any(|t| {
-                t.frames.is_some()
-                    && !t.is_popup
-                    && t.awake.load(Ordering::Acquire)
-                    && t.render_mode == super::lifecycle::TabRenderMode::Visible
-            });
+            let has_visible_accel_tab = self.transport.uses_shared_texture()
+                && self.tabs.values().any(|t| {
+                    t.frames.is_some()
+                        && !t.is_popup
+                        && t.awake.load(Ordering::Acquire)
+                        && t.render_mode == super::lifecycle::TabRenderMode::Visible
+                });
             match self.accel_watchdog.poll(now, has_visible_accel_tab, self.transport.seen_accelerated_paint()) {
                 crate::dmabuf_frames::WatchdogEffect::None => {}
                 crate::dmabuf_frames::WatchdogEffect::NudgeInvalidate => {
@@ -164,7 +200,8 @@ impl EngineManager {
             Some(TransportEffect::ReadBackTabs) => {
                 for (&tab_id, t) in &self.tabs {
                     let Some(ring) = &t.frames else { continue };
-                    self.run_frames(tab_id, ring.lock().unwrap().step(Event::ReadBack));
+                    let effects = ring.lock().unwrap().step(Event::ReadBack);
+                    self.run_frames(tab_id, effects);
                 }
             }
             Some(TransportEffect::ReopenTabs) => {
