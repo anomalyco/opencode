@@ -1,0 +1,295 @@
+//! Requests off the UI thread: `Server.RequestAsync`, `Server.PairAsync`, `Server.RpcAsync`,
+//! `Http.FetchAsync` (text & binary `Uint8Array`), and Workspace's files and downloads. Each
+//! returns a native JS `Promise` settled when the worker finishes.
+
+mod http;
+mod response;
+
+use std::rc::Rc;
+use std::time::Duration;
+
+use opencode_plugin_runtime::bindings::{TypedCompleter, services::{http as http_binding, server as server_binding}};
+use opencode_plugin_spec as spec;
+
+use super::{Completer, Data, DirectArgs, HostCtx, JsError, JsResult, Val, arg_str, arg_val, async_method, spec_half};
+use crate::App;
+use crate::plugin_host::cx;
+use crate::plugin_host::plugin::Kind;
+use crate::plugin_host::vm::Vmx;
+use response::dispatch_server_response;
+
+pub fn build(ctx: &mut HostCtx<'_>, vmx: &Rc<Vmx>, obj: Val) -> JsResult<()> {
+    http_binding::register(ctx, obj, spec_half(vmx.half.kind), Rc::new(http::HttpHost))
+}
+
+/// The apps that open a path, where the server the window works against shares this
+/// machine's files (`session.server.local`); none on another machine's.
+pub(super) fn open_in_apps() -> JsResult<Vec<spec::OpenInApp>> {
+    super::with_app("Workspace.OpenInApps", |app| {
+        Ok(crate::open_in::apps_for_plugin(app)
+            .into_iter()
+            .map(|(id, name)| spec::OpenInApp { id: id.to_owned(), name: name.to_owned() })
+            .collect())
+    })
+}
+
+/// `Workspace.Relative(path, directory)` with OS-level `verify_within_root` confinement.
+pub(super) fn relative_path(path: String, directory: String) -> JsResult<Option<String>> {
+    let Some(rel) = crate::tool_open::relative(&path, &directory) else {
+        return Ok(None);
+    };
+    // On local live servers, require OS-level `verify_within_root` as final authority
+    // (blocking symlink/junction escapes, non-fixed drives, and path differentials).
+    let verified = super::with_app("Workspace.Relative", |app| {
+        #[cfg(not(target_arch = "wasm32"))]
+        if app.can_reveal_outside() && app.live() {
+            let abs = opencode_kit::path::absolute(&directory, &rel);
+            return Ok(browser_policy::verify_within_root(&abs, &directory, false).is_some());
+        }
+        let _ = app;
+        Ok(true)
+    })?;
+    Ok(verified.then_some(rel))
+}
+
+/// Attaches handwritten `RequestAsync` onto the `Server` service object (lenient method-case
+/// normalization and unknown-method fallback to `POST`).
+pub(super) fn attach_server_asyncs(
+    ctx: &mut HostCtx<'_>,
+    vmx: &Rc<Vmx>,
+    obj: Val,
+) -> JsResult<()> {
+    let app_half = vmx.half.kind == Kind::App;
+    let is_builtin_goal = !app_half && vmx.half.is_builtin("goal");
+    async_method(ctx, obj, server_binding::KEY_REQUEST_ASYNC.as_str(), move |ctx, args, done| {
+        request(ctx, args, done, app_half, is_builtin_goal)
+    })
+}
+
+struct ServerReqParams {
+    directory: Option<String>,
+    headers: Vec<(String, String)>,
+    timeout: Option<Duration>,
+}
+
+fn server_opts_from_spec(
+    opts: Option<spec::ServerRequestOptions>,
+) -> (Option<String>, ServerReqParams) {
+    let opts = opts.unwrap_or_default();
+    let explicit_server = opts.server.filter(|s| !s.is_empty());
+    let directory = opts.directory.filter(|s| !s.is_empty());
+    let headers: Vec<(String, String)> = opts.headers.unwrap_or_default().into_iter().collect();
+    let timeout = opts
+        .timeout
+        .filter(|t| t.is_finite() && *t > 0.0)
+        .and_then(|t| Duration::try_from_secs_f64(t.clamp(1.0, 300.0)).ok());
+    (explicit_server, ServerReqParams { directory, headers, timeout })
+}
+
+fn decode_server_opts(
+    ctx: &HostCtx<'_>,
+    options: Val,
+) -> JsResult<(Option<String>, ServerReqParams)> {
+    let opts: Option<spec::ServerRequestOptions> = if options.is_nullish() {
+        None
+    } else {
+        Some(
+            Data::from_val(ctx, options)
+                .decode()
+                .map_err(|e| JsError::runtime(format!("ServerRequestOptions: {e}")))?,
+        )
+    };
+    Ok(server_opts_from_spec(opts))
+}
+
+fn dispatch_server(
+    app_half: bool,
+    explicit_server: Option<String>,
+    path: String,
+    work: impl FnOnce(&opencode_kit::client::Server, String) + Send + 'static,
+    on_unavailable: impl FnOnce(String),
+) -> JsResult<()> {
+    let path = if explicit_server.is_none() && app_half && !path.starts_with("local:") {
+        format!("local:{path}")
+    } else {
+        path
+    };
+    let mut work = Some(work);
+    let mut on_unavailable = Some(on_unavailable);
+    cx::with_app(|app| {
+        let (Some(work), Some(on_unavailable)) = (work.take(), on_unavailable.take()) else {
+            return;
+        };
+        if let Some(target) = explicit_server {
+            let key = super::session::resolve_server_key(&target);
+            let stripped = path.strip_prefix("local:").map(str::to_owned);
+            let clean = stripped.unwrap_or(path);
+            match super::session::live_server(app, &key) {
+                Some(srv) => crate::plugin_host::tasks::run(move || work(&srv, clean)),
+                None => on_unavailable(format!("Server {target:?} is not connected")),
+            }
+            return;
+        }
+        let local = path.starts_with("local:");
+        if !app.live() && (!local || crate::servers::runtime::own_server().is_none()) {
+            let error = if local { "This app has no local server" } else { "This window has no server" };
+            on_unavailable(error.into());
+            return;
+        }
+        let own = crate::servers::runtime::own_server();
+        let stripped = path.strip_prefix("local:").map(str::to_owned);
+        match (stripped, own) {
+            (Some(local), Some(own)) => {
+                crate::plugin_host::tasks::run(move || work(&own, local));
+            }
+            (local, _) => {
+                let path = local.unwrap_or(path);
+                app.job(move |srv| {
+                    work(srv, path);
+                    Box::new(|_: &mut App, _: &mut rune::Tx| {}) as crate::jobs::Apply
+                });
+            }
+        }
+    })
+    .ok_or_else(|| JsError::runtime("Server request needs a window"))?;
+    Ok(())
+}
+
+/// `Server.RequestAsync(method, path, body?, options?)`.
+fn request(
+    ctx: &mut HostCtx<'_>,
+    args: DirectArgs<'_>,
+    done: Completer,
+    app_half: bool,
+    is_builtin_goal: bool,
+) -> JsResult<()> {
+    let method = arg_str(ctx, args, 0)?;
+    let path = arg_str(ctx, args, 1)?;
+    let body_val = arg_val(args, 2);
+    let options = arg_val(args, 3);
+    let (explicit_server, params) = decode_server_opts(ctx, options)?;
+    let body = if body_val.is_nullish() {
+        None
+    } else {
+        Some(Data::from_val(ctx, body_val).to_json())
+    };
+    dispatch_server_response(app_half, is_builtin_goal, explicit_server, method, path, body, params, done)
+}
+
+/// `Server.PairAsync(options?)`: calls `POST /api/pair` on the target server.
+pub(super) fn pair_spec(
+    options: Option<spec::ServerRequestOptions>,
+    done: TypedCompleter<Option<spec::PairingCode>>,
+    app_half: bool,
+) -> JsResult<()> {
+    let (explicit_server, params) = server_opts_from_spec(options);
+    let done = std::sync::Arc::new(std::sync::Mutex::new(Some(done)));
+    let done_err = done.clone();
+    dispatch_server(
+        app_half,
+        explicit_server,
+        "/api/pair".to_owned(),
+        move |srv, clean| {
+            let res = srv
+                .plugin_request(
+                    "POST",
+                    &clean,
+                    None,
+                    params.directory.as_deref(),
+                    &params.headers,
+                    params.timeout,
+                )
+                .ok()
+                .filter(|(status, _, _)| (200..300).contains(status))
+                .and_then(|(_, json, _)| json)
+                .and_then(|v| {
+                    let obj = if v["data"].is_object() { &v["data"] } else { &v };
+                    let code = obj["code"].as_str().filter(|s| !s.is_empty())?.to_owned();
+                    let expires_in = obj["expires_in"]
+                        .as_i64()
+                        .or_else(|| obj["expiresIn"].as_i64())
+                        .or_else(|| obj["expires_in"].as_f64().map(|f| f as i64))
+                        .or_else(|| obj["expiresIn"].as_f64().map(|f| f as i64))
+                        .unwrap_or(300);
+                    Some(spec::PairingCode { code, expires_in })
+                });
+            if let Some(d) = done.lock().ok().and_then(|mut g| g.take()) {
+                d.resolve(res);
+            }
+        },
+        move |_| {
+            if let Some(d) = done_err.lock().ok().and_then(|mut g| g.take()) {
+                d.resolve(None);
+            }
+        },
+    )
+}
+
+fn valid_rpc_segment(seg: &str) -> bool {
+    !seg.is_empty()
+        && seg != "."
+        && seg != ".."
+        && !seg.chars().any(|c| c.is_control() || matches!(c, '/' | '\\' | '?' | '#' | '%'))
+}
+
+/// `Server.RpcAsync(rpcId, method, input?, options?)`: `POST /api/rpc/<rpcId>/<method>`.
+pub(super) fn rpc_spec(
+    ctx: &mut HostCtx<'_>,
+    rpc_id: String,
+    method: String,
+    input: Option<Val>,
+    options: Option<spec::ServerRequestOptions>,
+    done: TypedCompleter<spec::ServerResponse>,
+    app_half: bool,
+) -> JsResult<()> {
+    let (rpc_id, method) = (rpc_id.trim(), method.trim());
+    if !valid_rpc_segment(rpc_id) || !valid_rpc_segment(method) {
+        done.resolve(spec::ServerResponse {
+            ok: false,
+            status: 0,
+            json: None,
+            text: String::new(),
+            error: Some("invalid rpcId or method segment".into()),
+        });
+        return Ok(());
+    }
+    let (explicit_server, params) = server_opts_from_spec(options);
+    // `packages/protocol/src/groups/rpc.ts:7-18`, `packages/server/src/handlers/rpc.ts:8-12`:
+    // RPC POST bodies wrap the argument under `{ "input": ... }` (or `{}` when omitted).
+    let body = Some(match input {
+        None => serde_json::json!({}),
+        Some(v) => serde_json::json!({ "input": Data::from_val(ctx, v).to_json() }),
+    });
+    let path = format!(
+        "/api/rpc/{}/{}",
+        super::session::encode_uri(rpc_id),
+        super::session::encode_uri(method),
+    );
+    dispatch_server_response(
+        app_half,
+        false,
+        explicit_server,
+        "POST".to_owned(),
+        path,
+        body,
+        params,
+        done.into_raw(),
+    )
+}
+
+pub(super) fn save_download_spec(
+    name: String,
+    content: String,
+    done: TypedCompleter<spec::SaveResult>,
+) {
+    let persists = cx::with_app(App::persists).unwrap_or(false);
+    let saved = if persists {
+        opencode_kit::client::save_download(&name, &content)
+    } else {
+        Err("This window doesn't save files".to_owned())
+    };
+    done.resolve(match saved {
+        Ok(path) => spec::SaveResult { path: Some(path), error: None },
+        Err(e) => spec::SaveResult { path: None, error: Some(e) },
+    });
+}
