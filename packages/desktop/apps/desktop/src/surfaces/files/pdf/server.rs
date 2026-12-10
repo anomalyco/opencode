@@ -1,0 +1,382 @@
+//! Ephemeral loopback-only (`127.0.0.1:0`) HTTP/1.1 byte server for inline Files-pane PDF
+//! previews.
+//!
+//! Security properties:
+//! - Binds strictly to `127.0.0.1:0` (OS-assigned loopback port), lazily started on first PDF open.
+//! - Each preview receives a fresh 128-bit CSPRNG hex token bound to its exact `/{token}/{safe_name}`
+//!   path, verified in constant time and revoked immediately on reload, tab close, session forget,
+//!   or window close (dropping its `Arc<[u8]>`).
+//! - Validates `Host: 127.0.0.1:<port>` (blocking DNS rebinding) and rejects `Sec-Fetch-Site: cross-site`
+//!   or cross-origin `Origin` headers with `403 Forbidden`.
+//! - Serves `GET`/`HEAD` with RFC 7233 single byte ranges (`206`/`416`), `Content-Type: application/pdf`,
+//!   `Content-Disposition: inline`, `X-Content-Type-Options: nosniff`, `Cache-Control: no-store`,
+//!   `Referrer-Policy: no-referrer`, and `Cross-Origin-Resource-Policy: same-origin` so Chromium
+//!   hands bytes strictly to its built-in PDF viewer and never sniffs HTML/JS.
+
+use std::collections::HashMap;
+use std::io::{Read, Write};
+use std::net::{TcpListener, TcpStream};
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, OnceLock, RwLock};
+use std::time::Duration;
+
+const MAX_HEADER_BYTES: usize = 8 * 1024;
+const MAX_CONCURRENT_CONNS: usize = 16;
+const IO_TIMEOUT: Duration = Duration::from_secs(5);
+
+struct PdfEntry {
+    safe_name: String,
+    bytes: Arc<[u8]>,
+}
+
+pub(super) struct PdfHttpServer {
+    port: u16,
+    entries: Arc<RwLock<HashMap<String, PdfEntry>>>,
+}
+
+struct ConnGuard(Arc<AtomicUsize>);
+
+impl Drop for ConnGuard {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Ordering::AcqRel);
+    }
+}
+
+impl PdfHttpServer {
+    /// Returns the process-wide lazy loopback PDF server, binding `127.0.0.1:0` on first use.
+    pub(super) fn global() -> Result<Arc<Self>, String> {
+        static SERVER: OnceLock<Result<Arc<PdfHttpServer>, String>> = OnceLock::new();
+        SERVER.get_or_init(Self::start).clone()
+    }
+
+    fn start() -> Result<Arc<Self>, String> {
+        let listener = TcpListener::bind("127.0.0.1:0")
+            .map_err(|e| format!("Failed to start local PDF preview server: {e}"))?;
+        let port = listener
+            .local_addr()
+            .map_err(|e| format!("Failed to read local PDF preview port: {e}"))?
+            .port();
+        let entries: Arc<RwLock<HashMap<String, PdfEntry>>> = Arc::new(RwLock::new(HashMap::new()));
+        let accept_entries = Arc::clone(&entries);
+        let active_conns = Arc::new(AtomicUsize::new(0));
+        std::thread::Builder::new()
+            .name("files-pdf-http".into())
+            .spawn(move || accept_loop(listener, port, accept_entries, active_conns))
+            .map_err(|e| format!("Failed to spawn PDF preview listener: {e}"))?;
+        Ok(Arc::new(Self { port, entries }))
+    }
+
+    /// Registers `bytes` under a fresh 128-bit random token and returns `(token, loopback_url)`.
+    pub(super) fn register(&self, bytes: Arc<[u8]>, path: &str) -> Result<(String, String), String> {
+        let token = random_token()?;
+        let safe_name = safe_url_filename(path);
+        let url = format!("http://127.0.0.1:{}/{token}/{safe_name}", self.port);
+        self.entries
+            .write()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .insert(token.clone(), PdfEntry { safe_name, bytes });
+        Ok((token, url))
+    }
+
+    /// Immediately revokes `token`, dropping its `Arc<[u8]>` reference.
+    pub(super) fn revoke(&self, token: &str) {
+        if token.is_empty() {
+            return;
+        }
+        self.entries
+            .write()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .remove(token);
+    }
+}
+
+fn accept_loop(
+    listener: TcpListener,
+    port: u16,
+    entries: Arc<RwLock<HashMap<String, PdfEntry>>>,
+    active_conns: Arc<AtomicUsize>,
+) {
+    for incoming in listener.incoming() {
+        let Ok(stream) = incoming else { continue };
+        let prev = active_conns.fetch_add(1, Ordering::AcqRel);
+        if prev >= MAX_CONCURRENT_CONNS {
+            active_conns.fetch_sub(1, Ordering::AcqRel);
+            drop(stream);
+            continue;
+        }
+        let entries = Arc::clone(&entries);
+        let guard = ConnGuard(Arc::clone(&active_conns));
+        drop(
+            std::thread::Builder::new()
+                .name("files-pdf-conn".into())
+                .spawn(move || {
+                    let _guard = guard;
+                    handle_connection(stream, port, &entries);
+                }),
+        );
+    }
+}
+
+fn handle_connection(
+    mut stream: TcpStream,
+    port: u16,
+    entries: &RwLock<HashMap<String, PdfEntry>>,
+) {
+    let _ = stream.set_read_timeout(Some(IO_TIMEOUT));
+    let _ = stream.set_write_timeout(Some(IO_TIMEOUT));
+    let Some(req_bytes) = read_http_head(&mut stream) else {
+        return;
+    };
+    let Ok(head) = std::str::from_utf8(&req_bytes) else {
+        write_status(&mut stream, "400 Bad Request", None);
+        return;
+    };
+    let mut lines = head.split("\r\n");
+    let Some(req_line) = lines.next() else {
+        write_status(&mut stream, "400 Bad Request", None);
+        return;
+    };
+    let mut parts = req_line.split_ascii_whitespace();
+    let (Some(method), Some(target), Some(_version)) = (parts.next(), parts.next(), parts.next()) else {
+        write_status(&mut stream, "400 Bad Request", None);
+        return;
+    };
+    let is_head = match method {
+        "GET" => false,
+        "HEAD" => true,
+        _ => {
+            write_status(&mut stream, "405 Method Not Allowed", None);
+            return;
+        }
+    };
+    let expected_host = format!("127.0.0.1:{port}");
+    let expected_origin = format!("http://127.0.0.1:{port}");
+    let mut host_count = 0usize;
+    let mut host_valid = true;
+    let mut forbidden = false;
+    let mut range_header: Option<&str> = None;
+    for line in lines {
+        let Some((k, v)) = line.split_once(':') else {
+            continue;
+        };
+        let key = k.trim();
+        let val = v.trim();
+        if key.eq_ignore_ascii_case("host") {
+            host_count += 1;
+            host_valid &= val == expected_host;
+        } else if key.eq_ignore_ascii_case("sec-fetch-site") {
+            forbidden |= val.eq_ignore_ascii_case("cross-site");
+        } else if key.eq_ignore_ascii_case("origin") {
+            forbidden |= !val.eq_ignore_ascii_case(&expected_origin);
+        } else if key.eq_ignore_ascii_case("range") && range_header.is_none() {
+            range_header = Some(val);
+        }
+    }
+    if host_count != 1 || !host_valid || forbidden {
+        write_status(&mut stream, "403 Forbidden", None);
+        return;
+    }
+    let path_only = target.split(['?', '#']).next().unwrap_or("");
+    let Some((req_token, req_name)) = path_only.strip_prefix('/').and_then(|rest| rest.split_once('/')) else {
+        write_status(&mut stream, "404 Not Found", None);
+        return;
+    };
+    if req_token.len() != 32
+        || !req_token.bytes().all(|b| b.is_ascii_hexdigit())
+        || req_name.is_empty()
+        || req_name.contains('/')
+    {
+        write_status(&mut stream, "404 Not Found", None);
+        return;
+    }
+    let Some(bytes) = lookup_entry(entries, req_token, req_name) else {
+        write_status(&mut stream, "404 Not Found", None);
+        return;
+    };
+    let total = bytes.len();
+    match parse_single_range(range_header, total) {
+        RangeOutcome::Full => {
+            write_pdf_headers(&mut stream, "200 OK", total, None);
+            if !is_head {
+                let _ = stream.write_all(&bytes);
+            }
+        }
+        RangeOutcome::Partial(start, end) => {
+            let slice = &bytes[start..=end];
+            let cr = format!("bytes {start}-{end}/{total}");
+            write_pdf_headers(&mut stream, "206 Partial Content", slice.len(), Some(&cr));
+            if !is_head {
+                let _ = stream.write_all(slice);
+            }
+        }
+        RangeOutcome::Unsatisfiable => {
+            let cr = format!("bytes */{total}");
+            write_status(&mut stream, "416 Range Not Satisfiable", Some(&cr));
+        }
+    }
+    let _ = stream.flush();
+}
+
+fn lookup_entry(
+    entries: &RwLock<HashMap<String, PdfEntry>>,
+    req_token: &str,
+    req_name: &str,
+) -> Option<Arc<[u8]>> {
+    let map = entries
+        .read()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let mut matched: Option<Arc<[u8]>> = None;
+    for (token, entry) in map.iter() {
+        if ct_eq(token.as_bytes(), req_token.as_bytes()) && entry.safe_name == req_name {
+            matched = Some(Arc::clone(&entry.bytes));
+        }
+    }
+    matched
+}
+
+fn ct_eq(a: &[u8], b: &[u8]) -> bool {
+    if a.len() != b.len() {
+        return false;
+    }
+    let mut diff = 0u8;
+    for (&x, &y) in a.iter().zip(b.iter()) {
+        diff |= x ^ y;
+    }
+    std::hint::black_box(diff) == 0
+}
+
+enum RangeOutcome {
+    Full,
+    Partial(usize, usize),
+    Unsatisfiable,
+}
+
+fn parse_single_range(raw: Option<&str>, total: usize) -> RangeOutcome {
+    let Some(header) = raw else {
+        return RangeOutcome::Full;
+    };
+    let Some(spec) = header
+        .as_bytes()
+        .get(..6)
+        .is_some_and(|b| b.eq_ignore_ascii_case(b"bytes="))
+        .then(|| header[6..].trim())
+    else {
+        return RangeOutcome::Full;
+    };
+    if spec.contains(',') {
+        return RangeOutcome::Full;
+    }
+    let Some((start_s, end_s)) = spec.split_once('-') else {
+        return RangeOutcome::Unsatisfiable;
+    };
+    if total == 0 {
+        return RangeOutcome::Unsatisfiable;
+    }
+    let (start_s, end_s) = (start_s.trim(), end_s.trim());
+    if start_s.is_empty() {
+        let Ok(suffix) = end_s.parse::<usize>() else {
+            return RangeOutcome::Unsatisfiable;
+        };
+        if suffix == 0 {
+            return RangeOutcome::Unsatisfiable;
+        }
+        let start = total.saturating_sub(suffix);
+        return RangeOutcome::Partial(start, total - 1);
+    }
+    let Ok(start) = start_s.parse::<usize>() else {
+        return RangeOutcome::Unsatisfiable;
+    };
+    if start >= total {
+        return RangeOutcome::Unsatisfiable;
+    }
+    let end = if end_s.is_empty() {
+        total - 1
+    } else {
+        let Ok(e) = end_s.parse::<usize>() else {
+            return RangeOutcome::Unsatisfiable;
+        };
+        if e < start {
+            return RangeOutcome::Unsatisfiable;
+        }
+        e.min(total - 1)
+    };
+    RangeOutcome::Partial(start, end)
+}
+
+fn read_http_head(stream: &mut TcpStream) -> Option<Vec<u8>> {
+    let mut buf = Vec::with_capacity(512);
+    let mut tmp = [0u8; 512];
+    while buf.len() < MAX_HEADER_BYTES {
+        let n = stream.read(&mut tmp).ok()?;
+        if n == 0 {
+            return None;
+        }
+        buf.extend_from_slice(&tmp[..n]);
+        if let Some(end) = buf.windows(4).position(|w| w == b"\r\n\r\n") {
+            buf.truncate(end);
+            return Some(buf);
+        }
+    }
+    None
+}
+
+fn write_pdf_headers(stream: &mut TcpStream, status: &str, len: usize, content_range: Option<&str>) {
+    let mut out = format!(
+        "HTTP/1.1 {status}\r\n\
+         Content-Type: application/pdf\r\n\
+         Content-Disposition: inline\r\n\
+         Accept-Ranges: bytes\r\n\
+         X-Content-Type-Options: nosniff\r\n\
+         Cache-Control: no-store\r\n\
+         Referrer-Policy: no-referrer\r\n\
+         Cross-Origin-Resource-Policy: same-origin\r\n\
+         Content-Length: {len}\r\n\
+         Connection: close\r\n"
+    );
+    if let Some(cr) = content_range {
+        out.push_str(&format!("Content-Range: {cr}\r\n"));
+    }
+    out.push_str("\r\n");
+    let _ = stream.write_all(out.as_bytes());
+}
+
+fn write_status(stream: &mut TcpStream, status: &str, content_range: Option<&str>) {
+    let mut out = format!(
+        "HTTP/1.1 {status}\r\n\
+         X-Content-Type-Options: nosniff\r\n\
+         Cache-Control: no-store\r\n\
+         Content-Length: 0\r\n\
+         Connection: close\r\n"
+    );
+    if let Some(cr) = content_range {
+        out.push_str(&format!("Content-Range: {cr}\r\n"));
+    }
+    out.push_str("\r\n");
+    let _ = stream.write_all(out.as_bytes());
+}
+
+fn random_token() -> Result<String, String> {
+    let mut raw = [0u8; 16];
+    getrandom::fill(&mut raw).map_err(|e| format!("Failed to generate preview token: {e}"))?;
+    let mut hex = String::with_capacity(32);
+    for byte in raw {
+        use std::fmt::Write as _;
+        let _ = write!(hex, "{byte:02x}");
+    }
+    Ok(hex)
+}
+
+fn safe_url_filename(path: &str) -> String {
+    let base = opencode_kit::path::basename(path);
+    let mut clean: String = base
+        .chars()
+        .filter(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_'))
+        .take(96)
+        .collect();
+    if clean.is_empty() || clean.starts_with('.') {
+        clean = "document.pdf".into();
+    } else if !clean.to_ascii_lowercase().ends_with(".pdf") {
+        clean.push_str(".pdf");
+    }
+    clean
+}

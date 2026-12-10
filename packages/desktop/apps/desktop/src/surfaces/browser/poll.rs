@@ -455,7 +455,7 @@ impl App {
 
     fn sync_visible_browser_tabs_at(&mut self, now: Instant, hard_hidden: bool) {
         let side_closing = self.kernel.slots.untracked(&crate::panels::SIDE).closing.session().is_some();
-        let embeds_empty = self.kernel.slots.untracked(&crate::plugin_host::native::embeds::EMBEDS).entries.is_empty();
+        let embeds_empty = self.kernel.slots.untracked(&crate::plugin_host::native::embeds::EMBEDS).entries.is_empty() && crate::surfaces::files::pdf::is_empty(self);
         let stamp = if embeds_empty && !side_closing {
             let vis = &rune::Tracked::untracked(&self.workspace_panes.browser).visibility;
             if matches!(vis.slide, CloseSlide::Idle) {

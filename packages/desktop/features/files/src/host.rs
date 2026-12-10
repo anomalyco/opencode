@@ -334,6 +334,30 @@ pub trait FilesHost: opencode_kernel::AppEnv + opencode_kernel::AppFeedback {
         let _ = (p, sid, directory, path);
         None
     }
+    /// Returns the host's inline PDF viewer element for `(sid, path)`, if supported.
+    fn pdf_file_viewer(
+        &self,
+        p: &Pal,
+        sid: &str,
+        path: &str,
+        bytes: Option<&std::sync::Arc<[u8]>>,
+        size: usize,
+    ) -> Option<El> {
+        let _ = (p, sid, path, bytes, size);
+        None
+    }
+    /// Registers or refreshes bounded PDF bytes for inline preview of `(sid, path)`.
+    fn sync_pdf_preview(&mut self, sid: &str, path: &str, bytes: std::sync::Arc<[u8]>) {
+        let _ = (sid, path, bytes);
+    }
+    /// Tears down any active inline PDF preview for `(sid, path)` and revokes its grant.
+    fn close_pdf_preview(&mut self, sid: &str, path: &str) {
+        let _ = (sid, path);
+    }
+    /// Tears down all active inline PDF previews owned by session `sid`.
+    fn forget_pdf_session(&mut self, sid: &str) {
+        let _ = sid;
+    }
 
     /// Whether workspace-relative `path` should open as a live page in the embedded browser pane.
     fn opens_as_page(&self, path: &str) -> bool {

@@ -32,6 +32,10 @@ pub enum FilePayload {
     Binary(usize),
     /// A picture file's bytes (`image::is_image`).
     Image(Vec<u8>),
+    /// A PDF document's bounded bytes (`pdf::is_pdf`).
+    Pdf(Vec<u8>),
+    /// A PDF document exceeding `pdf::MAX_PDF_BYTES`; carries its byte length for fallback UI.
+    PdfTooLarge(usize),
     Missing,
     /// The read failed for another reason (the server away, a sign-in page answering): the raw
     /// error, which the panel says in words and which a reopen reads again. Desktop's
@@ -136,6 +140,13 @@ pub fn fetch_live_file_payload(server: &Server, directory: &str, path: &str) -> 
 fn payload(path: &str, bytes: Vec<u8>) -> FilePayload {
     if super::image::is_image(path) {
         return FilePayload::Image(bytes);
+    }
+    if super::pdf::is_pdf(path) {
+        return if bytes.len() > super::pdf::MAX_PDF_BYTES {
+            FilePayload::PdfTooLarge(bytes.len())
+        } else {
+            FilePayload::Pdf(bytes)
+        };
     }
     if bytes.contains(&0) {
         return FilePayload::Binary(bytes.len());

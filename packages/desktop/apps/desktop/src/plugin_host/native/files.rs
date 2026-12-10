@@ -481,6 +481,14 @@ pub fn version(app: &App, session: &str) -> u64 {
             videos.insert_hash(eh.finish());
         }
         videos.finish_into(&mut h);
+        let mut pdfs = super::UnorderedHash::default();
+        for (path, pdf) in &w.pdfs {
+            let mut eh = std::hash::DefaultHasher::new();
+            (path, pdf.size, pdf.bytes.is_some(), crate::surfaces::files::pdf::doc_version_stamp(app, session, path))
+                .hash(&mut eh);
+            pdfs.insert_hash(eh.finish());
+        }
+        pdfs.finish_into(&mut h);
         files.stage_size.get().map(f32::to_bits).hash(&mut h);
     }
     h.finish()
@@ -559,7 +567,11 @@ pub fn doc_version(app: &App, session: &str, path: &str) -> u64 {
         if let Some(v) = w.videos.get(path) {
             v.version_hash(&mut h);
         }
-        if w.images.contains_key(path) || w.videos.contains_key(path) {
+        if let Some(pdf) = w.pdfs.get(path) {
+            (pdf.size, pdf.bytes.is_some(), crate::surfaces::files::pdf::doc_version_stamp(app, session, path))
+                .hash(&mut h);
+        }
+        if w.images.contains_key(path) || w.videos.contains_key(path) || w.pdfs.contains_key(path) {
             app.kernel
                 .slots
                 .get(&crate::files::FILES)
@@ -600,6 +612,7 @@ pub fn view(a: &mut NodeArgs) -> Result<El, String> {
 /// Lands what the file engine read (plus any settled `ui.diffView` highlight chunks).
 pub fn poll(app: &mut App, tx: &mut Tx) -> bool {
     let mut changed = crate::files::poll_files(app, tx);
+    changed |= crate::surfaces::files::pdf::poll(app, tx);
     if opencode_code_view::any_pending_docs() {
         changed |= poll_custom_diff_highlights(app, tx);
     }

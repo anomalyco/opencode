@@ -293,28 +293,32 @@ pub fn ensure_file_loaded(host: &mut dyn FilesHost, session_id: &str, path: &str
             return;
         };
         let (_, contents) = load_fixture_workspace(fixture);
-        let pane = host.files_mut();
-        let wrap = pane.wrap;
-        // A file outside the folder, and a skill's virtual file, is no row of the tree.
-        if !crate::data::is_outside(path) {
-            pane.insert_known_file(session_id, path.to_owned());
-        }
-        let ws = pane.sessions.entry(session_id.to_owned()).or_default();
-        let mut doc = wrap.doc(path, "");
-        ws.invalidate_document(path);
-        if let Some(txt) = contents.get(path) {
-            doc.set_text(txt);
-            if let Some(table) = delimited::Table::parse(path, txt) {
-                ws.tables.insert(path.to_owned(), table.into());
+        let close_pdf = {
+            let pane = host.files_mut();
+            let wrap = pane.wrap;
+            // A file outside the folder, and a skill's virtual file, is no row of the tree.
+            if !crate::data::is_outside(path) {
+                pane.insert_known_file(session_id, path.to_owned());
             }
-            if let Some(page) = html::Page::parse(path, txt) {
-                ws.html.insert(path.to_owned(), page);
+            let ws = pane.sessions.entry(session_id.to_owned()).or_default();
+            let mut doc = wrap.doc(path, "");
+            let close_pdf = ws.invalidate_document(path);
+            if let Some(txt) = contents.get(path) {
+                doc.set_text(txt);
+                if let Some(table) = delimited::Table::parse(path, txt) {
+                    ws.tables.insert(path.to_owned(), table.into());
+                }
+                if let Some(page) = html::Page::parse(path, txt) {
+                    ws.html.insert(path.to_owned(), page);
+                }
+            } else {
+                doc.set_missing();
             }
-        } else {
-            doc.set_missing();
-        }
-        ws.docs.insert(path.to_owned(), doc);
-        ws.rebuild_tree();
+            ws.docs.insert(path.to_owned(), doc);
+            ws.rebuild_tree();
+            close_pdf
+        };
+        if close_pdf { host.close_pdf_preview(session_id, path); }
         return;
     };
 
@@ -472,10 +476,11 @@ pub fn start_read(host: &mut dyn FilesHost, sid: &str, path: &str, attempt: u64)
         let need_cache = crate::image::is_image(path) || (crate::image::is_svg(path) && !forced_source);
         (find, prior, need_cache)
     };
+    let Some(local_pdf) = crate::pdf::prepare_pdf_read(host, &server, sid, &directory, path) else { return };
     let pane = host.files_mut();
     let image_cache = need_image_cache.then(|| pane.image_cache());
     pane.reads
-        .start(&server, &directory, sid, path, attempt, find, prior, image_cache);
+        .start(&server, &directory, sid, path, attempt, find, prior, image_cache, local_pdf);
 }
 
 /// Opens workspace-relative `path` (local or remote) as an isolated `oc-preview://` tab.
@@ -565,23 +570,21 @@ pub fn prepare_preview_reload(host: &mut dyn FilesHost, sid: &str, path: &str) -
         }
         return false;
     }
-    let pane = host.files_mut();
-    let running = pane.reads.running(sid, path);
-    let Some(ws) = pane.sessions.get_mut(sid) else {
-        return running;
+    let (result, close_pdf) = {
+        let pane = host.files_mut();
+        let running = pane.reads.running(sid, path);
+        let Some(ws) = pane.sessions.get_mut(sid) else { return running };
+        // Do not include `evicted_docs`: `ensure_file_loaded` already kicks off read attempt #1
+        // when `ws.docs` lacks `path`, so returning `true` here would force a duplicate download.
+        let has_content = ws.docs.get(path).is_some_and(|d| d.content().has_content())
+            || ws.evicted_images.contains_key(path);
+        let close_pdf = ws.docs.get(path)
+            .is_some_and(|d| d.content().is_missing() || d.content().is_failed())
+            && ws.invalidate_document(path);
+        (has_content || running, close_pdf)
     };
-    // Do not include `evicted_docs`: `ensure_file_loaded` already kicks off read attempt #1
-    // when `ws.docs` lacks `path`, so returning `true` here would force a duplicate download.
-    let has_content = ws.docs.get(path).is_some_and(|d| d.content().has_content())
-        || ws.evicted_images.contains_key(path);
-    if ws
-        .docs
-        .get(path)
-        .is_some_and(|d| d.content().is_missing() || d.content().is_failed())
-    {
-        ws.invalidate_document(path);
-    }
-    has_content || running
+    if close_pdf { host.close_pdf_preview(sid, path); }
+    result
 }
 
 /// Opens `path` directly in the Files code viewer in forced source mode (never bouncing back to
@@ -716,6 +719,7 @@ pub(crate) fn prune_closed_tabs(host: &mut dyn FilesHost, sid: &str, keep_path: 
         pane.maybe_drop_image_cache();
     }
     for path in &stale {
+        host.close_pdf_preview(sid, path);
         watch::unwatch(host, sid, path);
     }
 }

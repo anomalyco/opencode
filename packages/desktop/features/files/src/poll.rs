@@ -458,7 +458,7 @@ fn land_read(host: &mut dyn FilesHost, landed: content::Landed, tx: &mut Tx) -> 
         }
         _ => None,
     };
-    let link = {
+    let (link, pdf_sync) = {
         let pane = host.files_mut();
         let wrap = pane.wrap;
         let seq = pane.next_image_seq();
@@ -503,19 +503,37 @@ fn land_read(host: &mut dyn FilesHost, landed: content::Landed, tx: &mut Tx) -> 
         ws.evicted_docs.remove(&path);
         ws.doc_last_used.insert(path.clone(), dseq);
         let doc = ws.docs.entry(path.clone()).or_insert_with(|| wrap.doc(&path, ""));
+        let mut pdf_sync: Option<Option<std::sync::Arc<[u8]>>> = None;
         match body {
-            content::Body::Text(text) | content::Body::Svg { text, .. } => doc.refresh(text),
+            content::Body::Text(text) | content::Body::Svg { text, .. } => {
+                if ws.pdfs.remove(&path).is_some() { pdf_sync = Some(None); }
+                doc.refresh(text);
+            }
             content::Body::Html(text, document) => {
+                if ws.pdfs.remove(&path).is_some() { pdf_sync = Some(None); }
                 doc.refresh(text);
                 ws.html.insert(path.clone(), document);
             }
             content::Body::Table(text, document) => {
+                if ws.pdfs.remove(&path).is_some() { pdf_sync = Some(None); }
                 doc.refresh(text);
                 ws.tables.insert(path.clone(), document);
             }
-            content::Body::Binary(sz) | content::Body::Image { len: sz, .. } => doc.set_binary(sz),
-            content::Body::Missing => doc.set_missing(),
+            content::Body::Pdf { len, data } => {
+                doc.set_binary(len);
+                ws.pdfs.insert(path.clone(), crate::pdf::FilePdf { size: len, bytes: data.clone() });
+                pdf_sync = Some(data);
+            }
+            content::Body::Binary(sz) | content::Body::Image { len: sz, .. } => {
+                if ws.pdfs.remove(&path).is_some() { pdf_sync = Some(None); }
+                doc.set_binary(sz);
+            }
+            content::Body::Missing => {
+                if ws.pdfs.remove(&path).is_some() { pdf_sync = Some(None); }
+                doc.set_missing();
+            }
             content::Body::Failed(_) => {
+                if ws.pdfs.remove(&path).is_some() { pdf_sync = Some(None); }
                 if let Some((what, words)) = failed_msg {
                     doc.set_failed(what, words);
                 }
@@ -527,8 +545,13 @@ fn land_read(host: &mut dyn FilesHost, landed: content::Landed, tx: &mut Tx) -> 
         }
         let link = ws.link_opens.remove(&path);
         pane.maybe_drop_image_cache();
-        link
+        (link, pdf_sync)
     };
+    match pdf_sync {
+        Some(Some(bytes)) => host.sync_pdf_preview(&sid, &path, bytes),
+        Some(None) => host.close_pdf_preview(&sid, &path),
+        None => {}
+    }
     if let Some(link) = link {
         links::finish_file_link(host, &sid, &path, link, tx);
     }
@@ -625,6 +648,7 @@ pub fn key_files(host: &mut dyn FilesHost, ev: &KeyEvent, tx: &mut Tx) -> bool {
             }
         }
         if let Some(ws) = host.files_mut().sessions.get_mut(&sid)
+            && !ws.pdfs.contains_key(&path)
             && let Some(doc) = ws.docs.get_mut(&path)
         {
             return doc.handle_key(&scroll_key, ev, tx, &FilesKeyMatch);

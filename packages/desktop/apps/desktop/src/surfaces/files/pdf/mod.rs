@@ -1,0 +1,581 @@
+//! Inline PDF preview host for the Files pane: manages bounded loopback preview tokens (`server`)
+//! and isolated `ContextKind::Private` browser-pane tabs rendering workspace/remote PDFs inline
+//! with Chromium's built-in PDF viewer.
+
+#[cfg(not(target_arch = "wasm32"))]
+mod server;
+mod view;
+
+use std::sync::Arc;
+
+use opencode_kernel::Slot;
+use rune::Tx;
+
+#[cfg(not(target_arch = "wasm32"))]
+use std::collections::HashMap;
+#[cfg(not(target_arch = "wasm32"))]
+use std::hash::{Hash, Hasher};
+#[cfg(not(target_arch = "wasm32"))]
+use browser_pane::{ContextKind, EngineStatus};
+
+use crate::App;
+#[cfg(not(target_arch = "wasm32"))]
+use crate::files::FilesHost;
+#[cfg(not(target_arch = "wasm32"))]
+use crate::surfaces::browser::links::LinkSource;
+#[cfg(not(target_arch = "wasm32"))]
+use server::PdfHttpServer;
+
+pub use view::view;
+
+pub(crate) static PDF_PREVIEWS: Slot<PdfPreviews> = Slot::new();
+
+#[cfg(not(target_arch = "wasm32"))]
+pub(super) struct PdfPreviewEntry {
+    pub(super) token: String,
+    pub(super) url: String,
+    pub(super) tab_id: Option<u64>,
+    pub(super) bytes_rev: u64,
+    pub(super) last_loading: bool,
+    pub(super) last_load_error: Option<String>,
+    pub(super) error: Option<String>,
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+#[derive(Default)]
+pub struct PdfPreviews {
+    pub(super) entries: HashMap<(String, String), PdfPreviewEntry>,
+    pub(super) tab_to_file: HashMap<u64, (String, String)>,
+    pub(super) focused_tab: Option<u64>,
+    pub(super) rev: u64,
+    pub(super) last_status_seq: u64,
+}
+
+#[cfg(target_arch = "wasm32")]
+#[derive(Default)]
+pub struct PdfPreviews;
+
+/// Returns `true` when no inline PDF preview entries are active (fast-path guard).
+pub fn is_empty(app: &App) -> bool {
+    #[cfg(target_arch = "wasm32")]
+    {
+        let _ = app;
+        true
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        app.kernel
+            .slots
+            .try_untracked(&PDF_PREVIEWS)
+            .is_none_or(|p| p.entries.is_empty())
+    }
+}
+
+/// Whether `tab_id` belongs to an inline Files-pane PDF preview (hidden from user browser tabs).
+pub fn is_pdf_tab(app: &App, tab_id: u64) -> bool {
+    #[cfg(target_arch = "wasm32")]
+    {
+        let _ = (app, tab_id);
+        false
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        app.kernel
+            .slots
+            .try_untracked(&PDF_PREVIEWS)
+            .is_some_and(|p| p.tab_to_file.contains_key(&tab_id))
+    }
+}
+
+/// Browser tab IDs for inline PDF previews currently visible in any open pane (or actively loading).
+#[cfg(not(target_arch = "wasm32"))]
+pub fn active_visible_tab_ids(app: &App) -> Vec<u64> {
+    let Some(pdfs) = app.kernel.slots.try_untracked(&PDF_PREVIEWS) else {
+        return Vec::new();
+    };
+    if pdfs.entries.is_empty() {
+        return Vec::new();
+    }
+    let host = &rune::Tracked::untracked(&app.workspace_panes.browser).host;
+    let mut out = Vec::new();
+    for entry in pdfs.entries.values() {
+        if let Some(tid) = entry.tab_id
+            && host.tab(tid).is_some_and(|t| t.loading)
+            && !out.contains(&tid)
+        {
+            out.push(tid);
+        }
+    }
+    let parent_visible = !app.window.hidden
+        && !rune::Tracked::untracked(&app.workspace_panes.browser)
+            .visibility
+            .window
+            .is_hidden()
+        && !app.settings_open();
+    if !parent_visible {
+        return out;
+    }
+    for (sid, path) in app.visible_file_tabs() {
+        if let Some(entry) = pdfs.entries.get(&(sid, path))
+            && let Some(tid) = entry.tab_id
+            && host.tab(tid).is_some()
+            && !out.contains(&tid)
+        {
+            out.push(tid);
+        }
+    }
+    out
+}
+
+/// Handles an engine-initiated tab close for an inline PDF preview tab.
+pub fn on_engine_tab_closed(app: &mut App, tab_id: u64) -> bool {
+    #[cfg(target_arch = "wasm32")]
+    {
+        let _ = (app, tab_id);
+        false
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        let Some(key) = app.kernel.slots.get_mut(&PDF_PREVIEWS).tab_to_file.remove(&tab_id) else {
+            return false;
+        };
+        let pdfs = app.kernel.slots.get_mut(&PDF_PREVIEWS);
+        if pdfs.focused_tab == Some(tab_id) {
+            pdfs.focused_tab = None;
+        }
+        if let Some(entry) = pdfs.entries.get_mut(&key)
+            && entry.tab_id == Some(tab_id)
+        {
+            entry.tab_id = None;
+        }
+        pdfs.rev = pdfs.rev.wrapping_add(1);
+        crate::plugin_host::bump();
+        true
+    }
+}
+
+/// Closes every inline PDF preview tab and revokes all loopback tokens (window close / quit).
+pub fn close_all(app: &mut App) {
+    #[cfg(target_arch = "wasm32")]
+    {
+        let _ = app;
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        if is_empty(app) {
+            return;
+        }
+        let entries = std::mem::take(&mut app.kernel.slots.get_mut(&PDF_PREVIEWS).entries);
+        {
+            let pdfs = app.kernel.slots.get_mut(&PDF_PREVIEWS);
+            pdfs.tab_to_file.clear();
+            pdfs.focused_tab = None;
+            pdfs.rev = pdfs.rev.wrapping_add(1);
+        }
+        let srv = PdfHttpServer::global().ok();
+        for entry in entries.into_values() {
+            if let Some(ref s) = srv {
+                s.revoke(&entry.token);
+            }
+            if let Some(tid) = entry.tab_id
+                && app.workspace_panes.browser.host.tab(tid).is_some()
+            {
+                app.workspace_panes.browser.host.close_tab(tid);
+            }
+        }
+    }
+}
+
+/// Forwards IME input to the currently focused inline PDF preview surface.
+pub fn on_ime(app: &mut App, ime: &rune::Ime) -> bool {
+    #[cfg(target_arch = "wasm32")]
+    {
+        let _ = (app, ime);
+        false
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        if app.composer.focused || crate::plugin_host::field_focused(app) {
+            return false;
+        }
+        let Some(tid) = app
+            .kernel
+            .slots
+            .try_untracked(&PDF_PREVIEWS)
+            .and_then(|p| p.focused_tab)
+        else {
+            return false;
+        };
+        if !rune::Tracked::untracked(&app.workspace_panes.browser)
+            .host
+            .tab_ime_needs_dispatch(tid, ime)
+        {
+            return false;
+        }
+        app.workspace_panes.browser.host.embed_ime(tid, ime)
+    }
+}
+
+/// Registers or refreshes bounded PDF bytes for `(sid, path)`, updating the loopback token and
+/// opening or reloading the isolated `ContextKind::Private` PDF viewer tab.
+pub fn sync_preview(app: &mut App, sid: &str, path: &str, bytes: Arc<[u8]>) {
+    #[cfg(target_arch = "wasm32")]
+    {
+        let _ = (app, sid, path, bytes);
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        let key = (sid.to_owned(), path.to_owned());
+        let registered = PdfHttpServer::global().and_then(|srv| {
+            let pair = srv.register(bytes, path)?;
+            Ok((srv, pair))
+        });
+        match registered {
+            Ok((srv, (token, url))) => {
+                let existing_tab = {
+                    let pdfs = app.kernel.slots.get_mut(&PDF_PREVIEWS);
+                    if let Some(entry) = pdfs.entries.get_mut(&key) {
+                        srv.revoke(&entry.token);
+                        entry.token = token;
+                        entry.url = url.clone();
+                        entry.bytes_rev = entry.bytes_rev.wrapping_add(1);
+                        entry.error = None;
+                        entry.tab_id
+                    } else {
+                        pdfs.entries.insert(
+                            key.clone(),
+                            PdfPreviewEntry {
+                                token,
+                                url: url.clone(),
+                                tab_id: None,
+                                bytes_rev: 1,
+                                last_loading: true,
+                                last_load_error: None,
+                                error: None,
+                            },
+                        );
+                        None
+                    }
+                };
+                if let Some(tid) = existing_tab
+                    && app.workspace_panes.browser.host.tab(tid).is_some()
+                {
+                    if app.use_mock_browser() {
+                        let title = opencode_kit::path::basename(path);
+                        app.workspace_panes.browser.host.set_mock_page(tid, &url, title);
+                    } else {
+                        app.workspace_panes.browser.host.navigate_with_policy(tid, &url, false);
+                    }
+                } else if can_open_pdf_tab(app) {
+                    let tid = open_pdf_tab(app, &url, path);
+                    let pdfs = app.kernel.slots.get_mut(&PDF_PREVIEWS);
+                    if let Some(entry) = pdfs.entries.get_mut(&key) {
+                        entry.tab_id = Some(tid);
+                    }
+                    pdfs.tab_to_file.insert(tid, key);
+                }
+                let status_seq = rune::Tracked::untracked(&app.workspace_panes.browser).host.status_seq();
+                let pdfs = app.kernel.slots.get_mut(&PDF_PREVIEWS);
+                pdfs.last_status_seq = status_seq;
+                pdfs.rev = pdfs.rev.wrapping_add(1);
+                app.sync_visible_browser_tabs();
+                crate::plugin_host::bump();
+            }
+            Err(err) => {
+                let old = app.kernel.slots.get_mut(&PDF_PREVIEWS).entries.remove(&key);
+                if let Some(prev) = old {
+                    cleanup_removed_entry(app, prev);
+                }
+                let pdfs = app.kernel.slots.get_mut(&PDF_PREVIEWS);
+                pdfs.entries.insert(
+                    key,
+                    PdfPreviewEntry {
+                        token: String::new(),
+                        url: String::new(),
+                        tab_id: None,
+                        bytes_rev: 0,
+                        last_loading: false,
+                        last_load_error: None,
+                        error: Some(err),
+                    },
+                );
+                pdfs.rev = pdfs.rev.wrapping_add(1);
+                crate::plugin_host::bump();
+            }
+        }
+    }
+}
+
+/// Closes the inline PDF preview for `(sid, path)` and revokes its loopback token immediately.
+pub fn close_preview(app: &mut App, sid: &str, path: &str) {
+    #[cfg(target_arch = "wasm32")]
+    {
+        let _ = (app, sid, path);
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        if is_empty(app) {
+            return;
+        }
+        let key = (sid.to_owned(), path.to_owned());
+        let Some(entry) = app.kernel.slots.get_mut(&PDF_PREVIEWS).entries.remove(&key) else {
+            return;
+        };
+        cleanup_removed_entry(app, entry);
+        let pdfs = app.kernel.slots.get_mut(&PDF_PREVIEWS);
+        pdfs.rev = pdfs.rev.wrapping_add(1);
+        app.sync_visible_browser_tabs();
+        crate::plugin_host::bump();
+    }
+}
+
+/// Closes all inline PDF previews owned by session `sid` and revokes their loopback tokens.
+pub fn forget_session(app: &mut App, sid: &str) {
+    #[cfg(target_arch = "wasm32")]
+    {
+        let _ = (app, sid);
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        if is_empty(app) {
+            return;
+        }
+        let keys: Vec<(String, String)> = app
+            .kernel
+            .slots
+            .get(&PDF_PREVIEWS)
+            .entries
+            .keys()
+            .filter(|(s, _)| s == sid)
+            .cloned()
+            .collect();
+        if keys.is_empty() {
+            return;
+        }
+        let mut removed = Vec::with_capacity(keys.len());
+        {
+            let pdfs = app.kernel.slots.get_mut(&PDF_PREVIEWS);
+            for k in keys {
+                if let Some(entry) = pdfs.entries.remove(&k) {
+                    removed.push(entry);
+                }
+            }
+            pdfs.rev = pdfs.rev.wrapping_add(1);
+        }
+        for entry in removed {
+            cleanup_removed_entry(app, entry);
+        }
+        app.sync_visible_browser_tabs();
+        crate::plugin_host::bump();
+    }
+}
+
+/// Per-frame poll syncing browser engine status transitions, lazily attaching tabs after engine
+/// recovery, and confining PDF tabs to their own loopback document URL (routing clicked web links
+/// safely out of the Files pane).
+pub fn poll(app: &mut App, tx: &mut Tx) -> bool {
+    #[cfg(target_arch = "wasm32")]
+    {
+        let _ = (app, tx);
+        false
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        if is_empty(app) {
+            return false;
+        }
+        let status_seq = rune::Tracked::untracked(&app.workspace_panes.browser).host.status_seq();
+        let can_open = can_open_pdf_tab(app);
+        let mut need_open: Vec<(String, String, String)> = Vec::new();
+        let mut drifted: Vec<(String, u64, String, String)> = Vec::new();
+        let mut state_changed = false;
+        {
+            let pdfs = app.kernel.slots.untracked(&PDF_PREVIEWS);
+            if pdfs.last_status_seq != status_seq {
+                state_changed = true;
+            }
+            let host = &rune::Tracked::untracked(&app.workspace_panes.browser).host;
+            for ((sid, path), entry) in &pdfs.entries {
+                if entry.error.is_some() || entry.url.is_empty() {
+                    continue;
+                }
+                match entry.tab_id {
+                    Some(tid) => match host.tab(tid) {
+                        Some(tab) => {
+                            if tab.loading != entry.last_loading || tab.load_error != entry.last_load_error {
+                                state_changed = true;
+                            }
+                            if is_drifted_url(&tab.url, &entry.url) {
+                                drifted.push((sid.clone(), tid, entry.url.clone(), tab.url.clone()));
+                            }
+                        }
+                        None if can_open => {
+                            need_open.push((sid.clone(), path.clone(), entry.url.clone()));
+                        }
+                        None => {}
+                    },
+                    None if can_open => {
+                        need_open.push((sid.clone(), path.clone(), entry.url.clone()));
+                    }
+                    None => {}
+                }
+            }
+        }
+        if !state_changed && need_open.is_empty() && drifted.is_empty() {
+            return false;
+        }
+        for (sid, path, url) in need_open {
+            let tid = open_pdf_tab(app, &url, &path);
+            let key = (sid, path);
+            let pdfs = app.kernel.slots.get_mut(&PDF_PREVIEWS);
+            if let Some(entry) = pdfs.entries.get_mut(&key) {
+                if let Some(old) = entry.tab_id.replace(tid) {
+                    pdfs.tab_to_file.remove(&old);
+                }
+                pdfs.tab_to_file.insert(tid, key);
+            }
+        }
+        for (sid, tid, own_url, clicked_url) in drifted {
+            if app.use_mock_browser() {
+                app.workspace_panes.browser.host.set_mock_page(tid, &own_url, "");
+            } else {
+                app.workspace_panes.browser.host.navigate_with_policy(tid, &own_url, false);
+            }
+            if app.external_url_allowed_for_session(Some(&sid), &clicked_url) {
+                app.route_web_or_app_link(Some(&sid), &clicked_url, LinkSource::FileViewer, None, tx);
+            }
+        }
+        let snaps: Vec<((String, String), bool, Option<String>)> = {
+            let pdfs = app.kernel.slots.untracked(&PDF_PREVIEWS);
+            let host = &rune::Tracked::untracked(&app.workspace_panes.browser).host;
+            pdfs.entries
+                .iter()
+                .filter_map(|(k, e)| {
+                    let tab = host.tab(e.tab_id?)?;
+                    Some((k.clone(), tab.loading, tab.load_error.clone()))
+                })
+                .collect()
+        };
+        {
+            let pdfs = app.kernel.slots.get_mut(&PDF_PREVIEWS);
+            pdfs.last_status_seq = status_seq;
+            for (k, loading, load_error) in snaps {
+                if let Some(e) = pdfs.entries.get_mut(&k) {
+                    e.last_loading = loading;
+                    e.last_load_error = load_error;
+                }
+            }
+            pdfs.rev = pdfs.rev.wrapping_add(1);
+        }
+        app.sync_visible_browser_tabs();
+        crate::plugin_host::bump();
+        tx.instant();
+        true
+    }
+}
+
+/// Version stamp mixed into `Dep::FilesDoc` so plugin-rendered `ui.codeView` rebuilds whenever
+/// the PDF preview's engine status, load state, or IME caret changes.
+pub fn doc_version_stamp(app: &App, sid: &str, path: &str) -> u64 {
+    #[cfg(target_arch = "wasm32")]
+    {
+        let _ = (app, sid, path);
+        0
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        if !opencode_feature_files::pdf::is_pdf(path) {
+            return 0;
+        }
+        let mut h = std::collections::hash_map::DefaultHasher::new();
+        let browser = rune::Tracked::untracked(&app.workspace_panes.browser);
+        browser.host.status_seq().hash(&mut h);
+        if let Some(pdfs) = app.kernel.slots.try_untracked(&PDF_PREVIEWS)
+            && let Some(entry) = pdfs.entries.get(&(sid.to_owned(), path.to_owned()))
+        {
+            (entry.bytes_rev, entry.tab_id, entry.error.as_deref()).hash(&mut h);
+            if let Some(tid) = entry.tab_id {
+                if let Some(tab) = browser.host.tab(tid) {
+                    (tab.loading, tab.load_error.as_deref()).hash(&mut h);
+                }
+                let surf_key = format!("files-pdf-{sid}-{path}");
+                browser.host.surface_ime_stamp(&surf_key, tid).hash(&mut h);
+            }
+        }
+        h.finish()
+    }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn can_open_pdf_tab(app: &App) -> bool {
+    if app.use_mock_browser() {
+        return true;
+    }
+    !matches!(
+        rune::Tracked::untracked(&app.workspace_panes.browser).host.status(),
+        EngineStatus::Unsupported | EngineStatus::Failed(_)
+    )
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn open_pdf_tab(app: &mut App, url: &str, path: &str) -> u64 {
+    let prev_focused = app
+        .workspace_panes
+        .browser
+        .host
+        .focused_tab_id()
+        .filter(|&id| !crate::plugin_host::native::embeds::is_embed_tab(app, id));
+    let title = opencode_kit::path::basename(path);
+    let tab_id = if app.use_mock_browser() {
+        let id = app
+            .workspace_panes
+            .browser
+            .host
+            .insert_mock_tab(url, title, EngineStatus::Ready);
+        app.workspace_panes.browser.host.set_mock_history(id, false, false);
+        id
+    } else {
+        app.workspace_panes.browser.host.open_tab_with_context(
+            url,
+            Vec::new(),
+            ContextKind::Private,
+            false,
+            true,
+        )
+    };
+    if let Some(prev) = prev_focused {
+        app.workspace_panes.browser.host.focus_tab(prev);
+    }
+    tab_id
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn cleanup_removed_entry(app: &mut App, entry: PdfPreviewEntry) {
+    if let Ok(srv) = PdfHttpServer::global() {
+        srv.revoke(&entry.token);
+    }
+    if let Some(tid) = entry.tab_id {
+        let pdfs = app.kernel.slots.get_mut(&PDF_PREVIEWS);
+        pdfs.tab_to_file.remove(&tid);
+        if pdfs.focused_tab == Some(tid) {
+            pdfs.focused_tab = None;
+        }
+        if app.workspace_panes.browser.host.tab(tid).is_some() {
+            app.workspace_panes.browser.host.close_tab(tid);
+        }
+    }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn is_drifted_url(current: &str, own_url: &str) -> bool {
+    let t = current.trim();
+    if t.is_empty() || t.eq_ignore_ascii_case("about:blank") || t.starts_with(own_url) {
+        return false;
+    }
+    if t.len() >= 51
+        && t.as_bytes()[..51].eq_ignore_ascii_case(b"chrome-extension://mhjfbmdgcfjbbpaeojofohoefgiehjai")
+    {
+        return false;
+    }
+    true
+}

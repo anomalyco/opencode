@@ -2,6 +2,7 @@
 
 pub use opencode_feature_files::*;
 
+pub(crate) mod pdf;
 pub(crate) mod reply;
 mod link_tip_stories;
 mod markdown_stories;
@@ -429,6 +430,29 @@ impl FilesHost for App {
         crate::plugin_host::file_viewer(self, p, sid, directory, path)
     }
 
+    fn pdf_file_viewer(
+        &self,
+        p: &Pal,
+        sid: &str,
+        path: &str,
+        bytes: Option<&std::sync::Arc<[u8]>>,
+        size: usize,
+    ) -> Option<El> {
+        Some(pdf::view(self, p, sid, path, bytes, size))
+    }
+
+    fn sync_pdf_preview(&mut self, sid: &str, path: &str, bytes: std::sync::Arc<[u8]>) {
+        pdf::sync_preview(self, sid, path, bytes);
+    }
+
+    fn close_pdf_preview(&mut self, sid: &str, path: &str) {
+        pdf::close_preview(self, sid, path);
+    }
+
+    fn forget_pdf_session(&mut self, sid: &str) {
+        pdf::forget_session(self, sid);
+    }
+
     fn opens_as_page(&self, path: &str) -> bool {
         App::opens_as_page_for_session(self, self.active_session_id(), path)
     }
@@ -477,54 +501,6 @@ impl FilesHost for App {
     }
 }
 
-/// `true` when non-`file:` tab `plugin:tab_id` (present in `stored.all`) is guaranteed to appear
-/// in `resolve_side_region().strip`, skipping `surfaces_version()`.
-fn active_non_file_tab_listed(
-    app: &App, plugins: &crate::plugin_host::PluginHost, other: &crate::plugin_host::Plugin,
-    plugin: &str, tab_id: &str, view_sid: &str, stored: &crate::panels::SessionTabs,
-) -> bool {
-    use std::hash::{Hash, Hasher};
-    use crate::plugin_host::ui::{panel_cache::{ListedKeyRef, deps_may_reenter}, surfaces::stamp_surface_deps};
-    #[cfg(not(target_arch = "wasm32"))]
-    if other.half.is_builtin(crate::surfaces::browser::PLUGIN) && plugins.mcp_calls.borrow().is_empty()
-        && other.adopted_script().is_some()
-        && let Ok(id) = tab_id.parse::<u64>()
-        && rune::Tracked::untracked(&app.workspace_panes.browser).host.tab(id).is_some()
-        && !crate::plugin_host::native::embeds::is_embed_tab(app, id)
-    { return true; }
-    let (mut list_panels, mut list_len, mut open_buf, mut open_len) = ([([0u8; 64], 0usize); 4], 0usize, [""; 32], 0usize);
-    {
-        let c = other.half.contribs.borrow();
-        if c.panels.iter().any(|p| p.spec.id == tab_id && p.f("list").is_none() && p.f("enabled").is_none() && p.spec.enabled != Some(false)) { return true; }
-        if c.panels.iter().any(|p| p.f("list").is_none() && p.spec.id == tab_id) { return false; }
-        for q in c.panels.iter().filter(|q| q.f("list").is_some() && q.f("enabled").is_none() && q.spec.enabled != Some(false)) {
-            let b = q.spec.id.as_bytes();
-            if list_len == list_panels.len() || b.len() > 64 { return false; }
-            list_panels[list_len].0[..b.len()].copy_from_slice(b);
-            list_panels[list_len].1 = b.len();
-            list_len += 1;
-        }
-        if list_len == 0 { return false; }
-        for k in &stored.all {
-            let Some(kid) = k.strip_prefix(plugin).and_then(|r| r.strip_prefix(':')) else { continue };
-            if c.panels.iter().any(|q| q.f("list").is_none() && q.spec.id == kid) { continue; }
-            if open_len == open_buf.len() { return false; }
-            open_buf[open_len] = kid;
-            open_len += 1;
-        }
-    }
-    let Some(script) = other.adopted_script() else { return false };
-    let mut h = std::hash::DefaultHasher::new();
-    (other.half.surface_version(Some(script)), &open_buf[..open_len]).hash(&mut h);
-    let (asked, map) = (h.finish(), plugins.panel_listed.borrow());
-    list_panels[..list_len].iter().any(|(buf, len)| {
-        std::str::from_utf8(&buf[..*len]).ok().and_then(|pid| map.get(&(plugin, pid, view_sid) as &dyn ListedKeyRef)).is_some_and(|e| {
-            e.asked == asked && !deps_may_reenter(&e.reads) && stamp_surface_deps(app, plugins, &e.reads) == e.read
-                && e.tabs.iter().any(|t| t.instance == tab_id)
-        })
-    })
-}
-
 impl App {
     /// Returns `(session_id, Some(file_path) | None /* file:open */)` when a `file:*` tab is active & visible:
     /// the routed session, which the tab draws for (a subagent on its root's strip).
@@ -570,7 +546,7 @@ impl App {
                 }
             } else if let Some((plugin, tab_id)) = act.split_once(':')
                 && let Some((_, other)) = plugins.running().find(|(_, p)| p.manifest.id == plugin)
-                && active_non_file_tab_listed(self, plugins, other, plugin, tab_id, view_sid, stored)
+                && reply::active_non_file_tab_listed(self, plugins, other, plugin, tab_id, view_sid, stored)
             {
                 return None;
             }
@@ -779,6 +755,7 @@ impl Feature<App> for FilesFeature {
 
     fn register(&self, builder: &mut KernelBuilder<App>) {
         builder.register_slot(&FILES);
+        builder.register_slot(&pdf::PDF_PREVIEWS);
         builder.add_setup("files.waker", |s, w| s.kernel.slots.get_mut(&FILES).set_waker(w));
         // Precaution: reads `active_session_id()`, which `jobs.poll` closures may mutate.
         builder

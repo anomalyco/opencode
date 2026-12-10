@@ -344,6 +344,7 @@ impl PanelsHost for App {
             if let Some(ws) = files.sessions.get_mut(session_id) {
                 ws.close_file(&path);
             }
+            crate::surfaces::files::pdf::close_preview(self, session_id, &path);
             crate::files::watch::unwatch(self, session_id, &path);
         }
     }

@@ -48,6 +48,7 @@ pub fn unwatch(host: &mut dyn FilesHost, sid: &str, path: &str) {
 
 /// `sid`'s open files were dropped (its session closed): their watches stop.
 pub fn forget_session(host: &mut dyn FilesHost, sid: &str) {
+    host.forget_pdf_session(sid);
     {
         let pane = host.files_mut();
         pane.forget_video_auth_session(sid);

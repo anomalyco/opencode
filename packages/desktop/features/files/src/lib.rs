@@ -21,6 +21,7 @@ mod mermaid;
 pub mod narrow;
 pub mod ops;
 pub mod path_index;
+pub mod pdf;
 pub mod poll;
 mod table_view;
 pub mod trace;
@@ -104,6 +105,8 @@ pub struct SessionFiles {
     pub(crate) tab_opened: HashSet<String>,
     /// Video files, each with its player and controls.
     pub videos: HashMap<String, video::FileVideo>,
+    /// Loaded PDF metadata and bounded bytes for inline browser-pane PDF preview.
+    pub pdfs: HashMap<String, pdf::FilePdf>,
     /// Root workspace directory listing lifecycle (`packages/app/src/workspaces/files/tree-machine.ts`).
     pub tree_load: TreeLoad,
     /// Throttled refresh lifecycle for an already-loaded workspace tree.
@@ -416,6 +419,7 @@ impl Default for SessionFiles {
             doc_last_used: HashMap::new(),
             tab_opened: HashSet::new(),
             videos: HashMap::new(),
+            pdfs: HashMap::new(),
             tree_load: TreeLoad::Idle,
             tree_refresh: TreeRefresh::Idle,
             tree_load_gen: 0,
@@ -429,7 +433,7 @@ impl Default for SessionFiles {
 impl SessionFiles {
     /// A reread starts with no rendered document. Drop the projection at the same time as the
     /// source: two revisions with the same path, dimensions and query can have different hits.
-    pub fn invalidate_document(&mut self, path: &str) {
+    pub fn invalidate_document(&mut self, path: &str) -> bool {
         self.close_preview(path);
         if let Some(mut doc) = self.docs.remove(path) {
             doc.release_buffers_off_ui();
@@ -438,6 +442,7 @@ impl SessionFiles {
         self.evicted_docs.remove(path);
         self.doc_last_used.remove(path);
         self.code_paths.remove(path);
+        let had_pdf = self.pdfs.remove(path).is_some();
         if let Some(previous) = self.tables.remove(path) {
             self.table_find.forget(&previous);
             opencode_code_view::drop_off_ui(previous);
@@ -447,6 +452,7 @@ impl SessionFiles {
             opencode_code_view::drop_off_ui(previous);
         }
         self.md.remove(path);
+        had_pdf || pdf::is_pdf(path)
     }
 
     /// Only a loaded, shown table is a Find target. A table in the source view keeps CodeViewer's
@@ -507,6 +513,7 @@ impl SessionFiles {
         self.remove_image(path);
         self.tab_opened.remove(path);
         self.videos.remove(path);
+        self.pdfs.remove(path);
         self.code_paths.remove(path);
         self.pending_jump.remove(path);
         self.link_opens.remove(path);
@@ -524,6 +531,7 @@ impl SessionFiles {
         shrink_if_empty(&mut self.tables);
         shrink_if_empty(&mut self.html);
         shrink_if_empty(&mut self.videos);
+        shrink_if_empty(&mut self.pdfs);
         shrink_if_empty(&mut self.code_paths);
         shrink_if_empty(&mut self.md);
         if self.evicted_docs.is_empty() && self.evicted_docs.capacity() > 8 {

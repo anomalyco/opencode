@@ -100,6 +100,8 @@ pub(crate) enum Body {
     /// A raster picture whose `Vec<u8> -> Arc<[u8]>` conversion, BLAKE3 hash, and decoder queue
     /// admission already ran off the UI thread (dropping this handle cancels any queued decode).
     Image { len: usize, image: Option<rune::Image> },
+    /// A PDF document's size and bounded bytes (`None` when larger than `pdf::MAX_PDF_BYTES`).
+    Pdf { len: usize, data: Option<Arc<[u8]>> },
     Missing,
     Failed(opencode_kit::wire_error::WireError),
 }
@@ -128,6 +130,12 @@ impl Body {
                 let image = image_cache.map(|c| c.load(bytes));
                 Body::Image { len, image }
             }
+            FilePayload::Pdf(bytes) => {
+                let len = bytes.len();
+                let data = (len <= super::pdf::MAX_PDF_BYTES).then(|| Arc::<[u8]>::from(bytes));
+                Body::Pdf { len, data }
+            }
+            FilePayload::PdfTooLarge(len) => Body::Pdf { len, data: None },
             FilePayload::Missing => Body::Missing,
             FilePayload::Failed(e) => Body::Failed(e),
         }
@@ -253,13 +261,26 @@ impl Reads {
         find: Option<String>,
         prior: Prior,
         image_cache: Option<Arc<rune::ImageCache>>,
+        local_pdf: Option<String>,
     ) {
         let key = (sid.to_owned(), path.to_owned());
         let (server, directory, sid, path) = (server.clone(), directory.to_owned(), sid.to_owned(), path.to_owned());
         let (sender, waker) = (self.sender.clone(), self.waker.clone());
         let spawned = rune::task::spawn("file-read", move || {
             let started = Instant::now();
-            let payload = fetch_live_file_payload(&server, &directory, &path);
+            let payload = {
+                #[cfg(not(target_arch = "wasm32"))]
+                if let Some(local_path) = local_pdf {
+                    super::pdf::read_verified_local(&local_path)
+                } else {
+                    fetch_live_file_payload(&server, &directory, &path)
+                }
+                #[cfg(target_arch = "wasm32")]
+                {
+                    let _ = local_pdf;
+                    fetch_live_file_payload(&server, &directory, &path)
+                }
+            };
             let fetched = Instant::now();
             let body = Body::prepare(&path, payload, find, prior, image_cache);
             let times = [started, fetched, Instant::now()];

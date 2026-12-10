@@ -48,7 +48,10 @@ pub fn nodes() -> Vec<HostNode> {
 
 /// IME for the native view that has the keyboard: the terminal's, else the page's.
 pub fn on_ime(app: &mut App, ime: &rune::Ime) -> bool {
-    terminal::ime(app, ime) || embeds::on_ime(app, ime) || browser::ime(app, ime)
+    terminal::ime(app, ime)
+        || embeds::on_ime(app, ime)
+        || crate::surfaces::files::pdf::on_ime(app, ime)
+        || browser::ime(app, ime)
 }
 
 /// Keys for the native views on screen: the terminal that has the keyboard, the panel sidebar's
