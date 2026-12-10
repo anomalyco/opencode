@@ -432,6 +432,38 @@ describe("Bun", () => {
     ])
   })
 
+  test("Bun.CryptoHasher hashes text and bytes, with an HMAC key, and shows no row", async () => {
+    await using tmp = await tmpdir()
+    const result = await Effect.runPromise(
+      createCodeMode(new Map(), allowAll, codeModeServices(tmp.path)).execute(
+        {
+          code: `const sha = new Bun.CryptoHasher("sha256")
+          const bytes = new Bun.CryptoHasher("sha1").update("abc").digest()
+          let unsupported
+          try { new Bun.CryptoHasher("sha256").digest(new Uint8Array(32)) } catch (e) { unsupported = e.name }
+          return [
+            sha.algorithm,
+            sha.update("abc").digest("hex"),
+            new Bun.CryptoHasher("sha256").update("ab").update(new Uint8Array([99]).buffer).digest("base64"),
+            new Bun.CryptoHasher("sha256", "key").update("abc").digest("hex"),
+            [Buffer.isBuffer(bytes), bytes.length],
+            unsupported,
+          ]`,
+        },
+        context,
+      ),
+    )
+    expect(JSON.parse(result.output.output)).toEqual([
+      "sha256",
+      "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad",
+      "ungWv48Bz+pBQUDeXa4iI7ADYaOWF3qctBD/YfIAFa0=",
+      "9c196e32dc0175f86f4b1cb89289d6619de6bee699e4c378e68309ed97a1a6ab",
+      [true, 20],
+      "TypeError",
+    ])
+    expect(result.output.toolCalls).toEqual([])
+  })
+
   test("Bun.Glob scans for files, with dot files, folders and absolute paths on request", async () => {
     await using tmp = await tmpdir()
     await Bun.write(path.join(tmp.path, "src", "a.ts"), "a")
