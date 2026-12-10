@@ -187,33 +187,34 @@ fn worker_loop(shared: Arc<WorkerShared>) {
 /// Opens a regular local file and reads at most `MAX_DECODE_BYTES + 1` bytes so oversized or
 /// special files never stall the worker or exhaust memory.
 fn read_bounded_file(path: &Path) -> Result<Vec<u8>, LoadError> {
-    let meta = std::fs::metadata(path).map_err(|err| {
-        LoadError::Io(format!("Failed to read {}: {err}", path.display()).into_boxed_str())
-    })?;
+    let meta = std::fs::metadata(path).map_err(|err| io_error("read", path, &err))?;
     if !meta.is_file() {
         return Err(LoadError::NotRegularFile);
     }
     if meta.len() > MAX_DECODE_BYTES as u64 {
         return Err(LoadError::TooLarge);
     }
-    let file = File::open(path).map_err(|err| {
-        LoadError::Io(format!("Failed to open {}: {err}", path.display()).into_boxed_str())
-    })?;
-    let opened_meta = file.metadata().map_err(|err| {
-        LoadError::Io(format!("Failed to read {}: {err}", path.display()).into_boxed_str())
-    })?;
+    let file = File::open(path).map_err(|err| io_error("open", path, &err))?;
+    let opened_meta = file.metadata().map_err(|err| io_error("read", path, &err))?;
     if !opened_meta.is_file() {
         return Err(LoadError::NotRegularFile);
     }
     let limit = (MAX_DECODE_BYTES as u64).saturating_add(1);
-    let mut buf = Vec::new();
-    file.take(limit).read_to_end(&mut buf).map_err(|err| {
-        LoadError::Io(format!("Failed to read {}: {err}", path.display()).into_boxed_str())
-    })?;
+    // Pre-size from the opened handle's length (clamped to `limit`) so `read_to_end` skips its
+    // doubling growth for regular captures; a file that grows past it still stops at `limit`.
+    let mut buf = Vec::with_capacity(usize::try_from(opened_meta.len().min(limit)).unwrap_or(0));
+    file.take(limit).read_to_end(&mut buf).map_err(|err| io_error("read", path, &err))?;
     if buf.len() > MAX_DECODE_BYTES {
         return Err(LoadError::TooLarge);
     }
     Ok(buf)
+}
+
+/// `Failed to <verb> <path>: <err>`, outlined off `read_bounded_file`'s success path.
+#[cold]
+#[inline(never)]
+fn io_error(verb: &str, path: &Path, err: &std::io::Error) -> LoadError {
+    LoadError::Io(format!("Failed to {verb} {}: {err}", path.display()).into_boxed_str())
 }
 
 /// Human-readable file label derived from a local `.runecap` path.

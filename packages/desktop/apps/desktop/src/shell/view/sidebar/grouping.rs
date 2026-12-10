@@ -165,7 +165,7 @@ fn build(rows: &[Row], top: &[usize], with_children: &dyn Fn(usize) -> Vec<usize
             .into_iter()
             .map(|(server, list)| {
                 let key = format!("server:{server}");
-                let nested: Vec<Group> = project_buckets(rows, &list, &format!("{key}/"), Some(&server)).into_iter().map(leaf).collect();
+                let nested: Vec<Group> = project_buckets(rows, &list, &[key.as_str(), "/"].concat(), Some(&server)).into_iter().map(leaf).collect();
                 Group {
                     collapsed: state.collapsed.get(&key).copied().unwrap_or(false),
                     open: nested.iter().map(|g| g.open).sum(),

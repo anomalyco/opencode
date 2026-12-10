@@ -314,9 +314,10 @@ fn build_seeded(preset: Preset) -> PanelSnapshot {
     let input_to_frame_p95_ms = if inputs.is_empty() {
         None
     } else {
-        inputs.sort_by(f64::total_cmp);
+        // `total_cmp` is a total order, so an O(n) selection yields the same p95 as a full sort.
         let idx = ((inputs.len() - 1) * 95) / 100;
-        inputs.get(idx).copied()
+        let (_, p95, _) = inputs.select_nth_unstable_by(idx, f64::total_cmp);
+        Some(*p95)
     };
 
     let latency = latency_from_hist(&hist, 200, VerdictKind::from(hist.verdict(200)));

@@ -273,27 +273,29 @@ pub(super) fn trim_session_view_tls_active(s: &App, kept_ids: &HashSet<String>) 
     if crate::windows::any_other_window_unreported(win_id) {
         return;
     }
-    let mut kept_open: Vec<String> = kept_ids.iter().cloned().collect();
-    for t in Tracked::untracked(&s.tabs) {
-        if !t.is_draft() {
-            kept_open.push(t.id.clone());
-        }
-    }
+    // Borrow every id (sibling windows' owned list included) instead of cloning each one into a
+    // `Vec<String>` and then collecting a second `Vec<&str>` view of it: one pre-sized buffer.
+    let others = crate::windows::other_windows_all_shown(win_id);
+    let tabs = Tracked::untracked(&s.tabs);
+    let running = Tracked::untracked(&s.running);
+    let mut kept_open: Vec<&str> =
+        Vec::with_capacity(kept_ids.len() + tabs.len() + running.len() + others.len() + 3);
+    kept_open.extend(kept_ids.iter().map(String::as_str));
+    kept_open.extend(tabs.iter().filter(|t| !t.is_draft()).map(|t| t.id.as_str()));
     if let Route::Session { id, .. } = Tracked::untracked(&s.route) {
-        kept_open.push(id.clone());
+        kept_open.push(id.as_str());
     }
     if let Some(o) = Tracked::untracked(&s.opening) {
-        kept_open.push(o.id.clone());
+        kept_open.push(o.id.as_str());
         if let Route::Session { id, .. } = &o.from {
-            kept_open.push(id.clone());
+            kept_open.push(id.as_str());
         }
     }
-    kept_open.extend(Tracked::untracked(&s.running).iter().cloned());
-    kept_open.extend(crate::windows::other_windows_all_shown(win_id));
+    kept_open.extend(running.iter().map(String::as_str));
+    kept_open.extend(others.iter().map(String::as_str));
     kept_open.sort_unstable();
     kept_open.dedup();
-    let kept_open_refs: Vec<&str> = kept_open.iter().map(String::as_str).collect();
-    session_view::trim_caches_active(&kept_open_refs);
+    session_view::trim_caches_active(&kept_open);
 }
 
 /// Runs bounded post-sweep trims for `Restore` (`Copies::deferred` + stale `boot_previews`),

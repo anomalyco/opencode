@@ -34,7 +34,9 @@ pub fn cover(server: &ServerKey) -> Option<Cover> {
 
 /// Whether `server`'s health says nothing answers it (`unreachable | stopped`), so a session it hasn't given shows the unreachable panel.
 pub fn unreachable(server: &ServerKey) -> bool {
-    matches!(runtime::health(server), Some(Health::Stopped)) || health::is_failed(runtime::health(server).as_ref()) && !runtime::signed_out(server)
+    // One registry read (it clones the `Health`), shared by both checks.
+    let h = runtime::health(server);
+    matches!(h, Some(Health::Stopped)) || health::is_failed(h.as_ref()) && !runtime::signed_out(server)
 }
 
 /// The panel for `cover` over a route on `server`; `close` names the tab its Close tab button closes.

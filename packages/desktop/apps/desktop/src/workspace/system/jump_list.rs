@@ -88,10 +88,11 @@ mod native {
 
     fn list(s: &App) -> JumpList {
         let scheme = crate::launch::product().scheme().to_owned();
-        let link = |path: &str| format!("{scheme}://{path}");
+        // `{scheme}://{path}{arg}` at its exact size: one allocation per link, no `format!` within it.
+        let link = |path: &str, arg: &str| [scheme.as_str(), "://", path, arg].concat();
         let list = JumpList::new()
-            .task(JumpItem::new(opencode_i18n::t!("desktop.menu.newSession"), link("new-session")))
-            .task(JumpItem::new(opencode_i18n::t!("desktop.menu.newWindow"), link("new-window")));
+            .task(JumpItem::new(opencode_i18n::t!("desktop.menu.newSession"), link("new-session", "")))
+            .task(JumpItem::new(opencode_i18n::t!("desktop.menu.newWindow"), link("new-window", "")));
         // Only the app's own server's: a link opens there.
         if !crate::servers::runtime::is_local_sidecar(crate::servers::runtime::active(s)) {
             return list;
@@ -100,7 +101,7 @@ mod native {
             .used_projects()
             .into_iter()
             .take(RECENT)
-            .map(|p| JumpItem::new(if p.name.is_empty() { crate::projects::folder_name(&p.directory) } else { p.name.clone() }, link(&format!("open?project={}", percent(&p.directory)))).description(p.directory.clone()))
+            .map(|p| JumpItem::new(if p.name.is_empty() { crate::projects::folder_name(&p.directory) } else { p.name.clone() }, link("open?project=", &percent(&p.directory))).description(p.directory.clone()))
             .collect();
         let mut top: Vec<(&opencode_kit::model::SessionInfo, i64)> = Vec::with_capacity(RECENT);
         for info in s.sessions.iter().filter(|i| i.parent.is_none() && !i.is_archived() && !i.title.is_empty()) {
@@ -114,7 +115,7 @@ mod native {
             }
             top.insert(at, (info, ms));
         }
-        let sessions = top.into_iter().map(|(i, _)| JumpItem::new(i.title.clone(), link(&format!("session?id={}", percent(&i.id)))).description(i.directory.clone())).collect();
+        let sessions = top.into_iter().map(|(i, _)| JumpItem::new(i.title.clone(), link("session?id=", &percent(&i.id))).description(i.directory.clone())).collect();
         list.category(opencode_i18n::t!("home.projects"), projects).category(opencode_i18n::t!("sidebar.project.recentSessions"), sessions)
     }
 

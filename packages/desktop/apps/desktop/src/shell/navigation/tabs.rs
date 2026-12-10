@@ -98,7 +98,7 @@ pub fn vertical(s: &App, p: &Pal) -> El {
         let dot = el().size(8.0, 8.0).radius(4.0).fill(groups::swatch_color(p, g.color));
         let hdr = if let Some(field) = groups::editing(s, &g.id) {
             row()
-                .key(format!("nav-tabgrp-hdr-{}", g.id))
+                .key(["nav-tabgrp-hdr-", g.id.as_str()].concat())
                 .w_full()
                 .h(24.0)
                 .px(8.0)
@@ -112,7 +112,7 @@ pub fn vertical(s: &App, p: &Pal) -> El {
             let gid = g.id.clone();
             let rename_id = g.id.clone();
             row()
-                .key(format!("nav-tabgrp-hdr-{}", g.id))
+                .key(["nav-tabgrp-hdr-", g.id.as_str()].concat())
                 .role("button")
                 .label(g.name.clone())
                 .expanded(!collapsed)
@@ -142,9 +142,9 @@ pub fn vertical(s: &App, p: &Pal) -> El {
                 .child(text(g.name.clone()).font(GROUP_HEAD).color(p.muted).truncate())
                 .child(spacer())
         };
-        let mut block = col().key(format!("nav-tabgrp-{}", g.id)).w_full().gap(2.0).child(hdr);
+        let mut block = col().key(["nav-tabgrp-", g.id.as_str()].concat()).w_full().gap(2.0).child(hdr);
         if !collapsed {
-            block = block.child(sized_strip(s, p, &format!("nav-tabgrp-strip-{}", g.id), &indices));
+            block = block.child(sized_strip(s, p, &["nav-tabgrp-strip-", g.id.as_str()].concat(), &indices));
         }
         body = body.child(block);
     }

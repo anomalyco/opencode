@@ -135,13 +135,17 @@ mod native {
             {
                 let waiting_toast = *waiting_toast;
                 state.phase = Phase::Idle;
-                Effect::Complete {
-                    waiting_toast,
-                    result: Err("The export worker stopped unexpectedly.".to_owned()),
-                }
+                Effect::Complete { waiting_toast, result: Err(worker_stopped()) }
             }
             _ => Effect::None,
         }
+    }
+
+    /// The worker's channel closed without an outcome; outlined off `step`'s common transitions.
+    #[cold]
+    #[inline(never)]
+    fn worker_stopped() -> String {
+        "The export worker stopped unexpectedly.".to_owned()
     }
 
     impl App {
@@ -322,8 +326,8 @@ mod native {
     }
 
     fn unique_output(downloads: &Path, stamp_str: &str) -> PathBuf {
-        let base = format!("opencode-debug-{stamp_str}");
-        let first = downloads.join(format!("{base}.zip"));
+        let base = ["opencode-debug-", stamp_str].concat();
+        let first = downloads.join([base.as_str(), ".zip"].concat());
         if !first.exists() {
             return first;
         }
@@ -422,7 +426,7 @@ mod native {
             }
             if ft.is_dir() {
                 let file_name = e.file_name();
-                let name = format!("{prefix}/{}", file_name.to_string_lossy());
+                let name = [prefix, "/", &*file_name.to_string_lossy()].concat();
                 collect(&e.path(), &name, cutoff, out);
                 continue;
             }
@@ -443,7 +447,7 @@ mod native {
             if modified < cutoff {
                 continue;
             }
-            out.push(Entry { name: format!("{prefix}/{file_name}"), path: e.path() });
+            out.push(Entry { name: [prefix, "/", &*file_name].concat(), path: e.path() });
         }
     }
 
@@ -462,7 +466,7 @@ mod native {
             if modified < cutoff {
                 continue;
             }
-            out.push(Entry { name: format!("{prefix}/{file_name}"), path });
+            out.push(Entry { name: [prefix, "/", file_name].concat(), path });
         }
     }
 
@@ -573,17 +577,18 @@ mod native {
             ];
             let time = self.time;
             // Version 20, UTF-8 names (bit 11), deflate.
+            // Fixed-size header fields copy as slices (`extend_from_slice` memcpy, not per-byte `extend`).
             let common = |h: &mut Vec<u8>| {
-                h.extend(20u16.to_le_bytes());
-                h.extend((1u16 << 11).to_le_bytes());
-                h.extend(8u16.to_le_bytes());
-                h.extend(time[0].to_le_bytes());
-                h.extend(time[1].to_le_bytes());
-                h.extend(crc.to_le_bytes());
-                h.extend(sizes[0].to_le_bytes());
-                h.extend(sizes[1].to_le_bytes());
-                h.extend((name.len() as u16).to_le_bytes());
-                h.extend(0u16.to_le_bytes());
+                h.extend_from_slice(&20u16.to_le_bytes());
+                h.extend_from_slice(&(1u16 << 11).to_le_bytes());
+                h.extend_from_slice(&8u16.to_le_bytes());
+                h.extend_from_slice(&time[0].to_le_bytes());
+                h.extend_from_slice(&time[1].to_le_bytes());
+                h.extend_from_slice(&crc.to_le_bytes());
+                h.extend_from_slice(&sizes[0].to_le_bytes());
+                h.extend_from_slice(&sizes[1].to_le_bytes());
+                h.extend_from_slice(&(name.len() as u16).to_le_bytes());
+                h.extend_from_slice(&0u16.to_le_bytes());
             };
             let mut local = Vec::with_capacity(30 + name.len());
             local.extend_from_slice(&0x0403_4b50u32.to_le_bytes());

@@ -168,8 +168,8 @@ fn with_live_user_messages<R>(s: &App, f: impl FnOnce(&HashSet<&str>) -> R) -> R
     let parked = crate::servers::runtime::parked_user_message_ids(s);
     let other_cached = windows::other_windows_cached_user_messages(&Tracked::untracked(&s.window).id);
     let other_peer_msgs = crate::servers::runtime::other_peer_user_message_ids(&active_server);
-    let inboxes = Tracked::untracked(&s.inboxes);
-    let inbox_ids: Vec<&str> = inboxes.values().flat_map(|i| i.items.iter().map(|it| it.id.as_str())).collect();
+    // Chained straight into the set below (no intermediate `Vec<&str>` of inbox item ids).
+    let inbox_ids = Tracked::untracked(&s.inboxes).values().flat_map(|i| i.items.iter().map(|it| it.id.as_str()));
     let messages: HashSet<&str> = Tracked::untracked(&s.transcripts)
         .values()
         .flat_map(|t| t.messages.iter())

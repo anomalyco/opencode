@@ -116,7 +116,7 @@ pub(crate) fn window_key(s: &mut App, ev: &KeyEvent, tx: &mut Tx) -> bool {
         return false;
     }
     // The field that passed this key on already showed it to the sequence.
-    if tx.focused().is_some() && s.kernel.slots.untracked(&SEQUENCE).seen == Seen::Passed(ev.clone()) {
+    if tx.focused().is_some() && matches!(&s.kernel.slots.untracked(&SEQUENCE).seen, Seen::Passed(passed) if passed == ev) {
         s.kernel.slots.get_mut(&SEQUENCE).seen = Seen::Nothing;
         return false;
     }
@@ -380,8 +380,9 @@ fn key(s: &mut App, ev: &KeyEvent, editing: bool, tx: &mut Tx) -> bool {
         }
     } else if let Some(chords) = keymap::overrides::chords_keymap() {
         let ctx = KeyContext::new();
-        let mut strokes: Vec<StrokeRef<'_>> =
-            machine.pending_keys().iter().map(BufferedKey::as_stroke).collect();
+        let pending = machine.pending_keys();
+        let mut strokes: Vec<StrokeRef<'_>> = Vec::with_capacity(pending.len() + 1);
+        strokes.extend(pending.iter().map(BufferedKey::as_stroke));
         strokes.push(StrokeRef::from_tx(ev, tx));
         let matched = chords.match_strokes_filtered(
             &strokes,
@@ -474,10 +475,10 @@ fn leader_view(s: &App, p: &Pal) -> Option<El> {
         return None;
     }
     let leader_caps = keymap::caps(leader);
-    let mut hints: Vec<(Vec<String>, String)> = vec![
-        (leader_caps.clone(), t!("rune.keySequence.sendToTerminal").to_owned()),
-        (keymap::caps(Chord::new(ChordKey::Escape)), t!("rune.keySequence.cancel").to_owned()),
-    ];
+    // Two fixed rows plus up to four live shortcuts: one allocation, no regrowth on `extend`.
+    let mut hints: Vec<(Vec<String>, String)> = Vec::with_capacity(6);
+    hints.push((leader_caps.clone(), t!("rune.keySequence.sendToTerminal").to_owned()));
+    hints.push((keymap::caps(Chord::new(ChordKey::Escape)), t!("rune.keySequence.cancel").to_owned()));
     let live: [(Vec<String>, String); 4] = [
         (Bind::Palette.keycaps(), Bind::Palette.binding().title()),
         (keymap::TERMINAL_TOGGLE.keycaps(), t!("desktop.menu.toggleTerminal").to_owned()),

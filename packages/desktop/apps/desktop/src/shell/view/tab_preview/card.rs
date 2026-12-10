@@ -138,13 +138,15 @@ pub(super) fn resolve_card(s: &App) -> Option<(String, String, bool, CardContent
 
 /// `path` with a break allowed after each separator.
 fn breakable(path: &str) -> String {
-    path.chars()
-        .flat_map(|c| {
-            if c == '/' || c == '\\' {
-                vec![c, '\u{200B}']
-            } else {
-                vec![c]
-            }
-        })
-        .collect()
+    // One pass into one pre-sized buffer (no per-char `Vec`): each ASCII separator gains a
+    // 3-byte U+200B, and every other `char` (multi-byte included) copies through unchanged.
+    let seps = path.bytes().filter(|&b| b == b'/' || b == b'\\').count();
+    let mut out = String::with_capacity(path.len() + seps * '\u{200B}'.len_utf8());
+    for c in path.chars() {
+        out.push(c);
+        if c == '/' || c == '\\' {
+            out.push('\u{200B}');
+        }
+    }
+    out
 }

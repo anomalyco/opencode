@@ -203,8 +203,9 @@ pub struct Preview {
 fn resolved_anchor_key(id: &str, raw_anchor: &str, vertical: bool) -> String {
     // Beside a side tab, its top is the row's as drawn (`right-start` of the 28 tall trigger),
     // not the top of the slot that reaches half the gap above it.
-    if vertical && raw_anchor == format!("t-{id}") {
-        format!("{raw_anchor}-pill")
+    // Compares `t-{id}` in place (no `format!` probe) and builds the pill key at its exact size.
+    if vertical && raw_anchor.strip_prefix("t-") == Some(id) {
+        [raw_anchor, "-pill"].concat()
     } else {
         raw_anchor.to_owned()
     }
