@@ -41,11 +41,15 @@ fn step(state: &mut Import, event: ImportEvent) -> bool {
     }
 }
 
+fn dmabuf_disabled_by_env() -> bool {
+    std::env::var_os("OPENCODE_BROWSER_DISABLE_DMABUF").is_some_and(|value| value == "1")
+}
+
 /// The render node an engine started now copies its frames on, when this app imports dmabufs:
 /// the GPU Rune draws the window on.
 pub(crate) fn device() -> Option<String> {
     // A driver can import a buffer successfully and still display corrupted pixels.
-    if std::env::var_os("OPENCODE_BROWSER_DISABLE_DMABUF").is_some_and(|value| value == "1") {
+    if dmabuf_disabled_by_env() {
         return None;
     }
     if *IMPORT.lock().unwrap_or_else(PoisonError::into_inner) == Import::Failed {
@@ -108,6 +112,9 @@ impl Pools {
     pub(crate) fn add(&mut self, info: PoolInfo, fds: Vec<OwnedFd>) {
         self.tabs.remove(&info.tab_id);
         self.forgotten.remove(&info.tab_id);
+        if dmabuf_disabled_by_env() {
+            return fail(&self.tx, "disabled by OPENCODE_BROWSER_DISABLE_DMABUF=1".into());
+        }
         if fds.len() != info.buffers as usize {
             return fail(&self.tx, format!("pool {} came with {} of {} descriptors", info.pool, fds.len(), info.buffers));
         }

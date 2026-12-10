@@ -25,9 +25,59 @@ enum Ozone {
 }
 
 static OZONE: OnceLock<Ozone> = OnceLock::new();
+static RENDER_NODE: OnceLock<String> = OnceLock::new();
 
 fn set(name: &str) -> bool {
     std::env::var_os(name).is_some_and(|s| !s.is_empty())
+}
+
+fn dmabuf_disabled() -> bool {
+    std::env::var_os("OPENCODE_BROWSER_DISABLE_DMABUF").is_some_and(|v| v == "1")
+}
+
+/// Reads PCI `(vendor, device)` IDs for a DRM render node (`/dev/dri/renderD128`) from sysfs.
+fn render_node_pci_ids(node: &str) -> Option<(u32, u32)> {
+    let name = std::path::Path::new(node).file_name()?.to_str()?;
+    if !name.starts_with("renderD") || !name.bytes().all(|b| b.is_ascii_alphanumeric()) {
+        return None;
+    }
+    let read_hex = |attr: &str| -> Option<u32> {
+        let raw = std::fs::read_to_string(format!("/sys/class/drm/{name}/device/{attr}")).ok()?;
+        let trimmed = raw.trim();
+        let hex = trimmed.strip_prefix("0x").or_else(|| trimmed.strip_prefix("0X")).unwrap_or(trimmed);
+        u32::from_str_radix(hex, 16).ok()
+    };
+    Some((read_hex("vendor")?, read_hex("device")?))
+}
+
+/// Pins Mesa's Vulkan device-selection layer to the PCI device backing `node` so Chromium's
+/// ANGLE Vulkan subprocess uses the same GPU as Rune and `dmabuf_frames` on hybrid-GPU laptops
+/// (unless the user explicitly configured a Vulkan/DRI device override).
+///
+/// Must be called while the process is still single-threaded, before spawning worker or CEF threads.
+#[allow(unsafe_code)]
+pub fn pin_vulkan_device(node: &str) {
+    const OVERRIDES: [&str; 5] = [
+        "MESA_VK_DEVICE_SELECT",
+        "VK_ICD_FILENAMES",
+        "VK_DRIVER_FILES",
+        "VK_LOADER_DRIVERS_SELECT",
+        "DRI_PRIME",
+    ];
+    if OVERRIDES.iter().any(|name| set(name)) {
+        return;
+    }
+    let Some((vendor, device)) = render_node_pci_ids(node) else {
+        return;
+    };
+    let select = format!("{vendor:04x}:{device:04x}!");
+    // SAFETY: called single-threaded in `run_browser` before any worker or CEF thread is spawned.
+    unsafe {
+        std::env::set_var("MESA_VK_DEVICE_SELECT", &select);
+    }
+    if std::env::var_os("OPENCODE_BROWSER_ENGINE_TRACE").is_some_and(|v| !v.is_empty() && v != "0") {
+        eprintln!("browser engine: pinning Chromium Vulkan to {node} (MESA_VK_DEVICE_SELECT={select})");
+    }
 }
 
 /// Whether the X server `DISPLAY` names accepts a connection (libxcb, loaded only to ask).
@@ -66,21 +116,33 @@ fn x_answers() -> bool {
 /// Chooses the platform; returns the render node to copy frames on, when the app imports
 /// dmabufs (`--dmabuf-device`) and an X server answers.
 pub fn plan(node: Option<String>) -> Option<String> {
+    let forced = std::env::var("OPENCODE_BROWSER_OZONE_PLATFORM").ok();
     let x = x_answers();
     let wayland = set("WAYLAND_DISPLAY") || set("WAYLAND_SOCKET");
-    let ozone = match (x, wayland) {
-        (true, _) => Ozone::X11,
-        (false, true) => Ozone::Wayland,
-        (false, false) => {
-            eprintln!(
-                "browser engine: no display answers (WAYLAND_DISPLAY unset, DISPLAY {}); headless ozone",
-                if set("DISPLAY") { "doesn't answer" } else { "unset" }
-            );
-            Ozone::Headless
-        }
+    let ozone = match forced.as_deref().map(str::trim) {
+        Some(v) if v.eq_ignore_ascii_case("wayland") && wayland => Ozone::Wayland,
+        Some(v) if v.eq_ignore_ascii_case("x11") && x => Ozone::X11,
+        _ => match (x, wayland) {
+            (true, _) => Ozone::X11,
+            (false, true) => Ozone::Wayland,
+            (false, false) => {
+                eprintln!(
+                    "browser engine: no display answers (WAYLAND_DISPLAY unset, DISPLAY {}); headless ozone",
+                    if set("DISPLAY") { "doesn't answer" } else { "unset" }
+                );
+                Ozone::Headless
+            }
+        },
     };
     let _ = OZONE.set(ozone);
-    node.filter(|_| matches!(ozone, Ozone::X11))
+    if dmabuf_disabled() {
+        return None;
+    }
+    let chosen = node.filter(|_| matches!(ozone, Ozone::X11));
+    if let Some(ref render_node) = chosen {
+        drop(RENDER_NODE.set(render_node.clone()));
+    }
+    chosen
 }
 
 fn ozone() -> Ozone {
@@ -131,6 +193,9 @@ pub fn configure(cmd: &mut CommandLine) {
         Ozone::Headless => "headless",
     };
     value("ozone-platform", platform);
+    if let Some(node) = RENDER_NODE.get() {
+        value("render-node-override", node);
+    }
     value("use-gl", "angle");
     value("use-angle", "vulkan");
     // ANGLE and the compositor share one Vulkan device: with two, X11's WebGL canvases reached

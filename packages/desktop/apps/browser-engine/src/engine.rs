@@ -131,6 +131,8 @@ pub struct EngineManager {
     /// failed frame (`crate::Event::FramesFailed`).
     #[cfg(target_os = "linux")]
     transport: crate::dmabuf_frames::Transport,
+    #[cfg(target_os = "linux")]
+    accel_watchdog: crate::dmabuf_frames::AccelWatchdog,
 }
 
 impl EngineManager {
@@ -192,6 +194,8 @@ impl EngineManager {
             gpu,
             #[cfg(target_os = "linux")]
             transport,
+            #[cfg(target_os = "linux")]
+            accel_watchdog: crate::dmabuf_frames::AccelWatchdog::new(),
         }
     }
 

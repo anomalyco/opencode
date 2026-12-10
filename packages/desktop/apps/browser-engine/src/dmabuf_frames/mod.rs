@@ -24,10 +24,13 @@
 mod egl;
 mod sync;
 mod trace;
+mod watchdog;
+
+pub use watchdog::{AccelWatchdog, WatchdogEffect};
 
 use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
 use std::sync::Arc;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::Instant;
 
 use sync::{AcquireNote, acquire};
@@ -57,6 +60,8 @@ pub struct Gpu {
     reads_bgra: bool,
     argb_modifiers: Option<Vec<(u64, bool)>>,
     abgr_modifiers: Option<Vec<(u64, bool)>>,
+    verified_copy: AtomicBool,
+    seen_accel_paint: AtomicBool,
     pub node: String,
 }
 
@@ -89,6 +94,8 @@ impl Gpu {
                     reads_bgra,
                     argb_modifiers,
                     abgr_modifiers,
+                    verified_copy: AtomicBool::new(false),
+                    seen_accel_paint: AtomicBool::new(false),
                     node: node.to_owned(),
                 }))
             }
@@ -97,6 +104,14 @@ impl Gpu {
                 Err(reason)
             }
         }
+    }
+
+    pub(crate) fn note_accelerated_paint(&self) {
+        self.seen_accel_paint.store(true, Ordering::Release);
+    }
+
+    pub(crate) fn seen_accelerated_paint(&self) -> bool {
+        self.seen_accel_paint.load(Ordering::Acquire)
     }
 
     /// Verifies that an explicit DRM modifier is advertised for `fourcc` and usable with
@@ -463,6 +478,55 @@ impl Buffers {
         if !self.gpu.egl.finish() {
             return Err("the GPU couldn't copy Chromium's frame".into());
         }
+        self.verify_copy(slot)?;
+        Ok(())
+    }
+
+    /// One-time probe on the first copied dmabuf frame: every engine browser paints over opaque
+    /// `BASE_COLOR`, so all-zero sampled pixels (alpha 0 everywhere) mean the GPU blit did not
+    /// receive Chromium's pixels. Once a non-zero pixel is observed (or the driver rejects the
+    /// readback probe), subsequent frames skip the probe with zero readback cost.
+    fn verify_copy(&self, slot: usize) -> Result<(), String> {
+        if self.gpu.verified_copy.load(Ordering::Acquire) {
+            return Ok(());
+        }
+        let (w, h) = (self.size.0 as i32, self.size.1 as i32);
+        let (rx, by) = ((w - 1).max(0), (h - 1).max(0));
+        let points = [(0, 0), (rx, 0), (0, by), (rx, by), (w / 2, h / 2)];
+        let api = &self.gpu.egl.api;
+        let mut any_nonzero = false;
+        let mut gl_err = egl::NO_ERROR;
+        // SAFETY: GLES 3 `READ_FRAMEBUFFER` + 1x1 `GL_RGBA/GL_UNSIGNED_BYTE` read on the current
+        // context over `self.slots[slot].framebuffer`, which is live for this call.
+        unsafe {
+            for _ in 0..16 {
+                if (api.get_error)() == egl::NO_ERROR {
+                    break;
+                }
+            }
+            (api.bind_framebuffer)(egl::READ_FRAMEBUFFER, self.slots[slot].framebuffer);
+            for (px, py) in points {
+                let mut rgba = [0u8; 4];
+                (api.read_pixels)(px, py, 1, 1, egl::RGBA, egl::UNSIGNED_BYTE, rgba.as_mut_ptr().cast());
+                gl_err = (api.get_error)();
+                if gl_err != egl::NO_ERROR {
+                    break;
+                }
+                if rgba != [0, 0, 0, 0] {
+                    any_nonzero = true;
+                    break;
+                }
+            }
+            (api.bind_framebuffer)(egl::READ_FRAMEBUFFER, 0);
+        }
+        if gl_err != egl::NO_ERROR {
+            self.gpu.verified_copy.store(true, Ordering::Release);
+            return Ok(());
+        }
+        if !any_nonzero {
+            return Err("GL dmabuf copy returned an empty frame".into());
+        }
+        self.gpu.verified_copy.store(true, Ordering::Release);
         Ok(())
     }
 
@@ -637,6 +701,7 @@ impl TabFrames {
 
     /// CEF painted frame `frame_id` (its buffer valid during this call only).
     pub fn paint(&mut self, info: &AcceleratedPaintInfo, frame_id: u64) -> Vec<Effect> {
+        self.gpu.note_accelerated_paint();
         if matches!(self.state, State::Failed) {
             return Vec::new();
         }
@@ -783,6 +848,15 @@ impl Transport {
         };
         *self = next;
         Some(effect)
+    }
+
+    /// Whether any `OnAcceleratedPaint` callback has arrived on this transport (always true once
+    /// in direct BGRA mode).
+    pub fn seen_accelerated_paint(&self) -> bool {
+        match self {
+            Transport::Dmabuf(gpu) | Transport::Readback(gpu) => gpu.seen_accelerated_paint(),
+            Transport::Bgra => true,
+        }
     }
 
     /// A new tab's frames: None when it paints without shared textures.

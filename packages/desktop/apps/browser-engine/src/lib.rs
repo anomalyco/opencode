@@ -301,6 +301,18 @@ pub fn run_browser(
         .as_ref()
         .and_then(|(p, _, _)| p.io_pipes_switch().map(str::to_owned));
 
+    // Linux: plan Ozone + dmabuf render node and pin Chromium's Vulkan device selection BEFORE
+    // spawning any worker or CEF threads (so `std::env::set_var` is single-threaded and after
+    // `CdpPipe::create` has already claimed FDs 3 and 4).
+    #[cfg(target_os = "linux")]
+    let linux_node = {
+        let node = linux_gpu::plan(arg("--dmabuf-device").cloned());
+        if let Some(ref render_node) = node {
+            linux_gpu::pin_vulkan_device(render_node);
+        }
+        node
+    };
+
     // Full parallel hardware-accelerated SHA-256 tree verification runs concurrently with
     // `cef::initialize()` (~35-60 ms hidden completely behind CEF's ~135 ms init).
     if !candidates.is_empty() {
@@ -335,13 +347,10 @@ pub fn run_browser(
     // Linux: the app's render node when it imports dmabufs; the EGL context frames are copied
     // with is made beside CEF's start too.
     #[cfg(target_os = "linux")]
-    let gpu = {
-        let node = linux_gpu::plan(arg("--dmabuf-device").cloned());
-        std::thread::Builder::new()
-            .name("engine-gpu".into())
-            .spawn(move || node.map(|node| dmabuf_frames::Gpu::new(&node)))
-            .expect("spawn engine-gpu")
-    };
+    let gpu = std::thread::Builder::new()
+        .name("engine-gpu".into())
+        .spawn(move || linux_node.map(|node| dmabuf_frames::Gpu::new(&node)))
+        .expect("spawn engine-gpu");
     let _cef = CefRuntime::initialize(
         profile,
         adapter_luid,

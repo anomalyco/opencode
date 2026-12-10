@@ -69,7 +69,8 @@ impl EngineManager {
     /// Earliest instant at which the main loop must wake to service a slot-free retry, a
     /// skipped-frame fallback repaint, or a trailing `notify_screen_info_changed()` settle tick.
     pub fn next_frame_wake(&self, now: Instant, slot_retry: Duration) -> Option<Instant> {
-        self.tabs
+        let tab_wake = self
+            .tabs
             .values()
             .filter_map(|t| {
                 #[cfg(any(windows, target_os = "linux"))]
@@ -82,7 +83,13 @@ impl EngineManager {
                     (a, b) => a.or(b),
                 }
             })
-            .min()
+            .min();
+        #[cfg(target_os = "linux")]
+        let tab_wake = match (tab_wake, self.accel_watchdog.wake_at()) {
+            (Some(a), Some(b)) => Some(a.min(b)),
+            (a, b) => a.or(b),
+        };
+        tab_wake
     }
 
     /// Prunes retired shared textures, runs fallback repaints for tabs waiting on a free texture
@@ -107,6 +114,34 @@ impl EngineManager {
             ) == crate::frame_crop::RepaintEffect::Invalidate
             {
                 t.host.invalidate(PaintElementType::default());
+            }
+        }
+        #[cfg(target_os = "linux")]
+        {
+            let has_visible_accel_tab = self.tabs.values().any(|t| {
+                t.frames.is_some()
+                    && !t.is_popup
+                    && t.awake.load(Ordering::Acquire)
+                    && t.render_mode == super::lifecycle::TabRenderMode::Visible
+            });
+            match self.accel_watchdog.poll(now, has_visible_accel_tab, self.transport.seen_accelerated_paint()) {
+                crate::dmabuf_frames::WatchdogEffect::None => {}
+                crate::dmabuf_frames::WatchdogEffect::NudgeInvalidate => {
+                    for t in self.tabs.values() {
+                        if t.frames.is_some()
+                            && !t.is_popup
+                            && t.awake.load(Ordering::Acquire)
+                            && t.render_mode == super::lifecycle::TabRenderMode::Visible
+                        {
+                            t.host.invalidate(PaintElementType::default());
+                        }
+                    }
+                }
+                crate::dmabuf_frames::WatchdogEffect::FailToBgra => {
+                    self.frames_failed(crate::dmabuf_frames::Failure::Read(
+                        "Chromium delivered no accelerated frames within 3s".into(),
+                    ));
+                }
             }
         }
     }
