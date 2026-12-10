@@ -6,17 +6,21 @@
 //! (`H: SettingsHost + 'static` or `H: SettingsHost + PopupHost + 'static`) appear strictly at
 //! `rune::El` view/callback boundaries and delegate in 1 line to non-generic functions.
 
-use std::sync::OnceLock;
+mod config;
+mod dto;
+
+pub use config::{SettingsConfig, build_channel, build_version, configure};
+pub use dto::{
+    AboutInfo, CommandItem, HttpServer, PluginPageMeta, PluginSearchItem, PluginServerInfo,
+    ProviderRow, ServerEntry, ServerKind,
+};
 
 use opencode_kit::integration::{Integration, McpServer};
 use opencode_kit::model::{Project, SessionInfo};
 use opencode_kit::servers::ServerKey;
-use opencode_servers::ServerConn;
 use opencode_servers::health::Health;
-use opencode_servers::settings::Availability;
 use opencode_kit::wire_error::WireError;
-use opencode_ui::keymap::Section as KeymapSection;
-use rune::{Chord, El, Tx, el, icon};
+use rune::{El, Tx, el, icon};
 use rune_theme_opencode::icons as ic;
 use opencode_ui::palette::Pal;
 use opencode_kit::model::Model;
@@ -25,159 +29,6 @@ use crate::Settings;
 use crate::jobs::SettingsJob;
 use crate::pages;
 use crate::types::{ReduceMotion, TabLayout, TextRenderer};
-
-/// Process-wide configuration registered once at startup by the host binary.
-#[derive(Clone, Copy)]
-pub struct SettingsConfig {
-    pub build_channel: &'static str,
-    pub build_version: &'static str,
-}
-
-const DEFAULT_CONFIG: SettingsConfig = SettingsConfig {
-    build_channel: "local",
-    build_version: "0.0.0",
-};
-
-static CONFIG: OnceLock<SettingsConfig> = OnceLock::new();
-
-/// Registers the host's build channel and version fallback.
-/// Call once at startup before reading build metadata.
-pub fn configure(config: SettingsConfig) {
-    CONFIG.set(config).ok();
-}
-
-pub fn build_channel() -> &'static str {
-    CONFIG.get().map_or(DEFAULT_CONFIG.build_channel, |c| c.build_channel)
-}
-
-pub fn build_version() -> &'static str {
-    CONFIG.get().map_or(DEFAULT_CONFIG.build_version, |c| c.build_version)
-}
-
-/// One connected or available provider row in Settings › Providers.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct ProviderRow {
-    pub id: String,
-    pub name: String,
-    pub integration: Option<String>,
-}
-
-/// One host command entry listed in Settings › Shortcuts.
-#[derive(Clone, Debug)]
-pub struct CommandItem {
-    pub id: &'static str,
-    pub title: String,
-    pub section: Option<KeymapSection>,
-    pub chord: Option<Chord>,
-    pub has_keys: bool,
-    /// The command whose keybind it shares (a plugin's `follows`).
-    pub follows: Option<&'static str>,
-}
-
-/// One plugin-contributed search row indexed by Settings search.
-#[derive(Clone, Debug)]
-pub struct PluginSearchItem {
-    pub owner: String,
-    pub page: String,
-    pub id: String,
-    pub title: String,
-    pub description: String,
-    pub keywords: String,
-}
-
-/// Metadata for a plugin-contributed page shown in the Settings rail.
-#[derive(Clone, Debug)]
-pub struct PluginPageMeta {
-    pub id: String,
-    pub title: String,
-    pub icon: rune::IconSource,
-    /// Placed in the final group before Experimental and About.
-    pub in_about_group: bool,
-    /// Placed at the end of the server group (e.g. Pairing).
-    pub in_server_group: bool,
-}
-
-/// An HTTP server added by address (`servers.json` / global `server.list`).
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct HttpServer {
-    pub url: String,
-    pub password: Option<String>,
-    pub name: Option<String>,
-}
-
-impl HttpServer {
-    /// `serverName`: its name, else its address without the scheme.
-    pub fn label(&self) -> String {
-        self.name.clone().unwrap_or_else(|| {
-            self.url
-                .trim_start_matches("http://")
-                .trim_start_matches("https://")
-                .trim_end_matches('/')
-                .to_owned()
-        })
-    }
-}
-
-/// Descriptor for a plugin-contributed server in Settings › Servers.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct PluginServerInfo {
-    pub key: String,
-    pub name: String,
-    pub label: String,
-    pub listed: bool,
-    pub state_name: &'static str,
-}
-
-/// Where a server in Settings' inventory comes from.
-#[derive(Clone, Debug)]
-pub enum ServerKind {
-    /// The app's own server (`"sidecar"`).
-    Own { address: String },
-    /// Added by address.
-    Http(HttpServer),
-    /// Listed by a plugin's server source (`<plugin>:<id>`).
-    Plugin(PluginServerInfo),
-}
-
-/// One server as Settings shows it (`SettingsServer`).
-#[derive(Clone, Debug)]
-pub struct ServerEntry {
-    pub key: ServerKey,
-    pub name: String,
-    pub kind: ServerKind,
-    /// Its listed connection; a plugin's has one only while its plugin reports it ready.
-    pub connection: Option<ServerConn>,
-    pub health: Option<Health>,
-    pub availability: Availability,
-}
-
-impl ServerEntry {
-    /// The address its row shows: the connection's, or what the app's own server answers on.
-    pub fn address(&self) -> String {
-        match (&self.kind, &self.connection) {
-            (ServerKind::Own { address }, _) => address.clone(),
-            (_, Some(c)) => c.http().map(|h| h.url.clone()).unwrap_or_default(),
-            (ServerKind::Http(s), None) => s.url.clone(),
-            (ServerKind::Plugin(_), None) => String::new(),
-        }
-    }
-}
-
-/// Version and contributor count shown on Settings › About.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct AboutInfo {
-    pub version: String,
-    pub other_contributors: u32,
-}
-
-impl Default for AboutInfo {
-    fn default() -> Self {
-        Self {
-            version: build_version().to_owned(),
-            other_contributors: pages::about::FALLBACK_OTHERS,
-        }
-    }
-}
 
 /// Object-safe host boundary for the Settings screen, preferences, search, and all built-in pages.
 pub trait SettingsHost: opencode_kernel::AppEnv + opencode_kernel::AppFeedback + opencode_kernel::AppOverlays {
@@ -194,30 +45,24 @@ pub trait SettingsHost: opencode_kernel::AppEnv + opencode_kernel::AppFeedback +
     }
     /// State of the `env_secrets` server flag for `server`: `None` while loading, `Some(true)`
     /// when enabled, `Some(false)` when disabled/unsupported (`opencode#68325`).
-    fn env_secrets_flag(&self, server: &ServerKey) -> Option<bool> {
-        let _ = server;
+    fn env_secrets_flag(&self, _server: &ServerKey) -> Option<bool> {
         None
     }
     /// The folder the window's server was started in (`GET /api/location`), once it's known.
     fn server_directory(&self) -> Option<&str> {
         None
     }
-    fn set_zoom_level(&mut self, level: f32) {
-        let _ = level;
-    }
+    fn set_zoom_level(&mut self, _level: f32) {}
     fn tab_layout(&self) -> TabLayout {
         self.settings().tab_layout
     }
-    fn set_tab_layout(&mut self, layout: TabLayout, tx: &mut Tx) {
-        let _ = tx;
+    fn set_tab_layout(&mut self, layout: TabLayout, _tx: &mut Tx) {
         let before = self.settings().to_json();
         self.settings_mut().tab_layout = layout;
         crate::persist_settings_diff(self.persists(), &before, self.settings());
     }
     /// Reconciles the shell layout and navigation snapshot after Organize or Navigation changes.
-    fn sync_tab_layout(&mut self, tx: &mut Tx) {
-        let _ = tx;
-    }
+    fn sync_tab_layout(&mut self, _tx: &mut Tx) {}
     fn narrow(&self) -> bool {
         false
     }
@@ -318,11 +163,8 @@ pub trait SettingsHost: opencode_kernel::AppEnv + opencode_kernel::AppFeedback +
     fn text_rendering_fallback_reason(&self) -> Option<&'static str> {
         None
     }
-    fn play_sound(&mut self, id: &str) {
-        let _ = id;
-    }
-    fn developer_section(&self, p: &Pal) -> Option<El> {
-        let _ = p;
+    fn play_sound(&mut self, _id: &str) {}
+    fn developer_section(&self, _p: &Pal) -> Option<El> {
         None
     }
 
@@ -333,58 +175,40 @@ pub trait SettingsHost: opencode_kernel::AppEnv + opencode_kernel::AppFeedback +
     }
     /// Optional host-provided random value in `[0, 1)` so About's wordmark can share a seeded
     /// proof-run RNG stream; `None` uses the crate's local xorshift64* stream.
-    fn about_random_unit(&self, seed: u64) -> Option<f64> {
-        let _ = seed;
+    fn about_random_unit(&self, _seed: u64) -> Option<f64> {
         None
     }
-    fn on_wordmark_tick(&mut self, now: f64, letters: &str) {
-        let _ = (now, letters);
-    }
-    fn is_copied(&self, key: &str) -> bool {
-        let _ = key;
+    fn on_wordmark_tick(&mut self, _now: f64, _letters: &str) {}
+    fn is_copied(&self, _key: &str) -> bool {
         false
     }
-    fn mark_copied(&mut self, key: &str, tx: &mut Tx) {
-        let _ = (key, tx);
-    }
+    fn mark_copied(&mut self, _key: &str, _tx: &mut Tx) {}
 
     // ── Providers & Models ────────────────────────────────────────────────────────────────────
 
-    fn sync_catalogs(&mut self, dir: Option<&str>) {
-        let _ = dir;
-    }
-    fn integrations(&self, dir: Option<&str>) -> Option<&[std::sync::Arc<Integration>]> {
-        let _ = dir;
+    fn sync_catalogs(&mut self, _dir: Option<&str>) {}
+    fn integrations(&self, _dir: Option<&str>) -> Option<&[std::sync::Arc<Integration>]> {
         None
     }
-    fn provider_rows(&self, dir: Option<&str>) -> Vec<ProviderRow> {
-        let _ = dir;
+    fn provider_rows(&self, _dir: Option<&str>) -> Vec<ProviderRow> {
         Vec::new()
     }
-    fn open_connect(&mut self, provider: Option<&str>, from_settings: bool, tx: &mut Tx) {
-        let _ = (provider, from_settings, tx);
-    }
+    fn open_connect(&mut self, _provider: Option<&str>, _from_settings: bool, _tx: &mut Tx) {}
     fn models(&self) -> &[Model] {
         &[]
     }
     fn model_visible(&self, model: &Model) -> bool {
         !model.hidden()
     }
-    fn set_model_visibility(&mut self, key: &str, visible: bool) {
-        let _ = (key, visible);
-    }
+    fn set_model_visibility(&mut self, _key: &str, _visible: bool) {}
 
     // ── MCP & Extensions ──────────────────────────────────────────────────────────────────────
 
-    fn sync_mcp(&mut self, dir: &str) {
-        let _ = dir;
-    }
-    fn mcp_servers(&self, dir: &str) -> Option<&[McpServer]> {
-        let _ = dir;
+    fn sync_mcp(&mut self, _dir: &str) {}
+    fn mcp_servers(&self, _dir: &str) -> Option<&[McpServer]> {
         None
     }
-    fn mcp_row_trailing(&self, p: &Pal, dir: &str, server: &McpServer) -> El {
-        let _ = (p, dir, server);
+    fn mcp_row_trailing(&self, _p: &Pal, _dir: &str, _server: &McpServer) -> El {
         el()
     }
 
@@ -394,16 +218,13 @@ pub trait SettingsHost: opencode_kernel::AppEnv + opencode_kernel::AppFeedback +
     fn plugin_pages(&self) -> Vec<PluginPageMeta> {
         Vec::new()
     }
-    fn plugin_page_view(&self, p: &Pal, id: &str) -> Option<(String, String, El, Option<El>)> {
-        let _ = (p, id);
+    fn plugin_page_view(&self, _p: &Pal, _id: &str) -> Option<(String, String, El, Option<El>)> {
         None
     }
-    fn plugin_sections_for_page(&self, p: &Pal, page_id: &str) -> Vec<El> {
-        let _ = (p, page_id);
+    fn plugin_sections_for_page(&self, _p: &Pal, _page_id: &str) -> Vec<El> {
         Vec::new()
     }
-    fn plugin_extensions_section(&self, p: &Pal) -> Option<El> {
-        let _ = p;
+    fn plugin_extensions_section(&self, _p: &Pal) -> Option<El> {
         None
     }
     fn plugin_search_entries(&self) -> Vec<PluginSearchItem> {
@@ -422,13 +243,10 @@ pub trait SettingsHost: opencode_kernel::AppEnv + opencode_kernel::AppFeedback +
     fn commands_catalog_version(&self) -> u64 {
         0
     }
-    fn has_command(&self, id: &str) -> bool {
-        let _ = id;
+    fn has_command(&self, _id: &str) -> bool {
         false
     }
-    fn run_command(&mut self, id: &str, tx: &mut Tx) {
-        let _ = (id, tx);
-    }
+    fn run_command(&mut self, _id: &str, _tx: &mut Tx) {}
 
     // ── Projects & Worktrees ──────────────────────────────────────────────────────────────────
 
@@ -444,31 +262,18 @@ pub trait SettingsHost: opencode_kernel::AppEnv + opencode_kernel::AppFeedback +
     fn project_at(&self, dir: &str) -> Option<&Project> {
         self.projects().iter().find(|p| p.directory == dir)
     }
-    fn apply_project(&mut self, updated: Project) {
-        let _ = updated;
-    }
-    fn touch_project(&mut self, id: &str) {
-        let _ = id;
-    }
-    fn hide_project(&mut self, id: &str, tx: &mut Tx) {
-        let _ = (id, tx);
-    }
-    fn project_has_unread(&self, project: &Project) -> bool {
-        let _ = project;
+    fn apply_project(&mut self, _updated: Project) {}
+    fn touch_project(&mut self, _id: &str) {}
+    fn hide_project(&mut self, _id: &str, _tx: &mut Tx) {}
+    fn project_has_unread(&self, _project: &Project) -> bool {
         false
     }
-    fn clear_project_notifications(&mut self, project: &Project, tx: &mut Tx) {
-        let _ = (project, tx);
-    }
-    fn open_project_dialog(&mut self, tx: &mut Tx) {
-        let _ = tx;
-    }
-    fn project_badge(&self, p: &Pal, project: Option<&Project>, label: &str) -> El {
-        let _ = (project, label);
+    fn clear_project_notifications(&mut self, _project: &Project, _tx: &mut Tx) {}
+    fn open_project_dialog(&mut self, _tx: &mut Tx) {}
+    fn project_badge(&self, p: &Pal, _project: Option<&Project>, _label: &str) -> El {
         icon(&ic::FOLDER, 16.0).color(p.icon_muted)
     }
-    fn project_avatar_image(&self, p: &Pal, project: &Project, size: f32) -> El {
-        let _ = project;
+    fn project_avatar_image(&self, p: &Pal, _project: &Project, size: f32) -> El {
         el().size(size, size).center().child(icon(&ic::FOLDER, 16.0).color(p.icon_muted))
     }
     fn reveal_label(&self) -> &'static str {
@@ -480,15 +285,11 @@ pub trait SettingsHost: opencode_kernel::AppEnv + opencode_kernel::AppFeedback +
             opencode_i18n::t!("session.header.reveal.containingFolder")
         }
     }
-    fn reveal_path(&self, dir: &str) -> Result<(), String> {
-        let _ = dir;
+    fn reveal_path(&self, _dir: &str) -> Result<(), String> {
         Err("reveal unavailable".into())
     }
-    fn list_worktrees(&mut self, project_id: &str) {
-        let _ = project_id;
-    }
-    fn project_worktrees(&self, project_id: &str, directory: &str) -> Vec<String> {
-        let _ = (project_id, directory);
+    fn list_worktrees(&mut self, _project_id: &str) {}
+    fn project_worktrees(&self, _project_id: &str, _directory: &str) -> Vec<String> {
         Vec::new()
     }
     fn sessions(&self) -> &[SessionInfo] {
@@ -503,8 +304,7 @@ pub trait SettingsHost: opencode_kernel::AppEnv + opencode_kernel::AppFeedback +
     fn servers_inventory(&self) -> Vec<ServerEntry> {
         vec![pages::servers::inventory::fallback_own()]
     }
-    fn server_health(&self, key: &ServerKey) -> Option<Health> {
-        let _ = key;
+    fn server_health(&self, _key: &ServerKey) -> Option<Health> {
         None
     }
     fn desired_server_key(&self) -> ServerKey {
@@ -516,35 +316,23 @@ pub trait SettingsHost: opencode_kernel::AppEnv + opencode_kernel::AppFeedback +
     fn is_server_listed(&self, key: &ServerKey) -> bool {
         key.is_sidecar()
     }
-    fn switch_server(&mut self, key: &ServerKey) {
-        let _ = key;
-    }
-    fn retry_server_health(&mut self, tx: &mut Tx) -> Option<u64> {
-        let _ = tx;
+    fn switch_server(&mut self, _key: &ServerKey) {}
+    fn retry_server_health(&mut self, _tx: &mut Tx) -> Option<u64> {
         None
     }
-    fn server_health_retry_resolved(&self, waiter: u64) -> bool {
-        let _ = waiter;
+    fn server_health_retry_resolved(&self, _waiter: u64) -> bool {
         false
     }
-    fn open_server_dialog(&mut self, edit_url: Option<&str>, tx: &mut Tx) {
-        let _ = (edit_url, tx);
-    }
+    fn open_server_dialog(&mut self, _edit_url: Option<&str>, _tx: &mut Tx) {}
     /// Remove… on a saved server: asks before the server at `url` goes.
-    fn ask_remove_http_server(&mut self, url: &str, tx: &mut Tx) {
-        let _ = (url, tx);
-    }
-    fn server_is_hidden(&self, key: &ServerKey) -> bool {
-        let _ = key;
+    fn ask_remove_http_server(&mut self, _url: &str, _tx: &mut Tx) {}
+    fn server_is_hidden(&self, _key: &ServerKey) -> bool {
         false
     }
-    fn server_can_hide(&self, key: &ServerKey) -> bool {
-        let _ = key;
+    fn server_can_hide(&self, _key: &ServerKey) -> bool {
         false
     }
-    fn set_server_hidden(&mut self, key: &ServerKey, hidden: bool, tx: &mut Tx) {
-        let _ = (key, hidden, tx);
-    }
+    fn set_server_hidden(&mut self, _key: &ServerKey, _hidden: bool, _tx: &mut Tx) {}
     /// Whether this run has a controllable local "This computer" server slot.
     fn can_toggle_local_server(&self) -> bool {
         false
@@ -558,40 +346,31 @@ pub trait SettingsHost: opencode_kernel::AppEnv + opencode_kernel::AppFeedback +
         false
     }
     /// Disables or re-enables the local "This computer" server at runtime.
-    fn set_disable_local_server(&mut self, disabled: bool, tx: &mut Tx) {
-        let _ = (disabled, tx);
-    }
+    fn set_disable_local_server(&mut self, _disabled: bool, _tx: &mut Tx) {}
     fn server_add_menu_items(&self) -> Vec<(String, String)> {
         Vec::new()
     }
-    fn run_server_add_menu_item(&mut self, key: &str, tx: &mut Tx) {
-        let _ = (key, tx);
-    }
-    fn plugin_server_row(&self, p: &Pal, key: &str) -> Option<El> {
-        let _ = (p, key);
+    fn run_server_add_menu_item(&mut self, _key: &str, _tx: &mut Tx) {}
+    fn plugin_server_row(&self, _p: &Pal, _key: &str) -> Option<El> {
         None
     }
     fn can_page_sign_out(&self) -> bool {
         false
     }
-    fn is_page_server(&self, url: &str) -> bool {
-        let _ = url;
+    fn is_page_server(&self, _url: &str) -> bool {
         false
     }
     fn page_sign_out(&mut self) {}
     /// Invoked after `SetServerShell` saves a server's terminal shell preference so cached shell
     /// detection in other surfaces can invalidate.
-    fn on_server_shell_changed(&mut self, key: &ServerKey) {
-        let _ = key;
-    }
+    fn on_server_shell_changed(&mut self, _key: &ServerKey) {}
 
     // ── Shell navigation, focus, toasts, jobs & overlays ──────────────────────────────────────
 
     /// Prepares the host before Settings opens (closes pickers/switcher, blurs composer).
     fn before_settings_open(&mut self) {}
     /// Handles project-navigation back-stack before closing Settings; returns true if handled.
-    fn try_navigate_back_from_settings(&mut self, tx: &mut Tx) -> bool {
-        let _ = tx;
+    fn try_navigate_back_from_settings(&mut self, _tx: &mut Tx) -> bool {
         false
     }
     /// Restores focus (e.g. composer or blur) after leaving Settings via Back/Escape.
@@ -599,9 +378,7 @@ pub trait SettingsHost: opencode_kernel::AppEnv + opencode_kernel::AppFeedback +
         tx.blur();
     }
     /// Invoked after `toggle_settings` opens Settings (e.g. focuses `"settings"` over a session).
-    fn on_toggle_settings_opened(&mut self, tx: &mut Tx) {
-        let _ = tx;
-    }
+    fn on_toggle_settings_opened(&mut self, _tx: &mut Tx) {}
     /// Invoked after persisted settings change so sibling windows can sync live (`opencode#67759`).
     fn on_settings_changed(&mut self) {}
     /// Opens the New navigation Row layout editor dialog (`settings-page.tsx:41-47`, `opencode#67795`).
@@ -621,7 +398,5 @@ pub trait SettingsHost: opencode_kernel::AppEnv + opencode_kernel::AppFeedback +
     }
     /// Schedules an off-thread server request whose [`crate::jobs::SettingsReply`] comes back
     /// through [`crate::jobs::apply_reply`].
-    fn spawn_job(&mut self, job: SettingsJob) {
-        let _ = job;
-    }
+    fn spawn_job(&mut self, _job: SettingsJob) {}
 }
