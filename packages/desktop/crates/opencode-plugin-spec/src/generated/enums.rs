@@ -716,6 +716,20 @@ string_enum! {
 }
 
 string_enum! {
+    /// The step a staging release is at, while `UpdaterState.progress` says how far it is.
+    pub enum UpdaterStage {
+        /// Downloading it: a delta patch or the full archive. `bytesDownloaded` and `totalBytes` say how much.
+        Downloading = "downloading",
+        /// Rebuilding it from the running version and a delta patch.
+        Patching = "patching",
+        /// Unpacking the downloaded archive.
+        Unpacking = "unpacking",
+        /// Checking its signature before it can install.
+        Verifying = "verifying",
+    }
+}
+
+string_enum! {
     /// What a `UiEvent` reports.
     pub enum UiEventKind {
         /// A click, a tap, or Enter or Space on a focused element.

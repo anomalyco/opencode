@@ -139,6 +139,35 @@ pub struct Hooks<'a> {
     pub on_file: Option<&'a mut dyn FnMut(&Path)>,
     /// Invoked immediately before each output chunk write (for example, harness fault injection).
     pub before_write: Option<&'a mut dyn FnMut() -> io::Result<()>>,
+    /// Invoked after each output chunk write with the compressed archive bytes read so far, so a
+    /// caller that knows the archive's size can say how far the unpack is.
+    pub on_progress: Option<&'a mut dyn FnMut(u64)>,
+}
+
+/// The archive stream under the zstd decoder, counting the bytes it takes for
+/// [`Hooks::on_progress`].
+struct Counted<R> {
+    inner: R,
+    read: u64,
+}
+
+impl<R: BufRead> Read for Counted<R> {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        let n = self.inner.read(buf)?;
+        self.read += n as u64;
+        Ok(n)
+    }
+}
+
+impl<R: BufRead> BufRead for Counted<R> {
+    fn fill_buf(&mut self) -> io::Result<&[u8]> {
+        self.inner.fill_buf()
+    }
+
+    fn consume(&mut self, amt: usize) {
+        self.inner.consume(amt);
+        self.read += amt as u64;
+    }
 }
 
 /// Returns `true` when `bytes` starts with the Zstandard frame magic bytes.
@@ -174,7 +203,7 @@ pub fn unpack_with<R: BufRead>(reader: R, dest: &Path, policy: Policy<'_>, mut h
     }
     // Use `with_buffer` directly on `R: BufRead` to avoid double-buffering. Creating the decoder
     // performs no reads; failure indicates its zstd context could not be allocated.
-    let mut decoder = zstd::stream::read::Decoder::with_buffer(reader).map_err(|e| Error::memory(format!("could not initialize zstd decoder: {e}")))?;
+    let mut decoder = zstd::stream::read::Decoder::with_buffer(Counted { inner: reader, read: 0 }).map_err(|e| Error::memory(format!("could not initialize zstd decoder: {e}")))?;
     decoder.window_log_max(MAX_WINDOW_LOG).map_err(|e| Error::format(format!("could not configure zstd window: {e}")))?;
 
     let mut made_dirs = HashSet::from([dest.to_owned()]);
@@ -236,6 +265,9 @@ pub fn unpack_with<R: BufRead>(reader: R, dest: &Path, policy: Policy<'_>, mut h
                         before_write().map_err(|e| Error::write(format!("could not write {}", rel.display()), e))?;
                     }
                     out.write_all(&buf[..n]).map_err(|e| Error::write(format!("could not write {}", rel.display()), e))?;
+                    if let Some(on_progress) = hooks.on_progress.as_deref_mut() {
+                        on_progress(decoder.get_ref().read);
+                    }
                     left -= n as u64;
                 }
                 out.flush().map_err(|e| Error::write(format!("could not flush {}", rel.display()), e))?;

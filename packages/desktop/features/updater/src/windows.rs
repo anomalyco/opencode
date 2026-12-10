@@ -44,7 +44,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 use super::engine::{self, Engine, Facts};
 use super::feed;
-use super::platform::Platform;
+use super::platform::{Platform, Report, StagePhase};
 use super::protocol::Target;
 
 pub const EXE: &str = "opencode-desktop.exe";
@@ -189,7 +189,7 @@ impl Platform for Windows {
         Ok(Some(super::machine::Target::Restart(version)))
     }
 
-    fn stage(&self, progress: &dyn Fn(u64, u64)) -> Result<(), String> {
+    fn stage(&self, report: Report<'_>) -> Result<(), String> {
         let found = self.engine.found().ok_or_else(|| "No update to download".to_owned())?;
         let matched_staged = std::iter::once(&found.target)
             .chain(found.fallback.as_ref())
@@ -211,14 +211,15 @@ impl Platform for Windows {
         let staged = self.engine.stage_found(&found, |target, patch| {
             self.stage_in_dir(&found.version, target, |download, unpack| {
                 if let Some(patch) = patch {
-                    self.engine.download_and_apply_delta(&found.version, patch, target, &self.root, (download, unpack), progress, |app| {
+                    self.engine.download_and_apply_delta(&found.version, patch, target, &self.root, (download, unpack), report, |app| {
                         self.verify(app)?;
                         self.verify_reconstructed_version(app, &found.version)
                     })?;
                     Ok(unpack.to_path_buf())
                 } else {
-                    self.engine.download_and_unpack_archive(&found.version, target, (download, unpack), false, progress, unpack_zip)?;
+                    self.engine.download_and_unpack_archive(&found.version, target, (download, unpack), false, report, unpack_zip)?;
                     let app = locate(unpack)?;
+                    report(StagePhase::Verifying, 0, 0);
                     self.verify(&app)?;
                     Ok(app)
                 }

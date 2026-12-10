@@ -217,6 +217,10 @@ fn surfaces_version_for(app: &App, scope: SurfaceScope, include_titlebar_hover: 
             }
         }
     }
+    if matches!(scope, SurfaceScope::Titlebar | SurfaceScope::Sidebar) {
+        // The updater's native progress pill: its words move with whole percents only.
+        crate::updater::progress_pill(app).hash(&mut h);
+    }
     if matches!(scope, SurfaceScope::Titlebar | SurfaceScope::Sidebar) && has_titlebar {
         let answers = plugins.titlebar_answers.borrow();
         if answers.is_empty() {

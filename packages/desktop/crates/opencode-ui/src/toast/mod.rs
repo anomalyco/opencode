@@ -8,8 +8,9 @@
 //!
 //! Pure toast state ([`StatusToast<C>`], [`Entry<C>`], [`Shown<C>`], [`ToastAction<C>`],
 //! [`ToastButton<C>`]) is parameterized on a host-defined custom action payload `C` (defaulting to
-//! `()`). Runtime transitions ([`show`], [`say`], [`succeed`], [`fail`], [`fail_details`],
-//! [`waiting`], [`dismiss`], [`dismiss_id`], [`poll`], [`visibility`], [`hotkey`], [`key`]) and
+//! `()`). Runtime transitions ([`show`], [`update_id`], [`raise_id`], [`say`], [`succeed`],
+//! [`fail`], [`fail_details`], [`waiting`], [`dismiss`], [`dismiss_id`], [`poll`], [`visibility`],
+//! [`hotkey`], [`key`]) and
 //! rendering ([`view`]) operate over any host implementing [`ToastHost`].
 
 use std::path::{Path, PathBuf};
@@ -23,8 +24,8 @@ mod state;
 mod view;
 
 pub use state::{
-    dismiss, dismiss_id, fail, fail_details, from_server, hotkey, key, noted, plain, poll, retitle,
-    say, show, succeed, uploads_shown, visibility, waiting, write_title,
+    dismiss, dismiss_id, fail, fail_details, from_server, hotkey, key, noted, plain, poll, raise_id,
+    retitle, say, show, succeed, update_id, uploads_shown, visibility, waiting, write_title,
 };
 pub use view::{neutral_lift, view};
 
@@ -135,6 +136,11 @@ pub struct Entry<C = ()> {
     pub action: Option<ToastAction<C>>,
     /// The glyph before the words: a success toast's tick.
     pub icon: Option<&'static Icon>,
+    /// Work runs while it shows: the app's loader in place of [`Self::icon`].
+    pub loading: bool,
+    /// How far that work is, 0 to 1: a 3 pt bar along the card's bottom edge, as
+    /// `rune_kit::Toast::progress` draws it.
+    pub progress: Option<f32>,
     pub persistent: bool,
     /// Multi-button actions (recovery buttons, plugin buttons), rendered in place of `action`.
     pub buttons: Vec<ToastButton<C>>,
@@ -153,6 +159,8 @@ impl<C> Entry<C> {
             next: None,
             action: None,
             icon: None,
+            loading: false,
+            progress: None,
             persistent,
             buttons: Vec::new(),
             handle: None,

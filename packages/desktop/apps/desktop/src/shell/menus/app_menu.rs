@@ -46,6 +46,8 @@ pub(crate) enum Act {
     Minimize,
     Maximize,
     ExportLogs,
+    /// Check for Updates…, which macOS keeps in its app menu (`updater`'s menubar item).
+    CheckForUpdates,
     Open(&'static str),
 }
 
@@ -127,6 +129,7 @@ const MENUS: [(&str, opencode_i18n::Key, &[Row]); 6] = [
         it(opencode_i18n::key!("desktop.menu.documentation"), Act::Open("https://opencode.ai/docs"), Keys::None),
         it(opencode_i18n::key!("desktop.menu.supportForum"), Act::Open("https://discord.com/invite/opencode"), Keys::None),
         it(opencode_i18n::key!("desktop.menu.exportLogs"), Act::ExportLogs, Keys::None),
+        it(opencode_i18n::key!("plugin.updater.menu.check"), Act::CheckForUpdates, Keys::None),
         None,
         it(opencode_i18n::key!("desktop.menu.shareFeedback"), Act::Open("https://github.com/anomalyco/opencode/issues/new?template=feature_request.yml"), Keys::None),
         it(opencode_i18n::key!("desktop.menu.reportBug"), Act::Open("https://github.com/anomalyco/opencode/issues/new?template=bug_report.yml"), Keys::None),
@@ -279,6 +282,7 @@ fn act_slug(act: Act) -> &'static str {
         Act::Minimize => "minimize",
         Act::Maximize => "maximize",
         Act::ExportLogs => "export-logs",
+        Act::CheckForUpdates => "check-for-updates",
         Act::Open(_) => "open",
     }
 }
@@ -318,6 +322,8 @@ fn enabled(s: &App, act: Act) -> bool {
     match act {
         Act::ToggleTerminal => s.active_session_id().is_some(),
         Act::ToggleSidebar => s.shows_sidebar(),
+        // Off where no updater runs, as the app menu's item is (`main.ts:123`).
+        Act::CheckForUpdates => crate::updater::shared_enabled(),
         _ => true,
     }
 }
@@ -373,6 +379,12 @@ pub(crate) fn run(s: &mut App, act: Act, tx: &mut Tx) {
         Act::Minimize => tx.minimize(),
         Act::Maximize => tx.toggle_maximized(),
         Act::ExportLogs => s.export_logs(),
+        // Its words never change, so it only ever checks: a ready update answers with Update
+        // Ready (Restart Now / Later), never a restart the label didn't promise.
+        Act::CheckForUpdates => {
+            crate::updater::check_with_dialog(s);
+            tx.animated();
+        }
         Act::Open(url) => {
             crate::open_in::open_external(tx, url);
         }

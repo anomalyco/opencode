@@ -15,6 +15,8 @@ use sha2::{Digest as _, Sha256};
 
 use super::feed;
 #[cfg(any(target_os = "macos", target_os = "windows"))]
+use super::platform::{Report, StagePhase};
+#[cfg(any(target_os = "macos", target_os = "windows"))]
 use super::protocol::{ArchiveFormat, Patch};
 use super::protocol::{self, Decision, Target};
 
@@ -284,17 +286,20 @@ impl Engine {
     }
 
     /// Downloads `patch` into `dirs.0`, reconstructs `target` from `source_dir` into `dirs.1`,
-    /// verifies `dirs.1`, and logs delta statistics.
+    /// verifies `dirs.1`, and logs delta statistics; `report` hears each step.
     #[cfg(any(target_os = "macos", target_os = "windows"))]
     #[allow(clippy::too_many_arguments)]
     pub fn download_and_apply_delta(
         &self, version: &str, patch: &Patch, target: &Target, source_dir: &Path, dirs: (&Path, &Path),
-        progress: &dyn Fn(u64, u64), verify: impl FnOnce(&Path) -> Result<(), String>,
+        report: Report<'_>, verify: impl FnOnce(&Path) -> Result<(), String>,
     ) -> Result<(), String> {
         let patch_path = dirs.0.join("update.ocpatch");
-        self.download_patch(patch, &patch_path, progress)?;
-        let stats = update_delta::apply_patch(source_dir, &patch_path, dirs.1, Some(&patch.from_sha256), Some(&target.sha256))?;
+        self.download_patch(patch, &patch_path, &|done, total| report(StagePhase::Downloading { delta: true }, done, total))?;
+        report(StagePhase::Patching, 0, 0);
+        let mut patched = |done, total| report(StagePhase::Patching, done, total);
+        let stats = update_delta::apply_patch(source_dir, &patch_path, dirs.1, Some(&patch.from_sha256), Some(&target.sha256), Some(&mut patched))?;
         std::fs::remove_file(&patch_path).ok();
+        report(StagePhase::Verifying, 0, 0);
         verify(dirs.1)?;
         eprintln!(
             "updater: applied delta for {version} ({} bytes vs {} full; {} copied, {} patched, {} replaced)",
@@ -303,18 +308,25 @@ impl Engine {
         Ok(())
     }
 
-    /// Downloads `target` into `dirs.0`, unpacks into `dirs.1`, and removes the archive file.
+    /// Downloads `target` into `dirs.0`, unpacks into `dirs.1`, and removes the archive file;
+    /// `report` hears the download and the unpack (the caller reports its own verification).
     #[cfg(any(target_os = "macos", target_os = "windows"))]
     pub fn download_and_unpack_archive(
         &self, version: &str, target: &Target, dirs: (&Path, &Path), symlinks: bool,
-        progress: &dyn Fn(u64, u64), unpack_zip: impl FnOnce(&Path, &Path) -> Result<(), String>,
+        report: Report<'_>, unpack_zip: impl FnOnce(&Path, &Path) -> Result<(), String>,
     ) -> Result<(), String> {
         let ext = match target.format { ArchiveFormat::TarZst => "tar.zst", ArchiveFormat::Zip => "zip" };
         let archive = dirs.0.join(format!("update.{ext}"));
-        self.download_target(target, &archive, progress)?;
+        self.download_target(target, &archive, &|done, total| report(StagePhase::Downloading { delta: false }, done, total))?;
         eprintln!("updater: downloaded {version} ({} bytes, SHA-256 {} matches)", target.size, target.sha256);
+        report(StagePhase::Unpacking, 0, 0);
         match target.format {
-            ArchiveFormat::TarZst => { tar_zst::unpack_file(&archive, dirs.1, tar_zst::Policy { symlinks, ..Default::default() })?; }
+            ArchiveFormat::TarZst => {
+                // How much of the archive the unpack has read, of the whole.
+                let mut unpacked = |read| report(StagePhase::Unpacking, read, target.size);
+                let hooks = tar_zst::Hooks { on_progress: Some(&mut unpacked), ..Default::default() };
+                tar_zst::unpack_file_with(&archive, dirs.1, tar_zst::Policy { symlinks, ..Default::default() }, hooks).map_err(|e| e.to_string())?;
+            }
             ArchiveFormat::Zip => unpack_zip(&archive, dirs.1)?,
         }
         std::fs::remove_file(&archive).ok();

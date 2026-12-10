@@ -630,7 +630,9 @@ fn active_attempt(state: &State) -> Option<Attempt> {
     }
 }
 
-fn check_waiters(state: &State) -> Vec<Waiter> {
+/// The callers waiting on the check `state` runs (a plain check, a silent refresh or an
+/// installation's last check, and the download each may start).
+pub fn check_waiters(state: &State) -> Vec<Waiter> {
     match state {
         State::Starting { waiters } | State::Checking { waiters, .. } => waiters.clone(),
         State::Downloading { info, .. } => info.waiters.clone(),

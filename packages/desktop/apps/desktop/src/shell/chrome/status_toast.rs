@@ -6,7 +6,7 @@
 pub use opencode_ui::toast::{
     ActionMeta, ComposerClearance, DURATION, FailureNotice, ToastButton, ToastHost, dismiss,
     dismiss_id, fail, fail_details, from_server, hotkey, key, noted, plain, poll, retitle, say,
-    show, succeed, uploads_shown, view, visibility, waiting, write_title,
+    show, succeed, update_id, uploads_shown, view, visibility, waiting, write_title,
 };
 
 use std::path::Path;
@@ -57,6 +57,8 @@ pub enum DesktopToastAction {
     Tip(crate::tips::queue::Tip),
     /// Built-in recovery button (`crate::crash_notice`).
     Native(NativeButton),
+    /// A button of the toast a check for updates ends in (`crate::updater`).
+    Updater(crate::updater::UpdateButton),
     /// Plugin toast button.
     Plugin(PluginButton),
 }
@@ -139,7 +141,7 @@ impl ToastHost for App {
                 label: tip.install().to_owned(),
                 dedup: tip.install().to_owned(),
             },
-            DesktopToastAction::Native(_) | DesktopToastAction::Plugin(_) => {
+            DesktopToastAction::Native(_) | DesktopToastAction::Plugin(_) | DesktopToastAction::Updater(_) => {
                 ActionMeta { key: "toast-action", label: String::new(), dedup: String::new() }
             }
         }
@@ -169,6 +171,7 @@ impl ToastHost for App {
                 NativeButton::OpenSkippedSession => crate::crash_notice::open_anyway(self, id, tx),
                 NativeButton::ExportLogs => self.export_logs(),
             },
+            DesktopToastAction::Updater(button) => crate::updater::toast_pressed(self, id, button, tx),
             DesktopToastAction::Plugin(b) => {
                 dismiss_id(self, id);
                 if let Some(url) = &b.url {
@@ -195,11 +198,14 @@ impl ToastHost for App {
 
     fn on_dismissed(&mut self, id: u64, tx: &mut Tx) {
         crate::tips::dismissed(self, id, tx);
+        // A closed progress toast hands over to the titlebar pill in this frame.
+        crate::updater::toast_closed(self, id);
     }
 
     fn on_closed(&mut self, id: u64) {
         crate::undo::toast_closed(self, id);
         crate::crash_notice::toast_closed(self, id);
+        crate::updater::toast_closed(self, id);
     }
 
     fn reveal_path(&mut self, path: &Path) {

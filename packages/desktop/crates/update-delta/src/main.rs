@@ -152,7 +152,7 @@ fn run_apply(args: Vec<String>) -> Result<(), String> {
         return Err(usage());
     }
     let started = Instant::now();
-    let stats = apply_patch(&pos[0], &pos[1], &pos[2], expect_from.as_deref(), expect_to.as_deref())?;
+    let stats = apply_patch(&pos[0], &pos[1], &pos[2], expect_from.as_deref(), expect_to.as_deref(), None)?;
     let elapsed = started.elapsed().as_secs_f64();
     println!(
         "apply ok in {elapsed:.2}s: total={} bytes (copied={} patched={} replaced={} symlinks={})",

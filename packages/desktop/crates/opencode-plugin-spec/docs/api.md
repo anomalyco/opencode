@@ -1453,6 +1453,17 @@ Where the app updater stands.
 | `"installing"` | Installing. |
 | `"error"` | Failed. `error` says why. |
 
+### UpdaterStage
+
+The step a staging release is at, while `UpdaterState.progress` says how far it is.
+
+| Value | Meaning |
+|---|---|
+| `"downloading"` | Downloading it: a delta patch or the full archive. `bytesDownloaded` and `totalBytes` say how much. |
+| `"patching"` | Rebuilding it from the running version and a delta patch. |
+| `"unpacking"` | Unpacking the downloaded archive. |
+| `"verifying"` | Checking its signature before it can install. |
+
 ### UiEventKind
 
 What a `UiEvent` reports.
@@ -3750,9 +3761,13 @@ Where the app updater stands.
 |---|---|---|
 | `phase` | `UpdaterPhase` | The phase. |
 | `version` | `string \| undefined` | The available version. |
-| `progress` | `number \| undefined` | Download progress, 0 to 1. |
+| `progress` | `number \| undefined` | How far the staging step (`stage`) is, 0 to 1. Missing while it can't say. |
 | `notes` | `string \| undefined` | The release notes, as Markdown. |
 | `error` | `string \| undefined` | Why it failed. |
+| `stage` | `UpdaterStage \| undefined` | The step a release staging now is at: while `downloading`, or behind a `ready` update a newer one replaces. Since 1.19. |
+| `bytesDownloaded` | `number \| undefined` | While `stage` is `downloading`: the bytes so far. Since 1.19. |
+| `totalBytes` | `number \| undefined` | While `stage` is `downloading`: the download's size in bytes. Since 1.19. |
+| `stagingVersion` | `string \| undefined` | The release staging now: `version` while downloading, or a newer one behind a `ready` update. Since 1.19. |
 
 ### PowerLock
 

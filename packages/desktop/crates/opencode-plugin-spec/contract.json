@@ -378,6 +378,12 @@
       { "value": "installing", "doc": "Installing." },
       { "value": "error", "doc": "Failed. `error` says why." }
     ] },
+    { "name": "UpdaterStage", "rust": true, "doc": "The step a staging release is at, while `UpdaterState.progress` says how far it is.", "values": [
+      { "value": "downloading", "doc": "Downloading it: a delta patch or the full archive. `bytesDownloaded` and `totalBytes` say how much." },
+      { "value": "patching", "doc": "Rebuilding it from the running version and a delta patch." },
+      { "value": "unpacking", "doc": "Unpacking the downloaded archive." },
+      { "value": "verifying", "doc": "Checking its signature before it can install." }
+    ] },
     { "name": "UiEventKind", "rust": true, "doc": "What a `UiEvent` reports.", "values": [
       { "value": "press", "doc": "A click, a tap, or Enter or Space on a focused element." },
       { "value": "middle-press", "doc": "A middle click: the wheel button went down on the element and came up over it." },
@@ -1707,9 +1713,13 @@
     { "name": "UpdaterState", "kind": "record", "rust": true, "doc": "Where the app updater stands.", "fields": [
       { "name": "phase", "type": "UpdaterPhase", "doc": "The phase." },
       { "name": "version", "type": "string?", "doc": "The available version." },
-      { "name": "progress", "type": "number?", "doc": "Download progress, 0 to 1." },
+      { "name": "progress", "type": "number?", "doc": "How far the staging step (`stage`) is, 0 to 1. Missing while it can't say." },
       { "name": "notes", "type": "string?", "doc": "The release notes, as Markdown." },
-      { "name": "error", "type": "string?", "doc": "Why it failed." }
+      { "name": "error", "type": "string?", "doc": "Why it failed." },
+      { "name": "stage", "type": "UpdaterStage?", "since": "1.19", "doc": "The step a release staging now is at: while `downloading`, or behind a `ready` update a newer one replaces." },
+      { "name": "bytesDownloaded", "type": "integer?", "since": "1.19", "doc": "While `stage` is `downloading`: the bytes so far." },
+      { "name": "totalBytes", "type": "integer?", "since": "1.19", "doc": "While `stage` is `downloading`: the download's size in bytes." },
+      { "name": "stagingVersion", "type": "string?", "since": "1.19", "doc": "The release staging now: `version` while downloading, or a newer one behind a `ready` update." }
     ] },
     { "name": "PowerLock", "kind": "object", "rust": true, "doc": "Keeps the display awake while held.", "members": [
       { "name": "Release", "kind": "method", "sig": "() -> ()", "doc": "Lets the display sleep again." }

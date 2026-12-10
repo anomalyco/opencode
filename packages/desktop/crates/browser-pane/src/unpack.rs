@@ -37,6 +37,7 @@ pub(crate) fn tar_zst(archive: &mut dyn Read, dest: &Path, unpacked: &mut dyn Fn
         before_write: Some(&mut before_write),
         #[cfg(not(feature = "faults"))]
         before_write: None,
+        on_progress: None,
     };
     tar_zst::unpack_reader_with(archive, dest, policy, hooks).map_err(|err| match err.kind() {
         tar_zst::ErrorKind::Format(_) => UnpackError::Format,

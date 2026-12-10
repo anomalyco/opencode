@@ -188,7 +188,12 @@ fn card<S: ToastHost>(s: &S, p: &Pal, entry: &Entry<S::CustomAction>, content_sh
         .child(icon(&CLOSE, 16.0).color(p.icon).absolute(2.0, 2.0).group_opacity(0.0, 1.0));
 
     let action_btn = entry.action.as_ref().map(|action| action_button(s, p, id, action));
-    let lead = entry.icon.map(|glyph| el().key("toast-icon").w(16.0).h(20.0).center().child(icon(glyph, 16.0).color(p.icon)));
+    // Work under way shows the app's loader where a glyph goes.
+    let lead = if entry.loading {
+        Some(el().key("toast-icon").w(16.0).h(20.0).center().child(rune_kit::Loader::new().size(14.0).build(&crate::palette::kit(p))))
+    } else {
+        entry.icon.map(|glyph| el().key("toast-icon").w(16.0).h(20.0).center().child(icon(glyph, 16.0).color(p.icon)))
+    };
 
     // A title and one action ("Removed from queue", Undo) is one line: the button beside the
     // words rather than under them, so the toast is as short as what it says (deliberate
@@ -262,6 +267,17 @@ fn frame<S: ToastHost>(p: &Pal, entry: &Entry<S::CustomAction>, body: El) -> El 
         .motion(Spring::NONE)
         .on_press(|_: &mut S| {})
         .child(body)
+        .children(entry.progress.map(|fraction| progress_bar(p, fraction)))
+}
+
+/// `rune_kit::Toast::progress`'s bar: 3 pt along the card's bottom edge, inside its rounded
+/// corners, on the kit's track. Filled in `icon-base`, the progress ring's ink
+/// (`ui.progressCircle`): the kit's active border barely shows on the dark toast.
+fn progress_bar(p: &Pal, fraction: f32) -> El {
+    let k = crate::palette::kit(p);
+    let fill = el().key("toast-progress-fill").h_full().w_frac(fraction.clamp(0.0, 1.0)).fill(p.icon).a11y_hidden();
+    let track = row().key("toast-progress").pin(Some(0.0), None, Some(0.0), Some(0.0)).h(3.0).fill(k.c.surface_base).a11y_hidden().child(fill);
+    el().key("toast-progress-clip").pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0)).clip_rounded(8.0).a11y_hidden().child(track)
 }
 
 fn action_button<S: ToastHost>(s: &S, p: &Pal, id: u64, action: &ToastAction<S::CustomAction>) -> El {

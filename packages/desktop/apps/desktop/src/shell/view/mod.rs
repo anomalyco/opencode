@@ -710,7 +710,8 @@ pub(super) fn settings_region(s: &App, p: &Pal, settings_sz: (f32, f32)) -> El {
         active_page,
         crate::settings::pages::Page::General | crate::settings::pages::Page::About
     ) || secrets_falls_back_to_general)
-        .then(|| crate::updater::revision_untracked(s));
+        // Settings › Updates also says how far a check someone waits on is.
+        .then(|| (crate::updater::revision_untracked(s), crate::updater::progress_revision_untracked(s)));
     let about_others = matches!(active_page, crate::settings::pages::Page::About)
         .then(crate::settings::about_others);
     let shortcuts_ver = matches!(active_page, crate::settings::pages::Page::Shortcuts)

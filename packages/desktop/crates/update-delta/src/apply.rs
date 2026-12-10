@@ -135,8 +135,25 @@ pub fn inspect_patch(patch_path: &Path) -> Result<PatchManifest, String> {
     format::read_header(&mut reader)
 }
 
+/// Counts the bytes written so far of the reconstructed bundle for [`apply_patch`]'s `progress`.
+struct Tally<'p> {
+    done: u64,
+    total: u64,
+    progress: Option<&'p mut dyn FnMut(u64, u64)>,
+}
+
+impl Tally<'_> {
+    fn add(&mut self, n: u64) {
+        self.done = self.done.saturating_add(n);
+        if let Some(progress) = self.progress.as_deref_mut() {
+            progress(self.done.min(self.total), self.total);
+        }
+    }
+}
+
 /// Applies `patch_path` using `base_dir` as the installed base bundle and writes the
-/// reconstructed target bundle into `out_dir`.
+/// reconstructed target bundle into `out_dir`; `progress`, when given, hears the bundle's bytes
+/// written so far and its total as each chunk lands.
 ///
 /// Both `expected_from_sha256` and `expected_to_sha256` fail closed: when `Some(want)` is passed,
 /// the patch manifest must carry a matching digest (a missing field is rejected).
@@ -146,6 +163,7 @@ pub fn apply_patch(
     out_dir: &Path,
     expected_from_sha256: Option<&str>,
     expected_to_sha256: Option<&str>,
+    progress: Option<&mut dyn FnMut(u64, u64)>,
 ) -> Result<ApplyStats, String> {
     let patch_file = File::open(patch_path).map_err(|e| format!("could not open patch {}: {e}", patch_path.display()))?;
     let mut patch_reader = BufReader::with_capacity(IO_BUF_BYTES, patch_file);
@@ -180,6 +198,11 @@ pub fn apply_patch(
         .window_log_max(format::MAX_WINDOW_LOG)
         .map_err(|e| format!("could not cap zstd window: {e}"))?;
 
+    let total = manifest.entries.iter().fold(0u64, |sum, entry| match entry {
+        Entry::Copy { size, .. } | Entry::Patch { size, .. } | Entry::Replace { size, .. } => sum.saturating_add(*size),
+        Entry::Symlink { .. } => sum,
+    });
+    let mut tally = Tally { done: 0, total, progress };
     let mut buf = vec![0u8; IO_BUF_BYTES];
     let mut page_cache: Option<PageCache> = None;
     let mut deferred_symlinks: Vec<(&str, &str)> = Vec::new();
@@ -189,7 +212,7 @@ pub fn apply_patch(
     for entry in &manifest.entries {
         match entry {
             Entry::Copy { path, source, size, sha256, mode } => {
-                copy_entry(base_dir, out_dir, &mut made_dirs, path, source, *size, sha256, *mode, &mut buf)?;
+                copy_entry(base_dir, out_dir, &mut made_dirs, path, source, *size, sha256, *mode, &mut buf, &mut tally)?;
                 stats.copied_files += 1;
                 stats.total_bytes = stats.total_bytes.checked_add(*size).ok_or_else(|| "total byte count overflow".to_owned())?;
             }
@@ -210,12 +233,13 @@ pub fn apply_patch(
                     *mode,
                     cache,
                     &mut buf,
+                    &mut tally,
                 )?;
                 stats.patched_files += 1;
                 stats.total_bytes = stats.total_bytes.checked_add(*size).ok_or_else(|| "total byte count overflow".to_owned())?;
             }
             Entry::Replace { path, size, sha256, mode } => {
-                replace_entry(out_dir, &mut made_dirs, &mut decoder, path, *size, sha256, *mode, &mut buf)?;
+                replace_entry(out_dir, &mut made_dirs, &mut decoder, path, *size, sha256, *mode, &mut buf, &mut tally)?;
                 stats.replaced_files += 1;
                 stats.total_bytes = stats.total_bytes.checked_add(*size).ok_or_else(|| "total byte count overflow".to_owned())?;
             }
@@ -332,6 +356,7 @@ fn copy_entry(
     expected_sha256: &str,
     mode: u32,
     buf: &mut [u8],
+    tally: &mut Tally<'_>,
 ) -> Result<(), String> {
     let (_, file, actual_len) = open_base_regular_file(base_dir, source)?;
     if actual_len != expected_size {
@@ -339,7 +364,7 @@ fn copy_entry(
     }
     let mut reader = BufReader::with_capacity(IO_BUF_BYTES, file);
     let mut writer = create_new_output_file(out_dir, made_dirs, path, mode)?;
-    let (written, digest) = stream_hash_write(&mut reader, &mut writer, expected_size, path, buf)?;
+    let (written, digest) = stream_hash_write(&mut reader, &mut writer, expected_size, path, buf, tally)?;
     if written != expected_size {
         return Err(format!("{path}: copied {written} bytes, expected {expected_size}"));
     }
@@ -365,6 +390,7 @@ fn patch_entry(
     mode: u32,
     cache: &mut PageCache,
     buf: &mut [u8],
+    tally: &mut Tally<'_>,
 ) -> Result<(), String> {
     let (src_path, old_file, actual_base_len) = open_base_regular_file(base_dir, source)?;
     if actual_base_len != expected_base_size {
@@ -375,7 +401,7 @@ fn patch_entry(
     let mut patcher = bipatch::Reader::new(&mut limited, old_reader)
         .map_err(|e| format!("{path}: invalid binary patch stream: {e}"))?;
     let mut writer = create_new_output_file(out_dir, made_dirs, path, mode)?;
-    let (written, digest) = stream_hash_write(&mut patcher, &mut writer, expected_size, path, buf)?;
+    let (written, digest) = stream_hash_write(&mut patcher, &mut writer, expected_size, path, buf, tally)?;
     if limited.limit() != 0 {
         return Err(format!("{path}: {} unread bytes left in patch payload", limited.limit()));
     }
@@ -403,10 +429,11 @@ fn replace_entry(
     expected_sha256: &str,
     mode: u32,
     buf: &mut [u8],
+    tally: &mut Tally<'_>,
 ) -> Result<(), String> {
     let mut limited = decoder.take(expected_size);
     let mut writer = create_new_output_file(out_dir, made_dirs, path, mode)?;
-    let (written, digest) = stream_hash_write(&mut limited, &mut writer, expected_size, path, buf)?;
+    let (written, digest) = stream_hash_write(&mut limited, &mut writer, expected_size, path, buf, tally)?;
     if written != expected_size {
         return Err(format!("{path}: replaced {written} bytes, expected {expected_size}"));
     }
@@ -430,6 +457,7 @@ fn stream_hash_write(
     max_bytes: u64,
     path: &str,
     buf: &mut [u8],
+    tally: &mut Tally<'_>,
 ) -> Result<(u64, String), String> {
     let mut hasher = Sha256::new();
     let mut written = 0u64;
@@ -446,6 +474,7 @@ fn stream_hash_write(
         }
         hasher.update(&buf[..n]);
         writer.write_all(&buf[..n]).map_err(|e| io_failed(path, "write", e))?;
+        tally.add(n as u64);
     }
     writer.flush().map_err(|e| io_failed(path, "flush", e))?;
     Ok((written, format::hex_encode(&hasher.finalize())))

@@ -129,6 +129,10 @@ impl AppQuitPhase {
     }
 }
 
+/// `(halves_len, host_epoch, store_gen, updater_rev, updater_menu, updater_on)` at the last menubar
+/// check; `updater_menu` hashes the updater's discrete menu phase, never its download's bytes.
+type MenubarEpoch = (usize, u64, u64, u64, u64, bool);
+
 thread_local! {
     static HALVES: RefCell<Vec<Rc<AppHalf>>> = const { RefCell::new(Vec::new()) };
     /// The frame clock of the last poll: a second window polling in the same tick skips.
@@ -137,8 +141,8 @@ thread_local! {
     static MENUBAR_SIG: Cell<u64> = const { Cell::new(0) };
     /// Process-wide shutdown phase so `App.BeforeQuit` and `ctx.Disposing("quit")` fire once.
     static QUIT_PHASE: Cell<AppQuitPhase> = const { Cell::new(AppQuitPhase::Running) };
-    /// Snapshot of (halves_len, host_epoch, store_gen, updater_rev, updater_on) at the last menubar check.
-    static MENUBAR_EPOCH: Cell<Option<(usize, u64, u64, u64, bool)>> = const { Cell::new(None) };
+    /// What the menu bar was last built from (`MenubarEpoch`).
+    static MENUBAR_EPOCH: Cell<Option<MenubarEpoch>> = const { Cell::new(None) };
     /// `APP_HALF_WAKE_SEQ` snapshot captured at entry to the most recent `app_half::poll`.
     static LAST_POLLED_WAKE_SEQ: Cell<u64> = const { Cell::new(0) };
 }
@@ -402,7 +406,7 @@ pub(super) fn next_timer_at() -> Option<f64> {
 ///
 /// `clean` is true when app halves have zero pending events, signals, askpass listeners, due
 /// timers/deferred tasks, or waker/script-version advances at `app_now`, and `MENUBAR_EPOCH`
-/// already matches `(halves_len, entry_epoch, entry_store_gen, updater_rev, updater_on)`.
+/// already matches `(halves_len, entry_epoch, entry_store_gen, updater_rev, updater_menu, updater_on)`.
 pub(super) fn probe_idle(
     app: &App,
     app_now: f64,
@@ -410,15 +414,16 @@ pub(super) fn probe_idle(
     entry_store_gen: u64,
 ) -> (bool, Option<f64>) {
     let updater_rev = crate::updater::revision_untracked(app);
+    let updater_menu = menu_phase_hash();
     let updater_on = crate::updater::shared_enabled();
     HALVES.with_borrow(|halves| {
         if halves.is_empty() {
             let menubar_clean = MENUBAR_EPOCH.get()
-                == Some((0, entry_epoch, entry_store_gen, updater_rev, updater_on));
+                == Some((0, entry_epoch, entry_store_gen, updater_rev, updater_menu, updater_on));
             return (menubar_clean, None);
         }
         let mut clean = MENUBAR_EPOCH.get()
-            == Some((halves.len(), entry_epoch, entry_store_gen, updater_rev, updater_on))
+            == Some((halves.len(), entry_epoch, entry_store_gen, updater_rev, updater_menu, updater_on))
             && APP_HALF_WAKE_SEQ.load(Ordering::Acquire) == LAST_POLLED_WAKE_SEQ.get()
             && !services::askpass::has_listeners();
         let cur_closed_seq = services::app_meta::host_window_closed_seq();
@@ -572,6 +577,7 @@ pub fn poll(app: &App, window_now: f64, tx: &mut Tx) -> bool {
         crate::plugin_host::epoch(),
         services::store::generation(),
         updater_rev,
+        menu_phase_hash(),
         updater_on,
     );
     if changed || MENUBAR_EPOCH.get() != Some(epoch) {
@@ -583,6 +589,14 @@ pub fn poll(app: &App, window_now: f64, tx: &mut Tx) -> bool {
         }
     }
     changed
+}
+
+/// The updater's discrete menu phase (Checking…, Downloading…, Restart to Update…), hashed.
+fn menu_phase_hash() -> u64 {
+    use std::hash::{Hash, Hasher};
+    let mut h = std::hash::DefaultHasher::new();
+    crate::updater::menu_item().hash(&mut h);
+    h.finish()
 }
 
 fn menubar_sig(app: &App, updater_on: bool) -> u64 {
@@ -603,6 +617,9 @@ fn menubar_sig(app: &App, updater_on: bool) -> u64 {
         for (key, spec, enabled_fn) in items {
             key.hash(&mut h);
             spec.label.hash(&mut h);
+            if key == "updater.check" {
+                crate::updater::menu_item().hash(&mut h);
+            }
             spec.order.hash(&mut h);
             spec.after.hash(&mut h);
             spec.bind.hash(&mut h);
@@ -625,6 +642,9 @@ fn menubar_sig(app: &App, updater_on: bool) -> u64 {
         for item in &c.menubar_items {
             item.key.hash(&mut h);
             item.spec.label.hash(&mut h);
+            if item.key == "updater.check" {
+                crate::updater::menu_item().hash(&mut h);
+            }
             item.spec.order.hash(&mut h);
             item.spec.after.hash(&mut h);
             item.spec.bind.hash(&mut h);

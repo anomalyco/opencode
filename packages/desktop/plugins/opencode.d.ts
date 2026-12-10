@@ -213,6 +213,9 @@ type OfficeSignature = "zip" | "compound" | "other" | "unreadable";
 /** Where the app updater stands. */
 type UpdaterPhase = "disabled" | "idle" | "checking" | "up-to-date" | "downloading" | "ready" | "download-required" | "installed" | "installing" | "error";
 
+/** The step a staging release is at, while `UpdaterState.progress` says how far it is. */
+type UpdaterStage = "downloading" | "patching" | "unpacking" | "verifying";
+
 /** What a `UiEvent` reports. */
 type UiEventKind = "press" | "middle-press" | "hover" | "submit" | "change" | "select" | "visible-rows" | "pointer-down" | "pointer-move" | "pointer-up" | "scroll" | "key-down" | "key-up" | "drag" | "link";
 
@@ -7044,12 +7047,32 @@ interface UpdaterState {
     phase: UpdaterPhase;
     /** The available version. */
     version?: string;
-    /** Download progress, 0 to 1. */
+    /** How far the staging step (`stage`) is, 0 to 1. Missing while it can't say. */
     progress?: number;
     /** The release notes, as Markdown. */
     notes?: string;
     /** Why it failed. */
     error?: string;
+    /**
+     * The step a release staging now is at: while `downloading`, or behind a `ready` update a newer one replaces.
+     * @since 1.19
+     */
+    stage?: UpdaterStage;
+    /**
+     * While `stage` is `downloading`: the bytes so far.
+     * @since 1.19
+     */
+    bytesDownloaded?: number;
+    /**
+     * While `stage` is `downloading`: the download's size in bytes.
+     * @since 1.19
+     */
+    totalBytes?: number;
+    /**
+     * The release staging now: `version` while downloading, or a newer one behind a `ready` update.
+     * @since 1.19
+     */
+    stagingVersion?: string;
 }
 
 /** Keeps the display awake while held. */

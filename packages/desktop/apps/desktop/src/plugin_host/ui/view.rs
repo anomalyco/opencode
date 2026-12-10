@@ -49,6 +49,10 @@ pub(crate) fn settings_surfaces_version(app: &App) -> u64 {
                     key.hash(&mut h);
                     for dep in deps {
                         super::surfaces::hash_dep_scoped(app, plugins, dep, &mut h);
+                        // Settings › Updates says how far a check someone waits on is.
+                        if matches!(dep, crate::plugin_host::cx::Dep::Updater) {
+                            crate::updater::progress_revision_untracked(app).hash(&mut h);
+                        }
                     }
                 }
             }

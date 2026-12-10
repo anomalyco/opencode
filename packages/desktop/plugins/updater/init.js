@@ -1,6 +1,6 @@
 // Desktop's built-in Updater plugin (`packages/gui-plugins/src/updater`, `renderer.tsx`): the
 // Update pill in the titlebar or the sidebar's footer while an update is ready or installing,
-// Preferences > Updates (Release notes, Check for updates), the hidden Check for Updates…
+// Preferences > Updates (Release notes, Check for updates), the palette's Check for Updates…
 // command, and the checking, up-to-date, Update Ready, Update Available and Request failed
 // toasts of a check the user asked for (`actions.tsx`), Settings > What's new in builds that
 // carry their notes, and What's New after an update. The host's updater does the work
@@ -32,6 +32,7 @@ module.exports = plugin.defineWindow((ctx) => {
     const Http = ctx.GetService("Http");
     const Images = ctx.GetService("Images");
     const Theme = ctx.GetService("Theme");
+    const Commands = ctx.GetService("Commands");
     const releaseNotes = Store.Value("releaseNotes", { enabled: true });
     const autoCheck = Store.Value("autoCheck", { enabled: true });
     const installOnQuit = Store.Value("installOnQuit", { enabled: false });
@@ -205,6 +206,41 @@ module.exports = plugin.defineWindow((ctx) => {
     }
     settingsEntries.push({ id: "settings-check-updates", title: I18n.T("check.title") });
 
+    // A check or download under way, in words for the Check for updates row: the step, the bytes
+    // and the percent, as the host's progress toast says them. `null` when nothing runs.
+    function progressLine(state) {
+        if (!state) {
+            return null;
+        }
+        if (state.phase === "checking") {
+            return I18n.T("toast.checking");
+        }
+        // Behind a ready update, a newer release stages: name that one.
+        const staging = state.stagingVersion || state.version || "";
+        const stage = state.stage;
+        if (!stage) {
+            return state.phase === "downloading"
+                ? I18n.T("toast.downloading.title", { version: staging })
+                : null;
+        }
+        const percent = state.progress != null ? Math.floor(state.progress * 100) : null;
+        if (stage === "downloading" && state.totalBytes) {
+            const mb = (bytes) => (bytes / 1000000).toFixed(1);
+            const line = I18n.T("toast.downloading.description", {
+                done: mb(state.bytesDownloaded || 0),
+                total: mb(state.totalBytes),
+                percent: percent || 0,
+            });
+            return `${I18n.T("toast.downloading.title", { version: staging })} ${line}`;
+        }
+        if (stage === "patching" || stage === "unpacking") {
+            return percent != null
+                ? `${I18n.T("toast.applying.title")} ${percent}%`
+                : I18n.T("toast.applying.title");
+        }
+        return stage === "verifying" ? I18n.T("toast.verifying.title") : null;
+    }
+
     ctx.AddSettingsPage({
         id: "updates",
         page: "general",
@@ -213,6 +249,9 @@ module.exports = plugin.defineWindow((ctx) => {
         render(v) {
             const state = Updater.State();
             const current = getAction()(state, windowState);
+            const line = progressLine(state);
+            const busy = state != null && (state.phase === "checking" || state.phase === "downloading" || state.phase === "installing");
+            const bar = state != null && state.stage != null && state.progress != null ? state.progress : null;
             const enabled = asObject(releaseNotes.Get()).enabled !== false;
             const updaterDisabled = state == null || state.phase === "disabled";
             const installOnQuitDisabled = updaterDisabled || state.phase === "download-required";
@@ -220,7 +259,7 @@ module.exports = plugin.defineWindow((ctx) => {
             const quitOn = asObject(installOnQuit.Get()).enabled === true;
             return v.Memo(
                 "updates",
-                `${current.label}:${current.description || ""}:${current.run || ""}:${enabled}:${updaterDisabled}:${installOnQuitDisabled}:${autoCheckOn}:${quitOn}:${changed.Version()}:${I18n.Locale().id}`,
+                `${current.label}:${current.description || ""}:${current.run || ""}:${enabled}:${updaterDisabled}:${installOnQuitDisabled}:${autoCheckOn}:${quitOn}:${changed.Version()}:${I18n.Locale().id}:${line || ""}:${busy}:${bar}`,
                 () =>
                     getView().section(I18n, v, {
                         releaseNotes: enabled,
@@ -232,6 +271,9 @@ module.exports = plugin.defineWindow((ctx) => {
                         installOnQuitDisabled,
                         label: current.label,
                         description: current.description,
+                        progressLine: line,
+                        busy,
+                        progress: bar,
                         // Disabled while the action runs, or with no updater in this build.
                         enabled: current.run != null && state != null,
                         toggle(on) {
@@ -245,6 +287,10 @@ module.exports = plugin.defineWindow((ctx) => {
                         },
                         run() {
                             const run = getAction()(Updater.State(), windowState).run;
+                            // The host runs a check with its own progress toast, as the app menu's.
+                            if (run === "check" && Commands.Run("updater.check")) {
+                                return;
+                            }
                             if (run) {
                                 act(run);
                             }
@@ -254,10 +300,10 @@ module.exports = plugin.defineWindow((ctx) => {
         },
     });
 
+    // In the palette too: the host runs it, with its progress toast (`Commands.Run`).
     ctx.AddCommand({
         id: "check",
         title: I18n.T("menu.check"),
-        hidden: true,
         run() {
             act("check");
         },

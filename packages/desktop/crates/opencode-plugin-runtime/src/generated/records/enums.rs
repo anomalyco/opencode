@@ -164,6 +164,20 @@ impl EncodeData for spec::UpdaterPhase {
     }
 }
 
+impl EncodeVal for spec::UpdaterStage {
+    #[inline]
+    fn encode_val(self, ctx: &mut HostCtx<'_>) -> Val {
+        ctx.new_str(self.as_str())
+    }
+}
+
+impl EncodeData for spec::UpdaterStage {
+    #[inline]
+    fn encode_data(self) -> Data {
+        Data::String(self.as_str().to_owned())
+    }
+}
+
 impl EncodeVal for spec::VideoStatus {
     #[inline]
     fn encode_val(self, ctx: &mut HostCtx<'_>) -> Val {

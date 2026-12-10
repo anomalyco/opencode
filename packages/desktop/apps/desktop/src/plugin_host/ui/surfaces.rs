@@ -69,7 +69,8 @@ pub(super) fn render_opt_lazy(
     let reduced_motion = *app.appearance_state.reduced_motion;
     let dep_stamp = {
         let reads = half.reads.borrow();
-        reads.get(surface).map_or_else(|| stamp_surface_deps(app, plugins, &[]), |deps| stamp_surface_deps(app, plugins, deps))
+        let deps = reads.get(surface).map_or(&[][..], Vec::as_slice);
+        (stamp_surface_deps(app, plugins, deps), settings_page.then(|| page_progress(app, deps)).flatten())
     };
     let mut h = std::hash::DefaultHasher::new();
     let settings_layout = settings_page.then(|| {
@@ -231,6 +232,12 @@ fn hash_dep_unprobed(app: &App, plugins: &crate::plugin_host::PluginHost, dep: &
 /// Computes a surface/callback dep stamp without subscribing callers to `Tracked<PluginHost>`.
 /// Opt-in [`super::dep_stamps`] measures each dep per caller (`#[track_caller]`).
 #[track_caller]
+/// A Settings page that reads the updater says how far a check someone waits on is (Settings ›
+/// Updates): its stamp follows that progress too, which `Dep::Updater` elsewhere never does.
+fn page_progress(app: &App, deps: &[cx::Dep]) -> Option<u64> {
+    deps.iter().any(|d| matches!(d, cx::Dep::Updater)).then(|| crate::updater::progress_revision_untracked(app))
+}
+
 pub(crate) fn stamp_surface_deps(app: &App, plugins: &crate::plugin_host::PluginHost, deps: &[cx::Dep]) -> u64 {
     let mut h = std::hash::DefaultHasher::new();
     for dep in deps {
@@ -536,10 +543,8 @@ pub fn settings_pages(app: &App, p: &Pal, page: &str) -> Vec<El> {
             let half = &plugin.half;
             let (dep_stamp, failed, tooltip_ver) = with_join2("page:", &spec.id, |surf| {
                 let reads = half.reads.borrow();
-                let dep = reads.get(surf).map_or_else(
-                    || stamp_surface_deps(app, plugins, &[]),
-                    |deps| stamp_surface_deps(app, plugins, deps),
-                );
+                let deps = reads.get(surf).map_or(&[][..], Vec::as_slice);
+                let dep = (stamp_surface_deps(app, plugins, deps), page_progress(app, deps));
                 let failed = half.failed.borrow().contains(surf);
                 let tip = super::tooltip::slot_version_any(app, &[surf]);
                 (dep, failed, tip)

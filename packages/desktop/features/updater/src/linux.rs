@@ -112,7 +112,7 @@ impl Platform for Linux {
         }))
     }
 
-    fn stage(&self, _progress: &dyn Fn(u64, u64)) -> Result<(), String> {
+    fn stage(&self, _report: super::platform::Report<'_>) -> Result<(), String> {
         Err("Linux builds update from a download".into())
     }
 

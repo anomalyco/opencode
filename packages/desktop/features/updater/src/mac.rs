@@ -22,7 +22,7 @@ use serde::{Deserialize, Serialize};
 
 use super::engine::{self, Engine, Facts};
 use super::feed;
-use super::platform::Platform;
+use super::platform::{Platform, Report, StagePhase};
 use super::protocol::Target;
 
 /// Team release bundle ID installed from the release feed (the dev channel's, the only one).
@@ -171,7 +171,7 @@ impl Platform for Mac {
         Ok(Some(super::machine::Target::Restart(version)))
     }
 
-    fn stage(&self, progress: &dyn Fn(u64, u64)) -> Result<(), String> {
+    fn stage(&self, report: Report<'_>) -> Result<(), String> {
         let found = self.engine.found().ok_or_else(|| "No update to download".to_owned())?;
         let staged_app = self.staged.lock().ok().and_then(|staged| {
             let st = staged.as_ref()?;
@@ -186,7 +186,7 @@ impl Platform for Mac {
                 if let Some(patch) = patch {
                     let name = self.bundle.path.file_name().ok_or_else(|| "app bundle has no name".to_owned())?;
                     let app = unpacked.join(name);
-                    self.engine.download_and_apply_delta(&found.version, patch, target, &self.bundle.path, (dir, app.as_path()), progress, |app| {
+                    self.engine.download_and_apply_delta(&found.version, patch, target, &self.bundle.path, (dir, app.as_path()), report, |app| {
                         verify_bundle(app, &self.bundle.id, self.check_team.as_deref(), self.check_gatekeeper)?;
                         let info = bundle_info(app)?;
                         if info.version != found.version {
@@ -196,8 +196,9 @@ impl Platform for Mac {
                     })?;
                     Ok(app)
                 } else {
-                    self.engine.download_and_unpack_archive(&found.version, target, (dir, unpacked), true, progress, unpack_zip)?;
+                    self.engine.download_and_unpack_archive(&found.version, target, (dir, unpacked), true, report, unpack_zip)?;
                     let app = find_app_bundle(unpacked)?;
+                    report(StagePhase::Verifying, 0, 0);
                     verify_bundle(&app, &self.bundle.id, self.check_team.as_deref(), self.check_gatekeeper)?;
                     Ok(app)
                 }

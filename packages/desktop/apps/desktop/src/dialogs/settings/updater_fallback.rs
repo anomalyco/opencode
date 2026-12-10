@@ -152,8 +152,15 @@ fn view(app: &App, p: &Pal) -> El {
     let notes_title = msg("releaseNotes.title", "Release notes");
     let notes_desc = msg("releaseNotes.description", "Show What's New popups after updates");
     let check_title = msg("check.title", "Check for updates");
-    let check_desc = if phase == Some("disabled") { disabled_description(updater_error(app).as_deref()) } else { msg(desc_key, desc_fallback) };
+    // While a check or download runs, the row says how far it is, with the bar under the button.
+    let summary = crate::updater::progress_summary(app);
+    let check_desc = match (&summary, phase) {
+        (_, Some("disabled")) => disabled_description(updater_error(app).as_deref()),
+        (Some((line, _)), _) => line.clone(),
+        (None, _) => msg(desc_key, desc_fallback),
+    };
     let btn_label = msg(label_key, label_fallback);
+    let busy = matches!(phase, Some("checking" | "downloading" | "installing"));
     let section_title = msg("section.title", "Updates");
 
     let notes_control = crate::settings::switch(p, "release-notes-switch", notes_on).on_press(move |s: &mut App| {
@@ -162,11 +169,24 @@ fn view(app: &App, p: &Pal) -> El {
         crate::plugin_host::services::store::store_changed("updater", "releaseNotes");
         rune::Tracked::touch(&s.plugins);
     });
-    let mut btn = opencode_ui::widgets::button(btn_label, rune_kit::ButtonVariant::Neutral).disabled(run.is_none());
+    let kit = opencode_ui::palette::kit(p);
+    let mut btn = opencode_ui::widgets::button(btn_label.clone(), rune_kit::ButtonVariant::Neutral).disabled(run.is_none());
+    if busy {
+        // `ui.button`'s `loading`: the 14 pt loader before the words, in their colour.
+        let k_spin = kit.clone();
+        btn = btn.label_with(move |style, ink| {
+            let spinner = rune_kit::Loader::new().size(14.0).color(ink).build(&k_spin);
+            rune::row().gap(6.0).center_y().child(spinner).child(rune::text(btn_label).font(style).color(ink))
+        });
+    }
     if let Some(action) = run {
         btn = btn.on_press(move |s: &mut App, tx: &mut Tx| run_action(s, tx, action));
     }
-    let check_control = btn.build(&opencode_ui::palette::kit(p)).key("check-updates-button");
+    let button = btn.build(&kit).key("check-updates-button");
+    let check_control = match summary.and_then(|(_, fraction)| fraction) {
+        Some(fraction) => rune::col().key("check-updates-control").gap(6.0).items_end().child(button).child(progress_bar(p, fraction)),
+        None => button,
+    };
 
     let notes_row = crate::settings::setting(p, "settings-release-notes", &notes_title, &notes_desc, notes_control);
     let check_row = crate::settings::setting(p, "settings-check-updates", &check_title, &check_desc, check_control);
@@ -242,60 +262,18 @@ fn view(app: &App, p: &Pal) -> El {
         .child(crate::settings::pages::section(p, &format!("plugin-section-{section_title}"), Some(&section_title), card))
 }
 
+/// The row's inline bar under Check now: 3 pt, the toast's track and fill.
+fn progress_bar(p: &Pal, fraction: f32) -> El {
+    let k = opencode_ui::palette::kit(p);
+    let fill = rune::el().key("fill").h_full().w_frac(fraction.clamp(0.0, 1.0)).radius(1.5).fill(p.icon);
+    rune::row().key("check-updates-progress").w(120.0).h(3.0).radius(1.5).fill(k.c.surface_base).clip_rounded(1.5).a11y_hidden().child(fill)
+}
+
 fn run_action(s: &mut App, tx: &mut Tx, action: &'static str) {
-    if action == "check" && crate::plugin_host::ensure_plugin_running(s, "updater") {
-        crate::plugin_host::run_command(s, "updater.check", tx);
-        return;
-    }
-    #[cfg(not(target_arch = "wasm32"))]
     match action {
-        "check" => {
-            let toast_id = crate::status_toast::waiting(s, &msg("action.checking", "Checking…"));
-            let deliver = s.deliverer();
-            opencode_feature_updater::check_with(s, move |view| {
-                deliver(Box::new(move |app: &mut App, tx: &mut Tx| {
-                    crate::status_toast::dismiss_id(app, toast_id);
-                    tx.instant();
-                    let Some(view) = view else { return };
-                    match view.phase {
-                        "disabled" => crate::status_toast::say(app, msg("action.unavailable", "Updates unavailable"), disabled_description(view.error.as_deref())),
-                        "up-to-date" => {
-                            let ver = crate::updater::display_version(app);
-                            let desc = msg("toast.latest.description", "You're running the latest version of OpenCode.")
-                                .replace("{{version}}", &ver);
-                            crate::status_toast::succeed(app, msg("toast.latest.title", "You're up to date"), desc);
-                        }
-                        "ready" => {
-                            let ver = view.version.as_deref().unwrap_or_default();
-                            let desc = msg("dialog.ready.message", "Update {{version}} downloaded. Restart now?")
-                                .replace("{{version}}", ver);
-                            crate::status_toast::say(app, msg("dialog.ready.title", "Update Ready"), desc);
-                        }
-                        "download-required" => {
-                            let ver = view.version.as_deref().unwrap_or_default();
-                            let desc = msg("dialog.available.message", "OpenCode {{version}} is available to download.")
-                                .replace("{{version}}", ver);
-                            crate::status_toast::say(app, msg("dialog.available.title", "Update Available"), desc);
-                        }
-                        "installed" => {
-                            let ver = view.version.as_deref().unwrap_or_default();
-                            let desc = msg(
-                                "toast.installed.description",
-                                "Version {{version}} is installed. It will run the next time you open OpenCode.",
-                            )
-                            .replace("{{version}}", ver);
-                            crate::status_toast::say(app, msg("section.title", "Updates"), desc);
-                        }
-                        "error" => crate::status_toast::fail(
-                            app,
-                            msg("common.requestFailed", "Request failed"),
-                            view.error.unwrap_or_else(|| msg("dialog.checkFailed.message", "Update check failed.")),
-                        ),
-                        _ => {}
-                    }
-                }));
-            });
-        }
+        // The host's own check, with its progress toast, as the app menu's.
+        "check" => crate::updater::check_with_dialog(s),
+        #[cfg(not(target_arch = "wasm32"))]
         "install" => {
             let deliver = s.deliverer();
             opencode_feature_updater::install_with(s, move |err| {
@@ -308,4 +286,5 @@ fn run_action(s: &mut App, tx: &mut Tx, action: &'static str) {
         }
         _ => {}
     }
+    tx.animated();
 }

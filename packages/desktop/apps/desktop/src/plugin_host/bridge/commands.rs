@@ -145,6 +145,14 @@ pub fn offered(app: &App, c: &Cmd) -> bool {
 /// Runs plugin command `id` with `input`; false when there is none, it is off, or it declined
 /// (synchronously returned `false`).
 pub fn run(app: &mut App, id: &str, input: Option<&str>, tx: &mut Tx) -> bool {
+    // The palette's and Settings' Check for Updates run the host's own check with its progress
+    // toast, as the app menu's does, without waking `updater`'s VM.
+    if id == "updater.check" && services::app::channel() != opencode_plugin_spec::Channel::Beta && crate::updater::shared_enabled() {
+        crate::updater::check_with_dialog(app);
+        // Its toast shows in this frame, not at the worker's next wake.
+        tx.animated();
+        return true;
+    }
     crate::plugin_host::runtime::boot::adopt_later_kinds(app, &["Command"]);
     dormant::wake_owners(app, |c| c.commands.iter().any(|c| c.key == id));
     if !all(app).iter().any(|c| c.id == id && offered(app, c)) {
@@ -632,7 +640,11 @@ pub struct MenubarRow {
 }
 
 fn menubar_row(key: &'static str, s: &opencode_plugin_spec::MenubarItemSpec, enabled: bool) -> MenubarRow {
-    MenubarRow { key, menu: s.menu.as_str().to_owned(), label: s.label.clone(), order: s.order.unwrap_or(0), enabled, after: s.after.clone(), bind: s.bind.clone() }
+    // Check for Updates… names the updater's discrete phase: Downloading Update…, Restart to Update.
+    // Beta keeps its check-only item (`run_menubar`), so its words stay Check for Updates….
+    let phased = key == "updater.check" && services::app::channel() != opencode_plugin_spec::Channel::Beta;
+    let label = phased.then(|| crate::updater::menu_label(&crate::updater::menu_item())).flatten().unwrap_or_else(|| s.label.clone());
+    MenubarRow { key, menu: s.menu.as_str().to_owned(), label, order: s.order.unwrap_or(0), enabled, after: s.after.clone(), bind: s.bind.clone() }
 }
 
 /// Evaluates a running app-half menubar item's `enabled` boolean or `() => boolean` predicate,
@@ -667,7 +679,9 @@ pub fn menubar_items_in(app: Option<&App>) -> Vec<MenubarRow> {
 
 pub fn run_menubar(app: &mut App, key: &str, tx: &mut Tx) -> bool {
     if key == "updater.check" && services::app::channel() != opencode_plugin_spec::Channel::Beta {
-        crate::updater::check_with_dialog(app);
+        crate::updater::run_menu(app);
+        // Its toast shows in this frame, not at the worker's next wake.
+        tx.animated();
         return true;
     }
     dormant::wake_owners(app, |c| c.menubar_items.iter().any(|c| c.key == key));

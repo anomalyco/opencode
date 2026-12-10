@@ -302,14 +302,20 @@ fn apply(app: &mut App, plugin: &std::rc::Rc<str>, request: Request, tx: &mut Tx
                 crate::status_toast::dismiss_id(app, id);
             }
         }
+        // In place, timer too: a loading toast that turns into its answer starts its five seconds
+        // now, and one made persistent stops counting.
         Request::UpdateToast { handle, variant, title, description, reveal, persistent, buttons } => {
-            let Some(entry) = app.toast.by_handle_mut(handle) else { return };
-            entry.title = title;
-            entry.description = Some(description.trim().to_owned()).filter(|d| !d.is_empty());
-            entry.icon = (variant == "success").then_some(&rune_theme_opencode::icons::CIRCLE_CHECK);
-            entry.persistent = persistent || variant == "error";
-            entry.action = reveal.map(|(label, path)| crate::status_toast::ToastAction::Reveal(label, path.into()));
-            entry.buttons = crate::status_toast::plugin_buttons(buttons);
+            let Some(id) = app.toast.id_for_handle(handle) else { return };
+            let loading = variant == "loading";
+            let entry = crate::status_toast::Entry {
+                icon: (variant == "success").then_some(&rune_theme_opencode::icons::CIRCLE_CHECK),
+                loading,
+                action: reveal.map(|(label, path)| crate::status_toast::ToastAction::Reveal(label, path.into())),
+                buttons: crate::status_toast::plugin_buttons(buttons),
+                ..crate::status_toast::Entry::new(title, Some(description.trim().to_owned()).filter(|d| !d.is_empty()), true)
+            };
+            let secs = (!(persistent || loading || variant == "error")).then_some(crate::status_toast::DURATION);
+            crate::status_toast::update_id(app, id, entry, secs);
             tx.instant();
         }
         Request::OpenIn { app: id, path } => app.open_in_at(&id, &path),
@@ -327,6 +333,7 @@ fn apply(app: &mut App, plugin: &std::rc::Rc<str>, request: Request, tx: &mut Tx
                 if variant == "success" {
                     e.icon = Some(&rune_theme_opencode::icons::CIRCLE_CHECK);
                 }
+                e.loading = variant == "loading";
                 if let Some((label, path)) = reveal {
                     e.action = Some(crate::status_toast::ToastAction::Reveal(label, path.into()));
                 }

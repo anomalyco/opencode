@@ -6,6 +6,41 @@ use std::sync::Arc;
 
 use super::machine::Target;
 
+/// The step of staging an update the worker is at, reported to [`Platform::stage`]'s caller with
+/// that step's bytes so far and total (`0, 0` while it can't say how far it is).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum StagePhase {
+    /// Downloading the release: a delta patch against the running build (`delta`) or the full
+    /// archive.
+    Downloading { delta: bool },
+    /// Rebuilding the release from the running build and the delta patch.
+    Patching,
+    /// Unpacking the downloaded archive.
+    Unpacking,
+    /// Checking the staged release (signature, Gatekeeper, its first run).
+    Verifying,
+}
+
+impl StagePhase {
+    /// The contract's `UpdaterStage` name.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            StagePhase::Downloading { .. } => "downloading",
+            StagePhase::Patching => "patching",
+            StagePhase::Unpacking => "unpacking",
+            StagePhase::Verifying => "verifying",
+        }
+    }
+
+    /// Whether this step moves bytes over the network.
+    pub fn downloads(self) -> bool {
+        matches!(self, StagePhase::Downloading { .. })
+    }
+}
+
+/// Hears staging's step and that step's bytes so far and total.
+pub type Report<'a> = &'a dyn Fn(StagePhase, u64, u64);
+
 pub trait Platform: Send + Sync + 'static {
     /// The running build's version, as the feed names releases.
     fn version(&self) -> &str;
@@ -13,9 +48,9 @@ pub trait Platform: Send + Sync + 'static {
     /// The release to install, `None` when the running build is current.
     fn check(&self) -> Result<Option<Target>, String>;
 
-    /// Downloads, verifies and stages the release the last check found; `progress` hears the
-    /// download's bytes so far and its total.
-    fn stage(&self, progress: &dyn Fn(u64, u64)) -> Result<(), String>;
+    /// Downloads, verifies and stages the release the last check found; `report` hears each step
+    /// (download, patch or unpack, verification) and how far it is.
+    fn stage(&self, report: Report<'_>) -> Result<(), String>;
 
     /// Hands off to the staged update; once this returns `Ok` the app must quit.
     fn install(&self) -> Result<(), String>;

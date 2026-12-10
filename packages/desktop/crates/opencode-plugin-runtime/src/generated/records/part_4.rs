@@ -13,6 +13,61 @@ use rune_psychoscript::{Data, JsError, JsResult};
 use crate::bindings::{EncodeData, EncodeVal};
 use crate::js::record;
 
+/// Static property keys for `UpdaterState` (zero dynamic key interning).
+pub mod updater_state {
+    use rune_psychoscript::bridge::Key;
+    pub const KEY_PHASE: Key = Key::new("phase");
+    pub const KEY_VERSION: Key = Key::new("version");
+    pub const KEY_PROGRESS: Key = Key::new("progress");
+    pub const KEY_NOTES: Key = Key::new("notes");
+    pub const KEY_ERROR: Key = Key::new("error");
+    pub const KEY_STAGE: Key = Key::new("stage");
+    pub const KEY_BYTES_DOWNLOADED: Key = Key::new("bytesDownloaded");
+    pub const KEY_TOTAL_BYTES: Key = Key::new("totalBytes");
+    pub const KEY_STAGING_VERSION: Key = Key::new("stagingVersion");
+}
+
+impl EncodeVal for spec::UpdaterState {
+    fn encode_val(self, ctx: &mut HostCtx<'_>) -> Val {
+        let v_phase = self.phase.encode_val(ctx);
+        let v_version = self.version.map(|v| v.encode_val(ctx));
+        let v_progress = self.progress.map(|v| v.encode_val(ctx));
+        let v_notes = self.notes.map(|v| v.encode_val(ctx));
+        let v_error = self.error.map(|v| v.encode_val(ctx));
+        let v_stage = self.stage.map(|v| v.encode_val(ctx));
+        let v_bytes_downloaded = self.bytes_downloaded.map(|v| v.encode_val(ctx));
+        let v_total_bytes = self.total_bytes.map(|v| v.encode_val(ctx));
+        let v_staging_version = self.staging_version.map(|v| v.encode_val(ctx));
+        record(ctx, 9, |out| {
+            out.key_val(updater_state::KEY_PHASE, v_phase);
+            if let Some(v) = v_version { out.key_val(updater_state::KEY_VERSION, v); }
+            if let Some(v) = v_progress { out.key_val(updater_state::KEY_PROGRESS, v); }
+            if let Some(v) = v_notes { out.key_val(updater_state::KEY_NOTES, v); }
+            if let Some(v) = v_error { out.key_val(updater_state::KEY_ERROR, v); }
+            if let Some(v) = v_stage { out.key_val(updater_state::KEY_STAGE, v); }
+            if let Some(v) = v_bytes_downloaded { out.key_val(updater_state::KEY_BYTES_DOWNLOADED, v); }
+            if let Some(v) = v_total_bytes { out.key_val(updater_state::KEY_TOTAL_BYTES, v); }
+            if let Some(v) = v_staging_version { out.key_val(updater_state::KEY_STAGING_VERSION, v); }
+        })
+    }
+}
+
+impl EncodeData for spec::UpdaterState {
+    fn encode_data(self) -> Data {
+        let mut out = BTreeMap::new();
+        out.insert(updater_state::KEY_PHASE.as_str().to_owned(), self.phase.encode_data());
+        if let Some(v) = self.version { out.insert(updater_state::KEY_VERSION.as_str().to_owned(), v.encode_data()); }
+        if let Some(v) = self.progress { out.insert(updater_state::KEY_PROGRESS.as_str().to_owned(), v.encode_data()); }
+        if let Some(v) = self.notes { out.insert(updater_state::KEY_NOTES.as_str().to_owned(), v.encode_data()); }
+        if let Some(v) = self.error { out.insert(updater_state::KEY_ERROR.as_str().to_owned(), v.encode_data()); }
+        if let Some(v) = self.stage { out.insert(updater_state::KEY_STAGE.as_str().to_owned(), v.encode_data()); }
+        if let Some(v) = self.bytes_downloaded { out.insert(updater_state::KEY_BYTES_DOWNLOADED.as_str().to_owned(), v.encode_data()); }
+        if let Some(v) = self.total_bytes { out.insert(updater_state::KEY_TOTAL_BYTES.as_str().to_owned(), v.encode_data()); }
+        if let Some(v) = self.staging_version { out.insert(updater_state::KEY_STAGING_VERSION.as_str().to_owned(), v.encode_data()); }
+        Data::Map(out)
+    }
+}
+
 /// Static property keys for `VideoOpenOptions` (zero dynamic key interning).
 pub mod video_open_options {
     use opencode_plugin_spec as spec;

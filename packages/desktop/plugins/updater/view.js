@@ -65,19 +65,32 @@ view.section = function (i18n, v, input) {
             )
         );
     }
+    // While a check or download runs: the button's loader, the step and its percent in the
+    // description, and a 3 pt bar under the button.
+    const button = ui.button({
+        key: "check-updates-button",
+        text: i18n.T(input.label),
+        disabled: !input.enabled,
+        loading: input.busy === true,
+        onPress: input.run,
+    });
+    const control =
+        input.progress != null
+            ? ui.col({ key: "check-updates-control", gap: 6, align: "end" }, [
+                  button,
+                  ui.box({ key: "check-updates-progress", w: 120, h: 3, radius: 1.5, fill: "surface-4", clip: true }, [
+                      ui.box({ w: `${Math.round(Math.max(0, Math.min(1, input.progress)) * 100)}%`, h: "full", fill: "icon-base" }),
+                  ]),
+              ])
+            : button;
     rows.push(
         ui.settingsRow(
             {
                 id: "settings-check-updates",
                 title: i18n.T("check.title"),
-                description: i18n.T(input.description || "check.description"),
+                description: input.progressLine || i18n.T(input.description || "check.description"),
             },
-            ui.button({
-                key: "check-updates-button",
-                text: i18n.T(input.label),
-                disabled: !input.enabled,
-                onPress: input.run,
-            })
+            control
         )
     );
     return ui.settingsList({ key: "settings-updates", title: i18n.T("section.title") }, rows);
