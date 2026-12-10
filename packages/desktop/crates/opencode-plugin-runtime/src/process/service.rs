@@ -10,12 +10,14 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use opencode_plugin_spec as spec;
-use rune_psychoscript::bridge::{HostCtx, Key, Val};
+use rune_psychoscript::bridge::{HostCtx, Val};
 use rune_psychoscript::{Completer, Data, JsError, JsFn, JsResult, JsVal};
 
 use super::{Control, Encoding, End, Event, Spec, launch};
-use crate::bindings::{TypedCompleter, services::process as binding};
-use crate::js::{arg_opt_bool, arg_str, arg_val, async_method, call_fn_val, map, method};
+use crate::bindings::{
+    HostHandle, TypedCompleter, records::process_handle as handle_keys, services::process as binding,
+};
+use crate::js::{arg_opt_bool, arg_str, async_method, call_fn_val, map, method};
 
 /// Upper bound on plugin-supplied process timeouts (~24.85 days; fits in `i32` ms and
 /// avoids `Instant` addition overflow or leaking near-immortal timeout threads).
@@ -171,18 +173,30 @@ impl Procs {
 static NEXT: AtomicU64 = AtomicU64::new(1);
 
 struct ProcessHost {
-    owner: Weak<Procs>,
+    procs: Rc<Procs>,
     get_vm: Rc<dyn Fn() -> u64>,
+    script_signal: JsFn,
+    get_waker: fn() -> Option<rune::Waker>,
 }
 
 impl binding::Service for ProcessHost {
+    fn spawn(
+        &self,
+        ctx: &mut HostCtx<'_>,
+        spec: spec::ProcessSpec,
+    ) -> JsResult<HostHandle<spec::ProcessHandle>> {
+        spawn(ctx, &self.procs, (self.get_vm)(), &self.script_signal, self.get_waker, spec)
+            .map(HostHandle::new)
+    }
+
     fn run_async(
         &self,
         _ctx: &mut HostCtx<'_>,
         spec: spec::ProcessSpec,
         done: TypedCompleter<spec::ProcessOutput>,
     ) -> JsResult<()> {
-        run(spec, done, &self.owner, (self.get_vm)());
+        let owner = Rc::downgrade(&self.procs);
+        run(spec, done, &owner, (self.get_vm)());
         Ok(())
     }
 }
@@ -198,20 +212,12 @@ pub fn build(
     get_waker: fn() -> Option<rune::Waker>,
 ) -> JsResult<()> {
     let get_vm: Rc<dyn Fn() -> u64> = Rc::new(get_vm);
-    let owner = Rc::downgrade(&procs);
-    binding::register(ctx, obj, half, Rc::new(ProcessHost { owner, get_vm: get_vm.clone() }))?;
-    method(ctx, obj, binding::KEY_SPAWN.as_str(), move |ctx, args| {
-        let spec_val = arg_val(args, 0);
-        spawn(ctx, &procs, get_vm(), &script_signal, get_waker, spec_val)
-    });
-    Ok(())
-}
-
-fn decode(ctx: &HostCtx<'_>, spec_val: Val, for_run: bool) -> JsResult<Spec> {
-    let s: spec::ProcessSpec = Data::from_val(ctx, spec_val)
-        .decode()
-        .map_err(|e| JsError::runtime(format!("ProcessSpec: {e}")))?;
-    Ok(spec_from_contract(s, for_run))
+    binding::register(
+        ctx,
+        obj,
+        half,
+        Rc::new(ProcessHost { procs, get_vm, script_signal, get_waker }),
+    )
 }
 
 fn spec_from_contract(s: spec::ProcessSpec, for_run: bool) -> Spec {
@@ -252,9 +258,9 @@ fn spawn(
     vm: u64,
     script_signal: &JsFn,
     get_waker: fn() -> Option<rune::Waker>,
-    spec_val: Val,
+    raw_spec: spec::ProcessSpec,
 ) -> JsResult<Val> {
-    let spec = decode(ctx, spec_val, false)?;
+    let spec = spec_from_contract(raw_spec, false);
     let detached = spec.detached;
     let id = NEXT.fetch_add(1, Ordering::Relaxed);
     let inbox = procs.inbox.clone();
@@ -288,27 +294,24 @@ fn spawn(
         },
     );
     let h = ctx.new_object(7);
-    const KEY_ID: Key = Key::new("Id");
-    const KEY_OUTPUT: Key = Key::new("Output");
-    const KEY_EXITED: Key = Key::new("Exited");
-    ctx.obj_set(h, KEY_ID, Val::num(id as f64));
-    ctx.obj_set(h, KEY_OUTPUT, output_val);
-    ctx.obj_set(h, KEY_EXITED, exited_val);
+    ctx.obj_set(h, handle_keys::KEY_ID, Val::num(id as f64));
+    ctx.obj_set(h, handle_keys::KEY_OUTPUT, output_val);
+    ctx.obj_set(h, handle_keys::KEY_EXITED, exited_val);
     let c = control.clone();
-    method(ctx, h, "Running", move |_, _| Ok(Val::bool(c.running())));
+    method(ctx, h, handle_keys::KEY_RUNNING.as_str(), move |_, _| Ok(Val::bool(c.running())));
     let c = control.clone();
-    method(ctx, h, "Write", move |ctx, args| {
+    method(ctx, h, handle_keys::KEY_WRITE.as_str(), move |ctx, args| {
         let text = arg_str(ctx, args, 0)?;
         let close = arg_opt_bool(args, 1)?.unwrap_or(false);
         Ok(Val::bool(c.write(text.as_bytes(), close)))
     });
     let c = control;
-    method(ctx, h, "Kill", move |_, _| {
+    method(ctx, h, handle_keys::KEY_KILL.as_str(), move |_, _| {
         c.kill();
         Ok(Val::UNDEFINED)
     });
     let owner = Rc::downgrade(procs);
-    async_method(ctx, h, "WaitAsync", move |_, _, done| {
+    async_method(ctx, h, handle_keys::KEY_WAIT_ASYNC.as_str(), move |_, _, done| {
         // A process that already exited drops done, which resolves the Promise with null.
         if let Some(h) = owner.upgrade()
             && let Some(p) = h.procs.borrow_mut().get_mut(&id)

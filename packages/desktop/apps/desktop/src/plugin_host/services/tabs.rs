@@ -11,7 +11,7 @@ use rune::Tx;
 
 use super::session::server_id;
 use super::session_peer::{peer_root_of, resolve_server_key};
-use super::{HostCtx, JsResult, Val, arg_opt_decode, lazy_signals, method, spec_half, with_app};
+use super::{HostCtx, JsResult, Val, lazy_signals, spec_half, with_app};
 use crate::pickers::PickerHost as _;
 use crate::plugin_host::cx::{self, Dep, Request};
 use crate::plugin_host::vm::Vmx;
@@ -58,28 +58,12 @@ impl binding::Service for TabsHost {
         })
     }
 
-    fn focus(&self, _ctx: &mut HostCtx<'_>, tab_id: String) -> JsResult<()> {
-        cx::ask(&self.plugin, Request::FocusTab(tab_id));
-        Ok(())
-    }
-
-    fn close(&self, _ctx: &mut HostCtx<'_>, tab_id: String) -> JsResult<()> {
-        cx::ask(&self.plugin, Request::CloseTab(tab_id));
-        Ok(())
-    }
-
-    fn r#move(&self, _ctx: &mut HostCtx<'_>, tab_id: String, index: i64) -> JsResult<()> {
-        cx::ask(&self.plugin, Request::MoveTab { tab_id, index });
-        Ok(())
-    }
-}
-
-pub fn build(ctx: &mut HostCtx<'_>, vmx: &Rc<Vmx>, obj: Val) -> JsResult<()> {
-    let p = vmx.half.id.clone();
-    binding::register(ctx, obj, spec_half(vmx.half.kind), Rc::new(TabsHost { plugin: p.clone() }))?;
-    // Handwritten opt-out (`rust: false`): accepts nullish spec via `arg_opt_decode` for default draft tabs.
-    method(ctx, obj, binding::KEY_OPEN.as_str(), move |ctx, args| {
-        let s: spec::TabOpenSpec = arg_opt_decode(ctx, args, 0, "TabOpenSpec")?;
+    fn open(
+        &self,
+        _ctx: &mut HostCtx<'_>,
+        spec: Option<spec::TabOpenSpec>,
+    ) -> JsResult<Option<String>> {
+        let s = spec.unwrap_or_default();
         let result = with_app("Tabs.Open", |app| {
             let active = crate::servers::runtime::active(app);
             let server_key = match s.server.as_deref() {
@@ -141,12 +125,32 @@ pub fn build(ctx: &mut HostCtx<'_>, vmx: &Rc<Vmx>, obj: Val) -> JsResult<()> {
         })?;
         match result {
             Some((uid, req)) => {
-                cx::ask(&p, req);
-                Ok(ctx.new_str(&uid))
+                cx::ask(&self.plugin, req);
+                Ok(Some(uid))
             }
-            None => Ok(Val::NULL),
+            None => Ok(None),
         }
-    });
+    }
+
+    fn focus(&self, _ctx: &mut HostCtx<'_>, tab_id: String) -> JsResult<()> {
+        cx::ask(&self.plugin, Request::FocusTab(tab_id));
+        Ok(())
+    }
+
+    fn close(&self, _ctx: &mut HostCtx<'_>, tab_id: String) -> JsResult<()> {
+        cx::ask(&self.plugin, Request::CloseTab(tab_id));
+        Ok(())
+    }
+
+    fn r#move(&self, _ctx: &mut HostCtx<'_>, tab_id: String, index: i64) -> JsResult<()> {
+        cx::ask(&self.plugin, Request::MoveTab { tab_id, index });
+        Ok(())
+    }
+}
+
+pub fn build(ctx: &mut HostCtx<'_>, vmx: &Rc<Vmx>, obj: Val) -> JsResult<()> {
+    let p = vmx.half.id.clone();
+    binding::register(ctx, obj, spec_half(vmx.half.kind), Rc::new(TabsHost { plugin: p }))?;
     lazy_signals(ctx, vmx, obj, binding::SERVICE, binding::SIGNALS)
 }
 

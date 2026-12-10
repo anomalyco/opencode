@@ -14,14 +14,17 @@
 
 use std::cell::RefCell;
 use std::collections::BTreeSet;
+use std::rc::Rc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Mutex, PoisonError};
 
+use opencode_plugin_spec as spec;
 use rune::{KeepAwakeError, KeepAwakeGuard};
 use rune_psychoscript::JsResult;
 use rune_psychoscript::bridge::{HostCtx, Val};
 
-use crate::js::{arg_opt_str, method};
+use crate::bindings::{HostHandle, records::power_lock as lock_keys, services::power as binding};
+use crate::js::method;
 
 const DEFAULT_REASON: &str = "Keep screen active";
 
@@ -137,27 +140,43 @@ pub fn is_held() -> bool {
     BLOCKER.with_borrow(|b| matches!(b, Blocker::Held { .. }))
 }
 
+struct PowerHost<A, R> {
+    on_acquire: A,
+    on_release: R,
+}
+
+impl<A, R> binding::Service for PowerHost<A, R>
+where
+    A: Fn(u64) + 'static,
+    R: Fn(u64) + Clone + 'static,
+{
+    fn keep_awake(
+        &self,
+        ctx: &mut HostCtx<'_>,
+        reason: Option<String>,
+    ) -> JsResult<HostHandle<spec::PowerLock>> {
+        let id = acquire_with_reason(reason.as_deref());
+        (self.on_acquire)(id);
+        let lock = ctx.new_object(1);
+        let on_release = self.on_release.clone();
+        method(ctx, lock, lock_keys::KEY_RELEASE.as_str(), move |_, _| {
+            release(id);
+            on_release(id);
+            Ok(Val::UNDEFINED)
+        });
+        Ok(HostHandle::new(lock))
+    }
+}
+
 /// Populates the JS `Power` service object (`Power.KeepAwake(reason?)`).
 /// `on_acquire(id)` lets the host record ownership for reaping when the plugin half stops;
 /// `on_release(id)` fires after [`release`] when JS explicitly calls `lock.Release()`.
 pub fn build(
     ctx: &mut HostCtx<'_>,
     obj: Val,
+    half: spec::Half,
     on_acquire: impl Fn(u64) + 'static,
     on_release: impl Fn(u64) + Clone + 'static,
 ) -> JsResult<()> {
-    method(ctx, obj, "KeepAwake", move |ctx, args| {
-        let reason = arg_opt_str(ctx, args, 0)?;
-        let id = acquire_with_reason(reason.as_deref());
-        on_acquire(id);
-        let lock = ctx.new_object(1);
-        let on_release = on_release.clone();
-        method(ctx, lock, "Release", move |_, _| {
-            release(id);
-            on_release(id);
-            Ok(Val::UNDEFINED)
-        });
-        Ok(lock)
-    });
-    Ok(())
+    binding::register(ctx, obj, half, Rc::new(PowerHost { on_acquire, on_release }))
 }

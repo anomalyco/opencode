@@ -222,10 +222,16 @@ struct ParamCodec {
 
 fn map_param(c: &Contract, owner: &str, generics: &[String], index: usize, p: &Param) -> Result<ParamCodec, String> {
     if p.name.is_none() && (p.ty.starts_with("...") || p.ty.ends_with("...")) {
+        if p.ty.trim() == "...any" {
+            return Ok(ParamCodec {
+                rust_ty: "Vec<Val>".to_owned(),
+                decode_expr: format!("arg_rest_vals(args, {index})"),
+            });
+        }
         return Err(format!("{owner}: variadic rest param `{}` is not supported", p.ty));
     }
     let (inner, optional) = sig::strip_optional(sig::unwrap_parens(&p.ty));
-    if generics.iter().any(|g| g == inner) {
+    if generics.iter().any(|g| g == inner) || inner == "any" {
         return Ok(if optional {
             ParamCodec { rust_ty: "Option<Val>".to_owned(), decode_expr: format!("arg_opt_val(args, {index})") }
         } else {
@@ -247,17 +253,36 @@ fn map_param(c: &Contract, owner: &str, generics: &[String], index: usize, p: &P
                 decode_expr: format!("arg_opt_val(args, {index})"),
             });
         }
-        if body == "string" && !optional {
+        if body == "string" {
+            return Ok(if optional {
+                ParamCodec {
+                    rust_ty: "Option<Vec<String>>".to_owned(),
+                    decode_expr: format!("arg_opt_str_vec(ctx, args, {index})?"),
+                }
+            } else {
+                ParamCodec {
+                    rust_ty: "Vec<String>".to_owned(),
+                    decode_expr: format!("arg_str_vec(ctx, args, {index})?"),
+                }
+            });
+        }
+        if !optional
+            && let Some(t) = c.type_def(body)
+            && t.rust
+            && t.kind == TypeKind::Record
+            && !t.field_decode
+            && !record_has_non_data(c, body, &mut HashSet::new())
+        {
             return Ok(ParamCodec {
-                rust_ty: "Vec<String>".to_owned(),
-                decode_expr: format!("arg_str_vec(ctx, args, {index})?"),
+                rust_ty: format!("Vec<spec::{body}>"),
+                decode_expr: format!("arg_record_vec::<spec::{body}>(ctx, args, {index}, \"{body}\")?"),
             });
         }
         return Err(format!("{owner}: unsupported collection param type `{}`", p.ty));
     }
     let (rust_ty, decode_expr) = match (inner, optional) {
-        ("string" | "IconName", false) => ("String".to_owned(), format!("arg_str(ctx, args, {index})?")),
-        ("string" | "IconName", true) => ("Option<String>".to_owned(), format!("arg_opt_str(ctx, args, {index})?")),
+        ("string" | "IconName" | "Color", false) => ("String".to_owned(), format!("arg_str(ctx, args, {index})?")),
+        ("string" | "IconName" | "Color", true) => ("Option<String>".to_owned(), format!("arg_opt_str(ctx, args, {index})?")),
         ("number", false) => ("f64".to_owned(), format!("arg_f64(args, {index})?")),
         ("number", true) => ("Option<f64>".to_owned(), format!("arg_opt_f64(args, {index})?")),
         ("integer", false) => ("i64".to_owned(), format!("arg_i64(args, {index})?")),
@@ -356,19 +381,32 @@ fn map_sync_return(c: &Contract, owner: &str, ret: &str) -> Result<SyncReturn, S
     if let Some(body) = inner.strip_prefix('{').and_then(|t| t.strip_suffix('}')) {
         let body = body.trim();
         let base = if let Some(val_ty) = body.strip_prefix("[string]:").map(str::trim) {
-            let elem = map_plain_value_type(c, owner, val_ty)?;
+            let elem = if val_ty == "any" {
+                "serde_json::Value".to_owned()
+            } else {
+                map_plain_value_type(c, owner, val_ty)?
+            };
             if optional {
                 format!("Option<BTreeMap<String, {elem}>>")
             } else {
                 format!("BTreeMap<String, {elem}>")
             }
         } else {
-            let elem = map_plain_value_type(c, owner, body)?;
+            let base_name = strip_generic_args(body);
+            let elem = if let Some(t) = c.type_def(base_name)
+                && t.rust
+                && t.kind == TypeKind::Object
+            {
+                format!("HostHandle<spec::{base_name}>")
+            } else {
+                map_plain_value_type(c, owner, body)?
+            };
             if optional { format!("Option<Vec<{elem}>>") } else { format!("Vec<{elem}>") }
         };
         return Ok(SyncReturn { rust_ty: format!("Encoded<{base}>"), uses_encoded: true });
     }
     match (inner, optional) {
+        ("any", false) => Ok(SyncReturn { rust_ty: "Val".to_owned(), uses_encoded: false }),
         ("boolean", false) => Ok(SyncReturn { rust_ty: "bool".to_owned(), uses_encoded: false }),
         ("boolean", true) => Ok(SyncReturn { rust_ty: "Option<bool>".to_owned(), uses_encoded: false }),
         ("number", false) => Ok(SyncReturn { rust_ty: "f64".to_owned(), uses_encoded: false }),
@@ -433,6 +471,12 @@ fn map_async_return(c: &Contract, owner: &str, ret: &str) -> Result<String, Stri
         return Ok("()".to_owned());
     }
     let (inner, optional) = sig::strip_optional(sig::unwrap_parens(ret));
+    if inner == "any" {
+        return Ok("Data".to_owned());
+    }
+    if inner == "buffer" {
+        return Ok(if optional { "Option<Bytes>".to_owned() } else { "Bytes".to_owned() });
+    }
     if let Some(body) = inner.strip_prefix('{').and_then(|t| t.strip_suffix('}')) {
         let body = body.trim();
         if let Some(val_ty) = body.strip_prefix("[string]:").map(str::trim) {
@@ -446,11 +490,11 @@ fn map_async_return(c: &Contract, owner: &str, ret: &str) -> Result<String, Stri
         let elem = map_plain_value_type(c, owner, body)?;
         return Ok(if optional { format!("Option<Vec<{elem}>>") } else { format!("Vec<{elem}>") });
     }
-    match map_plain_value_type(c, owner, inner) {
-        Ok(ty) => Ok(if optional { format!("Option<{ty}>") } else { ty }),
-        Err(_) if contains_opaque_handle(c, inner, &mut HashSet::new()) => Ok("Data".to_owned()),
-        Err(e) => Err(e),
+    if !is_rust_u32_opaque(c, inner) && contains_opaque_handle(c, inner, &mut HashSet::new()) {
+        return Ok("Data".to_owned());
     }
+    let ty = map_plain_value_type(c, owner, inner)?;
+    Ok(if optional { format!("Option<{ty}>") } else { ty })
 }
 
 fn map_plain_value_type(c: &Contract, owner: &str, ty: &str) -> Result<String, String> {
@@ -508,9 +552,9 @@ fn emit_service_file(c: &Contract, s: &Service) -> Result<String, String> {
     o.line("use rune_psychoscript::{Data, JsResult};");
     o.blank();
     o.line("use crate::bindings::{");
-    o.line("    EncodeVal, Encoded, HostHandle, RecordWithRaw, TypedCompleter, arg_enum, arg_opt_enum,");
-    o.line("    arg_opt_record, arg_opt_record_with_raw, arg_opt_val, arg_record_with_raw,");
-    o.line("    check_method_half, check_service_half,");
+    o.line("    Bytes, EncodeVal, Encoded, HostHandle, RecordWithRaw, TypedCompleter, arg_enum, arg_opt_enum,");
+    o.line("    arg_opt_record, arg_opt_record_with_raw, arg_opt_str_vec, arg_opt_val, arg_record_vec,");
+    o.line("    arg_record_with_raw, arg_rest_vals, check_method_half, check_service_half,");
     o.line("};");
     o.line("use crate::generated::records;");
     o.line("use crate::js::{");

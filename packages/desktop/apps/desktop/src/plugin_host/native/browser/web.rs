@@ -7,11 +7,12 @@
 use std::hash::{Hash, Hasher};
 use std::rc::Rc;
 
-use opencode_plugin_runtime::bindings::{Encoded, services::browser as binding};
+use opencode_plugin_runtime::bindings::{Encoded, HostHandle, services::browser as binding};
 use opencode_plugin_runtime::js::{
-    Completer, Data, HostCtx, JsError, JsResult, Val, arg_str, arg_str_vec, arg_val, async_method,
-    data_to_val, map, method, record,
+    Completer, Data, HostCtx, JsError, JsResult, Val, arg_str, async_method, data_to_val, map,
+    method, record,
 };
+use opencode_plugin_spec as spec;
 use rune::{El, Ime, col};
 use rune_psychoscript::NodeArgs;
 
@@ -25,6 +26,67 @@ const UNSUPPORTED: &str = "The browser isn't available on this platform yet in O
 struct WebBrowserHost;
 
 impl binding::Service for WebBrowserHost {
+    fn tabs(
+        &self,
+        _ctx: &mut HostCtx<'_>,
+        _session_id: Option<String>,
+    ) -> JsResult<Encoded<Vec<HostHandle<spec::BrowserTab>>>> {
+        cx::read(Dep::Browser);
+        Ok(Encoded::Value(Vec::new()))
+    }
+
+    fn get(
+        &self,
+        _ctx: &mut HostCtx<'_>,
+        _id: String,
+    ) -> JsResult<Option<HostHandle<spec::BrowserTab>>> {
+        cx::read(Dep::Browser);
+        Ok(None)
+    }
+
+    fn list(
+        &self,
+        _ctx: &mut HostCtx<'_>,
+        _session_id: String,
+        open: Option<Vec<String>>,
+    ) -> JsResult<Encoded<Vec<spec::BrowserTabInfo>>> {
+        cx::read(Dep::Browser);
+        let rows: Vec<spec::BrowserTabInfo> = open
+            .unwrap_or_default()
+            .into_iter()
+            .map(|raw| spec::BrowserTabInfo {
+                id: raw,
+                url: String::new(),
+                title: String::new(),
+                open: false,
+            })
+            .collect();
+        Ok(Encoded::Value(rows))
+    }
+
+    fn active(
+        &self,
+        _ctx: &mut HostCtx<'_>,
+        _session_id: String,
+    ) -> JsResult<Option<HostHandle<spec::BrowserTab>>> {
+        cx::read(Dep::Browser);
+        Ok(None)
+    }
+
+    fn selected(
+        &self,
+        _ctx: &mut HostCtx<'_>,
+        _session_id: Option<String>,
+    ) -> JsResult<Option<HostHandle<spec::BrowserTab>>> {
+        cx::read(Dep::Browser);
+        Ok(None)
+    }
+
+    fn focused(&self, _ctx: &mut HostCtx<'_>) -> JsResult<Option<HostHandle<spec::BrowserTab>>> {
+        cx::read(Dep::Browser);
+        Ok(None)
+    }
+
     fn available(&self, _ctx: &mut HostCtx<'_>) -> JsResult<bool> {
         cx::read(Dep::Browser);
         Ok(false)
@@ -46,47 +108,6 @@ impl binding::Service for WebBrowserHost {
 
 pub fn build(ctx: &mut HostCtx<'_>, vmx: &Rc<Vmx>, obj: Val) -> JsResult<()> {
     binding::register(ctx, obj, spec_half(vmx.half.kind), Rc::new(WebBrowserHost))?;
-    method(ctx, obj, "Tabs", |ctx, _| {
-        cx::read(Dep::Browser);
-        Ok(ctx.new_array(0))
-    });
-    method(ctx, obj, "Get", |_, _| {
-        cx::read(Dep::Browser);
-        Ok(Val::NULL)
-    });
-    method(ctx, obj, "List", |ctx, args| {
-        let _sid = arg_str(ctx, args, 0)?;
-        let open = if arg_val(args, 1).is_nullish() {
-            Vec::new()
-        } else {
-            arg_str_vec(ctx, args, 1)?
-        };
-        cx::read(Dep::Browser);
-        let rows = open
-            .into_iter()
-            .map(|raw| {
-                map([
-                    ("id", Data::String(raw)),
-                    ("url", Data::String(String::new())),
-                    ("title", Data::String(String::new())),
-                    ("open", Data::Bool(false)),
-                ])
-            })
-            .collect();
-        Ok(data_to_val(ctx, &Data::List(rows)))
-    });
-    method(ctx, obj, "Active", |_, _| {
-        cx::read(Dep::Browser);
-        Ok(Val::NULL)
-    });
-    method(ctx, obj, "Selected", |_, _| {
-        cx::read(Dep::Browser);
-        Ok(Val::NULL)
-    });
-    method(ctx, obj, "Focused", |_, _| {
-        cx::read(Dep::Browser);
-        Ok(Val::NULL)
-    });
 
     method(ctx, obj, "SessionLinks", |ctx, _| {
         cx::read(Dep::Browser);

@@ -4,6 +4,7 @@
 //! so they never wake the window.
 
 use std::cell::RefCell;
+use std::collections::BTreeMap;
 use std::hash::{Hash, Hasher};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
@@ -16,8 +17,8 @@ use rune::time::Instant;
 use serde_json::{Value as Json, json};
 
 use super::{
-    Data, HostCtx, JsError, JsResult, Val, arg_data, arg_str, arg_val, data_to_val, json_to_val,
-    method, snapshot, spec_half, with_app,
+    Data, HostCtx, JsError, JsResult, Val, arg_val, data_to_val, method, snapshot, spec_half,
+    with_app,
 };
 use crate::App;
 use crate::plugin_host::cx::{self, Dep, Request};
@@ -43,6 +44,21 @@ struct DiagnosticsHost {
 }
 
 impl binding::Service for DiagnosticsHost {
+    fn memory(
+        &self,
+        _ctx: &mut HostCtx<'_>,
+    ) -> JsResult<Encoded<Option<BTreeMap<String, serde_json::Value>>>> {
+        if !debug_build() {
+            return Ok(Encoded::Value(None));
+        }
+        let val = serde_json::from_str::<Json>(&crate::plugin_host::memory::report()).unwrap_or(Json::Null);
+        let map: Option<BTreeMap<String, serde_json::Value>> = match val {
+            Json::Object(m) => Some(m.into_iter().collect()),
+            _ => None,
+        };
+        Ok(Encoded::Value(map))
+    }
+
     fn metrics(
         &self,
         _ctx: &mut HostCtx<'_>,
@@ -67,6 +83,25 @@ impl binding::Service for DiagnosticsHost {
                 app.plugins.running().map(|(_, p)| p.manifest.id.clone()).collect();
             Ok(ids.into())
         })
+    }
+
+    fn get(&self, ctx: &mut HostCtx<'_>, name: String) -> JsResult<Val> {
+        cx::read(Dep::Dev(name.clone()));
+        with_app("Diagnostics.Get", |app| Ok(data_to_val(ctx, &get(app, &name))))
+    }
+
+    fn set(&self, ctx: &mut HostCtx<'_>, name: String, value: Val) -> JsResult<()> {
+        let value = Data::from_val(ctx, value);
+        if name == "memoryLog" {
+            let now_ms = with_app("Diagnostics.Set", |app| Ok(*app.now_ms))?;
+            memory_log(matches!(value, Data::Bool(true)), now_ms);
+            crate::plugin_host::bump();
+            return Ok(());
+        }
+        if debug_build() {
+            cx::ask(&self.own, Request::Dev { name, value });
+        }
+        Ok(())
     }
 
     fn heap_snapshot_async(
@@ -113,33 +148,6 @@ pub fn build(ctx: &mut HostCtx<'_>, vmx: &Rc<Vmx>, obj: Val) -> JsResult<()> {
         spec_half(vmx.half.kind),
         Rc::new(DiagnosticsHost { own: vmx.half.id.clone(), is_builtin_perf }),
     )?;
-    method(ctx, obj, binding::KEY_MEMORY.as_str(), |ctx, _| {
-        if !debug_build() {
-            return Ok(Val::NULL);
-        }
-        let val = serde_json::from_str(&crate::plugin_host::memory::report()).unwrap_or(Json::Null);
-        Ok(json_to_val(ctx, &val))
-    });
-    method(ctx, obj, binding::KEY_GET.as_str(), |ctx, args| {
-        let name = arg_str(ctx, args, 0)?;
-        cx::read(Dep::Dev(name.clone()));
-        with_app("Diagnostics.Get", |app| Ok(data_to_val(ctx, &get(app, &name))))
-    });
-    let p = vmx.half.id.clone();
-    method(ctx, obj, binding::KEY_SET.as_str(), move |ctx, args| {
-        let name = arg_str(ctx, args, 0)?;
-        let value = arg_data(ctx, args, 1)?;
-        if name == "memoryLog" {
-            let now_ms = with_app("Diagnostics.Set", |app| Ok(*app.now_ms))?;
-            memory_log(matches!(value, Data::Bool(true)), now_ms);
-            crate::plugin_host::bump();
-            return Ok(Val::UNDEFINED);
-        }
-        if debug_build() {
-            cx::ask(&p, Request::Dev { name, value });
-        }
-        Ok(Val::UNDEFINED)
-    });
     // Available on EVERY build channel (local, dev, beta, prod); targets a window half only.
     method(ctx, obj, binding::KEY_PERF.as_str(), move |ctx, _| {
         if !is_window_half {

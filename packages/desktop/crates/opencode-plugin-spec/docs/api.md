@@ -288,7 +288,7 @@ This window's open session and draft tabs across all connected servers. Halves: 
 | Member | Type | Description |
 |---|---|---|
 | `.List` | `() => TabInfo[]` | All open tabs in strip order. Since 1.14. |
-| `.Open` | `(spec: TabOpenSpec) => string \| null` | Opens or focuses a session or draft tab on any connected server, returning its tab id or `null \| undefined`. Since 1.14. |
+| `.Open` | `(spec?: TabOpenSpec) => string \| null` | Opens or focuses a session or draft tab on any connected server, returning its tab id or `null \| undefined`. Since 1.14. |
 | `.Focus` | `(tabId: string) => void` | Focuses the tab with `tabId`. Since 1.14. |
 | `.Close` | `(tabId: string) => void` | Closes the tab with `tabId`. Since 1.14. |
 | `.Move` | `(tabId: string, index: number) => void` | Moves the tab with `tabId` to position `index`, from 1. Since 1.14. |
@@ -467,12 +467,12 @@ Terminal sessions on the server, for `ui.terminalSurface`. Halves: window, app.
 |---|---|---|
 | `.Create` | `(spec: TerminalSpec) => PtySession` | Starts a terminal session. |
 | `.Attach` | `(id: string) => PtySession \| null` | Reattaches to a running session by id. |
-| `.List` | `(sessionId: string, open: string[]) => TerminalInfo[]` | Session `sessionId`'s terminals in strip order. Until the server lists them, the stored tabs `open` names, hidden; after a list that failed, those tabs shown. |
+| `.List` | `(sessionId: string, open?: string[]) => TerminalInfo[]` | Session `sessionId`'s terminals in strip order. Until the server lists them, the stored tabs `open` names, hidden; after a list that failed, those tabs shown. |
 | `.Available` | `() => boolean` | This window can start terminals: its server has them and the window isn't read-only. |
 | `.New` | `(sessionId?: string) => void` | Starts a terminal in the session (the routed one by default) and opens its tab beside its others, or where Settings place a first one; it takes the keyboard. |
 | `.Toggle` | `() => void` | `terminal.toggle`: a new terminal when the routed session has none; the active terminal's pane hides while its tab shows; otherwise its tab opens and takes the keyboard. |
 | `.Select` | `(sessionId: string, id: string, focus: boolean) => void` | Makes terminal `id` the session's active one, and with `focus` gives it the keyboard. |
-| `.OpenAsync` | `(sessionId: string, newTerminal: boolean) => Promise<TerminalOpened>` | Shows session `sessionId`'s terminal tab, starting a terminal when `newTerminal` or it has none, and leaves the keyboard where it was. Async (`Promise`). |
+| `.OpenAsync` | `(sessionId: string, newTerminal?: boolean) => Promise<TerminalOpened>` | Shows session `sessionId`'s terminal tab, starting a terminal when `newTerminal` or it has none, and leaves the keyboard where it was. Async (`Promise`). |
 
 ### Browser
 
@@ -483,7 +483,7 @@ Pages in this window's embedded browser, each a tab of a session's side region. 
 | `.OpenAsync` | `(spec: BrowserOpenSpec) => Promise<BrowserTab \| null>` | Opens a page in a new tab of a session's side region, and returns it once its tab is there, or `null` when unavailable. Async (`Promise`). |
 | `.Tabs` | `(sessionId?: string) => BrowserTab[]` | Session `sessionId`'s open pages, oldest first; without a session, every open page. |
 | `.Get` | `(id: string) => BrowserTab \| null` | An open page by id. |
-| `.List` | `(sessionId: string, open: string[]) => BrowserTabInfo[]` | The pages of the stored tabs `open` names, in that order, for a panel's `list`. |
+| `.List` | `(sessionId: string, open?: string[]) => BrowserTabInfo[]` | The pages of the stored tabs `open` names, in that order, for a panel's `list`. |
 | `.Active` | `(sessionId: string) => BrowserTab \| null` | The page a session shows: its selected browser tab, else its newest open page, else the page the engine shows. |
 | `.Selected` | `(sessionId?: string) => BrowserTab \| null` | The page whose tab is selected in a session's open side region (the routed session by default). |
 | `.Focused` | `() => BrowserTab \| null` | The routed session's selected page while the keyboard is in its pane: its page, or a field of this plugin's. |
@@ -573,7 +573,7 @@ Display sleep. Halves: window, app.
 
 | Member | Type | Description |
 |---|---|---|
-| `.KeepAwake` | `(reason: string) => PowerLock` | Keeps the display awake until the lock is released or the plugin goes away. |
+| `.KeepAwake` | `(reason?: string) => PowerLock` | Keeps the display awake until the lock is released or the plugin goes away. |
 
 ### Qr
 

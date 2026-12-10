@@ -12,9 +12,9 @@ use rune_psychoscript::bridge::{HostCtx, Key, Val};
 use rune_psychoscript::{Data, JsResult};
 
 use crate::bindings::{
-    EncodeVal, Encoded, HostHandle, RecordWithRaw, TypedCompleter, arg_enum, arg_opt_enum,
-    arg_opt_record, arg_opt_record_with_raw, arg_opt_val, arg_record_with_raw,
-    check_method_half, check_service_half,
+    Bytes, EncodeVal, Encoded, HostHandle, RecordWithRaw, TypedCompleter, arg_enum, arg_opt_enum,
+    arg_opt_record, arg_opt_record_with_raw, arg_opt_str_vec, arg_opt_val, arg_record_vec,
+    arg_record_with_raw, arg_rest_vals, check_method_half, check_service_half,
 };
 use crate::generated::records;
 use crate::js::{
@@ -26,8 +26,6 @@ use crate::js::{
 pub const SERVICE: &str = "Console";
 pub const HALVES: &[spec::Half] = &[spec::Half::Window, spec::Half::App];
 pub const SIGNALS: &[&str] = &[];
-/// Methods opted out with `"rust": false` in `contract.json` (registered manually alongside [`register`]).
-pub const HANDWRITTEN: &[&str] = &["Log", "Warn", "Error"];
 pub const KEY_LOG: Key = Key::new("Log");
 pub const KEY_WARN: Key = Key::new("Warn");
 pub const KEY_ERROR: Key = Key::new("Error");
@@ -37,6 +35,12 @@ pub const KEY_EVAL: Key = Key::new("Eval");
 
 /// Typed host implementation trait for `Console`.
 pub trait Service: 'static {
+    /// Writes an information line.
+    fn log(&self, ctx: &mut HostCtx<'_>, arg0: Vec<Val>) -> JsResult<()>;
+    /// Writes a warning.
+    fn warn(&self, ctx: &mut HostCtx<'_>, arg0: Vec<Val>) -> JsResult<()>;
+    /// Writes an error, without raising one.
+    fn error(&self, ctx: &mut HostCtx<'_>, arg0: Vec<Val>) -> JsResult<()>;
     /// Every plugin's lines, oldest first; a repeat of the last line counts up. Read in a render, it redraws as lines come.
     fn lines(&self, ctx: &mut HostCtx<'_>) -> JsResult<Encoded<Vec<spec::ConsoleLine>>>;
     /// Drops every line.
@@ -45,17 +49,31 @@ pub trait Service: 'static {
     fn eval(&self, ctx: &mut HostCtx<'_>, plugin_id: String, source: String) -> JsResult<Encoded<spec::ConsoleEvalResult>>;
 }
 
-/// Registers the contract-bound `Console` methods on `obj` using static keys after checking `half`.
-/// Handwritten opt-outs (attach separately): "Log", "Warn", "Error".
+/// Registers all `Console` methods on `obj` using static keys after checking `half`.
 pub fn register<S: Service>(ctx: &mut HostCtx<'_>, obj: Val, half: spec::Half, svc: Rc<S>) -> JsResult<()> {
     check_service_half(SERVICE, HALVES, half)?;
     let svc_0 = Rc::clone(&svc);
-    method(ctx, obj, KEY_LINES.as_str(), move |ctx, _args| {
-        Ok(svc_0.lines(ctx)?.into_val(ctx))
+    method(ctx, obj, KEY_LOG.as_str(), move |ctx, args| {
+        let p0 = arg_rest_vals(args, 0);
+        Ok(svc_0.log(ctx, p0)?.encode_val(ctx))
     });
     let svc_1 = Rc::clone(&svc);
+    method(ctx, obj, KEY_WARN.as_str(), move |ctx, args| {
+        let p0 = arg_rest_vals(args, 0);
+        Ok(svc_1.warn(ctx, p0)?.encode_val(ctx))
+    });
+    let svc_2 = Rc::clone(&svc);
+    method(ctx, obj, KEY_ERROR.as_str(), move |ctx, args| {
+        let p0 = arg_rest_vals(args, 0);
+        Ok(svc_2.error(ctx, p0)?.encode_val(ctx))
+    });
+    let svc_3 = Rc::clone(&svc);
+    method(ctx, obj, KEY_LINES.as_str(), move |ctx, _args| {
+        Ok(svc_3.lines(ctx)?.into_val(ctx))
+    });
+    let svc_4 = Rc::clone(&svc);
     method(ctx, obj, KEY_CLEAR.as_str(), move |ctx, _args| {
-        Ok(svc_1.clear(ctx)?.encode_val(ctx))
+        Ok(svc_4.clear(ctx)?.encode_val(ctx))
     });
     method(ctx, obj, KEY_EVAL.as_str(), move |ctx, args| {
         let p0 = arg_str(ctx, args, 0)?;

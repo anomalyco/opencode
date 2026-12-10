@@ -16,12 +16,14 @@ use rune::time::Instant;
 #[cfg(not(target_arch = "wasm32"))]
 use browser_pane::EngineStatus;
 #[cfg(not(target_arch = "wasm32"))]
-use opencode_plugin_runtime::bindings::{Encoded, services::browser as binding};
+use opencode_plugin_runtime::bindings::{Encoded, HostHandle, services::browser as binding};
 #[cfg(not(target_arch = "wasm32"))]
 use opencode_plugin_runtime::js::{
-    Completer, Data, DirectArgs, HostCtx, JsError, JsResult, Val, arg_decode, arg_opt_str, arg_str,
-    arg_str_vec, arg_val, data_to_val, json_to_data, map, method,
+    Completer, Data, DirectArgs, HostCtx, JsError, JsResult, Val, arg_decode, data_to_val,
+    json_to_data, map, method,
 };
+#[cfg(not(target_arch = "wasm32"))]
+use opencode_plugin_spec as spec;
 #[cfg(not(target_arch = "wasm32"))]
 use rune::{El, Ime, Tx, col};
 #[cfg(not(target_arch = "wasm32"))]
@@ -88,10 +90,162 @@ return (function(raw, svc) {
 "#;
 
 #[cfg(not(target_arch = "wasm32"))]
-struct BrowserServiceHost;
+struct BrowserServiceHost {
+    plugin: Rc<str>,
+}
 
 #[cfg(not(target_arch = "wasm32"))]
 impl binding::Service for BrowserServiceHost {
+    fn tabs(
+        &self,
+        ctx: &mut HostCtx<'_>,
+        sid: Option<String>,
+    ) -> JsResult<Encoded<Vec<HostHandle<spec::BrowserTab>>>> {
+        cx::read(Dep::Browser);
+        let scope = scope::TabScope::capture(ctx);
+        let ids: Vec<u64> = with_app("Browser.Tabs", |app| {
+            let scoped = if scope.tool_sid.is_some() || !scope.is_builtin_browser {
+                let Some(target) = scope.target_session(app, sid.as_deref()) else {
+                    return Ok(Vec::new());
+                };
+                Some(target)
+            } else {
+                sid
+            };
+            Ok(match scoped {
+                Some(sid) => app
+                    .workspace_panes
+                    .browser
+                    .session_tabs
+                    .get(&sid)
+                    .map(|ids| {
+                        ids.iter()
+                            .copied()
+                            .filter(|&id| app.workspace_panes.browser.host.tab(id).is_some())
+                            .collect()
+                    })
+                    .unwrap_or_default(),
+                None => app
+                    .workspace_panes
+                    .browser
+                    .host
+                    .tabs()
+                    .iter()
+                    .filter(|t| !super::embeds::is_embed_tab(app, t.id))
+                    .map(|t| t.id)
+                    .collect(),
+            })
+        })?;
+        let mut tabs = Vec::with_capacity(ids.len());
+        for id in ids {
+            tabs.push(HostHandle::new(tab(ctx, id)?));
+        }
+        Ok(tabs.into())
+    }
+    fn get(&self, ctx: &mut HostCtx<'_>, id: String) -> JsResult<Option<HostHandle<spec::BrowserTab>>> {
+        cx::read(Dep::Browser);
+        let scope = scope::TabScope::capture(ctx);
+        let found = with_app("Browser.Get", |app| {
+            Ok(id.parse::<u64>().ok().filter(|&id| {
+                !super::embeds::is_embed_tab(app, id)
+                    && app.workspace_panes.browser.host.tab(id).is_some()
+                    && scope.check_tab(app, id, false).is_ok()
+            }))
+        })?;
+        found.map(|id| tab(ctx, id).map(HostHandle::new)).transpose()
+    }
+    fn list(
+        &self,
+        ctx: &mut HostCtx<'_>,
+        _sid: String,
+        open: Option<Vec<String>>,
+    ) -> JsResult<Encoded<Vec<spec::BrowserTabInfo>>> {
+        let open = open.unwrap_or_default();
+        cx::read(Dep::Browser);
+        let scope = scope::TabScope::capture(ctx);
+        let rows: Vec<spec::BrowserTabInfo> = with_app("Browser.List", |app| {
+            Ok(open
+                .into_iter()
+                .map(|raw| {
+                    let page = raw
+                        .parse::<u64>()
+                        .ok()
+                        .filter(|&id| scope.check_tab(app, id, false).is_ok())
+                        .and_then(|id| app.workspace_panes.browser.host.tab(id));
+                    spec::BrowserTabInfo {
+                        id: raw,
+                        url: page
+                            .map(|t| t.url.clone())
+                            .filter(|u| u != "about:blank")
+                            .unwrap_or_default(),
+                        title: page.map(|t| t.title.clone()).unwrap_or_default(),
+                        open: page.is_some(),
+                    }
+                })
+                .collect())
+        })?;
+        Ok(Encoded::Value(rows))
+    }
+    fn active(&self, ctx: &mut HostCtx<'_>, sid: String) -> JsResult<Option<HostHandle<spec::BrowserTab>>> {
+        cx::read(Dep::Browser);
+        let scope = scope::TabScope::capture(ctx);
+        let found = with_app("Browser.Active", |app| {
+            let Some(sid) = scope.target_session(app, Some(&sid)) else {
+                return Ok(None);
+            };
+            Ok(app.default_browser_tab_for_session(&sid).filter(|&id| {
+                app.workspace_panes.browser.host.tab(id).is_some()
+                    && scope.check_tab(app, id, false).is_ok()
+            }))
+        })?;
+        found.map(|id| tab(ctx, id).map(HostHandle::new)).transpose()
+    }
+    fn selected(
+        &self,
+        ctx: &mut HostCtx<'_>,
+        sid: Option<String>,
+    ) -> JsResult<Option<HostHandle<spec::BrowserTab>>> {
+        cx::read(Dep::Browser);
+        let scope = scope::TabScope::capture(ctx);
+        let found = with_app("Browser.Selected", |app| {
+            let Some(sid) = scope.target_session(app, sid.as_deref()) else {
+                return Ok(None);
+            };
+            let open = app
+                .kernel
+                .slots
+                .get(&crate::panels::SIDE)
+                .sessions
+                .get(app.panel_root(&sid))
+                .is_some_and(|st| st.visibility.open())
+                && !app.narrow();
+            // An agent's tool hears of its own session's tab; the pane's chrome of the tab on the page,
+            // whichever session of the family owns it (a subagent draws on its root's strip).
+            let selected = if scope.tool_sid.is_some() {
+                app.active_browser_tab_for_session(&sid)
+            } else {
+                app.shown_browser_tab_for_session(&sid)
+            };
+            Ok(selected.filter(|&id| {
+                open
+                    && app.workspace_panes.browser.host.tab(id).is_some()
+                    && scope.check_tab(app, id, false).is_ok()
+            }))
+        })?;
+        found.map(|id| tab(ctx, id).map(HostHandle::new)).transpose()
+    }
+    fn focused(&self, ctx: &mut HostCtx<'_>) -> JsResult<Option<HostHandle<spec::BrowserTab>>> {
+        cx::read(Dep::Browser);
+        let scope = scope::TabScope::capture(ctx);
+        let found = with_app("Browser.Focused", |app| {
+            let field = super::super::editors::plugin_focused(app, &self.plugin);
+            Ok(app
+                .focused_browser_pane(field)
+                .and(app.active_browser_tab_id())
+                .filter(|&id| scope.check_tab(app, id, false).is_ok()))
+        })?;
+        found.map(|id| tab(ctx, id).map(HostHandle::new)).transpose()
+    }
     fn available(&self, _ctx: &mut HostCtx<'_>) -> JsResult<bool> {
         cx::read(Dep::Browser);
         with_app("Browser.Available", |app| Ok(!app.browser_unsupported()))
@@ -130,170 +284,12 @@ impl binding::Service for BrowserServiceHost {
 /// The `Browser` service.
 #[cfg(not(target_arch = "wasm32"))]
 pub fn build(ctx: &mut HostCtx<'_>, vmx: &Rc<Vmx>, obj: Val) -> JsResult<()> {
-    method(ctx, obj, "Tabs", |ctx, args| {
-        let sid = arg_opt_str(ctx, args, 0)?;
-        cx::read(Dep::Browser);
-        let scope = scope::TabScope::capture(ctx);
-        let ids: Vec<u64> = with_app("Browser.Tabs", |app| {
-            let scoped = if scope.tool_sid.is_some() || !scope.is_builtin_browser {
-                let Some(target) = scope.target_session(app, sid.as_deref()) else {
-                    return Ok(Vec::new());
-                };
-                Some(target)
-            } else {
-                sid
-            };
-            Ok(match scoped {
-                Some(sid) => app
-                    .workspace_panes
-                    .browser
-                    .session_tabs
-                    .get(&sid)
-                    .map(|ids| {
-                        ids.iter()
-                            .copied()
-                            .filter(|&id| app.workspace_panes.browser.host.tab(id).is_some())
-                            .collect()
-                    })
-                    .unwrap_or_default(),
-                None => app
-                    .workspace_panes
-                    .browser
-                    .host
-                    .tabs()
-                    .iter()
-                    .filter(|t| !super::embeds::is_embed_tab(app, t.id))
-                    .map(|t| t.id)
-                    .collect(),
-            })
-        })?;
-        let mut tabs = Vec::with_capacity(ids.len());
-        for id in ids {
-            tabs.push(tab(ctx, id)?);
-        }
-        Ok(ctx.new_array_from(&tabs))
-    });
-    method(ctx, obj, "Get", |ctx, args| {
-        let id = arg_str(ctx, args, 0)?;
-        cx::read(Dep::Browser);
-        let scope = scope::TabScope::capture(ctx);
-        let found = with_app("Browser.Get", |app| {
-            Ok(id.parse::<u64>().ok().filter(|&id| {
-                !super::embeds::is_embed_tab(app, id)
-                    && app.workspace_panes.browser.host.tab(id).is_some()
-                    && scope.check_tab(app, id, false).is_ok()
-            }))
-        })?;
-        match found {
-            Some(id) => tab(ctx, id),
-            None => Ok(Val::NULL),
-        }
-    });
-    method(ctx, obj, "List", |ctx, args| {
-        let _sid = arg_str(ctx, args, 0)?;
-        let open = if arg_val(args, 1).is_nullish() {
-            Vec::new()
-        } else {
-            arg_str_vec(ctx, args, 1)?
-        };
-        cx::read(Dep::Browser);
-        let scope = scope::TabScope::capture(ctx);
-        let rows = with_app("Browser.List", |app| {
-            Ok(open
-                .iter()
-                .map(|raw| {
-                    let page = raw
-                        .parse::<u64>()
-                        .ok()
-                        .filter(|&id| scope.check_tab(app, id, false).is_ok())
-                        .and_then(|id| app.workspace_panes.browser.host.tab(id));
-                    map([
-                        ("id", Data::String(raw.clone())),
-                        (
-                            "url",
-                            Data::String(
-                                page.map(|t| t.url.clone())
-                                    .filter(|u| u != "about:blank")
-                                    .unwrap_or_default(),
-                            ),
-                        ),
-                        ("title", Data::String(page.map(|t| t.title.clone()).unwrap_or_default())),
-                        ("open", Data::Bool(page.is_some())),
-                    ])
-                })
-                .collect())
-        })?;
-        Ok(data_to_val(ctx, &Data::List(rows)))
-    });
-    method(ctx, obj, "Active", |ctx, args| {
-        let sid = arg_str(ctx, args, 0)?;
-        cx::read(Dep::Browser);
-        let scope = scope::TabScope::capture(ctx);
-        let found = with_app("Browser.Active", |app| {
-            let Some(sid) = scope.target_session(app, Some(&sid)) else {
-                return Ok(None);
-            };
-            Ok(app.default_browser_tab_for_session(&sid).filter(|&id| {
-                app.workspace_panes.browser.host.tab(id).is_some()
-                    && scope.check_tab(app, id, false).is_ok()
-            }))
-        })?;
-        match found {
-            Some(id) => tab(ctx, id),
-            None => Ok(Val::NULL),
-        }
-    });
-    method(ctx, obj, "Selected", |ctx, args| {
-        let sid = arg_opt_str(ctx, args, 0)?;
-        cx::read(Dep::Browser);
-        let scope = scope::TabScope::capture(ctx);
-        let found = with_app("Browser.Selected", |app| {
-            let Some(sid) = scope.target_session(app, sid.as_deref()) else {
-                return Ok(None);
-            };
-            let open = app
-                .kernel
-                .slots
-                .get(&crate::panels::SIDE)
-                .sessions
-                .get(app.panel_root(&sid))
-                .is_some_and(|st| st.visibility.open())
-                && !app.narrow();
-            // An agent's tool hears of its own session's tab; the pane's chrome of the tab on the page,
-            // whichever session of the family owns it (a subagent draws on its root's strip).
-            let selected = if scope.tool_sid.is_some() {
-                app.active_browser_tab_for_session(&sid)
-            } else {
-                app.shown_browser_tab_for_session(&sid)
-            };
-            Ok(selected.filter(|&id| {
-                open
-                    && app.workspace_panes.browser.host.tab(id).is_some()
-                    && scope.check_tab(app, id, false).is_ok()
-            }))
-        })?;
-        match found {
-            Some(id) => tab(ctx, id),
-            None => Ok(Val::NULL),
-        }
-    });
-    let plugin = vmx.half.id.clone();
-    method(ctx, obj, "Focused", move |ctx, _| {
-        cx::read(Dep::Browser);
-        let scope = scope::TabScope::capture(ctx);
-        let found = with_app("Browser.Focused", |app| {
-            let field = super::super::editors::plugin_focused(app, &plugin);
-            Ok(app
-                .focused_browser_pane(field)
-                .and(app.active_browser_tab_id())
-                .filter(|&id| scope.check_tab(app, id, false).is_ok()))
-        })?;
-        match found {
-            Some(id) => tab(ctx, id),
-            None => Ok(Val::NULL),
-        }
-    });
-    binding::register(ctx, obj, spec_half(vmx.half.kind), Rc::new(BrowserServiceHost))?;
+    binding::register(
+        ctx,
+        obj,
+        spec_half(vmx.half.kind),
+        Rc::new(BrowserServiceHost { plugin: vmx.half.id.clone() }),
+    )?;
     method(ctx, obj, binding::KEY_ENGINE.as_str(), |ctx, _| {
         cx::read(Dep::Browser);
         let info = with_app("Browser.Engine", |app| {

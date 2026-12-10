@@ -12,9 +12,9 @@ use rune_psychoscript::bridge::{HostCtx, Key, Val};
 use rune_psychoscript::{Data, JsResult};
 
 use crate::bindings::{
-    EncodeVal, Encoded, HostHandle, RecordWithRaw, TypedCompleter, arg_enum, arg_opt_enum,
-    arg_opt_record, arg_opt_record_with_raw, arg_opt_val, arg_record_with_raw,
-    check_method_half, check_service_half,
+    Bytes, EncodeVal, Encoded, HostHandle, RecordWithRaw, TypedCompleter, arg_enum, arg_opt_enum,
+    arg_opt_record, arg_opt_record_with_raw, arg_opt_str_vec, arg_opt_val, arg_record_vec,
+    arg_record_with_raw, arg_rest_vals, check_method_half, check_service_half,
 };
 use crate::generated::records;
 use crate::js::{
@@ -32,7 +32,7 @@ pub const fn signals(half: spec::Half) -> &'static [&'static str] {
     }
 }
 /// Methods opted out with `"rust": false` in `contract.json` (registered manually alongside [`register`]).
-pub const HANDWRITTEN: &[&str] = &["Announce", "PluginOptions"];
+pub const HANDWRITTEN: &[&str] = &["Announce"];
 pub const KEY_VERSION: Key = Key::new("Version");
 pub const KEY_CHANNEL: Key = Key::new("Channel");
 pub const KEY_PLATFORM: Key = Key::new("Platform");
@@ -67,6 +67,8 @@ pub trait Service: 'static {
     fn cli_command(&self, ctx: &mut HostCtx<'_>) -> JsResult<Encoded<Option<spec::CliCommand>>>;
     /// Number of currently open main host windows.
     fn host_window_count(&self, ctx: &mut HostCtx<'_>) -> JsResult<i64>;
+    /// This plugin's user-configured options object from `opencode.json`, or an empty object when unset.
+    fn plugin_options(&self, ctx: &mut HostCtx<'_>) -> JsResult<Encoded<BTreeMap<String, serde_json::Value>>>;
     /// Per-plugin persistent data directory (`<data>/plugin-data/<id>`), strictly scoped to this plugin.
     fn plugin_data_dir(&self, ctx: &mut HostCtx<'_>) -> JsResult<Encoded<String>>;
     /// Per-plugin scratch temporary directory, strictly scoped to this plugin and cleaned up on app exit.
@@ -76,7 +78,7 @@ pub trait Service: 'static {
 }
 
 /// Registers the contract-bound `App` methods on `obj` using static keys after checking `half`.
-/// Handwritten opt-outs (attach separately): "Announce", "PluginOptions".
+/// Handwritten opt-outs (attach separately): "Announce".
 pub fn register<S: Service>(ctx: &mut HostCtx<'_>, obj: Val, half: spec::Half, svc: Rc<S>) -> JsResult<()> {
     check_service_half(SERVICE, HALVES, half)?;
     let svc_0 = Rc::clone(&svc);
@@ -109,12 +111,16 @@ pub fn register<S: Service>(ctx: &mut HostCtx<'_>, obj: Val, half: spec::Half, s
         Ok(svc_6.host_window_count(ctx)?.encode_val(ctx))
     });
     let svc_7 = Rc::clone(&svc);
-    method(ctx, obj, KEY_PLUGIN_DATA_DIR.as_str(), move |ctx, _args| {
-        Ok(svc_7.plugin_data_dir(ctx)?.into_val(ctx))
+    method(ctx, obj, KEY_PLUGIN_OPTIONS.as_str(), move |ctx, _args| {
+        Ok(svc_7.plugin_options(ctx)?.into_val(ctx))
     });
     let svc_8 = Rc::clone(&svc);
+    method(ctx, obj, KEY_PLUGIN_DATA_DIR.as_str(), move |ctx, _args| {
+        Ok(svc_8.plugin_data_dir(ctx)?.into_val(ctx))
+    });
+    let svc_9 = Rc::clone(&svc);
     method(ctx, obj, KEY_TEMP_DIR.as_str(), move |ctx, _args| {
-        Ok(svc_8.temp_dir(ctx)?.into_val(ctx))
+        Ok(svc_9.temp_dir(ctx)?.into_val(ctx))
     });
     method(ctx, obj, KEY_SET_BADGE.as_str(), move |ctx, args| {
         let p0 = arg_opt_i64(args, 0)?;

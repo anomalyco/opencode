@@ -2,7 +2,7 @@
 //! (the clipboard, the browser, the file manager, OS default path opening, and the clock).
 
 use std::cell::RefCell;
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::rc::Rc;
 
 use opencode_plugin_runtime::bindings::{
@@ -13,8 +13,7 @@ use opencode_plugin_spec as spec;
 
 use super::app_meta;
 use super::{
-    Data, HostCtx, JsError, JsResult, Val, arg_opt_str, arg_str, json_to_val, lazy_signals, method,
-    spec_half,
+    Data, HostCtx, JsError, JsResult, Val, arg_opt_str, arg_str, lazy_signals, method, spec_half,
 };
 use crate::plugin_host::cx::{self, Request};
 use crate::plugin_host::vm::Vmx;
@@ -140,6 +139,17 @@ impl app_binding::Service for AppHost {
         Ok(count as i64)
     }
 
+    fn plugin_options(
+        &self,
+        _ctx: &mut HostCtx<'_>,
+    ) -> JsResult<Encoded<BTreeMap<String, serde_json::Value>>> {
+        let map: BTreeMap<String, serde_json::Value> = match app_meta::plugin_options(&self.vmx.half.id) {
+            serde_json::Value::Object(m) => m.into_iter().collect(),
+            _ => BTreeMap::new(),
+        };
+        Ok(Encoded::Value(map))
+    }
+
     fn plugin_data_dir(&self, _ctx: &mut HostCtx<'_>) -> JsResult<Encoded<String>> {
         Ok(app_meta::plugin_data_dir(&self.vmx.half.id).unwrap_or_default().into())
     }
@@ -187,7 +197,6 @@ pub fn build(ctx: &mut HostCtx<'_>, vmx: &Rc<Vmx>, name: &str, obj: Val) -> JsRe
         app_binding::register(ctx, obj, half, Rc::new(AppHost { vmx: vmx.clone(), badge_token }))?;
 
         // Handwritten opt-out (`rust: false`): preserves legacy `"App.Announce: invalid politeness ..."` error.
-        let announce_plugin = p.clone();
         method(ctx, obj, app_binding::KEY_ANNOUNCE.as_str(), move |ctx, args| {
             let message = arg_str(ctx, args, 0)?;
             let politeness = arg_opt_str(ctx, args, 1)?;
@@ -201,14 +210,9 @@ pub fn build(ctx: &mut HostCtx<'_>, vmx: &Rc<Vmx>, name: &str, obj: Val) -> JsRe
             if !trimmed.is_empty() {
                 let capped: String = trimmed.chars().take(512).collect();
                 let assertive = level == spec::AnnouncePoliteness::Assertive;
-                cx::ask(&announce_plugin, Request::Announce { message: capped, assertive });
+                cx::ask(&p, Request::Announce { message: capped, assertive });
             }
             Ok(Val::UNDEFINED)
-        });
-        // Handwritten opt-out (`rust: false`): returns open-ended `{ [string]: any }`.
-        method(ctx, obj, app_binding::KEY_PLUGIN_OPTIONS.as_str(), move |ctx, _| {
-            let val = app_meta::plugin_options(&p);
-            Ok(json_to_val(ctx, &val))
         });
         return lazy_signals(ctx, vmx, obj, app_binding::SERVICE, app_binding::signals(half));
     }

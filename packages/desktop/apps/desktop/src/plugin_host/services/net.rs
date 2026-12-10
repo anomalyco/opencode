@@ -6,13 +6,15 @@ use std::rc::Rc;
 use std::time::Duration;
 
 use opencode_plugin_runtime::bindings::{
-    TypedCompleter, services::server as server_binding,
+    EncodeData as _, RecordWithRaw, TypedCompleter,
+    records::http_request as http_req_keys,
+    services::{http as http_binding, server as server_binding},
 };
 use opencode_plugin_spec as spec;
 
 use super::{
-    Completer, Data, DirectArgs, HostCtx, JsError, JsResult, Key, Val, arg_str, arg_val,
-    async_method, bytes_of, json_to_data, map,
+    Completer, Data, DirectArgs, HostCtx, JsError, JsResult, Val, arg_str, arg_val,
+    async_method, bytes_of, json_to_data, map, spec_half,
 };
 use crate::App;
 use crate::plugin_host::cx;
@@ -25,11 +27,35 @@ const DEFAULT_HTTP_TIMEOUT: Duration = Duration::from_secs(30);
 const MIN_HTTP_TIMEOUT_S: f64 = 0.1;
 const MAX_HTTP_TIMEOUT_S: f64 = 3600.0;
 
-pub fn build(ctx: &mut HostCtx<'_>, obj: Val) -> JsResult<()> {
-    const KEY_FETCH_ASYNC: Key = Key::new("FetchAsync");
-    let fetch_fn = opencode_plugin_runtime::js::tracked_async_fn(ctx, "Http.FetchAsync", fetch)?;
-    ctx.obj_set(obj, KEY_FETCH_ASYNC, fetch_fn);
-    Ok(())
+struct HttpHost;
+
+impl http_binding::Service for HttpHost {
+    fn fetch_async(
+        &self,
+        ctx: &mut HostCtx<'_>,
+        request: RecordWithRaw<spec::HttpRequest>,
+        done: TypedCompleter<Data>,
+    ) -> JsResult<()> {
+        let req_bytes = if ctx.is_object(request.raw) {
+            match ctx.obj_get(request.raw, http_req_keys::KEY_BYTES) {
+                Some(v) if !v.is_nullish() => Some(
+                    bytes_of(ctx, v)
+                        .ok_or_else(|| JsError::runtime("HttpRequest.bytes must be a Uint8Array or string"))?,
+                ),
+                _ => None,
+            }
+        } else {
+            None
+        };
+        let req = request.data;
+        let done = done.into_raw();
+        crate::plugin_host::tasks::run(move || send(&req, req_bytes, done));
+        Ok(())
+    }
+}
+
+pub fn build(ctx: &mut HostCtx<'_>, vmx: &Rc<Vmx>, obj: Val) -> JsResult<()> {
+    http_binding::register(ctx, obj, spec_half(vmx.half.kind), Rc::new(HttpHost))
 }
 
 /// The apps that open a path, where the server the window works against shares this
@@ -62,7 +88,8 @@ pub(super) fn relative_path(path: String, directory: String) -> JsResult<Option<
     Ok(verified.then_some(rel))
 }
 
-/// Attaches handwritten `RequestAsync` and `RpcAsync` onto the `Server` service object.
+/// Attaches handwritten `RequestAsync` onto the `Server` service object (lenient method-case
+/// normalization and unknown-method fallback to `POST`).
 pub(super) fn attach_server_asyncs(
     ctx: &mut HostCtx<'_>,
     vmx: &Rc<Vmx>,
@@ -71,9 +98,6 @@ pub(super) fn attach_server_asyncs(
     let app_half = vmx.half.kind == Kind::App;
     async_method(ctx, obj, server_binding::KEY_REQUEST_ASYNC.as_str(), move |ctx, args, done| {
         request(ctx, args, done, app_half)
-    })?;
-    async_method(ctx, obj, server_binding::KEY_RPC_ASYNC.as_str(), move |ctx, args, done| {
-        rpc(ctx, args, done, app_half)
     })
 }
 
@@ -236,12 +260,14 @@ fn dispatch_server_response(
 }
 
 fn server_err(error: String) -> Data {
-    map([
-        ("ok", Data::Bool(false)),
-        ("status", Data::Integer(0)),
-        ("text", Data::String(String::new())),
-        ("error", Data::String(error)),
-    ])
+    spec::ServerResponse {
+        ok: false,
+        status: 0,
+        json: None,
+        text: String::new(),
+        error: Some(error),
+    }
+    .encode_data()
 }
 
 fn normalize_method(method: &str) -> &'static str {
@@ -366,52 +392,47 @@ fn valid_rpc_segment(seg: &str) -> bool {
 }
 
 /// `Server.RpcAsync(rpcId, method, input?, options?)`: `POST /api/rpc/<rpcId>/<method>`.
-fn rpc(ctx: &mut HostCtx<'_>, args: DirectArgs<'_>, done: Completer, app_half: bool) -> JsResult<()> {
-    let rpc_id = arg_str(ctx, args, 0)?;
-    let method = arg_str(ctx, args, 1)?;
-    let input = arg_val(args, 2);
-    let options = arg_val(args, 3);
+pub(super) fn rpc_spec(
+    ctx: &mut HostCtx<'_>,
+    rpc_id: String,
+    method: String,
+    input: Option<Val>,
+    options: Option<spec::ServerRequestOptions>,
+    done: TypedCompleter<spec::ServerResponse>,
+    app_half: bool,
+) -> JsResult<()> {
     let (rpc_id, method) = (rpc_id.trim(), method.trim());
     if !valid_rpc_segment(rpc_id) || !valid_rpc_segment(method) {
-        done.complete(server_err("invalid rpcId or method segment".into()));
+        done.resolve(spec::ServerResponse {
+            ok: false,
+            status: 0,
+            json: None,
+            text: String::new(),
+            error: Some("invalid rpcId or method segment".into()),
+        });
         return Ok(());
     }
-    let (explicit_server, params) = decode_server_opts(ctx, options)?;
+    let (explicit_server, params) = server_opts_from_spec(options);
     // `packages/protocol/src/groups/rpc.ts:7-18`, `packages/server/src/handlers/rpc.ts:8-12`:
     // RPC POST bodies wrap the argument under `{ "input": ... }` (or `{}` when omitted).
-    let body = if input.is_nullish() {
-        Some(serde_json::json!({}))
-    } else {
-        Some(serde_json::json!({ "input": Data::from_val(ctx, input).to_json() }))
-    };
+    let body = Some(match input {
+        None => serde_json::json!({}),
+        Some(v) => serde_json::json!({ "input": Data::from_val(ctx, v).to_json() }),
+    });
     let path = format!(
         "/api/rpc/{}/{}",
         super::session::encode_uri(rpc_id),
         super::session::encode_uri(method),
     );
-    dispatch_server_response(app_half, explicit_server, "POST".to_owned(), path, body, params, done)
-}
-
-/// `Http.FetchAsync(request)`: any URL, off the UI thread; supports text and binary `Uint8Array` bodies.
-fn fetch(ctx: &mut HostCtx<'_>, args: DirectArgs<'_>, done: Completer) -> JsResult<()> {
-    let req_val = arg_val(args, 0);
-    let req_bytes = if ctx.is_object(req_val) {
-        const KEY_BYTES: Key = Key::new("bytes");
-        match ctx.obj_get(req_val, KEY_BYTES) {
-            Some(v) if !v.is_nullish() => Some(
-                bytes_of(ctx, v)
-                    .ok_or_else(|| JsError::runtime("HttpRequest.bytes must be a Uint8Array or string"))?,
-            ),
-            _ => None,
-        }
-    } else {
-        None
-    };
-    let req: spec::HttpRequest = Data::from_val(ctx, req_val)
-        .decode()
-        .map_err(|e| JsError::runtime(format!("HttpRequest: {e}")))?;
-    crate::plugin_host::tasks::run(move || send(&req, req_bytes, done));
-    Ok(())
+    dispatch_server_response(
+        app_half,
+        explicit_server,
+        "POST".to_owned(),
+        path,
+        body,
+        params,
+        done.into_raw(),
+    )
 }
 
 fn is_loopback(url: &str) -> bool {

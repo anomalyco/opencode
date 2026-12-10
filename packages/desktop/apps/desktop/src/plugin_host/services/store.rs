@@ -131,7 +131,23 @@ pub fn build(ctx: &mut HostCtx<'_>, vmx: &Rc<Vmx>, name: &str, obj: Val) -> JsRe
             struct ConsoleHost {
                 own: Rc<str>,
             }
+            impl ConsoleHost {
+                fn push(&self, ctx: &mut HostCtx<'_>, level: LogLevel, args: Vec<Val>) -> JsResult<()> {
+                    let parts: Vec<String> = args.into_iter().map(|v| ctx.format_val(v)).collect();
+                    console::push(&self.own, level, &parts.join("\t"));
+                    Ok(())
+                }
+            }
             impl console_binding::Service for ConsoleHost {
+                fn log(&self, ctx: &mut HostCtx<'_>, arg0: Vec<Val>) -> JsResult<()> {
+                    self.push(ctx, LogLevel::Info, arg0)
+                }
+                fn warn(&self, ctx: &mut HostCtx<'_>, arg0: Vec<Val>) -> JsResult<()> {
+                    self.push(ctx, LogLevel::Warn, arg0)
+                }
+                fn error(&self, ctx: &mut HostCtx<'_>, arg0: Vec<Val>) -> JsResult<()> {
+                    self.push(ctx, LogLevel::Error, arg0)
+                }
                 fn lines(&self, _ctx: &mut HostCtx<'_>) -> JsResult<Encoded<Vec<spec::ConsoleLine>>> {
                     cx::read(Dep::Console);
                     with_app("Console.Lines", |app| Ok(console::lines(app).into()))
@@ -168,23 +184,7 @@ pub fn build(ctx: &mut HostCtx<'_>, vmx: &Rc<Vmx>, name: &str, obj: Val) -> JsRe
                 obj,
                 spec_half(vmx.half.kind),
                 Rc::new(ConsoleHost { own: vmx.half.id.clone() }),
-            )?;
-            for (method_name, level) in [
-                (console_binding::KEY_LOG.as_str(), LogLevel::Info),
-                (console_binding::KEY_WARN.as_str(), LogLevel::Warn),
-                (console_binding::KEY_ERROR.as_str(), LogLevel::Error),
-            ] {
-                let plugin = vmx.half.id.clone();
-                method(ctx, obj, method_name, move |ctx, args| {
-                    let mut parts = Vec::with_capacity(args.len());
-                    for i in 0..args.len() {
-                        parts.push(ctx.format_val(args.get(i)));
-                    }
-                    console::push(&plugin, level, &parts.join("\t"));
-                    Ok(Val::UNDEFINED)
-                });
-            }
-            Ok(())
+            )
         }
     }
 }

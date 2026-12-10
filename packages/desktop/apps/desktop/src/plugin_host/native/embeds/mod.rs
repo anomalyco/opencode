@@ -16,10 +16,10 @@ use std::rc::Rc;
 #[cfg(not(target_arch = "wasm32"))]
 use std::time::Duration;
 
-use opencode_plugin_runtime::bindings::{TypedCompleter, services::embeds as binding};
+use opencode_plugin_runtime::bindings::{Encoded, TypedCompleter, services::embeds as binding};
 use opencode_plugin_runtime::js::{
-    Completer, Data, DirectArgs, HostCtx, JsError, JsResult, Key, Val, arg_opt_decode, arg_str,
-    arg_val, async_method, data_to_val, method, val_to_data,
+    Completer, Data, DirectArgs, HostCtx, JsError, JsResult, Key, Val, arg_opt_decode,
+    async_method, val_to_data,
 };
 #[cfg(not(target_arch = "wasm32"))]
 use rune::time::Instant;
@@ -155,6 +155,31 @@ impl binding::Service for EmbedsServiceHost {
         Ok(())
     }
 
+    fn state(
+        &self,
+        _ctx: &mut HostCtx<'_>,
+        id: String,
+    ) -> JsResult<Encoded<opencode_plugin_spec::EmbedState>> {
+        cx::read(Dep::Embed(self.0.clone(), id.clone()));
+        with_app("Embeds.State", |app| {
+            let embeds = app.kernel.slots.get(&EMBEDS);
+            Ok(embeds
+                .get_owned(&self.0, &id)
+                .map_or_else(|| EmbedPhase::Closed.to_spec(), |e| e.phase.to_spec())
+                .into())
+        })
+    }
+
+    fn eval_async(
+        &self,
+        ctx: &mut HostCtx<'_>,
+        id: String,
+        js: String,
+        done: TypedCompleter<Data>,
+    ) -> JsResult<()> {
+        eval_async(ctx, id, js, done.into_raw())
+    }
+
     fn insert_css(&self, _ctx: &mut HostCtx<'_>, id: String, css: String) -> JsResult<Option<String>> {
         if css.len() > bridge::MAX_EMBED_CSS_BYTES {
             return Ok(None);
@@ -182,6 +207,29 @@ impl binding::Service for EmbedsServiceHost {
         Ok(())
     }
 
+    fn post_message(&self, ctx: &mut HostCtx<'_>, id: String, payload: Val) -> JsResult<bool> {
+        let data = val_to_data(ctx, payload)?;
+        let Ok(payload_json) = serde_json::to_string(&data.to_json()) else {
+            return Ok(false);
+        };
+        if payload_json.len() > bridge::MAX_EMBED_MSG_BYTES {
+            return Ok(false);
+        }
+        let ok = with_app("Embeds.PostMessage", |app| {
+            Ok(app
+                .kernel
+                .slots
+                .get(&EMBEDS)
+                .get_owned(&self.0, &id)
+                .and_then(|e| e.phase.tab_id())
+                .is_some())
+        })?;
+        if ok {
+            cx::ask(&self.0, Request::Embed(EmbedAction::PostMessage { id, payload_json }));
+        }
+        Ok(ok)
+    }
+
     fn capture_async(
         &self,
         ctx: &mut HostCtx<'_>,
@@ -196,44 +244,8 @@ impl binding::Service for EmbedsServiceHost {
 pub fn build(ctx: &mut HostCtx<'_>, vmx: &Rc<Vmx>, obj: Val) -> JsResult<()> {
     const KEY_MESSAGE: Key = Key::new("Message");
     let plugin = vmx.half.id.clone();
-    binding::register(ctx, obj, spec_half(vmx.half.kind), Rc::new(EmbedsServiceHost(plugin.clone())))?;
-    let p_state = plugin.clone();
-    method(ctx, obj, binding::KEY_STATE.as_str(), move |ctx, args| {
-        let id = arg_str(ctx, args, 0)?;
-        cx::read(Dep::Embed(p_state.clone(), id.clone()));
-        let data = with_app("Embeds.State", |app| {
-            let embeds = app.kernel.slots.get(&EMBEDS);
-            Ok(embeds
-                .get_owned(&p_state, &id)
-                .map_or_else(|| EmbedPhase::Closed.to_data(), |e| e.phase.to_data()))
-        })?;
-        Ok(data_to_val(ctx, &data))
-    });
+    binding::register(ctx, obj, spec_half(vmx.half.kind), Rc::new(EmbedsServiceHost(plugin)))?;
     async_method(ctx, obj, binding::KEY_CREATE_ASYNC.as_str(), create_async)?;
-    async_method(ctx, obj, binding::KEY_EVAL_ASYNC.as_str(), eval_async)?;
-    method(ctx, obj, binding::KEY_POST_MESSAGE.as_str(), move |ctx, args| {
-        let id = arg_str(ctx, args, 0)?;
-        let data = val_to_data(ctx, arg_val(args, 1))?;
-        let Ok(payload_json) = serde_json::to_string(&data.to_json()) else {
-            return Ok(Val::bool(false));
-        };
-        if payload_json.len() > bridge::MAX_EMBED_MSG_BYTES {
-            return Ok(Val::bool(false));
-        }
-        let ok = with_app("Embeds.PostMessage", |app| {
-            Ok(app
-                .kernel
-                .slots
-                .get(&EMBEDS)
-                .get_owned(&plugin, &id)
-                .and_then(|e| e.phase.tab_id())
-                .is_some())
-        })?;
-        if ok {
-            cx::ask(&plugin, Request::Embed(EmbedAction::PostMessage { id, payload_json }));
-        }
-        Ok(Val::bool(ok))
-    });
     let msg_sig = bridge::build_message_signal(ctx, vmx)?;
     ctx.obj_set(obj, KEY_MESSAGE, msg_sig);
     lazy_signals(ctx, vmx, obj, binding::SERVICE, &["Changed"])
@@ -415,9 +427,7 @@ fn create_in_app(
     }
 }
 
-fn eval_async(ctx: &mut HostCtx<'_>, args: DirectArgs<'_>, done: Completer) -> JsResult<()> {
-    let embed_id = arg_str(ctx, args, 0)?;
-    let js = arg_str(ctx, args, 1)?;
+fn eval_async(ctx: &mut HostCtx<'_>, embed_id: String, js: String, done: Completer) -> JsResult<()> {
     let (plugin_id, _) = caller_identity(ctx)?;
     #[cfg(target_arch = "wasm32")]
     {

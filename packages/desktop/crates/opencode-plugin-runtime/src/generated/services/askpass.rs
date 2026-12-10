@@ -12,9 +12,9 @@ use rune_psychoscript::bridge::{HostCtx, Key, Val};
 use rune_psychoscript::{Data, JsResult};
 
 use crate::bindings::{
-    EncodeVal, Encoded, HostHandle, RecordWithRaw, TypedCompleter, arg_enum, arg_opt_enum,
-    arg_opt_record, arg_opt_record_with_raw, arg_opt_val, arg_record_with_raw,
-    check_method_half, check_service_half,
+    Bytes, EncodeVal, Encoded, HostHandle, RecordWithRaw, TypedCompleter, arg_enum, arg_opt_enum,
+    arg_opt_record, arg_opt_record_with_raw, arg_opt_str_vec, arg_opt_val, arg_record_vec,
+    arg_record_with_raw, arg_rest_vals, check_method_half, check_service_half,
 };
 use crate::generated::records;
 use crate::js::{

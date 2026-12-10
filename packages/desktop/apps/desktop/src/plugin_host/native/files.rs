@@ -174,84 +174,86 @@ pub(crate) fn open_file_spec(
     })
 }
 
-/// `Workspace.OpenTree`, `Workspace.OpenDocument`, and `Workspace.OpenFileSource`
-/// (`Workspace.OpenFile` is registered by `services::workspace`).
+/// Contract-bound body of `Workspace.OpenTree(directory)`.
+pub(crate) fn open_tree_spec(ctx: &mut HostCtx<'_>, directory: String) -> JsResult<Val> {
+    let sid = with_app("Workspace.OpenTree", |app| {
+        let sid = session_for(app, &directory).ok_or_else(|| {
+            JsError::runtime(format!("Workspace.OpenTree: no session is open in {directory}"))
+        })?;
+        // Listed once its session's folder is known (an empty one would list the server's own).
+        let now = rune::time::Instant::now();
+        let session_dir = app.session(&sid).map(|i| i.directory.as_str()).filter(|d| !d.is_empty());
+        let live_base = match rune::Tracked::untracked(&app.source) {
+            crate::Source::Live { server, .. } => Some(server.base.as_str()),
+            crate::Source::Fixture => None,
+        };
+        let can_ask = app
+            .kernel
+            .slots
+            .get(&crate::files::FILES)
+            .sessions
+            .get(&sid)
+            .is_none_or(|w| {
+                w.tree_load.can_request_live(now)
+                    || live_base
+                        .zip(session_dir)
+                        .is_some_and(|(base, dir)| !w.matches_live_dir(base, dir))
+            });
+        if can_ask && session_dir.is_some() {
+            let id = sid.clone();
+            app.later(Box::new(move |s: &mut App, tx: &mut Tx| {
+                tx.instant();
+                s.ensure_workspace_files(&id);
+            }));
+        }
+        Ok(sid)
+    })?;
+    Ok(super::tree::make_model(
+        ctx,
+        super::tree::TreeKind::Workspace { sid },
+        Some(&directory),
+    ))
+}
+
+/// Contract-bound body of `Workspace.OpenDocument(path)`.
+pub(crate) fn open_document_spec(ctx: &mut HostCtx<'_>, path: String) -> JsResult<Val> {
+    let (sid, path) = with_app("Workspace.OpenDocument", |app| {
+        let sid = app
+            .active_session_id()
+            .ok_or_else(|| JsError::runtime("Workspace.OpenDocument: no session is open"))?
+            .to_owned();
+        // The path the file's tab carries (`plugins/file/panel.js` `panel.path`): a file
+        // outside the folder keeps the `/` its absolute path starts at, and a skill's virtual
+        // file its `skill://<id>/<file>` whole.
+        let path = crate::files::data::document_path(&path);
+        // A file not read yet, one still loading with no read running (its session's folder
+        // wasn't known), or one a failed refresh left stale, reads as it shows.
+        let files = app.kernel.slots.get(&crate::files::FILES);
+        let ws = files.sessions.get(&sid);
+        // Hidden tabs evicted under `HIDDEN_DOC_BUDGET` reload via `touch_or_restore_doc`
+        // when revealed; skip queueing here so `panel.tabs` / close-slide reads don't loop.
+        let evicted = ws.is_some_and(|w| w.doc_evicted(&path));
+        let doc = ws.and_then(|w| w.docs.get(&path));
+        let known = app.session(&sid).is_some_and(|i| !i.directory.is_empty());
+        let waiting = known
+            && doc.is_some_and(|d| d.content().is_loading())
+            && !files.reads.running(&sid, &path)
+            && !files.video_loading(&sid, &path);
+        if !evicted && (doc.is_none() || waiting || (known && files.reads.stale(&sid, &path))) {
+            let (id, at) = (sid.clone(), path.clone());
+            app.later(Box::new(move |s: &mut App, tx: &mut Tx| {
+                tx.instant();
+                s.ensure_file_loaded(&id, &at);
+            }));
+        }
+        Ok((sid, path))
+    })?;
+    Ok(document(ctx, &sid, &path))
+}
+
+/// Attaches the internal `Workspace.OpenFileSource` helper (`OpenTree`, `OpenDocument`, and
+/// `OpenFile` are contract-bound in `services::workspace`).
 pub fn build(ctx: &mut HostCtx<'_>, obj: Val) -> JsResult<()> {
-    method(ctx, obj, "OpenTree", |ctx, args| {
-        let directory = arg_str(ctx, args, 0)?;
-        let sid = with_app("Workspace.OpenTree", |app| {
-            let sid = session_for(app, &directory).ok_or_else(|| {
-                JsError::runtime(format!("Workspace.OpenTree: no session is open in {directory}"))
-            })?;
-            // Listed once its session's folder is known (an empty one would list the server's own).
-            let now = rune::time::Instant::now();
-            let session_dir = app.session(&sid).map(|i| i.directory.as_str()).filter(|d| !d.is_empty());
-            let live_base = match rune::Tracked::untracked(&app.source) {
-                crate::Source::Live { server, .. } => Some(server.base.as_str()),
-                crate::Source::Fixture => None,
-            };
-            let can_ask = app
-                .kernel
-                .slots
-                .get(&crate::files::FILES)
-                .sessions
-                .get(&sid)
-                .is_none_or(|w| {
-                    w.tree_load.can_request_live(now)
-                        || live_base
-                            .zip(session_dir)
-                            .is_some_and(|(base, dir)| !w.matches_live_dir(base, dir))
-                });
-            if can_ask && session_dir.is_some() {
-                let id = sid.clone();
-                app.later(Box::new(move |s: &mut App, tx: &mut Tx| {
-                    tx.instant();
-                    s.ensure_workspace_files(&id);
-                }));
-            }
-            Ok(sid)
-        })?;
-        Ok(super::tree::make_model(
-            ctx,
-            super::tree::TreeKind::Workspace { sid },
-            Some(&directory),
-        ))
-    });
-    method(ctx, obj, "OpenDocument", |ctx, args| {
-        let path = arg_str(ctx, args, 0)?;
-        let (sid, path) = with_app("Workspace.OpenDocument", |app| {
-            let sid = app
-                .active_session_id()
-                .ok_or_else(|| JsError::runtime("Workspace.OpenDocument: no session is open"))?
-                .to_owned();
-            // The path the file's tab carries (`plugins/file/panel.js` `panel.path`): a file
-            // outside the folder keeps the `/` its absolute path starts at, and a skill's virtual
-            // file its `skill://<id>/<file>` whole.
-            let path = crate::files::data::document_path(&path);
-            // A file not read yet, one still loading with no read running (its session's folder
-            // wasn't known), or one a failed refresh left stale, reads as it shows.
-            let files = app.kernel.slots.get(&crate::files::FILES);
-            let ws = files.sessions.get(&sid);
-            // Hidden tabs evicted under `HIDDEN_DOC_BUDGET` reload via `touch_or_restore_doc`
-            // when revealed; skip queueing here so `panel.tabs` / close-slide reads don't loop.
-            let evicted = ws.is_some_and(|w| w.doc_evicted(&path));
-            let doc = ws.and_then(|w| w.docs.get(&path));
-            let known = app.session(&sid).is_some_and(|i| !i.directory.is_empty());
-            let waiting = known
-                && doc.is_some_and(|d| d.content().is_loading())
-                && !files.reads.running(&sid, &path)
-                && !files.video_loading(&sid, &path);
-            if !evicted && (doc.is_none() || waiting || (known && files.reads.stale(&sid, &path))) {
-                let (id, at) = (sid.clone(), path.clone());
-                app.later(Box::new(move |s: &mut App, tx: &mut Tx| {
-                    tx.instant();
-                    s.ensure_file_loaded(&id, &at);
-                }));
-            }
-            Ok((sid, path))
-        })?;
-        Ok(document(ctx, &sid, &path))
-    });
     method(ctx, obj, "OpenFileSource", |ctx, args| {
         let sid = arg_str(ctx, args, 0)?;
         let path = arg_str(ctx, args, 1)?;

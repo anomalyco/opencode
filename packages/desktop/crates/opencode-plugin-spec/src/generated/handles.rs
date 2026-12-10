@@ -13,6 +13,22 @@ pub struct ImageId(pub u32);
 #[serde(transparent)]
 pub struct VideoId(pub u32);
 
+/// An event source. Connections disconnect on their own when the plugin half that made them goes away.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Signal;
+
+/// A contribution a plugin added. The host withdraws it when the plugin half goes away.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Contribution;
+
+/// A contract another plugin provides, followed live.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Live;
+
+/// A process the host supervises. The host kills it when the plugin half that started it goes away.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct ProcessHandle;
+
 /// A value the host saves for this plugin with the app's state.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct StoreValue;
@@ -25,6 +41,30 @@ pub struct SessionStoreValue;
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct ToastHandle;
 
+/// A file open for `ui.codeView`. The host closes it when the plugin half goes away.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct CodeDocument;
+
+/// A folder's tree for `ui.fileTree`.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct FileTreeModel;
+
+/// A set of changes for `ui.diffView`.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct DiffDocument;
+
+/// A terminal session for `ui.terminalSurface`.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct PtySession;
+
+/// A page in the app's browser, for `ui.browserSurface`.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct BrowserTab;
+
+/// Keeps the display awake while held.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct PowerLock;
+
 /// A loopback endpoint that turns `SSH_ASKPASS` prompts into signals.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct AskpassListener;
@@ -32,3 +72,7 @@ pub struct AskpassListener;
 /// A live client WebSocket connection supervised by the host. Automatically closed when the owning plugin half reloads or stops.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct WebSocketHandle;
+
+/// An active filesystem watcher confined to the active workspace. Automatically closed when the owning plugin half reloads or stops.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct WatchHandle;

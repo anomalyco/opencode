@@ -59,6 +59,42 @@ pub fn arg_opt_val(args: impl JsArgs, index: usize) -> Option<Val> {
     (!v.is_nullish()).then_some(v)
 }
 
+/// Collects all positional arguments from `start` onward as raw JS [`Val`]s (for `...any`).
+pub fn arg_rest_vals(args: impl JsArgs, start: usize) -> Vec<Val> {
+    let len = args.arg_len();
+    if start >= len {
+        return Vec::new();
+    }
+    (start..len).map(|i| args.arg(i)).collect()
+}
+
+/// Reads an optional string array at `index`, returning `None` for `null`, `undefined`, or omitted.
+pub fn arg_opt_str_vec(
+    ctx: &HostCtx<'_>,
+    args: impl JsArgs,
+    index: usize,
+) -> JsResult<Option<Vec<String>>> {
+    let v = args.arg(index);
+    if v.is_nullish() {
+        return Ok(None);
+    }
+    crate::js::arg_str_vec(ctx, args, index).map(Some)
+}
+
+/// Reads a required array of contract records at `index`, accepting an empty `{}` as `[]`
+/// (matching `opencode_plugin_spec::lenient::seq`) while preserving `"{label}: {err}"`.
+pub fn arg_record_vec<T: DeserializeOwned>(
+    ctx: &HostCtx<'_>,
+    args: impl JsArgs,
+    index: usize,
+    label: &str,
+) -> JsResult<Vec<T>> {
+    match Data::from_val(ctx, args.arg(index)) {
+        Data::Map(m) if m.is_empty() => Ok(Vec::new()),
+        other => other.decode().map_err(|e| JsError::runtime(format!("{label}: {e}"))),
+    }
+}
+
 /// Decoded contract record paired with its original JS object [`Val`] so hosts can inspect
 /// non-data fields (callbacks such as `onClick` / `run` or binary `Uint8Array` buffers) using
 /// generated static `KEY_*` constants without discarding or re-decoding them.
@@ -226,6 +262,13 @@ impl EncodeData for String {
     }
 }
 
+impl EncodeVal for Val {
+    #[inline]
+    fn encode_val(self, _ctx: &mut HostCtx<'_>) -> Val {
+        self
+    }
+}
+
 impl EncodeVal for Data {
     #[inline]
     fn encode_val(self, ctx: &mut HostCtx<'_>) -> Val {
@@ -237,6 +280,39 @@ impl EncodeData for Data {
     #[inline]
     fn encode_data(self) -> Data {
         self
+    }
+}
+
+impl EncodeVal for serde_json::Value {
+    #[inline]
+    fn encode_val(self, ctx: &mut HostCtx<'_>) -> Val {
+        crate::js::json_to_val(ctx, &self)
+    }
+}
+
+impl EncodeData for serde_json::Value {
+    #[inline]
+    fn encode_data(self) -> Data {
+        crate::js::json_to_data(&self)
+    }
+}
+
+/// Owned raw byte buffer for contract `buffer` async returns (encodes to JS `Uint8Array` via
+/// [`Data::Bytes`], distinct from `Vec<T>` arrays).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Bytes(pub Vec<u8>);
+
+impl From<Vec<u8>> for Bytes {
+    #[inline]
+    fn from(bytes: Vec<u8>) -> Self {
+        Self(bytes)
+    }
+}
+
+impl EncodeData for Bytes {
+    #[inline]
+    fn encode_data(self) -> Data {
+        Data::Bytes(self.0)
     }
 }
 

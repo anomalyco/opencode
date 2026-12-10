@@ -12,9 +12,9 @@ use rune_psychoscript::bridge::{HostCtx, Key, Val};
 use rune_psychoscript::{Data, JsResult};
 
 use crate::bindings::{
-    EncodeVal, Encoded, HostHandle, RecordWithRaw, TypedCompleter, arg_enum, arg_opt_enum,
-    arg_opt_record, arg_opt_record_with_raw, arg_opt_val, arg_record_with_raw,
-    check_method_half, check_service_half,
+    Bytes, EncodeVal, Encoded, HostHandle, RecordWithRaw, TypedCompleter, arg_enum, arg_opt_enum,
+    arg_opt_record, arg_opt_record_with_raw, arg_opt_str_vec, arg_opt_val, arg_record_vec,
+    arg_record_with_raw, arg_rest_vals, check_method_half, check_service_half,
 };
 use crate::generated::records;
 use crate::js::{
@@ -27,7 +27,7 @@ pub const SERVICE: &str = "Browser";
 pub const HALVES: &[spec::Half] = &[spec::Half::Window];
 pub const SIGNALS: &[&str] = &["Changed", "Picked"];
 /// Methods opted out with `"rust": false` in `contract.json` (registered manually alongside [`register`]).
-pub const HANDWRITTEN: &[&str] = &["OpenAsync", "Tabs", "Get", "List", "Active", "Selected", "Focused", "Engine"];
+pub const HANDWRITTEN: &[&str] = &["OpenAsync", "Engine"];
 pub const KEY_OPEN_ASYNC: Key = Key::new("OpenAsync");
 pub const KEY_TABS: Key = Key::new("Tabs");
 pub const KEY_GET: Key = Key::new("Get");
@@ -42,6 +42,18 @@ pub const KEY_PREPARE: Key = Key::new("Prepare");
 
 /// Typed host implementation trait for `Browser`.
 pub trait Service: 'static {
+    /// Session `sessionId`'s open pages, oldest first; without a session, every open page.
+    fn tabs(&self, ctx: &mut HostCtx<'_>, session_id: Option<String>) -> JsResult<Encoded<Vec<HostHandle<spec::BrowserTab>>>>;
+    /// An open page by id.
+    fn get(&self, ctx: &mut HostCtx<'_>, id: String) -> JsResult<Option<HostHandle<spec::BrowserTab>>>;
+    /// The pages of the stored tabs `open` names, in that order, for a panel's `list`.
+    fn list(&self, ctx: &mut HostCtx<'_>, session_id: String, open: Option<Vec<String>>) -> JsResult<Encoded<Vec<spec::BrowserTabInfo>>>;
+    /// The page a session shows: its selected browser tab, else its newest open page, else the page the engine shows.
+    fn active(&self, ctx: &mut HostCtx<'_>, session_id: String) -> JsResult<Option<HostHandle<spec::BrowserTab>>>;
+    /// The page whose tab is selected in a session's open side region (the routed session by default).
+    fn selected(&self, ctx: &mut HostCtx<'_>, session_id: Option<String>) -> JsResult<Option<HostHandle<spec::BrowserTab>>>;
+    /// The routed session's selected page while the keyboard is in its pane: its page, or a field of this plugin's.
+    fn focused(&self, ctx: &mut HostCtx<'_>) -> JsResult<Option<HostHandle<spec::BrowserTab>>>;
     /// Pages can open here: this build has a browser engine for its platform.
     fn available(&self, ctx: &mut HostCtx<'_>) -> JsResult<bool>;
     /// Normalizes a URL for `sessionId`'s URL policy (adding `http://` or `https://` when omitted), or raises the agent refusal message when the URL is not supported.
@@ -51,18 +63,48 @@ pub trait Service: 'static {
 }
 
 /// Registers the contract-bound `Browser` methods on `obj` using static keys after checking `half`.
-/// Handwritten opt-outs (attach separately): "OpenAsync", "Tabs", "Get", "List", "Active", "Selected", "Focused", "Engine".
+/// Handwritten opt-outs (attach separately): "OpenAsync", "Engine".
 pub fn register<S: Service>(ctx: &mut HostCtx<'_>, obj: Val, half: spec::Half, svc: Rc<S>) -> JsResult<()> {
     check_service_half(SERVICE, HALVES, half)?;
     let svc_0 = Rc::clone(&svc);
-    method(ctx, obj, KEY_AVAILABLE.as_str(), move |ctx, _args| {
-        Ok(svc_0.available(ctx)?.encode_val(ctx))
+    method(ctx, obj, KEY_TABS.as_str(), move |ctx, args| {
+        let p0 = arg_opt_str(ctx, args, 0)?;
+        Ok(svc_0.tabs(ctx, p0)?.into_val(ctx))
     });
     let svc_1 = Rc::clone(&svc);
+    method(ctx, obj, KEY_GET.as_str(), move |ctx, args| {
+        let p0 = arg_str(ctx, args, 0)?;
+        Ok(svc_1.get(ctx, p0)?.encode_val(ctx))
+    });
+    let svc_2 = Rc::clone(&svc);
+    method(ctx, obj, KEY_LIST.as_str(), move |ctx, args| {
+        let p0 = arg_str(ctx, args, 0)?;
+        let p1 = arg_opt_str_vec(ctx, args, 1)?;
+        Ok(svc_2.list(ctx, p0, p1)?.into_val(ctx))
+    });
+    let svc_3 = Rc::clone(&svc);
+    method(ctx, obj, KEY_ACTIVE.as_str(), move |ctx, args| {
+        let p0 = arg_str(ctx, args, 0)?;
+        Ok(svc_3.active(ctx, p0)?.encode_val(ctx))
+    });
+    let svc_4 = Rc::clone(&svc);
+    method(ctx, obj, KEY_SELECTED.as_str(), move |ctx, args| {
+        let p0 = arg_opt_str(ctx, args, 0)?;
+        Ok(svc_4.selected(ctx, p0)?.encode_val(ctx))
+    });
+    let svc_5 = Rc::clone(&svc);
+    method(ctx, obj, KEY_FOCUSED.as_str(), move |ctx, _args| {
+        Ok(svc_5.focused(ctx)?.encode_val(ctx))
+    });
+    let svc_6 = Rc::clone(&svc);
+    method(ctx, obj, KEY_AVAILABLE.as_str(), move |ctx, _args| {
+        Ok(svc_6.available(ctx)?.encode_val(ctx))
+    });
+    let svc_7 = Rc::clone(&svc);
     method(ctx, obj, KEY_NORMALIZE_URL.as_str(), move |ctx, args| {
         let p0 = arg_str(ctx, args, 0)?;
         let p1 = arg_opt_str(ctx, args, 1)?;
-        Ok(svc_1.normalize_url(ctx, p0, p1)?.into_val(ctx))
+        Ok(svc_7.normalize_url(ctx, p0, p1)?.into_val(ctx))
     });
     method(ctx, obj, KEY_PREPARE.as_str(), move |ctx, args| {
         let p0 = arg_opt_f64(args, 0)?;

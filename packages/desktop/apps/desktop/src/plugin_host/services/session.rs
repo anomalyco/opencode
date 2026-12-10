@@ -10,7 +10,7 @@ use opencode_plugin_runtime::js::{
     split_items, version_hash,
 };
 use opencode_plugin_runtime::bindings::{
-    Encoded, TypedCompleter, TypedVal, TypedVec,
+    Encoded, HostHandle, TypedCompleter, TypedVal, TypedVec,
     services::{server as server_binding, sessions as sessions_binding},
 };
 use opencode_plugin_spec as spec;
@@ -21,7 +21,7 @@ pub use super::session_peer::{model_version, models_version};
 pub(super) use super::session_peer::session_status_for;
 use super::session_peer::{build_models, build_servers, build_theme, peer_session_value, push_peer_sessions};
 use super::{
-    Data, HostCtx, JsError, JsResult, JsVal, Val, arg_opt_decode, arg_str, arg_val, call_fn_val,
+    Data, HostCtx, JsError, JsResult, JsVal, Val, arg_str, arg_val, call_fn_val,
     lazy_signals, method, spec_half, with_app,
 };
 use crate::App;
@@ -590,46 +590,48 @@ fn server(ctx: &mut HostCtx<'_>, vmx: &Rc<Vmx>, obj: Val) -> JsResult<()> {
             Ok(out)
         })
     });
-    let v = vmx.clone();
-    method(ctx, obj, server_binding::KEY_ON_EVENT.as_str(), move |ctx, args| {
-        let prefix = arg_str(ctx, args, 0)?;
-        let opts: spec::ServerEventOptions =
-            arg_opt_decode(ctx, args, 1, "ServerEventOptions")?;
-        let server_filter = opts.server.filter(|s| !s.is_empty());
-        let sig_fn = v.script_signal.val(ctx);
-        let s = call_fn_val(ctx, sig_fn, Val::UNDEFINED, &[])?;
-        let pin = JsVal::pin(ctx, s)
-            .ok_or_else(|| JsError::runtime("Server.OnEvent: failed to pin signal"))?;
-        v.half.events.borrow_mut().push((v.vm.get(), prefix, server_filter, pin));
-        Ok(s)
-    });
     let window = vmx.half.kind == crate::plugin_host::plugin::Kind::Window;
     server_binding::register(
         ctx,
         obj,
         spec_half(vmx.half.kind),
-        Rc::new(ServerHost { half: vmx.half.clone(), window }),
+        Rc::new(ServerHost { vmx: vmx.clone(), window }),
     )?;
     super::net::attach_server_asyncs(ctx, vmx, obj)?;
     lazy_signals(ctx, vmx, obj, server_binding::SERVICE, server_binding::SIGNALS)
 }
 
 struct ServerHost {
-    half: Rc<crate::plugin_host::plugin::Half>,
+    vmx: Rc<Vmx>,
     window: bool,
 }
 
 impl server_binding::Service for ServerHost {
     fn invalidate(&self, _ctx: &mut HostCtx<'_>, prefix: String) -> JsResult<()> {
-        let mut map = self.half.resources.borrow_mut();
+        let mut map = self.vmx.half.resources.borrow_mut();
         let before = map.len();
         map.retain(|key, _| {
             !key.split_once('\n').map_or(key.as_str(), |(_, path)| path).starts_with(&prefix)
         });
         if map.len() != before {
-            self.half.epoch.set(self.half.epoch.get().wrapping_add(1));
+            self.vmx.half.epoch.set(self.vmx.half.epoch.get().wrapping_add(1));
         }
         Ok(())
+    }
+
+    fn on_event(
+        &self,
+        ctx: &mut HostCtx<'_>,
+        prefix: String,
+        options: Option<spec::ServerEventOptions>,
+    ) -> JsResult<HostHandle<spec::Signal>> {
+        let server_filter = options.and_then(|o| o.server).filter(|s| !s.is_empty());
+        let sig_fn = self.vmx.script_signal.val(ctx);
+        let s = call_fn_val(ctx, sig_fn, Val::UNDEFINED, &[])?;
+        let pin = JsVal::pin(ctx, s)
+            .ok_or_else(|| JsError::runtime("Server.OnEvent: failed to pin signal"))?;
+        self.vmx.half.events.borrow_mut().push((self.vmx.vm.get(), prefix, server_filter, pin));
+        Ok(HostHandle::new(s))
     }
 
     fn encode_uri(&self, _ctx: &mut HostCtx<'_>, text: String) -> JsResult<Encoded<String>> {
@@ -684,6 +686,18 @@ impl server_binding::Service for ServerHost {
         done: TypedCompleter<Option<spec::PairingCode>>,
     ) -> JsResult<()> {
         super::net::pair_spec(options, done, !self.window)
+    }
+
+    fn rpc_async(
+        &self,
+        ctx: &mut HostCtx<'_>,
+        rpc_id: String,
+        method: String,
+        input: Option<Val>,
+        options: Option<spec::ServerRequestOptions>,
+        done: TypedCompleter<spec::ServerResponse>,
+    ) -> JsResult<()> {
+        super::net::rpc_spec(ctx, rpc_id, method, input, options, done, !self.window)
     }
 }
 

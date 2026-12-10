@@ -12,26 +12,16 @@ use std::rc::Rc;
 #[cfg(not(target_arch = "wasm32"))]
 use super::workspace::rename_with_retry;
 use super::workspace::resolve_local_workspace_root;
-use opencode_plugin_runtime::bindings::{
-    TypedCompleter, services::workspace as binding,
-};
+use opencode_plugin_runtime::bindings::{Bytes, TypedCompleter};
 use opencode_plugin_spec as spec;
 
-use super::{Completer, Data, DirectArgs, HostCtx, JsResult, Val, arg_str};
+#[cfg(not(target_arch = "wasm32"))]
+use super::Data;
 use crate::App;
 use crate::plugin_host::cx;
 
 #[cfg(not(target_arch = "wasm32"))]
 const MAX_READ_BYTES: u64 = 32 << 20;
-
-/// Attaches the handwritten `Workspace.ReadBytesAsync` method (resolving native `Data::Bytes`
-/// directly into a JS `Uint8Array` under the script's bounded completion budget).
-pub fn build(ctx: &mut HostCtx<'_>, obj: Val) -> JsResult<()> {
-    let read_fn =
-        opencode_plugin_runtime::js::tracked_async_fn(ctx, "Workspace.ReadBytesAsync", read_bytes)?;
-    ctx.obj_set(obj, binding::KEY_READ_BYTES_ASYNC, read_fn);
-    Ok(())
-}
 
 fn fs_result(res: Result<(), String>) -> spec::WriteFileResult {
     match res {
@@ -286,14 +276,14 @@ pub(super) fn read_file_spec(path: String, done: TypedCompleter<spec::ReadResult
     }
 }
 
-fn read_bytes(ctx: &mut HostCtx<'_>, args: DirectArgs<'_>, done: Completer) -> JsResult<()> {
-    let path = arg_str(ctx, args, 0)?;
+pub(super) fn read_bytes_spec(path: String, done: TypedCompleter<Option<Bytes>>) {
     let Ok(root) = resolve_local_workspace_root() else {
-        done.complete(Data::Nil);
-        return Ok(());
+        done.resolve(None);
+        return;
     };
     #[cfg(not(target_arch = "wasm32"))]
     crate::plugin_host::tasks::run(move || {
+        let done = done.into_raw();
         if !done.is_live() {
             return;
         }
@@ -311,9 +301,8 @@ fn read_bytes(ctx: &mut HostCtx<'_>, args: DirectArgs<'_>, done: Completer) -> J
     #[cfg(target_arch = "wasm32")]
     {
         let _ = (path, root);
-        done.complete(Data::Nil);
+        done.resolve(None);
     }
-    Ok(())
 }
 
 /// Reads a regular file strictly confined inside `root` up to `max_bytes`. Enforces pre-syscall

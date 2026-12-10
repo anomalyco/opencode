@@ -6,10 +6,11 @@
 
 use std::rc::Rc;
 
-use opencode_plugin_runtime::bindings::{EncodeVal as _, Encoded, services::diff as binding};
+use opencode_plugin_runtime::bindings::{
+    EncodeVal as _, Encoded, HostHandle, services::diff as binding,
+};
 use opencode_plugin_runtime::js::{
-    Data, HostCtx, JsError, JsResult, Val, arg_decode, arg_opt_str, arg_str, data_to_val, map,
-    method,
+    Data, HostCtx, JsError, JsResult, Val, arg_opt_str, arg_str, data_to_val, map, method,
 };
 use opencode_plugin_spec as spec;
 use rune::{El, KeyEvent, Tx, col};
@@ -85,11 +86,42 @@ pub(crate) fn open_review(app: &mut App, sid: &str) {
     }
 }
 
-/// `Diff.Open(spec)`: session `sessionId`'s changes, read from `source`.
+/// `Diff` service registration (`Open`, `Mode`, `SetMode`, `Summary`, `Files`, `FromFiles`, `FromPatch`).
 pub fn build(ctx: &mut HostCtx<'_>, vmx: &Rc<Vmx>, obj: Val) -> JsResult<()> {
-    let v = vmx.clone();
-    method(ctx, obj, binding::KEY_OPEN.as_str(), move |ctx, args| {
-        let s: spec::DiffOpenSpec = arg_decode(ctx, args, 0, "DiffOpenSpec")?;
+    binding::register(
+        ctx,
+        obj,
+        spec_half(vmx.half.kind),
+        Rc::new(DiffServiceHost { vmx: vmx.clone() }),
+    )?;
+    // Handwritten opt-out (`rust: false`): maps any non-`"unified"` string to `DiffMode::Split`.
+    method(ctx, obj, binding::KEY_SET_MODE.as_str(), |ctx, args| {
+        let mode = arg_str(ctx, args, 0)?;
+        let mode = if mode == "unified" { DiffMode::Unified } else { DiffMode::Split };
+        with_app("Diff.SetMode", |app| {
+            app.later(Box::new(move |s: &mut App, tx: &mut Tx| {
+                if s.kernel.slots.untracked(&crate::review::REVIEW).diff_mode != mode {
+                    tx.instant();
+                    s.set_review_diff_mode(mode);
+                }
+            }));
+            Ok(())
+        })?;
+        Ok(Val::UNDEFINED)
+    });
+    lazy_signals(ctx, vmx, obj, binding::SERVICE, binding::SIGNALS)
+}
+
+struct DiffServiceHost {
+    vmx: Rc<Vmx>,
+}
+
+impl binding::Service for DiffServiceHost {
+    fn open(
+        &self,
+        ctx: &mut HostCtx<'_>,
+        s: spec::DiffOpenSpec,
+    ) -> JsResult<HostHandle<spec::DiffDocument>> {
         let mode = ChangeMode::parse(s.source.as_str()).unwrap_or_default();
         let sid = s.session_id;
         with_app("Diff.Open", |app| {
@@ -109,31 +141,9 @@ pub fn build(ctx: &mut HostCtx<'_>, vmx: &Rc<Vmx>, obj: Val) -> JsResult<()> {
             }
             Ok(())
         })?;
-        document(ctx, &v, &sid)
-    });
-    binding::register(ctx, obj, spec_half(vmx.half.kind), Rc::new(DiffServiceHost))?;
-    // Handwritten opt-out (`rust: false`): maps any non-`"unified"` string to `DiffMode::Split`.
-    method(ctx, obj, binding::KEY_SET_MODE.as_str(), |ctx, args| {
-        let mode = arg_str(ctx, args, 0)?;
-        let mode = if mode == "unified" { DiffMode::Unified } else { DiffMode::Split };
-        with_app("Diff.SetMode", |app| {
-            app.later(Box::new(move |s: &mut App, tx: &mut Tx| {
-                if s.kernel.slots.untracked(&crate::review::REVIEW).diff_mode != mode {
-                    tx.instant();
-                    s.set_review_diff_mode(mode);
-                }
-            }));
-            Ok(())
-        })?;
-        Ok(Val::UNDEFINED)
-    });
-    super::custom_diff::register(ctx, vmx, obj)?;
-    lazy_signals(ctx, vmx, obj, binding::SERVICE, binding::SIGNALS)
-}
+        document(ctx, &self.vmx, &sid).map(HostHandle::new)
+    }
 
-struct DiffServiceHost;
-
-impl binding::Service for DiffServiceHost {
     fn mode(&self, _ctx: &mut HostCtx<'_>) -> JsResult<spec::DiffMode> {
         cx::read(Dep::DiffMode);
         with_app("Diff.Mode", |app| {
@@ -214,6 +224,22 @@ impl binding::Service for DiffServiceHost {
                 .map_or_else(Vec::new, files);
             Ok(list.into())
         })
+    }
+
+    fn from_files(
+        &self,
+        ctx: &mut HostCtx<'_>,
+        files: Vec<spec::CustomDiffFile>,
+    ) -> JsResult<HostHandle<spec::DiffDocument>> {
+        super::custom_diff::from_files_spec(ctx, &self.vmx, files).map(HostHandle::new)
+    }
+
+    fn from_patch(
+        &self,
+        ctx: &mut HostCtx<'_>,
+        patch: String,
+    ) -> JsResult<HostHandle<spec::DiffDocument>> {
+        super::custom_diff::from_patch_spec(ctx, &self.vmx, patch).map(HostHandle::new)
     }
 }
 

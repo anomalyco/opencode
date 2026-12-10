@@ -13,6 +13,7 @@ pub fn build(ctx: &mut HostCtx<'_>, vmx: &Rc<Vmx>, obj: Val) -> JsResult<()> {
     opencode_plugin_runtime::power::build(
         ctx,
         obj,
+        super::spec_half(vmx.half.kind),
         move |id| acquire_v.half.held.borrow_mut().push((acquire_v.vm.get(), Held::Power(id))),
         move |id| {
             if let Some(h) = release_half.upgrade() {

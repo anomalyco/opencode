@@ -12,9 +12,9 @@ use rune_psychoscript::bridge::{HostCtx, Key, Val};
 use rune_psychoscript::{Data, JsResult};
 
 use crate::bindings::{
-    EncodeVal, Encoded, HostHandle, RecordWithRaw, TypedCompleter, arg_enum, arg_opt_enum,
-    arg_opt_record, arg_opt_record_with_raw, arg_opt_val, arg_record_with_raw,
-    check_method_half, check_service_half,
+    Bytes, EncodeVal, Encoded, HostHandle, RecordWithRaw, TypedCompleter, arg_enum, arg_opt_enum,
+    arg_opt_record, arg_opt_record_with_raw, arg_opt_str_vec, arg_opt_val, arg_record_vec,
+    arg_record_with_raw, arg_rest_vals, check_method_half, check_service_half,
 };
 use crate::generated::records;
 use crate::js::{
@@ -26,21 +26,25 @@ use crate::js::{
 pub const SERVICE: &str = "Process";
 pub const HALVES: &[spec::Half] = &[spec::Half::Window, spec::Half::App];
 pub const SIGNALS: &[&str] = &[];
-/// Methods opted out with `"rust": false` in `contract.json` (registered manually alongside [`register`]).
-pub const HANDWRITTEN: &[&str] = &["Spawn"];
 pub const KEY_SPAWN: Key = Key::new("Spawn");
 pub const KEY_RUN_ASYNC: Key = Key::new("RunAsync");
 
 /// Typed host implementation trait for `Process`.
 pub trait Service: 'static {
+    /// Starts a process. A program that cannot start still returns a handle, whose `Exited` fires with the error.
+    fn spawn(&self, ctx: &mut HostCtx<'_>, spec: spec::ProcessSpec) -> JsResult<HostHandle<spec::ProcessHandle>>;
     /// Starts a process and resolves when it exits, with all its output.
     fn run_async(&self, ctx: &mut HostCtx<'_>, spec: spec::ProcessSpec, done: TypedCompleter<spec::ProcessOutput>) -> JsResult<()>;
 }
 
-/// Registers the contract-bound `Process` methods on `obj` using static keys after checking `half`.
-/// Handwritten opt-outs (attach separately): "Spawn".
+/// Registers all `Process` methods on `obj` using static keys after checking `half`.
 pub fn register<S: Service>(ctx: &mut HostCtx<'_>, obj: Val, half: spec::Half, svc: Rc<S>) -> JsResult<()> {
     check_service_half(SERVICE, HALVES, half)?;
+    let svc_0 = Rc::clone(&svc);
+    method(ctx, obj, KEY_SPAWN.as_str(), move |ctx, args| {
+        let p0 = arg_decode::<spec::ProcessSpec>(ctx, args, 0, "ProcessSpec")?;
+        Ok(svc_0.spawn(ctx, p0)?.encode_val(ctx))
+    });
     async_method(ctx, obj, KEY_RUN_ASYNC.as_str(), move |ctx, args, done| {
         let p0 = arg_decode::<spec::ProcessSpec>(ctx, args, 0, "ProcessSpec")?;
         svc.run_async(ctx, p0, TypedCompleter::new(done))

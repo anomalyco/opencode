@@ -9,8 +9,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 use opencode_kernel::Slot;
 use opencode_plugin_runtime::js::{
-    Data, HostCtx, JsError, JsResult, Val, arg_opt_str, arg_str, arg_val, data_to_val, map, method,
-    val_to_data,
+    Data, HostCtx, JsError, JsResult, Val, arg_opt_str, arg_str, data_to_val, map, method,
 };
 use opencode_plugin_spec as spec;
 use rune::{El, Tx, col};
@@ -23,15 +22,6 @@ use super::super::vm::Vmx;
 use super::{opt_str_val, p};
 use crate::App;
 use crate::code_view::{DiffDocState, DiffViewer, ExpandMode};
-
-#[derive(Clone, Debug, Default, serde::Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct CustomDiffFile {
-    path: String,
-    before: Option<String>,
-    after: Option<String>,
-    status: Option<spec::CustomDiffFileStatus>,
-}
 
 static NEXT_CUSTOM_DIFF_ID: AtomicU64 = AtomicU64::new(1);
 
@@ -278,88 +268,80 @@ pub fn file_paths(app: &App, plugin: &str, id: u64) -> Vec<String> {
     file_paths_owned(app, plugin, id).unwrap_or_default()
 }
 
-/// Registers `Diff.FromFiles` and `Diff.FromPatch` on the `Diff` service object.
-pub fn register(ctx: &mut HostCtx<'_>, vmx: &Rc<Vmx>, obj: Val) -> JsResult<()> {
-    let v_files = vmx.clone();
-    method(ctx, obj, "FromFiles", move |ctx, args| {
-        let data = val_to_data(ctx, arg_val(args, 0))?;
-        let items: Vec<CustomDiffFile> = match data {
-            Data::Map(m) if m.is_empty() => Vec::new(),
-            other => other
-                .decode()
-                .map_err(|e| JsError::runtime(format!("Diff.FromFiles: {e}")))?,
-        };
-        if items.len() > MAX_FILES_PER_DOC {
+/// Contract-bound body of `Diff.FromFiles(files)`.
+pub(super) fn from_files_spec(
+    ctx: &mut HostCtx<'_>,
+    vmx: &Rc<Vmx>,
+    items: Vec<spec::CustomDiffFile>,
+) -> JsResult<Val> {
+    if items.len() > MAX_FILES_PER_DOC {
+        return Err(JsError::runtime(format!(
+            "Diff.FromFiles: at most {MAX_FILES_PER_DOC} files allowed (got {})",
+            items.len()
+        )));
+    }
+    let mut total_bytes = 0usize;
+    for item in &items {
+        let b_len = item.before.as_deref().map_or(0, str::len);
+        let a_len = item.after.as_deref().map_or(0, str::len);
+        let file_bytes = b_len.saturating_add(a_len).saturating_add(item.path.len());
+        if file_bytes > MAX_BYTES_PER_FILE {
             return Err(JsError::runtime(format!(
-                "Diff.FromFiles: at most {MAX_FILES_PER_DOC} files allowed (got {})",
-                items.len()
+                "Diff.FromFiles: file {:?} exceeds {} KiB limit",
+                item.path,
+                MAX_BYTES_PER_FILE / 1024
             )));
         }
-        let mut total_bytes = 0usize;
-        for item in &items {
-            let b_len = item.before.as_deref().map_or(0, str::len);
-            let a_len = item.after.as_deref().map_or(0, str::len);
-            let file_bytes = b_len.saturating_add(a_len).saturating_add(item.path.len());
-            if file_bytes > MAX_BYTES_PER_FILE {
-                return Err(JsError::runtime(format!(
-                    "Diff.FromFiles: file {:?} exceeds {} KiB limit",
-                    item.path,
-                    MAX_BYTES_PER_FILE / 1024
-                )));
-            }
-            let b_lines = item.before.as_deref().map_or(0, |s| s.lines().count());
-            let a_lines = item.after.as_deref().map_or(0, |s| s.lines().count());
-            if b_lines > MAX_LINES_PER_FILE || a_lines > MAX_LINES_PER_FILE {
-                return Err(JsError::runtime(format!(
-                    "Diff.FromFiles: file {:?} exceeds {MAX_LINES_PER_FILE} line limit",
-                    item.path
-                )));
-            }
-            total_bytes = total_bytes.saturating_add(file_bytes);
-            if total_bytes > MAX_BYTES_PER_CALL {
-                return Err(JsError::runtime(format!(
-                    "Diff.FromFiles: total payload exceeds {} MiB limit",
-                    MAX_BYTES_PER_CALL / (1024 * 1024)
-                )));
-            }
-        }
-        let file_diffs: Vec<FileDiff> = items.into_iter().map(file_diff_from_spec).collect();
-        let id = create_custom_diff(&v_files, file_diffs, total_bytes)?;
-        document(ctx, &v_files, id)
-    });
-    let v_patch = vmx.clone();
-    method(ctx, obj, "FromPatch", move |ctx, args| {
-        let patch = arg_str(ctx, args, 0)?;
-        if patch.len() > MAX_BYTES_PER_CALL {
+        let b_lines = item.before.as_deref().map_or(0, |s| s.lines().count());
+        let a_lines = item.after.as_deref().map_or(0, |s| s.lines().count());
+        if b_lines > MAX_LINES_PER_FILE || a_lines > MAX_LINES_PER_FILE {
             return Err(JsError::runtime(format!(
-                "Diff.FromPatch: patch exceeds {} MiB limit",
+                "Diff.FromFiles: file {:?} exceeds {MAX_LINES_PER_FILE} line limit",
+                item.path
+            )));
+        }
+        total_bytes = total_bytes.saturating_add(file_bytes);
+        if total_bytes > MAX_BYTES_PER_CALL {
+            return Err(JsError::runtime(format!(
+                "Diff.FromFiles: total payload exceeds {} MiB limit",
                 MAX_BYTES_PER_CALL / (1024 * 1024)
             )));
         }
-        let patch_bytes = patch.len();
-        let file_diffs = rune_kit::diff::parse(&patch);
-        if file_diffs.len() > MAX_FILES_PER_DOC {
-            return Err(JsError::runtime(format!(
-                "Diff.FromPatch: at most {MAX_FILES_PER_DOC} files allowed (got {})",
-                file_diffs.len()
-            )));
-        }
-        for f in &file_diffs {
-            let line_count: usize = f.hunks.iter().map(|h| h.lines.len()).sum();
-            if line_count > MAX_LINES_PER_FILE {
-                return Err(JsError::runtime(format!(
-                    "Diff.FromPatch: file {:?} exceeds {MAX_LINES_PER_FILE} line limit",
-                    f.path()
-                )));
-            }
-        }
-        let id = create_custom_diff(&v_patch, file_diffs, patch_bytes)?;
-        document(ctx, &v_patch, id)
-    });
-    Ok(())
+    }
+    let file_diffs: Vec<FileDiff> = items.into_iter().map(file_diff_from_spec).collect();
+    let id = create_custom_diff(vmx, file_diffs, total_bytes)?;
+    document(ctx, vmx, id)
 }
 
-fn file_diff_from_spec(item: CustomDiffFile) -> FileDiff {
+pub(super) fn from_patch_spec(ctx: &mut HostCtx<'_>, vmx: &Rc<Vmx>, patch: String) -> JsResult<Val> {
+    if patch.len() > MAX_BYTES_PER_CALL {
+        return Err(JsError::runtime(format!(
+            "Diff.FromPatch: patch exceeds {} MiB limit",
+            MAX_BYTES_PER_CALL / (1024 * 1024)
+        )));
+    }
+    let patch_bytes = patch.len();
+    let file_diffs = rune_kit::diff::parse(&patch);
+    if file_diffs.len() > MAX_FILES_PER_DOC {
+        return Err(JsError::runtime(format!(
+            "Diff.FromPatch: at most {MAX_FILES_PER_DOC} files allowed (got {})",
+            file_diffs.len()
+        )));
+    }
+    for f in &file_diffs {
+        let line_count: usize = f.hunks.iter().map(|h| h.lines.len()).sum();
+        if line_count > MAX_LINES_PER_FILE {
+            return Err(JsError::runtime(format!(
+                "Diff.FromPatch: file {:?} exceeds {MAX_LINES_PER_FILE} line limit",
+                f.path()
+            )));
+        }
+    }
+    let id = create_custom_diff(vmx, file_diffs, patch_bytes)?;
+    document(ctx, vmx, id)
+}
+
+fn file_diff_from_spec(item: spec::CustomDiffFile) -> FileDiff {
     let before = item.before.as_deref().unwrap_or("");
     let after = item.after.as_deref().unwrap_or("");
     let status = item.status.unwrap_or_else(|| match (item.before.is_some(), item.after.is_some()) {

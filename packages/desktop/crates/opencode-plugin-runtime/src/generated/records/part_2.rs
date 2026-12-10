@@ -13,6 +13,106 @@ use rune_psychoscript::{Data, JsError, JsResult};
 use crate::bindings::{EncodeData, EncodeVal};
 use crate::js::record;
 
+/// Static property keys for `ImageLoadOptions` (zero dynamic key interning).
+pub mod image_load_options {
+    use opencode_plugin_spec as spec;
+    use rune_psychoscript::bridge::{HostCtx, Key, Val};
+    use rune_psychoscript::{JsError, JsResult};
+    pub const KEY_MAX_SIZE: Key = Key::new("maxSize");
+
+    /// Reads `ImageLoadOptions` directly from a JS object using static keys.
+    #[allow(clippy::field_reassign_with_default)]
+    pub fn decode_fields(ctx: &HostCtx<'_>, obj: Val) -> JsResult<spec::ImageLoadOptions> {
+        if !ctx.is_object(obj) {
+            return Err(JsError::runtime("ImageLoadOptions: expected object"));
+        }
+        let mut out = spec::ImageLoadOptions::default();
+        out.max_size = ctx.obj_get_f64(obj, KEY_MAX_SIZE).filter(|n| n.is_finite()).map(|n| n as i64);
+        Ok(out)
+    }
+}
+
+/// Static property keys for `ImageState` (zero dynamic key interning).
+pub mod image_state {
+    use rune_psychoscript::bridge::Key;
+    pub const KEY_STATUS: Key = Key::new("status");
+    pub const KEY_WIDTH: Key = Key::new("width");
+    pub const KEY_HEIGHT: Key = Key::new("height");
+    pub const KEY_ERROR: Key = Key::new("error");
+}
+
+impl EncodeVal for spec::ImageState {
+    fn encode_val(self, ctx: &mut HostCtx<'_>) -> Val {
+        let v_status = self.status.encode_val(ctx);
+        let v_width = self.width.map(|v| v.encode_val(ctx));
+        let v_height = self.height.map(|v| v.encode_val(ctx));
+        let v_error = self.error.map(|v| v.encode_val(ctx));
+        record(ctx, 4, |out| {
+            out.key_val(image_state::KEY_STATUS, v_status);
+            if let Some(v) = v_width { out.key_val(image_state::KEY_WIDTH, v); }
+            if let Some(v) = v_height { out.key_val(image_state::KEY_HEIGHT, v); }
+            if let Some(v) = v_error { out.key_val(image_state::KEY_ERROR, v); }
+        })
+    }
+}
+
+/// Static property keys for `LocaleInfo` (zero dynamic key interning).
+pub mod locale_info {
+    use rune_psychoscript::bridge::Key;
+    pub const KEY_ID: Key = Key::new("id");
+    pub const KEY_TAG: Key = Key::new("tag");
+    pub const KEY_NAME: Key = Key::new("name");
+    pub const KEY_DIRECTION: Key = Key::new("direction");
+}
+
+impl EncodeVal for spec::LocaleInfo {
+    fn encode_val(self, ctx: &mut HostCtx<'_>) -> Val {
+        let v_id = self.id.encode_val(ctx);
+        let v_tag = self.tag.encode_val(ctx);
+        let v_name = self.name.encode_val(ctx);
+        let v_direction = self.direction.encode_val(ctx);
+        record(ctx, 4, |out| {
+            out.key_val(locale_info::KEY_ID, v_id);
+            out.key_val(locale_info::KEY_TAG, v_tag);
+            out.key_val(locale_info::KEY_NAME, v_name);
+            out.key_val(locale_info::KEY_DIRECTION, v_direction);
+        })
+    }
+}
+
+/// Static property keys for `ModelEntry` (zero dynamic key interning).
+pub mod model_entry {
+    use rune_psychoscript::bridge::Key;
+    pub const KEY_PROVIDER_ID: Key = Key::new("providerId");
+    pub const KEY_MODEL_ID: Key = Key::new("modelId");
+    pub const KEY_NAME: Key = Key::new("name");
+    pub const KEY_PROVIDER_NAME: Key = Key::new("providerName");
+    pub const KEY_INTEGRATION: Key = Key::new("integration");
+    pub const KEY_FREE: Key = Key::new("free");
+    pub const KEY_PAID: Key = Key::new("paid");
+}
+
+impl EncodeVal for spec::ModelEntry {
+    fn encode_val(self, ctx: &mut HostCtx<'_>) -> Val {
+        let v_provider_id = self.provider_id.encode_val(ctx);
+        let v_model_id = self.model_id.encode_val(ctx);
+        let v_name = self.name.encode_val(ctx);
+        let v_provider_name = self.provider_name.map(|v| v.encode_val(ctx));
+        let v_integration = self.integration.map(|v| v.encode_val(ctx));
+        let v_free = self.free.encode_val(ctx);
+        let v_paid = self.paid.encode_val(ctx);
+        record(ctx, 7, |out| {
+            out.key_val(model_entry::KEY_PROVIDER_ID, v_provider_id);
+            out.key_val(model_entry::KEY_MODEL_ID, v_model_id);
+            out.key_val(model_entry::KEY_NAME, v_name);
+            if let Some(v) = v_provider_name { out.key_val(model_entry::KEY_PROVIDER_NAME, v); }
+            if let Some(v) = v_integration { out.key_val(model_entry::KEY_INTEGRATION, v); }
+            out.key_val(model_entry::KEY_FREE, v_free);
+            out.key_val(model_entry::KEY_PAID, v_paid);
+        })
+    }
+}
+
 /// Static property keys for `ModelInfo` (zero dynamic key interning).
 pub mod model_info {
     use rune_psychoscript::bridge::Key;
@@ -339,90 +439,5 @@ impl EncodeVal for spec::ServerHealth {
             if let Some(v) = v_incompatible { out.key_val(server_health::KEY_INCOMPATIBLE, v); }
             if let Some(v) = v_checking { out.key_val(server_health::KEY_CHECKING, v); }
         })
-    }
-}
-
-/// Static property keys for `ServerInfo` (zero dynamic key interning).
-pub mod server_info {
-    use rune_psychoscript::bridge::Key;
-    pub const KEY_KEY: Key = Key::new("key");
-    pub const KEY_NAME: Key = Key::new("name");
-    pub const KEY_LABEL: Key = Key::new("label");
-    pub const KEY_STATE: Key = Key::new("state");
-    pub const KEY_IS_LOCAL: Key = Key::new("isLocal");
-    pub const KEY_CURRENT: Key = Key::new("current");
-    pub const KEY_VERSION: Key = Key::new("version");
-}
-
-impl EncodeVal for spec::ServerInfo {
-    fn encode_val(self, ctx: &mut HostCtx<'_>) -> Val {
-        let v_key = self.key.encode_val(ctx);
-        let v_name = self.name.encode_val(ctx);
-        let v_label = self.label.map(|v| v.encode_val(ctx));
-        let v_state = self.state.encode_val(ctx);
-        let v_is_local = self.is_local.encode_val(ctx);
-        let v_current = self.current.encode_val(ctx);
-        let v_version = self.version.map(|v| v.encode_val(ctx));
-        record(ctx, 7, |out| {
-            out.key_val(server_info::KEY_KEY, v_key);
-            out.key_val(server_info::KEY_NAME, v_name);
-            if let Some(v) = v_label { out.key_val(server_info::KEY_LABEL, v); }
-            out.key_val(server_info::KEY_STATE, v_state);
-            out.key_val(server_info::KEY_IS_LOCAL, v_is_local);
-            out.key_val(server_info::KEY_CURRENT, v_current);
-            if let Some(v) = v_version { out.key_val(server_info::KEY_VERSION, v); }
-        })
-    }
-}
-
-/// Static property keys for `ServerPluginFeatures` (zero dynamic key interning).
-pub mod server_plugin_features {
-    use rune_psychoscript::bridge::Key;
-    pub const KEY_SERVER: Key = Key::new("server");
-    pub const KEY_TUI: Key = Key::new("tui");
-    pub const KEY_RPC: Key = Key::new("rpc");
-    pub const KEY_GUI: Key = Key::new("gui");
-}
-
-impl EncodeData for spec::ServerPluginFeatures {
-    fn encode_data(self) -> Data {
-        let mut out = BTreeMap::new();
-        out.insert(server_plugin_features::KEY_SERVER.as_str().to_owned(), self.server.encode_data());
-        out.insert(server_plugin_features::KEY_TUI.as_str().to_owned(), self.tui.encode_data());
-        out.insert(server_plugin_features::KEY_RPC.as_str().to_owned(), self.rpc.encode_data());
-        out.insert(server_plugin_features::KEY_GUI.as_str().to_owned(), self.gui.encode_data());
-        Data::Map(out)
-    }
-}
-
-/// Static property keys for `ServerPluginInfo` (zero dynamic key interning).
-pub mod server_plugin_info {
-    use rune_psychoscript::bridge::Key;
-    pub const KEY_ID: Key = Key::new("id");
-    pub const KEY_LABEL: Key = Key::new("label");
-    pub const KEY_SOURCE: Key = Key::new("source");
-    pub const KEY_TARGET: Key = Key::new("target");
-    pub const KEY_VERSION: Key = Key::new("version");
-    pub const KEY_OUTDATED: Key = Key::new("outdated");
-    pub const KEY_UPDATING: Key = Key::new("updating");
-    pub const KEY_STATE: Key = Key::new("state");
-    pub const KEY_ERROR: Key = Key::new("error");
-    pub const KEY_FEATURES: Key = Key::new("features");
-}
-
-impl EncodeData for spec::ServerPluginInfo {
-    fn encode_data(self) -> Data {
-        let mut out = BTreeMap::new();
-        out.insert(server_plugin_info::KEY_ID.as_str().to_owned(), self.id.encode_data());
-        out.insert(server_plugin_info::KEY_LABEL.as_str().to_owned(), self.label.encode_data());
-        out.insert(server_plugin_info::KEY_SOURCE.as_str().to_owned(), self.source.encode_data());
-        if let Some(v) = self.target { out.insert(server_plugin_info::KEY_TARGET.as_str().to_owned(), v.encode_data()); }
-        if let Some(v) = self.version { out.insert(server_plugin_info::KEY_VERSION.as_str().to_owned(), v.encode_data()); }
-        out.insert(server_plugin_info::KEY_OUTDATED.as_str().to_owned(), self.outdated.encode_data());
-        if let Some(v) = self.updating { out.insert(server_plugin_info::KEY_UPDATING.as_str().to_owned(), v.encode_data()); }
-        out.insert(server_plugin_info::KEY_STATE.as_str().to_owned(), self.state.encode_data());
-        if let Some(v) = self.error { out.insert(server_plugin_info::KEY_ERROR.as_str().to_owned(), v.encode_data()); }
-        out.insert(server_plugin_info::KEY_FEATURES.as_str().to_owned(), self.features.encode_data());
-        Data::Map(out)
     }
 }

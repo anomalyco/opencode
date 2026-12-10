@@ -11,21 +11,6 @@ use serde_json::Value;
 use super::*;
 use crate::{ColorSpec, impl_record};
 
-/// Where an image stands, from `Images.State`.
-#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct ImageState {
-    /// Loading, loaded or failed.
-    pub status: ImageStatus,
-    /// Its width in pixels, once loaded.
-    pub width: Option<f64>,
-    /// Its height in pixels, once loaded.
-    pub height: Option<f64>,
-    /// Why it failed.
-    pub error: Option<String>,
-}
-impl_record!(ImageState, ["status", "width", "height", "error"], [], []);
-
 /// Initial playback options for `Video.Open`.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -642,6 +627,27 @@ pub struct EmbedCreateOptions {
 }
 impl_record!(EmbedCreateOptions, ["url", "html", "title", "width", "height", "backgroundColor", "css"], [], []);
 
+/// Current state of an embedded web surface returned by `Embeds.State`.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct EmbedState {
+    /// Embed lifecycle phase.
+    pub status: String,
+    /// Current document URL.
+    pub url: String,
+    /// Current document title.
+    pub title: String,
+    /// Whether a navigation or reload is currently in progress.
+    pub loading: bool,
+    /// Whether back history navigation is available.
+    pub can_go_back: bool,
+    /// Whether forward history navigation is available.
+    pub can_go_forward: bool,
+    /// Last policy refusal or page load error, when present.
+    pub error: Option<String>,
+}
+impl_record!(EmbedState, ["status", "url", "title", "loading", "canGoBack", "canGoForward", "error"], [], []);
+
 /// Optional placement and chrome overrides for `Windows.Open`.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -797,6 +803,21 @@ pub struct DraftCommentSpec {
     pub side: Option<CommentSide>,
 }
 impl_record!(DraftCommentSpec, ["file", "startLine", "stopLine", "comment", "side"], [], []);
+
+/// One file entry passed to `Diff.FromFiles`.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CustomDiffFile {
+    /// Display file path.
+    pub path: String,
+    /// Original file text before changes.
+    pub before: Option<String>,
+    /// Modified file text after changes.
+    pub after: Option<String>,
+    /// Optional explicit file status; inferred from `before` and `after` when omitted.
+    pub status: Option<CustomDiffFileStatus>,
+}
+impl_record!(CustomDiffFile, ["path", "before", "after", "status"], [], []);
 
 /// The host-resolved OpenCode CLI command and leading arguments (`App.CliCommand`).
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]

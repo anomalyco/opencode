@@ -6,11 +6,11 @@
 use std::hash::{Hash, Hasher};
 use std::rc::Rc;
 
-use opencode_plugin_runtime::bindings::services::terminal as binding;
-use opencode_plugin_runtime::js::{
-    Completer, Data, DirectArgs, HostCtx, JsError, JsResult, Val, arg_decode, arg_opt_bool,
-    arg_str, arg_str_vec, arg_val, async_method, data_to_val, map, method,
+use opencode_plugin_runtime::bindings::{
+    Encoded, HostHandle, TypedCompleter, services::terminal as binding,
 };
+use opencode_plugin_runtime::js::{HostCtx, JsError, JsResult, Val, arg_str, method};
+use opencode_plugin_spec as spec;
 use rune::{El, Ime, KeyEvent, Tx};
 use rune_psychoscript::NodeArgs;
 
@@ -23,6 +23,87 @@ use crate::App;
 struct TerminalServiceHost;
 
 impl binding::Service for TerminalServiceHost {
+    fn create(
+        &self,
+        ctx: &mut HostCtx<'_>,
+        spec: spec::TerminalSpec,
+    ) -> JsResult<HostHandle<spec::PtySession>> {
+        // A terminal of the routed session, on its server, running the spec's program in its folder;
+        // its tab joins the session's others.
+        let (sid, id) = with_app("Terminal.Create", |app| {
+            let sid = app
+                .active_session_id()
+                .map(str::to_owned)
+                .ok_or_else(|| {
+                    JsError::runtime("Terminal.Create needs a session: this window shows none")
+                })?;
+            let cwd = spec.cwd.or(Some(spec.directory));
+            let info = app
+                .start_terminal(&sid, spec.title, cwd, spec.command, spec.args.unwrap_or_default())
+                .map_err(JsError::runtime)?;
+            let id = info.id.clone();
+            let owner = sid.clone();
+            app.later(Box::new(move |s: &mut App, tx: &mut Tx| {
+                tx.instant();
+                s.adopt_terminal(&owner, info);
+            }));
+            Ok((sid, id))
+        })?;
+        Ok(HostHandle::new(session(ctx, &sid, &id)))
+    }
+
+    fn attach(
+        &self,
+        ctx: &mut HostCtx<'_>,
+        id: String,
+    ) -> JsResult<Option<HostHandle<spec::PtySession>>> {
+        let Some(sid) = with_app("Terminal.Attach", |app| {
+            Ok(app.active_session_id().map(str::to_owned))
+        })?
+        else {
+            return Ok(None);
+        };
+        Ok(Some(HostHandle::new(session(ctx, &sid, &id))))
+    }
+
+    fn list(
+        &self,
+        _ctx: &mut HostCtx<'_>,
+        session_id: String,
+        open: Option<Vec<String>>,
+    ) -> JsResult<Encoded<Vec<spec::TerminalInfo>>> {
+        let open = open.unwrap_or_default();
+        cx::read(Dep::Terminals(session_id.clone()));
+        let rows: Vec<spec::TerminalInfo> = with_app("Terminal.List", |app| {
+            let row = |id: &str, title: String, number: usize, hidden: bool| spec::TerminalInfo {
+                id: id.to_owned(),
+                title,
+                number: number as i64,
+                hidden,
+            };
+            let ws = app
+                .kernel
+                .slots
+                .get(&crate::terminal::TERMINAL)
+                .workspaces
+                .get(&app.terminal_workspace_key_for_session(&session_id));
+            Ok(match ws {
+                // Still being listed by the server: the tabs the strip holds stay, as before it was asked.
+                Some(ws) if ws.call == crate::terminal::calls::Call::Listing => {
+                    open.iter().map(|id| row(id, String::new(), 0, true)).collect()
+                }
+                Some(ws) if !ws.tabs.is_empty() || ws.failure.is_none() => ws
+                    .tabs
+                    .iter()
+                    .map(|t| row(&t.id, t.title.trim().to_owned(), t.title_number, false))
+                    .collect(),
+                Some(_) => open.iter().map(|id| row(id, String::new(), 0, false)).collect(),
+                None => open.iter().map(|id| row(id, String::new(), 0, true)).collect(),
+            })
+        })?;
+        Ok(Encoded::Value(rows))
+    }
+
     fn available(&self, _ctx: &mut HostCtx<'_>) -> JsResult<bool> {
         Ok(!crate::flag("--read-only"))
     }
@@ -62,105 +143,31 @@ impl binding::Service for TerminalServiceHost {
             Ok(())
         })
     }
+
+    fn open_async(
+        &self,
+        _ctx: &mut HostCtx<'_>,
+        session_id: String,
+        new_terminal: Option<bool>,
+        done: TypedCompleter<spec::TerminalOpened>,
+    ) -> JsResult<()> {
+        with_app("Terminal.OpenAsync", |app| {
+            app.later(Box::new(move |s: &mut App, tx: &mut Tx| {
+                tx.instant();
+                let id = s.open_terminal_for_session(&session_id, new_terminal.unwrap_or(false));
+                done.resolve(spec::TerminalOpened {
+                    id,
+                    placement: s.dock_placement().name().to_owned(),
+                });
+            }));
+            Ok(())
+        })
+    }
 }
 
 /// The `Terminal` service.
 pub fn build(ctx: &mut HostCtx<'_>, vmx: &Rc<Vmx>, obj: Val) -> JsResult<()> {
-    binding::register(ctx, obj, spec_half(vmx.half.kind), Rc::new(TerminalServiceHost))?;
-    // Handwritten opt-out (`rust: false`): accepts nullish `open` array as empty `Vec`.
-    method(ctx, obj, binding::KEY_LIST.as_str(), |ctx, args| {
-        let sid = arg_str(ctx, args, 0)?;
-        let open = if arg_val(args, 1).is_nullish() {
-            Vec::new()
-        } else {
-            arg_str_vec(ctx, args, 1)?
-        };
-        cx::read(Dep::Terminals(sid.clone()));
-        let rows = with_app("Terminal.List", |app| {
-            let row = |id: &str, title: String, number: usize, hidden: bool| {
-                map([
-                    ("id", Data::String(id.to_owned())),
-                    ("title", Data::String(title)),
-                    ("number", Data::Integer(number as i64)),
-                    ("hidden", Data::Bool(hidden)),
-                ])
-            };
-            let ws = app
-                .kernel
-                .slots
-                .get(&crate::terminal::TERMINAL)
-                .workspaces
-                .get(&app.terminal_workspace_key_for_session(&sid));
-            Ok(match ws {
-                // Still being listed by the server: the tabs the strip holds stay, as before it was asked.
-                Some(ws) if ws.call == crate::terminal::calls::Call::Listing => {
-                    open.iter().map(|id| row(id, String::new(), 0, true)).collect()
-                }
-                Some(ws) if !ws.tabs.is_empty() || ws.failure.is_none() => ws
-                    .tabs
-                    .iter()
-                    .map(|t| row(&t.id, t.title.trim().to_owned(), t.title_number, false))
-                    .collect(),
-                Some(_) => open.iter().map(|id| row(id, String::new(), 0, false)).collect(),
-                None => open.iter().map(|id| row(id, String::new(), 0, true)).collect(),
-            })
-        })?;
-        Ok(data_to_val(ctx, &Data::List(rows)))
-    });
-    method(ctx, obj, binding::KEY_ATTACH.as_str(), |ctx, args| {
-        let id = arg_str(ctx, args, 0)?;
-        let Some(sid) = with_app("Terminal.Attach", |app| {
-            Ok(app.active_session_id().map(str::to_owned))
-        })?
-        else {
-            return Ok(Val::NULL);
-        };
-        Ok(session(ctx, &sid, &id))
-    });
-    // A terminal of the routed session, on its server, running the spec's program in its folder;
-    // its tab joins the session's others.
-    method(ctx, obj, binding::KEY_CREATE.as_str(), |ctx, args| {
-        let spec: opencode_plugin_spec::TerminalSpec = arg_decode(ctx, args, 0, "TerminalSpec")?;
-        let (sid, id) = with_app("Terminal.Create", |app| {
-            let sid = app
-                .active_session_id()
-                .map(str::to_owned)
-                .ok_or_else(|| {
-                    JsError::runtime("Terminal.Create needs a session: this window shows none")
-                })?;
-            let cwd = spec.cwd.or(Some(spec.directory));
-            let info = app
-                .start_terminal(&sid, spec.title, cwd, spec.command, spec.args.unwrap_or_default())
-                .map_err(JsError::runtime)?;
-            let id = info.id.clone();
-            let owner = sid.clone();
-            app.later(Box::new(move |s: &mut App, tx: &mut Tx| {
-                tx.instant();
-                s.adopt_terminal(&owner, info);
-            }));
-            Ok((sid, id))
-        })?;
-        Ok(session(ctx, &sid, &id))
-    });
-    async_method(ctx, obj, binding::KEY_OPEN_ASYNC.as_str(), open)
-}
-
-/// Shows the session's terminal tab on the next poll (starting one when asked or it has none),
-/// then answers with its id and where a first terminal opens.
-fn open(ctx: &mut HostCtx<'_>, args: DirectArgs<'_>, done: Completer) -> JsResult<()> {
-    let sid = arg_str(ctx, args, 0)?;
-    let new = arg_opt_bool(args, 1)?;
-    with_app("Terminal.OpenAsync", |app| {
-        app.later(Box::new(move |s: &mut App, tx: &mut Tx| {
-            tx.instant();
-            let id = s.open_terminal_for_session(&sid, new.unwrap_or(false));
-            done.complete(map([
-                ("id", id.map_or(Data::Nil, Data::String)),
-                ("placement", Data::String(s.dock_placement().name().to_owned())),
-            ]));
-        }));
-        Ok(())
-    })
+    binding::register(ctx, obj, spec_half(vmx.half.kind), Rc::new(TerminalServiceHost))
 }
 
 /// A `PtySession` for terminal `id` of session `sid`.

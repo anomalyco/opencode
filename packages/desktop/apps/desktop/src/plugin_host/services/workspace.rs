@@ -9,11 +9,11 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::UNIX_EPOCH;
 
 use opencode_plugin_runtime::bindings::{
-    Encoded, TypedCompleter, services::workspace as binding,
+    Bytes, Encoded, HostHandle, TypedCompleter, services::workspace as binding,
 };
 use opencode_plugin_spec as spec;
 
-use super::{Data, HostCtx, JsError, JsResult, JsVal, Val, arg_str, lazy_signals, method, spec_half};
+use super::{Data, HostCtx, JsError, JsResult, JsVal, Val, lazy_signals, spec_half};
 use crate::App;
 use crate::plugin_host::cx;
 use crate::plugin_host::plugin::{Half, Kind};
@@ -29,8 +29,14 @@ const MAX_LOCAL_WALK_FILES: usize = 20_000;
 const MAX_LIST_ENTRIES: usize = 10_000;
 
 struct WorkspaceHost {
-    plugin_id: Rc<str>,
-    is_window: bool,
+    vmx: Rc<Vmx>,
+}
+
+impl WorkspaceHost {
+    #[inline]
+    fn is_window(&self) -> bool {
+        self.vmx.half.kind == Kind::Window
+    }
 }
 
 impl binding::Service for WorkspaceHost {
@@ -55,12 +61,28 @@ impl binding::Service for WorkspaceHost {
         Ok(())
     }
 
+    fn open_document(
+        &self,
+        ctx: &mut HostCtx<'_>,
+        path: String,
+    ) -> JsResult<HostHandle<spec::CodeDocument>> {
+        super::super::native::files::open_document_spec(ctx, path).map(HostHandle::new)
+    }
+
+    fn open_tree(
+        &self,
+        ctx: &mut HostCtx<'_>,
+        directory: String,
+    ) -> JsResult<HostHandle<spec::FileTreeModel>> {
+        super::super::native::files::open_tree_spec(ctx, directory).map(HostHandle::new)
+    }
+
     fn open_in_apps(&self, _ctx: &mut HostCtx<'_>) -> JsResult<Encoded<Vec<spec::OpenInApp>>> {
         super::net::open_in_apps().map(Into::into)
     }
 
     fn open_in(&self, _ctx: &mut HostCtx<'_>, app_id: String, path: String) -> JsResult<()> {
-        cx::ask(&self.plugin_id, cx::Request::OpenIn { app: app_id, path });
+        cx::ask(&self.vmx.half.id, cx::Request::OpenIn { app: app_id, path });
         Ok(())
     }
 
@@ -120,7 +142,7 @@ impl binding::Service for WorkspaceHost {
         opts: Option<spec::PickFileOptions>,
         done: TypedCompleter<Option<Vec<String>>>,
     ) -> JsResult<()> {
-        pick_file(opts.unwrap_or_default(), done, &self.plugin_id, self.is_window);
+        pick_file(opts.unwrap_or_default(), done, &self.vmx.half.id, self.is_window());
         Ok(())
     }
 
@@ -142,8 +164,23 @@ impl binding::Service for WorkspaceHost {
         opts: Option<spec::PickDirectoryOptions>,
         done: TypedCompleter<Option<String>>,
     ) -> JsResult<()> {
-        pick_directory(opts.unwrap_or_default(), done, &self.plugin_id, self.is_window);
+        pick_directory(opts.unwrap_or_default(), done, &self.vmx.half.id, self.is_window());
         Ok(())
+    }
+
+    fn watch_path(
+        &self,
+        ctx: &mut HostCtx<'_>,
+        path: String,
+    ) -> JsResult<HostHandle<spec::WatchHandle>> {
+        let root = resolve_local_workspace_root()
+            .map_err(|e| JsError::runtime(format!("Workspace.WatchPath: {e}")))?;
+        let waker = cx::with_app(|app| app.plugins.waker.clone()).flatten();
+        self.vmx
+            .half
+            .watchers
+            .watch(ctx, self.vmx.vm.get(), &self.vmx.script_signal, waker, &root, &path)
+            .map(HostHandle::new)
     }
 
     fn create_dir_async(
@@ -180,6 +217,16 @@ impl binding::Service for WorkspaceHost {
         Ok(())
     }
 
+    fn read_bytes_async(
+        &self,
+        _ctx: &mut HostCtx<'_>,
+        path: String,
+        done: TypedCompleter<Option<Bytes>>,
+    ) -> JsResult<()> {
+        super::workspace_fs::read_bytes_spec(path, done);
+        Ok(())
+    }
+
     fn save_file_as_async(
         &self,
         _ctx: &mut HostCtx<'_>,
@@ -187,27 +234,14 @@ impl binding::Service for WorkspaceHost {
         content: Vec<u8>,
         done: TypedCompleter<bool>,
     ) -> JsResult<()> {
-        super::workspace_fs::save_file_as_spec(name, content, done, &self.plugin_id);
+        super::workspace_fs::save_file_as_spec(name, content, done, &self.vmx.half.id);
         Ok(())
     }
 }
 
-/// Registers the contract-bound `Workspace` methods, handwritten `WatchPath`,
-/// and lazy `Workspace` signals (`FileChanged`, `Removed`).
+/// Registers all contract-bound `Workspace` methods and lazy signals (`FileChanged`, `Removed`).
 pub fn build(ctx: &mut HostCtx<'_>, vmx: &Rc<Vmx>, obj: Val) -> JsResult<()> {
-    let host = WorkspaceHost {
-        plugin_id: vmx.half.id.clone(),
-        is_window: vmx.half.kind == Kind::Window,
-    };
-    binding::register(ctx, obj, spec_half(vmx.half.kind), Rc::new(host))?;
-    let v = vmx.clone();
-    method(ctx, obj, binding::KEY_WATCH_PATH.as_str(), move |ctx, args| {
-        let path = arg_str(ctx, args, 0)?;
-        let root = resolve_local_workspace_root()
-            .map_err(|e| JsError::runtime(format!("Workspace.WatchPath: {e}")))?;
-        let waker = cx::with_app(|app| app.plugins.waker.clone()).flatten();
-        v.half.watchers.watch(ctx, v.vm.get(), &v.script_signal, waker, &root, &path)
-    });
+    binding::register(ctx, obj, spec_half(vmx.half.kind), Rc::new(WorkspaceHost { vmx: vmx.clone() }))?;
     lazy_signals(ctx, vmx, obj, binding::SERVICE, binding::SIGNALS)
 }
 

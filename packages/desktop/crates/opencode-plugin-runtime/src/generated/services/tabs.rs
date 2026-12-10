@@ -12,9 +12,9 @@ use rune_psychoscript::bridge::{HostCtx, Key, Val};
 use rune_psychoscript::{Data, JsResult};
 
 use crate::bindings::{
-    EncodeVal, Encoded, HostHandle, RecordWithRaw, TypedCompleter, arg_enum, arg_opt_enum,
-    arg_opt_record, arg_opt_record_with_raw, arg_opt_val, arg_record_with_raw,
-    check_method_half, check_service_half,
+    Bytes, EncodeVal, Encoded, HostHandle, RecordWithRaw, TypedCompleter, arg_enum, arg_opt_enum,
+    arg_opt_record, arg_opt_record_with_raw, arg_opt_str_vec, arg_opt_val, arg_record_vec,
+    arg_record_with_raw, arg_rest_vals, check_method_half, check_service_half,
 };
 use crate::generated::records;
 use crate::js::{
@@ -26,8 +26,6 @@ use crate::js::{
 pub const SERVICE: &str = "Tabs";
 pub const HALVES: &[spec::Half] = &[spec::Half::Window];
 pub const SIGNALS: &[&str] = &["Changed"];
-/// Methods opted out with `"rust": false` in `contract.json` (registered manually alongside [`register`]).
-pub const HANDWRITTEN: &[&str] = &["Open"];
 pub const KEY_LIST: Key = Key::new("List");
 pub const KEY_OPEN: Key = Key::new("Open");
 pub const KEY_FOCUS: Key = Key::new("Focus");
@@ -38,6 +36,8 @@ pub const KEY_MOVE: Key = Key::new("Move");
 pub trait Service: 'static {
     /// All open tabs in strip order.
     fn list(&self, ctx: &mut HostCtx<'_>) -> JsResult<Encoded<Vec<spec::TabInfo>>>;
+    /// Opens or focuses a session or draft tab on any connected server, returning its tab id or `null | undefined`.
+    fn open(&self, ctx: &mut HostCtx<'_>, spec: Option<spec::TabOpenSpec>) -> JsResult<Option<String>>;
     /// Focuses the tab with `tabId`.
     fn focus(&self, ctx: &mut HostCtx<'_>, tab_id: String) -> JsResult<()>;
     /// Closes the tab with `tabId`.
@@ -46,8 +46,7 @@ pub trait Service: 'static {
     fn r#move(&self, ctx: &mut HostCtx<'_>, tab_id: String, index: i64) -> JsResult<()>;
 }
 
-/// Registers the contract-bound `Tabs` methods on `obj` using static keys after checking `half`.
-/// Handwritten opt-outs (attach separately): "Open".
+/// Registers all `Tabs` methods on `obj` using static keys after checking `half`.
 pub fn register<S: Service>(ctx: &mut HostCtx<'_>, obj: Val, half: spec::Half, svc: Rc<S>) -> JsResult<()> {
     check_service_half(SERVICE, HALVES, half)?;
     let svc_0 = Rc::clone(&svc);
@@ -55,14 +54,19 @@ pub fn register<S: Service>(ctx: &mut HostCtx<'_>, obj: Val, half: spec::Half, s
         Ok(svc_0.list(ctx)?.into_val(ctx))
     });
     let svc_1 = Rc::clone(&svc);
-    method(ctx, obj, KEY_FOCUS.as_str(), move |ctx, args| {
-        let p0 = arg_str(ctx, args, 0)?;
-        Ok(svc_1.focus(ctx, p0)?.encode_val(ctx))
+    method(ctx, obj, KEY_OPEN.as_str(), move |ctx, args| {
+        let p0 = arg_opt_record::<spec::TabOpenSpec>(ctx, args, 0, "TabOpenSpec")?;
+        Ok(svc_1.open(ctx, p0)?.encode_val(ctx))
     });
     let svc_2 = Rc::clone(&svc);
+    method(ctx, obj, KEY_FOCUS.as_str(), move |ctx, args| {
+        let p0 = arg_str(ctx, args, 0)?;
+        Ok(svc_2.focus(ctx, p0)?.encode_val(ctx))
+    });
+    let svc_3 = Rc::clone(&svc);
     method(ctx, obj, KEY_CLOSE.as_str(), move |ctx, args| {
         let p0 = arg_str(ctx, args, 0)?;
-        Ok(svc_2.close(ctx, p0)?.encode_val(ctx))
+        Ok(svc_3.close(ctx, p0)?.encode_val(ctx))
     });
     method(ctx, obj, KEY_MOVE.as_str(), move |ctx, args| {
         let p0 = arg_str(ctx, args, 0)?;

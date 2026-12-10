@@ -484,13 +484,8 @@ impl theme_binding::Service for ThemeHost {
     fn is_dark(&self, _ctx: &mut HostCtx<'_>) -> JsResult<bool> {
         with_app("Theme.IsDark", |app| Ok(app.plugins.dark.get()))
     }
-}
 
-/// Builds the `Theme` service object (`Current`, `IsDark`, `Resolve`, `Font`, `Changed`).
-pub(super) fn build_theme(ctx: &mut HostCtx<'_>, vmx: &Rc<Vmx>, obj: Val) -> JsResult<()> {
-    theme_binding::register(ctx, obj, spec_half(vmx.half.kind), Rc::new(ThemeHost))?;
-    method(ctx, obj, theme_binding::KEY_RESOLVE.as_str(), |ctx, args| {
-        let color = arg_str(ctx, args, 0)?;
+    fn resolve(&self, _ctx: &mut HostCtx<'_>, color: String) -> JsResult<Encoded<String>> {
         let dark = with_app("Theme.Resolve", |app| Ok(app.plugins.dark.get()))?;
         let c = if color.starts_with('#') {
             match spec::ColorSpec::parse(&color) {
@@ -503,8 +498,13 @@ pub(super) fn build_theme(ctx: &mut HostCtx<'_>, vmx: &Rc<Vmx>, obj: Val) -> JsR
             crate::plugin_host::vm::palette(&color, dark)
         };
         let c = c.unwrap_or(rune::Color::TRANSPARENT);
-        Ok(ctx.new_str(&c.hex()))
-    });
+        Ok(c.hex().into())
+    }
+}
+
+/// Builds the `Theme` service object (`Current`, `IsDark`, `Resolve`, `Font`, `Changed`).
+pub(super) fn build_theme(ctx: &mut HostCtx<'_>, vmx: &Rc<Vmx>, obj: Val) -> JsResult<()> {
+    theme_binding::register(ctx, obj, spec_half(vmx.half.kind), Rc::new(ThemeHost))?;
     // Handwritten opt-out (`rust: false`): falls back to `"Inter"` for any non-`"mono"` string.
     method(ctx, obj, theme_binding::KEY_FONT.as_str(), |ctx, args| {
         let family = arg_str(ctx, args, 0)?;

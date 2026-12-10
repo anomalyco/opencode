@@ -116,10 +116,9 @@ pub fn get_service(ctx: &mut HostCtx<'_>, vmx: &Rc<Vmx>, name: &str) -> JsResult
         "Sessions" | "Models" | "Server" | "Servers" | "Theme" => {
             session::build(ctx, vmx, name, obj)?
         }
-        "Http" => net::build(ctx, obj)?,
+        "Http" => net::build(ctx, vmx, obj)?,
         "Workspace" => {
             workspace::build(ctx, vmx, obj)?;
-            workspace_fs::build(ctx, obj)?;
             super::native::build(ctx, vmx, name, obj)?;
         }
         "Secrets" => secrets::build(ctx, vmx, obj)?,

@@ -185,7 +185,7 @@ pub static TABS_SERVICE: ServiceSpec = ServiceSpec {
     fields: &[],
     methods: &[
         MethodSpec { name: "List", yields: false, halves: &[], params: &[], ret: "{ TabInfo }" },
-        MethodSpec { name: "Open", yields: false, halves: &[], params: &[ParamSpec { name: "spec", ty: "TabOpenSpec", optional: false }], ret: "string?" },
+        MethodSpec { name: "Open", yields: false, halves: &[], params: &[ParamSpec { name: "spec", ty: "TabOpenSpec", optional: true }], ret: "string?" },
         MethodSpec { name: "Focus", yields: false, halves: &[], params: &[ParamSpec { name: "tabId", ty: "string", optional: false }], ret: "()" },
         MethodSpec { name: "Close", yields: false, halves: &[], params: &[ParamSpec { name: "tabId", ty: "string", optional: false }], ret: "()" },
         MethodSpec { name: "Move", yields: false, halves: &[], params: &[ParamSpec { name: "tabId", ty: "string", optional: false }, ParamSpec { name: "index", ty: "integer", optional: false }], ret: "()" },
@@ -382,12 +382,12 @@ pub static TERMINAL_SERVICE: ServiceSpec = ServiceSpec {
     methods: &[
         MethodSpec { name: "Create", yields: false, halves: &[], params: &[ParamSpec { name: "spec", ty: "TerminalSpec", optional: false }], ret: "PtySession" },
         MethodSpec { name: "Attach", yields: false, halves: &[], params: &[ParamSpec { name: "id", ty: "string", optional: false }], ret: "PtySession?" },
-        MethodSpec { name: "List", yields: false, halves: &[], params: &[ParamSpec { name: "sessionId", ty: "string", optional: false }, ParamSpec { name: "open", ty: "{ string }", optional: false }], ret: "{ TerminalInfo }" },
+        MethodSpec { name: "List", yields: false, halves: &[], params: &[ParamSpec { name: "sessionId", ty: "string", optional: false }, ParamSpec { name: "open", ty: "{ string }", optional: true }], ret: "{ TerminalInfo }" },
         MethodSpec { name: "Available", yields: false, halves: &[], params: &[], ret: "boolean" },
         MethodSpec { name: "New", yields: false, halves: &[], params: &[ParamSpec { name: "sessionId", ty: "string", optional: true }], ret: "()" },
         MethodSpec { name: "Toggle", yields: false, halves: &[], params: &[], ret: "()" },
         MethodSpec { name: "Select", yields: false, halves: &[], params: &[ParamSpec { name: "sessionId", ty: "string", optional: false }, ParamSpec { name: "id", ty: "string", optional: false }, ParamSpec { name: "focus", ty: "boolean", optional: false }], ret: "()" },
-        MethodSpec { name: "OpenAsync", yields: true, halves: &[], params: &[ParamSpec { name: "sessionId", ty: "string", optional: false }, ParamSpec { name: "newTerminal", ty: "boolean", optional: false }], ret: "TerminalOpened" },
+        MethodSpec { name: "OpenAsync", yields: true, halves: &[], params: &[ParamSpec { name: "sessionId", ty: "string", optional: false }, ParamSpec { name: "newTerminal", ty: "boolean", optional: true }], ret: "TerminalOpened" },
     ],
     signals: &[],
 };
@@ -401,7 +401,7 @@ pub static BROWSER_SERVICE: ServiceSpec = ServiceSpec {
         MethodSpec { name: "OpenAsync", yields: true, halves: &[], params: &[ParamSpec { name: "spec", ty: "BrowserOpenSpec", optional: false }], ret: "BrowserTab?" },
         MethodSpec { name: "Tabs", yields: false, halves: &[], params: &[ParamSpec { name: "sessionId", ty: "string", optional: true }], ret: "{ BrowserTab }" },
         MethodSpec { name: "Get", yields: false, halves: &[], params: &[ParamSpec { name: "id", ty: "string", optional: false }], ret: "BrowserTab?" },
-        MethodSpec { name: "List", yields: false, halves: &[], params: &[ParamSpec { name: "sessionId", ty: "string", optional: false }, ParamSpec { name: "open", ty: "{ string }", optional: false }], ret: "{ BrowserTabInfo }" },
+        MethodSpec { name: "List", yields: false, halves: &[], params: &[ParamSpec { name: "sessionId", ty: "string", optional: false }, ParamSpec { name: "open", ty: "{ string }", optional: true }], ret: "{ BrowserTabInfo }" },
         MethodSpec { name: "Active", yields: false, halves: &[], params: &[ParamSpec { name: "sessionId", ty: "string", optional: false }], ret: "BrowserTab?" },
         MethodSpec { name: "Selected", yields: false, halves: &[], params: &[ParamSpec { name: "sessionId", ty: "string", optional: true }], ret: "BrowserTab?" },
         MethodSpec { name: "Focused", yields: false, halves: &[], params: &[], ret: "BrowserTab?" },
@@ -500,7 +500,7 @@ pub static POWER_SERVICE: ServiceSpec = ServiceSpec {
     halves: &[Half::Window, Half::App],
     fields: &[],
     methods: &[
-        MethodSpec { name: "KeepAwake", yields: false, halves: &[], params: &[ParamSpec { name: "reason", ty: "string", optional: false }], ret: "PowerLock" },
+        MethodSpec { name: "KeepAwake", yields: false, halves: &[], params: &[ParamSpec { name: "reason", ty: "string", optional: true }], ret: "PowerLock" },
     ],
     signals: &[],
 };

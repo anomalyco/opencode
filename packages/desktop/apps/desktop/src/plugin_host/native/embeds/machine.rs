@@ -8,7 +8,7 @@ use std::rc::Rc;
 
 use base64::Engine as _;
 use rune::time::Instant;
-use opencode_plugin_runtime::js::map;
+use opencode_plugin_spec as spec;
 use rune_psychoscript::{Completer, Data};
 
 /// Upper bound for inline HTML or `data:text/html` payloads (4 MiB).
@@ -176,8 +176,8 @@ impl EmbedPhase {
         }
     }
 
-    pub fn to_data(&self) -> Data {
-        let (loading, back, fwd, err) = match self {
+    pub fn to_spec(&self) -> spec::EmbedState {
+        let (loading, can_go_back, can_go_forward, err) = match self {
             Self::Unavailable { reason, .. } => (false, false, false, Some(reason.as_str())),
             Self::Loading { can_go_back, can_go_forward, .. } => (true, *can_go_back, *can_go_forward, None),
             Self::Ready { can_go_back, can_go_forward, .. } => (false, *can_go_back, *can_go_forward, None),
@@ -186,15 +186,15 @@ impl EmbedPhase {
             }
             Self::Closed => (false, false, false, None),
         };
-        map([
-            ("status", Data::String(self.status().to_owned())),
-            ("url", Data::String(self.url().to_owned())),
-            ("title", Data::String(self.title().to_owned())),
-            ("loading", Data::Bool(loading)),
-            ("canGoBack", Data::Bool(back)),
-            ("canGoForward", Data::Bool(fwd)),
-            ("error", err.map_or(Data::Nil, |e| Data::String(e.to_owned()))),
-        ])
+        spec::EmbedState {
+            status: self.status().to_owned(),
+            url: self.url().to_owned(),
+            title: self.title().to_owned(),
+            loading,
+            can_go_back,
+            can_go_forward,
+            error: err.map(str::to_owned),
+        }
     }
 
     pub fn version_hash(&self) -> u64 {
