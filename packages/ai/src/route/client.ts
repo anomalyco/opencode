@@ -5,6 +5,7 @@ import { resolve } from "./credential.js"
 import { Endpoint } from "./endpoint.js"
 import { RequestExecutor } from "./executor.js"
 import type { HttpMiddleware, TransportRuntime, WebSocketChannelExecutor } from "./transport/index.js"
+import { WebSocketPool } from "./transport/websocket-pool.js"
 import { applyCachePolicy } from "../cache-policy.js"
 import { costFacts, estimateCost } from "../cost.js"
 import { applyEffortUpdates } from "../effort-updates.js"
@@ -44,9 +45,38 @@ export interface TextOperations {
   readonly generate: GenerateMethod
 }
 
+/** Options the `AI` service's text operations take. `webSocket` is the channel executor that carries the call. */
 export interface StreamOptions {
   readonly http?: HttpMiddleware
   readonly webSocket?: WebSocketChannelExecutor
+}
+
+/**
+ * Options of a text call. `webSocket: { session }` sends the call over that session's socket, from the
+ * `WebSocket.Service` in context, for APIs that offer WebSocket; others use HTTP. A channel executor passes through.
+ */
+export interface CallOptions extends Omit<StreamOptions, "webSocket"> {
+  readonly webSocket?: WebSocketPool.Options | WebSocketChannelExecutor
+}
+
+export interface TriggerCompactCallOptions extends CallOptions {
+  readonly mechanism: "trigger"
+}
+
+/** The executor for a call's `webSocket`; `{ session }` needs a `WebSocket.Service` in context. */
+export const webSocketExecutor = (
+  webSocket: CallOptions["webSocket"],
+): Effect.Effect<WebSocketChannelExecutor | undefined, AIError> => {
+  if (webSocket === undefined || "execute" in webSocket) return Effect.succeed(webSocket)
+  return Effect.serviceOption(WebSocketPool.Service).pipe(
+    Effect.flatMap((source) =>
+      Option.isNone(source)
+        ? ProviderShared.invalidRequest(
+            "webSocket: { session } needs a WebSocket pool: AI.make({ webSocket: true }), or WebSocket.layer() in Effect",
+          )
+        : Effect.succeed(WebSocketPool.executor(source.value, webSocket)),
+    ),
+  )
 }
 
 export interface StreamMethod {

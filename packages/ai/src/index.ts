@@ -1,4 +1,4 @@
-import { Effect, ManagedRuntime, Schema, Stream } from "effect"
+import { Effect, Layer, ManagedRuntime, Schema, Stream } from "effect"
 import { fetchLayer, layerWith, middleware, withMiddleware, type Services } from "./ai.js"
 import { Decision, type DecisionModel, type DecisionQuestions, type DecisionRequestInput } from "./decision.js"
 import { Embedding, type EmbeddingModel, type EmbeddingRequestInput } from "./embedding.js"
@@ -6,14 +6,17 @@ import { type FetchMiddleware, fromFetch } from "./fetch-middleware.js"
 import type { JobOptions } from "./generation.js"
 import { Image, type ImageModel, type ImageRequest, type ImageRequestInput } from "./image.js"
 import { Media } from "./promise-media.js"
+import { WebSocket } from "./promise-websocket.js"
+import { WebSocketSource } from "./promise-websocket-source.js"
 import {
   type CheckpointRequest,
   type CompactionRequest,
   type EndpointCompactOptions,
-  type StreamOptions,
+  type CallOptions,
   type TriggerCompactOptions,
 } from "./route/client.js"
 import { RequestExecutor } from "./route/executor.js"
+import { WebSocketPool } from "./route/transport/websocket-pool.js"
 import {
   AIError,
   InvalidRequestError,
@@ -67,6 +70,12 @@ export interface ClientOptions {
   readonly fetch?: typeof globalThis.fetch
   /** Runs on every request the client makes, outside any per-call `middleware`. */
   readonly middleware?: FetchMiddleware
+  /**
+   * Where calls with `webSocket: { session }` connect. `true` gives the client its own pool, whose sockets stay open
+   * until `dispose()`; a `WebSocket.pool(...)` is shared and lets you close a session; a connector opens one socket per
+   * request.
+   */
+  readonly webSocket?: true | WebSocket.Pool | WebSocket.Connector
 }
 
 export interface RunOptions {
@@ -81,8 +90,12 @@ export interface RunOptions {
 /** Options for reading or writing an asset. Downloads use the asset's own `middleware`, never a caller's. */
 export type AssetRunOptions = Omit<RunOptions, "middleware">
 
-/** Options of an Effect API call, without its Effect-typed `http` and `webSocket`, plus `RunOptions`. */
-type PromiseOptions<Options> = Options extends unknown ? Omit<Options, "http" | "webSocket"> & RunOptions : never
+/** Options of an Effect API call, without its Effect-typed `http` and executor `webSocket`, plus `RunOptions`. */
+type PromiseOptions<Options> = Options extends unknown
+  ? Omit<Options, "http" | "webSocket"> &
+      RunOptions &
+      (Options extends { readonly webSocket?: never } ? unknown : { readonly webSocket?: WebSocket.Options })
+  : never
 
 /** How a queued generation is polled, in milliseconds. */
 export interface Poll {
@@ -138,17 +151,17 @@ const make = (options: ClientOptions = {}) => {
     const Choice extends ToolChoice.Input = ToolChoice.Input,
   >(
     input: LLMRequestInput<Model, Tools, Choice> & { readonly schema: S },
-    options?: PromiseOptions<StreamOptions>,
+    options?: PromiseOptions<CallOptions>,
   ): Promise<ObjectResponse<OutputType<S>>>
   function generate<
     const Model extends LanguageModel,
     Tools extends RequestTools = RequestTools,
     const Choice extends ToolChoice.Input = ToolChoice.Input,
-  >(input: LLMRequestInput<Model, Tools, Choice>, options?: PromiseOptions<StreamOptions>): Promise<TextResponse>
+  >(input: LLMRequestInput<Model, Tools, Choice>, options?: PromiseOptions<CallOptions>): Promise<TextResponse>
   // `run` and `iterate` apply `middleware` around the whole call, so the LLM call gets none of its own.
   function generate(
     input: LLMRequestInput & { readonly schema?: OutputSchema },
-    options?: PromiseOptions<StreamOptions>,
+    options?: PromiseOptions<CallOptions>,
   ) {
     return run(Text.generate(input, { ...options, http: undefined }), options)
   }
@@ -160,17 +173,14 @@ const make = (options: ClientOptions = {}) => {
     const Choice extends ToolChoice.Input = ToolChoice.Input,
   >(
     input: LLMRequestInput<Model, Tools, Choice> & { readonly schema: S },
-    options?: PromiseOptions<StreamOptions>,
+    options?: PromiseOptions<CallOptions>,
   ): AsyncIterable<ObjectEvent<OutputType<S>>>
   function stream<
     const Model extends LanguageModel,
     Tools extends RequestTools = RequestTools,
     const Choice extends ToolChoice.Input = ToolChoice.Input,
-  >(input: LLMRequestInput<Model, Tools, Choice>, options?: PromiseOptions<StreamOptions>): AsyncIterable<StreamEvent>
-  function stream(
-    input: LLMRequestInput & { readonly schema?: OutputSchema },
-    options?: PromiseOptions<StreamOptions>,
-  ) {
+  >(input: LLMRequestInput<Model, Tools, Choice>, options?: PromiseOptions<CallOptions>): AsyncIterable<StreamEvent>
+  function stream(input: LLMRequestInput & { readonly schema?: OutputSchema }, options?: PromiseOptions<CallOptions>) {
     return iterate(Text.stream(input, { ...options, http: undefined }), options)
   }
 
@@ -181,7 +191,7 @@ const make = (options: ClientOptions = {}) => {
     const Choice extends ToolChoice.Input = ToolChoice.Input,
   >(
     input: LLMLoopInput<Model, Tools, Choice> & { readonly schema: S; readonly until?: undefined },
-    options?: PromiseOptions<StreamOptions>,
+    options?: PromiseOptions<CallOptions>,
   ): AsyncIterable<ObjectEvent<OutputType<S>>>
   function loop<
     const Model extends LanguageModel,
@@ -190,14 +200,14 @@ const make = (options: ClientOptions = {}) => {
     const Choice extends ToolChoice.Input = ToolChoice.Input,
   >(
     input: LLMLoopInput<Model, Tools, Choice> & { readonly schema: S; readonly until?: LLMLoopInput["until"] },
-    options?: PromiseOptions<StreamOptions>,
+    options?: PromiseOptions<CallOptions>,
   ): AsyncIterable<LoopObjectEvent<OutputType<S>>>
   function loop<
     const Model extends LanguageModel,
     Tools extends LoopTools = LoopTools,
     const Choice extends ToolChoice.Input = ToolChoice.Input,
-  >(input: LLMLoopInput<Model, Tools, Choice>, options?: PromiseOptions<StreamOptions>): AsyncIterable<StreamEvent>
-  function loop(input: LLMLoopInput & { readonly schema?: OutputSchema }, options?: PromiseOptions<StreamOptions>) {
+  >(input: LLMLoopInput<Model, Tools, Choice>, options?: PromiseOptions<CallOptions>): AsyncIterable<StreamEvent>
+  function loop(input: LLMLoopInput & { readonly schema?: OutputSchema }, options?: PromiseOptions<CallOptions>) {
     return iterate(Text.loop(input, { ...options, http: undefined }), options)
   }
 
@@ -276,7 +286,7 @@ const make = (options: ClientOptions = {}) => {
       const Choice extends ToolChoice.Input = ToolChoice.Input,
     >(
       input: LLMRequestInput<Model, Tools, Choice>,
-      options?: PromiseOptions<StreamOptions>,
+      options?: PromiseOptions<CallOptions>,
     ) => run(Text.text(input, { ...options, http: undefined }), options),
     /** Run one model call that must answer with `schema`, and return the decoded value. */
     object: <
@@ -286,7 +296,7 @@ const make = (options: ClientOptions = {}) => {
       const Choice extends ToolChoice.Input = ToolChoice.Input,
     >(
       input: LLMRequestInput<Model, Tools, Choice> & { readonly schema: S },
-      options?: PromiseOptions<StreamOptions>,
+      options?: PromiseOptions<CallOptions>,
     ): Promise<OutputType<S>> => run(Text.object(input, { ...options, http: undefined }), options),
     stream,
     /** Stream model calls, running their tool calls, until the model stops calling tools or `until` is true. */
@@ -398,7 +408,17 @@ export type Client = ReturnType<typeof make>
 export const AI = { make }
 
 const clientLayer = (options: ClientOptions) => {
-  const base = options.fetch === undefined ? fetchLayer : layerWith(RequestExecutor.fetchHttpWith(options.fetch))
+  const http = options.fetch === undefined ? fetchLayer : layerWith(RequestExecutor.fetchHttpWith(options.fetch))
+  const base =
+    options.webSocket === undefined
+      ? http
+      : http.pipe(
+          Layer.provideMerge(
+            options.webSocket === true
+              ? Layer.effect(WebSocketPool.Service, WebSocketPool.make())
+              : Layer.succeed(WebSocketPool.Service, WebSocketSource.source(options.webSocket)),
+          ),
+        )
   return options.middleware === undefined ? base : middleware(fromFetch(options.middleware), base)
 }
 
@@ -440,7 +460,7 @@ export const tool = <
 export const ai: Omit<Client, "dispose"> = make()
 
 export type { FetchMiddleware } from "./fetch-middleware.js"
-export { Media }
+export { Media, WebSocket }
 export { Api } from "./promise-api.js"
 export { Provider } from "./provider.js"
 export * from "./public.js"

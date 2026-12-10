@@ -1662,6 +1662,69 @@ const layer = TestAI.layer({
 Other modalities and the Promise client have no scripted test double. Test them with a `fetch` that answers the HTTP
 requests: `AI.layerWith(http)` for the Effect API, `AI.make({ fetch })` for the Promise API.
 
+## WebSocket mode
+
+OpenAI Responses can stream over a WebSocket instead of HTTP. A session keeps one socket open across calls, so each call after the first sends `previous_response_id` and only the new input. APIs without WebSocket use HTTP.
+
+Pass `webSocket: { session }` in a call's options. The client decides where sockets come from, in one of three ways.
+
+```ts
+import { AI, WebSocket } from "@opencode/ai"
+
+// 1. The client owns a pool, closed by dispose(). Sockets stay open until then,
+//    so long-lived clients that see many sessions should use a pool (2) and close sessions
+const client = AI.make({ webSocket: true })
+await client.generate({ model, messages }, { webSocket: { session: "chat-123" } })
+
+// 2. A pool you create, configure and close
+const pool = WebSocket.pool({
+  rotateAfter: 50 * 60_000,
+  fallback: "sticky",
+  onEvent: (event) => console.log(event.type, event.session, event.attributes),
+  onHandshake: ({ url, headers }) => ({ url, headers: { ...headers, "x-trace": "1" } }),
+  onSend: ({ frame }) => frame,
+  onReceive: ({ frame }) => frame,
+})
+const shared = AI.make({ webSocket: pool })
+await pool.close("chat-123")
+await pool.closeAll()
+
+// 3. Your own connector: one socket per request, always sent in full
+const custom = AI.make({
+  webSocket: {
+    connect: async (session, { url, headers }) => {
+      const socket = await openSocket(url, headers)
+      return { send: (frame) => socket.send(frame), receive: socket.frames(), close: () => socket.close() }
+    },
+  },
+})
+```
+
+A pool keeps one socket per session and runs one call per session at a time. It replaces a socket before the next send once it reaches `rotateAfter` (55 minutes by default, under OpenAI's 60-minute limit) or when the handshake URL or headers change. A continuation lives on its socket: after a rotation, a rejected continuation or a provider error, the next call sends the full request on a new socket.
+
+When a socket fails to open, or doesn't open within `connectTimeout` (15 seconds), the call uses HTTP. With `fallback: "sticky"`, the default, the session then stays on HTTP until `pool.close(session)`, as it does after 5 consecutive calls lost to the socket or a frame over the server's size limit. `"request"` falls back for that call only, and `"never"` fails the call. A call that receives no frame for its `idleTimeout` fails; it defaults to the request's chunk timeout (`http.timeout.chunk`), else 30 minutes.
+
+A call names its session and optionally its `idleTimeout`; the pool's settings configure everything else. Each hook gets the `session` and the `request` it serves, with its model's options merged. `onHandshake` returns the URL and headers to connect with, and its result selects the socket. `onSend` and `onReceive` return the frame to send or decode. `onEvent` reports `connect`, `connect-failure`, `reuse`, `rotation`, `reconnect`, `send`, `terminal`, `rejection`, `cancellation`, `ambiguous-delivery`, `protocol-failure`, `fallback` and `close`.
+
+A channel is `{ send(frame), receive, close() }`: `receive` is an `AsyncIterable` of frames that ends or throws when the socket closes; a binary frame fails the call. Throw an `AIError` with a `TransportError` to choose how a failure is classified, such as a `1009` close code.
+
+In Effect, a pool is a scoped resource that calls read from context as `WebSocket.Service`. Hooks return Effects.
+
+```ts
+import { AI, ai, WebSocket } from "@opencode/ai/effect"
+
+const layer = Layer.mergeAll(AI.fetchLayer, WebSocket.layer({ fallback: "sticky" }))
+const program = ai.generate({ model, messages }, { webSocket: { session: "chat-123" } }).pipe(Effect.provide(layer))
+
+// Or hold the pool yourself, closed when its scope closes
+const scoped = Effect.gen(function* () {
+  const pool = yield* WebSocket.pool({ onEvent: (event) => Effect.log(event.type) })
+  yield* program.pipe(Effect.provide(Layer.mergeAll(AI.fetchLayer, Layer.succeed(WebSocket.Service, pool))))
+})
+```
+
+A connector in Effect is `{ connect: (session, handshake) => Effect<Channel> }` with `send: (frame) => Effect<void>`, `receive: Stream<string>` and `close: Effect<void>`. Without a connector, a pool opens sockets with the `WebSocketConstructor` in context, else the global `WebSocket` (Bun and Node; browsers can't send handshake headers).
+
 ## Provider compaction
 
 Compaction is opt-in. The package supports automatic compaction in OpenAI/Azure Responses and Anthropic Messages (including Claude on Vertex), and explicit compaction calls in OpenAI/Azure/xAI Responses. Model and deployment support still depends on the provider.
@@ -1921,7 +1984,7 @@ APIs have separate entrypoints:
 - `@opencode/ai/providers/google-vertex/responses`
 - `@opencode/ai/providers/google-vertex/messages`
 
-OpenAI Responses has one semantic route and uses HTTP by default. Advanced callers may supply a per-call WebSocket channel executor through `StreamOptions`; transport policy does not change provider settings, model identity, or route identity. The provider-neutral Open Responses implementation owns the reusable WebSocket request and event contract, while each provider opts in with its own handshake and connection policy. Azure follows the same Chat/Responses split at `providers/azure/chat` and `providers/azure/responses`. Generic OpenAI-compatible Chat remains at `providers/openai-compatible`; the Responses adapter at `providers/openai-compatible/responses` uses the provider-neutral Open Responses protocol. OpenAI Responses extends that baseline with OpenAI tools, event variants, metadata, and defaults. Generic Anthropic Messages-compatible providers use `providers/anthropic-compatible`, which the named Anthropic provider composes. Google Gemini and Amazon Bedrock expose their single native API through their existing provider paths.
+OpenAI Responses has one semantic route and uses HTTP by default. Callers may send it over a pooled WebSocket instead (see [WebSocket mode](#websocket-mode)); transport policy does not change provider settings, model identity, or route identity. The provider-neutral Open Responses implementation owns the reusable WebSocket request and event contract, while each provider opts in with its own handshake and connection policy. Azure follows the same Chat/Responses split at `providers/azure/chat` and `providers/azure/responses`. Generic OpenAI-compatible Chat remains at `providers/openai-compatible`; the Responses adapter at `providers/openai-compatible/responses` uses the provider-neutral Open Responses protocol. OpenAI Responses extends that baseline with OpenAI tools, event variants, metadata, and defaults. Generic Anthropic Messages-compatible providers use `providers/anthropic-compatible`, which the named Anthropic provider composes. Google Gemini and Amazon Bedrock expose their single native API through their existing provider paths.
 
 Vertex Gemini, Vertex Interactions, Vertex Chat, Vertex Responses, and Vertex Messages are separate API entrypoints. All accept `project`, `location`, and an optional `accessToken`; when no explicit token or auth override is supplied they lazily use Google Application Default Credentials. Vertex Gemini and Interactions instead select express mode when `apiKey` or `GOOGLE_VERTEX_API_KEY` is present (explicit `project` or `location` selects ADC over an ambient key). Vertex Chat targets MaaS models through the OpenAI-compatible Chat Completions endpoint, while Vertex Responses targets Grok models and defaults `store` to `false` as required by Vertex. `providers/google-vertex` remains the default alias for `providers/google-vertex/gemini`.
 

@@ -182,6 +182,7 @@ export const transport = <Body>(options: Options): Transport<Body, Prepared, str
               ),
             ),
           driver: prepared.channel.driver,
+          request,
         }
         const execution = yield* executeOptions.webSocket.execute(exchange)
         return {
