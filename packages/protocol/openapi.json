@@ -23249,6 +23249,9 @@
           "pattern": {
             "type": "string"
           },
+          "patternMessage": {
+            "type": "string"
+          },
           "placeholder": {
             "type": "string"
           },
@@ -23311,6 +23314,9 @@
             "maximum": 9007199254740991
           },
           "pattern": {
+            "type": "string"
+          },
+          "patternMessage": {
             "type": "string"
           },
           "placeholder": {

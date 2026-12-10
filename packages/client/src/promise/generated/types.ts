@@ -778,6 +778,7 @@ export type FormStringField = {
   minLength?: number
   maxLength?: number
   pattern?: string
+  patternMessage?: string
   placeholder?: string
   default?: string
   options?: Array<FormOption>
@@ -1169,6 +1170,7 @@ export type FormStringField1 = {
   minLength?: number
   maxLength?: number
   pattern?: string
+  patternMessage?: string
   placeholder?: string
   default?: string
   options?: Array<FormOption>
@@ -4208,6 +4210,7 @@ export type SessionFormCreateInput = {
           readonly minLength?: number
           readonly maxLength?: number
           readonly pattern?: string
+          readonly patternMessage?: string
           readonly placeholder?: string
           readonly default?: string
           readonly options?: ReadonlyArray<{
@@ -4310,6 +4313,7 @@ export type SessionFormCreateInput = {
           readonly minLength?: number
           readonly maxLength?: number
           readonly pattern?: string
+          readonly patternMessage?: string
           readonly placeholder?: string
           readonly default?: string
           readonly options?: ReadonlyArray<{

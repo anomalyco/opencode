@@ -81,7 +81,7 @@ export function formValidateValue(field: FormAnswerField, value: FormValue | und
       return `Must be at most ${field.maxLength} characters`
     if (field.pattern !== undefined) {
       try {
-        if (!new RegExp(field.pattern).test(value)) return `Must match pattern: ${field.pattern}`
+        if (!new RegExp(field.pattern).test(value)) return field.patternMessage ?? `Must match pattern: ${field.pattern}`
       } catch {
         return `Invalid pattern: ${field.pattern}`
       }

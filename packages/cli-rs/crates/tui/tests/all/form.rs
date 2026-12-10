@@ -377,6 +377,11 @@ fn the_helpers_follow_util_form() {
         (string(json!({ "minLength": 3 })), text("ab"), Some("Must be at least 3 characters")),
         (string(json!({ "maxLength": 2 })), text("abc"), Some("Must be at most 2 characters")),
         (string(json!({ "pattern": "^a+$" })), text("ab"), Some("Must match pattern: ^a+$")),
+        (
+            string(json!({ "pattern": "^a+$", "patternMessage": "Enter only a's" })),
+            text("ab"),
+            Some("Enter only a's"),
+        ),
         (string(json!({ "pattern": "(" })), text("ab"), Some("Invalid pattern: (")),
         (string(json!({ "format": "email" })), text("a@b"), Some("Expected an email address")),
         (string(json!({ "format": "email" })), text("a@b.dev"), None),

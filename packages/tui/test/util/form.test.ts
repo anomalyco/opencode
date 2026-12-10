@@ -60,6 +60,7 @@ test("validates every supported field constraint", () => {
   validate(string({ minLength: 3 }), "ab", "Must be at least 3 characters")
   validate(string({ maxLength: 2 }), "abc", "Must be at most 2 characters")
   validate(string({ pattern: "^a+$" }), "bbb", "Must match pattern: ^a+$")
+  validate(string({ pattern: "^a+$", patternMessage: "Enter only a's" }), "bbb", "Enter only a's")
   validate(string({ pattern: "[" }), "value", "Invalid pattern: [")
   validate(string({ format: "email" }), "invalid", "Expected an email address")
   validate(string({ format: "uri" }), "not a URL", "Expected a URL")
