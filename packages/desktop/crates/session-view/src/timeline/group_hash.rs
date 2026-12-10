@@ -167,14 +167,8 @@ fn with_entry<S: TimelineHost, R>(
 
 pub(super) fn rest_trim(kept: &[(u64, String)], full_rest: bool) {
     CACHE.with(|cell| {
-        let Ok(mut m) = cell.try_borrow_mut() else { return };
-        if kept.is_empty() {
-            m.trim_to(0);
-            return;
-        }
-        m.retain_and_shrink(|k, sc| {
-            let keep = kept.iter().any(|(src, id)| *src == k.0 && id == &k.1);
-            if keep && full_rest {
+        super::lru::trim_kept_sessions(cell, kept, |sc| {
+            if full_rest {
                 sc.part_detail.trim_to(PART_REST_KEPT);
                 if sc.ranges.capacity() > sc.ranges.len().max(8).saturating_mul(2) {
                     sc.ranges.shrink_to(sc.ranges.len());
@@ -183,7 +177,6 @@ pub(super) fn rest_trim(kept: &[(u64, String)], full_rest: bool) {
                     sc.detail_ranges.shrink_to(sc.detail_ranges.len());
                 }
             }
-            keep
         });
     });
 }

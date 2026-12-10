@@ -12,6 +12,8 @@ use std::sync::{Arc, Mutex};
 
 use rune::{Image, ImageCache, Pixels, Waker};
 
+use crate::media::parse::{favicon_host, has_image_suffix, percent_decode_path, percent_encode};
+
 use super::FullLoad;
 use super::budget::{self, GLOBAL_MD_BYTES_BUDGET, GLOBAL_MD_PIXEL_BUDGET, GLOBAL_MD_REST_BYTES_BUDGET, GLOBAL_MD_REST_PIXEL_BUDGET, MD_BYTES_BUDGET, MD_MAX_FAILED_ENTRIES, MD_PIXEL_BUDGET, MD_REST_BYTES_BUDGET, MD_REST_PIXEL_BUDGET, PeerScope, Residency, TrimOutcome};
 use super::cache::{FAVICON_MAX_PT, MD_MAX_PT, dimensions, display_scale, is_recent_frame, live_weight, load_full, load_thumb, md_effective_pt, scaled_weight, shrink_map};
@@ -55,6 +57,19 @@ enum Slot {
     /// The next ask decodes them again, with no fetch.
     Held { bytes: Arc<[u8]>, size: Option<[u32; 2]>, last_used: u64, live: Arc<()> },
     Failed(String),
+}
+
+impl Slot {
+    fn demote(&mut self) -> Option<(bool, usize)> {
+        let Slot::Decoding { image, bytes, size, weight, last_used, live, .. } = self else {
+            return None;
+        };
+        let cancelled = !image.is_ready();
+        let freed = live_weight(image, bytes.len(), *weight);
+        let sz = (*size).or_else(|| image.size());
+        *self = Slot::Held { bytes: bytes.clone(), size: sz, last_used: *last_used, live: live.clone() };
+        Some((cancelled, freed))
+    }
 }
 
 /// Where a site's favicon stands (`site-icon.tsx`'s `loading | loaded | failed`).
@@ -164,8 +179,13 @@ impl Default for MdStore {
     }
 }
 
-/// Image extensions Desktop reads (`runtime/server/image.ts`).
-const IMAGE_TYPES: [&str; 9] = ["png", "jpeg", "jpg", "gif", "webp", "svg", "avif", "bmp", "ico"];
+fn notify_landed(version: &AtomicU64, landed: &AtomicBool, waker: Option<&Waker>) {
+    version.fetch_add(1, Ordering::AcqRel);
+    landed.store(true, Ordering::Release);
+    if let Some(w) = waker {
+        w();
+    }
+}
 
 impl MdStore {
     pub fn set_waker(&self, waker: Waker) {
@@ -184,8 +204,7 @@ impl MdStore {
 
     /// Rows that showed alt text while pictures couldn't be fetched build again.
     fn changed(&self) {
-        self.version.fetch_add(1, Ordering::AcqRel);
-        self.landed.store(true, Ordering::Release);
+        notify_landed(&self.version, &self.landed, None);
     }
 
     fn send(&self, event: FetcherEvent) {
@@ -245,36 +264,44 @@ impl MdStore {
         self.get(image_source(directory, src)?, MD_MAX_PT)
     }
 
+    fn load_from_slot(&self, source: &Source) -> Option<FullLoad> {
+        let bytes = match self.slots.borrow().get(source)? {
+            Slot::Fetching => return Some(FullLoad::Fetching),
+            Slot::Failed(_) => return Some(FullLoad::Unavailable),
+            Slot::Decoding { bytes, .. } | Slot::Held { bytes, .. } => bytes.clone(),
+        };
+        Some(self.cache().map_or(FullLoad::Unavailable, |c| FullLoad::Image(load_full(&c, bytes))))
+    }
+
     /// Queries or starts a full-resolution lightbox load without inserting into the thumbnail LRU.
     /// Drains already-completed background reads first and kicks off a refetch if bytes were evicted.
     pub(crate) fn full_load(&self, directory: Option<&str>, src: &str) -> FullLoad {
         let _ = self.land_no_trim();
-        if let Some(bytes) = self.bytes(directory, src) {
-            return self.cache().map_or(FullLoad::Unavailable, |c| FullLoad::Image(load_full(&c, bytes)));
-        }
         let Some(source) = image_source(directory, src) else { return FullLoad::Unavailable };
-        match self.slots.borrow().get(&source) {
-            Some(Slot::Failed(_)) => return FullLoad::Unavailable,
-            Some(Slot::Fetching) => return FullLoad::Fetching,
-            _ => {}
+        if let Some(hit) = self.load_from_slot(&source) {
+            return hit;
         }
-        let _ = self.image(directory, src);
-        match self.slots.borrow().get(&source) {
-            Some(Slot::Fetching) => FullLoad::Fetching,
-            Some(Slot::Decoding { bytes, .. } | Slot::Held { bytes, .. }) => {
-                let bytes = bytes.clone();
-                self.cache().map_or(FullLoad::Unavailable, |c| FullLoad::Image(load_full(&c, bytes)))
+        let _ = self.get(source.clone(), MD_MAX_PT);
+        self.load_from_slot(&source).unwrap_or(FullLoad::Unavailable)
+    }
+
+    fn with_loaded_slot<R>(
+        &self,
+        directory: Option<&str>,
+        src: &str,
+        f: impl FnOnce(&Arc<[u8]>, Option<[u32; 2]>, &Arc<()>) -> R,
+    ) -> Option<R> {
+        match self.slots.borrow().get(&image_source(directory, src)?)? {
+            Slot::Decoding { bytes, size, live, .. } | Slot::Held { bytes, size, live, .. } => {
+                Some(f(bytes, *size, live))
             }
-            Some(Slot::Failed(_)) | None => FullLoad::Unavailable,
+            Slot::Fetching | Slot::Failed(_) => None,
         }
     }
 
     /// Header natural dimensions of markdown image `src`, if known.
     pub(crate) fn natural_size(&self, directory: Option<&str>, src: &str) -> Option<[u32; 2]> {
-        match self.slots.borrow().get(&image_source(directory, src)?)? {
-            Slot::Decoding { size, .. } | Slot::Held { size, .. } => *size,
-            Slot::Fetching | Slot::Failed(_) => None,
-        }
+        self.with_loaded_slot(directory, src, |_, size, _| size).flatten()
     }
 
     fn failure(&self, source: &Source) -> Option<String> {
@@ -298,18 +325,12 @@ impl MdStore {
     /// Returns a retention token cloned into a rendered/memoized image element so active rest
     /// never drops encoded Copy/Save/Reveal/drag bytes while that row stays mounted.
     pub(crate) fn retain_pin(&self, directory: Option<&str>, src: &str) -> Option<Arc<()>> {
-        match self.slots.borrow().get(&image_source(directory, src)?)? {
-            Slot::Decoding { live, .. } | Slot::Held { live, .. } => Some(live.clone()),
-            Slot::Fetching | Slot::Failed(_) => None,
-        }
+        self.with_loaded_slot(directory, src, |_, _, live| live.clone())
     }
 
     /// Markdown image `src`'s encoded bytes, once they've landed.
     pub fn bytes(&self, directory: Option<&str>, src: &str) -> Option<Arc<[u8]>> {
-        match self.slots.borrow().get(&image_source(directory, src)?)? {
-            Slot::Decoding { bytes, .. } | Slot::Held { bytes, .. } => Some(bytes.clone()),
-            Slot::Fetching | Slot::Failed(_) => None,
-        }
+        self.with_loaded_slot(directory, src, |bytes, _, _| bytes.clone())
     }
 
     /// The favicon to draw before a link to `url`, once it has decoded: Google's favicon
@@ -317,7 +338,7 @@ impl MdStore {
     /// local hosts, and until it loads.
     pub fn favicon(&self, url: &str) -> Option<Pixels> {
         let host = favicon_host(url)?;
-        let image = self.get(Source::Web(format!("https://www.google.com/s2/favicons?domain={}&sz=32", encode(&host))), FAVICON_MAX_PT)?;
+        let image = self.get(Source::Web(format!("https://www.google.com/s2/favicons?domain={}&sz=32", percent_encode(&host))), FAVICON_MAX_PT)?;
         (image.is_ready() && image.error().is_none() && image.size().is_some_and(|[w, _]| w > 0)).then(|| image.pixels().clone())
     }
 
@@ -378,11 +399,7 @@ impl MdStore {
         let _ = self.land_no_trim();
         let mut demoted = false;
         for slot in self.slots.borrow_mut().values_mut() {
-            if let Slot::Decoding { image, bytes, size, last_used, live, .. } = slot {
-                let sz = (*size).or_else(|| image.size());
-                *slot = Slot::Held { bytes: bytes.clone(), size: sz, last_used: *last_used, live: live.clone() };
-                demoted = true;
-            }
+            demoted |= slot.demote().is_some();
         }
         let bumped = self.trim_with_global(0, MD_REST_BYTES_BUDGET, None, GLOBAL_MD_REST_PIXEL_BUDGET, GLOBAL_MD_REST_BYTES_BUDGET, false, PeerScope::ParkedOnly, true);
         if demoted && !bumped { self.version.fetch_add(1, Ordering::AcqRel); }
@@ -495,9 +512,7 @@ impl MdStore {
             };
             let (landed, version) = (self.landed.clone(), self.version.clone());
             *self.cache.borrow_mut() = Some(Arc::new(ImageCache::new(Arc::new(move || {
-                version.fetch_add(1, Ordering::AcqRel);
-                landed.store(true, Ordering::Release);
-                waker();
+                notify_landed(&version, &landed, Some(&waker));
             }))));
         }
         self.cache.borrow().clone()
@@ -568,9 +583,7 @@ impl MdStore {
                     Landed { image, bytes, size, weight }
                 });
                 fetched.lock().unwrap_or_else(|e| e.into_inner()).push((source, read));
-                version.fetch_add(1, Ordering::AcqRel);
-                landed.store(true, Ordering::Release);
-                waker();
+                notify_landed(&version, &landed, Some(&waker));
             }
         })
         .is_ok()
@@ -627,12 +640,10 @@ fn trim_slots(
             .map(|(k, _)| k);
         let Some(k) = oldest else { break };
         if let Some(slot) = slots.get_mut(&k)
-            && let Slot::Decoding { image, bytes, size, weight, last_used, live, .. } = slot
+            && let Some((cancelled, freed)) = slot.demote()
         {
-            out.cancelled_decode |= !image.is_ready();
-            pixels = pixels.saturating_sub(live_weight(image, bytes.len(), *weight));
-            let sz = (*size).or_else(|| image.size());
-            *slot = Slot::Held { bytes: bytes.clone(), size: sz, last_used: *last_used, live: live.clone() };
+            out.cancelled_decode |= cancelled;
+            pixels = pixels.saturating_sub(freed);
         }
     }
     let protect_live = cur_frame.is_some();
@@ -655,20 +666,18 @@ fn trim_slots(
             .min_by_key(|(_, active, t)| (*active, *t))
             .map(|(k, _, _)| k);
         let Some(k) = oldest else { break };
-        if let Some(removed) = slots.remove(&k) {
-            match removed {
-                Slot::Decoding { image, bytes, weight, .. } => {
-                    out.cancelled_decode |= !image.is_ready();
-                    pixels = pixels.saturating_sub(live_weight(&image, bytes.len(), weight));
-                    bytes_total = bytes_total.saturating_sub(bytes.len());
-                    out.dropped = true;
-                }
-                Slot::Held { bytes, .. } => {
-                    bytes_total = bytes_total.saturating_sub(bytes.len());
-                    out.dropped = true;
-                }
-                Slot::Fetching | Slot::Failed(_) => {}
+        match slots.remove(&k) {
+            Some(Slot::Decoding { image, bytes, weight, .. }) => {
+                out.cancelled_decode |= !image.is_ready();
+                pixels = pixels.saturating_sub(live_weight(&image, bytes.len(), weight));
+                bytes_total = bytes_total.saturating_sub(bytes.len());
+                out.dropped = true;
             }
+            Some(Slot::Held { bytes, .. }) => {
+                bytes_total = bytes_total.saturating_sub(bytes.len());
+                out.dropped = true;
+            }
+            _ => {}
         }
     }
     let failed = slots.values().filter(|s| matches!(s, Slot::Failed(_))).count();
@@ -689,9 +698,8 @@ fn image_source(directory: Option<&str>, src: &str) -> Option<Source> {
         return None;
     }
     // A machine's file (`lnx:/home/kit/a.png`) reads through the server's machine route.
-    if let Some(path) = decode(raw).and_then(|p| opencode_kit::machine_path::canonical(&p)) {
-        let ext = path.rsplit_once('.').map(|(_, e)| e.to_ascii_lowercase())?;
-        return IMAGE_TYPES.contains(&ext.as_str()).then(|| Source::File { directory: String::new(), path });
+    if let Some(path) = percent_decode_path(raw).and_then(|p| opencode_kit::machine_path::canonical(&p)) {
+        return has_image_suffix(&path).then(|| Source::File { directory: String::new(), path });
     }
     let value = raw.replace(['\\'], "/").replace("%5C", "/").replace("%5c", "/");
     let lower = value.to_ascii_lowercase();
@@ -714,7 +722,7 @@ fn image_source(directory: Option<&str>, src: &str) -> Option<Source> {
         }
         None => value,
     };
-    let path = decode(&path)?;
+    let path = percent_decode_path(&path)?;
     if browser_policy::is_raw_unc_href(&path) || browser_policy::is_unc_or_device_path(&path) {
         return None;
     }
@@ -722,8 +730,7 @@ fn image_source(directory: Option<&str>, src: &str) -> Option<Source> {
     if !drive && path.split_once(':').is_some_and(|(scheme, _)| !scheme.is_empty() && scheme.chars().all(|c| c.is_ascii_alphanumeric() || "+.-".contains(c))) {
         return None;
     }
-    let ext = path.rsplit_once('.').map(|(_, e)| e.to_ascii_lowercase())?;
-    if !IMAGE_TYPES.contains(&ext.as_str()) {
+    if !has_image_suffix(&path) {
         return None;
     }
     if drive || path.starts_with('/') {
@@ -732,53 +739,6 @@ fn image_source(directory: Option<&str>, src: &str) -> Option<Source> {
         return Some(Source::File { directory: dir, path: name.to_owned() });
     }
     Some(Source::File { directory: directory?.to_owned(), path })
-}
-
-/// The host to ask a favicon for: a public name, not GitHub's (it keeps its mark), nor a
-/// reserved, local, credentialed, or private one (`publicFaviconHost`, `privateFaviconSuffix`).
-fn favicon_host(url: &str) -> Option<String> {
-    if !browser_policy::is_public_http_url(url) {
-        return None;
-    }
-    let rest = url.split_once("://").filter(|(s, _)| s.eq_ignore_ascii_case("http") || s.eq_ignore_ascii_case("https"))?.1;
-    let authority = rest.split(['/', '?', '#']).next()?;
-    let host = authority.split(':').next()?.to_ascii_lowercase();
-    if host == "github.com" || host == "home.arpa" || host.ends_with(".home.arpa") {
-        return None;
-    }
-    const PRIVATE: [&str; 9] = [".alt", ".example", ".internal", ".invalid", ".local", ".localhost", ".onion", ".test", ".ts.net"];
-    if PRIVATE.iter().any(|s| host.ends_with(s)) {
-        return None;
-    }
-    let labels: Vec<&str> = host.split('.').collect();
-    let tld = labels.last()?;
-    let public = labels.len() >= 2
-        && (2..=63).contains(&tld.len())
-        && tld.chars().all(|c| c.is_ascii_lowercase())
-        && labels.iter().all(|l| !l.is_empty() && l.len() <= 63 && !l.starts_with('-') && !l.ends_with('-') && l.chars().all(|c| c.is_ascii_alphanumeric() || c == '-'));
-    // Desktop asks with the URL's host, port included.
-    public.then(|| authority.to_ascii_lowercase())
-}
-
-fn encode(s: &str) -> String {
-    s.bytes().map(|b| if b.is_ascii_alphanumeric() || b"-_.!~*'()".contains(&b) { (b as char).to_string() } else { format!("%{b:02X}") }).collect()
-}
-
-fn decode(s: &str) -> Option<String> {
-    let bytes = s.as_bytes();
-    let mut out = Vec::with_capacity(bytes.len());
-    let mut i = 0;
-    while i < bytes.len() {
-        if bytes[i] == b'%' && i + 2 < bytes.len() {
-            let v = u8::from_str_radix(std::str::from_utf8(&bytes[i + 1..i + 3]).ok()?, 16).ok()?;
-            out.push(v);
-            i += 3;
-            continue;
-        }
-        out.push(bytes[i]);
-        i += 1;
-    }
-    String::from_utf8(out).ok().filter(|p| !p.chars().any(char::is_control) && !p.starts_with("//"))
 }
 
 /// What a reply's markdown needs to show pictures: the store and the session's directory.

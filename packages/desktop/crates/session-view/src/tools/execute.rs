@@ -228,35 +228,11 @@ fn rest_flat_calls_cache() {
 }
 
 pub(super) fn rest_trim(full_rest: bool) {
-    FLAT_CALLS_CACHE.with(|cell| {
-        let Ok(mut cache) = cell.try_borrow_mut() else { return };
-        if full_rest {
-            cache.clear();
-            cache.shrink_to_fit();
-            return;
-        }
-        let mut total: usize = cache.iter().map(|(_, b, _)| *b).fold(0, usize::saturating_add);
-        while cache.len() > FLAT_CALLS_MAINT_CAP || (cache.len() > 1 && total > FLAT_CALLS_MAINT_BYTES) {
-            let (_, old_b, _) = cache.remove(0);
-            total = total.saturating_sub(old_b);
-        }
-        if cache.is_empty() {
-            cache.shrink_to_fit();
-        } else if cache.capacity() > cache.len().max(2).saturating_mul(2) {
-            let len = cache.len();
-            cache.shrink_to(len);
-        }
-    });
+    super::byte_lru_rest_trim(&FLAT_CALLS_CACHE, full_rest, FLAT_CALLS_MAINT_CAP, FLAT_CALLS_MAINT_BYTES);
 }
 
 pub(super) fn flat_calls_cache_bytes() -> usize {
-    FLAT_CALLS_CACHE.with(|cell| {
-        cell.try_borrow().map_or(0, |v| {
-            v.capacity()
-                .saturating_mul(std::mem::size_of::<(PlanKey, usize, Rc<FlatCallsPlan>)>())
-                .saturating_add(v.iter().fold(0usize, |a, (_, b, _)| a.saturating_add(*b)))
-        })
-    })
+    super::byte_lru_cache_bytes(&FLAT_CALLS_CACHE)
 }
 
 fn flat_calls_plan(id: &str, payload: &ToolPayload, limit: usize) -> Rc<FlatCallsPlan> {

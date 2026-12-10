@@ -53,13 +53,25 @@ pub fn land<S: TimelineHost>(s: &mut S, session: &str, local: &str, from: &str, 
             tx.scroll_to_y(target, f32::MAX);
         }
     }
+    launch_at_end(s, session, local, from, smooth, tail_mounted, tx);
+}
+
+fn launch_at_end<S: TimelineHost>(
+    s: &mut S,
+    session: &str,
+    local: &str,
+    from: &str,
+    smooth: bool,
+    launch: bool,
+    tx: &mut Tx,
+) {
     if smooth {
         // Clear any earlier `tx.instant()` (e.g. closing an open suggestion/history popover)
         // and opt poll-driven sends (dictation, held-submit) into `SLIDE` motion.
         tx.animated();
         tx.motion(opencode_ui::roll::SLIDE);
         tx.follow_edge();
-        if tail_mounted {
+        if launch {
             tx.unclipped_flights();
             attachments::launch_prompt(s, session, local, from, tx);
         } else {
@@ -73,18 +85,10 @@ pub fn land<S: TimelineHost>(s: &mut S, session: &str, local: &str, from: &str, 
 
 /// Like [`land`], but keeps a scrolled-up timeline where it is instead of jumping to the end.
 pub fn land_in_place<S: TimelineHost>(s: &mut S, session: &str, local: &str, from: &str, tx: &mut Tx) {
+    let smooth = s.smooth_timeline() && !s.reduced_motion();
     if s.ends().at_end(session) {
-        if s.smooth_timeline() && !s.reduced_motion() {
-            tx.animated();
-            tx.unclipped_flights();
-            tx.motion(opencode_ui::roll::SLIDE);
-            tx.follow_edge();
-            attachments::launch_prompt(s, session, local, from, tx);
-        } else {
-            s.working_state().fades.cut();
-            tx.instant();
-        }
-    } else if s.smooth_timeline() && !s.reduced_motion() {
+        launch_at_end(s, session, local, from, smooth, true, tx);
+    } else if smooth {
         s.working_state().fades.cut();
         tx.animated();
         tx.motion(opencode_ui::roll::SLIDE);
@@ -287,62 +291,36 @@ pub trait ComposerHost: TimelineHost {
     fn composer_send_in_place(&mut self, tx: &mut Tx) {
         self.composer_send(tx);
     }
-    fn composer_shift_held(&self) -> bool {
-        false
-    }
+    fn composer_shift_held(&self) -> bool { false }
     /// Whether bare Alt/Option is currently held (for `Alt+Click` to `@`-mention an attachment,
     /// `editor.tsx:990-1018`, `opencode#68157`).
-    fn composer_alt_held(&self) -> bool {
-        false
-    }
+    fn composer_alt_held(&self) -> bool { false }
     /// Attachment key (`inline_attachment_key` or `path_attachment_key`) highlighted in the open
     /// `@` mentions popover, used to highlight that chip and dim the others (`editor.tsx:207`).
-    fn composer_active_attachment(&self) -> Option<String> {
-        None
-    }
+    fn composer_active_attachment(&self) -> Option<String> { None }
     /// Inserts an inline `@` mention pill for composer attachment `key` (`opencode#68157`).
     fn composer_mention_attachment(&mut self, _key: &str, _tx: &mut Tx) {}
     fn composer_stop(&mut self, tx: &mut Tx);
 
-    fn composer_attachments(&self) -> &[Attachment] {
-        &[]
-    }
+    fn composer_attachments(&self) -> &[Attachment] { &[] }
     fn composer_remove_attachment(&mut self, _identity: &str) {}
-    fn composer_paste_attachment(&mut self, _attachment: Attachment) -> bool {
-        false
-    }
+    fn composer_paste_attachment(&mut self, _attachment: Attachment) -> bool { false }
     /// Files pasted from the clipboard (Finder's ⌘C); true when the host attached them.
-    fn composer_paste_files(&mut self, _files: &[std::path::PathBuf]) -> bool {
-        false
-    }
+    fn composer_paste_files(&mut self, _files: &[std::path::PathBuf]) -> bool { false }
     /// Reads the clipboard into the composer (used by the native context-menu Paste item).
-    fn composer_request_paste(&mut self, tx: &mut Tx) {
-        tx.request_paste();
-    }
+    fn composer_request_paste(&mut self, tx: &mut Tx) { tx.request_paste(); }
     fn composer_pick_attachment(&mut self, _tx: &mut Tx) {}
 
-    fn composer_path_attachments(&self) -> &[PathAttachment] {
-        &[]
-    }
+    fn composer_path_attachments(&self) -> &[PathAttachment] { &[] }
     fn composer_remove_path_attachment(&mut self, _path: &str) {}
     /// Uploads still copying, by id, file name and percent sent.
-    fn composer_uploading(&self) -> Vec<(String, String, u32)> {
-        Vec::new()
-    }
+    fn composer_uploading(&self) -> Vec<(String, String, u32)> { Vec::new() }
     /// The upload card's cancel.
     fn composer_cancel_upload(&mut self, _id: &str) {}
-    fn composer_quote_chips(&self, _p: &Pal) -> Vec<El> {
-        Vec::new()
-    }
-    fn composer_secret_chips(&self, _p: &Pal) -> Vec<El> {
-        Vec::new()
-    }
-    fn composer_secret_editor(&self, _p: &Pal) -> Option<El> {
-        None
-    }
-    fn composer_has_extra_payload(&self) -> bool {
-        false
-    }
+    fn composer_quote_chips(&self, _p: &Pal) -> Vec<El> { Vec::new() }
+    fn composer_secret_chips(&self, _p: &Pal) -> Vec<El> { Vec::new() }
+    fn composer_secret_editor(&self, _p: &Pal) -> Option<El> { None }
+    fn composer_has_extra_payload(&self) -> bool { false }
 
     /// The key of the suggestion row the composer's popover highlights (`@`, `/`), which the
     /// prompt names as its active descendant while focus stays in it.
@@ -477,27 +455,24 @@ thread_local! {
     static SUBMIT_STOP_GUARD: std::cell::Cell<StopGuardState> = const { std::cell::Cell::new(StopGuardState::Ready) };
 }
 
-/// Records a pointer click on Send/Steer/Queue (`editor.tsx:1592,1736,1752`, `opencode#67542`).
-pub fn record_send_click<S: ComposerHost>(s: &S) {
-    let now = s.clock();
+fn step_stop_guard(ev: StopGuardEvent) -> StopGuardEffect {
     SUBMIT_STOP_GUARD.with(|cell| {
         let mut st = cell.get();
-        let _ = st.step(StopGuardEvent::SendClicked { now });
+        let eff = st.step(ev);
         cell.set(st);
-    });
+        eff
+    })
+}
+
+/// Records a pointer click on Send/Steer/Queue (`editor.tsx:1592,1736,1752`, `opencode#67542`).
+pub fn record_send_click<S: ComposerHost>(s: &S) {
+    let _ = step_stop_guard(StopGuardEvent::SendClicked { now: s.clock() });
 }
 
 /// Stops the run on a pointer Stop click unless it arrived within [`STOP_AFTER_SEND_SECS`] of a
 /// Send click (`editor.tsx:1587,1720`, `opencode#67542`).
 pub fn stop_from_click<S: ComposerHost>(s: &mut S, tx: &mut Tx) {
-    let now = s.clock();
-    let allow = SUBMIT_STOP_GUARD.with(|cell| {
-        let mut st = cell.get();
-        let eff = st.step(StopGuardEvent::StopClicked { now });
-        cell.set(st);
-        eff == StopGuardEffect::AllowStop
-    });
-    if allow {
+    if step_stop_guard(StopGuardEvent::StopClicked { now: s.clock() }) == StopGuardEffect::AllowStop {
         s.composer_stop(tx);
     }
 }
@@ -558,6 +533,14 @@ fn prompt_dir(field: El, shell: bool) -> El {
 /// Renders only an active request dock (question or permission) without the prompt composer,
 /// used on child/subagent sessions where no composer is shown
 /// (`packages/app/src/session/composer/session-composer-region.tsx:66-98`).
+fn apply_card_surface<S: ComposerHost>(s: &S, p: &Pal, box_el: El, has_face: bool) -> El {
+    if has_face && s.composer_face_bare() {
+        return box_el;
+    }
+    let underlay = if s.composer_border_underlay() { box_el.box_shadow(Pal::ring_out(p.bg_base)) } else { box_el };
+    underlay.fill(composer_fill(p)).elevate(p.raised).clip_soft(0.0)
+}
+
 pub fn request_dock<S: ComposerHost>(s: &S, p: &Pal) -> Option<El> {
     let face = s.composer_face(p)?;
     let box_el = col()
@@ -566,13 +549,7 @@ pub fn request_dock<S: ComposerHost>(s: &S, p: &Pal) -> Option<El> {
         .w_full()
         .max_w(crate::style::dock_w())
         .corners([RADIUS; 4]);
-    let box_el = if s.composer_face_bare() {
-        box_el
-    } else {
-        let underlay = if s.composer_border_underlay() { box_el.box_shadow(Pal::ring_out(p.bg_base)) } else { box_el };
-        underlay.fill(composer_fill(p)).elevate(p.raised).clip_soft(0.0)
-    };
-    Some(box_el.children(face))
+    Some(apply_card_surface(s, p, box_el, true).children(face))
 }
 
 pub fn composer<S: ComposerHost>(s: &S, p: &Pal) -> El {
@@ -644,12 +621,7 @@ pub fn composer_in<S: ComposerHost>(s: &S, p: &Pal, scope: &str) -> El {
     // A face with surfaces of its own keeps its shadows: no card under it and no clip over it.
     // Otherwise `--v2-elevation-raised` (`editor.tsx:248-251`): two drops, a 0.5 pt ring and
     // dark's lit top edge.
-    let box_el = if face.is_some() && s.composer_face_bare() {
-        box_el
-    } else {
-        let underlay = if s.composer_border_underlay() { box_el.box_shadow(Pal::ring_out(p.bg_base)) } else { box_el };
-        underlay.fill(composer_fill(p)).elevate(p.raised).clip_soft(0.0)
-    };
+    let box_el = apply_card_surface(s, p, box_el, face.is_some());
     let held = s.composer_held_height();
     let box_el = match held {
         Some(h) => box_el.h(h),

@@ -51,12 +51,16 @@ pub(super) fn file_run_foot_is_flush(steps: &[Step], output_after: &std::collect
     }
 }
 
+fn thought_key_and_details(steps: &[Step]) -> Option<(String, bool)> {
+    let Some(Step::Thought { msg, index, .. }) = steps.first() else { return None };
+    let has_details = steps.iter().any(|st| matches!(st, Step::Thought { body, .. } if !body.trim().is_empty()));
+    Some((format!("r-{msg}-{index}"), has_details))
+}
+
 /// Whether a thought run is expanded with non-empty text (and thus shows its body and pins its
 /// sticky header).
 fn thought_is_open<S: TimelineHost>(s: &S, steps: &[Step]) -> bool {
-    let Some(Step::Thought { msg, index, .. }) = steps.first() else { return false };
-    let has_details = steps.iter().any(|st| matches!(st, Step::Thought { body, .. } if !body.trim().is_empty()));
-    let key = format!("r-{msg}-{index}");
+    let Some((key, has_details)) = thought_key_and_details(steps) else { return false };
     // Shutting, it still holds its open padding until the fold lands, so nothing under it jumps
     // 400 ms before it moves.
     has_details && (crate::disclosure::is_open(s, &key, s.timeline_detail().expanded(Category::Thinking)) || crate::disclosure::is_shutting(s, &key))
@@ -82,9 +86,7 @@ pub(super) fn has_open_thought<S: TimelineHost>(s: &S, steps: &[Step]) -> bool {
 /// Visual bottom overhang of a thought row (`TRIGGER_INSET` while shut, prose bottom half-leading
 /// while open).
 pub(super) fn thought_foot<S: TimelineHost>(s: &S, steps: &[Step]) -> f32 {
-    let Some(Step::Thought { msg, index, .. }) = steps.first() else { return TRIGGER_INSET };
-    let has_details = steps.iter().any(|st| matches!(st, Step::Thought { body, .. } if !body.trim().is_empty()));
-    let key = format!("r-{msg}-{index}");
+    let Some((key, has_details)) = thought_key_and_details(steps) else { return TRIGGER_INSET };
     let open = has_details && crate::disclosure::is_open(s, &key, s.timeline_detail().expanded(Category::Thinking));
     if open { crate::timeline::rhythm::prose_insets().1 } else { TRIGGER_INSET }
 }

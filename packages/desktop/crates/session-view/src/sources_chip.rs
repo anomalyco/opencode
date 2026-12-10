@@ -154,16 +154,11 @@ fn results(text: &str) -> impl Iterator<Item = &str> {
 /// A web page's site (its host without `www.`), its identity (the site, path without a
 /// trailing slash, and query) and its host.
 fn page(url: &str) -> Option<(String, String, String)> {
-    let rest = url.strip_prefix("https://").or_else(|| url.strip_prefix("http://"))?;
-    let end = rest.find(['/', '?', '#']).unwrap_or(rest.len());
-    let host = rest[..end].rsplit('@').next()?.split(':').next()?.to_lowercase();
-    if host.is_empty() {
-        return None;
-    }
+    let (raw_host, path, query) = page_parts(url)?;
+    let host = raw_host.to_lowercase();
     let site = host.strip_prefix("www.").unwrap_or(&host).to_owned();
-    let tail = rest[end..].split('#').next().unwrap_or_default();
-    let (path, query) = tail.split_once('?').map_or((tail, String::new()), |(p, q)| (p, format!("?{q}")));
-    Some((site.clone(), format!("{site}{}{query}", path.trim_end_matches('/')), host))
+    let q = query.map_or_else(String::new, |q| format!("?{q}"));
+    Some((site.clone(), format!("{site}{path}{q}"), host))
 }
 
 /// The chip (`sources-chip`): 20 tall, 2 then 8 in, fully round on the hover overlay, its tiles

@@ -638,19 +638,98 @@ pub(super) fn store<S: TimelineHost>(
 
 pub(super) fn rest_trim(kept: &[(u64, String)], full_rest: bool) {
     CACHE.with(|cell| {
-        let Ok(mut m) = cell.try_borrow_mut() else { return };
-        if kept.is_empty() {
-            m.trim_to(0);
-            return;
-        }
-        m.retain_and_shrink(|k, sc| {
-            let keep = kept.iter().any(|(src, id)| *src == k.0 && id == &k.1);
-            if keep && full_rest {
+        super::lru::trim_kept_sessions(cell, kept, |sc| {
+            if full_rest {
                 sc.rows.trim_to(ROW_REST_CAP);
             }
-            keep
         });
     });
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(super) fn turn_tail_ver_hash<S: TimelineHost>(
+    s: &S,
+    t: &Transcript,
+    ctx: &TimelineRowCtx,
+    base: BaseStamp<'_>,
+    row_key: &str,
+    reply: Option<usize>,
+    anchor: usize,
+    tail_detail: &super::TurnTailDetail,
+) -> u64 {
+    use crate::detail::Category;
+    use crate::run_state::{LiveActivity, TurnTailState};
+    let (run, busy, tail) = (&tail_detail.run, &tail_detail.busy, &tail_detail.tail);
+    let session = t.session.as_str();
+    let anchor_msg = &t.messages[anchor];
+    let has_text = reply.is_some();
+    let copy_id = t.messages[reply.unwrap_or(anchor)].id();
+    let is_active = s.active_session_id() == Some(session);
+    let (mut tk_buf, mut tk_owned) = ([0u8; 160], String::new());
+    let tk = super::row_build::stack_turn_key(&mut tk_buf, &mut tk_owned, session, run);
+    let draining = reply.is_some_and(|i| s.line_hold().is_draining(session, t.messages[i].id()));
+    let settling = s.working_state().is_settling(session, run);
+    let run_st = s.run_state(session);
+    let tail_state = super::tail::tail_state(s, session, run_st, *busy || draining, settling, anchor_msg);
+    let shown = tail_state.status().is_none() && has_text;
+    let interrupted = matches!(tail_state, TurnTailState::Interrupted);
+    let detail = ctx.detail;
+    let compacting = super::tail::live_compaction(t, s.session_revert(session));
+    let fades_mask = super::tail::sync_fades(s, session, tk, tail_state, &detail, compacting, shown, interrupted, has_text);
+    let footer_vis = fades_mask.is_some_and(|m| m[2]);
+    let words = crate::working::status(s, run_st);
+    let is_thinking = matches!(tail_state, TurnTailState::Live(LiveActivity::Thinking));
+    let live_thought_ver = (is_thinking && detail.placement(Category::Thinking) == crate::detail::Placement::Grouped).then(|| {
+        let lt = super::tail::grouped_live_thoughts(s, t, *busy, is_thinking, &detail);
+        let default_open = detail.expanded(Category::Thinking);
+        let open = lt.as_ref().is_some_and(|lt| lt.has_details && crate::disclosure::is_open(s, &lt.key, default_open));
+        let heading = super::tail::thought_heading(s, session, lt.as_ref(), open);
+        let details = lt.map(|lt| {
+            let closing = lt.has_details && !open && crate::disclosure::is_shutting(s, &lt.key);
+            let async_ver = (open || closing).then(|| {
+                let has_math = lt.parts.iter().any(|pt| rune_kit::math::may_have_math(pt.body));
+                super::row_build::hold_math_if(s, has_math);
+                (has_math.then(super::row_height::math_version_tracked), lt.parts.iter().any(|pt| super::group_hash::has_mermaid_fence(pt.body)).then(|| s.diagrams().open_id()))
+            });
+            let body_hash = (open || closing).then(|| {
+                let mut h = DefaultHasher::new();
+                ctx.fade.to_bits().hash(&mut h);
+                for part in &lt.parts { (part.body, part.streaming).hash(&mut h); }
+                h.finish()
+            });
+            (lt.key, lt.has_details, open, closing, body_hash, async_ver)
+        });
+        (heading, details)
+    });
+    let launch_ver = is_active.then(|| {
+        let f = &s.working_state().fades;
+        (row_key.strip_prefix("tail-").is_some_and(|turn| f.launched(turn)), f.launches())
+    });
+    let retry_stamp = matches!(tail_state, TurnTailState::Live(LiveActivity::Retrying))
+        .then(|| crate::run_state::open_retry(t, s.session_revert(session)).map(|r| crate::turn_errors::retry_copy_for(s, r)))
+        .flatten();
+    let sources = (ctx.sources_enabled && !interrupted).then(|| reply.and_then(|i| super::parts::sources_of(s, t, i))).flatten();
+    let favicons = (sources.is_some() && ctx.sources_icons).then(|| s.media_store().markdown.version());
+    let last_text = reply.and_then(|i| super::parts::last_reply_text(&t.messages[i]));
+    let copy_y = super::parts::footer_top(last_text, sources.is_some());
+    let footer = super::tail::lane_footer(last_text, has_text, interrupted, sources.is_some());
+    let meta = reply.filter(|_| shown || interrupted || footer_vis).map(|i| super::parts::reply_meta_stamp(s, t, i));
+    let copied = crate::copied::is_copied_prefixed(s, "copy-", copy_id);
+    let footer_ver = s.message_footer_version();
+    let footer_info = (footer_ver != 0).then(|| super::tail::turn_footer_info(t, reply.unwrap_or(anchor), tail_state.status().is_none())).flatten();
+    let k = s.knobs();
+    let tail_geom = ([tail.to_bits(), copy_y.to_bits(), footer.to_bits(), crate::knobs::actions_tail(k).duration.to_bits()], crate::knobs::working_knobs_stamp(k));
+    let working_ver = (s.working_state().since(session).map(f64::to_bits), s.working_state().label(), is_active.then(|| s.working_state().transition_gen()));
+    let turn_media_ver = (shown && !interrupted && s.transcript_media()).then(|| crate::media::turn::turn_media_stamp(s, t, reply.unwrap_or(anchor), ctx.media_cfg, ctx.detail));
+    let ver = (
+        ctx.turn(base), &**run, copy_id,
+        [*busy, draining, settling, has_text, is_active, copied, compacting],
+        (run_st, tail_state, words, fades_mask, working_ver),
+        tail_geom,
+        (live_thought_ver, launch_ver, retry_stamp, sources, favicons, meta),
+        (s.turn_tail_extra_version(session), footer_ver, footer_info, turn_media_ver),
+    );
+    hash_content_ver(TAG_TURN_TAIL, ver)
 }
 
 pub(super) fn cache_bytes() -> usize {

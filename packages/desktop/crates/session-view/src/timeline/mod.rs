@@ -435,6 +435,13 @@ pub fn timeline<S: TimelineHost>(s: &S, p: &Pal, id: &str, t: Option<&Transcript
                 // (official `session/timeline/virtualizer.tsx`, opencode#65921), not a control
                 // somewhere else.
                 let highlighted = row_ctx.highlighted_row.as_deref() == Some(r.key.as_str());
+                let make_shell = |shape: Option<u64>| row_build::RowShell {
+                    highlighted,
+                    marks: &marks,
+                    shaped: shape.is_some(),
+                    mark_id: marks.prepare_row(&r.key, shape),
+                    focus_key: &focus_key,
+                };
                 s.with_transcript(&id, |t| {
                     let settle_eligible = i < specs.stable_rows && !r.streaming && !EAGER_ROWS.get();
                     if settle_eligible {
@@ -443,14 +450,7 @@ pub fn timeline<S: TimelineHost>(s: &S, p: &Pal, id: &str, t: Option<&Transcript
                             if hit.hold_math && let Some(m) = s.math_client() {
                                 m.hold();
                             }
-                            let mark_id = marks.prepare_row(&r.key, hit.shape);
-                            let shell = row_build::RowShell {
-                                highlighted,
-                                marks: &marks,
-                                shaped: hit.shape.is_some(),
-                                mark_id,
-                                focus_key: &focus_key,
-                            };
+                            let shell = make_shell(hit.shape);
                             let combined = stamp_cache::combine_shell_ver(hit.ver_hash, Some(shell));
                             return rune::memo(r.key.as_str(), combined, || {
                                 let build = || r.build_unmemoized(s, &p, t, &specs, row_ctx.fade, row_ctx.latest_copy);
@@ -459,27 +459,11 @@ pub fn timeline<S: TimelineHost>(s: &S, p: &Pal, id: &str, t: Option<&Transcript
                             });
                         }
                         let shape = row_height::shape(s, t, r, layout);
-                        let mark_id = marks.prepare_row(&r.key, shape);
-                        let shell = row_build::RowShell {
-                            highlighted,
-                            marks: &marks,
-                            shaped: shape.is_some(),
-                            mark_id,
-                            focus_key: &focus_key,
-                        };
                         let write = stamp_cache::CacheWrite { shape, find_ver };
-                        return r.build_with(s, &p, t, &specs, &row_ctx, Some(shell), Some(write));
+                        return r.build_with(s, &p, t, &specs, &row_ctx, Some(make_shell(shape)), Some(write));
                     }
                     let shape = row_height::shape(s, t, r, layout);
-                    let mark_id = marks.prepare_row(&r.key, shape);
-                    let shell = row_build::RowShell {
-                        highlighted,
-                        marks: &marks,
-                        shaped: shape.is_some(),
-                        mark_id,
-                        focus_key: &focus_key,
-                    };
-                    r.build_with(s, &p, t, &specs, &row_ctx, Some(shell), None)
+                    r.build_with(s, &p, t, &specs, &row_ctx, Some(make_shell(shape)), None)
                 }).unwrap_or_else(|| {
                     let row_el = if highlighted { col().fill(p.accent.alpha(0.12)).radius(8.0) } else { col() };
                     marks.row_shaped(&r.key, row_el, None).focus_return(focus_key.clone())
@@ -750,10 +734,11 @@ pub fn turn_rows(session: &str, out: &mut Vec<RowSpec>, steps: &[Entry], start: 
             Block::Text { key, live, .. } => {
                 out.push(RowSpec { content, key, streaming: live });
             }
-            Block::Events { key, .. } | Block::Subagent { key, .. } => out.push(RowSpec { key, content, streaming: false }),
+            Block::Events { key, .. } | Block::Subagent { key, .. } | Block::Thought { key, .. } | Block::Calls { key, .. } => {
+                out.push(RowSpec { key, content, streaming: false });
+            }
             Block::Question { id, .. } => out.push(RowSpec { key: format!("q-{id}"), content, streaming: false }),
             Block::Secret { id, .. } => out.push(RowSpec { key: format!("sec-{id}"), content, streaming: false }),
-            Block::Thought { key, .. } | Block::Calls { key, .. } => out.push(RowSpec { key, content, streaming: false }),
         }
         prev = Some(tool);
     }

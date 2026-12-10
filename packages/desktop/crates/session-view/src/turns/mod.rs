@@ -736,16 +736,13 @@ fn call<'a>(st: &'a Step<'a>) -> Option<crate::tools::Call<'a>> {
 fn grouped_read(st: &Step) -> bool {
     let Some(t) = st.tool_ref().filter(|t| t.name == "read") else { return false };
     let sum = t.summary();
-    let image = crate::images::shows(t.files) || sum.input.path().is_some_and(|p| {
-        let p = p.to_ascii_lowercase();
-        [".png", ".jpg", ".jpeg", ".gif", ".webp", ".svg", ".avif", ".bmp", ".ico"].iter().any(|e| p.ends_with(e))
-    });
+    let image = crate::images::shows(t.files) || sum.input.path().is_some_and(crate::media::parse::has_image_suffix);
     *t.status != ToolStatus::Error && !image && sum.loaded().is_empty() && sum.repeat_count().is_none()
 }
 
 /// An edit, write or patch that didn't fail: it joins the file card of the steps beside it.
 fn file_tool(st: &Step) -> bool {
-    st.tool_ref().is_some_and(|t| *t.status != ToolStatus::Error && matches!(t.name, "edit" | "multiedit" | "write" | "patch" | "apply_patch"))
+    call(st).is_some_and(|c| crate::tools::is_file_tool(&c))
 }
 
 /// A change a script made, which shows with the files edited beside it.

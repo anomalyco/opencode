@@ -236,12 +236,7 @@ pub fn shows_body_with<S: TimelineHost>(s: &S, cx: Ctx, c: &Call, after_changes:
         }
         "shell" | "bash" => matches!(log::Excerpt::new(console::current_output(s, c)), log::Excerpt::Ends { .. }) || Display::of(s, cx, c, true).open(),
         "execute" if s.full_codemode(cx.session) && !s.flatten_code_mode() => {
-            let call = if c.is_stopped() {
-                Call { status: &ToolStatus::Completed, ..*c }
-            } else {
-                *c
-            };
-            execute::shows_flat_body(&call, after_changes)
+            execute::shows_flat_body(&as_flat_execute(c), after_changes)
         }
         "execute" => false,
         "edit" | "multiedit" | "write" | "patch" | "apply_patch" => files::draws_card(c),
@@ -286,12 +281,7 @@ pub fn view_with<S: TimelineHost>(s: &S, p: &Pal, cx: Ctx, c: &Call, after_chang
             // Under `full_codemode`, keep scripts as one flat Execute block (`tool-display.tsx:84,102`,
             // `opencode#67434`); a stopped flat script draws as completed rather than failed.
             "execute" if s.full_codemode(cx.session) && !s.flatten_code_mode() => {
-                if c.is_stopped() {
-                    let call = Call { status: &ToolStatus::Completed, ..*c };
-                    execute::execute(s, p, cx, &call, after_changes)
-                } else {
-                    execute::execute(s, p, cx, c, after_changes)
-                }
+                execute::execute(s, p, cx, &as_flat_execute(c), after_changes)
             }
             "execute" => codemode::script_tool(s, p, cx, c),
             crate::turns::codemode::CODEMODE_SEARCH_TOOL => codemode::codemode_search_tool(s, p, cx, c),
@@ -482,13 +472,19 @@ pub fn trigger<S: TimelineHost>(s: &S, p: &Pal, cx: Ctx, c: &Call, d: Display, t
     let actions: Vec<El> = action.into_iter().chain(code_act).chain(host).collect();
     // Snap trigger layout when a shell or execute drops its inline command on open so the
     // chevron lands beside "Shell" at once instead of gliding across the width of the row.
-    let line = row().key("line").w_full().h(28.0).gap(2.0).center_y();
+    action_line(row().key("line").w_full().h(28.0).gap(2.0).center_y(), button, actions)
+}
+
+fn as_flat_execute<'a>(c: &'a Call<'a>) -> Call<'a> {
+    if c.is_stopped() { Call { status: &ToolStatus::Completed, ..*c } } else { *c }
+}
+
+pub(super) fn action_line(line: El, button: El, actions: Vec<El>) -> El {
     if actions.is_empty() {
-        return line.child(button.grow(1.0));
+        line.child(button.grow(1.0))
+    } else {
+        line.justify_between().child(button).child(row().key("actions").gap(2.0).center_y().children(actions))
     }
-    // The buttons' glyphs rest hidden (`group_opacity`), the buttons themselves still pressable,
-    // as Desktop's `basic-tool-action` is, pinned to the trailing edge (`timeline-next.css`).
-    line.justify_between().child(button).child(row().key("actions").gap(2.0).center_y().children(actions))
 }
 
 fn title<S: TimelineHost>(s: &S, p: &Pal, t: &str, font: rune::TextStyle, d: Display) -> El {
@@ -656,6 +652,43 @@ pub(crate) fn byte_lru_cache<K, V: Clone>(
         }
         cache.push((k, bytes, v.clone()));
         v
+    })
+}
+
+pub(super) fn byte_lru_rest_trim<K, V>(
+    slot: &'static ByteLruSlot<K, V>,
+    full_rest: bool,
+    maint_cap: usize,
+    maint_bytes: usize,
+) {
+    slot.with(|cell| {
+        let Ok(mut cache) = cell.try_borrow_mut() else { return };
+        if full_rest {
+            cache.clear();
+            cache.shrink_to_fit();
+            return;
+        }
+        let mut total: usize = cache.iter().map(|(_, b, _)| *b).fold(0, usize::saturating_add);
+        while cache.len() > maint_cap || (cache.len() > 1 && total > maint_bytes) {
+            let (_, old_b, _) = cache.remove(0);
+            total = total.saturating_sub(old_b);
+        }
+        if cache.is_empty() {
+            cache.shrink_to_fit();
+        } else if cache.capacity() > cache.len().max(2).saturating_mul(2) {
+            let len = cache.len();
+            cache.shrink_to(len);
+        }
+    });
+}
+
+pub(super) fn byte_lru_cache_bytes<K, V>(slot: &'static ByteLruSlot<K, V>) -> usize {
+    slot.with(|cell| {
+        cell.try_borrow().map_or(0, |v| {
+            v.capacity()
+                .saturating_mul(std::mem::size_of::<(K, usize, V)>())
+                .saturating_add(v.iter().fold(0usize, |a, (_, b, _)| a.saturating_add(*b)))
+        })
     })
 }
 

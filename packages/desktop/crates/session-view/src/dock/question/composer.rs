@@ -431,20 +431,7 @@ pub fn key<S: DockHost>(s: &mut S, ev: &KeyEvent, tx: &mut Tx) -> bool {
         }
         return true;
     }
-    if back(ev) {
-        s.dock().note_interacted(&f.id);
-        dock(s, &f).keyboard = true;
-        if tab > 0 {
-            jump(s, &f, tab - 1, tx);
-        }
-        return true;
-    }
-    if advance(ev) {
-        if !s.dock().allow_submit_key(&f.id, s.clock()) {
-            return true;
-        }
-        dock(s, &f).keyboard = true;
-        enter_answer(s, &f, tab, tx);
+    if step_back_or_advance(s, &f, tab, ev, true, tx) {
         return true;
     }
     if s.dock().is_minimized(&f.id) || editing_here || ev.mods.alt || ev.mods.ctrl || ev.mods.cmd || matches!(ev.key, Key::Command(_)) {
@@ -531,11 +518,8 @@ pub fn key<S: DockHost>(s: &mut S, ev: &KeyEvent, tx: &mut Tx) -> bool {
         let k = f.key(tab);
         let multi = f.multi(tab);
         let d = dock(s, &f);
-        (d.active_option, d.keyboard) = (None, true);
-        d.custom.insert(k.clone());
-        if !multi {
-            d.picks.remove(&k);
-        }
+        d.keyboard = true;
+        super::mark_custom_active(d, &k, multi);
         enter_field(s, &f, tab);
         let edit = s.dock_mut().typed_mut(&f.id, &f.fields[tab].key);
         let end = edit.text.len();
@@ -545,10 +529,7 @@ pub fn key<S: DockHost>(s: &mut S, ev: &KeyEvent, tx: &mut Tx) -> bool {
         tx.focus("q-input", false);
         return true;
     }
-    let digit = match &ev.key {
-        Key::Text(t) if t.chars().count() == 1 => t.chars().next().and_then(|c| c.to_digit(10)).filter(|d| *d >= 1).map(|d| d as usize - 1),
-        _ => None,
-    };
+    let digit = super::digit_option(ev);
     if digit == Some(n) && allow_custom {
         if !tx.key_repeat() {
             s.dock().note_interacted(&f.id);
@@ -582,6 +563,37 @@ pub fn key<S: DockHost>(s: &mut S, ev: &KeyEvent, tx: &mut Tx) -> bool {
 }
 
 /// Re-selects any kept draft when `q-input` regains focus (`session-question-dock-classic.tsx:700`).
+fn step_back_or_advance<S: DockHost>(
+    s: &mut S,
+    f: &Form,
+    tab: usize,
+    ev: &KeyEvent,
+    select_highlighted: bool,
+    tx: &mut Tx,
+) -> bool {
+    if back(ev) {
+        s.dock().note_interacted(&f.id);
+        dock(s, f).keyboard = true;
+        if tab > 0 {
+            jump(s, f, tab - 1, tx);
+        }
+        return true;
+    }
+    if advance(ev) {
+        if !s.dock().allow_submit_key(&f.id, s.clock()) {
+            return true;
+        }
+        dock(s, f).keyboard = true;
+        if select_highlighted {
+            enter_answer(s, f, tab, tx);
+        } else {
+            next(s, f, tx);
+        }
+        return true;
+    }
+    false
+}
+
 fn activate_kept_draft<S: DockHost>(s: &mut S, f: &Form, tab: usize) {
     let k = f.key(tab);
     let has_text = s.dock().typed.get(&k).is_some_and(|t| !t.text.trim().is_empty());
@@ -589,10 +601,7 @@ fn activate_kept_draft<S: DockHost>(s: &mut S, f: &Form, tab: usize) {
     let d = dock(s, f);
     d.active_option = None;
     if has_text {
-        d.custom.insert(k.clone());
-        if !multi {
-            d.picks.remove(&k);
-        }
+        super::mark_custom_active(d, &k, multi);
     }
 }
 
@@ -677,20 +686,7 @@ fn typed_key<S: DockHost>(s: &mut S, ev: &KeyEvent, tx: &mut Tx) -> bool {
         leave_composer_field(s, &f, tab, tx);
         return true;
     }
-    if back(ev) {
-        s.dock().note_interacted(&f.id);
-        dock(s, &f).keyboard = true;
-        if tab > 0 {
-            jump(s, &f, tab - 1, tx);
-        }
-        return true;
-    }
-    if advance(ev) {
-        if !s.dock().allow_submit_key(&f.id, s.clock()) {
-            return true;
-        }
-        dock(s, &f).keyboard = true;
-        next(s, &f, tx);
+    if step_back_or_advance(s, &f, tab, ev, false, tx) {
         return true;
     }
     if ev.mods.cmd || ev.mods.ctrl {

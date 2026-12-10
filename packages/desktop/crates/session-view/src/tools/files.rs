@@ -141,20 +141,7 @@ const OPEN_DIFFS_MAINT_BYTES: usize = 512 << 10;
 fn rest_open_diffs() { rest_trim(true); }
 
 pub(super) fn rest_trim(full_rest: bool) {
-    OPEN_DIFFS.with(|cell| {
-        let Ok(mut cache) = cell.try_borrow_mut() else { return };
-        if full_rest {
-            cache.clear();
-            cache.shrink_to_fit();
-        } else {
-            let mut total: usize = cache.iter().map(|(_, b, _)| *b).fold(0, usize::saturating_add);
-            while cache.len() > OPEN_DIFFS_MAINT_CAP || (cache.len() > 1 && total > OPEN_DIFFS_MAINT_BYTES) {
-                let (_, old_b, _) = cache.remove(0);
-                total = total.saturating_sub(old_b);
-            }
-            if cache.is_empty() { cache.shrink_to_fit(); } else if cache.capacity() > cache.len().max(2).saturating_mul(2) { let len = cache.len(); cache.shrink_to(len); }
-        }
-    });
+    super::byte_lru_rest_trim(&OPEN_DIFFS, full_rest, OPEN_DIFFS_MAINT_CAP, OPEN_DIFFS_MAINT_BYTES);
     if full_rest {
         EDIT_COUNTS.with(|c| if let Ok(mut v) = c.try_borrow_mut() { v.clear(); v.shrink_to_fit(); });
         CHAINED_COUNTS.with(|c| if let Ok(mut v) = c.try_borrow_mut() { v.clear(); v.shrink_to_fit(); });
@@ -170,13 +157,7 @@ pub(super) fn counts_cache_bytes() -> usize {
 }
 
 pub(super) fn open_diffs_cache_bytes() -> usize {
-    OPEN_DIFFS.with(|cell| {
-        cell.try_borrow().map_or(0, |v| {
-            v.capacity()
-                .saturating_mul(std::mem::size_of::<(OpenDiffKey, usize, std::rc::Rc<FileDiff>)>())
-                .saturating_add(v.iter().fold(0usize, |a, (_, b, _)| a.saturating_add(*b)))
-        })
-    })
+    super::byte_lru_cache_bytes(&OPEN_DIFFS)
 }
 
 fn file_diff_bytes(fd: &FileDiff) -> usize {
@@ -535,11 +516,7 @@ fn file_item<S: TimelineHost>(s: &S, p: &Pal, cx: Ctx, group: &str, item: &Item,
     let end = errors.is_none();
     let top = if shape.first { RADIUS } else { 0.0 };
     let bottom = if shape.last && end && !open { RADIUS } else { 0.0 };
-    let (dir, name) = match shown.rfind(['/', '\\']) {
-        Some(at) => (&shown[..=at], &shown[at + 1..]),
-        None => ("", shown),
-    };
-    let words = file_path_label(p, shown, dir, name);
+    let (name, words) = path_name_and_label(p, shown);
     let kind = item.kind();
     let (chained, counts) = if open {
         let ch = item.chained();
@@ -626,52 +603,43 @@ fn file_item<S: TimelineHost>(s: &S, p: &Pal, cx: Ctx, group: &str, item: &Item,
         // lines stay inside the border without clipping the border stroke. No reveal transition:
         // official mounts the diff directly (`patch.tsx:157-167`, `accordion.css`) without
         // re-animating sibling rows or the enclosing group.
-        let inner = (corner - 1.0).max(0.0);
-        let body = col()
-            .key("body")
-            .w_full()
-            .child(readable(p, views));
-        let body = if inner > 0.0 {
-            body.corners([0.0, 0.0, inner, inner]).clip_corners([0.0, 0.0, inner, inner])
-        } else {
-            body.clip_soft(0.0)
-        };
-        let content = col()
-            .key("content")
-            .w_full()
-            .mt(-1.0)
-            .border(1.0, p.border)
-            .border_layout()
-            .fill(p.layer1)
-            .corners([0.0, 0.0, corner, corner])
-            .transition(rune::Transition::none())
-            .child(body);
-        out = out.child(content);
+        let body = col().key("body").w_full().child(readable(p, views));
+        out = out.child(stacked_section(p, "content", p.layer1, corner, body).transition(rune::Transition::none()));
     }
     if let Some(errors) = errors {
         // An intentional Rune extra: Desktop lists a file's errors under a lone edit or write but
         // never in a group's file card. Here they close the file's part of the card, 1 pt up so a
         // uniform 1 pt border overlaps the row or change above and keeps rounded bottom corners.
         let err_r = if shape.last { RADIUS } else { 0.0 };
-        let inner = (err_r - 1.0).max(0.0);
-        let err_inner = if inner > 0.0 {
-            errors.corners([0.0, 0.0, inner, inner]).clip_corners([0.0, 0.0, inner, inner])
-        } else {
-            errors.clip_soft(0.0)
-        };
-        out = out.child(
-            col()
-                .key("errors")
-                .w_full()
-                .mt(-1.0)
-                .border(1.0, p.border)
-                .border_layout()
-                .fill(p.bg_base)
-                .corners([0.0, 0.0, err_r, err_r])
-                .child(err_inner),
-        );
+        out = out.child(stacked_section(p, "errors", p.bg_base, err_r, errors));
     }
     out
+}
+
+fn stacked_section(p: &Pal, key: &'static str, fill: rune::Color, corner: f32, body: El) -> El {
+    let inner = (corner - 1.0).max(0.0);
+    let body = if inner > 0.0 {
+        body.corners([0.0, 0.0, inner, inner]).clip_corners([0.0, 0.0, inner, inner])
+    } else {
+        body.clip_soft(0.0)
+    };
+    col()
+        .key(key)
+        .w_full()
+        .mt(-1.0)
+        .border(1.0, p.border)
+        .border_layout()
+        .fill(fill)
+        .corners([0.0, 0.0, corner, corner])
+        .child(body)
+}
+
+fn path_name_and_label<'a>(p: &Pal, shown: &'a str) -> (&'a str, El) {
+    let (dir, name) = match shown.rfind(['/', '\\']) {
+        Some(at) => (&shown[..=at], &shown[at + 1..]),
+        None => ("", shown),
+    };
+    (name, file_path_label(p, shown, dir, name))
 }
 
 /// A file row's path, reading left to right beside its icon: `dir/` muted and `name` bright.
@@ -728,11 +696,7 @@ pub(super) fn counts_row_summary<S: TimelineHost>(
 ) -> El {
     let (path, status, a, d) = (&*file.file, file.status.map(|st| st.as_str()), file.additions, file.deletions);
     let shown = super::session_relative(s, cx.session, path);
-    let (dir, name) = match shown.rfind(['/', '\\']) {
-        Some(at) => (&shown[..=at], &shown[at + 1..]),
-        None => ("", shown),
-    };
-    let words = file_path_label(p, shown, dir, name);
+    let (name, words) = path_name_and_label(p, shown);
     // Intentionally match `file_item`'s 13 px medium sans "Created"/"Deleted" badge rather than
     // official `ScriptChangeCounts` (`tool-renderer.tsx:1312-1320`), which reused the 14 px mono
     // `diff-changes-*` classes for the words and mismatched adjacent diff rows in the same card.

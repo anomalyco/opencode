@@ -265,28 +265,19 @@ impl PickerCatalog {
     /// via `seen_ptrs`.
     pub fn estimated_bytes(&self, seen_ptrs: &mut HashSet<usize>) -> usize {
         let mut total = self.configured.as_ref().map_or(0, model_ref_bytes);
-        if seen_ptrs.insert(Arc::as_ptr(&self.providers.0) as usize) {
-            total = total.saturating_add(providers_bytes(&self.providers.0));
-        }
-        if seen_ptrs.insert(Arc::as_ptr(&self.models.0) as usize) {
-            total = total.saturating_add(self.models.0.heap_bytes(seen_ptrs));
-        }
-        if seen_ptrs.insert(Arc::as_ptr(&self.agents.0) as usize) {
-            total = total.saturating_add(agents_bytes(&self.agents.0));
-        }
-        for e in &self.cache.providers.entries {
-            if seen_ptrs.insert(Arc::as_ptr(&e.value) as usize) {
-                total = total.saturating_add(providers_bytes(&e.value));
+        for arc in std::iter::once(&self.providers.0).chain(self.cache.providers.entries.iter().map(|e| &e.value)) {
+            if seen_ptrs.insert(Arc::as_ptr(arc) as usize) {
+                total = total.saturating_add(providers_bytes(arc));
             }
         }
-        for e in &self.cache.models.entries {
-            if seen_ptrs.insert(Arc::as_ptr(&e.value) as usize) {
-                total = total.saturating_add(e.value.heap_bytes(seen_ptrs));
+        for arc in std::iter::once(&self.models.0).chain(self.cache.models.entries.iter().map(|e| &e.value)) {
+            if seen_ptrs.insert(Arc::as_ptr(arc) as usize) {
+                total = total.saturating_add(arc.heap_bytes(seen_ptrs));
             }
         }
-        for e in &self.cache.agents.entries {
-            if seen_ptrs.insert(Arc::as_ptr(&e.value) as usize) {
-                total = total.saturating_add(agents_bytes(&e.value));
+        for arc in std::iter::once(&self.agents.0).chain(self.cache.agents.entries.iter().map(|e| &e.value)) {
+            if seen_ptrs.insert(Arc::as_ptr(arc) as usize) {
+                total = total.saturating_add(agents_bytes(arc));
             }
         }
         total
@@ -294,29 +285,39 @@ impl PickerCatalog {
 }
 
 impl Pickers {
+    fn try_apply_simple_slice<V: Shrinkable>(
+        &mut self,
+        content_id: u64,
+        global: &GlobalShared<u64, V>,
+        read_local: impl FnOnce(&ParsedCache) -> (u64, bool),
+        take_local: impl FnOnce(&mut ParsedCache) -> Option<Arc<V>>,
+        install: impl FnOnce(&mut Self, u64, Arc<V>),
+    ) -> bool {
+        if content_id == 0 {
+            return false;
+        }
+        let (active_cid, has_local) = read_local(&Tracked::untracked(&self.catalog).cache);
+        if active_cid == content_id {
+            return true;
+        }
+        let hit = if has_local { take_local(&mut self.catalog.cache) } else { global.get(content_id) };
+        let Some(hit) = hit else { return false };
+        install(self, content_id, hit);
+        true
+    }
+
     /// Installs `/api/provider` identified by `content_id` if already cached in this server's
     /// 2-slot LRU or the process-wide shared table, without touching `Tracked<PickerCatalog>` on
     /// miss. Non-zero `content_id` values **must be process-wide unique** across all servers.
     /// Caller must invoke [`Self::sync_model_groups`] after applying a batch of catalog lists.
     pub fn try_apply_cached_providers(&mut self, content_id: u64) -> bool {
-        if content_id == 0 {
-            return false;
-        }
-        let has_local = {
-            let cat = Tracked::untracked(&self.catalog);
-            if cat.cache.active_providers == content_id {
-                return true;
-            }
-            cat.cache.providers.contains(content_id)
-        };
-        let hit = if has_local {
-            self.catalog.cache.providers.take(content_id)
-        } else {
-            global_providers().get(content_id)
-        };
-        let Some(hit) = hit else { return false };
-        self.install_providers_arc(content_id, hit);
-        true
+        self.try_apply_simple_slice(
+            content_id,
+            global_providers(),
+            |c| (c.active_providers, c.providers.contains(content_id)),
+            |c| c.providers.take(content_id),
+            Self::install_providers_arc,
+        )
     }
 
     /// Installs `/api/provider` identified by `content_id`, sharing one `Arc` across all servers.
@@ -336,14 +337,12 @@ impl Pickers {
 
     fn install_providers_arc(&mut self, content_id: u64, next: Arc<ParsedProviders>) {
         let cat = &mut *self.catalog;
-        let prev_cid = cat.cache.active_providers;
+        let prev_cid = std::mem::replace(&mut cat.cache.active_providers, content_id);
         let prev = cat.take_providers_arc();
         if prev_cid != 0 {
-            let shared = global_providers().intern_arc(prev_cid, prev);
-            cat.cache.providers.insert(prev_cid, shared);
+            cat.cache.providers.insert(prev_cid, global_providers().intern_arc(prev_cid, prev));
         }
         cat.set_providers_arc(next);
-        cat.cache.active_providers = content_id;
     }
 
     /// Installs `/api/config` identified by `content_id`, swapping from the 2-slot LRU on hit.
@@ -436,24 +435,13 @@ impl Pickers {
     /// LRU or the process-wide shared table, without touching `Tracked<PickerCatalog>` on miss.
     /// Non-zero `content_id` values **must be process-wide unique** across all servers.
     pub fn try_apply_cached_agents(&mut self, content_id: u64) -> bool {
-        if content_id == 0 {
-            return false;
-        }
-        let has_local = {
-            let cat = Tracked::untracked(&self.catalog);
-            if cat.cache.active_agents == content_id {
-                return true;
-            }
-            cat.cache.agents.contains(content_id)
-        };
-        let hit = if has_local {
-            self.catalog.cache.agents.take(content_id)
-        } else {
-            global_agents().get(content_id)
-        };
-        let Some(hit) = hit else { return false };
-        self.install_agents_arc(content_id, hit);
-        true
+        self.try_apply_simple_slice(
+            content_id,
+            global_agents(),
+            |c| (c.active_agents, c.agents.contains(content_id)),
+            |c| c.agents.take(content_id),
+            Self::install_agents_arc,
+        )
     }
 
     /// Installs `/api/agent` identified by `content_id`, sharing one `Arc` across all servers.
@@ -472,14 +460,12 @@ impl Pickers {
 
     fn install_agents_arc(&mut self, content_id: u64, next: Arc<ParsedAgents>) {
         let cat = &mut *self.catalog;
-        let prev_cid = cat.cache.active_agents;
+        let prev_cid = std::mem::replace(&mut cat.cache.active_agents, content_id);
         let prev = cat.take_agents_arc();
         if prev_cid != 0 {
-            let shared = global_agents().intern_arc(prev_cid, prev);
-            cat.cache.agents.insert(prev_cid, shared);
+            cat.cache.agents.insert(prev_cid, global_agents().intern_arc(prev_cid, prev));
         }
         cat.set_agents_arc(next);
-        cat.cache.active_agents = content_id;
     }
 
     /// Relabels `catalog.models[*].group` from `catalog.providers` once when the active models

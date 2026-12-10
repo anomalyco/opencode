@@ -123,14 +123,34 @@ impl PreparedImage {
     }
 }
 
+fn each_attachment_slice_rev(messages: &[Message], mut visit: impl FnMut(&[Attachment], f32)) {
+    use opencode_kit::model::{Part, user_files};
+    for m in messages.iter().rev() {
+        match m {
+            Message::User { id, .. } => {
+                let files = user_files(id);
+                visit(&files, slice_max_pt(&files));
+            }
+            Message::Assistant(a) => {
+                let max_pt = assistant_max_pt(&a.parts);
+                for p in a.parts.iter().rev() {
+                    if let Part::Tool(t) = p {
+                        visit(t.files(), max_pt);
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
 /// Called only on the page worker. Newest attachments first, decoded at thumbnail scale and
 /// bounded so page prefetch never spikes CPU RAM; older history stays demand-loaded.
 pub fn prepare_images(messages: &[Message], cache: &ImageCache) -> Vec<PreparedImage> {
-    use opencode_kit::model::{Part, user_files};
     let scale = display_scale();
     let mut prepared = Vec::new();
     let mut weight = 0usize;
-    let mut add_slice = |files: &[Attachment], max_pt: f32| {
+    each_attachment_slice_rev(messages, |files, max_pt| {
         let max_px = target_px(max_pt, scale);
         for f in files.iter().rev() {
             if !decodable(&f.mime) || f.media.is_some() || f.bytes.is_empty() || prepared.len() >= cache::PREPARE_MAX_IMAGES {
@@ -142,43 +162,19 @@ pub fn prepare_images(messages: &[Message], cache: &ImageCache) -> Vec<PreparedI
             weight += w;
             prepared.push(PreparedImage::with_size(cache, f.bytes.clone(), &f.mime, size, max_pt, scale));
         }
-    };
-    for m in messages.iter().rev() {
-        match m {
-            Message::User { id, .. } => { let files = user_files(id); add_slice(&files, slice_max_pt(&files)); }
-            Message::Assistant(a) => {
-                let max_pt = assistant_max_pt(&a.parts);
-                a.parts.iter().rev().for_each(|p| if let Part::Tool(t) = p { add_slice(t.files(), max_pt); });
-            }
-            _ => {}
-        }
-    }
+    });
     prepared
 }
 
 /// How many decodable images a page carries inline, and their encoded bytes.
 pub fn inline_images(messages: &[Message]) -> (usize, usize) {
-    use opencode_kit::model::{Part, user_files};
     let (mut count, mut bytes) = (0, 0);
-    let mut add = |f: &Attachment| {
-        if decodable(&f.mime) && f.media.is_none() {
+    each_attachment_slice_rev(messages, |files, _| {
+        for f in files.iter().filter(|f| decodable(&f.mime) && f.media.is_none()) {
             count += 1;
             bytes += f.bytes.len();
         }
-    };
-    for m in messages {
-        match m {
-            Message::User { id, .. } => user_files(id).iter().for_each(&mut add),
-            Message::Assistant(a) => {
-                for p in &a.parts {
-                    if let Part::Tool(t) = p {
-                        t.files().iter().for_each(&mut add);
-                    }
-                }
-            }
-            _ => {}
-        }
-    }
+    });
     (count, bytes)
 }
 
@@ -288,10 +284,10 @@ impl MediaStore {
     /// newest-first cap and pixel budget so excess screenshots stay demand-loaded on mount
     /// instead of hashing on the UI thread or self-evicting `PIXEL_BUDGET` while opening.
     pub fn transcript_ready(&self, t: &Transcript) -> bool {
-        use opencode_kit::model::{Part, user_files};
         let scale = display_scale();
         let (mut ready, mut checked, mut weight) = (true, 0usize, 0usize);
-        let mut check_slice = |files: &[Attachment], max_pt: f32| {
+        let window = &t.messages[t.messages.len().saturating_sub(LATEST)..];
+        each_attachment_slice_rev(window, |files, max_pt| {
             let max_px = target_px(max_pt, scale);
             for f in files.iter().rev() {
                 if !decodable(&f.mime) || (f.media.is_none() && f.bytes.is_empty()) || checked >= cache::PREPARE_MAX_IMAGES {
@@ -304,17 +300,7 @@ impl MediaStore {
                 ready &= self.image_sized(f, max_pt).is_some_and(|i| i.is_ready())
                     || matches!(self.fetched(f), Some(Fetched::Failed(_)));
             }
-        };
-        for message in t.messages.iter().rev().take(LATEST) {
-            match message {
-                Message::User { id, .. } => { let files = user_files(id); check_slice(&files, slice_max_pt(&files)); }
-                Message::Assistant(a) => {
-                    let max_pt = assistant_max_pt(&a.parts);
-                    a.parts.iter().rev().for_each(|p| if let Part::Tool(t) = p { check_slice(t.files(), max_pt); });
-                }
-                _ => {}
-            }
-        }
+        });
         ready
     }
 
@@ -409,22 +395,28 @@ impl MediaStore {
         self.evict_pixels(if parked { PARKED_PIXEL_BUDGET } else { PIXEL_BUDGET }, Pin::None);
     }
 
+    fn known_size(&self, f: &Attachment, include_decoded: bool) -> Option<[u32; 2]> {
+        match &f.media {
+            Some(hash) => self.slot.ref_sizes.borrow().get(hash).copied().or_else(|| self.slot.refs.borrow().get(hash).and_then(|s| s.size())),
+            None => self
+                .slot
+                .images
+                .borrow()
+                .get(&(f.bytes.as_ptr() as usize, f.bytes.len()))
+                .and_then(|e| e.prepared.size.or_else(|| include_decoded.then(|| e.prepared.image.size()).flatten()))
+                .or_else(|| dimensions(&f.bytes)),
+        }
+    }
+
     /// The image's own shape at most 320×240 points (2× pixels). A ref's shape is known once its
     /// bytes land; until then it holds a 160×120 box.
     pub fn thumbnail_size(&self, f: &Attachment) -> (f32, f32) {
-        let size = match &f.media {
-            Some(hash) => self.slot.ref_sizes.borrow().get(hash).copied().or_else(|| self.slot.refs.borrow().get(hash).and_then(|s| s.size())),
-            None => self.slot.images.borrow().get(&(f.bytes.as_ptr() as usize, f.bytes.len())).and_then(|e| e.prepared.size.or_else(|| e.prepared.image.size())).or_else(|| dimensions(&f.bytes)),
-        };
-        size.map_or((160.0, 120.0), |[w, h]| fit(w as f32 / 2.0, h as f32 / 2.0, 320.0, 240.0))
+        self.known_size(f, true).map_or((160.0, 120.0), |[w, h]| fit(w as f32 / 2.0, h as f32 / 2.0, 320.0, 240.0))
     }
 
     /// Natural pixel dimensions from the image header, if known, for the lightbox viewer.
     pub(crate) fn natural_size(&self, f: &Attachment) -> Option<[u32; 2]> {
-        match &f.media {
-            Some(hash) => self.slot.ref_sizes.borrow().get(hash).copied().or_else(|| self.slot.refs.borrow().get(hash).and_then(|s| s.size())),
-            None => self.slot.images.borrow().get(&(f.bytes.as_ptr() as usize, f.bytes.len())).and_then(|e| e.prepared.size).or_else(|| dimensions(&f.bytes)),
-        }
+        self.known_size(f, false)
     }
 
     /// Where `media:` refs' bytes come from.
@@ -476,6 +468,12 @@ impl MediaStore {
                 }
                 return Some(img);
             }
+            let finish_ref = |img: Image, size, bytes, max_px, weight| {
+                self.adopt_ref(hash, img.clone(), size, bytes, max_px, weight, now);
+                self.evict_pixels(PIXEL_BUDGET, Pin::Ref(hash));
+                self.evict_ref_bytes(REF_BYTES_BUDGET, Some(hash), true);
+                Some(img)
+            };
             if let Some(p) = self.inline_copy(hash) {
                 // Upgrade composer-sized thumbnails (160 pt) to timeline resolution when adopted.
                 let (img, max_px, weight) = if p.max_px >= wanted_px {
@@ -485,10 +483,7 @@ impl MediaStore {
                     let (img, max_px) = load_thumb(&cache, p.bytes.clone(), &a.mime, p.size, max_pt, scale);
                     (img, max_px, scaled_weight(p.size, max_px))
                 };
-                self.adopt_ref(hash, img.clone(), p.size, p.bytes, max_px, weight, now);
-                self.evict_pixels(PIXEL_BUDGET, Pin::Ref(hash));
-                self.evict_ref_bytes(REF_BYTES_BUDGET, Some(hash), true);
-                return Some(img);
+                return finish_ref(img, p.size, p.bytes, max_px, weight);
             }
             let Fetched::Ready(bytes) = self.media.get(hash, self.waker.as_ref()) else {
                 return None;
@@ -496,10 +491,7 @@ impl MediaStore {
             let size = dimensions(&bytes);
             let cache = self.image_cache();
             let (img, max_px) = load_thumb(&cache, bytes.clone(), &a.mime, size, max_pt, scale);
-            self.adopt_ref(hash, img.clone(), size, bytes, max_px, scaled_weight(size, max_px), now);
-            self.evict_pixels(PIXEL_BUDGET, Pin::Ref(hash));
-            self.evict_ref_bytes(REF_BYTES_BUDGET, Some(hash), true);
-            return Some(img);
+            return finish_ref(img, size, bytes, max_px, scaled_weight(size, max_px));
         }
 
         if a.bytes.is_empty() {
@@ -653,22 +645,7 @@ pub fn markdown_pictures<S: TimelineHost>(p: &Pal, md: rune_kit::Markdown, m: ma
                     .cursor(rune::Cursor::ZoomIn)
                     .on_press(move |s: &mut S, tx: &mut rune::Tx| {
                         let _ = &retain;
-                        let strip = viewer::reply_strip(s, &id);
-                        let md = &s.media_store().markdown;
-                        let load = md.full_load(dir.as_deref(), &src);
-                        let natural = md.natural_size(dir.as_deref(), &src);
-                        viewer::open(
-                            s,
-                            Viewing {
-                                id: id.clone(),
-                                name: name.clone(),
-                                resolution: viewer::Resolution::from_load(load, fallback.clone()),
-                                natural,
-                                dragged: dragged.clone(),
-                                strip,
-                            },
-                            tx,
-                        );
+                        viewer::open_markdown_image(s, &id, &name, dir.as_deref(), &src, fallback.clone(), None, dragged.clone(), tx);
                     }),
             )
         })
@@ -677,6 +654,15 @@ pub fn markdown_pictures<S: TimelineHost>(p: &Pal, md: rune_kit::Markdown, m: ma
 /// Whether `gallery` shows anything for `files`, without loading them.
 pub fn shows(files: &[Attachment]) -> bool {
     files.iter().any(|f| f.is_image() || f.unavailable().is_some())
+}
+
+pub(crate) fn tile_ring(name: &'static str, color: Color) -> El {
+    el().key(name).pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0)).radius(bento::RADIUS).box_shadow(Pal::ring_in(color)).inert().a11y_hidden()
+}
+
+pub(crate) fn unavailable_chip(p: &Pal, key: String, f: &Attachment) -> El {
+    let label = f.unavailable().map_or_else(|| f.name.clone(), str::to_owned);
+    row().key(key).h(32.0).px(10.0).center_y().radius(8.0).fill(p.layer2).child(text(label).font(SMALL).color(p.muted))
 }
 
 /// Images in the transcript, right-aligned for a user: one at its own shape (at most 320×240
@@ -708,10 +694,7 @@ pub fn gallery<S: TimelineHost>(s: &S, p: &Pal, key: &str, files: &[Attachment],
             Some(img) if img.error().is_none() => shown.push((i, k, f, TileState::Ready(img))),
             None if store.fetched(f) == Some(Fetched::Loading) => shown.push((i, format!("{k}-loading"), f, TileState::Loading)),
             _ if f.is_image() && f.unavailable().is_none() => shown.push((i, format!("{k}-failed"), f, TileState::Failed)),
-            _ => {
-                let label = f.unavailable().map_or_else(|| f.name.clone(), str::to_owned);
-                chips.push(row().key(k).h(32.0).px(10.0).center_y().radius(8.0).fill(p.layer2).child(text(label).font(SMALL).color(p.muted)));
-            }
+            _ => chips.push(unavailable_chip(p, k, f)),
         }
     }
     let sizes: Vec<_> = shown
@@ -724,17 +707,14 @@ pub fn gallery<S: TimelineHost>(s: &S, p: &Pal, key: &str, files: &[Attachment],
     // Inset shadows paint beneath `pixels_fit`, so mirror official's `&::after` hairline overlay
     // (`packages/session-ui/src/components/message-part.css:801-815`): 0.5 pt `border-base` at rest,
     // fading to `border-strong` on hover (`transition: box-shadow 0.15s ease`).
-    let ring = |name: &'static str, color: Color| {
-        el().key(name).pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0)).radius(bento::RADIUS).box_shadow(Pal::ring_in(color)).inert().a11y_hidden()
-    };
     let bordered = |e: El, interactive: bool| {
         if interactive {
             e.hover_group()
                 .hover_motion(crate::style::HOVER_FADE, crate::style::HOVER_FADE)
-                .child(ring("border", p.border).group_opacity(1.0, 0.0))
-                .child(ring("hover-border", p.q.border_strong).group_opacity(0.0, 1.0))
+                .child(tile_ring("border", p.border).group_opacity(1.0, 0.0))
+                .child(tile_ring("hover-border", p.q.border_strong).group_opacity(0.0, 1.0))
         } else {
-            e.child(ring("border", p.border))
+            e.child(tile_ring("border", p.border))
         }
     };
     for ((i, k, f, st), [x, y, w, h]) in shown.into_iter().zip(tiles) {

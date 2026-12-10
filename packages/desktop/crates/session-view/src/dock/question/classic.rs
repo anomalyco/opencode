@@ -525,10 +525,7 @@ pub fn key<S: DockHost>(s: &mut S, ev: &KeyEvent, tx: &mut Tx) -> bool {
     if editing(s, &f, tab) || tx.focused() == Some("q-input") || m.alt || m.ctrl || m.cmd || matches!(ev.key, Key::Command(_)) {
         return false;
     }
-    let digit = match &ev.key {
-        Key::Text(t) if t.chars().count() == 1 => t.chars().next().and_then(|c| c.to_digit(10)).filter(|d| *d >= 1).map(|d| d as usize - 1),
-        _ => None,
-    };
+    let digit = super::digit_option(ev);
     if let Some(i) = digit {
         if minimized || i >= count {
             return false;
@@ -686,11 +683,5 @@ pub(super) fn land<S: DockHost>(s: &mut S, f: &Form, tab: usize, tx: &mut Tx) {
 
 /// Brings the highlighted answer into sight in the answers' scroller.
 fn reveal<S: DockHost>(s: &S, tx: &mut Tx) {
-    let Some(f) = asking(s) else { return };
-    let (tab, focus) = place(s, &f);
-    let field = &f.fields[tab];
-    let key = if focus >= rows(field).len() && has_custom(field) { "q-custom".to_owned() } else { format!("q-opt-{focus}") };
-    // Keyboard focus goes with the dock's own, so a reader says the answer moved to.
-    tx.focus(key.clone(), true);
-    tx.scroll_into_view_in(format!("q-scroll-{}-{tab}", f.id), key);
+    super::reveal_focused_item(s, false, tx);
 }

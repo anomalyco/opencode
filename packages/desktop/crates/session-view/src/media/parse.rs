@@ -6,7 +6,7 @@ use std::ops::Range;
 
 use opencode_kit::machine_path::is_machine_path;
 use opencode_kit::path::{basename, infer_home};
-use pulldown_cmark::{Event, Options, Parser, Tag};
+use pulldown_cmark::{Event, Options, Parser, Tag, TagEnd};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum MediaTag {
@@ -18,6 +18,11 @@ pub enum MediaTag {
 const IMAGE_EXTS: [&str; 9] = ["png", "jpeg", "jpg", "gif", "webp", "svg", "avif", "bmp", "ico"];
 const VIDEO_EXTS: [&str; 5] = ["mp4", "m4v", "mov", "webm", "ogv"];
 const AUDIO_EXTS: [&str; 7] = ["mp3", "wav", "ogg", "opus", "m4a", "aac", "flac"];
+
+/// True when `path` ends with a supported raster/SVG image extension (including bare suffixes).
+pub(crate) fn has_image_suffix(path: &str) -> bool {
+    path.rsplit_once('.').is_some_and(|(_, e)| IMAGE_EXTS.contains(&e.to_ascii_lowercase().as_str()))
+}
 
 /// Extension of `path` after its final `.` in the filename, lowercased.
 pub fn file_extension(path: &str) -> Option<String> {
@@ -142,7 +147,7 @@ pub fn media_folders(codes: &[(&str, Option<&str>)]) -> HashMap<String, String> 
     folders
 }
 
-fn md_options() -> Options {
+pub(crate) fn md_options() -> Options {
     Options::ENABLE_TABLES | Options::ENABLE_STRIKETHROUGH | Options::ENABLE_TASKLISTS
 }
 
@@ -152,37 +157,14 @@ fn inline_code_spans(markdown: &str) -> Vec<String> {
         return Vec::new();
     }
     let mut out = Vec::new();
-    let mut link_depth = 0usize;
-    let mut code_block_depth = 0usize;
-    let mut tag_stack: Vec<u8> = Vec::new();
+    let (mut link_depth, mut code_block_depth) = (0usize, 0usize);
     for event in Parser::new_ext(markdown, md_options()) {
         match event {
-            Event::Start(tag) => {
-                let kind = match tag {
-                    Tag::Link { .. } => {
-                        link_depth += 1;
-                        1
-                    }
-                    Tag::CodeBlock(_) => {
-                        code_block_depth += 1;
-                        2
-                    }
-                    _ => 0,
-                };
-                tag_stack.push(kind);
-            }
-            Event::End(_) => {
-                if let Some(kind) = tag_stack.pop() {
-                    if kind == 1 {
-                        link_depth = link_depth.saturating_sub(1);
-                    } else if kind == 2 {
-                        code_block_depth = code_block_depth.saturating_sub(1);
-                    }
-                }
-            }
-            Event::Code(text) if link_depth == 0 && code_block_depth == 0 => {
-                out.push(text.into_string());
-            }
+            Event::Start(Tag::Link { .. }) => link_depth += 1,
+            Event::Start(Tag::CodeBlock(_)) => code_block_depth += 1,
+            Event::End(TagEnd::Link) => link_depth = link_depth.saturating_sub(1),
+            Event::End(TagEnd::CodeBlock) => code_block_depth = code_block_depth.saturating_sub(1),
+            Event::Code(text) if link_depth == 0 && code_block_depth == 0 => out.push(text.into_string()),
             _ => {}
         }
     }
@@ -429,11 +411,28 @@ pub fn extract_line_groups(markdown: &str, skip: &[String]) -> (Vec<LineGroup>, 
     (groups, folders)
 }
 
-/// Formats Markdown reference definitions so split slices keep link targets intact.
-pub fn reference_definitions(src: &str) -> String {
-    let parser = Parser::new_ext(src, md_options());
+pub(crate) fn middle_truncate(path: &str, max_chars: usize) -> String {
+    let chars: Vec<char> = path.chars().collect();
+    if chars.len() <= max_chars || max_chars < 8 {
+        return path.to_owned();
+    }
+    let budget = max_chars - 1;
+    let file_tail = path.rfind(['/', '\\']).map(|i| path[i..].chars().count()).unwrap_or(0);
+    let tail_len = if file_tail > 0 && file_tail + 12 <= budget {
+        file_tail.max((budget * 3) / 5)
+    } else {
+        (budget * 3) / 5
+    };
+    let head_len = budget.saturating_sub(tail_len).max(6);
+    let tail_len = budget.saturating_sub(head_len);
+    let head: String = chars[..head_len].iter().collect();
+    let tail: String = chars[chars.len() - tail_len..].iter().collect();
+    format!("{head}\u{2026}{tail}")
+}
+
+pub(crate) fn format_reference_defs(defs: &pulldown_cmark::RefDefs) -> String {
     let mut out = String::new();
-    for (label, def) in parser.reference_definitions().iter() {
+    for (label, def) in defs.iter() {
         let dest = def.dest.replace(['\r', '\n'], "");
         if dest.contains(['<', '>']) {
             continue;
@@ -453,6 +452,11 @@ pub fn reference_definitions(src: &str) -> String {
     out
 }
 
+/// Formats Markdown reference definitions so split slices keep link targets intact.
+pub fn reference_definitions(src: &str) -> String {
+    format_reference_defs(Parser::new_ext(src, md_options()).reference_definitions())
+}
+
 /// Whether `slice` produces visible Markdown when rendered with `ref_defs`.
 pub fn has_visible_markdown(slice: &str, ref_defs: &str) -> bool {
     if slice.trim().is_empty() {
@@ -463,6 +467,52 @@ pub fn has_visible_markdown(slice: &str, ref_defs: &str) -> bool {
     }
     let full = format!("{slice}{ref_defs}");
     Parser::new_ext(&full, md_options()).next().is_some()
+}
+
+/// The host to ask a favicon for: a public name, not GitHub's (it keeps its mark), nor a
+/// reserved, local, credentialed, or private one (`publicFaviconHost`, `privateFaviconSuffix`).
+pub(crate) fn favicon_host(url: &str) -> Option<String> {
+    if !browser_policy::is_public_http_url(url) {
+        return None;
+    }
+    let rest = url.split_once("://").filter(|(s, _)| s.eq_ignore_ascii_case("http") || s.eq_ignore_ascii_case("https"))?.1;
+    let authority = rest.split(['/', '?', '#']).next()?;
+    let host = authority.split(':').next()?.to_ascii_lowercase();
+    if host == "github.com" || host == "home.arpa" || host.ends_with(".home.arpa") {
+        return None;
+    }
+    const PRIVATE: [&str; 9] = [".alt", ".example", ".internal", ".invalid", ".local", ".localhost", ".onion", ".test", ".ts.net"];
+    if PRIVATE.iter().any(|s| host.ends_with(s)) {
+        return None;
+    }
+    let labels: Vec<&str> = host.split('.').collect();
+    let tld = labels.last()?;
+    let public = labels.len() >= 2
+        && (2..=63).contains(&tld.len())
+        && tld.chars().all(|c| c.is_ascii_lowercase())
+        && labels.iter().all(|l| !l.is_empty() && l.len() <= 63 && !l.starts_with('-') && !l.ends_with('-') && l.chars().all(|c| c.is_ascii_alphanumeric() || c == '-'));
+    // Desktop asks with the URL's host, port included.
+    public.then(|| authority.to_ascii_lowercase())
+}
+
+pub(crate) fn percent_encode(s: &str) -> String {
+    s.bytes().map(|b| if b.is_ascii_alphanumeric() || b"-_.!~*'()".contains(&b) { (b as char).to_string() } else { format!("%{b:02X}") }).collect()
+}
+
+pub(crate) fn percent_decode_path(s: &str) -> Option<String> {
+    let bytes = s.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'%' && i + 2 < bytes.len() {
+            out.push(u8::from_str_radix(std::str::from_utf8(&bytes[i + 1..i + 3]).ok()?, 16).ok()?);
+            i += 3;
+        } else {
+            out.push(bytes[i]);
+            i += 1;
+        }
+    }
+    String::from_utf8(out).ok().filter(|p| !p.chars().any(char::is_control) && !p.starts_with("//"))
 }
 
 /// Range helper for splitting a document at `LineGroup::insert_at` offsets.

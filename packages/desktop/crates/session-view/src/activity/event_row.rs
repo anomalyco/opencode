@@ -149,11 +149,7 @@ pub fn grouped_view<S: TimelineHost>(
     // so without counting them again.
     if failed > 0 {
         let all = failed == events.len();
-        let words_failed = if all {
-            opencode_i18n::t!("ui.timeline.event.allFailed").to_owned()
-        } else {
-            opencode_i18n::t!("ui.timeline.event.failed", count = failed)
-        };
+        let words_failed = failed_words(failed, all);
         label.push(words_failed.clone());
         let count_el = if all {
             let el = text(words_failed).key("count").font(UI).color(p.danger);
@@ -195,16 +191,37 @@ pub fn grouped_view<S: TimelineHost>(
     }
     // The trigger is the row's own `trigger`, which a fold holds in place (`disclosure::toggle_group`).
     let c = col().w_full().min_w(0.0).child(row().w_full().min_w(0.0).child(trigger));
+    append_event_items(s, p, key, open, c, items, collapse, |k, e| item(s, p, session, k, e))
+}
+
+fn failed_words(failed: usize, all: bool) -> String {
+    if all {
+        opencode_i18n::t!("ui.timeline.event.allFailed").to_owned()
+    } else {
+        opencode_i18n::t!("ui.timeline.event.failed", count = failed)
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn append_event_items<'a, S: TimelineHost>(
+    s: &S,
+    p: &Pal,
+    key: &str,
+    open: bool,
+    c: El,
+    items: Vec<&'a Event>,
+    collapse: impl Fn(&mut S, &mut Tx) + 'static,
+    mut render_item: impl FnMut(usize, &'a Event) -> El,
+) -> El {
     // Shutting, the list stays mounted under the row's clip while its height falls; its wrapper
     // is there open and shut alike, so the list never remounts on the way out.
     let shutting = crate::disclosure::is_shutting(s, key);
     if items.is_empty() || (!open && !shutting) {
         return c;
     }
-    // Rows 28 tall around a 16 pt line, 4 apart: 16 from text to text (`--timeline-gap-s`).
     let mut list = col().key("items").w_full().gap(ROW_GAP);
     for (k, e) in items.into_iter().enumerate() {
-        list = list.child(item(s, p, session, k, e));
+        list = list.child(render_item(k, e));
     }
     let body = crate::disclosure::reveal(s.knobs(), crate::style::nested_collapsible(p, ROW_GAP, list, collapse));
     c.child(crate::disclosure::body_slot(body, shutting))
@@ -274,14 +291,15 @@ pub fn mark(p: &Pal, m: Mark, word: &str) -> El {
 }
 
 fn mark_with(p: &Pal, m: Mark, word: &str, animate: bool) -> El {
-    let (glyph, ink): (&'static Icon, Color) = match m {
-        Mark::Started => (&RING, p.faint),
-        Mark::Updated => (&AGAIN, mix_srgb(p.info, p.muted, 0.7)),
-        Mark::Completed => (&CHECK, p.success),
-        Mark::Failed => (&CROSS, p.danger),
-        Mark::Stopped => (&SQUARE, p.muted),
-        Mark::Info => (&INFO, p.faint),
+    let glyph: &'static Icon = match m {
+        Mark::Started => &RING,
+        Mark::Updated => &AGAIN,
+        Mark::Completed => &CHECK,
+        Mark::Failed => &CROSS,
+        Mark::Stopped => &SQUARE,
+        Mark::Info => &INFO,
     };
+    let ink = state_ink(p, m);
     let glyph_el = icon(glyph, GLYPH).key(glyph.name).absolute(0.0, 0.0).color(ink);
     let glyph_el = if animate {
         glyph_el.transition_motion(Spring::new(GLYPH_IN, 0.0), Spring::new(GLYPH_OUT, 0.0))
@@ -460,11 +478,7 @@ fn view_tiles<S: TimelineHost>(
         );
     }
     let fail_word = (failed > 0).then(|| {
-        let words_failed = if failed == events.len() {
-            opencode_i18n::t!("ui.timeline.event.allFailed").to_owned()
-        } else {
-            opencode_i18n::t!("ui.timeline.event.failed", count = failed)
-        };
+        let words_failed = failed_words(failed, failed == events.len());
         label.push(words_failed.clone());
         words_failed
     });
@@ -483,16 +497,7 @@ fn view_tiles<S: TimelineHost>(
             .on_press(press)
     };
     let c = col().w_full().child(trigger);
-    let shutting = crate::disclosure::is_shutting(s, key);
-    if items.is_empty() || (!open && !shutting) {
-        return c;
-    }
-    let mut list = col().key("items").w_full().gap(ROW_GAP);
-    for (k, e) in items.into_iter().enumerate() {
-        list = list.child(item_tile(p, k, e));
-    }
-    let body = crate::disclosure::reveal(s.knobs(), crate::style::nested_collapsible(p, ROW_GAP, list, collapse));
-    c.child(crate::disclosure::body_slot(body, shutting))
+    append_event_items(s, p, key, open, c, items, collapse, |k, e| item_tile(p, k, e))
 }
 
 fn item_tile(p: &Pal, k: usize, e: &Event) -> El {

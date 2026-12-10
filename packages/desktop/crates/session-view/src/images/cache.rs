@@ -96,14 +96,10 @@ fn step_media_idle(state: &mut MediaIdle, event: MediaIdleEvent) -> MediaIdleSte
             *state = MediaIdle::Cooling { last, deadline };
             MediaIdleStep::WaitGrace(deadline.saturating_duration_since(now))
         }
-        (MediaIdle::Cooling { .. }, MediaIdleEvent::Empty { now, timed_out: true }) => {
-            *state = MediaIdle::Clean { last: Some(now) };
-            MediaIdleStep::CollectIdle
-        }
-        (MediaIdle::Cooling { deadline, .. }, MediaIdleEvent::Empty { now, timed_out: false }) => {
-            match deadline.checked_duration_since(now) {
-                Some(rem) if !rem.is_zero() => MediaIdleStep::WaitGrace(rem),
-                _ => {
+        (MediaIdle::Cooling { deadline, .. }, MediaIdleEvent::Empty { now, timed_out }) => {
+            match (!timed_out).then(|| deadline.checked_duration_since(now)).flatten().filter(|r| !r.is_zero()) {
+                Some(rem) => MediaIdleStep::WaitGrace(rem),
+                None => {
                     *state = MediaIdle::Clean { last: Some(now) };
                     MediaIdleStep::CollectIdle
                 }
@@ -315,9 +311,8 @@ pub(crate) enum RefSlot {
 
 impl RefSlot {
     pub(crate) fn bytes(&self) -> &Arc<[u8]> {
-        match self {
-            RefSlot::Held { bytes, .. } | RefSlot::Decoded { bytes, .. } => bytes,
-        }
+        let (RefSlot::Held { bytes, .. } | RefSlot::Decoded { bytes, .. }) = self;
+        bytes
     }
 
     pub(crate) fn size(&self) -> Option<[u32; 2]> {
@@ -328,15 +323,13 @@ impl RefSlot {
     }
 
     pub(crate) fn last_used(&self) -> u64 {
-        match self {
-            RefSlot::Held { last_used, .. } | RefSlot::Decoded { last_used, .. } => *last_used,
-        }
+        let (RefSlot::Held { last_used, .. } | RefSlot::Decoded { last_used, .. }) = self;
+        *last_used
     }
 
     pub(crate) fn last_frame(&self) -> u64 {
-        match self {
-            RefSlot::Held { last_frame, .. } | RefSlot::Decoded { last_frame, .. } => *last_frame,
-        }
+        let (RefSlot::Held { last_frame, .. } | RefSlot::Decoded { last_frame, .. }) = self;
+        *last_frame
     }
 
     pub(crate) fn pixel_weight(&self) -> usize {
@@ -448,13 +441,7 @@ impl Media {
             let (state, landed, hash) = (self.state.clone(), self.landed.clone(), hash.to_owned());
             let wake = waker.cloned().unwrap_or_else(|| Arc::new(|| {}));
             rune::task::spawn("opencode-media", move || {
-                let result = match fetch(&hash) {
-                    Ok(bytes) => Fetched::Ready(bytes.into()),
-                    Err(e) => Fetched::Failed(e),
-                };
-                state.lock().unwrap_or_else(|e| e.into_inner()).insert(hash, result);
-                landed.store(true, Ordering::Release);
-                wake();
+                fetch_into_state(&fetch, hash, &state, &landed, &wake);
             })
             .ok();
             Fetched::Loading
@@ -547,17 +534,27 @@ fn spawn_fetcher(
                     }
                 }
             };
-            let result = match fetch(&hash) {
-                Ok(bytes) => Fetched::Ready(bytes.into()),
-                Err(e) => Fetched::Failed(e),
-            };
-            state.lock().unwrap_or_else(|e| e.into_inner()).insert(hash, result);
-            landed.store(true, Ordering::Release);
-            wake();
+            fetch_into_state(&fetch, hash, &state, &landed, &wake);
         }
     }) {
         panic!("spawn media thread: {e}");
     }
+}
+
+fn fetch_into_state(
+    fetch: &Fetch,
+    hash: String,
+    state: &Mutex<HashMap<String, Fetched>>,
+    landed: &AtomicBool,
+    wake: &Waker,
+) {
+    let result = match fetch(&hash) {
+        Ok(bytes) => Fetched::Ready(bytes.into()),
+        Err(e) => Fetched::Failed(e),
+    };
+    state.lock().unwrap_or_else(|e| e.into_inner()).insert(hash, result);
+    landed.store(true, Ordering::Release);
+    wake();
 }
 
 /// Clears `map` once it exceeds `MAX_META_ENTRIES` and releases its bucket table.
@@ -659,9 +656,12 @@ pub(crate) fn shrink_store_tables(
 
 /// Thumbnail target logical size for a slice of attachments (320 pt for a lone image tile,
 /// matching `thumbnail_size`; 480 pt for multi-image bento grids).
+fn shown_in_slice(files: &[opencode_kit::model::Attachment]) -> usize {
+    files.iter().filter(|f| super::shows(std::slice::from_ref(f))).count()
+}
+
 pub(crate) fn slice_max_pt(files: &[opencode_kit::model::Attachment]) -> f32 {
-    let count = files.iter().filter(|f| super::shows(std::slice::from_ref(f))).count();
-    if count == 1 { SINGLE_THUMB_MAX_PT } else { THUMB_MAX_PT }
+    if shown_in_slice(files) == 1 { SINGLE_THUMB_MAX_PT } else { THUMB_MAX_PT }
 }
 
 /// Thumbnail target logical size across an assistant message's tool parts (320 pt only when the
@@ -670,9 +670,7 @@ pub(crate) fn assistant_max_pt(parts: &[opencode_kit::model::Part]) -> f32 {
     let count: usize = parts
         .iter()
         .filter_map(|p| match p {
-            opencode_kit::model::Part::Tool(t) => {
-                Some(t.files().iter().filter(|f| super::shows(std::slice::from_ref(f))).count())
-            }
+            opencode_kit::model::Part::Tool(t) => Some(shown_in_slice(t.files())),
             _ => None,
         })
         .sum();
@@ -715,7 +713,6 @@ pub(crate) fn evict_pixels(
     if total <= budget {
         return Vec::new();
     }
-    enum Victim { Inline((usize, usize)), Ref(String) }
     let mut demoted = Vec::new();
     while total > budget {
         let oldest_inline = images
@@ -728,24 +725,24 @@ pub(crate) fn evict_pixels(
             .filter(|(k, s)| s.pixel_weight() > 0 && !pin.matches_ref(k.as_str()) && !is_recent_frame(s.last_frame(), cur_frame))
             .min_by_key(|(_, s)| s.last_used())
             .map(|(k, s)| (k.clone(), s.last_used()));
-        let victim = match (oldest_inline, oldest_ref) {
-            (Some((k, ti)), Some((r, tr))) => if ti <= tr { Victim::Inline(k) } else { Victim::Ref(r) },
-            (Some((k, _)), None) => Victim::Inline(k),
-            (None, Some((r, _))) => Victim::Ref(r),
-            (None, None) => break,
-        };
-        match victim {
-            Victim::Inline(k) => {
+        match (oldest_inline, oldest_ref) {
+            (Some((k, _)), None) => {
                 if let Some(removed) = images.remove(&k) {
                     total = total.saturating_sub(removed.weight());
                 }
             }
-            Victim::Ref(hash) => {
+            (Some((k, ti)), Some((_, tr))) if ti <= tr => {
+                if let Some(removed) = images.remove(&k) {
+                    total = total.saturating_sub(removed.weight());
+                }
+            }
+            (_, Some((hash, _))) => {
                 if let Some(slot) = refs.get_mut(&hash) {
                     total = total.saturating_sub(slot.demote());
                     demoted.push((hash, slot.bytes().clone()));
                 }
             }
+            (None, None) => break,
         }
     }
     demoted

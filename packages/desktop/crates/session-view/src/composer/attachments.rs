@@ -347,58 +347,24 @@ pub fn chips<S: ComposerHost>(s: &S, p: &Pal) -> Option<El> {
                     );
                 }
                 let inner = if alt_held {
-                    let mk = att_key.clone();
-                    thumb.preserve_focus_on_press(true).on_press(move |s: &mut S, tx: &mut Tx| {
-                        s.composer_mention_attachment(&mk, tx);
-                    })
+                    with_alt_mention::<S>(thumb, true, &att_key)
                 } else {
                     let held = el().key("held").size(THUMB.0, THUMB.1);
                     opens(s, thumb, held, Strip::new(format!("composer:{id}"), std::sync::Arc::from([f.clone()]), 0), img, None)
                 };
-                (
-                    THUMB.0,
-                    el().key("thumb-flight")
-                        .size(THUMB.0, THUMB.1)
-                        .radius(6.0)
-                        .matched(format!("composer-att-{att_epoch}-{id}"))
-                        .matched_motion(opencode_ui::roll::SLIDE)
-                        .child(inner),
-                )
+                (THUMB.0, thumb_flight(att_epoch, &id).child(inner))
             }
-            None if f.is_image() && store.fetched(f) == Some(Fetched::Loading) => (
-                THUMB.0,
-                el().key("thumb-flight")
-                    .size(THUMB.0, THUMB.1)
-                    .radius(6.0)
-                    .matched(format!("composer-att-{att_epoch}-{id}"))
-                    .matched_motion(opencode_ui::roll::SLIDE),
-            ),
+            None if f.is_image() && store.fetched(f) == Some(Fetched::Loading) => {
+                (THUMB.0, thumb_flight(att_epoch, &id))
+            }
             None => {
-                let mut c = card(p, &f.name, type_label(&f.name)).help(f.name.clone()).help_above();
-                if alt_held {
-                    let mk = att_key.clone();
-                    c = c.preserve_focus_on_press(true).on_press(move |s: &mut S, tx: &mut Tx| {
-                        s.composer_mention_attachment(&mk, tx);
-                    });
-                }
-                (160.0, c)
+                let c = card(p, &f.name, type_label(&f.name)).help(f.name.clone()).help_above();
+                (160.0, with_alt_mention::<S>(c, alt_held, &att_key))
             }
         };
         let gone = id.clone();
         let remove = remove_button(p, &f.name, w, move |s: &mut S| s.composer_remove_attachment(&gone));
-        let mut chip = el()
-            .key(format!("chip-{id}"))
-            .self_start()
-            .radius(6.0)
-            .hover_group_focus()
-            .hover_motion(crate::style::INSTANT, crate::style::INSTANT);
-        if active {
-            chip = chip.box_shadow(focus_ring);
-        }
-        if dimmed {
-            chip = chip.opacity(0.55);
-        }
-        r = r.child(chip.child(body).child(remove));
+        r = r.child(attachment_chip(format!("chip-{id}"), active, dimmed, focus_ring, body, remove));
     }
     for f in paths {
         let gone = f.path.clone();
@@ -407,26 +373,8 @@ pub fn chips<S: ComposerHost>(s: &S, p: &Pal) -> Option<El> {
         let dimmed = active_att.is_some() && !active;
         let remove = remove_button(p, &f.name, 160.0, move |s: &mut S| s.composer_remove_path_attachment(&gone));
         // Official wraps composer file cards in `<Tooltip value={file.path} placement="top">` (`editor.tsx:848`).
-        let mut body = path_card(p, f).help(f.path.clone()).help_above();
-        if alt_held {
-            let mk = att_key.clone();
-            body = body.preserve_focus_on_press(true).on_press(move |s: &mut S, tx: &mut Tx| {
-                s.composer_mention_attachment(&mk, tx);
-            });
-        }
-        let mut chip = el()
-            .key(format!("path-{}", f.path))
-            .self_start()
-            .radius(6.0)
-            .hover_group_focus()
-            .hover_motion(crate::style::INSTANT, crate::style::INSTANT);
-        if active {
-            chip = chip.box_shadow(focus_ring);
-        }
-        if dimmed {
-            chip = chip.opacity(0.55);
-        }
-        r = r.child(chip.child(body).child(remove));
+        let body = with_alt_mention::<S>(path_card(p, f).help(f.path.clone()).help_above(), alt_held, &att_key);
+        r = r.child(attachment_chip(format!("path-{}", f.path), active, dimmed, focus_ring, body, remove));
     }
     // An upload's card and its cancel (`editor.tsx:880-899`).
     for (id, name, percent) in uploading {
@@ -503,37 +451,71 @@ pub fn remove_button<S: 'static>(
         .child(icon(&ic::XMARK_SMALL, 12.0).color(p.icon_contrast))
 }
 
-/// Card for a path-referenced attachment: directories (`application/x-directory`) render a
-/// folder glyph beside the localized `Folder` subtitle; files use [`card`] with [`type_label`].
-pub fn path_card(p: &Pal, r: &opencode_kit::prompt::PathAttachment) -> El {
-    if r.mime != opencode_kit::prompt::DIRECTORY_MIME {
-        return card(p, &r.name, type_label(&r.name));
+fn thumb_flight(att_epoch: u64, id: &str) -> El {
+    el().key("thumb-flight")
+        .size(THUMB.0, THUMB.1)
+        .radius(6.0)
+        .matched(format!("composer-att-{att_epoch}-{id}"))
+        .matched_motion(opencode_ui::roll::SLIDE)
+}
+
+fn with_alt_mention<S: super::ComposerHost>(el: El, alt_held: bool, att_key: &str) -> El {
+    if !alt_held {
+        return el;
     }
-    let subtitle = row()
-        .key("subtitle")
-        .w_full()
-        .min_h(16.0)
-        .gap(4.0)
-        .center_y()
-        .child(icon(&ic::FOLDER, 12.0).color(p.muted))
-        .child(
-            text(opencode_i18n::t!("deepLink.open.folder").to_owned())
-                .font(CARD_SUBTITLE)
-                .color(p.muted)
-                .truncate_fade()
-                .shrink()
-                .min_w(0.0),
-        );
+    let mk = att_key.to_owned();
+    el.preserve_focus_on_press(true).on_press(move |s: &mut S, tx: &mut Tx| {
+        s.composer_mention_attachment(&mk, tx);
+    })
+}
+
+fn attachment_chip(key: String, active: bool, dimmed: bool, focus_ring: rune::Shadow, body: El, remove: El) -> El {
+    let mut chip = el()
+        .key(key)
+        .self_start()
+        .radius(6.0)
+        .hover_group_focus()
+        .hover_motion(crate::style::INSTANT, crate::style::INSTANT);
+    if active {
+        chip = chip.box_shadow(focus_ring);
+    }
+    if dimmed {
+        chip = chip.opacity(0.55);
+    }
+    chip.child(body).child(remove)
+}
+
+fn card_frame(p: &Pal, fill: rune::Color, title: &str, subtitle: El) -> El {
     col()
         .key("card")
         .w(160.0)
         .padding(8.0)
         .gap(6.0)
         .radius(6.0)
-        .fill(p.hover)
+        .fill(fill)
         .box_shadow(Pal::ring_in(p.border))
-        .child(text(r.name.clone()).font(CARD_TITLE).color(p.text).truncate_fade().w_full())
+        .child(text(title.to_owned()).font(CARD_TITLE).color(p.text).truncate_fade().w_full())
         .child(subtitle)
+}
+
+fn card_icon_subtitle(p: &Pal, glyph: &'static rune::Icon, label: String) -> El {
+    row()
+        .key("subtitle")
+        .w_full()
+        .min_h(16.0)
+        .gap(4.0)
+        .center_y()
+        .child(icon(glyph, 12.0).color(p.muted))
+        .child(text(label).font(CARD_SUBTITLE).color(p.muted).truncate_fade().shrink().min_w(0.0))
+}
+
+/// Card for a path-referenced attachment: directories (`application/x-directory`) render a
+/// folder glyph beside the localized `Folder` subtitle; files use [`card`] with [`type_label`].
+pub fn path_card(p: &Pal, r: &opencode_kit::prompt::PathAttachment) -> El {
+    if r.mime != opencode_kit::prompt::DIRECTORY_MIME {
+        return card(p, &r.name, type_label(&r.name));
+    }
+    card_frame(p, p.hover, &r.name, card_icon_subtitle(p, &ic::FOLDER, opencode_i18n::t!("deepLink.open.folder").to_owned()))
 }
 
 /// Card for an attached write-only environment secret (`editor.tsx:957-983`, `message-content.tsx:539-548`).
@@ -543,47 +525,16 @@ pub fn secret_card(p: &Pal, name: &str, scope: opencode_kit::model::EnvSecretSco
         opencode_kit::model::EnvSecretScope::Project => opencode_i18n::t!("ui.secret.card.project"),
         opencode_kit::model::EnvSecretScope::Global => opencode_i18n::t!("ui.secret.card.global"),
     };
-    let subtitle = row()
-        .key("subtitle")
-        .w_full()
-        .min_h(16.0)
-        .gap(4.0)
-        .center_y()
-        .child(icon(&ic::LOCK, 12.0).color(p.muted))
-        .child(
-            text(label.to_owned())
-                .font(CARD_SUBTITLE)
-                .color(p.muted)
-                .truncate_fade()
-                .shrink()
-                .min_w(0.0),
-        );
-    col()
-        .key("card")
-        .w(160.0)
-        .padding(8.0)
-        .gap(6.0)
-        .radius(6.0)
-        .fill(if base_surface && !p.dark { p.bg_base } else { p.hover })
-        .box_shadow(Pal::ring_in(p.border))
-        .child(text(name.to_owned()).font(CARD_TITLE).color(p.text).truncate_fade().w_full())
-        .child(subtitle)
+    let fill = if base_surface && !p.dark { p.bg_base } else { p.hover };
+    card_frame(p, fill, name, card_icon_subtitle(p, &ic::LOCK, label.to_owned()))
 }
 
 /// `AttachmentCard` (`attachment-card.css`): 160 wide, 8 in, its title over its subtitle 6
 /// apart (the subtitle's line at least 16 tall), on the hover overlay with a 0.5 hairline in
 /// `border-base`.
 pub fn card(p: &Pal, title: &str, subtitle: String) -> El {
-    col()
-        .key("card")
-        .w(160.0)
-        .padding(8.0)
-        .gap(6.0)
-        .radius(6.0)
-        .fill(p.hover)
-        .box_shadow(Pal::ring_in(p.border))
-        .child(text(title.to_owned()).font(CARD_TITLE).color(p.text).truncate_fade().w_full())
-        .child(row().key("subtitle").w_full().min_h(16.0).center_y().child(text(subtitle).font(CARD_SUBTITLE).color(p.muted).truncate_fade()))
+    let sub = row().key("subtitle").w_full().min_h(16.0).center_y().child(text(subtitle).font(CARD_SUBTITLE).color(p.muted).truncate_fade());
+    card_frame(p, p.hover, title, sub)
 }
 
 /// An upload's card (`editor.tsx:880-890`): its file's name over the progress ring and the
@@ -597,16 +548,7 @@ pub fn upload_card(p: &Pal, title: &str, percent: u32) -> El {
         .center_y()
         .child(progress_circle(p, percent))
         .child(text(opencode_i18n::t!("ui.promptInput.uploading", percent = percent)).font(CARD_SUBTITLE).color(p.muted).truncate_fade());
-    col()
-        .key("card")
-        .w(160.0)
-        .padding(8.0)
-        .gap(6.0)
-        .radius(6.0)
-        .fill(p.hover)
-        .box_shadow(Pal::ring_in(p.border))
-        .child(text(title.to_owned()).font(CARD_TITLE).color(p.text).truncate_fade().w_full())
-        .child(subtitle)
+    card_frame(p, p.hover, title, subtitle)
 }
 
 /// `ProgressCircle`'s compact look (`progress-circle.css`): a 14 pt ring, 1.5 wide, its track
@@ -645,16 +587,8 @@ pub fn progress_circle(p: &Pal, percent: u32) -> El {
 /// surface (the hover overlay in dark, `attachment-card.css`), its subtitle the file's 12 pt
 /// icon, then its type and lines (`TypeScript:12-20`).
 pub fn context_card(p: &Pal, title: &str, icon: El, label: String) -> El {
-    col()
-        .key("card")
-        .w(160.0)
-        .padding(8.0)
-        .gap(6.0)
-        .radius(6.0)
-        .fill(if p.dark { p.hover } else { p.bg_base })
-        .box_shadow(Pal::ring_in(p.border))
-        .child(text(title.to_owned()).font(CARD_TITLE).color(p.text).truncate_fade().w_full())
-        .child(row().h(16.0).gap(4.0).center_y().child(icon).child(text(label).font(CARD_SUBTITLE).color(p.muted).truncate_fade().shrink().min_w(0.0)))
+    let sub = row().h(16.0).gap(4.0).center_y().child(icon).child(text(label).font(CARD_SUBTITLE).color(p.muted).truncate_fade().shrink().min_w(0.0));
+    card_frame(p, if p.dark { p.hover } else { p.bg_base }, title, sub)
 }
 
 /// Desktop's `typeLabel` (`message-file.ts`): a source file's language by its extension, any

@@ -86,6 +86,20 @@ fn unmemoized_prompt_fold<S: TimelineHost>(s: &S, session: &str, id: &str, body:
     crate::fold::Fold { viewport, past }
 }
 
+fn can_memo_prompt<S: TimelineHost>(s: &S, id: &str, text: &str) -> bool {
+    !s.user_menu_open_on(id)
+        && model::user_comments(id).is_empty()
+        && opencode_kit::mention::user_mentions(id).is_empty()
+        && !text.contains("ses_")
+}
+
+fn prompt_md_aux<S: TimelineHost>(s: &S, session: &str, row_key: &str, text: &str) -> (u64, bool) {
+    let md_aux = crate::user_markdown::memo_aux(s, session, row_key, text);
+    let has_math = md_aux != 0 && rune_kit::math::may_have_math(text);
+    super::hold_math_if(s, has_math);
+    (md_aux, has_math)
+}
+
 impl RowSpec {
     #[allow(clippy::too_many_arguments)]
     pub(super) fn memo_user_row<S: TimelineHost>(
@@ -104,20 +118,11 @@ impl RowSpec {
         let Message::User { id, text, .. } = &t.messages[message] else {
             return None;
         };
-        if s.user_glow_at(id).is_some()
-            || s.user_menu_open_on(id)
-            || !model::user_comments(id).is_empty()
-            || !opencode_kit::mention::user_mentions(id).is_empty()
-            || text.contains("ses_")
-        {
+        if s.user_glow_at(id).is_some() || !can_memo_prompt(s, id, text) {
             return None;
         }
         let (pf, needs_vp) = memo_prompt_fold(s, ctx, &t.session, id, text);
-        let md_aux = crate::user_markdown::memo_aux(s, &t.session, &self.key, text);
-        let has_math = md_aux != 0 && rune_kit::math::may_have_math(text);
-        if has_math && let Some(m) = s.math_client() {
-            m.hold();
-        }
+        let (md_aux, has_math) = prompt_md_aux(s, &t.session, &self.key, text);
         let (turn, more) = if ctx.assistive {
             (turn_of(t, message), ctx.has_more_above)
         } else {
@@ -156,21 +161,12 @@ impl RowSpec {
     ) -> Option<El> {
         let PromptLayout { above, below, top } = layout;
         let item = s.inbox_for(&t.session).and_then(|i| i.items.iter().find(|i| i.id == id))?;
-        if s.user_menu_open_on(id)
-            || !model::user_comments(id).is_empty()
-            || !opencode_kit::mention::user_mentions(id).is_empty()
-        {
-            return None;
-        }
         let label = s.pending_steer_label(item);
-        if label.contains("ses_") {
+        if !can_memo_prompt(s, id, &label) {
             return None;
         }
         let (pf, _) = memo_prompt_fold(s, ctx, &t.session, id, &label);
-        let md_aux = crate::user_markdown::memo_aux(s, &t.session, &self.key, &label);
-        if md_aux != 0 && rune_kit::math::may_have_math(&label) && let Some(m) = s.math_client() {
-            m.hold();
-        }
+        let (md_aux, _) = prompt_md_aux(s, &t.session, &self.key, &label);
         let ver = (
             cx.base,
             id,

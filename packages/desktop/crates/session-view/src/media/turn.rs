@@ -186,23 +186,14 @@ pub fn tool_image_size(name: &str, strip: Strip, promoted: &[String]) -> ToolIma
     }
 }
 
-/// Memo stamp for reply-inline media galleries on `RowContent::TurnText`.
-pub(crate) fn text_media_stamp<S: crate::TimelineHost>(
+fn hash_media_stamp<S: crate::TimelineHost, T: std::hash::Hash>(
     s: &S,
-    t: &Transcript,
-    message: usize,
+    session: &str,
     media_cfg: u64,
-    detail: Detail,
+    extra: T,
 ) -> u64 {
     use std::hash::{DefaultHasher, Hash as _, Hasher as _};
     let m = s.media_store();
-    let dir = s.session_directory(&t.session);
-    let cfg = Config::read(true, s.knobs());
-    let skip_len = if cfg.dedupe == Dedupe::Tools {
-        turn_tool_media(&t.messages[turn_range(t, message)], detail).len()
-    } else {
-        0
-    };
     let mut h = DefaultHasher::new();
     (
         media_cfg,
@@ -211,11 +202,28 @@ pub(crate) fn text_media_stamp<S: crate::TimelineHost>(
         m.audio.version(),
         m.media_ui.version(),
         m.viewing.as_ref().map(|v| v.id.as_str()),
-        dir,
-        skip_len,
+        s.session_directory(session),
+        extra,
     )
         .hash(&mut h);
     h.finish()
+}
+
+/// Memo stamp for reply-inline media galleries on `RowContent::TurnText`.
+pub(crate) fn text_media_stamp<S: crate::TimelineHost>(
+    s: &S,
+    t: &Transcript,
+    message: usize,
+    media_cfg: u64,
+    detail: Detail,
+) -> u64 {
+    let cfg = Config::read(true, s.knobs());
+    let skip_len = if cfg.dedupe == Dedupe::Tools {
+        turn_tool_media(&t.messages[turn_range(t, message)], detail).len()
+    } else {
+        0
+    };
+    hash_media_stamp(s, &t.session, media_cfg, skip_len)
 }
 
 /// Memo stamp for turn-end media galleries on `RowContent::TurnFooter` / `TurnTail`.
@@ -226,26 +234,11 @@ pub(crate) fn turn_media_stamp<S: crate::TimelineHost>(
     media_cfg: u64,
     detail: Detail,
 ) -> u64 {
-    use std::hash::{DefaultHasher, Hash as _, Hasher as _};
-    let m = s.media_store();
-    let dir = s.session_directory(&t.session);
     let last_text = crate::timeline::parts::last_reply_text(&t.messages[idx]).unwrap_or("");
     let cfg = Config::read(true, s.knobs());
     let paths = turn_gallery_media(turn_id(t, idx), &t.messages[turn_range(t, idx)], last_text, &cfg, detail)
         .map(|g| g.paths);
-    let mut h = DefaultHasher::new();
-    (
-        media_cfg,
-        m.markdown.version(),
-        m.videos.version(),
-        m.audio.version(),
-        m.media_ui.version(),
-        m.viewing.as_ref().map(|v| v.id.as_str()),
-        dir,
-        paths,
-    )
-        .hash(&mut h);
-    h.finish()
+    hash_media_stamp(s, &t.session, media_cfg, paths)
 }
 
 /// Memo stamp for tool-image deduplication/promotion on `TurnRowKind::Calls`.

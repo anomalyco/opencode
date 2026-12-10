@@ -397,7 +397,6 @@ fn zone<S: TimelineHost>(s: &S, p: &Pal, sp: &SheetPal, spec: ZoneSpec<'_>, cont
 
     let copy_key = format!("copy-execute-{}-{}", spec.id, spec.part);
     let done = crate::copied::is_copied(s, &copy_key);
-    let tip = if done { opencode_i18n::t!("ui.message.copied") } else { spec.copy_label };
 
     let rail_underlay = el()
         .key("rail-bg").pin(Some(0.0), Some(0.0), None, Some(0.0)).w(spec.gutter_w).fill(rail_bg).inert()
@@ -442,19 +441,11 @@ fn zone<S: TimelineHost>(s: &S, p: &Pal, sp: &SheetPal, spec: ZoneSpec<'_>, cont
         .bar(Bar::Styled(native_bar(p)))
         .build::<S>(p, viewport, scroll_body);
 
-    let copied = spec.copy_text.to_owned();
-    let button = row()
-        .key("copy").role("button").label(tip).help(tip).help_above().help_open(done)
-        .size(24.0, 24.0).center().radius(6.0)
-        .focus_default(p).hover_group_focus().hover(p.hover).press(p.pressed).hover_motion(INSTANT, INSTANT)
-        .on_press({
-            let copy_key = copy_key.clone();
-            move |s: &mut S, tx: &mut Tx| {
-                tx.copy(copied.clone());
-                crate::copied::mark_copied(s, copy_key.clone(), tx);
-            }
-        })
-        .child(crate::copied::glyph(s, &copy_key, 14.0, if done { p.success } else { p.icon_muted }));
+    let glyph = crate::copied::glyph(s, &copy_key, 14.0, if done { p.success } else { p.icon_muted });
+    let button = crate::copied::icon_button::<S>(
+        p, "copy", copy_key, done, spec.copy_label, true, glyph, spec.copy_text.to_owned(),
+    )
+    .hover_group_focus();
 
     let backdrop = el()
         .key("copy-bg").pin(Some(-28.0), Some(-6.0), Some(bg_right), Some(-6.0))

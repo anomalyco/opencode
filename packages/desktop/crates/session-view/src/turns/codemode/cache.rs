@@ -9,43 +9,9 @@ use opencode_kit::model::{Attachment, ToolPayload, ToolStatus};
 
 use super::SyntheticTool;
 
-#[derive(Clone)]
-struct OwnedKey(String, bool, bool);
-
-trait KeyRef {
-    fn parts(&self) -> (&str, bool, bool);
-}
-
-impl KeyRef for OwnedKey {
-    fn parts(&self) -> (&str, bool, bool) { (&self.0, self.1, self.2) }
-}
-
-impl KeyRef for (&str, bool, bool) {
-    fn parts(&self) -> (&str, bool, bool) { *self }
-}
-
-impl PartialEq for OwnedKey {
-    fn eq(&self, other: &Self) -> bool { self.parts() == other.parts() }
-}
-
-impl Eq for OwnedKey {}
-
-impl Hash for OwnedKey {
-    fn hash<H: Hasher>(&self, state: &mut H) { self.parts().hash(state); }
-}
-
-impl<'a> std::borrow::Borrow<dyn KeyRef + 'a> for OwnedKey {
-    fn borrow(&self) -> &(dyn KeyRef + 'a) { self }
-}
-
-impl PartialEq for dyn KeyRef + '_ {
-    fn eq(&self, other: &Self) -> bool { self.parts() == other.parts() }
-}
-
-impl Eq for dyn KeyRef + '_ {}
-
-impl Hash for dyn KeyRef + '_ {
-    fn hash<H: Hasher>(&self, state: &mut H) { self.parts().hash(state); }
+crate::timeline::lru::borrowed_tuple_key! {
+    struct OwnedKey(String, bool, bool);
+    trait KeyRef -> (&str, bool, bool) { |k| (&k.0, k.1, k.2) }
 }
 
 type Parts = Option<Rc<[Rc<SyntheticTool>]>>;
@@ -93,15 +59,7 @@ pub(crate) fn rest_trim(full_rest: bool) {
             cache.total_weight = 0;
             return;
         }
-        while cache.parts.len() > MAINT_KEPT
-            || (cache.parts.len() > 1 && cache.total_weight > MAINT_MAX_BYTES)
-        {
-            let Some(old) = cache.order.pop_front() else { break };
-            if let Some(removed) = cache.parts.remove(&old) {
-                cache.total_payload_bytes = cache.total_payload_bytes.saturating_sub(removed.payload_bytes);
-                cache.total_weight = cache.total_weight.saturating_sub(removed.weight);
-            }
-        }
+        cache.evict_to(0, MAINT_KEPT.saturating_add(1), MAINT_MAX_BYTES, 1);
         if cache.parts.is_empty() {
             cache.parts.shrink_to_fit();
             cache.order.clear();
@@ -186,9 +144,9 @@ fn parts_weight(parts: &Parts) -> (usize, usize) {
 }
 
 impl Cache {
-    fn evict_for(&mut self, incoming_weight: usize, cap: usize, min_keep: usize) {
+    fn evict_to(&mut self, incoming_weight: usize, cap: usize, max_bytes: usize, min_keep: usize) {
         while self.parts.len() > min_keep
-            && (self.parts.len() >= cap || self.total_weight.saturating_add(incoming_weight) > MAX_BYTES)
+            && (self.parts.len() >= cap || self.total_weight.saturating_add(incoming_weight) > max_bytes)
         {
             let Some(old) = self.order.pop_front() else { break };
             if let Some(removed) = self.parts.remove(&old) {
@@ -196,6 +154,10 @@ impl Cache {
                 self.total_weight = self.total_weight.saturating_sub(removed.weight);
             }
         }
+    }
+
+    fn evict_for(&mut self, incoming_weight: usize, cap: usize, min_keep: usize) {
+        self.evict_to(incoming_weight, cap, MAX_BYTES, min_keep);
     }
 }
 

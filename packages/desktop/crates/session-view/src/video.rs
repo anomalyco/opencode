@@ -6,32 +6,24 @@
 mod seek;
 mod transport;
 
-use std::cell::{Cell, RefCell};
-use std::collections::HashMap;
+use std::cell::Cell;
 use std::ops::Range;
-use std::rc::{Rc, Weak};
+use std::rc::Rc;
 
 use opencode_ui::video_overlay::{self, Effect, Event as OverlayEvent, Overlay};
-use pulldown_cmark::{Event, Options, Parser, Tag};
-use rune::{Direction, El, Player, PlayerState, Tx, col, el, icon, row, text};
+use pulldown_cmark::{Event, Parser, Tag};
+use rune::{Direction, El, Player, PlayerState, Tx, col, el, icon, text};
 
+use crate::media::{
+    ClipKey, ClipSlots, inline_play_pill,
+    parse::{format_reference_defs, has_visible_markdown, md_options, middle_truncate},
+    start_player,
+};
 use crate::{TimelineHost, palette::Pal};
-
-type ClipKey = (String, String, usize);
-
-/// Explicit slot lifecycle for an inline reply clip.
-enum Slot {
-    /// User clicked Play and host verified `source`; next `view()` builds and starts `Player`.
-    Starting { href: String, source: String },
-    /// `view()` built `Player`; only the row element owns the strong `Rc<Clip>` so scrolling out
-    /// of the memo cache releases decoders and drops the slot in `poll()`.
-    Active { href: String, clip: Weak<Clip> },
-}
 
 #[derive(Default)]
 pub(crate) struct Clips {
-    slots: RefCell<HashMap<ClipKey, Slot>>,
-    version: Cell<u64>,
+    slots: ClipSlots<Clip>,
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -106,41 +98,24 @@ impl Clip {
 }
 
 impl Clips {
-    pub(crate) fn version(&self) -> u64 { self.version.get() }
+    pub(crate) fn version(&self) -> u64 { self.slots.version() }
 
-    fn invalidate(&self) { self.version.set(self.version.get().wrapping_add(1)); }
+    fn invalidate(&self) { self.slots.invalidate(); }
 
     fn activate(&self, key: ClipKey, href: String, source: String) {
-        self.slots.borrow_mut().insert(key, Slot::Starting { href, source });
-        self.invalidate();
+        self.slots.activate(key, href, source);
     }
 
     /// Natural width/height ratio of an active gallery clip, if already loaded.
     pub(crate) fn natural_aspect(&self, session: Option<&str>, gallery_key: &str, index: usize) -> Option<f32> {
         let key = (session.unwrap_or("").to_owned(), gallery_key.to_owned(), index);
-        let slots = self.slots.borrow();
-        let Slot::Active { clip, .. } = slots.get(&key)? else { return None };
-        let (w, h) = clip.upgrade()?.player.natural_size()?;
+        let (w, h) = self.slots.get_active(&key)?.player.natural_size()?;
         (w > 0 && h > 0).then(|| w as f32 / h as f32)
     }
 
     /// Pauses any playing clips owned by galleries whose key starts with `key_prefix`.
     pub(crate) fn pause_prefix(&self, session: Option<&str>, key_prefix: &str) {
-        let mut paused_any = false;
-        for ((sid, rkey, _), slot) in self.slots.borrow().iter() {
-            if session.is_some_and(|s| s == sid)
-                && rkey.starts_with(key_prefix)
-                && let Slot::Active { clip, .. } = slot
-                && let Some(c) = clip.upgrade()
-                && c.player.is_playing()
-            {
-                c.player.pause();
-                paused_any = true;
-            }
-        }
-        if paused_any {
-            self.invalidate();
-        }
+        self.slots.pause_prefix(session, key_prefix, |c| &c.player);
     }
 
     /// Renders a click-to-load video tile fitted inside a media bento frame (`opencode#68464`).
@@ -158,23 +133,7 @@ impl Clips {
         lookup: bool,
         size: (f32, f32),
     ) -> El {
-        let sid = if session.is_empty() { s.active_session_id().unwrap_or("") } else { session };
-        let key = (sid.to_owned(), gallery_key.to_owned(), index);
-        let mut slots = self.slots.borrow_mut();
-        let resolved = match slots.get(&key) {
-            Some(Slot::Starting { href, source }) if href == path => {
-                let c = self.build_clip(s, source);
-                slots.insert(key.clone(), Slot::Active { href: path.to_owned(), clip: Rc::downgrade(&c) });
-                Some(c)
-            }
-            Some(Slot::Starting { .. }) => {
-                slots.remove(&key);
-                None
-            }
-            Some(Slot::Active { href, clip }) if href == path => clip.upgrade(),
-            _ => None,
-        };
-        drop(slots);
+        let (key, resolved) = self.slots.resolve(s.active_session_id(), session, gallery_key, index, path, |src| self.build_clip(s, src));
         let name = opencode_kit::path::basename(path);
         if let Some(clip) = resolved {
             return self.render_clip::<S>(p, index, path, name, clip).size(size.0, size.1);
@@ -229,41 +188,28 @@ impl Clips {
     }
 
     pub(crate) fn poll(&self, active: Option<&str>, tx: &mut Tx) -> bool {
-        let mut changed = false;
-        self.slots.borrow_mut().retain(|(sid, _, _), slot| match slot {
-            Slot::Starting { .. } => active == Some(sid),
-            Slot::Active { clip, .. } => {
-                let Some(c) = clip.upgrade() else { return false };
-                if active != Some(sid) && c.player.is_playing() { c.player.pause(); }
-                if active == Some(sid) {
-                    let now = tx.clock();
-                    let paused = !c.player.is_playing();
-                    if c.overlay.get() == Overlay::Loading {
-                        if !matches!(c.player.state(), PlayerState::Loading) {
-                            c.observe(OverlayEvent::Loaded { paused, now }, tx);
-                        }
-                    } else {
-                        c.observe(OverlayEvent::Playback { paused, now }, tx);
-                        c.observe(OverlayEvent::Tick { now }, tx);
+        self.slots.poll_slots(active, |c| &c.player, |is_active, c| {
+            if is_active {
+                let now = tx.clock();
+                let paused = !c.player.is_playing();
+                if c.overlay.get() == Overlay::Loading {
+                    if !matches!(c.player.state(), PlayerState::Loading) {
+                        c.observe(OverlayEvent::Loaded { paused, now }, tx);
                     }
-                    c.track.poll(&c.player);
-                    // When tucked away the movie's own frame clock suffices.
-                    if !paused && c.shown() { tx.wake_at(now + 1.0 / 60.0); }
+                } else {
+                    c.observe(OverlayEvent::Playback { paused, now }, tx);
+                    c.observe(OverlayEvent::Tick { now }, tx);
                 }
-                changed |= c.presentation_changed(tx);
-                true
+                c.track.poll(&c.player);
+                // When tucked away the movie's own frame clock suffices.
+                if !paused && c.shown() { tx.wake_at(now + 1.0 / 60.0); }
             }
-        });
-        if changed { self.invalidate(); }
-        changed
+            c.presentation_changed(tx)
+        })
     }
 
     fn build_clip<S: TimelineHost>(&self, s: &S, source: &str) -> Rc<Clip> {
-        let player = Player::new(rune::MediaSource::from(source));
-        player.set_muted(false);
-        if let Some(wake) = &s.media_store().waker { player.set_waker(wake.clone()); }
-        player.play();
-        Rc::new(Clip { player, overlay: Cell::default(), reported: Cell::default(), track: Default::default() })
+        Rc::new(Clip { player: start_player(s, source), overlay: Cell::default(), reported: Cell::default(), track: Default::default() })
     }
 
     fn render_clip<S: TimelineHost>(&self, p: &Pal, at: usize, href: &str, name: &str, clip: Rc<Clip>) -> El {
@@ -282,126 +228,37 @@ impl Clips {
 
     fn view<S: TimelineHost>(&self, s: &S, p: &Pal, session: &str, row_key: &str, embed: &Embed) -> El {
         let Embed { end: at, display_path, href, name } = embed;
-        let sid = if session.is_empty() { s.active_session_id().unwrap_or("") } else { session };
-        let key = (sid.to_owned(), row_key.to_owned(), *at);
-        let mut slots = self.slots.borrow_mut();
-        let resolved = match slots.get(&key) {
-            Some(Slot::Starting { href: h, source }) if h == href => {
-                let c = self.build_clip(s, source);
-                slots.insert(key.clone(), Slot::Active { href: href.clone(), clip: Rc::downgrade(&c) });
-                Some(c)
-            }
-            Some(Slot::Starting { .. }) => {
-                slots.remove(&key);
-                None
-            }
-            Some(Slot::Active { href: h, clip }) if h == href => clip.upgrade(),
-            _ => None,
-        };
-        drop(slots);
+        let (key, resolved) = self.slots.resolve(s.active_session_id(), session, row_key, *at, href, |src| self.build_clip(s, src));
         if let Some(clip) = resolved {
             return self.render_clip::<S>(p, *at, href, name, clip);
         }
         let play = opencode_i18n::t!("rune.video.playInline");
         let shown_path = middle_truncate(display_path, 56);
         let click_href = href.clone();
-        row()
-            .key(format!("clip-play-{at}"))
-            .self_start()
-            .shrink()
-            .min_w(0.0)
-            .h(32.0)
-            .px(10.0)
-            .gap(6.0)
-            .radius(8.0)
-            .fill(p.layer2)
-            .hover(p.hover)
-            .press(p.pressed)
-            .hover_motion(crate::style::INSTANT, crate::style::INSTANT)
-            .border(1.0, p.border_muted)
-            .center_y()
-            .role("button")
-            .focusable(true)
-            .label(format!("{play}: {display_path}"))
-            .help(display_path.clone())
-            .child(icon(&transport::PLAY, 14.0).color(p.text))
-            .child(text(play).font(crate::style::UI).color(p.text))
-            .child(
-                text(format!("\u{b7} {shown_path}"))
-                    .font(crate::style::UI_SMALL)
-                    .color(p.muted)
-                    .dir(Direction::Ltr)
-                    .shrink()
-                    .min_w(0.0)
-                    .truncate_fade(),
-            )
-            .on_press(move |s: &mut S, tx: &mut Tx| {
-                if let Some(verified) = s.load_reply_video(&key.0, &click_href, tx) {
-                    s.media_store_mut().videos.activate(key.clone(), click_href.clone(), verified);
-                    tx.instant();
-                }
-            })
+        inline_play_pill(
+            p,
+            format!("clip-play-{at}"),
+            None,
+            false,
+            format!("{play}: {display_path}"),
+            display_path.clone(),
+            &transport::PLAY,
+            play.to_owned(),
+            shown_path,
+        )
+        .on_press(move |s: &mut S, tx: &mut Tx| {
+            if let Some(verified) = s.load_reply_video(&key.0, &click_href, tx) {
+                s.media_store_mut().videos.activate(key.clone(), click_href.clone(), verified);
+                tx.instant();
+            }
+        })
     }
-}
-
-fn middle_truncate(path: &str, max_chars: usize) -> String {
-    let chars: Vec<char> = path.chars().collect();
-    if chars.len() <= max_chars || max_chars < 8 {
-        return path.to_owned();
-    }
-    let budget = max_chars - 1;
-    let file_tail = path.rfind(['/', '\\']).map(|i| path[i..].chars().count()).unwrap_or(0);
-    let tail_len = if file_tail > 0 && file_tail + 12 <= budget {
-        file_tail.max((budget * 3) / 5)
-    } else {
-        (budget * 3) / 5
-    };
-    let head_len = budget.saturating_sub(tail_len).max(6);
-    let tail_len = budget.saturating_sub(head_len);
-    let head: String = chars[..head_len].iter().collect();
-    let tail: String = chars[chars.len() - tail_len..].iter().collect();
-    format!("{head}\u{2026}{tail}")
-}
-
-fn format_reference_defs(defs: &pulldown_cmark::RefDefs) -> String {
-    let mut out = String::new();
-    for (label, def) in defs.iter() {
-        let dest = def.dest.replace(['\r', '\n'], "");
-        if dest.contains(['<', '>']) {
-            continue;
-        }
-        out.push_str("\n\n[");
-        out.push_str(label.as_ref());
-        out.push_str("]: <");
-        out.push_str(&dest);
-        out.push('>');
-        if let Some(title) = &def.title {
-            let clean_title = title.replace(['\r', '\n'], " ").replace('"', "\\\"");
-            out.push_str(" \"");
-            out.push_str(&clean_title);
-            out.push('"');
-        }
-    }
-    out
-}
-
-fn has_visible_markdown(slice: &str, ref_defs: &str) -> bool {
-    if slice.trim().is_empty() {
-        return false;
-    }
-    if ref_defs.is_empty() {
-        return true;
-    }
-    let full = format!("{slice}{ref_defs}");
-    Parser::new_ext(&full, Options::ENABLE_TABLES | Options::ENABLE_STRIKETHROUGH | Options::ENABLE_TASKLISTS)
-        .next()
-        .is_some()
 }
 
 pub(crate) fn reply<S: TimelineHost>(s: &S, p: &Pal, session: &str, row_key: &str, src: &str, streaming: bool, render: impl Fn(Range<usize>, &str) -> El) -> Option<El> {
     // During streaming the final paragraph may still acquire more prose.
     if streaming || !src.contains('[') || !opencode_kit::path::mentions_video(src) { return None; }
-    let parser = Parser::new_ext(src, Options::ENABLE_TABLES | Options::ENABLE_STRIKETHROUGH | Options::ENABLE_TASKLISTS);
+    let parser = Parser::new_ext(src, md_options());
     let ref_defs = format_reference_defs(parser.reference_definitions());
     let mut depth = 0;
     let mut paragraph = false;

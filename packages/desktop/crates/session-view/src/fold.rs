@@ -170,6 +170,97 @@ pub fn place<'a, S: TimelineHost>(s: &'a S, session: &'a str) -> impl Fn(&str) -
     }
 }
 
+const FOLD_MASK_CAP: usize = 256;
+
+#[derive(Clone, Debug)]
+struct FoldMask {
+    progress: rune::Live<f32>,
+    offset: rune::Live<[f32; 2]>,
+    travel: f32,
+    seq: u64,
+}
+
+impl FoldMask {
+    fn snap_shut(&self) {
+        self.progress.snap(1.0);
+        self.offset.snap([0.0, 0.0]);
+    }
+}
+
+#[derive(Debug, Default)]
+pub(crate) struct FoldMaskStore {
+    entries: std::collections::HashMap<String, FoldMask>,
+    next_seq: u64,
+}
+
+pub(crate) type FoldMaskMap = std::sync::Arc<std::sync::Mutex<FoldMaskStore>>;
+
+impl FoldMaskStore {
+    pub(crate) fn get_or_insert(
+        &mut self,
+        disclosures: &std::collections::HashMap<String, crate::disclosure::Disclosure>,
+        key: &str,
+        shut: bool,
+        travel: f32,
+    ) -> (rune::Live<f32>, rune::Live<[f32; 2]>) {
+        self.next_seq = self.next_seq.wrapping_add(1);
+        let seq = self.next_seq;
+        let entry = self.entries.entry(key.to_owned()).or_insert_with(|| FoldMask {
+            progress: rune::Live::new(if shut { 1.0 } else { 0.0 }),
+            offset: rune::Live::new([0.0, if shut { 0.0 } else { travel }]),
+            travel,
+            seq,
+        });
+        entry.travel = travel;
+        entry.seq = seq;
+        let out = (entry.progress.clone(), entry.offset.clone());
+        while self.entries.len() > FOLD_MASK_CAP {
+            let victim = self
+                .entries
+                .iter()
+                .filter(|(k, _)| k.as_str() != key && matches!(disclosures.get(k.as_str()), None | Some(crate::disclosure::Disclosure::Shut)))
+                .min_by_key(|(_, e)| e.seq)
+                .map(|(k, _)| k.clone());
+            let Some(victim) = victim else { break };
+            self.entries.remove(&victim);
+        }
+        out
+    }
+
+    pub(crate) fn set(&mut self, key: &str, shut: bool, animate: bool) {
+        let seq = self.next_seq.wrapping_add(1);
+        if let Some(entry) = self.entries.get_mut(key) {
+            entry.seq = seq;
+            let target = if shut { 1.0 } else { 0.0 };
+            if animate {
+                entry.progress.set(target);
+                if shut { entry.offset.snap([0.0, 0.0]); } else { entry.offset.set([0.0, entry.travel]); }
+            } else {
+                entry.progress.snap(target);
+                entry.offset.snap([0.0, if shut { 0.0 } else { entry.travel }]);
+            }
+            self.next_seq = seq;
+        }
+    }
+
+    pub(crate) fn retain(&mut self, mut keep: impl FnMut(&String) -> bool) {
+        self.entries.retain(|k, entry| {
+            let kept = keep(k);
+            if !kept {
+                entry.snap_shut();
+            }
+            kept
+        });
+    }
+
+    pub(crate) fn clear(&mut self) {
+        for entry in self.entries.values() {
+            entry.snap_shut();
+        }
+        self.entries.clear();
+    }
+}
+
 /// Prefix of [`key`], for allocation-free disclosure lookups.
 pub const KEY_PREFIX: &str = "user-expanded:";
 

@@ -18,7 +18,7 @@ use super::turn::TurnMediaFiles;
 use crate::TimelineHost;
 use crate::focus::FocusExt as _;
 use crate::images::markdown::MdStore;
-use crate::images::{Dragged, Viewing, draggable, menu, viewer};
+use crate::images::{Dragged, draggable, menu, viewer};
 
 /// Resolution state of an inline-code media image with fallback lookup (`opencode#68464`).
 pub(crate) enum MediaImageState {
@@ -304,22 +304,7 @@ pub(crate) fn render_gallery<S: TimelineHost>(
                             .token_motion(flight)
                             .on_press(move |s: &mut S, tx: &mut Tx| {
                                 let _ = &retain;
-                                let strip = viewer::reply_strip(s, &open_id);
-                                let md = &s.media_store().markdown;
-                                let load = md.full_load(open_dir.as_deref(), &open_src);
-                                let natural = md.natural_size(open_dir.as_deref(), &open_src).or(open_nat);
-                                viewer::open(
-                                    s,
-                                    Viewing {
-                                        id: open_id.clone(),
-                                        name: name.clone(),
-                                        resolution: viewer::Resolution::from_load(load, open_fallback.clone()),
-                                        natural,
-                                        dragged: dragged.clone(),
-                                        strip,
-                                    },
-                                    tx,
-                                );
+                                viewer::open_markdown_image(s, &open_id, &name, open_dir.as_deref(), &open_src, open_fallback.clone(), open_nat, dragged.clone(), tx);
                             }),
                     );
                 }

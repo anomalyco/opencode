@@ -668,3 +668,33 @@ pub fn viewer<S: TimelineHost>(s: &S, p: &Pal, cx: &Cx<S>) -> Vec<El> {
     vec![scrim, preview]
 }
 
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn open_markdown_image<S: TimelineHost>(
+    s: &mut S,
+    id: &str,
+    name: &str,
+    dir: Option<&str>,
+    src: &str,
+    fallback: Image,
+    fallback_nat: Option<[u32; 2]>,
+    dragged: Dragged,
+    tx: &mut Tx,
+) {
+    let strip = reply_strip(s, id);
+    let md = &s.media_store().markdown;
+    let load = md.full_load(dir, src);
+    let natural = md.natural_size(dir, src).or(fallback_nat);
+    open(
+        s,
+        Viewing {
+            id: id.to_owned(),
+            name: name.to_owned(),
+            resolution: Resolution::from_load(load, fallback),
+            natural,
+            dragged,
+            strip,
+        },
+        tx,
+    );
+}
+

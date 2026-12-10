@@ -11,7 +11,7 @@
 
 
 use opencode_kit::model::ToolStatus;
-use rune::{El, TextStyle, Tx, col, el, row, text};
+use rune::{El, TextStyle, col, el, row, text};
 use serde_json::Value;
 
 use super::lists::{loaded_item, read_args_summary};
@@ -329,11 +329,7 @@ pub fn mcp_tool<S: TimelineHost>(s: &S, p: &Pal, cx: Ctx, c: &Call) -> El {
         .into_iter()
         .chain(s.tool_row_action(p, cx.session, c))
         .collect();
-    let line = if actions.is_empty() {
-        row().key("line").w_full().h(28.0).gap(2.0).center_y().child(button.grow(1.0))
-    } else {
-        row().key("line").w_full().h(28.0).gap(2.0).center_y().justify_between().child(button).child(row().key("actions").gap(2.0).center_y().children(actions))
-    };
+    let line = super::action_line(row().key("line").w_full().h(28.0).gap(2.0).center_y(), button, actions);
     if !expandable {
         return still(line);
     }
@@ -342,30 +338,11 @@ pub fn mcp_tool<S: TimelineHost>(s: &S, p: &Pal, cx: Ctx, c: &Call) -> El {
         let entries: Vec<(&String, &Value)> = inp.as_object().map(|m| m.iter().collect()).unwrap_or_default();
         let raw_json = serde_json::to_string_pretty(&inp).unwrap_or_else(|_| "{}".into());
         let copy_id = format!("codemode-params-{}", c.id);
-        let done = crate::copied::is_copied(s, &copy_id);
-        let copy_label = if done { opencode_i18n::t!("ui.message.copied") } else { opencode_i18n::t!("ui.message.copy") };
-        let copy_btn = row()
-            .key("copy-btn")
-            .role("button")
-            .label(copy_label)
-            .help(copy_label)
-            .help_above()
-            .help_open(done)
-            .size(24.0, 24.0)
-            .center()
-            .radius(6.0)
-            .focus_default(p)
-            .hover(p.hover)
-            .press(p.pressed)
-            .hover_motion(INSTANT, INSTANT)
-            .on_press({
-                let copy_id = copy_id.clone();
-                move |s: &mut S, tx: &mut Tx| {
-                    tx.copy(raw_json.clone());
-                    crate::copied::mark_copied(s, copy_id.clone(), tx);
-                }
-            })
-            .child(crate::copied::glyph_of(s, &copy_id, 14.0, p.text, &rune_theme_opencode::icons::COPY));
+        let glyph = crate::copied::glyph_of(s, &copy_id, 14.0, p.text, &rune_theme_opencode::icons::COPY);
+        let copy_btn = crate::copied::icon_button::<S>(
+            p, "copy-btn", copy_id.clone(), crate::copied::is_copied(s, &copy_id),
+            opencode_i18n::t!("ui.message.copy"), true, glyph, raw_json,
+        );
         // Match `grid-template-columns: auto minmax(0, 1fr); gap: 5px 14px;` (`timeline-next.css:811-815`)
         // by sizing every key cell to the widest measured key in this card.
         let key_w = entries
@@ -452,32 +429,26 @@ pub fn codemode_search_tool<S: TimelineHost>(s: &S, p: &Pal, cx: Ctx, c: &Call) 
     let repeat = repeat_badge(p, c.summary().repeat_count());
     let code_act = super::source_execute_code_action(s, p, cx.session, c);
     let sum = c.summary();
-    if let Some(ns) = sum.namespace() {
+    let mut left = if let Some(ns) = sum.namespace() {
         let marker = "__OPENCODE_LOADED_TOOLS__";
         let template = opencode_i18n::t!("ui.timeline.codemode.loadedTools", name = marker);
         let (before, after) = template.split_once(marker).unwrap_or(("Loaded", "tools"));
         let item = loaded_item(s, p, before.trim(), &[(ns.to_owned(), d.busy())], Some(after.trim()).filter(|a| !a.is_empty()));
-        let mut left = row().key("words").gap(6.0).center_y().shrink().min_w(0.0).child(item);
-        if let Some(b) = repeat {
-            left = left.child(b);
-        }
-        let mut r = row().key(format!("tool-{}", c.id)).w_full().min_h(28.0).gap(6.0).center_y().child(left);
-        if let Some(act) = code_act {
-            r = r.justify_between().child(row().key("actions").gap(2.0).center_y().child(act));
-        }
-        return still(r);
-    }
-    let query = sum.query().map(str::trim).filter(|s| !s.is_empty()).map(str::to_owned);
-    let label = opencode_i18n::t!("ui.timeline.codemode.searchedTools");
-    let title = if d.busy() {
-        crate::working::shimmer(s, p, label, UI).key("title")
+        row().key("words").gap(6.0).center_y().shrink().min_w(0.0).child(item)
     } else {
-        text(label).key("title").font(UI).color(p.muted)
+        let query = sum.query().map(str::trim).filter(|s| !s.is_empty()).map(str::to_owned);
+        let label = opencode_i18n::t!("ui.timeline.codemode.searchedTools");
+        let title = if d.busy() {
+            crate::working::shimmer(s, p, label, UI).key("title")
+        } else {
+            text(label).key("title").font(UI).color(p.muted)
+        };
+        let mut w = row().key("words").gap(6.0).center_y().shrink().min_w(0.0).child(title);
+        if let Some(q) = query {
+            w = w.child(readable(p, text(q).key("value").font(UI).color(p.text).truncate_fade()).shrink().min_w(0.0));
+        }
+        w
     };
-    let mut left = row().key("words").gap(6.0).center_y().shrink().min_w(0.0).child(title);
-    if let Some(q) = query {
-        left = left.child(readable(p, text(q).key("value").font(UI).color(p.text).truncate_fade()).shrink().min_w(0.0));
-    }
     if let Some(b) = repeat {
         left = left.child(b);
     }

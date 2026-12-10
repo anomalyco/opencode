@@ -40,13 +40,8 @@ pub const ARRIVAL_ENTER_GUARD_SECS: f64 = 0.8;
 enum ArrivalGuardState {
     #[default]
     Idle,
-    Guarding {
-        form: String,
-        until: f64,
-    },
-    Ready {
-        form: String,
-    },
+    Guarding { form: String, until: f64 },
+    Ready { form: String },
 }
 
 enum ArrivalGuardEvent<'a> {
@@ -494,12 +489,25 @@ pub fn active_input_mut<S: DockHost>(s: &mut S) -> Option<&mut TextEdit> {
         *e = TextEdit::new("");
         e.focused = true;
     }
-    d.custom.insert(k.clone());
-    d.active_option = None;
-    if !f.multi(tab) {
-        d.picks.remove(&k);
-    }
+    mark_custom_active(d, &k, f.multi(tab));
     Some(d.typed_mut(&f.id, &f.fields[tab].key))
+}
+
+pub(super) fn mark_custom_active(d: &mut Dock, k: &str, multi: bool) {
+    d.custom.insert(k.to_owned());
+    d.active_option = None;
+    if !multi {
+        d.picks.remove(k);
+    }
+}
+
+pub(super) fn digit_option(ev: &KeyEvent) -> Option<usize> {
+    match &ev.key {
+        Key::Text(t) if t.chars().count() == 1 => {
+            t.chars().next().and_then(|c| c.to_digit(10)).filter(|d| *d >= 1).map(|d| d as usize - 1)
+        }
+        _ => None,
+    }
 }
 
 /// Opens the current question's typed answer with `text` in it (the storybook's typing stories).
@@ -536,12 +544,16 @@ pub(super) fn focus_on_morph<S: DockHost>(s: &mut S, from_composer: bool, tx: &m
             dock(s, &f).active_option = None;
             classic::enter_field(s, &f, tab);
         } else if !is_classic && n > 0 && !minimized {
-            let rest = composer::resting_option(s, &f, tab).min(n - 1);
-            let d = dock(s, &f);
-            (d.focus, d.active_option) = (rest, Some(rest));
+            land_composer_resting(s, &f, tab, n);
         }
         tx.focus_when_shown(target, tx.focus_visible());
     }
+}
+
+fn land_composer_resting<S: DockHost>(s: &mut S, f: &Form, tab: usize, n: usize) {
+    let rest = composer::resting_option(s, f, tab).min(n - 1);
+    let d = dock(s, f);
+    (d.focus, d.active_option) = (rest, Some(rest));
 }
 
 /// Leaves the typed answer's field as Esc does (the storybook's Custom answer story).
@@ -551,10 +563,7 @@ pub fn leave_field<S: DockHost>(s: &mut S) {
     blur_typing(s, &f, tab);
     let n = rows(&f.fields[tab]).len();
     if !classic(s) && n > 0 {
-        let rest = composer::resting_option(s, &f, tab).min(n - 1);
-        let d = dock(s, &f);
-        d.focus = rest;
-        d.active_option = Some(rest);
+        land_composer_resting(s, &f, tab, n);
     } else {
         dock(s, &f).focus = n;
     }
@@ -574,12 +583,7 @@ fn commit_typing<S: DockHost>(s: &mut S, f: &Form, tab: usize) {
     let k = f.key(tab);
     let committed = s.dock_mut().typed.get_mut(&k).is_some_and(|t| t.finish_composition() && !t.text.is_empty());
     if committed {
-        let d = dock(s, f);
-        d.custom.insert(k.clone());
-        d.active_option = None;
-        if !f.multi(tab) {
-            d.picks.remove(&k);
-        }
+        mark_custom_active(dock(s, f), &k, f.multi(tab));
     }
 }
 
@@ -634,11 +638,7 @@ fn start_typing<S: DockHost>(s: &mut S, f: &Form, tab: usize) {
     let k = f.key(tab);
     let d = dock(s, f);
     d.focus = rows(&f.fields[tab]).len();
-    d.active_option = None;
-    d.custom.insert(k.clone());
-    if !f.multi(tab) {
-        d.picks.remove(&k);
-    }
+    mark_custom_active(d, &k, f.multi(tab));
     s.composer_edit_mut().focused = false;
     s.dock_mut().typed_mut(&f.id, &f.fields[tab].key).focused = true;
 }
@@ -757,27 +757,28 @@ pub fn key<S: DockHost>(s: &mut S, ev: &KeyEvent, tx: &mut Tx) -> bool {
 /// Shift+Return, so plain Enter goes through here (`rune::el::input`).
 pub(super) fn insert_typed_newline<S: DockHost>(s: &mut S, f: &Form, tab: usize) {
     let k = f.key(tab);
+    let multi = f.multi(tab);
     let d = dock(s, f);
     d.typed.entry(k.clone()).or_insert_with(|| TextEdit::new("")).insert("\n");
-    d.custom.insert(k.clone());
-    d.active_option = None;
-    if !f.multi(tab) {
-        d.picks.remove(&k);
+    mark_custom_active(d, &k, multi);
+}
+
+pub(super) fn reveal_focused_item<S: DockHost>(s: &S, include_details_at_top: bool, tx: &mut Tx) {
+    let Some(f) = asking(s) else { return };
+    let (tab, focus) = place(s, &f);
+    let field = &f.fields[tab];
+    let scope = format!("q-scroll-{}-{tab}", f.id);
+    if include_details_at_top && focus == 0 {
+        tx.scroll_into_view_in(scope.clone(), format!("q-details-{tab}"));
     }
+    let key = if focus >= rows(field).len() && has_custom(field) { "q-custom".to_owned() } else { format!("q-opt-{focus}") };
+    tx.focus(key.clone(), true);
+    tx.scroll_into_view_in(scope, key);
 }
 
 /// Brings the highlighted answer, or "Type your own answer", into sight; on the first answer as
 /// much of the question above it as fits shows too (reveals run in order, each from where the
 /// last left the list).
 pub fn reveal_focus<S: DockHost>(s: &S, tx: &mut Tx) {
-    let Some(f) = asking(s) else { return };
-    let (tab, focus) = place(s, &f);
-    let field = &f.fields[tab];
-    let scope = format!("q-scroll-{}-{tab}", f.id);
-    if focus == 0 {
-        tx.scroll_into_view_in(scope.clone(), format!("q-details-{tab}"));
-    }
-    let key = if focus >= rows(field).len() && has_custom(field) { "q-custom".to_owned() } else { format!("q-opt-{focus}") };
-    tx.focus(key.clone(), true);
-    tx.scroll_into_view_in(scope, key);
+    reveal_focused_item(s, true, tx);
 }

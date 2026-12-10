@@ -171,18 +171,15 @@ pub(crate) fn reasoning_in_row<S: TimelineHost>(s: &S, p: &Pal, key: &str, row_k
         let line = UI.line_px();
         let (muted, faint) = (p.muted, p.faint);
         let render_face = move |words: &str, _live: bool| -> El {
+            let head_el = |w: &str| {
+                let h = text(w.to_owned()).key("a").font(UI).color(muted);
+                if reduced { h.shrink().min_w(0.0).truncate_fade() } else { h }
+            };
+            let base = row().key("label").min_w(0.0).h(line).center_y();
             let label = match words.split_once('\t') {
-                Some(("", took)) => row().key("label").min_w(0.0).h(line).center_y().child(text(took.to_owned()).key("a").font(tnum).color(muted)),
-                Some((head, tail_dur)) => {
-                    let h = text(head.to_owned()).key("a").font(UI).color(muted);
-                    let h = if reduced { h.shrink().min_w(0.0).truncate_fade() } else { h };
-                    row().key("label").min_w(0.0).h(line).gap(6.0).center_y().child(h).child(text(tail_dur.to_owned()).key("b").font(tnum).color(faint))
-                }
-                None => {
-                    let h = text(words.to_owned()).key("a").font(UI).color(muted);
-                    let h = if reduced { h.shrink().min_w(0.0).truncate_fade() } else { h };
-                    row().key("label").min_w(0.0).h(line).center_y().child(h)
-                }
+                Some(("", took)) => base.child(text(took.to_owned()).key("a").font(tnum).color(muted)),
+                Some((head, tail_dur)) => base.gap(6.0).child(head_el(head)).child(text(tail_dur.to_owned()).key("b").font(tnum).color(faint)),
+                None => base.child(head_el(words)),
             };
             if reduced { label.shrink() } else { label.w_full() }
         };
@@ -362,6 +359,10 @@ fn code_links_key(links: Option<&std::collections::HashMap<String, Option<String
     Some(h.finish())
 }
 
+fn unverified_code_link(url: &str, links: Option<&std::collections::HashMap<String, Option<String>>>) -> bool {
+    url.strip_prefix(CODE_LINK).is_some_and(|code| !links.is_some_and(|f| f.contains_key(code)))
+}
+
 /// Wires shared timeline Markdown chrome (selection, wide scrolling, code/diagram cards,
 /// per-block wrap overrides, session chips, verified inline-code file links, tooltips, and
 /// primary/secondary link handlers) onto `md`.
@@ -413,7 +414,7 @@ pub(crate) fn configure_markdown<S: TimelineHost, H: rune_kit::markdown::Highlig
             None if session_of_raw_link(url).is_some() => {}
             // Block attacker-authored `[click](opencode-code-path:...)` links in Markdown: only
             // app-verified inline code spans present in `code_links` may use `CODE_LINK`.
-            None if url.strip_prefix(CODE_LINK).is_some_and(|code| !code_click.as_ref().is_some_and(|f| f.contains_key(code))) => {}
+            None if unverified_code_link(url, code_click.as_deref()) => {}
             None => {
                 if instant_external { tx.instant(); }
                 s.open_link(url, tx);
@@ -451,8 +452,7 @@ pub(crate) fn configure_markdown<S: TimelineHost, H: rune_kit::markdown::Highlig
     md = md.on_link_secondary(move |s: &mut S, url: &str, press, tx: &mut Tx| {
         if let Some(id) = session_of_link(url).or_else(|| session_of_raw_link(url)) {
             s.session_chip_menu(id, press, tx);
-        } else if (url.strip_prefix(CODE_LINK).is_some_and(|code| !code_menu.as_ref().is_some_and(|f| f.contains_key(code)))
-            || !s.reply_link_menu(url, press, tx))
+        } else if (unverified_code_link(url, code_menu.as_deref()) || !s.reply_link_menu(url, press, tx))
             && let Some(mid) = &message
         {
             let at = crate::images::menu::MenuAt {
@@ -734,28 +734,8 @@ fn copy_key(prefix: &str, what: &impl Hash) -> String {
 /// `copied` holds its `key`), its tooltip `label` until then.
 fn copy_button<S: TimelineHost>(p: &Pal, text: &str, key: String, label: &'static str, copied: &[String]) -> El {
     let done = copied.contains(&key);
-    let label = if done { opencode_i18n::t!("ui.message.copied") } else { label };
-    let text = text.to_owned();
-    row()
-        .key("copy")
-        .role("button")
-        .label(label)
-        .help(label)
-        .help_above()
-        // `forceOpen`: "Copied" stays up for the tick's time, though the press hid the tooltip.
-        .help_open(done)
-        .size(24.0, 24.0)
-        .center()
-        .radius(6.0)
-        .focus_default(p)
-        .hover(p.hover)
-        .press(p.pressed)
-        .hover_motion(INSTANT, INSTANT)
-        .on_press(move |s: &mut S, tx: &mut Tx| {
-            tx.copy(text.clone());
-            crate::copied::mark_copied(s, key.clone(), tx);
-        })
-        .child(icon(if done { &ic::CHECK } else { &ic::OUTLINE_COPY }, 16.0).color(p.icon_muted))
+    let glyph = icon(if done { &ic::CHECK } else { &ic::OUTLINE_COPY }, 16.0).color(p.icon_muted);
+    crate::copied::icon_button::<S>(p, "copy", key, done, label, true, glyph, text.to_owned())
 }
 
 /// `markdown_view` with its body text in `color`, its diagrams at most `width` points wide.

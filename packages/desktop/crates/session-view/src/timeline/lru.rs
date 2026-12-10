@@ -113,35 +113,70 @@ pub(super) fn ensure_rest_hook() {
     });
 }
 
-#[derive(Clone)]
-pub(super) struct OwnedSessionKey(pub(super) u64, pub(super) String);
+macro_rules! borrowed_tuple_key {
+    (
+        $vis:vis struct $owned:ident($($fvis:vis $fty:ty),+ $(,)?);
+        trait $trait_name:ident -> ($($bty:ty),+ $(,)?) { |$k:ident| $to_parts:expr }
+    ) => {
+        #[derive(Clone)]
+        $vis struct $owned($($fvis $fty),+);
 
-pub(super) trait SessionKey {
-    fn parts(&self) -> (u64, &str);
+        $vis trait $trait_name {
+            fn parts(&self) -> ($($bty),+);
+        }
+
+        impl $trait_name for $owned {
+            fn parts(&self) -> ($($bty),+) {
+                let $k = self;
+                $to_parts
+            }
+        }
+        impl $trait_name for ($($bty),+) {
+            fn parts(&self) -> ($($bty),+) { *self }
+        }
+        impl PartialEq for $owned {
+            fn eq(&self, other: &Self) -> bool { self.parts() == other.parts() }
+        }
+        impl Eq for $owned {}
+        impl std::hash::Hash for $owned {
+            fn hash<H: std::hash::Hasher>(&self, state: &mut H) { self.parts().hash(state); }
+        }
+        impl<'a> std::borrow::Borrow<dyn $trait_name + 'a> for $owned {
+            fn borrow(&self) -> &(dyn $trait_name + 'a) { self }
+        }
+        impl PartialEq for dyn $trait_name + '_ {
+            fn eq(&self, other: &Self) -> bool { self.parts() == other.parts() }
+        }
+        impl Eq for dyn $trait_name + '_ {}
+        impl std::hash::Hash for dyn $trait_name + '_ {
+            fn hash<H: std::hash::Hasher>(&self, state: &mut H) { self.parts().hash(state); }
+        }
+    };
+}
+pub(crate) use borrowed_tuple_key;
+
+borrowed_tuple_key! {
+    pub(super) struct OwnedSessionKey(pub(super) u64, pub(super) String);
+    trait SessionKey -> (u64, &str) { |k| (k.0, &k.1) }
 }
 
-impl SessionKey for OwnedSessionKey {
-    fn parts(&self) -> (u64, &str) { (self.0, &self.1) }
-}
-impl SessionKey for (u64, &str) {
-    fn parts(&self) -> (u64, &str) { *self }
-}
-impl PartialEq for OwnedSessionKey {
-    fn eq(&self, other: &Self) -> bool { self.parts() == other.parts() }
-}
-impl Eq for OwnedSessionKey {}
-impl Hash for OwnedSessionKey {
-    fn hash<H: std::hash::Hasher>(&self, state: &mut H) { self.parts().hash(state); }
-}
-impl<'a> Borrow<dyn SessionKey + 'a> for OwnedSessionKey {
-    fn borrow(&self) -> &(dyn SessionKey + 'a) { self }
-}
-impl PartialEq for dyn SessionKey + '_ {
-    fn eq(&self, other: &Self) -> bool { self.parts() == other.parts() }
-}
-impl Eq for dyn SessionKey + '_ {}
-impl Hash for dyn SessionKey + '_ {
-    fn hash<H: std::hash::Hasher>(&self, state: &mut H) { self.parts().hash(state); }
+pub(super) fn trim_kept_sessions<V, const N: usize>(
+    cell: &std::cell::RefCell<SessionLru<OwnedSessionKey, V, N>>,
+    kept: &[(u64, String)],
+    mut on_kept: impl FnMut(&mut V),
+) {
+    let Ok(mut m) = cell.try_borrow_mut() else { return };
+    if kept.is_empty() {
+        m.trim_to(0);
+        return;
+    }
+    m.retain_and_shrink(|k, sc| {
+        let keep = kept.iter().any(|(src, id)| *src == k.0 && id == &k.1);
+        if keep {
+            on_kept(sc);
+        }
+        keep
+    });
 }
 
 fn rest_timeline_caches() {

@@ -95,27 +95,13 @@ pub enum Effect {
     SettleTail(String),
 }
 
-const FOLD_MASK_CAP: usize = 256;
-
-#[derive(Clone, Debug)]
-struct FoldMask {
-    progress: rune::Live<f32>,
-    offset: rune::Live<[f32; 2]>,
-    travel: f32,
-    seq: u64,
+fn key_matches_parts(k: &str, a: &str, b: &str, c: &str) -> bool {
+    k.strip_prefix(a).and_then(|r| r.strip_prefix(b)).is_some_and(|r| r.starts_with(c))
 }
-
-#[derive(Debug, Default)]
-struct FoldMaskStore {
-    entries: HashMap<String, FoldMask>,
-    next_seq: u64,
-}
-
-type FoldMaskMap = std::sync::Arc<std::sync::Mutex<FoldMaskStore>>;
 
 /// Every disclosure the reader toggled, by key; one not listed follows its default.
 #[derive(Clone, Debug, Default)]
-pub struct Disclosures(HashMap<String, Disclosure>, FoldMaskMap);
+pub struct Disclosures(HashMap<String, Disclosure>, crate::fold::FoldMaskMap);
 
 impl Disclosures {
     /// One transition of disclosure `key`.
@@ -147,38 +133,25 @@ impl Disclosures {
             }
             Event::Tick { now } => {
                 let mut effects = Effects::none();
-                let settled_opens: Vec<(String, usize)> = self
-                    .0
-                    .iter()
-                    .filter_map(|(k, d)| match d {
-                        Disclosure::OpeningTail { until, skip } if *until <= now + 1e-9 => Some((k.clone(), *skip)),
-                        _ => None,
-                    })
-                    .collect();
-                for (k, skip) in settled_opens {
-                    self.0.insert(k.clone(), Disclosure::Open);
-                    if skip > 0 {
-                        effects.push(Effect::SettleTail(k));
+                // Single pass: settle staged opens and drop/demote finished shutting folds.
+                self.0.retain(|k, d| match *d {
+                    Disclosure::OpeningTail { until, skip } if until <= now + 1e-9 => {
+                        *d = Disclosure::Open;
+                        if skip > 0 {
+                            effects.push(Effect::SettleTail(k.clone()));
+                        }
+                        true
                     }
-                }
-                // A fold the reader shut follows its default (shut) again; one that shut a
-                // disclosure showing open untouched stays the reader's shut, so it does not
-                // spring back open a fifth of a second later.
-                let landed: Vec<(String, bool)> = self
-                    .0
-                    .iter()
-                    .filter_map(|(k, d)| match d {
-                        Disclosure::Shutting { until, default_open, .. } if *until <= now + 1e-9 => Some((k.clone(), *default_open)),
-                        _ => None,
-                    })
-                    .collect();
-                for (k, default_open) in landed {
-                    if default_open {
-                        self.0.insert(k, Disclosure::Shut);
-                    } else {
-                        self.0.remove(&k);
+                    Disclosure::Shutting { until, default_open, .. } if until <= now + 1e-9 => {
+                        if default_open {
+                            *d = Disclosure::Shut;
+                            true
+                        } else {
+                            false
+                        }
                     }
-                }
+                    _ => true,
+                });
                 if let Some(due) = self.next_due() {
                     effects.push(Effect::WakeAt(due));
                 }
@@ -194,6 +167,12 @@ impl Disclosures {
     /// Allocation-free lookup for a key formed by concatenating `prefix` and `suffix`.
     pub fn get_prefixed(&self, prefix: &str, suffix: &str) -> Option<Disclosure> {
         self.get_parts(prefix, suffix, "")
+    }
+
+    pub(crate) fn open_and_shutting_prefixed(&self, prefix: &str, suffix: &str, default_open: bool) -> (bool, bool) {
+        let st = self.get_prefixed(prefix, suffix);
+        let open = st.map_or(default_open, |d| d == Disclosure::Open);
+        (open, matches!(st, Some(Disclosure::Shutting { .. })))
     }
 
     /// Allocation-free lookup for a key formed by concatenating `a`, `b`, and `c`.
@@ -260,7 +239,7 @@ impl Disclosures {
         if self.0.is_empty() { return 0; }
         use std::hash::{DefaultHasher, Hash, Hasher};
         self.0.iter()
-            .filter(|(k, _)| k.strip_prefix(a).and_then(|r| r.strip_prefix(b)).is_some_and(|r| r.starts_with(c)))
+            .filter(|(k, _)| key_matches_parts(k, a, b, c))
             .fold(0, |sum, (key, state)| {
                 let mut h = DefaultHasher::new();
                 (key, std::mem::discriminant(state)).hash(&mut h);
@@ -272,11 +251,7 @@ impl Disclosures {
     pub fn any_shutting_parts(&self, a: &str, b: &str, c: &str) -> bool {
         !self.0.is_empty()
             && self.0.iter().any(|(key, state)| {
-                matches!(state, Disclosure::Shutting { .. })
-                    && key
-                        .strip_prefix(a)
-                        .and_then(|r| r.strip_prefix(b))
-                        .is_some_and(|r| r.starts_with(c))
+                matches!(state, Disclosure::Shutting { .. }) && key_matches_parts(key, a, b, c)
             })
     }
 
@@ -284,46 +259,13 @@ impl Disclosures {
     /// for a user prompt's bottom fade mask. Bounded to `FOLD_MASK_CAP` settled entries (active
     /// open/opening/shutting masks are never evicted).
     pub fn fold_mask(&self, key: &str, shut: bool, travel: f32) -> (rune::Live<f32>, rune::Live<[f32; 2]>) {
-        let mut store = self.1.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-        store.next_seq = store.next_seq.wrapping_add(1);
-        let seq = store.next_seq;
-        let entry = store.entries.entry(key.to_owned()).or_insert_with(|| FoldMask {
-            progress: rune::Live::new(if shut { 1.0 } else { 0.0 }),
-            offset: rune::Live::new([0.0, if shut { 0.0 } else { travel }]),
-            travel,
-            seq,
-        });
-        entry.travel = travel;
-        entry.seq = seq;
-        let out = (entry.progress.clone(), entry.offset.clone());
-        while store.entries.len() > FOLD_MASK_CAP {
-            let victim = store.entries.iter()
-                .filter(|(k, _)| k.as_str() != key && matches!(self.0.get(k.as_str()), None | Some(Disclosure::Shut)))
-                .min_by_key(|(_, e)| e.seq)
-                .map(|(k, _)| k.clone());
-            let Some(victim) = victim else { break };
-            store.entries.remove(&victim);
-        }
-        out
+        self.1.lock().unwrap_or_else(std::sync::PoisonError::into_inner).get_or_insert(&self.0, key, shut, travel)
     }
 
     /// Drives an existing fold-mask track for `key` toward `shut` (`1.0` shut, `0.0` open),
     /// springing when `animate` holds and snapping immediately otherwise.
     pub(crate) fn set_fold_mask(&self, key: &str, shut: bool, animate: bool) {
-        let mut store = self.1.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-        let seq = store.next_seq.wrapping_add(1);
-        if let Some(entry) = store.entries.get_mut(key) {
-            entry.seq = seq;
-            let target = if shut { 1.0 } else { 0.0 };
-            if animate {
-                entry.progress.set(target);
-                if shut { entry.offset.snap([0.0, 0.0]); } else { entry.offset.set([0.0, entry.travel]); }
-            } else {
-                entry.progress.snap(target);
-                entry.offset.snap([0.0, if shut { 0.0 } else { entry.travel }]);
-            }
-            store.next_seq = seq;
-        }
+        self.1.lock().unwrap_or_else(std::sync::PoisonError::into_inner).set(key, shut, animate);
     }
 
     /// Opens `key`; true when it wasn't open.
@@ -376,25 +318,12 @@ impl Disclosures {
     /// Keeps the toggled disclosures whose key passes `keep`.
     pub fn retain(&mut self, mut keep: impl FnMut(&String) -> bool) {
         self.0.retain(|k, _| keep(k));
-        let mut store = self.1.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-        store.entries.retain(|k, entry| {
-            let kept = keep(k);
-            if !kept {
-                entry.progress.snap(1.0);
-                entry.offset.snap([0.0, 0.0]);
-            }
-            kept
-        });
+        self.1.lock().unwrap_or_else(std::sync::PoisonError::into_inner).retain(keep);
     }
 
     pub fn clear(&mut self) {
         self.0.clear();
-        let mut store = self.1.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-        for entry in store.entries.values() {
-            entry.progress.snap(1.0);
-            entry.offset.snap([0.0, 0.0]);
-        }
-        store.entries.clear();
+        self.1.lock().unwrap_or_else(std::sync::PoisonError::into_inner).clear();
     }
 
     /// When the next fold finishes shutting or staged opening.
@@ -548,19 +477,32 @@ pub fn set_with<S: TimelineHost>(key: String, default_open: bool, hold: String, 
 /// Like [`set_with`], naming the timeline row (`row`) that owns the folding height when the
 /// disclosure key does not map 1:1 through [`row_key`] (for example, live thinking inside a
 /// `tail-{turn}` row, a thought-only `c-*` group, or a nested `r-*` step inside an open group).
+#[allow(clippy::too_many_arguments)]
+fn apply_press_in_row<S: TimelineHost>(
+    s: &mut S,
+    tx: &mut Tx,
+    key: &str,
+    opening: bool,
+    default_open: bool,
+    row: &str,
+    hold: &str,
+    hint: f32,
+) {
+    let held = sticky_header(row, hold);
+    if springing(s) && (opening || held || !sweeps_end(s, row, hint)) {
+        fold_to(s, key, opening, default_open);
+        anchor_fold(s, tx, opening, row, hold, held);
+    } else {
+        tx.instant();
+        shut_or_open(s, key, opening, default_open);
+        anchor(s, tx, opening, hold, hold);
+    }
+}
+
 pub fn set_in_row<S: TimelineHost>(key: String, default_open: bool, row: String, hold: String, hint: f32) -> impl Fn(&mut S, &mut Tx) + 'static {
     move |s: &mut S, tx: &mut Tx| {
-        let open = is_open(s, &key, default_open);
-        let opening = !open;
-        let held = sticky_header(&row, &hold);
-        if springing(s) && !(open && !held && sweeps_end(s, &row, hint)) {
-            fold_to(s, &key, opening, default_open);
-            anchor_fold(s, tx, opening, &row, &hold, held);
-        } else {
-            tx.instant();
-            shut_or_open(s, &key, opening, default_open);
-            anchor(s, tx, opening, &hold, &hold);
-        }
+        let opening = !is_open(s, &key, default_open);
+        apply_press_in_row(s, tx, &key, opening, default_open, &row, &hold, hint);
     }
 }
 
@@ -579,15 +521,7 @@ pub fn collapse_in_row<S: TimelineHost>(key: String, default_open: bool, row: St
         if !is_open(s, &key, default_open) || is_shutting(s, &key) {
             return;
         }
-        let held = sticky_header(&row, &hold);
-        if springing(s) && (held || !sweeps_end(s, &row, hint)) {
-            fold_to(s, &key, false, default_open);
-            anchor_fold(s, tx, false, &row, &hold, held);
-        } else {
-            tx.instant();
-            shut_or_open(s, &key, false, default_open);
-            anchor(s, tx, false, &hold, &hold);
-        }
+        apply_press_in_row(s, tx, &key, false, default_open, &row, &hold, hint);
     }
 }
 
@@ -628,6 +562,12 @@ pub fn set_instant<S: TimelineHost>(key: String, default_open: bool, hold: Strin
 /// opened row and `header` the pressed one: at the end, nothing while opening and `header` when
 /// `hold_at_end` asks Rune's `fold_hidden_above` + `give_way` to cut offscreen height above a
 /// stuck header; scrolled up, `follow::step`.
+fn step_follow_disclosure<S: TimelineHost>(s: &mut S, tx: &mut Tx, id: Option<&str>, opening: bool, row: &str, header: &str) {
+    if let Some(crate::follow::Effect::Keep(key)) = s.ends_mut().step(id, crate::follow::Event::Disclosure { opening, row, header }) {
+        tx.keep_on_screen(key);
+    }
+}
+
 fn anchor_fold<S: TimelineHost>(s: &mut S, tx: &mut Tx, opening: bool, row: &str, header: &str, hold_at_end: bool) {
     // Disclosure is a no-op in Following (follow::step). Avoid mutating Tracked<Ends> at the end.
     if s.active_session_id().is_some_and(|id| s.ends().at_end(id)) {
@@ -635,9 +575,7 @@ fn anchor_fold<S: TimelineHost>(s: &mut S, tx: &mut Tx, opening: bool, row: &str
         return;
     }
     let id = s.active_session_id().map(str::to_owned);
-    if let Some(crate::follow::Effect::Keep(key)) = s.ends_mut().step(id.as_deref(), crate::follow::Event::Disclosure { opening, row, header }) {
-        tx.keep_on_screen(key);
-    }
+    step_follow_disclosure(s, tx, id.as_deref(), opening, row, header);
 }
 
 pub fn anchor<S: TimelineHost>(s: &mut S, tx: &mut Tx, opening: bool, row: &str, header: &str) {
@@ -652,16 +590,11 @@ pub fn anchor_grow<S: TimelineHost>(s: &mut S, tx: &mut Tx, opening: bool, row: 
     let id = s.active_session_id().map(str::to_owned);
     if id.as_deref().is_some_and(|id| s.ends().at_end(id)) {
         if opening {
-            // Hold `row`'s top across the fold; if growing pushes the transcript's end below the
-            // viewport, Rune's `keep_on_screen` detaches `stick_bottom` and emits `AtBottom(false)`.
-            // If it still fits at the end, `Ends` stays `Following` in sync with `at_bottom`.
             tx.keep_on_screen(row.to_owned());
         }
         return;
     }
-    if let Some(crate::follow::Effect::Keep(key)) = s.ends_mut().step(id.as_deref(), crate::follow::Event::Disclosure { opening, row, header }) {
-        tx.keep_on_screen(key);
-    }
+    step_follow_disclosure(s, tx, id.as_deref(), opening, row, header);
 }
 
 /// Whether fold `key` (a tool group, a Compacted summary) is springing shut, what it showed

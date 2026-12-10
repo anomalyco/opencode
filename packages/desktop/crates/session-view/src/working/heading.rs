@@ -279,3 +279,79 @@ fn strip_markdown_links(src: &str) -> String {
     out.push_str(rest);
     out
 }
+
+/// Trailing live reasoning parts of the active turn (`packages/session-ui/src/timeline-next/projection.ts`:
+/// `trailingThoughts`, `TimelineRow.Thinking`), owned by `TurnTail` when `Category::Thinking` is
+/// `Placement::Grouped` so clicking `Thinking <heading>` expands the live thoughts in place under
+/// the same disclosure key (`r-{msg}-{ordinal}`) they keep once settled.
+pub struct LiveThoughts<'a> {
+    pub key: String,
+    pub parts: Vec<crate::style::ThoughtPart<'a>>,
+    pub heading: Option<String>,
+    pub has_details: bool,
+}
+
+/// Walks consecutive trailing reasoning parts of the active unended run at the end of `messages`
+/// in reverse (`(msg_id, ordinal, body, streaming)`), without allocating, while `keep_going`
+/// returns `true`. Returns `true` when `keep_going` stopped early.
+pub(crate) fn walk_trailing_thoughts<'a>(
+    messages: &'a [opencode_kit::model::Message],
+    detail: &crate::detail::Detail,
+    executing: bool,
+    mut keep_going: impl FnMut(&'a str, usize, &'a str, bool) -> bool,
+) -> bool {
+    use opencode_kit::model::{Message, NoticeKind, Part};
+    let mut saw_live = false;
+    for m in messages.iter().rev() {
+        let a = match m {
+            Message::Assistant(a) => a,
+            Message::Notice(n) if n.kind != NoticeKind::Idle && (crate::detail::notice_placement(n, detail) == crate::detail::Placement::Hidden || crate::timeline::echoes_user_shell(n, messages)) => continue,
+            _ => break,
+        };
+        if crate::turns::step_halted(a) || (!saw_live && a.completed.is_some() && !executing) {
+            break;
+        }
+        saw_live = true;
+        let mut ordinal = None;
+        for part in a.parts.iter().rev() {
+            match part {
+                Part::Text { text } if text.trim().is_empty() => {}
+                Part::Reasoning { text, completed, .. } => {
+                    let ord = ordinal.get_or_insert_with(|| a.parts.iter().filter(|p| matches!(p, Part::Reasoning { .. })).count());
+                    *ord = ord.saturating_sub(1);
+                    if !keep_going(&a.id, *ord, text.as_str(), completed.is_none()) {
+                        return true;
+                    }
+                }
+                Part::Tool(t)
+                    if crate::activity::rules::rule_summary(&t.name, t.payload.summary()).hidden
+                        || (crate::activity::rules::stopped_summary(&t.status, t.payload.summary()) && t.payload.summary().input.empty_input) => {}
+                _ => return false,
+            }
+        }
+    }
+    false
+}
+
+/// Collects the consecutive trailing reasoning parts of the active unended run at the end of
+/// `messages`, matching `turns::ends_in_thought` and `turns::fold_with_flags`.
+pub fn live_thoughts<'a>(messages: &'a [opencode_kit::model::Message], detail: &crate::detail::Detail, executing: bool) -> Option<LiveThoughts<'a>> {
+    let mut found: Vec<(&'a str, usize, &'a str, bool)> = Vec::new();
+    walk_trailing_thoughts(messages, detail, executing, |msg, ord, body, streaming| {
+        found.push((msg, ord, body, streaming));
+        true
+    });
+    if found.is_empty() {
+        return None;
+    }
+    found.reverse();
+    let has_details = found.iter().any(|(_, _, body, _)| !body.trim().is_empty());
+    let (msg, idx, _, _) = found.iter().copied().find(|(_, _, body, _)| !body.trim().is_empty()).unwrap_or(found[0]);
+    let parts: Vec<crate::style::ThoughtPart<'a>> = found
+        .into_iter()
+        .filter(|(_, _, body, streaming)| !has_details || *streaming || !body.trim().is_empty())
+        .map(|(_, _, body, streaming)| crate::style::ThoughtPart { body, streaming })
+        .collect();
+    let heading = parts.iter().rev().find_map(|p| reasoning_heading(p.body));
+    Some(LiveThoughts { key: format!("r-{msg}-{idx}"), parts, heading, has_details })
+}

@@ -1,8 +1,6 @@
 //! Mutating actions for the experimental model preset menu
 //! (`packages/app/src/providers/models/preset-menu.tsx`, `opencode#69456`).
 
-use std::collections::HashMap;
-
 use rune::Tx;
 
 use super::state::{
@@ -267,19 +265,10 @@ fn favorite_at<S: PickerHost>(s: &mut S, preset: Preset) {
     list.push(preset.clone());
     let key = preset.key();
     let already = is_favorite_model(s.pickers(), &preset);
-    s.pickers_mut().presets_store.save(list);
+    let pk = s.pickers_mut();
+    pk.presets_store.save(list);
     if !already {
-        let std_key = s.pickers().standard_key(&key);
-        let map: HashMap<String, String> = s
-            .pickers()
-            .prefs
-            .favorites
-            .iter()
-            .map(|k| (k.clone(), s.pickers().standard_key(k)))
-            .collect();
-        s.pickers_mut()
-            .prefs
-            .toggle_favorite_standard(&std_key, |k| map.get(k).cloned().unwrap_or_else(|| k.to_owned()));
+        pk.toggle_favorite_key(&key);
     }
 }
 
@@ -290,19 +279,10 @@ fn unfavorite_at<S: PickerHost>(s: &mut S, index: usize) {
     let still_has = rest.iter().any(|p| p.same_model(&removed));
     let key = removed.key();
     let was_fav = is_favorite_model(s.pickers(), &removed);
-    s.pickers_mut().presets_store.save(rest);
+    let pk = s.pickers_mut();
+    pk.presets_store.save(rest);
     if !still_has && was_fav {
-        let std_key = s.pickers().standard_key(&key);
-        let map: HashMap<String, String> = s
-            .pickers()
-            .prefs
-            .favorites
-            .iter()
-            .map(|k| (k.clone(), s.pickers().standard_key(k)))
-            .collect();
-        s.pickers_mut()
-            .prefs
-            .toggle_favorite_standard(&std_key, |k| map.get(k).cloned().unwrap_or_else(|| k.to_owned()));
+        pk.toggle_favorite_key(&key);
     }
 }
 

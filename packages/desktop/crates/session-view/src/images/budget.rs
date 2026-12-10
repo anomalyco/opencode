@@ -384,27 +384,52 @@ impl StoreSlot {
         }
     }
 
+    #[allow(clippy::too_many_arguments)]
+    fn trim_with_budgets(
+        &self,
+        media: &cache::Media,
+        viewing: ViewingPin<'_>,
+        px: (usize, usize),
+        refs: (usize, usize),
+        md: Option<(usize, usize, usize)>,
+        protect_frame: bool,
+        scope: PeerScope,
+        floor: usize,
+    ) {
+        cache::prune_orphan_inline(&mut self.images.borrow_mut(), &self.refs.borrow(), &media.state);
+        self.evict_local_and_global_pixels(px.0, px.1, viewing.pin(), protect_frame, scope);
+        self.evict_local_and_global_ref_bytes(refs.0, refs.1, viewing.ref_hash(), protect_frame);
+        media.prune_orphaned_ready(&self.refs.borrow(), viewing.pin());
+        match md {
+            Some((mp, mb, gp)) => self.markdown.trim(mp, mb, gp, viewing.md(), scope),
+            None => self.markdown.trim_rest(viewing.md()),
+        }
+        self.shrink_tables(floor);
+    }
+
     pub(super) fn trim_active(&self, media: &cache::Media, viewing: ViewingPin<'_>) {
         if self.is_parked() {
             self.trim_parked(media);
             return;
         }
-        cache::prune_orphan_inline(&mut self.images.borrow_mut(), &self.refs.borrow(), &media.state);
-        self.evict_local_and_global_pixels(cache::PIXEL_BUDGET, GLOBAL_PIXEL_BUDGET, viewing.pin(), true, PeerScope::ParkedThenActive);
-        self.evict_local_and_global_ref_bytes(cache::REF_BYTES_BUDGET, GLOBAL_REF_BYTES_BUDGET, viewing.ref_hash(), true);
-        media.prune_orphaned_ready(&self.refs.borrow(), viewing.pin());
-        self.markdown.trim(MD_PIXEL_BUDGET, MD_BYTES_BUDGET, GLOBAL_MD_PIXEL_BUDGET, viewing.md(), PeerScope::ParkedThenActive);
-        self.shrink_tables(16);
+        self.trim_with_budgets(
+            media, viewing,
+            (cache::PIXEL_BUDGET, GLOBAL_PIXEL_BUDGET),
+            (cache::REF_BYTES_BUDGET, GLOBAL_REF_BYTES_BUDGET),
+            Some((MD_PIXEL_BUDGET, MD_BYTES_BUDGET, GLOBAL_MD_PIXEL_BUDGET)),
+            true, PeerScope::ParkedThenActive, 16,
+        );
     }
 
     pub(super) fn trim_rest(&self, media: &cache::Media, viewing: ViewingPin<'_>) {
-        cache::prune_orphan_inline(&mut self.images.borrow_mut(), &self.refs.borrow(), &media.state);
         // Rest ceilings apply only to `self` and `Parked` peers — never trim an `Active` peer.
-        self.evict_local_and_global_pixels(cache::REST_PIXEL_BUDGET, GLOBAL_REST_PIXEL_BUDGET, viewing.pin(), true, PeerScope::ParkedOnly);
-        self.evict_local_and_global_ref_bytes(cache::REST_REF_BYTES_BUDGET, GLOBAL_REST_REF_BYTES_BUDGET, viewing.ref_hash(), true);
-        media.prune_orphaned_ready(&self.refs.borrow(), viewing.pin());
-        self.markdown.trim_rest(viewing.md());
-        self.shrink_tables(0);
+        self.trim_with_budgets(
+            media, viewing,
+            (cache::REST_PIXEL_BUDGET, GLOBAL_REST_PIXEL_BUDGET),
+            (cache::REST_REF_BYTES_BUDGET, GLOBAL_REST_REF_BYTES_BUDGET),
+            None,
+            true, PeerScope::ParkedOnly, 0,
+        );
     }
 
     /// Non-disruptive tab-switch cleanup: prunes orphaned inline entries, drains parked peer
@@ -416,13 +441,14 @@ impl StoreSlot {
             self.trim_parked(media);
             return;
         }
-        cache::prune_orphan_inline(&mut self.images.borrow_mut(), &self.refs.borrow(), &media.state);
         let _ = trim_peer_pixels(self.id, usize::MAX, PeerScope::ParkedOnly);
-        self.evict_local_and_global_pixels(cache::PIXEL_BUDGET, GLOBAL_PIXEL_BUDGET, Pin::None, true, PeerScope::ParkedOnly);
-        self.evict_local_and_global_ref_bytes(cache::REF_BYTES_BUDGET, GLOBAL_REF_BYTES_BUDGET, None, true);
-        media.prune_orphaned_ready(&self.refs.borrow(), Pin::None);
-        self.markdown.trim(MD_PIXEL_BUDGET, MD_BYTES_BUDGET, GLOBAL_MD_PIXEL_BUDGET, None, PeerScope::ParkedOnly);
-        self.shrink_tables(16);
+        self.trim_with_budgets(
+            media, ViewingPin::None,
+            (cache::PIXEL_BUDGET, GLOBAL_PIXEL_BUDGET),
+            (cache::REF_BYTES_BUDGET, GLOBAL_REF_BYTES_BUDGET),
+            Some((MD_PIXEL_BUDGET, MD_BYTES_BUDGET, GLOBAL_MD_PIXEL_BUDGET)),
+            true, PeerScope::ParkedOnly, 16,
+        );
     }
 
     /// Pixels-only dehydration for active-server quiet maintenance: demotes cold `RefSlot::Decoded`
@@ -444,12 +470,13 @@ impl StoreSlot {
     }
 
     pub(super) fn trim_parked(&self, media: &cache::Media) {
-        cache::prune_orphan_inline(&mut self.images.borrow_mut(), &self.refs.borrow(), &media.state);
-        self.evict_local_and_global_pixels(PARKED_PIXEL_BUDGET, GLOBAL_PIXEL_BUDGET, Pin::None, false, PeerScope::ParkedOnly);
-        self.evict_local_and_global_ref_bytes(PARKED_REF_BYTES_BUDGET, GLOBAL_REF_BYTES_BUDGET, None, false);
-        media.prune_orphaned_ready(&self.refs.borrow(), Pin::None);
-        self.markdown.trim(MD_PARKED_PIXEL_BUDGET, MD_PARKED_BYTES_BUDGET, GLOBAL_MD_PIXEL_BUDGET, None, PeerScope::ParkedOnly);
-        self.shrink_tables(0);
+        self.trim_with_budgets(
+            media, ViewingPin::None,
+            (PARKED_PIXEL_BUDGET, GLOBAL_PIXEL_BUDGET),
+            (PARKED_REF_BYTES_BUDGET, GLOBAL_REF_BYTES_BUDGET),
+            Some((MD_PARKED_PIXEL_BUDGET, MD_PARKED_BYTES_BUDGET, GLOBAL_MD_PIXEL_BUDGET)),
+            false, PeerScope::ParkedOnly, 0,
+        );
     }
 
     pub(super) fn shrink_tables(&self, floor: usize) {
@@ -560,68 +587,59 @@ fn live_peers() -> Option<Vec<Rc<StoreSlot>>> {
     })
 }
 
-fn total_pixels_excess(caller_id: u64, caller_pixels: usize, global_budget: usize, scope: PeerScope) -> usize {
-    let Some(stores) = live_peers() else {
-        return 0;
-    };
-    let mut total = caller_pixels;
+fn peer_excess(
+    caller_id: u64,
+    caller_used: usize,
+    global_budget: usize,
+    eligible: impl Fn(&StoreSlot) -> bool,
+    measure: impl Fn(&StoreSlot) -> usize,
+) -> usize {
+    let Some(stores) = live_peers() else { return 0 };
+    let mut total = caller_used;
     for s in &stores {
-        if s.id != caller_id && (scope == PeerScope::ParkedThenActive || s.is_parked()) {
-            total = total.saturating_add(s.pixel_bytes());
+        if s.id != caller_id && eligible(s) {
+            total = total.saturating_add(measure(s));
         }
     }
     total.saturating_sub(global_budget)
 }
 
-fn trim_peer_pixels(caller_id: u64, mut excess: usize, scope: PeerScope) -> usize {
-    let Some(mut stores) = live_peers() else {
-        return excess;
-    };
-    stores.retain(|s| s.id != caller_id && (scope == PeerScope::ParkedThenActive || s.is_parked()));
+fn trim_peers(
+    caller_id: u64,
+    mut excess: usize,
+    eligible: impl Fn(&StoreSlot) -> bool,
+    measure: impl Fn(&StoreSlot) -> usize,
+    evict_to: impl Fn(&StoreSlot, usize) -> usize,
+) -> usize {
+    let Some(mut stores) = live_peers() else { return excess };
+    stores.retain(|s| s.id != caller_id && eligible(s));
     stores.sort_by_key(|s| s.sort_key());
     for peer in stores {
         if excess == 0 {
             break;
         }
-        let cur = peer.pixel_bytes();
-        if cur == 0 {
-            continue;
+        let cur = measure(&peer);
+        if cur > 0 {
+            excess = excess.saturating_sub(evict_to(&peer, cur.saturating_sub(excess)));
         }
-        excess = excess.saturating_sub(peer.evict_peer_pixels(cur.saturating_sub(excess)));
     }
     excess
+}
+
+fn total_pixels_excess(caller_id: u64, caller_pixels: usize, global_budget: usize, scope: PeerScope) -> usize {
+    peer_excess(caller_id, caller_pixels, global_budget, |s| scope == PeerScope::ParkedThenActive || s.is_parked(), StoreSlot::pixel_bytes)
+}
+
+fn trim_peer_pixels(caller_id: u64, excess: usize, scope: PeerScope) -> usize {
+    trim_peers(caller_id, excess, |s| scope == PeerScope::ParkedThenActive || s.is_parked(), StoreSlot::pixel_bytes, StoreSlot::evict_peer_pixels)
 }
 
 fn total_ref_bytes_excess(caller_id: u64, caller_bytes: usize, global_budget: usize) -> usize {
-    let Some(stores) = live_peers() else {
-        return 0;
-    };
-    let mut total = caller_bytes;
-    for s in &stores {
-        if s.id != caller_id && s.is_parked() && s.can_refetch.get() {
-            total = total.saturating_add(s.ref_bytes());
-        }
-    }
-    total.saturating_sub(global_budget)
+    peer_excess(caller_id, caller_bytes, global_budget, |s| s.is_parked() && s.can_refetch.get(), StoreSlot::ref_bytes)
 }
 
-fn trim_peer_ref_bytes(caller_id: u64, mut excess: usize) -> usize {
-    let Some(mut stores) = live_peers() else {
-        return excess;
-    };
-    stores.retain(|s| s.id != caller_id && s.is_parked() && s.can_refetch.get());
-    stores.sort_by_key(|s| s.sort_key());
-    for peer in stores {
-        if excess == 0 {
-            break;
-        }
-        let cur = peer.ref_bytes();
-        if cur == 0 {
-            continue;
-        }
-        excess = excess.saturating_sub(peer.evict_peer_ref_bytes(cur.saturating_sub(excess)));
-    }
-    excess
+fn trim_peer_ref_bytes(caller_id: u64, excess: usize) -> usize {
+    trim_peers(caller_id, excess, |s| s.is_parked() && s.can_refetch.get(), StoreSlot::ref_bytes, StoreSlot::evict_peer_ref_bytes)
 }
 
 /// Computes `(pixel_excess, bytes_excess)` across eligible `MdStore` peers: `total_bytes` sums

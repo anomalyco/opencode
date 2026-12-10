@@ -311,31 +311,11 @@ fn section<S: TimelineHost>(
 ) -> El {
     let copy_key = format!("copy-tool-{id}-{}", part.name);
     let (fill, label) = (part.fill, part.label);
-    let done = crate::copied::is_copied(s, &copy_key);
-    let button = row()
-        .key("copy")
-        .role("button")
-        .label(if done { opencode_i18n::t!("ui.message.copied") } else { label })
-        .help(if done { opencode_i18n::t!("ui.message.copied") } else { label })
-        .help_above()
-        .help_open(done)
-        .size(24.0, 24.0)
-        .center()
-        .radius(6.0)
-        .focus_default(p)
-        .hover(p.hover)
-        .press(p.pressed)
-        .hover_motion(INSTANT, INSTANT)
-        .on_press({
-            let copy_key = copy_key.clone();
-            move |s: &mut S, tx: &mut Tx| {
-                if let Some(copied) = copy(s) {
-                    tx.copy(copied);
-                    crate::copied::mark_copied(s, copy_key.clone(), tx);
-                }
-            }
-        })
-        .child(crate::copied::glyph(s, &copy_key, 14.0, p.icon_muted));
+    let glyph = crate::copied::glyph(s, &copy_key, 14.0, p.icon_muted);
+    let button = crate::copied::icon_button_with::<S>(
+        p, "copy", copy_key.clone(), crate::copied::is_copied(s, &copy_key),
+        label, true, glyph, copy,
+    );
     let rule_h = if part.rule { crate::scroller::border_width(RING) } else { 0.0 };
     let backdrop = el().key("backdrop").absolute(-24.0, -4.0).size(52.0, 36.0).clip_fade_linear(24.0, 8.0, 0.0, 8.0).child(el().w_full().h_full().fill(fill));
     let holder = crate::style::hover_reveal(el().key("copy-holder").size(24.0, 24.0).pin(None, Some(4.0 + rule_h), Some(4.0), None)).child(backdrop).child(button);

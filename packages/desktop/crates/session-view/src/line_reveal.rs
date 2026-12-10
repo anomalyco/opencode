@@ -173,22 +173,14 @@ impl Drip {
         let stalled = was_behind && (now - self.last_tick) > STALL_SNAP_SECS;
         if instant || len < self.last_len || stalled {
             let shown_changed = self.shown != len;
-            self.cursor = len as f64;
-            self.shown = len;
-            self.last_len = len;
-            self.last_arrival = now;
-            self.last_tick = now;
+            self.snap_to_end(len, now);
             self.phase = if live { DripPhase::Streaming } else { DripPhase::Done };
             return DripEffects { shown_changed, next_wake: None };
         }
         if superseded && !instant {
             let shown_changed = self.shown < len;
             let hold_flush = matches!(self.phase, DripPhase::SupersededFlush { at } if now <= at);
-            self.cursor = len as f64;
-            self.shown = len;
-            self.last_len = len;
-            self.last_arrival = now;
-            self.last_tick = now;
+            self.snap_to_end(len, now);
             if shown_changed {
                 // Commit the flushed tail for one frame, then retire on the next wake.
                 self.phase = DripPhase::SupersededFlush { at: now };
@@ -275,6 +267,14 @@ impl Drip {
         };
         DripEffects { shown_changed, next_wake }
     }
+
+    fn snap_to_end(&mut self, len: usize, now: f64) {
+        self.cursor = len as f64;
+        self.shown = len;
+        self.last_len = len;
+        self.last_arrival = now;
+        self.last_tick = now;
+    }
 }
 
 const SEEN_CAP: usize = 1024;
@@ -291,17 +291,8 @@ impl Hold {
         }
         if order.len() >= SEEN_CAP
             && let Some(oldest) = order.pop_front()
-            && let Some(msgs) = seen.get_mut(&oldest.session)
         {
-            if let Some(parts) = msgs.get_mut(&oldest.message) {
-                parts.remove(&oldest.part);
-                if parts.is_empty() {
-                    msgs.remove(&oldest.message);
-                }
-            }
-            if msgs.is_empty() {
-                seen.remove(&oldest.session);
-            }
+            Self::unmark_seen(seen, &oldest.session, &oldest.message, oldest.part);
         }
         seen.entry(session.to_owned())
             .or_default()

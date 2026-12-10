@@ -2,7 +2,7 @@
 //! tool's name, what it was working on, the error's gist in red and an arrow; open, the whole
 //! error and a Copy error button, with a subtitle the trigger had to cut moved above it.
 
-use rune::{El, Tx, col, el, row, text};
+use rune::{El, col, el, row, text};
 
 use super::{Call, directory, file_name, files_count};
 use crate::TimelineHost;
@@ -73,11 +73,7 @@ pub fn card_with<S: TimelineHost>(s: &S, p: &Pal, session: &str, c: &Call, defau
         .into_iter()
         .chain(s.tool_row_action(p, session, c))
         .collect();
-    let line = if actions.is_empty() {
-        row().key("line").w_full().min_h(line_h).gap(2.0).center_y().child(button.grow(1.0))
-    } else {
-        row().key("line").w_full().min_h(line_h).gap(2.0).center_y().justify_between().child(button).child(row().key("actions").gap(2.0).center_y().children(actions))
-    };
+    let line = super::action_line(row().key("line").w_full().min_h(line_h).gap(2.0).center_y(), button, actions);
     // Its Copy fades in and out over 0.15 s ease (`tool-error-card.css:132-140`).
     let card = col().key("error-card").w_full().hover_group_focus().hover_motion(crate::style::HOVER_FADE, crate::style::HOVER_FADE).child(line);
     // A fold springing shut still builds its body: it stays painted under the row's clip until
@@ -86,30 +82,11 @@ pub fn card_with<S: TimelineHost>(s: &S, p: &Pal, session: &str, c: &Call, defau
         return card;
     }
     let copy_key = format!("copy-tool-{}-error", c.id);
-    let done = crate::copied::is_copied(s, &copy_key);
-    let label = if done { opencode_i18n::t!("ui.message.copied") } else { opencode_i18n::t!("ui.toolErrorCard.copyError") };
-    let copied = cleaned.clone();
-    let copy = row()
-        .key("copy")
-        .role("button")
-        .label(label)
-        .help(label)
-        .help_open(done)
-        .size(24.0, 24.0)
-        .center()
-        .radius(6.0)
-        .focus_default(p)
-        .hover(p.hover)
-        .press(p.pressed)
-        .hover_motion(INSTANT, INSTANT)
-        .on_press({
-            let copy_key = copy_key.clone();
-            move |s: &mut S, tx: &mut Tx| {
-                tx.copy(copied.clone());
-                crate::copied::mark_copied(s, copy_key.clone(), tx);
-            }
-        })
-        .child(crate::copied::glyph_of(s, &copy_key, 16.0, p.text, &rune_theme_opencode::icons::COPY));
+    let glyph = crate::copied::glyph_of(s, &copy_key, 16.0, p.text, &rune_theme_opencode::icons::COPY);
+    let copy = crate::copied::icon_button::<S>(
+        p, "copy", copy_key.clone(), crate::copied::is_copied(s, &copy_key),
+        opencode_i18n::t!("ui.toolErrorCard.copyError"), false, glyph, cleaned.clone(),
+    );
     let copy = crate::style::hover_reveal(copy);
     // `tool-error-card.css:151-172`: a selection in the content is state-bg-danger under text-base,
     // the window active or not.

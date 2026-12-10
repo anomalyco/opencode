@@ -170,54 +170,31 @@ fn scan_from(src: &str, streaming: bool, start_cursor: usize, start_fence: Fence
         let (h_prefix, h_rest) = strip_container_prefix(h_line);
         let h_indent = leading_spaces(h_rest);
         let h_trimmed = &h_rest[h_indent.min(h_rest.len())..];
-        match fence {
+        let skip_line = match fence {
             FenceState::InFence { .. } => {
                 // Only close on an actual fence line (never strip list markers inside code).
-                let (next_fence, _) = step_fence(fence, h_trimmed);
-                fence = next_fence;
-                cursor = h_next;
-                if settle == SettleGate::Open {
-                    if !line_has_nl {
-                        settle = SettleGate::Frozen;
-                    } else if cursor >= validated_through {
-                        settled_cursor = cursor;
-                        settled_fence = fence;
-                        settled_edits_len = edits.len();
-                    }
-                }
-                continue;
+                fence = step_fence(fence, h_trimmed).0;
+                true
             }
+            FenceState::Open if h_prefix.is_empty() && h_indent >= 4 => true,
             FenceState::Open => {
-                // Top-level 4+ space indent without container marker is an indented code block.
-                if h_prefix.is_empty() && h_indent >= 4 {
-                    cursor = h_next;
-                    if settle == SettleGate::Open {
-                        if !line_has_nl {
-                            settle = SettleGate::Frozen;
-                        } else if cursor >= validated_through {
-                            settled_cursor = cursor;
-                            settled_fence = fence;
-                            settled_edits_len = edits.len();
-                        }
-                    }
-                    continue;
-                }
                 let (next_fence, opened) = step_fence(fence, strip_list_marker(h_trimmed));
                 fence = next_fence;
-                if opened {
-                    cursor = h_next;
-                    if settle == SettleGate::Open {
-                        if !line_has_nl {
-                            settle = SettleGate::Frozen;
-                        } else if cursor >= validated_through {
-                            settled_cursor = cursor;
-                            settled_fence = fence;
-                            settled_edits_len = edits.len();
-                        }
-                    }
-                    continue;
+                opened
+            }
+        };
+        if skip_line {
+            cursor = h_next;
+            if settle == SettleGate::Open {
+                if !line_has_nl {
+                    settle = SettleGate::Frozen;
+                } else if cursor >= validated_through {
+                    settled_cursor = cursor;
+                    settled_fence = fence;
+                    settled_edits_len = edits.len();
                 }
             }
+            continue;
         }
 
         let mut lookahead_pos: Option<usize> = None;

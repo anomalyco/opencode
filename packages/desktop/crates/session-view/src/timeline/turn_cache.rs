@@ -48,43 +48,9 @@ pub(super) struct PrefixHit {
     pub aborted: bool,
 }
 
-#[derive(Clone)]
-struct OwnedTurnKey(u64, String, String);
-
-trait TurnKey {
-    fn parts(&self) -> (u64, &str, &str);
-}
-
-impl TurnKey for OwnedTurnKey {
-    fn parts(&self) -> (u64, &str, &str) { (self.0, &self.1, &self.2) }
-}
-
-impl TurnKey for (u64, &str, &str) {
-    fn parts(&self) -> (u64, &str, &str) { *self }
-}
-
-impl PartialEq for OwnedTurnKey {
-    fn eq(&self, other: &Self) -> bool { self.parts() == other.parts() }
-}
-
-impl Eq for OwnedTurnKey {}
-
-impl std::hash::Hash for OwnedTurnKey {
-    fn hash<H: std::hash::Hasher>(&self, state: &mut H) { self.parts().hash(state); }
-}
-
-impl<'a> std::borrow::Borrow<dyn TurnKey + 'a> for OwnedTurnKey {
-    fn borrow(&self) -> &(dyn TurnKey + 'a) { self }
-}
-
-impl PartialEq for dyn TurnKey + '_ {
-    fn eq(&self, other: &Self) -> bool { self.parts() == other.parts() }
-}
-
-impl Eq for dyn TurnKey + '_ {}
-
-impl std::hash::Hash for dyn TurnKey + '_ {
-    fn hash<H: std::hash::Hasher>(&self, state: &mut H) { self.parts().hash(state); }
+super::lru::borrowed_tuple_key! {
+    struct OwnedTurnKey(u64, String, String);
+    trait TurnKey -> (u64, &str, &str) { |k| (k.0, &k.1, &k.2) }
 }
 
 thread_local! {
@@ -165,7 +131,10 @@ pub(super) fn rows<S: TimelineHost>(
     // The ordinary fold remains the authority for those turns and for unversioned hosts.
     let tiles = s.timeline_tiles();
     let visible = &t.messages[..t.visible_len(s.session_revert(&t.session))];
-    let Some(version) = s.transcript_version(&t.session) else {
+    let can_chunk = total_len >= CHUNK
+        && end - start == total_len
+        && detail.placement(Category::Commentary) == Placement::Separate;
+    let Some(version) = can_chunk.then(|| s.transcript_version(&t.session)).flatten() else {
         let fallback;
         let all = if prefix_end > start {
             fallback = super::entries_in(visible, &t.messages[start..end], detail);
@@ -175,16 +144,6 @@ pub(super) fn rows<S: TimelineHost>(
         };
         return super::turn_rows(&t.session, &mut out.pending, all, start, end, live, detail, script_diffs, flatten, tiles);
     };
-    if total_len < CHUNK || end - start != total_len || detail.placement(Category::Commentary) != Placement::Separate {
-        let fallback;
-        let all = if prefix_end > start {
-            fallback = super::entries_in(visible, &t.messages[start..end], detail);
-            &fallback[..]
-        } else {
-            steps
-        };
-        return super::turn_rows(&t.session, &mut out.pending, all, start, end, live, detail, script_diffs, flatten, tiles);
-    }
     let source_id = s.transcript_source_id();
     let msg_id = t.messages[start].id();
     let lookup = (source_id, t.session.as_str(), msg_id);

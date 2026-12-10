@@ -15,27 +15,30 @@ const LINKS: usize = 10;
 /// Whether session `session`'s clamped timeline column is strictly narrower than `threshold`.
 /// Compares inside `layout_with` so row/tool memos invalidate only on the single pixel where
 /// overflow flips instead of on every 1 px drag step below `content_w + sides`.
-pub fn column_below<S: TimelineHost>(s: &S, session: &str, threshold: f32) -> bool {
+fn column_layout<S: TimelineHost, R: Copy + PartialEq + 'static>(
+    s: &S,
+    session: &str,
+    map: impl Fn(f32) -> R + 'static,
+) -> (f32, Option<R>) {
     let max_w = crate::style::content_w().max(0.0);
     let sides = crate::style::sides();
-    let pred = move |r: [f32; 4]| (r[2] - sides).clamp(0.0, max_w) < threshold;
+    let pred = move |r: [f32; 4]| map((r[2] - sides).clamp(0.0, max_w));
     let hit = match s.timeline_frame() {
         Some(frame) => rune::memo::layout_with(frame, pred),
         None => rune::memo::layout_with(&format!("scroll-{session}"), pred),
     };
+    (max_w, hit)
+}
+
+pub fn column_below<S: TimelineHost>(s: &S, session: &str, threshold: f32) -> bool {
+    let (max_w, hit) = column_layout(s, session, move |w| w < threshold);
     hit.unwrap_or(max_w < threshold)
 }
 
 /// Session `session`'s clamped timeline column capped at `cap` inside `layout_with`, so wide
 /// drags above `cap` produce zero memo invalidations.
 pub fn column_min<S: TimelineHost>(s: &S, session: &str, cap: f32) -> f32 {
-    let max_w = crate::style::content_w().max(0.0);
-    let sides = crate::style::sides();
-    let clamp_bits = move |r: [f32; 4]| (r[2] - sides).clamp(0.0, max_w).min(cap).to_bits();
-    let bits = match s.timeline_frame() {
-        Some(frame) => rune::memo::layout_with(frame, clamp_bits),
-        None => rune::memo::layout_with(&format!("scroll-{session}"), clamp_bits),
-    };
+    let (max_w, bits) = column_layout(s, session, move |w| w.min(cap).to_bits());
     bits.map_or_else(|| max_w.min(cap), f32::from_bits)
 }
 

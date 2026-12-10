@@ -280,6 +280,12 @@ impl Pickers {
         self.state.manage.as_mut().map(|m| &mut m.search)
     }
 
+    pub(crate) fn toggle_favorite_key(&mut self, key: &str) {
+        let std_key = self.standard_key(key);
+        let map: HashMap<String, String> = self.prefs.favorites.iter().map(|k| (k.clone(), self.standard_key(k))).collect();
+        self.prefs.toggle_favorite_standard(&std_key, |k| map.get(k).cloned().unwrap_or_else(|| k.to_owned()));
+    }
+
     /// Which picker overlay is currently open (`None` when `State::Closed`).
     pub fn open(&self) -> Option<Kind> {
         self.menu.kind()

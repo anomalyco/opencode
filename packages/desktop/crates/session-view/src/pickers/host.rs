@@ -240,11 +240,8 @@ pub trait PickerHost: ComposerHost {
 
     /// Stars or unstars a model (⌘F on the highlighted row, or Favorite in its flyout).
     fn toggle_favorite(&mut self, key: &str, by_pointer: bool) {
-        let std_key = self.pickers().standard_key(key);
-        let norm_map: std::collections::HashMap<String, String> = self.pickers().prefs.favorites.iter()
-            .map(|k| (k.clone(), self.pickers().standard_key(k))).collect();
         let pk = self.pickers_mut();
-        pk.prefs.toggle_favorite_standard(&std_key, |k| norm_map.get(k).cloned().unwrap_or_else(|| k.to_owned()));
+        pk.toggle_favorite_key(key);
         // The row moves between groups; the highlight goes with it, and typing still searches.
         // From the keys the list follows the row to its new place; a press in the flyout
         // leaves the list where it is, as a row the pointer lit is not scrolled to when the
@@ -625,20 +622,14 @@ fn model_items(pk: &Pickers, current: &str) -> Vec<Item> {
     for m in &recent {
         out.push(item(m, RECENT, opencode_i18n::t!("dialog.model.recent"), true));
     }
+    let mut push_group = |g: &opencode_kit::model::ModelGroup<'_>| {
+        out.extend(g.items.iter().map(|m| item(m, &m.provider, &m.group, false)));
+    };
     for (idx, group) in split.groups.iter().enumerate() {
         if !managed.contains(&group.category) {
-            for m in &group.items {
-                out.push(item(m, &m.provider, &m.group, false));
-            }
-            continue;
-        }
-        if Some(idx) != first_managed {
-            continue;
-        }
-        for mg in split.groups.iter().filter(|g| managed.contains(&g.category)) {
-            for m in &mg.items {
-                out.push(item(m, &m.provider, &m.group, false));
-            }
+            push_group(group);
+        } else if Some(idx) == first_managed {
+            split.groups.iter().filter(|g| managed.contains(&g.category)).for_each(&mut push_group);
         }
     }
     if let Some(free) = split.free {
