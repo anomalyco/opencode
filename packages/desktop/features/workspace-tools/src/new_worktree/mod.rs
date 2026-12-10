@@ -168,9 +168,18 @@ const TRIGGER: &str = "location-branch";
 // NUL is not valid in a git ref, so the checkout row has its own stable typeahead key.
 const CHECKOUT: &str = "\0checkout";
 
-/// The open draft starts its session in a new worktree.
+/// The open draft starts its session in a new worktree. Only where its folder can have one:
+/// Desktop resolves the destination to the local checkout whenever the folder isn't Git
+/// (`resolveNewSessionWorktree({ enabled: visible() })`, `new-session/workspace/controller.ts`),
+/// so Settings › Worktree's New worktree never sends `POST /api/worktree` from a plain folder.
 pub fn draft_creates(host: &dyn NewWorktreeHost) -> bool {
-    host.draft_id().is_some_and(|id| host.new_worktree().drafts.contains_key(id))
+    host.draft_id().is_some_and(|id| host.new_worktree().drafts.contains_key(id)) && draft_git(host)
+}
+
+/// The open draft's folder is a Git checkout: its project is Git, or `/api/vcs` gave it a
+/// branch (`resolveNewSessionGit`, `new-session/workspace/controller.ts`).
+fn draft_git(host: &dyn NewWorktreeHost) -> bool {
+    host.draft_project().is_some_and(|p| project_git(&p.id)) || host.checkout_branch(host.draft_dir()).is_some()
 }
 
 /// The branch the open draft's new worktree starts from, once one is picked.
