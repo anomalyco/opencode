@@ -13,8 +13,17 @@ pub(crate) fn count_write_lines(content: &str) -> Option<u64> {
 }
 
 pub(crate) fn truncate_line(line: &str) -> String {
-    if line.chars().count() > 120 {
-        line.chars().take(119).collect::<String>() + "…"
+    if line.len() <= 120 {
+        return line.to_owned();
+    }
+    let mut it = line.char_indices();
+    if let Some((idx, _)) = it.nth(119)
+        && it.next().is_some()
+    {
+        let mut out = String::with_capacity(idx + '…'.len_utf8());
+        out.push_str(&line[..idx]);
+        out.push('…');
+        out
     } else {
         line.to_owned()
     }

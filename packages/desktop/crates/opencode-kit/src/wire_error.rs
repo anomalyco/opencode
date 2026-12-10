@@ -79,7 +79,7 @@ impl WireError {
         match &self.kind {
             WireKind::Status { status: 400, tag: Some(t), .. } if t == "InvalidCursorError" => true,
             WireKind::Status { status: 400, message: Some(m), .. } => {
-                m.to_ascii_lowercase().contains("invalid cursor")
+                contains_ignore_ascii_case(m, b"invalid cursor")
             }
             _ => false,
         }
@@ -216,8 +216,14 @@ pub(crate) fn transport(e: ureq::Error) -> WireKind {
         },
         ureq::Error::Tls(e) => WireKind::Tls(e.to_owned()),
         // rustls's errors exist only in builds with that feature; their words say what they are.
-        e if e.to_string().to_ascii_lowercase().contains("certificate") => WireKind::Tls(e.to_string()),
-        e => WireKind::Other(e.to_string()),
+        e => {
+            let msg = e.to_string();
+            if contains_ignore_ascii_case(&msg, b"certificate") {
+                WireKind::Tls(msg)
+            } else {
+                WireKind::Other(msg)
+            }
+        }
     }
 }
 
@@ -283,5 +289,14 @@ pub(crate) fn explanation(content_type: &str, body: &[u8]) -> (Option<String>, O
 
 pub(crate) fn is_json(content_type: &str) -> bool {
     let t = content_type.split(';').next().unwrap_or("").trim();
-    t.eq_ignore_ascii_case("application/json") || t.to_ascii_lowercase().ends_with("+json")
+    t.eq_ignore_ascii_case("application/json") || ends_with_ignore_ascii_case(t, b"+json")
+}
+
+fn contains_ignore_ascii_case(hay: &str, needle: &[u8]) -> bool {
+    hay.as_bytes().windows(needle.len()).any(|w| w.eq_ignore_ascii_case(needle))
+}
+
+fn ends_with_ignore_ascii_case(hay: &str, suffix: &[u8]) -> bool {
+    hay.len() >= suffix.len()
+        && hay.as_bytes()[hay.len() - suffix.len()..].eq_ignore_ascii_case(suffix)
 }

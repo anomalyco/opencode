@@ -157,8 +157,14 @@ pub struct ActivePromptDialog {
     pub kind: ActivePromptDialogKind,
 }
 
+fn contains_ignore_ascii_case(hay: &str, needle: &str) -> bool {
+    let needle = needle.as_bytes();
+    !needle.is_empty()
+        && hay.as_bytes().windows(needle.len()).any(|w| w.eq_ignore_ascii_case(needle))
+}
+
 fn filtered_indices(options: &[SelectOption], filter: Option<&TextEdit>) -> Vec<usize> {
-    let query = filter.map(|f| f.text.trim().to_ascii_lowercase()).unwrap_or_default();
+    let query = filter.map_or("", |f| f.text.trim());
     if query.is_empty() {
         return (0..options.len()).collect();
     }
@@ -166,10 +172,10 @@ fn filtered_indices(options: &[SelectOption], filter: Option<&TextEdit>) -> Vec<
         .iter()
         .enumerate()
         .filter(|(_, o)| {
-            o.label.to_ascii_lowercase().contains(&query)
-                || o.value.to_ascii_lowercase().contains(&query)
-                || o.description.as_deref().is_some_and(|d| d.to_ascii_lowercase().contains(&query))
-                || o.group.as_deref().is_some_and(|g| g.to_ascii_lowercase().contains(&query))
+            contains_ignore_ascii_case(&o.label, query)
+                || contains_ignore_ascii_case(&o.value, query)
+                || o.description.as_deref().is_some_and(|d| contains_ignore_ascii_case(d, query))
+                || o.group.as_deref().is_some_and(|g| contains_ignore_ascii_case(g, query))
         })
         .map(|(i, _)| i)
         .collect()

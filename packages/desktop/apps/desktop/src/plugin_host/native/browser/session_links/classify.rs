@@ -87,13 +87,43 @@ pub(super) struct Options<'a> {
     pub(super) builtin_server: bool,
 }
 
+fn starts_with_ignore_ascii_case(s: &str, prefix: &str) -> bool {
+    s.len() >= prefix.len() && s.as_bytes()[..prefix.len()].eq_ignore_ascii_case(prefix.as_bytes())
+}
+
+fn push_ascii_lowercase(out: &mut String, s: &str) {
+    let start = out.len();
+    out.push_str(s);
+    out[start..].make_ascii_lowercase();
+}
+
+fn push_u16(out: &mut String, mut n: u16) {
+    let mut buf = [0u8; 5];
+    let mut i = buf.len();
+    loop {
+        i -= 1;
+        buf[i] = b'0' + (n % 10) as u8;
+        n /= 10;
+        if n == 0 {
+            break;
+        }
+    }
+    for &b in &buf[i..] {
+        out.push(char::from(b));
+    }
+}
+
 pub(super) fn normalize_local_host(url: &str) -> String {
-    let lower = url.to_ascii_lowercase();
     for prefix in ["http://0.0.0.0", "https://0.0.0.0"] {
-        if lower.starts_with(prefix) {
+        if starts_with_ignore_ascii_case(url, prefix) {
             let rest = &url[prefix.len()..];
             if rest.is_empty() || matches!(rest.as_bytes()[0], b':' | b'/' | b'?' | b'#') {
-                return format!("{}localhost{rest}", &url[..prefix.len() - "0.0.0.0".len()]);
+                let scheme = &url[..prefix.len() - "0.0.0.0".len()];
+                let mut out = String::with_capacity(scheme.len() + "localhost".len() + rest.len());
+                out.push_str(scheme);
+                out.push_str("localhost");
+                out.push_str(rest);
+                return out;
             }
         }
     }
@@ -117,14 +147,32 @@ pub(super) fn bare(url: &str) -> String {
 }
 
 fn page_key(url: &str) -> Option<String> {
-    let mut parsed = Url::parse(url).ok()?;
-    parsed.set_fragment(None);
-    let scheme = parsed.scheme().to_ascii_lowercase();
-    let host = parsed.host_str().unwrap_or("").to_ascii_lowercase();
-    let port = parsed.port().map(|p| format!(":{p}")).unwrap_or_default();
+    let parsed = Url::parse(url).ok()?;
+    let scheme = parsed.scheme();
+    let host = parsed.host_str().unwrap_or("");
+    let port = parsed.port();
     let path = parsed.path().trim_end_matches('/');
-    let query = parsed.query().map(|q| format!("?{q}")).unwrap_or_default();
-    Some(format!("{scheme}://{host}{port}{path}{query}"))
+    let query = parsed.query();
+    let cap = scheme.len()
+        + 3
+        + host.len()
+        + port.map_or(0, |_| 6)
+        + path.len()
+        + query.map_or(0, |q| 1 + q.len());
+    let mut out = String::with_capacity(cap);
+    push_ascii_lowercase(&mut out, scheme);
+    out.push_str("://");
+    push_ascii_lowercase(&mut out, host);
+    if let Some(p) = port {
+        out.push(':');
+        push_u16(&mut out, p);
+    }
+    out.push_str(path);
+    if let Some(q) = query {
+        out.push('?');
+        out.push_str(q);
+    }
+    Some(out)
 }
 
 pub(super) fn session_link_key(url: &str, server_url: Option<&str>) -> String {
@@ -280,7 +328,7 @@ pub(super) fn classify_session_link(raw: &str, opts: &Options<'_>) -> Option<Cla
     }
     if (host == "github.com" || host == "www.github.com")
         && segments.len() >= 2
-        && !GITHUB_CHROME_PATHS.contains(&segments[0].to_ascii_lowercase().as_str())
+        && !GITHUB_CHROME_PATHS.iter().any(|p| p.eq_ignore_ascii_case(segments[0]))
     {
         let repo = format!("{}/{}", segments[0], segments[1]);
         let title = github_title(&repo, &segments);
@@ -327,12 +375,13 @@ fn strip_fenced_code(text: &str) -> String {
 fn clean_label(label: &str, url: &str) -> Option<String> {
     let trimmed: String = label.chars().filter(|&c| !matches!(c, '`' | '*' | '_' | '~')).collect();
     let trimmed = trimmed.trim();
-    if trimmed.is_empty() || GENERIC_LABELS.contains(&trimmed.to_ascii_lowercase().as_str()) {
+    if trimmed.is_empty() || GENERIC_LABELS.iter().any(|g| g.eq_ignore_ascii_case(trimmed)) {
         return None;
     }
-    let stripped = bare(trimmed).trim_end_matches('/').to_ascii_lowercase();
-    let target = bare(&clean_raw_url(url)).trim_end_matches('/').to_ascii_lowercase();
-    (stripped != target).then(|| trimmed.to_owned())
+    let stripped = bare(trimmed);
+    let target = bare(&clean_raw_url(url));
+    (!stripped.trim_end_matches('/').eq_ignore_ascii_case(target.trim_end_matches('/')))
+        .then(|| trimmed.to_owned())
 }
 
 fn extract_text_links(text: &str) -> Vec<(String, Option<String>)> {
@@ -375,8 +424,7 @@ fn extract_text_links(text: &str) -> Vec<(String, Option<String>)> {
                 }
                 if bytes.get(end) == Some(&b')') {
                     let url = &stripped[url_start..end];
-                    let lower = url.to_ascii_lowercase();
-                    if LINK_SCHEMES.iter().any(|sc| lower.starts_with(sc)) {
+                    if LINK_SCHEMES.iter().any(|sc| starts_with_ignore_ascii_case(url, sc)) {
                         covered.push((i, end + 1));
                         found.push((i, url.to_owned(), clean_label(label, url)));
                         i = end + 1;
@@ -411,7 +459,7 @@ fn extract_text_links(text: &str) -> Vec<(String, Option<String>)> {
         }
         pos = end.max(next + 1);
     }
-    found.sort_by_key(|(idx, _, _)| *idx);
+    found.sort_unstable_by_key(|(idx, _, _)| *idx);
     found.into_iter().map(|(_, u, l)| (u, l)).collect()
 }
 

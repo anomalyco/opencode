@@ -48,7 +48,9 @@ fn is_always_builtin(raw_tool: &str) -> bool {
 fn is_short_primitive(v: &Value) -> bool {
     match v {
         Value::Null | Value::Bool(_) | Value::Number(_) => true,
-        Value::String(s) => !s.contains('\n') && s.chars().count() <= 32,
+        Value::String(s) => {
+            s.len() <= 32 * 4 && !s.contains('\n') && (s.len() <= 32 || s.chars().count() <= 32)
+        }
         _ => false,
     }
 }
@@ -172,12 +174,19 @@ impl<'de> Visitor<'de> for RawInputVisitor<'_> {
                         if is_llm {
                             let l = p.trim().lines().next().unwrap_or("").trim();
                             llm_prompt = (!l.is_empty()).then(|| {
-                                if l.chars().count() > 100 {
-                                    let prefix: String = l.chars().take(99).collect();
-                                    format!("{prefix}\u{2026}").into_boxed_str()
-                                } else {
-                                    l.into()
+                                if l.len() > 100 {
+                                    let mut it = l.char_indices();
+                                    if let Some((idx, _)) = it.nth(99)
+                                        && it.next().is_some()
+                                    {
+                                        let mut out =
+                                            String::with_capacity(idx + '\u{2026}'.len_utf8());
+                                        out.push_str(&l[..idx]);
+                                        out.push('\u{2026}');
+                                        return out.into_boxed_str();
+                                    }
                                 }
+                                l.into()
                             });
                         }
                     } else if is_llm {

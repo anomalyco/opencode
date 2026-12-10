@@ -75,11 +75,7 @@ impl TempMediaFile {
         if bytes.is_empty() || bytes.len() > MAX_AUDIO_BYTES {
             return Err("audio bytes empty or exceed 32 MiB limit".to_owned());
         }
-        let lower = ext.trim_start_matches('.').to_ascii_lowercase();
-        let safe_ext = ALLOWED_AUDIO_EXTS
-            .iter()
-            .copied()
-            .find(|&e| e == lower)
+        let safe_ext = find_allowed_ext(ext, ALLOWED_AUDIO_EXTS)
             .ok_or_else(|| "unsupported audio extension".to_owned())?;
         Self::write(bytes, safe_ext)
     }
@@ -134,42 +130,54 @@ fn is_extensionless_media_path(path: &str) -> bool {
 
 #[cfg(not(target_arch = "wasm32"))]
 fn find_allowed_ext(ext: &str, allowlist: &[&'static str]) -> Option<&'static str> {
-    let lower = ext.trim_start_matches('.').to_ascii_lowercase();
-    allowlist.iter().copied().find(|&e| e == lower)
+    let trimmed = ext.trim_start_matches('.');
+    allowlist.iter().copied().find(|&e| e.eq_ignore_ascii_case(trimmed))
 }
+
+#[cfg(not(target_arch = "wasm32"))]
+const VIDEO_MIME_EXTS: &[(&str, &str)] = &[
+    ("video/mp4", "mp4"),
+    ("video/webm", "webm"),
+    ("video/quicktime", "mov"),
+    ("video/x-m4v", "m4v"),
+    ("video/x-matroska", "mkv"),
+    ("video/ogg", "ogv"),
+    ("video/x-msvideo", "avi"),
+    ("video/x-ms-wmv", "wmv"),
+    ("video/mp2t", "ts"),
+];
 
 #[cfg(not(target_arch = "wasm32"))]
 fn video_ext_from_content_type(content_type: &str) -> Option<&'static str> {
-    let mime = content_type.split(';').next().unwrap_or("").trim().to_ascii_lowercase();
-    match mime.as_str() {
-        "video/mp4" => Some("mp4"),
-        "video/webm" => Some("webm"),
-        "video/quicktime" => Some("mov"),
-        "video/x-m4v" => Some("m4v"),
-        "video/x-matroska" => Some("mkv"),
-        "video/ogg" => Some("ogv"),
-        "video/x-msvideo" => Some("avi"),
-        "video/x-ms-wmv" => Some("wmv"),
-        "video/mp2t" => Some("ts"),
-        _ => None,
-    }
+    let mime = content_type.split(';').next().unwrap_or("").trim();
+    VIDEO_MIME_EXTS.iter().find_map(|&(m, ext)| m.eq_ignore_ascii_case(mime).then_some(ext))
 }
 
 #[cfg(not(target_arch = "wasm32"))]
+const AUDIO_MIME_EXTS: &[(&str, &str)] = &[
+    ("audio/mpeg", "mp3"),
+    ("audio/mp3", "mp3"),
+    ("audio/wav", "wav"),
+    ("audio/x-wav", "wav"),
+    ("audio/wave", "wav"),
+    ("audio/ogg", "ogg"),
+    ("application/ogg", "ogg"),
+    ("audio/mp4", "m4a"),
+    ("audio/m4a", "m4a"),
+    ("audio/x-m4a", "m4a"),
+    ("audio/flac", "flac"),
+    ("audio/x-flac", "flac"),
+    ("audio/webm", "webm"),
+    ("audio/aac", "aac"),
+    ("audio/opus", "opus"),
+    ("audio/aiff", "aiff"),
+    ("audio/x-aiff", "aiff"),
+];
+
+#[cfg(not(target_arch = "wasm32"))]
 fn audio_ext_from_content_type(content_type: &str) -> Option<&'static str> {
-    let mime = content_type.split(';').next().unwrap_or("").trim().to_ascii_lowercase();
-    match mime.as_str() {
-        "audio/mpeg" | "audio/mp3" => Some("mp3"),
-        "audio/wav" | "audio/x-wav" | "audio/wave" => Some("wav"),
-        "audio/ogg" | "application/ogg" => Some("ogg"),
-        "audio/mp4" | "audio/m4a" | "audio/x-m4a" => Some("m4a"),
-        "audio/flac" | "audio/x-flac" => Some("flac"),
-        "audio/webm" => Some("webm"),
-        "audio/aac" => Some("aac"),
-        "audio/opus" => Some("opus"),
-        "audio/aiff" | "audio/x-aiff" => Some("aiff"),
-        _ => None,
-    }
+    let mime = content_type.split(';').next().unwrap_or("").trim();
+    AUDIO_MIME_EXTS.iter().find_map(|&(m, ext)| m.eq_ignore_ascii_case(mime).then_some(ext))
 }
 
 #[cfg(not(target_arch = "wasm32"))]

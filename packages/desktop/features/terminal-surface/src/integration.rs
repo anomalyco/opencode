@@ -73,16 +73,28 @@ impl Shell {
     /// The shell `program` (a path or a name, as the server or a plugin gives it) is. Windows'
     /// own `bash.exe` (in System32) starts WSL; any other bash on Windows is Git Bash's.
     pub fn of(program: &str) -> Option<Shell> {
-        let file = program.rsplit(['\\', '/']).next().unwrap_or(program).to_ascii_lowercase();
-        let stem = file.strip_suffix(".exe").unwrap_or(&file);
-        match stem {
-            "pwsh" => Some(Shell::Pwsh),
-            "powershell" => Some(Shell::PowerShell),
-            "cmd" => Some(Shell::Cmd),
-            "wsl" => Some(Shell::Wsl),
-            "bash" if program.to_ascii_lowercase().contains("\\system32\\") => Some(Shell::Wsl),
-            "bash" => Some(Shell::GitBash),
-            _ => None,
+        let file = program.rsplit(['\\', '/']).next().unwrap_or(program);
+        let stem = if ends_with_ignore_ascii_case(file, b".exe") {
+            &file[..file.len() - 4]
+        } else {
+            file
+        };
+        if stem.eq_ignore_ascii_case("pwsh") {
+            Some(Shell::Pwsh)
+        } else if stem.eq_ignore_ascii_case("powershell") {
+            Some(Shell::PowerShell)
+        } else if stem.eq_ignore_ascii_case("cmd") {
+            Some(Shell::Cmd)
+        } else if stem.eq_ignore_ascii_case("wsl") {
+            Some(Shell::Wsl)
+        } else if stem.eq_ignore_ascii_case("bash") {
+            if contains_ignore_ascii_case(program, b"\\system32\\") {
+                Some(Shell::Wsl)
+            } else {
+                Some(Shell::GitBash)
+            }
+        } else {
+            None
         }
     }
 }
@@ -111,7 +123,7 @@ pub fn launch(shell: Shell, program: &str, files: Option<&Path>) -> Option<(Stri
         Shell::Wsl => {
             let file = script_file(files?)?.to_string_lossy().replace('\\', "/");
             // `wsl.exe` runs the user's login shell; when that's bash, the same bash with the script.
-            let wsl = if program.to_ascii_lowercase().ends_with("bash.exe") { "wsl.exe".to_owned() } else { program.to_owned() };
+            let wsl = if ends_with_ignore_ascii_case(program, b"bash.exe") { "wsl.exe".to_owned() } else { program.to_owned() };
             let sh = format!(
                 "s=$(getent passwd \"$(id -un)\" | cut -d: -f7); case \"$s\" in */bash) OC_LOGIN=1 exec bash --init-file \"$(wslpath -u '{file}')\" ;; *) exec \"${{s:-sh}}\" -l ;; esac"
             );
@@ -141,6 +153,15 @@ fn script_file(dir: &Path) -> Option<PathBuf> {
         std::fs::write(&file, body).ok()?;
     }
     Some(file)
+}
+
+fn contains_ignore_ascii_case(hay: &str, needle: &[u8]) -> bool {
+    hay.as_bytes().windows(needle.len()).any(|w| w.eq_ignore_ascii_case(needle))
+}
+
+fn ends_with_ignore_ascii_case(hay: &str, suffix: &[u8]) -> bool {
+    hay.len() >= suffix.len()
+        && hay.as_bytes()[hay.len() - suffix.len()..].eq_ignore_ascii_case(suffix)
 }
 
 fn base64(bytes: &[u8]) -> String {

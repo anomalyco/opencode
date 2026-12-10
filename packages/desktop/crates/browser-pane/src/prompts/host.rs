@@ -148,7 +148,7 @@ impl crate::BrowserHost {
         }
         let allow = matches!(decision, PermissionDecision::AllowOnce | PermissionDecision::AllowAlways);
         let trustworthy = super::trustworthy_origin(&origin)
-            && !origin.to_ascii_lowercase().starts_with("oc-preview:");
+            && !origin.get(..11).is_some_and(|s| s.eq_ignore_ascii_case("oc-preview:"));
         let can_keep_profile = !item.agent_driven
             && matches!(scope, PermissionScope::Profile)
             && t.preview.is_none()

@@ -8,6 +8,7 @@
 //! other one is a [`Remote`]: the root sessions it had loaded when the search opened, and what its
 //! server finds for the query.
 
+use std::cmp::Reverse;
 use std::collections::HashMap;
 use std::sync::Arc;
 
@@ -157,13 +158,17 @@ pub(crate) fn remote_matches(host: &dyn SwitcherHost, q: &str, group: &'static s
                 (listed.has(i.archived.is_some()) || exact) && !(needle.is_empty() && is_automation(&i.title))
             })
             .collect();
-        rows.sort_by_key(|a| std::cmp::Reverse(r.active_ms(a)));
+        rows.sort_unstable_by_key(|&a| (Reverse(r.active_ms(a)), a.id.as_str()));
         for ses in rows {
             let (project_id, project) = project_of(r, ses);
             let title = title_of(ses);
             // Match title or session ID (`shell/commands/palette.ts:412-416`, `opencode#67779`).
             let exact = exact_id == Some(ses.id.as_str());
-            if !needle.is_empty() && !exact && !title.to_lowercase().contains(&needle) && !ses.id.to_lowercase().contains(&needle) {
+            if !needle.is_empty()
+                && !exact
+                && !contains_fold(&title, &needle)
+                && !contains_fold(ses.id.as_str(), &needle)
+            {
                 continue;
             }
             out.push(Entry {
@@ -309,4 +314,17 @@ fn project_of(r: &Remote, ses: &SessionInfo) -> (String, String) {
     let dir = clean_dir(&ses.directory);
     let project = r.projects.iter().find(|p| clean_dir(&p.directory) == dir).or_else(|| r.project(&ses.project).filter(|_| ses.project != "global"));
     (project.map(|p| p.id.clone()).unwrap_or_default(), project_or_dir(project, &ses.directory))
+}
+
+fn contains_fold(hay: &str, needle_lower: &str) -> bool {
+    if needle_lower.is_empty() {
+        return true;
+    }
+    if hay.is_ascii() && needle_lower.is_ascii() {
+        hay.as_bytes()
+            .windows(needle_lower.len())
+            .any(|w| w.eq_ignore_ascii_case(needle_lower.as_bytes()))
+    } else {
+        hay.to_lowercase().contains(needle_lower)
+    }
 }

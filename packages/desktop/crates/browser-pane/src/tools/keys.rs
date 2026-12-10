@@ -38,21 +38,32 @@ pub fn parse_key_chord(raw: &str) -> Result<CdpKeySpec, String> {
     if trimmed.is_empty() {
         return Err("browser.press requires a non-empty key.".into());
     }
-    let parts: Vec<&str> = trimmed.split('+').collect();
     let mut modifiers = 0u32;
-    let main = if parts.len() == 1 {
-        parts[0]
-    } else {
-        for &m in &parts[..parts.len() - 1] {
-            match m.to_ascii_lowercase().as_str() {
-                "alt" | "option" => modifiers |= 1,
-                "control" | "ctrl" => modifiers |= 2,
-                "meta" | "cmd" | "command" | "super" => modifiers |= 4,
-                "shift" => modifiers |= 8,
-                other => return Err(format!("Unsupported modifier '{other}' in key chord '{raw}'.")),
+    let main = match trimmed.rsplit_once('+') {
+        None => trimmed,
+        Some((mods, main)) => {
+            for m in mods.split('+') {
+                if m.eq_ignore_ascii_case("alt") || m.eq_ignore_ascii_case("option") {
+                    modifiers |= 1;
+                } else if m.eq_ignore_ascii_case("control") || m.eq_ignore_ascii_case("ctrl") {
+                    modifiers |= 2;
+                } else if m.eq_ignore_ascii_case("meta")
+                    || m.eq_ignore_ascii_case("cmd")
+                    || m.eq_ignore_ascii_case("command")
+                    || m.eq_ignore_ascii_case("super")
+                {
+                    modifiers |= 4;
+                } else if m.eq_ignore_ascii_case("shift") {
+                    modifiers |= 8;
+                } else {
+                    return Err(format!(
+                        "Unsupported modifier '{}' in key chord '{raw}'.",
+                        m.to_ascii_lowercase()
+                    ));
+                }
             }
+            main
         }
-        parts[parts.len() - 1]
     };
 
     let (key, code, text, vk) = match main {
@@ -76,20 +87,23 @@ pub fn parse_key_chord(raw: &str) -> Result<CdpKeySpec, String> {
             let n = f[1..].parse::<u32>().unwrap_or(1);
             (f.to_owned(), f.to_owned(), None, 111 + n)
         }
-        single if single.chars().count() == 1 => {
-            let ch = single.chars().next().unwrap_or(' ');
-            let (code, vk) = if ch.is_ascii_alphabetic() {
-                let up = ch.to_ascii_uppercase();
-                (format!("Key{up}"), up as u32)
-            } else if ch.is_ascii_digit() {
-                (format!("Digit{ch}"), ch as u32)
+        other => {
+            let mut it = other.chars();
+            if let (Some(ch), None) = (it.next(), it.next()) {
+                let (code, vk) = if ch.is_ascii_alphabetic() {
+                    let up = ch.to_ascii_uppercase();
+                    (format!("Key{up}"), up as u32)
+                } else if ch.is_ascii_digit() {
+                    (format!("Digit{ch}"), ch as u32)
+                } else {
+                    (String::new(), 0)
+                };
+                let text = if (modifiers & 7) == 0 { Some(other.to_owned()) } else { None };
+                (other.to_owned(), code, text, vk)
             } else {
-                (String::new(), 0)
-            };
-            let text = if (modifiers & 7) == 0 { Some(single.to_owned()) } else { None };
-            (single.to_owned(), code, text, vk)
+                (other.to_owned(), other.to_owned(), None, 0)
+            }
         }
-        other => (other.to_owned(), other.to_owned(), None, 0),
     };
 
     if let Some(msg) = agent_key_refusal(&key, modifiers, vk) {
