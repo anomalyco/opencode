@@ -487,9 +487,17 @@ pub fn submit_button(p: &Pal, live: bool) -> El {
     submit_surface(el().key("submit").role("button").size(28.0, 28.0).radius(6.0).center(), p, live)
 }
 
-/// Button-v2 submit elevation, including the disabled ink, for icon and labelled buttons.
+/// Foreground ink for [`submit_button`] / [`submit_surface`] against `surface`: blends to 40%
+/// when disabled, matching `.opacity(0.4)` without allocating an isolated GPU layer.
+pub fn submit_ink(p: &Pal, surface: Color, live: bool) -> Color {
+    if live { p.q.submit_text } else { crate::palette::over(surface, p.q.submit_text, 0.4) }
+}
+
+/// Button-v2 submit elevation, including the disabled 40% alpha colors, for icon and labelled buttons.
 pub fn submit_surface(base: El, p: &Pal, live: bool) -> El {
-    let shadow = |y: f32, blur: f32, spread: f32, color: Color, inset: bool| Shadow { y, blur, spread, color, inset, ..Shadow::default() };
+    let a = if live { 1.0 } else { 0.4 };
+    let dim = |c: Color| c.alpha(c.a * a);
+    let shadow = |y: f32, blur: f32, spread: f32, color: Color, inset: bool| Shadow { y, blur, spread, color: dim(color), inset, ..Shadow::default() };
     let (white, black) = (Color::WHITE, Color::BLACK);
     let elevation = if p.dark {
         vec![
@@ -507,14 +515,14 @@ pub fn submit_surface(base: El, p: &Pal, live: bool) -> El {
     };
     let b = elevation
         .into_iter()
-        .fold(base.fill(p.q.submit), El::box_shadow)
-        .gradient(white.alpha(if p.dark { 0.6 } else { 0.2 }), white.alpha(0.0))
+        .fold(base.fill(dim(p.q.submit)), El::box_shadow)
+        .gradient(white.alpha((if p.dark { 0.6 } else { 0.2 }) * a), white.alpha(0.0))
         .motion(Spring::NONE)
         .motion_intent(MotionIntent::CUT);
     if !live {
         // Disabled, so neither clickable nor a Tab stop (`editor.tsx:1548`), under the not-allowed cursor
         // (`packages/ui/src/actions/submit.css:79`; Desktop's cursor reset leaves `:disabled` alone).
-        return b.opacity(0.4).disabled(true).focusable(false).hit().cursor(rune::Cursor::NotAllowed);
+        return b.disabled(true).focusable(false).hit().cursor(rune::Cursor::NotAllowed);
     }
     let (hover, pressed) = if p.dark { (black.alpha(0.08), black.alpha(0.4)) } else { (white.alpha(0.12), white.alpha(0.24)) };
     b.hover(hover).press(pressed).focus_default(p)
@@ -572,7 +580,7 @@ pub fn composer_in<S: ComposerHost>(s: &S, p: &Pal, scope: &str) -> El {
     let submit = (!docked).then(|| {
         let live = ready || stop || s.composer_dictating();
         let label = if stop { opencode_i18n::t!("ui.promptInput.stop") } else { opencode_i18n::t!("ui.promptInput.send") };
-        let b = submit_button(p, live).label(label).child(glyph.color(p.q.submit_text).transition(stop_glyph_swap()));
+        let b = submit_button(p, live).label(label).child(glyph.color(submit_ink(p, composer_fill(p), live)).transition(stop_glyph_swap()));
         // Official `<Tooltip placement="top" inactive={!stopping && disabled}>` and
         // `tabIndex={mode === "normal" ? undefined : -1}` (`editor.tsx:1546-1569`).
         if live {
@@ -627,6 +635,7 @@ pub fn composer_in<S: ComposerHost>(s: &S, p: &Pal, scope: &str) -> El {
         Some(h) => box_el.h(h),
         None => box_el,
     };
+    let fade = !s.composer_edit().text.is_empty() || s.composer_edit().is_composing() || held.is_some();
     match face {
         Some(face) => box_el.children(face),
         None => box_el
@@ -660,14 +669,10 @@ pub fn composer_in<S: ComposerHost>(s: &S, p: &Pal, scope: &str) -> El {
                     .child(crate::scroller::scroller("editor-scroll").bar(crate::scroller::Bar::Styled(crate::scroller::native_bar(p))).build::<S>(
                         p,
                         {
-                            let vp = col()
-                                .w_full()
-                                .shrink()
-                                // `editor.css:9-20`: a fixed 16 fade over the top padding, and the
-                                // bottom feathering by as much as is left to scroll, up to 16.
-                                .clip_fade_linear(0.0, 16.0, 0.0, 0.0)
-                                .scroll_fade(rune::ScrollFade::feather(16.0).end_only())
-                                .scroll_margin(16.0);
+                            // Skip idle GPU clip-fade layers on an empty single-line prompt where
+                            // no text sits inside the top 16 pt or bottom 8 pt padding.
+                            let vp = col().w_full().shrink().scroll_fade(rune::ScrollFade::feather(16.0).end_only()).scroll_margin(16.0);
+                            let vp = if fade { vp.clip_fade_linear(0.0, 16.0, 0.0, 0.0) } else { vp };
                             if held.is_some() { vp.grow(1.0) } else { vp.max_h(COMPOSER_MAX_H) }
                         },
                                 // The scroll box keeps its 8 pt scroll bar's room at its end
@@ -691,14 +696,11 @@ pub fn composer_in<S: ComposerHost>(s: &S, p: &Pal, scope: &str) -> El {
                                             .fill(composer_fill(p).alpha(0.92))
                                             .child(text(gt.to_owned()).font(TextStyle::new(12.0, 440.0).lh(18.0)).color(ghost_color(kind)).truncate())
                                     });
-                                    // While the field springs open to new lines its layout already
-                                    // holds them, so the scroll fade sees nothing hidden and the
-                                    // moving bottom edge would slice them: `prompt-clip` feathers
-                                    // that edge over the field's own 8 pt bottom padding, empty at
-                                    // rest. A node fades only its descendants (Rune's
-                                    // `paint/build/finish.rs`), so the fade sits on a wrapper; the
-                                    // ghost text beside it and the scroll bar stay whole.
-                                    col().key("editor-pad").w_full().pr(SCROLLBAR).child(col().key("prompt-clip").w_full().clip_fade_linear(0.0, 0.0, 0.0, 8.0).child(
+                                    // Feathers the bottom 8 pt padding while the prompt holds text
+                                    // or springs open to new lines (skipped when idle and empty).
+                                    let clip = col().key("prompt-clip").w_full();
+                                    let clip = if fade { clip.clip_fade_linear(0.0, 0.0, 0.0, 8.0) } else { clip };
+                                    col().key("editor-pad").w_full().pr(SCROLLBAR).child(clip.child(
                                         named_prompt(s, prompt_dir(
                                             crate::style::field(
                                                 s.composer_edit(),

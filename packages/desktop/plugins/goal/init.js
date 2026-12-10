@@ -32,6 +32,20 @@ module.exports = plugin.defineWindow((ctx) => {
     const state = machine.new();
     // Fired on every real change: it redraws the window and keys the menu's memo.
     const changed = ctx.CreateSignal();
+    let attachTimer = null;
+    let disposed = false;
+
+    function cancelAttachTimer() {
+        if (attachTimer != null) {
+            task.cancel(attachTimer);
+            attachTimer = null;
+        }
+    }
+
+    ctx.Disposing.Connect(() => {
+        disposed = true;
+        cancelAttachTimer();
+    });
 
     // Runs one request under `attempt` and settles it once: its answer, or its timeout.
     function guard(timeout, request, done, timedOut) {
@@ -81,6 +95,15 @@ module.exports = plugin.defineWindow((ctx) => {
                     },
                     { type: "snapshot.failed", attempt }
                 );
+            } else if (effect.type === "schedule-attach") {
+                cancelAttachTimer();
+                const token = effect.token;
+                attachTimer = task.delay(effect.delay, () => {
+                    attachTimer = null;
+                    dispatch({ type: "attach.due", token });
+                });
+            } else if (effect.type === "cancel-attach") {
+                cancelAttachTimer();
             } else if (effect.type === "schedule-retry") {
                 const attempt = effect.attempt;
                 task.delay(effect.delay, () => {
@@ -122,6 +145,9 @@ module.exports = plugin.defineWindow((ctx) => {
     }
 
     function dispatch(event) {
+        if (disposed) {
+            return;
+        }
         const [previous, oldGoal, oldBusy] = shown();
         const effects = machine.step(state, event);
         const [key, goal, busy] = shown();
@@ -148,6 +174,8 @@ module.exports = plugin.defineWindow((ctx) => {
                 return;
             }
             dispatch({ type: "attach", key: session.id, directory: session.directory });
+        } else if (state.target != null || state.pace.kind !== "idle") {
+            dispatch({ type: "detach" });
         }
     }
     Sessions.RoutedChanged.Connect(attach);

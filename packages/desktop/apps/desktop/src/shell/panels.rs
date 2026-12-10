@@ -186,7 +186,7 @@ impl PanelsHost for App {
                 || t.selected.values().any(|k| m(k)) || t.panes.keys().any(|k| m(k)) || ts.preview.as_deref().is_some_and(m)
         };
         let has_transient = !unlisted && st.is_some_and(|st| plugins.listed().any(|(_, p)| {
-            owns_key(&st.tab_state, &p.manifest.id) && p.half.contribs.borrow().panels.iter().any(|c| c.spec.transient == Some(true))
+            p.running() && owns_key(&st.tab_state, &p.manifest.id) && p.half.contribs.borrow().panels.iter().any(|c| c.spec.transient == Some(true))
         }));
         let sid_meta = |sid: Option<&str>| sid.and_then(|id| self.session_untracked(id)).map(|i| (i.directory.as_str(), i.project.as_str()));
         (has_transient, crate::servers::runtime::active(self), panel_sid, active_sid, unlisted, (sid_meta(active_sid), sid_meta(panel_sid)), side_struct, Tracked::id(&self.plugins), Tracked::version(&self.plugins), crate::plugin_host::epoch(), crate::plugin_host::contrib::epoch()).hash(&mut h);
@@ -310,6 +310,10 @@ impl PanelsHost for App {
 
     fn wake_panel_launchers(&mut self) -> bool {
         crate::plugin_host::dormant::wake_launchers(self)
+    }
+
+    fn wake_pane_plugins(&mut self, session_id: &str, bottom: bool) {
+        crate::plugin_host::dormant::wake_for_pane(self, session_id, bottom);
     }
 
     fn handle_panel_ime(&mut self, ime: &Ime) -> bool {

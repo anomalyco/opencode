@@ -86,8 +86,9 @@ pub fn providers(app: &App) -> Vec<PanelRegistration> {
                 return None;
             }
             let order = c.panels.iter().filter_map(|c| c.spec.order).min().unwrap_or(40) as i32;
-            // A transient panel's tabs leave the strip once its `list` no longer names them.
-            let transient = c.panels.iter().any(|c| c.spec.transient == Some(true));
+            // A transient panel's tabs leave the strip once its `list` no longer names them;
+            // a dormant plugin cannot answer `list`, so never mark it transient until it runs.
+            let transient = p.running() && c.panels.iter().any(|c| c.spec.transient == Some(true));
             Some(PanelRegistration::new(intern(&p.manifest.id), order, pane(c.panels.first().and_then(|f| f.spec.pane)), transient))
         })
         .collect()
@@ -622,7 +623,9 @@ fn asleep_launchers(app: &App, ctx: &PanelSessionCtx) -> Vec<PanelLauncherDesc> 
     let id = p.manifest.id.as_str();
     let fns = |key: &str, name: &str| dormant::recorded_fn(app, id, "panels", key, name);
     let c = p.half.contribs.borrow();
-    if c.panels.iter().any(|q| fns(q.key, "enabled")) || c.menu_items.iter().any(|m| dormant::recorded_fn(app, id, "menu_items", m.key, "when")) {
+    if dormant::launchers_visible(app, ctx.session_id)
+        && (c.panels.iter().any(|q| fns(q.key, "enabled")) || c.menu_items.iter().any(|m| dormant::recorded_fn(app, id, "menu_items", m.key, "when")))
+    {
         dormant::want_now(app, id);
     }
     let mut out: Vec<PanelLauncherDesc> = c

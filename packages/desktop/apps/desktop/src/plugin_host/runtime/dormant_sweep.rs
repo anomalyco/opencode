@@ -134,6 +134,8 @@ pub(super) struct ActiveSleep {
     code_block_cache: RefCell<BTreeMap<String, (String, u64, bool)>>,
     /// Confirmed no-goal `(server_id, session_id)` state machine for dormant `goal`.
     pub(super) goal_empty: RefCell<super::event_wakes::GoalDormancy>,
+    /// Invalidation epoch for `goal_empty` (guards in-flight `opencode.goal/get` RPC replies).
+    pub(super) goal_epoch: Cell<u64>,
     /// `(server_id, composer_directory)` scope for each plugin's retained model badges / Go usage.
     pub(super) badge_scopes: RefCell<BTreeMap<String, (String, String)>>,
 }
@@ -162,6 +164,7 @@ impl ActiveSleep {
         self.code_block_cache.borrow_mut().remove(id);
         self.badge_scopes.borrow_mut().remove(id);
         if id == "goal" {
+            self.goal_epoch.set(self.goal_epoch.get().wrapping_add(1));
             let _ = self.goal_empty.borrow_mut().step(super::event_wakes::GoalEvent::Clear);
         }
     }
@@ -552,20 +555,15 @@ fn shown_in_window(app: &App, i: usize, id: &str, record: &Record) -> bool {
                     }
                 }
             }
-            // Match `dormant::for_session`: protect every plugin in `tabs.all` even when collapsed
-            // so `features/panels/src/keys.rs` never prunes collapsed `transient: true` tabs.
-            let side_state = app.kernel.slots.untracked(&crate::panels::SIDE);
-            if let Some(side) = side_state.sessions.get(app.panel_root(session)) {
-                for key in &side.tab_state.tabs.all {
-                    if let Some((owner, inst)) = crate::panels::tabs::split_panel_key(key) {
-                        if owner == id {
-                            return true;
-                        }
-                        if owner == "file" {
-                            has_file = true;
-                            file_instances.push(inst);
-                        }
-                    }
+            // Only visible side/split/bottom pane tabs pin their plugins awake; dormant plugins'
+            // collapsed `transient: true` tabs are never pruned while asleep (`ui/panels.rs`).
+            for (owner, inst) in super::first_screen::shown_panel_tabs(app, session) {
+                if owner == id {
+                    return true;
+                }
+                if owner == "file" {
+                    has_file = true;
+                    file_instances.push(inst);
                 }
             }
             // `plugins/file` consumes `Contracts.Use("review.changes")` provided by `plugins/review`

@@ -128,6 +128,7 @@ pub fn open_side_new_tab(host: &mut dyn PanelsHost, pane: SessionPane) -> String
     let Some(sid) = host.panel_session_id().map(str::to_owned) else {
         return String::new();
     };
+    host.wake_pane_plugins(&sid, pane == SessionPane::Bottom);
     let over = resolve_side_region(host).and_then(|reg| {
         let empty = SessionTabs::default();
         let stored = host.side().sessions.get(&sid).map_or(&empty, |s| &s.tab_state.tabs);
@@ -192,7 +193,6 @@ fn toggle_side_region_inner(host: &mut dyn PanelsHost, tx: &mut Tx, from_toggle:
     if host.narrow() {
         return;
     }
-    host.wake_panel_launchers();
     let Some(sid) = host.panel_session_id().map(str::to_owned) else { return };
     let was = panes_shown(host);
     host.side_mut().menu = SideMenu::Closed;
@@ -223,6 +223,8 @@ fn toggle_side_region_inner(host: &mut dyn PanelsHost, tx: &mut Tx, from_toggle:
         return;
     }
 
+    host.wake_panel_launchers();
+    host.wake_pane_plugins(&sid, false);
     {
         let side = host.side_mut();
         set_side_open(side, shared, &sid, true);
@@ -292,12 +294,15 @@ pub fn toggle_bottom_region(host: &mut dyn PanelsHost, tx: &mut Tx) {
     }
     let Some(sid) = host.panel_session_id().map(str::to_owned) else { return };
     let was = panes_shown(host);
-    {
+    let opened = {
         let side = host.side_mut();
         side.menu = SideMenu::Closed;
-        let st = side.sessions.entry(sid).or_default();
-        st.bottom_open = !st.bottom_open;
-        if st.bottom_open {
+        let opened = {
+            let st = side.sessions.entry(sid.clone()).or_default();
+            st.bottom_open = !st.bottom_open;
+            st.bottom_open
+        };
+        if opened {
             side.focus.focus();
             side.active_pane_focus = SessionPane::Bottom;
             side.close_guard.step(CloseTabGuardEvent::RegionOpened);
@@ -308,6 +313,10 @@ pub fn toggle_bottom_region(host: &mut dyn PanelsHost, tx: &mut Tx) {
             host.blur_panel_fields();
             tx.return_focus("prompt", tx.focus_visible());
         }
+        opened
+    };
+    if opened {
+        host.wake_pane_plugins(&sid, true);
     }
     if panes_shown(host) != was {
         tx.animated();
@@ -335,6 +344,31 @@ pub fn open_side_tab_for_session(
         .sessions
         .get(session_id)
         .map_or((Visibility::Unseen, false), |st| (st.visibility, st.bottom_open));
+    let was_shared = host.side().shared_open;
+    let shared = host.shared_side_panel();
+    let is_active = host.panel_session_id() == Some(session_id);
+    let default_pane = split_panel_key(key)
+        .and_then(|(pl, _)| all_panels(host).into_iter().find(|p| p.plugin == pl))
+        .map(|p| p.default_pane);
+    let pane_choice = target_pane.or(default_pane);
+    let pre_woken = if is_active && !host.narrow() {
+        let target_is_bottom = pane_choice == Some(SessionPane::Bottom);
+        let was_open = if target_is_bottom {
+            was.1
+        } else if shared {
+            was_shared.unwrap_or(false)
+        } else {
+            was.0.open()
+        };
+        if !was_open {
+            host.wake_pane_plugins(session_id, target_is_bottom);
+            Some(target_is_bottom)
+        } else {
+            None
+        }
+    } else {
+        None
+    };
     let transient_launchers: HashSet<String> = resolve_side_region(host)
         .map(|r| {
             r.entries
@@ -345,15 +379,7 @@ pub fn open_side_tab_for_session(
         })
         .unwrap_or_default();
 
-    let default_pane = split_panel_key(key)
-        .and_then(|(pl, _)| all_panels(host).into_iter().find(|p| p.plugin == pl))
-        .map(|p| p.default_pane);
-    let pane_choice = target_pane.or(default_pane);
-
-    let was_shared = host.side().shared_open;
-    let shared = host.shared_side_panel();
-    let is_active = host.panel_session_id() == Some(session_id);
-    {
+    let opened_pane = {
         let side = host.side_mut();
         let actual_pane = {
             let st = side.sessions.entry(session_id.to_owned()).or_default();
@@ -364,10 +390,17 @@ pub fn open_side_tab_for_session(
             };
             session_tab_pane(&st.tab_state.tabs, key)
         };
+        let mut revealed = None;
         if actual_pane == SessionPane::Bottom {
             side.sessions.entry(session_id.to_owned()).or_default().bottom_open = true;
+            if !was.1 {
+                revealed = Some(true);
+            }
         } else if is_active || !shared {
             set_side_open(side, shared, session_id, true);
+            if !(if shared { was_shared.unwrap_or(false) } else { was.0.open() }) {
+                revealed = Some(false);
+            }
         }
         side.width_holds[actual_pane as usize].step(WidthHoldEvent::Release);
         side.adding.retain(|n| !(n.session_id == session_id && n.pane == actual_pane));
@@ -376,6 +409,10 @@ pub fn open_side_tab_for_session(
         if is_active && !side.background_open.is_active() {
             side.close_guard.step(CloseTabGuardEvent::RegionOpened);
         }
+        revealed
+    };
+    if is_active && !host.narrow() && let Some(is_bottom) = opened_pane && pre_woken != Some(is_bottom) {
+        host.wake_pane_plugins(session_id, is_bottom);
     }
 
     // The tab's panel and the narrow window's view hear of the session on the page.
@@ -441,7 +478,7 @@ pub fn show_side_tab(host: &mut dyn PanelsHost, session_id: &str, key: &str, tar
     let was_shared = host.side().shared_open;
     let shared = host.shared_side_panel();
     let is_active = host.panel_session_id() == Some(session_id);
-    {
+    let opened_pane = {
         let side = host.side_mut();
         let pane = {
             let st = side.sessions.entry(session_id.to_owned()).or_default();
@@ -455,15 +492,26 @@ pub fn show_side_tab(host: &mut dyn PanelsHost, session_id: &str, key: &str, tar
             st.tab_state.tabs = place_session_tabs(&st.tab_state.tabs, next, target);
             session_tab_pane(&st.tab_state.tabs, key)
         };
+        let mut revealed = None;
         if pane == SessionPane::Bottom {
             side.sessions.entry(session_id.to_owned()).or_default().bottom_open = true;
+            if !was.1 {
+                revealed = Some(true);
+            }
         } else if is_active || !shared {
             set_side_open(side, shared, session_id, true);
+            if !(if shared { was_shared.unwrap_or(false) } else { was.0.open() }) {
+                revealed = Some(false);
+            }
         }
         side.adding.retain(|n| !(n.session_id == session_id && n.pane == pane));
         if is_active && !side.background_open.is_active() {
             side.close_guard.step(CloseTabGuardEvent::RegionOpened);
         }
+        revealed
+    };
+    if is_active && !host.narrow() && let Some(is_bottom) = opened_pane {
+        host.wake_pane_plugins(session_id, is_bottom);
     }
 
     // The tab's panel and the narrow window's view hear of the session on the page.
@@ -533,18 +581,28 @@ pub fn move_side_tab(host: &mut dyn PanelsHost, key: &str, pane: SessionPane, be
     tx.instant();
     let shared = host.shared_side_panel();
     release_strip_width_holds(host);
-    let side = host.side_mut();
-    side.close_guard.step(CloseTabGuardEvent::RegionOpened);
+    let was_open = if pane == SessionPane::Bottom {
+        host.side().sessions.get(&sid).is_some_and(|st| st.bottom_open)
+    } else {
+        side_stored_open(host)
+    };
     {
-        let st = side.sessions.entry(sid.clone()).or_default();
-        st.tab_state.tabs = move_session_tab(&st.tab_state.tabs, key, pane, before);
-        if pane == SessionPane::Bottom {
-            st.bottom_open = true;
-            host.on_side_visibility_changed();
-            return;
+        let side = host.side_mut();
+        side.close_guard.step(CloseTabGuardEvent::RegionOpened);
+        {
+            let st = side.sessions.entry(sid.clone()).or_default();
+            st.tab_state.tabs = move_session_tab(&st.tab_state.tabs, key, pane, before);
+            if pane == SessionPane::Bottom {
+                st.bottom_open = true;
+            }
+        }
+        if pane != SessionPane::Bottom {
+            set_side_open(side, shared, &sid, true);
         }
     }
-    set_side_open(side, shared, &sid, true);
+    if !was_open {
+        host.wake_pane_plugins(&sid, pane == SessionPane::Bottom);
+    }
     host.on_side_visibility_changed();
 }
 

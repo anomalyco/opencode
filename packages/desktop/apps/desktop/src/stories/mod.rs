@@ -211,12 +211,41 @@ const ARRIVED: &str = "msg_zzzzstory0000";
 
 // The playground.
 
+/// Whether the storybook is enabled for this run (debug builds, headless tooling captures,
+/// or the opt-in static browser playground `web-preview`).
+fn playground_enabled() -> bool {
+    cfg!(debug_assertions) || crate::headless() || cfg!(all(target_arch = "wasm32", feature = "web-preview"))
+}
+
+/// Whether this launch needs the collected scene/story tables (`--scene`, `--list-scenes`,
+/// `--playground`, `--plan`, or an enabled storybook). Normal windowed release launches skip
+/// allocating `STORY_LIST`, `SCENE_LIST`, and boxed storybook closures at boot.
+fn scenes_needed() -> bool {
+    if playground_enabled() {
+        return true;
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        std::env::args().any(|a| {
+            matches!(a.as_str(), "--scene" | "--list-scenes" | "--playground" | "--plan")
+                || a.starts_with("--scene=")
+                || a.starts_with("--playground=")
+                || a.starts_with("--plan=")
+        })
+    }
+    #[cfg(target_arch = "wasm32")]
+    {
+        false
+    }
+}
+
 /// The window's storybook: each story a scene, its triggers, knobs and variants.
 pub fn playground() -> Playground<App> {
+    if !playground_enabled() {
+        return Playground::<App>::new().enabled(false);
+    }
     let mut pg = Playground::<App>::new()
-        // The audit's headless release captures open stories too (`--playground`); the opt-in
-        // static browser playground (`web-preview`) enables the storybook in release wasm builds.
-        .enabled(cfg!(debug_assertions) || crate::headless() || cfg!(all(target_arch = "wasm32", feature = "web-preview")))
+        .enabled(true)
         .scenes(|name| name.contains('/'))
         .fresh(fresh)
         .keep(keep)
@@ -287,6 +316,9 @@ pub type SceneEntry = (&'static str, fn(&mut App));
 
 /// The app's scenes, then a scene per story under its path.
 pub fn scenes() -> &'static [SceneEntry] {
+    if !scenes_needed() {
+        return &[];
+    }
     static SCENES: OnceLock<Box<[SceneEntry]>> = OnceLock::new();
     SCENES.get_or_init(|| self::scenes::all().into_iter().chain(stories().iter().map(|st| (st.path, st.scene))).collect())
 }

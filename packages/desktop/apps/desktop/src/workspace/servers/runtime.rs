@@ -499,6 +499,7 @@ pub fn switch(s: &mut App, key: &ServerKey) {
     if *key == s.checkout.slot.active || !s.live() {
         return;
     }
+    crate::plugin_host::dormant::bump_goal_epoch(s);
     s.pages.set_active(None);
     snap::snap(s);
     peer::leave(s);

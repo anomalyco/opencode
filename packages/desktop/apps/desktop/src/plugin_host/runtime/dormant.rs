@@ -36,7 +36,8 @@ use rune::Tx;
 pub(crate) use super::dormant_sweep::poll_active_sleep;
 pub use super::dormant_sweep::{note_in_use, sleep_unused};
 pub(crate) use super::event_wakes::{
-    goal_needs_wake, invalidate_goal_server, note_badge_scope, on_server_event, prune_mismatched_badges,
+    bump_goal_epoch, goal_epoch, goal_needs_wake, invalidate_goal_server, launchers_visible,
+    note_badge_scope, note_goal_settled, on_server_event, prune_mismatched_badges, wake_for_pane,
 };
 use super::dormant_sweep::ActiveSleep;
 use super::plugin::Contribs;
@@ -527,13 +528,11 @@ pub(super) fn shows_launchers(app: &App, session: &str) -> bool {
 /// header slots (the debug bar's only while shown), its composer pills, the plugins with a tab in
 /// the session, and the file viewers when it has a Files tab. A code block a plugin draws asks for
 /// it as it shows ([`want_now`]); a link handler answers when a link is opened.
-fn for_session(app: &App, session: &str) -> Vec<String> {
-    let side = app.kernel.slots.get(&crate::panels::SIDE).sessions.get(app.panel_root(session));
-    let split_tabs: Vec<(&str, &str)> = side
-        .map(|side| side.tab_state.tabs.all.iter().filter_map(|k| crate::panels::tabs::split_panel_key(k)).collect())
-        .unwrap_or_default();
+fn for_session(app: &App, session: &str, include_goal: bool) -> Vec<String> {
+    let split_tabs = super::first_screen::shown_panel_tabs(app, session);
     let with_tabs: Vec<&str> = split_tabs.iter().map(|&(plugin, _)| plugin).collect();
     let file_instances: Vec<&str> = split_tabs.iter().filter_map(|&(plugin, inst)| (plugin == "file").then_some(inst)).collect();
+    let has_file = !file_instances.is_empty();
     let on_new_tab = shows_launchers(app, session);
     let mobile = app.narrow();
     let has = |a: &Asleep, kind: &str| a.record.window.get(kind).is_some_and(|es| !es.is_empty());
@@ -547,20 +546,27 @@ fn for_session(app: &App, session: &str) -> Vec<String> {
             let slot = non_new_tab_slot && (id.as_str() != "debug" || super::first_screen::debug_bar_shown());
             let launcher = on_new_tab && launcher_needs(&a.record);
             let mobile_panel = mobile && a.record.window.get("panels").is_some_and(|es| es.iter().any(|e| e.spec.get("mobile").is_some_and(|v| !v.is_null())));
-            let pills = has(a, "composer_pills") && (id.as_str() != "goal" || super::event_wakes::goal_needs_wake(app, session));
-            slot || pills || with_tabs.contains(&id.as_str()) || super::first_screen::needs_file_viewer(&a.record, &file_instances) || launcher || mobile_panel
+            let pills = has(a, "composer_pills") && (id.as_str() != "goal" || (include_goal && super::event_wakes::goal_needs_wake(app, session)));
+            slot || pills || with_tabs.contains(&id.as_str()) || (has_file && id.as_str() == "review") || super::first_screen::needs_file_viewer(&a.record, &file_instances) || launcher || mobile_panel
         })
         .map(|(id, _)| id.clone())
         .collect()
 }
 
-/// The window routes to session `session`: what its screen draws starts before its frame.
+/// The window routes to session `session`: what its screen draws starts before its frame
+/// (dormant `goal` wakes after `*app.route` commits `session`, or when `RapidRepeat` settles;
+/// an already-running `goal` refreshes warmth for unconfirmed sessions).
 pub fn wake_for_route(app: &mut App, session: &str) {
     super::event_wakes::prune_mismatched_badges(app);
+    if !rune::Tracked::untracked(&app.plugins).dormant.asleep.contains_key("goal")
+        && super::event_wakes::goal_needs_wake(app, session)
+    {
+        note_in_use(app, "goal");
+    }
     if shows_launchers(app, session) {
         super::boot::adopt_later_kinds(app, &["Panel", "MenuItem"]);
     }
-    for id in for_session(app, session) {
+    for id in for_session(app, session, false) {
         wake(app, &id, Why::Use);
     }
 }
@@ -569,7 +575,7 @@ pub fn wake_for_route(app: &mut App, session: &str) {
 /// click, one per turn ([`poll`]).
 pub fn near_session(app: &App, session: &str) {
     let mut asked = app.plugins.dormant.asked.borrow_mut();
-    for id in for_session(app, session) {
+    for id in for_session(app, session, true) {
         push_once(&mut asked, &id, Wait::Next);
     }
 }
@@ -620,7 +626,9 @@ pub(super) fn peek_precompiled(app: &App, id: &str, origin: &crate::plugin_host:
 /// Fast untracked check for whether [`poll`] has queued wake requests or scheduled sleeping plugins.
 pub fn has_work(app: &App) -> bool {
     let d = &rune::Tracked::untracked(&app.plugins).dormant;
-    !d.asked.borrow().is_empty() || d.asleep.values().any(|a| a.wait > Wait::FirstUse)
+    !d.asked.borrow().is_empty()
+        || d.asleep.values().any(|a| a.wait > Wait::FirstUse)
+        || super::event_wakes::has_shown_dormant_pane(app)
 }
 
 fn kick_precompiles(app: &App, wait: Wait, now: rune::time::Instant) {
@@ -749,6 +757,10 @@ pub fn poll(app: &mut App, tx: &mut Tx) -> bool {
         return false;
     }
     let now = rune::time::now();
+    if super::event_wakes::wake_shown_pane_plugins(app) {
+        arm_next_wake(app, tx, now, Duration::ZERO);
+        return true;
+    }
     // Kick off speculative off-thread precompiles even while pointer input is active so hovered
     // sessions' bundles are already decoded before the user stops moving the cursor.
     kick_precompiles(app, Wait::Next, now);

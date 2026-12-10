@@ -34,6 +34,29 @@ use crate::route::Route;
 
 use super::sources;
 
+/// Stored `(plugin, instance)` tabs in `session`'s currently visible side/split or bottom panes.
+/// Uses untracked reads so dormancy checks and route/boot planning never dirty `Tracked` state.
+pub(super) fn shown_panel_tabs<'a>(app: &'a App, session: &str) -> Vec<(&'a str, &'a str)> {
+    let side_state = app.kernel.slots.untracked(&crate::panels::SIDE);
+    let Some(side) = side_state.sessions.get(app.panel_root(session)) else {
+        return Vec::new();
+    };
+    let side_open = if rune::Tracked::untracked(&app.settings).shared_side_panel {
+        side_state.shared_open.unwrap_or(false)
+    } else {
+        side.visibility.open()
+    };
+    let tabs = &side.tab_state.tabs;
+    tabs.all
+        .iter()
+        .filter(|k| match tabs.panes.get(*k).copied().unwrap_or(SessionPane::Side) {
+            SessionPane::Bottom => side.bottom_open,
+            _ => side_open,
+        })
+        .filter_map(|k| crate::panels::tabs::split_panel_key(k))
+        .collect()
+}
+
 /// Whether `record`'s recorded `file_viewers` match any open `file://<path>` tab instance.
 /// Returns `true` conservatively when a viewer entry lacks a plain non-empty `extensions` list
 /// and at least one file path tab is open.
@@ -259,16 +282,7 @@ pub(super) fn plan(app: &App, builtins: &[sources::Found]) -> Plan {
     } else {
         side.is_some_and(|st| st.visibility.open())
     };
-    let shown_tabs: Vec<(&str, &str)> = side
-        .map(|side| {
-            let tabs = &side.tab_state.tabs;
-            let shown = |key: &String| match tabs.panes.get(key).copied().unwrap_or(SessionPane::Side) {
-                SessionPane::Bottom => side.bottom_open,
-                _ => side_open,
-            };
-            tabs.all.iter().filter(|k| shown(k)).filter_map(|k| crate::panels::tabs::split_panel_key(k)).collect()
-        })
-        .unwrap_or_default();
+    let shown_tabs = shown_panel_tabs(app, session);
     let with_tabs: Vec<&str> = shown_tabs.iter().map(|&(plugin, _)| plugin).collect();
     let file_instances: Vec<&str> = shown_tabs.iter().filter_map(|&(plugin, inst)| (plugin == "file").then_some(inst)).collect();
     let has_file_path = file_instances.iter().any(|inst| inst.starts_with("//") && inst.len() > 2);
