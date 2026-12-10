@@ -512,6 +512,7 @@ pub fn tree_version(app: &App, session: &str) -> u64 {
 /// One open file's version (`Dep::FilesDoc`): its text, find bar, scroll, markdown and media.
 pub fn doc_version(app: &App, session: &str, path: &str) -> u64 {
     let mut h = std::hash::DefaultHasher::new();
+    opencode_ui::style::a11y_active().hash(&mut h);
     let files = app.kernel.slots.get(&crate::files::FILES);
     if let Some(w) = files.sessions.get(session) {
         if let Some(d) = w.docs.get(path) {

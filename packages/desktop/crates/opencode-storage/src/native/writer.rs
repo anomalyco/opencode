@@ -20,7 +20,7 @@ use rusqlite::{Connection, OptionalExtension, Transaction, TransactionBehavior};
 use super::import::{self, Deferred};
 use super::sql;
 use crate::cache::{Cache, OutboxCache};
-use crate::machine::draft_gc::{self, DraftGcEvent, DraftGcState, STARTUP_COLLECT_DELAY_MS};
+use crate::machine::draft_gc::{self, BLOB_GRACE_MS, DraftGcEvent, DraftGcState, STARTUP_COLLECT_DELAY_MS};
 use crate::machine::write_behind::{self as wb, WriteBehindEffect, WriteBehindEvent, WriteBehindState};
 use crate::outbox;
 use crate::{Cmd, FlushReason, FlushReport, Loaded, StorageError, WindowFrame};
@@ -44,6 +44,8 @@ pub(crate) enum Msg {
 
 type StateKey = (String, String);
 type Value = Option<Arc<str>>;
+/// A state row's value and dirty write generation (0 unless tracked for lazy plugin eviction).
+type StateValue = (Value, u64);
 /// A document's text, draft journal revision (0: none), and dirty write generation.
 type DocValue = (Value, u64, u64);
 type PreviewKey = (String, String);
@@ -54,7 +56,7 @@ pub(crate) type CacheEntry = (i64, Arc<[u8]>);
 
 /// A write batch a buffer's machine asked for, tagged with the buffer.
 enum Batch {
-    State(Attempt, IndexMap<StateKey, Value>),
+    State(Attempt, IndexMap<StateKey, StateValue>),
     Docs(Attempt, IndexMap<String, DocValue>),
     Windows(Attempt, IndexMap<String, Option<WindowFrame>>),
     Previews(Attempt, IndexMap<PreviewKey, Option<Preview>>),
@@ -143,7 +145,7 @@ pub(crate) struct Writer {
     search_cache: super::search::index::IndexCache,
     clock: fn() -> i64,
     seq: Seq,
-    state: WriteBehindState<StateKey, Value>,
+    state: WriteBehindState<StateKey, StateValue>,
     docs: WriteBehindState<String, DocValue>,
     windows: WriteBehindState<String, Option<WindowFrame>>,
     previews: WriteBehindState<PreviewKey, Option<Preview>>,
@@ -305,6 +307,9 @@ impl Writer {
                     let idle_due = match step_idle_heap(&mut idle_heap, IdleHeapEvent::Idle { now }) {
                         IdleHeapStep::Collect => {
                             self.search_cache.clear_entries();
+                            let now_ms = (self.clock)();
+                            self.touched.retain(|_, t| now_ms.saturating_sub(*t) < BLOB_GRACE_MS / 2);
+                            self.touched.shrink_to_fit();
                             rows::shrink_memory(&self.conn, &self.sqlite_bytes);
                             rune_core::task::idle();
                             None
@@ -431,7 +436,7 @@ impl Writer {
         self.wal_unsynced(boot);
     }
 
-    fn state_event(&mut self, event: WriteBehindEvent<StateKey, Value>) { let out = step_buffer(&mut self.seq, &mut self.state, event, STATE_MS, "state", &mut self.timers); self.dispatch_buffer(out, Batch::State); }
+    fn state_event(&mut self, event: WriteBehindEvent<StateKey, StateValue>) { let out = step_buffer(&mut self.seq, &mut self.state, event, STATE_MS, "state", &mut self.timers); self.dispatch_buffer(out, Batch::State); }
     fn docs_event(&mut self, event: WriteBehindEvent<String, DocValue>) { let out = step_buffer(&mut self.seq, &mut self.docs, event, DOCS_MS, "docs", &mut self.timers); self.dispatch_buffer(out, Batch::Docs); }
     fn windows_event(&mut self, event: WriteBehindEvent<String, Option<WindowFrame>>) { let out = step_buffer(&mut self.seq, &mut self.windows, event, WINDOWS_MS, "windows", &mut self.timers); self.dispatch_buffer(out, Batch::Windows); }
     fn previews_event(&mut self, event: WriteBehindEvent<PreviewKey, Option<Preview>>) { let out = step_buffer(&mut self.seq, &mut self.previews, event, PREVIEWS_MS, "previews", &mut self.timers); self.dispatch_buffer(out, Batch::Previews); }
@@ -518,10 +523,10 @@ impl Writer {
                 self.search_cache.clear_entries();
                 rows::shrink_memory(&self.conn, &self.sqlite_bytes);
             }
-            Cmd::State { name, key, value } => self.state_event(WriteBehindEvent::Set { key: (name, key), value }),
+            Cmd::State { name, key, value, seq } => self.state_event(WriteBehindEvent::Set { key: (name, key), value: (value, seq) }),
             Cmd::ClearState { name } => {
                 let n = name.clone();
-                self.state_event(WriteBehindEvent::Drop(Box::new(move |k: &StateKey, _: &Value| k.0 == n)));
+                self.state_event(WriteBehindEvent::Drop(Box::new(move |k: &StateKey, _: &StateValue| k.0 == n)));
                 let boot = crate::in_boot_record(&name, "");
                 let unstamp = boot && self.stamp == Stamp::Carried;
                 let done = (|| -> rusqlite::Result<usize> {
@@ -609,16 +614,14 @@ impl Writer {
                     done(adopted.and_then(|_| outbox::native::read(&self.conn, &server).map_err(|e| StorageError(e.to_string()))));
                 }
             },
-            Cmd::LoadState { names, done } => {
-                for name in names {
-                    if self.cache().is_loaded(&name) {
-                        continue;
-                    }
-                    if let Ok(rows) = sql::read_namespace(&self.conn, &name) {
-                        self.cache().hydrate(&name, rows);
-                    }
-                }
-                ran(done);
+            Cmd::LoadState { names, done } => rows::load_state(&self.conn, &self.cache, names, done),
+            Cmd::GetState { name, key, done } => {
+                let res = match sql::read_state_row(&self.conn, &name, &key) {
+                    Ok(Some(v)) => crate::ColdRead::Present(v),
+                    Ok(None) => crate::ColdRead::Absent,
+                    Err(_) => crate::ColdRead::Unavailable,
+                };
+                done(res);
             }
             Cmd::LoadDocs { keys, done } => rows::load_docs(&self.conn, &self.cache, keys, done),
             Cmd::LoadOutbox { done } => {

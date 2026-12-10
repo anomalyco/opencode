@@ -79,6 +79,12 @@ pub fn read_namespace(conn: &Connection, name: &str) -> rusqlite::Result<BTreeMa
     rows.collect()
 }
 
+pub fn read_state_row(conn: &Connection, name: &str, key: &str) -> rusqlite::Result<Option<Arc<str>>> {
+    conn.prepare_cached("SELECT value FROM state WHERE name = ?1 AND key = ?2")?
+        .query_row([name, key], |r| r.get::<_, String>(0).map(Arc::<str>::from))
+        .optional()
+}
+
 pub fn put_document(conn: &Connection, key: &str, value: Option<&str>) -> rusqlite::Result<bool> {
     let changed = match value {
         Some(v) => conn

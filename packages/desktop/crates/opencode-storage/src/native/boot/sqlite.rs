@@ -3,7 +3,6 @@
 
 use std::collections::{BTreeMap, HashMap};
 use std::path::Path;
-use std::sync::Arc;
 use std::time::Instant;
 
 use rusqlite::{Connection, OpenFlags};
@@ -333,7 +332,7 @@ fn configure(conn: &Connection, wait: bool) -> rusqlite::Result<()> {
 fn read(conn: &Connection, report: &mut BootReport) -> rusqlite::Result<Cache> {
     let tx = conn.unchecked_transaction()?;
     let mut cache = Cache::default();
-    let mut rows: HashMap<String, BTreeMap<String, Arc<str>>> = HashMap::new();
+    let mut rows: HashMap<String, BTreeMap<String, crate::cache::StateVal>> = HashMap::new();
     let mut recent: Vec<String> = Vec::new();
     {
         let mut stmt = tx.prepare_cached(
@@ -349,7 +348,7 @@ fn read(conn: &Connection, report: &mut BootReport) -> rusqlite::Result<Cache> {
             {
                 recent.push(format!("{name}:draft:{k}"));
             }
-            rows.entry(name.to_owned()).or_default().insert(key.to_owned(), value.into());
+            rows.entry(name.to_owned()).or_default().insert(key.to_owned(), crate::cache::StateVal::Present(value.into()));
         }
     }
     {

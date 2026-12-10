@@ -2,16 +2,26 @@
 //! filled on the storage thread for the rest. A write updates it at once and bumps its
 //! namespace's revision, so sibling windows see it on their next poll with no disk round trip.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::Arc;
 
 use crate::model::{OutboxRow, WindowFrame};
 
+/// A `state` row's value in memory.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum StateVal {
+    Present(Arc<str>),
+    /// Evicted cold value for a lazy plugin namespace (`is_lazy_plugin_namespace`): its key stays
+    /// resident in `Namespace::Loaded` while its JSON text lives on backing storage.
+    Stored,
+}
+
 /// A `state` namespace in memory.
 #[derive(Debug)]
 pub(crate) enum Namespace {
-    /// Every stored row is here.
-    Loaded { rows: BTreeMap<String, Arc<str>>, revision: u64 },
+    /// Every stored row's key is here (and its value, unless a cold lazy plugin row was evicted
+    /// to [`StateVal::Stored`]).
+    Loaded { rows: BTreeMap<String, StateVal>, revision: u64 },
     /// Not read yet (a namespace the first frame doesn't draw). `written` holds what was set
     /// (`Some`) or deleted (`None`) since open; a load never overwrites those.
     Unloaded { written: BTreeMap<String, Option<Arc<str>>>, revision: u64 },
@@ -28,7 +38,7 @@ impl Namespace {
         match self {
             Namespace::Loaded { rows, revision } => {
                 match value {
-                    Some(v) => rows.insert(key, v),
+                    Some(v) => rows.insert(key, StateVal::Present(v)),
                     None => rows.remove(&key),
                 };
                 *revision += 1;
@@ -61,6 +71,37 @@ pub(crate) enum DocGuard {
     JustLoaded,
 }
 
+/// Guard state entered once the last in-flight `LoadState` pin on a lazy plugin namespace releases.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum PostLoadGuard {
+    /// Already consumed; evictable on the next `trim_cold`.
+    None,
+    /// Rehydrated for a late single-row read; kept for one `trim_cold` pass.
+    JustLoaded,
+    /// Freshly loaded; kept across `trim_cold` passes until the first `items()` consumer reads it.
+    AwaitingItems,
+}
+
+impl PostLoadGuard {
+    fn merge(self, other: Self) -> Self {
+        match (self, other) {
+            (Self::AwaitingItems, _) | (_, Self::AwaitingItems) => Self::AwaitingItems,
+            (Self::JustLoaded, _) | (_, Self::JustLoaded) => Self::JustLoaded,
+            (Self::None, Self::None) => Self::None,
+        }
+    }
+}
+
+/// Explicit eviction guard for lazy plugin namespaces (`is_lazy_plugin_namespace`):
+/// keeps initial boot rows resident until `items()` consumes them (never cleared by single-row
+/// `get()`), pins across `LoadState` callbacks, and gives late rehydrations a one-pass grace.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum StateGuard {
+    Pinned { count: u32, after: PostLoadGuard },
+    AwaitingItems,
+    JustLoaded,
+}
+
 /// What the outbox holds in memory.
 #[derive(Debug, Default)]
 pub(crate) enum OutboxCache {
@@ -81,11 +122,15 @@ pub(crate) struct Cache {
     /// version, and xxh3), so writing an unchanged one costs nothing.
     pub preview_sums: HashMap<(String, String), (i64, u64)>,
     pub cache_sums: HashMap<String, (i64, u64)>,
-    /// Monotonic write generation and uncommitted document dirty set guarding [`Self::trim_cold`]:
-    /// a document stays pinned until its matching generation commits to backing storage.
+    /// Monotonic write generation and uncommitted dirty sets guarding [`Self::trim_cold`]:
+    /// a document or lazy plugin state row stays pinned until its matching generation commits.
     pub(crate) write_gen: u64,
     pub(crate) dirty_docs: HashMap<String, u64>,
     pub(crate) doc_guards: HashMap<String, DocGuard>,
+    pub(crate) dirty_state: HashMap<String, HashMap<String, u64>>,
+    pub(crate) state_guards: HashMap<String, StateGuard>,
+    /// Lazy namespaces with a `Cmd::LoadState` currently in flight (deduplicates reloads).
+    pub(crate) loading_state: HashSet<String>,
     /// Every namespace is in memory: an in-memory store, or a fresh database.
     pub complete: bool,
     /// Whether every stored document's key is known (the web backend learns them once its
@@ -112,9 +157,23 @@ fn shrink_map<K: Eq + std::hash::Hash, V>(map: &mut HashMap<K, V>) {
     }
 }
 
-fn rows_bytes(rows: &BTreeMap<String, Arc<str>>) -> usize {
+fn shrink_set<K: Eq + std::hash::Hash>(set: &mut HashSet<K>) {
+    let target = set.len().saturating_mul(2).max(16);
+    if set.capacity() > target.saturating_add(16) {
+        set.shrink_to(target);
+    }
+}
+
+fn rows_bytes(rows: &BTreeMap<String, StateVal>) -> usize {
     rows.iter()
-        .map(|(k, v)| std::mem::size_of::<(String, Arc<str>)>().saturating_add(k.capacity()).saturating_add(v.len()))
+        .map(|(k, v)| {
+            std::mem::size_of::<(String, StateVal)>()
+                .saturating_add(k.capacity())
+                .saturating_add(match v {
+                    StateVal::Present(s) => s.len(),
+                    StateVal::Stored => 0,
+                })
+        })
         .fold(0usize, usize::saturating_add)
 }
 
@@ -130,7 +189,11 @@ impl Cache {
 
     pub fn get(&self, name: &str, key: &str) -> Lookup {
         match self.state.get(name) {
-            Some(Namespace::Loaded { rows, .. }) => Lookup::Ready(rows.get(key).cloned()),
+            Some(Namespace::Loaded { rows, .. }) => match rows.get(key) {
+                Some(StateVal::Present(v)) => Lookup::Ready(Some(v.clone())),
+                Some(StateVal::Stored) => Lookup::Pending,
+                None => Lookup::Ready(None),
+            },
             Some(Namespace::Unloaded { written, .. }) => match written.get(key) {
                 Some(v) => Lookup::Ready(v.clone()),
                 None => Lookup::Pending,
@@ -209,12 +272,90 @@ impl Cache {
         }
     }
 
-    /// Evicts clean, delivered `Doc::Present` entries to `Doc::Stored` (preserving uncommitted
-    /// `dirty_docs`, active `LoadDocs` pins, and one grace pass for `JustLoaded` docs), caps
-    /// `preview_sums` and `cache_sums` to `256` entries when `evict_docs` is true, prunes empty
-    /// forgotten `opencode.window.*` namespaces, and shrinks over-allocated maps. Loaded `state`
-    /// namespaces are never downgraded to `Unloaded`.
-    pub fn trim_cold(&mut self, evict_docs: bool) -> usize {
+    /// Marks lazy plugin state row `(name, key)` as having an uncommitted write at a fresh
+    /// monotonic generation so `trim_cold` keeps it `StateVal::Present` until committed.
+    pub fn mark_state_dirty(&mut self, name: &str, key: &str) -> u64 {
+        self.write_gen = self.write_gen.wrapping_add(1).max(1);
+        let seq = self.write_gen;
+        self.dirty_state
+            .entry(name.to_owned())
+            .or_default()
+            .insert(key.to_owned(), seq);
+        seq
+    }
+
+    /// Clears the dirty pin for `(name, key)` only if no newer write superseded `seq`.
+    pub fn clear_state_dirty(&mut self, name: &str, key: &str, seq: u64) {
+        let empty = if let Some(keys) = self.dirty_state.get_mut(name) {
+            if keys.get(key) == Some(&seq) {
+                keys.remove(key);
+            }
+            keys.is_empty()
+        } else {
+            false
+        };
+        if empty {
+            self.dirty_state.remove(name);
+        }
+    }
+
+    /// Pins lazy plugin namespace `name` while `LoadState` runs its completion callback so
+    /// `trim_cold` cannot evict its values before the callback or consumer reads them.
+    pub fn pin_state_load(&mut self, name: &str, after: PostLoadGuard) {
+        match self.state_guards.get_mut(name) {
+            Some(StateGuard::Pinned { count, after: prev }) => {
+                *count = count.saturating_add(1);
+                *prev = prev.merge(after);
+            }
+            Some(slot @ StateGuard::AwaitingItems) => {
+                *slot = StateGuard::Pinned { count: 1, after: PostLoadGuard::AwaitingItems };
+            }
+            Some(slot @ StateGuard::JustLoaded) => {
+                *slot = StateGuard::Pinned { count: 1, after: PostLoadGuard::JustLoaded.merge(after) };
+            }
+            None => {
+                self.state_guards.insert(name.to_owned(), StateGuard::Pinned { count: 1, after });
+            }
+        }
+    }
+
+    /// Releases a `LoadState` pin, transitioning to `AwaitingItems` / `JustLoaded` or removing it.
+    pub fn finish_state_load(&mut self, name: &str) {
+        match self.state_guards.get_mut(name) {
+            Some(StateGuard::Pinned { count, .. }) if *count > 1 => *count -= 1,
+            Some(slot @ StateGuard::Pinned { after: PostLoadGuard::AwaitingItems, .. }) => {
+                *slot = StateGuard::AwaitingItems;
+            }
+            Some(slot @ StateGuard::Pinned { after: PostLoadGuard::JustLoaded, .. }) => {
+                *slot = StateGuard::JustLoaded;
+            }
+            Some(StateGuard::Pinned { after: PostLoadGuard::None, .. }) => {
+                self.state_guards.remove(name);
+            }
+            _ => {}
+        }
+    }
+
+    /// Notes that a caller consumed the full namespace via `items()` (never called from `get()`),
+    /// clearing `AwaitingItems` / `JustLoaded` so clean values can be evicted on the next `trim_cold`.
+    pub fn note_state_items_read(&mut self, name: &str) {
+        match self.state_guards.get_mut(name) {
+            Some(StateGuard::Pinned { after, .. }) => *after = PostLoadGuard::None,
+            Some(StateGuard::AwaitingItems | StateGuard::JustLoaded) => {
+                self.state_guards.remove(name);
+            }
+            None => {}
+        }
+    }
+
+    /// Evicts clean, delivered `Doc::Present` entries to `Doc::Stored` (when `evict_docs`) and
+    /// clean lazy plugin `StateVal::Present` entries (e.g. `plugin.terminal`) to `StateVal::Stored`
+    /// (when `evict_state`), keeping keys resident and preserving uncommitted dirty pins, active
+    /// load pins, `AwaitingItems` until first `items()` read, and one `JustLoaded` grace pass.
+    /// Caps `preview_sums` and `cache_sums` to `256` entries when `evict_docs` is true, prunes
+    /// empty forgotten `opencode.window.*` namespaces, and shrinks over-allocated maps. Loaded
+    /// `state` namespaces are never downgraded to `Unloaded`.
+    pub fn trim_cold(&mut self, evict_docs: bool, evict_state: bool) -> usize {
         let mut freed = 0usize;
         // Drop empty cleared window namespaces whose window frame was already forgotten.
         let windows = &self.windows;
@@ -229,6 +370,32 @@ impl Cache {
             true
         });
         shrink_map(&mut self.state);
+        if evict_state {
+            for (name, ns) in &mut self.state {
+                if !crate::is_lazy_plugin_namespace(name) {
+                    continue;
+                }
+                match self.state_guards.get(name).copied() {
+                    Some(StateGuard::Pinned { .. } | StateGuard::AwaitingItems) => continue,
+                    Some(StateGuard::JustLoaded) => {
+                        self.state_guards.remove(name);
+                        continue;
+                    }
+                    None => {}
+                }
+                let Namespace::Loaded { rows, .. } = ns else { continue };
+                let dirty = self.dirty_state.get(name);
+                for (key, val) in rows {
+                    if dirty.is_some_and(|m| m.contains_key(key)) {
+                        continue;
+                    }
+                    if let StateVal::Present(text) = val {
+                        freed = freed.saturating_add(text.len());
+                        *val = StateVal::Stored;
+                    }
+                }
+            }
+        }
         if evict_docs {
             for (key, doc) in &mut self.docs {
                 if self.dirty_docs.contains_key(key) {
@@ -300,34 +467,79 @@ impl Cache {
         }
         shrink_map(&mut self.dirty_docs);
         shrink_map(&mut self.doc_guards);
+        for keys in self.dirty_state.values_mut() {
+            shrink_map(keys);
+        }
+        shrink_map(&mut self.dirty_state);
+        shrink_map(&mut self.state_guards);
+        shrink_set(&mut self.loading_state);
         shrink_map(&mut self.preview_sums);
         shrink_map(&mut self.cache_sums);
         freed
     }
 
-    /// Rows read from disk for `name`: what was written since open wins.
+    /// Authoritative snapshot read from SQLite for `name`: returns `true` on initial hydration
+    /// (from `Unloaded`/absent) and `false` when rehydrating an already-`Loaded` namespace.
+    /// What was written since open wins; when rehydrating an already-loaded lazy plugin namespace,
+    /// `StateVal::Stored` slots present in `rows` fill in while `StateVal::Stored` slots absent
+    /// from the authoritative snapshot are pruned so missing keys never loop forever.
     #[cfg(not(target_arch = "wasm32"))]
-    pub fn hydrate(&mut self, name: &str, mut rows: BTreeMap<String, Arc<str>>) {
-        let revision = match self.state.remove(name) {
-            Some(Namespace::Loaded { rows: current, revision }) => {
+    pub fn hydrate(&mut self, name: &str, mut rows: BTreeMap<String, Arc<str>>) -> bool {
+        let (rows, revision) = match self.state.remove(name) {
+            Some(Namespace::Loaded { rows: mut current, revision }) => {
+                current.retain(|k, slot| match slot {
+                    StateVal::Present(_) => true,
+                    StateVal::Stored => match rows.remove(k) {
+                        Some(v) => {
+                            *slot = StateVal::Present(v);
+                            true
+                        }
+                        None => false,
+                    },
+                });
                 self.state.insert(name.to_owned(), Namespace::Loaded { rows: current, revision });
-                return;
+                return false;
             }
             Some(Namespace::Unloaded { written, revision }) => {
+                let mut loaded: BTreeMap<String, StateVal> =
+                    rows.into_iter().map(|(k, v)| (k, StateVal::Present(v))).collect();
                 for (k, v) in written {
                     match v {
-                        Some(v) => rows.insert(k, v),
-                        None => rows.remove(&k),
+                        Some(v) => loaded.insert(k, StateVal::Present(v)),
+                        None => loaded.remove(&k),
                     };
                 }
-                revision + 1
+                (loaded, revision + 1)
             }
-            None => 1,
+            None => {
+                let loaded: BTreeMap<String, StateVal> =
+                    rows.into_iter().map(|(k, v)| (k, StateVal::Present(v))).collect();
+                (loaded, 1)
+            }
         };
         self.state.insert(name.to_owned(), Namespace::Loaded { rows, revision });
+        true
     }
 
-    /// Whether every row of `name` is in memory.
+    /// Rehydrates evicted `StateVal::Stored` rows on `wasm32` from `localStorage`: fills `found`
+    /// entries and removes `absent` entries confirmed missing (`Ok(None)`), leaving `Present`
+    /// rows untouched and never deleting entries that failed to read.
+    #[cfg(target_arch = "wasm32")]
+    pub fn rehydrate_web(&mut self, name: &str, found: BTreeMap<String, Arc<str>>, absent: &[String]) {
+        let Some(Namespace::Loaded { rows, .. }) = self.state.get_mut(name) else { return };
+        for (k, v) in found {
+            if let Some(slot @ StateVal::Stored) = rows.get_mut(&k) {
+                *slot = StateVal::Present(v);
+            }
+        }
+        for k in absent {
+            if matches!(rows.get(k), Some(StateVal::Stored)) {
+                rows.remove(k);
+            }
+        }
+    }
+
+    /// Whether every row key of `name` is in memory.
     pub fn is_loaded(&self, name: &str) -> bool {
         match self.state.get(name) {
             Some(Namespace::Loaded { .. }) => true,
@@ -336,9 +548,59 @@ impl Cache {
         }
     }
 
+    /// Whether `name` is loaded with one or more cold rows evicted to [`StateVal::Stored`].
+    pub fn has_evicted_state(&self, name: &str) -> bool {
+        matches!(
+            self.state.get(name),
+            Some(Namespace::Loaded { rows, .. }) if rows.values().any(|v| matches!(v, StateVal::Stored))
+        )
+    }
+
+    /// Whether `name` needs a storage-thread / browser load (unloaded or has evicted rows).
+    pub fn needs_load(&self, name: &str) -> bool {
+        !self.is_loaded(name) || self.has_evicted_state(name)
+    }
+
+    /// Whether a `Cmd::LoadState` for `name` is currently in flight.
+    pub fn is_loading_state(&self, name: &str) -> bool {
+        self.loading_state.contains(name)
+    }
+
+    /// Evicted keys currently in [`StateVal::Stored`] for `name` (used on `wasm32` rehydration).
+    #[cfg(target_arch = "wasm32")]
+    pub fn evicted_state_keys(&self, name: &str) -> Vec<String> {
+        match self.state.get(name) {
+            Some(Namespace::Loaded { rows, .. }) => rows
+                .iter()
+                .filter(|(_, v)| matches!(v, StateVal::Stored))
+                .map(|(k, _)| k.clone())
+                .collect(),
+            _ => Vec::new(),
+        }
+    }
+
+    /// Every stored key of `name` (including cold [`StateVal::Stored`] rows); none while unloaded.
+    pub fn keys(&self, name: &str) -> Option<Vec<String>> {
+        match self.state.get(name) {
+            Some(Namespace::Loaded { rows, .. }) => Some(rows.keys().cloned().collect()),
+            Some(Namespace::Unloaded { .. }) => None,
+            None if self.complete || crate::is_boot_namespace(name) => Some(Vec::new()),
+            None => None,
+        }
+    }
+
+    /// Every row of `name` when all values are resident in memory; none if unloaded or if any
+    /// cold lazy plugin row was evicted to [`StateVal::Stored`].
     pub fn items(&self, name: &str) -> Option<Vec<(String, Arc<str>)>> {
         match self.state.get(name) {
-            Some(Namespace::Loaded { rows, .. }) => Some(rows.iter().map(|(k, v)| (k.clone(), v.clone())).collect()),
+            Some(Namespace::Loaded { rows, .. }) => {
+                let mut out = Vec::with_capacity(rows.len());
+                for (k, v) in rows {
+                    let StateVal::Present(text) = v else { return None };
+                    out.push((k.clone(), text.clone()));
+                }
+                Some(out)
+            }
             Some(Namespace::Unloaded { .. }) => None,
             None if self.complete || crate::is_boot_namespace(name) => Some(Vec::new()),
             None => None,
@@ -346,6 +608,8 @@ impl Cache {
     }
 
     pub fn clear(&mut self, name: &str) -> u64 {
+        self.dirty_state.remove(name);
+        self.state_guards.remove(name);
         if let Some(ns) = self.state.get_mut(name) {
             let revision = ns.revision() + 1;
             *ns = Namespace::Loaded { rows: BTreeMap::new(), revision };
@@ -426,6 +690,16 @@ impl Cache {
             .saturating_add(self.dirty_docs.keys().fold(0usize, |a, k| a.saturating_add(k.capacity())))
             .saturating_add(self.doc_guards.capacity().saturating_mul(std::mem::size_of::<(String, DocGuard)>()))
             .saturating_add(self.doc_guards.keys().fold(0usize, |a, k| a.saturating_add(k.capacity())))
+            .saturating_add(self.dirty_state.capacity().saturating_mul(std::mem::size_of::<(String, HashMap<String, u64>)>()))
+            .saturating_add(self.dirty_state.iter().fold(0usize, |acc, (name, keys)| {
+                acc.saturating_add(name.capacity())
+                    .saturating_add(keys.capacity().saturating_mul(std::mem::size_of::<(String, u64)>()))
+                    .saturating_add(keys.keys().fold(0usize, |a, k| a.saturating_add(k.capacity())))
+            }))
+            .saturating_add(self.state_guards.capacity().saturating_mul(std::mem::size_of::<(String, StateGuard)>()))
+            .saturating_add(self.state_guards.keys().fold(0usize, |a, k| a.saturating_add(k.capacity())))
+            .saturating_add(self.loading_state.capacity().saturating_mul(std::mem::size_of::<String>()))
+            .saturating_add(self.loading_state.iter().fold(0usize, |a, k| a.saturating_add(k.capacity())))
     }
 }
 
@@ -435,4 +709,15 @@ pub enum Lookup {
     Ready(Option<Arc<str>>),
     /// Stored on disk and not read yet; ask the store to load it.
     Pending,
+}
+
+/// Outcome of a single-row cold state read ([`crate::StateStore::read_cold`]).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ColdRead {
+    /// The row exists and its JSON text was read from memory or backing storage.
+    Present(Arc<str>),
+    /// Backing storage confirmed the row does not exist.
+    Absent,
+    /// Could not confirm presence or absence (writer offline, I/O error, or timeout).
+    Unavailable,
 }

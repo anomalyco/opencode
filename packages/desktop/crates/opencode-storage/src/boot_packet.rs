@@ -314,6 +314,7 @@ pub(crate) fn from_cache(cache: &crate::cache::Cache) -> BootPacket {
             continue;
         }
         for (key, value) in rows {
+            let crate::cache::StateVal::Present(value) = value else { continue };
             if name.starts_with("opencode.window.") && LAZY_KEYS.contains(&key.as_str()) {
                 continue;
             }
@@ -335,7 +336,10 @@ pub(crate) fn from_cache(cache: &crate::cache::Cache) -> BootPacket {
     // Memory holds every namespace it knows whole: the plugin values it has are all there are.
     let shown: Vec<&str> = shown.iter().map(String::as_str).collect();
     let rows = cache.state.iter().filter_map(|(name, ns)| match ns {
-        crate::cache::Namespace::Loaded { rows, .. } => Some(rows.iter().map(move |(k, v)| (name.as_str(), k.as_str(), &**v))),
+        crate::cache::Namespace::Loaded { rows, .. } => Some(rows.iter().filter_map(move |(k, v)| match v {
+            crate::cache::StateVal::Present(v) => Some((name.as_str(), k.as_str(), &**v)),
+            crate::cache::StateVal::Stored => None,
+        })),
         crate::cache::Namespace::Unloaded { .. } => None,
     });
     let rows: Vec<(&str, &str, &str)> = rows.flatten().filter(|(n, k, _)| crate::plugins::wanted(n, k, &shown)).collect();

@@ -549,6 +549,11 @@ pub trait TerminalSurfaceHost: opencode_kernel::AppEnv + opencode_kernel::AppFee
         let _ = ns;
         None
     }
+    /// Whether namespace `ns` currently has evicted cold rows or an in-flight load.
+    fn storage_namespace_pending(&self, ns: &str) -> bool {
+        let _ = ns;
+        false
+    }
     /// Background-thread batch writer used by debounced terminal persistence (`persist::flush`).
     fn terminal_storage_writer(&self) -> Option<persist::StorageBatchWriter> {
         None

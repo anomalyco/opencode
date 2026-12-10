@@ -231,7 +231,7 @@ pub fn side_region<H: PanelsHost + 'static>(
                 (host.panel_tabs_stamp(), host.pose_chrome_stamp()),
                 host.plugin_surfaces_version(),
                 host.plugin_tooltip_version(),
-                host.composer_focused_untracked(),
+                (host.composer_focused_untracked(), opencode_ui::style::a11y_active()),
             );
             // Leave the `region_with` placeholder unmodified for Rune's `same_root_el` reuse.
             let body = rune::region_with("side-body", body_inputs, || {

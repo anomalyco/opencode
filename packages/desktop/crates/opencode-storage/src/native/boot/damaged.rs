@@ -27,7 +27,13 @@ pub(super) fn adopt_shown(conn: &Connection, p: &BootPacket, now_ms: i64) -> rus
     let tx = rusqlite::Transaction::new_unchecked(conn, rusqlite::TransactionBehavior::Immediate)?;
     for (name, ns) in &shown.state {
         let rows: Vec<(&String, &str)> = match ns {
-            crate::cache::Namespace::Loaded { rows, .. } => rows.iter().map(|(k, v)| (k, &**v)).collect(),
+            crate::cache::Namespace::Loaded { rows, .. } => rows
+                .iter()
+                .filter_map(|(k, v)| match v {
+                    crate::cache::StateVal::Present(v) => Some((k, &**v)),
+                    crate::cache::StateVal::Stored => None,
+                })
+                .collect(),
             crate::cache::Namespace::Unloaded { written, .. } => written.iter().filter_map(|(k, v)| Some((k, &**v.as_ref()?))).collect(),
         };
         for (key, value) in rows {

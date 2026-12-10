@@ -175,6 +175,8 @@ thread_local! {
     static SAFE_AREA: std::cell::Cell<[f32; 4]> = const { std::cell::Cell::new([0.0; 4]) };
     static PERMANENT_CPU_CANVAS: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     static STICKY_TOP: std::cell::Cell<f32> = const { std::cell::Cell::new(0.0) };
+    // Default true so standalone viewers and wasm32 DOM a11y keep labels until a window sets it.
+    static A11Y_ACTIVE: std::cell::Cell<bool> = const { std::cell::Cell::new(true) };
 }
 
 /// Settings › Preferences › Timeline width (`timelineWidth`), as `--container-session` less its
@@ -220,6 +222,10 @@ pub fn set_safe_area(insets: [f32; 4]) { SAFE_AREA.set(insets); }
 /// sheet, the touch bar) run under them to the screen's edge. Zero off a phone.
 pub fn safe_area() -> [f32; 4] { SAFE_AREA.get() }
 pub fn set_permanent_cpu_canvas(on: bool) { PERMANENT_CPU_CANVAS.set(on); }
+/// Pushes this frame's native accessibility activity (`Cx::a11y_active`) for lower UI crates.
+pub fn set_a11y_active(active: bool) { A11Y_ACTIVE.set(active); }
+/// Whether native accessibility (AccessKit / screen reader) is active on the current view frame.
+pub fn a11y_active() -> bool { A11Y_ACTIVE.get() }
 /// The page draws on `CpuCanvas` permanently (no WebGPU, or hand-over/device failed).
 pub fn permanent_cpu_canvas() -> bool { PERMANENT_CPU_CANVAS.get() }
 /// Sets where the rows built next stick their headers; `timeline` sets it before building rows.

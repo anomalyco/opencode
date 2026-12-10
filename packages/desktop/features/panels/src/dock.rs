@@ -119,7 +119,7 @@ pub fn bottom_dock<H: PanelsHost + 'static>(
         (host.panel_tabs_stamp(), host.pose_chrome_stamp()),
         host.plugin_surfaces_version(),
         host.plugin_tooltip_version(),
-        (host.composer_focused_untracked(), host.stage_active(), host.narrow()),
+        (host.composer_focused_untracked(), host.stage_active(), host.narrow(), opencode_ui::style::a11y_active()),
         eh.finish(),
     );
     let body = rune::region_with("bottom-body", body_inputs, || {

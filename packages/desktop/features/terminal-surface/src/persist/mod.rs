@@ -34,14 +34,22 @@ pub enum BatchRow {
 }
 
 /// Background-thread callback that updates every row of `namespace` starting with `prefix`:
-/// keys omitted from `rows` are deleted (evicted workspaces), [`BatchRow::Keep`] leaves the
-/// existing row untouched, [`BatchRow::Set`] writes new JSON, and [`BatchRow::Delete`] deletes.
-pub type StorageBatchWriter = fn(namespace: &'static str, prefix: String, rows: Vec<(String, BatchRow)>);
+/// when `prune_omitted` is true (snapshot taken after stored workspaces loaded), keys omitted
+/// from `rows` are deleted (evicted workspaces); [`BatchRow::Keep`] leaves the existing row
+/// untouched, [`BatchRow::Set`] writes new JSON, and [`BatchRow::Delete`] deletes.
+pub type StorageBatchWriter = fn(namespace: &'static str, prefix: String, rows: Vec<(String, BatchRow)>, prune_omitted: bool);
+
+/// Outcome of a single-row background storage read ([`StorageRowReader`]).
+pub enum StorageRowRead {
+    Present(Value),
+    Absent,
+    Unavailable,
+}
 
 /// Background-thread callback that reads one existing JSON row from `namespace` on demand
 /// (used only to preserve surviving VT buffers on unhydrated edits, title-only patches, or live
 /// `capture()` timeouts / `wasm32`).
-pub type StorageRowReader = fn(namespace: &'static str, key: &str) -> Option<Value>;
+pub type StorageRowReader = fn(namespace: &'static str, key: &str) -> StorageRowRead;
 
 #[derive(Clone)]
 struct PendingTabCapture {
@@ -116,9 +124,21 @@ pub(crate) fn cache_estimated_bytes() -> usize {
     cache_bytes.saturating_add(pending_bytes)
 }
 
-fn read_prev_tabs(reader: Option<StorageRowReader>, key: &str) -> Option<HashMap<String, StoredPty>> {
-    let v = reader?(NAMESPACE, key)?;
-    Some(StoredWorkspace::from_json(&v).all.into_iter().map(|p| (p.id.clone(), p)).collect())
+enum PrevTabs {
+    Present(HashMap<String, StoredPty>),
+    Absent,
+    Unavailable,
+}
+
+fn read_prev_tabs(reader: Option<StorageRowReader>, key: &str) -> PrevTabs {
+    let Some(read) = reader else { return PrevTabs::Absent };
+    match read(NAMESPACE, key) {
+        StorageRowRead::Present(v) => PrevTabs::Present(
+            StoredWorkspace::from_json(&v).all.into_iter().map(|p| (p.id.clone(), p)).collect(),
+        ),
+        StorageRowRead::Absent => PrevTabs::Absent,
+        StorageRowRead::Unavailable => PrevTabs::Unavailable,
+    }
 }
 
 fn patch_tab(mut p: StoredPty, t: &PendingTabCapture) -> StoredPty {
@@ -128,18 +148,23 @@ fn patch_tab(mut p: StoredPty, t: &PendingTabCapture) -> StoredPty {
 
 /// Preserves persisted VT buffers on surviving tabs when writing a mutated unhydrated workspace
 /// (for example after `remove_exited_pty` removes a single exited tab from `pane.stored`).
-fn hydrate_unhydrated_buffers(reader: Option<StorageRowReader>, key: &str, sw: &StoredWorkspace) -> StoredWorkspace {
+/// Returns `None` when backing storage is temporarily unavailable so the caller emits
+/// `BatchRow::Keep` instead of erasing surviving scrollback buffers.
+fn hydrate_unhydrated_buffers(reader: Option<StorageRowReader>, key: &str, sw: &StoredWorkspace) -> Option<StoredWorkspace> {
     let mut merged = sw.clone();
-    if merged.all.iter().any(|p| p.buffer.is_none())
-        && let Some(raw) = reader.and_then(|r| r(NAMESPACE, key))
-    {
-        fill_missing_buffers(&mut merged.all, &raw);
+    if merged.all.iter().any(|p| p.buffer.is_none()) {
+        let Some(read) = reader else { return Some(merged) };
+        match read(NAMESPACE, key) {
+            StorageRowRead::Present(raw) => fill_missing_buffers(&mut merged.all, &raw),
+            StorageRowRead::Absent => {}
+            StorageRowRead::Unavailable => return None,
+        }
     }
-    merged
+    Some(merged)
 }
 
 /// Builds a `StoredWorkspace` from live terminal tabs and reports whether any native capture timed out.
-/// Returns `None` when a workspace with detached tabs cannot read its prior row via `reader`,
+/// Returns `None` when a workspace with detached/timed-out tabs cannot read its prior row via `reader`,
 /// signaling the caller to emit `BatchRow::Keep` instead of overwriting on-disk VT buffers.
 fn materialize_workspace(
     reader: Option<StorageRowReader>,
@@ -148,11 +173,14 @@ fn materialize_workspace(
     patch_only: bool,
     timeout: Duration,
 ) -> Option<(StoredWorkspace, bool)> {
-    let mut prev: Option<Option<HashMap<String, StoredPty>>> = patch_only.then(|| read_prev_tabs(reader, key));
+    let mut prev: Option<PrevTabs> = patch_only.then(|| read_prev_tabs(reader, key));
     let mut had_timeout = false;
     let mut all = Vec::with_capacity(ws.tabs.len());
     for t in &ws.tabs {
-        if patch_only && let Some(p) = prev.as_mut().and_then(|o| o.as_mut()?.remove(&t.id)) {
+        if patch_only
+            && let Some(PrevTabs::Present(m)) = prev.as_mut()
+            && let Some(p) = m.remove(&t.id)
+        {
             all.push(patch_tab(p, t));
             continue;
         }
@@ -168,12 +196,19 @@ fn materialize_workspace(
         };
         if snap.is_none() {
             let loaded = prev.get_or_insert_with(|| read_prev_tabs(reader, key));
-            if let Some(p) = loaded.as_mut().and_then(|m| m.remove(&t.id)) {
-                all.push(patch_tab(p, t));
-                continue;
-            }
-            if t.handle.is_none() && loaded.is_none() {
-                return None;
+            match loaded {
+                PrevTabs::Present(m) => {
+                    if let Some(p) = m.remove(&t.id) {
+                        all.push(patch_tab(p, t));
+                        continue;
+                    }
+                }
+                PrevTabs::Unavailable => return None,
+                PrevTabs::Absent => {
+                    if t.handle.is_none() {
+                        return None;
+                    }
+                }
             }
         }
         all.push(StoredPty {
@@ -280,14 +315,15 @@ impl Snapshot {
             let digest = RowDigest::of(&json);
             (CachedRow { meta, digest, incomplete }, json)
         };
-        let mut updated: BTreeMap<String, Option<(CachedRow, String)>> = stale
-            .into_iter()
-            .map(|(k, meta, sw)| {
-                let row = encode_row(meta, &hydrate_unhydrated_buffers(self.reader, &k, sw), false);
-                (k, Some(row))
-            })
-            .collect();
         let mut preserved = Vec::new();
+        let mut updated: BTreeMap<String, Option<(CachedRow, String)>> = BTreeMap::new();
+        for (k, meta, sw) in stale {
+            let Some(hydrated) = hydrate_unhydrated_buffers(self.reader, &k, sw) else {
+                preserved.push(k);
+                continue;
+            };
+            updated.insert(k, Some(encode_row(meta, &hydrated, false)));
+        }
         for (key, patch_only, was_incomplete, pending) in plan {
             let Some((sw, had_timeout)) = materialize_workspace(self.reader, &key, pending, patch_only, timeout) else {
                 preserved.push(key);
@@ -343,7 +379,7 @@ impl Snapshot {
         });
 
         let Some(rows) = rows_to_write else { return false };
-        (self.writer)(NAMESPACE, format!("workspace:{}:", self.server), rows);
+        (self.writer)(NAMESPACE, format!("workspace:{}:", self.server), rows, self.storage_ready);
         true
     }
 }
@@ -659,7 +695,7 @@ fn queue_terminal_save_with(host: &mut dyn TerminalSurfaceHost, urgency: SaveUrg
                 .collect(),
         });
     }
-    let storage_ready = !matches!(pane.saved, Saved::Waiting { .. });
+    let storage_ready = matches!(pane.saved, Saved::Taken);
     save(Snapshot { server: server_base, unhydrated, live, empty, writer, reader, urgency, storage_ready }, urgency);
 }
 
@@ -669,14 +705,36 @@ fn queue_terminal_save_with(host: &mut dyn TerminalSurfaceHost, urgency: SaveUrg
 pub fn ensure_terminal_workspace_hydrated(host: &mut dyn TerminalSurfaceHost, ws_key: &str) -> bool {
     if host.terminal().workspaces.contains_key(ws_key) { return false; }
     take_stored_terminals(host);
-    if ops::live_terminals(host).is_some() { return hydrate_from_server(host, ws_key); }
-    let Some(mut stored) = host.terminal_mut().stored.remove(ws_key).filter(|s| !s.all.is_empty()) else { return false };
-    // Offline/recording restore: fetch persisted VT buffers lazily from storage only for this workspace.
     if host.persists()
-        && stored.all.iter().any(|p| p.buffer.is_none())
-        && let Some((server, dir)) = ws_key.split_once('\0')
-        && let Some(raw) = host.read_json(NAMESPACE, &row_key(server, dir))
+        && matches!(host.terminal().saved, Saved::Waiting { .. })
+        && host.storage_namespace_pending(NAMESPACE)
     {
+        host.load_storage_namespace(NAMESPACE);
+        return false;
+    }
+    if ops::live_terminals(host).is_some() { return hydrate_from_server(host, ws_key); }
+    let needs_buffers = match host.terminal().stored.get(ws_key) {
+        Some(s) if !s.all.is_empty() => s.all.iter().any(|p| p.buffer.is_none()),
+        Some(_) => {
+            host.terminal_mut().stored.remove(ws_key);
+            return false;
+        }
+        None => return false,
+    };
+    // Offline/recording restore: fetch persisted VT buffers lazily; if cold rows were evicted,
+    // wait for deduplicated async rehydration instead of opening with empty buffers.
+    let raw = if host.persists() && needs_buffers {
+        let found = ws_key.split_once('\0').and_then(|(server, dir)| host.read_json(NAMESPACE, &row_key(server, dir)));
+        if found.is_none() && host.storage_namespace_pending(NAMESPACE) {
+            host.load_storage_namespace(NAMESPACE);
+            return false;
+        }
+        found
+    } else {
+        None
+    };
+    let Some(mut stored) = host.terminal_mut().stored.remove(ws_key).filter(|s| !s.all.is_empty()) else { return false };
+    if let Some(raw) = raw {
         fill_missing_buffers(&mut stored.all, &raw);
     }
 

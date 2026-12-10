@@ -132,7 +132,7 @@ fn move_first(plugin: &str, ns: &str, name: &str, key: &str) {
 /// without a row drops out, a row the list doesn't name (an imported store) goes last.
 fn stored_order(ns: &str, name: &str, index: &str) -> Vec<String> {
     let prefix = format!("{name}@");
-    let keys: Vec<String> = crate::storage::items(ns).unwrap_or_default().into_iter().map(|(k, _)| k).filter(|k| k.starts_with(&prefix)).collect();
+    let keys: Vec<String> = crate::storage::keys(ns).unwrap_or_default().into_iter().filter(|k| k.starts_with(&prefix)).collect();
     let saved: Vec<String> = crate::storage::json(ns, index).and_then(|v| serde_json::from_value(v).ok()).unwrap_or_default();
     let mut list: Vec<String> = saved.into_iter().filter(|k| keys.contains(k)).collect();
     let rest: Vec<String> = keys.into_iter().filter(|k| !list.contains(k)).collect();
