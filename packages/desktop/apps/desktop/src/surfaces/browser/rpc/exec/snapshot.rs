@@ -306,19 +306,24 @@ pub(super) fn step_frames(att: &mut SessionAttachment, app: &mut App, st: &mut F
     let Some(tab) = att.wire_tab(app, st.host_id) else {
         return Some(op_fail("Tab unavailable."));
     };
-    let frames = att
+    #[derive(serde::Serialize)]
+    struct FramesOutcome<'a, F: serde::Serialize> {
+        tab: &'a Tab,
+        frames: F,
+    }
+    let tracked = att
         .frames
         .get(&st.host_id)
         .map(|f| f.agent_frames(&tab.url))
-        .filter(|v| !v.is_empty())
-        .unwrap_or_else(|| {
-            st.top_tree
-                .as_ref()
-                .and_then(|val| serde_json::to_value(parse_frame_tree(val).frames).ok())
-                .and_then(|v| v.as_array().cloned())
-                .unwrap_or_default()
-        });
-    Some(Outcome::ok(json!({ "tab": tab, "frames": frames }), Vec::new()))
+        .filter(|v| !v.is_empty());
+    let payload = if let Some(frames) = tracked {
+        serde_json::to_value(FramesOutcome { tab: &tab, frames })
+    } else {
+        let frames =
+            st.top_tree.as_ref().map(|val| parse_frame_tree(val).frames).unwrap_or_default();
+        serde_json::to_value(FramesOutcome { tab: &tab, frames })
+    };
+    Some(Outcome::ok(payload.unwrap_or(Value::Null), Vec::new()))
 }
 
 fn snapshot_prev_and_picked<'a>(
@@ -361,8 +366,7 @@ pub(super) fn step_snapshot(
             ) {
                 return Some(o);
             }
-            let val = top_tree.clone().unwrap_or(Value::Null);
-            let tree = parse_frame_tree(&val);
+            let tree = top_tree.as_ref().map(parse_frame_tree).unwrap_or_default();
             let want = st.frame_id.as_deref().unwrap_or("");
             let is_tracked_ext = att
                 .frames

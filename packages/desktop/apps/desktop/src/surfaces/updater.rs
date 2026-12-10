@@ -199,6 +199,17 @@ thread_local! {
     static INSTALL_ON_QUIT_STORE_VER: std::cell::Cell<u64> = const { std::cell::Cell::new(u64::MAX) };
 }
 
+#[cfg(not(target_arch = "wasm32"))]
+#[derive(serde::Deserialize)]
+struct EnabledPref {
+    enabled: Option<bool>,
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn parse_enabled_obj(raw: &str) -> Option<bool> {
+    serde_json::from_str::<EnabledPref>(raw).ok()?.enabled
+}
+
 /// Syncs `plugin.updater` / `autoCheck` (`{"enabled": bool}` or bool, default `true`) into
 /// `opencode_feature_updater::set_auto_check` whenever the store version changes
 /// (`packages/gui-plugins/src/updater/main.ts:33-40`, `opencode#68277`).
@@ -217,8 +228,11 @@ pub(crate) fn sync_auto_check_pref() {
         return;
     }
     let enabled = crate::plugin_host::stores::text("updater", "plugin.updater", "autoCheck")
-        .and_then(|raw| serde_json::from_str::<serde_json::Value>(&raw).ok())
-        .and_then(|v| v.as_bool().or_else(|| v.get("enabled")?.as_bool()))
+        .and_then(|raw| match raw.trim_matches([' ', '\t', '\n', '\r']) {
+            "true" => Some(true),
+            "false" => Some(false),
+            trimmed => parse_enabled_obj(trimmed),
+        })
         .unwrap_or(true);
     opencode_feature_updater::set_auto_check(enabled);
 }
@@ -241,8 +255,7 @@ pub(crate) fn sync_install_on_quit_pref() {
         return;
     }
     let enabled = crate::plugin_host::stores::text("updater", "plugin.updater", "installOnQuit")
-        .and_then(|raw| serde_json::from_str::<serde_json::Value>(&raw).ok())
-        .and_then(|v| v.get("enabled")?.as_bool())
+        .and_then(|raw| parse_enabled_obj(&raw))
         .unwrap_or(false);
     opencode_feature_updater::set_install_on_quit(enabled);
 }
@@ -307,13 +320,16 @@ pub(crate) fn pending_version_untracked(s: &App) -> Option<String> {
 /// matches `build_version()`, the window half has zero launch work and stays dormant until an
 /// update becomes pill-visible/installed, Settings opens, or a manual check runs.
 pub(crate) fn needs_whats_new() -> bool {
+    #[derive(serde::Deserialize)]
+    struct SeenPref {
+        version: Option<String>,
+    }
     let version = build_version();
     if version.is_empty() {
         return false;
     }
     let seen = crate::plugin_host::stores::text("updater", "plugin.updater", "seen")
-        .and_then(|raw| serde_json::from_str::<serde_json::Value>(&raw).ok())
-        .and_then(|v| v.get("version")?.as_str().map(str::to_owned));
+        .and_then(|raw| serde_json::from_str::<SeenPref>(&raw).ok()?.version);
     seen.as_deref() != Some(version)
 }
 

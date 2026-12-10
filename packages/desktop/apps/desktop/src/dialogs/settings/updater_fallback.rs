@@ -74,26 +74,36 @@ fn msg(key: &str, fallback: &str) -> String {
         .to_owned()
 }
 
+#[derive(serde::Deserialize)]
+struct EnabledPref {
+    enabled: Option<bool>,
+}
+
+fn parse_enabled_obj(raw: &str) -> Option<bool> {
+    serde_json::from_str::<EnabledPref>(raw).ok()?.enabled
+}
+
 fn release_notes_enabled() -> bool {
     crate::plugin_host::stores::text("updater", "plugin.updater", "releaseNotes")
-        .and_then(|raw| serde_json::from_str::<serde_json::Value>(&raw).ok())
-        .and_then(|v| v.get("enabled")?.as_bool())
+        .and_then(|raw| parse_enabled_obj(&raw))
         .unwrap_or(true)
 }
 
 #[cfg(not(target_arch = "wasm32"))]
 fn auto_check_enabled() -> bool {
     crate::plugin_host::stores::text("updater", "plugin.updater", "autoCheck")
-        .and_then(|raw| serde_json::from_str::<serde_json::Value>(&raw).ok())
-        .and_then(|v| v.as_bool().or_else(|| v.get("enabled")?.as_bool()))
+        .and_then(|raw| match raw.trim_matches([' ', '\t', '\n', '\r']) {
+            "true" => Some(true),
+            "false" => Some(false),
+            trimmed => parse_enabled_obj(trimmed),
+        })
         .unwrap_or(true)
 }
 
 #[cfg(any(target_os = "macos", windows))]
 fn install_on_quit_enabled() -> bool {
     crate::plugin_host::stores::text("updater", "plugin.updater", "installOnQuit")
-        .and_then(|raw| serde_json::from_str::<serde_json::Value>(&raw).ok())
-        .and_then(|v| v.get("enabled")?.as_bool())
+        .and_then(|raw| parse_enabled_obj(&raw))
         .unwrap_or(false)
 }
 

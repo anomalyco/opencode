@@ -20,7 +20,8 @@ use std::sync::{Arc, Mutex, Weak};
 
 use opencode_kit::client::PathAttachment;
 use opencode_kit::model::{Attachment, PromptComment};
-use serde_json::{Value, json};
+use serde::Deserialize;
+use serde_json::Value;
 
 use crate::{ContextFile, Parked, RestoreHost};
 
@@ -116,6 +117,32 @@ impl<'a> Parts<'a> {
     }
 }
 
+#[derive(serde::Serialize)]
+struct ShellDoc<'a> {
+    text: &'a str,
+    mode: &'static str,
+}
+
+#[derive(serde::Serialize)]
+struct ContextDoc<'a> {
+    path: &'a str,
+    start: u32,
+    end: u32,
+}
+
+#[derive(serde::Serialize)]
+struct BlobRef<'a> {
+    id: &'a str,
+}
+
+#[derive(serde::Serialize)]
+#[serde(untagged)]
+enum FileDoc<'a> {
+    Media { name: &'a str, mime: &'a str, media: &'a str },
+    Blob { name: &'a str, mime: &'a str, size: usize, blob: BlobRef<'a> },
+    Pending(&'a Value),
+}
+
 /// The document as it's written, keys in this order, empty ones left out.
 #[derive(serde::Serialize)]
 struct Doc<'a> {
@@ -127,11 +154,11 @@ struct Doc<'a> {
     #[serde(skip_serializing_if = "<[_]>::is_empty")]
     paths: &'a [PathAttachment],
     #[serde(skip_serializing_if = "Vec::is_empty")]
-    context: Vec<Value>,
+    context: Vec<ContextDoc<'a>>,
     #[serde(skip_serializing_if = "<[_]>::is_empty")]
     quotes: &'a [&'a PromptComment],
     #[serde(skip_serializing_if = "Vec::is_empty")]
-    files: Vec<Value>,
+    files: Vec<FileDoc<'a>>,
 }
 
 /// The document for a draft: `None` when there's nothing to keep.
@@ -139,30 +166,39 @@ pub fn encode(text: &str, shell: bool, parts: Option<Parts<'_>>, blobs: &Blobs, 
     let rich = parts.filter(|p| p.any(text));
     if rich.is_none() && pending.is_none_or(Vec::is_empty) {
         return match (shell, text.trim().is_empty()) {
-            (true, _) => Some(json!({ "text": text, "mode": "shell" }).to_string()),
+            (true, _) => serde_json::to_string(&ShellDoc { text, mode: "shell" }).ok(),
             (false, true) => None,
             (false, false) => serde_json::to_string(text).ok(),
         };
     }
     let p = rich.unwrap_or_default();
-    let mut files: Vec<Value> = p
+    let mut files: Vec<FileDoc<'_>> = p
         .files
         .iter()
         .filter_map(|f| match (&f.media, blobs.id(&f.bytes)) {
-            (Some(media), _) => Some(json!({ "name": f.name, "mime": f.mime, "media": media })),
+            (Some(media), _) => Some(FileDoc::Media { name: &f.name, mime: &f.mime, media }),
             // Its size, for what a kept closed window holds (`windows::reopen`).
-            (None, Some(id)) => Some(json!({ "name": f.name, "mime": f.mime, "size": f.bytes.len(), "blob": { "id": id } })),
+            (None, Some(id)) => Some(FileDoc::Blob {
+                name: &f.name,
+                mime: &f.mime,
+                size: f.bytes.len(),
+                blob: BlobRef { id },
+            }),
             // Its bytes are still being stored: it joins the document once they are.
             (None, None) => None,
         })
         .collect();
-    files.extend(pending.into_iter().flatten().cloned());
+    files.extend(pending.into_iter().flatten().map(FileDoc::Pending));
     let doc = Doc {
         text,
         mode: shell.then_some("shell"),
         pills: &p.pills,
         paths: p.paths,
-        context: p.context.iter().map(|c| json!({ "path": c.path, "start": c.start, "end": c.end })).collect(),
+        context: p
+            .context
+            .iter()
+            .map(|c| ContextDoc { path: &c.path, start: c.start, end: c.end })
+            .collect(),
         quotes: &p.quotes,
         files,
     };
@@ -192,18 +228,31 @@ pub fn decode(d: &Value) -> Decoded {
         .flatten()
         .filter_map(|c| Some(ContextFile { path: c["path"].as_str()?.to_owned(), start: c["start"].as_u64()? as u32, end: c["end"].as_u64()? as u32 }))
         .collect();
-    let (stored, media): (Vec<Value>, Vec<Value>) = d["files"].as_array().into_iter().flatten().cloned().partition(|f| f["blob"]["id"].is_string());
-    let files = media
-        .iter()
-        .filter_map(|f| Some(Attachment { mime: f["mime"].as_str()?.to_owned(), name: f["name"].as_str()?.to_owned(), bytes: Arc::from(&[][..]), media: Some(f["media"].as_str()?.to_owned()) }))
-        .collect();
+    let mut stored = Vec::new();
+    let mut files = Vec::new();
+    if let Some(entries) = d["files"].as_array() {
+        for f in entries {
+            if f["blob"]["id"].is_string() {
+                stored.push(f.clone());
+            } else if let (Some(mime), Some(name), Some(media)) =
+                (f["mime"].as_str(), f["name"].as_str(), f["media"].as_str())
+            {
+                files.push(Attachment {
+                    mime: mime.to_owned(),
+                    name: name.to_owned(),
+                    bytes: Arc::from(&[][..]),
+                    media: Some(media.to_owned()),
+                });
+            }
+        }
+    }
     let parked = Parked {
         pills,
         caret: d["caret"].as_u64().map(|c| c as usize),
         files,
-        paths: serde_json::from_value::<Vec<PathAttachment>>(d["paths"].clone()).unwrap_or_default(),
+        paths: Vec::<PathAttachment>::deserialize(&d["paths"]).unwrap_or_default(),
         context,
-        quotes: serde_json::from_value::<Vec<PromptComment>>(d["quotes"].clone()).unwrap_or_default(),
+        quotes: Vec::<PromptComment>::deserialize(&d["quotes"]).unwrap_or_default(),
     };
     Decoded { text, shell: d["mode"].as_str() == Some("shell"), parked, stored }
 }

@@ -385,19 +385,29 @@ pub fn memory_log(enabled: bool, now_ms: i64) {
 /// records Electron's per-process metrics and each renderer's JavaScript heap).
 fn append(file: &Path, now: i64) -> std::io::Result<()> {
     use std::io::Write as _;
+    #[derive(serde::Serialize)]
+    #[serde(rename_all = "camelCase")]
+    struct MemorySample<'a> {
+        timestamp: String,
+        main_pid: u32,
+        native_memory_unit: &'static str,
+        process: Option<&'a serde_json::value::RawValue>,
+    }
     if let Some(dir) = file.parent() {
         std::fs::create_dir_all(dir)?;
     }
-    let memory: Json =
-        serde_json::from_str(&crate::plugin_host::memory::report()).unwrap_or(Json::Null);
-    let line = json!({
-        "timestamp": iso(now),
-        "mainPid": std::process::id(),
-        "nativeMemoryUnit": "bytes",
-        "process": memory,
-    });
-    let mut f = std::fs::OpenOptions::new().create(true).append(true).open(file)?;
-    writeln!(f, "{line}")
+    let report = crate::plugin_host::memory::report();
+    let sample = MemorySample {
+        timestamp: iso(now),
+        main_pid: std::process::id(),
+        native_memory_unit: "bytes",
+        process: serde_json::from_str::<&serde_json::value::RawValue>(&report).ok(),
+    };
+    let file = std::fs::OpenOptions::new().create(true).append(true).open(file)?;
+    let mut out = std::io::BufWriter::new(file);
+    serde_json::to_writer(&mut out, &sample)?;
+    out.write_all(b"\n")?;
+    out.flush()
 }
 
 // ---- Heap snapshots ---------------------------------------------------------------------------
@@ -571,7 +581,11 @@ fn write(
 }
 
 fn write_json(dir: &Path, name: &str, value: &Json) -> std::io::Result<()> {
-    std::fs::write(dir.join(name), serde_json::to_string_pretty(value).unwrap_or_default())
+    use std::io::Write as _;
+    let file = std::fs::File::create(dir.join(name))?;
+    let mut out = std::io::BufWriter::new(file);
+    serde_json::to_writer_pretty(&mut out, value)?;
+    out.flush()
 }
 
 /// `toISOString()` of `ms` since the epoch: `2026-11-08T12:34:56.789Z`.

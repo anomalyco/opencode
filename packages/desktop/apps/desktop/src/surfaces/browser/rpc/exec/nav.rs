@@ -8,10 +8,10 @@ use std::time::Duration;
 use browser_pane::PreviewSpec;
 use browser_pane::policy::local_file_path;
 use browser_pane::policy::preview::relative_to_root;
-use opencode_kit::browser_rpc::{Command, Outcome, failure_code};
+use opencode_kit::browser_rpc::{Command, Outcome, Tab, failure_code};
 use rune::Tx;
 use rune::time::Instant;
-use serde_json::{Value, json};
+use serde_json::Value;
 
 use super::super::session::SessionAttachment;
 use super::same_doc::SameDocProbe;
@@ -105,8 +105,17 @@ fn tab_or_preview_outcome(
     let Some(wire) = att.wire_tab(app, host_id) else {
         return Outcome::fail(missing_code, missing_msg);
     };
+    #[derive(serde::Serialize)]
+    struct PreviewOutcome<'a> {
+        path: &'a str,
+        #[serde(rename = "tabID")]
+        tab_id: &'a str,
+        url: &'a str,
+        tab: &'a Tab,
+    }
     if let Some(path) = preview_path {
-        Outcome::ok(json!({ "path": path, "tabID": wire_tab_id, "url": wire.url, "tab": wire }), Vec::new())
+        let payload = PreviewOutcome { path, tab_id: wire_tab_id, url: &wire.url, tab: &wire };
+        Outcome::ok(serde_json::to_value(&payload).unwrap_or(Value::Null), Vec::new())
     } else {
         Outcome::ok(serde_json::to_value(wire).unwrap_or(Value::Null), Vec::new())
     }

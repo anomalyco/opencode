@@ -213,9 +213,64 @@ mod native {
     }
 
     fn browser_pref_bool(key: &str) -> bool {
+        struct Key<'de>(std::borrow::Cow<'de, str>);
+        impl<'de> serde::Deserialize<'de> for Key<'de> {
+            fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+                struct KeyVisitor;
+                impl<'de> serde::de::Visitor<'de> for KeyVisitor {
+                    type Value = Key<'de>;
+                    fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                        f.write_str("a JSON object key")
+                    }
+                    fn visit_borrowed_str<E: serde::de::Error>(
+                        self,
+                        v: &'de str,
+                    ) -> Result<Self::Value, E> {
+                        Ok(Key(std::borrow::Cow::Borrowed(v)))
+                    }
+                    fn visit_str<E: serde::de::Error>(self, v: &str) -> Result<Self::Value, E> {
+                        Ok(Key(std::borrow::Cow::Owned(v.to_owned())))
+                    }
+                    fn visit_string<E: serde::de::Error>(
+                        self,
+                        v: String,
+                    ) -> Result<Self::Value, E> {
+                        Ok(Key(std::borrow::Cow::Owned(v)))
+                    }
+                }
+                d.deserialize_str(KeyVisitor)
+            }
+        }
+
+        struct PrefBoolVisitor<'a>(&'a str);
+        impl<'de> serde::de::Visitor<'de> for PrefBoolVisitor<'_> {
+            type Value = Option<bool>;
+            fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                f.write_str("a preferences JSON object")
+            }
+            fn visit_map<A: serde::de::MapAccess<'de>>(
+                self,
+                mut map: A,
+            ) -> Result<Option<bool>, A::Error> {
+                let mut found = None;
+                while let Some(Key(k)) = map.next_key::<Key<'de>>()? {
+                    if k.as_ref() == self.0 {
+                        found = map.next_value::<Option<bool>>()?;
+                    } else {
+                        map.next_value::<serde::de::IgnoredAny>()?;
+                    }
+                }
+                Ok(found)
+            }
+        }
+
         crate::storage::text("plugin.browser", "preferences")
-            .and_then(|raw| serde_json::from_str::<serde_json::Value>(&raw).ok())
-            .and_then(|v| v.get(key).and_then(serde_json::Value::as_bool))
+            .and_then(|raw| {
+                let mut de = serde_json::Deserializer::from_str(&raw);
+                let val = serde::Deserializer::deserialize_map(&mut de, PrefBoolVisitor(key)).ok()?;
+                de.end().ok()?;
+                val
+            })
             .unwrap_or(true)
     }
 

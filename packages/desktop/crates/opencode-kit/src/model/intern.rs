@@ -397,64 +397,57 @@ fn is_canonical_order(v: &Value, depth: usize) -> bool {
     }
 }
 
-fn write_canonical(v: &Value, out: &mut String, depth: usize) {
+fn write_canonical(v: &Value, out: &mut Vec<u8>, depth: usize) -> serde_json::Result<()> {
     if depth >= CANONICAL_MAX_DEPTH {
-        if let Ok(raw) = serde_json::to_string(v) {
-            out.push_str(&raw);
-        }
-        return;
+        return serde_json::to_writer(out, v);
     }
     match v {
-        Value::Null => out.push_str("null"),
-        Value::Bool(b) => out.push_str(if *b { "true" } else { "false" }),
+        Value::Null => out.extend_from_slice(b"null"),
+        Value::Bool(b) => out.extend_from_slice(if *b { b"true" } else { b"false" }),
         Value::Number(n) => {
             if is_neg_zero(n) {
-                out.push_str("0.0");
-            } else if let Ok(raw) = serde_json::to_string(n) {
-                out.push_str(&raw);
+                out.extend_from_slice(b"0.0");
+            } else {
+                serde_json::to_writer(&mut *out, n)?;
             }
         }
-        Value::String(s) => {
-            if let Ok(enc) = serde_json::to_string(s) {
-                out.push_str(&enc);
-            }
-        }
+        Value::String(s) => serde_json::to_writer(&mut *out, s)?,
         Value::Array(items) => {
-            out.push('[');
+            out.push(b'[');
             for (i, item) in items.iter().enumerate() {
                 if i > 0 {
-                    out.push(',');
+                    out.push(b',');
                 }
-                write_canonical(item, out, depth + 1);
+                write_canonical(item, out, depth + 1)?;
             }
-            out.push(']');
+            out.push(b']');
         }
         Value::Object(map) => {
-            out.push('{');
-            let mut entries: Vec<(&str, &Value)> = map.iter().map(|(k, val)| (k.as_str(), val)).collect();
+            out.push(b'{');
+            let mut entries: Vec<(&str, &Value)> =
+                map.iter().map(|(k, val)| (k.as_str(), val)).collect();
             entries.sort_unstable_by(|a, b| a.0.cmp(b.0));
             for (i, (k, val)) in entries.into_iter().enumerate() {
                 if i > 0 {
-                    out.push(',');
+                    out.push(b',');
                 }
-                if let Ok(enc) = serde_json::to_string(k) {
-                    out.push_str(&enc);
-                }
-                out.push(':');
-                write_canonical(val, out, depth + 1);
+                serde_json::to_writer(&mut *out, k)?;
+                out.push(b':');
+                write_canonical(val, out, depth + 1)?;
             }
-            out.push('}');
+            out.push(b'}');
         }
     }
+    Ok(())
 }
 
 fn serialize_canonical(v: &Value) -> Option<String> {
     if is_canonical_order(v, 0) {
         return serde_json::to_string(v).ok();
     }
-    let mut out = String::new();
-    write_canonical(v, &mut out, 0);
-    Some(out)
+    let mut out = Vec::with_capacity(128);
+    write_canonical(v, &mut out, 0).ok()?;
+    String::from_utf8(out).ok()
 }
 
 /// Compact optional epoch-millisecond timestamp (`8 B` via `i64::MIN` sentinel).
