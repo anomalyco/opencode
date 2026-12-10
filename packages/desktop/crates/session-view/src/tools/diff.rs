@@ -178,11 +178,78 @@ impl Side {
     }
 }
 
-/// `line` with each tab two spaces wide, and `spans` moved to match.
+/// Tabs a line holds before its positions move off the stack.
+const INLINE_TABS: usize = 16;
+
+/// A line's tab byte positions in ascending order: the first [`INLINE_TABS`] inline, all of
+/// them on the heap once one more arrives.
+struct TabStops {
+    inline: [u32; INLINE_TABS],
+    len: usize,
+    spilled: Vec<u32>,
+}
+
+impl TabStops {
+    fn new() -> Self {
+        TabStops { inline: [0; INLINE_TABS], len: 0, spilled: Vec::new() }
+    }
+
+    fn push(&mut self, at: u32) {
+        if self.spilled.is_empty() && self.len < INLINE_TABS {
+            self.inline[self.len] = at;
+            self.len += 1;
+        } else {
+            if self.spilled.is_empty() {
+                self.spilled.reserve(INLINE_TABS * 2);
+                self.spilled.extend_from_slice(&self.inline[..self.len]);
+            }
+            self.spilled.push(at);
+        }
+    }
+
+    fn as_slice(&self) -> &[u32] {
+        if self.spilled.is_empty() { &self.inline[..self.len] } else { &self.spilled }
+    }
+}
+
+/// `line` with each tab two spaces wide, and `spans` moved to match: every span endpoint `at`
+/// moves one byte further per tab at a byte position strictly before it. Endpoints inside a
+/// UTF-8 character, past the line's end, reversed or empty spans move by the same rule.
 pub(super) fn expand_tabs(line: &str, spans: Vec<Span>) -> (String, Vec<Span>) {
     if !line.contains('\t') {
         return (line.to_owned(), spans);
     }
+    if spans.is_empty() {
+        return (line.replace('\t', TAB), spans);
+    }
+    // Above `u32::MAX` bytes `t as u32` wraps, so the positions are no longer sorted as `u32`:
+    // count them one by one as before.
+    if u32::try_from(line.len()).is_err() {
+        return expand_tabs_wide(line, spans);
+    }
+    // One pass writes the expanded line and records each tab's position, ascending; every
+    // position fits `u32` because the line does.
+    let mut shown = String::with_capacity(line.len() + INLINE_TABS);
+    let mut stops = TabStops::new();
+    let mut last = 0;
+    for (t, _) in line.match_indices('\t') {
+        shown.push_str(&line[last..t]);
+        shown.push_str(TAB);
+        stops.push(t as u32);
+        last = t + 1;
+    }
+    shown.push_str(&line[last..]);
+    let tabs = stops.as_slice();
+    // `partition_point` counts the tabs strictly before `at` in O(log T).
+    let shift = |at: u32| at + (TAB.len() as u32 - 1) * tabs.partition_point(|&t| t < at) as u32;
+    let spans = spans.into_iter().map(|s| Span { start: shift(s.start), end: shift(s.end), ..s }).collect();
+    (shown, spans)
+}
+
+/// [`expand_tabs`] for a line longer than `u32::MAX` bytes: each endpoint counts every tab.
+#[cold]
+#[inline(never)]
+fn expand_tabs_wide(line: &str, spans: Vec<Span>) -> (String, Vec<Span>) {
     let tabs: Vec<usize> = line.match_indices('\t').map(|(i, _)| i).collect();
     let shift = |at: u32| at + (TAB.len() as u32 - 1) * tabs.iter().filter(|&&t| (t as u32) < at).count() as u32;
     let spans = spans.into_iter().map(|s| Span { start: shift(s.start), end: shift(s.end), ..s }).collect();
