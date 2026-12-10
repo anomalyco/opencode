@@ -100,8 +100,8 @@ const compactFlat = ResponsesCompaction.make(adapter, (request) =>
 
 // /compact lowers the history itself, so flatten the whole request as `Protocol.make` does before every step's body:
 // past calls to namespaced tools then carry the same names as on those steps, and /compact reads the prefix they cached.
-export const compact: CompactOperation = (request, executor, options) =>
-  compactFlat(ProviderShared.flattenRequest(request), executor, options)
+export const compact: CompactOperation = (request, api, executor, options) =>
+  compactFlat(ProviderShared.flattenRequest(request), api, executor, options)
 
 export const transport = OpenResponsesChannel.transport<Body>({
   id: ADAPTER,

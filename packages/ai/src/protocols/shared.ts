@@ -347,15 +347,8 @@ export const mediaReference = (
  * Lift a tool-result file into a `MediaPart`. Tool files carry either a data URL, a URI, or raw base64 in
  * `uri`; the declared `mime` wins over any data-URL prefix so tool authors control the type the model sees.
  */
-export const toolFileMedia = (item: Tool.FileContent): MediaPart => {
-  const parsed = Media.parseDataUrl(item.uri)
-  const asset = parsed
-    ? Media.from({ ...parsed.source, mediaType: item.mime })
-    : item.uri.includes("://")
-      ? Media.url(item.uri, { mediaType: item.mime })
-      : Media.base64(item.uri, item.mime)
-  return MediaPart.make(asset, { filename: item.name })
-}
+export const toolFileMedia = (item: Tool.FileContent): MediaPart =>
+  MediaPart.make(Media.fromToolFile(item), { filename: item.name })
 
 export const toolResultText = (part: ToolResultPart) => {
   if (part.result.type === "text") return String(part.result.value)
