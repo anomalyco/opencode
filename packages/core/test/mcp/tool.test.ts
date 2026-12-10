@@ -249,6 +249,12 @@ describe("MCP tools", () => {
         'return await tools.opencode.read_mcp_resource({ server: "fixture", uri: "skill://fixture:deploy/scripts/run.sh" })',
       )
       expect(skillFile.output?.output).toContain("read it with the read tool instead of read_mcp_resource.")
+      // The server's own `skill://` URIs don't name it: their failures don't point to `read`.
+      const served = yield* run(
+        'return await tools.opencode.read_mcp_resource({ server: "fixture", uri: "skill://deploy/missing.sh" })',
+      )
+      expect(served.output?.output).toContain("skill://deploy/missing.sh")
+      expect(served.output?.output).not.toContain("read it with the read tool")
 
       const events = JSON.parse(
         (yield* run('return await tools.opencode.list_mcp_events({ server: "fixture" })')).output?.output,

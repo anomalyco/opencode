@@ -5,6 +5,7 @@ import type { Context } from "@opencode/plugin/effect/plugin"
 import { Effect, Schema } from "effect"
 import { Mcp } from "../../mcp/index.js"
 import { Permission } from "../../permission.js"
+import { McpSkillPlugin } from "../../plugin/mcp-skill.js"
 import { Mime } from "../../mime.js"
 import { Skill } from "../../skill.js"
 import { ReadToolFileSystem } from "../read-filesystem.js"
@@ -97,9 +98,10 @@ export const Plugin = {
               Effect.mapError((error) => {
                 if (error instanceof ToolFailure) return error
                 const message = `Unable to read MCP resource ${input.server}:${input.uri}: ${error.message}`
-                // Skill files are addressed by OpenCode's own `skill://<id>/<file>` paths, which servers don't know. The
-                // hint replaces the server's error, which Code Mode would otherwise show instead of the message.
-                return Skill.parseAddress(input.uri)
+                // Skill files are addressed by OpenCode's own `skill://<server>:<name>/<file>` paths, which servers don't
+                // know. The hint replaces the server's error, which Code Mode would otherwise show instead of the message.
+                // A server's own `skill://` URIs don't name it, so their failures keep the server's error.
+                return Skill.parseAddress(input.uri)?.id.startsWith(`${McpSkillPlugin.label(input.server)}:`)
                   ? new ToolFailure({
                       message: `${message}. This is a path to a skill file: read it with the read tool instead of read_mcp_resource.`,
                     })

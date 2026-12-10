@@ -235,7 +235,7 @@ function ids(listed: ReadonlyArray<Served>) {
 }
 
 /** A server name as an ID's first part, which can't hold a path separator: `uber/gateway` becomes `uber%2Fgateway`. */
-const label = (server: string) => server.replace(/[/\\]/g, encodeURIComponent)
+export const label = (server: string) => server.replace(/[/\\]/g, encodeURIComponent)
 
 const path = (uri: string) =>
   uri
