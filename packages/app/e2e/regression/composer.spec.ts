@@ -726,7 +726,9 @@ for (const width of [1440, 1024]) {
         },
       }),
     ])
-    await unclipped(/^OpenCode Go monthly limit reached\. It resets at .+?\. An owner or admin can turn on Use balance\./)
+    await unclipped(
+      /^OpenCode Go monthly limit reached\. It resets at .+?\. An owner or admin can turn on Use balance\./,
+    )
     await expect(tray.getByRole("button", { name: "Turn on Use balance", exact: true })).toHaveCount(0)
 
     const billing = "https://opencode.ai/console/wrk_go/billing?credits=1"
@@ -751,6 +753,183 @@ for (const width of [1440, 1024]) {
     await expect(await topUp).toHaveURL(billing)
   })
 }
+
+test("with go_notices, a Go limit that refuses a new session's first prompt still shows the tray and restores the prompt", async ({
+  page,
+  context,
+}) => {
+  await page.clock.setFixedTime(T0)
+  await context.route("https://opencode.ai/**", (route) => route.fulfill({ body: "Go" }))
+  const model = { id: "glm-5-go", providerID: "opencode-go" }
+  const goPage = "https://opencode.ai/console/wrk_go/go"
+  const messages: Parameters<typeof pageMessagesFrom>[0] = {}
+
+  const body = JSON.stringify({
+    type: "error",
+    error: { type: "GoUsageLimitError", message: "OpenCode Go usage limit reached" },
+    metadata: {
+      workspace: "wrk_go",
+      limitName: "5 hour",
+      product: "go",
+      action: { kind: "extra_usage", url: `${goPage}?use_balance=1` },
+      secondary: { kind: "upgrade", url: `${goPage}?upgrade=1` },
+    },
+  })
+
+  const error = {
+    type: "provider.go-limit",
+    message: "OpenCode Go 5 hour usage limit reached.",
+    status: 429,
+    retryAfterMs: 3_600_000,
+    response: { body },
+  }
+
+  const view = await openDraft(page, {
+    name: "GoFirstPrompt",
+    flags: { go_notices: true },
+    provider: () => ({
+      all: [
+        {
+          id: "opencode-go",
+          name: "OpenCode Go",
+          models: {
+            "glm-5-go": {
+              id: "glm-5-go",
+              name: "GLM-5 Go",
+              cost: { input: 1, output: 1 },
+              limit: { context: 200_000 },
+            },
+          },
+        },
+      ],
+      connected: ["opencode-go"],
+      default: { build: "opencode-go/glm-5-go" },
+    }),
+    pageMessages: pageMessagesFrom(messages),
+    // Console refuses at once, so the failure can reach the app before the draft has become the session's view.
+    onPrompt: ({ sessionID, body: prompt }) => {
+      const inboxID = String(prompt.id)
+
+      messages[sessionID] = [
+        { id: inboxID, type: "user", text: String(prompt.text ?? ""), time: { created: T0 } },
+        {
+          id: "msg_first_assistant",
+          type: "assistant",
+          agent: "build",
+          model,
+          content: [],
+          finish: "error",
+          error,
+          time: { created: T0 + 1, completed: T0 + 2 },
+        },
+      ]
+
+      // The events the server sends for a refused first step, in its order.
+      const event = (
+        seq: number,
+        type: string,
+        data: {
+          inboxID?: string
+          assistantMessageID?: string
+          agent?: string
+          model?: typeof model
+          started?: number
+          error?: typeof error
+        },
+      ) => ({
+        id: `evt_go_first_${seq}`,
+        created: T0 + seq,
+        type,
+        location: { directory: view.directory },
+        durable: { aggregateID: sessionID, seq, version: 1 },
+        data: { sessionID, ...data },
+      })
+
+      void view.push([
+        event(1, "session.inbox.delivered", { inboxID }),
+        event(2, "session.execution.started", {}),
+        event(3, "session.step.started", {
+          assistantMessageID: "msg_first_assistant",
+          agent: "build",
+          model,
+          started: T0 + 3,
+        }),
+        event(4, "session.step.failed", { assistantMessageID: "msg_first_assistant", error }),
+        event(5, "session.execution.failed", { error }),
+      ])
+    },
+  })
+
+  await view.editor.fill("Refactor the parser")
+  await view.editor.press("Enter")
+
+  const tray = page.locator('[data-component="session-go-limit-tray"]')
+
+  await expect(tray).toContainText(/^OpenCode Go 5-hour limit reached\./)
+  await expect(tray.getByRole("button", { name: "Turn on Use balance", exact: true })).toBeVisible()
+  await expect(view.editor).toHaveText("Refactor the parser")
+})
+
+test("with go_notices, a Go limit the session view missed while it mounted shows from history and restores the prompt", async ({
+  page,
+  context,
+}) => {
+  await page.clock.setFixedTime(T0)
+  await context.route("https://opencode.ai/**", (route) => route.fulfill({ body: "Go" }))
+  const sessionID = "ses_go_missed"
+  const model = { id: "glm-5-go", providerID: "opencode-go" }
+  const goPage = "https://opencode.ai/console/wrk_go/go"
+
+  const error = {
+    type: "provider.go-limit",
+    message: "OpenCode Go 5 hour usage limit reached.",
+    status: 429,
+    retryAfterMs: 3_600_000,
+    response: {
+      body: JSON.stringify({
+        type: "error",
+        error: { type: "GoUsageLimitError", message: "OpenCode Go usage limit reached" },
+        metadata: {
+          workspace: "wrk_go",
+          limitName: "5 hour",
+          product: "go",
+          action: { kind: "extra_usage", url: `${goPage}?use_balance=1` },
+          secondary: { kind: "upgrade", url: `${goPage}?upgrade=1` },
+        },
+      }),
+    },
+  }
+
+  // The refusal reached the client before this view listened for the session (a new session's first prompt is sent
+  // while the draft is still becoming the session), so only the history has it: no event is pushed.
+  const view = await openSession(page, {
+    name: "GoMissed",
+    flags: { go_notices: true },
+    sessions: [{ id: sessionID, agent: "build", model }],
+    pageMessages: () => ({
+      items: [
+        { id: "msg_missed_user", type: "user", text: "Refactor the parser", time: { created: T0 - 3 } },
+        {
+          id: "msg_missed_assistant",
+          type: "assistant",
+          agent: "build",
+          model,
+          content: [],
+          finish: "error",
+          error,
+          time: { created: T0 - 2, completed: T0 - 1 },
+        },
+        { id: "msg_missed_idle", type: "idle", outcome: "failed", error, time: { created: T0 - 1 } },
+      ],
+    }),
+  })
+
+  const tray = page.locator('[data-component="session-go-limit-tray"]')
+
+  await expect(tray).toContainText(/^OpenCode Go 5-hour limit reached\./)
+  await expect(tray.getByRole("button", { name: "Turn on Use balance", exact: true })).toBeVisible()
+  await expect(view.editor).toHaveText("Refactor the parser")
+})
 
 test("ChatGPT's usage limit opens the ChatGPT usage dialog", async ({ page }) => {
   await page.clock.setFixedTime(T0)

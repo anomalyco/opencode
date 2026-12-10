@@ -1,6 +1,6 @@
-import { createEffect, createMemo, createSignal, For, on, onCleanup, Show } from "solid-js"
+import { createEffect, createMemo, createSignal, For, on, onCleanup, Show, untrack } from "solid-js"
 import { Option, Schema } from "effect"
-import type { SessionStepFailed } from "@opencode/client/promise"
+import type { SessionMessageInfo, SessionStepFailed } from "@opencode/client/promise"
 import { GoRefusal } from "@opencode/schema/go-refusal"
 import { Button } from "@opencode/ui/button"
 import { Icon } from "@opencode/ui/icon"
@@ -63,13 +63,33 @@ const actionKeys = {
   add_balance: "session.goAction.addBalance",
 } as const
 
+type StepFailure = Pick<SessionStepFailed, "created" | "data">
+
+/**
+ * The failure that ended the session's last step, read from its history while it is fresh. A new session's first
+ * prompt can be refused before the session view listens for it, while the draft is still becoming the session.
+ */
+export function recentFailure(
+  sessionID: string | undefined,
+  messages: ReadonlyArray<SessionMessageInfo>,
+): StepFailure | undefined {
+  // The run's end marker follows the refused step.
+  const last = messages.findLast((item) => item.type !== "idle")
+
+  if (!sessionID || last?.type !== "assistant" || !last.error || last.time.completed === undefined) return
+
+  if (Date.now() - last.time.completed > 60_000) return
+
+  return { created: last.time.completed, data: { sessionID, assistantMessageID: last.id, error: last.error } }
+}
+
 const windowKeys = {
   "5 hour": "session.goLimit.window.fiveHour",
   weekly: "session.goLimit.window.weekly",
   monthly: "session.goLimit.window.monthly",
 } as const
 
-function goLimit(locale: string, event: SessionStepFailed): GoLimit {
+function goLimit(locale: string, event: StepFailure): GoLimit {
   const metadata = Option.getOrUndefined(decodeGoLimitBody(event.data.error.response?.body))?.metadata
   const workspace = metadata?.workspace
 
@@ -88,6 +108,7 @@ function goLimit(locale: string, event: SessionStepFailed): GoLimit {
 // limit: when Go is back, and how to keep going now.
 export function SessionGoLimitTray(props: {
   sessionID: string | undefined
+  messages: () => ReadonlyArray<SessionMessageInfo>
   selection: () => ModelSelection | undefined
 }) {
   const language = useLanguage()
@@ -99,7 +120,7 @@ export function SessionGoLimitTray(props: {
   // With `go_notices`, a Go refusal, limit or empty balance names what happened and links the steps OpenCode Console
   // offers in its metadata. Console offers no step to a plain member or a service key, so a limit or empty balance then
   // says who can take it; other refusals without a step keep the tray out of the way.
-  const next = (event: SessionStepFailed): GoNext | undefined => {
+  const next = (event: StepFailure): GoNext | undefined => {
     if (!data.location.flag("go_notices", { directory: location().directory })) return
     const refusal = GoRefusal.decode(event.data.error.response?.body)
 
@@ -199,19 +220,34 @@ export function SessionGoLimitTray(props: {
 
   createEffect(on(model, () => setLimit(undefined), { defer: true }))
 
-  onCleanup(
-    location().event.on("session.step.failed", (event) => {
-      if (!props.sessionID || event.data.sessionID !== props.sessionID) return
+  const shown = new Set<string>()
 
-      const type = event.data.error.type
+  const show = (event: StepFailure) => {
+    if (!props.sessionID || event.data.sessionID !== props.sessionID) return
 
-      if (type !== "provider.go-limit" && type !== "provider.go-access" && event.data.error.status !== 402) return
-      const notice = next(event)
+    // A failure is one step's, which a retry can fail again: the step and when it failed name it.
+    const key = `${event.data.assistantMessageID}:${event.created}`
 
-      if (type !== "provider.go-limit" && !notice) return
-      setLimit({ ...goLimit(language.locale(), event), next: notice })
-    }),
-  )
+    if (shown.has(key)) return
+    shown.add(key)
+
+    const type = event.data.error.type
+
+    if (type !== "provider.go-limit" && type !== "provider.go-access" && event.data.error.status !== 402) return
+    const notice = next(event)
+
+    if (type !== "provider.go-limit" && !notice) return
+    setLimit({ ...goLimit(language.locale(), event), next: notice })
+  }
+
+  onCleanup(location().event.on("session.step.failed", show))
+
+  // A refusal that arrived before the tray listened for this session still shows once the session's history has it.
+  createEffect(() => {
+    const failure = recentFailure(props.sessionID, props.messages())
+
+    if (failure) untrack(() => show(failure))
+  })
 
   // The next step means the user found a way to keep going, so the tray has done its job.
   onCleanup(
