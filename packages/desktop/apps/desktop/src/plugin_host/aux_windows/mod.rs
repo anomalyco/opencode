@@ -105,8 +105,14 @@ fn entry_mut<'a>(app: &'a mut App, key: &(Rc<str>, String)) -> Option<&'a mut Au
     app.kernel.slots.get_mut(&AUX_MANAGER).entries.get_mut(key)
 }
 
+/// Borrowed lookup of `(plugin, id)`: a scan of the few tracked aux windows, so version checks
+/// and `Windows:List` skip building an owned `(Rc<str>, String)` key (two heap allocs) per call.
+fn find_entry<'a>(mgr: &'a AuxWindowManager, plugin: &str, id: &str) -> Option<&'a AuxEntry> {
+    mgr.entries.iter().find(|((p, i), _)| &**p == plugin && i == id).map(|(_, e)| e)
+}
+
 fn entry_version(mgr: &AuxWindowManager, plugin: &str, id: &str) -> u64 {
-    mgr.entries.get(&entry_key(plugin, id)).map_or(0, |e| e.phase.version_hash())
+    find_entry(mgr, plugin, id).map_or(0, |e| e.phase.version_hash())
 }
 
 fn clear_mailbox_state(mailbox_key: u64) {
@@ -159,7 +165,7 @@ impl win_binding::Service for WindowsHost {
                 return Ok(opencode_plugin_runtime::bindings::Encoded::Value(Vec::new()));
             };
             let items: Vec<spec::WindowInfo> = half.contribs.borrow().windows.iter().map(|c| {
-                let entry = mgr.entries.get(&(self.0.clone(), c.spec.id.clone()));
+                let entry = find_entry(mgr, &self.0, &c.spec.id);
                 spec::WindowInfo {
                     id: c.spec.id.clone(),
                     title: entry.and_then(|e| e.phase.title()).unwrap_or(&c.spec.title).to_owned(),
@@ -193,8 +199,7 @@ pub fn build(ctx: &mut HostCtx<'_>, vmx: &Rc<Vmx>, obj: Val) -> JsResult<()> {
 
 /// Whether plugin `plugin`'s auxiliary window `id` is currently open in `app`.
 pub fn is_open_in(app: &App, plugin: &str, id: &str) -> bool {
-    let key = entry_key(plugin, id);
-    app.kernel.slots.try_get(&AUX_MANAGER).and_then(|m| m.entries.get(&key)).is_some_and(|e| e.phase.is_open())
+    app.kernel.slots.try_get(&AUX_MANAGER).and_then(|m| find_entry(m, plugin, id)).is_some_and(|e| e.phase.is_open())
 }
 
 /// Applies a queued `WindowAction` from plugin `plugin` onto the owning parent `app`.

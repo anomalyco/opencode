@@ -268,7 +268,8 @@ pub(super) fn verify_authorized_state(
     if let Some(want_target) = expected_target {
         let actual = read::compute_target(att, app, cmd)?;
         let mut expected_res = want_target.resources.clone();
-        expected_res.sort();
+        // Equal `String`s are indistinguishable, so the unstable sort + dedup is deterministic.
+        expected_res.sort_unstable();
         expected_res.dedup();
         if actual.key != want_target.key || actual.resources != expected_res {
             return Err(Outcome::fail(

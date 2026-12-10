@@ -188,8 +188,19 @@ pub(crate) fn poll_active_sleep(app: &mut App, tx: &Tx) -> bool {
         } else {
             WarmthEvent::IdleCheck(now)
         };
-        let (next, eff) = step_warmth(warmth.get(id).copied(), ev);
-        warmth.insert(id.to_owned(), next);
+        // Step in place when the plugin already has a record: only a first sighting allocates its key.
+        let eff = match warmth.get_mut(id) {
+            Some(slot) => {
+                let (next, eff) = step_warmth(Some(*slot), ev);
+                *slot = next;
+                eff
+            }
+            None => {
+                let (next, eff) = step_warmth(None, ev);
+                warmth.insert(id.to_owned(), next);
+                eff
+            }
+        };
         if let WarmthEffect::Eligible(since) = eff {
             eligible.push((i, id.to_owned(), since));
         }
@@ -249,14 +260,29 @@ fn session_has_code_block(app: &App, id: &str, session: &str, record: &Record) -
     };
     let ver = app.own_transcript_version(session);
     let cache = &rune::Tracked::untracked(&app.plugins).dormant.active.code_block_cache;
-    if let Some((sid, cached_ver, hit)) = cache.borrow().get(id)
-        && sid == session
-        && *cached_ver == ver
     {
-        return *hit;
+        let cached = cache.borrow();
+        if let Some((sid, cached_ver, hit)) = cached.get(id)
+            && sid == session
+            && *cached_ver == ver
+        {
+            return *hit;
+        }
     }
     let found = messages_have_code_block(&transcript.messages, &langs, CODE_BLOCK_SCAN_BUDGET_BYTES);
-    cache.borrow_mut().insert(id.to_owned(), (session.to_owned(), ver, found));
+    let mut cached = cache.borrow_mut();
+    match cached.get_mut(id) {
+        // Reuse the plugin's entry and its session-id buffer on a miss (no key or value alloc).
+        Some(entry) => {
+            entry.0.clear();
+            entry.0.push_str(session);
+            entry.1 = ver;
+            entry.2 = found;
+        }
+        None => {
+            cached.insert(id.to_owned(), (session.to_owned(), ver, found));
+        }
+    }
     found
 }
 
@@ -477,7 +503,8 @@ fn reclaim_orphaned_app_halves(app: &App) -> bool {
         return false;
     }
     let plugins = rune::Tracked::untracked(&app.plugins);
-    let candidates: Vec<String> = super::app_half::each(|a| {
+    // `Rc<str>` refcount bumps instead of one `String` copy per orphan candidate.
+    let candidates: Vec<std::rc::Rc<str>> = super::app_half::each(|a| {
         if a.half.tier != Tier::Bundled {
             return None;
         }
@@ -485,7 +512,7 @@ fn reclaim_orphaned_app_halves(app: &App) -> bool {
         let active_in_window = plugins.find(id).is_some_and(|i| {
             matches!(plugins.list[i].life, Life::Loading | Life::Running(_) | Life::Reloading(_))
         });
-        (!active_in_window).then(|| id.to_owned())
+        (!active_in_window).then(|| a.half.id.clone())
     });
     let mut stopped = false;
     for id in candidates {

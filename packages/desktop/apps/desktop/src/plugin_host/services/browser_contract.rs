@@ -32,12 +32,13 @@ use super::{HostCtx, JsResult, Val, method};
 #[cfg(not(target_arch = "wasm32"))]
 mod native {
     use std::cell::RefCell;
-    use std::collections::{HashMap, VecDeque};
+    use std::collections::VecDeque;
     use std::path::Path;
     use std::rc::{Rc, Weak};
     use std::time::{Duration, Instant};
 
     use browser_pane::policy::{extension_origin, refusal};
+    use rustc_hash::FxHashMap;
     use url::{Host, Url};
 
     use super::super::super::commands::current_tool_scope;
@@ -69,9 +70,10 @@ mod native {
     }
 
     thread_local! {
-        static OWNED_TABS: RefCell<HashMap<String, OwnedPluginTab>> = RefCell::default();
-        static OPENS: RefCell<HashMap<u64, VecDeque<Instant>>> = RefCell::default();
-        static PENDING_OPENS: RefCell<HashMap<browser_pane::TabDriver, usize>> = RefCell::default();
+        // Host-minted `btab_*` handles, VM ids and tab drivers: trusted internal keys (`FxHashMap`).
+        static OWNED_TABS: RefCell<FxHashMap<String, OwnedPluginTab>> = RefCell::default();
+        static OPENS: RefCell<FxHashMap<u64, VecDeque<Instant>>> = RefCell::default();
+        static PENDING_OPENS: RefCell<FxHashMap<browser_pane::TabDriver, usize>> = RefCell::default();
     }
 
     pub(super) fn available_now() -> bool {
@@ -191,7 +193,13 @@ mod native {
             times.push_back(now);
             Ok(())
         })?;
-        PENDING_OPENS.with_borrow_mut(|p| *p.entry(driver.clone()).or_default() += 1);
+        PENDING_OPENS.with_borrow_mut(|p| match p.get_mut(driver) {
+            // Clone the driver key only on its first pending open.
+            Some(n) => *n += 1,
+            None => {
+                p.insert(driver.clone(), 1);
+            }
+        });
         Ok(PendingOpen(driver.clone()))
     }
 

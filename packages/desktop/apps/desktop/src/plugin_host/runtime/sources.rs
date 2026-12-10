@@ -58,28 +58,25 @@ mod disk {
                 }
                 let Some(name) = dir.file_name().map(|n| n.to_string_lossy().into_owned()) else { continue };
                 let files = opencode_plugin_runtime::sources::read_files(&dir);
-                let mut kinds: Vec<&'static str> = files
+                // Borrow kinds straight from the sources (no per-match `String` or per-file `Vec`),
+                // then sort + dedup before leaking so only unique names stay resident.
+                let mut kinds: Vec<&str> = files
                     .iter()
                     .filter(|(rel, _)| opencode_plugin_runtime::sources::is_script(rel))
-                    .flat_map(|(_, src)| {
-                        src.split("ctx.Add")
-                            .skip(1)
-                            .filter_map(|rest| rest.split_once('(').map(|(k, _)| k.to_owned()))
-                            .collect::<Vec<_>>()
-                    })
+                    .flat_map(|(_, src)| src.split("ctx.Add").skip(1).filter_map(|rest| rest.split_once('(').map(|(k, _)| k)))
                     .filter(|k| !k.is_empty() && k.chars().all(char::is_alphanumeric))
-                    .map(|k| &*Box::leak(k.into_boxed_str()))
                     .collect();
                 kinds.sort_unstable();
                 kinds.dedup();
-                let mut sigs: Vec<&'static str> = files
+                let kinds: Vec<&'static str> = kinds.into_iter().map(|k| &*Box::leak(Box::<str>::from(k))).collect();
+                let mut sigs: Vec<String> = files
                     .iter()
                     .filter(|(rel, _)| opencode_plugin_runtime::sources::is_script(rel))
                     .flat_map(|(_, src)| extract_signals(src))
-                    .map(|s| &*Box::leak(s.into_boxed_str()))
                     .collect();
                 sigs.sort_unstable();
                 sigs.dedup();
+                let sigs: Vec<&'static str> = sigs.into_iter().map(|s| &*Box::leak(s.into_boxed_str())).collect();
                 let id: &'static str = Box::leak(name.into_boxed_str());
                 let kinds: &'static [&'static str] = Box::leak(kinds.into_boxed_slice());
                 let sigs: &'static [&'static str] = Box::leak(sigs.into_boxed_slice());

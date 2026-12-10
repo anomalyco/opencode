@@ -4,11 +4,12 @@
 //! Decouples background rendering unthrottle from security-sticky `agent_driven` so idle
 //! agent tabs return to 1 FPS + `was_hidden(1)` + released GPU textures once work finishes.
 
-use std::collections::{BTreeMap, HashSet};
+use std::collections::BTreeMap;
 use std::time::Duration;
 
 use opencode_kit::servers::ServerKey;
 use rune::time::Instant;
+use rustc_hash::FxHashSet;
 
 use super::session::SessionAttachment;
 use crate::App;
@@ -188,8 +189,9 @@ impl RpcHoldManager {
         {
             return None;
         }
-        let mut ongoing_tabs: HashSet<u64> = HashSet::new();
-        let mut touched_tabs: HashSet<u64> = HashSet::new();
+        // Host tab ids are host-minted `u64`s: `FxHashSet` skips SipHash on every sync.
+        let mut ongoing_tabs: FxHashSet<u64> = FxHashSet::default();
+        let mut touched_tabs: FxHashSet<u64> = FxHashSet::default();
         for att in sessions.values_mut() {
             for hid in att.hold_touched.drain(..) {
                 if app.workspace_panes.browser.host.tab(hid).is_some() {

@@ -149,8 +149,9 @@ fn handle_connection(
             return;
         }
     };
-    let expected_host = format!("127.0.0.1:{port}");
+    // One allocation: the expected `Host` is the origin without its `http://` scheme.
     let expected_origin = format!("http://127.0.0.1:{port}");
+    let expected_host = &expected_origin["http://".len()..];
     let mut host_count = 0usize;
     let mut host_valid = true;
     let mut forbidden = false;
@@ -333,9 +334,7 @@ fn write_pdf_headers(stream: &mut TcpStream, status: &str, len: usize, content_r
          Content-Length: {len}\r\n\
          Connection: close\r\n"
     );
-    if let Some(cr) = content_range {
-        out.push_str(&format!("Content-Range: {cr}\r\n"));
-    }
+    push_content_range(&mut out, content_range);
     out.push_str("\r\n");
     let _ = stream.write_all(out.as_bytes());
 }
@@ -348,22 +347,37 @@ fn write_status(stream: &mut TcpStream, status: &str, content_range: Option<&str
          Content-Length: 0\r\n\
          Connection: close\r\n"
     );
-    if let Some(cr) = content_range {
-        out.push_str(&format!("Content-Range: {cr}\r\n"));
-    }
+    push_content_range(&mut out, content_range);
     out.push_str("\r\n");
     let _ = stream.write_all(out.as_bytes());
 }
 
+/// Appends `Content-Range: <cr>\r\n` in place (no intermediate `format!` String).
+fn push_content_range(out: &mut String, content_range: Option<&str>) {
+    if let Some(cr) = content_range {
+        out.push_str("Content-Range: ");
+        out.push_str(cr);
+        out.push_str("\r\n");
+    }
+}
+
 fn random_token() -> Result<String, String> {
+    const HEX: &[u8; 16] = b"0123456789abcdef";
     let mut raw = [0u8; 16];
     getrandom::fill(&mut raw).map_err(|e| format!("Failed to generate preview token: {e}"))?;
+    // Nibble LUT: no `fmt` machinery and no discarded `fmt::Result`.
     let mut hex = String::with_capacity(32);
     for byte in raw {
-        use std::fmt::Write as _;
-        let _ = write!(hex, "{byte:02x}");
+        hex.push(char::from(HEX[usize::from(byte >> 4)]));
+        hex.push(char::from(HEX[usize::from(byte & 0x0f)]));
     }
     Ok(hex)
+}
+
+/// ASCII case-insensitive suffix test on bytes (no lowercased copy of `s`).
+fn ends_with_ignore_ascii_case(s: &str, suffix: &str) -> bool {
+    let (s, suffix) = (s.as_bytes(), suffix.as_bytes());
+    s.len() >= suffix.len() && s[s.len() - suffix.len()..].eq_ignore_ascii_case(suffix)
 }
 
 fn safe_url_filename(path: &str) -> String {
@@ -375,7 +389,7 @@ fn safe_url_filename(path: &str) -> String {
         .collect();
     if clean.is_empty() || clean.starts_with('.') {
         clean = "document.pdf".into();
-    } else if !clean.to_ascii_lowercase().ends_with(".pdf") {
+    } else if !ends_with_ignore_ascii_case(&clean, ".pdf") {
         clean.push_str(".pdf");
     }
     clean

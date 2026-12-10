@@ -11,12 +11,12 @@ use std::cell::RefCell;
 use std::collections::BTreeMap;
 use std::rc::Rc;
 #[cfg(not(target_arch = "wasm32"))]
-use std::collections::HashMap;
-#[cfg(not(target_arch = "wasm32"))]
 use std::path::PathBuf;
 use std::sync::{Mutex, OnceLock};
 
 use opencode_kernel::Slot;
+#[cfg(not(target_arch = "wasm32"))]
+use rustc_hash::FxHashMap;
 use serde_json::{Map, Value};
 
 use crate::App;
@@ -87,11 +87,11 @@ pub fn window_visible(app: &App) -> bool {
 // ── Per-plugin data & scratch temp directories ───────────────────────────────────────────────────
 
 #[cfg(not(target_arch = "wasm32"))]
-static DATA_DIRS: OnceLock<Mutex<HashMap<String, PathBuf>>> = OnceLock::new();
+static DATA_DIRS: OnceLock<Mutex<FxHashMap<String, PathBuf>>> = OnceLock::new();
 #[cfg(not(target_arch = "wasm32"))]
 static TEMP_ROOT: OnceLock<Option<PathBuf>> = OnceLock::new();
 #[cfg(not(target_arch = "wasm32"))]
-static TEMP_DIRS: OnceLock<Mutex<HashMap<String, PathBuf>>> = OnceLock::new();
+static TEMP_DIRS: OnceLock<Mutex<FxHashMap<String, PathBuf>>> = OnceLock::new();
 
 #[cfg(not(target_arch = "wasm32"))]
 fn sanitize_plugin_id(plugin_id: &str) -> Option<&str> {
@@ -127,7 +127,13 @@ fn process_temp_root() -> Option<&'static PathBuf> {
         .get_or_init(|| {
             let mut rnd = [0u8; 8];
             getrandom::fill(&mut rnd).ok()?;
-            let suffix: String = rnd.iter().map(|b| format!("{b:02x}")).collect();
+            // Nibble LUT into one 16-byte buffer (no per-byte `format!` String).
+            const HEX: &[u8; 16] = b"0123456789abcdef";
+            let mut suffix = String::with_capacity(rnd.len() * 2);
+            for b in rnd {
+                suffix.push(char::from(HEX[usize::from(b >> 4)]));
+                suffix.push(char::from(HEX[usize::from(b & 0x0f)]));
+            }
             let dir = std::env::temp_dir().join(format!("opencode-plugin-{}-{suffix}", std::process::id()));
             create_dir_private(&dir).ok()?;
             Some(dir)
@@ -140,7 +146,7 @@ pub fn plugin_data_dir(plugin_id: &str) -> Option<String> {
     #[cfg(not(target_arch = "wasm32"))]
     {
         let safe = sanitize_plugin_id(plugin_id)?;
-        let cache = DATA_DIRS.get_or_init(|| Mutex::new(HashMap::new()));
+        let cache = DATA_DIRS.get_or_init(|| Mutex::new(FxHashMap::default()));
         let mut guard = cache.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         if let Some(existing) = guard.get(safe) {
             return Some(existing.to_string_lossy().into_owned());
@@ -163,7 +169,7 @@ pub fn plugin_temp_dir(plugin_id: &str) -> Option<String> {
     #[cfg(not(target_arch = "wasm32"))]
     {
         let safe = sanitize_plugin_id(plugin_id)?;
-        let cache = TEMP_DIRS.get_or_init(|| Mutex::new(HashMap::new()));
+        let cache = TEMP_DIRS.get_or_init(|| Mutex::new(FxHashMap::default()));
         let mut guard = cache.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         if let Some(existing) = guard.get(safe) {
             return Some(existing.to_string_lossy().into_owned());
@@ -188,9 +194,7 @@ pub fn plugin_owned_roots(plugin_id: &str) -> Vec<PathBuf> {
         return Vec::new();
     };
     let mut roots = Vec::new();
-    if let Some(cache) = DATA_DIRS.get()
-        && let Some(p) = cache.lock().unwrap_or_else(std::sync::PoisonError::into_inner).get(safe).cloned()
-    {
+    if let Some(p) = cached_dir(&DATA_DIRS, safe) {
         roots.push(p);
     } else if let Some(data) = crate::dirs::data() {
         let p = data.join("plugin-data").join(safe);
@@ -198,12 +202,18 @@ pub fn plugin_owned_roots(plugin_id: &str) -> Vec<PathBuf> {
             roots.push(p);
         }
     }
-    if let Some(cache) = TEMP_DIRS.get()
-        && let Some(p) = cache.lock().unwrap_or_else(std::sync::PoisonError::into_inner).get(safe).cloned()
-    {
+    if let Some(p) = cached_dir(&TEMP_DIRS, safe) {
         roots.push(p);
     }
     roots
+}
+
+/// The memoized directory for `safe`, cloned under a standalone guard binding so the lock is
+/// released before the caller touches the filesystem (never held across an `if let` body).
+#[cfg(not(target_arch = "wasm32"))]
+fn cached_dir(cache: &OnceLock<Mutex<FxHashMap<String, PathBuf>>>, safe: &str) -> Option<PathBuf> {
+    let guard = cache.get()?.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    guard.get(safe).cloned()
 }
 
 /// Removes all per-plugin scratch temp directories created during this process run.
@@ -213,9 +223,11 @@ pub fn cleanup_temp_dirs() {
         std::fs::symlink_metadata(p).is_ok_and(|m| m.is_dir() && !m.file_type().is_symlink())
     };
     if let Some(cache) = TEMP_DIRS.get() {
-        let dirs: Vec<PathBuf> = std::mem::take(&mut *cache.lock().unwrap_or_else(std::sync::PoisonError::into_inner))
-            .into_values()
-            .collect();
+        let taken = {
+            let mut guard = cache.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+            std::mem::take(&mut *guard)
+        };
+        let dirs: Vec<PathBuf> = taken.into_values().collect();
         for dir in &dirs {
             if is_real_dir(dir) {
                 std::fs::remove_dir_all(dir).ok();
@@ -372,16 +384,16 @@ pub fn plugin_options(plugin_id: &str) -> Value {
     if let Some(local) = LOCAL_OPTIONS.get_or_init(load_all_local_options).get(plugin_id)
         && let Some(obj) = local.as_object()
     {
-        for (k, v) in obj {
-            merged.insert(k.clone(), v.clone());
-        }
+        // `merged` is still empty: one `Map` clone keeps `preserve_order` key order exactly.
+        merged.clone_from(obj);
     }
-    if let Some(store) = SERVER_OPTIONS.get()
-        && let Some(val) = store.lock().unwrap_or_else(std::sync::PoisonError::into_inner).get(plugin_id)
-        && let Some(obj) = val.as_object()
-    {
-        for (k, v) in obj {
-            merged.insert(k.clone(), v.clone());
+    if let Some(store) = SERVER_OPTIONS.get() {
+        let guard = store.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        if let Some(obj) = guard.get(plugin_id).and_then(Value::as_object) {
+            // Overrides keep a local key's slot (`IndexMap::insert`), new keys append.
+            for (k, v) in obj {
+                merged.insert(k.clone(), v.clone());
+            }
         }
     }
     Value::Object(merged)

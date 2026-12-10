@@ -107,7 +107,9 @@ pub fn check_if_asked() {
     opencode_feature_office::registry::open(kind, bytes, size, None, move |a| *slot.borrow_mut() = Some(a));
     let answer = loop {
         opencode_feature_office::registry::poll();
-        if let Some(answer) = answer.borrow_mut().take() {
+        // Standalone binding: the `RefMut` drops before the branch, never held across its body.
+        let taken = answer.borrow_mut().take();
+        if let Some(answer) = taken {
             break answer;
         }
         if opening.elapsed() > std::time::Duration::from_secs(120) {

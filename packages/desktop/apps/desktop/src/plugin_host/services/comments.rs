@@ -2,7 +2,6 @@
 //! stored in `features/annotations::line_comments` (`crate::line_comments::LINE_COMMENTS`).
 
 use std::cell::RefCell;
-use std::collections::HashSet;
 use std::hash::{Hash, Hasher};
 use std::rc::Rc;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -14,6 +13,7 @@ use opencode_plugin_spec as spec;
 pub use opencode_plugin_spec::DraftCommentSpec;
 use rune::Tx;
 use rune_kit::diff::Side;
+use rustc_hash::FxHashSet;
 
 use super::{HostCtx, JsResult, Val, lazy_signals, spec_half, with_app};
 use crate::App;
@@ -27,8 +27,8 @@ static NEXT_COMMENT_SEQ: AtomicU64 = AtomicU64::new(1);
 /// return accurate booleans before `requests::carry_out` drains.
 #[derive(Default)]
 pub struct CommentsBridge {
-    in_flight_added: RefCell<HashSet<(String, String)>>,
-    in_flight_removed: RefCell<HashSet<(String, String)>>,
+    in_flight_added: RefCell<FxHashSet<(String, String)>>,
+    in_flight_removed: RefCell<FxHashSet<(String, String)>>,
 }
 
 /// Kernel-registered slot tracking same-turn comment mutations.
@@ -212,12 +212,10 @@ pub fn version(app: &App, sid: &str) -> u64 {
 }
 
 pub fn apply_add(app: &mut App, sid: String, id: String, spec: DraftCommentSpec, tx: &mut Tx) {
-    app.kernel
-        .slots
-        .untracked(&COMMENTS_BRIDGE)
-        .in_flight_added
-        .borrow_mut()
-        .remove(&(sid.clone(), id.clone()));
+    // Move the owned ids into the lookup pair and back out: zero `String` clones per apply.
+    let pair = (sid, id);
+    app.kernel.slots.untracked(&COMMENTS_BRIDGE).in_flight_added.borrow_mut().remove(&pair);
+    let (sid, id) = pair;
     if !app.has_composer()
         || app.settings_open()
         || crate::quote::QuoteHost::quote_session(app) != Some(sid.as_str())
@@ -244,12 +242,9 @@ pub fn apply_update(app: &mut App, sid: String, id: String, comment: String, tx:
 }
 
 pub fn apply_remove(app: &mut App, sid: String, id: String, tx: &mut Tx) {
-    app.kernel
-        .slots
-        .untracked(&COMMENTS_BRIDGE)
-        .in_flight_removed
-        .borrow_mut()
-        .remove(&(sid.clone(), id.clone()));
+    let pair = (sid, id);
+    app.kernel.slots.untracked(&COMMENTS_BRIDGE).in_flight_removed.borrow_mut().remove(&pair);
+    let (sid, id) = pair;
     tx.instant();
     crate::line_comments::remove_line_comment(app, &sid, &id);
 }
