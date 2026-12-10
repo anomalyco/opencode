@@ -48,12 +48,6 @@ pub fn odometer_end(key: impl Into<String>, text: impl Into<String>, value: f64,
     build(RollingText::new(key, text).trailing(), value, font, color, reduced_motion())
 }
 
-/// Alias of [`odometer`]: the ported `RollingText` cascades new digits outward automatically
-/// while changed digits land together.
-pub fn odometer_staggered(key: impl Into<String>, text: impl Into<String>, value: f64, font: TextStyle, color: Color) -> El {
-    odometer(key, text, value, font, color)
-}
-
 fn build(label: RollingText, value: f64, font: TextStyle, color: Color, reduced: bool) -> El {
     label
         .value(value)

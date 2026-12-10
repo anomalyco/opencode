@@ -87,16 +87,7 @@ pub struct Policy<'a> {
 
 impl Default for Policy<'_> {
     fn default() -> Self {
-        Self {
-            symlinks: false,
-            allow_extended_headers: true,
-            portable_names: false,
-            required_root: None,
-            max_entries: DEFAULT_MAX_ENTRIES,
-            max_entry_bytes: DEFAULT_MAX_ENTRY_BYTES,
-            max_total_bytes: DEFAULT_MAX_TOTAL_BYTES,
-            io_buf_bytes: DEFAULT_IO_BUF_BYTES,
-        }
+        Self { allow_extended_headers: true, portable_names: false, required_root: None, ..Self::strict_bundle("") }
     }
 }
 
@@ -127,29 +118,15 @@ pub struct Hooks<'a> {
 }
 
 /// Returns `true` when `bytes` starts with the Zstandard frame magic bytes.
-pub fn is_zstd(bytes: &[u8]) -> bool {
-    bytes.starts_with(&ZSTD_MAGIC)
-}
-
+pub fn is_zstd(bytes: &[u8]) -> bool { bytes.starts_with(&ZSTD_MAGIC) }
 /// Returns `true` when `name` is a portable single path component safe on both Unix and Windows.
-pub fn is_portable_component(name: &str) -> bool {
-    safe_component(name, true)
-}
-
+pub fn is_portable_component(name: &str) -> bool { safe_component(name, true) }
 /// Unpacks a verified `.tar.zst` file at `archive` into a fresh real directory `dest`.
-pub fn unpack_file(archive: &Path, dest: &Path, policy: Policy<'_>) -> Result<(), String> {
-    unpack_file_with(archive, dest, policy, Hooks::default()).map_err(|e| e.to_string())
-}
-
+pub fn unpack_file(archive: &Path, dest: &Path, policy: Policy<'_>) -> Result<(), String> { unpack_file_with(archive, dest, policy, Hooks::default()).map_err(|e| e.to_string()) }
 /// Unpacks an in-memory `.tar.zst` byte slice directly into a fresh real directory `dest`.
-pub fn unpack_slice(bytes: &[u8], dest: &Path, policy: Policy<'_>) -> Result<(), String> {
-    unpack_with(bytes, dest, policy, Hooks::default()).map_err(|e| e.to_string())
-}
-
+pub fn unpack_slice(bytes: &[u8], dest: &Path, policy: Policy<'_>) -> Result<(), String> { unpack_with(bytes, dest, policy, Hooks::default()).map_err(|e| e.to_string()) }
 /// Unpacks a `.tar.zst` stream from a buffered reader into a fresh real directory `dest`.
-pub fn unpack<R: BufRead>(reader: R, dest: &Path, policy: Policy<'_>) -> Result<(), String> {
-    unpack_with(reader, dest, policy, Hooks::default()).map_err(|e| e.to_string())
-}
+pub fn unpack<R: BufRead>(reader: R, dest: &Path, policy: Policy<'_>) -> Result<(), String> { unpack_with(reader, dest, policy, Hooks::default()).map_err(|e| e.to_string()) }
 
 /// Unpacks a `.tar.zst` file into a fresh real directory `dest` with typed errors and callbacks.
 pub fn unpack_file_with(archive: &Path, dest: &Path, policy: Policy<'_>, hooks: Hooks<'_>) -> Result<(), Error> {
@@ -181,10 +158,7 @@ pub fn unpack_with<R: BufRead>(reader: R, dest: &Path, policy: Policy<'_>, mut h
 
     let mut made_dirs = HashSet::from([dest.to_owned()]);
     let mut symlinks = SymlinkTracker::new();
-    let buf_len = policy.io_buf_bytes.max(512);
-    let mut buf = Vec::new();
-    buf.try_reserve_exact(buf_len).map_err(|_| Error::Memory("could not allocate unpack buffer".into()))?;
-    buf.resize(buf_len, 0);
+    let mut buf = alloc_buf(policy.io_buf_bytes.max(512), "could not allocate unpack buffer")?;
     let mut header = [0u8; 512];
     let mut overrides = NextEntryOverrides::default();
     let mut total_bytes: u64 = 0;
@@ -206,33 +180,17 @@ pub fn unpack_with<R: BufRead>(reader: R, dest: &Path, policy: Policy<'_>, mut h
             return Err(Error::Format("archive exceeds maximum entry count".into()));
         }
         let raw = parse_raw_header(&header, policy.allow_extended_headers)?;
-        if policy.allow_extended_headers {
+        if policy.allow_extended_headers && matches!(raw.typeflag, b'x' | b'g' | b'L' | b'K') {
+            let data = read_bounded_bytes(&mut decoder, raw.size, MAX_EXTENDED_HEADER_BYTES)?;
+            skip_padding(&mut decoder, raw.size)?;
             match raw.typeflag {
-                b'x' => {
-                    let data = read_bounded_bytes(&mut decoder, raw.size, MAX_EXTENDED_HEADER_BYTES)?;
-                    skip_padding(&mut decoder, raw.size)?;
-                    parse_pax_records(&data, &mut overrides)?;
-                    continue;
-                }
-                b'g' => {
-                    let _ = read_bounded_bytes(&mut decoder, raw.size, MAX_EXTENDED_HEADER_BYTES)?;
-                    skip_padding(&mut decoder, raw.size)?;
-                    continue;
-                }
-                b'L' => {
-                    let data = read_bounded_bytes(&mut decoder, raw.size, MAX_EXTENDED_HEADER_BYTES)?;
-                    skip_padding(&mut decoder, raw.size)?;
-                    overrides.path = Some(decode_nul_trimmed(&data, "GNU long path")?);
-                    continue;
-                }
-                b'K' => {
-                    let data = read_bounded_bytes(&mut decoder, raw.size, MAX_EXTENDED_HEADER_BYTES)?;
-                    skip_padding(&mut decoder, raw.size)?;
-                    overrides.linkpath = Some(decode_nul_trimmed(&data, "GNU long link")?);
-                    continue;
-                }
-                _ => {}
+                b'x' => parse_pax_records(&data, &mut overrides)?,
+                b'g' => {}
+                b'L' => overrides.path = Some(decode_nul_trimmed(&data, "GNU long path")?),
+                b'K' => overrides.linkpath = Some(decode_nul_trimmed(&data, "GNU long link")?),
+                _ => unreachable!(),
             }
+            continue;
         }
 
         let ov = std::mem::take(&mut overrides);
@@ -310,6 +268,10 @@ mod symlink_support {
     const MAX_LINK_BYTES: usize = 1024;
     const MAX_CHAIN_STEPS: usize = 2048;
 
+    fn path_segments(path: &Path) -> Vec<String> {
+        path.components().map(|c| c.as_os_str().to_string_lossy().into_owned()).collect()
+    }
+
     fn folded_key(segments: &[String]) -> String {
         segments.iter().map(|s| s.to_lowercase()).collect::<Vec<_>>().join("/")
     }
@@ -337,7 +299,7 @@ mod symlink_support {
             let rel = normalize_rel_path(raw_path, false, policy)?
                 .ok_or_else(|| Error::Format("archive contains empty symlink path".to_owned()))?;
             validate_single_symlink(&rel, raw_link, isize::from(policy.required_root.is_some()))?;
-            let segments: Vec<String> = rel.components().map(|c| c.as_os_str().to_string_lossy().into_owned()).collect();
+            let segments = path_segments(&rel);
             let key = folded_key(&segments);
             if self.links.contains_key(&key) {
                 return Err(Error::Format(format!("archive contains duplicate symlink entry {}", rel.display())));
@@ -366,10 +328,7 @@ mod symlink_support {
                 None => canon_dest,
             };
             for (start_rel, _) in self.links.values() {
-                let mut pending: VecDeque<String> = start_rel
-                    .components()
-                    .map(|c| c.as_os_str().to_string_lossy().into_owned())
-                    .collect();
+                let mut pending: VecDeque<String> = path_segments(start_rel).into();
                 let mut resolved: Vec<String> = Vec::new();
                 let mut hops: usize = 0;
                 let mut steps: usize = 0;
@@ -509,22 +468,17 @@ fn parse_raw_header(h: &[u8; 512], allow_extended: bool) -> Result<RawHeader, Er
     let mode = u32::try_from(mode_u64).map_err(|_| Error::Format("archive mode out of range".to_owned()))?;
     let size = if allow_extended { parse_size_field(&h[124..136]) } else { parse_octal(&h[124..136], false) }
         .ok_or_else(|| Error::Format("archive has malformed file size".to_owned()))?;
-    let name = parse_str_field(&h[0..100])?;
+    let name = decode_nul_trimmed(&h[0..100], "path")?;
     // Only POSIX ustar ("ustar\0") uses bytes 345..500 as the path prefix; GNU tar ("ustar ")
     // stores atime/ctime/offset/sparse fields there.
     let path = if h[262] == 0 {
-        let prefix = parse_str_field(&h[345..500])?;
+        let prefix = decode_nul_trimmed(&h[345..500], "path")?;
         if prefix.is_empty() { name } else { format!("{prefix}/{name}") }
     } else {
         name
     };
-    let linkpath = parse_str_field(&h[157..257])?;
+    let linkpath = decode_nul_trimmed(&h[157..257], "path")?;
     Ok(RawHeader { path, linkpath, mode, size, typeflag: h[156] })
-}
-
-fn parse_str_field(bytes: &[u8]) -> Result<String, Error> {
-    let end = bytes.iter().position(|&b| b == 0).unwrap_or(bytes.len());
-    std::str::from_utf8(&bytes[..end]).map(str::to_owned).map_err(|_| Error::Format("archive contains non-UTF-8 path".to_owned()))
 }
 
 fn parse_octal(bytes: &[u8], allow_empty: bool) -> Option<u64> {
@@ -585,6 +539,18 @@ fn decode_nul_trimmed(bytes: &[u8], label: &str) -> Result<String, Error> {
     std::str::from_utf8(&bytes[..end]).map(str::to_owned).map_err(|_| Error::Format(format!("archive contains non-UTF-8 {label}")))
 }
 
+fn push_safe_parts<'a>(rel: &mut PathBuf, parts: impl Iterator<Item = &'a str>, raw: &str, portable: bool) -> Result<usize, Error> {
+    let mut count = 0usize;
+    for part in parts {
+        if !safe_component(part, portable) {
+            return Err(Error::Format(format!("archive contains unsafe path component in {raw:?}")));
+        }
+        rel.push(part);
+        count += 1;
+    }
+    Ok(count)
+}
+
 /// Validates and normalizes an archive-relative path. Returns `Ok(None)` only for a bare root
 /// directory entry (`.` or `./`) when `policy.required_root` is `None`.
 fn normalize_rel_path(raw: &str, is_dir: bool, policy: Policy<'_>) -> Result<Option<PathBuf>, Error> {
@@ -598,14 +564,7 @@ fn normalize_rel_path(raw: &str, is_dir: bool, policy: Policy<'_>) -> Result<Opt
             return Err(Error::Format(format!("archive entry {raw:?} escapes required root {root:?}")));
         }
         let mut rel = PathBuf::from(root);
-        let mut depth = 0usize;
-        for part in parts {
-            if !safe_component(part, policy.portable_names) {
-                return Err(Error::Format(format!("archive contains unsafe path component in {raw:?}")));
-            }
-            rel.push(part);
-            depth += 1;
-        }
+        let depth = push_safe_parts(&mut rel, parts, raw, policy.portable_names)?;
         if !is_dir && depth == 0 {
             return Err(Error::Format(format!("archive non-directory entry collides with required root {root:?}")));
         }
@@ -622,12 +581,7 @@ fn normalize_rel_path(raw: &str, is_dir: bool, policy: Policy<'_>) -> Result<Opt
         return if is_dir { Ok(None) } else { Err(Error::Format(format!("archive contains unsafe path: {raw:?}"))) };
     }
     let mut rel = PathBuf::new();
-    for part in s.split('/') {
-        if !safe_component(part, policy.portable_names) {
-            return Err(Error::Format(format!("archive contains unsafe path component in {raw:?}")));
-        }
-        rel.push(part);
-    }
+    push_safe_parts(&mut rel, s.split('/'), raw, policy.portable_names)?;
     Ok(Some(rel))
 }
 
@@ -683,12 +637,12 @@ fn classify_zstd_err(context: &str, err: io::Error) -> Error {
     if err.to_string().contains("Allocation") { Error::Memory(msg) } else { Error::Format(msg) }
 }
 
-fn read_header_block(r: &mut dyn Read, header: &mut [u8; 512]) -> Result<bool, Error> {
+fn read_zstd_buf(r: &mut dyn Read, buf: &mut [u8], allow_clean_eof: bool, eof_msg: &str) -> Result<bool, Error> {
     let mut filled = 0;
-    while filled < header.len() {
-        match r.read(&mut header[filled..]) {
-            Ok(0) if filled == 0 => return Ok(false),
-            Ok(0) => return Err(Error::Format("archive ended mid-header".into())),
+    while filled < buf.len() {
+        match r.read(&mut buf[filled..]) {
+            Ok(0) if allow_clean_eof && filled == 0 => return Ok(false),
+            Ok(0) => return Err(Error::Format(eof_msg.to_owned())),
             Ok(n) => filled += n,
             Err(e) if e.kind() == io::ErrorKind::Interrupted => {}
             Err(e) => return Err(classify_zstd_err("could not decompress archive", e)),
@@ -697,27 +651,26 @@ fn read_header_block(r: &mut dyn Read, header: &mut [u8; 512]) -> Result<bool, E
     Ok(true)
 }
 
+fn read_header_block(r: &mut dyn Read, header: &mut [u8; 512]) -> Result<bool, Error> {
+    read_zstd_buf(r, header, true, "archive ended mid-header")
+}
+
 fn read_exact_zstd(r: &mut dyn Read, buf: &mut [u8]) -> Result<(), Error> {
-    let mut filled = 0;
-    while filled < buf.len() {
-        match r.read(&mut buf[filled..]) {
-            Ok(0) => return Err(Error::Format("archive ended unexpectedly".into())),
-            Ok(n) => filled += n,
-            Err(e) if e.kind() == io::ErrorKind::Interrupted => {}
-            Err(e) => return Err(classify_zstd_err("could not decompress archive", e)),
-        }
-    }
-    Ok(())
+    read_zstd_buf(r, buf, false, "archive ended unexpectedly").map(|_| ())
+}
+
+fn alloc_buf(len: usize, msg: &str) -> Result<Vec<u8>, Error> {
+    let mut buf = Vec::new();
+    buf.try_reserve_exact(len).map_err(|_| Error::Memory(msg.to_owned()))?;
+    buf.resize(len, 0);
+    Ok(buf)
 }
 
 fn read_bounded_bytes(r: &mut dyn Read, size: u64, limit: u64) -> Result<Vec<u8>, Error> {
     if size > limit {
         return Err(Error::Format("archive extended header exceeds size limit".into()));
     }
-    let len = size as usize;
-    let mut data = Vec::new();
-    data.try_reserve_exact(len).map_err(|_| Error::Memory("could not allocate extended header buffer".into()))?;
-    data.resize(len, 0);
+    let mut data = alloc_buf(size as usize, "could not allocate extended header buffer")?;
     read_exact_zstd(r, &mut data)?;
     Ok(data)
 }

@@ -64,11 +64,8 @@ enum Batch {
 impl Batch {
     fn len(&self) -> usize {
         match self {
-            Batch::State(_, m) => m.len(),
-            Batch::Docs(_, m) => m.len(),
-            Batch::Windows(_, m) => m.len(),
-            Batch::Previews(_, m) => m.len(),
-            Batch::Caches(_, m) => m.len(),
+            Batch::State(_, m) => m.len(), Batch::Docs(_, m) => m.len(),
+            Batch::Windows(_, m) => m.len(), Batch::Previews(_, m) => m.len(), Batch::Caches(_, m) => m.len(),
         }
     }
 
@@ -109,23 +106,12 @@ enum IdleHeap {
     Cooling { last: Option<Instant>, deadline: Instant },
 }
 
-enum IdleHeapEvent {
-    Work,
-    Idle { now: Instant },
-}
-
-enum IdleHeapStep {
-    None,
-    WaitUntil(Instant),
-    Collect,
-}
+enum IdleHeapEvent { Work, Idle { now: Instant } }
+enum IdleHeapStep { None, WaitUntil(Instant), Collect }
 
 fn step_idle_heap(state: &mut IdleHeap, event: IdleHeapEvent) -> IdleHeapStep {
     match (*state, event) {
-        (
-            IdleHeap::Clean { last } | IdleHeap::Dirty { last } | IdleHeap::Cooling { last, .. },
-            IdleHeapEvent::Work,
-        ) => {
+        (IdleHeap::Clean { last } | IdleHeap::Dirty { last } | IdleHeap::Cooling { last, .. }, IdleHeapEvent::Work) => {
             *state = IdleHeap::Dirty { last };
             IdleHeapStep::None
         }
@@ -135,14 +121,11 @@ fn step_idle_heap(state: &mut IdleHeap, event: IdleHeapEvent) -> IdleHeapStep {
             *state = IdleHeap::Cooling { last, deadline };
             IdleHeapStep::WaitUntil(deadline)
         }
-        (IdleHeap::Cooling { deadline, .. }, IdleHeapEvent::Idle { now }) => {
-            if now >= deadline {
-                *state = IdleHeap::Clean { last: Some(now) };
-                IdleHeapStep::Collect
-            } else {
-                IdleHeapStep::WaitUntil(deadline)
-            }
+        (IdleHeap::Cooling { deadline, .. }, IdleHeapEvent::Idle { now }) if now >= deadline => {
+            *state = IdleHeap::Clean { last: Some(now) };
+            IdleHeapStep::Collect
         }
+        (IdleHeap::Cooling { deadline, .. }, IdleHeapEvent::Idle { .. }) => IdleHeapStep::WaitUntil(deadline),
         (IdleHeap::Clean { .. }, IdleHeapEvent::Idle { .. }) => IdleHeapStep::None,
     }
 }
@@ -218,12 +201,10 @@ impl Writer {
     /// the tables (the open reserved the draft journal, whose place the record names); `created`:
     /// this open made the file, so schema 2 is its own (`search::Origin`).
     pub(crate) fn new(conn: Connection, cache: Arc<Mutex<Cache>>, clock: fn() -> i64, deferred: Deferred, wal_dirty: bool, journal: OpenJournal, created: bool) -> Writer {
-        let seq = Seq::default();
         let boot_stale = journal == OpenJournal::Reserved;
         let sqlite_bytes = Arc::new(AtomicUsize::new(rows::query_sqlite_memory_estimate(&conn)));
         let mut writer = Writer {
-            conn,
-            cache,
+            conn, cache, clock, deferred, sqlite_bytes,
             reservation: match journal {
                 OpenJournal::Settled => Reservation::Durable,
                 OpenJournal::Reserved => Reservation::Unsynced,
@@ -231,24 +212,13 @@ impl Writer {
             },
             origin: if created { super::search::Origin::Made } else { super::search::Origin::Found },
             search: super::search::State::BeforeFrame,
-            search_cache: super::search::index::IndexCache::default(),
-            clock,
-            seq,
-            state: WriteBehindState::Idle,
-            docs: WriteBehindState::Idle,
-            windows: WriteBehindState::Idle,
-            previews: WriteBehindState::Idle,
-            caches: WriteBehindState::Idle,
-            gc: DraftGcState::Closed,
-            wal: Wal::Clean,
-            timers: HashMap::new(),
-            deferred,
-            touched: HashMap::new(),
-            written: 0,
-            wal_file: WalFile::Unopened,
-            stamp: Stamp::Carried,
-            tracer: stats::Tracer::new(),
-            sqlite_bytes,
+            search_cache: Default::default(),
+            seq: Seq::default(),
+            state: WriteBehindState::Idle, docs: WriteBehindState::Idle, windows: WriteBehindState::Idle,
+            previews: WriteBehindState::Idle, caches: WriteBehindState::Idle,
+            gc: DraftGcState::Closed, wal: Wal::Clean,
+            timers: HashMap::new(), touched: HashMap::new(), written: 0,
+            wal_file: WalFile::Unopened, stamp: Stamp::Carried, tracer: stats::Tracer::new(),
         };
         if wal_dirty || boot_stale {
             writer.wal_event(WalEvent::OpenedDirty { boot_stale, now: Instant::now() });
@@ -270,26 +240,8 @@ impl Writer {
             // it does, coalesced writes are queued without a wake.
             loop {
                 let armed = self.buffer_armed();
-                let cmds = {
-                    let mut q = super::lock_queue(&queue);
-                    q.armed = armed;
-                    q.commit_queued = false;
-                    std::mem::take(&mut q.cmds)
-                };
-                if cmds.is_empty() {
+                if !self.drain_queued(&queue, Some(armed), &mut idle_heap, true) {
                     break;
-                }
-                let _ = step_idle_heap(&mut idle_heap, IdleHeapEvent::Work);
-                let mut commit_due = false;
-                for cmd in cmds {
-                    let (what, t) = (cmd_name(&cmd), Instant::now());
-                    commit_due |= self.handle(cmd);
-                    slow(what, t);
-                }
-                if commit_due {
-                    let t = Instant::now();
-                    self.commit_buffered();
-                    slow("the kill-safe commit", t);
                 }
             }
             let admitted = urgent.load(std::sync::atomic::Ordering::Acquire);
@@ -327,9 +279,7 @@ impl Writer {
                         use super::search::index::Step;
                         let _ = step_idle_heap(&mut idle_heap, IdleHeapEvent::Work);
                         // Derived data: unsynced like every commit here (`commit`).
-                        self.conn.execute_batch(UNSYNCED).ok();
-                        let stepped = super::search::index::step(&mut self.conn, &urgent, &mut self.search_cache);
-                        self.conn.execute_batch(SYNCED).ok();
+                        let stepped = with_unsynced(&mut self.conn, |c| super::search::index::step(c, &urgent, &mut self.search_cache));
                         match stepped {
                             Ok(Step::Done { key, work_us, commit_us }) => {
                                 stats::record_search_tx();
@@ -370,21 +320,7 @@ impl Writer {
                 }
             };
             // Commands made before the message (a flush, the first frame, a stop) come first.
-            let cmds = {
-                let mut q = super::lock_queue(&queue);
-                q.commit_queued = false;
-                std::mem::take(&mut q.cmds)
-            };
-            if !cmds.is_empty() {
-                let _ = step_idle_heap(&mut idle_heap, IdleHeapEvent::Work);
-            }
-            let mut commit_due = false;
-            for cmd in cmds {
-                commit_due |= self.handle(cmd);
-            }
-            if commit_due {
-                self.commit_buffered();
-            }
+            self.drain_queued(&queue, None, &mut idle_heap, false);
             match msg {
                 Ok(Msg::Wake) => {}
                 Ok(Msg::Flush { reason, started, reply }) => {
@@ -449,39 +385,64 @@ impl Writer {
             "windows" => self.windows_event(WriteBehindEvent::TimerFired { attempt }),
             "previews" => self.previews_event(WriteBehindEvent::TimerFired { attempt }),
             "caches" => self.caches_event(WriteBehindEvent::TimerFired { attempt }),
-            "gc" => {
-                let effects = draft_gc::step(&mut self.seq, &mut self.gc, DraftGcEvent::TimerFired { attempt, at_ms: (self.clock)() });
-                self.gc_effects(effects);
-            }
+            "gc" => self.step_gc(DraftGcEvent::TimerFired { attempt, at_ms: (self.clock)() }),
             "reserve" => self.reserve_step(),
             "search" => self.search.promote(),
             _ => self.wal_event(WalEvent::TimerFired { attempt }),
         }
     }
 
-    fn state_event(&mut self, event: WriteBehindEvent<StateKey, Value>) {
-        let out = step_buffer(&mut self.seq, &mut self.state, event, STATE_MS, "state", &mut self.timers);
-        self.commit(out.into_iter().map(|(a, m)| Batch::State(a, m)).collect());
+    fn drain_queued(&mut self, queue: &super::SharedQueue, armed: Option<u8>, idle_heap: &mut IdleHeap, timed: bool) -> bool {
+        let cmds = {
+            let mut q = super::lock_queue(queue);
+            if let Some(a) = armed {
+                q.armed = a;
+            }
+            q.commit_queued = false;
+            std::mem::take(&mut q.cmds)
+        };
+        if cmds.is_empty() {
+            return false;
+        }
+        let _ = step_idle_heap(idle_heap, IdleHeapEvent::Work);
+        let mut commit_due = false;
+        for cmd in cmds {
+            let mark = timed.then(|| (cmd_name(&cmd), Instant::now()));
+            commit_due |= self.handle(cmd);
+            if let Some((what, t)) = mark {
+                slow(what, t);
+            }
+        }
+        if commit_due {
+            let t = timed.then(Instant::now);
+            self.commit_buffered();
+            if let Some(t) = t {
+                slow("the kill-safe commit", t);
+            }
+        }
+        true
     }
 
-    fn docs_event(&mut self, event: WriteBehindEvent<String, DocValue>) {
-        let out = step_buffer(&mut self.seq, &mut self.docs, event, DOCS_MS, "docs", &mut self.timers);
-        self.commit(out.into_iter().map(|(a, m)| Batch::Docs(a, m)).collect());
+    fn note_boot_write(&mut self, unstamp: bool, boot: bool) {
+        if unstamp {
+            self.stamp = Stamp::Moved;
+        }
+        self.wal_unsynced(boot);
     }
 
-    fn windows_event(&mut self, event: WriteBehindEvent<String, Option<WindowFrame>>) {
-        let out = step_buffer(&mut self.seq, &mut self.windows, event, WINDOWS_MS, "windows", &mut self.timers);
-        self.commit(out.into_iter().map(|(a, m)| Batch::Windows(a, m)).collect());
+    fn state_event(&mut self, event: WriteBehindEvent<StateKey, Value>) { let out = step_buffer(&mut self.seq, &mut self.state, event, STATE_MS, "state", &mut self.timers); self.dispatch_buffer(out, Batch::State); }
+    fn docs_event(&mut self, event: WriteBehindEvent<String, DocValue>) { let out = step_buffer(&mut self.seq, &mut self.docs, event, DOCS_MS, "docs", &mut self.timers); self.dispatch_buffer(out, Batch::Docs); }
+    fn windows_event(&mut self, event: WriteBehindEvent<String, Option<WindowFrame>>) { let out = step_buffer(&mut self.seq, &mut self.windows, event, WINDOWS_MS, "windows", &mut self.timers); self.dispatch_buffer(out, Batch::Windows); }
+    fn previews_event(&mut self, event: WriteBehindEvent<PreviewKey, Option<Preview>>) { let out = step_buffer(&mut self.seq, &mut self.previews, event, PREVIEWS_MS, "previews", &mut self.timers); self.dispatch_buffer(out, Batch::Previews); }
+    fn caches_event(&mut self, event: WriteBehindEvent<String, Option<CacheEntry>>) { let out = step_buffer(&mut self.seq, &mut self.caches, event, CACHES_MS, "caches", &mut self.timers); self.dispatch_buffer(out, Batch::Caches); }
+
+    fn step_gc(&mut self, event: DraftGcEvent) {
+        let effects = draft_gc::step(&mut self.seq, &mut self.gc, event);
+        self.gc_effects(effects);
     }
 
-    fn previews_event(&mut self, event: WriteBehindEvent<PreviewKey, Option<Preview>>) {
-        let out = step_buffer(&mut self.seq, &mut self.previews, event, PREVIEWS_MS, "previews", &mut self.timers);
-        self.commit(out.into_iter().map(|(a, m)| Batch::Previews(a, m)).collect());
-    }
-
-    fn caches_event(&mut self, event: WriteBehindEvent<String, Option<CacheEntry>>) {
-        let out = step_buffer(&mut self.seq, &mut self.caches, event, CACHES_MS, "caches", &mut self.timers);
-        self.commit(out.into_iter().map(|(a, m)| Batch::Caches(a, m)).collect());
+    fn dispatch_buffer<K, V>(&mut self, out: Vec<(Attempt, IndexMap<K, V>)>, wrap: fn(Attempt, IndexMap<K, V>) -> Batch) {
+        self.commit(out.into_iter().map(|(a, m)| wrap(a, m)).collect());
     }
 
     /// Writes `batches` in one transaction, the boot record rebuilt in it when they touch it,
@@ -494,13 +455,8 @@ impl Writer {
         let boot = batches.iter().any(Batch::touches_boot);
         let docs = batches.iter().any(|b| matches!(b, Batch::Docs(..)));
         let mut fresh: Vec<String> = Vec::new();
-        let revs: Vec<(String, u64)> = batches
-            .iter()
-            .flat_map(|b| match b {
-                Batch::Docs(_, rows) => rows.iter().filter(|(_, (_, rev, _))| *rev > 0).map(|(k, (_, rev, _))| (k.clone(), *rev)).collect(),
-                _ => Vec::new(),
-            })
-            .collect();
+        let revs: Vec<(String, u64)> = batches.iter().filter_map(|b| match b { Batch::Docs(_, rows) => Some(rows), _ => None })
+            .flatten().filter(|(_, (_, rev, _))| *rev > 0).map(|(k, (_, rev, _))| (k.clone(), *rev)).collect();
         // Every write-behind commit is unsynced, as the kill-safe tier's: at NORMAL the first
         // commit after a checkpoint syncs the WAL's new header, and on a busy disk that one sync
         // held the writer (and every commit behind it) for seconds. Syncing `-wal` every 30 s,
@@ -508,27 +464,20 @@ impl Writer {
         let changes_before = self.conn.total_changes();
         let unstamp = boot && self.stamp == Stamp::Carried;
         let mut search_dirty = false;
-        self.conn.execute_batch(UNSYNCED).ok();
-        let result = (|| -> rusqlite::Result<()> {
-            let tx = Transaction::new_unchecked(&self.conn, TransactionBehavior::Immediate)?;
+        let result = with_unsynced(&mut self.conn, |conn| -> rusqlite::Result<()> {
+            let tx = Transaction::new_unchecked(conn, TransactionBehavior::Immediate)?;
             for b in &batches {
                 search_dirty |= apply(&tx, b, now, &self.touched, &mut fresh)?;
             }
-            if unstamp && self.conn.total_changes() != changes_before {
+            if unstamp && conn.total_changes() != changes_before {
                 super::boot_record::unstamp(&tx)?;
             }
             tx.commit()
-        })();
-        self.conn.execute_batch(SYNCED).ok();
+        });
         let wrote = self.conn.total_changes() != changes_before;
         if result.is_ok() {
             stats::record_tx(wrote);
-            if wrote {
-                if unstamp {
-                    self.stamp = Stamp::Moved;
-                }
-                self.wal_unsynced(boot);
-            }
+            if wrote { self.note_boot_write(unstamp, boot); }
         }
         note(&result);
         let ok = result.is_ok();
@@ -555,10 +504,7 @@ impl Writer {
         for id in fresh {
             self.touched.insert(id, now);
         }
-        if docs {
-            let effects = draft_gc::step(&mut self.seq, &mut self.gc, DraftGcEvent::DocumentsWritten { at_ms: now });
-            self.gc_effects(effects);
-        }
+        if docs { self.step_gc(DraftGcEvent::DocumentsWritten { at_ms: now }); }
         true
     }
 
@@ -588,10 +534,7 @@ impl Writer {
                     stats::record_tx(n > 0);
                     if n > 0 {
                         stats::record_state(name.len());
-                        if unstamp {
-                            self.stamp = Stamp::Moved;
-                        }
-                        self.wal_unsynced(boot);
+                        self.note_boot_write(unstamp, boot);
                     }
                 }
             }
@@ -610,8 +553,7 @@ impl Writer {
                         stats::record_blob(data.len());
                         self.wal_unsynced(false);
                     }
-                    let effects = draft_gc::step(&mut self.seq, &mut self.gc, DraftGcEvent::BlobUploaded { at_ms: now });
-                    self.gc_effects(effects);
+                    self.step_gc(DraftGcEvent::BlobUploaded { at_ms: now });
                 }
             }
             Cmd::PluginRecord { id, record, done } => {
@@ -686,14 +628,14 @@ impl Writer {
             }
             Cmd::GetBlob { id, done } => done(sql::read_blob(&self.conn, &id).ok().flatten()),
             Cmd::GetPreview { server, session, done } => {
-                let row: Option<(i64, Vec<u8>)> = self.conn.prepare_cached("SELECT updated_at, data FROM session_preview WHERE server = ?1 AND session = ?2").and_then(|mut s| s.query_row([&server, &session], |r| Ok((r.get(0)?, r.get(1)?))).optional()).ok().flatten();
+                let row = query_i64_blob(&self.conn, "SELECT updated_at, data FROM session_preview WHERE server = ?1 AND session = ?2", [&server, &session]);
                 if let Some((at, ref bytes)) = row {
                     self.cache().preview_sums.insert((server, session), (at, twox_hash::XxHash3_64::oneshot(bytes)));
                 }
                 done(row);
             }
             Cmd::GetCache { key, min_version, max_version, done } => {
-                let row: Option<(i64, Vec<u8>)> = self.conn.prepare_cached("SELECT version, data FROM cache WHERE key = ?1 AND version BETWEEN ?2 AND ?3").and_then(|mut s| s.query_row(rusqlite::params![&key, min_version, max_version], |r| Ok((r.get(0)?, r.get(1)?))).optional()).ok().flatten();
+                let row = query_i64_blob(&self.conn, "SELECT version, data FROM cache WHERE key = ?1 AND version BETWEEN ?2 AND ?3", rusqlite::params![&key, min_version, max_version]);
                 if let Some((stored_version, ref bytes)) = row {
                     self.cache().cache_sums.insert(key, (stored_version, twox_hash::XxHash3_64::oneshot(bytes)));
                 }
@@ -722,9 +664,7 @@ impl Writer {
         let now = (self.clock)();
         if matches!(self.search, super::search::State::BeforeFrame) {
             let before = super::schema::user_version(&self.conn).ok();
-            self.conn.execute_batch(UNSYNCED).ok();
-            let initialized = super::search::initialize(&mut self.conn, now, self.origin);
-            self.conn.execute_batch(SYNCED).ok();
+            let initialized = with_unsynced(&mut self.conn, |c| super::search::initialize(c, now, self.origin));
             // `initialize` commits a schema-2 migration transaction iff `user_version` advances.
             if matches!(initialized, Ok(true)) && super::schema::user_version(&self.conn).ok() != before {
                 self.wal_unsynced(false);
@@ -745,12 +685,8 @@ impl Writer {
         // The import commits on its own (and may rebuild the record): what the record carries
         // now is unknown, and rows it seeded that the record holds move the generation on at once.
         self.stamp = Stamp::Carried;
-        if boot {
-            self.conn.execute_batch(UNSYNCED).ok();
-            if super::boot_record::unstamp(&self.conn).is_ok() {
-                self.stamp = Stamp::Moved;
-            }
-            self.conn.execute_batch(SYNCED).ok();
+        if boot && with_unsynced(&mut self.conn, |c| super::boot_record::unstamp(c)).is_ok() {
+            self.stamp = Stamp::Moved;
         }
         if !seeded.is_empty() {
             let mut cache = self.cache();
@@ -766,14 +702,16 @@ impl Writer {
     }
 }
 
-fn ran(done: Option<Loaded>) {
-    if let Some(done) = done {
-        done();
-    }
+fn with_unsynced<R>(conn: &mut Connection, f: impl FnOnce(&mut Connection) -> R) -> R {
+    conn.execute_batch(UNSYNCED).ok();
+    let res = f(conn);
+    conn.execute_batch(SYNCED).ok();
+    res
 }
 
-fn answer(done: Option<crate::Done>, result: Result<(), StorageError>) {
-    if let Some(done) = done {
-        done(result);
-    }
+fn query_i64_blob(conn: &Connection, sql: &str, params: impl rusqlite::Params) -> Option<(i64, Vec<u8>)> {
+    conn.prepare_cached(sql).and_then(|mut s| s.query_row(params, |r| Ok((r.get(0)?, r.get(1)?))).optional()).ok().flatten()
 }
+
+fn ran(done: Option<Loaded>) { if let Some(done) = done { done(); } }
+fn answer(done: Option<crate::Done>, result: Result<(), StorageError>) { if let Some(done) = done { done(result); } }

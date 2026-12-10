@@ -220,12 +220,6 @@ impl Catalog {
         f(raw, snap)
     }
 
-    /// Looks up `id`'s row index without computing family cost sums (tracked read on `sessions`).
-    pub fn lookup_index(&self, sessions: &Tracked<Vec<SessionInfo>>, id: &str, epochs: CatalogEpochs) -> Option<usize> {
-        let _ = &**sessions;
-        self.lookup_index_untracked(sessions, id, epochs)
-    }
-
     /// Looks up `id`'s row index without computing family cost sums or subscribing the caller to
     /// raw `Tracked<Vec<SessionInfo>>` mutations, using narrow lineage/cost epochs to skip O(N)
     /// row verification on metadata-only and `.cost` writes.

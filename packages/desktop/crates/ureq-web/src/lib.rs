@@ -350,13 +350,8 @@ impl BodyConfig<'_> {
 
 const CONN_FAILED: &str = "connection failed: the browser couldn't reach the server";
 
-/// A request: the status the server answered and its body, or why the browser couldn't ask (no
-/// server there, or its CORS rules refuse this page's origin).
-pub fn request_status(method: &str, url: &str, headers: &[(&str, &str)], body: Option<&[u8]>) -> Result<(u16, Vec<u8>), String> {
-    request_with_headers(method, url, headers, body).map(|(status, _, bytes)| (status, bytes))
-}
-
-/// [`request_status`] with the response's headers, lowercased as the browser reports them.
+/// Makes an HTTP request, returning the status code, lowercased response headers, and body bytes,
+/// or why the browser couldn't ask (no server there, or its CORS rules refuse this page's origin).
 ///
 /// From task work (`rune_core::task`, on its fibers) it's a `fetch` the work waits on while the page
 /// goes on drawing and taking input. Anywhere else it's a synchronous `XMLHttpRequest`, which

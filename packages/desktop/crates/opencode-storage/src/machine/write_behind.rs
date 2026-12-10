@@ -12,6 +12,13 @@ use rune_core::machine::{Attempt, Effects, Seq};
 /// A run of failed writes backs off up to `2 ** 6 = 64` times the base delay (`:2`).
 pub const MAX_RETRY_EXPONENT: u32 = 6;
 
+/// Whether an in-flight flush keeps the buffer open or closes it once settled.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum FlushGoal {
+    KeepOpen,
+    Close,
+}
+
 #[derive(Debug, Default)]
 pub enum WriteBehindState<K, V> {
     #[default]
@@ -28,8 +35,8 @@ pub enum WriteBehindState<K, V> {
         queued: IndexMap<K, V>,
         attempt: Attempt,
         failures: u32,
-        /// The buffer closes once this write settles.
-        closing: bool,
+        /// Whether the buffer closes once this write settles.
+        goal: FlushGoal,
     },
     Closed,
 }
@@ -82,7 +89,7 @@ pub fn step<K: Hash + Eq + Clone, V: Clone>(seq: &mut Seq, state: &mut WriteBehi
             _ => Effects::none(),
         },
         WriteBehindState::Scheduled { pending, attempt, failures } => scheduled(seq, state, pending, attempt, failures, event),
-        WriteBehindState::Flushing { in_flight, queued, attempt, failures, closing } => flushing(seq, state, Flushing { in_flight, queued, attempt, failures, closing }, event, delay_ms),
+        WriteBehindState::Flushing { in_flight, queued, attempt, failures, goal } => flushing(seq, state, Flushing { in_flight, queued, attempt, failures, goal }, event, delay_ms),
     }
 }
 
@@ -109,7 +116,8 @@ fn scheduled<K: Hash + Eq + Clone, V: Clone>(seq: &mut Seq, state: &mut WriteBeh
         e @ (WriteBehindEvent::TimerFired { .. } | WriteBehindEvent::FlushRequested | WriteBehindEvent::CloseRequested) => {
             let attempt = seq.next();
             let batch = pending.clone();
-            *state = WriteBehindState::Flushing { in_flight: pending, queued: IndexMap::new(), attempt, failures, closing: matches!(e, WriteBehindEvent::CloseRequested) };
+            let goal = if matches!(e, WriteBehindEvent::CloseRequested) { FlushGoal::Close } else { FlushGoal::KeepOpen };
+            *state = WriteBehindState::Flushing { in_flight: pending, queued: IndexMap::new(), attempt, failures, goal };
             Effects::two(WriteBehindEffect::CancelTimer, WriteBehindEffect::WriteBatch { attempt, batch })
         }
         _ => {
@@ -124,25 +132,27 @@ struct Flushing<K, V> {
     queued: IndexMap<K, V>,
     attempt: Attempt,
     failures: u32,
-    closing: bool,
+    goal: FlushGoal,
 }
 
 impl<K, V> From<Flushing<K, V>> for WriteBehindState<K, V> {
     fn from(f: Flushing<K, V>) -> Self {
-        WriteBehindState::Flushing { in_flight: f.in_flight, queued: f.queued, attempt: f.attempt, failures: f.failures, closing: f.closing }
+        WriteBehindState::Flushing { in_flight: f.in_flight, queued: f.queued, attempt: f.attempt, failures: f.failures, goal: f.goal }
     }
 }
 
 fn flushing<K: Hash + Eq + Clone, V: Clone>(seq: &mut Seq, state: &mut WriteBehindState<K, V>, mut f: Flushing<K, V>, event: WriteBehindEvent<K, V>, delay_ms: u64) -> Effects<WriteBehindEffect<K, V>> {
     match event {
         WriteBehindEvent::Set { key, value } => {
-            if f.closing {
-                *state = f.into();
-                return Effects::one(WriteBehindEffect::RejectClosed);
-            }
-            f.queued.insert(key, value);
+            let eff = match f.goal {
+                FlushGoal::Close => Effects::one(WriteBehindEffect::RejectClosed),
+                FlushGoal::KeepOpen => {
+                    f.queued.insert(key, value);
+                    Effects::none()
+                }
+            };
             *state = f.into();
-            Effects::none()
+            eff
         }
         WriteBehindEvent::Drop(matches) => {
             f.in_flight.retain(|k, v| !matches(k, v));
@@ -151,27 +161,29 @@ fn flushing<K: Hash + Eq + Clone, V: Clone>(seq: &mut Seq, state: &mut WriteBehi
             Effects::none()
         }
         WriteBehindEvent::CloseRequested => {
-            f.closing = true;
+            f.goal = FlushGoal::Close;
             *state = f.into();
             Effects::none()
         }
-        WriteBehindEvent::WriteSucceeded { attempt } if attempt == f.attempt => {
-            if f.closing {
+        WriteBehindEvent::WriteSucceeded { attempt } if attempt == f.attempt => match f.goal {
+            FlushGoal::Close => {
                 *state = WriteBehindState::Closed;
-                return Effects::none();
+                Effects::none()
             }
-            if f.queued.is_empty() {
+            FlushGoal::KeepOpen if f.queued.is_empty() => {
                 *state = WriteBehindState::Idle;
-                return Effects::none();
+                Effects::none()
             }
-            let attempt = seq.next();
-            *state = WriteBehindState::Scheduled { pending: f.queued, attempt, failures: 0 };
-            Effects::one(WriteBehindEffect::ArmTimer { attempt, delay_ms })
-        }
+            FlushGoal::KeepOpen => {
+                let attempt = seq.next();
+                *state = WriteBehindState::Scheduled { pending: f.queued, attempt, failures: 0 };
+                Effects::one(WriteBehindEffect::ArmTimer { attempt, delay_ms })
+            }
+        },
         WriteBehindEvent::WriteFailed { attempt, error } if attempt == f.attempt => {
             let report = WriteBehindEffect::ReportError(error);
             // The database is closing with the app; there is no later write to retry with.
-            if f.closing {
+            if f.goal == FlushGoal::Close {
                 *state = WriteBehindState::Closed;
                 return Effects::one(report);
             }
@@ -197,7 +209,7 @@ fn flushing<K: Hash + Eq + Clone, V: Clone>(seq: &mut Seq, state: &mut WriteBehi
 
 /// New rows are refused: the buffer closed, or closes once its last write settles (`:202-204`).
 pub fn is_closed<K, V>(state: &WriteBehindState<K, V>) -> bool {
-    matches!(state, WriteBehindState::Closed | WriteBehindState::Flushing { closing: true, .. })
+    matches!(state, WriteBehindState::Closed | WriteBehindState::Flushing { goal: FlushGoal::Close, .. })
 }
 
 /// Whether any row waits to be written or is being written.

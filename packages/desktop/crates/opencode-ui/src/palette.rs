@@ -246,25 +246,14 @@ impl Code {
     /// `syntax-variable`, attributes `syntax-property`, headings bold `syntax-keyword`.
     pub fn syntax(&self, base: SyntaxTheme, add: Color, del: Color) -> SyntaxTheme {
         use rune_kit::syntax::Syntax as K;
+        // `Heading`/`Link` cover `title` and `link_text`.
         [
-            (K::Keyword, self.keyword),
-            (K::String, self.string),
-            (K::Number, self.constant),
-            (K::Comment, self.comment),
-            (K::Type, self.ty),
-            (K::Function, self.primitive),
-            (K::Property, self.variable),
-            (K::Punctuation, self.punctuation),
-            (K::Inserted, add),
-            (K::Deleted, del),
-            (K::Parameter, self.parameter),
-            // `title` and `link_text`.
-            (K::Heading, self.keyword),
-            (K::Link, self.info),
-            (K::Operator, self.operator),
-            (K::Regex, self.regexp),
-            (K::Attribute, self.property),
-            (K::Variable, self.variable),
+            (K::Keyword, self.keyword), (K::String, self.string), (K::Number, self.constant),
+            (K::Comment, self.comment), (K::Type, self.ty), (K::Function, self.primitive),
+            (K::Property, self.variable), (K::Punctuation, self.punctuation), (K::Inserted, add),
+            (K::Deleted, del), (K::Parameter, self.parameter), (K::Heading, self.keyword),
+            (K::Link, self.info), (K::Operator, self.operator), (K::Regex, self.regexp),
+            (K::Attribute, self.property), (K::Variable, self.variable),
         ]
         .into_iter()
         .fold(base, |t, (k, c)| t.with(k, c))
@@ -312,20 +301,26 @@ pub(crate) static DEFAULT_KITS: [[[OnceLock<Arc<Kit>>; 2]; 2]; 2] = [const { [co
 pub(crate) static THEMED: OnceLock<Mutex<HashMap<PalKey, Arc<Pal>>>> = OnceLock::new();
 pub(crate) static KITS: OnceLock<Mutex<HashMap<KitKey, Arc<Kit>>>> = OnceLock::new();
 
+fn lock_map<K, V>(m: &Mutex<HashMap<K, V>>) -> std::sync::MutexGuard<'_, HashMap<K, V>> {
+    m.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+fn is_contrast(theme: usize) -> bool {
+    crate::themes::all().get(theme).is_some_and(|i| i.id == crate::themes::CONTRAST)
+}
+
+fn hex_or(h: &str, fallback: Color) -> Color {
+    rune::color::hex(h).unwrap_or(fallback)
+}
+
 /// Drops cached non-default [`Pal`], [`Kit`], and current-thread [`Theme`] entries from
 /// superseded theme generations so plugin theme reloads and unloads reclaim memory immediately.
 pub(crate) fn prune_stale() {
     let current = crate::themes::generation();
-    if let Some(lock) = THEMED.get() {
-        lock.lock().unwrap_or_else(|e| e.into_inner()).retain(|k, _| k.1 == current);
-    }
-    if let Some(lock) = KITS.get() {
-        lock.lock().unwrap_or_else(|e| e.into_inner()).retain(|k, _| k.1 == current);
-    }
+    if let Some(lock) = THEMED.get() { lock_map(lock).retain(|k, _| k.1 == current); }
+    if let Some(lock) = KITS.get() { lock_map(lock).retain(|k, _| k.1 == current); }
     THEMES.with(|cell| {
-        if let Ok(mut cache) = cell.try_borrow_mut()
-            && cache.0 != current
-        {
+        if let Ok(mut cache) = cell.try_borrow_mut() && cache.0 != current {
             cache.0 = current;
             cache.1.clear();
         }
@@ -374,165 +369,106 @@ fn build(theme: usize, generation: u64, dark: bool, raised: bool, readable: bool
     let diff_add = if themed { c("syntax-diff-add") } else { success };
     let diff_del = if themed { c("syntax-diff-delete") } else { danger };
     let code_bg = c("background-stronger");
-    let hex = |h: &str| rune::color::hex(h).unwrap_or(text);
+    let pick = |d: &str, l: &str| c(if dark { d } else { l });
+    let hex = |h: &str| hex_or(h, text);
     // `highlight-theme.tsx:13,27,31,56,61` and `resolve.ts:368,405` resolve plain code, diff base
     // ink, `variable.parameter`, and `syntax-regexp` from each theme's resolved `--text-base`
     // (`apps/desktop/assets/themes.json`: `#6f6f6f`/`#a0a0a0` in `oc-2`, `#0a0a0a`/`#ffffff` in
     // `amoled`, etc.) rather than `v1_text_base`'s `text-text-muted` fallback on non-default themes.
     let code_text_base = t.try_color("text-base").unwrap_or_else(|| if themed { text } else { hex(if dark { "#a0a0a0" } else { "#6f6f6f" }) });
     let oc2 = |tok: &str, d: &str, l: &str| if themed { c(tok) } else { hex(if dark { d } else { l }) };
-    // Resolved `oc-2` `--text-base` override (`oc-2.json:20,273`): `#6f6f6f` light / `#a0a0a0` dark.
-    let v1_text_base = oc2("text-text-muted", "#a0a0a0", "#6f6f6f");
+    let state = |n: &str| {
+        let fg = c(&format!("state-fg-{n}"));
+        rune_kit::StateColors { bg: c(&format!("state-bg-{n}")), fg, border: c(&format!("state-border-{n}")), icon: fg }
+    };
     let syntax = Code {
-        comment: c("syntax-comment"),
-        string: c("syntax-string"),
-        keyword: c("syntax-keyword"),
-        primitive: c("syntax-primitive"),
-        property: c("syntax-property"),
-        ty: c("syntax-type"),
-        constant: c("syntax-constant"),
-        punctuation: c("syntax-punctuation"),
-        variable: c("syntax-variable"),
+        comment: c("syntax-comment"), string: c("syntax-string"), keyword: c("syntax-keyword"),
+        primitive: c("syntax-primitive"), property: c("syntax-property"), ty: c("syntax-type"),
+        constant: c("syntax-constant"), punctuation: c("syntax-punctuation"), variable: c("syntax-variable"),
         parameter: code_text_base,
         // The default theme names no `syntax-info`; Desktop's resolves it to these.
-        info: t.try_color("syntax-info").unwrap_or_else(|| rune::color::hex(if dark { "#facffe" } else { "#8c1896" }).unwrap_or(text)),
+        info: t.try_color("syntax-info").unwrap_or_else(|| hex(if dark { "#facffe" } else { "#8c1896" })),
         operator: c("syntax-operator"),
         regexp: t.try_color("syntax-regexp").unwrap_or(code_text_base),
     };
     Pal {
-        dark,
-        theme,
+        dark, theme, readable, generation, on_fill: Color::WHITE,
         // The contrast theme's highlights (edges where official has only a wash), also over any
         // theme when the system asks for more contrast.
-        forced: raised || crate::themes::all().get(theme).is_some_and(|i| i.id == crate::themes::CONTRAST),
-        readable,
-        generation,
-        on_fill: Color::WHITE,
+        forced: raised || is_contrast(theme),
         dim: if themed { c("overlay-simple-overlay-scrim") } else { Color::BLACK.alpha(if dark { 0.5 } else { 0.25 }) },
-        switch_thumb: if dark { rune::color::hex("#d9d9d9").unwrap_or(Color::WHITE) } else { Color::WHITE },
+        switch_thumb: if dark { hex_or("#d9d9d9", Color::WHITE) } else { Color::WHITE },
         lift: if dark { text } else { Color::WHITE },
         // Resolved `oc-2` `--text-stronger` (`terminal.tsx:232`, `themes.json:6,31`): `#171717` light / `#ededed` dark.
         term_fg: oc2("text-stronger", "#ededed", "#171717"),
-        diff_add,
-        diff_del,
-        accent_hover: c("text-text-accent-hover"),
-        code_bg,
-        danger_bg: c("state-bg-danger"),
-        danger_border: c("state-border-danger"),
+        diff_add, diff_del, accent_hover: c("text-text-accent-hover"), code_bg,
+        danger_bg: c("state-bg-danger"), danger_border: c("state-border-danger"),
         diff: diff_ink(&t, themed, dark, diff_add, diff_del, text, code_bg),
-        v2: {
-            let state = |n: &str| {
-                let fg = c(&format!("state-fg-{n}"));
-                rune_kit::StateColors { bg: c(&format!("state-bg-{n}")), fg, border: c(&format!("state-border-{n}")), icon: fg }
-            };
-            V2 {
-                bg_inverse: c("background-bg-inverse"),
-                bg_code_path: c("background-bg-code-path"),
-                text_inverse: c("text-text-inverse"),
-                text_code_accent: c("text-text-code-accent"),
-                text_code_path: c("text-text-code-path"),
-                icon_inverse: c("icon-icon-inverse"),
-                icon_accent: c("icon-icon-accent"),
-                icon_accent_hover: c("icon-icon-accent-hover"),
-                border_inverse: c("border-border-inverse"),
-                border_focus: c("border-border-focus"),
-                contrast_hover: c("overlay-simple-overlay-contrast-hover"),
-                contrast_pressed: c("overlay-simple-overlay-contrast-pressed"),
-                success: state("success"),
-                warning: state("warning"),
-                danger: state("danger"),
-                info: state("info"),
-            }
+        v2: V2 {
+            bg_inverse: c("background-bg-inverse"), bg_code_path: c("background-bg-code-path"),
+            text_inverse: c("text-text-inverse"), text_code_accent: c("text-text-code-accent"),
+            text_code_path: c("text-text-code-path"), icon_inverse: c("icon-icon-inverse"),
+            icon_accent: c("icon-icon-accent"), icon_accent_hover: c("icon-icon-accent-hover"),
+            border_inverse: c("border-border-inverse"), border_focus: c("border-border-focus"),
+            contrast_hover: c("overlay-simple-overlay-contrast-hover"),
+            contrast_pressed: c("overlay-simple-overlay-contrast-pressed"),
+            success: state("success"), warning: state("warning"), danger: state("danger"), info: state("info"),
         },
         standard: Standard {
-            surface: c("surface-raised-stronger-non-alpha"),
-            text: c("text-strong"),
-            weak: c("text-weak"),
-            hover: c("surface-raised-base-hover"),
-            icon: c("icon-base"),
+            surface: c("surface-raised-stronger-non-alpha"), text: c("text-strong"),
+            weak: c("text-weak"), hover: c("surface-raised-base-hover"), icon: c("icon-base"),
         },
-        code: themed.then_some(syntax),
-        syntax,
-        // Resolved `oc-2` `--text-base` and `--text-weak` overrides (`oc-2.json:20-21,273-274`).
-        v1_text_base,
+        code: themed.then_some(syntax), syntax,
+        // Resolved `oc-2` `--text-base` / `--text-weak` / `--icon-warning-base` (`oc-2.json:20-21,273-274`, `theme/resolve.ts:17,327`).
+        v1_text_base: oc2("text-text-muted", "#a0a0a0", "#6f6f6f"),
         v1_text_weak: oc2("text-text-faint", "#707070", "#8f8f8f"),
-        // Resolved `oc-2` `--icon-warning-base` (`amber[isDark ? 8 : 6]`, `theme/resolve.ts:17,327`).
         v1_icon_warning: oc2("state-fg-warning", "#c78b05", "#f9b13f"),
         v1_icon_strong: if themed { text } else { hex(if dark { "#ededed" } else { "#171717" }) },
         v1_icon_weak: oc2("icon-icon-faint", "#343434", "#dbdbdb"),
-        bg_base: c("background-bg-base"),
-        bg_deep: c("background-bg-deep"),
-        layer1: c("background-bg-layer-01"),
-        layer2,
-        layer3: c("background-bg-layer-03"),
-        contrast: c("background-bg-contrast"),
-        text,
-        muted: c("text-text-muted"),
-        faint: c("text-text-faint"),
-        accent: c("text-text-accent"),
-        icon: c("icon-icon-base"),
-        icon_muted: c("icon-icon-muted"),
-        icon_faint: c("icon-icon-faint"),
-        icon_contrast: c("icon-icon-contrast"),
-        border: c("border-border-base"),
-        border_muted: c("border-border-muted"),
-        hover: c("overlay-simple-overlay-hover"),
-        pressed: c("overlay-simple-overlay-pressed"),
+        bg_base: c("background-bg-base"), bg_deep: c("background-bg-deep"),
+        layer1: c("background-bg-layer-01"), layer2, layer3: c("background-bg-layer-03"),
+        contrast: c("background-bg-contrast"), text, muted: c("text-text-muted"),
+        faint: c("text-text-faint"), accent: c("text-text-accent"),
+        icon: c("icon-icon-base"), icon_muted: c("icon-icon-muted"),
+        icon_faint: c("icon-icon-faint"), icon_contrast: c("icon-icon-contrast"),
+        border: c("border-border-base"), border_muted: c("border-border-muted"),
+        hover: c("overlay-simple-overlay-hover"), pressed: c("overlay-simple-overlay-pressed"),
         scrim: c("overlay-simple-overlay-scrim"),
-        row_active: if dark { c("alpha-light-10") } else { c("overlay-simple-overlay-hover") },
+        row_active: pick("alpha-light-10", "overlay-simple-overlay-hover"),
         info: c("state-fg-info"),
         // --v2-elevation-raised: a 0.5px ring over two drop shadows.
-        ring: if dark { c("alpha-light-16") } else { c("alpha-dark-8") },
-        shadow: if dark { c("alpha-dark-30") } else { c("alpha-dark-8") },
-        shadow_far: if dark { c("alpha-dark-30") } else { c("alpha-dark-4") },
-        raised: elevation(&t, dark, 2.0),
-        floating: elevation(&t, dark, 8.0),
-        overlay: elevation(&t, dark, 16.0),
-        frost: t.alpha(c("background-bg-base"), 0.92),
-        success,
-        danger,
-        warning: c("state-fg-warning"),
-        bg_accent: c("background-bg-accent"),
-        interactive: c("icon-interactive-base"),
-        search_bg: t.alpha(layer2, 0.6),
+        ring: pick("alpha-light-16", "alpha-dark-8"),
+        shadow: pick("alpha-dark-30", "alpha-dark-8"),
+        shadow_far: pick("alpha-dark-30", "alpha-dark-4"),
+        raised: elevation(&t, dark, 2.0), floating: elevation(&t, dark, 8.0), overlay: elevation(&t, dark, 16.0),
+        frost: t.alpha(c("background-bg-base"), 0.92), success, danger,
+        warning: c("state-fg-warning"), bg_accent: c("background-bg-accent"),
+        interactive: c("icon-interactive-base"), search_bg: t.alpha(layer2, 0.6),
         // color-mix(in oklch, text-base 8%, transparent)
         inline_code_bg: t.alpha(text, 0.08),
         selection: t.alpha(c("text-text-accent"), 0.3),
         field_selection: rune::SelectionStyle::chromium(),
         timeline_selection: if dark { t.alpha(c("blue-400"), 0.25) } else { t.alpha(c("blue-1100"), 0.1) },
-        cancelled: if dark { c("state-fg-warning") } else { c("yellow-900") },
+        cancelled: pick("state-fg-warning", "yellow-900"),
         avatar_fg: c("avatar-fg"),
-        avatars: [
-            avatar("orange"),
-            avatar("yellow"),
-            avatar("cyan"),
-            avatar("green"),
-            avatar("red"),
-            avatar("pink"),
-            avatar("blue"),
-            avatar("purple"),
-            avatar("gray"),
-        ],
+        avatars: ["orange", "yellow", "cyan", "green", "red", "pink", "blue", "purple", "gray"].map(avatar),
         q: Question {
-            layer4: c("background-bg-layer-04"),
-            border_strong: c("border-border-strong"),
+            layer4: c("background-bg-layer-04"), border_strong: c("border-border-strong"),
             // Light: `blue-100`, which Desktop's themes don't carry; they get a wash of their blue.
             selected: if dark {
                 t.alpha(c("blue-500"), 0x26 as f32 / 255.0)
             } else if themed {
                 t.alpha(c("blue-500"), 0x14 as f32 / 255.0)
             } else {
-                rune::color::hex("#f5f8ff").unwrap_or(Color::WHITE)
+                hex_or("#f5f8ff", Color::WHITE)
             },
             neutral: c("background-bg-button-neutral"),
-            neutral_ring: if dark { c("alpha-light-20") } else { c("alpha-dark-14") },
-            neutral_shadow: if dark { c("alpha-dark-40") } else { c("alpha-dark-10") },
+            neutral_ring: pick("alpha-light-20", "alpha-dark-14"),
+            neutral_shadow: pick("alpha-dark-40", "alpha-dark-10"),
             submit: c("background-bg-icon-button-contrast"),
-            submit_ring: if dark { c("alpha-light-40") } else { c("grey-800") },
-            submit_text: if dark { c("text-text-inverse") } else { c("text-text-contrast") },
-            contrast_text: c("text-text-contrast"),
-            focus: c("border-border-focus"),
-            dot: c("grey-300"),
+            submit_ring: pick("alpha-light-40", "grey-800"),
+            submit_text: pick("text-text-inverse", "text-text-contrast"),
+            contrast_text: c("text-text-contrast"), focus: c("border-border-focus"), dot: c("grey-300"),
         },
     }
 }
@@ -579,7 +515,7 @@ fn elevation(t: &Theme, dark: bool, far: f32) -> [Shadow; 4] {
 #[allow(clippy::too_many_arguments)]
 fn diff_ink(t: &Theme, themed: bool, dark: bool, add: Color, del: Color, text: Color, bg: Color) -> DiffInk {
     let ramp = |name: &str, or: Color| if themed { or } else { t.try_color(name).unwrap_or(or) };
-    let hex = |s: &str, or: Color| if themed { or } else { rune::color::hex(s).unwrap_or(or) };
+    let hex = |s: &str, or: Color| if themed { or } else { hex_or(s, or) };
     let (green, red) = (ramp("green-600", add), ramp("red-600", del));
     let fill = if dark { 0.1 } else { 0.05 };
     let word = if dark { 0.4 } else { 0.2 };
@@ -662,7 +598,7 @@ where
 {
     let cache = slot.get_or_init(|| Mutex::new(HashMap::new()));
     {
-        let mut map = cache.lock().unwrap_or_else(|e| e.into_inner());
+        let mut map = lock_map(cache);
         if let Some(v) = map.get(&key) {
             return Arc::clone(v);
         }
@@ -671,7 +607,7 @@ where
     let built = Arc::new(build());
     let latest = crate::themes::generation();
     if latest == generation {
-        let mut map = cache.lock().unwrap_or_else(|e| e.into_inner());
+        let mut map = lock_map(cache);
         map.retain(|k, _| key_gen(k) == latest);
         if let Some(existing) = map.get(&key) {
             return Arc::clone(existing);
@@ -752,7 +688,7 @@ fn kit_from(p: &Pal) -> Kit {
     }
     // The system contrast theme (`forced-colors: active`): fields draw a text-colour edge and
     // focus as a ring in its highlight, the accent there (opencode#65100).
-    k.forced = crate::themes::all().get(p.theme).is_some_and(|i| i.id == crate::themes::CONTRAST).then_some(p.bg_accent);
+    k.forced = is_contrast(p.theme).then_some(p.bg_accent);
     k
 }
 

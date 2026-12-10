@@ -118,18 +118,24 @@ pub(crate) enum SeedOutcome {
     Failed { settled: bool, report: String },
 }
 
+fn seed_scratch_dir() -> PathBuf {
+    std::env::temp_dir().join(format!("opencode-rune-seed-{}", std::process::id()))
+}
+
+fn recent_tabs_from_snap(dir: &Path, snap: &snapshot::Snapshot) -> Option<(Value, Value)> {
+    let mut notes = Vec::new();
+    let legacy = LegacyStores::load(dir, &mut notes);
+    let state = OfficialState::new(snap.conn_opt(), snap.has_table("state"), &legacy);
+    recent_tabs_from_state(&state)
+}
+
 /// The tabs (`tabs`, `tabs.info`) of the window Desktop wrote last, obeying the exact same
 /// deterministic channel-priority selection and read-only guarantees as first-run [`collect`].
 pub fn recent_tabs_in(dirs: &[PathBuf]) -> Option<(Value, Value)> {
-    let scratch = std::env::temp_dir().join(format!("opencode-rune-seed-{}", std::process::id()));
+    let scratch = seed_scratch_dir();
     let res = [true, false].into_iter().find_map(|in_place| {
-        let PickResult::Picked(dir, snap) = pick_dir(dirs, &scratch, in_place) else {
-            return Some(None);
-        };
-        let mut notes = Vec::new();
-        let legacy = LegacyStores::load(&dir, &mut notes);
-        let state = OfficialState::new(snap.conn_opt(), snap.has_table("state"), &legacy);
-        let res = recent_tabs_from_state(&state);
+        let PickResult::Picked(dir, snap) = pick_dir(dirs, &scratch, in_place) else { return Some(None) };
+        let res = recent_tabs_from_snap(&dir, &snap);
         snap.held().then_some(res)
     });
     let _ = std::fs::remove_dir_all(&scratch);
@@ -139,12 +145,9 @@ pub fn recent_tabs_in(dirs: &[PathBuf]) -> Option<(Value, Value)> {
 /// Legacy single-file helper kept safe via a private read (never writes `-shm` beside `db`).
 pub fn recent_tabs(db: &Path) -> Option<(Value, Value)> {
     let dir = db.parent()?;
-    let scratch = std::env::temp_dir().join(format!("opencode-rune-seed-{}", std::process::id()));
+    let scratch = seed_scratch_dir();
     let snap = open_snapshot(dir, &scratch).ok()?;
-    let mut notes = Vec::new();
-    let legacy = LegacyStores::load(dir, &mut notes);
-    let state = OfficialState::new(snap.conn_opt(), snap.has_table("state"), &legacy);
-    let res = recent_tabs_from_state(&state);
+    let res = recent_tabs_from_snap(dir, &snap);
     drop(snap);
     let _ = std::fs::remove_dir_all(&scratch);
     res
@@ -221,15 +224,25 @@ pub(crate) struct SeedBundle {
     pub(super) notes: Vec<String>,
 }
 
-fn push_budgeted(
-    dst: &mut Vec<(String, String, String)>,
-    budget: &mut usize,
-    max_single: usize,
-    name: String,
-    key: String,
-    val: String,
-    notes: &mut Vec<String>,
-) {
+fn parse_doc_strict(raw: &str, conn: Option<&rusqlite::Connection>, has_blobs: bool) -> Result<Value, String> {
+    match conn {
+        Some(c) => parse_official_doc_strict(raw, c, has_blobs),
+        None => parse_legacy_doc_strict(raw),
+    }
+}
+
+fn read_window_frame(dir: &Path, file: &str, default_size: (u32, u32), notes: &mut Vec<String>) -> Option<WindowFrame> {
+    match read_capped(&dir.join(file), MAX_WINDOW_STATE_BYTES) {
+        Ok(Some(raw)) => serde_json::from_str::<Value>(&raw).ok().and_then(|v| parse_window_frame(&v, default_size)),
+        Ok(None) => None,
+        Err(e) => {
+            notes.push(format!("skipped {file}: {e}"));
+            None
+        }
+    }
+}
+
+fn push_budgeted(dst: &mut Vec<(String, String, String)>, budget: &mut usize, max_single: usize, name: String, key: String, val: String, notes: &mut Vec<String>) {
     if val.len() <= max_single && val.len() <= *budget {
         *budget -= val.len();
         dst.push((name, key, val));
@@ -269,20 +282,16 @@ fn collect_bundle(dir: &Path, snap: &snapshot::Snapshot, now_ms: i64) -> Result<
 
     // 1. Settings (`settings.v3`, `rune.settings`, `language`, `zoom`, onboarding flag).
     let ext = extract_settings(&state, &native_settings, &renderer, &mut notes)?;
-    if let Some(v3) = ext.v3_json {
-        push_budgeted(&mut global_rows, &mut global_budget, MAX_WINDOW_VALUE_BYTES, "opencode.global.dat".into(), "settings.v3".into(), v3, &mut notes);
-    }
-    if let Some(rs) = ext.rune_settings_json {
-        push_budgeted(&mut global_rows, &mut global_budget, MAX_WINDOW_VALUE_BYTES, "opencode.global.dat".into(), "rune.settings".into(), rs, &mut notes);
-    }
-    if let Some(lang) = ext.language_json {
-        push_budgeted(&mut global_rows, &mut global_budget, 1024, "opencode.global.dat".into(), "language".into(), lang, &mut notes);
-    }
-    if let Some(zoom) = ext.zoom_json {
-        push_budgeted(&mut global_rows, &mut global_budget, 64, "opencode.global.dat".into(), "zoom".into(), zoom, &mut notes);
-    }
-    if ext.onboarding_complete {
-        push_budgeted(&mut global_rows, &mut global_budget, 16, "opencode.settings".into(), "firstLaunchOnboardingComplete".into(), "true".into(), &mut notes);
+    for (max, ns, key, val) in [
+        (MAX_WINDOW_VALUE_BYTES, "opencode.global.dat", "settings.v3", ext.v3_json),
+        (MAX_WINDOW_VALUE_BYTES, "opencode.global.dat", "rune.settings", ext.rune_settings_json),
+        (1024, "opencode.global.dat", "language", ext.language_json),
+        (64, "opencode.global.dat", "zoom", ext.zoom_json),
+        (16, "opencode.settings", "firstLaunchOnboardingComplete", ext.onboarding_complete.then(|| "true".to_owned())),
+    ] {
+        if let Some(val) = val {
+            push_budgeted(&mut global_rows, &mut global_budget, max, ns.into(), key.into(), val, &mut notes);
+        }
     }
 
     // 2. Raw `layout` (read once to extract panes + review fallbacks, then SLIMMED before storing!).
@@ -440,10 +449,7 @@ fn collect_bundle(dir: &Path, snap: &snapshot::Snapshot, now_ms: i64) -> Result<
                             if let Some((draft_ns, draft_k)) = official_key.split_once(':')
                                 && let Some(legacy_raw) = state.get_legacy_draft_state(draft_ns, draft_k, MAX_SEED_DOC_BYTES)
                             {
-                                let val = match conn {
-                                    Some(c) => parse_official_doc_strict(&legacy_raw, c, has_blobs)?,
-                                    None => parse_legacy_doc_strict(&legacy_raw)?,
-                                };
+                                let val = parse_doc_strict(&legacy_raw, conn, has_blobs)?;
                                 return convert_composer_value(&val, conn, has_blobs, &mut draft_blobs, &mut draft_budget);
                             }
                             Ok(None)
@@ -490,11 +496,7 @@ fn collect_bundle(dir: &Path, snap: &snapshot::Snapshot, now_ms: i64) -> Result<
                                 Ok(Some(raw_doc)) => {
                                     let mut draft_blobs = Vec::new();
                                     let mut draft_budget = blob_budget;
-                                    let parsed = match conn {
-                                        Some(c) => parse_official_doc_strict(&raw_doc, c, has_blobs),
-                                        None => parse_legacy_doc_strict(&raw_doc),
-                                    };
-                                    match parsed.and_then(|val| {
+                                    match parse_doc_strict(&raw_doc, conn, has_blobs).and_then(|val| {
                                         convert_composer_value(&val, conn, has_blobs, &mut draft_blobs, &mut draft_budget)
                                     }) {
                                         Ok(Some(rune_doc)) => {
@@ -580,31 +582,13 @@ fn collect_bundle(dir: &Path, snap: &snapshot::Snapshot, now_ms: i64) -> Result<
             optional_window_rows.push((ns.clone(), "tabs.closed".into(), v));
         }
 
-        match read_capped(&dir.join(format!("window-state-{wid}.json")), MAX_WINDOW_STATE_BYTES) {
-            Ok(Some(raw)) => {
-                if let Some(frame) = serde_json::from_str::<Value>(&raw)
-                    .ok()
-                    .and_then(|v| parse_window_frame(&v, MAIN_DEFAULT_SIZE))
-                {
-                    frames.push((wid.clone(), frame));
-                }
-            }
-            Ok(None) => {}
-            Err(e) => notes.push(format!("skipped window-state-{wid}.json: {e}")),
+        if let Some(frame) = read_window_frame(dir, &format!("window-state-{wid}.json"), MAIN_DEFAULT_SIZE, &mut notes) {
+            frames.push((wid.clone(), frame));
         }
     }
 
     // Pop-out Settings window frame (never appended to `windowIds`).
-    let settings_frame = match read_capped(&dir.join("window-state-settings.json"), MAX_WINDOW_STATE_BYTES) {
-        Ok(Some(raw)) => serde_json::from_str::<Value>(&raw)
-            .ok()
-            .and_then(|v| parse_window_frame(&v, SETTINGS_DEFAULT_SIZE)),
-        Ok(None) => None,
-        Err(e) => {
-            notes.push(format!("skipped window-state-settings.json: {e}"));
-            None
-        }
-    };
+    let settings_frame = read_window_frame(dir, "window-state-settings.json", SETTINGS_DEFAULT_SIZE, &mut notes);
 
     // Spend remaining window budget on optional per-window rows only after all windows' critical rows fit.
     for (ns, k, v) in optional_window_rows {

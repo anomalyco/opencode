@@ -25,7 +25,7 @@ pub use boot::{BootReport, Opening};
 pub use import::{ImportConfig, ImportGroup};
 pub use schema::SCHEMA_VERSION;
 
-use crate::{BootPacket, Cmd, FlushReason, FlushReport, Loaded, Storage};
+use crate::{Cmd, FlushReason, FlushReport, Loaded, Storage};
 
 /// Where the database is and what the open needs. Only this type names paths.
 pub struct StorageConfig {
@@ -120,10 +120,6 @@ impl Storage {
         (storage, report)
     }
 
-    /// [`Storage::open`] with the boot packet stage A read.
-    pub fn open_with_boot(config: StorageConfig) -> (Storage, BootReport, BootPacket) {
-        boot::open(config)
-    }
 
     /// The open on its own thread, started at once: call it first thing in `main`, take
     /// [`Opening::boot`] where the first frame is built and [`Opening::storage`] after it.
