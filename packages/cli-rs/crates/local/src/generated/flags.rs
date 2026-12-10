@@ -19,6 +19,7 @@ pub const FLAGS: &[&str] = &[
     "sqlite_fts",
     "litellm",
     "portkey",
+    "kong",
     "browser_stream_tunnel",
     "identities",
     "rich_media",

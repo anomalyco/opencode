@@ -558,6 +558,49 @@ The connected account needs Copilot Chat access. If GitHub reports no entitlemen
 organization to assign a Copilot seat, then connect again. OpenCode fetches the account's current model list after login
 and whenever the active Copilot account changes.
 
+## Kong AI Gateway
+
+<Callout type="warning">
+  Kong AI Gateway support is experimental and may change in any release. It is on in dev builds; in releases, turn it
+  on with `"experimental": { "kong": true }` or `OPENCODE_FLAGS=kong`.
+</Callout>
+
+Point OpenCode at a Kong route that runs the [AI Proxy](https://developer.konghq.com/plugins/ai-proxy/) or AI Proxy
+Advanced plugin in its default OpenAI format. Use the route's URL as Kong serves it, without `/chat/completions`. Run
+`/connect`, select Kong AI Gateway, and enter the route URL and your key; the URL is skipped when config or
+`KONG_BASE_URL` sets it. You can also provide `KONG_API_KEY` to the OpenCode server. The key goes in the `apikey` header
+that Kong's [key-auth](https://developer.konghq.com/plugins/key-auth/) plugin reads by default; for a route whose
+`key_names` name another header, set that header in `headers` instead of saving a key.
+
+Kong has no endpoint that lists models. When a route answers `GET <route>/models` with an OpenAI model list, as Kong's
+guides set up for clients that need one, OpenCode adds those models and refreshes them every 10 minutes. Otherwise list
+the model IDs under `models`. A route that pins one model in AI Proxy takes only that ID. Models that
+models.dev knows, such as `gpt-5.2` or `openai/gpt-5.2`, get its limits, tool and image support and reasoning efforts;
+configured values win.
+
+```jsonc title="opencode.jsonc"
+{
+  "$schema": "https://opencode.ai/config.json",
+  "experimental": { "kong": true },
+  "providers": {
+    "kong": {
+      "settings": { "baseURL": "https://kong.example.com/openai" },
+      "models": {
+        "gpt-5.2": {},
+        "coder": { "modelID": "house-coder", "limit": { "context": 128000, "output": 16000 } },
+      },
+    },
+  },
+}
+```
+
+Coding agents send large requests. Raise the AI Proxy plugin's `max_request_body_size` on the route, which defaults to
+8 KB in Kong 3.9; a request over it fails with "request body doesn't contain valid prompts".
+
+Discovery authenticates like chat requests. For a route behind Kong's OpenID Connect plugin, set the provider's
+`identity` to one of your `identities` (experimental): `/connect` then offers only its sign-in, and discovery and chat
+send its token. A token in `headers` works too, for example `"Authorization": "Bearer {env:KONG_TOKEN}"`.
+
 ## Ollama
 
 Start Ollama and pull a model. OpenCode probes `http://127.0.0.1:11434`, discovers completion models, and adds them to

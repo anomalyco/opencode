@@ -1489,6 +1489,7 @@ declare module "opencode:plugin" {
       sqlite_fts?: boolean
       litellm?: boolean
       portkey?: boolean
+      kong?: boolean
       browser_stream_tunnel?: boolean
       identities?: boolean
       rich_media?: boolean
