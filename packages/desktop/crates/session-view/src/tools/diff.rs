@@ -5,6 +5,8 @@
 //! (`hunkSeparators: "simple"`, as a tool's partial patch has). Each hunk's sides are coloured
 //! as whole chunks, so a comment or string that spans lines keeps its colour.
 
+use std::borrow::Cow;
+use std::hash::{Hash, Hasher};
 use std::ops::Range;
 use std::rc::Rc;
 use std::sync::Arc;
@@ -12,6 +14,7 @@ use std::sync::Arc;
 use rune::{El, Span, col, el, row, text};
 use rune_kit::diff::{FileDiff, Line, LineKind};
 use rune_kit::syntax::{Highlight, SyntaxTheme};
+use rustc_hash::FxHasher;
 
 use super::diff_cache::{Item, PreparedDiff};
 use crate::palette::Pal;
@@ -26,6 +29,159 @@ const TAB: &str = "  ";
 /// builds, highlights and lays out the ones in view, not all of them (64 × 24 pt = 1,536 pt).
 const VIRTUAL: usize = 64;
 
+/// Stack-allocated UTF-8 key buffer (max 61 ASCII bytes: `"d{16-hex}-l-{20-dec}-{20-dec}"`)
+/// so per-row `rune::memo` lookups and non-virtual `.key(...)` calls perform zero `format!`
+/// allocations.
+struct StackRowKey {
+    buf: [u8; 64],
+    len: usize,
+}
+
+impl StackRowKey {
+    #[inline]
+    fn new() -> Self {
+        Self {
+            buf: [0; 64],
+            len: 0,
+        }
+    }
+
+    #[inline]
+    fn push_bytes(&mut self, src: &[u8]) {
+        let end = self.len.saturating_add(src.len()).min(self.buf.len());
+        let take = end - self.len;
+        self.buf[self.len..end].copy_from_slice(&src[..take]);
+        self.len = end;
+    }
+
+    #[inline]
+    fn push_dec(&mut self, mut n: usize) {
+        let mut tmp = [0u8; 20];
+        let mut i = tmp.len();
+        loop {
+            i -= 1;
+            tmp[i] = b'0' + (n % 10) as u8;
+            n /= 10;
+            if n == 0 {
+                break;
+            }
+        }
+        self.push_bytes(&tmp[i..]);
+    }
+
+    #[inline]
+    fn push_hex(&mut self, mut n: u64) {
+        const HEX: &[u8; 16] = b"0123456789abcdef";
+        let mut tmp = [0u8; 16];
+        let mut i = tmp.len();
+        loop {
+            i -= 1;
+            tmp[i] = HEX[(n & 0xf) as usize];
+            n >>= 4;
+            if n == 0 {
+                break;
+            }
+        }
+        self.push_bytes(&tmp[i..]);
+    }
+
+    #[inline]
+    fn unscoped(item: Item) -> Self {
+        let mut k = Self::new();
+        match item {
+            Item::Separator(hi) => {
+                k.push_bytes(b"sep-");
+                k.push_dec(hi);
+            }
+            Item::Line(hi, li) => {
+                k.push_bytes(b"l-");
+                k.push_dec(hi);
+                k.push_bytes(b"-");
+                k.push_dec(li);
+            }
+        }
+        k
+    }
+
+    #[inline]
+    fn scoped(scope: u64, item: Item) -> Self {
+        let mut k = Self::new();
+        k.push_bytes(b"d");
+        k.push_hex(scope);
+        match item {
+            Item::Separator(hi) => {
+                k.push_bytes(b"-s-");
+                k.push_dec(hi);
+            }
+            Item::Line(hi, li) => {
+                k.push_bytes(b"-l-");
+                k.push_dec(hi);
+                k.push_bytes(b"-");
+                k.push_dec(li);
+            }
+        }
+        k
+    }
+
+    #[inline]
+    fn as_str(&self) -> &str {
+        std::str::from_utf8(&self.buf[..self.len]).unwrap_or("")
+    }
+}
+
+/// Formats a `u32` line number into a stack buffer without heap allocation.
+#[inline]
+fn fmt_line_no(n: u32, buf: &mut [u8; 16]) -> &str {
+    let mut i = buf.len();
+    let mut v = n;
+    loop {
+        i -= 1;
+        buf[i] = b'0' + (v % 10) as u8;
+        v /= 10;
+        if v == 0 {
+            break;
+        }
+    }
+    std::str::from_utf8(&buf[i..]).unwrap_or("")
+}
+
+/// Narrow visual stamp covering every theme, syntax-theme, palette, readability, font-metric, and
+/// gutter-width input to a rendered diff row (`rune::memo` folds window scale/env in automatically).
+fn pal_stamp(p: &Pal, theme: &SyntaxTheme, ch: f32, numbers: f32) -> u64 {
+    let mut h = FxHasher::default();
+    (
+        p.dark,
+        p.theme,
+        p.forced,
+        p.readable,
+        p.generation,
+        opencode_ui::readability::stamp(),
+        rune::text::font_epoch(),
+        ch.to_bits(),
+        numbers.to_bits(),
+        theme,
+    )
+        .hash(&mut h);
+    for c in [
+        p.faint,
+        p.timeline_selection,
+        p.syntax.parameter,
+        p.diff.add_line,
+        p.diff.add_bar,
+        p.diff.del_line,
+        p.diff.del_bar,
+        p.diff.add_word,
+        p.diff.add_word_text,
+        p.diff.del_word,
+        p.diff.del_word_text,
+        p.diff.hover,
+        p.diff.separator,
+    ] {
+        [c.r, c.g, c.b, c.a].map(f32::to_bits).hash(&mut h);
+    }
+    h.finish()
+}
+
 /// What every line of a change draws with.
 #[derive(Clone)]
 struct Look {
@@ -34,6 +190,7 @@ struct Look {
     font: rune::TextStyle,
     ch: f32,
     numbers: f32,
+    pal_stamp: u64,
     /// Newly created file (`[data-slot="accordion-item"][data-type="add"]`, `timeline-next.css:89-96`):
     /// renders plain syntax-highlighted code on neutral `code_bg` without green addition fills or bars.
     plain_add: bool,
@@ -45,12 +202,24 @@ impl Look {
         let ch = rune::text::measure("0", &[], font, None).0;
         let most = fd.hunks.iter().map(|h| (h.old_start + h.old_count).max(h.new_start + h.new_count)).max().unwrap_or(1);
         // Numbers sit 2ch in (room for the bar), right-aligned in at least 3ch; code starts 2ch on.
-        let numbers = ch * (2.0 + most.to_string().len().max(3) as f32);
-        Look { p: *p, theme: syntax(p), font, ch, numbers, plain_add }
+        let digits = most.checked_ilog10().map_or(1, |d| d as usize + 1).max(3);
+        let numbers = ch * (2.0 + digits as f32);
+        let theme = syntax(p);
+        let pal_stamp = pal_stamp(p, &theme, ch, numbers);
+        Look {
+            p: *p,
+            theme,
+            font,
+            ch,
+            numbers,
+            pal_stamp,
+            plain_add,
+        }
     }
 
-    /// Line `li` of hunk `hi`, `highlights` its syntax colours from its line's start.
-    fn line(&self, l: &Line, hi: usize, li: usize, highlights: &[Highlight]) -> El {
+    /// Line `l` with syntax `highlights` from its line's start (unkeyed root so callers attach a
+    /// stack-formatted key or wrap in `rune::memo` without replacing an existing root key).
+    fn line_el(&self, l: &Line, highlights: &[Highlight]) -> El {
         let p = &self.p;
         let (fill, ink, bar, number) = match l.kind {
             LineKind::Added if self.plain_add => (None, p.faint, None, l.new),
@@ -67,15 +236,16 @@ impl Look {
             spans.extend(l.changes.iter().map(|r| Span::new(r.start, r.end).bg(word.0, 0.0).color(word.1)));
         }
         let (shown, spans) = expand_tabs(&l.text, spans);
+        let mut num_buf = [0u8; 16];
+        let num_str = number.map_or("", |n| fmt_line_no(n, &mut num_buf));
         let (font, ch) = (self.font, self.ch);
         let mut line = row()
-            .key(format!("l-{hi}-{li}"))
             .w_full()
             .min_h(ROW)
             .items_start()
             .child(
                 row().key("n").w(self.numbers).h(ROW).justify_end().center_y()
-                    .child(text(number.map(|n| n.to_string()).unwrap_or_default()).font(font).color(ink)),
+                    .child(text(num_str).font(font).color(ink)),
             )
             // Changed words round at Pierre's 3 px (`[data-diff-span] { border-radius: 3px }`).
             .child(readable(p, text(shown).font(font).color(p.syntax.parameter).spans(spans).span_radius(3.0).wrap_anywhere()).grow(1.0).min_w(0.0).pl(2.0 * ch).pr(ch));
@@ -91,30 +261,34 @@ impl Look {
         line
     }
 
-    fn separator(&self, hi: usize) -> El {
-        el().key(format!("sep-{hi}")).w_full().h(ROW).fill(self.p.diff.separator)
+    fn separator_el(&self) -> El {
+        el().w_full().h(ROW).fill(self.p.diff.separator)
     }
 }
 
 /// `fd`'s hunks, each line on its own row; pass `plain_add = true` for newly created files
-/// (`timeline-next.css:89-96`) so code reads plain without green addition washes.
-pub fn view<S: 'static>(p: &Pal, fd: Rc<FileDiff>, plain_add: bool) -> El {
+/// (`timeline-next.css:89-96`) so code reads plain without green addition washes, and a per-card
+/// `scope` identifying this mounted diff instance so virtualized row memos never collide across
+/// cards sharing a [`PreparedDiff`].
+pub(super) fn view<S: 'static>(p: &Pal, fd: Rc<FileDiff>, plain_add: bool, scope: u64) -> El {
     let look = Look::new(p, &fd, plain_add);
     let prepared = super::diff_cache::prepare(&fd, language(&fd));
     // Code reads left to right in any window: numbers and bars at the left.
     let out = col().key("diff").dir(rune::Direction::Ltr).w_full().fill(p.code_bg);
     if prepared.items().len() > VIRTUAL {
-        return virtual_view::<S>(look, fd, prepared, out);
+        return virtual_view::<S>(look, fd, prepared, scope, out);
     }
     let mut out = out;
     for (hi, h) in fd.hunks.iter().enumerate() {
         if hi > 0 {
-            out = out.child(look.separator(hi));
+            let key = StackRowKey::unscoped(Item::Separator(hi));
+            out = out.child(look.separator_el().key(key.as_str()));
         }
         let hunk = prepared.hunk(hi, h);
         for (li, l) in h.lines.iter().enumerate() {
             let highlights: &[Highlight] = hunk.map_or(&[], |cached| cached.line_highlights(li));
-            out = out.child(look.line(l, hi, li, highlights));
+            let key = StackRowKey::unscoped(Item::Line(hi, li));
+            out = out.child(look.line_el(l, highlights).key(key.as_str()));
         }
     }
     out
@@ -122,26 +296,79 @@ pub fn view<S: 'static>(p: &Pal, fd: Rc<FileDiff>, plain_add: bool) -> El {
 
 /// [`view`]'s rows built by index: each hunk coloured as a whole the first time one of its
 /// lines shows, and its colours split by line once — reused across view rebuilds via
-/// [`PreparedDiff`] while resolving palette, wrap width, selection, and virtual rows fresh.
-fn virtual_view<S: 'static>(look: Look, fd: Rc<FileDiff>, prepared: Arc<PreparedDiff>, out: El) -> El {
+/// [`PreparedDiff`]. Virtual row keys and `rune::memo` IDs share the exact same per-card scoped
+/// key string so memo hits match `virtual_rows` keys with zero `row.set_key` reallocations and
+/// never collide when multiple cards share one [`PreparedDiff`].
+fn virtual_view<S: 'static>(
+    look: Look,
+    fd: Rc<FileDiff>,
+    prepared: Arc<PreparedDiff>,
+    scope: u64,
+    out: El,
+) -> El {
     let count = prepared.items().len();
-    let version = prepared.rows_version();
+    let version = (prepared.rows_version(), scope);
+    let prepared_id = prepared.id();
+    let memoize_rows = prepared.was_cached();
     let keys = Arc::clone(&prepared);
-    let key = move |i: usize| match keys.items()[i] {
-        Item::Line(hi, li) => format!("l-{hi}-{li}"),
-        Item::Separator(hi) => format!("sep-{hi}"),
-    };
     out.growth(rune::GrowthSpec::default())
-        .virtual_rows(count, ROW, move |_: &S, i| key(i).into(), move |_: &S, i| match prepared.items()[i] {
-            Item::Separator(hi) => look.separator(hi),
-            Item::Line(hi, li) => {
-                let h = &fd.hunks[hi];
-                let highlights: &[Highlight] = prepared
-                    .hunk(hi, h)
-                    .map_or(&[], |cached| cached.line_highlights(li));
-                look.line(&h.lines[li], hi, li, highlights)
-            }
-        })
+        .virtual_rows(
+            count,
+            ROW,
+            move |_: &S, i| {
+                Cow::Owned(
+                    StackRowKey::scoped(scope, keys.items()[i])
+                        .as_str()
+                        .to_owned(),
+                )
+            },
+            move |_: &S, i| {
+                let item = prepared.items()[i];
+                match item {
+                    Item::Separator(hi) if memoize_rows => {
+                        let key = StackRowKey::scoped(scope, item);
+                        rune::memo(key.as_str(), (prepared_id, hi, look.pal_stamp), || {
+                            look.separator_el()
+                        })
+                    }
+                    Item::Separator(_) => look.separator_el(),
+                    Item::Line(hi, li) if memoize_rows => {
+                        let h = &fd.hunks[hi];
+                        let l = &h.lines[li];
+                        let number = match l.kind {
+                            LineKind::Removed => l.old,
+                            _ => l.new,
+                        };
+                        let key = StackRowKey::scoped(scope, item);
+                        rune::memo(
+                            key.as_str(),
+                            (
+                                prepared_id,
+                                hi,
+                                li,
+                                look.pal_stamp,
+                                look.plain_add,
+                                number,
+                                l.changes.as_slice(),
+                            ),
+                            || {
+                                let highlights: &[Highlight] = prepared
+                                    .hunk(hi, h)
+                                    .map_or(&[], |cached| cached.line_highlights(li));
+                                look.line_el(l, highlights)
+                            },
+                        )
+                    }
+                    Item::Line(hi, li) => {
+                        let h = &fd.hunks[hi];
+                        let highlights: &[Highlight] = prepared
+                            .hunk(hi, h)
+                            .map_or(&[], |cached| cached.line_highlights(li));
+                        look.line_el(&h.lines[li], highlights)
+                    }
+                }
+            },
+        )
         .virtual_rows_version(version)
         .virtual_overscan(0.5, 0.25)
 }
@@ -215,17 +442,18 @@ impl TabStops {
 /// `line` with each tab two spaces wide, and `spans` moved to match: every span endpoint `at`
 /// moves one byte further per tab at a byte position strictly before it. Endpoints inside a
 /// UTF-8 character, past the line's end, reversed or empty spans move by the same rule.
-pub(super) fn expand_tabs(line: &str, spans: Vec<Span>) -> (String, Vec<Span>) {
+pub(super) fn expand_tabs(line: &str, spans: Vec<Span>) -> (Cow<'_, str>, Vec<Span>) {
     if !line.contains('\t') {
-        return (line.to_owned(), spans);
+        return (Cow::Borrowed(line), spans);
     }
     if spans.is_empty() {
-        return (line.replace('\t', TAB), spans);
+        return (Cow::Owned(line.replace('\t', TAB)), spans);
     }
     // Above `u32::MAX` bytes `t as u32` wraps, so the positions are no longer sorted as `u32`:
     // count them one by one as before.
     if u32::try_from(line.len()).is_err() {
-        return expand_tabs_wide(line, spans);
+        let (shown, spans) = expand_tabs_wide(line, spans);
+        return (Cow::Owned(shown), spans);
     }
     // One pass writes the expanded line and records each tab's position, ascending; every
     // position fits `u32` because the line does.
@@ -243,7 +471,7 @@ pub(super) fn expand_tabs(line: &str, spans: Vec<Span>) -> (String, Vec<Span>) {
     // `partition_point` counts the tabs strictly before `at` in O(log T).
     let shift = |at: u32| at + (TAB.len() as u32 - 1) * tabs.partition_point(|&t| t < at) as u32;
     let spans = spans.into_iter().map(|s| Span { start: shift(s.start), end: shift(s.end), ..s }).collect();
-    (shown, spans)
+    (Cow::Owned(shown), spans)
 }
 
 /// [`expand_tabs`] for a line longer than `u32::MAX` bytes: each endpoint counts every tab.

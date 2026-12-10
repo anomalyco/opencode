@@ -5,19 +5,20 @@
 //! across context and removal lines), and a content-derived `virtual_rows_version` in a shared
 //! `Arc<PreparedDiff>`.
 //!
-//! Entries are keyed strictly by immutable diff content identity (dual independent 64-bit hashes
-//! plus structural and per-side byte lengths), resolved syntax language, and built-in highlighter
-//! / lexer digest (`rune_kit::syntax::LEXER_DIGEST`) — never by file path or row count alone —
-//! while palette colours, font metrics, wrap width, selection, and virtual rows remain resolved
-//! fresh per view.
+//! Lookups check a primary `Weak<FileDiff>` pointer-identity tier first (`O(1)` per cached card
+//! with zero hunk walking or hashing), falling back to immutable diff content identity (dual
+//! independent 64-bit hashes plus structural and per-side byte lengths), resolved syntax language,
+//! and built-in highlighter / lexer digest (`rune_kit::syntax::LEXER_DIGEST`) — never by file path
+//! or row count alone — while palette colours, font metrics, wrap width, selection, and virtual
+//! rows remain resolved fresh per view.
 
 use std::cell::{Cell, RefCell};
 use std::collections::VecDeque;
 use std::collections::hash_map::DefaultHasher;
 use std::hash::{Hash, Hasher};
 use std::ops::Range;
-use std::rc::Rc;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::rc::{Rc, Weak};
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, OnceLock};
 
 use rune_kit::diff::{FileDiff, Hunk, LineKind};
@@ -34,6 +35,10 @@ const DIFF_PREP_MAX_BYTES: usize = 4 << 20;
 /// Periodic maintenance trim limits; full rest clears completely.
 const DIFF_PREP_MAINT_CAP: usize = 4;
 const DIFF_PREP_MAINT_BYTES: usize = 256 << 10;
+
+/// Monotonic unique identifier assigned to each [`PreparedDiff`] so virtualized row `rune::memo`
+/// versions invalidate cleanly if a diff is evicted and rebuilt.
+static NEXT_PREPARED_ID: AtomicU64 = AtomicU64::new(1);
 
 /// One row of a diff: a hunk's line, or the quiet separator row between two hunks.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -278,6 +283,8 @@ fn slice_tokens_by_line(
 
 /// Width- and palette-independent prepared state for a single [`FileDiff`].
 pub(super) struct PreparedDiff {
+    id: u64,
+    cached: bool,
     key: DiffKey,
     rows_version: u64,
     items: Box<[Item]>,
@@ -288,6 +295,7 @@ pub(super) struct PreparedDiff {
 
 impl PreparedDiff {
     fn new(key: DiffKey, fd: &FileDiff) -> Self {
+        let id = NEXT_PREPARED_ID.fetch_add(1, Ordering::Relaxed);
         let mut vh = DefaultHasher::new();
         key.hash(&mut vh);
         let rows_version = vh.finish();
@@ -310,8 +318,11 @@ impl PreparedDiff {
                     .len()
                     .saturating_mul(std::mem::size_of::<OnceLock<PreparedHunk>>()),
             );
+        let cached = base_bytes <= DIFF_PREP_MAX_BYTES;
 
         Self {
+            id,
+            cached,
             key,
             rows_version,
             items,
@@ -319,6 +330,16 @@ impl PreparedDiff {
             base_bytes,
             hunk_bytes: AtomicUsize::new(0),
         }
+    }
+
+    pub(super) fn id(&self) -> u64 {
+        self.id
+    }
+
+    /// Whether this preparation fits within `DIFF_PREP_MAX_BYTES` and is retained across commits.
+    /// Oversized uncached diffs skip per-row `rune::memo` so fresh `id`s never churn `MemoCache`.
+    pub(super) fn was_cached(&self) -> bool {
+        self.cached
     }
 
     pub(super) fn items(&self) -> &[Item] {
@@ -353,8 +374,68 @@ impl PreparedDiff {
     }
 }
 
+/// Cache slot pairing a [`PreparedDiff`] with non-owning [`Weak<FileDiff>`] handles for O(1)
+/// pointer-identity hits.
+///
+/// Holding a `Weak<FileDiff>` pins the `RcInner<FileDiff>` control-block address until dropped
+/// (and prevents in-place `Rc::get_mut`/`make_mut`), so checking `w.strong_count() > 0` before
+/// comparing `w.as_ptr()` against `Rc::as_ptr(fd)` makes ABA address aliasing impossible.
+struct CacheEntry {
+    owners: [Weak<FileDiff>; 2],
+    prepared: Arc<PreparedDiff>,
+}
+
+impl CacheEntry {
+    fn new(fd: &Rc<FileDiff>, prepared: Arc<PreparedDiff>) -> Self {
+        Self {
+            owners: [Rc::downgrade(fd), Weak::new()],
+            prepared,
+        }
+    }
+
+    #[inline]
+    fn matches_owner(&self, fd: &Rc<FileDiff>, lang: Option<&'static str>) -> bool {
+        let key = &self.prepared.key;
+        if key.lang != lang
+            || key.highlighter_id != BUILTIN_HIGHLIGHTER_ID
+            || key.lexer_digest != LEXER_DIGEST
+        {
+            return false;
+        }
+        let ptr = Rc::as_ptr(fd);
+        self.owners
+            .iter()
+            .any(|w| w.strong_count() > 0 && std::ptr::eq(w.as_ptr(), ptr))
+    }
+
+    fn record_owner(&mut self, fd: &Rc<FileDiff>) {
+        let ptr = Rc::as_ptr(fd);
+        if self
+            .owners
+            .iter()
+            .any(|w| w.strong_count() > 0 && std::ptr::eq(w.as_ptr(), ptr))
+        {
+            return;
+        }
+        let weak = Rc::downgrade(fd);
+        if let Some(slot) = self.owners.iter_mut().find(|w| w.strong_count() == 0) {
+            *slot = weak;
+        } else {
+            self.owners[1] = std::mem::replace(&mut self.owners[0], weak);
+        }
+    }
+
+    fn prune_dead_owners(&mut self) {
+        for w in &mut self.owners {
+            if w.strong_count() == 0 {
+                *w = Weak::new();
+            }
+        }
+    }
+}
+
 thread_local! {
-    static DIFF_PREP_CACHE: RefCell<VecDeque<Arc<PreparedDiff>>> =
+    static DIFF_PREP_CACHE: RefCell<VecDeque<CacheEntry>> =
         const { RefCell::new(VecDeque::new()) };
     static DIFF_PREP_REST: Cell<bool> = const { Cell::new(false) };
 }
@@ -363,52 +444,79 @@ fn rest_diff_cache() {
     rest_trim(true);
 }
 
-fn trim_to_budget(cache: &mut VecDeque<Arc<PreparedDiff>>, cap: usize, max_bytes: usize) {
+fn promote_hit(cache: &mut VecDeque<CacheEntry>, pos: usize) -> Arc<PreparedDiff> {
+    let last = cache.len().saturating_sub(1);
+    if pos != last
+        && let Some(entry) = cache.remove(pos)
+    {
+        let out = Arc::clone(&entry.prepared);
+        cache.push_back(entry);
+        return out;
+    }
+    Arc::clone(&cache[pos].prepared)
+}
+
+fn trim_to_budget(cache: &mut VecDeque<CacheEntry>, cap: usize, max_bytes: usize) {
     // Unlink any entry that exceeds `max_bytes` on its own first so an oversized entry never
     // evicts smaller healthy entries before being evicted itself.
-    cache.retain(|entry| entry.retained_bytes() <= max_bytes);
-    let mut total = cache
-        .iter()
-        .fold(0usize, |acc, entry| acc.saturating_add(entry.retained_bytes()));
+    cache.retain(|entry| entry.prepared.retained_bytes() <= max_bytes);
+    for entry in cache.iter_mut() {
+        entry.prune_dead_owners();
+    }
+    let mut total = cache.iter().fold(0usize, |acc, entry| {
+        acc.saturating_add(entry.prepared.retained_bytes())
+    });
     while cache.len() > cap || total > max_bytes {
-        let Some(evicted) = cache.pop_front() else { break };
-        total = total.saturating_sub(evicted.retained_bytes());
+        let Some(evicted) = cache.pop_front() else {
+            break;
+        };
+        total = total.saturating_sub(evicted.prepared.retained_bytes());
     }
 }
 
 fn enforce_budget() {
     DIFF_PREP_CACHE.with(|cell| {
-        let Ok(mut cache) = cell.try_borrow_mut() else { return };
+        let Ok(mut cache) = cell.try_borrow_mut() else {
+            return;
+        };
         trim_to_budget(&mut cache, DIFF_PREP_CAP, DIFF_PREP_MAX_BYTES);
     });
 }
 
 /// Returns the cached or newly initialized width-independent [`PreparedDiff`] for `fd` and `lang`.
-pub(super) fn prepare(fd: &FileDiff, lang: Option<&'static str>) -> Arc<PreparedDiff> {
+///
+/// Checks a primary `Weak<FileDiff>` pointer-identity tier first (`O(1)` per cached entry with
+/// zero hunk walking or hashing), falling back to the dual-hash content key for distinct
+/// `Rc<FileDiff>` instances with identical content.
+pub(super) fn prepare(fd: &Rc<FileDiff>, lang: Option<&'static str>) -> Arc<PreparedDiff> {
     DIFF_PREP_REST.with(|done| {
         if !done.get() {
             done.set(true);
             rune::register_thread_rest_hook(rest_diff_cache);
         }
     });
+    // Tier 1: O(1) pointer-identity lookup against live `Weak<FileDiff>` owners (MRU first).
+    let hit = DIFF_PREP_CACHE.with_borrow_mut(|cache| {
+        let pos = cache
+            .iter()
+            .rposition(|entry| entry.matches_owner(fd, lang))?;
+        Some(promote_hit(cache, pos))
+    });
+    if let Some(prepared) = hit {
+        return prepared;
+    }
+    // Tier 2: Content-addressed dual-hash fallback for distinct `Rc<FileDiff>` instances.
     let key = DiffKey::compute(fd, lang);
     DIFF_PREP_CACHE.with_borrow_mut(|cache| {
-        if let Some(pos) = cache.iter().position(|entry| entry.key == key) {
-            let last = cache.len().saturating_sub(1);
-            if pos != last
-                && let Some(entry) = cache.remove(pos)
-            {
-                let out = Arc::clone(&entry);
-                cache.push_back(entry);
-                return out;
-            }
-            return Arc::clone(&cache[pos]);
+        if let Some(pos) = cache.iter().rposition(|entry| entry.prepared.key == key) {
+            cache[pos].record_owner(fd);
+            return promote_hit(cache, pos);
         }
         let prepared = Arc::new(PreparedDiff::new(key, fd));
-        if prepared.retained_bytes() > DIFF_PREP_MAX_BYTES {
+        if !prepared.was_cached() {
             return prepared;
         }
-        cache.push_back(Arc::clone(&prepared));
+        cache.push_back(CacheEntry::new(fd, Arc::clone(&prepared)));
         trim_to_budget(cache, DIFF_PREP_CAP, DIFF_PREP_MAX_BYTES);
         prepared
     })
@@ -418,7 +526,9 @@ pub(super) fn prepare(fd: &FileDiff, lang: Option<&'static str>) -> Arc<Prepared
 /// entry and byte caps during periodic sweeps.
 pub(super) fn rest_trim(full_rest: bool) {
     DIFF_PREP_CACHE.with(|cell| {
-        let Ok(mut cache) = cell.try_borrow_mut() else { return };
+        let Ok(mut cache) = cell.try_borrow_mut() else {
+            return;
+        };
         if full_rest {
             cache.clear();
             cache.shrink_to_fit();
@@ -439,11 +549,10 @@ pub(super) fn cache_bytes() -> usize {
     DIFF_PREP_CACHE.with(|cell| {
         cell.try_borrow().map_or(0, |v| {
             v.capacity()
-                .saturating_mul(std::mem::size_of::<Arc<PreparedDiff>>())
-                .saturating_add(
-                    v.iter()
-                        .fold(0usize, |acc, entry| acc.saturating_add(entry.retained_bytes())),
-                )
+                .saturating_mul(std::mem::size_of::<CacheEntry>())
+                .saturating_add(v.iter().fold(0usize, |acc, entry| {
+                    acc.saturating_add(entry.prepared.retained_bytes())
+                }))
         })
     })
 }

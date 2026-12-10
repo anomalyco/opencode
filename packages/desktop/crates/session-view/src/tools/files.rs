@@ -563,7 +563,14 @@ fn file_item<S: TimelineHost>(s: &S, p: &Pal, cx: Ctx, group: &str, item: &Item,
         let corner = if shape.last && end { RADIUS } else { 0.0 };
         let diffs = item.diffs(chained);
         let plain_add = kind == Kind::Add;
-        let views = col().key("views").w_full().children(diffs.into_iter().map(|fd| super::diff::view::<S>(p, fd, plain_add)));
+        let views = col()
+            .key("views")
+            .w_full()
+            .children(diffs.into_iter().enumerate().map(|(di, fd)| {
+                let mut sh = std::collections::hash_map::DefaultHasher::new();
+                (s.timeline_frame(), cx.session, &k, di).hash(&mut sh);
+                super::diff::view::<S>(p, fd, plain_add, sh.finish())
+            }));
         // Flush under the row, 1 pt up so a uniform 1 pt border overlaps the header's bottom
         // border cleanly and paints continuous rounded bottom corners (non-uniform `border_sides`
         // with `clip_corners` cuts off curved corners). Inner body clips to `corner - 1` so diff
