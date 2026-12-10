@@ -318,6 +318,22 @@ fn fire_half_signal(a: &AppHalf, app: Option<&App>, name: &str, payload: Option<
     })
 }
 
+/// True when no process-wide app halves are running and `MENUBAR_EPOCH` already matches the
+/// current `(0, entry_epoch, entry_store_gen, updater_rev, updater_on)` tuple so `lifecycle::poll`
+/// can take its zero-VM idle fast-exit without desyncing menubar refreshes.
+#[cfg(not(feature = "alloc-sites"))]
+pub(super) fn is_idle_clean(app: &App, entry_epoch: u64, entry_store_gen: u64) -> bool {
+    HALVES.with_borrow(Vec::is_empty)
+        && MENUBAR_EPOCH.get()
+            == Some((
+                0,
+                entry_epoch,
+                entry_store_gen,
+                crate::updater::revision_untracked(app),
+                crate::updater::shared_enabled(),
+            ))
+}
+
 /// Polls every app half once per tick.
 pub fn poll(app: &App, now: f64, tx: &mut Tx) -> bool {
     if POLLED.get() == now {

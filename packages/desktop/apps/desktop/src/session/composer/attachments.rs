@@ -360,7 +360,11 @@ impl Feature<App> for ComposerInputFeature {
             .schedule(
                 crate::tick::stage::DERIVE_COMPOSER,
                 "composer_input.commands",
-                |s, _, tx| s.poll_commands(tx),
+                |s, _, tx| {
+                    let changed = s.poll_commands(tx);
+                    crate::tick::record_slash_poll_stamp(s);
+                    changed
+                },
             )
             .after("mentions.poll");
         // Known: shares `suggestions::SUGGEST` with `composer_input.commands` (and reads

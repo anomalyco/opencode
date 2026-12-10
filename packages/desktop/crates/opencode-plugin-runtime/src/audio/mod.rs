@@ -633,6 +633,22 @@ impl Audio {
         self.reap_vm(plugin, None);
     }
 
+    /// O(1) read-only check for pending audio completions, active playback/capture polling, or
+    /// queued capture level updates that require `poll()`.
+    pub fn has_pending(&self) -> bool {
+        #[cfg(target_arch = "wasm32")]
+        {
+            false
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            self.has_pending.load(Ordering::Acquire)
+                || !self.level_updates.is_empty()
+                || matches!(self.capture, CaptureState::Capturing { .. })
+                || !matches!(self.playback, PlaybackState::Idle)
+        }
+    }
+
     /// Polls active audio playback, speech, and microphone capture via explicit state transitions.
     pub fn poll(&mut self) -> bool {
         #[cfg_attr(target_arch = "wasm32", allow(unused_mut))]

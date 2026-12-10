@@ -424,6 +424,57 @@ pub(super) fn adopt_card_reload(app: &mut App, half: &std::rc::Rc<plugin::Half>,
     }
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct BadgeScopeKey {
+    route: (u64, u64),
+    tabs: (u64, u64),
+    default_dir: (u64, u64),
+    source: (u64, u64),
+    sessions: (u64, u64),
+    checkout: (u64, u64),
+}
+
+/// Per-window untracked badge-scope stamp (registered in `PluginHostFeature::register`).
+#[derive(Default)]
+pub(crate) struct BadgeScopeStamp(std::cell::Cell<Option<BadgeScopeKey>>);
+
+pub(crate) static BADGE_SCOPE_STAMP: opencode_kernel::Slot<BadgeScopeStamp> = opencode_kernel::Slot::new();
+
+#[cfg(not(feature = "alloc-sites"))]
+fn can_fast_exit_idle(app: &App, entry_epoch: u64, entry_store_gen: u64) -> bool {
+    let plugins = rune::Tracked::untracked(&app.plugins);
+    // `precompile::evict_loaded` only evicts loaded (non-dormant) plugins, which requires running VMs.
+    // `shared.images.has_pending()` covers `decoding_count > 0`, including headless SVG `pending_decodes()`.
+    if plugins.list.iter().any(|p| p.script().and_then(Script::vm_id).is_some())
+        || entry_epoch != epoch() || plugins.last_store_gen.get() != entry_store_gen
+        || !app_half::is_idle_clean(app, entry_epoch, entry_store_gen)
+        || dormant::has_work(app)
+        || !plugins.restarts.due.is_empty() || plugins.dormant.records.is_dirty()
+        || matches!(plugins.project, project_request::State::Waiting { .. })
+        || matches!(&plugins.overlay, Overlay::Popover { flyout, .. } if flyout.due().is_some())
+        || plugins.watcher.is_some() || !plugins.events.borrow().is_empty()
+        || !plugins.pending_requests.borrow().is_empty()
+        || plugins.shared.images.borrow().has_pending()
+        || plugins.shared.videos.borrow().has_pending()
+        || plugins.shared.audio.borrow().has_pending()
+        || crate::plugin_host::aux_windows::has_open(app)
+        || (plugins.boot.is_started() && plugins.synced.get() != crate::plugin_host::contrib::epoch())
+    {
+        return false;
+    }
+    let slots = &app.kernel.slots;
+    slots.try_untracked(&crate::plugin_host::native::embeds::machine::EMBEDS)
+        .is_none_or(|e| e.entries.is_empty() && e.pending_cdp.is_empty() && e.inbound_messages.is_empty())
+        && !services::timeline::has_render_reader(app)
+        && slots.try_untracked(&services::timeline::TIMELINE_NAV)
+            .is_none_or(|t| matches!(t.state, services::timeline::TimelineNavState::Idle))
+}
+
+fn maybe_mark_metrics(app: &App, now: f64) {
+    static HAS_FLAG: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    if *HAS_FLAG.get_or_init(|| crate::arg("--plugin-metrics-from").is_some()) { mark(&app.plugins, now); }
+}
+
 /// Runs what is due in every plugin: finished work, timers, process output, server events,
 /// store and contract changes, saved files, and steps their servers' sign-ins. At rest it enters
 /// no VM.
@@ -433,11 +484,24 @@ pub fn poll(app: &mut App, fresh: bool, transcript_fresh: bool, tx: &mut Tx) -> 
     let entry_epoch = epoch();
     let entry_store_gen = services::store::generation();
     if fresh {
+        if let Some(slot) = app.kernel.slots.try_untracked(&BADGE_SCOPE_STAMP) { slot.0.set(None); }
         dormant::prune_mismatched_badges(app);
+    } else if !rune::Tracked::untracked(&app.plugins).dormant.active.badge_scopes.borrow().is_empty() {
+        let scope = BadgeScopeKey {
+            route: (rune::Tracked::id(&app.route), rune::Tracked::version(&app.route)),
+            tabs: (rune::Tracked::id(&app.tabs), rune::Tracked::version(&app.tabs)),
+            default_dir: (rune::Tracked::id(&app.default_dir), rune::Tracked::version(&app.default_dir)),
+            source: (rune::Tracked::id(&app.source), rune::Tracked::version(&app.source)),
+            sessions: (rune::Tracked::id(&app.sessions), rune::Tracked::version(&app.sessions)),
+            checkout: (rune::Tracked::id(app.checkout.tracked()), app.checkout.version()),
+        };
+        let changed = app.kernel.slots.try_untracked(&BADGE_SCOPE_STAMP)
+            .is_none_or(|slot| slot.0.replace(Some(scope)) != Some(scope));
+        if changed { dormant::prune_mismatched_badges(app); }
     }
     servers::poll_actions(app, tx);
     let now = *app.clock;
-    mark(&app.plugins, now);
+    maybe_mark_metrics(app, now);
     // Set and taken through a cell: a hover or visible-rows entry that asked for nothing writes
     // no host state, so the regions showing plugin surfaces keep (the poll that carries out what
     // it asked writes what that changes).
@@ -447,6 +511,14 @@ pub fn poll(app: &mut App, fresh: bool, transcript_fresh: bool, tx: &mut Tx) -> 
     if app.plugins.titlebar_focus.as_deref() != focused_pill {
         app.plugins.titlebar_focus = focused_pill.map(str::to_owned);
         changed = true;
+    }
+    #[cfg(not(feature = "alloc-sites"))]
+    if !changed && can_fast_exit_idle(app, entry_epoch, entry_store_gen) {
+        let ui_changed = crate::plugin_host::ui::tooltip::poll(app, tx)
+            | crate::plugin_host::services::composer_state::poll_route(app);
+        if ui_changed { rune::Tracked::touch(&app.plugins); }
+        app.plugins.clock.set(now);
+        return ui_changed || asked;
     }
     let perf_spans = crate::shell::perf::active_span_handle(app);
     let dormant_woke = dormant::has_work(app)

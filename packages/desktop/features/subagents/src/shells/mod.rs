@@ -130,49 +130,37 @@ pub struct Shells {
     timers: Vec<(i64, Due)>,
     capsule_track: RefCell<capsule::CapsuleTrack>,
     followable: RefCell<FollowableCache>,
+    work_stamp: RefCell<Option<WorkStamp>>,
+    follow_synced: RefCell<Option<FollowSynced>>,
     timer_wake: Cell<Option<(i64, f64)>>, clock_wake: Cell<Option<(i64, f64)>>,
 }
+
+type WorkStampVersions = ((u64, u64, u64), bool, u64, u64, (u64, u64), Option<u64>);
+struct WorkStamp { versions: WorkStampVersions, scope: String, session: Option<String> }
+struct FollowSynced { ver: u64, shown: Vec<(String, String, bool)> }
 
 const FOLLOWABLE_KEPT: usize = 8;
 
 struct FollowableEntry {
-    host_id: (u64, u64, u64),
-    scope: String,
-    session: String,
-    version: u64,
-    first_id: Option<String>,
-    len: usize,
-    calls: Vec<(usize, usize)>,
-    last_used: u64,
+    host_id: (u64, u64, u64), scope: String, session: String, version: u64,
+    first_id: Option<String>, len: usize, calls: Vec<(usize, usize)>, last_used: u64,
 }
 
 #[derive(Default)]
-struct FollowableCache {
-    tick: u64,
-    entries: Vec<FollowableEntry>,
-}
+struct FollowableCache { tick: u64, entries: Vec<FollowableEntry> }
 
 impl Shells {
     /// Currently tracked running shells across all locations.
-    pub fn running(&self) -> &[Shell] {
-        &self.running
-    }
-
+    pub fn running(&self) -> &[Shell] { &self.running }
     /// Replaces the tracked running shells (useful for fixture or story setup).
-    pub fn set_running(&mut self, shells: Vec<Shell>) {
-        self.running = shells;
-    }
-
+    pub fn set_running(&mut self, shells: Vec<Shell>) { self.running = shells; }
     /// Appends one running shell (useful for fixture or story setup).
     pub fn push_running(&mut self, shell: Shell) {
         self.running.retain(|r| r.id != shell.id);
         self.running.push(shell);
     }
-
     /// Whether the capsule was already visible for `session` prior to the current commit.
-    pub fn capsule_seen(&self, session: &str) -> bool {
-        self.capsule_track.borrow().seen(session)
-    }
+    pub fn capsule_seen(&self, session: &str) -> bool { self.capsule_track.borrow().seen(session) }
 
     /// Whether the activity list or a shell's panel is currently open.
     pub fn is_open(&self) -> bool { self.activity.is_open() }
@@ -487,41 +475,87 @@ pub fn sync_capsule(host: &dyn SubagentsHost, active_session: Option<&str>) -> b
     host.shells().capsule_track.borrow_mut().sync(host.server_scope(), active)
 }
 
+fn work_stamp_parts(host: &dyn SubagentsHost) -> Option<WorkStampVersions> {
+    let (sv, rv, iv) = (host.shells_version()?, host.running_sessions_version()?, host.session_infos_version()?);
+    let active = host.active_session_id();
+    let sh = host.shells();
+    let has_bg = sh.has_running_work() || active.is_some_and(|s| sh.running.iter().any(|r| r.session == s)) || jobs::running(host).next().is_some();
+    let tv = match (has_bg, active) { (true, Some(s)) => Some(host.transcript_version(s)?), _ => None };
+    Some((host.host_cache_id(), host.background_activity_enabled(), sv, rv, iv, tv))
+}
+
+fn work_stamp_matches(host: &dyn SubagentsHost) -> bool {
+    let Some(versions) = work_stamp_parts(host) else { return false };
+    host.shells().work_stamp.borrow().as_ref().is_some_and(|s| {
+        s.versions == versions && s.scope == host.server_scope() && s.session.as_deref() == host.active_session_id()
+    })
+}
+
+fn store_work_stamp(host: &dyn SubagentsHost) {
+    let Some(versions) = work_stamp_parts(host) else { return };
+    let (scope, active) = (host.server_scope(), host.active_session_id());
+    let mut slot = host.shells().work_stamp.borrow_mut();
+    if let Some(s) = slot.as_mut() {
+        s.versions = versions;
+        if s.scope != scope { s.scope.clear(); s.scope.push_str(scope); }
+        if s.session.as_deref() != active { s.session = active.map(str::to_owned); }
+    } else {
+        *slot = Some(WorkStamp { versions, scope: scope.to_owned(), session: active.map(str::to_owned) });
+    }
+}
+
 /// Fires due timers, tells the machine when the work changed, syncs timeline console followers,
 /// and ticks the run times each second while the list shows them.
 pub fn poll(host: &mut dyn SubagentsHost, tx: &mut Tx) -> bool {
-    let before = host.shells().activity.clone();
-    let mut changed = false;
+    let was_open = host.shells().activity.is_open();
+    let (mut changed, mut activity_changed) = (false, false);
     let now = host.now_ms();
     // Every poll comes here: the shells are written only when a timer is due, the work changed,
     // a followed shell shows or one stops showing, or the clock passes a second.
-    let (due, later): (Vec<_>, Vec<_>) = if host.shells().timers.iter().any(|(at, _)| *at <= now) {
-        std::mem::take(&mut host.shells_mut().timers).into_iter().partition(|(at, _)| *at <= now)
-    } else {
-        (Vec::new(), Vec::new())
-    };
-    if !due.is_empty() {
+    if host.shells().timers.iter().any(|(at, _)| *at <= now) {
+        let (due, later): (Vec<_>, Vec<_>) = std::mem::take(&mut host.shells_mut().timers).into_iter().partition(|(at, _)| *at <= now);
         host.shells_mut().timers = later;
-    }
-    for (_, d) in due {
-        match d {
-            Due::Machine { attempt, timer: Timer::Stopping } => dispatch(host, Event::StopTimedOut { attempt }),
-            Due::Machine { attempt, timer: Timer::Ending } => dispatch(host, Event::EndedTimedOut { attempt, now }),
-            Due::TailWait { attempt } => dispatch(host, Event::Tail(TailEvent::WaitElapsed { attempt })),
-            Due::FollowWait { id, generation, attempt } => {
-                let effects = host.shells_mut().follow.elapsed(&id, generation, attempt);
-                run_follow(host, effects);
+        for (_, d) in due {
+            let ev = match d {
+                Due::Machine { attempt, timer: Timer::Stopping } => Some(Event::StopTimedOut { attempt }),
+                Due::Machine { attempt, timer: Timer::Ending } => Some(Event::EndedTimedOut { attempt, now }),
+                Due::TailWait { attempt } => Some(Event::Tail(TailEvent::WaitElapsed { attempt })),
+                Due::FollowWait { id, generation, attempt } => {
+                    let effects = host.shells_mut().follow.elapsed(&id, generation, attempt);
+                    run_follow(host, effects);
+                    None
+                }
+            };
+            if let Some(ev) = ev {
+                let prev = host.shells().activity.clone();
+                dispatch(host, ev);
+                activity_changed |= host.shells().activity != prev;
             }
         }
     }
-    let current_work = work(host);
-    if current_work != host.shells().work {
-        dispatch_with_work(host, Event::WorkSynced { now }, current_work);
+    if !work_stamp_matches(host) {
+        let current_work = work(host);
+        if current_work != host.shells().work {
+            let prev = host.shells().activity.clone();
+            dispatch_with_work(host, Event::WorkSynced { now }, current_work);
+            activity_changed |= host.shells().activity != prev;
+        }
+        store_work_stamp(host);
     }
     let shown = followed(host);
     if !shown.is_empty() || host.shells().follow.shows_any() {
-        let effects = host.shells_mut().follow.sync(&shown);
-        run_follow(host, effects);
+        let same_follow = host.shells_version().is_some_and(|sv| {
+            host.shells().follow_synced.borrow().as_ref().is_some_and(|f| f.ver == sv && f.shown == shown)
+        });
+        if !same_follow {
+            let effects = host.shells_mut().follow.sync(&shown);
+            run_follow(host, effects);
+            let next = if shown.is_empty() { None } else { host.shells_version().map(|ver| FollowSynced { ver, shown }) };
+            *host.shells().follow_synced.borrow_mut() = next;
+        }
+    } else {
+        let mut synced = host.shells().follow_synced.borrow_mut();
+        if synced.is_some() { *synced = None; }
     }
     // Settle the capsule's counts after the work and the panel moved: treat a list that
     // `WorkSynced` just auto-closed on the final item finishing as open for this poll so no ghost
@@ -534,7 +568,7 @@ pub fn poll(host: &mut dyn SubagentsHost, tx: &mut Tx) -> bool {
         } else {
             (0, 0, 0)
         };
-        (live, before.is_open() || sh.activity.is_open())
+        (live, was_open || sh.activity.is_open())
     };
     changed |= capsule::steady(host, live, panel_open, tx);
     let now_clock = host.clock();
@@ -544,15 +578,14 @@ pub fn poll(host: &mut dyn SubagentsHost, tx: &mut Tx) -> bool {
     }
     // The list's run times tick on whole seconds while it's open over running work. Writing only
     // the host's dedicated activity-clock slot keeps `SHELLS` (and the timeline) clean (ours.md §3.2).
-    let work = &host.shells().work;
-    if host.shells().activity.is_open() && (!work.shells.is_empty() || !work.scripts.is_empty() || !work.subagents.is_empty()) {
+    if host.shells().activity.is_open() && host.shells().has_running_work() {
         let second = now.div_euclid(1000);
         arm_wake(&host.shells().clock_wake, (second + 1) * 1000, now, now_clock, tx);
         if host.activity_clock_sec() != second { host.set_activity_clock_sec(second); changed = true; }
     } else {
         host.shells().clock_wake.set(None);
     }
-    changed || host.shells().activity != before
+    changed || activity_changed
 }
 
 fn arm_wake(cell: &Cell<Option<(i64, f64)>>, due_ms: i64, now_ms: i64, now_clock: f64, tx: &mut Tx) {
@@ -574,39 +607,33 @@ fn followed(host: &dyn SubagentsHost) -> Vec<(String, String, bool)> {
     let Some(t) = host.transcript(id) else { return Vec::new() };
     let directory = host.session_info(id).map_or("", |i| i.directory.as_str());
     let running = |shell: &str| host.shells().running.iter().any(|r| r.id == shell);
-    let scan = |from: usize| -> Vec<(usize, usize)> {
-        t.messages
-            .iter()
-            .enumerate()
-            .skip(from)
-            .filter_map(|(mi, m)| assistant_step(m).map(|a| (mi, a)))
-            .flat_map(|(mi, a)| a.parts.iter().enumerate().map(move |(pi, p)| (mi, pi, p)))
-            .filter_map(|(mi, pi, p)| match p {
-                Part::Tool(t) if t.name == "shell" => {
+    let scan_into = |from: usize, out: &mut Vec<(usize, usize)>| {
+        for (mi, m) in t.messages.iter().enumerate().skip(from) {
+            let Some(a) = assistant_step(m) else { continue };
+            for (pi, p) in a.parts.iter().enumerate() {
+                if let Part::Tool(t) = p && t.name == "shell" {
                     let call = session_view::tools::Call::from_payload(&t.id, &t.name, &t.status, &t.payload);
-                    // A saved shell has nothing to follow, running or not.
-                    session_view::tools::shell_follow(&call, |_| false).map(|_| (mi, pi))
+                    if session_view::tools::shell_follow(&call, |_| false).is_some() { out.push((mi, pi)); }
                 }
-                _ => None,
-            })
-            .collect()
+            }
+        }
     };
     let resolve = |calls: &[(usize, usize)]| -> Vec<(String, String, bool)> {
-        calls
-            .iter()
-            .filter_map(|&(mi, pi)| match assistant_step(t.messages.get(mi)?)?.parts.get(pi)? {
-                Part::Tool(t) => {
-                    let call = session_view::tools::Call::from_payload(&t.id, &t.name, &t.status, &t.payload);
-                    let (shell, live) = session_view::tools::shell_follow(&call, running)?;
-                    host.is_shell_console_open(&call).then(|| (shell.to_owned(), directory.to_owned(), live))
-                }
-                _ => None,
-            })
-            .collect()
+        if calls.is_empty() { return Vec::new(); }
+        calls.iter().filter_map(|&(mi, pi)| match assistant_step(t.messages.get(mi)?)?.parts.get(pi)? {
+            Part::Tool(t) => {
+                let call = session_view::tools::Call::from_payload(&t.id, &t.name, &t.status, &t.payload);
+                let (shell, live) = session_view::tools::shell_follow(&call, running)?;
+                host.is_shell_console_open(&call).then(|| (shell.to_owned(), directory.to_owned(), live))
+            }
+            _ => None,
+        }).collect()
     };
-    let Some(version) = host.transcript_version(id) else { return resolve(&scan(0)) };
-    // Which calls could follow a shell is the transcript's to say: found once per version of it,
-    // keyed per window (`Shells::followable`, <= 8 entries scanned inline with zero allocations).
+    let Some(version) = host.transcript_version(id) else {
+        let mut calls = Vec::new();
+        scan_into(0, &mut calls);
+        return resolve(&calls);
+    };
     let (host_id, scope, first_id) = (host.host_cache_id(), host.server_scope(), t.messages.first().map(Message::id));
     let mut cache = host.shells().followable.borrow_mut();
     cache.tick = cache.tick.wrapping_add(1);
@@ -618,16 +645,15 @@ fn followed(host: &dyn SubagentsHost) -> Vec<(String, String, bool)> {
                 Some(usize::MAX) if entry.len == t.messages.len() && entry.first_id.as_deref() == first_id => entry.version = version,
                 Some(from) if from <= t.messages.len() && (from == 0 || entry.first_id.as_deref() == first_id) => {
                     entry.calls.retain(|(mi, _)| *mi < from);
-                    entry.calls.extend(scan(from));
-                    entry.version = version;
-                    entry.len = t.messages.len();
-                    entry.first_id = first_id.map(str::to_owned);
+                    scan_into(from, &mut entry.calls);
+                    (entry.version, entry.len) = (version, t.messages.len());
+                    if entry.first_id.as_deref() != first_id { entry.first_id = first_id.map(str::to_owned); }
                 }
                 _ => {
-                    entry.calls = scan(0);
-                    entry.version = version;
-                    entry.len = t.messages.len();
-                    entry.first_id = first_id.map(str::to_owned);
+                    entry.calls.clear();
+                    scan_into(0, &mut entry.calls);
+                    (entry.version, entry.len) = (version, t.messages.len());
+                    if entry.first_id.as_deref() != first_id { entry.first_id = first_id.map(str::to_owned); }
                 }
             }
         }
@@ -638,9 +664,11 @@ fn followed(host: &dyn SubagentsHost) -> Vec<(String, String, bool)> {
     {
         cache.entries.swap_remove(idx);
     }
+    let mut calls = Vec::new();
+    scan_into(0, &mut calls);
     cache.entries.push(FollowableEntry {
         host_id, scope: scope.to_owned(), session: id.to_owned(), version,
-        first_id: first_id.map(str::to_owned), len: t.messages.len(), calls: scan(0), last_used: tick,
+        first_id: first_id.map(str::to_owned), len: t.messages.len(), calls, last_used: tick,
     });
     resolve(cache.entries.last().map_or(&[][..], |e| e.calls.as_slice()))
 }

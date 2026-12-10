@@ -598,6 +598,19 @@ impl Videos {
         }
     }
 
+    /// O(1) read-only check for active video entries, queued change notifications, or landed
+    /// background downloads that require `poll()`.
+    pub fn has_pending(&self) -> bool {
+        if !self.map.is_empty() || !self.changed.is_empty() {
+            return true;
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        if self.downloads_pending.load(Ordering::Acquire) {
+            return true;
+        }
+        false
+    }
+
     pub fn poll(&mut self) -> bool {
         let mut changed = false;
         #[cfg(not(target_arch = "wasm32"))]

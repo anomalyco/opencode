@@ -400,6 +400,16 @@ impl SessionSearch {
         matches!(*self.state.borrow(), State::Empty)
     }
 
+    /// True when a background build is in flight or settling, or a built index has reached
+    /// [`IDLE_POLL`] and needs a poll pass to retire it.
+    pub fn has_pending_work(&self) -> bool {
+        match &*self.state.borrow() {
+            State::Empty => false,
+            State::Building { .. } | State::Settling { .. } => true,
+            State::Ready { used, .. } => Instant::now().duration_since(*used) >= IDLE_POLL,
+        }
+    }
+
     /// Non-blocking export-time estimate of heap bytes held by the built index and cached answers.
     pub fn estimated_bytes(&self) -> usize {
         let built = self.state.try_borrow().ok().and_then(|s| s.built().map(Built::estimated_bytes)).unwrap_or(0);

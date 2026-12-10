@@ -45,7 +45,8 @@ pub fn poll(host: &mut dyn SwitcherHost, tx: &mut Tx, local_answers: bool) -> bo
     let now = tx.clock();
     // The list scrolled past the rows built: build the ones it shows now.
     let mut changed = local_answers | host.switcher().band.moved();
-    if let Some(reply) = host.switcher_mut().fetch.take() {
+    // Read-only take via `Latest::take(&self)` so idle polls never bump `Tracked::version(&SWITCHER)`.
+    if let Some(reply) = host.switcher().fetch.take() {
         let current = host.switcher().sessions.loading_attempt() == Some(reply.attempt);
         let event = match reply.items {
             Ok(sessions) => {
@@ -68,7 +69,7 @@ pub fn poll(host: &mut dyn SwitcherHost, tx: &mut Tx, local_answers: bool) -> bo
         }
         None => None,
     };
-    if let Some(reply) = host.switcher_mut().files_fetch.take().or(fixture) {
+    if let Some(reply) = host.switcher().files_fetch.take().or(fixture) {
         let current = host.switcher().files.loading_attempt() == Some(reply.attempt);
         let event = match reply.items {
             Ok(items) => search::Event::Answered { attempt: reply.attempt, items },

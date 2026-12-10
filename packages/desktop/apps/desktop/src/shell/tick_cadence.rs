@@ -147,7 +147,7 @@ pub(crate) fn capture_idle_activity(s: &App) -> IdleActivity {
         settings: s.settings_open() || slot_is(sl, &crate::settings::SETTINGS_PAGES, |sp| sp.has_background_work()),
         switcher: on_home
             || slot_is(sl, &crate::switcher::SWITCHER, |sw| sw.needs_poll())
-            || !s.session_search.is_empty()
+            || s.session_search.has_pending_work()
             || slot_is(sl, &crate::fulltext::FULLTEXT, |ft| !ft.is_idle()),
         home: on_home || slot_is(sl, &crate::view::home::list::HOME_HOVER, |hh| hh.is_scrolling()),
         project_switcher: slot_is(sl, &crate::project_switcher::PROJECT_SWITCHER, |ps| ps.is_open()),
@@ -250,27 +250,68 @@ pub(crate) fn capture_quiet_stamp(s: &App, tx: &Tx) -> QuietStamp {
     }
 }
 
+/// Untracked O(1) stamp for `composer_input.commands` (`Slash::poll_commands`).
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) struct SlashPollStamp {
+    route: u64,
+    tabs: u64,
+    default_dir: u64,
+    source: (u64, u64),
+    checkout: u64,
+    sessions: (u64, u64),
+    add_menu: u64,
+    slash_open: bool,
+}
+
+/// Samples untracked inputs read by `composer_input.commands` and whether a fetch is in flight.
+pub(crate) fn capture_slash_stamp(s: &App) -> (SlashPollStamp, bool) {
+    let sl = &s.kernel.slots;
+    let slash_open = sl
+        .try_untracked(&crate::suggestions::SUGGEST)
+        .is_some_and(|sg| sg.state.commands().is_some());
+    let fetch_pending = sl
+        .try_untracked(&crate::add_menu::ADD_MENU)
+        .is_some_and(|am| am.slash.has_pending_fetch());
+    let stamp = SlashPollStamp {
+        route: Tracked::version(&s.route),
+        tabs: Tracked::version(&s.tabs),
+        default_dir: Tracked::version(&s.default_dir),
+        source: (Tracked::id(&s.source), Tracked::version(&s.source)),
+        checkout: s.checkout.version(),
+        sessions: crate::session_cost::sessions_structural_version(s),
+        add_menu: slot_ver(sl, &crate::add_menu::ADD_MENU),
+        slash_open,
+    };
+    (stamp, fetch_pending)
+}
+
 #[derive(Clone, Copy)]
-pub(crate) enum WakeEffect {
-    None,
-    At(f64),
-    Cancel,
+pub(crate) enum WakeEffect { None, At(f64), Cancel }
+
+/// Tracks whether a cadence machine holds an armed keyed wake at `due` so steady `Quiet` /
+/// `Drag` / `SameFrame` frames emit `WakeEffect::None` instead of allocating `Box<TxCold>`.
+#[derive(Clone, Copy, Default)]
+pub(crate) enum CadenceWake { #[default] Idle, Armed(f64) }
+
+#[inline]
+fn want_wake(armed: &mut CadenceWake, want: WakeEffect) -> WakeEffect {
+    match want {
+        WakeEffect::None => WakeEffect::None,
+        WakeEffect::At(due) if matches!(*armed, CadenceWake::Armed(p) if p.to_bits() == due.to_bits()) => WakeEffect::None,
+        WakeEffect::At(due) => { *armed = CadenceWake::Armed(due); WakeEffect::At(due) }
+        WakeEffect::Cancel => match *armed {
+            CadenceWake::Idle => WakeEffect::None,
+            CadenceWake::Armed(_) => { *armed = CadenceWake::Idle; WakeEffect::Cancel }
+        },
+    }
 }
 
 #[derive(Clone, Copy, Default)]
 pub(crate) enum PollCadence {
     #[default]
     Initial,
-    Active {
-        last_full_at: f64,
-        last_poll_at: f64,
-        last_full_stamp: QuietStamp,
-        gates: IdleGates,
-    },
-    Dragging {
-        last_full_at: f64,
-        gates: IdleGates,
-    },
+    Active { last_full_at: f64, last_poll_at: f64, last_full_stamp: QuietStamp, gates: IdleGates, wake: CadenceWake },
+    Dragging { last_full_at: f64, gates: IdleGates, wake: CadenceWake },
 }
 
 #[derive(Clone, Copy)]
@@ -293,6 +334,7 @@ pub(crate) enum PollCadenceEvent {
         pre_stamp: QuietStamp,
         post_stamp: QuietStamp,
         post_active_mask: u16,
+        recheck_now: bool,
     },
 }
 
@@ -308,34 +350,22 @@ pub(crate) fn step_poll_cadence(
     event: PollCadenceEvent,
 ) -> PollCadenceDecision {
     match event {
-        PollCadenceEvent::Finished {
-            now,
-            mode,
-            skipped_mask,
-            pre_stamp,
-            post_stamp,
-            post_active_mask,
-        } => {
-            let reopened = (skipped_mask & post_active_mask) != 0;
-            if mode == PollMode::Full {
-                if let PollCadence::Active { last_full_at, last_poll_at, gates, .. } = *state {
-                    *state = PollCadence::Active {
-                        last_full_at,
-                        last_poll_at,
-                        last_full_stamp: post_stamp,
-                        gates,
-                    };
-                }
-                let wake = if reopened { WakeEffect::At(now) } else { WakeEffect::None };
-                return PollCadenceDecision { mode, skip_mask: 0, wake };
-            }
-            let wake = if reopened
-                || (matches!(mode, PollMode::Quiet | PollMode::SameFrame)
-                    && post_stamp != pre_stamp)
+        PollCadenceEvent::Finished { now, mode, skipped_mask, pre_stamp, post_stamp, post_active_mask, recheck_now } => {
+            let reopened = recheck_now || (skipped_mask & post_active_mask) != 0;
+            let want = if reopened
+                || (matches!(mode, PollMode::Quiet | PollMode::SameFrame) && post_stamp != pre_stamp)
             {
                 WakeEffect::At(now)
             } else {
                 WakeEffect::None
+            };
+            let wake = match state {
+                PollCadence::Active { last_full_stamp, wake: armed, .. } => {
+                    if mode == PollMode::Full { *last_full_stamp = post_stamp; }
+                    want_wake(armed, want)
+                }
+                PollCadence::Dragging { wake: armed, .. } => want_wake(armed, want),
+                PollCadence::Initial => want,
             };
             PollCadenceDecision { mode, skip_mask: 0, wake }
         }
@@ -350,81 +380,67 @@ fn within_interval(now: f64, since: f64, interval: f64) -> bool {
 
 impl PollCadence {
     #[inline]
-    const fn active_now(i: PollCadenceInput, gates: IdleGates) -> Self {
-        Self::Active { last_full_at: i.now, last_poll_at: i.now, last_full_stamp: i.stamp, gates }
+    const fn active_now(i: PollCadenceInput, gates: IdleGates, wake: CadenceWake) -> Self {
+        Self::Active { last_full_at: i.now, last_poll_at: i.now, last_full_stamp: i.stamp, gates, wake }
     }
 
     #[inline]
-    const fn with_gates(self, gates: IdleGates) -> Self {
+    const fn with_gates(self, gates: IdleGates, wake: CadenceWake) -> Self {
         match self {
             Self::Initial => Self::Initial,
             Self::Active { last_full_at, last_poll_at, last_full_stamp, .. } => {
-                Self::Active { last_full_at, last_poll_at, last_full_stamp, gates }
+                Self::Active { last_full_at, last_poll_at, last_full_stamp, gates, wake }
             }
-            Self::Dragging { last_full_at, .. } => Self::Dragging { last_full_at, gates },
+            Self::Dragging { last_full_at, .. } => Self::Dragging { last_full_at, gates, wake },
         }
     }
 }
 
 fn step_poll_begin(state: &mut PollCadence, i: PollCadenceInput) -> PollCadenceDecision {
-    let mut gates = match *state {
-        PollCadence::Initial => IdleGates::default(),
-        PollCadence::Active { gates, .. } | PollCadence::Dragging { gates, .. } => gates,
+    let (mut gates, mut armed) = match *state {
+        PollCadence::Initial => (IdleGates::default(), CadenceWake::Idle),
+        PollCadence::Active { gates, wake, .. } | PollCadence::Dragging { gates, wake, .. } => (gates, wake),
     };
     if !i.throttle {
         let idle_mask = gates.step(i.activity, false, false);
+        let wake = want_wake(&mut armed, WakeEffect::Cancel);
         *state = if i.dragging {
-            PollCadence::Dragging { last_full_at: i.now, gates }
+            PollCadence::Dragging { last_full_at: i.now, gates, wake: armed }
         } else {
-            PollCadence::active_now(i, gates)
+            PollCadence::active_now(i, gates, armed)
         };
-        return PollCadenceDecision {
-            mode: PollMode::Full,
-            skip_mask: skip_mask_for(PollMode::Full, idle_mask),
-            wake: WakeEffect::Cancel,
-        };
+        return PollCadenceDecision { mode: PollMode::Full, skip_mask: skip_mask_for(PollMode::Full, idle_mask), wake };
     }
-    let (mode, wake, next_state) = match (*state, i.dragging) {
-        (PollCadence::Dragging { .. }, false) => {
-            (PollMode::Full, WakeEffect::Cancel, PollCadence::active_now(i, gates))
-        }
+    let (mode, want, next_state) = match (*state, i.dragging) {
+        (PollCadence::Dragging { .. }, false) => (PollMode::Full, WakeEffect::Cancel, PollCadence::active_now(i, gates, armed)),
+        (PollCadence::Dragging { last_full_at, .. } | PollCadence::Active { last_full_at, .. }, true)
+            if within_interval(i.now, last_full_at, DRAG_BG_INTERVAL_SECS) =>
         (
-            PollCadence::Dragging { last_full_at, .. } | PollCadence::Active { last_full_at, .. },
-            true,
-        ) if within_interval(i.now, last_full_at, DRAG_BG_INTERVAL_SECS) => (
             PollMode::Drag,
             WakeEffect::At(last_full_at + DRAG_BG_INTERVAL_SECS),
-            PollCadence::Dragging { last_full_at, gates },
+            PollCadence::Dragging { last_full_at, gates, wake: armed },
         ),
-        (_, true) => {
-            (PollMode::Full, WakeEffect::Cancel, PollCadence::Dragging { last_full_at: i.now, gates })
-        }
-        (PollCadence::Initial, false) => {
-            (PollMode::Full, WakeEffect::None, PollCadence::active_now(i, gates))
-        }
+        (_, true) => (PollMode::Full, WakeEffect::Cancel, PollCadence::Dragging { last_full_at: i.now, gates, wake: armed }),
+        (PollCadence::Initial, false) => (PollMode::Full, WakeEffect::None, PollCadence::active_now(i, gates, armed)),
         (PollCadence::Active { last_full_at, last_poll_at, last_full_stamp, .. }, false) => {
             let quiet_state = !i.input_active && i.stamp == last_full_stamp;
             if quiet_state && i.now.to_bits() == last_poll_at.to_bits() {
-                let due = (last_full_at + QUIET_FULL_INTERVAL_SECS)
-                    .max(i.now + SAME_FRAME_FLUSH_DELAY_SECS);
-                (
-                    PollMode::SameFrame,
-                    WakeEffect::At(due),
-                    PollCadence::Active { last_full_at, last_poll_at, last_full_stamp, gates },
-                )
+                let due = (last_full_at + QUIET_FULL_INTERVAL_SECS).max(i.now + SAME_FRAME_FLUSH_DELAY_SECS);
+                (PollMode::SameFrame, WakeEffect::At(due), PollCadence::Active { last_full_at, last_poll_at, last_full_stamp, gates, wake: armed })
             } else if quiet_state && within_interval(i.now, last_full_at, QUIET_FULL_INTERVAL_SECS) {
                 (
                     PollMode::Quiet,
                     WakeEffect::At(last_full_at + QUIET_FULL_INTERVAL_SECS),
-                    PollCadence::Active { last_full_at, last_poll_at: i.now, last_full_stamp, gates },
+                    PollCadence::Active { last_full_at, last_poll_at: i.now, last_full_stamp, gates, wake: armed },
                 )
             } else {
-                (PollMode::Full, WakeEffect::Cancel, PollCadence::active_now(i, gates))
+                (PollMode::Full, WakeEffect::Cancel, PollCadence::active_now(i, gates, armed))
             }
         }
     };
+    let wake = want_wake(&mut armed, want);
     let idle_mask = gates.step(i.activity, true, mode == PollMode::Drag);
-    *state = next_state.with_gates(gates);
+    *state = next_state.with_gates(gates, armed);
     PollCadenceDecision { mode, skip_mask: skip_mask_for(mode, idle_mask), wake }
 }
 
@@ -432,15 +448,12 @@ fn step_poll_begin(state: &mut PollCadence, i: PollCadenceInput) -> PollCadenceD
 pub(crate) enum BgServerCadence {
     #[default]
     Initial,
-    Active { last_polled_at: f64 },
-    Dragging { last_polled_at: f64 },
+    Active { last_polled_at: f64, wake: CadenceWake },
+    Dragging { last_polled_at: f64, wake: CadenceWake },
 }
 
 #[derive(Clone, Copy)]
-pub(crate) enum BgServerEvent {
-    Poll { now: f64, throttle: bool, dragging: bool },
-    Empty,
-}
+pub(crate) enum BgServerEvent { Poll { now: f64, throttle: bool, dragging: bool }, Empty }
 
 /// Decoupled cadence for parked background server halves: enforces `QUIET_BG_SRV_INTERVAL_SECS`
 /// (`100 ms` / 10 Hz) even on `PollMode::Full` frames so foreground streaming/scrolling never polls
@@ -450,51 +463,47 @@ pub(crate) fn step_bg_server_cadence(
     state: &mut BgServerCadence,
     event: BgServerEvent,
 ) -> (bool, WakeEffect) {
+    let mut armed = match *state {
+        BgServerCadence::Initial => CadenceWake::Idle,
+        BgServerCadence::Active { wake, .. } | BgServerCadence::Dragging { wake, .. } => wake,
+    };
     let BgServerEvent::Poll { now, throttle, dragging } = event else {
-        let wake = if matches!(*state, BgServerCadence::Initial) {
-            WakeEffect::None
-        } else {
-            *state = BgServerCadence::Initial;
-            WakeEffect::Cancel
-        };
-        return (false, wake);
+        *state = BgServerCadence::Initial;
+        return (false, want_wake(&mut armed, WakeEffect::Cancel));
     };
     if !throttle {
+        let wake = want_wake(&mut armed, WakeEffect::Cancel);
         *state = if dragging {
-            BgServerCadence::Dragging { last_polled_at: now }
+            BgServerCadence::Dragging { last_polled_at: now, wake: armed }
         } else {
-            BgServerCadence::Active { last_polled_at: now }
+            BgServerCadence::Active { last_polled_at: now, wake: armed }
         };
-        return (true, WakeEffect::Cancel);
+        return (true, wake);
     }
-    match (*state, dragging) {
-        (BgServerCadence::Dragging { .. }, false) => {
-            *state = BgServerCadence::Active { last_polled_at: now };
-            (true, WakeEffect::Cancel)
-        }
-        (BgServerCadence::Dragging { last_polled_at } | BgServerCadence::Active { last_polled_at }, true)
+    let (poll_now, want, next_drag, last_polled_at) = match (*state, dragging) {
+        (BgServerCadence::Dragging { .. }, false) => (true, WakeEffect::Cancel, false, now),
+        (BgServerCadence::Dragging { last_polled_at, .. } | BgServerCadence::Active { last_polled_at, .. }, true)
             if within_interval(now, last_polled_at, DRAG_BG_INTERVAL_SECS) =>
         {
-            *state = BgServerCadence::Dragging { last_polled_at };
-            (false, WakeEffect::At(last_polled_at + DRAG_BG_INTERVAL_SECS))
+            (false, WakeEffect::At(last_polled_at + DRAG_BG_INTERVAL_SECS), true, last_polled_at)
         }
-        (_, true) => {
-            *state = BgServerCadence::Dragging { last_polled_at: now };
-            (true, WakeEffect::Cancel)
-        }
-        (BgServerCadence::Initial, false) => {
-            *state = BgServerCadence::Active { last_polled_at: now };
-            (true, WakeEffect::None)
-        }
-        (BgServerCadence::Active { last_polled_at }, false) => {
+        (_, true) => (true, WakeEffect::Cancel, true, now),
+        (BgServerCadence::Initial, false) => (true, WakeEffect::None, false, now),
+        (BgServerCadence::Active { last_polled_at, .. }, false) => {
             if within_interval(now, last_polled_at, QUIET_BG_SRV_INTERVAL_SECS) {
-                (false, WakeEffect::At(last_polled_at + QUIET_BG_SRV_INTERVAL_SECS))
+                (false, WakeEffect::At(last_polled_at + QUIET_BG_SRV_INTERVAL_SECS), false, last_polled_at)
             } else {
-                *state = BgServerCadence::Active { last_polled_at: now };
-                (true, WakeEffect::Cancel)
+                (true, WakeEffect::Cancel, false, now)
             }
         }
-    }
+    };
+    let wake = want_wake(&mut armed, want);
+    *state = if next_drag {
+        BgServerCadence::Dragging { last_polled_at, wake: armed }
+    } else {
+        BgServerCadence::Active { last_polled_at, wake: armed }
+    };
+    (poll_now, wake)
 }
 
 #[inline]
@@ -521,6 +530,7 @@ const SKIP_DICTATION_IDLE: u16 = 1 << 11;
 const SKIP_EGG_IDLE: u16 = 1 << 12;
 const SKIP_HOVER_PREFETCH_IDLE: u16 = 1 << 13;
 pub(crate) const SKIP_FILES_QUIET: u16 = 1 << 14;
+pub(crate) const SKIP_SLASH_IDLE: u16 = 1 << 15;
 
 #[inline]
 const fn skip_mask_for(mode: PollMode, idle_mask: u16) -> u16 {
@@ -568,6 +578,7 @@ pub(crate) fn system_skip_flags(name: &'static str) -> u16 {
         "egg.poll" => SKIP_EGG_IDLE | SKIP_DRAG,
         "hover_prefetch.poll" => SKIP_HOVER_PREFETCH_IDLE,
         "files.poll" => SKIP_FILES_QUIET | SKIP_DRAG,
+        "composer_input.commands" => SKIP_SLASH_IDLE,
         "browser_rpc.poll" | "history.message_nav" => SKIP_DRAG,
         _ => 0,
     }

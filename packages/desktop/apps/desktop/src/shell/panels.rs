@@ -446,14 +446,21 @@ impl App {
     }
 
     pub(crate) fn poll_plugins(&mut self, tx: &mut Tx) -> bool {
-        let stamp = (
-            plugin_watched_stamp(self),
-            (rune::Tracked::id(&self.transcripts), rune::Tracked::version(&self.transcripts)),
-        );
-        let (watched_changed, transcript_changed) = {
+        let has_running_vm = rune::Tracked::untracked(&self.plugins)
+            .list
+            .iter()
+            .any(|p| p.script().and_then(rune_psychoscript::Script::vm_id).is_some());
+        let (watched_changed, transcript_changed) = if has_running_vm {
+            let stamp = (
+                plugin_watched_stamp(self),
+                (rune::Tracked::id(&self.transcripts), rune::Tracked::version(&self.transcripts)),
+            );
             let seen = &self.kernel.slots.untracked(&PLUGIN_WATCHED_STAMP).0;
             let prev = seen.replace(Some(stamp));
             prev.map_or((true, true), |(w, t)| (w != stamp.0, t != stamp.1))
+        } else {
+            self.kernel.slots.untracked(&PLUGIN_WATCHED_STAMP).0.set(None);
+            (false, false)
         };
         crate::plugin_host::poll(self, watched_changed, transcript_changed, tx)
     }

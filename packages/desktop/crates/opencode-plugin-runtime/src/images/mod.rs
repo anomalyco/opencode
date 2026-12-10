@@ -567,6 +567,14 @@ impl Images {
     }
 
 
+    /// O(1) read-only check for landed fetches, in-flight decodes (including headless SVG
+    /// `pending_decodes()`), or pending surface notifications that require `poll()`.
+    pub fn has_pending(&self) -> bool {
+        self.decoding_count > 0
+            || self.surface_notify == SurfaceNotify::Changed
+            || self.fetched_pending.load(Ordering::Acquire)
+    }
+
     /// Steps every image whose bytes landed or whose decode settled; true when what a render
     /// reads moved. At rest it does nothing.
     pub fn poll(&mut self) -> bool {
