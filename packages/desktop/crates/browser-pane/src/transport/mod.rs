@@ -1,27 +1,38 @@
 //! The engine's socket (Unix domain, AF_UNIX on Windows too), launch and framing threads.
 
+mod answers;
+#[cfg(not(target_os = "linux"))]
+mod line;
+mod paint;
 mod proc;
 
+pub(crate) use paint::{PaintEvent, paint_event};
 pub(crate) use proc::{kill_pid, spawn_and_attach};
 
 use std::collections::HashMap;
 #[cfg(not(target_os = "linux"))]
-use std::io::{BufRead, BufReader};
+use std::io::BufReader;
 use std::io::Write;
 use std::path::PathBuf;
 use std::sync::mpsc::{self, Sender};
-use std::sync::{Arc, Condvar, Mutex, PoisonError};
+use std::sync::{Arc, Mutex, PoisonError};
+#[cfg(not(target_os = "linux"))]
 use std::time::Duration;
 
-use base64::Engine as _;
 use rune::Waker;
+#[cfg(not(target_os = "linux"))]
 use rune::time::Instant;
 
 use crate::engine_log;
-use crate::frame::{self, TabSurface};
+use crate::frame::TabSurface;
 use crate::installer::{Ended, EngineStatus, Fault};
 use crate::machine::{ConnectOrigin, EarlyOpensMap, EngineEffect, EngineEvent, SharedEngine};
 use crate::protocol::{EngineMsg, HostMsg};
+
+use answers::{Answers, expects_answer};
+#[cfg(not(target_os = "linux"))]
+use line::{BoundedLine, read_bounded_wire_line};
+use paint::{WirePaint, WirePaintBytes, parse_cpu_frame_bytes, push_shared};
 
 #[cfg(unix)]
 pub(crate) use std::os::unix::net::UnixStream;
@@ -30,14 +41,6 @@ pub(crate) use uds_windows::UnixStream;
 
 /// Each tab's surface by tab id, which frames are pushed to off the UI thread.
 pub(crate) type Surfaces = Arc<Mutex<HashMap<u64, TabSurface>>>;
-
-/// How long a freshly attached engine may take to finish `CefRuntime::initialize()` and send
-/// its first `EngineMsg::Ready`.
-const CONNECT_DEADLINE: Duration = Duration::from_secs(30);
-
-/// How long an already-ready engine may take to answer a request before the pane says it isn't
-/// responding. Any message at all is an answer.
-const ANSWER_DEADLINE: Duration = Duration::from_secs(5);
 
 /// What the app shares with the threads that talk to its engine.
 #[derive(Clone)]
@@ -157,158 +160,6 @@ pub(super) fn lost(link: &Link, ended: Option<Ended>) -> bool {
     }
     link.wake();
     true
-}
-
-/// Whether the engine answers `msg` with a message of its own soon.
-fn expects_answer(msg: &HostMsg) -> bool {
-    matches!(
-        msg,
-        HostMsg::Hello { .. }
-            | HostMsg::OpenTab { .. }
-            | HostMsg::Navigate { .. }
-            | HostMsg::Reload { .. }
-            | HostMsg::CdpCall { .. }
-            | HostMsg::SiteCookies { .. }
-            | HostMsg::ClearSite { .. }
-            | HostMsg::ListExtensions { .. }
-            | HostMsg::UninstallExtension { .. }
-            | HostMsg::ReloadExtension { .. }
-            | HostMsg::ClickExtension { .. }
-    )
-}
-
-/// Pending-answer deadline state for one sidecar socket connection.
-#[derive(Clone, Copy, Default)]
-enum AskState {
-    #[default]
-    BeforeHello,
-    Connecting { since: Instant },
-    Idle,
-    Waiting { since: Instant },
-    Hung,
-    Over,
-}
-
-enum AskEvent {
-    Asked(Instant),
-    Heard,
-    DeadlinePassed,
-    Ended,
-}
-
-enum AskEffect {
-    None,
-    Notify,
-    RecoverAndNotify,
-    MarkHung { startup: bool },
-}
-
-impl AskState {
-    fn step(&mut self, event: AskEvent) -> AskEffect {
-        match (*self, event) {
-            (Self::BeforeHello, AskEvent::Asked(since)) => {
-                *self = Self::Connecting { since };
-                AskEffect::Notify
-            }
-            (Self::Connecting { .. } | Self::BeforeHello | Self::Waiting { .. }, AskEvent::Heard) => {
-                *self = Self::Idle;
-                AskEffect::Notify
-            }
-            (Self::Connecting { .. }, AskEvent::DeadlinePassed) => {
-                *self = Self::Hung;
-                AskEffect::MarkHung { startup: true }
-            }
-            (Self::Idle, AskEvent::Asked(since)) => {
-                *self = Self::Waiting { since };
-                AskEffect::Notify
-            }
-            (Self::Hung, AskEvent::Heard) => {
-                *self = Self::Idle;
-                AskEffect::RecoverAndNotify
-            }
-            (Self::Waiting { .. }, AskEvent::DeadlinePassed) => {
-                *self = Self::Hung;
-                AskEffect::MarkHung { startup: false }
-            }
-            (_, AskEvent::Ended) => {
-                *self = Self::Over;
-                AskEffect::Notify
-            }
-            _ => AskEffect::None,
-        }
-    }
-}
-
-#[derive(Default)]
-struct Answers {
-    state: Mutex<AskState>,
-    changed: Condvar,
-}
-
-impl Answers {
-    fn ask(&self) {
-        let eff = self.state.lock().unwrap_or_else(PoisonError::into_inner).step(AskEvent::Asked(Instant::now()));
-        if matches!(eff, AskEffect::Notify) {
-            self.changed.notify_all();
-        }
-    }
-
-    /// Any message answers; one after the pane said the engine isn't responding takes that back.
-    fn heard(&self, link: &Link) {
-        let effect = self.state.lock().unwrap_or_else(PoisonError::into_inner).step(AskEvent::Heard);
-        if matches!(effect, AskEffect::Notify | AskEffect::RecoverAndNotify) {
-            self.changed.notify_all();
-        }
-        if matches!(effect, AskEffect::RecoverAndNotify) {
-            engine_log::log(link.profile.as_deref(), &format!("gen={} recovered-from-hung", link.generation));
-            link.recover_hung();
-        }
-    }
-
-    fn end(&self) {
-        self.state.lock().unwrap_or_else(PoisonError::into_inner).step(AskEvent::Ended);
-        self.changed.notify_all();
-    }
-
-    /// Sleeps until a request is asked, then until it's answered or its deadline passes.
-    fn watch(&self, link: &Link) {
-        loop {
-            let (startup, deadline) = {
-                let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
-                loop {
-                    let (since, deadline) = match *state {
-                        AskState::Over => return,
-                        AskState::BeforeHello | AskState::Idle | AskState::Hung => {
-                            state = self.changed.wait(state).unwrap_or_else(PoisonError::into_inner);
-                            continue;
-                        }
-                        AskState::Connecting { since } => (since, CONNECT_DEADLINE),
-                        AskState::Waiting { since } => (since, ANSWER_DEADLINE),
-                    };
-                    let left = deadline.saturating_sub(since.elapsed());
-                    if !left.is_zero() {
-                        state = self.changed.wait_timeout(state, left).unwrap_or_else(PoisonError::into_inner).0;
-                        continue;
-                    }
-                    if let AskEffect::MarkHung { startup } = state.step(AskEvent::DeadlinePassed) {
-                        break (startup, deadline);
-                    }
-                }
-            };
-            engine_log::log(
-                link.profile.as_deref(),
-                &format!(
-                    "gen={} hung stage={} deadline={}s{}",
-                    link.generation,
-                    if startup { "connecting" } else { "ready" },
-                    deadline.as_secs(),
-                    link.stderr_suffix(),
-                ),
-            );
-            rune::marks::mark("browser.engine.hung");
-            link.mark_hung();
-        }
-    }
 }
 
 /// Outcome of attaching a connected `UnixStream` to [`SharedEngine`] (`Attached`, `Stale` when
@@ -571,166 +422,4 @@ pub(crate) fn wire_stream(stream: UnixStream, mach_service: Option<String>, link
         })
         .ok();
     WireResult::Attached
-}
-
-#[derive(serde::Deserialize)]
-struct WirePaint<'a> {
-    tab_id: u64,
-    frame_id: u64,
-    width: u32,
-    height: u32,
-    bgra_b64: &'a str,
-}
-
-struct WirePaintBytes<'a> {
-    tab_id: u64,
-    frame_id: u64,
-    width: u32,
-    height: u32,
-    bgra_b64: &'a [u8],
-}
-
-impl<'a> WirePaint<'a> {
-    fn into_bytes(self) -> WirePaintBytes<'a> {
-        WirePaintBytes {
-            tab_id: self.tab_id,
-            frame_id: self.frame_id,
-            width: self.width,
-            height: self.height,
-            bgra_b64: self.bgra_b64.as_bytes(),
-        }
-    }
-}
-
-impl WirePaintBytes<'_> {
-    fn push(self, surfaces: &Surfaces) {
-        let surface = surfaces.lock().unwrap_or_else(PoisonError::into_inner).get(&self.tab_id).cloned();
-        if let Some(surface) = surface && let Some(bytes) = decode_frame(self.width, self.height, self.bgra_b64) {
-            frame::push_bgra(&surface, self.width, self.height, bytes, self.frame_id);
-            paint_event(PaintEvent::Frame);
-        }
-    }
-}
-
-fn take_ascii_u64(input: &[u8]) -> Option<(u64, &[u8])> {
-    let digits = input.iter().take_while(|b| b.is_ascii_digit()).count();
-    (digits > 0).then_some(())?;
-    Some((std::str::from_utf8(&input[..digits]).ok()?.parse::<u64>().ok()?, &input[digits..]))
-}
-
-fn take_field<'a>(s: &'a [u8], key: &[u8]) -> Option<(u64, &'a [u8])> {
-    take_ascii_u64(s.strip_prefix(key)?)
-}
-
-/// Parses the canonical `serde_json` layout emitted by `opencode-browser-engine` for `CpuFrame`
-/// without scanning the multi-megabyte base64 payload for escapes (`base64::decode` validates it).
-fn parse_cpu_frame_bytes(line: &[u8]) -> Option<WirePaintBytes<'_>> {
-    let trimmed = line.strip_suffix(b"\n").unwrap_or(line);
-    let trimmed = trimmed.strip_suffix(b"\r").unwrap_or(trimmed);
-    let (tab_id, rest) = take_field(trimmed, b"{\"type\":\"cpu_frame\",\"tab_id\":")?;
-    let (frame_id, rest) = take_field(rest, b",\"frame_id\":")?;
-    let (width, rest) = take_field(rest, b",\"width\":")?;
-    let (height, rest) = take_field(rest, b",\"height\":")?;
-    let bgra_b64 = rest.strip_prefix(b",\"bgra_b64\":\"")?.strip_suffix(b"\"}")?;
-    let (width, height) = (u32::try_from(width).ok()?, u32::try_from(height).ok()?);
-    let raw_len = (width as usize).checked_mul(height as usize)?.checked_mul(4)?;
-    (raw_len > 0 && base64::encoded_len(raw_len, true)? == bgra_b64.len())
-        .then_some(WirePaintBytes { tab_id, frame_id, width, height, bgra_b64 })
-}
-
-pub(crate) enum PaintEvent { Navigate, Frame }
-
-#[derive(Clone, Copy)]
-enum PaintTrace { Start, NavigatedBeforeFirst, AwaitNavigation, AwaitPaint, Complete }
-
-impl PaintTrace {
-    fn step(&mut self, event: PaintEvent) -> &'static [&'static str] {
-        use PaintTrace::*;
-        let (next, marks): (_, &[_]) = match (*self, event) {
-            (Start, PaintEvent::Navigate) => (NavigatedBeforeFirst, &[]),
-            (Start, PaintEvent::Frame) => (AwaitNavigation, &["browser.page.first_frame"]),
-            (NavigatedBeforeFirst, PaintEvent::Frame) => {
-                (Complete, &["browser.page.first_frame", "browser.page.painted"])
-            }
-            (AwaitNavigation, PaintEvent::Navigate) => (AwaitPaint, &[]),
-            (AwaitPaint, PaintEvent::Frame) => (Complete, &["browser.page.painted"]),
-            _ => return &[],
-        };
-        *self = next;
-        marks
-    }
-}
-
-pub(crate) fn paint_event(event: PaintEvent) {
-    static TRACE: Mutex<PaintTrace> = Mutex::new(PaintTrace::Start);
-    let marks = TRACE.lock().unwrap_or_else(PoisonError::into_inner).step(event);
-    for mark in marks {
-        rune::marks::mark(mark);
-    }
-}
-
-/// `on_paint` sends one tightly packed, top-down BGRA plane with standard padded base64.
-fn decode_frame(width: u32, height: u32, encoded: &[u8]) -> Option<Vec<u8>> {
-    let len = (width as usize).checked_mul(height as usize)?.checked_mul(4)?;
-    if len == 0 || base64::encoded_len(len, true)? != encoded.len() {
-        return None;
-    }
-    base64::engine::general_purpose::STANDARD.decode(encoded).ok().filter(|b| b.len() == len)
-}
-
-#[cfg(windows)]
-fn push_shared(surfaces: &Surfaces, tab_id: u64, frame_id: u64, width: u32, height: u32, texture: String, release_fence: String) {
-    let surface = surfaces.lock().unwrap_or_else(PoisonError::into_inner).get(&tab_id).cloned();
-    if let Some(surface) = surface {
-        let frame = rune::native_surface::windows::SharedTexture::named(texture, width, height)
-            .release_fence(release_fence, frame_id);
-        surface.push_shared(frame, frame_id).ok();
-    }
-}
-
-#[cfg(not(windows))]
-fn push_shared(_: &Surfaces, _: u64, _: u64, _: u32, _: u32, _: String, _: String) {}
-
-#[cfg(not(target_os = "linux"))]
-enum BoundedLine {
-    Line,
-    Oversized,
-    Eof,
-}
-
-#[cfg(not(target_os = "linux"))]
-fn read_bounded_wire_line<R: BufRead>(reader: &mut R, raw: &mut Vec<u8>) -> BoundedLine {
-    const MAX_WIRE_LINE_BYTES: usize = 32 * 1024 * 1024;
-    raw.clear();
-    let mut oversized = false;
-    loop {
-        let Ok(avail) = reader.fill_buf() else { return BoundedLine::Eof };
-        if avail.is_empty() {
-            if raw.is_empty() && !oversized {
-                return BoundedLine::Eof;
-            }
-            break;
-        }
-        if let Some(pos) = avail.iter().position(|&b| b == b'\n') {
-            if !oversized && raw.len() + pos <= MAX_WIRE_LINE_BYTES {
-                raw.extend_from_slice(&avail[..pos]);
-            } else {
-                oversized = true;
-            }
-            reader.consume(pos + 1);
-            break;
-        }
-        let n = avail.len();
-        if !oversized && raw.len() + n <= MAX_WIRE_LINE_BYTES {
-            raw.extend_from_slice(avail);
-        } else {
-            oversized = true;
-            raw.clear();
-        }
-        reader.consume(n);
-    }
-    if oversized || std::str::from_utf8(raw).is_err() {
-        return BoundedLine::Oversized;
-    }
-    BoundedLine::Line
 }

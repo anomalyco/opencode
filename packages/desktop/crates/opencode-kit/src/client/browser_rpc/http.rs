@@ -6,7 +6,6 @@
 //! an abortable TCP connector so detaching or closing a session immediately shuts down the socket
 //! on both HTTP and HTTPS without hanging worker threads.
 
-use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
 use base64::Engine as _;
@@ -23,8 +22,20 @@ use super::types::{
 use crate::client::http;
 use crate::client::{Server, encode_component};
 #[cfg(not(target_arch = "wasm32"))]
-use crate::wire_error::transport;
-use crate::wire_error::{WireError, WireKind};
+use crate::wire_error::{WireError, WireKind, transport};
+
+mod abort;
+mod errors;
+mod inputs;
+
+pub use abort::AbortHandle;
+pub use errors::{classify_attach_error, classify_error};
+
+use errors::classify_ticket_error;
+use inputs::{
+    AttachInput, CommandInput, EmptyInput, ResultInput, RpcInput, StateInput, TunnelGrantInput,
+    TunnelIdInput, TunnelOpenInput, TunnelTicketInput, TunnelWriteInput,
+};
 
 const SHORT_TIMEOUT: Duration = Duration::from_secs(30);
 const TUNNEL_OPEN_TIMEOUT: Duration = Duration::from_secs(15);
@@ -32,79 +43,6 @@ const TUNNEL_CLOSE_TIMEOUT: Duration = Duration::from_secs(5);
 const DEFAULT_RPC_LIMIT: u64 = 256 << 10;
 #[cfg(not(target_arch = "wasm32"))]
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
-
-#[cfg(not(target_arch = "wasm32"))]
-#[derive(Default)]
-enum AbortState {
-    #[default]
-    Armed,
-    Registered(ureq::Agent),
-    Aborted,
-}
-
-#[cfg(target_arch = "wasm32")]
-#[derive(Default)]
-enum AbortState {
-    #[default]
-    Armed,
-    Aborted,
-}
-
-/// Cancellation handle for one held `attach` or `tunnel.read` HTTP exchange.
-#[derive(Clone, Default)]
-pub struct AbortHandle {
-    inner: Arc<Mutex<AbortState>>,
-}
-
-impl AbortHandle {
-    pub fn new() -> Self {
-        Self::default()
-    }
-
-    pub fn is_aborted(&self) -> bool {
-        let g = self.inner.lock().unwrap_or_else(PoisonError::into_inner);
-        matches!(*g, AbortState::Aborted)
-    }
-
-    /// Cancels the in-flight request immediately via `ureq::Agent::shutdown`, interrupting any
-    /// blocked socket I/O on HTTP, HTTPS, or proxied connections.
-    pub fn abort(&self) {
-        #[cfg(not(target_arch = "wasm32"))]
-        let agent = {
-            let mut g = self.inner.lock().unwrap_or_else(PoisonError::into_inner);
-            match std::mem::replace(&mut *g, AbortState::Aborted) {
-                AbortState::Registered(agent) => Some(agent),
-                AbortState::Armed | AbortState::Aborted => None,
-            }
-        };
-        #[cfg(not(target_arch = "wasm32"))]
-        if let Some(a) = agent {
-            a.shutdown();
-        }
-        #[cfg(target_arch = "wasm32")]
-        {
-            *self.inner.lock().unwrap_or_else(PoisonError::into_inner) = AbortState::Aborted;
-        }
-    }
-
-    #[cfg(not(target_arch = "wasm32"))]
-    fn register_agent(&self, agent: &ureq::Agent) -> bool {
-        let mut g = self.inner.lock().unwrap_or_else(PoisonError::into_inner);
-        if matches!(*g, AbortState::Aborted) {
-            return false;
-        }
-        *g = AbortState::Registered(agent.clone());
-        true
-    }
-
-    #[cfg(not(target_arch = "wasm32"))]
-    fn clear_agent(&self) {
-        let mut g = self.inner.lock().unwrap_or_else(PoisonError::into_inner);
-        if matches!(*g, AbortState::Registered(_)) {
-            *g = AbortState::Armed;
-        }
-    }
-}
 
 /// Builds `/api/rpc/experimental.browser/:method?location%5Bdirectory%5D=...`
 /// (`packages/protocol/src/groups/location.ts:6-15`: `location` query carries only `directory`).
@@ -115,160 +53,6 @@ pub fn rpc_path(method: &str, location: &LocationRef) -> String {
         encode_component(method),
         encode_component(&location.directory),
     )
-}
-
-#[derive(Serialize)]
-struct RpcInput<'a, I: Serialize + ?Sized> {
-    input: &'a I,
-}
-
-#[derive(Serialize)]
-struct EmptyInput {}
-
-#[derive(Serialize)]
-struct StateInput<'a> {
-    #[serde(rename = "sessionID")]
-    session_id: &'a str,
-    #[serde(rename = "connectionID")]
-    connection_id: &'a str,
-    state: &'a BrowserState,
-}
-
-#[derive(Serialize)]
-struct CommandInput<'a> {
-    #[serde(rename = "sessionID")]
-    session_id: &'a str,
-    #[serde(rename = "connectionID")]
-    connection_id: &'a str,
-    #[serde(rename = "requestID")]
-    request_id: &'a str,
-}
-
-#[derive(Serialize)]
-struct ResultInput<'a> {
-    #[serde(rename = "sessionID")]
-    session_id: &'a str,
-    #[serde(rename = "connectionID")]
-    connection_id: &'a str,
-    #[serde(rename = "requestID")]
-    request_id: &'a str,
-    outcome: &'a Outcome,
-}
-
-#[derive(Serialize)]
-struct TunnelTicketInput<'a> {
-    #[serde(rename = "sessionID")]
-    session_id: &'a str,
-    #[serde(rename = "connectionID")]
-    connection_id: &'a str,
-    protocol: u8,
-}
-
-#[derive(Serialize)]
-struct TunnelGrantInput<'a> {
-    #[serde(rename = "sessionID")]
-    session_id: &'a str,
-    #[serde(rename = "connectionID")]
-    connection_id: &'a str,
-    target: &'a TunnelTarget,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    ports: Option<&'a [u16]>,
-}
-
-#[derive(Serialize)]
-struct TunnelOpenInput<'a> {
-    #[serde(rename = "sessionID")]
-    session_id: &'a str,
-    #[serde(rename = "connectionID")]
-    connection_id: &'a str,
-    target: &'a TunnelTarget,
-}
-
-#[derive(Serialize)]
-struct TunnelWriteInput<'a> {
-    #[serde(rename = "sessionID")]
-    session_id: &'a str,
-    #[serde(rename = "connectionID")]
-    connection_id: &'a str,
-    #[serde(rename = "tunnelID")]
-    tunnel_id: &'a str,
-    data: String,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    end: Option<bool>,
-}
-
-#[derive(Serialize)]
-struct TunnelIdInput<'a> {
-    #[serde(rename = "sessionID")]
-    session_id: &'a str,
-    #[serde(rename = "connectionID")]
-    connection_id: &'a str,
-    #[serde(rename = "tunnelID")]
-    tunnel_id: &'a str,
-}
-
-#[derive(Serialize)]
-struct AttachInput<'a> {
-    #[serde(rename = "sessionID")]
-    session_id: &'a str,
-    #[serde(rename = "connectionID")]
-    connection_id: &'a str,
-    version: u32,
-}
-
-fn parse_error_envelope(body: &[u8]) -> Option<Value> {
-    crate::json::from_slice(body).ok()
-}
-
-fn envelope_str<'a>(parsed: &'a Option<Value>, key: &str) -> Option<&'a str> {
-    parsed.as_ref().and_then(|v| v.get(key)).and_then(Value::as_str)
-}
-
-/// Classifies a non-2xx HTTP RPC response (`packages/server/src/handlers/rpc.ts`,
-/// `packages/gui-plugins/src/browser/pane-machine.ts:184-193`).
-/// Parses structured `_tag` / `type` before falling back to untagged `404 | 405 | 501`
-/// `Unsupported` so domain 404s (`SessionNotFoundError`, `LocationNotFoundError`) are preserved.
-pub fn classify_error(method: &str, path: &str, status: u16, body: &[u8]) -> RpcCallError {
-    let parsed = parse_error_envelope(body);
-    let (tag, err_type) = (envelope_str(&parsed, "_tag"), envelope_str(&parsed, "type"));
-    let msg = envelope_str(&parsed, "message").map_or_else(|| format!("HTTP {status}"), str::to_owned);
-    if tag == Some("SessionNotFoundError") {
-        return RpcCallError::missing(msg);
-    }
-    if tag == Some("LocationNotFoundError") {
-        return RpcCallError::transport(WireError::new("POST", path, WireKind::Status { status, tag: tag.map(str::to_owned), message: Some(msg) }));
-    }
-    match err_type {
-        Some("rpc.unavailable") => return RpcCallError::unavailable(msg),
-        Some("rpc.not_found" | "rpc.method_not_found") => return RpcCallError::unsupported(msg),
-        Some("rpc.invalid_input") => return RpcCallError::invalid_input(msg),
-        Some("unavailable") if msg == "Session not found." => return RpcCallError::missing(msg),
-        Some("unavailable") => return RpcCallError::unavailable(msg),
-        Some("rpc.internal" | "rpc.invalid_output") => return RpcCallError::internal(msg),
-        _ => {}
-    }
-    if matches!(status, 404 | 405 | 501) {
-        return RpcCallError::unsupported(format!("Server returned HTTP {status} for {method}."));
-    }
-    RpcCallError::transport(WireError::new("POST", path, WireKind::Status { status, tag: tag.map(str::to_owned), message: Some(msg) }))
-}
-
-/// Maps an `attach` HTTP error body into [`AttachOutcome`], distinguishing `rpc.unavailable`
-/// (browser plugin not registered yet -> `PRE-08` retry) from handler-level `"unavailable"`
-/// (missing session -> `Missing`; other -> backoff) and domain 404 `_tag` errors.
-pub fn classify_attach_error(status: u16, body: &[u8]) -> AttachOutcome {
-    if matches!(status, 401 | 403) {
-        return AttachOutcome::Unavailable;
-    }
-    let parsed = parse_error_envelope(body);
-    match (envelope_str(&parsed, "_tag"), envelope_str(&parsed, "type"), envelope_str(&parsed, "message")) {
-        (Some("SessionNotFoundError"), _, _) | (_, Some("unavailable"), Some("Session not found.")) => AttachOutcome::Missing,
-        (Some("LocationNotFoundError"), _, _) | (_, Some("unavailable"), _) => AttachOutcome::Closed,
-        (_, Some("rpc.unavailable"), _) => AttachOutcome::Unavailable,
-        (_, Some("rpc.not_found" | "rpc.method_not_found" | "rpc.invalid_input"), _) => AttachOutcome::Unsupported,
-        _ if matches!(status, 404 | 405 | 501) => AttachOutcome::Unsupported,
-        _ => AttachOutcome::Transport(format!("HTTP {status}")),
-    }
 }
 
 impl Server {
@@ -706,32 +490,5 @@ impl Server {
             return Err(RpcCallError::invalid_input(format!("Response from {path} exceeded {ok_limit} byte cap.")));
         }
         Ok((ans.status, ans.body))
-    }
-}
-
-fn classify_ticket_error(message: &str, status: Option<u16>) -> TunnelUpgradeError {
-    let mk = |kind, msg| match status {
-        Some(s) => TunnelUpgradeError::with_status(kind, msg, s),
-        None => TunnelUpgradeError::new(kind, msg),
-    };
-    let lower = message.to_ascii_lowercase();
-    let has_any = |pats: &[&str]| pats.iter().any(|p| lower.contains(p));
-    if matches!(status, Some(401 | 403)) || has_any(&["401", "403", "unauthor", "forbid"]) {
-        return mk(TunnelUpgradeFailureKind::Auth, format!("Browser stream ticket request failed authentication: {message}"));
-    }
-    if matches!(status, Some(404 | 405 | 501)) || has_any(&["rpc.not_found", "sessionnotfound", "session not found", "stream tunnel is disabled"]) {
-        return mk(TunnelUpgradeFailureKind::Protocol, format!("Browser stream ticket is not supported for this attachment: {message}"));
-    }
-    if !has_any(&["connection reset", "unexpected eof", "broken pipe", "timed out"])
-        && has_any(&["cert", "self-signed", "self_signed", "unable to verify", "unknown issuer", "hostname mismatch"])
-    {
-        return TunnelUpgradeError::new(TunnelUpgradeFailureKind::Tls, format!("Browser stream ticket request failed TLS verification: {message}"));
-    }
-    mk(TunnelUpgradeFailureKind::Ticket, format!("Could not obtain browser stream upgrade ticket: {message}"))
-}
-
-impl std::fmt::Debug for AbortHandle {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("AbortHandle").finish_non_exhaustive()
     }
 }

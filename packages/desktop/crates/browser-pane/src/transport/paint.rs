@@ -1,0 +1,124 @@
+use std::sync::{Mutex, PoisonError};
+
+use base64::Engine as _;
+
+use super::Surfaces;
+use crate::frame;
+
+#[derive(serde::Deserialize)]
+pub(super) struct WirePaint<'a> {
+    tab_id: u64,
+    frame_id: u64,
+    width: u32,
+    height: u32,
+    bgra_b64: &'a str,
+}
+
+pub(super) struct WirePaintBytes<'a> {
+    pub(super) tab_id: u64,
+    pub(super) frame_id: u64,
+    pub(super) width: u32,
+    pub(super) height: u32,
+    pub(super) bgra_b64: &'a [u8],
+}
+
+impl<'a> WirePaint<'a> {
+    pub(super) fn into_bytes(self) -> WirePaintBytes<'a> {
+        WirePaintBytes {
+            tab_id: self.tab_id,
+            frame_id: self.frame_id,
+            width: self.width,
+            height: self.height,
+            bgra_b64: self.bgra_b64.as_bytes(),
+        }
+    }
+}
+
+impl WirePaintBytes<'_> {
+    pub(super) fn push(self, surfaces: &Surfaces) {
+        let surface = surfaces.lock().unwrap_or_else(PoisonError::into_inner).get(&self.tab_id).cloned();
+        if let Some(surface) = surface && let Some(bytes) = decode_frame(self.width, self.height, self.bgra_b64) {
+            frame::push_bgra(&surface, self.width, self.height, bytes, self.frame_id);
+            paint_event(PaintEvent::Frame);
+        }
+    }
+}
+
+fn take_ascii_u64(input: &[u8]) -> Option<(u64, &[u8])> {
+    let digits = input.iter().take_while(|b| b.is_ascii_digit()).count();
+    (digits > 0).then_some(())?;
+    Some((std::str::from_utf8(&input[..digits]).ok()?.parse::<u64>().ok()?, &input[digits..]))
+}
+
+fn take_field<'a>(s: &'a [u8], key: &[u8]) -> Option<(u64, &'a [u8])> {
+    take_ascii_u64(s.strip_prefix(key)?)
+}
+
+/// Parses the canonical `serde_json` layout emitted by `opencode-browser-engine` for `CpuFrame`
+/// without scanning the multi-megabyte base64 payload for escapes (`base64::decode` validates it).
+pub(super) fn parse_cpu_frame_bytes(line: &[u8]) -> Option<WirePaintBytes<'_>> {
+    let trimmed = line.strip_suffix(b"\n").unwrap_or(line);
+    let trimmed = trimmed.strip_suffix(b"\r").unwrap_or(trimmed);
+    let (tab_id, rest) = take_field(trimmed, b"{\"type\":\"cpu_frame\",\"tab_id\":")?;
+    let (frame_id, rest) = take_field(rest, b",\"frame_id\":")?;
+    let (width, rest) = take_field(rest, b",\"width\":")?;
+    let (height, rest) = take_field(rest, b",\"height\":")?;
+    let bgra_b64 = rest.strip_prefix(b",\"bgra_b64\":\"")?.strip_suffix(b"\"}")?;
+    let (width, height) = (u32::try_from(width).ok()?, u32::try_from(height).ok()?);
+    let raw_len = (width as usize).checked_mul(height as usize)?.checked_mul(4)?;
+    (raw_len > 0 && base64::encoded_len(raw_len, true)? == bgra_b64.len())
+        .then_some(WirePaintBytes { tab_id, frame_id, width, height, bgra_b64 })
+}
+
+pub(crate) enum PaintEvent { Navigate, Frame }
+
+#[derive(Clone, Copy)]
+enum PaintTrace { Start, NavigatedBeforeFirst, AwaitNavigation, AwaitPaint, Complete }
+
+impl PaintTrace {
+    fn step(&mut self, event: PaintEvent) -> &'static [&'static str] {
+        use PaintTrace::*;
+        let (next, marks): (_, &[_]) = match (*self, event) {
+            (Start, PaintEvent::Navigate) => (NavigatedBeforeFirst, &[]),
+            (Start, PaintEvent::Frame) => (AwaitNavigation, &["browser.page.first_frame"]),
+            (NavigatedBeforeFirst, PaintEvent::Frame) => {
+                (Complete, &["browser.page.first_frame", "browser.page.painted"])
+            }
+            (AwaitNavigation, PaintEvent::Navigate) => (AwaitPaint, &[]),
+            (AwaitPaint, PaintEvent::Frame) => (Complete, &["browser.page.painted"]),
+            _ => return &[],
+        };
+        *self = next;
+        marks
+    }
+}
+
+pub(crate) fn paint_event(event: PaintEvent) {
+    static TRACE: Mutex<PaintTrace> = Mutex::new(PaintTrace::Start);
+    let marks = TRACE.lock().unwrap_or_else(PoisonError::into_inner).step(event);
+    for mark in marks {
+        rune::marks::mark(mark);
+    }
+}
+
+/// `on_paint` sends one tightly packed, top-down BGRA plane with standard padded base64.
+fn decode_frame(width: u32, height: u32, encoded: &[u8]) -> Option<Vec<u8>> {
+    let len = (width as usize).checked_mul(height as usize)?.checked_mul(4)?;
+    if len == 0 || base64::encoded_len(len, true)? != encoded.len() {
+        return None;
+    }
+    base64::engine::general_purpose::STANDARD.decode(encoded).ok().filter(|b| b.len() == len)
+}
+
+#[cfg(windows)]
+pub(super) fn push_shared(surfaces: &Surfaces, tab_id: u64, frame_id: u64, width: u32, height: u32, texture: String, release_fence: String) {
+    let surface = surfaces.lock().unwrap_or_else(PoisonError::into_inner).get(&tab_id).cloned();
+    if let Some(surface) = surface {
+        let frame = rune::native_surface::windows::SharedTexture::named(texture, width, height)
+            .release_fence(release_fence, frame_id);
+        surface.push_shared(frame, frame_id).ok();
+    }
+}
+
+#[cfg(not(windows))]
+pub(super) fn push_shared(_: &Surfaces, _: u64, _: u64, _: u32, _: u32, _: String, _: String) {}
