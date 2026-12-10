@@ -3,7 +3,7 @@
 //! `packages/gui-plugins/src/browser/model.ts` `session.presence`).
 //!
 //! Keeps attachments alive for every active route, browser-owning tab, and active/busy session across
-//! active and parked servers, while idle text-only offscreen tabs are pruned after 5 min (`idle_prune`)
+//! active and parked servers, while idle text-only offscreen tabs are pruned after 60 s or LRU-capped (`idle_prune`)
 //! and lazily re-attached on focus or background resume; binds each attachment across
 //! both the checked-out server and every parked server in the window, binding each attachment to
 //! its own [`Server`] handle (never substituting `active_server`'s handle for a parked server).
@@ -139,12 +139,15 @@ pub(super) fn reconcile_sessions(app: &mut App, now: Instant) -> bool {
         app.kernel.slots.untracked(&BROWSER_RPC).reconcile_stamp.set(None);
         return false;
     }
-    {
+    let (cur_stamp, prev_stamp) = {
         let st = app.kernel.slots.untracked(&BROWSER_RPC);
-        if st.reconcile_stamp.get() == Some(stamp::reconcile_stamp(app, st)) {
+        let cur = stamp::reconcile_stamp(app, st);
+        let prev = st.reconcile_stamp.get();
+        if prev == Some(cur) {
             return false;
         }
-    }
+        (cur, prev)
+    };
     // Skip new-session starts until `POST /api/session` returns (`created_starts`).
     let stale_starts = app
         .kernel
@@ -178,33 +181,61 @@ pub(super) fn reconcile_sessions(app: &mut App, now: Instant) -> bool {
             .get(key)
             .map_or("", |att| att.location.directory.as_str())
     };
+    let active_srv = crate::servers::runtime::active(app);
+    let parked_unchanged = prev_stamp.is_some_and(|p| p.parked_unchanged(&cur_stamp));
     let mut open_dirs: BTreeMap<Key, String> = BTreeMap::new();
     for t in &app.tabs {
         if !t.is_draft() && !pending_create(&t.server, &t.id) {
             let key = (t.server.clone(), t.id.clone());
-            let fallback = if !t.directory.is_empty() { t.directory.as_str() } else { prev_dir(&key) };
-            let dir = session_directory_for(app, &t.server, &t.id, fallback);
+            let prev = prev_dir(&key);
+            let fallback = if !t.directory.is_empty() { t.directory.as_str() } else { prev };
+            let dir = if t.server != *active_srv
+                && !fallback.is_empty()
+                && ((parked_unchanged && !prev.is_empty())
+                    || (!app.kernel.slots.untracked(&BROWSER_RPC).routed_sessions.contains(&key)
+                        && !session_running_on(app, &t.server, &t.id)))
+            {
+                if !prev.is_empty() { prev.to_owned() } else { fallback.to_owned() }
+            } else {
+                session_directory_for(app, &t.server, &t.id, fallback)
+            };
             if !dir.is_empty() {
                 open_dirs.insert(key, dir);
             }
         }
     }
     let mut routed_now: Option<Key> = None;
+    let mut defer_routed = false;
     if let Route::Session { server: rk, id } = &*app.route
         && !pending_create(rk, id)
     {
         let key = (rk.clone(), id.clone());
-        let dir = session_directory_for(app, rk, id, prev_dir(&key));
-        if !dir.is_empty() {
-            open_dirs.insert(key.clone(), dir);
-            routed_now = Some(key);
-        } else if open_dirs.contains_key(&key) {
-            routed_now = Some(key);
+        let already_active = app
+            .kernel
+            .slots
+            .untracked(&BROWSER_RPC)
+            .sessions
+            .get(&key)
+            .is_some_and(|att| {
+                !matches!(att.attach.state, AttachState::Blocked { reason: BlockReason::Replaced })
+            });
+        defer_routed = crate::session::meta::open::is_side_effects_armed(app, rk, id)
+            && !already_active
+            && !comes_back::has_live_browser_tab(app, id);
+        if !defer_routed {
+            let dir = session_directory_for(app, rk, id, prev_dir(&key));
+            if !dir.is_empty() {
+                open_dirs.insert(key.clone(), dir);
+                routed_now = Some(key);
+            } else if open_dirs.contains_key(&key) {
+                routed_now = Some(key);
+            }
         }
     }
 
     comes_back::keep_subagents(app, &mut open_dirs);
     if routed_now.is_none()
+        && !defer_routed
         && let Route::Session { server: rk, id } = &*app.route
         && !pending_create(rk, id)
     {
@@ -365,13 +396,28 @@ pub(super) fn reconcile_sessions(app: &mut App, now: Instant) -> bool {
         old.dispose_cleanup(app);
     }
     apply_batch_effects(app, pending_effects, None);
-    maybe_start_capability_probe(app);
-    sync_mcp_suppression(app);
-    tunnel::sync_remote_tunnels(app);
-    drain_start_waiters(app);
-    super::idle_prune::sync_on_reconcile(app, now);
+    if needs_mut || prev_stamp.is_none_or(|p| p.probe_inputs_changed(&cur_stamp)) {
+        maybe_start_capability_probe(app);
+    }
+    if needs_mut || prev_stamp.is_none_or(|p| p.suppression_inputs_changed(&cur_stamp)) {
+        sync_mcp_suppression(app);
+    }
+    if needs_mut || prev_stamp.is_none_or(|p| p.tunnel_inputs_changed(&cur_stamp)) {
+        tunnel::sync_remote_tunnels(app);
+    }
+    if needs_mut || !app.kernel.slots.untracked(&BROWSER_RPC).start_waiters.is_empty() {
+        drain_start_waiters(app);
+    }
+    if needs_mut || prev_stamp.is_none_or(|p| p.idle_prune_inputs_changed(&cur_stamp, defer_routed)) {
+        changed |= super::idle_prune::sync_on_reconcile(app, now);
+    }
     let st = app.kernel.slots.untracked(&BROWSER_RPC);
-    st.reconcile_stamp.set(Some(stamp::reconcile_stamp(app, st)));
+    let next_stamp = if needs_mut || app.kernel.slots.version(&BROWSER_RPC) != cur_stamp.rpc_ver {
+        stamp::reconcile_stamp(app, st)
+    } else {
+        cur_stamp
+    };
+    st.reconcile_stamp.set(Some(next_stamp));
     changed
 }
 

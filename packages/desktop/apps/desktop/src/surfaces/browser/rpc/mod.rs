@@ -141,6 +141,7 @@ pub struct BrowserRpcState {
     session_summary: std::cell::Cell<Option<(u64, stamp::SessionSummary)>>,
     live_tabs_cache: std::cell::Cell<Option<((u64, u64), (u64, u32))>>,
     holds_quiet_cache: std::cell::Cell<Option<(stamp::HoldsQuietStamp, Option<Instant>)>>,
+    holds_busy_cache: std::cell::Cell<Option<stamp::HoldsBusyCache>>,
 }
 
 impl Default for BrowserRpcState {
@@ -173,6 +174,7 @@ impl Default for BrowserRpcState {
             session_summary: std::cell::Cell::new(None),
             live_tabs_cache: std::cell::Cell::new(None),
             holds_quiet_cache: std::cell::Cell::new(None),
+            holds_busy_cache: std::cell::Cell::new(None),
         }
     }
 }
@@ -412,7 +414,7 @@ pub fn poll(app: &mut App, tx: &mut Tx) -> bool {
         }
     }
 
-    // 3b. Periodic idle pruning of offscreen, text-only attachments (60 s sweep, >= 5 min idle).
+    // 3b. Periodic idle pruning of offscreen, text-only attachments (15 s sweep, >= 60 s idle, cap 4).
     changed |= idle_prune::poll(app, now);
 
     // 4. Start newly fetched commands & step in-flight commands without blocking the UI thread.

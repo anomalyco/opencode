@@ -4,8 +4,9 @@
 //! session tab attached until that shell tab closes. Intentionally deviates here: each desktop
 //! attachment holds a dedicated blocking `browser-rpc-attach` OS thread and TCP socket, so keeping
 //! idle text-only background tabs attached indefinitely leaks threads and sockets across multi-tab
-//! runs. This module runs a bounded 60 s sweep via `browser_rpc::poll` and prunes text-only
-//! offscreen attachments once they remain unfocused and idle for at least 5 minutes, while
+//! runs. This module runs a bounded 15 s sweep via `browser_rpc::poll`, prunes text-only
+//! offscreen attachments once they remain unfocused and idle for at least 60 s, and caps warm
+//! offscreen text-only attachments at `MAX_OFFSCREEN_TEXT_ATTACHMENTS` (oldest-first LRU), while
 //! strictly preserving:
 //! - every session visible in this window or any sibling window (and its root),
 //! - every running, busy, starting, or unsynced session — and every ancestor of a busy descendant
@@ -39,10 +40,14 @@ use crate::App;
 type Key = (ServerKey, String);
 
 /// Interval between periodic steady-state idle sweeps.
-const IDLE_SWEEP_INTERVAL: Duration = Duration::from_secs(60);
+const IDLE_SWEEP_INTERVAL: Duration = Duration::from_secs(15);
 
 /// Continuous unfocused/idle duration before a text-only offscreen attachment is pruned.
-const IDLE_PRUNE_AFTER: Duration = Duration::from_secs(5 * 60);
+const IDLE_PRUNE_AFTER: Duration = Duration::from_secs(60);
+
+/// Maximum number of eligible idle, offscreen, text-only attachments kept warm at once
+/// (evicted oldest-first via [`GrantOnDispose::PreserveServerHeld`]).
+const MAX_OFFSCREEN_TEXT_ATTACHMENTS: usize = 4;
 
 /// Explicit per-attachment idle residency state machine.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -360,10 +365,17 @@ struct ObserveOut {
     has_watchable_offscreen: bool,
 }
 
+struct EligibleKept {
+    key: Key,
+    idle_since: Instant,
+    last_activity: Instant,
+    due: Instant,
+}
+
 fn observe_sessions(app: &App, st: &BrowserRpcState, now: Instant, allow_prune: bool) -> ObserveOut {
     let ctx = SweepContext::build(app, st);
     let mut drop_keys = Vec::new();
-    let mut earliest_due: Option<Instant> = None;
+    let mut eligible_kept: Vec<EligibleKept> = Vec::new();
     let mut has_watchable_offscreen = false;
 
     for (key, att) in &st.sessions {
@@ -374,18 +386,29 @@ fn observe_sessions(app: &App, st: &BrowserRpcState, now: Instant, allow_prune: 
         } else {
             IdleEvent::KeepActive
         };
+        let mut push_kept = |res: IdleResidency, due: Instant| {
+            let idle_since = match res {
+                IdleResidency::OffscreenIdle { since } => since.max(att.last_activity),
+                // Unreachable after `ObserveOffscreenIdle` (always transitions to `OffscreenIdle`).
+                IdleResidency::Active => att.last_activity,
+            };
+            eligible_kept.push(EligibleKept {
+                key: key.clone(),
+                idle_since,
+                last_activity: att.last_activity,
+                due,
+            });
+        };
         match step_idle(&mut res, ev) {
             IdleEffect::Prune if allow_prune => drop_keys.push(key.clone()),
-            IdleEffect::Prune => {
-                earliest_due = Some(earliest_due.map_or(now, |cur| cur.min(now)));
-            }
+            IdleEffect::Prune => push_kept(res, now),
             IdleEffect::Keep { due } => {
                 if let Some(d) = due {
-                    earliest_due = Some(earliest_due.map_or(d, |cur| cur.min(d)));
+                    push_kept(res, d);
                 } else if !ctx.self_visible.contains(key) && !has_live_browser_tab(app, &key.1) {
                     // Offscreen in this window without a browser tab, currently held active by a
                     // non-local or transient guard (e.g. sibling-window visibility or parked activity):
-                    // wake on the next 60 s cadence so we notice when that guard clears.
+                    // wake on the next 15 s cadence so we notice when that guard clears.
                     has_watchable_offscreen = true;
                 }
             }
@@ -393,34 +416,57 @@ fn observe_sessions(app: &App, st: &BrowserRpcState, now: Instant, allow_prune: 
         att.idle.set(res);
     }
 
+    if eligible_kept.len() > MAX_OFFSCREEN_TEXT_ATTACHMENTS {
+        eligible_kept.sort_by(|a, b| {
+            a.idle_since
+                .cmp(&b.idle_since)
+                .then_with(|| a.last_activity.cmp(&b.last_activity))
+                .then_with(|| a.key.cmp(&b.key))
+        });
+        let excess = eligible_kept.len() - MAX_OFFSCREEN_TEXT_ATTACHMENTS;
+        for entry in eligible_kept.drain(..excess) {
+            drop_keys.push(entry.key);
+        }
+    }
+
+    let earliest_due = eligible_kept.iter().map(|e| e.due).min();
     ObserveOut { drop_keys, earliest_due, has_watchable_offscreen }
 }
 
 /// Observes current offscreen/idle state on structural reconcile changes (tab switch, agent
-/// finish, browser tab close) without disposing or mutating `Tracked` state, so leaving a tab
-/// starts its 5-minute clock immediately.
-pub(super) fn sync_on_reconcile(app: &App, now: Instant) {
-    let st = app.kernel.slots.untracked(&BROWSER_RPC);
-    if st.sessions.is_empty() {
-        reset(st);
-        return;
+/// finish, browser tab close) so leaving a tab starts its 60 s idle clock immediately and
+/// enforces [`MAX_OFFSCREEN_TEXT_ATTACHMENTS`] via oldest-first LRU eviction.
+pub(super) fn sync_on_reconcile(app: &mut App, now: Instant) -> bool {
+    let obs = {
+        let st = app.kernel.slots.untracked(&BROWSER_RPC);
+        if st.sessions.is_empty() {
+            reset(st);
+            return false;
+        }
+        observe_sessions(app, st, now, false)
+    };
+    let evicted = !obs.drop_keys.is_empty();
+    if evicted {
+        dispose_keys(app, obs.drop_keys, GrantOnDispose::PreserveServerHeld);
     }
-    let obs = observe_sessions(app, st, now, false);
+    let st = app.kernel.slots.untracked(&BROWSER_RPC);
     let mut sweep = st.idle_sweep.get();
     let _ = step_sweep(
         &mut sweep,
         SweepEvent::Observed {
             now,
-            has_sessions: true,
+            has_sessions: !st.sessions.is_empty(),
             earliest_due: obs.earliest_due,
             has_watchable_offscreen: obs.has_watchable_offscreen,
         },
     );
     st.idle_sweep.set(sweep);
+    evicted
 }
 
 /// Runs the O(1) cadence check on every `browser_rpc::poll` and, once due, sweeps and prunes
-/// text-only offscreen attachments that have remained idle for at least [`IDLE_PRUNE_AFTER`].
+/// text-only offscreen attachments that have remained idle for at least [`IDLE_PRUNE_AFTER`] or
+/// exceed [`MAX_OFFSCREEN_TEXT_ATTACHMENTS`].
 pub(super) fn poll(app: &mut App, now: Instant) -> bool {
     if !app.live() || app.browser_unsupported() {
         return false;

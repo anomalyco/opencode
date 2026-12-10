@@ -61,6 +61,10 @@ const ATTACH_STACK_BYTES: usize = 2 * 1024 * 1024;
 const ATTACH_STACK_BYTES: usize = 1024 * 1024;
 
 /// Starts the held `attach` call for `attempt`, ending any earlier one.
+///
+/// Keeps [`AbortHandle`] creation synchronous on the UI thread while offloading OS thread
+/// creation (`std::thread::Builder::spawn`) onto `rune::task::spawn`, skipping thread launch
+/// completely if aborted before the launcher runs.
 pub(super) fn attach(att: &mut SessionAttachment, attempt: u64, connection_id: String, tx: Sender<WorkerMsg>, wake: Option<Waker>) {
     if let Some((_, prev_abort)) = att.attach_abort.take() {
         prev_abort.abort();
@@ -74,30 +78,50 @@ pub(super) fn attach(att: &mut SessionAttachment, attempt: u64, connection_id: S
     let server_key = att.server_key.clone();
     let tx_err = tx.clone();
     let wake_err = wake.clone();
-    if let Err(err) = std::thread::Builder::new()
-        .name("browser-rpc-attach".into())
-        .stack_size(ATTACH_STACK_BYTES)
-        .spawn(move || {
-            let outcome = server.browser_rpc_attach(&location, &session_id, &connection_id, &abort);
-            drop(tx.send(WorkerMsg::AttachEnded {
-                server_key,
-                session_id,
+    if let Err(err) = rune::task::spawn("browser-rpc-attach-launch", move || {
+        if abort.is_aborted() {
+            return;
+        }
+        let tx_spawn_err = tx.clone();
+        let wake_spawn_err = wake.clone();
+        let server_key_err = server_key.clone();
+        let session_id_err = session_id.clone();
+        if let Err(spawn_err) = std::thread::Builder::new()
+            .name("browser-rpc-attach".into())
+            .stack_size(ATTACH_STACK_BYTES)
+            .spawn(move || {
+                let outcome = server.browser_rpc_attach(&location, &session_id, &connection_id, &abort);
+                drop(tx.send(WorkerMsg::AttachEnded {
+                    server_key,
+                    session_id,
+                    generation,
+                    attempt,
+                    outcome,
+                }));
+                if let Some(w) = wake {
+                    w();
+                }
+            })
+        {
+            drop(tx_spawn_err.send(WorkerMsg::AttachEnded {
+                server_key: server_key_err,
+                session_id: session_id_err,
                 generation,
                 attempt,
-                outcome,
+                outcome: AttachOutcome::Transport(format!("Failed to spawn browser-rpc-attach thread: {spawn_err}")),
             }));
-            if let Some(w) = wake {
+            if let Some(w) = wake_spawn_err {
                 w();
             }
-        })
-    {
+        }
+    }) {
         att.attach_abort = None;
         drop(tx_err.send(WorkerMsg::AttachEnded {
             server_key: att.server_key.clone(),
             session_id: att.session_id.clone(),
             generation,
             attempt,
-            outcome: AttachOutcome::Transport(format!("Failed to spawn browser-rpc-attach thread: {err}")),
+            outcome: AttachOutcome::Transport(format!("Failed to spawn browser-rpc-attach-launch task: {err}")),
         }));
         if let Some(w) = wake_err {
             w();
