@@ -295,9 +295,12 @@ pub(super) fn console_key<H: ConnectHost + 'static>(s: &H, p: &Pal, sign_in: Opt
         ))
 }
 
-/// Splits a provider sign-in notice on its first `http(s)://...` URL, matching `SignInNotice`
-/// (`packages/app/src/providers/connect/dialog.tsx`).
-fn split_notice(raw: &str) -> (&str, Option<&str>) {
+/// Replaces every `http(s)://...` URL in a provider sign-in notice with `more`, keeping all text
+/// before, between, and after links (`SignInNotice` in `packages/app/src/providers/connect/dialog.tsx`).
+fn format_notice<'a>(raw: &'a str, more: &str) -> (String, Vec<(std::ops::Range<usize>, &'a str)>) {
+    let mut full = String::new();
+    let mut links = Vec::new();
+    let mut emitted = 0;
     let mut offset = 0;
     while let Some(rest) = raw.get(offset..) {
         let found = match (rest.find("https://"), rest.find("http://")) {
@@ -313,38 +316,43 @@ fn split_notice(raw: &str) -> (&str, Option<&str>) {
         let tail = &raw[after..];
         let end = tail.find(char::is_whitespace).map_or(raw.len(), |i| after + i);
         if end > after {
-            return (raw[..start].trim_end(), Some(&raw[start..end]));
+            if links.is_empty() {
+                full.reserve(raw.len());
+            }
+            full.push_str(&raw[emitted..start]);
+            let link_start = full.len();
+            full.push_str(more);
+            links.push((link_start..full.len(), &raw[start..end]));
+            emitted = end;
+            offset = end;
+        } else {
+            offset = after;
         }
-        offset = after;
     }
-    (raw, None)
+    if links.is_empty() {
+        return (raw.to_owned(), links);
+    }
+    full.push_str(&raw[emitted..]);
+    (full, links)
 }
 
-/// Renders a provider's sign-in notice as one muted paragraph, turning the URL it ends on into an
-/// underlined "Learn more" external link (`SignInNotice` in `providers/connect/dialog.tsx`).
+/// Renders a provider's sign-in notice as one muted paragraph, turning each `http(s)://...` URL
+/// into an underlined "Learn more" external link (`SignInNotice` in `providers/connect/dialog.tsx`).
 fn auth_notice<H: ConnectHost + 'static>(c: &Conn, p: &Pal) -> Option<El> {
     let notice = conn::authorization(c)?.notice.as_deref().filter(|n| !n.is_empty())?;
-    let (body, href) = split_notice(notice);
-    let Some(href) = href else {
-        return Some(step_text(p, body.to_owned()).key("connect-notice"));
-    };
     let more = opencode_i18n::t!("common.learnMore");
-    let (full, start) = if body.is_empty() {
-        (more.to_owned(), 0)
-    } else {
-        (format!("{body} {more}"), body.len() + 1)
-    };
-    let end = start + more.len();
+    let (full, links) = format_notice(notice, more);
+    if links.is_empty() {
+        return Some(step_text(p, full).key("connect-notice"));
+    }
+    let hover = LinkPaint::new().color(p.text).underline(p.text);
+    let spans: Vec<Span> = links.iter().map(|(r, _)| Span::new(r.start, r.end).underline(p.muted)).collect();
+    let mut t = step_text(p, full).key("connect-notice").spans(spans);
+    for (range, href) in links {
+        t = t.link(Link::new(range, href).role("link").label(more).hover(hover));
+    }
     Some(
-        step_text(p, full)
-            .key("connect-notice")
-            .spans(vec![Span::new(start, end).underline(p.muted)])
-            .link(
-                Link::new(start..end, href)
-                    .role("link")
-                    .label(more)
-                    .hover(LinkPaint::new().color(p.text).underline(p.text)),
-            )
+        t
             // Plain `ExternalLink` (`packages/ui/src/styles/base.css:84` gives `a` `cursor: default`).
             .link_cursor(Cursor::Default)
             .on_link(|s: &mut H, url: &str, tx: &mut Tx| open_url(s, url, tx)),

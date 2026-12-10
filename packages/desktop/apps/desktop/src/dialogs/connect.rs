@@ -434,6 +434,17 @@ mod scenes {
             );
             super::preview_step(s, "google-ai-plan", connect(State::Waiting(sel(method.clone()), Signin::Browser { method, auth, failed: false, paste: Paste::Editing { open: None, error: None } })));
         }),
+        ("connect-signin-notice-links", |s| {
+            let method = oauth("browser", "Sign in");
+            let auth = browser_auth(
+                "con_notice_links",
+                "https://acme.example/oauth/authorize",
+                "Complete sign-in in your browser.",
+                false,
+                Some("Acme logs requests for review. https://acme.example/terms Plan limits also apply. https://acme.example/limits Ask your admin to raise them."),
+            );
+            super::preview_step(s, "acme-terms", connect(State::Waiting(sel(method.clone()), Signin::Browser { method, auth, failed: false, paste: Paste::Unsupported })));
+        }),
         ("chatgpt-usage-limit", |s| preview_usage_limit(s, false, super::CopyStatus::Idle)),
         ("chatgpt-workspace-usage-limit", |s| preview_usage_limit(s, true, super::CopyStatus::Idle)),
         ("chatgpt-workspace-usage-limit-copied", |s| preview_usage_limit(s, true, super::CopyStatus::Copied)),
