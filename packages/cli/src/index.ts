@@ -18,6 +18,9 @@ import { EffectFlock } from "@opencode/util/effect-flock"
 import { Heap } from "./heap"
 import { CpuProfile } from "./cpu-profile"
 import { ShutdownDeadline } from "./shutdown-deadline"
+// Loading Env takes the pane's OSC 7577 resume token out of the environment, so no child gets it: the service, shells
+// or session environments.
+import { Env } from "./env"
 
 // Keep requests to the local service off any proxy. Bun reads lowercase `no_proxy` alone whenever it is set, so both
 // spellings get the same merged list.
@@ -31,9 +34,6 @@ const noProxy = [
 
 process.env.NO_PROXY = noProxy
 process.env.no_proxy = noProxy
-
-// The pane's OSC 7577 program resume token must not reach any child: the service, shells or session environments.
-delete process.env.OSC7577_TOKEN
 
 ensurePluginRuntime()
 
@@ -143,6 +143,7 @@ Effect.gen(function* () {
     channel: OPENCODE_CHANNEL,
     local: OPENCODE_LOCAL,
     args: loggedArgs,
+    programResume: Env.programResumeToken !== undefined,
   })
   return yield* Runtime.run(Commands, Handlers, { version: OPENCODE_VERSION })
 }).pipe(
