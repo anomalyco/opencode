@@ -19,6 +19,40 @@ export function agentKeyRefusal(key: string, modifiers: number, virtualCode?: nu
     return "Agent input cannot use clipboard or context-menu shortcuts. Use fill/type to enter text and evaluate to read page text."
 }
 
+// The US-layout physical key behind each printable character, unshifted and shifted, for KeyboardEvent.code.
+const punctuationCodes = new Map(
+  [
+    ["`~", "Backquote"],
+    ["-_", "Minus"],
+    ["=+", "Equal"],
+    ["[{", "BracketLeft"],
+    ["]}", "BracketRight"],
+    ["\\|", "Backslash"],
+    [";:", "Semicolon"],
+    ["'\"", "Quote"],
+    [",<", "Comma"],
+    [".>", "Period"],
+    ["/?", "Slash"],
+    [")!@#$%^&*(", "Digit"],
+  ].flatMap(([chars, code]) => [...chars].map((char, index) => [char, code === "Digit" ? `Digit${index}` : code] as const)),
+)
+
+/**
+ * The physical key (`KeyboardEvent.code`) an agent key press reports, on a US layout: pages that read `code`, such as
+ * game controls, ignore an event without it. Named keys keep their name; undefined for a character with no US key.
+ */
+export function agentKeyCode(key: string) {
+  if (key === " " || key === "Space") return "Space"
+
+  if (/^[a-z]$/i.test(key)) return `Key${key.toUpperCase()}`
+
+  if (/^[0-9]$/.test(key)) return `Digit${key}`
+
+  if (key.length === 1) return punctuationCodes.get(key)
+
+  return key
+}
+
 export type PageShortcut = {
   readonly key: string
   readonly code: string
