@@ -46,8 +46,10 @@ describe("syntax error hints", () => {
     expect(hint(code)).toStartWith(expected)
   })
 
-  test("adds no hint to other syntax errors", () => {
-    const code = "const a = [1, 2\nreturn a"
+  test.each([
+    ["a plain bracket mistake", "const a = [1, 2\nreturn a"],
+    ["backticks in a string or comment before the error", "const s = 'a`b' // `\nconst a = [1, 2\nreturn a"],
+  ])("adds no hint to %s", (_, code) => {
     const prepared = CodeModeTool.prepare(code)
     const compiled = CodeMode.compile(code)
     if (prepared.ok || compiled.ok) throw new Error("expected a syntax error")

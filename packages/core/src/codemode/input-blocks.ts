@@ -99,9 +99,8 @@ function syntaxHint(code: string, error: CodeMode.Diagnostic) {
     /(?:^|\n)\s*(?:export\s+)?(?:type|interface)\s+$/.test(before)
   )
     return "This is TypeScript syntax; `execute` runs plain JavaScript, so remove type annotations, `as` casts and `!` assertions."
-  // An odd number of unescaped backticks means the error is inside a template literal; one right before it means a
-  // backtick in the text closed the template early.
-  if ((before.match(/(?<!\\)`/g) ?? []).length % 2 === 1 || before.trimEnd().endsWith("`"))
+  // A backtick right before the error means one in the text closed the template early.
+  if (inTemplate(before) || before.trimEnd().endsWith("`"))
     return `Text inside a template literal has a backtick, \`\${\` or \`\\\` that ended or changed it: ${INPUT_BLOCK}.`
   // A word right after a closing quote: a quote mark in the text ended the string.
   if (
@@ -109,6 +108,28 @@ function syntaxHint(code: string, error: CodeMode.Diagnostic) {
     (/["']$/.test(before) && /^[\w$]/.test(rest))
   )
     return `Text inside a quoted string has a line break, its own quote mark or a \`\\\` that ended or changed it: ${INPUT_BLOCK}.`
+}
+
+// Whether code ends inside a template literal, skipping quoted strings and comments. Substitutions nested in a template
+// aren't tracked, so a backtick inside `${…}` counts as the template's end.
+function inTemplate(code: string) {
+  let quote: string | undefined
+  for (let index = 0; index < code.length; index++) {
+    const char = code[index]
+    if (quote !== undefined) {
+      if (char === "\\") index++
+      else if (char === quote || (char === "\n" && quote !== "`")) quote = undefined
+      continue
+    }
+    if (char === "/" && (code[index + 1] === "/" || code[index + 1] === "*")) {
+      const end = code.indexOf(code[index + 1] === "/" ? "\n" : "*/", index + 2)
+      if (end === -1) return false
+      index = end
+      continue
+    }
+    if (char === "'" || char === '"' || char === "`") quote = char
+  }
+  return quote === "`"
 }
 
 function diagnostic(line: number, message: string): CodeMode.Diagnostic {
