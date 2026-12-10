@@ -83,7 +83,21 @@ impl App {
                 return;
             }
         }
-        if allow_artifacts && let Some(sid) = sid {
+        // Match official (`packages/app/src/runtime/plugin/{render.tsx,web-href.ts}`,
+        // `packages/gui-plugins/src/browser/{link.ts,renderer.tsx}`): Shift opens a web link in the
+        // other place than `Settings > Browser` (`Open links in`) picks, and skips the artifact
+        // handler so Shift-click falls through; Ctrl, Cmd, Alt or a middle-click always opens in
+        // the OS default browser.
+        let (alternate, external) = match open {
+            LinkOpen::Click => {
+                let m = tx.mods();
+                (m.shift, m.ctrl || m.cmd || m.alt || m.logo)
+            }
+            LinkOpen::Shift(shift) => (shift, false),
+            LinkOpen::External => (false, true),
+        };
+        let middle = tx.button() == PointerButton::Middle;
+        if allow_artifacts && !external && !alternate && !middle && let Some(sid) = sid {
             let was = crate::panels::panes_shown(self);
             if self.try_open_artifact_link(sid, trimmed) {
                 crate::panels::state::finish_show_pane_tab(self, was, tx);
@@ -100,20 +114,8 @@ impl App {
             if destination_origin(trimmed).is_none() {
                 return;
             }
-            // Match official (`packages/app/src/runtime/plugin/{render.tsx,web-href.ts}`,
-            // `packages/gui-plugins/src/browser/link.ts` `clickOpensInApp`): Shift opens the link in
-            // the other place than `Settings > Browser` (`Open links in`) picks; Ctrl, Cmd, Alt or a
-            // middle-click always opens it in the OS default browser.
-            let (alternate, external) = match open {
-                LinkOpen::Click => {
-                    let m = tx.mods();
-                    (m.shift, m.ctrl || m.cmd || m.alt || m.logo)
-                }
-                LinkOpen::Shift(shift) => (shift, false),
-                LinkOpen::External => (false, true),
-            };
             let open_in_pane = !external
-                && tx.button() != PointerButton::Middle
+                && !middle
                 && sid.is_some()
                 && !self.narrow()
                 && self.browser_links_enabled() != alternate

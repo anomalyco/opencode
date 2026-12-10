@@ -441,7 +441,9 @@ pub fn open_link(host: &mut dyn FilesHost, sid: &str, from: Option<&str>, href: 
     }
     match classified {
         Link::Web(url) => {
-            if !host.try_open_artifact_link(sid, &url) {
+            let m = tx.mods();
+            let plain = !m.shift && !m.ctrl && !m.cmd && !m.alt && !m.logo;
+            if !(plain && host.try_open_artifact_link(sid, &url)) {
                 open_web(host, Some(sid), href, from.is_some(), tx);
             }
         }
