@@ -110,6 +110,53 @@ fn family_requests(sessions: &[Rc<NavSession>], subagents: bool) -> HashMap<usiz
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Zone { Pinned, Archived, Active }
 
+#[derive(Clone, Copy, Default)]
+struct AncestorState {
+    archived: bool,
+    hidden: bool,
+    missing: bool,
+}
+
+fn resolve_ancestors(
+    sessions: &[Rc<NavSession>],
+    by_key: &HashMap<&str, usize>,
+    is_hidden: &dyn Fn(&NavSession) -> bool,
+) -> Vec<AncestorState> {
+    let n = sessions.len();
+    let mut out = vec![AncestorState::default(); n];
+    let mut seen = HashSet::with_capacity(8);
+    for (idx, slot) in out.iter_mut().enumerate() {
+        if sessions[idx].parent_id.is_none() {
+            continue;
+        }
+        seen.clear();
+        seen.insert(idx);
+        let mut cur = idx;
+        let mut state = AncestorState::default();
+        while let Some(pid) = sessions[cur].parent_id.as_deref() {
+            let pkey = nav_key(&sessions[cur].server, pid);
+            let Some(&pidx) = by_key.get(pkey.as_str()) else {
+                state.missing = true;
+                break;
+            };
+            if !seen.insert(pidx) {
+                state.missing = true;
+                break;
+            }
+            let anc: &NavSession = &sessions[pidx];
+            if anc.archived {
+                state.archived = true;
+            }
+            if is_hidden(anc) {
+                state.hidden = true;
+            }
+            cur = pidx;
+        }
+        *slot = state;
+    }
+    out
+}
+
 #[derive(Clone)]
 struct SessionEntry {
     idx: usize,
@@ -141,9 +188,45 @@ pub fn project(input: &ViewInput, settings: &NavigationSettings) -> ListView {
     let requests = family_requests(&input.sessions, settings.subagents);
     let needs_you = |idx: usize| requests.contains_key(&idx);
     let is_hidden = |s: &NavSession| s.hidden || super::hide::is_hidden_until_reply(s, s.hidden_at);
-    let active = |idx: usize, s: &NavSession| needs_you(idx) || (!s.archived && !is_hidden(s));
     let status_of = |idx: usize, s: &NavSession| requests.get(&idx).map_or(s.status, |r| r.kind);
     let listed = |s: &NavSession| settings.subagents || s.parent_id.is_none();
+
+    let need_by_key = settings.subagents || !input.pins.is_empty();
+    let by_key: HashMap<&str, usize> = if need_by_key {
+        input.sessions.iter().enumerate().map(|(i, s)| (s.key.as_str(), i)).collect()
+    } else {
+        HashMap::new()
+    };
+
+    let ancestors = if settings.subagents {
+        resolve_ancestors(&input.sessions, &by_key, &is_hidden)
+    } else {
+        Vec::new()
+    };
+    let eff_archived = |idx: usize, s: &NavSession| -> bool {
+        if s.parent_id.is_none() || !settings.subagents {
+            s.archived
+        } else {
+            let anc = ancestors[idx];
+            anc.archived || (anc.missing && s.archived)
+        }
+    };
+    let eff_hidden = |idx: usize, s: &NavSession| -> bool {
+        if s.parent_id.is_none() || !settings.subagents {
+            is_hidden(s)
+        } else {
+            is_hidden(s) || ancestors[idx].hidden
+        }
+    };
+    let active = |idx: usize, s: &NavSession| -> bool {
+        if needs_you(idx) {
+            return true;
+        }
+        if settings.subagents && s.parent_id.is_some() && ancestors[idx].missing {
+            return false;
+        }
+        !eff_archived(idx, s) && !eff_hidden(idx, s)
+    };
 
     let pin_set: HashSet<&str> = input.pins.iter().map(String::as_str).collect();
     let selected_key = input.selected.as_deref();
@@ -153,34 +236,28 @@ pub fn project(input: &ViewInput, settings: &NavigationSettings) -> ListView {
     for (idx, s) in input.sessions.iter().enumerate() {
         let is_listed = listed(s);
         let is_active = active(idx, s);
-        if is_listed && (is_active || settings.archived) {
+        let is_sel = selected_key == Some(s.key.as_str());
+        let orphan_subagent = settings.subagents && s.parent_id.is_some() && ancestors[idx].missing;
+        if is_listed && !orphan_subagent && (is_active || settings.archived) {
             base_count += 1;
         }
-        if !is_listed {
+        if !is_listed || (orphan_subagent && !is_sel && !needs_you(idx)) {
             zones.push(None);
             continue;
         }
-        let is_sel = selected_key == Some(s.key.as_str());
         if !is_sel && !is_active && !settings.archived {
             zones.push(None);
             continue;
         }
         let z = if pin_set.contains(s.key.as_str()) && (is_active || is_sel) {
             Zone::Pinned
-        } else if !is_active && settings.archived {
+        } else if !is_active && settings.archived && !orphan_subagent {
             Zone::Archived
         } else {
             Zone::Active
         };
         zones.push(Some(z));
     }
-
-    let need_by_key = settings.subagents || !input.pins.is_empty();
-    let by_key: HashMap<&str, usize> = if need_by_key {
-        input.sessions.iter().enumerate().map(|(i, s)| (s.key.as_str(), i)).collect()
-    } else {
-        HashMap::new()
-    };
 
     let mut parent_idx: Vec<Option<usize>> = vec![None; n];
     let mut children: HashMap<usize, Vec<usize>> = HashMap::new();
@@ -314,6 +391,18 @@ pub fn project(input: &ViewInput, settings: &NavigationSettings) -> ListView {
     for idx in 0..n {
         if parent_idx[idx].is_some() {
             continue;
+        }
+        let s = &input.sessions[idx];
+        if s.parent_id.is_some() {
+            let direct_forced = requests.contains_key(&idx) || selected_key == Some(s.key.as_str());
+            let locally_hidden = settings.subagents
+                && !eff_archived(idx, s)
+                && is_hidden(s)
+                && !ancestors[idx].missing
+                && !ancestors[idx].hidden;
+            if !must_show[idx] && !direct_forced && !locally_hidden {
+                continue;
+            }
         }
         match zones[idx] {
             Some(Zone::Active) => placed.push(idx),
@@ -470,7 +559,7 @@ pub fn project(input: &ViewInput, settings: &NavigationSettings) -> ListView {
             pinned: pin_set.contains(s.key.as_str()),
             selected: selected_key == Some(s.key.as_str()),
             archived: zones[idx] == Some(Zone::Archived),
-            hidden_until_reply: !s.archived && super::hide::is_hidden_until_reply(s, s.hidden_at),
+            hidden_until_reply: !eff_archived(idx, s) && super::hide::is_hidden_until_reply(s, s.hidden_at),
             more,
         })
     };

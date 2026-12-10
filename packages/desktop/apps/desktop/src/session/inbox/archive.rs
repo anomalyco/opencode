@@ -18,10 +18,16 @@ impl App {
     pub(crate) fn archive_session_as(&mut self, id: &str, by: crate::undo::By, tx: &mut Tx) {
         let now = *self.now_ms;
         let here = crate::servers::runtime::active(self).clone();
+        // Only root sessions archive; subagents follow their root.
+        if self.session(id).is_none_or(|s| s.parent.is_some()) {
+            return;
+        }
         // Capture the pre-archive inbox row order before marking the session archived (`opencode#66558`).
         self.record_inbox_shown();
         let gone_key = crate::tabs::session_uid(&here, id);
-        let archive_current = self.nav_current().as_deref() == Some(gone_key.as_str());
+        let archive_current = self.nav_current().as_deref() == Some(gone_key.as_str())
+            || matches!(&*self.route, Route::Session { server, id: rid }
+                if !self.settings_open() && *server == here && self.ancestors(rid).any(|a| a == id));
         let Some(info) = self.sessions.iter_mut().find(|s| s.id == id) else { return };
         info.archived = opencode_kit::model::OptTimestamp::some(info.archived.unwrap_or(now));
         let info = info.clone();

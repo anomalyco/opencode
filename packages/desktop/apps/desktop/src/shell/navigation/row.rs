@@ -9,7 +9,7 @@ use opencode_ui::palette::Pal;
 use rune::{Color, El, TextStyle, Tx, col, el, icon, row, text};
 use rune_theme_opencode::icons as ic;
 
-use super::row_actions::{ACTION_CLEAR_GAP, ROW_END_PAD, actions_clear, inline_actions, open_session_menu, visible_action_count};
+use super::row_actions::{ACTION_CLEAR_GAP, ArchiveAction, ROW_END_PAD, actions_clear, inline_actions, open_session_menu, visible_action_count};
 use super::view_model::{DraftRow, NavServer, NavSession, Row, Section, SectionHeading, SessionRow, Status, SubagentMore};
 use crate::App;
 use crate::session_menu::{Spot, Target};
@@ -465,7 +465,13 @@ fn render_session_row(
     let indent = indent_at(nesting, sr.depth);
     let (srv_open, id_open) = (info.server.clone(), info.id.clone());
     let (srv_hover, id_hover) = (info.server.clone(), info.id.clone());
-    let (srv_menu, id_menu, archived, pinned) = (info.server.clone(), info.id.clone(), sr.archived, sr.pinned);
+    let (srv_menu, id_menu, archived, pinned, archive_action) = (
+        info.server.clone(),
+        info.id.clone(),
+        sr.archived,
+        sr.pinned,
+        ArchiveAction::for_row(sr),
+    );
     let uid_menu = sr.uid().to_owned();
     let act_menu = info.activity;
     let target_mark = Target::on(&info.server, &info.id, Spot::Row);
@@ -682,7 +688,7 @@ fn render_session_row(
             if crate::view::sidebar::selection::handle_context_menu(s, &sel_ctx, press, tx) {
                 return;
             }
-            open_session_menu(s, &srv_menu, &id_menu, &uid_menu, act_menu, pinned, archived, press, tx);
+            open_session_menu(s, &srv_menu, &id_menu, &uid_menu, act_menu, pinned, archived, archive_action, press, tx);
         })
         .child(body)
         .children(inline);

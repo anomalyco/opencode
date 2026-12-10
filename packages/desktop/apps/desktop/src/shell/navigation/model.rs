@@ -179,6 +179,18 @@ impl SessionRow {
     pub fn uid(&self) -> &str {
         &self.session.uid
     }
+
+    /// Whether this row supports archive/restore actions: root sessions always do; subagents only
+    /// when locally hidden (never archived independently of their root).
+    pub fn can_archive(&self) -> bool {
+        if self.session.parent_id.is_none() {
+            return true;
+        }
+        self.archived
+            && self.depth == 0
+            && !self.session.archived
+            && (self.hidden_until_reply || self.session.hidden)
+    }
 }
 
 #[derive(Clone, Debug)]

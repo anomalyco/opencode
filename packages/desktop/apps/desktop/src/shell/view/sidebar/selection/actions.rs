@@ -47,7 +47,14 @@ pub(crate) fn unarchive_selected(s: &mut App, tx: &mut Tx) {
             continue;
         }
         let id = target.session_id;
-        crate::servers::runtime::with_server(s, &target.server, |s| s.unarchive_session(&id));
+        crate::servers::runtime::with_server(s, &target.server, |s| {
+            if s.session(&id)
+                .or_else(|| s.inbox_archived().iter().find(|a| a.id == id))
+                .is_none_or(|i| i.parent.is_none() && i.archived.is_some())
+            {
+                s.unarchive_session(&id);
+            }
+        });
     }
 }
 

@@ -73,6 +73,12 @@ fn gather(s: &App, show_subagents: bool) -> (Vec<Row>, Vec<Item<'_>>) {
         }
         let project = s.project_for_session(info);
         let active = !s.settings_open() && *s.route == Route::here(info.id.to_string());
+        if info.parent.is_some()
+            && !active
+            && s.ancestors(&info.id).skip(1).any(|a| s.session(a).is_some_and(|p| p.archived.is_some()))
+        {
+            continue;
+        }
         // A closed project's recent sessions stay out of the list until used again (`opencode#69108`).
         if project.is_some_and(|p| s.is_project_closed(&p.id)) && !active {
             continue;
@@ -206,6 +212,7 @@ pub(super) struct VisibleEntry {
     pub session_id: Option<String>,
     pub tab_uid: Option<String>,
     pub active: bool,
+    pub archivable: bool,
 }
 
 /// Visible entries for `Organize::Customize` in exact top-to-bottom rendered order.
@@ -225,6 +232,7 @@ pub(super) fn visible_entries(s: &App) -> Vec<VisibleEntry> {
                 session_id: Some(info.id.to_string()),
                 tab_uid: None,
                 active: rows[i].active,
+                archivable: info.parent.is_none(),
             });
         }
     };
@@ -238,6 +246,7 @@ pub(super) fn visible_entries(s: &App) -> Vec<VisibleEntry> {
                     session_id: (!tab.is_draft()).then(|| tab.id.clone()),
                     active: current.as_deref() == Some(uid.as_str()),
                     tab_uid: Some(uid),
+                    archivable: !tab.is_draft(),
                 });
             }
         }

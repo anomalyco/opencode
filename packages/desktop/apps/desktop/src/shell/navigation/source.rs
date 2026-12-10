@@ -186,7 +186,11 @@ pub fn collect_input(s: &App) -> ViewInput {
             Status::Working
         } else if open_here_id == Some(info.id.as_str()) && !crate::session_menu::unread::manual(s, &here, &info.id) {
             Status::Idle
-        } else if in_sessions && (info.unread() || crate::session_menu::unread::manual(s, &here, &info.id)) {
+        } else if in_sessions
+            && info.archived.is_none()
+            && info.parent.is_none()
+            && (info.unread() || crate::session_menu::unread::manual(s, &here, &info.id))
+        {
             if crate::session_menu::preferences::muted(&here, &info.id) {
                 Status::Idle
             } else if info.outcome_str() == Some("failed") {

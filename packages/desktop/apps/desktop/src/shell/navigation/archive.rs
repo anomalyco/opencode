@@ -88,9 +88,13 @@ pub fn next_after_removal(view: &ListView, uid: &str) -> Option<String> {
         .or_else(|| idx.checked_sub(1).and_then(|i| view.order.get(i).cloned()))
 }
 
-/// If `uid` is the currently selected row, moves selection to the next surviving row first.
+/// If `uid` (or one of its subagent descendants) is the currently selected row, moves selection
+/// to the next surviving row first.
 pub fn select_next_if_current(s: &mut App, uid: &str, tx: &mut Tx) {
-    if s.nav_current().as_deref() != Some(uid) {
+    let is_current = s.nav_current().as_deref() == Some(uid)
+        || matches!(&*s.route, crate::Route::Session { server, id }
+            if !s.settings_open() && s.ancestors(id).any(|anc| crate::tabs::session_uid(server, anc) == uid));
+    if !is_current {
         return;
     }
     let (_, view) = super::cached_view(s);
