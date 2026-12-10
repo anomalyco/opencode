@@ -202,11 +202,14 @@ impl Downloads {
             return None;
         }
         let dir = iso.base.join(format!("pid-{}", std::process::id()));
-        if dir.exists() && !is_owned_dir(&dir, ISOLATED_MARKER) {
-            return None;
-        }
-        if std::fs::create_dir_all(&dir).is_err() {
-            return None;
+        match std::fs::create_dir(&dir) {
+            Ok(()) => {}
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
+                if !is_owned_dir(&dir, ISOLATED_MARKER) {
+                    return None;
+                }
+            }
+            Err(_) => return None,
         }
         restrict_dir_mode(&dir);
         let lock = crate::profile::acquire_lock(&dir)?;
@@ -377,7 +380,6 @@ fn sweep_dead_isolated(isolated_base: &Path) {
         return;
     };
     for entry in entries.flatten() {
-        let path = entry.path();
         let name = entry.file_name();
         let Some(pid) = name
             .to_str()
@@ -386,6 +388,10 @@ fn sweep_dead_isolated(isolated_base: &Path) {
         else {
             continue;
         };
+        if !entry.file_type().is_ok_and(|ft| ft.is_dir() && !ft.is_symlink()) {
+            continue;
+        }
+        let path = entry.path();
         if is_owned_dir(&path, ISOLATED_MARKER) && crate::profile::is_pid_dead(&path, pid) {
             let _ = std::fs::remove_dir_all(&path);
         }
@@ -394,11 +400,17 @@ fn sweep_dead_isolated(isolated_base: &Path) {
 }
 
 fn create_owned_dir(dir: &Path, marker: &str) -> bool {
-    if dir.exists() {
-        return false;
-    }
-    if std::fs::create_dir_all(dir).is_err() {
-        return false;
+    match std::fs::create_dir(dir) {
+        Ok(()) => {}
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            let Some(parent) = dir.parent().filter(|p| !p.as_os_str().is_empty()) else {
+                return false;
+            };
+            if std::fs::create_dir_all(parent).is_err() || std::fs::create_dir(dir).is_err() {
+                return false;
+            }
+        }
+        Err(_) => return false,
     }
     restrict_dir_mode(dir);
     if !std::fs::symlink_metadata(dir).is_ok_and(|m| m.is_dir() && !is_reparse_or_symlink(&m)) {
@@ -408,14 +420,17 @@ fn create_owned_dir(dir: &Path, marker: &str) -> bool {
 }
 
 fn ensure_safe_dir(dir: &Path) -> bool {
-    if dir.exists() {
-        return std::fs::symlink_metadata(dir).is_ok_and(|m| m.is_dir() && !is_reparse_or_symlink(&m));
+    match std::fs::symlink_metadata(dir) {
+        Ok(m) => m.is_dir() && !is_reparse_or_symlink(&m),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            if std::fs::create_dir_all(dir).is_err() {
+                return false;
+            }
+            restrict_dir_mode(dir);
+            std::fs::symlink_metadata(dir).is_ok_and(|m| m.is_dir() && !is_reparse_or_symlink(&m))
+        }
+        Err(_) => false,
     }
-    if std::fs::create_dir_all(dir).is_err() {
-        return false;
-    }
-    restrict_dir_mode(dir);
-    std::fs::symlink_metadata(dir).is_ok_and(|m| m.is_dir() && !is_reparse_or_symlink(&m))
 }
 
 fn is_owned_dir(dir: &Path, marker: &str) -> bool {

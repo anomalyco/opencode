@@ -1,5 +1,6 @@
 # Written by scripts/guardrails/engine-revision.mjs --write: the engine's inputs at this ENGINE_REVISION.
 # Inputs: apps/browser-engine, crates/browser-policy, crates/browser-extensions/src/icon.rs, crates/browser-extensions/src/integrity.rs, crates/browser-extensions/src/manifest.rs, crates/browser-pane/src/device.rs
+# same-revision: perf(browser-engine,browser-extensions): single-syscall filesystem I/O in downloads and extension integrity with identical observable behavior
 revision 45
 0a006ceedcb72b86a2aa4d7497ff9a21fddfd428 apps/browser-engine/Cargo.lock
 931b2a947cc75a343a0577a9e903596a6c147ee0 apps/browser-engine/Cargo.toml
@@ -34,7 +35,7 @@ a79fe0c7779af73de8bf82ef2c88f4e99cbc9de7 apps/browser-engine/src/dmabuf_frames/e
 5ad84a47a8773d96b3e528c309fb6abfca98a87c apps/browser-engine/src/dmabuf_frames/trace.rs
 3be8784a966b97a3fdf2fb8bc49c7ab43e033465 apps/browser-engine/src/dmabuf_frames/transport.rs
 9d5977512f2cab620dbefdfb3b79ef86d24368f7 apps/browser-engine/src/dmabuf_frames/watchdog.rs
-7f0007b384bb5b2b616d3210a4359b93579c8cfd apps/browser-engine/src/downloads.rs
+62f55c3a0c8560b1e51f65672147aeb92d47b6dc apps/browser-engine/src/downloads.rs
 90c52ca96ba7d3d0d0dd4e0dd626db5fe963dc22 apps/browser-engine/src/engine.rs
 699dfe7caeefa702459954afa8916e642db091e3 apps/browser-engine/src/engine/dispatch.rs
 48671e17e89e28f8fbc679c6cde73e671482525b apps/browser-engine/src/engine/emulation.rs
@@ -105,7 +106,7 @@ d70dc28e9dda7c5760247976664746bec58ee6e5 apps/browser-engine/src/preview/scheme.
 a06ab7d55e4de31551afec50cd50d0da2aff42fb apps/browser-engine/src/wire.rs
 895c3e81fa9b2bb3d89ec8e0566987aa87883279 apps/browser-engine/win/engine.exe.manifest
 d1ab0cd5dd13349d293cd5277df1d9f2324f8348 crates/browser-extensions/src/icon.rs
-79da357c05fdce19b397999b0f4a7b21a5d70a26 crates/browser-extensions/src/integrity.rs
+28eb751ca98fb0a8e3fcdfd3fd1a14bfeada738d crates/browser-extensions/src/integrity.rs
 3192952d22e6ab18cdac187f314da3ddac1c5636 crates/browser-extensions/src/manifest.rs
 9b0a94467948a9200609963e2e66a80ffba78482 crates/browser-pane/src/device.rs
 1703019419e7c515d72c1c0d40fb524d92e98339 crates/browser-policy/Cargo.toml

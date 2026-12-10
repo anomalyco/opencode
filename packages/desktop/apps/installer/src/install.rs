@@ -59,7 +59,8 @@ impl Args {
     pub fn log(&self, line: &str) {
         let Some(path) = &self.log else { return };
         if let Ok(mut f) = OpenOptions::new().create(true).append(true).open(path) {
-            writeln!(f, "[setup pid {}] {line}", std::process::id()).ok();
+            let msg = format!("[setup pid {}] {line}\n", std::process::id());
+            f.write_all(msg.as_bytes()).ok();
         }
     }
 }
@@ -158,11 +159,20 @@ fn unpack(staging: &Path) -> Result<PathBuf, String> {
     if staging.join(EXE).is_file() {
         return Ok(staging.to_path_buf());
     }
-    let dirs: Vec<PathBuf> = std::fs::read_dir(staging).map_err(|e| e.to_string())?.flatten().map(|e| e.path()).filter(|p| p.is_dir()).collect();
+    let dirs: Vec<PathBuf> = std::fs::read_dir(staging)
+        .map_err(|e| e.to_string())?
+        .flatten()
+        .filter(entry_is_dir)
+        .map(|e| e.path())
+        .collect();
     match dirs.as_slice() {
         [one] if one.join(EXE).is_file() => Ok(one.clone()),
         _ => Err(format!("The app in this setup has no {EXE}.")),
     }
+}
+
+fn entry_is_dir(entry: &std::fs::DirEntry) -> bool {
+    entry.file_type().is_ok_and(|ft| if ft.is_symlink() { entry.path().is_dir() } else { ft.is_dir() })
 }
 
 /// Has Windows write every program and library of the new install to the disk now, while the
@@ -181,9 +191,12 @@ fn flush(root: &Path) -> (usize, Duration) {
         .into_iter()
         .flatten()
         .flatten()
-        .map(|entry| entry.path())
-        .filter(|path| path.extension().is_some_and(|x| x.eq_ignore_ascii_case("exe") || x.eq_ignore_ascii_case("dll")))
-        .filter(|path| OpenOptions::new().write(true).open(path).and_then(|file| file.sync_all()).is_ok())
+        .filter(|entry| {
+            let name = entry.file_name();
+            Path::new(&name).extension().is_some_and(|x| x.eq_ignore_ascii_case("exe") || x.eq_ignore_ascii_case("dll"))
+                && entry.file_type().is_ok_and(|ft| ft.is_file() || ft.is_symlink())
+        })
+        .filter(|entry| OpenOptions::new().write(true).open(entry.path()).and_then(|file| file.sync_all()).is_ok())
         .count();
     (programs, started.elapsed())
 }
@@ -191,18 +204,33 @@ fn flush(root: &Path) -> (usize, Duration) {
 /// Puts `app` at `root` with renames on one volume; a previous install goes aside first and comes
 /// back if the new one can't take its place.
 fn swap(root: &Path, app: &Path, log: &dyn Fn(&str)) -> Result<(), String> {
-    if !root.exists() {
-        return rename(app, root).map_err(|e| format!("couldn't put the app in {}: {e}", root.display()));
-    }
     let old = beside(root, &format!("old-{}", std::process::id()));
-    rename(root, &old).map_err(|e| format!("couldn't move the installed version aside: {e}"))?;
+    let replaced = rename_if_present(root, &old).map_err(|e| format!("couldn't move the installed version aside: {e}"))?;
     if let Err(e) = rename(app, root) {
-        rename(&old, root).ok();
+        if replaced {
+            rename(&old, root).ok();
+        }
         return Err(format!("couldn't put the app in {}: {e}", root.display()));
     }
-    log("replaced the installed version");
-    win_install::remove_dir(&old);
+    if replaced {
+        log("replaced the installed version");
+        win_install::remove_dir(&old);
+    }
     Ok(())
+}
+
+/// Like [`rename`], returning `Ok(false)` immediately when `from` does not exist.
+fn rename_if_present(from: &Path, to: &Path) -> std::io::Result<bool> {
+    let mut last = None;
+    for _ in 0..40 {
+        match std::fs::rename(from, to) {
+            Ok(()) => return Ok(true),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(false),
+            Err(e) => last = Some(e),
+        }
+        std::thread::sleep(Duration::from_millis(250));
+    }
+    Err(last.unwrap_or_else(|| std::io::Error::other("rename failed")))
 }
 
 fn rename(from: &Path, to: &Path) -> std::io::Result<()> {

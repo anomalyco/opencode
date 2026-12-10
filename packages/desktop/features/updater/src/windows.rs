@@ -388,8 +388,12 @@ impl Windows {
         self.verify_quick(&dir)?;
         rune::marks::mark("update.handoff.verified");
         // The swap replaces the whole folder, so the setup's receipt goes into the next version.
-        if self.root.join(win_install::RECEIPT).is_file() {
-            std::fs::copy(self.root.join(win_install::RECEIPT), dir.join(win_install::RECEIPT)).map_err(|e| format!("could not carry the install receipt: {e}"))?;
+        let receipt_src = self.root.join(win_install::RECEIPT);
+        match std::fs::copy(&receipt_src, dir.join(win_install::RECEIPT)) {
+            Ok(_) => {}
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(e) if e.kind() == std::io::ErrorKind::PermissionDenied && receipt_src.is_dir() => {}
+            Err(e) => return Err(format!("could not carry the install receipt: {e}")),
         }
         rune::marks::mark("update.handoff.receipt");
         let updates = &self.engine.facts.updates;
@@ -550,12 +554,23 @@ fn unpack_zip(zip: &Path, into: &Path) -> Result<(), String> {
     Ok(())
 }
 
+/// True when `entry` is a directory (following symlinks/junctions to match `Path::is_dir`),
+/// reading `WIN32_FIND_DATAW` with zero extra syscalls for non-link entries.
+fn entry_is_dir(entry: &std::fs::DirEntry) -> bool {
+    entry.file_type().is_ok_and(|ft| if ft.is_symlink() { entry.path().is_dir() } else { ft.is_dir() })
+}
+
 /// The unpacked install folder: the archive's root, or its one folder.
 fn locate(unpacked: &Path) -> Result<PathBuf, String> {
     if unpacked.join(EXE).is_file() {
         return Ok(unpacked.to_path_buf());
     }
-    let dirs: Vec<PathBuf> = std::fs::read_dir(unpacked).map_err(|e| format!("could not read unpacked dir: {e}"))?.flatten().map(|e| e.path()).filter(|p| p.is_dir()).collect();
+    let dirs: Vec<PathBuf> = std::fs::read_dir(unpacked)
+        .map_err(|e| format!("could not read unpacked dir: {e}"))?
+        .flatten()
+        .filter(entry_is_dir)
+        .map(|e| e.path())
+        .collect();
     match dirs.as_slice() {
         [one] if one.join(EXE).is_file() => Ok(one.clone()),
         _ => Err(format!("the update archive has no {EXE}")),
@@ -566,11 +581,13 @@ fn locate(unpacked: &Path) -> Result<PathBuf, String> {
 fn binaries(dir: &Path, out: &mut Vec<PathBuf>) {
     let Ok(entries) = std::fs::read_dir(dir) else { return };
     for e in entries.flatten() {
-        let p = e.path();
-        if p.is_dir() {
-            binaries(&p, out);
-        } else if p.extension().is_some_and(|x| x.eq_ignore_ascii_case("exe") || x.eq_ignore_ascii_case("dll")) {
-            out.push(p);
+        if entry_is_dir(&e) {
+            binaries(&e.path(), out);
+        } else {
+            let name = e.file_name();
+            if Path::new(&name).extension().is_some_and(|x| x.eq_ignore_ascii_case("exe") || x.eq_ignore_ascii_case("dll")) {
+                out.push(e.path());
+            }
         }
     }
 }
@@ -578,7 +595,10 @@ fn binaries(dir: &Path, out: &mut Vec<PathBuf>) {
 /// Clears what an earlier update left: the previous version's folder, unfinished unpacks and
 /// downloads, and the helper's links or copies.
 fn sweep(root: &Path, updates: &Path) {
-    repair_interrupted(root);
+    let mut root_intact = root.join(EXE).is_file();
+    if !root_intact && repair_interrupted(root) {
+        root_intact = root.join(EXE).is_file();
+    }
     let mut helper_running = false;
     if let Ok(entries) = std::fs::read_dir(updates) {
         for e in entries.flatten() {
@@ -596,7 +616,6 @@ fn sweep(root: &Path, updates: &Path) {
             }
         }
     }
-    let root_intact = root.join(EXE).is_file();
     let name = dir_name(root);
     let keep_ready = receipt::staged()
         .and_then(|st| st.staged_path(root).file_name().map(|n| n.to_string_lossy().into_owned()));
@@ -637,35 +656,40 @@ fn sweep(root: &Path, updates: &Path) {
 /// If a non-transacted helper was killed in the window after moving `root` to `.old-<pid>` and
 /// before placing the verified stage, restore `root` from the verified stage (or `.old-<pid>`)
 /// once that helper PID is gone, before any `.old-*` retirement can run.
-fn repair_interrupted(root: &Path) {
+fn repair_interrupted(root: &Path) -> bool {
     if root.exists() {
-        return;
+        return false;
     }
-    let Some(parent) = root.parent() else { return };
+    let Some(parent) = root.parent() else { return false };
     let name = dir_name(root);
-    let Ok(entries) = std::fs::read_dir(parent) else { return };
+    let Ok(entries) = std::fs::read_dir(parent) else { return false };
+    let old_prefix = format!(".{name}.old-");
     let mut dead_old: Option<PathBuf> = None;
     for e in entries.flatten() {
         let n = e.file_name().to_string_lossy().into_owned();
-        if let Some(pid) = n.strip_prefix(&format!(".{name}.old-")).and_then(|p| p.parse::<u32>().ok())
+        if let Some(pid) = n.strip_prefix(&old_prefix).and_then(|p| p.parse::<u32>().ok())
             && bundle::process_gone(pid)
-            && e.path().join(EXE).is_file()
         {
-            dead_old = Some(e.path());
-            break;
+            let path = e.path();
+            if path.join(EXE).is_file() {
+                dead_old = Some(path);
+                break;
+            }
         }
     }
-    let Some(old) = dead_old else { return };
+    let Some(old) = dead_old else { return false };
     if let Some(st) = receipt::staged() {
         let staged_dir = st.staged_path(root);
         if bundle::matches_id(&staged_dir, &st.bundle) && std::fs::rename(&staged_dir, root).is_ok() {
             log(&format!("updater: completed interrupted swap of {} into {}", st.version, root.display()));
-            return;
+            return true;
         }
     }
     if std::fs::rename(&old, root).is_ok() {
         log(&format!("updater: restored {} from {}", root.display(), old.display()));
+        return true;
     }
+    false
 }
 
 fn log(message: &str) {

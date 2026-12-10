@@ -113,12 +113,16 @@ pub fn io_failure(err: &io::Error) -> ImportFailure {
     ImportFailure::Read
 }
 
-/// Opens a regular, non-symlink file read-only (with `O_NOFOLLOW | O_NONBLOCK` on Unix) and
-/// verifies the open handle's own metadata is a regular file within `max_bytes`.
-fn open_regular_nofollow(path: &Path, max_bytes: u64) -> Result<File, ImportFailure> {
-    let lmeta = fs::symlink_metadata(path).map_err(|e| io_failure(&e))?;
-    if lmeta.file_type().is_symlink() || !lmeta.is_file() || lmeta.len() > max_bytes {
-        return Err(ImportFailure::Read);
+/// Opens a regular, non-symlink file read-only (with `O_NOFOLLOW | O_NONBLOCK` on Unix and
+/// `FILE_FLAG_OPEN_REPARSE_POINT` on Windows) and verifies the open handle's own metadata is a
+/// regular non-symlink file within `max_bytes`.
+fn open_regular_nofollow(path: &Path, max_bytes: u64) -> Result<(File, u64), ImportFailure> {
+    #[cfg(not(any(unix, windows)))]
+    {
+        let lmeta = fs::symlink_metadata(path).map_err(|e| io_failure(&e))?;
+        if lmeta.file_type().is_symlink() || !lmeta.is_file() || lmeta.len() > max_bytes {
+            return Err(ImportFailure::Read);
+        }
     }
     let mut opts = OpenOptions::new();
     opts.read(true);
@@ -127,18 +131,36 @@ fn open_regular_nofollow(path: &Path, max_bytes: u64) -> Result<File, ImportFail
         use std::os::unix::fs::OpenOptionsExt;
         opts.custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK);
     }
-    let file = opts.open(path).map_err(|e| io_failure(&e))?;
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::OpenOptionsExt;
+        // FILE_FLAG_OPEN_REPARSE_POINT (0x0020_0000): opens the link itself rather than following.
+        opts.custom_flags(0x0020_0000);
+    }
+    let file = match opts.open(path) {
+        Ok(file) => file,
+        #[cfg(windows)]
+        Err(e) if e.kind() == io::ErrorKind::PermissionDenied => {
+            // Opening a directory without FILE_FLAG_BACKUP_SEMANTICS returns ERROR_ACCESS_DENIED;
+            // classify non-files/symlinks as `ImportFailure::Read` rather than `Access`.
+            if fs::symlink_metadata(path).is_ok_and(|m| m.file_type().is_symlink() || !m.is_file()) {
+                return Err(ImportFailure::Read);
+            }
+            return Err(io_failure(&e));
+        }
+        Err(e) => return Err(io_failure(&e)),
+    };
     let fmeta = file.metadata().map_err(|e| io_failure(&e))?;
-    if !fmeta.is_file() || fmeta.len() > max_bytes {
+    if fmeta.file_type().is_symlink() || !fmeta.is_file() || fmeta.len() > max_bytes {
         return Err(ImportFailure::Read);
     }
-    Ok(file)
+    Ok((file, fmeta.len()))
 }
 
 /// Reads a regular, non-symlink file into memory, capped strictly at `max_bytes` on the open handle.
 pub fn read_regular_bounded(path: &Path, max_bytes: u64) -> Result<Vec<u8>, ImportFailure> {
-    let file = open_regular_nofollow(path, max_bytes)?;
-    let mut buf = Vec::new();
+    let (file, size) = open_regular_nofollow(path, max_bytes)?;
+    let mut buf = Vec::with_capacity((size as usize).min(1024 * 1024));
     let limit = max_bytes.saturating_add(1);
     file.take(limit)
         .read_to_end(&mut buf)
@@ -150,9 +172,10 @@ pub fn read_regular_bounded(path: &Path, max_bytes: u64) -> Result<Vec<u8>, Impo
 }
 
 /// Copies a regular, non-symlink file into `dst` (created with mode `0o600` on Unix), capped at
-/// `max_bytes` directly on the open read handle.
-fn copy_regular_bounded(src: &Path, dst: &Path, max_bytes: u64) -> Result<(), ImportFailure> {
-    let mut reader = open_regular_nofollow(src, max_bytes)?.take(max_bytes.saturating_add(1));
+/// `max_bytes` directly on the open read handle, returning the exact bytes written.
+fn copy_regular_bounded(src: &Path, dst: &Path, max_bytes: u64) -> Result<u64, ImportFailure> {
+    let (file, _) = open_regular_nofollow(src, max_bytes)?;
+    let mut reader = file.take(max_bytes.saturating_add(1));
     let mut opts = OpenOptions::new();
     opts.write(true).create_new(true);
     #[cfg(unix)]
@@ -165,7 +188,7 @@ fn copy_regular_bounded(src: &Path, dst: &Path, max_bytes: u64) -> Result<(), Im
     if copied > max_bytes {
         return Err(ImportFailure::Read);
     }
-    Ok(())
+    Ok(copied)
 }
 
 /// Copies `file` (and optional `-wal`, `-shm`, `-journal` sidecars) into a `0o700` private
@@ -242,8 +265,8 @@ pub fn snapshot_directory<T>(
         for (name, _) in &before {
             // A live log may grow while it is copied: each copy is held to what the budget has left.
             let copy = dir.join(name);
-            copy_regular_bounded(&directory.join(name), &copy, left)?;
-            left = left.saturating_sub(fs::metadata(&copy).map_or(left, |m| m.len()));
+            let copied = copy_regular_bounded(&directory.join(name), &copy, left)?;
+            left = left.saturating_sub(copied);
         }
         if listing(directory)? == before {
             return read(&dir);
@@ -260,8 +283,13 @@ fn listing(directory: &Path) -> Result<Vec<(std::ffi::OsString, u64)>, ImportFai
     let mut files: Vec<(std::ffi::OsString, u64)> = fs::read_dir(directory)
         .map_err(|e| io_failure(&e))?
         .flatten()
-        .filter(|entry| entry.file_type().is_ok_and(|kind| kind.is_file()) && !entry.file_name().eq_ignore_ascii_case("LOCK"))
-        .map(|entry| (entry.file_name(), entry.metadata().map_or(0, |m| m.len())))
+        .filter_map(|entry| {
+            let name = entry.file_name();
+            if name.eq_ignore_ascii_case("LOCK") || !entry.file_type().is_ok_and(|kind| kind.is_file()) {
+                return None;
+            }
+            Some((name, entry.metadata().map_or(0, |m| m.len())))
+        })
         .collect();
     files.sort();
     Ok(files)
@@ -281,23 +309,35 @@ pub fn sweep_snapshots(scratch: &SnapshotScratch) {
     let ours = format!("{PREFIX}{pid}-");
     let mut claims: Vec<(PathBuf, String)> = Vec::new();
     for entry in entries.flatten() {
-        let path = entry.path();
         let Some(name) = entry.file_name().to_str().map(str::to_owned) else { continue };
         let Some(rest) = name.strip_prefix(PREFIX) else { continue };
-        let meta = fs::symlink_metadata(&path);
-        if meta.as_ref().is_ok_and(|m| !m.file_type().is_symlink() && m.is_file()) {
+        let Ok(ft) = entry.file_type() else { continue };
+        if ft.is_symlink() {
+            continue;
+        }
+        if ft.is_file() {
             if let Some(maker) = rest.strip_suffix(".lock").filter(|maker| *maker != pid) {
-                claims.push((path, maker.to_owned()));
+                claims.push((entry.path(), maker.to_owned()));
             }
             continue;
         }
-        let real_dir = meta.as_ref().is_ok_and(|m| !m.file_type().is_symlink() && m.is_dir());
-        if !real_dir || live.contains(&path) {
+        if !ft.is_dir() {
             continue;
         }
-        let old = meta.ok().and_then(|m| m.modified().ok()).and_then(|t| t.elapsed().ok()).is_some_and(|age| age >= FOREIGN_SNAPSHOT_AGE);
+        let path = entry.path();
+        if live.contains(&path) {
+            continue;
+        }
+        let ours_match = name.starts_with(&ours);
+        let old = !ours_match
+            && entry
+                .metadata()
+                .ok()
+                .and_then(|m| m.modified().ok())
+                .and_then(|t| t.elapsed().ok())
+                .is_some_and(|age| age >= FOREIGN_SNAPSHOT_AGE);
         let maker = rest.split('-').next().unwrap_or_default();
-        if name.starts_with(&ours) || old || maker_gone(&scratch.directory, maker) {
+        if ours_match || old || maker_gone(&scratch.directory, maker) {
             remove_dir_retry(&path);
         }
     }

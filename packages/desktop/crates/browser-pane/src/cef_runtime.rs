@@ -12,12 +12,11 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use net_trust::sidecar::{
-    any_reparse_or_symlink, discard_dir_to_trash, is_plain_file, move_dir_to_trash,
-    sweep_dead_staging_dirs, sweep_stale_part_files,
+    discard_dir_to_trash, move_dir_to_trash, sweep_dead_staging_dirs, sweep_stale_part_files,
 };
 pub(crate) use net_trust::sidecar::parse_three_part_version as parse_cef;
 
-use crate::installer::{self, is_reparse_or_symlink};
+use crate::installer;
 
 /// Subdirectory under `engines_root()` holding one folder per cached CEF runtime build.
 pub(crate) const CEF_DIR_NAME: &str = "cef";
@@ -49,11 +48,32 @@ pub(crate) fn cef_dir(engines_root: &Path, cef: [u32; 3]) -> PathBuf {
     cef_root(engines_root).join(format_cef(cef))
 }
 
+fn meta_is_reparse_or_symlink(meta: &std::fs::Metadata) -> bool {
+    if meta.file_type().is_symlink() {
+        return true;
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt as _;
+        meta.file_attributes() & 0x0400 != 0
+    }
+    #[cfg(not(windows))]
+    false
+}
+
+fn is_plain_dir(path: &Path) -> bool {
+    std::fs::symlink_metadata(path).is_ok_and(|m| m.is_dir() && !meta_is_reparse_or_symlink(&m))
+}
+
+fn is_plain_file_single(path: &Path) -> bool {
+    std::fs::symlink_metadata(path).is_ok_and(|m| m.is_file() && !meta_is_reparse_or_symlink(&m))
+}
+
 /// True when `dir` is a non-link directory holding every platform binary and Chromium asset
 /// required for a complete CEF runtime install.
 pub(crate) fn is_complete(dir: &Path) -> bool {
     let bundle = dir.join(CEF_BUNDLE_NAME);
-    if any_reparse_or_symlink(&[dir, &bundle]) || !bundle.is_dir() {
+    if !is_plain_dir(dir) || !is_plain_dir(&bundle) {
         return false;
     }
     #[cfg(target_os = "macos")]
@@ -74,7 +94,7 @@ pub(crate) fn is_complete(dir: &Path) -> bool {
     #[cfg(not(any(target_os = "macos", windows, target_os = "linux")))]
     let required: &[&str] = &[];
 
-    required.iter().all(|rel| is_plain_file(&bundle.join(rel)))
+    required.iter().all(|rel| is_plain_file_single(&bundle.join(rel)))
 }
 
 /// True when CEF `cef` is completely installed under `engines_root` and accepted by this build's
@@ -89,14 +109,17 @@ pub(crate) fn is_installed(engines_root: &Path, cef: [u32; 3]) -> bool {
 #[cfg(target_os = "macos")]
 pub(crate) fn seals_framework(app_bundle: &Path) -> bool {
     use std::io::Read;
+    use std::os::unix::fs::OpenOptionsExt;
 
     let contents = app_bundle.join("Contents");
     let code_sig = contents.join("_CodeSignature");
     let path = code_sig.join("CodeResources");
-    if any_reparse_or_symlink(&[app_bundle, &contents, &code_sig, &path]) {
+    if !is_plain_dir(app_bundle) || !is_plain_dir(&contents) || !is_plain_dir(&code_sig) {
         return false;
     }
-    let Ok(file) = std::fs::File::open(&path) else { return false };
+    let Ok(file) = std::fs::OpenOptions::new().read(true).custom_flags(libc::O_NOFOLLOW).open(&path) else {
+        return false;
+    };
     let mut text = String::new();
     // `CodeResources` is ~5 KiB; cap the read at 256 KiB.
     file.take(256 * 1024).read_to_string(&mut text).is_ok()
@@ -119,9 +142,10 @@ pub(crate) fn clone_into_bundle(cef_dir: &Path, app_bundle_dest: &Path) -> Resul
     let src = cef_dir.join(CEF_BUNDLE_NAME);
     let frameworks = app_bundle_dest.join("Contents/Frameworks");
     let dst = frameworks.join(CEF_BUNDLE_NAME);
-    if any_reparse_or_symlink(&[cef_dir, &src, app_bundle_dest, &frameworks])
-        || !src.is_dir()
-        || !frameworks.is_dir()
+    if !is_plain_dir(cef_dir)
+        || !is_plain_dir(&src)
+        || !is_plain_dir(app_bundle_dest)
+        || !is_plain_dir(&frameworks)
         || std::fs::symlink_metadata(&dst).is_ok()
     {
         return Err(installer::Fault::Corrupt);
@@ -156,16 +180,17 @@ fn copy_tree_safe(src_root: &Path, dst_root: &Path) -> Result<(), installer::Fau
             let entry = entry.map_err(|e| installer::err_write(&e))?;
             let src_path = entry.path();
             let dst_path = dst_dir.join(entry.file_name());
-            let meta = std::fs::symlink_metadata(&src_path).map_err(|e| installer::err_write(&e))?;
-            if meta.file_type().is_symlink() {
+            let ft = entry.file_type().map_err(|e| installer::err_write(&e))?;
+            if ft.is_symlink() {
                 let target = std::fs::read_link(&src_path).map_err(|e| installer::err_write(&e))?;
                 if target.is_absolute() || !src_path.canonicalize().map_err(|_| installer::Fault::Corrupt)?.starts_with(&canon_root) {
                     return Err(installer::Fault::Corrupt);
                 }
                 std::os::unix::fs::symlink(&target, &dst_path).map_err(|e| installer::err_write(&e))?;
-            } else if meta.is_dir() {
+            } else if ft.is_dir() {
                 stack.push((src_path, dst_path, depth + 1));
-            } else if meta.is_file() {
+            } else if ft.is_file() {
+                let meta = entry.metadata().map_err(|e| installer::err_write(&e))?;
                 std::fs::copy(&src_path, &dst_path).map_err(|e| installer::err_write(&e))?;
                 let mode = meta.permissions().mode() & 0o777;
                 std::fs::set_permissions(&dst_path, std::fs::Permissions::from_mode(mode))
@@ -182,7 +207,7 @@ fn copy_tree_safe(src_root: &Path, dst_root: &Path) -> Result<(), installer::Fau
 pub(crate) fn link_into_bundle(cef_dir: &Path, bundle_dest: &Path) -> Result<(), installer::Fault> {
     const MAX_DEPTH: usize = 4;
     let src_root = cef_dir.join(CEF_BUNDLE_NAME);
-    if any_reparse_or_symlink(&[cef_dir, &src_root]) || !src_root.is_dir() {
+    if !is_plain_dir(cef_dir) || !is_plain_dir(&src_root) {
         return Err(installer::Fault::Corrupt);
     }
     let mut stack = vec![(src_root, bundle_dest.to_path_buf(), 0usize)];
@@ -193,22 +218,42 @@ pub(crate) fn link_into_bundle(cef_dir: &Path, bundle_dest: &Path) -> Result<(),
         std::fs::create_dir_all(&dst_dir).map_err(|e| installer::err_write(&e))?;
         for entry in std::fs::read_dir(&src_dir).map_err(|e| installer::err_write(&e))? {
             let entry = entry.map_err(|e| installer::err_write(&e))?;
+            #[cfg(windows)]
+            let (is_dir, is_file) = {
+                let meta = entry.metadata().map_err(|e| installer::err_write(&e))?;
+                if meta_is_reparse_or_symlink(&meta) {
+                    return Err(installer::Fault::Corrupt);
+                }
+                (meta.is_dir(), meta.is_file())
+            };
+            #[cfg(not(windows))]
+            let (is_dir, is_file) = {
+                let ft = entry.file_type().map_err(|e| installer::err_write(&e))?;
+                if ft.is_symlink() {
+                    return Err(installer::Fault::Corrupt);
+                }
+                (ft.is_dir(), ft.is_file())
+            };
             let src_path = entry.path();
-            if is_reparse_or_symlink(&src_path) {
-                return Err(installer::Fault::Corrupt);
-            }
-            let meta = std::fs::symlink_metadata(&src_path).map_err(|e| installer::err_write(&e))?;
             let dst_path = dst_dir.join(entry.file_name());
-            if meta.is_dir() {
+            if is_dir {
                 stack.push((src_path, dst_path, depth + 1));
-            } else if meta.is_file() && std::fs::symlink_metadata(&dst_path).is_err() && std::fs::hard_link(&src_path, &dst_path).is_err() {
-                std::fs::copy(&src_path, &dst_path).map_err(|e| installer::err_write(&e))?;
-                #[cfg(unix)]
-                {
-                    use std::os::unix::fs::PermissionsExt;
-                    let mode = meta.permissions().mode() & 0o777;
-                    std::fs::set_permissions(&dst_path, std::fs::Permissions::from_mode(mode))
-                        .map_err(|e| installer::err_write(&e))?;
+            } else if is_file {
+                match std::fs::hard_link(&src_path, &dst_path) {
+                    Ok(()) => {}
+                    Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {}
+                    Err(_) if std::fs::symlink_metadata(&dst_path).is_err() => {
+                        std::fs::copy(&src_path, &dst_path).map_err(|e| installer::err_write(&e))?;
+                        #[cfg(unix)]
+                        {
+                            use std::os::unix::fs::PermissionsExt;
+                            let meta = entry.metadata().map_err(|e| installer::err_write(&e))?;
+                            let mode = meta.permissions().mode() & 0o777;
+                            std::fs::set_permissions(&dst_path, std::fs::Permissions::from_mode(mode))
+                                .map_err(|e| installer::err_write(&e))?;
+                        }
+                    }
+                    Err(_) => {}
                 }
             }
         }
@@ -231,12 +276,14 @@ pub(crate) fn remove_unused(engines_root: &Path, keep_cef: [u32; 3], keep: &[[u3
             if cef > keep_cef || keep.contains(&cef) {
                 continue;
             }
-            let dir = entry.path();
-            let recent = entry.metadata().and_then(|m| m.modified()).is_ok_and(|at| at.elapsed().is_ok_and(|age| age < MIN_DELETE_AGE));
-            if is_reparse_or_symlink(&dir) || recent {
+            let skip = entry.metadata().is_ok_and(|m| {
+                meta_is_reparse_or_symlink(&m)
+                    || m.modified().is_ok_and(|at| at.elapsed().is_ok_and(|age| age < MIN_DELETE_AGE))
+            });
+            if skip {
                 continue;
             }
-            move_dir_to_trash(&root, &dir, &format_cef(cef));
+            move_dir_to_trash(&root, &entry.path(), &format_cef(cef));
         }
     }
     sweep_unpacking(&root);
