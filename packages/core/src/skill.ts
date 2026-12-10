@@ -136,12 +136,6 @@ export const toModelOutput = (skill: Info, files: ReadonlyArray<string>) => {
     "",
     `Base directory for this skill: ${directory}`,
     "Relative paths in this skill (e.g., scripts/, reference/) are relative to this base directory.",
-    ...(location._tag === "virtual"
-      ? [
-          `This skill's files are not on disk, and ${directory} is not a folder. Open them with the read tool using the full path, e.g. ${uri(skill.id, "<file>")}. Shell commands, glob, grep and Bun.file cannot see ${directory} paths.`,
-          "To run one of its scripts, read it, write its exact contents to a new file made with mktemp, and run that file with the user's project as the working directory. Don't reuse a fixed temporary path, and don't search the disk for the script.",
-        ]
-      : []),
     "Note: file list is sampled.",
     "",
     "<skill_files>",

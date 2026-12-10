@@ -64,14 +64,14 @@ describe("Skill.parseAddress", () => {
 })
 
 describe("Skill.toModelOutput", () => {
-  test("tells the model how to read and run the files of a skill that isn't on disk", () => {
+  test("gives a skill that isn't on disk its skill:// base directory without extra guidance", () => {
     const virtual = Skill.toModelOutput(
       Skill.Info.make({ ...info("review", "Review"), path: AbsolutePath.make(Skill.uri("review", "SKILL.md")) }),
       [],
     )
-    expect(virtual).toContain("Open them with the read tool using the full path, e.g. skill://review/<file>.")
-    expect(virtual).toContain("write its exact contents to a new file made with mktemp")
-    expect(Skill.toModelOutput(info("review", "Review"), [])).not.toContain("mktemp")
+    expect(virtual).toContain("Base directory for this skill: skill://review\n")
+    expect(virtual).not.toContain("not on disk")
+    expect(virtual).not.toContain("mktemp")
   })
 })
 
