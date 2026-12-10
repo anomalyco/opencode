@@ -674,21 +674,31 @@ fn run_stream_worker(
     };
     let mut screen = Screen::new(core, true);
     let mut more = false;
+    let mut pending_next: Option<WorkerCmd> = None;
     let mut sink = Vec::new();
 
     loop {
         // Asleep until a command, output, frame hold, or idle scrollback compression step.
-        let wait = if more { Some(Duration::ZERO) } else { screen.deadline().map(|at| at.saturating_duration_since(Instant::now())) };
-        let first = match wait {
-            Some(d) => match rx.recv_timeout(d) {
-                Ok(cmd) => Some(cmd),
-                Err(RecvTimeoutError::Timeout) => None,
-                Err(RecvTimeoutError::Disconnected) => return,
-            },
-            None => match rx.recv() {
-                Ok(cmd) => Some(cmd),
-                Err(_) => return,
-            },
+        let first = match pending_next.take() {
+            Some(cmd) => Some(cmd),
+            None => {
+                let wait = if more {
+                    Some(Duration::ZERO)
+                } else {
+                    screen.deadline().map(|at| at.saturating_duration_since(Instant::now()))
+                };
+                match wait {
+                    Some(d) => match rx.recv_timeout(d) {
+                        Ok(cmd) => Some(cmd),
+                        Err(RecvTimeoutError::Timeout) => None,
+                        Err(RecvTimeoutError::Disconnected) => return,
+                    },
+                    None => match rx.recv() {
+                        Ok(cmd) => Some(cmd),
+                        Err(_) => return,
+                    },
+                }
+            }
         };
 
         let mut dirty = false;
@@ -699,12 +709,40 @@ fn run_stream_worker(
         more = false;
         sink.clear();
         while let Some(cmd) = next.take() {
-            if let WorkerCmd::Output(chunk) = &cmd {
-                fed += chunk.len();
-            }
             match cmd {
                 WorkerCmd::Show(reply) => show = Some(reply),
-                WorkerCmd::Output(chunk) => {
+                WorkerCmd::Resize { mut cols, mut rows, mut cell_w_px, mut cell_h_px } => {
+                    while let Ok(queued) = rx.try_recv() {
+                        match queued {
+                            WorkerCmd::Resize { cols: c, rows: r, cell_w_px: cw, cell_h_px: ch } => {
+                                (cols, rows, cell_w_px, cell_h_px) = (c, r, cw, ch);
+                            }
+                            other => {
+                                pending_next = Some(other);
+                                break;
+                            }
+                        }
+                    }
+                    screen.core.resize(cols, rows, cell_w_px, cell_h_px);
+                    dirty = true;
+                }
+                WorkerCmd::Output(mut chunk) => {
+                    fed += chunk.len();
+                    while fed < COALESCE_MAX_BYTES && burst.elapsed() < COALESCE_BUDGET {
+                        match rx.try_recv() {
+                            Ok(WorkerCmd::Output(more_bytes))
+                                if fed + more_bytes.len() <= COALESCE_MAX_BYTES =>
+                            {
+                                fed += more_bytes.len();
+                                chunk.extend_from_slice(&more_bytes);
+                            }
+                            Ok(other) => {
+                                pending_next = Some(other);
+                                break;
+                            }
+                            Err(_) => break,
+                        }
+                    }
                     shared.cursor.fetch_add(chunk.len() as i64, Ordering::AcqRel);
                     screen.feed(&chunk, &shared, &waker);
                     let _ = screen.core.take_pty_writes();
@@ -720,10 +758,13 @@ fn run_stream_worker(
                 more = true;
                 break;
             }
-            next = match rx.try_recv() {
-                Ok(cmd) => Some(cmd),
-                Err(TryRecvError::Empty) => None,
-                Err(TryRecvError::Disconnected) => return,
+            next = match pending_next.take() {
+                Some(cmd) => Some(cmd),
+                None => match rx.try_recv() {
+                    Ok(cmd) => Some(cmd),
+                    Err(TryRecvError::Empty) => None,
+                    Err(TryRecvError::Disconnected) => return,
+                },
             };
         }
         if dirty {

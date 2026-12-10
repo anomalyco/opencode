@@ -638,6 +638,35 @@ pub fn in_turn(s: &mut App, f: impl FnOnce(&mut App)) {
     crate::servers::runtime::enter(s); f(s); crate::servers::runtime::leave(s);
 }
 
+/// Coalesces a `session.text.delta` or `session.reasoning.delta` into the latest event for the
+/// same `sessionID` in `fresh`, scanning past interleaved foreign-session events while stopping at
+/// any same-session event, `session.deleted`, or non-`Event` barrier (`Opened`, `Reconnected`,
+/// `StreamDown`, `Unanswered`, `Status`, `Failed`, `ActiveFailed`).
+fn coalesce_session_delta(fresh: &mut [Incoming], next: &Incoming) -> bool {
+    let Incoming::Event { ty, data } = next else { return false };
+    if !matches!(ty.as_str(), "session.text.delta" | "session.reasoning.delta") {
+        return false;
+    }
+    let Some(sid) = data.get("sessionID").and_then(serde_json::Value::as_str).filter(|s| !s.is_empty()) else {
+        return false;
+    };
+    for prev in fresh.iter_mut().rev() {
+        match prev {
+            Incoming::Event { ty: pty, data: pdata } => {
+                if pty == "session.deleted" {
+                    return false;
+                }
+                if pdata.get("sessionID").and_then(serde_json::Value::as_str) == Some(sid) {
+                    return try_coalesce_delta(prev, next);
+                }
+            }
+            // Non-`Event` stream lifecycle and status messages act as hard barriers.
+            _ => return false,
+        }
+    }
+    false
+}
+
 /// `poll`: the stream's new events, applied to the copy once by whichever window polls first,
 /// then what this window hasn't reacted to yet, in strict FIFO order. Returns `(items, has_more)`
 /// so live callers schedule an immediate wake whenever unread items remain after a slice budget.
@@ -661,7 +690,7 @@ pub fn heard(s: &mut App, deadline: rune::time::Instant, max_react: usize) -> (V
             }
             let Ok(m) = peer.stream.events.try_recv() else { break };
             raw += 1;
-            if let Some(prev) = fresh.last_mut() && try_coalesce_delta(prev, &m) { continue; }
+            if coalesce_session_delta(&mut fresh, &m) { continue; }
             fresh.push(m);
         }
     } else {

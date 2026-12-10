@@ -371,18 +371,58 @@ pub(crate) fn wire_stream(stream: UnixStream, mach_service: Option<String>, link
     std::thread::Builder::new()
         .name("rune-browser-tx".into())
         .spawn(move || {
+            const MAX_TX_BATCH: usize = 64;
+            const TX_BATCH_INIT_CAP: usize = 16;
+            const TX_BUF_CAP: usize = 8 * 1024;
+            const TX_SHRINK_ABOVE: usize = 64 * 1024;
             let mut writer = stream;
-            while let Ok(msg) = rx.recv() {
-                let is_shutdown = matches!(msg, HostMsg::Shutdown);
-                if let Ok(mut line) = serde_json::to_string(&msg) {
-                    line.push('\n');
-                    if writer.write_all(line.as_bytes()).is_err() {
+            let mut batch: Vec<HostMsg> = Vec::with_capacity(TX_BATCH_INIT_CAP);
+            let mut raw_buf: Vec<u8> = Vec::with_capacity(TX_BUF_CAP);
+            while let Ok(first) = rx.recv() {
+                let mut is_shutdown = matches!(first, HostMsg::Shutdown);
+                batch.push(first);
+                while !is_shutdown && batch.len() < MAX_TX_BATCH {
+                    let Ok(next) = rx.try_recv() else { break };
+                    if let (
+                        Some(HostMsg::Resize { tab_id: prev_id, .. }),
+                        HostMsg::Resize { tab_id: next_id, .. },
+                    ) = (batch.last(), &next)
+                        && *prev_id == *next_id
+                    {
+                        if let Some(slot) = batch.last_mut() {
+                            *slot = next;
+                        }
+                        continue;
+                    }
+                    is_shutdown = matches!(next, HostMsg::Shutdown);
+                    batch.push(next);
+                }
+                raw_buf.clear();
+                let mut needs_answer = false;
+                for msg in batch.drain(..) {
+                    let mark = raw_buf.len();
+                    if serde_json::to_writer(&mut raw_buf, &msg).is_ok() {
+                        raw_buf.push(b'\n');
+                        needs_answer |= expects_answer(&msg);
+                    } else {
+                        raw_buf.truncate(mark);
+                    }
+                }
+                if batch.capacity() > MAX_TX_BATCH {
+                    batch.shrink_to(TX_BATCH_INIT_CAP);
+                }
+                if !raw_buf.is_empty() {
+                    if writer.write_all(&raw_buf).is_err() {
                         break;
                     }
                     writer.flush().ok();
-                    if expects_answer(&msg) {
+                    if needs_answer {
                         asked.ask();
                     }
+                }
+                raw_buf.clear();
+                if raw_buf.capacity() > TX_SHRINK_ABOVE {
+                    raw_buf.shrink_to(TX_BUF_CAP);
                 }
                 if is_shutdown {
                     break;

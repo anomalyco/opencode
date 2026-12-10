@@ -248,15 +248,44 @@ impl<'a> Worker<'a> {
         let mut events = Vec::new();
         let mut show = Vec::new();
         let now = Instant::now();
+        let mut pending: Option<WorkerCmd> = None;
         loop {
-            match cmd_rx.try_recv() {
+            let next_cmd = match pending.take() {
+                Some(cmd) => Ok(cmd),
+                None => cmd_rx.try_recv(),
+            };
+            match next_cmd {
                 Ok(WorkerCmd::Shutdown) | Err(TryRecvError::Disconnected) => return Flow::End(None),
-                Ok(WorkerCmd::Resize { cols, rows, cell_w_px, cell_h_px }) => {
+                Ok(WorkerCmd::Resize { cols, rows, mut cell_w_px, mut cell_h_px }) => {
+                    events.extend(self.sizing.sampled((cols.max(1), rows.max(1)), now).map(Event::SizeChanged));
+                    let mut drained = false;
+                    loop {
+                        match cmd_rx.try_recv() {
+                            Ok(WorkerCmd::Shutdown) | Err(TryRecvError::Disconnected) => {
+                                return Flow::End(None);
+                            }
+                            Ok(WorkerCmd::Resize { cols: c, rows: r, cell_w_px: cw, cell_h_px: ch }) => {
+                                cell_w_px = cw;
+                                cell_h_px = ch;
+                                events.extend(self.sizing.sampled((c.max(1), r.max(1)), now).map(Event::SizeChanged));
+                            }
+                            Ok(other) => {
+                                pending = Some(other);
+                                break;
+                            }
+                            Err(TryRecvError::Empty) => {
+                                drained = true;
+                                break;
+                            }
+                        }
+                    }
                     self.grid.cell_px = (cell_w_px.max(1), cell_h_px.max(1));
                     let size = self.grid.size;
                     self.grid.resize(&mut self.screen.core, size);
-                    events.extend(self.sizing.sampled((cols.max(1), rows.max(1)), now).map(Event::SizeChanged));
                     dirty = true;
+                    if drained {
+                        break;
+                    }
                 }
                 Ok(WorkerCmd::SetTheme(theme)) => {
                     self.screen.core.set_theme(theme);

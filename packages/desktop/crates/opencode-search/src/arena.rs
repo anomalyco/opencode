@@ -182,9 +182,12 @@ impl SearchArena {
             return Vec::new();
         }
         let raw = query.trim();
+        if raw.is_empty() {
+            return rank_unfiltered(self.ends.len(), limit, &context);
+        }
         let mode = SearchFold::for_query(raw);
         let loose = SearchFold::default().fold(raw);
-        if !raw.is_empty() && loose.is_empty() && mode == SearchFold::default() {
+        if loose.is_empty() && mode == SearchFold::default() {
             return Vec::new();
         }
         let q = if mode == SearchFold::default() {
@@ -192,7 +195,11 @@ impl SearchArena {
         } else {
             std::borrow::Cow::Owned(mode.fold(raw))
         };
+        if q.is_empty() {
+            return rank_unfiltered(self.ends.len(), limit, &context);
+        }
         let finder = Finder::new(q.as_bytes());
+        let check_originals = mode != SearchFold::default() && !self.originals.is_empty();
         let mut bits = [0usize; 64];
         let mut count = 0;
         let mut m = mask(&loose);
@@ -222,19 +229,19 @@ impl SearchArena {
                 let start = id.checked_sub(1).map_or(0, |prev| self.ends[prev] as usize);
                 let mut hay = &self.data[start..self.ends[id] as usize];
                 let precise;
-                if mode != SearchFold::default()
+                if check_originals
                     && let Ok(i) = self.originals.binary_search_by_key(&id, |r| r.0)
                 {
                     precise = mode.fold(&self.originals[i].1);
                     hay = &precise;
                 }
-                if fields != usize::MAX {
+                if fields == 1 {
+                    hay = memchr::memchr(0, hay.as_bytes()).map_or(hay, |cut| &hay[..cut]);
+                } else if fields != usize::MAX {
                     let cut = hay.match_indices('\0').nth(fields.wrapping_sub(1)).map_or(hay.len(), |(i, _)| i);
                     hay = &hay[..cut];
                 }
-                let score = if q.is_empty() {
-                    0
-                } else if let Some(pos) = finder.find(hay.as_bytes()) {
+                let score = if let Some(pos) = finder.find(hay.as_bytes()) {
                     if hay == q {
                         30_000
                     } else {
@@ -296,6 +303,27 @@ impl SearchArena {
         }
         spans
     }
+}
+
+fn rank_unfiltered(
+    len: usize,
+    limit: usize,
+    context: &dyn Fn(usize) -> Option<(i32, i64)>,
+) -> Vec<(i32, i64, usize)> {
+    let mut best = Vec::with_capacity(limit.saturating_mul(2));
+    for id in 0..len {
+        let Some((boost, updated)) = context(id) else {
+            continue;
+        };
+        best.push((Reverse(boost), Reverse(updated), id));
+        if best.len() == limit * 2 {
+            best.select_nth_unstable(limit);
+            best.truncate(limit);
+        }
+    }
+    best.sort_unstable();
+    best.truncate(limit);
+    best.into_iter().map(|(Reverse(score), Reverse(updated), id)| (score, updated, id)).collect()
 }
 
 /// What a row may match loosely: one `\0` field at a time, so a query's letters never gather

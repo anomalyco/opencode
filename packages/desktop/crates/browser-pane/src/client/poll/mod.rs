@@ -170,26 +170,26 @@ impl BrowserHost {
         }
     }
 
-    /// Dequeues strictly one message (buffered peek first, then sidecar inbox) so bursts never
-    /// drain unboundedly into `held` ahead of count/wall-time budgets.
-    fn dequeue_one(&self) -> Option<EngineMsg> {
-        let mut held = self.held.borrow_mut();
+    /// Dequeues strictly one message (buffered peek first, then sidecar inbox) via exclusive
+    /// `RefCell::get_mut` access so bursts never drain unboundedly or pay `RefCell` borrow traffic.
+    fn dequeue_one(&mut self) -> Option<EngineMsg> {
+        let held = self.held.get_mut();
         let msg = held.pop_front();
         if held.is_empty() && held.capacity() > HELD_SHRINK_THRESHOLD {
             held.shrink_to(0);
         }
-        drop(held);
         msg.or_else(|| self.inbox_rx.try_recv().ok())
     }
 
     /// Peeks at most one message from `inbox_rx` into `held` to confirm whether work truly
     /// remains before re-arming the waker (zero idle wakeups).
-    fn has_more_mail(&self) -> bool {
-        if !self.held.borrow().is_empty() {
+    fn has_more_mail(&mut self) -> bool {
+        let held = self.held.get_mut();
+        if !held.is_empty() {
             return true;
         }
         if let Ok(msg) = self.inbox_rx.try_recv() {
-            self.held.borrow_mut().push_back(msg);
+            held.push_back(msg);
             return true;
         }
         false
@@ -234,7 +234,8 @@ impl BrowserHost {
             if let PollBatchState::Active { processed } = batch
                 && has_waker
                 && processed > 0
-                && (processed >= MAX_MSGS_PER_POLL || started.elapsed() >= POLL_SLICE_BUDGET)
+                && (processed >= MAX_MSGS_PER_POLL
+                    || ((processed & 7) == 0 && started.elapsed() >= POLL_SLICE_BUDGET))
             {
                 let more_pending = self.has_more_mail();
                 if step_poll_batch(&mut batch, PollBatchEvent::BudgetReached { more_pending })
@@ -640,25 +641,38 @@ impl BrowserHost {
         #[cfg(feature = "engine")]
         self.check_for_update_once();
         #[cfg(feature = "engine")]
-        if self.lock_shared().needs_fresh_spawn() {
+        let (needs_fresh, mut connected, mut status) = {
+            let s = self.lock_shared();
+            (s.needs_fresh_spawn(), s.is_connected(), s.status())
+        };
+        #[cfg(not(feature = "engine"))]
+        let (mut connected, mut status) = {
+            let s = self.lock_shared();
+            (s.is_connected(), s.status())
+        };
+        #[cfg(feature = "engine")]
+        if needs_fresh {
             flags.0 |= Self::POLL_HOST_MUTATED;
             if self.has_engine_tabs() {
                 self.requeue_tabs();
                 self.connect_fresh();
             } else {
-                self.lock_shared().step(EngineEvent::Shutdown);
+                let mut s = self.lock_shared();
+                s.step(EngineEvent::Shutdown);
             }
+            (connected, status) = {
+                let s = self.lock_shared();
+                (s.is_connected(), s.status())
+            };
         }
         // An idle engine exited right as a new tab opened (before it could confirm it), or a
         // download finished while a tab waited for it: requeue unconfirmed tabs and reconnect.
-        let (connected, status) = {
-            let s = self.lock_shared();
-            (s.is_connected(), s.status())
-        };
+        let mut reconnected = false;
         if !connected && status == EngineStatus::Installed && self.has_engine_tabs() {
             flags.0 |= Self::POLL_HOST_MUTATED;
             self.requeue_tabs();
             self.ensure_connected();
+            reconnected = true;
         } else if !self.pending_opens.is_empty()
             && !connected
             && matches!(
@@ -672,8 +686,14 @@ impl BrowserHost {
         {
             flags.0 |= Self::POLL_HOST_MUTATED;
             self.ensure_connected();
+            reconnected = true;
         }
-        let status = self.status();
+        if reconnected {
+            (connected, status) = {
+                let s = self.lock_shared();
+                (s.is_connected(), s.status())
+            };
+        }
         if matches!(status, EngineStatus::Failed(_) | EngineStatus::Unsupported)
             && (!self.pending_opens.is_empty() || self.tabs.iter().any(|t| t.loading || t.residency.is_waking()))
         {
@@ -682,7 +702,7 @@ impl BrowserHost {
             flags.0 |= Self::POLL_HOST_MUTATED;
         }
         if status != self.last_polled_status {
-            if !self.is_connected() {
+            if !connected {
                 self.clear_prompts_on_disconnect();
             }
             self.last_polled_status = status;

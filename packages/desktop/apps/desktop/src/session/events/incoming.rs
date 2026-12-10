@@ -64,6 +64,7 @@ static STREAM_BACKLOG: opencode_kernel::Slot<StreamBacklog> = opencode_kernel::S
 
 struct DrainBudget {
     bounded: bool,
+    motion_wanted: bool,
     deadline: rune::time::Instant,
     server_key: ServerKey,
     peer_token: u64,
@@ -92,8 +93,9 @@ impl DrainBudget {
     }
 
     fn drain_heard(&mut self, s: &mut App, tx: &mut Tx, queued: &mut VecDeque<Rc<crate::events::Heard>>) -> DrainStop {
+        let mut need_heard_check = true;
         while let Some(h) = queued.pop_front() {
-            self.changed |= react_heard(s, &h, tx);
+            self.changed |= react_heard(s, &h, self.motion_wanted, &mut need_heard_check, tx);
             self.reacted += 1;
             if self.switched(s) { return DrainStop::Switched; }
             if self.heard_exhausted() { return DrainStop::Budget; }
@@ -123,20 +125,14 @@ impl DrainBudget {
 pub(crate) fn poll(s: &mut App, tx: &mut Tx) -> bool {
     let server_key = crate::servers::runtime::active(s).clone();
     let peer_token = windows::peer::token(s);
-    let prev = s
-        .kernel
-        .slots
-        .try_untracked(&STREAM_BACKLOG)
+    let prev = s.kernel.slots.try_untracked(&STREAM_BACKLOG)
         .and_then(|slot| slot.0.borrow_mut().remove(&server_key))
         .unwrap_or_default();
     let mut b = DrainBudget {
         bounded: !crate::headless() || crate::harness_writes(),
+        motion_wanted: crate::motion_log::wanted(),
         deadline: rune::time::Instant::now() + STREAM_SLICE,
-        server_key,
-        peer_token,
-        touched: false,
-        changed: false,
-        reacted: 0,
+        server_key, peer_token, touched: false, changed: false, reacted: 0,
     };
     let mut phase = DrainPhase::Idle;
 
@@ -171,19 +167,22 @@ pub(crate) fn poll(s: &mut App, tx: &mut Tx) -> bool {
     b.changed | s.settle_picks()
 }
 
-fn react_heard(s: &mut App, h: &crate::events::Heard, tx: &mut Tx) -> bool {
+fn react_heard(s: &mut App, h: &crate::events::Heard, motion_wanted: bool, need_heard_check: &mut bool, tx: &mut Tx) -> bool {
     let mut changed = false;
     let is_status = matches!(
         h,
         crate::events::Heard::Message(m)
             if matches!(**m, Incoming::Status(_) | Incoming::Failed(_) | Incoming::ActiveFailed(_) | Incoming::StreamDown(_) | Incoming::Unanswered(_))
     );
-    if !is_status {
+    if is_status {
+        *need_heard_check = true;
+    } else if *need_heard_check {
         changed |= reconnect::heard(s);
+        *need_heard_check = false;
     }
     changed |= match h {
         crate::events::Heard::Event(e) => {
-            if crate::motion_log::wanted() { s.diag.motion_events.note(&e.ty); }
+            if motion_wanted { s.diag.motion_events.note(&e.ty); }
             // Snapshot pre-removal inbox order before `react_live` mutates `sessions`, then
             // let Inbox layout open the successor on server-pushed `session.deleted` / `session.archived`
             // (`packages/app/src/shell/tabs/tabs.tsx:739-810`, `opencode#66558`).
@@ -222,6 +221,7 @@ fn react_heard(s: &mut App, h: &crate::events::Heard, tx: &mut Tx) -> bool {
                 let server = crate::servers::runtime::active(s).clone();
                 moved = s.on_server_inbox_removed(&server, id, &[], true, tx);
             }
+            if moved { *need_heard_check = true; }
             if let Some(open_id) = open_deleted && !moved && s.route == Route::here(open_id.clone()) {
                 crate::session_state::missing(s, &open_id, tx);
             }
@@ -233,7 +233,7 @@ fn react_heard(s: &mut App, h: &crate::events::Heard, tx: &mut Tx) -> bool {
             }
             reacted | gone | moved
         }
-        crate::events::Heard::Message(m) => message(s, (**m).clone(), tx),
+        crate::events::Heard::Message(m) => { *need_heard_check = true; message(s, (**m).clone(), tx) }
     };
     changed
 }
