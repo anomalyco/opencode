@@ -18,6 +18,7 @@ export const install = Effect.fnUntraced(function* (
   const deadline = Duration.fromInputUnsafe(input)
   const fork = Effect.runForkWith(yield* Effect.context<never>())
   let started = false
+  let hungUp = false
   const expire = (signal: NodeJS.Signals) =>
     Effect.gen(function* () {
       yield* Effect.logInfo("shutdown started", { signal })
@@ -37,11 +38,15 @@ export const install = Effect.fnUntraced(function* (
       process.exit(1)
     }
     started = true
-    fork(expire(signal))
+    fork(expire(hungUp ? "SIGHUP" : signal))
   }
   // Closing the terminal sends SIGHUP, whose default action exits without teardown. Treat it as SIGTERM, but only
   // with a terminal: nohup and the background service have none, and a listener would override nohup's ignore.
-  const onHangup = () => process.kill(process.pid, "SIGTERM")
+  // The runtime only reacts to SIGTERM, so remember the hang-up for the log.
+  const onHangup = () => {
+    hungUp = true
+    process.kill(process.pid, "SIGTERM")
+  }
   const hangup = process.stdin.isTTY || process.stdout.isTTY
   const off = () => {
     process.off("SIGTERM", onSignal)

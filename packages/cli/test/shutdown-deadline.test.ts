@@ -30,6 +30,26 @@ posix("a second signal during teardown reports and exits without waiting for the
   })
 })
 
+posix("logs SIGHUP from a closed terminal as the shutdown signal", async () => {
+  let output = ""
+  const proc = Bun.spawn([process.execPath, path.join(import.meta.dir, "fixture/shutdown-hang.ts"), "200"], {
+    cwd: path.join(import.meta.dir, ".."),
+    terminal: { cols: 200, rows: 24, data: (_, data) => void (output += new TextDecoder().decode(data)) },
+  })
+  try {
+    while (!output.includes("SHUTDOWN_READY")) await Bun.sleep(20)
+    proc.kill("SIGHUP")
+    expect(await proc.exited).toBe(1)
+    expect(output).toContain("shutdown started")
+    expect(output).toContain("SIGHUP")
+    expect(output).not.toContain("SIGTERM")
+  } finally {
+    proc.kill("SIGKILL")
+    const pid = Number(output.match(/SHUTDOWN_READY (\d+)/)?.[1])
+    kill(pid)
+  }
+})
+
 async function hang(
   deadline: number,
   body: (proc: Bun.Subprocess<"ignore", "pipe", "pipe">, pid: number) => Promise<void>,
