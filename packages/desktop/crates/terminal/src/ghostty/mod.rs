@@ -49,9 +49,9 @@ impl OwnedRaw {
         op: &str,
     ) -> Result<Self, String> {
         let mut raw: *mut c_void = std::ptr::null_mut();
-        // SAFETY: `NULL` selects the default allocator, `&mut raw` is a valid stack out-pointer,
+        // SAFETY: `NULL` selects the default allocator, `&raw mut raw` is a valid stack out-pointer,
         // and the caller guarantees `new_fn`/`free` are a matching constructor/destructor pair.
-        let rc = unsafe { new_fn(std::ptr::null(), &mut raw) };
+        let rc = unsafe { new_fn(std::ptr::null(), &raw mut raw) };
         check(rc, op)?;
         let ptr = NonNull::new(raw)
             .ok_or_else(|| format!("libghostty-vt `{op}` returned null handle on success"))?;
@@ -126,12 +126,12 @@ impl OwnedTerminal {
         let (cols, rows) = (cols.max(1), rows.max(1));
         let mut term_ptr: GhosttyTerminal = std::ptr::null_mut();
         // SAFETY: `cols` and `rows` are clamped `>= 1`, `NULL` selects the default allocator,
-        // `&mut term_ptr` is a valid out-pointer, and on `GHOSTTY_SUCCESS` the non-null pointer
+        // `&raw mut term_ptr` is a valid out-pointer, and on `GHOSTTY_SUCCESS` the non-null pointer
         // is paired with its matching destructor `ghostty_terminal_free`.
         #[allow(unsafe_code)]
         let raw = unsafe {
             check(
-                ffi::ghostty_terminal_new(std::ptr::null(), &mut term_ptr, cols, rows),
+                ffi::ghostty_terminal_new(std::ptr::null(), &raw mut term_ptr, cols, rows),
                 "terminal_new",
             )?;
             let ptr = NonNull::new(term_ptr)
@@ -215,13 +215,13 @@ impl OwnedTerminal {
             let _ = ffi::ghostty_terminal_set(
                 term,
                 GHOSTTY_TERMINAL_OPT_DEFAULT_CURSOR_STYLE,
-                (&bar_style as *const c_int).cast(),
+                (&raw const bar_style).cast(),
             );
             let blink = true;
             let _ = ffi::ghostty_terminal_set(
                 term,
                 GHOSTTY_TERMINAL_OPT_DEFAULT_CURSOR_BLINK,
-                (&blink as *const bool).cast(),
+                (&raw const blink).cast(),
             );
             // Apply DECSCUSR 0 so the initial screen cursor picks up default Bar + blink immediately.
             let decscusr = b"\x1b[0 q";
@@ -233,12 +233,12 @@ impl OwnedTerminal {
                 let _ = ffi::ghostty_terminal_set(
                     term,
                     GHOSTTY_TERMINAL_OPT_MODE_DEFAULT,
-                    (&m as *const GhosttyTerminalModeQuery).cast(),
+                    (&raw const m).cast(),
                 );
                 let _ = ffi::ghostty_terminal_set(
                     term,
                     GHOSTTY_TERMINAL_OPT_MODE,
-                    (&m as *const GhosttyTerminalModeQuery).cast(),
+                    (&raw const m).cast(),
                 );
             }
         }
@@ -276,17 +276,17 @@ impl OwnedTerminal {
             let _ = ffi::ghostty_terminal_set(
                 term,
                 GHOSTTY_TERMINAL_OPT_COLOR_FOREGROUND,
-                (&fg as *const GhosttyColorRgb).cast(),
+                (&raw const fg).cast(),
             );
             let _ = ffi::ghostty_terminal_set(
                 term,
                 GHOSTTY_TERMINAL_OPT_COLOR_BACKGROUND,
-                (&bg as *const GhosttyColorRgb).cast(),
+                (&raw const bg).cast(),
             );
             let _ = ffi::ghostty_terminal_set(
                 term,
                 GHOSTTY_TERMINAL_OPT_COLOR_CURSOR,
-                (&cursor as *const GhosttyColorRgb).cast(),
+                (&raw const cursor).cast(),
             );
             let _ = ffi::ghostty_terminal_set(
                 term,
@@ -297,14 +297,14 @@ impl OwnedTerminal {
     }
 
     pub(crate) fn set_scrollback_max_bytes(&mut self, max_bytes: usize) {
-        // SAFETY: `self.raw` is live and exclusively borrowed; `&max_bytes` matches `size_t*` for
-        // `GHOSTTY_TERMINAL_OPT_SCROLLBACK_MAX_BYTES`.
+        // SAFETY: `self.raw` is live and exclusively borrowed; `&raw const max_bytes` matches
+        // `size_t*` for `GHOSTTY_TERMINAL_OPT_SCROLLBACK_MAX_BYTES`.
         #[allow(unsafe_code)]
         unsafe {
             let _ = ffi::ghostty_terminal_set(
                 self.raw.as_ptr(),
                 GHOSTTY_TERMINAL_OPT_SCROLLBACK_MAX_BYTES,
-                (&max_bytes as *const usize).cast(),
+                (&raw const max_bytes).cast(),
             );
         }
     }
@@ -334,24 +334,24 @@ impl OwnedTerminal {
 
     pub(crate) fn compression_activity(&self) -> u64 {
         let mut activity = 0u64;
-        // SAFETY: `self.raw` is live and `&mut activity` is a valid writable `u64*`.
+        // SAFETY: `self.raw` is live and `&raw mut activity` is a valid writable `u64*`.
         #[allow(unsafe_code)]
         unsafe {
-            let _ = ffi::ghostty_terminal_compression_activity(self.raw.as_ptr(), &mut activity);
+            let _ = ffi::ghostty_terminal_compression_activity(self.raw.as_ptr(), &raw mut activity);
         }
         activity
     }
 
     pub(crate) fn compress_incremental(&mut self) -> StepOutcome {
         let mut res: c_int = GHOSTTY_TERMINAL_COMPRESSION_RESULT_UNSUPPORTED;
-        // SAFETY: `self.raw` is live, `&mut self` serializes terminal mutation, and `&mut res`
+        // SAFETY: `self.raw` is live, `&mut self` serializes terminal mutation, and `&raw mut res`
         // matches `GhosttyTerminalCompressionResult*` (`c_int*`).
         #[allow(unsafe_code)]
         let rc = unsafe {
             ffi::ghostty_terminal_compress(
                 self.raw.as_ptr(),
                 GHOSTTY_TERMINAL_COMPRESSION_MODE_INCREMENTAL,
-                &mut res,
+                &raw mut res,
             )
         };
         if rc != GHOSTTY_SUCCESS {
@@ -381,18 +381,27 @@ impl OwnedTerminal {
     }
 
     pub(crate) fn mode_enabled(&self, mode: GhosttyMode) -> bool {
-        let mut q = GhosttyTerminalModeQuery { mode, value: false };
-        // SAFETY: `self.raw` is live and `&mut q` matches `GhosttyTerminalModeQuery*` for
-        // `GHOSTTY_TERMINAL_DATA_MODE`.
+        #[repr(C)]
+        struct RawModeQuery {
+            mode: GhosttyMode,
+            value: u8,
+        }
+        const _: () = assert!(
+            size_of::<RawModeQuery>() == size_of::<GhosttyTerminalModeQuery>()
+                && align_of::<RawModeQuery>() == align_of::<GhosttyTerminalModeQuery>()
+        );
+        let mut q = RawModeQuery { mode, value: 0 };
+        // SAFETY: `self.raw` is live; `RawModeQuery` matches `GhosttyTerminalModeQuery` layout
+        // while receiving C's `bool` byte into `u8` so non-0/1 bit patterns cannot cause validity UB.
         #[allow(unsafe_code)]
         let rc = unsafe {
             ffi::ghostty_terminal_get(
                 self.raw.as_ptr(),
                 GHOSTTY_TERMINAL_DATA_MODE,
-                (&mut q as *mut GhosttyTerminalModeQuery).cast(),
+                (&raw mut q).cast(),
             )
         };
-        rc == GHOSTTY_SUCCESS && q.value
+        rc == GHOSTTY_SUCCESS && q.value != 0
     }
 
     pub(crate) fn query_string(&self, kind: TerminalString) -> String {
@@ -411,7 +420,7 @@ impl OwnedTerminal {
             let rc = ffi::ghostty_terminal_get(
                 self.raw.as_ptr(),
                 data_key,
-                (&mut gs as *mut GhosttyString).cast(),
+                (&raw mut gs).cast(),
             );
             if rc != GHOSTTY_SUCCESS
                 || gs.ptr.is_null()
@@ -426,14 +435,14 @@ impl OwnedTerminal {
 
     pub(crate) fn cols(&self) -> u16 {
         let mut cols = 0u16;
-        // SAFETY: `self.raw` is live and `&mut cols` matches `uint16_t*` for
+        // SAFETY: `self.raw` is live and `&raw mut cols` matches `uint16_t*` for
         // `GHOSTTY_TERMINAL_DATA_COLS`.
         #[allow(unsafe_code)]
         unsafe {
             let _ = ffi::ghostty_terminal_get(
                 self.raw.as_ptr(),
                 GHOSTTY_TERMINAL_DATA_COLS,
-                (&mut cols as *mut u16).cast(),
+                (&raw mut cols).cast(),
             );
         }
         cols
@@ -441,14 +450,14 @@ impl OwnedTerminal {
 
     pub(crate) fn scrollbar(&self) -> Option<GhosttyTerminalScrollbar> {
         let mut sb = GhosttyTerminalScrollbar::default();
-        // SAFETY: `self.raw` is live and `&mut sb` matches `GhosttyTerminalScrollbar*` for
+        // SAFETY: `self.raw` is live and `&raw mut sb` matches `GhosttyTerminalScrollbar*` for
         // `GHOSTTY_TERMINAL_DATA_SCROLLBAR`.
         #[allow(unsafe_code)]
         let rc = unsafe {
             ffi::ghostty_terminal_get(
                 self.raw.as_ptr(),
                 GHOSTTY_TERMINAL_DATA_SCROLLBAR,
-                (&mut sb as *mut GhosttyTerminalScrollbar).cast(),
+                (&raw mut sb).cast(),
             )
         };
         (rc == GHOSTTY_SUCCESS).then_some(sb)
@@ -456,40 +465,41 @@ impl OwnedTerminal {
 
     pub(crate) fn snapshot_meta(&self) -> TerminalSnapshotMeta {
         let scrollbar = self.scrollbar().unwrap_or_default();
-        let mut viewport_active = true;
+        let mut viewport_active: u8 = 1;
         let mut active_screen: c_int = GHOSTTY_TERMINAL_SCREEN_PRIMARY;
-        let mut mouse_tracking = false;
+        let mut mouse_tracking: u8 = 0;
         let mut kitty_flags: u8 = 0;
         let term = self.raw.as_ptr();
-        // SAFETY: `term` is live and each out-pointer matches its key's documented C type.
+        // SAFETY: `term` is live; C `bool*` out-parameters write into `u8` slots (1-byte C99 `_Bool`)
+        // to prevent invalid-`bool` bit-pattern UB, and integer slots match their C types.
         #[allow(unsafe_code)]
         unsafe {
             let _ = ffi::ghostty_terminal_get(
                 term,
                 GHOSTTY_TERMINAL_DATA_VIEWPORT_ACTIVE,
-                (&mut viewport_active as *mut bool).cast(),
+                (&raw mut viewport_active).cast(),
             );
             let _ = ffi::ghostty_terminal_get(
                 term,
                 GHOSTTY_TERMINAL_DATA_ACTIVE_SCREEN,
-                (&mut active_screen as *mut c_int).cast(),
+                (&raw mut active_screen).cast(),
             );
             let _ = ffi::ghostty_terminal_get(
                 term,
                 GHOSTTY_TERMINAL_DATA_MOUSE_TRACKING,
-                (&mut mouse_tracking as *mut bool).cast(),
+                (&raw mut mouse_tracking).cast(),
             );
             let _ = ffi::ghostty_terminal_get(
                 term,
                 GHOSTTY_TERMINAL_DATA_KITTY_KEYBOARD_FLAGS,
-                (&mut kitty_flags as *mut u8).cast(),
+                (&raw mut kitty_flags).cast(),
             );
         }
         TerminalSnapshotMeta {
             scrollbar,
-            viewport_active,
+            viewport_active: viewport_active != 0,
             alt_screen: active_screen == GHOSTTY_TERMINAL_SCREEN_ALTERNATE,
-            mouse_tracking,
+            mouse_tracking: mouse_tracking != 0,
             kitty_flags,
         }
     }
@@ -516,15 +526,15 @@ pub(crate) fn color_scheme_report(dark: bool) -> Option<Vec<u8>> {
     };
     let mut buf = [0u8; 32];
     let mut written = 0usize;
-    // SAFETY: `buf` is valid writable stack storage of `buf.len()` bytes and `&mut written` is a
-    // valid out-pointer.
+    // SAFETY: `buf` is valid writable stack storage of `buf.len()` bytes and `&raw mut written` is
+    // a valid out-pointer.
     #[allow(unsafe_code)]
     let rc = unsafe {
         ffi::ghostty_color_scheme_report_encode(
             scheme,
             buf.as_mut_ptr().cast::<c_char>(),
             buf.len(),
-            &mut written,
+            &raw mut written,
         )
     };
     (rc == GHOSTTY_SUCCESS && written > 0 && written <= buf.len()).then(|| buf[..written].to_vec())

@@ -83,7 +83,7 @@ pub(super) fn image() -> Option<Image> {
         flags: u32,
     }
     struct Found {
-        base: usize,
+        base: super::ImageBase,
         loads: Vec<Load>,
     }
     /// The first object the loader reports is the program itself.
@@ -92,7 +92,12 @@ pub(super) fn image() -> Option<Image> {
         // `dlpi_phnum` program headers at `dlpi_phdr`; `data` is the `Found` this call was given.
         unsafe {
             let (info, found) = (&*info, &mut *data.cast::<Found>());
-            found.base = info.dlpi_addr as usize;
+            let base_ptr = if info.dlpi_phdr.is_null() {
+                std::ptr::without_provenance(info.dlpi_addr as usize)
+            } else {
+                info.dlpi_phdr.cast::<u8>().with_addr(info.dlpi_addr as usize)
+            };
+            found.base = super::ImageBase::from_ptr(base_ptr);
             if !info.dlpi_phdr.is_null() {
                 found.loads = std::slice::from_raw_parts(info.dlpi_phdr, info.dlpi_phnum as usize)
                     .iter()
@@ -103,7 +108,7 @@ pub(super) fn image() -> Option<Image> {
         }
         1
     }
-    let mut found = Found { base: 0, loads: Vec::new() };
+    let mut found = Found { base: super::ImageBase::from_ptr(std::ptr::null()), loads: Vec::new() };
     // SAFETY: the callback only reads what the loader hands it and writes to `found`, which
     // outlives the call.
     unsafe { libc::dl_iterate_phdr(Some(first), (&raw mut found).cast()) };
@@ -153,13 +158,13 @@ fn within(image: &Image, runs: &[(u32, u32)], gap: u32) -> Runs {
 /// Asks the kernel to start reading `runs` into the page cache.
 pub(super) fn prefetch(image: &Image, runs: &[(u32, u32)], _config: &Config) {
     for (first, pages) in within(image, runs, ASK_JOIN) {
-        let (mut at, end) = (image.base + first as usize * image.page, image.base + (first + pages) as usize * image.page);
-        while at < end {
-            let len = ASK.min(end - at);
+        let (mut off, end) = (first as usize * image.page, (first + pages) as usize * image.page);
+        while off < end {
+            let len = ASK.min(end - off);
             // SAFETY: a page-aligned range inside this process's own code or constants
             // (`within`); the call changes no memory and its failure leaves the launch as it was.
-            unsafe { libc::madvise(at as *mut libc::c_void, len, libc::MADV_WILLNEED) };
-            at += len;
+            unsafe { libc::madvise(image.base.at(off).cast_mut().cast(), len, libc::MADV_WILLNEED) };
+            off += len;
         }
     }
 }
@@ -176,7 +181,7 @@ pub(super) fn held(image: &Image) -> Option<Runs> {
     for &(first, pages) in &image.sections {
         // One 64-bit entry per page of the address space; bit 63 says the page is present.
         let mut entries = vec![0u8; pages as usize * 8];
-        let at = ((image.base / image.page) as u64 + u64::from(first)) * 8;
+        let at = ((image.base.addr() / image.page) as u64 + u64::from(first)) * 8;
         pagemap.read_exact_at(&mut entries, at).ok()?;
         for (i, entry) in entries.as_chunks::<8>().0.iter().enumerate() {
             if entry[7] & 0x80 == 0 {

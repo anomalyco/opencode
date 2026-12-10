@@ -641,7 +641,7 @@ fn mimalloc_pages() -> String {
             e[0] += 1;
             e[1] += area.committed;
             e[2] += area.used * area.block_size;
-            e[3] += os_committed(area.blocks as usize, area.reserved);
+            e[3] += os_committed(area.blocks.addr(), area.reserved);
         }
         true
     }
@@ -663,6 +663,9 @@ fn mimalloc_pages() -> String {
         fn mi_stats_print_out(out: unsafe extern "C" fn(*const std::ffi::c_char, *mut std::ffi::c_void), arg: *mut std::ffi::c_void);
     }
     unsafe extern "C" fn line(msg: *const std::ffi::c_char, arg: *mut std::ffi::c_void) {
+        if msg.is_null() || arg.is_null() {
+            return;
+        }
         // SAFETY: mimalloc passes a NUL-terminated message, and `arg` is the string below.
         let (msg, out) = unsafe { (std::ffi::CStr::from_ptr(msg), &mut *arg.cast::<String>()) };
         for l in msg.to_string_lossy().lines() { out.push_str("stats "); out.push_str(l); out.push('\n'); }
@@ -686,21 +689,36 @@ fn os_committed(_start: usize, _len: usize) -> usize {
 #[cfg(all(feature = "alloc-sites", not(target_arch = "wasm32"), not(any(target_os = "windows", target_os = "macos"))))]
 #[allow(unsafe_code)]
 fn arena_slices() -> String {
+    static MI_OUT_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
     unsafe extern "C" {
         fn mi_register_output(out: Option<unsafe extern "C" fn(*const std::ffi::c_char, *mut std::ffi::c_void)>, arg: *mut std::ffi::c_void);
         fn mi_arenas_print();
     }
+    struct MiOutputReset;
+    impl Drop for MiOutputReset {
+        fn drop(&mut self) {
+            // SAFETY: clears the process-global mimalloc output hook before stack-local `raw` drops.
+            unsafe { mi_register_output(None, std::ptr::null_mut()) };
+        }
+    }
     unsafe extern "C" fn take(msg: *const std::ffi::c_char, arg: *mut std::ffi::c_void) {
-        // SAFETY: mimalloc passes a NUL-terminated message, and `arg` is the string below.
+        if msg.is_null() || arg.is_null() {
+            return;
+        }
+        // SAFETY: mimalloc passes a NUL-terminated message, and `arg` is `raw` below while `_reset` lives.
         let (msg, out) = unsafe { (std::ffi::CStr::from_ptr(msg), &mut *arg.cast::<String>()) };
         out.push_str(&msg.to_string_lossy());
     }
     let mut raw = String::new();
-    // SAFETY: plain calls into the linked mimalloc; the output goes to `raw` until it's put back.
-    unsafe {
-        mi_register_output(Some(take), (&raw mut raw).cast());
-        mi_arenas_print();
-        mi_register_output(None, std::ptr::null_mut());
+    {
+        let _serial = MI_OUT_LOCK.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let _reset = MiOutputReset;
+        // SAFETY: serialized by `MI_OUT_LOCK`; `_reset` clears the process-global output hook on
+        // normal exit or unwind before `_serial` unlocks or stack-local `raw` drops.
+        unsafe {
+            mi_register_output(Some(take), (&raw mut raw).cast());
+            mi_arenas_print();
+        }
     }
     // Drop the colour escapes (ESC [ ... m).
     let mut plain = String::with_capacity(raw.len());

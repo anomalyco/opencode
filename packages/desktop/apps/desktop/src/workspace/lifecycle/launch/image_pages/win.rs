@@ -45,8 +45,8 @@ unsafe extern "C" {
 /// Where the image that holds the app's code and constants is mapped: the exe, or in a packaged
 /// build the app's library, which a thin exe loads (`apps/desktop-library`, `apps/desktop-thin`).
 /// Everything here lists and asks for that image's pages.
-pub(crate) fn base() -> usize {
-    &raw const __ImageBase as usize
+pub(crate) fn base() -> *const u8 {
+    &raw const __ImageBase
 }
 
 pub(super) struct Config {
@@ -114,7 +114,7 @@ pub fn warm() {
 fn processors() -> usize {
     let (mut process, mut system) = (0usize, 0usize);
     // SAFETY: the pseudo-handle of this process and two out pointers that outlive the call.
-    let known = unsafe { GetProcessAffinityMask(GetCurrentProcess(), &mut process, &mut system) } != 0;
+    let known = unsafe { GetProcessAffinityMask(GetCurrentProcess(), &raw mut process, &raw mut system) } != 0;
     // Zero: the process's threads are in several processor groups (over 64 processors).
     if known && process != 0 {
         return process.count_ones() as usize;
@@ -124,13 +124,13 @@ fn processors() -> usize {
 
 /// The app's image ([`base`]), from its headers in memory.
 pub(super) fn image() -> Option<Image> {
-    let base = base();
+    let base = super::ImageBase::from_ptr(base());
     // SAFETY: the image this code runs from is mapped for the life of the process; its first
     // page holds the DOS and PE headers and the section table (the loader read them from
     // there), read unaligned and inside that page.
     unsafe {
-        let u16_at = |at: usize| std::ptr::read_unaligned((base + at) as *const u16);
-        let u32_at = |at: usize| std::ptr::read_unaligned((base + at) as *const u32);
+        let u16_at = |at: usize| std::ptr::read_unaligned(base.at(at).cast::<u16>());
+        let u32_at = |at: usize| std::ptr::read_unaligned(base.at(at).cast::<u32>());
         let pe = u32_at(0x3c) as usize;
         if pe + 24 + 60 > PAGE || u32_at(pe) != u32::from_le_bytes(*b"PE\0\0") {
             return None;
@@ -145,7 +145,7 @@ pub(super) fn image() -> Option<Image> {
         let mut sections = Runs::new();
         for i in 0..count {
             let at = table + i * 40;
-            let name = std::slice::from_raw_parts((base + at) as *const u8, 8);
+            let name = std::slice::from_raw_parts(base.at(at), 8);
             if !name.starts_with(b".text\0") && !name.starts_with(b".rdata\0") {
                 continue;
             }
@@ -173,16 +173,22 @@ pub(super) fn prefetch(image: &Image, runs: &[(u32, u32)], config: &Config) {
 /// a share of the runs that lie next to each other in the file.
 fn prefetch_with(image: &Image, runs: &[(u32, u32)], threads: usize) {
     let gap = if threads > 1 { ASK_JOIN_MANY } else { ASK_JOIN_ONE };
-    // As (address, bytes): a range entry holds a pointer, which no thread may be handed.
+    let base = image.base;
     let ranges: Vec<(usize, usize)> = join(runs.to_vec(), gap)
         .into_iter()
         .filter(|&(first, pages)| {
             u64::from(first).checked_add(u64::from(pages)).and_then(|end| end.checked_mul(PAGE as u64)).is_some_and(|bytes| bytes <= u64::from(image.size))
         })
-        .map(|(first, pages)| (image.base + first as usize * PAGE, pages as usize * PAGE))
+        .map(|(first, pages)| (first as usize * PAGE, pages as usize * PAGE))
         .collect();
-    for_each_chunk(&ranges, threads, |part| {
-        let mut entries: Vec<WIN32_MEMORY_RANGE_ENTRY> = part.iter().map(|&(at, bytes)| WIN32_MEMORY_RANGE_ENTRY { VirtualAddress: at as *mut _, NumberOfBytes: bytes }).collect();
+    for_each_chunk(&ranges, threads, move |part| {
+        let mut entries: Vec<WIN32_MEMORY_RANGE_ENTRY> = part
+            .iter()
+            .map(|&(off, bytes)| WIN32_MEMORY_RANGE_ENTRY {
+                VirtualAddress: base.at(off).cast_mut().cast(),
+                NumberOfBytes: bytes,
+            })
+            .collect();
         // SAFETY: every range lies inside this process's own image (checked against its size above),
         // and the array outlives the call. A failure (an OS without the call's support for images)
         // leaves the launch as it was.
@@ -220,7 +226,7 @@ pub(super) fn touch(image: &Image, runs: &[(u32, u32)], config: &Config) {
         for &page in pages {
             // SAFETY: a page of this process's own readable, non-writable, non-discardable
             // `.text` / `.rdata` section (`readable`), which stays mapped for the life of the process.
-            std::hint::black_box(unsafe { std::ptr::read_volatile((base + page as usize * PAGE) as *const u8) });
+            std::hint::black_box(unsafe { std::ptr::read_volatile(base.at(page as usize * PAGE)) });
         }
     });
 }
@@ -235,7 +241,7 @@ pub(super) fn held(image: &Image) -> Option<Runs> {
     for &(first, pages) in &image.sections {
         let mut info: Vec<PSAPI_WORKING_SET_EX_INFORMATION> = (0..pages as usize)
             .map(|i| PSAPI_WORKING_SET_EX_INFORMATION {
-                VirtualAddress: (image.base + (first as usize + i) * PAGE) as *mut _,
+                VirtualAddress: image.base.at((first as usize + i) * PAGE).cast_mut().cast(),
                 // SAFETY: a plain-data union of integers, for which zero is a value.
                 VirtualAttributes: unsafe { std::mem::zeroed() },
             })

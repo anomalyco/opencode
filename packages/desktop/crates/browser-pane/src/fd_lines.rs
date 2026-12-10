@@ -130,42 +130,60 @@ impl FdLines {
         };
         // SAFETY: an all-zero msghdr is valid; its pointers are set to buffers that outlive the call.
         let mut msg: libc::msghdr = unsafe { std::mem::zeroed() };
-        msg.msg_iov = &mut iov;
+        msg.msg_iov = &raw mut iov;
         msg.msg_iovlen = 1;
-        msg.msg_control = ctrl_ptr;
-        msg.msg_controllen = space as _;
         let n = loop {
+            msg.msg_control = ctrl_ptr;
+            msg.msg_controllen = space as _;
+            msg.msg_flags = 0;
             // SAFETY: the iovec points at the buffer's spare capacity, the control at `ctrl_ptr`.
-            let n = unsafe { libc::recvmsg(self.stream.as_raw_fd(), &mut msg, libc::MSG_CMSG_CLOEXEC) };
+            let n = unsafe { libc::recvmsg(self.stream.as_raw_fd(), &raw mut msg, libc::MSG_CMSG_CLOEXEC) };
             if n >= 0 {
-                break n as usize;
+                break (n as usize).min(spare);
             }
             let e = io::Error::last_os_error();
             if e.kind() != io::ErrorKind::Interrupted {
                 return Err(e);
             }
         };
-        // SAFETY: recvmsg wrote `n` bytes into the spare capacity.
+        // SAFETY: recvmsg wrote `n <= spare` bytes into `self.buf[len..len + n]`.
         unsafe { self.buf.set_len(len + n) };
         // Descriptors cut off for want of room are lost: the line they came with gets too few,
-        // which its reader treats as a broken set (`dmabuf.rs`).
-        let mut fds = Vec::new();
-        // SAFETY: walks the control headers recvmsg filled; each SCM_RIGHTS payload is an array
-        // of descriptors this process now owns.
+        // which its reader treats as a broken set (`dmabuf.rs`). Stage every received descriptor
+        // immediately as `OwnedFd` on the stack before any fallible heap allocation runs so zero
+        // DMA-BUF descriptors can leak on unwind or excess payload.
+        let mut staged: [Option<OwnedFd>; MAX_FDS] = [const { None }; MAX_FDS];
+        let mut staged_len = 0usize;
+        // SAFETY: walks the control headers recvmsg filled; each valid (`>= 0`) SCM_RIGHTS
+        // descriptor is wrapped immediately in `OwnedFd` before any fallible step.
         unsafe {
-            let mut header = libc::CMSG_FIRSTHDR(&msg);
+            let mut header = libc::CMSG_FIRSTHDR(&raw const msg);
             while !header.is_null() {
                 if (*header).cmsg_level == libc::SOL_SOCKET && (*header).cmsg_type == libc::SCM_RIGHTS {
                     let data = libc::CMSG_DATA(header).cast::<i32>();
                     let count = ((*header).cmsg_len as usize).saturating_sub(libc::CMSG_LEN(0) as usize) / size_of::<i32>();
                     for i in 0..count {
-                        fds.push(OwnedFd::from_raw_fd(data.add(i).read_unaligned()));
+                        let raw_fd = data.add(i).read_unaligned();
+                        if raw_fd >= 0 {
+                            let owned = OwnedFd::from_raw_fd(raw_fd);
+                            if staged_len < MAX_FDS {
+                                staged[staged_len] = Some(owned);
+                                staged_len += 1;
+                            }
+                        }
                     }
                 }
-                header = libc::CMSG_NXTHDR(&msg, header);
+                header = libc::CMSG_NXTHDR(&raw const msg, header);
             }
         }
-        if !fds.is_empty() {
+        if staged_len > 0 {
+            self.fds.reserve(1);
+            let mut fds = Vec::with_capacity(staged_len);
+            for slot in &mut staged[..staged_len] {
+                if let Some(fd) = slot.take() {
+                    fds.push(fd);
+                }
+            }
             self.fds.push_back((at..at + n as u64, fds));
         }
         if msg.msg_flags & libc::MSG_CTRUNC != 0 {

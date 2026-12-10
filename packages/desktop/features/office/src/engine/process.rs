@@ -231,44 +231,32 @@ impl WinJob {
     #[allow(unsafe_code)]
     fn attach(child: &Child) -> Option<Self> {
         use std::os::windows::io::AsRawHandle;
-        use windows::Win32::Foundation::{CloseHandle, HANDLE};
+        use windows::Win32::Foundation::HANDLE;
         use windows::Win32::System::JobObjects::{
             AssignProcessToJobObject, CreateJobObjectW, JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
             JOBOBJECT_EXTENDED_LIMIT_INFORMATION, JobObjectExtendedLimitInformation,
             SetInformationJobObject,
         };
 
-        // SAFETY: Win32 Job Object creation with null security attributes and unnamed job.
-        let job = unsafe { CreateJobObjectW(None, None) }.ok()?;
+        // SAFETY: Win32 Job Object creation with null security attributes and unnamed job;
+        // wrapped immediately in `Self` so `Drop` closes the handle on any early return or unwind.
+        let job = Self(unsafe { CreateJobObjectW(None, None) }.ok()?);
         let mut info = JOBOBJECT_EXTENDED_LIMIT_INFORMATION::default();
         info.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
-        // SAFETY: `info` is valid for the size passed to `SetInformationJobObject`.
-        let configured = unsafe {
+        // SAFETY: `job.0` is a live Job Object handle and `info` is valid for the passed size.
+        unsafe {
             SetInformationJobObject(
-                job,
+                job.0,
                 JobObjectExtendedLimitInformation,
                 (&raw const info).cast(),
                 size_of::<JOBOBJECT_EXTENDED_LIMIT_INFORMATION>() as u32,
             )
         }
-        .is_ok();
-        if !configured {
-            // SAFETY: closes the job handle we just created.
-            unsafe {
-                CloseHandle(job).ok();
-            }
-            return None;
-        }
+        .ok()?;
         let proc_handle = HANDLE(child.as_raw_handle());
-        // SAFETY: `job` and `proc_handle` are both live handles.
-        if unsafe { AssignProcessToJobObject(job, proc_handle) }.is_err() {
-            // SAFETY: closes the job handle we just created.
-            unsafe {
-                CloseHandle(job).ok();
-            }
-            return None;
-        }
-        Some(Self(job))
+        // SAFETY: `job.0` and `proc_handle` are both live OS handles.
+        unsafe { AssignProcessToJobObject(job.0, proc_handle) }.ok()?;
+        Some(job)
     }
 }
 

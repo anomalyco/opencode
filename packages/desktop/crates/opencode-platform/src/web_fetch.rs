@@ -33,12 +33,35 @@ struct Cache {
 
 static CACHE: OnceLock<(Mutex<Cache>, Condvar)> = OnceLock::new();
 
+/// Clears `url` from `Cache::reading` and wakes waiting threads if `fetch` or allocation unwinds.
+struct ReadingGuard<'a> {
+    lock: &'a Mutex<Cache>,
+    landed: &'a Condvar,
+    url: Option<&'a str>,
+}
+
+impl ReadingGuard<'_> {
+    fn disarm(&mut self) {
+        self.url = None;
+    }
+}
+
+impl Drop for ReadingGuard<'_> {
+    fn drop(&mut self) {
+        let Some(url) = self.url.take() else { return };
+        let mut cache = self.lock.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        cache.reading.retain(|u| u != url);
+        drop(cache);
+        self.landed.notify_all();
+    }
+}
+
 pub fn get(url: &str) -> Result<Vec<u8>, String> {
     if !browser_policy::is_public_http_url(url) {
         return Err(format!("GET {url}: refused non-public destination"));
     }
     let (lock, landed) = CACHE.get_or_init(Default::default);
-    let mut cache = lock.lock().unwrap_or_else(|e| e.into_inner());
+    let mut cache = lock.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
     loop {
         if let Some(bytes) = cache.done.get(url) {
             return Ok(bytes.to_vec());
@@ -46,31 +69,44 @@ pub fn get(url: &str) -> Result<Vec<u8>, String> {
         if !cache.reading.iter().any(|u| u == url) {
             break;
         }
-        cache = landed.wait(cache).unwrap_or_else(|e| e.into_inner());
+        cache = landed.wait(cache).unwrap_or_else(std::sync::PoisonError::into_inner);
     }
-    cache.reading.push(url.to_owned());
+    let reading_url = url.to_owned();
+    cache.reading.reserve(1);
+    cache.reading.push(reading_url);
     drop(cache);
+    let mut guard = ReadingGuard { lock, landed, url: Some(url) };
     let read = fetch(url);
-    let mut cache = lock.lock().unwrap_or_else(|e| e.into_inner());
-    cache.reading.retain(|u| u != url);
-    if let Ok(bytes) = &read {
-        keep(&mut cache, url, bytes);
+    let prepared = match &read {
+        Ok(bytes) if bytes.len() <= MAX_BYTES => {
+            Some((url.to_owned(), url.to_owned(), Arc::<[u8]>::from(bytes.as_slice())))
+        }
+        _ => None,
+    };
+    let mut cache = lock.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    if let Some((key_done, key_order, val)) = prepared {
+        keep(&mut cache, key_done, key_order, val);
     }
+    cache.reading.retain(|u| u != url);
+    guard.disarm();
+    drop(cache);
     landed.notify_all();
     read
 }
 
-fn keep(cache: &mut Cache, url: &str, bytes: &[u8]) {
-    if bytes.len() > MAX_BYTES {
-        return;
-    }
-    while cache.done.len() >= MAX_ENTRIES || cache.bytes + bytes.len() > MAX_BYTES {
+fn keep(cache: &mut Cache, key_done: String, key_order: String, val: Arc<[u8]>) {
+    cache.done.reserve(1);
+    cache.order.reserve(1);
+    while cache.done.len() >= MAX_ENTRIES || cache.bytes + val.len() > MAX_BYTES {
         let Some(old) = cache.order.pop_front() else { break };
         cache.bytes -= cache.done.remove(&old).map_or(0, |b| b.len());
     }
-    cache.bytes += bytes.len();
-    cache.done.insert(url.to_owned(), bytes.into());
-    cache.order.push_back(url.to_owned());
+    cache.bytes += val.len();
+    if let Some(prev) = cache.done.insert(key_done, val) {
+        cache.bytes -= prev.len();
+    } else {
+        cache.order.push_back(key_order);
+    }
 }
 
 #[cfg(not(target_arch = "wasm32"))]
