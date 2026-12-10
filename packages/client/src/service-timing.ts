@@ -4,6 +4,8 @@ export type EnsureTiming = {
   readonly spawnDelay: number
   readonly maxSpawnDelay: number
   readonly promiseTimeout: number
+  /** How long a registered service must stay continuously unresponsive before it is evicted. */
+  readonly unresponsiveAfterMs: number
   readonly stopPollInterval: number
   readonly stopPollAttempts: number
 }
@@ -19,6 +21,12 @@ export const defaultEnsureTiming: EnsureTiming = {
   spawnDelay: 5_000,
   maxSpawnDelay: 30_000,
   promiseTimeout: 120_000,
+  // A loaded host can starve a healthy service's event loop for longer than a few
+  // probe timeouts. Evicting on three 2s timeouts (~6s) therefore kills services
+  // that would have recovered, dropping every connected ACP client at once
+  // (ECONNRESET / "OpenCode server is unavailable"). Only evict after the
+  // service has been continuously unresponsive for this long.
+  unresponsiveAfterMs: 30_000,
   stopPollInterval: 50,
   stopPollAttempts: 100,
 }
