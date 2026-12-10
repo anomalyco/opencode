@@ -1,12 +1,14 @@
-//! Bounded active, maintenance, and rest eviction/dehydration for [`super::Images`].
+//! Bounded active, maintenance, rest eviction/dehydration, and memory accounting for [`super::Images`].
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
+use std::sync::Arc;
 use std::time::Duration;
 
 use super::load::{Load, LoadEvent};
 use super::{
-    ByteEncoding, Entry, IDLE_VM_IMAGE_TTL, Images, MAX_REST_SOURCE_PIXELS,
-    MAX_REST_VM_IMAGE_BYTES, MAX_SOURCE_ENTRIES,
+    ByteEncoding, Entry, Fetched, IDLE_VM_IMAGE_TTL, Images, MAX_PLUGIN_VM_IMAGE_BYTES,
+    MAX_PLUGIN_VM_IMAGES, MAX_REST_SOURCE_PIXELS, MAX_REST_VM_IMAGE_BYTES, MAX_SOURCE_ENTRIES,
+    rgba_bytes,
 };
 
 /// Pin policy governing which source-keyed images are protected during [`Images::trim_sources`].
@@ -18,11 +20,57 @@ pub(super) enum SourceTrimPin {
     None,
 }
 
+fn decoded_weight(e: &Entry) -> usize {
+    match &e.load {
+        Load::Loaded { size: [w, h], .. } => (*w as usize).saturating_mul(*h as usize).saturating_mul(16) / 3,
+        Load::Decoding { bytes, .. } => bytes.len(),
+        _ => 0,
+    }
+}
+
+fn source_weight(e: &Entry) -> usize {
+    match &e.load {
+        Load::Dehydrated { bytes, .. } => bytes.len(),
+        _ => decoded_weight(e),
+    }
+}
+
 impl Images {
+    /// Enforces per-plugin VM-scoped image count and byte budgets before inserting a new image.
+    pub(super) fn evict_vm_images(&mut self, plugin: &str, incoming_bytes: usize) {
+        let mut owned: Vec<(u32, u64, usize)> = self
+            .map
+            .iter()
+            .filter(|(_, e)| e.plugin == plugin && e.vm.is_some() && e.source_key.is_none() && !matches!(e.load, Load::Surface { .. }))
+            .map(|(&id, e)| {
+                let sz = match &e.load {
+                    Load::Loaded { size: [w, h], bytes, .. } => rgba_bytes(*w, *h).max(bytes.len()),
+                    Load::Decoding { bytes, .. } | Load::Dehydrated { bytes, .. } => bytes.len(),
+                    _ => 0,
+                };
+                (id, e.last_used.get(), sz)
+            })
+            .collect();
+        let mut total_bytes: usize = owned.iter().map(|(_, _, sz)| *sz).sum();
+        let mut count = owned.len();
+        if count < MAX_PLUGIN_VM_IMAGES && total_bytes.saturating_add(incoming_bytes) <= MAX_PLUGIN_VM_IMAGE_BYTES {
+            return;
+        }
+        owned.sort_unstable_by_key(|&(id, tick, _)| (tick, id));
+        for (id, _, sz) in owned {
+            if count < MAX_PLUGIN_VM_IMAGES && total_bytes.saturating_add(incoming_bytes) <= MAX_PLUGIN_VM_IMAGE_BYTES {
+                break;
+            }
+            self.remove_entry(id);
+            count = count.saturating_sub(1);
+            total_bytes = total_bytes.saturating_sub(sz);
+        }
+    }
+
     /// Evicts oldest source-keyed plugin images (favicons, web/data URLs) above rest limits
     /// and releases excess hash-table capacity.
     pub fn rest(&mut self) {
-        let _ = self.trim_sources(MAX_SOURCE_ENTRIES, MAX_REST_SOURCE_PIXELS, SourceTrimPin::None);
+        self.trim_sources(MAX_SOURCE_ENTRIES, MAX_REST_SOURCE_PIXELS, SourceTrimPin::None);
         self.shrink_tables();
     }
 
@@ -33,15 +81,7 @@ impl Images {
         if self.frame_gen.get() == 0 {
             return false;
         }
-        let decoded_weight = |e: &Entry| match &e.load {
-            Load::Loaded { size: [w, h], .. } => {
-                (*w as usize).saturating_mul(*h as usize).saturating_mul(16) / 3
-            }
-            Load::Decoding { bytes, .. } => bytes.len(),
-            _ => 0,
-        };
-        let mut pixels: usize =
-            self.map.values().filter(|e| e.source_key.is_some()).map(&decoded_weight).sum();
+        let mut pixels: usize = self.map.values().filter(|e| e.source_key.is_some()).map(decoded_weight).sum();
         let mut dehydrated = false;
         while pixels > max_pixels {
             let oldest = self
@@ -56,7 +96,7 @@ impl Images {
                 .min_by_key(|(_, e)| e.last_used.get())
                 .map(|(&id, e)| (id, decoded_weight(e)));
             let Some((id, weight)) = oldest else { break };
-            let _ = self.step(id, LoadEvent::Dehydrate);
+            self.step(id, LoadEvent::Dehydrate);
             pixels = pixels.saturating_sub(weight);
             dehydrated = true;
         }
@@ -71,18 +111,8 @@ impl Images {
             return false;
         }
         let mut total = 0usize;
-        for e in self.map.values() {
-            if e.source_key.is_none() {
-                continue;
-            }
-            let w = match &e.load {
-                Load::Loaded { size: [w, h], .. } => {
-                    (*w as usize).saturating_mul(*h as usize).saturating_mul(16) / 3
-                }
-                Load::Decoding { bytes, .. } => bytes.len(),
-                _ => 0,
-            };
-            total = total.saturating_add(w);
+        for e in self.map.values().filter(|e| e.source_key.is_some()) {
+            total = total.saturating_add(decoded_weight(e));
             if total > max_pixels {
                 return true;
             }
@@ -129,16 +159,8 @@ impl Images {
         max_pixels: usize,
         pin: SourceTrimPin,
     ) -> bool {
-        let weight_of = |e: &Entry| match &e.load {
-            Load::Loaded { size: [w, h], .. } => {
-                (*w as usize).saturating_mul(*h as usize).saturating_mul(16) / 3
-            }
-            Load::Decoding { bytes, .. } | Load::Dehydrated { bytes, .. } => bytes.len(),
-            _ => 0,
-        };
         let mut count = self.by_source.len();
-        let mut pixels: usize =
-            self.map.values().filter(|e| e.source_key.is_some()).map(&weight_of).sum();
+        let mut pixels: usize = self.map.values().filter(|e| e.source_key.is_some()).map(source_weight).sum();
         let mut evicted = false;
         while count > 1 && (count > max_entries || pixels > max_pixels) {
             let need_pixels = count <= max_entries;
@@ -146,14 +168,11 @@ impl Images {
                 .map
                 .iter()
                 .filter(|(id, e)| {
-                    let pinned = match pin {
-                        SourceTrimPin::Single(p) => **id == p,
-                        SourceTrimPin::None => false,
-                    };
+                    let pinned = matches!(pin, SourceTrimPin::Single(p) if **id == p);
                     e.source_key.is_some()
                         && !pinned
                         && !matches!(e.load, Load::Fetching)
-                        && (!need_pixels || weight_of(e) > 0)
+                        && (!need_pixels || source_weight(e) > 0)
                 })
                 .min_by_key(|(_, e)| e.last_used.get())
                 .map(|(&id, _)| id);
@@ -163,7 +182,7 @@ impl Images {
                 if matches!(removed.load, Load::Decoding { .. }) {
                     self.decoding_count = self.decoding_count.saturating_sub(1);
                 }
-                pixels = pixels.saturating_sub(weight_of(&removed));
+                pixels = pixels.saturating_sub(source_weight(&removed));
                 if let Some((key, max_size)) = removed.source_key {
                     self.by_source.remove(&(removed.plugin, key, max_size));
                     count = count.saturating_sub(1);
@@ -185,21 +204,17 @@ impl Images {
         let now = rune::time::Instant::now();
         let mut by_plugin: HashMap<String, PluginVmBucket> = HashMap::new();
         for (&id, e) in &self.map {
-            if e.vm.is_none()
-                || e.source_key.is_some()
-                || !matches!(e.encoding, ByteEncoding::Encoded { .. })
-            {
+            if e.vm.is_none() || e.source_key.is_some() || !matches!(e.encoding, ByteEncoding::Encoded { .. }) {
                 continue;
             }
             let Load::Loaded { size: [w, h], bytes, .. } = &e.load else { continue };
             if bytes.is_empty() {
                 continue;
             }
-            let sz = (*w as usize).saturating_mul(*h as usize).saturating_mul(4).max(bytes.len());
+            let sz = rgba_bytes(*w, *h).max(bytes.len());
             let bucket = by_plugin.entry(e.plugin.clone()).or_default();
             bucket.total = bucket.total.saturating_add(sz);
-            if !self.is_pinned(e) && now.saturating_duration_since(e.last_used_at.get()) >= idle_for
-            {
+            if !self.is_pinned(e) && now.saturating_duration_since(e.last_used_at.get()) >= idle_for {
                 bucket.idle.push((id, e.last_used.get(), sz));
             }
         }
@@ -208,16 +223,78 @@ impl Images {
             if bucket.total <= max_bytes_per_plugin || bucket.idle.is_empty() {
                 continue;
             }
-            bucket.idle.sort_by_key(|(_, tick, _)| *tick);
+            bucket.idle.sort_unstable_by_key(|&(id, tick, _)| (tick, id));
             for (id, _, sz) in bucket.idle {
                 if bucket.total <= max_bytes_per_plugin {
                     break;
                 }
-                let _ = self.step(id, LoadEvent::Dehydrate);
+                self.step(id, LoadEvent::Dehydrate);
                 bucket.total = bucket.total.saturating_sub(sz);
                 dehydrated = true;
             }
         }
         dehydrated
+    }
+
+    /// Approximate CPU-heap bytes owned by plugin image metadata and encoded `Arc<[u8]>` buffers (deduped via `seen_bytes`).
+    pub fn estimated_bytes(&self, seen_bytes: &mut HashSet<usize>) -> usize {
+        let mut total = self
+            .map
+            .capacity()
+            .saturating_mul(size_of::<u32>() + size_of::<Entry>() + 1)
+            .saturating_add(
+                self.by_source
+                    .capacity()
+                    .saturating_mul(size_of::<(String, String, Option<u32>)>() + size_of::<u32>() + 1),
+            );
+        let mut arc_bytes = |bytes: &Arc<[u8]>| -> usize {
+            if !bytes.is_empty() && seen_bytes.insert(Arc::as_ptr(bytes).cast::<()>().addr()) {
+                bytes.len()
+            } else {
+                0
+            }
+        };
+        for e in self.map.values() {
+            total = total
+                .saturating_add(e.plugin.capacity())
+                .saturating_add(e.source_key.as_ref().map_or(0, |(k, _)| k.capacity()));
+            match &e.load {
+                Load::Decoding { bytes, .. } | Load::Loaded { bytes, .. } | Load::Dehydrated { bytes, .. } => {
+                    total = total.saturating_add(arc_bytes(bytes));
+                }
+                Load::Failed(msg) => total = total.saturating_add(msg.capacity()),
+                Load::Fetching | Load::Surface { .. } => {}
+            }
+        }
+        for (p, s, _) in self.by_source.keys() {
+            total = total.saturating_add(p.capacity()).saturating_add(s.capacity());
+        }
+        if let Ok(q) = self.fetched.try_lock() {
+            total = total.saturating_add(q.capacity().saturating_mul(size_of::<Fetched>()));
+            for (_, res) in q.iter() {
+                match res {
+                    Ok((_, bytes)) => total = total.saturating_add(arc_bytes(bytes)),
+                    Err(msg) => total = total.saturating_add(msg.capacity()),
+                }
+            }
+        }
+        total
+    }
+
+    /// Approximate decoded CPU pixel bytes held across loaded plugin images and live RGBA surfaces
+    /// (deduplicated by `rune::ImageId`, strictly disjoint from encoded `estimated_bytes`).
+    pub fn decoded_pixel_bytes(&self) -> usize {
+        let mut seen: HashSet<rune::ImageId> = HashSet::new();
+        let mut total = 0usize;
+        for e in self.map.values() {
+            match &e.load {
+                Load::Loaded { image, .. } | Load::Decoding { image, .. } if seen.insert(image.id()) => {
+                    total = total.saturating_add(image.decoded_bytes());
+                }
+                Load::Surface { size: [w, h], .. } => total = total.saturating_add(rgba_bytes(*w, *h)),
+                _ => {}
+            }
+        }
+        total
     }
 }

@@ -9,7 +9,7 @@ mod trim;
 use std::cell::Cell;
 use std::collections::{HashMap, VecDeque};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, MutexGuard};
 
 use rune::{Image, ImageCache, Pixels};
 
@@ -47,6 +47,32 @@ const MAX_REST_VM_IMAGE_BYTES: usize = 2 << 20;
 const IDLE_VM_IMAGE_TTL: std::time::Duration = std::time::Duration::from_secs(300);
 
 type ReadPool = Arc<Mutex<(VecDeque<(u32, Source, Option<u32>)>, usize)>>;
+
+fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
+    m.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+#[inline]
+fn rgba_bytes(w: u32, h: u32) -> usize {
+    (w as usize).saturating_mul(h as usize).saturating_mul(4)
+}
+
+fn checked_rgba_bytes(w: u32, h: u32) -> Option<usize> {
+    (w as usize).checked_mul(h as usize)?.checked_mul(4)
+}
+
+fn bump_surface_gen(surface_gen: &mut u64) -> u64 {
+    *surface_gen = surface_gen.wrapping_add(1).max(1);
+    *surface_gen
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn pending_image(load: &Load) -> Option<Image> {
+    match load {
+        Load::Decoding { image, .. } if !image.is_ready() => Some(image.clone()),
+        _ => None,
+    }
+}
 
 /// Explicit lifecycle state of the plugin image store.
 #[derive(Default)]
@@ -122,6 +148,10 @@ impl Images {
         t
     }
 
+    fn entry_for(&self, plugin: &str, id: u32) -> Option<&Entry> {
+        self.map.get(&id).filter(|e| e.plugin == plugin)
+    }
+
     /// Synchronizes the visibility frame generation to a monotonic host frame counter (idempotent within a frame).
     pub fn sync_frame(&self, frame: u64) {
         if frame > self.frame_gen.get() {
@@ -136,7 +166,7 @@ impl Images {
 
     /// Marks `(plugin, id)` as visibly pinned for the current frame generation.
     pub fn pin(&self, plugin: &str, id: u32) {
-        if let Some(entry) = self.map.get(&id).filter(|e| e.plugin == plugin) {
+        if let Some(entry) = self.entry_for(plugin, id) {
             self.touch(entry);
         }
     }
@@ -188,58 +218,23 @@ impl Images {
     /// Enforces a per-plugin entry and byte budget (evicting least-recently-used VM-scoped images).
     pub fn add_with_vm(&mut self, plugin: &str, vm: Option<u64>, bytes: &[u8], width: u32, height: u32) -> u32 {
         let Some(cache) = self.cache().cloned() else { return 0 };
-        if bytes.is_empty() {
+        if bytes.is_empty()
+            || (width > 0
+                && (checked_rgba_bytes(width, height) != Some(bytes.len())
+                    || width > MAX_SURFACE_SIDE
+                    || height > MAX_SURFACE_SIDE))
+        {
             return 0;
-        }
-        if width > 0 {
-            let expected = (width as usize).checked_mul(height as usize).and_then(|n| n.checked_mul(4));
-            if expected != Some(bytes.len()) || width > MAX_SURFACE_SIDE || height > MAX_SURFACE_SIDE {
-                return 0;
-            }
         }
         if vm.is_some() {
             self.evict_vm_images(plugin, bytes.len());
         }
-        let encoding = if width == 0 {
-            ByteEncoding::Encoded { max_size: None }
-        } else {
-            ByteEncoding::RawOrSurface
-        };
-        let bytes: Arc<[u8]> = bytes.into();
+        let (encoding, bytes): (ByteEncoding, Arc<[u8]>) = (
+            if width == 0 { ByteEncoding::Encoded { max_size: None } } else { ByteEncoding::RawOrSurface },
+            bytes.into(),
+        );
         let image = if width == 0 { cache.load(bytes.clone()) } else { cache.rgba(width, height, bytes.clone()) };
         self.insert(plugin, vm, Load::Decoding { image, bytes, size: None }, encoding, None)
-    }
-
-    fn evict_vm_images(&mut self, plugin: &str, incoming_bytes: usize) {
-        let mut owned: Vec<(u32, u64, usize)> = self
-            .map
-            .iter()
-            .filter(|(_, e)| e.plugin == plugin && e.vm.is_some() && e.source_key.is_none() && !matches!(e.load, Load::Surface { .. }))
-            .map(|(&id, e)| {
-                let sz = match &e.load {
-                    Load::Loaded { size: [w, h], bytes, .. } => {
-                        (*w as usize).saturating_mul(*h as usize).saturating_mul(4).max(bytes.len())
-                    }
-                    Load::Decoding { bytes, .. } | Load::Dehydrated { bytes, .. } => bytes.len(),
-                    _ => 0,
-                };
-                (id, e.last_used.get(), sz)
-            })
-            .collect();
-        let mut total_bytes: usize = owned.iter().map(|(_, _, sz)| *sz).sum();
-        let mut count = owned.len();
-        if count < MAX_PLUGIN_VM_IMAGES && total_bytes.saturating_add(incoming_bytes) <= MAX_PLUGIN_VM_IMAGE_BYTES {
-            return;
-        }
-        owned.sort_by_key(|(_, tick, _)| *tick);
-        for (id, _, sz) in owned {
-            if count < MAX_PLUGIN_VM_IMAGES && total_bytes.saturating_add(incoming_bytes) <= MAX_PLUGIN_VM_IMAGE_BYTES {
-                break;
-            }
-            self.remove_entry(id);
-            count = count.saturating_sub(1);
-            total_bytes = total_bytes.saturating_sub(sz);
-        }
     }
 
     /// Inserts an SVG image tagged with `vm` so hot reload and error recovery reap orphaned handles.
@@ -252,25 +247,17 @@ impl Images {
     #[cfg(not(target_arch = "wasm32"))]
     pub fn pending_decodes(&self) -> Vec<Image> {
         if self.decoding_count == 0 {
-            return Vec::new();
+            Vec::new()
+        } else {
+            self.map.values().filter_map(|e| pending_image(&e.load)).collect()
         }
-        self.map
-            .values()
-            .filter_map(|e| match &e.load {
-                Load::Decoding { image, .. } if !image.is_ready() => Some(image.clone()),
-                _ => None,
-            })
-            .collect()
     }
 
     /// Clones the decoding handle for `id` when it is still decoding (used strictly by
     /// non-realtime headless `--snap` runs to avoid missing a final-frame SVG raster).
     #[cfg(not(target_arch = "wasm32"))]
     pub fn pending_decode(&self, id: u32) -> Option<Image> {
-        match &self.map.get(&id)?.load {
-            Load::Decoding { image, .. } if !image.is_ready() => Some(image.clone()),
-            _ => None,
-        }
+        pending_image(&self.map.get(&id)?.load)
     }
 
     /// Transitions a single ready decoding handle `id` to loaded/failed without touching other
@@ -278,7 +265,7 @@ impl Images {
     #[cfg(not(target_arch = "wasm32"))]
     pub fn settle_decoded(&mut self, id: u32) {
         if matches!(self.map.get(&id).map(|e| &e.load), Some(Load::Decoding { image, .. }) if image.is_ready()) {
-            let _ = self.step(id, LoadEvent::Decoded);
+            self.step(id, LoadEvent::Decoded);
         }
     }
 
@@ -286,8 +273,7 @@ impl Images {
         if width == 0 || height == 0 || width > MAX_SURFACE_SIDE || height > MAX_SURFACE_SIDE {
             return None;
         }
-        let bytes = (width as usize).checked_mul(height as usize)?.checked_mul(4)?;
-        (bytes <= MAX_SURFACE_BYTES).then_some(bytes)
+        checked_rgba_bytes(width, height).filter(|&bytes| bytes <= MAX_SURFACE_BYTES)
     }
 
     fn plugin_surface_usage(&self, plugin: &str, exclude: Option<u32>) -> (usize, usize) {
@@ -298,7 +284,7 @@ impl Images {
                 && let Load::Surface { size: [w, h], .. } = &entry.load
             {
                 count += 1;
-                bytes = bytes.saturating_add((*w as usize).saturating_mul(*h as usize).saturating_mul(4));
+                bytes = bytes.saturating_add(rgba_bytes(*w, *h));
             }
         }
         (count, bytes)
@@ -316,8 +302,7 @@ impl Images {
         if count >= MAX_PLUGIN_SURFACES || used.saturating_add(needed) > MAX_PLUGIN_SURFACE_BYTES {
             return 0;
         }
-        self.next_surface_gen = self.next_surface_gen.wrapping_add(1).max(1);
-        let handle_gen = self.next_surface_gen;
+        let handle_gen = bump_surface_gen(&mut self.next_surface_gen);
         self.insert(
             plugin,
             vm,
@@ -339,7 +324,7 @@ impl Images {
         if bytes.len() != needed {
             return false;
         }
-        let Some(entry) = self.map.get(&id).filter(|e| e.plugin == plugin && e.source_key.is_none()) else {
+        let Some(entry) = self.entry_for(plugin, id).filter(|e| e.source_key.is_none()) else {
             return false;
         };
         let is_surface = matches!(entry.load, Load::Surface { .. });
@@ -347,11 +332,8 @@ impl Images {
         if (!is_surface && count >= MAX_PLUGIN_SURFACES) || used.saturating_add(needed) > MAX_PLUGIN_SURFACE_BYTES {
             return false;
         }
-        let oversized = width > MAX_DIRECT_SURFACE_SIDE || height > MAX_DIRECT_SURFACE_SIDE;
-        let cache = oversized.then(|| cache.clone());
-        if let Some(entry) = self.map.get(&id) {
-            self.touch(entry);
-        }
+        let cache = (width > MAX_DIRECT_SURFACE_SIDE || height > MAX_DIRECT_SURFACE_SIDE).then(|| cache.clone());
+        self.touch(entry);
         let Some(entry) = self.map.get_mut(&id) else { return false };
         let structural = match &mut entry.load {
             Load::Surface { pixels, size, .. } => {
@@ -375,10 +357,10 @@ impl Images {
                 if matches!(entry.load, Load::Decoding { .. }) {
                     self.decoding_count = self.decoding_count.saturating_sub(1);
                 }
-                self.next_surface_gen = self.next_surface_gen.wrapping_add(1).max(1);
+                let handle_gen = bump_surface_gen(&mut self.next_surface_gen);
                 entry.vm = vm;
                 entry.encoding = ByteEncoding::RawOrSurface;
-                entry.load = Load::Surface { pixels, size: [width, height], handle_gen: self.next_surface_gen };
+                entry.load = Load::Surface { pixels, size: [width, height], handle_gen };
                 true
             }
         };
@@ -396,7 +378,7 @@ impl Images {
     /// `Pixels::signature` without rebuilding the plugin view tree). Does not stamp visibility so
     /// off-screen region/settings hash passes never falsely pin hidden images.
     pub fn dep_stamp(&self, plugin: &str, id: u32) -> (&'static str, Option<[u32; 2]>, u64) {
-        match self.map.get(&id).filter(|e| e.plugin == plugin) {
+        match self.entry_for(plugin, id) {
             Some(entry) => (entry.load.status(), entry.load.size(), entry.load.handle_gen()),
             None => ("missing", None, 0),
         }
@@ -426,28 +408,16 @@ impl Images {
             }
             return id;
         }
-        let id = self.insert(
-            plugin,
-            None,
-            Load::Fetching,
-            ByteEncoding::Encoded { max_size },
-            Some((key, max_size)),
-        );
+        let id = self.insert(plugin, None, Load::Fetching, ByteEncoding::Encoded { max_size }, Some((key, max_size)));
         self.by_source.insert(full_key, id);
-        let sent = match source() {
-            Some(source) => {
-                if self.enqueue(id, source, max_size) {
-                    Ok(())
-                } else {
-                    Err("this window loads no images")
-                }
-            }
-            None => Err("no such image source"),
+        let err = match source() {
+            Some(source) => (!self.enqueue(id, source, max_size)).then_some("this window loads no images"),
+            None => Some("no such image source"),
         };
-        if let Err(why) = sent {
+        if let Some(why) = err {
             self.step(id, LoadEvent::Fetched(Err(why.into())));
         }
-        let _ = self.trim_sources(MAX_SOURCE_ENTRIES * 2, MAX_ACTIVE_SOURCE_PIXELS, SourceTrimPin::Single(id));
+        self.trim_sources(MAX_SOURCE_ENTRIES * 2, MAX_ACTIVE_SOURCE_PIXELS, SourceTrimPin::Single(id));
         id
     }
 
@@ -496,9 +466,9 @@ impl Images {
         let Some(cache) = self.cache().cloned() else { return };
         let image = Self::decode_encoded(&cache, bytes, max_size);
         let ready = image.is_ready();
-        let _ = self.step(id, LoadEvent::Rehydrate(image));
+        self.step(id, LoadEvent::Rehydrate(image));
         if ready {
-            let _ = self.step(id, LoadEvent::Decoded);
+            self.step(id, LoadEvent::Decoded);
         }
     }
 
@@ -507,28 +477,26 @@ impl Images {
         impl Drop for ActiveGuard {
             fn drop(&mut self) {
                 if self.armed {
-                    let mut g = self.pool.lock().unwrap_or_else(|e| e.into_inner());
+                    let mut g = lock(&self.pool);
                     g.1 = g.1.saturating_sub(1);
                 }
             }
         }
         let StoreState::Started { cache, waker, pool } = &self.state else { return false };
         let (cache, waker, pool) = (cache.clone(), waker.clone(), pool.clone());
-        let mut guard = pool.lock().unwrap_or_else(|e| e.into_inner());
+        let mut guard = lock(&pool);
         guard.0.push_back((id, source, max_size));
         if guard.1 >= MAX_READERS {
             return true;
         }
         guard.1 += 1;
         drop(guard);
-        let fetched = self.fetched.clone();
-        let fetched_pending = self.fetched_pending.clone();
-        let pool_w = pool.clone();
+        let (fetched, fetched_pending, pool_w) = (self.fetched.clone(), self.fetched_pending.clone(), pool.clone());
         if rune::task::spawn("plugin-images-read", move || {
             let mut active = ActiveGuard { pool: pool_w.clone(), armed: true };
             loop {
-                let next = {
-                    let mut g = pool_w.lock().unwrap_or_else(|e| e.into_inner());
+                let (id, source, max_size) = {
+                    let mut g = lock(&pool_w);
                     match g.0.pop_front() {
                         Some(item) => item,
                         None => {
@@ -538,13 +506,12 @@ impl Images {
                         }
                     }
                 };
-                let (id, source, max_size) = next;
                 let read = source.read().map(|bytes| {
                     let bytes: Arc<[u8]> = bytes.into();
                     (Self::decode_encoded(&cache, bytes.clone(), max_size), bytes)
                 });
                 {
-                    let mut q = fetched.lock().unwrap_or_else(|e| e.into_inner());
+                    let mut q = lock(&fetched);
                     q.push((id, read));
                     fetched_pending.store(true, Ordering::Release);
                 }
@@ -555,7 +522,7 @@ impl Images {
         {
             return true;
         }
-        let mut g = pool.lock().unwrap_or_else(|e| e.into_inner());
+        let mut g = lock(&pool);
         g.1 = g.1.saturating_sub(1);
         if g.1 == 0 {
             if let Some(pos) = g.0.iter().rposition(|(queued, _, _)| *queued == id) {
@@ -565,7 +532,6 @@ impl Images {
         }
         true
     }
-
 
     /// O(1) read-only check for landed fetches, in-flight decodes (including headless SVG
     /// `pending_decodes()`), or pending surface notifications that require `poll()`.
@@ -590,7 +556,7 @@ impl Images {
             return (false, false);
         }
         let fetched = if has_fetched {
-            let mut q = self.fetched.lock().unwrap_or_else(|e| e.into_inner());
+            let mut q = lock(&self.fetched);
             let items = std::mem::take(&mut *q);
             self.fetched_pending.store(false, Ordering::Release);
             items
@@ -599,26 +565,24 @@ impl Images {
         };
         let mut changed = surface_changed;
         let mut only_plugin = !plugin.is_empty() && !surface_changed;
-        for (id, read) in fetched {
-            let owned = !plugin.is_empty() && self.map.get(&id).is_some_and(|e| e.plugin == plugin);
-            if self.step(id, LoadEvent::Fetched(read)) {
+        let mut apply = |this: &mut Self, id: u32, event: LoadEvent| {
+            let owned = !plugin.is_empty() && this.entry_for(plugin, id).is_some();
+            if this.step(id, event) {
                 changed = true;
                 only_plugin &= owned;
             }
+        };
+        for (id, read) in fetched {
+            apply(self, id, LoadEvent::Fetched(read));
         }
         if self.decoding_count > 0 {
             let settled: Vec<u32> = self
                 .map
                 .iter()
-                .filter(|(_, e)| matches!(&e.load, Load::Decoding { image, .. } if image.is_ready()))
-                .map(|(id, _)| *id)
+                .filter_map(|(&id, e)| matches!(&e.load, Load::Decoding { image, .. } if image.is_ready()).then_some(id))
                 .collect();
             for id in settled {
-                let owned = !plugin.is_empty() && self.map.get(&id).is_some_and(|e| e.plugin == plugin);
-                if self.step(id, LoadEvent::Decoded) {
-                    changed = true;
-                    only_plugin &= owned;
-                }
+                apply(self, id, LoadEvent::Decoded);
             }
         }
         (changed, changed && only_plugin)
@@ -640,9 +604,7 @@ impl Images {
     /// Plugin `plugin`'s image `id`, if it has one by that id. Transparently re-hydrates
     /// [`Load::Dehydrated`] entries on demand so live `ImageId` handles never break.
     pub fn get(&mut self, plugin: &str, id: u32) -> Option<&Load> {
-        if !self.map.get(&id).is_some_and(|e| e.plugin == plugin) {
-            return None;
-        }
+        self.entry_for(plugin, id)?;
         self.rehydrate_if_needed(id);
         let entry = self.map.get(&id)?;
         self.touch(entry);
@@ -669,7 +631,7 @@ impl Images {
     }
 
     pub fn remove(&mut self, plugin: &str, id: u32) {
-        if self.map.get(&id).is_some_and(|e| e.plugin == plugin) {
+        if self.entry_for(plugin, id).is_some() {
             self.remove_entry(id);
             self.by_source.retain(|_, v| *v != id);
         }
@@ -678,65 +640,6 @@ impl Images {
     /// Releases live RGBA surfaces created by older VMs of `plugin` (hot reload cleanup).
     pub fn reap_vm(&mut self, plugin: &str, keep_vm: Option<u64>) {
         self.retain_entries(|e| !(e.plugin == plugin && e.vm.is_some() && e.vm != keep_vm));
-    }
-
-    /// Approximate CPU-heap bytes owned by plugin image metadata and encoded `Arc<[u8]>` buffers (deduped via `seen_bytes`).
-    pub fn estimated_bytes(&self, seen_bytes: &mut std::collections::HashSet<usize>) -> usize {
-        let mut total = self.map.capacity().saturating_mul(size_of::<u32>() + size_of::<Entry>() + 1)
-            .saturating_add(self.by_source.capacity().saturating_mul(size_of::<(String, String, Option<u32>)>() + size_of::<u32>() + 1));
-        for e in self.map.values() {
-            total = total
-                .saturating_add(e.plugin.capacity())
-                .saturating_add(e.source_key.as_ref().map_or(0, |(k, _)| k.capacity()));
-            match &e.load {
-                Load::Decoding { bytes, .. }
-                | Load::Loaded { bytes, .. }
-                | Load::Dehydrated { bytes, .. } => {
-                    if !bytes.is_empty() && seen_bytes.insert(Arc::as_ptr(bytes).cast::<()>() as usize) {
-                        total = total.saturating_add(bytes.len());
-                    }
-                }
-                Load::Failed(msg) => total = total.saturating_add(msg.capacity()),
-                Load::Fetching | Load::Surface { .. } => {}
-            }
-        }
-        for (p, s, _) in self.by_source.keys() {
-            total = total.saturating_add(p.capacity()).saturating_add(s.capacity());
-        }
-        if let Ok(q) = self.fetched.try_lock() {
-            total = total.saturating_add(q.capacity().saturating_mul(size_of::<Fetched>()));
-            for (_, res) in q.iter() {
-                match res {
-                    Ok((_, bytes)) if !bytes.is_empty() && seen_bytes.insert(Arc::as_ptr(bytes).cast::<()>() as usize) => {
-                        total = total.saturating_add(bytes.len());
-                    }
-                    Err(msg) => total = total.saturating_add(msg.capacity()),
-                    _ => {}
-                }
-            }
-        }
-        total
-    }
-
-    /// Approximate decoded CPU pixel bytes held across loaded plugin images and live RGBA surfaces
-    /// (deduplicated by `rune::ImageId`, strictly disjoint from encoded `estimated_bytes`).
-    pub fn decoded_pixel_bytes(&self) -> usize {
-        let mut seen: std::collections::HashSet<rune::ImageId> = std::collections::HashSet::new();
-        let mut total = 0usize;
-        for e in self.map.values() {
-            match &e.load {
-                Load::Loaded { image, .. } | Load::Decoding { image, .. } => {
-                    if seen.insert(image.id()) {
-                        total = total.saturating_add(image.decoded_bytes());
-                    }
-                }
-                Load::Surface { size: [w, h], .. } => {
-                    total = total.saturating_add((*w as usize).saturating_mul(*h as usize).saturating_mul(4));
-                }
-                Load::Fetching | Load::Dehydrated { .. } | Load::Failed(_) => {}
-            }
-        }
-        total
     }
 
     /// Forgets everything plugin `plugin` handed over or loaded (it stopped).

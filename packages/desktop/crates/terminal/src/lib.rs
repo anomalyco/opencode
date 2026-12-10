@@ -20,6 +20,7 @@ mod marks;
 pub mod persistent_pty;
 mod publish;
 pub mod pty;
+mod pty_worker;
 mod render_extract;
 mod selection;
 pub mod theme;
