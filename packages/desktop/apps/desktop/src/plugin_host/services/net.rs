@@ -158,7 +158,8 @@ fn dispatch_server(
         };
         if let Some(target) = explicit_server {
             let key = super::session::resolve_server_key(&target);
-            let clean = path.strip_prefix("local:").map_or_else(|| path.clone(), str::to_owned);
+            let stripped = path.strip_prefix("local:").map(str::to_owned);
+            let clean = stripped.unwrap_or(path);
             match super::session::live_server(app, &key) {
                 Some(srv) => crate::plugin_host::tasks::run(move || work(&srv, clean)),
                 None => on_unavailable(format!("Server {target:?} is not connected")),
@@ -171,13 +172,14 @@ fn dispatch_server(
             on_unavailable(error.into());
             return;
         }
-        match (path.strip_prefix("local:"), crate::servers::runtime::own_server()) {
+        let own = crate::servers::runtime::own_server();
+        let stripped = path.strip_prefix("local:").map(str::to_owned);
+        match (stripped, own) {
             (Some(local), Some(own)) => {
-                let local = local.to_owned();
                 crate::plugin_host::tasks::run(move || work(&own, local));
             }
             (local, _) => {
-                let path = local.map_or(path.clone(), str::to_owned);
+                let path = local.unwrap_or(path);
                 app.job(move |srv| {
                     work(srv, path);
                     Box::new(|_: &mut App, _: &mut rune::Tx| {}) as crate::jobs::Apply
@@ -231,7 +233,8 @@ fn dispatch_server_response(
         let Some(done) = done.take() else { return };
         if let Some(target) = explicit_server {
             let key = super::session::resolve_server_key(&target);
-            let clean = path.strip_prefix("local:").map_or_else(|| path.clone(), str::to_owned);
+            let stripped = path.strip_prefix("local:").map(str::to_owned);
+            let clean = stripped.unwrap_or(path);
             match super::session::live_server(app, &key) {
                 Some(srv) => {
                     crate::plugin_host::tasks::run(move || {
@@ -248,15 +251,16 @@ fn dispatch_server_response(
             done.complete(server_err(error.into()));
             return;
         }
-        match (path.strip_prefix("local:"), crate::servers::runtime::own_server()) {
+        let own = crate::servers::runtime::own_server();
+        let stripped = path.strip_prefix("local:").map(str::to_owned);
+        match (stripped, own) {
             (Some(local), Some(own)) => {
-                let local = local.to_owned();
                 crate::plugin_host::tasks::run(move || {
                     let _ = finish_server_request(&own, &method, &local, body, &params, done, false);
                 });
             }
             (local, _) => {
-                let path = local.map_or(path.clone(), str::to_owned);
+                let path = local.unwrap_or(path);
                 let goal_probe = (is_builtin_goal
                     && normalize_method(&method) == "POST"
                     && (path == "/api/rpc/opencode.goal/get"

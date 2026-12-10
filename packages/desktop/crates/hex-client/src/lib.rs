@@ -14,7 +14,7 @@
 #[cfg(target_arch = "wasm32")]
 extern crate ureq_web as ureq;
 
-use std::io::{BufRead, BufReader};
+use std::io::{BufRead, BufReader, Read};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
@@ -113,7 +113,15 @@ impl Hex {
         if let Some(o) = owner {
             req = req.header("x-hex-dictation-token", o);
         }
-        let mut resp = req.send(body.unwrap_or(json!({})).to_string().as_bytes()).map_err(|_| NOT_RUNNING.to_owned())?;
+        let raw;
+        let payload: &[u8] = match body {
+            Some(b) => {
+                raw = b.to_string();
+                raw.as_bytes()
+            }
+            None => b"{}",
+        };
+        let mut resp = req.send(payload).map_err(|_| NOT_RUNNING.to_owned())?;
         let status = resp.status().as_u16();
         let v: Value = serde_json::from_str(&resp.body_mut().read_to_string().unwrap_or_default()).unwrap_or(Value::Null);
         if status >= 400 {
@@ -205,13 +213,49 @@ impl Hex {
         if resp.status().as_u16() >= 400 {
             return Err(format!("partials refused: {}", resp.status().as_u16()));
         }
-        let lines = BufReader::new(resp.into_body().into_reader()).lines();
-        Ok(lines.map_while(Result::ok).filter_map(|line| {
-            let v: Value = serde_json::from_str(line.strip_prefix("data:")?.trim()).ok()?;
-            Some((v["stable"].as_str()?.to_owned(), v["tentative"].as_str().unwrap_or("").to_owned()))
-        }))
+        Ok(PartialsReader {
+            reader: BufReader::new(resp.into_body().into_reader()),
+            line: String::new(),
+            done: false,
+        })
     }
+}
 
+struct PartialsReader<R> {
+    reader: BufReader<R>,
+    line: String,
+    done: bool,
+}
+
+impl<R: Read> Iterator for PartialsReader<R> {
+    type Item = (String, String);
+
+    fn next(&mut self) -> Option<Self::Item> {
+        if self.done {
+            return None;
+        }
+        loop {
+            self.line.clear();
+            match self.reader.read_line(&mut self.line) {
+                Ok(0) | Err(_) => {
+                    self.done = true;
+                    return None;
+                }
+                Ok(_) => {}
+            }
+            let Some(data) = self.line.strip_prefix("data:") else {
+                continue;
+            };
+            let Ok(v) = serde_json::from_str::<Value>(data.trim()) else {
+                continue;
+            };
+            let Some(stable) = v["stable"].as_str() else {
+                continue;
+            };
+            let tentative = v["tentative"].as_str().unwrap_or("");
+            return Some((stable.to_owned(), tentative.to_owned()));
+        }
+    }
 }
 
 /// A kept WAV with its sizes set from its length: one the app stopped writing mid-stream still

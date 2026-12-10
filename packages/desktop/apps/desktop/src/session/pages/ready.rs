@@ -58,9 +58,21 @@ pub(super) enum OpenCache {
 /// Lightweight metadata-only copy of `page` with empty `messages`, empty `images`, cleared
 /// `read.prepared` image handles, and `bytes = 0`.
 pub(super) fn meta_stub(page: &Page) -> Arc<Page> {
-    let mut read = page.read.clone();
-    read.prepared.clear();
-    read.prepared.shrink_to_fit();
+    let r = &page.read;
+    let read = crate::telemetry::Read {
+        source: r.source,
+        fetch: r.fetch,
+        first_byte: r.first_byte,
+        bytes: r.bytes,
+        json: r.json,
+        parse: r.parse,
+        images: r.images,
+        messages: r.messages,
+        inline_images: r.inline_images,
+        inline_image_bytes: r.inline_image_bytes,
+        prepared: Vec::new(),
+        thread: r.thread.clone(),
+    };
     Arc::new(Page {
         epoch: page.epoch,
         explicit_open: page.explicit_open,
@@ -237,10 +249,11 @@ impl super::State {
         if !parked {
             return;
         }
-        if let Some(pool) = &self.pool
-            && let super::QueueState::Running(q) = &mut *pool.shared.lock().unwrap_or_else(PoisonError::into_inner)
-        {
-            trim_meta(&mut q.ready, PARKED_META_ENTRIES);
+        if let Some(pool) = &self.pool {
+            let mut guard = pool.shared.lock().unwrap_or_else(PoisonError::into_inner);
+            if let super::QueueState::Running(q) = &mut *guard {
+                trim_meta(&mut q.ready, PARKED_META_ENTRIES);
+            }
         }
     }
 
@@ -251,27 +264,30 @@ impl super::State {
     pub fn trim_active(&self, keep: &dyn Fn(&str) -> bool, parked: bool) {
         let Some(pool) = &self.pool else { return };
         let mut dropped = Vec::new();
-        if let super::QueueState::Running(q) = &mut *pool.shared.lock().unwrap_or_else(PoisonError::into_inner) {
-            let now = Instant::now();
-            let mut i = 0;
-            while i < q.ready.len() {
-                let evict = matches!(
-                    &q.ready[i],
-                    ReadyEntry::Loaded { page, loaded_at }
-                        if !page.explicit_open
-                            && !keep(&page.key.id)
-                            && now.saturating_duration_since(*loaded_at) >= SPECULATIVE_TTL
-                );
-                if evict {
-                    if let Some(e) = q.ready.remove(i) {
-                        dropped.push(e);
+        {
+            let mut guard = pool.shared.lock().unwrap_or_else(PoisonError::into_inner);
+            if let super::QueueState::Running(q) = &mut *guard {
+                let now = Instant::now();
+                let mut i = 0;
+                while i < q.ready.len() {
+                    let evict = matches!(
+                        &q.ready[i],
+                        ReadyEntry::Loaded { page, loaded_at }
+                            if !page.explicit_open
+                                && !keep(&page.key.id)
+                                && now.saturating_duration_since(*loaded_at) >= SPECULATIVE_TTL
+                    );
+                    if evict {
+                        if let Some(e) = q.ready.remove(i) {
+                            dropped.push(e);
+                        }
+                    } else {
+                        i += 1;
                     }
-                } else {
-                    i += 1;
                 }
-            }
-            if parked {
-                trim_meta(&mut q.ready, PARKED_META_ENTRIES);
+                if parked {
+                    trim_meta(&mut q.ready, PARKED_META_ENTRIES);
+                }
             }
         }
         if !dropped.is_empty() {

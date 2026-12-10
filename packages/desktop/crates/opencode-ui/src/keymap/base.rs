@@ -92,8 +92,9 @@ impl Bind {
     /// The chords bound here: the user's, when the host set some ([`set_override`]), else the
     /// default.
     pub fn keybind(self) -> KeybindRef {
-        match OVERRIDES.read().unwrap_or_else(|e| e.into_inner())[self as usize].as_ref() {
-            Some(keybind) => KeybindRef::Override(Arc::clone(keybind)),
+        let over = OVERRIDES.read().unwrap_or_else(|e| e.into_inner())[self as usize].clone();
+        match over {
+            Some(keybind) => KeybindRef::Override(keybind),
             None => KeybindRef::Static(&TABLE[self as usize]),
         }
     }

@@ -164,9 +164,9 @@ fn apply_item_menu(s: &mut App, item: RowItem, picked: &str) {
         "nle:to:line2" => cur.move_item(item, Lane::Line2, None),
         "nle:to:line3" => cur.move_item(item, Lane::Line3, None),
         "nle:to:hidden" => cur.move_item(item, Lane::Hidden, None),
-        "nle:form:icon" => item.form_item().map_or(cur.clone(), |fi| cur.set_form(fi, ItemForm::Icon)),
-        "nle:form:name" => item.form_item().map_or(cur.clone(), |fi| cur.set_form(fi, ItemForm::Name)),
-        "nle:form:text" => item.form_item().map_or(cur.clone(), |fi| cur.set_form(fi, ItemForm::Text)),
+        "nle:form:icon" => if let Some(fi) = item.form_item() { cur.set_form(fi, ItemForm::Icon) } else { cur },
+        "nle:form:name" => if let Some(fi) = item.form_item() { cur.set_form(fi, ItemForm::Name) } else { cur },
+        "nle:form:text" => if let Some(fi) = item.form_item() { cur.set_form(fi, ItemForm::Text) } else { cur },
         _ => cur,
     };
     super::state_mut(s).layout_editor = Some(next);

@@ -387,18 +387,18 @@ fn header<S: PickerHost>(s: &S, p: &Pal, sec: &ManageSection<'_>, open: bool, se
     let models = sec.models.as_slice();
     let free = sec.free;
     let menu_open = menu.is_some();
-    let name = if free {
-        opencode_i18n::t!("provider.connect.opencode.freeName").to_owned()
+    let name: &str = if free {
+        opencode_i18n::t!("provider.connect.opencode.freeName")
     } else {
-        models.first().map_or(category.to_owned(), |m| m.group.to_string())
+        models.first().map_or(category, |m| m.group.as_ref())
     };
-    let first = models.first().map_or(String::new(), |m| m.key.to_string());
+    let first: &str = models.first().map_or("", |m| m.key.as_ref());
     let fold = category.to_owned();
     let mut trigger = row().key("trigger").role("button").expanded(open).label(format!("{name} models")).w_full().min_h(36.0)
         .pl(12.0).pr(40.0).center_y().radius(6.0)
         .child(row().key("label").gap(8.0).center_y().shrink().min_w(0.0)
-            .child(icon(mark::mark(&first), 16.0).color(p.icon))
-            .child(text(name.clone()).font(UI_MED).color(p.text).truncate().shrink().min_w(0.0))
+            .child(icon(mark::mark(first), 16.0).color(p.icon))
+            .child(text(name.to_owned()).font(UI_MED).color(p.text).truncate().shrink().min_w(0.0))
             .child(icon(&ic::CHEVRON_DOWN, 14.0).key("chevron").color(p.icon_muted).ml(-2.0)
                 .rotate(if open { 0.0 } else { -std::f32::consts::FRAC_PI_2 }).mirror_in_rtl()));
     if !searching {

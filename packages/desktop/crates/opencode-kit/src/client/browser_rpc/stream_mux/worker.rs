@@ -216,7 +216,7 @@ pub(super) fn run_mux_loop(
     }
 
     let ws = ws.deregister_mut();
-    let (code, reason, terminate) = exit_reason.unwrap_or((1000, "Browser tunnel closed.".into(), false));
+    let (code, reason, terminate) = exit_reason.unwrap_or_else(|| (1000, "Browser tunnel closed.".into(), false));
     if !terminate {
         tcp_ref(ws).set_nonblocking(false).ok();
         tcp_ref(ws).set_write_timeout(Some(Duration::from_millis(250))).ok();
@@ -243,7 +243,7 @@ fn send_goaway_protocol_error(ws: &mut PolledWebSocket, reason: &str) {
 fn finish_and_notify(mux: &ClientMux, code: u16, reason: String) -> MuxCloseInfo {
     let info = {
         let mut g = mux.lock();
-        g.finish_shutdown(code, reason.clone()).unwrap_or(MuxCloseInfo {
+        g.finish_shutdown(code, reason.clone()).unwrap_or_else(|| MuxCloseInfo {
             code,
             replaced: code == CLOSE_ATTACHMENT_REPLACED || reason == "replaced",
             reason,

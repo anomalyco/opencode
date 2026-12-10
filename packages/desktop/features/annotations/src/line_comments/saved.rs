@@ -122,10 +122,13 @@ pub fn poll(host: &mut dyn LineCommentsHost) -> bool {
     }
     let action = match &host.line_comments().saved.phase {
         Phase::Unread if host.storage_ready() => Action::StartRead,
-        Phase::Reading(slot) => match slot.lock().unwrap_or_else(|e| e.into_inner()).take() {
-            Some(lists) => Action::Land(lists),
-            None => Action::None,
-        },
+        Phase::Reading(slot) => {
+            let landed = slot.lock().unwrap_or_else(|e| e.into_inner()).take();
+            match landed {
+                Some(lists) => Action::Land(lists),
+                None => Action::None,
+            }
+        }
         _ => Action::None,
     };
     match action {
