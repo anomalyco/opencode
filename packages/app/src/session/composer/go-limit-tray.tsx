@@ -35,6 +35,7 @@ const decodeRawActions = Schema.decodeUnknownOption(
 
 function hasRawAction(body: string | undefined) {
   const meta = Option.getOrUndefined(decodeRawActions(body))?.metadata
+
   return meta?.action !== undefined || meta?.secondary !== undefined
 }
 
@@ -155,13 +156,11 @@ export function SessionGoLimitTray(props: {
       }
 
     if (refusal.reason === "lapsed") {
-      const primary = refusal.action ?? refusal.secondary
-      const body =
-        primary?.kind === "pay"
-          ? language.t("session.goAccess.lapsedPay")
-          : primary?.kind === "update_payment"
-            ? language.t("session.goAccess.lapsedUpdatePayment")
-            : undefined
+      const kind = (refusal.action ?? refusal.secondary)?.kind
+
+      let body: string | undefined
+      if (kind === "pay") body = language.t("session.goAccess.lapsedPay")
+      else if (kind === "update_payment") body = language.t("session.goAccess.lapsedUpdatePayment")
 
       return {
         title: language.t("session.goAccess.lapsed", { product }),
