@@ -56,6 +56,30 @@ test("renders small completed Markdown immediately without skipping sanitization
   await expect(harness.locator("pre.highlights")).toBeVisible()
 })
 
+test("keeps Chinese punctuation inside bold when a reply finishes streaming", async ({ page }) => {
+  const text = "**这是重点。**后面接文字"
+  await page.evaluate(
+    async ({ fixture, text }) => {
+      const { mountMarkdown, preloadMarkdown } = await import(fixture)
+      await preloadMarkdown(text, "markdown-test")
+      await mountMarkdown({ text: "**这是重点。", streaming: true, cached: true, dialect: "cjk-strong" })
+    },
+    { fixture, text },
+  )
+
+  const harness = page.getByTestId("markdown-fixture")
+  const markdown = harness.locator('[data-component="markdown"]')
+  await harness.getByLabel("Markdown text").fill(text)
+  await expect(markdown.locator("strong")).toHaveText("这是重点。")
+  await expect(markdown).toHaveText("这是重点。后面接文字")
+
+  await harness.getByLabel("Streaming").uncheck()
+  await expect(markdown).not.toHaveAttribute("data-streaming", "")
+  await expect(markdown).toHaveAttribute("data-markdown-ready", "")
+  await expect(markdown.locator("strong")).toHaveText("这是重点。")
+  await expect(markdown).toHaveText("这是重点。后面接文字")
+})
+
 test("keeps Markdown text selectable inside a container that disables selection", async ({ page }) => {
   await page.evaluate(async (fixture) => {
     document.body.style.userSelect = "none"
