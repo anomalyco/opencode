@@ -756,6 +756,7 @@ impl Guest {
             let seq = scripts.next();
             let message = Down::Deactivate { seq, id: self.id().to_owned(), activation: self.js.get() };
             scripts.send(message, None);
+            scripts.end_when_idle();
         }
     }
 
