@@ -157,10 +157,11 @@ fn clear_notifications(p: &Product) -> bool {
 /// holds a file. True once it's gone.
 pub fn remove_dir(dir: &Path) -> bool {
     for _ in 0..40 {
-        if std::fs::remove_dir_all(dir).is_ok() || !dir.exists() {
-            return true;
+        match std::fs::remove_dir_all(dir) {
+            Ok(()) => return true,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return true,
+            Err(_) => std::thread::sleep(Duration::from_millis(250)),
         }
-        std::thread::sleep(Duration::from_millis(250));
     }
     false
 }
@@ -172,11 +173,17 @@ fn link_name(p: &Product) -> String {
 /// What the install takes on disk, for Apps & features.
 fn size_kb(root: &Path) -> u32 {
     fn walk(dir: &Path) -> u64 {
-        std::fs::read_dir(dir).into_iter().flatten().flatten().map(|e| match e.metadata() {
-            Ok(m) if m.is_dir() => walk(&e.path()),
-            Ok(m) => m.len(),
-            Err(_) => 0,
-        }).sum()
+        std::fs::read_dir(dir)
+            .into_iter()
+            .flatten()
+            .flatten()
+            .map(|e| match e.file_type() {
+                Ok(ft) if ft.is_symlink() => 0,
+                Ok(ft) if ft.is_dir() => walk(&e.path()),
+                Ok(_) => e.metadata().map_or(0, |m| m.len()),
+                Err(_) => 0,
+            })
+            .sum()
     }
     u32::try_from(walk(root) / 1024).unwrap_or(u32::MAX)
 }

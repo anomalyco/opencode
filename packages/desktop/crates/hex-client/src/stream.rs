@@ -23,6 +23,8 @@ pub const BACKLOG_FULL: &str = "stream-backlog-full";
 
 /// Hex's largest audio request is 256 KiB, so longer pushes go in pieces.
 const MAX_PUSH_SAMPLES: usize = 256 * 1024 / 4;
+/// Retained capacity cap for the reusable SSE line buffer in [`StreamEvents`].
+const MAX_LINE_BUF_CAP: usize = 4096;
 
 #[derive(Clone, Debug)]
 pub struct Stream {
@@ -123,7 +125,8 @@ fn final_of(v: &Value) -> Option<Final> {
 /// A stream's events in order, from its start, until it ends or the connection drops. Hex keeps
 /// one reader per stream; a newer one ends this.
 pub struct StreamEvents {
-    lines: std::io::Lines<BufReader<Box<dyn Read + Send>>>,
+    reader: BufReader<Box<dyn Read + Send>>,
+    buf: String,
     done: bool,
 }
 
@@ -132,10 +135,15 @@ impl Iterator for StreamEvents {
 
     fn next(&mut self) -> Option<StreamEvent> {
         while !self.done {
-            let Some(Ok(line)) = self.lines.next() else {
-                break;
-            };
-            let Some(data) = line.strip_prefix("data:") else {
+            self.buf.clear();
+            if self.buf.capacity() > MAX_LINE_BUF_CAP {
+                self.buf.shrink_to(MAX_LINE_BUF_CAP);
+            }
+            match self.reader.read_line(&mut self.buf) {
+                Ok(0) | Err(_) => break,
+                Ok(_) => {}
+            }
+            let Some(data) = self.buf.strip_prefix("data:") else {
                 continue;
             };
             let Some(event) = serde_json::from_str::<Value>(data.trim())
@@ -145,9 +153,15 @@ impl Iterator for StreamEvents {
             else {
                 continue;
             };
+            self.buf.clear();
+            if self.buf.capacity() > MAX_LINE_BUF_CAP {
+                self.buf.shrink_to(MAX_LINE_BUF_CAP);
+            }
             self.done = event.ends();
             return Some(event);
         }
+        self.buf.clear();
+        self.buf.shrink_to(0);
         self.done = true;
         None
     }
@@ -266,7 +280,8 @@ impl Hex {
         }
         let reader: Box<dyn Read + Send> = Box::new(resp.into_body().into_reader());
         Ok(StreamEvents {
-            lines: BufReader::new(reader).lines(),
+            reader: BufReader::new(reader),
+            buf: String::new(),
             done: false,
         })
     }

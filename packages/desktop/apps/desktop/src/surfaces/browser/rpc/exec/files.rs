@@ -187,20 +187,28 @@ fn stage_files(profile_dir: &Path, host_id: u64, files: &[WireFile]) -> Result<V
         return Err(format!("Expected 1..={MAX_UPLOAD_FILES} upload files."));
     }
     let root = profile_dir.join(UPLOADS_DIR);
-    if let Ok(meta) = std::fs::symlink_metadata(&root)
-        && (meta.file_type().is_symlink() || !root.join(UPLOADS_MARKER).is_file())
-    {
-        return Err("Refusing to write into an unmarked or symlinked opencode-page-uploads directory.".into());
+    let marker = root.join(UPLOADS_MARKER);
+    match std::fs::symlink_metadata(&root) {
+        Ok(meta) => {
+            let marked = std::fs::symlink_metadata(&marker)
+                .is_ok_and(|m| !m.file_type().is_symlink() && m.is_file());
+            if !meta.is_dir() || meta.file_type().is_symlink() || !marked {
+                return Err("Refusing to write into an unmarked or symlinked opencode-page-uploads directory.".into());
+            }
+        }
+        Err(_) => {
+            std::fs::create_dir_all(&root).map_err(|e| format!("Could not create upload staging dir: {e}"))?;
+            std::fs::write(&marker, b"")
+                .map_err(|e| format!("Could not mark upload staging dir: {e}"))?;
+        }
     }
-    std::fs::create_dir_all(&root).map_err(|e| format!("Could not create upload staging dir: {e}"))?;
-    std::fs::write(root.join(UPLOADS_MARKER), b"")
-        .map_err(|e| format!("Could not mark upload staging dir: {e}"))?;
 
     // Staged files stay while the page may still submit them (until the tab closes), so a tab
     // gets a bounded number: a further upload is refused, never one the page holds deleted.
     let tab_dir = root.join(host_id.to_string());
     let (slots, bytes) = std::fs::read_dir(&tab_dir).map_or((0, 0u64), |dir| {
         dir.flatten()
+            .filter(|slot| slot.file_type().is_ok_and(|ft| ft.is_dir() && !ft.is_symlink()))
             .flat_map(|slot| std::fs::read_dir(slot.path()).into_iter().flatten().flatten())
             .fold((0usize, 0u64), |(n, b), f| (n + 1, b + f.metadata().map_or(0, |m| m.len())))
     });
@@ -223,7 +231,7 @@ fn stage_files(profile_dir: &Path, host_id: u64, files: &[WireFile]) -> Result<V
     let mut staged = Vec::with_capacity(files.len());
     for (file, bytes) in decoded {
         let slot = new_file_id();
-        let dir = root.join(host_id.to_string()).join(&slot);
+        let dir = tab_dir.join(&slot);
         std::fs::create_dir_all(&dir).map_err(|e| format!("Could not create upload slot dir: {e}"))?;
         let dest: PathBuf = dir.join(sanitize_filename(&file.name));
         std::fs::write(&dest, &bytes).map_err(|e| format!("Could not write staged upload file: {e}"))?;

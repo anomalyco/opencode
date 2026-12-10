@@ -117,9 +117,28 @@ fn open_safe_log(path: &Path, append: bool) -> Option<File> {
     file.metadata().ok()?.is_file().then_some(file)
 }
 
-fn rotate_if_plain(src: &Path, dst: &Path) {
-    if !is_reparse_or_symlink(src) && !is_reparse_or_symlink(dst) && src.is_file() {
+fn meta_is_reparse_or_symlink(meta: &std::fs::Metadata) -> bool {
+    if meta.file_type().is_symlink() {
+        return true;
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt as _;
+        meta.file_attributes() & 0x0400 != 0
+    }
+    #[cfg(not(windows))]
+    false
+}
+
+fn rotate_verified_src(src: &Path, dst: &Path) {
+    if !is_reparse_or_symlink(dst) {
         std::fs::rename(src, dst).ok();
+    }
+}
+
+fn rotate_if_plain(src: &Path, dst: &Path) {
+    if std::fs::symlink_metadata(src).is_ok_and(|m| !meta_is_reparse_or_symlink(&m) && m.is_file()) {
+        rotate_verified_src(src, dst);
     }
 }
 
@@ -132,8 +151,13 @@ pub(crate) fn log(profile: Option<&Path>, message: &str) {
         return;
     }
     let path = dir.join(HOST_LOG);
-    if !is_reparse_or_symlink(&path) && std::fs::symlink_metadata(&path).is_ok_and(|m| m.is_file() && m.len() >= MAX_LOG_BYTES) {
-        rotate_if_plain(&path, &dir.join(HOST_LOG_PREV));
+    if let Ok(meta) = std::fs::symlink_metadata(&path) {
+        if meta_is_reparse_or_symlink(&meta) {
+            return;
+        }
+        if meta.is_file() && meta.len() >= MAX_LOG_BYTES {
+            rotate_verified_src(&path, &dir.join(HOST_LOG_PREV));
+        }
     }
     let Some(mut file) = open_safe_log(&path, true) else {
         return;

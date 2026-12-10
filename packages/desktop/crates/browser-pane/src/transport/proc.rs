@@ -91,13 +91,11 @@ fn prepare_spawn_socket(base: &Path, profile: &Path) -> PathBuf {
     };
     if let Ok(entries) = std::fs::read_dir(parent) {
         for entry in entries.flatten() {
-            if entry.file_name().to_str().is_some_and(is_numeric_sibling) {
-                let path = entry.path();
-                if std::fs::symlink_metadata(&path)
-                    .is_ok_and(|m| !m.is_dir() && !m.file_type().is_symlink() && m.len() == 0)
-                {
-                    std::fs::remove_file(path).ok();
-                }
+            if entry.file_name().to_str().is_some_and(is_numeric_sibling)
+                && entry.file_type().is_ok_and(|ft| !ft.is_dir() && !ft.is_symlink())
+                && entry.metadata().is_ok_and(|m| m.len() == 0)
+            {
+                std::fs::remove_file(entry.path()).ok();
             }
         }
     }

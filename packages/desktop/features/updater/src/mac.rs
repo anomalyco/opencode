@@ -451,15 +451,20 @@ fn unpack_zip(zip: &Path, into: &Path) -> Result<(), String> {
 fn find_app_bundle(into: &Path) -> Result<PathBuf, String> {
     let entries = std::fs::read_dir(into).map_err(|e| format!("could not read unpacked dir: {e}"))?;
     // DirEntry::file_type() does not follow symlinks, refusing symlinked top-level .app entries.
-    let mut apps: Vec<PathBuf> = entries
+    let apps: Vec<PathBuf> = entries
         .flatten()
-        .filter(|e| e.file_type().is_ok_and(|t| t.is_dir()) && e.path().extension().and_then(|ext| ext.to_str()) == Some("app"))
+        .filter(|e| {
+            e.file_type().is_ok_and(|t| t.is_dir() && !t.is_symlink())
+                && Path::new(&e.file_name()).extension().and_then(|ext| ext.to_str()) == Some("app")
+        })
         .map(|e| e.path())
         .collect();
     if apps.len() != 1 {
         return Err(format!("expected 1 .app in update archive, found {}", apps.len()));
     }
-    Ok(apps.remove(0))
+    apps.into_iter()
+        .next()
+        .ok_or_else(|| "expected 1 .app in update archive, found 0".to_owned())
 }
 
 pub fn verify_bundle(app: &Path, expected_id: &str, expected_team: Option<&str>, check_gatekeeper: bool) -> Result<(), String> {
@@ -560,7 +565,9 @@ fn sweep_old_stages(root: &Path) {
     for entry in entries.flatten() {
         let name = entry.file_name();
         let Some(rest) = name.to_str().and_then(|n| n.strip_prefix("stage-")) else { continue };
-        if !parse_pid_prefix(rest).is_some_and(pid_alive) && is_real_dir(&entry.path()) {
+        if entry.file_type().is_ok_and(|ft| ft.is_dir() && !ft.is_symlink())
+            && !parse_pid_prefix(rest).is_some_and(pid_alive)
+        {
             std::fs::remove_dir_all(entry.path()).ok();
         }
     }
@@ -583,7 +590,7 @@ fn sweep_swap_leftovers(app: &Path) {
                 .or_else(|| n.strip_prefix(&prefix_p))
                 .and_then(parse_pid_prefix)
                 .is_some_and(|pid| !pid_alive(pid));
-        if dead && is_real_dir(&entry.path()) {
+        if dead && entry.file_type().is_ok_and(|ft| ft.is_dir() && !ft.is_symlink()) {
             std::fs::remove_dir_all(entry.path()).ok();
         }
     }

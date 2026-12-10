@@ -18,6 +18,7 @@
 //!   so filesystem-level collisions or symlink races fail closed instead of overwriting.
 //! - Inflates with `Read::take(entry.size + 1)` to stop zip bombs immediately and verifies CRC-32.
 
+use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
 use std::fs::OpenOptions;
 use std::io::{Read as _, Write as _};
@@ -141,7 +142,7 @@ fn valid_zip64_trailer(
 }
 
 /// Parses a syntactic Windows 8.3 short-name alias (`PREFIX~N[.EXT]`, `stem <= 8`, `ext <= 3`).
-fn parse_windows_83_alias(name: &str) -> Option<(String, u32, String)> {
+fn parse_windows_83_alias(name: &str) -> Option<(&str, u32, &str)> {
     let (stem, ext) = match name.split_once('.') {
         Some((s, e)) => (s, e),
         None => (name, ""),
@@ -157,7 +158,7 @@ fn parse_windows_83_alias(name: &str) -> Option<(String, u32, String)> {
     if num == 0 {
         return None;
     }
-    Some((prefix.to_ascii_uppercase(), num, ext.to_ascii_uppercase()))
+    Some((prefix, num, ext))
 }
 
 /// Returns the NTFS/FAT 8.3 short-name basis `(stripped_upper_stem, upper_ext3)` if and only if
@@ -205,7 +206,7 @@ fn windows_83_long_basis(name: &str) -> Option<(String, String)> {
 /// standalone Webpack chunks (`app~1.js`).
 fn has_windows_83_collision(entries: &[String]) -> bool {
     let mut long_bases: Vec<(String, String)> = Vec::new();
-    let mut aliases: Vec<(String, u32, String)> = Vec::new();
+    let mut aliases: Vec<(&str, u32, &str)> = Vec::new();
     for name in entries {
         if let Some(alias) = parse_windows_83_alias(name) {
             aliases.push(alias);
@@ -216,20 +217,25 @@ fn has_windows_83_collision(entries: &[String]) -> bool {
     if aliases.is_empty() || long_bases.is_empty() {
         return false;
     }
-    for (prefix, num, ext) in &aliases {
+    for &(prefix, num, ext) in &aliases {
         for (long_stem, long_ext) in &long_bases {
-            if long_ext != ext {
+            if !long_ext.eq_ignore_ascii_case(ext) {
                 continue;
             }
-            if *num <= 4 {
+            if num <= 4 {
                 let expected_len = long_stem.len().min(6);
-                if prefix.as_str() == &long_stem[..expected_len] {
+                if prefix.eq_ignore_ascii_case(&long_stem[..expected_len]) {
                     return true;
                 }
             } else {
                 // NTFS switches to 2-char stem prefix + 4 hex hash chars starting at `~5`.
                 let min_prefix = long_stem.len().min(2);
-                if min_prefix > 0 && prefix.starts_with(&long_stem[..min_prefix]) {
+                if min_prefix > 0
+                    && prefix
+                        .as_bytes()
+                        .get(..min_prefix)
+                        .is_some_and(|head| head.eq_ignore_ascii_case(&long_stem.as_bytes()[..min_prefix]))
+                {
                     return true;
                 }
             }
@@ -396,15 +402,15 @@ pub fn unpack_zip(zip: &[u8], dest_dir: &Path) -> Result<(), String> {
                 )?;
             }
             let body = &zip[entry.data_start..entry.data_start + entry.compressed];
-            let out: Vec<u8> = if entry.method == 0 {
-                body.to_vec()
+            let out: Cow<'_, [u8]> = if entry.method == 0 {
+                Cow::Borrowed(body)
             } else {
                 let mut decoded = Vec::with_capacity((entry.size as usize).min(1024 * 1024));
                 DeflateDecoder::new(body)
                     .take(entry.size + 1)
                     .read_to_end(&mut decoded)
                     .map_err(|_| "The extension package is damaged.".to_owned())?;
-                decoded
+                Cow::Owned(decoded)
             };
             if out.len() as u64 != entry.size {
                 return Err("The extension package size did not match its header.".into());

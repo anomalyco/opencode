@@ -141,7 +141,9 @@ impl Platform for Linux {
 fn sweep_old_stages(root: &Path) {
     let Ok(entries) = fs::read_dir(root) else { return };
     for entry in entries.flatten() {
-        if entry.file_name().to_string_lossy().starts_with("stage-") {
+        if entry.file_name().to_string_lossy().starts_with("stage-")
+            && entry.file_type().is_ok_and(|ft| ft.is_dir() && !ft.is_symlink())
+        {
             fs::remove_dir_all(entry.path()).ok();
         }
     }

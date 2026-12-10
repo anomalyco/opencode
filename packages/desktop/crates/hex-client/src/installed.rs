@@ -5,7 +5,7 @@
 use std::env;
 #[cfg(unix)]
 use std::path::Path;
-#[cfg(any(target_os = "linux", windows))]
+#[cfg(any(unix, windows))]
 use std::path::PathBuf;
 
 #[cfg(any(target_os = "linux", windows))]
@@ -26,7 +26,16 @@ fn executable(path: &Path) -> bool {
 #[cfg(unix)]
 fn on_path() -> bool {
     env::var_os("PATH").is_some_and(|dirs| {
-        env::split_paths(&dirs).any(|p| p.is_absolute() && executable(&p.join("hex")))
+        let mut probe = PathBuf::new();
+        env::split_paths(&dirs).any(|dir| {
+            if !dir.is_absolute() {
+                return false;
+            }
+            probe.clear();
+            probe.push(&dir);
+            probe.push("hex");
+            executable(&probe)
+        })
     })
 }
 
@@ -47,9 +56,19 @@ pub fn installed() -> bool {
     roaming.join("hex/current-version").is_file()
         || roaming.join("voice-control/current-version").is_file()
         || env::var_os("PATH").is_some_and(|dirs| {
+            let mut probe = PathBuf::new();
             env::split_paths(&dirs)
                 .filter(|dir| dir.has_root())
-                .any(|dir| dir.join("hex.com").is_file() || dir.join("hex.exe").is_file())
+                .any(|dir| {
+                    probe.clear();
+                    probe.push(&dir);
+                    probe.push("hex.com");
+                    if probe.is_file() {
+                        return true;
+                    }
+                    probe.set_file_name("hex.exe");
+                    probe.is_file()
+                })
         })
 }
 
