@@ -46,6 +46,7 @@ import { ServerHandoff } from "./handoff-signal.js"
 import { CodeModeInputBlocks } from "./input-blocks.js"
 import { CodeModePath } from "./path.js"
 import type { Database } from "../database/database.js"
+import { CodeModeNameHints } from "./name-hints.js"
 import { CodeModeRepl } from "./repl.js"
 import { CodeModeSnapshots } from "./snapshots.js"
 
@@ -1039,14 +1040,26 @@ export const create = (options: {
         }
         const program = prepare(code)
         if (!program.ok) return { runID, failed: formatResult({ ok: false, error: program.error, toolCalls: [] }, []) }
-        yield* launch(
-          runID,
-          context,
-          runtime(options.inventory).program(program.script, program.inputs && { inputs: program.inputs }, {
-            extensions: runExtensions(options.mode),
-            runId: runID,
-          }),
-        )
+        const run = runtime(options.inventory).program(program.script, program.inputs && { inputs: program.inputs }, {
+          extensions: runExtensions(options.mode),
+          runId: runID,
+        })
+        yield* launch(runID, context, {
+          ...run,
+          run: () =>
+            Effect.map(run.run(), (outcome) =>
+              outcome.ok === false
+                ? {
+                    ...outcome,
+                    error: CodeModeNameHints.explain(outcome.error, {
+                      code,
+                      inputs: program.inputs !== undefined,
+                      repl: false,
+                    }),
+                  }
+                : outcome,
+            ),
+        })
         return { runID }
       }),
     wait: waitSaved,

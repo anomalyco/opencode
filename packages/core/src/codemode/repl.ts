@@ -13,6 +13,7 @@ import { LocationServiceMap } from "../location-service-map.js"
 import type { SessionMessage } from "../session/message.js"
 import type { SessionSchema } from "../session/schema.js"
 import { SessionMessageTable } from "../session/sql.js"
+import { CodeModeNameHints } from "./name-hints.js"
 import { CodeModeReplBlobRefTable, CodeModeReplBlobTable, CodeModeReplSessionTable } from "./sql.js"
 
 type DB = Database.Interface["db"]
@@ -243,19 +244,6 @@ function maxLastCell(bindings: ReadonlyArray<CodeMode.SessionBinding>): number {
   let max = 0
   for (const item of bindings) if (item.lastCell > max) max = item.lastCell
   return max
-}
-
-// Assignments to the seeded `globalThis` object never become bare variables, unlike in JavaScript, so a script that
-// sets `globalThis.x` and later reads `x` fails. The hint names the fix.
-function explainUnknownIdentifier(error: CodeMode.Diagnostic): CodeMode.Diagnostic {
-  const name = /^ReferenceError: Unknown identifier '([^']+)'\./.exec(error.message)?.[1]
-  if (name === undefined) return error
-  const at = error.message.indexOf("\n    at ")
-  const text = at === -1 ? error.message : error.message.slice(0, at)
-  return {
-    ...error,
-    message: `${text} If an earlier call set globalThis.${name}, read it as globalThis.${name}: only top-level declarations become variables in this REPL.${at === -1 ? "" : error.message.slice(at)}`,
-  }
 }
 
 const cancelProgram = (program: CodeMode.Program<never, CodeMode.SnapshotError>) =>
@@ -1082,15 +1070,12 @@ export const make = Effect.gen(function* () {
     readonly messageID: SessionMessage.ID | undefined
     readonly runID: string
     readonly modeKey: string
-    readonly onParseError?: (error: CodeMode.Diagnostic) => CodeMode.Diagnostic
+    readonly explain: (error: CodeMode.Diagnostic) => CodeMode.Diagnostic
     readonly prepare: (lock: SessionLock, startEpoch: number) => Effect.Effect<ActiveCell<R>, CodeMode.SnapshotError>
   }): CodeMode.Program<R, CodeMode.SnapshotError> => {
     const started = Deferred.makeUnsafe<ActiveCell<R>, CodeMode.SuspendError>()
-    const formatOutcome = (raw: CodeMode.Outcome): CodeMode.Outcome => {
-      if (raw.ok !== false) return raw
-      const error = explainUnknownIdentifier(raw.error)
-      return { ...raw, error: input.onParseError === undefined ? error : input.onParseError(error) }
-    }
+    const formatOutcome = (raw: CodeMode.Outcome): CodeMode.Outcome =>
+      raw.ok === false ? { ...raw, error: input.explain(raw.error) } : raw
     let finishedOutcome: CodeMode.Outcome | undefined
     const currentOutcome = () => finishedOutcome
 
@@ -1289,7 +1274,14 @@ export const make = Effect.gen(function* () {
       messageID: input.messageID,
       runID: input.runID,
       modeKey: input.modeKey,
-      onParseError: input.onParseError,
+      explain: (error) => {
+        const named = CodeModeNameHints.explain(error, {
+          code: input.code,
+          inputs: input.bindings?.inputs !== undefined,
+          repl: true,
+        })
+        return input.onParseError === undefined ? named : input.onParseError(named)
+      },
       prepare: (lock, initialEpoch) =>
         Effect.gen(function* () {
           let epoch = initialEpoch
@@ -1444,6 +1436,8 @@ export const make = Effect.gen(function* () {
       messageID: input.messageID,
       runID: input.runID,
       modeKey: input.modeKey,
+      // A resumed cell's code is gone, so only the hints that don't read it apply.
+      explain: (error) => CodeModeNameHints.explain(error, { code: "", inputs: true, repl: true }),
       prepare: (lock, initialEpoch) =>
         Effect.gen(function* () {
           const loc = input.location === undefined ? undefined : locationKey(input.location)

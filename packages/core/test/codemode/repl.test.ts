@@ -888,7 +888,7 @@ describe("CodeModeRepl", () => {
           ok: false,
           error: {
             message:
-              "ReferenceError: Unknown identifier 'picks'. If an earlier call set globalThis.picks, read it as globalThis.picks: only top-level declarations become variables in this REPL.\n    at <program>:1:1",
+              "ReferenceError: Unknown identifier 'picks'.\n    at <program>:1:1\nIf an earlier call set globalThis.picks, read it as globalThis.picks: only top-level declarations become variables in this REPL.",
           },
         })
         expect(yield* run("r3", "globalThis.picks.length")).toMatchObject({ ok: true, value: 2 })

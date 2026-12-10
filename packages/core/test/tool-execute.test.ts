@@ -80,7 +80,10 @@ test("execute takes raw code as freeform text, and Code Mode calls freeform tool
     codeMode.execute({ code: 'await tools.send("first"); await tools.echo({ text: "" })' }, context),
   )
   expect(failed.output.output).toContain('Failed call: echo({"text":""})\nOther calls completed: 1.')
-})
+  const unknown = await Effect.runPromise(codeMode.execute({ code: "return inputs.text" }, context))
+  expect(unknown.output.output).toEndWith(
+    "`inputs` only holds the `// @input:` blocks written in this same call's code, and this call has none.",
+  )})
 
 test("execute rows cap long input strings, and cut them to a preview once a script's rows hold 1M chars", async () => {
   const input = Schema.Struct({ text: Schema.String })
