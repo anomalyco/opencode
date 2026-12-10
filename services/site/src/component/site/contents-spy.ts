@@ -3,6 +3,18 @@ import { holdOpenMenu } from "./menu-hold"
 // "Contents" as the reader scrolls (on-this-page.tsx), with no Solid, so the hydrated pages, the
 // static pages (src/client/entry.ts) and the docs (src/docs/client.ts) mark the same section.
 
+/**
+ * The id a link's hash names. A shared link can hold a bare percent (`#100%`), which
+ * decodeURIComponent rejects: the raw text is then the best guess.
+ */
+export function hashId(hash: string) {
+  try {
+    return decodeURIComponent(hash.slice(1))
+  } catch {
+    return hash.slice(1)
+  }
+}
+
 const lists = '[data-component="on-this-page"], [data-component="contents-menu"]'
 let links: HTMLAnchorElement[] = []
 let frame = 0
@@ -25,7 +37,7 @@ export function startContents(onMark?: (id: string | undefined) => void) {
   document.addEventListener("click", (event) => {
     const link = (event.target as Element).closest?.<HTMLAnchorElement>(`:is(${lists}) a`)
     if (!link) return
-    mark(decodeURIComponent(link.hash.slice(1)))
+    mark(hashId(link.hash))
     const menu = link.closest("details")
     if (menu) menu.open = false
   })
@@ -63,14 +75,14 @@ function schedule() {
 
 function track() {
   markStuck(document.querySelector('[data-component="contents-menu"]'))
-  mark(activeSection([...new Set(links.map((link) => decodeURIComponent(link.hash.slice(1))))]))
+  mark(activeSection([...new Set(links.map((link) => hashId(link.hash)))]))
 }
 
 function mark(id: string | undefined) {
   if (id === active) return
   active = id
   links.forEach((link) =>
-    decodeURIComponent(link.hash.slice(1)) === id
+    hashId(link.hash) === id
       ? link.setAttribute("aria-current", "location")
       : link.removeAttribute("aria-current"),
   )
@@ -91,7 +103,7 @@ export function activeSection(ids: string[]) {
   const passed = headings.filter((heading) => heading.top <= innerHeight / 3)
   const bottom = scrollY + innerHeight >= document.documentElement.scrollHeight - 2
   const visible = headings.filter((heading) => heading.top >= 0 && heading.top < innerHeight)
-  const named = visible.find((heading) => `#${heading.id}` === decodeURIComponent(location.hash)) ?? visible.at(-1)
+  const named = visible.find((heading) => heading.id === hashId(location.hash)) ?? visible.at(-1)
   return bottom && named ? named.id : (passed.at(-1)?.id ?? ids[0])
 }
 
