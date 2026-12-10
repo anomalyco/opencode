@@ -443,7 +443,7 @@ pub fn sync_keep_service_running(exclude_id: &str, enabled: bool) {
 }
 
 /// Syncs persisted `Settings` across every other open window (`settings/model.tsx` `sync: true`,
-/// `opencode#67759`): changes made in the popped-out Settings window apply live to main windows.
+/// `opencode#67759`): changes made in the popped-out Settings window or `settings_set` apply live.
 pub fn sync_settings(exclude_id: &str, next: &crate::settings::Settings) {
     let others: Vec<AppHandle<App>> = OPEN.with(|o| {
         o.borrow()
@@ -458,39 +458,9 @@ pub fn sync_settings(exclude_id: &str, next: &crate::settings::Settings) {
             if *s.settings == next {
                 return false;
             }
-            let prev_scheme = s.settings.scheme;
-            let prev_fonts = crate::settings::families(&s.settings);
-            let prev_layout = s.settings.effective_tab_layout();
-            let prev_reduce = s.settings.reduce_motion;
-            let prev_term_font = (s.settings.terminal_font, s.settings.terminal_font_name.clone());
-            let prev_keybinds = s.settings.keybinds.clone();
-            let prev_spell = s.settings.spellcheck_languages.clone();
+            let prev = (*s.settings).clone();
             *s.settings = next;
-            if prev_scheme != s.settings.scheme {
-                tx.set_color_scheme(s.settings.scheme.color_scheme());
-            }
-            let next_fonts = crate::settings::families(&s.settings);
-            if prev_fonts != next_fonts {
-                tx.set_font_families(next_fonts.0, next_fonts.1);
-            }
-            if prev_layout != s.settings.effective_tab_layout() {
-                s.sync_tab_layout(tx);
-            }
-            if prev_reduce != s.settings.reduce_motion {
-                s.apply_reduce_motion();
-            }
-            if prev_term_font != (s.settings.terminal_font, s.settings.terminal_font_name.clone()) {
-                s.diag.knobs.set(&crate::terminal::TERM_FONT, s.settings.terminal_font as f32);
-                crate::terminal::set_custom_font(&s.settings.terminal_font_name);
-            }
-            if prev_keybinds != s.settings.keybinds {
-                crate::keymap::overrides::apply(&s.settings.keybinds);
-                crate::menubar::refresh();
-            }
-            if prev_spell != s.settings.spellcheck_languages {
-                rune::spell::set_languages(&s.settings.spellcheck_languages);
-            }
-            tx.instant();
+            s.apply_settings_diff(&prev, tx);
             true
         });
     }
@@ -561,6 +531,77 @@ pub fn connect(server: &opencode_kit::client::Server, wake: rune::Waker) -> (Sen
 
 
 impl App {
+    /// Applies every live window side effect after `self.settings` changes from `prev`.
+    pub(crate) fn apply_settings_diff(&mut self, prev: &crate::settings::Settings, tx: &mut rune::Tx) {
+        tx.instant();
+        if !prev.new_navigation.enabled
+            && self.settings.new_navigation.enabled
+            && !self.settings.new_navigation.seeded
+        {
+            crate::shell::navigation::migrate::run(self);
+            self.settings.new_navigation = crate::settings::new_navigation::seed(
+                self.settings.tab_layout,
+                self.settings.sidebar_organize,
+                self.settings.navigation,
+                self.settings.tab_grouping,
+                &self.settings.new_navigation,
+            );
+        }
+        if prev.scheme != self.settings.scheme {
+            tx.set_color_scheme(self.settings.scheme.color_scheme());
+        }
+        if prev.theme != self.settings.theme {
+            crate::themes::set_active(&self.settings.theme);
+        }
+        let prev_fonts = crate::settings::families(prev);
+        let next_fonts = crate::settings::families(&self.settings);
+        if prev_fonts != next_fonts {
+            tx.set_font_families(next_fonts.0, next_fonts.1);
+        }
+        let term_font_changed = (prev.terminal_font, prev.terminal_font_name.as_str())
+            != (self.settings.terminal_font, self.settings.terminal_font_name.as_str());
+        if term_font_changed {
+            self.diag.knobs.set(&crate::terminal::TERM_FONT, self.settings.terminal_font as f32);
+            crate::terminal::set_custom_font(&self.settings.terminal_font_name);
+        }
+        let fonts_changed = prev.ui_font != self.settings.ui_font
+            || prev.ui_font_name != self.settings.ui_font_name
+            || prev.code_font != self.settings.code_font
+            || prev.code_font_name != self.settings.code_font_name
+            || term_font_changed;
+        if fonts_changed {
+            let fields = crate::settings::pages::appearance::Fields::from(&self.settings);
+            if let Some(pages) = self.kernel.slots.try_get_mut(&crate::settings::SETTINGS_PAGES) {
+                pages.fonts = fields;
+            }
+        }
+        if prev.reduce_motion != self.settings.reduce_motion {
+            self.apply_reduce_motion();
+        }
+        if prev.language != self.settings.language {
+            crate::language::sync_setting(self, tx);
+        }
+        if prev.keybinds != self.settings.keybinds {
+            crate::keymap::overrides::apply(&self.settings.keybinds);
+            crate::menubar::refresh();
+        }
+        if prev.spellcheck_languages != self.settings.spellcheck_languages {
+            rune::spell::set_languages(&self.settings.spellcheck_languages);
+        }
+        crate::knobs::reseed_mirrors(self);
+        // Run last so `sync_tab_layout`'s `tx.animated()` flight is not clobbered by `tx.instant()`.
+        let nav_changed = prev.tab_layout != self.settings.tab_layout
+            || prev.sidebar_organize != self.settings.sidebar_organize
+            || prev.navigation != self.settings.navigation
+            || prev.new_navigation.enabled != self.settings.new_navigation.enabled
+            || prev.new_navigation.mode != self.settings.new_navigation.mode
+            || prev.new_navigation.tab_position != self.settings.new_navigation.tab_position
+            || prev.effective_tab_layout() != self.settings.effective_tab_layout();
+        if nav_changed {
+            self.sync_tab_layout(tx);
+        }
+    }
+
     /// Notes the strip's rect for drops from other windows: laid out in the view's points, kept
     /// in the window's (times the zoom), as other windows find it.
     pub(crate) fn strip_laid_out(&mut self, rect: [f32; 4]) {

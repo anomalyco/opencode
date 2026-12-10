@@ -45,8 +45,8 @@ pub fn generation() -> u64 {
     (PROVIDER.get().map_or(DEFAULT_PROVIDER, |p| *p).generation)()
 }
 
-/// Lazily loads `catalog()` and its `browser_*`-filtered variant at most once per reconcile,
-/// avoiding both allocations on no-op reconciles and skipping the filtered copy when local-only.
+/// Lazily loads `catalog()` and its remote-filtered variant at most once per reconcile, avoiding
+/// both allocations on no-op reconciles and skipping the filtered copy when local-only.
 #[derive(Default)]
 pub(super) struct LazyCatalog {
     all: Option<Vec<McpTool>>,
@@ -54,11 +54,11 @@ pub(super) struct LazyCatalog {
 }
 
 impl LazyCatalog {
-    pub(super) fn get(&mut self, suppress_browser: bool) -> Vec<McpTool> {
+    pub(super) fn get(&mut self, suppress_local_only: bool) -> Vec<McpTool> {
         let all = self.all.get_or_insert_with(catalog);
-        if suppress_browser {
+        if suppress_local_only {
             self.filtered
-                .get_or_insert_with(|| all.iter().filter(|t| !super::is_browser_tool(&t.name)).cloned().collect())
+                .get_or_insert_with(|| all.iter().filter(|t| !super::is_local_only_tool(&t.name)).cloned().collect())
                 .clone()
         } else {
             all.clone()
@@ -66,12 +66,18 @@ impl LazyCatalog {
     }
 }
 
-/// Routes `call` to the plugin whose tool it names, in this window.
+/// Routes `call` to the host or plugin whose tool it names, in this window.
 pub(super) fn execute(host: &mut dyn RuneMcpHost, sid: &str, call: McpCall, tx: &mut Tx) {
     let name = call.name.clone();
     let caller = call.session_id.as_deref().filter(|s| !s.is_empty()).unwrap_or(sid);
     if super::is_browser_tool(&name)
         && let Some(reason) = host.browser_mcp_refusal(caller)
+    {
+        call.respond(McpResult::error(reason));
+        return;
+    }
+    if super::is_host_control_tool(&name)
+        && let Some(reason) = host.host_control_mcp_refusal()
     {
         call.respond(McpResult::error(reason));
         return;

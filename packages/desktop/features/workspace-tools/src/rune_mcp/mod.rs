@@ -35,6 +35,8 @@ pub const MCP_NAME: &str = "rune";
 pub const SESSION_NOT_OPEN_ERROR: &str = "This session isn't open in OpenCode (Rune)";
 pub const REMOTE_BROWSER_MCP_ERROR: &str =
     "Local browser MCP tools are refused on remote servers to prevent access to the local machine network.";
+pub const REMOTE_HOST_CONTROL_MCP_ERROR: &str =
+    "Local host settings and knobs MCP tools are refused on remote servers.";
 pub const RPC_ATTACHED_BROWSER_MCP_ERROR: &str =
     "This session is attached to the built-in experimental.browser tools; local browser_* MCP tools are refused.";
 /// Sent in `initialize.result.instructions` for forward compatibility when OpenCode surfaces
@@ -44,6 +46,16 @@ pub const MCP_INSTRUCTIONS: &str = "OpenCode (Rune) UI tools for sessions open i
 /// Whether an MCP tool name belongs to the legacy local `browser_*` / `browser_cdp` tool family.
 pub fn is_browser_tool(name: &str) -> bool {
     name.starts_with("browser_")
+}
+
+/// Whether an MCP tool name belongs to the host's local `knobs_*` or `settings_*` tool family.
+pub fn is_host_control_tool(name: &str) -> bool {
+    name.starts_with("knobs_") || name.starts_with("settings_")
+}
+
+/// Whether an MCP tool is strictly local-only and stripped from remote `tools/list`.
+pub fn is_local_only_tool(name: &str) -> bool {
+    is_browser_tool(name) || is_host_control_tool(name)
 }
 
 /// Updates the set of session IDs on `server` for which `window_id` currently suppresses legacy
@@ -132,6 +144,9 @@ pub trait RuneMcpHost: opencode_kernel::AppEnv {
     /// `session_id` (remote server without tunnel confinement, or session/server attached via
     /// `experimental.browser` v4 RPC).
     fn browser_mcp_refusal(&self, _session_id: &str) -> Option<&'static str> { None }
+    /// Returns `Some(reason)` when local host `knobs_*` / `settings_*` MCP tools must be refused
+    /// (remote server without local same-machine confinement).
+    fn host_control_mcp_refusal(&self) -> Option<&'static str> { None }
     /// Dispatches an incoming `tools/call` to the plugin owning it; returns `Some(call)` when no
     /// plugin handles the tool so `tools::execute` responds with `"Unknown tool: ..."`.
     fn dispatch_mcp_call(&mut self, _session_id: &str, call: McpCall, _tx: &mut Tx) -> Option<McpCall> { Some(call) }
@@ -220,20 +235,26 @@ impl RuneMcpHub {
         }
     }
 
-    fn browser_tools_refusal(&self, server: &Server, session_id: Option<&str>) -> Option<&'static str> {
+    fn is_remote_endpoint(&self, server: &Server) -> bool {
         if !server.is_local() {
-            return Some(REMOTE_BROWSER_MCP_ERROR);
+            return true;
         }
         let inner = lock(&self.inner);
         let ep = server.endpoint_key();
-        let any_remote = inner
-            .windows
-            .iter()
-            .any(|((_, k), win)| *k == ep && !win.runtime.is_sidecar());
-        if any_remote {
+        inner.windows.iter().any(|((_, k), win)| *k == ep && !win.runtime.is_sidecar())
+    }
+
+    fn host_control_tools_refusal(&self, server: &Server) -> Option<&'static str> {
+        self.is_remote_endpoint(server).then_some(REMOTE_HOST_CONTROL_MCP_ERROR)
+    }
+
+    fn browser_tools_refusal(&self, server: &Server, session_id: Option<&str>) -> Option<&'static str> {
+        if self.is_remote_endpoint(server) {
             return Some(REMOTE_BROWSER_MCP_ERROR);
         }
         let sid = session_id.filter(|s| !s.is_empty())?;
+        let inner = lock(&self.inner);
+        let ep = server.endpoint_key();
         let attached = inner
             .browser_rpc_attached
             .iter()
@@ -347,9 +368,9 @@ impl RuneMcpHub {
         let generation = tools::generation();
         let retool = std::mem::replace(&mut inner.tools_generation, generation) != generation;
         let mut catalog = tools::LazyCatalog::default();
-        // Drop legacy `browser_*` from `tools/list` on remote servers (security boundary: no local
-        // network access without tunnel confinement). Keep them listed on local servers so
-        // unattached sessions (unopened tabs, subagents, failed attaches) can fall back to them,
+        // Drop local-only `browser_*`, `knobs_*`, and `settings_*` tools from `tools/list` on
+        // remote servers (same-machine security boundary). Keep `browser_*` listed on local servers
+        // so unattached sessions (unopened tabs, subagents, failed attaches) can fall back to them,
         // while attached sessions are refused per session at call time.
         let suppress_for = |ep: &EndpointKey| -> bool { remote_endpoints.contains(ep) };
 

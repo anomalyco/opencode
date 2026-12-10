@@ -12,7 +12,7 @@ use rune::Waker;
 
 use super::{
     EndpointKey, RoutedCall, RuneMcpHub, SESSION_NOT_OPEN_ERROR, WindowEntry, is_browser_tool,
-    lock, parents,
+    is_host_control_tool, lock, parents,
 };
 
 /// Cached `(endpoint_key, session_id) -> parent_id` entries discovered via `/api/session/<id>`,
@@ -72,6 +72,12 @@ fn route(
     // when that session is attached via `experimental.browser` v4.
     if is_browser_tool(&call.name)
         && let Some(reason) = hub.browser_tools_refusal(server, call.session_id.as_deref())
+    {
+        call.respond(McpResult::error(reason));
+        return ControlFlow::Continue(());
+    }
+    if is_host_control_tool(&call.name)
+        && let Some(reason) = hub.host_control_tools_refusal(server)
     {
         call.respond(McpResult::error(reason));
         return ControlFlow::Continue(());
