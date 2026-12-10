@@ -251,9 +251,12 @@ impl BrowserHost {
 
         let Some(open) = self.tab_mut(tab_id).map(|t| {
             if update_url {
-                t.url = url.clone();
+                t.url.clone_from(&url);
+                if t.url.capacity() > 4096 && t.url.len() < 512 {
+                    t.url.shrink_to(512);
+                }
             }
-            t.context = context.clone();
+            t.context.clone_from(&context);
             t.refusal = None;
             t.load_error = None;
             t.loading = true;

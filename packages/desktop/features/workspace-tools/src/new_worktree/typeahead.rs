@@ -79,7 +79,7 @@ impl Typeahead {
                         Effects::none()
                     }
                     Some(items) => {
-                        self.shown = items.to_vec();
+                        items.clone_into(&mut self.shown);
                         self.cache.insert(String::new(), items.to_vec());
                         Effects::none()
                     }
@@ -91,9 +91,16 @@ impl Typeahead {
                 if next == self.input {
                     return Effects::none();
                 }
-                self.input = next.to_owned();
-                if let Some(cached) = self.cache.get(next).cloned() {
-                    (self.shown, self.stale, self.phase) = (cached, false, Phase::Ready);
+                next.clone_into(&mut self.input);
+                if self.input.capacity() > 4096 && self.input.len() < 512 {
+                    self.input.shrink_to(512);
+                }
+                if let Some(cached) = self.cache.get(next) {
+                    self.shown.clone_from(cached);
+                    if self.shown.capacity() > 256 && self.shown.len() < 64 {
+                        self.shown.shrink_to(64);
+                    }
+                    (self.stale, self.phase) = (false, Phase::Ready);
                     return Effects::none();
                 }
                 let lower = next.to_lowercase();
@@ -124,7 +131,11 @@ impl Typeahead {
             Event::Synced(items) => {
                 if self.input.is_empty() && !matches!(self.phase, Phase::Loading { .. }) {
                     self.cache.insert(String::new(), items.to_vec());
-                    (self.shown, self.stale, self.phase) = (items.to_vec(), false, Phase::Ready);
+                    items.clone_into(&mut self.shown);
+                    if self.shown.capacity() > 256 && self.shown.len() < 64 {
+                        self.shown.shrink_to(64);
+                    }
+                    (self.stale, self.phase) = (false, Phase::Ready);
                 }
                 Effects::none()
             }

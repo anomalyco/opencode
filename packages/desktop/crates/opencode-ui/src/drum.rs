@@ -19,6 +19,14 @@ use rune::{Anim, AnimExt as _, Color, El, Live, TextStyle, Transition, el, row, 
 
 use crate::roll::{EDGE_X, ROLL, RollStore, SLIDE, WORD_PAD, prefix_related};
 
+const MAX_RETAINED_CAP: usize = 512;
+
+fn trim_slot_str(buf: &mut String) {
+    if buf.capacity() > MAX_RETAINED_CAP && buf.len() < MAX_RETAINED_CAP / 4 {
+        buf.shrink_to(MAX_RETAINED_CAP / 4);
+    }
+}
+
 #[derive(Clone)]
 struct Memory {
     faces: Vec<(i64, String)>,
@@ -191,27 +199,29 @@ impl<'a> Drum<'a> {
                     next.seen = true;
                     next.target = 0;
                     next.base = 0;
-                    next.text = self.text.clone();
+                    next.text.clone_from(&self.text);
                     next.faces = vec![(0, self.text.clone())];
                     let _ = next.reel.snap([0.0, 0.0]);
                 } else if next.text != self.text {
                     if self.extend && prefix_related(&next.text, &self.text) {
                         // Prefix-related change: update current face in place, width glides smoothly.
-                        next.text = self.text.clone();
+                        next.text.clone_from(&self.text);
                         if let Some(last) = next.faces.iter_mut().find(|(p, _)| *p == next.target) {
-                            last.1 = self.text.clone();
+                            last.1.clone_from(&self.text);
+                            trim_slot_str(&mut last.1);
                         } else {
                             next.faces.push((next.target, self.text.clone()));
                         }
                     } else {
                         // Replace in place: roll vertically up through the linear mask.
                         next.target += 1;
-                        next.text = self.text.clone();
+                        next.text.clone_from(&self.text);
                         next.faces.push((next.target, self.text.clone()));
                         let min_keep = next.target - 2;
                         next.faces.retain(|(p, _)| *p >= min_keep);
                         let _ = next.reel.set([0.0, -((next.target - next.base) as f32) * pitch]);
                     }
+                    trim_slot_str(&mut next.text);
                 }
                 (next.faces.clone(), next.target, next.base, next.reel.clone())
             })

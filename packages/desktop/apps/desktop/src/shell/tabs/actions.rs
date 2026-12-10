@@ -36,8 +36,8 @@ impl App {
         let here = crate::servers::runtime::active(self).clone();
         for t in self.tabs.iter_mut().filter(|t| t.kind == TabKind::Session && t.server == here) {
             if let Some(s) = self.sessions.iter().find(|s| s.id == t.id) {
-                t.title = s.title.to_string();
-                t.directory = s.directory.clone();
+                (&*s.title).clone_into(&mut t.title);
+                s.directory.as_str().clone_into(&mut t.directory);
             }
         }
         if self.persists() {
@@ -280,7 +280,7 @@ impl App {
             _ => None,
         };
         if let Some(tab) = open {
-            tab.directory = dir.clone();
+            tab.directory.clone_from(&dir);
             self.save_tabs();
         }
         *self.default_dir = dir;
@@ -337,7 +337,7 @@ impl App {
             self.prune_empty_drafts(current_empty.as_deref());
             if let Some(id) = current_empty {
                 if let Some(tab) = self.tabs.iter_mut().find(|t| t.is_draft() && t.id == id) && tab.directory != dir {
-                    tab.directory = dir.clone();
+                    tab.directory.clone_from(&dir);
                     self.forget_new_worktree();
                 }
                 return Some(id);

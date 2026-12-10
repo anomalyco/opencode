@@ -203,7 +203,10 @@ pub fn poll(s: &App, tx: &mut Tx) -> bool {
             }
             h.conns = entries.into_iter().map(|e| (e.key(), e.conn)).collect();
             let prev = shown(h);
-            h.inputs = inputs.clone();
+            h.inputs.clone_from(&inputs);
+            if h.inputs.capacity() > 64 && h.inputs.len() < 16 {
+                h.inputs.shrink_to(16);
+            }
             Some((prev, health::step(&mut h.state, Event::ServersSynced(inputs))))
         })
     };
@@ -233,7 +236,10 @@ pub fn poll(s: &App, tx: &mut Tx) -> bool {
             let (prev, fx) = HEALTH.with_borrow_mut(|h| {
                 let prev = shown(h);
                 h.conns = entries.into_iter().map(|e| (e.key(), e.conn)).collect();
-                h.inputs = inputs.clone();
+                h.inputs.clone_from(&inputs);
+                if h.inputs.capacity() > 64 && h.inputs.len() < 16 {
+                    h.inputs.shrink_to(16);
+                }
                 h.registry_stamp = Some((
                     super::version(),
                     crate::plugin_host::server_sources::version(),

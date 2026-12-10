@@ -68,7 +68,7 @@ pub fn poll_files(host: &mut dyn FilesHost, tx: &mut Tx) -> bool {
         if host.active_session_id() != host.files().shown_session.as_deref() {
             let session = host.active_session_id().map(str::to_owned);
             let pane = host.files_mut();
-            pane.shown_session = session.clone();
+            pane.shown_session.clone_from(&session);
             pane.mounted_image_pins.clear();
             for (sid, ws) in pane.sessions.iter_mut() {
                 if session.as_deref() != Some(sid.as_str()) && ws.diagram.has_any() {
@@ -153,7 +153,7 @@ pub fn poll_files(host: &mut dyn FilesHost, tx: &mut Tx) -> bool {
         let active_file = active_tab.and_then(|(sid, path)| Some((sid, path?)));
         if active_file != host.files().shown {
             let prev_shown = host.files().shown.clone();
-            host.files_mut().shown = active_file.clone();
+            host.files_mut().shown.clone_from(&active_file);
             if let Some((prev_sid, _)) = prev_shown {
                 let keep = active_file.as_ref().filter(|(s, _)| *s == prev_sid).map(|(_, p)| p.as_str());
                 ops::prune_closed_tabs(host, &prev_sid, keep);
@@ -169,14 +169,17 @@ pub fn poll_files(host: &mut dyn FilesHost, tx: &mut Tx) -> bool {
             let settled = active_file
                 .as_ref()
                 .is_none_or(|(sid, path)| watch::watch_shown(host, prev.as_ref(), sid, path));
-            if settled { host.files_mut().shown_watched = active_file.clone(); }
+            if settled { host.files_mut().shown_watched.clone_from(&active_file); }
         }
         let track_visible = host.files().has_tracked_files();
         let visible_files = if track_visible { host.visible_file_tabs() } else { Vec::new() };
         if track_visible && visible_files != host.files().shown_visible {
             {
                 let pane = host.files_mut();
-                pane.shown_visible = visible_files.clone();
+                pane.shown_visible.clone_from(&visible_files);
+                if pane.shown_visible.capacity() > 64 && pane.shown_visible.len() < 16 {
+                    pane.shown_visible.shrink_to(16);
+                }
                 pane.mounted_image_pins.retain(|(s, p)| {
                     side_open && pane.sessions.get(s).is_some_and(|ws| !ws.tab_opened.contains(p))
                 });
@@ -531,7 +534,11 @@ pub fn key_files(host: &mut dyn FilesHost, ev: &KeyEvent, tx: &mut Tx) -> bool {
                         None => 0,
                     };
                     if let Some(ws) = host.files_mut().sessions.get_mut(&sid) {
-                        ws.highlighted_filter_path = Some(filtered[next_idx].clone());
+                        if let Some(buf) = &mut ws.highlighted_filter_path {
+                            buf.clone_from(&filtered[next_idx]);
+                        } else {
+                            ws.highlighted_filter_path = Some(filtered[next_idx].clone());
+                        }
                     }
                     return true;
                 }

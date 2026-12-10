@@ -47,7 +47,7 @@ impl DiffDocState {
             return;
         }
         if !self.find_open() { self.find.state.step(DocFindEvent::Open); }
-        self.find.input = prev.find.input.clone();
+        self.find.input.clone_from(&prev.find.input);
         self.sync_find_query();
     }
 

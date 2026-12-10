@@ -145,7 +145,13 @@ impl RemoteSearch {
             self.worker.cancel();
         }
         self.query.clear();
+        if self.query.capacity() > 4096 {
+            self.query.shrink_to(512);
+        }
         self.dispatched.clear();
+        if self.dispatched.capacity() > 4096 {
+            self.dispatched.shrink_to(512);
+        }
         self.due = None;
         self.results.clear();
         self.results_key = None;
@@ -205,7 +211,10 @@ impl RemoteSearch {
 
         self.target = Some(target.clone());
         self.connected = connected;
-        self.query = query.to_owned();
+        query.clone_into(&mut self.query);
+        if self.query.capacity() > 4096 && self.query.len() < 512 {
+            self.query.shrink_to(512);
+        }
 
         if !same_placeholder && (!self.results.is_empty() || self.results_key.is_some()) {
             self.results.clear();
@@ -246,7 +255,10 @@ impl RemoteSearch {
                 && self.query != self.dispatched
             {
                 let attempt = self.seq.next();
-                self.dispatched = self.query.clone();
+                self.dispatched.clone_from(&self.query);
+                if self.dispatched.capacity() > 4096 && self.dispatched.len() < 512 {
+                    self.dispatched.shrink_to(512);
+                }
                 self.in_flight = Some(attempt);
                 let req = (self.query.clone(), target.directories, target.archived);
                 self.worker.request(req, move |(q, dirs, archived)| {

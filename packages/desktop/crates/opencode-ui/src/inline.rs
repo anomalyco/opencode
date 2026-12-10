@@ -21,6 +21,13 @@ const SWAP_OUT: f32 = 0.08;
 const SWAP_IN: f32 = 0.16;
 const SWAP_IN_HOLD: Duration = Duration::from_millis(65);
 const SUFFIX_IN: f32 = 0.18;
+const MAX_RETAINED_CAP: usize = 512;
+
+fn trim_slot_str(buf: &mut String) {
+    if buf.capacity() > MAX_RETAINED_CAP && buf.len() < MAX_RETAINED_CAP / 4 {
+        buf.shrink_to(MAX_RETAINED_CAP / 4);
+    }
+}
 
 #[derive(Clone)]
 struct Memory {
@@ -132,43 +139,48 @@ impl InlineSwap {
                 let mut suffix_mode = false;
                 if !next.seen {
                     next.seen = true;
-                    next.base = self.text.clone();
+                    next.base.clone_from(&self.text);
                     next.added.clear();
                     next.outgoing.clear();
                     next.outgoing_x = 0.0;
-                    next.full = self.text.clone();
+                    next.full.clone_from(&self.text);
                     let _ = next.in_op.snap(1.0);
                     let _ = next.out_op.snap(0.0);
                 } else if next.full != self.text {
                     if self.extend && !next.full.trim().is_empty() && self.text.starts_with(&next.full) {
                         // Growing prefix (" file" -> " files"): keep " file" at 100%, pulse "s" 0 -> 1!
                         suffix_mode = true;
-                        next.base = next.full.clone();
-                        next.added = self.text[next.full.len()..].to_owned();
+                        next.base.clone_from(&next.full);
+                        self.text[next.full.len()..].clone_into(&mut next.added);
                         next.outgoing.clear();
                         next.outgoing_x = 0.0;
-                        next.full = self.text.clone();
+                        next.full.clone_from(&self.text);
                         let _ = next.out_op.snap(0.0);
                         let _ = next.in_op.pulse(0.0, 1.0, Duration::ZERO);
                     } else if self.extend && !self.text.trim().is_empty() && next.full.starts_with(&self.text) {
                         // Shrinking prefix (" files" -> " file"): keep " file" at 100%, pulse "s" 1 -> 0!
                         suffix_mode = true;
-                        next.base = self.text.clone();
+                        next.base.clone_from(&self.text);
                         next.added.clear();
-                        next.outgoing = next.full[self.text.len()..].to_owned();
+                        next.full[self.text.len()..].clone_into(&mut next.outgoing);
                         next.outgoing_x = measure(&self.text);
-                        next.full = self.text.clone();
+                        next.full.clone_from(&self.text);
                         let _ = next.in_op.snap(1.0);
                         let _ = next.out_op.pulse(1.0, 0.0, Duration::ZERO);
                     } else {
                         // Full horizontal word swap ("Explored" -> "Ran" -> "Edited", "files" -> "reads")
-                        next.outgoing = std::mem::replace(&mut next.full, self.text.clone());
+                        next.outgoing.clone_from(&next.full);
+                        next.full.clone_from(&self.text);
                         next.outgoing_x = 0.0;
                         next.base.clear();
-                        next.added = self.text.clone();
+                        next.added.clone_from(&self.text);
                         let _ = next.out_op.pulse(1.0, 0.0, Duration::ZERO);
                         let _ = next.in_op.pulse(0.0, 1.0, SWAP_IN_HOLD);
                     }
+                    trim_slot_str(&mut next.base);
+                    trim_slot_str(&mut next.added);
+                    trim_slot_str(&mut next.outgoing);
+                    trim_slot_str(&mut next.full);
                 } else {
                     suffix_mode = !next.base.is_empty() && (!next.added.is_empty() || !next.outgoing.is_empty());
                 }

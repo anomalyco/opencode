@@ -333,7 +333,8 @@ impl BrowserHost {
         t.prompts.reset_for_context_switch();
         match dest {
             Ok(url) => {
-                t.url = url.to_owned();
+                url.clone_into(&mut t.url);
+                trim_tab_buf(&mut t.url);
                 t.loading = true;
                 t.refusal = None;
                 t.has_engine_tab = true;
@@ -491,8 +492,10 @@ impl BrowserHost {
     pub fn set_mock_page(&mut self, id: u64, url: &str, title: &str) {
         if let Some(t) = self.tabs.iter_mut().find(|t| t.id == id) {
             t.can_go_back |= !t.url.is_empty() && t.url != "about:blank";
-            t.url = url.to_owned();
-            t.title = title.to_owned();
+            url.clone_into(&mut t.url);
+            trim_tab_buf(&mut t.url);
+            title.clone_into(&mut t.title);
+            trim_tab_buf(&mut t.title);
             t.loading = false;
             t.refusal = None;
         }
@@ -519,7 +522,7 @@ impl BrowserHost {
     }
 
     pub fn set_mock_status(&mut self, status: crate::installer::EngineStatus) {
-        self.last_polled_status = status.clone();
+        self.last_polled_status.clone_from(&status);
         self.shared
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
@@ -536,6 +539,12 @@ impl BrowserHost {
             *self.reopening_tabs.entry(tab_id).or_default() += 1;
             self.send(HostMsg::CloseTab { tab_id });
         }
+    }
+}
+
+fn trim_tab_buf(buf: &mut String) {
+    if buf.capacity() > 4096 && buf.len() < 512 {
+        buf.shrink_to(512);
     }
 }
 

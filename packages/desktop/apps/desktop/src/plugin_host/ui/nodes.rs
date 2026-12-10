@@ -427,7 +427,7 @@ impl FilterTarget {
         match self {
             Self::Files => {
                 if let Some(ws) = app.kernel.slots.get_mut(&crate::files::FILES).sessions.get_mut(sid) {
-                    ws.highlighted_filter_path = path.clone();
+                    ws.highlighted_filter_path.clone_from(&path);
                 }
                 if let (Some(next), Some(tx)) = (path, tx) {
                     tx.scroll_into_view(format!("ff:{next}"));
@@ -435,7 +435,7 @@ impl FilterTarget {
             }
             Self::Review => {
                 if let Some(sr) = app.kernel.slots.get_mut(&crate::review::REVIEW).sessions.get_mut(sid) {
-                    sr.highlighted_filter_path = path.clone();
+                    sr.highlighted_filter_path.clone_from(&path);
                     sr.stamp += 1;
                 }
                 if let (Some(next), Some(tx)) = (path, tx) {

@@ -226,7 +226,7 @@ pub fn note_branch_updated(host: &mut dyn ReviewHost, directory: &str, branch: O
         if sr.branch_current == branch {
             return false;
         }
-        sr.branch_current = branch.clone();
+        sr.branch_current.clone_from(&branch);
         true
     });
     if host.review_shown() {
@@ -294,8 +294,8 @@ pub fn ensure_session(host: &mut dyn ReviewHost, session_id: &str) {
             } else if let Some(vcs) = vcs_cached
                 && (sr.branch_current != vcs.branch_current || sr.branch_default != vcs.branch_default)
             {
-                sr.branch_current = vcs.branch_current.clone();
-                sr.branch_default = vcs.branch_default.clone();
+                sr.branch_current.clone_from(&vcs.branch_current);
+                sr.branch_default.clone_from(&vcs.branch_default);
                 sr.stamp += 1;
                 hydrated = true;
             }
@@ -380,8 +380,8 @@ fn apply_fetched_vcs(host: &mut dyn ReviewHost, server_base: String, dkey: Strin
                 && b == &server_base
                 && d == &dkey
             {
-                entry.branch_current = cached.branch_current.clone();
-                entry.branch_default = cached.branch_default.clone();
+                entry.branch_current.clone_from(&cached.branch_current);
+                entry.branch_default.clone_from(&cached.branch_default);
                 entry.no_git = cached.lacks_provider && entry.count == 0;
             }
         }
@@ -392,8 +392,8 @@ fn apply_fetched_vcs(host: &mut dyn ReviewHost, server_base: String, dkey: Strin
     update_dir_sessions(host, &dkey, |sr| {
         let mut dirty = false;
         if sr.branch_current != cached.branch_current || sr.branch_default != cached.branch_default {
-            sr.branch_current = cached.branch_current.clone();
-            sr.branch_default = cached.branch_default.clone();
+            sr.branch_current.clone_from(&cached.branch_current);
+            sr.branch_default.clone_from(&cached.branch_default);
             dirty = true;
         }
         let want_no_git = cached.lacks_provider && sr.root_count == 0;

@@ -470,15 +470,27 @@ fn store_and_attach_comment(
     })
 }
 
+fn trim_comment_buf(buf: &mut String) {
+    if buf.capacity() > 4096 && buf.len() < 512 {
+        buf.shrink_to(512);
+    }
+}
+
 fn update_card_comment(host: &mut dyn LineCommentsHost, id: &str, comment: &str, preview: Option<&str>) -> Option<u64> {
     let mut key = None;
     for item in &mut host.quotes_mut().items {
         if let PromptComment::File(f) = &mut item.comment
             && f.id.as_deref() == Some(id)
         {
-            f.comment = comment.to_owned();
+            comment.clone_into(&mut f.comment);
+            trim_comment_buf(&mut f.comment);
             if let Some(p) = preview {
-                f.preview = Some(p.to_owned());
+                if let Some(buf) = &mut f.preview {
+                    p.clone_into(buf);
+                    trim_comment_buf(buf);
+                } else {
+                    f.preview = Some(p.to_owned());
+                }
             }
             key = Some(item.key);
         }
@@ -514,7 +526,8 @@ fn update_line_comment(host: &mut dyn LineCommentsHost, spot: &Spot, id: &str, s
     {
         let lc = host.line_comments_mut();
         if let Some(c) = lc.sessions.get_mut(&spot.session).and_then(|s| s.list.iter_mut().find(|c| c.id == id)) {
-            c.comment = comment.clone();
+            c.comment.clone_from(&comment);
+            trim_comment_buf(&mut c.comment);
             lc.saved.touch(&spot.session);
         }
     }
@@ -545,7 +558,8 @@ pub fn update_comment_by_id(host: &mut dyn LineCommentsHost, sid: &str, id: &str
         let Some(c) = lc.sessions.get_mut(sid).and_then(|s| s.list.iter_mut().find(|c| c.id == id)) else {
             return false;
         };
-        c.comment = comment.clone();
+        c.comment.clone_from(&comment);
+        trim_comment_buf(&mut c.comment);
         lc.saved.touch(sid);
     }
     update_card_comment(host, id, &comment, None);

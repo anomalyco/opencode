@@ -513,12 +513,12 @@ pub fn snapshot(id: u64) -> Option<Snapshot> {
         let mut snap = Snapshot { zoom: doc.zoom, width: doc.width, ..Snapshot::default() };
         match &doc.state {
             State::Open(open) => {
-                snap.pages = open.pages.clone();
-                snap.sheets = open.sheets.clone();
+                snap.pages.clone_from(&open.pages);
+                snap.sheets.clone_from(&open.sheets);
                 snap.active_sheet = open.sheet.index;
                 snap.failed_pages = open.bitmaps.iter().filter(|(_, s)| s.failed).map(|(i, _)| *i).collect();
-                snap.layout = open.sheet.layout.clone();
-                snap.frame = open.sheet.frame.clone();
+                snap.layout.clone_from(&open.sheet.layout);
+                snap.frame.clone_from(&open.sheet.frame);
                 snap.selection = open.sheet.grid.selection;
                 snap.read = open.sheet.grid.read().cloned();
                 snap.view = open.sheet.grid.view;

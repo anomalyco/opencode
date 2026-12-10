@@ -199,7 +199,7 @@ pub(in crate::turns) fn flatten(
             old.version = version;
             old.payload_bytes = payload_bytes;
             old.weight = weight;
-            old.parts = parts.clone();
+            old.parts.clone_from(&parts);
             cache.total_payload_bytes = cache.total_payload_bytes.saturating_add(payload_bytes);
             cache.total_weight = cache.total_weight.saturating_add(weight);
             if let Some(pos) = cache.order.iter().position(|k| k.parts() == lookup)

@@ -188,7 +188,10 @@ impl BrowserHost {
             t.prompts.on_user_nav();
         }
         if !connected {
-            t.url = url.clone();
+            t.url.clone_from(&url);
+            if t.url.capacity() > 4096 && t.url.len() < 512 {
+                t.url.shrink_to(512);
+            }
         }
         t.loading = true;
         if let Some(((width_pt, height_pt), scale, context, agent_driven, allow_ext_pages)) = promote_open {

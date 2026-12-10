@@ -199,7 +199,10 @@ fn step(state: &mut State, event: Event) -> Effects {
                 None
             };
             if fresh {
-                state.key = key.to_owned();
+                key.clone_into(&mut state.key);
+                if state.key.capacity() > 512 && state.key.len() < 128 {
+                    state.key.shrink_to(128);
+                }
             }
             let changed = next != state.phase;
             state.phase = next;

@@ -370,12 +370,12 @@ impl HistoryStore {
                 .and_modify(|k| {
                     let use_next = next.visited >= k.visited;
                     if use_next {
-                        k.url = next.url.clone();
+                        k.url.clone_from(&next.url);
                         if !next.title.is_empty() {
-                            k.title = next.title.clone();
+                            k.title.clone_from(&next.title);
                         }
                     } else if k.title.is_empty() && !next.title.is_empty() {
-                        k.title = next.title.clone();
+                        k.title.clone_from(&next.title);
                     }
                     k.visits = k.visits.saturating_add(next.visits);
                     k.typed = k.typed.saturating_add(next.typed);

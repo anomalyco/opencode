@@ -380,7 +380,7 @@ impl FilesPane {
         let dirs = Arc::clone(&ws.known_dirs);
         let mut shared = SharedDir::new(key.clone(), files, dirs);
         if !ws.listed_dirs.is_empty() {
-            shared.listed_dirs = ws.listed_dirs.clone();
+            shared.listed_dirs.clone_from(&ws.listed_dirs);
         }
         if !shared.known_files.is_empty() {
             shared.reindex(self.waker.as_ref());
