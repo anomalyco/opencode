@@ -15,7 +15,7 @@ const provider = openai({ apiKey: process.env.OPENAI_API_KEY })
 
 const input = { model: provider.model("gpt-4o-mini"), prompt: "Say hello." }
 console.log(await ai.text(input)) // just the answer's text
-// ai.text fails with an AIError (details.kind "output-limit" or "content-filter", details.partial) when the answer is cut off
+// ai.text throws an AIError (details.kind "incomplete", with finish and partial) unless the answer is complete
 const response = await ai.generate(input) // { message, usage?, finish }
 console.log(Message.text(response.message), response.usage?.totalTokens, response.finish.reason)
 // also Message.reasoning(response.message), Message.toolCalls(response.message)
@@ -202,8 +202,27 @@ res.object.city
 the model answers. When a
 `loop` step calls the hidden tool alongside other tools, those tools still run and the loop ends with that step's
 answer, without another model call. The hidden call then stays in `message` with a plain success result, so every call
-in the history has a result. A decode failure is an `AIError` whose `partial` holds the response; in that case the
+in the history has a result. A decode failure is an `AIError` whose `partial.text` holds the answer's JSON; in that case the
 step's other tools don't run.
+
+### Outcomes
+
+- `generate`, `stream` and `loop` return how the model stopped as data, in `finish`. They fail with an `AIError`
+  only when the call itself failed, or when `schema` was set and no object came back.
+- `text`, `object` and media calls return a value only for a complete answer. `text` returns the answer for `stop`,
+  even when it's `""`; any other finish fails with `{ kind: "incomplete", finish, partial }`, where `finish` is the
+  same `FinishDetails` and `partial` is what arrived (`{ text }`, the `PartialResponse` schema, which `AIError`
+  encodes). `object` also fails with `structured-output` when the answer is missing or doesn't decode.
+- Cancelling is separate: a Promise call rejects with `signal.reason`, and an Effect call is interrupted.
+
+```ts
+try {
+  console.log(await ai.text({ model, prompt: "Summarize this.", maxTokens: 100 }))
+} catch (error) {
+  if (error instanceof AIError && error.details.kind === "incomplete" && error.details.finish.reason === "length")
+    console.log(error.details.partial.text) // the answer so far
+}
+```
 
 ### Errors
 
@@ -246,6 +265,8 @@ try {
 | `invalid-request`   | The provider rejected the request as sent, such as an unknown model or a bad parameter | `status`, `code`, `parameter`    |
 | `auth`              | Missing, invalid or unauthorized credentials                                           | `status`, `code`                 |
 | `content-filter`    | Blocked by the provider's content policy                                               | `status`, `code`                 |
+| `incomplete`        | `text`, `object` or a media call got no complete answer                                | `finish`, `partial`              |
+| `structured-output` | A `schema` answer is `missing` or doesn't `decode`                                     | `problem`                        |
 | `provider`          | A server error, an overload, a stream that ended early or an unknown failure           | `status`, `code`, `retryAfterMs` |
 | `invalid-output`    | The provider's output doesn't decode; sending again won't help                         | `status`, `code`, `route`        |
 | `timeout`           | A deadline elapsed: the `headers`, `chunk` or `total` HTTP limit, or a job's `poll`    | `scope`, `timeoutMs`             |

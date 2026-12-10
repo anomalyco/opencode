@@ -2,7 +2,7 @@ import { Schema } from "effect"
 import { NonNegativeInt } from "@opencode/schema"
 import { Tool } from "@opencode/schema/tool"
 import { ProviderID, RouteID } from "./ids.js"
-import type { TextResponse } from "./events.js"
+import { FinishDetails, PartialResponse } from "./finish.js"
 import { awsErrorType, providerCodes } from "../utils/provider-codes.js"
 
 export const ProviderFailureClassification = Schema.Literals([
@@ -146,19 +146,23 @@ export class TimeoutError extends Schema.TaggedError<TimeoutError>("AI.Error.Tim
 }) {}
 
 /**
- * The model stopped before finishing its answer, at its output limit or a content filter. `ai.text` fails with it,
- * since its plain string cannot carry `finish.reason`, and so do Google speech and transcription at their output
- * limit. `partial` is the text that arrived (empty for audio); `raw` and `detail` are the provider's finish reason
- * and explanation.
+ * A call that returns only a value got no complete answer: the model finished with anything but `stop`. `ai.text`,
+ * `ai.object` and media calls that must return a complete result fail with it; `finish` says how the model stopped
+ * and `AIError.partial` holds what arrived.
  */
-export class AnswerCutOffError extends Schema.TaggedError<AnswerCutOffError>("AI.Error.AnswerCutOff")("AnswerCutOff", {
+export class IncompleteError extends Schema.TaggedError<IncompleteError>("AI.Error.Incomplete")("Incomplete", {
   ...ReasonFields,
-  stop: Schema.Literals(["output-limit", "content-filter"]),
-  partial: Schema.String,
-  raw: Schema.optional(Schema.String),
-  detail: Schema.optional(Schema.String),
-  maxTokens: Schema.optional(Schema.Number),
+  finish: FinishDetails,
 }) {}
+
+/** A `schema` answer that couldn't be read: the model didn't call the answer tool (`missing`), or its input doesn't decode (`decode`). */
+export class StructuredOutputError extends Schema.TaggedError<StructuredOutputError>("AI.Error.StructuredOutput")(
+  "StructuredOutput",
+  {
+    ...ReasonFields,
+    problem: Schema.Literals(["missing", "decode"]),
+  },
+) {}
 
 /** `result()` read a queued job that is still running, or was cancelled or expired, so it has no output. */
 export class JobIncompleteError extends Schema.TaggedError<JobIncompleteError>("AI.Error.JobIncomplete")(
@@ -182,7 +186,8 @@ export const AIErrorReason = Schema.Union([
   InvalidProviderOutputError,
   UnknownProviderError,
   TimeoutError,
-  AnswerCutOffError,
+  IncompleteError,
+  StructuredOutputError,
   JobIncompleteError,
 ]).pipe(Schema.toTaggedUnion("_tag"))
 export type AIErrorReason = Schema.Schema.Type<typeof AIErrorReason>
@@ -193,16 +198,6 @@ interface ProviderReport {
   readonly status?: number
   /** The provider's error code from the response body or `x-amzn-errortype`, such as `"model_not_found"`. */
   readonly code?: string
-}
-
-/** What `ai.text` received before the model stopped early. */
-interface CutOff {
-  /** The text that arrived before the model stopped. */
-  readonly partial: string
-  /** The provider's finish reason, such as `"max_tokens"`. */
-  readonly raw?: string
-  /** The provider's explanation, such as why a content filter stopped the answer. */
-  readonly detail?: string
 }
 
 interface RetryAfter {
@@ -219,9 +214,10 @@ interface RetryAfter {
  *   attachments than the provider allows.
  * - `invalid-reasoning`: the provider rejected reasoning state sent back to it, such as a thinking signature.
  * - `invalid-request`: the provider rejected the request as sent, such as an unknown model or a bad parameter.
- * - `auth`: missing, invalid or unauthorized credentials. `content-filter`: blocked by the provider's content policy;
- *   from `ai.text`, a filter stopped the answer partway and `partial` holds what arrived.
- * - `output-limit`: `ai.text`'s answer hit the output token limit before finishing; `partial` holds what arrived.
+ * - `auth`: missing, invalid or unauthorized credentials. `content-filter`: blocked by the provider's content policy.
+ * - `incomplete`: a call that needs a complete answer (`ai.text`, `ai.object`, media) got none; `finish` says how the
+ *   model stopped and `partial` holds what arrived. `structured-output`: a `schema` answer was `missing` or doesn't
+ *   `decode`.
  * - `provider`: the provider failed: a server error, an overload, a stream that ended early or an unrecognized error.
  *   Sending again may work.
  * - `invalid-output`: the provider answered with output that doesn't decode; sending again won't fix it.
@@ -239,8 +235,9 @@ export type AIErrorDetails =
   | ({ readonly kind: "invalid-reasoning" } & ProviderReport)
   | ({ readonly kind: "invalid-request"; readonly parameter?: string } & ProviderReport)
   | ({ readonly kind: "auth" } & ProviderReport)
-  | ({ readonly kind: "content-filter" } & ProviderReport & Partial<CutOff>)
-  | ({ readonly kind: "output-limit"; readonly maxTokens?: number } & CutOff)
+  | ({ readonly kind: "content-filter" } & ProviderReport)
+  | { readonly kind: "incomplete"; readonly finish: FinishDetails; readonly partial: PartialResponse }
+  | { readonly kind: "structured-output"; readonly problem: "missing" | "decode" }
   | ({ readonly kind: "provider" } & ProviderReport & RetryAfter)
   | ({ readonly kind: "invalid-output"; readonly route?: string } & ProviderReport)
   | {
@@ -263,19 +260,10 @@ export type TimeoutScope = "headers" | "chunk" | "total" | "poll"
 
 export class AIError extends Schema.TaggedError<AIError>()("AI.Error", {
   reason: AIErrorReason,
+  /** What arrived before the call failed; see `PartialResponse`. */
+  partial: Schema.optional(PartialResponse),
 }) {
   override readonly cause = this.reason
-  /**
-   * The response that arrived before `generate` (including its `schema` decode) or a `loop` step failed; an
-   * unfinished one reports `finish.reason: "error"`. Not in the schema, so encoding omits it.
-   */
-  readonly partial?: TextResponse
-
-  constructor(props: Pick<AIError, "reason" | "partial">) {
-    super({ reason: props.reason })
-    this.partial = props.partial
-  }
-
   override get message(): string {
     return this.reason.message
   }
@@ -350,11 +338,10 @@ export class AIError extends Schema.TaggedError<AIError>()("AI.Error", {
         return { kind: "network", code: this.code }
       case "UnsupportedOperation":
         return { kind: "unsupported", operation: reason.operation }
-      case "AnswerCutOff": {
-        const cutOff = { partial: reason.partial, raw: reason.raw, detail: reason.detail }
-        if (reason.stop === "output-limit") return { kind: "output-limit", ...cutOff, maxTokens: reason.maxTokens }
-        return { kind: "content-filter", ...report, ...cutOff }
-      }
+      case "Incomplete":
+        return { kind: "incomplete", finish: reason.finish, partial: this.partial ?? { text: "" } }
+      case "StructuredOutput":
+        return { kind: "structured-output", problem: reason.problem }
       case "JobIncomplete":
         return { kind: "job-incomplete", state: reason.state, jobId: reason.jobId }
       default: {
@@ -399,7 +386,8 @@ export class AIError extends Schema.TaggedError<AIError>()("AI.Error", {
       case "InvalidRequest":
       case "UnsupportedOperation":
       case "Timeout":
-      case "AnswerCutOff":
+      case "Incomplete":
+      case "StructuredOutput":
       case "JobIncomplete":
         return false
       default: {
@@ -417,7 +405,7 @@ export const isRetryable = (error: unknown): boolean => error instanceof AIError
 export const isContextOverflow = (error: unknown): boolean => error instanceof AIError && error.isContextOverflow
 
 /** Return `error` with `partial` attached, or unchanged when there is no partial output. */
-export const withPartial = (error: AIError, partial: TextResponse | undefined) =>
+export const withPartial = (error: AIError, partial: PartialResponse | undefined) =>
   partial === undefined ? error : new AIError({ reason: error.reason, partial })
 
 /**
