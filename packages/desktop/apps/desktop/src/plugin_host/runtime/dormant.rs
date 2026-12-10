@@ -65,6 +65,8 @@ pub struct Dormant {
     pub(super) active: ActiveSleep,
     /// Off-thread precompile state for speculative wakes (cleared on wake/doze/forget).
     pub(super) precompile: super::precompile::Precompiler,
+    /// Per-instance keyed wake state machine for deferred `Wait::Idle` / hold deadlines.
+    pub(super) idle_wake: super::poll_state::DormantWake,
 }
 
 impl Dormant {
@@ -575,13 +577,32 @@ pub(super) fn peek_precompiled(app: &App, id: &str, origin: &crate::plugin_host:
     super::precompile::peek(app, id, origin)
 }
 
-/// Fast untracked check for whether [`poll`] has queued wake requests or scheduled sleeping plugins.
-pub fn has_work(app: &App) -> bool {
+pub use super::poll_state::DormantReadiness;
+
+/// Untracked readiness query so `Wait::Idle` plugins waiting on `idle::AFTER` (or deferred while
+/// `input_waiting`) arm a single keyed wake without defeating `PluginPollState::Quiescent`.
+pub fn readiness(app: &App, input_waiting: bool) -> DormantReadiness {
     let d = &rune::Tracked::untracked(&app.plugins).dormant;
-    !d.asked.borrow().is_empty()
-        || d.asleep.values().any(|a| a.wait > Wait::FirstUse)
-        || super::event_wakes::has_shown_dormant_pane(app)
-        || super::dormant_sweep::has_shown_dormant_settings(app)
+    if !d.asked.borrow().is_empty() { return DormantReadiness::ReadyNow; }
+    let needs_surface = super::dormant_sweep::has_shown_dormant_settings(app)
+        || super::event_wakes::has_shown_dormant_pane(app);
+    let (mut any_next, mut any_idle) = (false, false);
+    for (id, a) in &d.asleep {
+        if a.wait == Wait::FirstUse || debug_held(id) { continue; }
+        if a.wait == Wait::Next { any_next = true; break; }
+        any_idle = true;
+    }
+    if !needs_surface && !any_next && !any_idle { return DormantReadiness::Idle; }
+    if let Some(left) = crate::launch::trace::held() { return DormantReadiness::DueAfter(left.as_secs_f64()); }
+    if needs_surface || any_next { return DormantReadiness::ReadyNow; }
+    if input_waiting { return DormantReadiness::DueAfter(crate::idle::AFTER.as_secs_f64()); }
+    let quiet = crate::idle::quiet_for();
+    if quiet < crate::idle::AFTER { DormantReadiness::DueAfter((crate::idle::AFTER - quiet).as_secs_f64()) } else { DormantReadiness::ReadyNow }
+}
+
+/// Syncs this window's unique keyed dormant wake for `readiness` and returns the armed `tx.clock()` deadline.
+pub(crate) fn sync_idle_wake(app: &App, readiness: DormantReadiness, tx: &mut Tx) -> Option<f64> {
+    rune::Tracked::untracked(&app.plugins).dormant.idle_wake.sync(readiness, tx)
 }
 
 fn kick_precompiles(app: &App, wait: Wait, now: rune::time::Instant) {
@@ -623,12 +644,12 @@ fn arm_next_wake(app: &App, tx: &mut Tx, now: rune::time::Instant, idle_delay: D
             idle_ready = true;
         }
     }
-    if next_ready {
+    let deferred_idle = !next_ready && min_wait.is_none() && idle_ready && !idle_delay.is_zero();
+    let _ = sync_idle_wake(app, if deferred_idle { DormantReadiness::DueAfter(idle_delay.as_secs_f64()) } else { DormantReadiness::Idle }, tx);
+    if next_ready || (min_wait.is_none() && idle_ready && idle_delay.is_zero()) {
         tx.wake_after(Duration::ZERO);
     } else if let Some(rem) = min_wait {
         tx.wake_after(rem);
-    } else if idle_ready {
-        tx.wake_after(idle_delay);
     }
 }
 
@@ -701,15 +722,15 @@ pub fn poll(app: &mut App, tx: &mut Tx) -> bool {
     }
     let needs_settings = super::dormant_sweep::has_shown_dormant_settings(app);
     if rune::Tracked::untracked(&app.plugins).dormant.asleep.is_empty() && !needs_settings {
+        let _ = sync_idle_wake(app, DormantReadiness::Idle, tx);
         return false;
     }
     // A launch trace's hold (`--launch-trace-hold`): nothing sleeping starts until it's over.
     if let Some(left) = crate::launch::trace::held() {
-        if needs_settings
-            || rune::Tracked::untracked(&app.plugins).dormant.asleep.values().any(|a| a.wait > Wait::FirstUse)
-        {
-            tx.wake_after(left);
-        }
+        let held_work = needs_settings
+            || super::event_wakes::has_shown_dormant_pane(app)
+            || rune::Tracked::untracked(&app.plugins).dormant.asleep.iter().any(|(id, a)| a.wait > Wait::FirstUse && !debug_held(id));
+        let _ = sync_idle_wake(app, if held_work { DormantReadiness::DueAfter(left.as_secs_f64()) } else { DormantReadiness::Idle }, tx);
         return false;
     }
     let now = rune::time::now();
@@ -738,13 +759,15 @@ pub fn poll(app: &mut App, tx: &mut Tx) -> bool {
         .iter()
         .any(|(id, a)| a.wait == Wait::Idle && !debug_held(id));
     if !any_idle {
+        let _ = sync_idle_wake(app, DormantReadiness::Idle, tx);
         return false;
     }
     let quiet = crate::idle::quiet_for();
     if quiet < crate::idle::AFTER {
-        tx.wake_after(crate::idle::AFTER - quiet);
+        let _ = sync_idle_wake(app, DormantReadiness::DueAfter((crate::idle::AFTER - quiet).as_secs_f64()), tx);
         return false;
     }
+    let _ = sync_idle_wake(app, DormantReadiness::Idle, tx);
     step_wait(app, tx, Wait::Idle, Why::Idle, now).1
 }
 

@@ -512,8 +512,14 @@ pub fn poll(
         return ui_changed;
     }
     let perf_spans = crate::shell::perf::active_span_handle(app);
-    let dormant_woke = dormant::has_work(app)
-        && spans::record_opt(perf_spans.as_ref(), spans::POLL_PLUGINS_MEDIA_REQ, Some("plugin_host.dormant"), || dormant::poll(app, tx));
+    let dormant_state = dormant::readiness(app, tx.input_waiting());
+    let dormant_serviced = matches!(dormant_state, dormant::DormantReadiness::ReadyNow);
+    let dormant_woke = if dormant_serviced {
+        spans::record_opt(perf_spans.as_ref(), spans::POLL_PLUGINS_MEDIA_REQ, Some("plugin_host.dormant"), || dormant::poll(app, tx))
+    } else {
+        let _ = dormant::sync_idle_wake(app, dormant_state, tx);
+        false
+    };
     changed |= dormant_woke | poll_restarts(app, tx);
     if app.plugins.boot.later().is_empty() { dormant::save(app); }
     changed |= spans::record_opt(perf_spans.as_ref(), spans::POLL_PLUGINS_VM, Some("plugin:app_half"), || app_half::poll(app, now, tx));
@@ -536,9 +542,7 @@ pub fn poll(
     let changed_before_images = changed;
     let (img_changed, media_changed, post_img_changed, audio_levels, video_changes, embed_messages) =
         spans::record_opt(perf_spans.as_ref(), spans::POLL_PLUGINS_MEDIA_REQ, Some("plugin_host.media"), || {
-            let img_c = app.plugins.shared.images.borrow_mut().poll();
-            let (vid_c, video_c) = { let mut v = app.plugins.shared.videos.borrow_mut(); (v.poll(), v.take_changed()) };
-            let (aud_c, audio_lv) = { let mut a = app.plugins.shared.audio.borrow_mut(); (a.poll(), a.take_level_updates()) };
+            let (img_c, media_c, audio_lv, video_c) = poll_state::poll_media(rune::Tracked::untracked(&app.plugins).as_ref());
             let mut post_c = crate::plugin_host::ui::tooltip::poll(app, tx) | crate::plugin_host::native::embeds::poll(app, tx);
             let embed_m = crate::plugin_host::native::embeds::take_messages(app);
             post_c |= crate::plugin_host::services::timeline::poll(app, tx) | crate::plugin_host::services::composer_state::poll_route(app);
@@ -563,7 +567,7 @@ pub fn poll(
                     post_c = true;
                 }
             }
-            (img_c, vid_c | aud_c, post_c, audio_lv, video_c, embed_m)
+            (img_c, media_c, post_c, audio_lv, video_c, embed_m)
         });
     changed |= img_changed | media_changed | post_img_changed;
     const MAX_DRAIN_PER_POLL: usize = 64;
@@ -687,7 +691,7 @@ pub fn poll(
         app.plugins.synced.set(contrib_ep);
         spans::record_opt(perf_spans.as_ref(), spans::POLL_PLUGINS_MEDIA_REQ, Some("plugin_host.contrib_sync"), || crate::plugin_host::contrib::sync(app));
     }
-    poll_state::settle(app, poll_snap, changed, asked, tx);
+    poll_state::settle(app, poll_snap, changed, asked, dormant_serviced, tx);
     changed || asked
 }
 

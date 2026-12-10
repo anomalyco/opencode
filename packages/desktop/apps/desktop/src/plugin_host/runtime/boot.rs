@@ -37,10 +37,10 @@ pub fn boot_builtin(app: &mut App, id: &str) {
 /// Discovers and starts the plugins once the window's waker exists (`--no-plugins` skips it).
 pub fn setup(app: &mut App, waker: Waker) {
     let host = &mut app.plugins;
-    let wrapped = host.set_waker(waker);
-    host.shared.images.borrow_mut().start(wrapped.clone());
-    host.shared.videos.borrow_mut().start(wrapped.clone());
-    host.shared.audio.borrow_mut().start(wrapped);
+    let media = host.set_waker(waker);
+    host.shared.images.borrow_mut().start(media.clone());
+    host.shared.videos.borrow_mut().start(media.clone());
+    host.shared.audio.borrow_mut().start(media);
     if host.boot.is_started() || crate::flag("--no-plugins") {
         return;
     }

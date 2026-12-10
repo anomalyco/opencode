@@ -1,13 +1,13 @@
 //! Explicit per-window quiescent poll gate (`PluginPollState`) for awake plugin VMs.
 //!
 //! When all running window and app-half VMs are clean—no pending events, requests, media/embed/
-//! timeline/watcher/process/socket/dormant work, no changed watched/transcript stamps, no waker
-//! or script-version bumps, no newly armed earlier `Script::next_deadline()`, and `now` strictly
-//! before both `next_vm_timer_at` and `next_sleep_check_at`—`lifecycle::poll` skips `script.poll`
-//! FFI calls, media polls, and active-sleep sweeps.
+//! timeline/watcher/process/socket/dormant work, no changed watched/transcript/active_render_anchor
+//! stamps, no waker or script-version bumps, no newly armed earlier `Script::next_deadline()` or
+//! `next_dormant_at`, and `now` strictly before `next_vm_timer_at`, `next_dormant_at`, and
+//! `next_sleep_check_at`—`lifecycle::poll` skips `script.poll` FFI, media polls, and sleep sweeps.
 
 use std::cell::Cell;
-use std::sync::atomic::Ordering;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use rune::{Tx, WakeKey};
 
@@ -24,6 +24,111 @@ pub(crate) const QUIESCENT_SLEEP_CHECK_SECS: f64 = 1.0;
 /// live deferred-task deadline (`Script::next_deadline()`), including timers armed outside
 /// `Script::poll` (for example via `spawn_fn_with(..., None)` or `eval_fn`).
 const PLUGIN_TIMER_WAKE_KEY: WakeKey = WakeKey::new(0x706c_675f_746d_7231);
+
+/// Explicit readiness of dormant plugin wake work on a window.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum DormantReadiness {
+    Idle,
+    DueAfter(f64),
+    ReadyNow,
+}
+
+/// Monotonic even `WakeKey` allocator (`+2`, disjoint from odd hashed keys like `cold_pack`)
+/// so multiple `App` / `Dormant` instances (e.g. Storybook) never collide on dormant idle wakes.
+static NEXT_DORMANT_WAKE_KEY: AtomicU64 = AtomicU64::new(0x646f_726d_616e_0000);
+
+/// Explicit state machine tracking a window's keyed wake for deferred dormant `Wait::Idle`
+/// plugins (`quiet < idle::AFTER`) or launch-trace holds, stored in `tx.clock()` coordinates.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+enum DormantWakeState {
+    #[default]
+    Disarmed,
+    Armed {
+        due_clock: f64,
+    },
+}
+
+#[derive(Clone, Copy, Debug)]
+enum DormantWakeEvent {
+    Sync { now: f64, due_clock: Option<f64> },
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum DormantWakeEffect {
+    None,
+    Arm(f64),
+    Cancel,
+}
+
+fn step_dormant_wake(state: &mut DormantWakeState, event: DormantWakeEvent) -> DormantWakeEffect {
+    let DormantWakeEvent::Sync { now, due_clock } = event;
+    match (*state, due_clock) {
+        (DormantWakeState::Disarmed, None) => DormantWakeEffect::None,
+        (DormantWakeState::Armed { .. }, None) => {
+            *state = DormantWakeState::Disarmed;
+            DormantWakeEffect::Cancel
+        }
+        (_, Some(due)) if !due.is_finite() => {
+            if matches!(*state, DormantWakeState::Armed { .. }) {
+                *state = DormantWakeState::Disarmed;
+                DormantWakeEffect::Cancel
+            } else {
+                DormantWakeEffect::None
+            }
+        }
+        // Keep the armed wake untouched while strictly in the future and no meaningfully earlier
+        // deadline arrived: prevents per-frame `TxCold` churn from `quiet_for()` jitter or active
+        // input sliding `now + (AFTER - quiet)` forward.
+        (DormantWakeState::Armed { due_clock: armed }, Some(due))
+            if due > now && armed > now + 1e-6 && due + 1e-2 >= armed =>
+        {
+            DormantWakeEffect::None
+        }
+        (_, Some(due)) => {
+            *state = DormantWakeState::Armed { due_clock: due };
+            DormantWakeEffect::Arm(due)
+        }
+    }
+}
+
+/// Per-`Dormant` interior-mutable keyed wake handle with a unique even `WakeKey`.
+pub(super) struct DormantWake {
+    state: Cell<DormantWakeState>,
+    key: WakeKey,
+}
+
+impl Default for DormantWake {
+    fn default() -> Self {
+        Self {
+            state: Cell::new(DormantWakeState::Disarmed),
+            key: WakeKey::new(NEXT_DORMANT_WAKE_KEY.fetch_add(2, Ordering::Relaxed)),
+        }
+    }
+}
+
+impl DormantWake {
+    /// Syncs this instance's keyed wake against `readiness` on `tx` and returns the armed
+    /// `tx.clock()` deadline, if any.
+    pub(super) fn sync(&self, readiness: DormantReadiness, tx: &mut Tx) -> Option<f64> {
+        let now = tx.clock();
+        let due_clock = match readiness {
+            DormantReadiness::DueAfter(rem) if rem.is_finite() => Some(now + rem.max(0.0)),
+            _ => None,
+        };
+        let mut state = self.state.get();
+        let effect = step_dormant_wake(&mut state, DormantWakeEvent::Sync { now, due_clock });
+        self.state.set(state);
+        match effect {
+            DormantWakeEffect::None => {}
+            DormantWakeEffect::Arm(due) => tx.wake_at_key(self.key, due),
+            DormantWakeEffect::Cancel => tx.cancel_wake(self.key),
+        }
+        match state {
+            DormantWakeState::Disarmed => None,
+            DormantWakeState::Armed { due_clock } => Some(due_clock),
+        }
+    }
+}
 
 /// Maximum tolerated per-frame sample jitter (seconds) before re-anchoring a window's cached
 /// `window_now - app_now` clock offset.
@@ -143,10 +248,12 @@ pub(crate) enum PluginPollState {
     Quiescent {
         armed_at: f64,
         next_vm_timer_at: Option<f64>,
+        next_dormant_at: Option<f64>,
         next_sleep_check_at: f64,
         watched_stamp: u64,
         transcript_stamp: (u64, u64),
         session_signal_seq: (u64, u64),
+        active_render_anchor: u64,
         epoch: u64,
         store_gen: u64,
         wake_seq: u64,
@@ -159,9 +266,11 @@ pub(crate) enum PluginPollState {
 pub(crate) struct QuiescentProbe {
     pub(crate) now: f64,
     pub(crate) live_next_timer_at: Option<f64>,
+    pub(crate) live_dormant_at: Option<f64>,
     pub(crate) watched_stamp: u64,
     pub(crate) transcript_stamp: (u64, u64),
     pub(crate) session_signal_seq: (u64, u64),
+    pub(crate) active_render_anchor: u64,
     pub(crate) any_running_watches_raw_transcript: bool,
     pub(crate) any_running_watches_session_transcript: bool,
     pub(crate) epoch: u64,
@@ -180,9 +289,11 @@ pub(crate) enum PollEvent {
     Settled {
         now: f64,
         next_vm_timer_at: Option<f64>,
+        next_dormant_at: Option<f64>,
         watched_stamp: u64,
         transcript_stamp: (u64, u64),
         session_signal_seq: (u64, u64),
+        active_render_anchor: u64,
         epoch: u64,
         store_gen: u64,
         wake_seq: u64,
@@ -210,10 +321,12 @@ pub(crate) fn step(state: &mut PluginPollState, event: PollEvent) -> PollEffect 
             PluginPollState::Quiescent {
                 armed_at,
                 next_vm_timer_at,
+                next_dormant_at,
                 next_sleep_check_at,
                 watched_stamp,
                 transcript_stamp,
                 session_signal_seq,
+                active_render_anchor,
                 epoch,
                 store_gen,
                 wake_seq,
@@ -221,19 +334,27 @@ pub(crate) fn step(state: &mut PluginPollState, event: PollEvent) -> PollEffect 
             },
             PollEvent::Check(p),
         ) => {
-            // A timer newly armed (or moved earlier) while quiescent breaks quiescence so
-            // `lifecycle::poll` runs and syncs the keyed frame wake for the new deadline.
+            // A timer or dormant idle deadline newly armed (or moved earlier) while quiescent
+            // breaks quiescence so `lifecycle::poll` runs and syncs keyed wakes cleanly.
             let timer_armed_earlier = match (next_vm_timer_at, p.live_next_timer_at) {
                 (None, Some(_)) => true,
                 (Some(cached), Some(live)) => live < cached,
                 _ => false,
             };
+            let dormant_armed_earlier = match (next_dormant_at, p.live_dormant_at) {
+                (None, Some(_)) => true,
+                (Some(cached), Some(live)) => live < cached,
+                _ => false,
+            };
             let effective_timer = p.live_next_timer_at;
+            let effective_dormant = p.live_dormant_at;
             let clock_ok = p.now.is_finite()
                 && p.now >= armed_at
                 && p.now + 1e-6 < next_sleep_check_at
                 && !timer_armed_earlier
-                && effective_timer.is_none_or(|t| p.now + 1e-6 < t);
+                && !dormant_armed_earlier
+                && effective_timer.is_none_or(|t| p.now + 1e-6 < t)
+                && effective_dormant.is_none_or(|t| p.now + 1e-6 < t);
             let raw_transcript_ok =
                 !p.any_running_watches_raw_transcript || p.transcript_stamp == transcript_stamp;
             let session_transcript_ok =
@@ -244,6 +365,7 @@ pub(crate) fn step(state: &mut PluginPollState, event: PollEvent) -> PollEffect 
                 && p.watched_stamp == watched_stamp
                 && raw_transcript_ok
                 && session_transcript_ok
+                && p.active_render_anchor == active_render_anchor
                 && p.epoch == epoch
                 && p.store_gen == store_gen
                 && p.wake_seq == wake_seq
@@ -252,14 +374,17 @@ pub(crate) fn step(state: &mut PluginPollState, event: PollEvent) -> PollEffect 
                 if p.transcript_stamp != transcript_stamp
                     || p.session_signal_seq != session_signal_seq
                     || effective_timer.map(f64::to_bits) != next_vm_timer_at.map(f64::to_bits)
+                    || effective_dormant.map(f64::to_bits) != next_dormant_at.map(f64::to_bits)
                 {
                     *state = PluginPollState::Quiescent {
                         armed_at,
                         next_vm_timer_at: effective_timer,
+                        next_dormant_at: effective_dormant,
                         next_sleep_check_at,
                         watched_stamp,
                         transcript_stamp: p.transcript_stamp,
                         session_signal_seq: p.session_signal_seq,
+                        active_render_anchor,
                         epoch,
                         store_gen,
                         wake_seq,
@@ -278,9 +403,11 @@ pub(crate) fn step(state: &mut PluginPollState, event: PollEvent) -> PollEffect 
             PollEvent::Settled {
                 now,
                 next_vm_timer_at,
+                next_dormant_at,
                 watched_stamp,
                 transcript_stamp,
                 session_signal_seq,
+                active_render_anchor,
                 epoch,
                 store_gen,
                 wake_seq,
@@ -293,14 +420,17 @@ pub(crate) fn step(state: &mut PluginPollState, event: PollEvent) -> PollEffect 
                 && app_half_clean
                 && now.is_finite()
                 && next_vm_timer_at.is_none_or(|t| now + 1e-6 < t)
+                && next_dormant_at.is_none_or(|t| now + 1e-6 < t)
             {
                 *state = PluginPollState::Quiescent {
                     armed_at: now,
                     next_vm_timer_at,
+                    next_dormant_at,
                     next_sleep_check_at: now + QUIESCENT_SLEEP_CHECK_SECS,
                     watched_stamp,
                     transcript_stamp,
                     session_signal_seq,
+                    active_render_anchor,
                     epoch,
                     store_gen,
                     wake_seq,
@@ -325,6 +455,28 @@ pub(crate) struct PluginPollSlot {
 
 /// Registered in `PluginHostFeature::register`.
 pub(crate) static PLUGIN_POLL_STATE: opencode_kernel::Slot<PluginPollSlot> = opencode_kernel::Slot::new();
+
+/// Polls `images`, `videos`, and `audio` only when `media_wake_seq` advanced or a store has
+/// pending work, skipping 3 `RefCell::borrow_mut()` polls on idle frames.
+pub(super) fn poll_media(
+    plugins: &PluginHost,
+) -> (bool, bool, Vec<opencode_plugin_runtime::audio::CaptureLevel>, Vec<(String, u32)>) {
+    let seq = plugins.media_wake_seq.load(Ordering::Acquire);
+    let woke = plugins.last_media_wake_seq.replace(seq) != seq;
+    let img_due = woke || plugins.shared.images.borrow().has_pending();
+    let img_c = img_due && plugins.shared.images.borrow_mut().poll();
+    let vid_due = woke || plugins.shared.videos.borrow().has_pending();
+    let (vid_c, video_c) = if vid_due {
+        let mut v = plugins.shared.videos.borrow_mut();
+        (v.poll(), v.take_changed())
+    } else { (false, Vec::new()) };
+    let aud_due = woke || plugins.shared.audio.borrow().has_pending();
+    let (aud_c, audio_lv) = if aud_due {
+        let mut a = plugins.shared.audio.borrow_mut();
+        (a.poll(), a.take_level_updates())
+    } else { (false, Vec::new()) };
+    (img_c, vid_c | aud_c, audio_lv, video_c)
+}
 
 /// Forces this window's [`PluginPollState`] to [`PluginPollState::Dirty`] immediately.
 #[inline]
@@ -404,10 +556,18 @@ fn scan_vms(plugins: &PluginHost, cur_closed_seq: u64, cur_removed_seq: u64) -> 
 }
 
 /// True when every non-VM host queue/subsystem polled by `lifecycle::poll` is completely idle.
-fn host_queues_clean(app: &App, plugins: &PluginHost, entry_epoch: u64, entry_store_gen: u64) -> bool {
+fn host_queues_clean(
+    app: &App,
+    plugins: &PluginHost,
+    entry_epoch: u64,
+    entry_store_gen: u64,
+    dormant_ready: bool,
+    timeline_anchor_synced: bool,
+) -> bool {
     if entry_epoch != epoch()
         || plugins.last_store_gen.get() != entry_store_gen
-        || dormant::has_work(app)
+        || dormant_ready
+        || !timeline_anchor_synced
         || !plugins.restarts.due.is_empty()
         || plugins.dormant.records.is_dirty()
         || !plugins.dormant.catch_up.is_empty()
@@ -428,7 +588,6 @@ fn host_queues_clean(app: &App, plugins: &PluginHost, entry_epoch: u64, entry_st
     slots
         .try_untracked(&crate::plugin_host::native::embeds::machine::EMBEDS)
         .is_none_or(|e| e.entries.is_empty() && e.pending_cdp.is_empty() && e.inbound_messages.is_empty())
-        && !services::timeline::has_render_reader(app)
         && slots
             .try_untracked(&services::timeline::TIMELINE_NAV)
             .is_none_or(|t| matches!(t.state, services::timeline::TimelineNavState::Idle))
@@ -471,7 +630,18 @@ pub(crate) fn check_quiescent(app: &App, snap: PollSnap, tx: &mut Tx) -> bool {
     let cur_closed_seq = services::app_meta::host_window_closed_seq();
     let cur_removed_seq = services::app_meta::workspace_removed_seq();
     let scan = scan_vms(plugins, cur_closed_seq, cur_removed_seq);
-    let host_idle_clean = scan.queues_clean && host_queues_clean(app, plugins, snap.entry_epoch, snap.entry_store_gen);
+    let dormant_state = dormant::readiness(app, tx.input_waiting());
+    let dormant_ready = matches!(dormant_state, dormant::DormantReadiness::ReadyNow);
+    let (active_render_anchor, timeline_anchor_synced) = services::timeline::render_anchor_state(app);
+    let host_idle_clean = scan.queues_clean
+        && host_queues_clean(
+            app,
+            plugins,
+            snap.entry_epoch,
+            snap.entry_store_gen,
+            dormant_ready,
+            timeline_anchor_synced,
+        );
     let (app_half_clean, app_now, app_next_timer) = if host_idle_clean {
         let app_now = app_half::clock_now(snap.now);
         let (clean, next) = app_half::probe_idle(app, app_now, snap.entry_epoch, snap.entry_store_gen);
@@ -486,11 +656,20 @@ pub(crate) fn check_quiescent(app: &App, snap: PollSnap, tx: &mut Tx) -> bool {
         if let Some(slot) = app.kernel.slots.try_untracked(&PLUGIN_POLL_STATE) {
             sync_timer_wake(slot, snap.now, None, tx);
         }
-        return host_idle_clean && app_half_clean;
+        if host_idle_clean && app_half_clean {
+            let _ = dormant::sync_idle_wake(app, dormant_state, tx);
+            return true;
+        }
+        return false;
     }
 
     let Some(slot) = app.kernel.slots.try_untracked(&PLUGIN_POLL_STATE) else {
         return false;
+    };
+    let live_dormant_at = if host_idle_clean {
+        dormant::sync_idle_wake(app, dormant_state, tx)
+    } else {
+        None
     };
     let translated_app_timer = app_next_timer
         .map(|due| translate_app_deadline(slot, snap.now, app_now, due));
@@ -503,9 +682,11 @@ pub(crate) fn check_quiescent(app: &App, snap: PollSnap, tx: &mut Tx) -> bool {
         PollEvent::Check(QuiescentProbe {
             now: snap.now,
             live_next_timer_at,
+            live_dormant_at,
             watched_stamp: snap.watched_stamp,
             transcript_stamp: snap.transcript_stamp,
             session_signal_seq,
+            active_render_anchor,
             any_running_watches_raw_transcript: scan.any_watches_raw_transcript,
             any_running_watches_session_transcript: scan.any_watches_session_transcript,
             epoch: snap.entry_epoch,
@@ -530,11 +711,17 @@ pub(crate) fn check_quiescent(app: &App, snap: PollSnap, tx: &mut Tx) -> bool {
 /// waker, epoch, or store races, and syncs [`PLUGIN_TIMER_WAKE_KEY`] to the exact earliest
 /// `Script::next_deadline()` (with process-wide `AppHalf` deadlines translated onto this window's
 /// clock domain).
-pub(crate) fn settle(app: &App, snap: PollSnap, changed: bool, asked: bool, tx: &mut Tx) {
-    let Some(slot) = app.kernel.slots.try_untracked(&PLUGIN_POLL_STATE) else {
-        return;
-    };
+pub(crate) fn settle(app: &App, snap: PollSnap, changed: bool, asked: bool, dormant_serviced: bool, tx: &mut Tx) {
+    let Some(slot) = app.kernel.slots.try_untracked(&PLUGIN_POLL_STATE) else { return; };
     let plugins = rune::Tracked::untracked(&app.plugins);
+    let dormant_state = dormant::readiness(app, tx.input_waiting());
+    // If `dormant::poll` was skipped this turn and work became ready mid-poll, arm an immediate
+    // next-frame wake instead of cancelling the key so the ready dormant plugin wakes next tick.
+    let wake_readiness = match dormant_state {
+        DormantReadiness::ReadyNow if !dormant_serviced => DormantReadiness::DueAfter(0.0),
+        other => other,
+    };
+    let next_dormant_at = dormant::sync_idle_wake(app, wake_readiness, tx);
     if !allow_quiesce() || changed || asked {
         let window_timer = earliest_window_timer_at(plugins);
         let app_timer = app_half::next_timer_at().map(|due| {
@@ -560,10 +747,19 @@ pub(crate) fn settle(app: &App, snap: PollSnap, changed: bool, asked: bool, tx: 
     let cur_removed_seq = services::app_meta::workspace_removed_seq();
     let scan = scan_vms(plugins, cur_closed_seq, cur_removed_seq);
     let any_live_vm = scan.has_running_vm || app_half::has_running();
+    let dormant_ready = matches!(dormant_state, dormant::DormantReadiness::ReadyNow);
+    let (active_render_anchor, timeline_anchor_synced) = services::timeline::render_anchor_state(app);
     let host_idle_clean = no_concurrent_wake
         && any_live_vm
         && scan.queues_clean
-        && host_queues_clean(app, plugins, exit_epoch, exit_store_gen);
+        && host_queues_clean(
+            app,
+            plugins,
+            exit_epoch,
+            exit_store_gen,
+            dormant_ready,
+            timeline_anchor_synced,
+        );
     let app_now = app_half::clock_now(snap.now);
     let (app_half_clean, app_next_timer) = if host_idle_clean {
         app_half::probe_idle(app, app_now, exit_epoch, exit_store_gen)
@@ -580,9 +776,11 @@ pub(crate) fn settle(app: &App, snap: PollSnap, changed: bool, asked: bool, tx: 
         PollEvent::Settled {
             now: snap.now,
             next_vm_timer_at,
+            next_dormant_at,
             watched_stamp: snap.watched_stamp,
             transcript_stamp: snap.transcript_stamp,
             session_signal_seq,
+            active_render_anchor,
             epoch: exit_epoch,
             store_gen: exit_store_gen,
             wake_seq: exit_wake_seq,

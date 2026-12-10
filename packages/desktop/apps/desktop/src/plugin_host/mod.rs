@@ -344,8 +344,13 @@ pub struct PluginHost {
     /// The window's waker, for process output and finished work.
     pub waker: Option<rune::Waker>,
     /// Incremented on every invocation of the wrapped plugin `waker` so `PluginPollState` wakes
-    /// from quiescence in O(1) on background completions, processes, sockets, watchers, and media.
+    /// from quiescence in O(1) on background completions, processes, sockets, and watchers.
     pub(crate) wake_seq: std::sync::Arc<std::sync::atomic::AtomicU64>,
+    /// Incremented on media (`images`/`videos`/`audio`) wakes so media decodes wake the window
+    /// and media poll without bumping `wake_seq` (which breaks JS VM quiescence).
+    pub(crate) media_wake_seq: std::sync::Arc<std::sync::atomic::AtomicU64>,
+    /// Last `media_wake_seq` observed when `lifecycle::poll` polled media stores.
+    pub(crate) last_media_wake_seq: Cell<u64>,
     /// The appearance the last surface rendered in.
     pub dark: Cell<bool>,
     /// The pointer's heading over a popover's flyout rows, and where their open list is.
@@ -410,16 +415,20 @@ pub struct PluginHost {
 }
 
 impl PluginHost {
-    /// Installs `waker` wrapped with an atomic counter bump on `self.wake_seq` and returns the
-    /// wrapped waker for media/watcher subsystems sharing the same window.
+    /// Installs `waker` wrapped with `self.wake_seq` for VMs/processes/watchers/sockets and
+    /// returns a separate media waker bumping `self.media_wake_seq` without waking JS VMs.
     pub(crate) fn set_waker(&mut self, waker: rune::Waker) -> rune::Waker {
         let seq = std::sync::Arc::clone(&self.wake_seq);
-        let wrapped: rune::Waker = std::sync::Arc::new(move || {
+        let vm_inner = std::sync::Arc::clone(&waker);
+        self.waker = Some(std::sync::Arc::new(move || {
             seq.fetch_add(1, std::sync::atomic::Ordering::Release);
+            vm_inner();
+        }));
+        let media_seq = std::sync::Arc::clone(&self.media_wake_seq);
+        std::sync::Arc::new(move || {
+            media_seq.fetch_add(1, std::sync::atomic::Ordering::Release);
             waker();
-        });
-        self.waker = Some(wrapped.clone());
-        wrapped
+        })
     }
 
     /// Whether a plugin dialog is open.
