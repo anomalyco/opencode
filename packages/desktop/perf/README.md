@@ -88,6 +88,20 @@ What 0.44.1 does with this bench on Windows (24 Nov 2026, `exp_e20f7c`, `rec_7ec
 - **`strobe record --bench launch.bench.ts#warm` keeps no native samples** while the installed deep helper is another build's (`0 samples`: strobe's own sampler takes one sample per 2 ms of a thread's CPU and a launch's threads end first). Stacks of a launch still come from a process created suspended with `strobe record pid:<n> --probes deep` attached before it is resumed.
 - Values print in µs (`--unit`), and `strobe run --plan` estimates the pairs and time of a command comparison without running it.
 
+## launch-spans.ts: the steps after the first frame
+
+A run with `--launch-trace <file>` records Rune's startup spans: the first frame's `on_ready` (`startup.ready`), the OS hooks (`startup.hooks`, each `startup.hook.*` inside it), the GPU's start (`startup.gpu.start`, holding `startup.gpu.warm_copy`, `startup.gpu.spawn` and maybe `startup.dxgi_probe`), the GPU-ready wakes (`startup.gpu.ready.<n>`) and the first input (`startup.input.first`). `--launch-marks` alone and an untraced run record none (`RUNE_STARTUP_SPANS=1` turns them on for any run). `launch.bench.ts` records none either: its measured launches print `--launch-marks`, and the trace of its profile launches is deleted.
+
+```powershell
+# One file per condition: the cold launches in one, the warm in another.
+foreach ($i in 1..10) { & $exe --server $url --launch-trace "$work\warm.jsonl" --launch-trace-quit 4000 | Out-Null }
+bun perf/launch-spans.ts "$work\cold.jsonl" "$work\warm.jsonl"          # --each: every launch; --json: for a script
+```
+
+- **Pairs.** A span is one step's `.begin` and `.end`. A step with one of them, or only an outcome (`skipped_cpu_only`), is unavailable in that launch, not zero; the table counts both.
+- **No totals.** Spans nest and some end on another thread, so their times are never added up: each row names the tightest span it falls in.
+- **Skipped lines.** A launch handed to a running copy (`windows: 0`), a run with no first frame (headless, failed), a build without spans and a cut-off line are counted and left out. Of two lines with one pid, the last counts.
+- **A fair comparison.** At least 10 cold and 10 warm Windows launches of one exe, renderer, window size and session, with the same cache state and the same input (or none) at the same time. Compare one with an untraced or `--launch-marks` launch to see what recording costs.
 ## Not covered yet
 
 The browser pane restored, an update pending. A window restored with its side panel open, two saved windows and a launch from a folder a virus scanner reads are measured by hand (the app's own launch trace under `strobe run`), not by a case here.

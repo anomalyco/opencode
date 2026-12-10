@@ -6,6 +6,9 @@
 //! `plugins.started`, `server.answered`, `content.live`, `quit.saved`, `storage.flushed`, …)
 //! share one list.
 //!
+//! The file's run also records Rune's startup spans (`begin`): `perf/launch-spans.ts` pairs
+//! each step's `.begin` and `.end` marks and summarises them across launches.
+//!
 //! `pixels.stable` is the last frame after `content.live` that changed what the window shows, once
 //! nothing has changed for [`STILL`]: a fade still running keeps it back. "What it shows" is every
 //! element's place, opacity, scale, text and loop phase, hashed per frame (a frame drawn again
@@ -121,6 +124,13 @@ pub fn begin() {
         Boot { at, since_created: now.saturating_sub(created).saturating_mul(100), created, faults: page_faults(), #[cfg(target_os = "windows")] tsc: tsc() }
     });
     mark("main.entered");
+    // A run that writes a trace file times Rune's startup spans too (`startup.<step>.begin` /
+    // `.end` in `marks_ns`, an outcome under the step's name in `notes`), before the window and
+    // its first frame start them. Not `on()`: `--launch-marks` and a traced quit alone keep the
+    // spans off, as an untraced run does unless `RUNE_STARTUP_SPANS=1` asks for them.
+    if crate::arg("--launch-trace").is_some() {
+        rune::marks::record_spans();
+    }
     #[cfg(target_os = "windows")]
     super::io_trace::start();
 }
