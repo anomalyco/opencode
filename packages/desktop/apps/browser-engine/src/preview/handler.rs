@@ -28,7 +28,8 @@ use cef::{
 };
 
 use super::handle_path::{OpenOutcome, RootPin, open_verified_file};
-use super::{PendingProxy, PreviewGrant, PreviewKind, PreviewRegistry, WaitingRead};
+use super::proxy::ProxyEvent;
+use super::{PendingProxy, PreviewGrant, PreviewKind, PreviewRegistry};
 use crate::output::Output;
 use crate::wire::EngineMsg;
 
@@ -39,14 +40,10 @@ const LOCAL_READ_CHUNK_MAX: usize = 64 * 1024;
 // across main frames, sub-frames, subresources, `fetch`, and Web Workers (`notes/review-rd281.md`).
 wrap_scheme_handler_factory! {
     struct FileSchemeBanFactory;
-
     impl SchemeHandlerFactory {
         fn create(
-            &self,
-            _browser: Option<&mut Browser>,
-            _frame: Option<&mut Frame>,
-            _scheme_name: Option<&CefString>,
-            _request: Option<&mut Request>,
+            &self, _browser: Option<&mut Browser>, _frame: Option<&mut Frame>,
+            _scheme_name: Option<&CefString>, _request: Option<&mut Request>,
         ) -> Option<ResourceHandler> {
             Some(FileSchemeDenyHandler::new())
         }
@@ -55,20 +52,14 @@ wrap_scheme_handler_factory! {
 
 wrap_resource_handler! {
     struct FileSchemeDenyHandler;
-
     impl ResourceHandler {
         fn open(
-            &self,
-            _request: Option<&mut Request>,
-            handle_request: Option<&mut ::std::os::raw::c_int>,
+            &self, _request: Option<&mut Request>, handle_request: Option<&mut ::std::os::raw::c_int>,
             _callback: Option<&mut Callback>,
         ) -> ::std::os::raw::c_int {
-            if let Some(h) = handle_request {
-                *h = 1;
-            }
+            if let Some(h) = handle_request { *h = 1; }
             0
         }
-
         fn cancel(&self) {}
     }
 }
@@ -77,13 +68,52 @@ wrap_resource_handler! {
 pub fn ban_file_scheme(ctx: &RequestContext) {
     let mut factory = FileSchemeBanFactory::new();
     let ok = ctx.register_scheme_handler_factory(
-        Some(&CefString::from("file")),
-        Some(&CefString::from("")),
-        Some(&mut factory),
+        Some(&CefString::from("file")), Some(&CefString::from("")), Some(&mut factory),
     );
     if ok == 0 {
         eprintln!("browser-engine: register_scheme_handler_factory(file) returned 0");
     }
+}
+
+fn resolve_workspace_rel(
+    grant: &PreviewGrant,
+    out_tx: &Output,
+    url: &str,
+    browser_initiated: bool,
+) -> Option<(String, bool)> {
+    let (root, document, home, is_windows) = match &grant.kind {
+        PreviewKind::Local { root, document, home, .. } => (root.as_str(), document.as_str(), home.as_deref(), cfg!(windows)),
+        PreviewKind::Remote { root, document, .. } => (root.as_str(), document.as_str(), None, root_is_windows(root)),
+        PreviewKind::Artifact { .. } => return None,
+    };
+    let Some((rel, _)) = parse_preview_url(url, &grant.grant_host, is_windows) else {
+        grant.mark_denied(out_tx);
+        return None;
+    };
+    let entry = rel == document && browser_initiated && grant.take_entry();
+    if !preview_allowed(root, document, &rel, entry, home) {
+        grant.mark_denied(out_tx);
+        return None;
+    }
+    Some((rel, entry))
+}
+
+fn start_proxy_handler(
+    grant: &Arc<PreviewGrant>,
+    registry: &Arc<PreviewRegistry>,
+    out_tx: &Output,
+    remote_rel: Option<String>,
+    range: Option<String>,
+    path: String,
+    method: String,
+) -> Option<ResourceHandler> {
+    let (req_id, proxy) = registry.register_proxy(
+        grant.tab_id, grant.clone(), out_tx.clone(), method == "HEAD", remote_rel, range.clone(),
+    )?;
+    let _ = out_tx.send(EngineMsg::PreviewFetch {
+        req_id, tab_id: grant.tab_id, kind: grant.kind.tag(), path, method, range,
+    });
+    Some(ProxyResourceHandler::new(req_id, proxy, registry.clone()))
 }
 
 wrap_scheme_handler_factory! {
@@ -95,131 +125,53 @@ wrap_scheme_handler_factory! {
 
     impl SchemeHandlerFactory {
         fn create(
-            &self,
-            _browser: Option<&mut Browser>,
-            _frame: Option<&mut Frame>,
-            _scheme_name: Option<&CefString>,
-            request: Option<&mut Request>,
+            &self, _browser: Option<&mut Browser>, _frame: Option<&mut Frame>,
+            _scheme_name: Option<&CefString>, request: Option<&mut Request>,
         ) -> Option<ResourceHandler> {
             let req = request?;
-            if !self.grant.is_ready() {
-                return None;
-            }
+            if !self.grant.is_ready() { return None; }
             let req_id = req.identifier();
             if req_id == 0 {
                 self.grant.mark_denied(&self.out_tx);
                 return None;
             }
             let method = CefString::from(&req.method()).to_string().to_ascii_uppercase();
-            if method != "GET" && method != "HEAD" {
-                return None;
-            }
-            let head_only = method == "HEAD";
+            if method != "GET" && method != "HEAD" { return None; }
             let url = CefString::from(&req.url()).to_string();
             // Fail closed: every `oc-preview://` request MUST have been validated and recorded by
             // `TabRequestHandler` or `ContextPool`'s `IsolatedContextHandler` (`frame == None` workers).
-            let Some(rec) = self.grant.take_initiator(req_id) else {
+            let Some(rec) = self.grant.take_initiator(req_id).filter(|r| r.allowed) else {
                 self.grant.mark_denied(&self.out_tx);
                 return None;
             };
-            if !rec.allowed {
-                self.grant.mark_denied(&self.out_tx);
-                return None;
-            }
-            let browser_initiated = rec.browser_initiated;
             let raw_range = {
                 let raw = CefString::from(&req.header_by_name(Some(&CefString::from("Range")))).to_string();
                 (!raw.trim().is_empty()).then_some(raw)
             };
-
             match &self.grant.kind {
                 PreviewKind::Local { root, pin, document, home } => {
-                    let Some((rel, _)) = parse_preview_url(&url, &self.grant.grant_host, cfg!(windows)) else {
-                        self.grant.mark_denied(&self.out_tx);
-                        return None;
-                    };
-                    let entry = rel == *document && browser_initiated && self.grant.take_entry();
                     // Fast in-memory lexical gate on the IO thread; all disk syscalls run in `open()`
                     // on `PreviewIoPool` off CEF's IO thread.
-                    if !preview_allowed(root, document, &rel, entry, home.as_deref()) {
-                        self.grant.mark_denied(&self.out_tx);
-                        return None;
-                    }
-                    let req_spec = LocalOpenSpec {
-                        root: root.clone(),
-                        pin: pin.clone(),
-                        document: document.clone(),
-                        rel,
-                        entry,
-                        home: home.clone(),
-                        head_only,
-                        range_header: raw_range,
+                    let (rel, entry) = resolve_workspace_rel(&self.grant, &self.out_tx, &url, rec.browser_initiated)?;
+                    let spec = LocalOpenSpec {
+                        root: root.clone(), pin: pin.clone(), document: document.clone(), rel, entry,
+                        home: home.clone(), head_only: method == "HEAD", range_header: raw_range,
                     };
                     Some(LocalFileResourceHandler::new(
-                        self.grant.clone(),
-                        self.registry.clone(),
-                        self.out_tx.clone(),
-                        Arc::new(Mutex::new(LocalState::pending(req_spec))),
+                        self.grant.clone(), self.registry.clone(), self.out_tx.clone(),
+                        Arc::new(Mutex::new(LocalPhase::Pending(Box::new(spec)))),
                     ))
                 }
-                PreviewKind::Remote { root, document, .. } => {
-                    let Some((rel, _)) =
-                        parse_preview_url(&url, &self.grant.grant_host, root_is_windows(root))
-                    else {
-                        self.grant.mark_denied(&self.out_tx);
-                        return None;
-                    };
-                    let entry = rel == *document && browser_initiated && self.grant.take_entry();
-                    if !preview_allowed(root, document, &rel, entry, None) {
-                        self.grant.mark_denied(&self.out_tx);
-                        return None;
-                    }
+                PreviewKind::Remote { .. } => {
+                    let (rel, _) = resolve_workspace_rel(&self.grant, &self.out_tx, &url, rec.browser_initiated)?;
                     // Per-segment percent-encode `rel` and validate single-range syntax before host fetch.
-                    let encoded_rel = encode_rel_path(&rel);
-                    let safe_range = normalize_range_header(raw_range.as_deref());
-                    let Some((req_id, proxy)) = self.registry.register_proxy(
-                        self.grant.tab_id,
-                        self.grant.clone(),
-                        self.out_tx.clone(),
-                        head_only,
-                        Some(rel),
-                        safe_range.clone(),
-                    ) else {
-                        return None;
-                    };
-                    let _ = self.out_tx.send(EngineMsg::PreviewFetch {
-                        req_id,
-                        tab_id: self.grant.tab_id,
-                        kind: self.grant.kind.tag(),
-                        path: encoded_rel,
-                        method,
-                        range: safe_range,
-                    });
-                    Some(ProxyResourceHandler::new(req_id, proxy, self.registry.clone(), false))
+                    let encoded = encode_rel_path(&rel);
+                    let range = normalize_range_header(raw_range.as_deref());
+                    start_proxy_handler(&self.grant, &self.registry, &self.out_tx, Some(rel), range, encoded, method)
                 }
                 PreviewKind::Artifact { artifact_id } => {
-                    let Some((_, route)) = artifact_resource(&url, &self.grant.grant_host, artifact_id) else {
-                        return None;
-                    };
-                    let Some((req_id, proxy)) = self.registry.register_proxy(
-                        self.grant.tab_id,
-                        self.grant.clone(),
-                        self.out_tx.clone(),
-                        head_only,
-                        None,
-                        None,
-                    ) else {
-                        return None;
-                    };
-                    let _ = self.out_tx.send(EngineMsg::PreviewFetch {
-                        req_id,
-                        tab_id: self.grant.tab_id,
-                        kind: self.grant.kind.tag(),
-                        path: route,
-                        method,
-                        range: None,
-                    });
-                    Some(ProxyResourceHandler::new(req_id, proxy, self.registry.clone(), true))
+                    let (_, route) = artifact_resource(&url, &self.grant.grant_host, artifact_id)?;
+                    start_proxy_handler(&self.grant, &self.registry, &self.out_tx, None, None, route, method)
                 }
             }
         }
@@ -237,41 +189,177 @@ struct LocalOpenSpec {
     range_header: Option<String>,
 }
 
-struct LocalState {
-    canceled: bool,
-    open_spec: Option<LocalOpenSpec>,
-    file: Option<File>,
-    head_only: bool,
+struct LocalHead {
     status: i32,
-    status_text: &'static str,
     mime: &'static str,
     charset: Option<&'static str>,
     file_size: u64,
-    offset: u64,
     advertised_len: u64,
-    remaining: u64,
     content_range: Option<String>,
+    head_only: bool,
 }
 
-impl LocalState {
-    fn pending(spec: LocalOpenSpec) -> Self {
-        let head_only = spec.head_only;
-        Self {
-            canceled: false,
-            open_spec: Some(spec),
-            file: None,
-            head_only,
-            status: 404,
-            status_text: "Not Found",
-            mime: "application/octet-stream",
-            charset: None,
-            file_size: 0,
-            offset: 0,
-            advertised_len: 0,
-            remaining: 0,
-            content_range: None,
+struct LocalReader {
+    /// `None` only while an async `skip()` or `read()` job holds the `File` on `PreviewIoPool`.
+    file: Option<File>,
+    offset: u64,
+    remaining: u64,
+}
+
+struct LocalReady {
+    head: LocalHead,
+    /// `Some` iff the response has a readable body (`!head_only && status != 416`).
+    body: Option<LocalReader>,
+}
+
+enum LocalPhase {
+    Pending(Box<LocalOpenSpec>),
+    Opening,
+    Ready(Box<LocalReady>),
+    Failed,
+    Canceled,
+}
+
+enum LocalEvent {
+    BeginOpen,
+    OpenFinished { outcome: OpenOutcome, head_only: bool, range_header: Option<String> },
+    BeginSkip(i64),
+    SkipFinished { file: File, next_offset: u64, skip: u64, seek_ok: bool },
+    BeginRead(u64),
+    ReadFinished { file: File, buf: Vec<u8>, res: std::io::Result<usize>, data_out_addr: usize },
+    Cancel,
+}
+
+enum LocalEffect {
+    None,
+    Open(Box<LocalOpenSpec>),
+    OpenResult { ok: bool, notify_denied: bool },
+    Skip { file: File, next_offset: u64, skip: u64 },
+    Read { file: File, want: usize },
+    Sync(i64, i32),
+}
+
+fn ready_body(phase: &mut LocalPhase, failed: bool) -> Option<(&LocalHead, &mut LocalReader)> {
+    if failed { return None; }
+    let LocalPhase::Ready(r) = phase else { return None };
+    let LocalReady { head, body } = &mut **r;
+    body.as_mut().map(|b| (&*head, b))
+}
+
+fn step_local(phase: &mut LocalPhase, event: LocalEvent, revoked: bool) -> LocalEffect {
+    match event {
+        LocalEvent::Cancel => { *phase = LocalPhase::Canceled; LocalEffect::None }
+        LocalEvent::BeginOpen => {
+            if revoked || !matches!(phase, LocalPhase::Pending(_)) { return LocalEffect::None; }
+            match std::mem::replace(phase, LocalPhase::Opening) {
+                LocalPhase::Pending(spec) => LocalEffect::Open(spec),
+                _ => LocalEffect::None,
+            }
+        }
+        LocalEvent::OpenFinished { outcome, head_only, range_header } => match outcome {
+            OpenOutcome::Opened { file, verified_rel, size } => {
+                if revoked || !matches!(phase, LocalPhase::Opening) {
+                    return LocalEffect::OpenResult { ok: false, notify_denied: false };
+                }
+                let (status, content_range, advertised_len) =
+                    match parse_range(range_header.as_deref(), size) {
+                        RangeSpec::Full { length } => (200, None, length),
+                        RangeSpec::Partial { length, content_range, .. } => (206, Some(content_range), length),
+                        RangeSpec::Unsatisfiable { content_range } => (416, Some(content_range), 0),
+                    };
+                let (mime, charset) = mime_for_path(&verified_rel);
+                let head = LocalHead {
+                    status, mime, charset, file_size: size, advertised_len, content_range, head_only,
+                };
+                let body = (!head_only && status != 416)
+                    .then_some(LocalReader { file: Some(file), offset: 0, remaining: advertised_len });
+                *phase = LocalPhase::Ready(Box::new(LocalReady { head, body }));
+                LocalEffect::OpenResult { ok: true, notify_denied: false }
+            }
+            OpenOutcome::Denied | OpenOutcome::Missing => {
+                if matches!(phase, LocalPhase::Opening) { *phase = LocalPhase::Failed; }
+                LocalEffect::OpenResult { ok: false, notify_denied: matches!(outcome, OpenOutcome::Denied) }
+            }
+        },
+        LocalEvent::BeginSkip(bytes_to_skip) => {
+            if bytes_to_skip < 0 || revoked { return LocalEffect::Sync(-2, 0); }
+            let LocalPhase::Ready(r) = phase else { return LocalEffect::Sync(-2, 0) };
+            if r.head.status == 416 { return LocalEffect::Sync(-2, 0); }
+            if r.head.head_only || bytes_to_skip == 0 { return LocalEffect::Sync(bytes_to_skip, 1); }
+            let skip = bytes_to_skip as u64;
+            let Some(body) = r.body.as_mut() else { return LocalEffect::Sync(-2, 0) };
+            let Some(next_offset) = body.offset.checked_add(skip).filter(|&o| o <= r.head.file_size) else {
+                return LocalEffect::Sync(-2, 0);
+            };
+            let Some(file) = body.file.take() else { return LocalEffect::Sync(-2, 0) };
+            LocalEffect::Skip { file, next_offset, skip }
+        }
+        LocalEvent::SkipFinished { file, next_offset, skip, seek_ok } => {
+            let Some((head, body)) = ready_body(phase, revoked || !seek_ok) else {
+                return LocalEffect::Sync(-2, 0);
+            };
+            body.file = Some(file);
+            body.offset = next_offset;
+            body.remaining = head.advertised_len.min(head.file_size.saturating_sub(next_offset));
+            LocalEffect::Sync(skip as i64, 1)
+        }
+        LocalEvent::BeginRead(max_len) => {
+            if revoked { return LocalEffect::Sync(-2, 0); }
+            match phase {
+                LocalPhase::Canceled => LocalEffect::Sync(-2, 0),
+                LocalPhase::Ready(r) => {
+                    if r.head.head_only || r.head.status == 416 { return LocalEffect::Sync(0, 0); }
+                    let Some(body) = r.body.as_mut() else { return LocalEffect::Sync(0, 0) };
+                    if body.remaining == 0 { body.file = None; return LocalEffect::Sync(0, 0); }
+                    let want = max_len.min(body.remaining).min(LOCAL_READ_CHUNK_MAX as u64) as usize;
+                    let Some(file) = body.file.take() else { return LocalEffect::Sync(0, 0) };
+                    LocalEffect::Read { file, want }
+                }
+                LocalPhase::Pending(_) | LocalPhase::Opening | LocalPhase::Failed => LocalEffect::Sync(0, 0),
+            }
+        }
+        LocalEvent::ReadFinished { file, buf, res, data_out_addr } => {
+            let Some((_, body)) = ready_body(phase, revoked) else { return LocalEffect::Sync(-2, 0) };
+            match res {
+                Ok(0) => { body.remaining = 0; body.file = None; LocalEffect::Sync(0, 0) }
+                Ok(n) => {
+                    // SAFETY: `LocalPhase::Ready` under mutex guarantees `cancel()` has not run,
+                    // so CEF's `data_out` buffer of at least `bytes_to_read >= want >= n` bytes is valid.
+                    unsafe { std::ptr::copy_nonoverlapping(buf.as_ptr(), data_out_addr as *mut u8, n) };
+                    body.offset = body.offset.saturating_add(n as u64);
+                    body.remaining = body.remaining.saturating_sub(n as u64);
+                    if body.remaining > 0 { body.file = Some(file); }
+                    LocalEffect::Sync(n as i64, 1)
+                }
+                Err(_) => { body.file = None; LocalEffect::Sync(-2, 0) }
+            }
         }
     }
+}
+
+fn step_local_locked(state: &Mutex<LocalPhase>, event: LocalEvent, revoked: bool) -> LocalEffect {
+    let mut phase = state.lock().unwrap();
+    step_local(&mut phase, event, revoked)
+}
+
+fn spawn_local_io(
+    registry: &PreviewRegistry,
+    grant: &Arc<PreviewGrant>,
+    state: &Arc<Mutex<LocalPhase>>,
+    on_panic: impl FnOnce() + Send + 'static,
+    job: impl FnOnce(Arc<Mutex<LocalPhase>>, Arc<PreviewGrant>) + Send + 'static,
+) -> bool {
+    let (state_job, grant_job, state_panic) = (state.clone(), grant.clone(), state.clone());
+    registry.io().try_spawn_for(
+        grant,
+        move || {
+            let mut st = state_panic.lock().unwrap_or_else(|e| e.into_inner());
+            step_local(&mut st, LocalEvent::Cancel, true);
+            drop(st);
+            on_panic();
+        },
+        move || job(state_job, grant_job),
+    )
 }
 
 wrap_resource_handler! {
@@ -279,321 +367,146 @@ wrap_resource_handler! {
         grant: Arc<PreviewGrant>,
         registry: Arc<PreviewRegistry>,
         out_tx: Output,
-        state: Arc<Mutex<LocalState>>,
+        state: Arc<Mutex<LocalPhase>>,
     }
 
     impl ResourceHandler {
         fn open(
-            &self,
-            _request: Option<&mut Request>,
-            handle_request: Option<&mut ::std::os::raw::c_int>,
-            callback: Option<&mut Callback>,
+            &self, _request: Option<&mut Request>,
+            handle_request: Option<&mut ::std::os::raw::c_int>, callback: Option<&mut Callback>,
         ) -> ::std::os::raw::c_int {
-            if self.grant.is_revoked() {
-                if let Some(h) = handle_request {
-                    *h = 1;
-                }
-                return 0;
-            }
-            let spec = {
-                let mut st = self.state.lock().unwrap();
-                if st.canceled {
-                    None
-                } else {
-                    st.open_spec.take()
-                }
+            let fail = |h: Option<&mut ::std::os::raw::c_int>| { if let Some(h) = h { *h = 1; } 0 };
+            if self.grant.is_revoked() { return fail(handle_request); }
+            let (LocalEffect::Open(spec), Some(cb)) =
+                (step_local_locked(&self.state, LocalEvent::BeginOpen, false), callback.cloned())
+            else {
+                return fail(handle_request);
             };
-            let (Some(spec), Some(cb)) = (spec, callback.cloned()) else {
-                if let Some(h) = handle_request {
-                    *h = 1;
-                }
-                return 0;
-            };
-            let state = self.state.clone();
-            let grant = self.grant.clone();
-            let out_tx = self.out_tx.clone();
-            let cb_panic = cb.clone();
-            let state_panic = self.state.clone();
-            let spawned = self.registry.io().try_spawn_for(
-                &self.grant,
-                move || {
-                    let mut st = state_panic.lock().unwrap_or_else(|e| e.into_inner());
-                    st.canceled = true;
-                    st.file = None;
-                    drop(st);
-                    cb_panic.cancel();
-                },
-                move || {
-                    if grant.is_revoked() || state.lock().unwrap().canceled {
-                        cb.cancel();
-                        return;
-                    }
-                    match open_verified_file(
-                        &spec.root,
-                        &spec.pin,
-                        &spec.document,
-                        &spec.rel,
-                        spec.entry,
-                        spec.home.as_deref(),
-                    ) {
-                        OpenOutcome::Opened { file, verified_rel, size } => {
-                            let range = parse_range(spec.range_header.as_deref(), size);
-                            let (status, status_text, content_range, advertised_len) = match &range {
-                                RangeSpec::Full { length } => (200, "OK", None, *length),
-                                RangeSpec::Partial { length, content_range, .. } => {
-                                    (206, "Partial Content", Some(content_range.clone()), *length)
-                                }
-                                RangeSpec::Unsatisfiable { content_range } => {
-                                    (416, "Range Not Satisfiable", Some(content_range.clone()), 0)
-                                }
-                            };
-                            let (mime, charset) = mime_for_path(&verified_rel);
-                            let mut st = state.lock().unwrap();
-                            if st.canceled || grant.is_revoked() {
-                                drop(st);
-                                cb.cancel();
-                                return;
-                            }
-                            st.file = (!spec.head_only && status != 416).then_some(file);
-                            st.status = status;
-                            st.status_text = status_text;
-                            st.mime = mime;
-                            st.charset = charset;
-                            st.file_size = size;
-                            st.offset = 0;
-                            st.advertised_len = advertised_len;
-                            st.remaining = if spec.head_only || status == 416 { 0 } else { advertised_len };
-                            st.content_range = content_range;
-                            drop(st);
-                            cb.cont();
-                        }
-                        OpenOutcome::Denied => {
-                            grant.mark_denied(&out_tx);
+            let (out_tx, cb_panic) = (self.out_tx.clone(), cb.clone());
+            let spawned = spawn_local_io(
+                &self.registry, &self.grant, &self.state, move || cb_panic.cancel(),
+                move |state, grant| {
+                    let active = !grant.is_revoked() && {
+                        let st = state.lock().unwrap();
+                        matches!(&*st, LocalPhase::Opening)
+                    };
+                    if !active { cb.cancel(); return; }
+                    let outcome = open_verified_file(
+                        &spec.root, &spec.pin, &spec.document, &spec.rel, spec.entry, spec.home.as_deref(),
+                    );
+                    let ev = LocalEvent::OpenFinished {
+                        outcome, head_only: spec.head_only, range_header: spec.range_header,
+                    };
+                    match step_local_locked(&state, ev, grant.is_revoked()) {
+                        LocalEffect::OpenResult { ok: true, .. } => cb.cont(),
+                        LocalEffect::OpenResult { notify_denied, .. } => {
+                            if notify_denied { grant.mark_denied(&out_tx); }
                             cb.cancel();
                         }
-                        OpenOutcome::Missing => {
-                            cb.cancel();
-                        }
+                        _ => cb.cancel(),
                     }
                 },
             );
-            if !spawned {
-                if let Some(h) = handle_request {
-                    *h = 1;
-                }
-                return 0;
-            }
-            if let Some(h) = handle_request {
-                *h = 0;
-            }
+            if !spawned { return fail(handle_request); }
+            if let Some(h) = handle_request { *h = 0; }
             1
         }
 
         fn response_headers(
-            &self,
-            response: Option<&mut Response>,
-            response_length: Option<&mut i64>,
+            &self, response: Option<&mut Response>, response_length: Option<&mut i64>,
             _redirect_url: Option<&mut CefString>,
         ) {
-            let Some(resp) = response else { return };
-            let st = self.state.lock().unwrap();
-            resp.set_status(st.status);
-            resp.set_status_text(Some(&CefString::from(st.status_text)));
-            resp.set_mime_type(Some(&CefString::from(st.mime)));
-            if let Some(cs) = st.charset {
-                resp.set_charset(Some(&CefString::from(cs)));
-            }
-            set_preview_security_headers(resp, false, Some(st.advertised_len), st.content_range.as_deref());
-            if let Some(len) = response_length {
-                // Report full file length on 200/206 so CEF's Range bounds check matches the file;
-                // `read()` immediately returns 0 on HEAD / 416.
-                *len = if st.status == 416 {
-                    0
-                } else if st.head_only {
-                    i64::try_from(st.advertised_len).unwrap_or(0)
-                } else {
-                    i64::try_from(st.file_size).unwrap_or(-1)
-                };
-            }
+            let phase = self.state.lock().unwrap();
+            let meta = match &*phase {
+                LocalPhase::Ready(r) => {
+                    // Report full file length on 200/206 so CEF's Range bounds check matches the
+                    // file; `read()` immediately returns 0 on HEAD / 416.
+                    let len = if r.head.status == 416 {
+                        0
+                    } else if r.head.head_only {
+                        i64::try_from(r.head.advertised_len).unwrap_or(0)
+                    } else {
+                        i64::try_from(r.head.file_size).unwrap_or(-1)
+                    };
+                    Some(ResponseMeta {
+                        status: r.head.status, mime: r.head.mime, charset: r.head.charset,
+                        content_length: Some(r.head.advertised_len),
+                        content_range: r.head.content_range.as_deref(), response_length: len,
+                    })
+                }
+                _ => None,
+            };
+            apply_response_headers(response, response_length, false, "Not Found", meta);
         }
 
         fn skip(
-            &self,
-            bytes_to_skip: i64,
-            bytes_skipped: Option<&mut i64>,
+            &self, bytes_to_skip: i64, bytes_skipped: Option<&mut i64>,
             callback: Option<&mut ResourceSkipCallback>,
         ) -> ::std::os::raw::c_int {
             let Some(out_s) = bytes_skipped else { return 0 };
-            let (file, next_offset, skip) = {
-                let mut st = self.state.lock().unwrap();
-                if bytes_to_skip < 0 || st.canceled || self.grant.is_revoked() || st.status == 416 {
-                    *out_s = -2;
-                    return 0;
-                }
-                if st.head_only || bytes_to_skip == 0 {
-                    *out_s = bytes_to_skip;
-                    return 1;
-                }
-                let skip = bytes_to_skip as u64;
-                let Some(next_offset) = st.offset.checked_add(skip) else {
-                    *out_s = -2;
-                    return 0;
-                };
-                if next_offset > st.file_size {
-                    *out_s = -2;
-                    return 0;
-                }
-                let Some(file) = st.file.take() else {
-                    *out_s = -2;
-                    return 0;
-                };
-                (file, next_offset, skip)
+            let (file, next_offset, skip) = match step_local_locked(
+                &self.state, LocalEvent::BeginSkip(bytes_to_skip), self.grant.is_revoked(),
+            ) {
+                LocalEffect::Sync(bytes, ret) => { *out_s = bytes; return ret; }
+                LocalEffect::Skip { file, next_offset, skip } => (file, next_offset, skip),
+                _ => { *out_s = -2; return 0; }
             };
-            let Some(cb) = callback.cloned() else {
-                *out_s = -2;
-                return 0;
-            };
-            let state = self.state.clone();
-            let grant = self.grant.clone();
+            let Some(cb) = callback.cloned() else { *out_s = -2; return 0; };
             let cb_panic = cb.clone();
-            let state_panic = self.state.clone();
-            let spawned = self.registry.io().try_spawn_for(
-                &self.grant,
-                move || {
-                    let mut st = state_panic.lock().unwrap_or_else(|e| e.into_inner());
-                    st.canceled = true;
-                    st.file = None;
-                    drop(st);
-                    cb_panic.cont(-2);
-                },
-                move || {
+            let spawned = spawn_local_io(
+                &self.registry, &self.grant, &self.state, move || cb_panic.cont(-2),
+                move |state, grant| {
                     let mut file = file;
                     let seek_ok = file.seek(SeekFrom::Start(next_offset)).is_ok();
-                    let mut st = state.lock().unwrap();
-                    if !seek_ok || st.canceled || grant.is_revoked() {
-                        drop(st);
-                        cb.cont(-2);
-                        return;
+                    let ev = LocalEvent::SkipFinished { file, next_offset, skip, seek_ok };
+                    if let LocalEffect::Sync(code, _) = step_local_locked(&state, ev, grant.is_revoked()) {
+                        cb.cont(code);
                     }
-                    st.file = Some(file);
-                    st.offset = next_offset;
-                    st.remaining = st.advertised_len.min(st.file_size.saturating_sub(next_offset));
-                    drop(st);
-                    cb.cont(skip as i64);
                 },
             );
-            if !spawned {
-                *out_s = -2;
-                return 0;
-            }
+            if !spawned { *out_s = -2; return 0; }
             *out_s = 0;
             1
         }
 
         fn read(
-            &self,
-            data_out: *mut u8,
-            bytes_to_read: ::std::os::raw::c_int,
-            bytes_read: Option<&mut ::std::os::raw::c_int>,
-            callback: Option<&mut ResourceReadCallback>,
+            &self, data_out: *mut u8, bytes_to_read: ::std::os::raw::c_int,
+            bytes_read: Option<&mut ::std::os::raw::c_int>, callback: Option<&mut ResourceReadCallback>,
         ) -> ::std::os::raw::c_int {
             let Some(out_n) = bytes_read else { return 0 };
             if self.grant.is_revoked() || data_out.is_null() || bytes_to_read <= 0 {
                 *out_n = if self.grant.is_revoked() { -2 } else { 0 };
                 return 0;
             }
-            let (file, want) = {
-                let mut st = self.state.lock().unwrap();
-                if st.canceled {
-                    *out_n = -2;
-                    return 0;
-                }
-                if st.head_only || st.status == 416 || st.remaining == 0 {
-                    st.file = None;
-                    *out_n = 0;
-                    return 0;
-                }
-                let want = (bytes_to_read as u64)
-                    .min(st.remaining)
-                    .min(LOCAL_READ_CHUNK_MAX as u64) as usize;
-                let Some(file) = st.file.take() else {
-                    *out_n = 0;
-                    return 0;
-                };
-                (file, want)
+            let (file, want) = match step_local_locked(&self.state, LocalEvent::BeginRead(bytes_to_read as u64), false) {
+                LocalEffect::Sync(bytes, ret) => { *out_n = bytes as i32; return ret; }
+                LocalEffect::Read { file, want } => (file, want),
+                _ => { *out_n = 0; return 0; }
             };
-            let Some(cb) = callback.cloned() else {
-                *out_n = -2;
-                return 0;
-            };
-            let data_out_addr = data_out as usize;
-            let state = self.state.clone();
-            let grant = self.grant.clone();
-            let cb_panic = cb.clone();
-            let state_panic = self.state.clone();
-            let spawned = self.registry.io().try_spawn_for(
-                &self.grant,
-                move || {
-                    let mut st = state_panic.lock().unwrap_or_else(|e| e.into_inner());
-                    st.canceled = true;
-                    st.file = None;
-                    drop(st);
-                    cb_panic.cont(-2);
-                },
-                move || {
+            let Some(cb) = callback.cloned() else { *out_n = -2; return 0; };
+            let (data_out_addr, cb_panic) = (data_out as usize, cb.clone());
+            let spawned = spawn_local_io(
+                &self.registry, &self.grant, &self.state, move || cb_panic.cont(-2),
+                move |state, grant| {
                     let mut file = file;
                     let mut buf = vec![0u8; want];
                     let res = file.read(&mut buf);
-                    // Hold `state` mutex across the `data_out` copy so `cancel()` cannot return to
-                    // CEF until any in-flight write finishes (zero UAF risk).
-                    let mut st = state.lock().unwrap();
-                    if st.canceled || grant.is_revoked() {
-                        drop(st);
-                        cb.cont(-2);
-                        return;
-                    }
-                    match res {
-                        Ok(0) => {
-                            st.remaining = 0;
-                            st.file = None;
-                            drop(st);
-                            cb.cont(0);
-                        }
-                        Ok(n) => {
-                            // SAFETY: `!st.canceled` under mutex guarantees CEF's `data_out` buffer
-                            // of at least `bytes_to_read >= want >= n` bytes is still valid.
-                            unsafe {
-                                std::ptr::copy_nonoverlapping(buf.as_ptr(), data_out_addr as *mut u8, n);
-                            }
-                            st.offset = st.offset.saturating_add(n as u64);
-                            st.remaining = st.remaining.saturating_sub(n as u64);
-                            if st.remaining > 0 {
-                                st.file = Some(file);
-                            }
-                            drop(st);
-                            cb.cont(n as i32);
-                        }
-                        Err(_) => {
-                            st.file = None;
-                            drop(st);
-                            cb.cont(-2);
-                        }
+                    // Hold `state` mutex across the `data_out` copy inside `step_local` so `cancel()`
+                    // cannot return to CEF until any in-flight write finishes (zero UAF risk).
+                    let ev = LocalEvent::ReadFinished { file, buf, res, data_out_addr };
+                    if let LocalEffect::Sync(code, _) = step_local_locked(&state, ev, grant.is_revoked()) {
+                        cb.cont(code as i32);
                     }
                 },
             );
-            if !spawned {
-                *out_n = -2;
-                return 0;
-            }
+            if !spawned { *out_n = -2; return 0; }
             *out_n = 0;
             1
         }
 
         fn cancel(&self) {
-            let mut st = self.state.lock().unwrap_or_else(|e| e.into_inner());
-            st.canceled = true;
-            st.open_spec = None;
-            st.file = None;
+            let mut phase = self.state.lock().unwrap_or_else(|e| e.into_inner());
+            step_local(&mut phase, LocalEvent::Cancel, true);
         }
     }
 }
@@ -603,250 +516,68 @@ wrap_resource_handler! {
         req_id: u64,
         proxy: Arc<PendingProxy>,
         registry: Arc<PreviewRegistry>,
-        is_artifact: bool,
     }
 
     impl ResourceHandler {
         fn open(
-            &self,
-            _request: Option<&mut Request>,
-            handle_request: Option<&mut ::std::os::raw::c_int>,
-            callback: Option<&mut Callback>,
+            &self, _request: Option<&mut Request>,
+            handle_request: Option<&mut ::std::os::raw::c_int>, callback: Option<&mut Callback>,
         ) -> ::std::os::raw::c_int {
-            let mut st = self.proxy.state.lock().unwrap();
-            if st.canceled || self.proxy.grant.is_revoked() {
-                drop(st);
-                self.registry.remove_proxy(self.req_id);
-                if let Some(h) = handle_request {
-                    *h = 1;
-                }
-                return 0;
-            }
-            if st.head_ready {
-                let ok = st.head_ok;
-                drop(st);
-                if !ok {
-                    self.registry.remove_proxy(self.req_id);
-                }
-                if let Some(h) = handle_request {
-                    *h = 1;
-                }
-                return i32::from(ok);
-            }
-            if let Some(h) = handle_request {
-                *h = 0;
-            }
-            st.open_callback = callback.cloned();
-            1
+            let (ret, handle, remove) = self.proxy.step(ProxyEvent::Open(callback.cloned()));
+            if remove { self.registry.remove_proxy(self.req_id); }
+            if let Some(h) = handle_request { *h = handle as i32; }
+            ret
         }
 
         fn response_headers(
-            &self,
-            response: Option<&mut Response>,
-            response_length: Option<&mut i64>,
+            &self, response: Option<&mut Response>, response_length: Option<&mut i64>,
             _redirect_url: Option<&mut CefString>,
         ) {
-            let Some(resp) = response else { return };
-            let st = self.proxy.state.lock().unwrap();
-            let status_text = match st.status {
-                200 => "OK",
-                206 => "Partial Content",
-                416 => "Range Not Satisfiable",
-                _ => "Error",
-            };
-            resp.set_status(st.status as i32);
-            resp.set_status_text(Some(&CefString::from(status_text)));
-            resp.set_mime_type(Some(&CefString::from(st.mime.as_str())));
-            if let Some(cs) = &st.charset {
-                resp.set_charset(Some(&CefString::from(cs.as_str())));
-            }
-            set_preview_security_headers(
-                resp,
-                self.is_artifact,
-                st.content_length,
-                st.content_range.as_deref(),
-            );
-            if let Some(len) = response_length {
-                // On 206 Partial Content, report the total resource size (`total_size` parsed from
-                // `Content-Range`) so CEF's `StreamReaderURLLoader` bounds check passes even when
-                // `start >= slice_len`.
-                *len = if st.status == 416 {
-                    0
-                } else if st.status == 206 {
-                    st.total_size.and_then(|n| i64::try_from(n).ok()).unwrap_or(-1)
-                } else {
-                    st.content_length.and_then(|n| i64::try_from(n).ok()).unwrap_or(-1)
-                };
-            }
+            self.proxy.with_head(|head| {
+                let meta = head.map(|h| {
+                    // On 206 Partial Content, report the total resource size (`total_size` parsed
+                    // from `Content-Range`) so CEF's `StreamReaderURLLoader` bounds check passes.
+                    let len = if h.status == 416 {
+                        0
+                    } else if h.status == 206 {
+                        h.total_size.and_then(|n| i64::try_from(n).ok()).unwrap_or(-1)
+                    } else {
+                        h.content_length.and_then(|n| i64::try_from(n).ok()).unwrap_or(-1)
+                    };
+                    ResponseMeta {
+                        status: h.status as i32, mime: h.mime.as_str(), charset: h.charset.as_deref(),
+                        content_length: h.content_length, content_range: h.content_range.as_deref(),
+                        response_length: len,
+                    }
+                });
+                apply_response_headers(response, response_length, self.proxy.grant.is_artifact(), "Error", meta);
+            });
         }
 
         fn skip(
-            &self,
-            bytes_to_skip: i64,
-            bytes_skipped: Option<&mut i64>,
+            &self, bytes_to_skip: i64, bytes_skipped: Option<&mut i64>,
             _callback: Option<&mut ResourceSkipCallback>,
         ) -> ::std::os::raw::c_int {
-            let mut st = self.proxy.state.lock().unwrap();
-            if bytes_to_skip < 0 || st.canceled || self.proxy.grant.is_revoked() || st.status == 416 {
-                if let Some(s) = bytes_skipped {
-                    *s = -2;
-                }
-                return 0;
-            }
-            if bytes_to_skip == 0 {
-                if let Some(s) = bytes_skipped {
-                    *s = 0;
-                }
-                return 1;
-            }
-            let want = bytes_to_skip as u64;
-            if st.status == 206 {
-                // For `206 Partial Content`, accept ONLY the exact verified `Content-Range` start
-                // offset once (the server already sliced at `range_start`); refuse any other skip.
-                if !st.skipped_initial && st.range_start == Some(want) {
-                    st.skipped_initial = true;
-                    if let Some(s) = bytes_skipped {
-                        *s = bytes_to_skip;
-                    }
-                    return 1;
-                }
-                if let Some(s) = bytes_skipped {
-                    *s = -2;
-                }
-                return 0;
-            }
-            if st.status == 200 {
-                // On a `200 OK` response, actually discard `want` bytes from buffered & incoming
-                // chunks so CEF never receives offset-0 bytes when skipping to an offset.
-                let max_bytes = self.proxy.grant.kind.max_bytes();
-                let next_skip = st.skip_remaining.saturating_add(want);
-                if next_skip > max_bytes {
-                    if let Some(s) = bytes_skipped {
-                        *s = -2;
-                    }
-                    return 0;
-                }
-                let mut left = want;
-                let mut dropped = 0usize;
-                while left > 0 {
-                    let Some(mut front) = st.chunks.pop_front() else { break };
-                    let drop_n = (front.len() as u64).min(left) as usize;
-                    st.queued_bytes = st.queued_bytes.saturating_sub(drop_n);
-                    dropped = dropped.saturating_add(drop_n);
-                    left -= drop_n as u64;
-                    if drop_n < front.len() {
-                        st.chunks.push_front(front.split_off(drop_n));
-                    }
-                }
-                st.skip_remaining = st.skip_remaining.saturating_add(left);
-                st.unacked_bytes = st.unacked_bytes.saturating_add(dropped);
-                let credit = if st.unacked_bytes >= super::PREVIEW_CREDIT_BATCH_BYTES {
-                    std::mem::take(&mut st.unacked_bytes)
-                } else {
-                    0
-                };
-                drop(st);
-                if credit > 0 {
-                    self.proxy.send_credit(credit);
-                }
-                if let Some(s) = bytes_skipped {
-                    *s = bytes_to_skip;
-                }
-                return 1;
-            }
-            if let Some(s) = bytes_skipped {
-                *s = -2;
-            }
-            0
+            let (ret, skipped, _) = self.proxy.step(ProxyEvent::Skip(bytes_to_skip));
+            if let Some(s) = bytes_skipped { *s = skipped; }
+            ret
         }
 
         fn read(
-            &self,
-            data_out: *mut u8,
-            bytes_to_read: ::std::os::raw::c_int,
-            bytes_read: Option<&mut ::std::os::raw::c_int>,
-            callback: Option<&mut ResourceReadCallback>,
+            &self, data_out: *mut u8, bytes_to_read: ::std::os::raw::c_int,
+            bytes_read: Option<&mut ::std::os::raw::c_int>, callback: Option<&mut ResourceReadCallback>,
         ) -> ::std::os::raw::c_int {
             let Some(out_n) = bytes_read else { return 0 };
-            if self.proxy.head_only {
+            if self.proxy.head_only || data_out.is_null() || bytes_to_read <= 0 {
                 *out_n = 0;
                 return 0;
             }
-            if data_out.is_null() || bytes_to_read <= 0 {
-                *out_n = 0;
-                return 0;
-            }
-            let mut st = self.proxy.state.lock().unwrap();
-            if st.canceled || self.proxy.grant.is_revoked() {
-                *out_n = -2;
-                return 0;
-            }
-            if st.status == 416 {
-                *out_n = 0;
-                return 0;
-            }
-            if let Some(mut chunk) = st.chunks.pop_front() {
-                let max_len = bytes_to_read as usize;
-                let n = chunk.len().min(max_len);
-                // SAFETY: CEF passes a writable buffer of at least `bytes_to_read` bytes.
-                unsafe {
-                    std::ptr::copy_nonoverlapping(chunk.as_ptr(), data_out, n);
-                }
-                st.queued_bytes = st.queued_bytes.saturating_sub(n);
-                st.unacked_bytes = st.unacked_bytes.saturating_add(n);
-                if n < chunk.len() {
-                    st.chunks.push_front(chunk.split_off(n));
-                }
-                let credit = if st.unacked_bytes >= super::PREVIEW_CREDIT_BATCH_BYTES {
-                    std::mem::take(&mut st.unacked_bytes)
-                } else {
-                    0
-                };
-                drop(st);
-                if credit > 0 {
-                    self.proxy.send_credit(credit);
-                }
-                *out_n = n as i32;
-                return 1;
-            }
-            if st.remaining_to_deliver == Some(0) && st.skip_remaining == 0 {
-                let notify_cancel = !st.cancel_notified;
-                st.cancel_notified = true;
-                drop(st);
-                if notify_cancel {
-                    self.proxy.send_cancel();
-                }
-                self.registry.remove_proxy(self.req_id);
-                *out_n = 0;
-                return 0;
-            }
-            if st.ended {
-                *out_n = if st.end_ok
-                    && st.skip_remaining == 0
-                    && st.remaining_to_deliver.is_none_or(|r| r == 0)
-                {
-                    0
-                } else {
-                    -2
-                };
-                return 0;
-            }
-            let Some(cb) = callback.cloned() else {
-                *out_n = -2;
-                return 0;
-            };
-            st.waiting_read = Some(WaitingRead {
-                data_out: data_out as usize,
-                max_len: bytes_to_read as usize,
-                callback: cb,
+            let (ret, bytes, remove) = self.proxy.step(ProxyEvent::Read {
+                data_out_addr: data_out as usize, max_len: bytes_to_read as usize, callback: callback.cloned(),
             });
-            let credit = std::mem::take(&mut st.unacked_bytes);
-            drop(st);
-            if credit > 0 {
-                self.proxy.send_credit(credit);
-            }
-            *out_n = 0;
-            1
+            if remove { self.registry.remove_proxy(self.req_id); }
+            *out_n = bytes as i32;
+            ret
         }
 
         fn cancel(&self) {
@@ -856,14 +587,42 @@ wrap_resource_handler! {
     }
 }
 
-/// Applies the full preview defense-in-depth response headers to every `oc-preview://` response
-/// (documents, scripts, styles, workers, and assets alike).
-fn set_preview_security_headers(
-    resp: &Response,
-    is_artifact: bool,
+struct ResponseMeta<'a> {
+    status: i32,
+    mime: &'a str,
+    charset: Option<&'a str>,
     content_length: Option<u64>,
-    content_range: Option<&str>,
+    content_range: Option<&'a str>,
+    response_length: i64,
+}
+
+/// Applies status, MIME, length, and the full preview defense-in-depth response headers to every
+/// `oc-preview://` response (documents, scripts, styles, workers, and assets alike).
+fn apply_response_headers(
+    response: Option<&mut Response>,
+    response_length: Option<&mut i64>,
+    is_artifact: bool,
+    fallback_text: &str,
+    meta: Option<ResponseMeta<'_>>,
 ) {
+    let Some(resp) = response else { return };
+    let meta = meta.unwrap_or(ResponseMeta {
+        status: 404, mime: "application/octet-stream", charset: None,
+        content_length: (fallback_text == "Not Found").then_some(0), content_range: None,
+        response_length: if fallback_text == "Not Found" { 0 } else { -1 },
+    });
+    let status_text = match meta.status {
+        200 => "OK",
+        206 => "Partial Content",
+        416 => "Range Not Satisfiable",
+        _ => fallback_text,
+    };
+    resp.set_status(meta.status);
+    resp.set_status_text(Some(&CefString::from(status_text)));
+    resp.set_mime_type(Some(&CefString::from(meta.mime)));
+    if let Some(cs) = meta.charset {
+        resp.set_charset(Some(&CefString::from(cs)));
+    }
     let set = |k: &str, v: &str| {
         resp.set_header_by_name(Some(&CefString::from(k)), Some(&CefString::from(v)), 1);
     };
@@ -874,13 +633,8 @@ fn set_preview_security_headers(
     set("Referrer-Policy", "no-referrer");
     set("Cache-Control", "no-store");
     set("X-Content-Type-Options", "nosniff");
-    if !is_artifact {
-        set("Accept-Ranges", "bytes");
-    }
-    if let Some(len) = content_length {
-        set("Content-Length", &len.to_string());
-    }
-    if let Some(cr) = content_range {
-        set("Content-Range", cr);
-    }
+    if !is_artifact { set("Accept-Ranges", "bytes"); }
+    if let Some(len) = meta.content_length { set("Content-Length", &len.to_string()); }
+    if let Some(cr) = meta.content_range { set("Content-Range", cr); }
+    if let Some(len) = response_length { *len = meta.response_length; }
 }

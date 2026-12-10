@@ -476,38 +476,9 @@ mod os {
     use std::os::unix::io::{AsRawFd, FromRawFd};
     use std::path::Path;
 
+    use browser_policy::{final_path_of, fstat_of};
+
     use super::{OpenErr, RootPin};
-
-    #[cfg(target_os = "macos")]
-    fn final_path_of(fd: i32) -> Option<String> {
-        let mut buf = vec![0u8; libc::PATH_MAX as usize];
-        let rc = unsafe { libc::fcntl(fd, libc::F_GETPATH, buf.as_mut_ptr()) };
-        if rc != 0 {
-            return None;
-        }
-        let end = buf.iter().position(|&b| b == 0)?;
-        let s = std::str::from_utf8(&buf[..end]).ok()?;
-        s.starts_with('/').then(|| s.to_owned())
-    }
-
-    #[cfg(target_os = "linux")]
-    fn final_path_of(fd: i32) -> Option<String> {
-        let path = std::fs::read_link(format!("/proc/self/fd/{fd}")).ok()?;
-        let s = path.into_os_string().into_string().ok()?;
-        if !s.starts_with('/') || s.ends_with(" (deleted)") {
-            return None;
-        }
-        Some(s)
-    }
-
-    fn fstat_of(fd: i32) -> Option<libc::stat> {
-        let mut st = std::mem::MaybeUninit::<libc::stat>::uninit();
-        let rc = unsafe { libc::fstat(fd, st.as_mut_ptr()) };
-        if rc != 0 {
-            return None;
-        }
-        Some(unsafe { st.assume_init() })
-    }
 
     fn identity_from_stat(canonical_path: &str, st: &libc::stat) -> String {
         #[cfg(target_os = "macos")]

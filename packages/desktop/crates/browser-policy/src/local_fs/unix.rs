@@ -17,7 +17,7 @@ impl Drop for OwnedFd {
     }
 }
 
-fn fstat_of(fd: i32) -> Option<libc::stat> {
+pub fn fstat_of(fd: i32) -> Option<libc::stat> {
     let mut st = std::mem::MaybeUninit::<libc::stat>::uninit();
     // SAFETY: `st` is valid writable memory for `fstat`.
     let rc = unsafe { libc::fstat(fd, st.as_mut_ptr()) };
@@ -29,7 +29,7 @@ fn fstat_of(fd: i32) -> Option<libc::stat> {
 }
 
 #[cfg(target_os = "macos")]
-fn final_path_of(fd: i32) -> Option<String> {
+pub fn final_path_of(fd: i32) -> Option<String> {
     let mut buf = vec![0u8; libc::PATH_MAX as usize];
     // SAFETY: `fd` is an open file descriptor and `buf` has length `PATH_MAX` as required by `F_GETPATH`.
     let rc = unsafe { libc::fcntl(fd, libc::F_GETPATH, buf.as_mut_ptr()) };
@@ -42,7 +42,7 @@ fn final_path_of(fd: i32) -> Option<String> {
 }
 
 #[cfg(target_os = "linux")]
-fn final_path_of(fd: i32) -> Option<String> {
+pub fn final_path_of(fd: i32) -> Option<String> {
     let path = std::fs::read_link(format!("/proc/self/fd/{fd}")).ok()?;
     let s = path.into_os_string().into_string().ok()?;
     if !s.starts_with('/') || s.ends_with(" (deleted)") {
@@ -52,7 +52,7 @@ fn final_path_of(fd: i32) -> Option<String> {
 }
 
 #[cfg(not(any(target_os = "macos", target_os = "linux")))]
-fn final_path_of(_fd: i32) -> Option<String> {
+pub fn final_path_of(_fd: i32) -> Option<String> {
     None
 }
 

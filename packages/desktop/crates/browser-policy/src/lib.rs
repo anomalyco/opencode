@@ -32,6 +32,8 @@ pub use download::{
     is_dangerous_download_extension, is_dangerous_download_mime, sanitize_download_mime,
     sanitize_download_name,
 };
+#[cfg(unix)]
+pub use local_fs::{final_path_of, fstat_of};
 pub use local_fs::{
     LocalPathError, VerifiedLocalPath, is_local_fixed_drive, is_macos_bundle, resolve_local_root,
     reveal_in_file_manager, verify_local_path, verify_within_root,
