@@ -25,6 +25,7 @@ mod residency;
 pub mod scenes;
 pub mod snapshot;
 pub mod spans;
+mod timeline_veto;
 
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
@@ -167,6 +168,8 @@ pub struct WindowPerf {
     /// Retained CPU/GPU residency ledger snapshot captured at freeze time.
     frozen_residency: Option<WindowResidency>,
     pose_telemetry: pose::WindowPoseTelemetry,
+    /// Opt-in timeline fast-scroll veto-blocker counters (`diagnostics.timelineVeto`).
+    timeline_veto: timeline_veto::WindowTimelineVeto,
     /// Deferred `tx.cancel_wake(PERF_WAKE_KEY)` for hooks executed without `&mut Tx`.
     wake_slot: Cell<WakeSlot>,
     /// Last measured logical window viewport in points (used strictly for `ExportMeta`).
@@ -217,6 +220,7 @@ impl Default for WindowPerf {
             frozen_allocator: None,
             frozen_residency: None,
             pose_telemetry: pose::WindowPoseTelemetry::default(),
+            timeline_veto: timeline_veto::WindowTimelineVeto::default(),
             wake_slot: Cell::new(WakeSlot::Synced),
             viewport: Cell::new([0, 0]),
             export_gate: export::ExportGate::default(),
@@ -297,6 +301,7 @@ impl WindowPerf {
         self.frozen_allocator = None;
         self.frozen_residency = None;
         self.pose_telemetry.clear_frozen();
+        self.timeline_veto.clear_frozen();
     }
 
     fn fill_frozen(
@@ -307,6 +312,7 @@ impl WindowPerf {
         if self.frozen_allocator.is_none() { self.frozen_allocator = alloc(); }
         if self.frozen_residency.is_none() { self.frozen_residency = residency_snap; }
         self.pose_telemetry.freeze_if_unset();
+        self.timeline_veto.freeze_if_unset();
     }
 
     pub(super) fn reset_live_caches(&mut self, clear_spans: bool) {
@@ -436,6 +442,7 @@ impl WindowPerf {
             && self.frozen_allocator.is_none()
             && self.frozen_residency.is_none()
             && !self.pose_telemetry.has_frozen()
+            && !self.timeline_veto.has_frozen()
             && self.plugin_live.try_borrow().is_ok_and(|p| p.is_none())
     }
 }
@@ -604,6 +611,7 @@ pub fn apply_control(app: &mut App, control: Control, tx: &mut Tx) {
             slot.frozen_allocator = shared.latest_allocator_for_history();
             slot.frozen_residency = res_snap;
             slot.pose_telemetry.freeze_if_unset();
+            slot.timeline_veto.freeze_if_unset();
         } else if unfreeze {
             slot.clear_frozen();
         }
@@ -624,6 +632,7 @@ pub fn apply_control(app: &mut App, control: Control, tx: &mut Tx) {
     }
     if matches!(control, Control::Clear) {
         slot.cached_spans.borrow_mut().clear();
+        slot.timeline_veto.reset_live();
         crate::plugin_host::ui::dep_stamps::reset();
     }
     let changed = slot.apply_outcome(outcome, tx);
@@ -693,6 +702,7 @@ pub fn poll(app: &mut App, app_changed: bool, tx: &mut Tx) -> bool {
         if slot.state.is_frozen() {
             if slot.frozen_allocator.is_none() { slot.frozen_allocator = shared.latest_allocator_for_history(); }
             slot.pose_telemetry.freeze_if_unset();
+            slot.timeline_veto.freeze_if_unset();
         }
         shared.sync_lease_state();
         out

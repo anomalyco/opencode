@@ -189,6 +189,9 @@ pub(in crate::shell::perf) struct ToolOutputDiagnostics {
 pub(in crate::shell::perf) struct ExportDiagnostics {
     pub(crate) tool_outputs: ToolOutputDiagnostics,
     pub(crate) pose_scroll: rune::present::PoseTelemetry,
+    /// Optional: omitted until this window's perf panel has probed a timeline frame.
+    pub(in crate::shell::perf) timeline_veto:
+        Option<crate::shell::perf::timeline_veto::TimelineVetoReport>,
 }
 
 impl ExportDiagnostics {
@@ -320,6 +323,7 @@ impl ExportDiagnostics {
         }
         out.write_all(b"\n    },\n    \"poseScroll\": ")?;
         crate::shell::perf::pose::write_json(&self.pose_scroll, out)?;
+        crate::shell::perf::timeline_veto::write_field(self.timeline_veto.as_ref(), out)?;
         out.write_all(b"\n  }")
     }
 }
@@ -587,6 +591,7 @@ impl TranscriptAccumulator {
         let total = usize::try_from(p.total_bytes).unwrap_or(usize::MAX);
         let diag = ExportDiagnostics {
             pose_scroll: rune::present::PoseTelemetry::default(),
+            timeline_veto: None,
             tool_outputs: ToolOutputDiagnostics {
                 partition: self.partition,
                 cold: self.cold,

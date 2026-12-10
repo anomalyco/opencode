@@ -89,15 +89,19 @@ impl WindowPoseTelemetry {
     }
 }
 
-/// Captures the window's latest `PoseTelemetry` after each drawn frame (`PoseOnly` frames included).
+/// Captures the window's latest `PoseTelemetry` after each drawn frame (`PoseOnly` frames included),
+/// then lets the opt-in timeline veto probe read it (`None` without an active present executor).
 #[inline]
 pub(crate) fn on_frame_drawn(rt: &rune::Runtime<App>) {
     let active = rt.present_has_active_executor();
-    if let Some(slot) = rt.state.kernel.slots.try_untracked(&super::PERF)
-        && (active || slot.pose_telemetry.had_executor.get())
-    {
+    let Some(slot) = rt.state.kernel.slots.try_untracked(&super::PERF) else {
+        return;
+    };
+    if active || slot.pose_telemetry.had_executor.get() {
         slot.pose_telemetry.observe_runtime(rt);
     }
+    let pose = active.then(|| slot.pose_telemetry.live.get());
+    super::timeline_veto::on_frame_drawn(&rt.state, slot, pose);
 }
 
 fn write_summary(out: &mut String, tel: &PoseTelemetry) -> fmt::Result {

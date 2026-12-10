@@ -570,6 +570,10 @@ pub fn timeline<S: TimelineHost>(s: &S, p: &Pal, id: &str, t: Option<&Transcript
         Some(_) => rune::ScrollFade::strength(16.0).linear().full_at(0.01).below_sticky().with_end(bottom_fade),
         None => bottom_fade.end_only(),
     };
+    let (more_above, top) = (s.more_above(id), s.watch_scroll_top(id));
+    let nested = t.is_none() && s.partial_output(id).is_some();
+    // What this scrollport has, for the opt-in fast-scroll veto probe (one store per build).
+    marks.set_scroll_facts(crate::recall::ScrollFacts::timeline(header.is_some(), t.map(|_| eager), nested, more_above, top.is_some()));
     let mut scroll = marks.view(col())
         .key(scroll_key)
         .grow(1.0)
@@ -595,10 +599,10 @@ pub fn timeline<S: TimelineHost>(s: &S, p: &Pal, id: &str, t: Option<&Transcript
         // newest page of short messages): where they stay once the rest is above them. Without
         // this they started at the top and moved down by what the viewport had left (70 pt in a
         // 1200 px window) when the server's page landed. A whole short session starts at the top.
-        .children(s.more_above(id).then(|| el().key("above").grow(1.0)))
+        .children(more_above.then(|| el().key("above").grow(1.0)))
         .child(stack);
     // Near its top, older messages load above what's on screen.
-    if let Some(top) = s.watch_scroll_top(id) {
+    if let Some(top) = top {
         scroll = scroll.on_scroll_offset(top);
     }
     scroll

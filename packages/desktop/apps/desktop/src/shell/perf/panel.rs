@@ -19,7 +19,7 @@ mod live_inspect;
 
 use super::snapshot::PerfSnapshot;
 use super::{PERF, PanelMode, SlotEdge, apply_control, export, hide_panel};
-use super::{fast_paths, pose, residency};
+use super::{fast_paths, pose, residency, timeline_veto};
 use crate::App;
 #[cfg(not(target_arch = "wasm32"))]
 use crate::diag_capture::LiveInspectStatus;
@@ -509,6 +509,10 @@ fn handle_action(app: &mut App, action: PerfAction, tx: &mut Tx) {
                 let pose_tel = (slot.mode != PanelMode::Seeded)
                     .then(|| slot.pose_telemetry.snapshot(slot.state.is_frozen()));
                 pose::append_summary(&mut text, pose_tel.as_ref());
+                let veto = (slot.mode != PanelMode::Seeded)
+                    .then(|| slot.timeline_veto.snapshot(slot.state.is_frozen()))
+                    .flatten();
+                timeline_veto::append_summary(&mut text, veto.as_ref());
                 Some(text)
             });
             if let Some(text) = copied {

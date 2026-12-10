@@ -280,6 +280,7 @@ fn prepare_capture(app: &App) -> Result<(ExportResetGuard, String, ExportBundle)
     // logical GPU bytes strictly separate from `heapLive`.
     let mut report = breakdown::collect(app, now);
     report.diagnostics.pose_scroll = slot.pose_telemetry.snapshot(slot.state.is_frozen());
+    report.diagnostics.timeline_veto = slot.timeline_veto.snapshot(slot.state.is_frozen());
     let capture = capture.with_memory_breakdown(report.rows);
     let capture = match breakdown::collect_residency(app, slot.frozen_residency, slot.state.is_frozen()) {
         Some(res) => capture.with_residency(res),
