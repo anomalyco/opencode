@@ -248,9 +248,9 @@ for (const module of envModules) {
   // to the global. A template's `${...}` interpolations are still code, so they're kept and scanned. One line at a
   // time, because over the whole ~28 MB bundle the regex stops matching partway and leaves later strings in place.
   const strip = (line: string): string =>
-    line.replace(/"(?:[^"\\\n]|\\.)*"|'(?:[^'\\\n]|\\.)*'|`(?:[^`\\\n$]|\\.|\$(?!\{)|\$\{[^}\n]*\})*`/g, (literal) =>
+    line.replace(/"(?:[^"\\\n]|\\.)*"|'(?:[^'\\\n]|\\.)*'|`(?:[^`\\\n$]|\\.|\$(?!\{)|\$\{[^{}\n]*\})*`/g, (literal) =>
       literal.startsWith("`")
-        ? Array.from(literal.matchAll(/\$\{([^}]*)\}/g), (match) => strip(match[1])).join(";")
+        ? Array.from(literal.matchAll(/\$\{([^{}]*)\}/g), (match) => strip(match[1])).join(";")
         : '""',
     )
   const code = bundled.split("\n").map(strip).join("\n")
