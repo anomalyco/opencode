@@ -276,7 +276,8 @@ impl Game {
     fn serve(&mut self, drop: f64, lodger: &Lodger) {
         let r = lodger.ball_radius();
         self.b.x = self.pad.x;
-        self.b.y = self.pad.y - r - (1.0 - drop).powi(2) * 110.0;
+        let rem = 1.0 - drop;
+        self.b.y = self.pad.y - r - rem * rem * 110.0;
         self.b.vx = 0.0;
         self.b.vy = 0.0;
         self.b.curl = 1.0;
@@ -493,11 +494,17 @@ fn seg(t: f64, from: f64, to: f64) -> f64 {
 }
 
 fn ease_out(t: f64) -> f64 {
-    1.0 - (1.0 - t).powi(3)
+    let u = 1.0 - t;
+    1.0 - u * u * u
 }
 
 fn ease_in_out(t: f64) -> f64 {
-    if t < 0.5 { 4.0 * t * t * t } else { 1.0 - (-2.0 * t + 2.0).powi(3) / 2.0 }
+    if t < 0.5 {
+        4.0 * t * t * t
+    } else {
+        let u = -2.0 * t + 2.0;
+        1.0 - u * u * u / 2.0
+    }
 }
 
 /// An underdamped spring that settles by t = 1, overshooting about 9% on the way.

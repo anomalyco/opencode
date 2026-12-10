@@ -573,7 +573,10 @@ pub(crate) fn mix_lab(a: Color, b: Color, t: f32) -> Color {
     const INV: [[f32; 3]; 3] = [[3.2406, -1.5372, -0.4986], [-0.9689, 1.8758, 0.0415], [0.0557, -0.2040, 1.0570]];
     const WHITE: [f32; 3] = [0.9505, 1.0, 1.089];
     let f = |v: f32| if v > 0.008856 { v.cbrt() } else { 7.787 * v + 16.0 / 116.0 };
-    let finv = |v: f32| if v.powi(3) > 0.008856 { v.powi(3) } else { (v - 16.0 / 116.0) / 7.787 };
+    let finv = |v: f32| {
+        let v3 = v * v * v;
+        if v3 > 0.008856 { v3 } else { (v - 16.0 / 116.0) / 7.787 }
+    };
     let lab = |c: Color| {
         let xyz = M.map(|r| r[0] * c.r + r[1] * c.g + r[2] * c.b);
         let [x, y, z] = [0, 1, 2].map(|i| f(xyz[i] / WHITE[i]));

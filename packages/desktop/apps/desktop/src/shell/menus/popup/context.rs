@@ -110,7 +110,7 @@ pub(crate) fn run_plugin_message_item(s: &mut App, session: &str, message_id: &s
     let Some(key) = id.strip_prefix(PLUGIN_MSG_PREFIX) else {
         return false;
     };
-    let (role, text) = message_role_and_text(s, session, message_id).unwrap_or(("assistant", String::new()));
+    let (role, text) = message_role_and_text(s, session, message_id).unwrap_or_else(|| ("assistant", String::new()));
     crate::plugin_host::commands::run_message_menu_item(s, key, session, message_id, role, &text, tx)
 }
 

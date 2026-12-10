@@ -85,7 +85,7 @@ fn to_js_json(ctx: &mut HostCtx<'_>, val: &impl serde::Serialize) -> Val {
 }
 
 fn records_json(stored: &[StoredExtension]) -> serde_json::Value {
-    serde_json::to_value(stored).unwrap_or(serde_json::Value::Array(Vec::new()))
+    serde_json::to_value(stored).unwrap_or_else(|_| serde_json::Value::Array(Vec::new()))
 }
 
 fn ok_records_val(ctx: &mut HostCtx<'_>, records: &serde_json::Value) -> Val {

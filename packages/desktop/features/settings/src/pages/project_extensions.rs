@@ -270,7 +270,7 @@ fn mcp_row<H: SettingsHost + 'static>(
         .and_then(|l| l.iter().find(|m| m.name == name))
         .or_else(|| s.mcp_servers("").and_then(|l| l.iter().find(|m| m.name == name)))
         .cloned()
-        .unwrap_or(McpServer {
+        .unwrap_or_else(|| McpServer {
             name: name.to_owned(),
             status: McpStatus::Pending,
             integration: None,

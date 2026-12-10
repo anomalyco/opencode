@@ -204,9 +204,11 @@ pub fn layout_media_bento(ratios: &[f32], width: f32, options: Options) -> Bento
     let row_cost = |indices: &[usize]| -> f32 {
         let frames = row(indices, 0.0, width);
         let target = (width / indices.len() as f32) * if indices.len() == 1 { 0.5 } else { 0.95 };
-        let base = ((frames[0].height - target) / width).powi(2);
+        let dh = (frames[0].height - target) / width;
+        let base = dh * dh;
         frames.iter().enumerate().fold(base, |acc, (n, f)| {
-            acc + 4.0 * media_bento_crop(f.width, f.height, aspects[indices[n]]).powi(2)
+            let crop = media_bento_crop(f.width, f.height, aspects[indices[n]]);
+            acc + 4.0 * crop * crop
         })
     };
 
@@ -280,7 +282,12 @@ pub fn layout_media_bento(ratios: &[f32], width: f32, options: Options) -> Bento
             .iter()
             .map(|f| {
                 let short = min_tile - f.width.min(f.height);
-                if short > 1e-6 { 40.0 * (short / width).powi(2) + 1.0 } else { 0.0 }
+                if short > 1e-6 {
+                    let ratio = short / width;
+                    40.0 * ratio * ratio + 1.0
+                } else {
+                    0.0
+                }
             })
             .sum();
         let stacked = if arrangement == Arrangement::Stack && !aspects.iter().all(|&a| a >= 1.6) {
@@ -288,9 +295,10 @@ pub fn layout_media_bento(ratios: &[f32], width: f32, options: Options) -> Bento
         } else {
             0.0
         };
-        4.0 * max_crop.powi(2)
+        let dh = height / width - target;
+        4.0 * max_crop * max_crop
             + (2.0 * sum_crop) / count as f32
-            + (height / width - target).powi(2)
+            + dh * dh
             + small
             + stacked
     };

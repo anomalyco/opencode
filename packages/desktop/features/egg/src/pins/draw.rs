@@ -215,7 +215,8 @@ impl Pins {
                     continue;
                 }
                 p.bd = 1.0;
-                p.fd = 1.0 - height * (1.0 - (1.0 - grow).powi(3));
+                let rem = 1.0 - grow;
+                p.fd = 1.0 - height * (1.0 - rem * rem * rem);
             }
             if !sweep || close >= 0.0 {
                 let w = if close >= 0.0 { close_of(p, close) } else { chain_of(p, age) };

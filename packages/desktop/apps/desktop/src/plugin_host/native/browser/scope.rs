@@ -32,7 +32,7 @@ impl TabScope {
     pub(super) fn capture(ctx: &HostCtx<'_>) -> Self {
         let (is_builtin_browser, plugin_id) = vmx_of(ctx)
             .map(|vmx| (vmx.half.is_builtin("browser"), vmx.half.id.to_string()))
-            .unwrap_or((false, String::new()));
+            .unwrap_or_default();
         let (tool_sid, in_flight) = current_tool_scope(ctx);
         let (tool_caller, in_flight_callers) = current_tool_caller(ctx);
         Self { is_builtin_browser, plugin_id, tool_sid, in_flight, tool_caller, in_flight_callers }

@@ -176,7 +176,8 @@ pub(crate) fn draw(style: Style, seed: &str, size_pt: f32, px: u32) -> Vec<u8> {
                 let base = lerp(c(HUES[a]), c(HUES[b]), t);
                 let mut col = base.map(|v| v * (0.45 + 0.65 * lit));
                 // A rim of reflected light from below.
-                col = lerp(col, c(HUES[b]), 0.35 * (1.0 - z).powi(2) * (y.max(0.0)));
+                let rim = 1.0 - z;
+                col = lerp(col, c(HUES[b]), 0.35 * rim * rim * y.max(0.0));
                 let spec = ((x + 0.38).hypot(y + 0.42) / 0.22).min(1.0);
                 col = lerp(col, [1.0; 3], 0.85 * (1.0 - spec * spec));
                 [col[0], col[1], col[2], 1.0]

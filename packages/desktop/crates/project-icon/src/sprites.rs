@@ -295,7 +295,8 @@ pub(crate) fn draw(p: &Palette, seed: &str, variant: usize, look: &Look, px: u32
                 } else if sun < r {
                     1.0
                 } else {
-                    (0.15 + 0.75 * (v / far(u)).powf(2.0) + 0.35 * (1.0 - sun / 0.5).max(0.0)).min(0.97)
+                    let sky = v / far(u);
+                    (0.15 + 0.75 * sky * sky + 0.35 * (1.0 - sun / 0.5).max(0.0)).min(0.97)
                 };
                 if t > bayer(dx, dy, 3) { hi } else { lo }
             })

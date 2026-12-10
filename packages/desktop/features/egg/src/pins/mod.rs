@@ -427,7 +427,8 @@ impl Pins {
                         cues.extend(super::sound::ask(Cue::Slot { column: f64::from(p.c), columns: COLS, x: p.hx, width: v.w }, now));
                         continue;
                     }
-                    let e = 1.0 - (1.0 - k).powi(3);
+                    let rem = 1.0 - k;
+                    let e = 1.0 - rem * rem * rem;
                     p.x = lerp(p.x0, p.hx, e);
                     p.y = lerp(p.y0, p.hy, e) - (k * std::f64::consts::PI).sin() * p.lift;
                     p.rot = lerp(wrap_quarter(p.rot0), 0.0, e);
@@ -689,7 +690,8 @@ fn starter_dist(p: &Pin) -> f64 {
 /// Radial chain reaction from the starter pin in the "e" (column 75, row 3).
 pub fn chain_of(p: &Pin, age: f64) -> f64 {
     let u = ((age - (starter_dist(p) / 76.0) * 0.62) / 0.36).clamp(0.0, 1.0);
-    1.0 - (1.0 - u).powi(3)
+    let rem = 1.0 - u;
+    1.0 - rem * rem * rem
 }
 
 /// The reverse wave reeling pins from the "o" back into the "e" hole as the lodger tucks in.

@@ -162,7 +162,8 @@ pub(crate) fn shade(style: Style, k: &Ctx, u: f32, v: f32) -> Rgb {
             for i in 0..4u64 {
                 let (bx, by) = (0.22 + 0.56 * k.unit(20 + i), 0.18 + 0.64 * k.unit(30 + i));
                 let r = if i == 0 { 0.2 + 0.06 * k.unit(40) } else { 0.09 + 0.07 * k.unit(40 + i) };
-                f += r * r / ((u - bx).powi(2) + (v - by).powi(2)).max(1e-4);
+                let (du, dv) = (u - bx, v - by);
+                f += r * r / (du * du + dv * dv).max(1e-4);
             }
             if f < 1.0 {
                 return bg;
@@ -185,7 +186,8 @@ pub(crate) fn shade(style: Style, k: &Ctx, u: f32, v: f32) -> Rgb {
                 3 => seg(-0.27, 0.1, -0.09, -0.12).min(seg(-0.09, -0.12, 0.09, 0.12)).min(seg(0.09, 0.12, 0.27, -0.1)),
                 _ => seg(-0.06, -0.26, 0.1, -0.02).min(seg(0.1, -0.02, -0.1, 0.03)).min(seg(-0.1, 0.03, 0.06, 0.27)),
             };
-            let glow = (-(d / 0.1).powi(2)).exp() * 0.75;
+            let g = d / 0.1;
+            let glow = (-(g * g)).exp() * 0.75;
             let core = 1.0 - smooth(0.018, 0.04, d);
             let tile = lerp(srgb(10, 9, 16), k.a, 0.08);
             let col = lerp(lerp(tile, tube, glow), lerp(tube, WHITE, 0.55), core);

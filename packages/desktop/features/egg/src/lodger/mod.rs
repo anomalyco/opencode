@@ -528,9 +528,15 @@ pub fn seg(t: f64, from: f64, to: f64) -> f64 {
 }
 
 pub fn ease_out(t: f64) -> f64 {
-    1.0 - (1.0 - t).powi(3)
+    let u = 1.0 - t;
+    1.0 - u * u * u
 }
 
 pub fn ease_in_out(t: f64) -> f64 {
-    if t < 0.5 { 4.0 * t * t * t } else { 1.0 - (-2.0 * t + 2.0).powi(3) / 2.0 }
+    if t < 0.5 {
+        4.0 * t * t * t
+    } else {
+        let u = -2.0 * t + 2.0;
+        1.0 - u * u * u / 2.0
+    }
 }

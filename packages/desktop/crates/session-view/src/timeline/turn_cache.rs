@@ -151,7 +151,7 @@ pub(super) fn rows<S: TimelineHost>(
     let mut turn = TURNS
         .with_borrow_mut(|cache| cache.remove(&lookup as &dyn TurnKey))
         .filter(|k| k.start == start && k.flags == flags)
-        .unwrap_or(Turn { version, start, flags, chunks: Vec::new() });
+        .unwrap_or_else(|| Turn { version, start, flags, chunks: Vec::new() });
     let from = if turn.version == version {
         usize::MAX
     } else {

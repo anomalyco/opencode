@@ -149,7 +149,7 @@ fn take_pending_close(control: &Control) -> (u16, String) {
         .lock()
         .ok()
         .and_then(|mut s| s.take())
-        .unwrap_or((1000, String::new()))
+        .unwrap_or_else(|| (1000, String::new()))
 }
 
 /// Sends our Close frame and waits briefly for the peer's Close reply (RFC 6455 §7.1.2).

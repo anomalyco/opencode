@@ -390,7 +390,8 @@ pub fn secs(k: &Knobs, knob: &Knob) -> f64 {
 pub fn glow(k: &Knobs, t: f64) -> f32 {
     let (rise, fade, end) = (secs(k, &GLOW_RISE), secs(k, &GLOW_FADE), secs(k, &GLOW_LENGTH));
     let g = if t < rise {
-        1.0 - (1.0 - t.max(0.0) / rise).powi(3)
+        let rem = 1.0 - t.max(0.0) / rise;
+        1.0 - rem * rem * rem
     } else {
         let d = t - rise;
         0.78 * 0.5f64.powf(d / secs(k, &GLOW_DECAY)) + 0.22 * 0.5f64.powf(d / secs(k, &GLOW_TAIL))
