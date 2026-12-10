@@ -179,16 +179,17 @@ impl App {
         let ty = e.ty.as_str();
         // Promote a pending start as soon as the server emits any event for its session ID
         // (or roll it back quietly if the server deleted it).
+        let mut promoted = false;
         if ty.starts_with("session.")
             && let Some(id) = e.data["sessionID"].as_str()
             && !id.is_empty()
             && self.queue.starts.has(id)
         {
-            if ty == "session.deleted" {
-                self.start_deleted(id, tx);
+            promoted = if ty == "session.deleted" {
+                self.start_deleted(id, tx)
             } else {
-                self.promote_start(id, None, tx);
-            }
+                self.promote_start(id, None, tx)
+            };
         }
         if !matches!(self.kernel.slots.untracked(&TAIL_CHANGE), TailChange::Page)
             && let Some(id) = e.data["sessionID"].as_str()
@@ -259,7 +260,7 @@ impl App {
                 *self.kernel.slots.get_mut(&TAIL_CHANGE) = TailChange::Live { route, from };
             }
         }
-        self.react_with(e, Some(tx))
+        self.react_with(e, Some(tx)) | promoted
     }
 
     fn showing_here(&self, sid: &str) -> bool {
@@ -469,11 +470,13 @@ impl App {
                 true
             }
             "session.viewed" => {
+                let Some(idx) = self.session_index(sid) else { return false };
                 let idle = opencode_kit::model::OptTimestamp::from_option(data["idle"].as_i64());
-                self.sessions.iter_mut().find(|s| s.id == sid).is_some_and(|s| {
-                    s.viewed = s.viewed.max(idle);
-                    true
-                })
+                let old = rune::Tracked::untracked(&self.sessions)[idx].viewed;
+                let resolved = old.max(idle);
+                if resolved == old { return false; }
+                self.sessions[idx].viewed = resolved;
+                true
             }
             "permission.asked" | "form.created" => {
                 let parsed = if ty == "form.created" { opencode_kit::model::parse_form(data) } else { opencode_kit::model::parse_permission(data) };
@@ -764,29 +767,32 @@ impl App {
 
     /// Archives and metadata changed from other clients (`inbox-archive.ts`, `opencode#67546`).
     fn apply_archive(&mut self, ty: &str, data: &Value, sid: &str) -> bool {
-        if !matches!(ty, "session.archived" | "session.unarchived" | "session.metadata.updated") {
-            return false;
-        }
-        if ty == "session.unarchived" {
-            self.unarchive_session_locally(sid);
-            if self.session(sid).is_none() { self.fetch_info(sid); return false; }
-            return true;
-        }
-        let Some(i) = self.sessions.iter_mut().find(|i| i.id == sid) else {
-            if ty == "session.archived" && !data["parentID"].as_str().is_some_and(|p| !p.is_empty()) {
-                crate::inbox_model::reset_archived(self);
-            }
-            return false;
-        };
         match ty {
+            "session.unarchived" => {
+                self.unarchive_session_locally(sid);
+                if self.session(sid).is_none() { self.fetch_info(sid); return false; }
+                true
+            }
+            "session.metadata.updated" => {
+                let Some(idx) = self.session_index(sid) else { return false };
+                let next = opencode_kit::model::SessionMetadata::from_ref(&data["metadata"]);
+                if rune::Tracked::untracked(&self.sessions)[idx].metadata == next { return false; }
+                self.sessions[idx].metadata = next;
+                true
+            }
             "session.archived" => {
+                let Some(i) = self.sessions.iter_mut().find(|i| i.id == sid) else {
+                    if !data["parentID"].as_str().is_some_and(|p| !p.is_empty()) {
+                        crate::inbox_model::reset_archived(self);
+                    }
+                    return false;
+                };
                 i.archived = opencode_kit::model::OptTimestamp::some(data["eventCreated"].as_i64().unwrap_or(*self.now_ms));
                 let info = i.clone();
                 self.inbox_file(info);
+                true
             }
-            "session.metadata.updated" => i.metadata = opencode_kit::model::SessionMetadata::from_ref(&data["metadata"]),
-            _ => return false,
+            _ => false,
         }
-        true
     }
 }
