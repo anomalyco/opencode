@@ -633,7 +633,11 @@ macro_rules! engine_cap_getters {
 }
 
 engine_cap_getters!(
-    downloads, policy, prompts, popups, find, context_menu, partitions, remote_proxy,
+    downloads, policy, prompts,
+    #[allow(dead_code)] popups,
+    find,
+    #[allow(dead_code)] context_menu,
+    partitions, remote_proxy,
     agent_tools, preview, extensions, permission_sync, frame_authority, agent_files,
     #[allow(dead_code)] passkeys,
     trace_isolation, menu_extras, tab_lifecycle, tab_hibernation, host_clipboard,

@@ -309,7 +309,6 @@ mod native {
                     }
                 }
             };
-            timed_out = false;
             match step_worker(state, event) {
                 WorkerStep::Run(job) => return WorkerAction::Run(job),
                 WorkerStep::CollectIdle => return WorkerAction::CollectIdle,

@@ -274,13 +274,13 @@ struct DataJson<'a>(&'a Data);
 
 impl serde::Serialize for DataJson<'_> {
     fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-        use serde::ser::{Serialize as _, SerializeMap as _, SerializeSeq as _};
+        use serde::ser::{SerializeMap as _, SerializeSeq as _};
         match self.0 {
             Data::Nil => serializer.serialize_unit(),
             Data::Bool(b) => serializer.serialize_bool(*b),
             Data::Integer(i) => serializer.serialize_i64(*i),
             Data::Number(n) => match serde_json::Number::from_f64(*n) {
-                Some(num) => num.serialize(serializer),
+                Some(num) => serde::Serialize::serialize(&num, serializer),
                 None => serializer.serialize_unit(),
             },
             Data::String(s) => serializer.serialize_str(s),

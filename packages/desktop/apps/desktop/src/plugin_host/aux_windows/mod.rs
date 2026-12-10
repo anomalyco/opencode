@@ -22,7 +22,7 @@ use rune_psychoscript::LogLevel;
 #[cfg(not(target_arch = "wasm32"))]
 pub use host::{aux_live_scale, set_aux_focused_embed};
 pub use host::{AUX_HOST, aux_render_context, forward_requests, is_aux, parent_app};
-pub use machine::{AuxWindowAttrs, AuxWindowEffect, AuxWindowEvent, AuxWindowPhase, OpenRequest};
+pub use machine::{AuxWindowEffect, AuxWindowEvent, AuxWindowPhase, OpenRequest};
 use crate::App;
 use crate::palette::pal;
 use crate::plugin_host::commands;
