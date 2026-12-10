@@ -381,50 +381,6 @@ pub fn intern_icon(plugin: &str, name: &str, body: &str, view: f32) -> Option<Dy
     Some(id)
 }
 
-/// Sanitizes and registers plugin `plugin`'s SVG file as its icon `name`, returning an error
-/// diagnostic without registering anything (or evicting sibling plugins' icons) when the SVG fails
-/// admission or exceeds [`MAX_ICONS_PER_PLUGIN`] / [`MAX_ICON_BYTES_PER_PLUGIN`].
-pub fn intern_svg(plugin: &str, name: &str, svg: &str) -> Result<(), String> {
-    let clean = match crate::svg::sanitize(svg) {
-        Ok(clean) => clean,
-        Err(why) => {
-            log_rejected(plugin, name, &why);
-            return Err(why);
-        }
-    };
-    #[cfg(all(debug_assertions, not(target_arch = "wasm32")))]
-    if clean.animated && clean.is_color {
-        eprintln!(
-            "plugin {plugin}: icons/{name}.svg is multi-colour; SVG animation elements are ignored and the icon renders static"
-        );
-    }
-    if clean.body.is_empty() {
-        return Err("sanitized icon body is empty".into());
-    }
-    let changed = {
-        let mut guard = pool();
-        let pool = guard.get_or_insert_with(Pool::default);
-        if plugin.is_empty() {
-            let (_, changed) = pool
-                .register_host_icon(name, clean.view, &clean.body)
-                .ok_or_else(|| "host icon exceeds cache byte budget".to_owned())?;
-            changed
-        } else {
-            match pool.register_plugin_single(plugin, name, clean.view, &clean.body) {
-                Ok((_, changed)) => changed,
-                Err(why) => {
-                    log_rejected(plugin, name, &why);
-                    return Err(why);
-                }
-            }
-        }
-    };
-    if changed {
-        bump_named();
-    }
-    Ok(())
-}
-
 /// Replaces all icons registered for `plugin` with sanitized entries from `(name, svg)` pairs.
 /// Withdraws icons no longer present, drops superseded entries from [`DynamicIconCache`]
 /// immediately (mounted [`OwnedIcon`] clones stay alive until frame teardown), enforces

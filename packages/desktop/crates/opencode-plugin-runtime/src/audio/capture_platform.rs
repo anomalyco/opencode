@@ -4,11 +4,74 @@
 #![forbid(unsafe_code)]
 
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, mpsc};
+use std::time::Duration;
 
 use rune::Waker;
 
 use super::{ActiveCapture, CaptureConfig, CaptureDeviceInfo, CaptureSink};
+
+#[derive(Clone, Default)]
+struct CaptureShared {
+    samples: Arc<Mutex<Vec<i16>>>,
+    level_bits: Arc<AtomicU32>,
+    level_dirty: Arc<AtomicBool>,
+    ended: Arc<AtomicBool>,
+    stop_flag: Arc<AtomicBool>,
+}
+
+impl CaptureShared {
+    fn make_sink(
+        &self,
+        in_rate: u32,
+        in_channels: u16,
+        opts: &CaptureConfig,
+        waker: Option<Waker>,
+    ) -> CaptureSink {
+        CaptureSink::new(
+            in_rate,
+            in_channels,
+            opts,
+            self.samples.clone(),
+            self.level_bits.clone(),
+            self.level_dirty.clone(),
+            self.ended.clone(),
+            self.stop_flag.clone(),
+            waker,
+        )
+    }
+
+    fn spawn_with_timeout(
+        name: &str,
+        spawn_err: &str,
+        on_stop: impl FnOnce() + Send + 'static,
+        worker: impl FnOnce(Self, mpsc::Sender<Result<(), String>>) + Send + 'static,
+    ) -> Result<ActiveCapture, String> {
+        let shared = Self::default();
+        let (ready_tx, ready_rx) = mpsc::channel::<Result<(), String>>();
+        let w_shared = shared.clone();
+        std::thread::Builder::new()
+            .name(name.into())
+            .spawn(move || worker(w_shared, ready_tx))
+            .map_err(|_| spawn_err.to_owned())?;
+        match ready_rx.recv_timeout(Duration::from_secs(5)) {
+            Ok(Ok(())) => Ok(ActiveCapture {
+                stop_flag: shared.stop_flag,
+                on_stop: Mutex::new(Some(Box::new(on_stop))),
+                samples: shared.samples,
+                level_bits: shared.level_bits,
+                level_dirty: shared.level_dirty,
+                ended: shared.ended,
+            }),
+            Ok(Err(e)) => Err(e),
+            Err(_) => {
+                shared.stop_flag.store(true, Ordering::Release);
+                on_stop();
+                Err("audio capture initialization timed out".to_owned())
+            }
+        }
+    }
+}
 
 /// Lists available microphone input devices on macOS (CoreAudio) and Windows (WASAPI).
 #[cfg(any(target_os = "macos", target_os = "windows"))]
@@ -38,32 +101,18 @@ pub(in crate::audio) fn start_platform_capture(
     cancel: Arc<AtomicBool>,
     waker: Option<Waker>,
 ) -> Result<ActiveCapture, String> {
-    use std::sync::mpsc;
-    use std::time::Duration;
-
     use cpal::traits::{DeviceTrait as _, HostTrait as _, StreamTrait as _};
     if cancel.load(Ordering::Acquire) {
         return Err("capture cancelled".to_owned());
     }
-    let samples = Arc::new(Mutex::new(Vec::new()));
-    let level_bits = Arc::new(AtomicU32::new(0));
-    let level_dirty = Arc::new(AtomicBool::new(false));
-    let ended = Arc::new(AtomicBool::new(false));
-    let stop_flag = Arc::new(AtomicBool::new(false));
     let (stop_tx, stop_rx) = mpsc::channel::<()>();
-    let (ready_tx, ready_rx) = mpsc::channel::<Result<(), String>>();
-
-    let w_samples = samples.clone();
-    let w_level_bits = level_bits.clone();
-    let w_level_dirty = level_dirty.clone();
-    let w_ended = ended.clone();
-    let w_stop_flag = stop_flag.clone();
-    let w_cancel = cancel.clone();
-    let w_waker = waker.clone();
-
-    std::thread::Builder::new()
-        .name("plugin-audio-capture".into())
-        .spawn(move || {
+    CaptureShared::spawn_with_timeout(
+        "plugin-audio-capture",
+        "failed to spawn audio capture thread",
+        move || {
+            stop_tx.send(()).ok();
+        },
+        move |shared, ready_tx| {
             let host = cpal::default_host();
             let device = match &opts.device_id {
                 Some(wanted) => wanted
@@ -88,24 +137,10 @@ pub(in crate::audio) fn start_platform_capture(
                     return;
                 }
             };
-            let in_rate = config.sample_rate();
-            let in_channels = config.channels();
-            let sample_format = config.sample_format();
+            let (in_rate, in_channels, sample_format) = (config.sample_rate(), config.channels(), config.sample_format());
             let stream_config: cpal::StreamConfig = config.into();
-            let mut sink = CaptureSink::new(
-                in_rate,
-                in_channels,
-                &opts,
-                w_samples,
-                w_level_bits,
-                w_level_dirty,
-                w_ended.clone(),
-                w_stop_flag.clone(),
-                w_waker.clone(),
-            );
-            let err_ended = w_ended.clone();
-            let err_stop = w_stop_flag.clone();
-            let err_waker = w_waker.clone();
+            let mut sink = shared.make_sink(in_rate, in_channels, &opts, waker.clone());
+            let (err_ended, err_stop, err_waker) = (shared.ended.clone(), shared.stop_flag.clone(), waker);
             let err_fn = move |err: cpal::Error| {
                 // Only terminate recording on fatal stream/device errors; transient Xrun,
                 // DeviceChanged (reroute), and RealtimeDenied leave the stream active.
@@ -122,24 +157,15 @@ pub(in crate::audio) fn start_platform_capture(
                 }
             };
             let stream = match sample_format {
-                cpal::SampleFormat::F32 => device.build_input_stream(
-                    stream_config,
-                    move |data: &[f32], _| sink.push_f32(data),
-                    err_fn,
-                    None,
-                ),
-                cpal::SampleFormat::I16 => device.build_input_stream(
-                    stream_config,
-                    move |data: &[i16], _| sink.push_i16(data),
-                    err_fn,
-                    None,
-                ),
-                cpal::SampleFormat::U16 => device.build_input_stream(
-                    stream_config,
-                    move |data: &[u16], _| sink.push_u16(data),
-                    err_fn,
-                    None,
-                ),
+                cpal::SampleFormat::F32 => {
+                    device.build_input_stream(stream_config, move |data: &[f32], _| sink.push_f32(data), err_fn, None)
+                }
+                cpal::SampleFormat::I16 => {
+                    device.build_input_stream(stream_config, move |data: &[i16], _| sink.push_i16(data), err_fn, None)
+                }
+                cpal::SampleFormat::U16 => {
+                    device.build_input_stream(stream_config, move |data: &[u16], _| sink.push_u16(data), err_fn, None)
+                }
                 other => {
                     ready_tx.send(Err(format!("unsupported sample format: {other:?}"))).ok();
                     return;
@@ -152,7 +178,7 @@ pub(in crate::audio) fn start_platform_capture(
                     return;
                 }
             };
-            if w_cancel.load(Ordering::Acquire) {
+            if cancel.load(Ordering::Acquire) {
                 drop(stream);
                 ready_tx.send(Err("capture cancelled".to_owned())).ok();
                 return;
@@ -163,33 +189,14 @@ pub(in crate::audio) fn start_platform_capture(
             }
             ready_tx.send(Ok(())).ok();
             // Keep the stream alive on its creating thread until stop_flag or stop_rx signals exit.
-            while !w_stop_flag.load(Ordering::Acquire) {
+            while !shared.stop_flag.load(Ordering::Acquire) {
                 if stop_rx.recv_timeout(Duration::from_millis(50)).is_ok() {
                     break;
                 }
             }
             drop(stream);
-        })
-        .map_err(|_| "failed to spawn audio capture thread".to_owned())?;
-
-    match ready_rx.recv_timeout(Duration::from_secs(5)) {
-        Ok(Ok(())) => Ok(ActiveCapture {
-            stop_flag,
-            on_stop: Mutex::new(Some(Box::new(move || {
-                stop_tx.send(()).ok();
-            }))),
-            samples,
-            level_bits,
-            level_dirty,
-            ended,
-        }),
-        Ok(Err(e)) => Err(e),
-        Err(_) => {
-            stop_flag.store(true, Ordering::Release);
-            stop_tx.send(()).ok();
-            Err("audio capture initialization timed out".to_owned())
-        }
-    }
+        },
+    )
 }
 
 /// Lists Linux audio input devices via `pactl` or `arecord -L`, without linking `libasound`.
@@ -301,42 +308,24 @@ pub(in crate::audio) fn start_platform_capture(
     candidates.push(("arecord", ar));
 
     let shared_child: Arc<Mutex<Option<Child>>> = Arc::new(Mutex::new(None));
-    let (ready_tx, ready_rx) = std::sync::mpsc::channel::<Result<(), String>>();
-
-    let samples = Arc::new(Mutex::new(Vec::new()));
-    let level_bits = Arc::new(AtomicU32::new(0));
-    let level_dirty = Arc::new(AtomicBool::new(false));
-    let ended = Arc::new(AtomicBool::new(false));
-    let stop_flag = Arc::new(AtomicBool::new(false));
-
-    let w_samples = samples.clone();
-    let w_level_bits = level_bits.clone();
-    let w_level_dirty = level_dirty.clone();
-    let w_ended = ended.clone();
-    let w_stop_flag = stop_flag.clone();
-    let w_cancel = cancel.clone();
     let w_child = shared_child.clone();
-    let w_waker = waker.clone();
-
-    std::thread::Builder::new()
-        .name("plugin-audio-capture-linux".into())
-        .spawn(move || {
-            let mut sink = CaptureSink::new(
-                opts.sample_rate,
-                opts.channels,
-                &opts,
-                w_samples,
-                w_level_bits,
-                w_level_dirty,
-                w_ended.clone(),
-                w_stop_flag.clone(),
-                w_waker.clone(),
-            );
+    CaptureShared::spawn_with_timeout(
+        "plugin-audio-capture-linux",
+        "failed to spawn Linux audio capture thread",
+        move || {
+            // Reap the subprocess off the UI thread so stopping never stalls 120 Hz frames.
+            std::thread::Builder::new()
+                .name("plugin-audio-capture-stop".into())
+                .spawn(move || kill_child(&shared_child))
+                .ok();
+        },
+        move |shared, ready_tx| {
+            let mut sink = shared.make_sink(opts.sample_rate, opts.channels, &opts, waker.clone());
             let mut ready_sent = false;
             let mut raw = [0_u8; 4096];
             let mut floats = Vec::with_capacity(2048);
             for (bin, args) in candidates {
-                if w_stop_flag.load(Ordering::Acquire) || w_cancel.load(Ordering::Acquire) {
+                if shared.stop_flag.load(Ordering::Acquire) || cancel.load(Ordering::Acquire) {
                     break;
                 }
                 let mut cmd = Command::new(bin);
@@ -351,7 +340,7 @@ pub(in crate::audio) fn start_platform_capture(
                 let frame_bytes = 2 * usize::from(opts.channels.max(1));
                 let mut carry: Vec<u8> = Vec::with_capacity(frame_bytes);
                 let mut total_bytes = 0usize;
-                while !w_stop_flag.load(Ordering::Acquire) {
+                while !shared.stop_flag.load(Ordering::Acquire) {
                     match stdout.read(&mut raw) {
                         Ok(0) | Err(_) => break,
                         Ok(n) => {
@@ -367,19 +356,13 @@ pub(in crate::audio) fn start_platform_capture(
                                 carry.extend_from_slice(&raw[..take]);
                                 offset = take;
                                 if carry.len() == frame_bytes {
-                                    for pair in carry.chunks_exact(2) {
-                                        let s = i16::from_le_bytes([pair[0], pair[1]]);
-                                        floats.push(f32::from(s) / 32768.0);
-                                    }
+                                    push_pcm16_le_samples(&carry, &mut floats);
                                     carry.clear();
                                 }
                             }
                             let rem = n - offset;
                             let aligned = rem - (rem % frame_bytes);
-                            for pair in raw[offset..offset + aligned].chunks_exact(2) {
-                                let s = i16::from_le_bytes([pair[0], pair[1]]);
-                                floats.push(f32::from(s) / 32768.0);
-                            }
+                            push_pcm16_le_samples(&raw[offset..offset + aligned], &mut floats);
                             if aligned < rem {
                                 carry.extend_from_slice(&raw[offset + aligned..n]);
                             }
@@ -389,12 +372,9 @@ pub(in crate::audio) fn start_platform_capture(
                         }
                     }
                 }
-                if let Some(mut c) = w_child.lock().unwrap_or_else(|e| e.into_inner()).take() {
-                    c.kill().ok();
-                    c.wait().ok();
-                }
+                kill_child(&w_child);
                 // If this backend produced audio or was explicitly stopped, do not fall through.
-                if total_bytes > 0 || w_stop_flag.load(Ordering::Acquire) {
+                if total_bytes > 0 || shared.stop_flag.load(Ordering::Acquire) {
                     break;
                 }
             }
@@ -403,47 +383,25 @@ pub(in crate::audio) fn start_platform_capture(
                     .send(Err("no Linux audio capture tool available (pw-record/parec/arecord)".to_owned()))
                     .ok();
             }
-            w_ended.store(true, Ordering::Release);
-            if let Some(w) = &w_waker {
+            shared.ended.store(true, Ordering::Release);
+            if let Some(w) = &waker {
                 w();
             }
-        })
-        .map_err(|_| "failed to spawn Linux audio capture thread".to_owned())?;
+        },
+    )
+}
 
-    let killer_child = shared_child;
-    match ready_rx.recv_timeout(std::time::Duration::from_secs(5)) {
-        Ok(Ok(())) => Ok(ActiveCapture {
-            stop_flag,
-            on_stop: Mutex::new(Some(Box::new(move || {
-                // Reap the subprocess off the UI thread so stopping never stalls 120 Hz frames.
-                std::thread::Builder::new()
-                    .name("plugin-audio-capture-stop".into())
-                    .spawn(move || {
-                        if let Some(mut c) = killer_child.lock().unwrap_or_else(|e| e.into_inner()).take() {
-                            c.kill().ok();
-                            c.wait().ok();
-                        }
-                    })
-                    .ok();
-            }))),
-            samples,
-            level_bits,
-            level_dirty,
-            ended,
-        }),
-        Ok(Err(e)) => Err(e),
-        Err(_) => {
-            stop_flag.store(true, Ordering::Release);
-            std::thread::Builder::new()
-                .name("plugin-audio-capture-stop".into())
-                .spawn(move || {
-                    if let Some(mut c) = killer_child.lock().unwrap_or_else(|e| e.into_inner()).take() {
-                        c.kill().ok();
-                        c.wait().ok();
-                    }
-                })
-                .ok();
-            Err("audio capture initialization timed out".to_owned())
-        }
+#[cfg(not(any(target_os = "macos", target_os = "windows")))]
+fn push_pcm16_le_samples(bytes: &[u8], out: &mut Vec<f32>) {
+    for pair in bytes.chunks_exact(2) {
+        out.push(f32::from(i16::from_le_bytes([pair[0], pair[1]])) / 32768.0);
+    }
+}
+
+#[cfg(not(any(target_os = "macos", target_os = "windows")))]
+fn kill_child(slot: &Mutex<Option<std::process::Child>>) {
+    if let Some(mut c) = slot.lock().unwrap_or_else(|e| e.into_inner()).take() {
+        c.kill().ok();
+        c.wait().ok();
     }
 }

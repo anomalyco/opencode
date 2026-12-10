@@ -37,6 +37,27 @@ pub(super) fn quote_list(items: &[&str]) -> String {
     items.iter().map(|s| format!("\"{s}\"")).collect::<Vec<_>>().join(", ")
 }
 
+pub(super) enum CollectionTy<'a> {
+    Map(&'a str),
+    List(&'a str),
+}
+
+impl<'a> CollectionTy<'a> {
+    pub(super) fn elem(self) -> &'a str {
+        match self {
+            Self::Map(e) | Self::List(e) => e,
+        }
+    }
+}
+
+pub(super) fn unwrap_collection_ty(ty: &str) -> Option<CollectionTy<'_>> {
+    let body = ty.strip_prefix('{')?.strip_suffix('}')?.trim();
+    Some(match body.strip_prefix("[string]:") {
+        Some(val) => CollectionTy::Map(val.trim()),
+        None => CollectionTy::List(body),
+    })
+}
+
 fn escape_str(s: &str) -> String {
     let mut out = String::with_capacity(s.len());
     for c in s.chars() {

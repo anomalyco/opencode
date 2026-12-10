@@ -17,7 +17,7 @@ use rune_psychoscript::bridge::{HostCtx, Val};
 use rune_psychoscript::{Completer, Data, JsError, JsResult, JsVal};
 use serde::de::DeserializeOwned;
 
-use crate::js::{JsArgs, arg_opt_str, arg_str};
+use crate::js::{JsArgs, arg_opt_str, arg_str, decode_val_as, opt_arg};
 
 pub use crate::generated::{records, services};
 
@@ -69,13 +69,8 @@ pub fn arg_rest_vals(args: impl JsArgs, start: usize) -> Vec<Val> {
 }
 
 /// Reads an optional string array at `index`, returning `None` for `null`, `undefined`, or omitted.
-pub fn arg_opt_str_vec(
-    ctx: &HostCtx<'_>,
-    args: impl JsArgs,
-    index: usize,
-) -> JsResult<Option<Vec<String>>> {
-    let v = args.arg(index);
-    if v.is_nullish() {
+pub fn arg_opt_str_vec(ctx: &HostCtx<'_>, args: impl JsArgs, index: usize) -> JsResult<Option<Vec<String>>> {
+    if args.arg(index).is_nullish() {
         return Ok(None);
     }
     crate::js::arg_str_vec(ctx, args, index).map(Some)
@@ -111,10 +106,7 @@ pub fn arg_record_with_raw<T: DeserializeOwned>(
     label: &str,
 ) -> JsResult<RecordWithRaw<T>> {
     let raw = args.arg(index);
-    let data = Data::from_val(ctx, raw)
-        .decode()
-        .map_err(|e| JsError::runtime(format!("{label}: {e}")))?;
-    Ok(RecordWithRaw { data, raw })
+    Ok(RecordWithRaw { data: decode_val_as(ctx, raw, label)?, raw })
 }
 
 /// Reads an optional contract record paired with its raw JS [`Val`] at `index`.
@@ -124,14 +116,7 @@ pub fn arg_opt_record_with_raw<T: DeserializeOwned>(
     index: usize,
     label: &str,
 ) -> JsResult<Option<RecordWithRaw<T>>> {
-    let raw = args.arg(index);
-    if raw.is_nullish() {
-        return Ok(None);
-    }
-    let data = Data::from_val(ctx, raw)
-        .decode()
-        .map_err(|e| JsError::runtime(format!("{label}: {e}")))?;
-    Ok(Some(RecordWithRaw { data, raw }))
+    opt_arg(args, index, |raw| Ok(RecordWithRaw { data: decode_val_as(ctx, raw, label)?, raw }))
 }
 
 /// Reads an optional contract record at `index`, returning `None` for `null`, `undefined`, or
@@ -142,14 +127,11 @@ pub fn arg_opt_record<T: DeserializeOwned>(
     index: usize,
     label: &str,
 ) -> JsResult<Option<T>> {
-    let v = args.arg(index);
-    if v.is_nullish() {
-        return Ok(None);
-    }
-    Data::from_val(ctx, v)
-        .decode()
-        .map(Some)
-        .map_err(|e| JsError::runtime(format!("{label}: {e}")))
+    opt_arg(args, index, |v| decode_val_as(ctx, v, label))
+}
+
+fn parse_enum<E>(raw: &str, name: &'static str, parse: fn(&str) -> Option<E>) -> JsResult<E> {
+    parse(raw).ok_or_else(|| JsError::runtime(format!("unknown {name} {raw:?}")))
 }
 
 /// Reads a required contract string enum at `index`, preserving `"unknown {name} {raw:?}"`.
@@ -160,8 +142,7 @@ pub fn arg_enum<E>(
     name: &'static str,
     parse: fn(&str) -> Option<E>,
 ) -> JsResult<E> {
-    let raw = arg_str(ctx, args, index)?;
-    parse(&raw).ok_or_else(|| JsError::runtime(format!("unknown {name} {raw:?}")))
+    parse_enum(&arg_str(ctx, args, index)?, name, parse)
 }
 
 /// Reads an optional contract string enum at `index`, preserving `"unknown {name} {raw:?}"`.
@@ -172,12 +153,7 @@ pub fn arg_opt_enum<E>(
     name: &'static str,
     parse: fn(&str) -> Option<E>,
 ) -> JsResult<Option<E>> {
-    let Some(raw) = arg_opt_str(ctx, args, index)? else {
-        return Ok(None);
-    };
-    parse(&raw)
-        .map(Some)
-        .ok_or_else(|| JsError::runtime(format!("unknown {name} {raw:?}")))
+    arg_opt_str(ctx, args, index)?.map(|raw| parse_enum(&raw, name, parse)).transpose()
 }
 
 // ---- Structured result encoders ---------------------------------------------------------------
@@ -190,6 +166,25 @@ pub trait EncodeVal {
 /// Encodes a typed contract async return value into a `Send` [`Data`] payload.
 pub trait EncodeData {
     fn encode_data(self) -> Data;
+}
+
+macro_rules! impl_encode {
+    ($ty:ty, |$v:ident, $ctx:ident| $to_val:expr, $to_data:expr) => {
+        impl EncodeVal for $ty {
+            #[inline]
+            fn encode_val(self, $ctx: &mut HostCtx<'_>) -> Val {
+                let $v = self;
+                $to_val
+            }
+        }
+        impl EncodeData for $ty {
+            #[inline]
+            fn encode_data(self) -> Data {
+                let $v = self;
+                $to_data
+            }
+        }
+    };
 }
 
 impl EncodeVal for () {
@@ -205,62 +200,15 @@ impl EncodeData for () {
         Data::Nil
     }
 }
-
-impl EncodeVal for bool {
-    #[inline]
-    fn encode_val(self, _ctx: &mut HostCtx<'_>) -> Val {
-        Val::bool(self)
-    }
-}
-
-impl EncodeData for bool {
-    #[inline]
-    fn encode_data(self) -> Data {
-        Data::Bool(self)
-    }
-}
-
-impl EncodeVal for i64 {
-    #[inline]
-    fn encode_val(self, _ctx: &mut HostCtx<'_>) -> Val {
-        Val::from(self)
-    }
-}
-
-impl EncodeData for i64 {
-    #[inline]
-    fn encode_data(self) -> Data {
-        Data::Integer(self)
-    }
-}
-
-impl EncodeVal for f64 {
-    #[inline]
-    fn encode_val(self, _ctx: &mut HostCtx<'_>) -> Val {
-        Val::num(self)
-    }
-}
-
-impl EncodeData for f64 {
-    #[inline]
-    fn encode_data(self) -> Data {
-        Data::Number(self)
-    }
-}
-
-impl EncodeVal for String {
-    #[inline]
-    fn encode_val(self, ctx: &mut HostCtx<'_>) -> Val {
-        ctx.new_str(&self)
-    }
-}
-
-impl EncodeData for String {
-    #[inline]
-    fn encode_data(self) -> Data {
-        Data::String(self)
-    }
-}
+impl_encode!(bool, |v, _ctx| Val::bool(v), Data::Bool(v));
+impl_encode!(i64, |v, _ctx| Val::from(v), Data::Integer(v));
+impl_encode!(f64, |v, _ctx| Val::num(v), Data::Number(v));
+impl_encode!(String, |v, ctx| ctx.new_str(&v), Data::String(v));
+impl_encode!(
+    serde_json::Value,
+    |v, ctx| crate::js::json_to_val(ctx, &v),
+    crate::js::json_to_data(&v)
+);
 
 impl EncodeVal for Val {
     #[inline]
@@ -280,20 +228,6 @@ impl EncodeData for Data {
     #[inline]
     fn encode_data(self) -> Data {
         self
-    }
-}
-
-impl EncodeVal for serde_json::Value {
-    #[inline]
-    fn encode_val(self, ctx: &mut HostCtx<'_>) -> Val {
-        crate::js::json_to_val(ctx, &self)
-    }
-}
-
-impl EncodeData for serde_json::Value {
-    #[inline]
-    fn encode_data(self) -> Data {
-        crate::js::json_to_data(&self)
     }
 }
 

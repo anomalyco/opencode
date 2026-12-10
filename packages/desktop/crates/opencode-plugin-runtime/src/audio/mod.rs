@@ -12,8 +12,6 @@ mod playback;
 mod native;
 
 #[cfg(not(target_arch = "wasm32"))]
-use std::collections::BTreeMap;
-#[cfg(not(target_arch = "wasm32"))]
 use std::path::PathBuf;
 #[cfg(not(target_arch = "wasm32"))]
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -96,6 +94,26 @@ fn push_signal<T>(queue: &Mutex<Vec<T>>, flag: &AtomicBool, item: T) {
     let mut g = queue.lock().unwrap_or_else(|e| e.into_inner());
     g.push(item);
     flag.store(true, Ordering::Release);
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn drain_locked<T>(queue: &Mutex<Vec<T>>) -> Vec<T> {
+    std::mem::take(&mut *queue.lock().unwrap_or_else(|e| e.into_inner()))
+}
+
+fn clamp_volume(volume: f32) -> f32 {
+    if volume.is_finite() { volume.clamp(0.0, 1.0) } else { 1.0 }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn bytes_to_temp_wav(bytes: &[u8], kind: MimeKind) -> Result<opencode_kit::client::TempMediaFile, String> {
+    match kind {
+        MimeKind::Ext(ext) => opencode_kit::client::TempMediaFile::from_audio_bytes(bytes, ext),
+        MimeKind::Pcm16 { sample_rate, channels } => {
+            let wav = pcm16_bytes_to_wav(bytes, sample_rate, channels);
+            opencode_kit::client::TempMediaFile::from_audio_bytes(&wav, "wav")
+        }
+    }
 }
 
 impl Drop for Audio {
@@ -207,50 +225,80 @@ impl Audio {
         }
     }
 
-    pub fn stop_speaking(&mut self, plugin: &str) {
-        let eff = step_speech(&mut self.speech, SpeechEvent::StopOwned { plugin: plugin.to_owned() });
-        match eff {
+    fn apply_speech(&mut self, event: SpeechEvent) {
+        match step_speech(&mut self.speech, event) {
             #[cfg(not(target_arch = "wasm32"))]
             SpeechEffect::Cancel(cancel) => cancel.cancel(),
             SpeechEffect::None => {}
         }
     }
 
+    pub fn stop_speaking(&mut self, plugin: &str) {
+        self.apply_speech(SpeechEvent::StopOwned { plugin: plugin.to_owned() });
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    fn spawn_completer_task(
+        &self,
+        name: &'static str,
+        done: Completer,
+        fallback: Data,
+        work: impl FnOnce() -> Data + Send + 'static,
+    ) {
+        let waker = self.waker.clone();
+        let slot = Arc::new(Mutex::new(Some(done)));
+        let worker_slot = slot.clone();
+        if rune::task::spawn(name, move || {
+            let out = work();
+            if let Some(c) = worker_slot.lock().unwrap_or_else(|e| e.into_inner()).take() {
+                c.complete(out);
+            }
+            if let Some(w) = waker {
+                w();
+            }
+        })
+        .is_err()
+            && let Some(c) = slot.lock().unwrap_or_else(|e| e.into_inner()).take()
+        {
+            c.complete(fallback);
+        }
+    }
+
+    fn apply_playback(&mut self, event: PlaybackEvent) {
+        let eff = step_playback(&mut self.playback, event);
+        #[cfg(not(target_arch = "wasm32"))]
+        run_playback_effect(eff);
+        #[cfg(target_arch = "wasm32")]
+        let _ = eff;
+    }
+
+    fn apply_capture(&mut self, event: CaptureEvent) {
+        let eff = step_capture(&mut self.capture, event);
+        #[cfg(not(target_arch = "wasm32"))]
+        run_capture_effect(eff);
+        #[cfg(target_arch = "wasm32")]
+        let _ = eff;
+    }
+
     /// Lists installed OS TTS voices off the UI thread (`Audio:VoicesAsync`).
     pub fn voices(&self, done: Completer) {
         #[cfg(target_arch = "wasm32")]
-        {
-            done.complete(Data::List(Vec::new()));
-        }
+        done.complete(Data::List(Vec::new()));
         #[cfg(not(target_arch = "wasm32"))]
-        {
-            let waker = self.waker.clone();
-            let slot = Arc::new(Mutex::new(Some(done)));
-            let worker_slot = slot.clone();
-            if rune::task::spawn("plugin-audio-voices", move || {
-                let list = list_os_voices()
+        self.spawn_completer_task("plugin-audio-voices", done, Data::List(Vec::new()), || {
+            Data::List(
+                list_os_voices()
                     .into_iter()
                     .map(|v| {
-                        let mut m = BTreeMap::new();
-                        m.insert("id".to_owned(), Data::String(v.id));
-                        m.insert("name".to_owned(), Data::String(v.name));
-                        m.insert("locale".to_owned(), Data::String(v.locale));
-                        Data::Map(m)
+                        crate::js::map([
+                            ("id", Data::String(v.id)),
+                            ("name", Data::String(v.name)),
+                            ("locale", Data::String(v.locale)),
+                        ])
                     })
-                    .collect();
-                if let Some(c) = worker_slot.lock().unwrap_or_else(|e| e.into_inner()).take() {
-                    c.complete(Data::List(list));
-                }
-                if let Some(w) = waker {
-                    w();
-                }
-            })
-            .is_err()
-                && let Some(c) = slot.lock().unwrap_or_else(|e| e.into_inner()).take()
-            {
-                c.complete(Data::List(Vec::new()));
-            }
-        }
+                    .collect(),
+            )
+        });
     }
 
     pub fn play_file(&mut self, plugin: &str, vm: Option<u64>, source: AudioSource, volume: f32, done: Completer) {
@@ -258,7 +306,7 @@ impl Audio {
             done.complete(Data::Bool(false));
             return;
         }
-        let volume = if volume.is_finite() { volume.clamp(0.0, 1.0) } else { 1.0 };
+        let volume = clamp_volume(volume);
         #[cfg(target_arch = "wasm32")]
         {
             let _ = (plugin, vm, source, volume);
@@ -266,86 +314,37 @@ impl Audio {
         }
         #[cfg(any(target_os = "macos", target_os = "windows"))]
         {
-            self.next_id += 1;
-            let id = self.next_id;
             let clip = match source {
-                AudioSource::Url(url) => {
-                    let player = rune::Player::audio(rune::MediaSource::Url(url));
-                    self.start_player(&player, volume);
-                    ActiveClip::Player { player, done: Some(done), _temp: None }
-                }
-                AudioSource::File(path) => {
-                    let player = rune::Player::audio(rune::MediaSource::File(path));
-                    self.start_player(&player, volume);
-                    ActiveClip::Player { player, done: Some(done), _temp: None }
-                }
+                AudioSource::Url(url) => self.start_player_clip(rune::MediaSource::Url(url), volume, done, None),
+                AudioSource::File(path) => self.start_player_clip(rune::MediaSource::File(path), volume, done, None),
                 AudioSource::TempFile(temp) => match temp.path_str().map(PathBuf::from) {
-                    Some(path) => {
-                        let player = rune::Player::audio(rune::MediaSource::File(path));
-                        self.start_player(&player, volume);
-                        ActiveClip::Player { player, done: Some(done), _temp: Some(temp) }
-                    }
+                    Some(path) => self.start_player_clip(rune::MediaSource::File(path), volume, done, Some(temp)),
                     None => {
                         done.complete(Data::Bool(false));
                         return;
                     }
                 },
                 AudioSource::AuthServer { server, path, ext } => {
-                    let temps = self.prepared_temps.clone();
-                    let has_pending = self.has_pending.clone();
-                    let waker = self.waker.clone();
-                    if rune::task::spawn("plugin-audio-download", move || {
-                        let res = server.download_audio_temp(&path, &ext);
-                        push_signal(&temps, &has_pending, (id, res));
-                        if let Some(w) = waker {
-                            w();
-                        }
-                    })
-                    .is_err()
-                    {
-                        done.complete(Data::Bool(false));
-                        return;
-                    }
-                    ActiveClip::Preparing { volume, paused: false, done: Some(done) }
+                    self.spawn_prepared_temp("plugin-audio-download", plugin, vm, volume, done, move || {
+                        server.download_audio_temp(&path, &ext)
+                    });
+                    return;
                 }
                 AudioSource::Invalid(_) => unreachable!(),
             };
-            let eff = step_playback(&mut self.playback, PlaybackEvent::Start { id, plugin: plugin.to_owned(), vm, clip });
-            run_playback_effect(eff);
-        }
-        #[cfg(all(not(target_arch = "wasm32"), not(any(target_os = "macos", target_os = "windows"))))]
-        {
             self.next_id += 1;
             let id = self.next_id;
-            let cancel = ProcCancel::new(done);
-            let eff = step_playback(
-                &mut self.playback,
-                PlaybackEvent::Start { id, plugin: plugin.to_owned(), vm, clip: ActiveClip::Subprocess { cancel: cancel.clone() } },
-            );
-            run_playback_effect(eff);
-            let finished = self.done_playback.clone();
-            let has_pending = self.has_pending.clone();
-            let waker = self.waker.clone();
-            let worker_cancel = cancel.clone();
-            if rune::task::spawn("plugin-audio-play", move || {
-                let ok = run_linux_audio(source, volume, &worker_cancel);
-                worker_cancel.complete(ok);
-                push_signal(&finished, &has_pending, id);
-                if let Some(w) = waker {
-                    w();
-                }
-            })
-            .is_err()
-            {
-                let _ = step_playback(&mut self.playback, PlaybackEvent::Finished { id });
-                cancel.complete(false);
-            }
+            self.apply_playback(PlaybackEvent::Start { id, plugin: plugin.to_owned(), vm, clip });
         }
+        #[cfg(all(not(target_arch = "wasm32"), not(any(target_os = "macos", target_os = "windows"))))]
+        self.spawn_linux_playback_task("plugin-audio-play", plugin, vm, done, move |cancel| {
+            run_linux_audio(source, volume, cancel)
+        });
     }
 
     /// Plays in-memory audio bytes (up to 32 MiB) via a supervised owner-only `TempMediaFile`.
     pub fn play_bytes(&mut self, plugin: &str, vm: Option<u64>, bytes: Vec<u8>, mime: &str, volume: f32, done: Completer) {
-        let volume = if volume.is_finite() { volume.clamp(0.0, 1.0) } else { 1.0 };
+        let volume = clamp_volume(volume);
         #[cfg(target_arch = "wasm32")]
         {
             let _ = (plugin, vm, bytes, mime, volume);
@@ -366,79 +365,26 @@ impl Audio {
                 return;
             }
             #[cfg(any(target_os = "macos", target_os = "windows"))]
-            {
-                self.next_id += 1;
-                let id = self.next_id;
-                let temps = self.prepared_temps.clone();
-                let has_pending = self.has_pending.clone();
-                let waker = self.waker.clone();
-                if rune::task::spawn("plugin-audio-bytes", move || {
-                    let res = match kind {
-                        MimeKind::Ext(ext) => opencode_kit::client::TempMediaFile::from_audio_bytes(&bytes, ext),
-                        MimeKind::Pcm16 { sample_rate, channels } => {
-                            let wav = pcm16_bytes_to_wav(&bytes, sample_rate, channels);
-                            opencode_kit::client::TempMediaFile::from_audio_bytes(&wav, "wav")
-                        }
-                    };
-                    push_signal(&temps, &has_pending, (id, res));
-                    if let Some(w) = waker {
-                        w();
-                    }
-                })
-                .is_err()
-                {
-                    done.complete(Data::Bool(false));
-                    return;
-                }
-                let eff = step_playback(
-                    &mut self.playback,
-                    PlaybackEvent::Start { id, plugin: plugin.to_owned(), vm, clip: ActiveClip::Preparing { volume, paused: false, done: Some(done) } },
-                );
-                run_playback_effect(eff);
-            }
+            self.spawn_prepared_temp("plugin-audio-bytes", plugin, vm, volume, done, move || {
+                bytes_to_temp_wav(&bytes, kind)
+            });
             #[cfg(not(any(target_os = "macos", target_os = "windows")))]
-            {
-                self.next_id += 1;
-                let id = self.next_id;
-                let cancel = ProcCancel::new(done);
-                let eff = step_playback(
-                    &mut self.playback,
-                    PlaybackEvent::Start { id, plugin: plugin.to_owned(), vm, clip: ActiveClip::Subprocess { cancel: cancel.clone() } },
-                );
-                run_playback_effect(eff);
-                let finished = self.done_playback.clone();
-                let has_pending = self.has_pending.clone();
-                let waker = self.waker.clone();
-                let worker_cancel = cancel.clone();
-                if rune::task::spawn("plugin-audio-bytes-linux", move || {
-                    let temp = match kind {
-                        MimeKind::Ext(ext) => opencode_kit::client::TempMediaFile::from_audio_bytes(&bytes, ext),
-                        MimeKind::Pcm16 { sample_rate, channels } => {
-                            let wav = pcm16_bytes_to_wav(&bytes, sample_rate, channels);
-                            opencode_kit::client::TempMediaFile::from_audio_bytes(&wav, "wav")
-                        }
-                    };
-                    let ok = match temp {
-                        Ok(t) => run_linux_audio(AudioSource::TempFile(t), volume, &worker_cancel),
-                        Err(_) => false,
-                    };
-                    worker_cancel.complete(ok);
-                    push_signal(&finished, &has_pending, id);
-                    if let Some(w) = waker {
-                        w();
-                    }
-                })
-                .is_err()
-                {
-                    let _ = step_playback(&mut self.playback, PlaybackEvent::Finished { id });
-                    cancel.complete(false);
-                }
-            }
+            self.spawn_linux_playback_task("plugin-audio-bytes-linux", plugin, vm, done, move |cancel| {
+                bytes_to_temp_wav(&bytes, kind)
+                    .is_ok_and(|t| run_linux_audio(AudioSource::TempFile(t), volume, cancel))
+            });
         }
     }
 
     #[cfg(any(target_os = "macos", target_os = "windows"))]
-    fn start_player(&self, player: &rune::Player, volume: f32) {
+    fn start_player_clip(
+        &self,
+        src: rune::MediaSource,
+        volume: f32,
+        done: Completer,
+        temp: Option<opencode_kit::client::TempMediaFile>,
+    ) -> ActiveClip {
+        let player = rune::Player::audio(src);
         if let Some(w) = self.waker.clone() {
             player.set_waker(w);
         }
@@ -446,67 +392,107 @@ impl Audio {
         player.set_looping(false);
         player.set_volume(volume);
         player.play();
+        ActiveClip::Player { player, done: Some(done), _temp: temp }
+    }
+
+    #[cfg(any(target_os = "macos", target_os = "windows"))]
+    fn spawn_prepared_temp(
+        &mut self,
+        name: &'static str,
+        plugin: &str,
+        vm: Option<u64>,
+        volume: f32,
+        done: Completer,
+        prepare: impl FnOnce() -> Result<opencode_kit::client::TempMediaFile, String> + Send + 'static,
+    ) {
+        self.next_id += 1;
+        let id = self.next_id;
+        let temps = self.prepared_temps.clone();
+        let has_pending = self.has_pending.clone();
+        let waker = self.waker.clone();
+        if rune::task::spawn(name, move || {
+            push_signal(&temps, &has_pending, (id, prepare()));
+            if let Some(w) = waker {
+                w();
+            }
+        })
+        .is_err()
+        {
+            done.complete(Data::Bool(false));
+            return;
+        }
+        let clip = ActiveClip::Preparing { volume, paused: false, done: Some(done) };
+        self.apply_playback(PlaybackEvent::Start { id, plugin: plugin.to_owned(), vm, clip });
+    }
+
+    #[cfg(all(not(target_arch = "wasm32"), not(any(target_os = "macos", target_os = "windows"))))]
+    fn spawn_linux_playback_task(
+        &mut self,
+        name: &'static str,
+        plugin: &str,
+        vm: Option<u64>,
+        done: Completer,
+        run: impl FnOnce(&ProcCancel) -> bool + Send + 'static,
+    ) {
+        self.next_id += 1;
+        let id = self.next_id;
+        let cancel = ProcCancel::new(done);
+        self.apply_playback(PlaybackEvent::Start {
+            id,
+            plugin: plugin.to_owned(),
+            vm,
+            clip: ActiveClip::Subprocess { cancel: cancel.clone() },
+        });
+        let finished = self.done_playback.clone();
+        let has_pending = self.has_pending.clone();
+        let waker = self.waker.clone();
+        let worker_cancel = cancel.clone();
+        if rune::task::spawn(name, move || {
+            let ok = run(&worker_cancel);
+            worker_cancel.complete(ok);
+            push_signal(&finished, &has_pending, id);
+            if let Some(w) = waker {
+                w();
+            }
+        })
+        .is_err()
+        {
+            let _ = step_playback(&mut self.playback, PlaybackEvent::Finished { id });
+            cancel.complete(false);
+        }
     }
 
     pub fn pause(&mut self, plugin: &str) {
-        let eff = step_playback(&mut self.playback, PlaybackEvent::PauseOwned { plugin: plugin.to_owned() });
-        #[cfg(not(target_arch = "wasm32"))]
-        run_playback_effect(eff);
-        #[cfg(target_arch = "wasm32")]
-        let _ = eff;
+        self.apply_playback(PlaybackEvent::PauseOwned { plugin: plugin.to_owned() });
     }
 
     pub fn resume(&mut self, plugin: &str) {
-        let eff = step_playback(&mut self.playback, PlaybackEvent::ResumeOwned { plugin: plugin.to_owned() });
-        #[cfg(not(target_arch = "wasm32"))]
-        run_playback_effect(eff);
-        #[cfg(target_arch = "wasm32")]
-        let _ = eff;
+        self.apply_playback(PlaybackEvent::ResumeOwned { plugin: plugin.to_owned() });
     }
 
     pub fn stop(&mut self, plugin: &str) {
-        let eff = step_playback(&mut self.playback, PlaybackEvent::StopOwned { plugin: plugin.to_owned() });
-        #[cfg(not(target_arch = "wasm32"))]
-        run_playback_effect(eff);
-        #[cfg(target_arch = "wasm32")]
-        let _ = eff;
+        self.apply_playback(PlaybackEvent::StopOwned { plugin: plugin.to_owned() });
     }
 
     /// Lists available microphone input devices off the UI thread (`Audio:ListInputDevicesAsync`).
     pub fn list_input_devices(&self, done: Completer) {
         #[cfg(target_arch = "wasm32")]
-        {
-            done.complete(Data::List(Vec::new()));
-        }
+        done.complete(Data::List(Vec::new()));
         #[cfg(not(target_arch = "wasm32"))]
-        {
-            let waker = self.waker.clone();
-            let slot = Arc::new(Mutex::new(Some(done)));
-            let worker_slot = slot.clone();
-            if rune::task::spawn("plugin-audio-devices", move || {
-                let list = list_input_devices()
+        self.spawn_completer_task("plugin-audio-devices", done, Data::List(Vec::new()), || {
+            Data::List(
+                list_input_devices()
                     .into_iter()
                     .map(|d| {
-                        let mut m = BTreeMap::new();
-                        m.insert("id".to_owned(), Data::String(d.id));
-                        m.insert("name".to_owned(), Data::String(d.name));
-                        m.insert("isDefault".to_owned(), Data::Bool(d.is_default));
-                        Data::Map(m)
+                        crate::js::map([
+                            ("id", Data::String(d.id)),
+                            ("name", Data::String(d.name)),
+                            ("isDefault", Data::Bool(d.is_default)),
+                        ])
                     })
-                    .collect();
-                if let Some(c) = worker_slot.lock().unwrap_or_else(|e| e.into_inner()).take() {
-                    c.complete(Data::List(list));
-                }
-                if let Some(w) = waker {
-                    w();
-                }
-            })
-            .is_err()
-                && let Some(c) = slot.lock().unwrap_or_else(|e| e.into_inner()).take()
-            {
-                c.complete(Data::List(Vec::new()));
-            }
-        }
+                    .collect(),
+            )
+        });
     }
 
     /// Begins supervised microphone capture off the UI thread (`Audio:StartCaptureAsync`).
@@ -542,19 +528,17 @@ impl Audio {
             let waker = self.waker.clone();
             let cap_waker = self.waker.clone();
             if rune::task::spawn("plugin-audio-cap-init", move || {
-                let res = start_platform_capture(opts, cancel, cap_waker);
-                push_signal(&started, &has_pending, (id, res));
+                push_signal(&started, &has_pending, (id, start_platform_capture(opts, cancel, cap_waker)));
                 if let Some(w) = waker {
                     w();
                 }
             })
             .is_err()
             {
-                let eff = step_capture(
-                    &mut self.capture,
-                    CaptureEvent::Started { id, session: Err("failed to spawn capture worker".to_owned()) },
-                );
-                run_capture_effect(eff);
+                self.apply_capture(CaptureEvent::Started {
+                    id,
+                    session: Err("failed to spawn capture worker".to_owned()),
+                });
             }
         }
     }
@@ -574,25 +558,12 @@ impl Audio {
                     self.next_id += 1;
                     let token = self.next_id;
                     let buffers = self.pending_buffers.clone();
-                    let waker = self.waker.clone();
                     let owner = plugin.to_owned();
-                    let done_slot = Arc::new(Mutex::new(Some(done)));
-                    let worker_done = done_slot.clone();
-                    if rune::task::spawn("plugin-audio-encode", move || {
+                    self.spawn_completer_task("plugin-audio-encode", done, Data::Nil, move || {
                         let bytes = encode_capture(&samples, &opts);
                         buffers.lock().unwrap_or_else(|e| e.into_inner()).insert(token, owner, vm, bytes);
-                        if let Some(c) = worker_done.lock().unwrap_or_else(|e| e.into_inner()).take() {
-                            c.complete(Data::Integer(token as i64));
-                        }
-                        if let Some(w) = waker {
-                            w();
-                        }
-                    })
-                    .is_err()
-                        && let Some(c) = done_slot.lock().unwrap_or_else(|e| e.into_inner()).take()
-                    {
-                        c.complete(Data::Nil);
-                    }
+                        Data::Integer(token as i64)
+                    });
                 }
                 other => {
                     run_capture_effect(other);
@@ -616,11 +587,7 @@ impl Audio {
     }
 
     pub fn cancel_capture(&mut self, plugin: &str, capture_id: u64) {
-        let eff = step_capture(&mut self.capture, CaptureEvent::CancelOwned { plugin: plugin.to_owned(), capture_id });
-        #[cfg(not(target_arch = "wasm32"))]
-        run_capture_effect(eff);
-        #[cfg(target_arch = "wasm32")]
-        let _ = eff;
+        self.apply_capture(CaptureEvent::CancelOwned { plugin: plugin.to_owned(), capture_id });
     }
 
     pub fn is_capturing(&self, plugin: &str, capture_id: u64) -> bool {
@@ -652,25 +619,14 @@ impl Audio {
     }
 
     pub fn reap_vm(&mut self, plugin: &str, keep_vm: Option<u64>) {
-        match step_speech(&mut self.speech, SpeechEvent::StopPlugin { plugin: plugin.to_owned(), keep_vm }) {
-            #[cfg(not(target_arch = "wasm32"))]
-            SpeechEffect::Cancel(cancel) => cancel.cancel(),
-            SpeechEffect::None => {}
-        }
-        let eff = step_playback(&mut self.playback, PlaybackEvent::StopPlugin { plugin: plugin.to_owned(), keep_vm });
-        #[cfg(not(target_arch = "wasm32"))]
-        run_playback_effect(eff);
-        #[cfg(target_arch = "wasm32")]
-        let _ = eff;
-        let cap_eff = step_capture(&mut self.capture, CaptureEvent::StopPlugin { plugin: plugin.to_owned(), keep_vm });
+        self.apply_speech(SpeechEvent::StopPlugin { plugin: plugin.to_owned(), keep_vm });
+        self.apply_playback(PlaybackEvent::StopPlugin { plugin: plugin.to_owned(), keep_vm });
+        self.apply_capture(CaptureEvent::StopPlugin { plugin: plugin.to_owned(), keep_vm });
         #[cfg(not(target_arch = "wasm32"))]
         {
-            run_capture_effect(cap_eff);
             self.pending_buffers.lock().unwrap_or_else(|e| e.into_inner()).reap(plugin, keep_vm);
             self.level_updates.retain(|u| !(u.plugin == plugin && u.vm != keep_vm));
         }
-        #[cfg(target_arch = "wasm32")]
-        let _ = cap_eff;
     }
 
     pub fn forget(&mut self, plugin: &str) {
@@ -687,49 +643,39 @@ impl Audio {
         #[cfg(not(target_arch = "wasm32"))]
         {
             if pending {
-                for id in std::mem::take(&mut *self.done_speech.lock().unwrap_or_else(|e| e.into_inner())) {
+                for id in drain_locked(&self.done_speech) {
                     let _ = step_speech(&mut self.speech, SpeechEvent::Finished { id });
                     changed = true;
                 }
-                for id in std::mem::take(&mut *self.done_playback.lock().unwrap_or_else(|e| e.into_inner())) {
+                for id in drain_locked(&self.done_playback) {
                     let _ = step_playback(&mut self.playback, PlaybackEvent::Finished { id });
                     changed = true;
                 }
-                let landed_caps = std::mem::take(&mut *self.started_captures.lock().unwrap_or_else(|e| e.into_inner()));
-                for (id, session) in landed_caps {
-                    let eff = step_capture(&mut self.capture, CaptureEvent::Started { id, session });
-                    run_capture_effect(eff);
+                for (id, session) in drain_locked(&self.started_captures) {
+                    self.apply_capture(CaptureEvent::Started { id, session });
                     changed = true;
                 }
             }
             let mut auto_stop_id = None;
             if let CaptureState::Capturing { id, plugin, vm, session, .. } = &self.capture {
                 if let Some(level) = session.take_level() {
-                    self.level_updates.push(CaptureLevel {
-                        plugin: plugin.clone(),
-                        vm: *vm,
-                        capture_id: *id,
-                        level,
-                    });
+                    self.level_updates.push(CaptureLevel { plugin: plugin.clone(), vm: *vm, capture_id: *id, level });
                 }
                 if session.is_ended() {
                     auto_stop_id = Some(*id);
                 }
             }
             if let Some(id) = auto_stop_id {
-                let eff = step_capture(&mut self.capture, CaptureEvent::AutoStopped { id });
-                run_capture_effect(eff);
+                self.apply_capture(CaptureEvent::AutoStopped { id });
                 changed = true;
             }
         }
         #[cfg(any(target_os = "macos", target_os = "windows"))]
         {
             if pending {
-                let landed = std::mem::take(&mut *self.prepared_temps.lock().unwrap_or_else(|e| e.into_inner()));
-                for (id, result) in landed {
+                for (id, result) in drain_locked(&self.prepared_temps) {
                     let waker = self.waker.clone();
-                    let eff = step_playback(&mut self.playback, PlaybackEvent::TempReady { id, result, waker });
-                    run_playback_effect(eff);
+                    self.apply_playback(PlaybackEvent::TempReady { id, result, waker });
                     changed = true;
                 }
             }
@@ -743,8 +689,7 @@ impl Audio {
                 _ => None,
             };
             if let Some((id, ok)) = settled {
-                let eff = step_playback(&mut self.playback, PlaybackEvent::PlayerSettled { id, ok });
-                run_playback_effect(eff);
+                self.apply_playback(PlaybackEvent::PlayerSettled { id, ok });
                 changed = true;
             }
         }

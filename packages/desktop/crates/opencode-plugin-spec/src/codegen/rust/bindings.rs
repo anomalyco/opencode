@@ -8,7 +8,7 @@ use super::super::check::generic_names;
 use super::super::model::{Contract, Member, MemberKind, Service, TypeDef, TypeKind};
 use super::super::sig::{self, Param};
 use super::record_codecs::runtime_record_files;
-use super::service_meta::{halves_expr, head, quote_list, signal_names_for, upper};
+use super::service_meta::{CollectionTy, halves_expr, head, quote_list, signal_names_for, unwrap_collection_ty, upper};
 use super::types::{self, RustField, snake};
 
 /// Validates `rust: true` / `rustRepr` metadata on opaque handle types.
@@ -63,12 +63,14 @@ pub(super) fn record_has_non_data<'a>(c: &'a Contract, name: &'a str, seen: &mut
 
 fn type_refs_non_data_record<'a>(c: &'a Contract, ty: &str, seen: &mut HashSet<&'a str>) -> bool {
     let (inner, _) = sig::strip_optional(sig::unwrap_parens(ty));
-    if let Some(body) = inner.strip_prefix('{').and_then(|t| t.strip_suffix('}')) {
-        let body = body.trim();
-        let elem = body.strip_prefix("[string]:").map(str::trim).unwrap_or(body);
-        return type_refs_non_data_record(c, elem, seen);
+    if let Some(col) = unwrap_collection_ty(inner) {
+        return type_refs_non_data_record(c, col.elem(), seen);
     }
     c.type_def(inner).is_some_and(|sub| record_has_non_data(c, sub.name.as_str(), seen))
+}
+
+fn wrap_opt(ty: String, optional: bool) -> String {
+    if optional { format!("Option<{ty}>") } else { ty }
 }
 
 /// Validates `"fieldDecode": true` records in `contract.json`.
@@ -245,40 +247,37 @@ fn map_param(c: &Contract, owner: &str, generics: &[String], index: usize, p: &P
             ParamCodec { rust_ty: "Vec<u8>".to_owned(), decode_expr: format!("arg_bytes(ctx, args, {index})?") }
         });
     }
-    if let Some(body) = inner.strip_prefix('{').and_then(|t| t.strip_suffix('}')) {
-        let body = body.trim();
-        if body == "[string]: any" && optional {
-            return Ok(ParamCodec {
-                rust_ty: "Option<Val>".to_owned(),
-                decode_expr: format!("arg_opt_val(args, {index})"),
-            });
+    if let Some(col) = unwrap_collection_ty(inner) {
+        match col {
+            CollectionTy::Map("any") if optional => {
+                return Ok(ParamCodec {
+                    rust_ty: "Option<Val>".to_owned(),
+                    decode_expr: format!("arg_opt_val(args, {index})"),
+                });
+            }
+            CollectionTy::List("string") => {
+                return Ok(ParamCodec {
+                    rust_ty: wrap_opt("Vec<String>".to_owned(), optional),
+                    decode_expr: if optional {
+                        format!("arg_opt_str_vec(ctx, args, {index})?")
+                    } else {
+                        format!("arg_str_vec(ctx, args, {index})?")
+                    },
+                });
+            }
+            CollectionTy::List(body)
+                if !optional
+                    && c.type_def(body).is_some_and(|t| {
+                        t.rust && t.kind == TypeKind::Record && !t.field_decode && !record_has_non_data(c, body, &mut HashSet::new())
+                    }) =>
+            {
+                return Ok(ParamCodec {
+                    rust_ty: format!("Vec<spec::{body}>"),
+                    decode_expr: format!("arg_record_vec::<spec::{body}>(ctx, args, {index}, \"{body}\")?"),
+                });
+            }
+            _ => return Err(format!("{owner}: unsupported collection param type `{}`", p.ty)),
         }
-        if body == "string" {
-            return Ok(if optional {
-                ParamCodec {
-                    rust_ty: "Option<Vec<String>>".to_owned(),
-                    decode_expr: format!("arg_opt_str_vec(ctx, args, {index})?"),
-                }
-            } else {
-                ParamCodec {
-                    rust_ty: "Vec<String>".to_owned(),
-                    decode_expr: format!("arg_str_vec(ctx, args, {index})?"),
-                }
-            });
-        }
-        if !optional
-            && let Some(t) = c.type_def(body)
-            && t.rust
-            && t.kind == TypeKind::Record
-            && !t.field_decode
-            && !record_has_non_data(c, body, &mut HashSet::new())
-        {
-            return Ok(ParamCodec {
-                rust_ty: format!("Vec<spec::{body}>"),
-                decode_expr: format!("arg_record_vec::<spec::{body}>(ctx, args, {index}, \"{body}\")?"),
-            });
-        }
-        return Err(format!("{owner}: unsupported collection param type `{}`", p.ty));
     }
     let (rust_ty, decode_expr) = match (inner, optional) {
         ("string" | "IconName" | "Color", false) => ("String".to_owned(), format!("arg_str(ctx, args, {index})?")),
@@ -378,68 +377,44 @@ fn map_sync_return(c: &Contract, owner: &str, ret: &str) -> Result<SyncReturn, S
         return Ok(SyncReturn { rust_ty: "()".to_owned(), uses_encoded: false });
     }
     let (inner, optional) = sig::strip_optional(sig::unwrap_parens(ret));
-    if let Some(body) = inner.strip_prefix('{').and_then(|t| t.strip_suffix('}')) {
-        let body = body.trim();
-        let base = if let Some(val_ty) = body.strip_prefix("[string]:").map(str::trim) {
-            let elem = if val_ty == "any" {
-                "serde_json::Value".to_owned()
-            } else {
-                map_plain_value_type(c, owner, val_ty)?
-            };
-            if optional {
-                format!("Option<BTreeMap<String, {elem}>>")
-            } else {
+    if let Some(col) = unwrap_collection_ty(inner) {
+        let container = match col {
+            CollectionTy::Map(val_ty) => {
+                let elem = if val_ty == "any" {
+                    "serde_json::Value".to_owned()
+                } else {
+                    map_plain_value_type(c, owner, val_ty)?
+                };
                 format!("BTreeMap<String, {elem}>")
             }
-        } else {
-            let base_name = strip_generic_args(body);
-            let elem = if let Some(t) = c.type_def(base_name)
-                && t.rust
-                && t.kind == TypeKind::Object
-            {
-                format!("HostHandle<spec::{base_name}>")
-            } else {
-                map_plain_value_type(c, owner, body)?
-            };
-            if optional { format!("Option<Vec<{elem}>>") } else { format!("Vec<{elem}>") }
+            CollectionTy::List(body) => {
+                let base_name = strip_generic_args(body);
+                let elem = if c.type_def(base_name).is_some_and(|t| t.rust && t.kind == TypeKind::Object) {
+                    format!("HostHandle<spec::{base_name}>")
+                } else {
+                    map_plain_value_type(c, owner, body)?
+                };
+                format!("Vec<{elem}>")
+            }
         };
+        let base = wrap_opt(container, optional);
         return Ok(SyncReturn { rust_ty: format!("Encoded<{base}>"), uses_encoded: true });
     }
     match (inner, optional) {
         ("any", false) => Ok(SyncReturn { rust_ty: "Val".to_owned(), uses_encoded: false }),
-        ("boolean", false) => Ok(SyncReturn { rust_ty: "bool".to_owned(), uses_encoded: false }),
-        ("boolean", true) => Ok(SyncReturn { rust_ty: "Option<bool>".to_owned(), uses_encoded: false }),
-        ("number", false) => Ok(SyncReturn { rust_ty: "f64".to_owned(), uses_encoded: false }),
-        ("number", true) => Ok(SyncReturn { rust_ty: "Option<f64>".to_owned(), uses_encoded: false }),
-        ("integer", false) => Ok(SyncReturn { rust_ty: "i64".to_owned(), uses_encoded: false }),
-        ("integer", true) => Ok(SyncReturn { rust_ty: "Option<i64>".to_owned(), uses_encoded: false }),
+        ("boolean", opt) => Ok(SyncReturn { rust_ty: wrap_opt("bool".to_owned(), opt), uses_encoded: false }),
+        ("number", opt) => Ok(SyncReturn { rust_ty: wrap_opt("f64".to_owned(), opt), uses_encoded: false }),
+        ("integer", opt) => Ok(SyncReturn { rust_ty: wrap_opt("i64".to_owned(), opt), uses_encoded: false }),
         ("string" | "IconName", false) => Ok(SyncReturn { rust_ty: "Encoded<String>".to_owned(), uses_encoded: true }),
         ("string" | "IconName", true) => Ok(SyncReturn { rust_ty: "Option<String>".to_owned(), uses_encoded: false }),
         (name, opt) => {
             let base_name = strip_generic_args(name);
-            if let Some(e) = c.enum_def(base_name)
-                && e.rust
-            {
-                let rust_ty = if opt { format!("Option<spec::{base_name}>") } else { format!("spec::{base_name}") };
-                Ok(SyncReturn { rust_ty, uses_encoded: false })
-            } else if is_rust_u32_opaque(c, base_name) {
-                let rust_ty = if opt { format!("Option<spec::{base_name}>") } else { format!("spec::{base_name}") };
-                Ok(SyncReturn { rust_ty, uses_encoded: false })
-            } else if let Some(t) = c.type_def(base_name)
-                && t.rust
-                && t.kind == TypeKind::Object
-            {
-                let rust_ty = if opt {
-                    format!("Option<HostHandle<spec::{base_name}>>")
-                } else {
-                    format!("HostHandle<spec::{base_name}>")
-                };
-                Ok(SyncReturn { rust_ty, uses_encoded: false })
-            } else if let Some(t) = c.type_def(base_name)
-                && t.rust
-                && t.kind == TypeKind::Record
-            {
-                let base = if opt { format!("Option<spec::{base_name}>") } else { format!("spec::{base_name}") };
+            if c.enum_def(base_name).is_some_and(|e| e.rust) || is_rust_u32_opaque(c, base_name) {
+                Ok(SyncReturn { rust_ty: wrap_opt(format!("spec::{base_name}"), opt), uses_encoded: false })
+            } else if c.type_def(base_name).is_some_and(|t| t.rust && t.kind == TypeKind::Object) {
+                Ok(SyncReturn { rust_ty: wrap_opt(format!("HostHandle<spec::{base_name}>"), opt), uses_encoded: false })
+            } else if c.type_def(base_name).is_some_and(|t| t.rust && t.kind == TypeKind::Record) {
+                let base = wrap_opt(format!("spec::{base_name}"), opt);
                 Ok(SyncReturn { rust_ty: format!("Encoded<{base}>"), uses_encoded: true })
             } else {
                 Err(format!("{owner}: unsupported sync return type `{ret}` (mark referenced record/enum `rust: true`)"))
@@ -475,26 +450,19 @@ fn map_async_return(c: &Contract, owner: &str, ret: &str) -> Result<String, Stri
         return Ok("Data".to_owned());
     }
     if inner == "buffer" {
-        return Ok(if optional { "Option<Bytes>".to_owned() } else { "Bytes".to_owned() });
+        return Ok(wrap_opt("Bytes".to_owned(), optional));
     }
-    if let Some(body) = inner.strip_prefix('{').and_then(|t| t.strip_suffix('}')) {
-        let body = body.trim();
-        if let Some(val_ty) = body.strip_prefix("[string]:").map(str::trim) {
-            let elem = map_plain_value_type(c, owner, val_ty)?;
-            return Ok(if optional {
-                format!("Option<BTreeMap<String, {elem}>>")
-            } else {
-                format!("BTreeMap<String, {elem}>")
-            });
-        }
-        let elem = map_plain_value_type(c, owner, body)?;
-        return Ok(if optional { format!("Option<Vec<{elem}>>") } else { format!("Vec<{elem}>") });
+    if let Some(col) = unwrap_collection_ty(inner) {
+        let container = match col {
+            CollectionTy::Map(val_ty) => format!("BTreeMap<String, {}>", map_plain_value_type(c, owner, val_ty)?),
+            CollectionTy::List(body) => format!("Vec<{}>", map_plain_value_type(c, owner, body)?),
+        };
+        return Ok(wrap_opt(container, optional));
     }
     if !is_rust_u32_opaque(c, inner) && contains_opaque_handle(c, inner, &mut HashSet::new()) {
         return Ok("Data".to_owned());
     }
-    let ty = map_plain_value_type(c, owner, inner)?;
-    Ok(if optional { format!("Option<{ty}>") } else { ty })
+    Ok(wrap_opt(map_plain_value_type(c, owner, inner)?, optional))
 }
 
 fn map_plain_value_type(c: &Contract, owner: &str, ty: &str) -> Result<String, String> {
@@ -687,13 +655,17 @@ fn emit_service_file(c: &Contract, s: &Service) -> Result<String, String> {
             .collect();
         if pm.async_ret.is_some() {
             o.line(&format!("    async_method(ctx, obj, {key}.as_str(), move |ctx, {args_ident}, done| {{"));
-            if !pm.member.halves.is_empty() {
-                let mh = format!("HALVES_{}", upper(&pm.member.name));
-                o.line(&format!("        check_method_half(SERVICE, {key}.as_str(), HALVES, {mh}, half)?;"));
-            }
-            for (i, (_, codec)) in pm.params.iter().enumerate() {
-                o.line(&format!("        let p{i} = {};", codec.decode_expr));
-            }
+        } else {
+            o.line(&format!("    method(ctx, obj, {key}.as_str(), move |ctx, {args_ident}| {{"));
+        }
+        if !pm.member.halves.is_empty() {
+            let mh = format!("HALVES_{}", upper(&pm.member.name));
+            o.line(&format!("        check_method_half(SERVICE, {key}.as_str(), HALVES, {mh}, half)?;"));
+        }
+        for (i, (_, codec)) in pm.params.iter().enumerate() {
+            o.line(&format!("        let p{i} = {};", codec.decode_expr));
+        }
+        if pm.async_ret.is_some() {
             o.line(&format!(
                 "        {handle}.{}({}, TypedCompleter::new(done))",
                 pm.rs_name,
@@ -701,20 +673,9 @@ fn emit_service_file(c: &Contract, s: &Service) -> Result<String, String> {
             ));
             o.line("    })?;");
         } else if let Some(sr) = &pm.sync_ret {
-            o.line(&format!("    method(ctx, obj, {key}.as_str(), move |ctx, {args_ident}| {{"));
-            if !pm.member.halves.is_empty() {
-                let mh = format!("HALVES_{}", upper(&pm.member.name));
-                o.line(&format!("        check_method_half(SERVICE, {key}.as_str(), HALVES, {mh}, half)?;"));
-            }
-            for (i, (_, codec)) in pm.params.iter().enumerate() {
-                o.line(&format!("        let p{i} = {};", codec.decode_expr));
-            }
             let call = format!("{handle}.{}({})?", pm.rs_name, call_args.join(", "));
-            if sr.uses_encoded {
-                o.line(&format!("        Ok({call}.into_val(ctx))"));
-            } else {
-                o.line(&format!("        Ok({call}.encode_val(ctx))"));
-            }
+            let convert = if sr.uses_encoded { "into_val" } else { "encode_val" };
+            o.line(&format!("        Ok({call}.{convert}(ctx))"));
             o.line("    });");
         }
     }

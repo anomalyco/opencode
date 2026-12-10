@@ -341,11 +341,6 @@ fn locale_snapshot(ctx: &mut HostCtx<'_>) -> JsResult<TypedVal<spec::LocaleInfo>
     })
 }
 
-/// The interface language as a `LocaleInfo`: built and frozen once per language, then reused.
-pub fn locale_value(ctx: &mut HostCtx<'_>) -> JsResult<Val> {
-    locale_snapshot(ctx).map(TypedVal::into_val)
-}
-
 pub fn direction() -> spec::TextDirection {
     let l = opencode_i18n::locale();
     if l.rtl() || RTL.contains(&l.id()) {

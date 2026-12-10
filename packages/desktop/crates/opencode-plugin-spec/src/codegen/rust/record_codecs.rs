@@ -9,7 +9,7 @@ use super::super::Out;
 use super::super::model::{Contract, MemberKind, Service, TypeDef, TypeKind};
 use super::super::sig;
 use super::bindings::{is_rust_u32_opaque, record_has_non_data, strip_generic_args};
-use super::service_meta::{head, upper};
+use super::service_meta::{head, unwrap_collection_ty, upper};
 use super::types::{self, RustField, snake};
 
 /// Soft per-file ceiling for `records/part_N.rs` (leaves wide headroom below the 800-line cap).
@@ -76,10 +76,8 @@ fn collect_record_keys(c: &Contract, ty: &str, out: &mut BTreeSet<String>) {
         return;
     }
     let (inner, _) = sig::strip_optional(sig::unwrap_parens(ty));
-    if let Some(body) = inner.strip_prefix('{').and_then(|t| t.strip_suffix('}')) {
-        let body = body.trim();
-        let elem = body.strip_prefix("[string]:").map(str::trim).unwrap_or(body);
-        collect_record_keys(c, elem, out);
+    if let Some(col) = unwrap_collection_ty(inner) {
+        collect_record_keys(c, col.elem(), out);
         return;
     }
     if let Some(t) = c.type_def(inner)
@@ -105,10 +103,8 @@ fn collect_output(
         return;
     }
     let (inner, _) = sig::strip_optional(sig::unwrap_parens(ty));
-    if let Some(body) = inner.strip_prefix('{').and_then(|t| t.strip_suffix('}')) {
-        let body = body.trim();
-        let elem = body.strip_prefix("[string]:").map(str::trim).unwrap_or(body);
-        collect_output(c, elem, records, enums, opaques, objects);
+    if let Some(col) = unwrap_collection_ty(inner) {
+        collect_output(c, col.elem(), records, enums, opaques, objects);
         return;
     }
     let base = strip_generic_args(inner);
@@ -153,35 +149,19 @@ pub(super) fn runtime_record_files(c: &Contract, services: &[&Service]) -> Resul
     let all_enums: BTreeSet<&str> =
         types.sync_enums.iter().chain(&types.async_enums).map(String::as_str).collect();
     if !all_enums.is_empty() {
-        let mut o = Out::default();
-        head(&mut o, "Directional PsychoScript encoders for bound contract string enums.");
-        o.line("#![forbid(unsafe_code)]");
-        o.line("#![allow(dead_code, unused_imports)]");
-        o.blank();
+        let mut o = generated_out("Directional PsychoScript encoders for bound contract string enums.");
         o.line("use opencode_plugin_spec as spec;");
         o.line("use rune_psychoscript::Data;");
         o.line("use rune_psychoscript::bridge::{HostCtx, Val};");
         o.blank();
         o.line("use crate::bindings::{EncodeData, EncodeVal};");
         for ename in all_enums {
-            if types.sync_enums.contains(ename) {
-                o.blank();
-                o.line(&format!("impl EncodeVal for spec::{ename} {{"));
-                o.line("    #[inline]");
-                o.line("    fn encode_val(self, ctx: &mut HostCtx<'_>) -> Val {");
-                o.line("        ctx.new_str(self.as_str())");
-                o.line("    }");
-                o.line("}");
-            }
-            if types.async_enums.contains(ename) {
-                o.blank();
-                o.line(&format!("impl EncodeData for spec::{ename} {{"));
-                o.line("    #[inline]");
-                o.line("    fn encode_data(self) -> Data {");
-                o.line("        Data::String(self.as_str().to_owned())");
-                o.line("    }");
-                o.line("}");
-            }
+            emit_simple_encoders(
+                &mut o,
+                ename,
+                types.sync_enums.contains(ename).then_some(("ctx", "ctx.new_str(self.as_str())")),
+                types.async_enums.contains(ename).then_some("Data::String(self.as_str().to_owned())"),
+            );
         }
         mods.push("enums".to_owned());
         files.push(("records/enums.rs".to_owned(), o.finish()));
@@ -190,35 +170,19 @@ pub(super) fn runtime_record_files(c: &Contract, services: &[&Service]) -> Resul
     let all_opaques: BTreeSet<&str> =
         types.sync_opaques.iter().chain(&types.async_opaques).map(String::as_str).collect();
     if !all_opaques.is_empty() || !types.object_handles.is_empty() {
-        let mut o = Out::default();
-        head(&mut o, "Directional encoders for opaque numeric handles and static key tables for bound host objects.");
-        o.line("#![forbid(unsafe_code)]");
-        o.line("#![allow(dead_code, unused_imports)]");
-        o.blank();
+        let mut o = generated_out("Directional encoders for opaque numeric handles and static key tables for bound host objects.");
         o.line("use opencode_plugin_spec as spec;");
         o.line("use rune_psychoscript::Data;");
         o.line("use rune_psychoscript::bridge::{HostCtx, Key, Val};");
         o.blank();
         o.line("use crate::bindings::{EncodeData, EncodeVal};");
         for hname in all_opaques {
-            if types.sync_opaques.contains(hname) {
-                o.blank();
-                o.line(&format!("impl EncodeVal for spec::{hname} {{"));
-                o.line("    #[inline]");
-                o.line("    fn encode_val(self, _ctx: &mut HostCtx<'_>) -> Val {");
-                o.line("        Val::from(self.0)");
-                o.line("    }");
-                o.line("}");
-            }
-            if types.async_opaques.contains(hname) {
-                o.blank();
-                o.line(&format!("impl EncodeData for spec::{hname} {{"));
-                o.line("    #[inline]");
-                o.line("    fn encode_data(self) -> Data {");
-                o.line("        Data::Integer(i64::from(self.0))");
-                o.line("    }");
-                o.line("}");
-            }
+            emit_simple_encoders(
+                &mut o,
+                hname,
+                types.sync_opaques.contains(hname).then_some(("_ctx", "Val::from(self.0)")),
+                types.async_opaques.contains(hname).then_some("Data::Integer(i64::from(self.0))"),
+            );
         }
         for oname in &types.object_handles {
             let Some(t) = c.type_def(oname) else { continue };
@@ -271,17 +235,10 @@ pub(super) fn runtime_record_files(c: &Contract, services: &[&Service]) -> Resul
 
     for (idx, blocks) in chunks.into_iter().enumerate() {
         let part = format!("part_{}", idx + 1);
-        let mut o = Out::default();
-        head(
-            &mut o,
-            &format!(
-                "Static property keys, field decoders, and directional encoders for bound contract records (part {}).",
-                idx + 1
-            ),
-        );
-        o.line("#![forbid(unsafe_code)]");
-        o.line("#![allow(dead_code, unused_imports)]");
-        o.blank();
+        let mut o = generated_out(&format!(
+            "Static property keys, field decoders, and directional encoders for bound contract records (part {}).",
+            idx + 1
+        ));
         o.line("use std::collections::BTreeMap;");
         o.blank();
         o.line("use opencode_plugin_spec as spec;");
@@ -314,6 +271,36 @@ pub(super) fn runtime_record_files(c: &Contract, services: &[&Service]) -> Resul
     }
     files.insert(0, ("records/mod.rs".to_owned(), mod_rs.finish()));
     Ok(files)
+}
+
+fn generated_out(doc: &str) -> Out {
+    let mut o = Out::default();
+    head(&mut o, doc);
+    o.line("#![forbid(unsafe_code)]");
+    o.line("#![allow(dead_code, unused_imports)]");
+    o.blank();
+    o
+}
+
+fn emit_simple_encoders(o: &mut Out, name: &str, sync_val: Option<(&str, &str)>, async_data: Option<&str>) {
+    if let Some((val_ctx, val_body)) = sync_val {
+        o.blank();
+        o.line(&format!("impl EncodeVal for spec::{name} {{"));
+        o.line("    #[inline]");
+        o.line(&format!("    fn encode_val(self, {val_ctx}: &mut HostCtx<'_>) -> Val {{"));
+        o.line(&format!("        {val_body}"));
+        o.line("    }");
+        o.line("}");
+    }
+    if let Some(data_body) = async_data {
+        o.blank();
+        o.line(&format!("impl EncodeData for spec::{name} {{"));
+        o.line("    #[inline]");
+        o.line("    fn encode_data(self) -> Data {");
+        o.line(&format!("        {data_body}"));
+        o.line("    }");
+        o.line("}");
+    }
 }
 
 fn render_record_block(c: &Contract, t: &TypeDef, sync: bool, async_out: bool) -> Result<String, String> {

@@ -18,9 +18,6 @@ use serde::de::DeserializeOwned;
 pub trait JsArgs {
     fn arg(&self, index: usize) -> Val;
     fn arg_len(&self) -> usize;
-    fn arg_is_empty(&self) -> bool {
-        self.arg_len() == 0
-    }
 }
 
 impl JsArgs for DirectArgs<'_> {
@@ -164,14 +161,6 @@ pub fn call_fn_val(ctx: &mut HostCtx<'_>, func: Val, this: Val, args: &[Val]) ->
     ctx.call_fn_val(func, this, args).map_err(|err| JsError::runtime(ctx.format_val(err)))
 }
 
-/// Calls `signal.Fire(...args)` on a script signal object inside `ctx`.
-pub fn fire_signal(ctx: &mut HostCtx<'_>, signal: Val, args: &[Val]) -> JsResult<()> {
-    const KEY_FIRE: Key = Key::new("Fire");
-    let fire = ctx.obj_get(signal, KEY_FIRE).ok_or_else(|| JsError::type_error("signal is missing Fire method"))?;
-    call_fn_val(ctx, fire, signal, args)?;
-    Ok(())
-}
-
 // ---- Value & typed argument extractors --------------------------------------------------------
 
 /// Converts a live JS [`Val`] to owned [`Data`].
@@ -202,100 +191,102 @@ pub fn arg_val(args: impl JsArgs, index: usize) -> Val {
     args.arg(index)
 }
 
-pub fn arg_str(ctx: &HostCtx<'_>, args: impl JsArgs, index: usize) -> JsResult<String> {
+#[inline]
+pub(crate) fn opt_arg<T>(
+    args: impl JsArgs,
+    index: usize,
+    parse: impl FnOnce(Val) -> JsResult<T>,
+) -> JsResult<Option<T>> {
     let v = args.arg(index);
+    if v.is_nullish() { Ok(None) } else { parse(v).map(Some) }
+}
+
+#[inline]
+pub(crate) fn decode_val_as<T: DeserializeOwned>(ctx: &HostCtx<'_>, val: Val, label: &str) -> JsResult<T> {
+    Data::from_val(ctx, val).decode().map_err(|e| JsError::runtime(format!("{label}: {e}")))
+}
+
+fn parse_str(ctx: &HostCtx<'_>, v: Val, index: usize) -> JsResult<String> {
     ctx.as_str(v)
         .ok_or_else(|| JsError::type_error(format!("argument {} must be a string, got {}", index + 1, ctx.type_name(v))))
 }
 
-pub fn arg_opt_str(ctx: &HostCtx<'_>, args: impl JsArgs, index: usize) -> JsResult<Option<String>> {
-    let v = args.arg(index);
-    if v.is_nullish() {
-        return Ok(None);
-    }
-    ctx.as_str(v)
-        .map(Some)
-        .ok_or_else(|| JsError::type_error(format!("argument {} must be a string, got {}", index + 1, ctx.type_name(v))))
+fn parse_f64(v: Val, index: usize) -> JsResult<f64> {
+    v.as_f64().ok_or_else(|| JsError::type_error(format!("argument {} must be a number", index + 1)))
 }
 
-pub fn arg_f64(args: impl JsArgs, index: usize) -> JsResult<f64> {
-    args.arg(index)
-        .as_f64()
-        .ok_or_else(|| JsError::type_error(format!("argument {} must be a number", index + 1)))
-}
-
-pub fn arg_opt_f64(args: impl JsArgs, index: usize) -> JsResult<Option<f64>> {
-    let v = args.arg(index);
-    if v.is_nullish() {
-        return Ok(None);
-    }
-    v.as_f64()
-        .map(Some)
-        .ok_or_else(|| JsError::type_error(format!("argument {} must be a number", index + 1)))
-}
-
-pub fn arg_i64(args: impl JsArgs, index: usize) -> JsResult<i64> {
-    let n = arg_f64(args, index)?;
+fn parse_i64(v: Val, index: usize) -> JsResult<i64> {
+    let n = parse_f64(v, index)?;
     if !n.is_finite() {
         return Err(JsError::type_error(format!("argument {} must be a finite integer", index + 1)));
     }
     Ok(n as i64)
 }
 
-pub fn arg_opt_i64(args: impl JsArgs, index: usize) -> JsResult<Option<i64>> {
-    let Some(n) = arg_opt_f64(args, index)? else { return Ok(None) };
-    if !n.is_finite() {
-        return Err(JsError::type_error(format!("argument {} must be a finite integer", index + 1)));
-    }
-    Ok(Some(n as i64))
-}
-
-pub fn arg_u64(args: impl JsArgs, index: usize) -> JsResult<u64> {
-    let n = arg_f64(args, index)?;
+fn parse_u64(v: Val, index: usize) -> JsResult<u64> {
+    let n = parse_f64(v, index)?;
     if !n.is_finite() || n < 0.0 {
         return Err(JsError::type_error(format!("argument {} must be a non-negative integer", index + 1)));
     }
     Ok(n as u64)
 }
 
+fn parse_bool(v: Val, index: usize) -> JsResult<bool> {
+    v.as_bool().ok_or_else(|| JsError::type_error(format!("argument {} must be a boolean", index + 1)))
+}
+
+fn parse_bytes(ctx: &HostCtx<'_>, v: Val, index: usize) -> JsResult<Vec<u8>> {
+    bytes_of(ctx, v).ok_or_else(|| {
+        JsError::type_error(format!("argument {} must be a Uint8Array or string, got {}", index + 1, ctx.type_name(v)))
+    })
+}
+
+pub fn arg_str(ctx: &HostCtx<'_>, args: impl JsArgs, index: usize) -> JsResult<String> {
+    parse_str(ctx, args.arg(index), index)
+}
+
+pub fn arg_opt_str(ctx: &HostCtx<'_>, args: impl JsArgs, index: usize) -> JsResult<Option<String>> {
+    opt_arg(args, index, |v| parse_str(ctx, v, index))
+}
+
+pub fn arg_f64(args: impl JsArgs, index: usize) -> JsResult<f64> {
+    parse_f64(args.arg(index), index)
+}
+
+pub fn arg_opt_f64(args: impl JsArgs, index: usize) -> JsResult<Option<f64>> {
+    opt_arg(args, index, |v| parse_f64(v, index))
+}
+
+pub fn arg_i64(args: impl JsArgs, index: usize) -> JsResult<i64> {
+    parse_i64(args.arg(index), index)
+}
+
+pub fn arg_opt_i64(args: impl JsArgs, index: usize) -> JsResult<Option<i64>> {
+    opt_arg(args, index, |v| parse_i64(v, index))
+}
+
+pub fn arg_u64(args: impl JsArgs, index: usize) -> JsResult<u64> {
+    parse_u64(args.arg(index), index)
+}
+
 pub fn arg_opt_u64(args: impl JsArgs, index: usize) -> JsResult<Option<u64>> {
-    let Some(n) = arg_opt_f64(args, index)? else { return Ok(None) };
-    if !n.is_finite() || n < 0.0 {
-        return Err(JsError::type_error(format!("argument {} must be a non-negative integer", index + 1)));
-    }
-    Ok(Some(n as u64))
+    opt_arg(args, index, |v| parse_u64(v, index))
 }
 
 pub fn arg_bool(args: impl JsArgs, index: usize) -> JsResult<bool> {
-    args.arg(index)
-        .as_bool()
-        .ok_or_else(|| JsError::type_error(format!("argument {} must be a boolean", index + 1)))
+    parse_bool(args.arg(index), index)
 }
 
 pub fn arg_opt_bool(args: impl JsArgs, index: usize) -> JsResult<Option<bool>> {
-    let v = args.arg(index);
-    if v.is_nullish() {
-        return Ok(None);
-    }
-    v.as_bool()
-        .map(Some)
-        .ok_or_else(|| JsError::type_error(format!("argument {} must be a boolean", index + 1)))
+    opt_arg(args, index, |v| parse_bool(v, index))
 }
 
 pub fn arg_bytes(ctx: &HostCtx<'_>, args: impl JsArgs, index: usize) -> JsResult<Vec<u8>> {
-    let v = args.arg(index);
-    bytes_of(ctx, v)
-        .ok_or_else(|| JsError::type_error(format!("argument {} must be a Uint8Array or string, got {}", index + 1, ctx.type_name(v))))
+    parse_bytes(ctx, args.arg(index), index)
 }
 
 pub fn arg_opt_bytes(ctx: &HostCtx<'_>, args: impl JsArgs, index: usize) -> JsResult<Option<Vec<u8>>> {
-    let v = args.arg(index);
-    if v.is_nullish() {
-        return Ok(None);
-    }
-    bytes_of(ctx, v)
-        .map(Some)
-        .ok_or_else(|| JsError::type_error(format!("argument {} must be a Uint8Array or string, got {}", index + 1, ctx.type_name(v))))
+    opt_arg(args, index, |v| parse_bytes(ctx, v, index))
 }
 
 #[inline]
@@ -304,37 +295,22 @@ pub fn arg_data(ctx: &HostCtx<'_>, args: impl JsArgs, index: usize) -> JsResult<
 }
 
 pub fn arg_decode<T: DeserializeOwned>(ctx: &HostCtx<'_>, args: impl JsArgs, index: usize, label: &str) -> JsResult<T> {
-    Data::from_val(ctx, args.arg(index)).decode().map_err(|e| JsError::runtime(format!("{label}: {e}")))
+    decode_val_as(ctx, args.arg(index), label)
 }
 
-pub fn arg_opt_decode<T: DeserializeOwned + Default>(ctx: &HostCtx<'_>, args: impl JsArgs, index: usize, label: &str) -> JsResult<T> {
-    let v = args.arg(index);
-    if v.is_nullish() {
-        return Ok(T::default());
-    }
-    Data::from_val(ctx, v).decode().map_err(|e| JsError::runtime(format!("{label}: {e}")))
+pub fn arg_opt_decode<T: DeserializeOwned + Default>(
+    ctx: &HostCtx<'_>,
+    args: impl JsArgs,
+    index: usize,
+    label: &str,
+) -> JsResult<T> {
+    Ok(opt_arg(args, index, |v| decode_val_as(ctx, v, label))?.unwrap_or_default())
 }
 
 pub fn arg_fn(ctx: &mut HostCtx<'_>, args: impl JsArgs, index: usize) -> JsResult<JsFn> {
     let v = args.arg(index);
     JsFn::pin(ctx, v)
         .ok_or_else(|| JsError::type_error(format!("argument {} must be a function, got {}", index + 1, ctx.type_name(v))))
-}
-
-pub fn arg_opt_fn(ctx: &mut HostCtx<'_>, args: impl JsArgs, index: usize) -> JsResult<Option<JsFn>> {
-    let v = args.arg(index);
-    if v.is_nullish() {
-        return Ok(None);
-    }
-    JsFn::pin(ctx, v)
-        .map(Some)
-        .ok_or_else(|| JsError::type_error(format!("argument {} must be a function, got {}", index + 1, ctx.type_name(v))))
-}
-
-pub fn arg_obj(ctx: &mut HostCtx<'_>, args: impl JsArgs, index: usize) -> JsResult<JsObj> {
-    let v = args.arg(index);
-    JsObj::pin(ctx, v)
-        .ok_or_else(|| JsError::type_error(format!("argument {} must be an object, got {}", index + 1, ctx.type_name(v))))
 }
 
 pub fn arg_str_vec(ctx: &HostCtx<'_>, args: impl JsArgs, index: usize) -> JsResult<Vec<String>> {
@@ -437,24 +413,26 @@ pub fn snapshot(
         return Ok(return_snapshot(ctx, val));
     }
     let built = build(ctx)?;
-    if !built.is_obj_ref() || !deep_freeze(ctx, built, 0) || !ctx.obj_is_frozen(built) {
-        ctx.with_user_data_mut::<Snapshots, _>(|s| {
-            s.0.remove(slot);
-        });
-        return Ok(return_snapshot(ctx, built));
-    }
-    let Some(pinned) = JsObj::pin(ctx, built) else {
-        ctx.with_user_data_mut::<Snapshots, _>(|s| {
-            s.0.remove(slot);
-        });
-        return Ok(return_snapshot(ctx, built));
+    let pinned = if built.is_obj_ref() && deep_freeze(ctx, built, 0) && ctx.obj_is_frozen(built) {
+        JsObj::pin(ctx, built)
+    } else {
+        None
     };
-    ctx.with_user_data_or_default::<Snapshots, _>(|s| {
-        if s.0.len() >= 256 {
-            s.0.clear();
+    match pinned {
+        Some(pinned) => {
+            ctx.with_user_data_or_default::<Snapshots, _>(|s| {
+                if s.0.len() >= 256 {
+                    s.0.clear();
+                }
+                s.0.insert(slot.to_owned(), (stamp, pinned));
+            });
         }
-        s.0.insert(slot.to_owned(), (stamp, pinned));
-    });
+        None => {
+            ctx.with_user_data_mut::<Snapshots, _>(|s| {
+                s.0.remove(slot);
+            });
+        }
+    }
     Ok(return_snapshot(ctx, built))
 }
 
