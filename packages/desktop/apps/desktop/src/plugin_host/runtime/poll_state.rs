@@ -146,6 +146,7 @@ pub(crate) enum PluginPollState {
         next_sleep_check_at: f64,
         watched_stamp: u64,
         transcript_stamp: (u64, u64),
+        session_signal_seq: (u64, u64),
         epoch: u64,
         store_gen: u64,
         wake_seq: u64,
@@ -160,7 +161,9 @@ pub(crate) struct QuiescentProbe {
     pub(crate) live_next_timer_at: Option<f64>,
     pub(crate) watched_stamp: u64,
     pub(crate) transcript_stamp: (u64, u64),
-    pub(crate) any_running_watches_transcript: bool,
+    pub(crate) session_signal_seq: (u64, u64),
+    pub(crate) any_running_watches_raw_transcript: bool,
+    pub(crate) any_running_watches_session_transcript: bool,
     pub(crate) epoch: u64,
     pub(crate) store_gen: u64,
     pub(crate) wake_seq: u64,
@@ -179,6 +182,7 @@ pub(crate) enum PollEvent {
         next_vm_timer_at: Option<f64>,
         watched_stamp: u64,
         transcript_stamp: (u64, u64),
+        session_signal_seq: (u64, u64),
         epoch: u64,
         store_gen: u64,
         wake_seq: u64,
@@ -209,6 +213,7 @@ pub(crate) fn step(state: &mut PluginPollState, event: PollEvent) -> PollEffect 
                 next_sleep_check_at,
                 watched_stamp,
                 transcript_stamp,
+                session_signal_seq,
                 epoch,
                 store_gen,
                 wake_seq,
@@ -229,19 +234,23 @@ pub(crate) fn step(state: &mut PluginPollState, event: PollEvent) -> PollEffect 
                 && p.now + 1e-6 < next_sleep_check_at
                 && !timer_armed_earlier
                 && effective_timer.is_none_or(|t| p.now + 1e-6 < t);
-            let transcript_ok =
-                !p.any_running_watches_transcript || p.transcript_stamp == transcript_stamp;
+            let raw_transcript_ok =
+                !p.any_running_watches_raw_transcript || p.transcript_stamp == transcript_stamp;
+            let session_transcript_ok =
+                !p.any_running_watches_session_transcript || p.session_signal_seq == session_signal_seq;
             if clock_ok
                 && p.host_idle_clean
                 && p.app_half_clean
                 && p.watched_stamp == watched_stamp
-                && transcript_ok
+                && raw_transcript_ok
+                && session_transcript_ok
                 && p.epoch == epoch
                 && p.store_gen == store_gen
                 && p.wake_seq == wake_seq
                 && p.vm_fingerprint == vm_fingerprint
             {
                 if p.transcript_stamp != transcript_stamp
+                    || p.session_signal_seq != session_signal_seq
                     || effective_timer.map(f64::to_bits) != next_vm_timer_at.map(f64::to_bits)
                 {
                     *state = PluginPollState::Quiescent {
@@ -250,6 +259,7 @@ pub(crate) fn step(state: &mut PluginPollState, event: PollEvent) -> PollEffect 
                         next_sleep_check_at,
                         watched_stamp,
                         transcript_stamp: p.transcript_stamp,
+                        session_signal_seq: p.session_signal_seq,
                         epoch,
                         store_gen,
                         wake_seq,
@@ -270,6 +280,7 @@ pub(crate) fn step(state: &mut PluginPollState, event: PollEvent) -> PollEffect 
                 next_vm_timer_at,
                 watched_stamp,
                 transcript_stamp,
+                session_signal_seq,
                 epoch,
                 store_gen,
                 wake_seq,
@@ -289,6 +300,7 @@ pub(crate) fn step(state: &mut PluginPollState, event: PollEvent) -> PollEffect 
                     next_sleep_check_at: now + QUIESCENT_SLEEP_CHECK_SECS,
                     watched_stamp,
                     transcript_stamp,
+                    session_signal_seq,
                     epoch,
                     store_gen,
                     wake_seq,
@@ -340,7 +352,8 @@ fn allow_quiesce() -> bool {
 /// Single-pass, zero-borrow summary of all window-half VMs in `plugins.list`.
 struct VmScan {
     has_running_vm: bool,
-    any_watches_transcript: bool,
+    any_watches_raw_transcript: bool,
+    any_watches_session_transcript: bool,
     queues_clean: bool,
     earliest_deadline: Option<f64>,
     fingerprint: u64,
@@ -353,7 +366,8 @@ fn mix(acc: u64, v: u64) -> u64 {
 
 fn scan_vms(plugins: &PluginHost, cur_closed_seq: u64, cur_removed_seq: u64) -> VmScan {
     let mut has_running_vm = false;
-    let mut any_watches_transcript = false;
+    let mut any_watches_raw_transcript = false;
+    let mut any_watches_session_transcript = false;
     let mut queues_clean = true;
     let mut earliest_deadline = None;
     let mut fingerprint = plugins.list.len() as u64;
@@ -363,7 +377,8 @@ fn scan_vms(plugins: &PluginHost, cur_closed_seq: u64, cur_removed_seq: u64) -> 
             && (half.adopted_vm.get().is_some() || script.vm_id().is_some())
         {
             has_running_vm = true;
-            any_watches_transcript |= half.watches_transcript();
+            any_watches_raw_transcript |= half.watches_raw_transcript();
+            any_watches_session_transcript |= half.watches_session_transcript();
             queues_clean &= !half.procs.has_pending()
                 && !half.watchers.has_pending()
                 && !half.sockets.has_pending()
@@ -373,11 +388,19 @@ fn scan_vms(plugins: &PluginHost, cur_closed_seq: u64, cur_removed_seq: u64) -> 
             fingerprint = mix(fingerprint, half.adopted_vm.get().unwrap_or(0));
             fingerprint = mix(fingerprint, script.version());
             fingerprint = mix(fingerprint, half.epoch.get());
+            fingerprint = mix(fingerprint, u64::from(half.signal_mask.get()));
         } else {
             fingerprint = mix(fingerprint, u64::from(p.life.listed()));
         }
     }
-    VmScan { has_running_vm, any_watches_transcript, queues_clean, earliest_deadline, fingerprint }
+    VmScan {
+        has_running_vm,
+        any_watches_raw_transcript,
+        any_watches_session_transcript,
+        queues_clean,
+        earliest_deadline,
+        fingerprint,
+    }
 }
 
 /// True when every non-VM host queue/subsystem polled by `lifecycle::poll` is completely idle.
@@ -472,6 +495,8 @@ pub(crate) fn check_quiescent(app: &App, snap: PollSnap, tx: &mut Tx) -> bool {
     let translated_app_timer = app_next_timer
         .map(|due| translate_app_deadline(slot, snap.now, app_now, due));
     let live_next_timer_at = merge_deadline(scan.earliest_deadline, translated_app_timer);
+    let session_signal_seq =
+        app.transcript_edits.session_signal_version(snap.transcript_stamp.0, snap.transcript_stamp.1);
     let mut state = slot.state.get();
     let effect = step(
         &mut state,
@@ -480,7 +505,9 @@ pub(crate) fn check_quiescent(app: &App, snap: PollSnap, tx: &mut Tx) -> bool {
             live_next_timer_at,
             watched_stamp: snap.watched_stamp,
             transcript_stamp: snap.transcript_stamp,
-            any_running_watches_transcript: scan.any_watches_transcript,
+            session_signal_seq,
+            any_running_watches_raw_transcript: scan.any_watches_raw_transcript,
+            any_running_watches_session_transcript: scan.any_watches_session_transcript,
             epoch: snap.entry_epoch,
             store_gen: snap.entry_store_gen,
             wake_seq: snap.entry_wake_seq,
@@ -522,9 +549,13 @@ pub(crate) fn settle(app: &App, snap: PollSnap, changed: bool, asked: bool, tx: 
     let exit_epoch = epoch();
     let exit_store_gen = services::store::generation();
     let exit_wake_seq = plugins.wake_seq.load(Ordering::Acquire);
+    let exit_transcript = (rune::Tracked::id(&app.transcripts), rune::Tracked::version(&app.transcripts));
+    let session_signal_seq =
+        app.transcript_edits.session_signal_version(exit_transcript.0, exit_transcript.1);
     let no_concurrent_wake = exit_epoch == snap.entry_epoch
         && exit_store_gen == snap.entry_store_gen
-        && exit_wake_seq == snap.entry_wake_seq;
+        && exit_wake_seq == snap.entry_wake_seq
+        && exit_transcript == snap.transcript_stamp;
     let cur_closed_seq = services::app_meta::host_window_closed_seq();
     let cur_removed_seq = services::app_meta::workspace_removed_seq();
     let scan = scan_vms(plugins, cur_closed_seq, cur_removed_seq);
@@ -551,6 +582,7 @@ pub(crate) fn settle(app: &App, snap: PollSnap, changed: bool, asked: bool, tx: 
             next_vm_timer_at,
             watched_stamp: snap.watched_stamp,
             transcript_stamp: snap.transcript_stamp,
+            session_signal_seq,
             epoch: exit_epoch,
             store_gen: exit_store_gen,
             wake_seq: exit_wake_seq,

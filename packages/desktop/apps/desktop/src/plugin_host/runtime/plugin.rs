@@ -120,10 +120,23 @@ impl Half {
         self.signal_mask.set(mask);
     }
 
+    /// True when this half subscribes to timeline signals that observe raw per-token transcript
+    /// deltas (`Timeline.Changed` or `Timeline.ActiveMessageChanged`).
+    #[inline]
+    pub fn watches_raw_transcript(&self) -> bool {
+        (self.signal_mask.get() & (Self::SIG_TIMELINE_CHANGED | Self::SIG_TIMELINE_ACTIVE)) != 0
+    }
+
+    /// True when this half subscribes to `Sessions.Changed`, which observes only session-level
+    /// transcript changes (`session_signal_version`) and ignores intra-step streaming deltas.
+    #[inline]
+    pub fn watches_session_transcript(&self) -> bool {
+        (self.signal_mask.get() & Self::SIG_SESSIONS_CHANGED) != 0
+    }
+
+    #[inline]
     pub fn watches_transcript(&self) -> bool {
-        (self.signal_mask.get()
-            & (Self::SIG_SESSIONS_CHANGED | Self::SIG_TIMELINE_CHANGED | Self::SIG_TIMELINE_ACTIVE))
-            != 0
+        self.watches_raw_transcript() || self.watches_session_transcript()
     }
 
     pub fn new(id: &str, kind: Kind, tier: crate::plugin_host::Tier) -> Rc<Half> {

@@ -142,6 +142,12 @@ pub(crate) struct TranscriptEdits {
     /// settlements, or non-unpack message-count growth (never on streaming text/reasoning deltas)
     /// so `cold_pack::Driver` wakes when a busy background session crosses eligibility mid-run.
     turn_or_tool_settled_seq: u64,
+    /// Monotonic counter bumped whenever any transcript mutation can affect `Sessions.Changed`
+    /// (`session_version_for`): message count, assistant failure/error, token usage, compaction,
+    /// step start/end, execution/status, transcript insert/remove, or unaccounted map writes.
+    /// Stays constant ONLY across pure intra-step `session.text.delta`, `session.reasoning.delta`,
+    /// and `session.tool.progress` appends that preserve message count and cold chunks.
+    session_signal_seq: u64,
     /// Shared per-server unpack timestamps (retained for `UNPACK_GRACE` so sibling windows sharing
     /// `ServerData` all observe the full post-unpack grace period).
     unpacked_at: FxHashMap<String, Instant>,
@@ -176,6 +182,7 @@ impl TranscriptEdits {
                 self.unpacked_at.clear();
             }
             self.turn_or_tool_settled_seq = self.turn_or_tool_settled_seq.wrapping_add(1);
+            self.bump_session_signal();
             self.cell = cell;
             self.map_covered_from = before;
             self.sessions.clear();
@@ -218,6 +225,9 @@ impl TranscriptEdits {
         } else if t.messages.len() > len_before {
             self.turn_or_tool_settled_seq = self.turn_or_tool_settled_seq.wrapping_add(1);
         }
+        if dirty.is_some() || t.messages.len() != len_before || cold_after != cold_before {
+            self.bump_session_signal();
+        }
         if let Some(at) = dirty { self.touched_with(id, at, SummaryImpact::From(at)); }
         Some(out)
     }
@@ -240,10 +250,17 @@ impl TranscriptEdits {
         self.sync_before_write(cell, before);
         let t = rows.get_mut(id)?;
         let pre = EventPreCheck::before(ty, data, t);
-        let cold_before = t.cold_chunks().len();
+        let (len_before, cold_before) = (t.messages.len(), t.cold_chunks().len());
         let (dirty, out) = f(t);
-        if t.cold_chunks().len() < cold_before {
+        let cold_after = t.cold_chunks().len();
+        if cold_after < cold_before {
             self.note_unpacked(id);
+        }
+        if t.messages.len() != len_before
+            || cold_after != cold_before
+            || (dirty.is_some() && !is_intra_step_delta_event(ty))
+        {
+            self.bump_session_signal();
         }
         let summary_changed = if let Some(at) = dirty {
             if is_pack_boundary_event(ty) {
@@ -294,6 +311,9 @@ impl TranscriptEdits {
         } else if t.messages.len() > len_before {
             self.turn_or_tool_settled_seq = self.turn_or_tool_settled_seq.wrapping_add(1);
         }
+        if first || dirty.is_some() || t.messages.len() != len_before || cold_after != cold_before {
+            self.bump_session_signal();
+        }
         if first {
             self.touched_with(id, 0, SummaryImpact::From(0));
         } else if let Some(at) = dirty {
@@ -317,6 +337,7 @@ impl TranscriptEdits {
             // `map_ring` for `Sessions.Changed` watchers.
             self.absent_epoch = next_epoch();
             self.keys_epoch = next_epoch();
+            self.bump_session_signal();
             self.record_map_edit(id);
         }
         removed
@@ -463,10 +484,28 @@ impl TranscriptEdits {
         self.unpack_seq
     }
 
+    #[inline]
+    fn bump_session_signal(&mut self) {
+        self.session_signal_seq = self.session_signal_seq.wrapping_add(1).max(1);
+    }
+
     /// Coarse monotonic counter advanced on turn-boundary appends and tool/step/compaction
     /// settlements (never on streaming text/reasoning deltas).
     pub(crate) fn turn_or_tool_settled_seq(&self) -> u64 {
         self.turn_or_tool_settled_seq
+    }
+
+    /// Monotonic `(epoch, seq)` version of transcript state observable by `Sessions.Changed`
+    /// (`session_version_for`). Stays constant across pure intra-step `session.text.delta`,
+    /// `session.reasoning.delta`, and `session.tool.progress` appends, while advancing on every
+    /// message/step/failure/usage/compaction/remove/unaccounted transcript change and server swap.
+    #[inline]
+    pub(crate) fn session_signal_version(&self, cell: u64, now: u64) -> (u64, u64) {
+        if self.is_synced(cell, now) {
+            (self.base_epoch, self.session_signal_seq)
+        } else {
+            (self.unaccounted_epochs(cell, now).0, 0)
+        }
     }
 
     /// Recent unpack timestamp for `id` while still within `UNPACK_GRACE`.
@@ -517,6 +556,13 @@ impl TranscriptEdits {
             self.unpacked_at.shrink_to_fit();
         }
     }
+}
+
+/// True for pure intra-step SSE delta events that never alter message count, step completion,
+/// assistant failure/error state, token usage, or compaction state (`Sessions.Changed` invariant).
+#[inline]
+fn is_intra_step_delta_event(ty: &str) -> bool {
+    matches!(ty, "session.text.delta" | "session.reasoning.delta" | "session.tool.progress")
 }
 
 /// True for SSE event types that add a `Message::User` turn boundary or settle an open tool,

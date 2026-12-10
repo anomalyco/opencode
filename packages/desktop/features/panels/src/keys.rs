@@ -11,8 +11,8 @@ use crate::{PanelRegistration, SessionPane};
 use crate::closing::{Effect, Event};
 use crate::host::PanelsHost;
 use crate::state::{
-    CloseTabGuardEffect, CloseTabGuardEvent, EdgeFlightEffect, EdgeFlightEvent, ResolvedEntry, ResolvedRegion,
-    SideMenu, adopt_child_strip, all_panels, bottom_open, close_side_tab, dismiss_side_new_tab,
+    CloseTabGuardEffect, CloseTabGuardEvent, EdgeFlightEffect, EdgeFlightEvent, EmptySpan, ResolvedEntry,
+    ResolvedRegion, SideMenu, adopt_child_strip, all_panels, bottom_open, close_side_tab, dismiss_side_new_tab,
     release_pane_width_hold, reopen_closed_side_tab, resolve_side_region, routed_unlisted, select_side_tab, shown_new_tab,
     side_open, sync_empty_side,
     toggle_bottom_region, toggle_side_region,
@@ -93,15 +93,25 @@ fn tabs_check_stamp(host: &dyn PanelsHost) -> u64 {
 /// and empty-side New tab sync. Native panels and plugins run as their own scheduled systems.
 pub fn poll_panels(host: &mut dyn PanelsHost, tx: &mut Tx) -> bool {
     // A subagent's page reached with a strip of its own from an older build.
-    let own = |routed: &&str| host.panel_session_id() != Some(*routed) && host.side().sessions.get(*routed).is_some_and(|st| !st.tab_state.tabs.all.is_empty());
-    let adopt = host.active_session_id().filter(own).map(str::to_owned);
+    let (adopt, needs_shared_mount) = {
+        let side = host.side();
+        let active = host.active_session_id();
+        let panel_sid = active.map(|id| host.panel_root(id));
+        let adopt = active
+            .filter(|routed| {
+                panel_sid != Some(*routed)
+                    && side.sessions.get(*routed).is_some_and(|st| !st.tab_state.tabs.all.is_empty())
+            })
+            .map(str::to_owned);
+        let needs_shared_mount = if host.shared_side_panel() && side.shared_open == Some(true) {
+            panel_sid.filter(|sid| !side.shared_mounted.contains(*sid)).map(str::to_owned)
+        } else {
+            None
+        };
+        (adopt, needs_shared_mount)
+    };
     let mut changed = adopt.is_some_and(|routed| adopt_child_strip(host, &routed));
-    if host.shared_side_panel()
-        && host.side().shared_open == Some(true)
-        && let Some(sid) = host.panel_session_id()
-        && !host.side().shared_mounted.contains(sid)
-    {
-        let sid = sid.to_owned();
+    if let Some(sid) = needs_shared_mount {
         host.side_mut().shared_mounted.insert(sid);
     }
     if host.side().edge_flight.is_flying() {
@@ -118,10 +128,13 @@ pub fn poll_panels(host: &mut dyn PanelsHost, tx: &mut Tx) -> bool {
         let effects = host.side_mut().closing.step(Event::Frame { clock, shut });
         changed |= run_closing(effects, tx);
     }
-    let has_stored_tabs = host
-        .panel_session_id()
-        .and_then(|sid| host.side().sessions.get(sid))
-        .is_some_and(|st| any_tab_key(&st.tab_state, |_| true));
+    let (has_session, has_stored_tabs, has_all_tabs) = match host.panel_session_id() {
+        Some(sid) => host.side().sessions.get(sid).map_or((true, false, false), |st| {
+            let has_all = !st.tab_state.tabs.all.is_empty();
+            (true, has_all || any_tab_key(&st.tab_state, |_| true), has_all)
+        }),
+        None => (false, false, false),
+    };
     if has_stored_tabs {
         let stamp = tabs_check_stamp(host);
         if host.side().tabs_stamp.get() != Some(stamp)
@@ -189,7 +202,11 @@ pub fn poll_panels(host: &mut dyn PanelsHost, tx: &mut Tx) -> bool {
         }
     }
     // A strip its last tab left (a terminal that exited) shows a New tab, as Desktop's does.
-    changed |= sync_empty_side(host);
+    // Fast-skip when `tabs.all` is non-empty and `empty_span` is already `Outside`
+    // (`sync_empty_side` would compute `open_empty = false` and return `false` without mutating).
+    if has_session && (changed || !has_all_tabs || !matches!(host.side().empty_span, EmptySpan::Outside)) {
+        changed |= sync_empty_side(host);
+    }
     changed
 }
 

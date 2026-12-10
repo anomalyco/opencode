@@ -56,17 +56,19 @@ impl CachedSessionSweep {
 /// Inputs of `session_version`. A change outside the transcript can affect several rows
 /// (in particular a running child's ancestors or its family's cost). Cell identity matters
 /// as well as version: checking out a server swaps its cells into the window.
-#[derive(Clone, PartialEq, Eq)]
+#[derive(Clone)]
 pub(crate) struct SessionInputs {
     server: opencode_kit::servers::ServerKey,
     shared: [Stamp; 10],
     sandboxes_ver: u64,
+    session_signal: (u64, u64),
     transcript: Stamp,
 }
 
 impl SessionInputs {
     fn read(app: &App) -> Self {
         let slots = &app.kernel.slots;
+        let transcript = Stamp::of(&app.transcripts);
         Self {
             // Polling a parked server checks out and restores these cells within one turn.
             server: crate::servers::runtime::active(app).clone(),
@@ -83,8 +85,18 @@ impl SessionInputs {
                 Stamp(slots.cell_id(&crate::new_worktree::NEW_WORKTREE), slots.version(&crate::new_worktree::NEW_WORKTREE)),
             ],
             sandboxes_ver: opencode_kit::model::project_sandboxes_version(),
-            transcript: Stamp::of(&app.transcripts),
+            session_signal: app.transcript_edits.session_signal_version(transcript.0, transcript.1),
+            transcript,
         }
+    }
+
+    /// Effective equality for `Sessions.Changed` / `Dep::Sessions`: ignores raw `transcript`
+    /// version advances while `session_signal` is unchanged (pure intra-step streaming deltas).
+    fn same_effective(&self, other: &Self) -> bool {
+        self.server == other.server
+            && self.shared == other.shared
+            && self.sandboxes_ver == other.sandboxes_ver
+            && self.session_signal == other.session_signal
     }
 }
 
@@ -167,7 +179,7 @@ pub fn fire_watched(app: &App, i: usize, vm: u64) -> bool {
             if name == "Sessions.Changed" {
                 let inputs = SessionInputs::read(app);
                 let previous = half.sessions_read.replace(Some(inputs.clone()));
-                if previous.as_ref() == Some(&inputs) {
+                if previous.as_ref().is_some_and(|p| p.same_effective(&inputs)) {
                     continue;
                 }
                 let edited = previous
@@ -488,7 +500,10 @@ fn ensure_sweep<'s, 'a>(
     app: &'a App,
     inputs: &SessionInputs,
 ) -> &'s CachedSessionSweep {
-    if slot.inputs.as_ref() == Some(inputs) {
+    if slot.inputs.as_ref().is_some_and(|p| p.same_effective(inputs)) {
+        if let Some(prev) = slot.inputs.as_mut() {
+            prev.transcript = inputs.transcript;
+        }
         return slot;
     }
     let sessions_untracked = rune::Tracked::untracked(&app.sessions);
