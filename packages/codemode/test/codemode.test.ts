@@ -184,6 +184,32 @@ describe("CodeMode host failure boundary", () => {
   })
 })
 
+describe("CodeMode unknown identifiers", () => {
+  const suggestions = async (code: string) => {
+    const result = await Effect.runPromise(CodeMode.make().execute(code))
+    return result.ok ? undefined : result.error.suggestions
+  }
+
+  test("suggests the one close name in scope", async () => {
+    expect(await suggestions("const results = [1]\nreturn resutls.length")).toEqual(["Did you mean 'results'?"])
+  })
+
+  test("suggests nothing when no name is close", async () => {
+    expect(await suggestions("return process.env.HOME")).toBeUndefined()
+  })
+
+  test("suggests nothing when two names are as close", async () => {
+    expect(await suggestions("const itemsA = 1, itemsB = 2\nreturn itemsC")).toBeUndefined()
+  })
+
+  test("suggests a binding from an earlier REPL cell", async () => {
+    const session = CodeMode.make().experimental.session()
+    await Effect.runPromise(session.eval("const pricing = 3"))
+    const result = await Effect.runPromise(session.eval("pricnig + 1"))
+    expect(result.ok ? undefined : result.error.suggestions).toEqual(["Did you mean 'pricing'?"])
+  })
+})
+
 describe("CodeMode call hooks", () => {
   const ended = (result: CodeMode.CallResult) => {
     if (result.status !== "failure") return result.status

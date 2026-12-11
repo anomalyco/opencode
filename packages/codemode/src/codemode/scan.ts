@@ -134,6 +134,18 @@ export function scanProgram(
   return Result.succeed({ tools: [...tools], globals: referenced, modules })
 }
 
+/** Every name a parsed program declares, in any scope. */
+export function declaredNames(program: Program): ReadonlySet<string> {
+  const names = collectScope(program, true)
+  const visit = (node: AnyNode | null | undefined): undefined => {
+    if (!node) return
+    for (const name of enterNodeScope(node) ?? []) names.add(name)
+    visitChildren(node, visit)
+  }
+  visit(program)
+  return names
+}
+
 function memberName(node: Extract<AnyNode, { type: "MemberExpression" }>) {
   if (!node.computed && node.property.type === "Identifier") return node.property.name
   if (node.computed && node.property.type === "Literal" && typeof node.property.value === "string")

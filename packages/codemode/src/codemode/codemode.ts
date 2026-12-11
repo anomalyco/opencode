@@ -1,7 +1,7 @@
 import { Effect, Schema } from "effect"
 import { Diagnostic, diagnostic, DiagnosticKind } from "./diagnostic.js"
 import type { Extension } from "./extension.js"
-import { scanProgram, scanTools } from "./scan.js"
+import { declaredNames, scanProgram, scanTools } from "./scan.js"
 import { type Services, type ToolDescription, ToolRuntime } from "./tool-runtime.js"
 import type { Tools } from "./tools.js"
 import {
@@ -9,6 +9,7 @@ import {
   fromBytes,
   globalNames,
   Host,
+  parseProgram,
   type Run,
   // Code Mode exports its own Runtime type.
   Runtime as Language,
@@ -359,8 +360,24 @@ export function make<
     runtimes.set(key, made)
     return made
   }
+  // The names a run's code can reach, read only to suggest one for an unknown identifier.
+  const inScope =
+    (selected: ReadonlyArray<Extension> = extensions) =>
+    (code?: string | Script, bindings?: Readonly<Record<string, DataValue>>) => [
+      ...globalNames,
+      "tools",
+      "search",
+      ...extensions.filter((extension) => selected.includes(extension)).flatMap((item) => Object.keys(item.globals)),
+      ...Object.keys(bindings ?? {}),
+      ...(code === undefined ? [] : declared(code)),
+    ]
   const program: Runtime<R>["program"] = (code, bindings, programOptions) =>
-    reported(runtimeFor(programOptions?.extensions).program(code, { bindings, runId: programOptions?.runId }))
+    reported(
+      runtimeFor(programOptions?.extensions).program(code, { bindings, runId: programOptions?.runId }),
+      undefined,
+      undefined,
+      () => inScope(programOptions?.extensions)(code, bindings),
+    )
   return {
     get catalog() {
       return prepared.catalog
@@ -377,7 +394,8 @@ export function make<
         }),
       ),
     program,
-    resume: (state, runOptions) => reported(runtimeFor(runOptions?.extensions).resume(state)),
+    resume: (state, runOptions) =>
+      reported(runtimeFor(runOptions?.extensions).resume(state), undefined, undefined, inScope(runOptions?.extensions)),
     experimental: {
       session: (bindings, sessionOptions) => {
         createdRun = undefined
@@ -388,7 +406,10 @@ export function make<
         })
         const sessionRun = createdRun
         createdRun = undefined
-        return reportedSession(session, sessionRun)
+        return reportedSession(session, sessionRun, (code, cellBindings) => [
+          ...inScope(sessionOptions?.extensions)(code, cellBindings),
+          ...Object.keys(bindings ?? {}),
+        ])
       },
       restore: (state, restoreOptions) =>
         Effect.suspend(() => {
@@ -399,7 +420,7 @@ export function make<
               const sessionRun = createdRun
               createdRun = undefined
               if (sessionRun !== undefined) ToolRuntime.retainRuns(sessionRun.metadata, new Set())
-              return reportedSession(session, sessionRun)
+              return reportedSession(session, sessionRun, inScope(restoreOptions?.extensions))
             },
           )
         }),
@@ -414,12 +435,16 @@ export function make<
               if (sessionRun !== undefined) {
                 ToolRuntime.retainRuns(sessionRun.metadata, new Set(resumed.programs.map((item) => item.runId)))
               }
+              const names = () => [
+                ...inScope(restoreOptions?.extensions)(),
+                ...resumed.session.bindings().map((item) => item.name),
+              ]
               const programs = resumed.programs.map((item) => ({
                 runId: item.runId,
-                program: reported(item.program, item.runId, sessionRun),
+                program: reported(item.program, item.runId, sessionRun, names),
               }))
               return {
-                session: reportedSession(resumed.session, sessionRun),
+                session: reportedSession(resumed.session, sessionRun, inScope(restoreOptions?.extensions)),
                 program:
                   restoreOptions?.runId === undefined
                     ? programs[0]!.program
@@ -580,12 +605,17 @@ const cloneSuspended = (ended: Language.Suspended): Suspended => {
 
 // A language program whose outcomes report the run's tool calls in place of its metadata, in a scope so extension
 // finalizers always run when the program finishes, throws, times out, suspends, or is interrupted.
-const reported = <R, E>(program: Language.Program<R, E>, runId?: string, sessionRun?: Run): Program<R, E> => {
+const reported = <R, E>(
+  program: Language.Program<R, E>,
+  runId?: string,
+  sessionRun?: Run,
+  names?: () => Iterable<string>,
+): Program<R, E> => {
   // Memoize non-suspended results so concurrent run() / suspend() callers don't double-drain takeToolCalls.
   let cachedResult: Result | undefined
   const convert = (ended: Language.Outcome): Outcome => {
     if (ended.ok === "suspended") return sessionRun === undefined ? ended : cloneSuspended(ended)
-    cachedResult ??= resultOf(ended, runId)
+    cachedResult ??= resultOf(ended, runId, names)
     return cachedResult
   }
   return {
@@ -605,10 +635,15 @@ const reported = <R, E>(program: Language.Program<R, E>, runId?: string, session
 }
 
 // A run's outcome as Code Mode reports it: the tool calls in place of its metadata.
-const reportedSession = <R>(session: Language.Session<R>, sessionRun?: Run): Session<R> => ({
+const reportedSession = <R>(
+  session: Language.Session<R>,
+  sessionRun: Run | undefined,
+  inScope: (code: string, bindings?: Readonly<Record<string, DataValue>>) => Iterable<string>,
+): Session<R> => ({
   eval: (code, bindings, evalOptions) => {
     const runId = evalOptions?.runId ?? crypto.randomUUID()
-    const base = Effect.map(session.eval(code, { bindings, runId }), (ended) => resultOf(ended, runId)).pipe(
+    const names = () => [...inScope(code, bindings), ...session.bindings().map((item) => item.name)]
+    const base = Effect.map(session.eval(code, { bindings, runId }), (ended) => resultOf(ended, runId, names)).pipe(
       Effect.scoped,
     )
     return sessionRun === undefined
@@ -623,7 +658,8 @@ const reportedSession = <R>(session: Language.Session<R>, sessionRun?: Run): Ses
   },
   program: (code, bindings, evalOptions) => {
     const runId = evalOptions?.runId ?? crypto.randomUUID()
-    return reported(session.program(code, { bindings, runId }), runId, sessionRun)
+    const names = () => [...inScope(code, bindings), ...session.bindings().map((item) => item.name)]
+    return reported(session.program(code, { bindings, runId }), runId, sessionRun, names)
   },
   suspend: (options) => Effect.map(session.suspend(options), cloneSuspended),
   unload: (names) => session.unload(names),
@@ -631,10 +667,52 @@ const reportedSession = <R>(session: Language.Session<R>, sessionRun?: Run): Ses
   save: (options) => session.save(options),
   bindings: () => session.bindings(),
 })
-const resultOf = (ended: Language.Result, runId?: string): Result => {
+const resultOf = (ended: Language.Result, runId?: string, names?: () => Iterable<string>): Result => {
   const { metadata, ...result } = ended
   const toolCalls = runId === undefined ? ToolRuntime.toolCalls(metadata) : ToolRuntime.takeToolCalls(metadata, runId)
-  if (!result.ok) return { ...result, error: diagnostic(result.error), toolCalls }
+  if (!result.ok) return { ...result, error: suggestName(diagnostic(result.error), names), toolCalls }
   const { warnings, ...value } = result
   return { ...value, ...(warnings && { warnings: warnings.map(diagnostic) }), toolCalls }
+}
+
+/**
+ * Adds `Did you mean 'name'?` to an unknown identifier's diagnostic when one name the code could reach is the single
+ * closest, ignoring case: 1 edit away for names of 5 to 11 characters, 2 from 12, and only a case change for 3 or 4.
+ * Shorter names and bigger edits are mostly other variables rather than typos (`W` and `w`, `orAll` and `all`).
+ */
+const suggestName = (error: Diagnostic, names?: () => Iterable<string>): Diagnostic => {
+  const unknown = names && /^ReferenceError: Unknown identifier '(.+?)'\./.exec(error.message)?.[1]
+  if (!unknown) return error
+  const ranked = [...new Set(names())]
+    .filter((name) => name !== unknown)
+    .map((name) => ({ name, distance: editDistance(unknown.toLowerCase(), name.toLowerCase()) }))
+    .filter((item) => item.distance <= (unknown.length < 3 ? -1 : unknown.length < 5 ? 0 : unknown.length < 12 ? 1 : 2))
+    .toSorted((left, right) => left.distance - right.distance)
+  if (ranked.length === 0 || ranked[1]?.distance === ranked[0].distance) return error
+  return { ...error, suggestions: [...(error.suggestions ?? []), `Did you mean '${ranked[0].name}'?`] }
+}
+
+// Damerau-Levenshtein (optimal string alignment): insertions, deletions, substitutions and adjacent swaps.
+const editDistance = (left: string, right: string) => {
+  const rows = Array.from({ length: left.length + 1 }, (_, i) =>
+    Array.from({ length: right.length + 1 }, (_, j) => (i === 0 ? j : j === 0 ? i : 0)),
+  )
+  for (let i = 1; i <= left.length; i++)
+    for (let j = 1; j <= right.length; j++) {
+      rows[i][j] = Math.min(
+        rows[i - 1][j] + 1,
+        rows[i][j - 1] + 1,
+        rows[i - 1][j - 1] + (left[i - 1] === right[j - 1] ? 0 : 1),
+      )
+      if (i > 1 && j > 1 && left[i - 1] === right[j - 2] && left[i - 2] === right[j - 1])
+        rows[i][j] = Math.min(rows[i][j], rows[i - 2][j - 2] + 1)
+    }
+  return rows[left.length][right.length]
+}
+
+// Every name the code declares in any scope; nothing when it doesn't parse.
+const declared = (code: string | Script) => {
+  if (typeof code !== "string") return declaredNames(code.ast)
+  const parsed = parseProgram(code)
+  return parsed.ok ? declaredNames(parsed.program) : []
 }
