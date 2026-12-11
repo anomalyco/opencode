@@ -133,7 +133,7 @@ describe("native OpenAI-compatible providers", () => {
             model: OpenAICompatible.openaiCompatible({ ...settings, provider: id }).model("test-model"),
           }),
         )
-        expect(native.body).toEqual(generic.body)
+        expect(generic.body).toEqual({ ...native.body, tool_choice: "auto" })
       }
     }),
   )

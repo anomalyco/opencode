@@ -208,10 +208,10 @@ describe("ModelResolver", () => {
         "moonshotai-cn": ["moonshot-chat", "moonshot"],
         zhipuai: ["zai-chat", "zai"],
         "zhipuai-coding-plan": ["zai-chat", "zai"],
-        cerebras: ["openai-chat", "cerebras"],
-        deepinfra: ["openai-chat", "deepinfra"],
-        groq: ["openai-chat", "groq"],
-        togetherai: ["openai-chat", "togetherai"],
+        cerebras: ["openai-compatible-chat", "cerebras"],
+        deepinfra: ["openai-compatible-chat", "deepinfra"],
+        groq: ["openai-compatible-chat", "groq"],
+        togetherai: ["openai-compatible-chat", "togetherai"],
       }
       for (const [providerID, [protocol, metadataKey]] of Object.entries(routes)) {
         const selected = yield* ModelResolver.fromCatalogModel(

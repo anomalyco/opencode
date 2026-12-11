@@ -2,6 +2,7 @@ import { expect } from "bun:test"
 import { Effect } from "effect"
 import { ai, Message, ToolCallPart } from "../../src/effect.js"
 import { OpenAIChat } from "../../src/protocols/openai-chat.js"
+import { OpenAICompatibleChat } from "../../src/protocols/openai-compatible-chat.js"
 import { OpenAIResponses } from "../../src/protocols/openai-responses.js"
 import { Auth } from "../../src/route/auth.js"
 import { compileRequest } from "../../src/route/client.js"
@@ -68,6 +69,30 @@ for (const api of [OpenAIChat.api, OpenAIResponses.api]) {
     )
   }
 }
+
+it.effect("OpenAI-compatible Chat sends auto tool choice only when tools are active and none is set", () =>
+  Effect.gen(function* () {
+    const model = languageModel({
+      id: "test-model",
+      provider: "custom",
+      api: OpenAICompatibleChat.api.with({ baseURL: "https://gateway.test/v1", auth: Auth.bearer("test") }),
+    })
+    const history = [
+      Message.user("Look up the value."),
+      Message.assistant([ToolCallPart.make({ id: "call_1", name: "lookup", input: {} })]),
+      Message.tool({ id: "call_1", name: "lookup", result: "OK", resultType: "text" }),
+    ]
+    const compiled = (request: Parameters<typeof ai.request>[0]) =>
+      compileRequest(ai.request(request)).pipe(Effect.map((prepared) => prepared.body.tool_choice))
+
+    expect(yield* compiled({ model, prompt: "Look up the value.", tools: [tool] })).toBe("auto")
+    expect(yield* compiled({ model, prompt: "Look up the value.", tools: [tool], toolChoice: { type: "none" } })).toBe(
+      "none",
+    )
+    expect(yield* compiled({ model, prompt: "Say OK.", tools: [] })).toBeUndefined()
+    expect(yield* compiled({ model, messages: history, tools: [], cache: "none" })).toBeUndefined()
+  }),
+)
 
 it.effect("OpenAI Responses omits allowed tool choice without tool definitions", () =>
   Effect.gen(function* () {
