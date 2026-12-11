@@ -11,6 +11,8 @@ const MAX_BACKOFF_MS: i64 = 16_000;
 const EXITED_MAX_RETRIES: u32 = 3;
 /// The output kept (`SHELL_OUTPUT_TAIL_BYTES`).
 const TAIL_BYTES: usize = 64 * 1024;
+/// Floor below which tail buffers do not shrink capacity after draining.
+const TAIL_SHRINK_FLOOR: usize = 4096;
 
 /// What has been read: the cursor the next read starts from and the output's last 64 KiB.
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -104,7 +106,7 @@ pub fn step(state: Tail, event: TailEvent) -> (Tail, Vec<TailEffect>) {
         TailEvent::Read { attempt: a, page } => match state {
             Tail::Reading { attempt, text, running, last, .. } if a == attempt => {
                 let advanced = page.cursor > text.cursor;
-                let text = Text { cursor: text.cursor.max(page.cursor), output: keep_tail(text.output + &page.output) };
+                let text = Text { cursor: text.cursor.max(page.cursor), output: append_tail(text.output, &page.output) };
                 let attempt = attempt + 1;
                 if running {
                     return (Tail::Waiting { attempt, text, running: true, failures: 0 }, vec![TailEffect::Wait { attempt, ms: POLL_MS }]);
@@ -151,10 +153,37 @@ fn backoff(attempt: u64, text: Text, running: bool, failures: u32) -> (Tail, Vec
     (Tail::Waiting { attempt, text, running, failures }, vec![TailEffect::Wait { attempt, ms }])
 }
 
+fn append_tail(mut existing: String, incoming: &str) -> String {
+    if incoming.len() >= TAIL_BYTES {
+        let cut = incoming.ceil_char_boundary(incoming.len() - TAIL_BYTES);
+        existing.clear();
+        existing.push_str(&incoming[cut..]);
+        trim_tail_capacity(&mut existing);
+        return existing;
+    }
+    if !incoming.is_empty() {
+        let keep_existing = TAIL_BYTES - incoming.len();
+        if existing.len() > keep_existing {
+            let cut = existing.ceil_char_boundary(existing.len() - keep_existing);
+            existing.drain(..cut);
+        }
+        existing.push_str(incoming);
+    }
+    keep_tail(existing)
+}
+
 fn keep_tail(mut s: String) -> String {
     if s.len() > TAIL_BYTES {
-        let cut = (s.len() - TAIL_BYTES..s.len()).find(|&i| s.is_char_boundary(i)).unwrap_or(s.len());
+        let cut = s.ceil_char_boundary(s.len() - TAIL_BYTES);
         s.drain(..cut);
     }
+    trim_tail_capacity(&mut s);
     s
+}
+
+fn trim_tail_capacity(s: &mut String) {
+    let floor = s.len().max(TAIL_SHRINK_FLOOR);
+    if s.capacity() > floor.saturating_mul(2) {
+        s.shrink_to(floor);
+    }
 }

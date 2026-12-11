@@ -5,6 +5,7 @@
 //! `activity.rs`; this runs its effects via [`SubagentJob`] requests on the host and timers on
 //! the host clock.
 
+mod bytes;
 mod capsule;
 pub mod follow;
 pub mod tail;

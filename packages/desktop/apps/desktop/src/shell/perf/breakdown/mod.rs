@@ -22,9 +22,10 @@
 //!   VM (`vm_window` then `vm_app`), so `vm_window + vm_app` is the exact deduplicated VM total.
 //!   `app.plugins.host_tables` reports `Script::host_retained_bytes_dedup()` using the same
 //!   deduplication set (minus `app.plugins.completions` so the rows stay disjoint);
-//!   `app.plugins.boot_image` is emitted only when `vm_window == 0 && vm_app == 0` (when no live VM
-//!   counted `protos_shared`); and `app.plugins.key_pool` reports the disjoint process-wide `Key`
-//!   intern pool.
+//!   `app.plugins.boot_image` reports `rune_psychoscript::boot_image_retained_bytes_dedup` using
+//!   the same deduplication set so unshared process-wide `PRELUDE_BASE` / `RUNTIME_CACHE` /
+//!   boot-program bytes stay attributed while live VMs run; and `app.plugins.key_pool` reports the
+//!   disjoint process-wide `Key` intern pool.
 //! - **Frozen captures:** `app.*` and `native.*` entries are sampled live at export time even when
 //!   exporting a frozen capture, whereas `rune.*` procwatch gauges retain their freeze-time values.
 //! - **Scope mix:** `app.media.*`, `app.session_view.tls`, `app.session_view.timeline_tls`, `app.storage.cache`,
@@ -51,6 +52,7 @@ use std::sync::Arc;
 
 use opencode_kit::model::{
     Attachment, Inbox, ModelRef, Notice, NoticeKind, Project, SessionCold, SessionInfo,
+    SessionRare,
 };
 use rune::Tracked;
 use rune::time::Instant;
@@ -327,8 +329,7 @@ fn collect_plugins(app: &App, seen_bytes: &mut HashSet<usize>) -> [(&'static str
         None::<()>
     });
 
-    let no_live_vm = vm_window == 0 && vm_app == 0 && host_tables == 0;
-    let boot_image = if no_live_vm { rune_psychoscript::boot_image_retained_bytes() } else { 0 };
+    let boot_image = rune_psychoscript::boot_image_retained_bytes_dedup(&mut seen_vm_shared);
 
     if let Ok(listed) = plugins.panel_listed.try_borrow() {
         host_caches = host_caches.saturating_add(table_bytes::<ListedKey, Listed>(listed.capacity()));
@@ -496,10 +497,14 @@ fn sessions_bytes(sessions: &[SessionInfo], slots: usize, seen_bytes: &mut HashS
 
 fn session_heap_bytes(s: &SessionInfo, seen_bytes: &mut HashSet<usize>) -> usize {
     let cold_bytes = s.cold().map_or(0, |c| {
+        let rare_bytes = c.rare.as_deref().map_or(0, |r| {
+            size_of::<SessionRare>()
+                .saturating_add(r.revert.as_deref().map_or(0, str::len))
+                .saturating_add(r.custom_outcome.as_deref().map_or(0, str::len))
+        });
         size_of::<SessionCold>()
-            .saturating_add(c.revert.as_deref().map_or(0, str::len))
-            .saturating_add(c.custom_outcome.as_deref().map_or(0, str::len))
             .saturating_add(c.metadata.heap_bytes(seen_bytes))
+            .saturating_add(rare_bytes)
     });
     s.id.heap_bytes(seen_bytes)
         .saturating_add(s.parent.heap_bytes(seen_bytes))
@@ -511,12 +516,12 @@ fn session_heap_bytes(s: &SessionInfo, seen_bytes: &mut HashSet<usize>) -> usize
         .saturating_add(cold_bytes)
 }
 
-fn sat_sum(bytes: impl Iterator<Item = usize>) -> usize {
+pub(super) fn sat_sum(bytes: impl Iterator<Item = usize>) -> usize {
     bytes.fold(0, usize::saturating_add)
 }
 
 /// Hash-table bytes for `cap` buckets of `(K, V)` plus one control byte each.
-fn table_bytes<K, V>(cap: usize) -> usize {
+pub(super) fn table_bytes<K, V>(cap: usize) -> usize {
     cap.saturating_mul(size_of::<K>() + size_of::<V>() + 1)
 }
 
@@ -525,11 +530,11 @@ fn string_map_bytes<V, S>(map: &HashMap<String, V, S>) -> usize {
     table_bytes::<String, V>(map.capacity()).saturating_add(sat_sum(map.keys().map(String::capacity)))
 }
 
-fn string_set_bytes(set: &HashSet<String>) -> usize {
+pub(super) fn string_set_bytes(set: &HashSet<String>) -> usize {
     table_bytes::<String, ()>(set.capacity()).saturating_add(sat_sum(set.iter().map(String::capacity)))
 }
 
-fn vec_bytes<T>(v: &Vec<T>) -> usize {
+pub(super) fn vec_bytes<T>(v: &Vec<T>) -> usize {
     v.capacity().saturating_mul(size_of::<T>())
 }
 

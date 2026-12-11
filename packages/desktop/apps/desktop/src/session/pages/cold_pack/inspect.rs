@@ -5,7 +5,7 @@
 
 use std::collections::HashSet;
 
-use opencode_kit::model::{Message, SessionInfo, Transcript};
+use opencode_kit::model::{JobKind, Message, Part, SessionInfo, ToolPart, Transcript};
 use rune::Tracked;
 use rune::time::Instant;
 
@@ -154,11 +154,69 @@ impl<'a> ColdPackInspector<'a> {
         root_session_id(Tracked::untracked(&self.app.sessions), sid) == active_root
     }
 
+    fn has_running_shell_or_job(&self, sid: &str) -> bool {
+        let app = self.app;
+        let active_server = app.checkout.active_untracked();
+        let shells = app.kernel.slots.try_untracked(&crate::subagents::SHELLS);
+        let job_tracker = shells.and_then(|sh| sh.jobs.get(active_server.as_str()));
+        shells.is_some_and(|sh| sh.running().iter().any(|r| r.session.as_str() == sid))
+            || job_tracker.is_some_and(|tr| tr.running().any(|j| j.owner() == sid))
+    }
+
+    /// Returns the `keep_tail` required to keep the active final turn (`last_user..`) and every
+    /// turn that initiated a running background shell or job for `sid` hot in `t.messages`.
+    /// Returns `None` (blocking packing as `BlockedLive`) when no older completed turn precedes
+    /// the protected boundary or when any running shell/job cannot be matched to a hot tool call.
+    fn live_work_min_keep(&self, sid: &str, t: &Transcript) -> Option<usize> {
+        let last_user = t.messages.iter().rposition(|m| matches!(m, Message::User { .. }))?;
+        if last_user == 0 {
+            return None;
+        }
+        let mut hot_from = last_user;
+        let app = self.app;
+        let active_server = app.checkout.active_untracked();
+        let shells = app.kernel.slots.try_untracked(&crate::subagents::SHELLS);
+        if let Some(sh) = shells {
+            for r in sh.running().iter().filter(|r| r.session.as_str() == sid) {
+                let mi = t.messages.iter().position(|m| {
+                    message_has_tool(m, |tool| {
+                        (!r.call.is_empty() && &*tool.id == r.call.as_str())
+                            || tool.payload.summary().shell_id() == Some(r.id.as_str())
+                    })
+                })?;
+                let turn_start = turn_start_of(&t.messages, mi);
+                if turn_start == 0 || !matches!(t.messages[turn_start], Message::User { .. }) {
+                    return None;
+                }
+                hot_from = hot_from.min(turn_start);
+            }
+            if let Some(tr) = sh.jobs.get(active_server.as_str()) {
+                for j in tr.running().filter(|j| j.owner() == sid) {
+                    let shell_id = match &j.kind {
+                        JobKind::Shell { shell_id, .. } if !shell_id.is_empty() => Some(shell_id.as_str()),
+                        _ => None,
+                    };
+                    let mi = t.messages.iter().position(|m| {
+                        message_has_tool(m, |tool| {
+                            tool.payload.summary().job_id_str() == Some(j.id.as_str())
+                                || shell_id.is_some_and(|s| tool.payload.summary().shell_id() == Some(s))
+                        })
+                    })?;
+                    let turn_start = turn_start_of(&t.messages, mi);
+                    if turn_start == 0 || !matches!(t.messages[turn_start], Message::User { .. }) {
+                        return None;
+                    }
+                    hot_from = hot_from.min(turn_start);
+                }
+            }
+        }
+        Some(t.messages.len().saturating_sub(hot_from))
+    }
+
     fn blocked_structural(&self, sid: &str) -> bool {
         let app = self.app;
         let pages = Tracked::untracked(&app.pages);
         let starts = Tracked::untracked(&app.queue.starts);
-        let active_server = app.checkout.active_untracked();
         let server = pages.server();
         let rewind = app.kernel.slots.try_untracked(&crate::rewind::REWIND);
         let forking = app
@@ -166,8 +224,6 @@ impl<'a> ColdPackInspector<'a> {
             .slots
             .try_untracked(&crate::fork::FORK)
             .and_then(|f| f.forking_session());
-        let shells = app.kernel.slots.try_untracked(&crate::subagents::SHELLS);
-        let job_tracker = shells.and_then(|sh| sh.jobs.get(active_server.as_str()));
 
         self.near_top.as_ref().is_some_and(|n| n.as_str() == sid)
             || starts.has(sid)
@@ -181,12 +237,12 @@ impl<'a> ColdPackInspector<'a> {
             || app.composer_ext.attach.echoes.iter().any(|(s, _, _)| s.as_str() == sid)
             || rewind.is_some_and(|r| r.busy(sid) || r.taking_back(sid))
             || forking == Some(sid)
-            || shells.is_some_and(|sh| sh.running().iter().any(|r| r.session.as_str() == sid))
-            || job_tracker.is_some_and(|tr| tr.running().into_iter().any(|j| j.owner() == sid))
     }
 
     fn blocked_live(&self, sid: &str, t: &Transcript) -> bool {
-        self.blocked_structural(sid) || self.is_live_running(sid, t)
+        self.blocked_structural(sid)
+            || self.is_live_running(sid, t)
+            || self.has_running_shell_or_job(sid)
     }
 
     pub(super) fn evaluate(
@@ -208,17 +264,18 @@ impl<'a> ColdPackInspector<'a> {
         if self.blocked_structural(sid) {
             return (TranscriptPackClass::BgIneligible(IneligibleReason::BlockedLive), 0, None);
         }
-        let live_running = self.is_live_running(sid, t);
-        if live_running && (self.modal_open() || self.in_active_family(sid)) {
+        let live_work = self.is_live_running(sid, t) || self.has_running_shell_or_job(sid);
+        if live_work && (self.modal_open() || self.in_active_family(sid)) {
             return (TranscriptPackClass::BgIneligible(IneligibleReason::BlockedLive), 0, None);
         }
-        // For busy background sessions, strictly protect the active final turn (`last_user..`)
-        // so only older completed turns strictly before `last_user` may pack.
-        let live_min_keep = if live_running {
-            match t.messages.iter().rposition(|m| matches!(m, Message::User { .. })) {
-                Some(last_user) if last_user > 0 => t.messages.len().saturating_sub(last_user),
-                _ => return (TranscriptPackClass::BgIneligible(IneligibleReason::BlockedLive), 0, None),
-            }
+        // For busy background sessions (or sessions with a running shell/job), strictly protect
+        // from `min(last_user, earliest running shell/job turn)` onward so only older completed
+        // turns strictly before the active work may pack.
+        let live_min_keep = if live_work {
+            let Some(min_keep) = self.live_work_min_keep(sid, t) else {
+                return (TranscriptPackClass::BgIneligible(IneligibleReason::BlockedLive), 0, None);
+            };
+            min_keep
         } else {
             0
         };
@@ -247,7 +304,7 @@ impl<'a> ColdPackInspector<'a> {
         let Some((avail, keep_tail)) = chosen else {
             let reason = if t.messages.len() <= BG_KEEP_TAIL + BG_MIN_PACK_EXTRA {
                 IneligibleReason::BelowMinMessages
-            } else if live_running && t.messages.len() <= live_min_keep.saturating_add(BG_MIN_PACK_EXTRA) {
+            } else if live_work && t.messages.len() <= live_min_keep.saturating_add(BG_MIN_PACK_EXTRA) {
                 IneligibleReason::BlockedLive
             } else if t.messages.len() <= normal_keep.saturating_add(BG_MIN_PACK_EXTRA) {
                 IneligibleReason::ProtectedTail
@@ -256,7 +313,7 @@ impl<'a> ColdPackInspector<'a> {
             };
             return (TranscriptPackClass::BgIneligible(reason), normal_keep, None);
         };
-        let check_end = if live_running { avail } else { t.messages.len() };
+        let check_end = if live_work { avail } else { t.messages.len() };
         if t.has_unsettled_work(0..check_end) {
             return (TranscriptPackClass::BgIneligible(IneligibleReason::UnsettledWork), keep_tail, None);
         }
@@ -459,6 +516,15 @@ fn row_key_has_id(row_key: &str, id: &str) -> bool {
         start = pos + row_key[pos..].chars().next().map_or(1, char::len_utf8);
     }
     false
+}
+
+fn message_has_tool(m: &Message, mut pred: impl FnMut(&ToolPart) -> bool) -> bool {
+    let parts = match m {
+        Message::Assistant(a) => &a.parts,
+        Message::Note { step, .. } => &step.parts,
+        _ => return false,
+    };
+    parts.iter().any(|p| matches!(p, Part::Tool(t) if pred(t)))
 }
 
 fn turn_start_of(messages: &[Message], idx: usize) -> usize {

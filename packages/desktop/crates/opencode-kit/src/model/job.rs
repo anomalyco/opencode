@@ -152,6 +152,30 @@ impl JobInfo {
     pub fn is_codemode(&self) -> bool {
         matches!(self.kind, JobKind::CodeMode)
     }
+
+    /// Approximate Rust-heap bytes owned by this job's string buffers.
+    pub fn heap_bytes(&self) -> usize {
+        let status = match &self.status {
+            JobStatus::Unknown(s) => s.capacity(),
+            _ => 0,
+        };
+        let kind = match &self.kind {
+            JobKind::Shell { shell_id, command } => shell_id.capacity().saturating_add(command.capacity()),
+            JobKind::Subagent { child_session_id, agent, description } => {
+                child_session_id.capacity().saturating_add(agent.capacity()).saturating_add(description.capacity())
+            }
+            JobKind::Image { path, model } => path.capacity().saturating_add(model.capacity()),
+            JobKind::Video { path } => path.capacity(),
+            JobKind::CodeMode => 0,
+            JobKind::Unknown { kind } => kind.capacity(),
+        };
+        self.id
+            .capacity()
+            .saturating_add(self.session_id.capacity())
+            .saturating_add(self.title.as_ref().map_or(0, String::capacity))
+            .saturating_add(status)
+            .saturating_add(kind)
+    }
 }
 
 /// Whether SSE event type `ty` is a background job update.
@@ -203,6 +227,40 @@ pub fn parse_job_updated(data: &Value) -> Option<JobInfo> {
 
 fn opt_i(v: &Value) -> Option<i64> {
     v.as_i64().or_else(|| v.as_f64().map(|f| f as i64))
+}
+
+/// Returns `true` when `session` equals `ancestor` or descends from `ancestor` via `parent_of`,
+/// terminating safely on any parent-link cycle with no depth cap
+/// (`packages/core/src/session/background.ts:101`).
+pub fn in_session_tree<'a>(
+    session: &str,
+    ancestor: &str,
+    mut parent_of: impl FnMut(&str) -> Option<&'a str>,
+) -> bool {
+    if session == ancestor {
+        return true;
+    }
+    let Some(mut fast) = parent_of(session) else {
+        return false;
+    };
+    let mut slow = fast;
+    let mut advance_slow = false;
+    loop {
+        if fast == ancestor {
+            return true;
+        }
+        let Some(next) = parent_of(fast) else {
+            return false;
+        };
+        fast = next;
+        if advance_slow && let Some(next_slow) = parent_of(slow) {
+            slow = next_slow;
+        }
+        advance_slow = !advance_slow;
+        if fast == slow {
+            return fast == ancestor;
+        }
+    }
 }
 
 /// Applies `experimental.job.updated` events that arrived while `GET /api/experimental/job` was
@@ -260,8 +318,10 @@ pub enum JobTrackerEvent {
     Opened { session: String },
     /// Live `experimental.job.updated` event.
     Updated(JobInfo),
-    /// `GET /api/experimental/job` answered with jobs for `attempt`.
-    Listed { attempt: u64, jobs: Vec<JobInfo> },
+    /// `GET /api/experimental/job` answered with jobs for `attempt`; `in_tree_ids` names existing
+    /// tracked jobs whose `session_id` descends from the queried session (via [`in_session_tree`])
+    /// so omitted finished jobs in that tree are removed while out-of-tree running jobs stay live.
+    Listed { attempt: u64, jobs: Vec<JobInfo>, in_tree_ids: Vec<String> },
     /// `GET /api/experimental/job` answered 404/405/501 (older server without job endpoints).
     Unsupported { attempt: u64 },
     /// `GET /api/experimental/job` failed transiently (network error, timeout, missing session).
@@ -298,6 +358,45 @@ impl JobTracker {
 
     pub fn is_unsupported(&self) -> bool {
         matches!(self.phase, JobLoadPhase::Unsupported)
+    }
+
+    /// Approximate Rust-heap bytes owned by tracked jobs and any in-flight list buffer.
+    pub fn heap_bytes(&self) -> usize {
+        let mut total = self.running.iter().fold(0usize, |acc, (k, j)| {
+            acc.saturating_add(size_of::<(String, JobInfo)>())
+                .saturating_add(k.capacity())
+                .saturating_add(j.heap_bytes())
+        });
+        if let JobLoadPhase::Loading { session, updates, .. } = &self.phase {
+            total = total.saturating_add(session.capacity());
+            for (k, j) in updates {
+                total = total
+                    .saturating_add(size_of::<(String, JobInfo)>())
+                    .saturating_add(k.capacity())
+                    .saturating_add(j.heap_bytes());
+            }
+        }
+        total
+    }
+
+    /// Returns the tracked job IDs whose `session_id` belongs to the currently loading
+    /// `attempt`'s queried session tree via [`in_session_tree`].
+    pub fn loading_tree_job_ids<'a>(
+        &self,
+        attempt: u64,
+        mut parent_of: impl FnMut(&str) -> Option<&'a str>,
+    ) -> Vec<String> {
+        let JobLoadPhase::Loading { attempt: active, session, .. } = &self.phase else {
+            return Vec::new();
+        };
+        if *active != attempt {
+            return Vec::new();
+        }
+        self.running
+            .values()
+            .filter(|job| in_session_tree(&job.session_id, session, &mut parent_of))
+            .map(|job| job.id.clone())
+            .collect()
     }
 
     /// Whether applying `info` would mutate running state, buffer an in-flight update, or exit
@@ -338,15 +437,26 @@ impl JobTracker {
                 }
                 Vec::new()
             }
-            JobTrackerEvent::Listed { attempt, jobs } => {
-                let JobLoadPhase::Loading { attempt: active, updates, .. } = &mut self.phase else {
+            JobTrackerEvent::Listed { attempt, jobs, in_tree_ids } => {
+                let JobLoadPhase::Loading { attempt: active, session, updates } = &mut self.phase else {
                     return Vec::new();
                 };
                 if *active != attempt {
                     return Vec::new();
                 }
+                let queried = std::mem::take(session);
                 let buffered = std::mem::take(updates);
-                self.running = merge_job_list(jobs, &buffered);
+                self.running.retain(|_, job| {
+                    job.session_id != queried && !in_tree_ids.iter().any(|id| id == &job.id)
+                });
+                for (id, job) in merge_job_list(jobs, &buffered) {
+                    self.running.insert(id, job);
+                }
+                for (id, info) in &buffered {
+                    if !info.is_running() {
+                        self.running.remove(id);
+                    }
+                }
                 self.phase = JobLoadPhase::Idle;
                 Vec::new()
             }

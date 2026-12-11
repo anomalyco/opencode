@@ -18,7 +18,8 @@ enum Entry {
     Shown { generation: u64, directory: String, tail: Tail },
     /// Its console is gone; what was read, and whether it was read to the end once the shell stopped.
     Kept { text: Text, complete: bool },
-    /// The server no longer knows the shell.
+    /// The server no longer knows the shell; retains any previously read output within the `KEPT`
+    /// LRU budget and clears `text.output` to `0 B` once evicted while keeping the tombstone.
     Missing { text: Text },
 }
 
@@ -54,6 +55,25 @@ impl Followers {
         })
     }
 
+    /// Approximate Rust-heap bytes owned by tracked shell followers and kept output tails.
+    pub fn heap_bytes(&self) -> usize {
+        let mut total = self.entries.capacity().saturating_mul(size_of::<(String, Entry)>());
+        for (id, entry) in &self.entries {
+            total = total.saturating_add(id.capacity());
+            match entry {
+                Entry::Shown { directory, tail, .. } => {
+                    total = total
+                        .saturating_add(directory.capacity())
+                        .saturating_add(tail.text().output.capacity());
+                }
+                Entry::Kept { text, .. } | Entry::Missing { text } => {
+                    total = total.saturating_add(text.output.capacity());
+                }
+            }
+        }
+        total
+    }
+
     /// Whether any shell's output is followed: with none and none to show, `sync` does nothing.
     pub fn shows_any(&self) -> bool {
         self.entries.iter().any(|(_, e)| matches!(e, Entry::Shown { .. }))
@@ -67,11 +87,17 @@ impl Followers {
             if let Entry::Shown { tail, .. } = entry
                 && !shown.iter().any(|(s, ..)| s == id)
             {
-                *entry = match tail {
-                    Tail::Missing { text } => Entry::Missing { text: std::mem::take(text) },
-                    Tail::Complete { text } => Entry::Kept { text: std::mem::take(text), complete: true },
-                    other => Entry::Kept { text: other.text().clone(), complete: false },
+                let complete = matches!(tail, Tail::Complete { .. });
+                let missing = matches!(tail, Tail::Missing { .. });
+                let mut text = match tail {
+                    Tail::Reading { text, .. }
+                    | Tail::Waiting { text, .. }
+                    | Tail::Complete { text }
+                    | Tail::Failed { text }
+                    | Tail::Missing { text } => std::mem::take(text),
                 };
+                text.output.shrink_to_fit();
+                *entry = if missing { Entry::Missing { text } } else { Entry::Kept { text, complete } };
             }
         }
         for (id, directory, running) in shown {
@@ -96,14 +122,39 @@ impl Followers {
             out.extend(effects.into_iter().map(|(generation, effect)| Effect { id: id.clone(), generation, directory: directory.clone(), effect }));
             self.entries.push((id.clone(), entry));
         }
-        // Kept output beyond the last 32 goes, oldest first, in one pass; missing shells stay known.
-        let mut over = self.entries.iter().filter(|(_, e)| matches!(e, Entry::Kept { .. })).count().saturating_sub(KEPT);
+        // Keep at most 32 off-screen tails (`Entry::Kept` + nonempty `Entry::Missing`), oldest
+        // first: drop excess `Kept` entries and clear excess `Missing` output buffers to 0 B while
+        // keeping the missing tombstone so 404 shells are never re-fetched.
+        let mut over = self
+            .entries
+            .iter()
+            .filter(|(_, e)| {
+                matches!(e, Entry::Kept { .. })
+                    || matches!(e, Entry::Missing { text } if !text.output.is_empty())
+            })
+            .count()
+            .saturating_sub(KEPT);
         if over > 0 {
-            self.entries.retain(|(_, e)| {
-                let gone = over > 0 && matches!(e, Entry::Kept { .. });
-                over -= usize::from(gone);
-                !gone
+            self.entries.retain_mut(|(_, e)| {
+                if over == 0 {
+                    return true;
+                }
+                match e {
+                    Entry::Kept { .. } => {
+                        over -= 1;
+                        false
+                    }
+                    Entry::Missing { text } if !text.output.is_empty() => {
+                        over -= 1;
+                        text.output = String::new();
+                        true
+                    }
+                    Entry::Shown { .. } | Entry::Missing { .. } => true,
+                }
             });
+            if self.entries.capacity() > self.entries.len().saturating_mul(2).saturating_add(16) {
+                self.entries.shrink_to(self.entries.len().saturating_add(8));
+            }
         }
         out
     }

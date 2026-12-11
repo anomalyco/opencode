@@ -369,6 +369,20 @@ impl CapsuleTrack {
         self.version
     }
 
+    pub(crate) fn heap_bytes(&self) -> usize {
+        let state_bytes = match &self.state {
+            State::Off => 0,
+            State::Empty { scope, session } | State::Shown { scope, session, .. } => {
+                scope.capacity().saturating_add(session.capacity())
+            }
+        };
+        let synced_bytes = match &self.synced {
+            Synced::None => 0,
+            Synced::Session { scope, id, .. } => scope.capacity().saturating_add(id.capacity()),
+        };
+        state_bytes.saturating_add(synced_bytes)
+    }
+
     pub(crate) fn is_quiet(&self, now_clock: f64) -> bool {
         match (self.state.next_hold(), self.wake) {
             (None, Wake::Idle) => true,

@@ -98,7 +98,14 @@ pub fn event(host: &mut dyn SubagentsHost, ty: &str, data: &Value) -> bool {
 /// Applies the reply to `SubagentRequest::ListJobs`.
 pub(crate) fn listed(host: &mut dyn SubagentsHost, attempt: u64, reply: JobListReply) {
     let event = match reply {
-        JobListReply::Supported(jobs) => JobTrackerEvent::Listed { attempt, jobs },
+        JobListReply::Supported(jobs) => {
+            let in_tree_ids = tracker(host).map_or_else(Vec::new, |t| {
+                t.loading_tree_job_ids(attempt, |id| {
+                    host.session_info(id).and_then(|info| info.parent.as_deref())
+                })
+            });
+            JobTrackerEvent::Listed { attempt, jobs, in_tree_ids }
+        }
         JobListReply::Unsupported => JobTrackerEvent::Unsupported { attempt },
         JobListReply::Failed => JobTrackerEvent::ListFailed { attempt },
     };
