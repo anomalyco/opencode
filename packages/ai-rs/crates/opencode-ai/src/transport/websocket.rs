@@ -5,7 +5,7 @@
 
 use std::collections::{BTreeMap, HashMap};
 use std::pin::Pin;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, PoisonError, Weak};
 use std::task::{Context, Poll};
 use std::time::Duration;
@@ -966,6 +966,8 @@ struct SessionState {
     session: String,
     lock: Arc<Semaphore>,
     lifecycle: Mutex<SessionLifecycle>,
+    /// Set once an idle close has dropped the state from the pool; a call that was waiting looks the session up again.
+    forgotten: AtomicBool,
 }
 
 /// Reusable pool keeping one WebSocket per session across requests.
@@ -1025,9 +1027,18 @@ impl WebSocketPool {
             session: session.to_owned(),
             lock: Arc::new(Semaphore::new(1)),
             lifecycle: Mutex::new(SessionLifecycle::new()),
+            forgotten: AtomicBool::new(false),
         });
         map.insert(session.to_owned(), state.clone());
         state
+    }
+
+    #[cfg(test)]
+    pub(crate) fn session_count(&self) -> usize {
+        self.sessions
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .len()
     }
 
     /// Close one session's socket and forget its state (including HTTP fallback).
@@ -1266,6 +1277,17 @@ impl WebSocketPool {
                             .is_idle()
                 });
             if let Some(sock) = target {
+                // Nothing holds the lock, so the pool forgets the session: the next call for it starts fresh.
+                owner_clone.forgotten.store(true, Ordering::SeqCst);
+                {
+                    let mut map = pool.sessions.lock().unwrap_or_else(PoisonError::into_inner);
+                    if map
+                        .get(&owner_clone.session)
+                        .is_some_and(|current| Arc::ptr_eq(current, &owner_clone))
+                    {
+                        map.remove(&owner_clone.session);
+                    }
+                }
                 pool.retire(&owner_clone, &sock, None, false).await;
             }
         });
@@ -1513,10 +1535,16 @@ impl WebSocketPool {
         options: &WebSocketOptions,
         mut exchange: WebSocketChannelExchange,
     ) -> Result<WebSocketChannelExecution> {
-        let owner = self.session_state(&options.session);
-        let permit = owner.lock.clone().acquire_owned().await.map_err(|_| {
-            owner_closed_error("Session WebSocket owner is closed", NetworkPhase::Queue)
-        })?;
+        // A call that waited while an idle close forgot its state takes the session's new state instead.
+        let (owner, permit) = loop {
+            let owner = self.session_state(&options.session);
+            let permit = owner.lock.clone().acquire_owned().await.map_err(|_| {
+                owner_closed_error("Session WebSocket owner is closed", NetworkPhase::Queue)
+            })?;
+            if !owner.forgotten.load(Ordering::SeqCst) {
+                break (owner, permit);
+            }
+        };
 
         Self::cancel_idle(&owner);
 

@@ -638,6 +638,8 @@ async fn close_idle_after_closes_unused_socket_and_next_call_reconnects() {
         conn.opened.lock().unwrap()[0].closed.load(Ordering::SeqCst),
         1
     );
+    // The idle close also forgets the session's state.
+    assert_eq!(pool.session_count(), 0);
 
     run_pool(&pool, "a", make_exchange("second", None, None, None), None)
         .await

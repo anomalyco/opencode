@@ -307,6 +307,34 @@ describe("WebSocket pool lifecycle", () => {
       ])
     }),
   )
+
+  it.effect("a call bound to a session before its idle close runs on the fresh state", () =>
+    Effect.gen(function* () {
+      const fixture = sockets()
+      const pool = yield* WebSocket.pool({ connector: fixture.connector, closeIdleAfter: "1 minute" })
+      const first = yield* started(pool, exchange("first"), fixture.stats)
+      yield* fixture.reply("done")
+      yield* Fiber.join(first)
+
+      // Taken before the idle close, run after it: the pool has forgotten the state it was bound to.
+      const late = yield* WebSocketPool.executor(pool, { session: "a" }).execute(exchange("late"))
+      yield* TestClock.adjust("1 minute")
+      expect(yield* leaks(fixture.stats)).toEqual({ open: 0, readers: 0 })
+
+      const fiber = yield* Stream.runCollect(late.frames).pipe(
+        Effect.map((frames) => Array.from(frames)),
+        Effect.scoped,
+        Effect.forkChild({ startImmediately: true }),
+      )
+      while (fixture.stats.sent.length < 2) yield* Effect.yieldNow
+      yield* fixture.reply("done")
+      expect(yield* Fiber.join(fiber)).toEqual(["done"])
+      expect(fixture.stats.opened).toBe(2)
+      // The new socket belongs to the session the pool tracks, so closing the session closes it.
+      yield* pool.close("a")
+      expect(yield* leaks(fixture.stats)).toEqual({ open: 0, readers: 0 })
+    }),
+  )
 })
 
 // A local server that starts a response to every frame, then never finishes it.
