@@ -43,6 +43,7 @@ jobs:
       - run: cargo fmt --check
       - run: cargo clippy --locked --workspace --all-targets --all-features -- -D warnings
       - run: cargo test --locked --workspace --all-features --no-fail-fast
+      - run: cargo test --locked --workspace --all-features --examples --no-fail-fast
       - name: Print cassette coverage & verify guards
         run: cargo test --locked -p opencode-ai-replay --test cassette_guards -- --nocapture
       - name: Verify recordings untouched
