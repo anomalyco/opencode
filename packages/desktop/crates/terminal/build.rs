@@ -12,6 +12,7 @@
 
 #![forbid(unsafe_code)]
 
+use std::collections::HashSet;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 include!("build_support.rs");
@@ -22,6 +23,10 @@ const TAR_EXTRACT_TIMEOUT: Duration = Duration::from_secs(120);
 const ZIG_BUILD_TIMEOUT: Duration = Duration::from_secs(600);
 /// How often `zig build` runs when its package downloads fail (10, 20 and 30 s apart).
 const ZIG_BUILD_ATTEMPTS: u64 = 4;
+/// Maximum size for a single Zig package archive downloaded via the rustls HTTPS fallback.
+const ZIG_PKG_FALLBACK_MAX_BYTES: u64 = 64 << 20;
+/// Cap on distinct URLs seeded via the HTTPS fallback in one `zig build` invocation.
+const ZIG_FALLBACK_MAX_URLS: usize = 16;
 
 /// Whether zig's stderr says a package download failed in a way another try can mend: the name server,
 /// the connection, or the server's own error. A wrong hash or a missing file is not tried again.
@@ -242,6 +247,10 @@ fn build_from_source(
         // server or the connection is tried again: what zig did fetch stays in the package cache, so each
         // try has less left to download. On 25 Nov a release's Linux job had lost its cache, zig's name
         // lookups failed (`NameServerFailure`) for two tarballs, and the release published for no platform.
+        let offline_system = std::env::var_os("GHOSTTY_ZIG_SYSTEM_DIR")
+            .filter(|s| !s.is_empty())
+            .is_some();
+        let mut seeded_urls: HashSet<String> = HashSet::new();
         let mut attempt = 1;
         let output = loop {
             let output = run_command_with_timeout(
@@ -250,12 +259,25 @@ fn build_from_source(
                 "`zig build -Demit-lib-vt=true`",
             )?;
             if output.status.success() {
-                if attempt > 1 {
-                    println!("cargo:warning=terminal build: `zig build` succeeded at try {attempt} of {ZIG_BUILD_ATTEMPTS}");
+                if attempt > 1 || !seeded_urls.is_empty() {
+                    println!(
+                        "cargo:warning=terminal build: `zig build` succeeded (try {attempt} of {ZIG_BUILD_ATTEMPTS}, {} fallback-seeded)",
+                        seeded_urls.len()
+                    );
                 }
                 break output;
             }
-            if attempt == ZIG_BUILD_ATTEMPTS || !download_failed(&String::from_utf8_lossy(&output.stderr)) {
+            let stderr = String::from_utf8_lossy(&output.stderr).into_owned();
+            if !download_failed(&stderr) {
+                break output;
+            }
+            if !offline_system
+                && seeded_urls.len() < ZIG_FALLBACK_MAX_URLS
+                && seed_failed_zig_packages(&zig, &global_cache, &scratch, &stderr, &mut seeded_urls) > 0
+            {
+                continue;
+            }
+            if attempt == ZIG_BUILD_ATTEMPTS {
                 break output;
             }
             println!("cargo:warning=terminal build: `zig build` could not download a package (try {attempt} of {ZIG_BUILD_ATTEMPTS}); trying again");
@@ -286,6 +308,142 @@ fn build_from_source(
     })();
     fs::remove_dir_all(&scratch).ok();
     result
+}
+
+const ZIG_FALLBACK_HOSTS: &[&str] = &[
+    "deps.files.ghostty.org",
+    "tip.files.ghostty.org",
+    "github.com",
+    "codeload.github.com",
+    "objects.githubusercontent.com",
+    "codeberg.org",
+];
+
+fn zig_fallback_archive_name(url: &str) -> Option<&str> {
+    let rest = url.strip_prefix("https://")?;
+    let (host, path) = rest.split_once('/')?;
+    if !ZIG_FALLBACK_HOSTS.contains(&host) {
+        return None;
+    }
+    let clean = path.split(['?', '#']).next()?;
+    let name = clean.rsplit('/').next()?;
+    if name.is_empty()
+        || name.contains("..")
+        || name.contains('\\')
+        || ![".tar.gz", ".tar.xz", ".tar.zst", ".tgz", ".zip"]
+            .iter()
+            .any(|ext| name.ends_with(ext))
+    {
+        return None;
+    }
+    Some(name)
+}
+
+fn extract_failed_zig_urls(stderr: &str) -> Vec<String> {
+    let mut urls = Vec::new();
+    for line in stderr.lines() {
+        let Some((_, after)) = line.split_once(".url") else {
+            continue;
+        };
+        let Some((_, quoted)) = after.split_once('"') else {
+            continue;
+        };
+        let Some((url, _)) = quoted.split_once('"') else {
+            continue;
+        };
+        if zig_fallback_archive_name(url).is_some() && !urls.iter().any(|u| u == url) {
+            urls.push(url.to_owned());
+        }
+    }
+    urls
+}
+
+/// When Zig's built-in TLS client fails to fetch a build.zig.zon tarball (e.g. TlsInitializationFailed
+/// on macOS runners), downloads the archive via rustls/ureq and imports it offline with `zig fetch`.
+/// Zig still verifies its own pinned build.zig.zon multihash before using the cached package.
+fn seed_failed_zig_packages(
+    zig: &Path,
+    global_cache: &Path,
+    scratch: &Path,
+    stderr: &str,
+    seeded: &mut HashSet<String>,
+) -> usize {
+    let policy = FetchPolicy::for_archive(ZIG_PKG_FALLBACK_MAX_BYTES);
+    let mut count = 0usize;
+    for url in extract_failed_zig_urls(stderr) {
+        if seeded.len() >= ZIG_FALLBACK_MAX_URLS || !seeded.insert(url.clone()) {
+            continue;
+        }
+        let Some(name) = zig_fallback_archive_name(&url) else {
+            continue;
+        };
+        let idx = seeded.len();
+        let archive = scratch.join(format!("fallback-{idx}-{name}"));
+        if let Err(e) = fetch_https_archive(name, &url, &archive, &policy) {
+            println!("cargo:warning=terminal build: HTTPS fallback failed for {url}: {e}");
+            fs::remove_file(&archive).ok();
+            continue;
+        }
+        // Extract first and strip any single top-level directory before calling `zig fetch <dir>`:
+        // Zig 0.17.0's `zig fetch <tarball>` has a bug where `recompress` packs the parent temp dir
+        // instead of the stripped package root, causing a hash mismatch on the subsequent `zig build`.
+        let unpacked = scratch.join(format!("fallback-{idx}-unpacked"));
+        fs::remove_dir_all(&unpacked).ok();
+        if let Err(e) = fs::create_dir_all(&unpacked)
+            .map_err(|err| format!("mkdir failed ({err})"))
+            .and_then(|()| extract_tar(&archive, &unpacked, false))
+        {
+            println!("cargo:warning=terminal build: extract failed for fallback {name}: {e}");
+            fs::remove_file(&archive).ok();
+            fs::remove_dir_all(&unpacked).ok();
+            continue;
+        }
+        fs::remove_file(&archive).ok();
+        let pkg_dir = single_subdir(&unpacked).unwrap_or_else(|| unpacked.clone());
+        let mut cmd = Command::new(zig);
+        cmd.arg("fetch")
+            .arg(&pkg_dir)
+            .env("ZIG_GLOBAL_CACHE_DIR", global_cache)
+            .current_dir(global_cache);
+        let res = run_command_with_timeout(&mut cmd, AROCC_FETCH_TIMEOUT, "`zig fetch <local>`");
+        fs::remove_dir_all(&unpacked).ok();
+        match res {
+            Ok(out) if out.status.success() => {
+                let hash = String::from_utf8_lossy(&out.stdout)
+                    .lines()
+                    .last()
+                    .unwrap_or("")
+                    .trim()
+                    .to_owned();
+                println!("cargo:warning=terminal build: seeded zig package via HTTPS fallback: {name} -> {hash}");
+                count += 1;
+            }
+            Ok(out) => {
+                let err = String::from_utf8_lossy(&out.stderr);
+                let last = err.lines().rev().find(|l| !l.trim().is_empty()).unwrap_or("").trim();
+                println!("cargo:warning=terminal build: offline `zig fetch` failed for {name} ({}): {last}", out.status);
+            }
+            Err(e) => {
+                println!("cargo:warning=terminal build: offline `zig fetch` failed for {name}: {e}");
+            }
+        }
+    }
+    count
+}
+
+fn single_subdir(dir: &Path) -> Option<PathBuf> {
+    let mut only: Option<PathBuf> = None;
+    for entry in fs::read_dir(dir).ok()? {
+        let entry = entry.ok()?;
+        if only.is_some() {
+            return None;
+        }
+        if !entry.file_type().ok()?.is_dir() {
+            return None;
+        }
+        only = Some(entry.path());
+    }
+    only
 }
 
 // A second source, not a replacement, for the one package Ghostty's build fetches from codeberg.org: `arocc`, named

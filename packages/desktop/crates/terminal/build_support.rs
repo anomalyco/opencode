@@ -172,9 +172,10 @@ fn run_single_attempt(
     label: &str,
     url: &str,
     part_path: &Path,
-    expected_sha256: &str,
+    expected_sha256: Option<&str>,
     policy: &FetchPolicy,
     remaining: Duration,
+    ip_family: ureq::config::IpFamily,
 ) -> AttemptOutcome {
     let mut file = match OpenOptions::new()
         .create(true)
@@ -194,6 +195,7 @@ fn run_single_attempt(
 
     let agent: ureq::Agent = ureq::Agent::config_builder()
         .https_only(true)
+        .ip_family(ip_family)
         .timeout_connect(Some(policy.connect_timeout.min(remaining)))
         .timeout_recv_response(Some(policy.recv_response_timeout.min(remaining)))
         .timeout_per_read(Some(policy.per_read_timeout.min(remaining)))
@@ -305,7 +307,9 @@ fn run_single_attempt(
     }
     drop(file);
 
-    if let Err(err) = verify_file_sha256(label, url, expected_sha256, part_path) {
+    if let Some(expected) = expected_sha256
+        && let Err(err) = verify_file_sha256(label, url, expected, part_path)
+    {
         fs::remove_file(part_path).ok();
         if resumed_from > 0 {
             return AttemptOutcome::Retry(format!(
@@ -325,6 +329,27 @@ pub fn fetch_verified_archive(
     label: &str,
     urls: &[String],
     expected_sha256: &str,
+    dest_path: &Path,
+    policy: &FetchPolicy,
+) -> Result<(), String> {
+    fetch_archive_inner(label, urls, Some(expected_sha256), dest_path, policy)
+}
+
+/// Downloads an archive over HTTPS-only using rustls/ureq when the caller performs its own
+/// cryptographic hash verification (for example, Zig's pinned build.zig.zon multihash check).
+pub fn fetch_https_archive(
+    label: &str,
+    url: &str,
+    dest_path: &Path,
+    policy: &FetchPolicy,
+) -> Result<(), String> {
+    fetch_archive_inner(label, &[url.to_owned()], None, dest_path, policy)
+}
+
+fn fetch_archive_inner(
+    label: &str,
+    urls: &[String],
+    expected_sha256: Option<&str>,
     dest_path: &Path,
     policy: &FetchPolicy,
 ) -> Result<(), String> {
@@ -358,6 +383,11 @@ pub fn fetch_verified_archive(
         let index = next % live.len();
         let url = live[index];
         next = index + 1;
+        let ip_family = if attempt == 1 {
+            ureq::config::IpFamily::Any
+        } else {
+            ureq::config::IpFamily::Ipv4Only
+        };
         match run_single_attempt(
             label,
             url,
@@ -365,6 +395,7 @@ pub fn fetch_verified_archive(
             expected_sha256,
             policy,
             remaining,
+            ip_family,
         ) {
             AttemptOutcome::Done => {
                 if dest_path.exists() {
@@ -410,8 +441,11 @@ pub fn fetch_verified_archive(
     } else {
         ""
     };
+    let sha_note = expected_sha256
+        .map(|s| format!("expected sha256: {s}; "))
+        .unwrap_or_default();
     Err(format!(
-        "terminal build: failed to download {label} (expected sha256: {expected_sha256}; elapsed {elapsed:.1}s, budget <= {budget_s}s{budget_note}) after {} attempt(s):\n{}",
+        "terminal build: failed to download {label} ({sha_note}elapsed {elapsed:.1}s, budget <= {budget_s}s{budget_note}) after {} attempt(s):\n{}",
         failures.len(),
         failures.join("\n")
     ))
