@@ -1596,7 +1596,7 @@ Everything below is exported from `@opencode/ai/effect` unless noted.
 
 - **`ai.request({...})`** — build a provider-neutral `LLMRequest`, a plain object. Accepts ergonomic inputs (`system: string`, `prompt: string`) and normalizes them into `system`, `messages` and `tools` arrays. Edit it with a spread, or pass the edited object back to `ai.request`.
 - **`ai.generate` / `ai.stream`** — run direct input or an `LLMRequest` through the `AI` service for one-import use.
-- **`ai.text` / `ai.object`** — run one model call and return only a complete answer: its text, or the value decoded from `schema`; see [Outcomes](#outcomes).
+- **`ai.text` / `ai.object`** — run one model call from plain input (no `tools`, never a built `LLMRequest`; use `ai.generate`, `ai.stream` or `ai.loop` for built requests) and return only a complete answer: its text, or the value decoded from `schema`; see [Outcomes](#outcomes).
 - **`ai.loop`** — stream model calls, running `tool(...)` tools between them until the model stops calling tools.
 - **`ai.collect`** — fold a stream from `ai.stream` or `ai.loop` into its final result (`message`, `steps`, `messages`, `usage`, `finish`, and `object` with `schema`).
 - **`Message.user(...)` / `Message.assistant(...)` / `Message.tool(...)`** — message constructors from the canonical schema model.

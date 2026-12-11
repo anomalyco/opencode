@@ -110,6 +110,20 @@ type UntilObjectValue = Assert<
 void ai.text({ model, prompt: "Hello", tools: [] })
 // @ts-expect-error nor a tool choice.
 void ai.text({ model, prompt: "Hello", toolChoice: "auto" })
+const builtRequest = ai.request({ model, prompt: "Hello" })
+// @ts-expect-error `text` takes plain input only, never a built `LLMRequest`.
+void ai.text(builtRequest)
+// @ts-expect-error spreading a built `LLMRequest` keeps `tools`, so `text` rejects it too.
+void ai.text({ ...builtRequest, messages: builtRequest.messages })
+// @ts-expect-error Promise `text` takes no tools.
+void PromiseAPI.ai.text({ model, prompt: "Hello", tools: [] })
+// @ts-expect-error Promise `text` takes no tool choice.
+void PromiseAPI.ai.text({ model, prompt: "Hello", toolChoice: "auto" })
+const promiseBuiltRequest = PromiseAPI.ai.request({ model, prompt: "Hello" })
+// @ts-expect-error Promise `text` takes plain input only, never a built `LLMRequest`.
+void PromiseAPI.ai.text(promiseBuiltRequest)
+// @ts-expect-error spreading a Promise built `LLMRequest` keeps `tools`, so `text` rejects it too.
+void PromiseAPI.ai.text({ ...promiseBuiltRequest, messages: promiseBuiltRequest.messages })
 
 declare const generic: LanguageModel
 ai.request({ model: generic, prompt: "Hello", native: { arbitrary: { option: true } } })

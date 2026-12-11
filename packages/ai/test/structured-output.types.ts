@@ -60,8 +60,16 @@ ai.generate({ model, prompt: "Hello", schema: "object" })
 
 // @ts-expect-error `object` makes one call whose answer is the hidden tool's, so it takes no other tools.
 ai.object({ model, prompt: "Hello", tools: [], schema: Weather })
+// @ts-expect-error `object` takes no tool choice either.
+ai.object({ model, prompt: "Hello", toolChoice: "auto", schema: Weather })
+// @ts-expect-error `object` takes plain input only, never a built `LLMRequest`.
+ai.object({ ...ai.request({ model, prompt: "Hello" }), schema: Weather })
 // @ts-expect-error the Promise `object` takes no tools either.
 void PromiseAPI.ai.object({ model, prompt: "Hello", tools: [], schema: Weather })
+// @ts-expect-error the Promise `object` takes no tool choice either.
+void PromiseAPI.ai.object({ model, prompt: "Hello", toolChoice: "auto", schema: Weather })
+// @ts-expect-error the Promise `object` takes plain input only, never a built `LLMRequest`.
+void PromiseAPI.ai.object({ ...PromiseAPI.ai.request({ model, prompt: "Hello" }), schema: Weather })
 
 const events = PromiseAPI.ai.stream({ model, prompt: "Hello" })
 // @ts-expect-error `collect` makes no request, so it takes no middleware; the call that made `events` takes it.
