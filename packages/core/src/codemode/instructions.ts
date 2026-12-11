@@ -38,17 +38,28 @@ export function update(previous: CodeModeCatalog.Catalog, current: CodeModeCatal
   const after = new Set(current.blocks.map(CodeModeCatalog.key))
   const upserted = current.blocks.filter((block) => before.get(CodeModeCatalog.key(block)) !== block.text)
   const removed = previous.blocks.filter((block) => !after.has(CodeModeCatalog.key(block)))
-  // A gone namespace takes the blocks under it along.
-  const gone = removed.flatMap((block) => (block._tag === "namespace" ? [block.path.join(".")] : []))
+  // A gone namespace takes the blocks under it along. One whose line went but still has something under it, such as a
+  // nested namespace that lost its description, only loses its line.
+  const live = (name: string) =>
+    current.blocks.some(
+      (block) => block._tag !== "other" && block._tag !== "more" && block.path.join(".").startsWith(`${name}.`),
+    )
+  const dropped = removed.flatMap((block) => (block._tag === "namespace" ? [block.path.join(".")] : []))
+  const gone = dropped.filter((name) => !live(name))
+  // Named once: a gone namespace's nested ones go with it.
+  const outer = gone.filter((name) => !gone.some((parent) => name.startsWith(`${parent}.`)))
   const kept = removed.filter(
-    (block) => block._tag === "other" || block._tag === "more" || !gone.some((name) => block.path.join(".").startsWith(`${name}.`)),
+    (block) =>
+      block._tag === "other" ||
+      block._tag === "more" ||
+      !gone.some((name) => block.path.join(".").startsWith(`${name}.`)),
   )
   // Sent on their own, outside the namespace they sit under.
   const listed = (tag: "tool" | "namespace") =>
     upserted.flatMap((block) =>
       block._tag === tag ? [block.path.length === 1 ? block.text : block.text.replace(/^ {2}/gm, "")] : [],
     )
-  const names = (tag: "tool" | "namespace" | "unlisted", show: (path: string) => string) =>
+  const names = (tag: "tool" | "unlisted", show: (path: string) => string) =>
     kept.flatMap((block) => (block._tag === tag ? [show(block.path.join("."))] : [])).join(", ")
   const heading = current.blocks.find((block) => block._tag === "other")
   // Other tools are restated under their heading; with the heading gone, every line under it went too.
@@ -84,7 +95,16 @@ export function update(previous: CodeModeCatalog.Catalog, current: CodeModeCatal
     ),
     ...section(
       "Namespaces no longer available (do not call):",
-      names("namespace", (name) => `\`${name}\``),
+      outer.map((name) => `\`${name}\``).join(", "),
+      " ",
+      ".",
+    ),
+    ...section(
+      "Namespace entries removed (their tools are unchanged):",
+      dropped
+        .filter(live)
+        .map((name) => `\`${name}\``)
+        .join(", "),
       " ",
       ".",
     ),

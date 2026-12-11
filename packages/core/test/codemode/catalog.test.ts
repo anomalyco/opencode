@@ -308,6 +308,25 @@ describe("CodeModeInstructions.update", () => {
     ).toContain("No other tools are listed now.")
   })
 
+  test("keeps a nested namespace's tools when only its own line goes", () => {
+    const session = (description?: string) => [
+      namespace(
+        "opencode",
+        [
+          pinned("opencode.models", "List models."),
+          namespace("session", [pinned("opencode.session.move", "Move a session.")], description),
+        ],
+        "Manage OpenCode.",
+      ),
+    ]
+    expect(update(session("Sessions."), session())).toBe(
+      "Code Mode catalog updated.\n\nNamespace entries removed (their tools are unchanged): `opencode.session`.",
+    )
+    expect(update(session(), session("Sessions."))).toBe(
+      "Code Mode catalog updated.\n\nAdded or updated namespaces (replaces any earlier entry):\n- opencode.session // Sessions.",
+    )
+  })
+
   test("restates the whole catalog when its header changed or either side is empty", () => {
     const catalog = CodeModeCatalog.build({ tools: world })
     expect(CodeModeInstructions.update(withHeader(catalog, "# Code Mode\n\nOlder wording."), catalog)).toBe(
@@ -381,6 +400,8 @@ function read(belief: Belief, text: string) {
       for (const match of first.matchAll(/tools(?:\.[\w$]+|\["[^"]+"\])+/g)) belief.delete(`tool:${path(match[0])}`)
     if (first.startsWith("Signatures removed"))
       for (const match of first.matchAll(/tools(?:\.[\w$]+|\["[^"]+"\])+/g)) belief.delete(`tool:${path(match[0])}`)
+    if (first.startsWith("Namespace entries removed"))
+      for (const match of first.matchAll(/`([^`]+)`/g)) belief.delete(`namespace:${match[1]}`)
     if (first.startsWith("Namespaces no longer available"))
       for (const match of first.matchAll(/`([^`]+)`/g))
         for (const key of [...belief.keys()])
@@ -398,7 +419,7 @@ const sorted = (belief: Belief) => [...belief].toSorted(([left], [right]) => (le
 /**
  * The catalog's spec. For seeded random sequences of inventory changes (top-level and namespaced tools added, removed,
  * renamed, pinned, unpinned, or with a new signature or description; namespaces and nested namespaces added, removed or
- * redescribed; bursts past the size budget; an empty catalog; a header change; a client detaching and attaching again
+ * redescribed, including a nested one losing its description while its tools stay; bursts past the size budget; an empty catalog; a header change; a client detaching and attaching again
  * between two steps), at every step:
  * 1. Reading the baseline and every update gives exactly the blocks a fresh render shows.
  * 2. Rendering is readable back into the blocks it came from.
@@ -499,6 +520,7 @@ test("catalog updates match a fresh catalog", () => {
         "namespace",
         "namespace-description",
         "nested",
+        "nested-description",
         "burst",
         "clear",
         "header",
@@ -535,6 +557,10 @@ test("catalog updates match a fresh catalog", () => {
             nested: new Map(),
           })
       }
+      // A nested namespace gains or loses its own line while its tools stay.
+      const session = root.nested.get(top)?.nested.get("session")
+      if (change === "nested-description" && session !== undefined)
+        session.description = session.description === undefined ? `Sessions ${step}` : undefined
       if (change === "burst")
         for (const index of Array.from({ length: 50 }, (_, item) => item))
           root.tools.set(`burst_${step}_${index}`, {
