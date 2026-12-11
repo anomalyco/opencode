@@ -34,6 +34,7 @@ export function handoffOutput(delivery: string, logs?: string) {
 /** Tools that must not receive an unattended grant from an automation. */
 const FORBIDDEN_TOOLS = new Set([
   "automation.create",
+  "automation.update",
   "automation.pause",
   "automation.resume",
   "automation.delete",
@@ -104,7 +105,7 @@ export const authorize = Effect.fnUntraced(function* (
   const agents = yield* Agent.Service
   const agent = yield* agents.select(session.agent)
   if (invocation && !matchesAuthor(session, agent.info, invocation))
-    return yield* Effect.fail("Create the automation with the session's current agent")
+    return yield* Effect.fail("Use the session's current agent for the automation")
   const actions = (yield* resolveCapabilities(scanned).pipe(
     Effect.mapError(({ path }) => `Unknown Code Mode tool: ${path}`),
   )).actions

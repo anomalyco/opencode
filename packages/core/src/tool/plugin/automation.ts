@@ -41,6 +41,8 @@ export const IDInput = Schema.Struct({
   id: Automation.ID.annotate({ description: "Automation id from automation.list." }),
 })
 
+const UpdateInput = Schema.Struct({ ...IDInput.fields, ...Automation.Update.fields })
+
 const RemoveOutput = Schema.Struct({ id: Automation.ID, removed: Schema.Boolean })
 
 export const Plugin = {
@@ -101,6 +103,20 @@ export const Plugin = {
             automations
               .create({ ...input, sessionID: context.sessionID }, Permission.invocation(context))
               .pipe(Effect.map(changed("Created")), Effect.mapError(failure)),
+        })
+        editor.add({
+          name: "update",
+          description:
+            "Update an automation in place, keeping its id, session, run count, and omitted fields. A new trigger or expires reactivates a done automation (a paused one stays paused); runs in progress finish with the old settings. Code, shell, subagent, and event-watch updates must be called from the owning session; prompt-to-session automations can be updated from any session.",
+          input: UpdateInput,
+          output: View,
+          options: { namespace: "automation", codemode: true },
+          execute: ({ id, ...changes }, context) =>
+            owned(id, context.sessionID).pipe(
+              Effect.andThen(automations.update({ id, ...changes }, Permission.invocation(context))),
+              Effect.map(changed("Updated")),
+              Effect.mapError(failure),
+            ),
         })
         editor.add({
           name: "list",
@@ -166,7 +182,7 @@ export const Plugin = {
       if (!enabled()) return
       editor.add({
         name: "automation",
-        description: "create an automation, or list, pause, resume and delete this project's automations",
+        description: "create an automation, or list, update, pause, resume and delete this project's automations",
         execute: (input) =>
           ctx.session
             .prompt({

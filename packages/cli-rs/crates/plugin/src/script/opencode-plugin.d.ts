@@ -4934,6 +4934,7 @@ declare module "opencode:plugin" {
           action: AutomationActionInput
           expires?: string
           timeout?: string
+          state?: unknown
         }) => Promise<AutomationInfo>
         delete: (input: {
           automationID: string
@@ -4953,6 +4954,15 @@ declare module "opencode:plugin" {
         }) => Promise<AutomationInfo>
         run: (input: {
           automationID: string
+        }) => Promise<AutomationInfo>
+        update: (input: {
+          automationID: string
+          name?: string
+          trigger?: AutomationTrigger
+          action?: AutomationActionInput
+          expires?: string | false
+          timeout?: string | false
+          state?: unknown
         }) => Promise<AutomationInfo>
       }
       blob: {

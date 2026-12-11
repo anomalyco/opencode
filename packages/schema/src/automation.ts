@@ -223,6 +223,9 @@ export const Request = Schema.Struct({
   timeout: Schema.String.annotate({
     description: 'Max run duration for code and shell only, like "10 minutes" (no limit if unset).',
   }).pipe(optional),
+  state: Schema.Json.annotate({
+    description: "Initial JSON state (`input.state` for code actions). Defaults to `null`.",
+  }).pipe(optional),
 }).annotate({ identifier: "Automation.Request" })
 export interface Request extends Schema.Schema.Type<typeof Request> {}
 
@@ -235,3 +238,27 @@ export const CreateInput = Schema.Struct({
   ...Request.fields,
 }).annotate({ identifier: "Automation.CreateInput" })
 export interface CreateInput extends Schema.Schema.Type<typeof CreateInput> {}
+
+/** Changes to an automation. Fields left out stay as they are. */
+export const Update = Schema.Struct({
+  name: Request.fields.name.pipe(optional),
+  trigger: Request.fields.trigger.pipe(optional),
+  action: Request.fields.action.pipe(optional),
+  expires: Schema.Union([Schema.String, Schema.Literal(false)])
+    .annotate({
+      description: 'When it stops for good: an instant, a wall-clock time in tz, "in 8 hours", or false to remove.',
+    })
+    .pipe(optional),
+  timeout: Schema.Union([Schema.String, Schema.Literal(false)])
+    .annotate({ description: 'Max run duration for code and shell only, like "10 minutes", or false to remove.' })
+    .pipe(optional),
+  state: Schema.Json.pipe(optional).annotate({
+    description: "Replace saved JSON state (`input.state` for code actions). Pass `null` to reset.",
+  }),
+}).annotate({ identifier: "Automation.Update" })
+export interface Update extends Schema.Schema.Type<typeof Update> {}
+
+export const UpdateInput = Schema.Struct({ id: ID, ...Update.fields }).annotate({
+  identifier: "Automation.UpdateInput",
+})
+export interface UpdateInput extends Schema.Schema.Type<typeof UpdateInput> {}

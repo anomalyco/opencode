@@ -507,6 +507,29 @@ describe("Automation", () => {
 
       yield* automations.pause(automation.id)
       expect(yield* Effect.flip(automations.runNow(automation.id))).toMatchObject({ _tag: "Automation.InvalidError" })
+
+      // Updates are validated like create, and a failed one changes nothing.
+      for (const [changes, reason] of [
+        [{ trigger: every("30 seconds") }, "every must be at least 1 minute"],
+        [{ trigger: { ...every("1 hour"), tz: "Mars/Olympus" } }, "Unknown time zone: Mars/Olympus"],
+        [{ expires: "in 30 minutes" }, "The automation expires before it first runs"],
+        [{ timeout: "5 minutes" }, "timeout is only allowed for code and shell actions"],
+        [{ action: code("tools.automation.update({})") }, "Tool automation.update cannot be used inside an automation"],
+      ] as const)
+        expect(yield* Effect.flip(automations.update({ id: automation.id, ...changes }))).toMatchObject({
+          _tag: "Automation.InvalidError",
+          reason,
+        })
+      expect(
+        yield* Effect.flip(automations.update({ id: Automation.ID.make("aut_missing"), name: "x" })),
+      ).toMatchObject({ _tag: "Automation.NotFoundError" })
+      // A paused automation stays paused, keeping its run count while its schedule moves.
+      const renamed = yield* automations.update({ id: automation.id, name: "poll daily", trigger: every("1 day") })
+      expect(renamed).toMatchObject({ id: automation.id, name: "poll daily", status: "paused", runCount: 1 })
+      expect(iso(renamed.nextDueAt)).toBe(new Date(24 * 60 * 60_000).toISOString())
+      // false removes an expiry.
+      expect((yield* automations.update({ id: automation.id, expires: "in 2 days" })).expires).toBeDefined()
+      expect((yield* automations.update({ id: automation.id, expires: false })).expires).toBeUndefined()
     }),
   )
 
@@ -952,7 +975,9 @@ describe("Automation", () => {
               action,
             }),
           ),
-        ).toMatchObject({ reason: "Create an automation from a local session, not one in a workspace environment" })
+        ).toMatchObject({
+          reason: "Create or update an automation from a local session, not one in a workspace environment",
+        })
       expect(yield* automations.list()).toEqual([])
     }),
   )
@@ -1354,7 +1379,7 @@ describe("Automation", () => {
     }),
   )
 
-  it.effect("keeps the run count when paused while a prompt is being admitted", () =>
+  it.effect("keeps the run count when paused or updated while a prompt is being admitted", () =>
     Effect.gen(function* () {
       const automations = yield* setup()
       const automation = yield* automations.create({
@@ -1373,6 +1398,19 @@ describe("Automation", () => {
       yield* TestClock.adjust("1 minute")
       yield* automations.tick
       expect(yield* pendingIDs).toEqual([messageID(automation, 2)])
+      yield* deliver
+
+      // The run in progress finishes as it was; the next one follows the new trigger and prompt.
+      yield* TestClock.adjust("1 minute")
+      duringWake = automations
+        .update({ id: automation.id, trigger: every("1 hour"), action: prompt("poll hourly") })
+        .pipe(Effect.orDie, Effect.asVoid)
+      yield* automations.tick
+      const updated = yield* automations.get(automation.id)
+      expect(updated).toMatchObject({ status: "active", runCount: 3, action: { prompt: "poll hourly" } })
+      expect(iso(updated.nextDueAt)).toBe(new Date(3 * 60_000 + 60 * 60_000).toISOString())
+      const { db } = yield* Database.Service
+      expect(yield* SessionInbox.find(db, messageID(automation, 3))).toMatchObject({ payload: { text: "poll" } })
     }),
   )
 
@@ -1713,7 +1751,7 @@ describe("Automation", () => {
       return { state: { replies: thread.replies, runs } }
     `
 
-    it.effect("keeps state across runs, stays quiet without a return, and stops when done", () =>
+    it.effect("keeps state across runs, stays quiet without a return, stops when done, and restarts on update", () =>
       Effect.gen(function* () {
         const automations = yield* setup()
         slack.replies = 3
@@ -1722,6 +1760,7 @@ describe("Automation", () => {
           name: "thread",
           trigger: every("1 minute"),
           action: code(watchThread, { channel: "#ops" }),
+          state: { replies: 2 },
         })
         // Nothing runs at creation.
         expect(slack.reads).toBe(0)
@@ -1735,12 +1774,12 @@ describe("Automation", () => {
           lastOutput: "replies: 3",
           state: { replies: 3, runs: 0 },
         })
-        expect(slack.posts).toEqual([])
+        expect(slack.posts).toEqual(["#ops: 3"])
 
         slack.replies = 4
         yield* TestClock.adjust("1 minute")
         yield* automations.tick
-        expect(slack.posts).toEqual(["#ops: 4"])
+        expect(slack.posts).toEqual(["#ops: 3", "#ops: 4"])
         expect(yield* automations.get(automation.id)).toMatchObject({ runCount: 2, state: { replies: 4, runs: 1 } })
         // No send was returned.
         expect(yield* pendingIDs).toEqual([])
@@ -1755,6 +1794,35 @@ describe("Automation", () => {
           nextDueAt: undefined,
           state: { replies: 4, runs: 1 },
         })
+
+        // A new trigger restarts a finished automation, keeping its id and run count, with the state it is given.
+        const updated = yield* automations.update({
+          id: automation.id,
+          trigger: every("2 minutes"),
+          state: { replies: 9 },
+          timeout: "1 minute",
+        })
+        expect(updated).toMatchObject({
+          id: automation.id,
+          name: "thread",
+          status: "active",
+          runCount: 3,
+          state: { replies: 9 },
+          timeout: "1 minute",
+          action: { args: { channel: "#ops" } },
+        })
+        expect(iso(updated.nextDueAt)).toBe(new Date(5 * 60_000).toISOString())
+        yield* TestClock.adjust("2 minutes")
+        yield* automations.tick
+        expect(slack.posts).toEqual(["#ops: 3", "#ops: 4", "#ops: 10", "#ops: 10"])
+        expect(yield* automations.get(automation.id)).toMatchObject({ status: "done", runCount: 4 })
+        // A prompt action takes no timeout, so switching to one removes it explicitly.
+        expect(yield* Effect.flip(automations.update({ id: automation.id, action: prompt("check") }))).toMatchObject({
+          reason: "timeout is only allowed for code and shell actions; pass timeout: false when switching to prompt",
+        })
+        const switched = yield* automations.update({ id: automation.id, action: prompt("check"), timeout: false })
+        expect(switched).toMatchObject({ action: { type: "prompt" }, runCount: 4 })
+        expect(switched.timeout).toBeUndefined()
       }),
     )
 
@@ -2352,6 +2420,22 @@ describe("Automation", () => {
         expect(asked).toHaveLength(2)
         expect(slack.posts).toEqual(["#ops: 2"])
         expect(yield* automations.get(automation.id)).toMatchObject({ runCount: 2, lastOutcome: "fired" })
+
+        // Only the owning session can approve it again.
+        const other = { ...invocation, sessionID: otherID }
+        expect(yield* Effect.flip(automations.update({ id: automation.id, name: "renamed" }, other))).toMatchObject({
+          _tag: "Automation.InvalidError",
+          reason: `Update this automation from its owning session (${sessionID}) to approve the action or trigger`,
+        })
+        // An update is authorized again, as create was.
+        const again = yield* answerAsks
+        yield* automations.update({ id: automation.id, action: code(watchThread, { channel: "#dev" }) }, invocation)
+        yield* Fiber.interrupt(again.answerLoop)
+        expect(again.asked.map((request) => request.action)).toEqual(["slack_read_thread", "slack_post"])
+        expect(yield* automations.get(automation.id)).toMatchObject({
+          runCount: 2,
+          action: { args: { channel: "#dev" } },
+        })
       }),
     )
 

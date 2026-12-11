@@ -2572,6 +2572,7 @@ export type ExperimentalAutomationCreateInput = {
   readonly action: Automation.ActionInput
   readonly expires?: string | undefined
   readonly timeout?: string | undefined
+  readonly state?: Schema.Json | undefined
 }
 export type ExperimentalAutomationCreateOutput = Automation.Info
 export type ExperimentalAutomationCreateOperation<E = never> = (
@@ -2592,6 +2593,20 @@ export type ExperimentalAutomationGetOutput = Automation.Info
 export type ExperimentalAutomationGetOperation<E = never> = (
   input: ExperimentalAutomationGetInput,
 ) => Effect.Effect<ExperimentalAutomationGetOutput, E>
+
+export type ExperimentalAutomationUpdateInput = {
+  readonly automationID: Automation.ID
+  readonly name?: string | undefined
+  readonly trigger?: Automation.Trigger | undefined
+  readonly action?: Automation.ActionInput | undefined
+  readonly expires?: string | false | undefined
+  readonly timeout?: string | false | undefined
+  readonly state?: Schema.Json | undefined
+}
+export type ExperimentalAutomationUpdateOutput = Automation.Info
+export type ExperimentalAutomationUpdateOperation<E = never> = (
+  input: ExperimentalAutomationUpdateInput,
+) => Effect.Effect<ExperimentalAutomationUpdateOutput, E>
 
 export type ExperimentalAutomationPauseInput = { readonly automationID: Automation.ID }
 export type ExperimentalAutomationPauseOutput = Automation.Info
@@ -2975,6 +2990,7 @@ export interface ExperimentalApi<E = never> {
     readonly create: ExperimentalAutomationCreateOperation<E>
     readonly list: ExperimentalAutomationListOperation<E>
     readonly get: ExperimentalAutomationGetOperation<E>
+    readonly update: ExperimentalAutomationUpdateOperation<E>
     readonly pause: ExperimentalAutomationPauseOperation<E>
     readonly resume: ExperimentalAutomationResumeOperation<E>
     readonly run: ExperimentalAutomationRunOperation<E>
