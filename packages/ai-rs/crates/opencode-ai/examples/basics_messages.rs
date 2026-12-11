@@ -39,7 +39,7 @@ fn build_request() -> Request {
         .tool(ToolDefinition::new(
             "weather",
             "Get the weather.",
-            serde_json::from_value(json!({ "type": "object" })).expect("object schema"),
+            json!({ "type": "object" }),
         ))
         .cache(CachePolicy::Custom(CachePolicyObject {
             tools: Some(false),

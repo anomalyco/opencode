@@ -74,7 +74,7 @@ impl ExtractionProtocol for CloudflareRunExtractionProtocol {
             fields.insert(name.clone(), Value::Object(obj));
         }
 
-        let mut body = merge_json_records(&request.native, request.http.body.as_ref());
+        let mut body = merge_json_records(&request.native, request.http.body_object()?);
         body.insert(
             "model".into(),
             Value::String(request.model.id().as_str().to_owned()),

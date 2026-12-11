@@ -60,9 +60,6 @@ pub struct OpenRouterVideoOptions {
     /// Session ID.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub session_id: Option<String>,
-    /// Extra.
-    #[serde(flatten)]
-    pub extra: Map<String, Value>,
 }
 
 impl From<OpenRouterVideoOptions> for NativeOptions {
@@ -208,7 +205,7 @@ impl VideoRouteProtocol for OpenRouterVideoProtocol {
             }
         }
         deep_merge_json(&mut body, native_out);
-        if let Some(overlay) = &request.http.body {
+        if let Some(overlay) = request.http.body_object()? {
             deep_merge_json(&mut body, overlay.clone());
         }
         Ok(MediaBody::json(body))

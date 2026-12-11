@@ -9,7 +9,6 @@ use std::task::{Context, Poll};
 use futures_core::Stream;
 use futures_util::StreamExt;
 use serde::{Deserialize, Serialize};
-use serde_json::Value;
 
 use crate::api::{ApiImpl, ApiKind};
 use crate::client::{Client, RunOptions};
@@ -26,7 +25,8 @@ use crate::media::protocol::{
 use crate::provider::Model;
 use crate::schema::events::Usage;
 use crate::schema::media::{MediaAsset, MediaAssetInput};
-use crate::schema::options::{HttpOptions, NativeMetadata, NativeOptions};
+use crate::schema::options::{HttpOptions, NativeMetadata, NativeOptions, deep_merge_json};
+use crate::schema::provider_options::VideoProviderOptions;
 use crate::secret::Secret;
 
 /// Normalized video generation request.
@@ -50,12 +50,13 @@ pub struct VideoRequest {
     pub resolution: Option<String>,
     /// Whether the video has a generated soundtrack.
     pub sound: Option<bool>,
-    /// Provider-native options or metadata (unknown keys pass through unchanged).
-    pub native: NativeOptions,
+    /// Typed, protocol-validated per-provider video options.
+    pub provider_options: Option<VideoProviderOptions>,
     /// HTTP transport overrides (headers, query parameters, timeouts, TLS, raw body overlay).
     pub http: HttpOptions,
     /// Per-request credential override taking precedence over provider auth.
     pub api_key: Option<Secret>,
+    pub(crate) native: NativeOptions,
 }
 
 impl VideoRequest {
@@ -71,9 +72,10 @@ impl VideoRequest {
             aspect: None,
             resolution: None,
             sound: None,
-            native: NativeOptions::new(),
+            provider_options: None,
             http: HttpOptions::default(),
             api_key: None,
+            native: NativeOptions::new(),
         }
     }
 
@@ -148,21 +150,15 @@ impl VideoRequest {
         self
     }
 
-    /// Set native.
-    pub fn native(mut self, native: impl Into<NativeOptions>) -> Self {
-        self.native = native.into();
-        self
-    }
-
-    /// Set native entry.
-    pub fn native_entry(mut self, key: impl Into<String>, value: impl Into<Value>) -> Self {
-        self.native.insert(key.into(), value.into());
+    /// Attach typed, protocol-checked per-provider video options.
+    pub fn provider_options(mut self, options: impl Into<VideoProviderOptions>) -> Self {
+        self.provider_options = Some(options.into());
         self
     }
 
     /// Set HTTP.
     pub fn http(mut self, http: HttpOptions) -> Self {
-        self.http = http;
+        self.http = self.http.merge(&http);
         self
     }
 
@@ -547,6 +543,10 @@ impl<'a> VideoClient<'a> {
         protocol: &Arc<dyn VideoRouteProtocol>,
         run_options: &RunOptions,
     ) -> Result<StartedGeneration<VideoResponse>> {
+        if let Some(opts) = &request.provider_options {
+            opts.validate_for(protocol.id())?;
+            deep_merge_json(&mut request.native, opts.to_wire_map());
+        }
         request.native = merge_native_defaults(&request.model, &request.native);
         request.http = request.model.http().merge(&request.http);
         let exchange = Arc::new(resolve_exchange(

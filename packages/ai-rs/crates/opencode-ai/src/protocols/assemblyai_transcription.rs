@@ -57,18 +57,9 @@ pub struct AssemblyAiTranscriptionOptions {
     /// Speech models.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub speech_models: Option<Vec<String>>,
-    /// Extra.
-    #[serde(flatten)]
-    pub extra: Map<String, Value>,
 }
 
-impl AssemblyAiTranscriptionOptions {
-    /// Set extra.
-    pub fn extra(mut self, key: impl Into<String>, value: impl Into<Value>) -> Self {
-        self.extra.insert(key.into(), value.into());
-        self
-    }
-}
+impl AssemblyAiTranscriptionOptions {}
 
 impl From<AssemblyAiTranscriptionOptions> for NativeOptions {
     fn from(options: AssemblyAiTranscriptionOptions) -> Self {
@@ -253,7 +244,7 @@ impl TranscriptionProtocol for AssemblyAiTranscriptionProtocol {
         if !request.native.is_empty() {
             deep_merge_json(&mut body, request.native.clone());
         }
-        if let Some(overlay) = &request.http.body {
+        if let Some(overlay) = request.http.body_object()? {
             deep_merge_json(&mut body, overlay.clone());
         }
 

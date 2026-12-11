@@ -360,19 +360,16 @@ async fn uses_threads_on_api_anthropic_com_by_default() {
 
 #[tokio::test]
 async fn starts_a_new_thread_when_a_fixed_field_changes() {
-    let other_tool = ToolDefinition::new(
-        "other",
-        "Other.",
-        serde_json::from_value(json!({ "type": "object" })).unwrap(),
-    );
+    let other_tool = ToolDefinition::new("other", "Other.", json!({ "type": "object" }));
 
     let cases: Vec<Box<dyn Fn(Request) -> Request>> = vec![
         Box::new(|r| r.system("You are verbose.")),
         Box::new(move |r| r.tools([time_tool(), other_tool.clone()])),
         Box::new(|r| {
-            r.native_entry(
-                "thinking",
-                json!({ "type": "enabled", "budgetTokens": 1024 }),
+            r.provider_options(
+                crate::providers::anthropic::AnthropicOptions::new().thinking(
+                    crate::providers::anthropic::AnthropicThinking::enabled(1024),
+                ),
             )
         }),
         Box::new(|r| r.tool_choice(ToolChoice::none())),
@@ -655,9 +652,12 @@ async fn skips_threads_when_context_management_is_present() {
         .build()
         .unwrap();
 
-    let req = first_req(threaded_model()).native_entry(
-        "contextManagement",
-        json!({ "edits": [{ "type": "compact_20260112" }] }),
+    let req = first_req(threaded_model()).provider_options(
+        crate::providers::anthropic::AnthropicOptions::new().context_management(
+            crate::providers::anthropic::ContextManagement {
+                edits: vec![crate::providers::anthropic::ContextManagementEdit::compact_20260112()],
+            },
+        ),
     );
     client
         .generate(req)

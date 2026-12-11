@@ -561,7 +561,7 @@ async fn decides_through_system_one_with_typesafe_image_assets() {
                 ],
                 unit_questions(),
             )
-            .native_entry("trace", json!({ "enabled": true }))
+            .http(HttpOptions::default().body(json!({ "trace": { "enabled": true } })))
             .http(
                 HttpOptions::default()
                     .header("x-request", "yes")
@@ -772,8 +772,10 @@ async fn places_media_in_openrouter_state_and_downloads_url_media_first() {
                     "Is the image mostly red?",
                 )],
             )
-            .native_entry("user", "user-1")
-            .native_entry("session_id", "session-1"),
+            .http(HttpOptions::default().body(json!({
+                "user": "user-1",
+                "session_id": "session-1"
+            }))),
         )
         .await
         .unwrap();
@@ -1045,8 +1047,11 @@ async fn decides_through_openai_decisions() {
                 ],
                 unit_questions(),
             )
-            .native_entry("safetyIdentifier", "user-1")
-            .native_entry("promptCacheKey", "support-v1"),
+            .provider_options(opencode_ai::providers::openai::OpenAiDecisionOptions {
+                safety_identifier: Some("user-1".into()),
+                prompt_cache_key: Some("support-v1".into()),
+                ..Default::default()
+            }),
         )
         .await
         .unwrap();
@@ -1235,8 +1240,10 @@ async fn decides_through_google_decisions_with_every_media_kind() {
                 ],
                 qs,
             )
-            .native_entry("mediaResolution", "low")
-            .native_entry("labels", json!({ "team": "support" })),
+            .provider_options(opencode_ai::providers::google::GoogleDecisionOptions {
+                media_resolution: Some("low".into()),
+            })
+            .http(HttpOptions::default().body(json!({ "labels": { "team": "support" } }))),
         )
         .await
         .unwrap();
@@ -1298,7 +1305,9 @@ async fn sends_ultra_high_resolution_to_google_decisions_images_but_not_video() 
                     "Does the clip match the image?",
                 )],
             )
-            .native_entry("mediaResolution", "ultra_high"),
+            .provider_options(opencode_ai::providers::google::GoogleDecisionOptions {
+                media_resolution: Some("ultra_high".into()),
+            }),
         )
         .await
         .unwrap();

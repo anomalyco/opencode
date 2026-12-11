@@ -229,9 +229,6 @@ pub struct BedrockConverseOptions {
     /// Request metadata.
     #[serde(rename = "requestMetadata", skip_serializing_if = "Option::is_none")]
     pub request_metadata: Option<BTreeMap<String, String>>,
-    /// Unknown provider-native options pass through unchanged into `additionalModelRequestFields`.
-    #[serde(flatten)]
-    pub extra: Map<String, Value>,
 }
 
 impl BedrockConverseOptions {
@@ -273,12 +270,6 @@ impl BedrockConverseOptions {
     /// Set request metadata.
     pub fn request_metadata(mut self, metadata: BTreeMap<String, String>) -> Self {
         self.request_metadata = Some(metadata);
-        self
-    }
-
-    /// Set extra.
-    pub fn extra(mut self, key: impl Into<String>, value: impl Into<Value>) -> Self {
-        self.extra.insert(key.into(), value.into());
         self
     }
 }
@@ -803,7 +794,7 @@ fn encode_converse_request(request: &Request) -> Result<Map<String, Value>> {
     let options = decode_bedrock_options(&request.native)?;
 
     let merged_http = request.model.http().merge(&request.http);
-    let http_body = merged_http.body.as_ref();
+    let http_body = merged_http.body_object()?;
 
     let effort_str = options.effort.as_ref().map(ReasoningEffort::as_str);
     let max_tokens = if is_nova2(request.model.id())
@@ -1035,7 +1026,7 @@ fn lower_tool_spec(tool: &ToolDefinition) -> Value {
     }
     spec.insert(
         "inputSchema".into(),
-        json!({ "json": Value::Object(tool.input_schema.clone()) }),
+        json!({ "json": tool.input_schema.clone() }),
     );
     json!({ "toolSpec": Value::Object(spec) })
 }
@@ -1101,13 +1092,6 @@ fn lower_tool_call(
     })
 }
 
-fn tool_result_text_string(value: &Value) -> String {
-    match value {
-        Value::String(s) => s.clone(),
-        other => serde_json::to_string(other).unwrap_or_default(),
-    }
-}
-
 fn lower_tool_result(
     part: &ToolResultPart,
     document_names: &mut HashSet<String>,
@@ -1123,7 +1107,7 @@ fn lower_tool_result(
     };
     let content = match &part.result {
         ToolResultValue::Text { value } | ToolResultValue::Error { value } => {
-            vec![json!({ "text": tool_result_text_string(value) })]
+            vec![json!({ "text": value })]
         }
         ToolResultValue::Json { value } => vec![json!({ "json": value })],
         ToolResultValue::Content { value } => {

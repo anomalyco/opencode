@@ -17,9 +17,6 @@ pub struct BasetenDecisionOptions {
     /// Max len.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub max_len: Option<u64>,
-    /// Extra.
-    #[serde(flatten)]
-    pub extra: Map<String, Value>,
 }
 
 impl From<BasetenDecisionOptions> for NativeOptions {

@@ -385,21 +385,24 @@ fn unknown_native_options_pass_through_and_http_body_wins_across_tier2_providers
     ];
 
     for model in models {
-        let mut overlay = Map::new();
-        overlay.insert("future_flag".into(), json!("from_overlay"));
-        overlay.insert("overlay_only".into(), json!(123));
-
         let compiled = client
             .compile_request(
-                &Request::prompt(model.clone(), "hi")
-                    .native_entry("future_flag", "from_native")
-                    .native_entry("native_extra", json!({ "nested": true }))
-                    .http(HttpOptions::default().body(overlay)),
+                &Request::prompt(model.clone(), "hi").http(
+                    HttpOptions::default()
+                        .body(json!({
+                            "future_flag": "from_first",
+                            "nested_extra": { "nested": true }
+                        }))
+                        .body(json!({
+                            "future_flag": "from_overlay",
+                            "overlay_only": 123
+                        })),
+                ),
             )
             .unwrap();
 
         assert_eq!(
-            compiled.body["native_extra"],
+            compiled.body["nested_extra"],
             json!({ "nested": true }),
             "{}/{}",
             model.provider(),
@@ -649,7 +652,7 @@ async fn small_sse_chunks_replay_cleanly_across_all_three_wire_protocols() {
                     provider.messages("qwen3.8-max"),
                     "What is 173 multiplied by 219? Reply with only the final integer.",
                 )
-                .native_entry("effort", "low")
+                .reasoning_effort(opencode_ai::ReasoningEffort::Low)
                 .max_tokens(4096),
             )
             .await
@@ -678,7 +681,7 @@ async fn small_sse_chunks_replay_cleanly_across_all_three_wire_protocols() {
                     model,
                     "What is 173 multiplied by 219? Reply with only the final integer.",
                 )
-                .native_entry("reasoningEffort", "low")
+                .reasoning_effort(opencode_ai::ReasoningEffort::Low)
                 .max_tokens(1024),
             )
             .await
@@ -702,8 +705,10 @@ async fn small_sse_chunks_replay_cleanly_across_all_three_wire_protocols() {
             .api_key("fixture")
             .model_with(
                 "MiniMax-M3",
-                ModelDefinition::api("chat-completions")
-                    .native_default("thinking", json!({ "type": "disabled" })),
+                ModelDefinition::api("chat-completions").provider_options(
+                    opencode_ai::providers::minimax::MiniMaxChatOptions::new()
+                        .thinking(json!({ "type": "disabled" })),
+                ),
             )
             .unwrap();
         let res = client

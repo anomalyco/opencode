@@ -35,9 +35,6 @@ pub struct GoogleEmbeddingOptions {
     /// Title.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub title: Option<String>,
-    /// Extra.
-    #[serde(flatten)]
-    pub extra: Map<String, Value>,
 }
 
 impl From<GoogleEmbeddingOptions> for NativeOptions {
@@ -101,7 +98,7 @@ impl EmbeddingProtocol for GoogleEmbedContentProtocol {
 
         let mut base = Map::new();
         base.insert("requests".into(), Value::Array(requests));
-        Ok(merge_json_records(&base, request.http.body.as_ref()))
+        Ok(merge_json_records(&base, request.http.body_object()?))
     }
 
     fn decode_response(&self, request: &EmbeddingRequest, body: &str) -> Result<EmbeddingResponse> {

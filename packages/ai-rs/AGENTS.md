@@ -13,6 +13,8 @@
 - **`IntoFuture` call builders instead of trailing option arguments.** `Client` / `ai` / media sub-client verbs return fluent `IntoFuture` call builders (`client.generate(req).websocket(ws).await?`, `client.agent_loop(req).until(stop).collect().await?`) instead of `*_with` method pairs or trailing `options?` arguments. `Client` implements `Default` and consumes `self` in `Client::close(self)`.
 - **Typed per-provider handles instead of one dynamic provider object.** Built-in providers expose typed structs (`OpenAi::from_env()`, `Anthropic::from_env()`, `ElevenLabs::from_env()`, `Azure::resource(...).build()?`) exposing only the modalities and named APIs each provider serves, so unsupported modalities fail at compile time instead of panicking. Dynamic custom `Provider` values expose fallible `try_model` / `try_image` / … methods. `Model` is `Arc`-backed for O(1) cloning.
 - **Uniform `ai::*` modality sub-clients.** `ai::image()`, `ai::video()`, `ai::speech()`, `ai::transcription()` all return modality sub-clients; extraction runs via `client.extract(req)` / `ai::extract(req)`.
+- **Closed typed `ProviderOptions` instead of untyped `native` pass-through.** Requests accept typed, protocol-validated per-provider option structs via `.provider_options(...)` (plus first-class `Request::reasoning_effort(...)`) instead of untyped `native` / `native_entry` / `.extra(...)` maps; passing options for the wrong protocol returns `AiErrorReason::InvalidRequest`. Raw wire JSON overrides go through the single `HttpOptions::body(serde_json::Value)` escape hatch.
+- **No `serde_json::Map<String, Value>` on public request/tool seams.** `HttpOptions::body`, `Tool::raw`, and `ToolDefinition::input_schema` take `serde_json::Value` (with `ToolDefinition::hosted(...)` for provider-hosted tools), `ToolResultValue::{Text, Error}` carry `String`, and `ModelCost` uses typed structs instead of raw JSON maps.
 
 ## Shared principles
 
@@ -20,7 +22,7 @@
 - **Plain data.** Messages, content parts, `StreamEvent`, `Usage`, `FinishDetails`, and `Model` are plain serializable values.
 - **Models come only from providers.** Obtain models through a provider handle (`OpenAi::from_env().model(id)` / `provider.try_model(id)`), not standalone constructors.
 - **One error type.** Every failure is an `AiError` carrying a typed `AiErrorReason` variant for that failure kind; add a variant or field rather than a catch-all bag.
-- **Unknown `native` options pass through.** Every API maps its typed `native` keys and forwards unknown keys as written; never drop or reject an unknown `native` option. Connection, auth, and routing settings must never reach `native`.
+- **Raw wire overrides stay on `HttpOptions::body`.** Typed provider options validate against the target wire protocol; arbitrary raw JSON wire overrides use `HttpOptions::body`. Connection, auth, and routing settings belong on provider/HTTP config, not request option payloads.
 - **Strict decoders only where intended.** Tolerate unknown provider events, statuses, and enum values by default; keep strict decoders only where `packages/ai` marks them intentionally strict, and never loosen one without asking the owner.
 
 ## Rust style

@@ -284,7 +284,7 @@ fn handle_hosted_done(
                     item,
                     "image_generation",
                     json!({}),
-                    Some(ToolResultValue::Error { value: err.clone() }),
+                    Some(ToolResultValue::error_from_value(err.clone())),
                 )));
             }
             let result_b64 = item

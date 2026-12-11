@@ -22,7 +22,7 @@ mod example {
                 )
                 .aspect("1:1")
                 .resolution("1K")
-                .native(
+                .provider_options(
                     OpenAiImageOptions::default()
                         .quality("low")
                         .output_format("jpeg")

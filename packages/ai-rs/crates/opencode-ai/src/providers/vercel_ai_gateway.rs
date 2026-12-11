@@ -22,6 +22,7 @@ use crate::protocols::shared::gateway_cache;
 use crate::protocols::{anthropic_messages, open_responses, openai_chat};
 use crate::provider::{AuthSource, Model, ModelDefinition, Provider};
 use crate::schema::options::{Capabilities, Compatibility};
+pub use crate::schema::provider_options::VercelAiGatewayOptions;
 use crate::schema::request::Request;
 
 pub(crate) const DEFAULT_BASE_URL: &str = "https://ai-gateway.vercel.sh/v1";

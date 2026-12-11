@@ -236,7 +236,7 @@ fn applies_openai_defaults_affinity_unknown_native_passthrough_and_http_overlay(
         .compile_request(
             &Request::prompt(gpt5, "Hi")
                 .affinity("session-abc")
-                .native_entry("future_azure_param", json!("enabled")),
+                .http(HttpOptions::default().body(json!({ "future_azure_param": "enabled" }))),
         )
         .unwrap();
     assert_eq!(compiled5.body["store"], json!(false));

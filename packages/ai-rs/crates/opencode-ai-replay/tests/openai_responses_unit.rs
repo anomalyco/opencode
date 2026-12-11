@@ -451,7 +451,7 @@ fn openai_responses_options_headers_namespaces_tool_updates_and_effort_updates()
             ttl: Some("24h".into()),
             ..Default::default()
         }))
-        .native(
+        .provider_options(
             OpenAiResponsesOptions::default()
                 .reasoning_effort(ReasoningEffort::Other("custom_effort".into()))
                 .reasoning_mode(ReasoningMode::Pro)
@@ -464,11 +464,13 @@ fn openai_responses_options_headers_namespaces_tool_updates_and_effort_updates()
                 .stream_options(StreamOptions {
                     include_obfuscation: Some(true),
                 })
-                .extra("future_openai_flag", json!({ "v": 1 })),
+                .top_logprobs(99),
         )
-        // Malformed topLogprobs (>20) is dropped leniently without breaking valid siblings!
-        .native_entry("topLogprobs", 99)
-        .http(HttpOptions::default().body(overlay));
+        .http(
+            HttpOptions::default()
+                .body(Value::Object(overlay))
+                .body(json!({ "future_openai_flag": { "v": 1 } })),
+        );
     let compiled = client.compile_request(&req).unwrap();
     assert_eq!(
         compiled.body["prompt_cache_key"].as_str().unwrap().len(),
@@ -568,7 +570,7 @@ fn openai_responses_options_headers_namespaces_tool_updates_and_effort_updates()
             Message::user("second"),
         ],
     )
-    .native_entry("reasoningEffort", "high");
+    .reasoning_effort(opencode_ai::ReasoningEffort::High);
     let compiled_eff = client.compile_request(&effort_req).unwrap();
     assert_eq!(compiled_eff.body["reasoning"]["effort"], "low");
     assert!(
@@ -580,9 +582,12 @@ fn openai_responses_options_headers_namespaces_tool_updates_and_effort_updates()
     );
 
     // Suppressed in pro mode.
-    let pro_eff = client
-        .compile_request(&effort_req.native_entry("reasoningMode", "pro"))
-        .unwrap();
+    let pro_eff =
+        client
+            .compile_request(&effort_req.provider_options(
+                OpenAiResponsesOptions::default().reasoning_mode(ReasoningMode::Pro),
+            ))
+            .unwrap();
     assert!(
         !pro_eff.body["input"]
             .as_array()
@@ -633,7 +638,7 @@ fn openai_responses_options_headers_namespaces_tool_updates_and_effort_updates()
             "A",
             schema_obj(json!({ "type": "object", "properties": {} })),
         )])
-        .native(
+        .provider_options(
             OpenAiResponsesOptions::default().allowed_tools(AllowedTools {
                 tool_names: vec!["a".into()],
                 mode: Some("required".into()),

@@ -13,13 +13,13 @@ use crate::api::CompactionProtocol;
 use crate::classify::reported_code;
 use crate::error::{AiError, AiErrorReason, HttpContext, Result};
 use crate::protocols::openai_responses::{
-    OPENAI_RESPONSES_ADAPTER, OPENAI_RESPONSES_NATIVE_KEYS, OpenResponsesContinuationDriver, PATH,
-    WEBSOCKET_PROTOCOL_HEADER, WEBSOCKET_ROTATE_AFTER, encode_openai_responses_body,
-    lower_conversation, lower_openai_tool_entry, map_usage, provider_failure,
-    resolve_freeform_tools, resolve_options, to_ws_response_create,
+    OPENAI_RESPONSES_ADAPTER, OpenResponsesContinuationDriver, PATH, WEBSOCKET_PROTOCOL_HEADER,
+    WEBSOCKET_ROTATE_AFTER, encode_openai_responses_body, lower_conversation,
+    lower_openai_tool_entry, map_usage, provider_failure, resolve_freeform_tools, resolve_options,
+    to_ws_response_create,
 };
 use crate::protocols::shared::{
-    fold_tool_updates, join_url, mint_item_id, prompt_cache_key, strip_effort_updates, with_native,
+    fold_tool_updates, join_url, mint_item_id, prompt_cache_key, strip_effort_updates,
 };
 use crate::schema::events::{CompactionCheckpointResponse, CompactionResponse};
 use crate::schema::media::MediaAsset;
@@ -165,25 +165,20 @@ async fn execute_endpoint_compaction(
     }
 
     let merged_http = request.model.http().merge(&request.http);
-    if let Some(overlay) = merged_http.body.clone() {
+    let http_overlay = merged_http.body_object()?.cloned();
+    if let Some(overlay) = http_overlay.clone() {
         deep_merge_json(&mut candidate, overlay);
     }
 
-    // Filter to the `/compact` contract keys (dropping generation-only fields like `store`, `stream`),
-    // validate key types, then apply unknown `native` pass-through.
-    let mut compact_body = Map::new();
+    // Filter to the `/compact` contract keys (dropping generation-only fields like `store`, `stream`)
+    // and validate key types.
+    let mut final_body = Map::new();
     for &key in COMPACT_ALLOWED_KEYS {
         if let Some(val) = candidate.remove(key) {
-            compact_body.insert(key.to_owned(), val);
+            final_body.insert(key.to_owned(), val);
         }
     }
-    validate_compact_request_body(&compact_body)?;
-    let final_body = with_native(
-        compact_body,
-        &request.native,
-        OPENAI_RESPONSES_NATIVE_KEYS,
-        None,
-    );
+    validate_compact_request_body(&final_body)?;
 
     let base_path = request
         .model
@@ -556,7 +551,7 @@ async fn execute_trigger_compaction(
     websocket: Option<(&WebSocketSource, &WebSocketOptions)>,
 ) -> Result<CompactionCheckpointResponse> {
     let merged_http = request.model.http().merge(&request.http);
-    if let Some(overlay) = &merged_http.body {
+    if let Some(overlay) = merged_http.body_object()? {
         if overlay.contains_key("input")
             || overlay.contains_key("previous_response_id")
             || overlay.contains_key("conversation")
@@ -586,8 +581,8 @@ async fn execute_trigger_compaction(
     if let Some(Value::Array(input)) = encoded.get_mut("input") {
         input.push(json!({ "type": "compaction_trigger" }));
     }
-    let mut body = with_native(encoded, &request.native, OPENAI_RESPONSES_NATIVE_KEYS, None);
-    if let Some(overlay) = merged_http.body.clone() {
+    let mut body = encoded;
+    if let Some(overlay) = merged_http.body_object()?.cloned() {
         deep_merge_json(&mut body, overlay);
     }
 

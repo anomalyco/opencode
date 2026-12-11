@@ -51,9 +51,6 @@ pub struct CloudflareWorkersAiImageOptions {
     /// Negative prompt.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub negative_prompt: Option<String>,
-    /// Extra.
-    #[serde(flatten)]
-    pub extra: Map<String, Value>,
 }
 
 impl From<CloudflareWorkersAiImageOptions> for NativeOptions {
@@ -128,7 +125,7 @@ impl ImageRouteProtocol for CloudflareWorkersAiImagesProtocol {
                 native_overlay.insert(k.clone(), v.clone());
             }
         }
-        if let Some(http_body) = &request.http.body {
+        if let Some(http_body) = request.http.body_object()? {
             deep_merge_json(&mut native_overlay, http_body.clone());
         }
 

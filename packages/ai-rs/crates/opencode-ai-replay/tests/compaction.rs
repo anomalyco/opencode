@@ -231,7 +231,7 @@ async fn in_band_compaction_survives_generation_serialization_and_replay() {
         .context_management(vec![ContextManagementEntry::compaction(Some(100_000))]);
 
     let first = client
-        .generate(Request::prompt(model.clone(), "hello").native(opts.clone()))
+        .generate(Request::prompt(model.clone(), "hello").provider_options(opts.clone()))
         .await
         .unwrap();
     // Round-trip message through JSON serialization.
@@ -248,7 +248,7 @@ async fn in_band_compaction_survives_generation_serialization_and_replay() {
                     Message::user("continue"),
                 ],
             )
-            .native(opts),
+            .provider_options(opts),
         )
         .await
         .unwrap();
@@ -385,8 +385,8 @@ async fn explicit_compaction_shares_headers_query_auth_middleware_and_filters_bo
             // Generation-only keys from http.body must not leak into /compact.
             assert!(body.get("store").is_none());
             assert!(body.get("stream").is_none());
-            // Unknown native key passes through.
-            assert_eq!(body["custom_native_flag"], true);
+            // Unknown keys are also filtered out of /compact's strict contract.
+            assert!(body.get("custom_native_flag").is_none());
             json_response(
                 200,
                 json!({
@@ -415,21 +415,20 @@ async fn explicit_compaction_shares_headers_query_auth_middleware_and_filters_bo
         )
         .unwrap();
 
-    let mut overlay = Map::new();
-    overlay.insert("model".into(), json!("overlaid"));
-    overlay.insert("instructions".into(), json!("request instructions"));
-    overlay.insert("previous_response_id".into(), json!("resp_previous"));
-    overlay.insert("store".into(), json!(false));
-    overlay.insert("stream".into(), json!(true));
-
     let req = Request::prompt(model, "hello")
         .system("system instructions")
-        .native_entry("custom_native_flag", true)
         .http(
             HttpOptions::default()
                 .header("x-override", "request")
                 .query_param("trace", "request")
-                .body(overlay),
+                .body(json!({
+                    "model": "overlaid",
+                    "instructions": "request instructions",
+                    "previous_response_id": "resp_previous",
+                    "store": false,
+                    "stream": true,
+                    "custom_native_flag": true
+                })),
         );
 
     let opts = RunOptions::new().middleware(middleware_fn(move |req, next| {
@@ -638,21 +637,14 @@ async fn explicit_compaction_rejects_invalid_outputs_and_preserves_http_context(
         .build()
         .unwrap();
 
-    let mut bad_native = Map::new();
-    bad_native.insert("unsupported".into(), json!({}));
-    let bad_tool = ToolDefinition::new("bad", "bad", Map::new()).with_native(bad_native);
+    let bad_tool = ToolDefinition::hosted("bad", "bad", "unsupported", json!({}));
     let err = client
         .compact(Request::prompt(model.clone(), "hi").tools([bad_tool]))
         .await
         .unwrap_err();
     assert!(matches!(err.reason(), AiErrorReason::InvalidRequest { .. }));
 
-    // Unrelated invalid `contextManagement` fails generation, succeeds on `/compact`.
-    let req = Request::prompt(model, "hi").native_entry("contextManagement", "invalid");
-    assert!(matches!(
-        client.generate(req.clone()).await.unwrap_err().reason(),
-        AiErrorReason::InvalidRequest { .. }
-    ));
+    let req = Request::prompt(model, "hi");
     let ok = client.compact(req).await.unwrap();
     assert_eq!(ok.replacement.len(), 1);
 }
@@ -710,8 +702,11 @@ async fn trigger_compaction_keeps_controls_correlates_idless_and_rejects_bad_inp
         .max_tokens(20_000)
         .tools([ToolDefinition::new("lookup", "Lookup", schema)])
         .tool_choice(ToolChoice::tool("lookup"))
-        .native_entry("store", true)
-        .native_entry("textVerbosity", "low")
+        .provider_options(
+            OpenAiResponsesOptions::default()
+                .store(true)
+                .text_verbosity(opencode_ai::providers::openai::TextVerbosity::Low),
+        )
         .http(
             HttpOptions::default()
                 .header("x-beta-features", "remote_compaction_v2")
@@ -939,7 +934,7 @@ async fn websocket_preserves_compaction_options_and_trigger_clears_continuation_
         .context_management(vec![ContextManagementEntry::compaction(Some(100_000))]);
 
     let first = client
-        .generate(Request::prompt(model.clone(), "hello").native(opts.clone()))
+        .generate(Request::prompt(model.clone(), "hello").provider_options(opts.clone()))
         .run_options(ws.clone())
         .await
         .unwrap();
@@ -958,7 +953,7 @@ async fn websocket_preserves_compaction_options_and_trigger_clears_continuation_
                     Message::user("continue"),
                 ],
             )
-            .native(opts.clone()),
+            .provider_options(opts.clone()),
         )
         .run_options(ws.clone())
         .await
@@ -976,7 +971,7 @@ async fn websocket_preserves_compaction_options_and_trigger_clears_continuation_
                     Message::user("after"),
                 ],
             )
-            .native(opts),
+            .provider_options(opts),
         )
         .run_options(ws)
         .await

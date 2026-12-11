@@ -466,15 +466,18 @@ pub struct OpenAiResponsesOptions {
     )]
     /// Context management.
     pub context_management: Option<Vec<ContextManagementEntry>>,
-    /// Unknown provider-native options pass through unchanged to the wire body.
-    #[serde(flatten)]
-    pub extra: Map<String, Value>,
 }
 
 impl OpenAiResponsesOptions {
     /// Set store.
     pub fn store(mut self, store: bool) -> Self {
         self.store = Some(store);
+        self
+    }
+
+    /// Number of top token log-probabilities to return per position.
+    pub fn top_logprobs(mut self, top_logprobs: u64) -> Self {
+        self.top_logprobs = Some(top_logprobs);
         self
     }
 
@@ -553,12 +556,6 @@ impl OpenAiResponsesOptions {
     /// Set context management.
     pub fn context_management(mut self, entries: Vec<ContextManagementEntry>) -> Self {
         self.context_management = Some(entries);
-        self
-    }
-
-    /// Set extra.
-    pub fn extra(mut self, key: impl Into<String>, value: impl Into<Value>) -> Self {
-        self.extra.insert(key.into(), value.into());
         self
     }
 }
@@ -898,10 +895,7 @@ fn lower_function_tool(protocol_name: &str, tool: &ToolDefinition) -> Result<Val
         "description".into(),
         Value::String(tool.description.clone()),
     );
-    obj.insert(
-        "parameters".into(),
-        Value::Object(tool.input_schema.clone()),
-    );
+    obj.insert("parameters".into(), tool.input_schema.clone());
     obj.insert("strict".into(), Value::Bool(false));
     if tool.is_async == Some(true) {
         obj.insert("async".into(), Value::Bool(true));
@@ -2740,7 +2734,7 @@ impl ResponsesParser {
                 }],
             }
         } else if let Some(err) = item.get("error").filter(|v| !v.is_null()) {
-            ToolResultValue::Error { value: err.clone() }
+            ToolResultValue::error_from_value(err.clone())
         } else {
             let mut full = item.clone();
             full.insert("id".into(), Value::String(item_id.to_owned()));

@@ -43,9 +43,6 @@ pub struct DeepgramSpeechOptions {
     /// Tag.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub tag: Option<String>,
-    /// Extra.
-    #[serde(flatten)]
-    pub extra: Map<String, Value>,
 }
 
 impl DeepgramSpeechOptions {
@@ -70,12 +67,6 @@ impl DeepgramSpeechOptions {
     /// Set bit rate.
     pub fn bit_rate(mut self, rate: u32) -> Self {
         self.bit_rate = Some(rate);
-        self
-    }
-
-    /// Set extra.
-    pub fn extra(mut self, key: impl Into<String>, value: impl Into<Value>) -> Self {
-        self.extra.insert(key.into(), value.into());
         self
     }
 }
@@ -232,7 +223,7 @@ impl SpeechProtocol for DeepgramSpeechProtocol {
 
         let mut body = Map::new();
         body.insert("text".into(), Value::String(request.text.clone()));
-        if let Some(overlay) = &request.http.body {
+        if let Some(overlay) = request.http.body_object()? {
             deep_merge_json(&mut body, overlay.clone());
         }
 

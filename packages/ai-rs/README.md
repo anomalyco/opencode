@@ -134,7 +134,7 @@ let request = Request::messages(openai::OpenAi::from_env().model("gpt-5.4-mini")
     .tool(ToolDefinition::new(
         "weather",
         "Get the weather.",
-        serde_json::from_value(json!({ "type": "object" })).expect("object schema"),
+        json!({ "type": "object" }),
     ))
     .cache(CachePolicy::Custom(CachePolicyObject {
         tools: Some(false),
@@ -283,16 +283,14 @@ let rate = Tool::typed(
     |_input: RateInput, _ctx| async move { Ok(0.9_f64) },
 );
 // A raw JSON Schema, such as an MCP tool's: arguments arrive as `serde_json::Value`.
-let holidays_schema: Map<String, Value> = serde_json::from_value(json!({
-    "type": "object",
-    "properties": { "country": { "type": "string" } },
-    "required": ["country"]
-}))
-.unwrap();
 let holidays = Tool::raw(
     "holidays",
     "List public holidays for a country.",
-    holidays_schema,
+    json!({
+        "type": "object",
+        "properties": { "country": { "type": "string" } },
+        "required": ["country"]
+    }),
 )
 .with_execute(|_input, _ctx| async move { Ok(json!(["2026-12-25"])) });
 
@@ -357,7 +355,7 @@ let response = client
         Request::prompt(model, "What is 12 times 7? Use the calculator.")
             .tools([calculate])
             .tool_choice(ToolChoice::required())
-            .native_entry("reasoningEffort", "low"),
+            .reasoning_effort(opencode_ai::ReasoningEffort::Low),
     )
     .await?;
 let inputs: Vec<Value> = response
@@ -386,7 +384,7 @@ let build_req = |messages: Vec<Message>| {
     Request::messages(model.clone(), messages)
         .system(system)
         .tools([weather.clone()])
-        .native_entry("reasoningEffort", "low")
+        .reasoning_effort(opencode_ai::ReasoningEffort::Low)
 };
 
 let mut messages = vec![Message::user(
@@ -591,7 +589,7 @@ let response = client
         )
         .aspect("1:1")
         .resolution("1K")
-        .native(
+        .provider_options(
             OpenAiImageOptions::default()
                 .quality("low")
                 .output_format("jpeg")
@@ -616,7 +614,7 @@ let mut stream = client
             provider.image("gpt-image-2"),
             "A paper boat on a pond, flat illustration",
         )
-        .native(
+        .provider_options(
             OpenAiImageOptions::default()
                 .quality("low")
                 .partial_images(1)
@@ -676,8 +674,11 @@ let first = client
         )
         .aspect("1:1")
         .resolution("1K")
-        .native_entry("response_format", json!({ "mime_type": "image/jpeg" }))
-        .native_entry("generation_config", json!({ "thinking_level": "minimal" })),
+        .provider_options(GoogleInteractionsImageOptions {
+            response_format: Some(json!({ "mime_type": "image/jpeg" })),
+            generation_config: Some(json!({ "thinking_level": "minimal" })),
+            ..Default::default()
+        }),
     )
     .poll(poll)
     .await?;
@@ -698,9 +699,12 @@ let edited = client
         ImageRequest::new(model, "Add a bright yellow sun in the top right corner.")
             .aspect("1:1")
             .resolution("1K")
-            .native_entry("previous_interaction_id", interaction_id)
-            .native_entry("response_format", json!({ "mime_type": "image/jpeg" }))
-            .native_entry("generation_config", json!({ "thinking_level": "minimal" })),
+            .provider_options(GoogleInteractionsImageOptions {
+                previous_interaction_id: Some(interaction_id),
+                response_format: Some(json!({ "mime_type": "image/jpeg" })),
+                generation_config: Some(json!({ "thinking_level": "minimal" })),
+                ..Default::default()
+            }),
     )
     .poll(poll)
     .await?;
@@ -982,7 +986,7 @@ let request = Request::messages(
         Message::user("I like seafood and old trams."),
     ],
 )
-.native_entry("reasoningEffort", "low");
+.reasoning_effort(opencode_ai::ReasoningEffort::Low);
 
 // One call to /responses/compact. `replacement` replaces the whole input window; don't append it.
 assert!(client.can_compact(&request, CompactionMechanism::Endpoint));
@@ -1004,7 +1008,7 @@ let messages = vec![
     Message::user("I like seafood and old trams."),
 ];
 let request = Request::messages(provider.model("gpt-5.4-mini"), messages.clone())
-    .native_entry("reasoningEffort", "low");
+    .reasoning_effort(opencode_ai::ReasoningEffort::Low);
 
 assert!(client.can_compact(&request, CompactionMechanism::Trigger));
 // A streamed checkpoint: one encrypted CompactionPart, not a replacement window. You choose what history to keep.
@@ -1098,7 +1102,6 @@ if let Some(key) = api_key {
     local = local.api_key(key);
 }
 let model = local.try_model("gpt-4.1-mini")?;
-let native_keys = model.api().native_keys(); // typed `native` keys; any other key passes through
 
 // `api.with` copies an API with what one host changes.
 let mut proxied = Provider::builder("proxy")
@@ -1134,33 +1137,32 @@ let answers = vec![
 
 ## Provider options & HTTP overlays
 
-Typed provider options map known keys, unknown `native` keys pass through unchanged via `.native_entry(key, value)` or `.native(map)`, and `HttpOptions::body` is the final deep-merge overlay:
+Closed, protocol-validated typed provider options attach via `.provider_options(...)` (with `Request::reasoning_effort(...)` for cross-provider effort), and `HttpOptions::body(serde_json::Value)` is the single raw JSON escape hatch deep-merged last:
 
 <!-- example: http_overlays#native -->
 ```rust
 let model = provider.model("gpt-4.1-mini");
-// The keys this API maps from `native`. Any other key goes to the provider as written.
-let mapped = model.api().native_keys();
 
+// Typed provider options cover stable provider knobs; raw unmapped wire fields go through `http.body`.
 let answer = client
     .text(
-        Request::prompt(model.clone(), "Say ok.").native(
-            OpenAiResponsesOptions::default()
-                .service_tier(ServiceTier::Default) // mapped: sent as service_tier
-                .extra("prompt_cache_retention", "in_memory"), // not mapped: sent as written
-        ),
+        Request::prompt(model.clone(), "Say ok.")
+            .provider_options(
+                OpenAiResponsesOptions::default().service_tier(ServiceTier::Default),
+            )
+            .http(
+                HttpOptions::default().body(json!({ "prompt_cache_retention": "in_memory" })),
+            ),
     )
     .await?;
 ```
 
 <!-- example: http_overlays#http -->
 ```rust
-let mut overlay = Map::new();
-overlay.insert("metadata".into(), json!({ "example": "overlays" }));
 let overlaid = client
     .text(
         Request::prompt(model, "Say ok.")
-            .native(
+            .provider_options(
                 OpenAiResponsesOptions::default()
                     .service_tier(ServiceTier::Default)
                     .text_verbosity(TextVerbosity::Medium),
@@ -1168,7 +1170,7 @@ let overlaid = client
             .http(
                 HttpOptions::default()
                     .header("x-request-source", "examples") // merged over the provider's headers
-                    .body(overlay), // the last word on the body, for a field nothing maps yet
+                    .body(json!({ "metadata": { "example": "overlays" } })), // single raw-JSON escape hatch
             ),
     )
     .await?;

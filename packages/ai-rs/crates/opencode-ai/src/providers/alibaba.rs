@@ -2,7 +2,7 @@
 //!
 //! Port of `packages/ai/src/providers/alibaba.ts`.
 
-use serde_json::{Map, Value, json};
+use serde_json::{Map, json};
 
 use crate::error::{AiError, AiErrorReason, Result};
 use crate::protocols::{alibaba_chat, alibaba_messages, alibaba_responses};
@@ -12,6 +12,7 @@ use crate::schema::tools::ToolDefinition;
 
 #[cfg(feature = "image")]
 pub use crate::protocols::alibaba_images::AlibabaImageOptions;
+pub use crate::schema::provider_options::{AlibabaChatOptions, AlibabaResponsesOptions};
 
 /// Alibaba Cloud region identifier (`ap-southeast-1`).
 pub const REGION_AP_SOUTHEAST_1: &str = "ap-southeast-1";
@@ -255,12 +256,12 @@ pub fn code_interpreter() -> ToolDefinition {
 }
 
 fn hosted_tool(tool_type: &str, description: &str) -> ToolDefinition {
-    let mut schema = Map::new();
-    schema.insert("type".into(), Value::String("object".into()));
-    schema.insert("properties".into(), Value::Object(Map::new()));
     let mut native = Map::new();
     native.insert("alibaba".into(), json!({ "type": tool_type }));
-    let mut def = ToolDefinition::new(tool_type, description, schema);
-    def.native = Some(native);
-    def
+    ToolDefinition::new(
+        tool_type,
+        description,
+        json!({ "type": "object", "properties": {} }),
+    )
+    .with_hosted_native(native)
 }

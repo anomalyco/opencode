@@ -360,12 +360,26 @@ pub use schema::messages::{
 };
 pub use schema::options::{
     CacheCapabilities, CacheHint, CacheHintKind, CacheMessagesPolicy, CachePolicy,
-    CachePolicyObject, CacheTarget, CacheTierConfig, Capabilities, ClientTls, Compatibility,
-    DEFAULT_CHUNK_TIMEOUT, DEFAULT_HEADERS_TIMEOUT, ExplicitCacheCapability, FreeformFormat,
-    HttpOptions, MaxTokensField, MediaInput, ModelLimits, ModelModalities, NativeMetadata,
-    NativeOptions, ReasoningBudget, ReasoningCapabilities, ReasoningDefault, ReasoningEffort,
-    RequestEncoding, Timeout, TimeoutConfig, ToolCapabilities, ToolSchemaSanitizer, ToolUpdateKind,
+    CachePolicyObject, CachePrice, CacheTarget, CacheTierConfig, CacheWritePrice, Capabilities,
+    ClientTls, Compatibility, DEFAULT_CHUNK_TIMEOUT, DEFAULT_HEADERS_TIMEOUT,
+    ExplicitCacheCapability, FreeformFormat, HttpOptions, MaxTokensField, MediaInput, ModelCost,
+    ModelLimits, ModelModalities, NativeMetadata, ReasoningBudget, ReasoningCapabilities,
+    ReasoningDefault, ReasoningEffort, RequestEncoding, TextCost, Timeout, TimeoutConfig,
+    TokenPrice, ToolCapabilities, ToolSchemaSanitizer, ToolUpdateKind, UnitCost,
 };
+#[cfg(feature = "decision")]
+pub use schema::provider_options::DecisionProviderOptions;
+#[cfg(feature = "embedding")]
+pub use schema::provider_options::EmbeddingProviderOptions;
+#[cfg(feature = "image")]
+pub use schema::provider_options::ImageProviderOptions;
+pub use schema::provider_options::ProviderOptions;
+#[cfg(feature = "speech")]
+pub use schema::provider_options::SpeechProviderOptions;
+#[cfg(feature = "transcription")]
+pub use schema::provider_options::TranscriptionProviderOptions;
+#[cfg(feature = "video")]
+pub use schema::provider_options::VideoProviderOptions;
 pub use schema::request::Request;
 pub use schema::tools::{
     Freeform, ToolChanges, ToolChoice, ToolDefinition, ToolEntry, ToolNamespace,

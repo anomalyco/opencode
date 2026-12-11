@@ -379,8 +379,11 @@ pub struct HttpOptions {
     pub query: BTreeMap<String, String>,
     /// Timeout.
     pub timeout: Option<TimeoutConfig>,
-    /// Final raw JSON overlay deep-merged over the encoded provider body.
-    pub body: Option<Map<String, Value>>,
+    /// Final raw JSON object overlay deep-merged over the encoded provider body.
+    ///
+    /// This is the single raw-JSON escape hatch for bleeding-edge provider parameters not yet
+    /// typed in provider option structs. Must be a JSON object (`serde_json::json!({ ... })`).
+    pub body: Option<Value>,
     /// Encoding.
     pub encoding: Option<RequestEncoding>,
     /// TLS.
@@ -406,9 +409,17 @@ impl HttpOptions {
         self
     }
 
-    /// Set body.
-    pub fn body(mut self, body: Map<String, Value>) -> Self {
-        self.body = Some(body);
+    /// Deep-merge a raw JSON object overlay (`serde_json::json!({ ... })`) onto the final
+    /// outbound request body. Non-object JSON values fail request validation with `InvalidRequest`.
+    pub fn body(mut self, body: impl Into<Value>) -> Self {
+        let next = body.into();
+        self.body = match (self.body.take(), next) {
+            (Some(Value::Object(mut dst)), Value::Object(src)) => {
+                deep_merge_json(&mut dst, src);
+                Some(Value::Object(dst))
+            }
+            (_, other) => Some(other),
+        };
         self
     }
 
@@ -416,6 +427,18 @@ impl HttpOptions {
     pub fn encoding(mut self, encoding: RequestEncoding) -> Self {
         self.encoding = Some(encoding);
         self
+    }
+
+    /// Borrow `self.body` as a JSON object map, returning `InvalidRequest` if a non-object value
+    /// was supplied.
+    pub(crate) fn body_object(&self) -> crate::error::Result<Option<&Map<String, Value>>> {
+        match &self.body {
+            None => Ok(None),
+            Some(Value::Object(map)) => Ok(Some(map)),
+            Some(_) => Err(crate::error::AiError::invalid_request(
+                "http.body must be a JSON object",
+            )),
+        }
     }
 
     /// Return merge.
@@ -429,13 +452,13 @@ impl HttpOptions {
             (a, b) => (*b).or(*a),
         };
         let body = match (&self.body, &overlay.body) {
-            (Some(a), Some(b)) => {
+            (Some(Value::Object(a)), Some(Value::Object(b))) => {
                 let mut merged = a.clone();
                 deep_merge_json(&mut merged, b.clone());
-                Some(merged)
+                Some(Value::Object(merged))
             }
             (Some(a), None) => Some(a.clone()),
-            (None, Some(b)) => Some(b.clone()),
+            (_, Some(b)) => Some(b.clone()),
             (None, None) => None,
         };
         Self {
@@ -590,6 +613,77 @@ pub enum CacheCapabilities {
     },
 }
 
+/// Per-token cache pricing (`read` and optional TTL-keyed `write` rates, USD per million tokens).
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct CachePrice {
+    /// Cache-read USD rate per million tokens.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub read: Option<f64>,
+    /// Cache-write USD rate per million tokens.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub write: Option<CacheWritePrice>,
+}
+
+/// Cache-write rate: either a flat USD-per-million rate or a map from TTL label (e.g. `"5m"`,
+/// `"1h"`) to rate.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(untagged)]
+#[non_exhaustive]
+pub enum CacheWritePrice {
+    /// Flat USD-per-million cache-write rate.
+    Flat(f64),
+    /// Per-TTL USD-per-million cache-write rates keyed by TTL string.
+    ByTtl(BTreeMap<String, f64>),
+}
+
+/// Token price for one direction (input or output), in USD per million tokens.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct TokenPrice {
+    /// Standard token USD rate per million tokens.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub price: Option<f64>,
+    /// Optional prompt-cache read/write rates.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cache: Option<CachePrice>,
+}
+
+/// Text token pricing for a catalog model.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct TextCost {
+    /// Input token pricing.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub input: Option<TokenPrice>,
+    /// Output token pricing.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub output: Option<TokenPrice>,
+}
+
+/// Single-rate unit pricing (e.g. web search per 1K calls).
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct UnitCost {
+    /// Unit price in USD.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub price: Option<f64>,
+}
+
+/// Typed pricing metadata advertised for a model in the bundled models.dev catalog.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct ModelCost {
+    /// Text token pricing.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub text: Option<TextCost>,
+    /// Audio token pricing.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub audio: Option<TextCost>,
+    /// Web search unit pricing.
+    #[serde(rename = "webSearch", default, skip_serializing_if = "Option::is_none")]
+    pub web_search: Option<UnitCost>,
+}
 /// Context and token limits advertised for a model in the bundled catalog.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ModelLimits {

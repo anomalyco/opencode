@@ -3,7 +3,7 @@
 use opencode_ai::providers::openai;
 use opencode_ai::{Client, FinishDetails, JsonSchema, Model, Request, Result, Tool};
 use serde::Deserialize;
-use serde_json::{Map, Value, json};
+use serde_json::json;
 
 fn json_number(_: &mut schemars::SchemaGenerator) -> schemars::Schema {
     schemars::json_schema!({ "type": "number" })
@@ -48,16 +48,14 @@ pub async fn run(client: &Client, model: Model) -> Result<FinishDetails> {
         |_input: RateInput, _ctx| async move { Ok(0.9_f64) },
     );
     // A raw JSON Schema, such as an MCP tool's: arguments arrive as `serde_json::Value`.
-    let holidays_schema: Map<String, Value> = serde_json::from_value(json!({
-        "type": "object",
-        "properties": { "country": { "type": "string" } },
-        "required": ["country"]
-    }))
-    .unwrap();
     let holidays = Tool::raw(
         "holidays",
         "List public holidays for a country.",
-        holidays_schema,
+        json!({
+            "type": "object",
+            "properties": { "country": { "type": "string" } },
+            "required": ["country"]
+        }),
     )
     .with_execute(|_input, _ctx| async move { Ok(json!(["2026-12-25"])) });
 
