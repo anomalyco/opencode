@@ -84,8 +84,8 @@ export interface ClientOptions {
   readonly middleware?: FetchMiddleware
   /**
    * Where calls with `webSocket: { session }` connect. `true` gives the client its own pool, whose sockets stay open
-   * until `dispose()`; a `WebSocket.pool(...)` is shared and lets you close a session; a connector opens one socket per
-   * request.
+   * until `dispose()` (or `await using`); a `WebSocket.pool(...)` is shared and lets you close a session; a connector
+   * opens one socket per request.
    */
   readonly webSocket?: true | WebSocket.Pool | WebSocket.Connector
 }
@@ -208,6 +208,10 @@ const make = (options: ClientOptions = {}) => {
   // Made on first use, so importing the default client makes no runtime.
   let made: ManagedRuntime.ManagedRuntime<Services, never> | undefined
   const runtime = () => (made ??= ManagedRuntime.make(clientLayer(options)))
+
+  const dispose = async () => {
+    await made?.dispose()
+  }
 
   const run = <A, E>(effect: Effect.Effect<A, E, Services>, options?: RunOptions) =>
     runtime().runPromise(abortable(scoped(effect, options?.middleware), options?.signal))
@@ -525,13 +529,14 @@ const make = (options: ClientOptions = {}) => {
       cancel: (model: TranscriptionModel, id: string, options?: RunOptions & JobOptions) =>
         run(Transcription.cancel(model, id, options), options),
     },
-    dispose: async () => made?.dispose(),
+    dispose,
+    [Symbol.asyncDispose]: dispose,
   }
 }
 
 export type Client = ReturnType<typeof make>
 
-/** Builds a client with its own `fetch` and `middleware`. `dispose()` it when done. */
+/** Builds a client with its own `fetch`, `middleware`, or `webSocket`. Close it with `dispose()` or `await using` when `webSocket: true`. */
 export const AI = { make }
 
 const clientLayer = (options: ClientOptions) => {
@@ -587,7 +592,8 @@ export const tool = <
 }
 
 /** Default client over `fetch`; its runtime is made on first use and holds nothing to dispose. */
-export const ai: Omit<Client, "dispose"> = /* @__PURE__ */ (() => Struct.omit(make(), ["dispose"]))()
+export const ai: Omit<Client, "dispose" | typeof Symbol.asyncDispose> = /* @__PURE__ */ (() =>
+  Struct.omit(make(), ["dispose", Symbol.asyncDispose]))()
 
 export type { FetchMiddleware } from "./fetch-middleware.js"
 export type {

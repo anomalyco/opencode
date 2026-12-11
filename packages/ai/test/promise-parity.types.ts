@@ -11,7 +11,7 @@ import type { ai } from "../src/effect.js"
 type Equal<A, B> = [A, B] extends [B, A] ? true : false
 type Assert<T extends Record<string, true>> = T
 
-type PromiseAI = Omit<Client, "dispose">
+type PromiseAI = Omit<Client, "dispose" | typeof Symbol.asyncDispose>
 type EffectAI = typeof ai
 // Effect values with no Promise counterpart: Promise tools throw instead of failing with `ToolFailure`, and `ai.loop`
 // runs their tools itself.
