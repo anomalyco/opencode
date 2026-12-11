@@ -32,6 +32,31 @@ export function SideThreadPanel(props: { session: MountedSession; threadID: stri
   )
 
   const messages = createMemo(() => sideThreadMessages(data().session.message.list(props.threadID)))
+
+  // Shown until the user dismisses it or a thread has handed work over once.
+  const tips = ctx.stores.tips
+
+  const handedOff = createMemo(() =>
+    messages().some(
+      (message) =>
+        message.type === "assistant" &&
+        message.content.some((content) => content.type === "tool" && content.name === "handoff"),
+    ),
+  )
+
+  createKeyed(
+    () => handedOff() && tips.value.handoff,
+    () =>
+      tips.update((draft) => {
+        draft.handoff = false
+      }),
+  )
+
+  const dismissTip = () =>
+    tips.update((draft) => {
+      draft.handoff = false
+    })
+
   const running = () => data().session.status(props.threadID) === "running"
   const request = () => data().session.permission.list(props.threadID)?.[0]
 
@@ -99,6 +124,22 @@ export function SideThreadPanel(props: { session: MountedSession; threadID: stri
         </div>
       </div>
       <div class="w-full shrink-0 px-3 pb-3">
+        <Show when={tips.value.handoff && !request()}>
+          <div
+            data-slot="session-btw-tip"
+            class="mb-2 flex items-start gap-2 rounded-lg bg-v2-background-bg-layer-01 py-2 ps-3 pe-1 text-[12px] leading-4 text-v2-text-text-muted"
+          >
+            <Icon name="comment" class="mt-px shrink-0" />
+            <span class="min-w-0 flex-1 pt-px">{ctx.t("thread.tip")}</span>
+            <IconButton
+              icon={<Icon name="close" />}
+              variant="ghost-muted"
+              class="size-6 shrink-0"
+              aria-label={ctx.t("thread.tip.dismiss")}
+              onClick={dismissTip}
+            />
+          </div>
+        </Show>
         <Show
           when={request()}
           fallback={

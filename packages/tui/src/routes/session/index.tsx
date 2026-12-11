@@ -305,6 +305,20 @@ export function Session(props: {
     kind === "reasoning" ? thinkingMode() === "hide" : kind === "exploration" ? groupExploration() : true
 
   const backShortcut = Keymap.useShortcut("session.side.back")
+  // Shown in side threads until one has handed work to its main session.
+  const [tips, updateTips] = useStorage().store("btw-tips", { initial: { handoff: true } })
+  createEffect(() => {
+    if (!tips.handoff || !mainSessionID()) return
+    const handedOff = messages().some(
+      (message) =>
+        message.type === "assistant" &&
+        message.content.some((content) => content.type === "tool" && content.name === "handoff"),
+    )
+    if (handedOff)
+      void updateTips((draft) => {
+        draft.handoff = false
+      }).catch(() => undefined)
+  })
   const backToMain = () => {
     const main = mainSessionID()
     if (main) navigate({ type: "session", sessionID: main })
@@ -1778,19 +1792,27 @@ export function Session(props: {
           <Show when={session()}>
             <Show when={mainSessionID()}>
               {(main) => (
-                <box flexShrink={0} flexDirection="row" gap={1} paddingBottom={1}>
-                  <text fg={theme.text.base} attributes={TextAttributes.BOLD} flexShrink={0}>
-                    /btw
-                  </text>
-                  <text fg={theme.text.muted} wrapMode="none" flexGrow={1} truncate>
-                    {`from ${data.session.get(main())?.title ?? "the main session"}`}
-                  </text>
-                  <Show when={backShortcut()}>
-                    {(shortcut) => (
-                      <text fg={theme.text.muted} flexShrink={0}>
-                        {`${shortcut()} back`}
-                      </text>
-                    )}
+                <box flexShrink={0} flexDirection="column" paddingBottom={1}>
+                  <box flexShrink={0} flexDirection="row" gap={1}>
+                    <text fg={theme.text.base} attributes={TextAttributes.BOLD} flexShrink={0}>
+                      /btw
+                    </text>
+                    <text fg={theme.text.muted} wrapMode="none" flexGrow={1} truncate>
+                      {`from ${data.session.get(main())?.title ?? "the main session"}`}
+                    </text>
+                    <Show when={backShortcut()}>
+                      {(shortcut) => (
+                        <text fg={theme.text.muted} flexShrink={0}>
+                          {`${shortcut()} back`}
+                        </text>
+                      )}
+                    </Show>
+                  </box>
+                  <Show when={tips.handoff}>
+                    <text fg={theme.text.muted} wrapMode="word">
+                      Tip: a side thread can't change files. Ask it to "tell the main agent to …" and it hands the work
+                      over once you approve.
+                    </text>
                   </Show>
                 </box>
               )}
