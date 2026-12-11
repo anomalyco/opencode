@@ -1,7 +1,7 @@
 export * as CodeModeRepl from "./repl.js"
 
 import { createHash } from "node:crypto"
-import { constants, zstdCompressSync, zstdDecompressSync } from "node:zlib"
+import zlib from "node:zlib"
 import { CodeMode, type Extension } from "@opencode/codemode"
 import { makeGlobalNode } from "@opencode/util/effect/app-node"
 import { and, eq, inArray, notExists, sql } from "drizzle-orm"
@@ -32,8 +32,6 @@ export const NOTICE_KIND = "repl-reset"
 export const EMPTY_NOTICE =
   "The Code Mode REPL is empty: variables, functions, and classes from earlier execute calls do not exist here (even if a compaction summary lists them). Redefine what you need before using it, and check before repeating side-effecting actions."
 
-const zstdOptions = { params: { [constants.ZSTD_c_compressionLevel]: 1 } }
-
 let cachedBuildId: string | undefined
 function currentBuildId(): string {
   if (cachedBuildId !== undefined) return cachedBuildId
@@ -44,8 +42,7 @@ function currentBuildId(): string {
 
 /** Stable identifier for the Code Mode REPL extension profile. */
 export const modeKey = (agents: boolean) => `full:${agents ? "agents" : "plain"}`
-const compress = (bytes: Uint8Array) => zstdCompressSync(bytes, zstdOptions)
-const decompress = (bytes: Uint8Array) => zstdDecompressSync(bytes)
+const zstd = makeZstd(1)
 const sha256 = (bytes: Uint8Array) => createHash("sha256").update(bytes).digest("hex")
 const locationKey = (ref: Location.Ref) => `${LocationServiceMap.canonical(ref).directory}\0${ref.workspaceID ?? ""}`
 
@@ -251,6 +248,46 @@ const cancelProgram = (program: CodeMode.Program<never, CodeMode.SnapshotError>)
     yield* Fiber.interrupt(fiber)
   })
 
+/**
+ * Async zstd keeps large REPL snapshots off the main thread. Bun's own zstd runs on its native pool (its `node:zlib`
+ * async zstd still blocks the main thread), Node's async `node:zlib` zstd runs on the libuv pool, and runtimes with
+ * neither fall back to the sync API. All three write standard zstd frames, so each reads the others' rows.
+ */
+function makeZstd(level: number) {
+  if (
+    typeof Bun !== "undefined" &&
+    typeof Bun.zstdCompress === "function" &&
+    typeof Bun.zstdDecompress === "function"
+  ) {
+    return {
+      compress: (bytes: Uint8Array) => Bun.zstdCompress(bytes, { level }),
+      decompress: (bytes: Uint8Array) => Bun.zstdDecompress(bytes),
+    }
+  }
+  const params = { [zlib.constants.ZSTD_c_compressionLevel]: level }
+  if (typeof zlib.zstdCompress === "function" && typeof zlib.zstdDecompress === "function") {
+    return {
+      compress: (bytes: Uint8Array) => {
+        // Node's async zstd leaves the content size out of the frame unless it's pledged. @types/node doesn't declare
+        // pledgedSrcSize yet, hence the options variable instead of an inline literal.
+        const options = { params, pledgedSrcSize: bytes.byteLength }
+        return new Promise<Buffer>((resolve, reject) =>
+          zlib.zstdCompress(bytes, options, (error, result) => (error ? reject(error) : resolve(result))),
+        )
+      },
+      decompress: (bytes: Uint8Array) =>
+        new Promise<Buffer>((resolve, reject) =>
+          zlib.zstdDecompress(bytes, (error, result) => (error ? reject(error) : resolve(result))),
+        ),
+    }
+  }
+  return {
+    compress: (bytes: Uint8Array) =>
+      new Promise<Buffer>((resolve) => resolve(zlib.zstdCompressSync(bytes, { params }))),
+    decompress: (bytes: Uint8Array) => new Promise<Buffer>((resolve) => resolve(zlib.zstdDecompressSync(bytes))),
+  }
+}
+
 function makeStore(db: DB | undefined, committedRefs: Set<string> | undefined): TrackedStore {
   const pending = new Map<string, PendingBlob>()
   if (db === undefined) {
@@ -262,13 +299,16 @@ function makeStore(db: DB | undefined, committedRefs: Set<string> | undefined): 
       store: {
         put: (bytes) => {
           const hash = sha256(bytes)
-          if (!memory.has(hash)) memory.set(hash, compress(bytes))
-          return hash
+          if (memory.has(hash)) return hash
+          return zstd.compress(bytes).then((data) => {
+            memory.set(hash, data)
+            return hash
+          })
         },
         get: (hash) => {
           const data = memory.get(hash)
           if (data === undefined) throw new Error(`Missing REPL blob ${hash}.`)
-          return decompress(data)
+          return zstd.decompress(data)
         },
       },
     }
@@ -281,14 +321,15 @@ function makeStore(db: DB | undefined, committedRefs: Set<string> | undefined): 
     store: {
       put: (bytes) => {
         const hash = sha256(bytes)
-        if (!pending.has(hash) && !tracked.committedRefs?.has(hash)) {
-          pending.set(hash, { bytes: bytes.byteLength, data: compress(bytes) })
-        }
-        return hash
+        if (pending.has(hash) || tracked.committedRefs?.has(hash)) return hash
+        return zstd.compress(bytes).then((data) => {
+          pending.set(hash, { bytes: bytes.byteLength, data })
+          return hash
+        })
       },
       get: (hash) => {
         const staged = pending.get(hash)
-        if (staged !== undefined) return decompress(staged.data)
+        if (staged !== undefined) return zstd.decompress(staged.data)
         return Effect.runPromise(
           Effect.suspend(() =>
             db
@@ -300,11 +341,9 @@ function makeStore(db: DB | undefined, committedRefs: Set<string> | undefined): 
         ).then(
           (row) => {
             if (row === undefined) throw new CodeMode.SnapshotError(`Missing REPL blob ${hash}.`)
-            try {
-              return decompress(row.data)
-            } catch {
+            return zstd.decompress(row.data).catch(() => {
               throw new CodeMode.SnapshotError(`Unreadable REPL blob ${hash}.`)
-            }
+            })
           },
           (error) => {
             tracked.readError = error
@@ -398,13 +437,13 @@ const saveRow = Effect.fnUntraced(function* (
     readonly build: string
     readonly visibleSeq: number
     readonly raw: Uint8Array
+    readonly compressed: Buffer
     /** Every store key the snapshot references (its header's `session.storeKeys`). */
     readonly keys: ReadonlyArray<string>
     readonly store: TrackedStore
     readonly now: number
   },
 ) {
-  const compressed = compress(input.raw)
   const metadata = { mode: input.modeKey, build: input.build }
   const nextKeys = new Set(input.keys)
   const stagedBlobs: Array<{ readonly hash: string; readonly bytes: number; readonly data: Buffer }> = []
@@ -423,7 +462,7 @@ const saveRow = Effect.fnUntraced(function* (
           .values({
             session_id: input.sessionID,
             visible_seq: input.visibleSeq,
-            root_blob: compressed,
+            root_blob: input.compressed,
             bytes: input.raw.byteLength,
             metadata,
             time_updated: input.now,
@@ -432,7 +471,7 @@ const saveRow = Effect.fnUntraced(function* (
             target: CodeModeReplSessionTable.session_id,
             set: {
               visible_seq: sql`MAX(${CodeModeReplSessionTable.visible_seq}, ${input.visibleSeq})`,
-              root_blob: compressed,
+              root_blob: input.compressed,
               bytes: input.raw.byteLength,
               metadata,
               time_updated: input.now,
@@ -802,6 +841,7 @@ export const make = Effect.gen(function* () {
       // Never guess the keys: an empty list would drop the refs of every unloaded binding.
       const keys = snapshot.value.header.session?.storeKeys
       if (keys === undefined) return yield* Effect.die(new Error("The REPL snapshot lists no store keys."))
+      const compressed = yield* Effect.promise(() => zstd.compress(raw))
       let visibleSeq = entry.maxVisibleSeq
       for (const batch of DatabaseBatch.batches([...entry.pendingMessageIDs], 1, 1)) {
         const rows = yield* db
@@ -819,6 +859,7 @@ export const make = Effect.gen(function* () {
         build: snapshot.value.header.build,
         visibleSeq,
         raw,
+        compressed,
         keys,
         store: entry.store,
         now: nowMs(),
@@ -1348,7 +1389,9 @@ export const make = Effect.gen(function* () {
                 const tracked = makeStore(input.db, undefined)
                 const current = row.metadata?.mode === input.modeKey && row.metadata?.build === currentBuildId()
                 // Rows from another mode or build are discarded below, so don't pay to decompress them.
-                const raw = current ? yield* Effect.try(() => decompress(row.root_blob)).pipe(Effect.option) : undefined
+                const raw = current
+                  ? yield* Effect.tryPromise(() => zstd.decompress(row.root_blob)).pipe(Effect.option)
+                  : undefined
                 const restored =
                   raw?._tag === "Some"
                     ? yield* input.runtime.experimental
