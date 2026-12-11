@@ -3,8 +3,7 @@ import { AI, ai, Message, tool } from "@opencode/ai/effect"
 import { openai } from "@opencode/ai/providers"
 
 // #region async-tools
-const base = openai().model("gpt-6-luna")
-const model = { ...base, capabilities: { ...base.capabilities, tools: { ...base.capabilities?.tools, async: true } } }
+const model = openai().model("gpt-6-luna")
 
 const weather = tool({
   name: "get_weather",

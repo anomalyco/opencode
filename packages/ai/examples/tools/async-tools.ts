@@ -5,9 +5,9 @@ import { openai } from "@opencode/ai/providers"
 export async function main(fetch?: typeof globalThis.fetch) {
   const ai = AI.make({ fetch })
   // #region async-tools
-  // The bundled catalog doesn't mark GPT-6 as taking async tools yet, so set the capability with a spread.
-  const base = openai().model("gpt-6-luna")
-  const model = { ...base, capabilities: { ...base.capabilities, tools: { ...base.capabilities?.tools, async: true } } }
+  // GPT-6 takes async tools: a call can answer later while the model keeps working.
+
+  const model = openai().model("gpt-6-luna")
 
   const weather = tool({
     name: "get_weather",

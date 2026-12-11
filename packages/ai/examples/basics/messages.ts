@@ -19,11 +19,10 @@ import { openai } from "@opencode/ai/providers"
 // which sends with `globalThis.fetch`.
 export async function main() {
   // #region messages
-  // Text-like parts take their text first; the others take one object.
   const call = ToolCallPart.make({ id: "call_1", name: "weather", input: { city: "Paris" } })
   const messages = [
-    Message.user([TextPart.make("What's the weather in Paris?")]),
-    Message.assistant([ReasoningPart.make("I should call the weather tool."), call]),
+    Message.user([TextPart.make({ text: "What's the weather in Paris?" })]),
+    Message.assistant([ReasoningPart.make({ text: "I should call the weather tool." }), call]),
     Message.tool(ToolResultPart.make({ id: call.id, name: call.name, result: { celsius: 18 } })),
     // An operator instruction at this point in the conversation, distinct from `system`.
     Message.system("Answer in French from now on."),
@@ -32,7 +31,7 @@ export async function main() {
   ]
   const request = ai.request({
     model: openai().model("gpt-5.4-mini"),
-    system: [SystemPart.make("You are concise.", { cache: { type: "ephemeral" } })],
+    system: [SystemPart.make({ text: "You are concise.", cache: { type: "ephemeral" } })],
     messages,
     tools: [ToolDefinition.make({ name: "weather", description: "Get the weather.", inputSchema: { type: "object" } })],
     cache: { tools: false, messages: { tail: 2 }, ttl: "1h" },
