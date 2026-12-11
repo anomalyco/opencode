@@ -316,6 +316,15 @@ describe("Patch", () => {
     )
   })
 
+  test("explains misplaced patch markers when expected lines cannot be found", () => {
+    const chunks = parse("*** Begin Patch\n*** Update File: file.txt\n -old\n +new\n*** End Patch")
+    const update = chunks[0]!
+    if (update.type !== "update") throw new Error("expected an update")
+    expect(() => Patch.derive(update.path, update.chunks, "old\n")).toThrow(
+      "Check that patch additions and removals start with '+' or '-' in the first column.",
+    )
+  })
+
   test("prefers a later exact match over an earlier normalized match", () => {
     expect(
       Patch.derive(

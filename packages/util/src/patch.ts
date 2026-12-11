@@ -336,7 +336,12 @@ function computeReplacements(lines: ReadonlyArray<string>, path: string, chunks:
         chunk.oldLines.length === 1 ? "an expected blank line" : `${chunk.oldLines.length} consecutive blank lines`
       throw new Error(`Failed to find ${expected} in ${path}`)
     }
-    if (found === -1) throw new Error(`Failed to find expected lines in ${path}:\n${chunk.oldLines.join("\n")}`)
+    if (found === -1) {
+      const hint = chunk.oldLines.some((line) => /^\s*[+-]/.test(line))
+        ? "\nCheck that patch additions and removals start with '+' or '-' in the first column."
+        : ""
+      throw new Error(`Failed to find expected lines in ${path}:\n${chunk.oldLines.join("\n")}${hint}`)
+    }
     replacements.push([found, oldLines.length, newLines])
     lineIndex = found + oldLines.length
   }
