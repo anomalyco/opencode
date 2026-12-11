@@ -1,24 +1,33 @@
 import { Schema } from "effect"
+import { withStatics } from "@opencode/schema/schema"
 
 /** Stable string identifier for a protocol implementation. */
 export const ProtocolID = Schema.String
-export type ProtocolID = Schema.Schema.Type<typeof ProtocolID>
+export type ProtocolID = string
 
 /** Stable string identifier for the runnable route. */
 export const RouteID = Schema.String
-export type RouteID = Schema.Schema.Type<typeof RouteID>
+export type RouteID = string
 
-export const ModelID = Schema.String.pipe(Schema.brand("AI.ModelID"))
-export type ModelID = typeof ModelID.Type
+declare const ModelIDSymbol: unique symbol
+export type ModelID = string & { readonly [ModelIDSymbol]: "AI.ModelID" }
+export const ModelID: Schema.Codec<ModelID, string> & { readonly make: (value: string) => ModelID } = withStatics(
+  Schema.String as unknown as Schema.Codec<ModelID, string>,
+  { make: (value: string) => Schema.decodeUnknownSync(Schema.String)(value) as ModelID },
+)
 
-export const ProviderID = Schema.String.pipe(Schema.brand("AI.ProviderID"))
-export type ProviderID = typeof ProviderID.Type
+declare const ProviderIDSymbol: unique symbol
+export type ProviderID = string & { readonly [ProviderIDSymbol]: "AI.ProviderID" }
+export const ProviderID: Schema.Codec<ProviderID, string> & { readonly make: (value: string) => ProviderID } =
+  withStatics(Schema.String as unknown as Schema.Codec<ProviderID, string>, {
+    make: (value: string) => Schema.decodeUnknownSync(Schema.String)(value) as ProviderID,
+  })
 
 export const ResponseID = Schema.String
-export type ResponseID = Schema.Schema.Type<typeof ResponseID>
+export type ResponseID = string
 
 export const ContentBlockID = Schema.String
-export type ContentBlockID = Schema.Schema.Type<typeof ContentBlockID>
+export type ContentBlockID = string
 
 export const ToolCallID = Schema.String
-export type ToolCallID = Schema.Schema.Type<typeof ToolCallID>
+export type ToolCallID = string

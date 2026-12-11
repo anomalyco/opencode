@@ -44,7 +44,7 @@ export interface Event {
  * Pool settings. The Effect API takes any `Duration.Input` for a time, where a number is milliseconds; the Promise API
  * takes milliseconds.
  */
-export interface Settings<Time = Duration.Input> {
+export interface Settings<Time = Duration.Input, Request = LLMRequest> {
   /** Defaults to the `WebSocketConstructor` in context, else the global `WebSocket`. */
   readonly connector?: Connector
   /** 15 seconds by default. */
@@ -56,13 +56,13 @@ export interface Settings<Time = Duration.Input> {
   readonly closeIdleAfter?: Time
   readonly onEvent?: (event: Event) => Effect.Effect<void>
   /** Its result selects the socket, so changed headers open a new one. */
-  readonly onHandshake?: (input: Handshake & Served) => Effect.Effect<Handshake>
-  readonly onSend?: (input: Served & { readonly frame: string }) => Effect.Effect<string>
-  readonly onReceive?: (input: Served & { readonly frame: string }) => Effect.Effect<string>
+  readonly onHandshake?: (input: Handshake & Served<Request>) => Effect.Effect<Handshake>
+  readonly onSend?: (input: Served<Request> & { readonly frame: string }) => Effect.Effect<string>
+  readonly onReceive?: (input: Served<Request> & { readonly frame: string }) => Effect.Effect<string>
 }
 
 /** A hook's session, and the request with its model's options merged (set by every built-in API). */
-export type Served = { readonly session: string; readonly request?: LLMRequest }
+export type Served<Request = LLMRequest> = { readonly session: string; readonly request?: Request }
 
 /** A call's socket session. Times are like `Settings`'. */
 export interface Options<Time = Duration.Input> {

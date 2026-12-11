@@ -1,5 +1,5 @@
-import { Effect, JsonSchema, Schema, Stream } from "effect"
-import type { StandardSchemaV1 } from "effect/StandardSchema"
+import { Effect, Stream } from "effect"
+import type { StandardSchemaV1 } from "./standard-schema.js"
 import { tryRequest } from "./media-model.js"
 import { AI } from "./ai.js"
 import {
@@ -29,6 +29,7 @@ import {
   type Finish,
   ToolChoice,
   Usage,
+  type JsonSchema,
   type NativeOptionsOf,
   type GenerationOptionsFields,
   type LLMRequest,
@@ -45,6 +46,7 @@ import {
   type AnyTool,
   type ExecutableTool,
   type PromiseExecutableTool,
+  type PromiseTool,
   type Tool,
   type ToolSchema,
 } from "./tool.js"
@@ -57,22 +59,26 @@ export type LLMRequestInput<
   Model extends LanguageModel = LanguageModel,
   Tools extends RequestTools = RequestTools,
   Choice extends ToolChoice.Input = ToolChoice.Input,
-> = TextRequestFields<Model, Tools, Choice> & PromptOrMessages
+  MessageInput = Message.Input,
+> = TextRequestFields<Model, Tools, Choice> & PromptOrMessages<MessageInput>
 
 /**
  * What `text` and `object` take: plain input without `tools` or `toolChoice`, never a built `LLMRequest` (which
  * always carries `tools`). Callers with a built request use `generate`, `stream` or `loop`.
  */
-export type TextInput<Model extends LanguageModel = LanguageModel> = Omit<
+export type TextInput<Model extends LanguageModel = LanguageModel, MessageInput = Message.Input> = Omit<
   TextRequestFields<Model>,
   "tools" | "toolChoice"
 > & {
   readonly tools?: never
   readonly toolChoice?: never
-} & PromptOrMessages
+} & PromptOrMessages<MessageInput>
 
 /** What a request's `tools` takes. */
 export type RequestTools = ReadonlyArray<AnyTool | ToolEntryInput>
+
+/** What a Promise request's `tools` takes: Promise tools and wire entries only. */
+export type PromiseRequestTools = ReadonlyArray<PromiseTool | ToolEntryInput>
 
 /**
  * What `loop`'s `tools` takes: tools it can run, which need `execute`, and wire entries such as hosted provider tools,
@@ -80,6 +86,9 @@ export type RequestTools = ReadonlyArray<AnyTool | ToolEntryInput>
  * result.
  */
 export type LoopTools = ReadonlyArray<ExecutableTool | PromiseExecutableTool | ToolEntryInput>
+
+/** What the Promise `loop`'s `tools` takes: executable Promise tools and wire entries only. */
+export type PromiseLoopTools = ReadonlyArray<PromiseExecutableTool | ToolEntryInput>
 
 /**
  * The names a request's `toolChoice` may force: the literal name of each `tool(...)`, or any string when a tool's name
@@ -104,9 +113,9 @@ type CheckedChoice<Choice, Tools> = Choice extends { readonly type: "tool"; read
   : unknown
 
 /** Exactly one of `prompt`, a single user message, or `messages`, the full conversation. */
-export type PromptOrMessages =
+export type PromptOrMessages<MessageInput = Message.Input> =
   | { readonly prompt: Message.UserContentInput; readonly messages?: never }
-  | { readonly messages: ReadonlyArray<Message | Message.Input>; readonly prompt?: never }
+  | { readonly messages: ReadonlyArray<Message | MessageInput>; readonly prompt?: never }
 
 interface TextRequestFields<
   Model extends LanguageModel,
@@ -133,13 +142,10 @@ interface TextRequestFields<
  * An Effect Schema or a Standard Schema (Zod, Valibot, ArkType) decodes and types `object`; a raw JSON Schema leaves it
  * `unknown`. A Standard Schema must also implement Standard JSON Schema, as tool inputs must.
  */
-export type OutputSchema = ToolSchema<unknown> | StandardSchemaV1 | JsonSchema.JsonSchema
+export type OutputSchema = ToolSchema<unknown> | StandardSchemaV1 | JsonSchema
 
-export type OutputType<S extends OutputSchema> = S extends Schema.Top
-  ? Schema.Schema.Type<S>
-  : S extends StandardSchemaV1
-    ? StandardSchemaV1.InferOutput<S>
-    : unknown
+export type OutputType<S extends OutputSchema> =
+  S extends ToolSchema<infer T> ? T : S extends StandardSchemaV1 ? StandardSchemaV1.InferOutput<S> : unknown
 
 export type ObjectResponse<T> = TextResponse & { readonly object: T }
 
@@ -277,8 +283,9 @@ export type LLMLoopInput<
   Model extends LanguageModel = LanguageModel,
   Tools extends LoopTools = LoopTools,
   Choice extends ToolChoice.Input = ToolChoice.Input,
+  MessageInput = Message.Input,
 > = Omit<TextRequestFields<Model, Tools, Choice>, "tools"> &
-  PromptOrMessages & {
+  PromptOrMessages<MessageInput> & {
     readonly tools: Tools
     /**
      * Called after each step that has tool calls, with every step's response; returning `true` ends the loop without
