@@ -101,9 +101,11 @@ export const make = (
     const native = yield* OpenResponses.lowerConversation(folded, adapter)
     const generation = OpenResponses.lowerGeneration(request)
     const tools = folded.tools.length === 0 ? undefined : yield* lowerTools(folded)
-    const decoded = yield* ProviderShared.validateWith(Schema.decodeUnknownEffect(Body))(
+    // Unknown `native` keys and `http.body` layer on as they do for `/responses`, then only the fields `/compact` accepts
+    // are kept: both are written for the step request.
+    const body = yield* ProviderShared.validateWith(Schema.decodeUnknownEffect(Body))(
       mergeJsonRecords(
-        {
+        Protocol.withNative(api.protocol, request, {
           ...native,
           service_tier: generation.service_tier,
           reasoning: generation.reasoning,
@@ -112,11 +114,10 @@ export const make = (
           parallel_tool_calls: generation.parallel_tool_calls,
           tools,
           prompt_cache_key: generation.prompt_cache_key,
-        },
+        }),
         request.http?.body,
       ),
     )
-    const body = Protocol.withNative(api.protocol, request, decoded)
     const url = yield* Endpoint.render(endpoint(api), { request, body: native })
     url.pathname = `${url.pathname.replace(/\/$/, "")}/compact`
     const parts = yield* HttpTransport.jsonRequestParts({

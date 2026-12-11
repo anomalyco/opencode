@@ -321,6 +321,36 @@ for (const overlay of [undefined, { service_tier: "priority", prompt_cache_key: 
   )
 }
 
+testEffect(
+  dynamicResponse(({ text, respond }) =>
+    Effect.sync(() => {
+      expect(JSON.parse(text)).toEqual({
+        model: "fixture",
+        input: [{ type: "message", role: "user", content: [{ type: "input_text", text: "hello" }] }],
+        service_tier: "flex",
+        include: ["reasoning.encrypted_content"],
+        prompt_cache_retention: "24h",
+        prompt_cache_options: { mode: "explicit" },
+      })
+      return respond(JSON.stringify({ object: "response.compaction", output: [checkpoint] }))
+    }),
+  ),
+).effect("compact sends only fields it accepts from native and http.body, with http.body winning", () =>
+  ai.compact(
+    ai.request({
+      model: OpenAI.openai({ apiKey: "test" }).model("fixture"),
+      prompt: "hello",
+      native: {
+        serviceTier: "flex",
+        future_native: 1,
+        prompt_cache_retention: "in-memory",
+        prompt_cache_options: { mode: "explicit" },
+      },
+      http: { body: { future_http: 2, prompt_cache_retention: "24h" } },
+    }),
+  ),
+)
+
 for (const item of [
   { type: "unknown_provider_item", data: "do not hide in a compaction part" },
   {
