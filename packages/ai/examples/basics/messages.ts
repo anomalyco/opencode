@@ -4,7 +4,6 @@ import {
   EffortPart,
   Message,
   ModelID,
-  ProviderID,
   ReasoningEfforts,
   ReasoningPart,
   SystemPart,
@@ -27,7 +26,7 @@ export async function main() {
     // An operator instruction at this point in the conversation, distinct from `system`.
     Message.system("Answer in French from now on."),
     Message.effort({ effort: "low" }),
-    Message.assistant([CompactionPart.make({ provider: ProviderID.make("anthropic"), text: "Summary so far..." })]),
+    Message.assistant([CompactionPart.make({ provider: "anthropic", text: "Summary so far..." })]),
   ]
   const request = ai.request({
     model: openai().model("gpt-5.4-mini"),

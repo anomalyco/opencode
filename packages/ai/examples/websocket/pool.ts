@@ -1,4 +1,4 @@
-import { AI, Message, WebSocket } from "@opencode/ai"
+import { AI, Message, WebSocket, type AssistantMessage, type UserMessage } from "@opencode/ai"
 import { openai } from "@opencode/ai/providers"
 
 export async function main(fetch?: typeof globalThis.fetch, connector?: WebSocket.Connector) {
@@ -18,7 +18,7 @@ export async function main(fetch?: typeof globalThis.fetch, connector?: WebSocke
   const ai = AI.make({ fetch, webSocket: pool })
 
   const model = openai().model("gpt-4.1-mini")
-  const messages: Array<Message> = [Message.user("Remember the number 7. Reply with ok.")]
+  const messages: Array<UserMessage | AssistantMessage> = [Message.user("Remember the number 7. Reply with ok.")]
   const first = await ai.generate({ model, messages }, { webSocket: { session: "chat-123" } })
   messages.push(first.message, Message.user("Which number did I ask you to remember?"))
   const second = await ai.generate({ model, messages }, { webSocket: { session: "chat-123", idleTimeout: 60_000 } })
