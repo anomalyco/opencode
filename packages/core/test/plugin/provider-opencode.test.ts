@@ -1211,7 +1211,7 @@ describe("OpencodePlugin", () => {
           yield* eventually(
             Effect.sync(() => hook.pollUnsafe()),
             (exit) => exit !== undefined,
-          ).pipe(Effect.catch(() => Effect.fail(new Error("the refusal waited for a busy config load"))))
+          ).pipe(Effect.mapError(() => new Error("the refusal waited for a busy config load")))
           expect(yield* Fiber.join(hook)).toEqual({ status: 429, body: refusal })
           expect(state.requests).toBe(2)
 
