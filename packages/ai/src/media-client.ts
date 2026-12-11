@@ -76,7 +76,7 @@ export const operations = <Req extends ModelRequest, Event, Response>(
       const route = routeFor(request.model, request.apiKey)
       if (route.kind !== "queued") return route.generate(request, execute)
       return polling(options).pipe(
-        Effect.flatMap((poll) => start(request).pipe(Effect.flatMap((started) => wait(started, poll)))),
+        Effect.flatMap((poll) => route.start(request, execute).pipe(Effect.flatMap((started) => wait(started, poll)))),
       )
     },
     stream: (request, options) => {
@@ -86,7 +86,9 @@ export const operations = <Req extends ModelRequest, Event, Response>(
         return Stream.unwrap(
           polling(options).pipe(
             Effect.flatMap((poll) =>
-              start(request).pipe(Effect.map((started) => resultEvents(started, input.responseEvents, poll))),
+              route
+                .start(request, execute)
+                .pipe(Effect.map((started) => resultEvents(started, input.responseEvents, poll))),
             ),
           ),
         )

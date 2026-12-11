@@ -1,4 +1,5 @@
 import { Option, Schema, SchemaGetter } from "effect"
+import { ProviderID } from "./schema/ids.js"
 import { AIError, type HttpContext, type HttpRateLimitDetails } from "./schema/errors.js"
 import { awsErrorType, providerCodes, reportedCode } from "./utils/provider-codes.js"
 
@@ -327,3 +328,6 @@ export function classifyProviderFailure(input: ProviderFailure): AIError["reason
     return new AIError.InvalidRequest(details)
   return new AIError.Provider({ ...details, problem: "unknown" })
 }
+
+export const configurationError = (provider: string, message: string) =>
+  new AIError({ reason: new AIError.ProviderConfiguration({ provider: ProviderID.make(provider), message }) })
