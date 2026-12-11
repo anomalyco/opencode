@@ -55,12 +55,13 @@ pub(super) struct LayoutCtx<'a> {
     pub(super) under_project: bool,
     pub(super) under_server: bool,
     pub(super) named_project: bool,
+    pub(super) age: Option<&'a str>,
 }
 
 /// Resolves a session's server display label from the collected `NavServer` list, falling back to
 /// `servers::registry::label_of` (which yields display name or stripped address;
 /// `packages/app/src/shell/navigation/row.tsx:463`).
-fn server_name(s: &App, servers: &[NavServer], key: &opencode_kit::servers::ServerKey) -> String {
+pub(super) fn server_name(s: &App, servers: &[NavServer], key: &opencode_kit::servers::ServerKey) -> String {
     servers
         .iter()
         .find(|srv| srv.key == *key && !srv.name.is_empty())
@@ -136,8 +137,7 @@ impl LayoutCtx<'_> {
                 let node = if is_slot_status(sr.status) {
                     if !include_spinner && sr.status == Status::Working { (line.len() == 1).then(|| el().size(0.0, 14.0)) } else { status_mark(p, sr.status) }
                 } else {
-                    let age = crate::switcher::relative_time(s.now_minute_ms(), info.activity);
-                    (!age.is_empty()).then(|| text(age).font(SUB_META).color(p.faint))
+                    self.age.filter(|a| !a.is_empty()).map(|age| text(age.to_owned()).font(SUB_META).color(p.faint))
                 };
                 if let Some(node) = node { out.push(node); }
             }

@@ -23,7 +23,7 @@ use super::surfaces::{hash_dep_scoped, render_opt_lazy};
 use crate::App;
 use crate::palette::Pal;
 use crate::plugin_host::services::map;
-use crate::plugin_host::{Plugin, Tier, cx, dormant, epoch};
+use crate::plugin_host::{Plugin, Tier, cx, dormant, window_slots_epoch};
 use crate::route::Route;
 
 /// Explicit per-edge lifecycle state machine for `window.bottom` and `window.right`.
@@ -235,7 +235,8 @@ fn scan_window_slot(app: &App, at: SlotName) -> SlotScan {
             _ => "slot:window.",
         };
         (
-            epoch(),
+            window_slots_epoch(),
+            opencode_i18n::locale().id(),
             *app.appearance_state.reduced_motion,
             super::tooltip::slot_version(app, tip_prefix),
         )

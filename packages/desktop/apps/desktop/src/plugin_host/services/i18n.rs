@@ -27,5 +27,5 @@ pub fn locale_changed(app: &crate::App) {
             opencode_plugin_runtime::i18n::clear_vm(script);
         }
     }
-    crate::plugin_host::bump();
+    crate::plugin_host::bump_all_scopes();
 }

@@ -85,36 +85,51 @@ pub(super) fn render_section_rows(
 }
 
 fn render_draft_row(p: &Pal, d: &DraftRow, pos: usize, size: usize) -> El {
-    let uid = d.uid.clone();
-    let title = crate::tabs::draft_title(Some(&d.draft.preview));
-    row()
-        .key(format!("nav-draft-{}", d.draft.id))
-        .role("button")
-        .label(title.clone())
-        .focus_selected(d.selected)
-        .position_in_set(pos, size)
-        .w_full()
-        .h(28.0)
-        .px(8.0)
-        .gap(8.0)
-        .center_y()
-        .radius(6.0)
-        .clip_x()
-        .fill(if d.selected { p.pressed } else { Color::TRANSPARENT })
-        .hover(if d.selected { p.pressed } else { p.hover })
-        .focus_inset(p)
-        .on_press(move |s: &mut App, tx: &mut Tx| s.select_tab(&uid, tx))
-        .child(icon(&ic::EDIT, 14.0).color(p.icon_muted))
-        .child(
-            text(title)
-                .font(if d.selected { UI_MED } else { UI })
-                .color(p.text)
-                .grow(1.0)
-                .shrink()
-                .min_w(0.0)
-                .truncate()
-                .dir(rune::Direction::Auto),
+    let draft_key = format!("nav-draft-{}", d.draft.id);
+    let ver = {
+        use std::hash::{Hash, Hasher};
+        let mut h = std::hash::DefaultHasher::new();
+        (
+            (p.theme, p.generation, p.dark, p.forced, p.readable, opencode_ui::readability::stamp()),
+            opencode_i18n::locale().id(),
+            session_view::scroller::device_scale().to_bits(),
+            (d.uid.as_str(), d.draft.id.as_ref(), d.draft.preview.as_ref(), d.selected, pos, size),
         )
+            .hash(&mut h);
+        h.finish()
+    };
+    rune::memo(draft_key.as_str(), ver, || {
+        let uid = d.uid.clone();
+        let title = crate::tabs::draft_title(Some(&d.draft.preview));
+        row()
+            .key(draft_key.clone())
+            .role("button")
+            .label(title.clone())
+            .focus_selected(d.selected)
+            .position_in_set(pos, size)
+            .w_full()
+            .h(28.0)
+            .px(8.0)
+            .gap(8.0)
+            .center_y()
+            .radius(6.0)
+            .clip_x()
+            .fill(if d.selected { p.pressed } else { Color::TRANSPARENT })
+            .hover(if d.selected { p.pressed } else { p.hover })
+            .focus_inset(p)
+            .on_press(move |s: &mut App, tx: &mut Tx| s.select_tab(&uid, tx))
+            .child(icon(&ic::EDIT, 14.0).color(p.icon_muted))
+            .child(
+                text(title)
+                    .font(if d.selected { UI_MED } else { UI })
+                    .color(p.text)
+                    .grow(1.0)
+                    .shrink()
+                    .min_w(0.0)
+                    .truncate()
+                    .dir(rune::Direction::Auto),
+            )
+    })
 }
 
 fn render_subagent_more(p: &Pal, nesting: Nesting, more: SubagentMore) -> El {
@@ -137,6 +152,37 @@ fn render_subagent_more(p: &Pal, nesting: Nesting, more: SubagentMore) -> El {
         )
 }
 
+/// Pure line-count and avatar-position summary for a detailed row so parent guide stems can be
+/// computed without entering `render_session_row`'s `rune::memo` on hits.
+fn detailed_line_meta(
+    sr: &SessionRow,
+    layout: &RowLayout,
+    servers_multi: bool,
+    under_project: bool,
+    under_server: bool,
+) -> (usize, bool) {
+    let info = &sr.session;
+    let shows = |item: RowItem| match item {
+        RowItem::Title | RowItem::Time => true,
+        RowItem::ProjectName => !under_project && !info.project_name.is_empty(),
+        RowItem::Branch => info.branch.is_some() || info.detached,
+        RowItem::Worktree => info.worktree.is_some(),
+        RowItem::Server => !under_server && servers_multi,
+        RowItem::Subagents => info.running_children > 0,
+    };
+    let mut visible = 0usize;
+    let mut last_first: Option<RowItem> = None;
+    for lane in layout.visible_lines() {
+        if let Some(first) = lane.iter().copied().find(|&item| shows(item)) {
+            visible += 1;
+            last_first = Some(first);
+        }
+    }
+    let named_project = !under_project && layout.form(FormItem::ProjectName) != ItemForm::Text;
+    let avatar_on_last = named_project && !sr.hidden_until_reply && last_first == Some(RowItem::ProjectName);
+    (visible, avatar_on_last)
+}
+
 #[allow(clippy::too_many_arguments)]
 fn render_session_row(
     s: &App,
@@ -152,122 +198,220 @@ fn render_session_row(
     actions: &[RowAction],
 ) -> El {
     let info = &sr.session;
-    let title = crate::tabs::tab_title(&info.title);
     let nesting = nesting_of(layout, under_project);
-    let start = row_start(nesting, sr.depth);
-    let (srv_open, id_open) = (info.server.clone(), info.id.clone());
-    let (srv_hover, id_hover) = (info.server.clone(), info.id.clone());
-    let (srv_menu, id_menu, archived, pinned, archive_action) = (
-        info.server.clone(),
-        info.id.clone(),
-        sr.archived,
-        sr.pinned,
-        ArchiveAction::for_row(sr),
-    );
-    let uid_menu = sr.uid().to_owned();
-    let act_menu = info.activity;
+    let detailed = layout.is_some();
+    let servers_multi = servers.len() > 1;
+    let (visible_line_count, avatar_on_last_line) = match layout {
+        Some(base_layout) => detailed_line_meta(sr, base_layout, servers_multi, under_project, under_server),
+        None => (1usize, false),
+    };
     let target_mark = Target::on(&info.server, &info.id, Spot::Row);
     let marked = s.kernel.slots.get(&crate::session_menu::MENUS).on.as_ref() == Some(&target_mark);
     let muted = crate::session_menu::preferences::muted(&info.server, &info.id);
-    let act_count = visible_action_count(sr, actions);
-    let end_clear = actions_clear(act_count);
-    let always_show_actions = act_count > 0 && (marked || session_view::style::hover_none());
-    let hover_actions = act_count > 0 && !always_show_actions;
-    let inline = inline_actions(p, sr, actions, always_show_actions);
-    let detailed = layout.is_some();
-    let mut visible_line_count = 1usize;
-    let mut avatar_on_last_line = false;
-    let make_title = || {
-        text(title.clone())
-            .font(if sr.selected { UI_MED } else { UI })
-            .color(if sr.archived { p.faint } else { p.text })
-            .grow(1.0)
-            .shrink()
-            .min_w(0.0)
-            .truncate()
-            .dir(rune::Direction::Auto)
+    let sel_key = format!("nav:{}", sr.session.key);
+    let multi_selected = crate::view::sidebar::selection::is_selected(s, &sel_key);
+    let hover_none = session_view::style::hover_none();
+    let age_label = layout
+        .filter(|l| !is_slot_status(sr.status) && l.visible_lines().into_iter().any(|lane| lane.contains(&RowItem::Time)))
+        .map(|_| crate::switcher::relative_time(s.now_minute_ms(), info.activity));
+    let needs_project = (!detailed && !under_project && sr.depth == 0)
+        || (detailed
+            && !under_project
+            && !info.project_name.is_empty()
+            && layout.is_some_and(|l| l.form(FormItem::ProjectName) != ItemForm::Text));
+    let project_key = needs_project
+        .then(|| session_project(s, sr))
+        .flatten()
+        .map(|pr| (pr.id.as_str(), pr.name.as_str(), pr.directory.as_str(), pr.icon.source(&pr.id), pr.icon.color.as_str()));
+    let server_label = (detailed && !under_server && servers_multi)
+        .then(|| items::server_name(s, servers, &info.server));
+    let row_key = format!("nav-row-{}", sr.uid());
+    let row_ver = {
+        use std::hash::{Hash, Hasher};
+        let mut h = std::hash::DefaultHasher::new();
+        let layout_key = layout.map(|l| {
+            (&l.line1, &l.line2, &l.line3, &l.hidden, l.branch_form, l.worktree_form, l.server_form, l.project_name_form)
+        });
+        (
+            (p.theme, p.generation, p.dark, p.forced, p.readable, opencode_ui::readability::stamp()),
+            opencode_i18n::locale().id(),
+            session_view::scroller::device_scale().to_bits(),
+            hover_none,
+            (crate::icons::finish(s), rune::Tracked::id(&s.appearance_state.icons), rune::Tracked::version(&s.appearance_state.icons)),
+            (&*info.key, &*info.uid, info.server.as_str(), info.id.as_str(), info.parent_id.as_deref(), &*info.title),
+            (&*info.directory, info.project_id.as_deref(), &*info.project_name, project_key, info.branch.as_deref(), info.detached, info.worktree.as_deref()),
+            (info.running_children, info.status, info.activity, info.archived, info.hidden),
+            (sr.status, sr.depth, sr.pinned, sr.selected, sr.archived, sr.hidden_until_reply, ArchiveAction::for_row(sr)),
+            (pos, size, under_project, under_server, marked, muted, multi_selected),
+            (layout_key, actions, servers_multi, server_label.as_deref(), age_label.as_deref()),
+        )
+            .hash(&mut h);
+        h.finish()
     };
 
-    let body = if let Some(base_layout) = layout {
-        let ctx = LayoutCtx {
-            s, p, sr, title: &title, layout: base_layout, servers, under_project, under_server,
-            named_project: !under_project && base_layout.form(FormItem::ProjectName) != ItemForm::Text,
+    let row_el = rune::memo(row_key.as_str(), row_ver, || {
+        let title = crate::tabs::tab_title(&info.title);
+        let start = row_start(nesting, sr.depth);
+        let (srv_open, id_open) = (info.server.clone(), info.id.clone());
+        let (srv_hover, id_hover) = (info.server.clone(), info.id.clone());
+        let (srv_menu, id_menu, archived, pinned, archive_action) = (
+            info.server.clone(),
+            info.id.clone(),
+            sr.archived,
+            sr.pinned,
+            ArchiveAction::for_row(sr),
+        );
+        let uid_menu = sr.uid().to_owned();
+        let act_menu = info.activity;
+        let act_count = visible_action_count(sr, actions);
+        let end_clear = actions_clear(act_count);
+        let always_show_actions = act_count > 0 && (marked || hover_none);
+        let hover_actions = act_count > 0 && !always_show_actions;
+        let inline = inline_actions(p, sr, actions, always_show_actions);
+        let make_title = || {
+            text(title.clone())
+                .font(if sr.selected { UI_MED } else { UI })
+                .color(if sr.archived { p.faint } else { p.text })
+                .grow(1.0)
+                .shrink()
+                .min_w(0.0)
+                .truncate()
+                .dir(rune::Direction::Auto)
         };
-        let mut lines: Vec<Vec<RowItem>> = base_layout.visible_lines().into_iter()
-            .map(|lane| lane.iter().copied().filter(|&item| item_shows(sr, &ctx, item)).collect())
-            .collect();
-        lines.retain(|l| !l.is_empty());
-        visible_line_count = lines.len();
-        avatar_on_last_line = ctx.named_project
-            && !sr.hidden_until_reply
-            && lines.last().and_then(|l| l.first()) == Some(&RowItem::ProjectName);
-        let in_slot = is_slot_status(sr.status) && lines.iter().any(|l| l.contains(&RowItem::Time));
 
-        let build_stack = |include_spinner: bool| {
-            let mut stack = col().grow(1.0).shrink().min_w(0.0).gap(1.0);
-            for (line_idx, line) in lines.iter().enumerate() {
-                let mut cells: Vec<El> = Vec::with_capacity(line.len() + 2);
-                if let Some((start, end)) = branch_run(&ctx, line) {
-                    ctx.push_items(line, &line[..start], include_spinner, false, &mut cells);
-                    let mut run_cells = Vec::with_capacity(end - start + 1);
-                    ctx.push_items(line, &line[start..end], include_spinner, true, &mut run_cells);
-                    if !run_cells.is_empty() {
-                        cells.push(row().key("nav-branch-run").h(16.0).min_w(80.0).shrink().gap(6.0).center_y().clip_soft(0.0).children(run_cells));
-                    }
-                    ctx.push_items(line, &line[end..], include_spinner, false, &mut cells);
-                } else {
-                    ctx.push_items(line, line, include_spinner, false, &mut cells);
-                }
-                if line_idx == 0 {
-                    if !line.contains(&RowItem::Title) { cells.push(el().grow(1.0).shrink().min_w(0.0)); }
-                    if !in_slot && sr.status != Status::Idle && (include_spinner || sr.status != Status::Working)
-                        && let Some(m) = status_mark(p, sr.status)
-                    {
-                        cells.push(el().key("nav-row-status").size(16.0, 16.0).center().child(m));
-                    } else if muted && sr.status != Status::Working {
-                        cells.push(el().key("nav-row-muted").size(16.0, 16.0).center().child(crate::view::sidebar::pins::muted_mark(p)));
-                    }
-                }
-                if !cells.is_empty() { stack = stack.child(row().w_full().gap(6.0).center_y().children(cells)); }
-            }
-            if sr.hidden_until_reply {
-                stack = stack.child(text(t!("navigation.archived.hidden")).font(SUB_META).color(p.faint).truncate());
-            }
-            stack
-        };
-        if hover_actions { hover_swap("body", build_stack(true), build_stack(false), end_clear) } else { build_stack(true) }
-    } else {
-        let trailing_for = |make_trailing: &dyn Fn() -> Option<El>| {
-            let make = || match make_trailing() {
-                Some(t) => row().grow(1.0).shrink().min_w(0.0).gap(8.0).center_y().child(make_title()).child(t),
-                None => make_title(),
+        let body = if let Some(base_layout) = layout {
+            let ctx = LayoutCtx {
+                s, p, sr, title: &title, layout: base_layout, servers, under_project, under_server,
+                named_project: !under_project && base_layout.form(FormItem::ProjectName) != ItemForm::Text,
+                age: age_label.as_deref(),
             };
-            if hover_actions { hover_swap("title", make(), make(), end_clear) } else { make() }
-        };
-        if under_project || sr.depth > 0 {
-            let show_muted = muted && sr.status != Status::Working;
-            let slot = trailing_for(&|| show_muted.then(|| crate::view::sidebar::pins::muted_mark(p)));
-            row().grow(1.0).shrink().min_w(0.0).gap(8.0).center_y().children(status_mark(p, sr.status)).child(slot)
+            let mut lines: Vec<Vec<RowItem>> = base_layout.visible_lines().into_iter()
+                .map(|lane| lane.iter().copied().filter(|&item| item_shows(sr, &ctx, item)).collect())
+                .collect();
+            lines.retain(|l| !l.is_empty());
+            let in_slot = is_slot_status(sr.status) && lines.iter().any(|l| l.contains(&RowItem::Time));
+
+            let build_stack = |include_spinner: bool| {
+                let mut stack = col().grow(1.0).shrink().min_w(0.0).gap(1.0);
+                for (line_idx, line) in lines.iter().enumerate() {
+                    let mut cells: Vec<El> = Vec::with_capacity(line.len() + 2);
+                    if let Some((start, end)) = branch_run(&ctx, line) {
+                        ctx.push_items(line, &line[..start], include_spinner, false, &mut cells);
+                        let mut run_cells = Vec::with_capacity(end - start + 1);
+                        ctx.push_items(line, &line[start..end], include_spinner, true, &mut run_cells);
+                        if !run_cells.is_empty() {
+                            cells.push(row().key("nav-branch-run").h(16.0).min_w(80.0).shrink().gap(6.0).center_y().clip_soft(0.0).children(run_cells));
+                        }
+                        ctx.push_items(line, &line[end..], include_spinner, false, &mut cells);
+                    } else {
+                        ctx.push_items(line, line, include_spinner, false, &mut cells);
+                    }
+                    if line_idx == 0 {
+                        if !line.contains(&RowItem::Title) { cells.push(el().grow(1.0).shrink().min_w(0.0)); }
+                        if !in_slot && sr.status != Status::Idle && (include_spinner || sr.status != Status::Working)
+                            && let Some(m) = status_mark(p, sr.status)
+                        {
+                            cells.push(el().key("nav-row-status").size(16.0, 16.0).center().child(m));
+                        } else if muted && sr.status != Status::Working {
+                            cells.push(el().key("nav-row-muted").size(16.0, 16.0).center().child(crate::view::sidebar::pins::muted_mark(p)));
+                        }
+                    }
+                    if !cells.is_empty() { stack = stack.child(row().w_full().gap(6.0).center_y().children(cells)); }
+                }
+                if sr.hidden_until_reply {
+                    stack = stack.child(text(t!("navigation.archived.hidden")).font(SUB_META).color(p.faint).truncate());
+                }
+                stack
+            };
+            if hover_actions { hover_swap("body", build_stack(true), build_stack(false), end_clear) } else { build_stack(true) }
         } else {
-            // Match `packages/app/src/shell/navigation/row.tsx` (`NavigationSessionRow` compact
-            // `TabNavItem`): 16 pt project avatar (activity ring while working, unread cutout when
-            // unread), with trailing dot for attention/failure.
-            let project = session_project(s, sr);
-            let leading = match sr.status {
-                Status::Working => el().key("avatar").size(16.0, 16.0).center().child(session_view::style::activity_ring_sized(p, 12.0)),
-                Status::Unread => crate::icons::session_avatar(s, p, project, &info.project_name, false, true).key("avatar"),
-                _ => el().key("avatar").size(16.0, 16.0).center().child(crate::icons::badge(s, p, project, &info.project_name)),
+            let trailing_for = |make_trailing: &dyn Fn() -> Option<El>| {
+                let make = || match make_trailing() {
+                    Some(t) => row().grow(1.0).shrink().min_w(0.0).gap(8.0).center_y().child(make_title()).child(t),
+                    None => make_title(),
+                };
+                if hover_actions { hover_swap("title", make(), make(), end_clear) } else { make() }
             };
-            let has_trailing = matches!(sr.status, Status::Approval | Status::Question | Status::Failed);
-            let show_muted = !has_trailing && muted && sr.status != Status::Working;
-            let slot = trailing_for(&|| {
-                if has_trailing { status_mark(p, sr.status) } else if show_muted { Some(crate::view::sidebar::pins::muted_mark(p)) } else { None }
-            });
-            row().grow(1.0).shrink().min_w(0.0).gap(8.0).center_y().child(leading).child(slot)
-        }
-    };
+            if under_project || sr.depth > 0 {
+                let show_muted = muted && sr.status != Status::Working;
+                let slot = trailing_for(&|| show_muted.then(|| crate::view::sidebar::pins::muted_mark(p)));
+                row().grow(1.0).shrink().min_w(0.0).gap(8.0).center_y().children(status_mark(p, sr.status)).child(slot)
+            } else {
+                // Match `packages/app/src/shell/navigation/row.tsx` (`NavigationSessionRow` compact
+                // `TabNavItem`): 16 pt project avatar (activity ring while working, unread cutout when
+                // unread), with trailing dot for attention/failure.
+                let project = session_project(s, sr);
+                let leading = match sr.status {
+                    Status::Working => el().key("avatar").size(16.0, 16.0).center().child(session_view::style::activity_ring_sized(p, 12.0)),
+                    Status::Unread => crate::icons::session_avatar(s, p, project, &info.project_name, false, true).key("avatar"),
+                    _ => el().key("avatar").size(16.0, 16.0).center().child(crate::icons::badge(s, p, project, &info.project_name)),
+                };
+                let has_trailing = matches!(sr.status, Status::Approval | Status::Question | Status::Failed);
+                let show_muted = !has_trailing && muted && sr.status != Status::Working;
+                let slot = trailing_for(&|| {
+                    if has_trailing { status_mark(p, sr.status) } else if show_muted { Some(crate::view::sidebar::pins::muted_mark(p)) } else { None }
+                });
+                row().grow(1.0).shrink().min_w(0.0).gap(8.0).center_y().child(leading).child(slot)
+            }
+        };
 
-    let h = if detailed && visible_line_count > 1 { 44.0 } else { 28.0 };
+        let h = if detailed && visible_line_count > 1 { 44.0 } else { 28.0 };
+        let highlighted = sr.selected || multi_selected;
+        let (sel_press, sel_ctx) = (sel_key.clone(), sel_key);
+        let row_el = row()
+            .key(row_key.clone())
+            .role("button")
+            .label(title)
+            .focus_selected(sr.selected)
+            .position_in_set(pos, size)
+            .w_full()
+            .min_h(h)
+            .pl(start)
+            .pr(ROW_END_PAD + if always_show_actions { end_clear } else { 0.0 })
+            .py(if detailed { 6.0 } else { 0.0 })
+            .center_y()
+            .radius(6.0)
+            .focus_inset(p)
+            .hover_group_focus()
+            .hover_motion(INSTANT, INSTANT)
+            .fill(if highlighted || marked { p.pressed } else { Color::TRANSPARENT })
+            .hover(if highlighted { p.pressed } else { p.hover })
+            .press(p.pressed)
+            .on_press(move |s: &mut App, tx: &mut Tx| {
+                if crate::view::sidebar::selection::handle_press(s, &sel_press, tx) {
+                    return;
+                }
+                use crate::session_menu::SessionMenuHost as _;
+                s.open_session(&srv_open, &id_open, tx);
+            })
+            .on_hover_change(move |s: &mut App, inside, tx: &mut Tx| {
+                tx.live_only();
+                if srv_hover == *crate::servers::runtime::active(s) {
+                    s.hover_prefetch(&id_hover, inside, tx);
+                }
+            })
+            .on_secondary_press(move |s: &mut App, press, tx| {
+                if crate::view::sidebar::selection::handle_context_menu(s, &sel_ctx, press, tx) {
+                    return;
+                }
+                open_session_menu(s, &srv_menu, &id_menu, &uid_menu, act_menu, pinned, archived, archive_action, press, tx);
+            })
+            .child(body)
+            .children(inline);
+        if muted {
+            let tab_status = match sr.status {
+                Status::Working => Some(rune_kit::shell::TabItemStatus::Busy),
+                Status::Approval | Status::Question => Some(rune_kit::shell::TabItemStatus::Attention),
+                Status::Failed => Some(rune_kit::shell::TabItemStatus::Failed),
+                Status::Unread => Some(rune_kit::shell::TabItemStatus::Unread),
+                Status::Idle => None,
+            };
+            row_el.description(crate::view::sidebar::pins::muted_description(tab_status))
+        } else {
+            row_el
+        }
+    });
+
     let has_child_next = next_depth.is_some_and(|d| d > sr.depth);
     let guide_continues = next_depth.is_some_and(|d| d >= sr.depth) || sr.more.iter().any(|m| m.depth == sr.depth);
     // Start the parent stem 2 pt below the parent's leading icon/avatar and pin to the row's
@@ -284,63 +428,6 @@ fn render_session_row(
         Some(24.0 + visible_line_count.saturating_sub(1) as f32 * 17.0)
     } else {
         None
-    };
-
-    let sel_key = format!("nav:{}", sr.session.key);
-    let multi_selected = crate::view::sidebar::selection::is_selected(s, &sel_key);
-    let highlighted = sr.selected || multi_selected;
-    let (sel_press, sel_ctx) = (sel_key.clone(), sel_key);
-    let row_el = row()
-        .key(format!("nav-row-{}", sr.uid()))
-        .role("button")
-        .label(title)
-        .focus_selected(sr.selected)
-        .position_in_set(pos, size)
-        .w_full()
-        .min_h(h)
-        .pl(start)
-        .pr(ROW_END_PAD + if always_show_actions { end_clear } else { 0.0 })
-        .py(if detailed { 6.0 } else { 0.0 })
-        .center_y()
-        .radius(6.0)
-        .focus_inset(p)
-        .hover_group_focus()
-        .hover_motion(INSTANT, INSTANT)
-        .fill(if highlighted || marked { p.pressed } else { Color::TRANSPARENT })
-        .hover(if highlighted { p.pressed } else { p.hover })
-        .press(p.pressed)
-        .on_press(move |s: &mut App, tx: &mut Tx| {
-            if crate::view::sidebar::selection::handle_press(s, &sel_press, tx) {
-                return;
-            }
-            use crate::session_menu::SessionMenuHost as _;
-            s.open_session(&srv_open, &id_open, tx);
-        })
-        .on_hover_change(move |s: &mut App, inside, tx: &mut Tx| {
-            tx.live_only();
-            if srv_hover == *crate::servers::runtime::active(s) {
-                s.hover_prefetch(&id_hover, inside, tx);
-            }
-        })
-        .on_secondary_press(move |s: &mut App, press, tx| {
-            if crate::view::sidebar::selection::handle_context_menu(s, &sel_ctx, press, tx) {
-                return;
-            }
-            open_session_menu(s, &srv_menu, &id_menu, &uid_menu, act_menu, pinned, archived, archive_action, press, tx);
-        })
-        .child(body)
-        .children(inline);
-    let row_el = if muted {
-        let tab_status = match sr.status {
-            Status::Working => Some(rune_kit::shell::TabItemStatus::Busy),
-            Status::Approval | Status::Question => Some(rune_kit::shell::TabItemStatus::Attention),
-            Status::Failed => Some(rune_kit::shell::TabItemStatus::Failed),
-            Status::Unread => Some(rune_kit::shell::TabItemStatus::Unread),
-            Status::Idle => None,
-        };
-        row_el.description(crate::view::sidebar::pins::muted_description(tab_status))
-    } else {
-        row_el
     };
 
     if sr.depth == 0 && stem_top.is_none() {

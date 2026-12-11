@@ -112,7 +112,11 @@ pub fn read_own_version(app: &mut App) {
         let version = field("version");
         deliver(Box::new(move |app: &mut App, _: &mut Tx| {
             if let Some(v) = version {
-                app.plugins.shared.facts.server_version = Some(v);
+                if app.plugins.shared.facts.server_version.as_deref() != Some(v.as_str()) {
+                    app.plugins.shared.facts.server_version = Some(v);
+                    app.plugins.shared.facts.health_version =
+                        app.plugins.shared.facts.health_version.wrapping_add(1);
+                }
                 crate::plugin_host::bump();
             }
         }));

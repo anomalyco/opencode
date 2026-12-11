@@ -277,10 +277,13 @@ fn add(ctx: &mut HostCtx<'_>, vmx: &Rc<Vmx>, kind: ContributionKind, spec_val: V
         return Err(JsError::runtime(format!("{}: the spec needs an id", kind.method())));
     }
     let key = intern(&format!("{}.{id}", half.id));
-    vmx.with_contribs(|c| c.add(ctx, kind, spec_val, key, &|msg| vmx.warn(msg)))?;
+    let added_slot = vmx.with_contribs(|c| {
+        c.add(ctx, kind, spec_val, key, &|msg| vmx.warn(msg))?;
+        JsResult::Ok((kind == ContributionKind::Slot).then(|| c.slots.last().map(|s| s.spec.at)).flatten())
+    })?;
     half.epoch.set(half.epoch.get() + 1);
     crate::plugin_host::contrib::bump();
-    crate::plugin_host::bump();
+    crate::plugin_host::bump_contribution(kind, added_slot);
     contribution(ctx, vmx, kind, id)
 }
 
@@ -293,7 +296,7 @@ fn contribution(ctx: &mut HostCtx<'_>, vmx: &Rc<Vmx>, kind: ContributionKind, id
     method(ctx, handle, "Refresh", move |_, _| {
         v.half.epoch.set(v.half.epoch.get().wrapping_add(1));
         if v.half.kind != Kind::Window {
-            crate::plugin_host::bump();
+            crate::plugin_host::bump_all_scopes();
         }
         Ok(Val::UNDEFINED)
     });
@@ -336,7 +339,13 @@ fn contribution(ctx: &mut HostCtx<'_>, vmx: &Rc<Vmx>, kind: ContributionKind, id
                     })
                 })
                 .flatten();
-            v.with_contribs(|c: &mut Contribs| c.withdraw(kind, &gone));
+            let gone_slot = v.with_contribs(|c: &mut Contribs| {
+                let slot = (kind == ContributionKind::Slot)
+                    .then(|| c.slots.iter().find(|s| s.spec.id == gone).map(|s| s.spec.at))
+                    .flatten();
+                c.withdraw(kind, &gone);
+                slot
+            });
             if kind == ContributionKind::Window {
                 super::cx::ask(
                     &v.half.id,
@@ -350,7 +359,7 @@ fn contribution(ctx: &mut HostCtx<'_>, vmx: &Rc<Vmx>, kind: ContributionKind, id
             }
             v.half.epoch.set(v.half.epoch.get() + 1);
             crate::plugin_host::contrib::bump();
-            crate::plugin_host::bump();
+            crate::plugin_host::bump_contribution(kind, gone_slot);
             Ok(Val::UNDEFINED)
         });
     }

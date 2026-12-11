@@ -257,7 +257,7 @@ fn toggle(s: &mut App, tree: Tree, tx: &mut Tx) {
 fn toggle_for_width(s: &mut App, tree: Tree, pane_w: f32, tx: &mut Tx) {
     tx.instant();
     s.workspace_panes.panel_sidebar.toggle_for(tree, pane_w);
-    crate::plugin_host::bump();
+    crate::plugin_host::bump_scope(crate::plugin_host::SurfaceScope::Panels);
 }
 
 /// "Sidebar position" on a right-click of the sidebar or its toggle, or `Shift+F10` on the
@@ -286,7 +286,7 @@ fn open_side_menu_at(s: &mut App, anchor: PopupAnchor, tx: &mut Tx) {
         };
         tx.instant();
         s.workspace_panes.panel_sidebar.move_to(if right != rtl { Side::End } else { Side::Start });
-        crate::plugin_host::bump();
+        crate::plugin_host::bump_scope(crate::plugin_host::SurfaceScope::Panels);
     });
 }
 

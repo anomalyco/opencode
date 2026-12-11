@@ -12,7 +12,7 @@ use crate::App;
 use crate::palette::Pal;
 use crate::plugin_host::plugin::{Contrib, Contribs};
 use crate::plugin_host::services::{self, map};
-use crate::plugin_host::{Life, console, cx, dormant, epoch, icons, reload};
+use crate::plugin_host::{Life, console, cx, dormant, epoch, icons, reload, surface_epoch_for_key};
 use crate::view::UI_MED;
 
 pub(crate) use super::slots::{PillAnswerCache, TitlebarAnswerCache};
@@ -81,7 +81,7 @@ pub(super) fn render_opt_lazy(
         )
     });
     (
-        (half.surface_version(Some(script)), f.vm_id(), epoch()),
+        (half.surface_version(Some(script)), f.vm_id(), surface_epoch_for_key(surface)),
         (p.theme, p.generation, p.dark, reduced_motion),
         (
             opencode_ui::scroller::device_scale().to_bits(),

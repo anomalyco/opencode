@@ -20,6 +20,7 @@ mod projection;
 pub mod rhythm;
 mod row_build;
 mod stamp_cache;
+mod stream_prefix;
 mod row_height;
 mod span;
 mod tls;

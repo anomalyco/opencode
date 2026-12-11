@@ -299,7 +299,7 @@ pub(super) fn run_effects(app: &mut App, embed_id: &str, effects: Vec<EmbedEffec
     }
     if changed {
         tx.instant();
-        crate::plugin_host::bump();
+        crate::plugin_host::bump_scope(crate::plugin_host::SurfaceScope::Panels);
     }
 }
 

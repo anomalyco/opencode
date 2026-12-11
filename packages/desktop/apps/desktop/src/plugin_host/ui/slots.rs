@@ -16,7 +16,7 @@ use super::surfaces::{hash_dep_scoped, render_opt_lazy};
 use crate::App;
 use crate::palette::Pal;
 use crate::plugin_host::services::map;
-use crate::plugin_host::{cx, dormant, epoch};
+use crate::plugin_host::{SurfaceScope, cx, dormant, scope_epoch, slot_scope_epoch};
 use crate::route::Route;
 
 mod pills;
@@ -75,10 +75,10 @@ pub(crate) fn slot_surfaces_version(app: &App, at: SlotName) -> u64 {
     let plugins = rune::Tracked::untracked(&app.plugins);
     let prefix = format!("slot:{}:", at.as_str());
     let mut h = std::hash::DefaultHasher::new();
-    (epoch(), *app.appearance_state.reduced_motion, super::tooltip::slot_version(app, &prefix)).hash(&mut h);
+    (slot_scope_epoch(at), opencode_i18n::locale().id(), *app.appearance_state.reduced_motion, super::tooltip::slot_version(app, &prefix)).hash(&mut h);
     for (_, pl) in plugins.listed() {
         if !pl.half.contribs.borrow().slots.iter().any(|s| s.spec.at == at) { continue; }
-        (pl.half.id.as_ref(), pl.running(), pl.half.surface_version(pl.script())).hash(&mut h);
+        (pl.half.id.as_ref(), pl.running(), pl.half.adopted_vm.get(), pl.half.surface_version(pl.script())).hash(&mut h);
         for (key, deps) in pl.half.reads.borrow().iter().filter(|(k, _)| k.starts_with(&prefix)) {
             key.hash(&mut h);
             for dep in deps { hash_dep_scoped(app, plugins, dep, &mut h); }
@@ -89,36 +89,28 @@ pub(crate) fn slot_surfaces_version(app: &App, at: SlotName) -> u64 {
 
 /// Scoped memo version for `session.message.footer` rows: `0` when no plugin registers that slot
 /// (so finished timeline footers stay cached), otherwise hashes only the contributing plugins,
-/// epoch, reduced-motion state, active `Dep::TimelineActive` anchor (when read), and footer tooltips.
+/// their recorded `slot:session.message.footer:*` `cx::Dep`s, `SurfaceScope::Session` epoch,
+/// locale, reduced-motion state, and footer tooltips.
 pub fn message_footer_version(app: &App) -> u64 {
     let plugins = rune::Tracked::untracked(&app.plugins);
-    let (mut any, mut reads_timeline_active) = (false, false);
+    let mut any = false;
     let mut h = std::hash::DefaultHasher::new();
     for (_, p) in plugins.listed() {
         if p.half.contribs.borrow().slots.iter().any(|s| s.spec.at == SlotName::SessionMessageFooter) {
             any = true;
-            p.half.surface_version(p.script()).hash(&mut h);
-            if !reads_timeline_active {
-                reads_timeline_active = p
-                    .half
-                    .reads
-                    .borrow()
-                    .iter()
-                    .any(|(k, deps)| k.starts_with("slot:session.message.footer:") && deps.contains(&cx::Dep::TimelineActive));
+            (p.half.id.as_ref(), p.running(), p.half.adopted_vm.get(), p.half.surface_version(p.script())).hash(&mut h);
+            for (key, deps) in p.half.reads.borrow().iter().filter(|(k, _)| k.starts_with("slot:session.message.footer:")) {
+                key.hash(&mut h);
+                for dep in deps {
+                    hash_dep_scoped(app, plugins, dep, &mut h);
+                }
             }
         }
     }
     if !any {
         return 0;
     }
-    if reads_timeline_active {
-        (
-            crate::plugin_host::services::timeline::active_version(),
-            crate::plugin_host::services::timeline::active_anchor_stamp(app),
-        )
-            .hash(&mut h);
-    }
-    epoch().hash(&mut h);
+    (scope_epoch(SurfaceScope::Session), opencode_i18n::locale().id()).hash(&mut h);
     (*app.appearance_state.reduced_motion).hash(&mut h);
     super::tooltip::slot_version(app, "slot:session.message.footer:").hash(&mut h);
     h.finish().max(1)

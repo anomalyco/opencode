@@ -682,6 +682,14 @@ fn markdown_view_inner<S: TimelineHost>(s: &S, p: &Pal, session: &str, row_key: 
             return (view, col_w, 0.0);
         }
         let (style, bool_code_ov, row_max_w, row_pl) = table_bleed_style(s, p, body, allow_bleed, scan);
+        if streaming && section_hits.is_none()
+            && let Some(split_el) = super::stream_prefix::try_render_split(
+                s, p, session, row_key, body, fade, message, prompt, scan, &tips, stream_key,
+                &style, bool_code_ov, row_max_w, row_pl, msg_rc.as_ref(), &make_media,
+            )
+        {
+            return (split_el, row_max_w, row_pl);
+        }
         let wrap = crate::style::CodeWrap::of(s, row_key)
             .with_overflow_frame(bool_code_ov.then(|| crate::genui::column_frame_key(s)).flatten());
         let el = crate::style::markdown_styled_wrap_scanned::<S, _>(

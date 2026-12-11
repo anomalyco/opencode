@@ -91,7 +91,7 @@ pub fn on_engine_tab_closed(app: &mut App, tab_id: u64) -> bool {
         let _ = machine::step(&mut entry.phase, machine::EmbedEvent::EngineClosed);
     }
     embeds.entries.remove(&embed_id);
-    crate::plugin_host::bump();
+    crate::plugin_host::bump_scope(crate::plugin_host::SurfaceScope::Panels);
     true
 }
 
@@ -152,7 +152,7 @@ pub fn reap_plugin(app: &mut App, plugin_id: &str, keep_vm: Option<u64>) {
         .retain(|(p, _), _| &**p != plugin_id);
     #[cfg(not(target_arch = "wasm32"))]
     app.sync_visible_browser_tabs();
-    crate::plugin_host::bump();
+    crate::plugin_host::bump_scope(crate::plugin_host::SurfaceScope::Panels);
 }
 
 /// Closes every embed owned by this window (called on window close/quit).
@@ -363,7 +363,7 @@ pub fn poll(app: &mut App, tx: &mut Tx) -> bool {
         }
         wake_cell.set(wake);
         if changed {
-            crate::plugin_host::bump();
+            crate::plugin_host::bump_scope(crate::plugin_host::SurfaceScope::Panels);
         }
         changed
     }

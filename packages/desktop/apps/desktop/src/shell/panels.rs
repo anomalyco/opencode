@@ -189,7 +189,7 @@ impl PanelsHost for App {
             p.running() && owns_key(&st.tab_state, &p.manifest.id) && p.half.contribs.borrow().panels.iter().any(|c| c.spec.transient == Some(true))
         }));
         let sid_meta = |sid: Option<&str>| sid.and_then(|id| self.session_untracked(id)).map(|i| (i.directory.as_str(), i.project.as_str()));
-        (has_transient, crate::servers::runtime::active(self), panel_sid, active_sid, unlisted, (sid_meta(active_sid), sid_meta(panel_sid)), side_struct, Tracked::id(&self.plugins), Tracked::version(&self.plugins), crate::plugin_host::epoch(), crate::plugin_host::contrib::epoch()).hash(&mut h);
+        (has_transient, crate::servers::runtime::active(self), panel_sid, active_sid, unlisted, (sid_meta(active_sid), sid_meta(panel_sid)), side_struct, Tracked::id(&self.plugins), crate::plugin_host::scope_epoch(crate::plugin_host::SurfaceScope::Panels)).hash(&mut h);
         for (_, p) in plugins.listed() {
             let c = p.half.contribs.borrow();
             if !c.panels.is_empty() || c.menu_items.iter().any(|m| m.spec.menu == opencode_plugin_spec::MenuName::SessionPanel) {

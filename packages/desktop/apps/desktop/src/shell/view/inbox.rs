@@ -194,6 +194,7 @@ impl InboxSnapshot {
         let _ = (
             &*s.source, &*s.route, &*s.sidebar_inbox, &*s.sidebar_inbox.branches, &*s.running,
             &*s.requests, &*s.pending, &*s.inboxes, &*s.projects, &*s.settings, s.settings_open(),
+            &*s.appearance_state.icons,
             s.kernel.slots.get(&crate::permission::PERMISSION_SENT),
             s.kernel.slots.get(&crate::session_menu::MENUS),
             s.kernel.slots.get(&crate::tabs::pins::PINS),
@@ -309,7 +310,7 @@ impl Line {
             Line::Card { g, at, pos, size } => {
                 let entry = { let _paused = rune::tracked::Paused::new(); s.inbox_entry_of(&order.rows[at].server, &order.rows[at].id) };
                 match entry {
-                    Some(e) => card(s, p, &e, false, g, current_epoch).position_in_set(pos, size),
+                    Some(e) => card(s, p, &e, false, g, current_epoch, Some((pos, size)), None),
                     // Gone since the rows were read: the next reading drops it.
                     None => el().key(self.element_key(order, drafts)).h(CARD_H),
                 }
@@ -383,8 +384,9 @@ fn working(s: &App, p: &Pal, order: &Order, inset: (f32, f32)) -> El {
         .child(working_header(s, p, open));
     if s.sidebar_inbox.height > 0.0 { shelf = shelf.max_h(s.sidebar_inbox.height * 0.4); }
     if !shown.is_empty() {
+        let reduced_motion = *s.appearance_state.reduced_motion;
         let rows = col().key("content").w_full().gap(2.0).growth(rune::GrowthSpec::default())
-            .children(shown.into_iter().filter_map(|at| { let _paused = rune::tracked::Paused::new(); s.inbox_entry_of(&order.rows[at].server, &order.rows[at].id) }).map(|e| card(s, p, &e, true, Group::Working, "").transition(super::tab_strip::place_change(*s.appearance_state.reduced_motion))));
+            .children(shown.into_iter().filter_map(|at| { let _paused = rune::tracked::Paused::new(); s.inbox_entry_of(&order.rows[at].server, &order.rows[at].id) }).map(|e| card(s, p, &e, true, Group::Working, "", None, Some(reduced_motion))));
         shelf = shelf.child(scroller(p, "inbox-working-rows", rows));
     }
     shelf
@@ -469,90 +471,136 @@ fn on_card_focus_change(s: &mut App, focused: bool, key: &str, group: Group, in_
 }
 
 /// `InboxSessionCard`: 54pt, two lines. The title, then the project, its worktree and branch
-/// marks, and at the end the status and the age.
-fn card(s: &App, p: &Pal, e: &Entry<'_>, in_shelf: bool, group: Group, card_epoch: &str) -> El {
+/// marks, and at the end the status and the age. Memoized per card (`ib-{key}`) so changing
+/// one session rebuilds only the affected card(s).
+#[allow(clippy::too_many_arguments)]
+fn card(
+    s: &App,
+    p: &Pal,
+    e: &Entry<'_>,
+    in_shelf: bool,
+    group: Group,
+    card_epoch: &str,
+    pos_size: Option<(usize, usize)>,
+    shelf_reduced_motion: Option<bool>,
+) -> El {
     let info = e.session;
     let selected = s.inbox_selected(e);
     let project = e.project;
-    let name = project_or_dir(project, &info.directory);
-    let title = crate::tabs::tab_title(&info.title);
-    let mut place = row().key("place").grow(1.0).shrink().min_w(0.0).gap(8.0).center_y().clip_x().child(sub_label(p, name.clone()));
-    if e.worktree {
-        place = place.child(icon(&ic::OUTLINE_WORKTREE, 16.0).key("worktree").color(p.icon_muted).help(info.directory.clone()).help_side(rune::Side::Right));
-    }
-    if let Some(branch) = e.branch {
-        place = place.child(icon(&ic::BRANCH, 16.0).key("branch").color(p.icon_muted).help(branch.to_owned()).help_side(rune::Side::Right));
-    }
-    // The session's server, where tabs of several servers mix (`servers.tag`): a 16 pt server
-    // glyph at the line's start, under the avatar, naming it on hover (`inbox.tsx:617-623`).
-    let server = crate::servers::runtime::tag(e.server).map(|name| {
-        el().key("server").absolute(0.0, 0.0).size(16.0, 16.0).center().label(name.clone()).help(name).help_side(rune::Side::Right).child(icon(&SERVER, 16.0).color(p.icon_muted))
-    });
-    let mut end = row().key("end").gap(6.0).center_y();
-    match e.status {
-        InboxStatus::Ready => {}
-        InboxStatus::Working => end = end.child(activity_ring(p)),
-        status => {
-            use session_view::style::{DOT, Dot, status_dot};
-            let dot = match status {
-                InboxStatus::Approval | InboxStatus::Input => Dot::Attention,
-                InboxStatus::Failed => Dot::Failed,
-                _ => Dot::Unread,
-            };
-            end = end.child(el().key("dot").child(status_dot(p, dot, DOT)));
-        }
-    }
     let key = e.key();
-    if e.status == InboxStatus::Working {
-        if let Some(since) = e.since {
-            let (faint, locale) = (p.faint, opencode_i18n::locale().id());
-            end = end.child(rune::region_with(format!("age-{key}"), (since, faint, locale), || {
-                let min_ms = s.now_minute_ms();
-                let now = if min_ms.saturating_sub(since) >= 60_000 { min_ms } else { s.now_second_ms() };
-                text(age(InboxStatus::Working, Some(since), now).unwrap_or_default()).font(AGE).color(faint)
-            }));
-        }
-    } else if let Some(label) = age(e.status, e.since, s.now_minute_ms()) {
-        end = end.child(text(label).key("age").font(AGE).color(p.faint));
-    }
-    let (id, menu_id, sel_press, sel_ctx) = (key.clone(), key.clone(), format!("inbox:{key}"), format!("inbox:{key}"));
+    let card_key = format!("ib-{key}");
+    let sel_press = format!("inbox:{key}");
     let highlighted = selected || super::sidebar::selection::is_selected(s, &sel_press);
     let archived = info.is_archived();
-    // `inbox.tsx` `InboxSessionCard`: a pinned session's pin after its title, muted.
-    let pin = pins::state(s).doc.is_pinned(&PinRef::new(e.server.clone(), info.id.clone())).then(|| icon(&PIN, 16.0).key("pin").color(p.icon_muted).label_static(t!("sidebar.recent.pinned")));
-    let card_key = format!("ib-{key}");
-    let follow_key = card_key.clone();
-    let card_epoch = card_epoch.to_owned();
-    let sub = row().key("sub").w_full().h(16.0).pl(24.0).gap(8.0).center_y().children(server).child(place).child(end);
-    // Follow a focused session card across section/placement/epoch remounts, and rescue focus
-    // to a surviving neighbour on removal or section collapse; show ring and scroll only when
-    // driven by NAVIGATION keys (`focus-rescue.tsx:58-209`, `inbox.tsx:329`, `opencode#65690`, `opencode#66547`).
-    let mut card = inbox_card_base(s, p, card_key, title, project, &name, selected, highlighted, pin, sub)
-        .on_focus_change(move |s: &mut App, focused: bool, tx: &mut Tx| {
-            on_card_focus_change(s, focused, &follow_key, group, in_shelf, &card_epoch, tx);
-        })
-        .on_press(move |s: &mut App, tx: &mut Tx| {
-            if !tx.by_keys() { s.inbox_focus.note_pointer(); }
-            if !super::sidebar::selection::handle_press(s, &sel_press, tx) { s.open_inbox_session(&id, tx); }
-        })
-        .on_secondary_press(move |s: &mut App, press: rune::PointerPress, tx: &mut Tx| {
-            s.inbox_focus.note_pointer();
-            if !super::sidebar::selection::handle_context_menu(s, &sel_ctx, press, tx) { open_menu(s, &menu_id, archived, press, tx); }
-        });
-    // The routed session's tab becomes this card as the layout switches, Settings open or not
-    // (`tab_strip::active_flight`): 28 tall in Side tabs, 54 here; SETTLE, or GLIDE from Top tabs.
-    if matches!(&*s.route, Route::Session { id: r, server } if server == e.server && s.root_of(r) == info.id) {
-        card = card.matched(super::tab_strip::active_flight(&key, in_shelf)).matched_crop();
-        if let Some(spring) = s.switch_spring() {
-            card = card.motion(spring);
+    let pinned = pins::state(s).doc.is_pinned(&PinRef::new(e.server.clone(), info.id.clone()));
+    let server_tag = crate::servers::runtime::tag(e.server);
+    let age_label = (e.status != InboxStatus::Working)
+        .then(|| age(e.status, e.since, s.now_minute_ms()))
+        .flatten();
+    let routed = matches!(&*s.route, Route::Session { id: r, server } if server == e.server && s.root_of(r) == info.id);
+    let switch_spring = routed.then(|| s.switch_spring()).flatten();
+    let project_key = project.map(|pr| {
+        (pr.id.as_str(), pr.name.as_str(), pr.directory.as_str(), pr.icon.source(&pr.id), pr.icon.color.as_str())
+    });
+    let row_ver = {
+        use std::hash::{Hash, Hasher};
+        let mut h = std::hash::DefaultHasher::new();
+        (
+            (p.theme, p.generation, p.dark, p.forced, p.readable, opencode_ui::readability::stamp()),
+            opencode_i18n::locale().id(),
+            session_view::scroller::device_scale().to_bits(),
+            (crate::icons::finish(s), rune::Tracked::id(&s.appearance_state.icons), rune::Tracked::version(&s.appearance_state.icons)),
+            (key.as_str(), &*info.title, info.directory.as_str(), project_key, server_tag.as_deref()),
+            (e.worktree, e.branch, e.status, e.since, age_label.as_deref(), e.waiting(), archived),
+            (selected, highlighted, pinned, in_shelf, group, card_epoch, pos_size, shelf_reduced_motion),
+            (routed, switch_spring.map(|sp| (sp.duration.to_bits(), sp.bounce.to_bits()))),
+        )
+            .hash(&mut h);
+        h.finish()
+    };
+    rune::memo(card_key.as_str(), row_ver, || {
+        let name = project_or_dir(project, &info.directory);
+        let title = crate::tabs::tab_title(&info.title);
+        let mut place = row().key("place").grow(1.0).shrink().min_w(0.0).gap(8.0).center_y().clip_x().child(sub_label(p, name.clone()));
+        if e.worktree {
+            place = place.child(icon(&ic::OUTLINE_WORKTREE, 16.0).key("worktree").color(p.icon_muted).help(info.directory.clone()).help_side(rune::Side::Right));
         }
-    }
-    // An archived session is dimmed, but not while it waits on a person: it stands in Needs
-    // attention then (`inbox.tsx` `InboxSessionCard`, opencode#66327).
-    if archived && !highlighted && !e.waiting() {
-        card = card.opacity(0.5);
-    }
-    card
+        if let Some(branch) = e.branch {
+            place = place.child(icon(&ic::BRANCH, 16.0).key("branch").color(p.icon_muted).help(branch.to_owned()).help_side(rune::Side::Right));
+        }
+        // The session's server, where tabs of several servers mix (`servers.tag`): a 16 pt server
+        // glyph at the line's start, under the avatar, naming it on hover (`inbox.tsx:617-623`).
+        let server = server_tag.map(|name| {
+            el().key("server").absolute(0.0, 0.0).size(16.0, 16.0).center().label(name.clone()).help(name).help_side(rune::Side::Right).child(icon(&SERVER, 16.0).color(p.icon_muted))
+        });
+        let mut end = row().key("end").gap(6.0).center_y();
+        match e.status {
+            InboxStatus::Ready => {}
+            InboxStatus::Working => end = end.child(activity_ring(p)),
+            status => {
+                use session_view::style::{DOT, Dot, status_dot};
+                let dot = match status {
+                    InboxStatus::Approval | InboxStatus::Input => Dot::Attention,
+                    InboxStatus::Failed => Dot::Failed,
+                    _ => Dot::Unread,
+                };
+                end = end.child(el().key("dot").child(status_dot(p, dot, DOT)));
+            }
+        }
+        if e.status == InboxStatus::Working {
+            if let Some(since) = e.since {
+                let (faint, locale) = (p.faint, opencode_i18n::locale().id());
+                end = end.child(rune::region_with(format!("age-{key}"), (since, faint, locale), || {
+                    let min_ms = s.now_minute_ms();
+                    let now = if min_ms.saturating_sub(since) >= 60_000 { min_ms } else { s.now_second_ms() };
+                    text(age(InboxStatus::Working, Some(since), now).unwrap_or_default()).font(AGE).color(faint)
+                }));
+            }
+        } else if let Some(label) = age_label {
+            end = end.child(text(label).key("age").font(AGE).color(p.faint));
+        }
+        let (id, menu_id, sel_ctx) = (key.clone(), key.clone(), sel_press.clone());
+        // `inbox.tsx` `InboxSessionCard`: a pinned session's pin after its title, muted.
+        let pin = pinned.then(|| icon(&PIN, 16.0).key("pin").color(p.icon_muted).label_static(t!("sidebar.recent.pinned")));
+        let follow_key = card_key.clone();
+        let card_epoch = card_epoch.to_owned();
+        let sub = row().key("sub").w_full().h(16.0).pl(24.0).gap(8.0).center_y().children(server).child(place).child(end);
+        // Follow a focused session card across section/placement/epoch remounts, and rescue focus
+        // to a surviving neighbour on removal or section collapse; show ring and scroll only when
+        // driven by NAVIGATION keys (`focus-rescue.tsx:58-209`, `inbox.tsx:329`, `opencode#65690`, `opencode#66547`).
+        let mut card = inbox_card_base(s, p, card_key.clone(), title, project, &name, selected, highlighted, pin, sub)
+            .on_focus_change(move |s: &mut App, focused: bool, tx: &mut Tx| {
+                on_card_focus_change(s, focused, &follow_key, group, in_shelf, &card_epoch, tx);
+            })
+            .on_press(move |s: &mut App, tx: &mut Tx| {
+                if !tx.by_keys() { s.inbox_focus.note_pointer(); }
+                if !super::sidebar::selection::handle_press(s, &sel_press, tx) { s.open_inbox_session(&id, tx); }
+            })
+            .on_secondary_press(move |s: &mut App, press: rune::PointerPress, tx: &mut Tx| {
+                s.inbox_focus.note_pointer();
+                if !super::sidebar::selection::handle_context_menu(s, &sel_ctx, press, tx) { open_menu(s, &menu_id, archived, press, tx); }
+            });
+        // The routed session's tab becomes this card as the layout switches, Settings open or not
+        // (`tab_strip::active_flight`): 28 tall in Side tabs, 54 here; SETTLE, or GLIDE from Top tabs.
+        if routed {
+            card = card.matched(super::tab_strip::active_flight(&key, in_shelf)).matched_crop();
+            if let Some(spring) = switch_spring {
+                card = card.motion(spring);
+            }
+        }
+        // An archived session is dimmed, but not while it waits on a person: it stands in Needs
+        // attention then (`inbox.tsx` `InboxSessionCard`, opencode#66327).
+        if archived && !highlighted && !e.waiting() {
+            card = card.opacity(0.5);
+        }
+        if let Some((pos, size)) = pos_size {
+            card = card.position_in_set(pos, size);
+        }
+        if let Some(reduced_motion) = shelf_reduced_motion {
+            card = card.transition(super::tab_strip::place_change(reduced_motion));
+        }
+        card
+    })
 }
 
 /// Desktop's `pin` glyph (`packages/ui/src/icons/catalog.ts`).

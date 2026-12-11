@@ -180,7 +180,8 @@ pub(super) fn context_button(
         usage.percent,
         usage.cost.to_bits(),
         usage.show_cost,
-        crate::plugin_host::epoch(),
+        crate::plugin_host::scope_epoch(crate::plugin_host::SurfaceScope::Header),
+        rune::Tracked::untracked(&s.plugins).half("context").map(|h| h.epoch.get()),
     );
     Some(rune::region_with(region_key.clone(), inputs, || {
         let circle = compact_progress_circle(p, usage.percent.unwrap_or(0));
@@ -341,7 +342,7 @@ fn toggle_context_popover(app: &mut App, anchor: &str, tx: &mut Tx) {
         back,
     };
     crate::popover::motion::opening(&app.diag.knobs, tx);
-    crate::plugin_host::bump();
+    crate::plugin_host::bump_scope(crate::plugin_host::SurfaceScope::Header);
 }
 
 /// Compact 16 px `ProgressCircle` (`view: 14`, `stroke: 1.5`, `pal.q.layer4` track + `pal.icon`

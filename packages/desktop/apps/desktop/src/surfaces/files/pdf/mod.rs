@@ -251,7 +251,7 @@ pub fn on_engine_tab_closed(app: &mut App, tab_id: u64) -> bool {
             entry.step(PdfPhaseEvent::TabDetached(tab_id));
         }
         pdfs.rev = pdfs.rev.wrapping_add(1);
-        crate::plugin_host::bump();
+        crate::plugin_host::bump_scope(crate::plugin_host::SurfaceScope::Panels);
         true
     }
 }
@@ -370,7 +370,7 @@ pub fn sync_preview(app: &mut App, sid: &str, path: &str, bytes: Arc<[u8]>) {
                 pdfs.last_status_seq = status_seq;
                 pdfs.rev = pdfs.rev.wrapping_add(1);
                 app.sync_visible_browser_tabs();
-                crate::plugin_host::bump();
+                crate::plugin_host::bump_scope(crate::plugin_host::SurfaceScope::Panels);
             }
             Err(err) => {
                 let old = app.kernel.slots.get_mut(&PDF_PREVIEWS).entries.remove(&key);
@@ -383,7 +383,7 @@ pub fn sync_preview(app: &mut App, sid: &str, path: &str, bytes: Arc<[u8]>) {
                     PdfPreviewEntry { token: String::new(), url: String::new(), bytes_rev: 0, phase: PdfPreviewPhase::Failed(err) },
                 );
                 pdfs.rev = pdfs.rev.wrapping_add(1);
-                crate::plugin_host::bump();
+                crate::plugin_host::bump_scope(crate::plugin_host::SurfaceScope::Panels);
             }
         }
     }
@@ -408,7 +408,7 @@ pub fn close_preview(app: &mut App, sid: &str, path: &str) {
         let pdfs = app.kernel.slots.get_mut(&PDF_PREVIEWS);
         pdfs.rev = pdfs.rev.wrapping_add(1);
         app.sync_visible_browser_tabs();
-        crate::plugin_host::bump();
+        crate::plugin_host::bump_scope(crate::plugin_host::SurfaceScope::Panels);
     }
 }
 
@@ -449,7 +449,7 @@ pub fn forget_session(app: &mut App, sid: &str) {
             cleanup_removed_entry(app, entry);
         }
         app.sync_visible_browser_tabs();
-        crate::plugin_host::bump();
+        crate::plugin_host::bump_scope(crate::plugin_host::SurfaceScope::Panels);
     }
 }
 
@@ -545,7 +545,7 @@ pub fn poll(app: &mut App, tx: &mut Tx) -> bool {
             pdfs.rev = pdfs.rev.wrapping_add(1);
         }
         app.sync_visible_browser_tabs();
-        crate::plugin_host::bump();
+        crate::plugin_host::bump_scope(crate::plugin_host::SurfaceScope::Panels);
         tx.instant();
         true
     }

@@ -49,7 +49,7 @@ fn edit_composer_later(what: &str, focus: bool, f: impl FnOnce(&mut App) + Send 
         if focus {
             focus_composer(s, tx);
         } else {
-            crate::plugin_host::bump();
+            crate::plugin_host::bump_scope(crate::plugin_host::SurfaceScope::Composer);
         }
     })
 }
@@ -59,7 +59,7 @@ fn commit_picker(s: &mut App, scope: String, sel: crate::pickers::Selection) {
     let draft = s.picker_draft();
     s.composer_ext.pickers.pick(scope.clone(), sel, draft);
     crate::pickers::saved::save(s, &scope);
-    crate::plugin_host::bump();
+    crate::plugin_host::bump_scope(crate::plugin_host::SurfaceScope::Composer);
 }
 
 struct ComposerServiceHost {
@@ -257,7 +257,7 @@ impl binding::Service for ComposerServiceHost {
             if q.focus.unwrap_or(true) {
                 focus_composer(s, tx);
             }
-            crate::plugin_host::bump();
+            crate::plugin_host::bump_scope(crate::plugin_host::SurfaceScope::Composer);
         })
     }
 

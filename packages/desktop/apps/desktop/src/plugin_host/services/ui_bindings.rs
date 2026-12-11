@@ -341,7 +341,7 @@ impl svc_bindings::layout::Service for LayoutHost {
                 tx.instant();
                 let pane_w = crate::plugin_host::native::sidebar::current_panel_width(s);
                 s.workspace_panes.panel_sidebar.toggle_for(tree, pane_w);
-                crate::plugin_host::bump();
+                crate::plugin_host::bump_scope(crate::plugin_host::SurfaceScope::Panels);
             }));
             Ok(())
         })
@@ -485,7 +485,7 @@ pub(super) fn register_layout(ctx: &mut HostCtx<'_>, obj: Val, half: spec::Half,
             app.later(Box::new(move |s: &mut App, tx: &mut rune::Tx| {
                 tx.instant();
                 s.workspace_panes.panel_sidebar.move_to(crate::plugin_host::native::sidebar::Side::parse(&side));
-                crate::plugin_host::bump();
+                crate::plugin_host::bump_scope(crate::plugin_host::SurfaceScope::Panels);
             }));
             Ok(Val::UNDEFINED)
         })

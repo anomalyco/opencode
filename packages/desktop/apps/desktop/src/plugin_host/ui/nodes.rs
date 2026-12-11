@@ -12,7 +12,7 @@ use rune_psychoscript::{Data, HostNode, LogLevel, NodeArgs};
 
 use crate::App;
 use crate::palette::{Pal, kit, pal};
-use crate::plugin_host::{FlyoutEvent, bump, cx, flyout, input_changed, key_pressed, native, requests, services, submitted};
+use crate::plugin_host::{FlyoutEvent, SurfaceScope, bump_for_plugin, bump_scope, cx, flyout, input_changed, key_pressed, native, requests, services, submitted};
 
 pub fn all() -> Vec<HostNode> {
     let mut all = ui_nodes::base_nodes::<App>(
@@ -239,7 +239,7 @@ fn field(a: &mut NodeArgs) -> Result<El, String> {
             input = input.clear_button().on_action(move |app: &mut App, tx: &mut Tx| {
                 tx.instant();
                 super::editors::get_mut(app, &clear_plugin, index).replace_text("");
-                bump();
+                bump_for_plugin(app, &clear_plugin);
             });
         }
         let handed = handed_keys(a);
@@ -260,7 +260,7 @@ fn field(a: &mut NodeArgs) -> Result<El, String> {
                     tx.instant();
                     super::editors::get_mut(app, &key_plugin, index).focused = false;
                     tx.focus(target, true);
-                    bump();
+                    bump_for_plugin(app, &key_plugin);
                     return true;
                 }
                 let Some(name) = find_handed_key(&handed, ev) else { return false };
@@ -488,7 +488,7 @@ fn filter_field(a: &NodeArgs, edit: &rune::TextEdit, plugin: String, index: usiz
                 if let Some(path) = cur.filter(|p| list.contains(p)).or_else(|| list.into_iter().next()) {
                     tx.instant();
                     target.open_match(app, &sid, &path, tx);
-                    bump();
+                    bump_scope(SurfaceScope::Panels);
                     return;
                 }
             }
@@ -501,7 +501,7 @@ fn filter_field(a: &NodeArgs, edit: &rune::TextEdit, plugin: String, index: usiz
             edit.replace_text("");
             edit.focused = focused;
             clear_filter_highlight(app, &key_clear);
-            bump();
+            bump_scope(SurfaceScope::Panels);
         },
         // Desktop's filter (`session-review-v2.tsx`, a `type="search"` input) marks no spelling.
         false,
@@ -532,7 +532,7 @@ fn filter_field(a: &NodeArgs, edit: &rune::TextEdit, plugin: String, index: usiz
                 if let Some(next) = step_filter_highlight(&list, cur.as_deref(), ev.key == rune::Key::Down) {
                     tx.instant();
                     target.set_highlight(app, &sid, Some(next), Some(tx));
-                    bump();
+                    bump_scope(SurfaceScope::Panels);
                     return true;
                 }
                 return false;
@@ -547,7 +547,7 @@ fn filter_field(a: &NodeArgs, edit: &rune::TextEdit, plugin: String, index: usiz
                 edit.replace_text("");
             }
             clear_filter_highlight(app, &key_k);
-            bump();
+            bump_scope(SurfaceScope::Panels);
             true
         },
     )

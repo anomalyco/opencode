@@ -23,6 +23,7 @@ mod feature;
 pub(crate) mod bridge;
 pub mod native;
 pub(crate) mod runtime;
+mod scopes;
 pub mod services;
 pub(crate) mod ui;
 
@@ -103,173 +104,14 @@ pub fn signal_epoch() -> u64 {
     SIGNAL_EPOCH.get()
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum SurfaceScope {
-    Panels,
-    Titlebar,
-    Sidebar,
-    Session,
-    Header,
-    Composer,
-}
-
-fn plugin_in_scope(c: &plugin::Contribs, scope: SurfaceScope) -> bool {
-    use opencode_plugin_spec::{MenuName, SlotName};
-    match scope {
-        SurfaceScope::Panels => {
-            !c.panels.is_empty()
-                || !c.file_viewers.is_empty()
-                || c.menu_items.iter().any(|m| m.spec.menu == MenuName::SessionPanel)
-                || c.slots.iter().any(|s| {
-                    matches!(s.spec.at, SlotName::SessionPanelEnd | SlotName::SessionPanelNew | SlotName::SessionPanelNewList)
-                })
-        }
-        SurfaceScope::Titlebar => !c.titlebar_items.is_empty(),
-        SurfaceScope::Sidebar => {
-            !c.titlebar_items.is_empty()
-                || c.slots.iter().any(|s| matches!(s.spec.at, SlotName::SidebarHeader | SlotName::SidebarSection))
-        }
-        // `session-header` is hoisted out of `timeline-fade` into a sibling overlay using
-        // `SurfaceScope::Header`, so `timeline-fade` only tracks message-footer and code-block slots.
-        SurfaceScope::Session => {
-            !c.code_blocks.is_empty()
-                || !c.code_block_actions.is_empty()
-                || c.slots.iter().any(|s| s.spec.at == SlotName::SessionMessageFooter)
-        }
-        SurfaceScope::Header => c.slots.iter().any(|s| s.spec.at == SlotName::SessionHeader),
-        SurfaceScope::Composer => !c.composer_pills.is_empty() || c.commands.iter().any(|cmd| cmd.spec.slash.is_some()),
-    }
-}
-
-fn surface_key_in_scope(key: &str, scope: SurfaceScope) -> bool {
-    match scope {
-        SurfaceScope::Panels => {
-            key.starts_with("panel:") || key.starts_with("label:") || key.starts_with("file:") || key.starts_with("slot:session.panel.")
-        }
-        SurfaceScope::Titlebar => false,
-        SurfaceScope::Sidebar => key.starts_with("slot:sidebar."),
-        SurfaceScope::Session => {
-            key.starts_with("slot:session.message.footer:") || key.starts_with("code:")
-        }
-        SurfaceScope::Header => key.starts_with("slot:session.header:"),
-        SurfaceScope::Composer => key.starts_with("pill:"),
-    }
-}
-
-fn surfaces_version_for(app: &App, scope: SurfaceScope, include_titlebar_hover: bool) -> u64 {
-    use std::hash::{Hash, Hasher};
-    let plugins = rune::Tracked::untracked(&app.plugins);
-    let mut h = std::hash::DefaultHasher::new();
-    epoch().hash(&mut h);
-    (*app.appearance_state.reduced_motion).hash(&mut h);
-    if scope == SurfaceScope::Panels {
-        crate::files::view::tree_width_generation().hash(&mut h);
-    }
-    if include_titlebar_hover {
-        (&plugins.titlebar_hover, &plugins.titlebar_focus, &plugins.titlebar_popovers, ui::titlebar_pill::overlay_owner(plugins), ui::titlebar_pill::attention_version(app)).hash(&mut h);
-    }
-    let active_sid = app.active_session_id();
-    let shown_sid = active_sid.and_then(|id| app.displayed_session(id));
-    let panel_sid = (scope == SurfaceScope::Panels).then(|| active_sid.map(|id| app.panel_root(id))).flatten();
-    let shown_panel_sid = (scope == SurfaceScope::Panels)
-        .then(|| shown_sid.filter(|&id| Some(id) != active_sid).map(|id| app.panel_root(id)))
-        .flatten();
-    let mut has_titlebar = false;
-    // Deduplicate repeated unit/session deps and defer `SideWidth` / `Sidebar` past all borrow guards
-    // (`contribs`, `reads`, `panel_answers`, `panel_listed`, `titlebar_answers`): both can call
-    // `app.side_width` -> `panels::wide` -> `panels::answer` (`borrow_mut()`s `panel_answers`).
-    let mut dedup = panels::DepDeduper::new([active_sid, shown_sid, panel_sid, shown_panel_sid]);
-    for p in plugins.list.iter() {
-        let c = p.half.contribs.borrow();
-        if !plugin_in_scope(&c, scope) {
-            continue;
-        }
-        has_titlebar |= !c.titlebar_items.is_empty();
-        (p.half.id.as_ref(), p.life.listed(), p.half.adopted_vm.get(), p.half.surface_version(p.script())).hash(&mut h);
-        for (key, deps) in p.half.reads.borrow().iter() {
-            if !surface_key_in_scope(key, scope) {
-                continue;
-            }
-            if let Some(active) = active_sid
-                && let Some(sid) = feature::surface_key_session(key, &c)
-                && sid != active
-                && Some(sid) != shown_sid
-                && Some(sid) != panel_sid
-                && Some(sid) != shown_panel_sid
-            {
-                continue;
-            }
-            for dep in deps {
-                dedup.hash_dep(app, plugins, dep, &mut h);
-            }
-        }
-    }
-    if scope == SurfaceScope::Panels {
-        panels::hash_cached_deps(app, plugins, &mut dedup, &mut h);
-    }
-    if scope == SurfaceScope::Composer {
-        let open_pill = match &plugins.overlay {
-            Overlay::PillMenu { plugin, id, anchor, .. } => Some((plugin.as_ref(), id.as_str(), anchor.as_str())),
-            _ => None,
-        };
-        open_pill.hash(&mut h);
-        for ((_, sid), entry) in plugins.pill_answers.borrow().iter() {
-            if active_sid.is_none_or(|a| sid == a || Some(sid.as_str()) == shown_sid) {
-                for dep in &entry.deps { dedup.hash_dep(app, plugins, dep, &mut h); }
-            }
-        }
-    }
-    if matches!(scope, SurfaceScope::Titlebar | SurfaceScope::Sidebar) {
-        // The updater's native progress pill: its words move with whole percents only.
-        crate::updater::progress_pill(app).hash(&mut h);
-    }
-    if matches!(scope, SurfaceScope::Titlebar | SurfaceScope::Sidebar) && has_titlebar {
-        let answers = plugins.titlebar_answers.borrow();
-        if answers.is_empty() {
-            crate::updater::revision_untracked(app).hash(&mut h);
-        } else {
-            for (_, entry) in answers.iter() {
-                for dep in &entry.deps {
-                    dedup.hash_dep(app, plugins, dep, &mut h);
-                }
-            }
-        }
-    }
-    dedup.flush_deferred(app, plugins, &mut h);
-    h.finish()
-}
-
-/// Scoped plugin surface version for side/bottom panels (`PanelsHost::plugin_surfaces_version`):
-/// includes `tree_width_generation()` and panel/viewer plugins, excludes titlebar hover/focus.
-pub fn surfaces_version(app: &App) -> u64 {
-    surfaces_version_for(app, SurfaceScope::Panels, false)
-}
-
-/// Scoped plugin surface version for the horizontal window titlebar region.
-pub fn titlebar_surfaces_version(app: &App, include_hover: bool) -> u64 {
-    surfaces_version_for(app, SurfaceScope::Titlebar, include_hover)
-}
-
-/// Scoped plugin surface version for the left navigation sidebar regions.
-pub fn sidebar_surfaces_version(app: &App, include_hover: bool) -> u64 {
-    surfaces_version_for(app, SurfaceScope::Sidebar, include_hover)
-}
-
-/// Scoped plugin surface version for the session timeline region (`timeline-fade`).
-pub fn session_surfaces_version(app: &App) -> u64 {
-    surfaces_version_for(app, SurfaceScope::Session, false)
-}
-
-/// Scoped plugin surface version for the session identity header region (`session-header`).
-pub fn header_surfaces_version(app: &App) -> u64 {
-    surfaces_version_for(app, SurfaceScope::Header, false)
-}
-
-/// Scoped plugin surface version for the composer dock region (`composer-dock`).
-pub fn composer_surfaces_version(app: &App) -> u64 {
-    surfaces_version_for(app, SurfaceScope::Composer, false)
-}
-
+pub(crate) use scopes::{
+    SurfaceScope, bump_all_scopes, bump_contribution, bump_for_plugin, bump_scope, bump_window_slots,
+    scope_epoch, slot_scope_epoch, surface_epoch_for_key, window_slots_epoch,
+};
+pub use scopes::{
+    composer_surfaces_version, header_surfaces_version, session_surfaces_version,
+    sidebar_surfaces_version, surfaces_version, titlebar_surfaces_version,
+};
 
 /// The plugin dialog on screen.
 pub struct OpenDialog {

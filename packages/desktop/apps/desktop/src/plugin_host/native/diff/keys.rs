@@ -61,7 +61,7 @@ fn step_review_file(app: &mut App, sid: &str, forward: bool, tx: &mut Tx) -> boo
         sr.tree.reveal(&target, tx);
     });
     crate::review::request_missing_file_texts(app, sid);
-    crate::plugin_host::bump();
+    crate::plugin_host::bump_scope(crate::plugin_host::SurfaceScope::Panels);
     if matches!(tx.focused(), Some("review-prev-file" | "review-next-file")) {
         tx.focus(if forward { "review-next-file" } else { "review-prev-file" }, false);
     }

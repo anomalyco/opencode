@@ -49,7 +49,7 @@ pub(super) fn create_async(ctx: &mut HostCtx<'_>, args: DirectArgs<'_>, done: Co
             tx.instant();
             match create_in_app(s, Rc::from(plugin_id), vm_id, target, title, width, height, background_color, initial_css) {
                 Ok(embed_id) => {
-                    crate::plugin_host::bump();
+                    crate::plugin_host::bump_scope(crate::plugin_host::SurfaceScope::Panels);
                     done.complete(Data::String(embed_id));
                 }
                 Err(err) => done.reject(err),

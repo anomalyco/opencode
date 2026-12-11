@@ -33,7 +33,7 @@ pub fn sync_picker_filter(app: &mut App, query: &str, focus: bool) {
     let edit = super::super::editors::get_mut(app, PLUGIN, FILTER_EDITOR);
     edit.replace_text(query);
     edit.focused = focus;
-    super::super::bump();
+    super::super::bump_scope(super::super::SurfaceScope::Panels);
 }
 
 /// Keeps `FilesPane.filter`, narrow browse state, and keyboard focus aligned when the built-in

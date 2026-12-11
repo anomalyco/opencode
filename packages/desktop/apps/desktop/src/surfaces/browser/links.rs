@@ -188,7 +188,7 @@ impl App {
         #[cfg(not(target_arch = "wasm32"))]
         if !self.workspace_panes.browser.active_app_reviews.borrow().is_empty() {
             self.workspace_panes.browser.active_app_reviews.borrow_mut().clear();
-            crate::plugin_host::bump();
+            crate::plugin_host::bump_scope(crate::plugin_host::SurfaceScope::Panels);
         }
     }
 }

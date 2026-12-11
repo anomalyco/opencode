@@ -102,7 +102,7 @@ impl App {
                 phase: AppLinkPhase::Unshown,
             },
         );
-        crate::plugin_host::bump();
+        crate::plugin_host::bump_scope(crate::plugin_host::SurfaceScope::Panels);
         true
     }
 
@@ -138,7 +138,7 @@ impl App {
         }
         if self.plugins.window_blurred.get() {
             self.workspace_panes.browser.active_app_reviews.borrow_mut().clear();
-            crate::plugin_host::bump();
+            crate::plugin_host::bump_scope(crate::plugin_host::SurfaceScope::Panels);
             return true;
         }
         let (side_open, active_tab, now) = (self.side_open(), self.active_browser_tab_id(), Instant::now());
@@ -154,7 +154,7 @@ impl App {
             eff != ReviewEffect::Destroy
         });
         changed |= self.workspace_panes.browser.active_app_reviews.borrow().len() != before;
-        if changed { crate::plugin_host::bump(); }
+        if changed { crate::plugin_host::bump_scope(crate::plugin_host::SurfaceScope::Panels); }
         changed
     }
 
@@ -183,7 +183,7 @@ impl App {
         match eff {
             ReviewEffect::WakeAfter(d) => tx.wake_after(d),
             ReviewEffect::BumpInstant => {
-                crate::plugin_host::bump();
+                crate::plugin_host::bump_scope(crate::plugin_host::SurfaceScope::Panels);
                 tx.instant();
             }
             _ => {}
@@ -216,7 +216,7 @@ impl App {
             }
         }
         if flipped {
-            crate::plugin_host::bump();
+            crate::plugin_host::bump_scope(crate::plugin_host::SurfaceScope::Panels);
             tx.instant();
         }
         flipped
@@ -224,7 +224,7 @@ impl App {
 
     fn apply_fit_event(&mut self, token: &str, ev: ReviewEvent<'_>, tx: &mut Tx) {
         if matches!(self.step_by_token(token, |r| step_review(r, ev)), Some((_, ReviewEffect::BumpInstant))) {
-            crate::plugin_host::bump();
+            crate::plugin_host::bump_scope(crate::plugin_host::SurfaceScope::Panels);
             tx.instant();
         } else {
             tx.live_only();
@@ -260,7 +260,7 @@ impl App {
         } else {
             copy_link_with_toast(self, tx, review.url);
         }
-        crate::plugin_host::bump();
+        crate::plugin_host::bump_scope(crate::plugin_host::SurfaceScope::Panels);
         tx.instant();
     }
 
@@ -272,7 +272,7 @@ impl App {
             step_review(r, ReviewEvent::TryActivate { is_action: false, by_keys, now: Instant::now() })
         }) {
             self.workspace_panes.browser.active_app_reviews.borrow_mut().remove(&tab_id);
-            crate::plugin_host::bump();
+            crate::plugin_host::bump_scope(crate::plugin_host::SurfaceScope::Panels);
             tx.instant();
         }
     }
