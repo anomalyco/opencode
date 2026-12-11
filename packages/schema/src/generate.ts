@@ -83,6 +83,8 @@ export const ImageResult = Schema.Struct({
   cost: Money.USD.pipe(optional),
   tokens: Usage.pipe(optional),
   native: Native.pipe(optional),
+  /** What the caller should know about the result, such as images the provider withheld from a batch. */
+  warnings: Schema.Array(Schema.String).pipe(optional),
 }).annotate({ identifier: "Generate.ImageResult" })
 
 // ---------------------------------------------------------------------------
@@ -146,7 +148,7 @@ export const VideoCompleted = Schema.Struct({
   id: VideoID,
   status: Schema.Literal("completed"),
   blobs: Schema.Array(BlobStore.Info).annotate(
-    description("The finished videos, usually one. Read each with GET /api/experimental/blob/:id"),
+    description("The finished videos, usually one. Read each with GET /api/experimental/blob/:blobID/content"),
   ),
 }).annotate({ identifier: "Generate.VideoCompleted" })
 

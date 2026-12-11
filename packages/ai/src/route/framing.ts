@@ -1,6 +1,7 @@
 import { Effect, Stream } from "effect"
 import { makeParser } from "effect/encoding/Sse"
-import { AIError, InvalidProviderOutputError } from "../schema/index.js"
+import { AIError } from "../schema/index.js"
+import { reportedCode } from "../utils/provider-codes.js"
 
 /**
  * Decode a streaming HTTP response body into provider-protocol frames.
@@ -68,11 +69,12 @@ export const sseFraming = (
       (state, chunk) => {
         const error = state.parser.feed(chunk)
         if (!error) return Effect.succeed([state, state.output.splice(0)] as const)
-        const reason = new InvalidProviderOutputError({
+        const reason = new AIError.InvalidOutput({
           route: "sse",
           message: error.message,
           body: chunk,
           cause: error,
+          code: reportedCode(chunk, undefined),
         })
         return Effect.fail(new AIError({ reason }))
       },

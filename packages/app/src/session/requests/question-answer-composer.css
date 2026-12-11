@@ -1,0 +1,414 @@
+/* The question dock that answers from the composer: preset answers in a card, the custom answer and actions below. */
+[data-component="session-question-dock"][data-composer] > [data-component="dock-prompt"][data-kind="question"] {
+  --question-custom-mark-duration: 180ms;
+
+  gap: 8px;
+
+  :root[data-motion="reduce"] & {
+    --question-custom-mark-duration: 0s;
+  }
+
+  @media (prefers-reduced-motion: reduce) {
+    :root:not([data-motion="full"]) & {
+      --question-custom-mark-duration: 0s;
+    }
+  }
+
+  [data-slot="question-body"] {
+    gap: 4px;
+    /* The last answer's highlight sits 6px from the bottom, as from the sides. */
+    padding-block: 10px 6px;
+    padding-inline-start: 16px;
+
+    /* Open only: folded, the card drops the gap to the hidden answers. */
+    &:not([data-minimized] *):not(:has([data-slot="question-option"]:first-child [data-slot="option-description"])) {
+      gap: 2px;
+    }
+  }
+
+  [data-slot="question-header"] {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto;
+    gap: 12px;
+  }
+
+  /* Dismiss and the progress lines move 3px out so the × stays centred over the number badges. */
+  [data-slot="question-header-top"] {
+    grid-area: 1 / 2;
+    align-self: start;
+    margin-inline-end: -3px;
+  }
+
+  /* The question's first line sits centred on the 28px header buttons. */
+  [data-slot="question-details"] {
+    grid-area: 1 / 1;
+    align-self: start;
+    padding-block-start: calc((28px - var(--line-height-compact)) / 2);
+  }
+
+  /* The question is Markdown, which lays out its own lines and blocks. A one-line question keeps the header's type;
+     the paragraphs and lists after it read as body text. */
+  [data-slot="question-text"] {
+    white-space: normal;
+
+    [data-component="markdown"] {
+      font-size: inherit;
+      font-weight: inherit;
+      line-height: inherit;
+    }
+
+    [data-component="markdown"] :is(p, li, blockquote, td, th) {
+      font-weight: 440;
+      line-height: var(--line-height-base);
+    }
+
+    [data-component="markdown"] > :first-child > p:first-child {
+      font-weight: inherit;
+      line-height: inherit;
+    }
+  }
+
+  /* Without a typed answer the footer holds only the send button, so it drops the field's card. */
+  [data-slot="question-footer"]:not(:has([data-slot="question-custom-input"])) {
+    background-color: transparent;
+    box-shadow: none;
+    padding: 0;
+  }
+
+  [data-slot="question-problem"] {
+    margin-block-start: 4px;
+    font-size: 13px;
+    line-height: var(--line-height-compact);
+    color: var(--v2-state-fg-danger);
+  }
+
+  /* The muted icon colour sits too close to the other lines in dark. */
+  [data-color-scheme="dark"]
+    &
+    [data-slot="question-progress-segment"][data-active="true"]
+    [data-slot="question-progress-bar"]::after {
+    background-color: var(--v2-icon-icon-base);
+  }
+
+  [data-slot="question-options"] {
+    --option-inset: 10px;
+    --option-gap: 10px;
+    --option-row-gap: 1px;
+
+    gap: var(--option-row-gap);
+    margin: 0;
+    /* The list holds focus while its highlighted answer shows where the keys act, as in the model picker. */
+    outline: none;
+    /* The highlight reaches 6px from the card's edges; the answers inside stay on the 16px line. */
+    margin-inline: calc(-1 * var(--option-inset)) -6px;
+    padding: 0;
+  }
+
+  /* 7px + 20px label + 2px gap + 16px description + 7px = 52px. Without a description, 34px keeps the same 9px above
+     the box. */
+  [data-slot="question-option"] {
+    gap: var(--option-gap);
+    min-block-size: 34px;
+    padding: 6px var(--option-inset);
+
+    &,
+    &[data-picked="true"] {
+      box-shadow: none;
+    }
+
+    &:has([data-slot="option-description"]) {
+      padding-block: 7px;
+    }
+
+    &:not(:has([data-slot="option-description"])) {
+      align-items: center;
+    }
+
+    [data-slot="question-option-main"] {
+      gap: 2px;
+    }
+  }
+
+  /* The gap between rows belongs to the row below, so the pointer never falls between two answers. */
+  [data-slot="question-option"] + [data-slot="question-option"]::after {
+    content: "";
+    position: absolute;
+    inset-block-start: calc(-1 * var(--option-row-gap));
+    inset-inline: 0;
+    block-size: var(--option-row-gap);
+  }
+
+  [data-slot="option-description"] {
+    text-wrap: balance;
+  }
+
+  [data-slot="question-option-box"][data-picked="false"] {
+    background-color: var(--v2-background-bg-layer-01);
+  }
+
+  /* The number badge sits 10px inside the highlight, like the box on the other side. */
+  [data-slot="question-option-shortcut"] {
+    justify-content: end;
+  }
+
+  [data-slot="question-options"][data-browsing] [data-slot="question-option"]:not([data-picked="true"]) {
+    background-color: var(--v2-background-bg-base);
+  }
+
+  [data-slot="question-option"][data-active]::before {
+    background-color: var(--v2-background-bg-layer-01);
+    opacity: 1;
+  }
+
+  [data-slot="question-option"][data-active][data-picked="true"]::before {
+    background-color: var(--v2-question-answer-bg-selected);
+    background-image: linear-gradient(var(--v2-overlay-simple-overlay-hover), var(--v2-overlay-simple-overlay-hover));
+  }
+
+  @media (forced-colors: active) {
+    [data-slot="question-option"][data-active] {
+      forced-color-adjust: none;
+
+      &::before {
+        background: Highlight;
+      }
+
+      :is([data-slot="option-label"], [data-slot="option-description"]) {
+        color: HighlightText;
+      }
+
+      :is([data-slot="question-option-check"], [data-slot="question-option-shortcut"]) {
+        forced-color-adjust: auto;
+      }
+    }
+  }
+
+  /* Adjacent picked answers read as one group: only its outer corners round. */
+  [data-slot="question-option"][data-picked="true"]:has(+ [data-slot="question-option"][data-picked="true"])::before {
+    border-end-start-radius: 0;
+    border-end-end-radius: 0;
+  }
+
+  [data-slot="question-option"][data-picked="true"] + [data-slot="question-option"][data-picked="true"]::before {
+    border-start-start-radius: 0;
+    border-start-end-radius: 0;
+  }
+
+  /* Styled as the docked chat composer: the raised shadow with no border, on layer 01 in dark (see editor.css). */
+  [data-slot="question-footer"] {
+    border: none;
+    border-radius: var(--radius-xl);
+    background-color: var(--v2-background-bg-base);
+
+    [data-color-scheme="dark"] & {
+      background-color: var(--v2-background-bg-layer-01);
+    }
+
+    box-shadow: var(--v2-elevation-raised);
+    margin-block-start: 0;
+    flex-wrap: wrap;
+    justify-content: flex-end;
+    align-items: end;
+    gap: 4px;
+    padding: 8px;
+  }
+
+  /* Hidden, the mark takes no width, and the footer's 4px gap plus the field's 4px keep the text where it was. */
+  [data-slot="question-custom-mark"] {
+    appearance: none;
+    padding: 0;
+    border: 0;
+    background: none;
+    cursor: pointer;
+    align-self: start;
+    display: flex;
+    align-items: center;
+    block-size: 28px;
+    inline-size: 0;
+    /* Clips the mark while it grows, but not the focus ring around its box. */
+    overflow: clip;
+    overflow-clip-margin: 5px;
+    outline: none;
+    opacity: 0;
+    scale: 0.6;
+    transition-property: inline-size, margin-inline-start, opacity, scale;
+    transition-duration: var(--question-custom-mark-duration);
+    transition-timing-function: cubic-bezier(0.2, 0, 0, 1);
+
+    &:disabled {
+      cursor: default;
+    }
+
+    &:focus-visible [data-slot="question-option-box"] {
+      outline: 2px solid var(--v2-border-border-focus);
+      outline-offset: 2px;
+    }
+
+    &[data-shown] {
+      inline-size: 16px;
+      margin-inline-start: 8px;
+      opacity: 1;
+      scale: 1;
+    }
+
+    & + [data-slot="question-custom-input"] {
+      padding-inline-start: 4px;
+      transition: padding-inline-start var(--question-custom-mark-duration) cubic-bezier(0.2, 0, 0, 1);
+    }
+
+    &[data-shown] + [data-slot="question-custom-input"] {
+      padding-inline-start: 6px;
+    }
+  }
+
+  [data-slot="question-custom-input"] {
+    flex: 1 1 12rem;
+    inline-size: auto;
+    min-inline-size: 0;
+    min-block-size: 28px;
+    padding: 4px 0;
+    padding-inline-start: 8px;
+    line-height: var(--line-height-base);
+
+    &::placeholder {
+      color: var(--v2-text-text-faint);
+    }
+
+    &[data-unchosen] {
+      color: var(--v2-text-text-faint);
+    }
+  }
+}
+
+/* Folded, the New question UI keeps only its header. Clicking the header folds and unfolds it, and the header shows
+   that on hover with a tint, keeping the default desktop cursor. Open, its fold button shows on hover where there are no
+   progress dashes, and in their place on keyboard focus, so the header's right side gains nothing at rest; folded, a
+   restore button sits beside ×. */
+[data-component="session-question-dock"][data-composer] > [data-component="dock-prompt"] {
+  [data-slot="question-header"] {
+    position: relative;
+    isolation: isolate;
+
+    /* The tint is its own layer, 8px around the question text, so the dock keeps its size and spacing. */
+    &::before {
+      content: "";
+      position: absolute;
+      position-anchor: --question-fold-text;
+      inset-block-start: calc(anchor(top) - 8px);
+      inset-block-end: calc(anchor(bottom) - 8px);
+      inset-inline: -10px -6px;
+      z-index: -1;
+      border-radius: 8px;
+      pointer-events: none;
+      transition: background-color 120ms ease-out;
+    }
+  }
+
+  [data-slot="question-text"] {
+    anchor-name: --question-fold-text;
+  }
+
+  [data-slot="question-fold-swap"] {
+    display: grid;
+    align-items: center;
+    justify-items: end;
+
+    > * {
+      grid-area: 1 / 1;
+    }
+  }
+
+  [data-slot="question-fold-toggle"] {
+    appearance: none;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    inline-size: 24px;
+    block-size: 24px;
+    padding: 0;
+    border: 0;
+    border-radius: 6px;
+    background: none;
+    color: var(--v2-icon-icon-muted);
+    outline: none;
+    opacity: 0;
+    transition: opacity 120ms ease-out;
+
+    &:focus-visible {
+      position: relative;
+      z-index: 1;
+      opacity: 1;
+      outline: 2px solid var(--v2-border-border-focus);
+      outline-offset: -2px;
+    }
+  }
+
+  /* Desktop controls keep the default cursor, so it doesn't flicker between the dashes and their gaps either. */
+  [data-slot="question-progress-segment"]:not(:disabled) {
+    cursor: default;
+  }
+
+  [data-slot="question-fold-swap"]:has([data-slot="question-fold-toggle"]:focus-visible)
+    [data-slot="question-progress"] {
+    opacity: 0;
+    pointer-events: none;
+  }
+}
+
+/* The dashes take the pointer, folded or not, so the chevron beneath them never catches a hover or a click. */
+[data-component="session-question-dock"][data-composer]
+  > [data-component="dock-prompt"]
+  [data-slot="question-fold-swap"]:has([data-slot="question-progress"])
+  > [data-slot="question-fold-toggle"] {
+  pointer-events: none;
+}
+
+[data-component="session-question-dock"][data-composer][data-minimized] > [data-component="dock-prompt"] {
+  [data-slot="question-footer"] {
+    display: none;
+  }
+
+  /* The gap to the answers changes with them, so folded it goes, and the header sits 12px from both edges whichever
+     question shows. */
+  [data-slot="question-body"] {
+    gap: 0;
+    padding-block: 12px;
+  }
+
+  /* The tint sits 8px inside the card on both sides. */
+  [data-slot="question-header"]::before {
+    inset-block: -4px;
+  }
+}
+
+/* The dashes and × keep their own clicks, so the header reads as one target away from them, and on the fold button. */
+@media (hover: hover) {
+  [data-component="session-question-dock"][data-composer]
+    > [data-component="dock-prompt"]
+    [data-slot="question-header"] {
+    &:hover:not(:has([data-slot="question-header-actions"]:hover)),
+    &:has([data-slot="question-fold-toggle"]:hover) {
+      &::before {
+        background-color: var(--v2-background-bg-layer-01);
+      }
+
+      /* The chevron shows only without dashes: swapping the two in one spot flickered as the pointer crossed a dash's
+         edge. */
+      [data-slot="question-fold-swap"]:not(:has([data-slot="question-progress"])) > [data-slot="question-fold-toggle"] {
+        opacity: 1;
+      }
+    }
+  }
+
+  /* While the header is the hover target, the keyboard's highlighted answer steps back, so only one thing reads as
+     hovered. The keyboard position is unchanged. */
+  [data-component="session-question-dock"][data-composer]
+    > [data-component="dock-prompt"]
+    [data-slot="question-body"]:is(
+      :has([data-slot="question-header"]:hover):not(:has([data-slot="question-header-actions"]:hover)),
+      :has([data-slot="question-fold-toggle"]:hover)
+    )
+    [data-slot="question-option"][data-active]:not([data-picked="true"])::before {
+    opacity: 0;
+  }
+}

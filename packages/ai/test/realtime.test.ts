@@ -1,8 +1,9 @@
-import { describe, expect, test } from "bun:test"
-import { Effect, Redacted } from "effect"
+import { describe, expect } from "bun:test"
+import { Effect } from "effect"
 import { HttpClientRequest } from "effect/http"
 import { TestClock } from "effect/testing"
 import { Realtime } from "../src/experimental.js"
+import { Secret } from "../src/secret.js"
 import { it } from "./lib/effect.js"
 import { dynamicResponse } from "./lib/http.js"
 
@@ -13,8 +14,9 @@ describe("experimental Realtime", () => {
 
       expect(
         yield* Realtime.connect({
+          engine: Realtime.engines[0],
           model: "gpt-live-1",
-          apiKey: Redacted.make("sk-openai"),
+          apiKey: Secret.make("sk-openai"),
           session: { instructions: "Be concise.", voice: "marin" },
           transport: { type: "webrtc", sdp: "v=0\r\no=offer\r\n", dcid: 4 },
         }),
@@ -22,8 +24,9 @@ describe("experimental Realtime", () => {
 
       expect(
         yield* Realtime.connect({
+          engine: Realtime.engines[1],
           model: "gpt-realtime-2.1",
-          apiKey: Redacted.make("sk-openai"),
+          apiKey: Secret.make("sk-openai"),
           session: { type: "realtime", instructions: "Brief." },
           transport: { type: "webrtc", sdp: "v=0\r\no=offer\r\n", dcid: 4 },
         }),
@@ -31,8 +34,9 @@ describe("experimental Realtime", () => {
 
       expect(
         yield* Realtime.connect({
+          engine: Realtime.engines[1],
           model: "gpt-realtime-2.1",
-          apiKey: Redacted.make("sk-openai"),
+          apiKey: Secret.make("sk-openai"),
           session: { type: "realtime", instructions: "Brief." },
           transport: { type: "websocket" },
         }),
@@ -45,8 +49,9 @@ describe("experimental Realtime", () => {
 
       expect(
         yield* Realtime.connect({
+          engine: Realtime.engines[2],
           model: "grok-voice-3.0",
-          apiKey: Redacted.make("xai-key"),
+          apiKey: Secret.make("xai-key"),
           session: { voice: "ara" },
           transport: { type: "websocket" },
         }),
@@ -59,8 +64,9 @@ describe("experimental Realtime", () => {
 
       expect(
         yield* Realtime.connect({
+          engine: Realtime.engines[3],
           model: "gemini-3.8-live",
-          apiKey: Redacted.make("gemini-key"),
+          apiKey: Secret.make("gemini-key"),
           session: {
             generationConfig: { responseModalities: ["AUDIO"] },
             systemInstruction: { parts: [{ text: "Brief." }] },
@@ -137,40 +143,24 @@ describe("experimental Realtime", () => {
     ),
   )
 
-  test("routes bare and versioned model names to their engine", () => {
-    expect(Realtime.engines.map((item) => Realtime.engine(item.model)?.id)).toEqual(
-      Realtime.engines.map((item) => item.id),
-    )
-    expect(
-      [
-        "gpt-realtime",
-        "gpt-realtime-2.1",
-        "gpt-live",
-        "grok-voice-latest",
-        "gemini-3.8-live",
-        "gemini-3.8-live-extended-thinking",
-      ].map((model) => Realtime.engine(model)?.id),
-    ).toEqual(["openai-realtime", "openai-realtime", "openai-live", "xai-realtime", "gemini-live", "gemini-live"])
-    expect(Realtime.engine("gpt-realtimex")).toBeUndefined()
-    expect(Realtime.engine("gemini-3.8-flash")).toBeUndefined()
-    expect(Realtime.engine("gemini-3.5-live")).toBeUndefined()
-  })
-
   it.effect("rejects unsupported transports before network I/O", () =>
     Effect.gen(function* () {
       const liveWs = yield* Realtime.connect({
+        engine: Realtime.engines[0],
         model: "gpt-live-1",
-        apiKey: Redacted.make("k"),
+        apiKey: Secret.make("k"),
         transport: { type: "websocket" },
       }).pipe(Effect.flip)
       const grokRtc = yield* Realtime.connect({
+        engine: Realtime.engines[2],
         model: "grok-voice-3.0",
-        apiKey: Redacted.make("k"),
+        apiKey: Secret.make("k"),
         transport: { type: "webrtc", sdp: "v=0" },
       }).pipe(Effect.flip)
       const geminiRtc = yield* Realtime.connect({
+        engine: Realtime.engines[3],
         model: "gemini-3.8-live",
-        apiKey: Redacted.make("k"),
+        apiKey: Secret.make("k"),
         transport: { type: "webrtc", sdp: "v=0" },
       }).pipe(Effect.flip)
       expect([liveWs.reason._tag, grokRtc.reason._tag, geminiRtc.reason._tag]).toEqual([

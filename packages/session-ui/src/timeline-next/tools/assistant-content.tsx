@@ -3,15 +3,18 @@ import { Match, Switch } from "solid-js"
 import { AssistantTextContent } from "../../message/message-content"
 import {
   currentToolError,
+  currentToolImages,
   currentToolInput,
   currentToolMetadata,
   currentToolOutput,
 } from "../../message/current-tool-state"
 import type { TurnSources } from "../../sources/sources"
+import { findSourceExecute } from "../codemode"
 import { toolRule } from "../rules"
 import { toolStopped } from "../../timeline/facts"
 import { ThoughtRow } from "./thought"
 import { ToolDisplay } from "./tool-display"
+import type { TurnMediaFiles } from "../../media/turn-media"
 
 /** One part of an assistant message on its own row: the agent's words, a thought, or a call. */
 export function AssistantContent(props: {
@@ -24,11 +27,13 @@ export function AssistantContent(props: {
   turnTokensPerSecond?: number
   sources?: TurnSources
   onOpenSources?: () => void
+  media?: TurnMediaFiles
   defaultOpen?: boolean
   reasoningDefaultOpen?: boolean
   toolOpen?: boolean
   onToolOpenChange?: (open: boolean) => void
   onContentRendered?: () => void
+  flattenCodeMode?: boolean
 }) {
   return (
     <Switch>
@@ -44,14 +49,14 @@ export function AssistantContent(props: {
             turnTokensPerSecond={props.turnTokensPerSecond}
             sources={props.sources}
             onOpenSources={props.onOpenSources}
+            media={props.media}
           />
         )}
       </Match>
       <Match when={props.content.type === "reasoning" ? props.content : undefined}>
         {(content) => (
           <ThoughtRow
-            id={props.contentID}
-            content={content()}
+            parts={[{ ...content(), id: props.contentID }]}
             streaming={false}
             defaultOpen={props.reasoningDefaultOpen}
             open={props.toolOpen}
@@ -68,6 +73,7 @@ export function AssistantContent(props: {
             input={currentToolInput(tool())}
             metadata={currentToolMetadata(tool())}
             output={currentToolOutput(tool())}
+            images={currentToolImages(tool())}
             status={tool().state.status}
             error={currentToolError(tool())}
             stopped={toolStopped(tool())}
@@ -77,6 +83,8 @@ export function AssistantContent(props: {
             deferContent
             virtualizeDiff={false}
             onContentRendered={props.onContentRendered}
+            flattenCodeMode={props.flattenCodeMode}
+            sourceExecute={findSourceExecute(props.message.content, tool())}
           />
         )}
       </Match>

@@ -16,6 +16,11 @@ export const WindowSetFocus = Rpc.make("WindowSetFocus")
 
 export const WindowShow = Rpc.make("WindowShow")
 
+export const WindowOpenSettings = Rpc.make("WindowOpenSettings", {
+  payload: { url: Schema.String },
+  success: Schema.Boolean,
+})
+
 export const WindowGetZoomFactor = Rpc.make("WindowGetZoomFactor", { success: Schema.Number })
 
 export const WindowSetZoomFactor = Rpc.make("WindowSetZoomFactor", {
@@ -59,6 +64,12 @@ export const WindowSetTaskbarProgress = Rpc.make("WindowSetTaskbarProgress", {
   payload: { mode: Schema.Literals(["none", "indeterminate", "paused", "error"]) },
 })
 
+export const WindowShowToast = Rpc.make("WindowShowToast", {
+  payload: { tag: Schema.String, title: Schema.String, body: Schema.String },
+})
+
+export const WindowDismissToast = Rpc.make("WindowDismissToast", { payload: { tag: Schema.String } })
+
 export const WindowRpcs = RpcGroup.make(
   WindowRequestAttention,
   WindowRequestMicrophone,
@@ -68,6 +79,7 @@ export const WindowRpcs = RpcGroup.make(
   WindowGetFullscreen,
   WindowSetFocus,
   WindowShow,
+  WindowOpenSettings,
   WindowGetZoomFactor,
   WindowSetZoomFactor,
   WindowGetZoomLevel,
@@ -78,4 +90,6 @@ export const WindowRpcs = RpcGroup.make(
   WindowSetTrafficLightsPosition,
   WindowSetTaskbarBadge,
   WindowSetTaskbarProgress,
+  WindowShowToast,
+  WindowDismissToast,
 )

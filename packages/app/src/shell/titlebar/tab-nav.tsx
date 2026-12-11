@@ -15,7 +15,16 @@ import { SessionTabAvatarView } from "@/shell/layout/session-tab-avatar"
 import type { SessionInfo } from "@opencode/client/promise"
 import { showToast } from "@/shell/notifications/toast"
 import { createSessionExporter } from "@/session/commands/export-session"
+import { useSessionTitleRegenerator } from "@/session/commands/regenerate-title"
+import { SessionCopyMenu } from "@/session/session-copy-menu"
 import { SessionReadMenuItem } from "@/session/session-read-menu-item"
+import {
+  isMacContextClick,
+  SidebarBulkMenuItems,
+  sidebarSelectableItem,
+  useSidebarSelection,
+  type SidebarSelectableHandlers,
+} from "./sidebar-selection"
 import { sessionTabTitle } from "./tab-title"
 import { TabPreviewPopover } from "./tab-popover"
 import {
@@ -85,6 +94,8 @@ export function TabNavItem(
     muted?: boolean
     /** Menu items shown above an open tab's own. */
     menuItems?: () => JSX.Element
+    /** Runs on a middle click for a row without close actions, such as a pinned session. */
+    onMiddleClick?: () => void
     fallbackTitle?: string
     fallbackDirectory?: string
     onNavigate: () => void
@@ -95,10 +106,34 @@ export function TabNavItem(
     hidden?: boolean
     orientation?: "horizontal" | "vertical"
     contextMenuExtra?: () => JSX.Element
+    selection?: SidebarSelectableHandlers
   },
 ) {
   const language = useLanguage()
+  const sidebarSelection = useSidebarSelection()
   const actions = "onClose" in props ? props : undefined
+
+  createEffect(() => {
+    if (props.orientation !== "vertical" || !sidebarSelection) return
+    const key = props.selection?.key
+
+    if (!key) return
+
+    onCleanup(
+      sidebarSelection.register(
+        sidebarSelectableItem({
+          key,
+          active: () => !!props.active,
+          handlers: () => props.selection,
+          session: () => (props.session ? { server: props.server, session: props.session } : undefined),
+        }),
+      ),
+    )
+  })
+
+  const multiSelected = () =>
+    props.orientation === "vertical" && !!props.selection && !!sidebarSelection?.isSelected(props.selection.key)
+
   const [renameState, setRenameState] = createSignal(INITIAL_TAB_RENAME_STATE)
   const editing = () => isTabRenaming(renameState())
   const [titleOverflowing, setTitleOverflowing] = createSignal(false)
@@ -118,6 +153,10 @@ export function TabNavItem(
   const serverCtx = useServerCtx(() => servers.list.find((item) => ServerConnection.key(item) === props.server))
 
   const exporter = createSessionExporter()
+  const titleRegenerator = useSessionTitleRegenerator()
+
+  const regeneratingTitle = () =>
+    !!props.session && titleRegenerator.regenerating({ server: props.server, sessionID: props.session.id })
 
   // Shows the optimistic title, or the one to restore when its save fails.
   const rememberTitle = (sessionID: string, title: string | undefined) => {
@@ -200,7 +239,7 @@ export function TabNavItem(
 
   // Only label the server when multiple servers are connected, and never the current one.
   const serverLabel = createMemo(() => {
-    if (servers.list.length <= 1) return
+    if (servers.visible.length <= 1) return
     const conn = servers.list.find((item) => ServerConnection.key(item) === props.server)
 
     return conn ? servers.tag(conn) : undefined
@@ -225,7 +264,11 @@ export function TabNavItem(
   const [popoverOpen, setPopoverOpen] = createSignal(false)
 
   const previewBlocked = () =>
-    !!props.dragging || selectTabPreviewBlocked(renameState()) || !!props.pressed || !props.session
+    !!props.dragging ||
+    selectTabPreviewBlocked(renameState()) ||
+    !!props.pressed ||
+    !props.session ||
+    (props.orientation === "vertical" && (sidebarSelection?.count() ?? 0) > 1)
 
   const measureTitleOverflow = () => {
     if (!titleEl || editing()) {
@@ -387,7 +430,7 @@ export function TabNavItem(
       source,
       sessionID: props.session?.id,
       title: props.session?.title ?? "",
-      enabled: !props.dragging,
+      enabled: !props.dragging && !regeneratingTitle(),
     })
 
   // Reads the title's text first, so the machine saves what the field shows.
@@ -448,6 +491,8 @@ export function TabNavItem(
       data-avatar={props.hideAvatar ? "hidden" : undefined}
       class="group relative flex h-7 w-full min-w-0 select-none flex-row items-center gap-1.5 overflow-hidden whitespace-nowrap rounded-[6px] px-1.5 [container-type:inline-size]"
       classList={{ invisible: props.hidden }}
+      data-sidebar-select-key={sidebarSelection && props.orientation === "vertical" ? props.selection?.key : undefined}
+      data-selected={multiSelected() ? "true" : undefined}
       data-active={props.active}
       data-status={status()}
       data-dragging={props.dragging}
@@ -460,8 +505,14 @@ export function TabNavItem(
         event.stopPropagation()
       }}
       onAuxClick={(event) => {
-        if (event.button !== MIDDLE_MOUSE_BUTTON || !actions) return
-        closeTab(event)
+        if (event.button !== MIDDLE_MOUSE_BUTTON) return
+
+        if (actions) return closeTab(event)
+
+        if (!props.onMiddleClick) return
+        event.preventDefault()
+        event.stopPropagation()
+        props.onMiddleClick()
       }}
     >
       <Show when={promptPulse()} keyed>
@@ -481,13 +532,24 @@ export function TabNavItem(
           event.preventDefault()
           event.stopPropagation()
         }}
+        onContextMenu={() => {
+          if (props.orientation === "vertical" && props.selection) sidebarSelection?.prepareContextMenu(props.selection.key)
+        }}
         onMouseDown={(event) => {
           // Navigate on mousedown to shave the press-release delay off tab switches.
-          if (event.button !== 0) return
+          if (event.button !== 0 || (sidebarSelection && isMacContextClick(event))) return
 
           if (editing()) return
 
+          if (
+            props.orientation === "vertical" &&
+            props.selection &&
+            sidebarSelection?.handlePointerDown(props.selection.key, event)
+          )
+            return
+
           if (props.suppressNavigation) return
+          sidebarSelection?.clear()
           props.onNavigate()
         }}
         onClick={(event) => {
@@ -498,7 +560,15 @@ export function TabNavItem(
 
           if (editing()) return
 
+          if (
+            props.orientation === "vertical" &&
+            props.selection &&
+            sidebarSelection?.handleClick(props.selection.key, event)
+          )
+            return
+
           if (props.suppressNavigation) return
+          sidebarSelection?.clear()
           props.onNavigate()
         }}
         class="flex h-full min-w-0 flex-1 flex-row items-center gap-1.5 text-[13px] font-medium text-v2-text-text-faint group-data-[active='true']:text-v2-text-text-base group-data-[editing='true']:text-v2-text-text-base [-webkit-user-drag:none]"
@@ -643,7 +713,9 @@ export function TabNavItem(
             armAfter(current.attempt, 1)
           }}
         >
-          {"menu" in props ? (
+          {props.orientation === "vertical" && props.selection && sidebarSelection?.isBulkMenu(props.selection.key) ? (
+            <SidebarBulkMenuItems />
+          ) : "menu" in props ? (
             props.menu(() => startRename("menu"))
           ) : (
             <>
@@ -655,9 +727,28 @@ export function TabNavItem(
                   </>
                 )}
               </Show>
-              <Menu.Item disabled={!props.session} onSelect={() => startRename("menu")}>
+              <Menu.Item disabled={!props.session || regeneratingTitle()} onSelect={() => startRename("menu")}>
                 {language.t("common.rename")}
               </Menu.Item>
+              <Menu.Item
+                disabled={!props.session || !!props.session.parentID || editing() || regeneratingTitle()}
+                onSelect={() => {
+                  const session = props.session
+
+                  if (session)
+                    titleRegenerator.regenerate({
+                      server: props.server,
+                      sessionID: session.id,
+                      previousTitle: session.title,
+                    })
+                }}
+              >
+                {language.t("common.regenerateTitle")}
+              </Menu.Item>
+              <Show when={props.contextMenuExtra}>{(extra) => extra()()}</Show>
+              <SessionReadMenuItem server={props.server} session={props.session} />
+              <Menu.Separator />
+              <SessionCopyMenu server={props.server} session={props.session} />
               <Menu.Item
                 disabled={!props.session || exporter.exporting({ server: props.server, sessionID: props.session.id })}
                 onSelect={() => {
@@ -668,15 +759,6 @@ export function TabNavItem(
               >
                 {language.t("common.export")}…
               </Menu.Item>
-              <SessionReadMenuItem server={props.server} session={props.session} />
-              <Show when={props.contextMenuExtra}>
-                {(extra) => (
-                  <>
-                    <Menu.Separator />
-                    {extra()()}
-                  </>
-                )}
-              </Show>
               <Menu.Separator />
               <TabCloseMenuItems
                 orientation={props.orientation}
@@ -733,11 +815,31 @@ export function DraftTabItem(
     hidden?: boolean
     orientation?: "horizontal" | "vertical"
     contextMenuExtra?: () => JSX.Element
+    selection?: Pick<SidebarSelectableHandlers, "key" | "tab">
   },
 ) {
   const language = useLanguage()
+  const sidebarSelection = useSidebarSelection()
 
   const [menu, setMenu] = createStore({ open: false })
+
+  createEffect(() => {
+    if (props.orientation !== "vertical" || !sidebarSelection) return
+    const key = props.selection?.key
+
+    if (!key) return
+
+    onCleanup(
+      sidebarSelection.register({
+        key,
+        active: () => !!props.active,
+        tab: () => props.selection?.tab?.(),
+      }),
+    )
+  })
+
+  const multiSelected = () =>
+    props.orientation === "vertical" && !!props.selection && !!sidebarSelection?.isSelected(props.selection.key)
 
   const closeTab = (event: MouseEvent) => {
     event.preventDefault()
@@ -753,6 +855,8 @@ export function DraftTabItem(
         }}
         data-titlebar-tab
         data-slot="titlebar-tab-item"
+        data-sidebar-select-key={sidebarSelection && props.orientation === "vertical" ? props.selection?.key : undefined}
+        data-selected={multiSelected() ? "true" : undefined}
         data-orientation={props.orientation ?? "horizontal"}
         data-active={props.active}
         data-dragging={props.dragging}
@@ -782,11 +886,22 @@ export function DraftTabItem(
             event.preventDefault()
             event.stopPropagation()
           }}
+          onContextMenu={() => {
+            if (props.orientation === "vertical" && props.selection) sidebarSelection?.prepareContextMenu(props.selection.key)
+          }}
           onMouseDown={(event) => {
             // Navigate on mousedown to shave the press-release delay off tab switches.
-            if (event.button !== 0) return
+            if (event.button !== 0 || (sidebarSelection && isMacContextClick(event))) return
+
+            if (
+              props.orientation === "vertical" &&
+              props.selection &&
+              sidebarSelection?.handlePointerDown(props.selection.key, event)
+            )
+              return
 
             if (props.suppressNavigation) return
+            sidebarSelection?.clear()
             props.onNavigate()
           }}
           onClick={(event) => {
@@ -795,7 +910,15 @@ export function DraftTabItem(
             // Mouse navigation already happened on mousedown; detail 0 means keyboard activation.
             if (event.detail > 0) return
 
+            if (
+              props.orientation === "vertical" &&
+              props.selection &&
+              sidebarSelection?.handleClick(props.selection.key, event)
+            )
+              return
+
             if (props.suppressNavigation) return
+            sidebarSelection?.clear()
             props.onNavigate()
           }}
           class="flex h-full min-w-0 flex-1 flex-row items-center gap-1.5 text-[13px] font-medium text-v2-text-text-faint group-data-[active='true']:text-v2-text-text-base [-webkit-user-drag:none]"
@@ -862,20 +985,29 @@ export function DraftTabItem(
       </div>
       <Menu.Context.Portal>
         <Menu.Context.Content>
-          <Show when={props.contextMenuExtra}>
-            {(extra) => (
+          <Show
+            when={props.orientation === "vertical" && props.selection && sidebarSelection?.isBulkMenu(props.selection.key)}
+            fallback={
               <>
-                {extra()()}
-                <Menu.Separator />
+                <Show when={props.contextMenuExtra}>
+                  {(extra) => (
+                    <>
+                      {extra()()}
+                      <Menu.Separator />
+                    </>
+                  )}
+                </Show>
+                <TabCloseMenuItems
+                  orientation={props.orientation}
+                  onClose={props.onClose}
+                  onCloseOthers={props.onCloseOthers}
+                  onCloseAfter={props.onCloseAfter}
+                />
               </>
-            )}
+            }
+          >
+            <SidebarBulkMenuItems />
           </Show>
-          <TabCloseMenuItems
-            orientation={props.orientation}
-            onClose={props.onClose}
-            onCloseOthers={props.onCloseOthers}
-            onCloseAfter={props.onCloseAfter}
-          />
         </Menu.Context.Content>
       </Menu.Context.Portal>
     </Menu.Context>
