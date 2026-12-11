@@ -1709,7 +1709,8 @@ return streams that fail or never finish after the given events.
 tests can assert the provider payload.
 
 To stub individual operations instead, `TestAI.layer` builds a full `AI` service from the parts you pass, text
-operations or members of any media group. Anything else fails with an "AI.<operation> is not implemented in this test"
+operations or members of any media group. A `stream` without a `generate` serves both, so `ai.text`, `ai.object`,
+`ai.generate` and `ai.loop` all run on it. Anything else fails with an "AI.<operation> is not implemented in this test"
 defect when called:
 
 ```ts
