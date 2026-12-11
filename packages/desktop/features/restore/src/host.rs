@@ -129,6 +129,10 @@ pub trait RestoreHost: opencode_kernel::AppEnv {
     fn attach_context(&self) -> &[ContextFile] { &[] }
     /// Appends a restored inline attachment to the active composer.
     fn push_attach_file(&mut self, _file: Attachment) {}
+    /// Inserts a restored inline attachment at its original slot index (clamped to length).
+    fn insert_attach_file_at(&mut self, _index: usize, file: Attachment) {
+        self.push_attach_file(file);
+    }
     /// Adds a finished upload path to the active composer (deduplicated by path).
     fn add_attach_path(&mut self, _path: PathAttachment) {}
     /// Moves inline attachments out of the composer.

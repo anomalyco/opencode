@@ -351,6 +351,8 @@
   "rune.sections.selected": "{{count}} selected",
   "rune.send.disconnected": "Not connected to an OpenCode server",
   "rune.send.failed": "Failed to send",
+  "rune.send.loadingAttachments.description": "Wait a moment for your attachments to finish loading, then send again.",
+  "rune.send.loadingAttachments.title": "Loading attachments…",
   "rune.send.nothingSent": "Nothing was sent",
   "rune.send.nothingSentSentence": "Nothing was sent.",
   "rune.send.retry": "Retry",

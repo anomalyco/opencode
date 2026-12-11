@@ -37,6 +37,26 @@ impl Entry {
     }
 }
 
+/// Metadata for a parked attachment whose binary payload is confirmed durable in SQLite's
+/// `blob` table and hydrated lazily on tab activation.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DehydratedFile {
+    pub name: String,
+    pub mime: String,
+    pub size: usize,
+    pub blob_id: String,
+}
+
+impl DehydratedFile {
+    /// Approximate heap bytes retained by this stub's owned strings.
+    pub fn estimated_bytes(&self) -> usize {
+        self.name
+            .capacity()
+            .saturating_add(self.mime.capacity())
+            .saturating_add(self.blob_id.capacity())
+    }
+}
+
 /// Captured composer draft with caret, file/path attachments, and quote comments.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct SavedDraft {

@@ -318,7 +318,7 @@ fn flush_drafts_immediate(
 pub fn poll_restore_debounced(host: &mut dyn RestoreHost, now: f64, tx: &mut rune::Tx) {
     let persists = host.persists();
     let mut polled_blobs = false;
-    if persists && host.restore().blobs.has_arrived() {
+    if persists && (host.restore().blobs.has_arrived() || host.restore().blobs.has_deferred_queue_edit()) {
         draft_doc::poll_draft_files(host);
         polled_blobs = true;
     }

@@ -60,7 +60,9 @@ impl App {
         *self.default_dir = seed.default_dir;
         *self.tabs = seed.tabs;
         let r = self.kernel.slots.get_mut(&crate::restore::RESTORE);
-        r.drafts.extend(seed.drafts);
+        for (id, text) in seed.drafts {
+            r.set_draft_text(id, text);
+        }
         r.parked.extend(seed.parked);
         for id in seed.shell {
             self.kernel.slots.get_mut(&crate::add_menu::ADD_MENU).park(id, Mode::Shell);
@@ -91,7 +93,7 @@ impl App {
             return Some(stash.entry.text).filter(|t| !t.trim().is_empty());
         }
         let r = self.kernel.slots.get(&crate::restore::RESTORE);
-        let text = if r.shown.as_deref() == Some(id) { Some(self.composer.text.clone()) } else { r.drafts.get(id).cloned() };
+        let text = if r.shown.as_deref() == Some(id) { Some(self.composer.text.clone()) } else { r.draft_text_owned(id) };
         text.filter(|t| !t.trim().is_empty())
     }
 }

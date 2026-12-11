@@ -18,7 +18,7 @@ pub mod types;
 pub mod window;
 
 pub use catalog::{Catalog, CatalogEpochs, CostDelta};
-pub use draft::{Entry, SavedDraft};
+pub use draft::{DehydratedFile, Entry, SavedDraft};
 pub use types::{
     ContextFile, DockPlacement, NotifyKind, NotifyKinds, SendResult, TabStatus, TabSummary,
     ZOOM_LEVELS, ZOOM_MAX, ZOOM_MIN, step_zoom,

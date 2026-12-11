@@ -163,6 +163,18 @@ impl Kept {
         }
         total
     }
+
+    pub(crate) fn has_slack(&self) -> bool {
+        crate::state::map_has_slack(&self.drafts)
+            || crate::state::map_has_slack(&self.written_fp)
+            || crate::state::map_has_slack(&self.sent)
+    }
+
+    pub(crate) fn shrink_slack(&mut self) -> bool {
+        crate::state::shrink_map_2x(&mut self.drafts)
+            | crate::state::shrink_map_2x(&mut self.written_fp)
+            | crate::state::shrink_map_2x(&mut self.sent)
+    }
 }
 
 /// The shown draft as its print was last taken: a new print only when its step counts or words

@@ -12,12 +12,13 @@ use crate::{RestoreHost, RestoreRoute, doc, draft_doc, parked, undo};
 fn encode_shown_draft(host: &dyn RestoreHost, k: &str) -> Option<String> {
     let r = host.restore();
     let pending = r.blobs.pending_for(k);
+    let unhydrated = r.blobs.unhydrated_for(k);
     if let Some((stash, context, mode)) = host.active_queue_edit_stash(k) {
         let parts = parked::stash_parts(&stash, &context);
-        draft_doc::encode(&stash.entry.text, mode == Mode::Shell, parts, &r.blobs, pending)
+        draft_doc::encode(&stash.entry.text, mode == Mode::Shell, parts, &r.blobs, pending, unhydrated)
     } else {
         let parts = parked::composer_parts(host);
-        draft_doc::encode(&host.composer().text, host.composer_mode() == Mode::Shell, parts, &r.blobs, pending)
+        draft_doc::encode(&host.composer().text, host.composer_mode() == Mode::Shell, parts, &r.blobs, pending, unhydrated)
     }
 }
 
@@ -26,19 +27,28 @@ fn encode_shown_draft(host: &dyn RestoreHost, k: &str) -> Option<String> {
 /// comes back as it was left, empty or not. A draft with nothing in it has none.
 pub(super) fn drafts_now(host: &dyn RestoreHost) -> HashMap<String, String> {
     let r = host.restore();
-    let mut drafts: HashMap<String, (String, Mode)> = r.drafts.iter().map(|(k, t)| (k.clone(), (t.clone(), Mode::Normal))).collect();
-    for k in r.parked.keys().chain(r.blobs_pending()) {
-        drafts.entry(k.clone()).or_insert_with(|| (String::new(), Mode::Normal));
+    let mut modes: HashMap<String, Mode> = HashMap::new();
+    for k in r.drafts.keys().chain(r.parked.keys()).chain(r.blobs_pending()) {
+        modes.entry(k.clone()).or_insert(Mode::Normal);
     }
     for (k, mode) in host.parked_composer_modes() {
-        drafts.entry(k).or_insert_with(|| (String::new(), Mode::Normal)).1 = mode;
+        modes.insert(k, mode);
     }
     let shown = r.shown.as_deref();
-    let mut out: HashMap<String, String> = drafts.into_iter()
+    let mut out: HashMap<String, String> = modes
+        .into_iter()
         .filter(|(k, _)| shown != Some(k.as_str()))
-        .filter_map(|(k, (text, mode))| {
+        .filter_map(|(k, mode)| {
+            let text = r.drafts.get(&k).map_or(std::borrow::Cow::Borrowed(""), crate::DraftText::as_cow);
             let parts = r.parked.get(&k).map(draft_doc::Parts::of);
-            let v = draft_doc::encode(&text, mode == Mode::Shell, parts, &r.blobs, r.blobs.pending_for(&k))?;
+            let v = draft_doc::encode(
+                &text,
+                mode == Mode::Shell,
+                parts,
+                &r.blobs,
+                r.blobs.pending_for(&k),
+                r.blobs.unhydrated_for(&k),
+            )?;
             Some((draft_tab_key(host, &k).encode(), v))
         })
         .collect();

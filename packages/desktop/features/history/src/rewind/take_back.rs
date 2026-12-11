@@ -106,6 +106,7 @@ fn recall_step_failure(host: &mut dyn RewindHost, session: &str, ty: &str, assis
     if !current.entry.text.is_empty()
         || !current.entry.pills.is_empty()
         || !current.files.is_empty()
+        || !current.dehydrated.is_empty()
         || !current.paths.is_empty()
         || !current.context.is_empty()
         || !current.quotes.is_empty()

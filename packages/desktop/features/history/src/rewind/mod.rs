@@ -21,7 +21,7 @@ use opencode_kit::client::{PathAttachment, Ticket, TicketKind, Write};
 use opencode_kit::mention::{self, MentionKind};
 use opencode_kit::model::{self, Attachment, Inbox, Message, PromptComment, SessionInfo, Transcript};
 use opencode_kit::wire_error::WireError;
-use opencode_runtime::ContextFile;
+use opencode_runtime::{ContextFile, DehydratedFile};
 use opencode_ui::popup::{Align, Item, Menu, MenuButton as _, PopupHost};
 use rune::machine::Attempt;
 use rune::{El, LocalTime, Tx, icon};
@@ -38,6 +38,8 @@ pub struct SavedDraft {
     pub entry: Entry,
     pub caret: usize,
     pub files: Vec<Attachment>,
+    /// Durable SQLite blob attachment `(slot, stub)` entries not yet hydrated into `files`.
+    pub dehydrated: Vec<(usize, DehydratedFile)>,
     pub paths: Vec<PathAttachment>,
     /// The staged code-context cards the draft carries, which a rewind must not drop.
     pub context: Vec<ContextFile>,
@@ -49,6 +51,7 @@ impl SavedDraft {
     pub fn same_words(&self, other: &SavedDraft) -> bool {
         self.entry == other.entry
             && self.files == other.files
+            && self.dehydrated == other.dehydrated
             && self.paths == other.paths
             && self.context == other.context
             && self.quotes == other.quotes
@@ -57,6 +60,7 @@ impl SavedDraft {
     pub fn is_empty(&self) -> bool {
         self.entry.text.trim().is_empty()
             && self.files.is_empty()
+            && self.dehydrated.is_empty()
             && self.paths.is_empty()
             && self.context.is_empty()
             && self.quotes.is_empty()
@@ -203,6 +207,7 @@ pub fn draft_from_message_with(
         entry: Entry { text: shown, pills },
         caret,
         files: model::user_files(id).to_vec(),
+        dehydrated: Vec::new(),
         paths,
         context: Vec::new(),
         quotes: model::user_comments(id).to_vec(),

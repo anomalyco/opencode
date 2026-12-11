@@ -115,7 +115,7 @@ impl SendFailedHost for App {
     }
 
     fn composer_has_attachments(&self) -> bool {
-        self.composer_ext.attach.any()
+        self.composer_ext.attach.any() || self.has_any_draft_blobs()
     }
 
     fn composer_has_context_or_uploads(&self) -> bool {
@@ -163,7 +163,7 @@ impl SendFailedHost for App {
     fn restore_inactive_draft(&mut self, session: &str, entry: Entry, files: Vec<Attachment>, paths: Vec<PathAttachment>, quotes: Vec<PromptComment>) {
         if self.capture_draft(session).is_empty() {
             let caret = entry.text.len();
-            self.apply_draft(session, crate::rewind::SavedDraft { entry, caret, files, paths, context: Vec::new(), quotes });
+            self.apply_draft(session, crate::rewind::SavedDraft { entry, caret, files, dehydrated: Vec::new(), paths, context: Vec::new(), quotes });
         }
     }
 

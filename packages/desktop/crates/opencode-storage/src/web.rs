@@ -18,7 +18,7 @@ use indexmap::IndexMap;
 use rune_core::machine::Seq;
 use wasm_bindgen::JsCast;
 use wasm_bindgen::prelude::*;
-use web_sys::{IdbDatabase, IdbRequest, IdbTransactionMode};
+use web_sys::{IdbDatabase, IdbRequest, IdbTransaction, IdbTransactionMode};
 
 use crate::cache::{Doc, DocsIndex, OutboxCache};
 use crate::machine::draft_gc::{self, BLOB_GRACE_MS, DraftGcEffect, DraftGcEvent, DraftGcState, STARTUP_COLLECT_DELAY_MS};
@@ -298,8 +298,16 @@ fn write_state(web: &Rc<RefCell<Web>>, batch: &IndexMap<StateKey, StateValue>) -
 /// Runs `f` after `ms` on the page's event loop. A stale timer is fenced by its machine's attempt.
 fn later(ms: u64, f: impl FnOnce() + 'static) {
     let Some(window) = web_sys::window() else { return };
-    let callback = Closure::once_into_js(f);
-    window.set_timeout_with_callback_and_timeout_and_arguments_0(callback.unchecked_ref(), i32::try_from(ms).unwrap_or(i32::MAX)).ok();
+    let callback = Closure::once(f);
+    if window
+        .set_timeout_with_callback_and_timeout_and_arguments_0(
+            callback.as_ref().unchecked_ref(),
+            i32::try_from(ms).unwrap_or(i32::MAX),
+        )
+        .is_ok()
+    {
+        let _ = callback.into_js_value();
+    }
 }
 
 pub(crate) fn on_success(req: &IdbRequest, f: impl FnOnce(JsValue) + 'static) {
@@ -413,10 +421,54 @@ fn put(web: &Rc<RefCell<Web>>, name: &str, key: &str, value: Option<&JsValue>, d
 }
 
 fn get(web: &Rc<RefCell<Web>>, name: &str, key: &str, f: impl FnOnce(JsValue) + 'static) {
-    match store(web, name, IdbTransactionMode::Readonly).and_then(|s| s.get(&JsValue::from_str(key)).ok()) {
-        Some(req) => on_success(&req, f),
-        None => f(JsValue::UNDEFINED),
-    }
+    let tx = {
+        let w = web.borrow();
+        let Idb::Open(db) = &w.idb else {
+            f(JsValue::UNDEFINED);
+            return;
+        };
+        db.transaction_with_str_and_mode(name, IdbTransactionMode::Readonly).ok()
+    };
+    let req = tx
+        .as_ref()
+        .and_then(|tx| tx.object_store(name).ok())
+        .and_then(|s| s.get(&JsValue::from_str(key)).ok());
+    let (Some(tx), Some(req)) = (tx, req) else {
+        f(JsValue::UNDEFINED);
+        return;
+    };
+    type GetState = (Option<Box<dyn FnOnce(JsValue)>>, Vec<Closure<dyn FnMut(JsValue)>>);
+    let state: Rc<RefCell<GetState>> = Rc::new(RefCell::new((Some(Box::new(f)), Vec::with_capacity(4))));
+    let make_cb = |req: IdbRequest, tx: IdbTransaction, state: Rc<RefCell<GetState>>, read_result: bool| {
+        Closure::<dyn FnMut(JsValue)>::new(move |_: JsValue| {
+            req.set_onsuccess(None);
+            req.set_onerror(None);
+            tx.set_onerror(None);
+            tx.set_onabort(None);
+            let val = if read_result { req.result().unwrap_or(JsValue::UNDEFINED) } else { JsValue::UNDEFINED };
+            let (cb, closures) = {
+                let mut guard = state.borrow_mut();
+                (guard.0.take(), std::mem::take(&mut guard.1))
+            };
+            if let Some(cb) = cb {
+                cb(val);
+            }
+            // Defer dropping the currently-executing `Closure` to the next turn so `&mut dyn FnMut`
+            // is never freed while live on the call stack, while guaranteeing zero leaked closures.
+            if !closures.is_empty() {
+                later(0, move || drop(closures));
+            }
+        })
+    };
+    let on_ok = make_cb(req.clone(), tx.clone(), state.clone(), true);
+    let on_err = make_cb(req.clone(), tx.clone(), state.clone(), false);
+    let on_tx_err = make_cb(req.clone(), tx.clone(), state.clone(), false);
+    let on_abort = make_cb(req.clone(), tx.clone(), state.clone(), false);
+    req.set_onsuccess(Some(on_ok.as_ref().unchecked_ref()));
+    req.set_onerror(Some(on_err.as_ref().unchecked_ref()));
+    tx.set_onerror(Some(on_tx_err.as_ref().unchecked_ref()));
+    tx.set_onabort(Some(on_abort.as_ref().unchecked_ref()));
+    state.borrow_mut().1.extend([on_ok, on_err, on_tx_err, on_abort]);
 }
 
 pub(crate) fn bytes(v: &JsValue) -> Option<Vec<u8>> {

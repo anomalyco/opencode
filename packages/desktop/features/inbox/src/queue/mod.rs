@@ -115,6 +115,11 @@ pub trait QueueHost: opencode_kernel::AppEnv + opencode_kernel::AppFeedback {
         Write::Send { session: session.to_owned(), prompt }
     }
 
+    /// Whether `session`'s active draft has attachment blobs still hydrating from storage.
+    fn has_pending_draft_blobs(&self, _session: &str) -> bool {
+        false
+    }
+
     /// Active composer text editor.
     fn composer(&self) -> &TextEdit;
     /// Mutable active composer text editor.
@@ -251,7 +256,7 @@ pub fn admit(host: &mut dyn QueueHost, session: &str, prompt: Prompt, delivery: 
 
 /// Like [`admit`], with `first = true` for `Alt+Enter` queue-first (`#63109`): queues the prompt
 /// at the front of the durable outbox and moves it ahead of existing queued prompts once admitted.
-pub fn admit_with(host: &mut dyn QueueHost, session: &str, mut prompt: Prompt, delivery: Delivery, first: bool) {
+pub fn admit_with(host: &mut dyn QueueHost, session: &str, mut prompt: Prompt, delivery: Delivery, first: bool) -> bool {
     prompt.delivery = Some(delivery);
     let id = prompt.id.clone().unwrap_or_default();
     let files = host.composer_files().to_vec();
@@ -273,11 +278,11 @@ pub fn admit_with(host: &mut dyn QueueHost, session: &str, mut prompt: Prompt, d
         };
         if !ok {
             host.extend_composer_paths(paths);
-            return;
+            return false;
         }
     } else {
         if !inbox_write(host, write) {
-            return;
+            return false;
         }
         if let Some(sf) = host.send_failed_mut() {
             sf.unsent_mut().note(sent);
@@ -303,6 +308,7 @@ pub fn admit_with(host: &mut dyn QueueHost, session: &str, mut prompt: Prompt, d
         // Fixtures and non-journaled hosts admit synchronously, so move to front at once.
         first_queued(host, session, &id, Vec::new(), false);
     }
+    true
 }
 
 /// Moves an admitted queued prompt ahead of existing queued prompts (`Alt+Enter`, `#63109`),

@@ -514,11 +514,13 @@ impl App {
         crate::pickers::saved::save(self, &draft);
         self.demote_session(session, &draft, &directory);
         self.forget_history(|_, id| id == session);
-        if let Some(key) = crate::restore::draft_key(&Route::here(session.to_owned())) {
-            self.kernel.slots.get_mut(&crate::restore::RESTORE).drafts.remove(&key);
-        }
+        let follow_up = crate::restore::draft_key(&Route::here(session.to_owned())).and_then(|key| {
+            let captured = Some(self.capture_draft(&key)).filter(|d| !d.is_empty());
+            self.kernel.slots.get_mut(&crate::restore::RESTORE).clear_draft_memory(&key);
+            captured
+        });
         if on_session {
-            self.composer.clear();
+            self.drop_shown_draft();
             *self.route = Route::Draft(draft.clone());
             // The composer swaps to the draft's words now, so the prompt below lands in them.
             self.show_draft();
@@ -527,14 +529,55 @@ impl App {
             tx.settle();
         }
         if let Some(sent) = held.and_then(|h| self.unsent.take(&h.id)) {
-            if on_session {
+            let existing = self.capture_draft(&draft);
+            if on_session && existing.is_empty() {
                 self.restore_draft(sent);
-            } else {
-                let quotes = sent.prompt.map(|p| p.comments).unwrap_or_default();
-                if self.capture_draft(&draft).is_empty() {
-                    let caret = sent.draft.text.len();
-                    self.apply_draft(&draft, crate::rewind::SavedDraft { entry: sent.draft, caret, files: sent.files, paths: sent.paths, context: Vec::new(), quotes });
+                if let Some(next) = follow_up {
+                    let mut combined = self.capture_draft(&draft);
+                    merge_saved_drafts(&mut combined, next);
+                    self.apply_draft(&draft, combined);
                 }
+            } else {
+                if on_session {
+                    self.composer_ext.attach.echoes.retain(|e| e.1 != sent.id);
+                    self.kernel.slots.get_mut(&crate::prompt_history::PROMPTS).remove(&sent.draft, false);
+                }
+                let (quotes, secrets) = sent
+                    .prompt
+                    .map(|p| (p.comments, p.secrets))
+                    .unwrap_or_default();
+                let caret = sent.draft.text.len();
+                let original = crate::rewind::SavedDraft {
+                    entry: sent.draft,
+                    caret,
+                    files: sent.files,
+                    dehydrated: Vec::new(),
+                    paths: sent.paths,
+                    context: Vec::new(),
+                    quotes,
+                };
+                let mut combined = if existing.is_empty() || existing.same_words(&original) {
+                    original
+                } else {
+                    let mut out = existing;
+                    merge_saved_drafts(&mut out, original);
+                    out
+                };
+                if let Some(next) = follow_up {
+                    merge_saved_drafts(&mut combined, next);
+                }
+                self.apply_draft(&draft, combined);
+                if on_session && !secrets.is_empty() {
+                    crate::session::composer::secrets::restore(self, secrets);
+                }
+            }
+        } else if let Some(next) = follow_up {
+            let mut existing = self.capture_draft(&draft);
+            if existing.is_empty() {
+                self.apply_draft(&draft, next);
+            } else {
+                merge_saved_drafts(&mut existing, next);
+                self.apply_draft(&draft, existing);
             }
         } else if on_session
             && let Some(text) = fallback_text
@@ -549,6 +592,100 @@ impl App {
             Why::Quiet => {}
             Why::Failed { title, message } => crate::status_toast::fail(self, title, crate::status_toast::plain(&message)),
             Why::TimedOut { title } => crate::status_toast::fail(self, title, opencode_i18n::t!("session.new.timedOut")),
+        }
+    }
+}
+
+/// Merges a parked follow-up draft into a rolled-back original prompt so neither is lost.
+fn merge_saved_drafts(base: &mut crate::rewind::SavedDraft, next: crate::rewind::SavedDraft) {
+    match (base.entry.text.trim().is_empty(), next.entry.text.trim().is_empty()) {
+        (true, false) => {
+            base.entry = next.entry;
+            base.caret = next.caret;
+        }
+        (false, false) if base.entry.text == next.entry.text => {
+            for pill in next.entry.pills {
+                if !base.entry.pills.contains(&pill) {
+                    base.entry.pills.push(pill);
+                }
+            }
+            base.entry.pills.sort_by_key(|(r, _)| r.start);
+        }
+        (false, false) => {
+            const SEP: &str = "\n\n";
+            let offset = base.entry.text.len() + SEP.len();
+            base.entry.text.push_str(SEP);
+            base.entry.text.push_str(&next.entry.text);
+            base.entry.pills.extend(
+                next.entry.pills.into_iter().map(|(r, id)| (r.start + offset..r.end + offset, id)),
+            );
+            base.caret = base.entry.text.len();
+        }
+        (_, true) => {}
+    }
+    let mut ordered = saved_files_ordered(
+        std::mem::take(&mut base.files),
+        std::mem::take(&mut base.dehydrated),
+    );
+    for item in saved_files_ordered(next.files, next.dehydrated) {
+        if let Some(pos) = ordered.iter().position(|existing| same_parked_file(existing, &item)) {
+            if matches!(ordered[pos], crate::restore::ParkedFile::Dehydrated(_))
+                && matches!(item, crate::restore::ParkedFile::Loaded { .. })
+            {
+                ordered[pos] = item;
+            }
+        } else {
+            ordered.push(item);
+        }
+    }
+    for (slot, pf) in ordered.into_iter().enumerate() {
+        match pf {
+            crate::restore::ParkedFile::Loaded { attachment, .. } => base.files.push(attachment),
+            crate::restore::ParkedFile::Dehydrated(stub) => base.dehydrated.push((slot, stub)),
+        }
+    }
+    for p in next.paths {
+        if !base.paths.iter().any(|x| x.path == p.path) {
+            base.paths.push(p);
+        }
+    }
+    for c in next.context {
+        if !base.context.contains(&c) {
+            base.context.push(c);
+        }
+    }
+    for q in next.quotes {
+        if !base.quotes.contains(&q) {
+            base.quotes.push(q);
+        }
+    }
+}
+
+fn saved_files_ordered(
+    files: Vec<opencode_kit::model::Attachment>,
+    mut dehydrated: Vec<(usize, opencode_runtime::DehydratedFile)>,
+) -> Vec<crate::restore::ParkedFile> {
+    let mut out: Vec<crate::restore::ParkedFile> =
+        files.into_iter().map(crate::restore::ParkedFile::loaded).collect();
+    dehydrated.sort_by_key(|(slot, _)| *slot);
+    for (slot, stub) in dehydrated {
+        let idx = slot.min(out.len());
+        out.insert(idx, crate::restore::ParkedFile::Dehydrated(stub));
+    }
+    out
+}
+
+fn same_parked_file(a: &crate::restore::ParkedFile, b: &crate::restore::ParkedFile) -> bool {
+    use crate::restore::ParkedFile;
+    match (a, b) {
+        (ParkedFile::Loaded { attachment: x, .. }, ParkedFile::Loaded { attachment: y, .. }) => x == y,
+        (ParkedFile::Dehydrated(x), ParkedFile::Dehydrated(y)) => x.blob_id == y.blob_id,
+        (ParkedFile::Loaded { attachment, .. }, ParkedFile::Dehydrated(stub))
+        | (ParkedFile::Dehydrated(stub), ParkedFile::Loaded { attachment, .. }) => {
+            attachment.media.is_none()
+                && !attachment.bytes.is_empty()
+                && (stub.size == 0 || attachment.bytes.len() == stub.size)
+                && opencode_storage::chunk::blob_id(&attachment.bytes) == stub.blob_id
         }
     }
 }

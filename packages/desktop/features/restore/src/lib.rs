@@ -38,11 +38,14 @@ use opencode_runtime::composer_mode::Mode;
 
 pub use copies::{Copies, ask_copy, poll_copies};
 pub use doc::{load_window_raw, read_window, save_window_draft, save_window_key, window_drafts};
-pub use draft_doc::{Blobs, Decoded, Parts, decode as decode_draft, encode as encode_draft, poll_draft_files};
+pub use draft_doc::{
+    BlobStub, Blobs, Decoded, Parts, PartsFiles, decode as decode_draft, encode as encode_draft,
+    hydrate_draft_files, poll_draft_files, retry_unhydrated_draft_files,
+};
 pub use host::RestoreHost;
 pub use parked::{
-    ContextFile, Parked, composer_holds, composer_parked, draft_has_content, draft_parked, drop_shown_draft,
-    land_upload, park_draft, park_shown_draft,
+    ContextFile, DehydratedFile, Parked, ParkedFile, composer_holds, composer_parked,
+    draft_has_content, draft_parked, drop_shown_draft, land_upload, park_draft, park_shown_draft,
 };
 pub use persist::{draft_document_of, draft_documents, draft_tab_key, poll_restore, poll_restore_debounced, poll_restore_now};
 pub use places::{Kept as KeptPlaces, flush_places, land_place, poll_places, restore_places};
@@ -51,13 +54,13 @@ pub use preview::{
     hydrate_boot_preview, poll_preview, preview_place, stamp as preview_stamp,
 };
 pub use state::{
-    Hydration, InboxUi, OrganizeState, Restore, RestoreRoute, RestoreTab, RestoreVersions, StorageNotice, WorkingPlacement, draft_key,
-    organize_json, parse_organize,
+    DraftText, Hydration, InboxUi, OrganizeState, Restore, RestoreRoute, RestoreTab, RestoreVersions,
+    StorageNotice, WorkingPlacement, draft_key, organize_json, parse_organize,
 };
 pub use undo::{Kept as KeptUndo, flush_undo, poll_undo, undo_document};
 
 use persist::{closed_json, hot_side_hash, note_written, restore_stamp};
-use state::{Written, digest_value};
+use state::{Written, digest_value, shrink_map_2x};
 
 /// The app-wide keys Desktop keeps the sidebar's and the inbox's state in.
 pub const GLOBAL: &str = "opencode.global.dat";
@@ -277,6 +280,7 @@ pub fn tell_storage_notice(host: &mut dyn RestoreHost) -> bool {
 /// shell mode, as Desktop keeps the mode in the draft it persists (`ComposerPersistedState.mode`).
 /// A draft the window already holds keeps its own.
 fn take_drafts(host: &mut dyn RestoreHost, drafts: &[(TabKey, Value)]) {
+    let mut ran_codec = false;
     for (key, d) in drafts {
         let k = match key {
             TabKey::Draft(id) => id.clone(),
@@ -294,16 +298,21 @@ fn take_drafts(host: &mut dyn RestoreHost, drafts: &[(TabKey, Value)]) {
         {
             let r = host.restore_mut();
             if !draft.text.is_empty() {
-                r.drafts.insert(k.clone(), draft.text.clone());
+                if draft.text.len() >= 2048 {
+                    ran_codec = true;
+                }
+                r.drafts.insert(k.clone(), DraftText::settled(&draft.text));
             }
             if draft.parked.worth_keeping(&draft.text) {
                 r.parked.insert(k.clone(), draft.parked);
             }
         }
-        draft_doc::read_draft_files(host, &k, draft.stored);
         if draft.shell {
             host.park_composer_mode(k, Mode::Shell);
         }
+    }
+    if ran_codec {
+        opencode_kit::model::release_tls_zstd_contexts();
     }
 }
 
@@ -344,8 +353,7 @@ pub fn hydrate_restore(host: &mut dyn RestoreHost) -> bool {
     if !expired.is_empty() {
         let r = host.restore_mut();
         for id in expired {
-            r.drafts.remove(&id);
-            r.parked.remove(&id);
+            r.clear_draft_memory(&id);
         }
     }
     // A draft that still can't be read after its load stays where it is, unshown.
@@ -396,6 +404,54 @@ pub fn trim_restore(
         && clock >= preview::BOOT_PREVIEW_TTL_SECS
     {
         let _ = preview::clear_stale_boot_previews(host, can_drop);
+    }
+    if can_drop_boot_preview.is_some() || force_deferred {
+        trim_drafts_and_edits(host);
+    }
+}
+
+/// Maintenance / FullRest trim for inactive drafts, disk-confirmed parked blobs, empty-undo
+/// parked editors, and collection slack. Only bumps `RESTORE` when work is actually present.
+fn trim_drafts_and_edits(host: &mut dyn RestoreHost) {
+    let has_work = {
+        let r = host.restore();
+        let shown = r.shown.as_deref();
+        r.drafts.iter().any(|(k, d)| shown != Some(k.as_str()) && d.can_trim())
+            || r.parked.iter().any(|(k, p)| shown != Some(k.as_str()) && p.has_dehydratable())
+            || r.edits.iter().any(|(k, e)| shown != Some(k.as_str()) && e.history_len() == (0, 0))
+            || r.has_collection_slack()
+    };
+    if !has_work {
+        return;
+    }
+    let mut ran_codec = false;
+    {
+        let r = host.restore_mut();
+        let Restore { drafts, parked, edits, blobs, undo, written, shown, .. } = r;
+        let shown = shown.as_deref();
+        for (k, d) in drafts.iter_mut() {
+            if shown != Some(k.as_str()) {
+                ran_codec |= d.settle();
+            }
+        }
+        for (k, p) in parked.iter_mut() {
+            if shown != Some(k.as_str()) {
+                p.dehydrate_confirmed();
+            }
+            p.shrink_slack();
+        }
+        // Only drop inactive editors with empty undo/redo history so unpersisted undo is never lost.
+        edits.retain(|k, e| shown == Some(k.as_str()) || e.history_len() != (0, 0));
+        // Prune dead weak blob refs after dehydration drops `Arc<[u8]>` buffers.
+        blobs.trim_slack();
+        undo.shrink_slack();
+        shrink_map_2x(drafts);
+        shrink_map_2x(parked);
+        shrink_map_2x(edits);
+        shrink_map_2x(&mut written.borrow_mut().drafts);
+    }
+    if ran_codec {
+        opencode_kit::model::release_tls_zstd_contexts();
     }
 }
 
@@ -466,7 +522,7 @@ pub fn show_draft(host: &mut dyn RestoreHost) -> bool {
     host.swap_composer_mode_draft(old_shown.as_deref(), key.as_deref());
     // The field itself (its undo history) waits for the draft to show again when non-empty.
     let edit = parked::snapshot_edit(host.composer());
-    let (text, parked) = parked::take_composer_draft(host);
+    let (text, parked) = parked::take_composer_draft(host, old_shown.as_deref());
     let old = host.restore_mut().shown.take();
     if let Some(old) = old {
         parked::park_draft(host, old.clone(), text, parked);

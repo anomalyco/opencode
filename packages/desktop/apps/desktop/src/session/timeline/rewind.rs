@@ -190,41 +190,60 @@ impl App {
     /// Captures `session`'s current composer draft, attachments and quotes.
     pub fn capture_draft(&self, session: &str) -> SavedDraft {
         if let Some((stash, context, _)) = self.active_queue_edit_stash(session) {
+            let dehydrated = self.kernel.slots.get(&crate::restore::RESTORE).draft_stub_files(session);
             return SavedDraft {
                 entry: Entry { text: stash.entry.text, pills: stash.entry.pills },
                 caret: stash.caret,
                 files: stash.files,
+                dehydrated,
                 paths: stash.paths,
                 context,
                 quotes: stash.quotes,
             };
         }
         if self.composer_holds(session) {
+            let dehydrated = self.kernel.slots.get(&crate::restore::RESTORE).draft_stub_files(session);
             return SavedDraft {
                 entry: Entry::of(&self.composer),
                 caret: self.composer.range().1.min(self.composer.text.len()),
                 files: self.composer_ext.attach.files.clone(),
+                dehydrated,
                 paths: self.composer_ext.attach.paths.clone(),
                 context: self.composer_ext.attach.context.clone(),
                 quotes: self.kernel.slots.get(&crate::quote::QUOTE).quotes(),
             };
         }
         let r = self.kernel.slots.get(&crate::restore::RESTORE);
-        let text = r.drafts.get(session).cloned().unwrap_or_default();
+        let text = r.draft_text_owned(session).unwrap_or_default();
         let parked = r.parked.get(session).cloned().unwrap_or_default();
         let caret = parked.caret.filter(|&c| text.is_char_boundary(c)).unwrap_or(text.len());
-        SavedDraft { entry: Entry { text, pills: parked.pills }, caret, files: parked.files, paths: parked.paths, context: parked.context, quotes: parked.quotes }
+        let mut ordered = parked.files;
+        for (slot, stub) in r.draft_stub_files(session) {
+            let idx = slot.min(ordered.len());
+            ordered.insert(idx, crate::restore::ParkedFile::Dehydrated(stub));
+        }
+        let mut files = Vec::new();
+        let mut dehydrated = Vec::new();
+        for (slot, pf) in ordered.into_iter().enumerate() {
+            match pf {
+                crate::restore::ParkedFile::Loaded { attachment, .. } => files.push(attachment),
+                crate::restore::ParkedFile::Dehydrated(d) => dehydrated.push((slot, d)),
+            }
+        }
+        SavedDraft { entry: Entry { text, pills: parked.pills }, caret, files, dehydrated, paths: parked.paths, context: parked.context, quotes: parked.quotes }
     }
 
     /// Replaces `session`'s composer draft, attachments and quotes (now if open, or for when it opens).
     pub fn apply_draft(&mut self, session: &str, draft: SavedDraft) {
         if self.composer_holds(session) {
-            return self.write_composer_draft(draft);
+            return self.write_composer_draft(session, draft);
         }
-        let parked = crate::restore::Parked::from_parts(
+        self.cancel_draft_blobs(session);
+        let parked = crate::restore::Parked::from_parts_with_dehydrated(
             draft.entry.pills,
             Some(draft.caret),
             draft.files,
+            draft.dehydrated,
             draft.paths,
             draft.context,
             draft.quotes,
@@ -232,7 +251,8 @@ impl App {
         self.park_draft(session.to_owned(), draft.entry.text, parked);
     }
 
-    fn write_composer_draft(&mut self, draft: SavedDraft) {
+    fn write_composer_draft(&mut self, session: &str, draft: SavedDraft) {
+        self.cancel_draft_blobs(session);
         let focused = self.composer.focused || (!self.fixture_run.stage.is_some_and(|st| st.watch()) && self.has_composer());
         draft.entry.put(&mut self.composer, draft.caret.min(draft.entry.text.len()));
         self.composer.focused = focused;
@@ -242,6 +262,9 @@ impl App {
         let _ = self.kernel.slots.get_mut(&crate::quote::QUOTE).take();
         for q in draft.quotes {
             self.kernel.slots.get_mut(&crate::quote::QUOTE).push(q);
+        }
+        if !draft.dehydrated.is_empty() {
+            crate::restore::hydrate_draft_files(self, session, draft.dehydrated);
         }
     }
 

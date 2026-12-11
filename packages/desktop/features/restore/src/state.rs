@@ -13,10 +13,15 @@ use serde_json::{Value, json};
 use crate::{Parked, copies, draft_doc, preview, undo};
 
 mod debounce;
+mod draft_text;
 
+pub use draft_text::DraftText;
 pub(crate) use debounce::{
     PersistDebounce, PersistDebounceEffect, PersistDebounceEvent, PreviewDebounceEffect, PreviewDebounceEvent,
     PreviewRouteDebounce, RouteDraftDebounce, RouteDraftDebounceEffect, RouteDraftDebounceEvent,
+};
+pub(crate) use draft_text::{
+    fnv1a64, map_has_slack, set_has_slack, shrink_map_2x, shrink_set_2x, shrink_vec_2x, vec_has_slack,
 };
 
 /// The page a window shows (`Home`, a draft tab's new-session page, or a session on a server).
@@ -347,8 +352,9 @@ pub enum Hydration {
 
 #[derive(Default)]
 pub struct Restore {
-    /// Unsent composer text per draft key; the open one lives in the host's composer.
-    pub drafts: HashMap<String, String>,
+    /// Unsent composer text per draft key (synchronous zstd/deflate compressed when settled
+    /// `>= 2 KiB`); the open one lives in the host's composer.
+    pub drafts: HashMap<String, DraftText>,
     /// The rest of each draft that isn't shown: attachments, quotes, pills (`parked`).
     pub parked: HashMap<String, Parked>,
     /// Which draft the host's composer holds.
@@ -429,6 +435,91 @@ impl Restore {
         &self.unread_closed
     }
 
+    /// Synchronously returns parked draft text for `key` as an owned `String`.
+    pub fn draft_text_owned(&self, key: &str) -> Option<String> {
+        self.drafts.get(key).map(DraftText::to_string_owned)
+    }
+
+    /// First non-blank line of parked draft `key` in O(1) without decompressing compressed drafts.
+    pub fn draft_first_line(&self, key: &str) -> Option<&str> {
+        self.drafts.get(key).and_then(DraftText::first_nonblank_line)
+    }
+
+    /// Replaces parked draft text for `key` (removing blank entries).
+    pub fn set_draft_text(&mut self, key: String, text: String) {
+        if text.trim().is_empty() {
+            self.drafts.remove(&key);
+        } else {
+            self.drafts.insert(key, DraftText::live(text));
+        }
+    }
+
+    /// Removes in-memory draft text, parked parts, parked editor, and pending/unhydrated blob
+    /// tracking for `key` (used on draft disposal, expiry, and tab tear).
+    pub fn clear_draft_memory(&mut self, key: &str) {
+        self.drafts.remove(key);
+        self.parked.remove(key);
+        self.edits.remove(key);
+        self.blobs.clear_draft(key);
+    }
+
+    /// Whether draft `key` has in-flight SQLite attachment blob reads (guards Send/Queue/Steer).
+    pub fn has_pending_draft_blobs(&self, key: &str) -> bool {
+        self.blobs.has_pending_for(key)
+    }
+
+    /// Whether draft `key` has unhydrated stubs that have not yet been retried.
+    pub fn has_retryable_unhydrated_blobs(&self, key: &str) -> bool {
+        self.blobs.has_retryable_unhydrated(key)
+    }
+
+    /// Whether draft `key` has any in-flight or retained unhydrated attachment blob stubs.
+    pub fn has_any_draft_blobs(&self, key: &str) -> bool {
+        self.blobs.has_any_for(key)
+    }
+
+    /// Returns all in-flight and retained unhydrated `(slot, stub)` entries for `key`, sorted by slot.
+    pub fn draft_stub_files(&self, key: &str) -> Vec<(usize, opencode_runtime::DehydratedFile)> {
+        self.blobs.all_stub_files_slotted(key)
+    }
+
+    /// Cancels in-flight and retained unhydrated blob tracking for `key` (on discard/promote/tear).
+    pub fn cancel_draft_blobs(&mut self, key: &str) -> bool {
+        self.blobs.clear_draft(key)
+    }
+
+    /// Cancels only in-flight blob reads for `key`, preserving any retained `unhydrated` stubs.
+    pub fn cancel_pending_draft_blobs(&mut self, key: &str) -> bool {
+        self.blobs.clear_pending(key)
+    }
+
+    /// Cancels in-flight reads on `from` and transfers any retained `unhydrated` stubs to `to`
+    /// when a draft tab promotes into a new session.
+    pub fn promote_draft_blobs(&mut self, from: &str, to: &str) {
+        self.blobs.clear_pending(from);
+        if from != to {
+            self.blobs.move_unhydrated(from, to);
+        }
+    }
+
+    pub(crate) fn has_collection_slack(&self) -> bool {
+        map_has_slack(&self.drafts)
+            || map_has_slack(&self.parked)
+            || map_has_slack(&self.edits)
+            || self.written.try_borrow().is_ok_and(|w| map_has_slack(&w.drafts))
+            || self.blobs.has_trimmable()
+            || self.undo.has_slack()
+            || self.parked.values().any(Parked::has_vec_slack)
+    }
+
+    fn has_trimmable_drafts(&self) -> bool {
+        let shown = self.shown.as_deref();
+        self.drafts.iter().any(|(k, d)| shown != Some(k.as_str()) && d.can_trim())
+            || self.parked.iter().any(|(k, p)| shown != Some(k.as_str()) && p.has_dehydratable())
+            || self.edits.iter().any(|(k, e)| shown != Some(k.as_str()) && e.history_len() == (0, 0))
+            || self.has_collection_slack()
+    }
+
     /// Clears cached poll stamps via `Cell` so the next [`crate::poll_restore`] performs a full
     /// rebuild and digest diff (used on forced flush / shutdown without bumping `RESTORE`).
     pub fn invalidate_cached_stamps(&self) {
@@ -454,15 +545,14 @@ impl Restore {
         self.invalidate_cached_stamps();
     }
 
-    /// The drafts whose blob files are still on their way from storage.
+    /// The drafts whose blob files are hydrating or retained as unhydrated stubs.
     pub(crate) fn blobs_pending(&self) -> impl Iterator<Item = &String> + '_ {
-        self.blobs.pending_keys()
+        self.blobs.pending_or_unhydrated_keys()
     }
 
-    /// Untracked pre-check whether [`crate::trim_restore`] has stale `boot_previews` (only after
-    /// initial hydration completes, [`preview::BOOT_PREVIEW_TTL_SECS`] elapses, and
-    /// `can_drop_boot_preview` approves the owning server) or off-route/expired `copies.deferred`
-    /// buffers to flush or reclaim (so clean windows never bump `RESTORE`).
+    /// Untracked pre-check whether [`crate::trim_restore`] has stale `boot_previews`, off-route/
+    /// expired `copies.deferred` buffers, or (on `Maintenance` / `FullRest`) compressible drafts,
+    /// confirmed dehydratable blobs, empty-undo `edits`, or collection slack to reclaim.
     pub fn has_trimmable(
         &self,
         current_route: Option<(&ServerKey, &str)>,
@@ -470,6 +560,7 @@ impl Restore {
         force_deferred: bool,
         can_drop_boot_preview: Option<&dyn Fn(&ServerKey) -> bool>,
     ) -> bool {
+        let maintenance = can_drop_boot_preview.is_some() || force_deferred;
         let stale_boot = can_drop_boot_preview.is_some_and(|can_drop| {
             self.hydrated()
                 && clock.is_finite()
@@ -477,27 +568,30 @@ impl Restore {
                 && (self.boot_previews.keys().any(|(srv, _)| can_drop(srv))
                     || (self.boot_previews.is_empty() && self.boot_previews.capacity() > 0))
         });
-        stale_boot || self.copies.has_trimmable_deferred(current_route, clock, force_deferred)
+        stale_boot
+            || self.copies.has_trimmable_deferred(current_route, clock, force_deferred)
+            || (maintenance && self.has_trimmable_drafts())
     }
 
     /// Approximate heap bytes retained across `copies` (including `copies.deferred`),
-    /// `boot_previews`, `written`, `previews`, `drafts`, `parked`, `edits`, and `undo`.
+    /// `boot_previews`, `written`, `previews`, `drafts`, `parked`, `edits`, `undo`, and
+    /// `blobs`.
     ///
-    /// Intentionally excludes small tracking metadata (`blobs`, `unread_tabs`, `unread_closed`,
+    /// Intentionally excludes tiny static metadata (`unread_tabs`, `unread_closed`,
     /// `inbox_server_cutoffs`, `shown`, shared `ServerKey` `Arc<str>` payloads, and
     /// `Quote::source` JSON values) and approximates private `rune::TextEdit` undo/redo step
     /// payloads at 64 B per step.
     pub fn estimated_bytes(&self) -> usize {
-        self.estimated_bytes_with(Parked::estimated_bytes)
+        self.estimated_bytes_inner(None)
     }
 
     /// Like [`Self::estimated_bytes`], deduplicating shared `Attachment::bytes` (`Arc<[u8]>`)
-    /// payloads inside `parked` drafts against `seen_bytes`.
+    /// and compressed `DraftText` `Arc` payloads against `seen_bytes`.
     pub fn estimated_bytes_dedup(&self, seen_bytes: &mut HashSet<usize>) -> usize {
-        self.estimated_bytes_with(|p| p.estimated_bytes_dedup(seen_bytes))
+        self.estimated_bytes_inner(Some(seen_bytes))
     }
 
-    fn estimated_bytes_with(&self, mut parked_bytes: impl FnMut(&Parked) -> usize) -> usize {
+    fn estimated_bytes_inner(&self, mut seen: Option<&mut HashSet<usize>>) -> usize {
         let written_bytes = self.written.try_borrow().map_or(0, |w| w.estimated_bytes());
         let active_key_bytes = self
             .active_draft_key
@@ -509,6 +603,7 @@ impl Restore {
             .copies
             .estimated_bytes()
             .saturating_add(self.undo.estimated_bytes())
+            .saturating_add(self.blobs.estimated_bytes())
             .saturating_add(written_bytes)
             .saturating_add(active_key_bytes)
             .saturating_add(self.previews.estimated_bytes())
@@ -520,7 +615,7 @@ impl Restore {
             .saturating_add(
                 self.drafts
                     .capacity()
-                    .saturating_mul(size_of::<String>() + size_of::<String>() + 1),
+                    .saturating_mul(size_of::<String>() + size_of::<DraftText>() + 1),
             )
             .saturating_add(
                 self.parked
@@ -536,10 +631,18 @@ impl Restore {
             total = total.saturating_add(id.capacity()).saturating_add(bytes.capacity());
         }
         for (k, v) in &self.drafts {
-            total = total.saturating_add(k.capacity()).saturating_add(v.capacity());
+            let body = match seen.as_deref_mut() {
+                Some(s) => v.resident_bytes_dedup(s),
+                None => v.heap_bytes(),
+            };
+            total = total.saturating_add(k.capacity()).saturating_add(body);
         }
         for (k, p) in &self.parked {
-            total = total.saturating_add(k.capacity()).saturating_add(parked_bytes(p));
+            let pbytes = match seen.as_deref_mut() {
+                Some(s) => p.estimated_bytes_dedup(s),
+                None => p.estimated_bytes(),
+            };
+            total = total.saturating_add(k.capacity()).saturating_add(pbytes);
         }
         for (k, e) in &self.edits {
             let (undo, redo) = e.history_len();

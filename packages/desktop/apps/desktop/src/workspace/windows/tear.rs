@@ -248,7 +248,7 @@ impl App {
     pub(crate) fn receive_tab(&mut self, tab: Tab, draft: (Option<String>, Option<crate::restore::Parked>), at: Option<[f32; 2]>, tx: &mut Tx) {
         let (text, parked) = draft;
         if let Some(text) = text {
-            self.kernel.slots.get_mut(&crate::restore::RESTORE).drafts.insert(tab.id.clone(), text);
+            self.kernel.slots.get_mut(&crate::restore::RESTORE).set_draft_text(tab.id.clone(), text);
         }
         if let Some(parked) = parked {
             self.kernel.slots.get_mut(&crate::restore::RESTORE).parked.insert(tab.id.clone(), parked);
@@ -304,9 +304,7 @@ impl App {
         }
         let id = self.tabs.remove(i).id;
         self.leave_session_queue_edit(&id);
-        let r = self.kernel.slots.get_mut(&crate::restore::RESTORE);
-        r.drafts.remove(&id);
-        r.parked.remove(&id);
+        self.kernel.slots.get_mut(&crate::restore::RESTORE).clear_draft_memory(&id);
         self.kernel.slots.get_mut(&crate::add_menu::ADD_MENU).park(id, session_view::composer::mode::Mode::Normal);
         if shown {
             self.drop_shown_draft();

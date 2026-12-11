@@ -106,6 +106,10 @@ impl QueueHost for App {
         &mut self.composer
     }
 
+    fn has_pending_draft_blobs(&self, session: &str) -> bool {
+        self.kernel.slots.untracked(&crate::restore::RESTORE).has_pending_draft_blobs(session)
+    }
+
     fn composer_files(&self) -> &[Attachment] {
         &self.composer_ext.attach.files
     }
@@ -198,10 +202,11 @@ impl QueueHost for App {
     fn merge_parked_draft(&mut self, session: &str, text: String, files: Vec<Attachment>, paths: Vec<PathAttachment>) {
         if let Some(key) = crate::restore::draft_key(&Route::here(session.into())) {
             let r = self.kernel.slots.get_mut(&crate::restore::RESTORE);
-            let draft = r.drafts.entry(key.clone()).or_default();
-            *draft = machine::merged_text(draft, &text);
+            let current = r.draft_text_owned(&key).unwrap_or_default();
+            let merged = machine::merged_text(&current, &text);
+            r.set_draft_text(key.clone(), merged);
             let parked = r.parked.entry(key).or_default();
-            parked.files.extend(files);
+            parked.files.extend(files.into_iter().map(crate::restore::ParkedFile::loaded));
             parked.paths.extend(paths);
         }
     }
@@ -315,8 +320,8 @@ impl App {
         admit(self, session, prompt, delivery);
     }
 
-    pub fn admit_with(&mut self, session: &str, prompt: Prompt, delivery: Delivery, first: bool) {
-        admit_with(self, session, prompt, delivery, first);
+    pub fn admit_with(&mut self, session: &str, prompt: Prompt, delivery: Delivery, first: bool) -> bool {
+        admit_with(self, session, prompt, delivery, first)
     }
 
     pub fn first_queued(&mut self, session: &str, id: &str, after: Vec<String>, force: bool) {

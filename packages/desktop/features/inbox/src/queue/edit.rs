@@ -92,6 +92,13 @@ pub fn base_rows(host: &dyn QueueHost, session: &str) -> Vec<Row> {
 
 /// A row's words: the queued prompt goes into the composer (`edit.start`).
 pub fn edit_queued(host: &mut dyn QueueHost, session: &str, id: &str) -> bool {
+    if host.has_pending_draft_blobs(session) {
+        host.toast_say(
+            opencode_i18n::t!("rune.send.loadingAttachments.title").into(),
+            opencode_i18n::t!("rune.send.loadingAttachments.description").into(),
+        );
+        return false;
+    }
     let Some(item) = host.inboxes().get(session).and_then(|i| i.queued().find(|i| i.id == id)).cloned() else { return false };
     let loaded = match model::inbox_payload(id) {
         Some(payload) => {

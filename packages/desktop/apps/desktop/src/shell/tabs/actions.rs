@@ -308,9 +308,7 @@ impl App {
 
     fn dispose_empty_draft_state(&mut self, id: String) {
         self.forget_draft_history(&id);
-        let r = self.kernel.slots.get_mut(&crate::restore::RESTORE);
-        r.drafts.remove(&id);
-        r.parked.remove(&id);
+        self.kernel.slots.get_mut(&crate::restore::RESTORE).clear_draft_memory(&id);
         self.kernel.slots.get_mut(&crate::add_menu::ADD_MENU).park(id, session_view::composer::mode::Mode::Normal);
     }
 
@@ -422,6 +420,7 @@ impl App {
         } else {
             self.tabs[idx] = Tab::session(id, "", directory);
         }
+        self.promote_draft_blobs(&draft, id);
         self.forget_draft_history(&draft);
         self.save_tabs();
         Some(draft)
