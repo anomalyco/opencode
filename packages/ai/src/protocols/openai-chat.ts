@@ -787,6 +787,14 @@ const detectZaiToolStream = (provider: string, baseURL: string | undefined, mode
   return true
 }
 
+/** The typed OpenAI options: `lowerOptions` maps some, and drops Responses-only ones like `reasoningSummary` and `include`. */
+export const nativeKeys = [
+  ...Object.keys(OpenResponsesOptions.Options.fields),
+  "contextManagement",
+  "reasoningMode",
+  "reasoningContext",
+]
+
 const lowerOptions = (request: LLMRequest, supportsStore: boolean, hasActiveTools: boolean) => {
   const options = OpenResponsesOptions.resolve(request)
   // OpenAI rejects `parallel_tool_calls` unless tools are present.
@@ -1319,6 +1327,7 @@ export const protocol = Protocol.make({
   body: {
     from: fromRequest,
   },
+  nativeKeys,
   stream: {
     event: OpenAIChatStreamEvent,
     initial: (request) => ({

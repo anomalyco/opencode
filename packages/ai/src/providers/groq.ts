@@ -21,6 +21,7 @@ export type NativeOptions = typeof Options.Encoded &
 
 const protocol = Protocol.make({
   id: "groq-chat",
+  nativeKeys: [...OpenAIChat.nativeKeys, ...Object.keys(Options.fields)],
   body: {
     from: Effect.fn("Groq.fromRequest")(function* (request: LLMRequest) {
       const options = yield* ProviderShared.validateWith(Schema.decodeUnknownEffect(Options))(request.native ?? {})

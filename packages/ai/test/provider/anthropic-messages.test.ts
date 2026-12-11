@@ -267,7 +267,7 @@ describe("Anthropic Messages route", () => {
     }),
   )
 
-  it.effect("ignores unknown provider options and rejects malformed known ones", () =>
+  it.effect("sends unknown provider options as written and rejects malformed known ones", () =>
     Effect.gen(function* () {
       const prepared = yield* compileRequest({ ...request, native: { unknownOption: true } })
       const malformed = [
@@ -281,7 +281,7 @@ describe("Anthropic Messages route", () => {
         compileRequest({ ...request, native }).pipe(Effect.flip),
       )
 
-      expect(prepared.body).not.toHaveProperty("unknownOption")
+      expect(prepared.body).toHaveProperty("unknownOption", true)
       expect(errors.map((error) => error.reason._tag)).toEqual(malformed.map(() => "InvalidRequest"))
     }),
   )

@@ -245,3 +245,36 @@ test("prices cache reads from either token price spelling", async () => {
     await server.stop(true)
   }
 })
+
+test("sends a thinking budget only from Copilot Messages variants", async () => {
+  const item = (id: string, endpoint: string) => ({
+    model_picker_enabled: true,
+    id,
+    name: id,
+    version: `${id}-2026-08-01`,
+    supported_endpoints: [endpoint],
+    capabilities: {
+      family: id,
+      limits: { max_output_tokens: 1000, max_prompt_tokens: 8000 },
+      supports: { tool_calls: true, max_thinking_budget: 10000 },
+    },
+  })
+  const server = Bun.serve({
+    port: 0,
+    fetch: () => Response.json({ data: [item("messages", "/v1/messages"), item("chat", "/chat/completions")] }),
+  })
+  try {
+    const models = await run((http) => CopilotModels.get(http, server.url.origin, {}, []))
+
+    expect(models.get(Model.ID.make("messages"))?.variants).toEqual([
+      { id: Model.VariantID.make("max"), settings: { thinking: { type: "enabled", budgetTokens: 9999 } } },
+      { id: Model.VariantID.make("high"), settings: { thinking: { type: "enabled", budgetTokens: 5000 } } },
+    ])
+    expect(models.get(Model.ID.make("chat"))?.variants).toEqual([
+      { id: Model.VariantID.make("max"), settings: {} },
+      { id: Model.VariantID.make("high"), settings: {} },
+    ])
+  } finally {
+    await server.stop(true)
+  }
+})

@@ -249,6 +249,45 @@ describe("request option precedence", () => {
     ),
   )
 
+  it.effect("sends unknown native options as written, and typed ones keep their mapping", () =>
+    Effect.forEach(
+      [
+        [AnthropicMessages, { future: 1 }, { future: 1 }],
+        [BedrockConverse, { future: 1 }, { additionalModelRequestFields: { future: 1 } }],
+        [CohereChat, { future: 1 }, { future: 1 }],
+        [Gemini, { future: 1 }, { generationConfig: { future: 1 } }],
+        [GoogleInteractions, { future: 1 }, { future: 1 }],
+        [MistralChat, { future: 1 }, { future: 1 }],
+        [OpenAIChat, { future: 1 }, { future: 1 }],
+        [OpenResponses, { future: 1 }, { future: 1 }],
+        [OpenAIResponses, { future: 1 }, { future: 1 }],
+        // A mapped field wins a collision, and a typed option the API doesn't map is still dropped.
+        [
+          OpenAIChat,
+          { reasoningEffort: "high", reasoning_effort: "low", reasoningSummary: "auto" },
+          { reasoning_effort: "high" },
+        ],
+      ] as const,
+      ([protocol, native, expected]) =>
+        Effect.gen(function* () {
+          const prepared = yield* compileRequest(
+            ai.request({
+              model: languageModel({
+                id: "test-model",
+                provider: "custom",
+                api: protocol.api.with({ baseURL: "https://example.invalid/v1", auth: Auth.bearer("unused") }),
+              }),
+              prompt: "Hi",
+              native,
+            }),
+          )
+          expect(prepared.body).toMatchObject(expected)
+          expect(prepared.body).not.toHaveProperty("reasoningSummary")
+        }),
+      { discard: true },
+    ),
+  )
+
   it.effect("flattens a forced choice only when it names a namespaced tool", () =>
     Effect.gen(function* () {
       const choose = (name: string) =>

@@ -333,6 +333,111 @@ function bedrockRequest(modelID: string | undefined, settings: Legacy): Pick<Ove
   return Object.keys(body).length === 0 ? {} : { body }
 }
 
+type NativeOptions = Readonly<Record<string, unknown>>
+type Mapping = (value: unknown) => NativeOptions
+
+/**
+ * AI SDK provider option names, as v1 configs carry them, and the typed `native` options each becomes on a native
+ * package's API: a name (often the same one), a function giving the options it can become, or `null` for a setting
+ * only the AI SDK read. These names are no API's wire fields, so whatever the API doesn't type is left out: a native
+ * API would send it as written. A wire field (`store`, `user`, `thinking`, `safetySettings`, …) isn't listed and is
+ * sent like any other key, except under `wire`, which maps one onto a typed option where the API has one. Amazon
+ * Bedrock and OpenRouter constructor settings are translated by `rewrite` instead.
+ */
+const OPTIONS: Readonly<Record<string, string | Mapping | { readonly wire: Mapping } | null>> = {
+  // OpenAI, Azure and the OpenAI-compatible hosts
+  reasoningEffort: "reasoningEffort",
+  reasoningSummary: "reasoningSummary",
+  textVerbosity: "textVerbosity",
+  parallelToolCalls: "parallelToolCalls",
+  promptCacheKey: "promptCacheKey",
+  promptCacheRetention: "promptCacheRetention",
+  safetyIdentifier: "safetyIdentifier",
+  maxToolCalls: "maxToolCalls",
+  topLogprobs: "topLogprobs",
+  previousResponseId: "previousResponseId",
+  maxCompletionTokens: "maxCompletionTokens",
+  // A number of top log probabilities is Responses' `topLogprobs`.
+  logprobs: { wire: (value) => (typeof value === "number" ? { topLogprobs: value } : {}) },
+  logitBias: null,
+  systemMessageMode: null,
+  forceReasoning: null,
+  // Anthropic
+  effort: "effort",
+  cacheControl: "cacheControl",
+  contextManagement: "contextManagement",
+  disableParallelToolUse: (value) => (typeof value === "boolean" ? { parallelToolCalls: !value } : {}),
+  sendReasoning: null,
+  structuredOutputMode: null,
+  toolStreaming: null,
+  // Google: Interactions spells Gemini's thinking config as a level and a summary switch.
+  thinkingConfig: {
+    wire: (value) => ({
+      thinkingConfig: value,
+      ...(isRecord(value) && value.thinkingLevel !== undefined ? { thinkingLevel: value.thinkingLevel } : {}),
+      ...(isRecord(value) && typeof value.includeThoughts === "boolean"
+        ? { thinkingSummaries: value.includeThoughts ? "auto" : "none" }
+        : {}),
+    }),
+  },
+  threshold: null,
+  retrievalConfig: null,
+  // Mistral
+  safePrompt: "safePrompt",
+  documentImageLimit: "documentImageLimit",
+  documentPageLimit: "documentPageLimit",
+  // Groq: a parsed or hidden reasoning format is whether to include reasoning.
+  reasoningFormat: (value) =>
+    value === "parsed" || value === "hidden" ? { includeReasoning: value === "parsed" } : {},
+  // Alibaba
+  enableThinking: "enableThinking",
+  thinkingBudget: "thinkingBudget",
+  // xAI
+  searchParameters: null,
+  // Applied by the model resolver: `extraBody` as the body overlay, `includeUsage: false` as `streamUsage: false`.
+  extraBody: null,
+  includeUsage: null,
+  // Configured the AI SDK provider or call.
+  name: null,
+  strictJsonSchema: null,
+  structuredOutputs: null,
+  supportsStructuredOutputs: null,
+}
+
+/** AI SDK settings no native package reads, for every model type. */
+export const sdkSettings = Object.keys(OPTIONS).filter((key) => OPTIONS[key] === null)
+
+/**
+ * A native language model's `native` options with AI SDK option names mapped onto the typed options of its API
+ * (`typed`, the API's `nativeKeys`).
+ */
+export function nativeOptions(native: NativeOptions, typed: ReadonlyArray<string>) {
+  const entries = Object.entries(native)
+  const typedOptions = ([key, value]: [string, unknown]) => {
+    const option = OPTIONS[key]
+    if (option === undefined || option === null) return []
+    const mapped =
+      typeof option === "string"
+        ? { [option]: value }
+        : typeof option === "function"
+          ? option(value)
+          : option.wire(value)
+    return Object.entries(mapped).filter(([name]) => typed.includes(name))
+  }
+  // A key the table doesn't list, and a wire field the API has no typed option for, are sent as written.
+  const asWritten = entries.filter((entry) => {
+    const option = OPTIONS[entry[0]]
+    return option === undefined || (isRecord(option) && typedOptions(entry).length === 0)
+  })
+  // A name spelled as its typed option wins over one another name maps to.
+  const direct = (entry: [string, unknown]) => typeof OPTIONS[entry[0]] === "string"
+  return Object.fromEntries([
+    ...entries.filter((entry) => !direct(entry)).flatMap(typedOptions),
+    ...entries.filter(direct).flatMap(typedOptions),
+    ...asWritten,
+  ])
+}
+
 // Constructor options the native OpenRouter package takes as headers, plus `compatibility`, which the
 // native package would otherwise forward to the request body.
 const OPENROUTER_KEYS = ["appName", "appUrl", "api_keys", "compatibility"] as const
