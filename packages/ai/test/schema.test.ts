@@ -73,6 +73,24 @@ describe("llm schema", () => {
     })
     expect(EffortPart.make()).toEqual({ type: "effort" })
   })
+
+  test("text part makers accept the part without its type", () => {
+    expect(TextPart.make({ text: "hi", providerMetadata: { openai: { id: "x" } } })).toEqual({
+      type: "text",
+      text: "hi",
+      native: { openai: { id: "x" } },
+    })
+    expect(SystemPart.make({ text: "rules", metadata: { source: "agent" } })).toEqual({
+      type: "text",
+      text: "rules",
+      metadata: { source: "agent" },
+    })
+    expect(ReasoningPart.make({ text: "think", encrypted: "abc" })).toEqual({
+      type: "reasoning",
+      text: "think",
+      encrypted: "abc",
+    })
+  })
 })
 
 describe("ToolResultValue", () => {

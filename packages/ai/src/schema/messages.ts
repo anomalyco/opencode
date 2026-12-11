@@ -56,11 +56,25 @@ const systemPartSchema = Schema.Struct({
 }).annotate({ identifier: "AI.SystemPart" })
 export type SystemPart = Schema.Schema.Type<typeof systemPartSchema>
 
-// Typed as a plain codec so the schema's own object `make` doesn't overload this one.
-export const SystemPart: Schema.Codec<SystemPart, typeof systemPartSchema.Encoded> & {
-  readonly make: (text: string, options?: Omit<SystemPart, "type" | "text">) => SystemPart
-} = withStatics(systemPartSchema, {
-  make: (text: string, options?: Omit<SystemPart, "type" | "text">): SystemPart => ({ type: "text", text, ...options }),
+/**
+ * The schema of a part that carries text. `make` takes the text first or the whole part without `type`, and
+ * replaces the schema's own `make`, which would take any input.
+ */
+export interface TextPartCodec<A extends { readonly type: string; readonly text: string }, E, Input = {}>
+  extends Schema.Codec<A, E> {
+  make(text: string, options?: Omit<A, "type" | "text"> & Input): A
+  make(input: Omit<A, "type"> & Input): A
+}
+
+const textPartMake =
+  <A extends { readonly type: string; readonly text: string }>(type: A["type"]) =>
+  (input: string | (Omit<A, "type"> & DeprecatedNative), options?: Omit<A, "type" | "text"> & DeprecatedNative) =>
+    (typeof input === "string"
+      ? { type, text: input, ...withNative(options ?? {}) }
+      : { type, ...withNative(input) }) as A
+
+export const SystemPart: TextPartCodec<SystemPart, typeof systemPartSchema.Encoded> = withStatics(systemPartSchema, {
+  make: textPartMake<SystemPart>("text"),
 })
 
 const textPartSchema = Schema.Struct({
@@ -71,15 +85,8 @@ const textPartSchema = Schema.Struct({
 }).annotate({ identifier: "AI.Content.Text" })
 export type TextPart = Schema.Schema.Type<typeof textPartSchema>
 
-export const TextPart: Schema.Codec<TextPart, typeof textPartSchema.Encoded & DeprecatedNative> & {
-  readonly make: (text: string, options?: Omit<TextPart, "type" | "text"> & DeprecatedNative) => TextPart
-} = withStatics(decodesProviderMetadata(textPartSchema), {
-  make: (text: string, options: Omit<TextPart, "type" | "text"> & DeprecatedNative = {}): TextPart => ({
-    type: "text",
-    text,
-    ...withNative(options),
-  }),
-})
+export const TextPart: TextPartCodec<TextPart, typeof textPartSchema.Encoded & DeprecatedNative, DeprecatedNative> =
+  withStatics(decodesProviderMetadata(textPartSchema), { make: textPartMake<TextPart>("text") })
 
 const mediaPartSchema = Schema.Struct({
   type: Schema.Literal("media"),
@@ -170,15 +177,11 @@ const reasoningPartSchema = Schema.Struct({
 }).annotate({ identifier: "AI.Content.Reasoning" })
 export type ReasoningPart = Schema.Schema.Type<typeof reasoningPartSchema>
 
-export const ReasoningPart: Schema.Codec<ReasoningPart, typeof reasoningPartSchema.Encoded & DeprecatedNative> & {
-  readonly make: (text: string, options?: Omit<ReasoningPart, "type" | "text"> & DeprecatedNative) => ReasoningPart
-} = withStatics(decodesProviderMetadata(reasoningPartSchema), {
-  make: (text: string, options: Omit<ReasoningPart, "type" | "text"> & DeprecatedNative = {}): ReasoningPart => ({
-    type: "reasoning",
-    text,
-    ...withNative(options),
-  }),
-})
+export const ReasoningPart: TextPartCodec<
+  ReasoningPart,
+  typeof reasoningPartSchema.Encoded & DeprecatedNative,
+  DeprecatedNative
+> = withStatics(decodesProviderMetadata(reasoningPartSchema), { make: textPartMake<ReasoningPart>("reasoning") })
 
 const compactionFields = {
   type: Schema.Literal("compaction"),
