@@ -378,6 +378,27 @@ export const isRetryable = (error: unknown): boolean => error instanceof AIError
 export const isContextOverflow = (error: unknown): boolean =>
   error instanceof AIError && error.reason._tag === "ContextOverflow"
 
+const isProviderReport: Record<AIErrorReason["_tag"], boolean> = {
+  RateLimit: true,
+  QuotaExceeded: true,
+  ContextOverflow: true,
+  PayloadTooLarge: true,
+  MediaLimit: true,
+  InvalidReasoning: true,
+  InvalidRequest: true,
+  Authentication: true,
+  ContentFilter: true,
+  Provider: true,
+  InvalidOutput: true,
+  Timeout: false,
+  Network: false,
+  Unsupported: false,
+  ProviderConfiguration: false,
+  Incomplete: false,
+  StructuredOutput: false,
+  JobIncomplete: false,
+}
+
 /**
  * A copy of `reason` with its `body` or `http` replaced. A failure the provider reported reads its code from them when
  * it has none.
@@ -387,12 +408,12 @@ export const withContext = (
   context: { readonly body?: string | undefined; readonly http?: HttpContext | undefined },
 ): AIErrorReason => {
   const next = { ...reason, message: reason.message, cause: reason.cause, ...context }
+  const code =
+    isProviderReport[reason._tag] && (!("code" in reason) || reason.code === undefined)
+      ? reportedCode(next.body, next.http)
+      : undefined
   // Spreading a reason drops its getters, which `make` rebuilds.
-  return AIErrorReason.make(
-    ("code" in reason && reason._tag !== "Network" && reason.code === undefined
-      ? { ...next, code: reportedCode(next.body, next.http) }
-      : next) as AIErrorReason,
-  )
+  return AIErrorReason.make((code === undefined ? next : { ...next, code }) as AIErrorReason)
 }
 
 /** Return `error` with `partial` attached, or unchanged when there is no partial output. */

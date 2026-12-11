@@ -434,6 +434,41 @@ describe("Bedrock Converse route", () => {
       })
     }),
   )
+
+  it.effect("lowers undefined json tool results without emitting an empty content block", () =>
+    Effect.gen(function* () {
+      const prepared = yield* compileRequest(
+        ai.request({
+          model,
+          messages: [
+            Message.user("Run noop."),
+            Message.assistant([ToolCallPart.make({ id: "tool_1", name: "noop", input: {} })]),
+            Message.tool({ id: "tool_1", name: "noop", result: undefined }),
+          ],
+          cache: "none",
+        }),
+      )
+
+      expect(JSON.parse(JSON.stringify(prepared.body))).toMatchObject({
+        messages: [
+          { role: "user", content: [{ text: "Run noop." }] },
+          { role: "assistant", content: [{ toolUse: { toolUseId: "tool_1", name: "noop", input: {} } }] },
+          {
+            role: "user",
+            content: [
+              {
+                toolResult: {
+                  toolUseId: "tool_1",
+                  content: [{ text: "(no tool output)" }],
+                  status: "success",
+                },
+              },
+            ],
+          },
+        ],
+      })
+    }),
+  )
   ;[
     { name: "browser.tabs.open", expected: "browser_tabs_open" },
     { name: "$lookup", expected: "_lookup" },

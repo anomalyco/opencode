@@ -54,7 +54,7 @@ const price = (
   }
   if (side === "output") {
     const reasoning = usage.reasoningTokens ?? 0
-    const visible = (usage.outputTokens ?? 0) - reasoning - pricedElsewhere
+    const visible = Math.max(0, (usage.outputTokens ?? 0) - reasoning - pricedElsewhere)
     const reasoningPrice = "reasoning" in prices ? prices.reasoning : undefined
     const usd =
       at(visible, prices.price, ["price"]) +
@@ -64,7 +64,7 @@ const price = (
   const cache = "cache" in prices ? prices.cache : undefined
   const read = usage.cacheReadInputTokens ?? 0
   const write = usage.cacheWriteInputTokens ?? 0
-  const fresh = (usage.nonCachedInputTokens ?? (usage.inputTokens ?? 0) - read - write) - pricedElsewhere
+  const fresh = Math.max(0, (usage.nonCachedInputTokens ?? (usage.inputTokens ?? 0) - read - write) - pricedElsewhere)
   const writePrice = cache?.write ?? cache?.explicit?.write
   const usd =
     at(fresh, prices.price, ["price"]) +
