@@ -1,6 +1,7 @@
 import { Context, Effect, Exit, Layer, Option, Scope } from "effect"
 import { LayerNode } from "@opencode/util/effect/layer-node"
 import { Node } from "@opencode/util/effect/app-node"
+import type { Entry } from "@opencode/schema/config"
 import { AbsolutePath } from "@opencode/schema/schema"
 import path from "path"
 import { Location } from "./location.js"
@@ -29,6 +30,8 @@ export interface Interface {
   readonly has: (ref: Location.Ref) => Effect.Effect<boolean>
   /** Registers a builder for private instances that share a Location's lifecycle; absent on hand-built maps. */
   readonly instances?: (build: PrivateBuild) => Effect.Effect<PrivateInstances>
+  /** Reads a Location's config entries without booting or watching it when cold (excludes live integration docs until booted); absent on hand-built maps. */
+  readonly configEntries?: (ref: Location.Ref) => Effect.Effect<Entry[], Instance.Error>
   /** Notifies listeners whenever a Location enters the cache; returns an unsubscribe function. */
   readonly onBoot?: (listener: (ref: Location.Ref) => void) => () => void
 }
