@@ -292,7 +292,9 @@ Precedence for each field: configured model > gateway-reported > models.dev matc
 
 - A 401 still refused after one renewal shows "sign in to <identity> again" under the provider in `/connect`, but doesn't
   sign the identity out: its MCP servers and other providers may still accept the token. A 403 asks for nothing, since
-  a new token for the same person wouldn't help. The retry is the 401 retry Identities lists as not yet done.
+  a new token for the same person wouldn't help. The retry is the 401 retry Identities lists as not yet done. While the
+  prompt shows, refreshes retry without renewing again; the prompt clears at the next successful discovery or the
+  identity's next sign-in, which refreshes at once.
 - A configured model the gateway doesn't list stays: it was asked for explicitly. Hiding it is `only` (open question).
 - Each failure logs one warning with the provider ID and HTTP status, never the URL's query or headers. The provider's
   entry in `/connect` shows the last discovery error.
