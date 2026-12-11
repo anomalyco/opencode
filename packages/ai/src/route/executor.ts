@@ -8,7 +8,13 @@ import {
   HttpClientResponse,
 } from "effect/http"
 import { AIError, HttpContext, HttpRateLimitDetails } from "../schema/errors.js"
-import { decodeTimeouts, type ClientTls, type RequestTimeout, type Timeouts } from "../schema/options.js"
+import {
+  decodeTimeouts,
+  isRequestTimeout,
+  type ClientTls,
+  type RequestTimeout,
+  type Timeouts,
+} from "../schema/options.js"
 import { classifyProviderFailure, providerErrorMessage } from "../provider-error.js"
 import {
   BodyTimeoutError,
@@ -359,6 +365,13 @@ export const withTimeout = (
   timeout: RequestTimeout | undefined,
 ): Interface["execute"] => {
   if (timeout === undefined) return execute
+  if (!isRequestTimeout(timeout))
+    return () =>
+      Effect.fail(
+        new AIError({
+          reason: new AIError.InvalidRequest({ message: "Invalid http.timeout", cause: timeout }),
+        }),
+      )
   const timeouts = decodeTimeouts(timeout)
   return (request, middleware) => execute(request, middleware).pipe(Effect.provideService(CurrentTimeout, timeouts))
 }

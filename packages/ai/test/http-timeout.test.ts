@@ -121,6 +121,39 @@ describe("HTTP transport timeouts", () => {
     }),
   )
 
+  for (const [name, timeout, wait] of [
+    ["a Duration", Duration.seconds(30), "30 seconds"],
+    ["a duration object", { seconds: 30 }, "30 seconds"],
+    ["a duration string", "30 seconds", "30 seconds"],
+    ["a per-phase Duration", { headers: Duration.seconds(30) }, "30 seconds"],
+    ["zero as no whole-request limit", 0, "5 minutes"],
+  ] as const) {
+    it.effect(`applies ${name} timeout to media requests`, () =>
+      Effect.gen(function* () {
+        const image = openai.image("gpt-image-2", { api: "openai-images" })
+        const fiber = yield* ai.image
+          .generate({ model: image, prompt: "A kite", http: { timeout } })
+          .pipe(Effect.provide(silentServer), Effect.flip, Effect.forkChild({ startImmediately: true }))
+        yield* TestClock.adjust(wait)
+        const error = yield* Fiber.join(fiber)
+
+        expect(error.reason).toMatchObject({ _tag: "Timeout", operation: "request" })
+      }),
+    )
+  }
+
+  for (const timeout of [null, "garbage", -1, { headers: -1 }]) {
+    it.effect(`rejects an invalid language timeout: ${JSON.stringify(timeout)}`, () =>
+      Effect.gen(function* () {
+        const error = yield* ai
+          .generate(ai.request({ model, prompt: "Hello", http: { timeout: timeout as never } }))
+          .pipe(Effect.provide(silentServer), Effect.flip)
+
+        expect(error.reason).toMatchObject({ _tag: "InvalidRequest" })
+      }),
+    )
+  }
+
   it.effect("reads a duration object as the whole-request timeout", () =>
     Effect.gen(function* () {
       const fiber = yield* ai

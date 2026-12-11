@@ -1,4 +1,4 @@
-import { Duration, Schema, Struct } from "effect"
+import { Duration, Option, Schema, Struct } from "effect"
 import type { MaxTokensField } from "@opencode/schema/model-compatibility"
 import type { Api } from "../api.js"
 import type { ApiKeyInput } from "../secret.js"
@@ -186,6 +186,24 @@ export const decodeTimeout = (timeout: Duration.Input | false | undefined, fallb
   return Duration.fromInputUnsafe(timeout)
 }
 
+/** Whether `value` is a time option: `false` or a `Duration.Input` that is not negative. */
+const isTime = (value: unknown): value is Duration.Input | false =>
+  value === false ||
+  Option.match(Duration.fromInput(value as Duration.Input), {
+    onNone: () => false,
+    onSome: (duration) => !Duration.isNegative(duration),
+  })
+
+/** Whether `value` is a valid `RequestTimeout`: a time option, or per-phase time options. */
+export const isRequestTimeout = (value: unknown): value is RequestTimeout => {
+  if (!isTimeoutConfig(value as RequestTimeout)) return isTime(value)
+  const config = value as Record<string, unknown>
+  return [config.total, config.headers, config.chunk].every((item) => item === undefined || isTime(item))
+}
+
+/** `http.timeout` on the type side of a request schema: any valid `RequestTimeout`. */
+export const RequestTimeoutSchema = Schema.declare(isRequestTimeout)
+
 const DURATION_FIELDS = ["weeks", "days", "hours", "minutes", "seconds", "milliseconds", "microseconds", "nanoseconds"]
 
 // A `Duration`, a `[seconds, nanos]` tuple and a `Duration.DurationObject` are objects too.
@@ -193,6 +211,7 @@ const isTimeoutConfig = <Time extends Duration.Input>(
   timeout: RequestTimeout<Time> | undefined,
 ): timeout is TimeoutConfig<Time> =>
   typeof timeout === "object" &&
+  timeout !== null &&
   !Array.isArray(timeout) &&
   !Duration.isDuration(timeout) &&
   !DURATION_FIELDS.some((field) => field in timeout)
