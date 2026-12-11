@@ -94,6 +94,7 @@ import {
 import { LinkedText } from "../components/linked-text"
 import { GroupMcpApps, ToolMcpApp } from "./mcp-app-view"
 import { ToolResultImages, type ToolImage } from "./tool-result-images"
+import { isCancelledSecretError, SecretRequestTool } from "./secret"
 
 export function ShellSubmessage(props: { text: string; animate?: boolean }) {
   let widthRef: HTMLSpanElement | undefined
@@ -1664,6 +1665,10 @@ export function ToolDisplay(
             {(error) => {
               const cleaned = error().replace("Error: ", "")
 
+              if (props.tool === "request_secret" && isCancelledSecretError(props.metadata, cleaned)) {
+                return <SecretRequestTool {...props} />
+              }
+
               if (props.tool === "question" && cleaned.includes("dismissed this question")) {
                 return (
                   <div style="width: 100%; display: flex; justify-content: flex-end;">
@@ -3194,4 +3199,9 @@ ToolRegistry.register({
       </BasicTool>
     )
   },
+})
+
+ToolRegistry.register({
+  name: "request_secret",
+  render: SecretRequestTool,
 })

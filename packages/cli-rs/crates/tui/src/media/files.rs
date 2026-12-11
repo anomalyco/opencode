@@ -6,15 +6,23 @@ use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, SystemTime};
 
 use base64::Engine;
+use futures_util::FutureExt;
 use futures_util::StreamExt;
+use futures_util::future::{BoxFuture, Shared};
 use opencode_api::calls;
 use opencode_api::client::{Call, Client};
-use opencode_api::generated::{ExperimentalMediaGetInput, FileReadInput, LocationQueryInput, MediaHash};
+use opencode_api::generated::{
+    ExperimentalMediaGetInput, FileReadInput, LocationQueryInput, MediaHash, SessionID, SessionMessageGetInput,
+    SessionMessageID,
+};
 use opencode_plugin::image::Pixels;
+use opencode_ui::prompt_input::attach::data_uri;
 
 use tokio::io::AsyncWriteExt;
 
-use super::model::{MEDIA_EXTENSIONS, MediaItem, location_path, media_hash, media_mime, percent_decode};
+use super::model::{
+    MEDIA_EXTENSIONS, MediaItem, lazy, location_path, media_hash, media_mime, message_media, percent_decode,
+};
 use opencode_util::path::Flavor;
 
 const DAY: Duration = Duration::from_secs(24 * 60 * 60);
@@ -39,7 +47,12 @@ pub const LIMITS: Limits = Limits { unused: Duration::from_secs(7 * 24 * 60 * 60
 pub struct MediaFiles {
     directory: PathBuf,
     pruned: Arc<(Mutex<bool>, Condvar)>,
+    /// The reads of whole messages in flight or just done, by message, so the files of one message read it once.
+    messages: Arc<Mutex<Vec<(String, MessageRead)>>>,
 }
+
+/// A read of a message's inline files into the media files, which every file of the message waits for.
+type MessageRead = Shared<BoxFuture<'static, Result<(), String>>>;
 
 impl MediaFiles {
     pub fn new(directory: PathBuf, limits: Limits) -> Self {
@@ -53,7 +66,7 @@ impl MediaFiles {
         if spawned.is_err() {
             *pruned.0.lock().unwrap_or_else(|poison| poison.into_inner()) = true;
         }
-        Self { directory, pruned }
+        Self { directory, pruned, messages: Arc::default() }
     }
 
     fn wait_pruned(&self) {
@@ -188,16 +201,14 @@ async fn open(
     limit: Option<u64>,
     version: Option<String>,
 ) -> Result<Option<Origin>, Refused> {
+    let item = resolve(item, &sources).await?;
     if let Some(path) = local_file(&item, sources.local_server).await {
         let info = tokio::fs::metadata(&path).await?;
         let modified = info.modified().ok().and_then(|at| at.duration_since(SystemTime::UNIX_EPOCH).ok());
         let found = format!("{}-{}", info.len(), modified.unwrap_or_default().as_nanos());
         return Ok((version.as_ref() != Some(&found)).then_some(Origin { path, version: found }));
     }
-    let find = |mime: &str| MEDIA_EXTENSIONS.iter().find(|(_, known)| *known == mime).map(|(extension, _)| *extension);
-    let named = item.path.as_deref().or(item.name.as_deref()).unwrap_or_default();
-    let extension =
-        find(&item.mime.to_lowercase()).or_else(|| media_mime(named, Flavor::NATIVE).and_then(find)).unwrap_or(".mp4");
+    let extension = extension(&item);
     // A media ref or data URI never changes, so its version is the hash or `DATA`, and that version reads nothing again.
     if let Some(hash) = media_hash(&item.uri) {
         if version.as_deref() == Some(hash) {
@@ -222,6 +233,77 @@ async fn open(
     let files = sources.files.clone();
     let path = blocking(move || files.write(&bytes, extension).map_err(|error| error.to_string())).await?;
     Ok(Some(Origin { path, version: DATA.to_owned() }))
+}
+
+/// The extension of the item's file in the media files.
+fn extension(item: &MediaItem) -> &'static str {
+    let find = |mime: &str| MEDIA_EXTENSIONS.iter().find(|(_, known)| *known == mime).map(|(extension, _)| *extension);
+    let named = item.path.as_deref().or(item.name.as_deref()).unwrap_or_default();
+    find(&item.mime.to_lowercase()).or_else(|| media_mime(named, Flavor::NATIVE).and_then(find)).unwrap_or(".mp4")
+}
+
+/// A [`lazy`] item as its file in the media files, unless the file it was read from is here: from there, or from its
+/// message. The server sends that whole, so it is read once for all its files, which go to the media files.
+async fn resolve(item: MediaItem, sources: &Sources) -> Result<MediaItem, String> {
+    let Some((session, hash)) = lazy(&item.uri) else { return Ok(item) };
+    if local_file(&item, sources.local_server).await.is_some() {
+        return Ok(item);
+    }
+    let (files, name, extension) = (sources.files.clone(), hash.to_owned(), extension(&item));
+    let existing = || {
+        let (files, name) = (files.clone(), name.clone());
+        blocking(move || Ok(files.existing(&name, extension)))
+    };
+    let path = match existing().await? {
+        Some(path) => path,
+        None => {
+            let message = item.id.split(':').next().unwrap_or_default();
+            read_message(sources, session, message).await?;
+            existing().await?.ok_or_else(|| format!("{message} no longer holds this file"))?
+        }
+    };
+    Ok(MediaItem { path: Some(path.to_string_lossy().into_owned()), ..item })
+}
+
+/// Writes the inline files of `message` to the media files, under the hash of their bytes. The message goes once
+/// they are written.
+async fn read_message(sources: &Sources, session: &str, message: &str) -> Result<(), String> {
+    let read = {
+        let mut reads = sources.files.messages.lock().unwrap_or_else(|poison| poison.into_inner());
+        match reads.iter().find(|(id, _)| id == message) {
+            Some((_, read)) => read.clone(),
+            None => {
+                let (client, files) = (sources.client.clone(), sources.files.clone());
+                let input = SessionMessageGetInput {
+                    session_id: SessionID(session.to_owned()),
+                    message_id: SessionMessageID(message.to_owned()),
+                };
+                let read = async move {
+                    let message = client.session_message_get(&input).await.map_err(|error| error.to_string())?;
+                    blocking(move || {
+                        for item in message_media(&message, None, false) {
+                            if let Some(bytes) = item.uri.starts_with("data:").then(|| data_uri(&item.uri)).flatten() {
+                                files.write(&bytes, extension(&item)).map_err(|error| error.to_string())?;
+                            }
+                        }
+                        Ok(())
+                    })
+                    .await
+                };
+                if reads.len() == 2 {
+                    drop(reads.remove(0));
+                }
+                let read = read.boxed().shared();
+                reads.push((message.to_owned(), read.clone()));
+                read
+            }
+        }
+    };
+    let result = read.await;
+    if result.is_err() {
+        sources.files.messages.lock().unwrap_or_else(|poison| poison.into_inner()).retain(|(id, _)| id != message);
+    }
+    result
 }
 
 /// Streams the reply to `call` into the media files, without holding it in memory: under `hash`, else under the URL and
@@ -292,11 +374,12 @@ async fn download(
 /// `resolveImageSource`: the bytes an image view decodes: its own file, a data URI, or the bytes of a media ref or
 /// server file.
 pub async fn image_bytes(item: MediaItem, sources: Sources) -> Result<Vec<u8>, String> {
+    let item = resolve(item, &sources).await?;
     if let Some(file) = local_file(&item, sources.local_server).await {
         return tokio::fs::read(file).await.map_err(|error| error.to_string());
     }
     if item.uri.starts_with("data:") {
-        return opencode_ui::prompt_input::attach::data_uri(&item.uri).ok_or_else(|| "Invalid data URI".into());
+        return data_uri(&item.uri).ok_or_else(|| "Invalid data URI".into());
     }
     if let Some(hash) = media_hash(&item.uri) {
         return read_media(&sources.client, hash).await;

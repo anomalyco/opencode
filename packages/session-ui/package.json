@@ -1,6 +1,6 @@
 {
   "name": "@opencode/session-ui",
-  "version": "2.5.0",
+  "version": "2.5.1",
   "private": true,
   "type": "module",
   "license": "MIT",
@@ -42,6 +42,7 @@
     "./pierre/*": "./src/pierre/*.ts",
     "./context": "./src/context/index.ts",
     "./context/*": "./src/context/*.tsx",
+    "./media/experiment": "./src/media/experiment.ts",
     "./sources": "./src/sources/sources.ts",
     "./sources/experiment": "./src/sources/experiment.ts",
     "./sources/panel": "./src/sources/sources-panel.tsx",

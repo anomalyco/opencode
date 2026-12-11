@@ -55,6 +55,12 @@ async function createGitFixture(directory: string) {
   return { repository, commit }
 }
 
+async function commitSecond(repository: string) {
+  await Bun.write(path.join(repository, "index.js"), 'export default { root: "second" }\n')
+  await Bun.$`git -C ${repository} add .`
+  await Bun.$`git -C ${repository} -c user.name=fixture -c user.email=fixture@example.com commit -qm second`
+}
+
 let sharedGitFixturePromise: Promise<{ repository: string; commit: string }> | undefined
 function sharedGitFixture() {
   if (!sharedGitFixturePromise) {
@@ -226,7 +232,9 @@ describe.concurrent("Npm.follows", () => {
   })
 })
 
-describe.concurrent("Npm.add", () => {
+// Serial: each Git install spawns dozens of git processes. Run together on a loaded 4-vCPU Windows runner, they took
+// "checks and updates mutable Git packages" past the 30s timeout.
+describe("Npm.add", () => {
   test("locates cached scoped package specs without reifying", async () => {
     await using tmp = await tmpdir()
     const spec = "@fixture/provider@1.0.0"
@@ -325,47 +333,53 @@ describe.concurrent("Npm.add", () => {
     expect(result.outdated).toBeFalse()
   })
 
-  // Several real Git installs and updates exceed Bun's default timeout on Windows.
-  test("checks and updates mutable Git packages without changing pinned installs", async () => {
+  // Each Git install clones the repository three times, about 60 git processes and 3–5s on a Windows runner, so each
+  // case does as few installs as its claim needs: the pinned one one, the mutable one the install and its update.
+  test("checks and updates a mutable Git package once its branch moves", async () => {
     await using tmp = await tmpdir()
     const fixture = await createGitFixture(tmp.path)
-    const cache = path.join(tmp.path, "cache")
-    const repository = pathToFileURL(fixture.repository).href
-    const mutable = `git+${repository}#fixture-branch`
-    const pinned = `git+${repository}#${fixture.commit}`
+    const mutable = `git+${pathToFileURL(fixture.repository).href}#fixture-branch`
 
     const result = await Effect.gen(function* () {
       const npm = yield* Npm.Service
-      const mutableEntry = yield* npm.add(mutable)
-      yield* npm.add(pinned)
-      yield* Effect.promise(async () => {
-        await Bun.write(path.join(fixture.repository, "index.js"), 'export default { root: "second" }\n')
-        await Bun.$`git -C ${fixture.repository} add .`
-        await Bun.$`git -C ${fixture.repository} -c user.name=fixture -c user.email=fixture@example.com commit -qm second`
-      })
-      const before = yield* Effect.promise(() => Bun.file(path.join(mutableEntry.directory, "index.js")).text())
+      const entry = yield* npm.add(mutable)
+      yield* Effect.promise(() => commitSecond(fixture.repository))
       const outdated = yield* npm.check(mutable)
-      const pinnedOutdated = yield* npm.check(pinned)
-      const unchanged = yield* Effect.promise(() => Bun.file(path.join(mutableEntry.directory, "index.js")).text())
+      const unchanged = yield* Effect.promise(() => Bun.file(path.join(entry.directory, "index.js")).text())
       const updated = yield* npm.update(mutable)
-      const pinnedUpdated = yield* npm.update(pinned)
       return {
-        before,
         outdated,
-        pinnedOutdated,
         unchanged,
         updated: yield* Effect.promise(() => Bun.file(path.join(updated.directory, "index.js")).text()),
-        pinned: yield* Effect.promise(() => Bun.file(path.join(pinnedUpdated.directory, "index.js")).text()),
         current: yield* npm.check(mutable),
       }
-    }).pipe(Effect.scoped, Effect.provide(npmLayer(cache)), Effect.runPromise)
-    expect(result.before).toContain("root: true")
+    }).pipe(Effect.scoped, Effect.provide(npmLayer(path.join(tmp.path, "cache"))), Effect.runPromise)
     expect(result.outdated).toBeTrue()
-    expect(result.pinnedOutdated).toBeFalse()
     expect(result.unchanged).toContain("root: true")
     expect(result.updated).toContain('root: "second"')
-    expect(result.pinned).toContain("root: true")
     expect(result.current).toBeFalse()
+  }, 30_000)
+
+  test("leaves a pinned Git install as it is when its repository moves on", async () => {
+    await using tmp = await tmpdir()
+    const fixture = await createGitFixture(tmp.path)
+    const pinned = `git+${pathToFileURL(fixture.repository).href}#${fixture.commit}`
+
+    const result = await Effect.gen(function* () {
+      const npm = yield* Npm.Service
+      const entry = yield* npm.add(pinned)
+      yield* Effect.promise(() => commitSecond(fixture.repository))
+      const outdated = yield* npm.check(pinned)
+      const updated = yield* npm.update(pinned)
+      return {
+        outdated,
+        same: updated.directory === entry.directory,
+        content: yield* Effect.promise(() => Bun.file(path.join(updated.directory, "index.js")).text()),
+      }
+    }).pipe(Effect.scoped, Effect.provide(npmLayer(path.join(tmp.path, "cache"))), Effect.runPromise)
+    expect(result.outdated).toBeFalse()
+    expect(result.same).toBeTrue()
+    expect(result.content).toContain("root: true")
   }, 30_000)
 
   test("rejects only the newest installed version, keeping its files for what still runs it", async () => {

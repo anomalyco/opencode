@@ -118,11 +118,18 @@ export function NavigationTabs(props: {
 
   const displayed = () => sections().flatMap((section) => section.tabs)
 
+  // Built once here: the shortcuts read `leading()` from key handlers, outside any owner, where rendering throws.
+  const pinned = (
+    <Show when={side()}>
+      <PinnedArea orientation="vertical" divider />
+    </Show>
+  )
+
   const leading = (): TabStripLeading | undefined =>
     pins.visibleItems().length === 0
       ? undefined
       : {
-          content: <PinnedArea orientation="vertical" divider />,
+          content: pinned,
           keys: pins.keys(),
           unread: pins.unread,
           navigate: pins.openKey,

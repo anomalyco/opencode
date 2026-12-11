@@ -68,6 +68,7 @@ pub enum ExecuteStatus {
     Running,
     Completed,
     Error,
+    Interrupted,
 }
 
 /// One nested call of a code-mode `execute` tool, from its `toolCalls` metadata.
@@ -88,6 +89,7 @@ pub fn execute_calls(value: &Value) -> Vec<ExecuteCall> {
                 "running" => ExecuteStatus::Running,
                 "completed" => ExecuteStatus::Completed,
                 "error" => ExecuteStatus::Error,
+                "interrupted" => ExecuteStatus::Interrupted,
                 _ => return None,
             };
             Some(ExecuteCall {

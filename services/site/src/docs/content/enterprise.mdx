@@ -93,6 +93,160 @@ Deny every provider, then allow the ones you approve. This example allows only a
 
 A denied provider is removed even when someone has credentials for it. See [providers](/policies#providers).
 
+## Serve config from your domain
+
+Send every developer's OpenCode through your company's internal AI gateway, without the OpenCode Console. Host a
+manifest at `https://<company>/.well-known/opencode`, and each developer logs in once.
+
+```bash
+opencode auth login https://ai.company.example
+```
+
+OpenCode fetches the manifest, runs its login command, and saves the command's output as the developer's credential.
+While they're logged in, the config the manifest delivers applies on their machine.
+
+### Manifest
+
+Serve the manifest as JSON with status 200.
+
+```json title="https://ai.company.example/.well-known/opencode"
+{
+  "auth": {
+    "command": ["company-ai", "token"],
+    "env": "COMPANY_AI_KEY"
+  },
+  "config": {
+    "model": "company/coder"
+  },
+  "remote_config": {
+    "url": "https://ai.company.example/opencode.json",
+    "headers": { "Authorization": "Bearer {env:COMPANY_AI_KEY}" }
+  }
+}
+```
+
+| Field                   | Purpose                                                                                   |
+| ----------------------- | ----------------------------------------------------------------------------------------- |
+| `auth.command`          | Required. The program and arguments that print the developer's credential.                |
+| `auth.env`              | Required. The name `{env:NAME}` references use for the credential.                        |
+| `config`                | OpenCode configuration, in the same format as `opencode.json`.                            |
+| `remote_config.url`     | A URL that returns OpenCode configuration, either directly or as `{ "config": { ... } }`. |
+| `remote_config.headers` | Headers sent with that request.                                                           |
+
+When both `config` and `remote_config` are set, the remote config overrides matching settings. A manifest without
+`auth` is rejected, and `opencode auth login` fails with `No authentication method found`.
+
+The manifest is public, so anyone can read `config`. Most setups only need `config`, since the gateway URL and policies
+aren't secret and `{env:NAME}` fills in each developer's credential. Use `remote_config` when the config itself is
+private or differs per developer or team, since its URL and headers can carry the developer's credential.
+
+The manifest and remote config change OpenCode's configuration on every machine that logs in, and `remote_config` can
+send the credential to its URL. Serve both over HTTPS from servers you control.
+
+### Credentials
+
+OpenCode runs `auth.command` directly, without a shell or a terminal, so the command can't prompt for input.
+
+- Its standard output, trimmed, becomes the credential.
+- Its standard error is shown to the developer while it runs.
+- A nonzero exit code, empty output, or a run longer than 10 minutes fails the login.
+
+Every `{env:NAME}` whose name matches `auth.env` resolves to the credential, in `remote_config` and in both
+configs. Use it for the provider's key.
+
+```jsonc
+{
+  "providers": {
+    "company": {
+      "settings": { "apiKey": "{env:COMPANY_AI_KEY}" },
+    },
+  },
+}
+```
+
+OpenCode saves the credential once and doesn't run the command again. When the key expires, the developer runs
+`opencode auth login` again.
+
+### Behavior
+
+- The config applies only while the developer is logged in. `opencode auth logout https://ai.company.example` drops
+  it, and it returns at the first successful fetch after they log in again.
+- OpenCode fetches the remote config after each login, and fetches the manifest and remote config again about every
+  10 minutes.
+- If a refresh fails, the last config OpenCode resolved stays in effect.
+- If the manifest is unreachable, OpenCode uses the last manifest it fetched, even after a restart.
+
+Your settings rank below the developer's own, and your policies rank above theirs.
+
+- User and project configuration override your settings, but can't lift your policies.
+- Managed configuration overrides your settings, and its policies outrank yours.
+
+To make your gateway the only option, combine the endpoint with managed policies. The integration ID is the URL the
+developer logs in to.
+
+```jsonc title="/etc/opencode/opencode.json"
+{
+  "policies": [
+    { "action": "integration.connect", "resource": "*", "effect": "deny" },
+    { "action": "integration.connect", "resource": "https://ai.company.example", "effect": "allow" },
+    { "action": "integration.use", "resource": "*", "effect": "deny" },
+    { "action": "integration.use", "resource": "https://ai.company.example", "effect": "allow" },
+  ],
+}
+```
+
+### Managed config or an endpoint
+
+|             | Managed configuration                 | Well-known endpoint                       |
+| ----------- | ------------------------------------- | ----------------------------------------- |
+| Delivery    | A file or MDM profile on each machine | HTTPS from your domain                    |
+| Updates     | Redeploy to every machine             | Picked up within about 10 minutes         |
+| Credentials | Developers bring their own            | Each developer's, from your login command |
+| Enforcement | Users can't change or remove it       | Applies while the developer is logged in  |
+
+Use managed configuration for rules every machine must follow, and the endpoint to hand out gateway settings and
+per-developer keys from one place.
+
+### Example
+
+This manifest sends OpenCode through a company's internal OpenAI-compatible gateway at `ai.company.example`.
+`company-ai token` stands in for your own tool that signs the developer in and prints their key.
+
+```json title="https://ai.company.example/.well-known/opencode"
+{
+  "auth": {
+    "command": ["company-ai", "token"],
+    "env": "COMPANY_AI_KEY"
+  },
+  "config": {
+    "model": "company/coder",
+    "providers": {
+      "company": {
+        "name": "Company AI",
+        "package": "@opencode/ai/providers/openai-compatible",
+        "settings": {
+          "baseURL": "https://ai.company.example/v1",
+          "apiKey": "{env:COMPANY_AI_KEY}"
+        },
+        "models": {
+          "coder": { "name": "Coder" },
+          "fast": { "name": "Fast" }
+        }
+      }
+    },
+    "policies": [
+      { "action": "provider.use", "resource": "*", "effect": "deny" },
+      { "action": "provider.use", "resource": "company", "effect": "allow" }
+    ]
+  }
+}
+```
+
+- `company-ai token` prints only the key on standard output, and any progress on standard error.
+- Each `models` key is a model ID your gateway serves. See [gateways](/providers#gateways) for other provider fields.
+- The `policies` hide every other provider, and user and project configuration can't lift them.
+- If the gateway reads the key from another header, set it in the provider's `headers` with `{env:COMPANY_AI_KEY}`.
+
 ## Restrict MCP servers and tools
 
 Allow only approved MCP servers, and block tools you don't want agents to run.

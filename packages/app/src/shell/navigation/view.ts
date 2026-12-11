@@ -14,7 +14,6 @@ import {
   type SectionHeading,
   type SectionKind,
   type SessionRow,
-  type ShowCount,
   type Status,
   type ViewInput,
 } from "./model"
@@ -205,9 +204,26 @@ export function navigationView(input: ViewInput, settings: NavigationSettings): 
     ),
   ]
 
-  const sections = specs.flatMap((item) =>
+  const finished = specs.flatMap((item) =>
     item.entries.length > 0 || item.heading?.type === "group" ? [finish(item, input, settings)] : [],
   )
+
+  // A project or server with nothing in Show's window drops out, and projects get no Show more, unless none of them
+  // would keep a row; then they all stay, with Show more, so older sessions stay reachable. Pinned, the Running tray
+  // and Archived don't count: a pinned session alone mustn't hide every project.
+  const headed = (section: Section) => section.heading?.type === "project" || section.heading?.type === "server"
+
+  const kept = finished.flatMap((section) => {
+    const type = section.heading?.type
+
+    if (!headed(section)) return [section]
+
+    if (!section.collapsed && section.rows.length === 0) return []
+
+    return [type === "project" ? { ...section, more: 0 } : section]
+  })
+
+  const sections = kept.some((section) => headed(section) && section.rows.length > 0) ? kept : finished
 
   const base = input.sessions.filter((session) => listed(session) && (active(session) || settings.archived))
 
@@ -256,13 +272,6 @@ export function runningDescendants(sessions: NavSession[]) {
   return counts
 }
 
-/** How many rows Show more adds to the list or to a headed group. */
-export function moreStep(show: ShowCount) {
-  if (show === "5" || show === "30") return Number(show)
-
-  return 10
-}
-
 /**
  * The request each session's row shows. A session's own request always counts; with Subagents off, a root also takes
  * the oldest request waiting anywhere below it, as the Inbox puts a family's requests on its root.
@@ -297,8 +306,6 @@ export function familyRequests(sessions: NavSession[], subagents: boolean) {
   )
 }
 
-const WEEK = 7 * 24 * 60 * 60 * 1000
-
 type Zone = "pinned" | "archived" | "active"
 
 type Entry = { row: Row; parent: NavigationKey | undefined }
@@ -324,9 +331,22 @@ const draftRow = (draft: NavDraft, open: boolean, selected: boolean): DraftRow =
   selected,
 })
 
-const showLimit = (show: ShowCount) => (show === "week" || show === "all" ? Infinity : Number(show))
+const DAY = 24 * 60 * 60 * 1000
 
-const showSince = (show: ShowCount, now: number) => (show === "week" ? now - WEEK : -Infinity)
+/** The windows Show more widens through, in days. */
+const SHOW_STEPS = [1, 7, 30, Infinity]
+
+export function showWindowDays(settings: Pick<NavigationSettings, "show" | "showDays">) {
+  if (settings.show === "day") return 1
+
+  if (settings.show === "week") return 7
+
+  if (settings.show === "month") return 30
+
+  if (settings.show === "custom") return settings.showDays
+
+  return Infinity
+}
 
 const byKey: Order = (a, b) => {
   if (a.key === b.key) return 0
@@ -453,19 +473,21 @@ function finish(item: Spec, input: ViewInput, settings: NavigationSettings): Sec
     collapsible,
     collapsed,
     rows,
-    total: item.entries.length,
     more: collapsed ? 0 : hidden.length,
     hiddenMark: collapsed ? hiddenMark(hidden) : undefined,
+    unread: sessionKeys(item, (status) => status === "unread" || status === "failed"),
+    read: sessionKeys(item, (status) => status === "idle"),
+    running: sessionKeys(item, (status) => status === "working").length,
   }
 }
 
-/** The rows the limit allows, plus every row that needs you or is selected, each with the parents it nests under. */
+/** The rows inside the window, plus every row that is selected, needs you or is running, each with its parents. */
 function limited(item: Spec, input: ViewInput, settings: NavigationSettings) {
-  const limit = sectionLimit(item, input, settings)
+  const since = sectionSince(item, input, settings)
 
-  if (limit === undefined) return item.entries.map((entry) => entry.row)
+  if (since === undefined) return item.entries.map((entry) => entry.row)
 
-  const fresh = (row: Row) => row.kind === "draft" || row.session.activity >= limit.since
+  const fresh = (row: Row) => row.kind === "draft" || row.session.activity >= since
 
   const parents = new Map<string, NavigationKey | undefined>(item.entries.map((entry) => [entry.row.key, entry.parent]))
 
@@ -476,27 +498,46 @@ function limited(item: Spec, input: ViewInput, settings: NavigationSettings) {
   }
 
   const keep = new Set(
-    item.entries.flatMap((entry, index) =>
-      (index < limit.count && fresh(entry.row)) || forced(entry.row) ? lineage(entry.row.key) : [],
-    ),
+    item.entries.flatMap((entry, index) => (fresh(entry.row) || forced(entry.row) ? lineage(entry.row.key) : [])),
   )
 
   return item.entries.filter((entry) => keep.has(entry.row.key)).map((entry) => entry.row)
 }
 
-function sectionLimit(item: Spec, input: ViewInput, settings: NavigationSettings) {
-  const extra = input.view.expanded[item.id] ?? 0
-
+/**
+ * Where the section's window starts, or undefined when it shows everything. Each Show more widens it to the next of
+ * `SHOW_STEPS` that adds a row, so a click never reveals nothing.
+ */
+function sectionSince(item: Spec, input: ViewInput, settings: NavigationSettings) {
   if (item.kind !== "group" && item.kind !== "main") return undefined
 
-  return {
-    count: showLimit(settings.show) + extra,
-    since: extra > 0 ? -Infinity : showSince(settings.show, input.now),
-  }
+  const base = showWindowDays(settings)
+
+  const inside = (days: number) =>
+    item.entries.filter(
+      (entry) =>
+        entry.row.kind === "draft" || forced(entry.row) || entry.row.session.activity >= input.now - days * DAY,
+    ).length
+
+  const reveals: number[] = []
+
+  SHOW_STEPS.forEach((days) => {
+    if (days > base && inside(days) > inside(reveals.at(-1) ?? base)) reveals.push(days)
+  })
+
+  const days = [base, ...reveals][Math.min(input.view.expanded[item.id] ?? 0, reveals.length)]
+
+  return days === Infinity ? undefined : input.now - days * DAY
+}
+
+function sessionKeys(item: Spec, matches: (status: Status) => boolean) {
+  return item.entries.flatMap((entry) =>
+    entry.row.kind === "session" && matches(entry.row.status) ? [entry.row.key] : [],
+  )
 }
 
 function forced(row: Row) {
-  return row.selected || (row.kind === "session" && row.request !== undefined)
+  return row.selected || (row.kind === "session" && (row.request !== undefined || row.status === "working"))
 }
 
 function hiddenMark(rows: Row[]): Section["hiddenMark"] {
@@ -505,6 +546,8 @@ function hiddenMark(rows: Row[]): Section["hiddenMark"] {
   if (sessions.some((row) => row.request !== undefined)) return "attention"
 
   if (sessions.some((row) => row.status === "unread" || row.status === "failed")) return "unread"
+
+  if (sessions.some((row) => row.status === "working")) return "working"
 
   return undefined
 }
