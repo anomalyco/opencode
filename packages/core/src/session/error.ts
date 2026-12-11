@@ -6,10 +6,20 @@ import { Skill } from "@opencode/schema/skill"
 import { SessionMessage } from "./message.js"
 import { SessionSchema } from "./schema.js"
 import { SessionError } from "@opencode/schema/session-error"
+import { AbsolutePath } from "../schema.js"
 
 export class NotFoundError extends Schema.TaggedError<NotFoundError>()("Session.NotFoundError", {
   sessionID: SessionSchema.ID,
 }) {}
+
+export class ParentDirectoryNotFoundError extends Schema.TaggedError<ParentDirectoryNotFoundError>()(
+  "Session.ParentDirectoryNotFoundError",
+  { sessionID: SessionSchema.ID, directory: AbsolutePath },
+) {
+  override get message() {
+    return `The session's folder ${this.directory} no longer exists; subagents cannot be started from it. Restore the folder, or continue in a session whose folder exists.`
+  }
+}
 
 export class InvalidListCursorError extends Schema.TaggedError<InvalidListCursorError>()(
   "Session.InvalidListCursorError",

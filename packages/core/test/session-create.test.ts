@@ -97,6 +97,7 @@ const liveIt = testEffect(
       Database.node,
       Bus.node,
       Project.node,
+      LocationServiceMap.node,
       SessionProjector.node,
       SessionStore.node,
       SessionInbox.node,
@@ -558,6 +559,54 @@ describe("Session.create", () => {
 
       expect(child).toMatchObject({ parentID: parent.id, location })
     }),
+  )
+
+  it.effect("keeps the parent's project for a child instead of resolving its folder again", () =>
+    Effect.gen(function* () {
+      const session = yield* Session.Service
+      const { db } = yield* Database.Service
+      const parent = yield* session.create({ location })
+      // The parent's folder would no longer resolve to its project, e.g. a worktree removed outside OpenCode.
+      const projectID = Project.ID.make("other-project")
+      yield* db
+        .insert(ProjectTable)
+        .values({ id: projectID, worktree: AbsolutePath.make("/other"), sandboxes: [] })
+        .run()
+        .pipe(Effect.orDie)
+      yield* db
+        .update(SessionTable)
+        .set({ project_id: projectID, path: RelativePath.make("nested") })
+        .where(eq(SessionTable.id, parent.id))
+        .run()
+        .pipe(Effect.orDie)
+
+      const child = yield* session.create({ parentID: parent.id, title: "child" })
+
+      expect(child).toMatchObject({ parentID: parent.id, projectID, subpath: "nested", location })
+    }),
+  )
+
+  liveIt.live("rejects a child when the parent's folder was deleted, and stores none", () =>
+    withTmp((directory) =>
+      Effect.gen(function* () {
+        const session = yield* Session.Service
+        const work = AbsolutePath.make(path.join(directory, "work"))
+        yield* Effect.promise(() => fs.mkdir(work))
+        const parent = yield* session.create({ location: Location.Ref.make({ directory: work }) })
+        // The parent's Location is running, as it is whenever the parent starts a subagent.
+        const locations = yield* LocationServiceMap.Service
+        yield* locations.contextEffect(parent.location).pipe(Effect.scoped)
+        expect((yield* session.create({ parentID: parent.id, title: "before" })).location.directory).toBe(work)
+
+        // Removed outside OpenCode, e.g. a git worktree deleted by hand.
+        yield* Effect.promise(() => fs.rm(work, { recursive: true, force: true }))
+        const error = yield* Effect.flip(session.create({ parentID: parent.id, title: "after" }))
+
+        expect(error).toEqual(new Session.ParentDirectoryNotFoundError({ sessionID: parent.id, directory: work }))
+        expect(error.message).toContain(`${work} no longer exists`)
+        expect((yield* session.list({ parentID: parent.id })).data.map((child) => child.title)).toEqual(["before"])
+      }),
+    ),
   )
 
   it.effect("rejects child creation when the parent does not exist", () =>

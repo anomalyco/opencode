@@ -40,6 +40,7 @@ import {
   MessageDecodeError,
   MessageNotFoundError,
   NotFoundError,
+  ParentDirectoryNotFoundError,
   PromptConflictError,
   ShellStartError,
   SkillNotFoundError,
@@ -70,7 +71,7 @@ import type { EventLog } from "@opencode/schema/event-log"
 import type { FileDiff } from "@opencode/schema/file-diff"
 import { Job } from "./job.js"
 import type { Command } from "./command.js"
-import type { Environment } from "./environment/index.js"
+import { Environment } from "./environment/index.js"
 import { SessionCwd } from "./session/cwd.js"
 import { SessionEnvironment } from "./session/environment.js"
 import { InstructionEntry } from "./session/instruction-entry.js"
@@ -122,6 +123,7 @@ export {
   MessageDecodeError,
   MessageNotFoundError,
   NotFoundError,
+  ParentDirectoryNotFoundError,
   PromptConflictError,
   ShellStartError,
   SkillNotFoundError,
@@ -141,7 +143,9 @@ export interface Interface {
     },
     InvalidListCursorError
   >
-  readonly create: (input: CreateInput) => Effect.Effect<SessionSchema.Info, NotFoundError>
+  readonly create: (
+    input: CreateInput,
+  ) => Effect.Effect<SessionSchema.Info, NotFoundError | ParentDirectoryNotFoundError>
   readonly fork: (
     input: ForkInput,
   ) => Effect.Effect<SessionSchema.Info, NotFoundError | MessageNotFoundError | ForkEmptyError>
@@ -316,7 +320,38 @@ const layer = Layer.effect(
         const location = parent?.location ?? (input.location && LocationServiceMap.canonical(input.location))
         if (location === undefined)
           return yield* Effect.die(new Error("Session.create requires either location or an existing parentID"))
-        const project = yield* projects.resolve(location.directory)
+        // A child starts in its parent's folder; one deleted outside OpenCode (e.g. a removed worktree) would leave
+        // every command the child runs failing, so refuse it up front with an error the parent can act on. Only a
+        // parent whose Location is already running is checked: creating a child never boots one just to look.
+        if (parent && (instances.live === undefined || (yield* instances.live(parent)))) {
+          const missing = yield* Effect.serviceOption(Environment.Service).pipe(
+            Effect.flatMap((environment) =>
+              Option.isNone(environment)
+                ? Effect.succeed(false)
+                : Environment.typeFollowing(environment.value.files, location.directory).pipe(
+                    Effect.map((type) => type !== "directory"),
+                    Effect.catchTag("Environment.NotFound", () => Effect.succeed(true)),
+                    // An unreachable machine or sandbox is not evidence the folder is gone.
+                    Effect.orElseSucceed(() => false),
+                  ),
+            ),
+            instances.provide(parent),
+            Effect.catchTag("FileSystem.DirectoryNotFoundError", () => Effect.succeed(true)),
+          )
+          if (missing)
+            return yield* new ParentDirectoryNotFoundError({ sessionID: parent.id, directory: location.directory })
+        }
+        // A child belongs to its parent's project, even when its folder would now resolve to another one.
+        const project = parent
+          ? { id: parent.projectID, subpath: parent.subpath }
+          : yield* projects
+              .resolve(location.directory)
+              .pipe(
+                Effect.map((project) => ({
+                  id: project.id,
+                  subpath: RelativePath.make(path.relative(project.directory, location.directory).replaceAll("\\", "/")),
+                })),
+              )
         const projected = yield* bus
           .publish(
             SessionEvent.Created,
@@ -327,7 +362,7 @@ const layer = Layer.effect(
               projectID: project.id,
               parentID: input.parentID,
               location,
-              subpath: RelativePath.make(path.relative(project.directory, location.directory).replaceAll("\\", "/")),
+              subpath: project.subpath,
               title: input.title,
               agent: input.agent,
               // Children inherit metadata and permissions the way they inherit
