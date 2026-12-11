@@ -894,22 +894,40 @@ const layer = Layer.effect(
         Effect.flatMap((rows) => Effect.forEach(rows, (row) => execution.wake(row.sessionID), { discard: true })),
       )
 
-    const hasActiveRows = (timersOnly = false) =>
-      db
-        .select({ id: AutomationTable.id })
+    const hasActiveTimers = db
+      .select({ id: AutomationTable.id })
+      .from(AutomationTable)
+      .where(and(eq(AutomationTable.status, "active"), isNotNull(AutomationTable.next_due_at)))
+      .limit(1)
+      .get()
+      .pipe(
+        Effect.orDie,
+        Effect.map((row) => row !== undefined),
+      )
+
+    // A process whose config turns automations off for every active directory never takes the lease, so another
+    // process sharing the database can run them. A missing directory counts as enabled: the leader pauses it.
+    const hasEnabledRows = Effect.gen(function* () {
+      const rows = yield* db
+        .selectDistinct({ directory: AutomationTable.directory })
         .from(AutomationTable)
-        .where(
-          and(eq(AutomationTable.status, "active"), timersOnly ? isNotNull(AutomationTable.next_due_at) : undefined),
+        .where(eq(AutomationTable.status, "active"))
+        .all()
+        .pipe(Effect.orDie)
+      for (const row of rows) {
+        const enabled = yield* settings(row.directory).pipe(
+          Effect.map((config) => config.enabled),
+          Effect.catchTag("FileSystem.DirectoryNotFoundError", () => Effect.succeed(true)),
         )
-        .limit(1)
-        .get()
-        .pipe(
-          Effect.orDie,
-          Effect.map((row) => row !== undefined),
-        )
+        if (enabled) return true
+      }
+      return false
+    })
 
     // A run still in flight keeps leadership after its automation is paused, so what it did is still recorded.
-    const hasWork = Effect.zipWith(hasActiveRows(), FiberMap.size(runs), (active, inflight) => active || inflight > 0)
+    const hasWork = FiberMap.size(runs).pipe(
+      Effect.flatMap((inflight) => (inflight > 0 ? Effect.succeed(true) : hasEnabledRows)),
+    )
 
     const ownerID = randomUUID()
     // Claim once on startup even with nothing active: a finished automation may have left a prompt pending.
@@ -1134,7 +1152,7 @@ const layer = Layer.effect(
         return yield* idle
       }
       // No timer tick or next-slot query for event-only databases; timer-only databases need no extra probe.
-      if ((yield* reconcileWatches(now)) > 0 && !(yield* hasActiveRows(true))) return yield* idle
+      if ((yield* reconcileWatches(now)) > 0 && !(yield* hasActiveTimers)) return yield* idle
       yield* startDue(now).pipe(Effect.catchCause((cause) => Effect.logError("automation tick failed", { cause })))
       if (!(yield* hasWork)) {
         yield* releaseLeader
