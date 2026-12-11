@@ -21,7 +21,7 @@ use std::rc::{Rc, Weak};
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, OnceLock};
 
-use rune_kit::diff::{FileDiff, Hunk, LineKind};
+use rune_kit::diff::{FileDiff, Hunk, LineKind, Side};
 use rune_kit::syntax::{Highlight, Highlighter, LEXER_DIGEST};
 use rustc_hash::FxHasher;
 
@@ -40,11 +40,61 @@ const DIFF_PREP_MAINT_BYTES: usize = 256 << 10;
 /// versions invalidate cleanly if a diff is evicted and rebuilt.
 static NEXT_PREPARED_ID: AtomicU64 = AtomicU64::new(1);
 
-/// One row of a diff: a hunk's line, or the quiet separator row between two hunks.
+/// One collapsible unchanged-line gap before a hunk (or after the last hunk) of a
+/// source-backed [`FileDiff`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub(super) struct GapSpan {
+    pub(super) index: usize,
+    pub(super) old_start: u32,
+    pub(super) new_start: u32,
+    pub(super) len: u32,
+}
+
+/// Computes the unchanged-line gaps before each hunk and after the last hunk for a source-backed
+/// [`FileDiff`], matching `rune-kit`'s `gaps_with_len`. Returns an empty `Vec` for patch-only
+/// or zero-hunk diffs.
+pub(super) fn file_gaps(fd: &FileDiff) -> Vec<GapSpan> {
+    if !fd.expandable() || fd.hunks.is_empty() {
+        return Vec::new();
+    }
+    let Some(old_len) = fd.old_len() else {
+        return Vec::new();
+    };
+    let max_end = u64::from(old_len) + 1;
+    let clamp = |v: u64| v.min(u64::from(u32::MAX)) as u32;
+    let mut out = Vec::with_capacity(fd.hunks.len() + 1);
+    let (mut old, mut new) = (1u64, 1u64);
+    for (gi, h) in fd.hunks.iter().enumerate() {
+        let target = h.first_u64(Side::Old).min(max_end);
+        let len = clamp(target.saturating_sub(old));
+        out.push(GapSpan {
+            index: gi,
+            old_start: clamp(old),
+            new_start: clamp(new),
+            len,
+        });
+        old = h.end_u64(Side::Old);
+        new = h.end_u64(Side::New);
+    }
+    let tail = clamp(max_end.saturating_sub(old));
+    out.push(GapSpan {
+        index: fd.hunks.len(),
+        old_start: clamp(old),
+        new_start: clamp(new),
+        len: tail,
+    });
+    out
+}
+
+/// One row of a diff: a hunk's line, an expanded unchanged line from a folded gap, a clickable
+/// gap expand/collapse row, or the quiet separator row between two patch-only hunks.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Item {
     Line(usize, usize),
     Separator(usize),
+    Gap(usize),
+    GapCollapse(usize),
+    GapLine(usize, usize),
 }
 
 /// Content-addressed key for width- and palette-independent diff preparation.
@@ -58,18 +108,24 @@ struct DiffKey {
     text_bytes: usize,
     old_side_bytes: usize,
     new_side_bytes: usize,
+    expandable: bool,
+    old_len: Option<u32>,
+    new_len: Option<u32>,
     lang: Option<&'static str>,
     highlighter_id: u64,
     lexer_digest: &'static str,
 }
 
 impl DiffKey {
-    fn compute(fd: &FileDiff, lang: Option<&'static str>) -> Self {
+    fn compute(fd: &FileDiff, gaps: &[GapSpan], lang: Option<&'static str>) -> Self {
         let mut fx = FxHasher::default();
         let mut sip = DefaultHasher::new();
         let hunk_count = fd.hunks.len();
-        hunk_count.hash(&mut fx);
-        hunk_count.hash(&mut sip);
+        let expandable = fd.expandable();
+        let old_len = fd.old_len();
+        let new_len = fd.new_len();
+        (hunk_count, expandable, old_len, new_len).hash(&mut fx);
+        (hunk_count, expandable, old_len, new_len).hash(&mut sip);
         let mut line_count: usize = 0;
         let mut text_bytes: usize = 0;
         let mut old_side_bytes: usize = 0;
@@ -108,7 +164,32 @@ impl DiffKey {
                 sip.write(l.text.as_bytes());
             }
         }
-        let row_count = line_count.saturating_add(hunk_count.saturating_sub(1));
+        let mut non_empty_gaps: usize = 0;
+        for g in gaps {
+            if g.len == 0 {
+                continue;
+            }
+            non_empty_gaps = non_empty_gaps.saturating_add(1);
+            g.hash(&mut fx);
+            g.hash(&mut sip);
+            for off in 0..g.len {
+                let line = fd
+                    .context_line(
+                        g.old_start.saturating_add(off),
+                        g.new_start.saturating_add(off),
+                    )
+                    .unwrap_or("");
+                line.len().hash(&mut fx);
+                line.len().hash(&mut sip);
+                fx.write(line.as_bytes());
+                sip.write(line.as_bytes());
+            }
+        }
+        let row_count = if gaps.is_empty() {
+            line_count.saturating_add(hunk_count.saturating_sub(1))
+        } else {
+            line_count.saturating_add(non_empty_gaps)
+        };
         Self {
             content_fx: fx.finish(),
             content_sip: sip.finish(),
@@ -118,6 +199,9 @@ impl DiffKey {
             text_bytes,
             old_side_bytes,
             new_side_bytes,
+            expandable,
+            old_len,
+            new_len,
             lang,
             highlighter_id: BUILTIN_HIGHLIGHTER_ID,
             lexer_digest: LEXER_DIGEST,
@@ -211,6 +295,54 @@ impl PreparedHunk {
         slice_tokens_by_line(h, &starts, &old_tokens, &new_tokens)
     }
 
+    fn build_gap(fd: &FileDiff, gap: GapSpan, lang: Option<&'static str>) -> Self {
+        let n = gap.len as usize;
+        if n == 0 || lang.is_none_or(|l| !rune_kit::syntax::known(l)) {
+            return Self {
+                line_highlights: Box::default(),
+                line_token_ranges: Box::default(),
+            };
+        }
+        let mut cap: usize = 0;
+        for off in 0..gap.len {
+            let line = fd
+                .context_line(
+                    gap.old_start.saturating_add(off),
+                    gap.new_start.saturating_add(off),
+                )
+                .unwrap_or("");
+            cap = cap.saturating_add(line.len().saturating_add(1));
+        }
+        let mut text = String::with_capacity(cap);
+        let mut starts = Vec::with_capacity(n);
+        let mut lens = Vec::with_capacity(n);
+        for off in 0..gap.len {
+            let line = fd
+                .context_line(
+                    gap.old_start.saturating_add(off),
+                    gap.new_start.saturating_add(off),
+                )
+                .unwrap_or("");
+            starts.push(text.len());
+            lens.push(line.len());
+            text.push_str(line);
+            text.push('\n');
+        }
+        let tokens: Rc<[Highlight]> = if !text.is_empty() {
+            Highlighter::builtin().highlight(lang, &text)
+        } else {
+            Rc::from([])
+        };
+        drop(text);
+        if tokens.is_empty() {
+            return Self {
+                line_highlights: Box::default(),
+                line_token_ranges: Box::default(),
+            };
+        }
+        slice_single_side_tokens(&starts, &lens, &tokens)
+    }
+
     pub(super) fn line_highlights(&self, li: usize) -> &[Highlight] {
         self.line_token_ranges
             .get(li)
@@ -281,6 +413,50 @@ fn slice_tokens_by_line(
     }
 }
 
+/// Slices strictly forward, non-overlapping tokens for one joined unchanged gap into per-line
+/// relative ranges in a single linear pass (`O(lines + tokens)`).
+fn slice_single_side_tokens(
+    starts: &[usize],
+    lens: &[usize],
+    tokens: &[Highlight],
+) -> PreparedHunk {
+    let mut line_highlights = Vec::with_capacity(tokens.len());
+    let mut line_token_ranges = Vec::with_capacity(starts.len());
+    let mut cursor = 0usize;
+
+    for (&at, &len) in starts.iter().zip(lens.iter()) {
+        let tok_start = line_highlights.len();
+        let end = at + len;
+        if at < end {
+            while cursor < tokens.len() && tokens[cursor].0.end <= at {
+                cursor += 1;
+            }
+            let mut idx = cursor;
+            while idx < tokens.len() {
+                let (r, paint) = &tokens[idx];
+                if r.start >= end {
+                    break;
+                }
+                let s = r.start.max(at) - at;
+                let e = r.end.min(end) - at;
+                if s < e {
+                    line_highlights.push((s..e, *paint));
+                }
+                if r.end <= end {
+                    cursor = idx + 1;
+                }
+                idx += 1;
+            }
+        }
+        line_token_ranges.push(tok_start..line_highlights.len());
+    }
+
+    PreparedHunk {
+        line_highlights: line_highlights.into_boxed_slice(),
+        line_token_ranges: line_token_ranges.into_boxed_slice(),
+    }
+}
+
 /// Width- and palette-independent prepared state for a single [`FileDiff`].
 pub(super) struct PreparedDiff {
     id: u64,
@@ -289,32 +465,56 @@ pub(super) struct PreparedDiff {
     rows_version: u64,
     items: Box<[Item]>,
     hunks: Box<[OnceLock<PreparedHunk>]>,
+    gaps: Box<[GapSpan]>,
+    gap_hunks: Box<[OnceLock<PreparedHunk>]>,
     base_bytes: usize,
     hunk_bytes: AtomicUsize,
 }
 
 impl PreparedDiff {
-    fn new(key: DiffKey, fd: &FileDiff) -> Self {
+    fn new(key: DiffKey, fd: &FileDiff, gaps: Vec<GapSpan>) -> Self {
         let id = NEXT_PREPARED_ID.fetch_add(1, Ordering::Relaxed);
         let mut vh = DefaultHasher::new();
         key.hash(&mut vh);
         let rows_version = vh.finish();
 
         let mut items = Vec::with_capacity(key.row_count);
-        for (hi, h) in fd.hunks.iter().enumerate() {
-            if hi > 0 {
-                items.push(Item::Separator(hi));
+        if gaps.is_empty() {
+            for (hi, h) in fd.hunks.iter().enumerate() {
+                if hi > 0 {
+                    items.push(Item::Separator(hi));
+                }
+                items.extend((0..h.lines.len()).map(|li| Item::Line(hi, li)));
             }
-            items.extend((0..h.lines.len()).map(|li| Item::Line(hi, li)));
+        } else {
+            for (hi, h) in fd.hunks.iter().enumerate() {
+                if gaps.get(hi).is_some_and(|g| g.len > 0) {
+                    items.push(Item::Gap(hi));
+                }
+                items.extend((0..h.lines.len()).map(|li| Item::Line(hi, li)));
+            }
+            let tail_idx = fd.hunks.len();
+            if gaps.get(tail_idx).is_some_and(|g| g.len > 0) {
+                items.push(Item::Gap(tail_idx));
+            }
         }
         let items = items.into_boxed_slice();
         let hunks: Box<[OnceLock<PreparedHunk>]> =
             (0..fd.hunks.len()).map(|_| OnceLock::new()).collect();
+        let gaps = gaps.into_boxed_slice();
+        let gap_hunks: Box<[OnceLock<PreparedHunk>]> =
+            (0..gaps.len()).map(|_| OnceLock::new()).collect();
 
         let base_bytes = std::mem::size_of::<Self>()
             .saturating_add(items.len().saturating_mul(std::mem::size_of::<Item>()))
             .saturating_add(
                 hunks
+                    .len()
+                    .saturating_mul(std::mem::size_of::<OnceLock<PreparedHunk>>()),
+            )
+            .saturating_add(gaps.len().saturating_mul(std::mem::size_of::<GapSpan>()))
+            .saturating_add(
+                gap_hunks
                     .len()
                     .saturating_mul(std::mem::size_of::<OnceLock<PreparedHunk>>()),
             );
@@ -327,6 +527,8 @@ impl PreparedDiff {
             rows_version,
             items,
             hunks,
+            gaps,
+            gap_hunks,
             base_bytes,
             hunk_bytes: AtomicUsize::new(0),
         }
@@ -350,6 +552,10 @@ impl PreparedDiff {
         self.rows_version
     }
 
+    pub(super) fn gaps(&self) -> &[GapSpan] {
+        &self.gaps
+    }
+
     pub(super) fn hunk(&self, hi: usize, h: &Hunk) -> Option<&PreparedHunk> {
         let slot = self.hunks.get(hi)?;
         if let Some(prepared) = slot.get() {
@@ -358,6 +564,25 @@ impl PreparedDiff {
         let mut built_bytes = 0usize;
         let prepared = slot.get_or_init(|| {
             let built = PreparedHunk::build(h, self.key.lang);
+            built_bytes = built.heap_bytes();
+            built
+        });
+        if built_bytes > 0 {
+            self.hunk_bytes.fetch_add(built_bytes, Ordering::Relaxed);
+            enforce_budget();
+        }
+        Some(prepared)
+    }
+
+    pub(super) fn gap_hunk(&self, gi: usize, fd: &FileDiff) -> Option<&PreparedHunk> {
+        let gap = *self.gaps.get(gi)?;
+        let slot = self.gap_hunks.get(gi)?;
+        if let Some(prepared) = slot.get() {
+            return Some(prepared);
+        }
+        let mut built_bytes = 0usize;
+        let prepared = slot.get_or_init(|| {
+            let built = PreparedHunk::build_gap(fd, gap, self.key.lang);
             built_bytes = built.heap_bytes();
             built
         });
@@ -506,13 +731,14 @@ pub(super) fn prepare(fd: &Rc<FileDiff>, lang: Option<&'static str>) -> Arc<Prep
         return prepared;
     }
     // Tier 2: Content-addressed dual-hash fallback for distinct `Rc<FileDiff>` instances.
-    let key = DiffKey::compute(fd, lang);
+    let gaps = file_gaps(fd);
+    let key = DiffKey::compute(fd, &gaps, lang);
     DIFF_PREP_CACHE.with_borrow_mut(|cache| {
         if let Some(pos) = cache.iter().rposition(|entry| entry.prepared.key == key) {
             cache[pos].record_owner(fd);
             return promote_hit(cache, pos);
         }
-        let prepared = Arc::new(PreparedDiff::new(key, fd));
+        let prepared = Arc::new(PreparedDiff::new(key, fd, gaps));
         if !prepared.was_cached() {
             return prepared;
         }

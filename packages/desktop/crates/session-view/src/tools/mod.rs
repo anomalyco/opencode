@@ -372,6 +372,7 @@ fn cached_with<S: TimelineHost>(s: &S, p: &Pal, cx: Ctx, calls: &[Call], after_c
         s.expanded().stamp_parts("tool:", c.id, "").hash(&mut h);
         crate::copied::stamp_containing(s, c.id).hash(&mut h);
     }
+    s.expanded().stamp_parts(crate::disclosure::DIFF_GAP_PREFIX, cx.session, ":").hash(&mut h);
     // The memo keys its root with its own id, so the row keeps its keys one level down.
     rune::memo(format!("tm-{}", first.id), h.finish(), || col().w_full().child(build()))
 }

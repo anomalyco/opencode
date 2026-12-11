@@ -4,7 +4,7 @@
 use std::hash::{Hash, Hasher};
 
 use rune::{El, Tx, col, row, text};
-use rune_kit::diff::{FileDiff, parse};
+use rune_kit::diff::FileDiff;
 use rustc_hash::FxHasher;
 
 use super::TEXT_CONTEXT;
@@ -50,21 +50,18 @@ pub(super) fn view<S: TimelineHost>(
     msg: &str,
     path: &str,
     kind: Kind,
-    scope: u64,
+    (gap_prefix, scope): (&str, u64),
 ) -> El {
     let can_open = s.can_open_script_file();
     match s.script_file_fallback(session, msg, path, true) {
         ScriptFileFallback::Diff(tf) => {
             let patch = tf.patch.as_deref().unwrap_or("");
             let mut h = FxHasher::default();
-            patch.hash(&mut h);
+            (kind as u8, patch).hash(&mut h);
             let fd = cached_fallback_diff("fb-patch", h.finish(), path, || {
-                parse(patch)
-                    .into_iter()
-                    .next()
-                    .unwrap_or_else(|| FileDiff::from_texts_with_context(path, "", "", TEXT_CONTEXT))
+                super::diff::parse_patch(path, kind == Kind::Add, kind == Kind::Delete, patch)
             });
-            super::diff::view::<S>(p, fd, kind == Kind::Add, scope)
+            super::diff::view::<S>(s, p, fd, kind == Kind::Add, gap_prefix, scope)
         }
         ScriptFileFallback::Text(content) => {
             if content.is_empty() {
@@ -77,7 +74,7 @@ pub(super) fn view<S: TimelineHost>(
             let fd = cached_fallback_diff("fb-text", h.finish(), path, || {
                 FileDiff::from_texts_with_context(path, "", shown, TEXT_CONTEXT)
             });
-            let diff_el = super::diff::view::<S>(p, fd, true, scope);
+            let diff_el = super::diff::view::<S>(s, p, fd, true, gap_prefix, scope);
             if kind != Kind::Update && !truncated {
                 return diff_el;
             }

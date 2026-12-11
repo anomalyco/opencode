@@ -27,6 +27,9 @@ pub const FOLD_SPEED: Knob = Knob::new("Fold speed", 0.08, 0.5, 0.20).step(0.01)
 /// that lines dissolve into the rows below rather than being cut, crisp again once it lands.
 pub const FOLD_FEATHER: Knob = Knob::new("Fold edge", 0.0, 64.0, 24.0).step(1.0).about("Points the moving edge fades over");
 
+/// Prefix of expanded inline-diff unchanged-line gap keys stored in [`Disclosures`].
+pub(crate) const DIFF_GAP_PREFIX: &str = "__diff_gap__:";
+
 /// How a timeline disclosure opens and closes: on the fold spring, or at once.
 pub const FOLD_MOTION: Knob = Knob::choice("Timeline disclosures", &["0.20 s spring", "Instant"], 0)
     .about("Spring for opening and closing timeline blocks")
@@ -223,6 +226,7 @@ impl Disclosures {
         !self.0.is_empty()
             && self.0.iter().any(|(k, d)| {
                 (d.is_open() || matches!(d, Disclosure::Shutting { .. }))
+                    && !k.starts_with(DIFF_GAP_PREFIX)
                     && k.contains("-file-")
                     && k.contains("/file:")
             })

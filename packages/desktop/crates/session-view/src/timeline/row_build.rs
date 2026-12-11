@@ -601,7 +601,7 @@ impl RowSpec {
                     let ver = (
                         cx.base,
                         (id, &**from, &*diff.files, diff.pt.to_bits()),
-                        (ctx.fold, [open, shutting], expanded.stamp_parts("tool:turn-diff-", id, "/"), s.session_directory(&t.session)),
+                        (ctx.fold, [open, shutting], expanded.stamp_parts("tool:turn-diff-", id, "/"), expanded.stamp_parts(crate::disclosure::DIFF_GAP_PREFIX, &t.session, ":tool:turn-diff-"), s.session_directory(&t.session)),
                         crate::turn_diff::state_stamp(&state, open || shutting),
                     );
                     return self.memo_row(p, shell, stamp_cache::TAG_TURN_DIFF, ver, || {
