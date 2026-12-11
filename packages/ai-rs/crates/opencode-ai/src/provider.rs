@@ -13,6 +13,7 @@ use crate::api::{Api, ApiKind};
 use crate::catalog::Catalog;
 use crate::error::{AiError, AiErrorReason, Result};
 use crate::schema::events::CompactionMechanism;
+use crate::schema::ids::{ModelId, ProviderId};
 use crate::schema::options::{
     Capabilities, Compatibility, HttpOptions, ModelLimits, ModelModalities, NativeOptions,
     deep_merge_json,
@@ -334,8 +335,8 @@ impl ModelDefinition {
 /// Plain model value produced exclusively by a configured [`Provider`].
 #[derive(Debug, Clone)]
 pub struct Model {
-    id: String,
-    provider: String,
+    id: ModelId,
+    provider: ProviderId,
     api: Api,
     base_url: Option<String>,
     auth: AuthSource,
@@ -353,11 +354,11 @@ pub struct Model {
 }
 
 impl Model {
-    pub fn id(&self) -> &str {
+    pub fn id(&self) -> &ModelId {
         &self.id
     }
 
-    pub fn provider(&self) -> &str {
+    pub fn provider(&self) -> &ProviderId {
         &self.provider
     }
 
@@ -482,7 +483,7 @@ impl Model {
 /// A configured AI provider serving one or more [`Api`]s by [`ApiKind`].
 #[derive(Debug, Clone)]
 pub struct Provider {
-    id: String,
+    id: ProviderId,
     default_base_url: Option<String>,
     base_url_override: Option<String>,
     auth: AuthSource,
@@ -500,7 +501,7 @@ pub struct Provider {
 
 impl Provider {
     /// Start defining a new provider (`Provider.make` equivalent).
-    pub fn builder(id: impl Into<String>) -> ProviderBuilder {
+    pub fn builder(id: impl Into<ProviderId>) -> ProviderBuilder {
         ProviderBuilder {
             id: id.into(),
             base_url: None,
@@ -518,7 +519,7 @@ impl Provider {
         }
     }
 
-    pub fn id(&self) -> &str {
+    pub fn id(&self) -> &ProviderId {
         &self.id
     }
 
@@ -611,7 +612,7 @@ impl Provider {
 
     /// Build a language [`Model`] on this provider's default (first listed) language API,
     /// consulting the provider's bundled models.dev catalog when present.
-    pub fn model(&self, model_id: impl Into<String>) -> Model {
+    pub fn model(&self, model_id: impl Into<ModelId>) -> Model {
         let id = model_id.into();
         let definition = self
             .bundled_catalog
@@ -641,7 +642,7 @@ impl Provider {
     /// Build a language [`Model`] selecting an explicit API name and/or overrides.
     pub fn model_with(
         &self,
-        model_id: impl Into<String>,
+        model_id: impl Into<ModelId>,
         definition: ModelDefinition,
     ) -> Result<Model> {
         self.model_for_kind(ApiKind::Language, model_id, definition)
@@ -649,7 +650,7 @@ impl Provider {
 
     /// Build a speech [`Model`] on this provider's default speech API.
     #[cfg(feature = "speech")]
-    pub fn speech(&self, model_id: impl Into<String>) -> Model {
+    pub fn speech(&self, model_id: impl Into<ModelId>) -> Model {
         self.expect_model_for_kind(
             ApiKind::Speech,
             model_id,
@@ -662,7 +663,7 @@ impl Provider {
     #[cfg(feature = "speech")]
     pub fn speech_with(
         &self,
-        model_id: impl Into<String>,
+        model_id: impl Into<ModelId>,
         definition: ModelDefinition,
     ) -> Result<Model> {
         self.model_for_kind(ApiKind::Speech, model_id, definition)
@@ -670,7 +671,7 @@ impl Provider {
 
     /// Build a transcription [`Model`] on this provider's default transcription API.
     #[cfg(feature = "transcription")]
-    pub fn transcription(&self, model_id: impl Into<String>) -> Model {
+    pub fn transcription(&self, model_id: impl Into<ModelId>) -> Model {
         self.expect_model_for_kind(
             ApiKind::Transcription,
             model_id,
@@ -683,14 +684,14 @@ impl Provider {
     #[cfg(feature = "transcription")]
     pub fn transcription_with(
         &self,
-        model_id: impl Into<String>,
+        model_id: impl Into<ModelId>,
         definition: ModelDefinition,
     ) -> Result<Model> {
         self.model_for_kind(ApiKind::Transcription, model_id, definition)
     }
 
     /// Build an embedding [`Model`] on this provider's default embedding API.
-    pub fn embedding(&self, model_id: impl Into<String>) -> Model {
+    pub fn embedding(&self, model_id: impl Into<ModelId>) -> Model {
         self.expect_model_for_kind(
             ApiKind::Embedding,
             model_id,
@@ -702,14 +703,14 @@ impl Provider {
     /// Build an embedding [`Model`] selecting an explicit API name and/or overrides.
     pub fn embedding_with(
         &self,
-        model_id: impl Into<String>,
+        model_id: impl Into<ModelId>,
         definition: ModelDefinition,
     ) -> Result<Model> {
         self.model_for_kind(ApiKind::Embedding, model_id, definition)
     }
 
     /// Build a decision [`Model`] on this provider's default decision API.
-    pub fn decision(&self, model_id: impl Into<String>) -> Model {
+    pub fn decision(&self, model_id: impl Into<ModelId>) -> Model {
         self.expect_model_for_kind(
             ApiKind::Decision,
             model_id,
@@ -721,14 +722,14 @@ impl Provider {
     /// Build a decision [`Model`] selecting an explicit API name and/or overrides.
     pub fn decision_with(
         &self,
-        model_id: impl Into<String>,
+        model_id: impl Into<ModelId>,
         definition: ModelDefinition,
     ) -> Result<Model> {
         self.model_for_kind(ApiKind::Decision, model_id, definition)
     }
 
     /// Build an image [`Model`] on this provider's default image API.
-    pub fn image(&self, model_id: impl Into<String>) -> Model {
+    pub fn image(&self, model_id: impl Into<ModelId>) -> Model {
         self.expect_model_for_kind(
             ApiKind::Image,
             model_id,
@@ -740,14 +741,14 @@ impl Provider {
     /// Build an image [`Model`] selecting an explicit API name and/or overrides.
     pub fn image_with(
         &self,
-        model_id: impl Into<String>,
+        model_id: impl Into<ModelId>,
         definition: ModelDefinition,
     ) -> Result<Model> {
         self.model_for_kind(ApiKind::Image, model_id, definition)
     }
 
     /// Build a video [`Model`] on this provider's default video API.
-    pub fn video(&self, model_id: impl Into<String>) -> Model {
+    pub fn video(&self, model_id: impl Into<ModelId>) -> Model {
         self.expect_model_for_kind(
             ApiKind::Video,
             model_id,
@@ -764,7 +765,7 @@ impl Provider {
     pub(crate) fn expect_model_for_kind(
         &self,
         kind: ApiKind,
-        model_id: impl Into<String>,
+        model_id: impl Into<ModelId>,
         definition: ModelDefinition,
         context: &'static str,
     ) -> Model {
@@ -775,7 +776,7 @@ impl Provider {
     /// Build a video [`Model`] selecting an explicit API name and/or overrides.
     pub fn video_with(
         &self,
-        model_id: impl Into<String>,
+        model_id: impl Into<ModelId>,
         definition: ModelDefinition,
     ) -> Result<Model> {
         self.model_for_kind(ApiKind::Video, model_id, definition)
@@ -785,10 +786,10 @@ impl Provider {
     pub fn model_for_kind(
         &self,
         kind: ApiKind,
-        model_id: impl Into<String>,
+        model_id: impl Into<ModelId>,
         definition: ModelDefinition,
     ) -> Result<Model> {
-        let model_id: String = model_id.into();
+        let model_id: ModelId = model_id.into();
 
         let list = self
             .apis
@@ -801,7 +802,7 @@ impl Provider {
                 })
             })?;
 
-        let id: String = model_id;
+        let id: ModelId = model_id;
         let (definition, api) = match definition.api.as_deref() {
             Some(name) => {
                 let found = list
@@ -823,7 +824,7 @@ impl Provider {
                 if let Some((cat_api, cat_def)) = list.iter().find_map(|candidate| {
                     self.catalog
                         .get(candidate.name())
-                        .and_then(|models| models.get(&id))
+                        .and_then(|models| models.get(id.as_str()))
                         .map(|def| (candidate.clone(), def.clone()))
                 }) {
                     let mut native_defaults = cat_def.native_defaults;
@@ -914,7 +915,7 @@ impl Provider {
             .metadata_key
             .clone()
             .or_else(|| self.metadata_key.clone())
-            .unwrap_or_else(|| self.id.clone());
+            .unwrap_or_else(|| self.id.as_str().to_owned());
         let default_top_p = api.overrides.default_top_p;
 
         let auth = match (&api.overrides.auth, &self.auth) {
@@ -986,7 +987,7 @@ impl Provider {
 
 /// Hand-written builder for registering a [`Provider`].
 pub struct ProviderBuilder {
-    id: String,
+    id: ProviderId,
     base_url: Option<String>,
     auth: AuthSource,
     metadata_key: Option<String>,
@@ -1017,6 +1018,7 @@ impl ProviderBuilder {
         self
     }
 
+    #[cfg(feature = "catalog")]
     pub(crate) fn catalog(mut self, catalog: Catalog) -> Self {
         self.bundled_catalog = Some(catalog);
         self

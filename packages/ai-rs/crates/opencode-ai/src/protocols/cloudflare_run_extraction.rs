@@ -75,7 +75,10 @@ impl ExtractionProtocol for CloudflareRunExtractionProtocol {
         }
 
         let mut body = merge_json_records(&request.native, request.http.body.as_ref());
-        body.insert("model".into(), Value::String(request.model.id().to_owned()));
+        body.insert(
+            "model".into(),
+            Value::String(request.model.id().as_str().to_owned()),
+        );
         body.insert("state".into(), Value::String(request.input.clone()));
         body.insert("fields".into(), Value::Object(fields));
         if let Some(reference_date) = &request.reference_date {
@@ -257,7 +260,7 @@ pub(crate) fn cloudflare_run_base_url(
         (None, _) => {
             return Err(AiError::new(AiErrorReason::ProviderConfiguration {
                 message: format!("{name}.configure requires accountId unless baseURL is supplied"),
-                provider: provider_id.to_owned(),
+                provider: provider_id.into(),
             }));
         }
     };
@@ -266,7 +269,7 @@ pub(crate) fn cloudflare_run_base_url(
             message: format!(
                 "{name} needs accountId or a baseURL ending in /ai/v1 to derive the Run API base"
             ),
-            provider: provider_id.to_owned(),
+            provider: provider_id.into(),
         }));
     };
     Ok(format!("{prefix}/ai/run"))
@@ -274,7 +277,7 @@ pub(crate) fn cloudflare_run_base_url(
 
 /// Experimental: build a Clairic extraction [`Model`] on Cloudflare Workers AI's Run API.
 pub fn cloudflare_workers_ai_extraction_model(
-    model_id: impl Into<String>,
+    model_id: impl Into<crate::schema::ids::ModelId>,
     settings: CloudflareExtractionSettings,
 ) -> Result<Model> {
     let run_base = cloudflare_run_base_url(

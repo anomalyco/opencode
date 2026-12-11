@@ -114,7 +114,10 @@ impl ImageRouteProtocol for ZaiImagesProtocol {
         let size = image_sizing::exact(ROUTE, shape, model_limits(request.model.id()))?;
 
         let mut body = Map::new();
-        body.insert("model".into(), Value::String(request.model.id().to_owned()));
+        body.insert(
+            "model".into(),
+            Value::String(request.model.id().as_str().to_owned()),
+        );
         body.insert("prompt".into(), Value::String(request.prompt.clone()));
         if let Some(s) = size {
             body.insert(

@@ -457,7 +457,10 @@ impl ImageRouteProtocol for GoogleInteractionsImagesProtocol {
         let response_format = build_response_format(request, request.native.get("response_format"));
 
         let mut body = Map::new();
-        body.insert("model".into(), Value::String(request.model.id().to_owned()));
+        body.insert(
+            "model".into(),
+            Value::String(request.model.id().as_str().to_owned()),
+        );
         if !input.is_empty() {
             body.insert("input".into(), Value::Array(input));
         }

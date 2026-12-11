@@ -337,7 +337,7 @@ impl SpeechProtocol for CartesiaSpeechProtocol {
         let mut body = Map::new();
         body.insert(
             "model_id".into(),
-            Value::String(request.model.id().to_owned()),
+            Value::String(request.model.id().as_str().to_owned()),
         );
         body.insert("transcript".into(), Value::String(request.text.clone()));
         body.insert("voice".into(), Value::String(voice));

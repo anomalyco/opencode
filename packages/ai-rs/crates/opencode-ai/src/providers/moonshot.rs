@@ -9,7 +9,7 @@ use serde_json::{Map, Value};
 use crate::api::{Api, LanguageProtocol};
 use crate::error::{AiError, Result};
 use crate::protocols::regional_shared::{parse_opt_obj, parse_opt_str};
-use crate::protocols::{anthropic_messages, openai_chat, regional_responses};
+use crate::protocols::{anthropic_messages, open_responses, openai_chat};
 use crate::provider::{AuthSource, Model, ModelDefinition, Provider};
 use crate::schema::events::EventStream;
 use crate::schema::options::{
@@ -160,7 +160,7 @@ pub fn provider() -> Provider {
                 };
             }),
         )
-        .api(regional_responses::api().with(|o| {
+        .api(open_responses::api().with(|o| {
             o.base_url = Some(DEFAULT_BASE_URL.to_owned());
             o.compatibility = Compatibility {
                 sanitizer: Some(ToolSchemaSanitizer::Moonshot),
@@ -171,7 +171,7 @@ pub fn provider() -> Provider {
 }
 
 /// Build a Chat Completions model on a Moonshot [`Provider`].
-pub fn chat_model(provider: &Provider, model_id: impl Into<String>) -> Model {
+pub fn chat_model(provider: &Provider, model_id: impl Into<crate::schema::ids::ModelId>) -> Model {
     provider.expect_model_for_kind(
         crate::api::ApiKind::Language,
         model_id,
@@ -181,7 +181,10 @@ pub fn chat_model(provider: &Provider, model_id: impl Into<String>) -> Model {
 }
 
 /// Build a Messages model on a Moonshot [`Provider`].
-pub fn messages_model(provider: &Provider, model_id: impl Into<String>) -> Model {
+pub fn messages_model(
+    provider: &Provider,
+    model_id: impl Into<crate::schema::ids::ModelId>,
+) -> Model {
     provider.expect_model_for_kind(
         crate::api::ApiKind::Language,
         model_id,
@@ -191,7 +194,10 @@ pub fn messages_model(provider: &Provider, model_id: impl Into<String>) -> Model
 }
 
 /// Build a Responses model on a Moonshot [`Provider`].
-pub fn responses_model(provider: &Provider, model_id: impl Into<String>) -> Model {
+pub fn responses_model(
+    provider: &Provider,
+    model_id: impl Into<crate::schema::ids::ModelId>,
+) -> Model {
     provider.expect_model_for_kind(
         crate::api::ApiKind::Language,
         model_id,

@@ -308,7 +308,10 @@ impl VideoRouteProtocol for GoogleInteractionsVideoProtocol {
         };
 
         let mut body = Map::new();
-        body.insert("model".into(), Value::String(request.model.id().to_owned()));
+        body.insert(
+            "model".into(),
+            Value::String(request.model.id().as_str().to_owned()),
+        );
         body.insert("input".into(), Value::Array(input));
         body.insert("background".into(), Value::Bool(true));
         if !rf.is_empty() {

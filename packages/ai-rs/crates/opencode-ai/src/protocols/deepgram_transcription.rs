@@ -177,7 +177,10 @@ impl TranscriptionProtocol for DeepgramTranscriptionProtocol {
         _mode: MediaMode,
     ) -> Result<MediaBody> {
         let mut query_map = Map::new();
-        query_map.insert("model".into(), Value::String(request.model.id().to_owned()));
+        query_map.insert(
+            "model".into(),
+            Value::String(request.model.id().as_str().to_owned()),
+        );
         query_map.insert("smart_format".into(), Value::Bool(true));
         if let Some(lang) = &request.language {
             query_map.insert("language".into(), Value::String(lang.clone()));

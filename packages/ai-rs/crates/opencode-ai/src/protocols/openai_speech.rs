@@ -212,7 +212,10 @@ impl SpeechProtocol for OpenAiSpeechProtocol {
         }
 
         let mut body = Map::new();
-        body.insert("model".into(), Value::String(request.model.id().to_owned()));
+        body.insert(
+            "model".into(),
+            Value::String(request.model.id().as_str().to_owned()),
+        );
         body.insert("input".into(), Value::String(request.text.clone()));
         if let Some(voice) = &request.voice {
             body.insert(

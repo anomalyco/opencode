@@ -113,7 +113,10 @@ impl DecisionProtocol for GoogleDecisionsProtocol {
         }
 
         let mut body = merge_json_records(&passthrough, request.http.body.as_ref());
-        body.insert("model".into(), Value::String(request.model.id().to_owned()));
+        body.insert(
+            "model".into(),
+            Value::String(request.model.id().as_str().to_owned()),
+        );
         body.insert("input".into(), Value::Array(blocks));
         body.insert("questions".into(), Value::Object(questions));
         Ok(body)

@@ -145,7 +145,10 @@ impl DecisionProtocol for OpenAiDecisionsProtocol {
         let questions: Vec<Value> = request.questions.iter().map(encode_question).collect();
 
         let mut body = merge_json_records(&native_base, request.http.body.as_ref());
-        body.insert("model".into(), Value::String(request.model.id().to_owned()));
+        body.insert(
+            "model".into(),
+            Value::String(request.model.id().as_str().to_owned()),
+        );
         body.insert(
             "input".into(),
             json!([{ "role": "user", "content": content }]),

@@ -9,6 +9,7 @@ use bytes::Bytes;
 use serde::{Deserialize, Serialize};
 
 use crate::error::{AiError, Result};
+use crate::schema::ids::ProviderId;
 use crate::schema::options::NativeMetadata;
 use crate::transport::HttpMiddleware;
 
@@ -130,7 +131,7 @@ pub enum MediaSource {
         url: String,
     },
     Ref {
-        provider: String,
+        provider: ProviderId,
         id: String,
     },
 }
@@ -304,7 +305,7 @@ impl MediaAsset {
     }
 
     pub fn provider_ref(
-        provider: impl Into<String>,
+        provider: impl Into<ProviderId>,
         id: impl Into<String>,
         media_type: impl Into<String>,
     ) -> Self {
@@ -319,7 +320,7 @@ impl MediaAsset {
     }
 
     /// Build a provider file reference without a declared media type.
-    pub fn provider_ref_only(provider: impl Into<String>, id: impl Into<String>) -> Self {
+    pub fn provider_ref_only(provider: impl Into<ProviderId>, id: impl Into<String>) -> Self {
         Self::new_inner(
             MediaSource::Ref {
                 provider: provider.into(),
@@ -338,6 +339,7 @@ impl MediaAsset {
         self.native.as_ref()
     }
 
+    #[cfg(feature = "transcription")]
     pub(crate) fn inline_bytes(&self, route: &str) -> Result<Bytes> {
         match &self.source {
             MediaSource::Bytes { data } => Ok(data.clone()),
@@ -647,6 +649,22 @@ impl MediaAsset {
     }
 
     /// Return the remote URL if this asset's source is `MediaSource::Url`.
+    #[cfg(any(
+        feature = "alibaba",
+        feature = "amazon-bedrock",
+        feature = "cloudflare-ai-gateway",
+        feature = "digitalocean",
+        feature = "meta",
+        feature = "minimax",
+        feature = "moonshot",
+        feature = "openai-compatible",
+        feature = "openrouter",
+        feature = "transcription",
+        feature = "venice",
+        feature = "vercel-ai-gateway",
+        feature = "xai",
+        feature = "zai-coding-plan"
+    ))]
     pub(crate) fn remote_url(&self) -> Option<&str> {
         match &self.source {
             MediaSource::Url { url } => Some(url.as_str()),

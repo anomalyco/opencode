@@ -120,7 +120,10 @@ async fn execute_endpoint_compaction(
     }
 
     let mut candidate = Map::new();
-    candidate.insert("model".into(), Value::String(request.model.id().to_owned()));
+    candidate.insert(
+        "model".into(),
+        Value::String(request.model.id().as_str().to_owned()),
+    );
     candidate.insert("input".into(), Value::Array(input));
     if let Some(tier) = &options.service_tier {
         candidate.insert("service_tier".into(), Value::String(tier.clone()));
@@ -704,7 +707,7 @@ async fn execute_trigger_compaction(
 
 struct CheckpointCollector {
     route: String,
-    provider: String,
+    provider: crate::schema::ids::ProviderId,
     metadata_key: String,
     output_items: HashMap<u64, String>,
     checkpoints: BTreeMap<String, CompactionPart>,

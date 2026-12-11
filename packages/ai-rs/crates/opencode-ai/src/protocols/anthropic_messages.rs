@@ -1138,17 +1138,7 @@ fn encode_anthropic_request(request: &Request) -> Result<Map<String, Value>> {
 
     let mut breakpoints = Breakpoints::new(ANTHROPIC_BREAKPOINT_CAP);
 
-    let sanitizer = request.model.compatibility().sanitizer;
-    let definitions: Vec<ToolDefinition> = flatten_tools(&request.tools)
-        .into_iter()
-        .map(|t| {
-            crate::protocols::regional_shared::sanitize_tool_definition(
-                &t,
-                sanitizer,
-                request.model.id(),
-            )
-        })
-        .collect();
+    let definitions = flatten_tools(&request.tools);
     let tools: Option<Vec<Value>> = if definitions.is_empty() {
         None
     } else {
@@ -1226,7 +1216,10 @@ fn encode_anthropic_request(request: &Request) -> Result<Map<String, Value>> {
     };
 
     let mut body = Map::new();
-    body.insert("model".into(), Value::String(request.model.id().to_owned()));
+    body.insert(
+        "model".into(),
+        Value::String(request.model.id().as_str().to_owned()),
+    );
     if let Some(sys) = system {
         body.insert("system".into(), Value::Array(sys));
     }
@@ -2423,7 +2416,7 @@ struct PendingFinish {
 }
 
 struct ParserState {
-    provider: String,
+    provider: crate::schema::ids::ProviderId,
     metadata_key: String,
     http_ctx: HttpContext,
     blocks: BTreeMap<usize, OpenBlock>,
@@ -2433,7 +2426,11 @@ struct ParserState {
 }
 
 impl ParserState {
-    fn new(provider: String, metadata_key: String, http_ctx: HttpContext) -> Self {
+    fn new(
+        provider: crate::schema::ids::ProviderId,
+        metadata_key: String,
+        http_ctx: HttpContext,
+    ) -> Self {
         Self {
             provider,
             metadata_key,

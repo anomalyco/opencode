@@ -1,6 +1,5 @@
 //! High-level `Client`, `ClientBuilder`, `RunOptions`, and request compilation / execution.
 
-use std::collections::HashSet;
 use std::path::Path;
 use std::sync::Arc;
 
@@ -184,20 +183,17 @@ impl Client {
     /// Execute one raw model call without wrapping `finish.message` (used internally by `stream` and `loop_stream`).
     pub(crate) async fn raw_stream_with(
         &self,
-        request: Request,
+        request: &Request,
         options: RunOptions,
     ) -> Result<EventStream> {
         match request.model.api().implementation.clone() {
             ApiImpl::CustomLanguage(custom) => {
-                validate_request(&request)?;
-                custom(request)
+                validate_request(request)?;
+                custom(request.clone())
             }
             ApiImpl::Language(protocol) => {
-                let (resolved, mut compiled) = compile_language_request(
-                    &request,
-                    protocol.as_ref(),
-                    AuthResolution::Deferred,
-                )?;
+                let (resolved, mut compiled) =
+                    compile_language_request(request, protocol.as_ref(), AuthResolution::Deferred)?;
                 let merged_http = resolved.model.http().merge(&resolved.http);
                 apply_request_auth(&resolved, &merged_http, &mut compiled.http_request).await?;
                 let timeouts = merged_http.timeout.unwrap_or_default();
@@ -285,7 +281,7 @@ impl Client {
 
     /// Stream provider-neutral [`StreamEvent`]s with per-call [`RunOptions`].
     pub async fn stream_with(&self, request: Request, options: RunOptions) -> Result<EventStream> {
-        let raw = self.raw_stream_with(request, options).await?;
+        let raw = self.raw_stream_with(&request, options).await?;
         Ok(single_step_stream(raw))
     }
 
@@ -300,7 +296,7 @@ impl Client {
         request: Request,
         options: RunOptions,
     ) -> Result<TextResponse> {
-        self.raw_stream_with(request, options)
+        self.raw_stream_with(&request, options)
             .await?
             .collect_response()
             .await
@@ -636,13 +632,12 @@ fn validate_request(request: &Request) -> Result<()> {
     }
 
     request.validate()?;
-    if let Some(ToolChoice::Tool { name, .. }) = &request.tool_choice {
-        let forceable = forceable_names(request);
-        if !forceable.contains(name.as_str()) {
-            return Err(AiError::invalid_request(format!(
-                "Tool choice names \"{name}\", which is not one of the request's tools"
-            )));
-        }
+    if let Some(ToolChoice::Tool { name, .. }) = &request.tool_choice
+        && !is_forceable_name(request, name)
+    {
+        return Err(AiError::invalid_request(format!(
+            "Tool choice names \"{name}\", which is not one of the request's tools"
+        )));
     }
     Ok(())
 }
@@ -677,40 +672,61 @@ fn check_tool_result_uris(result: &ToolResultValue) -> Result<()> {
     }
     Ok(())
 }
-fn forceable_names(request: &Request) -> HashSet<String> {
-    fn collect(entries: &[ToolEntry], path: &mut Vec<String>, out: &mut HashSet<String>) {
+fn is_forceable_name(request: &Request, target: &str) -> bool {
+    fn matches_joined(path: &[&str], leaf: &str, sep: u8, target: &str) -> bool {
+        let mut rest = target.as_bytes();
+        for seg in path {
+            let Some(after) = rest.strip_prefix(seg.as_bytes()) else {
+                return false;
+            };
+            let Some(after_sep) = after.strip_prefix(&[sep]) else {
+                return false;
+            };
+            rest = after_sep;
+        }
+        rest == leaf.as_bytes()
+    }
+
+    fn contains_name<'a>(entries: &'a [ToolEntry], path: &mut Vec<&'a str>, target: &str) -> bool {
         for entry in entries {
             match entry {
                 ToolEntry::Tool(def) => {
                     if path.is_empty() {
-                        out.insert(def.name.clone());
-                    } else {
-                        let mut parts = path.clone();
-                        parts.push(def.name.clone());
-                        out.insert(parts.join("."));
-                        out.insert(parts.join("_"));
+                        if def.name == target {
+                            return true;
+                        }
+                    } else if matches_joined(path, &def.name, b'.', target)
+                        || matches_joined(path, &def.name, b'_', target)
+                    {
+                        return true;
                     }
                 }
                 ToolEntry::Namespace(ns) => {
-                    path.push(ns.name.clone());
-                    collect(&ns.tools, path, out);
+                    path.push(&ns.name);
+                    let found = contains_name(&ns.tools, path, target);
                     path.pop();
+                    if found {
+                        return true;
+                    }
                 }
             }
         }
+        false
     }
-    let mut out = HashSet::new();
+
     let mut path = Vec::new();
-    collect(&request.tools, &mut path, &mut out);
+    let mut present = contains_name(&request.tools, &mut path, target);
     for msg in &request.messages {
         if let Some(changes) = tools_update(msg) {
-            for r in &changes.remove {
-                out.remove(r);
+            if changes.remove.iter().any(|r| r == target) {
+                present = false;
             }
-            collect(&changes.add, &mut path, &mut out);
+            if contains_name(&changes.add, &mut path, target) {
+                present = true;
+            }
         }
     }
-    out
+    present
 }
 
 fn prepare_request(request: &Request, protocol: &dyn LanguageProtocol) -> Request {

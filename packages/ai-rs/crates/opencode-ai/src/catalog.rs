@@ -36,6 +36,7 @@ pub(crate) struct Catalog {
 
 impl Catalog {
     /// Parse a models.dev provider catalog JSON document.
+    #[cfg(any(test, feature = "catalog"))]
     pub fn from_json_str(raw: &str) -> Result<Self, serde_json::Error> {
         serde_json::from_str(raw)
     }

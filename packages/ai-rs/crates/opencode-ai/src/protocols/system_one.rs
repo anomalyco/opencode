@@ -77,7 +77,10 @@ impl DecisionProtocol for BasetenSystemOneProtocol {
 
     fn encode_request(&self, request: &DecisionRequest) -> Result<Map<String, Value>> {
         let mut body = encode_body(request, SystemOneMediaInput::StateMessages)?;
-        body.insert("model".into(), Value::String(request.model.id().to_owned()));
+        body.insert(
+            "model".into(),
+            Value::String(request.model.id().as_str().to_owned()),
+        );
         Ok(body)
     }
 
@@ -145,7 +148,10 @@ impl DecisionProtocol for SystemOneProtocol {
 
     fn encode_request(&self, request: &DecisionRequest) -> Result<Map<String, Value>> {
         let mut body = encode_body(request, SystemOneMediaInput::Assets)?;
-        body.insert("model".into(), Value::String(request.model.id().to_owned()));
+        body.insert(
+            "model".into(),
+            Value::String(request.model.id().as_str().to_owned()),
+        );
         Ok(body)
     }
 

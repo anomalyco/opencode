@@ -237,7 +237,10 @@ impl VideoRouteProtocol for MiniMaxVideoProtocol {
         };
 
         let mut body = Map::new();
-        body.insert("model".into(), Value::String(request.model.id().to_owned()));
+        body.insert(
+            "model".into(),
+            Value::String(request.model.id().as_str().to_owned()),
+        );
         body.insert("content".into(), Value::Array(content));
         if let Some(res) = &request.resolution {
             body.insert("resolution".into(), Value::String(res.to_ascii_uppercase()));

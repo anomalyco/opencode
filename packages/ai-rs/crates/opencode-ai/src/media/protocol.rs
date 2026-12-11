@@ -121,7 +121,7 @@ impl MediaIdentity {
         AiError::new(AiErrorReason::Unsupported {
             message: message.into(),
             operation: operation.into(),
-            provider: Some(self.provider.to_owned()),
+            provider: Some(self.provider.into()),
             route: Some(self.id.to_owned()),
         })
     }

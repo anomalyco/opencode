@@ -30,7 +30,10 @@ pub fn openai_compatible(base_url: impl Into<String>) -> Provider {
 
 /// OpenAI-compatible embedding provider with an explicit diagnostic/metadata provider ID.
 #[cfg(feature = "openai-compatible")]
-pub fn openai_compatible_with_id(id: impl Into<String>, base_url: impl Into<String>) -> Provider {
+pub fn openai_compatible_with_id(
+    id: impl Into<crate::schema::ids::ProviderId>,
+    base_url: impl Into<String>,
+) -> Provider {
     crate::providers::openai_compatible::provider_with_id(id, base_url)
 }
 

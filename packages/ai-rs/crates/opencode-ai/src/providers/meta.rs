@@ -153,7 +153,10 @@ pub fn provider() -> Provider {
 }
 
 /// Build a Responses model on a Meta [`Provider`].
-pub fn responses_model(provider: &Provider, model_id: impl Into<String>) -> Model {
+pub fn responses_model(
+    provider: &Provider,
+    model_id: impl Into<crate::schema::ids::ModelId>,
+) -> Model {
     provider.expect_model_for_kind(
         crate::api::ApiKind::Language,
         model_id,
@@ -163,7 +166,7 @@ pub fn responses_model(provider: &Provider, model_id: impl Into<String>) -> Mode
 }
 
 /// Build a Chat Completions model on a Meta [`Provider`].
-pub fn chat_model(provider: &Provider, model_id: impl Into<String>) -> Model {
+pub fn chat_model(provider: &Provider, model_id: impl Into<crate::schema::ids::ModelId>) -> Model {
     provider.expect_model_for_kind(
         crate::api::ApiKind::Language,
         model_id,
@@ -173,7 +176,10 @@ pub fn chat_model(provider: &Provider, model_id: impl Into<String>) -> Model {
 }
 
 /// Build a Messages model on a Meta [`Provider`].
-pub fn messages_model(provider: &Provider, model_id: impl Into<String>) -> Model {
+pub fn messages_model(
+    provider: &Provider,
+    model_id: impl Into<crate::schema::ids::ModelId>,
+) -> Model {
     provider.expect_model_for_kind(
         crate::api::ApiKind::Language,
         model_id,

@@ -38,6 +38,21 @@ mod tools_unit_tests;
 pub mod apis {
     #[cfg(feature = "image")]
     pub use crate::protocols::alibaba_images::api as alibaba_images;
+    #[cfg(any(
+        feature = "alibaba",
+        feature = "amazon-bedrock",
+        feature = "anthropic",
+        feature = "anthropic-compatible",
+        feature = "azure",
+        feature = "cloudflare-ai-gateway",
+        feature = "google-vertex",
+        feature = "meta",
+        feature = "minimax",
+        feature = "moonshot",
+        feature = "opencode",
+        feature = "vercel-ai-gateway",
+        feature = "zai-coding-plan"
+    ))]
     pub use crate::protocols::anthropic_messages::api as messages;
     #[cfg(feature = "transcription")]
     pub use crate::protocols::assemblyai_transcription::api as assemblyai_transcription;
@@ -47,6 +62,7 @@ pub mod apis {
     pub use crate::protocols::cartesia_speech::api as cartesia_speech;
     #[cfg(feature = "image")]
     pub use crate::protocols::cloudflare_workers_ai_images::api as cloudflare_workers_ai_images;
+    #[cfg(feature = "cohere")]
     pub use crate::protocols::cohere_chat::api as cohere_chat;
     #[cfg(feature = "speech")]
     pub use crate::protocols::deepgram_speech::api as deepgram_speech;
@@ -76,8 +92,53 @@ pub mod apis {
     pub use crate::protocols::minimax_images::api as minimax_images;
     #[cfg(feature = "video")]
     pub use crate::protocols::minimax_video::api as minimax_video;
+    #[cfg(feature = "mistral")]
     pub use crate::protocols::mistral_chat::api as mistral_chat;
+    #[cfg(any(
+        feature = "alibaba",
+        feature = "amazon-bedrock",
+        feature = "cloudflare-ai-gateway",
+        feature = "digitalocean",
+        feature = "meta",
+        feature = "minimax",
+        feature = "moonshot",
+        feature = "openai-compatible",
+        feature = "openrouter",
+        feature = "venice",
+        feature = "vercel-ai-gateway",
+        feature = "xai",
+        feature = "zai-coding-plan"
+    ))]
     pub use crate::protocols::open_responses::api as responses;
+    #[cfg(any(
+        feature = "alibaba",
+        feature = "amazon-bedrock",
+        feature = "azure",
+        feature = "baseten",
+        feature = "cerebras",
+        feature = "cloudflare-ai-gateway",
+        feature = "cloudflare-workers-ai",
+        feature = "cohere",
+        feature = "deepinfra",
+        feature = "deepseek",
+        feature = "digitalocean",
+        feature = "fireworks",
+        feature = "google-vertex",
+        feature = "groq",
+        feature = "meta",
+        feature = "minimax",
+        feature = "moonshot",
+        feature = "openai",
+        feature = "openai-compatible",
+        feature = "opencode",
+        feature = "openrouter",
+        feature = "togetherai",
+        feature = "venice",
+        feature = "vercel-ai-gateway",
+        feature = "xai",
+        feature = "zai",
+        feature = "zai-coding-plan"
+    ))]
     pub use crate::protocols::openai_chat::api as chat_completions;
     #[cfg(feature = "embedding")]
     pub use crate::protocols::openai_embeddings::api as openai_embeddings;
@@ -463,6 +524,7 @@ pub use schema::events::{
     UsageCostSource, UsageFlow, VideoMeter,
 };
 pub use schema::finish::{FinishDetails, FinishReason, PartialResponse};
+pub use schema::ids::{ModelId, ProviderId};
 pub use schema::media::{
     InlineMedia, MediaAsset, MediaAssetInput, MediaInfo, MediaKind, MediaSource, detect_media_type,
     file_media_type, kind_of, media_type_extension,

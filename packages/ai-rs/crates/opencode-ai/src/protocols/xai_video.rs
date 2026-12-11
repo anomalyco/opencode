@@ -126,7 +126,10 @@ impl VideoRouteProtocol for XaiVideoProtocol {
         }
 
         let mut body = Map::new();
-        body.insert("model".into(), Value::String(request.model.id().to_owned()));
+        body.insert(
+            "model".into(),
+            Value::String(request.model.id().as_str().to_owned()),
+        );
         body.insert("prompt".into(), Value::String(request.prompt.clone()));
         if let Some(start) = &request.start {
             body.insert("image".into(), media_input_json(start)?);

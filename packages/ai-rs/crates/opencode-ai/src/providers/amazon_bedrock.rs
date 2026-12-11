@@ -312,7 +312,7 @@ pub mod mantle {
     /// Build a Bedrock Mantle Responses [`Model`] from an [`AmazonBedrockBuilder`].
     pub fn responses_model(
         builder: AmazonBedrockBuilder,
-        model_id: impl Into<String>,
+        model_id: impl Into<crate::schema::ids::ModelId>,
     ) -> Result<Model> {
         builder
             .build()?
@@ -320,7 +320,10 @@ pub mod mantle {
     }
 
     /// Build a Bedrock Mantle Chat Completions [`Model`] from an [`AmazonBedrockBuilder`].
-    pub fn chat_model(builder: AmazonBedrockBuilder, model_id: impl Into<String>) -> Result<Model> {
+    pub fn chat_model(
+        builder: AmazonBedrockBuilder,
+        model_id: impl Into<crate::schema::ids::ModelId>,
+    ) -> Result<Model> {
         builder
             .build()?
             .model_with(model_id, ModelDefinition::api("chat-completions"))
@@ -329,7 +332,7 @@ pub mod mantle {
     /// Build a Bedrock Mantle Anthropic Messages [`Model`] from an [`AmazonBedrockBuilder`].
     pub fn messages_model(
         builder: AmazonBedrockBuilder,
-        model_id: impl Into<String>,
+        model_id: impl Into<crate::schema::ids::ModelId>,
     ) -> Result<Model> {
         builder
             .build()?

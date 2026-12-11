@@ -163,7 +163,10 @@ impl VideoRouteProtocol for OpenRouterVideoProtocol {
         }
 
         let mut body = Map::new();
-        body.insert("model".into(), Value::String(request.model.id().to_owned()));
+        body.insert(
+            "model".into(),
+            Value::String(request.model.id().as_str().to_owned()),
+        );
         body.insert("prompt".into(), Value::String(request.prompt.clone()));
         if !frames.is_empty() {
             body.insert("frame_images".into(), Value::Array(frames));

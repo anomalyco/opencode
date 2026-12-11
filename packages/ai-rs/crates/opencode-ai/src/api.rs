@@ -318,12 +318,14 @@ pub(crate) trait ExtractionProtocol: Send + Sync {
 pub type CustomStreamFn = Arc<dyn Fn(Request) -> Result<EventStream> + Send + Sync>;
 
 /// Model-dependent endpoint path resolver attached to [`ApiOverrides`].
+#[cfg(any(feature = "embedding", feature = "decision", feature = "experimental"))]
 pub(crate) type PathFn = Arc<dyn Fn(&str) -> String + Send + Sync>;
 
 /// Model-dependent base URL resolver attached to [`ApiOverrides`].
 pub(crate) type BaseUrlFn = Arc<dyn Fn(&str) -> Result<String> + Send + Sync>;
 
 /// Model-dependent maximum batch size resolver attached to [`ApiOverrides`].
+#[cfg(feature = "embedding")]
 pub(crate) type MaxValuesFn = Arc<dyn Fn(&str) -> Option<usize> + Send + Sync>;
 
 #[derive(Clone)]
@@ -364,8 +366,10 @@ pub struct ApiOverrides {
     pub base_url: Option<String>,
     pub(crate) base_url_fn: Option<BaseUrlFn>,
     pub path: Option<String>,
+    #[cfg(any(feature = "embedding", feature = "decision", feature = "experimental"))]
     pub(crate) path_fn: Option<PathFn>,
     pub auth: Option<AuthSource>,
+    #[cfg(feature = "embedding")]
     pub(crate) max_values: Option<MaxValuesFn>,
     pub metadata_key: Option<String>,
     pub config_error: Option<String>,

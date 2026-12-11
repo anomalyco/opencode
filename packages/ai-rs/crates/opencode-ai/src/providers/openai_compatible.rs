@@ -18,7 +18,10 @@ pub fn provider(base_url: impl Into<String>) -> Provider {
 }
 
 /// Build an OpenAI-compatible provider with an explicit provider/metadata ID.
-pub fn provider_with_id(id: impl Into<String>, base_url: impl Into<String>) -> Provider {
+pub fn provider_with_id(
+    id: impl Into<crate::schema::ids::ProviderId>,
+    base_url: impl Into<String>,
+) -> Provider {
     let mut builder = Provider::builder(id)
         .base_url(base_url)
         .auth(AuthSource::None)

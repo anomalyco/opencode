@@ -326,7 +326,7 @@ pub(crate) async fn execute_media_http(
     match body {
         None | Some(MediaBody::Empty { .. }) => {}
         Some(MediaBody::Json { value, .. }) => {
-            let bytes = serde_json::to_vec(&Value::Object(value)).map_err(|err| {
+            let bytes = serde_json::to_vec(&value).map_err(|err| {
                 AiError::invalid_request(format!("Failed to serialize request body: {err}"))
             })?;
             http_request.set_header("content-type", "application/json");
