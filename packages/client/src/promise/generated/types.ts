@@ -907,6 +907,15 @@ export type ModelCost = {
   cache: { read: MoneyUSDPerMillionTokens; write: MoneyUSDPerMillionTokens }
 }
 
+export type GenerateTranscriptionResult = {
+  text: string
+  language?: string
+  duration?: number
+  cost?: MoneyUSD
+  tokens?: GenerateUsage
+  native?: GenerateNative
+}
+
 export type GenerateVideoRunning = { id: GenerateVideoID; status: "running" }
 
 export type BlobAudio = {
@@ -2592,6 +2601,8 @@ export type SessionMessageToolStateError1 = {
   content?: [ToolContent1, ...Array<ToolContent1>]
   metadata?: { [x: string]: JsonValue }
 }
+
+export type GenerateTranscriptionResponse = { data: GenerateTranscriptionResult }
 
 export type GenerateVideoCreateResponse = { data: GenerateVideoRunning }
 
@@ -4614,6 +4625,15 @@ export type ExperimentalGenerateImageInput = {
 }
 
 export type ExperimentalGenerateImageOutput = GenerateImageResponse["data"]
+
+export type ExperimentalGenerateTranscriptionInput = {
+  readonly model: { readonly id: string; readonly providerID: string; readonly variant?: string }
+  readonly audio: { readonly data: string; readonly mime: string; readonly name?: string }
+  readonly language?: string | undefined
+  readonly prompt?: string | undefined
+}
+
+export type ExperimentalGenerateTranscriptionOutput = GenerateTranscriptionResponse["data"]
 
 export type ExperimentalGenerateVideoCreateInput = {
   readonly model: { readonly id: string; readonly providerID: string; readonly variant?: string }
