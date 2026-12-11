@@ -268,7 +268,7 @@ describe("CodeModeInstructions.render", () => {
     expect(instructions).toContain("- orders (1 tool, none shown)")
     expect(instructions).not.toContain("tools.orders.lookup(")
     expect(instructions).toContain("The catalog is partial.")
-    expect(instructions).toContain("- search(query: string | {")
+    expect(instructions).toContain("- search(...requests: Array<string | {")
   })
 
   test("treats a catalog of only pinned tools as complete by default", () => {
@@ -299,11 +299,13 @@ describe("CodeModeInstructions.render", () => {
       "The tools listed below, and `search`, cannot be called directly: they only work as JavaScript inside the `execute` tool.",
     )
     expect(partial).toContain(
-      "The catalog is partial. Before calling a tool that is not listed below, find it with the global `search(...)` function. Do not guess tool names.",
+      "The catalog is partial. Before calling a tool that is not listed below, find it with the global `search(...)` function. `search(...)` takes a query, tool paths or bare tool names",
     )
-    expect(partial).toContain("- search(query: string | {")
-    expect(partial).toContain("  /** @integer @exclusiveMinimum 0 */\n  limit?: number,")
-    expect(partial).toContain("  /** @integer @minimum 0 */\n  offset?: number,")
+    expect(partial).toContain("returns `{ tools: [{ path, description, input, output? }], next? }`")
+    expect(partial).toContain("- search(...requests: Array<string | {")
+    expect(partial).toContain(
+      "Promise<{ tools: Array<{ path: string, description: string, input: string, output?: string }>, next?: object }>",
+    )
     expect(partial).not.toContain("tools.orders.lookup(input:")
   })
 
@@ -478,7 +480,7 @@ describe("CodeModeInstructions.update", () => {
     const text = update([echo], [echo, ...wide], 2_000)
     expect(text).toStartWith("The Code Mode tool catalog has changed.\n\nNew tools are available:\n- bulk (200 tools")
     expect(text).toContain("You can also look up tools that aren't listed with the global `search(...)` function")
-    expect(text).toContain("- search(query: string | {")
+    expect(text).toContain("- search(...requests: Array<string | {")
     expect(update([echo, ...wide], [echo, ...wide, entry("bulk.more", "More")], 2_000)).not.toContain("search(")
     expect(update([echo, ...wide], [echo], 2_000)).not.toContain("search(")
   })

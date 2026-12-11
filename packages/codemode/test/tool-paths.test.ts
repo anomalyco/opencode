@@ -69,7 +69,7 @@ describe("dotted tool names", () => {
     })
 
     const result = await value(nested, `return search({ query: "", namespace: "slack.admin" })`)
-    expect((result as { items: Array<{ path: string }> }).items.map((item) => item.path)).toEqual([
+    expect((result as { tools: Array<{ path: string }> }).tools.map((item) => item.path)).toEqual([
       "tools.slack.admin",
       "tools.slack.admin.invite",
       "tools.slack.admin.users.list",
@@ -94,12 +94,12 @@ describe("callable namespaces", () => {
 
   test("search returns executable paths for both", async () => {
     const result = await value(runtime, `return search({ query: "", namespace: "issues" })`)
-    expect((result as { items: Array<{ path: string }> }).items.map((item) => item.path)).toEqual([
+    expect((result as { tools: Array<{ path: string }> }).tools.map((item) => item.path)).toEqual([
       "tools.issues",
       "tools.issues.list",
     ])
     const exact = await value(runtime, `return search({ query: "tools.issues.list" })`)
-    expect((exact as { items: Array<{ path: string }> }).items.map((item) => item.path)).toEqual(["tools.issues.list"])
+    expect((exact as { tools: Array<{ path: string }> }).tools.map((item) => item.path)).toEqual(["tools.issues.list"])
   })
 
   test("an unknown child under a callable tool is an UnknownTool error", async () => {
@@ -251,13 +251,13 @@ describe("namespace metadata", () => {
 
   test("search matches descriptions from every enclosing namespace", async () => {
     const workspace = await value(runtime, `return search({ query: "workspace" })`)
-    expect((workspace as { items: Array<{ path: string }> }).items.map((item) => item.path)).toEqual([
+    expect((workspace as { tools: Array<{ path: string }> }).tools.map((item) => item.path)).toEqual([
       "tools.api.status",
       "tools.api.users.list",
     ])
 
     const directory = await value(runtime, `return search({ query: "account administration" })`)
-    expect((directory as { items: Array<{ path: string }> }).items.map((item) => item.path)).toEqual([
+    expect((directory as { tools: Array<{ path: string }> }).tools.map((item) => item.path)).toEqual([
       "tools.api.users.list",
     ])
   })
@@ -364,7 +364,7 @@ describe("tools.search alias", () => {
     const runtime = CodeMode.make({ tools: { api: { list: echo("List things", "listed") } } })
     const direct = await value(runtime, `return search({ query: "list" })`)
     expect(await value(runtime, `return tools.search({ query: "list" })`)).toStrictEqual(direct)
-    expect(await value(runtime, `return (await tools.search({ query: "list" })).items[0].path`)).toBe("tools.api.list")
+    expect(await value(runtime, `return (await tools.search({ query: "list" })).tools[0].path`)).toBe("tools.api.list")
   })
 
   test("a registered root-level search tool takes precedence", async () => {
@@ -380,7 +380,7 @@ describe("search with a plain string query", () => {
 
   test("search(query) returns what search({ query }) returns, however search is reached", async () => {
     const expected = await value(runtime, `return search({ query: "notes" })`)
-    expect(expected).toMatchObject({ items: [{ path: "tools.notes.add" }] })
+    expect(expected).toMatchObject({ tools: [{ path: "tools.notes.add" }] })
     expect(await value(runtime, `return search("notes")`)).toStrictEqual(expected)
     expect(await value(runtime, `return await search("notes")`)).toStrictEqual(expected)
     expect(await value(runtime, `return await search("notes").then((result) => result)`)).toStrictEqual(expected)
@@ -395,14 +395,12 @@ describe("search with a plain string query", () => {
 
   test("the object form is unchanged", async () => {
     expect(await value(runtime, `return search({ query: "", namespace: "api", limit: 1, offset: 0 })`)).toStrictEqual({
-      items: [{ path: "tools.api.list", description: "List things", signature: "tools.api.list(): Promise<string>" }],
-      remaining: 0,
-      next: null,
+      tools: [{ path: "tools.api.list", description: "List things", input: "{}", output: "string" }],
     })
   })
 
   test("other inputs still fail with a clear error", async () => {
-    for (const input of ["42", "null", "true", `["notes"]`, `"notes", {}`]) {
+    for (const input of ["42", "null", "true", `["notes", 42]`, `"notes", {}, false`]) {
       const diagnostic = await failure(runtime, `return search(${input})`)
       expect(diagnostic.kind).toBe("InvalidToolInput")
       expect(diagnostic.message).toContain("'search'")
@@ -424,20 +422,20 @@ describe("search results used like a Promise", () => {
         `
         const query = { query: "list" }
         return [
-          ${call}(query).items[0].path,
-          (await ${call}(query)).items[0].path,
-          await ${call}(query).then((result) => result.items[0].path),
-          (await ${call}(query).catch(() => "unused")).items[0].path,
-          (await ${call}(query).finally(() => "ignored")).items[0].path,
-          (await Promise.all([${call}(query), ${call}({})])).map((result) => result.items.length),
+          ${call}(query).tools[0].path,
+          (await ${call}(query)).tools[0].path,
+          await ${call}(query).then((result) => result.tools[0].path),
+          (await ${call}(query).catch(() => "unused")).tools[0].path,
+          (await ${call}(query).finally(() => "ignored")).tools[0].path,
+          (await Promise.all([${call}(query), ${call}({})])).map((result) => result.tools.length),
         ]
         `,
       ),
-    ).toStrictEqual(["tools.api.list", "tools.api.list", "tools.api.list", "tools.api.list", "tools.api.list", [1, 1]])
+    ).toStrictEqual(["tools.api.list", "tools.api.list", "tools.api.list", "tools.api.list", "tools.api.list", [1, 0]])
   })
 
   test("the Promise methods stay out of data views", async () => {
-    const expected = { items: [{ path: "tools.api.list" }], remaining: 0, next: null }
+    const expected = { tools: [{ path: "tools.api.list" }] }
     const result = await value(
       runtime,
       `
@@ -455,15 +453,15 @@ describe("search results used like a Promise", () => {
     )
     expect(result).toMatchObject({
       json: expected,
-      keys: ["items", "remaining", "next"],
-      spread: ["items", "remaining", "next"],
-      forIn: ["items", "remaining", "next"],
+      keys: ["tools"],
+      spread: ["tools"],
+      forIn: ["tools"],
       returned: expected,
     })
   })
 
   test("invalid input throws at the call, so try/catch sees it in either style", async () => {
-    expect((await failure(runtime, `return search({ limit: "ten" }).items`)).message).toContain(
+    expect((await failure(runtime, `return search({ limit: "ten" }).tools`)).message).toContain(
       "Invalid input for tool 'search'",
     )
     expect(
@@ -490,9 +488,9 @@ describe("unknown tool calls reject their promise", () => {
   const runtime = CodeMode.make({ tools: { shop: { show: echo("Show", "shown"), list: echo("List", "listed") } } })
 
   test("try/await catches the rejection", async () => {
-    expect(
-      await value(runtime, `try { await tools.shop.nope({}) } catch (error) { return error.message }`),
-    ).toBe("Unknown tool 'shop.nope'.")
+    expect(await value(runtime, `try { await tools.shop.nope({}) } catch (error) { return error.message }`)).toBe(
+      "Unknown tool 'shop.nope'.",
+    )
   })
 
   test(".catch on the call sees the rejection", async () => {
@@ -520,7 +518,9 @@ describe("unknown tool calls reject their promise", () => {
   test("an unhandled rejection keeps its diagnostic", async () => {
     const unknown = await failure(runtime, `return await tools.shop.shows({})`)
     expect(unknown.kind).toBe("UnknownTool")
-    expect(unknown.message).toBe("Error: Unknown tool 'shop.shows'. Did you mean tools.shop.show?\n    at <program>:1:14")
+    expect(unknown.message).toBe(
+      "Error: Unknown tool 'shop.shows'. Did you mean tools.shop.show?\n    at <program>:1:14",
+    )
     expect(unknown.suggestions).toEqual(["Use search to find available tools."])
   })
 
@@ -540,7 +540,7 @@ describe("unlisted tools", () => {
       unlisted: (p) => (p === "acme.echo" || p === "acme_echo" ? { tool: aliased } : undefined),
     })
     expect(runtime.catalog.map((e) => e.path)).toEqual(["shop.show"])
-    expect(await value(runtime, `return [Object.keys(tools), search("acme").items]`)).toEqual([["shop"], []])
+    expect(await value(runtime, `return [Object.keys(tools), search("acme").tools]`)).toEqual([["shop"], []])
     const res = await Effect.runPromise(
       runtime.execute(`return [await tools.acme.echo({}), await tools.acme_echo({})]`),
     )

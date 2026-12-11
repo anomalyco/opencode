@@ -620,7 +620,7 @@ describe("Tool", () => {
             id: `namespace-${query}`,
             name: "execute",
             input: {
-              code: `return search({ query: ${JSON.stringify(query)} }).items.map(item => item.path).join(",")`,
+              code: `return search({ query: ${JSON.stringify(query)} }).tools.map(item => item.path).join(",")`,
             },
           },
         })
@@ -2102,7 +2102,7 @@ describe("Tool", () => {
           definitions,
           call: { type: "tool-call", id: "call-ex", name: "execute", input: { code } },
         })
-      const code = `return [Object.keys(tools), search({}).items.map((i) => i.path), await tools.direct({ text: "d" }), await tools.acme_echo({ text: "f" }), await tools.acme.echo({ text: "n" })]`
+      const code = `return [Object.keys(tools), search({ query: "visible direct secret echo" }).tools.map((i) => i.path), await tools.direct({ text: "d" }), await tools.acme_echo({ text: "f" }), await tools.acme.echo({ text: "n" })]`
       expect(JSON.parse(((yield* exec(full, code)).output as { output: string }).output)).toEqual([
         ["visible"],
         ["tools.visible"],

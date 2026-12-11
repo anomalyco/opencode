@@ -5,12 +5,16 @@ import { Effect, Schema } from "effect"
 import { Instructions } from "../instructions/index.js"
 import { CodeModeCatalog } from "./catalog.js"
 
+// The measured description of `search` results; rewording it moved model behavior in evals.
+const searchUsage =
+  "`search(...)` takes a query, tool paths or bare tool names, or `{ query?, namespace?, offset? }`, several at once, and returns `{ tools: [{ path, description, input, output? }], next? }`: `input` is the tool's argument type on one line, or in full with its documentation for an exact path or a small namespace, and `output`, present when the tool declares one, is its result type in the same way; pass `next` back for more."
+
 // prettier-ignore
 const prompt = (hasMoreTools: boolean) => `# Code Mode
 
 The tools listed below${hasMoreTools ? ", and \`search\`," : ""} cannot be called directly: they only work as JavaScript inside the \`execute\` tool. Every other tool you have is a normal tool call: call it directly, never inside \`execute\`.
 
-${hasMoreTools ? `The catalog is partial. Before calling a tool that is not listed below, find it with the global \`search(...)\` function. Do not guess tool names. Each result's \`path\` is the complete call expression: write it out as code, for example \`await tools.ns.tool_name({ ... })\`. Do not use it as a key such as \`tools[path]\`.
+${hasMoreTools ? `The catalog is partial. Before calling a tool that is not listed below, find it with the global \`search(...)\` function. ${searchUsage} Do not guess tool names. Each result's \`path\` is the complete call expression: write it out as code, for example \`await tools.ns.tool_name({ ... })\`. Do not use it as a key such as \`tools[path]\`.
 
 - ${searchSignature}` : "The catalog is complete. Do not guess tool names."}
 
@@ -18,7 +22,7 @@ ${hasMoreTools ? `The catalog is partial. Before calling a tool that is not list
 
 // Sent once, when tools arrive that the catalog cannot list in full, so the model learns about `search`.
 // prettier-ignore
-const searchNote = `You can also look up tools that aren't listed with the global \`search(...)\` function inside \`execute\`. Before calling a tool that is not listed, find it this way. Do not guess tool names. Each result's \`path\` is the complete call expression: write it out as code, for example \`await tools.ns.tool_name({ ... })\`. Do not use it as a key such as \`tools[path]\`.
+const searchNote = `You can also look up tools that aren't listed with the global \`search(...)\` function inside \`execute\`. Before calling a tool that is not listed, find it this way. ${searchUsage} Do not guess tool names. Each result's \`path\` is the complete call expression: write it out as code, for example \`await tools.ns.tool_name({ ... })\`. Do not use it as a key such as \`tools[path]\`.
 
 - ${searchSignature}`
 
