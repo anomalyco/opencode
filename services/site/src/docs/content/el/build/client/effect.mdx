@@ -1,0 +1,155 @@
+---
+title: "Effect client"
+description: "Καλέστε το OpenCode HTTP API από το Effect με το @opencode/client/effect, το οποίο επιστρέφει τυποποιημένα Effects και Streams."
+---
+
+Το `@opencode/client/effect` είναι ο εγγενής client Effect για το OpenCode HTTP API. Επιστρέφει τυποποιημένα Effects και Streams
+και αποκωδικοποιεί τις απαντήσεις σε τιμές σχήματος OpenCode.
+
+```sh
+bun add @opencode/client effect@4.0.1
+```
+
+## Δημιουργία client
+
+Δημιουργήστε έναν client με το URL του server και στη συνέχεια καλέστε μεθόδους ομαδοποιημένες ανά πόρο API.
+
+```ts
+import { AbsolutePath, Location, OpenCode } from "@opencode/client/effect"
+import { Effect } from "effect"
+import { FetchHttpClient } from "effect/http"
+
+const program = Effect.gen(function* () {
+  const client = yield* OpenCode.make({ baseUrl: "http://localhost:4096" })
+  const session = yield* client.session.create({
+    location: Location.Ref.make({ directory: AbsolutePath.make("/workspace") }),
+  })
+  yield* client.session.prompt({
+    sessionID: session.id,
+    text: "Review the current changes",
+  })
+  return session
+})
+
+const session = await Effect.runPromise(program.pipe(Effect.provide(FetchHttpClient.layer)))
+```
+
+## Κεφαλίδες και αιτήματα
+
+Διαμορφώστε προεπιλεγμένες κεφαλίδες στο παρεχόμενο `HttpClient`. Οι εγγενείς λειτουργίες χρησιμοποιούν
+κανονική διακοπή (interruption) Effect για ακύρωση. Οι μέθοδοι RPC δέχονται επιπλέον
+επιλογές τοποθεσίας, κεφαλίδας και σήματος ανά κλήση.
+
+{/* prettier-ignore */}
+```ts
+import { HttpClient, HttpClientRequest } from "effect/http"
+
+const httpClient = yield* HttpClient.HttpClient
+const client = yield* OpenCode.make({ baseUrl: "https://opencode.example.com" }).pipe(
+  Effect.provideService(
+    HttpClient.HttpClient,
+    HttpClient.mapRequest(httpClient, (request) =>
+      HttpClientRequest.setHeaders(request, { authorization: `Bearer ${process.env.OPENCODE_TOKEN}` }),
+    ),
+  ),
+)
+
+const sessions = yield* client.session.list()
+```
+
+## Ροή συμβάντων
+
+Οι λειτουργίες streaming όπως το `event.subscribe()` και το `experimental.session.log()` επιστρέφουν Effect Streams.
+
+{/* prettier-ignore */}
+```ts
+import { Effect, Stream } from "effect"
+
+yield* client.event
+  .subscribe()
+  .pipe(Stream.runForEach((event) => Effect.logInfo("OpenCode event", { type: event.type })))
+```
+
+Τα εγγενή και τα RPC Streams συμβάντων μοιράζονται μία lazy σύνδεση ανά client. Η κατασκευή
+ενός Stream δεν συνδέεται· η κατανάλωσή του συνδέεται. Η διακοπή ενός καταναλωτή αφήνει τους άλλους
+σε λειτουργία και η αποχώρηση του τελευταίου καταναλωτή κλείνει την πηγή. Το EOF ή η αποτυχία της πηγής
+τερματίζει τις τρέχουσες συνδρομές χωρίς αυτόματη επανάληψη ή αναπαραγωγή. Οι καθυστερημένοι εγγενείς καταναλωτές
+λαμβάνουν τον τρέχοντα δείκτη σύνδεσης πριν από τα ζωντανά συμβάντα.
+
+## Plugin RPC
+
+Χρησιμοποιήστε το ίδιο κοινόχρηστο συμβόλαιο με τους clients Promise και τα plugins server:
+
+{/* prettier-ignore */}
+```ts
+import { Acme } from "opencode-acme-plugin/rpc"
+
+const acme = client.rpc(Acme)
+const result = yield* acme.search({ query: "hello" }, { location: { directory: "/workspace" } })
+
+yield* acme.events
+  .subscribe("updated")
+  .pipe(
+    Stream.runForEach((event) =>
+      Effect.logInfo("Plugin event", { type: event.type, location: event.location, text: event.data.text }),
+    ),
+  )
+```
+
+Τα ορίσματα και τα αποτελέσματα των μεθόδων συνάγονται από το συμβόλαιο. Το δεύτερο προαιρετικό
+όρισμα περιέχει `location`, `signal` και `headers`· η παράλειψη του `location` χρησιμοποιεί τις
+κανονικές προεπιλογές αιτήματος. Οι κλήσεις διακόπτονται μαζί με το Effect που τις καταναλώνει.
+Οι χάρτες σφαλμάτων μεθόδων συνάγονται στο κανάλι σφαλμάτων Effect. Τα δηλωμένα σφάλματα
+αποκωδικοποιούνται μέσω των σχημάτων δεδομένων τους. Ο τυποποιημένος subclient αφαιρεί το γενικό
+wrapper σφάλματος HTTP RPC· οι δεσμευμένοι τύποι `rpc.*` προσδιορίζουν αποτυχίες του framework.
+
+Τα συμβάντα RPC είναι τυποποιημένα Streams, όχι ακροατές `on` τύπου callback. Λαμβάνουν τα
+συμβάντα του RPC από όλες τις τοποθεσίες, καθένα με απαιτούμενο `location` και ένα κανονικό
+προθεματικό τύπο όπως `rpc.acme.updated`. Αυτό διαφέρει από τα handles των plugins server,
+τα οποία είναι σταθερά στη δική τους τοποθεσία. Δείτε το [Effect plugin RPC](/build/plugins/effect/rpc) για
+ορισμούς, σχήματα, καταχώρηση και σημασιολογία ζωντανής συνδρομής.
+
+## Τοπική υπηρεσία παρασκηνίου
+
+Το σημείο εισόδου `@opencode/client/effect/service` μόνο για Node εντοπίζει, εκκινεί, πιστοποιεί και τερματίζει την τοπική
+υπηρεσία παρασκηνίου ως Effects.
+
+```sh
+bun add @effect/platform-node@4.0.1
+```
+
+Δημιουργήστε έναν πιστοποιημένο client για τη διασφαλισμένη υπηρεσία.
+
+```ts
+import { NodeFileSystem } from "@effect/platform-node"
+import { OpenCode } from "@opencode/client/effect"
+import { Service } from "@opencode/client/effect/service"
+import { Effect } from "effect"
+import { FetchHttpClient, HttpClient, HttpClientRequest } from "effect/http"
+
+const program = Effect.gen(function* () {
+  const endpoint = yield* Service.ensure()
+  const httpClient = yield* HttpClient.HttpClient
+  const client = yield* OpenCode.make({ baseUrl: endpoint.url }).pipe(
+    Effect.provideService(
+      HttpClient.HttpClient,
+      HttpClient.mapRequest(httpClient, (request) =>
+        HttpClientRequest.setHeaders(request, Service.headers(endpoint) ?? {}),
+      ),
+    ),
+  )
+  return yield* client.server.info()
+})
+
+const health = await Effect.runPromise(
+  program.pipe(Effect.provide(FetchHttpClient.layer), Effect.provide(NodeFileSystem.layer)),
+)
+```
+
+Εντοπίστε χωρίς εκκίνηση ή τερματίστε την ακριβή καταχωρημένη υπηρεσία.
+
+{/* prettier-ignore */}
+```ts
+const endpoint = yield* Service.discover()
+yield* Service.stop()
+```

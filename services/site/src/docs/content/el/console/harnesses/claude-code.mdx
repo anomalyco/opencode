@@ -1,0 +1,74 @@
+---
+title: "Claude Code"
+description: "Χρησιμοποιήστε μοντέλα Console και Go από το Claude Code."
+---
+
+Το Claude Code χρησιμοποιεί το Anthropic Messages API. Συνδέστε το στην Console με δύο μεταβλητές περιβάλλοντος και χρησιμοποιήστε οποιοδήποτε μοντέλο επί πληρωμή ή Go, συμπεριλαμβανομένων των GPT, Gemini και ανοιχτών μοντέλων. Η Console μεταφράζει το αίτημα για μοντέλα που δεν δέχονται Anthropic Messages.
+
+<Callout>
+  Το [Console CLI](/console/harnesses#console-cli) ρυθμίζει το Claude Code με μία εντολή, συμπεριλαμβανομένων των πολιτικών,
+  των διακομιστών MCP, των skills και των οδηγιών του χώρου εργασίας. Εκτελέστε `npx @opencode/console setup claude-code`. Τα παρακάτω βήματα το ρυθμίζουν χειροκίνητα.
+</Callout>
+
+```bash
+export ANTHROPIC_BASE_URL="https://opencode.ai/inference/anthropic"
+export ANTHROPIC_AUTH_TOKEN="oc_sk_..."
+claude --model claude-sonnet-5-5
+```
+
+Αντικαταστήστε το `oc_sk_...` με ένα [προσωπικό κλειδί API](/console/harnesses#get-an-api-key).
+
+## Διαμόρφωση
+
+Ορίστε τις μεταβλητές στο `~/.claude/settings.json` για να χρησιμοποιείτε την Console σε κάθε συνεδρία. Αντιστοιχίστε τα ψευδώνυμα `opus`, `sonnet` και `haiku` σε μοντέλα της Console, ώστε το `/model` και οι εργασίες παρασκηνίου να τα χρησιμοποιούν.
+
+```json title="~/.claude/settings.json"
+{
+  "env": {
+    "ANTHROPIC_BASE_URL": "https://opencode.ai/inference/anthropic",
+    "ANTHROPIC_AUTH_TOKEN": "oc_sk_...",
+    "ANTHROPIC_DEFAULT_OPUS_MODEL": "claude-opus-5-5",
+    "ANTHROPIC_DEFAULT_SONNET_MODEL": "claude-sonnet-5-5",
+    "ANTHROPIC_DEFAULT_HAIKU_MODEL": "claude-haiku-5-5"
+  }
+}
+```
+
+Το Claude Code προσαρτά το `/v1/messages` στο βασικό URL, οπότε παραλείψτε αυτή τη διαδρομή. Εκτελέστε `/status` για να επιβεβαιώσετε ότι το βασικό URL και το token είναι ενεργά.
+
+<Callout>
+  Χρησιμοποιήστε `ANTHROPIC_AUTH_TOKEN` και όχι `ANTHROPIC_API_KEY`. Εάν είστε συνδεδεμένοι σε λογαριασμό Claude, εκτελέστε πρώτα `/logout` ώστε το Claude Code να μη στέλνει αυτή τη σύνδεση στην Console.
+</Callout>
+
+## Go
+
+Χρησιμοποιήστε το βασικό URL του Go και ένα κλειδί από έναν χώρο εργασίας με συνδρομή [Go](/console/go).
+
+```json title="~/.claude/settings.json"
+{
+  "env": {
+    "ANTHROPIC_BASE_URL": "https://opencode.ai/inference/go/anthropic",
+    "ANTHROPIC_AUTH_TOKEN": "oc_sk_...",
+    "ANTHROPIC_DEFAULT_SONNET_MODEL": "minimax-m3",
+    "ANTHROPIC_DEFAULT_HAIKU_MODEL": "claude-haiku-5-5"
+  }
+}
+```
+
+## Μοντέλα
+
+Χρησιμοποιήστε οποιοδήποτε model ID από τον πίνακα [Console](/console/models#endpoints) ή [Go](/console/go#endpoints). Αλλάξτε μοντέλα σε μια συνεδρία με `/model`, ή επιλέξτε ένα για μία μόνο εκτέλεση.
+
+```bash
+claude --model kimi-k3
+```
+
+## Console MCP
+
+Προσθέστε τον διακομιστή [Console MCP](/console/harnesses#console-mcp) για όλα τα έργα σας.
+
+```bash
+claude mcp add --transport http --scope user opencode-console https://opencode.ai/console/mcp
+```
+
+Εκτελέστε `/mcp` στο Claude Code, επιλέξτε `opencode-console` και συνδεθείτε από τον browser.

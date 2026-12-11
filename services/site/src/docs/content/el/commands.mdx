@@ -1,0 +1,261 @@
+---
+title: "Εντολές"
+description: "Μετατρέψτε prompts σε επαναχρησιμοποιήσιμα slash commands σε Markdown ή JSON, με ορίσματα, έξοδο shell και συνημμένα."
+---
+
+Δημιουργήστε το `.opencode/commands/review.md` για να μετατρέψετε ένα prompt σε `/review`:
+
+```md title=".opencode/commands/review.md"
+Review $ARGUMENTS for bugs and missing tests.
+```
+
+Εκτελέστε το από το TUI με έναν στόχο:
+
+```text
+/review src/auth.ts
+```
+
+Το OpenCode υποβάλλει το `Review src/auth.ts for bugs and missing tests.` ως prompt χρήστη.
+
+## Markdown
+
+Τοποθετήστε τις καθολικές εντολές στο `~/.config/opencode/commands/` και τις εντολές έργου στο `.opencode/commands/`.
+
+```text
+~/.config/opencode/commands/review.md
+.opencode/commands/review.md
+```
+
+Εντοπίζονται μόνο αρχεία `.md`. Οι ένθετες διαδρομές γίνονται ονόματα εντολών με διαχωριστικά `/`:
+
+```md title=".opencode/commands/team/review.md"
+Review $ARGUMENTS using the team's checklist.
+```
+
+Εκτελέστε την ένθετη εντολή ως `/team/review src/auth.ts`. Ο παλαιού τύπου ενικός κατάλογος `command/` εντοπίζεται επίσης,
+αλλά χρησιμοποιήστε `commands/` για νέα αρχεία.
+
+Προσθέστε YAML frontmatter όταν η εντολή χρειάζεται μεταδεδομένα. Το περικομμένο σώμα Markdown είναι πάντα το πρότυπο prompt.
+
+```md title=".opencode/commands/review.md"
+---
+description: Review code for correctness
+agent: plan
+model: anthropic/claude-sonnet-5-5#high
+---
+
+Review $ARGUMENTS. Report bugs first.
+```
+
+## JSON
+
+Ορίστε εντολές κάτω από το `commands` σε οποιοδήποτε [αρχείο ρύθμισης](/config) JSON ή JSONC του OpenCode. Κάθε εντολή απαιτεί ένα
+`template`.
+
+```jsonc title="opencode.jsonc"
+{
+  "$schema": "https://opencode.ai/config.json",
+  "commands": {
+    "review": {
+      "description": "Review code for correctness",
+      "template": "Review $ARGUMENTS. Report bugs first.",
+    },
+  },
+}
+```
+
+## Πεδία
+
+Το Markdown frontmatter και οι καταχωρίσεις JSON δέχονται τα ίδια πεδία, εκτός από το ότι το Markdown παίρνει το `template` από το σώμα του αρχείου.
+
+| Πεδίο | Υποχρεωτικό | Συμπεριφορά |
+| --- | --- | --- |
+| `template` | Μόνο JSON | Πρότυπο prompt. |
+| `description` | Όχι | Κείμενο που εμφανίζεται στις λίστες εντολών και στον εντοπισμό. |
+| `agent` | Όχι | Ο agent που επιλέγεται όταν εκτελείται η εντολή. |
+| `model` | Όχι | Παράκαμψη μοντέλου σε μορφή `provider/model` ή `provider/model#variant`. |
+| `subagent` | Όχι | Το `true` εκτελείται σε μια θυγατρική συνεδρία παρασκηνίου· το `false` επιβάλλει την τρέχουσα συνεδρία. |
+| `subtask` | Όχι | Παρωχημένο ψευδώνυμο (deprecated alias) για το `subagent`. |
+
+Για παράδειγμα, αυτή η εντολή JSON ορίζει κάθε τρέχον προαιρετικό πεδίο:
+
+```jsonc title="opencode.jsonc"
+{
+  "commands": {
+    "audit": {
+      "template": "Audit $ARGUMENTS.",
+      "description": "Audit a package",
+      "agent": "general",
+      "model": "anthropic/claude-sonnet-5-5#high",
+      "subagent": true,
+    },
+  },
+}
+```
+
+Μην βάζετε `template` στο Markdown frontmatter· το παρέχει το σώμα.
+
+## Ορίσματα
+
+Χρησιμοποιήστε το `$ARGUMENTS` για την πλήρη συμβολοσειρά ορισμάτων ακριβώς όπως εισήχθη.
+
+```md title=".opencode/commands/component.md"
+Create a typed React component named $ARGUMENTS.
+```
+
+Για `/component Account Settings`, το σύμβολο κράτησης θέσης γίνεται `Account Settings`.
+
+## Θέσεις
+
+Χρησιμοποιήστε `$1`, `$2` και μεγαλύτερους αριθμούς για αναλυμένα ορίσματα θέσης. Τα μονά ή διπλά εισαγωγικά ομαδοποιούν λέξεις και αφαιρούνται.
+
+```md title=".opencode/commands/check.md"
+Check $1. Focus on $2.
+```
+
+Για `/check src/auth.ts "error handling"`, το `$1` γίνεται `src/auth.ts` και το `$2` γίνεται `error handling`.
+
+Το σύμβολο κράτησης θέσης με τον μεγαλύτερο αριθμό καταναλώνει το όρισμά του και οτιδήποτε ακολουθεί. Οι θέσεις που λείπουν γίνονται κενές συμβολοσειρές.
+
+```md title=".opencode/commands/compare.md"
+Compare $1 with $2.
+```
+
+Για `/compare api stable branch`, το OpenCode υποβάλλει `Compare api with stable branch.`
+
+## Εφεδρική συμπεριφορά
+
+Όταν ένα πρότυπο δεν έχει `$ARGUMENTS` ή σύμβολο κράτησης θέσης, το OpenCode προσαρτά μη κενά ορίσματα μετά από μια κενή γραμμή.
+
+```md title=".opencode/commands/explain.md"
+Explain this code clearly.
+```
+
+Για `/explain src/cache.ts`, το prompt γίνεται:
+
+```text
+Explain this code clearly.
+
+src/cache.ts
+```
+
+## Shell
+
+Περιβάλετε μια εντολή shell με `!` ακολουθούμενο από ανάποδα εισαγωγικά (backticks) για να εισαγάγετε την έξοδό της πριν υποβληθεί το prompt.
+
+```md title=".opencode/commands/review-diff.md"
+Review this diff:
+
+!`git diff --stat && git diff`
+```
+
+Το OpenCode εκτελεί κάθε μπλοκ με το ρυθμισμένο shell στην ενεργή τοποθεσία του έργου και εισάγει τη συνδυασμένη έξοδό του.
+Τα σύμβολα κράτησης θέσης ορισμάτων αναπτύσσονται πρώτα:
+
+```md title=".opencode/commands/history.md"
+Summarize these commits:
+
+!`git log --oneline -$1`
+```
+
+Για `/history 5`, το shell λαμβάνει `git log --oneline -5`. Μην τοποθετείτε μη αξιόπιστα ορίσματα μέσα σε μπλοκ shell.
+
+<Callout type="warning">
+  Τα μπλοκ shell εκτελούνται όταν το OpenCode αξιολογεί την εντολή, εκτός της ροής δικαιωμάτων εργαλείων του agent. Χρησιμοποιείτε μόνο εντολές από
+  πηγές που εμπιστεύεστε.
+</Callout>
+
+## Συνημμένα
+
+Τα αποθηκευμένα πρότυπα δεν αναπτύσσουν το `@path`· παραμένει συνηθισμένο κείμενο prompt.
+
+```md title=".opencode/commands/readme.md"
+Review @README.md.
+```
+
+Για να επισυνάψετε ένα αρχείο, προσθέστε το μέσω του composer όταν καλείτε την εντολή. Το OpenCode διατηρεί αυτά τα συνημμένα του composer
+όταν υποβάλλει το αναπτυγμένο prompt.
+
+## Εκτέλεση
+
+Οι εντολές αναπτύσσουν ορίσματα και μπλοκ shell πριν υποβάλουν ένα μόνιμο (durable) prompt χρήστη. Εκτελούνται στην τρέχουσα συνεδρία από
+προεπιλογή.
+
+```md title=".opencode/commands/plan.md"
+---
+agent: plan
+---
+
+Plan $ARGUMENTS.
+```
+
+Η εκτέλεση του `/plan migration` αλλάζει την τρέχουσα συνεδρία σε `plan` πριν από την υποβολή του prompt.
+
+Η επιλογή μοντέλου ακολουθεί αυτούς τους κανόνες:
+
+1. Ένα `model` εντολής παρακάμπτει κάθε άλλο μοντέλο.
+2. Διαφορετικά, το ρυθμισμένο μοντέλο του επιλεγμένου agent της εντολής παρακάμπτει το ενεργό μοντέλο κατά την κλήση.
+3. Διαφορετικά, το τρέχον μοντέλο συνεδρίας παραμένει ενεργό.
+
+Για παράδειγμα, αυτή η εντολή επιλέγει τόσο τον agent της όσο και ένα ρητό μοντέλο:
+
+```md title=".opencode/commands/design.md"
+---
+agent: plan
+model: openai/gpt-6.1-sol#high
+---
+
+Design $ARGUMENTS.
+```
+
+## Παρασκήνιο
+
+Ορίστε `subagent: true` για να εκτελέσετε μια εντολή σε μια θυγατρική συνεδρία παρασκηνίου.
+
+```md title=".opencode/commands/audit.md"
+---
+description: Audit changes
+agent: general
+subagent: true
+---
+
+Audit $ARGUMENTS for bugs and missing tests.
+```
+
+Η γονική συνεδρία παραμένει διαθέσιμη και διατηρεί τον agent και το μοντέλο της. Το OpenCode στέλνει το αποτέλεσμα ή την αποτυχία της θυγατρικής πίσω στη γονική
+όταν ολοκληρωθεί η θυγατρική.
+
+| Τιμή | Συμπεριφορά |
+| --- | --- |
+| `true` | Χρησιμοποιεί πάντα θυγατρική συνεδρία, ακόμα και όταν ο επιλεγμένος agent έχει `mode: primary`. |
+| `false` | Χρησιμοποιεί πάντα την τρέχουσα συνεδρία, ακόμα και όταν ο επιλεγμένος agent έχει `mode: subagent`. |
+| Παραλείπεται | Χρησιμοποιεί θυγατρική συνεδρία μόνο όταν ο επιλεγμένος agent έχει `mode: subagent`. |
+
+Η θυγατρική χρησιμοποιεί το μοντέλο της εντολής, έπειτα το μοντέλο του επιλεγμένου agent και έπειτα το μοντέλο της γονικής. Το παλαιού τύπου `subtask` παραμένει
+αποδεκτό· εάν υπάρχουν και τα δύο πεδία, υπερισχύει το `subagent`.
+
+```yaml
+subagent: false
+subtask: true
+```
+
+Αυτό το παράδειγμα εκτελείται στην τρέχουσα συνεδρία επειδή το `subagent` έχει προτεραιότητα.
+
+## Φόρτωση
+
+Οι εντολές Markdown και JSON μοιράζονται ένα μητρώο (registry). Μεταγενέστερες πηγές αντικαθιστούν προηγούμενες εντολές με το ίδιο όνομα.
+
+```text
+~/.config/opencode/commands/review.md   # Lower priority
+.opencode/commands/review.md           # Replaces the global command
+```
+
+Οι πηγές έργου έχουν προτεραιότητα έναντι των καθολικών πηγών και οι πλησιέστερες πηγές έργου έχουν προτεραιότητα έναντι των προγονικών πηγών.
+Ένας προσαρμοσμένος ορισμός μπορεί επίσης να αντικαταστήσει μια προηγούμενη ενσωματωμένη εντολή. Το OpenCode επαναφορτώνει αυτόματα τα αρχεία εντολών και τις αλλαγές
+διαμόρφωσης.
+
+```md title=".opencode/commands/review.md"
+Review only the staged changes: !`git diff --cached`
+```
+
+Η αποθήκευση αυτού του αρχείου ενημερώνει το `/review` χωρίς επανεκκίνηση του OpenCode.

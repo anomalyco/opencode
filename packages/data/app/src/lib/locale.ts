@@ -36,6 +36,7 @@ const DOCS = {
   br: "pt-br",
   th: "th",
   tr: "tr",
+  el: "root",
 } satisfies Record<Locale, string>
 
 const DOCS_SEGMENT = new Set([
@@ -63,6 +64,7 @@ const DOCS_LOCALE = {
   ar: "ar",
   da: "da",
   de: "de",
+  el: "el",
   en: "en",
   es: "es",
   fr: "fr",

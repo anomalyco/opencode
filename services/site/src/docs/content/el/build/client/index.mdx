@@ -1,0 +1,189 @@
+---
+title: "JavaScript"
+description: "Συνδέστε την εφαρμογή σας σε έναν server OpenCode με το @opencode/client, τον TypeScript client για το OpenCode HTTP API."
+---
+
+Το `@opencode/client` είναι ο TypeScript client για το OpenCode HTTP
+API. Χρησιμοποιήστε το όταν η εφαρμογή σας συνδέεται σε έναν server OpenCode μέσω του
+δικτύου. Οι εγγενείς τύποι και μέθοδοί του παράγονται από το ίδιο συμβόλαιο με την
+[αναφορά API](/build/api). Οι τύποι RPC των plugins προέρχονται από εισηγμένους ορισμούς RPC.
+
+## Εγκατάσταση
+
+```sh
+bun add @opencode/client
+```
+
+## Δημιουργία client
+
+Δημιουργήστε έναν client με το URL του server και στη συνέχεια καλέστε μεθόδους ομαδοποιημένες ανά πόρο API:
+
+```ts
+import { OpenCode } from "@opencode/client"
+
+const client = OpenCode.make({
+  baseUrl: "http://localhost:4096",
+})
+
+const session = await client.session.create({
+  location: { directory: "/workspace" },
+})
+
+await client.session.prompt({
+  sessionID: session.id,
+  text: "Review the current changes",
+})
+```
+
+## Κεφαλίδες και αιτήματα
+
+Περάστε προεπιλεγμένες κεφαλίδες ελέγχου ταυτότητας ή εφαρμογής στο `OpenCode.make` με το
+`headers`. Μπορείτε επίσης να παρέχετε μια προσαρμοσμένη υλοποίηση `fetch`. Κάθε λειτουργία
+δέχεται επιλογές αιτήματος ως τελευταίο όρισμά της για ένα `AbortSignal` ή
+κεφαλίδες ανά αίτημα. Οι συνδρομές συμβάντων αποτελούν εξαίρεση: δέχονται μόνο
+ακύρωση τοπική στον συνδρομητή και χρησιμοποιούν τις κεφαλίδες του βασικού client.
+
+```ts
+const client = OpenCode.make({
+  baseUrl: "https://opencode.example.com",
+  headers: {
+    authorization: `Bearer ${process.env.OPENCODE_TOKEN}`,
+  },
+})
+
+await client.session.list(undefined, {
+  signal: AbortSignal.timeout(10_000),
+})
+```
+
+## Ροή συμβάντων
+
+Τα endpoints streaming επιστρέφουν async iterables:
+
+```ts
+for await (const event of client.event.subscribe()) {
+  console.log(event.type)
+}
+```
+
+Οι εγγενείς και οι RPC συνδρομητές συμβάντων μοιράζονται μία lazy σύνδεση ανά client. Η δημιουργία client,
+handle και iterable δεν ανοίγει καμία σύνδεση συμβάντων· η κατανάλωση την ξεκινά.
+Η διακοπή της επανάληψης ή η ματαίωση ενός συνδρομητή τερματίζει μόνο αυτόν τον iterator. Η αποχώρηση του τελευταίου
+συνδρομητή κλείνει τη σύνδεση. Η κοινόχρηστη πηγή περιμένει τους ενεργούς
+συνδρομητές να αποδεχθούν κάθε συμβάν· οι καταναλωτές θα πρέπει να κάνουν buffering πριν εκτελέσουν αργή εργασία.
+
+Οι συνδρομές είναι μόνο ζωντανές, χωρίς αναπαραγωγή ή αυτόματη επανασύνδεση. Μια αποτυχία πηγής
+τερματίζει τις τρέχουσες συνδρομές· εγγραφείτε ξανά μετά την ανάκτηση. Ένας καθυστερημένος εγγενής
+συνδρομητής λαμβάνει τον τρέχοντα δείκτη `server.connected`, όχι παρελθοντικά επιχειρηματικά συμβάντα.
+
+Περάστε `types` για να λαμβάνετε μόνο ορισμένους τύπους συμβάντων. Τα συμβάντα είναι τυποποιημένα ώστε να ταιριάζουν και το
+`server.connected` φτάνει πάντα, ώστε ένας φιλτραρισμένος συνδρομητής να γνωρίζει πότε να επανασυγχρονιστεί.
+Το φιλτράρισμα γίνεται στην κοινόχρηστη σύνδεση, μέσα στον client.
+
+```ts
+for await (const event of client.event.subscribe({ types: ["config.updated"] })) {
+  // event.type is "config.updated" | "server.connected"
+}
+```
+
+## Plugin RPC
+
+Εισαγάγετε το κοινόχρηστο συμβόλαιο ενός plugin και περάστε το στο `client.rpc`:
+
+```ts
+import { OpenCode } from "@opencode/client"
+import { Acme } from "opencode-acme-plugin/rpc"
+
+const acme = client.rpc(Acme)
+const result = await acme.search(
+  { query: "hello" },
+  { location: { directory: "/workspace" }, signal: AbortSignal.timeout(10_000) },
+)
+
+const unsubscribe = acme.events.on("updated", (event) => {
+  console.log(event.type, event.location.directory, event.data.text)
+})
+```
+
+Το δεύτερο προαιρετικό όρισμα μεθόδου περιέχει `location`, `signal` και `headers`,
+ξεχωριστά από την είσοδο που ορίζεται από το plugin. Η παράλειψη του `location` ακολουθεί τις εγγενείς
+προεπιλογές αιτήματος: βασικές κεφαλίδες τοποθεσίας, έπειτα τον κατάλογο εργασίας του server. Καμία τοποθεσία
+δεν επιλέγεται κατά την κατασκευή του subclient.
+
+Οι μέθοδοι συνάγουν ορίσματα και αποτελέσματα από τον ορισμό. Η ανάλυση σχήματος ανήκει
+στο όριο του συμβολαίου· οι καλούντες στέλνουν την αποδεκτή αναπαράσταση εισόδου, ενώ
+οι χειριστές λαμβάνουν αναλυμένες τιμές. Ο client Promise δέχεται ορισμούς Standard Schema ή
+απλού JSON Schema και δεν
+εκτελεί τοπικά αναλυτές σχήματος: ο server επιστρέφει ήδη αναλυμένη και μετασχηματισμένη
+έξοδο. Οι ορισμοί Effect Schema απαιτούν τον Effect client.
+
+Τα δηλωμένα σφάλματα μεθόδων απορρίπτονται όπως τα σφάλματα από άλλα endpoints του Promise client,
+και τα σφάλματα που συλλαμβάνονται παραμένουν μη τυποποιημένα. Τα γενικά wrappers σφαλμάτων HTTP RPC αφαιρούνται από
+τον τυποποιημένο subclient. Οι δεσμευμένες αποτυχίες framework `rpc.*` παραμένουν απλές αποτυχίες RPC,
+ενώ τα άσχετα σφάλματα ελέγχου ταυτότητας, μεταφοράς και πρωτοκόλλου διατηρούν τις κανονικές τους
+αναπαραστάσεις client.
+
+Οι συνδρομές RPC χρησιμοποιούν τοπικά ονόματα και λαμβάνουν τα συμβάντα αυτού του RPC σε όλες τις
+τοποθεσίες. Ελέγξτε το απαιτούμενο `event.location` για να τα φιλτράρετε. Το `events.subscribe`
+ταιριάζει με το εγγενές API async iterable:
+
+```ts
+for await (const event of acme.events.subscribe("updated")) {
+  console.log(event.data.text)
+}
+```
+
+Το `events.on` είναι ένα βολικό wrapper πάνω από την ίδια πηγή. Επιστρέφει συνάρτηση κατάργησης εγγραφής·
+τα ασύγχρονα callbacks αναμένονται διαδοχικά. Οι αποτυχίες callback ή πηγής καταγράφονται
+και τερματίζουν αυτόν τον ακροατή. Οι εγγενείς και οι τυποποιημένες συνδρομές λαμβάνουν τον ίδιο κανονικό
+φάκελο `rpc.<rpcID>.<event>` με άμεσα δεδομένα συμβάντος αντικειμένου. Οι ζωντανές συνδρομές
+δεν αναπαράγουν χαμένα συμβάντα.
+
+Το plugin server πρέπει να είναι διαμορφωμένο και να υλοποιεί το RPC· η εισαγωγή ενός
+ορισμού δεν το καταχωρεί. Δείτε το [plugin RPC](/build/plugins/rpc) για το
+API ορισμού και καταχώρησης. Οποιοσδήποτε client HTTP μπορεί επίσης να καλέσει τη γενική
+διαδρομή `POST /api/rpc/{rpcID}/{method}` με `{ "input": ... }` και να λάβει
+`{ "output": ... }`. Τα παραλειπόμενα πεδία input/output αντιπροσωπεύουν απουσία τιμής.
+
+## Τοπική υπηρεσία παρασκηνίου
+
+Τα κύρια σημεία εισόδου του client είναι συμβατά με περιηγητή και δεν περιλαμβάνουν τοπική
+διαχείριση διεργασιών. Σε μια εφαρμογή Node, εισαγάγετε το εγγενές API υπηρεσίας Promise
+από το `@opencode/client/service`.
+
+- Το `Service.discover()` επιστρέφει ένα υγιές καταχωρημένο endpoint χωρίς εκκίνηση
+  διεργασίας.
+- Το `Service.ensure()` επιστρέφει μια συμβατή υπηρεσία, εκκινώντας μία όταν χρειάζεται.
+- Το `Service.stop()` τερματίζει την ακριβή καταχωρημένη παρουσία υπηρεσίας.
+- Το `Service.headers(endpoint)` δημιουργεί τις κεφαλίδες ελέγχου ταυτότητας για έναν client.
+
+```ts
+import { OpenCode } from "@opencode/client"
+import { Service } from "@opencode/client/service"
+
+const endpoint = await Service.ensure()
+const client = OpenCode.make({
+  baseUrl: endpoint.url,
+  headers: Service.headers(endpoint),
+})
+
+const info = await client.server.info()
+```
+
+Το `Service.ensure()` δέχεται προαιρετικά ένα αρχείο καταχώρησης, έκδοση, εντολή
+υπηρεσίας και callback `onStart`. Το `version` δέχεται είτε μια ακριβή τιμή είτε ένα
+κατηγόρημα συμβατότητας:
+
+```ts
+const endpoint = await Service.ensure({
+  file: "/var/run/opencode/service.json",
+  version: (version) => version.startsWith("2."),
+  command: ["opencode", "serve", "--service"],
+  onStart(reason, previousVersion) {
+    console.log(reason, previousVersion)
+  },
+})
+```
+
+Παραλείψτε αυτές τις επιλογές για να χρησιμοποιήσετε την τυπική διαδρομή καταχώρησης και την
+εντολή `opencode serve --service`.
