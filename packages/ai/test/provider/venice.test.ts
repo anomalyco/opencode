@@ -410,3 +410,18 @@ it.effect("Venice Chat preserves toolChoice.disableParallelToolUse when native.p
     expect(overridden.body.parallel_tool_calls).toBe(true)
   }),
 )
+
+it.effect("Venice sends the typed promptCacheKey option and omits it when caching is disabled", () =>
+  Effect.gen(function* () {
+    const compiled = yield* compileRequest(
+      ai.request({ model, prompt: "Hello", affinity: "session-123", native: { promptCacheKey: "explicit-key" } }),
+    )
+    expect(compiled.body.promptCacheKey).toBeUndefined()
+    expect(compiled.body.prompt_cache_key).toBe("explicit-key")
+
+    const disabled = yield* compileRequest(
+      ai.request({ model, prompt: "Hello", cache: "none", native: { promptCacheKey: "explicit-key" } }),
+    )
+    expect(disabled.body.prompt_cache_key).toBeUndefined()
+  }),
+)
