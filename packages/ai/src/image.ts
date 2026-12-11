@@ -65,6 +65,7 @@ export type ImageRequestInput<Model extends ImageModel = ImageModel> = Omit<
 > & {
   /** Edit sources or style/subject references, in order: assets or plain data with a detectable type. */
   readonly images?: ReadonlyArray<Media.Input>
+  /** Provider options. Keys the API doesn't type are sent as given, on purpose: media models take many model-specific parameters. */
   readonly native?: NoInfer<NativeOptionsOf<Model>>
 }
 
