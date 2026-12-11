@@ -1,8 +1,8 @@
 export * as MediaIO from "./media-io.js"
 
-import { Effect, FileSystem, Stream } from "effect"
+import { Effect, FileSystem, Option, Stream } from "effect"
 import { Base64 } from "effect/encoding"
-import { HttpClientRequest } from "effect/http"
+import { FetchHttpClient, HttpClientRequest } from "effect/http"
 import { Media } from "./media.js"
 import { stateOf, type AssetState } from "./media-state.js"
 import { RequestExecutor } from "./route/executor.js"
@@ -93,11 +93,36 @@ export const write = (
     )
   })
 
+const REDIRECT_STATUSES = new Set([301, 302, 303, 307, 308])
+const MAX_REDIRECTS = 20
+
+const originOf = (url: string) => (URL.canParse(url) ? new URL(url).origin : undefined)
+
+/**
+ * Follows redirects itself rather than letting `fetch` do it: `fetch` drops only `Authorization` on a cross-origin hop,
+ * so a key header such as `x-goog-api-key` would reach whatever host the redirect names. The asset's headers and
+ * middleware go only to hops on the origin of its own URL; any other hop is sent without them.
+ */
 const download = Effect.fn("Media.download")(function* (url: string, state: AssetState) {
   const executor = yield* RequestExecutor.current
-  return yield* executor
-    .execute(HttpClientRequest.get(url).pipe(HttpClientRequest.setHeaders(state.headers ?? {})))
-    .pipe(Effect.provideService(RequestExecutor.CurrentMiddleware, state.middleware))
+  const init = Option.getOrElse(yield* Effect.serviceOption(FetchHttpClient.RequestInit), () => ({}))
+  const origin = originOf(url)
+  let current = url
+  for (let redirects = 0; ; redirects++) {
+    const trusted = origin !== undefined && originOf(current) === origin
+    const response = yield* executor
+      .execute(HttpClientRequest.get(current).pipe(HttpClientRequest.setHeaders(trusted ? (state.headers ?? {}) : {})))
+      .pipe(
+        Effect.provideService(RequestExecutor.CurrentMiddleware, trusted ? state.middleware : undefined),
+        Effect.provideService(FetchHttpClient.RequestInit, { ...init, redirect: "manual" }),
+      )
+    const location = response.headers.location
+    if (!REDIRECT_STATUSES.has(response.status) || location === undefined) return response
+    if (redirects === MAX_REDIRECTS) return yield* invalid("Too many redirects downloading a media asset")
+    if (!URL.canParse(location, current)) return yield* invalid("Invalid redirect location downloading a media asset")
+    yield* response.text.pipe(Effect.ignore)
+    current = new URL(location, current).href
+  }
 })
 
 const invalid = (message: string, cause?: unknown) =>

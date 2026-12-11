@@ -6,8 +6,8 @@ import { AIHttpClient, aiHttpClient } from "@opencode/core/effect/app-node-platf
 import { WebSocketConstructor } from "@opencode/core/effect/websocket-constructor"
 import { httpClient } from "@opencode/util/effect/app-node-platform"
 import { LayerNode } from "@opencode/util/effect/layer-node"
-import { Effect, Layer } from "effect"
-import { HttpClient, HttpClientRequest, HttpClientResponse } from "effect/http"
+import { Effect, Layer, Option } from "effect"
+import { FetchHttpClient, HttpClient, HttpClientRequest, HttpClientResponse } from "effect/http"
 import { Socket } from "effect/socket"
 import { layer } from "../src/effect/websocket-constructor/websocket-constructor.workerd.js"
 
@@ -78,6 +78,34 @@ describe("AI HTTP client", () => {
       ),
     )
     expect(agents).toEqual([App.useragent(app), "provider/1"])
+  })
+
+  test("keeps the caller's fetch options, such as a media download's manual redirects", async () => {
+    const inits: Array<RequestInit | undefined> = []
+    const recording = HttpClient.make((request) =>
+      Effect.gen(function* () {
+        inits.push(Option.getOrUndefined(yield* Effect.serviceOption(FetchHttpClient.RequestInit)))
+        return HttpClientResponse.fromWeb(request, Response.json({}))
+      }),
+    )
+    await Effect.runPromise(
+      Effect.gen(function* () {
+        const http = yield* AIHttpClient
+        yield* http
+          .execute(HttpClientRequest.get("https://cdn.example.test/video.mp4"))
+          .pipe(Effect.provideService(FetchHttpClient.RequestInit, { redirect: "manual" }))
+      }).pipe(
+        Effect.provide(
+          LayerNode.compile(aiHttpClient, {
+            replacements: [
+              httpClient.replace(Layer.succeed(HttpClient.HttpClient, recording)),
+              App.node.replace(Layer.succeed(App.Service, App.make({ version: "1.2.3", channel: "latest" }))),
+            ],
+          }),
+        ),
+      ),
+    )
+    expect(inits).toEqual([{ redirect: "manual", timeout: false } as RequestInit])
   })
 })
 

@@ -196,6 +196,49 @@ describe("Media", () => {
     }),
   )
 
+  it.effect("sends url download headers and middleware only to redirect hops on the asset's origin", () =>
+    Effect.gen(function* () {
+      const requests = yield* Ref.make<Array<HttpClientRequest.HttpClientRequest>>([])
+      const asset = Media.url("https://api.example.test/files/1:download", {
+        headers: { "x-goog-api-key": "secret" },
+        middleware: (request, next) => next(HttpClientRequest.setHeader(request, "x-api-key", "hooked")),
+      })
+      const redirects: Record<string, string> = {
+        "https://api.example.test/files/1:download": "/files/1/content",
+        "https://api.example.test/files/1/content": "https://cdn.example.test/signed/1?sig=abc",
+      }
+      const data = yield* ai.bytes(asset).pipe(
+        Effect.provide(
+          dynamicResponse((input) =>
+            Ref.update(requests, (all) => [...all, input.request]).pipe(
+              Effect.map(() => {
+                const location = redirects[input.request.url]
+                return location === undefined
+                  ? input.respond(PNG, { headers: { "content-type": "image/png" } })
+                  : input.respond(null, { status: 302, headers: { location } })
+              }),
+            ),
+          ),
+        ),
+      )
+      expect(data).toEqual(PNG)
+      const seen = yield* Ref.get(requests)
+      expect(seen.map((request) => request.url)).toEqual([
+        "https://api.example.test/files/1:download",
+        "https://api.example.test/files/1/content",
+        "https://cdn.example.test/signed/1?sig=abc",
+      ])
+      expect(
+        seen.slice(0, 2).map((request) => [request.headers["x-goog-api-key"], request.headers["x-api-key"]]),
+      ).toEqual([
+        ["secret", "hooked"],
+        ["secret", "hooked"],
+      ])
+      expect(seen[2].headers["x-goog-api-key"]).toBeUndefined()
+      expect(seen[2].headers["x-api-key"]).toBeUndefined()
+    }),
+  )
+
   it.effect("caches decoded base64 bytes and encodes owned bytes lazily", () =>
     Effect.gen(function* () {
       const fromBase64 = Media.base64("AQID", "image/png")
