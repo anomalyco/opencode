@@ -1,4 +1,4 @@
-//! xAI inference provider (`xai::provider()`).
+//! xAI inference provider ([`Xai`]).
 //!
 //! Serves xAI Responses (`"responses"`, stateless with encrypted reasoning) as default and
 //! OpenAI-compatible Chat Completions (`"chat-completions"`, sending `x-grok-conv-id` for

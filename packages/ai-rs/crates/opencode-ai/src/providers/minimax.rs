@@ -1,4 +1,4 @@
-//! MiniMax provider (`minimax::provider()`).
+//! MiniMax provider ([`MiniMax`]).
 //!
 //! Port of `packages/ai/src/providers/minimax.ts`.
 

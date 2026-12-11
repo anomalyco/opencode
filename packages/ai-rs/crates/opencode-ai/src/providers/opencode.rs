@@ -1,4 +1,4 @@
-//! OpenCode Zen / Go inference provider (`opencode::provider()`).
+//! OpenCode Zen / Go inference provider ([`OpenCode`]).
 
 use crate::protocols::{anthropic_messages, openai_chat};
 #[cfg(feature = "google")]

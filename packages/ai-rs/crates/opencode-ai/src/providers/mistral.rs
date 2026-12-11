@@ -1,4 +1,4 @@
-//! Mistral inference provider (`mistral::provider()`).
+//! Mistral inference provider ([`Mistral`]).
 
 use std::sync::LazyLock;
 

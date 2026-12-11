@@ -231,7 +231,7 @@ impl Client {
         compile_request_standalone(request)
     }
 
-    /// Execute one raw model call without wrapping `finish.message` (used internally by `stream` and `loop_stream`).
+    /// Execute one raw model call without wrapping `finish.message` (used internally by `stream` and `agent_loop`).
     pub(crate) async fn raw_stream_with(
         &self,
         request: &Request,

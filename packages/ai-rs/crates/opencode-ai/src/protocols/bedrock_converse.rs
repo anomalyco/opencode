@@ -207,8 +207,7 @@ impl BedrockGuardrail {
     }
 }
 
-/// Typed Bedrock Converse native request options. Unknown keys in `extra` pass through
-/// into `additionalModelRequestFields`.
+/// Typed Bedrock Converse request options. Raw JSON wire overrides go through `HttpOptions::body`.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[non_exhaustive]
 pub struct BedrockConverseOptions {

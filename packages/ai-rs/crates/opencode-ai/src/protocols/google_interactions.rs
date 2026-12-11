@@ -74,7 +74,7 @@ const OFFICE_DOCUMENT_MIME_TYPES: &[&str] = &[
     "application/vnd.oasis.opendocument.spreadsheet",
 ];
 
-/// Typed provider-native options for Google Interactions; unknown keys pass through unchanged.
+/// Typed provider-native options for Google Interactions. Raw JSON wire overrides go through `HttpOptions::body`.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[non_exhaustive]
 pub struct GoogleInteractionsOptions {

@@ -21,7 +21,7 @@ use crate::schema::options::{NativeOptions, deep_merge_json};
 use crate::transport::ExecutedResponse;
 use crate::transport::sse::{SseOptions, SseStream};
 
-/// Typed provider-native `generationConfig` options for Google Transcription; unknown keys pass through.
+/// Typed provider-native `generationConfig` options for Google Transcription. Raw JSON wire overrides go through `HttpOptions::body`.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct GoogleTranscriptionOptions {
     #[serde(

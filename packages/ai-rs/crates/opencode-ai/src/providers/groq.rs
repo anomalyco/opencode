@@ -1,4 +1,4 @@
-//! Groq inference provider (`groq::provider()`).
+//! Groq inference provider ([`Groq`]).
 //!
 //! Port of `packages/ai/src/providers/groq.ts`: defaults non-GPT-OSS models to
 //! `reasoning_format: "parsed"`, forwards `include_reasoning` on `openai/gpt-oss-*`,

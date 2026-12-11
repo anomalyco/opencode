@@ -66,7 +66,7 @@ impl OpenAiImageField {
 /// Custom sizing strategy converting `(aspect, resolution)` into wire JSON fields.
 pub type OpenAiImageSizing = Arc<dyn Fn(&ImageRequest) -> Option<Map<String, Value>> + Send + Sync>;
 
-/// Typed native options for OpenAI Images. Unknown keys pass through via `extra`.
+/// Typed options for OpenAI Images. Raw JSON wire overrides go through `HttpOptions::body`.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct OpenAiImageOptions {
     /// Size.

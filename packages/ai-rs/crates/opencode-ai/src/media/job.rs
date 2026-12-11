@@ -231,7 +231,7 @@ impl PollConfig {
     }
 }
 
-/// Polling and per-call runtime options for `generate_with` / `stream_with` on queued modalities.
+/// Polling and per-call runtime options for `generate` / `stream` call builders on queued modalities.
 #[derive(Clone, Default)]
 pub struct AwaitOptions {
     /// Poll.

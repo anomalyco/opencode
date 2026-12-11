@@ -1,4 +1,4 @@
-//! OpenRouter inference provider (`openrouter::provider()`).
+//! OpenRouter inference provider ([`OpenRouter`]).
 //!
 //! Port of `packages/ai/src/providers/openrouter.ts`:
 //! - Default `"chat-completions"` API with `gateway_cache`, `usage: { include: true }` default,

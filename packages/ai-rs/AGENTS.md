@@ -6,7 +6,7 @@
 
 - **Same capabilities, wire behavior, and cassettes.** `@opencode/ai` (`packages/ai`) and `opencode-ai` (`packages/ai-rs`) stay in sync on capabilities, wire formats, defaults, error classification, providers, models, and cassettes. Any behavioral, wire, or provider change ships in both libraries (in the same PR, or a linked follow-up PR opened at the same time).
 - **Idiomatic per language.** Rust uses Rust-idiomatic public API shapes rather than mirroring TypeScript literally. Every intentional public API divergence is listed under **Divergences from `@opencode/ai`** below — keep that list current.
-- **Mirrored examples.** Examples mirror each other (`packages/ai-rs/crates/opencode-ai/examples/<topic>_<name>.rs` ↔ `packages/ai/examples/<topic>/<name>.ts`) with the same `#region` ids and the same cassettes. Because `packages/ai-rs` is a virtual workspace, examples live flat inside `crates/opencode-ai/examples/` so Cargo auto-discovers them with no `[[example]]` entries and parallel PRs do not conflict on `Cargo.toml`. Each example file carries its own `#[cfg(test)]` cassette test, run in CI by `cargo test --examples` against the same cassette as the TS example.
+- **Mirrored examples.** Examples mirror each other (`packages/ai-rs/crates/opencode-ai/examples/<topic>_<name>.rs` ↔ `packages/ai/examples/<topic>/<name>.ts`) with the same `#region` ids and the same cassettes. Because `packages/ai-rs` is a virtual workspace, examples live flat inside `crates/opencode-ai/examples/` so Cargo auto-discovers them with no `[[example]]` entries and parallel PRs do not conflict on `Cargo.toml`. Each example file carries its own `#[cfg(test)]` cassette test, run in CI by `cargo test --examples` against the same cassette as the TS example. Intentional parity differences: Rust has 14 additional per-provider examples (`providers_alibaba.rs`, `providers_amazon_bedrock.rs`, `providers_anthropic.rs`, `providers_anthropic_cache.rs`, `providers_anthropic_compatible.rs`, `providers_anthropic_pdf.rs`, `providers_azure.rs`, `providers_google.rs`, `providers_google_vertex.rs`, `providers_meta.rs`, `providers_minimax.rs`, `providers_moonshot.rs`, `providers_tier1_fleet.rs`, `providers_zai.rs`) showcasing typed provider handles and options; TS has Effect-only `testing/test-ai.effect.ts`, `testing/test-llm.effect.ts`, and `tutorial.ts`.
 
 ## Divergences from `@opencode/ai`
 
@@ -50,7 +50,8 @@
 
 - **Single cassette store.** Cassettes live only in `packages/ai/test/fixtures/recordings/`. Replay them exactly and in place; never copy, edit, or re-record a cassette for one side only.
 - **Never loosen matching.** If a cassette fails to match in Rust, fix the Rust code rather than loosening the matcher. Any cassette change means both libraries' tests must pass.
-- **Run both test suites.** Before finishing a change in either library, run `cargo test` and `cargo test --examples` in `packages/ai-rs` and `bun test` in `packages/ai`. Keep `cargo fmt --check` and `cargo clippy --locked --workspace --all-targets --all-features -- -D warnings` clean in `packages/ai-rs`.
+- **Property tests (`tear-pbt`).** `crates/opencode-ai/src/property_tests.rs` and `crates/opencode-ai/tests/protocol_properties.rs` use `tear-pbt` to verify arbitrary chunk-boundary rechunking invariance across every streaming protocol decoder, partial JSON parsing, SSE/event-stream framing, and data URL parsing. They run automatically with `cargo test --locked --workspace --all-features`.
+- **Run both test suites.** Before finishing a change in either library, run `cargo test` and `cargo test --examples` in `packages/ai-rs` and `bun test` in `packages/ai`. Keep `cargo fmt --check`, `cargo clippy --locked --workspace --all-targets --all-features -- -D warnings`, and `RUSTDOCFLAGS='-D warnings' cargo doc --locked -p opencode-ai --all-features --no-deps` clean in `packages/ai-rs`.
 
 ## Fuzzing
 
@@ -62,3 +63,17 @@ cargo run --manifest-path fuzz/Cargo.toml --example seed-corpus  # seed corpora 
 cargo +nightly fuzz list                                         # list all fuzz targets
 cargo +nightly fuzz run sse_decoder -- -max_total_time=120       # run one target for 2 minutes
 ```
+
+## Releasing
+
+`opencode-ai` publishes to crates.io via GitHub Actions trusted publishing (OIDC) in `.github/workflows/release-ai-rs.yml` (never run `cargo publish` directly from a workstation):
+
+```bash
+# Rehearsal: runs fmt, clippy, tests, examples, rustdoc, and `cargo publish --dry-run`.
+gh workflow run release-ai-rs.yml --ref dev -f version=0.1.0
+
+# Publish to crates.io via crates.io trusted publishing (OIDC) in the `release` environment.
+gh workflow run release-ai-rs.yml --ref dev -f version=0.1.0 -f publish=true
+```
+
+The `version` input must match `packages/ai-rs/Cargo.toml` (`workspace.package.version`), and publishes only run on `refs/heads/dev` after the full verification job passes.

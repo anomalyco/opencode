@@ -1,4 +1,4 @@
-//! Alibaba Cloud Model Studio provider (`alibaba::provider(...)`).
+//! Alibaba Cloud Model Studio provider ([`Alibaba`]).
 //!
 //! Port of `packages/ai/src/providers/alibaba.ts`.
 

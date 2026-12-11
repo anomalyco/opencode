@@ -1,4 +1,4 @@
-//! OpenAI provider (`openai::provider()`, `openai::builder()`), serving OpenAI Responses
+//! OpenAI provider ([`OpenAi`], [`OpenAiBuilder`]), serving OpenAI Responses
 //! (default), Chat Completions, Speech, and Transcription with the bundled models.dev catalog.
 
 use std::sync::Arc;

@@ -36,7 +36,7 @@ const RESERVED_FORM_FIELDS: &[&str] = &[
     "stream",
 ];
 
-/// Typed provider-native options for OpenAI Transcription; unknown keys pass through unchanged.
+/// Typed provider-native options for OpenAI Transcription. Raw JSON wire overrides go through `HttpOptions::body`.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct OpenAiTranscriptionOptions {
     /// Chunking strategy.
