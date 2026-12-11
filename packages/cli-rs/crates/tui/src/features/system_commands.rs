@@ -19,7 +19,8 @@ pub fn install(tui: &Rc<Tui>) -> Vec<Disposer> {
             let _ = crate::features::links::open_url(DOCS);
             tui.dialogs.clear();
         })
-        .palette(),
+        .palette()
+        .words(&["manual"]),
         command("app.debug", "Toggle debug panel", |tui| {
             tui.app.toggle_debug_overlay();
             tui.dialogs.clear();

@@ -12,7 +12,8 @@ pub fn install(tui: &Rc<Tui>) {
         .title("Pair device")
         .group("System")
         .palette()
-        .slash(Slash::new("pair").aliases(["web"]));
+        .slash(Slash::new("pair").aliases(["web"]))
+        .words(&["remote control"]);
     tui.keymap.install("pair", [KeymapLayer::global(vec![command]), KeymapLayer::default().bindings(["server.pair"])]);
 }
 

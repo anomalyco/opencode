@@ -30,6 +30,7 @@ mod media;
 mod messages;
 mod models;
 mod navigate;
+mod palette;
 mod perf;
 mod permission;
 mod plugin_behave;

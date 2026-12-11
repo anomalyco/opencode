@@ -769,7 +769,9 @@ pub(crate) fn keyed_command(
         behave::as_user(!FLUSHING.with(Cell::get), || run(input, key)) == abi::interact::Handled::Consume
     })
     .enabled(enabled)
-    .bind(command.keybind.clone().map_or(Bind::Default, Bind::Key));
+    .bind(command.keybind.clone().map_or(Bind::Default, Bind::Key))
+    // What a plugin's command does is the plugin's to know.
+    .careful();
     // The keymap refuses an empty title, which a hidden command may have.
     if !command.title.trim().is_empty() {
         entry = entry.title(command.title.clone());

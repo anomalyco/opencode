@@ -298,8 +298,9 @@ fn install_commands(tui: &Rc<Tui>) {
         command("session.tab.previous", "Previous tab", false, Rc::new(|tui| cycle(tui, false, false))),
         command("session.tab.next_unread", "Next unread tab", false, Rc::new(|tui| cycle(tui, true, true))),
         command("session.tab.previous_unread", "Previous unread tab", false, Rc::new(|tui| cycle(tui, false, true))),
-        command("session.tab.close", "Close tab", true, Rc::new(|tui| close(tui, None))),
-        command("session.tab.reopen", "Reopen closed tab", true, Rc::new(|tui| reopen(tui, None))),
+        command("session.tab.close", "Close tab", true, Rc::new(|tui| close(tui, None))).careful(),
+        command("session.tab.reopen", "Reopen closed tab", true, Rc::new(|tui| reopen(tui, None)))
+            .words(&["undo close tab"]),
     ];
     commands.extend((0..10).map(|index| {
         command(

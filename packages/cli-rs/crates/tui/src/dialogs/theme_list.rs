@@ -11,7 +11,8 @@ pub fn install(tui: &Rc<Tui>) {
         .title("Switch theme")
         .group("System")
         .palette()
-        .slash("themes");
+        .slash("themes")
+        .words(&["colorscheme"]);
     tui.keymap
         .install("theme list", [KeymapLayer::global(vec![command]), KeymapLayer::default().bindings(["theme.switch"])]);
 }

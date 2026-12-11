@@ -157,14 +157,17 @@ pub fn layer(inner: &Rc<Inner>) -> KeymapLayer<FocusId> {
             }
             tui.dialogs.clear();
         })
-        .enabled(when(|_, tui| !tui.prompt.stash.is_empty())),
+        .enabled(when(|_, tui| !tui.prompt.stash.is_empty()))
+        .words(&["unstash"])
+        .careful(),
         command("prompt.stash.list", "Stash list", |prompt, tui| {
             crate::dialogs::stash::show(
                 tui,
                 Rc::new(bind!(prompt, |prompt, entry: &Value| show(&prompt, entry["prompt"].clone()))),
             );
         })
-        .enabled(when(|_, tui| !tui.prompt.stash.is_empty())),
+        .enabled(when(|_, tui| !tui.prompt.stash.is_empty()))
+        .words(&["drafts"]),
     ])
 }
 

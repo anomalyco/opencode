@@ -11,7 +11,9 @@ pub fn install(tui: &Rc<Tui>) {
         .title("Clear session")
         .group("Session")
         .palette()
-        .slash("clear");
+        .slash("clear")
+        .words(&["reset"])
+        .careful();
     tui.keymap.install("clear", [KeymapLayer::global(vec![command])]);
 }
 

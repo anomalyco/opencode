@@ -487,6 +487,7 @@ fn install_rail_command(tui: &Tui) {
     )
     .bind(Bind::Key("<leader>v".to_owned()))
     .title(if rail_hidden(tui) { "Show tabs" } else { "Hide tabs" })
+    .words(&["tab bar", "tab strip"])
     .group("Session")
     .enabled(enabled.clone())
     .palette_when(enabled);
