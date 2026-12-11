@@ -46,6 +46,8 @@ jobs:
       - run: cargo clippy --locked --workspace --all-targets --all-features -- -D warnings
       - run: cargo test --locked --workspace --all-features --no-fail-fast
       - run: cargo test --locked --workspace --all-features --examples --no-fail-fast
+      - run: cargo test --locked -p opencode-ai --no-fail-fast
+      - run: cargo test --locked -p opencode-ai --examples --no-fail-fast
       - name: Verify rustdoc (all features & minimal)
         env:
           RUSTDOCFLAGS: -D warnings
