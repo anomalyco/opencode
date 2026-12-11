@@ -93,7 +93,7 @@ fn switcher_story(s: &mut App, _: &mut Play<App>) {
 fn story_view(s: &App, p: &Pal) -> El {
     let panel_w = if s.route == Route::Home && s.fixture_run.variant == 3 { 900.0 } else { 720.0 };
     let page = match &*s.route {
-        Route::Draft(_) => view::draft_page(s, p, panel_w),
+        Route::Draft(_) => view::draft_page(s, p, (panel_w, 0.0)),
         Route::Session { id, .. } => view::session_page(s, p, id),
         Route::Home => view::home(s, p, [panel_w, 0.0], [0.0, 0.0]),
         Route::Automations => crate::automations::view::page(s, p, [panel_w, 0.0]),

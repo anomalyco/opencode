@@ -153,7 +153,7 @@ fn view(s: &App, p: &Pal) -> El {
     let draft_w = if wide { 1040.0 } else { 820.0 };
     let page = match &*s.route {
         Route::Session { id, .. } => crate::view::session_page(s, p, id),
-        _ => crate::view::draft_page(s, p, draft_w),
+        _ => crate::view::draft_page(s, p, (draft_w, 0.0)),
     };
     let mut stage_frame = crate::view::scope_draft_exit(s, frame(p, "story-new-session").h_full().max_h(680.0));
     if wide {

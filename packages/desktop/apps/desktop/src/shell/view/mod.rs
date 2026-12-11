@@ -211,7 +211,7 @@ pub fn app(s: &App, cx: &mut Cx<App>) -> El {
     inner = inner
         .children(s.kernel.overlay_dispatcher.render_all(s, cx))
         .children(crate::overlays::target::host_layers())
-        .children(splash::view(s, p, cx, zoom, reduced));
+        .children(splash::view(s, p, cx, safe, reduced));
     let root = el().key("zoom");
     // The app keeps clear of the safe area and the window's colour runs under it to the screen's
     // edge; the shell's surfaces reach under the side and bottom insets themselves (`shell`).
@@ -485,7 +485,7 @@ fn shell(s: &App, cx: &mut Cx<App>) -> El {
             ),
             Route::Automations => automations_region(s, p, [panel_sz.0, panel_sz.1]),
             Route::Session { id, .. } => session_page(s, p, id),
-            Route::Draft(_) => draft_region(s, p, panel_sz.0),
+            Route::Draft(_) => draft_region(s, p, panel_sz),
         } })
         .child(crate::dropzone::overlay(s, p, panel_sz)));
     let panel = if inset_l + inset_r > 0.0 {
@@ -692,10 +692,10 @@ fn home_region(s: &App, p: &Pal, panel_sz: [f32; 2], win_sz: [f32; 2]) -> El {
 }
 
 /// Top-level `Route::Draft` cached region.
-fn draft_region(s: &App, p: &Pal, panel_w: f32) -> El {
+fn draft_region(s: &App, p: &Pal, panel_sz: (f32, f32)) -> El {
     let inputs = (
         shell_region_stamp(p),
-        panel_w.to_bits(),
+        [panel_sz.0.to_bits(), panel_sz.1.to_bits()],
         session_view::style::dock_w().to_bits(),
         (s.narrow(), s.layout.narrow.sm()),
         crate::speech::listening(s),
@@ -714,7 +714,7 @@ fn draft_region(s: &App, p: &Pal, panel_w: f32) -> El {
             session_view::TimelineHost::reduced_motion(s),
         ),
     );
-    let page = rune::region_with("draft", inputs, || draft_page(s, p, panel_w));
+    let page = rune::region_with("draft", inputs, || draft_page(s, p, panel_sz));
     if *s.diag.debug {
         draft::apply_draft_root_transition(s, col().key("draft-debug-wrap"))
             .grow(1.0)
