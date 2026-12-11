@@ -8,7 +8,16 @@ pub mod background;
 pub mod fonts;
 pub mod knobs;
 pub mod language;
+pub mod renderer;
 pub mod text_rendering;
+
+#[cfg(any(target_os = "macos", target_arch = "wasm32"))]
+pub use renderer::effective_launch_renderer;
+#[cfg(all(not(target_arch = "wasm32"), not(target_os = "macos")))]
+pub use renderer::explicit_renderer_arg;
+pub use renderer::{
+    confirm_renderer_frame, launch_cpu_first, launch_renderer, renderer_override,
+};
 
 use std::cell::Cell;
 use std::sync::{Mutex, PoisonError};
@@ -125,7 +134,9 @@ fn apply_font_args(settings: &mut crate::settings::Settings) {
 /// `--color-theme <id>` paints a run in one of Desktop's themes (`themes::all`), `--scheme
 /// light|dark|system` in one of its modes; `--ui-font` and `--code-font` pick its fonts;
 /// `--text-renderer <name>` sets Text rendering (`text_rendering::TextRenderer::name`);
-/// `--table-look v2|legacy|flat` sets the Markdown table look.
+/// `--table-look v2|legacy|flat` sets the Markdown table look. `--renderer auto|gpu|cpu` is
+/// applied at window launch in `renderer::launch_renderer` without overriding `settings.renderer`
+/// so Settings continues to display the saved preference alongside the session override note.
 pub fn apply_args(app: &mut App) {
     let args = rune::extra_args();
     let value = |flag: &str| args.iter().position(|a| a == flag).and_then(|i| args.get(i + 1));
@@ -144,9 +155,11 @@ pub fn apply_args(app: &mut App) {
     apply_font_args(&mut app.settings);
 }
 
-/// Picks up a change in macOS's Reduce motion and registers on-demand bundled fonts when the
-/// `Terminal font` knob selects Commit Mono (redraw is triggered via `Tx::add_static_font`).
+/// Picks up a change in macOS's Reduce motion, finalizes any pending GPU-recovery settings reset
+/// once storage is ready, and registers on-demand bundled fonts when the `Terminal font` knob
+/// selects Commit Mono (redraw is triggered via `Tx::add_static_font`).
 pub fn poll(s: &mut App, tx: &mut Tx) -> bool {
+    renderer::poll_renderer_recovery();
     fonts::ensure_for_knobs(rune::Tracked::untracked(&s.diag.knobs).as_ref(), Some(tx));
     let system = s.appearance_state.motion.system.get();
     if system == s.appearance_state.motion.applied {
@@ -247,6 +260,11 @@ impl App {
     pub fn set_reduce_motion(&mut self, m: ReduceMotion) {
         self.change_settings(|s| s.reduce_motion = m);
         self.apply_reduce_motion();
+    }
+
+    /// Saves Settings › Appearance › Renderer (takes effect on next launch).
+    pub fn set_renderer(&mut self, renderer: crate::settings::Renderer) {
+        self.change_settings(|s| s.renderer = renderer);
     }
 
     /// Every theme in a menu from the Theme row's button, the current one checked.

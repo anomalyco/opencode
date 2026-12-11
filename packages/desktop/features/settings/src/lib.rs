@@ -38,8 +38,8 @@ pub use jobs::{SettingsJob, SettingsReply, SettingsRequest, apply_reply, execute
 pub use preferences::{PreferenceKey, PreferenceRow};
 pub use prefs::{BackgroundActivity, Choice, FileLinks, FollowUp, Navigation, Organize, QuestionSubmitKey, SOUNDS, Sounds, StartIn, TabGrouping, TimelineWidth, TitlebarPosition, Worktree};
 pub use types::{
-    CODE_FONTS, DockPlacement, FONT_SIZE_DEFAULT, FONT_SIZE_MAX, FONT_SIZE_MIN, Font, NotifyKind, NotifyKinds, ReduceMotion, Scheme, TERMINAL_FONTS, TabLayout, TerminalMarkShell, TextRenderer,
-    UI_FONTS, ZOOM_LEVELS, ZOOM_MAX, ZOOM_MIN, clamp_font_size, css_family, custom_name, font_index, step_zoom,
+    CODE_FONTS, DockPlacement, FONT_SIZE_DEFAULT, FONT_SIZE_MAX, FONT_SIZE_MIN, Font, NotifyKind, NotifyKinds, ReduceMotion, Renderer, RendererOverride, Scheme, TERMINAL_FONTS, TabLayout,
+    TerminalMarkShell, TextRenderer, UI_FONTS, ZOOM_LEVELS, ZOOM_MAX, ZOOM_MIN, clamp_font_size, css_family, custom_name, font_index, step_zoom,
 };
 
 pub const OVERLAY_ID: &str = "dialog.settings";
@@ -78,6 +78,8 @@ pub struct Settings {
     pub reduce_motion: ReduceMotion,
     /// Appearance › Text rendering: how Rune rasterises text ([`TextRenderer`]).
     pub text_renderer: TextRenderer,
+    /// Appearance › Renderer: whether Rune draws on the GPU, CPU, or picks automatically ([`Renderer`]).
+    pub renderer: Renderer,
     /// The terminal's font, an index into [`TERMINAL_FONTS`].
     pub terminal_font: usize,
     /// Indexes into [`UI_FONTS`] and [`CODE_FONTS`], saved by name.
@@ -218,6 +220,7 @@ impl Default for Settings {
             theme: opencode_ui::themes::DEFAULT.into(),
             reduce_motion: ReduceMotion::default(),
             text_renderer: TextRenderer::default(),
+            renderer: Renderer::default(),
             terminal_font: 3,
             ui_font: 0,
             code_font: 0,
@@ -315,7 +318,7 @@ impl Settings {
     }
 
     fn to_json_base(&self) -> Value {
-        let mut m = Map::with_capacity(42);
+        let mut m = Map::with_capacity(43);
         m.insert("showAgentPicker".into(), json!(self.show_agent));
         m.insert("appearance".into(), json!(self.scheme.name()));
         m.insert("foldUserMessages".into(), json!(self.fold_user));
@@ -325,6 +328,7 @@ impl Settings {
         m.insert("theme".into(), json!(self.theme));
         m.insert("reduceMotion".into(), json!(self.reduce_motion.name()));
         m.insert("textRenderer".into(), json!(self.text_renderer.name()));
+        m.insert("renderer".into(), json!(self.renderer.name()));
         m.insert("terminalFont".into(), json!(self.terminal_font));
         m.insert("uiFont".into(), json!(if self.ui_font_name.is_empty() { UI_FONTS[self.ui_font.min(UI_FONTS.len() - 1)].name } else { self.ui_font_name.as_str() }));
         m.insert("codeFont".into(), json!(if self.code_font_name.is_empty() { CODE_FONTS[self.code_font.min(CODE_FONTS.len() - 1)].name } else { self.code_font_name.as_str() }));
@@ -382,6 +386,7 @@ impl Settings {
             theme: theme_id(v["theme"].as_str().unwrap_or_default()),
             reduce_motion: ReduceMotion::parse(v["reduceMotion"].as_str()),
             text_renderer: TextRenderer::parse(v["textRenderer"].as_str()),
+            renderer: Renderer::parse(v["renderer"].as_str()),
             terminal_font: v["terminalFont"].as_u64().map_or(3, |i| (i as usize).min(TERMINAL_FONTS.len() - 1)),
             ui_font: font_index(&UI_FONTS, ui_font),
             code_font: font_index(&CODE_FONTS, code_font),

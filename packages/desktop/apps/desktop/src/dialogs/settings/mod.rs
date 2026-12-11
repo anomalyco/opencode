@@ -147,6 +147,8 @@ impl SettingsHost for App {
         fn set_terminal_font(&mut self, index: usize, custom_name: &str, tx: &mut Tx);
         fn set_reduce_motion(&mut self, mode: ReduceMotion);
         fn set_text_renderer(&mut self, renderer: TextRenderer);
+        fn set_renderer(&mut self, renderer: Renderer);
+        fn active_renderer(&self) -> rune::RendererKind;
         fn integrations(&self, dir: Option<&str>) -> Option<&[std::sync::Arc<Integration>]>;
         fn open_connect(&mut self, provider: Option<&str>, from_settings: bool, tx: &mut Tx);
         fn sync_mcp(&mut self, dir: &str);
@@ -217,6 +219,33 @@ impl SettingsHost for App {
             crate::text_rendering::Rendering::FellBack { reason, .. } if !reason.is_empty() => Some(reason),
             _ => None,
         }
+    }
+
+    fn launch_renderer(&self) -> Renderer {
+        crate::appearance::launch_renderer()
+    }
+
+    fn renderer_override(&self) -> Option<RendererOverride> {
+        crate::appearance::renderer_override()
+    }
+
+    fn relaunch(&mut self, tx: &mut Tx) {
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            if !self.persists() {
+                crate::status_toast::say(
+                    self,
+                    opencode_i18n::t!("rune.renderer.restartUnavailable.title"),
+                    opencode_i18n::t!("rune.renderer.restartUnavailable.description"),
+                );
+                return;
+            }
+            crate::storage::flush(opencode_storage::FlushReason::Close, true);
+            crate::background_notice::mark_relaunch();
+            tx.relaunch();
+        }
+        #[cfg(target_arch = "wasm32")]
+        let _ = tx;
     }
 
     fn play_sound(&mut self, id: &str) {

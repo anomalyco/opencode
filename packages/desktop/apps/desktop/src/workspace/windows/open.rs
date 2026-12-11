@@ -175,6 +175,9 @@ pub fn open_rest(_s: &App) -> Option<std::time::Duration> {
 /// it ends at once (`rune::fast_exit`).
 #[cfg(not(target_arch = "wasm32"))]
 pub fn launch() {
+    // `rune::RunOptions` in the pinned Rune revision does not expose a process-level `cpu_first`
+    // option yet; each window returned by the factory configures `.cpu_first(launch_cpu_first())`
+    // through `crate::rune_app`.
     rune::run_windows(move |displays: &[Display]| {
         *DISPLAYS.lock().unwrap_or_else(|e| e.into_inner()) = displays.to_vec();
         let (ids, fresh) = store::launch_ids();
@@ -314,6 +317,7 @@ fn window(mut w: Window, frame: Option<Frame>) -> WindowSpec<App> {
             crate::files::trace::frame(f);
         })
         .on_frame_drawn(move |rt| {
+            crate::appearance::confirm_renderer_frame();
             if let Some(hz) = display_hz.get() {
                 rt.state.set_display_hz(hz);
                 rt.state.workspace_panes.browser.host.set_display_hz(hz);

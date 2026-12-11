@@ -354,6 +354,7 @@ pub(super) fn spawn_os_window(params: SpawnParams) -> (WindowHandle, AppHandle<A
     let mut rune_app = rune::App::new(app_spec)
         .gpu_backend(rune::GpuBackend::Metal)
         .color_scheme(scheme.color_scheme())
+        .cpu_first(crate::appearance::launch_cpu_first())
         .init(move || {
             let mut app = App { kernel: crate::kernel::build(), ..App::default() };
             *app.window = crate::windows::Window::unsaved();

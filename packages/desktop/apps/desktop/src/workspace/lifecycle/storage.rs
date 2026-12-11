@@ -95,6 +95,9 @@ static WAKERS: Mutex<Vec<Waker>> = Mutex::new(Vec::new());
 /// The boot packet's size and, of it, the plugin values', for the launch trace.
 #[cfg(not(target_arch = "wasm32"))]
 static BOOT_BYTES: std::sync::OnceLock<(usize, usize)> = std::sync::OnceLock::new();
+/// Set with `Release` once `Effect::Adopt` finishes applying every queued boot write to storage.
+#[cfg(not(target_arch = "wasm32"))]
+static BOOT_WRITES_DRAINED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
 fn step(phase: Phase, event: Event) -> (Phase, Option<Effect>) {
     match (phase, event) {
@@ -186,6 +189,8 @@ fn send(event: Event) {
         Some(Effect::Adopt(storage, queued, _, frame)) => {
             let notify = NotifyReady;
             queued.apply(&storage);
+            #[cfg(not(target_arch = "wasm32"))]
+            BOOT_WRITES_DRAINED.store(true, std::sync::atomic::Ordering::Release);
             drop(notify);
             if matches!(frame, Frame::Presented) { notify_presented(storage); }
         }
@@ -597,6 +602,22 @@ pub fn flush(reason: FlushReason, wait: bool) {
     }
     let Some(storage) = ready_storage() else { return };
     storage.flush(reason, if wait { Duration::from_secs(2) } else { Duration::ZERO });
+}
+
+/// Whether every write queued during boot has been applied to backing storage (`Effect::Adopt`).
+#[cfg(not(target_arch = "wasm32"))]
+pub fn boot_writes_drained() -> bool {
+    BOOT_WRITES_DRAINED.load(std::sync::atomic::Ordering::Acquire)
+}
+
+/// Synchronously flushes queued writes to on-disk storage and returns `true` only when durability
+/// is confirmed (on-disk storage is ready, the flush did not time out, no write trouble occurred,
+/// and the writer confirmed either a clean state or committed rows).
+#[cfg(not(target_arch = "wasm32"))]
+pub fn flush_confirmed(reason: FlushReason) -> bool {
+    let Some(storage) = ready_storage() else { return false };
+    let report = storage.flush(reason, Duration::from_secs(2));
+    !report.timed_out && opencode_storage::write_trouble().is_none() && (report.clean || report.rows > 0)
 }
 
 /// The app is ending: every queued row lands, the WAL is checkpointed when it holds writes, and

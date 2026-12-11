@@ -128,6 +128,7 @@ pub(crate) fn active_zoom(user_zoom: f32, font_scale: f32) -> f32 {
 /// into the device scale, so every size, border, icon and motion is the zoomed one.
 pub fn app(s: &App, cx: &mut Cx<App>) -> El {
     s.bump_view_runs();
+    s.set_active_renderer(cx.renderer_kind());
     rune::Tracked::untracked(&s.plugins).shared.images.borrow().sync_frame(s.view_runs());
     let a11y_active = cx.a11y_active();
     if let Some(term) = s.kernel.slots.try_untracked(&crate::terminal::TERMINAL) {
@@ -762,11 +763,13 @@ pub(super) fn settings_region(s: &App, p: &Pal, settings_sz: (f32, f32)) -> El {
         .then(crate::settings::about_others);
     let shortcuts_ver = matches!(active_page, crate::settings::pages::Page::Shortcuts)
         .then(crate::plugin_host::contrib::epoch);
+    let active_renderer = matches!(active_page, crate::settings::pages::Page::Appearance)
+        .then(|| s.active_renderer());
     let inputs = (
         shell_region_stamp(p),
         [settings_sz.0.to_bits(), settings_sz.1.to_bits()],
         crate::speech::listening(s),
-        (updater_rev, about_others, shortcuts_ver, project_servers_stamp()),
+        (updater_rev, about_others, shortcuts_ver, active_renderer, project_servers_stamp()),
         crate::plugin_host::ui::view::settings_surfaces_version(s),
         ["settings", "settings-nav-groups", "settings-about-notices", "settings-theme-picker-scroll", "settings-results-scroll"]
             .map(|k| opencode_ui::scroller::gutter(k) > 0.0),

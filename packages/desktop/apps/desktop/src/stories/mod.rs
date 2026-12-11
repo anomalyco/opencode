@@ -306,6 +306,8 @@ fn fresh(real: &App) -> App {
     w.settings.theme = real.settings.theme.clone();
     (w.settings.ui_font, w.settings.code_font) = (real.settings.ui_font, real.settings.code_font);
     w.settings.text_renderer = real.settings.text_renderer;
+    w.settings.renderer = real.settings.renderer;
+    w.set_active_renderer(real.active_renderer());
     w.settings.readability = real.settings.readability;
     *w.clock = *real.clock;
     // Relative times read as the fixture has them, however long the app has run.

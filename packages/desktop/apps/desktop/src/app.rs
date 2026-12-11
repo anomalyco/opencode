@@ -46,10 +46,14 @@ pub(crate) struct ViewRuns(pub(crate) std::cell::Cell<u64>);
 /// `TimelineHost::display_hz` to pace streaming text bursts with the display cadence.
 #[derive(Default)]
 pub(crate) struct DisplayHz(pub(crate) std::cell::Cell<Option<f64>>);
+/// Active renderer backing this window (`Cx::renderer_kind`), updated on each root view pass.
+#[derive(Default)]
+pub(crate) struct ActiveRenderer(pub(crate) std::cell::Cell<rune::RendererKind>);
 
 pub(crate) static OUTPUT_ERRORS: Slot<OutputErrors> = Slot::new();
 pub(crate) static VIEW_RUNS: Slot<ViewRuns> = Slot::new();
 pub(crate) static DISPLAY_HZ: Slot<DisplayHz> = Slot::new();
+pub(crate) static ACTIVE_RENDERER: Slot<ActiveRenderer> = Slot::new();
 /// Per-code-block soft-wrap overrides keyed by `"{row_key}:{block_index}"` (the timeline's Wrap button).
 pub(crate) static CODE_WRAP: Slot<HashMap<String, bool>> = Slot::new();
 /// This window's display math: its wake when an equation finishes, and its say in when cached
@@ -222,6 +226,16 @@ impl App {
     pub(crate) fn bump_view_runs(&self) {
         if let Some(r) = self.kernel.slots.try_untracked(&VIEW_RUNS) {
             r.0.set(r.0.get().wrapping_add(1));
+        }
+    }
+
+    pub(crate) fn active_renderer(&self) -> rune::RendererKind {
+        self.kernel.slots.try_untracked(&ACTIVE_RENDERER).map_or(rune::RendererKind::Gpu, |r| r.0.get())
+    }
+
+    pub(crate) fn set_active_renderer(&self, kind: rune::RendererKind) {
+        if let Some(r) = self.kernel.slots.try_untracked(&ACTIVE_RENDERER) {
+            r.0.set(kind);
         }
     }
 

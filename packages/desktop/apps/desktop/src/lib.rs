@@ -394,7 +394,9 @@ pub(crate) const SETTINGS_UNFOCUSED_FPS: f32 = 15.0;
 /// The app as it runs: its history, its storybook (⌘⇧D), its window chrome, and Rune's native
 /// Metal backend (`RUNE_GPU_BACKEND=wgpu` draws with wgpu again, no rebuild).
 pub(crate) fn rune_app(spec: AppSpec<App>) -> rune::App<App> {
-    let app = rune::App::new(spec).color_scheme(appearance::launch_color_scheme());
+    let app = rune::App::new(spec)
+        .color_scheme(appearance::launch_color_scheme())
+        .cpu_first(appearance::launch_cpu_first());
     // Office pages draw their Vello scenes into effect slots, and the new-session Easter egg its
     // pins and lodger; a window without one draws as Rune's default frame does.
     let app = app.compositor(compositor::AppCompositor::default());
@@ -636,7 +638,10 @@ pub fn run_native() {
     }
     telemetry::startup("launch.platform", rune_mac::launch);
     telemetry::startup("launch.notifications", notifications::identify);
-    telemetry::startup("launch.gpu", rune::prewarm_gpu);
+    #[cfg(not(target_os = "macos"))]
+    if appearance::explicit_renderer_arg() != Some(settings::Renderer::Cpu) {
+        telemetry::startup("launch.gpu", rune::prewarm_gpu);
+    }
     // Windows: no GPU before the first frame. Rune paints it on the CPU and makes the window's GPU
     // on a below-normal thread once it's on screen, then hands over. Warming the GPU here put its
     // driver loads beside the launch's: the first frame came 8 ms and the first input 15 ms later
@@ -648,6 +653,14 @@ pub fn run_native() {
     telemetry::startup("launch.icon", launch::apply_app_icon);
     if !headless() {
         launch::defer();
+        // macOS: skip the desktop app's early `prewarm_gpu()` call when `Renderer::Cpu` or
+        // `RUNE_CPU_FIRST=only` is active, after `launch::defer()` so the launch cache isn't
+        // frozen early (`rune::run_windows`'s internal `LaunchConfig::for_windows` prewarm awaits
+        // `RunOptions::cpu_first` upstream in `rune`).
+        #[cfg(target_os = "macos")]
+        if appearance::effective_launch_renderer() != settings::Renderer::Cpu {
+            telemetry::startup("launch.gpu", rune::prewarm_gpu);
+        }
         rune::marks::mark("windows.launch");
         // Quitting ends the process right after `quit_last`: no window, GPU device or allocation
         // is torn down (on Windows that was the graphics drivers' detach, hundreds of ms).
@@ -661,6 +674,10 @@ pub fn run_native() {
     // wait for `on_ready`, which only a realtime run calls (after its first frame).
     if harness_writes() && realtime() {
         launch::defer();
+    }
+    #[cfg(target_os = "macos")]
+    if appearance::effective_launch_renderer() != settings::Renderer::Cpu {
+        telemetry::startup("launch.gpu", rune::prewarm_gpu);
     }
     let perf_handle = crate::shell::perf::WindowHandle::new();
     let perf_init = perf_handle.clone();
@@ -698,6 +715,7 @@ pub fn run_native() {
             files::trace::frame(f);
         })
         .on_frame_drawn(move |rt| {
+            appearance::confirm_renderer_frame();
             if let Some(hz) = display_hz.get() {
                 rt.state.set_display_hz(hz);
                 rt.state.workspace_panes.browser.host.set_display_hz(hz);
@@ -751,6 +769,7 @@ pub mod web_api {
     #[cfg(feature = "web-preview")]
     pub fn new_preview_app() -> App { App::new_preview() }
     pub fn launch_families() -> (&'static str, &'static str) { crate::appearance::launch_families() }
+    pub fn launch_cpu_only() -> bool { crate::appearance::effective_launch_renderer().cpu_first() == rune::CpuFirst::Only }
     pub fn spec(init: fn() -> App) -> AppSpec<App> { crate::spec(init) }
     pub fn rune_app(spec: AppSpec<App>) -> rune::App<App> { crate::rune_app(spec) }
     pub fn poll(s: &mut App, now: f64, tx: &mut Tx) -> bool { crate::poll(s, now, tx) }

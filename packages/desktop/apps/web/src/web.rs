@@ -131,6 +131,10 @@ pub fn start(password: Option<String>) {
         let _ = password;
         preview::init(preview::parse_target());
         web_api::init_features();
+        let cpu_only = cpu_only || web_api::launch_cpu_only();
+        if cpu_only {
+            opencode_ui::style::set_permanent_cpu_canvas(true);
+        }
         // Zero-backend preview: leave storage strictly in-memory (no localStorage/IndexedDB open,
         // no live discovery, no first reads, no pagehide flush).
         let app_spec = rune::AppSpec {
@@ -177,6 +181,10 @@ pub fn start(password: Option<String>) {
         // The app's state: the browser's storage, as the database is natively.
         web_api::init_features();
         web_api::storage_start();
+        let cpu_only = cpu_only || web_api::launch_cpu_only();
+        if cpu_only {
+            opencode_ui::style::set_permanent_cpu_canvas(true);
+        }
         // Start the reads before the first view. If they are already in, setup can connect here.
         web_api::launch_defer();
         web_api::launch_start_first_reads();

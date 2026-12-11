@@ -605,5 +605,19 @@
   "rune.settings.shortcuts.leader.off": "Off",
   "rune.settings.shortcuts.leader.clear": "Clear",
   "rune.server.remove.title": "Remove {{server}}?",
-  "rune.server.remove.description": "It leaves your server list. Its projects and sessions stay on the server, and you can add it again by its address."
+  "rune.server.remove.description": "It leaves your server list. Its projects and sessions stay on the server, and you can add it again by its address.",
+  "rune.renderer.title": "Renderer",
+  "rune.renderer.description": "Choose how OpenCode draws on your screen. Automatic picks the best option for most computers. CPU can use less memory and help on older devices, virtual machines, or remote desktops, while GPU handles visual effects best. Restart OpenCode to apply changes.",
+  "rune.renderer.description.web": "Choose how OpenCode draws on your screen. Automatic picks the best option for most browsers. CPU can use less memory when hardware graphics aren't available, while GPU handles visual effects best. Reload this page to apply changes.",
+  "rune.renderer.auto": "Automatic",
+  "rune.renderer.gpu": "GPU",
+  "rune.renderer.cpu": "CPU",
+  "rune.renderer.active.gpu": "Currently using GPU.",
+  "rune.renderer.active.cpu": "Currently using CPU.",
+  "rune.renderer.active.gpuForEffect": "Currently using GPU (switched automatically for a visual effect).",
+  "rune.renderer.override.env": "Using {{mode}} for this session via RUNE_CPU_FIRST.",
+  "rune.renderer.override.flag": "Using {{mode}} for this session via --renderer.",
+  "rune.renderer.restart": "Restart to apply",
+  "rune.renderer.restartUnavailable.title": "Restart unavailable in preview",
+  "rune.renderer.restartUnavailable.description": "Renderer changes aren't saved in fixture or demo sessions."
 }

@@ -28,7 +28,7 @@ use opencode_kit::model::Model;
 use crate::Settings;
 use crate::jobs::SettingsJob;
 use crate::pages;
-use crate::types::{ReduceMotion, TabLayout, TextRenderer};
+use crate::types::{ReduceMotion, Renderer, RendererOverride, TabLayout, TextRenderer};
 
 /// Object-safe host boundary for the Settings screen, preferences, search, and all built-in pages.
 pub trait SettingsHost: opencode_kernel::AppEnv + opencode_kernel::AppFeedback + opencode_kernel::AppOverlays {
@@ -166,6 +166,30 @@ pub trait SettingsHost: opencode_kernel::AppEnv + opencode_kernel::AppFeedback +
     }
     fn text_rendering_fallback_reason(&self) -> Option<&'static str> {
         None
+    }
+    /// Persists Appearance › Renderer. Writes inline rather than delegating to `change_settings`
+    /// because `self` inside a default trait method is `&mut Self` where `Self: ?Sized`.
+    fn set_renderer(&mut self, renderer: Renderer) {
+        let before = self.settings().to_json();
+        self.settings_mut().renderer = renderer;
+        crate::persist_settings_diff(self.persists(), &before, self.settings());
+        self.on_settings_changed();
+    }
+    /// Active rendering backend backing this window (`Cx::renderer_kind`).
+    fn active_renderer(&self) -> rune::RendererKind {
+        rune::RendererKind::Gpu
+    }
+    /// Renderer preference captured when this session launched, for restart detection.
+    fn launch_renderer(&self) -> Renderer {
+        Renderer::default()
+    }
+    /// Active session override from `RUNE_CPU_FIRST` or `--renderer`, if any.
+    fn renderer_override(&self) -> Option<RendererOverride> {
+        None
+    }
+    /// Saves pending state and relaunches the app (`Tx::relaunch`).
+    fn relaunch(&mut self, tx: &mut Tx) {
+        tx.relaunch();
     }
     fn play_sound(&mut self, _id: &str) {}
     fn developer_section(&self, _p: &Pal) -> Option<El> {

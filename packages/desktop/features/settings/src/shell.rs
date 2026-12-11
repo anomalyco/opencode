@@ -200,6 +200,7 @@ fn content_region_inputs(s: &dyn SettingsHost, p: &Pal, page: &Page) -> u64 {
         Page::Appearance => (
             opencode_ui::themes::generation(),
             opencode_ui::scroller::gutter("settings-theme-picker-scroll") > 0.0,
+            s.active_renderer(),
         )
             .hash(&mut h),
         Page::Shortcuts => (
