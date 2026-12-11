@@ -1380,6 +1380,83 @@ fn plan_tool_updates_with(
     }
 }
 
+/// Meta's Muse models share Meta's Responses quirks directly or through a gateway (OpenCode Zen, OpenRouter). The
+/// model carries no lab or family, and a gateway's base URL isn't Meta's, so the provider and model ID are the signal.
+pub(crate) fn served_by_meta(request: &Request) -> bool {
+    if request.model.provider() == "meta" {
+        return true;
+    }
+    let id = request.model.id().to_ascii_lowercase();
+    id.starts_with("muse-") || id.contains("/muse-")
+}
+
+/// Workaround: Meta's Responses API takes media only in user messages and can't see video or audio in a tool output
+/// (it rejects audio with "input[N].output[M] did not match any supported type";
+/// <https://dev.meta.ai/docs/media-understanding>). Moves both to a user message after the complete result batch; the
+/// output keeps its text.
+pub(crate) fn attach_tool_media(items: Vec<Value>) -> Vec<Value> {
+    let mut input: Vec<Value> = Vec::with_capacity(items.len());
+    let mut media: Vec<Value> = Vec::new();
+    let flush = |media: &mut Vec<Value>, input: &mut Vec<Value>| {
+        if !media.is_empty() {
+            input.push(serde_json::json!({
+                "type": "message",
+                "role": "user",
+                "content": std::mem::take(media),
+            }));
+        }
+    };
+    for mut item in items {
+        let is_output = matches!(
+            item.get("type").and_then(Value::as_str),
+            Some("function_call_output" | "custom_tool_call_output")
+        );
+        if !is_output {
+            flush(&mut media, &mut input);
+            input.push(item);
+            continue;
+        }
+        if let Some(obj) = item.as_object_mut()
+            && obj.get("output").is_some_and(Value::is_array)
+            && let Some(Value::Array(arr)) = obj.remove("output")
+        {
+            let (moved, kept): (Vec<Value>, Vec<Value>) = arr.into_iter().partition(is_moved_media);
+            let next_output = if kept.is_empty() && !moved.is_empty() {
+                let videos = moved
+                    .iter()
+                    .filter(|p| p.get("type").and_then(Value::as_str) == Some("input_video"))
+                    .count();
+                let label = if videos == moved.len() {
+                    "Video"
+                } else if videos > 0 {
+                    "Media"
+                } else {
+                    "Audio"
+                };
+                Value::String(format!("{label} attached in the following user message."))
+            } else {
+                Value::Array(kept)
+            };
+            media.extend(moved);
+            obj.insert("output".into(), next_output);
+        }
+        input.push(item);
+    }
+    flush(&mut media, &mut input);
+    input
+}
+
+fn is_moved_media(part: &Value) -> bool {
+    match part.get("type").and_then(Value::as_str) {
+        Some("input_video" | "input_audio") => true,
+        Some("input_file") => part
+            .get("file_data")
+            .and_then(Value::as_str)
+            .is_some_and(|data| data.to_ascii_lowercase().starts_with("data:audio/")),
+        _ => false,
+    }
+}
+
 #[cfg(test)]
 mod flatten_tools_tests {
     use crate::schema::tools::{ToolDefinition, ToolEntry, ToolNamespace};

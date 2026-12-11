@@ -413,6 +413,9 @@ fn encode_request_inner(
         }));
     }
     lower_messages(request, adapter, &custom, &mut input)?;
+    if crate::protocols::shared::served_by_meta(request) {
+        input = crate::protocols::shared::attach_tool_media(input);
+    }
 
     let mut body = Map::new();
     body.insert(
@@ -806,10 +809,7 @@ fn lower_messages(
     input: &mut Vec<Value>,
 ) -> Result<()> {
     let key = request.model.metadata_key();
-    let model_lower = request.model.id().to_ascii_lowercase();
-    let rejects_pending_commentary = request.model.provider() == "meta"
-        || model_lower.starts_with("muse-")
-        || model_lower.contains("/muse-");
+    let rejects_pending_commentary = crate::protocols::shared::served_by_meta(request);
 
     for message in &request.messages {
         match message {
