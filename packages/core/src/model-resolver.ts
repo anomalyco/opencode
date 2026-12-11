@@ -364,18 +364,15 @@ const defaultEncoding = (
 
 // Connection settings a provider's plugin sets or reads for the whole provider, which only its own package paths take.
 // Its models on other packages (Azure's Claude models on anthropic-compatible) would send them as provider options.
-const CONNECTION_SETTINGS: Record<string, { package: string; keys: ReadonlyArray<string> }> = {
-  [Provider.ID.azure]: {
-    package: "@opencode/ai/providers/azure",
-    keys: ["resourceName", "apiVersion", "useDeploymentBasedUrls"],
-  },
-  [Provider.ID.googleVertex]: { package: "@opencode/ai/providers/google-vertex", keys: ["project", "location"] },
-  "cloudflare-workers-ai": { package: "@opencode/ai/providers/cloudflare-workers-ai", keys: ["accountId"] },
+const CONNECTION_SETTINGS: Record<string, ReadonlyArray<string>> = {
+  [Provider.ID.azure]: ["resourceName", "apiVersion", "useDeploymentBasedUrls"],
+  [Provider.ID.googleVertex]: ["project", "location"],
+  "cloudflare-workers-ai": ["accountId"],
 }
 
 const foreignConnectionKeys = (model: RuntimeInfo, specifier: string) => {
-  const connection = CONNECTION_SETTINGS[model.providerID]
-  return connection === undefined || specifier.startsWith(connection.package) ? [] : connection.keys
+  const keys = CONNECTION_SETTINGS[model.providerID]
+  return keys === undefined || ProviderPackages.get(specifier)?.provider === model.providerID ? [] : keys
 }
 
 /** Settings and package loading shared by every model type: credentials, variables, canonical provider, overlays. */

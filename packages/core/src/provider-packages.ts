@@ -5,9 +5,10 @@ import {
   GENERATED_PROVIDER_PACKAGES,
   type AuthKind,
   type GeneratedProviderPackage,
+  type ModelKind,
 } from "./provider-packages.generated.js"
 
-export type { AuthKind, GeneratedProviderPackage }
+export type { AuthKind, GeneratedProviderPackage, ModelKind }
 export type Spec = GeneratedProviderPackage
 
 /**
@@ -34,6 +35,10 @@ export function get(specifier: string | undefined): GeneratedProviderPackage | u
   const key = resolveExact(specifier)
   if (key === undefined || !Object.hasOwn(GENERATED_PROVIDER_PACKAGES, key)) return undefined
   return GENERATED_PROVIDER_PACKAGES[key]
+}
+
+export function has(specifier: string | undefined): boolean {
+  return get(specifier) !== undefined
 }
 
 /** Lazy module loader for a bundled `@opencode/ai/providers/*` specifier (accepts old `@opencode-ai/ai/` scope). */
@@ -89,4 +94,53 @@ export function oauthTokenKey(specifier: string): "authToken" | "accessToken" | 
   if (auth === "auth-token") return "authToken"
   if (auth === "access-token") return "accessToken"
   return "apiKey"
+}
+
+/**
+ * Whether a bundled `@opencode/ai` package serves the given catalog model type (`chat`, `image`, `decision`, ...).
+ * Reads `kind` declared by `@opencode/ai`'s `Model.kind` (`language` mapped to `chat`), never the package path spelling.
+ */
+export function serves(specifier: string | undefined, type: string): boolean {
+  return get(AISDKNative.packageName(specifier))?.kind === type
+}
+
+// Packages whose URL must be built from provider settings instead of taking models.dev's template `base_url`.
+// Passing a catalog `base_url` would override setting-derived endpoints (or Express Mode / deployment URLs).
+const BUILDS_OWN_URL: ReadonlySet<string> = new Set([
+  // Bedrock Converse builds `bedrock-runtime.<region>.amazonaws.com` from `region` (Mantle keeps per-model catalog URLs).
+  "@opencode/ai/providers/amazon-bedrock",
+  // Azure builds its resource/Foundry/deployment URLs from `resourceName`, `apiVersion`, and `useDeploymentBasedUrls`.
+  "@opencode/ai/providers/azure/chat",
+  "@opencode/ai/providers/azure/images",
+  "@opencode/ai/providers/azure/messages",
+  "@opencode/ai/providers/azure/responses",
+  // Cloudflare AI Gateway and Workers AI build account/gateway URLs from `accountId` and `gatewayId`.
+  "@opencode/ai/providers/cloudflare-ai-gateway",
+  "@opencode/ai/providers/cloudflare-ai-gateway/decisions",
+  "@opencode/ai/providers/cloudflare-workers-ai",
+  "@opencode/ai/providers/cloudflare-workers-ai/decisions",
+  "@opencode/ai/providers/cloudflare-workers-ai/images",
+  // Google Vertex builds project/location, tuned-endpoint, and Express Mode URLs from `project`, `location`, and auth mode.
+  "@opencode/ai/providers/google-vertex/gemini",
+  "@opencode/ai/providers/google-vertex/images",
+  "@opencode/ai/providers/google-vertex/interactions-images",
+  "@opencode/ai/providers/google-vertex/messages",
+  // AI SDK packages whose own SDK reads deployment/region URLs from provider config and env.
+  ...AISDKNative.SAP_AI_CORE_PACKAGES.map(AISDKNative.aisdk),
+  AISDKNative.aisdk("watsonx-ai-provider"),
+])
+
+/** Whether models.dev must drop its template `base_url` so the package builds its own URL from provider settings. */
+export function buildsOwnURL(specifier: string): boolean {
+  return BUILDS_OWN_URL.has(specifier)
+}
+
+/**
+ * Whether models.dev should pass `{ provider: providerID }` into model settings so generic compatible
+ * packages report the real host ID. Uses `@opencode/ai`'s declared `idFromSettings` (scoped to the two
+ * root chat/messages entrypoints to preserve exact snapshot parity until subpath injection lands).
+ */
+export function injectsProviderID(specifier: string | undefined): boolean {
+  const spec = get(specifier)
+  return Boolean(spec?.idFromSettings && (spec.api === "chat-completions" || spec.api === "messages"))
 }

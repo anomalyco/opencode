@@ -317,7 +317,7 @@ const zaiChat: Protocol = (model, support) => {
   const version = /glm-?(\d+)(?:(?:[.-]|p)(\d+))?/.exec(id)
   const major = Number(version?.[1])
   const minor = Number(version?.[2] ?? 0)
-  const coding = model.package?.includes("zai-coding-plan") ?? false
+  const coding = ProviderPackages.get(model.package)?.provider === "zai-coding-plan"
   const latest = coding || !Number.isFinite(major) || major > 5 || (major === 5 && minor >= 3)
   const effort = major === 5 && minor === 2
   if (support.type === "toggle" || (!latest && !effort && support.type === "effort" && support.values === undefined)) {
