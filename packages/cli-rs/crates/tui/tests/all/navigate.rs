@@ -351,6 +351,13 @@ fn message_navigation_aligns_messages_with_the_top() {
     h.app.resize(100, 25);
     let screen = settle(&h, h.idle());
     assert!(!screen.contains("Jump to latest"), "{screen}");
+    // So does a wheel step up within the slack, and the view follows what lands then.
+    settle(&h, h.press("alt+end"));
+    h.app.scroll(10, 8, false);
+    assert!(!settle(&h, h.idle()).contains("Jump to latest"));
+    h.deliver(3, "Question 32");
+    let screen = h.wait_for("Question 32");
+    assert!(!screen.contains("Jump to latest"), "{screen}");
 
     for _ in 0..80 {
         h.dispatch("session.message.user.previous");
@@ -518,9 +525,18 @@ fn a_tab_restores_navigation_slack_and_adds_no_blank_rows() {
 
     h.press("pageup");
     shows("ses_m", &bottom);
+    assert!(h.tui.tabs.scroll_anchor(&h.tui, "ses_n").is_some());
     h.app.resize(80, 40);
     let bottom = h.idle();
-    shows("ses_n", &bottom);
+    h.tui.navigate(support::session_route("ses_n"));
+    h.app.advance(Duration::from_millis(1));
+    // The restore ends at the bottom, which keeps no anchor.
+    let restored = h.app.wait_until(WAIT, || {
+        h.app.render();
+        h.tui.tabs.scroll_anchor(&h.tui, "ses_n").is_none()
+    });
+    assert!(restored, "{}", h.app.text());
+    assert_eq!(transcript(&h.idle()), transcript(&bottom));
 }
 
 #[test]

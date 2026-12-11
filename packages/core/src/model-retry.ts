@@ -48,6 +48,14 @@ const UNREACHABLE_GAP_MAX = 30_000
 export const isUnreachable = (error: AIError) =>
   error.reason._tag === "Network" && error.reason.code !== undefined && UNREACHABLE_CODES.has(error.reason.code)
 
+// A certificate failure is permanent until the trust store changes, so another attempt cannot fix it.
+const CERTIFICATE_FAILURE =
+  /(?:ERR_CERT_|ERR_TLS_CERT_|DEPTH_ZERO_SELF_SIGNED_CERT|SELF_SIGNED_CERT_IN_CHAIN|UNABLE_TO_VERIFY_LEAF_SIGNATURE|UNABLE_TO_GET_ISSUER_CERT|CERT_HAS_EXPIRED|CERT_NOT_YET_VALID|CERT_SIGNATURE_FAILURE|CERT_REVOKED|HOSTNAME_MISMATCH|UNKNOWN_CA|certificate verify failed|self[ -]signed certificate)/i
+
+/** Whether the failure is certificate validation that another attempt cannot fix. */
+export const isCertificateFailure = (reason: AIError["reason"]) =>
+  reason._tag === "Network" && CERTIFICATE_FAILURE.test(`${reason.code ?? ""} ${reason.message}`)
+
 const unreachableSchedule = Schedule.max([
   Schedule.min([Schedule.exponential("2 seconds"), Schedule.spaced(Duration.millis(UNREACHABLE_GAP_MAX))]),
   Schedule.during(UNREACHABLE_WINDOW),
@@ -71,6 +79,7 @@ export const policy = Effect.gen(function* () {
   let timeouts = 0
   return (input: Input) =>
     Effect.gen(function* () {
+      if (isCertificateFailure(input.cause.reason)) return undefined
       const now = yield* Clock.currentTimeMillis
       // Unreachable failures don't spend the general allowance, so a flaky link that also drops streams keeps it.
       const next = yield* (input.retry && isUnreachable(input.cause) ? unreachable : step)(now, input).pipe(

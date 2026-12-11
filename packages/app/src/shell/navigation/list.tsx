@@ -28,6 +28,7 @@ import { GroupSquare } from "@/shell/titlebar/pinned-area"
 import { adjacentTabKey } from "@/shell/titlebar/tab-order"
 import { createSessionRowNavigation } from "@/shell/titlebar/tab-strip"
 import {
+  type DateSection,
   GROUP_COLORS,
   NEXT_ATTENTION_COMMAND,
   type GroupColor,
@@ -590,6 +591,7 @@ type HeadingKey =
   | "navigation.section.recent"
   | "navigation.section.archived"
   | "navigation.section.noProject"
+  | `navigation.section.date.${DateSection}`
 
 function headingLabel(heading: SectionHeading | undefined, t: (key: HeadingKey) => string) {
   if (!heading) return
@@ -601,6 +603,8 @@ function headingLabel(heading: SectionHeading | undefined, t: (key: HeadingKey) 
   if (heading.type === "project") return heading.projectID ? heading.name : t("navigation.section.noProject")
 
   if (heading.type === "server") return heading.name
+
+  if (heading.type === "date") return t(`navigation.section.date.${heading.date}`)
 
   if (heading.type === "group") return heading.group.name
 
