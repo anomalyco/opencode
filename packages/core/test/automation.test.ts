@@ -1045,6 +1045,90 @@ describe("Automation", () => {
     }),
   )
 
+  it.effect("runs a slot once when its state, action or expiry changes during the run", () =>
+    Effect.gen(function* () {
+      yield* setTime("2026-10-26T12:00:00Z")
+      const automations = yield* setup()
+      const poll = yield* automations.create({
+        sessionID,
+        name: "poll",
+        trigger: every("10 minutes"),
+        action: prompt("poll"),
+      })
+      yield* TestClock.adjust("10 minutes")
+      duringWake = automations.update({ id: poll.id, state: { updated: true } }).pipe(Effect.orDie, Effect.asVoid)
+      yield* automations.tick
+      yield* deliver
+      // The same tick time finds nothing due: the run advanced the schedule and kept the new state.
+      yield* automations.tick
+      const updated = yield* automations.get(poll.id)
+      expect(updated).toMatchObject({ status: "active", runCount: 1, state: { updated: true } })
+      expect(iso(updated.nextDueAt)).toBe("2026-10-26T12:20:00.000Z")
+      yield* automations.remove(poll.id)
+
+      const once = yield* automations.create({
+        sessionID,
+        name: "once",
+        trigger: { type: "at", at: "in 10 minutes" },
+        action: prompt("once"),
+      })
+      yield* TestClock.adjust("10 minutes")
+      duringWake = automations.update({ id: once.id, action: prompt("once more") }).pipe(Effect.orDie, Effect.asVoid)
+      yield* automations.tick
+      yield* deliver
+      yield* automations.tick
+      expect(yield* automations.get(once.id)).toMatchObject({
+        status: "done",
+        runCount: 1,
+        nextDueAt: undefined,
+        action: { prompt: "once more" },
+      })
+      yield* automations.remove(once.id)
+
+      // The last slot before the old expiry goes on to the next one under the new expiry.
+      const last = yield* automations.create({
+        sessionID,
+        name: "last",
+        trigger: every("10 minutes"),
+        expires: "in 15 minutes",
+        action: prompt("last"),
+      })
+      yield* TestClock.adjust("10 minutes")
+      duringWake = automations.update({ id: last.id, expires: "in 1 hour" }).pipe(Effect.orDie, Effect.asVoid)
+      yield* automations.tick
+      yield* deliver
+      yield* automations.tick
+      const extended = yield* automations.get(last.id)
+      expect(extended).toMatchObject({ status: "active", runCount: 1 })
+      expect(iso(extended.nextDueAt)).toBe("2026-10-26T12:40:00.000Z")
+    }),
+  )
+
+  it.effect("restarts a finished repeating automation when its expiry is removed", () =>
+    Effect.gen(function* () {
+      yield* setTime("2026-10-26T12:00:00Z")
+      const automations = yield* setup()
+      const automation = yield* automations.create({
+        sessionID,
+        name: "poll",
+        trigger: every("10 minutes"),
+        expires: "2026-10-26T12:15:00Z",
+        action: prompt("poll"),
+      })
+      yield* TestClock.adjust("10 minutes")
+      yield* automations.tick
+      yield* deliver
+      expect(yield* automations.get(automation.id)).toMatchObject({ status: "done", runCount: 1, nextDueAt: undefined })
+
+      const restarted = yield* automations.update({ id: automation.id, expires: false })
+      expect(restarted).toMatchObject({ status: "active", runCount: 1, expires: undefined })
+      expect(iso(restarted.nextDueAt)).toBe("2026-10-26T12:20:00.000Z")
+      yield* TestClock.adjust("10 minutes")
+      yield* automations.tick
+      expect(yield* automations.get(automation.id)).toMatchObject({ status: "active", runCount: 2 })
+    }),
+  )
+
   it.effect("never runs a slot that only comes up after expires, after downtime or on resume", () =>
     Effect.gen(function* () {
       yield* setTime("2026-10-26T12:00:00Z")
