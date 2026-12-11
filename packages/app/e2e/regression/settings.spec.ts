@@ -2294,7 +2294,9 @@ test("providers: Anthropic offers Claude Agent ahead of its API key, and Back re
   await dialog.locator('[data-provider-id="anthropic"]').click()
   await expect(dialog.locator("[data-provider-id]")).toHaveText([/^Claude Agent/, /^API key/])
 
-  await dialog.locator('[data-provider-id="claude-agent"]').click()
+  // Enter picks the focused first row, not the row the pointer was on in the full list.
+  await expect(dialog.locator('[data-provider-id="claude-agent"]')).toBeFocused()
+  await page.keyboard.press("Enter")
   await expect(dialog.getByRole("textbox", { name: "Sign-in command", exact: true })).toBeVisible()
   await dialog.getByRole("navigation").getByRole("button", { name: "Anthropic", exact: true }).click()
   await expect(dialog.locator('[data-provider-id="claude-agent"]')).toBeVisible()

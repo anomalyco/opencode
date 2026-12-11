@@ -408,10 +408,19 @@ function ProviderPicker(props: {
   let picker: HTMLDivElement | undefined
   let search: HTMLInputElement | undefined
 
-  // A group has no search field, so its first row takes the focus.
+  // A group has no search field, so its first row takes the focus. The highlight starts over with
+  // the list: the row it was on may not be in the new one.
   createEffect(() => {
-    if (!props.group) return search?.focus({ preventScroll: true })
-    picker?.querySelector<HTMLElement>("[data-provider-id]")?.focus({ preventScroll: true })
+    if (!props.group) {
+      setStore("active", undefined)
+
+      return search?.focus({ preventScroll: true })
+    }
+
+    const first = picker?.querySelector<HTMLElement>("[data-provider-id]")
+
+    setStore("active", first?.dataset.providerId)
+    first?.focus({ preventScroll: true })
   })
 
   const connect = (provider: string) => {
