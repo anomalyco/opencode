@@ -1,5 +1,6 @@
 import { describe, expect, test } from "bun:test"
 import { Cause, Effect, Schema } from "effect"
+import { Runtime } from "psychoscript"
 import { CodeMode, Extension, Host, Tool, toolError } from "../src/index.js"
 
 const run = (tool: Tool.Tool<never>) =>
@@ -1572,5 +1573,79 @@ describe("CodeMode public contract", () => {
       expect(result.ok).toBe(false)
       if (!result.ok) expect(CodeMode.compile(code)).toStrictEqual({ ok: false, error: result.error })
     }
+  })
+})
+
+describe("CodeMode globalThis", () => {
+  test("is an object whose properties bare names reach in a one-shot script", async () => {
+    const result = await Effect.runPromise(
+      CodeMode.make({}).execute("const before = typeof globalThis; globalThis.x = 1; x += 1; [before, x, typeof missing]"),
+    )
+    expect(result).toMatchObject({ ok: true, value: ["object", 2, "undefined"] })
+  })
+
+  test("persists across session cells, and a session that seeded its own is adopted on restore", async () => {
+    const session = CodeMode.make({}).experimental.session()
+    await Effect.runPromise(session.eval("globalThis.x = 1"))
+    expect(await Effect.runPromise(session.eval("x + 1"))).toMatchObject({ ok: true, value: 2 })
+
+    // Before psychoscript had a global object, OpenCode seeded `const globalThis = {}` as the session's first cell.
+    const seeded = Runtime.make().experimental.session()
+    await seeded.eval("const globalThis = {}")
+    await seeded.eval("globalThis.kept = 9")
+    const restored = await Effect.runPromise(CodeMode.make({}).experimental.restore(seeded.save()))
+    expect(await Effect.runPromise(restored.eval("kept"))).toMatchObject({ ok: true, value: 9 })
+  })
+
+  test("restores a trimmed session with unloaded globalThis in a cold Bun process without hanging warmup", async () => {
+    const blobs: Record<string, string> = {}
+    let next = 0
+    const store = {
+      put: (bytes: Uint8Array) => {
+        const key = `k${++next}`
+        blobs[key] = Buffer.from(bytes).toString("base64")
+        return key
+      },
+      get: (key: string) => new Uint8Array(Buffer.from(blobs[key]!, "base64")),
+    }
+    const seeded = Runtime.make().experimental.session({ store })
+    await seeded.eval("const globalThis = {}; globalThis.kept = 42")
+    await seeded.eval("const other = 1")
+    await seeded.trim({ all: true })
+    expect(seeded.bindings().find((b) => b.name === "globalThis")?.loaded).toBe(false)
+    const saved = Buffer.from(CodeMode.toBytes(seeded.save())).toString("base64")
+
+    const script = `
+      import { Effect } from "effect"
+      import { CodeMode } from "${new URL("../src/index.ts", import.meta.url).href}"
+      const payload = JSON.parse(process.env.SNAP!)
+      const store = {
+        get: (k) => new Uint8Array(Buffer.from(payload.blobs[k], "base64")),
+        put: () => "unused",
+      }
+      const restored = await Effect.runPromise(
+        CodeMode.make({}).experimental.restore(new Uint8Array(Buffer.from(payload.saved, "base64")), { store }),
+      )
+      const a = await Effect.runPromise(restored.eval("1 + 1"))
+      const b = await Effect.runPromise(restored.eval("10 + kept"))
+      console.log(JSON.stringify({ a, b }))
+    `
+    const child = Bun.spawn(["bun", "-e", script], {
+      env: { ...process.env, SNAP: JSON.stringify({ saved, blobs }) },
+      stdout: "pipe",
+      stderr: "pipe",
+    })
+    const timer = setTimeout(() => child.kill(), 5000)
+    const [stdout, stderr, code] = await Promise.all([
+      new Response(child.stdout).text(),
+      new Response(child.stderr).text(),
+      child.exited,
+    ])
+    clearTimeout(timer)
+    expect({ code, stderr }).toMatchObject({ code: 0 })
+    expect(JSON.parse(stdout)).toMatchObject({
+      a: { ok: true, value: 2 },
+      b: { ok: true, value: 52 },
+    })
   })
 })

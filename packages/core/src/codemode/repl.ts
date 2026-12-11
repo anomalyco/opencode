@@ -223,21 +223,15 @@ function entryBusy(entry: WarmEntry | undefined): boolean {
   )
 }
 
-const GLOBAL_THIS = "globalThis"
-
+// The runtime's global object is a session binding of its own (psychoscript's `globalObject`, made in cell-0; a session
+// restored from before it keeps the `const globalThis = {}` OpenCode seeded in cell-1). Empty, it holds nothing to keep.
 const isUntouchedGlobalThis = (item: CodeMode.SessionBinding) =>
-  item.name === GLOBAL_THIS && item.cellId === "cell-1" && item.lastCell === 1 && item.sizeHint === 0
+  item.name === "globalThis" && item.sizeHint === 0
 
 function hasNoUserBindings(session: CodeMode.Session<never>): boolean {
   const bindings = session.bindings()
   return bindings.length === 0 || (bindings.length === 1 && isUntouchedGlobalThis(bindings[0]!))
 }
-
-// Seed an empty per-session `globalThis` bag as a real binding so cell-1 writes persist and cold values unload cleanly.
-const seedGlobalThis = (session: CodeMode.Session<never>) =>
-  session.bindings().some((item) => item.name === GLOBAL_THIS)
-    ? Effect.void
-    : session.eval(`const ${GLOBAL_THIS} = {}`).pipe(Effect.ignore)
 
 function maxLastCell(bindings: ReadonlyArray<CodeMode.SessionBinding>): number {
   let max = 0
@@ -1356,7 +1350,6 @@ export const make = Effect.gen(function* () {
                     : undefined
                 if (restored !== undefined && restored._tag === "Success") {
                   const session = restored.success as unknown as CodeMode.Session<never>
-                  yield* seedGlobalThis(session)
                   const next = makeWarmEntry({
                     session,
                     runtime: input.runtime,
@@ -1393,7 +1386,6 @@ export const make = Effect.gen(function* () {
               runId: input.runID,
               store: tracked.store,
             }) as unknown as CodeMode.Session<never>
-            yield* seedGlobalThis(session)
             const fresh = makeWarmEntry({
               session,
               runtime: input.runtime,
