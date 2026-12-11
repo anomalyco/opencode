@@ -1,10 +1,7 @@
 import { expect } from "bun:test"
-import { AI, ai, Message } from "@opencode/ai/effect"
-import { OpenAI } from "@opencode/ai/providers"
-import { RequestExecutor, WebSocketTransport } from "@opencode/ai/route"
-import { SessionModelTransport } from "@opencode/core/session/model-transport"
+import { AI, ai, Message, WebSocket } from "@opencode/ai/effect"
+import { openai } from "@opencode/ai/providers"
 import { WebSocketConstructor } from "@opencode/core/effect/websocket-constructor"
-import { Session } from "@opencode/schema/session"
 import { Effect, Latch, Layer, Schema } from "effect"
 import { FetchHttpClient } from "effect/http"
 import { Socket } from "effect/socket"
@@ -69,28 +66,22 @@ for (const recovery of ["reconnect", "http-fallback", "ambiguous-send"] as const
               void server.stop(true)
             }),
         )
-        const transport = SessionModelTransport.makeLayer({
-          open: (input) =>
-            WebSocketTransport.open(input).pipe(
-              Effect.provideService(Socket.WebSocketConstructor, constructor),
-              Effect.map((connection) => ({
-                ...connection,
-                close: connection.close.pipe(Effect.andThen(closed.open)),
-              })),
-            ),
-        })
-        const client = AI.layer.pipe(Layer.provide(RequestExecutor.layer), Layer.provide(FetchHttpClient.layer))
+        // A dropped socket is closed after `protocol-failure`; a replaced one reports `close`.
+        const transport = WebSocket.layer({
+          onEvent: (event) =>
+            event.type === "close" || event.type === "protocol-failure" ? closed.open.pipe(Effect.asVoid) : Effect.void,
+        }).pipe(Layer.provide(Layer.succeed(Socket.WebSocketConstructor, constructor)))
+        const client = AI.layer.pipe(Layer.provide(FetchHttpClient.layer))
         yield* Effect.gen(function* () {
-          const channels = yield* SessionModelTransport.Service
-          const options = { webSocket: channels.bind(Session.ID.make(`ses_compaction_${recovery}`)) }
+          const options = { webSocket: { session: `ses_compaction_${recovery}` } }
           const first = ai.request({
-            model: OpenAI.configure({ apiKey: "fixture", baseURL: server.url.toString() }).responses("fixture"),
+            model: openai({ apiKey: "fixture", baseURL: server.url.toString() }).model("fixture"),
             prompt: "first",
-            providerOptions: { contextManagement: [{ type: "compaction", compactThreshold: 100000 }] },
+            native: { contextManagement: [{ type: "compaction", compactThreshold: 100000 }] },
           })
-          const compacted = yield* AI.generate(first, options)
+          const compacted = yield* ai.generate(first, options)
           const second = { ...first, messages: [...first.messages, compacted.message, Message.user("second")] }
-          yield* AI.generate(second, options)
+          yield* ai.generate(second, options)
           expect(sockets).toHaveLength(1)
           expect(websocket[1]?.body).toMatchObject({
             store: false,
@@ -99,8 +90,8 @@ for (const recovery of ["reconnect", "http-fallback", "ambiguous-send"] as const
           })
           const third = { ...second, messages: [...second.messages, Message.user("third")] }
           if (recovery === "ambiguous-send") {
-            const error = yield* AI.generate(third, options).pipe(Effect.flip)
-            expect(error.reason).toMatchObject({ _tag: "Transport", delivery: "ambiguous" })
+            const error = yield* ai.generate(third, options).pipe(Effect.flip)
+            expect(error.reason).toMatchObject({ _tag: "Network", delivery: "ambiguous" })
             expect(http).toHaveLength(0)
             expect(websocket).toHaveLength(3)
             state.rejectUpgrade = true
@@ -110,7 +101,7 @@ for (const recovery of ["reconnect", "http-fallback", "ambiguous-send"] as const
           }
           // The transport signals this only after discarding the failed physical connection.
           yield* closed.await
-          yield* AI.generate(third, options)
+          yield* ai.generate(third, options)
           const body = recovery === "reconnect" ? websocket.at(-1)?.body : http[0]
           expect(body).not.toHaveProperty("previous_response_id")
           expect(body).toMatchObject({

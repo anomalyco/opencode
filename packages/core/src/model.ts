@@ -1,11 +1,14 @@
 import { Model } from "@opencode/schema/model"
 import { Provider } from "./provider.js"
 import type { DeepMutable } from "./schema.js"
-import { Context, Effect, Layer, Stream } from "effect"
+import { Context, Effect, Layer, Schema, Stream } from "effect"
+import { and, desc, isNotNull, isNull } from "drizzle-orm"
 import { makeLocationNode } from "@opencode/util/effect/app-node"
 import { Bus } from "./bus.js"
 import { State } from "./state.js"
 import { Location } from "./location.js"
+import { Database } from "./database/database.js"
+import { SessionTable } from "./session/sql.js"
 import { freeze } from "immer"
 import { AISDKNative } from "./aisdk-native.js"
 
@@ -48,6 +51,8 @@ export type Type = Model.Type
 export const Ref = Model.Ref
 export type Ref = typeof Ref.Type
 
+export const Promotion = Model.Promotion
+export type Promotion = Model.Promotion
 export const Info = Model.Info
 export type Info = Model.Info
 
@@ -86,6 +91,44 @@ export interface Interface extends State.Transformable<Editor> {
 
 export class Service extends Context.Service<Service, Interface>()("@opencode/Model") {}
 
+export class ResolveRefError extends Schema.TaggedError<ResolveRefError>()("Model.ResolveRefError", {
+  reason: Schema.String,
+}) {
+  override get message() {
+    return this.reason
+  }
+}
+
+/** A model a caller named as "providerID/modelID" or "providerID/modelID#variant", checked to be an available chat model. */
+export const resolveRef = Effect.fn("Model.resolveRef")(function* (models: Interface, input: string) {
+  const ref = yield* Effect.try({
+    try: () => Ref.parse(input),
+    catch: () =>
+      new ResolveRefError({
+        reason: `Invalid model "${input}". Use "providerID/modelID" or "providerID/modelID#variant".`,
+      }),
+  })
+  const model = (yield* models.available()).find((model) => model.providerID === ref.providerID && model.id === ref.id)
+  if (model === undefined) {
+    const other = (yield* models.available(["image", "video", "decision"])).find(
+      (model) => model.providerID === ref.providerID && model.id === ref.id,
+    )
+    return yield* new ResolveRefError({
+      reason: other
+        ? `Model "${ref.providerID}/${ref.id}" is ${other.type === "image" ? "an image" : other.type === "video" ? "a video" : "a decision"} model; subagents need a chat model. Use the models tool to find one.`
+        : `Model "${ref.providerID}/${ref.id}" is not available. Use the models tool to see what is available.`,
+    })
+  }
+  if (ref.variant !== undefined && !model.variants.some((variant) => variant.id === ref.variant))
+    return yield* new ResolveRefError({
+      reason:
+        model.variants.length === 0
+          ? `Model "${ref.providerID}/${ref.id}" has no variants. Omit the variant.`
+          : `Variant "${ref.variant}" is not available for "${ref.providerID}/${ref.id}". Available: ${model.variants.map((variant) => variant.id).join(", ")}.`,
+    })
+  return ref
+})
+
 type Data = {
   models: Map<Provider.ID, ReadonlyMap<ID, Info>>
   defaultModel?: { providerID: Provider.ID; modelID: ID }
@@ -97,6 +140,7 @@ const layer = Layer.effect(
     const providers = yield* Provider.Service
     const bus = yield* Bus.Service
     const location = yield* Location.Service
+    const { db } = yield* Database.Service
     const disableFree = ["1", "true"].includes(process.env.OPENCODE_DISABLE_FREE_MODELS?.toLowerCase() ?? "")
     let input: Provider.Snapshot | undefined
     const state: State.Interface<Data, Editor> = State.create<Data, Editor>({
@@ -309,9 +353,26 @@ const layer = Layer.effect(
       ),
       default: Effect.fn("Model.default")(function* () {
         const value = yield* read()
-        const requested = value.data.defaultModel
-        const model = requested && value.byProvider.get(requested.providerID)?.get(requested.modelID)
-        return model?.enabled ? model : value.available.find(supportsText)
+        const enabled = (selected: { providerID: string; modelID: string } | undefined) => {
+          const model =
+            selected && value.byProvider.get(Provider.ID.make(selected.providerID))?.get(ID.make(selected.modelID))
+          return model?.enabled ? model : undefined
+        }
+        const configured = enabled(value.data.defaultModel)
+        if (configured) return configured
+        // Without a configured default, follow the last unarchived top-level Session, across all projects.
+        const recent = yield* db
+          .select({ model: SessionTable.model })
+          .from(SessionTable)
+          .where(and(isNull(SessionTable.parent_id), isNull(SessionTable.time_archived), isNotNull(SessionTable.model)))
+          .orderBy(desc(SessionTable.time_updated))
+          .limit(1)
+          .get()
+          .pipe(Effect.orDie)
+        return (
+          enabled(recent?.model ? { providerID: recent.model.providerID, modelID: recent.model.id } : undefined) ??
+          value.available.find(supportsText)
+        )
       }),
       small: Effect.fn("Model.small")(function* (providerID) {
         const value = yield* read()
@@ -330,7 +391,11 @@ const layer = Layer.effect(
   }),
 )
 
-export const node = makeLocationNode({ service: Service, layer, deps: [Provider.node, Bus.node, Location.node] })
+export const node = makeLocationNode({
+  service: Service,
+  layer,
+  deps: [Provider.node, Bus.node, Location.node, Database.node],
+})
 
 // Signed out, only free OpenCode models are enabled. Clients default to the first available model, so keep
 // these free models ahead of each new free launch instead of letting release order pick the default.

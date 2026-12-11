@@ -96,7 +96,7 @@ export function SessionPermissionDock(props: {
       </Show>
 
       <Show when={props.request.resources.length > 0}>
-        <div data-slot="permission-row">
+        <div data-slot="permission-row" data-variant="patterns">
           <span data-slot="permission-spacer" aria-hidden="true" />
           <div data-slot="permission-patterns">
             <For each={props.request.resources}>

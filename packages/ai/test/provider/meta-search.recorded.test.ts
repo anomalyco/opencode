@@ -6,7 +6,7 @@ import { compileRequest } from "../../src/route/client.js"
 import { recordedTests } from "../recorded-test.js"
 import { generateResponse } from "../lib/response.js"
 
-const meta = Meta.configure({ apiKey: process.env.META_API_KEY ?? "fixture" })
+const meta = Meta.meta({ apiKey: process.env.META_API_KEY ?? "fixture" })
 const recorded = recordedTests({
   prefix: "meta-search",
   provider: "meta",
@@ -22,12 +22,12 @@ for (const api of ["responses", "messages"] as const) {
     () =>
       Effect.gen(function* () {
         const request = ai.request({
-          model: meta[api]("muse-spark-1.3"),
+          model: meta.model("muse-spark-1.3", { api }),
           prompt:
             "Use web search to find NASA's page identifying the first person to walk on the Moon. Answer in one sentence with a source citation.",
           tools: [Meta.webSearch()],
           maxTokens: 2048,
-          providerOptions:
+          native:
             api === "responses"
               ? { reasoningEffort: "low", include: ["reasoning.encrypted_content", "web_search_call.results"] }
               : { effort: "low" },
@@ -60,7 +60,7 @@ for (const api of ["responses", "messages"] as const) {
           })
           const annotations = first.message.content
             .filter((part) => part.type === "text")
-            .flatMap((part) => part.providerMetadata?.meta?.annotations ?? [])
+            .flatMap((part) => part.native?.meta?.annotations ?? [])
           expect(annotations).toEqual(
             expect.arrayContaining([
               expect.objectContaining({ type: "url_citation", url: expect.stringMatching(/^https?:\/\//) }),

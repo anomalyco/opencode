@@ -17,6 +17,7 @@ import {
 } from "./current-tool-state"
 import type { UserRun } from "../timeline/user-runs"
 import type { TurnSources } from "../sources/sources"
+import type { TurnMediaFiles } from "../media/turn-media"
 
 export type { SessionUserActions, SessionUserAttachmentReference, SessionUserComment } from "../actions"
 
@@ -77,6 +78,7 @@ export function SessionAssistantContent(props: {
   turnTokensPerSecond?: number
   sources?: TurnSources
   onOpenSources?: () => void
+  media?: TurnMediaFiles
   defaultOpen?: boolean
   reasoningDefaultOpen?: boolean
   toolOpen?: boolean
@@ -97,6 +99,7 @@ export function SessionAssistantContent(props: {
             turnTokensPerSecond={props.turnTokensPerSecond}
             sources={props.sources}
             onOpenSources={props.onOpenSources}
+            media={props.media}
           />
         )}
       </Match>

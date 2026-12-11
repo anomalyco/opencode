@@ -1,6 +1,6 @@
 export * as ModelRetry from "./model-retry.js"
 
-import { AIError, isRetryable } from "@opencode/ai/effect"
+import { AIError } from "@opencode/ai/effect"
 import { Clock, Duration, Effect, Pull, Schedule } from "effect"
 
 interface Input {
@@ -12,7 +12,7 @@ interface Input {
 const RETRY_AFTER_MAX = Duration.toMillis("15 minutes")
 
 const retryAfter = (input: Input) => {
-  if (input.cause.reason._tag === "RateLimit" || input.cause.reason._tag === "ProviderInternal")
+  if (input.cause.reason._tag === "RateLimit" || input.cause.reason._tag === "Provider")
     return input.cause.reason.retryAfterMs === undefined
       ? undefined
       : Math.min(input.cause.reason.retryAfterMs, RETRY_AFTER_MAX)
@@ -46,7 +46,7 @@ const UNREACHABLE_GAP_MAX = 30_000
 
 /** Whether the failure says this machine has no network path to the provider's host. */
 export const isUnreachable = (error: AIError) =>
-  error.reason._tag === "Transport" && error.reason.code !== undefined && UNREACHABLE_CODES.has(error.reason.code)
+  error.reason._tag === "Network" && error.reason.code !== undefined && UNREACHABLE_CODES.has(error.reason.code)
 
 const unreachableSchedule = Schedule.max([
   Schedule.min([Schedule.exponential("2 seconds"), Schedule.spaced(Duration.millis(UNREACHABLE_GAP_MAX))]),
@@ -79,7 +79,7 @@ export const policy = Effect.gen(function* () {
       if (!next) return undefined
       const [, duration] = next
       attempt++
-      if (input.cause.reason._tag === "Transport" && input.cause.reason.code === "Timeout") timeouts++
+      if (input.cause.reason._tag === "Timeout") timeouts++
       return {
         attempt,
         delay: Math.ceil(Duration.toMillis(duration)),
@@ -95,7 +95,7 @@ export const retry = <A, R>(effect: Effect.Effect<A, AIError, R>) =>
     while (true) {
       const result = yield* Effect.result(effect)
       if (result._tag === "Success") return result.success
-      const decision = yield* decide({ cause: result.failure, retry: isRetryable(result.failure) })
+      const decision = yield* decide({ cause: result.failure, retry: result.failure.isRetryable })
       if (!decision?.retry) return yield* result.failure
       yield* Effect.sleep(Duration.millis(decision.delay))
     }
@@ -108,11 +108,14 @@ const ONE_SHOT_RETRIES = 3
 const NOT_SENT_CODES = new Set(["ECONNREFUSED", "ENOTFOUND", "EAI_AGAIN"])
 
 const notRun = (error: AIError) => {
-  if (error.retryHint !== undefined) return error.retryHint
+  if (error.reason.http !== undefined && error.reason.http.status >= 400) {
+    const hint = error.reason.http.headers["x-should-retry"]
+    if (hint === "true" || hint === "false") return hint === "true"
+  }
   const reason = error.reason
   if (reason._tag === "RateLimit") return true
-  if (reason._tag === "ProviderInternal") return reason.http?.status === 503 || reason.http?.status === 529
-  if (reason._tag === "Transport")
+  if (reason._tag === "Provider") return reason.http?.status === 503 || reason.http?.status === 529
+  if (reason._tag === "Network")
     return reason.delivery === "not-sent" || (reason.code !== undefined && NOT_SENT_CODES.has(reason.code))
   return false
 }

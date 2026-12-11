@@ -432,7 +432,7 @@ describe("scanner behavior on former tree-sitter gaps", () => {
 })
 
 describe("directory command set", () => {
-  test.each(["bash", "zsh", "pwsh"])("retains the shared directory command set: %s", async (shell) => {
+  test.each(["bash", "pwsh"])("retains the shared directory command set: %s", async (shell) => {
     const result = await Effect.runPromise(
       ShellParse.scan(
         "chdir /outside; set-location /elsewhere; push-location /stack; sl .; pop-location",

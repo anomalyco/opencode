@@ -2,7 +2,6 @@ import { describe, expect, test } from "bun:test"
 import { ServerConnection } from "@/runtime/server/registry"
 import {
   DEFAULT_NAVIGATION,
-  EMPTY_FILTERS,
   EMPTY_NAVIGATION_GROUPS,
   draftKey,
   navigationKey,
@@ -11,8 +10,8 @@ import {
   type NavSession,
   type Section,
   type ViewInput,
-} from "./contract"
-import { familyRequests, moreStep, navigationView } from "./view"
+} from "./model"
+import { familyRequests, navigationView, runningDescendants } from "./view"
 
 const NOW = 1_800_000_000_000
 
@@ -81,7 +80,7 @@ const input = (patch: Partial<ViewInput> = {}): ViewInput => ({
     { server: LOCAL, id: "app", name: "App" },
     { server: REMOTE, id: "web", name: "Website" },
   ],
-  view: { filters: EMPTY_FILTERS, collapsed: {}, expanded: {} },
+  view: { collapsed: {}, expanded: {} },
   ...patch,
 })
 
@@ -101,78 +100,136 @@ const replace = (...patches: NavSession[]) => {
 }
 
 describe("navigationView", () => {
-  test("Don't group is one headerless list that Show limits, newest activity first", () => {
-    const result = view({}, { groupBy: "none", show: "10", rowsPerGroup: "3" })
+  test("Don't group is one headerless list, newest activity first", () => {
+    const result = view({}, { groupBy: "none", show: "all" })
 
     const main = section(result.sections, "main")
 
     expect(result.sections.filter((item) => item.kind === "group")).toEqual([])
     expect(main?.heading).toBeUndefined()
-    expect(main?.rows).toHaveLength(10)
-    expect(main?.more).toBe(SESSIONS.length - 10)
+    expect(main?.rows).toHaveLength(SESSIONS.length)
+    expect(main?.more).toBe(0)
     expect(keys(main)?.slice(0, 3)).toEqual([key("app-0"), key("app-1"), key("web-0", REMOTE)])
     expect(result.order).toEqual(keys(main) ?? [])
   })
 
-  test("Show last 7 days hides older sessions, and Show more reveals them", () => {
-    const week = view({}, { show: "week" })
+  test("Show defaults to the last 7 days", () => {
+    const result = view({}, { groupBy: "none" })
 
-    expect(keys(section(week.sections, "main"))).not.toContain(key("loose"))
-    expect(section(week.sections, "main")?.more).toBe(1)
-
-    const expanded = view({ view: { filters: EMPTY_FILTERS, collapsed: {}, expanded: { main: 10 } } }, { show: "week" })
-
-    expect(keys(section(expanded.sections, "main"))).toContain(key("loose"))
+    expect(DEFAULT_NAVIGATION.show).toBe("week")
+    expect(result.order).toHaveLength(28)
+    expect(result.order).not.toContain(key("loose"))
   })
 
-  test("Rows per group limits every headed group, and Show doesn't", () => {
-    const three = view({}, { groupBy: "project", rowsPerGroup: "3", show: "all" }).sections
+  test("Show is a time window: the last 24 hours, 7 or 30 days, a custom number of days, or everything", () => {
+    const sessions = [
+      session("hour", { activity: NOW - hour }),
+      session("two", { activity: NOW - 2 * day }),
+      session("ten", { activity: NOW - 10 * day }),
+      session("sixty", { activity: NOW - 60 * day }),
+    ]
 
-    const all = view({}, { groupBy: "project", rowsPerGroup: "all", show: "10" }).sections
+    const shown = (settings: Partial<NavigationSettings>) =>
+      keys(section(view({ sessions }, settings).sections, "main"))
 
-    expect(three.map((item) => item.id)).toEqual([
-      `project:${key("app")}`,
-      `project:${key("web", REMOTE)}`,
-      "project:none",
-    ])
-    three.forEach((item) => {
-      expect(item.rows.length).toBeLessThanOrEqual(3)
-      expect(item.more).toBe(item.total - item.rows.length)
-    })
-    expect(three[0]?.heading).toEqual({ type: "project", server: LOCAL, projectID: "app", name: "App" })
-    all.forEach((item) => expect(item.more).toBe(0))
+    expect(shown({ show: "day" })).toEqual([key("hour")])
+    expect(shown({ show: "week" })).toEqual([key("hour"), key("two")])
+    expect(shown({ show: "month" })).toEqual([key("hour"), key("two"), key("ten")])
+    expect(shown({ show: "all" })).toEqual([key("hour"), key("two"), key("ten"), key("sixty")])
+    expect(shown({ show: "custom", showDays: 3 })).toEqual([key("hour"), key("two")])
   })
 
-  test("Rows per group defaults to 5", () => {
-    const app = section(view({}, { groupBy: "project" }).sections, `project:${key("app")}`)
+  test("Show more widens to the next window that adds a session, then to everything", () => {
+    const sessions = [
+      session("hour", { activity: NOW - hour }),
+      session("three", { activity: NOW - 3 * day }),
+      session("sixty", { activity: NOW - 60 * day }),
+    ]
 
-    expect(DEFAULT_NAVIGATION.rowsPerGroup).toBe("5")
-    expect(app?.rows).toHaveLength(5)
+    const step = (clicks: number) => {
+      const main = section(
+        view({ sessions, view: { collapsed: {}, expanded: { main: clicks } } }, { show: "day" }).sections,
+        "main",
+      )
+
+      return { keys: keys(main), more: main?.more }
+    }
+
+    expect(step(0)).toEqual({ keys: [key("hour")], more: 2 })
+    expect(step(1)).toEqual({ keys: [key("hour"), key("three")], more: 1 })
+    // Nothing falls between 7 and 30 days, so the next click skips 30 days.
+    expect(step(2)).toEqual({ keys: [key("hour"), key("three"), key("sixty")], more: 0 })
+    expect(step(5)).toEqual(step(2))
   })
 
-  test("sessions that need you and the selected one show past the limit", () => {
-    const sessions = replace(
-      session("app-15", { status: "question", requestSince: NOW - minute, activity: NOW - 16 * minute }),
-    )
+  test("projects list only their sessions inside Show, with no Show more", () => {
+    const sessions = replace(session("app-19", { activity: NOW - 8 * day }))
 
-    const result = view({ sessions, selected: key("app-18") }, { groupBy: "project", rowsPerGroup: "3" })
+    const app = section(view({ sessions }, { groupBy: "project", show: "week" }).sections, `project:${key("app")}`)
 
-    const app = section(result.sections, `project:${key("app")}`)
-
-    expect(keys(app)).toEqual([key("app-0"), key("app-1"), key("app-2"), key("app-15"), key("app-18")])
-    expect(app?.more).toBe(15)
+    expect(app?.rows).toHaveLength(19)
+    expect(keys(app)).not.toContain(key("app-19"))
+    expect(app?.more).toBe(0)
   })
 
-  test("Show more adds Rows per group to a group, and Show's step to the ungrouped list", () => {
+  test("a project or server with nothing inside Show drops out, unless every one would", () => {
+    const old = (id: string, patch: Partial<NavSession> = {}) => session(id, { activity: NOW - 30 * day, ...patch })
+
+    const sessions = [session("app-0"), old("web-0", { server: REMOTE, projectID: "web" })]
+
+    const ids = (groupBy: NavigationSettings["groupBy"], list = sessions) =>
+      view({ sessions: list }, { groupBy, show: "week" }).sections.map((item) => item.id)
+
+    expect(ids("project")).toEqual([`project:${key("app")}`])
+    expect(ids("server")).toEqual([`server:${LOCAL}`])
+
+    const stale = view({ sessions: [old("app-0")] }, { groupBy: "project", show: "week" }).sections
+
+    expect(stale.map((item) => item.id)).toEqual([`project:${key("app")}`])
+    expect(stale[0]?.more).toBe(1)
+  })
+
+  test("projects all stay with Show more when none has a recent session, even beside a pinned or running one", () => {
+    const sessions = [
+      session("app-0", { activity: NOW - 30 * day }),
+      session("web-0", { server: REMOTE, projectID: "web", activity: NOW - 30 * day }),
+      session("pinned", { projectID: "other", activity: NOW - 30 * day }),
+      session("runs", { projectID: "other", status: "working", activity: NOW - 30 * day }),
+    ]
+
     const result = view(
-      { view: { filters: EMPTY_FILTERS, collapsed: {}, expanded: { [`project:${key("app")}`]: 3 } } },
-      { groupBy: "project", rowsPerGroup: "3" },
-    )
+      { sessions, pins: [key("pinned")] },
+      { groupBy: "project", show: "week", runningAtBottom: true },
+    ).sections
 
-    expect(section(result.sections, `project:${key("app")}`)?.rows).toHaveLength(6)
-    expect(moreStep("group", { show: "30", rowsPerGroup: "3" })).toBe(3)
-    expect(moreStep("main", { show: "30", rowsPerGroup: "3" })).toBe(30)
-    expect(moreStep("main", { show: "week", rowsPerGroup: "all" })).toBe(10)
+    const projects = result.filter((item) => item.heading?.type === "project")
+
+    expect(projects.map((item) => item.id)).toContain(`project:${key("app")}`)
+    expect(projects.map((item) => item.id)).toContain(`project:${key("web", REMOTE)}`)
+    expect(projects.find((item) => item.id === `project:${key("app")}`)?.more).toBe(1)
+  })
+
+  test("the selected session, sessions that need you and running ones show past the window", () => {
+    const sessions = [
+      session("new", { activity: NOW - hour }),
+      session("asks", { status: "question", requestSince: NOW - minute, activity: NOW - 20 * day }),
+      session("runs", { status: "working", activity: NOW - 20 * day }),
+      session("open", { activity: NOW - 20 * day }),
+      session("old", { activity: NOW - 20 * day }),
+    ]
+
+    const main = section(view({ sessions, selected: key("open") }, { groupBy: "none", show: "day" }).sections, "main")
+
+    expect(keys(main)?.toSorted()).toEqual([key("asks"), key("new"), key("open"), key("runs")].toSorted())
+    expect(main?.more).toBe(1)
+  })
+
+  test("Group by Server with one server lists every session in one section without a heading", () => {
+    const result = view({ servers: [{ key: LOCAL, name: "Local" }] }, { groupBy: "server" })
+
+    expect(result.sections.map((item) => item.id)).toEqual(["main"])
+    expect(section(result.sections, "main")?.heading).toBeUndefined()
+    expect(section(result.sections, "main")?.collapsible).toBe(false)
   })
 
   test("drafts come first, then Pinned above every group whatever the server", () => {
@@ -201,7 +258,7 @@ describe("navigationView", () => {
       session("app-7", { status: "working", runSince: NOW - 30 * minute }),
     )
 
-    const result = view({ sessions }, { groupBy: "status", rowsPerGroup: "all" })
+    const result = view({ sessions }, { groupBy: "status", show: "all" })
 
     expect(result.sections.map((item) => item.heading)).toEqual([
       { type: "status", status: "attention" },
@@ -224,7 +281,7 @@ describe("navigationView", () => {
     expect(section(result.sections, "working")?.heading).toEqual({ type: "running" })
   })
 
-  test("Group by Manual shows empty groups and keeps the manual order", () => {
+  test("groups come first whatever Group by is, empty ones too, newest activity first inside", () => {
     const groups = {
       groups: [
         { id: "release", name: "Release", color: "blue" as const },
@@ -234,11 +291,11 @@ describe("navigationView", () => {
       order: [key("app-3"), key("app-1")],
     }
 
-    const result = view({ groups }, { groupBy: "manual", rowsPerGroup: "all" })
+    const result = view({ groups }, { groupBy: "none", show: "all" })
 
     expect(result.sections.map((item) => item.id).slice(0, 3)).toEqual(["group:release", "group:empty", "main"])
-    // Sessions missing from the order go first, then yours.
-    expect(keys(section(result.sections, "group:release"))).toEqual([key("app-2"), key("app-3"), key("app-1")])
+    expect(keys(section(result.sections, "group:release"))).toEqual([key("app-1"), key("app-2"), key("app-3")])
+    expect(view({ groups }, { groupBy: "project", show: "all" }).sections[0]?.id).toBe("group:release")
     expect(section(result.sections, "group:empty")?.rows).toEqual([])
     expect(section(result.sections, "group:release")?.rows[0]).toMatchObject({ group: { id: "release" } })
     expect(keys(section(result.sections, "main"))).not.toContain(key("app-3"))
@@ -264,10 +321,10 @@ describe("navigationView", () => {
     const sessions = [
       ...SESSIONS,
       session("child", { parentID: "app-0", status: "approval", requestSince: NOW - 5 * minute, activity: NOW }),
-      session("grandchild", { parentID: "child", activity: NOW - 20 * day }),
+      session("grandchild", { parentID: "child", status: "working", activity: NOW - 20 * day }),
     ]
 
-    const result = view({ sessions }, { subagents: true, show: "10" })
+    const result = view({ sessions }, { subagents: true, show: "week" })
 
     const main = section(result.sections, "main")
 
@@ -277,9 +334,45 @@ describe("navigationView", () => {
     expect(main?.rows[1]).toMatchObject({ status: "approval" })
   })
 
-  test("a child that needs you keeps its parents past the limit", () => {
+  test("a parent shows its three newest running subagents and any that need you, then View all", () => {
     const sessions = [
       ...SESSIONS,
+      ...[1, 2, 3, 4, 5].map((index) =>
+        session(`sub-${index}`, { parentID: "app-0", status: "working", activity: NOW - index * minute }),
+      ),
+      session("done", { parentID: "app-0", activity: NOW }),
+      session("waiting", { parentID: "app-0", status: "approval", requestSince: NOW - day, activity: NOW - day }),
+    ]
+
+    const main = section(view({ sessions }, { subagents: true, show: "week" }).sections, "main")
+
+    expect(keys(main)?.slice(0, 5)).toEqual([key("app-0"), key("sub-1"), key("sub-2"), key("waiting"), key("app-1")])
+    expect(main?.rows[3]).toMatchObject({ more: [{ parent: key("app-0"), count: 7, depth: 1 }] })
+    expect(main?.rows[2]).not.toHaveProperty("more")
+  })
+
+  test("an idle subagent stays while a subagent below it waits on you or is selected", () => {
+    const sessions = [
+      ...SESSIONS,
+      session("idle-child", { parentID: "app-0", activity: NOW }),
+      session("waiting", { parentID: "idle-child", status: "approval", requestSince: NOW - minute, activity: NOW }),
+      session("idle-other", { parentID: "app-1", activity: NOW }),
+      session("picked", { parentID: "idle-other", activity: NOW }),
+    ]
+
+    const result = view({ sessions, selected: key("picked") }, { subagents: true, show: "week" })
+
+    const shown = keys(section(result.sections, "main"))
+
+    expect(shown).toContain(key("waiting"))
+    expect(shown?.slice(0, 3)).toEqual([key("app-0"), key("idle-child"), key("waiting")])
+    expect(shown).toContain(key("picked"))
+    expect(result.order).toContain(key("picked"))
+  })
+
+  test("a child that needs you keeps its parents past the window", () => {
+    const sessions = [
+      ...replace(session("app-19", { activity: NOW - 20 * day })),
       session("deep", {
         parentID: "app-19",
         status: "question",
@@ -288,9 +381,24 @@ describe("navigationView", () => {
       }),
     ]
 
-    const result = view({ sessions }, { subagents: true, show: "10" })
+    const result = view({ sessions }, { subagents: true, show: "day" })
 
     expect(keys(section(result.sections, "main"))?.slice(-2)).toEqual([key("app-19"), key("deep")])
+  })
+
+  test("a section lists every session it holds by read state, shown or not, for its header's Mark all", () => {
+    const sessions = [
+      session("new", { status: "unread", activity: NOW - hour }),
+      session("seen", { activity: NOW - hour }),
+      session("failed", { status: "failed", activity: NOW - 2 * day }),
+      session("asks", { status: "question", requestSince: NOW - minute }),
+      session("runs", { status: "working" }),
+    ]
+
+    const main = section(view({ sessions }, { groupBy: "none", show: "day" }).sections, "main")
+
+    expect(main?.unread.toSorted()).toEqual([key("failed"), key("new")].toSorted())
+    expect(main?.read).toEqual([key("seen")])
   })
 
   test("familyRequests only gives roots their family's requests with Subagents off", () => {
@@ -337,10 +445,7 @@ describe("navigationView", () => {
 
     const collapsed = { [`project:${key("app")}`]: true, [`project:${key("web", REMOTE)}`]: true }
 
-    const result = view(
-      { sessions, selected: key("app-8"), view: { filters: EMPTY_FILTERS, collapsed, expanded: {} } },
-      { groupBy: "project" },
-    )
+    const result = view({ sessions, selected: key("app-8"), view: { collapsed, expanded: {} } }, { groupBy: "project" })
 
     const app = section(result.sections, `project:${key("app")}`)
 
@@ -349,32 +454,10 @@ describe("navigationView", () => {
     expect(section(result.sections, `project:${key("web", REMOTE)}`)?.hiddenMark).toBe("attention")
   })
 
-  test("filters and search narrow sessions and drafts; filteredOut when nothing matches", () => {
-    const filters = { ...EMPTY_FILTERS, query: "WEB-", server: [REMOTE], project: [key("web", REMOTE)] }
-
-    const result = view({ drafts: [draft("d")], view: { filters, collapsed: {}, expanded: {} } }, { show: "all" })
-
-    expect(result.order).toHaveLength(8)
-    expect(result.filteredOut).toBe(false)
-
-    const none = view({
-      drafts: [draft("d")],
-      view: { filters: { ...EMPTY_FILTERS, status: ["failed"] }, collapsed: {}, expanded: {} },
-    })
-
-    expect(none.sections).toEqual([])
-    expect(none.filteredOut).toBe(true)
-    expect(none.empty).toBe(false)
-
-    const loose = view({ view: { filters: { ...EMPTY_FILTERS, project: ["none"] }, collapsed: {}, expanded: {} } })
-
-    expect(loose.order).toEqual([key("loose")])
-  })
-
   test("empty when there is no session or draft", () => {
     const result = view({ sessions: [] })
 
-    expect(result).toEqual({ sections: [], order: [], empty: true, filteredOut: false })
+    expect(result).toEqual({ sections: [], order: [], empty: true })
   })
 
   test("rows know whether they are open, pinned and selected", () => {
@@ -382,5 +465,57 @@ describe("navigationView", () => {
 
     expect(section(result.sections, "pinned")?.rows[0]).toMatchObject({ pinned: true, selected: true, open: false })
     expect(section(result.sections, "main")?.rows[1]).toMatchObject({ key: key("app-1"), open: true, pinned: false })
+  })
+})
+
+describe("runningDescendants", () => {
+  test("counts running sessions below each ancestor, at any depth", () => {
+    const sessions = [
+      session("root"),
+      session("child", { parentID: "root", status: "working" }),
+      session("grandchild", { parentID: "child", status: "working" }),
+      session("idle-child", { parentID: "root" }),
+      session("other", { status: "working" }),
+      session("remote-child", { server: REMOTE, parentID: "root", status: "working" }),
+    ]
+
+    const counts = runningDescendants(sessions)
+
+    expect(counts.get(key("root"))).toBe(2)
+    expect(counts.get(key("child"))).toBe(1)
+    expect(counts.has(key("other"))).toBe(false)
+    expect(counts.get(key("root", REMOTE))).toBe(1)
+  })
+
+  test("survives a parent cycle", () => {
+    const counts = runningDescendants([
+      session("a", { parentID: "b", status: "working" }),
+      session("b", { parentID: "a", status: "working" }),
+    ])
+
+    expect(counts.get(key("a"))).toBe(1)
+    expect(counts.get(key("b"))).toBe(1)
+  })
+
+  test("rows carry their running subagents", () => {
+    const list = navigationView(
+      {
+        sessions: [session("root"), session("child", { parentID: "root", status: "working" })],
+        drafts: [],
+        pins: [],
+        groups: EMPTY_NAVIGATION_GROUPS,
+        selected: undefined,
+        open: [],
+        now: NOW,
+        servers: [{ key: LOCAL, name: "Local" }],
+        projects: [],
+        view: { collapsed: {}, expanded: {} },
+      },
+      DEFAULT_NAVIGATION,
+    )
+
+    const row = list.sections.flatMap((section) => section.rows).find((item) => item.key === key("root"))
+
+    expect(row?.kind === "session" ? row.runningChildren : undefined).toBe(1)
   })
 })

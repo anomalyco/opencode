@@ -8,7 +8,7 @@ import whichPkg from "which"
 import { Effect, Layer } from "effect"
 import { ChildProcessSpawner } from "effect/process"
 import { LanguageModel } from "@opencode/ai/effect"
-import { OpenAIChat } from "@opencode/ai/protocols/openai-chat"
+import { ChatCompletions } from "@opencode/ai/apis"
 import { TestLLM } from "@opencode/ai/testing"
 import { Agent } from "@opencode/core/agent"
 import { AppNodeBuilder } from "@opencode/core/effect/app-node-builder"
@@ -110,7 +110,7 @@ const countingGitLookups = Effect.acquireRelease(
   (sync) => Effect.sync(() => void (whichPkg.sync = sync)),
 )
 
-const llmLayer = TestLLM.testLayer({ fallback: TestLLM.text("Done", "done") })
+const llmLayer = TestLLM.layer({ fallback: TestLLM.text("Done", "done") })
 const it = testEffect(
   Layer.merge(
     llmLayer,
@@ -125,7 +125,11 @@ const it = testEffect(
           resolve: () =>
             Effect.succeed(
               SessionRunnerModel.resolved(
-                LanguageModel.make({ id: "boot", provider: "test", route: OpenAIChat.route }),
+                LanguageModel.make({
+                  id: "boot",
+                  provider: "test",
+                  api: ChatCompletions.with({ baseURL: "https://api.openai.com/v1", metadataKey: "openai" }),
+                }),
                 {
                   capabilities: { tools: true, input: ["text"], output: ["text"] },
                   cost: [],

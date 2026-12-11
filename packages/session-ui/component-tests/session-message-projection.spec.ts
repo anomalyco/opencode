@@ -45,6 +45,41 @@ test("omits turn speed when a model step has no streaming time", async ({ mount 
   await expect(meta.locator('[data-slot="text-part-meta-speed"]')).toHaveCount(0)
 })
 
+test.describe("response duration tooltip", () => {
+  test.use({ timezoneId: "America/New_York" })
+
+  test("shows relative time and local absolute time when hovering the duration", async ({ mount, page }) => {
+    const completed = "2025-01-01T00:05:02.000Z"
+
+    await page.clock.install({ time: new Date("2025-01-01T02:05:02.000Z") })
+    await page.clock.pauseAt(new Date("2025-01-01T02:05:02.000Z"))
+
+    const timeline = await mount("current-session-timeline-rows--response-speed")
+    const duration = timeline.locator('[data-slot="text-part-meta-item"]', { hasText: "5m 2s" })
+    const tooltip = page.getByRole("tooltip")
+
+    await timeline.getByText("The timeline checks passed.", { exact: false }).hover()
+    await duration.hover()
+    await page.clock.runFor(600)
+
+    await expect(tooltip).toBeVisible()
+    await expect(tooltip).toContainText("2 hours ago")
+    await expect(tooltip.locator("time")).toHaveAttribute("datetime", completed)
+    await expect(tooltip.locator("time")).toHaveText(/Dec 31, 2024.*7:05 PM EST/)
+
+    await page.mouse.move(0, 0)
+    await expect(tooltip).toBeHidden()
+
+    await page.clock.setFixedTime(new Date("2025-01-01T05:05:02.000Z"))
+    await timeline.getByText("The timeline checks passed.", { exact: false }).hover()
+    await duration.hover()
+    await page.clock.runFor(600)
+
+    await expect(tooltip).toBeVisible()
+    await expect(tooltip).toContainText("5 hours ago")
+  })
+})
+
 test.describe("message actions menu", () => {
   test.use({ timezoneId: "UTC" })
 

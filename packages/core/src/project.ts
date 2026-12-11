@@ -16,6 +16,7 @@ import { makeGlobalNode } from "@opencode/util/effect/app-node"
 import { Hash } from "@opencode/util/hash"
 import { ProjectSchema } from "./project/schema.js"
 import { ProjectTable, upsertProject } from "./project/sql.js"
+import { KV } from "./kv.js"
 import { ProjectIcon } from "./project/icon.js"
 import { WorktreeTable } from "./worktree/sql.js"
 
@@ -145,6 +146,7 @@ const layer = Layer.effect(
 
     const directoryID = (directory: AbsolutePath) => ID.make(Hash.fast(`directory:${directory}`))
     const announcing = new Set<string>()
+    const refreshingIcons = new Set<ID>()
     const persist = Effect.fnUntraced(function* (project: Resolved, local = true) {
       const previous = local
         ? yield* db
@@ -178,8 +180,10 @@ const layer = Layer.effect(
           : undefined
       const changed = replaced ?? unarchived
       if (changed) yield* bus.publish(ProjectSchema.Event.Updated, fromRow(changed))
-      if (local) {
-        yield* ProjectIcon.refresh(fs, db, project.id).pipe(
+      if (local && !refreshingIcons.has(project.id)) {
+        refreshingIcons.add(project.id)
+        yield* ProjectIcon.refresh(fs, db, project.id, project.directory).pipe(
+          Effect.ensuring(Effect.sync(() => refreshingIcons.delete(project.id))),
           Effect.flatMap((row) => (row ? bus.publish(ProjectSchema.Event.Updated, fromRow(row)) : Effect.void)),
           Effect.ignoreCause,
           Effect.forkIn(scope),
@@ -549,6 +553,10 @@ export const sweepNode = makeGlobalNode({
       const host = yield* EnvironmentHost.Service
       if (!host.available) return
       const project = yield* Service
+      const fs = yield* FSUtil.Service
+      const database = yield* Database.Service
+      const kv = yield* KV.Service
+      const bus = yield* Bus.Service
       yield* project
         .sweep()
         .pipe(
@@ -556,7 +564,10 @@ export const sweepNode = makeGlobalNode({
           Effect.repeat(Schedule.spaced(SWEEP_INTERVAL)),
           Effect.forkScoped,
         )
+      yield* ProjectIcon.refreshStale(fs, database.db, kv, (row) =>
+        bus.publish(ProjectSchema.Event.Updated, fromRow(row)),
+      ).pipe(Effect.ignoreCause({ log: "Error", message: "Project icon refresh failed" }), Effect.forkScoped)
     }),
   ),
-  deps: [EnvironmentHost.node, node],
+  deps: [EnvironmentHost.node, FSUtil.node, Database.node, KV.node, Bus.node, node],
 })

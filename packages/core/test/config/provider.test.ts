@@ -74,7 +74,7 @@ describe("ConfigProviderPlugin.Plugin", () => {
       yield* ModelResolver.fromCatalogModel(defaultModel)
       expect(yield* ModelResolver.fromCatalogModel(unsupported).pipe(Effect.flip)).toMatchObject({
         _tag: "SessionRunnerModel.UnsupportedCompactionError",
-        message: "Provider compaction is not supported by custom/unsupported (openai-chat)",
+        message: "Provider compaction is not supported by custom/unsupported (chat-completions)",
       })
     }),
   )
@@ -194,7 +194,9 @@ describe("ConfigProviderPlugin.Plugin", () => {
 
       const model = required(yield* models.get(Provider.ID.make("litellm"), Model.ID.make("claude-sonnet-5")))
       expect(model.compatibility).toEqual({ cacheFormat: "anthropic" })
-      expect((yield* ModelResolver.fromCatalogModel(model)).compatibility?.cacheFormat).toBe("anthropic")
+      expect((yield* ModelResolver.fromCatalogModel(model)).capabilities?.cache).toMatchObject({
+        explicit: { targets: ["tools", "system", "messages"] },
+      })
     }),
   )
 

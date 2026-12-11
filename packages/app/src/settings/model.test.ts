@@ -2,12 +2,11 @@ import { describe, expect, test } from "bun:test"
 import { Schema } from "effect"
 import { timelinePresets } from "@opencode/session-ui/timeline/detail"
 import { Persistence } from "@/runtime/persistence/schema"
-import { DEFAULT_NAVIGATION } from "@/shell/navigation/contract"
+import { DEFAULT_NAVIGATION } from "@/shell/navigation/model"
 import {
   settingsSchema,
   settingsPersistence,
   defaultSettings,
-  questionComposerAvailable,
   recentSessionsAvailable,
   resolveSidebarOrganize,
   newNavigationAvailable,
@@ -229,10 +228,6 @@ describe("settings schema", () => {
   })
 })
 
-test.each(["local", "dev", "beta", "prod", undefined] as const)("question composer availability in %s", (channel) => {
-  expect(questionComposerAvailable(channel)).toBe(channel === "local" || channel === "dev")
-})
-
 test.each(["local", "dev", "beta", "prod", undefined] as const)("Recent availability in %s", (channel) => {
   expect(recentSessionsAvailable("desktop", channel)).toBe(channel === "local" || channel === "dev")
   expect(recentSessionsAvailable("web", channel)).toBe(false)
@@ -271,6 +266,7 @@ describe("New navigation settings", () => {
         mode: "tabs",
         groupBy: "date",
         show: "week",
+        rowsPerGroup: "3",
         rowActions: ["pin", "bogus", "archive"],
         rowLayout: { line1: ["title", "bogus"], line2: [], hidden: [], forms: { branch: "icon", server: "name" } },
       },
@@ -281,16 +277,61 @@ describe("New navigation settings", () => {
       enabled: true,
       mode: "tabs",
       show: "week",
-      rowActions: ["archive", "pin"],
-      rowLayout: { line1: ["title"], line2: [], hidden: [], forms: { branch: "icon", server: "name" } },
+      rowActions: ["pin", "archive"],
+      rowLayout: {
+        line1: ["title"],
+        line2: [],
+        line3: [],
+        hidden: ["time", "projectName", "branch", "worktree", "server", "subagents"],
+        forms: { branch: "icon", worktree: "icon", server: "name", projectName: "name" },
+      },
     })
+    expect(settings.navigation).not.toHaveProperty("rowsPerGroup")
     expect(decode(encode(settings))).toEqual(settings)
   })
 
-  test("keeps at most two row actions in their fixed order", () => {
-    expect(resolveNavigation({ rowActions: ["hideUntilReply", "markRead", "pin", "archive"] }).rowActions).toEqual([
-      "archive",
+  test("reads the old 5, 10 and 30 counts as Last 7 days, and keeps custom days in range", () => {
+    expect((["5", "10", "30"] as const).map((show) => resolveNavigation({ show }).show)).toEqual([
+      "week",
+      "week",
+      "week",
+    ])
+    expect(resolveNavigation({ show: "custom", showDays: 3 })).toMatchObject({ show: "custom", showDays: 3 })
+    expect(resolveNavigation({ showDays: 0 }).showDays).toBe(1)
+    expect(resolveNavigation({ showDays: 9999 }).showDays).toBe(365)
+    expect(resolveNavigation({}).showDays).toBe(14)
+  })
+
+  test("normalizes a stored row layout", () => {
+    expect(
+      resolveNavigation({
+        rowLayout: {
+          line1: ["time", "time"],
+          line2: ["branch"],
+          line3: [],
+          hidden: ["title", "projectName", "worktree", "server", "subagents"],
+          forms: { branch: "icon", server: "name" },
+        },
+      }).rowLayout,
+    ).toEqual({
+      line1: ["time", "title"],
+      line2: ["branch"],
+      line3: [],
+      hidden: ["projectName", "worktree", "server", "subagents"],
+      forms: { branch: "icon", worktree: "icon", server: "name", projectName: "name" },
+    })
+  })
+
+  test("reads the retired Group by Manual as Don't group", () => {
+    expect(resolveNavigation({ groupBy: "manual" }).groupBy).toBe("none")
+  })
+
+  test("keeps row actions in their fixed order", () => {
+    expect(resolveNavigation({ rowActions: ["archive", "pin", "markRead", "hideUntilReply"] }).rowActions).toEqual([
+      "markRead",
+      "hideUntilReply",
       "pin",
+      "archive",
     ])
   })
 

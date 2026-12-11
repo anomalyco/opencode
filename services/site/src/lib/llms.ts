@@ -52,7 +52,7 @@ export async function llmsText(locale: Locale) {
     "## Console",
     [
       `- ${link("Console", "/console.md")}: model inference, Go subscriptions and tools for teams`,
-      `- ${link("Go", "/console/go.md")}: a subscription to open-weight models, $10/month for Go and $40/month for Go Plus`,
+      `- ${link("Go", "/console/go.md")}: a subscription to open-weight models, $10/month for Go and $40/month for Go Plus, or 3-, 6-, and 12-month terms for up to 10% off`,
       `- ${link("Go Teams", "/console/teams.md")}: Go for your team at $20 per member per month, plus SSO, budgets and model access`,
       `- ${link("Models", "/console/models.md")}: the models OpenCode Models serves, with list prices per million tokens`,
       `- ${link("Enterprise", "/console/enterprise.md")}: SSO, SCIM, budgets and policies for larger organizations, and how to talk to our team`,

@@ -343,6 +343,10 @@ impl Run {
                             let _ = client.shell_remove(&input).await;
                         }
                         "subagent" => interrupt(client, text(&job["childSessionID"])).await,
+                        "codemode" => {
+                            let input = ExperimentalJobCancelInput { id: text(&job["id"]).to_owned() };
+                            let _ = client.experimental_job_cancel(&input).await;
+                        }
                         _ => {}
                     }
                 }
@@ -352,12 +356,12 @@ impl Run {
             let mark = self.ended_mark();
             self.session_wait().await?;
             let pending = self.background().await?;
-            // Image, video and Code Mode jobs can't be cancelled through the API, so waiting on them would only hold the exit.
+            // Image and video jobs can't be cancelled through the API, so waiting on them would only hold the exit.
             match pending {
                 None => return Ok(()),
                 Some(pending)
                     if !pending.is_empty()
-                        && pending.iter().all(|job| matches!(text(&job["kind"]), "image" | "video" | "codemode")) =>
+                        && pending.iter().all(|job| matches!(text(&job["kind"]), "image" | "video")) =>
                 {
                     return Ok(());
                 }

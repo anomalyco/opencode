@@ -10,19 +10,27 @@ import {
   Switch,
   type JSX,
 } from "solid-js"
+import { ActivityRing } from "@opencode/ui/activity-ring"
 import { createResizeObserver } from "@solid-primitives/resize-observer"
 import { Button } from "@opencode/ui/button"
 import { Icon } from "@opencode/ui/icon"
+import { IconButton } from "@opencode/ui/icon-button"
 import { Keybind } from "@opencode/ui/keybind"
 import { Loader } from "@opencode/ui/loader"
+import { Menu } from "@opencode/ui/menu"
+import { TextInput } from "@opencode/ui/text-input"
 import { useLanguage } from "@/runtime/i18n/language"
+import type { ServerConnection } from "@/runtime/server/registry"
 import { useGlobal } from "@/runtime/server/runtime"
 import { useCommand } from "@/shell/commands/command"
 import { SessionTabAvatarView } from "@/shell/layout/session-tab-avatar"
 import { GroupSquare } from "@/shell/titlebar/pinned-area"
+import { adjacentTabKey } from "@/shell/titlebar/tab-order"
 import { createSessionRowNavigation } from "@/shell/titlebar/tab-strip"
 import {
-  DEFAULT_ROW_LAYOUT,
+  GROUP_COLORS,
+  NEXT_ATTENTION_COMMAND,
+  type GroupColor,
   type ListView,
   type NavigationGroup,
   type NavigationKey,
@@ -32,15 +40,18 @@ import {
   type RowKey,
   type Section,
   type SectionHeading,
-} from "./contract"
+} from "./model"
 import {
   NARROW_WIDTH,
   NavigationDraftRow,
   NavigationSessionRow,
+  NavigationSubagentMore,
   ROW_LINK,
   type NavigationRowActions,
   type NavigationRowContext,
 } from "./row"
+import { shownLayout } from "./row-layout"
+import "@/shell/titlebar/tab-groups.css"
 import "@/shell/titlebar/titlebar.css"
 import "./navigation.css"
 
@@ -58,20 +69,29 @@ export type NavigationListProps = NavigationRowActions & {
   onToggleSection: (id: string) => void
   onShowMore: (id: string) => void
   onNewSession: () => void
-  onSearch: () => void
-  onClearFilters: () => void
-  /** The Customize button, at the end of the Search row. */
-  customize?: JSX.Element
-  /** The shell's own sidebar buttons (Home, Automations, Settings), after Search. */
+  /** The Filter button, at the end of the last action row (Settings). */
+  options?: JSX.Element
+  /** The shell's own sidebar buttons (All sessions, Automations, Settings), after New session. */
   actions?: JSX.Element
   /** Under the actions, such as an inline search field. */
   search?: JSX.Element
+} & NavigationGroupActions
+
+/** The group header menu; each item shows only when its handler is given. */
+export type NavigationGroupActions = {
+  onRenameGroup?: (id: string, name: string) => void
+  onRecolorGroup?: (id: string, color: GroupColor) => void
+  onUngroup?: (id: string) => void
+  onEditProject?: (server: ServerConnection.Key, projectID: string) => void
+  onCloseProject?: (server: ServerConnection.Key, projectID: string) => void
+  /** Marks every session a section holds read or unread, from its header's menu. */
+  onMarkSectionRead?: (keys: NavigationKey[], read: boolean) => void
 }
 
 const NEEDS_YOU = new Set(["approval", "question", "unread", "failed"])
 
 /**
- * The New navigation Sessions list: New session and Search (with Customize at its end) and no heading, then drafts,
+ * The New navigation Sessions list: New session and the shell's actions (with Filter at the end of the last), then drafts,
  * Pinned, the grouped list and Archived in one scroller; the Running shelf stays pinned to the bottom edge, like the
  * Inbox Working shelf. Renders a `ListView` only; every change goes back through the props.
  */
@@ -163,6 +183,12 @@ export function NavigationList(props: NavigationListProps) {
     focusRow(focused)
   }
 
+  const navigate = (key: RowKey, reveal: boolean) => {
+    props.onOpen(key)
+
+    if (reveal) requestAnimationFrame(() => linkOf(key)?.scrollIntoView({ block: "nearest" }))
+  }
+
   const hints = createSessionRowNavigation({
     keys: () => props.view.order,
     current: selected,
@@ -172,12 +198,32 @@ export function NavigationList(props: NavigationListProps) {
 
       return row?.kind === "session" && NEEDS_YOU.has(row.status)
     },
-    navigate: (key, reveal) => {
-      props.onOpen(key)
-
-      if (reveal) requestAnimationFrame(() => linkOf(key)?.scrollIntoView({ block: "nearest" }))
-    },
+    navigate,
   })
+
+  const needsYou = (key: RowKey) => {
+    const row = rows().get(key)
+
+    return row?.kind === "session" && row.request !== undefined
+  }
+
+  // Next needs you skips unread rows; with nothing selected it starts at the top.
+  command.register("navigation-next-attention", () => [
+    {
+      ...NEXT_ATTENTION_COMMAND,
+      category: language.t("command.category.session"),
+      title: language.t("command.session.next.attention"),
+      onSelect: () => {
+        const order = props.view.order
+
+        const current = selected()
+
+        const key = current ? adjacentTabKey(order, current, 1, needsYou) : order.find(needsYou)
+
+        if (key) navigate(key, true)
+      },
+    },
+  ])
 
   const ctx: NavigationRowContext = {
     actions: props,
@@ -191,11 +237,7 @@ export function NavigationList(props: NavigationListProps) {
       return props.now
     },
     get layout() {
-      if (props.settings.rowDetails === "compact") return undefined
-
-      if (props.settings.rowDetails === "custom") return props.settings.rowLayout ?? DEFAULT_ROW_LAYOUT
-
-      return DEFAULT_ROW_LAYOUT
+      return shownLayout(props.settings)
     },
     get narrow() {
       return width() < NARROW_WIDTH
@@ -256,27 +298,23 @@ export function NavigationList(props: NavigationListProps) {
       onKeyDown={onKeyDown}
       onFocusIn={onFocusIn}
     >
-      <div class="flex w-full shrink-0 flex-col gap-[3px]">
-        <ListAction
-          action="navigation-new-session"
-          icon="edit"
-          label={language.t("command.session.new")}
-          keybind={command.keybindParts("tab.new")}
-          onClick={props.onNewSession}
-        />
-        <div data-slot="navigation-search-row" class="relative flex w-full">
+      <div
+        class="relative flex w-full shrink-0 flex-col gap-[3px]"
+        classList={{ "[&>button:last-of-type]:pe-8": !!props.options }}
+      >
+        <div data-slot="navigation-new-session-row" class="relative flex w-full">
           <ListAction
-            action="navigation-search"
-            icon="magnifying-glass"
-            label={language.t("command.session.search")}
-            keybind={command.keybindParts("sessions.search")}
-            onClick={props.onSearch}
+            action="navigation-new-session"
+            icon="edit"
+            label={language.t("command.session.new")}
+            keybind={command.keybindParts("tab.new")}
+            onClick={props.onNewSession}
           />
-          <Show when={props.customize}>
-            <div class="absolute inset-y-0 end-0 flex items-center pe-0.5">{props.customize}</div>
-          </Show>
         </div>
         {props.actions}
+        <Show when={props.options}>
+          <div class="absolute end-0 bottom-0 flex h-7 items-center pe-0.5">{props.options}</div>
+        </Show>
       </div>
       <Show when={props.search} fallback={<div class="h-2 w-full shrink-0" aria-hidden="true" />}>
         <div class="flex w-full shrink-0 flex-col py-2">{props.search}</div>
@@ -291,7 +329,7 @@ export function NavigationList(props: NavigationListProps) {
         role="region"
         class="no-scrollbar flex min-h-0 flex-1 flex-col gap-0.5 overflow-y-auto pb-1 outline-none"
       >
-        <div class="flex shrink-0 flex-col gap-2.5 pb-2.5">
+        <div class="flex shrink-0 flex-col gap-3 pb-2.5">
           <Switch>
             <Match when={props.view.empty && props.loading}>
               <div class="flex justify-center p-2">
@@ -304,16 +342,6 @@ export function NavigationList(props: NavigationListProps) {
                 <span class="text-v2-text-text-faint">{language.t("navigation.empty.description")}</span>
               </div>
             </Match>
-            <Match when={props.view.filteredOut}>
-              <div data-slot="navigation-filtered-out" class="flex flex-col items-start gap-2 px-1.5 py-2">
-                <span class="text-[13px] leading-4 text-v2-text-text-faint">
-                  {language.t("navigation.empty.noMatch")}
-                </span>
-                <Button variant="ghost" size="small" onClick={() => props.onClearFilters()}>
-                  {language.t("navigation.customize.clearFilters")}
-                </Button>
-              </div>
-            </Match>
           </Switch>
           {/* Keyed by id so a new view doesn't remount sections and their rows. */}
           <For each={props.view.sections.flatMap((section) => (section.kind === "working" ? [] : [section.id]))}>
@@ -324,6 +352,7 @@ export function NavigationList(props: NavigationListProps) {
                     ctx={ctx}
                     section={section()}
                     rows={rows()}
+                    groupActions={props}
                     onToggle={() => props.onToggleSection(id)}
                     onMore={() => props.onShowMore(id)}
                   />
@@ -342,6 +371,7 @@ export function NavigationList(props: NavigationListProps) {
                 ctx={ctx}
                 section={section()}
                 rows={rows()}
+                groupActions={props}
                 onToggle={() => props.onToggleSection(section().id)}
                 onMore={() => props.onShowMore(section().id)}
               />
@@ -357,6 +387,7 @@ function SectionView(props: {
   ctx: NavigationRowContext
   section: Section
   rows: Map<RowKey, Row>
+  groupActions: NavigationGroupActions
   onToggle: () => void
   onMore: () => void
 }) {
@@ -365,6 +396,64 @@ function SectionView(props: {
   const global = useGlobal()
 
   const headerId = createUniqueId()
+
+  const [renaming, setRenaming] = createSignal(false)
+
+  const group = () => (props.section.heading?.type === "group" ? props.section.heading.group : undefined)
+
+  const actions = () => props.groupActions
+
+  const project = () => {
+    const heading = props.section.heading
+
+    return heading?.type === "project" && heading.projectID
+      ? { server: heading.server, projectID: heading.projectID }
+      : undefined
+  }
+
+  const marks = () =>
+    !!actions().onMarkSectionRead && (props.section.unread.length > 0 || props.section.read.length > 0)
+
+  const hasMenu = () =>
+    marks() ||
+    (!!group() && !!(actions().onRenameGroup || actions().onRecolorGroup || actions().onUngroup)) ||
+    (!!project() && !!(actions().onEditProject || actions().onCloseProject))
+
+  const stopRenaming = () => {
+    setRenaming(false)
+    requestAnimationFrame(() => document.getElementById(headerId)?.focus())
+  }
+
+  const groupMenu = () => (
+    <>
+      <Show when={group()}>
+        {(item) => <GroupMenuItems group={item()} actions={actions()} onRename={() => setRenaming(true)} />}
+      </Show>
+      <Show when={project()}>{(item) => <ProjectMenuItems {...item()} actions={actions()} />}</Show>
+      <Show when={marks() && actions().onMarkSectionRead}>
+        {(mark) => (
+          <>
+            <Show when={group() || project()}>
+              <Menu.Separator />
+            </Show>
+            <Show when={props.section.unread.length > 0}>
+              <Menu.Item data-action="navigation-section-mark-read" onSelect={() => mark()(props.section.unread, true)}>
+                {language.t("navigation.section.markAllRead")}
+              </Menu.Item>
+            </Show>
+            <Show when={props.section.read.length > 0}>
+              <Menu.Item
+                data-action="navigation-section-mark-unread"
+                onSelect={() => mark()(props.section.read, false)}
+              >
+                {language.t("navigation.section.markAllUnread")}
+              </Menu.Item>
+            </Show>
+          </>
+        )}
+      </Show>
+    </>
+  )
 
   const label = () => headingLabel(props.section.heading, (key) => language.t(key))
 
@@ -385,7 +474,12 @@ function SectionView(props: {
   const leading = () => {
     const heading = props.section.heading
 
-    if (heading?.type === "group") return <GroupSquare color={heading.group.color} />
+    if (heading?.type === "group")
+      return (
+        <span data-slot="navigation-group-mark" data-group-color={heading.group.color} aria-hidden="true">
+          <GroupSquare color={heading.group.color} />
+        </span>
+      )
 
     if (heading?.type === "project") return projectLeading(heading)
 
@@ -397,31 +491,71 @@ function SectionView(props: {
       role="group"
       data-section={props.section.id}
       data-kind={props.section.kind}
+      data-collapsed={props.section.collapsed && props.section.rows.length === 0 ? "" : undefined}
       aria-label={label() === undefined ? language.t("sidebar.sessions") : undefined}
       aria-labelledby={label() === undefined ? undefined : headerId}
-      class="flex shrink-0 flex-col gap-2"
+      class="flex shrink-0 flex-col"
     >
       <Show when={label()}>
         {(text) => (
-          <SectionHeader
-            id={headerId}
-            label={text()}
-            leading={leading()}
-            count={props.section.total}
-            collapsible={props.section.collapsible}
-            collapsed={props.section.collapsed}
-            mark={props.section.collapsed ? props.section.hiddenMark : undefined}
-            onToggle={props.onToggle}
-          />
+          <Show
+            when={!renaming() || !group()}
+            fallback={
+              <Show when={group()}>
+                {(item) => (
+                  <GroupNameField
+                    group={item()}
+                    onCommit={(name) => {
+                      if (name !== item().name) actions().onRenameGroup?.(item().id, name)
+                      stopRenaming()
+                    }}
+                    onCancel={stopRenaming}
+                  />
+                )}
+              </Show>
+            }
+          >
+            <SectionHeader
+              id={headerId}
+              label={text()}
+              leading={leading()}
+              collapsible={props.section.collapsible}
+              collapsed={props.section.collapsed}
+              mark={props.section.collapsed ? props.section.hiddenMark : undefined}
+              tray={props.section.heading?.type === "running"}
+              trayLabel={
+                props.section.collapsed && props.section.running > 0
+                  ? language.plural("navigation.running", props.section.running)
+                  : undefined
+              }
+              menu={hasMenu() ? groupMenu : undefined}
+              renaming={renaming()}
+              onToggle={props.onToggle}
+            />
+          </Show>
         )}
       </Show>
       <Show when={props.section.rows.length > 0}>
-        <div data-titlebar-tab-list data-orientation="vertical" class="flex w-full min-w-0 flex-col">
+        <div
+          data-titlebar-tab-list
+          data-orientation="vertical"
+          data-group-rail={
+            props.section.heading?.type === "group" ? (props.ctx.layout ? "detailed" : "compact") : undefined
+          }
+          class="flex w-full min-w-0 flex-col"
+        >
           <For each={props.section.rows.map((row) => row.key)}>
             {(key) => (
               <Switch>
                 <Match when={sessionRow(props.rows.get(key))}>
-                  {(row) => <NavigationSessionRow ctx={props.ctx} row={row()} section={props.section} />}
+                  {(row) => (
+                    <>
+                      <NavigationSessionRow ctx={props.ctx} row={row()} section={props.section} />
+                      <For each={row().more?.toSorted((a, b) => b.depth - a.depth)}>
+                        {(more) => <NavigationSubagentMore ctx={props.ctx} section={props.section} more={more} />}
+                      </For>
+                    </>
+                  )}
                 </Match>
                 <Match when={draftRow(props.rows.get(key))}>
                   {(row) => <NavigationDraftRow ctx={props.ctx} row={row()} />}
@@ -475,17 +609,29 @@ function headingLabel(heading: SectionHeading | undefined, t: (key: HeadingKey) 
   return t("navigation.section.archived")
 }
 
-/** The production Recent heading (`GroupHeader`) with a leading project avatar, group square or server icon. */
+/** The Recent heading (`GroupHeader`) with a leading project avatar, group square or server icon. */
 function SectionHeader(props: {
   id: string
   label: string
   leading: JSX.Element
-  count: number
   collapsible: boolean
   collapsed: boolean
-  mark: "attention" | "unread" | undefined
+  mark: "attention" | "unread" | "working" | undefined
+  /**
+   * The Running tray at the bottom: a chevron at the end, in the column of the other headers' marks, that points up
+   * while collapsed; while collapsed it says how many are running, followed by the activity ring.
+   */
+  tray?: boolean
+  /** What a collapsed Running tray says in place of its name, such as "4 running". */
+  trayLabel?: string
+  /** The header's menu items, for its options button and its context menu. */
+  menu?: () => JSX.Element
+  /** Keeps focus off the header while its rename field takes over. */
+  renaming?: boolean
   onToggle: () => void
 }) {
+  const language = useLanguage()
+
   const leading = () => (
     <Show when={props.leading}>
       <span data-slot="navigation-section-leading" class="flex size-4 shrink-0 items-center justify-center">
@@ -494,14 +640,19 @@ function SectionHeader(props: {
     </Show>
   )
 
-  return (
-    <div data-slot="navigation-section-header" class="group/header relative flex h-6 shrink-0 items-center">
+  const holdFocus = (event: Event) => {
+    if (props.renaming) event.preventDefault()
+  }
+
+  const body = () => (
+    <>
       <Show
         when={props.collapsible}
         fallback={
           <div
             id={props.id}
-            class="flex h-6 min-w-0 flex-1 items-center gap-1.5 px-2 text-[13px] leading-4 font-medium text-v2-text-text-muted"
+            class="flex h-6 min-w-0 flex-1 items-center gap-2 ps-2 text-[13px] leading-4 font-medium text-v2-text-text-faint"
+            classList={{ "pe-2": !props.menu, "pe-8": !!props.menu }}
           >
             {leading()}
             <span class="min-w-0 truncate">{props.label}</span>
@@ -512,33 +663,251 @@ function SectionHeader(props: {
           type="button"
           id={props.id}
           aria-expanded={!props.collapsed}
-          class="group/toggle flex h-6 min-w-0 flex-1 items-center gap-1 rounded-[6px] ps-2 pe-8 text-start text-[13px] leading-4 font-medium text-v2-text-text-muted hover:text-v2-text-text-base focus-visible:-outline-offset-2"
+          class="group/toggle flex h-6 min-w-0 flex-1 items-center gap-1 rounded-[6px] ps-2 text-start text-[13px] leading-4 font-medium text-v2-text-text-faint hover:text-v2-text-text-base focus-visible:-outline-offset-2"
+          classList={{ "pe-8": !props.tray, "pe-2": !!props.tray }}
           onClick={() => props.onToggle()}
         >
           {leading()}
-          <span class="min-w-0 truncate" classList={{ "ms-0.5": !!props.leading }}>
-            {props.label}
+          <span class="min-w-0 truncate" classList={{ "ms-1": !!props.leading }}>
+            {props.trayLabel ?? props.label}
           </span>
-          <span class="shrink-0 font-normal text-v2-text-text-faint tabular-nums">{props.count}</span>
-          <Show when={props.mark}>
-            {(value) => (
+          <Show
+            when={props.tray}
+            fallback={
+              <Icon
+                name="fill-triangle-down"
+                class="shrink-0 text-v2-icon-icon-muted transition-transform motion-reduce:transition-none"
+                classList={{ "-rotate-90 rtl:rotate-90": props.collapsed }}
+              />
+            }
+          >
+            <Show when={props.trayLabel}>
+              <ActivityRing class="ms-1 shrink-0 text-v2-icon-icon-muted" />
+            </Show>
+            <span class="min-w-0 flex-1" />
+            <Icon
+              name="chevron-down"
+              size="small"
+              class="shrink-0 text-v2-icon-icon-muted transition-transform motion-reduce:transition-none"
+              classList={{ "rotate-180": props.collapsed }}
+            />
+          </Show>
+        </button>
+      </Show>
+      <Show when={!props.tray && props.mark}>
+        {(value) => (
+          <span
+            aria-hidden="true"
+            data-slot="navigation-section-mark"
+            class="pointer-events-none absolute inset-y-0 end-2 flex w-4 items-center justify-center"
+            classList={{
+              "group-hover/header:opacity-0 group-focus-within/header:opacity-0 group-has-[[data-expanded]]/header:opacity-0":
+                !!props.menu,
+            }}
+          >
+            <Show when={value() !== "working"} fallback={<ActivityRing class="shrink-0 text-v2-icon-icon-muted" />}>
               <span
-                aria-hidden="true"
-                class="size-1.5 shrink-0 rounded-full"
+                class="size-[7px] rounded-full"
                 classList={{
                   "bg-v2-background-bg-accent": value() === "unread",
                   "bg-v2-state-fg-warning": value() === "attention",
                 }}
               />
-            )}
-          </Show>
-          <Icon
-            name="fill-triangle-down"
-            class="shrink-0 text-v2-icon-icon-muted transition-transform motion-reduce:transition-none"
-            classList={{ "-rotate-90 rtl:rotate-90": props.collapsed }}
-          />
-        </button>
+            </Show>
+          </span>
+        )}
       </Show>
+      <Show when={props.menu}>
+        {(items) => (
+          <div class="absolute inset-y-0 end-0.5 flex items-center">
+            <Menu modal={false} gutter={4} placement="bottom-end">
+              <Menu.Trigger
+                as={IconButton}
+                variant="ghost-muted"
+                size="small"
+                data-action="navigation-group-options"
+                aria-label={language.t("navigation.group.options")}
+                icon={<Icon name="outline-dots" />}
+                class="shrink-0 opacity-0 group-hover/header:opacity-100 group-focus-within/header:opacity-100 data-[expanded]:opacity-100"
+              />
+              <Menu.Portal>
+                <Menu.Content class="w-48" onCloseAutoFocus={holdFocus}>
+                  {items()()}
+                </Menu.Content>
+              </Menu.Portal>
+            </Menu>
+          </div>
+        )}
+      </Show>
+    </>
+  )
+
+  return (
+    <Show
+      when={props.menu}
+      fallback={
+        <div data-slot="navigation-section-header" class="group/header relative flex h-6 shrink-0 items-center">
+          {body()}
+        </div>
+      }
+    >
+      {(items) => (
+        <Menu.Context modal={false}>
+          <Menu.Context.Trigger
+            as="div"
+            data-slot="navigation-section-header"
+            class="group/header relative flex h-6 shrink-0 items-center"
+          >
+            {body()}
+          </Menu.Context.Trigger>
+          <Menu.Context.Portal>
+            <Menu.Context.Content class="w-48" onCloseAutoFocus={holdFocus}>
+              {items()()}
+            </Menu.Context.Content>
+          </Menu.Context.Portal>
+        </Menu.Context>
+      )}
+    </Show>
+  )
+}
+
+/** Rename group, Group color and Ungroup: the same items as a tab group's header (`NavigationTabs`). */
+function GroupMenuItems(props: { group: NavigationGroup; actions: NavigationGroupActions; onRename: () => void }) {
+  const language = useLanguage()
+
+  return (
+    <>
+      <Show when={props.actions.onRenameGroup}>
+        <Menu.Item onSelect={() => props.onRename()}>{language.t("navigation.tabGroup.rename")}</Menu.Item>
+      </Show>
+      <Show when={props.actions.onRecolorGroup}>
+        {(recolor) => (
+          <Menu.Sub gutter={4} overflowPadding={16} overlap>
+            <Menu.SubTrigger class="[&_[data-slot=menu-v2-item-chevron]]:text-v2-icon-icon-muted">
+              <span>{language.t("navigation.tabGroup.colorMenu")}</span>
+            </Menu.SubTrigger>
+            <Menu.Portal>
+              <Menu.SubContent class="min-w-[140px]">
+                <Menu.RadioGroup
+                  value={props.group.color}
+                  onChange={(value) => {
+                    const color = GROUP_COLORS.find((item) => item === value)
+
+                    if (color) recolor()(props.group.id, color)
+                  }}
+                >
+                  <For each={GROUP_COLORS}>
+                    {(color) => (
+                      <Menu.RadioItem closeOnSelect value={color}>
+                        <GroupSquare color={color} />
+                        <span>{language.t(`common.color.${color}`)}</span>
+                      </Menu.RadioItem>
+                    )}
+                  </For>
+                </Menu.RadioGroup>
+              </Menu.SubContent>
+            </Menu.Portal>
+          </Menu.Sub>
+        )}
+      </Show>
+      <Show when={props.actions.onUngroup}>
+        {(ungroup) => (
+          <>
+            <Show when={props.actions.onRenameGroup || props.actions.onRecolorGroup}>
+              <Menu.Separator />
+            </Show>
+            <Menu.Item onSelect={() => ungroup()(props.group.id)}>
+              {language.t("navigation.tabGroup.ungroup")}
+            </Menu.Item>
+          </>
+        )}
+      </Show>
+    </>
+  )
+}
+
+/** Edit project and Close, for a project section's header. */
+function ProjectMenuItems(props: { server: ServerConnection.Key; projectID: string; actions: NavigationGroupActions }) {
+  const language = useLanguage()
+
+  return (
+    <>
+      <Show when={props.actions.onEditProject}>
+        {(edit) => (
+          <Menu.Item onSelect={() => edit()(props.server, props.projectID)}>
+            {language.t("dialog.project.edit.title")}
+          </Menu.Item>
+        )}
+      </Show>
+      <Show when={props.actions.onCloseProject}>
+        {(close) => (
+          <>
+            <Show when={props.actions.onEditProject}>
+              <Menu.Separator />
+            </Show>
+            <Menu.Item onSelect={() => close()(props.server, props.projectID)}>{language.t("common.close")}</Menu.Item>
+          </>
+        )}
+      </Show>
+    </>
+  )
+}
+
+/** The group header's inline rename: Enter or leaving saves a non-empty name, Escape cancels. */
+function GroupNameField(props: { group: NavigationGroup; onCommit: (name: string) => void; onCancel: () => void }) {
+  const language = useLanguage()
+
+  // Enter and Escape unmount the field, and its blur must not commit a second time.
+  let done = false
+
+  const commit = (value: string) => {
+    if (done) return
+    done = true
+
+    const name = value.trim()
+
+    if (!name) return props.onCancel()
+
+    props.onCommit(name)
+  }
+
+  return (
+    <div data-slot="navigation-group-rename" class="flex h-6 w-full min-w-0 shrink-0 items-center">
+      <TextInput
+        ref={(el) => {
+          // Two frames on, after the closing menu has returned focus to its trigger.
+          requestAnimationFrame(() =>
+            requestAnimationFrame(() => {
+              el.focus()
+              el.select()
+            }),
+          )
+        }}
+        appearance="base"
+        surface="layer-1"
+        class="!w-full min-w-0"
+        dir="auto"
+        value={props.group.name}
+        aria-label={language.t("navigation.tabGroup.name")}
+        spellcheck={false}
+        autocomplete="off"
+        onBlur={(event) => commit(event.currentTarget.value)}
+        onKeyDown={(event) => {
+          event.stopPropagation()
+
+          if (event.key === "Enter") {
+            event.preventDefault()
+            commit(event.currentTarget.value)
+
+            return
+          }
+
+          if (event.key !== "Escape") return
+          event.preventDefault()
+          done = true
+          props.onCancel()
+        }}
+      />
     </div>
   )
 }

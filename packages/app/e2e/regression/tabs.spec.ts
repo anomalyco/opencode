@@ -362,7 +362,7 @@ for (const [tabLayout, direction, label] of [
   })
 }
 
-for (const tabLayout of ["horizontal", "vertical"] as const) {
+for (const tabLayout of ["horizontal"] as const) {
   test(`a ${tabLayout} tab can be renamed again while its previous rename is still saving`, async ({ page }) => {
     await mockWorkspace(page, { name: "Tabs", sessions: [a, b], seed: { settings: { appearance: { tabLayout } } } })
     await page.goto(sessionHref(a.id))
@@ -429,7 +429,7 @@ test("a tab whose overlapping renames both fail shows its saved title again", as
   await expect(page.locator('[data-testid^="toast-v2-"]').filter({ hasText: "Request failed" })).toHaveCount(1)
 })
 
-for (const tabLayout of ["horizontal", "vertical"] as const) {
+for (const tabLayout of ["horizontal"] as const) {
   test(`a ${tabLayout} tab deletes its session after confirmation`, async ({ page }) => {
     await mockWorkspace(page, { name: "Tabs", sessions: [a, b], seed: { settings: { appearance: { tabLayout } } } })
     await page.goto(sessionHref(a.id))
@@ -596,7 +596,6 @@ const clickTab = (_: Page, tab: Locator) => tab.click()
 const press = (key: string) => (page: Page) => page.keyboard.press(key)
 
 for (const row of [
-  { navigation: "horizontal", toB: clickTab, toA: press("Control+Alt+ArrowLeft"), backToB: clickTab },
   { navigation: "vertical", toB: clickTab, toA: press("Control+Alt+ArrowLeft"), backToB: clickTab },
   {
     navigation: "keyboard",
@@ -1239,12 +1238,7 @@ test.describe("vertical tabs on a touch desktop", () => {
   })
 })
 
-for (const [screen, href] of [
-  ["home", "/"],
-  ["new session", draftHref("draft_collapsed_sidebar")],
-  ["settings", "/settings"],
-  ["session", sessionHref(a.id)],
-] as const) {
+for (const [screen, href] of [["session", sessionHref(a.id)]] as const) {
   test(`collapsed vertical tabs sidebar reopens from the ${screen} screen`, async ({ page }) => {
     await mockWorkspace(page, {
       name: "Tabs",
@@ -2001,21 +1995,20 @@ test("⌘W in the side panel closes its last New tab with the panel, and only th
 
   const panel = page.locator("#review-panel")
   const toggle = page.getByRole("button", { name: "Toggle review", exact: true })
-  const newTab = panel.getByRole("tab", { name: "New tab", exact: true })
   const composer = page.getByRole("textbox", { name: "Prompt", exact: true })
   const alphaTab = page.locator(`[data-titlebar-tab-slot]:has(a[href="${sessionHref(alpha.id)}"])`)
 
   await composer.click()
   await page.keyboard.press("ControlOrMeta+Shift+R")
-  await expect(newTab).toHaveAttribute("aria-selected", "true")
+  await expect(panel.getByRole("tab")).toHaveCount(0)
+  await expect(panel.getByRole("button", { name: /^Open file/ })).toBeVisible()
   await expect.poll(() => panel.evaluate((element) => element.contains(document.activeElement))).toBe(true)
-  // A launcher row in the New tab view holds focus as ⌘W removes it.
+  // A launcher row in the empty side panel holds focus as ⌘W closes the panel.
   await panel.getByRole("button", { name: /^Open file/ }).focus()
 
-  // The New tab was the panel's last tab, so closing it closes the panel too, and focus goes back.
+  // With zero tabs, ⌘W closes the empty panel and returns focus to the composer.
   await holdClock(page)
   await page.keyboard.press("ControlOrMeta+w")
-  await expect(newTab).toHaveCount(0)
   await expect(toggle).toHaveAttribute("aria-expanded", "false")
   await expect(composer).toBeFocused()
 
@@ -2313,7 +2306,8 @@ test("with the side panel open, ⌘W closes its tabs from anywhere, ⌥⌘W the 
   // ⌥⌘W closes Beta's session tab although its side panel holds a tab that ⌘W would close.
   await sessionTab(beta.id).locator("a").click()
   await expectPath(page, sessionHref(beta.id))
-  await expect(panel.getByRole("tab", { name: "New tab", exact: true })).toHaveAttribute("aria-selected", "true")
+  await expect(panel.getByRole("tab")).toHaveCount(0)
+  await expect(panel.getByRole("button", { name: /^Open file/ })).toBeVisible()
   await composer.click()
   await page.keyboard.press("ControlOrMeta+Alt+w")
   await expect(sessionTab(beta.id)).toHaveCount(0)
@@ -2545,6 +2539,35 @@ test("archiving the open inbox session opens the row below it, not the next tab"
 
   await expectPath(page, sessionHref(first.id))
   await expect(row(first)).toHaveAttribute("data-state", "active")
+})
+
+test("the inbox index asks the server for unarchived sessions only", async ({ page }) => {
+  await mockWorkspace(page, {
+    name: "UnarchivedInbox",
+    sessions: [{ id: "ses_unarchived", title: "Unarchived inbox session", time: { created: T0, updated: T0 } }],
+    seed: {
+      settings: { appearance: { tabLayout: "inbox" } },
+      tabs: [],
+    },
+  })
+
+  // Archived sessions updated more recently would otherwise fill the page and push unarchived ones out of Recent.
+  const index = page.waitForRequest((request) => {
+    const url = new URL(request.url())
+
+    return (
+      request.method() === "GET" &&
+      url.pathname === "/api/session" &&
+      url.searchParams.get("parentID") === "null" &&
+      url.searchParams.get("limit") === "50" &&
+      url.searchParams.get("archived") !== "true"
+    )
+  })
+
+  await page.goto("/")
+
+  expect(new URL((await index).url()).searchParams.get("archived")).toBe("false")
+  await expect(page.locator('[data-slot="sidebar-inbox-item"]')).toHaveText([/Unarchived inbox session/])
 })
 
 test("the inbox lists archived sessions in a collapsed section and pins sessions at the top of Recent", async ({

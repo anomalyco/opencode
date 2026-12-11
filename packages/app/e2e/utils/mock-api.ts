@@ -237,9 +237,10 @@ const Group = HttpApiGroup.make("mock")
       payload: Schema.Struct({
         shell: Schema.optional(Schema.NullOr(Schema.String)),
         agents: Schema.optional(
-          Schema.Struct({
-            title: Schema.optional(Schema.Struct({ model: Schema.optional(Schema.NullOr(Schema.String)) })),
-          }),
+          Schema.Record(
+            Schema.String,
+            Schema.Struct({ model: Schema.optional(Schema.NullOr(Schema.String)) }),
+          ),
         ),
       }),
       success: HttpApiSchema.NoContent,
@@ -264,6 +265,13 @@ const Group = HttpApiGroup.make("mock")
   )
   .add(
     HttpApiEndpoint.post("automationResume", "/api/experimental/automation/:automationID/resume", {
+      params: Schema.Struct({ automationID: Schema.String }),
+      success: Json,
+      error: [MockNotFound],
+    }),
+  )
+  .add(
+    HttpApiEndpoint.post("automationRun", "/api/experimental/automation/:automationID/run", {
       params: Schema.Struct({ automationID: Schema.String }),
       success: Json,
       error: [MockNotFound],

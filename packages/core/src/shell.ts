@@ -13,8 +13,10 @@ import {
   Latch,
   Layer,
   Option,
+  type PlatformError,
   Schema,
   Schedule,
+  type Scope,
   Stream,
 } from "effect"
 import { ChildProcess } from "effect/process"
@@ -37,6 +39,8 @@ import { PersistentPty } from "./persistent-pty.js"
 import { PluginHooks } from "./plugin/hooks.js"
 import { SessionEnvironment } from "./session/environment.js"
 import { SessionSchema } from "./session/schema.js"
+import { EnvSecret } from "./env-secret.js"
+import { Flag } from "./flag.js"
 import { ShellCapture } from "./shell/capture.js"
 import { ShellResult } from "./shell/result.js"
 import { ShellSelect } from "./shell/select.js"
@@ -47,12 +51,17 @@ export class NotFoundError extends Schema.TaggedError<NotFoundError>()("Shell.No
 }) {}
 
 // Keep recent exited processes observable in memory. Evicting one past the cap keeps its output file;
-// the time-based sweep deletes files, including those left by restarts.
+// the time-based sweep deletes files, including those left by restarts. A retained shell waits for its call to
+// read the result, so it does not count against the cap; the time-based sweep still deletes its output file.
 const EXITED_LIMIT = 25
 export const RETENTION = Duration.days(7)
 export const DIRECTORY = "shell"
 const SPAN_COMMAND_LIMIT = 200
 const STOP_GRACE = Duration.seconds(3)
+
+export const StopGrace = Context.Reference<Duration.Input>("@opencode/Shell/StopGrace", {
+  defaultValue: () => STOP_GRACE,
+})
 // Bounds the reads a result needs when the daemon did not report the line count, so stopping a call stays quick.
 const COUNT_NEWLINES_LIMIT = 16 * 1024 * 1024
 
@@ -71,6 +80,9 @@ type CreateInput = Shell.CreateInput & {
   toolCall?: ToolCall
   // A call waits on the command; a restart moves it to the background and drops its timeout deadline.
   waited?: boolean
+  // Keep the finished command past the exited cap until `release`, so a call that has not read its result yet
+  // (one waiting across a restart, or a suspended Code Mode call) still finds it.
+  retain?: boolean
   // Where the working directory lives, and so where the command runs. The Location's own environment when unset.
   environment?: Environment.Interface
 }
@@ -85,6 +97,7 @@ const Stored = Schema.Struct({
   toolCall: Schema.optional(ToolCall),
   timeoutDeadline: Schema.optional(Schema.Number),
   stopReason: Schema.optional(Schema.Literals(["timeout", "killed"])),
+  retain: Schema.optional(Schema.Boolean),
 })
 type Stored = typeof Stored.Type
 const decodeStored = Schema.decodeUnknownOption(Stored)
@@ -108,6 +121,7 @@ type Run = {
   toolCall?: ToolCall
   timeoutDeadline?: number
   stopReason?: StopReason
+  retain?: boolean
   killed?: string
   done: Deferred.Deferred<Info, NotFoundError>
   timeoutFiber?: Fiber.Fiber<void>
@@ -121,6 +135,7 @@ type RunCreateInput = {
   readonly timeout: number
   readonly toolCall: ToolCall | undefined
   readonly waited: boolean
+  readonly retain: boolean | undefined
   readonly outputPath: string
 }
 
@@ -164,10 +179,12 @@ export interface Interface {
   readonly byToolCall: (call: ToolCall) => Effect.Effect<Shell.Info | undefined>
   readonly output: (id: Shell.ID, input?: Shell.OutputInput) => Effect.Effect<Shell.Output, NotFoundError>
   readonly remove: (id: Shell.ID) => Effect.Effect<void, NotFoundError>
+  // Clears a retained shell, so the exited cap may evict it now that its call has read the result.
+  readonly release: (id: Shell.ID) => Effect.Effect<void, NotFoundError>
   /** Runs `effect` until it ends or the server stops, outliving this Location (e.g. a job's completion notice). */
   readonly watch: DaemonInterface["watch"]
-  /** Whether the server is handing its daemon commands over to the next one, which takes them over. */
-  readonly handoffPrepared: () => boolean
+  /** Whether the server is handing this daemon-run command over to the next one, which takes it over. */
+  readonly handoffPrepared: (id: Shell.ID) => boolean
 }
 
 export class Service extends Context.Service<Service, Interface>()("@opencode/Shell") {}
@@ -240,6 +257,7 @@ interface Runs<E, Extra = {}> {
   readonly timeout: (run: Run, duration: number) => Effect.Effect<void>
   readonly stop: (run: Run, reason: StopReason) => Effect.Effect<void>
   readonly remove: (id: Shell.ID) => Effect.Effect<void>
+  readonly release: (id: Shell.ID) => Effect.Effect<void, NotFoundError>
 }
 
 export interface DaemonInterface {
@@ -267,6 +285,7 @@ const makeRunPool = <E, Extra = {}>(options: {
   readonly fork: (effect: Effect.Effect<void>) => Effect.Effect<Fiber.Fiber<void>>
   readonly persistent: boolean
   readonly lost: string
+  readonly stopGrace?: Duration.Input
   readonly start: (input: RunCreateInput & Extra & { readonly metadata: Stored }) => Effect.Effect<CommandProcess, E>
 }) => {
   const runs = new Map<Shell.ID, Run>()
@@ -280,7 +299,7 @@ const makeRunPool = <E, Extra = {}>(options: {
       }
     : undefined
 
-  const persisted = (run: Pick<Run, "info" | "toolCall" | "timeoutDeadline" | "stopReason">): Stored => ({
+  const persisted = (run: Pick<Run, "info" | "toolCall" | "timeoutDeadline" | "stopReason" | "retain">): Stored => ({
     id: run.info.id,
     command: run.info.command,
     shell: run.info.shell,
@@ -292,6 +311,7 @@ const makeRunPool = <E, Extra = {}>(options: {
     toolCall: run.toolCall,
     timeoutDeadline: run.timeoutDeadline,
     stopReason: run.stopReason,
+    ...(run.retain === true ? { retain: true } : {}),
   })
 
   const store = (run: Run) =>
@@ -326,12 +346,21 @@ const makeRunPool = <E, Extra = {}>(options: {
   const remove = (id: Shell.ID) => forget(id, true)
 
   const evict = Effect.fnUntraced(function* () {
-    while (exitOrder.length > EXITED_LIMIT) {
-      const oldest = exitOrder[0]
-      if (!oldest) break
-      yield* forget(oldest)
-    }
+    const evictable = exitOrder.filter((id) => runs.get(id)?.retain !== true)
+    if (evictable.length <= EXITED_LIMIT) return
+    for (const id of evictable.slice(0, evictable.length - EXITED_LIMIT)) yield* forget(id)
   })
+
+  // A retained shell is only evictable once released, so releasing may take it (or others) past the cap now.
+  // Uninterruptible, so the daemon's saved flag always follows memory; an evicted shell has nothing left to save.
+  const release = Effect.fnUntraced(function* (id: Shell.ID) {
+    const run = runs.get(id)
+    if (!run) return yield* new NotFoundError({ id })
+    if (run.retain !== true) return
+    run.retain = false
+    yield* evict()
+    if (runs.get(id) === run) yield* store(run)
+  }, Effect.uninterruptible)
 
   const finish = Effect.fnUntraced(function* (
     run: Run,
@@ -369,7 +398,10 @@ const makeRunPool = <E, Extra = {}>(options: {
       yield* run.process.signal("SIGTERM").pipe(Effect.ignore)
       run.stopping = yield* options.fork(
         Effect.gen(function* () {
-          const ended = yield* Deferred.await(run.done).pipe(Effect.timeoutOption(STOP_GRACE), Effect.exit)
+          const ended = yield* Deferred.await(run.done).pipe(
+            Effect.timeoutOption(options.stopGrace ?? STOP_GRACE),
+            Effect.exit,
+          )
           if (Exit.isSuccess(ended) && Option.isNone(ended.value))
             yield* run.process.signal("SIGKILL").pipe(Effect.ignore)
         }),
@@ -387,9 +419,6 @@ const makeRunPool = <E, Extra = {}>(options: {
     )
 
   const timeout = Effect.fnUntraced(function* (run: Run, duration: number) {
-    // Materialize a remote output file on foreground-to-background promotion even if the process already exited
-    // while its output stream is still draining.
-    if (duration === 0) yield* run.process.output.ensureFile()
     if (run.stopReason !== undefined || run.info.status !== "running" || run.process.hasExited?.()) return
     if (run.timeoutFiber) yield* Fiber.interrupt(run.timeoutFiber)
     run.timeoutFiber = undefined
@@ -442,6 +471,7 @@ const makeRunPool = <E, Extra = {}>(options: {
       info: input.info,
       toolCall: input.toolCall,
       timeoutDeadline: !input.waited && input.timeout > 0 ? input.info.time.started + input.timeout : undefined,
+      retain: input.retain,
       done: Deferred.makeUnsafe<Info, NotFoundError>(),
     }
     return yield* Effect.uninterruptibleMask((restore) =>
@@ -504,6 +534,7 @@ const makeRunPool = <E, Extra = {}>(options: {
         toolCall: stored.toolCall,
         timeoutDeadline: stored.timeoutDeadline,
         stopReason: stored.stopReason,
+        retain: stored.retain,
         ...(pipe.lifecycle.status === "failed" && !stored.stopReason
           ? { killed: `Command was killed: ${pipe.lifecycle.message}` }
           : {}),
@@ -541,6 +572,7 @@ const makeRunPool = <E, Extra = {}>(options: {
       timeout,
       stop,
       remove,
+      release,
     } satisfies Runs<E, Extra>,
     adopt,
     teardown,
@@ -571,15 +603,13 @@ export const daemonNode = makeGlobalNode({
         return {
           pid: info.pid,
           startedAt: info.startedAt,
-          output: {
-            size: () => ShellCapture.localFileSize(info.outputPath),
-            read: (start, length) => ShellCapture.readLocalRange(info.outputPath, start, length),
-            slice: (start, length) => ShellCapture.sliceLocalRange(info.outputPath, start, length),
+          output: ShellCapture.createFileStore({
+            files: Environment.localFiles,
+            storagePath: info.outputPath,
+            retry: false,
             newlines: () => lines,
-            error: () => err,
-            ensureFile: () => Effect.void,
-            removeFile: () => ShellCapture.removeLocalFile(info.outputPath),
-          },
+            writeError: () => err,
+          }),
           store: (metadata) => pty.setPipeMetadata(info.id, metadata),
           wait: () =>
             pty.waitPipe(info.id).pipe(
@@ -668,6 +698,8 @@ const layer = () =>
       const hooks = yield* PluginHooks.Service
       const environments = yield* SessionEnvironment.Service
       const config = yield* Config.Service
+      const envSecrets = yield* EnvSecret.Service
+      const flags = yield* Flag.Service
       const daemon = yield* Daemon
       // Command fibers belong to the Location: closing it interrupts them, which releases (kills) their processes.
       const runFork = yield* FiberSet.makeRuntime()
@@ -675,7 +707,7 @@ const layer = () =>
       // Take local commands back before returning the service so session restart recovery sees them.
       const daemonRuns = environment.local && PersistentPty.available ? yield* daemon.at(location) : undefined
 
-      // Sweep expired remote spills on spill, at most hourly per target directory.
+      // Sweep expired remote output files on spawn, at most hourly per target directory.
       const sweptRemoteDirs = new Map<string, number>()
       const scheduleRemoteSweep = (target: Environment.Interface, storagePath: string) => {
         const dir = target.path.dirname(storagePath)
@@ -690,19 +722,24 @@ const layer = () =>
         runFork(ShellCapture.sweepRemoteOutputDir(target, dir, keep, RETENTION))
       }
 
+      const stopGrace = yield* StopGrace
       const spawned = makeRunPool<AppProcess.AppProcessError, { readonly target: Environment.Interface }>({
         location,
         bus,
         fork: (effect) => Effect.sync(() => runFork(effect)),
         persistent: false,
         lost: "Command was killed",
+        stopGrace,
         start: (input) => spawnProcess(runFork, input, scheduleRemoteSweep),
       })
       yield* Effect.addFinalizer(() => spawned.teardown)
 
       const locateRun = Effect.fnUntraced(function* (
         id: Shell.ID,
-      ): Effect.fn.Return<{ run: Run; pool: Pick<Runs<never>, "timeout" | "stop" | "remove"> }, NotFoundError> {
+      ): Effect.fn.Return<
+        { run: Run; pool: Pick<Runs<never>, "timeout" | "stop" | "remove" | "release"> },
+        NotFoundError
+      > {
         const local = spawned.runs.get(id)
         if (local) return { run: local, pool: spawned.runs }
         const hosted = daemonRuns?.get(id)
@@ -712,7 +749,7 @@ const layer = () =>
 
       const withRun = <A, E>(
         id: Shell.ID,
-        use: (run: Run, pool: Pick<Runs<never>, "timeout" | "stop" | "remove">) => Effect.Effect<A, E>,
+        use: (run: Run, pool: Pick<Runs<never>, "timeout" | "stop" | "remove" | "release">) => Effect.Effect<A, E>,
       ) =>
         Effect.gen(function* () {
           const found = yield* locateRun(id)
@@ -768,9 +805,52 @@ const layer = () =>
         const first = splitCharacter(bytes, from, running)?.end ?? from
         const last = splitCharacter(bytes, to, running)
         const end = last && last.start === first && last.end !== undefined ? last.end : (last?.start ?? to)
+        const nextCursor = offset + Math.max(first, end)
+        if (!(yield* flags.enabled("env_secrets"))) {
+          return {
+            output: bytes.toString("utf8", first, end),
+            cursor: nextCursor,
+            size,
+            truncated: false,
+          }
+        }
+        const redactor = yield* envSecrets.redactor(location.project.id)
+        if (!redactor.active) {
+          return {
+            output: bytes.toString("utf8", first, end),
+            cursor: nextCursor,
+            size,
+            truncated: false,
+          }
+        }
+        // Hold back trailing bytes up to the longest secret needle while the process is still writing so a
+        // half-flushed secret at EOF cannot be returned unredacted before the remaining bytes arrive.
+        const overlap = redactor.maxNeedleLength
+        const safeByteLimit = running ? Math.max(start, size - overlap) : size
+        const safeEnd = Math.min(end, Math.max(first, safeByteLimit - offset))
+        const safeCursor = offset + Math.max(first, safeEnd)
+        const body = bytes.toString("utf8", first, safeEnd)
+        if (body.length === 0) {
+          return {
+            output: "",
+            cursor: start,
+            size,
+            truncated: false,
+          }
+        }
+        const absStart = offset + first
+        const absEnd = offset + safeEnd
+        const prefixStart = Math.max(0, absStart - overlap)
+        const suffixEnd = Math.min(size, absEnd + overlap)
+        const [prefixBytes, suffixBytes] = yield* Effect.all([
+          run.process.output.read(prefixStart, absStart - prefixStart),
+          run.process.output.read(absEnd, suffixEnd - absEnd),
+        ])
         return {
-          output: bytes.toString("utf8", first, end),
-          cursor: offset + Math.max(first, end),
+          output: redactor.window(prefixBytes.toString("utf8"), body, suffixBytes.toString("utf8"), {
+            emitLeading: false,
+          }),
+          cursor: safeCursor,
           size,
           truncated: false,
         }
@@ -812,21 +892,22 @@ const layer = () =>
               })
             : written
           const whole = all && size <= maxBytes ? all.subarray(0, size) : undefined
+          const redactor = (yield* flags.enabled("env_secrets"))
+            ? yield* envSecrets.redactor(location.project.id)
+            : undefined
           const formatStoppedEarly = () => {
             const outputError = store.error()
             return outputError ? `\n\n[output file ${info.file} stopped early: ${outputError}]` : ""
           }
           const killed = run.killed ? { killed: run.killed } : {}
           if (whole && newlinesIn(whole) + (whole.at(-1) === 10 || whole.length === 0 ? 0 : 1) <= maxLines) {
-            // Ensure the output file exists whenever the caller references info.file.
-            if (options?.wait !== undefined) yield* store.ensureFile()
             const stoppedEarly = formatStoppedEarly()
-            const text = whole.toString("utf8")
+            const rawText = whole.toString("utf8")
+            const text = redactor?.active ? redactor.text(rawText) : rawText
             // One blank line before the notice, whether or not the output ended with a newline.
             const shown = stoppedEarly && text.endsWith("\n") ? text.slice(0, -1) : text
-            return { output: `${shown || "(no output)"}${stoppedEarly}`, truncated: false, ...killed }
+            return { output: shown ? `${shown}${stoppedEarly}` : stoppedEarly.trimStart(), truncated: false, ...killed }
           }
-          yield* store.ensureFile()
           const newlines = store.newlines() ?? (whole ? newlinesIn(whole) : yield* countNewlines(store, size))
           // Each end is read with up to 3 bytes more, to cut on whole characters and see the line breaks next to the cut.
           const tailFrom = Math.max(0, size - Math.floor(maxBytes / 2) - 3)
@@ -844,9 +925,28 @@ const layer = () =>
             newlines === undefined || (size > 0 && tail.length === 0)
               ? undefined
               : newlines + (tail.at(-1) === 10 ? 0 : 1)
+          let startText = ends.start.toString("utf8")
+          let endText = ends.end.toString("utf8")
+          if (redactor?.active) {
+            const overlap = redactor.maxNeedleLength
+            const startSuffixLen = Math.min(size - ends.start.length, overlap)
+            const endAbsStart = size - ends.end.length
+            const endPrefixStart = Math.max(0, endAbsStart - overlap)
+            const [startSuffix, endPrefix] = yield* Effect.all(
+              [
+                startSuffixLen > 0 ? store.read(ends.start.length, startSuffixLen) : Effect.succeed(Buffer.alloc(0)),
+                endAbsStart > endPrefixStart
+                  ? store.read(endPrefixStart, endAbsStart - endPrefixStart)
+                  : Effect.succeed(Buffer.alloc(0)),
+              ],
+              { concurrency: "unbounded" },
+            )
+            startText = redactor.window("", startText, startSuffix.toString("utf8"), { emitLeading: true })
+            endText = redactor.window(endPrefix.toString("utf8"), endText, "", { emitLeading: true })
+          }
           return {
             output:
-              [ends.start.toString(), cutNote(ends, total, info.file), ends.end.toString()]
+              [startText, cutNote(ends, total, info.file), endText]
                 .filter((part) => part !== "")
                 .map((part) => part.replace(/\r?\n$/, ""))
                 .join("\n\n") + stoppedEarly,
@@ -920,6 +1020,7 @@ const layer = () =>
           timeout: invocation.timeout,
           toolCall: input.toolCall,
           waited: input.waited === true,
+          retain: input.retain,
           outputPath: storagePath,
         }
 
@@ -973,143 +1074,47 @@ const layer = () =>
         ),
         output,
         remove: Effect.fn("Shell.remove")((id: Shell.ID) => withRun(id, (_run, pool) => pool.remove(id))),
+        release: Effect.fn("Shell.release")((id: Shell.ID) => withRun(id, (_run, pool) => pool.release(id))),
         watch: daemon.watch,
-        handoffPrepared: daemon.handoffPrepared,
+        handoffPrepared: (id) => daemonRuns?.get(id) !== undefined && daemon.handoffPrepared(),
       })
     }),
   )
 
-// Spawns a process through an Environment's spawner and adapts it to CommandProcess. The managing fiber holds
-// the spawn scope open until the process exits or is removed, and lives in the Location's FiberSet.
-const spawnProcess = Effect.fnUntraced(function* (
+type StartedCommand = {
+  readonly pid: number
+  readonly output: ShellCapture.OutputStore
+  readonly exit: Effect.Effect<{ readonly exitCode?: number; readonly signal?: string }, PlatformError.PlatformError>
+  readonly afterExit?: Effect.Effect<void>
+  readonly kill: (options?: ChildProcess.KillOptions) => Effect.Effect<void, unknown>
+  readonly onRemove?: Effect.Effect<void>
+}
+
+// Holds the spawn scope open inside the Location's FiberSet until the process exits or is removed.
+const manageCommandProcess = (
   runFork: <A, E>(effect: Effect.Effect<A, E>) => Fiber.Fiber<A, E>,
-  input: RunCreateInput & { readonly target: Environment.Interface },
-  onFirstRemoteSpill: (target: Environment.Interface, storagePath: string) => void,
-) {
-  return yield* Effect.uninterruptibleMask((restore) =>
+  startedAt: number,
+  start: (hasExited: () => boolean) => Effect.Effect<StartedCommand, AppProcess.AppProcessError, Scope.Scope>,
+) =>
+  Effect.uninterruptibleMask((restore) =>
     Effect.gen(function* () {
       const ready = Deferred.makeUnsafe<CommandProcess, AppProcess.AppProcessError>()
       const release = Deferred.makeUnsafe<void>()
+      let exited = false
+      const hasExited = () => exited
       const manager = runFork(
         Effect.scoped(
           Effect.gen(function* () {
-            const fileBacked =
-              !input.target.local && input.target.spawnToFile
-                ? yield* input.target
-                    .spawnToFile({
-                      command: input.info.shell,
-                      args: input.args,
-                      cwd: input.info.cwd,
-                      env: input.env,
-                      outputFile: input.outputPath,
-                      forceKillAfter: STOP_GRACE,
-                    })
-                    .pipe(
-                      Effect.mapError(
-                        (cause) => new AppProcess.AppProcessError({ command: input.info.command, cause }),
-                      ),
-                    )
-                : undefined
-
-            if (fileBacked) {
-              onFirstRemoteSpill(input.target, input.outputPath)
-              let exited = false
-              let finalBytes: number | undefined
-              let finalLines: number | undefined
-              let finalError: string | undefined
-              const store = ShellCapture.createRemoteFileStore({
-                target: input.target,
-                storagePath: input.outputPath,
-                hasExited: () => exited,
-                finalBytes: () => finalBytes,
-                newlines: () => finalLines,
-                writeError: () => finalError,
-              })
-              yield* Deferred.succeed(ready, {
-                pid: fileBacked.pid,
-                startedAt: input.info.time.started,
-                output: store,
-                hasExited: () => exited,
-                wait: () =>
-                  Effect.gen(function* () {
-                    const outcome = yield* fileBacked.exit.pipe(
-                      Effect.tap((exit) =>
-                        Effect.sync(() => {
-                          finalBytes = exit.bytes
-                          finalLines = exit.lines
-                          finalError = exit.outputError
-                        }),
-                      ),
-                      Effect.map((exit) => ({
-                        exitCode: exit.code ?? undefined,
-                        signal: exit.signal,
-                        killed: undefined,
-                      })),
-                      Effect.catch((error) => {
-                        const cause = error.cause
-                        const killed = cause instanceof Error ? cause.message : String(cause)
-                        return Effect.succeed({ exitCode: undefined, signal: undefined, killed })
-                      }),
-                    )
-                    exited = true
-                    const exitedAt = Date.now()
-                    yield* Deferred.succeed(release, undefined)
-                    return { ...outcome, exitedAt }
-                  }),
-                signal: (signal) =>
-                  Effect.sync(() => void runFork(fileBacked.kill({ killSignal: signal }).pipe(Effect.ignore))),
-                remove: () =>
-                  Effect.gen(function* () {
-                    if (!exited) runFork(fileBacked.kill({ forceKillAfter: STOP_GRACE }).pipe(Effect.ignore))
-                    yield* Deferred.succeed(release, undefined)
-                  }),
-              })
-              yield* Deferred.await(release)
-              return
-            }
-
-            const handle = yield* input.target.spawner
-              .spawn(
-                ChildProcess.make(input.info.shell, input.args, {
-                  cwd: input.info.cwd,
-                  env: input.env,
-                  // Local invocations already include the base host/session env (with hook removals applied);
-                  // remote environments carry only overlay variables and extend the target's own env.
-                  extendEnv: !input.target.local,
-                  stdin: "ignore",
-                  detached: process.platform !== "win32",
-                  forceKillAfter: STOP_GRACE,
-                }),
-              )
-              .pipe(Effect.mapError((cause) => new AppProcess.AppProcessError({ command: input.info.command, cause })))
-
-            const capture = yield* ShellCapture.createCapture(
-              input.target,
-              input.outputPath,
-              runFork,
-              onFirstRemoteSpill,
-            )
-            if (input.info.metadata.background === true) yield* capture.ensureFile()
-
-            const outputDone = Latch.makeUnsafe()
-            const pumpFiber = yield* handle.all.pipe(
-              Stream.runForEach((chunk: Uint8Array) => capture.write(chunk)),
-              Effect.catch(() => Effect.void),
-              Effect.andThen(capture.finish()),
-              Effect.ensuring(capture.dispose().pipe(Effect.andThen(outputDone.open))),
-              Effect.forkScoped({ startImmediately: true }),
-            )
-
-            let exited = false
+            const proc = yield* start(hasExited)
             yield* Deferred.succeed(ready, {
-              pid: handle.pid,
-              startedAt: input.info.time.started,
-              output: capture,
-              hasExited: () => exited,
+              pid: proc.pid,
+              startedAt,
+              output: proc.output,
+              hasExited,
               wait: () =>
                 Effect.gen(function* () {
-                  const outcome = yield* handle.exitCode.pipe(
-                    Effect.map((exitCode) => ({ exitCode, signal: undefined, killed: undefined })),
+                  const outcome = yield* proc.exit.pipe(
+                    Effect.map((res) => ({ ...res, killed: undefined })),
                     Effect.catch((error) => {
                       const cause = error.cause
                       const signal = cause instanceof CrossSpawnSpawner.KilledBySignal ? cause.signal : undefined
@@ -1120,17 +1125,16 @@ const spawnProcess = Effect.fnUntraced(function* (
                   )
                   exited = true
                   const exitedAt = Date.now()
-                  // Report terminal status only once captured output is complete so readers never see a partial file.
-                  yield* outputDone.await
+                  if (proc.afterExit) yield* proc.afterExit
                   yield* Deferred.succeed(release, undefined)
                   return { ...outcome, exitedAt }
                 }),
               signal: (signal) =>
-                Effect.sync(() => void runFork(handle.kill({ killSignal: signal }).pipe(Effect.ignore))),
+                Effect.sync(() => void runFork(proc.kill({ killSignal: signal }).pipe(Effect.ignore))),
               remove: () =>
                 Effect.gen(function* () {
-                  yield* Fiber.interrupt(pumpFiber)
-                  if (!exited) runFork(handle.kill({ forceKillAfter: STOP_GRACE }).pipe(Effect.ignore))
+                  if (proc.onRemove) yield* proc.onRemove
+                  if (!exited) runFork(proc.kill({ forceKillAfter: STOP_GRACE }).pipe(Effect.ignore))
                   yield* Deferred.succeed(release, undefined)
                 }),
             })
@@ -1144,7 +1148,91 @@ const spawnProcess = Effect.fnUntraced(function* (
       return yield* restore(Deferred.await(ready)).pipe(Effect.onInterrupt(() => Fiber.interrupt(manager)))
     }),
   )
-})
+
+// Spawns a command on its Environment: a remote target writes the output file itself, while a local, non-daemon spawn
+// streams into host disk.
+const spawnProcess = (
+  runFork: <A, E>(effect: Effect.Effect<A, E>) => Fiber.Fiber<A, E>,
+  input: RunCreateInput & { readonly target: Environment.Interface },
+  onRemoteOutput: (target: Environment.Interface, storagePath: string) => void,
+) => {
+  const asProcessError = (cause: unknown) => new AppProcess.AppProcessError({ command: input.info.command, cause })
+  return manageCommandProcess(runFork, input.info.time.started, (hasExited) =>
+    Effect.gen(function* () {
+      if (input.target.local) {
+        const handle = yield* input.target.spawner
+          .spawn(
+            ChildProcess.make(input.info.shell, input.args, {
+              cwd: input.info.cwd,
+              env: input.env,
+              // Local invocations already include the base host/session env (with hook removals applied).
+              extendEnv: false,
+              stdin: "ignore",
+              detached: process.platform !== "win32",
+              forceKillAfter: STOP_GRACE,
+            }),
+          )
+          .pipe(Effect.mapError(asProcessError))
+
+        const capture = yield* ShellCapture.createLocalCapture(input.outputPath)
+        const outputDone = Latch.makeUnsafe()
+        const pumpFiber = yield* handle.all.pipe(
+          Stream.runForEach((chunk: Uint8Array) => capture.write(chunk)),
+          Effect.catch(() => Effect.void),
+          Effect.ensuring(capture.dispose().pipe(Effect.andThen(outputDone.open))),
+          Effect.forkScoped({ startImmediately: true }),
+        )
+
+        return {
+          pid: handle.pid,
+          output: capture,
+          // Report terminal status only once captured output is complete so readers never see a partial file.
+          afterExit: outputDone.await,
+          exit: Effect.map(handle.exitCode, (exitCode) => ({ exitCode })),
+          kill: handle.kill,
+          onRemove: Fiber.interrupt(pumpFiber),
+        }
+      }
+
+      const fileBacked = yield* input.target
+        .spawnToFile({
+          command: input.info.shell,
+          args: input.args,
+          cwd: input.info.cwd,
+          env: input.env,
+          outputFile: input.outputPath,
+          forceKillAfter: STOP_GRACE,
+        })
+        .pipe(Effect.mapError(asProcessError))
+      onRemoteOutput(input.target, input.outputPath)
+
+      let finalBytes: number | undefined
+      let finalLines: number | undefined
+      let finalError: string | undefined
+      return {
+        pid: fileBacked.pid,
+        output: ShellCapture.createFileStore({
+          files: input.target.files,
+          storagePath: input.outputPath,
+          retry: true,
+          knownSize: () => finalBytes,
+          hasExited,
+          newlines: () => finalLines,
+          writeError: () => finalError,
+        }),
+        exit: fileBacked.exit.pipe(
+          Effect.map((exit) => {
+            finalBytes = exit.bytes
+            finalLines = exit.lines
+            finalError = exit.outputError
+            return { exitCode: exit.code ?? undefined, signal: exit.signal }
+          }),
+        ),
+        kill: fileBacked.kill,
+      }
+    }),
+  )
+}
 
 const countNewlines = Effect.fnUntraced(function* (store: ShellCapture.OutputStore, size: number) {
   if (size === 0) return 0
@@ -1284,6 +1372,8 @@ export const node = makeLocationNode({
     PluginHooks.node,
     SessionEnvironment.node,
     Config.node,
+    EnvSecret.node,
+    Flag.node,
     daemonNode,
     cleanupNode,
   ],

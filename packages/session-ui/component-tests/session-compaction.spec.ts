@@ -241,14 +241,14 @@ test("keeps the divider's box while an automatic compaction runs and finishes", 
   expect(await box()).toEqual(running)
 })
 
-test("holds the lines still under reduced motion", async ({ mount, page }) => {
+test("keeps the compaction light running under reduced motion without rolling the label", async ({ mount, page }) => {
   await page.emulateMedia({ reducedMotion: "reduce" })
   const timeline = await mount(`${rows}--compaction-in-progress`)
   const message = timeline.locator('[data-component="session-compaction-message"]')
-  const line = message.locator('[data-slot="session-compaction-line"]').first()
 
-  await expect(message.locator('[data-slot="session-compaction-light"]').first()).toBeHidden()
-  await expect(message.locator('[data-slot="session-compaction-glint"]')).toBeHidden()
-  await expect.poll(() => line.evaluate((element) => getComputedStyle(element, "::before").opacity)).toBe("1")
+  await expect(message.locator('[data-slot="session-compaction-light"]').first()).toBeVisible()
+  await expect(message.locator('[data-slot="session-compaction-glint"]')).toBeVisible()
   await expect(message.locator('[data-slot="session-compaction-running"]')).toHaveCSS("opacity", "1")
+  await expect(message.locator('[data-slot="session-compaction-running"]')).toHaveCSS("transform", "none")
+  await expect(message.locator('[data-slot="session-compaction-done"]')).toHaveCSS("transform", "none")
 })

@@ -20,13 +20,19 @@ import { WindowsAppMenu } from "./windows-menu"
 import { createTitlebarHistory } from "./history"
 import { TitlebarTabStrip } from "@/shell/titlebar/tab-strip"
 import { createPinnedLeading, PinMenuItems, PinnedArea, PinsProvider, usePins } from "@/shell/titlebar/pinned-area"
-import { macVerticalTrafficLights, SidebarToggle } from "@/shell/sidebar-toggle"
+import { macTrafficLightsTopClearance, macVerticalTrafficLights, SidebarToggle } from "@/shell/sidebar-toggle"
 import { SidebarInbox } from "@/shell/titlebar/inbox"
 import { SidebarCustomized, type SidebarStripGrouping } from "@/shell/titlebar/sidebar-customized"
 import { RecentSessions } from "@/shell/titlebar/recent-sessions"
+import { createSidebarMultiSelectEnabled, SidebarSelectionBar, SidebarSelectionProvider } from "./sidebar-selection"
 import { createNavigationSwitch } from "@/shell/tabs/navigation-switch"
 import { createNavigationGroups } from "@/shell/navigation/groups"
-import { createNavigationGroupsPrune, NavigationSessions } from "@/shell/navigation/sidebar"
+import {
+  createNavigationGroupsPrune,
+  createNavigationWindow,
+  NavigationAnnouncer,
+  NavigationSessions,
+} from "@/shell/navigation/sidebar"
 import { NavigationTabs } from "@/shell/navigation/tabs"
 import { makeEventListener } from "@solid-primitives/event-listener"
 import { createMediaQuery } from "@solid-primitives/media"
@@ -42,6 +48,7 @@ import { SessionTabAvatarView } from "@/shell/layout/session-tab-avatar"
 import { useSessionTabAvatarState } from "@/shell/layout/project-avatar-state"
 import { ActivityRing } from "@opencode/ui/activity-ring"
 import { RecentlyClosedTabsMenu } from "./recently-closed-tabs-menu"
+import { SidebarAction, useSidebarHomeLabel } from "./sidebar-action"
 import { useSettingsCommand, useSettingsDialog } from "@/settings/command"
 import { TitlebarItems, useTitlebarItems } from "@/runtime/plugin/titlebar-items"
 import { createRouteTabSync } from "./route-sync"
@@ -79,49 +86,16 @@ const windowsControlsBaseWidth = 138 // 3 native Windows caption buttons at 46px
 
 const macTrafficLightsBaseWidth = 74
 
-const macTrafficLightsTopClearance = 28
-
 // iOS blurs page content just below the status bar in Home Screen web apps, so with a top safe area the phone
 // titlebar row stays 16px clear of it, as ChatGPT's phone header does. Without one, 8px matches the content gap below.
 const mobileTopClearance = "max(8px, min(16px, env(safe-area-inset-top, 0px) * 1000))"
-
-function SidebarAction(props: {
-  action: string
-  icon: string
-  label: string
-  keybind: string[]
-  pressed?: boolean
-  current?: boolean
-  onClick: () => void
-}) {
-  return (
-    <button
-      type="button"
-      data-titlebar-tab-action
-      data-action={props.action}
-      data-state={props.pressed || props.current ? "pressed" : undefined}
-      class="group flex h-7 w-full shrink-0 items-center gap-2 rounded-[6px] px-2 text-[13px] leading-[var(--line-height-compact)] text-v2-text-text-faint hover:text-v2-text-text-base data-[state=pressed]:text-v2-text-text-base"
-      aria-label={props.label}
-      aria-pressed={props.pressed}
-      aria-current={props.current ? "page" : undefined}
-      onClick={props.onClick}
-    >
-      <Icon name={props.icon} class="shrink-0" />
-      <span class="min-w-0 truncate">{props.label}</span>
-      <Show when={props.keybind.length > 0}>
-        <div class="ms-auto hidden shrink-0 group-hover:block group-focus-visible:block" aria-hidden="true">
-          <Keybind keys={props.keybind} variant="neutral" dir="ltr" />
-        </div>
-      </Show>
-    </button>
-  )
-}
 
 export function Titlebar(props: { verticalTabs?: { mount?: HTMLElement } }) {
   const platform = usePlatform()
   const command = useCommand()
   const language = useLanguage()
   const settings = useSettings()
+  const sidebarMultiSelect = createSidebarMultiSelectEnabled()
 
   const openSettings = useSettingsDialog()
   const dialog = useDialog()
@@ -409,8 +383,7 @@ export function Titlebar(props: { verticalTabs?: { mount?: HTMLElement } }) {
               />
             )
 
-            const homeLabel = () =>
-              language.t(settings.appearance.navigationPrototype() ? "sidebar.sessions" : "home.title")
+            const homeLabel = useSidebarHomeLabel()
 
             const toggleAutomations = () =>
               tabs.toggleAutomations({ automations: layout.route().type === "automations", current: currentTab() })
@@ -571,8 +544,8 @@ export function Titlebar(props: { verticalTabs?: { mount?: HTMLElement } }) {
                 category: language.t("command.category.session"),
                 keybind: "mod+shift+f",
                 onSelect: async () => {
-                  // The navigation prototype searches on Home, whose search field takes focus when it opens.
-                  if (settings.appearance.navigationPrototype()) {
+                  // Without a search dialog, search is on Home, whose search field takes focus when it opens.
+                  if (settings.appearance.homeSearch()) {
                     if (layout.route().type !== "home") return void toggleHome()
 
                     return void command.trigger("session.search")
@@ -728,6 +701,12 @@ export function Titlebar(props: { verticalTabs?: { mount?: HTMLElement } }) {
                     const navigationGroups = createNavigationGroups()
                     createNavigationGroupsPrune(navigationGroups)
                     const newNavigation = () => settings.general.newNavigation()
+
+                    // One source, auto-archive and live region per window while New navigation is on, in both modes.
+                    const navigationWindow = createMemo(() =>
+                      newNavigation() ? untrack(createNavigationWindow) : undefined,
+                    )
+
                     // The Sessions list brings its own New session and Search rows in place of the sidebar actions.
                     const navigationSessions = () => newNavigation() && settings.navigation.get().mode === "sessions"
 
@@ -821,6 +800,9 @@ export function Titlebar(props: { verticalTabs?: { mount?: HTMLElement } }) {
                           "ps-3.5": windows() && !props.verticalTabs,
                         }}
                       >
+                        <Show when={navigationWindow()}>
+                          {(navigation) => <NavigationAnnouncer navigation={navigation()} />}
+                        </Show>
                         <Show when={(windows() || linux()) && !hideVerticalTitlebar()}>
                           <WindowsAppMenu command={command} platform={platform} />
                         </Show>
@@ -1094,21 +1076,26 @@ export function Titlebar(props: { verticalTabs?: { mount?: HTMLElement } }) {
                                         <VerticalTabGroupsControls />
                                       </Show>
                                     </Show>
-                                    <div class="flex min-h-0 flex-1 flex-col gap-1">
+                                    <SidebarSelectionProvider
+                                      enabled={sidebarMultiSelect()}
+                                      mode={`${settings.appearance.tabLayout()}:${settings.general.sidebarOrganize()}:${settings.general.newNavigation()}:${settings.appearance.navigation()}`}
+                                    >
                                       <Switch fallback={defaultVerticalTabStrip()}>
-                                        <Match when={navigationSessions()}>
-                                          <NavigationSessions
-                                            groups={navigationGroups}
-                                            onNewSession={openNewTab}
-                                            onSearch={() => command.trigger("sessions.search")}
-                                            actions={
-                                              <>
-                                                {homeButton(true)}
-                                                {automationsButton(true)}
-                                                {settingsButton()}
-                                              </>
-                                            }
-                                          />
+                                        <Match when={navigationSessions() && navigationWindow()}>
+                                          {(navigation) => (
+                                            <NavigationSessions
+                                              navigation={navigation()}
+                                              groups={navigationGroups}
+                                              onNewSession={openNewTab}
+                                              actions={
+                                                <>
+                                                  {homeButton(true)}
+                                                  {automationsButton(true)}
+                                                  {settingsButton()}
+                                                </>
+                                              }
+                                            />
+                                          )}
                                         </Match>
                                         <Match when={newNavigation()}>
                                           <NavigationTabs
@@ -1140,7 +1127,8 @@ export function Titlebar(props: { verticalTabs?: { mount?: HTMLElement } }) {
                                           <RecentSessions />
                                         </Match>
                                       </Switch>
-                                    </div>
+                                      <SidebarSelectionBar />
+                                    </SidebarSelectionProvider>
                                     <Show when={titlebarItems.ids().length > 0}>
                                       <div data-slot="vertical-tabs-footer" class="mt-2 flex w-full shrink-0 flex-col">
                                         <TitlebarItems items={titlebarItems} vertical />

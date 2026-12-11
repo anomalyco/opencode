@@ -14,6 +14,7 @@ import { toolRule } from "../rules"
 import { toolStopped } from "../../timeline/facts"
 import { ThoughtRow } from "./thought"
 import { ToolDisplay } from "./tool-display"
+import type { TurnMediaFiles } from "../../media/turn-media"
 
 /** One part of an assistant message on its own row: the agent's words, a thought, or a call. */
 export function AssistantContent(props: {
@@ -26,6 +27,7 @@ export function AssistantContent(props: {
   turnTokensPerSecond?: number
   sources?: TurnSources
   onOpenSources?: () => void
+  media?: TurnMediaFiles
   defaultOpen?: boolean
   reasoningDefaultOpen?: boolean
   toolOpen?: boolean
@@ -47,6 +49,7 @@ export function AssistantContent(props: {
             turnTokensPerSecond={props.turnTokensPerSecond}
             sources={props.sources}
             onOpenSources={props.onOpenSources}
+            media={props.media}
           />
         )}
       </Match>

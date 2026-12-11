@@ -60,7 +60,12 @@ export const { use: usePins, provider: PinsProvider } = createSimpleContext({
     const tabs = useTabs()
     const language = useLanguage()
 
-    const [state, setState, , ready] = persisted(Persist.global("navigation.pins"), PinsStateSchema, EMPTY_PINS)
+    const [state, setState, , ready] = persisted(
+      { ...Persist.global("navigation.pins"), sync: true },
+      PinsStateSchema,
+      EMPTY_PINS,
+    )
+
     const [local, setLocal] = createStore<{ unread: Record<string, boolean> }>({ unread: {} })
 
     const apply = (next: (current: PinsState) => PinsState) => {
@@ -609,6 +614,15 @@ export function PinnedSession(props: { pin: PinRef; orientation: Orientation; gr
         active={pins.isCurrent(props.pin)}
         orientation={props.orientation}
         menu={menu}
+        selection={{
+          key: `pinned:${key()}`,
+          pin: {
+            pinned: () => true,
+            pin: () => {},
+            unpin: () => pins.unpin(props.pin),
+          },
+          canMute: true,
+        }}
       />
     </div>
   )

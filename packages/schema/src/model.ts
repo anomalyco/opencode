@@ -130,6 +130,18 @@ export const Speed = Schema.Struct({
   faster: Schema.Boolean,
 }).annotate({ identifier: "Model.Speed" })
 
+/**
+ * Set on a model priced below its regular price for a while, as models.dev lists it ("half price until March"). Clients
+ * show it as an offer.
+ */
+export interface Promotion extends Schema.Schema.Type<typeof Promotion> {}
+export const Promotion = Schema.Struct({
+  /** The price now as a share of the regular price: 0.5 is half price, 0 is free. */
+  factor: Schema.Finite,
+  /** The first UTC day (YYYY-MM-DD) at the regular price again. */
+  until: Schema.String,
+}).annotate({ identifier: "Model.Promotion" })
+
 export interface Info extends Schema.Schema.Type<typeof Info> {}
 export const Info = Schema.Struct({
   id: ID,
@@ -145,7 +157,7 @@ export const Info = Schema.Struct({
   capabilities: Capabilities,
   variants: Schema.Array(Variant),
   /** Experimental: may change without compatibility guarantees. */
-  experimental: Schema.Struct({ speed: Speed.pipe(optional) }).pipe(optional),
+  experimental: Schema.Struct({ speed: Speed.pipe(optional), promotion: Promotion.pipe(optional) }).pipe(optional),
   time: Schema.Struct({
     released: Schema.Finite,
   }),

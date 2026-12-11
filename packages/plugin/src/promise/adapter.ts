@@ -397,17 +397,17 @@ export function fromPromise(plugin: Plugin) {
                 register(
                   host.experimental.artifact.transform((editor) => {
                     callback({
-                      add: (definition) =>
+                      add: (definition) => {
+                        const read = definition.read
                         editor.add({
-                          id: definition.id,
-                          name: definition.name,
-                          capabilities: definition.capabilities,
-                          prompt: definition.prompt,
+                          ...definition,
+                          destination: (target) => attempt((signal) => definition.destination(target, { signal })),
                           create: (input) => attempt((signal) => definition.create(input, { signal })),
-                          read: (id) => attempt((signal) => definition.read(id, { signal })),
+                          read: read && ((id, receipt) => attempt((signal) => read(id, receipt, { signal }))),
                           update: (id, input) => attempt((signal) => definition.update(id, input, { signal })),
-                          delete: (id) => attempt((signal) => definition.delete(id, { signal })),
-                        }),
+                          delete: (id, receipt) => attempt((signal) => definition.delete(id, receipt, { signal })),
+                        })
+                      },
                       remove: editor.remove,
                       default: editor.default,
                     })
@@ -501,7 +501,7 @@ export function fromPromise(plugin: Plugin) {
                         editor.method.update({
                           ...input,
                           authorize: (answer) =>
-                            Effect.promise(() => input.authorize(answer)).pipe(
+                            Effect.tryPromise({ try: () => input.authorize(answer), catch: (error) => error }).pipe(
                               Effect.map((authorization) => {
                                 if (authorization.mode === "code")
                                   return {
@@ -523,7 +523,8 @@ export function fromPromise(plugin: Plugin) {
                           refresh:
                             refresh === undefined
                               ? undefined
-                              : (credential) => Effect.promise(() => refresh(credential)),
+                              : (credential) =>
+                                  Effect.tryPromise({ try: () => refresh(credential), catch: (error) => error }),
                           revoke:
                             revoke === undefined
                               ? undefined
@@ -600,17 +601,22 @@ export function fromPromise(plugin: Plugin) {
                       }),
                     update: (id, update) =>
                       editor.update(id, (tool) => {
+                        const original = tool.execute
+                        const wrapped = promiseExecutor(original)
                         const value: Info = {
                           ...tool,
-                          execute: promiseExecutor(tool.execute),
+                          execute: wrapped,
                         }
                         update(value)
                         Object.assign(tool, value, {
                           output: value.output,
                           freeform: value.freeform,
                           options: value.options,
-                          execute: (input: Parameters<Info["execute"]>[0], context: Tool.Context) =>
-                            executePromiseTool(value, input, context),
+                          execute:
+                            value.execute === wrapped
+                              ? original
+                              : (input: Parameters<Info["execute"]>[0], context: Tool.Context) =>
+                                  executePromiseTool(value, input, context),
                         })
                       }),
                     remove: editor.remove,
@@ -712,6 +718,13 @@ export function fromPromise(plugin: Plugin) {
             move: adaptApiMethod(SessionEndpoints["session.move"], host.session.move),
             wait: adaptApiMethod(SessionEndpoints["session.wait"], host.session.wait),
             context: adaptApiMethod(SessionEndpoints["session.context"], host.session.context),
+            form: {
+              list: adaptApiMethod(SessionEndpoints["session.form.list"], host.session.form.list),
+              create: adaptApiMethod(SessionEndpoints["session.form.create"], host.session.form.create),
+              get: adaptApiMethod(SessionEndpoints["session.form.get"], host.session.form.get),
+              reply: adaptApiMethod(SessionEndpoints["session.form.reply"], host.session.form.reply),
+              cancel: adaptApiMethod(SessionEndpoints["session.form.cancel"], host.session.form.cancel),
+            },
             instructions: {
               entry: {
                 list: adaptApiMethod(

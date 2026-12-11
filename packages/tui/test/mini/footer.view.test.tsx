@@ -6,9 +6,10 @@ import {
   RGBA,
   TextareaRenderable,
   type CliRenderer,
+  type Clock,
   type RootRenderable,
 } from "@opentui/core"
-import { createTestRenderer } from "@opentui/core/testing"
+import { createTestRenderer, ManualClock } from "@opentui/core/testing"
 import { testRender } from "@opentui/solid"
 import { createSignal } from "solid-js"
 import type { FormInfo } from "@opencode/client/promise"
@@ -171,6 +172,7 @@ async function renderFooter(
     onFormReply?: (input: unknown) => void
     miniSettings?: MiniSettings
     mono?: boolean
+    clock?: Clock
     onStatus?: (status: string) => void
     onMiniSettingChange?: (change: MiniSettingChange) => void
     queuedPrompts?: FooterQueuedPrompt[]
@@ -238,7 +240,13 @@ async function renderFooter(
         <Harness />
       </box>
     ),
-    { width: input.width ?? 100, height: input.height ?? 8, kittyKeyboard: true, exitOnCtrlC: false },
+    {
+      width: input.width ?? 100,
+      height: input.height ?? 8,
+      kittyKeyboard: true,
+      exitOnCtrlC: false,
+      clock: input.clock,
+    },
   )
 
   return {
@@ -2183,11 +2191,14 @@ test("configured agent color paints the label, prompt rail, and working marker",
 })
 
 test("spinner repaints keep the prompt instance, cursor state, and footer height stable", async () => {
+  const clock = new ManualClock()
   const app = await renderFooter({
     tuiConfig: createTuiResolvedConfig({ animations: true }),
     state: { phase: "running" },
+    clock,
   })
   try {
+    app.renderer.pause()
     await app.renderOnce()
     await app.mockInput.typeText("draft")
     await app.renderOnce()
@@ -2196,7 +2207,7 @@ test("spinner repaints keep the prompt instance, cursor state, and footer height
     const height = app.renderer.footerHeight
     const frames = new Set<string>()
     for (let index = 0; index < 8; index++) {
-      await Bun.sleep(40)
+      clock.advance(40)
       await app.renderOnce()
       expect(app.renderer.currentFocusedEditor).toBe(editor)
       expect(editor?.plainText).toBe("draft")

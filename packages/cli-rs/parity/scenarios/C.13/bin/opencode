@@ -1,4 +1,5 @@
 #!/bin/sh
-# A TypeScript `opencode` that cannot serve: `serve --service` fails at once.
+# A TypeScript `opencode` that cannot serve: it has a version, and `serve --service` fails at once.
+[ "$1" = --version ] && echo "opencode v2.0.0" && exit
 echo "serve failed" >&2
 exit 1

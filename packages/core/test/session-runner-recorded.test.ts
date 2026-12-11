@@ -1,7 +1,6 @@
-import { AI } from "@opencode/ai/effect"
+import { AI, LanguageModel, Provider, Secret } from "@opencode/ai/effect"
 import { HttpRecorder } from "@opencode/http-recorder"
-import { OpenAIChat } from "@opencode/ai/protocols/openai-chat"
-import { Auth, RequestExecutor } from "@opencode/ai/route"
+import { ChatCompletions } from "@opencode/ai/apis"
 import { Model } from "@opencode/core/model"
 import { Database } from "@opencode/core/database/database"
 import { AppNodeBuilder } from "@opencode/core/effect/app-node-builder"
@@ -55,17 +54,20 @@ if (process.env.RECORD === "true") {
   HttpRecorder.removeCassetteSync(cassetteName, { directory: cassetteDirectory })
 }
 const cassette = HttpRecorder.layerFetch(cassetteName, { directory: cassetteDirectory })
-const executor = RequestExecutor.layer.pipe(Layer.provide(cassette))
-const client = AI.layer.pipe(Layer.provide(executor))
+const client = AI.layer.pipe(Layer.provide(cassette))
 const permission = permissionLayer()
-const model = OpenAIChat.route
-  .with({
-    endpoint: { baseURL: "https://api.openai.com/v1" },
-    auth: Auth.bearer(process.env.OPENAI_API_KEY ?? "fixture"),
-    maxTokens: 20,
-    temperature: 0,
-  })
-  .model({ id: "gpt-4o-mini", capabilities: { cache: { affinity: true } } })
+const model = LanguageModel.make({
+  id: "gpt-4o-mini",
+  provider: "openai",
+  api: ChatCompletions.with({
+    baseURL: "https://api.openai.com/v1",
+    auth: Provider.apiKey("OPENAI_API_KEY"),
+    metadataKey: "openai",
+  }),
+  auth: { type: "key", key: Secret.make(process.env.OPENAI_API_KEY ?? "fixture") },
+  options: { maxTokens: 20, temperature: 0 },
+  capabilities: { cache: { affinity: true } },
+})
 const models = Layer.mock(SessionRunnerModel.Service)({
   select: (session) => Effect.fail(new SessionRunnerModel.ModelNotSelectedError({ sessionID: session.id })),
   resolve: () =>

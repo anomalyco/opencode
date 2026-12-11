@@ -2,7 +2,8 @@ export * as CodeModeInputBlocks from "./input-blocks.js"
 
 import { CodeMode } from "@opencode/codemode"
 
-const OPENER = /^\/\/ @input: ([A-Za-z_$][\w$]*) <<'([A-Za-z_$][\w$]*)'$/
+// Lenient about spacing and the tag's quotes, as shell heredocs are: a near miss would otherwise run its text as code.
+const OPENER = /^\s*\/\/\s*@input:\s*([A-Za-z_$][\w$]*)\s*<<\s*(['"]?)([A-Za-z_$][\w$]*)\2\s*$/
 
 export type Parsed =
   | {
@@ -29,14 +30,14 @@ export function parse(source: string): Parsed {
   let started = false
   for (let index = 0; index < lines.length; index++) {
     const match = OPENER.exec(stripCR(lines[index]))
-    const close = match ? lines.findIndex((line, at) => at > index && stripCR(line) === match[2]) : -1
+    const close = match ? lines.findIndex((line, at) => at > index && stripCR(line) === match[3]) : -1
     if (!match || (close === -1 && started)) {
       if (lines[index].trim() !== "") started = true
       program.push(lines[index])
       continue
     }
     const name = match[1]
-    const tag = match[2]
+    const tag = match[3]
     if (inputs.has(name)) return { ok: false, error: diagnostic(index + 1, `duplicate input block name "${name}"`) }
     if (close === -1)
       return { ok: false, error: diagnostic(index + 1, `input block "${name}" has no closing ${tag} line`) }
