@@ -660,6 +660,26 @@ pub fn experimental_session_asset_content(input: &ExperimentalSessionAssetConten
     call
 }
 
+/// `GET /api/experimental/session/:sessionID/asset/:assetID/thumb` (`assetThumb`)
+pub fn experimental_session_asset_thumb(input: &ExperimentalSessionAssetThumbInput) -> Call<bytes::Bytes> {
+    let mut call = Call::new("GET", String::new(), Reply::Binary, 200, &[400, 401, 403, 404, 409, 500, 503]);
+    call.path = format!(
+        "/api/experimental/session/{}/asset/{}/thumb",
+        call.param(&input.session_id),
+        call.param(&input.asset_id)
+    );
+    if let Some(value) = &input.w {
+        call.query("w", value);
+    }
+    if let Some(value) = &input.fit {
+        call.query("fit", value);
+    }
+    if let Some(value) = &input.ticket {
+        call.query("ticket", value);
+    }
+    call
+}
+
 /// `GET /api/experimental/session/:sessionID/instructions/entries` (`instructions.entry.list`)
 pub fn experimental_session_instructions_entry_list(
     input: &ExperimentalSessionInstructionsEntryListInput,
@@ -2953,6 +2973,16 @@ pub fn probe(name: &str, input: &serde_json::Value) -> Option<Result<Call<serde_
             Ok(experimental_session_asset_content(&ExperimentalSessionAssetContentInput {
                 session_id: field(input, "sessionID")?,
                 asset_id: field(input, "assetID")?,
+                ticket: field(input, "ticket")?,
+            })
+            .cast())
+        })()),
+        "experimental.session.assetThumb" => Some((|| {
+            Ok(experimental_session_asset_thumb(&ExperimentalSessionAssetThumbInput {
+                session_id: field(input, "sessionID")?,
+                asset_id: field(input, "assetID")?,
+                w: field(input, "w")?,
+                fit: field(input, "fit")?,
                 ticket: field(input, "ticket")?,
             })
             .cast())

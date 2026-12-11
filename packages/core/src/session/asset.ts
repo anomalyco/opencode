@@ -14,6 +14,7 @@ import {
   networkPath,
   pathFlavor,
 } from "@opencode/util/media"
+import { MediaProbe } from "@opencode/util/media-probe"
 import { SessionAsset } from "@opencode/schema/session-asset"
 import type { Session } from "@opencode/schema/session"
 import { BlobStore } from "../blob-store.js"
@@ -684,7 +685,7 @@ const assetRows = Effect.fnUntraced(function* (
       !draft.candidates
         ? Effect.succeed(Option.some(undefined))
         : environment
-          ? findFile(environment, draft.candidates)
+          ? findFile(environment, draft.candidates, draft.type, draft.mime)
           : Effect.succeed(Option.none()),
     { concurrency: 8 },
   )
@@ -718,9 +719,9 @@ const assetRows = Effect.fnUntraced(function* (
         environment_id: file ? place.environmentID : null,
         // The bytes it showed when the message holds them, whether or not they are stored as a blob; else the file's.
         bytes: blob?.bytes ?? draft.bytes ?? file?.bytes ?? null,
-        width: blob?.width ?? null,
-        height: blob?.height ?? null,
-        duration_ms: blob?.duration_ms ?? null,
+        width: blob?.width ?? draft.width ?? file?.width ?? null,
+        height: blob?.height ?? draft.height ?? file?.height ?? null,
+        duration_ms: blob?.duration_ms ?? draft.durationMs ?? file?.durationMs ?? null,
         text: draft.text ?? null,
         time_created: row.time_created,
       },
@@ -770,14 +771,29 @@ const blobsOf = Effect.fnUntraced(function* (db: DatabaseService, sessionID: Ses
 })
 
 /**
- * The first candidate that is a file in the session's environment, with its size, or none when the environment could
- * not say: it failed, or took longer than {@link CHECK_TIMEOUT}.
+ * The first candidate that is a file in the session's environment, with its size and what its header says, or none
+ * when the environment could not say: it failed, or took longer than {@link CHECK_TIMEOUT}. A document has no
+ * dimensions, and an empty file no header, so neither is probed: the read would only cost I/O.
  */
-const findFile = (environment: Environment.Interface, candidates: ReadonlyArray<string>) =>
+const findFile = (
+  environment: Environment.Interface,
+  candidates: ReadonlyArray<string>,
+  type: SessionAsset.Type,
+  mime: string,
+) =>
   Effect.gen(function* () {
     for (const candidate of candidates) {
       const info = yield* fileInfo(environment, candidate)
-      if (info?.type === "file") return { path: candidate, bytes: info.size }
+      if (info?.type !== "file") continue
+      if (type === "document" || info.size === 0) return { path: candidate, bytes: info.size }
+      const probed = yield* probeFile(environment, candidate, info.size, mime)
+      return {
+        path: candidate,
+        bytes: info.size,
+        width: probed?.width,
+        height: probed?.height,
+        durationMs: probed?.durationMs,
+      }
     }
     return undefined
   }).pipe(
@@ -807,6 +823,33 @@ const fileInfo = (environment: Environment.Interface, path: string) =>
     }),
   )
 
+/**
+ * What a file's header, and for some formats its tail, say about it. Reads at most {@link MediaProbe.PROBE_HEAD_BYTES},
+ * and only a local file whose header asks for it gets its tail read too, so a large remote file is never pulled. A read
+ * that fails says nothing: probing must never make a file look missing.
+ */
+const probeFile = (environment: Environment.Interface, path: string, size: number, mime: string) =>
+  Effect.gen(function* () {
+    const head = yield* readBytes(environment.files, path, 0, Math.min(size, MediaProbe.PROBE_HEAD_BYTES))
+    if (!head) return undefined
+    const tailLen = Math.min(size - head.byteLength, MediaProbe.PROBE_TAIL_BYTES)
+    const tail =
+      environment.local && size > head.byteLength && tailLen > 0 && MediaProbe.needsTail(head, mime)
+        ? yield* readBytes(environment.files, path, size - tailLen, tailLen)
+        : undefined
+    return MediaProbe.probe(head, { mime, tail, totalBytes: size })
+  }).pipe(
+    // Its own short timeout: a slow read says nothing about the file instead of timing out the whole check.
+    Effect.timeout("2 seconds"),
+    Effect.orElseSucceed(() => undefined),
+  )
+
+const readBytes = (files: Environment.Interface["files"], path: string, offset: number, length: number) =>
+  files.read(path, { offset, length }).pipe(
+    Effect.map((read) => read.bytes),
+    Effect.orElseSucceed(() => undefined),
+  )
+
 /** One asset a message shows, before its bytes or file are looked up. */
 interface Draft {
   readonly slot: string
@@ -820,6 +863,10 @@ interface Draft {
   /** The SHA-256 of its bytes, stored or inline. */
   readonly hash?: string
   readonly bytes?: number
+  /** What its inline bytes say, when the message holds them. */
+  readonly width?: number
+  readonly height?: number
+  readonly durationMs?: number
   /** The paths it may be at, most likely first. */
   readonly candidates?: ReadonlyArray<string>
   /** How a reply named it, as written. */
@@ -866,6 +913,8 @@ function draftsOf(message: SessionMessage.Info | SessionStored.User, directory: 
         const type = assetType(file.mime, file.name)
         if (!type) return []
         const bytes = "uri" in file ? undefined : Buffer.from(file.data, "base64")
+        // A document has no dimensions to find, so its bytes are never probed.
+        const probed = bytes && type !== "document" ? MediaProbe.probe(bytes, { mime: file.mime }) : undefined
         // The file it was read from, while it is still there, gives it the file's key, as a reply naming it later has.
         const from = file.source.type === "uri" ? localFile(file.source.uri, directory) : undefined
         return [
@@ -878,6 +927,9 @@ function draftsOf(message: SessionMessage.Info | SessionStored.User, directory: 
             name: file.name,
             hash: "uri" in file ? SessionStored.refHash(file.uri) : sha256(bytes!),
             bytes: bytes?.length,
+            width: probed?.width,
+            height: probed?.height,
+            durationMs: probed?.durationMs,
             ...(from ? { candidates: [from] } : {}),
           },
         ]
@@ -931,7 +983,18 @@ function draftsOf(message: SessionMessage.Info | SessionStored.User, directory: 
       const data = /^data:[^,]*;base64,(.+)$/s.exec(item.uri)?.[1]
       if (data) {
         const bytes = Buffer.from(data, "base64")
-        return [{ ...common, ...read, hash: sha256(bytes), bytes: bytes.length }]
+        const probed = type === "document" ? undefined : MediaProbe.probe(bytes, { mime: item.mime })
+        return [
+          {
+            ...common,
+            ...read,
+            hash: sha256(bytes),
+            bytes: bytes.length,
+            width: probed?.width,
+            height: probed?.height,
+            durationMs: probed?.durationMs,
+          },
+        ]
       }
       const file = localFile(item.uri, directory)
       return file ? [{ ...common, candidates: [file] }] : []

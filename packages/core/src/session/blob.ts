@@ -1,12 +1,13 @@
 export * as SessionBlob from "./blob.js"
 
 import { existsSync } from "node:fs"
-import { readFile, stat } from "node:fs/promises"
+import { open, readFile, stat } from "node:fs/promises"
 import { and, eq, exists, gte, inArray, not, type SQL, sql } from "drizzle-orm"
 import { Cause, Context, Effect, Option, Schema } from "effect"
 import { map } from "effect/Array"
 import type { Attachment, FileAttachment } from "@opencode/schema/prompt"
 import type { Tool } from "@opencode/schema/tool"
+import { MediaProbe } from "@opencode/util/media-probe"
 import { BlobStore } from "../blob-store.js"
 import { BlobV2Table } from "../blob-store/sql.js"
 import { DatabaseBatch } from "../database/batch.js"
@@ -607,7 +608,12 @@ const blobFor = Effect.fnUntraced(function* (
     .pipe(Effect.orDie)
   if (own) return own.id
   const known = yield* db
-    .select({ bytes: BlobV2Table.bytes, width: BlobV2Table.width, height: BlobV2Table.height })
+    .select({
+      bytes: BlobV2Table.bytes,
+      width: BlobV2Table.width,
+      height: BlobV2Table.height,
+      duration_ms: BlobV2Table.duration_ms,
+    })
     .from(BlobV2Table)
     .where(eq(BlobV2Table.hash, hash))
     .limit(1)
@@ -624,6 +630,16 @@ const blobFor = Effect.fnUntraced(function* (
       ),
     ))
   if (size === undefined) return undefined
+  // Only media carry dimensions: probing a document, archive or text file would open and read it for nothing.
+  const media =
+    info.mime.startsWith("image/") ||
+    info.mime.startsWith("video/") ||
+    info.mime.startsWith("audio/") ||
+    info.mime === "application/octet-stream"
+  const probed =
+    media && (known === undefined || (known.width === null && known.height === null && known.duration_ms === null))
+      ? yield* Effect.promise(() => probeFile(store.path(hash), size, info.mime))
+      : undefined
   const now = Date.now()
   const id = BlobStore.ID.create()
   yield* db
@@ -635,9 +651,9 @@ const blobFor = Effect.fnUntraced(function* (
       mime: info.mime,
       bytes: size,
       name: info.name ?? null,
-      width: known?.width ?? null,
-      height: known?.height ?? null,
-      duration_ms: null,
+      width: known?.width ?? probed?.width ?? null,
+      height: known?.height ?? probed?.height ?? null,
+      duration_ms: known?.duration_ms ?? probed?.durationMs ?? null,
       metadata: null,
       time_created: now,
       time_updated: now,
@@ -646,6 +662,29 @@ const blobFor = Effect.fnUntraced(function* (
     .pipe(Effect.orDie)
   return id
 })
+
+/** Dimensions and duration read from a staged file's own header, or nothing when it cannot be read. */
+async function probeFile(filePath: string, size: number, mime: string) {
+  try {
+    const handle = await open(filePath, "r")
+    try {
+      const headLength = Math.min(size, MediaProbe.PROBE_HEAD_BYTES)
+      const headBuffer = Buffer.allocUnsafe(headLength)
+      const head = headBuffer.subarray(0, (await handle.read(headBuffer, 0, headLength, 0)).bytesRead)
+      const wantsTail = size > head.length && MediaProbe.needsTail(head, mime)
+      if (!wantsTail) return MediaProbe.probe(head, { mime, totalBytes: size })
+      // A tail read starts at the end, where a container's moov box or an Ogg end page usually sits.
+      const tailLength = Math.min(size, MediaProbe.PROBE_TAIL_BYTES)
+      const tailBuffer = Buffer.allocUnsafe(tailLength)
+      const tail = tailBuffer.subarray(0, (await handle.read(tailBuffer, 0, tailLength, size - tailLength)).bytesRead)
+      return MediaProbe.probe(head, { mime, tail, totalBytes: size })
+    } finally {
+      await handle.close()
+    }
+  } catch {
+    return undefined
+  }
+}
 
 /** Records the refs a rewritten message names and releases the ones it no longer does. */
 export const syncRefs = Effect.fnUntraced(function* (db: DatabaseService, owner: Owner, data: Refs) {

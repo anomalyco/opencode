@@ -5418,6 +5418,13 @@ declare module "opencode:plugin" {
           assetID: string
           ticket?: string
         }) => Promise<string>
+        assetThumb: (input: {
+          sessionID: string
+          assetID: string
+          w?: number
+          fit?: "cover" | "contain"
+          ticket?: string
+        }) => Promise<string>
         assetTicket: (input: {
           sessionID: string
         }) => Promise<SessionAssetTicket>

@@ -3548,6 +3548,23 @@ pub struct ExperimentalSessionAssetContentInput {
     pub ticket: Option<String>,
 }
 
+literal_enum! {
+ExperimentalSessionAssetThumbInputFit {
+    Cover => "cover",
+    Contain => "contain",
+}
+}
+
+/// Input of `Client::experimental_session_asset_thumb`.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct ExperimentalSessionAssetThumbInput {
+    pub session_id: SessionID,
+    pub asset_id: String,
+    pub w: Option<i64>,
+    pub fit: Option<ExperimentalSessionAssetThumbInputFit>,
+    pub ticket: Option<String>,
+}
+
 /// Input of `Client::experimental_session_instructions_entry_list`.
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct ExperimentalSessionInstructionsEntryListInput {

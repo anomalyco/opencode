@@ -570,6 +570,9 @@ export const SessionHandler = HttpApiBuilder.group(Api, "server.session", (handl
       .handleRaw("session.assetContent", (ctx) =>
         sessionAsset.content(ctx.params.sessionID, ctx.params.assetID, ctx.request, ctx.query.ticket),
       )
+      .handleRaw("session.assetThumb", (ctx) =>
+        sessionAsset.thumb(ctx.params.sessionID, ctx.params.assetID, ctx.query, ctx.request),
+      )
       .handle(
         "session.context",
         Effect.fnUntraced(function* (ctx) {
