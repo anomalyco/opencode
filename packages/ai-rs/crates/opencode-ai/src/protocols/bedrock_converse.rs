@@ -1249,6 +1249,9 @@ fn lower_messages(
                         }
                         UserContentPart::Media(m) => {
                             content.extend(lower_media_blocks(m, &mut document_names)?);
+                            if let Some(cp) = breakpoints.block(m.cache.as_ref()) {
+                                content.push(cp);
+                            }
                         }
                     }
                 }
@@ -1292,6 +1295,9 @@ fn lower_messages(
                         }
                         AssistantContentPart::ToolCall(tc) => {
                             content.push(lower_tool_call(tc, declared_tools, &mut mistral));
+                            if let Some(cp) = breakpoints.block(tc.cache.as_ref()) {
+                                content.push(cp);
+                            }
                         }
                         _ => {
                             return Err(AiError::unsupported(
