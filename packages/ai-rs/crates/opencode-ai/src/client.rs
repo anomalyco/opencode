@@ -895,9 +895,13 @@ impl<'a> LoopCall<'a> {
         self
     }
 
-    /// Apply a pre-built [`LoopOptions`] configuration.
+    /// Merge a pre-built [`LoopOptions`] configuration into this call.
     pub fn options(mut self, options: LoopOptions) -> Self {
-        self.options = options;
+        if options.until.is_some() {
+            self.options.until = options.until;
+        }
+        self.options.extra_tools.extend(options.extra_tools);
+        self.options.run_options = self.options.run_options.merge(options.run_options);
         self
     }
 

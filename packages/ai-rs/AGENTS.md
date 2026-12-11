@@ -20,6 +20,7 @@
 - **Plain data.** Messages, content parts, `StreamEvent`, `Usage`, `FinishDetails`, and `Model` are plain serializable values.
 - **Models come only from providers.** Obtain models through a provider handle (`OpenAi::from_env().model(id)` / `provider.try_model(id)`), not standalone constructors.
 - **One error type.** Every failure is an `AiError` carrying a typed `AiErrorReason` variant for that failure kind; add a variant or field rather than a catch-all bag.
+- **Unknown `native` options pass through.** Every API maps its typed `native` keys and forwards unknown keys as written; never drop or reject an unknown `native` option. Connection, auth, and routing settings must never reach `native`.
 - **Strict decoders only where intended.** Tolerate unknown provider events, statuses, and enum values by default; keep strict decoders only where `packages/ai` marks them intentionally strict, and never loosen one without asking the owner.
 
 ## Rust style
