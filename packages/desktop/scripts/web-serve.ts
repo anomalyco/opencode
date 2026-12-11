@@ -26,6 +26,8 @@ const types: Record<string, string> = {
   ".png": "image/png",
   ".dic": "text/plain; charset=utf-8",
   ".aff": "text/plain; charset=utf-8",
+  ".md": "text/markdown; charset=utf-8",
+  ".body": "image/svg+xml; charset=utf-8",
 }
 
 function parseQ(params: string[]): number {

@@ -332,5 +332,22 @@ impl Feature<App> for SettingsFeature {
         builder.schedule(stage::REACT_STATUS, "settings.secrets", |s, _, tx| pages::secrets::poll(s, tx));
         // Precaution: shares `SETTINGS_PAGES.project` with `settings.project`.
         builder.schedule(stage::REACT_STATUS, "settings.projects", |s, _, _| pages::projects::poll(s)).after("settings.project");
+        #[cfg(target_arch = "wasm32")]
+        {
+            builder.add_setup("settings.themes_waker", |_, w| {
+                opencode_ui::themes::register_waker(w);
+            });
+            builder.schedule(stage::REACT_STATUS, "settings.themes_catalog", |_, _, tx| {
+                thread_local! {
+                    static SEEN_GENERATION: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+                }
+                let generation = opencode_ui::themes::generation();
+                if SEEN_GENERATION.replace(generation) != generation {
+                    tx.instant();
+                    return true;
+                }
+                false
+            });
+        }
     }
 }

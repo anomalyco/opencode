@@ -6,12 +6,16 @@
 //! The chosen theme is per thread, like Rune's blend mode: the view reads it through
 //! `palette::pal`, and tests on other threads keep the default.
 
+#[cfg(target_arch = "wasm32")]
+mod web;
+
 use std::cell::Cell;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, OnceLock, RwLock};
 
 use serde_json::{Map, Value};
 
+#[cfg(not(target_arch = "wasm32"))]
 const THEMES: &str = include_str!("../../../apps/desktop/assets/themes.json");
 
 /// Desktop's id for its default theme.
@@ -26,11 +30,27 @@ pub struct Info {
 
 type TokenMaps = [Map<String, Value>; 2];
 
+#[cfg(not(target_arch = "wasm32"))]
+type AssetJson = &'static str;
+
+#[cfg(target_arch = "wasm32")]
+enum AssetJson { Static(&'static str), Fetched { raw: Arc<str>, range: std::ops::Range<usize> } }
+
+fn asset_json_str(json: &AssetJson) -> &str {
+    #[cfg(not(target_arch = "wasm32"))]
+    { json }
+    #[cfg(target_arch = "wasm32")]
+    match json { AssetJson::Static(s) => s, AssetJson::Fetched { raw, range } => &raw[range.clone()] }
+}
+
 /// A theme's tokens for light and dark, laid over `assets/theme.json`'s.
 enum Tokens {
     /// One of Desktop's: its object in `themes.json`, parsed lazily when painted or compared and
     /// releasable via [`prune_except`] so previewing themes never pins ~48 KiB maps permanently.
-    Asset { json: &'static str, read: RwLock<Option<Arc<TokenMaps>>> },
+    Asset { json: AssetJson, read: RwLock<Option<Arc<TokenMaps>>> },
+    /// Bundled non-default theme on `wasm32` before `themes.json` finishes loading.
+    #[cfg(target_arch = "wasm32")]
+    Pending,
     /// A registered theme's own.
     Given(TokenMaps),
 }
@@ -48,7 +68,7 @@ fn scan_plain_json_str(s: &str) -> Option<(&str, &str)> {
     None
 }
 
-fn asset_token_str(json: &'static str, dark: bool, key: &str) -> Option<&'static str> {
+fn asset_token_str<'a>(json: &'a str, dark: bool, key: &str) -> Option<&'a str> {
     let mode = if dark { "\"dark\"" } else { "\"light\"" };
     let mut search = json;
     let mut rest = loop {
@@ -80,17 +100,29 @@ fn asset_token_str(json: &'static str, dark: bool, key: &str) -> Option<&'static
 }
 
 impl Info {
+    #[cfg(target_arch = "wasm32")]
+    fn is_pending(&self) -> bool {
+        matches!(self.tokens, Tokens::Pending)
+    }
+
     /// Looks up raw hex token `key` for `dark` mode (used for plugin theme swatches).
     pub fn token(&self, dark: bool, key: &str) -> Option<&str> {
         match &self.tokens {
             Tokens::Given(tokens) => tokens[usize::from(dark)].get(key).and_then(Value::as_str),
-            Tokens::Asset { json, .. } => asset_token_str(json, dark, key),
+            Tokens::Asset { json, .. } => asset_token_str(asset_json_str(json), dark, key),
+            #[cfg(target_arch = "wasm32")]
+            Tokens::Pending => {
+                web::ensure_loaded();
+                None
+            }
         }
     }
 
-    fn with_tokens<R>(&self, f: impl FnOnce(&TokenMaps) -> R) -> R {
+    fn with_tokens_opt<R>(&self, f: impl FnOnce(&TokenMaps) -> R) -> Option<R> {
         match &self.tokens {
-            Tokens::Given(tokens) => f(tokens),
+            Tokens::Given(tokens) => Some(f(tokens)),
+            #[cfg(target_arch = "wasm32")]
+            Tokens::Pending => None,
             Tokens::Asset { json, read } => {
                 ensure_rest_hook();
                 let cached = {
@@ -98,9 +130,13 @@ impl Info {
                     guard.as_ref().map(Arc::clone)
                 };
                 if let Some(tokens) = cached {
-                    return f(&tokens);
+                    return Some(f(&tokens));
                 }
-                let t: Value = serde_json::from_str(json).unwrap_or_else(|e| panic!("themes.json: {}: {e}", self.id));
+                let raw = asset_json_str(json);
+                #[cfg(not(target_arch = "wasm32"))]
+                let t: Value = serde_json::from_str(raw).unwrap_or_else(|e| panic!("themes.json: {}: {e}", self.id));
+                #[cfg(target_arch = "wasm32")]
+                let t: Value = serde_json::from_str(raw).ok()?;
                 let parsed = Arc::new(["light", "dark"].map(|m| t[m].as_object().cloned().unwrap_or_default()));
                 let (tokens, loser) = {
                     let mut guard = read.write().unwrap_or_else(|e| e.into_inner());
@@ -114,7 +150,7 @@ impl Info {
                     }
                 };
                 drop(loser);
-                f(&tokens)
+                Some(f(&tokens))
             }
         }
     }
@@ -129,6 +165,7 @@ struct Head {
 
 static DESKTOP: OnceLock<Vec<Arc<Info>>> = OnceLock::new();
 
+#[cfg(not(target_arch = "wasm32"))]
 fn desktop() -> &'static [Arc<Info>] {
     DESKTOP.get_or_init(|| {
         // Each element's own text, so one theme can be read alone later.
@@ -157,6 +194,11 @@ fn desktop() -> &'static [Arc<Info>] {
     })
 }
 
+#[cfg(target_arch = "wasm32")]
+fn desktop() -> &'static [Arc<Info>] {
+    DESKTOP.get_or_init(web::initial_desktop)
+}
+
 /// The list, Desktop's themes then the ones the host registered (reference-counted so replacing
 /// or removing plugin themes never leaks memory).
 static LIST: RwLock<Option<Arc<[Arc<Info>]>>> = RwLock::new(None);
@@ -175,7 +217,7 @@ pub fn all() -> Arc<[Arc<Info>]> {
 fn overlay_tokens(tokens: [Map<String, Value>; 2]) -> [Map<String, Value>; 2] {
     let [light, dark] = tokens;
     let over = |m: usize, own: Map<String, Value>| {
-        let mut full = desktop()[0].with_tokens(|base| base[m].clone());
+        let mut full = desktop()[0].with_tokens_opt(|base| base[m].clone()).unwrap_or_default();
         full.extend(own.into_iter().filter(|(_, v)| v.as_str().filter(|s| s.is_ascii()).and_then(rune::color::hex).is_some()));
         full
     };
@@ -194,7 +236,7 @@ pub fn register(id: &str, name: &str, tokens: [Map<String, Value>; 2]) {
         .map(|s| s.to_vec())
         .unwrap_or_else(|| desktop().to_vec());
     let at = list.iter().position(|t| t.id == id);
-    if at.is_some_and(|i| list[i].name == name && list[i].with_tokens(|t| *t == tokens)) {
+    if at.is_some_and(|i| list[i].name == name && list[i].with_tokens_opt(|t| *t == tokens) == Some(true)) {
         return;
     }
     let info = Arc::new(Info { id: id.to_owned(), name: name.to_owned(), plugin_owned: false, tokens: Tokens::Given(tokens) });
@@ -233,7 +275,7 @@ pub fn sync_plugin_themes(mut entries: Vec<PluginThemeEntry>) {
     let unchanged = entries.iter().all(|(id, name, toks)| {
         existing
             .next()
-            .is_some_and(|old| old.id == *id && old.name == *name && old.with_tokens(|t| *t == *toks))
+            .is_some_and(|old| old.id == *id && old.name == *name && old.with_tokens_opt(|t| *t == *toks) == Some(true))
     }) && existing.next().is_none();
     if unchanged {
         return;
@@ -282,9 +324,36 @@ pub fn generation() -> u64 {
     GENERATION.load(Ordering::Acquire)
 }
 
+/// Ensures Desktop's bundled theme catalog (`themes.json`) is loaded (no-op natively; kicks off
+/// one async fetch on `wasm32` and wakes the UI once parsed).
+pub fn load() {
+    #[cfg(target_arch = "wasm32")]
+    web::ensure_loaded();
+}
+
+/// Ensures Desktop's bundled theme catalog (`themes.json`) is loaded, retrying once if a prior
+/// `wasm32` fetch failed (called on explicit user navigation or non-default theme selection).
+pub fn retry_load() {
+    #[cfg(target_arch = "wasm32")]
+    web::retry_load();
+}
+
+/// Registers the window waker fired on `wasm32` when the lazy `themes.json` fetch completes.
+#[cfg(target_arch = "wasm32")]
+pub fn register_waker(waker: rune::Waker) { web::register_waker(waker); }
+
 /// The index of `id` in [`all`], or the default's (0) for an unknown id.
 pub fn index(id: &str) -> usize {
-    all().iter().position(|t| t.id == id).unwrap_or(0)
+    if id.is_empty() || id == DEFAULT { return 0; }
+    let list = all();
+    let found = list.iter().position(|t| t.id == id);
+    #[cfg(target_arch = "wasm32")]
+    match found {
+        Some(i) if list[i].is_pending() => web::ensure_loaded(),
+        None if !id.contains(':') => web::ensure_loaded(),
+        _ => {}
+    }
+    found.unwrap_or(0)
 }
 
 thread_local! {
@@ -349,7 +418,6 @@ pub fn prune_except(active_theme_id: &str) {
 
 /// Releases cached parsed JSON token maps for all bundled themes except this thread's active theme.
 pub(crate) fn prune_except_active() {
-    let Some(desktop_list) = DESKTOP.get() else { return };
     let idx = ACTIVE.with(Cell::get);
     let list = {
         let guard = LIST.read().unwrap_or_else(|e| e.into_inner());
@@ -357,7 +425,10 @@ pub(crate) fn prune_except_active() {
     };
     let active_id = match list.as_deref() {
         Some(s) => s.get(idx).map_or(DEFAULT, |t| t.id.as_str()),
-        None => desktop_list.get(idx).map_or(DEFAULT, |t| t.id.as_str()),
+        None => match DESKTOP.get() {
+            Some(desktop_list) => desktop_list.get(idx).map_or(DEFAULT, |t| t.id.as_str()),
+            None => return,
+        },
     };
     prune_except(active_id);
 }
@@ -366,11 +437,23 @@ pub(crate) fn prune_except_active() {
 /// Falls back to the default theme (0) if the previously active plugin theme was removed.
 pub fn active() -> usize {
     let idx = ACTIVE.with(Cell::get);
+    if idx == 0 {
+        return 0;
+    }
     if idx < all().len() { idx } else { 0 }
 }
 
 pub fn set_active(id: &str) {
-    ACTIVE.with(|a| a.set(index(id)));
+    let next = index(id);
+    #[cfg(not(target_arch = "wasm32"))]
+    ACTIVE.with(|a| a.set(next));
+    #[cfg(target_arch = "wasm32")]
+    {
+        let prev = ACTIVE.with(|a| a.replace(next));
+        if next != prev && next != 0 && all().get(next).is_some_and(Info::is_pending) {
+            web::retry_load();
+        }
+    }
 }
 
 thread_local! {
@@ -392,15 +475,20 @@ pub fn set_raised_contrast(on: bool) {
 pub fn json(i: usize, base: &str) -> Option<String> {
     let list = all();
     let t = list.get(i)?;
+    #[cfg(target_arch = "wasm32")]
+    if t.is_pending() {
+        web::ensure_loaded();
+        return None;
+    }
     let mut v: Value = serde_json::from_str(base).ok()?;
     v["name"] = Value::String(t.name.clone());
-    t.with_tokens(|toks| {
+    t.with_tokens_opt(|toks| {
         for (m, tokens) in ["light", "dark"].into_iter().zip(toks) {
             let map = v[m].as_object_mut()?;
             map.extend(tokens.iter().map(|(k, val)| (k.clone(), val.clone())));
         }
         Some(())
-    })?;
+    })??;
     Some(v.to_string())
 }
 
@@ -477,6 +565,8 @@ fn info_bytes(info: &Arc<Info>, seen: &mut std::collections::HashSet<usize>) -> 
                 g.as_ref().map(|maps| token_map_bytes(&maps[0]).saturating_add(token_map_bytes(&maps[1])))
             })
             .unwrap_or(0),
+        #[cfg(target_arch = "wasm32")]
+        Tokens::Pending => 0,
         Tokens::Given(maps) => token_map_bytes(&maps[0]).saturating_add(token_map_bytes(&maps[1])),
     };
     size_of::<Info>()
@@ -490,6 +580,8 @@ fn info_bytes(info: &Arc<Info>, seen: &mut std::collections::HashSet<usize>) -> 
 pub fn estimated_bytes() -> usize {
     let mut seen = std::collections::HashSet::new();
     let mut total = 0usize;
+    #[cfg(target_arch = "wasm32")]
+    { total = total.saturating_add(web::raw_bytes()); }
     if let Some(all) = DESKTOP.get() {
         total = total.saturating_add(all.capacity().saturating_mul(size_of::<Arc<Info>>()));
         for info in all {
