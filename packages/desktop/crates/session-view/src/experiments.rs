@@ -41,6 +41,25 @@ pub fn stream_edge(k: &Knobs) -> StreamEdge {
     }
 }
 
+/// Like [`stream_edge`], suppressing decorative per-word ink fade and vertical bottom-edge
+/// feather when `suppress_decorative` is active on settled software renderers.
+pub fn stream_edge_for(k: &Knobs, suppress_decorative: bool) -> StreamEdge {
+    if suppress_decorative {
+        StreamEdge {
+            mask_max: 0.0,
+            floor: 0.0,
+            shrink: 240.0,
+            clip: false,
+            overflow: false,
+            word_fade: 0.0,
+            line_lag: false,
+            ..edge::FEATHER
+        }
+    } else {
+        stream_edge(k)
+    }
+}
+
 /// Memo version key capturing every knob that changes streaming row layout or reveal.
 pub fn version_key(k: &Knobs) -> (bool, u32, u32) {
     (drip(k), k.get(&FEATHER).to_bits(), k.get(&WORD_FADE_S).to_bits())

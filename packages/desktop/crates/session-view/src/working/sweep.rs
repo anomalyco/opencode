@@ -22,7 +22,7 @@ pub fn width(label: &str) -> f32 {
 /// would park the light mid-word).
 pub fn shimmer<S: TimelineHost>(s: &S, p: &Pal, words: &str, font: TextStyle) -> El {
     let (weak, strong) = colors(p);
-    if s.reduced_motion() {
+    if s.reduced_motion() || s.software_decorative_reduced() {
         let active_font = if font == UI { UI_MED } else { font };
         return rune::row().child(text(words.to_owned()).key("label").font(active_font).color(strong));
     }

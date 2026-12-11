@@ -56,6 +56,7 @@ enum Poll {
         version: Option<u64>,
         live: bool,
         instant: bool,
+        coalesce: bool,
         len: usize,
     },
 }
@@ -165,15 +166,16 @@ pub fn poll<S: TimelineHost>(s: &mut S, now: f64, tx: &mut Tx) -> bool {
     poll_outcome(s, now, tx).changed()
 }
 
-fn set_watching(slot: &mut Poll, sid: &str, version: Option<u64>, live: bool, instant: bool, len: usize) {
+fn set_watching(slot: &mut Poll, sid: &str, version: Option<u64>, live: bool, instant: bool, coalesce: bool, len: usize) {
     match slot {
-        Poll::Watching { session, version: v, live: l, instant: i, len: plen } if session == sid => {
+        Poll::Watching { session, version: v, live: l, instant: i, coalesce: c, len: plen } if session == sid => {
             *v = version;
             *l = live;
             *i = instant;
+            *c = coalesce;
             *plen = len;
         }
-        _ => *slot = Poll::Watching { session: sid.to_owned(), version, live, instant, len },
+        _ => *slot = Poll::Watching { session: sid.to_owned(), version, live, instant, coalesce, len },
     }
 }
 

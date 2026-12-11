@@ -152,6 +152,20 @@ pub trait TimelineHost: Sized + 'static {
     fn render_tier(&self) -> Option<rune::RenderTier> {
         None
     }
+    /// Whether this host is settled on a software rendering tier (`SoftwareCpu`, `SoftwareGpu`,
+    /// or permanent web `CpuCanvas`). Returns `false` on hardware GPUs and while the tier is
+    /// still `None` (probing / pending handover).
+    fn is_settled_software(&self) -> bool {
+        crate::style::permanent_cpu_canvas()
+            || self.render_tier().is_some_and(rune::RenderTier::is_software)
+    }
+    /// Whether decorative streaming reveals and incidental shimmer/fade/spring loops should adapt
+    /// for a settled software renderer: `true` only when settled on software and the user has NOT
+    /// explicitly enabled `smoothTimelineV2`. Always `false` on hardware GPUs and pending handover
+    /// frames. Callers must still check [`Self::reduced_motion`] first so reduced motion wins.
+    fn software_decorative_reduced(&self) -> bool {
+        self.is_settled_software() && !self.smooth_timeline()
+    }
     /// Raw wall-clock snapshot, without a reactive subscription. Labels use the coarse clocks.
     fn now_ms(&self) -> i64 {
         0
@@ -172,6 +186,11 @@ pub trait TimelineHost: Sized + 'static {
     /// Animate a live delivery's Pending label in addition to its row geometry.
     fn smooth_timeline(&self) -> bool {
         false
+    }
+    /// Whether scroll-to-bottom glides should animate: preserves scroll physics on default settled
+    /// software renderers while honoring `reduced_motion` and explicit `smoothTimelineV2 = false`.
+    fn smooth_scroll(&self) -> bool {
+        !self.reduced_motion() && (self.smooth_timeline() || self.software_decorative_reduced())
     }
     /// Settings › Experimental › Timeline icon tiles: draw standalone subagents, background
     /// scripts, shells, and notices on unified 22 pt outline icon tiles.

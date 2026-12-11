@@ -101,9 +101,21 @@ pub enum SwitchWrite {
 #[derive(Clone, Copy)]
 pub struct SwitchControl {
     pub get: fn(&Settings) -> bool,
+    /// Optional host-dependent effective reader (e.g. settled-software default for `smoothTimelineV2`).
+    pub get_host: Option<fn(&dyn SettingsHost) -> bool>,
     pub set: SwitchWrite,
     /// Also attach `.label_static(title)` in addition to `labelled_by("title")`.
     pub label_static: bool,
+}
+
+impl SwitchControl {
+    /// Reads the switch's current effective value for `host`.
+    pub fn current(&self, host: &dyn SettingsHost) -> bool {
+        match self.get_host {
+            Some(get) => get(host),
+            None => (self.get)(host.settings()),
+        }
+    }
 }
 
 /// Reads a choice preference's active option ID without allocating.
@@ -216,7 +228,7 @@ impl PreferenceRow {
             key,
             title,
             RowDescription::Static(description),
-            PreferenceControl::Switch(SwitchControl { get, set: SwitchWrite::Setting(write), label_static: false }),
+            PreferenceControl::Switch(SwitchControl { get, get_host: None, set: SwitchWrite::Setting(write), label_static: false }),
         )
     }
 
@@ -234,7 +246,7 @@ impl PreferenceRow {
             key,
             title,
             RowDescription::Static(description),
-            PreferenceControl::Switch(SwitchControl { get, set: SwitchWrite::Host(write), label_static: false }),
+            PreferenceControl::Switch(SwitchControl { get, get_host: None, set: SwitchWrite::Host(write), label_static: false }),
         )
     }
 
@@ -252,7 +264,7 @@ impl PreferenceRow {
             key,
             title,
             RowDescription::Static(description),
-            PreferenceControl::Switch(SwitchControl { get, set: SwitchWrite::HostTx(write), label_static: false }),
+            PreferenceControl::Switch(SwitchControl { get, get_host: None, set: SwitchWrite::HostTx(write), label_static: false }),
         )
     }
 
@@ -328,6 +340,14 @@ impl PreferenceRow {
         self
     }
 
+    pub const fn read_host(mut self, get: fn(&dyn SettingsHost) -> bool) -> Self {
+        if let PreferenceControl::Switch(mut sw) = self.control {
+            sw.get_host = Some(get);
+            self.control = PreferenceControl::Switch(sw);
+        }
+        self
+    }
+
     pub const fn preview(mut self, highlight: fn(&mut dyn SettingsHost, &str)) -> Self {
         if let PreferenceControl::Choice(mut ch) = self.control {
             ch.preview = Some(highlight);
@@ -387,20 +407,18 @@ pub fn all() -> impl Iterator<Item = &'static PreferenceRow> {
     GROUPS.iter().flat_map(|group| group.iter())
 }
 
-fn toggle_setting(get: fn(&Settings) -> bool, write: fn(&mut Settings, bool), host: &mut dyn SettingsHost) {
-    crate::change_settings(host, |x| {
-        let next = !get(x);
-        write(x, next);
-    });
+fn toggle_setting(sw: SwitchControl, write: fn(&mut Settings, bool), host: &mut dyn SettingsHost) {
+    let next = !sw.current(host);
+    crate::change_settings(host, |x| write(x, next));
 }
 
-fn toggle_host(get: fn(&Settings) -> bool, write: fn(&mut dyn SettingsHost, bool), host: &mut dyn SettingsHost) {
-    let next = !get(host.settings());
+fn toggle_host(sw: SwitchControl, write: fn(&mut dyn SettingsHost, bool), host: &mut dyn SettingsHost) {
+    let next = !sw.current(host);
     write(host, next);
 }
 
-fn toggle_host_tx(get: fn(&Settings) -> bool, write: fn(&mut dyn SettingsHost, bool, &mut Tx), host: &mut dyn SettingsHost, tx: &mut Tx) {
-    let next = !get(host.settings());
+fn toggle_host_tx(sw: SwitchControl, write: fn(&mut dyn SettingsHost, bool, &mut Tx), host: &mut dyn SettingsHost, tx: &mut Tx) {
+    let next = !sw.current(host);
     write(host, next, tx);
 }
 
@@ -410,15 +428,14 @@ pub(crate) fn render_row<H: SettingsHost + PopupHost + 'static>(s: &H, p: &Pal, 
     let description = row.description_text(s);
     let control = match row.control {
         PreferenceControl::Switch(sw) => {
-            let get = sw.get;
-            let mut el = crate::switch(p, row.key.control, get(s.settings()));
+            let mut el = crate::switch(p, row.key.control, sw.current(s));
             if sw.label_static {
                 el = el.label_static(title);
             }
             match sw.set {
-                SwitchWrite::Setting(write) => el.on_press(move |host: &mut H| toggle_setting(get, write, host)),
-                SwitchWrite::Host(write) => el.on_press(move |host: &mut H| toggle_host(get, write, host)),
-                SwitchWrite::HostTx(write) => el.on_press(move |host: &mut H, tx: &mut Tx| toggle_host_tx(get, write, host, tx)),
+                SwitchWrite::Setting(write) => el.on_press(move |host: &mut H| toggle_setting(sw, write, host)),
+                SwitchWrite::Host(write) => el.on_press(move |host: &mut H| toggle_host(sw, write, host)),
+                SwitchWrite::HostTx(write) => el.on_press(move |host: &mut H, tx: &mut Tx| toggle_host_tx(sw, write, host, tx)),
             }
         }
         PreferenceControl::Choice(ch) => pages::select_choice(s, p, row.key.control, title, &ch),

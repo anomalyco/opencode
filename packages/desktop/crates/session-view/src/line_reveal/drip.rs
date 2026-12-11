@@ -20,6 +20,10 @@ const MAX_BOUNDARY_WAIT: f64 = 0.12;
 const WAKE_MARGIN: f64 = EARLY_WAKE_GUARD + 0.5e-4;
 /// Upper bound on a legitimately armed wake horizon (matches `STALL_SNAP_SECS`, guards against backward clock jumps).
 pub(super) const MAX_ARMED_SPAN: f64 = STALL_SNAP_SECS;
+/// Settled-software streaming reveal interval (`<= 30 Hz`, ~33.3 ms) when `smoothTimelineV2` is
+/// not explicitly overridden, coalescing rapid mid-stream arrivals to latest-content while still
+/// emitting the first chunk and final completed text immediately.
+const SOFTWARE_REVEAL_DT: f64 = 1.0 / 30.0;
 
 /// Target drip cadence: 120 Hz on ProMotion displays, 60 Hz otherwise.
 pub(super) fn drip_step(hz: Option<f64>) -> f64 {
@@ -48,6 +52,7 @@ pub(super) struct DripEvent<'a> {
     pub(super) live: bool,
     pub(super) superseded: bool,
     pub(super) instant: bool,
+    pub(super) coalesce: bool,
     pub(super) now: f64,
     pub(super) step_dt: f64,
 }
@@ -107,9 +112,9 @@ pub(super) struct Drip {
 }
 
 impl Drip {
-    pub(super) fn new(text: &str, live: bool, already_seen: bool, reduced: bool, now: f64) -> Self {
+    pub(super) fn new(text: &str, live: bool, already_seen: bool, reduced: bool, coalesce: bool, now: f64) -> Self {
         let len = text.len();
-        let start = if live && !already_seen && !reduced && len <= 256 {
+        let start = if live && !already_seen && !reduced && !coalesce && len <= 256 {
             initial_stream_seed(text)
         } else {
             len
@@ -132,7 +137,7 @@ impl Drip {
 
     /// Advances the drip state machine against `ev.text` at `ev.now`.
     pub(super) fn step(&mut self, ev: DripEvent<'_>) -> DripEffects {
-        let DripEvent { text, live, superseded, instant, now, step_dt } = ev;
+        let DripEvent { text, live, superseded, instant, coalesce, now, step_dt } = ev;
         let len = text.len();
         let was_behind = (matches!(self.phase, DripPhase::Streaming) && self.cursor < self.last_len as f64)
             || (matches!(self.phase, DripPhase::Draining { .. }) && self.shown < self.last_len);
@@ -145,9 +150,9 @@ impl Drip {
         }
         if superseded {
             let shown_changed = self.shown < len;
-            let hold_flush = matches!(self.phase, DripPhase::SupersededFlush { at } if now <= at);
+            let hold_flush = !coalesce && matches!(self.phase, DripPhase::SupersededFlush { at } if now <= at);
             self.snap_to_end(len, now);
-            if shown_changed {
+            if !coalesce && shown_changed {
                 self.phase = DripPhase::SupersededFlush { at: now };
                 return DripEffects { shown_changed, next_wake: Some(step_dt) };
             }
@@ -156,6 +161,9 @@ impl Drip {
             }
             self.phase = DripPhase::Done;
             return DripEffects { shown_changed, next_wake: None };
+        }
+        if coalesce {
+            return self.step_coalesced(len, live, now);
         }
         if len > self.last_len {
             let added = (len - self.last_len) as f64;
@@ -304,6 +312,34 @@ impl Drip {
             }
         }
         (hi + WAKE_MARGIN).clamp(step_dt, max_wait)
+    }
+
+    /// Settled-software streaming reveal path: emits the first chunk (via `Drip::new`) and final
+    /// completed text immediately, and coalesces rapid mid-stream arrivals to latest-content at
+    /// `<= 30 Hz` (`SOFTWARE_REVEAL_DT`) with zero dropped text and zero post-turn drain tail.
+    fn step_coalesced(&mut self, len: usize, live: bool, now: f64) -> DripEffects {
+        if !live {
+            let shown_changed = self.shown != len;
+            self.snap_to_end(len, now);
+            self.phase = DripPhase::Done;
+            return DripEffects { shown_changed, next_wake: None };
+        }
+        if len > self.last_len {
+            self.last_arrival = now;
+            self.last_len = len;
+        }
+        self.phase = DripPhase::Streaming;
+        if self.shown >= len {
+            self.cursor = len as f64;
+            return DripEffects { shown_changed: false, next_wake: None };
+        }
+        let next_due = self.last_tick + SOFTWARE_REVEAL_DT;
+        if now < self.last_tick || now >= next_due {
+            self.snap_to_end(len, now);
+            return DripEffects { shown_changed: true, next_wake: None };
+        }
+        let wait = (next_due - now) + WAKE_MARGIN;
+        DripEffects { shown_changed: false, next_wake: Some(wait) }
     }
 
     fn snap_to_end(&mut self, len: usize, now: f64) {

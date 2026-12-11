@@ -38,6 +38,7 @@ pub const SHELL_PROMPT: TextStyle = TextStyle::new(13.0, 440.0).mono().lh(20.0).
 pub fn land<S: TimelineHost>(s: &mut S, session: &str, local: &str, from: &str, tx: &mut Tx) {
     let at_end = s.ends().at_end(session);
     let smooth = s.smooth_timeline() && !s.reduced_motion();
+    let smooth_scroll = s.smooth_scroll() && !s.reduced_motion();
     let has_attachments = !opencode_kit::mention::user_path_attachments(local).is_empty()
         || !opencode_kit::model::user_files(local).is_empty()
         || !opencode_kit::model::user_secrets(local).is_empty();
@@ -47,14 +48,21 @@ pub fn land<S: TimelineHost>(s: &mut S, session: &str, local: &str, from: &str, 
             && s.ends().recall.marks(session).tail_in_overscan(crate::timeline::BOTTOM_OVERSCAN, reserve));
     if !at_end {
         let target = format!("scroll-{session}");
-        if smooth {
+        if smooth_scroll {
             tx.scroll_to(target, 0.0, f32::MAX);
         } else {
             s.ends_mut().set_at_end(session, true);
             tx.scroll_to_y(target, f32::MAX);
         }
     }
-    launch_at_end(s, session, local, from, smooth, tail_mounted, tx);
+    if !smooth && !at_end && smooth_scroll {
+        // Preserve the scroll-to-bottom glide requested above (`tx.instant()` would strip `glide`
+        // in `finish_scroll_requests`) without opting into decorative prompt flights.
+        s.working_state().fades.cut();
+        tx.animated();
+    } else {
+        launch_at_end(s, session, local, from, smooth, tail_mounted, tx);
+    }
 }
 
 fn launch_at_end<S: TimelineHost>(

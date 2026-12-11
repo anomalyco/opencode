@@ -585,9 +585,34 @@ pub fn activity_ring(p: &Pal) -> El {
     activity_ring_sized(p, 14.0)
 }
 
+const fn static_radar_dot(x: f32, y: f32, still: f32) -> rune::DotCycleDot {
+    rune::DotCycleDot { x, y, size: 2.0, radius: 0.48, still, cycle: None }
+}
+
+/// Static Soft Radar resting pose (`cycle: None` on every dot -> zero 30 fps frame wakes),
+/// matching `rune_kit::Spinner`'s reduced-motion snapshot dot-for-dot.
+const STATIC_RADAR_DOTS: &[rune::DotCycleDot] = &[
+    static_radar_dot(1.0, 1.0, 0.225), static_radar_dot(4.0, 1.0, 0.254), static_radar_dot(7.0, 1.0, 0.337), static_radar_dot(10.0, 1.0, 0.496), static_radar_dot(13.0, 1.0, 0.591),
+    static_radar_dot(1.0, 4.0, 0.208), static_radar_dot(4.0, 4.0, 0.225), static_radar_dot(7.0, 4.0, 0.337), static_radar_dot(10.0, 4.0, 0.591), static_radar_dot(13.0, 4.0, 0.831),
+    static_radar_dot(1.0, 7.0, 0.2),   static_radar_dot(4.0, 7.0, 0.2),   static_radar_dot(7.0, 7.0, 0.64),  static_radar_dot(10.0, 7.0, 1.0),   static_radar_dot(13.0, 7.0, 1.0),
+    static_radar_dot(1.0, 10.0, 0.2),  static_radar_dot(4.0, 10.0, 0.2),  static_radar_dot(7.0, 10.0, 0.2),  static_radar_dot(10.0, 10.0, 0.2),  static_radar_dot(13.0, 10.0, 0.2),
+    static_radar_dot(1.0, 13.0, 0.2),  static_radar_dot(4.0, 13.0, 0.2),  static_radar_dot(7.0, 13.0, 0.2),  static_radar_dot(10.0, 13.0, 0.2),  static_radar_dot(13.0, 13.0, 0.2),
+];
+
 /// The spinner at `size`: [`busy_glyph`].
 pub fn activity_ring_sized(p: &Pal, size: f32) -> El {
     busy_glyph(&crate::palette::kit(p), size)
+}
+
+/// Static Soft Radar busy glyph at `size` with zero animation wakes, for settled software tiers.
+pub fn activity_ring_static(p: &Pal, size: f32) -> El {
+    let k = crate::palette::kit(p);
+    el().role("progressbar")
+        .label(rune::labels::label(rune::Label::Loading))
+        .size(size, size)
+        .pixel_snap(false)
+        .dot_cycle(rune::DotCycle { view: 16.0, color: busy_ink(&k), fps: 1.0, dots: STATIC_RADAR_DOTS })
+        .key("ring")
 }
 
 /// The one busy glyph, rune-kit's `Spinner` at `size` in [`busy_ink`]: every row, capsule and

@@ -557,13 +557,13 @@ pub fn over_scroll_counted<S: TimelineHost>(s: &S, p: &Pal, id: &str, scroll_fad
     let (enter, leave) = (crate::knobs::jump(s.knobs(), true), crate::knobs::jump(s.knobs(), false));
     let init_rise = rise(s);
     let look = s.ends().looks.borrow_mut().entry(id.to_owned()).or_insert_with(|| Look::new(shown, init_rise)).clone();
-    let reduced = s.reduced_motion();
+    let quiet = s.reduced_motion() || s.software_decorative_reduced();
     show_look(s, id, shown);
     let (target, session) = (format!("scroll-{id}"), id.to_owned());
     let style = styles::JumpStyle::from_knob(s.knobs().get(&JUMP_STYLE));
     let executing = s.is_session_executing(id);
     let rim_attached = matches!(styles::placement(style), styles::Placement::ComposerRim { .. }) && s.composer_rim_card();
-    let mut button = styles::face_styled(p, style, s.knobs(), executing, reduced, shown, rim_attached)
+    let mut button = styles::face_styled(p, style, s.knobs(), executing, quiet, shown, rim_attached)
         .live_opacity(look.fade.smooth_with(enter).rest_with(leave))
         .live_offset(look.rise_out.smooth_with(leave))
     .on_press(move |s: &mut S, tx: &mut Tx| {
@@ -596,7 +596,7 @@ pub fn over_scroll_counted<S: TimelineHost>(s: &S, p: &Pal, id: &str, scroll_fad
     // A pill's height whatever shows, so the 28 pt button sits where it does beside the 32 pt
     // capsule and doesn't move 2 pt when one comes or goes.
     let mut activity = row().key("activity-lane").w_full().max_w(crate::style::dock_w()).min_h(chip_height()).center_y();
-    if !reduced {
+    if !quiet {
         activity = activity.animate_layout().animated_changes().motion(opencode_ui::roll::SLIDE);
     }
     // `.shrink().min_w(0.0)` keeps own pills at `flex-shrink: 0` while allowing plugin pills
@@ -656,8 +656,8 @@ pub fn over_scroll_counted<S: TimelineHost>(s: &S, p: &Pal, id: &str, scroll_fad
         }
     };
     let (was_lane, was_centre) = look.lifts.get();
-    let next_lane = was_lane.sync(&look.lane_lift, Some(GAP - pills_bottom), reduced);
-    let next_centre = was_centre.sync(&look.centre_lift, centre_dy, reduced);
+    let next_lane = was_lane.sync(&look.lane_lift, Some(GAP - pills_bottom), quiet);
+    let next_centre = was_centre.sync(&look.centre_lift, centre_dy, quiet);
     look.lifts.set((next_lane, next_centre));
 
     col()

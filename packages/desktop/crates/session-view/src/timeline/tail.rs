@@ -239,12 +239,12 @@ pub(super) fn sync_fades<S: TimelineHost>(
     }
     let f = &s.working_state().fades;
     let poll_clock = s.working_state().poll_clock();
-    let reduced = s.reduced_motion();
+    let quiet = s.reduced_motion() || s.software_decorative_reduced();
     let working = working_shown(tail_state, detail, compacting);
-    f.working.show_fresh_in(tk, working, poll_clock, reduced);
-    f.interrupted.show(tk, interrupted, poll_clock, reduced);
+    f.working.show_fresh_in(tk, working, poll_clock, quiet);
+    f.interrupted.show(tk, interrupted, poll_clock, quiet);
     if !interrupted || has_text {
-        f.footer.show(tk, shown, poll_clock, reduced);
+        f.footer.show(tk, shown, poll_clock, quiet);
     }
     Some(f.visible_mask(tk))
 }
@@ -442,9 +442,10 @@ pub(super) fn turn_tail<S: TimelineHost>(s: &S, p: &Pal, t: &Transcript, row_key
         lane = lane.fill(p.bg_base).sticky_top(crate::style::sticky_top()).stuck_shadow(soft);
     }
     let poll_clock = s.working_state().poll_clock();
+    let quiet = s.reduced_motion() || s.software_decorative_reduced();
     let faded_interrupted = |tail: El, on: bool| match fades {
         Some(f) => {
-            f.interrupted.show(&tk, on, poll_clock, s.reduced_motion());
+            f.interrupted.show(&tk, on, poll_clock, quiet);
             tail.live_opacity(f.interrupted.binding_after_fade())
         }
         None => tail.opacity(if on { 1.0 } else { 0.0 }).opacity_motion(INSTANT),
@@ -457,7 +458,7 @@ pub(super) fn turn_tail<S: TimelineHost>(s: &S, p: &Pal, t: &Transcript, row_key
     let button = copy_button(s, p, session, copy_id, shown);
     let footer_row = |content: El| match fades {
         Some(f) => {
-            f.footer.show(&tk, shown, poll_clock, s.reduced_motion());
+            f.footer.show(&tk, shown, poll_clock, quiet);
             content.live_opacity(f.footer.binding_after_fade())
         }
         None => content.opacity(if shown { 1.0 } else { 0.0 }).opacity_motion(INSTANT),
@@ -659,9 +660,9 @@ fn retry_note<S: TimelineHost>(s: &S, p: &Pal, r: &Retry) -> El {
 #[allow(clippy::too_many_arguments)]
 fn status_row<S: TimelineHost>(s: &S, p: &Pal, session: &str, turn_key: &str, words: &'static str, thought_heading: Option<(String, String)>, thought_toggle: Option<ThoughtToggle>, tail_fold: TailFold, working: bool, delay_in: bool, hint_lane: bool, landing: bool, fades: Option<&crate::working::Fades>, retry: Option<El>) -> (El, bool) {
     use crate::working::{H, LANE, ROW_TOP};
-    let reduced = s.reduced_motion();
+    let quiet = s.reduced_motion() || s.software_decorative_reduced();
     let drawn = match fades {
-        Some(f) => f.working.show_fresh_in(turn_key, working, s.working_state().poll_clock(), reduced),
+        Some(f) => f.working.show_fresh_in(turn_key, working, s.working_state().poll_clock(), quiet),
         None => working,
     };
     let word_el = crate::working::row(s, p, session, drawn, words, fades.map(|_| turn_key)).key("working");
@@ -686,12 +687,14 @@ fn status_row<S: TimelineHost>(s: &S, p: &Pal, session: &str, turn_key: &str, wo
     // Only a thought heading shrinks: with a retry note or "Move to background ⌃B" beside the
     // status words, shrinking the pair would squeeze the words under what sits after them.
     let status_pair = row().key("status-pair").h(H).center_y().gap(0.0);
-    let mut status_pair = if !heading_text.is_empty() { status_pair.shrink().min_w(0.0) } else { status_pair }
-        .animate_layout()
-        .animated_changes()
-        .motion(opencode_ui::roll::SLIDE)
-        .child(word_el)
-        .child(heading_el);
+    let status_pair = if !heading_text.is_empty() { status_pair.shrink().min_w(0.0) } else { status_pair };
+    let mut status_pair = if quiet {
+        status_pair
+    } else {
+        status_pair.animate_layout().animated_changes().motion(opencode_ui::roll::SLIDE)
+    }
+    .child(word_el)
+    .child(heading_el);
     if let Some(toggle) = &interactive_toggle {
         // Disclosure triangle 6 pt after the heading/label, shown on hover/focus and while open
         // (`packages/ui/src/components/collapsible.css:26-45`, matching `style::reasoning_at`).
@@ -700,7 +703,7 @@ fn status_row<S: TimelineHost>(s: &S, p: &Pal, session: &str, turn_key: &str, wo
     }
     // Only a line still on flies: one leaving (a stopped run's, fading for 90 ms) when the steer
     // the stop resumed opens its turn would otherwise fly down across that steer's bubble.
-    if working && drawn && !reduced {
+    if working && drawn && !quiet {
         // Floating matched Working status: when a steer delivers and opens a new turn below,
         // the exact same Working label glides smoothly downward into its new space while Copy
         // fades cleanly into the vacated spot above. The line keeps its own size as it flies
@@ -720,22 +723,22 @@ fn status_row<S: TimelineHost>(s: &S, p: &Pal, session: &str, turn_key: &str, wo
     };
     let hint = retry.or_else(|| s.turn_tail_extra(p, session, hint_lane));
     let gap = if drawn && hint.is_some() { 8.0 } else { 0.0 };
-    let mut status = row()
-        .key("status")
-        .w_full()
-        .h(H)
-        .center_y()
-        .gap(gap)
-        .animate_layout()
-        .animated_changes()
-        .motion(opencode_ui::roll::SLIDE)
-        .transition(
-            rune::Transition::asymmetric(rune::Transition::identity(), rune::Transition::opacity())
-                .springs(rune::SpringPair::new(rune::Spring::NONE, rune::Spring::new(0.09, 0.0))),
-        )
-        .child(status_pair)
-        .children(hint)
-        .pin(Some(0.0), None, Some(0.0), Some(LANE - ROW_TOP - H));
+    let status = row().key("status").w_full().h(H).center_y().gap(gap);
+    let mut status = if quiet {
+        status.transition(rune::Transition::none())
+    } else {
+        status
+            .animate_layout()
+            .animated_changes()
+            .motion(opencode_ui::roll::SLIDE)
+            .transition(
+                rune::Transition::asymmetric(rune::Transition::identity(), rune::Transition::opacity())
+                    .springs(rune::SpringPair::new(rune::Spring::NONE, rune::Spring::new(0.09, 0.0))),
+            )
+    }
+    .child(status_pair)
+    .children(hint)
+    .pin(Some(0.0), None, Some(0.0), Some(LANE - ROW_TOP - H));
     // While `thought-body` is open or closing, `status` is the top header of a folding disclosure:
     // riding `TurnTail`'s bottom edge would snap it up by `tail_extra` on open and drag it down
     // across the collapsing body on close. Keep `frame_motion(INSTANT)` so it stays locked to `lane`.
@@ -756,7 +759,7 @@ fn status_row<S: TimelineHost>(s: &S, p: &Pal, session: &str, turn_key: &str, wo
             .on_press(crate::disclosure::set_in_row::<S>(toggle.key, toggle.default_open, toggle.row, toggle.hold, toggle.hint));
     }
     // The turn a launched prompt opens shows its lane once that prompt's bubble lands.
-    if let Some(f) = fades.filter(|_| landing && !reduced) {
+    if let Some(f) = fades.filter(|_| landing && !quiet) {
         status = status.live_opacity(f.binding_pending());
     }
     (status, drawn)

@@ -412,7 +412,7 @@ fn shut_or_open<S: TimelineHost>(s: &mut S, key: &str, open: bool, default_open:
 /// Whether timeline disclosures spring open and shut: the `Timeline disclosures` knob says so
 /// and the reader hasn't asked for reduced motion.
 pub fn springing<S: TimelineHost>(s: &S) -> bool {
-    !s.reduced_motion() && s.knobs().get(&FOLD_MOTION) < 0.5
+    !s.reduced_motion() && !s.software_decorative_reduced() && s.knobs().get(&FOLD_MOTION) < 0.5
 }
 
 /// How far closing an open fold `row` would travel across the transcript: its drawn body height

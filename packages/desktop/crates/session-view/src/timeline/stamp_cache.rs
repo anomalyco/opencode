@@ -102,6 +102,7 @@ pub(super) struct TimelineRowCtx {
     pub(super) fold_user: bool,
     pub(super) smooth_timeline: bool,
     pub(super) reduced_motion: bool,
+    pub(super) software_decorative_reduced: bool,
     pub(super) assistive: bool,
     pub(super) wrap_code: bool,
     pub(super) springing: bool,
@@ -125,15 +126,18 @@ impl TimelineRowCtx {
         sticky: f32, layout: u64, fade: f32, latest_copy: Option<usize>,
     ) -> Self {
         let k = s.knobs();
+        let render_tier = s.render_tier();
+        let settled_software = s.is_settled_software();
+        let (reduced_motion, smooth_timeline, tiles) = (s.reduced_motion(), s.smooth_timeline(), s.timeline_tiles());
+        let software_decorative_reduced = settled_software && !smooth_timeline;
         let look: LookStamp = (
             p.theme, p.generation, p.dark, p.forced, p.readable,
             opencode_ui::readability::stamp(), opencode_i18n::locale().id(),
-            crate::style::hover_none(), s.transcript_source_id(),
+            [crate::style::hover_none(), settled_software, software_decorative_reduced], s.transcript_source_id(),
         );
         let geom = [crate::style::content_w().to_bits(), crate::scroller::device_scale().to_bits()];
         let detail = s.timeline_detail();
         let (script_diffs, flatten_cm, wrap_code) = (s.full_codemode(session), s.flatten_code_mode(), s.wrap_code_blocks());
-        let (reduced_motion, smooth_timeline, tiles) = (s.reduced_motion(), s.smooth_timeline(), s.timeline_tiles());
         let fold_sp = crate::disclosure::fold(k);
         let fold = [sticky.to_bits(), fold_sp.duration.to_bits(), k.get(&crate::disclosure::FOLD_FEATHER).to_bits(), k.get(&crate::knobs::ROW_GROWTH).to_bits()];
         let fold_bounce_bits = fold_sp.bounce.to_bits();
@@ -141,9 +145,6 @@ impl TimelineRowCtx {
         let working_shimmer_knobs = crate::knobs::working_shimmer_knobs(k);
         let turn_flags = [script_diffs, flatten_cm, wrap_code, reduced_motion, smooth_timeline, tiles];
         let experiments_ver = crate::experiments::version_key(k);
-        let render_tier = s.render_tier();
-        let settled_software = crate::style::permanent_cpu_canvas()
-            || render_tier.is_some_and(rune::RenderTier::is_software);
         let table_knobs = TableKnobs::read(k, reduced_motion, render_tier);
         let (fold_user, assistive, springing) = (s.fold_user_messages(), s.assistive(), crate::disclosure::springing(s));
         let (sources_enabled, sources_icons) = (k.get(&crate::knobs::SOURCES_ENABLED) > 0.5, k.get(&crate::knobs::SOURCES_ICONS) > 0.5);
@@ -157,12 +158,12 @@ impl TimelineRowCtx {
         let mut h = DefaultHasher::new();
         (
             look, geom, layout, detail, fold, fold_bounce_bits, turn_flags, (tile_knobs, working_shimmer_knobs), experiments_ver,
-            [fold_user, assistive, springing, sources_enabled, sources_icons, narrow, has_more_above, settled_software],
+            [fold_user, assistive, springing, sources_enabled, sources_icons, narrow, has_more_above, settled_software, software_decorative_reduced],
             [divider_gap_bits, fade.to_bits()], (dynamic_hash, media_cfg),
         ).hash(&mut h);
         Self {
             look, geom, detail, script_diffs, flatten_cm, fold, fold_bounce_bits, turn_flags, tile_knobs,
-            working_shimmer_knobs, experiments_ver, table_knobs, fold_user, smooth_timeline, reduced_motion,
+            working_shimmer_knobs, experiments_ver, table_knobs, fold_user, smooth_timeline, reduced_motion, software_decorative_reduced,
             assistive, wrap_code, springing, sources_enabled, sources_icons, media_cfg, narrow,
             divider_gap_bits, fade, latest_copy,
             last_text_part: t.and_then(super::parts::last_text_part),

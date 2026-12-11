@@ -33,7 +33,7 @@ pub fn heading_row_edge<S: TimelineHost>(s: &S, p: &Pal, key: &str, heading: &st
         .edge_x(edge_x)
         .delay(delay)
         .shrink(true)
-        .reduced(s.reduced_motion())
+        .reduced(s.reduced_motion() || s.software_decorative_reduced())
         .build()
 }
 

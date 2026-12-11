@@ -270,6 +270,29 @@ impl RowSpec {
         let row = col().w_full().max_w(max_w);
         let row = if pl > 0.0 { row.pl(pl) } else { row };
         let row = row.children(heading).child(el);
+        if s.software_decorative_reduced() {
+            return if streaming {
+                row
+            } else if matches!(self.content, RowContent::PendingFooter) {
+                row.fold_glide(rune::Spring::NONE).fold_feather(0.0).transition(rune::Transition::none())
+            } else if matches!(
+                self.content,
+                RowContent::TurnTail { .. }
+                    | RowContent::User { .. }
+                    | RowContent::Pending { .. }
+                    | RowContent::TurnFooter { .. }
+                    | RowContent::TurnDiff { .. }
+                    | RowContent::CompactionQueued(_)
+                    | RowContent::TurnDivider(_)
+            ) || self.folds()
+                || self.key.starts_with("a-")
+                || self.prompt_fold(s).is_some()
+            {
+                row.fold_glide(rune::Spring::NONE).fold_feather(0.0)
+            } else {
+                row
+            };
+        }
         let smooth = s.smooth_timeline();
         let row = if matches!(self.content, RowContent::User { .. } | RowContent::Pending { .. }) && smooth {
             row.joined_row_face("bubble")

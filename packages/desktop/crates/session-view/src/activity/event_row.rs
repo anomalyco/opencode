@@ -395,7 +395,7 @@ fn view_tiles<S: TimelineHost>(
         return col();
     }
     let _ = session;
-    let opts = TileOpts::from_knobs(s.knobs(), 0, s.reduced_motion());
+    let opts = TileOpts::from_knobs(s.knobs(), 0, s.reduced_motion() || s.software_decorative_reduced());
     if let [e] = events && e.kind == events::Kind::Shell && let Some(command) = &e.title {
         let (st, word) = shell_tile_state(s, p, e);
         let (shell, verb) = (opencode_i18n::t!("ui.tool.shell"), events::verb_word(e.verb));
@@ -554,7 +554,7 @@ fn subagent_tile<S: TimelineHost>(
             .map(|ms| (ms, false));
         (stage, time)
     };
-    let opts = TileOpts::from_knobs(s.knobs(), stagger, s.reduced_motion());
+    let opts = TileOpts::from_knobs(s.knobs(), stagger, s.reduced_motion() || s.software_decorative_reduced());
     let pres = tiles::present_subagent(p, stage, opts.status, events::subagent_status(e));
     let shown_title = crate::tools::plain::one_line(&title);
     let (title_el, rhs_agent) = if !shown_title.is_empty() {

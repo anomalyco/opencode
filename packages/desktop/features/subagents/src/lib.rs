@@ -28,7 +28,7 @@ use session_view::inline::InlineSwap;
 use session_view::odometer::odometer;
 use session_view::palette::{Elevate as _, Pal};
 use session_view::roll::SLIDE;
-use session_view::style::{INSTANT, UI, activity_ring_sized};
+use session_view::style::{INSTANT, UI, activity_ring_sized, activity_ring_static};
 
 pub use session_view::knobs::{CAPSULE_FILL, CAPSULE_RADIUS, CAPSULE_RING};
 pub use session_view::subagent_card::{elapsed, run_time};
@@ -128,6 +128,12 @@ pub trait SubagentsHost: opencode_kernel::AppEnv + opencode_kernel::AppFeedback 
     /// Whether background activity (subagents and background shells) is shown over the composer.
     fn background_activity_enabled(&self) -> bool {
         true
+    }
+    /// Whether decorative capsule animations and 30-fps spinners should render in a static state
+    /// on settled software renderers (always `false` on hardware GPUs, pending handover frames, or
+    /// when `smoothTimelineV2` is explicitly enabled).
+    fn software_decorative_reduced(&self) -> bool {
+        false
     }
     /// Whether the composer has no text, attachments, or quotes (used for Esc-to-parent on a
     /// subagent's page).
@@ -414,16 +420,18 @@ fn capsule_group(st: &CapsuleStyle<'_>, key: &str, label: &str, n: usize, traili
 }
 
 fn build_capsule_shell(host: &dyn SubagentsHost, p: &Pal, id: &str, subs: usize, scr: usize, sh: usize) -> El {
-    let reduced = host.reduced_motion();
+    let sw_quiet = host.software_decorative_reduced();
+    let reduced = host.reduced_motion() || sw_quiet;
     let seen = host.shells().capsule_seen(id);
     let summary = activity::summary(subs, scr, sh);
     // Leading glyph sits 8 in and 6 from the words, which keep their own 8 apart
     // (`composer-lane.css:62-66`, `session-activity-summary`'s `gap-2`).
     let chip_key = format!("activity-chip-{id}");
+    let glyph = if sw_quiet { activity_ring_static(p, 16.0) } else { activity_ring_sized(p, 16.0) };
     let mut chip = chip(host, p, &chip_key, summary.label, host.shells().activity.is_open())
         .pl(8.0)
         .gap(6.0)
-        .child(activity_ring_sized(p, 16.0));
+        .child(glyph);
     if !reduced {
         chip = chip.animate_layout().animated_changes().motion(SLIDE);
     }

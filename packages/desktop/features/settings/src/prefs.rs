@@ -283,6 +283,14 @@ impl crate::Settings {
         self.smooth_timeline.unwrap_or(true)
     }
 
+    /// Effective smooth timeline state for a window on `settled_software`: honors any explicit
+    /// `smoothTimelineV2` user preference (`Some(true)` / `Some(false)`), adapts unset defaults to
+    /// `false` on settled software renderers, and keeps `true` on hardware GPUs and pending
+    /// handover frames. Never mutates or persists `self.smooth_timeline`.
+    pub fn effective_smooth_timeline(&self, settled_software: bool) -> bool {
+        self.smooth_timeline.unwrap_or(!settled_software)
+    }
+
     /// Experimental › High-readability timeline: calibrated contrast, prose measure, and tuned typography.
     pub fn readability(&self) -> bool {
         self.readability.unwrap_or(false)

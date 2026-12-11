@@ -163,7 +163,7 @@ pub(super) fn session_body(s: &App, p: &Pal, id: &str, page_key: &'static str, m
                     // Nor does a session whose folder is gone (`region.tsx`: `above` hides while `missing()`).
                     let goal_wake = crate::plugin_host::dormant::goal_needs_wake(s, id);
                     let pills_inputs = (
-                        (id, palette_key, locale_id, hover_none, device_scale),
+                        (id, palette_key, locale_id, hover_none, settled_software, device_scale),
                         (s.narrow(), s.layout.narrow.sm(), composer_surfaces_ver, pill_tip_ver, goal_wake),
                         (capsule_seen, capsule_stamp, session_chrome_id, sessions_lineage),
                         id_children_stamp.or_else(|| children_stamp.map(|(c, _)| c)),

@@ -10,7 +10,7 @@ use rune::{El, Key, KeyEvent, TextStyle, Tx, col, el, icon, row, text};
 use rune_theme_opencode::icons as ic;
 use session_view::focus::FocusExt;
 use session_view::palette::Pal;
-use session_view::style::{INSTANT, activity_ring_sized};
+use session_view::style::{INSTANT, activity_ring_sized, activity_ring_static};
 
 use crate::{SubagentModel, SubagentsHost, open_parent, run_clock, run_time, subtree_running};
 
@@ -204,7 +204,7 @@ fn build_status_line(host: &dyn SubagentsHost, p: &Pal, id: &str, back: El) -> O
         let mark = el().key("status-icon").size(16.0, 16.0).center();
         line = line.child(match glyph {
             Some(g) => mark.child(icon(g, 14.0).color(icon_tone)),
-            None => mark.child(activity_ring_sized(p, 16.0)),
+            None => mark.child(if host.software_decorative_reduced() { activity_ring_static(p, 16.0) } else { activity_ring_sized(p, 16.0) }),
         });
     }
     Some(col().key("subagent-status").w_full().min_w(0.0).center().child(line.child(summary).child(back)))

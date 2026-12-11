@@ -20,6 +20,7 @@ pub(super) fn poll_watched<S: TimelineHost>(s: &S, sid: &str, now: f64, tx: &mut
     let stopped = s.is_session_stopped(sid);
     let live = !stopped && s.is_session_live(sid);
     let instant = s.reduced_motion() || stopped;
+    let coalesce = !instant && s.software_decorative_reduced();
     let version = s.transcript_version(sid);
     let hold = s.line_hold();
     let (prior_len, prior, skip) = {
@@ -29,8 +30,8 @@ pub(super) fn poll_watched<S: TimelineHost>(s: &S, sid: &str, now: f64, tx: &mut
             _ => None,
         };
         let prior = match &*poll_ref {
-            Poll::Watching { session, version: Some(v), live: l, instant: i, len }
-                if session == sid && *l == live && *i == instant =>
+            Poll::Watching { session, version: Some(v), live: l, instant: i, coalesce: c, len }
+                if session == sid && *l == live && *i == instant && *c == coalesce =>
             {
                 Some((*v, *len))
             }
@@ -73,8 +74,8 @@ pub(super) fn poll_watched<S: TimelineHost>(s: &S, sid: &str, now: f64, tx: &mut
     if !live && hold.is_empty() {
         apply_wake(&hold.wake, WakeEvent::Disarm, tx);
         let same_poll = |len: usize, p: &Poll| {
-            matches!(p, Poll::Watching { session, version: v, live: l, instant: i, len: n }
-                if session == sid && *v == version && *l == live && *i == instant && *n == len)
+            matches!(p, Poll::Watching { session, version: v, live: l, instant: i, coalesce: c, len: n }
+                if session == sid && *v == version && *l == live && *i == instant && *c == coalesce && *n == len)
         };
         if let Some(len) = s.with_transcript(sid, |t| t.messages.len()) {
             if !same_poll(len, &hold.poll.borrow()) || !hold.pending.borrow().is_empty() {
@@ -92,7 +93,7 @@ pub(super) fn poll_watched<S: TimelineHost>(s: &S, sid: &str, now: f64, tx: &mut
                         }
                     }
                 });
-                set_watching(&mut hold.poll.borrow_mut(), sid, version, live, instant, len);
+                set_watching(&mut hold.poll.borrow_mut(), sid, version, live, instant, coalesce, len);
                 hold.pending.borrow_mut().clear();
             }
         } else {
@@ -136,10 +137,11 @@ pub(super) fn poll_watched<S: TimelineHost>(s: &S, sid: &str, now: f64, tx: &mut
                             live: d.role.is_live(),
                             superseded: d.role.is_superseded(),
                             instant,
+                            coalesce,
                             now,
                             step_dt,
                         });
-                        tail_stepped |= effects.shown_changed || (d.shown < d.last_len) != was_draining;
+                        tail_stepped |= effects.shown_changed || (!coalesce && (d.shown < d.last_len) != was_draining);
                         if let Some(w) = effects.next_wake {
                             next = next.min(w);
                             pending[keep_len] = (mi, pi);
@@ -232,7 +234,7 @@ pub(super) fn poll_watched<S: TimelineHost>(s: &S, sid: &str, now: f64, tx: &mut
             if text.is_blank() {
                 if let Some(d) = drip_mut(&mut drip, sid, &a.id, i) && d.last_len > 0 {
                     Hold::unmark_seen(&mut seen, sid, &a.id, i);
-                    let _ = d.step(DripEvent { text: "", live: false, superseded: false, instant: true, now, step_dt });
+                    let _ = d.step(DripEvent { text: "", live: false, superseded: false, instant: true, coalesce: false, now, step_dt });
                     tail_stepped = true;
                 }
                 continue;
@@ -253,15 +255,15 @@ pub(super) fn poll_watched<S: TimelineHost>(s: &S, sid: &str, now: f64, tx: &mut
                 let already_seen = prior_len.is_none() || a.completed.is_some() || superseded || Hold::has_seen(&seen, sid, &a.id, i);
                 let sess_map = match drip.get_mut(sid) { Some(m) => m, None => drip.entry(sid.to_owned()).or_default() };
                 let msg_map = match sess_map.get_mut(&a.id) { Some(m) => m, None => sess_map.entry(a.id.clone()).or_default() };
-                let d = msg_map.entry(i).or_insert_with(|| Drip::new(&text_cow, part_live, already_seen, instant, now));
+                let d = msg_map.entry(i).or_insert_with(|| Drip::new(&text_cow, part_live, already_seen, instant, coalesce, now));
                 let behind = d.shown < text.len();
                 (d, behind)
             };
             let was_draining = d.shown < d.last_len;
             d.message = mi;
             d.role = DripRole::from_flags(part_live, superseded);
-            let effects = d.step(DripEvent { text: &text_cow, live: part_live, superseded, instant, now, step_dt });
-            tail_stepped |= created_behind || effects.shown_changed || (d.shown < d.last_len) != was_draining;
+            let effects = d.step(DripEvent { text: &text_cow, live: part_live, superseded, instant, coalesce, now, step_dt });
+            tail_stepped |= created_behind || effects.shown_changed || (!coalesce && (d.shown < d.last_len) != was_draining);
             if let Some(w) = effects.next_wake {
                 next = next.min(w);
                 pending[keep_len] = (mi, i);
@@ -296,7 +298,7 @@ pub(super) fn poll_watched<S: TimelineHost>(s: &S, sid: &str, now: f64, tx: &mut
     });
     let mut poll = hold.poll.borrow_mut();
     match checked {
-        Some(len) => set_watching(&mut poll, sid, version, live, instant, len),
+        Some(len) => set_watching(&mut poll, sid, version, live, instant, coalesce, len),
         None => {
             *poll = Poll::Unwatched;
             hold.pending.borrow_mut().clear();

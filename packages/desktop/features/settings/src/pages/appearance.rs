@@ -231,6 +231,7 @@ const SMOOTH_TIMELINE: PreferenceRow = PreferenceRow::switch(
     Settings::smooth_timeline,
     |x, on| x.smooth_timeline = Some(on),
 )
+.read_host(|host| host.settings().effective_smooth_timeline(host.is_settled_software()))
 .keywords("motion animation pending working queue steer tray delivery");
 
 pub(crate) const PREFERENCES: &[PreferenceRow] = &[COLOR_SCHEME, REDUCE_MOTION, SMOOTH_TIMELINE];

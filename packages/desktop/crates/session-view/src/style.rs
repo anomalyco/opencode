@@ -146,10 +146,14 @@ pub(crate) fn reasoning_in_row<S: TimelineHost>(s: &S, p: &Pal, key: &str, row_k
     // Its words as official's trigger names itself from them, "Thought 4s": the texts below are
     // nothing new for a reader. Keep the heading drum mounted across open/close on `SLIDE`
     // (`tail::status_row`) so its clipped width leads `▾` instead of leaving a fading duplicate.
+    let sw_quiet = s.software_decorative_reduced();
+    let quiet = s.reduced_motion() || sw_quiet;
     let mut trigger = row()
-        .key("trigger").label(label).busy(streaming).w_full().min_w(0.0).h(28.0).gap(0.0).center_y().radius(4.0)
-        .animate_layout().animated_changes().motion(opencode_ui::roll::SLIDE)
-        .child(title.key(if streaming { "thinking" } else { "thought" }));
+        .key("trigger").label(label).busy(streaming).w_full().min_w(0.0).h(28.0).gap(0.0).center_y().radius(4.0);
+    if !sw_quiet {
+        trigger = trigger.animate_layout().animated_changes().motion(opencode_ui::roll::SLIDE);
+    }
+    trigger = trigger.child(title.key(if streaming { "thinking" } else { "thought" }));
     if raw_heading.is_some() || duration.is_some() {
         let secondary = match (open, raw_heading.as_deref(), duration.as_deref()) {
             (false, Some(head), Some(took)) if long_duration => format!("{head}\t\u{00b7} {took}"),
@@ -159,13 +163,12 @@ pub(crate) fn reasoning_in_row<S: TimelineHost>(s: &S, p: &Pal, key: &str, row_k
             _ => String::new(),
         };
         let sec_label = secondary.trim_start_matches('\t').replace('\t', " ");
-        let reduced = s.reduced_motion();
         let line = UI.line_px();
         let (muted, faint) = (p.muted, p.faint);
         let render_face = move |words: &str, _live: bool| -> El {
             let head_el = |w: &str| {
                 let h = text(w.to_owned()).key("a").font(UI).color(muted);
-                if reduced { h.shrink().min_w(0.0).truncate_fade() } else { h }
+                if quiet { h.shrink().min_w(0.0).truncate_fade() } else { h }
             };
             let base = row().key("label").min_w(0.0).h(line).center_y();
             let label = match words.split_once('\t') {
@@ -173,7 +176,7 @@ pub(crate) fn reasoning_in_row<S: TimelineHost>(s: &S, p: &Pal, key: &str, row_k
                 Some((head, tail_dur)) => base.gap(6.0).child(head_el(head)).child(text(tail_dur.to_owned()).key("b").font(tnum).color(faint)),
                 None => base.child(head_el(words)),
             };
-            if reduced { label.shrink() } else { label.w_full() }
+            if quiet { label.shrink() } else { label.w_full() }
         };
         let measure_face = move |words: &str| -> f32 {
             match words.split_once('\t') {
@@ -185,7 +188,7 @@ pub(crate) fn reasoning_in_row<S: TimelineHost>(s: &S, p: &Pal, key: &str, row_k
         let edge_x = if has_details { 6.0 } else { opencode_ui::roll::EDGE_X };
         trigger = trigger.child(
             opencode_ui::drum::Drum::new(format!("heading/{key}"), secondary, UI, p.muted)
-                .label(sec_label).lead(6.0).edge_x(edge_x).shrink(true).reduced(reduced)
+                .label(sec_label).lead(6.0).edge_x(edge_x).shrink(true).reduced(quiet)
                 .face(&render_face).measure(&measure_face).build().key("heading"),
         );
     }
