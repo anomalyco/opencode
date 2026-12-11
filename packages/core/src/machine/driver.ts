@@ -874,7 +874,7 @@ export const make = (id: Environment.ID): Interface => {
     }),
   )
 
-  const fileBacked: NonNullable<Environment.Driver["spawnToFile"]> = (input) =>
+  const spawnToFile: NonNullable<Environment.Driver["spawnToFile"]> = (input) =>
     Effect.gen(function* () {
       const started = yield* startProcess({
         command: input.command,
@@ -902,15 +902,6 @@ export const make = (id: Environment.ID): Interface => {
         ),
         kill: started.stop,
       }
-    })
-
-  // POSIX workers older than the "output-file" capability outlive a home upgrade: their own `sh` writes the file.
-  const spawnToFile: NonNullable<Environment.Driver["spawnToFile"]> = (input) =>
-    Effect.suspend(() => {
-      const current = link()
-      if (current && current.hello.os !== "win32" && !current.hello.capabilities?.includes("output-file"))
-        return Environment.execSpawnToFile(spawner, rules(current.hello).path)(input)
-      return fileBacked(input)
     })
 
   // Exact UTF-8 JSON byte length of an outbound `fs` request without base64-encoding `bytes` on the heap.
