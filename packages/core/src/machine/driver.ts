@@ -37,6 +37,8 @@ const BULK_THRESHOLD = 64 * 1024
 /** Cap whole-file buffered `files.read` over `bulk-read` (64 MiB on Node/Bun, 16 MiB on workerd's 128 MB isolates; use `stream` for larger files). */
 const MAX_BUFFERED_BULK_READ = 64 * 1024 * 1024
 const MAX_WORKERD_BUFFERED_BULK_READ = 16 * 1024 * 1024
+/** Receive window asked for on each forwarded connection: enough for interactive traffic without holding the link's budget. */
+const FORWARD_CREDIT = 256 * 1024
 const utf8 = new TextEncoder()
 
 export { Refusal }
@@ -112,6 +114,15 @@ export class PeerFailed extends Schema.TaggedError<PeerFailed>()("Machine.PeerFa
 }) {
   override get message() {
     return `${this.machine}: ${this.reason}`
+  }
+}
+
+/** A worker whose link carries no `mux-v1` channels (protocol 3), so it cannot take connections forwarded from the home. */
+export class ForwardUnsupported extends Schema.TaggedError<ForwardUnsupported>()("Machine.ForwardUnsupported", {
+  machine: Environment.ID,
+}) {
+  override get message() {
+    return `${this.machine}'s worker cannot take ports forwarded from this server; update opencode-worker on ${this.machine}.`
   }
 }
 
@@ -234,6 +245,18 @@ export interface Interface {
   readonly status: () => Status
   /** Sends one peer request on the current connection and waits for its answer. */
   readonly peer: (request: PeerRequest) => Effect.Effect<void, PeerFailed | NotSent | Unknown>
+  /** Succeeds while the current connection can carry `forward` channels, so a forward fails before it listens. */
+  readonly forwardable: Effect.Effect<void, NotSent | ForwardUnsupported>
+  /**
+   * Opens a `forward` channel on the current connection: the worker connects to `127.0.0.1:<port>` and the channel
+   * carries that connection, a FIN half-closing it. The worker's refusal fails the open with its reason.
+   */
+  readonly forward: (port: number) => Effect.Effect<Mux.Channel, NotSent | ForwardUnsupported | Mux.ChannelError>
+  /**
+   * Completes once the machine goes offline: its connection is lost and no newer one replaced it. A connection replaced
+   * by another, from the same worker or a restarted one, is not offline. Completes at once while offline.
+   */
+  readonly offline: Effect.Effect<void>
   /** The peer links that are up, as the current connection's hello and messages since report them. */
   readonly links: () => ReadonlySet<PeerLink>
   /**
@@ -345,6 +368,8 @@ export const make = (id: Environment.ID): Interface => {
     current.busy(busy)
   }
   let next = Deferred.makeUnsafe<Link>()
+  /** Completed, and replaced, each time the machine goes offline. */
+  let down = Deferred.makeUnsafe<void>()
   /** The newest hello, which says what kind of machine this is, kept while it is offline. */
   let reported: Hello | undefined
   let req = 0
@@ -357,6 +382,11 @@ export const make = (id: Environment.ID): Interface => {
     const current = link()
     return current ? Effect.succeed(current.hello) : Effect.fail(notSent())
   })
+  const forwarding = Effect.suspend((): Effect.Effect<NonNullable<Link["mux"]>, NotSent | ForwardUnsupported> => {
+    const current = link()
+    if (!current) return Effect.fail(notSent())
+    return current.mux ? Effect.succeed(current.mux) : Effect.fail(new ForwardUnsupported({ machine: id }))
+  })
   const platform = (method: string) => (cause: Error) =>
     PlatformError.systemError({ _tag: "Unknown", module: "Machine", method, description: cause.message, cause })
   const unsupported = (what: string) =>
@@ -365,7 +395,11 @@ export const make = (id: Environment.ID): Interface => {
   // Idempotent, so a replaced or draining connection ending later changes nothing on the active link.
   const lose = (current: Link) => {
     const wasDraining = draining.delete(current)
-    if (link() === current) state = disconnected
+    if (link() === current) {
+      state = disconnected
+      Deferred.doneUnsafe(down, Effect.void)
+      down = Deferred.makeUnsafe()
+    }
     Deferred.doneUnsafe(current.detached, Effect.succeed("lost"))
     Deferred.doneUnsafe(current.lost, Effect.void)
     const error = new Unknown({ machine: id })
@@ -444,6 +478,8 @@ export const make = (id: Environment.ID): Interface => {
       if (closed) return Effect.void
       const previous = link()
       const restarted = connection.hello.instance !== reported?.instance
+      // Replaced, not lost: the machine stays online, so losing or draining `previous` below does not complete `down`.
+      if (previous) state = disconnected
       if (restarted) {
         if (previous) lose(previous)
         for (const old of [...draining]) lose(old)
@@ -1230,6 +1266,12 @@ export const make = (id: Environment.ID): Interface => {
       if (state._tag !== "Connected") state = { _tag: "Refused", reason }
     },
     connected,
+    forwardable: Effect.asVoid(forwarding),
+    forward: (port) =>
+      Effect.flatMap(forwarding, (mux) =>
+        mux.open({ kind: "forward", port, initialCredit: FORWARD_CREDIT }, "forward"),
+      ),
+    offline: Effect.suspend(() => (link() ? Deferred.await(down) : Effect.void)),
     links: () => link()?.links ?? new Set(),
     caseInsensitive,
     status: () => {

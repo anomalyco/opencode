@@ -3,6 +3,7 @@ export * as Machine from "./index.js"
 export {
   type Connection,
   describeRefusal,
+  ForwardUnsupported,
   type Interface,
   InvalidVersion,
   make,

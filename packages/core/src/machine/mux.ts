@@ -92,7 +92,15 @@ export const BulkWriteOpen = Schema.Struct({
 })
 export type BulkWriteOpen = typeof BulkWriteOpen.Type
 
-export const OpenPayload = Schema.Union([BulkReadOpen, BulkWriteOpen])
+/** Opened only by the home: the worker connects `127.0.0.1:<port>` and pipes the connection both ways, FIN as half-close. */
+export const ForwardOpen = Schema.Struct({
+  kind: Schema.Literal("forward"),
+  port: Schema.Int.check(Schema.isBetween({ minimum: 1, maximum: 65_535 })),
+  initialCredit: Schema.Int.check(Schema.isBetween({ minimum: 0, maximum: MAX_WINDOW })),
+})
+export type ForwardOpen = typeof ForwardOpen.Type
+
+export const OpenPayload = Schema.Union([BulkReadOpen, BulkWriteOpen, ForwardOpen])
 export type OpenPayload = typeof OpenPayload.Type
 
 export const OpenAckPayload = Schema.Union([
@@ -409,6 +417,8 @@ const classOfOpen = (open: OpenPayload): ChannelClass => {
     case "bulk-read":
     case "bulk-write":
       return "bulk"
+    case "forward":
+      return "forward"
   }
 }
 

@@ -1,6 +1,8 @@
 import { expect } from "bun:test"
 import { randomBytes } from "node:crypto"
 import { mkdir, writeFile } from "node:fs/promises"
+import { type AddressInfo, connect, createServer, type Server, type Socket } from "node:net"
+import { networkInterfaces } from "node:os"
 import path from "node:path"
 import { Database } from "@opencode/core/database/database"
 import { AppNodeBuilder } from "@opencode/core/effect/app-node-builder"
@@ -9,12 +11,13 @@ import { Frames } from "@opencode/core/machine/frames"
 import { Identity } from "@opencode/core/machine/identity"
 import { Join } from "@opencode/core/machine/join"
 import { Link } from "@opencode/core/machine/link"
+import { LocalForward } from "@opencode/core/machine/local-forward"
 import { Machine } from "@opencode/core/machine/index"
 import { Machines } from "@opencode/core/machine/machines"
 import { Mux } from "@opencode/core/machine/mux"
 import { Global } from "@opencode/util/global"
 import { LayerNode } from "@opencode/util/effect/layer-node"
-import { Cause, Deferred, Effect, Fiber, Queue, Result, Schema, type Scope, Stream } from "effect"
+import { Cause, Deferred, Effect, Exit, Fiber, Option, Queue, Result, Schema, type Scope, Stream } from "effect"
 import vectors from "./fixture/mux-v1-vectors.json"
 import { tmpdirScoped } from "./fixture/tmpdir"
 import { it } from "./lib/effect"
@@ -121,6 +124,7 @@ const makeBulkHandler = (files: Environment.Files) => (incoming: Mux.IncomingCha
       yield* ch.finish().pipe(Effect.ignore)
       return
     }
+    if (incoming.open.kind !== "bulk-write") return incoming.reject(Mux.ResetCode.Unsupported, "Unsupported channel")
     const ch = yield* incoming.accept({ initialCredit: 256 * 1024 })
     if (!ch) return
     const chunks = yield* Stream.runCollect(ch.chunks).pipe(Effect.result)
@@ -706,6 +710,253 @@ it.effect("delivers >512 KiB multi-frame control message cleanly after queued co
       expect(first[0].type).toBe("output")
       expect(first[1].type).toBe("output")
       if (first[1].type === "output") expect(first[1].data.byteLength).toBe(700 * 1024)
+    }),
+  ),
+)
+
+/** A TCP server on `127.0.0.1` for the test, closed with the scope; `serve` runs per connection. */
+const tcpServer = (serve: (socket: Socket) => void) =>
+  Effect.acquireRelease(
+    Effect.promise(
+      () =>
+        new Promise<Server>((resolve) => {
+          const server = createServer({ allowHalfOpen: true }, serve)
+          server.listen(0, "127.0.0.1", () => resolve(server))
+        }),
+    ),
+    (server) => Effect.promise(() => new Promise<void>((resolve) => server.close(() => resolve()))),
+  ).pipe(Effect.map((server) => (server.address() as AddressInfo).port))
+
+/** A port nothing listens on, at least for now. */
+const freePort = Effect.scoped(tcpServer(() => {}))
+
+/** Connects to `127.0.0.1:<port>`, or fails with the socket's error. */
+const dial = (port: number, host = "127.0.0.1") =>
+  Effect.tryPromise(
+    () =>
+      new Promise<Socket>((resolve, reject) => {
+        const socket = connect({ host, port, allowHalfOpen: true })
+        socket.once("connect", () => resolve(socket))
+        socket.once("error", reject)
+      }),
+  )
+
+/** Everything the socket receives, and whether the peer half-closed rather than reset or dropped it. */
+const receive = (socket: Socket) =>
+  Effect.promise(
+    () =>
+      new Promise<{ readonly bytes: Buffer; readonly ended: boolean }>((resolve) => {
+        const chunks: Buffer[] = []
+        let ended = false
+        socket.on("data", (chunk: Buffer) => chunks.push(chunk))
+        socket.once("end", () => {
+          ended = true
+          resolve({ bytes: Buffer.concat(chunks), ended })
+        })
+        socket.once("close", () => resolve({ bytes: Buffer.concat(chunks), ended }))
+        socket.on("error", () => {})
+      }),
+  )
+
+const closedSocket = (socket: Socket) =>
+  Effect.promise(() =>
+    socket.destroyed ? Promise.resolve() : new Promise<void>((r) => socket.once("close", () => r())),
+  )
+
+/** A worker's side of `forward`: connects to the port and pipes it, refusing it as the Rust worker does when it cannot. */
+const forwardHandler = (incoming: Mux.IncomingChannel) =>
+  Effect.gen(function* () {
+    if (incoming.open.kind !== "forward") return incoming.reject(Mux.ResetCode.Unsupported, "Unsupported channel")
+    const socket = yield* dial(incoming.open.port).pipe(Effect.option)
+    if (Option.isNone(socket)) return incoming.reject(Mux.ResetCode.IoError, "connection refused")
+    socket.value.on("error", () => {})
+    const channel = yield* incoming.accept({ initialCredit: 256 * 1024 })
+    if (!channel) return socket.value.destroy()
+    yield* LocalForward.pipe(socket.value, channel).pipe(
+      Effect.onExit((exit) =>
+        Effect.sync(() => (Exit.isSuccess(exit) ? socket.value.destroy() : socket.value.resetAndDestroy())),
+      ),
+      Effect.ignore,
+    )
+  })
+
+/** A protocol 4 machine served by an in-process worker that answers `forward` opens. */
+const forwardMachine = (name: string) =>
+  Effect.gen(function* () {
+    const paired = yield* enrol(name)
+    const carrier = yield* wires()
+    const serving = yield* Effect.forkChild(Link.serve(carrier.home), { startImmediately: true })
+    const worker = yield* Link.connectMux(carrier.worker, {
+      home: paired.home,
+      identity: paired.worker,
+      secret: paired.secret,
+      hello: HELLO_V4,
+      onOpen: forwardHandler,
+    })
+    const accepted = yield* Fiber.join(serving)
+    yield* Effect.forkChild(paired.machines.connect(accepted.machine, accepted.connection), {
+      startImmediately: true,
+    })
+    yield* paired.machines.ready(paired.id)
+    return { ...paired, carrier, worker }
+  })
+
+const pattern = (length: number, seed: number) => {
+  const bytes = Buffer.alloc(length)
+  for (let i = 0; i < length; i++) bytes[i] = (i * seed + 11) & 0xff
+  return bytes
+}
+
+it.live("forwards a port on this server to a machine both ways past the window, with half-close", () =>
+  home(
+    Effect.gen(function* () {
+      const gpu = yield* forwardMachine("fwd-box")
+      const request = pattern(1024 * 1024 + 17, 13)
+      const response = pattern(1536 * 1024 + 5, 29)
+      const received = yield* Deferred.make<Buffer>()
+      // Answers once the client half-closes, so the response only arrives if the FIN made it across.
+      const target = yield* tcpServer((socket) => {
+        const chunks: Buffer[] = []
+        socket.on("data", (chunk: Buffer) => chunks.push(chunk))
+        socket.once("end", () => {
+          Deferred.doneUnsafe(received, Effect.succeed(Buffer.concat(chunks)))
+          socket.end(response)
+        })
+      })
+      const port = yield* freePort
+      const id = yield* gpu.machines.forward({ machine: Environment.localID, port }, { machine: gpu.id, port: target })
+      expect(id).toMatch(/^[0-9a-f-]{36}$/)
+
+      const client = yield* dial(port)
+      const reply = receive(client)
+      client.end(request)
+      const answer = yield* reply
+      expect(Buffer.compare(yield* Deferred.await(received), request)).toBe(0)
+      expect(answer.ended).toBe(true)
+      expect(Buffer.compare(answer.bytes, response)).toBe(0)
+      expect(yield* gpu.machines.unforward(id)).toBe(true)
+    }),
+  ),
+)
+
+it.live("closes a forwarded connection the machine cannot open, and listens on 127.0.0.1 only", () =>
+  home(
+    Effect.gen(function* () {
+      const gpu = yield* forwardMachine("refuse-box")
+      const closedPort = yield* freePort
+      const port = yield* freePort
+      yield* gpu.machines.forward({ machine: Environment.localID, port }, { machine: gpu.id, port: closedPort })
+
+      const client = yield* dial(port)
+      expect(yield* receive(client)).toEqual({ bytes: Buffer.alloc(0), ended: false })
+
+      const others = [
+        "::1",
+        ...Object.values(networkInterfaces())
+          .flat()
+          .flatMap((entry) => (entry && !entry.internal && entry.family === "IPv4" ? [entry.address] : [])),
+      ]
+      // An address off loopback refuses the connection or, on some interfaces, never answers; neither may connect.
+      const reached = yield* Effect.forEach(
+        others,
+        (host) =>
+          dial(port, host).pipe(
+            Effect.tap((socket) => Effect.sync(() => socket.destroy())),
+            Effect.timeout("500 millis"),
+            Effect.as(host),
+            Effect.orElseSucceed(() => undefined),
+          ),
+        { concurrency: "unbounded" },
+      )
+      expect(reached.filter((host) => host !== undefined)).toEqual([])
+    }),
+  ),
+)
+
+it.live("ends a forward on unforward or when the machine disconnects, closing its connections", () =>
+  home(
+    Effect.gen(function* () {
+      const gpu = yield* forwardMachine("end-box")
+      // Holds every connection open, so only the forward ending closes it.
+      const target = yield* tcpServer(() => {})
+      const forwardTo = Effect.gen(function* () {
+        const port = yield* freePort
+        const id = yield* gpu.machines.forward(
+          { machine: Environment.localID, port },
+          { machine: gpu.id, port: target },
+        )
+        const client = yield* dial(port)
+        client.on("error", () => {})
+        client.write("hello")
+        return { port, id, client }
+      })
+
+      const first = yield* forwardTo
+      expect(yield* gpu.machines.unforward(first.id)).toBe(true)
+      yield* closedSocket(first.client)
+      expect(Exit.isFailure(yield* Effect.exit(dial(first.port)))).toBe(true)
+      expect(yield* gpu.machines.unforward(first.id)).toBe(false)
+
+      const second = yield* forwardTo
+      yield* gpu.carrier.close
+      yield* closedSocket(second.client)
+      // The listener closes with the scope the machine's going offline closes.
+      yield* Effect.gen(function* () {
+        while (
+          Exit.isSuccess(
+            yield* Effect.exit(dial(second.port).pipe(Effect.tap((socket) => Effect.sync(() => socket.destroy())))),
+          )
+        )
+          yield* Effect.sleep("10 millis")
+      }).pipe(Effect.timeout("3 seconds"))
+      expect(yield* gpu.machines.unforward(second.id)).toBe(false)
+    }),
+  ),
+)
+
+it.live("refuses a forward from this server to a protocol 3 worker, or onto a port in use, before listening", () =>
+  home(
+    Effect.gen(function* () {
+      const paired = yield* enrol("v3-box")
+      yield* Effect.forkChild(
+        paired.machines.connect(paired.id, {
+          hello: { ...HELLO_V4, protocol: 3 },
+          send: () => {},
+          messages: Stream.never,
+        }),
+        { startImmediately: true },
+      )
+      yield* paired.machines.ready(paired.id)
+      const port = yield* freePort
+      const old = yield* paired.machines
+        .forward({ machine: Environment.localID, port }, { machine: paired.id, port: 5173 })
+        .pipe(Effect.flip)
+      expect(old._tag).toBe("Machine.ForwardUnsupported")
+      expect(old.message).toContain("update opencode-worker on v3-box")
+      // Nothing listens on the port.
+      expect(Exit.isFailure(yield* Effect.exit(dial(port)))).toBe(true)
+
+      const gpu = yield* forwardMachine("busy-box")
+      const taken = yield* tcpServer(() => {})
+      const busy = yield* gpu.machines
+        .forward({ machine: Environment.localID, port: taken }, { machine: gpu.id, port: 5173 })
+        .pipe(Effect.flip)
+      expect(busy._tag).toBe("Machine.ListenFailed")
+      expect(busy.message).toBe(`This server cannot listen on 127.0.0.1:${taken}: the port is already in use`)
+    }),
+  ),
+)
+
+it.live("rejects a forward channel a worker opens toward the home", () =>
+  home(
+    Effect.gen(function* () {
+      const gpu = yield* forwardMachine("reverse-box")
+      const refused = yield* gpu.worker.mux
+        .open({ kind: "forward", port: 22, initialCredit: 64 * 1024 }, "forward")
+        .pipe(Effect.flip)
+      expect(refused.code).toBe(Mux.ResetCode.Unsupported)
+      // The link survives: the machine still answers.
+      yield* gpu.machines.ready(gpu.id)
     }),
   ),
 )
