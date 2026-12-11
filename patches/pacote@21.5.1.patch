@@ -56,3 +56,13 @@ index 8518bff9e202a61cd4451d184b74015b43f24ad0..f46620d77c8ee336c20c1c93916307ec
    }
  }
  
+diff --git a/lib/util/npm.js b/lib/util/npm.js
+--- a/lib/util/npm.js
++++ b/lib/util/npm.js
+@@ -10,5 +10,5 @@ module.exports = (npmBin, npmCommand, cwd, env, extra) => {
+   // in temp directories.  this lets us link previously-seen repos that
+   // are also being prepared.
+ 
+-  return spawn(cmd, args, { cwd, env }, extra)
++  return spawn(cmd, args, { cwd, env, windowsHide: true }, extra)
+ }
