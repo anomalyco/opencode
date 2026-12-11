@@ -18,8 +18,8 @@ const apiKeyCredential = (source: AuthSource, key?: ApiKeyInput): Auth.Credentia
 export const resolve = (api: Auth.Authentication | undefined, source: AuthSource, key?: ApiKeyInput) => {
   const credential = apiKeyCredential(source, key)
   if (credential !== undefined) {
-    const format = api !== undefined && Auth.isApiKey(api) ? api : Auth.apiKey([])
-    return Auth.fromCredential(credential, (secret) => ({ [format.header]: `${format.prefix}${secret}` }))
+    if (api !== undefined && !Auth.isApiKey(api) && api.withKey !== undefined) return api.withKey(credential)
+    return Auth.fromApiKey(api !== undefined && Auth.isApiKey(api) ? api : Auth.apiKey([]), credential)
   }
   if (source.type === "custom")
     return handlerOf(source) ?? failing("A custom auth source needs the handler its provider made")
