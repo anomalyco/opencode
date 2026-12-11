@@ -224,11 +224,9 @@ const assistant = (
   credentialID: Credential.ID | undefined,
 ) => {
   const sameProvider = message.model.providerID === model.providerID
-  // Item IDs, encrypted reasoning and signatures also belong to the account that produced them.
-  const sameModel =
-    sameProvider &&
-    message.model.id === model.id &&
-    SessionHistory.sameCredential(message.credentialID, credentialID)
+  const sameModel = sameProvider && message.model.id === model.id
+  // Item IDs, encrypted reasoning and signatures belong to the model and the account that produced them.
+  const canReplay = sameModel && SessionHistory.sameCredential(message.credentialID, credentialID)
   // A failed stream is retried from what had already happened: the local calls that ran and everything
   // before them. Cutting after a local call's result keeps the retried request from ending on an assistant
   // reply; hosted calls after it are provider-side reads, so the retry can redo them.
@@ -258,7 +256,7 @@ const assistant = (
         {
           type: "text",
           text: item.text,
-          native: sameModel && item !== tail ? nativeMetadata(metadataKey, item.native) : undefined,
+          native: canReplay && item !== tail ? nativeMetadata(metadataKey, item.native) : undefined,
         },
       ]
     // Let the destination adapter handle readable reasoning after a model/provider switch.
@@ -270,7 +268,7 @@ const assistant = (
           .some((after) => after.type === "tool" || (after.type === "text" && after.text.trim() !== ""))
       )
         return []
-      return sameModel
+      return canReplay
         ? [
             {
               type: "reasoning",
@@ -285,7 +283,7 @@ const assistant = (
     // Call-side metadata is model-scoped proof of generation (Gemini thought
     // signatures, OpenAI encrypted reasoning): only the producing model may
     // replay it.
-    const call = toolCall(item, sameModel ? nativeMetadata(metadataKey, item.native) : undefined)
+    const call = toolCall(item, canReplay ? nativeMetadata(metadataKey, item.native) : undefined)
     if (item.executed !== true) return [call]
     // Hosted tools (e.g. google_search) run inside the provider, so their
     // native data is provider-format result data rather than model-scoped
@@ -300,7 +298,7 @@ const assistant = (
   })
   const results = items
     .filter((item): item is SessionMessage.AssistantTool => item.type === "tool" && item.executed !== true)
-    .map((item) => toolResult(item, sameModel ? nativeMetadata(metadataKey, item.native) : undefined))
+    .map((item) => toolResult(item, canReplay ? nativeMetadata(metadataKey, item.native) : undefined))
     .filter((message) => message !== undefined)
     .map(Message.tool)
   if (meaningful.length === 0) return results
