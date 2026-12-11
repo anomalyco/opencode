@@ -495,7 +495,7 @@ describe("execSpawnToFile", () => {
     return execSpawnToFile(spawner, path.posix)
   }).pipe(Effect.provide(LayerNode.compile(CrossSpawnSpawner.node)))
 
-  posixTest("stops the output file at its limit while the command runs to the end", () =>
+  posixTest("stops the output file at its limit and reports the output's end while the command runs on", () =>
     Effect.gen(function* () {
       const tmp = yield* tmpdirScoped()
       const capped = yield* Effect.gen(function* () {
@@ -506,12 +506,17 @@ describe("execSpawnToFile", () => {
       const proc = yield* capped({
         command: "sh",
         // Far more than one pipe buffer past the limit, then proof the command was not stopped by it.
-        args: ["-c", 'printf "a\\nb\\nc\\nd\\ne\\n"; yes | head -c 1000000; echo done > finished'],
+        args: ["-c", 'printf "a\\nb\\nc\\nd\\ne\\n"; yes | head -c 1000000; echo done > finished; echo last'],
         cwd: tmp.path,
         env: {},
         outputFile,
       })
-      expect(yield* proc.exit).toEqual({ code: 0, outputError: "output reached the 8 byte limit" })
+      const exit = yield* proc.exit
+      expect(exit).toMatchObject({ code: 0, outputError: "output reached the 8 byte limit" })
+      expect(exit.tail?.size).toBe(10 + 1_000_000 + 5)
+      const tail = Buffer.from(exit.tail!.bytes).toString("utf8")
+      expect(tail).toHaveLength(50 * 1024)
+      expect(tail).toEndWith("y\ny\nlast\n")
       expect(yield* Effect.promise(() => fs.readFile(outputFile, "utf8"))).toBe("a\nb\nc\nd\n")
       expect(yield* Effect.promise(() => fs.readFile(path.join(tmp.path, "finished"), "utf8"))).toBe("done\n")
       expect((yield* Effect.promise(() => fs.readdir(tmp.path))).toSorted()).toEqual(["capped.out", "finished"])

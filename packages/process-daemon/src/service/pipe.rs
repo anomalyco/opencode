@@ -5,8 +5,9 @@
 //! child at exit. The actor keeps its record available for late waiters.
 //!
 //! - The reader writes every byte to the output file before handing it to the
-//!   actor, which keeps no replay buffer: the file is the only copy of the
-//!   output.
+//!   actor, up to [`MAX_OUTPUT_FILE_BYTES`]. The actor's replay buffer keeps
+//!   only the last [`TAIL_BYTES`], so the end of the output stays readable
+//!   after the file stops.
 //! - A descendant can keep the pipe open after the child exits (`cmd &`, build
 //!   servers). The reader stops [`DRAIN_AFTER_EXIT`] after the exit instead of
 //!   waiting for an EOF that may never come.
@@ -49,6 +50,11 @@ const DRAIN_AFTER_EXIT: Duration = Duration::from_secs(1);
 /// the command keeps running and subscribers still get every byte.
 const MAX_OUTPUT_FILE_BYTES: u64 = 128 * 1024 * 1024;
 
+/// How much of the output's end the actor keeps for `replay`: as much as the
+/// default tool output preview shows (`ToolOutput.MAX_BYTES` in core), so a
+/// preview of output past the file's limit still ends with its real last lines.
+const TAIL_BYTES: usize = 50 * 1024;
+
 /// The output file and the actor queue, in the order every byte goes through
 /// them: the file first, so it always holds at least what subscribers have
 /// seen, even when the actor is backpressured.
@@ -72,17 +78,19 @@ impl OutputSink {
     /// Returns false once the actor is gone.
     fn write(&mut self, bytes: &[u8]) -> bool {
         let mut newlines = 0;
+        let mut counted = 0;
         if let Some(file) = &mut self.file {
             let room = usize::try_from(self.limit - self.written).unwrap_or(usize::MAX);
             let kept = &bytes[..bytes.len().min(room)];
             let failure = match write_counting(file, kept, &mut newlines) {
                 Err(error) => Some(format!("failed to write output file: {error}")),
-                Ok(()) if kept.len() < bytes.len() => {
-                    Some(format!("output reached the {} byte limit", self.limit))
+                Ok(()) => {
+                    self.written += kept.len() as u64;
+                    counted = kept.len();
+                    (counted < bytes.len())
+                        .then(|| format!("output reached the {} byte limit", self.limit))
                 }
-                Ok(()) => None,
             };
-            self.written += kept.len() as u64;
             // Ordered before this chunk's output, so the error is visible no
             // later than the bytes the file lacks.
             if let Some(message) = failure {
@@ -95,6 +103,14 @@ impl OutputSink {
                     return false;
                 }
             }
+        }
+        // Only a file that reached its limit stays complete up to it, so the
+        // line count keeps following the output, as the actor's offsets do.
+        if self.written == self.limit {
+            newlines += bytes[counted..]
+                .iter()
+                .filter(|&&byte| byte == b'\n')
+                .count() as u64;
         }
         self.actor
             .send(ActorMessage::Output {
@@ -185,8 +201,7 @@ fn start_pipe(
         ActorMaster::pipe(),
         writes,
         &info,
-        // The output file is the only buffer.
-        0,
+        TAIL_BYTES,
         (0, 0),
     ) {
         Ok(actor) => actor,
@@ -362,8 +377,8 @@ mod tests {
                 r#""a\nb\n" 2"#,
                 r#""c\nd" 1"#,
                 "output reached the 8 byte limit",
-                r#""\ne\nf\n" 1"#,
-                r#""g\n" 0"#,
+                r#""\ne\nf\n" 3"#,
+                r#""g\n" 1"#,
                 "eof",
             ]
         );

@@ -1,9 +1,10 @@
-import { appendFileSync, rmSync, writeFileSync } from "node:fs"
+import { appendFileSync, rmSync, truncateSync, writeFileSync } from "node:fs"
 import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises"
 import net from "node:net"
 import os from "node:os"
 import path from "node:path"
 import { Effect } from "effect"
+import { Environment } from "@opencode/core/environment/index"
 
 export const pong = { type: "pong", instance_id: "test", pid: process.pid, protocol: 9, features: [] }
 
@@ -144,6 +145,8 @@ export const fakeDaemon = Effect.fn(function* () {
   const holdCreate: { until?: Promise<void> } = {}
   // While set, `list` answers only once it resolves, like a busy daemon.
   const holdList: { until?: Promise<void> } = {}
+  // The end of each pipe's output, as much as the daemon's replay buffer keeps.
+  const tails = new Map<number, Buffer>()
   const ops: string[] = []
   const requests: Record<string, unknown>[] = []
   let nextID = 1
@@ -168,6 +171,7 @@ export const fakeDaemon = Effect.fn(function* () {
       found.pipe.output_lines += text.split("\n").length - 1
     }
     found.output_tail += Buffer.byteLength(text)
+    tails.set(id, Buffer.concat([tails.get(id) ?? Buffer.alloc(0), Buffer.from(text)]).subarray(-50 * 1024))
   }
   // The daemon going away under a waiting server: the wait connection closes without a reply.
   const drop = (id: number) => {
@@ -177,6 +181,14 @@ export const fakeDaemon = Effect.fn(function* () {
   const fail = (id: number, message: string) => {
     const found = find(id)
     if (found?.pipe) found.pipe.output_error = message
+  }
+  // The output reaching the file's limit: the file stops there, without writing that much to make it so large.
+  const limit = (id: number) => {
+    const found = find(id)
+    if (!found?.pipe) return
+    truncateSync(found.pipe.output_path, Environment.MAX_OUTPUT_FILE_BYTES)
+    found.output_tail = Environment.MAX_OUTPUT_FILE_BYTES
+    found.pipe.output_error = `output reached the ${Environment.MAX_OUTPUT_FILE_BYTES} byte limit`
   }
 
   yield* listen(socket, (connection, request) => {
@@ -237,6 +249,19 @@ export const fakeDaemon = Effect.fn(function* () {
       )
       return undefined
     }
+    if (request.op === "replay") {
+      const found = find(request.id)
+      if (!found) return { type: "error", message: `terminal ${String(request.id)} not found` }
+      const tail = tails.get(found.id) ?? Buffer.alloc(0)
+      return {
+        type: "replay",
+        requested_offset: Number(request.offset),
+        available_offset: found.output_tail - tail.length,
+        end_offset: found.output_tail,
+        truncated: Number(request.offset) < found.output_tail - tail.length,
+        data_base64: tail.toString("base64"),
+      }
+    }
     if (request.op === "signal") {
       const found = find(request.id)
       if (!found?.pipe) return { type: "error", message: `terminal ${String(request.id)} not found` }
@@ -277,6 +302,7 @@ export const fakeDaemon = Effect.fn(function* () {
     exit,
     output,
     fail,
+    limit,
     drop,
     processes,
     waiters: (id: number) => waiters.get(id)?.length ?? 0,

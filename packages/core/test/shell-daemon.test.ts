@@ -239,6 +239,26 @@ describe("Shell on the process daemon", () => {
     }),
   )
 
+  it.live("previews the end the daemon kept once the output file reached its limit", () =>
+    Effect.gen(function* () {
+      const env = yield* daemonShells()
+      yield* env.withShell(env.directory, (shell) =>
+        Effect.gen(function* () {
+          const info = yield* shell.create({ shell: "/bin/sh", command: "flood" })
+          env.daemon.output(1, lines(10))
+          env.daemon.limit(1)
+          env.daemon.output(1, `${lines(3000)}FINAL ERROR\n`)
+          env.daemon.exit(1, 1)
+          const output = (yield* shell.result(info)).capture?.output
+          expect(output).toStartWith("line 1\n")
+          expect(output).toEndWith(
+            `line 2999\nline 3000\nFINAL ERROR\n\n[output file ${info.file} stopped early: output reached the ${Environment.MAX_OUTPUT_FILE_BYTES} byte limit]`,
+          )
+        }),
+      )
+    }),
+  )
+
   it.live("reports a command lost with the daemon as killed, with what it wrote", () =>
     Effect.gen(function* () {
       const env = yield* daemonShells()

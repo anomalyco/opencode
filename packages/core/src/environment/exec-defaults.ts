@@ -4,6 +4,7 @@ import { Effect, Fiber, Option, PlatformError, Result, Stream } from "effect"
 import path from "node:path"
 import { ChildProcess } from "effect/process"
 import type { ChildProcessSpawner } from "effect/process/ChildProcessSpawner"
+import { ToolOutput } from "../tool-output.js"
 import type { Driver } from "./driver.js"
 import { Failed, type FileInfo, type Files, type FilesImpl, type FileType, NotFound, WrongKind } from "./files.js"
 
@@ -143,31 +144,32 @@ export const execDefaults = (spawner: ChildProcessSpawner["Service"]): FilesImpl
 }
 
 // Runs the command with fd 1 and fd 2 both on a pipe that a background `head` copies to the output file, so the file
-// grows without any output frames crossing the link and stops at `$limit` bytes. Past the limit the rest is drained,
-// so the command keeps running. Only a failed mkdir, redirection or file write, or the limit's notice, reaches the
-// dedicated stderr pipe; the copier closes it once it has nothing more to say.
+// grows without any output frames crossing the link and stops at `$limit` bytes. Everything is still read, so the
+// command keeps running, and at the end the output's last `$keep` bytes and then a line with its whole length go to
+// stdout. Only a failed mkdir, redirection or file write reaches the dedicated stderr pipe.
 const spawnToFileScript = `
 out=$1
 limit=$2
-shift 2
+keep=$3
+shift 3
 (umask 077 && command -p mkdir -p -- "$(command -p dirname -- "$out")") || exit 1
 mask=$(umask); umask 077; set -C
 exec 3>"$out" || exit 1
 command -p mkfifo -- "$out.pipe" || exit 1
 set +C; umask "$mask"
 (
-  command -p head -c "$limit" >&3 &&
-    command -p head -c 1 | command -p wc -c | command -p grep -q 1 &&
-    printf 'output reached the %s byte limit\\n' "$limit" >&2
-  exec 2>/dev/null 3>&-
-  command -p cat >/dev/null
+  exec 4>&1
+  total=$({ command -p tee /dev/fd/5 | { command -p head -c "$limit" >&3; command -p cat >/dev/null; }; } 5>&1 |
+    { LC_ALL=C command -p dd bs=65536 | command -p tail -c "$keep" >&4; } 2>&1 | command -p tail -n 1)
+  total=\${total%% *}
+  printf '\\n%s' "$total"
 ) <"$out.pipe" &
 exec 3>&- 4>"$out.pipe"
 command -p rm -f -- "$out.pipe"
 exec "$@" >&4 2>&4 4>&-
 `
 
-// How long the copier's notice is still awaited after the command exits; a descendant can keep its pipe open.
+// How long the copier's report is still awaited after the command exits; a descendant can keep its pipe open.
 const DRAIN_AFTER_EXIT = "1 second"
 
 /**
@@ -192,13 +194,21 @@ export const execSpawnToFile =
       const handle = yield* spawner.spawn(
         ChildProcess.make(
           "sh",
-          ["-c", spawnToFileScript, "sh", input.outputFile, String(limit), input.command, ...input.args],
+          [
+            "-c",
+            spawnToFileScript,
+            "sh",
+            input.outputFile,
+            String(limit),
+            String(ToolOutput.MAX_BYTES),
+            input.command,
+            ...input.args,
+          ],
           {
             cwd: input.cwd,
             env: input.env,
             extendEnv: true,
             stdin: "ignore",
-            stdout: "ignore",
             detached: paths.sep !== "\\",
             forceKillAfter: input.forceKillAfter,
           },
@@ -207,24 +217,39 @@ export const execSpawnToFile =
       return {
         pid: handle.pid,
         exit: Effect.gen(function* () {
-          const stderr = yield* collectStream(handle.stderr, MAX_ERROR_BYTES).pipe(
-            Effect.map((collected) => utf8.decode(collected.buffer).trim()),
-            Effect.orElseSucceed(() => ""),
-            Effect.forkChild({ startImmediately: true }),
-          )
+          const collect = (stream: Stream.Stream<Uint8Array, PlatformError.PlatformError>, max: number) =>
+            collectStream(stream, max).pipe(
+              Effect.map((collected) => collected.buffer),
+              Effect.orElseSucceed(() => new Uint8Array(0)),
+              Effect.forkChild({ startImmediately: true }),
+            )
+          const drained = (fiber: Fiber.Fiber<Uint8Array>) =>
+            Fiber.join(fiber).pipe(
+              Effect.timeoutOption(DRAIN_AFTER_EXIT),
+              Effect.map(Option.getOrElse(() => new Uint8Array(0))),
+            )
+          const stderr = yield* collect(handle.stderr, MAX_ERROR_BYTES)
+          const stdout = yield* collect(handle.stdout, ToolOutput.MAX_BYTES + 32)
           const exitResult = yield* Effect.result(handle.exitCode)
           if (Result.isFailure(exitResult)) {
             if (exitResult.failure.cause instanceof CrossSpawnSpawner.KilledBySignal)
               return { code: null, signal: exitResult.failure.cause.signal }
             return yield* exitResult.failure
           }
-          const outputError = yield* Fiber.join(stderr).pipe(
-            Effect.timeoutOption(DRAIN_AFTER_EXIT),
-            Effect.map(Option.getOrElse(() => "")),
-          )
+          const [error, report] = yield* Effect.all([drained(stderr), drained(stdout)], { concurrency: "unbounded" })
+          // The copier's report: the output's last bytes, then a line with its whole length. A report cut short by the
+          // drain's deadline doesn't hold as many bytes as the length says.
+          const split = report.lastIndexOf(10)
+          const size = Number(utf8.decode(report.subarray(split + 1)))
+          const tail =
+            size > limit && split === Math.min(size, ToolOutput.MAX_BYTES)
+              ? { size, bytes: report.subarray(0, split) }
+              : undefined
+          const outputError = utf8.decode(error).trim() || (tail ? `output reached the ${limit} byte limit` : "")
           return {
             code: exitResult.success,
             ...(outputError ? { outputError } : {}),
+            ...(tail ? { tail } : {}),
           }
         }),
         kill: handle.kill,

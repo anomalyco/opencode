@@ -25,6 +25,8 @@ export interface SpawnedFileExit {
   readonly bytes?: number
   readonly lines?: number
   readonly outputError?: string
+  /** The output's whole length and last bytes, when the file stopped at its limit before the output ended. */
+  readonly tail?: { readonly size: number; readonly bytes: Uint8Array }
 }
 
 export interface SpawnedFileProcess {

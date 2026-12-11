@@ -600,16 +600,25 @@ export const daemonNode = makeGlobalNode({
       const wrapPipe = (info: PersistentPty.PipeInfo): CommandProcess => {
         let lines: number | undefined = info.lifecycle.status === "running" ? undefined : info.outputLines
         let err: string | undefined = info.lifecycle.status === "running" ? undefined : info.outputError
+        const output: ShellCapture.OutputStore = ShellCapture.createFileStore({
+          files: Environment.localFiles,
+          storagePath: info.outputPath,
+          retry: false,
+          newlines: () => lines,
+          writeError: () => err,
+          // The daemon keeps the output's end in memory. It outlasts the file only once the file reached its limit,
+          // not after a failed write. Older daemons keep none.
+          tail: () =>
+            Effect.gen(function* () {
+              if ((yield* output.size()) < Environment.MAX_OUTPUT_FILE_BYTES) return undefined
+              const tail = yield* pty.pipeTail(info.id)
+              return tail.bytes.length > 0 ? tail : undefined
+            }).pipe(Effect.orElseSucceed(() => undefined)),
+        })
         return {
           pid: info.pid,
           startedAt: info.startedAt,
-          output: ShellCapture.createFileStore({
-            files: Environment.localFiles,
-            storagePath: info.outputPath,
-            retry: false,
-            newlines: () => lines,
-            writeError: () => err,
-          }),
+          output,
           store: (metadata) => pty.setPipeMetadata(info.id, metadata),
           wait: () =>
             pty.waitPipe(info.id).pipe(
@@ -880,14 +889,33 @@ const layer = () =>
           const maxBytes = Math.min(limits?.max_bytes ?? ToolOutput.MAX_BYTES, ShellCapture.MAX_RESULT_BYTES)
           const run = (yield* locateRun(info.id)).run
           const store = run.process.output
-          const written = yield* store.size()
+          const fileSize = yield* store.size()
+          // Output past the file's limit ends in memory: the file holds its start, `overflow` its last bytes, from
+          // `tailBase` on. Nothing is left of what lies between the two.
+          const kept = store.tail ? yield* store.tail() : undefined
+          const overflow = kept && kept.size > fileSize ? kept : undefined
+          const written = overflow?.size ?? fileSize
+          const tailBase = overflow ? overflow.size - overflow.bytes.length : written
+          const reachable = tailBase > fileSize ? tailBase : 0
+          const read = (start: number, length: number) => {
+            if (!overflow || start + length <= fileSize) return store.read(start, length)
+            const end = start + length - tailBase
+            if (start >= tailBase) return Effect.succeed(overflow.bytes.subarray(start - tailBase, end))
+            return store
+              .read(start, fileSize - start)
+              .pipe(
+                Effect.map((file) =>
+                  reachable === 0 ? Buffer.concat([file, overflow.bytes.subarray(fileSize - tailBase, end)]) : file,
+                ),
+              )
+          }
           // Output within the byte limit is read once; longer output only at its two ends.
-          const all = written <= maxBytes + 3 ? yield* store.read(0, written) : undefined
+          const all = written <= maxBytes + 3 && reachable === 0 ? yield* read(0, written) : undefined
           // A running command can stop mid-character; the rest of it is still to come, so leave it out.
           const running = run.info.status === "running"
           const size = running
             ? yield* Effect.gen(function* () {
-                const ending = all ?? (yield* store.read(Math.max(0, written - 4), Math.min(written, 4)))
+                const ending = all ?? (yield* read(Math.max(0, written - 4), Math.min(written, 4)))
                 return written - ending.length + (splitCharacter(ending, ending.length, true)?.start ?? ending.length)
               })
             : written
@@ -908,13 +936,14 @@ const layer = () =>
             const shown = stoppedEarly && text.endsWith("\n") ? text.slice(0, -1) : text
             return { output: shown ? `${shown}${stoppedEarly}` : stoppedEarly.trimStart(), truncated: false, ...killed }
           }
-          const newlines = store.newlines() ?? (whole ? newlinesIn(whole) : yield* countNewlines(store, size))
+          const newlines =
+            store.newlines() ?? (whole ? newlinesIn(whole) : overflow ? undefined : yield* countNewlines(store, size))
           // Each end is read with up to 3 bytes more, to cut on whole characters and see the line breaks next to the cut.
-          const tailFrom = Math.max(0, size - Math.floor(maxBytes / 2) - 3)
+          const tailFrom = Math.max(reachable, size - Math.floor(maxBytes / 2) - 3)
           const endsRead = whole
             ? [whole, whole.subarray(tailFrom)]
             : yield* Effect.all(
-                [store.read(0, Math.min(size, Math.ceil(maxBytes / 2) + 3)), store.read(tailFrom, size - tailFrom)],
+                [read(0, Math.min(size, Math.ceil(maxBytes / 2) + 3)), read(tailFrom, size - tailFrom)],
                 { concurrency: "unbounded" },
               )
           const head = endsRead[0]!
@@ -931,12 +960,12 @@ const layer = () =>
             const overlap = redactor.maxNeedleLength
             const startSuffixLen = Math.min(size - ends.start.length, overlap)
             const endAbsStart = size - ends.end.length
-            const endPrefixStart = Math.max(0, endAbsStart - overlap)
+            const endPrefixStart = Math.max(reachable, endAbsStart - overlap)
             const [startSuffix, endPrefix] = yield* Effect.all(
               [
-                startSuffixLen > 0 ? store.read(ends.start.length, startSuffixLen) : Effect.succeed(Buffer.alloc(0)),
+                startSuffixLen > 0 ? read(ends.start.length, startSuffixLen) : Effect.succeed(Buffer.alloc(0)),
                 endAbsStart > endPrefixStart
-                  ? store.read(endPrefixStart, endAbsStart - endPrefixStart)
+                  ? read(endPrefixStart, endAbsStart - endPrefixStart)
                   : Effect.succeed(Buffer.alloc(0)),
               ],
               { concurrency: "unbounded" },
@@ -1209,6 +1238,7 @@ const spawnProcess = (
       let finalBytes: number | undefined
       let finalLines: number | undefined
       let finalError: string | undefined
+      let finalTail: ShellCapture.OutputTail | undefined
       return {
         pid: fileBacked.pid,
         output: ShellCapture.createFileStore({
@@ -1219,12 +1249,14 @@ const spawnProcess = (
           hasExited,
           newlines: () => finalLines,
           writeError: () => finalError,
+          tail: () => Effect.succeed(finalTail),
         }),
         exit: fileBacked.exit.pipe(
           Effect.map((exit) => {
             finalBytes = exit.bytes
             finalLines = exit.lines
             finalError = exit.outputError
+            finalTail = exit.tail && { size: exit.tail.size, bytes: Buffer.from(exit.tail.bytes) }
             return { exitCode: exit.code ?? undefined, signal: exit.signal }
           }),
         ),

@@ -287,14 +287,13 @@ fn terminal_requests_are_rejected_and_lists_are_separate() {
         let error = result.unwrap_err().to_string();
         assert!(error.contains("not a pipe process"), "{error}");
     }
-    // The output file is the only buffer: nothing to replay.
     let deadline = Instant::now() + Duration::from_secs(5);
     while service.get(id).unwrap().output_tail == 0 {
         assert!(Instant::now() < deadline);
         std::thread::sleep(Duration::from_millis(10));
     }
     let replay = service.replay(id, 0).unwrap();
-    assert!(replay.bytes.is_empty());
+    assert_eq!(replay.bytes, b"replayed\n");
     assert_eq!(replay.end_offset, 9);
     let listed = |mode| {
         service
@@ -473,6 +472,21 @@ fn output_lines_count_newlines_in_the_file() {
         );
         service.terminate(info.id).unwrap();
     }
+}
+
+#[test]
+fn replay_keeps_the_end_of_a_long_output() {
+    let service = TerminalService::default();
+    let (info, file) = start(&service, "seq 1 200000; echo last");
+    let finished = run(&service, info.id, &file);
+    let replay = service.replay(info.id, 0).unwrap();
+    let bytes = finished.output.as_bytes();
+    assert_eq!(replay.end_offset, bytes.len() as u64);
+    assert!(replay.truncated);
+    assert_eq!(replay.bytes, bytes[bytes.len() - replay.bytes.len()..]);
+    assert!(replay.bytes.len() >= 32 * 1024, "{}", replay.bytes.len());
+    assert!(replay.bytes.ends_with(b"199999\n200000\nlast\n"));
+    service.terminate(info.id).unwrap();
 }
 
 #[cfg(target_os = "linux")]

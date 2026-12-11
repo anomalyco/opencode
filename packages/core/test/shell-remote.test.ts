@@ -2,6 +2,7 @@ import { describe, expect } from "bun:test"
 import { stat } from "node:fs/promises"
 import path from "node:path"
 import { Deferred, Duration, Effect, Exit, Fiber, Layer, PlatformError, Tracer } from "effect"
+import { ChildProcessSpawner } from "effect/process"
 import { TestClock } from "effect/testing"
 import { Config } from "@opencode/core/config"
 import { Document, Info } from "@opencode/schema/config"
@@ -19,6 +20,7 @@ import { AbsolutePath } from "@opencode/core/schema"
 import { Shell } from "@opencode/core/shell"
 import { ShellCapture } from "@opencode/core/shell/capture"
 import { Workspace } from "@opencode/core/workspace"
+import { CrossSpawnSpawner } from "@opencode/util/cross-spawn-spawner"
 import { LayerNode } from "@opencode/util/effect/layer-node"
 import { FSUtil } from "@opencode/util/fs-util"
 import { Global } from "@opencode/util/global"
@@ -1219,7 +1221,44 @@ describe("Shell worker-owned remote output files", () => {
     }),
   )
 
-  it.live("stops local capture at the file limit and keeps its size and line count exact", () =>
+  // The fallback wrapper runs under POSIX sh.
+  const posixTest = process.platform === "win32" ? it.live.skip : it.live
+
+  posixTest("previews the real end of output past the output file's limit", () =>
+    Effect.gen(function* () {
+      const tmp = yield* tmpdirScoped()
+      const env = yield* Effect.gen(function* () {
+        const spawner = yield* ChildProcessSpawner.ChildProcessSpawner
+        return {
+          id: Environment.ID.make("capped"),
+          local: false,
+          available: true,
+          path: path.posix,
+          shell: "sh",
+          home: Effect.succeed(tmp.path),
+          files: Environment.localFiles,
+          spawner,
+          spawnToFile: Environment.execSpawnToFile(spawner, path.posix, 64),
+        } satisfies Environment.Interface
+      }).pipe(Effect.provide(LayerNode.compile(CrossSpawnSpawner.node)))
+      yield* Effect.gen(function* () {
+        const shell = yield* Shell.Service
+        const info = yield* shell.create({
+          command: "seq 1 20000; echo FINAL ERROR",
+          cwd: tmp.path,
+          timeout: 0,
+          environment: env,
+        })
+        const output = (yield* shell.result(info)).capture?.output
+        expect(output).toStartWith("1\n2\n3\n")
+        expect(output).toEndWith(
+          `19999\n20000\nFINAL ERROR\n\n[output file ${info.file} stopped early: output reached the 64 byte limit]`,
+        )
+      }).pipe(Effect.provide(shellLayer()))
+    }),
+  )
+
+  it.live("stops local capture at the file limit and keeps the output's counts and end past it", () =>
     Effect.gen(function* () {
       const tmp = yield* tmpdirScoped()
       const storagePath = path.join(tmp.path, "sh_capped.out")
@@ -1233,7 +1272,10 @@ describe("Shell worker-owned remote output files", () => {
 
       expect(capture.error()).toBe("output reached the 8 byte limit")
       expect(capture.knownSize?.()).toBe(8)
-      expect(capture.newlines()).toBe(4)
+      expect(capture.newlines()).toBe(7)
+      const tail = yield* capture.tail!()
+      expect(tail?.size).toBe(14)
+      expect(tail?.bytes.toString("utf8")).toBe("a\nb\nc\nd\ne\nf\ng\n")
       expect((yield* capture.slice(0, 64)).bytes.toString("utf8")).toBe("a\nb\nc\nd\n")
       expect((yield* Environment.localFiles.stat(storagePath)).size).toBe(8)
     }),
