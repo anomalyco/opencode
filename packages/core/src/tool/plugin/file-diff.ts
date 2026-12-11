@@ -1,5 +1,6 @@
 import { FileDiff } from "@opencode/schema/file-diff"
 import { formatPatch, structuredPatch } from "diff"
+import { MAX_BYTES } from "../../tool-output.js"
 
 export function fileDiff(
   file: string,
@@ -39,4 +40,75 @@ function whole(file: string, before: string, after: string, status: typeof FileD
     additions: added ? count : 0,
     deletions: added ? 0 : count,
   }
+}
+
+const HUNK_HEADER = /^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@(.*)$/
+
+const hunkHeader = (oldStart: number, oldLines: number, newStart: number, newLines: number, tail: string) =>
+  `@@ -${oldStart},${oldLines} +${newStart},${newLines} @@${tail}`
+
+/**
+ * Bounds a unified diff's `patch` to at most `maxBytes` UTF-8 bytes while preserving `file`, `status`, `additions`,
+ * and `deletions`. Kept hunks retain valid headers so diff parsers render the leading preview cleanly; if not even one
+ * changed line fits, `patch` becomes empty.
+ */
+export function boundFileDiff(diff: typeof FileDiff.Info.Type, maxBytes = MAX_BYTES): typeof FileDiff.Info.Type {
+  if (Buffer.byteLength(diff.patch, "utf-8") <= maxBytes) return diff
+  const firstHunk = diff.patch.search(/^@@ /m)
+  if (firstHunk === -1) return { ...diff, patch: "" }
+  const header = diff.patch.slice(0, firstHunk)
+  let usedBytes = Buffer.byteLength(header, "utf-8")
+  if (usedBytes >= maxBytes) return { ...diff, patch: "" }
+
+  const rawLines = diff.patch.slice(firstHunk).split("\n")
+  if (rawLines.at(-1) === "") rawLines.pop()
+
+  const keptHunks: string[] = []
+  let index = 0
+  while (index < rawLines.length) {
+    const match = HUNK_HEADER.exec(rawLines[index]!)
+    if (!match) break
+    const oldStart = Number(match[1])
+    const newStart = Number(match[3])
+    const tail = match[5] ?? ""
+    index++
+
+    const keptLines: string[] = []
+    let keptLinesBytes = 0
+    let keptOld = 0
+    let keptNew = 0
+    let hasChange = false
+    let truncated = false
+
+    while (index < rawLines.length && !rawLines[index]!.startsWith("@@ ")) {
+      const line = rawLines[index]!
+      const marker = rawLines[index + 1]?.startsWith("\\") ? rawLines[index + 1] : undefined
+      const step = marker === undefined ? 1 : 2
+      const nextOld = keptOld + (line.startsWith(" ") || line.startsWith("-") ? 1 : 0)
+      const nextNew = keptNew + (line.startsWith(" ") || line.startsWith("+") ? 1 : 0)
+      const unitBytes =
+        Buffer.byteLength(line, "utf-8") + 1 + (marker === undefined ? 0 : Buffer.byteLength(marker, "utf-8") + 1)
+      const headerBytes = Buffer.byteLength(hunkHeader(oldStart, nextOld, newStart, nextNew, tail), "utf-8") + 1
+      if (usedBytes + headerBytes + keptLinesBytes + unitBytes > maxBytes) {
+        truncated = true
+        break
+      }
+      keptLines.push(line)
+      if (marker !== undefined) keptLines.push(marker)
+      keptLinesBytes += unitBytes
+      keptOld = nextOld
+      keptNew = nextNew
+      if (line.startsWith("+") || line.startsWith("-")) hasChange = true
+      index += step
+    }
+
+    if (keptLines.length > 0 && hasChange) {
+      const hunk = `${hunkHeader(oldStart, keptOld, newStart, keptNew, tail)}\n${keptLines.join("\n")}\n`
+      usedBytes += Buffer.byteLength(hunk, "utf-8")
+      keptHunks.push(hunk)
+    }
+    if (truncated) break
+  }
+
+  return { ...diff, patch: keptHunks.length > 0 ? header + keptHunks.join("") : "" }
 }

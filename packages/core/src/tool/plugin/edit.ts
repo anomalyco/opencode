@@ -14,7 +14,7 @@ import { toolFailure } from "../runtime.js"
 import { FileMutation } from "../../file-mutation.js"
 import { FileWrite } from "../../file-write.js"
 import { Permission } from "../../permission.js"
-import { fileDiff } from "./file-diff.js"
+import { boundFileDiff, fileDiff } from "./file-diff.js"
 
 export const name = "edit"
 
@@ -345,7 +345,7 @@ export const Plugin = {
               ].join("")
               const preview =
                 replacements > 0 && (replacements === 1 || input.replaceAll === true)
-                  ? fileDiff(target.resource, source, replaced)
+                  ? boundFileDiff(fileDiff(target.resource, source, replaced))
                   : undefined
               yield* fileWrite.authorize(target, context, preview ? { ...preview } : undefined)
               if (replacements === 0) {
@@ -379,7 +379,7 @@ export const Plugin = {
               const diff =
                 preview && result.resource === target.resource && formatted === replaced
                   ? preview
-                  : fileDiff(result.resource, source, formatted)
+                  : boundFileDiff(fileDiff(result.resource, source, formatted))
               return {
                 output: `Edited ${result.resource} (${replacements} replacement${replacements === 1 ? "" : "s"})`,
                 metadata: { files: [diff] },

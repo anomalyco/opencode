@@ -1,6 +1,7 @@
 export * as ToolOutput from "./tool-output.js"
 
 import path from "path"
+import { extension } from "mime-types"
 import type { Tool } from "./tool.js"
 import { Context, Duration, Effect, Layer, Queue } from "effect"
 import { makeGlobalNode, makeLocationNode } from "@opencode/util/effect/app-node"
@@ -8,10 +9,12 @@ import { FSUtil } from "@opencode/util/fs-util"
 import { Global } from "@opencode/util/global"
 import { Identifier } from "@opencode/schema/identifier"
 import { FileRetention } from "./file-retention.js"
+import { Mime } from "./mime.js"
 import { State } from "./state.js"
 
 export const MAX_LINES = 2_000
 export const MAX_BYTES = 50 * 1024 // 50 KiB
+export const MAX_INLINE_FILE_BYTES = 512 * 1024 // 512 KiB
 export const RETENTION = Duration.days(7)
 export const DIRECTORY = "tool-output"
 
@@ -22,6 +25,7 @@ type Result = Tool.NormalizedResult
 type Limits = {
   maxLines: number
   maxBytes: number
+  maxInlineFileBytes: number
 }
 
 export type Editor = {
@@ -71,11 +75,12 @@ const layer = Layer.effect(
     const directory = path.join(global.data, DIRECTORY)
     const state = State.create<Limits, Editor>({
       name: "tool-output",
-      initial: () => ({ maxLines: MAX_LINES, maxBytes: MAX_BYTES }),
+      initial: () => ({ maxLines: MAX_LINES, maxBytes: MAX_BYTES, maxInlineFileBytes: MAX_INLINE_FILE_BYTES }),
       editor: (editor) => ({
         configure: (limits) => {
           if (limits.maxLines !== undefined) editor.maxLines = limits.maxLines
           if (limits.maxBytes !== undefined) editor.maxBytes = limits.maxBytes
+          if (limits.maxInlineFileBytes !== undefined) editor.maxInlineFileBytes = limits.maxInlineFileBytes
         },
       }),
     })
@@ -95,8 +100,55 @@ const layer = Layer.effect(
       )
       const limits = state.get()
       const totalLines = countLines(text)
-      if (totalLines <= limits.maxLines && Buffer.byteLength(text, "utf-8") <= limits.maxBytes)
-        return { ...result, metadata: { ...result.metadata, truncated: false } }
+      const textFits = totalLines <= limits.maxLines && Buffer.byteLength(text, "utf-8") <= limits.maxBytes
+      let inlineFileBytes = 0
+      for (const item of content) {
+        if (item.type === "file" && inlineFileBase64(item) !== undefined)
+          inlineFileBytes += Buffer.byteLength(item.uri, "utf-8")
+      }
+      const filesFit = inlineFileBytes <= limits.maxInlineFileBytes
+      if (textFits && filesFit) return { ...result, metadata: { ...result.metadata, truncated: false } }
+
+      let keptInlineFileBytes = 0
+      const boundFile = Effect.fnUntraced(function* (item: Extract<Tool.Content, { readonly type: "file" }>) {
+        const base64 = inlineFileBase64(item)
+        if (base64 === undefined) return item
+        const uriBytes = Buffer.byteLength(item.uri, "utf-8")
+        if (keptInlineFileBytes + uriBytes <= limits.maxInlineFileBytes) {
+          keptInlineFileBytes += uriBytes
+          return item
+        }
+        const bytes = Buffer.from(base64, "base64")
+        const file = path.join(directory, fileName() + fileExtension(item.name, item.mime))
+        const failure = yield* fs.ensureDir(directory).pipe(
+          Effect.andThen(fs.writeFile(file, bytes)),
+          Effect.tap(() => Effect.sync(sweeper.wake)),
+          Effect.as(undefined),
+          Effect.catch((error) =>
+            Effect.logWarning("failed to save oversized tool file", { file, cause: error }).pipe(
+              Effect.as(describe(error)),
+            ),
+          ),
+        )
+        const label = item.name
+          ? `${item.name} (${item.mime}, ${bytes.byteLength} bytes)`
+          : `${item.mime}, ${bytes.byteLength} bytes`
+        return {
+          type: "text" as const,
+          text: `[file ${label}; ${failure === undefined ? `saved to ${file}` : `could not be saved: ${failure}`}]`,
+        }
+      })
+
+      if (textFits) {
+        const bounded = yield* Effect.forEach(content, (item) =>
+          item.type === "file" ? boundFile(item) : Effect.succeed(item),
+        )
+        return {
+          ...result,
+          content: bounded,
+          metadata: { ...result.metadata, truncated: true },
+        }
+      }
 
       // Cut once, at the line or byte limit, whichever comes first, so a line too long for the space left shows its
       // start. The preview never ends on a line break.
@@ -128,7 +180,7 @@ const layer = Layer.effect(
       let marked = false
       for (const item of content) {
         if (item.type === "file") {
-          bounded.push(item)
+          bounded.push(yield* boundFile(item))
           continue
         }
         if (separator && remaining > 0) remaining--
@@ -201,6 +253,20 @@ export const node = makeLocationNode({
   layer,
   deps: [FSUtil.node, Global.node, cleanupNode],
 })
+
+const DATA_BASE64_URI = /^data:[^,]*;base64,(.*)$/s
+
+function inlineFileBase64(item: Tool.Content) {
+  if (item.type !== "file") return undefined
+  return DATA_BASE64_URI.exec(item.uri)?.[1]
+}
+
+function fileExtension(name: string | undefined, mime: string) {
+  const fromName = name ? path.extname(name) : ""
+  if (/^\.[A-Za-z0-9]{1,8}$/.test(fromName)) return fromName
+  const fromMime = extension(Mime.essence(mime))
+  return fromMime ? `.${fromMime}` : ""
+}
 
 /** How many lines `text` has, not counting an empty one after a final line break. Counts without splitting. */
 function countLines(text: string) {

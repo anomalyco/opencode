@@ -14,7 +14,7 @@ import { it } from "./lib/effect"
 
 const withStore = <A, E, R>(
   body: (output: ToolOutput.Interface, fs: FSUtil.Interface, root: string) => Effect.Effect<A, E, R>,
-  limits?: { maxLines?: number; maxBytes?: number },
+  limits?: { maxLines?: number; maxBytes?: number; maxInlineFileBytes?: number },
 ) =>
   withTempDir((tmp) => {
     const layer = AppNodeBuilder.build(LayerNode.group([ToolOutput.node, FSUtil.node]), [
@@ -244,6 +244,118 @@ describe("ToolOutput", () => {
           ])
         }),
       { maxLines: 2, maxBytes: 1_000 },
+    ),
+  )
+
+  it.live("keeps small inline data files and externalizes oversized ones to retained files", () =>
+    withStore(
+      (output, fs) =>
+        Effect.gen(function* () {
+          const smallBytes = new Uint8Array([1, 2, 3, 4])
+          const small = {
+            type: "file" as const,
+            uri: `data:image/png;base64,${Buffer.from(smallBytes).toString("base64")}`,
+            mime: "image/png",
+            name: "thumb.png",
+          }
+          const smallResult = yield* output.truncate({ content: [{ type: "text", text: "ok" }, small] })
+          expect(smallResult).toEqual({
+            content: [{ type: "text", text: "ok" }, small],
+            metadata: { truncated: false },
+          })
+
+          const largeBytes = new Uint8Array(64).fill(0x41)
+          const large = {
+            type: "file" as const,
+            uri: `data:image/png;base64,${Buffer.from(largeBytes).toString("base64")}`,
+            mime: "image/png",
+            name: "large.png",
+          }
+          const largeResult = yield* output.truncate({ content: [{ type: "text", text: "ok" }, small, large] })
+          expect(largeResult.metadata).toEqual({ truncated: true })
+          expect(largeResult.content[0]).toEqual({ type: "text", text: "ok" })
+          expect(largeResult.content[1]).toEqual(small)
+          const notice = largeResult.content[2]
+          expect(notice?.type).toBe("text")
+          if (notice?.type !== "text") return
+          const match = /^\[file large\.png \(image\/png, 64 bytes\); saved to (.+\.png)\]$/.exec(notice.text)
+          expect(match).not.toBeNull()
+          if (!match) return
+          expect(yield* fs.readFile(match[1]!)).toEqual(largeBytes)
+        }),
+      { maxLines: 100, maxBytes: 1_000, maxInlineFileBytes: 64 },
+    ),
+  )
+
+  it.live("keeps a failure marker when an oversized inline data file cannot be saved", () =>
+    withStore(
+      (output, fs, root) =>
+        Effect.gen(function* () {
+          yield* fs.writeFileString(path.join(root, ToolOutput.DIRECTORY), "not a directory")
+          const largeBytes = new Uint8Array(64).fill(0x42)
+          const result = yield* output.truncate({
+            content: [
+              {
+                type: "file",
+                uri: `data:application/pdf;base64,${Buffer.from(largeBytes).toString("base64")}`,
+                mime: "application/pdf",
+              },
+            ],
+          })
+          expect(result.metadata).toEqual({ truncated: true })
+          expect(result.content).toEqual([
+            {
+              type: "text",
+              text: expect.stringMatching(/^\[file application\/pdf, 64 bytes; could not be saved: E[A-Z]+: [^\n]+\]$/),
+            },
+          ])
+        }),
+      { maxLines: 100, maxBytes: 1_000, maxInlineFileBytes: 32 },
+    ),
+  )
+
+  it.live("keeps non-data file URIs untouched even under a tight inline file limit", () =>
+    withStore(
+      (output) =>
+        Effect.gen(function* () {
+          const ref = { type: "file" as const, uri: `media:${"a".repeat(64)}`, mime: "image/png", name: "shot.png" }
+          const result = yield* output.truncate({ content: [ref] })
+          expect(result).toEqual({ content: [ref], metadata: { truncated: false } })
+        }),
+      { maxLines: 100, maxBytes: 1_000, maxInlineFileBytes: 16 },
+    ),
+  )
+
+  it.live("truncates text and externalizes oversized inline files in the same result", () =>
+    withStore(
+      (output, fs) =>
+        Effect.gen(function* () {
+          const raw = new Uint8Array(64).fill(0x43)
+          const result = yield* output.truncate({
+            content: [
+              { type: "text", text: "one\ntwo\nthree" },
+              {
+                type: "file",
+                uri: `data:image/webp;base64,${Buffer.from(raw).toString("base64")}`,
+                mime: "image/webp",
+              },
+            ],
+          })
+          expect(result.metadata).toMatchObject({ truncated: true, outputPath: expect.any(String) })
+          expect(result.content[0]).toEqual({ type: "text", text: "one\ntwo" })
+          expect(result.content[1]).toEqual({
+            type: "text",
+            text: expect.stringMatching(/^\[showing lines 1-2 of 3; full output saved to /),
+          })
+          const fileNotice = result.content[2]
+          expect(fileNotice?.type).toBe("text")
+          if (fileNotice?.type !== "text") return
+          const match = /^\[file image\/webp, 64 bytes; saved to (.+\.webp)\]$/.exec(fileNotice.text)
+          expect(match).not.toBeNull()
+          if (!match) return
+          expect(yield* fs.readFile(match[1]!)).toEqual(raw)
+        }),
+      { maxLines: 2, maxBytes: 1_000, maxInlineFileBytes: 32 },
     ),
   )
 
