@@ -28,13 +28,14 @@ unicode-segmentation = "1"
 
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
 image = { version = "0.25", default-features = false, features = ["png", "jpeg", "gif", "webp", "bmp", "ico"] }
+rune = { workspace = true, features = ["svg"] }
 tempfile = "3"
 
 [target.'cfg(target_arch = "wasm32")'.dependencies]
 wasm-bindgen = "0.2"
 
-[dev-dependencies]
-rune = { workspace = true, features = ["metal-backend"] }
+[target.'cfg(not(target_arch = "wasm32"))'.dev-dependencies]
+rune = { workspace = true, features = ["accessibility", "dbus", "metal-backend", "svg", "x11"] }
 rune-knobs = { workspace = true, features = ["panel"] }
 
 [features]

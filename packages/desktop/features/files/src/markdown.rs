@@ -411,6 +411,7 @@ pub fn rendered<H: FilesHost + 'static>(
                     opencode_ui::readability::stamp(),
                     opencode_i18n::locale().id(),
                     crate::link_tip::version(),
+                    rune_kit::syntax::web_ready_generation(),
                     find_ver,
                     paths.map(|c| c.rev),
                     shown,

@@ -76,6 +76,7 @@ impl CodeDocState {
     /// this tab stays instant (only the visible viewport re-lexes lazily). Returns `true` if
     /// anything was freed.
     pub fn clear_highlights_off_ui(&mut self) -> bool {
+        self.last_web_gen.set(rune_kit::syntax::web_ready_generation());
         self.has_pending.set(false);
         remove_file_doc(self.syntax_doc.id());
         let mut cache = self.chunks.borrow_mut();
@@ -139,6 +140,7 @@ impl CodeDocState {
     }
 
     pub(super) fn reset_syntax_state(&mut self, floor: usize) {
+        self.last_web_gen.set(rune_kit::syntax::web_ready_generation());
         self.has_pending.set(false);
         remove_file_doc(self.syntax_doc.id());
         self.content_id = next_content_id();
@@ -180,13 +182,33 @@ impl CodeDocState {
         );
     }
 
-    /// Whether any cached chunk in this document still holds `LineStatus::Pending` lines.
+    /// Drops settled `Engine::Auto` fallback chunks and pooled sessions when browser
+    /// `highlights.wasm` finishes compiling (`rune_kit::syntax::web_ready_generation` advances).
+    pub(super) fn sync_web_syntax_gen(&self) -> bool {
+        let ready_gen = rune_kit::syntax::web_ready_generation();
+        if self.last_web_gen.get() == ready_gen {
+            return false;
+        }
+        self.last_web_gen.set(ready_gen);
+        self.has_pending.set(false);
+        remove_file_doc(self.syntax_doc.id());
+        let mut cache = self.chunks.borrow_mut();
+        let had = !cache.is_empty();
+        cache.clear();
+        had
+    }
+
+    /// Whether any cached chunk in this document still holds `LineStatus::Pending` lines, or
+    /// settled fallback chunks need upgrading after browser `highlights.wasm` becomes ready.
     pub fn has_pending_highlights(&self) -> bool {
         self.has_pending.get()
+            || (self.last_web_gen.get() != rune_kit::syntax::web_ready_generation()
+                && self.has_cached_highlights())
     }
 
     pub(super) fn chunk_of_pooled(&self, line: u32) -> Option<Arc<HighlightChunk>> {
         let lang = lang_for_path(&self.path)?;
+        let _ = self.sync_web_syntax_gen();
         let c = line.saturating_sub(1) / CHUNK_LINES;
         let epoch_before = settled_epoch();
         let existing = self.chunks.borrow().get(&c).cloned();
@@ -227,6 +249,10 @@ impl CodeDocState {
     /// Refreshes cached `Pending` chunks whose lines settled in the background syntax worker.
     /// Returns `true` when at least one chunk changed (bumping `self.rev`).
     pub fn poll_highlights(&mut self) -> bool {
+        if self.sync_web_syntax_gen() {
+            self.rev = self.rev.wrapping_add(1);
+            return true;
+        }
         if !self.has_pending.get() {
             return false;
         }

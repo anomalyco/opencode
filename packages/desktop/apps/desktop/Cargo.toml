@@ -115,7 +115,7 @@ opencode-feature-notifications = { path = "../../features/notifications" }
 opencode-feature-open-in = { path = "../../features/open-in" }
 opencode-feature-updater = { path = "../../features/updater" }
 procwatch.workspace = true
-rune = { workspace = true, features = ["native-file-dialog", "metal-backend", "tooling", "keys-overlay"] }
+rune = { workspace = true, features = ["accessibility", "dbus", "keys-overlay", "metal-backend", "native-file-dialog", "svg", "tooling", "x11"] }
 rune-mac.workspace = true
 rune-notify.workspace = true
 ureq = { workspace = true, features = ["rustls"] }
@@ -165,7 +165,7 @@ win-install = { path = "../../crates/win-install", features = ["resources"] }
 # The built-in plugins' `locales/*.json`, read into one table each at build time.
 serde_json.workspace = true
 # Precompiles built-in plugin JS modules to `.psbc` bytecode at build time (zero-GUI feature set).
-rune-psychoscript = { workspace = true, default-features = false }
+rune-psychoscript = { workspace = true, default-features = false, features = ["compiler"] }
 
 [lints]
 workspace = true

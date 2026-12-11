@@ -63,6 +63,7 @@ fn compute_style_stamp(p: &Pal, env_stamp: u64) -> u64 {
         env_stamp,
         opencode_i18n::locale().id(),
         crate::link_tip::version(),
+        rune_kit::syntax::web_ready_generation(),
     )
         .hash(&mut h);
     h.finish()
@@ -184,7 +185,7 @@ pub(super) fn build_body<H: FilesHost + 'static>(
             move |_: &H, row_idx| Cow::Owned(key_vdoc.row_key(row_idx)),
             build_fn,
         )
-        .virtual_rows_version((vdoc.keys_rev, vdoc.doc_rev, vdoc.pane_tag))
+        .virtual_rows_version((vdoc.keys_rev, vdoc.doc_rev, vdoc.pane_tag, rune_kit::syntax::web_ready_generation()))
         .virtual_overscan(BLOCK_OVERSCAN_VP, BLOCK_EDGE_VP)
         .virtual_row_estimates(estimate_fn)
         .virtual_row_estimates_version((vdoc.keys_rev, vdoc.doc_rev, env_stamp, height_gen))

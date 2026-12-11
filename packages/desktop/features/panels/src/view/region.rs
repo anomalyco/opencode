@@ -185,7 +185,7 @@ pub fn side_region<H: PanelsHost + 'static>(
             let pose_scroll = crate::menus::launcher_pose_scroll(host.knobs());
             let body_inputs = (
                 (p.theme, p.generation, p.dark),
-                (opencode_i18n::locale().id(), opencode_ui::keymap::overrides::version(), pose_scroll),
+                (opencode_i18n::locale().id(), opencode_ui::keymap::overrides::version(), pose_scroll, rune_kit::syntax::web_ready_generation()),
                 (col_open, in_strip, compact, compact_bar, resizing_w, resizing_split, resizing_bottom, flying),
                 (body_w.to_bits(), split_key, body_col_key, scale.to_bits()),
                 (host.panel_tabs_stamp(), host.pose_chrome_stamp()),

@@ -71,6 +71,7 @@ pub(crate) struct DiffSyntaxData {
     content_id: u64,
     has_pending: PendingFlag,
     last_hl_epoch: u64,
+    last_web_gen: u64,
     chunks: ChunkMap<(u32, Side, u32)>,
     pub(crate) attached: Vec<(usize, SharedLines)>,
     /// Unindexed `Side::New` texts kept for non-active files in single-file `only == Some(_)`
@@ -84,7 +85,20 @@ pub(crate) struct DiffSyntaxData {
 
 impl DiffSyntaxData {
     pub(crate) fn empty() -> Self {
-        Self { doc: DiffDocGuard::new(), content_id: next_content_id(), has_pending: PendingFlag::default(), last_hl_epoch: 0, chunks: HashMap::new(), attached: Vec::new(), deferred: Vec::new(), source_fingerprints: Vec::new() }
+        Self { doc: DiffDocGuard::new(), content_id: next_content_id(), has_pending: PendingFlag::default(), last_hl_epoch: 0, last_web_gen: rune_kit::syntax::web_ready_generation(), chunks: HashMap::new(), attached: Vec::new(), deferred: Vec::new(), source_fingerprints: Vec::new() }
+    }
+
+    fn sync_web_syntax_gen(&mut self) -> bool {
+        let ready_gen = rune_kit::syntax::web_ready_generation();
+        if self.last_web_gen == ready_gen {
+            return false;
+        }
+        self.last_web_gen = ready_gen;
+        self.has_pending.set(false);
+        remove_diff_doc(self.doc.id());
+        let had = !self.chunks.is_empty();
+        self.chunks.clear();
+        had
     }
 
     pub(crate) fn attached_src(&self, f: usize) -> Option<&SharedLines> { self.attached.iter().find(|(i, _)| *i == f).map(|(_, s)| s) }
@@ -176,7 +190,10 @@ impl DiffSyntax {
     pub(crate) fn clear_files(&self) { self.0.borrow_mut().0 = empty_shared_files(); }
     pub(crate) fn set_files(&self, files: SharedFileDiffs) { self.0.borrow_mut().0 = files; }
     pub(crate) fn attached_bytes(&self) -> usize { self.0.borrow().1.attached_bytes() }
-    pub(crate) fn has_pending(&self) -> bool { self.0.borrow().1.has_pending.get() }
+    pub(crate) fn has_pending(&self) -> bool {
+        let d = &self.0.borrow().1;
+        d.has_pending.get() || (d.last_web_gen != rune_kit::syntax::web_ready_generation() && !d.chunks.is_empty())
+    }
     pub(crate) fn set_attached(&self, a: Vec<(usize, SharedLines)>) -> Vec<(usize, SharedLines)> { std::mem::replace(&mut self.0.borrow_mut().1.attached, a) }
 
     pub(crate) fn take_data(&self) -> DiffSyntaxData {
@@ -187,6 +204,7 @@ impl DiffSyntax {
 
     pub(crate) fn reset(&self, floor: usize) {
         let d = &mut self.0.borrow_mut().1;
+        d.last_web_gen = rune_kit::syntax::web_ready_generation();
         d.has_pending.set(false);
         remove_diff_doc(d.doc.id());
         d.content_id = next_content_id();
@@ -299,6 +317,7 @@ impl DiffSyntax {
     pub(crate) fn chunk_of(&self, f: usize, side: Side, n: u32) -> Option<Arc<HighlightChunk>> {
         let mut g = self.0.borrow_mut();
         let (files, d) = &mut *g;
+        let _ = d.sync_web_syntax_gen();
         let (file, c, epoch) = (files.get(f)?, n.saturating_sub(1) / CHUNK_LINES, settled_epoch());
         let (lang, key) = (lang_for_path(file.path())?, (f as u32, side, c));
         let prev = match d.chunks.get(&key) {
@@ -315,6 +334,7 @@ impl DiffSyntax {
     pub(crate) fn poll(&self, near: impl Fn(u32, u32) -> bool) -> bool {
         let mut g = self.0.borrow_mut();
         let (files, d) = &mut *g;
+        if d.sync_web_syntax_gen() { return true; }
         if !d.has_pending.get() { return false; }
         let (doc_id, cid, epoch) = (d.doc.id(), d.content_id, settled_epoch());
         if epoch == d.last_hl_epoch && (has_any_diff_job(doc_id, cid) || !queue_has_capacity()) { return false; }

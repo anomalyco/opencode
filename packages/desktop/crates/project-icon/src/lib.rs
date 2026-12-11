@@ -685,7 +685,10 @@ fn run(cache: &ImageCache, job: &Job) -> Option<(Key, Option<Shown>)> {
         match find::data_url(url) {
             Some(Data::Svg(bytes)) => {
                 let hash = styles::fnv(&bytes);
+                #[cfg(not(target_arch = "wasm32"))]
                 let miniature = unread::svg_miniature(&bytes)?;
+                #[cfg(target_arch = "wasm32")]
+                let miniature = unread::svg_miniature(&bytes).unwrap_or_else(RgbaImage::empty);
                 return Some((key, Some(Shown::Vector(bytes.into(), hash, Arc::new(miniature)))));
             }
             Some(Data::Raster(bytes)) => {

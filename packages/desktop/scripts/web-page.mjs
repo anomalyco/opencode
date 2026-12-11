@@ -64,8 +64,8 @@ const bodyJs = readFileSync(join(root, "crates", "ureq-web", "src", "body.js"), 
 const bootJs = bootTemplate.replace(BODY_MARKER, () => bodyJs)
 
 // Hash the Wasm binary together with generated JS bindings (`app.js`, `snippets/**/*.js`),
-// `boot.js`, the shell templates, and eager WOFF2 fonts so service-worker cache versions
-// stay atomic with Wasm and fonts.
+// `boot.js`, the shell templates, eager WOFF2 fonts, and lazy Rune Wasm/math assets so
+// service-worker cache versions stay atomic across updates.
 const hasher = createHash("sha256")
   .update(wasm)
   .update("\0app.js\0")
@@ -86,6 +86,9 @@ for (const snippet of snippets) {
 for (const asset of [
   "manifest.webmanifest",
   "check.js",
+  "highlights.wasm",
+  "math/ratex-math.wasm.deflate",
+  "math/katex-fonts.pack.deflate",
   "fonts/InterVariable.woff2",
   "fonts/OpenMono-Regular.woff2",
   "fonts/OpenMono-Bold.woff2",

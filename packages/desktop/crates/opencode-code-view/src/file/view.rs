@@ -146,7 +146,7 @@ impl<S: 'static> CodeViewer<S> {
                 move |s: &S, b| key_get(s).band_key(b),
                 move |s: &S, b| build_inner.band(s, b),
             )
-            .virtual_rows_version((sticky_x, a11y_active));
+            .virtual_rows_version((sticky_x, a11y_active, rune_kit::syntax::web_ready_generation()));
 
         let gutter_w = if wrap { 0.0 } else { inner.look.number_w(st.digits()) };
         let view_get = inner.v.get.clone();

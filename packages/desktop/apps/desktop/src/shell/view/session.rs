@@ -144,13 +144,14 @@ pub(super) fn session_body(s: &App, p: &Pal, id: &str, page_key: &'static str, m
             !ends.at_end(shown) && !ends.due(shown)
         }
     });
+    let syntax_gen = rune_kit::syntax::web_ready_generation();
     let timeline_area_inputs = (
         (id, displayed, loading, loading_older, with_header, opening_inert, opening_err, jump_knobs, composer_rim),
         palette_key,
         locale_id,
         chrome_now,
         (content_w.to_bits(), session_view::style::dock_w().to_bits(), device_scale),
-        (hover_none, settled_software, speech_listening, session_view::timeline::projection_wanted()),
+        (hover_none, settled_software, speech_listening, session_view::timeline::projection_wanted(), syntax_gen),
         (session_surfaces_ver, session_tip_ver, composer_surfaces_ver, pill_tip_ver),
         (s.own_transcript_version(id), shown_stamp, shown_extras, shells_follow_ver, capsule_seen, capsule_stamp, (sessions_lineage, children_stamp, id_children_stamp)),
         (session_chrome_id, crate::keymap::overrides::version(), s.narrow(), s.layout.narrow.sm()),
@@ -210,6 +211,7 @@ pub(super) fn session_body(s: &App, p: &Pal, id: &str, page_key: &'static str, m
                         (
                             speech_listening,
                             session_view::timeline::projection_wanted(),
+                            syntax_gen,
                             device_scale,
                             shown_extras,
                             shells_follow_ver,

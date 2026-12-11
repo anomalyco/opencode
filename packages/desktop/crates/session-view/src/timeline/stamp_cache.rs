@@ -134,6 +134,7 @@ impl TimelineRowCtx {
             p.theme, p.generation, p.dark, p.forced, p.readable,
             opencode_ui::readability::stamp(), opencode_i18n::locale().id(),
             [crate::style::hover_none(), settled_software, software_decorative_reduced], s.transcript_source_id(),
+            rune_kit::syntax::web_ready_generation(),
         );
         let geom = [crate::style::content_w().to_bits(), crate::scroller::device_scale().to_bits()];
         let detail = s.timeline_detail();

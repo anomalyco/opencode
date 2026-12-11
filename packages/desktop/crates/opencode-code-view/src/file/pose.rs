@@ -116,6 +116,7 @@ impl CodeDocState {
             self.line_count(),
             self.digits(),
             m.view_w.get().to_bits(),
+            rune_kit::syntax::web_ready_generation(),
         )
             .hash(&mut h);
         h.finish()

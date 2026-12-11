@@ -22,7 +22,7 @@ use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, OnceLock};
 
 use rune_kit::diff::{FileDiff, Hunk, LineKind, Side};
-use rune_kit::syntax::{Highlight, Highlighter, LEXER_DIGEST};
+use rune_kit::syntax::{Highlight, Highlighter, LEXER_DIGEST, web_ready_generation};
 use rustc_hash::FxHasher;
 
 /// Built-in highlighter identity (`Highlighter::builtin()`).
@@ -114,6 +114,7 @@ struct DiffKey {
     lang: Option<&'static str>,
     highlighter_id: u64,
     lexer_digest: &'static str,
+    web_syntax_gen: u64,
 }
 
 impl DiffKey {
@@ -205,6 +206,7 @@ impl DiffKey {
             lang,
             highlighter_id: BUILTIN_HIGHLIGHTER_ID,
             lexer_digest: LEXER_DIGEST,
+            web_syntax_gen: web_ready_generation(),
         }
     }
 }
@@ -624,6 +626,7 @@ impl CacheEntry {
         if key.lang != lang
             || key.highlighter_id != BUILTIN_HIGHLIGHTER_ID
             || key.lexer_digest != LEXER_DIGEST
+            || key.web_syntax_gen != web_ready_generation()
         {
             return false;
         }
