@@ -249,9 +249,9 @@ pub(super) fn snap_background(
 ) -> bool {
     let after_tab = tab_stamp(s);
     let (tabs_stale, tabs_changed, cur_tab) = refresh_tabs(s, key, after_tab);
+    let after_inbox = (cell(s.sidebar_inbox.state_tracked()), cell(&s.sidebar_inbox.branches));
     if s.tab_layout() == TabLayout::Inbox {
         let cur_inbox = inbox_stamp(s, cur_tab);
-        let after_inbox = (cell(s.sidebar_inbox.state_tracked()), cell(&s.sidebar_inbox.branches));
         let inbox_stale =
             s.checkout.state_untracked().snap_stamps.inbox.borrow().get(key) != Some(&cur_inbox);
         if redraw || tabs_stale || before_tab != after_tab || before_inbox != after_inbox || inbox_stale {
@@ -261,7 +261,11 @@ pub(super) fn snap_background(
     } else {
         clear_inbox_stamp(s, key);
     }
-    tabs_changed
+    let nav_changed = s.settings.new_navigation_enabled()
+        && s.settings.new_navigation.mode == opencode_feature_settings::new_navigation::NavMode::Sessions
+        && s.shows_sidebar()
+        && (tabs_stale || before_tab != after_tab || before_inbox != after_inbox);
+    tabs_changed || nav_changed
 }
 
 fn refresh_tabs(s: &mut App, key: &ServerKey, stamp: TabSnapStamp) -> (bool, bool, TabSnapStamp) {

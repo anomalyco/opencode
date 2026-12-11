@@ -26,17 +26,23 @@ pub(super) fn status_mark(p: &Pal, st: Status) -> Option<El> {
     }
 }
 
-pub(super) fn session_project<'a>(s: &'a App, sr: &SessionRow) -> Option<&'a opencode_kit::model::Project> {
+pub(super) fn session_project<'a>(s: &'a App, sr: &SessionRow) -> Option<std::borrow::Cow<'a, opencode_kit::model::Project>> {
+    if sr.session.server != *crate::servers::runtime::active(s) {
+        return s
+            .checkout
+            .parked_project_for_dir(&sr.session.server, sr.session.project_id.as_deref(), &sr.session.directory)
+            .map(std::borrow::Cow::Owned);
+    }
     if let Some(pid) = sr.session.project_id.as_deref().filter(|id| *id != "global")
         && let Some(proj) = s.project(pid)
     {
-        return Some(proj);
+        return Some(std::borrow::Cow::Borrowed(proj));
     }
     if let Some(si) = s.session_untracked(&sr.session.id) {
-        return s.project_for_session(si);
+        return s.project_for_session(si).map(std::borrow::Cow::Borrowed);
     }
     if let Some(si) = s.inbox_archived().iter().find(|a| a.id == sr.session.id) {
-        return s.project_for_session(si);
+        return s.project_for_session(si).map(std::borrow::Cow::Borrowed);
     }
     None
 }
@@ -144,7 +150,7 @@ impl LayoutCtx<'_> {
             RowItem::ProjectName if !self.under_project && !info.project_name.is_empty() => {
                 if self.layout.form(FormItem::ProjectName) == ItemForm::Icon {
                     let project = session_project(s, sr);
-                    out.push(el().key("project-avatar").size(16.0, 16.0).center().help(info.project_name.to_string()).help_above().child(crate::icons::badge(s, p, project, &info.project_name)));
+                    out.push(el().key("project-avatar").size(16.0, 16.0).center().help(info.project_name.to_string()).help_above().child(crate::icons::badge(s, p, project.as_deref(), &info.project_name)));
                     return;
                 }
                 let label = text(info.project_name.to_string()).font(SUB_META).color(p.faint).truncate();
@@ -156,7 +162,7 @@ impl LayoutCtx<'_> {
                 };
                 if self.named_project {
                     let project = session_project(s, sr);
-                    out.push(row().gap(4.0).center_y().shrink().min_w(min_w).child(el().key("project-avatar").size(16.0, 16.0).center().child(crate::icons::badge(s, p, project, &info.project_name))).child(label));
+                    out.push(row().gap(4.0).center_y().shrink().min_w(min_w).child(el().key("project-avatar").size(16.0, 16.0).center().child(crate::icons::badge(s, p, project.as_deref(), &info.project_name))).child(label));
                 } else {
                     out.push(label.shrink().min_w(min_w));
                 }

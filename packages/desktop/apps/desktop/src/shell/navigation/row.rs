@@ -219,9 +219,9 @@ fn render_session_row(
             && !under_project
             && !info.project_name.is_empty()
             && layout.is_some_and(|l| l.form(FormItem::ProjectName) != ItemForm::Text));
-    let project_key = needs_project
-        .then(|| session_project(s, sr))
-        .flatten()
+    let project_ref = needs_project.then(|| session_project(s, sr)).flatten();
+    let project_key = project_ref
+        .as_deref()
         .map(|pr| (pr.id.as_str(), pr.name.as_str(), pr.directory.as_str(), pr.icon.source(&pr.id), pr.icon.color.as_str()));
     let server_label = (detailed && !under_server && servers_multi)
         .then(|| items::server_name(s, servers, &info.server));
@@ -343,8 +343,8 @@ fn render_session_row(
                 let project = session_project(s, sr);
                 let leading = match sr.status {
                     Status::Working => el().key("avatar").size(16.0, 16.0).center().child(session_view::style::activity_ring_sized(p, 12.0)),
-                    Status::Unread => crate::icons::session_avatar(s, p, project, &info.project_name, false, true).key("avatar"),
-                    _ => el().key("avatar").size(16.0, 16.0).center().child(crate::icons::badge(s, p, project, &info.project_name)),
+                    Status::Unread => crate::icons::session_avatar(s, p, project.as_deref(), &info.project_name, false, true).key("avatar"),
+                    _ => el().key("avatar").size(16.0, 16.0).center().child(crate::icons::badge(s, p, project.as_deref(), &info.project_name)),
                 };
                 let has_trailing = matches!(sr.status, Status::Approval | Status::Question | Status::Failed);
                 let show_muted = !has_trailing && muted && sr.status != Status::Working;

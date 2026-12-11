@@ -89,6 +89,11 @@ impl NewWorktree {
         self.listed.contains_key(project)
     }
 
+    /// Whether `dir` (trimmed) is in `project`'s loaded worktree inventory.
+    pub fn has_listed_worktree(&self, project: &str, dir: &str) -> bool {
+        self.listed.get(project).is_some_and(|dirs| dirs.contains(dir))
+    }
+
     pub fn has_refreshed(&self, server: &str, target: &str) -> bool {
         self.refreshed.iter().any(|(s, t)| s == server && t == target)
     }

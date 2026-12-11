@@ -380,6 +380,83 @@ impl Checkout {
             })
     }
 
+    /// Resolves a session's project on a parked `server` by id, exact/worktree directory, or
+    /// longest containing project root without swapping checkouts.
+    pub(crate) fn parked_project_for_dir(&self, server: &ServerKey, project_id: Option<&str>, directory: &str) -> Option<Project> {
+        let _ = &*self.state;
+        let (_, _, half) = self.slot.parked.iter().find(|(k, ..)| k == server)?;
+        let nw = Tracked::untracked(&half.new_worktree);
+        let dir = opencode_kit::path::trim(directory.trim());
+        let pid = project_id.unwrap_or("");
+        Tracked::untracked(&half.store)
+            .with_home_data(|projects, _, _, _, _| {
+                if !dir.is_empty() {
+                    let at = |p: &&Project| {
+                        opencode_kit::path::same(opencode_kit::path::trim(&p.directory), dir)
+                            || nw.has_listed_worktree(&p.id, dir)
+                            || opencode_kit::project::with_project_scope(server.as_str(), || {
+                                opencode_kit::project::project_has_sandbox(&p.id, dir)
+                            })
+                    };
+                    if let Some(p) = (!pid.is_empty()).then(|| projects.iter().find(|p| p.id == pid)).flatten().filter(&at).or_else(|| projects.iter().find(&at)) {
+                        return Some(p.clone());
+                    }
+                }
+                if !pid.is_empty() && pid != "global"
+                    && let Some(p) = projects.iter().find(|p| p.id == pid)
+                {
+                    return Some(p.clone());
+                }
+                projects
+                    .iter()
+                    .filter(|p| p.id != "global" && opencode_kit::path::contains(&p.directory, dir))
+                    .max_by_key(|p| p.directory.len())
+                    .cloned()
+            })
+            .flatten()
+    }
+
+    /// Visits parked server `key`'s navigation data inputs without swapping or subscribing.
+    pub(crate) fn with_parked_nav<R>(
+        &self,
+        key: &ServerKey,
+        f: impl FnOnce(&peer::Link, &[String], &crate::inbox_model::Branches, &crate::new_worktree::NewWorktree, (u64, u64)) -> R,
+    ) -> Option<R> {
+        let (_, _, half) = self.slot.parked.iter().find(|(k, ..)| k == key)?;
+        Some(f(
+            Tracked::untracked(&half.store).as_ref(),
+            Tracked::untracked(&half.closed),
+            Tracked::untracked(&half.branches),
+            Tracked::untracked(&half.new_worktree),
+            (Tracked::id(&half.new_worktree), Tracked::version(&half.new_worktree)),
+        ))
+    }
+
+    /// Order-independent untracked stamp of every parked server's navigation-visible inputs
+    /// (`0` when no parked servers exist).
+    pub(crate) fn parked_nav_stamp(&self, s: &App) -> u64 {
+        if self.slot.parked.is_empty() { return 0; }
+        use std::hash::{Hash, Hasher};
+        let mut xor = 0u64;
+        for (key, _, half) in &self.slot.parked {
+            let mut h = std::collections::hash_map::DefaultHasher::new();
+            let cells = Tracked::untracked(&half.store).parked_vault_cells().map(|c| {
+                (c.sessions_structural(s), c.projects, c.recent_page, c.running, c.requests, c.pending, c.inboxes)
+            });
+            (
+                key,
+                (Tracked::id(&half.source), Tracked::version(&half.source)),
+                (Tracked::id(&half.closed), Tracked::version(&half.closed)),
+                Tracked::untracked(&half.branches).version(),
+                (Tracked::id(&half.new_worktree), Tracked::version(&half.new_worktree)),
+                cells,
+            )
+                .hash(&mut h);
+            xor ^= h.finish();
+        }
+        xor
+    }
+
     /// Whether `server` had tab `id`'s session when the window last worked against it.
     pub fn known(&self, server: &ServerKey, id: &str) -> bool {
         self.state.snaps.get(&(server.clone(), id.to_owned())).is_some_and(|s| s.known)

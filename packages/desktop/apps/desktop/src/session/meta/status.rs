@@ -224,6 +224,13 @@ impl App {
     }
 }
 
+fn needs_inbox_requests(s: &App, layout: TabLayout) -> bool {
+    let settings = rune::Tracked::untracked(&s.settings);
+    layout == TabLayout::Inbox
+        || (settings.new_navigation_enabled()
+            && settings.new_navigation.mode == opencode_feature_settings::new_navigation::NavMode::Sessions)
+}
+
 fn active_tab_settled(s: &App, open_id: Option<&str>) -> bool {
     if crate::reconnect::down(s) || !rune::Tracked::untracked(&s.stops).active_sync.synced() {
         return false;
@@ -256,7 +263,7 @@ pub(crate) fn parked_readiness(
     let layout = s.tab_layout();
     let (sessions_id, sessions_ver) =
         crate::session_cost::sessions_lineage_version_for(s, cells.sessions.0, cells.sessions.1);
-    let flags = u8::from(layout == TabLayout::Inbox) | (u8::from(settled) << 1);
+    let flags = u8::from(needs_inbox_requests(s, layout)) | (u8::from(settled) << 1);
     let stamp: StatusPollStamp = (
         [
             sessions_ver, cells.running.1, cells.requests.1, cells.pending.1,
@@ -301,7 +308,7 @@ pub fn poll(s: &mut App, now: f64, tx: &mut Tx) -> bool {
     };
     let stamp_of = |s: &App, settled: bool| -> StatusPollStamp {
         let (sessions_id, sessions_ver) = crate::session_cost::sessions_lineage_version(s);
-        let flags = u8::from(layout == TabLayout::Inbox)
+        let flags = u8::from(needs_inbox_requests(s, layout))
             | (u8::from(settled) << 1)
             | (u8::from(deferring) << 2);
         (
@@ -390,7 +397,7 @@ pub fn poll(s: &mut App, now: f64, tx: &mut Tx) -> bool {
                 }
             }
         }
-        if layout == TabLayout::Inbox || s.settings_open() {
+        if needs_inbox_requests(s, layout) || s.settings_open() {
             let rr = rune::Tracked::untracked(&s.request_reads);
             for sid in s.inbox_request_ids() {
                 if !rr.is_read_or_active(&sid) {

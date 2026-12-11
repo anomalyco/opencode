@@ -27,9 +27,7 @@ use std::rc::Rc;
 use std::sync::{Arc, Mutex};
 
 use opencode_kit::client::{EventHub, EventReceiver, Incoming};
-#[cfg(not(target_arch = "wasm32"))]
-use opencode_kit::model::Pending;
-use opencode_kit::model::{Inbox, Project, SessionInfo, Transcript};
+use opencode_kit::model::{Inbox, Pending, Project, SessionInfo, Transcript};
 use rune::Tracked;
 
 mod vault;
@@ -292,6 +290,40 @@ impl Link {
         f: impl FnOnce(&[Project], &[SessionInfo], &HashMap<String, Transcript>, &HashMap<String, Inbox>, &crate::switcher::search_index::SessionSearch) -> R,
     ) -> Option<R> {
         let read = |d: &ServerData| f(Tracked::untracked(&d.projects), Tracked::untracked(&d.sessions), Tracked::untracked(&d.transcripts), Tracked::untracked(&d.inboxes), &d.session_search);
+        match &self.peer {
+            Some(peer) => { let vault = peer.vault.try_borrow().ok()?; (vault.at == At::Home).then(|| read(&vault.data)) }
+            None => { let local = self.local.try_borrow().ok()?; Some(read(&local)) }
+        }
+    }
+
+    /// Reads this parked server's navigation session-list cells without swapping or subscribing
+    /// when its vault is at home (or local before joining a peer).
+    #[allow(clippy::type_complexity)]
+    pub(crate) fn with_nav_data<R>(
+        &self,
+        f: impl FnOnce(
+            &[Project],
+            &[SessionInfo],
+            &crate::recent_page::Page,
+            &HashSet<String>,
+            &HashSet<(String, String)>,
+            &[Pending],
+            &HashMap<String, Inbox>,
+            (u64, u64),
+        ) -> R,
+    ) -> Option<R> {
+        let read = |d: &ServerData| {
+            f(
+                Tracked::untracked(&d.projects),
+                Tracked::untracked(&d.sessions),
+                Tracked::untracked(&d.recent_page),
+                Tracked::untracked(&d.running),
+                Tracked::untracked(&d.requests),
+                Tracked::untracked(&d.pending),
+                Tracked::untracked(&d.inboxes),
+                (Tracked::id(&d.projects), Tracked::version(&d.projects)),
+            )
+        };
         match &self.peer {
             Some(peer) => { let vault = peer.vault.try_borrow().ok()?; (vault.at == At::Home).then(|| read(&vault.data)) }
             None => { let local = self.local.try_borrow().ok()?; Some(read(&local)) }

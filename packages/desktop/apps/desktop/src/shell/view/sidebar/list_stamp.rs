@@ -187,6 +187,11 @@ pub(super) fn stamp(s: &App, surface: NavSurface) -> (u8, u64, u64) {
         let mut oh = DefaultHasher::new();
         inbox_state.other_servers_hash(&mut oh);
         Some(oh.finish())
+    } else if surface == NavSurface::NewNavSessions {
+        let parked = s.checkout.parked_nav_stamp(s);
+        let runtime_ver = crate::servers::runtime::version();
+        (parked != 0 || runtime_ver != 0)
+            .then(|| parked ^ runtime_ver.wrapping_mul(0x9e37_79b9_7f4a_7c15))
     } else {
         None
     };
@@ -288,7 +293,7 @@ pub(super) fn stamp(s: &App, surface: NavSurface) -> (u8, u64, u64) {
                     .then_with(|| sa.id.as_str().cmp(sb.id.as_str()))
             });
         }
-        let (remote_active, remote_settled) = if other_servers_hash.is_some() {
+        let (remote_active, remote_settled) = if surface == NavSurface::Inbox && other_servers_hash.is_some() {
             inbox_state.other_server_rank_bounds()
         } else {
             (Vec::new(), Vec::new())
