@@ -31,6 +31,7 @@ import {
 import { AbsolutePath } from "@opencode/core/schema"
 import { locationErrors } from "../location"
 import { failedMessageDecode, failedSnapshot, missingMessage, missingSession, skillLoadFailed } from "./session-error"
+import { makeSessionAsset } from "./session-asset"
 
 function missingForm(id: Form.ID) {
   return new FormNotFoundError({ id, message: `Form not found: ${id}` })
@@ -42,6 +43,7 @@ export const SessionHandler = HttpApiBuilder.group(Api, "server.session", (handl
     const transfer = yield* SessionTransfer.Service
     const instructions = yield* InstructionEntry.Service
     const instances = yield* Instance.Service
+    const sessionAsset = yield* makeSessionAsset
     const requireSession = (sessionID: Session.ID) =>
       session.get(sessionID).pipe(Effect.catchTag("Session.NotFoundError", missingSession))
     const withLiveLocation = <A, R>(
@@ -568,6 +570,11 @@ export const SessionHandler = HttpApiBuilder.group(Api, "server.session", (handl
             ),
           }
         }),
+      )
+      .handle("session.asset", (ctx) => sessionAsset.list(ctx.params.sessionID, ctx.query))
+      .handle("session.assetTicket", (ctx) => sessionAsset.ticket(ctx.params.sessionID))
+      .handleRaw("session.assetContent", (ctx) =>
+        sessionAsset.content(ctx.params.sessionID, ctx.params.assetID, ctx.request, ctx.query.ticket),
       )
       .handle(
         "session.context",

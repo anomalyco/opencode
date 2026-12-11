@@ -16,6 +16,7 @@ export type Info = {
 // RFC 6265bis caps browser cookie Max-Age at 400 days.
 export const SESSION_COOKIE_SECONDS = 400 * 24 * 60 * 60
 export const FILE_TICKET_TTL_SECONDS = 60 * 60
+export const SESSION_ASSET_TICKET_TTL_SECONDS = 60 * 60
 
 export class Config extends Context.Service<Config, Info>()("@opencode/ServerAuthConfig") {
   static configLayer(input: Pick<Info, "password">) {
@@ -84,6 +85,28 @@ export function verifyFileTicket(ticket: string, path: string, config: Info, now
   return expires !== undefined && expires * 1000 > now
 }
 
+// Session asset tickets stand in for credentials on session asset content and thumbnail URLs. Each is signed with its
+// own key over its expiry and the exact session ID, so it reads that one session's assets and cannot pass as a file
+// ticket, a session, or the reverse. `expires` is in milliseconds, as the API reports times.
+export function issueSessionAssetTicket(config: Info, sessionID: string, now = Date.now()) {
+  const password = passwordOf(config)
+  if (password === undefined) return
+  const expires = String(Math.floor(now / 1000) + SESSION_ASSET_TICKET_TTL_SECONDS)
+  return {
+    ticket: `${expires}.${sign(password, `${expires}\n${sessionID}`, SESSION_ASSET_TICKET_KEY)}`,
+    expires: Number(expires) * 1000,
+  }
+}
+
+export function verifySessionAssetTicket(ticket: string, sessionID: string, config: Info, now = Date.now()) {
+  const password = passwordOf(config)
+  if (password === undefined) return false
+  const expires = verifySignature(ticket, (timestamp) =>
+    sign(password, `${timestamp}\n${sessionID}`, SESSION_ASSET_TICKET_KEY),
+  )
+  return expires !== undefined && expires * 1000 > now
+}
+
 function verifySignature(token: string, mac: (timestamp: string) => string) {
   const parts = token.split(".")
   if (parts.length !== 2 || !/^\d+$/.test(parts[0])) return undefined
@@ -103,6 +126,7 @@ export function sessionCookieName(host: string | undefined) {
 
 const SESSION_KEY = "opencode-session-v1"
 const FILE_TICKET_KEY = "opencode-machine-file-v1"
+const SESSION_ASSET_TICKET_KEY = "opencode-session-asset-v1"
 
 function sign(password: string, payload: string, label = SESSION_KEY) {
   const key = createHmac("sha256", password).update(label).digest()

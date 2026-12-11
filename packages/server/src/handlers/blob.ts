@@ -8,11 +8,103 @@ import {
   ServiceUnavailableError,
 } from "@opencode/protocol/errors"
 import type { CreateQuery, ListQuery, UpdatePayload } from "@opencode/protocol/groups/blob"
-import { Effect } from "effect"
+import { Effect, Stream } from "effect"
 import { type HttpServerRequest, HttpServerResponse } from "effect/http"
 import { ContentHeaders } from "../content-headers"
 import { ByteRange } from "../range"
 import { missingSession } from "./session-error"
+
+/**
+ * Serves bytes that never change for a given ETag: conditional requests, ranges and HEAD.
+ * Shared by file-backed blobs and the session assets stored in the database.
+ */
+export const serveImmutableContent = Effect.fnUntraced(function* <E>(
+  request: HttpServerRequest.HttpServerRequest,
+  input: {
+    readonly etag: string
+    readonly mime: string
+    readonly size: number
+    readonly name?: string
+    readonly open: (range: {
+      readonly offset: number
+      readonly length: number
+    }) => Effect.Effect<Stream.Stream<Uint8Array>, E>
+  },
+) {
+  const headers = {
+    ...ContentHeaders.download({ path: input.name, mime: input.mime }),
+    "cache-control": "private, max-age=31536000, immutable",
+    etag: input.etag,
+    "accept-ranges": "bytes",
+  }
+  if (
+    request.headers["if-none-match"]
+      ?.split(",")
+      .some((tag) => tag.trim() === "*" || tag.trim().replace(/^w\//i, "") === input.etag)
+  )
+    return HttpServerResponse.empty({ status: 304, headers })
+  // Only GET takes a range, so HEAD keeps its 200 with the full content-length.
+  const rangeHeader = request.method === "GET" ? request.headers["range"] : undefined
+  // If-Range takes only a strong match (RFC 9110 13.1.5); anything else serves the whole body.
+  const ifRange = request.headers["if-range"]
+  const range =
+    ifRange === undefined || ifRange.trim() === input.etag ? ByteRange.parse(rangeHeader, input.size) : undefined
+  if (range === "unsatisfiable")
+    return HttpServerResponse.empty({
+      status: 416,
+      // The range was refused, so a cached full body must not answer this response; same as `serveFile`.
+      headers: { ...headers, "cache-control": "private, no-store", "content-range": `bytes */${input.size}` },
+    })
+  const offset = range?.start ?? 0
+  const length = range === undefined ? input.size : range.end - range.start + 1
+  const body = length === 0 ? Stream.empty : yield* input.open({ offset, length })
+  return HttpServerResponse.stream(body, {
+    status: range === undefined ? 200 : 206,
+    contentType: headers["content-type"],
+    contentLength: length,
+    headers:
+      range === undefined
+        ? headers
+        : { ...headers, "content-range": `bytes ${range.start}-${range.end}/${input.size}` },
+  })
+})
+
+/** Serves a stored blob; its ID names one immutable sequence of bytes. */
+export const serveBlobContent = Effect.fnUntraced(function* (
+  blobs: BlobStore.Interface,
+  id: BlobStore.ID,
+  request: HttpServerRequest.HttpServerRequest,
+  options?: { readonly name?: string; readonly mime?: string },
+) {
+  const blob = yield* blobs.get(id)
+  return yield* serveImmutableContent(request, {
+    etag: `"${id}"`,
+    // A store that lost the upload's type keeps the caller's, which the asset recorded when it was created.
+    mime: blob.mime === "application/octet-stream" && options?.mime ? options.mime : blob.mime,
+    size: blob.bytes,
+    name: options?.name,
+    open: (range) => blobs.content(id, range),
+  })
+})
+
+/** Serves bytes already in memory under a caller-owned ETag. */
+export function serveImmutableBytes(
+  request: HttpServerRequest.HttpServerRequest,
+  input: {
+    readonly etag: string
+    readonly mime: string
+    readonly bytes: Uint8Array
+    readonly name?: string
+  },
+) {
+  return serveImmutableContent(request, {
+    etag: input.etag,
+    mime: input.mime,
+    size: input.bytes.byteLength,
+    name: input.name,
+    open: (range) => Effect.succeed(Stream.succeed(input.bytes.subarray(range.offset, range.offset + range.length))),
+  })
+}
 
 /** `blob.*` in the `server.experimental` group. */
 export const makeBlob = Effect.gen(function* () {
@@ -51,43 +143,7 @@ export const makeBlob = Effect.gen(function* () {
       id: BlobStore.ID,
       request: HttpServerRequest.HttpServerRequest,
     ) {
-      const blob = yield* blobs.get(id).pipe(Effect.mapError(missing))
-      // The ID names one immutable sequence of bytes.
-      const etag = `"${id}"`
-      const headers = {
-        ...ContentHeaders.download({ mime: blob.mime }),
-        "cache-control": "private, max-age=31536000, immutable",
-        etag,
-        "accept-ranges": "bytes",
-      }
-      if (
-        request.headers["if-none-match"]
-          ?.split(",")
-          .some((tag) => tag.trim() === "*" || tag.trim().replace(/^w\//i, "") === etag)
-      )
-        return HttpServerResponse.empty({ status: 304, headers })
-      // If-Range takes only a strong match (RFC 9110 13.1.5); anything else serves the whole body.
-      const ifRange = request.headers["if-range"]
-      const range =
-        ifRange === undefined || ifRange.trim() === etag
-          ? ByteRange.parse(request.headers["range"], blob.bytes)
-          : undefined
-      if (range === "unsatisfiable")
-        return HttpServerResponse.empty({
-          status: 416,
-          headers: { ...headers, "content-range": `bytes */${blob.bytes}` },
-        })
-      const offset = range?.start ?? 0
-      const length = range === undefined ? blob.bytes : range.end - range.start + 1
-      return HttpServerResponse.stream(yield* blobs.content(id, { offset, length }).pipe(Effect.mapError(missing)), {
-        status: range === undefined ? 200 : 206,
-        contentType: headers["content-type"],
-        contentLength: length,
-        headers:
-          range === undefined
-            ? headers
-            : { ...headers, "content-range": `bytes ${range.start}-${range.end}/${blob.bytes}` },
-      })
+      return yield* serveBlobContent(blobs, id, request).pipe(Effect.mapError(missing))
     }),
     update: Effect.fn("BlobHandler.update")(function* (id: BlobStore.ID, payload: UpdatePayload) {
       if (

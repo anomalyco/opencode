@@ -3359,6 +3359,387 @@
         "summary": "Get ordered raw session context index"
       }
     },
+    "/api/experimental/session/{sessionID}/asset": {
+      "get": {
+        "tags": ["session"],
+        "operationId": "experimental.session.asset",
+        "parameters": [
+          {
+            "name": "sessionID",
+            "in": "path",
+            "schema": {
+              "$ref": "#/components/schemas/Session.ID"
+            },
+            "required": true
+          },
+          {
+            "name": "type",
+            "in": "query",
+            "schema": {
+              "anyOf": [
+                {
+                  "$ref": "#/components/schemas/SessionAsset.Type"
+                },
+                {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/SessionAsset.Type"
+                  }
+                }
+              ]
+            },
+            "required": false,
+            "description": "Only these types. Repeat it for several, as in type=image&type=video."
+          },
+          {
+            "name": "order",
+            "in": "query",
+            "schema": {
+              "$ref": "#/components/schemas/SessionAsset.Order"
+            },
+            "required": false,
+            "description": "asc, oldest first (the default), or desc, newest first."
+          },
+          {
+            "name": "counts",
+            "in": "query",
+            "schema": {
+              "type": "string",
+              "enum": ["true", "false"]
+            },
+            "required": false,
+            "description": "When true, also return how many images, videos, audio files and documents match the other filters, for tab badges."
+          },
+          {
+            "name": "source",
+            "in": "query",
+            "schema": {
+              "$ref": "#/components/schemas/SessionAsset.Source"
+            },
+            "required": false
+          },
+          {
+            "name": "messageID",
+            "in": "query",
+            "schema": {
+              "$ref": "#/components/schemas/Session.Message.ID"
+            },
+            "required": false,
+            "description": "Only the assets this message shows."
+          },
+          {
+            "name": "distinct",
+            "in": "query",
+            "schema": {
+              "type": "string",
+              "enum": ["true", "false"]
+            },
+            "required": false,
+            "description": "Only the first appearance of each file, by key, whatever the order. Defaults to false."
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "schema": {
+              "type": "string"
+            },
+            "required": false,
+            "description": "Maximum number of assets to return. Defaults to 100."
+          },
+          {
+            "name": "cursor",
+            "in": "query",
+            "schema": {
+              "$ref": "#/components/schemas/SessionAsset.ListCursor"
+            },
+            "required": false,
+            "description": "Opaque cursor from a previous page's cursor.next, with the same filters."
+          }
+        ],
+        "security": [],
+        "responses": {
+          "200": {
+            "description": "SessionAsset.ListResponse",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SessionAsset.ListResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "InvalidRequestError",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/InvalidRequestErrorEncoded"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "UnauthorizedError",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/UnauthorizedErrorEncoded"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "SessionNotFoundError",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SessionNotFoundErrorEncoded"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "UnknownError",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/UnknownErrorEncoded"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "ServiceUnavailableError",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ServiceUnavailableErrorEncoded"
+                }
+              }
+            }
+          }
+        },
+        "description": "Experimental: may change without compatibility guarantees. Behind the session_asset flag; 503 while it is off. List the images, videos, audio files and documents a session's transcript shows, oldest first: user attachments, tool files, documents the read tool read, generated media, files finished replies name that exist, and media files and documents the write tool wrote. Text files, as Markdown, plain text and code, are not listed. Leaves out messages at or after a staged revert. session.asset.added, session.asset.updated and session.asset.removed events keep a listed session current; staging or clearing a revert changes what this returns without them, so list again on session.revert.staged and session.revert.cleared.",
+        "summary": "List session assets"
+      }
+    },
+    "/api/experimental/session/{sessionID}/asset/ticket": {
+      "post": {
+        "tags": ["session"],
+        "operationId": "experimental.session.assetTicket",
+        "parameters": [
+          {
+            "name": "sessionID",
+            "in": "path",
+            "schema": {
+              "$ref": "#/components/schemas/Session.ID"
+            },
+            "required": true
+          }
+        ],
+        "security": [],
+        "responses": {
+          "200": {
+            "description": "Success",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "data": {
+                      "$ref": "#/components/schemas/SessionAsset.Ticket"
+                    }
+                  },
+                  "required": ["data"],
+                  "additionalProperties": false
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "InvalidRequestError",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/InvalidRequestErrorEncoded"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "UnauthorizedError",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/UnauthorizedErrorEncoded"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "SessionNotFoundError",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SessionNotFoundErrorEncoded"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "UnknownError",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/UnknownErrorEncoded"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "ServiceUnavailableError",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ServiceUnavailableErrorEncoded"
+                }
+              }
+            }
+          }
+        },
+        "description": "Experimental: may change without compatibility guarantees. Behind the session_asset flag; 503 while it is off. Issue a 1-hour read-only ticket bound to this session so media elements can load /content and /thumb without credentials; changing the server password revokes it. Returns an empty object when server authentication is disabled.",
+        "summary": "Create a session asset ticket"
+      }
+    },
+    "/api/experimental/session/{sessionID}/asset/{assetID}/content": {
+      "get": {
+        "tags": ["session"],
+        "operationId": "experimental.session.assetContent",
+        "parameters": [
+          {
+            "name": "sessionID",
+            "in": "path",
+            "schema": {
+              "$ref": "#/components/schemas/Session.ID"
+            },
+            "required": true
+          },
+          {
+            "name": "assetID",
+            "in": "path",
+            "schema": {
+              "type": "string"
+            },
+            "required": true
+          },
+          {
+            "name": "ticket",
+            "in": "query",
+            "schema": {
+              "type": "string"
+            },
+            "required": false,
+            "description": "A ticket from experimental.session.assetTicket for this session, which authorizes the read without the usual credentials."
+          }
+        ],
+        "security": [],
+        "responses": {
+          "200": {
+            "description": "Success",
+            "content": {
+              "application/octet-stream": {
+                "schema": {
+                  "type": "string",
+                  "format": "binary"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "InvalidRequestError",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/InvalidRequestErrorEncoded"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "UnauthorizedError",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/UnauthorizedErrorEncoded"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "ForbiddenError",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ForbiddenErrorEncoded"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "SessionNotFoundError | AssetNotFoundError | FileNotFoundError",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/components/schemas/SessionNotFoundErrorEncoded"
+                    },
+                    {
+                      "$ref": "#/components/schemas/AssetNotFoundErrorEncoded"
+                    },
+                    {
+                      "$ref": "#/components/schemas/FileNotFoundErrorEncoded"
+                    }
+                  ]
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "ConflictError",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ConflictErrorEncoded"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "UnknownError",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/UnknownErrorEncoded"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "ServiceUnavailableError",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ServiceUnavailableErrorEncoded"
+                }
+              }
+            }
+          }
+        },
+        "description": "Experimental: may change without compatibility guarantees. Behind the session_asset flag; 503 while it is off. Stream an indexed session asset's bytes with ETag, 304 Not Modified and single byte Range support, serving blobs, live local/workspace/machine files and inline or legacy bytes uniformly. Accepts a session asset ticket in place of credentials.",
+        "summary": "Read session asset content"
+      }
+    },
     "/api/session/{sessionID}/context": {
       "get": {
         "tags": ["session"],
@@ -11372,6 +11753,9 @@
                     "websearch.updated",
                     "experimental.push.updated",
                     "artifact.updated",
+                    "session.asset.added",
+                    "session.asset.updated",
+                    "session.asset.removed",
                     "env_secret.updated",
                     "session.status",
                     "session.idle",
@@ -11487,6 +11871,9 @@
                           "websearch.updated",
                           "experimental.push.updated",
                           "artifact.updated",
+                          "session.asset.added",
+                          "session.asset.updated",
+                          "session.asset.removed",
                           "env_secret.updated",
                           "session.status",
                           "session.idle",
@@ -13543,7 +13930,7 @@
             "name": "blobID",
             "in": "path",
             "schema": {
-              "$ref": "#/components/schemas/Blob.ID"
+              "$ref": "#/components/schemas/Blob.ID_1"
             },
             "required": true
           }
@@ -13609,7 +13996,7 @@
             "name": "blobID",
             "in": "path",
             "schema": {
-              "$ref": "#/components/schemas/Blob.ID"
+              "$ref": "#/components/schemas/Blob.ID_1"
             },
             "required": true
           }
@@ -13685,7 +14072,7 @@
             "name": "blobID",
             "in": "path",
             "schema": {
-              "$ref": "#/components/schemas/Blob.ID"
+              "$ref": "#/components/schemas/Blob.ID_1"
             },
             "required": true
           }
@@ -13749,7 +14136,7 @@
             "name": "blobID",
             "in": "path",
             "schema": {
-              "$ref": "#/components/schemas/Blob.ID"
+              "$ref": "#/components/schemas/Blob.ID_1"
             },
             "required": true
           }
@@ -20021,6 +20408,26 @@
         "required": ["_tag", "artifactID", "message"],
         "additionalProperties": false
       },
+      "AssetNotFoundErrorEncoded": {
+        "type": "object",
+        "properties": {
+          "_tag": {
+            "type": "string",
+            "enum": ["AssetNotFoundError"]
+          },
+          "sessionID": {
+            "type": "string"
+          },
+          "assetID": {
+            "type": "string"
+          },
+          "message": {
+            "type": "string"
+          }
+        },
+        "required": ["_tag", "sessionID", "assetID", "message"],
+        "additionalProperties": false
+      },
       "Automation.Action": {
         "anyOf": [
           {
@@ -20497,7 +20904,7 @@
             "enum": ["audio"]
           },
           "id": {
-            "$ref": "#/components/schemas/Blob.ID"
+            "$ref": "#/components/schemas/Blob.ID_1"
           },
           "sessionID": {
             "anyOf": [
@@ -20572,7 +20979,7 @@
             "enum": ["file"]
           },
           "id": {
-            "$ref": "#/components/schemas/Blob.ID"
+            "$ref": "#/components/schemas/Blob.ID_1"
           },
           "sessionID": {
             "anyOf": [
@@ -20631,6 +21038,11 @@
       "Blob.ID": {
         "type": "string",
         "pattern": "^blob_[0-9a-f]{12}[0-9A-Za-z]{14}$",
+        "description": "The blob holding its bytes; read them from /api/experimental/blob/:blobID/content."
+      },
+      "Blob.ID_1": {
+        "type": "string",
+        "pattern": "^blob_[0-9a-f]{12}[0-9A-Za-z]{14}$",
         "description": "A stored blob, such as a generated video or an uploaded image"
       },
       "Blob.Image": {
@@ -20641,7 +21053,7 @@
             "enum": ["image"]
           },
           "id": {
-            "$ref": "#/components/schemas/Blob.ID"
+            "$ref": "#/components/schemas/Blob.ID_1"
           },
           "sessionID": {
             "anyOf": [
@@ -20819,7 +21231,7 @@
             "enum": ["video"]
           },
           "id": {
-            "$ref": "#/components/schemas/Blob.ID"
+            "$ref": "#/components/schemas/Blob.ID_1"
           },
           "sessionID": {
             "anyOf": [
@@ -21613,6 +22025,9 @@
                 "type": "boolean"
               },
               "media_blob": {
+                "type": "boolean"
+              },
+              "session_asset": {
                 "type": "boolean"
               },
               "artifacts": {
@@ -30192,6 +30607,191 @@
         "required": ["type"],
         "additionalProperties": false
       },
+      "SessionAsset.Counts": {
+        "type": "object",
+        "properties": {
+          "image": {
+            "type": "number"
+          },
+          "video": {
+            "type": "number"
+          },
+          "audio": {
+            "type": "number"
+          },
+          "document": {
+            "type": "number"
+          }
+        },
+        "required": ["image", "video", "audio", "document"],
+        "additionalProperties": false
+      },
+      "SessionAsset.Info": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string",
+            "description": "Stable for the same message and slot: <messageID>:file:<index>, <messageID>:attachment:<index>, <messageID>:tool:<callID>:<index>, <messageID>:read:<callID>, <messageID>:generated:<index>, <messageID>:text:<part>:<index> (counted from 0 among the reply's text parts and the files each names) or <messageID>:written:<callID>. Nested read and written slots append :<index> for the call within execute."
+          },
+          "sessionID": {
+            "$ref": "#/components/schemas/Session.ID"
+          },
+          "messageID": {
+            "$ref": "#/components/schemas/Session.Message.ID"
+          },
+          "callID": {
+            "type": "string",
+            "description": "The tool call that produced it."
+          },
+          "source": {
+            "$ref": "#/components/schemas/SessionAsset.Source"
+          },
+          "type": {
+            "$ref": "#/components/schemas/SessionAsset.Type"
+          },
+          "mime": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "key": {
+            "type": "string",
+            "description": "The same for every appearance of one file: file:<environmentID>:<path> for a file on disk, sha256:<hex> for bytes with no file behind them."
+          },
+          "blobID": {
+            "$ref": "#/components/schemas/Blob.ID"
+          },
+          "path": {
+            "type": "string",
+            "description": "The file's absolute path in its environment. When both are set, the file is current and blobID holds the bytes as they were shown."
+          },
+          "environmentID": {
+            "type": "string",
+            "description": "Where path is: local for the server's own disk, or a workspace or paired machine ID."
+          },
+          "bytes": {
+            "type": "number"
+          },
+          "size": {
+            "$ref": "#/components/schemas/Blob.Size"
+          },
+          "durationMs": {
+            "type": "number"
+          },
+          "text": {
+            "type": "string",
+            "description": "How a reply named the file, as written, so a client can place it under the text that names it."
+          },
+          "time": {
+            "$ref": "#/components/schemas/SessionAsset.Time"
+          }
+        },
+        "required": ["id", "sessionID", "messageID", "source", "type", "mime", "key", "time"],
+        "additionalProperties": false
+      },
+      "SessionAsset.ListCursor": {
+        "type": "string",
+        "description": "Opaque pagination cursor returned as cursor.next in the previous response."
+      },
+      "SessionAsset.ListResponse": {
+        "type": "object",
+        "properties": {
+          "data": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/SessionAsset.Info"
+            }
+          },
+          "cursor": {
+            "type": "object",
+            "properties": {
+              "next": {
+                "anyOf": [
+                  {
+                    "$ref": "#/components/schemas/SessionAsset.ListCursor"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              }
+            },
+            "additionalProperties": false
+          },
+          "counts": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/SessionAsset.Counts"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "required": ["data", "cursor"],
+        "additionalProperties": false
+      },
+      "SessionAsset.Order": {
+        "type": "string",
+        "enum": ["asc", "desc"]
+      },
+      "SessionAsset.Source": {
+        "type": "string",
+        "enum": ["user", "tool", "generated", "reply", "written"],
+        "description": "Where it came from: a user attachment (inline, or sent as a path), a tool's output (a file it returned, or a document the read tool read), an image or video generation, a file a finished reply names, or a file the write tool wrote."
+      },
+      "SessionAsset.Ticket": {
+        "type": "object",
+        "properties": {
+          "ticket": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "A session-scoped read-only ticket valid for an hour, omitted when server authentication is disabled."
+          },
+          "expires": {
+            "anyOf": [
+              {
+                "type": "integer",
+                "minimum": -9007199254740991,
+                "maximum": 9007199254740991
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "When the ticket expires, in milliseconds."
+          }
+        },
+        "additionalProperties": false
+      },
+      "SessionAsset.Time": {
+        "type": "object",
+        "properties": {
+          "created": {
+            "type": "number",
+            "description": "When the message that shows it was created."
+          },
+          "updated": {
+            "type": "number",
+            "description": "When the index last changed this row."
+          }
+        },
+        "required": ["created", "updated"],
+        "additionalProperties": false
+      },
+      "SessionAsset.Type": {
+        "type": "string",
+        "enum": ["image", "video", "audio", "document"],
+        "description": "document is a PDF, office, iWork, OpenDocument, EPUB, RTF or ZIP file. Text files, as Markdown, plain text and code, are not assets."
+      },
       "SessionBusyErrorEncoded": {
         "type": "object",
         "properties": {
@@ -32094,6 +32694,15 @@
           },
           {
             "$ref": "#/components/schemas/artifact.updated"
+          },
+          {
+            "$ref": "#/components/schemas/session.asset.added"
+          },
+          {
+            "$ref": "#/components/schemas/session.asset.updated"
+          },
+          {
+            "$ref": "#/components/schemas/session.asset.removed"
           },
           {
             "$ref": "#/components/schemas/env_secret.updated"
@@ -34146,6 +34755,114 @@
           }
         },
         "required": ["id", "created", "type", "durable", "data"],
+        "additionalProperties": false
+      },
+      "session.asset.added": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "$ref": "#/components/schemas/Event.ID"
+          },
+          "created": {
+            "type": "number"
+          },
+          "metadata": {
+            "type": "object"
+          },
+          "type": {
+            "type": "string",
+            "enum": ["session.asset.added"]
+          },
+          "location": {
+            "$ref": "#/components/schemas/Location.Ref"
+          },
+          "data": {
+            "type": "object",
+            "properties": {
+              "sessionID": {
+                "$ref": "#/components/schemas/Session.ID"
+              },
+              "asset": {
+                "$ref": "#/components/schemas/SessionAsset.Info"
+              }
+            },
+            "required": ["sessionID", "asset"],
+            "additionalProperties": false
+          }
+        },
+        "required": ["id", "created", "type", "data"],
+        "additionalProperties": false
+      },
+      "session.asset.removed": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "$ref": "#/components/schemas/Event.ID"
+          },
+          "created": {
+            "type": "number"
+          },
+          "metadata": {
+            "type": "object"
+          },
+          "type": {
+            "type": "string",
+            "enum": ["session.asset.removed"]
+          },
+          "location": {
+            "$ref": "#/components/schemas/Location.Ref"
+          },
+          "data": {
+            "type": "object",
+            "properties": {
+              "sessionID": {
+                "$ref": "#/components/schemas/Session.ID"
+              },
+              "assetID": {
+                "type": "string"
+              }
+            },
+            "required": ["sessionID", "assetID"],
+            "additionalProperties": false
+          }
+        },
+        "required": ["id", "created", "type", "data"],
+        "additionalProperties": false
+      },
+      "session.asset.updated": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "$ref": "#/components/schemas/Event.ID"
+          },
+          "created": {
+            "type": "number"
+          },
+          "metadata": {
+            "type": "object"
+          },
+          "type": {
+            "type": "string",
+            "enum": ["session.asset.updated"]
+          },
+          "location": {
+            "$ref": "#/components/schemas/Location.Ref"
+          },
+          "data": {
+            "type": "object",
+            "properties": {
+              "sessionID": {
+                "$ref": "#/components/schemas/Session.ID"
+              },
+              "asset": {
+                "$ref": "#/components/schemas/SessionAsset.Info"
+              }
+            },
+            "required": ["sessionID", "asset"],
+            "additionalProperties": false
+          }
+        },
+        "required": ["id", "created", "type", "data"],
         "additionalProperties": false
       },
       "session.compaction.delta": {
