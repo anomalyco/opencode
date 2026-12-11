@@ -40,22 +40,20 @@ export const dispatch = (tools: ReadonlyArray<AnyTool>, call: ToolCallPart): Eff
   )
 }
 
-/** A call the loop answers after a step. With `error` or `result`, it is not run and the model gets that back. */
+/** A call the loop answers after a step. With `error`, it is not run and the model gets that back. */
 export interface PendingCall {
   readonly call: ToolCallPart
   readonly error?: string
-  readonly result?: ToolResultValueType
 }
 
 /** Run a step's tool calls concurrently, with results in call order. */
 export const runTools = (tools: ReadonlyArray<AnyTool>, calls: ReadonlyArray<PendingCall>) =>
   Effect.forEach(
     calls,
-    (item) => {
-      if (item.error !== undefined) return Effect.succeed(result(item.call, { type: "error", value: item.error }))
-      if (item.result !== undefined) return Effect.succeed(result(item.call, item.result))
-      return dispatch(tools, item.call)
-    },
+    (item) =>
+      item.error !== undefined
+        ? Effect.succeed(result(item.call, { type: "error", value: item.error }))
+        : dispatch(tools, item.call),
     { concurrency: "unbounded" },
   )
 
