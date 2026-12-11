@@ -205,6 +205,9 @@ describe("WebSocket pool lifecycle", () => {
       yield* fixture.fail("1009")
       expect(yield* Fiber.join(large)).toEqual(Exit.succeed(["http:large"]))
       expect(yield* run(pool, exchange("after"))).toEqual(["http:after"])
+      // A socket would get the same oversized request, so the session stays on HTTP past the cooldown.
+      yield* TestClock.adjust("1 hour")
+      expect(yield* run(pool, exchange("later"))).toEqual(["http:later"])
       expect(yield* leaks(fixture.stats)).toEqual({ open: 0, readers: 0 })
       // Closing the session forgets its HTTP fallback.
       yield* pool.close("a")

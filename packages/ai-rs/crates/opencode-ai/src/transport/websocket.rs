@@ -16,6 +16,7 @@ use tokio::sync::{OwnedSemaphorePermit, Semaphore, mpsc, watch};
 use tokio::task::JoinHandle;
 use tokio::time::Instant;
 
+use crate::classify::parse_retry_after_ms;
 use crate::error::{
     AiError, AiErrorReason, HttpContext, NetworkDelivery, NetworkPhase, NetworkRecovery, Result,
     TransportOperation, TransportType,
@@ -33,14 +34,18 @@ pub const DEFAULT_ROTATE_AFTER: Duration = Duration::from_secs(55 * 60);
 pub const DEFAULT_IDLE_TIMEOUT: Duration = Duration::from_secs(30 * 60);
 /// Frames a pooled duplex socket reads ahead of a slow consumer before it stops reading.
 pub(crate) const EXCHANGE_FRAME_BUFFER: usize = 128;
-/// Consecutive exchanges lost to the socket before a sticky session stays on HTTP.
+/// Consecutive exchanges lost to the socket before a sticky session moves to HTTP.
 pub const MAX_STREAM_FAILURES: usize = 5;
+/// How long a sticky session stays on HTTP before trying a socket again, unless the server's
+/// `Retry-After` is longer.
+const FALLBACK_COOLDOWN: Duration = Duration::from_secs(5 * 60);
 pub const MAX_FRAME_BYTES: usize = 16 * 1024 * 1024;
 const OVERSIZED_BODY_PREFIX: usize = 2000;
 
 /// Fallback policy when a WebSocket connection fails or rejects a request.
 ///
-/// - `Sticky`: keeps a failed session on HTTP until it is closed.
+/// - `Sticky`: keeps a failed session on HTTP for a cooldown, and for good when the server refuses
+///   the upgrade or a request is too large for a socket.
 /// - `Request`: falls back to HTTP for that request only and retries WebSocket next time.
 /// - `Never`: surfaces the WebSocket failure without falling back to HTTP.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -957,7 +962,10 @@ enum SessionLifecycle {
         idle_timer: Option<JoinHandle<()>>,
         stream_failures: usize,
     },
-    HttpFallback,
+    /// `retry_at` is when the next call tries a socket again; `None` keeps the session on HTTP.
+    HttpFallback {
+        retry_at: Option<Instant>,
+    },
     Closed,
 }
 
@@ -977,7 +985,7 @@ impl SessionLifecycle {
     fn socket(&self) -> Option<Arc<PooledConnection>> {
         match self {
             Self::Active { socket, .. } => socket.clone(),
-            Self::HttpFallback | Self::Closed => None,
+            Self::HttpFallback { .. } | Self::Closed => None,
         }
     }
 
@@ -987,7 +995,7 @@ impl SessionLifecycle {
                 *socket = Some(sock);
                 true
             }
-            Self::HttpFallback | Self::Closed => false,
+            Self::HttpFallback { .. } | Self::Closed => false,
         }
     }
 
@@ -1002,7 +1010,7 @@ impl SessionLifecycle {
     fn take_idle_timer(&mut self) -> Option<JoinHandle<()>> {
         match self {
             Self::Active { idle_timer, .. } => idle_timer.take(),
-            Self::HttpFallback | Self::Closed => None,
+            Self::HttpFallback { .. } | Self::Closed => None,
         }
     }
 
@@ -1035,23 +1043,23 @@ impl SessionLifecycle {
                 *stream_failures += 1;
                 sticky && *stream_failures >= MAX_STREAM_FAILURES
             }
-            Self::HttpFallback | Self::Closed => false,
+            Self::HttpFallback { .. } | Self::Closed => false,
         };
         if !should_fallback {
             return (false, None);
         }
-        let idle = self.enter_http_fallback();
+        let idle = self.enter_http_fallback(Instant::now().checked_add(FALLBACK_COOLDOWN));
         (true, idle)
     }
 
-    fn enter_http_fallback(&mut self) -> Option<JoinHandle<()>> {
+    fn enter_http_fallback(&mut self, retry_at: Option<Instant>) -> Option<JoinHandle<()>> {
         if matches!(self, Self::Closed) {
             return None;
         }
-        let prev = std::mem::replace(self, Self::HttpFallback);
+        let prev = std::mem::replace(self, Self::HttpFallback { retry_at });
         match prev {
             Self::Active { idle_timer, .. } => idle_timer,
-            Self::HttpFallback | Self::Closed => None,
+            Self::HttpFallback { .. } | Self::Closed => None,
         }
     }
 
@@ -1061,7 +1069,7 @@ impl SessionLifecycle {
             Self::Active {
                 socket, idle_timer, ..
             } => (idle_timer, socket),
-            Self::HttpFallback | Self::Closed => (None, None),
+            Self::HttpFallback { .. } | Self::Closed => (None, None),
         }
     }
 }
@@ -1738,14 +1746,23 @@ impl WebSocketPool {
             HttpFallback,
             Active(Option<Arc<PooledConnection>>),
         }
-        let entry = match &*owner
-            .lifecycle
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-        {
-            SessionLifecycle::Closed => ExecuteEntry::Closed,
-            SessionLifecycle::HttpFallback => ExecuteEntry::HttpFallback,
-            SessionLifecycle::Active { socket, .. } => ExecuteEntry::Active(socket.clone()),
+        let entry = {
+            let mut lifecycle = owner
+                .lifecycle
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner);
+            if let SessionLifecycle::HttpFallback {
+                retry_at: Some(retry_at),
+            } = *lifecycle
+                && Instant::now() >= retry_at
+            {
+                *lifecycle = SessionLifecycle::new();
+            }
+            match &*lifecycle {
+                SessionLifecycle::Closed => ExecuteEntry::Closed,
+                SessionLifecycle::HttpFallback { .. } => ExecuteEntry::HttpFallback,
+                SessionLifecycle::Active { socket, .. } => ExecuteEntry::Active(socket.clone()),
+            }
         };
         let existing = match entry {
             ExecuteEntry::Closed => {
@@ -1830,12 +1847,24 @@ impl WebSocketPool {
                             NetworkDelivery::NotSent,
                         ));
                     }
+                    // A sticky session waits out a cooldown on HTTP so a failing network doesn't
+                    // charge every step for a failed connect. A refused upgrade will be refused
+                    // again, so it stays on HTTP.
                     if self.settings.fallback == WebSocketFallback::Sticky {
+                        let retry_at = match err.http() {
+                            Some(http) if http.status == 426 => None,
+                            http => Instant::now().checked_add(
+                                http.and_then(|http| parse_retry_after_ms(&http.headers))
+                                    .map_or(FALLBACK_COOLDOWN, |ms| {
+                                        FALLBACK_COOLDOWN.max(Duration::from_millis(ms))
+                                    }),
+                            ),
+                        };
                         let idle = owner
                             .lifecycle
                             .lock()
                             .unwrap_or_else(PoisonError::into_inner)
-                            .enter_http_fallback();
+                            .enter_http_fallback(retry_at);
                         if let Some(h) = idle {
                             h.abort();
                         }
@@ -2492,7 +2521,7 @@ async fn handle_1009_fallback(
             .lifecycle
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
-            .enter_http_fallback();
+            .enter_http_fallback(None);
         if let Some(h) = idle {
             h.abort();
         }
@@ -2556,7 +2585,7 @@ async fn pooled_next_step(
                         .lifecycle
                         .lock()
                         .unwrap_or_else(PoisonError::into_inner)
-                        .enter_http_fallback();
+                        .enter_http_fallback(None);
                     if let Some(h) = idle {
                         h.abort();
                     }
