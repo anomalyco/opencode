@@ -142,11 +142,7 @@ impl App {
         }
         // Clear `near_top` just like `merge_joined` on `page.history`: the virtual list reports
         // where anchoring left the reader on the next frame; only unpack further if still near top.
-        let mut near = self.pages.near_top.borrow_mut();
-        if *near == *id {
-            near.clear();
-        }
-        drop(near);
+        self.pages.clear_near_top(Some(id));
         if !self.land_place(id, tx) {
             self.timeline_fx.ends.progress(id);
         }
@@ -203,7 +199,8 @@ impl App {
     /// open session's timeline nears the top (`watch_top`).
     pub(super) fn load_older(&mut self, tx: &mut rune::Tx) -> bool {
         let Route::Session { id, .. } = &*self.route else { return false };
-        if *self.pages.near_top.borrow() != *id {
+        let ends = Tracked::untracked(&self.timeline_fx.ends);
+        if *self.pages.near_top.borrow() != *id || ends.at_end(id) || ends.due(id) {
             return false;
         }
         let id = id.clone();

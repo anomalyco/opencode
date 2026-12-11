@@ -537,9 +537,7 @@ impl session_view::TimelineHost for App {
     fn partial_output(&self, session: &str) -> Option<&str> {
         self.opening.as_ref().filter(|o| o.id == session).and_then(|o| o.partial())
     }
-    fn loading_older(&self, session: &str) -> bool {
-        self.pages.loading_older(session)
-    }
+    fn loading_older(&self, session: &str) -> bool { self.pages.loading_older(session) }
     fn more_above(&self, session: &str) -> bool {
         // The boot record's preview of a longer session: its older messages land above it once
         // its server answers, so it is drawn as it will stand under them from the first frame.

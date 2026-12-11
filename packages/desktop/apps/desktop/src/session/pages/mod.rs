@@ -51,6 +51,8 @@ pub struct State {
     histories: Histories,
     /// The session whose timeline stands near its top, told by its scroll viewport.
     near_top: std::rc::Rc<std::cell::RefCell<String>>,
+    /// Reactive signal bumped when `near_top` flips so `loading_older` rebuilds `timeline-area`.
+    near_top_track: std::rc::Rc<rune::Tracked<()>>,
     /// Shared waker slot so `watch_top` closures built before `State::set` still wake the window.
     wake: std::rc::Rc<std::cell::RefCell<Option<Waker>>>,
     /// The calm "still trying" toast (`machines::Stall`).
@@ -89,6 +91,7 @@ impl State {
         self.sync.clear();
         *self.wake.borrow_mut() = pages.wake.clone();
         self.histories.clear();
+        self.clear_near_top(None);
         self.cursor_recovered.clear();
         self.revert_replace.clear();
         self.has_timed.set(false);
@@ -130,6 +133,7 @@ impl State {
         let server = self.server().to_owned();
         self.evict_ready_and_bridges(|k| k != id, false);
         self.histories.forget(&server, id);
+        self.clear_near_top(Some(id));
         self.cold_pack.get_mut().forget(id);
     }
 
@@ -184,20 +188,27 @@ impl State {
     /// The server the pool reads (its base URL; empty for a fixture's).
     pub(crate) fn server(&self) -> &str { self.pool.as_ref().map_or("", |p| p.server.as_str()) }
 
+    pub(super) fn clear_near_top(&self, id: Option<&str>) {
+        let mut near = self.near_top.borrow_mut();
+        let hit = match id { Some(id) => *near == id, None => !near.is_empty() };
+        if hit { near.clear(); drop(near); rune::Tracked::touch(self.near_top_track.as_ref()); }
+    }
+
     /// For session `id`'s timeline scroll viewport: standing near its top, the next poll reads
     /// the page before it.
     pub fn watch_top(&self, id: &str) -> impl Fn(rune::ScrollPos) + 'static {
-        let (near, wake, id) = (self.near_top.clone(), self.wake.clone(), id.to_owned());
+        let (near, track, wake, id) = (self.near_top.clone(), self.near_top_track.clone(), self.wake.clone(), id.to_owned());
         move |at| {
-            let is = at.offset[1] < NEAR_TOP;
+            // Require a scrollable viewport off its bottom edge (`max > 0` and `offset + 1 < max`).
+            let is = at.max[1] > 0.0 && at.offset[1] < NEAR_TOP && at.offset[1] + 1.0 < at.max[1];
             let mut n = near.borrow_mut();
-            if is && *n != id {
-                *n = id.clone();
-                drop(n);
-                // The scroll may have stopped on this frame; poll without waiting for another.
+            let flipped = if is && *n != id { *n = id.clone(); true } else if !is && *n == id { n.clear(); true } else { false };
+            drop(n);
+            if flipped {
+                rune::Tracked::touch(track.as_ref());
                 let wake = wake.borrow().clone();
                 if let Some(wake) = wake { wake(); }
-            } else if !is && *n == id { n.clear(); }
+            }
         }
     }
 
@@ -209,8 +220,12 @@ impl State {
     }
     /// The session whose timeline stands near its top; empty when none does.
     pub fn near_top(&self) -> std::cell::Ref<'_, String> { self.near_top.borrow() }
-    /// An older page for `id` has taken longer than the opening hold: show that it's coming.
-    pub fn loading_older(&self, id: &str) -> bool { matches!(self.histories.get(self.server(), id), Some(History::Loading { slow: true, .. })) }
+    /// An older page for `id` has taken longer than the opening hold while scrolled near the top.
+    pub fn loading_older(&self, id: &str) -> bool {
+        rune::Tracked::token(self.near_top_track.as_ref()).record();
+        *self.near_top.borrow() == id
+            && matches!(self.histories.get(self.server(), id), Some(History::Loading { slow: true, .. }))
+    }
     /// Whether a page before `id`'s oldest loaded message is still to read.
     pub fn more_above(&self, id: &str) -> bool {
         self.histories.get(self.server(), id).and_then(History::cursor).is_some()
@@ -665,9 +680,7 @@ impl crate::App {
                 self.step_history(&id, HistoryEvent::Landed { sent, cursor: page.cursor.clone(), oldest, added }, tx);
             }
             // Where the page leaves the reader is reported next frame; read on only from there.
-            let mut near = self.pages.near_top.borrow_mut();
-            if *near == *id { near.clear(); }
-            drop(near);
+            self.pages.clear_near_top(Some(&id));
             self.context_window_landed(&id);
         }
         self.window_read(&page.key.id, &page.stubs, page.history, page.cursor.is_none() || page.stubs.len() < page.asked);

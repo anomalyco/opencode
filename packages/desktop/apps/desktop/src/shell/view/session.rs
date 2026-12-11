@@ -138,8 +138,14 @@ pub(super) fn session_body(s: &App, p: &Pal, id: &str, page_key: &'static str, m
         knobs_ref.get(&session_view::knobs::JUMP_STYLE),
     ) == session_view::jump::styles::JumpStyle::ComposerTab
         && session_view::TimelineHost::composer_rim_card(s);
+    let loading_older = displayed.is_some_and(|shown| {
+        session_view::TimelineHost::loading_older(s, shown) && {
+            let ends = rune::Tracked::untracked(&s.timeline_fx.ends);
+            !ends.at_end(shown) && !ends.due(shown)
+        }
+    });
     let timeline_area_inputs = (
-        (id, displayed, loading, with_header, opening_inert, opening_err, jump_knobs, composer_rim),
+        (id, displayed, loading, loading_older, with_header, opening_inert, opening_err, jump_knobs, composer_rim),
         palette_key,
         locale_id,
         chrome_now,

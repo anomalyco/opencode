@@ -263,9 +263,9 @@ impl History {
                 Some(History::Failed { cursor: expected.clone(), oldest: oldest.clone(), until: now + COOLDOWN }),
                 Effects::two(Repaint, WakeAfter(COOLDOWN)),
             ),
-            (Some(History::Loading { cursor: expected, oldest, slow, .. }), HistoryEvent::Discarded { sent, now }) if sent == expected => (
-                Some(History::Loading { cursor: expected.clone(), oldest: oldest.clone(), attempt: seq.next(), at: now, slow: *slow }),
-                Effects::two(Read { key: None, cursor: expected.clone(), limit: OLDER }, WakeAfter(if *slow { LOAD_TIMEOUT } else { HOLD })),
+            (Some(History::Loading { cursor: expected, oldest, .. }), HistoryEvent::Discarded { sent, .. }) if sent == expected => (
+                Some(History::Idle { cursor: expected.clone(), oldest: oldest.clone() }),
+                Effects::one(Repaint),
             ),
             (Some(History::Loading { cursor, oldest, attempt, at, slow }), HistoryEvent::Tick { now }) => {
                 let waited = now.saturating_duration_since(*at);

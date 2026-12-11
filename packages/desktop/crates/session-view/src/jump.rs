@@ -5,16 +5,16 @@ pub mod styles;
 
 use std::collections::{HashMap, HashSet};
 
-use rune::{El, Live, Tx, col, el, row, spacer};
+use rune::{El, Live, Tx, col, el, row, spacer, text};
 use rune_kit::ScrollBar;
 use rune_knobs::Group;
 
 use crate::TimelineHost;
 use crate::follow::{self, Effect, Event, Follow};
 use crate::knobs::{JUMP_IN, JUMP_OUT, JUMP_PLACE, JUMP_RISE, JUMP_STYLE};
-use crate::palette::Pal;
+use crate::palette::{Elevate as _, Pal};
 use crate::returning::{self, Returning};
-use crate::style::{DOCK_SIDE, activity_ring};
+use crate::style::{DOCK_SIDE, UI_SMALL, activity_ring_sized, activity_ring_static};
 
 /// ⌥⇧⌘K › Jump to latest: visual surface/placement style, horizontal position, and enter/exit motion.
 pub const GROUP: Group = Group::new(
@@ -681,6 +681,29 @@ pub fn over_scroll_counted<S: TimelineHost>(s: &S, p: &Pal, id: &str, scroll_fad
         )
         .children(overlay)
         // Over the timeline's top edge, not in it: a row there would move what's on screen.
-        .children(s.loading_older(id).then(|| row().key("older-loading").pin(Some(0.0), Some(top + 12.0), Some(0.0), None).center()
-            .child(activity_ring(p))))
+        .children((s.loading_older(id) && !s.ends().at_end(id) && !s.ends().due(id)).then(|| {
+            row()
+                .key("older-loading")
+                .pin(Some(0.0), Some(top + 12.0), Some(0.0), None)
+                .center()
+                .inert()
+                .child(older_loading_pill(p, s.software_decorative_reduced()))
+        }))
+}
+
+fn older_loading_pill(p: &Pal, sw_quiet: bool) -> El {
+    let ring = if sw_quiet { activity_ring_static(p, 12.0) } else { activity_ring_sized(p, 12.0) };
+    let bg = if p.forced { p.bg_base } else { crate::composer::composer_fill(p) };
+    let label_ink = if p.forced { p.text } else { p.muted };
+    let pill = row()
+        .key("older-loading-pill")
+        .h(28.0)
+        .px(10.0)
+        .gap(6.0)
+        .center_y()
+        .radius(999.0)
+        .fill(bg)
+        .child(ring)
+        .child(text("Loading earlier messages").font(UI_SMALL).color(label_ink));
+    if p.forced { pill.border(1.0, p.border) } else { pill.elevate(p.raised) }
 }
