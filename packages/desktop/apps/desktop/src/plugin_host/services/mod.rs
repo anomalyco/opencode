@@ -21,6 +21,7 @@ mod office;
 mod plugins;
 pub mod power;
 pub mod process;
+#[cfg(not(target_arch = "wasm32"))]
 mod qr;
 mod secrets;
 pub(crate) mod session;
@@ -128,6 +129,7 @@ pub fn get_service(ctx: &mut HostCtx<'_>, vmx: &Rc<Vmx>, name: &str) -> JsResult
         "Store" | "Contracts" | "Console" => store::build(ctx, vmx, name, obj)?,
         "Diagnostics" => diag::build(ctx, vmx, obj)?,
         "Power" => power::build(ctx, vmx, obj)?,
+        #[cfg(not(target_arch = "wasm32"))]
         "Qr" => qr::build(ctx, vmx, obj)?,
         "Askpass" => askpass::build(ctx, vmx, obj)?,
         "Toast" | "Popover" | "Dialog" | "Menu" | "Layout" | "Links" | "Commands"
@@ -144,6 +146,7 @@ pub fn get_service(ctx: &mut HostCtx<'_>, vmx: &Rc<Vmx>, name: &str) -> JsResult
         "Diff" | "Terminal" | "Browser" | "Embeds" | "Composer" => {
             super::native::build(ctx, vmx, name, obj)?
         }
+        #[cfg(not(target_arch = "wasm32"))]
         "Windows" => super::aux_windows::build(ctx, vmx, obj)?,
         "Timeline" => timeline::build(ctx, vmx, obj)?,
         "Comments" => comments::build(ctx, vmx, obj)?,

@@ -182,6 +182,7 @@ pub fn ask_in(app: &mut App, plugin: &Rc<str>, request: Request) {
 }
 
 /// Takes what plugins asked `app` for since the last call.
+#[cfg(not(target_arch = "wasm32"))]
 pub fn take_asked(app: &mut App) -> Vec<(Rc<str>, Request)> {
     // Borrowed through `&App`, so taking an empty queue does not mark the plugin host changed.
     std::mem::take(&mut *app.plugins.pending_requests.borrow_mut())

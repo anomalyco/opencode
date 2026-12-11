@@ -163,14 +163,17 @@ impl Boot {
     }
 }
 
-/// Whether `m` targets this operating system and release `channel`.
+/// Whether `m` targets this platform (`windows`, `macos`, `linux`, or `web`) and release `channel`.
 pub fn runs_here(m: &Manifest, channel: Channel) -> bool {
-    let here = if cfg!(target_os = "windows") {
+    let here = if cfg!(target_arch = "wasm32") {
+        Platform::Web
+    } else if cfg!(target_os = "windows") {
         Platform::Windows
     } else if cfg!(target_os = "macos") {
         Platform::Macos
     } else {
         Platform::Linux
     };
-    (m.os.is_empty() || m.os.contains(&here)) && (m.channels.is_empty() || m.channels.contains(&channel))
+    (m.os.is_empty() || m.os.contains(&here))
+        && (m.channels.is_empty() || m.channels.contains(&channel))
 }

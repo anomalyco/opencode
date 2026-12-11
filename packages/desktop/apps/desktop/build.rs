@@ -40,9 +40,10 @@ fn main() {
     let packaged = env("OPENCODE_RUNE_BUILD_CHANNEL").is_some_and(|c| c != "local");
     let release_profile = std::env::var_os("CARGO_CFG_DEBUG_ASSERTIONS").is_none();
     let wasm = env("CARGO_CFG_TARGET_ARCH").as_deref() == Some("wasm32");
+    let office = std::env::var_os("CARGO_FEATURE_OFFICE").is_some();
     let force_embed = env("OPENCODE_RUNE_EMBED_PLUGINS").as_deref() == Some("1");
     if packaged || release_profile || wasm || force_embed {
-        embed_js_plugins(std::path::Path::new(&manifest_dir), std::path::Path::new(&out_dir));
+        embed_js_plugins(std::path::Path::new(&manifest_dir), std::path::Path::new(&out_dir), wasm, office);
     } else {
         println!("cargo:rustc-cfg=disk_builtins");
         write_disk_builtins_stub(std::path::Path::new(&out_dir));
@@ -118,12 +119,19 @@ pub static TSCONFIG: &str = \"\";
     }
 }
 
+/// Desktop-only built-in plugins omitted from `wasm32` builds because their host engines
+/// (CEF sidecar, local process tunnels, OS self-updater, QR pairing service, WSL) do not exist
+/// in a browser.
+const WASM_EXCLUDED_PLUGINS: &[&str] = &["browser", "pairing", "ssh", "updater", "wsl"];
+
 /// The built-in Psychoscript JS plugins (every `plugins/<id>/` with a `plugin.toml`), embedded
 /// as `js_builtins.rs`. Every script module is precompiled to portable `.psbc` bytecode here so
 /// launch decodes bytecode directly; its raw JS/TS source text is omitted from `.rdata` once
 /// compiled (while `HASHES`, `CONTRIBUTIONS`, `SIGNALS`, `CODE_LANGUAGES`, `plugin.toml`,
-/// `icons/*.svg`, and `catalog-*.bin` are preserved).
-fn embed_js_plugins(manifest_dir: &std::path::Path, out: &std::path::Path) {
+/// `icons/*.svg`, and `catalog-*.bin` are preserved). On `wasm32`, desktop-only plugins and
+/// non-English plugin catalogs are omitted to keep the Wasm module lean and avoid booting unused
+/// plugin VMs.
+fn embed_js_plugins(manifest_dir: &std::path::Path, out: &std::path::Path, wasm: bool, office: bool) {
     use std::fmt::Write as _;
     let root = manifest_dir.join("../../plugins");
     println!("cargo:rerun-if-changed={}", root.display());
@@ -161,11 +169,32 @@ fn embed_js_plugins(manifest_dir: &std::path::Path, out: &std::path::Path) {
         if !toml.is_file() {
             continue;
         }
-        println!("cargo:rerun-if-changed={}", dir.display());
         let id = dir.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+        if wasm {
+            if WASM_EXCLUDED_PLUGINS.contains(&id.as_str()) || (id == "microsoft-office" && !office) {
+                continue;
+            }
+            println!("cargo:rerun-if-changed={}", toml.display());
+            if let Ok(manifest_src) = std::fs::read_to_string(&toml)
+                && !manifest_runs_on_web(&manifest_src)
+            {
+                continue;
+            }
+        }
+        println!("cargo:rerun-if-changed={}", dir.display());
         let mut files = Vec::new();
         walk(&dir, &dir, &mut files);
         files.sort_unstable();
+        if wasm {
+            // Browser (`wasm32`) builds pack English (`"en"`) plugin catalogs alone, matching
+            // `crates/opencode-i18n` stripping non-English app locales from the Wasm module.
+            files.retain(|(rel, _)| {
+                let Some(name) = rel.strip_prefix("locales/").and_then(|s| s.strip_suffix(".json")) else {
+                    return true;
+                };
+                name == "en" || name == "fill/en"
+            });
+        }
         // FNV-1a over each file's path and bytes, in order: stable across toolchains, so a record
         // matches as long as this plugin's own files are the same.
         let hash = files.iter().flat_map(|(rel, path)| [rel.as_bytes().to_vec(), vec![0], std::fs::read(path).unwrap_or_default(), vec![0]]).flatten().fold(0xcbf2_9ce4_8422_2325u64, |h, b| (h ^ u64::from(b)).wrapping_mul(0x0100_0000_01b3));
@@ -393,6 +422,103 @@ fn embed_js_plugins(manifest_dir: &std::path::Path, out: &std::path::Path) {
             }
         }
     }
+}
+
+/// Whether a `plugin.toml` manifest allows running on `web` (`wasm32`): `true` when top-level
+/// `os` is omitted, empty, or includes `"web"`, and `false` when `os` restricts the plugin to
+/// native platforms (for example `os = ["windows"]` or `os = ["macos", "linux", "windows"]`).
+fn manifest_runs_on_web(toml: &str) -> bool {
+    let mut in_os_array = false;
+    let mut in_multiline: Option<&'static str> = None;
+    let mut array_buf = String::new();
+    for raw_line in toml.lines() {
+        if let Some(delim) = in_multiline {
+            if raw_line.contains(delim) {
+                in_multiline = None;
+            }
+            continue;
+        }
+        let line = strip_toml_comment(raw_line).trim();
+        if line.is_empty() {
+            continue;
+        }
+        for delim in ["\"\"\"", "'''"] {
+            if line.matches(delim).count() % 2 == 1 {
+                in_multiline = Some(delim);
+            }
+        }
+        if !in_os_array {
+            if line.starts_with('[') {
+                // Reached a `[table]` or `[[array]]` header; top-level manifest keys are done.
+                break;
+            }
+            let Some((key, rest)) = line.split_once('=') else {
+                continue;
+            };
+            if key.trim() != "os" {
+                continue;
+            }
+            let Some(after_open) = rest.trim_start().strip_prefix('[') else {
+                return true;
+            };
+            if let Some((inside, _)) = after_open.split_once(']') {
+                return os_list_allows_web(inside);
+            }
+            in_os_array = true;
+            array_buf.push_str(after_open);
+            array_buf.push(' ');
+        } else if let Some((inside, _)) = line.split_once(']') {
+            array_buf.push_str(inside);
+            return os_list_allows_web(&array_buf);
+        } else {
+            array_buf.push_str(line);
+            array_buf.push(' ');
+        }
+    }
+    true
+}
+
+fn strip_toml_comment(line: &str) -> &str {
+    let mut quote: Option<u8> = None;
+    let mut escaped = false;
+    for (i, &b) in line.as_bytes().iter().enumerate() {
+        if let Some(q) = quote {
+            if q == b'"' && escaped {
+                escaped = false;
+                continue;
+            }
+            if q == b'"' && b == b'\\' {
+                escaped = true;
+            } else if b == q {
+                quote = None;
+            }
+        } else if b == b'"' || b == b'\'' {
+            quote = Some(b);
+        } else if b == b'#' {
+            return &line[..i];
+        }
+    }
+    line
+}
+
+fn os_list_allows_web(items: &str) -> bool {
+    let mut any = false;
+    for raw in items.split(',') {
+        let item = raw.trim();
+        if item.is_empty() {
+            continue;
+        }
+        let platform = item
+            .strip_prefix('"')
+            .and_then(|s| s.strip_suffix('"'))
+            .or_else(|| item.strip_prefix('\'').and_then(|s| s.strip_suffix('\'')))
+            .unwrap_or(item);
+        any = true;
+        if platform == "web" {
+            return true;
+        }
+    }
+    !any
 }
 
 /// A plugin's catalogs (`locales/<lang>.json` over `locales/fill/<lang>.json`, flat objects of strings) as one table of

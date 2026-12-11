@@ -19,8 +19,6 @@ opencode-kit = { path = "../opencode-kit" }
 opencode-platform = { path = "../opencode-platform" }
 opencode-plugin-spec = { path = "../opencode-plugin-spec" }
 opencode-ui = { path = "../opencode-ui" }
-# The pairing QR code's encoder (Qr service), without its image or SVG renderers.
-qrcode = { version = "0.14", default-features = false }
 rune.workspace = true
 rune-kit.workspace = true
 rune-psychoscript = { workspace = true, features = ["serde"] }
@@ -34,6 +32,8 @@ toml_edit = { version = "0.25", default-features = false, features = ["parse", "
 getrandom = "0.3"
 net-trust = { path = "../net-trust" }
 notify = "8"
+# The pairing QR code's encoder (Qr service), without its image or SVG renderers.
+qrcode = { version = "0.14", default-features = false }
 tungstenite = { version = "0.28", default-features = false, features = ["handshake", "rustls-tls-webpki-roots"] }
 
 [target.'cfg(target_arch = "wasm32")'.dependencies]

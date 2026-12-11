@@ -407,12 +407,22 @@ fn translate(ctx: &mut HostCtx<'_>, catalogs: &Catalogs, key: &str, args: Option
     let host_plural = |n: f64| {
         opencode_i18n::lookup_plural(key, n.abs().round() as u64).map(str::to_owned)
     };
+    let own_plural = |n: f64| {
+        let lang_cat = category(n).as_str();
+        catalogs
+            .get(lang, &format!("{key}.{lang_cat}"))
+            .or_else(|| catalogs.get(lang, &format!("{key}.other")))
+            .map(|s| s.into_owned())
+            .or_else(|| {
+                let en_cat = if n.abs().round() as u64 == 1 { "one" } else { "other" };
+                catalogs
+                    .get("en", &format!("{key}.{en_cat}"))
+                    .or_else(|| catalogs.get("en", &format!("{key}.other")))
+                    .map(english)
+            })
+    };
     let text = count
-        .and_then(|n| {
-            own(&format!("{key}.{}", category(n).as_str()))
-                .or_else(|| own(&format!("{key}.other")))
-                .or_else(|| host_plural(n))
-        })
+        .and_then(|n| own_plural(n).or_else(|| host_plural(n)))
         .or_else(|| own(key))
         .or_else(|| opencode_i18n::lookup(key).map(str::to_owned))
         .unwrap_or_else(|| key.to_owned());

@@ -25,8 +25,9 @@ fn log_rejected_icons(plugin: &str, rejected: Vec<(String, String)>) {
     }
 }
 
-#[cfg(all(debug_assertions, not(disk_builtins)))]
+#[cfg(all(debug_assertions, not(disk_builtins), not(target_arch = "wasm32")))]
 use std::path::Path;
+#[cfg(not(target_arch = "wasm32"))]
 use std::path::PathBuf;
 
 #[cfg(not(disk_builtins))]
@@ -158,9 +159,9 @@ pub fn builtins() -> Vec<Found> {
         let embedded = embedded::BUILTINS
             .iter()
             .filter_map(|(_, files, psbc, catalogs)| opencode_plugin_runtime::sources::read_embedded(files, psbc, catalogs));
-        #[cfg(debug_assertions)]
+        #[cfg(all(debug_assertions, not(target_arch = "wasm32")))]
         let repo = opencode_plugin_runtime::sources::scan(Tier::Bundled, Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../../plugins")));
-        #[cfg(not(debug_assertions))]
+        #[cfg(any(not(debug_assertions), target_arch = "wasm32"))]
         let repo = Vec::new();
         repo.into_iter().chain(embedded).collect()
     }
@@ -170,21 +171,28 @@ pub fn builtins() -> Vec<Found> {
 /// installed ones; each that asks for trust with its files' SHA-256. Reads the disk, so it runs
 /// off the app's thread.
 pub fn folders() -> Vec<Found> {
-    let mut tiers = Vec::new();
-    if let Some(dir) = crate::arg("--plugin-dir") {
-        tiers.push((Tier::Dev, PathBuf::from(dir)));
+    #[cfg(target_arch = "wasm32")]
+    {
+        Vec::new()
     }
-    if let Some(config) = crate::dirs::config() {
-        tiers.push((Tier::Override, config.join("plugins-override")));
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        let mut tiers = Vec::new();
+        if let Some(dir) = crate::arg("--plugin-dir") {
+            tiers.push((Tier::Dev, PathBuf::from(dir)));
+        }
+        if let Some(config) = crate::dirs::config() {
+            tiers.push((Tier::Override, config.join("plugins-override")));
+        }
+        if let Some(data) = crate::dirs::data() {
+            tiers.push((Tier::User, data.join("plugins")));
+        }
+        let mut found: Vec<Found> = tiers.iter().flat_map(|(tier, dir)| opencode_plugin_runtime::sources::scan(*tier, dir)).collect();
+        for f in found.iter_mut().filter(|f| f.tier.needs_trust()) {
+            f.hash = Some(f.origin.content_hash());
+        }
+        found
     }
-    if let Some(data) = crate::dirs::data() {
-        tiers.push((Tier::User, data.join("plugins")));
-    }
-    let mut found: Vec<Found> = tiers.iter().flat_map(|(tier, dir)| opencode_plugin_runtime::sources::scan(*tier, dir)).collect();
-    for f in found.iter_mut().filter(|f| f.tier.needs_trust()) {
-        f.hash = Some(f.origin.content_hash());
-    }
-    found
 }
 
 /// What built-in `id` contributes (`Slot`, `Panel`, `ComposerPill`, ...: its `ctx.Add…` calls,
@@ -243,10 +251,7 @@ pub fn files_hash(id: &str, origin: &Origin, tier: Tier) -> Option<String> {
     // The browser plugin registers its MCP tools only on builds with an engine, so an update that
     // adds or removes the engine source invalidates its dormant contribution record.
     #[cfg(not(target_arch = "wasm32"))]
-    let engine_configured = browser_pane::BrowserHost::engine_configured();
-    #[cfg(target_arch = "wasm32")]
-    let engine_configured = false;
-    if id == "browser" && !engine_configured {
+    if id == "browser" && !browser_pane::BrowserHost::engine_configured() {
         return Some(format!("{base}:no-engine"));
     }
     Some(base)

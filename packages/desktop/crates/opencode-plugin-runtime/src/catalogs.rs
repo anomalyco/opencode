@@ -1,6 +1,8 @@
 //! A plugin's message catalogs (`locales/<lang>.json`), by language. A built-in's are the table
 //! `build.rs` made of them (`catalog_table`), read where it lies in the binary: starting the plugin
-//! parses and copies nothing, and a lookup touches only the language asked for. A folder plugin's
+//! parses and copies nothing, and a lookup touches only the language asked for. On `wasm32`,
+//! built-in tables carry English (`"en"`) alone so `Table::get` returns `None` for other languages
+//! and callers (`i18n`, `sources::builtin_message`) fall back to `"en"` cleanly. A folder plugin's
 //! files are parsed one language at a time, the first time a string is read in it. Either way a
 //! language's machine-translated fill (`locales/fill/<lang>.json`) is under its own file.
 

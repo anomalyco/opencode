@@ -27,6 +27,7 @@ pub mod native_icons;
 pub mod open_path;
 pub mod power;
 pub mod process;
+#[cfg(not(target_arch = "wasm32"))]
 pub mod qr;
 pub mod redraw;
 pub mod secrets;
