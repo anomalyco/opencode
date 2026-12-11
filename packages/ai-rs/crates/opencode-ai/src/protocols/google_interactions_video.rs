@@ -83,9 +83,6 @@ pub struct GoogleVideoOptions {
     /// Webhook config.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub webhook_config: Option<Value>,
-    /// Extra.
-    #[serde(flatten)]
-    pub extra: Map<String, Value>,
 }
 
 impl From<GoogleVideoOptions> for NativeOptions {
@@ -339,7 +336,7 @@ impl VideoRouteProtocol for GoogleInteractionsVideoProtocol {
             }
         }
         deep_merge_json(&mut body, native_out);
-        if let Some(overlay) = &request.http.body {
+        if let Some(overlay) = request.http.body_object()? {
             deep_merge_json(&mut body, overlay.clone());
         }
         Ok(MediaBody::json(body))

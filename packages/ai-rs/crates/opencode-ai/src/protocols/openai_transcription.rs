@@ -57,18 +57,9 @@ pub struct OpenAiTranscriptionOptions {
     /// Sampling temperature controlling randomness.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub temperature: Option<f64>,
-    /// Extra.
-    #[serde(flatten)]
-    pub extra: Map<String, Value>,
 }
 
-impl OpenAiTranscriptionOptions {
-    /// Set extra.
-    pub fn extra(mut self, key: impl Into<String>, value: impl Into<Value>) -> Self {
-        self.extra.insert(key.into(), value.into());
-        self
-    }
-}
+impl OpenAiTranscriptionOptions {}
 
 impl From<OpenAiTranscriptionOptions> for NativeOptions {
     fn from(options: OpenAiTranscriptionOptions) -> Self {
@@ -499,7 +490,7 @@ impl TranscriptionProtocol for OpenAiTranscriptionProtocol {
         }
 
         let mut overlay = request.native.clone();
-        if let Some(http_body) = &request.http.body {
+        if let Some(http_body) = request.http.body_object()? {
             deep_merge_json(&mut overlay, http_body.clone());
         }
         form.append_fields(

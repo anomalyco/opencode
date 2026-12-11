@@ -40,7 +40,7 @@ use crate::schema::finish::{FinishDetails, FinishReason};
 use crate::schema::messages::{AssistantContentPart, Message, UserContentPart};
 use crate::schema::options::{
     ExplicitCacheCapability, HttpOptions, NativeMetadata, NativeOptions, TimeoutConfig,
-    ToolSchemaSanitizer, ToolUpdateKind, deep_merge_json,
+    ToolSchemaSanitizer, ToolUpdateKind,
 };
 use crate::schema::request::Request;
 use crate::schema::tools::{ToolChoice, ToolDefinition, ToolEntry};
@@ -351,12 +351,6 @@ impl GoogleVertexBuilder {
     /// Set HTTP.
     pub fn http(mut self, http: HttpOptions) -> Self {
         self.http = self.http.merge(&http);
-        self
-    }
-
-    /// Set native.
-    pub fn native(mut self, defaults: impl Into<NativeOptions>) -> Self {
-        deep_merge_json(&mut self.native_defaults, defaults.into());
         self
     }
 

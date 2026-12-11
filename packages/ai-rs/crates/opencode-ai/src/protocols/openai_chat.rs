@@ -512,10 +512,7 @@ fn lower_tool(
             "description".into(),
             Value::String(tool.description.clone()),
         );
-        function.insert(
-            "parameters".into(),
-            Value::Object(tool.input_schema.clone()),
-        );
+        function.insert("parameters".into(), tool.input_schema.clone());
         if supports_strict_mode {
             function.insert("strict".into(), Value::Bool(false));
         }

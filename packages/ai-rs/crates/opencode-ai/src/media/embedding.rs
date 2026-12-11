@@ -17,6 +17,7 @@ use crate::provider::Model;
 use crate::schema::events::Usage;
 use crate::schema::media::MediaAsset;
 use crate::schema::options::{HttpOptions, NativeMetadata, NativeOptions, deep_merge_json};
+use crate::schema::provider_options::EmbeddingProviderOptions;
 use crate::secret::Secret;
 use crate::transport::{HttpRequest, RequestExecutor};
 
@@ -73,12 +74,13 @@ pub struct EmbeddingRequest {
     pub dimensions: Option<u32>,
     /// Semantic role of the embedding inputs (query vs document).
     pub input_type: Option<EmbeddingInputType>,
-    /// Provider-native options or metadata (unknown keys pass through unchanged).
-    pub native: NativeOptions,
+    /// Typed, protocol-validated per-provider embedding options.
+    pub provider_options: Option<EmbeddingProviderOptions>,
     /// HTTP transport overrides (headers, query parameters, timeouts, TLS, raw body overlay).
     pub http: HttpOptions,
     /// Per-request credential override taking precedence over provider auth.
     pub api_key: Option<Secret>,
+    pub(crate) native: NativeOptions,
 }
 
 impl EmbeddingRequest {
@@ -89,9 +91,10 @@ impl EmbeddingRequest {
             values: values.into_iter().map(Into::into).collect(),
             dimensions: None,
             input_type: None,
-            native: NativeOptions::new(),
+            provider_options: None,
             http: HttpOptions::default(),
             api_key: None,
+            native: NativeOptions::new(),
         }
     }
 
@@ -107,21 +110,15 @@ impl EmbeddingRequest {
         self
     }
 
-    /// Set native.
-    pub fn native(mut self, options: impl Into<NativeOptions>) -> Self {
-        self.native = options.into();
-        self
-    }
-
-    /// Set native entry.
-    pub fn native_entry(mut self, key: impl Into<String>, value: impl Into<Value>) -> Self {
-        self.native.insert(key.into(), value.into());
+    /// Attach typed, protocol-checked per-provider embedding options.
+    pub fn provider_options(mut self, options: impl Into<EmbeddingProviderOptions>) -> Self {
+        self.provider_options = Some(options.into());
         self
     }
 
     /// Set HTTP.
     pub fn http(mut self, http: HttpOptions) -> Self {
-        self.http = http;
+        self.http = self.http.merge(&http);
         self
     }
 
@@ -171,6 +168,11 @@ pub(crate) async fn execute_embedding(
         }
     };
 
+    let mut request = request;
+    if let Some(opts) = &request.provider_options {
+        opts.validate_for(protocol.id())?;
+        deep_merge_json(&mut request.native, opts.to_wire_map());
+    }
     let expected_len = request.values.len();
     let max_values = request
         .model

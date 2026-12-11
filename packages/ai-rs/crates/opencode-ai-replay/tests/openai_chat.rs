@@ -249,20 +249,19 @@ async fn passes_unknown_native_options_and_applies_http_body_overlay() {
         .api_key("fixture")
         .model("deepseek-v4.1-flash");
 
-    let mut overlay = Map::new();
-    overlay.insert("max_completion_tokens".into(), json!(9999));
-    overlay.insert("custom_overlay".into(), json!({ "flag": true }));
-
     let req = Request::prompt(model, "hi")
         .max_tokens(100)
-        .native_entry("reasoningEffort", "high")
-        .native_entry("future_native_param", json!({ "enabled": true }))
-        .http(HttpOptions::default().body(overlay));
+        .reasoning_effort(opencode_ai::ReasoningEffort::High)
+        .http(HttpOptions::default().body(json!({
+            "max_completion_tokens": 9999,
+            "custom_overlay": { "flag": true },
+            "future_wire_param": { "enabled": true }
+        })));
 
     let compiled = client.compile_request(&req).unwrap();
     assert_eq!(compiled.body["reasoning_effort"], "high");
     assert_eq!(
-        compiled.body["future_native_param"],
+        compiled.body["future_wire_param"],
         json!({ "enabled": true })
     );
     assert_eq!(compiled.body["max_completion_tokens"], 9999);
@@ -326,47 +325,50 @@ async fn text_rejects_non_stop_finish_with_incomplete_and_partial_and_runs_middl
 }
 
 #[tokio::test]
-async fn merges_model_native_defaults_before_protocol_encoding() {
-    let transport = CassetteTransport::load(
-        "opencode/answers-over-chat-completions",
-        ReplayOptions::default(),
-    )
-    .unwrap();
-    let client = Client::builder()
-        .transport(Arc::new(transport))
-        .build()
-        .unwrap();
-
-    let mut defaults = Map::new();
-    defaults.insert("reasoningEffort".into(), json!("medium"));
-    defaults.insert("serviceTier".into(), json!("priority"));
-    defaults.insert("provider_default_extra".into(), json!(42));
-
-    let def = opencode_ai::ModelDefinition {
-        native_defaults: defaults,
-        ..Default::default()
-    };
+async fn merges_typed_chat_options_and_rejects_mismatched_provider_options() {
+    let client = Client::builder().build().unwrap();
     let model = opencode::OpenCode::from_env()
         .api_key("fixture")
-        .model_with("deepseek-v4.1-flash", def)
-        .unwrap();
+        .model("deepseek-v4.1-flash");
 
-    // Model-level typed and unknown defaults both reach the encoded body.
-    let compiled_default = client
-        .compile_request(&Request::prompt(model.clone(), "hi"))
+    let compiled = client
+        .compile_request(
+            &Request::prompt(model.clone(), "hi")
+                .reasoning_effort(opencode_ai::ReasoningEffort::Low)
+                .provider_options(
+                    opencode_ai::providers::openai::OpenAiChatOptions::new()
+                        .service_tier("priority"),
+                )
+                .http(HttpOptions::default().body(json!({ "provider_extra": 42 }))),
+        )
         .unwrap();
-    assert_eq!(compiled_default.body["reasoning_effort"], "medium");
-    assert_eq!(compiled_default.body["service_tier"], "priority");
-    assert_eq!(compiled_default.body["provider_default_extra"], 42);
-    assert!(compiled_default.body.get("reasoningEffort").is_none());
+    assert_eq!(compiled.body["reasoning_effort"], "low");
+    assert_eq!(compiled.body["service_tier"], "priority");
+    assert_eq!(compiled.body["provider_extra"], 42);
+    assert!(compiled.body.get("reasoningEffort").is_none());
 
-    // Request-level native options override matching defaults while keeping others intact.
-    let compiled_override = client
-        .compile_request(&Request::prompt(model, "hi").native_entry("reasoningEffort", "high"))
-        .unwrap();
-    assert_eq!(compiled_override.body["reasoning_effort"], "high");
-    assert_eq!(compiled_override.body["service_tier"], "priority");
-    assert_eq!(compiled_override.body["provider_default_extra"], 42);
+    // Passing Anthropic options to an OpenAI Chat model is rejected with InvalidRequest.
+    let mismatch = client
+        .compile_request(
+            &Request::prompt(model.clone(), "hi")
+                .provider_options(opencode_ai::providers::anthropic::AnthropicOptions::new()),
+        )
+        .unwrap_err();
+    assert!(matches!(
+        mismatch.reason(),
+        opencode_ai::AiErrorReason::InvalidRequest { .. }
+    ));
+
+    // Non-object http.body is rejected with InvalidRequest.
+    let bad_body = client
+        .compile_request(
+            &Request::prompt(model, "hi").http(HttpOptions::default().body(json!([1, 2, 3]))),
+        )
+        .unwrap_err();
+    assert!(matches!(
+        bad_body.reason(),
+        opencode_ai::AiErrorReason::InvalidRequest { .. }
+    ));
 }
 
 #[tokio::test]

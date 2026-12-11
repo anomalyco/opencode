@@ -98,9 +98,6 @@ pub struct GoogleInteractionsOptions {
     /// Safety settings.
     #[serde(rename = "safetySettings", skip_serializing_if = "Option::is_none")]
     pub safety_settings: Option<Vec<SafetySetting>>,
-    /// Unknown provider-native keys pass through unchanged to the top-level request body.
-    #[serde(flatten)]
-    pub extra: Map<String, Value>,
 }
 
 impl GoogleInteractionsOptions {
@@ -137,12 +134,6 @@ impl GoogleInteractionsOptions {
     /// Set safety settings.
     pub fn safety_settings(mut self, settings: impl IntoIterator<Item = SafetySetting>) -> Self {
         self.safety_settings = Some(settings.into_iter().collect());
-        self
-    }
-
-    /// Set extra.
-    pub fn extra(mut self, key: impl Into<String>, value: impl Into<Value>) -> Self {
-        self.extra.insert(key.into(), value.into());
         self
     }
 }

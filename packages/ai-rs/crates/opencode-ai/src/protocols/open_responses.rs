@@ -219,7 +219,7 @@ pub(crate) fn emit_hosted_tool_done(
         Some(r) => r,
         None => {
             if let Some(err) = item.get("error").filter(|v| !v.is_null()) {
-                ToolResultValue::Error { value: err.clone() }
+                ToolResultValue::error_from_value(err.clone())
             } else {
                 ToolResultValue::Json {
                     value: Value::Object(item.clone()),
@@ -585,10 +585,7 @@ fn lower_tool(
         "description".into(),
         Value::String(tool.description.clone()),
     );
-    obj.insert(
-        "parameters".into(),
-        Value::Object(tool.input_schema.clone()),
-    );
+    obj.insert("parameters".into(), tool.input_schema.clone());
     obj.insert("strict".into(), Value::Bool(false));
     Ok(Value::Object(obj))
 }
@@ -1985,7 +1982,7 @@ impl ParserState {
             let native = Some(self.meta(inner));
             let input = (def.input)(item);
             let result = if let Some(err) = item.get("error").filter(|v| !v.is_null()) {
-                ToolResultValue::Error { value: err.clone() }
+                ToolResultValue::error_from_value(err.clone())
             } else {
                 let mut item_with_id = item.clone();
                 item_with_id.insert("id".into(), Value::String(item_id.to_owned()));

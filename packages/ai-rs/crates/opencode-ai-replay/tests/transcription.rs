@@ -1052,7 +1052,12 @@ async fn deepgram_url_source_sends_json_body_and_repeats_array_query_params() {
                 MediaAsset::url("https://a.test/call.mp3", "audio/mpeg"),
             )
             .language("en")
-            .native_entry("keyterm", json!(["OpenCode", "Effect"])),
+            .provider_options(
+                opencode_ai::providers::deepgram::DeepgramTranscriptionOptions {
+                    keyterm: Some(vec!["OpenCode".into(), "Effect".into()]),
+                    ..Default::default()
+                },
+            ),
         )
         .await
         .unwrap();
@@ -1377,7 +1382,7 @@ async fn rejects_elevenlabs_prompts_webhooks_multichannel_untimed_diarization_an
                 .transcription()
                 .generate(
                     TranscriptionRequest::new(el.clone(), audio.clone())
-                        .native_entry("webhook", true),
+                        .http(HttpOptions::default().body(json!({ "webhook": true }))),
                 )
                 .await
                 .unwrap_err(),
@@ -1400,7 +1405,12 @@ async fn rejects_elevenlabs_prompts_webhooks_multichannel_untimed_diarization_an
                 .generate(
                     TranscriptionRequest::new(el.clone(), audio)
                         .diarize(true)
-                        .native_entry("timestamps_granularity", "none"),
+                        .provider_options(
+                            opencode_ai::providers::elevenlabs::ElevenLabsTranscriptionOptions {
+                                timestamps_granularity: Some("none".into()),
+                                ..Default::default()
+                            },
+                        ),
                 )
                 .await
                 .unwrap_err(),
@@ -1468,9 +1478,14 @@ async fn sends_elevenlabs_url_as_source_url_and_groups_diarized_speaker_turns() 
             TranscriptionRequest::new(el, MediaAsset::url("https://a.test/call.mp3", "audio/mpeg"))
                 .language("en")
                 .speakers(NonZeroU32::new(2).unwrap())
-                .native_entry("keyterms", json!(["OpenCode", "Scribe"]))
-                .native_entry("tag_audio_events", true)
-                .native_entry("diarize", false),
+                .provider_options(
+                    opencode_ai::providers::elevenlabs::ElevenLabsTranscriptionOptions {
+                        keyterms: Some(vec!["OpenCode".into(), "Scribe".into()]),
+                        tag_audio_events: Some(true),
+                        ..Default::default()
+                    },
+                )
+                .http(HttpOptions::default().body(json!({ "diarize": false }))),
         )
         .await
         .unwrap();
@@ -1491,9 +1506,9 @@ async fn sends_elevenlabs_url_as_source_url_and_groups_diarized_speaker_turns() 
             ("language_code".into(), "en".into()),
             ("diarize".into(), "true".into()),
             ("num_speakers".into(), "2".into()),
+            ("tag_audio_events".into(), "true".into()),
             ("keyterms".into(), "OpenCode".into()),
             ("keyterms".into(), "Scribe".into()),
-            ("tag_audio_events".into(), "true".into()),
         ]
     );
 
@@ -1986,7 +2001,10 @@ async fn unknown_native_options_pass_through_on_all_transcription_protocols() {
         .transcription("gpt-4o-mini-transcribe");
     client
         .transcription()
-        .generate(TranscriptionRequest::new(oai, tiny_mp3()).native_entry("future_oai", "yes"))
+        .generate(
+            TranscriptionRequest::new(oai, tiny_mp3())
+                .http(HttpOptions::default().body(json!({ "future_oai": "yes" }))),
+        )
         .await
         .unwrap();
 
@@ -1997,7 +2015,10 @@ async fn unknown_native_options_pass_through_on_all_transcription_protocols() {
         .transcription("scribe_v2");
     client
         .transcription()
-        .generate(TranscriptionRequest::new(el, tiny_mp3()).native_entry("future_el", 42))
+        .generate(
+            TranscriptionRequest::new(el, tiny_mp3())
+                .http(HttpOptions::default().body(json!({ "future_el": 42 }))),
+        )
         .await
         .unwrap();
 
@@ -2008,7 +2029,10 @@ async fn unknown_native_options_pass_through_on_all_transcription_protocols() {
         .transcription("nova-3");
     client
         .transcription()
-        .generate(TranscriptionRequest::new(dg, tiny_mp3()).native_entry("future_dg", true))
+        .generate(
+            TranscriptionRequest::new(dg, tiny_mp3())
+                .http(HttpOptions::default().query_param("future_dg", "true")),
+        )
         .await
         .unwrap();
 
@@ -2021,7 +2045,7 @@ async fn unknown_native_options_pass_through_on_all_transcription_protocols() {
         .transcription()
         .start(
             TranscriptionRequest::new(aai, MediaAsset::url("https://a.test/a.mp3", "audio/mpeg"))
-                .native_entry("future_aai", "v1"),
+                .http(HttpOptions::default().body(json!({ "future_aai": "v1" }))),
         )
         .await
         .unwrap();
@@ -2034,8 +2058,10 @@ async fn unknown_native_options_pass_through_on_all_transcription_protocols() {
     client
         .transcription()
         .generate(
-            TranscriptionRequest::new(goog, tiny_mp3())
-                .native_entry("future_goog", json!({ "enabled": true })),
+            TranscriptionRequest::new(goog, tiny_mp3()).http(
+                HttpOptions::default()
+                    .body(json!({ "generationConfig": { "future_goog": { "enabled": true } } })),
+            ),
         )
         .await
         .unwrap();

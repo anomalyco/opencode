@@ -51,9 +51,6 @@ pub struct CartesiaSpeechOptions {
     /// Pronunciation dict ID.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub pronunciation_dict_id: Option<String>,
-    /// Extra.
-    #[serde(flatten)]
-    pub extra: Map<String, Value>,
 }
 
 impl CartesiaSpeechOptions {
@@ -72,12 +69,6 @@ impl CartesiaSpeechOptions {
     /// Set encoding.
     pub fn encoding(mut self, encoding: impl Into<String>) -> Self {
         self.encoding = Some(encoding.into());
-        self
-    }
-
-    /// Set extra.
-    pub fn extra(mut self, key: impl Into<String>, value: impl Into<Value>) -> Self {
-        self.extra.insert(key.into(), value.into());
         self
     }
 }
@@ -373,7 +364,7 @@ impl SpeechProtocol for CartesiaSpeechProtocol {
         if !native.is_empty() {
             deep_merge_json(&mut body, native);
         }
-        if let Some(overlay) = &request.http.body {
+        if let Some(overlay) = request.http.body_object()? {
             deep_merge_json(&mut body, overlay.clone());
         }
 

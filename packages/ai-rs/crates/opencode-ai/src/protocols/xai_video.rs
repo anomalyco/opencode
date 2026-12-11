@@ -54,9 +54,6 @@ pub struct XaiVideoOptions {
     /// Reference audios.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub reference_audios: Option<Vec<Value>>,
-    /// Extra.
-    #[serde(flatten)]
-    pub extra: Map<String, Value>,
 }
 
 impl From<XaiVideoOptions> for NativeOptions {
@@ -184,7 +181,7 @@ impl VideoRouteProtocol for XaiVideoProtocol {
             }
         }
         deep_merge_json(&mut body, native_out);
-        if let Some(overlay) = &request.http.body {
+        if let Some(overlay) = request.http.body_object()? {
             deep_merge_json(&mut body, overlay.clone());
         }
         Ok(MediaBody::json(body))

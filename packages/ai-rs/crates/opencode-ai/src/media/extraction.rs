@@ -300,12 +300,11 @@ pub struct ExtractionRequest {
     pub fields: BTreeMap<String, ExtractionField>,
     /// Optional ISO date anchoring dates written without a year.
     pub reference_date: Option<String>,
-    /// Provider-native options or metadata (unknown keys pass through unchanged).
-    pub native: NativeOptions,
     /// HTTP transport overrides (headers, query parameters, timeouts, TLS, raw body overlay).
     pub http: HttpOptions,
     /// Per-request credential override taking precedence over provider auth.
     pub api_key: Option<Secret>,
+    pub(crate) native: NativeOptions,
 }
 
 impl ExtractionRequest {
@@ -320,9 +319,9 @@ impl ExtractionRequest {
             input: input.into(),
             fields: fields.into_iter().map(|(k, v)| (k.into(), v)).collect(),
             reference_date: None,
-            native: NativeOptions::new(),
             http: HttpOptions::default(),
             api_key: None,
+            native: NativeOptions::new(),
         }
     }
 
@@ -332,21 +331,9 @@ impl ExtractionRequest {
         self
     }
 
-    /// Set native.
-    pub fn native(mut self, options: impl Into<NativeOptions>) -> Self {
-        self.native = options.into();
-        self
-    }
-
-    /// Set native entry.
-    pub fn native_entry(mut self, key: impl Into<String>, value: impl Into<Value>) -> Self {
-        self.native.insert(key.into(), value.into());
-        self
-    }
-
     /// Set HTTP.
     pub fn http(mut self, http: HttpOptions) -> Self {
-        self.http = http;
+        self.http = self.http.merge(&http);
         self
     }
 

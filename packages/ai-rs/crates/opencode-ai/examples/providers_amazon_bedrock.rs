@@ -46,7 +46,7 @@ mod example {
         let provider = amazon_bedrock::AmazonBedrock::builder()
             .api_key(std::env::var("AWS_BEARER_TOKEN_BEDROCK").unwrap_or_else(|_| "fixture".into()))
             .region("us-east-1")
-            .native_defaults(
+            .converse_options(
                 BedrockConverseOptions::new()
                     .effort(ReasoningEffort::High)
                     .thinking(BedrockThinking::adaptive_display("summarized"))

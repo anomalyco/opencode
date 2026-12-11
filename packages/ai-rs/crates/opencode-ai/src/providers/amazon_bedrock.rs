@@ -236,9 +236,9 @@ impl AmazonBedrockBuilder {
         self
     }
 
-    /// Merge typed or untyped default native options (such as [`BedrockConverseOptions`]).
-    pub fn native_defaults(mut self, defaults: impl Into<NativeOptions>) -> Self {
-        deep_merge_json(&mut self.native_defaults, defaults.into());
+    /// Set default [`BedrockConverseOptions`] applied to every Converse request on this provider.
+    pub fn converse_options(mut self, options: BedrockConverseOptions) -> Self {
+        deep_merge_json(&mut self.native_defaults, options.into());
         self
     }
 

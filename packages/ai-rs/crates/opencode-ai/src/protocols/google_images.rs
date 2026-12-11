@@ -51,9 +51,6 @@ pub struct GoogleImageOptions {
     /// Include thoughts.
     #[serde(rename = "includeThoughts", skip_serializing_if = "Option::is_none")]
     pub include_thoughts: Option<bool>,
-    /// Extra.
-    #[serde(flatten)]
-    pub extra: Map<String, Value>,
 }
 
 impl From<GoogleImageOptions> for NativeOptions {
@@ -187,7 +184,7 @@ impl ImageRouteProtocol for GoogleImagesProtocol {
             "generationConfig".into(),
             Value::Object(build_generation_config(request)),
         );
-        if let Some(overlay) = &request.http.body {
+        if let Some(overlay) = request.http.body_object()? {
             deep_merge_json(&mut body, overlay.clone());
         }
         Ok(MediaBody::json(body))

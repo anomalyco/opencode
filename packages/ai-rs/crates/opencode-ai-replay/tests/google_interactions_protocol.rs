@@ -270,22 +270,20 @@ fn offline_client() -> Client {
 #[tokio::test]
 async fn sends_safety_settings_and_unknown_native_passthrough() {
     let transport = ScriptedTransport::fixed_sse(sse_events(&[completed(json!({}))]));
-    let mut def = ModelDefinition::api("interactions");
-    def.native_defaults = GoogleInteractionsOptions::default()
-        .safety_settings([
-            SafetySetting::new("HARM_CATEGORY_HARASSMENT", "BLOCK_LOW_AND_ABOVE"),
-            SafetySetting::new("HARM_CATEGORY_HATE_SPEECH", "BLOCK_ONLY_HIGH"),
-        ])
-        .extra("future_option", true)
-        .into();
     let model = google::Google::from_env()
         .base_url("https://generativelanguage.test/v1beta")
         .api_key("test")
-        .model_with("gemini-3.8-flash", def)
-        .unwrap();
+        .interactions("gemini-3.8-flash");
 
     client_with(transport.clone())
-        .generate(Request::prompt(model, "Hi"))
+        .generate(
+            Request::prompt(model, "Hi")
+                .provider_options(GoogleInteractionsOptions::default().safety_settings([
+                    SafetySetting::new("HARM_CATEGORY_HARASSMENT", "BLOCK_LOW_AND_ABOVE"),
+                    SafetySetting::new("HARM_CATEGORY_HATE_SPEECH", "BLOCK_ONLY_HIGH"),
+                ]))
+                .http(opencode_ai::HttpOptions::default().body(json!({ "future_option": true }))),
+        )
         .await
         .unwrap();
     let bodies = transport.bodies().await;
@@ -808,8 +806,12 @@ fn folds_tool_updates_without_system_updates_and_rejects_hosted_tools() {
         .body;
     assert_eq!(folded["tools"].as_array().unwrap().len(), 2);
 
-    let mut hosted = define_tool("google_search", "Search.");
-    hosted.native = Some(schema_map(json!({ "google": { "type": "google_search" } })));
+    let hosted = ToolDefinition::hosted(
+        "google_search",
+        "Search.",
+        "google",
+        json!({ "type": "google_search" }),
+    );
     let err = offline_client()
         .compile_request(
             &Request::messages(
@@ -841,7 +843,9 @@ fn starts_previous_interaction_id_continuation_with_system_update() {
                 [read_result_msg(), Message::system("Reply in French.")],
             )
             .tools([read])
-            .native_entry("previousInteractionId", "int_1"),
+            .provider_options(
+                GoogleInteractionsOptions::default().previous_interaction_id("int_1"),
+            ),
         )
         .unwrap()
         .body;
@@ -994,7 +998,10 @@ async fn continues_from_stored_interaction_status_update() {
         ScriptedResponse::Sse(sse_events(&[completed(json!({}))])),
     ]);
     client_with(transport.clone())
-        .generate(continuation_request().native_entry("store", true))
+        .generate(
+            continuation_request()
+                .provider_options(GoogleInteractionsOptions::default().store(true)),
+        )
         .await
         .unwrap();
     let bodies = transport.bodies().await;

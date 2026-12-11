@@ -42,17 +42,39 @@ const GROQ_NATIVE_KEYS: &[&str] = &[
     "user",
 ];
 
-/// Typed native options helper for Groq requests.
-#[derive(Debug, Clone, Default)]
+/// Typed options for Groq Chat Completions requests.
+#[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[non_exhaustive]
 pub struct GroqOptions {
-    /// Include reasoning.
+    #[serde(
+        rename = "includeReasoning",
+        default,
+        skip_serializing_if = "Option::is_none"
+    )]
+    /// Whether to include reasoning tokens in the response.
     pub include_reasoning: Option<bool>,
-    /// Reasoning effort.
+    /// Reasoning effort level (`"default"`, `"none"`, `"low"`, `"medium"`, `"high"`).
+    #[serde(
+        rename = "reasoningEffort",
+        default,
+        skip_serializing_if = "Option::is_none"
+    )]
     pub reasoning_effort: Option<String>,
-    /// Parallel tool calls.
+    /// Whether the model may invoke tools in parallel.
+    #[serde(
+        rename = "parallelToolCalls",
+        default,
+        skip_serializing_if = "Option::is_none"
+    )]
     pub parallel_tool_calls: Option<bool>,
-    /// Service tier.
+    /// Service tier (`"auto"`, `"flex"`, `"on_demand"`, `"performance"`).
+    #[serde(
+        rename = "serviceTier",
+        default,
+        skip_serializing_if = "Option::is_none"
+    )]
     pub service_tier: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     /// User.
     pub user: Option<String>,
 }

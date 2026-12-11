@@ -18,6 +18,7 @@ use crate::provider::Model;
 use crate::schema::events::Usage;
 use crate::schema::media::{MediaAsset, MediaSource, detect_media_type};
 use crate::schema::options::{HttpOptions, NativeMetadata, NativeOptions, deep_merge_json};
+use crate::schema::provider_options::DecisionProviderOptions;
 use crate::secret::Secret;
 use crate::transport::{HttpRequest, RequestExecutor};
 
@@ -386,12 +387,13 @@ pub struct DecisionRequest {
     pub input: Vec<DecisionPart>,
     /// Ordered decision questions to evaluate.
     pub questions: Vec<DecisionQuestion>,
-    /// Provider-native options or metadata (unknown keys pass through unchanged).
-    pub native: NativeOptions,
+    /// Typed, protocol-validated per-provider decision options.
+    pub provider_options: Option<DecisionProviderOptions>,
     /// HTTP transport overrides (headers, query parameters, timeouts, TLS, raw body overlay).
     pub http: HttpOptions,
     /// Per-request credential override taking precedence over provider auth.
     pub api_key: Option<Secret>,
+    pub(crate) native: NativeOptions,
 }
 
 impl DecisionRequest {
@@ -405,9 +407,10 @@ impl DecisionRequest {
             model,
             input: input.into_iter().collect(),
             questions: questions.into_iter().collect(),
-            native: NativeOptions::new(),
+            provider_options: None,
             http: HttpOptions::default(),
             api_key: None,
+            native: NativeOptions::new(),
         }
     }
 
@@ -429,21 +432,15 @@ impl DecisionRequest {
         Self::new(model, [DecisionPart::json(value)], questions)
     }
 
-    /// Set native.
-    pub fn native(mut self, options: impl Into<NativeOptions>) -> Self {
-        self.native = options.into();
-        self
-    }
-
-    /// Set native entry.
-    pub fn native_entry(mut self, key: impl Into<String>, value: impl Into<Value>) -> Self {
-        self.native.insert(key.into(), value.into());
+    /// Attach typed, protocol-checked per-provider decision options.
+    pub fn provider_options(mut self, options: impl Into<DecisionProviderOptions>) -> Self {
+        self.provider_options = Some(options.into());
         self
     }
 
     /// Set HTTP.
     pub fn http(mut self, http: HttpOptions) -> Self {
-        self.http = http;
+        self.http = self.http.merge(&http);
         self
     }
 
@@ -496,6 +493,10 @@ pub(crate) async fn execute_decision(
     let timeouts = merged_http.timeout.unwrap_or_default();
 
     let mut resolved = request.clone();
+    if let Some(opts) = &resolved.provider_options {
+        opts.validate_for(protocol.id())?;
+        deep_merge_json(&mut resolved.native, opts.to_wire_map());
+    }
     if protocol.inline_media() {
         let mut materialized = Vec::with_capacity(resolved.input.len());
         for part in resolved.input {

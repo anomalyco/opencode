@@ -7,16 +7,14 @@ use std::collections::BTreeMap;
 use std::fmt;
 use std::sync::Arc;
 
-use serde_json::Value;
-
 use crate::api::{Api, ApiKind};
 use crate::catalog::Catalog;
 use crate::error::{AiError, AiErrorReason, Result};
 use crate::schema::events::CompactionMechanism;
 use crate::schema::ids::{ModelId, ProviderId};
 use crate::schema::options::{
-    Capabilities, Compatibility, HttpOptions, ModelLimits, ModelModalities, NativeOptions,
-    deep_merge_json,
+    Capabilities, Compatibility, HttpOptions, ModelCost, ModelLimits, ModelModalities,
+    NativeOptions, deep_merge_json,
 };
 use crate::secret::Secret;
 use crate::transport::{BoxFuture, HttpRequest};
@@ -299,15 +297,16 @@ pub struct ModelDefinition {
     /// Model or route capability flags.
     pub capabilities: Capabilities,
     /// Provider wire-compatibility adjustments.
+    /// Protocol compatibility overrides for this model.
     pub compatibility: Compatibility,
     /// HTTP transport overrides (headers, query parameters, timeouts, TLS, raw body overlay).
+    /// Default HTTP overrides applied to requests for this model.
     pub http: HttpOptions,
-    /// Default provider-native options merged under request options.
-    pub native_defaults: NativeOptions,
-    /// Model context and output token limits.
+    pub(crate) native_defaults: NativeOptions,
+    /// Optional token and context limits from the bundled catalog.
     pub limits: Option<ModelLimits>,
     /// Optional pricing metadata from the bundled catalog.
-    pub cost: Option<Value>,
+    pub cost: Option<ModelCost>,
     /// Supported input and output modalities from the bundled catalog.
     pub modalities: Option<ModelModalities>,
 }
@@ -334,20 +333,24 @@ impl ModelDefinition {
     }
 
     /// Set HTTP.
+    /// Merge default HTTP transport overrides into this model definition.
     pub fn http(mut self, http: HttpOptions) -> Self {
-        self.http = http;
+        self.http = self.http.merge(&http);
         self
     }
 
-    /// Set native defaults.
-    pub fn native_defaults(mut self, defaults: NativeOptions) -> Self {
+    /// Set default typed per-provider options applied to every language request on this model.
+    pub fn provider_options(
+        mut self,
+        options: impl Into<crate::schema::provider_options::ProviderOptions>,
+    ) -> Self {
+        deep_merge_json(&mut self.native_defaults, options.into().to_wire_map());
+        self
+    }
+
+    #[allow(dead_code)]
+    pub(crate) fn native_defaults(mut self, defaults: NativeOptions) -> Self {
         deep_merge_json(&mut self.native_defaults, defaults);
-        self
-    }
-
-    /// Insert one default `native` option entry for models built with this definition.
-    pub fn native_default(mut self, key: impl Into<String>, value: impl Into<Value>) -> Self {
-        self.native_defaults.insert(key.into(), value.into());
         self
     }
 
@@ -374,7 +377,7 @@ struct ModelInner {
     native_defaults: NativeOptions,
     default_top_p: Option<f64>,
     limits: Option<ModelLimits>,
-    cost: Option<Value>,
+    cost: Option<ModelCost>,
     modalities: Option<ModelModalities>,
 }
 
@@ -445,8 +448,7 @@ impl Model {
         &self.0.compatibility
     }
 
-    /// Return native defaults.
-    pub fn native_defaults(&self) -> &NativeOptions {
+    pub(crate) fn native_defaults(&self) -> &NativeOptions {
         &self.0.native_defaults
     }
 
@@ -460,8 +462,8 @@ impl Model {
         self.0.limits.as_ref()
     }
 
-    /// Return cost.
-    pub fn cost(&self) -> Option<&Value> {
+    /// Return typed pricing metadata from the bundled catalog, when available.
+    pub fn cost(&self) -> Option<&ModelCost> {
         self.0.cost.as_ref()
     }
 
@@ -1078,8 +1080,8 @@ impl ProviderBuilder {
         self
     }
 
-    /// Set native defaults.
-    pub fn native_defaults(mut self, defaults: NativeOptions) -> Self {
+    #[allow(dead_code)]
+    pub(crate) fn native_defaults(mut self, defaults: NativeOptions) -> Self {
         deep_merge_json(&mut self.native_defaults, defaults);
         self
     }

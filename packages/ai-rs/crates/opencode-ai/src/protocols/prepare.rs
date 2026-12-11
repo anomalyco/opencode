@@ -123,11 +123,11 @@ fn normalize_tool_result(mut part: ToolResultPart, call: Option<&ToolCallPart>) 
         part.namespace = call.namespace.clone();
     }
     match &mut part.result {
-        ToolResultValue::Text { value } if value.as_str() == Some("") => {
-            *value = Value::String(EMPTY_TOOL_OUTPUT.to_owned());
+        ToolResultValue::Text { value } if value.is_empty() => {
+            *value = EMPTY_TOOL_OUTPUT.to_owned();
         }
-        ToolResultValue::Error { value } if value.as_str() == Some("") => {
-            *value = Value::String(EMPTY_TOOL_OUTPUT.to_owned());
+        ToolResultValue::Error { value } if value.is_empty() => {
+            *value = EMPTY_TOOL_OUTPUT.to_owned();
         }
         ToolResultValue::Content { value } => {
             value.retain(

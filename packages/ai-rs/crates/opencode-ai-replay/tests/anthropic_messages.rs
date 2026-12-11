@@ -153,11 +153,7 @@ fn base_request() -> Request {
 }
 
 fn simple_tool(name: &str, desc: &str) -> ToolDefinition {
-    ToolDefinition::new(
-        name,
-        desc,
-        serde_json::from_value(json!({ "type": "object", "properties": {} })).unwrap(),
-    )
+    ToolDefinition::new(name, desc, json!({ "type": "object", "properties": {} }))
 }
 
 fn meta_entry(key: &str, value: Value) -> NativeMetadata {
@@ -275,7 +271,7 @@ fn lowers_adaptive_enabled_disabled_thinking_and_fits_budget() {
 
     let adaptive = client
         .compile_request(
-            &base_request().native(
+            &base_request().provider_options(
                 AnthropicOptions::new()
                     .thinking(AnthropicThinking::adaptive().display("summarized"))
                     .effort("low"),
@@ -288,21 +284,22 @@ fn lowers_adaptive_enabled_disabled_thinking_and_fits_budget() {
     );
     assert_eq!(adaptive.body["output_config"], json!({ "effort": "low" }));
 
-    let enabled = client
-        .compile_request(&base_request().max_tokens(4_096).native_entry(
-            "thinking",
-            json!({ "type": "enabled", "budgetTokens": 1_024 }),
-        ))
-        .unwrap();
-    let legacy = client
-        .compile_request(&base_request().max_tokens(4_096).native_entry(
-            "thinking",
-            json!({ "type": "enabled", "budget_tokens": 2_048 }),
-        ))
-        .unwrap();
+    let enabled =
+        client
+            .compile_request(&base_request().max_tokens(4_096).provider_options(
+                AnthropicOptions::new().thinking(AnthropicThinking::enabled(1_024)),
+            ))
+            .unwrap();
+    let legacy =
+        client
+            .compile_request(&base_request().max_tokens(4_096).provider_options(
+                AnthropicOptions::new().thinking(AnthropicThinking::enabled(2_048)),
+            ))
+            .unwrap();
     let disabled = client
         .compile_request(
-            &base_request().native(AnthropicOptions::new().thinking(AnthropicThinking::disabled())),
+            &base_request()
+                .provider_options(AnthropicOptions::new().thinking(AnthropicThinking::disabled())),
         )
         .unwrap();
 
@@ -319,9 +316,8 @@ fn lowers_adaptive_enabled_disabled_thinking_and_fits_budget() {
     // Budget fitting: capped at half max_tokens, floor at 1024
     for (max_tokens, expected_budget) in [(64_000, 31_999), (20_000, 10_000), (1_500, 1_024)] {
         let fitted = client
-            .compile_request(&base_request().max_tokens(max_tokens).native_entry(
-                "thinking",
-                json!({ "type": "enabled", "budgetTokens": 31_999 }),
+            .compile_request(&base_request().max_tokens(max_tokens).provider_options(
+                AnthropicOptions::new().thinking(AnthropicThinking::enabled(31_999)),
             ))
             .unwrap();
         assert_eq!(
@@ -329,65 +325,80 @@ fn lowers_adaptive_enabled_disabled_thinking_and_fits_budget() {
             json!({ "type": "enabled", "budget_tokens": expected_budget })
         );
     }
-
-    // Missing budget on enabled thinking -> InvalidRequest
-    let err = client
-        .compile_request(&base_request().native_entry("thinking", json!({ "type": "enabled" })))
-        .unwrap_err();
-    assert!(matches!(err.reason(), AiErrorReason::InvalidRequest { .. }));
-    assert!(err.message().contains("budgetTokens"));
 }
 
 #[test]
-fn lowers_passthrough_options_speed_open_enums_and_rejects_malformed() {
+fn lowers_typed_options_speed_open_enums_and_http_body_overlay() {
+    use opencode_ai::providers::anthropic::{
+        AnthropicCacheControl, AnthropicContainer, AnthropicMetadata, JsonOutputFormat,
+        OutputConfig,
+    };
     let client = compile_client();
 
-    let snake = client
+    let typed = client
         .compile_request(
-            &base_request()
-                .native_entry("service_tier", "auto")
-                .native_entry("metadata", json!({ "user_id": "user_1" }))
-                .native_entry("container", json!({ "id": "container_1" }))
-                .native_entry("inference_geo", "us")
-                .native_entry("cache_control", json!({ "type": "ephemeral", "ttl": "1h" }))
-                .native_entry(
-                    "output_config",
-                    json!({ "format": { "type": "json_schema", "schema": { "type": "object" } } }),
-                ),
+            &base_request().provider_options(
+                AnthropicOptions::new()
+                    .service_tier("auto")
+                    .metadata(AnthropicMetadata {
+                        user_id: Some("user_1".into()),
+                    })
+                    .container(AnthropicContainer::Params {
+                        id: Some("container_1".into()),
+                        skills: None,
+                    })
+                    .inference_geo("us")
+                    .cache_control(AnthropicCacheControl::ephemeral_with_ttl("1h"))
+                    .output_config(OutputConfig {
+                        effort: None,
+                        format: Some(JsonOutputFormat::json_schema(json!({ "type": "object" }))),
+                    }),
+            ),
         )
         .unwrap();
-    assert_eq!(snake.body["service_tier"], "auto");
-    assert_eq!(snake.body["metadata"], json!({ "user_id": "user_1" }));
-    assert_eq!(snake.body["container"], json!({ "id": "container_1" }));
-    assert_eq!(snake.body["inference_geo"], "us");
+    assert_eq!(typed.body["service_tier"], "auto");
+    assert_eq!(typed.body["metadata"], json!({ "user_id": "user_1" }));
+    assert_eq!(typed.body["container"], json!({ "id": "container_1" }));
+    assert_eq!(typed.body["inference_geo"], "us");
     assert_eq!(
-        snake.body["cache_control"],
+        typed.body["cache_control"],
         json!({ "type": "ephemeral", "ttl": "1h" })
     );
     assert_eq!(
-        snake.body["output_config"],
+        typed.body["output_config"],
         json!({ "format": { "type": "json_schema", "schema": { "type": "object" } } })
     );
 
-    let camel = client
+    let compact_opts = client
         .compile_request(
-            &base_request()
-                .native_entry("serviceTier", "standard_only")
-                .native_entry("container", "container_2")
-                .native_entry("inferenceGeo", "eu")
-                .native_entry("cacheControl", json!({ "type": "ephemeral" }))
-                .native_entry("outputConfig", json!({ "effort": "low" })),
+            &base_request().provider_options(
+                AnthropicOptions::new()
+                    .service_tier("standard_only")
+                    .container(AnthropicContainer::Id("container_2".into()))
+                    .inference_geo("eu")
+                    .cache_control(AnthropicCacheControl::ephemeral())
+                    .output_config(OutputConfig {
+                        effort: Some("low".into()),
+                        format: None,
+                    }),
+            ),
         )
         .unwrap();
-    assert_eq!(camel.body["service_tier"], "standard_only");
-    assert_eq!(camel.body["container"], "container_2");
-    assert_eq!(camel.body["inference_geo"], "eu");
-    assert_eq!(camel.body["cache_control"], json!({ "type": "ephemeral" }));
-    assert_eq!(camel.body["output_config"], json!({ "effort": "low" }));
+    assert_eq!(compact_opts.body["service_tier"], "standard_only");
+    assert_eq!(compact_opts.body["container"], "container_2");
+    assert_eq!(compact_opts.body["inference_geo"], "eu");
+    assert_eq!(
+        compact_opts.body["cache_control"],
+        json!({ "type": "ephemeral" })
+    );
+    assert_eq!(
+        compact_opts.body["output_config"],
+        json!({ "effort": "low" })
+    );
 
     // Fast mode speed + beta header
     let fast = client
-        .compile_request(&base_request().native(AnthropicOptions::new().speed("fast")))
+        .compile_request(&base_request().provider_options(AnthropicOptions::new().speed("fast")))
         .unwrap();
     assert_eq!(fast.body["speed"], "fast");
     assert_eq!(
@@ -398,16 +409,16 @@ fn lowers_passthrough_options_speed_open_enums_and_rejects_malformed() {
         Some("interleaved-thinking-2025-05-14,fast-mode-2026-02-01")
     );
 
-    // Open enum pass-through + unknown native key pass-through
+    // Open enum pass-through + raw wire escape hatch via http.body
     let open = client
         .compile_request(
             &base_request()
-                .native_entry("service_tier", "future-tier")
-                .native_entry(
-                    "thinking",
-                    json!({ "type": "adaptive", "display": "future-display" }),
+                .provider_options(
+                    AnthropicOptions::new()
+                        .service_tier("future-tier")
+                        .thinking(AnthropicThinking::adaptive().display("future-display")),
                 )
-                .native_entry("unknownOption", true),
+                .http(HttpOptions::default().body(json!({ "unknownOption": true }))),
         )
         .unwrap();
     assert_eq!(open.body["service_tier"], "future-tier");
@@ -417,25 +428,16 @@ fn lowers_passthrough_options_speed_open_enums_and_rejects_malformed() {
     );
     assert_eq!(open.body["unknownOption"], true);
 
-    // Malformed known options rejected
-    for (k, v) in [
-        ("service_tier", json!(1)),
-        ("metadata", json!({ "user_id": 42 })),
-        (
-            "cache_control",
-            json!({ "type": "ephemeral", "ttl": "future-ttl" }),
-        ),
-        ("output_config", json!({ "format": { "type": "text" } })),
-        ("thinking", json!({ "type": "automatic" })),
-    ] {
-        let err = client
-            .compile_request(&base_request().native_entry(k, v))
-            .unwrap_err();
-        assert!(
-            matches!(err.reason(), AiErrorReason::InvalidRequest { .. }),
-            "expected InvalidRequest for {k}, got {err:?}"
-        );
-    }
+    // Invalid cache_control TTL is still rejected
+    let err = client
+        .compile_request(
+            &base_request().provider_options(
+                AnthropicOptions::new()
+                    .cache_control(AnthropicCacheControl::ephemeral_with_ttl("future-ttl")),
+            ),
+        )
+        .unwrap_err();
+    assert!(matches!(err.reason(), AiErrorReason::InvalidRequest { .. }));
 }
 
 #[test]
@@ -1624,16 +1626,19 @@ async fn compaction_iterations_usage_and_replay_and_malformed_lifecycle() {
         let (client, captured) = client_with_sse(stream_body);
         let req = Request::prompt(model.clone(), "hello")
             .http(HttpOptions::default().header("anthropic-beta", "existing-beta"))
-            .native_entry(
-                "contextManagement",
-                json!({
-                    "edits": [{
-                        "type": "compact_20260112",
-                        "trigger": { "type": "input_tokens", "value": 50_000 },
-                        "pauseAfterCompaction": true
-                    }]
-                }),
-            );
+            .provider_options(AnthropicOptions::new().context_management(
+                opencode_ai::providers::anthropic::ContextManagement {
+                    edits: vec![opencode_ai::providers::anthropic::ContextManagementEdit {
+                        trigger: Some(
+                            opencode_ai::providers::anthropic::ContextManagementTrigger::input_tokens(
+                                50_000,
+                            ),
+                        ),
+                        pause_after_compaction: Some(true),
+                        ..opencode_ai::providers::anthropic::ContextManagementEdit::compact_20260112()
+                    }],
+                },
+            ));
         let first = client.generate(req).await.unwrap();
         assert_eq!(first.finish.raw.as_deref(), Some("compaction"));
         assert_eq!(first.usage.as_ref().unwrap().input_tokens, Some(51_010));
@@ -1772,10 +1777,16 @@ fn thinking_block_binding_defaults_and_explicit_overrides() {
         let compiled = client
             .compile_request(
                 &Request::prompt(fable.clone(), "Hello")
-                    .native(AnthropicOptions::new().thinking(thinking.clone()))
-                    .native_entry(
-                        "contextManagement",
-                        json!({ "edits": [{ "type": "compact_20260112" }] }),
+                    .provider_options(
+                        AnthropicOptions::new()
+                            .thinking(thinking.clone())
+                            .context_management(
+                                opencode_ai::providers::anthropic::ContextManagement {
+                                    edits: vec![
+                                        opencode_ai::providers::anthropic::ContextManagementEdit::compact_20260112(),
+                                    ],
+                                },
+                            ),
                     ),
             )
             .unwrap();
@@ -1930,7 +1941,7 @@ fn anthropic_effort_updates_and_beta_header_and_tail_cache_walkback() {
                     Message::user("After."),
                 ],
             )
-            .native_entry("effort", "low")
+            .reasoning_effort(opencode_ai::ReasoningEffort::Low)
             .cache(CachePolicy::None),
         )
         .unwrap();
@@ -1957,7 +1968,7 @@ fn anthropic_effort_updates_and_beta_header_and_tail_cache_walkback() {
                     low_from_high.clone(),
                 ],
             )
-            .native_entry("effort", "low")
+            .reasoning_effort(opencode_ai::ReasoningEffort::Low)
             .cache(CachePolicy::Auto),
         )
         .unwrap();
@@ -1978,7 +1989,7 @@ fn anthropic_effort_updates_and_beta_header_and_tail_cache_walkback() {
                     Message::user("After."),
                 ],
             )
-            .native_entry("effort", "medium")
+            .reasoning_effort(opencode_ai::ReasoningEffort::Medium)
             .cache(CachePolicy::None),
         )
         .unwrap();
@@ -1997,7 +2008,7 @@ fn anthropic_effort_updates_and_beta_header_and_tail_cache_walkback() {
                     Message::user("After."),
                 ],
             )
-            .native(
+            .provider_options(
                 AnthropicOptions::new()
                     .thinking(AnthropicThinking::between_tools())
                     .effort("low"),
@@ -2029,7 +2040,7 @@ fn anthropic_effort_updates_and_beta_header_and_tail_cache_walkback() {
                         Message::user("After."),
                     ],
                 )
-                .native_entry("effort", "low")
+                .reasoning_effort(opencode_ai::ReasoningEffort::Low)
                 .cache(CachePolicy::None),
             )
             .unwrap();
@@ -2062,7 +2073,7 @@ fn anthropic_effort_updates_and_beta_header_and_tail_cache_walkback() {
                     Message::user("After."),
                 ],
             )
-            .native_entry("effort", "low")
+            .reasoning_effort(opencode_ai::ReasoningEffort::Low)
             .cache(CachePolicy::None),
         )
         .unwrap();

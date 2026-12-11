@@ -93,9 +93,9 @@ pub struct OpenAiImageOptions {
     /// Partial images.
     #[serde(rename = "partialImages", skip_serializing_if = "Option::is_none")]
     pub partial_images: Option<u32>,
-    /// Extra.
-    #[serde(flatten)]
-    pub extra: Map<String, Value>,
+    /// Wire `response_format` (e.g. `b64_json` or `url`).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub response_format: Option<String>,
 }
 
 impl OpenAiImageOptions {
@@ -144,12 +144,6 @@ impl OpenAiImageOptions {
     /// Set partial images.
     pub fn partial_images(mut self, count: u32) -> Self {
         self.partial_images = Some(count);
-        self
-    }
-
-    /// Set extra.
-    pub fn extra(mut self, key: impl Into<String>, value: impl Into<Value>) -> Self {
-        self.extra.insert(key.into(), value.into());
         self
     }
 }
@@ -451,8 +445,11 @@ impl ImageRouteProtocol for OpenAiImagesProtocol {
 
         let native_fields = normalize_native(&request.native);
         deep_merge_json(&mut fields, native_fields);
-        if let Some(overlay) = &request.http.body {
+        if let Some(overlay) = request.http.body_object()? {
             deep_merge_json(&mut fields, overlay.clone());
+            if overlay.get("response_format").is_some_and(Value::is_null) {
+                fields.remove("response_format");
+            }
         }
 
         if self.image_input == OpenAiImageInput::References {

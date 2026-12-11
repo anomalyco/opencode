@@ -9,7 +9,7 @@ use crate::error::{AiError, AiErrorReason, Result};
 use crate::protocols::shared::{openai_default_options, openai_responses_default_options};
 use crate::protocols::{anthropic_messages, openai_chat, openai_responses};
 use crate::provider::{AuthSource, Provider};
-use crate::schema::options::{HttpOptions, NativeOptions, deep_merge_json};
+use crate::schema::options::{HttpOptions, NativeOptions};
 use crate::secret::Secret;
 
 define_provider_handle! {
@@ -122,12 +122,6 @@ impl AzureBuilder {
     /// Merge HTTP transport options (headers, timeouts, raw JSON body overlay).
     pub fn http(mut self, http: HttpOptions) -> Self {
         self.http = self.http.merge(&http);
-        self
-    }
-
-    /// Merge default native options applied to every request.
-    pub fn native_defaults(mut self, defaults: impl Into<NativeOptions>) -> Self {
-        deep_merge_json(&mut self.native_defaults, defaults.into());
         self
     }
 

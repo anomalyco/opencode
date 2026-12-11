@@ -343,7 +343,7 @@ async fn emits_error_results_for_unknown_non_executable_invalid_input_and_tool_f
         .unwrap();
     assert!(matches!(
         &unk.result,
-        ToolResultValue::Error { value: Value::String(s) } if s.contains("No tool named \"missing\"")
+        ToolResultValue::Error { value: s } if s.contains("No tool named \"missing\"")
     ));
 
     let no_exec = ToolRuntime::dispatch(&tools, &ToolCallPart::new("c2", "decl_only", json!({})))
@@ -362,7 +362,7 @@ async fn emits_error_results_for_unknown_non_executable_invalid_input_and_tool_f
     .unwrap();
     assert!(matches!(
         &bad_in.result,
-        ToolResultValue::Error { value: Value::String(s) } if s.starts_with("Invalid tool input:")
+        ToolResultValue::Error { value: s } if s.starts_with("Invalid tool input:")
     ));
 
     let fail = ToolRuntime::dispatch(

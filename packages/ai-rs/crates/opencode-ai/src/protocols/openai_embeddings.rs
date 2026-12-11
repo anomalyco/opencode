@@ -32,9 +32,6 @@ pub struct OpenAiEmbeddingOptions {
     /// Encoding format.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub encoding_format: Option<String>,
-    /// Extra.
-    #[serde(flatten)]
-    pub extra: Map<String, Value>,
 }
 
 impl From<OpenAiEmbeddingOptions> for NativeOptions {
@@ -106,7 +103,7 @@ impl EmbeddingProtocol for OpenAiEmbeddingsProtocol {
         for (k, v) in &request.native {
             base.insert(k.clone(), v.clone());
         }
-        let mut body = merge_json_records(&base, request.http.body.as_ref());
+        let mut body = merge_json_records(&base, request.http.body_object()?);
         body.insert(
             "model".into(),
             Value::String(request.model.id().as_str().to_owned()),

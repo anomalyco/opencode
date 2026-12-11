@@ -9,6 +9,7 @@ pub mod media;
 pub mod messages;
 /// Request options, HTTP configuration, timeouts, caching policies, capabilities, and compatibility flags.
 pub mod options;
+pub mod provider_options;
 /// Language-model `Request` builder enforcing prompt-xor-messages at compile time.
 pub mod request;
 /// Wire tool declarations, namespaces, choices, mid-conversation tool changes, and freeform grammars.

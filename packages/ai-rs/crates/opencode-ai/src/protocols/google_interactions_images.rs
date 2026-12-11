@@ -74,9 +74,6 @@ pub struct GoogleInteractionsImageAnnotation {
     /// Reference type.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub reference_type: Option<String>,
-    /// Extra.
-    #[serde(flatten)]
-    pub extra: Map<String, Value>,
 }
 
 /// `response_format` entry for image output on the Interactions API.
@@ -103,9 +100,6 @@ pub struct GoogleInteractionsImageResponseFormat {
     /// Gcs uri.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub gcs_uri: Option<String>,
-    /// Extra.
-    #[serde(flatten)]
-    pub extra: Map<String, Value>,
 }
 
 /// Typed provider-native options for Google Interactions Images. Unknown keys pass through at
@@ -142,9 +136,9 @@ pub struct GoogleInteractionsImageOptions {
     /// Webhook config.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub webhook_config: Option<Value>,
-    /// Extra.
-    #[serde(flatten)]
-    pub extra: Map<String, Value>,
+    /// Optional hosted tool entries (e.g. `google_search`).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub tools: Option<Vec<Value>>,
 }
 
 impl From<GoogleInteractionsImageOptions> for NativeOptions {
@@ -499,7 +493,7 @@ impl ImageRouteProtocol for GoogleInteractionsImagesProtocol {
             }
         }
         deep_merge_json(&mut body, native_out);
-        if let Some(overlay) = &request.http.body {
+        if let Some(overlay) = request.http.body_object()? {
             deep_merge_json(&mut body, overlay.clone());
         }
         Ok(MediaBody::json(body))

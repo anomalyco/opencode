@@ -634,8 +634,11 @@ async fn vertex_interactions_streams_global_oauth_with_service_tier() {
         .stream(
             Request::prompt(model, "Say hello.")
                 .system("Be concise.")
-                .native_entry("serviceTier", "flex")
-                .native_entry("thinkingLevel", "low"),
+                .provider_options(
+                    opencode_ai::providers::google::GoogleInteractionsOptions::default()
+                        .service_tier("flex")
+                        .thinking_level("low"),
+                ),
         )
         .await
         .unwrap();

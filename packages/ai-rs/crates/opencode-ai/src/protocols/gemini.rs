@@ -174,9 +174,6 @@ pub struct GeminiOptions {
     /// Thinking config.
     #[serde(rename = "thinkingConfig", skip_serializing_if = "Option::is_none")]
     pub thinking_config: Option<GeminiThinkingConfig>,
-    /// Unknown provider-native keys pass through unchanged into `generationConfig`.
-    #[serde(flatten)]
-    pub extra: Map<String, Value>,
 }
 
 impl GeminiOptions {
@@ -201,12 +198,6 @@ impl GeminiOptions {
     /// Set thinking config.
     pub fn thinking_config(mut self, config: GeminiThinkingConfig) -> Self {
         self.thinking_config = Some(config);
-        self
-    }
-
-    /// Set extra.
-    pub fn extra(mut self, key: impl Into<String>, value: impl Into<Value>) -> Self {
-        self.extra.insert(key.into(), value.into());
         self
     }
 }

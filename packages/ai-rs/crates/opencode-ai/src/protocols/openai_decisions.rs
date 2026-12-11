@@ -50,9 +50,6 @@ pub struct OpenAiDecisionOptions {
     /// Safety identifier.
     #[serde(rename = "safetyIdentifier", skip_serializing_if = "Option::is_none")]
     pub safety_identifier: Option<String>,
-    /// Extra.
-    #[serde(flatten)]
-    pub extra: Map<String, Value>,
 }
 
 impl From<OpenAiDecisionOptions> for NativeOptions {
@@ -149,7 +146,7 @@ impl DecisionProtocol for OpenAiDecisionsProtocol {
 
         let questions: Vec<Value> = request.questions.iter().map(encode_question).collect();
 
-        let mut body = merge_json_records(&native_base, request.http.body.as_ref());
+        let mut body = merge_json_records(&native_base, request.http.body_object()?);
         body.insert(
             "model".into(),
             Value::String(request.model.id().as_str().to_owned()),

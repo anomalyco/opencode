@@ -35,9 +35,6 @@ pub struct GoogleVertexPredictEmbeddingOptions {
     /// Auto truncate.
     #[serde(rename = "autoTruncate", skip_serializing_if = "Option::is_none")]
     pub auto_truncate: Option<bool>,
-    /// Extra.
-    #[serde(flatten)]
-    pub extra: Map<String, Value>,
 }
 
 impl From<GoogleVertexPredictEmbeddingOptions> for NativeOptions {
@@ -155,7 +152,7 @@ impl EmbeddingProtocol for GoogleVertexPredictEmbeddingsProtocol {
         if !parameters.is_empty() {
             base.insert("parameters".into(), Value::Object(parameters));
         }
-        Ok(merge_json_records(&base, request.http.body.as_ref()))
+        Ok(merge_json_records(&base, request.http.body_object()?))
     }
 
     fn decode_response(&self, request: &EmbeddingRequest, body: &str) -> Result<EmbeddingResponse> {

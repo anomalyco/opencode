@@ -1,5 +1,5 @@
 use serde::{Deserialize, Serialize};
-use serde_json::{Map, Value};
+use serde_json::Value;
 
 use crate::schema::ids::ProviderId;
 use crate::schema::media::MediaAsset;
@@ -36,9 +36,6 @@ pub struct SystemPart {
     /// Prompt caching policy for this request.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub cache: Option<CacheHint>,
-    /// Metadata.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub metadata: Option<Map<String, Value>>,
 }
 
 impl SystemPart {
@@ -47,7 +44,6 @@ impl SystemPart {
         Self {
             text: text.into(),
             cache: None,
-            metadata: None,
         }
     }
 

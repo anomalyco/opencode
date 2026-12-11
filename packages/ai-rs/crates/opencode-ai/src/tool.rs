@@ -157,7 +157,7 @@ pub(crate) fn json_schema_for<T: JsonSchema>() -> Map<String, Value> {
     map
 }
 
-fn validate_freeform(schema: &Map<String, Value>, freeform: &Freeform) -> Result<()> {
+fn validate_freeform(schema: &Value, freeform: &Freeform) -> Result<()> {
     let probe = ToolDefinition::new("", "", schema.clone()).with_freeform(freeform.clone());
     if probe.freeform_field().is_some() {
         return Ok(());
@@ -225,8 +225,9 @@ impl Tool {
         F: Fn(I, ToolExecuteContext) -> Fut + Send + Sync + 'static,
         Fut: Future<Output = std::result::Result<O, ToolFailure>> + Send + 'static,
     {
-        let mut definition = ToolDefinition::new(name, description, json_schema_for::<I>());
-        definition.output_schema = Some(json_schema_for::<O>());
+        let mut definition =
+            ToolDefinition::new(name, description, Value::Object(json_schema_for::<I>()));
+        definition.output_schema = Some(Value::Object(json_schema_for::<O>()));
         let tool_name = definition.name.clone();
         let execute = Arc::new(execute);
         let executor: ToolExecFn = Arc::new(move |raw_input, ctx| {
@@ -273,8 +274,9 @@ impl Tool {
         I: DeserializeOwned + JsonSchema + Clone + Send + 'static,
         O: Serialize + JsonSchema + Send + 'static,
     {
-        let mut definition = ToolDefinition::new(name, description, json_schema_for::<I>());
-        definition.output_schema = Some(json_schema_for::<O>());
+        let mut definition =
+            ToolDefinition::new(name, description, Value::Object(json_schema_for::<I>()));
+        definition.output_schema = Some(Value::Object(json_schema_for::<O>()));
         TypedToolBuilder {
             definition,
             execute: None,
@@ -289,7 +291,11 @@ impl Tool {
         description: impl Into<String>,
     ) -> Self {
         Self {
-            definition: ToolDefinition::new(name, description, json_schema_for::<I>()),
+            definition: ToolDefinition::new(
+                name,
+                description,
+                Value::Object(json_schema_for::<I>()),
+            ),
             executor: None,
             raw_handler: None,
             raw_to_model_output: None,
@@ -300,7 +306,7 @@ impl Tool {
     pub fn raw(
         name: impl Into<String>,
         description: impl Into<String>,
-        input_schema: Map<String, Value>,
+        input_schema: impl Into<Value>,
     ) -> Self {
         Self {
             definition: ToolDefinition::new(name, description, input_schema),
@@ -322,8 +328,8 @@ impl Tool {
     }
 
     /// Attach an output schema to this tool's definition.
-    pub fn with_output_schema(mut self, output_schema: Map<String, Value>) -> Self {
-        self.definition.output_schema = Some(output_schema);
+    pub fn with_output_schema(mut self, output_schema: impl Into<Value>) -> Self {
+        self.definition.output_schema = Some(output_schema.into());
         self
     }
 

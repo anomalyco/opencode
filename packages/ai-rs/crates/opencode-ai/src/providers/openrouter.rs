@@ -31,6 +31,7 @@ pub(crate) const DEFAULT_BASE_URL: &str = "https://openrouter.ai/api/v1";
 
 #[cfg(feature = "video")]
 pub use crate::protocols::openrouter_video::OpenRouterVideoOptions;
+pub use crate::schema::provider_options::OpenRouterOptions;
 
 const OPENROUTER_CHAT_NATIVE_KEYS: &[&str] = &[
     // OpenAI Chat native keys

@@ -132,11 +132,11 @@ async fn xai_video_start_modes_validation_and_no_submit_retry() {
                 .aspect("16:9")
                 .resolution("720p")
                 .sound(false)
-                .native_entry("future_option", true)
                 .http(
                     HttpOptions::default()
                         .header("x-request", "yes")
-                        .query_param("trace", "1"),
+                        .query_param("trace", "1")
+                        .body(json!({ "future_option": true })),
                 ),
         )
         .await
@@ -193,23 +193,31 @@ async fn xai_video_start_modes_validation_and_no_submit_retry() {
         "auto"
     );
 
-    // 3. native.mode edit & extend endpoints (stripping mode from body)
+    // 3. XaiVideoOptions mode edit & extend endpoints (stripping mode from body)
     let vid = json!({ "url": "https://example.test/in.mp4" });
     client
         .video()
         .start(
-            VideoRequest::new(model.clone(), "brighter")
-                .native_entry("mode", "edit")
-                .native_entry("video", vid.clone()),
+            VideoRequest::new(model.clone(), "brighter").provider_options(
+                opencode_ai::providers::xai::XaiVideoOptions {
+                    mode: Some("edit".into()),
+                    video: Some(vid.clone()),
+                    ..Default::default()
+                },
+            ),
         )
         .await
         .unwrap();
     client
         .video()
         .start(
-            VideoRequest::new(model.clone(), "keep going")
-                .native_entry("mode", "extend")
-                .native_entry("video", vid.clone()),
+            VideoRequest::new(model.clone(), "keep going").provider_options(
+                opencode_ai::providers::xai::XaiVideoOptions {
+                    mode: Some("extend".into()),
+                    video: Some(vid.clone()),
+                    ..Default::default()
+                },
+            ),
         )
         .await
         .unwrap();
@@ -687,8 +695,11 @@ async fn google_interactions_video_full_lifecycle_and_errors() {
                 .aspect("9:16")
                 .resolution("4K")
                 .sound(true)
-                .native_entry("service_tier", "flex")
-                .native_entry("response_format", json!({ "delivery": "uri" }))
+                .provider_options(opencode_ai::providers::google::GoogleVideoOptions {
+                    service_tier: Some("flex".into()),
+                    response_format: Some(json!({ "delivery": "uri" })),
+                    ..Default::default()
+                })
                 .http(
                     HttpOptions::default()
                         .header("x-request", "yes")
@@ -981,7 +992,10 @@ async fn minimax_video_start_base_url_stripping_flat_format_cancel_and_errors() 
                 .aspect("16:9")
                 .resolution("768p")
                 .sound(true)
-                .native_entry("extra", json!({ "prompt_expansion_mode": "disabled" })),
+                .provider_options(opencode_ai::providers::minimax::MiniMaxVideoOptions {
+                    extra_config: Some(json!({ "prompt_expansion_mode": "disabled" })),
+                    ..Default::default()
+                }),
         )
         .await
         .unwrap();
@@ -1120,8 +1134,11 @@ async fn openrouter_video_frames_refs_origin_credentials_and_scoped_middleware()
                 .aspect("16:9")
                 .resolution("4k")
                 .sound(false)
-                .native_entry("provider", json!({ "only": ["seed"] }))
-                .native_entry("seed", 7),
+                .provider_options(opencode_ai::providers::openrouter::OpenRouterVideoOptions {
+                    provider: Some(json!({ "only": ["seed"] })),
+                    seed: Some(7),
+                    ..Default::default()
+                }),
         )
         .await
         .unwrap();
@@ -1317,8 +1334,11 @@ async fn seedance_video_volcengine_byteplus_draft_task_frames_cancel_and_errors(
         .video()
         .start(
             VideoRequest::new(volc.clone(), "")
-                .native_entry("draft_task", json!({ "id": "cgt-draft" }))
-                .native_entry("resolution", "720p"),
+                .resolution("720p")
+                .provider_options(opencode_ai::providers::volcengine::SeedanceVideoOptions {
+                    draft_task: Some(json!({ "id": "cgt-draft" })),
+                    ..Default::default()
+                }),
         )
         .await
         .unwrap();

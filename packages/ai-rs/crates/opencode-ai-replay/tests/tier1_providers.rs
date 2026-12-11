@@ -12,9 +12,9 @@ use opencode_ai::providers::{
 };
 use opencode_ai::{
     AiErrorReason, CachePolicy, Client, FinishReason, Freeform, FreeformFormat, HttpOptions,
-    MediaAsset, MediaPart, Message, Model, ModelDefinition, NativeOptions, Request, StreamEvent,
-    SystemPart, TextPart, ToolCallPart, ToolChoice, ToolDefinition, ToolResultContentPart,
-    ToolResultPart, ToolResultValue, UserContentPart,
+    MediaAsset, MediaPart, Message, Model, ModelDefinition, Request, StreamEvent, SystemPart,
+    TextPart, ToolCallPart, ToolChoice, ToolDefinition, ToolResultContentPart, ToolResultPart,
+    ToolResultValue, UserContentPart,
 };
 use opencode_ai_replay::{CassetteTransport, RedactOptions, ReplayOptions};
 use serde_json::{Map, Value, json};
@@ -528,7 +528,9 @@ async fn replays_cohere_all_cassettes() {
             prov.model("command-a-reasoning-08-2025"),
             "What is 17 times 23? Answer briefly.",
         )
-        .native_entry("thinking", json!({ "type": "enabled", "tokenBudget": 128 }))
+        .provider_options(
+            cohere::CohereOptions::new().thinking(cohere::CohereThinking::enabled(Some(128))),
+        )
         .max_tokens(2048);
         let res = client.generate(req).await.unwrap();
         assert!(!res.message.reasoning().is_empty());
@@ -578,7 +580,7 @@ async fn replays_cohere_all_cassettes() {
             )
             .unwrap();
         let req = Request::prompt(model, "What is 17 times 23? Answer briefly.")
-            .native_entry("reasoningEffort", "high")
+            .reasoning_effort(opencode_ai::ReasoningEffort::High)
             .max_tokens(2048);
         let res = client.generate(req).await.unwrap();
         assert!(!res.message.reasoning().is_empty());
@@ -607,13 +609,12 @@ async fn replays_groq_all_cassettes() {
             .api_key("fixture")
             .model_with(
                 "openai/gpt-oss-20b",
-                ModelDefinition::default().native_defaults(
+                ModelDefinition::default().provider_options(
                     groq::GroqOptions::default()
                         .include_reasoning(false)
                         .reasoning_effort("low")
                         .service_tier("on_demand")
-                        .user("recorded-test")
-                        .into(),
+                        .user("recorded-test"),
                 ),
             )
             .unwrap();
@@ -649,10 +650,7 @@ async fn replays_groq_all_cassettes() {
         let (client, transport) = client_for(cassette, ReplayOptions::default());
         let model = groq::Groq::from_env()
             .api_key("fixture")
-            .model_with(
-                model_id,
-                ModelDefinition::default().native_defaults(opts.into()),
-            )
+            .model_with(model_id, ModelDefinition::default().provider_options(opts))
             .unwrap();
         let prompt = format!(
             "Look up the current weather in {}. Call lookup_weather once for each city in the same response before answering. After receiving all results, report each city's weather in one short sentence.",
@@ -702,11 +700,8 @@ async fn replays_groq_all_cassettes() {
             .api_key("fixture")
             .model_with(
                 "qwen/qwen3.6-27b",
-                ModelDefinition::default().native_defaults(
-                    groq::GroqOptions::default()
-                        .reasoning_effort("default")
-                        .into(),
-                ),
+                ModelDefinition::default()
+                    .provider_options(groq::GroqOptions::default().reasoning_effort("default")),
             )
             .unwrap();
         let req = Request::prompt(
@@ -740,13 +735,14 @@ async fn replays_mistral_all_cassettes() {
             "mistral-chat/streams-text-with-usage",
             ReplayOptions::default(),
         );
-        let mut defaults = NativeOptions::new();
-        defaults.insert("reasoningEffort".into(), Value::String("none".into()));
         let model = mistral::Mistral::from_env()
             .api_key("fixture")
             .model_with(
                 "mistral-small-latest",
-                ModelDefinition::default().native_defaults(defaults),
+                ModelDefinition::default().provider_options(
+                    mistral::MistralOptions::new()
+                        .reasoning_effort(opencode_ai::ReasoningEffort::None),
+                ),
             )
             .unwrap();
         let req = Request::prompt(model, "Reply with exactly one word: hello")
@@ -764,13 +760,14 @@ async fn replays_mistral_all_cassettes() {
             "mistral-chat/replays-native-reasoning",
             ReplayOptions::default(),
         );
-        let mut defaults = NativeOptions::new();
-        defaults.insert("reasoningEffort".into(), Value::String("high".into()));
         let model = mistral::Mistral::from_env()
             .api_key("fixture")
             .model_with(
                 "mistral-small-latest",
-                ModelDefinition::default().native_defaults(defaults),
+                ModelDefinition::default().provider_options(
+                    mistral::MistralOptions::new()
+                        .reasoning_effort(opencode_ai::ReasoningEffort::High),
+                ),
             )
             .unwrap();
         let first_req = Request::prompt(
@@ -799,13 +796,14 @@ async fn replays_mistral_all_cassettes() {
     {
         let (client, transport) =
             client_for("mistral-chat/drives-a-tool-loop", ReplayOptions::default());
-        let mut defaults = NativeOptions::new();
-        defaults.insert("reasoningEffort".into(), Value::String("none".into()));
         let model = mistral::Mistral::from_env()
             .api_key("fixture")
             .model_with(
                 "mistral-small-latest",
-                ModelDefinition::default().native_defaults(defaults),
+                ModelDefinition::default().provider_options(
+                    mistral::MistralOptions::new()
+                        .reasoning_effort(opencode_ai::ReasoningEffort::None),
+                ),
             )
             .unwrap();
         let first_req = Request::prompt(model, "What is the weather?")
@@ -890,7 +888,10 @@ async fn replays_digitalocean_chat_all_cassettes() {
         let prov = digitalocean::DigitalOcean::from_env().api_key("fixture");
         let mut def = ModelDefinition::default();
         if let Some(e) = effort {
-            def = def.native_default("reasoningEffort", e);
+            def = def.provider_options(
+                openrouter::OpenRouterOptions::new()
+                    .reasoning_effort(opencode_ai::ReasoningEffort::from(e)),
+            );
         }
         let model = prov.model_with(id, def).unwrap();
 
@@ -930,7 +931,9 @@ async fn replays_openrouter_and_vercel_chat_reasoning_cassettes() {
         .api_key("fixture")
         .model_with(
             "anthropic/claude-sonnet-4.6",
-            ModelDefinition::default().native_default("reasoning", json!({ "max_tokens": 1024 })),
+            ModelDefinition::default().provider_options(
+                openrouter::OpenRouterOptions::new().reasoning(json!({ "max_tokens": 1024 })),
+            ),
         )
         .unwrap();
 
@@ -1147,7 +1150,7 @@ async fn replays_venice_chat_all_cassettes() {
         .tools([venice_rate_tool()])
         .max_tokens(4096);
         if let Some(e) = effort {
-            req = req.native_entry("reasoningEffort", e);
+            req = req.reasoning_effort(e);
         }
 
         let first = client.generate(req.clone()).await.unwrap();
@@ -1206,8 +1209,11 @@ async fn replays_venice_chat_all_cassettes() {
             "Look up private rates for both ZEBRA and MOOSE using two calls to lookup_rate. Then add the rates and multiply by 7. Use parallel calls if possible.",
         )
         .tools([venice_rate_tool()])
-        .native_entry("reasoningEffort", "high")
-        .native_entry("parallelToolCalls", true)
+        .provider_options(
+            venice::VeniceOptions::new()
+                .reasoning_effort(opencode_ai::ReasoningEffort::High)
+                .parallel_tool_calls(true),
+        )
         .max_tokens(4096);
 
         let first = client.generate(req.clone()).await.unwrap();
@@ -1256,7 +1262,7 @@ async fn replays_venice_chat_all_cassettes() {
             model,
             "What is 23 multiplied by 17 plus 9? Reply with just the number.",
         )
-        .native_entry("reasoning", json!({ "enabled": false }))
+        .provider_options(venice::VeniceOptions::new().reasoning(json!({ "enabled": false })))
         .max_tokens(4096);
         let res = client.generate(req).await.unwrap();
         assert!(res.message.text().contains("400"));
@@ -1351,7 +1357,7 @@ async fn replays_vercel_native_all_cassettes() {
         let model = gw
             .model_with(model_id, ModelDefinition::api(api_name))
             .unwrap();
-        let req = golden_weather_req(model, 2048, None).native_entry("reasoningEffort", effort);
+        let req = golden_weather_req(model, 2048, None).reasoning_effort(effort);
         let (_, _, events1, events2) = run_weather_tool_loop(&client, req).await;
 
         let all_events: Vec<&StreamEvent> = events1.iter().chain(events2.iter()).collect();
@@ -1428,7 +1434,10 @@ async fn replays_vercel_native_all_cassettes() {
                 SystemPart::new("Reply with OK only."),
             ])
             .max_tokens(32)
-            .native_entry("gateway", json!({ "only": ["anthropic"] }));
+            .provider_options(
+                vercel_ai_gateway::VercelAiGatewayOptions::new()
+                    .gateway(json!({ "only": ["anthropic"] })),
+            );
         let _first = client.generate(req.clone()).await.unwrap();
         let second = client.generate(req).await.unwrap();
         assert!(

@@ -37,18 +37,9 @@ pub struct GoogleSpeechOptions {
     /// Speech config.
     #[serde(rename = "speechConfig", skip_serializing_if = "Option::is_none")]
     pub speech_config: Option<Value>,
-    /// Extra.
-    #[serde(flatten)]
-    pub extra: Map<String, Value>,
 }
 
-impl GoogleSpeechOptions {
-    /// Set extra.
-    pub fn extra(mut self, key: impl Into<String>, value: impl Into<Value>) -> Self {
-        self.extra.insert(key.into(), value.into());
-        self
-    }
-}
+impl GoogleSpeechOptions {}
 
 impl From<GoogleSpeechOptions> for NativeOptions {
     fn from(options: GoogleSpeechOptions) -> Self {
@@ -199,7 +190,7 @@ impl SpeechProtocol for GoogleSpeechProtocol {
             ),
             ("generationConfig".to_owned(), Value::Object(gen_config)),
         ]);
-        if let Some(overlay) = &request.http.body {
+        if let Some(overlay) = request.http.body_object()? {
             deep_merge_json(&mut body, overlay.clone());
         }
 

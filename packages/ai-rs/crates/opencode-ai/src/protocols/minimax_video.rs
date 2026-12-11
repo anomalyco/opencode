@@ -52,8 +52,8 @@ const INSUFFICIENT_BALANCE: i64 = 1008;
 /// Typed native options for MiniMax Video.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct MiniMaxVideoOptions {
-    /// Extra config.
-    #[serde(skip_serializing_if = "Option::is_none")]
+    /// MiniMax `extra` wire configuration object.
+    #[serde(rename = "extra", skip_serializing_if = "Option::is_none")]
     pub extra_config: Option<Value>,
     /// Response format.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -61,9 +61,6 @@ pub struct MiniMaxVideoOptions {
     /// Callback URL.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub callback_url: Option<String>,
-    /// Extra.
-    #[serde(flatten)]
-    pub extra: Map<String, Value>,
 }
 
 impl From<MiniMaxVideoOptions> for NativeOptions {
@@ -265,7 +262,7 @@ impl VideoRouteProtocol for MiniMaxVideoProtocol {
             }
         }
         deep_merge_json(&mut body, native_out);
-        if let Some(overlay) = &request.http.body {
+        if let Some(overlay) = request.http.body_object()? {
             deep_merge_json(&mut body, overlay.clone());
         }
         Ok(MediaBody::json(body))

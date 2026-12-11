@@ -26,7 +26,7 @@ pub async fn run(client: &Client, model: Model) -> Result<Vec<Value>> {
             Request::prompt(model, "What is 12 times 7? Use the calculator.")
                 .tools([calculate])
                 .tool_choice(ToolChoice::required())
-                .native_entry("reasoningEffort", "low"),
+                .reasoning_effort(opencode_ai::ReasoningEffort::Low),
         )
         .await?;
     let inputs: Vec<Value> = response

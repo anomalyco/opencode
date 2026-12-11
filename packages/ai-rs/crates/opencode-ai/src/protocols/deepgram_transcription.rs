@@ -57,21 +57,12 @@ pub struct DeepgramTranscriptionOptions {
     /// Tag.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub tag: Option<Value>,
-    /// Extra.
-    #[serde(flatten)]
-    pub extra: Map<String, Value>,
 }
 
 impl DeepgramTranscriptionOptions {
     /// Set keyterm.
     pub fn keyterm(mut self, terms: impl IntoIterator<Item = impl Into<String>>) -> Self {
         self.keyterm = Some(terms.into_iter().map(Into::into).collect());
-        self
-    }
-
-    /// Set extra.
-    pub fn extra(mut self, key: impl Into<String>, value: impl Into<Value>) -> Self {
-        self.extra.insert(key.into(), value.into());
         self
     }
 }
@@ -216,7 +207,7 @@ impl TranscriptionProtocol for DeepgramTranscriptionProtocol {
         if let Some(url) = request.audio.remote_url() {
             let mut body = Map::new();
             body.insert("url".into(), Value::String(url.to_owned()));
-            if let Some(overlay) = &request.http.body {
+            if let Some(overlay) = request.http.body_object()? {
                 deep_merge_json(&mut body, overlay.clone());
             }
             return Ok(MediaBody::json_with_query(body, query));

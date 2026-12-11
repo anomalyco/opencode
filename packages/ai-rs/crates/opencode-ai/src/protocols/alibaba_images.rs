@@ -49,9 +49,6 @@ pub struct AlibabaImageOptions {
     /// Enable sequential.
     #[serde(rename = "enableSequential", skip_serializing_if = "Option::is_none")]
     pub enable_sequential: Option<bool>,
-    /// Extra.
-    #[serde(flatten)]
-    pub extra: Map<String, Value>,
 }
 
 impl From<AlibabaImageOptions> for NativeOptions {
@@ -158,7 +155,7 @@ impl ImageRouteProtocol for AlibabaImagesProtocol {
         if !parameters.is_empty() {
             body.insert("parameters".into(), Value::Object(parameters));
         }
-        if let Some(overlay) = &request.http.body {
+        if let Some(overlay) = request.http.body_object()? {
             deep_merge_json(&mut body, overlay.clone());
         }
         Ok(MediaBody::json(body))

@@ -110,8 +110,9 @@ pub struct ThinkingBlockBinding {
 pub enum AnthropicThinking {
     /// Enabled variant.
     Enabled {
-        /// Budget tokens.
-        budget_tokens: u64,
+        /// Optional maximum reasoning token budget.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        budget_tokens: Option<u64>,
         /// Display.
         #[serde(skip_serializing_if = "Option::is_none")]
         display: Option<String>,
@@ -138,7 +139,17 @@ impl AnthropicThinking {
     /// Enabled.
     pub fn enabled(budget_tokens: u64) -> Self {
         Self::Enabled {
-            budget_tokens,
+            budget_tokens: Some(budget_tokens),
+            display: None,
+            block_binding: None,
+        }
+    }
+
+    /// Enable thinking without an explicit token budget (for compatible Messages hosts such as
+    /// Z.AI and Alibaba that accept `{"type": "enabled"}` directly).
+    pub fn enabled_without_budget() -> Self {
+        Self::Enabled {
+            budget_tokens: None,
             display: None,
             block_binding: None,
         }
@@ -195,16 +206,16 @@ pub struct JsonOutputFormat {
     /// Discriminator identifying the item kind.
     #[serde(rename = "type")]
     pub kind: String,
-    /// Schema.
-    pub schema: Map<String, Value>,
+    /// JSON Schema object describing the required structured output.
+    pub schema: Value,
 }
 
 impl JsonOutputFormat {
-    /// JSON schema.
-    pub fn json_schema(schema: Map<String, Value>) -> Self {
+    /// Construct a `json_schema` output format from a JSON Schema value.
+    pub fn json_schema(schema: impl Into<Value>) -> Self {
         Self {
             kind: "json_schema".into(),
-            schema,
+            schema: schema.into(),
         }
     }
 }
@@ -241,7 +252,7 @@ pub enum AnthropicContainer {
         id: Option<String>,
         /// Skills.
         #[serde(skip_serializing_if = "Option::is_none")]
-        skills: Option<Vec<Map<String, Value>>>,
+        skills: Option<Vec<Value>>,
     },
 }
 
@@ -366,9 +377,6 @@ pub struct AnthropicOptions {
     /// Context management.
     #[serde(rename = "contextManagement", skip_serializing_if = "Option::is_none")]
     pub context_management: Option<ContextManagement>,
-    /// Unknown Anthropic-native options pass through unchanged to the wire body.
-    #[serde(flatten)]
-    pub extra: Map<String, Value>,
 }
 
 impl AnthropicOptions {
@@ -434,12 +442,6 @@ impl AnthropicOptions {
     /// Set context management.
     pub fn context_management(mut self, context_management: ContextManagement) -> Self {
         self.context_management = Some(context_management);
-        self
-    }
-
-    /// Set extra.
-    pub fn extra(mut self, key: impl Into<String>, value: impl Into<Value>) -> Self {
-        self.extra.insert(key.into(), value.into());
         self
     }
 }
@@ -964,7 +966,7 @@ fn decode_thinking(val: &Value) -> Result<AnthropicThinking> {
             let display = decode_opt_string(obj.get("display"), "thinking.display")?;
             let block_binding = decode_block_binding(obj.get("block_binding"))?;
             Ok(AnthropicThinking::Enabled {
-                budget_tokens: budget,
+                budget_tokens: Some(budget),
                 display,
                 block_binding,
             })
@@ -1261,11 +1263,8 @@ fn encode_anthropic_request(request: &Request) -> Result<Map<String, Value>> {
             display,
             block_binding,
         } => AnthropicThinking::Enabled {
-            budget_tokens: fit_thinking_budget(
-                budget_tokens,
-                Some(max_tokens),
-                MIN_THINKING_BUDGET,
-            ),
+            budget_tokens: budget_tokens
+                .map(|b| fit_thinking_budget(b, Some(max_tokens), MIN_THINKING_BUDGET)),
             display,
             block_binding,
         },
@@ -1425,10 +1424,7 @@ fn lower_tool(breakpoints: &mut Breakpoints, tool: &ToolDefinition) -> Value {
         "description".into(),
         Value::String(tool.description.clone()),
     );
-    obj.insert(
-        "input_schema".into(),
-        Value::Object(tool.input_schema.clone()),
-    );
+    obj.insert("input_schema".into(), tool.input_schema.clone());
     if let Some(cc) = breakpoints.take(tool.cache.as_ref()) {
         obj.insert("cache_control".into(), cc);
     }
@@ -1524,9 +1520,10 @@ fn lower_server_tool_result(part: &ToolResultPart, metadata_key: &str) -> Result
         .and_then(|m| m.get("result"))
         .cloned()
         .unwrap_or_else(|| match &part.result {
-            ToolResultValue::Json { value }
-            | ToolResultValue::Text { value }
-            | ToolResultValue::Error { value } => value.clone(),
+            ToolResultValue::Json { value } => value.clone(),
+            ToolResultValue::Text { value } | ToolResultValue::Error { value } => {
+                Value::String(value.clone())
+            }
             ToolResultValue::Content { value } => {
                 serde_json::to_value(value).unwrap_or(Value::Null)
             }
@@ -1540,14 +1537,7 @@ fn lower_server_tool_result(part: &ToolResultPart, metadata_key: &str) -> Result
 
 fn tool_result_text(part: &ToolResultPart) -> String {
     match &part.result {
-        ToolResultValue::Text { value } => match value {
-            Value::String(s) => s.clone(),
-            other => serde_json::to_string(other).unwrap_or_default(),
-        },
-        ToolResultValue::Error { value } => match value {
-            Value::String(s) => s.clone(),
-            other => serde_json::to_string(other).unwrap_or_default(),
-        },
+        ToolResultValue::Text { value } | ToolResultValue::Error { value } => value.clone(),
         ToolResultValue::Json { value } => {
             serde_json::to_string(value).unwrap_or_else(|_| "null".to_owned())
         }
@@ -2804,7 +2794,7 @@ impl ParserState {
                     meta_inner.insert("blockType".into(), Value::String(other.to_owned()));
                     meta_inner.insert("result".into(), content.clone());
                     let result = if is_error {
-                        ToolResultValue::Error { value: content }
+                        ToolResultValue::error_from_value(content)
                     } else {
                         ToolResultValue::Json { value: content }
                     };

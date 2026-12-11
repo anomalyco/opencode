@@ -223,11 +223,11 @@ fn prepares_gemini_target_and_unknown_native_passthrough() {
 
     let passthrough = client
         .compile_request(
-            &Request::prompt(model, "Hi").native(
-                GeminiOptions::default()
-                    .service_tier("priority")
-                    .extra("futureKnob", json!({ "enabled": true })),
-            ),
+            &Request::prompt(model, "Hi")
+                .provider_options(GeminiOptions::default().service_tier("priority"))
+                .http(HttpOptions::default().body(json!({
+                    "generationConfig": { "futureKnob": { "enabled": true } }
+                }))),
         )
         .unwrap();
     assert_eq!(passthrough.body["serviceTier"], "priority");
@@ -247,7 +247,7 @@ fn normalizes_gemini_thinking_options_and_fits_budget() {
         .compile_request(
             &Request::prompt(model.clone(), "Say hello.")
                 .max_tokens(20)
-                .native(
+                .provider_options(
                     GeminiOptions::default()
                         .cached_content("cachedContents/example")
                         .safety_settings([SafetySetting::new(
@@ -271,22 +271,10 @@ fn normalizes_gemini_thinking_options_and_fits_budget() {
     assert_eq!(prepared.body["cachedContent"], "cachedContents/example");
     assert_eq!(prepared.body["serviceTier"], "priority");
 
-    let filtered = client
-        .compile_request(&Request::prompt(model.clone(), "Hi").native_entry(
-            "thinkingConfig",
-            json!({ "thinkingBudget": "invalid", "includeThoughts": false }),
-        ))
-        .unwrap();
-    assert_eq!(
-        filtered.body["generationConfig"]["thinkingConfig"],
-        json!({ "includeThoughts": false })
-    );
-
     let defaulted = client
-        .compile_request(
-            &Request::prompt(model.clone(), "Hi")
-                .native_entry("thinkingConfig", json!({ "thinkingLevel": "high" })),
-        )
+        .compile_request(&Request::prompt(model.clone(), "Hi").provider_options(
+            GeminiOptions::default().thinking_config(GeminiThinkingConfig::default().level("high")),
+        ))
         .unwrap();
     assert_eq!(
         defaulted.body["generationConfig"]["thinkingConfig"],
@@ -298,7 +286,10 @@ fn normalizes_gemini_thinking_options_and_fits_budget() {
             .compile_request(
                 &Request::prompt(model.clone(), "Hi")
                     .max_tokens(max_tokens)
-                    .native_entry("thinkingConfig", json!({ "thinkingBudget": budget })),
+                    .provider_options(
+                        GeminiOptions::default()
+                            .thinking_config(GeminiThinkingConfig::default().budget(budget)),
+                    ),
             )
             .unwrap()
             .body["generationConfig"]["thinkingConfig"]["thinkingBudget"]
