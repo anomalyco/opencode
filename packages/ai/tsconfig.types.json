@@ -6,7 +6,9 @@
     "rootDir": "."
   },
   "include": [
-    "example/**/*.ts",
+    "examples/**/*.ts",
+    "script/examples.ts",
+    "test/examples.test.ts",
     "test/**/*.types.ts",
     "test/loop.test.ts",
     "test/promise.test.ts",
