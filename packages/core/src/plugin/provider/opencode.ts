@@ -340,7 +340,7 @@ export const OpencodePlugin = define<
       yield* syncInstructionsAndSkills(next, allowed)
       const watching = allowed && next.remote?.watches === true && (yield* flags.enabled("console_watches"))
       yield* syncWatches(watching ? next.connection : undefined)
-      yield* artifacts.sync(allowed && next.remote?.artifacts === true ? next.connection : undefined, watching)
+      yield* artifacts.sync(allowed ? next.connection : undefined, watching, next.remote?.artifacts)
     })
     // Watching starts when the console_watches flag is on and the Console's config says the workspace has event watches,
     // and stops when either no longer holds.
@@ -650,7 +650,7 @@ function fetchConfig(http: HttpClient.HttpClient, value: Credential.Key | Creden
         }
         const watches = response.headers[OpencodeWatches.header] !== undefined
         const lists = response.headers[listsHeader] !== undefined
-        const artifacts = response.headers[OpencodeArtifacts.header] !== undefined
+        const artifacts = response.headers[OpencodeArtifacts.header]
         const body = yield* HttpClientResponse.filterStatusOk(response).pipe(Effect.flatMap((ok) => ok.json))
         return { ...(yield* Schema.decodeUnknownEffect(ConfigIntegration.Remote)(body)), watches, lists, artifacts }
       }),

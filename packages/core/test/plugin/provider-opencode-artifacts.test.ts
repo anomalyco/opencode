@@ -1,4 +1,6 @@
 import { createHash } from "node:crypto"
+import { tmpdir } from "node:os"
+import path from "node:path"
 import { describe, expect } from "bun:test"
 import { Effect, Layer } from "effect"
 import { TestClock } from "effect/testing"
@@ -26,6 +28,7 @@ const it = testEffect(PluginTestLayer.pipe(Layer.provide(Layer.succeed(Flag.Over
 function fakeConsole() {
   const state = {
     artifacts: true,
+    advertised: "1",
     watches: true,
     configs: 0,
     blobs: new Map<string, Uint8Array>(),
@@ -47,16 +50,20 @@ function fakeConsole() {
           {},
           {
             headers: {
-              ...(state.artifacts ? { [OpencodeArtifacts.header]: "1" } : {}),
+              ...(state.artifacts ? { [OpencodeArtifacts.header]: state.advertised } : {}),
               ...(state.watches ? { [OpencodeWatches.header]: "1" } : {}),
             },
           },
         )
       }
       if (url.pathname === "/api/artifacts/prepare") {
-        const body = (await request.json()) as { files: { sha256: string }[] }
+        const body = (await request.json()) as { files: { sha256: string }[]; serverFiles?: { sha256: string }[] }
         state.prepared.push(body)
-        return Response.json({ missing: body.files.map((file) => file.sha256).filter((sha) => !state.blobs.has(sha)) })
+        return Response.json({
+          missing: [...body.files, ...(body.serverFiles ?? [])]
+            .map((file) => file.sha256)
+            .filter((sha) => !state.blobs.has(sha)),
+        })
       }
       if (url.pathname.startsWith("/api/artifacts/blobs/")) {
         const bytes = new Uint8Array(await request.arrayBuffer())
@@ -83,7 +90,12 @@ function fakeConsole() {
       if (url.pathname.startsWith("/api/artifacts/") && request.method === "PUT") {
         const body = (await request.json()) as Record<string, unknown>
         state.published.push({ slug, body })
-        return Response.json({ url: `https://opencode.ai/console/org_1/artifacts/${slug}`, watching: false })
+        // A Console before artifact apps answers without `id` and `originUrl`.
+        return Response.json({
+          url: `https://opencode.ai/console/org_1/artifacts/${slug}`,
+          watching: false,
+          ...(state.advertised === "1" ? {} : { id: `art_${slug}`, originUrl: `https://${slug}.artifacts.test/` }),
+        })
       }
       if (url.pathname.startsWith("/api/artifacts/") && request.method === "DELETE") {
         state.deleted.push(slug)
@@ -123,6 +135,43 @@ const defaultProvider = Effect.gen(function* () {
 })
 
 const files = { "index.html": "<h1>Hi</h1>", "app.js": "console.log(1)" }
+/** What a workspace with artifact apps and public publishing advertises, with a capability this OpenCode doesn't know. */
+const apps = JSON.stringify({
+  capabilities: ["static", "spa", "server-code", "sqlite", "kv", "blob", "teleport"],
+  audiences: ["public", "private"],
+  defaultAudience: "public",
+})
+
+/** Serves what the fake Console last published as `info`'s artifact: its public files, else its server code's answer. */
+const conformance = (console: ReturnType<typeof fakeConsole>): ArtifactConformance.Subject => ({
+  provider: Artifact.ProviderID.make("console"),
+  fetch: (info, filePath) =>
+    Effect.promise(async () => {
+      const url = new URL(info.url)
+      const slug = url.pathname.split("/").at(-1) || url.hostname.split(".")[0]
+      if (console.state.deleted.includes(slug ?? "")) return undefined
+      const published = console.state.published.findLast((item) => item.slug === slug)?.body as {
+        files: { path: string; sha256: string }[]
+        serverFiles?: { path: string; sha256: string }[]
+        manifest?: { server?: string }
+      }
+      const asset = published.files.find((item) => item.path === filePath)
+      if (asset) return console.state.blobs.get(asset.sha256)
+      const server = published.serverFiles?.find((item) => item.path === published.manifest?.server)
+      if (!server) return undefined
+      // Named by digest, so each version of the bundle loads as its own module.
+      const file = path.join(tmpdir(), `console-artifact-${server.sha256}.mjs`)
+      await Bun.write(file, console.state.blobs.get(server.sha256) ?? "")
+      const module = await import(file)
+      const response: Response = await module.default.fetch(new Request(new URL(filePath, url).href))
+      return new Uint8Array(await response.arrayBuffer())
+    }),
+  calls: () =>
+    console.state.prepared.length +
+    console.state.uploads.length +
+    console.state.published.length +
+    console.state.deleted.length,
+})
 
 describe("OpencodePlugin artifacts", () => {
   it.effect("adds no Console provider while the Console config doesn't advertise artifacts", () =>
@@ -279,27 +328,90 @@ describe("OpencodePlugin artifacts", () => {
     withConsole((console) =>
       Effect.gen(function* () {
         yield* start(console)
-        yield* ArtifactConformance.run(
-          {
-            provider: Artifact.ProviderID.make("console"),
-            fetch: (info, filePath) =>
-              Effect.sync(() => {
-                const slug = info.url.split("/").at(-1) ?? ""
-                if (console.state.deleted.includes(slug)) return undefined
-                const published = console.state.published.findLast((item) => item.slug === slug)?.body as
-                  | { files: { path: string; sha256: string }[] }
-                  | undefined
-                const file = published?.files.find((item) => item.path === filePath)
-                return file && console.state.blobs.get(file.sha256)
-              }),
-            calls: () =>
-              console.state.prepared.length +
-              console.state.uploads.length +
-              console.state.published.length +
-              console.state.deleted.length,
-          },
-          ArtifactConformance.expected.console,
+        yield* ArtifactConformance.run(conformance(console), ArtifactConformance.expected.console)
+      }),
+    ),
+  )
+
+  it.effect("meets the full app matrix, but cron, where Console advertises apps and public artifacts", () =>
+    withConsole((console) =>
+      Effect.gen(function* () {
+        console.state.advertised = apps
+        yield* start(console)
+        yield* ArtifactConformance.run(conformance(console), {
+          ...ArtifactConformance.expected.console,
+          "spa-index": "accept",
+          "fetch-echo": "accept",
+          sqlite: "accept",
+          blob: "accept",
+        })
+      }),
+    ),
+  )
+
+  it.effect("offers what Console's header advertises, ignoring unknown capabilities, and reloads when it changes", () =>
+    withConsole((console) =>
+      Effect.gen(function* () {
+        const artifacts = yield* Artifact.Service
+        yield* start(console)
+        expect((yield* artifacts.prompts()).defaultProvider.prompt).not.toContain("secret set")
+        console.state.advertised = apps
+        const before = console.state.configs
+        yield* TestClock.adjust("5 minutes")
+        yield* advance(() => console.state.configs > before)
+        const provider = yield* eventually(
+          artifacts.providers().pipe(Effect.map((list) => list.find((item) => item.id === "console"))),
+          (item) => item?.audiences.length === 2,
         )
+        expect(provider).toMatchObject({
+          capabilities: ["static", "spa", "server-code", "sqlite", "kv", "blob"],
+          audiences: ["public", "private"],
+          defaultAudience: "public",
+        })
+        const prompt = (yield* artifacts.prompts()).defaultProvider.prompt
+        expect(prompt).toContain("public or private pages")
+        expect(prompt).toContain("npx @opencode/console artifact secret set")
+        expect(prompt).toContain("caches.open()")
+      }),
+    ),
+  )
+
+  it.effect("publishes a server-only app with its manifest and server files, at its own address", () =>
+    withConsole((console) =>
+      Effect.gen(function* () {
+        console.state.advertised = apps
+        const artifacts = yield* Artifact.Service
+        const database = yield* Database.Service
+        yield* start(console)
+        const manifest = { server: "server.js", bindings: [{ name: "DB", kind: "sqlite" }] }
+        const created = yield* artifacts.create({
+          title: "Notes API",
+          files: { "artifact.json": JSON.stringify(manifest), "server.js": "export default {}" },
+        })
+        const slug = console.state.published[0]?.slug ?? ""
+        expect(created).toMatchObject({ url: `https://${slug}.artifacts.test/`, visibility: "public" })
+        expect(console.state.prepared[0]).toMatchObject({
+          files: [],
+          serverFiles: [{ path: "server.js" }],
+          manifest: { ...manifest, spa: false, crons: [] },
+          visibility: "public",
+        })
+        expect(console.state.published[0]?.body).toMatchObject({ files: [], serverFiles: [{ path: "server.js" }] })
+        expect(
+          (yield* database.db.select().from(ArtifactTable).where(eq(ArtifactTable.id, created.id)).get())?.receipt,
+        ).toEqual({
+          slug,
+          url: `https://opencode.ai/console/org_1/artifacts/${slug}`,
+          id: `art_${slug}`,
+          originUrl: `https://${slug}.artifacts.test/`,
+        })
+
+        // An update keeps the visibility the artifact has in Console.
+        yield* artifacts.update(created.id, {
+          files: { "artifact.json": JSON.stringify(manifest), "server.js": "export default { v: 2 }" },
+        })
+        expect(console.state.prepared[1]).toMatchObject({ slug, replace: true })
+        expect(console.state.prepared[1]).not.toHaveProperty("visibility")
       }),
     ),
   )
