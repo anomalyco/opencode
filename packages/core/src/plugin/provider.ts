@@ -7,6 +7,7 @@ import {
   ZenmuxPlugin,
 } from "./provider/attribution.js"
 import { AzurePlugin } from "./provider/azure.js"
+import { BifrostPlugin } from "./provider/bifrost.js"
 import { ChatGPTPlugin } from "./provider/chatgpt.js"
 import { ClaudeAgentPlugin } from "./provider/claude-agent/index.js"
 import { CloudflareAIGatewayPlugin } from "./provider/cloudflare-ai-gateway.js"
@@ -39,6 +40,7 @@ import type { PluginInternal } from "./internal.js"
 export const ProviderPlugins: PluginInternal.InternalPlugin[] = [
   AmazonBedrockPlugin,
   AzurePlugin,
+  BifrostPlugin,
   CerebrasPlugin,
   ChatGPTPlugin,
   CloudflareAIGatewayPlugin,
