@@ -217,10 +217,15 @@ const closeStream = (stream: WriteStream) =>
   )
 
 /** Captures a locally spawned command's output straight to host disk, with its own byte and line counts. */
-export const createLocalCapture = Effect.fnUntraced(function* (storagePath: string) {
+export const createLocalCapture = Effect.fnUntraced(function* (
+  storagePath: string,
+  limit = Environment.MAX_OUTPUT_FILE_BYTES,
+) {
   let size = 0
   let newlines = 0
   let outputError: string | undefined
+  // A failed write leaves the file's size and line count unknown; stopping at the limit leaves them exact.
+  let writeFailed = false
   const scan = (chunk: Uint8Array) => {
     for (let index = chunk.indexOf(10); index !== -1; index = chunk.indexOf(10, index + 1)) newlines++
     size += chunk.length
@@ -229,6 +234,7 @@ export const createLocalCapture = Effect.fnUntraced(function* (storagePath: stri
     Effect.sync(() => {
       const next = createWriteStream(storagePath, { mode: 0o600 })
       next.on("error", (cause) => {
+        writeFailed = true
         outputError ??= cause.message
       })
       return next
@@ -259,8 +265,8 @@ export const createLocalCapture = Effect.fnUntraced(function* (storagePath: stri
     files: Environment.localFiles,
     storagePath,
     retry: false,
-    knownSize: () => (outputError === undefined ? size : undefined),
-    newlines: () => (outputError === undefined ? newlines : undefined),
+    knownSize: () => (writeFailed ? undefined : size),
+    newlines: () => (writeFailed ? undefined : newlines),
     writeError: () => outputError,
   })
   return {
@@ -268,8 +274,12 @@ export const createLocalCapture = Effect.fnUntraced(function* (storagePath: stri
     write: (chunk: Uint8Array) =>
       Effect.sync(() => {
         if (outputError !== undefined) return
-        stream.write(chunk)
-        scan(chunk)
+        const kept = chunk.subarray(0, limit - size)
+        if (kept.length > 0) {
+          stream.write(kept)
+          scan(kept)
+        }
+        if (kept.length < chunk.length) outputError = `output reached the ${limit} byte limit`
       }),
     dispose: () => closeStream(stream),
   }

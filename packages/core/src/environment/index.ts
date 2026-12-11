@@ -11,7 +11,7 @@ import path from "node:path"
 import { Location } from "../location.js"
 import type { AbsolutePath } from "../schema.js"
 import { type Driver, EnvironmentDriver, type SpawnedFileExit } from "./driver.js"
-import { execDefaults, execSpawnToFile, makeFiles } from "./exec-defaults.js"
+import { execDefaults, execSpawnToFile, makeFiles, MAX_OUTPUT_FILE_BYTES } from "./exec-defaults.js"
 import {
   type DirEntry,
   exists,
@@ -50,6 +50,7 @@ export {
   makeFiles,
   makeLocalDriver,
   makeMemoryDriver,
+  MAX_OUTPUT_FILE_BYTES,
   type MemoryDriver,
   NotFound,
   paginate,

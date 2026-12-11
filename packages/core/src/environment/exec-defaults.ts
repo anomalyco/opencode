@@ -1,6 +1,6 @@
 import { collectStream } from "@opencode/util/process"
 import { CrossSpawnSpawner } from "@opencode/util/cross-spawn-spawner"
-import { Effect, PlatformError, Result, Stream } from "effect"
+import { Effect, Fiber, Option, PlatformError, Result, Stream } from "effect"
 import path from "node:path"
 import { ChildProcess } from "effect/process"
 import type { ChildProcessSpawner } from "effect/process/ChildProcessSpawner"
@@ -16,6 +16,11 @@ import { Failed, type FileInfo, type Files, type FilesImpl, type FileType, NotFo
  * Malformed output from these scripts is our own bug and dies as a defect.
  */
 
+/**
+ * The most one command's output file keeps. Nothing removes the file until it is a week old, so a runaway command
+ * would otherwise fill the disk. Past it the command keeps running and only the file stops growing.
+ */
+export const MAX_OUTPUT_FILE_BYTES = 128 * 1024 * 1024
 const MAX_DATA_BYTES = 64 * 1024 * 1024
 const MAX_ERROR_BYTES = 64 * 1024
 const NOT_FOUND = 44
@@ -137,24 +142,44 @@ export const execDefaults = (spawner: ChildProcessSpawner["Service"]): FilesImpl
   }
 }
 
-// Runs the command with fd 1 and fd 2 both on the output file, so the file grows without any output frames crossing
-// the link. Only a failed mkdir or redirection reaches the dedicated stderr pipe.
+// Runs the command with fd 1 and fd 2 both on a pipe that a background `head` copies to the output file, so the file
+// grows without any output frames crossing the link and stops at `$limit` bytes. Past the limit the rest is drained,
+// so the command keeps running. Only a failed mkdir, redirection or file write, or the limit's notice, reaches the
+// dedicated stderr pipe; the copier closes it once it has nothing more to say.
 const spawnToFileScript = `
 out=$1
-shift
+limit=$2
+shift 2
 (umask 077 && command -p mkdir -p -- "$(command -p dirname -- "$out")") || exit 1
 mask=$(umask); umask 077; set -C
-exec >"$out" 2>&1
+exec 3>"$out" || exit 1
+command -p mkfifo -- "$out.pipe" || exit 1
 set +C; umask "$mask"
-exec "$@"
+(
+  command -p head -c "$limit" >&3 &&
+    command -p head -c 1 | command -p wc -c | command -p grep -q 1 &&
+    printf 'output reached the %s byte limit\\n' "$limit" >&2
+  exec 2>/dev/null 3>&-
+  command -p cat >/dev/null
+) <"$out.pipe" &
+exec 3>&- 4>"$out.pipe"
+command -p rm -f -- "$out.pipe"
+exec "$@" >&4 2>&4 4>&-
 `
+
+// How long the copier's notice is still awaited after the command exits; a descendant can keep its pipe open.
+const DRAIN_AFTER_EXIT = "1 second"
 
 /**
  * The `spawnToFile` every driver falls back to: the target's own `sh` writes the merged output straight to the file.
  * `paths` is the target's path rules, which say whether its process starts detached.
  */
 export const execSpawnToFile =
-  (spawner: ChildProcessSpawner["Service"], paths: path.PlatformPath): NonNullable<Driver["spawnToFile"]> =>
+  (
+    spawner: ChildProcessSpawner["Service"],
+    paths: path.PlatformPath,
+    limit = MAX_OUTPUT_FILE_BYTES,
+  ): NonNullable<Driver["spawnToFile"]> =>
   (input) =>
     Effect.gen(function* () {
       // The wrapper hands the command to `exec`, which reads a name starting with "-" as an option, so it never runs.
@@ -165,37 +190,41 @@ export const execSpawnToFile =
           description: `${JSON.stringify(input.command)} is not a command: it starts with "-"`,
         })
       const handle = yield* spawner.spawn(
-        ChildProcess.make("sh", ["-c", spawnToFileScript, "sh", input.outputFile, input.command, ...input.args], {
-          cwd: input.cwd,
-          env: input.env,
-          extendEnv: true,
-          stdin: "ignore",
-          stdout: "ignore",
-          detached: paths.sep !== "\\",
-          forceKillAfter: input.forceKillAfter,
-        }),
+        ChildProcess.make(
+          "sh",
+          ["-c", spawnToFileScript, "sh", input.outputFile, String(limit), input.command, ...input.args],
+          {
+            cwd: input.cwd,
+            env: input.env,
+            extendEnv: true,
+            stdin: "ignore",
+            stdout: "ignore",
+            detached: paths.sep !== "\\",
+            forceKillAfter: input.forceKillAfter,
+          },
+        ),
       )
       return {
         pid: handle.pid,
         exit: Effect.gen(function* () {
-          const [exitResult, stderr] = yield* Effect.all(
-            [
-              Effect.result(handle.exitCode),
-              collectStream(handle.stderr, MAX_ERROR_BYTES).pipe(
-                Effect.orElseSucceed(() => ({ buffer: new Uint8Array(0), truncated: false })),
-              ),
-            ],
-            { concurrency: "unbounded" },
+          const stderr = yield* collectStream(handle.stderr, MAX_ERROR_BYTES).pipe(
+            Effect.map((collected) => utf8.decode(collected.buffer).trim()),
+            Effect.orElseSucceed(() => ""),
+            Effect.forkChild({ startImmediately: true }),
           )
+          const exitResult = yield* Effect.result(handle.exitCode)
           if (Result.isFailure(exitResult)) {
             if (exitResult.failure.cause instanceof CrossSpawnSpawner.KilledBySignal)
               return { code: null, signal: exitResult.failure.cause.signal }
             return yield* exitResult.failure
           }
-          const outputError = utf8.decode(stderr.buffer).trim()
+          const outputError = yield* Fiber.join(stderr).pipe(
+            Effect.timeoutOption(DRAIN_AFTER_EXIT),
+            Effect.map(Option.getOrElse(() => "")),
+          )
           return {
             code: exitResult.success,
-            ...(exitResult.success !== 0 && outputError ? { outputError } : {}),
+            ...(outputError ? { outputError } : {}),
           }
         }),
         kill: handle.kill,
