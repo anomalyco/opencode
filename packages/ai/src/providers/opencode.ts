@@ -2,6 +2,7 @@ import { AnthropicMessages } from "../protocols/anthropic-messages.js"
 import { Gemini } from "../protocols/gemini.js"
 import { GoogleImages } from "../protocols/google-images.js"
 import { GoogleInteractions } from "../protocols/google-interactions.js"
+import { GoogleInteractionsImages } from "../protocols/google-interactions-images.js"
 import { GoogleInteractionsVideo } from "../protocols/google-interactions-video.js"
 import { MiniMaxVideo } from "../protocols/minimax-video.js"
 import { MistralChat } from "../protocols/mistral-chat.js"
@@ -56,7 +57,12 @@ export const opencode = Provider.make({
       GoogleInteractions.api.with<GoogleInteractions.NativeOptionsInput>({ ...google, metadataKey: "google" }),
       MistralChat.api.with<MistralChat.NativeOptionsInput>({ metadataKey: "mistral" }),
     ],
-    image: [OpenAIImages.api, GoogleImages.api.with(google), XAIImages.api.with(xai)],
+    image: [
+      OpenAIImages.api,
+      GoogleImages.api.with(google),
+      GoogleInteractionsImages.api.with({ ...google, metadataKey: "google" }),
+      XAIImages.api.with(xai),
+    ],
     video: [
       GoogleInteractionsVideo.api.with(google),
       XAIVideo.api.with(xai),

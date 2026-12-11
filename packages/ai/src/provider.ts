@@ -71,8 +71,12 @@ type BundleOf<C extends Catalog> = {
   }[keyof C]
 }
 
-// The API a bundled model defaults to; the provider's first language API for any other ID.
-type Bundled<A extends Apis, B extends Bundle, ID> = NamedOfKind<A, "language", ID extends keyof B ? B[ID] : never>
+// The API a bundled model defaults to for kind `K`; the provider's first API of that kind for any other ID.
+type Bundled<A extends Apis, B extends Bundle, K extends Api.Kind, ID> = NamedOfKind<
+  A,
+  K,
+  ID extends keyof B ? Extract<B[ID], KindName<A, K>> : never
+>
 
 /** The accessor each kind's models are built with: `model` for language, the kind's name for every other. */
 export type AccessorName<K extends Api.Kind> = Api.KindMap[K]["accessor"]
@@ -119,10 +123,10 @@ type KindAccessor<A extends Apis, B extends Bundle, K extends Api.Kind> = K exte
       /** A bundled model as models.dev defines it, on the API it recommends; any other ID on the first language API. */
       <
         const ID extends (keyof B & string) | (string & {}),
-        Options extends NativeOptions = OptionsOf<Bundled<A, B, ID>>,
+        Options extends NativeOptions = OptionsOf<Bundled<A, B, "language", ID>>,
       >(
         modelID: ID,
-      ): ModelOf<Bundled<A, B, ID>, Options>
+      ): ModelOf<Bundled<A, B, "language", ID>, Options>
       /** A model as `definition` defines it, on its `api` or the first language API. Nothing bundled is read. */
       <
         const Name extends KindName<A, "language"> = never,
@@ -132,12 +136,14 @@ type KindAccessor<A extends Apis, B extends Bundle, K extends Api.Kind> = K exte
         definition: Definition<Name>,
       ): ModelOf<NamedOfKind<A, "language", Name>, Options>
     }
-  : Accessor<A, K>
-
-type Accessor<A extends Apis, K extends Api.Kind> = <const Name extends KindName<A, K> = never>(
-  modelID: string,
-  options?: { readonly api?: Name },
-) => ModelOf<NamedOfKind<A, K, Name>>
+  : {
+      /** A bundled model on the API its catalog recommends; any other ID on this kind's first API. */
+      <const ID extends (keyof B & string) | (string & {})>(modelID: ID): ModelOf<Bundled<A, B, K, ID>>
+      <const Name extends KindName<A, K> = never>(
+        modelID: string,
+        options: { readonly api?: Name },
+      ): ModelOf<NamedOfKind<A, K, Name>>
+    }
 
 /** The provider options a language API's models take. */
 export type OptionsOf<T> = T extends Api.LanguageApi<string, infer Options, infer _Compact> ? Options : NativeOptions
@@ -263,7 +269,7 @@ export const make = <const A extends Apis, const C extends Catalog = {}>(declare
     const auth = credential(input, settings)
     const model = (kind: Api.Kind) => (modelID: string, definition?: Definition) => {
       const resolved =
-        kind === "language" && definition === undefined ? bundled(input.catalog ?? {}, modelID) : definition
+        definition === undefined ? bundled(input.catalog ?? {}, list(input.apis[kind]), modelID) : definition
       const api = select(input, kind, resolved?.api)
       return bind(input, settings, kind, api, auth(api.auth ?? input.auth), modelID, resolved)
     }
@@ -273,7 +279,7 @@ export const make = <const A extends Apis, const C extends Catalog = {}>(declare
       ),
       id: ProviderID.make(input.id),
       apis: input.apis,
-      models: Object.values(input.catalog ?? {}).flatMap((models) => Object.keys(models)),
+      models: [...new Set(Object.values(input.catalog ?? {}).flatMap((models) => Object.keys(models)))],
     }
     // Each accessor's types narrow `api` to its kind's names and the model to its API's; the runtime is one `bind`.
     return provider as unknown as Provider<PublicApis<A>, BundleOf<C>>
@@ -323,8 +329,14 @@ const keySource = (apiKey: Settings["apiKey"]): AuthSource | undefined =>
     : { type: "key", key: typeof apiKey === "string" ? Secret.make(apiKey) : apiKey }
 
 // Generated data, so it is trusted as a definition without decoding.
-const bundled = (catalog: Catalog, modelID: string): Definition | undefined => {
-  const api = Object.keys(catalog).find((name) => Object.hasOwn(catalog[name], modelID))
+const bundled = (
+  catalog: Catalog,
+  apis: ReadonlyArray<Api.AnyApi>,
+  modelID: string,
+): Definition | undefined => {
+  const api = apis
+    .map((item) => item.name)
+    .find((name) => Object.hasOwn(catalog, name) && Object.hasOwn(catalog[name], modelID))
   return api === undefined ? undefined : { ...(catalog[api][modelID] as Definition), api }
 }
 

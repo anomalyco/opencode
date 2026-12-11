@@ -25,6 +25,7 @@ export type Execute = Interface["execute"]
 export type MediaRequest = BaseRequest<{
   readonly id: string
   readonly provider: ProviderID
+  readonly api?: { readonly metadataKey?: string }
   readonly options?: ModelOptions
 }>
 

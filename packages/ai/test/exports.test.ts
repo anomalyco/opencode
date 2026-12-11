@@ -276,6 +276,9 @@ describe("public exports", () => {
     )
     const gemini = google({ apiKey: "fixture" })
     expect(gemini.image("imagen-4.0-generate-001", { api: "google-images" }).api.name).toBe("google-images")
+    expect(gemini.image("paper-volcano-eap", { api: "google-interactions-images" }).api.name).toBe(
+      "google-interactions-images",
+    )
     expect(gemini.speech("gemini-2.5-flash-preview-tts", { api: "google-speech" }).api.name).toBe("google-speech")
     expect(
       internal(gemini.transcription("gemini-3.5-transcribe", { api: "google-transcription" }).api).protocol.kind,
