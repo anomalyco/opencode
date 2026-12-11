@@ -4,8 +4,8 @@
 //! The sweep is loops the renderer runs by itself, so nothing lays out again per frame. Its
 //! rhythm is keyed to the run rather than to when a node mounted: [`sync`] notes when each
 //! session's run started, and a loop that mounts mid-run waits for its place (a slide's
-//! `delay`). A new label keeps the same nodes (the drum's live face keeps one key), so their
-//! loops carry on at the same phase (`LoopTrack::retime`) and the light never goes dark.
+//! `delay`). On a word change, both the outgoing and incoming drum faces share the finishing
+//! pass's exact band position so the light carries across the roll without a flash or gap.
 //!
 //! Under Reduce Motion the label stands still: Rune holds an endless slide at its midpoint
 //! (`LoopTrack::offset`), which would leave the light parked mid-word.
@@ -505,10 +505,10 @@ fn sync_with<S: TimelineHost>(s: &mut S, tx: &mut rune::Tx, check_tracked: bool)
         });
     }
     if let Some(end) = pass_end(s, &working).filter(|&end| clock >= end) {
-        // The new words' passes run from the end of the one they interrupted, where the
-        // band is out of sight: a row that mounts again picks up the same rhythm.
+        // Anchor the new steady passes to `clock` once the finishing pass clears, so switching
+        // from the finite finishing pass to the steady loop starts immediately with zero delay.
         if let Some(id) = s.active_session_id().filter(|_| end.is_finite()) {
-            working.since.insert(id.to_owned(), end);
+            working.since.insert(id.to_owned(), clock);
         }
         working.relabeled = Relabel::Steady;
         active_changed = true;
@@ -564,8 +564,11 @@ fn relabeled<S: TimelineHost>(s: &S, w: &Working, session: &str, old: &'static s
     let Relabel::Finishing { old: first, at, band } = w.relabeled else { return Relabel::Finishing { old, at: clock, band: None } };
     let Some(since) = w.since.get(session).copied() else { return w.relabeled };
     let was = band_of(s, first);
+    if ((clock - since) / was.period).floor() != ((at - since) / was.period).floor() {
+        return Relabel::Finishing { old, at: clock, band: None };
+    }
     let now = finishing(was, band, width(old), since, at);
-    Relabel::Finishing { old: first, at, band: Some(finish_pass(now, width(new), pass_phase(clock, since, was.period))) }
+    Relabel::Finishing { old: first, at: clock, band: Some(finish_pass(now, width(new), pass_phase(clock, since, was.period))) }
 }
 
 /// The rest of the pass `was` was on when its words changed `at`, over words `w` wide (or the
@@ -601,8 +604,8 @@ pub fn row<S: TimelineHost>(s: &S, p: &Pal, session: &str, live: bool, words: &'
         let w = rune::text::measure(words, &[], font, None).0;
         return rune::row().w(w).h(LINE).center_y().child(label_str(s, p, session, live, true, words));
     };
-    // Only the live face sweeps: it keeps one node across new words, so the light carries on
-    // over them. A face rolling out is a fresh node whose loops would only wait unseen.
+    // Each face keeps a stable key (`{key}.f{p}`): outgoing faces retain their synchronized
+    // shimmer as they roll through the top mask instead of flashing dark on frame 0.
     opencode_ui::drum::Drum::new(format!("status/{key}"), words, font, p.muted)
         .reduced(s.reduced_motion())
         .face(&|w, is_live| label_str(s, p, session, live, is_live, w))
@@ -636,32 +639,44 @@ pub fn width(label: &str) -> f32 {
     rune::text::measure(label, &[], UI, None).0
 }
 
-/// The label in its ink (Working's weak ink while `on`), with the sweep over it when `sweep`
-/// too, unless motion is reduced.
-fn label_str<S: TimelineHost>(s: &S, p: &Pal, session: &str, on: bool, sweep: bool, words: &str) -> El {
+/// The label in its ink (Working's weak ink while `on`), with the synchronized sweep over it
+/// (including outgoing drum faces while a relabel finishes or fades out), unless motion is reduced.
+fn label_str<S: TimelineHost>(s: &S, p: &Pal, session: &str, on: bool, is_live: bool, words: &str) -> El {
     let (weak, strong) = colors(p);
-    let reduced_active = on && sweep && s.reduced_motion();
+    let reduced_active = on && is_live && s.reduced_motion();
     let (font, ink) = if reduced_active { (UI_MED, strong) } else if on { (UI, weak) } else { (UI, p.muted) };
     let base = rune::row().key("label").w_full().h(LINE).child(text(words.to_owned()).key("a").font(font).color(ink));
-    if !on || !sweep || words.is_empty() || s.reduced_motion() {
-        return base;
-    }
-    let clock = s.working_state().poll_clock();
-    let run = Run { since: s.working_state().since.get(session).copied().unwrap_or(clock), now: clock };
-    let lit = weak.mix(strong, s.knobs().get(&WORKING_INTENSITY));
-    let w = width(words);
-    let mut b = band_of(s, words);
-    // The sweep's finishing pass is the active session's (`sync`): another session drawn
-    // beside it keeps its own rhythm. The pass carries on over the words the slot shows now,
-    // never the words it showed before.
-    let relabeled = if s.active_session_id() == Some(session) { s.working_state().relabeled } else { Relabel::Steady };
-    if let Relabel::Finishing { old, at, band } = relabeled {
-        let was = band_of(s, old);
-        if ((clock - run.since) / was.period).floor() == ((at - run.since) / was.period).floor() {
-            b = finishing(was, band, w, run.since, at);
+    if !on || words.is_empty() || s.reduced_motion() { return base; }
+    let wstate = s.working_state();
+    let (clock, since) = (wstate.poll_clock(), wstate.since.get(session).copied());
+    let run = Run { since: since.unwrap_or(clock), now: clock };
+    let relabeled = if s.active_session_id() == Some(session) { wstate.relabeled } else { Relabel::Steady };
+    let finishing_pass = match relabeled {
+        Relabel::Finishing { old, at, band } => {
+            let was = band_of(s, old);
+            let pass = ((at - run.since) / was.period).floor();
+            (((clock - run.since) / was.period).floor() == pass).then(|| {
+                let end = run.since + (pass + 1.0) * was.period;
+                (finishing(was, band, width(words), run.since, at), at, pass_phase(at, run.since, was.period), end - at)
+            })
         }
+        Relabel::Steady => None,
+    };
+    if !is_live && finishing_pass.is_none() && since.is_some() { return base; }
+    let lit = weak.mix(strong, s.knobs().get(&WORKING_INTENSITY));
+    if let Some((b, at, p_at, rem)) = finishing_pass {
+        if !rem.is_finite() || rem <= 1e-3 {
+            // Sweep has effectively finished (<= 1 ms left): drop the outgoing shimmer cleanly
+            // instead of retaining its steady loop 1 frame out of phase with the incoming face.
+            return if is_live { base.child(sheen(run, words, font, lit, b)) } else { base };
+        }
+        let here = b.x0 + p_at * (b.x1 - b.x0);
+        // Per-relabel key so outgoing & incoming faces both mount fresh at `loop_start` (`t + dt`)
+        // instead of `retime_with_times` restarting an existing track 1 frame early at `t`.
+        let key = format!("sheen-fin-{:x}", at.to_bits());
+        return base.child(sheen_slide(&key, words, font, lit, Band { x0: here, period: rem, ..b }, 0.0, Some(1)));
     }
-    base.child(sheen(run, words, font, lit, b))
+    base.child(sheen(run, words, font, lit, band_of(s, words)))
 }
 
 /// Another running label in the Working label's light (Desktop's `TextShimmer`, as a running
@@ -760,16 +775,21 @@ fn sweep(run: Run, words: &str, font: TextStyle, base: El, lit: Color, b: Band) 
 
 /// The sweep's window over a label laid out at its parent's start.
 fn sheen(run: Run, words: &str, font: TextStyle, lit: Color, b: Band) -> El {
+    sheen_slide("sheen", words, font, lit, b, run.delay(b.period), None)
+}
+
+fn sheen_slide(key: &str, words: &str, font: TextStyle, lit: Color, b: Band, delay: f64, times: Option<u32>) -> El {
     let w = b.width;
     let (a, c) = (b.x0 / w, b.x1 / w);
-    let delay = run.delay(b.period);
-    let spec = |x0: f32, x1: f32| LoopSpec { delay, ..LoopSpec::slide(b.period, [x0, 0.0], [x1, 0.0]).easing(Easing::LINEAR).fps(SHEEN_FPS) };
-    // Keep the counter-sliding child and its text leaf unkeyed under `.key("sheen")` so Rune's
+    let spec = |from: f32, to: f32| LoopSpec { delay, ..LoopSpec::slide(b.period, [from, 0.0], [to, 0.0]).easing(Easing::LINEAR).fps(SHEEN_FPS) };
+    // Keep the counter-sliding child and its text leaf unkeyed under `.key(key)` so Rune's
     // `SlideKind::Counter` (`counter_has_rewind_target`) stays false and never rejects `loop_step`
     // under Rewind while positional identity preserves `LoopTrack::retime` across label updates.
-    let copy = el().absolute(0.0, 0.0).w(w).h_full().transition(rune::Transition::none()).instant_changes().looping(spec(-a, -c))
+    let mut copy = el().absolute(0.0, 0.0).w(w).h_full().transition(rune::Transition::none()).instant_changes().looping(spec(-a, -c))
         .child(text(words.to_owned()).font(font).color(lit).absolute(0.0, 0.0));
-    el().key("sheen").absolute(0.0, 0.0).w(w).h_full().clip_fade_x(b.soft).transition(rune::Transition::none()).instant_changes().looping(spec(a, c)).child(copy)
+    let mut mask = el().key(key).absolute(0.0, 0.0).w(w).h_full().clip_fade_x(b.soft).transition(rune::Transition::none()).instant_changes().looping(spec(a, c));
+    if let Some(n) = times { copy = copy.loop_times(n); mask = mask.loop_times(n); }
+    mask.child(copy)
 }
 
 /// Semantic resting and peak shimmer inks (`p.muted` sweeping to `p.text`), passing WCAG AA in

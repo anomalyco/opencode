@@ -4,9 +4,9 @@
 //! lives in `EDGE_X` (12 pt trailing padding). Faces sit one line plus one pad apart, so the
 //! face before rests just past the top ramp's clear end and the next just past the bottom's.
 //!
-//! The live face keeps one key (`{key}.live`) as the words change: it moves to the new face's
-//! place at once and the outgoing words take a fresh node. Whatever runs inside the live face
-//! (a shimmer's loops) carries on across a change instead of starting over.
+//! Each face keeps its own stable key (`{key}.f{p}`) for its full lifetime: the outgoing face
+//! stays mounted in place while rolling out through the top fade mask, and the incoming face
+//! mounts cleanly below the bottom mask without teleporting an existing key across `+pitch`.
 //!
 //! Width springs directly to the new text's width on the same frame the reel starts rolling
 //! (`SLIDE` + `width_leads`). The reel runs on an interruptible `Live<[f32; 2]>` track so
@@ -255,7 +255,7 @@ impl<'a> Drum<'a> {
                 }
             };
             let face_y = (*p - base) as f32 * pitch + WORD_PAD;
-            let face_key = if is_live { format!("{}.live", self.key) } else { format!("{}.f{p}", self.key) };
+            let face_key = format!("{}.f{p}", self.key);
             // Keep each face at its own natural width (`fw`) even when `slot` shrinks: `slot` owns
             // the trailing `clip_fade_linear` mask, so an outgoing wider face wipes smoothly as
             // `slot` glides narrower instead of snapping to the new target width on frame 0.
@@ -267,7 +267,7 @@ impl<'a> Drum<'a> {
                 .h(line)
                 .center_y()
                 .transition(Transition::none())
-                // The live face jumps to its new place with the words; the reel rolls it.
+                // Faces stay pinned to their reel slot while the reel rolls them and the slot glides width.
                 .instant_changes()
                 .child(face_el);
             strip = strip.child(face_box);
