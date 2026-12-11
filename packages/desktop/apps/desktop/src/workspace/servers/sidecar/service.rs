@@ -402,25 +402,45 @@ impl Drop for ContenderPool {
     }
 }
 
+/// `STATUS_ILLEGAL_INSTRUCTION`: how Windows reports what Unix reports as `SIGILL`
+/// (`packages/client/src/service-contender.ts:18-19`, `opencode#70027`).
+const WINDOWS_ILLEGAL_INSTRUCTION: u32 = 0xC000_001D;
+
 fn contender_failure(status: ExitStatus, stderr: &str) -> String {
-    let base = match status.code() {
-        Some(code) => opencode_i18n::t!("rune.sidecar.exitedWithCode", code = code),
+    let (base, unsupported_cpu) = match status.code() {
+        Some(code) if code as u32 == WINDOWS_ILLEGAL_INSTRUCTION => {
+            let code = code as u32;
+            (opencode_i18n::t!("rune.sidecar.exitedWithCode", code = code), true)
+        }
+        Some(code) => (opencode_i18n::t!("rune.sidecar.exitedWithCode", code = code), false),
         None => {
             #[cfg(unix)]
             {
                 use std::os::unix::process::ExitStatusExt;
                 match status.signal() {
-                    Some(sig) => opencode_i18n::t!("rune.sidecar.terminatedBySignal", signal = sig),
-                    None => opencode_i18n::t!("rune.sidecar.terminatedUnexpectedly").to_owned(),
+                    Some(sig) if sig == libc::SIGILL => (
+                        opencode_i18n::t!("rune.sidecar.terminatedBySignal", signal = "SIGILL"),
+                        true,
+                    ),
+                    Some(sig) => (
+                        opencode_i18n::t!("rune.sidecar.terminatedBySignal", signal = sig),
+                        false,
+                    ),
+                    None => (opencode_i18n::t!("rune.sidecar.terminatedUnexpectedly").to_owned(), false),
                 }
             }
             #[cfg(not(unix))]
             {
-                opencode_i18n::t!("rune.sidecar.terminatedUnexpectedly").to_owned()
+                (opencode_i18n::t!("rune.sidecar.terminatedUnexpectedly").to_owned(), false)
             }
         }
     };
-    if stderr.is_empty() { base } else { format!("{base}\n{stderr}") }
+    let message = if unsupported_cpu {
+        format!("{base}{}", opencode_i18n::t!("rune.sidecar.unsupportedCpuHint"))
+    } else {
+        base
+    };
+    if stderr.is_empty() { message } else { format!("{message}\n{stderr}") }
 }
 
 /// Whether a repeated spawn/replace loop inside one `ensure` call has already been surfaced to the UI.

@@ -680,10 +680,20 @@ fn registration_file(reuse: bool, isolated: bool, env: Option<&BTreeMap<String, 
 /// BackgroundService.ensure (packages/desktop/src/main/service/background-service.ts:52-156).
 fn ensure_service(mode: ConnectMode, policy: VersionPolicy, disposed: &AtomicBool) -> Result<ConnectedService, String> {
     let (reuse, isolated) = server_flags();
-    let env = shell_env::service_env(isolated);
+    let mut env = shell_env::service_env(isolated);
     let resolved = cli::resolve(&env, isolated)?;
     let file =
         registration_file(reuse, isolated, Some(&env)).ok_or_else(|| "Could not resolve service registration path".to_owned())?;
+    if let Some(saved) = shell_env::saved_service_env(&file, &env)
+        && !saved.is_empty()
+    {
+        let keys: Vec<&str> = saved.keys().map(String::as_str).collect();
+        eprintln!(
+            "opencode-rune: applying saved background service env keys: {}",
+            keys.join(", ")
+        );
+        shell_env::apply_saved_service_env(&mut env, saved);
+    }
 
     let bundled_version = if reuse || !resolved.bundled { None } else { resolved.version.clone() };
     let version = match policy {

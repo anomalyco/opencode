@@ -5,8 +5,8 @@
 #![forbid(unsafe_code)]
 
 use std::collections::BTreeMap;
-#[cfg(unix)]
-use std::path::Path;
+use std::ffi::OsString;
+use std::path::{Path, PathBuf};
 #[cfg(unix)]
 use std::sync::OnceLock;
 #[cfg(unix)]
@@ -130,6 +130,67 @@ fn apply_loopback_no_proxy(env: &mut BTreeMap<String, String>) {
     };
     env.insert("NO_PROXY".into(), joined.clone());
     env.insert("no_proxy".into(), joined);
+}
+
+/// Resolves the CLI's config directory (`packages/desktop/src/main/service/service-options.ts:50-52`,
+/// `opencode#70010`): `OPENCODE_CONFIG_DIR`, else `<XDG_CONFIG_HOME || <home>/.config>/opencode`.
+fn config_dir_with(var: impl Fn(&str) -> Option<OsString>) -> Option<PathBuf> {
+    if let Some(custom) = var("OPENCODE_CONFIG_DIR").filter(|v| !v.is_empty()) {
+        return Some(PathBuf::from(custom));
+    }
+    let base = var("XDG_CONFIG_HOME")
+        .filter(|v| !v.is_empty())
+        .map(PathBuf::from)
+        .or_else(|| rune::dirs::home_from(&var).map(|home| home.join(".config")))?;
+    Some(base.join("opencode"))
+}
+
+#[derive(serde::Deserialize)]
+struct SavedServiceConfig {
+    #[serde(default)]
+    env: Option<BTreeMap<String, String>>,
+}
+
+/// Reads the environment saved with `opencode service set env` from the CLI's config directory
+/// beside `registration`'s filename (`service.json` or `service-local.json`), dropping
+/// `XDG_STATE_HOME` so a saved state directory cannot move the registration away from Desktop
+/// (`packages/desktop/src/main/service/service-options.ts:36-48`, `opencode#70010`).
+pub(super) fn saved_service_env(
+    registration: &Path,
+    base_env: &BTreeMap<String, String>,
+) -> Option<BTreeMap<String, String>> {
+    let name = registration.file_name()?;
+    let config_dir = config_dir_with(|key| super::lookup_env(Some(base_env), key))?;
+    let text = std::fs::read_to_string(config_dir.join(name)).ok()?;
+    let mut saved = serde_json::from_str::<SavedServiceConfig>(&text).ok()?.env?;
+    // Like the CLI, keep the state directory Desktop looks in: a saved one would move the
+    // registration away from it.
+    saved.retain(|k, _| {
+        !k.is_empty()
+            && if cfg!(windows) {
+                !k.eq_ignore_ascii_case("XDG_STATE_HOME")
+            } else {
+                k != "XDG_STATE_HOME"
+            }
+    });
+    Some(saved)
+}
+
+/// Merges saved service environment variables into `env` for spawning `opencode serve --service`.
+/// Bun reads startup variables such as `NODE_EXTRA_CA_CERTS` only when the process starts, so
+/// they must be present in the spawn environment
+/// (`packages/desktop/src/main/service/service-options.ts:21-23`).
+pub(super) fn apply_saved_service_env(
+    env: &mut BTreeMap<String, String>,
+    saved: BTreeMap<String, String>,
+) {
+    for (k, v) in saved {
+        #[cfg(windows)]
+        env.retain(|existing, _| !existing.eq_ignore_ascii_case(&k));
+        env.insert(k, v);
+    }
+    // Keep loopback bypasses intact if the saved env also overrides NO_PROXY / no_proxy.
+    apply_loopback_no_proxy(env);
 }
 
 #[cfg(unix)]

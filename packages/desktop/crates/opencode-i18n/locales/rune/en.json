@@ -639,6 +639,7 @@
   "rune.sidecar.exitedWithCode": "Server process exited with code {{code}}",
   "rune.sidecar.terminatedBySignal": "Server process terminated by signal {{signal}}",
   "rune.sidecar.terminatedUnexpectedly": "Server process terminated unexpectedly",
+  "rune.sidecar.unsupportedCpuHint": ". If this happens on every start, this CPU may be too old for OpenCode: https://opencode.ai/docs/troubleshooting#illegal-instruction-at-startup",
   "rune.sidecar.startTimedOut": "Timed out waiting for the background service to start",
   "rune.sidecar.competing": "Another OpenCode instance may be competing for the local background service.",
   "rune.sidecar.retrying": "Retrying local background service startup (attempt #{{attempt}}). Another OpenCode instance may be replacing it.",
