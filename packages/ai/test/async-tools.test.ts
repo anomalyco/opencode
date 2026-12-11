@@ -4,6 +4,7 @@ import { ai, Message, TextPart, tool, ToolCallPart } from "../src/effect.js"
 import { AnthropicMessages } from "../src/protocols/anthropic-messages.js"
 import * as OpenAIResponses from "../src/protocols/openai-responses.js"
 import { Auth } from "../src/route/auth.js"
+import { OpenAI } from "../src/providers/openai.js"
 import { compileRequest } from "../src/route/client.js"
 import { normalizeToolHistory } from "../src/tool-history.js"
 import { it } from "./lib/effect.js"
@@ -231,6 +232,14 @@ describe("async tools", () => {
   it.effect("accepts a running result and a later final result without adding a missing one", () =>
     Effect.sync(() => {
       expect(normalizeToolHistory(weatherMessages)).toBe(weatherMessages)
+    }),
+  )
+
+  it.effect("the bundled catalog marks GPT-6 on OpenAI Responses as taking async tools", () =>
+    Effect.sync(() => {
+      const provider = OpenAI.openai({ apiKey: "test" })
+      expect(provider.model("gpt-6-luna").capabilities?.tools?.async).toBe(true)
+      expect(provider.model("gpt-5.6").capabilities?.tools?.async).toBeUndefined()
     }),
   )
 })
