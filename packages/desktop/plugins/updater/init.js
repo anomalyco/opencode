@@ -370,7 +370,8 @@ module.exports = plugin.defineWindow((ctx) => {
     });
 
     // What's New after an update (`whats-new-machine.ts`). Skip loading `whatsnew.js` on
-    // unchanged versions, first runs, and disabled release notes (same transition as `whatsnew.init`).
+    // unchanged versions, first runs, disabled release notes, and dev builds (same transition as
+    // `whatsnew.init`).
     const previous = asObject(seen.Get());
     const previousVersion = typeof previous.version === "string" ? previous.version : null;
     const previousTag = typeof previous.tag === "string" && previous.tag.trim() !== "" ? previous.tag.trim() : null;
@@ -380,7 +381,7 @@ module.exports = plugin.defineWindow((ctx) => {
     if (!App.Version || previousVersion === App.Version) {
         whatsState = { status: "done" };
         startEffects = [];
-    } else if (!previousVersion || !notesEnabled) {
+    } else if (!previousVersion || !notesEnabled || App.Channel === "dev" || getWhatsNew().isDevVersion(App.Version)) {
         whatsState = { status: "done" };
         startEffects = [{ type: "mark-seen", version: App.Version, tag: previousTag }];
     } else {
@@ -389,6 +390,7 @@ module.exports = plugin.defineWindow((ctx) => {
             previousVersion,
             previousTag,
             enabled: notesEnabled,
+            channel: App.Channel,
         });
     }
     let timer = null;
@@ -429,6 +431,7 @@ module.exports = plugin.defineWindow((ctx) => {
                     dispatchWhatsNew({
                         type: "loaded",
                         tag: resolved.tag,
+                        published: resolved.published,
                         content: {
                             highlights: resolved.highlights,
                         },
