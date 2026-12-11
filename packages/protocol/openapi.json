@@ -21455,9 +21455,6 @@
               "sqlite_fts": {
                 "type": "boolean"
               },
-              "litellm": {
-                "type": "boolean"
-              },
               "portkey": {
                 "type": "boolean"
               },
@@ -21465,9 +21462,6 @@
                 "type": "boolean"
               },
               "browser_stream_tunnel": {
-                "type": "boolean"
-              },
-              "identities": {
                 "type": "boolean"
               },
               "rich_media": {
