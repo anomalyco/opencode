@@ -19,6 +19,14 @@ const SWEEP_INTERVAL_SECS: f64 = 35.0;
 #[cfg(not(target_arch = "wasm32"))]
 const INPUT_QUIET_SECS: f64 = 0.5;
 
+/// Window after an `input_waiting` poll during which `InputActivity` retains its timestamp.
+/// Windows keeps `2.0 s` so active `SegmentHeap` compaction can enforce `>= 2.0 s` input
+/// quiescence while `ActiveTrim` keeps its `0.5 s` burst deferral.
+#[cfg(target_os = "windows")]
+const INPUT_RETENTION_SECS: f64 = 2.0;
+#[cfg(all(not(target_arch = "wasm32"), not(target_os = "windows")))]
+const INPUT_RETENTION_SECS: f64 = INPUT_QUIET_SECS;
+
 /// Debounce delay (seconds) before running an accelerated post-drop sweep.
 #[cfg(all(not(target_arch = "wasm32"), not(any(target_os = "windows", target_os = "macos"))))]
 pub(super) const FAST_DROP_DELAY_SECS: f64 = 5.0;
@@ -29,7 +37,8 @@ pub(super) const FAST_DROP_DELAY_SECS: f64 = 5.0;
 const PERIODIC_PURGE_MIN_GAP: std::time::Duration = std::time::Duration::from_secs(25);
 
 /// Explicit per-window recent-input state stored in a `Cell` on `SweepSlot` so keystrokes never
-/// bump `SWEEP`'s tracked version stamp and quiet intermediate polls do not erase the 0.5 s window.
+/// bump `SWEEP`'s tracked version stamp and quiet intermediate polls do not erase the retention
+/// window (`0.5 s` for `ActiveTrim`, `2.0 s` on Windows for active `SegmentHeap` compaction).
 #[cfg(not(target_arch = "wasm32"))]
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub(super) enum InputActivity {
@@ -49,8 +58,17 @@ pub(super) enum InputEvent {
 
 #[cfg(not(target_arch = "wasm32"))]
 impl InputActivity {
+    fn is_within(self, now: f64, secs: f64) -> bool {
+        matches!(self, Self::Recent { at } if now >= at && now - at < secs)
+    }
+
     pub(super) fn is_recent(self, now: f64) -> bool {
-        matches!(self, Self::Recent { at } if now >= at && now - at < INPUT_QUIET_SECS)
+        self.is_within(now, INPUT_QUIET_SECS)
+    }
+
+    #[cfg(target_os = "windows")]
+    pub(super) fn is_quiet_for(self, now: f64, secs: f64) -> bool {
+        !self.is_within(now, secs)
     }
 }
 
@@ -60,7 +78,7 @@ pub(super) fn step_input_activity(state: &mut InputActivity, event: InputEvent) 
         (_, InputEvent::Rested) => InputActivity::Quiet,
         (_, InputEvent::Poll { now, input_waiting: true }) => InputActivity::Recent { at: now },
         (cur @ InputActivity::Recent { .. }, InputEvent::Poll { now, input_waiting: false })
-            if cur.is_recent(now) =>
+            if cur.is_within(now, INPUT_RETENTION_SECS) =>
         {
             cur
         }

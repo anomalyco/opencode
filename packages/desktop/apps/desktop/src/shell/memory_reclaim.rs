@@ -32,8 +32,9 @@ use crate::{App, Route, files, windows};
 /// `baseline_retained` stores Linux anonymous resident memory (`RssAnon`, falling back to total
 /// resident) sampled right after a forced purge (or first active sweep after start/rest) so static
 /// driver/VRAM mappings do not pin the 60 s high-overhead branch. Windows uses `SegmentHeap`
-/// (compacted strictly on all-windows-idle `App::on_rest`; PR #2496, #2685, #2712) and macOS
-/// relies on `libmalloc` auto-scavenging (PR #2814).
+/// (off-UI `HeapOptimizeResources + HeapCompact` gated in `maintenance::win_optimize`, plus
+/// all-windows-idle `App::on_rest`; PR #2496, #2685, #2712) and macOS relies on `libmalloc`
+/// auto-scavenging (PR #2814).
 #[cfg(all(not(target_arch = "wasm32"), not(any(target_os = "windows", target_os = "macos"))))]
 mod linux_purge;
 
@@ -75,7 +76,7 @@ fn record_input_activity(s: &mut App, event: InputEvent) -> InputActivity {
 
 fn run_periodic_sweep(s: &mut App, now: f64, input_waiting: bool) {
     let mode = take_periodic_mode(s, now, input_waiting);
-    sweep_all(s, mode, input_waiting);
+    sweep_all(s, mode, now, input_waiting);
     #[cfg(all(not(target_arch = "wasm32"), not(any(target_os = "windows", target_os = "macos"))))]
     linux_purge::run_active_purge(linux_purge::SweepKind::Periodic);
 }
@@ -113,6 +114,10 @@ pub(crate) fn poll(s: &mut App, tx: &mut rune::Tx, changed: bool) {
     let now = *s.clock;
     let active = changed || !s.running.is_empty();
     let input_waiting = tx.input_waiting();
+    #[cfg(target_os = "windows")]
+    if input_waiting {
+        maintenance::note_windows_input_activity();
+    }
     #[cfg(not(target_arch = "wasm32"))]
     let last_input = record_input_activity(s, InputEvent::Poll { now, input_waiting });
     let prev = s.kernel.slots.try_untracked(&SWEEP).map_or(MemorySweep::Rested, |sl| sl.phase);
@@ -137,7 +142,7 @@ pub(crate) fn poll(s: &mut App, tx: &mut rune::Tx, changed: bool) {
     if next != prev { commit_phase(s, prev, next, now); }
     match effect {
         SweepEffect::None if matches!(next, MemorySweep::Rested) && take_rested_due(s, now, tx) => {
-            sweep_all(s, SweepMode::Maintenance, false);
+            sweep_all(s, SweepMode::Maintenance, now, false);
         }
         SweepEffect::None => {}
         #[cfg(any(target_arch = "wasm32", not(any(target_os = "windows", target_os = "macos"))))]
@@ -150,7 +155,7 @@ pub(crate) fn poll(s: &mut App, tx: &mut rune::Tx, changed: bool) {
         }
         #[cfg(all(not(target_arch = "wasm32"), not(any(target_os = "windows", target_os = "macos"))))]
         SweepEffect::RunFastDrop { epoch } if linux_purge::claim_fast_sweep(epoch) => {
-            sweep_all(s, SweepMode::Active, input_waiting);
+            sweep_all(s, SweepMode::Active, now, input_waiting);
             linux_purge::run_active_purge(linux_purge::SweepKind::FastDrop);
         }
         #[cfg(all(not(target_arch = "wasm32"), not(any(target_os = "windows", target_os = "macos"))))]
@@ -164,16 +169,18 @@ pub(crate) fn rest_all(s: &mut App, tx: &mut rune::Tx) -> bool {
     #[cfg(not(target_arch = "wasm32"))]
     let _ = record_input_activity(s, InputEvent::Rested);
     reset_on_rest(s);
-    sweep_all(s, SweepMode::FullRest, false);
+    sweep_all(s, SweepMode::FullRest, tx.clock(), false);
     opencode_storage::trim_cold();
     #[cfg(all(not(target_arch = "wasm32"), not(any(target_os = "windows", target_os = "macos"))))]
     {
         crate::purge_free_pages();
         linux_purge::note_full_rest();
     }
-    #[cfg(windows)]
-    if win_compact::on_event(&Tracked::untracked(&s.window).id, true) {
-        crate::purge_free_pages();
+    #[cfg(target_os = "windows")]
+    if win_compact::on_event(&Tracked::untracked(&s.window).id, true)
+        && maintenance::can_windows_rest_compact()
+        && crate::purge_free_pages()
+    {
         maintenance::on_windows_full_rest();
     }
     crate::shell::perf::on_rest(s, tx);
@@ -273,7 +280,8 @@ pub(crate) fn on_tab_closed(s: &mut App, server: &ServerKey, id: &str, was_shown
     }
     #[cfg(all(not(target_arch = "wasm32"), not(any(target_os = "windows", target_os = "macos"))))]
     {
-        // Windows skips tab-close compaction (`HeapCompact` runs on all-windows-idle `on_rest`);
+        // Windows skips synchronous tab-close compaction (active off-UI `HeapCompact` runs via
+        // `maintenance::win_optimize` and all-windows-idle compaction runs on `on_rest`);
         // macOS relies on `libmalloc` auto-scavenging. On Linux this runs `mi_collect(true)`.
         crate::collect_thread_heap();
         linux_purge::note_external_purge();
@@ -296,7 +304,7 @@ struct SweepAccum {
     rest_search: bool,
 }
 
-fn sweep_all(s: &mut App, mode: SweepMode, input_waiting: bool) {
+fn sweep_all(s: &mut App, mode: SweepMode, now: f64, input_waiting: bool) {
     let full_rest = mode == SweepMode::FullRest;
     let other_unreported = windows::any_other_window_unreported(&Tracked::untracked(&s.window).id);
     let initial_active = crate::servers::runtime::active(s).clone();
@@ -340,7 +348,7 @@ fn sweep_all(s: &mut App, mode: SweepMode, input_waiting: bool) {
         }
         s.kernel.slots.get(&crate::app::MATH).rest();
     }
-    run_tail_hooks(s, mode, &acc.kept_ids, input_waiting);
+    run_tail_hooks(s, mode, &acc.kept_ids, now, input_waiting);
     if matches!(mode, SweepMode::FullRest | SweepMode::Maintenance) {
         opencode_kit::model::release_tls_zstd_contexts();
     }

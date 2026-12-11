@@ -58,10 +58,12 @@
 //!    popovers, flyouts, pill menus, active Settings page, and visible window-edge slots).
 //! 9. **`plugin_host::runtime::precompile::evict_unused_ready`** — drops unused `State::Ready`
 //!    precompiled bytecode bundles (retaining only `Wait::Next` on maintenance; all on `FullRest`).
-//! 10. **Windows `optimize_windows_heaps_bg`** (`#[cfg(windows)]`) — schedules
-//!     `HeapSetInformation(NULL, HeapOptimizeResources, ...)` (without `HeapCompact`) off the UI
-//!     thread under one process-wide cooldown (~90 s cadence across both active and maintenance
-//!     sweeps) when `!input_waiting`.
+//! 10. **Windows `win_optimize`** (`#[cfg(target_os = "windows")]`) — paces off-UI
+//!     `HeapSetInformation(NULL, HeapOptimizeResources, ...)` plus gated
+//!     `HeapCompact(GetProcessHeap(), 0)` under a shared 90 s process-wide compaction cooldown
+//!     (coordinated with `App::on_rest`) when user input has been quiet for `>= 2.0 s` and
+//!     either `Maintenance` excess `SegmentHeap` overhead `>= 24 MiB` / live drop `>= 8 MiB` or
+//!     `Active` sharp live drop `>= 16 MiB`.
 //!
 //! Intentionally kept strictly `full_rest`-only:
 //! - Active-server `MdStore` encoded-byte eviction (`md_bytes`): spinner redraws bump `frame`
@@ -79,7 +81,7 @@
 //! - `diagram.rest()` / `MATH.rest()`: stays gated on empty tabs during `full_rest`.
 
 mod media;
-#[cfg(windows)]
+#[cfg(target_os = "windows")]
 mod win_optimize;
 
 use std::collections::HashSet;
@@ -267,6 +269,7 @@ pub(super) fn run_tail_hooks(
     s: &mut App,
     mode: SweepMode,
     kept_ids: &HashSet<String>,
+    now: f64,
     input_waiting: bool,
 ) {
     super::trim::trim_caches_post_sweep(s, mode);
@@ -299,14 +302,17 @@ pub(super) fn run_tail_hooks(
                 &|id| kept_ids.contains(id),
             );
             let _ = crate::plugin_host::PluginHostFeature::step_active_gc(s, input_waiting);
-            #[cfg(windows)]
-            win_optimize::on_sweep(true, input_waiting);
+            #[cfg(target_os = "windows")]
+            win_optimize::on_sweep(
+                win_optimize::SweepKind::Maintenance,
+                windows_input_quiet(s, now, input_waiting),
+            );
         }
         SweepMode::Active => {
             super::trim::trim_session_view_tls_active(s, kept_ids);
             rune_kit::markdown::trim_unused();
             rune_kit::syntax::trim_unused();
-            storage_cold_trim::on_active_sweep(*s.clock);
+            storage_cold_trim::on_active_sweep(now);
             let _ = crate::plugin_host::PluginHostFeature::trim_source_images_active(s);
             let _ = crate::plugin_host::PluginHostFeature::prune_caches(
                 s,
@@ -314,8 +320,11 @@ pub(super) fn run_tail_hooks(
                 false,
             );
             let _ = crate::plugin_host::PluginHostFeature::step_active_gc(s, input_waiting);
-            #[cfg(windows)]
-            win_optimize::on_sweep(false, input_waiting);
+            #[cfg(target_os = "windows")]
+            win_optimize::on_sweep(
+                win_optimize::SweepKind::Active,
+                windows_input_quiet(s, now, input_waiting),
+            );
         }
     }
 }
@@ -382,7 +391,26 @@ mod storage_cold_trim {
     }
 }
 
-#[cfg(windows)]
+#[cfg(target_os = "windows")]
+fn windows_input_quiet(s: &App, now: f64, input_waiting: bool) -> bool {
+    !input_waiting
+        && s.kernel
+            .slots
+            .try_untracked(&super::SWEEP)
+            .is_none_or(|sl| sl.last_input.get().is_quiet_for(now, win_optimize::INPUT_QUIET_SECS))
+}
+
+#[cfg(target_os = "windows")]
+pub(super) fn note_windows_input_activity() {
+    win_optimize::note_input_activity();
+}
+
+#[cfg(target_os = "windows")]
+pub(super) fn can_windows_rest_compact() -> bool {
+    win_optimize::can_rest_compact()
+}
+
+#[cfg(target_os = "windows")]
 pub(super) fn on_windows_full_rest() {
     win_optimize::on_full_rest();
 }
