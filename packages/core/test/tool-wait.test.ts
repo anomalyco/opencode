@@ -13,7 +13,7 @@ import { SessionInbox } from "@opencode/core/session/inbox"
 import { SessionMessage } from "@opencode/core/session/message"
 import { Tool } from "@opencode/core/tool"
 import { modelTools } from "@opencode/core/tool/model-policy"
-import { offersWait, startedHint } from "@opencode/core/tool/wait-guidance"
+import { startedHint } from "@opencode/core/tool/wait-guidance"
 import { WaitTool } from "@opencode/core/tool/plugin/wait"
 import { ToolOutput } from "@opencode/core/tool-output"
 import { SessionEvent } from "@opencode/schema/session-event"
@@ -106,16 +106,10 @@ const DESCRIPTION =
 
 describe("WaitTool", () => {
   const off = makeEnv("")
-  off.it.live("is not registered without full Code Mode, and subagents hide it", () =>
+  off.it.live("is not registered without full Code Mode, and no session hides it", () =>
     Effect.gen(function* () {
       expect(yield* registerWait).toBeUndefined()
-      expect(modelTools({ websearch: false, fullCodeMode: true, subagent: true }).hidden.has("wait")).toBe(true)
-      expect(modelTools({ websearch: false, fullCodeMode: true, subagent: false }).hidden.has("wait")).toBe(false)
-      // Only a top-level full Code Mode session is offered `wait`.
-      expect(offersWait({ fullCodeMode: true })).toBe(true)
-      expect(offersWait({ fullCodeMode: true, subagent: false })).toBe(true)
-      expect(offersWait({ fullCodeMode: false })).toBe(false)
-      expect(offersWait({ fullCodeMode: true, subagent: true })).toBe(false)
+      expect(modelTools({ websearch: false, fullCodeMode: true }).hidden.has("wait")).toBe(false)
       // Image and video generation close their start result with this sentence.
       expect(startedHint(true)).toBe("Keep working on other tasks, or call `wait` when you have nothing else to do.")
       expect(startedHint(false)).toContain("end your response")
@@ -174,20 +168,6 @@ describe("WaitTool", () => {
       expect(background).toContain("`wait`")
       expect(background).not.toContain("end your turn")
 
-      // A subagent is not offered `wait`, so its receipt keeps the guidance that sends it to the end of the turn.
-      const subagentRun = yield* execute(
-        { ...ctxFor(session.id), subagent: true },
-        () =>
-          Deferred.await(gate2).pipe(
-            Effect.as({ content: [{ type: "text" as const, text: "child" }], output: "child", metadata: {} }),
-          ),
-        { background: true },
-      )
-      const subagentBackground = subagentRun.content.find((part) => part.type === "text")?.text ?? ""
-      expect(subagentBackground).toContain("end your turn")
-      expect(subagentBackground).not.toContain("`wait`")
-      yield* jobs.cancel(String(subagentRun.metadata?.jobID), { quiet: true })
-
       // Holding is the deterministic point where `wait` is blocked on the jobs, so the gate cannot race it.
       const holding = yield* Deferred.make<void>()
       const waiting = yield* Effect.forkChild(
@@ -211,6 +191,55 @@ describe("WaitTool", () => {
       expect(notices.filter((notice) => notice.metadata?.jobID === id1)).toHaveLength(0)
 
       yield* jobs.cancel(id2, { quiet: true })
+    }),
+  )
+
+  env.it.live("waits on a subagent's own background work", () =>
+    Effect.gen(function* () {
+      const waitTool = yield* registerWait
+      const jobs = yield* Job.Service
+      const sessions = yield* Session.Service
+      const { execute, notices } = yield* env.run
+      const parent = yield* sessions.create({
+        title: "wait-parent",
+        location: { directory: AbsolutePath.make("/project") },
+      })
+      const child = yield* sessions.create({ parentID: parent.id, title: "wait-child" })
+
+      const gate = yield* Deferred.make<void>()
+      const job = yield* execute(
+        ctxFor(child.id),
+        () =>
+          Deferred.await(gate).pipe(
+            Effect.as({
+              content: [{ type: "text" as const, text: "child-result" }],
+              output: "child-result",
+              metadata: {},
+            }),
+          ),
+        { background: true },
+      )
+      const id = String(job.metadata?.jobID)
+      // The child's script job belongs to the child, so the parent is not waiting on it.
+      expect((yield* jobs.backgroundJobs).filter((item) => item.sessionID === parent.id)).toHaveLength(0)
+
+      const holding = yield* Deferred.make<void>()
+      const waiting = yield* Effect.forkChild(
+        waitTool!
+          .execute({}, ctxFor(child.id))
+          .pipe(Effect.provideService(WaitTool.OnHolding, Deferred.succeed(holding, undefined))),
+        { startImmediately: true },
+      )
+      yield* Deferred.await(holding)
+      yield* Deferred.succeed(gate, undefined)
+      const result = yield* Fiber.join(waiting)
+
+      expect(String(result.output)).toContain("child-result")
+      yield* waitUntil(jobs.backgroundJobs.pipe(Effect.map((all) => all.every((item) => item.id !== id))))
+      // Claimed by the child, so the child gets no duplicate notice and the parent hears nothing about it.
+      expect(notices.filter((notice) => notice.metadata?.jobID === id)).toHaveLength(0)
+      expect(yield* sessions.inbox(child.id)).toHaveLength(0)
+      expect(yield* sessions.inbox(parent.id)).toHaveLength(0)
     }),
   )
 

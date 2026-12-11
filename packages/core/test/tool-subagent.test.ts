@@ -230,7 +230,7 @@ const withSubagent = (location: Location.Ref) =>
   })
 
 describe("SubagentTool", () => {
-  it.effect("points a subagent launch at wait only when the session is offered it", () =>
+  it.effect("points a subagent launch at wait when full Code Mode is on", () =>
     Effect.sync(() => {
       const sessionID = Session.ID.make("ses_text")
       expect(SubagentTool.backgroundResult(sessionID, true).output).toContain(
@@ -243,7 +243,7 @@ describe("SubagentTool", () => {
         "Keep working on non-overlapping tasks, or call `wait` when you have nothing else to do",
       )
       // A session that is not offered `wait` is told what to do instead, since this text is shared.
-      expect(SubagentTool.description(true)).toContain("if you don't have a `wait` tool")
+
       expect(SubagentTool.description(false)).toContain("end your response")
     }),
   )

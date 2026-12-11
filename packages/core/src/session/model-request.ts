@@ -646,9 +646,7 @@ export const layer = Layer.effect(
         // including declines a tool rethrew and its wrapper attached to a Tool.Error, as Promise
         // plugin tools do.
         executeTool: (call: Parameters<Prepared["executeTool"]>[0]) =>
-          tools
-            .execute({ ...call, subagent: input.session.parentID !== undefined, definitions: hooked })
-            .pipe(
+          tools.execute({ ...call, definitions: hooked }).pipe(
             Effect.catchCauseFilter(
               (cause) => {
                 const decline = cause.reasons

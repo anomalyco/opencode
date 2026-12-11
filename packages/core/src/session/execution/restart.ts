@@ -26,7 +26,6 @@ import { Session } from "../../session.js"
 import { SessionContext } from "../context.js"
 import { Shell } from "../../shell.js"
 import { ImageGenerateTool } from "../../tool/plugin/image-generate.js"
-import { offersWait } from "../../tool/wait-guidance.js"
 import { ShellTool } from "../../tool/plugin/shell.js"
 import { VideoGenerateTool } from "../../tool/plugin/video-generate.js"
 import { VideoGeneration } from "../../video-generation.js"
@@ -828,15 +827,6 @@ export const layer = (options?: Options) =>
         )
       })
 
-      // Whether this session is offered `wait`, which the reworded shell notice points at.
-      const waitOffered = Effect.fnUntraced(function* (sessionID: SessionSchema.ID) {
-        const session = yield* store.get(sessionID)
-        return offersWait({
-          fullCodeMode: yield* fullCodemode(sessionID),
-          subagent: session?.parentID !== undefined,
-        })
-      })
-
       // A shell job the previous server left running is watched again if its command is still known (running or
       // finished during the restart); otherwise it is reported as lost.
       const recoverShellJob = Effect.fnUntraced(function* (
@@ -859,7 +849,7 @@ export const layer = (options?: Options) =>
           sessionID: recovery.sessionID,
           info: info.value,
           notificationID: background.notificationID,
-          wait: yield* waitOffered(recovery.sessionID),
+          wait: yield* fullCodemode(recovery.sessionID),
         })
       })
 
@@ -882,7 +872,7 @@ export const layer = (options?: Options) =>
         if (calls.length === 0) return
         const shell = yield* shellOf(sessionID)
         if (!shell) return
-        const wait = yield* waitOffered(sessionID)
+        const wait = yield* fullCodemode(sessionID)
         yield* Effect.forEach(
           calls,
           Effect.fnUntraced(function* (call) {

@@ -14,7 +14,6 @@ import { SessionSchema } from "../../session/schema.js"
 import { SubagentDepth } from "../../session/subagent-depth.js"
 import { SubagentJob } from "../../session/subagent-job.js"
 import { Flag } from "../../flag.js"
-import { offersWait } from "../wait-guidance.js"
 
 export const name = "subagent"
 
@@ -57,7 +56,7 @@ export const description = (wait: boolean) =>
     "Spawns an agent in a child session to work on the specified task.",
     'Subagents always run in the background: the call returns immediately with a sessionID, and you receive a `<background-result kind="subagent">` message each time the child goes idle, including after later work.',
     wait
-      ? "Keep working on non-overlapping tasks, or call `wait` when you have nothing else to do; if you don't have a `wait` tool, briefly tell the user what you launched and end your response. Do not sleep, poll, or proactively check on the child's progress."
+      ? "Keep working on non-overlapping tasks, or call `wait` when you have nothing else to do. Do not sleep, poll, or proactively check on the child's progress."
       : "Keep working on non-overlapping tasks, or briefly tell the user what you launched and end your response. Do not sleep, poll, or proactively check on the child's progress.",
     "New child sessions start with fresh context, so include all relevant context and instructions when you don't pass a sessionID.",
     "Pass the returned sessionID to continue that specific child conversation. A follow-up to a running child joins its current run.",
@@ -82,7 +81,7 @@ export const Plugin = {
         editor.add({
           name,
           options: { codemode: false },
-          description: description(offersWait({ fullCodeMode: flags.current().full_codemode.enabled })),
+          description: description(flags.current().full_codemode.enabled),
           input: Input,
           output: Output,
           execute: (input, context) =>
@@ -200,13 +199,7 @@ export const Plugin = {
                 description: input.description,
               }
               yield* subagents.start(recovery)
-              return backgroundResult(
-                child.id,
-                offersWait({
-                  fullCodeMode: flags.current().full_codemode.enabled,
-                  subagent: context.subagent,
-                }),
-              )
+              return backgroundResult(child.id, flags.current().full_codemode.enabled)
             }).pipe(
               Effect.map((output) => ({
                 output,

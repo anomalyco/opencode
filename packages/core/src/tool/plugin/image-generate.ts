@@ -25,7 +25,7 @@ import { SessionMessage } from "../../session/message.js"
 import { SessionSchema } from "../../session/schema.js"
 import { VideoGeneration } from "../../video-generation.js"
 import { collectBoundedResponseBody } from "../http-body.js"
-import { offersWait, startedHint } from "../wait-guidance.js"
+import { startedHint } from "../wait-guidance.js"
 
 export const name = "generate_image"
 export const MAX_INPUT_BYTES = 20 * 1024 * 1024
@@ -441,12 +441,7 @@ export const Plugin = {
                   `Image job ${id} started in the background with ${ref}. It will be saved as ${stem} with the extension of its real format (${FORMAT_LIST}); the notice gives the exact path.${resolved.note ?? ""}`,
                   "You will be notified automatically when it finishes or fails.",
                   "DO NOT sleep, poll, check whether the file exists, or request the same image again while it runs.",
-                  startedHint(
-                    offersWait({
-                      fullCodeMode: flags.current().full_codemode.enabled,
-                      subagent: context.subagent,
-                    }),
-                  ),
+                  startedHint(flags.current().full_codemode.enabled),
                 ].join("\n"),
                 metadata: { path: stem, model: ref, jobID: id },
               }

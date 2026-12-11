@@ -27,7 +27,6 @@ import { Shell } from "../../shell.js"
 import { ShellPermissions } from "../../shell/permissions.js"
 import { ShellSelect } from "../../shell/select.js"
 import { ShellResult } from "../../shell/result.js"
-import { offersWait } from "../wait-guidance.js"
 import { Workspace } from "../../workspace.js"
 import { toolFailure } from "../runtime.js"
 
@@ -52,7 +51,7 @@ export const backgroundInstruction = (wait: boolean) =>
 /** The `background` input's description, which points at `wait` once it is offered. */
 export const backgroundParameter = (wait: boolean) =>
   wait
-    ? "Run the command in the background and return immediately (useful for dev servers and long-running builds). You do not need to use '&' at the end of the command when using this parameter. You will be notified when it completes; call `wait` if you need the result before continuing, or end your response if you don't have a `wait` tool and you will be resumed. Don't poll for completion."
+    ? "Run the command in the background and return immediately (useful for dev servers and long-running builds). You do not need to use '&' at the end of the command when using this parameter. You will be notified when it completes; call `wait` if you need the result before continuing. Don't poll for completion."
     : "Run the command in the background and return immediately (useful for dev servers and long-running builds). You do not need to use '&' at the end of the command when using this parameter. You will be notified when it completes. DO NOT poll for completion."
 const OS =
   process.platform === "darwin"
@@ -678,10 +677,7 @@ export const Plugin = {
                     sessionID: context.sessionID,
                     info,
                     timeout: () => finalTimeout.value,
-                    wait: offersWait({
-                      fullCodeMode: flags.current().full_codemode.enabled,
-                      subagent: context.subagent,
-                    }),
+                    wait: flags.current().full_codemode.enabled,
                   })
                 : undefined
             }).pipe(
@@ -731,11 +727,7 @@ export const Plugin = {
               context.codemode === true && flags.current().codemode_shell_timeout.enabled,
             ),
           })
-        return toolResult(
-          output,
-          offersWait({ fullCodeMode: flags.current().full_codemode.enabled, subagent: context.subagent }),
-          timeout.value,
-        )
+        return toolResult(output, flags.current().full_codemode.enabled, timeout.value)
       }).pipe(
         // Shell spans, including the job that waits for a backgrounded command, name the call that started them.
         Effect.annotateSpans({
@@ -896,7 +888,7 @@ export const Plugin = {
               }
             : { codemode: false },
           description: description(shellName),
-          input: input(offersWait({ fullCodeMode: flags.current().full_codemode.enabled })),
+          input: input(flags.current().full_codemode.enabled),
           output: StructuredOutput,
           execute,
         })
