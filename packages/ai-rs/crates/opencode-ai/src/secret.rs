@@ -299,11 +299,14 @@ mod tests {
     fn empty_api_key_preserves_env_auth_source() {
         let model = crate::providers::OpenAi::from_env()
             .api_key("")
-            .api_key("   ")
             .model("gpt-5.4");
         assert!(matches!(
             model.auth(),
             crate::provider::AuthSource::Env { .. }
         ));
+        let whitespace = crate::providers::OpenAi::from_env()
+            .api_key("   ")
+            .model("gpt-5.4");
+        assert!(whitespace.auth().resolve("openai", None).is_err());
     }
 }

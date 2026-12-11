@@ -313,7 +313,7 @@ impl GoogleVertexBuilder {
     /// Set API key.
     pub fn api_key(mut self, key: impl Into<Secret>) -> Self {
         let secret = key.into();
-        if !secret.expose().trim().is_empty() {
+        if !secret.expose().is_empty() {
             self.api_key = Some(secret);
         }
         self

@@ -615,7 +615,7 @@ impl Provider {
     /// Return a modified copy of this provider with an explicit API key (keeping auth header/prefix).
     pub fn api_key(mut self, key: impl Into<Secret>) -> Self {
         let secret = key.into();
-        if secret.expose().trim().is_empty() {
+        if secret.expose().is_empty() {
             return self;
         }
         self.auth = replace_secret(self.auth, secret.clone());

@@ -184,7 +184,7 @@ impl AmazonBedrockBuilder {
     /// Set a Bedrock bearer API key (takes precedence over SigV4 unless `auth_mode(AwsAuthMode::SigV4)`).
     pub fn api_key(mut self, key: impl Into<Secret>) -> Self {
         let secret = key.into();
-        if !secret.expose().trim().is_empty() {
+        if !secret.expose().is_empty() {
             self.api_key = Some(secret);
         }
         self
