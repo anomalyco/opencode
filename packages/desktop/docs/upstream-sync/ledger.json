@@ -2,26 +2,26 @@
   "generated_at": "2026-12-11",
   "upstream_repo": "anomalyco/opencode",
   "upstream_reference_base": "f6e0c2d0833ffe772035f221fed923e1cd5fb408",
-  "upstream_head": "3d9e6d9b8b799a482668dd970ca8b787d4ff7108",
+  "upstream_head": "dfc4da2c28381e95c6129c4c3f164a75e91acaee",
   "upstream_pre_window_base": "3751be8138ebcf33343eb3f3d011b32fc814103c",
   "rune_desktop_repo": "anomalyco/opencode-rune",
-  "rune_desktop_head": "b40b696fe3",
-  "post_1114_commit_count": 1817,
-  "post_1114_in_ledger": 550,
-  "post_1114_skipped": 1267,
+  "rune_desktop_head": "93cc5820c2",
+  "post_1114_commit_count": 1826,
+  "post_1114_in_ledger": 551,
+  "post_1114_skipped": 1275,
   "post_1114_skipped_breakdown": {
     "test-only": 116,
     "ci-bench-deps": 51,
-    "docs-site-data": 175,
+    "docs-site-data": 176,
     "tui-only": 59,
     "cli-acp-only": 134,
-    "server-core-ai-codemode-internal": 732
+    "server-core-ai-codemode-internal": 739
   },
   "pre_1114_carryover_rows": 15,
-  "total_ledger_rows": 571,
+  "total_ledger_rows": 572,
   "status_counts": {
     "have it": 405,
-    "not applicable": 159,
+    "not applicable": 160,
     "differs on purpose": 1,
     "partly": 2,
     "missing": 4
@@ -15702,6 +15702,38 @@
       "risks": "none",
       "workstream": "N/A",
       "rune_pr": "#3454"
+    },
+    {
+      "id": "UP-551",
+      "window": "post-1120",
+      "pr": 69797,
+      "sha": "271763c5fd",
+      "title": "feat(core): stop Code Mode shell commands at their timeout and throw",
+      "merged": "2026-12-10",
+      "packages": [
+        "cli-rs",
+        "client",
+        "core",
+        "protocol",
+        "schema"
+      ],
+      "main_files": [
+        "packages/core/src/tool/plugin/shell.ts",
+        "packages/schema/src/config/flag.ts",
+        "packages/protocol/openapi.json",
+        "packages/client/src/promise/generated/types.ts",
+        "packages/cli-rs/crates/api-types/src/types.rs",
+        "packages/cli-rs/crates/local/src/generated/flags.rs",
+        "packages/cli-rs/crates/plugin/src/script/opencode-plugin.d.ts"
+      ],
+      "summary": "Adds the experimental server-side codemode_shell_timeout feature flag (not a UI flag) giving the Code Mode shell tool a timeout (default 10 minutes, max 2 hours) that stops the command and throws a ToolFailure with partial output instead of running until exit, and regenerates OpenAPI, TypeScript client, and cli-rs flag types.",
+      "size": "S",
+      "status": "not applicable",
+      "rune_files": [],
+      "status_evidence": "Server-side core Code Mode shell tool timeout behavior (packages/core/src/tool/plugin/shell.ts and packages/core/test/tool-shell.test.ts), experimental codemode_shell_timeout server flag (packages/schema/src/config/flag.ts; not listed in ConfigFlag.ui), and 1-line generated ConfigEntry.experimental.codemode_shell_timeout flag types in packages/client/src/promise/generated/types.ts, packages/protocol/openapi.json, and packages/cli-rs/crates/{api-types/src/types.rs,local/src/generated/flags.rs,plugin/src/script/opencode-plugin.d.ts} only; zero watched desktop or UI packages touched. Rune desktop stores GET /api/experimental/flag responses dynamically in a BTreeMap<String, bool> (apps/desktop/src/session/meta/flags.rs) with zero references to codemode_shell_timeout across apps/, crates/, features/, or plugins/.",
+      "depends_on": "none",
+      "risks": "none",
+      "workstream": "N/A"
     }
   ],
   "browser_security_review": {
