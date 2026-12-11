@@ -7,7 +7,7 @@ import { Meta } from "../../src/providers/meta.js"
 import { OpenAI } from "../../src/providers/openai.js"
 import { XAI } from "../../src/providers/xai.js"
 import { WebSocketTransport } from "../../src/route/transport/index.js"
-import { openaiCompatibleResponses } from "../../src/providers/openai-compatible-responses.js"
+import { openaiCompatible } from "../../src/providers/openai-compatible.js"
 import { it } from "../lib/effect.js"
 import { fixedResponse } from "../lib/http.js"
 import { sseEvents } from "../lib/sse.js"
@@ -127,11 +127,11 @@ it.effect("retains classification and original error bodies through Meta and gen
 }`
     for (const model of [
       Meta.meta({ apiKey: "fixture" }).model("muse-spark-1.3"),
-      openaiCompatibleResponses({
+      openaiCompatible({
         apiKey: "fixture",
         provider: "gateway",
         baseURL: "https://responses.example.test/v1",
-      }).model("example-model"),
+      }).model("example-model", { api: "responses" }),
     ]) {
       const error = yield* ai
         .generate(ai.request({ model, prompt: "Hello" }))

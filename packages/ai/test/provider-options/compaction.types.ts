@@ -13,7 +13,7 @@ import { OpenAI } from "../../src/providers/openai.js"
 import { Azure } from "../../src/providers/azure.js"
 import { XAI } from "../../src/providers/xai.js"
 import { Anthropic } from "../../src/providers/anthropic.js"
-import { OpenAICompatibleResponses } from "../../src/providers/openai-compatible-responses.js"
+import { OpenAICompatible } from "../../src/providers/openai-compatible.js"
 import { languageModel } from "../lib/model.js"
 
 const openai = OpenAI.openai({
@@ -45,7 +45,9 @@ const unsupported = {
   }),
   xaiChat: ai.request({ model: XAI.xai().model("fixture", { api: "chat-completions" }), prompt: "Hello" }),
   compatible: ai.request({
-    model: OpenAICompatibleResponses.openaiCompatibleResponses({ baseURL: "https://example.com" }).model("fixture"),
+    model: OpenAICompatible.openaiCompatible({ baseURL: "https://example.com" }).model("fixture", {
+      api: "responses",
+    }),
     prompt: "Hello",
   }),
 }
