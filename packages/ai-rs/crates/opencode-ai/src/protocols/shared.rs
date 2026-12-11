@@ -734,22 +734,29 @@ pub fn sanitize_tool_name(
 
 /// Default OpenAI native options per model ID (port of `packages/ai/src/providers/openai-options.ts`).
 ///
-/// Sets `store: false` for all models and adds GPT-5 stateless reasoning defaults
-/// (`reasoningEffort: "medium"`, `reasoningSummary: "auto"`, `include: ["reasoning.encrypted_content"]`)
-/// for `gpt-5*` models other than `gpt-5-chat` and `gpt-5-pro`.
-pub fn openai_default_options(model_id: &str) -> NativeOptions {
+/// Sets `store: false` for all models and adds GPT-5 reasoning defaults
+/// (`reasoningEffort: "medium"`, `reasoningSummary: "auto"`) for `gpt-5*` models other than
+/// `gpt-5-chat` and `gpt-5-pro`, unless `reasoning_supported` is `Some(false)`.
+pub fn openai_default_options_for(
+    model_id: &str,
+    reasoning_supported: Option<bool>,
+) -> NativeOptions {
     let mut map = Map::new();
     map.insert("store".into(), Value::Bool(false));
+    if reasoning_supported == Some(false) {
+        return map;
+    }
     let id = model_id.to_ascii_lowercase();
     if id.contains("gpt-5") && !id.contains("gpt-5-chat") && !id.contains("gpt-5-pro") {
         map.insert("reasoningEffort".into(), Value::String("medium".into()));
         map.insert("reasoningSummary".into(), Value::String("auto".into()));
-        map.insert(
-            "include".into(),
-            Value::Array(vec![Value::String("reasoning.encrypted_content".into())]),
-        );
     }
     map
+}
+
+/// Default OpenAI native options per model ID without catalog capability metadata.
+pub fn openai_default_options(model_id: &str) -> NativeOptions {
+    openai_default_options_for(model_id, None)
 }
 
 /// Wrap chronological system update parts in `<system-update>` with XML-escaped body text.
@@ -889,16 +896,27 @@ pub(crate) fn generate_tool_call_id() -> String {
     format!("tool_{a:016x}{b:016x}")
 }
 
-/// Default OpenAI Responses native options per model ID (`statelessResponses` + `openai_default_options`).
-pub fn openai_responses_default_options(model_id: &str) -> NativeOptions {
+/// Default OpenAI Responses native options per model ID (`statelessResponses` + `openai_default_options_for`).
+pub fn openai_responses_default_options_for(
+    model_id: &str,
+    reasoning_supported: Option<bool>,
+) -> NativeOptions {
     let mut map = Map::new();
     map.insert("store".into(), Value::Bool(false));
     map.insert(
         "include".into(),
         Value::Array(vec![Value::String("reasoning.encrypted_content".into())]),
     );
-    deep_merge_json(&mut map, openai_default_options(model_id));
+    deep_merge_json(
+        &mut map,
+        openai_default_options_for(model_id, reasoning_supported),
+    );
     map
+}
+
+/// Default OpenAI Responses native options per model ID (`statelessResponses` + `openai_default_options`).
+pub fn openai_responses_default_options(model_id: &str) -> NativeOptions {
+    openai_responses_default_options_for(model_id, None)
 }
 
 /// Extract provider-reported USD billing from `usage.cost` or `frame.copilot_usage.total_nano_aiu`.
