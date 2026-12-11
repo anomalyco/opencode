@@ -1,5 +1,5 @@
 import { Effect, Stream } from "effect"
-import { ai, Media, Message } from "@opencode/ai/effect"
+import { ai, Media } from "@opencode/ai/effect"
 import { openai } from "@opencode/ai/providers"
 import { compileRequest, TestAI, TestLLM } from "@opencode/ai/testing"
 
@@ -11,9 +11,8 @@ const layer = TestAI.layer({
 })
 
 export const program = Effect.gen(function* () {
-  // `ai.text` and `ai.generate` call the service's `generate`, so this stubs `stream` and collects it.
-  const response = yield* ai.collect(ai.stream({ model: openai().model("gpt-4.1-mini"), prompt: "Hi" }))
-  const text = Message.text(response.message)
+  // A stubbed `stream` serves `ai.text` and `ai.generate` too.
+  const text = yield* ai.text({ model: openai().model("gpt-4.1-mini"), prompt: "Hi" })
   const image = yield* ai.image.generate({ model: openai().image("gpt-image-2"), prompt: "A dot" })
   // Compile a request through its route without sending it, to check the provider payload.
   const compiled = yield* compileRequest(ai.request({ model: openai().model("gpt-4.1-mini"), prompt: "Hi" }))
