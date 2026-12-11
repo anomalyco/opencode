@@ -7,6 +7,9 @@ use std::rc::Rc;
 use std::time::Duration;
 
 pub const SPINNER_FRAMES: [&str; 10] = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"];
+/// [`SPINNER_FRAMES`] one dot row lower (rows 2 to 4 of the braille cell rather than 1 to 3), so the spinner sits on
+/// the line of the text beside it instead of floating above it: the same ten steps.
+pub const SPINNER_FRAMES_LOW: [&str; 10] = ["⠖", "⠲", "⢲", "⢰", "⣰", "⣠", "⣄", "⣆", "⡆", "⡖"];
 pub const SPINNER_INTERVAL: Duration = Duration::from_millis(80);
 
 /// The frame index a spinner shows after running for `elapsed`.

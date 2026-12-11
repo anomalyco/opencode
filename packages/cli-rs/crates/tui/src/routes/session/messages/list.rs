@@ -484,11 +484,17 @@ impl Transcript {
         let pending = changes.has(session, Touched::PENDING);
         // A tool row waiting on a permission request takes the warning color.
         let permissions = changes.has(session, Touched::PERMISSIONS);
-        // A subagent row spins while its child session runs.
-        let children = changes.any(Touched::STATUS)
-            && tui
-                .data
-                .read(|state| state.family(session).iter().any(|id| id != session && changes.has(id, Touched::STATUS)));
+        // A subagent row spins while its child session runs, and the last reply's footer waits for the family's work:
+        // a member's status or jobs, or the family changing (a member that registers or goes touches the root's info).
+        let family = Touched::INFO | Touched::STATUS | Touched::JOBS;
+        let children = changes.any(family)
+            && tui.data.read(|state| {
+                changes.has(state.root(session), family)
+                    || state
+                        .family(session)
+                        .iter()
+                        .any(|id| id != session && changes.has(id, Touched::STATUS | Touched::JOBS))
+            });
         let force =
             changes.has(session, Touched::SHAPE | Touched::INFO) || catalogs || pending || permissions || children;
         if !force && !changes.has(session, Touched::SHAPE | Touched::CONTENT) {
@@ -2377,7 +2383,10 @@ fn shape(message: &SessionMessageInfo) -> u64 {
                             (1u8, reasonings, done).hash(&mut hasher);
                         }
                     }
-                    SessionMessageAssistantContentItem::Tool(tool) => (2u8, &tool.id, &tool.name).hash(&mut hasher),
+                    // A script that starts its first agent moves from Activity to its own line at Low verbosity.
+                    SessionMessageAssistantContentItem::Tool(tool) => {
+                        (2u8, &tool.id, &tool.name, grouping::delegation(tool)).hash(&mut hasher)
+                    }
                     SessionMessageAssistantContentItem::Unknown(_) => {}
                 }
             }

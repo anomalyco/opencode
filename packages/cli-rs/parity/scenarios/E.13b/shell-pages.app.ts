@@ -54,10 +54,10 @@ export default defineApp({
   ],
   steps: [
     { checkpoint: "session", until: "Run it" },
-    // The picker opens on the first busy tab, Shell (#64972).
-    { keys: ["down"] },
-    { checkpoint: "shell", until: "render-frames" },
+    // A click on the footer's "1 shell" opens the picker on the Shell tab (#60168).
+    { click: [73, 28] },
+    { checkpoint: "shell", until: "render-frames", deviation: [{ file: "X04-subagents-view", cells: 2712 }] },
     { keys: ["enter"] },
-    { checkpoint: "output", until: "Earlier output omitted" },
+    { checkpoint: "output", until: "Earlier output omitted", deviation: [{ file: "X04-subagents-view", cells: 96 }] },
   ],
 })
