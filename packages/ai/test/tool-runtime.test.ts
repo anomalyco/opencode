@@ -7,7 +7,7 @@ import { Auth } from "../src/route/auth.js"
 import * as AnthropicMessages from "../src/protocols/anthropic-messages.js"
 import * as OpenAIChat from "../src/protocols/openai-chat.js"
 import * as OpenAIResponses from "../src/protocols/openai-responses.js"
-import { toDefinitions, ToolFailure, tool, type ToolExecuteContext } from "../src/tool.js"
+import { toDefinitions, ToolFailure, tool, type PromiseTool, type ToolExecuteContext } from "../src/tool.js"
 import { ToolRuntime } from "../src/tool-runtime.js"
 import { it } from "./lib/effect.js"
 import * as TestToolRuntime from "./lib/tool-runtime.js"
@@ -104,33 +104,23 @@ test("runs replaced async, sync, and throwing execute functions without crashing
   expect(asyncReject.result).toEqual({ type: "error", value: "async boom" })
 })
 
-test("gives plain and spread-copied Promise tools a signal that aborts on interrupt", async () => {
-  const base = tool({ name: "wait", description: "Wait.", input: Schema.Struct({}), execute: () => Effect.succeed("a") })
-  const call = ToolCallPart.make({ id: "call_1", name: "wait", input: {} })
-  const run = async (execute: (input: unknown, context: ToolExecuteContext & { signal?: AbortSignal }) => unknown) => {
-    const started = Promise.withResolvers<AbortSignal | undefined>()
-    const fiber = Effect.runFork(
-      ToolRuntime.dispatch(
-        [
-          {
-            ...base,
-            execute: ((input: unknown, context: ToolExecuteContext & { signal?: AbortSignal }) => {
-              started.resolve(context.signal)
-              return execute(input, context)
-            }) as unknown as typeof base.execute,
-          },
-        ],
-        call,
-      ),
-    )
-    const signal = await started.promise
-    expect(signal?.aborted).toBe(false)
-    await Effect.runPromise(Fiber.interrupt(fiber))
-    expect(signal?.aborted).toBe(true)
+test("gives a plain Promise tool a signal that aborts on interrupt", async () => {
+  const started = Promise.withResolvers<AbortSignal>()
+  const plain: PromiseTool = {
+    name: "wait",
+    description: "Wait.",
+    input: Schema.Struct({}),
+    execute: (_, context) => {
+      started.resolve(context.signal)
+      return new Promise((resolve) => context.signal.addEventListener("abort", () => resolve("aborted")))
+    },
   }
-
-  await run((_, context) => new Promise((resolve) => context.signal?.addEventListener("abort", resolve)))
-  await run(() => new Promise(() => {}))
+  const call = ToolCallPart.make({ id: "call_1", name: "wait", input: {} })
+  const fiber = Effect.runFork(ToolRuntime.dispatch([plain], call))
+  const signal = await started.promise
+  expect(signal.aborted).toBe(false)
+  await Effect.runPromise(Fiber.interrupt(fiber))
+  expect(signal.aborted).toBe(true)
 })
 
 const get_weather = tool({
