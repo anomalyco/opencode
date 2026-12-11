@@ -45,22 +45,33 @@ pub fn view(s: &App, _: &Pal) -> El {
 }
 
 fn column(s: &App, p: &Pal, name: &str) -> El {
-    let jump = page(p, "jump").child(
+    let jump = page(
+        p,
+        "jump",
         row().pin(Some(0.0), None, Some(0.0), Some(16.0)).center().child(crate::jump::face(p, s.diag.knobs.get(&crate::knobs::CAPSULE_RADIUS))),
     );
-    let drop = page(p, "drop").child(crate::dropzone::layer(p, (W, H), if DRAGGING.get() { crate::dropzone::Dropzone::Over } else { crate::dropzone::Dropzone::Idle }, crate::dropzone::label(s.attachment_input()), *s.appearance_state.reduced_motion));
+    let drop = page(
+        p,
+        "drop",
+        crate::dropzone::layer(p, (W, H), if DRAGGING.get() { crate::dropzone::Dropzone::Over } else { crate::dropzone::Dropzone::Idle }, crate::dropzone::label(s.attachment_input()), *s.appearance_state.reduced_motion),
+    );
     col().key(format!("frosted-{name}")).gap(12.0).child(jump).child(drop)
 }
 
 /// A page of a reply's words, the surface each frosts.
-fn page(p: &Pal, key: &str) -> El {
+fn page(p: &Pal, key: &str, overlay: El) -> El {
     el().key(key)
         .size(W, H)
         .radius(10.0)
         .fill(p.bg_base)
         .box_shadow(Pal::ring_out(p.ring))
-        .clip_rounded(10.0)
-        .child(col().w_full().px(16.0).py(12.0).child(text(format!("{WORDS} {WORDS}")).font(BODY).color(p.text).wrap().w_full()))
+        .child(
+            el().w_full()
+                .h_full()
+                .clip_rounded(10.0)
+                .child(col().w_full().px(16.0).py(12.0).child(text(format!("{WORDS} {WORDS}")).font(BODY).color(p.text).wrap().w_full()))
+                .child(overlay),
+        )
 }
 
 rune_register::register!(crate::stories::STORY_LIST: crate::stories::Story = [

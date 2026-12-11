@@ -86,13 +86,18 @@ pub(super) fn icon_button<H: SettingsHost + 'static>(s: &H, p: &Pal, x: &Project
         .child(icon(if custom { &ic::CLOSE } else { &ic::SHARE }, 16.0).color(p.icon_contrast));
     let failed = s.settings_pages().project.failed.contains(&Field::Icon);
     let id = x.id.clone();
+    let inner = el()
+        .w_full()
+        .h_full()
+        .clip_rounded(6.0)
+        .child(view(s, p, x))
+        .child(veil);
     let button = el()
         .key("settings-project-icon-button")
         .role("button")
         .label_static(t!("dialog.project.edit.icon.alt"))
         .size(32.0, 32.0)
         .radius(6.0)
-        .clip_rounded(6.0)
         .focus_default(p)
         .hover_group_focus()
         .hover_motion(opencode_ui::style::HOVER_FADE, opencode_ui::style::HOVER_FADE)
@@ -105,8 +110,7 @@ pub(super) fn icon_button<H: SettingsHost + 'static>(s: &H, p: &Pal, x: &Project
             }
         })
         .on_drop_files(|s: &mut H, files: &[std::path::PathBuf], tx: &mut Tx| drop_icon_files(s, files, tx))
-        .child(view(s, p, x))
-        .child(veil);
+        .child(inner);
     let button = if failed { button.box_shadow(Pal::ring_out(p.danger)) } else { button };
     col().items_end().gap(6.0).child(button).children(failed.then(|| save_failed::<H>(p, Field::Icon)))
 }

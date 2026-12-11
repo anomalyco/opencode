@@ -78,6 +78,20 @@ pub fn stage<H: FilesHost + 'static>(s: &H, p: &Pal, session_id: &str, path: &st
         .radius(4.0)
         .clip_rounded(4.0)
         .fill(Color::BLACK)
+        .on_press(move |s: &mut H, tx: &mut Tx| on_stage_press(s, &press_sid, &press_path, tx))
+        .video(&v.player, SurfaceFit::Fit)
+        .children((!loading).then(|| controls::<H>(session_id, path, v, box_w, box_h, shown)));
+    let mut expand = expand_button(p, shown).absolute(box_w - 96.0, box_h - 72.0);
+    if !shown {
+        expand = expand.inert();
+    }
+    // Keep outer ring and drop shadow off the clipped video element so `clip_rounded` does not clip them.
+    let frame = el()
+        .key("artifact-video-frame")
+        .w(box_w)
+        .h(box_h)
+        .radius(4.0)
+        .fill(Color::BLACK)
         .box_shadow(Pal::ring_out(p.border))
         .box_shadow(Shadow {
             y: 12.0,
@@ -86,17 +100,6 @@ pub fn stage<H: FilesHost + 'static>(s: &H, p: &Pal, session_id: &str, path: &st
             color: p.text.alpha(0.25),
             ..Shadow::default()
         })
-        .on_press(move |s: &mut H, tx: &mut Tx| on_stage_press(s, &press_sid, &press_path, tx))
-        .video(&v.player, SurfaceFit::Fit)
-        .children((!loading).then(|| controls::<H>(session_id, path, v, box_w, box_h, shown)));
-    let mut expand = expand_button(p, shown).absolute(box_w - 96.0, box_h - 72.0);
-    if !shown {
-        expand = expand.inert();
-    }
-    let frame = el()
-        .key("artifact-video-frame")
-        .w(box_w)
-        .h(box_h)
         .child(picture)
         .child(expand);
     let sizer = s.files().stage_size.clone();

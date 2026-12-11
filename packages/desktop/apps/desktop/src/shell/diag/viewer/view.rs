@@ -53,6 +53,13 @@ pub(super) fn layer(s: &App, p: &Pal, cx: &Cx<App>) -> Vec<El> {
         ),
     };
 
+    // The clip goes on a child: on the card it would clip the card's own shadow and outer ring.
+    let inner = col()
+        .w_full()
+        .h_full()
+        .clip_rounded(12.0)
+        .child(header(p, source_label))
+        .child(body);
     let card = col()
         .key("diag-viewer-card")
         .role("dialog")
@@ -61,12 +68,9 @@ pub(super) fn layer(s: &App, p: &Pal, cx: &Cx<App>) -> Vec<El> {
         .h_full()
         .radius(12.0)
         .fill(p.bg_base)
-        .border(0.5, p.border_muted)
         .elevate(p.overlay)
-        .clip_rounded(12.0)
         .modal_tx(true, |s: &mut App, tx: &mut Tx| super::close(s, tx))
-        .child(header(p, source_label))
-        .child(body);
+        .child(inner);
 
     #[cfg(not(target_arch = "wasm32"))]
     let card = card

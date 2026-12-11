@@ -151,28 +151,33 @@ fn view_inline_card(s: &App, p: &Pal) -> El {
         .w(620.0)
         .h(if long { 380.0 } else { 260.0 })
         .radius(8.0)
-        .clip_rounded(8.0)
         .fill(p.bg_base)
         .box_shadow(Pal::ring_out(p.ring))
         .child(
-            row()
+            col()
                 .w_full()
-                .h(32.0)
-                .px(10.0)
-                .center_y()
-                .fill(p.layer1)
-                .child(text(title).font(UI_MED).color(p.text).truncate_fade()),
-        )
-        .child(el().w_full().h(0.5).fill(p.border_muted))
-        .child(
-            DiffViewer::new(
-                "story-inline-diff",
-                |a: &App| &a.kernel.slots.get(&super::REVIEW).empty_diffs,
-                |a: &mut App| &mut a.kernel.slots.get_mut(&super::REVIEW).empty_diffs,
-            )
-            .sticky_headers(long)
-            .overview(long)
-            .build(s, p),
+                .h_full()
+                .clip_rounded(8.0)
+                .child(
+                    row()
+                        .w_full()
+                        .h(32.0)
+                        .px(10.0)
+                        .center_y()
+                        .fill(p.layer1)
+                        .child(text(title).font(UI_MED).color(p.text).truncate_fade()),
+                )
+                .child(el().w_full().h(0.5).fill(p.border_muted))
+                .child(
+                    DiffViewer::new(
+                        "story-inline-diff",
+                        |a: &App| &a.kernel.slots.get(&super::REVIEW).empty_diffs,
+                        |a: &mut App| &mut a.kernel.slots.get_mut(&super::REVIEW).empty_diffs,
+                    )
+                    .sticky_headers(long)
+                    .overview(long)
+                    .build(s, p),
+                ),
         )
 }
 
