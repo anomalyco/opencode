@@ -4,7 +4,7 @@ import { google } from "@opencode/ai/providers"
 export async function main(fetch?: typeof globalThis.fetch) {
   const ai = AI.make({ fetch })
   // #region google-interactions-image
-  const model = google().image("gemini-nano-banana-3", { api: "google-interactions-images" })
+  const model = google().image("gemini-nano-banana-3", { api: "interactions-images" })
 
   // Runs in background mode and polls automatically, so long 4K/8K or multi-layer generations never hit HTTP header timeouts.
   const first = await ai.image.generate(

@@ -421,7 +421,7 @@ continue from. The package does not automatically select or persist continuation
 
 Raw usage is preserved in `usage.native.google`. `inputTokens` follows Google's top-level accounting;
 `contextTokens` uses its full `raw_prompt_token` count when supplied. These can differ substantially with server-side
-continuation. Explicit caches and hosted tools are not supported by the language Interactions protocol. For Interactions-based image and video generation, use `google-interactions-images` and `google-interactions-video`.
+continuation. Explicit caches and hosted tools are not supported by the language Interactions protocol. For Interactions-based image and video generation, use `interactions-images` and `google-interactions-video`.
 
 A provider also builds a model for each other kind it serves: `provider.image(id)`, `video`, `speech`,
 `transcription`, `decision` and `embedding`, each on that kind's first API, with `{ api }` naming another when it has
@@ -537,7 +537,7 @@ provider.model("claude-opus-5-5") // messages, from its bundled entry
 provider.model("claude-opus-4-7", { api: "messages" })
 provider.model("gpt-5.5", { api: "responses" })
 provider.model("gemini-3.5-flash", { api: "generate-content" }) // or "interactions"
-provider.image("gpt-image-2", { api: "openai-images" }) // or "google-images", "google-interactions-images", "xai-images"
+provider.image("gpt-image-2", { api: "openai-images" }) // or "google-images", "interactions-images", "xai-images"
 provider.video("grok-imagine-video-1.5", { api: "xai-video" }) // or "google-interactions-video", "minimax-video", "seedance-video"
 provider.embedding("bge-m3")
 provider.transcription("gpt-transcribe")
@@ -549,7 +549,7 @@ provider.decision("jev-1.14") // or { api: "openai-decisions" }
 | `chat-completions`, `responses`, `mistral-chat`                                                                | `https://opencode.ai/inference/openai/v1`       |
 | `openai-images`, `openai-embeddings`, `openai-transcription`, `openai-decisions`                               | `https://opencode.ai/inference/openai/v1`       |
 | `messages`                                                                                                     | `https://opencode.ai/inference/anthropic/v1`    |
-| `generate-content`, `interactions`, `google-images`, `google-interactions-images`, `google-interactions-video` | `https://opencode.ai/inference/google/v1beta`   |
+| `generate-content`, `interactions`, `google-images`, `interactions-images`, `google-interactions-video` | `https://opencode.ai/inference/google/v1beta`   |
 | `xai-images`, `xai-video`                                                                                      | `https://opencode.ai/inference/xai/v1`          |
 | `minimax-video`                                                                                                | `https://opencode.ai/inference/minimax`         |
 | `seedance-video`                                                                                               | `https://opencode.ai/inference/byteplus/api/v3` |
@@ -1267,7 +1267,7 @@ their mapped aliases, and `http.body` is the final deep overlay. The selected mo
 
 ### Google Interactions images
 
-Select `{ api: "google-interactions-images" }` on `google()` (or `googleVertex()` for Vertex AI's
+Select `{ api: "interactions-images" }` on `google()` (or `googleVertex()` for Vertex AI's
 `/v1beta1/.../interactions` endpoint, or `@opencode/ai/providers/google/interactions-images`) to run Google image
 models on the Interactions API (`/v1beta/interactions`), including Interactions-only models such as
 `paper-volcano-eap` and GA models such as `gemini-nano-banana-3`:
@@ -1275,7 +1275,7 @@ models on the Interactions API (`/v1beta/interactions`), including Interactions-
 <!-- example: media/google-interactions-image#google-interactions-image -->
 
 ```ts
-const model = google().image("gemini-nano-banana-3", { api: "google-interactions-images" })
+const model = google().image("gemini-nano-banana-3", { api: "interactions-images" })
 
 // Runs in background mode and polls automatically, so long 4K/8K or multi-layer generations never hit HTTP header timeouts.
 const first = await ai.image.generate(
@@ -1405,7 +1405,7 @@ The hosted result is represented as a provider-executed tool call and a tool res
 calls as video: `start` submits it and returns `{ id }` at once, the provider's job ID as a string you can store and
 read back from another process, and `status`, `result` and `cancel` take the model and that `id`. `status` is one read;
 `result` fails with a `JobIncomplete` reason while the job is still running; `cancel` fails with an
-`Unsupported` reason when the provider has no cancel endpoint. Google Interactions images (`google().image(id, { api: "google-interactions-images" })`) is queued and supports all
+`Unsupported` reason when the provider has no cancel endpoint. Google Interactions images (`google().image(id, { api: "interactions-images" })`) is queued and supports all
 four job operations including `cancel`; inline and streamed image routes fail with an `Unsupported` reason before
 sending anything.
 

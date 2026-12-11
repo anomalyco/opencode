@@ -1012,7 +1012,7 @@ async fn replays_google_interactions_images_generates_an_image() {
         .api_key("fixture")
         .image_with(
             "gemini-nano-banana-3",
-            opencode_ai::ModelDefinition::api("google-interactions-images"),
+            opencode_ai::ModelDefinition::api("interactions-images"),
         )
         .unwrap();
 
@@ -1079,7 +1079,7 @@ async fn replays_google_interactions_images_chains_stateful_edit() {
         .api_key("fixture")
         .image_with(
             "gemini-nano-banana-3",
-            opencode_ai::ModelDefinition::api("google-interactions-images"),
+            opencode_ai::ModelDefinition::api("interactions-images"),
         )
         .unwrap();
 
@@ -1147,7 +1147,7 @@ async fn replays_google_interactions_images_edits_an_input_image() {
         .api_key("fixture")
         .image_with(
             "gemini-nano-banana-3",
-            opencode_ai::ModelDefinition::api("google-interactions-images"),
+            opencode_ai::ModelDefinition::api("interactions-images"),
         )
         .unwrap();
 
@@ -1196,7 +1196,7 @@ async fn replays_google_interactions_images_cancels_a_background_generation() {
         .api_key("fixture")
         .image_with(
             "gemini-nano-banana-3",
-            opencode_ai::ModelDefinition::api("google-interactions-images"),
+            opencode_ai::ModelDefinition::api("interactions-images"),
         )
         .unwrap();
 

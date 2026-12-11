@@ -60,7 +60,7 @@ impl_provider_named_api!(
     Google,
     interactions_image,
     ApiKind::Image,
-    "google-interactions-images",
+    "interactions-images",
     "Build a Google Interactions image generation/editing model.",
     cfg = "image"
 );

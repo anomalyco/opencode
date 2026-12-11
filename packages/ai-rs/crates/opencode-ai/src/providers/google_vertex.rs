@@ -199,7 +199,7 @@ impl GoogleVertex {
         model_id: impl Into<crate::schema::ids::ModelId>,
     ) -> Result<Model> {
         self.inner
-            .try_image_with(model_id, ModelDefinition::api("google-interactions-images"))
+            .try_image_with(model_id, ModelDefinition::api("interactions-images"))
     }
 
     /// Build a Vertex image [`Model`] with explicit API selection and/or overrides.
