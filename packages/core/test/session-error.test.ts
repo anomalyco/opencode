@@ -89,8 +89,10 @@ describe("toSessionError", () => {
       },
       metadata: { workspace: "wrk_go_active", reason: "go_active" },
     }
+    // A sampled retry hint never makes a Go-active refusal retryable: switching models is the fix.
     const goActive = fail("https://opencode.ai/inference/openai/v1/chat/completions", goActiveBody, {
       "retry-after": "3600",
+      "x-should-retry": "true",
     })
     expect(goActive.isRetryable).toBe(false)
     expect(toSessionError(goActive)).toEqual({

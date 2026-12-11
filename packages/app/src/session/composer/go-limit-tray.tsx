@@ -321,13 +321,20 @@ export function SessionGoLimitTray(props: {
     const ref = location().ref
     data.location.provider.invalidate(ref)
     data.location.model.invalidate(ref)
-    await Promise.all([data.location.provider.sync(ref), data.location.model.sync(ref)]).catch(() => undefined)
+
+    const synced = await Promise.all([data.location.provider.sync(ref), data.location.model.sync(ref)]).then(
+      () => true,
+      () => false,
+    )
 
     const models =
       props
         .selection?.()
         ?.list()
         .filter((model) => model.provider.id === "opencode-go") ?? []
+
+    // A failed sync leaves the tray in place so the user can try again; it says nothing about the workspace.
+    if (!synced) return
 
     setLimit(undefined)
 

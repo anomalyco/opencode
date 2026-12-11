@@ -1,4 +1,4 @@
-import { Duration, Effect, Equal, FiberHandle, Option, Random, Schema, Scope, Semaphore, Stream } from "effect"
+import { Clock, Duration, Effect, Equal, FiberHandle, Option, Random, Schema, Scope, Semaphore, Stream } from "effect"
 import type { IntegrationOAuthMethodRegistration } from "@opencode/plugin/effect/integration"
 import { define } from "@opencode/plugin/effect/plugin"
 import type { SessionHttpResponse } from "@opencode/plugin/effect/session"
@@ -220,12 +220,14 @@ export const OpencodePlugin = define<
     const skillDownload = yield* FiberHandle.make<void, never>()
     // Status last reported for the active connection, so inference failures can name the fix.
     let reported: IntegrationConnection.Status | undefined
+    // When the last Go-active refusal forced a config refresh; later refusals inside the window reuse its answer.
+    let goActiveCheck: number | undefined
     let explainers: Effect.Success<ReturnType<typeof ctx.session.hook>>[] = []
     const watches = yield* OpencodeWatches.make(ctx, http)
     const artifacts = yield* OpencodeArtifacts.make(ctx, http)
 
     // Every project signed in to the same workspace shares one fetch, reused while it is younger than `maxAge`.
-    const load = Effect.fn("OpencodePlugin.load")(function* (maxAge: Duration.Input = pollInterval) {
+    const load = Effect.fn("OpencodePlugin.load")(function* (maxAge: Duration.Input = pollInterval, force = false) {
       const connection = yield* ctx.integration.connection.active("opencode")
       if (!connection) {
         reported = undefined
@@ -250,6 +252,7 @@ export const OpencodePlugin = define<
             .get({
               key: `opencode-console:${workspace}`,
               interval: maxAge,
+              force,
               // A sign-in error is Console's answer for this sign-in, so it is shared like a config rather than
               // replaced by the last config, as a network failure is.
               load: fetchConfig(http, credential).pipe(
@@ -527,10 +530,10 @@ export const OpencodePlugin = define<
     })
     const refresh = () => loading.withPermit(load().pipe(Effect.andThen(apply)))
     // Annotated: `apply` re-registers the hooks that call `check`, which would otherwise make inference circular.
-    const check = (maxAge?: Duration.Input): Effect.Effect<void> =>
+    const check = (maxAge?: Duration.Input, force = false): Effect.Effect<void> =>
       loading.withPermit(
         Effect.gen(function* () {
-          const next = yield* load(maxAge)
+          const next = yield* load(maxAge, force)
           if (!Equal.equals(snapshot, next)) yield* apply(next)
         }),
       )
@@ -549,7 +552,18 @@ export const OpencodePlugin = define<
           Effect.timeout(Duration.seconds(2)),
           Effect.orElseSucceed(() => ""),
         )
-        if (body.includes("FreeLimitGoActiveError")) yield* check(Duration.seconds(30))
+        if (!body.includes("FreeLimitGoActiveError")) return
+        const now = yield* Clock.currentTimeMillis
+        if (goActiveCheck !== undefined && now - goActiveCheck < Duration.toMillis(Duration.seconds(30))) return
+        goActiveCheck = now
+        // Refresh now even when the poll cached a config moments ago: this refusal can arrive before the purchase's
+        // config did. Bound the wait and never let a failed catalog reload replace the refusal the client needs.
+        yield* check(Duration.seconds(30), true).pipe(
+          Effect.timeout(Duration.seconds(8)),
+          Effect.catchCause((cause) =>
+            Effect.logWarning("failed to refresh Console config after a Go-active refusal", { cause }),
+          ),
+        )
         return
       }
       if (event.response.status !== 401 && event.response.status !== 403) return

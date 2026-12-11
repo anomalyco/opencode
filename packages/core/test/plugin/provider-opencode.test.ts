@@ -1094,7 +1094,7 @@ describe("OpencodePlugin", () => {
             },
             metadata: { workspace: "wrk_go", reason: "go_active" },
           }
-          const rejected = () =>
+          const rejected = (body: unknown = refusal) =>
             hooks
               .trigger("session", "http.response", {
                 sessionID: Session.ID.make("ses_console"),
@@ -1102,7 +1102,7 @@ describe("OpencodePlugin", () => {
                 model: Model.Ref.make({ providerID: Provider.ID.opencode, id: Model.ID.make("model") }),
                 kind: "primary",
                 request: new Request("https://inference.example/v1/responses"),
-                response: Response.json(refusal, { status: 429 }),
+                response: Response.json(body, { status: 429 }),
               })
               .pipe(
                 Effect.flatMap((event) =>
@@ -1112,12 +1112,25 @@ describe("OpencodePlugin", () => {
               )
           expect(state.requests).toBe(1)
 
-          yield* TestClock.adjust("30 seconds")
+          // A config from moments ago is still stale for this refusal, so the first one refreshes anyway.
           expect(yield* rejected()).toEqual({ status: 429, body: refusal })
           expect(state.requests).toBe(2)
 
           expect(yield* rejected()).toEqual({ status: 429, body: refusal })
           expect(state.requests).toBe(2)
+
+          yield* TestClock.adjust("30 seconds")
+          expect(yield* rejected()).toEqual({ status: 429, body: refusal })
+          expect(state.requests).toBe(3)
+
+          // Another provider's 429, and Console's plain free limit, say nothing about the workspace's Go.
+          expect(
+            yield* rejected({
+              type: "error",
+              error: { type: "FreeUsageLimitError", message: "Free usage limit reached." },
+            }),
+          ).toMatchObject({ status: 429 })
+          expect(state.requests).toBe(3)
         }),
       ({ server }) => Effect.promise(() => server.stop(true)),
     ),

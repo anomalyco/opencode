@@ -954,6 +954,29 @@ describe("AIError reason", () => {
     expect([rateLimit.isRetryable, invalidRequest.isRetryable, transport.isRetryable]).toEqual([true, false, true])
   })
 
+  test("a Go-active free-limit refusal stays a non-retryable quota even with a retry hint", () => {
+    const body = JSON.stringify({
+      type: "error",
+      error: { type: "FreeLimitGoActiveError", message: "Free usage limit reached." },
+      metadata: { workspace: "wrk_go", reason: "go_active" },
+    })
+    const failure = classifyProviderFailure({ message: "Free usage limit reached.", status: 429, rawBody: body })
+    expect(failure._tag).toBe("QuotaExceeded")
+    expect(
+      new AIError({
+        reason: new AIError.QuotaExceeded({
+          message: "Free usage limit reached.",
+          body,
+          http: new HttpContext({
+            url: "https://opencode.ai/inference/openai/v1/chat/completions",
+            status: 429,
+            headers: { "x-should-retry": "true" },
+          }),
+        }),
+      }).isRetryable,
+    ).toBe(false)
+  })
+
   test("x-should-retry applies to failed responses, not streams that drop after a successful one", () => {
     const failure = (status: number, hint: string) =>
       new AIError({

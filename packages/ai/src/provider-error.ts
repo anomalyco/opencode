@@ -105,6 +105,7 @@ const QUOTA_CODES = new Set([
   "gousagelimiterror",
   "budgetlimiterror",
   "freeusagelimiterror",
+  "freelimitgoactiveerror",
   "creditlimitexceeded",
 ])
 // Google reports an invalid API key as HTTP 400 INVALID_ARGUMENT with this `details[].reason`.
