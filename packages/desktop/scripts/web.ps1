@@ -133,7 +133,7 @@ if (-not $NoBuild) {
       $binaryenVersion = 'version_134.a'
       $binaryenSha256 = '1d36402f83ccef82f7d53ed5cc4a1f55b73b4e9e141e469397cdcdc33d46f6dd'
       $binaryenDir = Join-Path $HOME ".cache/binaryen/$binaryenVersion"
-      $cachedWasmOpt = Join-Path $binaryenDir (if ($IsWindows) { 'bin/wasm-opt.exe' } else { 'bin/wasm-opt' })
+      $cachedWasmOpt = Join-Path $binaryenDir $(if ($IsWindows) { 'bin/wasm-opt.exe' } else { 'bin/wasm-opt' })
       if (Test-Path -LiteralPath $cachedWasmOpt -PathType Leaf) {
         $wasmOpt = (Get-Command $cachedWasmOpt -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1).Source
       }

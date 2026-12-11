@@ -122,7 +122,7 @@ fn spawn_fetch(kind: PackKind, base_url: &str, handle: AppHandle<App>) {
     let on_done = Closure::once_into_js(move |ok: bool, payload: String| {
         if !ok {
             warn_pack(kind, &payload);
-            drop(dispatch(kind, PackEvent::Failed));
+            let _ = dispatch(kind, PackEvent::Failed);
             return;
         }
         handle.update_if(move |_, tx| {
@@ -140,7 +140,7 @@ fn spawn_fetch(kind: PackKind, base_url: &str, handle: AppHandle<App>) {
                 },
                 Err(err) => {
                     warn_pack(kind, &err.to_string());
-                    drop(dispatch(kind, PackEvent::Failed));
+                    let _ = dispatch(kind, PackEvent::Failed);
                     false
                 }
             }
