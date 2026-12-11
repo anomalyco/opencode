@@ -33,6 +33,7 @@ import { Cause, Context, Effect, Layer, Option, Result, Stream } from "effect"
 import { HttpClientRequest, HttpClientResponse } from "effect/http"
 import { makeLocationNode } from "@opencode/util/effect/app-node"
 import { App } from "../app.js"
+import { Flag } from "../flag.js"
 import { Instructions } from "../instructions/index.js"
 import { Mime } from "../mime.js"
 import { Pdf } from "../pdf.js"
@@ -438,12 +439,21 @@ export interface Interface {
 
 export class Service extends Context.Service<Service, Interface>()("@opencode/SessionModelRequest") {}
 
+const replaceCodeModeParallel = (system: Array<SystemPart>): Array<SystemPart> => {
+  const first = system[0]
+  if (first === undefined) return system
+  const text = first.text.replace(SessionSystemPrompt.PARALLEL_TOOLS_LINE, SessionSystemPrompt.CODEMODE_PARALLEL_LINE)
+  if (text === first.text) return system
+  return [{ ...first, text }, ...system.slice(1)]
+}
+
 export const layer = Layer.effect(
   Service,
   Effect.gen(function* () {
     const hooks = yield* PluginHooks.Service
     const transport = yield* SessionModelTransport.Service
     const app = yield* App.Service
+    const flags = Option.getOrUndefined(yield* Effect.serviceOption(Flag.Service))
     const mediaLimits = Option.getOrUndefined(yield* Effect.serviceOption(MediaLimit.Service))
     const prepare = Effect.fn("SessionModelRequest.prepare")(function* <
       S extends SessionRequest & { tools?: Definitions },
@@ -492,6 +502,11 @@ export const layer = Layer.effect(
           return t ? [[name, { ...t, description: d.description, inputSchema: d.input }] as const] : []
         }),
       )
+      const fullCodeMode = flags !== undefined && (yield* flags.enabled("full_codemode"))
+      const system =
+        fullCodeMode && Array.from(hooked.values()).some((t) => t.name === "execute")
+          ? replaceCodeModeParallel(shaped.system)
+          : shaped.system
       const entries = Object.entries(shaped.options)
       const generation = Object.fromEntries(
         entries.filter(([k]) => Object.hasOwn(GenerationOptions.fields, k)),
@@ -517,7 +532,7 @@ export const layer = Layer.effect(
         // TODO: Persist cache lineage so nested forks reuse the root session's cache key.
         affinity: /^ses_[0-9a-f]{64}$/.test(affinity) ? affinity.slice(4) : affinity,
         cache: model.cache?.ttl === undefined ? undefined : { ttl: model.cache.ttl },
-        system: shaped.system,
+        system,
         messages: boundMedia(
           unsupportedParts(
             // Strip the stored metadata hooks could read, so it never reaches the provider.
@@ -609,7 +624,7 @@ export const layer = Layer.effect(
           : undefined
 
       return {
-        event: shaped,
+        event: system === shaped.system ? shaped : { ...shaped, system },
         request,
         options: {
           ...(http ? { http } : {}),
@@ -663,5 +678,5 @@ export const layer = Layer.effect(
 export const node = makeLocationNode({
   service: Service,
   layer,
-  deps: [PluginHooks.node, SessionModelTransport.node, App.node, MediaLimit.node],
+  deps: [PluginHooks.node, SessionModelTransport.node, App.node, Flag.node, MediaLimit.node],
 })
