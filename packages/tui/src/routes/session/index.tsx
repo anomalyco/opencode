@@ -305,19 +305,19 @@ export function Session(props: {
     kind === "reasoning" ? thinkingMode() === "hide" : kind === "exploration" ? groupExploration() : true
 
   const backShortcut = Keymap.useShortcut("session.side.back")
-  // Shown in side threads until one has handed work to its main session.
+  // The first side thread says once that it can hand work to its main session.
   const [tips, updateTips] = useStorage().store("btw-tips", { initial: { handoff: true } })
   createEffect(() => {
     if (!tips.handoff || !mainSessionID()) return
-    const handedOff = messages().some(
-      (message) =>
-        message.type === "assistant" &&
-        message.content.some((content) => content.type === "tool" && content.name === "handoff"),
-    )
-    if (handedOff)
-      void updateTips((draft) => {
-        draft.handoff = false
-      }).catch(() => undefined)
+    toast.show({
+      title: "/btw side thread",
+      message: 'It can\'t change files. Ask it to "tell the main agent to …" and it hands the work over once you approve.',
+      variant: "info",
+      duration: 8000,
+    })
+    void updateTips((draft) => {
+      draft.handoff = false
+    }).catch(() => undefined)
   })
   const backToMain = () => {
     const main = mainSessionID()
@@ -1808,12 +1808,6 @@ export function Session(props: {
                       )}
                     </Show>
                   </box>
-                  <Show when={tips.handoff}>
-                    <text fg={theme.text.muted} wrapMode="word">
-                      Tip: a side thread can't change files. Ask it to "tell the main agent to …" and it hands the work
-                      over once you approve.
-                    </text>
-                  </Show>
                 </box>
               )}
             </Show>
