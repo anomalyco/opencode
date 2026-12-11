@@ -3,7 +3,7 @@ import { Socket } from "effect/socket"
 import {
   AIError,
   decodeTimeout,
-  type HttpContext,
+  HttpContext,
   timeoutConfig,
   type TransportOperation,
   withContext,
@@ -41,6 +41,7 @@ export const transportError = (
     readonly phase?: AIError.Network["phase"]
     readonly delivery?: AIError.Network["delivery"]
     readonly body?: string
+    readonly http?: HttpContext
     readonly cause?: unknown
   },
 ) =>
@@ -48,6 +49,7 @@ export const transportError = (
     reason: new AIError.Network({
       message,
       body: input.body,
+      http: input.http,
       cause: input.cause,
       transport: "websocket",
       operation: input.operation,
@@ -126,6 +128,8 @@ const waitOpen = (ws: Socket.WebSocketLike, input: Handshake) => {
     const onError = (event: Socket.WebSocketEvent) => {
       cleanup()
       const cause = "error" in event ? (event.error ?? event) : event
+      // Bun reports a refused upgrade only in the message: "Expected 101 status code: 426".
+      const status = /Expected 101 status code: ([1-5]\d\d)/.exec(eventMessage(event))?.[1]
       resume(
         Effect.fail(
           transportError(`Failed to open WebSocket: ${eventMessage(event)}`, {
@@ -134,6 +138,7 @@ const waitOpen = (ws: Socket.WebSocketLike, input: Handshake) => {
             operation: "request",
             // Bun puts the system code (ENOTFOUND, ECONNREFUSED) on the event's error; lift it like HTTP failures do.
             code: systemCode(cause),
+            http: status ? new HttpContext({ url: input.url, status: Number(status), headers: {} }) : undefined,
             phase: "connect",
             delivery: "not-sent",
           }),

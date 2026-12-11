@@ -4,6 +4,7 @@ import { Cause, Clock, Context, Duration, Effect, Fiber, Option, Queue, Scope, S
 import { Headers } from "effect/http"
 import { Socket } from "effect/socket"
 import { AIError, withContext, decodeTimeout, parseTimeouts, timeoutConfig } from "../../schema/index.js"
+import { retryAfterMs } from "../executor.js"
 import type { LLMRequest } from "../../schema/index.js"
 import type {
   ChannelCheckpoint,
@@ -23,7 +24,10 @@ import {
 
 export type { Channel, Connector, Handshake } from "./websocket.js"
 
-/** `"sticky"` keeps a failed session on HTTP until it is closed, `"request"` falls back once, `"never"` fails. */
+/**
+ * `"sticky"` keeps a failed session on HTTP for a cooldown (for good when the server refuses the upgrade or a request
+ * is too large for a socket), `"request"` falls back once, `"never"` fails.
+ */
 export type Fallback = "sticky" | "request" | "never"
 
 export type EventType =
@@ -96,8 +100,10 @@ const CONNECT_TIMEOUT = Duration.seconds(15)
 const ROTATE_AFTER = Duration.minutes(55)
 const IDLE_TIMEOUT = Duration.minutes(30)
 
-/** Consecutive exchanges lost to the socket before a sticky session stays on HTTP. */
+/** Consecutive exchanges lost to the socket before a sticky session moves to HTTP. */
 const MAX_STREAM_FAILURES = 5
+/** How long a sticky session stays on HTTP before trying a socket again, unless the server's `Retry-After` is longer. */
+const FALLBACK_COOLDOWN = Duration.minutes(5)
 
 interface Active {
   readonly queue: Queue.Queue<string, AIError>
@@ -121,7 +127,8 @@ interface State {
   closed: boolean
   /** Calls waiting for `lock`. */
   users: number
-  httpFallback: boolean
+  /** When a session on HTTP tries a socket again; `Infinity` keeps it on HTTP. */
+  retryAt?: number
   streamFailures: number
   socket?: Connection
   idle?: Fiber.Fiber<void>
@@ -177,16 +184,21 @@ export const make = Effect.fn("WebSocketPool.make")(function* (settings: Setting
     yield* socket.channel.close
   })
 
+  const useHttp = Effect.fnUntraced(function* (owner: State, retryAfterMs = 0) {
+    owner.retryAt = (yield* Clock.currentTimeMillis) + Math.max(Duration.toMillis(FALLBACK_COOLDOWN), retryAfterMs)
+    owner.streamFailures = 0
+  })
+
   // A socket that keeps dying mid-exchange costs a retry every step; after enough consecutive losses a sticky
-  // session stays on HTTP.
+  // session moves to HTTP.
   const streamFailure = Effect.fn("WebSocketPool.streamFailure")(function* (owner: State) {
     owner.streamFailures++
     if (owner.streamFailures < MAX_STREAM_FAILURES || fallbackMode !== "sticky") return
-    owner.httpFallback = true
     yield* Effect.logWarning("session websocket failed repeatedly; using http", {
       sessionTransport: "websocket",
       failures: owner.streamFailures,
     })
+    yield* useHttp(owner)
     yield* emit(owner, "fallback", { reason: "stream-failures" })
   })
 
@@ -299,7 +311,11 @@ export const make = Effect.fn("WebSocketPool.make")(function* (settings: Setting
     idleLimit: Duration.Duration | undefined,
   ) {
     if (owner.closed) return yield* ownerClosed("Session WebSocket owner is closed", "queue")
-    if (owner.httpFallback) return fallback(input)
+    if (owner.retryAt !== undefined) {
+      if ((yield* Clock.currentTimeMillis) < owner.retryAt) return fallback(input)
+      owner.retryAt = undefined
+      yield* Effect.logDebug("session websocket retrying after http fallback", { sessionTransport: "websocket" })
+    }
     const selected = settings.onHandshake
       ? yield* settings.onHandshake({
           session: owner.session,
@@ -353,15 +369,23 @@ export const make = Effect.fn("WebSocketPool.make")(function* (settings: Setting
           if (error.reason._tag === "Network" && error.reason.code === "owner-closed") return Effect.fail(error)
           if (fallbackMode === "never")
             return Effect.fail(annotateTransportError(error, { phase: "connect", delivery: "not-sent" }))
-          // A sticky session stays on HTTP after any connect failure: a network that refuses the upgrade would
-          // otherwise charge every step for a failed connect.
-          if (fallbackMode === "sticky") owner.httpFallback = true
-          return Effect.logWarning("session websocket connect failed; using http", {
-            sessionTransport: "websocket",
-            phase: "connect",
-            delivery: "not-sent",
-            code: error.reason._tag === "Network" ? error.reason.code : error.reason._tag,
-          }).pipe(
+          // A sticky session waits out a cooldown on HTTP so a failing network doesn't charge every step for a
+          // failed connect. A refused upgrade will be refused again, so it stays on HTTP.
+          const sticky =
+            fallbackMode !== "sticky"
+              ? Effect.void
+              : error.reason.http?.status === 426
+                ? Effect.sync(() => void (owner.retryAt = Infinity))
+                : useHttp(owner, error.reason.http ? retryAfterMs(error.reason.http.headers) : undefined)
+          return sticky.pipe(
+            Effect.andThen(
+              Effect.logWarning("session websocket connect failed; using http", {
+                sessionTransport: "websocket",
+                phase: "connect",
+                delivery: "not-sent",
+                code: error.reason._tag === "Network" ? error.reason.code : error.reason._tag,
+              }),
+            ),
             Effect.andThen(emit(owner, "connect-failure")),
             Effect.andThen(emit(owner, "fallback")),
             Effect.as(undefined),
@@ -496,7 +520,8 @@ export const make = Effect.fn("WebSocketPool.make")(function* (settings: Setting
           error.reason.delivery !== "rejected"
         )
           return Stream.fail(error)
-        if (fallbackMode === "sticky") owner.httpFallback = true
+        // Retrying the socket would send the same oversized request again.
+        if (fallbackMode === "sticky") owner.retryAt = Infinity
         return Stream.unwrap(
           Effect.logWarning("session websocket request too large; using http", {
             sessionTransport: "websocket",
@@ -535,7 +560,6 @@ export const make = Effect.fn("WebSocketPool.make")(function* (settings: Setting
                 lock: Semaphore.makeUnsafe(1),
                 closed: false,
                 users: 0,
-                httpFallback: false,
                 streamFailures: 0,
               }
               if (!existing) states.set(options.session, owner)

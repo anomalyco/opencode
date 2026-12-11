@@ -43,7 +43,7 @@ export type { HttpHandler, HttpMiddleware, Interface, RequestExecutorService } f
 
 const clampRetryAfterMs = (millis: number) => Math.min(Number.MAX_SAFE_INTEGER, Math.max(0, Math.ceil(millis)))
 
-const retryAfterMs = (headers: Record<string, string>) => {
+export const retryAfterMs = (headers: Record<string, string>) => {
   const rawMillis = headers["retry-after-ms"]?.trim()
   if (rawMillis) {
     const millis = Number(rawMillis)

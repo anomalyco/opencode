@@ -144,4 +144,16 @@ describe("WebSocket pool over a local server", () => {
       }),
     )
   })
+
+  // Bun reports the status only in the error message; the pool reads it to keep a refused session on HTTP.
+  test("reports the status of a real rejected upgrade", async () => {
+    await withServer({ upgrade: () => false }, (server) =>
+      Effect.gen(function* () {
+        const failure = yield* collect(yield* WebSocket.pool({ fallback: "never" }), exchange(server, "refused")).pipe(
+          Effect.flip,
+        )
+        expect(failure.reason.http?.status).toBe(426)
+      }),
+    )
+  })
 })

@@ -5,6 +5,7 @@ import { TestClock } from "effect/testing"
 import { ai, AIError, Message, WebSocket } from "../src/effect.js"
 import { AI, WebSocket as PromiseWebSocket } from "../src/index.js"
 import { OpenAI } from "../src/providers/openai.js"
+import { HttpContext } from "../src/schema/index.js"
 import type { ChannelObservation, WebSocketChannelExchange } from "../src/route/transport/index.js"
 import { WebSocketPool } from "../src/route/transport/websocket-pool.js"
 import { it } from "./lib/effect.js"
@@ -72,6 +73,35 @@ const refused: WebSocket.Connector = {
         }),
       }),
     ),
+}
+
+// Refuses to connect with `status` until `reachable` is set, then opens `sockets()`.
+const unreachable = (status: number, headers: Record<string, string> = {}) => {
+  const state = {
+    sockets: sockets(),
+    attempts: 0,
+    reachable: false,
+    connector: {
+      connect: (session, handshake) =>
+        Effect.suspend(() => {
+          state.attempts++
+          if (state.reachable) return state.sockets.connector.connect(session, handshake)
+          return Effect.fail(
+            new AIError({
+              reason: new AIError.Network({
+                message: `Expected 101 status code: ${status}`,
+                transport: "websocket",
+                operation: "request",
+                phase: "connect",
+                delivery: "not-sent",
+                http: new HttpContext({ url: handshake.url, status, headers }),
+              }),
+            }),
+          )
+        }),
+    } satisfies WebSocket.Connector,
+  }
+  return state
 }
 
 describe("WebSocket pool", () => {
@@ -161,6 +191,42 @@ describe("WebSocket pool", () => {
       expect(yield* calls("sticky")).toEqual({ attempts: 1, results: [["fallback:first"], ["fallback:second"]] })
       expect(yield* calls("request")).toEqual({ attempts: 2, results: [["fallback:first"], ["fallback:second"]] })
       expect(yield* calls("never")).toEqual({ attempts: 2, results: ["error", "error"] })
+    }),
+  )
+
+  it.effect("retries the socket after the fallback cooldown, or the server's Retry-After when longer", () =>
+    Effect.gen(function* () {
+      const cooldown = (headers: Record<string, string>, wait: Duration.Input) =>
+        Effect.gen(function* () {
+          const flaky = unreachable(503, headers)
+          const pool = yield* WebSocket.pool({ connector: flaky.connector })
+          expect(yield* run(pool, "a", exchange("first"))).toEqual(["fallback:first"])
+          flaky.reachable = true
+          yield* TestClock.adjust(Duration.subtract(Duration.fromInputUnsafe(wait), Duration.millis(1)))
+          expect(yield* run(pool, "a", exchange("second"))).toEqual(["fallback:second"])
+          yield* TestClock.adjust(1)
+          expect(yield* run(pool, "a", exchange("third"))).toEqual(["completed:third"])
+          // The new socket gets the full request, the same one HTTP would send.
+          expect({ attempts: flaky.attempts, sent: flaky.sockets.opened.map((socket) => socket.sent) }).toEqual({
+            attempts: 2,
+            sent: [["third"]],
+          })
+        }).pipe(Effect.scoped)
+      yield* cooldown({}, "5 minutes")
+      yield* cooldown({ "retry-after": "60" }, "5 minutes")
+      yield* cooldown({ "retry-after": "600" }, "10 minutes")
+    }),
+  )
+
+  it.effect("keeps a session on HTTP for good after a refused upgrade", () =>
+    Effect.gen(function* () {
+      const refusing = unreachable(426)
+      const pool = yield* WebSocket.pool({ connector: refusing.connector })
+      expect(yield* run(pool, "a", exchange("first"))).toEqual(["fallback:first"])
+      refusing.reachable = true
+      yield* TestClock.adjust("1 hour")
+      expect(yield* run(pool, "a", exchange("second"))).toEqual(["fallback:second"])
+      expect(refusing.attempts).toBe(1)
     }),
   )
 

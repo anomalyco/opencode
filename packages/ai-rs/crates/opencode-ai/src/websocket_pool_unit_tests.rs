@@ -577,6 +577,122 @@ async fn fallback_modes_sticky_request_and_never() {
     }
 }
 
+/// Refuses to connect with `status` until `reachable` is set, then opens auto-reply sockets.
+struct Unreachable {
+    sockets: Arc<DuplexMockConnector>,
+    status: u16,
+    headers: BTreeMap<String, String>,
+    attempts: AtomicUsize,
+    reachable: AtomicBool,
+}
+
+impl Unreachable {
+    fn new(status: u16, headers: &[(&str, &str)]) -> Arc<Self> {
+        Arc::new(Self {
+            sockets: DuplexMockConnector::auto_reply(),
+            status,
+            headers: headers
+                .iter()
+                .map(|(k, v)| ((*k).to_owned(), (*v).to_owned()))
+                .collect(),
+            attempts: AtomicUsize::new(0),
+            reachable: AtomicBool::new(false),
+        })
+    }
+}
+
+impl WebSocketConnector for Unreachable {
+    fn connect(
+        &self,
+        session: &str,
+        handshake: WebSocketHandshake,
+    ) -> WsBoxFuture<'_, crate::Result<Box<dyn WebSocketChannel>>> {
+        self.attempts.fetch_add(1, Ordering::SeqCst);
+        if self.reachable.load(Ordering::SeqCst) {
+            return self.sockets.connect(session, handshake);
+        }
+        let err = refused_err().with_http(Some(HttpContext {
+            url: handshake.url,
+            status: self.status,
+            headers: self.headers.clone(),
+        }));
+        Box::pin(async move { Err(err) })
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn sticky_fallback_retries_the_socket_after_the_cooldown_or_retry_after() {
+    for (headers, wait) in [
+        (vec![], Duration::from_secs(5 * 60)),
+        (vec![("retry-after", "60")], Duration::from_secs(5 * 60)),
+        (vec![("retry-after", "600")], Duration::from_secs(10 * 60)),
+    ] {
+        let conn = Unreachable::new(503, &headers);
+        let pool =
+            WebSocketPool::new(WebSocketPoolSettings::new().connector(conn.clone())).unwrap();
+        let first = run_pool(&pool, "a", make_exchange("first", None, None, None), None).await;
+        assert_eq!(first.unwrap(), vec!["fallback:first"]);
+        conn.reachable.store(true, Ordering::SeqCst);
+        tokio::time::advance(wait - Duration::from_millis(1)).await;
+        let second = run_pool(&pool, "a", make_exchange("second", None, None, None), None).await;
+        assert_eq!(second.unwrap(), vec!["fallback:second"]);
+        tokio::time::advance(Duration::from_millis(1)).await;
+        let third = run_pool(&pool, "a", make_exchange("third", None, None, None), None).await;
+        assert_eq!(third.unwrap(), vec!["completed:third"]);
+        // The new socket gets the full request, the same one HTTP would send.
+        assert_eq!(conn.attempts.load(Ordering::SeqCst), 2);
+        let opened = conn.sockets.opened.lock().unwrap().clone();
+        assert_eq!(opened.len(), 1);
+        assert_eq!(*opened[0].sent.lock().unwrap(), vec!["third".to_owned()]);
+        pool.close_all().await;
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn refused_upgrade_and_oversized_request_keep_the_session_on_http() {
+    let conn = Unreachable::new(426, &[]);
+    let pool = WebSocketPool::new(WebSocketPoolSettings::new().connector(conn.clone())).unwrap();
+    let first = run_pool(&pool, "a", make_exchange("first", None, None, None), None).await;
+    assert_eq!(first.unwrap(), vec!["fallback:first"]);
+    conn.reachable.store(true, Ordering::SeqCst);
+    tokio::time::advance(Duration::from_secs(60 * 60)).await;
+    let second = run_pool(&pool, "a", make_exchange("second", None, None, None), None).await;
+    assert_eq!(second.unwrap(), vec!["fallback:second"]);
+    assert_eq!(conn.attempts.load(Ordering::SeqCst), 1);
+    pool.close_all().await;
+
+    let conn = DuplexMockConnector::manual();
+    let pool = WebSocketPool::new(WebSocketPoolSettings::new().connector(conn.clone())).unwrap();
+    let mut exec = pool
+        .execute(
+            &WebSocketOptions::session("big"),
+            make_exchange("huge", None, None, None),
+        )
+        .await
+        .unwrap();
+    conn.opened.lock().unwrap()[0].push_err(
+        AiError::new(
+            AiErrorReason::Network {
+                transport: TransportType::Websocket,
+                operation: TransportOperation::Read,
+                url: None,
+                phase: Some(NetworkPhase::Close),
+                delivery: None,
+                recovery: None,
+            },
+            "WebSocket closed with code 1009",
+        )
+        .with_code(Some("1009".into())),
+    );
+    assert_eq!(exec.frames.next().await.unwrap().unwrap(), "fallback:huge");
+    drop(exec);
+    tokio::time::advance(Duration::from_secs(60 * 60)).await;
+    let later = run_pool(&pool, "big", make_exchange("later", None, None, None), None).await;
+    assert_eq!(later.unwrap(), vec!["fallback:later"]);
+    assert_eq!(conn.opened.lock().unwrap().len(), 1);
+    pool.close_all().await;
+}
+
 #[tokio::test(start_paused = true)]
 async fn idle_timeout_and_connect_timeout_with_fake_clock() {
     // 1. Per-call idle timeout fails with `idle-timeout` and poisons socket.
