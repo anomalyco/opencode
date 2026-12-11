@@ -75,7 +75,7 @@ describe("llm schema", () => {
   })
 
   test("text part makers accept the part without its type", () => {
-    expect(TextPart.make({ text: "hi", providerMetadata: { openai: { id: "x" } } })).toEqual({
+    expect(TextPart.make({ text: "hi", native: { openai: { id: "x" } } })).toEqual({
       type: "text",
       text: "hi",
       native: { openai: { id: "x" } },
