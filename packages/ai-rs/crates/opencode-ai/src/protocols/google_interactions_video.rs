@@ -425,7 +425,7 @@ impl VideoRouteProtocol for GoogleInteractionsVideoProtocol {
                             )?
                         } else if let Some(uri) = content.uri.as_deref().filter(|u| !u.is_empty()) {
                             if uri.starts_with("http://") || uri.starts_with("https://") {
-                                let creds = context.credentials(uri)?;
+                                let creds = context.credentials(uri).await?;
                                 MediaAsset::url_opt(uri, mt, None)
                                     .with_download_headers(creds.headers)
                                     .with_download_middlewares(creds.middlewares)

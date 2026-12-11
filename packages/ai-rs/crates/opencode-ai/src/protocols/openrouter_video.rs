@@ -276,7 +276,7 @@ impl VideoRouteProtocol for OpenRouterVideoProtocol {
             let expires_at_ms = decoded.expires_at.map(|secs| secs.saturating_mul(1000));
             let mut videos = Vec::with_capacity(urls.len());
             for url in urls {
-                let creds = context.credentials(&url)?;
+                let creds = context.credentials(&url).await?;
                 let asset = MediaAsset::url_opt(url, Some("video/mp4"), expires_at_ms)
                     .with_download_headers(creds.headers)
                     .with_download_middlewares(creds.middlewares);

@@ -552,10 +552,11 @@ pub(crate) async fn execute_decision(
     for (k, v) in resolved.model.headers() {
         http_request.set_header(k.clone(), v.clone());
     }
-    if let Some((auth_header, auth_value)) = resolved
+    for (auth_header, auth_value) in resolved
         .model
         .auth()
-        .resolve(resolved.model.provider(), resolved.api_key.as_ref())?
+        .resolve_async(resolved.model.provider(), resolved.api_key.as_ref())
+        .await?
     {
         http_request.set_header(auth_header, auth_value);
     }
@@ -563,6 +564,10 @@ pub(crate) async fn execute_decision(
         http_request.set_header(k.clone(), v.clone());
     }
     http_request.body = Some(Bytes::from(bytes));
+    resolved
+        .model
+        .auth()
+        .apply_custom(&mut http_request, resolved.api_key.as_ref())?;
 
     let executed = executor
         .execute(http_request, timeouts, &options.middlewares)

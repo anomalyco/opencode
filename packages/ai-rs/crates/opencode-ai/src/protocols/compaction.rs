@@ -206,10 +206,11 @@ async fn execute_endpoint_compaction(
     for (k, v) in request.model.headers() {
         http_req.set_header(k.clone(), v.clone());
     }
-    if let Some((auth_header, auth_value)) = request
+    for (auth_header, auth_value) in request
         .model
         .auth()
-        .resolve(request.model.provider(), request.api_key.as_ref())?
+        .resolve_async(request.model.provider(), request.api_key.as_ref())
+        .await?
     {
         http_req.set_header(auth_header, auth_value);
     }
@@ -607,10 +608,11 @@ async fn execute_trigger_compaction(
     for (k, v) in request.model.headers() {
         http_req.set_header(k.clone(), v.clone());
     }
-    if let Some((auth_header, auth_value)) = request
+    for (auth_header, auth_value) in request
         .model
         .auth()
-        .resolve(request.model.provider(), request.api_key.as_ref())?
+        .resolve_async(request.model.provider(), request.api_key.as_ref())
+        .await?
     {
         http_req.set_header(auth_header, auth_value);
     }

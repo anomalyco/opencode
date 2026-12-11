@@ -561,41 +561,45 @@ impl ImageRouteProtocol for GoogleInteractionsImagesProtocol {
                 .flat_map(|step| step.content.as_deref().unwrap_or(&[]).iter())
                 .collect();
 
-            let images = contents
+            let mut images = Vec::new();
+            for (index, content) in contents
                 .iter()
                 .filter(|c| c.content_type == "image")
                 .enumerate()
-                .map(|(index, content)| {
-                    let mt = content.mime_type.as_deref();
-                    if let Some(data) = content.data.as_deref().filter(|d| !d.is_empty()) {
-                        return decoded_asset(
-                            |msg| output.invalid(msg),
-                            &format!("{} image {index}", ROUTE.name),
-                            data,
-                            mt,
-                            None,
-                            None,
-                        );
-                    }
-                    if let Some(uri) = content.uri.as_deref().filter(|u| !u.is_empty()) {
-                        if uri.starts_with("http://") || uri.starts_with("https://") {
-                            let creds = context.credentials(uri)?;
-                            return Ok(MediaAsset::url_opt(uri, mt, None)
-                                .with_download_headers(creds.headers)
-                                .with_download_middlewares(creds.middlewares));
-                        }
-                        return Ok(match mt {
+            {
+                let mt = content.mime_type.as_deref();
+                if let Some(data) = content.data.as_deref().filter(|d| !d.is_empty()) {
+                    images.push(decoded_asset(
+                        |msg| output.invalid(msg),
+                        &format!("{} image {index}", ROUTE.name),
+                        data,
+                        mt,
+                        None,
+                        None,
+                    )?);
+                    continue;
+                }
+                if let Some(uri) = content.uri.as_deref().filter(|u| !u.is_empty()) {
+                    let asset = if uri.starts_with("http://") || uri.starts_with("https://") {
+                        let creds = context.credentials(uri).await?;
+                        MediaAsset::url_opt(uri, mt, None)
+                            .with_download_headers(creds.headers)
+                            .with_download_middlewares(creds.middlewares)
+                    } else {
+                        match mt {
                             Some(m) => MediaAsset::from_provider_ref(context.model.provider(), uri)
                                 .media_type(m),
                             None => MediaAsset::from_provider_ref(context.model.provider(), uri),
-                        });
-                    }
-                    Err(output.invalid(format!(
-                        "{} returned an image without data or a URI",
-                        ROUTE.name
-                    )))
-                })
-                .collect::<Result<Vec<_>>>()?;
+                        }
+                    };
+                    images.push(asset);
+                    continue;
+                }
+                return Err(output.invalid(format!(
+                    "{} returned an image without data or a URI",
+                    ROUTE.name
+                )));
+            }
 
             let text_parts: Vec<&str> = contents
                 .iter()
