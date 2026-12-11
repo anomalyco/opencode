@@ -1580,3 +1580,71 @@ async fn mutating_source_on_cloned_asset_drops_credentials_and_cache() {
         vec!["https://provider.test/video.mp4"]
     );
 }
+
+#[cfg(feature = "reqwest-transport")]
+#[tokio::test]
+async fn media_download_keeps_credentials_off_cross_origin_redirects() {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    use tokio::net::TcpListener;
+
+    async fn serve(listener: &TcpListener, response: &str) -> String {
+        let (mut socket, _) = listener.accept().await.unwrap();
+        let mut request = Vec::new();
+        let mut buf = [0u8; 1024];
+        while !request.windows(4).any(|w| w == b"\r\n\r\n") {
+            let n = socket.read(&mut buf).await.unwrap();
+            assert!(n > 0, "connection closed before the request headers ended");
+            request.extend_from_slice(&buf[..n]);
+        }
+        socket.write_all(response.as_bytes()).await.unwrap();
+        String::from_utf8(request).unwrap().to_ascii_lowercase()
+    }
+
+    let issuer = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let cdn = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let issuer_url = format!("http://{}", issuer.local_addr().unwrap());
+    let cdn_url = format!("http://{}", cdn.local_addr().unwrap());
+
+    let issuer_task = tokio::spawn(async move {
+        let first = serve(
+            &issuer,
+            "HTTP/1.1 302 Found\r\nLocation: /moved\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+        )
+        .await;
+        let second = serve(
+            &issuer,
+            &format!(
+                "HTTP/1.1 307 Temporary Redirect\r\nLocation: {cdn_url}/video.mp4\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+            ),
+        )
+        .await;
+        (first, second)
+    });
+    let cdn_task = tokio::spawn(async move {
+        serve(
+            &cdn,
+            "HTTP/1.1 200 OK\r\nContent-Type: video/mp4\r\nContent-Length: 3\r\nConnection: close\r\n\r\nabc",
+        )
+        .await
+    });
+
+    let client = Client::builder()
+        .transport(Arc::new(crate::ReqwestTransport::default()))
+        .build()
+        .unwrap();
+    let asset = MediaAsset::url(format!("{issuer_url}/file"), "video/mp4")
+        .with_download_header("x-goog-api-key", "media-secret");
+
+    assert_eq!(
+        client.bytes(&asset).await.unwrap(),
+        Bytes::from_static(b"abc")
+    );
+    let (first, second) = issuer_task.await.unwrap();
+    let cdn_request = cdn_task.await.unwrap();
+    assert!(first.starts_with("get /file "));
+    assert!(first.contains("x-goog-api-key: media-secret"));
+    assert!(second.starts_with("get /moved "));
+    assert!(second.contains("x-goog-api-key: media-secret"));
+    assert!(cdn_request.starts_with("get /video.mp4 "));
+    assert!(!cdn_request.contains("media-secret"));
+}
