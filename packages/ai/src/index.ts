@@ -88,9 +88,9 @@ export interface RunOptions {
   readonly middleware?: HttpMiddleware
 }
 
-/** Options of an Effect API call, without its Effect-typed `http` and with `webSocket` times in milliseconds, plus `RunOptions`. */
+/** Options of an Effect API call, without its Effect-typed `http` and `continuation`, with `webSocket` times in milliseconds, plus `RunOptions`. */
 type PromiseOptions<Options> = Options extends unknown
-  ? Omit<Options, "http" | "webSocket"> &
+  ? Omit<Options, "http" | "webSocket" | "continuation"> &
       RunOptions &
       (Options extends { readonly webSocket?: never } ? unknown : { readonly webSocket?: WebSocket.Options })
   : never

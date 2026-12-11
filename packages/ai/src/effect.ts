@@ -59,6 +59,7 @@ export type { ExecutableTool, Tool, ToolExecute, ToolOptions } from "./tool.js"
 export { ToolRuntime } from "./tool-runtime.js"
 export type { HttpHandler, HttpMiddleware } from "./route/executor-service.js"
 export type { StreamOptions } from "./route/client.js"
+export type { Continuation, ContinuationAttempt } from "./route/transport/continuation.js"
 // `DeprecatedNative` stays exported here so downstream declaration emit can name `Message` schema `Encoded` types.
 export type { DeprecatedNative, GenerationOptionsFields } from "./schema/index.js"
 export * from "./public.js"
