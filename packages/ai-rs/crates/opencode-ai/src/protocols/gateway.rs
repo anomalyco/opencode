@@ -98,6 +98,10 @@ impl LanguageProtocol for GatewayProtocol {
         self.inner.supports_effort_updates(request)
     }
 
+    fn supports_async_tools(&self) -> bool {
+        self.inner.supports_async_tools()
+    }
+
     fn tool_update_kinds(&self) -> &'static [ToolUpdateKind] {
         self.inner.tool_update_kinds()
     }
@@ -249,5 +253,18 @@ mod tests {
             gw_anth.tool_update_kinds(),
             anthropic_messages::AnthropicMessagesProtocol.tool_update_kinds()
         );
+        assert!(!gw_anth.supports_async_tools());
+        let gw_openai = GatewayProtocol::new(
+            "gw-openai-responses",
+            Arc::new(crate::protocols::openai_responses::OpenAiResponsesProtocol),
+            crate::protocols::openai_responses::OPENAI_RESPONSES_NATIVE_KEYS,
+            |req| {
+                Ok(PreparedGatewayRequest {
+                    request: req.clone(),
+                    body_overlay: Map::new(),
+                })
+            },
+        );
+        assert!(gw_openai.supports_async_tools());
     }
 }
