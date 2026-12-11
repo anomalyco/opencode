@@ -579,6 +579,44 @@ test("customized vertical sidebar merges a project across servers and narrows it
   await expect(sidebar.getByRole("button", { name: recent.title })).toBeVisible()
 })
 
+test("closing a tab in the customized sidebar keeps the list where it was scrolled", async ({ page }) => {
+  const sessions = Array.from({ length: 40 }, (_, index) =>
+    session({ id: `ses_scroll_${index}`, directory: directoryA, title: `Scroll session ${index}` }),
+  )
+
+  await mockServers(page, {
+    [SERVER]: {
+      directory: directoryA,
+      project: project({ id: "proj_scroll", directory: directoryA }),
+      provider: { all: [], connected: [], default: {} },
+      sessions,
+      pageMessages: () => ({ items: [] }),
+    },
+  })
+  await seed(page, {
+    tabs: sessions.map((item) => item.id),
+    settings: { appearance: { tabLayout: "vertical" }, general: { sidebarOrganize: "customize" } },
+  })
+  await page.goto(sessionHref(sessions[0].id))
+  await expectSessionTitle(page, sessions[0].title)
+
+  const sidebar = page.locator('[data-slot="vertical-tabs"]')
+
+  const scroll = sidebar.locator('[data-slot="vertical-tabs-scroll"]')
+
+  const tab = (index: number) =>
+    sidebar.locator("[data-titlebar-tab-slot]", { has: page.getByText(sessions[index].title, { exact: true }) })
+
+  await expect(tab(39)).toHaveCount(1)
+  await scroll.evaluate((element) => element.scrollTo({ top: 200 }))
+  await expect.poll(() => scroll.evaluate((element) => element.scrollTop)).toBe(200)
+
+  await tab(20).getByRole("button", { name: "Close tab", exact: true }).click()
+  await expect(tab(20)).toHaveCount(0)
+  // The strip used to mount again with each change to its sections, which reset its scroll to the top.
+  expect(await scroll.evaluate((element) => element.scrollTop)).toBe(200)
+})
+
 test("deleting a session's tab in the customized sidebar removes it from the list too", async ({ page }) => {
   const first = session({ id: "ses_delete_first", directory: directoryA, title: "Delete me" })
 

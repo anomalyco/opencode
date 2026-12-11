@@ -756,7 +756,14 @@ export function SidebarCustomized(props: {
         />
       </div>
       <div class="flex min-h-0 flex-1 flex-col pt-1">
-        {props.children({ sections: sections(), tabFooter, tabLabel })}
+        {/* A getter keeps the strip and its scroll position mounted; reading sections here would rebuild it on every change. */}
+        {props.children({
+          get sections() {
+            return sections()
+          },
+          tabFooter,
+          tabLabel,
+        })}
         <Show when={filterCount() > 0 && !visibleRows().some((row) => !row.active)}>
           <div class="px-2 py-2 text-12-regular text-v2-text-text-faint">
             {language.t("sidebar.view.noMatch")}{" "}
