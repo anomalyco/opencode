@@ -36,6 +36,8 @@ function fakeConsole() {
     uploads: new Array<string>(),
     prepared: new Array<Record<string, unknown>>(),
     published: new Array<{ slug: string; body: Record<string, unknown> }>(),
+    // Each artifact's visibility, as created or as a member later set it.
+    visibilities: new Map<string, unknown>(),
     deleted: new Array<string>(),
     gone: false,
   }
@@ -90,11 +92,18 @@ function fakeConsole() {
       if (url.pathname.startsWith("/api/artifacts/") && request.method === "PUT") {
         const body = (await request.json()) as Record<string, unknown>
         state.published.push({ slug, body })
-        // A Console before artifact apps answers without `id` and `originUrl`.
+        if (body.visibility !== undefined) state.visibilities.set(slug, body.visibility)
+        // A Console before artifact apps answers without `id`, `originUrl` and `visibility`.
         return Response.json({
           url: `https://opencode.ai/console/org_1/artifacts/${slug}`,
           watching: false,
-          ...(state.advertised === "1" ? {} : { id: `art_${slug}`, originUrl: `https://${slug}.artifacts.test/` }),
+          ...(state.advertised === "1"
+            ? {}
+            : {
+                id: `art_${slug}`,
+                originUrl: `https://${slug}.artifacts.test/`,
+                visibility: state.visibilities.get(slug),
+              }),
         })
       }
       if (url.pathname.startsWith("/api/artifacts/") && request.method === "DELETE") {
@@ -404,6 +413,7 @@ describe("OpencodePlugin artifacts", () => {
           url: `https://opencode.ai/console/org_1/artifacts/${slug}`,
           id: `art_${slug}`,
           originUrl: `https://${slug}.artifacts.test/`,
+          visibility: "public",
         })
 
         // An update keeps the visibility the artifact has in Console.
@@ -412,6 +422,22 @@ describe("OpencodePlugin artifacts", () => {
         })
         expect(console.state.prepared[1]).toMatchObject({ slug, replace: true })
         expect(console.state.prepared[1]).not.toHaveProperty("visibility")
+      }),
+    ),
+  )
+
+  it.effect("links a page a member made private in Console to Console's page", () =>
+    withConsole((console) =>
+      Effect.gen(function* () {
+        console.state.advertised = apps
+        const artifacts = yield* Artifact.Service
+        yield* start(console)
+        const created = yield* artifacts.create({ title: "Report", files })
+        const slug = console.state.published[0]?.slug ?? ""
+        expect(created.url).toBe(`https://${slug}.artifacts.test/`)
+        console.state.visibilities.set(slug, "private")
+        const updated = yield* artifacts.update(created.id, { files })
+        expect(updated.url).toBe(`https://opencode.ai/console/org_1/artifacts/${slug}`)
       }),
     ),
   )

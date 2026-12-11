@@ -19,11 +19,12 @@ const providerID = "console"
 type Connection = NonNullable<Effect.Success<ReturnType<Context["integration"]["connection"]["active"]>>>
 
 const Prepared = Schema.Struct({ missing: Schema.Array(Schema.String) })
-// `id` and `originUrl` are absent from a Console before artifact apps.
+// `id`, `originUrl` and `visibility` are absent from a Console before artifact apps.
 const Published = Schema.Struct({
   url: Schema.String,
   id: Schema.optionalKey(Schema.String),
   originUrl: Schema.optionalKey(Schema.String),
+  visibility: Schema.optionalKey(Artifact.Visibility),
 })
 const Receipt = Schema.Struct({ slug: Schema.String })
 /** What `header` advertises as compact JSON. `1`, from a Console before artifact apps, is static private pages. */
@@ -117,10 +118,11 @@ export const make = Effect.fnUntraced(function* (ctx: Context, http: HttpClient.
         ...deploys,
         ...(sessionID ? { sessionID } : {}),
       }).pipe(Effect.flatMap(HttpClientResponse.schemaBodyJson(Published)))
-      // A public artifact or an app opens at its own address; a private page opens in Console's page.
+      // A public artifact or an app opens at its own address; a private page opens in Console's page. Console's answer
+      // has the visibility a member may have changed there since.
       return {
         url:
-          input.visibility === "public" || input.manifest.server !== undefined
+          (published.visibility ?? input.visibility) === "public" || input.manifest.server !== undefined
             ? (published.originUrl ?? published.url)
             : published.url,
         receipt: { slug, ...published },
