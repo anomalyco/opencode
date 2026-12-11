@@ -222,34 +222,22 @@ const validatePlainInput = (
     readonly messages?: ReadonlyArray<Message | Message.Input>
   },
 ): Effect.Effect<void, AIError> => {
-  if (input?.tools !== undefined)
-    return Effect.fail(
-      new AIError({
-        reason: new AIError.InvalidRequest({
-          message: `ai.${operation} takes plain input without \`tools\`, not a built \`LLMRequest\`; use \`ai.generate\`, \`ai.stream\`, or \`ai.loop\` instead`,
-        }),
+  const detail =
+    input.tools !== undefined
+      ? "takes plain input without `tools`, not a built `LLMRequest`"
+      : input.toolChoice !== undefined
+        ? "takes plain input without `toolChoice`"
+        : input.messages?.some((message) => message.role === "system" && (message.tools?.add?.length ?? 0) > 0)
+          ? "cannot declare tools in `messages` (`Message.tools`)"
+          : undefined
+  if (detail === undefined) return Effect.void
+  return Effect.fail(
+    new AIError({
+      reason: new AIError.InvalidRequest({
+        message: `ai.${operation} ${detail}; use \`ai.generate\`, \`ai.stream\`, or \`ai.loop\` instead`,
       }),
-    )
-  if (input?.toolChoice !== undefined)
-    return Effect.fail(
-      new AIError({
-        reason: new AIError.InvalidRequest({
-          message: `ai.${operation} takes plain input without \`toolChoice\`; use \`ai.generate\`, \`ai.stream\`, or \`ai.loop\` instead`,
-        }),
-      }),
-    )
-  if (
-    Array.isArray(input?.messages) &&
-    input.messages.some((message) => message?.role === "system" && (message.tools?.add?.length ?? 0) > 0)
+    }),
   )
-    return Effect.fail(
-      new AIError({
-        reason: new AIError.InvalidRequest({
-          message: `ai.${operation} cannot declare tools in \`messages\` (\`Message.tools\`); use \`ai.generate\`, \`ai.stream\`, or \`ai.loop\` instead`,
-        }),
-      }),
-    )
-  return Effect.void
 }
 
 /**
