@@ -4,7 +4,7 @@ import path from "path"
 import { mkdirSync, readFileSync } from "fs"
 import { Flock } from "@opencode/util/flock"
 import { writeJsonAtomic } from "../util/persistence"
-import { safeWatch } from "../util/watch"
+import { closeWatchOnCleanup, safeWatch } from "../util/watch"
 import { useTuiApp, useTuiPaths } from "./runtime"
 
 type Options<Value extends object> = {
@@ -126,7 +126,7 @@ export function createStorage(root: string, channel: string) {
     storage,
     close: () => {
       clearTimeout(reloadTimer)
-      watcher?.close()
+      closeWatchOnCleanup(watcher)
     },
   }
 }

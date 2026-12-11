@@ -1,4 +1,5 @@
 import { shutdownDeadline, shutdownLogFlush } from "@opencode/client/effect/service"
+import { markProcessExiting } from "@opencode/util/process-exit"
 import { Teardown } from "@opencode/util/teardown"
 import { Duration, Effect } from "effect"
 
@@ -33,6 +34,7 @@ export const install = Effect.fnUntraced(function* (
       yield* Effect.sync(() => process.exit(1))
     })
   const onSignal = (signal: NodeJS.Signals) => {
+    markProcessExiting()
     if (started) {
       process.stderr.write(report(`received ${signal} again during shutdown`, Teardown.pending()))
       process.exit(1)
@@ -42,7 +44,10 @@ export const install = Effect.fnUntraced(function* (
   }
   // Closing the terminal sends SIGHUP, whose default action exits without teardown. Treat it as SIGTERM, but only
   // with a terminal: nohup and the background service have none, and a listener would override nohup's ignore.
-  const onHangup = () => process.kill(process.pid, "SIGTERM")
+  const onHangup = () => {
+    markProcessExiting()
+    process.kill(process.pid, "SIGTERM")
+  }
   const hangup = process.stdin.isTTY || process.stdout.isTTY
   const off = () => {
     process.off("SIGTERM", onSignal)

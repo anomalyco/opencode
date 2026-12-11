@@ -108,6 +108,7 @@ import { COMMAND_PALETTE_COMMAND, Keymap, type KeymapCommand } from "./context/k
 
 import { DialogVariant } from "./component/dialog-variant"
 import { destroyRenderer, setTerminalTitle } from "./util/renderer"
+import { markProcessExiting } from "./util/watch"
 import { cliErrorMessage, errorFormat } from "./util/error"
 import { AttentionProvider } from "./context/attention"
 import { StorageProvider, useStorage } from "./context/storage"
@@ -315,7 +316,10 @@ export const run = Effect.fn("Tui.run")(function* (input: TuiInput) {
         }),
       )
       const shutdown = yield* Latch.make()
-      const onSighup = () => destroyRenderer(renderer)
+      const onSighup = () => {
+        markProcessExiting()
+        destroyRenderer(renderer)
+      }
       yield* Effect.acquireRelease(
         Effect.sync(() => process.on("SIGHUP", onSighup)),
         () => Effect.sync(() => process.off("SIGHUP", onSighup)),
@@ -331,6 +335,7 @@ export const run = Effect.fn("Tui.run")(function* (input: TuiInput) {
               <ExitProvider
                 exit={(reason) => {
                   if (renderer.isDestroyed) return
+                  markProcessExiting()
                   exit.reason = reason
                   destroyRenderer(renderer)
                 }}

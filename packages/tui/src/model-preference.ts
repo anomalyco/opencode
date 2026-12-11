@@ -1,6 +1,6 @@
 import { readJson, writeJsonAtomic } from "./util/persistence"
 import { isRecord } from "./util/record"
-import { safeWatch } from "./util/watch"
+import { closeWatchOnCleanup, safeWatch } from "./util/watch"
 import { Flock } from "@opencode/util/flock"
 import path from "node:path"
 
@@ -167,7 +167,7 @@ export function createModelPreferenceRepository(filePath: string) {
         listeners.delete(listener)
         if (listeners.size > 0) return
         clearTimeout(reload)
-        watcher?.close()
+        closeWatchOnCleanup(watcher)
         watcher = undefined
       }
     },

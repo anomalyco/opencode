@@ -5,7 +5,7 @@ import { Vcs } from "@opencode/schema/vcs"
 import { Schema } from "effect"
 import { createContext, createMemo, onCleanup, type JSX, useContext } from "solid-js"
 import { createStore, reconcile } from "solid-js/store"
-import { safeWatch } from "../util/watch"
+import { closeWatchOnCleanup, safeWatch } from "../util/watch"
 import { existsSync, lstatSync, realpathSync } from "node:fs"
 import path from "path"
 import { TuiKeybind } from "./keybind"
@@ -380,7 +380,7 @@ export function ConfigProvider(props: {
           .catch(() => {})
       })
     : []
-  onCleanup(() => watchers.forEach((watcher) => watcher?.close()))
+  onCleanup(() => watchers.forEach((watcher) => closeWatchOnCleanup(watcher)))
   return (
     <ConfigContext.Provider value={{ data: config, path: host?.path, update }}>{props.children}</ConfigContext.Provider>
   )
