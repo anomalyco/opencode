@@ -1,4 +1,4 @@
-//! Meta direct Model API provider (`meta::provider()`).
+//! Meta direct Model API provider ([`Meta`]).
 //!
 //! Port of `packages/ai/src/providers/meta.ts`.
 

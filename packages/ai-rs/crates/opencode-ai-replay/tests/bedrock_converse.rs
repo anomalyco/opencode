@@ -9,7 +9,6 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 
 use bytes::Bytes;
-use futures_util::StreamExt;
 use opencode_ai::providers::amazon_bedrock::{
     self, AwsAuthMode, AwsCredentialSource, AwsCredentials, BedrockConverseOptions,
     BedrockGuardrail, BedrockOutputFormat, BedrockThinking,
@@ -465,7 +464,7 @@ async fn replays_bedrock_converse_options_claude_effort_adaptive_thinking_tier_m
     let model = amazon_bedrock::AmazonBedrock::builder()
         .api_key("fixture")
         .region("us-east-1")
-        .native_defaults(
+        .converse_options(
             BedrockConverseOptions::new()
                 .effort(ReasoningEffort::High)
                 .thinking(BedrockThinking::adaptive_display("summarized"))
@@ -504,7 +503,7 @@ async fn replays_bedrock_converse_options_gpt_oss_reasoning_effort_priority_tier
     let model = amazon_bedrock::AmazonBedrock::builder()
         .api_key("fixture")
         .region("us-east-1")
-        .native_defaults(
+        .converse_options(
             BedrockConverseOptions::new()
                 .effort(ReasoningEffort::Low)
                 .service_tier("priority")
@@ -537,7 +536,7 @@ async fn replays_bedrock_converse_options_nova_2_reasoning_effort() {
     let model = amazon_bedrock::AmazonBedrock::builder()
         .api_key("fixture")
         .region("us-east-1")
-        .native_defaults(BedrockConverseOptions::new().effort(ReasoningEffort::Low))
+        .converse_options(BedrockConverseOptions::new().effort(ReasoningEffort::Low))
         .build()
         .unwrap()
         .model("us.amazon.nova-2-lite-v1:0");
@@ -572,7 +571,7 @@ async fn replays_bedrock_converse_options_claude_json_schema() {
     let model = amazon_bedrock::AmazonBedrock::builder()
         .api_key("fixture")
         .region("us-east-1")
-        .native_defaults(
+        .converse_options(
             BedrockConverseOptions::new()
                 .output_format(BedrockOutputFormat::json_schema(schema).name("answer")),
         )
@@ -699,11 +698,9 @@ async fn replays_bedrock_converse_thinking_binding_after_system_prompt_change() 
         .unwrap_err();
     assert!(
         rejected
-            .reason()
             .message()
             .contains("bound to a different conversation"),
-        "unexpected error: {}",
-        rejected.reason()
+        "unexpected error: {rejected}"
     );
     transport.assert_exhausted();
 }
@@ -719,7 +716,7 @@ async fn replays_pdf_bedrock_user_input_and_tool_result() {
                 model.clone(),
                 vec![
                     UserContentPart::Media(
-                        MediaPart::new(MediaAsset::base64(SAMPLE_PDF_B64, "application/pdf"))
+                        MediaPart::new(MediaAsset::from_base64(SAMPLE_PDF_B64, "application/pdf"))
                             .filename("verification"),
                     ),
                     UserContentPart::from("Return only the verification code from the PDF."),
@@ -938,7 +935,7 @@ fn maps_effort_per_model_family_fits_thinking_budget_and_omits_nova2_high_max_to
     let client = compile_client();
     let fields = |id: &str, opts: BedrockConverseOptions, max_tokens: u64| {
         let req = Request::prompt(test_model(id), "Hi")
-            .native(opts)
+            .provider_options(opts)
             .max_tokens(max_tokens)
             .cache(CachePolicy::None);
         client.compile_request(&req).unwrap().body
@@ -1017,13 +1014,11 @@ fn maps_effort_per_model_family_fits_thinking_budget_and_omits_nova2_high_max_to
     );
     assert!(nova_high.get("inferenceConfig").is_none());
 
-    // Guardrail + serviceTier + unknown native pass-through + http.body field-by-field overlay
-    let mut overlay = Map::new();
-    overlay.insert("serviceTier".into(), json!({ "type": "flex" }));
+    // Guardrail + serviceTier + http.body field-by-field overlay
     let mut meta = BTreeMap::new();
     meta.insert("env".into(), "test".into());
     let req = Request::prompt(test_model("us.anthropic.claude-sonnet-4-6"), "Hi")
-        .native(
+        .provider_options(
             BedrockConverseOptions::new()
                 .effort(ReasoningEffort::Low)
                 .service_tier("priority")
@@ -1032,10 +1027,12 @@ fn maps_effort_per_model_family_fits_thinking_budget_and_omits_nova2_high_max_to
                         .trace("enabled")
                         .stream_processing_mode("async"),
                 )
-                .request_metadata(meta)
-                .extra("custom_model_field", json!(42)),
+                .request_metadata(meta),
         )
-        .http(HttpOptions::default().body(overlay))
+        .http(HttpOptions::default().body(json!({
+            "serviceTier": { "type": "flex" },
+            "additionalModelRequestFields": { "custom_model_field": 42 }
+        })))
         .cache(CachePolicy::None);
     let body = client.compile_request(&req).unwrap().body;
     assert_eq!(body["serviceTier"], json!({ "type": "flex" }));
@@ -1097,7 +1094,7 @@ fn applies_claude_5_1_thinking_block_binding_and_honors_overrides() {
 
     // Disabled thinking via options or http.body is not bound
     let req_disabled = Request::prompt(test_model("global.anthropic.claude-fable-5-1"), "Hi")
-        .native(BedrockConverseOptions::new().thinking(BedrockThinking::disabled()))
+        .provider_options(BedrockConverseOptions::new().thinking(BedrockThinking::disabled()))
         .cache(CachePolicy::None);
     assert_eq!(
         client.compile_request(&req_disabled).unwrap().body["additionalModelRequestFields"],
@@ -1176,7 +1173,7 @@ fn enforces_bedrock_cache_policy_ttls_arn_overrides_and_4_breakpoint_cap() {
                     .system("System")
                     .tools([weather_tool()])
                     .cache(CachePolicy::Custom(CachePolicyObject {
-                        ttl: Some("1h".into()),
+                        ttl: Some(std::time::Duration::from_secs(3600)),
                         ..CachePolicyObject::default()
                     })),
             )
@@ -1197,7 +1194,7 @@ fn enforces_bedrock_cache_policy_ttls_arn_overrides_and_4_breakpoint_cap() {
             )
             .system("System")
             .cache(CachePolicy::Custom(CachePolicyObject {
-                ttl: Some("1h".into()),
+                ttl: Some(std::time::Duration::from_secs(3600)),
                 ..CachePolicyObject::default()
             })),
         )
@@ -1217,7 +1214,7 @@ fn enforces_bedrock_cache_policy_ttls_arn_overrides_and_4_breakpoint_cap() {
             .system_parts([SystemPart::new("Agent"), SystemPart::new("Project")])
             .tools([weather_tool()])
             .cache(CachePolicy::Custom(CachePolicyObject {
-                ttl: Some("1h".into()),
+                ttl: Some(std::time::Duration::from_secs(3600)),
                 ..CachePolicyObject::default()
             })),
         )
@@ -1321,14 +1318,17 @@ fn lowers_media_documents_hoists_tool_images_and_rejects_invalid_media() {
         test_model("us.anthropic.claude-sonnet-4-6"),
         vec![
             UserContentPart::Media(
-                MediaPart::new(MediaAsset::bytes(b"hello".to_vec(), "text/plain"))
+                MediaPart::new(MediaAsset::from_bytes(b"hello".to_vec(), "text/plain"))
                     .filename("report_2026!.txt"),
             ),
             UserContentPart::Media(
-                MediaPart::new(MediaAsset::bytes(b"world".to_vec(), "text/plain"))
+                MediaPart::new(MediaAsset::from_bytes(b"world".to_vec(), "text/plain"))
                     .filename("report_2026?.txt"),
             ),
-            UserContentPart::Media(MediaPart::new(MediaAsset::base64(PNG_1X1_B64, "image/png"))),
+            UserContentPart::Media(MediaPart::new(MediaAsset::from_base64(
+                PNG_1X1_B64,
+                "image/png",
+            ))),
         ],
     )
     .cache(CachePolicy::None);
@@ -1406,10 +1406,10 @@ fn lowers_media_documents_hoists_tool_images_and_rejects_invalid_media() {
 
     // Rejects remote URL, invalid base64, unsupported image MIME, unsupported document MIME
     for asset in [
-        MediaAsset::url("https://example.com/a.png", "image/png"),
-        MediaAsset::base64("!!!not-base64!!!", "image/png"),
-        MediaAsset::base64(PNG_1X1_B64, "image/svg+xml"),
-        MediaAsset::base64(PNG_1X1_B64, "application/octet-stream"),
+        MediaAsset::from_url("https://example.com/a.png").media_type("image/png"),
+        MediaAsset::from_base64("!!!not-base64!!!", "image/png"),
+        MediaAsset::from_base64(PNG_1X1_B64, "image/svg+xml"),
+        MediaAsset::from_base64(PNG_1X1_B64, "application/octet-stream"),
     ] {
         let err = client
             .compile_request(
@@ -1810,10 +1810,15 @@ async fn classifies_bedrock_stream_exceptions_errors_and_incomplete_streams() {
         err.reason(),
         AiErrorReason::Provider {
             problem: ProviderProblem::IncompleteStream,
-            http: Some(h),
             ..
-        } if h.status == 200 && h.headers.get("content-type").map(String::as_str) == Some("application/vnd.amazon.eventstream")
+        }
     ));
+    let h = err.http().unwrap();
+    assert_eq!(h.status, 200);
+    assert_eq!(
+        h.headers.get("content-type").map(String::as_str),
+        Some("application/vnd.amazon.eventstream")
+    );
 
     // 2. malformed_model_output rejected as InvalidOutput
     let malformed_stop = event_stream_body(&[(
@@ -1873,7 +1878,7 @@ async fn classifies_bedrock_stream_exceptions_errors_and_incomplete_streams() {
             ..
         }
     ));
-    assert_eq!(err.reason().message(), "Upstream overloaded");
+    assert_eq!(err.message(), "Upstream overloaded");
 
     // 7. Unknown stream exception after messageStop still fails
     let mut after_stop = event_stream_body(&[("messageStop", json!({ "stopReason": "end_turn" }))]);
@@ -1894,7 +1899,7 @@ async fn classifies_bedrock_stream_exceptions_errors_and_incomplete_streams() {
         .await
         .unwrap_err();
     assert!(matches!(err.reason(), AiErrorReason::InvalidOutput { .. }));
-    assert_eq!(err.reason().message(), "BadStream: Stream failed");
+    assert_eq!(err.message(), "BadStream: Stream failed");
 }
 
 #[tokio::test]
@@ -1963,7 +1968,7 @@ async fn signs_bedrock_and_mantle_rotates_credentials_and_validates_auth_modes()
     let err = compile_client()
         .compile_request(&Request::prompt(missing_profile, "Hi"))
         .unwrap_err();
-    assert!(matches!(err.reason(), AiErrorReason::Authentication { .. }));
+    assert!(matches!(err.reason(), AiErrorReason::Authentication));
 
     // 4. Mantle Chat uses bedrock-mantle signing service, metadata_key="mantle", topP default, GPT-5 defaults
     let mantle_provider = amazon_bedrock::AmazonBedrock::builder()
@@ -2099,11 +2104,14 @@ async fn replays_bedrock_mantle_messages_signed_thinking_tool_loop_and_native_sy
     let initial = Request::prompt(model.clone(), prompt)
         .system("You are a concise assistant.")
         .tools([paris_weather_tool()])
-        .native_entry(
-            "thinking",
-            json!({ "type": "adaptive", "display": "summarized" }),
+        .provider_options(
+            opencode_ai::providers::anthropic::AnthropicOptions::new()
+                .thinking(
+                    opencode_ai::providers::anthropic::AnthropicThinking::adaptive()
+                        .display("summarized"),
+                )
+                .effort("medium"),
         )
-        .native_entry("effort", json!("medium"))
         .max_tokens(2048);
 
     let first = client.generate(initial).await.unwrap();
@@ -2130,11 +2138,14 @@ async fn replays_bedrock_mantle_messages_signed_thinking_tool_loop_and_native_sy
     let follow_up = Request::messages(model, follow_up_msgs)
         .system("You are a concise assistant.")
         .tools([paris_weather_tool()])
-        .native_entry(
-            "thinking",
-            json!({ "type": "adaptive", "display": "summarized" }),
+        .provider_options(
+            opencode_ai::providers::anthropic::AnthropicOptions::new()
+                .thinking(
+                    opencode_ai::providers::anthropic::AnthropicThinking::adaptive()
+                        .display("summarized"),
+                )
+                .effort("medium"),
         )
-        .native_entry("effort", json!("medium"))
         .max_tokens(2048);
 
     let second = client.generate(follow_up).await.unwrap();
@@ -2156,9 +2167,9 @@ async fn replays_bedrock_mantle_messages_haiku_4_5_wrapped_system_update_with_bu
             Message::system("Reply with only the integer."),
         ],
     )
-    .native_entry(
-        "thinking",
-        json!({ "type": "enabled", "budgetTokens": 1024 }),
+    .provider_options(
+        opencode_ai::providers::anthropic::AnthropicOptions::new()
+            .thinking(opencode_ai::providers::anthropic::AnthropicThinking::enabled(1024)),
     )
     .max_tokens(2048);
 
@@ -2190,11 +2201,14 @@ async fn replays_bedrock_mantle_messages_opus_5_5_effort_updates_and_thinking_bi
     let model = mantle_messages_model("anthropic.claude-opus-5-5");
     let first_prompt = "Compute 37 * 43 step by step, then reply with only the integer.";
     let first_req = Request::prompt(model.clone(), first_prompt)
-        .native_entry(
-            "thinking",
-            json!({ "type": "adaptive", "display": "summarized" }),
+        .provider_options(
+            opencode_ai::providers::anthropic::AnthropicOptions::new()
+                .thinking(
+                    opencode_ai::providers::anthropic::AnthropicThinking::adaptive()
+                        .display("summarized"),
+                )
+                .effort("high"),
         )
-        .native_entry("effort", json!("high"))
         .max_tokens(2048);
 
     let first_compiled = client.compile_request(&first_req).unwrap();
@@ -2221,11 +2235,14 @@ async fn replays_bedrock_mantle_messages_opus_5_5_effort_updates_and_thinking_bi
             Message::user("Add 9 to that result. Reply with only the integer."),
         ],
     )
-    .native_entry(
-        "thinking",
-        json!({ "type": "adaptive", "display": "summarized" }),
+    .provider_options(
+        opencode_ai::providers::anthropic::AnthropicOptions::new()
+            .thinking(
+                opencode_ai::providers::anthropic::AnthropicThinking::adaptive()
+                    .display("summarized"),
+            )
+            .effort("low"),
     )
-    .native_entry("effort", json!("low"))
     .max_tokens(2048);
 
     let second_compiled = client.compile_request(&second_req).unwrap();
@@ -2264,11 +2281,14 @@ async fn replays_bedrock_mantle_messages_strips_unsupported_effort_updates_on_op
             Message::user("Add 8 to that result. Reply with only the integer."),
         ],
     )
-    .native_entry(
-        "thinking",
-        json!({ "type": "adaptive", "display": "summarized" }),
+    .provider_options(
+        opencode_ai::providers::anthropic::AnthropicOptions::new()
+            .thinking(
+                opencode_ai::providers::anthropic::AnthropicThinking::adaptive()
+                    .display("summarized"),
+            )
+            .effort("low"),
     )
-    .native_entry("effort", json!("low"))
     .max_tokens(1024);
 
     let compiled = client.compile_request(&req).unwrap();

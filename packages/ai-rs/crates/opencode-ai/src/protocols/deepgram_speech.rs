@@ -22,7 +22,7 @@ use crate::transport::ExecutedResponse;
 pub const DEFAULT_BASE_URL: &str = "https://api.deepgram.com";
 pub const PATH: &str = "/v1/speak";
 
-/// Typed provider-native options for Deepgram Speech; unknown keys pass through as query parameters.
+/// Typed provider-native options for Deepgram Speech. Raw query overrides go through `HttpOptions::query`.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct DeepgramSpeechOptions {
     /// Encoding.
@@ -43,9 +43,6 @@ pub struct DeepgramSpeechOptions {
     /// Tag.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub tag: Option<String>,
-    /// Extra.
-    #[serde(flatten)]
-    pub extra: Map<String, Value>,
 }
 
 impl DeepgramSpeechOptions {
@@ -70,12 +67,6 @@ impl DeepgramSpeechOptions {
     /// Set bit rate.
     pub fn bit_rate(mut self, rate: u32) -> Self {
         self.bit_rate = Some(rate);
-        self
-    }
-
-    /// Set extra.
-    pub fn extra(mut self, key: impl Into<String>, value: impl Into<Value>) -> Self {
-        self.extra.insert(key.into(), value.into());
         self
     }
 }
@@ -105,7 +96,11 @@ fn format_defaults(format: &str) -> Option<(&'static str, Option<&'static str>)>
 }
 
 fn resolved_audio_format(request: &SpeechRequest) -> (Option<String>, Option<String>) {
-    let from_fmt = request.format.as_deref().and_then(format_defaults);
+    let from_fmt = request
+        .format
+        .as_ref()
+        .map(|f| f.as_str())
+        .and_then(format_defaults);
     let encoding = request
         .native
         .get("encoding")
@@ -177,7 +172,7 @@ impl SpeechProtocol for DeepgramSpeechProtocol {
                 format!("{} does not return timestamps", self.name()),
             ));
         }
-        if let Some(format) = request.format.as_deref()
+        if let Some(format) = request.format.as_ref().map(|f| f.as_str())
             && format_defaults(format).is_none()
             && request.native.get("encoding").is_none()
         {
@@ -232,7 +227,7 @@ impl SpeechProtocol for DeepgramSpeechProtocol {
 
         let mut body = Map::new();
         body.insert("text".into(), Value::String(request.text.clone()));
-        if let Some(overlay) = &request.http.body {
+        if let Some(overlay) = request.http.body_object()? {
             deep_merge_json(&mut body, overlay.clone());
         }
 

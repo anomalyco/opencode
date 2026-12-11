@@ -1,4 +1,4 @@
-//! Venice AI inference provider (`venice::provider()`).
+//! Venice AI inference provider ([`Venice`]).
 //!
 //! Serves Venice Chat Completions (`"chat-completions"`) as default and stateless Open Responses
 //! (`"responses"`) via `provider.model_with(id, ModelDefinition::api("responses"))`.
@@ -7,6 +7,7 @@ use std::sync::LazyLock;
 
 use crate::protocols::{open_responses, venice_chat};
 use crate::provider::{AuthSource, Provider};
+pub use crate::schema::provider_options::VeniceOptions;
 
 pub(crate) const DEFAULT_BASE_URL: &str = "https://api.venice.ai/api/v1";
 

@@ -23,7 +23,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 
 // =============================================================================
-// Scripted Mock Language API Helper (mirrors TS TestLLM)
+// Scripted Mock Language API Helper (mirrors TS TestLlm)
 // =============================================================================
 
 type StepScript = Vec<std::result::Result<StreamEvent, AiError>>;
@@ -159,16 +159,12 @@ struct ReadFileInput {
 }
 
 fn read_file_tool() -> Tool {
-    Tool::typed(
-        "read_file",
-        "Read a file.",
-        |input: ReadFileInput, _ctx| async move {
-            if input.path == "missing.txt" {
-                return Err(ToolFailure::new(format!("No such file: {}", input.path)));
-            }
-            Ok("hello".to_owned())
-        },
-    )
+    Tool::typed::<ReadFileInput>("read_file", "Read a file.").execute(|input, _ctx| async move {
+        if input.path == "missing.txt" {
+            return Err(ToolFailure::new(format!("No such file: {}", input.path)));
+        }
+        Ok("hello".to_owned())
+    })
 }
 
 // =============================================================================
@@ -193,16 +189,14 @@ async fn replays_deepinfra_tool_loop_end_to_end() {
     )
     .unwrap();
 
-    let weather = Tool::typed(
-        "get_weather",
-        "Get current weather for a city.",
-        |_input: WeatherInput, _ctx| async move {
+    let weather = Tool::typed::<WeatherInput>("get_weather", "Get current weather for a city.")
+        .output_schema::<WeatherOutput>()
+        .execute(|_input, _ctx| async move {
             Ok(WeatherOutput {
                 temperature: 22,
                 condition: "sunny".into(),
             })
-        },
-    );
+        });
 
     let req = Request::prompt(model, "What is the weather in Paris?")
         .system("Use the get_weather tool exactly once. After the tool result, reply exactly: Paris is sunny.")
@@ -234,16 +228,14 @@ async fn replays_cerebras_tool_loop_end_to_end() {
             .api_key("fixture")
             .model("gpt-oss-120b");
 
-    let weather = Tool::typed(
-        "get_weather",
-        "Get current weather for a city.",
-        |_input: WeatherInput, _ctx| async move {
+    let weather = Tool::typed::<WeatherInput>("get_weather", "Get current weather for a city.")
+        .output_schema::<WeatherOutput>()
+        .execute(|_input, _ctx| async move {
             Ok(WeatherOutput {
                 temperature: 22,
                 condition: "sunny".into(),
             })
-        },
-    );
+        });
 
     let req = Request::prompt(model, "What is the weather in Paris?")
         .system("Use the get_weather tool exactly once. After the tool result, reply exactly: Paris is sunny.")
@@ -284,10 +276,9 @@ async fn replays_gemini_parallel_tool_signatures_through_ai_loop() {
     .api_key("fixture")
     .model("gemini-3.8-flash");
 
-    let weather = Tool::typed(
-        "get_weather",
-        "Get current weather for a city.",
-        |input: WeatherInput, _ctx| async move {
+    let weather = Tool::typed::<WeatherInput>("get_weather", "Get current weather for a city.")
+        .output_schema::<WeatherOutput>()
+        .execute(|input, _ctx| async move {
             if input.city == "Paris" {
                 Ok(WeatherOutput {
                     temperature: 22,
@@ -299,21 +290,16 @@ async fn replays_gemini_parallel_tool_signatures_through_ai_loop() {
                     condition: "unknown".into(),
                 })
             }
-        },
-    );
+        });
 
     let req = Request::prompt(model, "What is the weather in Paris and in Tokyo?")
         .system("Call get_weather for every requested city in parallel, then answer in one short sentence.")
         .tools([weather]);
 
     let collected = client
-        .collect(
-            client
-                .agent_loop(req)
-                .options(LoopOptions::new())
-                .await
-                .unwrap(),
-        )
+        .agent_loop(req)
+        .options(LoopOptions::new())
+        .collect()
         .await
         .unwrap();
 
@@ -363,9 +349,9 @@ async fn replays_groq_parallel_tool_calls_with_native_passthrough() {
     .tools([lookup.clone()])
     .tool_choice(ToolChoice::required())
     .max_tokens(1536)
-    .native_entry("reasoningEffort", "none")
-    .native_entry("reasoning_format", "parsed")
-    .native_entry("parallelToolCalls", true);
+    .reasoning_effort(opencode_ai::ReasoningEffort::None)
+    .provider_options(opencode_ai::providers::openai::OpenAiChatOptions::new().parallel_tool_calls(true))
+    .http(opencode_ai::HttpOptions::default().body(json!({ "reasoning_format": "parsed" })));
 
     let first = client.generate(first_req).await.unwrap();
     let calls = first.message.tool_calls();
@@ -391,9 +377,15 @@ async fn replays_groq_parallel_tool_calls_with_native_passthrough() {
                 .tools([lookup])
                 .tool_choice(ToolChoice::none())
                 .max_tokens(1536)
-                .native_entry("reasoningEffort", "none")
-                .native_entry("reasoning_format", "parsed")
-                .native_entry("parallelToolCalls", true),
+                .reasoning_effort(opencode_ai::ReasoningEffort::None)
+                .provider_options(
+                    opencode_ai::providers::openai::OpenAiChatOptions::new()
+                        .parallel_tool_calls(true),
+                )
+                .http(
+                    opencode_ai::HttpOptions::default()
+                        .body(json!({ "reasoning_format": "parsed" })),
+                ),
         )
         .await
         .unwrap();
@@ -410,7 +402,7 @@ async fn replays_togetherai_streams_tool_call_with_typed_tool() {
             .model("meta-llama/Llama-3.3-70B-Instruct-Turbo");
 
     let weather =
-        Tool::typed_decl::<WeatherInput>("get_weather", "Get current weather for a city.");
+        Tool::typed::<WeatherInput>("get_weather", "Get current weather for a city.").build();
     let req = Request::prompt(model, "Call get_weather with city exactly Paris.")
         .system("Call tools exactly as requested.")
         .tools([weather])
@@ -624,8 +616,9 @@ async fn loop_projects_to_model_output_and_fails_on_invalid_output_schema() {
         b: i32,
     }
 
-    let add = Tool::typed_builder::<AddInput, i32>("add", "Add two numbers.")
-        .execute(|input, _ctx| async move { Ok(input.a + input.b) })
+    let add = Tool::typed::<AddInput>("add", "Add two numbers.")
+        .output_schema::<i32>()
+        .execute_with(|input, _ctx| async move { Ok(input.a + input.b) })
         .output_validator(|val| {
             if *val < 0 {
                 Err(AiError::invalid_output(
@@ -642,8 +635,7 @@ async fn loop_projects_to_model_output_and_fails_on_invalid_output_schema() {
                 text: format!("sum={}", m.output),
             }]
         })
-        .build()
-        .unwrap();
+        .build();
 
     let script = ScriptedModel::new();
     script.push(tool_call_events("call-1", "add", json!({ "a": 2, "b": 3 })));
@@ -832,7 +824,7 @@ async fn loop_forces_caller_tool_choice_on_first_step_only() {
         .agent_loop(
             Request::prompt(script.model(), "Read.")
                 .tools([read_file_tool()])
-                .tool_choice(ToolChoice::required().with_disable_parallel_tool_use(true)),
+                .tool_choice(ToolChoice::required().disable_parallel_tool_use(true)),
         )
         .options(LoopOptions::new())
         .await
@@ -869,14 +861,13 @@ async fn loop_fails_without_running_tools_when_step_stream_fails() {
             provider_executed: None,
             native: None,
         })),
-        Err(AiError::new(AiErrorReason::Provider {
-            message: "Overloaded".into(),
-            body: None,
-            http: None,
-            code: None,
-            problem: ProviderProblem::Internal,
-            retry_after_ms: None,
-        })),
+        Err(AiError::new(
+            AiErrorReason::Provider {
+                problem: ProviderProblem::Internal,
+                retry_after: None,
+            },
+            "Overloaded",
+        )),
     ]);
 
     let client = Client::default_http();
@@ -900,7 +891,7 @@ async fn loop_preserves_tool_order_and_rejects_duplicates() {
     script.push(text_events("text-1", "Done.", None));
 
     let hosted = ToolDefinition::new("hosted", "Hosted.", Map::new());
-    let search = Tool::typed_decl::<WeatherInput>("search", "Search.");
+    let search = Tool::typed::<WeatherInput>("search", "Search.").build();
 
     let client = Client::default_http();
     let _ = client
@@ -958,12 +949,10 @@ async fn collect_folds_single_stream_and_rejects_missing_finish() {
 
     script.push(text_events("text-1", "Hello.", usage));
     let collected = client
-        .collect(
-            client
-                .stream(Request::prompt(script.model(), "Say hello."))
-                .await
-                .unwrap(),
-        )
+        .stream(Request::prompt(script.model(), "Say hello."))
+        .await
+        .unwrap()
+        .collect_loop()
         .await
         .unwrap();
     assert_eq!(collected.message.text(), "Hello.");
@@ -976,7 +965,7 @@ async fn collect_folds_single_stream_and_rejects_missing_finish() {
     let no_finish = EventStream::new(futures_util::stream::iter(vec![Ok(
         StreamEvent::StepStart(StepStartEvent { index: 0 }),
     )]));
-    let err = client.collect(no_finish).await.unwrap_err();
+    let err = no_finish.collect_loop().await.unwrap_err();
     assert!(matches!(
         err.reason(),
         AiErrorReason::Provider {
@@ -1017,9 +1006,10 @@ async fn openai_chat_encodes_and_streams_freeform_custom_tools() {
     struct CodeIn {
         code: String,
     }
-    let calc = Tool::typed_decl::<CodeIn>("run", "Run code")
-        .with_freeform(Freeform::regex("ZZ[0-9]{3}"))
-        .unwrap();
+    let calc = Tool::typed::<CodeIn>("run", "Run code")
+        .freeform(Freeform::regex("ZZ[0-9]{3}"))
+        .unwrap()
+        .build();
     let compiled = Client::default_http()
         .compile_request(
             &Request::prompt(ff_model.clone(), "Run it.")
@@ -1094,7 +1084,7 @@ fn inline_tool_updates_fold_into_top_level_tools_on_openai_chat() {
                     Message::System(SystemMessage {
                         content: vec![SystemPart::new("Note.")],
                         effort: None,
-                        tools: Some(ToolChanges::new().with_add([write_def])),
+                        tools: Some(ToolChanges::new().add([write_def])),
                     }),
                 ],
             )
@@ -1186,10 +1176,9 @@ fn empty_tool_choice_and_file_uri_validation() {
     let bad_file = client
         .compile_request(&Request::prompt_parts(
             chat,
-            [UserContentPart::Media(MediaPart::new(MediaAsset::url(
-                "file:///etc/passwd",
-                "image/png",
-            )))],
+            [UserContentPart::Media(MediaPart::new(
+                MediaAsset::from_url("file:///etc/passwd").media_type("image/png"),
+            ))],
         ))
         .unwrap_err();
     assert!(matches!(
@@ -1306,17 +1295,14 @@ async fn loop_emits_step_finish_before_executing_step_tools() {
 
     let gate = Arc::new(Notify::new());
     let tool_gate = gate.clone();
-    let gated = Tool::typed(
-        "gated",
-        "Waits for StepFinish.",
-        move |_i: WeatherInput, _ctx| {
+    let gated =
+        Tool::typed::<WeatherInput>("gated", "Waits for StepFinish.").execute(move |_i, _ctx| {
             let g = tool_gate.clone();
             async move {
                 g.notified().await;
                 Ok("unblocked".to_owned())
             }
-        },
-    );
+        });
 
     let script = ScriptedModel::new();
     script.push(tool_call_events(

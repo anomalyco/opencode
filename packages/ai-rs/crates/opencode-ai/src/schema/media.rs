@@ -135,6 +135,7 @@ impl Clone for AssetRuntime {
 /// Serializable source of a [`MediaAsset`].
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "kebab-case")]
+#[non_exhaustive]
 pub enum MediaSource {
     /// Bytes variant.
     Bytes {
@@ -178,7 +179,7 @@ pub struct MediaAsset {
     /// Optional media metadata such as dimensions or audio encoding.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub info: Option<Box<MediaInfo>>,
-    /// Provider-native options or metadata (unknown keys pass through unchanged).
+    /// Provider-native metadata returned by or replayed to the provider.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub native: Option<NativeMetadata>,
     #[serde(skip)]
@@ -207,53 +208,6 @@ impl fmt::Debug for MediaAsset {
     }
 }
 
-/// Plain inputs accepted by [`MediaAsset::make`] and [`MediaAsset::image`].
-#[derive(Debug, Clone)]
-pub enum MediaAssetInput {
-    /// Asset variant.
-    Asset(Box<MediaAsset>),
-    /// Bytes variant.
-    Bytes(Bytes),
-    /// Str variant.
-    Str(String),
-}
-
-impl From<MediaAsset> for MediaAssetInput {
-    fn from(asset: MediaAsset) -> Self {
-        Self::Asset(Box::new(asset))
-    }
-}
-
-impl From<Bytes> for MediaAssetInput {
-    fn from(bytes: Bytes) -> Self {
-        Self::Bytes(bytes)
-    }
-}
-
-impl From<Vec<u8>> for MediaAssetInput {
-    fn from(bytes: Vec<u8>) -> Self {
-        Self::Bytes(Bytes::from(bytes))
-    }
-}
-
-impl From<&[u8]> for MediaAssetInput {
-    fn from(bytes: &[u8]) -> Self {
-        Self::Bytes(Bytes::copy_from_slice(bytes))
-    }
-}
-
-impl From<String> for MediaAssetInput {
-    fn from(value: String) -> Self {
-        Self::Str(value)
-    }
-}
-
-impl From<&str> for MediaAssetInput {
-    fn from(value: &str) -> Self {
-        Self::Str(value.to_owned())
-    }
-}
-
 impl MediaAsset {
     fn new_inner(source: MediaSource, media_type: String, has_declared_media_type: bool) -> Self {
         let credentials_url = match &source {
@@ -274,8 +228,8 @@ impl MediaAsset {
         }
     }
 
-    /// Bytes.
-    pub fn bytes(data: impl Into<Bytes>, media_type: impl Into<String>) -> Self {
+    /// Build an asset from raw bytes and a declared MIME type.
+    pub fn from_bytes(data: impl Into<Bytes>, media_type: impl Into<String>) -> Self {
         Self::new_inner(
             MediaSource::Bytes { data: data.into() },
             media_type.into(),
@@ -293,14 +247,8 @@ impl MediaAsset {
         Self::new_inner(MediaSource::Bytes { data }, resolved, true)
     }
 
-    /// Build a bytes asset sniffing its media type from magic bytes when `media_type` is `None`.
-    #[allow(dead_code)]
-    pub(crate) fn bytes_sniffed(data: impl Into<Bytes>, media_type: Option<&str>) -> Self {
-        Self::bytes_opt(data, media_type)
-    }
-
-    /// Base64.
-    pub fn base64(data: impl Into<String>, media_type: impl Into<String>) -> Self {
+    /// Build an asset from a base64 payload and a declared MIME type.
+    pub fn from_base64(data: impl Into<String>, media_type: impl Into<String>) -> Self {
         Self::new_inner(
             MediaSource::Base64 { data: data.into() },
             media_type.into(),
@@ -308,17 +256,8 @@ impl MediaAsset {
         )
     }
 
-    /// URL.
-    pub fn url(url: impl Into<String>, media_type: impl Into<String>) -> Self {
-        Self::new_inner(
-            MediaSource::Url { url: url.into() },
-            media_type.into(),
-            true,
-        )
-    }
-
-    /// Build a URL asset whose media type is not yet known (`application/octet-stream` until materialized).
-    pub fn url_only(url: impl Into<String>) -> Self {
+    /// Build a URL asset. Chain [`.media_type(...)`](Self::media_type) when the MIME type is known.
+    pub fn from_url(url: impl Into<String>) -> Self {
         Self::new_inner(
             MediaSource::Url { url: url.into() },
             OCTET_STREAM.to_owned(),
@@ -332,32 +271,16 @@ impl MediaAsset {
         media_type: Option<&str>,
         expires_at: Option<u64>,
     ) -> Self {
-        let mut asset = match media_type {
-            Some(mt) => Self::url(url, mt),
-            None => Self::url_only(url),
-        };
+        let mut asset = Self::from_url(url);
+        if let Some(mt) = media_type {
+            asset = asset.media_type(mt);
+        }
         asset.expires_at = expires_at;
         asset
     }
 
-    /// Provider ref.
-    pub fn provider_ref(
-        provider: impl Into<ProviderId>,
-        id: impl Into<String>,
-        media_type: impl Into<String>,
-    ) -> Self {
-        Self::new_inner(
-            MediaSource::Ref {
-                provider: provider.into(),
-                id: id.into(),
-            },
-            media_type.into(),
-            true,
-        )
-    }
-
-    /// Build a provider file reference without a declared media type.
-    pub fn provider_ref_only(provider: impl Into<ProviderId>, id: impl Into<String>) -> Self {
+    /// Build a provider file reference asset. Chain [`.media_type(...)`](Self::media_type) when the MIME type is known.
+    pub fn from_provider_ref(provider: impl Into<ProviderId>, id: impl Into<String>) -> Self {
         Self::new_inner(
             MediaSource::Ref {
                 provider: provider.into(),
@@ -366,6 +289,13 @@ impl MediaAsset {
             OCTET_STREAM.to_owned(),
             false,
         )
+    }
+
+    /// Declare an explicit MIME type on this asset.
+    pub fn media_type(mut self, media_type: impl Into<String>) -> Self {
+        self.media_type = media_type.into();
+        self.runtime_mut().has_declared_media_type = true;
+        self
     }
 
     /// Return info.
@@ -407,8 +337,14 @@ impl MediaAsset {
         }
     }
 
-    /// Read a local file into a `MediaAsset`, sniffing its media type from magic bytes then extension.
-    pub fn from_file(path: impl AsRef<Path>) -> Result<Self> {
+    /// Asynchronously read a local file into an owned `Bytes` [`MediaAsset`], sniffing its MIME
+    /// type from magic bytes then extension.
+    pub async fn from_file(path: impl AsRef<Path>) -> Result<Self> {
+        crate::media::io::file(path).await
+    }
+
+    /// Synchronously read a local file into an owned `Bytes` [`MediaAsset`] (for non-async callers).
+    pub fn from_file_sync(path: impl AsRef<Path>) -> Result<Self> {
         let path = path.as_ref();
         let data = std::fs::read(path).map_err(|err| {
             AiError::invalid_request(format!(
@@ -418,6 +354,49 @@ impl MediaAsset {
         })?;
         let detected = file_media_type(&data, &path.to_string_lossy());
         Ok(Self::bytes_opt(data, detected))
+    }
+
+    /// Read this asset's decoded bytes (downloads `Url` sources once and caches them).
+    pub async fn bytes(&self, client: &crate::client::Client) -> Result<Bytes> {
+        client.ensure_not_disposed()?;
+        crate::media::io::bytes(client, self).await
+    }
+
+    /// Read this asset's base64 payload.
+    pub async fn base64(&self, client: &crate::client::Client) -> Result<String> {
+        client.ensure_not_disposed()?;
+        crate::media::io::base64(client, self).await
+    }
+
+    /// Read this asset as a `data:<mediaType>;base64,...` URL.
+    pub async fn data_url(&self, client: &crate::client::Client) -> Result<String> {
+        client.ensure_not_disposed()?;
+        crate::media::io::data_url(client, self).await
+    }
+
+    /// Stream this asset's bytes without buffering uncached `Url` downloads.
+    pub async fn chunks(
+        &self,
+        client: &crate::client::Client,
+    ) -> Result<crate::transport::TimedBodyStream> {
+        client.ensure_not_disposed()?;
+        crate::media::io::chunks(client, self).await
+    }
+
+    /// Materialize a `Url` asset into owned bytes before it expires; inline assets return as-is.
+    pub async fn materialize(&self, client: &crate::client::Client) -> Result<MediaAsset> {
+        client.ensure_not_disposed()?;
+        crate::media::io::materialize(client, self).await
+    }
+
+    /// Stream this asset's bytes into a file atomically via a temporary sibling file.
+    pub async fn write(
+        &self,
+        client: &crate::client::Client,
+        path: impl AsRef<Path>,
+    ) -> Result<()> {
+        client.ensure_not_disposed()?;
+        crate::media::io::write(client, self, path).await
     }
 
     /// Return a copy with updated info.
@@ -544,7 +523,7 @@ impl MediaAsset {
         if media_type.is_empty() {
             return None;
         }
-        Some(Self::base64(payload, media_type))
+        Some(Self::from_base64(payload, media_type))
     }
 
     /// Parse a `data:<mime>;base64,<data>` URL, failing with [`AiErrorReason::InvalidRequest`](crate::AiErrorReason::InvalidRequest) if malformed.
@@ -554,68 +533,6 @@ impl MediaAsset {
         Self::parse_data_url(data_url).ok_or_else(|| {
             AiError::invalid_request("Media data URLs must contain a MIME type and base64 data")
         })
-    }
-
-    /// Normalize plain input (asset, bytes, data URL, http(s) URL, or base64 string) into a [`MediaAsset`].
-    pub fn make(input: impl Into<MediaAssetInput>, media_type: Option<&str>) -> Result<Self> {
-        match input.into() {
-            MediaAssetInput::Asset(asset) => Ok(*asset),
-            MediaAssetInput::Bytes(data) => {
-                let mt = match media_type {
-                    Some(mt) => mt.to_owned(),
-                    None => detect_media_type(&data)
-                        .ok_or_else(|| {
-                            AiError::invalid_request(
-                                "Media data needs a mediaType because its type cannot be detected",
-                            )
-                        })?
-                        .to_owned(),
-                };
-                Ok(Self::bytes(data, mt))
-            }
-            MediaAssetInput::Str(value) => {
-                if strip_ascii_prefix(&value, b"data:").is_some() {
-                    let mut asset = Self::from_data_url(&value)?;
-                    if let Some(mt) = media_type {
-                        asset.media_type = mt.to_owned();
-                    }
-                    return Ok(asset);
-                }
-                if strip_ascii_prefix(&value, b"http://").is_some()
-                    || strip_ascii_prefix(&value, b"https://").is_some()
-                {
-                    return Ok(Self::url_opt(value, media_type, None));
-                }
-                if !is_base64_str(&value) {
-                    return Err(AiError::invalid_request(
-                        "Media strings must be base64, a data URL or an http(s) URL; read files with ai::file",
-                    ));
-                }
-                let mt = match media_type {
-                    Some(mt) => mt.to_owned(),
-                    None => sniff_base64(&value)
-                        .ok_or_else(|| {
-                            AiError::invalid_request(
-                                "Media data needs a mediaType because its type cannot be detected",
-                            )
-                        })?
-                        .to_owned(),
-                };
-                Ok(Self::base64(value, mt))
-            }
-        }
-    }
-
-    /// Normalize input into an image asset, rejecting assets known not to be images.
-    pub fn image(input: impl Into<MediaAssetInput>, media_type: Option<&str>) -> Result<Self> {
-        let asset = Self::make(input, media_type)?;
-        if !asset.is_valid_image() {
-            return Err(AiError::invalid_request(format!(
-                "expected an image, got {}",
-                asset.media_type
-            )));
-        }
-        Ok(asset)
     }
 
     /// Synchronous inline payload view; `None` for `Url` and `Ref` sources.
@@ -721,7 +638,7 @@ impl MediaAsset {
         mime: &str,
     ) -> Option<Self> {
         if let Some(b64) = data {
-            return Some(Self::base64(b64, mime));
+            return Some(Self::from_base64(b64, mime));
         }
         let uri = uri?;
         if let Some(mut asset) = Self::parse_data_url(uri) {
@@ -729,9 +646,9 @@ impl MediaAsset {
             return Some(asset);
         }
         if uri.starts_with("http://") || uri.starts_with("https://") {
-            return Some(Self::url(uri, mime));
+            return Some(Self::from_url(uri).media_type(mime));
         }
-        Some(Self::base64(uri, mime))
+        Some(Self::from_base64(uri, mime))
     }
 }
 
@@ -750,32 +667,6 @@ pub(crate) fn decode_base64_str(raw: &str) -> std::result::Result<Vec<u8>, base6
         .decode(&cleaned)
         .or_else(|_| URL_SAFE.decode(&cleaned))
         .or_else(|_| URL_SAFE_NO_PAD.decode(&cleaned))
-}
-
-fn is_base64_str(value: &str) -> bool {
-    let trimmed = value.trim_end();
-    let without_pad = trimmed
-        .strip_suffix("==")
-        .or_else(|| trimmed.strip_suffix('='))
-        .unwrap_or(trimmed);
-    without_pad.bytes().all(|b| {
-        b.is_ascii_alphanumeric()
-            || matches!(b, b'+' | b'/' | b'-' | b'_' | b' ' | b'\t' | b'\r' | b'\n')
-    })
-}
-
-fn sniff_base64(value: &str) -> Option<&'static str> {
-    let head: String = value
-        .chars()
-        .filter(|c| !c.is_whitespace())
-        .take(64)
-        .collect();
-    let padded = match head.len() % 4 {
-        0 => head,
-        rem => format!("{head}{}", "=".repeat(4 - rem)),
-    };
-    let bytes = decode_base64_str(&padded).ok()?;
-    detect_media_type(&bytes)
 }
 
 /// Sniff a MIME type from leading magic bytes (`packages/ai/src/utils/media-type.ts`).
@@ -1009,7 +900,6 @@ mod tests {
         ] {
             assert!(MediaAsset::parse_data_url(input).is_none());
             assert!(MediaAsset::from_data_url(input).is_err());
-            let _ = MediaAsset::make(input, None);
         }
     }
 }

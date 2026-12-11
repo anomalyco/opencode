@@ -33,7 +33,7 @@ const RESERVED_FORM_FIELDS: &[&str] = &[
     "num_speakers",
 ];
 
-/// Typed provider-native options for ElevenLabs Transcription; unknown keys pass through unchanged.
+/// Typed provider-native options for ElevenLabs Transcription. Raw JSON wire overrides go through `HttpOptions::body`.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct ElevenLabsTranscriptionOptions {
     /// Tag audio events.
@@ -66,18 +66,9 @@ pub struct ElevenLabsTranscriptionOptions {
     /// Use speaker library.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub use_speaker_library: Option<bool>,
-    /// Extra.
-    #[serde(flatten)]
-    pub extra: Map<String, Value>,
 }
 
-impl ElevenLabsTranscriptionOptions {
-    /// Set extra.
-    pub fn extra(mut self, key: impl Into<String>, value: impl Into<Value>) -> Self {
-        self.extra.insert(key.into(), value.into());
-        self
-    }
-}
+impl ElevenLabsTranscriptionOptions {}
 
 impl From<ElevenLabsTranscriptionOptions> for NativeOptions {
     fn from(options: ElevenLabsTranscriptionOptions) -> Self {
@@ -97,12 +88,12 @@ fn diarizes(request: &TranscriptionRequest) -> bool {
         || request.speakers.is_some()
 }
 
-fn merged_overlay(request: &TranscriptionRequest) -> Map<String, Value> {
+fn merged_overlay(request: &TranscriptionRequest) -> Result<Map<String, Value>> {
     let mut overlay = request.native.clone();
-    if let Some(http_body) = &request.http.body {
+    if let Some(http_body) = request.http.body_object()? {
         deep_merge_json(&mut overlay, http_body.clone());
     }
-    overlay
+    Ok(overlay)
 }
 
 #[derive(Debug, Deserialize)]
@@ -191,7 +182,7 @@ impl TranscriptionProtocol for ElevenLabsTranscriptionProtocol {
             ));
         }
 
-        let overlay = merged_overlay(request);
+        let overlay = merged_overlay(request)?;
         if overlay.get("webhook").and_then(Value::as_bool) == Some(true) {
             return Err(AiError::unsupported_for(
                 "transcription.webhook",
@@ -240,7 +231,7 @@ impl TranscriptionProtocol for ElevenLabsTranscriptionProtocol {
         request: &TranscriptionRequest,
         _mode: MediaMode,
     ) -> Result<MediaBody> {
-        let overlay = merged_overlay(request);
+        let overlay = merged_overlay(request)?;
         let mut form = MultipartForm::new();
         let remote_url = request.audio.remote_url();
         if remote_url.is_none() {
@@ -301,7 +292,7 @@ impl TranscriptionProtocol for ElevenLabsTranscriptionProtocol {
                     format!("ElevenLabs Transcription returned an invalid response: {err}"),
                     Some(raw.clone()),
                 )
-                .with_http_if_missing(http.clone())
+                .with_http_context(http.clone())
             })?;
 
             let tokens = transcript.words.unwrap_or_default();

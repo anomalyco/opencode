@@ -207,9 +207,9 @@ impl BedrockGuardrail {
     }
 }
 
-/// Typed Bedrock Converse native request options. Unknown keys in `extra` pass through
-/// into `additionalModelRequestFields`.
+/// Typed Bedrock Converse request options. Raw JSON wire overrides go through `HttpOptions::body`.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
 pub struct BedrockConverseOptions {
     /// Thinking.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -219,7 +219,7 @@ pub struct BedrockConverseOptions {
     pub effort: Option<ReasoningEffort>,
     /// Service tier.
     #[serde(rename = "serviceTier", skip_serializing_if = "Option::is_none")]
-    pub service_tier: Option<String>,
+    pub service_tier: Option<crate::schema::options::ServiceTier>,
     /// Output format.
     #[serde(rename = "outputFormat", skip_serializing_if = "Option::is_none")]
     pub output_format: Option<BedrockOutputFormat>,
@@ -229,9 +229,6 @@ pub struct BedrockConverseOptions {
     /// Request metadata.
     #[serde(rename = "requestMetadata", skip_serializing_if = "Option::is_none")]
     pub request_metadata: Option<BTreeMap<String, String>>,
-    /// Unknown provider-native options pass through unchanged into `additionalModelRequestFields`.
-    #[serde(flatten)]
-    pub extra: Map<String, Value>,
 }
 
 impl BedrockConverseOptions {
@@ -252,8 +249,8 @@ impl BedrockConverseOptions {
         self
     }
 
-    /// Set service tier.
-    pub fn service_tier(mut self, tier: impl Into<String>) -> Self {
+    /// Set Bedrock service tier.
+    pub fn service_tier(mut self, tier: impl Into<crate::schema::options::ServiceTier>) -> Self {
         self.service_tier = Some(tier.into());
         self
     }
@@ -273,12 +270,6 @@ impl BedrockConverseOptions {
     /// Set request metadata.
     pub fn request_metadata(mut self, metadata: BTreeMap<String, String>) -> Self {
         self.request_metadata = Some(metadata);
-        self
-    }
-
-    /// Set extra.
-    pub fn extra(mut self, key: impl Into<String>, value: impl Into<Value>) -> Self {
-        self.extra.insert(key.into(), value.into());
         self
     }
 }
@@ -537,14 +528,14 @@ impl BedrockBreakpoints {
             return None;
         }
         self.remaining -= 1;
-        let ttl = match hint.ttl.as_deref() {
-            Some("1h") if !self.ttl1h => None,
+        let ttl = match hint.ttl_wire() {
+            Some(ref s) if s == "1h" && !self.ttl1h => None,
             other => other,
         };
         let mut cp = Map::new();
         cp.insert("type".into(), Value::String("default".into()));
         if let Some(ttl) = ttl {
-            cp.insert("ttl".into(), Value::String(ttl.to_owned()));
+            cp.insert("ttl".into(), Value::String(ttl));
         }
         Some(json!({ "cachePoint": cp }))
     }
@@ -803,7 +794,7 @@ fn encode_converse_request(request: &Request) -> Result<Map<String, Value>> {
     let options = decode_bedrock_options(&request.native)?;
 
     let merged_http = request.model.http().merge(&request.http);
-    let http_body = merged_http.body.as_ref();
+    let http_body = merged_http.body_object()?;
 
     let effort_str = options.effort.as_ref().map(ReasoningEffort::as_str);
     let max_tokens = if is_nova2(request.model.id())
@@ -1035,7 +1026,7 @@ fn lower_tool_spec(tool: &ToolDefinition) -> Value {
     }
     spec.insert(
         "inputSchema".into(),
-        json!({ "json": Value::Object(tool.input_schema.clone()) }),
+        json!({ "json": tool.input_schema.clone() }),
     );
     json!({ "toolSpec": Value::Object(spec) })
 }
@@ -1101,13 +1092,6 @@ fn lower_tool_call(
     })
 }
 
-fn tool_result_text_string(value: &Value) -> String {
-    match value {
-        Value::String(s) => s.clone(),
-        other => serde_json::to_string(other).unwrap_or_default(),
-    }
-}
-
 fn lower_tool_result(
     part: &ToolResultPart,
     document_names: &mut HashSet<String>,
@@ -1123,7 +1107,7 @@ fn lower_tool_result(
     };
     let content = match &part.result {
         ToolResultValue::Text { value } | ToolResultValue::Error { value } => {
-            vec![json!({ "text": tool_result_text_string(value) })]
+            vec![json!({ "text": value })]
         }
         ToolResultValue::Json { value } => vec![json!({ "json": value })],
         ToolResultValue::Content { value } => {
@@ -1138,10 +1122,11 @@ fn lower_tool_result(
                         filename,
                     } => {
                         let asset = if let Some(u) = uri {
-                            MediaAsset::parse_data_url(u)
-                                .unwrap_or_else(|| MediaAsset::url(u.clone(), mime.clone()))
+                            MediaAsset::parse_data_url(u).unwrap_or_else(|| {
+                                MediaAsset::from_url(u.clone()).media_type(mime.clone())
+                            })
                         } else if let Some(d) = data {
-                            MediaAsset::base64(d.clone(), mime.clone())
+                            MediaAsset::from_base64(d.clone(), mime.clone())
                         } else {
                             return Err(AiError::invalid_request(
                                 "Bedrock Converse tool-result file must provide data or uri",
@@ -1512,13 +1497,15 @@ impl ParserState {
     fn invalid_payload_err(&self, frame: &TypedEventStreamFrame, detail: &str) -> AiError {
         let raw_body = frame.diagnostic_raw_body();
         let code = reported_code(Some(&raw_body), Some(&self.http));
-        AiError::new(AiErrorReason::InvalidOutput {
-            message: format!("Failed to decode Bedrock Converse event: {detail}"),
-            body: Some(raw_body),
-            http: Some(self.http.clone()),
-            code,
-            route: Some(ADAPTER.to_owned()),
-        })
+        AiError::new(
+            AiErrorReason::InvalidOutput {
+                route: Some(ADAPTER.to_owned()),
+            },
+            format!("Failed to decode Bedrock Converse event: {detail}"),
+        )
+        .with_body(Some(raw_body))
+        .with_http(Some(self.http.clone()))
+        .with_code(code)
     }
 
     fn decode_payload<T: for<'de> Deserialize<'de>>(
@@ -1542,17 +1529,15 @@ impl ParserState {
                     .as_ref()
                     .and_then(|v| serde_json::to_string(v).ok())
                     .unwrap_or_else(|| frame.diagnostic_raw_body());
-                Err(AiError::new(classify_provider_failure(
-                    ProviderFailureInput {
-                        message,
-                        status: details.original_status_code,
-                        raw_body: Some(body),
-                        data: raw_val,
-                        http: Some(self.http.clone()),
-                        retry_after_ms: None,
-                        rate_limit: None,
-                    },
-                )))
+                Err(classify_provider_failure(ProviderFailureInput {
+                    message,
+                    status: details.original_status_code,
+                    raw_body: Some(body),
+                    data: raw_val,
+                    http: Some(self.http.clone()),
+                    retry_after_ms: None,
+                    rate_limit: None,
+                }))
             }
             TypedEventKind::Event { event_type } => match event_type.as_str() {
                 "contentBlockStart" => {
@@ -1595,16 +1580,14 @@ impl ParserState {
                             .ok()
                             .and_then(|v| serde_json::to_string(&v).ok())
                             .unwrap_or_else(|| frame.diagnostic_raw_body());
-                        return Err(AiError::new(AiErrorReason::InvalidOutput {
-                            message: format!(
-                                "Bedrock Converse stopped with {}",
-                                msg_stop.stop_reason
-                            ),
-                            body: Some(body),
-                            http: Some(self.http.clone()),
-                            code: None,
-                            route: Some(ADAPTER.to_owned()),
-                        }));
+                        return Err(AiError::new(
+                            AiErrorReason::InvalidOutput {
+                                route: Some(ADAPTER.to_owned()),
+                            },
+                            format!("Bedrock Converse stopped with {}", msg_stop.stop_reason),
+                        )
+                        .with_body(Some(body))
+                        .with_http(Some(self.http.clone())));
                     }
                     let reason = map_finish_reason(&msg_stop.stop_reason);
                     self.finish = Some(FinishDetails::new(reason).with_raw(msg_stop.stop_reason));
@@ -1670,15 +1653,9 @@ impl ParserState {
             let redacted_chunk = match &reasoning.redacted_content {
                 Some(b64) => {
                     let bytes = STANDARD.decode(b64).map_err(|err| {
-                        AiError::new(AiErrorReason::InvalidOutput {
-                            message: format!(
+                        AiError::new(AiErrorReason::InvalidOutput { route: Some(ADAPTER.to_owned()) }, format!(
                                 "Bedrock Converse reasoningContent.redactedContent contains invalid base64 data: {err}"
-                            ),
-                            body: Some(frame.diagnostic_raw_body()),
-                            http: Some(self.http.clone()),
-                            code: None,
-                            route: Some(ADAPTER.to_owned()),
-                        })
+                            )).with_body(Some(frame.diagnostic_raw_body())).with_http(Some(self.http.clone()))
                     })?;
                     Some(bytes)
                 }
@@ -1818,14 +1795,14 @@ impl ParserState {
         self.phase = ParserPhase::Finalized;
 
         let Some(mut finish) = self.finish.take() else {
-            return Err(AiError::new(AiErrorReason::Provider {
-                message: "Bedrock Converse stream ended without messageStop".into(),
-                body: None,
-                http: Some(self.http.clone()),
-                code: None,
-                problem: ProviderProblem::IncompleteStream,
-                retry_after_ms: None,
-            }));
+            return Err(AiError::new(
+                AiErrorReason::Provider {
+                    problem: ProviderProblem::IncompleteStream,
+                    retry_after: None,
+                },
+                "Bedrock Converse stream ended without messageStop",
+            )
+            .with_http(Some(self.http.clone())));
         };
 
         let remaining = std::mem::take(&mut self.blocks);

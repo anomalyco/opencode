@@ -112,15 +112,13 @@ const Catalog = define({
   }),
 })
 
-// The flag is off outside local and dev builds, so each test turns it on the way a user would.
-const configure = Effect.fn(function* (providers?: unknown, flag = true, extra: Record<string, unknown> = {}) {
+const configure = Effect.fn(function* (providers?: unknown, extra: Record<string, unknown> = {}) {
   const config = yield* Config.Test
   yield* config.setEntries([
     new Document({
       type: "document",
       info: decode({
         ...extra,
-        experimental: { kong: flag },
         ...(providers ? { providers } : {}),
       }),
     }),
@@ -379,6 +377,14 @@ describe("KongPlugin", () => {
         expect(refusedKey.body).toMatchObject({
           error: { message: expect.stringContaining("Kong AI Gateway refused the request: Unauthorized.") },
         })
+        // A caller Kong knows but may not use this model, such as an ACL on the model's groups, needs access, not a new key.
+        const denied = yield* chatResponse(
+          Response.json({ message: "You cannot consume this service", request_id: "abc" }, { status: 403 }),
+        )
+        expect(denied.status).toBe(403)
+        expect(denied.body).toEqual({
+          error: { message: "Kong AI Gateway denied access to this model: You cannot consume this service." },
+        })
         const unread = yield* chatResponse(
           Response.json({ error: { message: "request body doesn't contain valid prompts" } }, { status: 400 }),
         )
@@ -470,7 +476,6 @@ describe("KongPlugin", () => {
               headers: { "X-Tenant": "{identity:corp}" },
             },
           },
-          true,
           {
             identities: {
               corp: {
@@ -509,7 +514,6 @@ describe("KongPlugin", () => {
               models: { "team-model": { name: "Team model" } },
             },
           },
-          true,
           { identities: { corp: { type: "oidc", name: "Corp SSO", ...identity } } },
         )
         const signedIn = credentials.create({
@@ -542,46 +546,18 @@ describe("KongPlugin", () => {
       Effect.gen(function* () {
         const kong = yield* gateway
         const integrations = yield* Integration.Service
-        yield* configure({ kong: { identity: "corp", settings: { baseURL: kong.route } } }, true, {
-          identities: { corp: { type: "oidc", name: "Corp SSO", issuer: "https://sso.corp.test", client_id: "x" } },
-        })
+        yield* configure(
+          { kong: { identity: "corp", settings: { baseURL: kong.route } } },
+          {
+            identities: { corp: { type: "oidc", name: "Corp SSO", issuer: "https://sso.corp.test", client_id: "x" } },
+          },
+        )
         yield* install({ config: true, identities: true })
 
         expect(yield* integrations.get(integrationID)).toMatchObject({
           name: "Kong AI Gateway",
           methods: [{ type: "oauth", label: "Sign in with Corp SSO" }],
         })
-      }),
-    ),
-  )
-
-  it.effect("leaves a hand-written kong provider alone when the flag is off", () =>
-    withEnv(unset, () =>
-      Effect.gen(function* () {
-        const kong = yield* gateway
-        const providers = yield* Provider.Service
-        const integrations = yield* Integration.Service
-        yield* configure(
-          {
-            kong: {
-              name: "My Kong",
-              package: "@opencode/ai/providers/openai-compatible",
-              settings: { baseURL: kong.route },
-              models: { "gpt-test": {} },
-            },
-          },
-          false,
-        )
-        yield* install({ config: true })
-
-        yield* eventually(modelIDs, (ids) => ids.length === 1)
-        yield* drain
-        expect(kong.state.requests).toEqual([])
-        expect((yield* providers.get(providerID))?.name).toBe("My Kong")
-        expect(yield* model("gpt-test")).toMatchObject({ name: "gpt-test", limit: { context: 200_000 } })
-        expect((yield* integrations.get(integrationID))?.methods).toEqual([
-          { type: "key", label: "Manually enter API Key" },
-        ])
       }),
     ),
   )

@@ -1,4 +1,4 @@
-//! Fireworks AI inference provider (`fireworks::provider()`).
+//! Fireworks AI inference provider ([`Fireworks`]).
 
 use std::sync::LazyLock;
 

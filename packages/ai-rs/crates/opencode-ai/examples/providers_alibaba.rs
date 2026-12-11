@@ -23,7 +23,7 @@ mod example {
                     chat,
                     "What is 173 multiplied by 219? Reply with only the final integer.",
                 )
-                .native_entry("reasoningEffort", "low")
+                .reasoning_effort(opencode_ai::ReasoningEffort::Low)
                 .max_tokens(4096),
             )
             .await?;
@@ -44,7 +44,7 @@ mod example {
                     "Use the code interpreter to compute the SHA-256 hash of the UTF-8 string hello (no newline). Reply with only the hash.",
                 )
                 .tools([alibaba::code_interpreter()])
-                .native_entry("reasoningEffort", "low")
+                .reasoning_effort(opencode_ai::ReasoningEffort::Low)
                 .max_tokens(4096),
             )
             .await?;

@@ -1,4 +1,4 @@
-//! OpenAI provider (`openai::provider()`, `openai::builder()`), serving OpenAI Responses
+//! OpenAI provider ([`OpenAi`], [`OpenAiBuilder`]), serving OpenAI Responses
 //! (default), Chat Completions, Speech, and Transcription with the bundled models.dev catalog.
 
 use std::sync::Arc;
@@ -29,6 +29,7 @@ pub use crate::protocols::openai_responses::{
 pub use crate::protocols::openai_speech::OpenAiSpeechOptions;
 #[cfg(feature = "transcription")]
 pub use crate::protocols::openai_transcription::OpenAiTranscriptionOptions;
+pub use crate::schema::provider_options::OpenAiChatOptions;
 
 pub(crate) const DEFAULT_BASE_URL: &str = "https://api.openai.com/v1";
 
@@ -310,15 +311,14 @@ pub fn image_generation(options: ImageGenerationOptions) -> ToolDefinition {
     let mut native = Map::new();
     native.insert("openai".into(), Value::Object(cfg));
 
-    let mut schema = Map::with_capacity(3);
-    schema.insert("type".into(), Value::String("object".into()));
-    schema.insert("properties".into(), Value::Object(Map::new()));
-    schema.insert("additionalProperties".into(), Value::Bool(false));
-
     ToolDefinition::new(
         "image_generation",
         "Generate or edit an image using OpenAI's hosted image generation tool.",
-        schema,
+        serde_json::json!({
+            "type": "object",
+            "properties": {},
+            "additionalProperties": false
+        }),
     )
-    .with_native(native)
+    .with_hosted_native(native)
 }

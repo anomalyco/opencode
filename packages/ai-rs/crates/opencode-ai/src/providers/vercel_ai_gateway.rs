@@ -1,4 +1,4 @@
-//! Vercel AI Gateway provider (`vercel_ai_gateway::provider()`).
+//! Vercel AI Gateway provider ([`VercelAiGateway`]).
 //!
 //! Port of `packages/ai/src/providers/vercel-ai-gateway.ts`:
 //! - Serves `"messages"` (default), `"responses"` (stateless), and `"chat-completions"`
@@ -22,6 +22,7 @@ use crate::protocols::shared::gateway_cache;
 use crate::protocols::{anthropic_messages, open_responses, openai_chat};
 use crate::provider::{AuthSource, Model, ModelDefinition, Provider};
 use crate::schema::options::{Capabilities, Compatibility};
+pub use crate::schema::provider_options::VercelAiGatewayOptions;
 use crate::schema::request::Request;
 
 pub(crate) const DEFAULT_BASE_URL: &str = "https://ai-gateway.vercel.sh/v1";
@@ -339,11 +340,14 @@ static PROVIDER: LazyLock<Provider> = LazyLock::new(|| {
                 }
                 let mut xai = Map::new();
                 if let Some(aspect) = &request.aspect {
-                    xai.insert("aspect_ratio".into(), Value::String(aspect.clone()));
+                    xai.insert(
+                        "aspect_ratio".into(),
+                        Value::String(aspect.as_str().to_owned()),
+                    );
                 }
-                if let Some(res) =
-                    crate::protocols::xai_images::resolution(request.resolution.as_deref())
-                {
+                if let Some(res) = crate::protocols::xai_images::resolution(
+                    request.resolution.as_ref().map(|r| r.as_str()),
+                ) {
                     xai.insert("resolution".into(), Value::String(res.to_owned()));
                 }
                 let mut provider_options = Map::new();

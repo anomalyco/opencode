@@ -95,9 +95,6 @@ pub struct SeedanceVideoOptions {
     /// Safety identifier.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub safety_identifier: Option<String>,
-    /// Extra.
-    #[serde(flatten)]
-    pub extra: Map<String, Value>,
 }
 
 impl From<SeedanceVideoOptions> for NativeOptions {
@@ -200,7 +197,7 @@ impl VideoRouteProtocol for SeedanceVideoProtocol {
         );
         body.insert("content".into(), Value::Array(content));
         if let Some(dur) = request.duration
-            && let Some(num) = json_number_f64(dur)
+            && let Some(num) = json_number_f64(dur.as_secs_f64())
         {
             body.insert("duration".into(), num);
         }
@@ -213,7 +210,7 @@ impl VideoRouteProtocol for SeedanceVideoProtocol {
             body.insert("ratio".into(), Value::String(ratio.to_owned()));
         }
         if let Some(res) = &request.resolution {
-            body.insert("resolution".into(), Value::String(res.clone()));
+            body.insert("resolution".into(), Value::String(res.as_str().to_owned()));
         }
         if let Some(sound) = request.sound {
             body.insert("generate_audio".into(), Value::Bool(sound));
@@ -229,7 +226,7 @@ impl VideoRouteProtocol for SeedanceVideoProtocol {
             }
         }
         deep_merge_json(&mut body, native_out);
-        if let Some(overlay) = &request.http.body {
+        if let Some(overlay) = request.http.body_object()? {
             deep_merge_json(&mut body, overlay.clone());
         }
         Ok(MediaBody::json(body))

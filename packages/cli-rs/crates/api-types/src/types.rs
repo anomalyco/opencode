@@ -5891,6 +5891,18 @@ pub struct GenerateImageResult {
 /// Output of `Client::experimental_generate_image`.
 pub type ExperimentalGenerateImageOutput = GenerateImageResult;
 
+/// Input of `Client::experimental_generate_speech`.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct ExperimentalGenerateSpeechInput {
+    pub model: ModelRef,
+    pub text: String,
+    pub voice: Option<String>,
+    pub format: Option<String>,
+    pub speed: Option<f64>,
+    pub language: Option<String>,
+    pub instructions: Option<String>,
+}
+
 /// Input of `Client::experimental_generate_transcription`.
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct ExperimentalGenerateTranscriptionInput {
@@ -14588,8 +14600,6 @@ pub struct ConfigEntryDocumentInfoExperimental {
     pub sqlite_fts: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub portkey: Option<bool>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub kong: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub browser_stream_tunnel: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]

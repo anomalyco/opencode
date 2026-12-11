@@ -12,13 +12,13 @@ use crate::async_tools::apply_async_tools;
 use crate::error::{AiError, AiErrorReason, Result};
 use crate::generation::{Clock, SystemClock};
 use crate::loop_runner::{
-    Collected, LoopOptions, collect_stream, drive_loop, incomplete_answer_error, single_step_stream,
+    Collected, LoopOptions, drive_loop, incomplete_answer_error, single_step_stream,
 };
 use crate::protocols::prepare::{
     apply_cache_policy, apply_effort_updates, normalize_tool_history, plan_tool_updates,
     tools_update,
 };
-use crate::protocols::shared::{join_url, project_tool_schemas, with_native};
+use crate::protocols::shared::{join_url, project_tool_schemas};
 use crate::schema::events::{
     CompactionCheckpointResponse, CompactionMechanism, CompactionResponse, EventStream,
     TextResponse,
@@ -93,6 +93,7 @@ enum ClientBackend {
         websocket: Option<WebSocketSource>,
         owned_websocket_pool: Option<Arc<WebSocketPool>>,
     },
+    #[cfg(feature = "testing")]
     Test(Arc<crate::testing::TestBackend>),
 }
 
@@ -149,6 +150,7 @@ impl Client {
             .expect("default HTTP client builds")
     }
 
+    #[cfg(feature = "testing")]
     pub(crate) fn from_test_backend(backend: Arc<crate::testing::TestBackend>) -> Self {
         Self {
             inner: Arc::new(ClientInner {
@@ -183,6 +185,7 @@ impl Client {
         Ok(())
     }
 
+    #[cfg(feature = "testing")]
     pub(crate) fn test_backend(&self) -> Option<&Arc<crate::testing::TestBackend>> {
         match &self.inner.backend {
             ClientBackend::Test(backend) => Some(backend),
@@ -218,46 +221,9 @@ impl Client {
         crate::media::video::VideoClient::new(self)
     }
 
-    /// Read an asset's decoded bytes (downloads `Url` sources once and caches them).
-    pub async fn bytes(&self, asset: &MediaAsset) -> Result<Bytes> {
-        self.ensure_not_disposed()?;
-        crate::media::io::bytes(self, asset).await
-    }
-
-    /// Read an asset's base64 payload.
-    pub async fn base64(&self, asset: &MediaAsset) -> Result<String> {
-        self.ensure_not_disposed()?;
-        crate::media::io::base64(self, asset).await
-    }
-
-    /// Read an asset as a `data:<mediaType>;base64,...` URL.
-    pub async fn data_url(&self, asset: &MediaAsset) -> Result<String> {
-        self.ensure_not_disposed()?;
-        crate::media::io::data_url(self, asset).await
-    }
-
-    /// Stream an asset's bytes without buffering uncached `Url` downloads.
-    pub async fn chunks(&self, asset: &MediaAsset) -> Result<TimedBodyStream> {
-        self.ensure_not_disposed()?;
-        crate::media::io::chunks(self, asset).await
-    }
-
-    /// Materialize a `Url` asset into owned bytes before it expires; inline assets return as-is.
-    pub async fn materialize(&self, asset: &MediaAsset) -> Result<MediaAsset> {
-        self.ensure_not_disposed()?;
-        crate::media::io::materialize(self, asset).await
-    }
-
-    /// Read a local file into an owned `Bytes` [`MediaAsset`].
-    pub async fn file(&self, path: impl AsRef<Path>) -> Result<MediaAsset> {
-        self.ensure_not_disposed()?;
-        crate::media::io::file(path).await
-    }
-
-    /// Stream an asset's bytes into a file atomically via a temporary sibling file.
-    pub async fn write(&self, asset: &MediaAsset, path: impl AsRef<Path>) -> Result<()> {
-        self.ensure_not_disposed()?;
-        crate::media::io::write(self, asset, path).await
+    /// Access media asset I/O verbs (`bytes`, `base64`, `data_url`, `chunks`, `materialize`, `file`, `write`).
+    pub fn media(&self) -> MediaClient<'_> {
+        MediaClient { client: self }
     }
 
     /// Compile a language [`Request`] into its exact wire [`HttpRequest`] and JSON body without sending it.
@@ -265,19 +231,21 @@ impl Client {
         compile_request_standalone(request)
     }
 
-    /// Execute one raw model call without wrapping `finish.message` (used internally by `stream` and `loop_stream`).
+    /// Execute one raw model call without wrapping `finish.message` (used internally by `stream` and `agent_loop`).
     pub(crate) async fn raw_stream_with(
         &self,
         request: &Request,
         options: RunOptions,
     ) -> Result<EventStream> {
         self.ensure_not_disposed()?;
+        #[cfg(feature = "testing")]
         if let ClientBackend::Test(test) = &self.inner.backend {
             let Some(handler) = &test.stream else {
                 return Err(crate::testing::TestBackend::not_implemented("stream"));
             };
             return handler(request.clone()).await;
         }
+        #[allow(irrefutable_let_patterns)]
         let ClientBackend::Live {
             executor,
             websocket,
@@ -413,6 +381,7 @@ impl Client {
         options: RunOptions,
     ) -> Result<TextResponse> {
         self.ensure_not_disposed()?;
+        #[cfg(feature = "testing")]
         if let ClientBackend::Test(test) = &self.inner.backend {
             if let Some(handler) = &test.generate {
                 return handler(request).await;
@@ -472,13 +441,6 @@ impl Client {
         Ok(drive_loop(self.clone(), request, options))
     }
 
-    /// Fold an [`EventStream`] from `stream` or `agent_loop` into a [`Collected`] summary of
-    /// every step, message, tool result, and total usage.
-    pub async fn collect(&self, stream: EventStream) -> Result<Collected> {
-        self.ensure_not_disposed()?;
-        collect_stream(stream).await
-    }
-
     /// Whether `request`'s model API supports compaction through `mechanism`.
     pub fn can_compact(&self, request: &Request, mechanism: CompactionMechanism) -> bool {
         request.model.can_compact(mechanism)
@@ -500,6 +462,7 @@ impl Client {
         options: RunOptions,
     ) -> Result<CompactionResponse> {
         self.ensure_not_disposed()?;
+        #[cfg(feature = "testing")]
         if let ClientBackend::Test(test) = &self.inner.backend {
             let Some(handler) = &test.compact else {
                 return Err(crate::testing::TestBackend::not_implemented("compact"));
@@ -522,6 +485,9 @@ impl Client {
                 CompactionMechanism::Endpoint,
             ));
         };
+        if let Some(opts) = &request.provider_options {
+            opts.validate_for(protocol.id(), request.model.provider().as_str())?;
+        }
         let prepared = prepare_request(&request, protocol.as_ref());
         compaction
             .compact_endpoint(&prepared, executor, &options.middlewares)
@@ -543,12 +509,14 @@ impl Client {
         options: RunOptions,
     ) -> Result<CompactionCheckpointResponse> {
         self.ensure_not_disposed()?;
+        #[cfg(feature = "testing")]
         if let ClientBackend::Test(test) = &self.inner.backend {
             let Some(handler) = &test.compact_checkpoint else {
                 return Err(crate::testing::TestBackend::not_implemented("compact"));
             };
             return handler(request).await;
         }
+        #[allow(irrefutable_let_patterns)]
         let ClientBackend::Live {
             executor,
             websocket,
@@ -583,6 +551,9 @@ impl Client {
             }
             None => None,
         };
+        if let Some(opts) = &request.provider_options {
+            opts.validate_for(protocol.id(), request.model.provider().as_str())?;
+        }
         let prepared = prepare_request(&request, protocol.as_ref());
         compaction
             .compact_trigger(&prepared, executor, &options.middlewares, ws)
@@ -606,6 +577,7 @@ impl Client {
         options: RunOptions,
     ) -> Result<crate::media::embedding::EmbeddingResponse> {
         self.ensure_not_disposed()?;
+        #[cfg(feature = "testing")]
         if let ClientBackend::Test(test) = &self.inner.backend {
             let Some(handler) = &test.embedding else {
                 return Err(crate::testing::TestBackend::not_implemented(
@@ -634,6 +606,7 @@ impl Client {
         options: RunOptions,
     ) -> Result<crate::media::decision::DecisionResponse> {
         self.ensure_not_disposed()?;
+        #[cfg(feature = "testing")]
         if let ClientBackend::Test(test) = &self.inner.backend {
             let Some(handler) = &test.decision else {
                 return Err(crate::testing::TestBackend::not_implemented(
@@ -681,6 +654,7 @@ impl Client {
         self.ensure_not_disposed()?;
         match &self.inner.backend {
             ClientBackend::Live { executor, .. } => Ok(executor),
+            #[cfg(feature = "testing")]
             ClientBackend::Test(_) => Err(AiError::unsupported(
                 "http",
                 "TestAI client does not have an HTTP transport",
@@ -842,7 +816,51 @@ define_request_call! {
     }
 }
 
-/// Fluent [`IntoFuture`] call builder returned by [`Client::agent_loop`] and `ai::agent_loop`.
+/// Sub-client for [`MediaAsset`] I/O operations returned by [`Client::media`].
+#[derive(Clone, Copy)]
+pub struct MediaClient<'a> {
+    client: &'a Client,
+}
+
+impl<'a> MediaClient<'a> {
+    /// Read an asset's decoded bytes (downloads `Url` sources once and caches them).
+    pub async fn bytes(&self, asset: &MediaAsset) -> Result<Bytes> {
+        asset.bytes(self.client).await
+    }
+
+    /// Read an asset's base64 payload.
+    pub async fn base64(&self, asset: &MediaAsset) -> Result<String> {
+        asset.base64(self.client).await
+    }
+
+    /// Read an asset as a `data:<mediaType>;base64,...` URL.
+    pub async fn data_url(&self, asset: &MediaAsset) -> Result<String> {
+        asset.data_url(self.client).await
+    }
+
+    /// Stream an asset's bytes without buffering uncached `Url` downloads.
+    pub async fn chunks(&self, asset: &MediaAsset) -> Result<TimedBodyStream> {
+        asset.chunks(self.client).await
+    }
+
+    /// Materialize a `Url` asset into owned bytes before it expires; inline assets return as-is.
+    pub async fn materialize(&self, asset: &MediaAsset) -> Result<MediaAsset> {
+        asset.materialize(self.client).await
+    }
+
+    /// Asynchronously read a local file into an owned `Bytes` [`MediaAsset`].
+    pub async fn file(&self, path: impl AsRef<Path>) -> Result<MediaAsset> {
+        self.client.ensure_not_disposed()?;
+        MediaAsset::from_file(path).await
+    }
+
+    /// Stream an asset's bytes into a file atomically via a temporary sibling file.
+    pub async fn write(&self, asset: &MediaAsset, path: impl AsRef<Path>) -> Result<()> {
+        asset.write(self.client, path).await
+    }
+}
+
+/// Fluent [`IntoFuture`] call builder returned by [`Client::agent_loop`].
 ///
 /// Awaiting the builder directly streams [`crate::StreamEvent`]s (`Result<EventStream>`).
 /// Call [`.collect().await`](Self::collect) to fold all steps and tool results into a
@@ -912,7 +930,7 @@ impl<'a> LoopCall<'a> {
             .client
             .run_agent_loop(self.request, self.options)
             .await?;
-        self.client.collect(stream).await
+        stream.collect_loop().await
     }
 }
 
@@ -958,16 +976,18 @@ fn unsupported_compaction(request: &Request, mechanism: CompactionMechanism) -> 
         CompactionMechanism::Endpoint => ("compact", "explicit"),
         CompactionMechanism::Trigger => ("compact.trigger", "trigger"),
     };
-    AiError::new(AiErrorReason::Unsupported {
-        message: format!(
+    AiError::new(
+        AiErrorReason::Unsupported {
+            operation: op.into(),
+            provider: Some(request.model.provider().to_owned()),
+            route: Some(request.model.api().name().to_owned()),
+        },
+        format!(
             "{}/{} does not support {label} compaction",
             request.model.provider(),
             request.model.api().name()
         ),
-        operation: op.into(),
-        provider: Some(request.model.provider().to_owned()),
-        route: Some(request.model.api().name().to_owned()),
-    })
+    )
 }
 
 /// Hand-written builder for [`Client`].
@@ -1224,16 +1244,50 @@ fn is_forceable_name(request: &Request, target: &str) -> bool {
     present
 }
 
+fn inject_reasoning_effort(
+    native: &mut serde_json::Map<String, serde_json::Value>,
+    effort: &crate::schema::options::ReasoningEffort,
+    protocol_id: &str,
+) {
+    let value = serde_json::Value::String(effort.as_str().to_owned());
+    match protocol_id {
+        "anthropic-messages" | "alibaba-messages" | "meta-messages" | "zai-messages"
+        | "bedrock-converse" => {
+            native.insert("effort".to_owned(), value);
+        }
+        "google-interactions" => {
+            native.insert("thinkingLevel".to_owned(), value);
+        }
+        "gemini" => {
+            let entry = native
+                .entry("thinkingConfig".to_owned())
+                .or_insert_with(|| serde_json::Value::Object(serde_json::Map::new()));
+            if let Some(obj) = entry.as_object_mut() {
+                obj.insert("thinkingLevel".to_owned(), value);
+            }
+        }
+        _ => {
+            native.insert("reasoningEffort".to_owned(), value);
+        }
+    }
+}
+
 fn prepare_request(request: &Request, protocol: &dyn LanguageProtocol) -> Request {
     let mut resolved = apply_async_tools(request, protocol.supports_async_tools());
     if resolved.top_p.is_none() {
         resolved.top_p = request.model.default_top_p();
     }
-    if !request.model.native_defaults().is_empty() {
-        let mut effective_native = request.model.native_defaults().clone();
-        deep_merge_json(&mut effective_native, resolved.native);
-        resolved.native = effective_native;
+    let mut effective_native = request.model.native_defaults().clone();
+    if let Some(effort) = &request.reasoning_effort {
+        inject_reasoning_effort(&mut effective_native, effort, protocol.id());
     }
+    if let Some(opts) = &request.provider_options {
+        deep_merge_json(&mut effective_native, opts.to_wire_map());
+    }
+    if !resolved.native.is_empty() {
+        deep_merge_json(&mut effective_native, resolved.native);
+    }
+    resolved.native = effective_native;
     if resolved.model.capabilities().temperature == Some(false) {
         resolved.temperature = None;
     }
@@ -1262,17 +1316,22 @@ fn compile_language_request(
     auth_mode: AuthResolution,
 ) -> Result<(Request, CompiledRequest)> {
     let base_url = request.model.base_url().ok_or_else(|| {
-        AiError::new(AiErrorReason::ProviderConfiguration {
-            message: format!(
+        AiError::new(
+            AiErrorReason::ProviderConfiguration {
+                provider: request.model.provider().to_owned(),
+            },
+            format!(
                 "Provider `{}` needs a base_url for API `{}`",
                 request.model.provider(),
                 request.model.api().name()
             ),
-            provider: request.model.provider().to_owned(),
-        })
+        )
     })?;
 
     validate_request(request)?;
+    if let Some(opts) = &request.provider_options {
+        opts.validate_for(protocol.id(), request.model.provider().as_str())?;
+    }
     let resolved = prepare_request(request, protocol);
 
     validate_request(&resolved)?;
@@ -1286,15 +1345,9 @@ fn compile_language_request(
             .map(|(k, v)| (k.clone(), v.clone())),
     );
 
-    let encoded = protocol.encode_request(&resolved)?;
-    let mut body = with_native(
-        encoded,
-        &resolved.native,
-        protocol.native_keys(),
-        protocol.native_field(),
-    );
+    let mut body = protocol.encode_request(&resolved)?;
 
-    if let Some(overlay) = merged_http.body {
+    if let Some(overlay) = merged_http.body_object()?.cloned() {
         deep_merge_json(&mut body, overlay);
     }
 

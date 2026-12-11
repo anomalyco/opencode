@@ -146,11 +146,10 @@ pub(crate) trait LanguageProtocol: Send + Sync + 'static {
         self.path_for(request).into_owned()
     }
 
-    /// Typed `native` keys this protocol maps or consumes; every other key in `request.native`
-    /// is merged unchanged into the wire JSON body (`with_native`).
+    /// Internal keys this protocol maps or consumes when lowering typed `ProviderOptions`.
     fn native_keys(&self) -> &'static [&'static str];
 
-    /// Optional body field where unknown `native` keys are nested instead of the top level.
+    #[allow(dead_code)]
     fn native_field(&self) -> Option<&'static str> {
         None
     }
@@ -405,8 +404,7 @@ pub struct ApiOverrides {
     pub model_compatibility: Option<ModelCompatibilityFn>,
     /// Request headers.
     pub request_headers: Option<RequestHeadersFn>,
-    /// Default provider-native options merged under request options.
-    pub native_defaults: NativeOptions,
+    pub(crate) native_defaults: NativeOptions,
     pub(crate) native_defaults_fn: Option<NativeDefaultsResolver>,
     /// Default top p.
     pub default_top_p: Option<f64>,
@@ -589,8 +587,8 @@ impl Api {
         &self.overrides.compatibility
     }
 
-    /// The typed `native` option keys this API maps or consumes; unknown keys pass through unchanged.
-    pub fn native_keys(&self) -> &'static [&'static str] {
+    #[allow(dead_code)]
+    pub(crate) fn native_keys(&self) -> &'static [&'static str] {
         match &self.implementation {
             ApiImpl::Language(protocol) => protocol.native_keys(),
 

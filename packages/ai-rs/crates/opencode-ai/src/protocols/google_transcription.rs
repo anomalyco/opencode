@@ -21,7 +21,7 @@ use crate::schema::options::{NativeOptions, deep_merge_json};
 use crate::transport::ExecutedResponse;
 use crate::transport::sse::{SseOptions, SseStream};
 
-/// Typed provider-native `generationConfig` options for Google Transcription; unknown keys pass through.
+/// Typed provider-native `generationConfig` options for Google Transcription. Raw JSON wire overrides go through `HttpOptions::body`.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct GoogleTranscriptionOptions {
     #[serde(
@@ -30,18 +30,9 @@ pub struct GoogleTranscriptionOptions {
     )]
     /// Audio transcription config.
     pub audio_transcription_config: Option<Value>,
-    /// Extra.
-    #[serde(flatten)]
-    pub extra: Map<String, Value>,
 }
 
-impl GoogleTranscriptionOptions {
-    /// Set extra.
-    pub fn extra(mut self, key: impl Into<String>, value: impl Into<Value>) -> Self {
-        self.extra.insert(key.into(), value.into());
-        self
-    }
-}
+impl GoogleTranscriptionOptions {}
 
 impl From<GoogleTranscriptionOptions> for NativeOptions {
     fn from(options: GoogleTranscriptionOptions) -> Self {
@@ -216,7 +207,7 @@ impl TranscriptionProtocol for GoogleTranscriptionProtocol {
             ),
             ("generationConfig".to_owned(), Value::Object(gen_config)),
         ]);
-        if let Some(overlay) = &request.http.body {
+        if let Some(overlay) = request.http.body_object()? {
             deep_merge_json(&mut body, overlay.clone());
         }
 

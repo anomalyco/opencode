@@ -9,6 +9,7 @@ use crate::protocols::{open_responses, openai_chat};
 use crate::provider::{AuthSource, Provider};
 #[cfg(feature = "image")]
 use crate::provider::{Model, ModelDefinition};
+pub use crate::schema::provider_options::OpenAiChatOptions;
 
 define_provider_handle! {
     /// Typed OpenAI-compatible provider handle serving Chat Completions, stateless Open Responses,

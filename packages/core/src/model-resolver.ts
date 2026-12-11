@@ -7,6 +7,7 @@ import {
   type DecisionModel,
   type ImageModel,
   type TranscriptionModel,
+  type SpeechModel,
   type VideoModel,
   AIError,
   ProviderID,
@@ -22,6 +23,7 @@ import type { RuntimeInfo } from "./model.js"
 import { Npm } from "@opencode/util/npm"
 import { isRecord } from "@opencode/util/record"
 import { Provider } from "./provider.js"
+import { ProviderPackages } from "./provider-packages.js"
 
 export class VariantUnavailableError extends Schema.TaggedError<VariantUnavailableError>()(
   "SessionRunnerModel.VariantUnavailableError",
@@ -164,6 +166,8 @@ export interface Interface {
   readonly resolveDecision: (ref: Ref) => Effect.Effect<DecisionModel | undefined, MediaError>
   /** An enabled transcription model by ref, or undefined when no transcription model has that ref. */
   readonly resolveTranscription: (ref: Ref) => Effect.Effect<TranscriptionModel | undefined, MediaError>
+  /** An enabled speech model by ref, or undefined when no speech model has that ref. */
+  readonly resolveSpeech: (ref: Ref) => Effect.Effect<SpeechModel | undefined, MediaError>
 }
 
 export class Service extends Context.Service<Service, Interface>()("@opencode/ModelResolver") {}
@@ -409,7 +413,7 @@ const loadCatalogPackage = Effect.fn("ModelResolver.loadCatalogPackage")(functio
   return { resolved: { ...resolved, compatibility }, configured, module, settings }
 })
 
-type MediaModel = ImageModel | VideoModel | DecisionModel | TranscriptionModel
+type MediaModel = ImageModel | VideoModel | DecisionModel | TranscriptionModel | SpeechModel
 
 // models.dev and Console name a transcription model's wire protocol instead of a provider package. The generic entrypoint
 // serves that protocol on any host at the model's base URL.
@@ -418,7 +422,7 @@ const transcriptionEntrypoints: ReadonlyMap<string, string> = new Map([
 ])
 
 /**
- * Builds an image, video, decision or transcription model from its catalog package. The entrypoint
+ * Builds an image, video, decision, transcription or speech model from its catalog package. The entrypoint
  * (`providers/<P>/images`) exports the same `model(modelID, settings)` as chat; a package that returns another kind of
  * model cannot serve this type.
  */
@@ -527,23 +531,16 @@ const nativeCredentialSettings = (model: RuntimeInfo, specifier: string, credent
   if (credential.type === "key") return { apiKey: credential.key }
   if (credential.type === "oauth") return tokenSettings(specifier, credential.access)
   // The Bedrock plugin projects the saved profile into settings; SigV4 keeps an ambient bearer token from taking over.
-  if (specifier.startsWith("@opencode/ai/providers/amazon-bedrock")) return { auth: "sigv4" }
+  if (ProviderPackages.get(specifier)?.auth === "sigv4") return { auth: "sigv4" }
   // The Azure plugin's request hooks replace this with an Entra ID token from the Azure CLI; it only gets the
   // request past the package's own credential check.
   if (model.providerID === Provider.ID.azure) return tokenSettings(specifier, "azure-cli")
   return {}
 }
 
-const tokenSettings = (specifier: string, token: string) => {
-  if (specifier === "@opencode/ai/providers/anthropic" || specifier === "@opencode/ai/providers/anthropic-compatible")
-    return { authToken: token }
-  if (
-    specifier === "@opencode/ai/providers/google-vertex" ||
-    specifier.startsWith("@opencode/ai/providers/google-vertex/")
-  )
-    return { accessToken: token }
-  return { apiKey: token }
-}
+const tokenSettings = (specifier: string, token: string) => ({
+  [ProviderPackages.oauthTokenKey(specifier)]: token,
+})
 
 const unsupported = (model: RuntimeInfo) =>
   new UnsupportedPackageError({
@@ -715,6 +712,9 @@ export const layer = Layer.effect(
       resolveTranscription: Effect.fn("ModelResolver.resolveTranscription")(function* (ref) {
         return yield* loadMedia(ref, "transcription")
       }),
+      resolveSpeech: Effect.fn("ModelResolver.resolveSpeech")(function* (ref) {
+        return yield* loadMedia(ref, "speech")
+      }),
     })
   }),
 )
@@ -728,51 +728,8 @@ function hasConfiguredAuth(model: RuntimeInfo) {
   ].some((value) => typeof value === "string" && value !== "")
 }
 
-const API_KEY_AUTH_PACKAGES: ReadonlySet<string> = new Set([
-  "@ai-sdk/openai",
-  "@ai-sdk/anthropic",
-  "@ai-sdk/cerebras",
-  "@ai-sdk/deepinfra",
-  "@ai-sdk/openai-compatible",
-  "@ai-sdk/google",
-  "@ai-sdk/groq",
-  "@ai-sdk/mistral",
-  "@ai-sdk/togetherai",
-  "@ai-sdk/xai",
-  "@openrouter/ai-sdk-provider",
-  "@ai-sdk/azure",
-  "@opencode/ai/providers/openai",
-  "@opencode/ai/providers/anthropic",
-  "@opencode/ai/providers/anthropic-compatible",
-  "@opencode/ai/providers/baseten",
-  "@opencode/ai/providers/cerebras",
-  "@opencode/ai/providers/cloudflare-ai-gateway",
-  "@opencode/ai/providers/cloudflare-workers-ai",
-  "@opencode/ai/providers/deepinfra",
-  "@opencode/ai/providers/deepseek",
-  "@opencode/ai/providers/fireworks",
-  "@opencode/ai/providers/openai-compatible",
-  "@opencode/ai/providers/openai-compatible/decisions",
-  "@opencode/ai/providers/openai-compatible/transcriptions",
-  "@opencode/ai/providers/google",
-  "@opencode/ai/providers/google/interactions",
-  "@opencode/ai/providers/groq",
-  "@opencode/ai/providers/mistral",
-  "@opencode/ai/providers/togetherai",
-  "@opencode/ai/providers/vercel-ai-gateway",
-  "@opencode/ai/providers/xai",
-  "@opencode/ai/providers/openrouter",
-  "@opencode/ai/providers/azure",
-])
-
 function usesAPIKeyAuth(packageName: string | undefined) {
-  const name = Provider.packageName(packageName)
-  if (name === undefined) return false
-  return (
-    API_KEY_AUTH_PACKAGES.has(name) ||
-    name.startsWith("@opencode/ai/providers/openai/") ||
-    name.startsWith("@opencode/ai/providers/azure/")
-  )
+  return ProviderPackages.usesAPIKeyAuth(packageName)
 }
 
 export const node = makeLocationNode({

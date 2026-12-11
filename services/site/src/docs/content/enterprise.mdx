@@ -344,7 +344,7 @@ without one.
 
 ### Okta
 
-This setup is tested with LiteLLM below. In the Okta admin console:
+This setup is tested with LiteLLM and Kong below. In the Okta admin console:
 
 1. Create an OIDC app integration of type **Native Application**, with the **Authorization Code** and
    **Refresh Token** grants and PKCE required. Add `http://127.0.0.1:51121/callback` as a sign-in redirect URI, and
@@ -361,8 +361,9 @@ Use the app's client ID as `client_id` and `openid profile email offline_access`
 ## AI gateways
 
 Send OpenCode through your company's AI gateway, and let each developer reach it with their own sign-in. OpenCode
-supports [LiteLLM](/providers#litellm) directly: it lists the models each person may use, with their limits and
-capabilities. Other OpenAI-compatible gateways work as [custom providers](/providers#gateways) that name an identity.
+supports [LiteLLM](/providers#litellm) and [Kong AI Gateway](/providers#kong-ai-gateway) directly, with limits and
+capabilities for their models; LiteLLM also lists the models each person may use. Other OpenAI-compatible gateways
+work as [custom providers](/providers#gateways) that name an identity.
 
 ### LiteLLM
 
@@ -422,6 +423,94 @@ curl https://ai.company.example/team/new \
 - LiteLLM creates the user on first use and counts spend for the user and the team.
 - Give every group that signs in a team. When none of a person's groups matches a team, LiteLLM lists every model but
   refuses requests to all of them.
+
+### Kong AI Gateway
+
+This setup is tested with Kong Konnect's AI Gateway 2.x and a self-managed data plane. With
+[company sign-in](#company-sign-in), Kong checks each person's token, and their groups can decide which models they may
+use. Deliver this configuration to every machine, with the models your gateway serves:
+
+```jsonc title="/etc/opencode/opencode.json"
+{
+  "$schema": "https://opencode.ai/config.json",
+  "identities": {
+    "acme": {
+      "type": "oidc",
+      "name": "Acme SSO",
+      "issuer": "https://acme.okta.com/oauth2/<auth-server-id>",
+      "client_id": "<client-id>",
+      "scope": "openid profile email offline_access",
+      "callback_port": 51121,
+    },
+  },
+  "providers": {
+    "kong": {
+      "identity": "acme",
+      "settings": { "baseURL": "https://ai-gateway.company.example/v1" },
+      "models": { "gpt-5.4": {}, "claude-sonnet-4-6": {} },
+    },
+  },
+  "policies": [
+    { "action": "provider.use", "resource": "*", "effect": "deny" },
+    { "action": "provider.use", "resource": "kong", "effect": "allow" },
+  ],
+}
+```
+
+In Konnect:
+
+1. Create an AI gateway with `deployment_type: hybrid` and run a data plane (`kong/kong-ai-gateway`) on your own
+   infrastructure, with a data plane certificate registered on the gateway. The API needs a `title` for the
+   certificate.
+2. Add an AI Model Provider of type `openai` (or your upstream's type) that holds the upstream's credential.
+   Clients never send it.
+3. Add an AI Auth Strategy of type `openid-connect` that checks your identity provider's tokens:
+
+   ```json
+   {
+     "type": "openid-connect",
+     "name": "okta-oidc",
+     "display_name": "Okta",
+     "config": {
+       "issuer": "https://<okta-domain>/oauth2/<auth-server-id>",
+       "auth_methods": ["bearer"],
+       "audience_required": ["api://ai-gateway"],
+       "consumer_claims": [["email"]],
+       "consumer_by": ["custom_id"],
+       "authenticated_groups_claim": ["groups"],
+       "cache_tokens_salt": "<random string>"
+     }
+   }
+   ```
+
+4. Create an AI Consumer for each person, of type `oauth`, with their email as `custom_id`. A valid token that maps to
+   no consumer is refused.
+5. Add one AI Model per model, all on the route `/v1` and chosen by the request's `model`. Attach the auth strategy,
+   and optionally allow only some groups:
+
+   ```json
+   {
+     "type": "model",
+     "name": "claude-sonnet-4-6",
+     "display_name": "claude-sonnet-4-6",
+     "capabilities": ["generate"],
+     "formats": [{ "type": "openai" }],
+     "config": { "route": { "paths": ["/v1"], "model": { "body_param": "model", "values": ["claude-sonnet-4-6"] } } },
+     "targets": [{ "name": "claude-sonnet-4-6", "provider": "<provider-name>", "config": { "type": "openai" } }],
+     "access": { "auth_strategies": ["okta-oidc"], "acls": { "allow": ["platform"] } }
+   }
+   ```
+
+- A request without a valid token fails with `401`. A model the person's groups may not use fails with
+  `Kong AI Gateway denied access to this model: You cannot consume this service.`
+- Kong sends the provider's credential upstream, not the person's token, and records each request with its AI Consumer,
+  model, tokens and cost.
+- AI Gateway 2.x has no endpoint that lists models, so list them under `models` as above. Or add an AI Agent of type
+  `http` that serves `GET /v1/models` with an OpenAI model list, behind the same auth strategy; OpenCode then lists
+  those models after sign-in. That list isn't filtered by access, so people may see models they can't use, and the
+  auth strategy forwards the person's token to the agent's upstream by default.
+- For scripts and CI, a route can use an AI Auth Strategy of type `key-auth` instead. In `/connect`, people enter
+  the key, and OpenCode sends it in the `apikey` header that key-auth reads; Kong doesn't accept it as a bearer token.
 
 ## Restrict MCP servers and tools
 

@@ -7,7 +7,6 @@ import { App } from "../../app.js"
 import { Bus } from "../../bus.js"
 import { Config } from "../../config.js"
 import { Credential } from "../../credential.js"
-import { Flag } from "../../flag.js"
 import { Identity } from "../../identity.js"
 import { Integration } from "../../integration.js"
 import { IntegrationConnection } from "../../integration/connection.js"
@@ -76,7 +75,6 @@ const baseURLField = Form.StringField.make({
 export const KongPlugin = define({
   id: "opencode.provider.kong",
   effect: Effect.fn(function* (ctx) {
-    if (!(yield* Flag.enabled("kong"))) return
     const config = yield* Effect.serviceOption(Config.Service)
     const bus = yield* Bus.Service
     const providers = yield* Provider.Service
@@ -327,9 +325,13 @@ export const KongPlugin = define({
             ? body?.error?.message === unreadBody
               ? `Kong AI Gateway couldn't read the request (${unreadBody}). This usually means it was larger than the AI Proxy plugin's max_request_body_size, which older Kong versions set to 8 KB: raise it on the route.`
               : undefined
-            : body?.message
-              ? `Kong AI Gateway refused the request: ${body.message}. Check the key in /connect, or the header or token set in the provider's headers.`
-              : undefined
+            : !body?.message
+              ? undefined
+              : // Kong knows who is calling but won't let them use this model, such as an ACL on their groups; a new key or
+                // sign-in wouldn't help.
+                status === 403
+                ? `Kong AI Gateway denied access to this model: ${body.message}.`
+                : `Kong AI Gateway refused the request: ${body.message}. Check the key in /connect, or the header or token set in the provider's headers.`
         if (!message) return
         // A new body, so the original's length and encoding no longer apply.
         const headers = new Headers(event.response.headers)

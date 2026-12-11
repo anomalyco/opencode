@@ -20,7 +20,7 @@ use crate::schema::options::NativeOptions;
 const ID: &str = "google-vertex-embed-content";
 const NAME: &str = "Google Vertex embedContent";
 
-/// Typed native options for Vertex `embedContentConfig`; unknown keys pass through unchanged.
+/// Typed options for Vertex `embedContentConfig`. Raw JSON wire overrides go through `HttpOptions::body`.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct GoogleVertexEmbeddingOptions {
     /// Task type.
@@ -41,9 +41,6 @@ pub struct GoogleVertexEmbeddingOptions {
     )]
     /// Audio track extraction.
     pub audio_track_extraction: Option<bool>,
-    /// Extra.
-    #[serde(flatten)]
-    pub extra: Map<String, Value>,
 }
 
 impl From<GoogleVertexEmbeddingOptions> for NativeOptions {
@@ -98,7 +95,7 @@ impl EmbeddingProtocol for GoogleVertexEmbedContentProtocol {
         if !fields.is_empty() {
             base.insert("embedContentConfig".into(), Value::Object(fields));
         }
-        Ok(merge_json_records(&base, request.http.body.as_ref()))
+        Ok(merge_json_records(&base, request.http.body_object()?))
     }
 
     fn decode_response(&self, request: &EmbeddingRequest, body: &str) -> Result<EmbeddingResponse> {

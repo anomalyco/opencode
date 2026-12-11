@@ -1,4 +1,4 @@
-//! Cloudflare AI Gateway provider (`cloudflare_ai_gateway::provider(config)`).
+//! Cloudflare AI Gateway provider ([`CloudflareAiGateway`]).
 //!
 //! Port of `packages/ai/src/providers/cloudflare-ai-gateway.ts`:
 //! - Chat uses the Cloudflare REST API (`/client/v4/accounts/{account}/ai/v1`) with

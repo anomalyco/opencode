@@ -192,6 +192,29 @@ export const TranscriptionResult = Schema.Struct({
   tokens: Usage.pipe(optional),
   native: Native.pipe(optional),
 }).annotate({ identifier: "Generate.TranscriptionResult" })
+// Speech
+// ---------------------------------------------------------------------------
+
+export interface SpeechRequest extends Schema.Schema.Type<typeof SpeechRequest> {}
+export const SpeechRequest = Schema.Struct({
+  model: Model.Ref,
+  text: Schema.String.check(Schema.isNonEmpty()).annotate(
+    description("Text to speak; expressive models read inline tags such as [laughs]"),
+  ),
+  voice: Schema.String.pipe(optional).annotate(
+    description("The provider's voice: a name such as alloy or eve, or an ID such as an ElevenLabs voice ID"),
+  ),
+  format: Schema.String.pipe(optional).annotate(
+    description("Audio format such as mp3, wav, pcm or opus; the model's default, usually mp3, when unset"),
+  ),
+  speed: Schema.Finite.check(Schema.isGreaterThan(0))
+    .pipe(optional)
+    .annotate(description("Speaking rate, 1 for normal")),
+  language: Schema.String.pipe(optional).annotate(description("Language to speak, such as en")),
+  instructions: Schema.String.pipe(optional).annotate(
+    description("How to speak, for models that take instructions such as a tone"),
+  ),
+}).annotate({ identifier: "Generate.SpeechRequest" })
 
 // ---------------------------------------------------------------------------
 // Decisions

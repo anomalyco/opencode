@@ -16,6 +16,7 @@ import {
   type ModelOptions,
   type RequestTimeout,
 } from "../schema/index.js"
+import { compressBodyAsync } from "../protocols/shared.js"
 import { encodeJson } from "../utils/json.js"
 import { sanitizeSurrogates } from "../utils/sanitize.js"
 
@@ -327,13 +328,18 @@ const makeTransport = <Request extends MediaRequest>(
       body: encoded.text,
       headers: encoded.headers,
     })
+    const compressed =
+      call.body?.type === "json" ? yield* compressBodyAsync(encoded.text, call.request.http?.encoding) : undefined
+    const httpRequest = compressed
+      ? HttpClientRequest.make(call.method)(url).pipe(
+          HttpClientRequest.setHeaders(Headers.set(headers, "content-encoding", compressed.encoding)),
+          HttpClientRequest.bodyUint8Array(compressed.body, "application/json"),
+        )
+      : encoded.apply(HttpClientRequest.make(call.method)(url).pipe(HttpClientRequest.setHeaders(headers)))
     const response = yield* RequestExecutor.withTimeout(
       RequestExecutor.withTls(execute, call.request.http?.tls),
       call.timeout,
-    )(
-      encoded.apply(HttpClientRequest.make(call.method)(url).pipe(HttpClientRequest.setHeaders(headers))),
-      RequestExecutor.withFetch(fetch),
-    )
+    )(httpRequest, RequestExecutor.withFetch(fetch))
     return { response }
   })
   return {

@@ -459,14 +459,16 @@ pub(crate) async fn execute_media_http(
     run: &RunOptions,
 ) -> Result<ExecutedResponse> {
     let base_url = model.base_url().ok_or_else(|| {
-        AiError::new(AiErrorReason::ProviderConfiguration {
-            message: format!(
+        AiError::new(
+            AiErrorReason::ProviderConfiguration {
+                provider: model.provider().to_owned(),
+            },
+            format!(
                 "Provider `{}` needs a base_url for API `{}`",
                 model.provider(),
                 model.api().name()
             ),
-            provider: model.provider().to_owned(),
-        })
+        )
     })?;
 
     let merged_http = model.http().merge(request_http);

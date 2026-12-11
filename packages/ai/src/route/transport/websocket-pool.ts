@@ -3,7 +3,7 @@ export * as WebSocketPool from "./websocket-pool.js"
 import { Cause, Clock, Context, Duration, Effect, Fiber, Option, Queue, Scope, Semaphore, Stream, Tracer } from "effect"
 import { Headers } from "effect/http"
 import { Socket } from "effect/socket"
-import { AIError, withContext, decodeTimeout, timeoutConfig } from "../../schema/index.js"
+import { AIError, withContext, decodeTimeout, parseTimeouts, timeoutConfig } from "../../schema/index.js"
 import type { LLMRequest } from "../../schema/index.js"
 import type {
   ChannelCheckpoint,
@@ -123,7 +123,9 @@ interface State {
 export const executor = (source: Source, options: Options): WebSocketChannelExecutor =>
   executorKey in source
     ? source[executorKey](options)
-    : WebSocketTransport.makeDirect((handshake) => source.connect(options.session, handshake))
+    : WebSocketTransport.makeDirect((handshake) => source.connect(options.session, handshake), {
+        idleTimeout: options.idleTimeout,
+      })
 
 /** A pool of one socket per session, closed when the scope closes. */
 export const make = Effect.fn("WebSocketPool.make")(function* (settings: Settings = {}) {
@@ -302,6 +304,16 @@ export const make = Effect.fn("WebSocketPool.make")(function* (settings: Setting
     const exchange: WebSocketChannelExchange = selected
       ? { ...input, connect: { ...input.connect, url: selected.url, headers: Headers.fromInput(selected.headers) } }
       : input
+    const requestTimeout = exchange.request?.http?.timeout
+    const parsedTimeouts = yield* Option.match(parseTimeouts(requestTimeout), {
+      onNone: () =>
+        Effect.fail(
+          new AIError({
+            reason: new AIError.InvalidRequest({ message: "http.timeout is not a valid timeout" }),
+          }),
+        ),
+      onSome: Effect.succeed,
+    })
     const handshake = { url: exchange.connect.url, headers: { ...exchange.connect.headers } }
     const affinity = `${handshake.url}:${JSON.stringify(Object.entries(handshake.headers).sort(([a], [b]) => a.localeCompare(b)))}`
     const current = owner.socket
@@ -433,7 +445,8 @@ export const make = Effect.fn("WebSocketPool.make")(function* (settings: Setting
     yield* emit(owner, "send")
 
     // The request's chunk timeout; reasoning models can stream nothing for several minutes while still working.
-    const idleTimeout = idleLimit ?? decodeTimeout(timeoutConfig(exchange.request?.http?.timeout).chunk, IDLE_TIMEOUT)
+    const idleTimeout =
+      idleLimit ?? (timeoutConfig(requestTimeout).chunk === undefined ? IDLE_TIMEOUT : parsedTimeouts.chunk)
     const frames = Stream.fromQueue(active.queue).pipe(
       Stream.timeoutOrElse({
         duration: idleTimeout,

@@ -355,7 +355,7 @@ async fn replays_pdf_anthropic_user_input() {
     let req = Request::messages(
         model,
         [Message::user_parts([
-            MediaPart::new(MediaAsset::base64(PDF_BASE64, "application/pdf"))
+            MediaPart::new(MediaAsset::from_base64(PDF_BASE64, "application/pdf"))
                 .filename("verification.pdf")
                 .into(),
             "Return only the verification code from the PDF.".into(),

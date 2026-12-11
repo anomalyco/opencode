@@ -36,7 +36,7 @@ async fn replays_google_interactions_video_generates_a_video() {
             )
             .aspect("16:9")
             .resolution("360p")
-            .duration(3.0),
+            .duration(std::time::Duration::from_secs(3)),
         )
         .await
         .unwrap();
@@ -55,7 +55,14 @@ async fn replays_google_interactions_video_generates_a_video() {
     let response = client.video().result(&model, &job.id).await.unwrap();
     assert_eq!(response.videos.len(), 1);
     assert_eq!(response.videos[0].media_type, "video/mp4");
-    assert!(!client.bytes(&response.videos[0]).await.unwrap().is_empty());
+    assert!(
+        !client
+            .media()
+            .bytes(&response.videos[0])
+            .await
+            .unwrap()
+            .is_empty()
+    );
     transport.assert_exhausted();
 }
 
@@ -75,7 +82,7 @@ async fn replays_minimax_video_generates_an_h3_video() {
             )
             .aspect("16:9")
             .resolution("480p")
-            .duration(4.0),
+            .duration(std::time::Duration::from_secs(4)),
         )
         .await
         .unwrap();
@@ -130,7 +137,7 @@ async fn replays_openrouter_video_generates_a_video() {
             )
             .aspect("16:9")
             .resolution("480p")
-            .duration(1.0),
+            .duration(std::time::Duration::from_secs(1)),
         )
         .await
         .unwrap();
@@ -160,7 +167,7 @@ async fn replays_openrouter_video_generates_a_video() {
     assert_eq!(cost.source, UsageCostSource::Provider);
 
     // Authenticated download attaches Bearer header for OpenRouter's content URL.
-    let bytes = client.bytes(&response.videos[0]).await.unwrap();
+    let bytes = client.media().bytes(&response.videos[0]).await.unwrap();
     assert_eq!(detect_media_type(&bytes), Some("video/mp4"));
     transport.assert_exhausted();
 }
@@ -181,7 +188,7 @@ async fn replays_xai_video_generates_a_video() {
             )
             .aspect("16:9")
             .resolution("480p")
-            .duration(2.0),
+            .duration(std::time::Duration::from_secs(2)),
         )
         .await
         .unwrap();
@@ -220,6 +227,13 @@ async fn replays_xai_video_generates_a_video() {
         .and_then(|u| u.cost.as_ref())
         .unwrap();
     assert!((cost.usd - 0.16).abs() < 1e-9);
-    assert!(!client.bytes(&response.videos[0]).await.unwrap().is_empty());
+    assert!(
+        !client
+            .media()
+            .bytes(&response.videos[0])
+            .await
+            .unwrap()
+            .is_empty()
+    );
     transport.assert_exhausted();
 }

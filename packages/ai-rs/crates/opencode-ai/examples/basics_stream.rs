@@ -1,4 +1,3 @@
-use futures_util::StreamExt;
 use opencode_ai::providers::openai;
 use opencode_ai::{Client, FinishReason, Request, Result, StreamEvent};
 
@@ -25,8 +24,8 @@ async fn run(client: &Client, provider: openai::OpenAi) -> Result<(String, Finis
     // #endregion
 
     // #region collect
-    // `collect` folds the events of `stream` into one `TextResponse` instead.
-    let result = client.collect(client.stream(request).await?).await?;
+    // `collect_response` folds the events of `stream` into one `TextResponse` instead.
+    let result = client.stream(request).await?.collect_response().await?;
     let _ = result.message.text();
     // #endregion
     Ok((text, result.finish.reason))

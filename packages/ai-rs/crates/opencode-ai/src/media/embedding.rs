@@ -17,6 +17,7 @@ use crate::provider::Model;
 use crate::schema::events::Usage;
 use crate::schema::media::MediaAsset;
 use crate::schema::options::{HttpOptions, NativeMetadata, NativeOptions, deep_merge_json};
+use crate::schema::provider_options::EmbeddingProviderOptions;
 use crate::secret::Secret;
 use crate::transport::{HttpRequest, RequestExecutor};
 
@@ -73,12 +74,13 @@ pub struct EmbeddingRequest {
     pub dimensions: Option<u32>,
     /// Semantic role of the embedding inputs (query vs document).
     pub input_type: Option<EmbeddingInputType>,
-    /// Provider-native options or metadata (unknown keys pass through unchanged).
-    pub native: NativeOptions,
+    /// Typed, protocol-validated per-provider embedding options.
+    pub provider_options: Option<EmbeddingProviderOptions>,
     /// HTTP transport overrides (headers, query parameters, timeouts, TLS, raw body overlay).
     pub http: HttpOptions,
     /// Per-request credential override taking precedence over provider auth.
     pub api_key: Option<Secret>,
+    pub(crate) native: NativeOptions,
 }
 
 impl EmbeddingRequest {
@@ -89,9 +91,10 @@ impl EmbeddingRequest {
             values: values.into_iter().map(Into::into).collect(),
             dimensions: None,
             input_type: None,
-            native: NativeOptions::new(),
+            provider_options: None,
             http: HttpOptions::default(),
             api_key: None,
+            native: NativeOptions::new(),
         }
     }
 
@@ -107,21 +110,15 @@ impl EmbeddingRequest {
         self
     }
 
-    /// Set native.
-    pub fn native(mut self, options: impl Into<NativeOptions>) -> Self {
-        self.native = options.into();
-        self
-    }
-
-    /// Set native entry.
-    pub fn native_entry(mut self, key: impl Into<String>, value: impl Into<Value>) -> Self {
-        self.native.insert(key.into(), value.into());
+    /// Attach typed, protocol-checked per-provider embedding options.
+    pub fn provider_options(mut self, options: impl Into<EmbeddingProviderOptions>) -> Self {
+        self.provider_options = Some(options.into());
         self
     }
 
     /// Set HTTP.
     pub fn http(mut self, http: HttpOptions) -> Self {
-        self.http = http;
+        self.http = self.http.merge(&http);
         self
     }
 
@@ -140,7 +137,7 @@ pub struct EmbeddingResponse {
     /// Token, modality, or billing usage reported by the provider.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub usage: Option<Usage>,
-    /// Provider-native options or metadata (unknown keys pass through unchanged).
+    /// Provider-native metadata returned by or replayed to the provider.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub native: Option<NativeMetadata>,
 }
@@ -157,20 +154,27 @@ pub(crate) async fn execute_embedding(
     let protocol = match &request.model.api().implementation {
         ApiImpl::Embedding(protocol) => protocol.clone(),
         _ => {
-            return Err(AiError::new(AiErrorReason::Unsupported {
-                message: format!(
+            return Err(AiError::new(
+                AiErrorReason::Unsupported {
+                    operation: "embedding.generate".into(),
+                    provider: Some(request.model.provider().to_owned()),
+                    route: Some(request.model.api().name().to_owned()),
+                },
+                format!(
                     "Model `{}` uses `{:?}` API `{}`, not an embedding API",
                     request.model.id(),
                     request.model.kind(),
                     request.model.api().name()
                 ),
-                operation: "embedding.generate".into(),
-                provider: Some(request.model.provider().to_owned()),
-                route: Some(request.model.api().name().to_owned()),
-            }));
+            ));
         }
     };
 
+    let mut request = request;
+    if let Some(opts) = &request.provider_options {
+        opts.validate_for(protocol.id())?;
+        deep_merge_json(&mut request.native, opts.to_wire_map());
+    }
     let expected_len = request.values.len();
     let max_values = request
         .model
@@ -179,13 +183,15 @@ pub(crate) async fn execute_embedding(
 
     let response = match max_values {
         Some(0) => {
-            return Err(AiError::new(AiErrorReason::ProviderConfiguration {
-                message: format!(
+            return Err(AiError::new(
+                AiErrorReason::ProviderConfiguration {
+                    provider: request.model.provider().to_owned(),
+                },
+                format!(
                     "Embedding API `{}` configured invalid max_values of 0",
                     request.model.api().name()
                 ),
-                provider: request.model.provider().to_owned(),
-            }));
+            ));
         }
         Some(max) if expected_len > max => {
             let chunks: Vec<EmbeddingRequest> = request
@@ -256,14 +262,16 @@ async fn execute_single(
     options: &RunOptions,
 ) -> Result<EmbeddingResponse> {
     let base_url = request.model.base_url().ok_or_else(|| {
-        AiError::new(AiErrorReason::ProviderConfiguration {
-            message: format!(
+        AiError::new(
+            AiErrorReason::ProviderConfiguration {
+                provider: request.model.provider().to_owned(),
+            },
+            format!(
                 "Provider `{}` needs a base_url for API `{}`",
                 request.model.provider(),
                 request.model.api().name()
             ),
-            provider: request.model.provider().to_owned(),
-        })
+        )
     })?;
 
     let default_path = protocol.path(request.model.id());

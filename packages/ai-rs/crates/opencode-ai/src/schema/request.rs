@@ -1,8 +1,9 @@
-use serde_json::{Map, Value};
+use serde_json::Map;
 
 use crate::provider::Model;
 use crate::schema::messages::{Message, SystemPart, UserContentPart};
-use crate::schema::options::{CachePolicy, HttpOptions, NativeOptions};
+use crate::schema::options::{CachePolicy, HttpOptions, NativeOptions, ReasoningEffort};
+use crate::schema::provider_options::ProviderOptions;
 use crate::schema::tools::{ToolChoice, ToolEntry};
 use crate::secret::Secret;
 use crate::tool::{IntoRequestTool, Tool};
@@ -44,14 +45,19 @@ pub struct Request {
     pub cache: Option<CachePolicy>,
     /// Routing/cache affinity key sent when supported by the provider.
     pub affinity: Option<String>,
-    /// Provider-native options or metadata (unknown keys pass through unchanged).
-    pub native: NativeOptions,
+    /// Cross-provider reasoning effort hint lowered into the target model's protocol field.
+    pub reasoning_effort: Option<ReasoningEffort>,
+    /// Closed, protocol-validated per-provider options.
+    pub provider_options: Option<ProviderOptions>,
     /// HTTP transport overrides (headers, query parameters, timeouts, TLS, raw body overlay).
     pub http: HttpOptions,
     /// Per-request credential override taking precedence over provider auth.
     pub api_key: Option<Secret>,
     /// Whether to emit raw provider JSON frames as `StreamEvent::Raw` events.
     pub include_raw: bool,
+    /// Internal resolved option map populated from model defaults, `reasoning_effort`, and
+    /// validated `provider_options` before protocol encoding.
+    pub(crate) native: NativeOptions,
     pub(crate) tool_handlers: Vec<Tool>,
 }
 
@@ -84,10 +90,12 @@ impl Request {
             stop: None,
             cache: None,
             affinity: None,
-            native: Map::new(),
+            reasoning_effort: None,
+            provider_options: None,
             http: HttpOptions::default(),
             api_key: None,
             include_raw: false,
+            native: Map::new(),
             tool_handlers: Vec::new(),
         }
     }
@@ -204,15 +212,18 @@ impl Request {
         self
     }
 
-    /// Merge typed or untyped provider-native options into `self.native`.
-    pub fn native(mut self, options: impl Into<NativeOptions>) -> Self {
-        crate::schema::options::deep_merge_json(&mut self.native, options.into());
+    /// Set a cross-provider reasoning effort hint (lowered to each protocol's reasoning field).
+    pub fn reasoning_effort(mut self, effort: impl Into<ReasoningEffort>) -> Self {
+        self.reasoning_effort = Some(effort.into());
         self
     }
 
-    /// Insert a single provider-native option key (passes through even if unknown to this SDK).
-    pub fn native_entry(mut self, key: impl Into<String>, value: impl Into<Value>) -> Self {
-        self.native.insert(key.into(), value.into());
+    /// Attach typed, protocol-checked per-provider options (for example `OpenAiResponsesOptions`
+    /// or `AnthropicOptions`).
+    ///
+    /// For raw unmapped wire fields, use [`HttpOptions::body`] instead.
+    pub fn provider_options(mut self, options: impl Into<ProviderOptions>) -> Self {
+        self.provider_options = Some(options.into());
         self
     }
 
@@ -234,14 +245,40 @@ impl Request {
         self
     }
 
-    /// Validate this request eagerly (e.g. rejecting duplicate sibling tool names with
-    /// [`crate::AiErrorReason::InvalidRequest`], matching TS `ai.request`).
+    /// Validate this request eagerly (duplicate sibling tool names, object tool schemas, object
+    /// `http.body`).
     pub fn validate(&self) -> crate::error::Result<()> {
         if let Some(dup) = crate::schema::tools::duplicate_tool_name(&self.tools) {
             return Err(crate::error::AiError::invalid_request(format!(
                 "Duplicate tool name: {dup}"
             )));
         }
+        fn check_schemas(entries: &[ToolEntry]) -> crate::error::Result<()> {
+            for entry in entries {
+                match entry {
+                    ToolEntry::Tool(def) => {
+                        if !def.input_schema.is_object() {
+                            return Err(crate::error::AiError::invalid_request(format!(
+                                "Tool `{}` input_schema must be a JSON object",
+                                def.name
+                            )));
+                        }
+                        if let Some(out) = &def.output_schema
+                            && !out.is_object()
+                        {
+                            return Err(crate::error::AiError::invalid_request(format!(
+                                "Tool `{}` output_schema must be a JSON object",
+                                def.name
+                            )));
+                        }
+                    }
+                    ToolEntry::Namespace(ns) => check_schemas(&ns.tools)?,
+                }
+            }
+            Ok(())
+        }
+        check_schemas(&self.tools)?;
+        let _ = self.http.body_object()?;
         Ok(())
     }
 }

@@ -74,7 +74,7 @@ impl ExtractionProtocol for CloudflareRunExtractionProtocol {
             fields.insert(name.clone(), Value::Object(obj));
         }
 
-        let mut body = merge_json_records(&request.native, request.http.body.as_ref());
+        let mut body = merge_json_records(&request.native, request.http.body_object()?);
         body.insert(
             "model".into(),
             Value::String(request.model.id().as_str().to_owned()),
@@ -266,19 +266,23 @@ pub(crate) fn cloudflare_run_base_url(
             url::form_urlencoded::byte_serialize(account.as_bytes()).collect::<String>()
         ),
         (None, _) => {
-            return Err(AiError::new(AiErrorReason::ProviderConfiguration {
-                message: format!("{name}.configure requires accountId unless baseURL is supplied"),
-                provider: provider_id.into(),
-            }));
+            return Err(AiError::new(
+                AiErrorReason::ProviderConfiguration {
+                    provider: provider_id.into(),
+                },
+                format!("{name}.configure requires accountId unless baseURL is supplied"),
+            ));
         }
     };
     let Some(prefix) = ai_v1.strip_suffix("/ai/v1") else {
-        return Err(AiError::new(AiErrorReason::ProviderConfiguration {
-            message: format!(
+        return Err(AiError::new(
+            AiErrorReason::ProviderConfiguration {
+                provider: provider_id.into(),
+            },
+            format!(
                 "{name} needs accountId or a baseURL ending in /ai/v1 to derive the Run API base"
             ),
-            provider: provider_id.into(),
-        }));
+        ));
     };
     Ok(format!("{prefix}/ai/run"))
 }

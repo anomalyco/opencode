@@ -51,9 +51,6 @@ pub struct GoogleImageOptions {
     /// Include thoughts.
     #[serde(rename = "includeThoughts", skip_serializing_if = "Option::is_none")]
     pub include_thoughts: Option<bool>,
-    /// Extra.
-    #[serde(flatten)]
-    pub extra: Map<String, Value>,
 }
 
 impl From<GoogleImageOptions> for NativeOptions {
@@ -105,10 +102,13 @@ fn build_generation_config(request: &ImageRequest) -> Map<String, Value> {
 
     let mut image_config = Map::new();
     if let Some(aspect) = &request.aspect {
-        image_config.insert("aspectRatio".into(), Value::String(aspect.clone()));
+        image_config.insert(
+            "aspectRatio".into(),
+            Value::String(aspect.as_str().to_owned()),
+        );
     }
     if let Some(res) = &request.resolution {
-        let upper = res.to_ascii_uppercase();
+        let upper = res.as_str().to_ascii_uppercase();
         let image_size = if upper == "0.5K" {
             "512".to_owned()
         } else {
@@ -187,7 +187,7 @@ impl ImageRouteProtocol for GoogleImagesProtocol {
             "generationConfig".into(),
             Value::Object(build_generation_config(request)),
         );
-        if let Some(overlay) = &request.http.body {
+        if let Some(overlay) = request.http.body_object()? {
             deep_merge_json(&mut body, overlay.clone());
         }
         Ok(MediaBody::json(body))

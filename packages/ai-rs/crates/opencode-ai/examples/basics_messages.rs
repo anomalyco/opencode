@@ -39,12 +39,12 @@ fn build_request() -> Request {
         .tool(ToolDefinition::new(
             "weather",
             "Get the weather.",
-            serde_json::from_value(json!({ "type": "object" })).expect("object schema"),
+            json!({ "type": "object" }),
         ))
         .cache(CachePolicy::Custom(CachePolicyObject {
             tools: Some(false),
             messages: Some(CacheMessagesPolicy::Tail(2)),
-            ttl: Some("1h".into()),
+            ttl: Some(std::time::Duration::from_secs(3600)),
             ..Default::default()
         }));
     // #endregion

@@ -66,7 +66,7 @@ impl OpenAiImageField {
 /// Custom sizing strategy converting `(aspect, resolution)` into wire JSON fields.
 pub type OpenAiImageSizing = Arc<dyn Fn(&ImageRequest) -> Option<Map<String, Value>> + Send + Sync>;
 
-/// Typed native options for OpenAI Images. Unknown keys pass through via `extra`.
+/// Typed options for OpenAI Images. Raw JSON wire overrides go through `HttpOptions::body`.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct OpenAiImageOptions {
     /// Size.
@@ -93,9 +93,9 @@ pub struct OpenAiImageOptions {
     /// Partial images.
     #[serde(rename = "partialImages", skip_serializing_if = "Option::is_none")]
     pub partial_images: Option<u32>,
-    /// Extra.
-    #[serde(flatten)]
-    pub extra: Map<String, Value>,
+    /// Wire `response_format` (e.g. `b64_json` or `url`).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub response_format: Option<String>,
 }
 
 impl OpenAiImageOptions {
@@ -146,12 +146,6 @@ impl OpenAiImageOptions {
         self.partial_images = Some(count);
         self
     }
-
-    /// Set extra.
-    pub fn extra(mut self, key: impl Into<String>, value: impl Into<Value>) -> Self {
-        self.extra.insert(key.into(), value.into());
-        self
-    }
 }
 
 impl From<OpenAiImageOptions> for NativeOptions {
@@ -166,8 +160,8 @@ impl From<OpenAiImageOptions> for NativeOptions {
 /// Default OpenAI pixel sizing for `aspect` and `resolution`.
 pub fn pixel_size(request: &ImageRequest) -> Option<Map<String, Value>> {
     let shape = Shape {
-        aspect: request.aspect.as_deref(),
-        resolution: request.resolution.as_deref(),
+        aspect: request.aspect.as_ref().map(|a| a.as_str()),
+        resolution: request.resolution.as_ref().map(|r| r.as_str()),
     };
     if !image_sizing::is_requested(shape) {
         return None;
@@ -386,12 +380,14 @@ impl ImageRouteProtocol for OpenAiImagesProtocol {
     fn encode_request(&self, request: &ImageRequest, mode: MediaMode) -> Result<MediaBody> {
         let mask = extract_mask(&request.native)?;
         if self.image_input == OpenAiImageInput::References && mask.is_some() {
-            return Err(AiError::new(crate::error::AiErrorReason::Unsupported {
-                message: format!("{} image edits take no mask", request.model.provider()),
-                operation: "media.mask".into(),
-                provider: Some(request.model.provider().to_owned()),
-                route: Some(ROUTE.id.to_owned()),
-            }));
+            return Err(AiError::new(
+                crate::error::AiErrorReason::Unsupported {
+                    operation: "media.mask".into(),
+                    provider: Some(request.model.provider().to_owned()),
+                    route: Some(ROUTE.id.to_owned()),
+                },
+                format!("{} image edits take no mask", request.model.provider()),
+            ));
         }
         if mask.is_some() && request.images.is_empty() {
             return Err(AiError::invalid_request(
@@ -399,19 +395,21 @@ impl ImageRouteProtocol for OpenAiImagesProtocol {
             ));
         }
         if self.image_field == OpenAiImageField::Image && request.images.len() > 1 {
-            return Err(AiError::new(crate::error::AiErrorReason::Unsupported {
-                message: format!(
+            return Err(AiError::new(
+                crate::error::AiErrorReason::Unsupported {
+                    operation: "media.images".into(),
+                    provider: Some(request.model.provider().to_owned()),
+                    route: Some(ROUTE.id.to_owned()),
+                },
+                format!(
                     "{} image edits take one input image",
                     request.model.provider()
                 ),
-                operation: "media.images".into(),
-                provider: Some(request.model.provider().to_owned()),
-                route: Some(ROUTE.id.to_owned()),
-            }));
+            ));
         }
         let shape = Shape {
-            aspect: request.aspect.as_deref(),
-            resolution: request.resolution.as_deref(),
+            aspect: request.aspect.as_ref().map(|a| a.as_str()),
+            resolution: request.resolution.as_ref().map(|r| r.as_str()),
         };
         if request.native.get("size").is_some_and(|v| !v.is_null())
             && image_sizing::is_requested(shape)
@@ -451,8 +449,11 @@ impl ImageRouteProtocol for OpenAiImagesProtocol {
 
         let native_fields = normalize_native(&request.native);
         deep_merge_json(&mut fields, native_fields);
-        if let Some(overlay) = &request.http.body {
+        if let Some(overlay) = request.http.body_object()? {
             deep_merge_json(&mut fields, overlay.clone());
+            if overlay.get("response_format").is_some_and(Value::is_null) {
+                fields.remove("response_format");
+            }
         }
 
         if self.image_input == OpenAiImageInput::References {
@@ -903,17 +904,15 @@ fn handle_sse_frame(phase: &mut ImageStreamPhase, frame: &str) -> Result<Vec<Ima
                 .and_then(|e| e.message)
                 .unwrap_or(Cow::Borrowed("unknown error"));
             let data = serde_json::from_str::<Value>(frame).ok();
-            Err(AiError::new(classify_provider_failure(
-                ProviderFailureInput {
-                    message: format!("{} stream failed: {msg}", ROUTE.name),
-                    status: None,
-                    raw_body: Some(frame.to_owned()),
-                    data,
-                    http: None,
-                    retry_after_ms: None,
-                    rate_limit: None,
-                },
-            )))
+            Err(classify_provider_failure(ProviderFailureInput {
+                message: format!("{} stream failed: {msg}", ROUTE.name),
+                status: None,
+                raw_body: Some(frame.to_owned()),
+                data,
+                http: None,
+                retry_after_ms: None,
+                rate_limit: None,
+            }))
         }
         // Unknown OpenAI image stream event types are ignored for forward compatibility.
         _ => Ok(Vec::new()),
