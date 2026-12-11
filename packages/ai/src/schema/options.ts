@@ -139,6 +139,7 @@ export interface TransportOptions {
 /** The fields every request shares, whatever its modality. */
 export interface BaseRequest<Model, Options = NativeOptions> {
   readonly model: Model
+  /** Provider options. Keys the model's API types map to its own fields; any other key is sent as written. */
   readonly native?: Options
   readonly http?: RequestHttpOptions
   /** This call's API key, sent the way the model's API sends one; it wins over the provider's credential. */
@@ -302,6 +303,12 @@ export interface Capabilities {
      * stays declared, so list `remove` only for models that follow that announcement.
      */
     readonly updates?: ReadonlyArray<"add" | "remove" | "replace">
+    /**
+     * Accepts async tool calls: the model continues past a call whose result is `running` and takes the final result
+     * in a later request. Only protocols that lower async tools honor it, so far OpenAI Responses (`async: true` on the
+     * tool). Elsewhere, or unset, async tools are ordinary tools and running results fold into final ones.
+     */
+    readonly async?: boolean
   }
   readonly reasoning?: {
     readonly supported?: boolean

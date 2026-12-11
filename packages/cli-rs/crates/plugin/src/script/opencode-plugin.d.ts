@@ -3234,6 +3234,7 @@ declare module "opencode:plugin" {
     sessionID: SessionID
     reason: "auto" | "manual"
     model?: ModelRef
+    credentialID?: CredentialID
     native?: SessionMessageNative
     text: string
     cost?: MoneyUSD
@@ -3632,6 +3633,7 @@ declare module "opencode:plugin" {
     type: "assistant"
     agent: AgentID
     model: ModelRef
+    credentialID?: CredentialID
     content: Array<SessionMessageAssistantText | SessionMessageAssistantReasoning | SessionMessageAssistantTool>
     snapshot?: {
       start?: SnapshotID
@@ -3695,6 +3697,7 @@ declare module "opencode:plugin" {
     status: "completed"
     reason: "auto" | "manual"
     model?: ModelRef
+    credentialID?: CredentialID
     native?: SessionMessageNative
     summary: string
     cost?: MoneyUSD
@@ -4075,6 +4078,7 @@ declare module "opencode:plugin" {
     assistantMessageID: SessionMessageID
     agent: AgentID
     model: ModelRef
+    credentialID?: CredentialID
     snapshot?: SnapshotID
     started: number
   }>

@@ -817,6 +817,7 @@ impl State {
         if let Some(SessionMessageInfo::Assistant(existing)) = transcript.get_mut(&data.assistant_message_id.0) {
             existing.agent = data.agent.clone();
             existing.model = data.model.clone();
+            existing.credential_id = data.credential_id.clone();
             existing.retry = None;
             existing.error = None;
             existing.finish = None;
@@ -838,6 +839,7 @@ impl State {
             r#type: tag::Assistant,
             agent: data.agent.clone(),
             model: data.model.clone(),
+            credential_id: data.credential_id.clone(),
             metadata: event.metadata.clone(),
             time: SessionMessageAssistantTime { created: started, ..Default::default() },
             ..Default::default()
@@ -1223,6 +1225,7 @@ impl State {
                 status: tag::Completed,
                 reason: data.reason.clone(),
                 model: data.model.clone(),
+                credential_id: data.credential_id.clone(),
                 native: provider_window(data.native.as_ref()),
                 summary: data.text.clone(),
                 cost: data.cost,

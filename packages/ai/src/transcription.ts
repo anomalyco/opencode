@@ -65,7 +65,7 @@ export type TranscriptionRequestInput<Model extends TranscriptionModel = Transcr
 > & {
   /** An asset or plain data with a detectable type: bytes, an `ArrayBuffer`, a `URL`, or a data, http(s) or base64 string. */
   readonly audio: Media.Input
-  /** Provider options. Keys the API doesn't type are sent as given, on purpose: media models take many model-specific parameters. */
+  /** Provider options. Keys the API types map to its own fields; any other key is sent as written. */
   readonly native?: NoInfer<NativeOptionsOf<Model>>
 }
 

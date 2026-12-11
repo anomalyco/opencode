@@ -282,7 +282,7 @@ it.effect("history from the latest completed compaction matches the full transcr
         0,
         all.findLastIndex((message) => message.type === "compaction" && message.status === "completed"),
       )
-      const history = yield* SessionHistory.load(db, id, resolved.ref)
+      const history = yield* SessionHistory.load(db, id, resolved)
       expect(toLLMMessages(history, resolved.ref)).toEqual(toLLMMessages(all.slice(start), resolved.ref))
     }
   }),
@@ -316,7 +316,7 @@ it.effect("history never decodes rows before the latest compaction or its kept t
     const store = yield* SessionStore.Service
     expect(yield* store.messages({ sessionID: id }).pipe(Effect.flip)).toBeInstanceOf(MessageDecodeError)
 
-    const history = yield* SessionHistory.load(db, id, resolved.ref)
+    const history = yield* SessionHistory.load(db, id, resolved)
     expect(toLLMMessages(history, resolved.ref)).toEqual(
       toLLMMessages(
         [{ ...compaction, metadata: { keepID: kept.id, recent: "[User]: Kept question" } }, tail],
@@ -1105,7 +1105,7 @@ testEffect(
     expect(yield* compactManually(session, messages)).toEqual({ status: "completed" })
 
     expect(requests).toEqual([])
-    const history = yield* SessionHistory.load(db, sessionID, resolved.ref)
+    const history = yield* SessionHistory.load(db, sessionID, resolved)
     const sent = JSON.stringify(toLLMMessages(history, resolved.ref))
     expect(sent).toContain("hooked window")
     expect(sent).not.toContain("old conversation")

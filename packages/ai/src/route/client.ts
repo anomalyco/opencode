@@ -4,10 +4,12 @@ import { Api } from "../api.js"
 import { resolve } from "./credential.js"
 import { Endpoint } from "./endpoint.js"
 import { RequestExecutor } from "./executor.js"
+import { Protocol } from "./protocol.js"
 import type { HttpMiddleware, TransportRuntime, WebSocketChannelExecutor } from "./transport/index.js"
 import { WebSocketPool } from "./transport/websocket-pool.js"
 import { applyCachePolicy } from "../cache-policy.js"
 import { costFacts, estimateCost } from "../cost.js"
+import { applyAsyncTools } from "../async-tools.js"
 import { applyEffortUpdates } from "../effort-updates.js"
 import { mapToolUpdates, planToolUpdates } from "../tool-updates.js"
 import { normalizeToolHistory } from "../tool-history.js"
@@ -168,8 +170,9 @@ export const unsupportedCompaction = (model: LanguageModel, mechanism: string | 
 }
 
 const resolveRequestOptions = (request: LLMRequest): LLMRequest => {
-  const messages = normalizeToolHistory(request.messages)
-  const normalized = messages === request.messages ? request : { ...request, messages }
+  const folded = applyAsyncTools(request)
+  const messages = normalizeToolHistory(folded.messages)
+  const normalized = messages === folded.messages ? folded : { ...folded, messages }
   const options = normalized.model.options
   const http = mergeTransport(options, normalized).http
   const capabilities = normalized.model.capabilities
@@ -390,7 +393,7 @@ export const compile = Effect.fn("LLM.compile")(function* (request: LLMRequest, 
   const api = internal(request.model.api)
   if (isCustom(api)) return { request: prepareRequest(request), api, body: undefined, prepared: undefined }
   const resolved = prepareRequest(yield* requireBaseURL(request))
-  const body = yield* api.protocol.body.from(resolved)
+  const body = Protocol.withNative(api.protocol, resolved, yield* api.protocol.body.from(resolved))
   const prepared = yield* prepareTransport(api, body, resolved, options)
   return { request: resolved, api, body, prepared }
 })

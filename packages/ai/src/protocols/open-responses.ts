@@ -23,6 +23,7 @@ import { reportedCode } from "../utils/provider-codes.js"
 import type { Media } from "../media.js"
 import { JsonObject, lenient, optionalNull, optionalNullish, ProviderShared, withUntypedFrames } from "./shared.js"
 import { classifyProviderFailure } from "../provider-error.js"
+import { asyncToolsEnabled } from "../async-tools.js"
 import { effortUpdate, resolveEffortUpdates } from "../effort-updates.js"
 import { toolsUpdate } from "../tool-updates.js"
 import { OpenResponsesOptions } from "./utils/open-responses-options.js"
@@ -166,6 +167,7 @@ export type Tool = {
   readonly description: string
   readonly parameters: JsonObject
   readonly strict?: boolean
+  readonly async?: true
 }
 
 export type CustomTool = {
@@ -175,6 +177,7 @@ export type CustomTool = {
   readonly format:
     | { readonly type: "text" }
     | { readonly type: "grammar"; readonly syntax: "lark" | "regex"; readonly definition: string }
+  readonly async?: true
 }
 
 export type HostedTool = { readonly type: string; readonly [key: string]: unknown }
@@ -218,6 +221,7 @@ export type InputItem =
       readonly namespace?: string
       readonly arguments: string
       readonly status?: string
+      readonly async?: true
     }
   | {
       readonly type: "function_call_output" | "custom_tool_call_output"
@@ -231,6 +235,7 @@ export type InputItem =
       readonly name: string
       readonly input: string
       readonly status?: string
+      readonly async?: true
     }
   | HostedToolItem
   | HostedToolReplayItem
@@ -436,6 +441,7 @@ export const lowerTool = Effect.fnUntraced(function* (protocolName: string, tool
     parameters: tool.inputSchema,
     // The common tool definition does not currently express Responses strict-schema policy.
     strict: false,
+    ...asyncFlag(tool),
   }
 })
 
@@ -446,8 +452,12 @@ export const lowerCustomTool = (tool: ToolDefinition, custom: OpenAIFreeform.Cus
     name: tool.name,
     description: OpenAIFreeform.description(tool, custom),
     format: grammar ? { type: "grammar" as const, ...grammar } : { type: "text" as const },
+    ...asyncFlag(tool),
   }
 }
+
+// `applyAsyncTools` drops `async` from tools on routes without async tools.
+const asyncFlag = (tool: ToolDefinition) => (tool.async ? { async: true as const } : {})
 
 export const lowerTools = (
   tools: ReadonlyArray<ToolDefinition>,
@@ -486,14 +496,18 @@ const itemID = (native: NativeMetadata | undefined, metadataKey: string) => {
 }
 
 // A call replays as the type its tool is declared with now; the item id only survives when that type is unchanged.
+// An async call keeps its `async` flag, which lets its output arrive in a later request: one the response marked, or
+// one with a running result, such as a call another provider made.
 const lowerToolCall = (
   part: ToolCallPart,
   metadataKey: string,
   custom: OpenAIFreeform.Custom | undefined,
+  async: boolean,
 ): InputItem => {
   const id = OpenAIFreeform.keepsItemID(part.native, metadataKey, custom !== undefined)
     ? itemID(part.native, metadataKey)
     : undefined
+  const flag = async ? { async: true as const } : {}
   if (custom)
     return {
       type: "custom_tool_call",
@@ -502,6 +516,7 @@ const lowerToolCall = (
       name: part.name,
       input: OpenAIFreeform.toRaw(custom, part.input, part.native?.[metadataKey]?.header),
       status: "completed",
+      ...flag,
     }
   return {
     type: "function_call",
@@ -512,6 +527,7 @@ const lowerToolCall = (
     arguments: ProviderShared.encodeJson(part.input === undefined ? {} : part.input),
     // Responses returns calls as completed; replaying them the same way keeps continuation prefixes matching.
     status: "completed",
+    ...flag,
   }
 }
 
@@ -607,6 +623,13 @@ export const lowerMessages = Effect.fnUntraced(function* (request: LLMRequest, a
   const key = metadataKey(request.model)
   const custom = OpenAIFreeform.tools(request)
   const pendingCommentaryRejected = rejectsPendingCommentary(request)
+  const asyncTools = asyncToolsEnabled(request)
+  const running = new Set(
+    request.messages.flatMap((message) =>
+      message.role === "tool" ? message.content.flatMap((part) => (part.running ? [part.id] : [])) : [],
+    ),
+  )
+  const asyncCall = (part: ToolCallPart) => asyncTools && (part.native?.[key]?.async === true || running.has(part.id))
   const customTool = (part: ToolCallPart | ToolResultPart) =>
     part.namespace === undefined ? custom.get(part.name) : undefined
 
@@ -709,7 +732,7 @@ export const lowerMessages = Effect.fnUntraced(function* (request: LLMRequest, a
         if (part.type === "tool-call") {
           flushText()
           if (part.providerExecuted === true) continue
-          input.push(lowerToolCall(part, key, customTool(part)))
+          input.push(lowerToolCall(part, key, customTool(part), asyncCall(part)))
           calledTool = true
           continue
         }
@@ -763,6 +786,8 @@ export const lowerMessages = Effect.fnUntraced(function* (request: LLMRequest, a
     }
 
     for (const part of message.content) {
+      // An async call's running result has no output: the call stays unanswered until its final result.
+      if (part.running) continue
       input.push({
         type: customTool(part) ? "custom_tool_call_output" : "function_call_output",
         call_id: part.id,
@@ -857,6 +882,8 @@ export const fromRequestWithAdapter = Effect.fn("OpenResponses.fromRequestWithAd
 
 /** Expects tool namespaces already flattened, as `protocol.body.from` passes it; otherwise run `ProviderShared.flattenRequest` first. */
 export const fromRequest = (request: LLMRequest) => fromRequestWithAdapter(request, BASE_ADAPTER)
+
+export const nativeKeys = Object.keys(OpenResponsesOptions.Options.fields)
 
 // =============================================================================
 // Stream Parsing
@@ -1151,7 +1178,7 @@ const onOutputItemAdded = (state: ParserState, event: NormalizedEvent): StepResu
   if ((item.type !== "function_call" && item.type !== "custom_tool_call") || !item.call_id) return [state, NO_EVENTS]
   if (state.tools[item.id] !== undefined) return [state, NO_EVENTS]
   const custom = item.type === "custom_tool_call"
-  const metadata = nativeMetadata(state, OpenAIFreeform.metadata(item.id, custom))
+  const metadata = callMetadata(state, item, custom)
   const events: StreamEvent[] = []
   const lifecycle = Lifecycle.start(state.lifecycle)
   const tools = ToolStream.start(state.tools, item.id, {
@@ -1178,6 +1205,13 @@ const onOutputItemAdded = (state: ParserState, event: NormalizedEvent): StepResu
     ],
   ]
 }
+
+// An async call's flag is kept for replay.
+const callMetadata = (state: ParserState, item: OutputItem, custom: boolean) =>
+  nativeMetadata(state, {
+    ...OpenAIFreeform.metadata(item.id, custom),
+    ...(item.async === true ? { async: true } : {}),
+  })
 
 const rawInput = (item: OutputItem) => (typeof item.input === "string" ? item.input : "")
 
@@ -1285,7 +1319,7 @@ const onOutputItemDone = Effect.fnUntraced(function* (state: ParserState, item: 
   if (item.type === "function_call" || item.type === "custom_tool_call") {
     if (!item.call_id || !item.name) return [state, NO_EVENTS] satisfies StepResult
     const custom = item.type === "custom_tool_call"
-    const metadata = nativeMetadata(state, OpenAIFreeform.metadata(item.id, custom))
+    const metadata = callMetadata(state, item, custom)
     const registered = state.tools[item.id] !== undefined
     const started = registered
       ? state.tools
@@ -1572,6 +1606,7 @@ export const protocol = Protocol.make({
   body: {
     from: fromRequest,
   },
+  nativeKeys,
   stream: {
     event: Protocol.jsonEvent(Event),
     initial,

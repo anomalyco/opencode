@@ -306,6 +306,7 @@ const step = Effect.fnUntraced(function* (state: State, event: Event) {
 export const protocol = Protocol.make({
   id: ADAPTER,
   body: { from: fromRequest },
+  nativeKeys: Object.keys(Options.fields),
   stream: {
     event: Protocol.jsonEvent(Event),
     initial: (): State => ({ lifecycle: Lifecycle.initial(), tools: ToolStream.empty(), finished: false }),
