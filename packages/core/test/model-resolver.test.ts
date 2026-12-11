@@ -784,6 +784,59 @@ describe("ModelResolver", () => {
     ),
   )
 
+  it.effect("applies AI SDK settings to native packages instead of passing them as provider options", () =>
+    Effect.gen(function* () {
+      const chat = yield* ModelResolver.fromCatalogModel(
+        model("@opencode/ai/providers/openai-compatible", { settings: { baseURL: "https://compatible.example/v1" } }),
+      )
+      yield* ModelResolver.fromCatalogModel(
+        model("@opencode/ai/providers/custom", {
+          settings: {
+            region: "test",
+            extraBody: { extra: 1, custom: false },
+            includeUsage: false,
+            name: "Proxy",
+            strictJsonSchema: true,
+            supportsStructuredOutputs: true,
+          },
+          body: { custom: true },
+        }),
+        undefined,
+        {
+          loadPackage: () =>
+            Effect.succeed({
+              model: (modelID, settings) => {
+                expect(settings).toEqual({
+                  region: "test",
+                  headers: { "x-test": "header" },
+                  body: { extra: 1, custom: true },
+                })
+                return LanguageModel.make({ id: modelID, provider: "package-provider", api: chat.api })
+              },
+            }),
+        },
+      )
+      const usage = (options: RequestOptions) =>
+        ModelResolver.fromCatalogModel(
+          model("@opencode/ai/providers/openai-compatible", {
+            ...options,
+            settings: { baseURL: "https://compatible.example/v1", apiKey: "key", ...options.settings },
+          }),
+        ).pipe(
+          Effect.flatMap(sent),
+          Effect.map((request) =>
+            request.body._tag === "Uint8Array" ? JSON.parse(new TextDecoder().decode(request.body.body)) : undefined,
+          ),
+          Effect.map((body) => body.stream_options),
+        )
+      expect(yield* usage({})).toEqual({ include_usage: true })
+      expect(yield* usage({ settings: { includeUsage: false } })).toBeUndefined()
+      expect(yield* usage({ settings: { includeUsage: false }, compatibility: { streamUsage: true } })).toEqual({
+        include_usage: true,
+      })
+    }),
+  )
+
   it.effect("uses merged API settings for OpenAI-compatible auth and request defaults", () =>
     Effect.gen(function* () {
       const resolved = yield* ModelResolver.fromCatalogModel(
