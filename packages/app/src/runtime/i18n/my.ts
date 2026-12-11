@@ -909,7 +909,6 @@ export const dict = {
   "dialog.provider.connected": "ချိတ်ဆက်ထားသည်",
   "dialog.provider.connections.count.one": "ချိတ်ဆက်မှု {{count}} ခု",
   "dialog.provider.connections.count.other": "ချိတ်ဆက်မှု {{count}} ခု",
-  "dialog.provider.claudeAgent.note": "သင်၏ Claude အစီအစဉ် သို့မဟုတ် အခြား Claude Code အကောင့်ဝင်မှုကို အသုံးပြုပါ",
   "dialog.model.unavailable": "{{model}} (မရရှိနိုင်ပါ)",
   "dialog.model.chatgptPlan": "ChatGPT အစီအစဉ်ကို အသုံးပြုနေသည်",
   "dialog.model.chatgptManageUsage": "အသုံးပြုမှုကို စီမံရန်",

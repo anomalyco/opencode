@@ -887,7 +887,6 @@ export const dict = {
   "dialog.provider.connected": "ເຊື່ອມຕໍ່ແລ້ວ",
   "dialog.provider.connections.count.one": "{{count}} ການເຊື່ອມຕໍ່",
   "dialog.provider.connections.count.other": "{{count}} ການເຊື່ອມຕໍ່",
-  "dialog.provider.claudeAgent.note": "ໃຊ້ແພັກເກດ Claude ຂອງທ່ານ ຫຼືການເຂົ້າສູ່ລະບົບ Claude Code ອື່ນ",
   "dialog.model.unavailable": "{{model}} (ບໍ່ສາມາດໃຊ້ໄດ້)",
   "dialog.model.chatgptPlan": "ກຳລັງໃຊ້ແພັກເກດ ChatGPT",
   "dialog.model.chatgptManageUsage": "ຈັດການການນຳໃຊ້",

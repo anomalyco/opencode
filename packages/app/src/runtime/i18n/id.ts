@@ -962,7 +962,6 @@ export const dict = {
   "dialog.provider.connected": "Terhubung",
   "dialog.provider.connections.count.one": "{{count}} koneksi",
   "dialog.provider.connections.count.other": "{{count}} koneksi",
-  "dialog.provider.claudeAgent.note": "Gunakan paket Claude Anda atau login Claude Code lain",
   "dialog.model.unavailable": "{{model}} (tidak tersedia)",
   "dialog.model.chatgptPlan": "Menggunakan paket ChatGPT",
   "dialog.model.chatgptManageUsage": "Kelola penggunaan",

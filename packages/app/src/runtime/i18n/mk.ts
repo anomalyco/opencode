@@ -903,7 +903,6 @@ export const dict = {
   "dialog.provider.connected": "Поврзано",
   "dialog.provider.connections.count.one": "{{count}} врска",
   "dialog.provider.connections.count.other": "{{count}} врски",
-  "dialog.provider.claudeAgent.note": "Користете го вашиот Claude план или друга Claude Code најава",
   "dialog.model.unavailable": "{{model}} (недостапен)",
   "dialog.model.chatgptPlan": "Се користи ChatGPT план",
   "dialog.model.chatgptManageUsage": "Управувај со потрошувачката",

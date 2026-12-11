@@ -911,7 +911,6 @@ export const dict = {
   "dialog.provider.connections.count.one": "{{count}} веза",
   "dialog.provider.connections.count.few": "{{count}} везе",
   "dialog.provider.connections.count.other": "{{count}} веза",
-  "dialog.provider.claudeAgent.note": "Користите свој Claude план или другу Claude Code пријаву",
   "dialog.model.unavailable": "{{model}} (недоступно)",
   "dialog.model.chatgptPlan": "Користи се ChatGPT план",
   "dialog.model.chatgptManageUsage": "Управљај потрошњом",

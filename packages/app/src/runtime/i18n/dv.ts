@@ -928,7 +928,6 @@ export const dict = {
   "dialog.provider.connected": "ގުޅިފައި",
   "dialog.provider.connections.count.one": "⁨{{count}}⁩ ކަނެކްޝަން",
   "dialog.provider.connections.count.other": "⁨{{count}}⁩ ކަނެކްޝަންތައް",
-  "dialog.provider.claudeAgent.note": "ތިބާގެ Claude ޕްލޭން ނުވަތަ އެހެން Claude Code ލޮގިނެއް ބޭނުންކުރާ",
   "dialog.model.unavailable": "⁨{{model}}⁩ (ނުލިބޭ)",
   "dialog.model.chatgptPlan": "ChatGPT ޕްލޭން ބޭނުންކުރަމުން",
   "dialog.model.chatgptManageUsage": "ބޭނުންކުރުން މެނޭޖްކުރާ",

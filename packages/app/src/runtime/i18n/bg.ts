@@ -905,7 +905,6 @@ export const dict = {
   "dialog.provider.connected": "Свързан",
   "dialog.provider.connections.count.one": "{{count}} връзка",
   "dialog.provider.connections.count.other": "{{count}} връзки",
-  "dialog.provider.claudeAgent.note": "Използвайте своя план за Claude или друг вход в Claude Code",
   "dialog.model.unavailable": "{{model}} (недостъпен)",
   "dialog.model.chatgptPlan": "Използва се планът за ChatGPT",
   "dialog.model.chatgptManageUsage": "Управление на използването",

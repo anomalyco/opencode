@@ -916,7 +916,6 @@ export const dict = {
   "dialog.provider.connected": "منسلک",
   "dialog.provider.connections.count.one": "⁨{{count}}⁩ کنکشن",
   "dialog.provider.connections.count.other": "⁨{{count}}⁩ کنکشنز",
-  "dialog.provider.claudeAgent.note": "اپنا Claude پلان یا کوئی دوسرا Claude Code لاگ ان استعمال کریں",
   "dialog.model.unavailable": "⁨{{model}}⁩ (دستیاب نہیں)",
   "dialog.model.chatgptPlan": "ChatGPT پلان استعمال ہو رہا ہے",
   "dialog.model.chatgptManageUsage": "استعمال کا نظم کریں",

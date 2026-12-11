@@ -898,7 +898,6 @@ export const dict = {
   "dialog.provider.connected": "متصل",
   "dialog.provider.connections.count.one": "⁨{{count}}⁩ اتصال",
   "dialog.provider.connections.count.other": "⁨{{count}}⁩ اتصال",
-  "dialog.provider.claudeAgent.note": "از طرح Claude خود یا ورود دیگری به Claude Code استفاده کنید",
   "dialog.model.unavailable": "⁨{{model}}⁩ (در دسترس نیست)",
   "dialog.model.chatgptPlan": "با استفاده از طرح ChatGPT",
   "dialog.model.chatgptManageUsage": "مدیریت مصرف",

@@ -899,7 +899,6 @@ export const dict = {
   "dialog.provider.connected": "සම්බන්ධයි",
   "dialog.provider.connections.count.one": "සම්බන්ධතා {{count}}",
   "dialog.provider.connections.count.other": "සම්බන්ධතා {{count}}",
-  "dialog.provider.claudeAgent.note": "ඔබගේ Claude සැලැස්ම හෝ වෙනත් Claude Code පිවිසුමක් භාවිතා කරන්න",
   "dialog.model.unavailable": "{{model}} (නොමැත)",
   "dialog.model.chatgptPlan": "ChatGPT සැලැස්ම භාවිතා කරමින්",
   "dialog.model.chatgptManageUsage": "භාවිතය කළමනාකරණය කරන්න",

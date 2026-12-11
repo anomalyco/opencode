@@ -973,7 +973,6 @@ export const dict = {
   "dialog.provider.connected": "Bağlı",
   "dialog.provider.connections.count.one": "{{count}} bağlantı",
   "dialog.provider.connections.count.other": "{{count}} bağlantı",
-  "dialog.provider.claudeAgent.note": "Claude planınızı veya başka bir Claude Code oturumunu kullanın",
   "dialog.model.unavailable": "{{model}} (kullanılamıyor)",
   "dialog.model.chatgptPlan": "ChatGPT planı kullanılıyor",
   "dialog.model.chatgptManageUsage": "Kullanımı yönet",

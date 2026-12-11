@@ -903,7 +903,6 @@ export const dict = {
   "dialog.provider.connected": "সংযুক্ত",
   "dialog.provider.connections.count.one": "{{count}}টি সংযোগ",
   "dialog.provider.connections.count.other": "{{count}}টি সংযোগ",
-  "dialog.provider.claudeAgent.note": "আপনার Claude প্ল্যান বা অন্য কোনো Claude Code লগইন ব্যবহার করুন",
   "dialog.model.unavailable": "{{model}} (উপলব্ধ নয়)",
   "dialog.model.chatgptPlan": "ChatGPT প্ল্যান ব্যবহার করা হচ্ছে",
   "dialog.model.chatgptManageUsage": "ব্যবহার পরিচালনা করুন",

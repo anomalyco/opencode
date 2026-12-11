@@ -895,7 +895,6 @@ export const dict = {
   "dialog.provider.connected": "Tengt",
   "dialog.provider.connections.count.one": "{{count}} samband",
   "dialog.provider.connections.count.other": "{{count}} sambond",
-  "dialog.provider.claudeAgent.note": "Brúka Claude-ætlanina ella eina aðra Claude Code innritan",
   "dialog.model.unavailable": "{{model}} (ikki tøkt)",
   "dialog.model.chatgptPlan": "Brúkar ChatGPT-ætlan",
   "dialog.model.chatgptManageUsage": "Umsit nýtslu",

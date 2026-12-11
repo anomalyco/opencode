@@ -905,7 +905,6 @@ export const dict = {
   "dialog.provider.connected": "Ulangan",
   "dialog.provider.connections.count.one": "{{count}} ta ulanish",
   "dialog.provider.connections.count.other": "{{count}} ta ulanish",
-  "dialog.provider.claudeAgent.note": "Claude tarifingiz yoki boshqa Claude Code hisobidan foydalaning",
   "dialog.model.unavailable": "{{model}} (mavjud emas)",
   "dialog.model.chatgptPlan": "ChatGPT tarifi ishlatilmoqda",
   "dialog.model.chatgptManageUsage": "Foydalanishni boshqarish",

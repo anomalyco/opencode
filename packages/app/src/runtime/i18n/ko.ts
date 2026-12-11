@@ -902,7 +902,6 @@ export const dict = {
   "dialog.provider.connected": "연결됨",
   "dialog.provider.connections.count.one": "연결 {{count}}개",
   "dialog.provider.connections.count.other": "연결 {{count}}개",
-  "dialog.provider.claudeAgent.note": "Claude 플랜 또는 다른 Claude Code 로그인 사용",
   "dialog.model.unavailable": "{{model}} (사용할 수 없음)",
   "dialog.model.chatgptPlan": "ChatGPT 플랜 사용 중",
   "dialog.model.chatgptManageUsage": "사용량 관리",
