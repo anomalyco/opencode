@@ -176,6 +176,34 @@ impl MediaAsset {
         let media_type = file_media_type(&data, &path.to_string_lossy());
         Ok(Self::bytes(data, media_type))
     }
+
+    /// Return the remote URL if this asset's source is `MediaSource::Url`.
+    pub(crate) fn remote_url(&self) -> Option<&str> {
+        match &self.source {
+            MediaSource::Url { url } => Some(url.as_str()),
+            _ => None,
+        }
+    }
+
+    /// Build a `MediaAsset` from a tool-result file entry, letting `mime` override any data-URL prefix.
+    pub(crate) fn from_tool_file(
+        uri: Option<&str>,
+        data: Option<&str>,
+        mime: &str,
+    ) -> Option<Self> {
+        if let Some(b64) = data {
+            return Some(Self::base64(b64, mime));
+        }
+        let uri = uri?;
+        if let Some(mut asset) = Self::from_data_url(uri) {
+            asset.media_type = mime.to_owned();
+            return Some(asset);
+        }
+        if uri.starts_with("http://") || uri.starts_with("https://") {
+            return Some(Self::url(uri, mime));
+        }
+        Some(Self::base64(uri, mime))
+    }
 }
 
 /// Sniff a media type from leading magic bytes (port of `packages/ai/src/utils/media-type.ts`).

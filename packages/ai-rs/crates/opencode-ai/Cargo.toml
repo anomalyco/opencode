@@ -24,13 +24,28 @@ default = [
   "anthropic",
   "anthropic-compatible",
   "azure",
+  "cerebras",
+  "cloudflare-ai-gateway",
+  "cloudflare-workers-ai",
+  "cohere",
+  "deepinfra",
+  "deepseek",
+  "digitalocean",
+  "fireworks",
   "google",
   "google-vertex",
+  "groq",
   "meta",
   "minimax",
+  "mistral",
   "moonshot",
   "openai-compatible",
   "opencode",
+  "openrouter",
+  "togetherai",
+  "venice",
+  "vercel-ai-gateway",
+  "xai",
   "zai",
   "zai-coding-plan",
   "embedding",
@@ -61,14 +76,29 @@ anthropic = []
 anthropic-compatible = []
 azure = ["anthropic", "openai-compatible"]
 baseten = ["openai-compatible", "decision"]
+cerebras = []
+cloudflare-ai-gateway = []
+cloudflare-workers-ai = []
+cohere = []
+deepinfra = []
+deepseek = []
+digitalocean = []
+fireworks = []
 google = []
 google-vertex = ["google", "openai-compatible"]
+groq = []
 meta = []
 minimax = []
+mistral = []
 moonshot = []
 openai-compatible = []
 opencode = ["anthropic", "openai-compatible"]
+openrouter = []
+togetherai = []
 typesafe-ai = ["decision"]
+venice = []
+vercel-ai-gateway = []
+xai = []
 zai = []
 zai-coding-plan = ["zai"]
 

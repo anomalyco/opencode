@@ -778,6 +778,22 @@ pub(crate) fn wrap_system_update(parts: &[SystemPart]) -> String {
     crate::protocols::prepare::wrap_system_update(parts)
 }
 
+/// Join text parts with `"\n"` (matching TS `ProviderShared.joinText`).
+pub(crate) fn join_text<'a>(parts: impl IntoIterator<Item = &'a str>) -> String {
+    parts.into_iter().collect::<Vec<_>>().join("\n")
+}
+
+/// Lower an unsupported chronological `Message::System` update into visible user text.
+pub(crate) fn wrapped_system_update(
+    message: &crate::schema::messages::SystemMessage,
+) -> crate::schema::messages::TextPart {
+    crate::schema::messages::TextPart {
+        text: wrap_system_update(&message.content),
+        cache: message.content.last().and_then(|p| p.cache.clone()),
+        native: None,
+    }
+}
+
 /// Cap an explicit thinking budget at half the output limit while preserving smaller/sentinel values.
 pub(crate) fn fit_thinking_budget(budget: i64, max_tokens: Option<u64>, minimum: i64) -> i64 {
     let Some(max) = max_tokens else {
@@ -790,17 +806,53 @@ pub(crate) fn fit_thinking_budget(budget: i64, max_tokens: Option<u64>, minimum:
     minimum.max(half)
 }
 
-/// Format a non-content [`ToolResultPart`] as wire text (matching `ProviderShared.toolResultText`).
+pub(crate) const OPENAI_PROMPT_CACHE_KEY_MAX_LENGTH: usize = 64;
+
+/// Whether body-level `prompt_cache_key` may be sent for this request.
+pub(crate) fn sends_prompt_cache_key(request: &crate::schema::request::Request) -> bool {
+    !matches!(
+        request.cache,
+        Some(crate::schema::options::CachePolicy::None)
+    ) && request.model.capabilities().affinity != Some(false)
+}
+
+/// Unicode-safe 64-char clamped `prompt_cache_key`, or `None` when disabled/unset.
+pub(crate) fn prompt_cache_key(request: &crate::schema::request::Request) -> Option<String> {
+    if !sends_prompt_cache_key(request) {
+        return None;
+    }
+    let affinity = request.affinity.as_deref()?;
+    let count = affinity.chars().count();
+    if count <= OPENAI_PROMPT_CACHE_KEY_MAX_LENGTH {
+        return Some(affinity.to_owned());
+    }
+    Some(
+        affinity
+            .chars()
+            .take(OPENAI_PROMPT_CACHE_KEY_MAX_LENGTH)
+            .collect(),
+    )
+}
+
+/// Format a [`ToolResultPart`] as wire text (matching `ProviderShared.toolResultText`).
 pub(crate) fn tool_result_text(part: &ToolResultPart) -> String {
+    use crate::schema::tools::ToolResultContentPart;
     match &part.result {
+        ToolResultValue::Json { value } => {
+            serde_json::to_string(value).unwrap_or_else(|_| "null".to_owned())
+        }
         ToolResultValue::Text { value } | ToolResultValue::Error { value } => match value {
             Value::String(s) => s.clone(),
             other => serde_json::to_string(other).unwrap_or_default(),
         },
-        ToolResultValue::Json { value } => {
-            serde_json::to_string(value).unwrap_or_else(|_| "null".to_owned())
-        }
-        ToolResultValue::Content { .. } => String::new(),
+        ToolResultValue::Content { value } => value
+            .iter()
+            .filter_map(|item| match item {
+                ToolResultContentPart::Text { text } => Some(text.as_str()),
+                ToolResultContentPart::File { .. } => None,
+            })
+            .collect::<Vec<_>>()
+            .join("\n"),
     }
 }
 
@@ -854,4 +906,144 @@ pub(crate) fn generate_tool_call_id() -> String {
     h2.write_u64(a ^ seq.rotate_left(17));
     let b = h2.finish();
     format!("tool_{a:016x}{b:016x}")
+}
+
+/// Extract provider-reported USD billing from `usage.cost` or `frame.copilot_usage.total_nano_aiu`.
+pub(crate) fn reported_billing(
+    usage: &Map<String, Value>,
+    frames: &[&Value],
+) -> Option<crate::schema::events::UsageCost> {
+    if let Some(cost) = usage
+        .get("cost")
+        .and_then(Value::as_f64)
+        .filter(|v| v.is_finite() && *v >= 0.0)
+    {
+        return Some(crate::schema::events::UsageCost {
+            usd: cost,
+            source: crate::schema::events::UsageCostSource::Provider,
+        });
+    }
+    for frame in frames {
+        if let Some(nano) = frame
+            .as_object()
+            .and_then(|o| o.get("copilot_usage"))
+            .and_then(Value::as_object)
+            .and_then(|c| c.get("total_nano_aiu"))
+            .and_then(Value::as_f64)
+            .filter(|v| v.is_finite() && *v >= 0.0)
+        {
+            return Some(crate::schema::events::UsageCost {
+                usd: nano / 100_000_000_000.0,
+                source: crate::schema::events::UsageCostSource::Provider,
+            });
+        }
+    }
+    None
+}
+
+/// Breakpoint counter shared by cache-control emitters (max 4 per request by default).
+#[derive(Debug, Clone)]
+pub(crate) struct CacheControlBudget {
+    remaining: usize,
+    pub(crate) dropped: usize,
+}
+
+impl CacheControlBudget {
+    pub(crate) fn new(cap: usize) -> Self {
+        Self {
+            remaining: cap,
+            dropped: 0,
+        }
+    }
+
+    pub(crate) fn take(
+        &mut self,
+        cache: Option<&crate::schema::options::CacheHint>,
+    ) -> Option<Value> {
+        let hint = cache?;
+        if self.remaining == 0 {
+            self.dropped += 1;
+            return None;
+        }
+        self.remaining -= 1;
+        let mut obj = Map::new();
+        obj.insert("type".into(), Value::String("ephemeral".into()));
+        if let Some(ttl) = &hint.ttl {
+            obj.insert("ttl".into(), Value::String(ttl.clone()));
+        }
+        Some(Value::Object(obj))
+    }
+}
+
+/// Inline cache markers accepted by a gateway model, keyed by the upstream its ID names.
+pub(crate) fn gateway_cache(
+    model_id: &str,
+) -> Option<crate::schema::options::ExplicitCacheCapability> {
+    use crate::schema::options::{CacheTarget, ExplicitCacheCapability};
+    let id = model_id.strip_prefix('~').unwrap_or(model_id);
+    if id.starts_with("anthropic/") {
+        return Some(ExplicitCacheCapability::All);
+    }
+    if id.starts_with("qwen/") || id.starts_with("alibaba/qwen") {
+        return Some(ExplicitCacheCapability::Configured {
+            max_breakpoints: None,
+            targets: Some(vec![CacheTarget::System, CacheTarget::Messages]),
+        });
+    }
+    None
+}
+
+/// Requested cache lifetime for routes that send it as a request-level option instead of inline markers.
+pub(crate) fn request_ttl(request: &crate::schema::request::Request) -> Option<&str> {
+    use crate::schema::options::CachePolicy;
+    match request.cache.as_ref()? {
+        CachePolicy::Custom(obj) => obj.ttl.as_deref(),
+        CachePolicy::Auto | CachePolicy::None => None,
+    }
+}
+
+/// Whether the cache policy places inline markers on this request.
+pub(crate) fn places_markers(request: &crate::schema::request::Request) -> bool {
+    use crate::schema::options::{
+        CacheMessagesPolicy, CachePolicy, CacheTarget, ExplicitCacheCapability,
+    };
+    let Some(explicit) = request.model.capabilities().explicit_cache.as_ref() else {
+        return false;
+    };
+    let (mut tools, mut system, mut messages) = match &request.cache {
+        Some(CachePolicy::None) => return false,
+        None | Some(CachePolicy::Auto) => (true, true, true),
+        Some(CachePolicy::Custom(obj)) => (
+            obj.tools.unwrap_or(true),
+            obj.system.unwrap_or(true),
+            !matches!(obj.messages, Some(CacheMessagesPolicy::Disabled)),
+        ),
+    };
+    if let ExplicitCacheCapability::Configured {
+        targets: Some(targets),
+        ..
+    } = explicit
+    {
+        tools = tools && targets.contains(&CacheTarget::Tools);
+        system = system && targets.contains(&CacheTarget::System);
+        messages = messages && targets.contains(&CacheTarget::Messages);
+    }
+    tools || system || messages
+}
+
+/// Insert OpenAI request-level cache TTL (`prompt_cache_retention` for `"24h"`, else `prompt_cache_options.ttl`).
+pub(crate) fn apply_openai_request_ttl(ttl: Option<&str>, body: &mut Map<String, Value>) {
+    let Some(ttl) = ttl else {
+        return;
+    };
+    if ttl == "24h" {
+        body.insert(
+            "prompt_cache_retention".into(),
+            Value::String(ttl.to_owned()),
+        );
+    } else {
+        let mut opts = Map::new();
+        opts.insert("ttl".into(), Value::String(ttl.to_owned()));
+        body.insert("prompt_cache_options".into(), Value::Object(opts));
+    }
 }

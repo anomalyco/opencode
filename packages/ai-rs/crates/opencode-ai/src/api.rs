@@ -260,6 +260,15 @@ pub(crate) enum ApiImpl {
 /// Dynamic per-model native defaults resolver attached to an [`Api`] (e.g. GPT-5 defaults on Azure/Mantle).
 pub(crate) type NativeDefaultsResolver = Arc<dyn Fn(&str) -> NativeOptions + Send + Sync>;
 
+/// Per-model capability resolver attached to an [`Api`].
+pub type ModelCapabilitiesFn = Arc<dyn Fn(&str) -> Capabilities + Send + Sync>;
+
+/// Per-model compatibility resolver attached to an [`Api`].
+pub type ModelCompatibilityFn = Arc<dyn Fn(&str) -> Compatibility + Send + Sync>;
+
+/// Per-request header resolver attached to an [`Api`].
+pub type RequestHeadersFn = Arc<dyn Fn(&Request) -> BTreeMap<String, String> + Send + Sync>;
+
 /// Host-bound overrides attached to an [`Api`] via [`Api::with`].
 #[derive(Clone, Default)]
 pub struct ApiOverrides {
@@ -275,6 +284,9 @@ pub struct ApiOverrides {
     pub http: HttpOptions,
     pub capabilities: Capabilities,
     pub compatibility: Compatibility,
+    pub model_capabilities: Option<ModelCapabilitiesFn>,
+    pub model_compatibility: Option<ModelCompatibilityFn>,
+    pub request_headers: Option<RequestHeadersFn>,
     pub native_defaults: NativeOptions,
     pub native_defaults_fn: Option<NativeDefaultsResolver>,
     pub default_top_p: Option<f64>,
@@ -394,6 +406,14 @@ impl Api {
 
     pub fn compatibility(&self) -> &Compatibility {
         &self.overrides.compatibility
+    }
+
+    /// The typed `native` option keys this API maps or consumes; unknown keys pass through unchanged.
+    pub fn native_keys(&self) -> &'static [&'static str] {
+        match &self.implementation {
+            ApiImpl::Language(protocol) => protocol.native_keys(),
+            _ => &[],
+        }
     }
 
     /// Return a copy of this API with host-specific overrides applied.
