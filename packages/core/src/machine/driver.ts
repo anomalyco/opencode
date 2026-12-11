@@ -904,11 +904,11 @@ export const make = (id: Environment.ID): Interface => {
       }
     })
 
-  // Workers older than the "output-file" capability outlive a home upgrade: their own `sh` writes the file instead.
+  // POSIX workers older than the "output-file" capability outlive a home upgrade: their own `sh` writes the file.
   const spawnToFile: NonNullable<Environment.Driver["spawnToFile"]> = (input) =>
     Effect.suspend(() => {
       const current = link()
-      if (current && !current.hello.capabilities?.includes("output-file"))
+      if (current && current.hello.os !== "win32" && !current.hello.capabilities?.includes("output-file"))
         return Environment.execSpawnToFile(spawner, rules(current.hello).path)(input)
       return fileBacked(input)
     })
