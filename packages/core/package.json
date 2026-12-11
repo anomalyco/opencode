@@ -81,10 +81,6 @@
       "bun": "./src/config/host.bun.ts",
       "default": "./src/config/host.ts"
     },
-    "#plugin-runtime": {
-      "bun": "./src/plugin/runtime.bun.ts",
-      "default": "./src/plugin/runtime.ts"
-    },
     "#x25519": {
       "workerd": "./src/machine/x25519.workerd.ts",
       "default": "./src/machine/x25519.ts"

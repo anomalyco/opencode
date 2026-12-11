@@ -157,7 +157,7 @@ export const define = sdk.Plugin.define`
 if (!sdk) throw new Error("OpenCode Effect plugin SDK is unavailable")
 export const Error = sdk.Tool.Error
 `
-  // `@opencode/ai` with the constructors `src/node/plugin-runtime.ai.ts` wraps, named from the real module's exports.
+  // `@opencode/ai` as `ensurePluginRuntime()` hands it to plugins, named from the real module's exports.
   const aiModule = (specifier: string) =>
     [
       `const __ocAI = (await globalThis[Symbol.for("opencode.ai")]?.())?.[${JSON.stringify(specifier)}]`,

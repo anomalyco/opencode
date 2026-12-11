@@ -19,7 +19,9 @@ export function loadRuntimeModules(): Readonly<Record<string, RuntimeModuleLoade
   const entries = discoverPluginRuntimeSpecifiers()
   const effectEntry = entries.get("effect")
   if (effectEntry) require(effectEntry)
-  return Object.fromEntries([...entries.entries()].map(([specifier, resolved]) => [specifier, createLoader(resolved)]))
+  return Object.fromEntries(
+    [...entries.entries()].map(([specifier, resolved]) => [specifier, createLoader(resolved)]),
+  )
 }
 
 export function discoverPluginRuntimeSpecifiers(
@@ -70,19 +72,6 @@ export function discoverPluginRuntimeSpecifiers(
     }
   }
   return entries
-}
-
-/** `runtime-modules.ts` as the compiled binary bundles it: the same modules, as `require`s the bundler follows. */
-export function compiledRuntimeModulesSource(entries = discoverPluginRuntimeSpecifiers()) {
-  return [
-    "export const resolveHostPackageRoots = () => []",
-    "const modules = {",
-    ...[...entries.keys()].map(
-      (specifier) => `  ${JSON.stringify(specifier)}: ${pluginRuntimeLoaderCode(specifier, entries)},`,
-    ),
-    "}",
-    "export const loadRuntimeModules = () => modules",
-  ].join("\n")
 }
 
 export function pluginRuntimeLoaderCode(specifier: string, entries: ReadonlyMap<string, string>) {

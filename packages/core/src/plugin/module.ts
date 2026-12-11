@@ -18,11 +18,8 @@ import { Config } from "../config.js"
 import { ManagedPolicy } from "../managed-policy.js"
 import { Wildcard } from "../util/wildcard.js"
 import { Watcher } from "../filesystem/watcher.js"
-import { ensurePluginRuntime } from "#plugin-runtime"
 
 export const make = Effect.fn("PluginModule.make")(function* () {
-  // The CLI installs it first; an embedding host such as the SDK gets it here, before any plugin loads.
-  ensurePluginRuntime()
   const config = yield* Config.Service
   const watcher = yield* Watcher.Service
   const scope = yield* Effect.scope

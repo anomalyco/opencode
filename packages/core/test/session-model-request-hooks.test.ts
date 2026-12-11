@@ -1,11 +1,11 @@
 import { describe, expect } from "bun:test"
-import { AssistantMessage, Message, ReasoningPart, SystemPart, TextPart, ToolDefinition } from "@opencode/ai/effect"
+import { Message, ReasoningPart, SystemPart, TextPart, ToolDefinition } from "@opencode/ai/effect"
 import { ChatCompletions } from "@opencode/ai/apis"
 import { Agent } from "@opencode/schema/agent"
 import { Money } from "@opencode/schema/money"
 import { Session } from "@opencode/schema/session"
 import type { SessionRequestKind, SessionRequestMessage } from "@opencode/plugin/effect/session"
-import { withProviderMetadata } from "@opencode/plugin/runtime-ai"
+import { ensurePluginRuntime } from "@opencode/plugin/runtime"
 import { Flag } from "@opencode/core/flag"
 import { Location } from "@opencode/core/location"
 import { PluginHooks } from "@opencode/core/plugin/hooks"
@@ -28,8 +28,9 @@ import { languageModel } from "../../ai/test/lib/model"
 
 const it = testEffect(PluginTestLayer)
 
-// These hooks run in-process, so they get `@opencode/ai` the way the plugin runtime gives it to plugins.
-const Plugin = withProviderMetadata({ AssistantMessage })
+// Hooks here run in-process; they get `@opencode/ai` the way the plugin runtime hands it to plugins.
+ensurePluginRuntime()
+const { AssistantMessage } = await import("@opencode/ai/effect")
 
 const KINDS: ReadonlyArray<SessionRequestKind> = ["primary", "compaction", "title", "generate"]
 
@@ -308,7 +309,7 @@ describe("SessionModelRequest HTTP hooks", () => {
         (messages: Array<SessionRequestMessage>) =>
           messages.map((message) =>
             message.role === "assistant"
-              ? new Plugin.AssistantMessage({ ...message, content: [...message.content] })
+              ? new AssistantMessage({ ...message, content: [...message.content] })
               : message,
           ),
       ]
