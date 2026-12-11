@@ -27,11 +27,6 @@ use crate::schema::options::{HttpOptions, NativeMetadata, NativeOptions, deep_me
 use crate::secret::Secret;
 use crate::transport::{BoxFuture, ExecutedResponse, HttpMiddleware, HttpRequest};
 
-/// Cap on read-retry backoff for queued `status` and `result` GET calls (30 seconds).
-pub const READ_RETRY_MAX_DELAY: Duration = Duration::from_secs(30);
-/// Maximum retries for transient `status`/`result` GET failures.
-pub const READ_RETRY_MAX_ATTEMPTS: usize = 8;
-
 /// Kind of media route.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum MediaProtocolKind {
@@ -711,30 +706,10 @@ pub(crate) async fn call_get_with_retry(
     exchange: &ResolvedExchange,
     path: &str,
 ) -> Result<ExecutedResponse> {
-    let mut attempt = 0usize;
-    loop {
-        match call_followup(client, model, exchange, "GET", path).await {
-            Ok(resp) => return Ok(resp),
-            Err(err) if err.is_retryable() && attempt < READ_RETRY_MAX_ATTEMPTS => {
-                let exp_secs = 1u64.checked_shl(attempt as u32).unwrap_or(30).min(30);
-                let base_delay = Duration::from_secs(exp_secs).min(READ_RETRY_MAX_DELAY);
-                let delay = match err.reason() {
-                    AiErrorReason::RateLimit {
-                        retry_after: Some(d),
-                        ..
-                    }
-                    | AiErrorReason::Provider {
-                        retry_after: Some(d),
-                        ..
-                    } => base_delay.max(*d).min(READ_RETRY_MAX_DELAY),
-                    _ => base_delay,
-                };
-                attempt += 1;
-                client.clock().sleep(delay).await;
-            }
-            Err(err) => return Err(err),
-        }
-    }
+    crate::media::job::retry_read(client.clock(), || {
+        call_followup(client, model, exchange, "GET", path)
+    })
+    .await
 }
 
 pub(crate) fn make_poll_context(

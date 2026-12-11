@@ -12,8 +12,8 @@ use crate::api::ApiImpl;
 use crate::client::{Client, RunOptions};
 use crate::error::{AiError, Result};
 use crate::media::job::{
-    AwaitOptions, Job, JobOptions, JobStatus, ProgressEvent, StartedJob, poll_stream, poll_wait,
-    retry_read,
+    AwaitOptions, Clock, Job, JobOptions, JobStatus, ProgressEvent, StartedJob,
+    poll_stream_with_clock, poll_wait_with_clock, retry_read,
 };
 use crate::media::{MediaBody, MediaMode, MediaSender, SentBodyMeta, execute_media_http};
 use crate::provider::Model;
@@ -625,12 +625,17 @@ impl<'a> TranscriptionClient<'a> {
                 let r_result = run;
                 let id_result = id;
                 let exec_result = exec.clone();
+                let clock = self.client.clock().clone();
+                let c_status = clock.clone();
+                let c_result = clock.clone();
 
-                poll_wait(
+                poll_wait_with_clock(
                     started,
                     options.poll,
+                    &clock,
                     move || {
                         let exec = exec.clone();
+                        let clock = c_status.clone();
                         let protocol = p_status.clone();
                         let model = m_status.clone();
                         let http = h_status.clone();
@@ -640,6 +645,7 @@ impl<'a> TranscriptionClient<'a> {
                         async move {
                             read_queued_status(
                                 &exec,
+                                &clock,
                                 protocol.as_ref(),
                                 &model,
                                 &id,
@@ -653,6 +659,7 @@ impl<'a> TranscriptionClient<'a> {
                     move || async move {
                         read_queued_result(
                             &exec_result,
+                            &c_result,
                             p_result.as_ref(),
                             &m_result,
                             &id_result,
@@ -729,22 +736,29 @@ impl<'a> TranscriptionClient<'a> {
                 let r_result = run;
                 let id_result = id;
                 let exec_result = exec.clone();
+                let clock = self.client.clock().clone();
+                let c_status = clock.clone();
+                let c_result = clock.clone();
 
-                let stream = poll_stream(
+                let stream = poll_stream_with_clock(
                     started,
                     options.poll,
+                    clock,
+                    TranscriptionEvent::from,
                     |response| vec![TranscriptionEvent::from_response(response)],
                     move || {
                         let exec = exec.clone();
+                        let clock = c_status.clone();
                         let protocol = p_status.clone();
                         let model = m_status.clone();
                         let http = h_status.clone();
                         let api_key = k_status.clone();
                         let run = r_status.clone();
                         let id = id_status.clone();
-                        async move {
+                        Box::pin(async move {
                             read_queued_status(
                                 &exec,
+                                &clock,
                                 protocol.as_ref(),
                                 &model,
                                 &id,
@@ -753,19 +767,22 @@ impl<'a> TranscriptionClient<'a> {
                                 &run,
                             )
                             .await
-                        }
+                        })
                     },
-                    move || async move {
-                        read_queued_result(
-                            &exec_result,
-                            p_result.as_ref(),
-                            &m_result,
-                            &id_result,
-                            &h_result,
-                            k_result.as_ref(),
-                            &r_result,
-                        )
-                        .await
+                    move || {
+                        Box::pin(async move {
+                            read_queued_result(
+                                &exec_result,
+                                &c_result,
+                                p_result.as_ref(),
+                                &m_result,
+                                &id_result,
+                                &h_result,
+                                k_result.as_ref(),
+                                &r_result,
+                            )
+                            .await
+                        })
                     },
                 );
                 Ok(TranscriptionEventStream::new(stream))
@@ -828,6 +845,7 @@ impl<'a> TranscriptionClient<'a> {
         }
         read_queued_status(
             self.client.executor()?,
+            self.client.clock(),
             protocol.as_ref(),
             model,
             id,
@@ -870,6 +888,7 @@ impl<'a> TranscriptionClient<'a> {
         }
         read_queued_result(
             self.client.executor()?,
+            self.client.clock(),
             protocol.as_ref(),
             model,
             id,
@@ -1058,8 +1077,10 @@ fn resolve_path(
         .unwrap_or_else(|| protocol.path(request, mode))
 }
 
+#[allow(clippy::too_many_arguments)]
 async fn read_queued_status(
     executor: &crate::transport::RequestExecutor,
+    clock: &std::sync::Arc<dyn Clock>,
     protocol: &dyn TranscriptionProtocol,
     model: &Model,
     id: &str,
@@ -1068,7 +1089,7 @@ async fn read_queued_status(
     run: &RunOptions,
 ) -> Result<JobStatus> {
     let path = protocol.status_path(id)?;
-    let response = retry_read(|| {
+    let response = retry_read(clock, || {
         execute_media_http(
             executor,
             model,
@@ -1085,8 +1106,10 @@ async fn read_queued_status(
     protocol.decode_status(id, response).await
 }
 
+#[allow(clippy::too_many_arguments)]
 async fn read_queued_result(
     executor: &crate::transport::RequestExecutor,
+    clock: &std::sync::Arc<dyn Clock>,
     protocol: &dyn TranscriptionProtocol,
     model: &Model,
     id: &str,
@@ -1095,7 +1118,7 @@ async fn read_queued_result(
     run: &RunOptions,
 ) -> Result<TranscriptionResponse> {
     let path = protocol.result_path(id)?;
-    let response = retry_read(|| {
+    let response = retry_read(clock, || {
         execute_media_http(
             executor,
             model,
