@@ -1140,6 +1140,38 @@ describe("ModelResolver", () => {
     }),
   )
 
+  it.effect("maps a v1 config's AI SDK option names onto the native API's typed options", () =>
+    Effect.gen(function* () {
+      const body = (packageName: string, modelID: string, settings: Info["settings"]) =>
+        ModelResolver.fromCatalogModel(
+          model(packageName, { modelID, settings: { baseURL: "https://example.test/v1", ...settings }, body: {} }),
+          Credential.Key.make({ type: "key", key: "secret" }),
+        ).pipe(
+          Effect.flatMap((resolved) => compileRequest(ai.request({ model: resolved, prompt: "Hello" }))),
+          Effect.map((prepared) => prepared.body),
+        )
+      const responses = yield* body(Provider.aisdk("@ai-sdk/openai"), "gpt-5", {
+        reasoningEffort: "high",
+        promptCacheKey: "configured",
+        logitBias: { "50256": -100 },
+        sendReasoning: true,
+      })
+      const mistral = yield* body(Provider.aisdk("@ai-sdk/mistral"), "mistral-large", { promptCacheKey: "configured" })
+      const groq = yield* body(Provider.aisdk("@ai-sdk/groq"), "openai/gpt-oss-120b", { reasoningFormat: "hidden" })
+      // `user` is a Chat Completions field, so it's sent as written though the API doesn't type it.
+      const chat = yield* body("@opencode/ai/providers/openai/chat", "gpt-4o", { user: "configured-user" })
+
+      expect(responses).toMatchObject({ reasoning: { effort: "high" } })
+      expect(Object.keys(responses as object)).not.toContainEqual(
+        expect.stringMatching(/promptCacheKey|logitBias|sendReasoning/),
+      )
+      expect(mistral).toMatchObject({ prompt_cache_key: "configured" })
+      expect(groq).toMatchObject({ include_reasoning: false })
+      expect(groq).not.toHaveProperty("reasoningFormat")
+      expect(chat).toMatchObject({ user: "configured-user" })
+    }),
+  )
+
   it.effect("does not project API key metadata into settings or the request body", () =>
     Effect.gen(function* () {
       // V1 auth.json stored connect-form answers as API key metadata, and the legacy import preserves them there.
