@@ -1361,7 +1361,7 @@ dependencies = [
 [[package]]
 name = "tear-pbt"
 version = "0.1.0"
-source = "git+https://github.com/anomalyco/tear?branch=dev#0ec1fd441f5b0ab795ccaf195c20804da3d31a1a"
+source = "git+https://github.com/anomalyco/tear?rev=0ec1fd441f5b0ab795ccaf195c20804da3d31a1a#0ec1fd441f5b0ab795ccaf195c20804da3d31a1a"
 dependencies = [
  "serde_json",
  "tear-pbt-core",
@@ -1371,7 +1371,7 @@ dependencies = [
 [[package]]
 name = "tear-pbt-core"
 version = "0.1.0"
-source = "git+https://github.com/anomalyco/tear?branch=dev#0ec1fd441f5b0ab795ccaf195c20804da3d31a1a"
+source = "git+https://github.com/anomalyco/tear?rev=0ec1fd441f5b0ab795ccaf195c20804da3d31a1a#0ec1fd441f5b0ab795ccaf195c20804da3d31a1a"
 dependencies = [
  "serde",
  "serde_json",
@@ -1380,7 +1380,7 @@ dependencies = [
 [[package]]
 name = "tear-pbt-macros"
 version = "0.1.0"
-source = "git+https://github.com/anomalyco/tear?branch=dev#0ec1fd441f5b0ab795ccaf195c20804da3d31a1a"
+source = "git+https://github.com/anomalyco/tear?rev=0ec1fd441f5b0ab795ccaf195c20804da3d31a1a#0ec1fd441f5b0ab795ccaf195c20804da3d31a1a"
 dependencies = [
  "proc-macro2",
  "quote",
