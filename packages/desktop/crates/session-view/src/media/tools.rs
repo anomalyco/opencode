@@ -1,7 +1,7 @@
 //! Tool-call image gallery aware of the timeline media experiment (`opencode#68464`):
 //! hides images already claimed by a reply (`dedupe == Reply`) and applies `Strip` tile sizing
-//! (`Large` = 200 pt fill, `Named` = 280 pt fit) while keeping Rune's default bento grid untouched
-//! whenever `transcript_media` is off or `Strip::Small`.
+//! (`Small` = 88 pt fill, `Large` = 200 pt fill, `Named` = 280 pt fit / 88 pt fill) while keeping
+//! Rune's default bento grid untouched whenever `transcript_media` is off.
 
 use std::sync::Arc;
 
@@ -32,20 +32,17 @@ pub(crate) fn gallery_for_tool<S: TimelineHost>(
     if !s.transcript_media() {
         return gallery(s, p, key, files, false, 0.0, None);
     }
-    let kept: Vec<Attachment> = shown_tool_images(files, named).into_iter().cloned().collect();
-    if kept.is_empty() {
-        return None;
-    }
-    if strip_mode == Strip::Small {
-        return gallery(s, p, key, &kept, false, 0.0, None);
-    }
-    let images: Vec<&Attachment> = kept.iter().filter(|f| shows(std::slice::from_ref(f))).collect();
+    let images: Vec<&Attachment> = shown_tool_images(files, named)
+        .into_iter()
+        .filter(|&f| shows(std::slice::from_ref(f)))
+        .collect();
     if images.is_empty() {
         return None;
     }
     let strip: Arc<[Attachment]> = images.iter().map(|&f| f.clone()).collect();
     let store = s.media_store();
     let mut items = row().key(key.to_owned()).w_full().gap(8.0).flex_wrap().items_end();
+    let mut has_tiles = false;
     let mut chips = Vec::new();
     for (i, f) in images.into_iter().enumerate() {
         let k = format!("img-{i}");
@@ -60,11 +57,15 @@ pub(crate) fn gallery_for_tool<S: TimelineHost>(
         let max_w = crate::genui::width(s).max(target_h);
         let w = (target_h * aspect).clamp(target_h * 0.6, max_w).round();
         let h = target_h;
-        let max_pt = w.max(h).max(THUMB_MAX_PT);
+        let max_pt = match tile_size {
+            ToolImageSize::Small => w.max(h).max(240.0),
+            ToolImageSize::Large | ToolImageSize::Named => w.max(h).max(THUMB_MAX_PT),
+        };
         let ring = tile_ring("border", p.border);
         let base = el().key(k.clone()).label(f.name.clone()).size(w, h).radius(bento::RADIUS).fill(p.layer2);
         match classify_tile(store, f, max_pt) {
             TileState::Ready(img) => {
+                has_tiles = true;
                 let thumb = base.pixels_fit(img.pixels(), fit).child(ring);
                 let held = el().key(format!("{k}-held")).size(w, h);
                 items = items.child(
@@ -72,8 +73,12 @@ pub(crate) fn gallery_for_tool<S: TimelineHost>(
                         .cursor(rune::Cursor::ZoomIn),
                 );
             }
-            TileState::Loading => items = items.child(base.child(ring)),
+            TileState::Loading => {
+                has_tiles = true;
+                items = items.child(base.child(ring));
+            }
             TileState::Failed => {
+                has_tiles = true;
                 let err_label = failed_tile_label();
                 let failed = base.center().child(failed_tile_icon(p)).child(ring);
                 if f.media.is_some() {
@@ -95,7 +100,10 @@ pub(crate) fn gallery_for_tool<S: TimelineHost>(
             TileState::Unavailable => chips.push(unavailable_chip(p, k, f)),
         }
     }
-    let mut out = col().w_full().pb(8.0).gap(8.0).child(items);
+    let mut out = col().w_full().pb(8.0).gap(8.0);
+    if has_tiles {
+        out = out.child(items);
+    }
     if !chips.is_empty() {
         out = out.child(row().key(format!("{key}-chips")).w_full().gap(8.0).flex_wrap().children(chips));
     }
